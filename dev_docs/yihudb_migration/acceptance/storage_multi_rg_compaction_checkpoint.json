@@ -1,0 +1,362 @@
+{
+  "date": "2026-12-11",
+  "status": "T5 explicit multi-input RG rewrite Native API verified with shared original single-input implementation; input/default RG adaptation, automatic debt selection/scheduling, L0 aggregation, hard backpressure and full P0/P1 remain incomplete",
+  "freeze": {
+    "head": "2b2b27fc9b7ca17c476a41122757098ccc616fa6",
+    "sources": {
+      "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "3a9782a4dbb166c65db3c10dc7c72e6f26007a94d4938508116b6b0b0f4fd1fc",
+      "extension/rocksdb/storage/storage_domain_internal.hpp": "2edb9d642ab2f460f917263f7dddda3fd719e653f8c70dc61459b4775ab0ebe5",
+      "extension/rocksdb/storage/storage_domain.cpp": "07a1e6ce2e01b4958bfd962992eeea130ae3236f74981ca04fc2f762a3153fd4",
+      "extension/rocksdb/storage/storage_data.cpp": "69112703d2dc9ab771ec174cb3696670bda599a7b4872c123062a5466802f487",
+      "test/rocksdb/test_delta_transaction.cpp": "ee5060b6362b084462d55bea3ed318d312cb1e8670120f927ff81a5a4e9c4200",
+      "test/rocksdb/test_wal_faults.cpp": "c1fe0b424e19b118d39f77ce24c1bbbe47cf37cca14fb5ea1767a8889481f838"
+    },
+    "artifacts": {
+      "build/yihudb-migration-release/src/duckdb.dll": "5fa86bc96a81e8932fb9b8d6babf15758d0ef2ca3b2b647419b12900a566b6d4",
+      "build/yihudb-migration-release/duckdb.exe": "2b3d36141090d35d81f3b7c8722f99c6ee02f42adef9083a2a0144dfa34bc248",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "1933fa4bf24aab3f7ea5f65b483d1e00ef14bdfaa082a44330d168f34bd68689",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "eb617ce093c14c46d45da996abb737280077d1a15256f7c39b43de930b49f855",
+      "build/yihudb-migration-release/program/dbclient/dbclient.exe": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+      "build/yihudb-migration-release/program/dbserver/dbserver.exe": "6781066c455d9aa24997c318d790670e0ea958fd798a2d89e1cbfcd4a6beb1a7"
+    },
+    "docs_only_integration": {
+      "previous_head": "8f63ebf7fc60ebea411e710741fec3101450f263",
+      "remote_paths": 171,
+      "runtime_and_artifacts_unchanged": true
+    }
+  },
+  "freeze_verified_after_tests": true,
+  "builds": {
+    "multi_rg_compaction_red_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 2,
+        "elapsed_seconds": 7.4920698998030275
+      },
+      "log_sha256": "e677b7696286a5c209acb884b011a366167565e9b62be21b5ea7171b216d9df0"
+    },
+    "multi_rg_compaction_red_build_02": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 30.134927599923685
+      },
+      "log_sha256": "351d22648e70a2a55eda9ef65e01589f7c16a667076c312dadd54b4fc9a23563"
+    },
+    "multi_rg_compaction_green_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 2,
+        "elapsed_seconds": 21.562433200189844
+      },
+      "log_sha256": "53d03ca62304962c99d9e094a7d1aa8f48150ae06791c678346290f63f5e233f"
+    },
+    "multi_rg_compaction_green_build_02": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 84.55648869997822
+      },
+      "log_sha256": "0bb626f38f39077d5c82fc1a58615177bf823cf8956ce26b9548f47a1dc97e33"
+    },
+    "multi_rg_compaction_controls_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 31.325011000037193
+      },
+      "log_sha256": "235aeec517c84a3babb4aa0f333857e05063c534b42d8ea5ac4d97cc79cd8c27"
+    },
+    "multi_rg_compaction_final_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 85.37177000008523
+      },
+      "log_sha256": "4889a042f21b846fa5d7e4355dbd5c1832f45c6e3b9bda73cca6cc921b0d3bb4"
+    },
+    "multi_rg_compaction_controls_build_02": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 31.22041879990138
+      },
+      "log_sha256": "351d22648e70a2a55eda9ef65e01589f7c16a667076c312dadd54b4fc9a23563"
+    }
+  },
+  "tests": {
+    "multi_rg_compaction_red_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_multi_rg_compaction]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "6919e87269f9e64b0f68d4c3d42be05794bdd0cd768035453574fef82497ee05",
+      "tail": "b\\test --test-root D:\\mywork\\projects\\cpp\\duckdb\\third_party\\sqllogictest\\test --test-bundle-root D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\test\\extension --workers 1 --batch-size 10 --retry 0 --max-retries 4 --timeout-policy fail --batch-timeout 120.0 --fail-require-skip \"\\\"cpp:yihudb_rocks_tests:One row rewrite merges external and pending RGs into one new RG and one atomic publication\\\"\"\u001b[0m\n\n.................................................. [ 50%]\n.................................................. [100%]\n\\u274c ran tests: 0 passed, 1 failed, 0 skipped in 0s\n\nreproduce all failed tests:\nE:\\software\\msys64\\ucrt64\\bin\\python.exe D:\\mywork\\projects\\cpp\\duckdb\\scripts\\ci\\run_tests.py D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe --test-extension D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\test\\test.duckdb_extension --working-directory D:\\mywork\\projects\\cpp\\duckdb --test-root D:\\mywork\\projects\\cpp\\duckdb\\test --test-root D:\\mywork\\projects\\cpp\\duckdb\\third_party\\sqllogictest\\test --test-bundle-root D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\test\\extension --workers 1 --batch-size 10 --retry 0 --max-retries 4 --timeout-policy fail --batch-timeout 120.0 --fail-require-skip \"\\\"cpp:yihudb_rocks_tests:One row rewrite merges external and pending RGs into one new RG and one atomic publication\\\"\"\n"
+    },
+    "multi_rg_compaction_green_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_multi_rg_compaction]",
+          "[rocks_maintenance_page_workspace]",
+          "[rocks_maintenance_page_stream]",
+          "[rocks_rewrite_file_packing]",
+          "[rocks_maintenance_output_budget]",
+          "[rocks_compaction]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "845ce4587d8d4fb71c4eb748d25b5f78842ffcd26e7b6e8a522d45b41a2cc663",
+      "tail": "config: patterns=['[rocks_multi_rg_compaction]', '[rocks_maintenance_page_workspace]', '[rocks_maintenance_page_stream]', '[rocks_rewrite_file_packing]', '[rocks_maintenance_output_budget]', '[rocks_compaction]'], workers=1, retry=0, max_retries=4, batch_size=9, batch_timeout_seconds=120.0, fail_require_skip=True, timeout_policy=fail\n.................................................. [ 50%]\n.................................................. [100%]\nall tests passed in 4s\nran tests: 9 passed, 0 skipped in 4s\n"
+    },
+    "multi_rg_compaction_controls_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_multi_rg_compaction]",
+          "[rocks_multi_rg_compaction_sources]",
+          "[rocks_multi_rg_compaction_guards]",
+          "[rocks_base_relocation_wal]",
+          "[rocks_maintenance_page_stream]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "83b05b47303ccbcf932e61110bbcd1384846ba5314b338993a97bee0eda0c4d9",
+      "tail": "d task admission before atomic publication\\\",\\\"cpp:yihudb_rocks_tests:Multi input rewrite absorbs each source Delta and bitmap while preserving unselected siblings\\\",\\\"cpp:yihudb_rocks_tests:One row rewrite merges external and pending RGs into one new RG and one atomic publication\\\",\\\"cpp:yihudb_rocks_tests:Streaming rewrite keeps a large original page atomic under cumulative workspace and cancellation\\\"\"\u001b[0m\n\n.................................................. [ 50%]\n.................................................. [100%]\n\\u274c ran tests: 4 passed, 1 failed, 0 skipped in 3s\n\nreproduce all failed tests:\nE:\\software\\msys64\\ucrt64\\bin\\python.exe D:\\mywork\\projects\\cpp\\duckdb\\scripts\\ci\\run_tests.py D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe --test-extension D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\test\\test.duckdb_extension --working-directory D:\\mywork\\projects\\cpp\\duckdb --test-root D:\\mywork\\projects\\cpp\\duckdb\\test --test-root D:\\mywork\\projects\\cpp\\duckdb\\third_party\\sqllogictest\\test --test-bundle-root D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\test\\extension --workers 1 --batch-size 10 --retry 0 --max-retries 4 --timeout-policy fail --batch-timeout 120.0 --fail-require-skip \"\\\"cpp:yihudb_rocks_tests:Multi input rewrite absorbs each source Delta and bitmap while preserving unselected siblings\\\"\"\n"
+    },
+    "multi_rg_compaction_controls_02": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_multi_rg_compaction]",
+          "[rocks_multi_rg_compaction_sources]",
+          "[rocks_multi_rg_compaction_guards]",
+          "[rocks_base_relocation_wal]",
+          "[rocks_maintenance_page_stream]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "2d51958d274064762c56300da6b09908929236406209ceafd90c3fa64f401d42",
+      "tail": "config: patterns=['[rocks_multi_rg_compaction]', '[rocks_multi_rg_compaction_sources]', '[rocks_multi_rg_compaction_guards]', '[rocks_base_relocation_wal]', '[rocks_maintenance_page_stream]'], workers=1, retry=0, max_retries=4, batch_size=5, batch_timeout_seconds=120.0, fail_require_skip=True, timeout_policy=fail\n.................................................. [ 50%]\n.................................................. [100%]\nall tests passed in 3s\nran tests: 5 passed, 0 skipped in 3s\n"
+    },
+    "multi_rg_compaction_final_adjacent_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_multi_rg_compaction]",
+          "[rocks_multi_rg_compaction_sources]",
+          "[rocks_multi_rg_compaction_guards]",
+          "[rocks_rewrite_file_packing]",
+          "[rocks_maintenance_page_workspace]",
+          "[rocks_maintenance_page_stream]",
+          "[rocks_maintenance_abort]",
+          "[rocks_maintenance_output_budget]",
+          "[rocks_maintenance_output_guards]",
+          "[rocks_pending_source]",
+          "[rocks_pending_insert]",
+          "[rocks_pending_insert_routing]",
+          "[rocks_pending_insert_stream]",
+          "[rocks_pending_private_source]",
+          "[rocks_pending_bytes]",
+          "[rocks_pending_bytes_rewrite]",
+          "[rocks_base_flush_due]",
+          "[rocks_base_flush_due_policy]",
+          "[rocks_base_flush_due_guards]",
+          "[rocks_base_flush_selection_budget]",
+          "[rocks_base_flush_selection_guards]",
+          "[rocks_base_flush_selection]",
+          "[rocks_base_flush_groups]",
+          "[rocks_base_flush_live_policy]",
+          "[rocks_base_file_fragmentation]",
+          "[rocks_base_fragment_selection]",
+          "[rocks_base_background_fragmentation]",
+          "[rocks_base_fragment_background_unknown]",
+          "[rocks_base_background_unknown]",
+          "[rocks_base_background_close]",
+          "[rocks_base_background_lane]",
+          "[rocks_base_background_discovery]",
+          "[rocks_pending_pressure_tablet]",
+          "[rocks_pending_pressure_node]",
+          "[rocks_base_file_fragmentation_guards]",
+          "[rocks_base]",
+          "[rocks_base_groups]",
+          "[rocks_base_size]",
+          "[rocks_base_scope_input]",
+          "[rocks_base_shared_metadata]",
+          "[rocks_base_group_scale]",
+          "[rocks_base_group_admission]",
+          "[rocks_base_admission]",
+          "[rocks_base_directory_proof]",
+          "[rocks_base_file_discovery]",
+          "[rocks_base_file_group_discovery]",
+          "[rocks_base_file_discovery_guards]",
+          "[rocks_base_file_discovery_owner]",
+          "[rocks_base_file_group_guards]",
+          "[rocks_base_file_state]",
+          "[rocks_base_relocation]",
+          "[rocks_base_relocation_guards]",
+          "[rocks_base_relocation_fold]",
+          "[rocks_base_relocation_wal]",
+          "[rocks_rewrite_complete_rg]",
+          "[rocks_compaction]",
+          "[rocks_column_base]",
+          "[rocks_base_reference_records]",
+          "[rocks_shared_base_retirement]",
+          "[rocks_reclamation]",
+          "[rocks_reclamation_tablet_proof]",
+          "[rocks_drop_reclamation]",
+          "[rocks_snapshot]",
+          "[rocks_transaction]",
+          "[rocks_native_base_io]",
+          "[rocks_tablet_stats]",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "978979752ce6e4f643ea0ac46e4cd1e00c7caa524a93b9f13ec8080147ec502e",
+      "tail": "e]', '[rocks_base_background_lane]', '[rocks_base_background_discovery]', '[rocks_pending_pressure_tablet]', '[rocks_pending_pressure_node]', '[rocks_base_file_fragmentation_guards]', '[rocks_base]', '[rocks_base_groups]', '[rocks_base_size]', '[rocks_base_scope_input]', '[rocks_base_shared_metadata]', '[rocks_base_group_scale]', '[rocks_base_group_admission]', '[rocks_base_admission]', '[rocks_base_directory_proof]', '[rocks_base_file_discovery]', '[rocks_base_file_group_discovery]', '[rocks_base_file_discovery_guards]', '[rocks_base_file_discovery_owner]', '[rocks_base_file_group_guards]', '[rocks_base_file_state]', '[rocks_base_relocation]', '[rocks_base_relocation_guards]', '[rocks_base_relocation_fold]', '[rocks_base_relocation_wal]', '[rocks_rewrite_complete_rg]', '[rocks_compaction]', '[rocks_column_base]', '[rocks_base_reference_records]', '[rocks_shared_base_retirement]', '[rocks_reclamation]', '[rocks_reclamation_tablet_proof]', '[rocks_drop_reclamation]', '[rocks_snapshot]', '[rocks_transaction]', '[rocks_native_base_io]', '[rocks_tablet_stats]', 'test/sql/rocksdb/*'], workers=1, retry=0, max_retries=4, batch_size=10, batch_timeout_seconds=120.0, fail_require_skip=True, timeout_policy=fail\n.................................................. [ 50%]\n.................................................. [100%]\nall tests passed in 44s\nran tests: 126 passed, 0 skipped in 44s\n"
+    },
+    "multi_rg_compaction_final_full_storage_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "cpp:yihudb_rocks_tests:*",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "a3a6a7434e05c7c58ea42bd56478f62d0c182cdceac78e01c631ad304a35d0bd",
+      "tail": "config: patterns=['cpp:yihudb_rocks_tests:*', 'test/sql/rocksdb/*'], workers=1, retry=0, max_retries=4, batch_size=10, batch_timeout_seconds=120.0, fail_require_skip=True, timeout_policy=fail\n.................................................. [ 50%]\n.................................................. [100%]\nall tests passed in 104s\nran tests: 332 passed, 0 skipped in 104s\n"
+    }
+  },
+  "notes": [
+    "Actual runtime RED was missing explicit multi-input API. The temporary test detection helper was removed after implementation; final tests call the production span overload directly.",
+    "The explicit span overload requires existing kRewriteRows, non-empty unique same-table/tablet inputs, bounded source count and cumulative input/workspace/output. Original single-source Automatic fold/no-op and rewrite use the same preflight, page workspace/read and rewrite implementation.",
+    "CompactionInput owns original descriptor/control and actual decoded bitmap allocations. These owners and selection control are deducted from the one requested workspace during execution; original requested workspace is restored after owners are destroyed. No duplicate resource authority or new persistent format.",
+    "Task-wide SelectAppendGroup state continues across input boundaries, so two small external/pending RGs become one new RG. Original head, PK relocation, synopsis, all input fences, source retirement and file publication remain one atomic transaction. Unselected active RG and shared-file siblings remain valid.",
+    "Coverage includes Delta and bitmap per source, reversed input order, one/all empty inputs, changed second input, prepared cancellation/private cleanup, old views/reopen/GC, exact cumulative input and one-byte-short refusal, source/output/workspace caps, duplicate/missing/empty selection, wrong tablet/mode, and no mixed ordinary mutations.",
+    "Deleted PK revived in an unrelated RG is retained. Reversed merge of its new location before the old deleted slot also retains the new PK location and value.",
+    "Real WAL before-append and after-durable-sync UNKNOWN now include external plus pending inputs, source retirement, new merged PK positions, pending counters and receipt resolution. No process crash or replication claim.",
+    "Initial fixture confused RowGroups IDs with metadata; initial declaration assertion and extracted lease/codec namespace errors were build failures. Empty-source fixture originally UPDATEd and DELETEd the same row in one statement, violating the existing rule; corrected to two statements, without relaxing production behavior. None are counted as original runtime RED.",
+    "Remote through 2b2b27fc9b7 was reviewed: all 171 paths were optimizer docs/evidence, with no runtime/policy or local source overlap. Fast-forward integration preserved all six source and six artifact hashes, so no unrelated rebuild or CBO rerun was performed.",
+    "Actual host/extension/test/program closure built; final adjacent 126 passed and frozen full storage 332 passed with zero skips in 104 seconds. Epoch counts are separate.",
+    "No input/default RG or memory/batch/output limit was changed. The separate proposed input=2GiB remains unapproved and at its original question; no repeated approval request.",
+    "Self-review per user no-subagent instruction. No full CBO/performance/Linux/sanitizer/replication/crash-combination or entire migration acceptance claim."
+  ]
+}

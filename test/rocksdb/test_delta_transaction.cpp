@@ -8295,3 +8295,389 @@ TEST_CASE("Row rewrite packs complete variable RGs with bitmap holes and atomic 
 		            .GetValue<string>() == (key == 4 ? string(300, 'z') : value_for(key)));
 	}
 }
+
+TEST_CASE("One row rewrite merges external and pending RGs into one new RG and one atomic publication",
+          "[rocks_multi_rg_compaction]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("multi-rg-compact");
+	StorageOptions options;
+	options.rowgroup_max_rows = 4;
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		table = Seed(domain);
+		for (int64_t first : {1, 3}) {
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk data;
+			Rows(data, manager.GetBufferAllocator(), {{first, first * 10}, {first + 1, (first + 1) * 10}});
+			insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+			if (first == 1) {
+				FlushBase(domain, table);
+			}
+		}
+		auto old = domain.CaptureSnapshot();
+		REQUIRE(old->RowGroups(table, 1).size() == 2);
+		REQUIRE(old->GetPendingBaseBytes() > 0);
+		const auto source_file = old->BaseFiles(table, 1, 1).at(0);
+		const auto baseline = manager.GetUsedMemory();
+		{
+			auto merge = domain.Begin();
+			merge->BeginStatement();
+			CompactionOptions limits {CompactionMode::kRewriteRows};
+			limits.max_groups = 2;
+			limits.rewrite_batch_rows = 2;
+			const std::array<RowGroupId, 2> inputs {1, 2};
+			const auto stats = merge->StageCompaction(table, 1, inputs, limits);
+			REQUIRE(stats.input_rows == 4);
+			REQUIRE(stats.output_rows == 4);
+			REQUIRE(stats.groups_compacted == 2);
+			merge->FinishStatement();
+			REQUIRE(Commit(*merge).state == CommitState::COMMITTED);
+		}
+		REQUIRE(manager.GetUsedMemory() == baseline);
+		auto view = domain.CaptureSnapshot();
+		const auto groups = view->RowGroups(table, 1);
+		REQUIRE(groups.size() == 1);
+		REQUIRE(groups[0] > 2);
+		REQUIRE(view->RowGroup(table, 1, groups[0]).row_count == 4);
+		REQUIRE(view->RowGroup(table, 1, groups[0]).sealed);
+		REQUIRE(view->GetPendingBaseBytes() == 0);
+		REQUIRE(view->GetBaseFileState(source_file, 1)->references == 0);
+		std::set<uint64_t> slots;
+		for (int64_t key = 1; key <= 4; ++key) {
+			const auto location = view->Lookup(table, 1, EncodePrimaryKey(key))->location;
+			REQUIRE(location.row_group_id == groups[0]);
+			slots.insert(location.ordinal);
+			REQUIRE(view->Read(table, 1, location.row_group_id, location.ordinal, 1, BOTH)
+			            .data.GetValue(1, 0)
+			            .GetValue<int64_t>() == key * 10);
+		}
+		REQUIRE(slots.size() == 4);
+		const auto file = view->BaseFiles(table, 1, groups[0]).at(0);
+		REQUIRE(view->GetBaseFileState(file, 1)->references == 1);
+		REQUIRE(view->GetBaseFileState(file, 1)->level == BaseFileLevel::L1);
+		REQUIRE(old->Read(table, 1, 1, 0, 2, BOTH).data.size() == 2);
+		REQUIRE(old->Read(table, 1, 2, 0, 2, BOTH).data.size() == 2);
+		REQUIRE(domain.Reclaim() == 0);
+	}
+	StorageDomain reopened(fs, manager, root, 1, options);
+	REQUIRE(reopened.CaptureSnapshot()->RowGroups(table, 1).size() == 1);
+	REQUIRE(reopened.Reclaim() == 1);
+}
+
+TEST_CASE("Multi input rewrite absorbs each source Delta and bitmap while preserving unselected siblings",
+          "[rocks_multi_rg_compaction_sources]") {
+	using namespace domain_detail;
+	uint32_t mode = 0;
+	SECTION("two external RGs merge across their source boundary") {
+	}
+	SECTION("partial shared file plus pending input") {
+		mode = 1;
+	}
+	SECTION("newer write in second input rejects the entire task") {
+		mode = 2;
+	}
+	SECTION("prepared merge cancellation retains every old input") {
+		mode = 3;
+	}
+	SECTION("one empty source still retires with the merged task") {
+		mode = 4;
+	}
+	SECTION("all selected sources empty preserve the unrelated active RG") {
+		mode = 5;
+	}
+	SECTION("reverse explicit input order preserves every value") {
+		mode = 6;
+	}
+	SECTION("deleted PK revived in an unselected RG is preserved") {
+		mode = 7;
+	}
+	SECTION("revived PK merged before its deleted old slot is preserved") {
+		mode = 8;
+	}
+	const bool partial = mode == 1 || mode == 8;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 4;
+	const auto root = TestCreatePath("multi-rg-sources-" + std::to_string(mode));
+	StorageDomain domain(fs, manager, root, 1, options);
+	const auto table = Seed(domain);
+	for (int64_t first : {1, 3, 5}) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{first, first * 10}, {first + 1, (first + 1) * 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		if (first < 5) {
+			FlushBase(domain, table);
+		}
+	}
+	{
+		auto move = domain.Begin();
+		move->BeginStatement();
+		const std::array<RowGroupId, 2> groups {1, 2};
+		CompactionOptions limits;
+		limits.max_groups = 2;
+		move->StageBaseRelocation(table, 1, groups, limits);
+		move->FinishStatement();
+		REQUIRE(Commit(*move).state == CommitState::COMMITTED);
+	}
+	REQUIRE(domain.Reclaim() == 2);
+	const auto shared = domain.CaptureSnapshot()->BaseFiles(table, 1, 1).at(0);
+	{
+		auto change = domain.Begin();
+		change->BeginStatement();
+		for (auto item : {std::pair<int64_t, int64_t> {1, 101}, {3, 303}}) {
+			const auto target = *change->Lookup(table, 1, EncodePrimaryKey(item.first));
+			DataChunk value;
+			value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+			FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(item.second);
+			change->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+		}
+		change->FinishStatement();
+		change->BeginStatement();
+		DataChunk empty;
+		for (int64_t key : {2, 1, 3, 4}) {
+			if (key != 2 && !(mode == 4 && key == 1) && mode != 5) {
+				continue;
+			}
+			const auto target = *change->Lookup(table, 1, EncodePrimaryKey(key));
+			change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&target, 1});
+		}
+		change->FinishStatement();
+		REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+	}
+	if (mode == 7 || mode == 8) {
+		auto revive = domain.Begin();
+		revive->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{2, 202}});
+		revive->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		revive->FinishStatement();
+		REQUIRE(Commit(*revive).state == CommitState::COMMITTED);
+	}
+	auto old = domain.CaptureSnapshot();
+	const auto untouched = partial ? RowGroupId(2) : RowGroupId(3);
+	const auto untouched_record = EncodeRowGroup(old->RowGroup(table, 1, untouched));
+	const auto baseline = manager.GetUsedMemory();
+	{
+		auto merge = domain.Begin();
+		merge->BeginStatement();
+		CompactionOptions limits {CompactionMode::kRewriteRows};
+		limits.max_groups = 2;
+		limits.rewrite_batch_rows = 1;
+		std::stop_source stop;
+		limits.stop_token = stop.get_token();
+		const std::array<RowGroupId, 2> groups = mode == 8   ? std::array<RowGroupId, 2> {3, 1}
+		                                         : partial   ? std::array<RowGroupId, 2> {1, 3}
+		                                         : mode == 6 ? std::array<RowGroupId, 2> {2, 1}
+		                                                     : std::array<RowGroupId, 2> {1, 2};
+		const auto stats = merge->StageCompaction(table, 1, groups, limits);
+		REQUIRE(stats.input_rows == (mode == 8 ? 5 : 4));
+		REQUIRE(stats.output_rows == (mode == 5 ? 0 : mode == 4 ? 2 : mode == 8 ? 4 : 3));
+		REQUIRE(stats.groups_retired == (mode == 5 ? 2 : mode == 4 ? 1 : 0));
+		merge->FinishStatement();
+		auto prepared = merge->PrepareCommit();
+		if (mode == 3) {
+			stop.request_stop();
+		}
+		if (mode == 2) {
+			auto newer = domain.Begin();
+			newer->BeginStatement();
+			const auto target = *newer->Lookup(table, 1, EncodePrimaryKey(int64_t(3)));
+			DataChunk value;
+			value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+			FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(304);
+			newer->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+			newer->FinishStatement();
+			REQUIRE(Commit(*newer).state == CommitState::COMMITTED);
+		}
+		REQUIRE(merge->Commit(*prepared).state ==
+		        (mode == 2 || mode == 3 ? CommitState::REJECTED : CommitState::COMMITTED));
+		if (mode == 2 || mode == 3) {
+			merge->Rollback();
+		}
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	auto view = domain.CaptureSnapshot();
+	REQUIRE(EncodeRowGroup(view->RowGroup(table, 1, untouched)) == untouched_record);
+	REQUIRE(view->TabletHead(table, 1).active_group_id == (partial ? 0 : 3));
+	if (mode == 2 || mode == 3) {
+		REQUIRE(view->GetBaseFileState(shared, 1)->references == 2);
+		idx_t files = 0;
+		REQUIRE(fs.ListFiles(fs.JoinPath(root, "base"), [&](const string &, bool directory) { files += !directory; }));
+		REQUIRE(files == 1);
+		REQUIRE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location.row_group_id == 1);
+		REQUIRE(view->Read(table, 1, 2, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == (mode == 2 ? 304 : 303));
+		return;
+	}
+	REQUIRE(view->GetBaseFileState(shared, 1)->references == (partial ? 1 : 0));
+	REQUIRE(view->GetPendingBaseBytes() == (partial ? 0 : old->GetPendingBaseBytes()));
+	std::set<RowGroupId> outputs;
+	for (int64_t key : {1, 3, 4, 5, 6}) {
+		if ((mode == 4 && key == 1) || (mode == 5 && key <= 4)) {
+			REQUIRE_FALSE(view->Lookup(table, 1, EncodePrimaryKey(key)));
+			continue;
+		}
+		const auto location = view->Lookup(table, 1, EncodePrimaryKey(key))->location;
+		auto result = view->Read(table, 1, location.row_group_id, location.ordinal, 1, BOTH);
+		REQUIRE(result.data.GetValue(1, 0).GetValue<int64_t>() == (key == 1 ? 101 : key == 3 ? 303 : key * 10));
+		const bool selected = partial ? key == 1 || key >= 5 : key <= 4;
+		if (selected) {
+			REQUIRE(location.row_group_id > 3);
+			REQUIRE(result.metrics.delta_records == 0);
+			outputs.insert(location.row_group_id);
+		} else {
+			REQUIRE(location.row_group_id == untouched);
+			if (partial && key == 3) {
+				REQUIRE(result.metrics.delta_records > 0);
+			}
+		}
+	}
+	REQUIRE(outputs.size() == (mode == 5 ? 0 : 1));
+	if (mode == 7 || mode == 8) {
+		const auto location = view->Lookup(table, 1, EncodePrimaryKey(int64_t(2)))->location;
+		REQUIRE((location.row_group_id == 3) == (mode == 7));
+		REQUIRE(view->Read(table, 1, location.row_group_id, location.ordinal, 1, BOTH)
+		            .data.GetValue(1, 0)
+		            .GetValue<int64_t>() == 202);
+	} else {
+		REQUIRE_FALSE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(2))));
+	}
+	REQUIRE(old->Read(table, 1, 2, 0, 2, BOTH).data.size() == (mode == 5 ? 0 : 2));
+	REQUIRE(domain.Reclaim() == 0);
+}
+
+TEST_CASE("Explicit multi RG compaction applies cumulative input and task admission before atomic publication",
+          "[rocks_multi_rg_compaction_guards]") {
+	uint32_t mode = 0;
+	SECTION("exact sum of input scopes") {
+	}
+	SECTION("one byte short cumulative input") {
+		mode = 1;
+	}
+	SECTION("source count cap") {
+		mode = 2;
+	}
+	SECTION("duplicate source") {
+		mode = 3;
+	}
+	SECTION("missing final source") {
+		mode = 4;
+	}
+	SECTION("already cancelled") {
+		mode = 5;
+	}
+	SECTION("workspace cap") {
+		mode = 6;
+	}
+	SECTION("output cap") {
+		mode = 7;
+	}
+	SECTION("explicit merge requires row rewrite") {
+		mode = 8;
+	}
+	SECTION("empty selection") {
+		mode = 9;
+	}
+	SECTION("tablet mismatch") {
+		mode = 10;
+	}
+	SECTION("cannot mix ordinary mutations") {
+		mode = 11;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 4;
+	const auto root = TestCreatePath("multi-rg-guard-" + std::to_string(mode));
+	StorageDomain domain(fs, manager, root, 1, options);
+	const auto table = Seed(domain);
+	for (int64_t first : {1, 3}) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{first, first * 10}, {first + 1, (first + 1) * 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		if (first == 1) {
+			FlushBase(domain, table);
+		}
+	}
+	uint64_t input_bytes = 0;
+	for (RowGroupId group : {1, 2}) {
+		auto probe = domain.Begin();
+		probe->BeginStatement();
+		CompactionOptions limits {CompactionMode::kRewriteRows};
+		input_bytes += probe->StageCompaction(table, 1, group, limits).input_bytes;
+		probe->Rollback();
+	}
+	const auto source = domain.CaptureSnapshot()->BaseFiles(table, 1, 1).at(0);
+	const auto baseline = manager.GetUsedMemory();
+	const auto attempts = domain.Metrics().write_attempts;
+	{
+		auto merge = domain.Begin();
+		merge->BeginStatement();
+		vector<RowGroupId> groups {1, 2};
+		CompactionOptions limits {CompactionMode::kRewriteRows};
+		limits.max_groups = mode == 2 ? 1 : 2;
+		limits.max_input_bytes = input_bytes - (mode == 1 ? 1 : 0);
+		if (mode == 3) {
+			groups[1] = 1;
+		}
+		if (mode == 4) {
+			groups[1] = 99;
+		}
+		if (mode == 6) {
+			limits.max_workspace_bytes = 65536;
+		}
+		if (mode == 7) {
+			limits.max_output_bytes = 1;
+		}
+		if (mode == 8) {
+			limits.mode = CompactionMode::kAutomatic;
+		}
+		if (mode == 9) {
+			groups.clear();
+		}
+		std::stop_source stop;
+		if (mode == 5) {
+			stop.request_stop();
+		}
+		limits.stop_token = stop.get_token();
+		if (mode == 11) {
+			const auto target = *merge->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+			DataChunk value;
+			value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+			FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(11);
+			merge->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+		}
+		if (mode) {
+			REQUIRE_THROWS(merge->StageCompaction(table, mode == 10 ? 2 : 1, groups, limits));
+			REQUIRE_THROWS(merge->FinishStatement());
+			merge->Rollback();
+		} else {
+			REQUIRE(merge->StageCompaction(table, 1, groups, limits).input_bytes == input_bytes);
+			merge->FinishStatement();
+			REQUIRE(Commit(*merge).state == CommitState::COMMITTED);
+		}
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	if (mode) {
+		REQUIRE(domain.Metrics().write_attempts == attempts);
+		REQUIRE(domain.CaptureSnapshot()->RowGroups(table, 1).size() == 2);
+		REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1, 1).at(0) == source);
+		REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes() > 0);
+	}
+}

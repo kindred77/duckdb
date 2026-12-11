@@ -1,5 +1,7 @@
 # 存储合同与复用审计
 
+2026-12-11 T5多输入合同：StageCompaction的显式RG列表重载要求既有kRewriteRows，不接受空/重复/不存在或超预算选择；单一表/tablet由接口作用域固定，不引入新模式。所有输入同一原快照预检，按来源独立读Base/Delta/bitmap，在一次原新RG生成过程中跨输入聚合，完整RG仍按同任务L1文件打包，一次发布PK、新来源和全部旧输入退役。原单RGAutomatic的fold/no-op/重写语义保留并共用生产原语；未选active和共享兄弟来源保持，输入顺序不形成外部行序合同。输入owner实际计量从同一工作区扣除，结束后恢复请求额度，未修改原默认或持久格式。原fence/UNKNOWN/旧快照/GC保护全部输入；删除后在其他RG重用的PK不能被旧删除槽清理覆盖。见[当前证据](acceptance/storage_multi_rg_compaction_checkpoint.json)，自动选择/调度及新RG默认仍待完成。
+
 2026-12-11 T5当前行重写输出合同：原单输入维护入口可产生多个新RG并共享本任务L1文件，完整RG不能跨文件；原生成RG/PK/synopsis阶段保留受工作区约束的最小原行范围和精确编码字节/页计划，原快照回放只写物理Base，逐组校验计划与输出一致，不二次变更PK。输出在RG间按目标/硬上限、任务累计字节及原writer目录容量封口；CanStartRowGroup读取同一原计量，不扩大目录预算或增加格式/身份。计划无保留载荷、无临时RG文件，代价为额外有界读取/编码；旧每新RG强制Finish路径删除。多个输入RG的统一数据合并、输入容量/新RG默认及规模吞吐验收仍待完成；见[证据](acceptance/storage_rewrite_file_packing_checkpoint.json)。
 
 2026-12-11 已确认维护磁盘预算接线：CompactionOptions.max_output_bytes默认2GiB，按同一任务全部未发布Base实际文件字节累计；flush、纯搬迁、fold、rewrite及prepare共同执行，继续遵守L0/L1单文件硬上限和完整RG边界。max_write_batch_bytes只约束原RocksDB序列化元数据原子批（默认128MiB），max_workspace_bytes保持原默认1GiB；前台元数据16MiB、私有Base与pending载荷共256MiB不变，前台direct insert不领取维护额度。维护输出不产生新pending载荷，prepare明确载荷额度为0；不再把外置文件字节加进Rocks批。每个新输出文件在创建前复用原env.GetFreeSpace，以该文件硬容量和原写批上限做保守空间预检，prepare再核对实际原子批所需剩余空间；不新增磁盘预留权威，也不以该检查代替T7百分比水位、并发治理或真实ENOSPC/UNKNOWN恢复。原输入128MiB及RG旧默认尚待下一步适配；未以小边界测试冒称2GiB文件规模验收。
