@@ -1817,8 +1817,12 @@ void InspectBaseFlushSources(const SnapshotCore &snapshot, const StorageTableInf
 		}
 	}
 }
+enum class BaseWriteMode { Flush, Insert, Relocate };
 BaseFlushStats WriteBaseGroups(TransactionCore &transaction, TableId table_id, TabletId tablet,
-                               std::span<const RowGroupId> sources, const CompactionOptions &limits, bool inserts) {
+                               std::span<const RowGroupId> sources, const CompactionOptions &limits,
+                               BaseWriteMode mode) {
+	const bool inserts = mode == BaseWriteMode::Insert;
+	const bool relocation = mode == BaseWriteMode::Relocate;
 	Require(limits.mode == CompactionMode::kAutomatic && !sources.empty() && sources.size() <= limits.max_groups &&
 	            limits.rewrite_batch_rows && limits.max_input_bytes && limits.max_write_batch_bytes &&
 	            limits.max_workspace_bytes <= uint64_t(INT64_MAX) &&
@@ -1890,7 +1894,9 @@ BaseFlushStats WriteBaseGroups(TransactionCore &transaction, TableId table_id, T
 		for (const auto &base : bases) {
 			pending += base.pending.has_value();
 		}
-		if (!pending) {
+		if (relocation) {
+			Require(original.sealed && !pending, "Base relocation requires sealed external RGs");
+		} else if (!pending) {
 			continue;
 		}
 		InspectBaseFlushSources(snapshot, table, tablet, policy, original, bases, columns, stop, input);
@@ -2017,8 +2023,8 @@ BaseFlushStats WriteBaseGroups(TransactionCore &transaction, TableId table_id, T
 		}
 		if (!writer) {
 			const auto files = ResolveBaseStoragePolicy(domain.BaseStorageDefaults(), table.definition.base_storage);
-			target_bytes = files.l0_target_bytes;
-			cap = MinValue<idx_t>(options.max_file_bytes, files.l0_max_bytes);
+			target_bytes = relocation ? files.l1_target_bytes : files.l0_target_bytes;
+			cap = MinValue<idx_t>(options.max_file_bytes, relocation ? files.l1_max_bytes : files.l0_max_bytes);
 			cap = MinValue(cap, domain.options.max_private_base_bytes - transaction.PrivateBaseBytes());
 			cap = MinValue<idx_t>(cap, limits.max_write_batch_bytes - stats.output_bytes);
 			if (cap < 112 || increment > cap - 112) {
@@ -2047,11 +2053,13 @@ BaseFlushStats WriteBaseGroups(TransactionCore &transaction, TableId table_id, T
 		finish();
 	}
 	transaction.pending.tables.emplace(table_id, table);
-	transaction.TouchTablet(table_id, tablet);
-	auto &head = transaction.pending.tablet_heads.at({table_id, tablet});
-	for (const auto &plan : plans) {
-		if (head.active_group_id == plan.group.row_group_id) {
-			head.active_group_id = 0;
+	if (!relocation) {
+		transaction.TouchTablet(table_id, tablet);
+		auto &head = transaction.pending.tablet_heads.at({table_id, tablet});
+		for (const auto &plan : plans) {
+			if (head.active_group_id == plan.group.row_group_id) {
+				head.active_group_id = 0;
+			}
 		}
 	}
 	return stats;
@@ -2063,7 +2071,15 @@ BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table_id
                                   std::span<const RowGroupId> sources, const CompactionOptions &limits) {
 	transaction.CheckMutation();
 	Require(transaction.finished.Empty() && transaction.pending.Empty(), "Base flush cannot mix with other writes");
-	return WriteBaseGroups(transaction, table_id, tablet, sources, limits, false);
+	return WriteBaseGroups(transaction, table_id, tablet, sources, limits, BaseWriteMode::Flush);
+}
+
+BaseFlushStats StageBaseRelocationData(TransactionCore &transaction, TableId table_id, TabletId tablet,
+                                       std::span<const RowGroupId> sources, const CompactionOptions &limits) {
+	transaction.CheckMutation();
+	Require(transaction.finished.Empty() && transaction.pending.Empty(),
+	        "Base relocation cannot mix with other writes");
+	return WriteBaseGroups(transaction, table_id, tablet, sources, limits, BaseWriteMode::Relocate);
 }
 
 BaseFlushStats StageSelectedBaseFlushData(TransactionCore &transaction, TableId table_id, TabletId tablet,
@@ -2193,7 +2209,7 @@ void FinishInsertSources(TransactionCore &transaction) {
 		limits.max_groups = uint32_t(groups.size());
 		limits.max_write_batch_bytes = transaction.snapshot->domain->options.max_private_base_bytes;
 		if (!groups.empty()) {
-			WriteBaseGroups(transaction, table, tablet, groups, limits, true);
+			WriteBaseGroups(transaction, table, tablet, groups, limits, BaseWriteMode::Insert);
 		}
 	}
 }

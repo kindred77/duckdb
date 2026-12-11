@@ -2338,6 +2338,19 @@ BaseFlushStats StorageTransaction::StageBaseFlush(TableId table, TabletId tablet
 	}
 }
 
+BaseFlushStats StorageTransaction::StageBaseRelocation(TableId table, TabletId tablet,
+                                                       std::span<const RowGroupId> row_groups,
+                                                       const CompactionOptions &options) {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
+	auto &core = *state->core;
+	try {
+		return StageBaseRelocationData(core, table, tablet, row_groups, options);
+	} catch (...) {
+		core.invalid = true;
+		throw;
+	}
+}
+
 CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared) {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;

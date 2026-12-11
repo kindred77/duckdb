@@ -1239,6 +1239,9 @@ BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table, T
 	                              std::span<const RowGroupId> row_groups,
                                   const CompactionOptions &options);
 
+BaseFlushStats StageBaseRelocationData(TransactionCore &transaction, TableId table, TabletId tablet,
+                                       std::span<const RowGroupId> row_groups, const CompactionOptions &options);
+
 migration::DeleteBitmap ReadDeleted(const SnapshotCore &snapshot, const MetadataChanges *overlay, TableId table,
                                     TabletId tablet, const StorageRowGroupInfo &group, Reservation &retained,
                                     bool persisted = true, const MetadataChanges *pending = nullptr,

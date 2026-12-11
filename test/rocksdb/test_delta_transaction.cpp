@@ -1603,6 +1603,344 @@ TEST_CASE("Pending Base sources feed original reads mutations maintenance and sn
 	}
 }
 
+TEST_CASE("Pure Base relocation packs selected RGs without absorbing Delta or bitmap", "[rocks_base_relocation]") {
+	using namespace domain_detail;
+	uint32_t mode = 0;
+	SECTION("selected RGs share one new file and leave a sibling live in the old file") {
+	}
+	SECTION("L1 target closes files only between complete RGs") {
+		mode = 1;
+	}
+	SECTION("a stale source rejects every new reference") {
+		mode = 2;
+	}
+	SECTION("cancellation after prepare removes all private output") {
+		mode = 3;
+	}
+	SECTION("L1 hard limit closes files between RGs") {
+		mode = 4;
+	}
+	const bool rejected = mode == 2 || mode == 3;
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-relocation-" + std::to_string(mode));
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	if (mode == 1) {
+		options.base_storage.l0_target_bytes = 400;
+		options.base_storage.l0_max_bytes = 1000;
+		options.base_storage.l1_target_bytes = 400;
+		options.base_storage.l1_max_bytes = 1000;
+	}
+	if (mode == 4) {
+		options.base_storage.l0_target_bytes = 600;
+		options.base_storage.l0_max_bytes = 800;
+		options.base_storage.l1_target_bytes = 600;
+		options.base_storage.l1_max_bytes = 800;
+	}
+	TableId table;
+	BaseFileRef shared, other, output;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		table = Seed(domain);
+		for (int64_t key = 1; key <= 3; ++key) {
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk data;
+			Rows(data, manager.GetBufferAllocator(), {{key, key * 10}});
+			insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		const std::array<RowGroupId, 2> first_two {1, 2};
+		{
+			auto flush = domain.Begin();
+			flush->BeginStatement();
+			CompactionOptions limits;
+			limits.max_groups = 2;
+			flush->StageBaseFlush(table, 1, first_two, limits);
+			flush->FinishStatement();
+			REQUIRE(Commit(*flush).state == CommitState::COMMITTED);
+		}
+		{
+			auto flush = domain.Begin();
+			flush->BeginStatement();
+			flush->StageBaseFlush(table, 1, RowGroupId(3));
+			flush->FinishStatement();
+			REQUIRE(Commit(*flush).state == CommitState::COMMITTED);
+		}
+		shared = domain.CaptureSnapshot()->BaseFiles(table, 1, 1).at(0);
+		other = domain.CaptureSnapshot()->BaseFiles(table, 1, 3).at(0);
+		{
+			auto change = domain.Begin();
+			const auto first = *change->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+			const auto third = *change->Lookup(table, 1, EncodePrimaryKey(int64_t(3)));
+			change->BeginStatement();
+			DataChunk value;
+			value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+			FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(99);
+			change->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&first, 1});
+			DataChunk empty;
+			change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&third, 1});
+			change->FinishStatement();
+			REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+		}
+		auto old = domain.CaptureSnapshot();
+		auto head = EncodeTabletMetadata(old->TabletHead(table, 1));
+		const auto location = old->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location;
+		const auto baseline = manager.GetUsedMemory();
+		{
+			auto relocation = domain.Begin();
+			relocation->BeginStatement();
+			CompactionOptions limits;
+			limits.max_groups = 2;
+			std::stop_source stop;
+			limits.stop_token = stop.get_token();
+			const std::array<RowGroupId, 2> selected {1, 3};
+			const auto stats = relocation->StageBaseRelocation(table, 1, selected, limits);
+			REQUIRE(stats.row_groups == 2);
+			REQUIRE(stats.rows == 2);
+			REQUIRE(stats.pending_sources == 0);
+			REQUIRE(stats.files == (mode == 1 || mode == 4 ? 2 : 1));
+			relocation->FinishStatement();
+			output = relocation->BaseFiles(table, 1, 1).back();
+			auto prepared = relocation->PrepareCommit();
+			if (mode == 2) {
+				auto newer = domain.Begin();
+				newer->BeginStatement();
+				DataChunk value;
+				value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+				FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(100);
+				const auto first = *newer->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+				newer->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&first, 1});
+				newer->FinishStatement();
+				REQUIRE(Commit(*newer).state == CommitState::COMMITTED);
+				head = EncodeTabletMetadata(domain.CaptureSnapshot()->TabletHead(table, 1));
+			}
+			if (mode == 3) {
+				stop.request_stop();
+			}
+			REQUIRE(relocation->Commit(*prepared).state == (rejected ? CommitState::REJECTED : CommitState::COMMITTED));
+			if (rejected) {
+				relocation->Rollback();
+			}
+		}
+		REQUIRE(manager.GetUsedMemory() == baseline);
+		auto current = domain.CaptureSnapshot();
+		REQUIRE(EncodeTabletMetadata(current->TabletHead(table, 1)) == head);
+		REQUIRE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location == location);
+		REQUIRE(current->GetPendingBaseBytes() == 0);
+		for (RowGroupId id : {1, 3}) {
+			REQUIRE(EncodeRowGroup(current->RowGroup(table, 1, id)) == EncodeRowGroup(old->RowGroup(table, 1, id)));
+		}
+		REQUIRE(current->Read(table, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() ==
+		        (mode == 2 ? 100 : 99));
+		REQUIRE(current->Read(table, 1, 3, 0, 1, BOTH).data.size() == 0);
+		REQUIRE(old->Read(table, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 99);
+		REQUIRE(current->BaseFiles(table, 1, 2).at(0) == old->BaseFiles(table, 1, 2).at(0));
+		if (rejected) {
+			REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, output.relative_locator)));
+			REQUIRE(current->BaseFiles(table, 1, 1).at(0) == shared);
+			return;
+		}
+		REQUIRE(current->BaseFiles(table, 1, 1).at(0) == output);
+		REQUIRE((current->BaseFiles(table, 1, 3).at(0) == output) == (mode != 1 && mode != 4));
+		BaseSegmentReader raw(fs, manager, root, output, {1, 1}, {{1, LogicalType::BIGINT}, {2, LogicalType::BIGINT}});
+		DataChunk stored;
+		raw.ReadRange(0, 1, stored);
+		REQUIRE(stored.GetValue(1, 0).GetValue<int64_t>() == 10);
+		BaseSegmentReader deleted_raw(fs, manager, root, current->BaseFiles(table, 1, 3).at(0), {3, 1},
+		                              {{1, LogicalType::BIGINT}, {2, LogicalType::BIGINT}});
+		deleted_raw.ReadRange(0, 1, stored);
+		REQUIRE(stored.GetValue(0, 0).GetValue<int64_t>() == 3);
+		REQUIRE(stored.GetValue(1, 0).GetValue<int64_t>() == 30);
+		REQUIRE(current->Read(table, 1, 1, 0, 1, BOTH).metrics.delta_records > 0);
+		REQUIRE(domain.Reclaim() == 0);
+	}
+	StorageDomain reopened(fs, manager, root, 1, options);
+	auto view = reopened.CaptureSnapshot();
+	REQUIRE(view->BaseFiles(table, 1, 1).at(0) == output);
+	REQUIRE(view->Read(table, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 99);
+	REQUIRE(view->Read(table, 1, 3, 0, 1, BOTH).data.size() == 0);
+	REQUIRE(reopened.Reclaim() >= 1);
+	if (mode != 1 && mode != 4) {
+		REQUIRE(fs.FileExists(fs.JoinPath(root, shared.relative_locator)));
+	}
+}
+
+TEST_CASE("Pure Base relocation rejects invalid sources and bounded admissions before publication",
+          "[rocks_base_relocation_guards]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	StorageDomain domain(fs, manager, TestCreatePath("base-relocation-guards"), 1, options);
+	const auto table = Seed(domain);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{1, 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	const std::array<RowGroupId, 1> selected {1};
+	const auto reject = [&](TableId target_table, TabletId tablet, std::span<const RowGroupId> groups,
+	                        const CompactionOptions &limits) {
+		const auto attempts = domain.Metrics().write_attempts;
+		const auto baseline = manager.GetUsedMemory();
+		{
+			auto relocation = domain.Begin();
+			relocation->BeginStatement();
+			REQUIRE_THROWS(relocation->StageBaseRelocation(target_table, tablet, groups, limits));
+			REQUIRE_THROWS(relocation->FinishStatement());
+			relocation->Rollback();
+		}
+		REQUIRE(domain.Metrics().write_attempts == attempts);
+		REQUIRE(manager.GetUsedMemory() == baseline);
+	};
+	reject(table, 1, selected, {});
+	REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes() == 146);
+	{
+		auto flush = domain.Begin();
+		flush->BeginStatement();
+		flush->StageBaseFlush(table, 1, selected);
+		flush->FinishStatement();
+		REQUIRE(Commit(*flush).state == CommitState::COMMITTED);
+	}
+	const auto source = domain.CaptureSnapshot()->BaseFiles(table, 1, 1).at(0);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{2, 20}});
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	reject(table, 1, {}, {});
+	reject(table + 1, 1, selected, {});
+	reject(table, 2, selected, {});
+	const std::array<RowGroupId, 2> duplicate {1, 1}, missing {1, 99}, mixed {1, 2};
+	CompactionOptions limits;
+	limits.max_groups = 2;
+	reject(table, 1, duplicate, limits);
+	reject(table, 1, missing, limits);
+	reject(table, 1, mixed, limits);
+	for (idx_t boundary = 0; boundary < 5; ++boundary) {
+		limits = {};
+		if (boundary == 0) {
+			limits.max_groups = 0;
+		} else if (boundary == 1) {
+			limits.max_workspace_bytes = 1;
+		} else if (boundary == 2) {
+			limits.max_input_bytes = 1;
+		} else if (boundary == 3) {
+			limits.max_write_batch_bytes = 1;
+		} else {
+			limits.mode = CompactionMode::kRewriteRows;
+		}
+		reject(table, 1, selected, limits);
+	}
+	std::stop_source stop;
+	stop.request_stop();
+	limits = {};
+	limits.stop_token = stop.get_token();
+	reject(table, 1, selected, limits);
+	REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1, 1).at(0) == source);
+	REQUIRE(domain.CaptureSnapshot()->Read(table, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
+}
+
+TEST_CASE("Pure relocation preserves a folded column alongside newer Delta and deleted physical slots",
+          "[rocks_base_relocation_fold]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("base-relocation-fold");
+	StorageDomain domain(fs, manager, root, 1);
+	TableId table;
+	const std::array<uint32_t, 3> columns {1, 2, 3};
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		auto definition = Definition();
+		definition.columns.push_back({3, LogicalType::BIGINT, true});
+		table = insert->CreateTable(definition);
+		DataChunk data;
+		data.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::BIGINT});
+		for (idx_t column = 0; column < 3; ++column) {
+			auto writer = FlatVector::Writer<int64_t>(data.data[column], 2);
+			writer.WriteValue(column == 0 ? 1 : column == 1 ? 10 : 1000);
+			writer.WriteValue(column == 0 ? 2 : column == 1 ? 20 : 2000);
+		}
+		insert->Stage(table, 1, MutationKind::INSERT, data, columns);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	{
+		auto flush = domain.Begin();
+		flush->BeginStatement();
+		flush->StageBaseFlush(table, 1, RowGroupId(1));
+		flush->FinishStatement();
+		REQUIRE(Commit(*flush).state == CommitState::COMMITTED);
+	}
+	const auto update = [&](uint32_t column, int64_t value, bool remove_second) {
+		auto transaction = domain.Begin();
+		const auto first = *transaction->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+		const auto second = *transaction->Lookup(table, 1, EncodePrimaryKey(int64_t(2)));
+		transaction->BeginStatement();
+		DataChunk data;
+		data.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+		FlatVector::Writer<int64_t>(data.data[0], 1).WriteValue(value);
+		transaction->Stage(table, 1, MutationKind::UPDATE, data, {&column, 1}, {&first, 1});
+		if (remove_second) {
+			DataChunk empty;
+			transaction->Stage(table, 1, MutationKind::DELETE, empty, {}, {&second, 1});
+		}
+		transaction->FinishStatement();
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	};
+	update(2, 11, false);
+	{
+		auto fold = domain.Begin();
+		fold->BeginStatement();
+		REQUIRE(fold->StageCompaction(table, 1, 1).column_folds == 1);
+		fold->FinishStatement();
+		REQUIRE(Commit(*fold).state == CommitState::COMMITTED);
+	}
+	update(3, 1111, true);
+	auto old = domain.CaptureSnapshot();
+	REQUIRE(old->BaseFiles(table, 1, 1).size() == 2);
+	{
+		auto relocation = domain.Begin();
+		relocation->BeginStatement();
+		const std::array<RowGroupId, 1> selected {1};
+		REQUIRE(relocation->StageBaseRelocation(table, 1, selected).row_groups == 1);
+		relocation->FinishStatement();
+		REQUIRE(Commit(*relocation).state == CommitState::COMMITTED);
+	}
+	auto view = domain.CaptureSnapshot();
+	REQUIRE(view->BaseFiles(table, 1, 1).size() == 1);
+	for (const auto &snapshot : {std::cref(*old), std::cref(*view)}) {
+		auto logical = snapshot.get().Read(table, 1, 1, 0, 2, columns);
+		REQUIRE(logical.data.size() == 1);
+		REQUIRE(logical.data.GetValue(1, 0).GetValue<int64_t>() == 11);
+		REQUIRE(logical.data.GetValue(2, 0).GetValue<int64_t>() == 1111);
+		REQUIRE(logical.metrics.delta_records > 0);
+	}
+	BaseSegmentReader raw(fs, manager, root, view->BaseFiles(table, 1, 1).at(0), {1, 2},
+	                      {{1, LogicalType::BIGINT}, {2, LogicalType::BIGINT}, {3, LogicalType::BIGINT}});
+	DataChunk physical;
+	raw.ReadRange(0, 2, physical);
+	REQUIRE(physical.size() == 2);
+	REQUIRE(physical.GetValue(1, 0).GetValue<int64_t>() == 11);
+	REQUIRE(physical.GetValue(2, 0).GetValue<int64_t>() == 1000);
+	REQUIRE(physical.GetValue(0, 1).GetValue<int64_t>() == 2);
+}
+
 TEST_CASE("One Base flush task packs complete RGs and atomically owns every output file", "[rocks_base_flush_groups]") {
 	bool split = false, target = false, compressed = false, exhausted = false, conflict = false;
 	SECTION("multiple RGs share one file") {

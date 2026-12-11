@@ -6,6 +6,10 @@
 
 ### 当前实施记录
 
+- 2026-12-11 T6有界纯搬迁Native入口通过：StageBaseRelocation复用原WriteBaseGroups/BaseSegmentWriter多RG输出和base-only来源替换、F引用及GC证明；同表同tablet已sealed完整外置RG按L1目标/硬上限打包，不吸收Delta/bitmap，不改变原RG/ordinal/PK、原页目录或72字节tablet head。未选中兄弟RG继续使用旧共享文件，pending/不存在/重复/混合来源、输入/工作区/任务额度与初始取消拒绝；并发修改或prepare后取消整任务REJECTED并清私有文件。已有列折叠Base与较新Delta及删除物理槽共存控制通过，原始新Base值与逻辑更新/删除分开验证；真实WAL追加前及durable sync后UNKNOWN重开分别保留旧/新引用，Delta语义与行重写区分。真实运行RED为旧pending-only转发对四种外置搬迁场景返回0而非2。实际公共头相关扩展/host/program目标闭包构建成功，冻结前后源码与产物一致，相邻89项通过、0跳过、18秒，见[证据](acceptance/storage_base_relocation_checkpoint.json)。原128MiB维护输入/写批及256MiB私有预算未扩大，当前仅显式Native入口；自动层级/碎片元数据与选择、数据重写多RG打包、较大RG/文件默认、硬背压/恢复及T8/T9仍未完成。1GiB/2GiB L1与原预算冲突已提出具体维护磁盘输出分额建议待用户确认，不能把未答复当批准；独立有界搬迁不依赖该答复，P0/P1继续。
+
+- T6有界纯搬迁入口启动：复用WriteBaseGroups、BaseSegmentWriter多RG目录及base-only原子来源替换；仅选择同表同tablet已sealed且无pending的完整外置RG，用L1目标/上限写出，复制Base层不吸收Delta/bitmap、不改RG/ordinal/PK、原head或行目录。私有/输入/任务预算保持，旧共享文件未选中兄弟RG继续有效，取消/并发冲突整任务不发布；先Native API缺失RED，再真实多文件并为一文件、原始Base值与Delta/bitmap独立、旧快照/重开/共享引用/回收及边界反例。新L1大文件预算与原256MiB私有/128MiB维护写批冲突已提出具体边界待用户确认，未答复前不放大；自动层级/碎片选择及数据重写多RG打包仍继续。本切片先定向与相邻，不重复全存储。
+
 - 2026-12-11 T5完整新RG文件切片通过：原row rewrite的物理批改为向同一BaseSegmentWriter连续Append，仅在新RG边界或任务结束Finish，删除旧compaction每批生成部分RG文件分支；原有界读取、bitmap/Delta吸收、原新RG选择/ordinal/PK重定位、synopsis、原子发布/退役和列折叠语义不变。完整新RG超过原文件/私有/任务上限则整任务失败，不能拆到另一个文件，也未扩大任何预算。真实RED为rewrite_batch_rows=2时5行新RG生成3文件而非1；现单RG跨批、多个新RG分别完整封口、硬上限拒绝、旧快照/重开及26/32MiB累计晚失败/取消均通过。未封口writer异常立即清理，晚失败控制验证已处理多个批次的PK字节且0残留，覆盖此前历史“生成私有文件后再rollback清理”的具体形态。实际扩展/测试依赖闭包构建完成，冻结源码/产物前后一致，相邻76项通过、0跳过、15秒，含事务/WAL/共享引用/回收/SQL，见[证据](acceptance/storage_rewrite_complete_rg_checkpoint.json)。本切片每个完整新RG一个文件仍是中间态，多RG共文件/1GiB输出预算适配及新RG默认尚未完成；T4/T7硬背压/恢复等与T6—T9继续，整体P0/P1未完成。
 
 - T5完整RG输出前置切片启动：检查硬背压入口时确认Commit已持有私有输出及事务预算，不能在那里无条件等待；等待仍须接原写入准入并给维护保留空间，当前不伪称完成。原row rewrite每个物理batch均Finish文件，违反已确认RG不可跨文件；先复用同一BaseSegmentWriter逐批Append，完整新RG才Finish，保持原物理读取批、bitmap吸收、PK及目录原子发布和原预算。多RG文件打包及1GiB文件与私有预算冲突仍需后续整体适配，不扩大预算。先原跨批删除/重写例断言新RG只有一个文件的真实RED，随后覆盖原维护宽表/累计晚失败/取消、PK/bitmap/旧快照/GC/SQL相邻；本切片不预定全存储重复。
@@ -298,6 +302,8 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 - [ ] 验证文件同步、引用提交、待落地来源退役每个故障窗口及队列饱和；提交。
 
 ### T5/T6：两种 compaction
+
+- [x] T6显式有界纯搬迁、多RG文件输出、原逻辑身份/head/Delta/bitmap保持，已有fold来源、局部共享引用、WAL/重开与相邻89项通过，见[证据](acceptance/storage_base_relocation_checkpoint.json)。自动层级/碎片元数据与选择和大文件预算仍开放。
 
 - [x] 行重写跨物理批连续写出完整新RG，原每批部分RG文件分支删除；硬上限/失败清理/重开和相邻76项通过，见[证据](acceptance/storage_rewrite_complete_rg_checkpoint.json)。多个完整RG共文件及大文件预算仍未完成。
 

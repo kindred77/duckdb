@@ -390,6 +390,8 @@ public:
 	                              const CompactionOptions &options = {});
 	BaseFlushStats StageBaseFlush(TableId table, TabletId tablet, std::span<const RowGroupId> row_groups,
 	                              const CompactionOptions &options = {});
+	BaseFlushStats StageBaseRelocation(TableId table, TabletId tablet, std::span<const RowGroupId> row_groups,
+	                                   const CompactionOptions &options = {});
 	void FinishStatement();
 	void AbortStatement();
 	bool HasWrites() const;

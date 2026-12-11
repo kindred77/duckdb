@@ -255,8 +255,14 @@ TEST_CASE("Dropped manifest queue conversion recovers from uncertain WAL cleanup
 	}
 }
 
-TEST_CASE("Compaction WAL faults recover manifest and absorbed Delta as one batch",
-          "[rocks_compaction][rocks_wal_fault]") {
+TEST_CASE("Compaction and relocation WAL faults preserve their distinct source semantics",
+          "[rocks_compaction][rocks_wal_fault][rocks_base_relocation_wal]") {
+	bool relocate = false;
+	SECTION("row rewrite absorbs the Delta") {
+	}
+	SECTION("pure relocation keeps the Delta") {
+		relocate = true;
+	}
 	for (auto mode : {FaultMode::BEFORE_APPEND, FaultMode::AFTER_DURABLE_SYNC}) {
 		DuckDB db(nullptr);
 		auto &fs = FileSystem::GetFileSystem(*db.instance);
@@ -264,7 +270,8 @@ TEST_CASE("Compaction WAL faults recover manifest and absorbed Delta as one batc
 		auto &allocator = manager.GetBufferAllocator();
 		auto fault = std::make_shared<WalFault>();
 		const auto native = Environment(fault);
-		const auto root = TestCreatePath(mode == FaultMode::BEFORE_APPEND ? "compact-wal-before" : "compact-wal-after");
+		const auto root = TestCreatePath(string(relocate ? "relocate-wal-" : "compact-wal-") +
+		                                 (mode == FaultMode::BEFORE_APPEND ? "before" : "after"));
 		TableId table;
 		CommitOutcome uncertain;
 		BaseFileRef file, old_file;
@@ -291,7 +298,12 @@ TEST_CASE("Compaction WAL faults recover manifest and absorbed Delta as one batc
 			REQUIRE(Commit(*update).state == CommitState::COMMITTED);
 			auto maintenance = domain.Begin();
 			maintenance->BeginStatement();
-			maintenance->StageCompaction(table, 1, 1, CompactionOptions {CompactionMode::kRewriteRows});
+			if (relocate) {
+				const std::array<RowGroupId, 1> selected {1};
+				maintenance->StageBaseRelocation(table, 1, selected);
+			} else {
+				maintenance->StageCompaction(table, 1, 1, CompactionOptions {CompactionMode::kRewriteRows});
+			}
 			maintenance->FinishStatement();
 			const auto output = *maintenance->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
 			file = maintenance->BaseFiles(table, 1, output.location.row_group_id).back();
@@ -324,7 +336,8 @@ TEST_CASE("Compaction WAL faults recover manifest and absorbed Delta as one batc
 			REQUIRE(outcome.state == CommitState::COMMITTED);
 			REQUIRE(snapshot->BaseFiles(table, 1, current_group).size() == 1);
 			REQUIRE(snapshot->BaseFiles(table, 1, current_group)[0] == file);
-			REQUIRE(result.metrics.delta_records == 0);
+			REQUIRE((result.metrics.delta_records > 0) == relocate);
+			REQUIRE((current_group == 1) == relocate);
 			REQUIRE(reopened.Reclaim() == 1);
 			REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, old_file.relative_locator)));
 		}
