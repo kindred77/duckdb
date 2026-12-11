@@ -1,0 +1,92 @@
+{
+  "baseline_commit": "b2ab85669d9af762e84337c1effe32d516fb9650",
+  "owned_source_sha256": {
+    "src/include/duckdb/optimizer/filter_pushdown.hpp": "03f1d70753efaa6c4291b5fea75c07463b4ac2b0e29dad5c7ca1e4cf18b183e3",
+    "src/optimizer/filter_pushdown.cpp": "9553edae2fc66b0996574268f2a20d96bce7a332869e95a002b0c84366255872",
+    "src/optimizer/filter_pushdown_guarantees.cpp": "c874096c19bd28c3b19442de7dcdc19fbc35124cfebb0c88966075a2d5f6e3ba",
+    "src/optimizer/pushdown/pushdown_filter_join.cpp": "ff056567c5356f514116fc7940094e17edb93990ad2a37b4086d57401258376b",
+    "test/optimizer/cbo_fragments.cpp": "d296d40f6f1be5d43cce90d48d8402dba178aca34d3f82c4d21ee6b9c53ec9ce"
+  },
+  "red": "Final five-mode behavior RED is red_build4/red_tests4: thirteen failed checks, no fixture exceptions. Test-only SFINAE helper used ordinary Rewrite when the new API was absent; same positive expectations. Earlier four-mode red_tests has nine failures. No production compatibility helper.",
+  "fixture_errors_excluded": [
+    "red_tests2 nested fixture causes Memo cycle",
+    "red_tests3 nested fixture pattern did not match",
+    "green_tests modes0/4 omitted ResolveOperatorTypes before candidate capture; native creates unresolved Filter by contract; corrected in green_tests2"
+  ],
+  "green": "One new C++ case/five modes; guarantees plus nonvolatile proof infer left pruning, unknown opacity and empty guarantees do not. Throw restores provider scope and leaves Memo unchanged. Projection child worker inherits callbacks. Four normal modes export parent and left input:8logical executions with optimization disabled, full results/NULLs; no new fixed costed physical replay. Every mode verifies ordinary Rewrite no longer calls providers.",
+  "validation": {
+    "identity_stable": true,
+    "source_count": 20529,
+    "runtime_count": 10,
+    "runtime_verification": "Configured ten runtime/runner inputs: full byte hashes before/after; dev/inode/size/mtime_ns/ctime_ns stable at every phase boundary",
+    "original_work_preserved": true,
+    "results": {
+      "native_filters": 0,
+      "final_controls": 0,
+      "public": 0,
+      "warnings": 0,
+      "serializer": 0,
+      "disabled": 0,
+      "verification_projection": 0,
+      "verify_column_bindings": 0,
+      "full_cbo": 1,
+      "distinct": 1,
+      "profitability": 1
+    },
+    "scope": "Native synchronous filter input callbacks, child inheritance, conservative unknown opacity and exception cleanup. Shared bounded native guarantee collector remains the sole inference implementation. Production relation-filter still uses full FilterRegion; Memo property derivation/dependency identity/local matching, Q16 completion, original plan gates and all Tasks8-10 remain open."
+  },
+  "counts": {
+    "green_tests2": [
+      "all tests passed in 0s",
+      "ran tests: 1 passed, 0 skipped in 0s"
+    ],
+    "native_filters": [
+      "all tests passed in 5s",
+      "ran tests: 26 passed, 0 skipped in 5s"
+    ],
+    "final_controls": [
+      "all tests passed in 7s",
+      "ran tests: 34 passed, 0 skipped in 7s"
+    ],
+    "public": [
+      "all tests passed in 2s",
+      "ran tests: 5 passed, 0 skipped in 2s"
+    ],
+    "warnings": [
+      "all tests passed in 2s",
+      "ran tests: 5 passed, 0 skipped in 2s"
+    ],
+    "serializer": [
+      "all tests passed in 2s",
+      "ran tests: 5 passed, 0 skipped in 2s"
+    ],
+    "disabled": [
+      "all tests passed in 1s",
+      "ran tests: 5 passed, 0 skipped in 1s"
+    ],
+    "verification_projection": [
+      "all tests passed in 11s",
+      "ran tests: 5 passed, 0 skipped in 11s"
+    ],
+    "verify_column_bindings": [
+      "all tests passed in 2s",
+      "ran tests: 5 passed, 0 skipped in 2s"
+    ],
+    "full_cbo": [
+      "ran tests: 711 passed, 1 failed, 0 skipped in 172s"
+    ],
+    "original_distinct": [
+      "ran tests: 22 passed, 1 failed, 0 skipped in 9s"
+    ],
+    "original_profitability": [
+      "ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+    ]
+  },
+  "limits": [
+    "No production CBO local-pattern switch or Memo guarantee/purity cache yet. Existing relation-filter full FilterRegion unchanged.",
+    "Q16 complete-search gate and original DISTINCT:431/AVG:38 remain red; later statements unverified.",
+    "No new cost/peak-memory/whole candidate-closure calibration. Full Task8/9/10, clean committed-tree independent build and final review remain open."
+  ],
+  "format": "Official format checker passes for five exact owned sources, --jobs1 --skip-typos (typos unavailable).",
+  "runtime_identity": "10 actual runtime/runner inputs byte-hashed before/after; mutation tokens stable at every phase; source_manifest binds mixed worktree including preserved original user work, not a clean branch proof."
+}

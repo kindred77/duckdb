@@ -1,0 +1,21 @@
+{
+  "identity_stable": true,
+  "source_count": 20529,
+  "runtime_count": 10,
+  "runtime_verification": "Configured ten runtime/runner inputs: full byte hashes before/after; dev/inode/size/mtime_ns/ctime_ns stable at every phase boundary",
+  "original_work_preserved": true,
+  "results": {
+    "native_filters": 0,
+    "final_controls": 0,
+    "public": 0,
+    "warnings": 0,
+    "serializer": 0,
+    "disabled": 0,
+    "verification_projection": 0,
+    "verify_column_bindings": 0,
+    "full_cbo": 1,
+    "distinct": 1,
+    "profitability": 1
+  },
+  "scope": "Native synchronous filter input callbacks, child inheritance, conservative unknown opacity and exception cleanup. Shared bounded native guarantee collector remains the sole inference implementation. Production relation-filter still uses full FilterRegion; Memo property derivation/dependency identity/local matching, Q16 completion, original plan gates and all Tasks8-10 remain open."
+}

@@ -12,6 +12,7 @@
 #include "duckdb/optimizer/projection_pullup.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/optimizer/filter_pullup.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/optimizer/multi_stage_aggregate_rewriter.hpp"
@@ -711,5 +712,127 @@ TEST_CASE("Opaque fragment layouts cannot provide cardinality or become physical
 	PhysicalPlanGenerator generator(*con.context);
 	CHECK_THROWS_WITH(generator.Plan(std::move(fragment->GetPlan()->children[0])),
 	                  Catch::Contains("opaque native fragment input"));
+	con.Rollback();
+}
+
+TEST_CASE("Native filter input properties infer above opaque groups and are scoped across failures",
+          "[cbo][cbo_filter_input_properties]") {
+	const auto mode = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3), idx_t(4));
+	CAPTURE(mode);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE input_props_l(k INTEGER); INSERT INTO input_props_l VALUES "
+	                          "(1),(8),(9),(NULL); CREATE TABLE input_props_r(k INTEGER); "
+	                          "INSERT INTO input_props_r VALUES (1),(8),(9),(NULL)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT l.k FROM input_props_l l SEMI JOIN "
+	                  "(SELECT k FROM input_props_r WHERE k>=8) r ON l.k=r.k");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	while (mode != 4 && planner.plan->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		REQUIRE(planner.plan->children.size() == 1);
+		auto child = std::move(planner.plan->children[0]);
+		planner.plan = std::move(child);
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, 100000);
+	auto join_pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_COMPARISON_JOIN,
+	                                       {MemoPattern::CreateGroupPattern(), MemoPattern::CreateGroupPattern()});
+	auto pattern = mode == 4
+	                   ? MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION, {join_pattern})
+	                   : join_pattern;
+	auto bindings = FragmentBindings(memo, root, budget, pattern);
+	REQUIRE(bindings.size() == 1);
+	auto make_fragment = [&]() {
+		return NativeRuleFragment::CopyBinding(memo, bindings[0], budget, *planner.binder, mode == 4 ? 4 : 3);
+	};
+	auto fragment = make_fragment();
+	REQUIRE(fragment);
+	auto &input_join = mode == 4 ? *fragment->GetPlan()->children[0] : *fragment->GetPlan();
+	optional_ptr<LogicalOperator> left = *input_join.children[0];
+	optional_ptr<LogicalOperator> right = *input_join.children[1];
+	idx_t guarantee_calls = 0;
+	idx_t volatility_calls = 0;
+	auto guarantees = [&](LogicalOperator &op, const BoundColumnRefExpression &column,
+	                      vector<unique_ptr<Expression>> &result) {
+		guarantee_calls++;
+		if (mode == 3) {
+			throw InvalidInputException("input properties interrupted");
+		}
+		if (&op != right.get()) {
+			return false;
+		}
+		REQUIRE(op.GetColumnBindings() == vector<ColumnBinding> {column.Binding()});
+		if (mode != 2) {
+			auto filter = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHANOREQUALTO,
+			                                                       Value::INTEGER(8));
+			result.push_back(filter->ToExpression(column));
+		}
+		return true;
+	};
+	auto volatility = [&](const LogicalOperator &op) -> optional<bool> {
+		volatility_calls++;
+		if (&op == left.get() && mode != 1) {
+			return false;
+		}
+		return nullopt;
+	};
+	Optimizer optimizer(*planner.binder, *con.context);
+	FilterPushdown pushdown(optimizer, FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
+	const auto version = memo.GetVersion();
+	if (mode == 3) {
+		CHECK_THROWS_WITH(pushdown.RewriteWithProperties(std::move(fragment->GetPlan()), guarantees, volatility),
+		                  Catch::Contains("input properties interrupted"));
+		CHECK(guarantee_calls > 0);
+		CHECK(memo.GetVersion() == version);
+	} else {
+		fragment->GetPlan() = pushdown.RewriteWithProperties(std::move(fragment->GetPlan()), guarantees, volatility);
+		CHECK(guarantee_calls > 0);
+		auto &join = mode == 4 ? *fragment->GetPlan()->children[0] : *fragment->GetPlan();
+		CHECK((join.children[0]->type == LogicalOperatorType::LOGICAL_FILTER) == (mode == 0 || mode == 4));
+		if (mode != 2) {
+			CHECK(volatility_calls > 0);
+		}
+		fragment->GetPlan()->ResolveOperatorTypes();
+		auto candidate = fragment->CreateCandidatePlan();
+		REQUIRE(candidate);
+		auto inserted = memo.InsertEquivalentPlan(root, std::move(*candidate));
+		REQUIRE(inserted);
+		REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+		auto join_plan = memo.ExtractLogicalPlan(inserted->expression, *planner.binder, budget);
+		auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(join_plan)));
+		REQUIRE_NO_FAIL(*actual);
+		REQUIRE(CHECK_COLUMN(actual, 0, {8, 9}));
+		auto join_expression = inserted->expression;
+		if (mode == 4) {
+			join_expression = memo.GetRepresentativeExpressionId(memo.GetChildGroups(join_expression)[0]);
+		}
+		auto child_group = memo.GetChildGroups(join_expression)[0];
+		auto input = memo.ExtractLogicalPlan(child_group, *planner.binder, budget);
+		auto input_rows = con.Query(make_uniq<LogicalPlanStatement>(std::move(input)));
+		REQUIRE_NO_FAIL(*input_rows);
+		if (mode == 0 || mode == 4) {
+			REQUIRE(CHECK_COLUMN(input_rows, 0, {8, 9}));
+		} else {
+			REQUIRE(CHECK_COLUMN(input_rows, 0, {1, 8, 9, Value()}));
+		}
+	}
+	// A later ordinary rewrite must not consult the expired property provider.
+	auto previous_guarantees = guarantee_calls;
+	auto previous_volatility = volatility_calls;
+	SearchBudget fresh_budget(*con.context, 10000);
+	auto fresh_bindings = FragmentBindings(memo, root, fresh_budget, pattern);
+	REQUIRE_FALSE(fresh_bindings.empty());
+	auto fresh =
+	    NativeRuleFragment::CopyBinding(memo, fresh_bindings[0], fresh_budget, *planner.binder, mode == 4 ? 4 : 3);
+	REQUIRE(fresh);
+	fresh->GetPlan() = pushdown.Rewrite(std::move(fresh->GetPlan()));
+	CHECK(guarantee_calls == previous_guarantees);
+	CHECK(volatility_calls == previous_volatility);
+	auto &fresh_join = mode == 4 ? *fresh->GetPlan()->children[0] : *fresh->GetPlan();
+	CHECK(fresh_join.children[0]->type != LogicalOperatorType::LOGICAL_FILTER);
 	con.Rollback();
 }

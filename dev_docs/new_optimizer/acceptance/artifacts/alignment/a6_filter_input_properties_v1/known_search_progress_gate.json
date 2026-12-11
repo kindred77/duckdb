@@ -1,0 +1,8 @@
+{
+  "test": "cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root",
+  "result": "FAILED: original300k budget still exhausted; fixed result/root checks passed",
+  "full_cbo_passed": 711,
+  "full_cbo_failed": 1,
+  "full_cbo_skipped": 0,
+  "not_closed": "Q16 complete product search and full A5/A6"
+}

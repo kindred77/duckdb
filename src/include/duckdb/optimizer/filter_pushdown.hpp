@@ -10,8 +10,10 @@
 
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/rule.hpp"
+#include <functional>
 
 namespace duckdb {
 
@@ -19,10 +21,16 @@ class LogicalComparisonJoin;
 class LogicalGet;
 class LogicalWindow;
 class Optimizer;
+class BoundColumnRefExpression;
 
 class FilterPushdown {
 public:
 	enum class ProjectionMode : uint8_t { ALLOW_COMPUTED_EXPRESSIONS, PRESERVE_COMPUTED_EXPRESSIONS };
+	//! Return true to supply sound key constraints instead of traversing this input.
+	using InputFilterCallback =
+	    std::function<bool(LogicalOperator &, const BoundColumnRefExpression &, vector<unique_ptr<Expression>> &)>;
+	//! False certifies the whole input; nullopt delegates, with opaque extensions remaining unproven.
+	using InputVolatilityCallback = std::function<optional<bool>(const LogicalOperator &)>;
 
 	explicit FilterPushdown(Optimizer &optimizer,
 	                        ProjectionMode projection_mode = ProjectionMode::ALLOW_COMPUTED_EXPRESSIONS);
@@ -32,6 +40,12 @@ public:
 
 	//! Perform ordinary filter pushdown
 	unique_ptr<LogicalOperator> Rewrite(unique_ptr<LogicalOperator> op);
+	//! Callbacks and their inheritance by child workers are limited to this synchronous rewrite.
+	unique_ptr<LogicalOperator> RewriteWithProperties(unique_ptr<LogicalOperator> op, InputFilterCallback filters,
+	                                                  InputVolatilityCallback volatility);
+	//! Append sound key constraints; bounded inference does not prove that no other constraints exist.
+	static void CollectGuaranteedFilters(LogicalOperator &op, const BoundColumnRefExpression &column,
+	                                     vector<unique_ptr<Expression>> &result, InputFilterCallback inputs = {});
 	//! Return a reference to the client context (from the optimizer)
 	ClientContext &GetContext();
 
@@ -66,6 +80,7 @@ public:
 
 private:
 	struct CTEFilterState;
+	struct InputProperties;
 	class CTEFilterRewriter;
 	FilterPushdown(const FilterPushdown &parent, ProjectionMode projection_mode);
 	FilterPushdown CreateChildPushdown() const;
@@ -76,6 +91,10 @@ private:
 	ProjectionMode projection_mode;
 	//! Owned by the named later entrypoint; child workers inherit it automatically.
 	optional_ptr<CTEFilterState> cte_state;
+	optional_ptr<const InputProperties> input_properties;
+	bool CollectInputFilters(LogicalOperator &op, const BoundColumnRefExpression &column,
+	                         vector<unique_ptr<Expression>> &result) const;
+	bool InputHasVolatileExpressions(const LogicalOperator &op) const;
 
 	vector<unique_ptr<Filter>> filters;
 	//! A child worker may retain proof that its complete input is nonvolatile. Other workers start uncertified.

@@ -1,0 +1,5 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_filter_input_properties]'], workers=1, retry=0, max_retries=0, batch_size=1, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+.................................................. [100%]
+all tests passed in 0s
+ran tests: 1 passed, 0 skipped in 0s

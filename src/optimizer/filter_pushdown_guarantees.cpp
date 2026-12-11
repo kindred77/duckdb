@@ -56,6 +56,8 @@ static void AddColumnFilters(const Expression &filter, const BoundColumnRefExpre
 
 class GuaranteedFilterSearch {
 public:
+	explicit GuaranteedFilterSearch(FilterPushdown::InputFilterCallback inputs_p = {}) : inputs(std::move(inputs_p)) {
+	}
 	//! Adds constraints on `column` that every row of `op` passes
 	void Collect(LogicalOperator &op, const BoundColumnRefExpression &column, vector<unique_ptr<Expression>> &result);
 
@@ -69,6 +71,7 @@ private:
 	//! Limit operator visits per key: equality paths may revisit subtrees. Exhaustion only skips further inference.
 	static constexpr idx_t MAX_SEARCH_STEPS = 256;
 	idx_t steps = 0;
+	FilterPushdown::InputFilterCallback inputs;
 };
 
 void GuaranteedFilterSearch::FollowColumn(LogicalOperator &child, const BoundColumnRefExpression &source,
@@ -92,6 +95,16 @@ void GuaranteedFilterSearch::Collect(LogicalOperator &op, const BoundColumnRefEx
                                      vector<unique_ptr<Expression>> &result) {
 	if (++steps > MAX_SEARCH_STEPS) {
 		return;
+	}
+	if (inputs) {
+		vector<unique_ptr<Expression>> supplied;
+		if (inputs(op, column, supplied)) {
+			for (auto &filter : supplied) {
+				D_ASSERT(filter);
+				AddColumnFilters(*filter, column, result);
+			}
+			return;
+		}
 	}
 	auto &binding = column.Binding();
 	switch (op.type) {
@@ -230,6 +243,12 @@ void GuaranteedFilterSearch::CollectJoinFilters(LogicalComparisonJoin &join, con
 
 } // namespace
 
+void FilterPushdown::CollectGuaranteedFilters(LogicalOperator &op, const BoundColumnRefExpression &column,
+                                              vector<unique_ptr<Expression>> &result, InputFilterCallback inputs) {
+	GuaranteedFilterSearch search(std::move(inputs));
+	search.Collect(op, column, result);
+}
+
 bool FilterPushdown::IsMarkFilter(const LogicalComparisonJoin &join, const Expression &filter) {
 	auto column = PlainColumn(filter);
 	return join.join_type == JoinType::MARK && join.children.size() == 2 && column &&
@@ -240,19 +259,25 @@ vector<unique_ptr<Expression>> FilterPushdown::GenerateJoinFilters(LogicalCompar
 	D_ASSERT(join.children.size() == 2);
 	// the filters on the join keys that every right row passes
 	vector<unique_ptr<Expression>> right_filters;
+	InputFilterCallback inputs;
+	if (input_properties) {
+		inputs = [&](LogicalOperator &op, const BoundColumnRefExpression &column,
+		             vector<unique_ptr<Expression>> &result) {
+			return CollectInputFilters(op, column, result);
+		};
+	}
 	for (auto &condition : join.conditions) {
 		if (!IsEquality(condition)) {
 			continue;
 		}
 		auto right_key = PlainColumn(condition.GetRHS());
 		if (right_key && HasBinding(*join.children[1], right_key->Binding())) {
-			GuaranteedFilterSearch search;
-			search.Collect(*join.children[1], *right_key, right_filters);
+			CollectGuaranteedFilters(*join.children[1], *right_key, right_filters, inputs);
 		}
 	}
 
 	// Inferred pruning must not change which left rows reach volatile expressions.
-	if (right_filters.empty() || (!input_is_nonvolatile && HasVolatileExpressionsIgnoringError(*join.children[0]))) {
+	if (right_filters.empty() || (!input_is_nonvolatile && InputHasVolatileExpressions(*join.children[0]))) {
 		return {};
 	}
 

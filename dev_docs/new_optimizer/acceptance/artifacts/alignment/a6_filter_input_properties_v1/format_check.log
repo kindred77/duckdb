@@ -1,0 +1,7 @@
+Checking files listed in .superpowers/sdd/gporca_alignment_a5_a6_plan/filter_input_properties_v1/format_files.txt
+src/include/duckdb/optimizer/filter_pushdown.hpp
+src/optimizer/filter_pushdown.cpp
+src/optimizer/filter_pushdown_guarantees.cpp
+src/optimizer/pushdown/pushdown_filter_join.cpp
+test/optimizer/cbo_fragments.cpp
+Passed format-check

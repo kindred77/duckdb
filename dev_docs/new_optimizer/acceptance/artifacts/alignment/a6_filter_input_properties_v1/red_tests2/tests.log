@@ -1,0 +1,162 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_filter_input_properties]'], workers=1, retry=0, max_retries=0, batch_size=1, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Native filter input properties infer above opaque groups and are scoped across failures
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:814
+    [90m811[0m  } else {
+    [90m812[0m      fragment->GetPlan() =
+    [90m813[0m          RewriteDeclaredInputs(pushdown, std::move(fragment->GetPlan()), guarantees, volatility, 0);
+  [31m>[0m [90m814[0m      CHECK(guarantee_calls > 0);
+    [90m815[0m      auto &join = mode == 4 ? *fragment->GetPlan()->children[0] : *fragment->GetPlan();
+    [90m816[0m      CHECK((join.children[0]->type == LogicalOperatorType::LOGICAL_FILTER) == (mode == 0 || mode == 4));
+    [90m817[0m      if (mode != 2) {
+0 > 0
+mode := 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:816
+    [90m813[0m      RewriteDeclaredInputs(pushdown, std::move(fragment->GetPlan()), guarantees, volatility, 0);
+    [90m814[0m  CHECK(guarantee_calls > 0);
+    [90m815[0m  auto &join = mode == 4 ? *fragment->GetPlan()->children[0] : *fragment->GetPlan();
+  [31m>[0m [90m816[0m  CHECK((join.children[0]->type == LogicalOperatorType::LOGICAL_FILTER) == (mode == 0 || mode == 4));
+    [90m817[0m  if (mode != 2) {
+    [90m818[0m      CHECK(volatility_calls > 0);
+    [90m819[0m  }
+false == true
+mode := 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:818
+    [90m815[0m  auto &join = mode == 4 ? *fragment->GetPlan()->children[0] : *fragment->GetPlan();
+    [90m816[0m  CHECK((join.children[0]->type == LogicalOperatorType::LOGICAL_FILTER) == (mode == 0 || mode == 4));
+    [90m817[0m  if (mode != 2) {
+  [31m>[0m [90m818[0m      CHECK(volatility_calls > 0);
+    [90m819[0m  }
+    [90m820[0m  auto candidate = fragment->CreateCandidatePlan();
+    [90m821[0m  REQUIRE(candidate);
+0 > 0
+mode := 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:838
+    [90m835[0m  auto input_rows = con.Query(make_uniq<LogicalPlanStatement>(std::move(input)));
+    [90m836[0m  REQUIRE_NO_FAIL(*input_rows);
+    [90m837[0m  if (mode == 0 || mode == 4) {
+  [31m>[0m [90m838[0m      REQUIRE(CHECK_COLUMN(input_rows, 0, {8, 9}));
+    [90m839[0m  } else {
+    [90m840[0m      REQUIRE(CHECK_COLUMN(input_rows, 0, {1, 8, 9, Value()}));
+    [90m841[0m  }
+false
+mode := 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:814
+    [90m811[0m  } else {
+    [90m812[0m      fragment->GetPlan() =
+    [90m813[0m          RewriteDeclaredInputs(pushdown, std::move(fragment->GetPlan()), guarantees, volatility, 0);
+  [31m>[0m [90m814[0m      CHECK(guarantee_calls > 0);
+    [90m815[0m      auto &join = mode == 4 ? *fragment->GetPlan()->children[0] : *fragment->GetPlan();
+    [90m816[0m      CHECK((join.children[0]->type == LogicalOperatorType::LOGICAL_FILTER) == (mode == 0 || mode == 4));
+    [90m817[0m      if (mode != 2) {
+0 > 0
+mode := 1
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:818
+    [90m815[0m  auto &join = mode == 4 ? *fragment->GetPlan()->children[0] : *fragment->GetPlan();
+    [90m816[0m  CHECK((join.children[0]->type == LogicalOperatorType::LOGICAL_FILTER) == (mode == 0 || mode == 4));
+    [90m817[0m  if (mode != 2) {
+  [31m>[0m [90m818[0m      CHECK(volatility_calls > 0);
+    [90m819[0m  }
+    [90m820[0m  auto candidate = fragment->CreateCandidatePlan();
+    [90m821[0m  REQUIRE(candidate);
+0 > 0
+mode := 1
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:814
+    [90m811[0m  } else {
+    [90m812[0m      fragment->GetPlan() =
+    [90m813[0m          RewriteDeclaredInputs(pushdown, std::move(fragment->GetPlan()), guarantees, volatility, 0);
+  [31m>[0m [90m814[0m      CHECK(guarantee_calls > 0);
+    [90m815[0m      auto &join = mode == 4 ? *fragment->GetPlan()->children[0] : *fragment->GetPlan();
+    [90m816[0m      CHECK((join.children[0]->type == LogicalOperatorType::LOGICAL_FILTER) == (mode == 0 || mode == 4));
+    [90m817[0m      if (mode != 2) {
+0 > 0
+mode := 2
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:807
+    [90m804[0m  FilterPushdown pushdown(optimizer, FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
+    [90m805[0m  const auto version = memo.GetVersion();
+    [90m806[0m  if (mode == 3) {
+  [31m>[0m [90m807[0m      CHECK_THROWS_WITH(RewriteDeclaredInputs(pushdown, std::move(fragment->GetPlan()), guarantees, volatility, 0),
+    [90m808[0m                        Catch::Contains("input properties interrupted"));
+    [90m809[0m      CHECK(guarantee_calls > 0);
+    [90m810[0m      CHECK(memo.GetVersion() == version);
+RewriteDeclaredInputs(pushdown, std::move(fragment->GetPlan()), guarantees, volatility, 0), Catch::Contains("input properties interrupted")
+mode := 3
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:809
+    [90m806[0m  if (mode == 3) {
+    [90m807[0m      CHECK_THROWS_WITH(RewriteDeclaredInputs(pushdown, std::move(fragment->GetPlan()), guarantees, volatility, 0),
+    [90m808[0m                        Catch::Contains("input properties interrupted"));
+  [31m>[0m [90m809[0m      CHECK(guarantee_calls > 0);
+    [90m810[0m      CHECK(memo.GetVersion() == version);
+    [90m811[0m  } else {
+    [90m812[0m      fragment->GetPlan() =
+0 > 0
+mode := 3
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:814
+    [90m811[0m  } else {
+    [90m812[0m      fragment->GetPlan() =
+    [90m813[0m          RewriteDeclaredInputs(pushdown, std::move(fragment->GetPlan()), guarantees, volatility, 0);
+  [31m>[0m [90m814[0m      CHECK(guarantee_calls > 0);
+    [90m815[0m      auto &join = mode == 4 ? *fragment->GetPlan()->children[0] : *fragment->GetPlan();
+    [90m816[0m      CHECK((join.children[0]->type == LogicalOperatorType::LOGICAL_FILTER) == (mode == 0 || mode == 4));
+    [90m817[0m      if (mode != 2) {
+0 > 0
+mode := 4
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:816
+    [90m813[0m      RewriteDeclaredInputs(pushdown, std::move(fragment->GetPlan()), guarantees, volatility, 0);
+    [90m814[0m  CHECK(guarantee_calls > 0);
+    [90m815[0m  auto &join = mode == 4 ? *fragment->GetPlan()->children[0] : *fragment->GetPlan();
+  [31m>[0m [90m816[0m  CHECK((join.children[0]->type == LogicalOperatorType::LOGICAL_FILTER) == (mode == 0 || mode == 4));
+    [90m817[0m  if (mode != 2) {
+    [90m818[0m      CHECK(volatility_calls > 0);
+    [90m819[0m  }
+false == true
+mode := 4
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:818
+    [90m815[0m  auto &join = mode == 4 ? *fragment->GetPlan()->children[0] : *fragment->GetPlan();
+    [90m816[0m  CHECK((join.children[0]->type == LogicalOperatorType::LOGICAL_FILTER) == (mode == 0 || mode == 4));
+    [90m817[0m  if (mode != 2) {
+  [31m>[0m [90m818[0m      CHECK(volatility_calls > 0);
+    [90m819[0m  }
+    [90m820[0m  auto candidate = fragment->CreateCandidatePlan();
+    [90m821[0m  REQUIRE(candidate);
+0 > 0
+mode := 4
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:818
+    [90m815[0m  auto &join = mode == 4 ? *fragment->GetPlan()->children[0] : *fragment->GetPlan();
+    [90m816[0m  CHECK((join.children[0]->type == LogicalOperatorType::LOGICAL_FILTER) == (mode == 0 || mode == 4));
+    [90m817[0m  if (mode != 2) {
+  [31m>[0m [90m818[0m      CHECK(volatility_calls > 0);
+    [90m819[0m  }
+    [90m820[0m  auto candidate = fragment->CreateCandidatePlan();
+    [90m821[0m  REQUIRE(candidate);
+{Unknown expression after the reported line}
+{"exception_type":"Invalid Input","exception_message":"Memo merge would create a cycle"}
+mode := 4
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+col0
+INTEGER
+[ Rows: 4]
+1
+8
+9
+NULL
+
+
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 13):
+
+[0/1] (0%): Native filter input properties infer above opaque groups and are scoped across failures
+[1/1] (100%): Native filter input properties infer above opaque groups and are scoped across failures took 0.139s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Native filter input properties infer above opaque groups and are scoped across failures"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 1 failed, 0 skipped in 0s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Native filter input properties infer above opaque groups and are scoped across failures"'

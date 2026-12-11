@@ -1,0 +1,42 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_filter_input_properties]'], workers=1, retry=0, max_retries=0, batch_size=1, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Native filter input properties infer above opaque groups and are scoped across failures
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:720
+    [90m718[0m  TEST_CASE("Native filter input properties infer above opaque groups and are scoped across failures",
+    [90m719[0m            "[cbo][cbo_filter_input_properties]") {
+  [31m>[0m [90m720[0m      const auto mode = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3), idx_t(4));
+    [90m721[0m      CAPTURE(mode);
+    [90m722[0m      DuckDB db(nullptr);
+    [90m723[0m      Connection con(db);
+{Unknown expression after the reported line}
+{"exception_type":"INTERNAL","exception_message":"Memo output type count mismatch","stack_trace_pointers":"97342292707325;97342292707448;97342292723701;97342269782664;97342304623924;134619356570463;134619365618090;134619365762995;134619365846833;134619365903951;134619365906302;134619365909078;134619211923217;97342296603714;97342296605282;97342297359347;97342299299094;97342299301365;97342299311676;97342298930720;97342298926680;97342298953669;97342298956094;97342298974400;97342298974910;97342298975074;97342271737441;97342271798394;97342271804296;97342271806582;97342271812904;97342271671865;134626932859338;134626932859531;97342271673349"}
+mode := 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:720
+    [90m718[0m  TEST_CASE("Native filter input properties infer above opaque groups and are scoped across failures",
+    [90m719[0m            "[cbo][cbo_filter_input_properties]") {
+  [31m>[0m [90m720[0m      const auto mode = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3), idx_t(4));
+    [90m721[0m      CAPTURE(mode);
+    [90m722[0m      DuckDB db(nullptr);
+    [90m723[0m      Connection con(db);
+{Unknown expression after the reported line}
+{"exception_type":"INTERNAL","exception_message":"Memo output type count mismatch","stack_trace_pointers":"97342292707325;97342292707448;97342292723701;97342269782664;97342304623924;134619356570463;134619365618090;134619365762995;134619365846833;134619365903951;134619365906302;134619365909078;134619211923217;97342296603714;97342296605282;97342297359347;97342299299094;97342299301365;97342299311676;97342298930720;97342298926680;97342298953669;97342298956094;97342298974400;97342298974910;97342298975074;97342271737441;97342271798394;97342271804296;97342271806582;97342271812904;97342271671865;134626932859338;134626932859531;97342271673349"}
+mode := 4
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 2):
+
+[0/1] (0%): Native filter input properties infer above opaque groups and are scoped across failures
+[1/1] (100%): Native filter input properties infer above opaque groups and are scoped across failures took 0.487s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Native filter input properties infer above opaque groups and are scoped across failures"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 1 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Native filter input properties infer above opaque groups and are scoped across failures"'

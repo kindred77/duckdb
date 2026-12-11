@@ -1,0 +1,5 @@
+src/include/duckdb/optimizer/filter_pushdown.hpp
+src/optimizer/filter_pushdown.cpp
+src/optimizer/filter_pushdown_guarantees.cpp
+src/optimizer/pushdown/pushdown_filter_join.cpp
+test/optimizer/cbo_fragments.cpp

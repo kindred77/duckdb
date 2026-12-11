@@ -1,0 +1,20 @@
+[1/15] Building CXX object src/optimizer/CMakeFiles/duckdb_optimizer.dir/ub_duckdb_optimizer.cpp.o
+[2/15] Building CXX object src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o
+In file included from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/ub_duckdb_optimizer_cbo.cpp:19:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp: In lambda function:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:2589:93: warning: ‘duckdb::NativePhysicalCandidateProvider::State::FinalizeStagedFilter(duckdb::SearchCandidate&, duckdb::GroupExpressionId)::<lambda(const duckdb::CostContext&, duckdb::SearchBudget&, bool)>::<lambda(duckdb::unique_ptr<duckdb::Expression>&)>’ has a field ‘duckdb::{anonymous}::NativeCandidateWork& duckdb::NativePhysicalCandidateProvider::State::FinalizeStagedFilter(duckdb::SearchCandidate&, duckdb::GroupExpressionId)::<lambda(const duckdb::CostContext&, duckdb::SearchBudget&, bool)>::<lambda(duckdb::unique_ptr<duckdb::Expression>&)>::<work capture>’ whose type uses the anonymous namespace [-Wsubobject-linkage]
+ 2589 |                                             predicate, ExpressionClass::BOUND_COLUMN_REF, [&](unique_ptr<Expression> &node) {
+      |                                                                                             ^
+[3/15] Building CXX object src/optimizer/pushdown/CMakeFiles/duckdb_optimizer_pushdown.dir/ub_duckdb_optimizer_pushdown.cpp.o
+[4/15] Building CXX object src/optimizer/statistics/operator/CMakeFiles/duckdb_optimizer_statistics_op.dir/ub_duckdb_optimizer_statistics_op.cpp.o
+[5/15] Linking CXX static library src/libduckdb_static.a
+[6/15] Linking CXX shared library src/libduckdb.so
+[7/15] Building CXX object test/optimizer/CMakeFiles/test_optimizer.dir/ub_test_optimizer.cpp.o
+[8/15] Building CXX object test/optimizer/CMakeFiles/test_cbo_fragments.dir/ub_test_cbo_fragments.cpp.o
+[9/15] Linking CXX shared library extension/test/test.duckdb_extension
+[10/15] Linking CXX executable test/block_allocator_fault_injection
+[11/15] Linking CXX executable duckdb
+[12/15] Linking CXX shared library test/extension/loadable_extension_demo.duckdb_extension
+[13/15] Linking CXX shared library test/extension/duckdb_tests.duckdb_extension
+[14/15] Linking CXX shared library test/extension/explicit_extension_schema_alias.duckdb_extension
+[15/15] Linking CXX shared library test/extension/loadable_extension_demo_double.duckdb_extension

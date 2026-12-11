@@ -4,7 +4,6 @@
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
-#include "duckdb/planner/subquery/has_volatile_expressions.hpp"
 
 namespace duckdb {
 
@@ -28,7 +27,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownFilterJoin(unique_ptr<Logica
 		    [&](unique_ptr<Expression> right_filter) { right_filters.push_back(std::move(right_filter)); });
 		// The filtering MARK path must not prune the input to volatile right-side expressions.
 		if (!right_filters.empty() &&
-		    (join.join_type != JoinType::MARK || !HasVolatileExpressionsIgnoringError(*op->children[1]))) {
+		    (join.join_type != JoinType::MARK || !InputHasVolatileExpressions(*op->children[1]))) {
 			op->children[1] = AddLogicalFilter(std::move(op->children[1]), std::move(right_filters));
 		}
 	}

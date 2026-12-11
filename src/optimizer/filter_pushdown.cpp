@@ -9,10 +9,17 @@
 #include "duckdb/planner/operator/logical_window.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
+#include "duckdb/planner/logical_operator_visitor.hpp"
+#include "duckdb/planner/subquery/has_volatile_expressions.hpp"
 
 namespace duckdb {
 
 using Filter = FilterPushdown::Filter;
+
+struct FilterPushdown::InputProperties {
+	InputFilterCallback filters;
+	InputVolatilityCallback volatility;
+};
 
 FilterPushdown::FilterPushdown(Optimizer &optimizer, ProjectionMode projection_mode)
     : optimizer(optimizer), combiner(optimizer.context), projection_mode(projection_mode) {
@@ -21,6 +28,59 @@ FilterPushdown::FilterPushdown(Optimizer &optimizer, ProjectionMode projection_m
 FilterPushdown::FilterPushdown(const FilterPushdown &parent, ProjectionMode projection_mode)
     : FilterPushdown(parent.optimizer, projection_mode) {
 	cte_state = parent.cte_state;
+	input_properties = parent.input_properties;
+}
+
+unique_ptr<LogicalOperator> FilterPushdown::RewriteWithProperties(unique_ptr<LogicalOperator> op,
+                                                                  InputFilterCallback filters,
+                                                                  InputVolatilityCallback volatility) {
+	if (!filters || !volatility) {
+		throw InvalidInputException("Native filter input properties require both callbacks");
+	}
+	const InputProperties properties {std::move(filters), std::move(volatility)};
+	struct InputScope {
+		InputScope(optional_ptr<const InputProperties> &target_p, const InputProperties &properties)
+		    : target(target_p), previous(target_p) {
+			target = properties;
+		}
+		~InputScope() {
+			target = previous;
+		}
+		optional_ptr<const InputProperties> &target;
+		optional_ptr<const InputProperties> previous;
+	} scope(input_properties, properties);
+	return Rewrite(std::move(op));
+}
+
+bool FilterPushdown::CollectInputFilters(LogicalOperator &op, const BoundColumnRefExpression &column,
+                                         vector<unique_ptr<Expression>> &result) const {
+	return input_properties && input_properties->filters(op, column, result);
+}
+
+bool FilterPushdown::InputHasVolatileExpressions(const LogicalOperator &op) const {
+	if (!input_properties) {
+		return HasVolatileExpressionsIgnoringError(op);
+	}
+	auto declared = input_properties->volatility(op);
+	if (declared) {
+		return *declared;
+	}
+	if (op.type == LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR) {
+		return true;
+	}
+	bool is_volatile = false;
+	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expression) {
+		is_volatile = is_volatile || HasVolatileExpressionsIgnoringError(**expression);
+	});
+	if (is_volatile) {
+		return true;
+	}
+	for (auto &child : op.children) {
+		if (child && InputHasVolatileExpressions(*child)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 FilterPushdown FilterPushdown::CreateChildPushdown() const {

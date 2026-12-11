@@ -1,0 +1,9 @@
+# Scoped native filter input properties
+
+Synchronous callbacks supply native guaranteed key constraints and whole-input volatility proofs. Existing GuaranteedFilterSearch remains the one bounded inference implementation. Child workers inherit the scope; RAII restores it on normal and exceptional exit. Unknown extension opacity grants no purity. Ordinary Rewrite retains existing behavior.
+
+The authoritative five-mode behavior RED is red_build4/red_tests4 (13 checks). The temporary test-only SFINAE helper fell back to ordinary Rewrite on the old API; it is removed from final tests and never entered production. Earlier four-mode RED is red_tests (9 checks). Nested fixture errors in red_tests2 (cycle) and red_tests3 (pattern), and green_tests unresolved generated Filter types (modes0/4), are explicitly excluded. The corrected call resolves operator types before Memo capture, matching existing production use. All raw logs and relevant test sources are retained. source_manifest/red4_source_manifest bind final and authoritative RED inputs.
+
+Eight logical exports (four parent queries plus four left inputs) run with reoptimization disabled and check full rows/NULLs. They are not new fixed costed physical replays. Full CBO remains red only at the original Q16 completion requirement; original DISTINCT and AVG plan gates remain red. See result.json for actual counts and full remaining scope. No budget increase, rule disablement, coefficient or kernel changes.
+
+Historical drivers retain original scratch paths and are archived as .py.txt; they are provenance, not portable runnable acceptance commands. Ten runtime/runner inputs are byte-hashed before/after and mutation tokens checked at every phase. The source identity includes preserved unrelated user work; clean committed-tree build/test proof remains pending. Missing typos explicitly skipped by official formatter.
