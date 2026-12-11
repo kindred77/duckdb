@@ -171,14 +171,31 @@ inline idx_t ReclaimUnpublishedFiles(SnapshotCore &snapshot, idx_t &remaining) {
 				continue;
 			}
 		}
-		const auto present = ValidateUnpublishedBaseFile(domain.fs, domain.manager, domain.root, record.reference,
-		                                                 record.header, domain.BaseOptions());
+		const auto base = domain.fs.JoinPath(domain.root, "base");
+		bool present;
+		try {
+			present = ValidateUnpublishedBaseFile(domain.fs, domain.manager, domain.root, record.reference,
+			                                      record.header, domain.BaseOptions());
+		} catch (const IOException &) {
+			// An existing namespace cannot turn another IO error into a missing-file proof.
+			if (!domain.fs.CreateDirectoryExtended(base, {})) {
+				throw;
+			}
+			domain.fs.DirectorySync(domain.root);
+			present = ValidateUnpublishedBaseFile(domain.fs, domain.manager, domain.root, record.reference,
+			                                      record.header, domain.BaseOptions());
+		}
 		const auto path = domain.fs.JoinPath(domain.root, record.reference.relative_locator);
 		if (present) {
 			domain.fs.RemoveFile(path);
+		} else {
+			domain.fs.CreateDirectoryExtended(base, {});
 		}
-		const auto base = domain.fs.JoinPath(domain.root, "base");
-		domain.fs.DirectorySync(domain.fs.DirectoryExists(base) ? base : domain.root);
+		domain.fs.DirectorySync(base);
+		if (!present) {
+			// A prior failed repair may have left an unsynced parent entry across domain reopen.
+			domain.fs.DirectorySync(domain.root);
+		}
 		rocksdb::WriteBatch cleanup;
 		Check(cleanup.Delete(UnpublishedBaseKey(domain.catalog, object)));
 		{

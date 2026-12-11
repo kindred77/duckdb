@@ -37,7 +37,11 @@ enum class FaultMode : uint8_t {
 	PAUSE_AFTER_BASE_DIRECTORY_SYNC,
 	PAUSE_AFTER_BASE_CATALOG_SYNC,
 	PAUSE_BEFORE_BASE_REMOVE,
-	PAUSE_AFTER_BASE_REMOVE
+	PAUSE_AFTER_BASE_REMOVE,
+	PAUSE_BEFORE_BASE_HEADER_SYNC,
+	PAUSE_AFTER_BASE_HEADER_SYNC,
+	PAUSE_BEFORE_BASE_PAYLOAD_WRITE,
+	PAUSE_AFTER_BASE_PAYLOAD_WRITE
 };
 struct WalFault {
 	std::atomic<FaultMode> mode {FaultMode::NONE};
@@ -1503,18 +1507,57 @@ FaultMode LocalCheckpointPoint(const string &phase) {
 	}
 	throw InvalidInputException("Unknown local filesystem process checkpoint");
 }
+FaultMode CreationCheckpointPoint(const string &phase) {
+	if (phase == "before_header_sync") {
+		return FaultMode::PAUSE_BEFORE_BASE_HEADER_SYNC;
+	}
+	if (phase == "after_header_sync") {
+		return FaultMode::PAUSE_AFTER_BASE_HEADER_SYNC;
+	}
+	if (phase == "before_registration_append") {
+		return FaultMode::PAUSE_BEFORE_APPEND;
+	}
+	if (phase == "after_registration_sync") {
+		return FaultMode::PAUSE_AFTER_DURABLE_SYNC;
+	}
+	if (phase == "before_payload") {
+		return FaultMode::PAUSE_BEFORE_BASE_PAYLOAD_WRITE;
+	}
+	if (phase == "after_payload") {
+		return FaultMode::PAUSE_AFTER_BASE_PAYLOAD_WRITE;
+	}
+	throw InvalidInputException("Unknown Base creation process checkpoint");
+}
+
 class CheckpointLocalFileSystem final : public LocalFileSystem {
 public:
 	CheckpointLocalFileSystem(string root, std::shared_ptr<WalFault> fault)
 	    : root(NormalizeCheckpointPath(root)), fault(std::move(fault)) {
+	}
+	void Write(FileHandle &handle, void *buffer, int64_t bytes, idx_t offset) override {
+		const auto base = BaseObject(handle.GetPath());
+		if (base) {
+			output_object = *base;
+		}
+		const bool first = base && offset >= 64 && !payload_seen.exchange(true);
+		if (first) {
+			Pause(FaultMode::PAUSE_BEFORE_BASE_PAYLOAD_WRITE);
+		}
+		LocalFileSystem::Write(handle, buffer, bytes, offset);
+		if (first) {
+			++payload_writes;
+			Pause(FaultMode::PAUSE_AFTER_BASE_PAYLOAD_WRITE);
+		}
 	}
 	void FileSync(FileHandle &handle) override {
 		const auto base = BaseObject(handle.GetPath());
 		if (base) {
 			output_object = *base;
 			if (handle.GetFileSize() == 64) {
+				Pause(FaultMode::PAUSE_BEFORE_BASE_HEADER_SYNC);
 				LocalFileSystem::FileSync(handle);
 				++header_syncs;
+				Pause(FaultMode::PAUSE_AFTER_BASE_HEADER_SYNC);
 				return;
 			}
 			Pause(FaultMode::PAUSE_BEFORE_BASE_FILE_SYNC);
@@ -1526,6 +1569,19 @@ public:
 		}
 	}
 	void DirectorySync(Context &context, const string &directory) override {
+		if (armed.load() && NormalizeCheckpointPath(directory) == root && reject_catalog_sync.load()) {
+			++catalog_sync_failures;
+			throw IOException("Injected catalog parent directory sync failure");
+		}
+		if (armed.load() && NormalizeCheckpointPath(directory) == root + "/base" &&
+		    move_before_directory_sync.exchange(false)) {
+			bool empty = true;
+			if (!LocalFileSystem::ListFiles(context, directory, [&](const string &, bool) { empty = false; }) ||
+			    !empty) {
+				throw InternalException("Directory sync control requires its owned empty Base directory");
+			}
+			LocalFileSystem::MoveFile(context, directory, directory + ".sync-held");
+		}
 		LocalFileSystem::DirectorySync(context, directory);
 		if (!armed.load() || (!file_syncs.load() && !removes.load())) {
 			return;
@@ -1561,6 +1617,10 @@ public:
 		if (target) {
 			output_object = *base;
 			Pause(FaultMode::PAUSE_BEFORE_BASE_REMOVE);
+			if (replace_before_remove.exchange(false)) {
+				LocalFileSystem::MoveFile(context, path, path + ".remove-held");
+				LocalFileSystem::CreateDirectoryExtended(context, path, {});
+			}
 		}
 		LocalFileSystem::RemoveFile(context, path);
 		if (target) {
@@ -1571,9 +1631,15 @@ public:
 	std::atomic<uint64_t> private_cleanup_refusals {0};
 	std::atomic<bool> refuse_private_cleanup {false};
 	std::atomic<bool> hide_target_from_exists {false};
+	std::atomic<bool> replace_before_remove {false};
+	std::atomic<bool> move_before_directory_sync {false};
+	std::atomic<bool> reject_catalog_sync {false};
+	std::atomic<uint64_t> catalog_sync_failures {0};
 	std::atomic<uint64_t> removes {0};
 	std::atomic<ObjectId> target_object {0};
 	std::atomic<bool> armed {false};
+	std::atomic<bool> payload_seen {false};
+	std::atomic<uint64_t> payload_writes {0};
 	std::atomic<uint64_t> header_syncs {0}, file_syncs {0}, base_syncs {0}, catalog_syncs {0};
 	std::atomic<ObjectId> output_object {0};
 
@@ -1599,15 +1665,15 @@ private:
 	const string root;
 	std::shared_ptr<WalFault> fault;
 };
-void VerifyBaseProcess(FileSystem &fs, BufferManager &manager, const string &root, const string &proof,
-                       const string &verified, const string &phase) {
+void VerifyUnpublishedProcess(FileSystem &fs, BufferManager &manager, const string &root, const string &proof,
+                              const string &verified, const string &phase, const string &operation, bool registered) {
 	const auto lines = StringUtil::Split(ReadWalProcessProof(fs, proof), '\n');
 	REQUIRE(lines.size() >= 3);
 	REQUIRE(lines[2] == "paused");
 	const auto fields = StringUtil::Split(lines[1], ',');
 	REQUIRE(fields.size() == 8);
 	REQUIRE(fields[6] == phase);
-	REQUIRE(fields[7] == "base");
+	REQUIRE(fields[7] == operation);
 	const auto transaction = std::stoull(fields[0]), table = std::stoull(fields[1]), record = std::stoull(fields[2]);
 	const auto before = std::stoull(fields[3]), group_bytes = std::stoull(fields[4]);
 	const auto locator = ReadWalProcessProof(fs, proof + ".output.path");
@@ -1616,6 +1682,21 @@ void VerifyBaseProcess(FileSystem &fs, BufferManager &manager, const string &roo
 	REQUIRE(locator == BaseObjectLocator(object));
 	const auto path = fs.JoinPath(root, locator);
 	REQUIRE(fs.FileExists(path));
+	{
+		using namespace domain_detail;
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		const auto ownership = core->Get({}, UnpublishedBaseKey(1, object));
+		REQUIRE(ownership.has_value() == registered);
+		if (ownership) {
+			const auto value = DecodeUnpublishedBase(*ownership);
+			REQUIRE(value.reference.catalog_id == 1);
+			REQUIRE(value.reference.table_id == table);
+			REQUIRE(value.reference.object_id == object);
+			REQUIRE(value.tablet == 1);
+			REQUIRE(value.transaction == transaction);
+			REQUIRE_FALSE(value.discarded);
+		}
+	}
 	{
 		StorageDomain domain(fs, manager, root, 1);
 		const auto outcome = domain.ResolveCommit(transaction);
@@ -1643,14 +1724,15 @@ void VerifyBaseProcess(FileSystem &fs, BufferManager &manager, const string &roo
 			REQUIRE(rows.metrics.delta_records > 0);
 		}
 		view.reset();
-		REQUIRE(domain.Reclaim() == 1);
+		REQUIRE(domain.Reclaim() == (registered ? 1 : 0));
 		REQUIRE(domain.Reclaim() == 0);
-		REQUIRE_FALSE(fs.FileExists(path));
+		REQUIRE(fs.FileExists(path) == !registered);
 		REQUIRE_FALSE(domain.NeedsRecovery());
 	}
 	WriteWalProcessProof(fs, verified,
 	                     "status,receipt,pending_bytes,reclaimed,orphan_remains\nverified,REJECTED," +
-	                         std::to_string(before) + ",1,0\n");
+	                         std::to_string(before) + "," + std::to_string(registered ? 1 : 0) + "," +
+	                         std::to_string(registered ? 0 : 1) + "\n");
 }
 } // namespace
 
@@ -1672,7 +1754,7 @@ TEST_CASE("Base process checkpoints preserve pending data before publication",
 		LocalCheckpointPoint(phase);
 		if (action == "verify") {
 			REQUIRE_FALSE(verified.empty());
-			VerifyBaseProcess(plain, manager, root, proof, verified, phase);
+			VerifyUnpublishedProcess(plain, manager, root, proof, verified, phase, "base", true);
 			return;
 		}
 		REQUIRE(action == "write");
@@ -2430,4 +2512,270 @@ TEST_CASE("Unpublished cleanup never treats a false existence probe as proof tha
 	local.hide_target_from_exists = false;
 	auto core = make_shared_ptr<domain_detail::DomainCore>(fs, manager, root, 1, StorageOptions {}, backend);
 	REQUIRE(core->Get({}, domain_detail::UnpublishedBaseKey(1, output.object_id)).has_value() == corrupt);
+}
+
+TEST_CASE("Unpublished recovery preserves ownership across missing parents and actual removal or directory sync errors",
+          "[rocks_unpublished_fs_recovery][rocks_reclamation]") {
+	using namespace domain_detail;
+#ifdef _WIN32
+	const auto mode = GENERATE(0, 1, 2, 3, 4);
+#else
+	const auto mode = GENERATE(0, 1, 2, 3);
+#endif
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &plain = FileSystem::GetFileSystem(*host.instance);
+	const auto root = TestCreatePath("unpublished-fs-recovery-" + std::to_string(mode));
+	auto fault = std::make_shared<WalFault>();
+	CheckpointLocalFileSystem local(root, fault);
+	BoundFileSystem fs(local, host.instance->GetContext());
+	local.armed = true;
+	const auto backend = Environment(fault);
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	WalProcessFixture initial;
+	BaseFileRef output;
+	uint64_t creator;
+	{
+		StorageDomain domain(fs, manager, root, 1, options, backend);
+		initial = SeedWalProcess(domain, manager, "flush");
+		auto flush = domain.Begin();
+		flush->BeginStatement();
+		flush->StageBaseFlush(initial.table, 1, RowGroupId(1));
+		flush->FinishStatement();
+		output = flush->BaseFiles(initial.table, 1, 1).at(0);
+		auto prepared = flush->PrepareCommit();
+		creator = prepared->TransactionId();
+		fault->mode = FaultMode::BEFORE_APPEND;
+		REQUIRE(flush->Commit(*prepared).state == CommitState::UNKNOWN);
+	}
+	fault->mode = FaultMode::NONE;
+	const auto path = plain.JoinPath(root, output.relative_locator);
+	const auto base = plain.JoinPath(root, "base");
+	REQUIRE(plain.FileExists(path));
+	if (mode == 0 || mode == 3) {
+		plain.RemoveFile(path);
+		plain.DirectorySync(base);
+		bool empty = true;
+		REQUIRE(plain.ListFiles(base, [&](const string &, bool) { empty = false; }));
+		REQUIRE(empty);
+		plain.RemoveDirectoryExtended(base, {RemoveDirectoryMode::SINGLE});
+		plain.DirectorySync(root);
+		REQUIRE_FALSE(plain.DirectoryExists(base));
+	}
+	{
+		StorageDomain domain(fs, manager, root, 1, options, backend);
+		REQUIRE(domain.ResolveCommit(creator).state == CommitState::REJECTED);
+		local.armed = true;
+		local.target_object = output.object_id;
+		local.replace_before_remove = mode == 1;
+		local.move_before_directory_sync = mode == 2;
+		const auto attempts = domain.Metrics().write_attempts;
+		const auto root_syncs = local.catalog_syncs.load();
+		local.reject_catalog_sync = mode == 3;
+		unique_ptr<FileHandle> blocker;
+		if (mode == 4) {
+			blocker = plain.OpenFile(path, FileFlags::FILE_FLAGS_READ | FileLockType::WRITE_LOCK);
+		}
+		if (mode == 0) {
+			REQUIRE(domain.Reclaim() == 1);
+			REQUIRE(plain.DirectoryExists(base));
+			REQUIRE(local.catalog_syncs.load() > root_syncs);
+		} else {
+			REQUIRE_THROWS_MATCHES(domain.Reclaim(), std::exception,
+			                       ExceptionMatches(ExceptionType::IO, Catch::Contains("")));
+			REQUIRE(domain.Metrics().write_attempts == attempts);
+			local.reject_catalog_sync = false;
+			if (mode == 1) {
+				REQUIRE(plain.DirectoryExists(path));
+				REQUIRE(plain.FileExists(path + ".remove-held"));
+			} else if (mode == 2) {
+				REQUIRE_FALSE(plain.DirectoryExists(base));
+				REQUIRE(plain.DirectoryExists(base + ".sync-held"));
+				REQUIRE_FALSE(plain.FileExists(path));
+			} else if (mode == 3) {
+				REQUIRE(plain.DirectoryExists(base));
+				REQUIRE_FALSE(plain.FileExists(path));
+				REQUIRE(local.catalog_sync_failures.load() == 1);
+				REQUIRE(local.catalog_syncs.load() == root_syncs);
+			} else {
+				REQUIRE(plain.FileExists(path));
+				REQUIRE(local.catalog_syncs.load() == root_syncs);
+			}
+		}
+		REQUIRE_FALSE(domain.NeedsRecovery());
+		REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes() == initial.pending_before);
+		REQUIRE(WalProcessValue(*domain.CaptureSnapshot(), initial.table, 1) == 100);
+		REQUIRE(WalProcessValue(*domain.CaptureSnapshot(), initial.table, 3) == 30);
+		REQUIRE_FALSE(domain.CaptureSnapshot()->Lookup(initial.table, 1, EncodePrimaryKey(int64_t(2))));
+	}
+	local.armed = false;
+	if (mode == 1) {
+		plain.RemoveDirectoryExtended(path, {RemoveDirectoryMode::SINGLE});
+		plain.MoveFile(path + ".remove-held", path);
+		plain.DirectorySync(base);
+	}
+	if (mode == 2) {
+		plain.MoveFile(base + ".sync-held", base);
+		plain.DirectorySync(root);
+	}
+	{
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, options, backend);
+		REQUIRE(core->Get({}, UnpublishedBaseKey(1, output.object_id)).has_value() == (mode != 0));
+	}
+	StorageDomain reopened(fs, manager, root, 1, options, backend);
+	local.armed = true;
+	const auto before_retry = local.catalog_syncs.load();
+	REQUIRE(reopened.Reclaim() == (mode ? 1 : 0));
+	if (mode == 3) {
+		REQUIRE(local.catalog_syncs.load() > before_retry);
+	}
+	REQUIRE(reopened.Reclaim() == 0);
+	REQUIRE_FALSE(plain.FileExists(path));
+	REQUIRE(reopened.ResolveCommit(creator).state == CommitState::REJECTED);
+	auto view = reopened.CaptureSnapshot();
+	REQUIRE(view->GetPendingBaseBytes() == initial.pending_before);
+	REQUIRE(view->CatalogRecord(initial.record) == std::optional<string>("baseline"));
+	REQUIRE(WalProcessValue(*view, initial.table, 1) == 100);
+	REQUIRE(WalProcessValue(*view, initial.table, 3) == 30);
+	REQUIRE_FALSE(view->Lookup(initial.table, 1, EncodePrimaryKey(int64_t(2))));
+	for (int64_t key : {1, 3}) {
+		const auto row = view->Lookup(initial.table, 1, EncodePrimaryKey(key))->location;
+		REQUIRE(row.row_group_id == (key == 1 ? 1 : 2));
+		REQUIRE(row.ordinal == 0);
+	}
+	REQUIRE_FALSE(reopened.NeedsRecovery());
+}
+
+TEST_CASE("Base creation process checkpoints preserve registration ownership and original pending data",
+          "[rocks_base_creation_process_checkpoint][rocks_wal_fault]") {
+	const auto action = FileSystem::GetEnvVariable("DUCKDB_ROCKS_WAL_PROCESS_ACTION");
+	const auto phase = FileSystem::GetEnvVariable("DUCKDB_ROCKS_WAL_PROCESS_PHASE");
+	const auto operation = FileSystem::GetEnvVariable("DUCKDB_ROCKS_WAL_PROCESS_OPERATION");
+	const auto root = FileSystem::GetEnvVariable("DUCKDB_ROCKS_WAL_PROCESS_ROOT");
+	const auto proof = FileSystem::GetEnvVariable("DUCKDB_ROCKS_WAL_PROCESS_PROOF");
+	const auto verified = FileSystem::GetEnvVariable("DUCKDB_ROCKS_WAL_PROCESS_VERIFIED");
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &plain = FileSystem::GetFileSystem(*host.instance);
+	if (!action.empty()) {
+		REQUIRE(operation == "creation");
+		REQUIRE_FALSE(root.empty());
+		REQUIRE_FALSE(proof.empty());
+		CreationCheckpointPoint(phase);
+		if (action == "verify") {
+			const bool registered =
+			    phase == "after_registration_sync" || phase == "before_payload" || phase == "after_payload";
+			VerifyUnpublishedProcess(plain, manager, root, proof, verified, phase, "creation", registered);
+			return;
+		}
+		REQUIRE(action == "write");
+	} else {
+		REQUIRE(phase.empty());
+		REQUIRE(operation.empty());
+		REQUIRE(root.empty());
+		REQUIRE(proof.empty());
+		REQUIRE(verified.empty());
+	}
+	const vector<string> phases =
+	    action.empty() ? vector<string> {"before_header_sync",      "after_header_sync", "before_registration_append",
+	                                     "after_registration_sync", "before_payload",    "after_payload"}
+	                   : vector<string> {phase};
+	for (const auto &point_name : phases) {
+		const auto directory = action.empty() ? TestCreatePath("base-creation-process-" + point_name) : root;
+		auto fault = std::make_shared<WalFault>();
+		CheckpointLocalFileSystem local(directory, fault);
+		BoundFileSystem fs(local, host.instance->GetContext());
+		StorageOptions options;
+		options.rowgroup_max_rows = 2;
+		StorageDomain domain(fs, manager, directory, 1, options, Environment(fault));
+		const auto initial = SeedWalProcess(domain, manager, "flush");
+		auto candidate = domain.Begin();
+		candidate->BeginStatement();
+		const auto transaction = candidate->TransactionId();
+		const auto point = CreationCheckpointPoint(point_name);
+		std::atomic<uint64_t> checkpoints {0};
+		fault->checkpoint = [&](FaultMode observed) {
+			if (observed != point) {
+				throw InternalException("Unexpected Base creation checkpoint");
+			}
+			++checkpoints;
+			if (action.empty()) {
+				return;
+			}
+			const auto locator = BaseObjectLocator(local.output_object.load());
+			const auto bytes =
+			    plain.GetFileSize(*plain.OpenFile(plain.JoinPath(directory, locator), FileFlags::FILE_FLAGS_READ));
+			WriteWalProcessProof(plain, proof + ".output.path", locator);
+			WriteWalProcessProof(
+			    plain, proof + ".sync.csv",
+			    "header_syncs,payload_writes,file_syncs,base_directory_syncs,catalog_directory_syncs,file_bytes\n" +
+			        std::to_string(local.header_syncs.load()) + "," + std::to_string(local.payload_writes.load()) +
+			        "," + std::to_string(local.file_syncs.load()) + "," + std::to_string(local.base_syncs.load()) +
+			        "," + std::to_string(local.catalog_syncs.load()) + "," + std::to_string(bytes) + "\n");
+			WriteWalProcessProof(
+			    plain, proof,
+			    "transaction_id,table_id,catalog_object,pending_before,pending_group,output_group,phase,operation\n" +
+			        std::to_string(transaction) + "," + std::to_string(initial.table) + "," +
+			        std::to_string(initial.record) + "," + std::to_string(initial.pending_before) + "," +
+			        std::to_string(initial.pending_group) + ",1," + point_name + ",creation\npaused\n");
+		};
+		fault->mode = point;
+		local.armed = true;
+		auto publish = [&] {
+			candidate->StageBaseFlush(initial.table, 1, RowGroupId(1));
+			candidate->FinishStatement();
+			return Commit(*candidate);
+		};
+		if (!action.empty()) {
+			publish();
+			FAIL("External creation checkpoint returned without termination");
+		}
+		std::exception_ptr error;
+		CommitOutcome outcome {};
+		std::thread writer([&] {
+			try {
+				outcome = publish();
+			} catch (...) {
+				error = std::current_exception();
+			}
+		});
+		struct Join {
+			std::thread &thread;
+			std::shared_ptr<WalFault> fault;
+			~Join() {
+				fault->mode = FaultMode::NONE;
+				fault->Release();
+				if (thread.joinable()) {
+					thread.join();
+				}
+			}
+		} join {writer, fault};
+		bool reached;
+		{
+			std::unique_lock<std::mutex> guard(fault->pause_mutex);
+			reached = fault->pause_changed.wait_for(guard, std::chrono::seconds(3), [&] { return fault->paused; });
+		}
+		if (reached) {
+			REQUIRE(local.header_syncs.load() == (point_name == "before_header_sync" ? 0 : 1));
+			REQUIRE(local.payload_writes.load() == (point_name == "after_payload" ? 1 : 0));
+			REQUIRE(local.file_syncs.load() == 0);
+		}
+		fault->mode = FaultMode::NONE;
+		fault->Release();
+		writer.join();
+		local.armed = false;
+		if (error) {
+			std::rethrow_exception(error);
+		}
+		REQUIRE(reached);
+		REQUIRE(checkpoints.load() == 1);
+		REQUIRE(outcome.state == CommitState::COMMITTED);
+		REQUIRE(domain.ResolveCommit(transaction).state == CommitState::COMMITTED);
+		REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes() == initial.pending_before - initial.pending_group);
+		REQUIRE(WalProcessValue(*domain.CaptureSnapshot(), initial.table, 1) == 100);
+		REQUIRE(WalProcessValue(*domain.CaptureSnapshot(), initial.table, 3) == 30);
+		REQUIRE_FALSE(domain.CaptureSnapshot()->Lookup(initial.table, 1, EncodePrimaryKey(int64_t(2))));
+		REQUIRE_FALSE(domain.NeedsRecovery());
+	}
 }

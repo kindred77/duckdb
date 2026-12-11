@@ -594,3 +594,19 @@ python scripts/ci/run_rocksdb_process_recovery.py --duckdb build/yihudb-migratio
 归属消费提交前审查修正：LocalFileSystem::FileExists 在stat失败时也返回false，不能作为缺失证明。目标文件存在但exists探针返回false的真实控制已RED（正常文件残留却清掉I；损坏头未拒绝），现沿现有NULL_IF_NOT_EXISTS严格OpenFile，仅明确缺失返回false，其他打开错误保留归属；验证返回实际存在状态，删除不再重复依赖exists探针。缺失父目录/实际OS删除或目录同步报错仍需第三切片控制，不以当前父目录存在的缺失文件用例替代。
 
 - [x] P0-2/C8原ReclaimFiles归属消费、共享有界候选/原收据/严格文件身份与当前Windows恢复检查点；见[证据](acceptance/storage_unpublished_reclamation_checkpoint.json)。第二/三切片的缺目录、实际OS删除/同步错误、新登记内部kill和综合关闭仍未完成；下一步优先这些明确故障窗，不再重复已完成资源复用选型。
+
+## P0-2/C8 命名空间与 OS 错误恢复切片（2026-12-12）
+
+上一轮02823a933ad为真实已提交进展，当前工作树干净。本轮沿原八项协议执行，不改回收资格、原收据/pin/F与不可变身份。复用SeedWalProcess(flush)、原WalFault及CheckpointLocalFileSystem，以原业务WAL前拒绝留下已登记未发布文件：先只在已验证空且位于本测试根内的base目录做SINGLE删除，验证缺失父目录恢复；另两分支在真正RemoveFile前暂存目标文件并在原路径建立空目录、在真正DirectorySync前将已验证空的base目录移到同根受控名称，使底层实际OS调用失败。所有移动均在已知测试根内，恢复后重开核对I保留、原收据、PK/RG/ordinal、Delta/bitmap/pending/catalog及幂等进展，不用NoOp或伪造成功。
+
+先观察缺失父目录RED。若证实缺口，原回收路径只在已取得可信归属与原拒绝/明确放弃证明后，沿现有CreateDirectoryExtended恢复原base命名空间；严格打开验证仍为唯一文件存在/身份依据，其他IO错误不得清I。缺失文件的目录/父目录同步须完成后才清理原Native记录，不能在目录同步失败后丢失下次恢复证明。不新增磁盘格式/事务日志/资源池或配置、不修改原已发布退休文件路径。先三分支及归属/严格打开/清理WAL/预算相邻；共享测试文件系统被改动时仅复核受影响Base/GC六进程检查点，不自动重跑18全矩阵/存储全域/CBO/规模。新登记内部kill仍是接下来的独立故障窗。
+
+命名空间恢复补充控制：在真实缺父目录RED及两种实际OS错误保留控制之外，增加修复目录后父目录同步注入失败、关闭/重开后再试仍必须同步父目录的控制；Windows再用原FileLockType::WRITE_LOCK制造真实共享冲突，证明已有目录的其他打开错误不会被误转为文件缺失。测试观察器在生产输出生成前启用，父目录同步以处理前后计数差验证，不能用已有同步次数冒充新同步。原回收证明不变，未发布文件缺失路径才补父目录同步；已发布退休路径及正常完整文件删除开销不改。
+
+## P0-2/C8 创建登记内部进程退出控制启动（2026-12-12）
+
+命名空间/OS错误五分支已GREEN，生产代码冻结，仅扩现有测试观察器与单一进程驱动。六点：原64字节头同步前/后、登记WAL Append前/成功Sync后、首段用户载荷Write前/实际写入后。前三点无持久I，恢复必须保留未知文件且不补造归属；后三点I已同步，恢复用原REJECTED收据与已存在证明收掉64字节/部分载荷。所有点保留同一pending/PK/RG/ordinal/Delta/bitmap/catalog原子事实，不能将已执行NativeSync与业务COMMITTED混同。
+
+复用WalFault（登记前/后用原Native暂停）、LocalFS真正FileSync/Write观察和原CLI父进程kill/wait，不加生产钩子。原Base恢复验证函数泛化为同一个未发布来源验证器，删除旧专用名字；查询原I证明实际存在/缺失，不由文件名/分配counter推断。父进程核对header/首段载荷/最终同步计数与真实长度，未知文件的哈希必须原样保留，已登记输出清空。普通C++模式六点真正暂停后由主线程先解除故障模式再Release，并完成原业务提交，避免把第二次Native写误当成登记点。新--creation-checkpoints仅扩原driver，默认仍原四场景；当前只新六及受同观察器影响的Base/GC六检查点，不重跑原18全矩阵/全存储/CBO。
+
+- [x] 2026-12-12 P0-2/C8命名空间与创建内部恢复检查点通过：缺失base父目录真实RED已修复；仅对有可信归属且原收据允许回收的未发布输出恢复原目录，缺失文件重试在base及父目录同步成功后才删除I。实际OS删除失败、目录同步失败、Windows共享冲突及修复父目录同步注入失败/重开五分支通过，错误保留归属与原数据。新增头同步前/后、登记Append前/Sync后、首段载荷写前/后六个实际进程kill点全部通过；前三点无I的未知文件哈希原样保留，后三点已登记输出按原REJECTED收据回收。受共享观察器影响的原Base/GC六进程点亦通过，共12场景；普通暂停/释放控制4项及相邻30项通过、0跳过，115源码/输入/产物冻结不变。见[证据](acceptance/storage_unpublished_namespace_creation_checkpoint.json)。原已发布回收路径、tablet/RG/ordinal、事务与资源限额不变；旧专用恢复验证函数已合并删除，复用原驱动。本故障窗完成，组合压力/取消关闭/长历史及P0/P1继续，未知窗口不冒称已自动清理，merge lease及磁盘策略保持独立待确认。
