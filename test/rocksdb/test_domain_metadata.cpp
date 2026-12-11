@@ -283,6 +283,9 @@ TEST_CASE("Storage rejects the previous catalog format before opening the native
 	SECTION("previous catalog without Base file level and publication time") {
 		previous = string("YHC1\0\25\0\0\0\0\0\0\0\1", 14);
 	}
+	SECTION("previous catalog without scoped L0 discovery facts") {
+		previous = string("YHC1\0\26\0\0\0\0\0\0\0\1", 14);
+	}
 	const auto root = TestCreatePath("catalog-previous-format-" + std::to_string(previous.size()) + "-" +
 	                                 std::to_string(uint8_t(previous[5])));
 	fs.CreateDirectory(root);

@@ -283,6 +283,16 @@ struct BaseFileState {
 	uint64_t commit_ms;
 };
 
+struct L0BaseFileUsage {
+	uint64_t files = 0;
+	uint64_t bytes = 0;
+};
+struct L0BaseCompactionCandidate {
+	TableId table_id;
+	TabletId tablet_id;
+	L0BaseFileUsage usage;
+};
+
 struct PendingBaseStats {
 	uint64_t source_count = 0;
 	uint64_t bytes = 0;
@@ -307,6 +317,18 @@ private:
 	unique_ptr<State> state;
 };
 
+class L0BaseCompactionCursor {
+public:
+	~L0BaseCompactionCursor();
+	std::optional<L0BaseCompactionCandidate> Next();
+
+private:
+	friend class StorageSnapshot;
+	struct State;
+	explicit L0BaseCompactionCursor(unique_ptr<State> state);
+	unique_ptr<State> state;
+};
+
 class PendingBaseCursor {
 public:
 	~PendingBaseCursor();
@@ -328,6 +350,12 @@ public:
 	const SnapshotDescriptor &Descriptor() const;
 	vector<TableId> Tables() const;
 	unique_ptr<BaseFileCursor> OpenBaseFileScan(const ReadRequestOptions &options = {}, ObjectId after = 0) const;
+	L0BaseFileUsage GetL0BaseFileUsage(TableId table, TabletId tablet) const;
+	unique_ptr<BaseFileCursor> OpenL0BaseFileScan(TableId table, TabletId tablet,
+	                                              const ReadRequestOptions &options = {}, ObjectId after = 0) const;
+	unique_ptr<L0BaseCompactionCursor> OpenL0BaseCompactionScan(const ReadRequestOptions &options = {},
+	                                                            TableId after_table = 0,
+	                                                            TabletId after_tablet = 0) const;
 	unique_ptr<BaseFileRowGroupCursor> OpenBaseFileRowGroups(const BaseFileRef &reference, TabletId tablet,
 	                                                         const ReadRequestOptions &options = {}) const;
 	unique_ptr<PendingBaseCursor> OpenPendingBaseScan(const ReadRequestOptions &options = {}) const;
@@ -375,6 +403,7 @@ private:
 	friend class ColumnScanCursor;
 	friend class PendingBaseCursor;
 	friend class BaseFileCursor;
+	friend class L0BaseCompactionCursor;
 	unique_ptr<BaseFileRowGroupCursor> OpenBaseFileRowGroups(const BaseFileRef &reference, TabletId tablet,
 	                                                         const ReadRequestOptions &options,
 	                                                         uint64_t max_input_bytes) const;
@@ -424,6 +453,7 @@ public:
 	                              const CompactionOptions &options = {});
 	BaseFlushStats StageBaseRelocation(TableId table, TabletId tablet, std::span<const RowGroupId> row_groups,
 	                                   const CompactionOptions &options = {});
+	BaseFlushStats StageDueL0BaseRelocation(TableId table, TabletId tablet, const CompactionOptions &options);
 	BaseFlushStats StageFragmentedBaseRelocation(const BaseFileRef &reference, TabletId tablet,
 	                                             const CompactionOptions &options = {});
 	void FinishStatement();

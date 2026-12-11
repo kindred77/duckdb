@@ -57,6 +57,7 @@ std::map<RowGroupId, vector<ObjectId>> InstallTestPendingSources(FileSystem &fs,
 		const auto info = source.Table(table);
 		Reservation buffer(manager, 0), metadata(manager, 0);
 		PreparedWriteBatch batch(buffer, metadata, 0, 65536, 1ULL << 20);
+		BaseReferenceUpdates references(source, core->options.max_transaction_bytes);
 		uint64_t before_bytes = 0, after_bytes = 0;
 		for (auto group_id : groups) {
 			const auto group = source.RowGroup(table, tablet, group_id);
@@ -65,6 +66,7 @@ std::map<RowGroupId, vector<ObjectId>> InstallTestPendingSources(FileSystem &fs,
 			for (auto &entry : entries) {
 				if (!entry.pending) {
 					originals.emplace(entry.reference.object_id, entry.reference);
+					references.Remove(entry, tablet);
 				} else {
 					batch.DeleteRangeRecords(PendingBaseRange(1, table, tablet, group_id, entry.Object()));
 				}
@@ -108,6 +110,7 @@ std::map<RowGroupId, vector<ObjectId>> InstallTestPendingSources(FileSystem &fs,
 			after_bytes += PendingBytes(entries);
 			batch.PutRecord(ManifestKey(1, table, tablet, group_id), EncodeManifest(entries));
 		}
+		references.WriteL0Updates(batch);
 		for (const auto &file : originals) {
 			batch.DeleteRecord(BaseReferenceKey(1, file.first));
 		}
@@ -3098,25 +3101,33 @@ TEST_CASE("Shared Base files retire only after their final manifest reference", 
 		auto prepared = writer.Finish();
 		shared = prepared.Reference();
 		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, options, NativeDeltaOptions {});
-		rocksdb::WriteBatch install;
+		SnapshotCore source(core);
+		BaseReferenceUpdates references(source, options.max_transaction_bytes);
+		Reservation buffer(manager, 0), metadata(manager, 128);
+		PreparedWriteBatch install(buffer, metadata, 1, options.max_transaction_bytes);
+		auto owner = make_shared_ptr<PreparedBaseFile>(std::move(prepared));
 		for (RowGroupId group = 1; group <= 2; ++group) {
 			const auto key = ManifestKey(1, table, 1, group);
-			auto entries = DecodeManifest(core->GetRequired({}, key));
+			auto entries = DecodeManifest(core->GetRequired(source.Reads(), key));
 			REQUIRE(entries.size() == 1);
+			references.Remove(entries[0], 1, version);
 			entries[0].reference = shared;
-			Check(install.Put(key, EncodeManifest(entries)));
-			Check(install.Put(RetiredBaseKey(1, originals[group - 1].object_id),
-			                  EncodeRetiredBase({originals[group - 1], 1, {group, 2}, version})));
-			Check(install.Put(BaseReferenceKey(1, originals[group - 1].object_id),
-			                  EncodeBaseReferences({originals[group - 1], 1, 0, BaseFileLevel::L0, 1})));
+			entries[0].prepared = owner;
+			references.Add(entries[0], 1);
+			install.PutRecord(key, EncodeManifest(entries));
 		}
-		Check(install.Put(BaseReferenceKey(1, object), EncodeBaseReferences({shared, 1, 2, BaseFileLevel::L0, 1})));
+		WriteBaseReferenceUpdates(install, references);
+		install.Freeze();
+		install.PublishVersions(source.descriptor, 1);
 		Check(core->Write(install));
-		prepared.Retain();
+		owner->Retain();
 	}
 	{
 		StorageDomain domain(fs, manager, root, 1, options);
 		REQUIRE(domain.Reclaim() == 2);
+		REQUIRE(domain.CaptureSnapshot()->GetL0BaseFileUsage(table, 1).files == 1);
+		REQUIRE(domain.CaptureSnapshot()->GetL0BaseFileUsage(table, 1).bytes == shared.file_size);
+		REQUIRE_FALSE(domain.CaptureSnapshot()->OpenL0BaseCompactionScan()->Next());
 		if (bounded) {
 			CompactionOptions limits {CompactionMode::kRewriteRows};
 			limits.max_input_bytes = shared.file_size - 1;
@@ -3185,6 +3196,8 @@ TEST_CASE("Shared Base files retire only after their final manifest reference", 
 				REQUIRE(domain.Reclaim() == (group == 1 ? 0 : 1));
 				if (group == 1) {
 					REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1, 2)[0] == shared);
+					REQUIRE(domain.CaptureSnapshot()->GetL0BaseFileUsage(table, 1).bytes == shared.file_size);
+					REQUIRE(domain.CaptureSnapshot()->GetL0BaseFileUsage(table, 1).files == 1);
 					REQUIRE(fs.FileExists(fs.JoinPath(root, shared.relative_locator)));
 					old = domain.CaptureSnapshot();
 				}
@@ -8679,5 +8692,453 @@ TEST_CASE("Explicit multi RG compaction applies cumulative input and task admiss
 		REQUIRE(domain.CaptureSnapshot()->RowGroups(table, 1).size() == 2);
 		REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1, 1).at(0) == source);
 		REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes() > 0);
+	}
+}
+
+TEST_CASE("Scoped L0 usage counts physical files once and survives publication changes", "[rocks_l0_file_usage]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	StorageDomain domain(fs, manager, TestCreatePath("l0-file-usage"), 1, options);
+	const auto table = Seed(domain);
+	for (int64_t key : {1, 2}) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{key, key * 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		FlushBase(domain, table, 1, RowGroupId(key));
+	}
+	auto view = domain.CaptureSnapshot();
+	const auto first = view->BaseFiles(table, 1, 1).at(0);
+	const auto second = view->BaseFiles(table, 1, 2).at(0);
+	const auto usage = view->GetL0BaseFileUsage(table, 1);
+	REQUIRE(usage.files == 2);
+	REQUIRE(usage.bytes == first.file_size + second.file_size);
+	REQUIRE(view->GetL0BaseFileUsage(table, 2).files == 0);
+	auto files = view->OpenL0BaseFileScan(table, 1);
+	REQUIRE(files->Next()->reference == first);
+	REQUIRE(files->Next()->reference == second);
+	REQUIRE_FALSE(files->Next());
+	REQUIRE_FALSE(files->Next());
+	auto continued = view->OpenL0BaseFileScan(table, 1, {}, first.object_id);
+	REQUIRE(continued->Next()->reference == second);
+	REQUIRE_FALSE(continued->Next());
+	auto candidates = view->OpenL0BaseCompactionScan();
+	const auto candidate = candidates->Next();
+	REQUIRE(candidate->table_id == table);
+	REQUIRE(candidate->tablet_id == 1);
+	REQUIRE(candidate->usage.bytes == usage.bytes);
+	REQUIRE_FALSE(candidates->Next());
+	REQUIRE_FALSE(view->OpenL0BaseCompactionScan({}, table, 1)->Next());
+	std::stop_source stop;
+	ReadRequestOptions request;
+	request.stop_token = stop.get_token();
+	auto cancelled = view->OpenL0BaseFileScan(table, 1, request);
+	stop.request_stop();
+	REQUIRE_THROWS(cancelled->Next());
+	REQUIRE_THROWS(cancelled->Next());
+	request = {};
+	request.max_workspace_bytes = 65535;
+	REQUIRE_THROWS(view->OpenL0BaseFileScan(table, 1, request));
+	REQUIRE_THROWS(view->GetL0BaseFileUsage(0, 1));
+	auto move = domain.Begin();
+	move->BeginStatement();
+	RowGroupId groups[] = {1, 2};
+	CompactionOptions relocation;
+	relocation.max_groups = 2;
+	REQUIRE(move->StageBaseRelocation(table, 1, groups, relocation).row_groups == 2);
+	move->FinishStatement();
+	REQUIRE(Commit(*move).state == CommitState::COMMITTED);
+	auto current = domain.CaptureSnapshot();
+	REQUIRE(current->GetL0BaseFileUsage(table, 1).files == 0);
+	REQUIRE(current->GetL0BaseFileUsage(table, 1).bytes == 0);
+	REQUIRE_FALSE(current->OpenL0BaseFileScan(table, 1)->Next());
+	REQUIRE_FALSE(current->OpenL0BaseCompactionScan()->Next());
+	REQUIRE(view->GetL0BaseFileUsage(table, 1).files == 2);
+	REQUIRE(view->OpenL0BaseCompactionScan()->Next()->usage.bytes == usage.bytes);
+}
+
+TEST_CASE("L0 scope discovery isolates carry boundaries and survives reopen", "[rocks_l0_scope_scan]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("l0-scope-scan");
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	vector<TableId> tables;
+	const vector<TabletId> tablets {255, 256, UINT64_MAX - 1};
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		for (idx_t index = 0; index < 2; ++index) {
+			auto create = domain.Begin();
+			create->BeginStatement();
+			auto definition = Definition();
+			definition.tablets = tablets;
+			const auto table = create->CreateTable(definition);
+			create->SetCatalogRecord(create->AllocateObjectId(), string("catalog metadata"));
+			create->FinishStatement();
+			REQUIRE(Commit(*create).state == CommitState::COMMITTED);
+			tables.push_back(table);
+			int64_t next_key = 0;
+			for (auto tablet : tablets) {
+				for (int64_t key : {1, 2}) {
+					auto insert = domain.Begin();
+					insert->BeginStatement();
+					DataChunk rows;
+					const auto value = ++next_key;
+					Rows(rows, manager.GetBufferAllocator(), {{value, value * 10}});
+					insert->Stage(table, tablet, MutationKind::INSERT, rows, BOTH);
+					insert->FinishStatement();
+					REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+					FlushBase(domain, table, tablet, RowGroupId(key));
+				}
+			}
+		}
+	}
+	options.max_metadata_bytes = 1024;
+	StorageDomain domain(fs, manager, root, 1, options);
+	auto view = domain.CaptureSnapshot();
+	auto scopes = view->OpenL0BaseCompactionScan();
+	for (auto table : tables) {
+		for (auto tablet : tablets) {
+			const auto scope = scopes->Next();
+			REQUIRE(scope);
+			REQUIRE(scope->table_id == table);
+			REQUIRE(scope->tablet_id == tablet);
+			REQUIRE(scope->usage.files == 2);
+			auto files = view->OpenL0BaseFileScan(table, tablet);
+			uint64_t bytes = 0;
+			for (idx_t index = 0; index < 2; ++index) {
+				const auto file = files->Next();
+				REQUIRE(file);
+				REQUIRE(file->reference.table_id == table);
+				REQUIRE(file->tablet == tablet);
+				bytes += file->reference.file_size;
+			}
+			REQUIRE_FALSE(files->Next());
+			REQUIRE(bytes == scope->usage.bytes);
+		}
+	}
+	REQUIRE_FALSE(scopes->Next());
+	const auto next = view->OpenL0BaseCompactionScan({}, tables[0], UINT64_MAX - 1)->Next();
+	REQUIRE(next->table_id == tables[1]);
+	REQUIRE(next->tablet_id == 255);
+	REQUIRE_FALSE(view->OpenL0BaseFileScan(tables[0], 257)->Next());
+	REQUIRE(view->GetL0BaseFileUsage(tables[0], 257).files == 0);
+}
+
+TEST_CASE("Healthy L0 files merge by physical bytes or oldest publication without changing logical rows",
+          "[rocks_l0_merge_due]") {
+	const auto mode = GENERATE(0, 1, 2, 3, 4);
+	CAPTURE(mode);
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto clock = std::make_shared<PendingCommitClock>();
+	NativeDeltaOptions native;
+	native.env = std::make_shared<rocksdb::CompositeEnvWrapper>(rocksdb::Env::Default(), clock);
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	StorageDomain domain(fs, manager, TestCreatePath("l0-merge-due-" + std::to_string(mode)), 1, options, native);
+	const auto table = Seed(domain);
+	vector<BaseFileRef> files;
+	vector<RowTarget> targets;
+	uint64_t physical = 0, oldest = 0;
+	for (int64_t key = 1; key <= (mode == 4 ? 1 : 2); ++key) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk rows;
+		Rows(rows, manager.GetBufferAllocator(), {{key, key * 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		FlushBase(domain, table, 1, RowGroupId(key));
+		auto view = domain.CaptureSnapshot();
+		files.push_back(view->BaseFiles(table, 1, RowGroupId(key)).at(0));
+		targets.push_back(*view->Lookup(table, 1, EncodePrimaryKey(key)));
+		physical += files.back().file_size;
+		if (!oldest) {
+			oldest = view->GetBaseFileState(files.back(), 1)->commit_ms;
+		}
+		clock->millis += 5000;
+	}
+	{
+		auto update = domain.Begin();
+		update->BeginStatement();
+		DataChunk value;
+		value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+		FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(99);
+		update->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {targets.data(), 1});
+		update->FinishStatement();
+		REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+	}
+	{
+		auto configure = domain.Begin();
+		configure->BeginStatement();
+		auto policy = configure->Table(table).definition.base_storage;
+		policy.l0_merge_min_bytes = mode == 1 ? physical : physical + 1;
+		configure->SetBaseStoragePolicy(table, policy);
+		configure->FinishStatement();
+		REQUIRE(Commit(*configure).state == CommitState::COMMITTED);
+	}
+	clock->millis = oldest + (mode == 2 ? 600000 : mode == 3 ? 599999 : 10000);
+	auto old = domain.CaptureSnapshot();
+	const auto head = old->TabletHead(table, 1);
+	CompactionOptions limits;
+	limits.max_groups = 2;
+	auto merge = domain.Begin();
+	merge->BeginStatement();
+	const auto result = merge->StageDueL0BaseRelocation(table, 1, limits);
+	const bool due = mode == 1 || mode == 2;
+	REQUIRE(result.row_groups == (due ? 2 : 0));
+	REQUIRE(result.files == (due ? 1 : 0));
+	merge->FinishStatement();
+	if (due) {
+		REQUIRE(Commit(*merge).state == CommitState::COMMITTED);
+	} else {
+		REQUIRE_FALSE(merge->HasWrites());
+		merge->FinishRead();
+	}
+	auto current = domain.CaptureSnapshot();
+	REQUIRE(current->TabletHead(table, 1).active_group_id == head.active_group_id);
+	for (idx_t i = 0; i < targets.size(); ++i) {
+		REQUIRE(*current->Lookup(table, 1, EncodePrimaryKey(int64_t(i + 1))) == targets[i]);
+		REQUIRE(current->Read(table, 1, RowGroupId(i + 1), 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() ==
+		        (i ? 20 : 99));
+		REQUIRE(old->BaseFiles(table, 1, RowGroupId(i + 1)).at(0) == files[i]);
+		if (due) {
+			REQUIRE(current->BaseFiles(table, 1, RowGroupId(i + 1)).at(0) != files[i]);
+			REQUIRE(current->GetBaseFileState(current->BaseFiles(table, 1, RowGroupId(i + 1)).at(0), 1)->level ==
+			        BaseFileLevel::L1);
+		}
+	}
+	REQUIRE(current->GetL0BaseFileUsage(table, 1).files == (due ? 0 : files.size()));
+	REQUIRE(old->GetL0BaseFileUsage(table, 1).files == files.size());
+}
+
+TEST_CASE("L0 selection keeps complete shared-file RG sets bounded and original Delta bitmap semantics",
+          "[rocks_l0_merge_guards]") {
+	const auto mode = GENERATE(0, 1, 2, 3, 4, 5, 6, 7);
+	CAPTURE(mode);
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	options.base_storage.l0_merge_min_bytes = 1;
+	StorageDomain domain(fs, manager, TestCreatePath("l0-merge-guards-" + std::to_string(mode)), 1, options);
+	const auto table = Seed(domain);
+	for (int64_t key : {1, 3, 5}) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk rows;
+		Rows(rows, manager.GetBufferAllocator(), {{key, key * 10}, {key + 1, (key + 1) * 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	{
+		auto flush = domain.Begin();
+		flush->BeginStatement();
+		CompactionOptions limits;
+		limits.max_groups = 2;
+		RowGroupId groups[] = {1, 2};
+		flush->StageBaseFlush(table, 1, groups, limits);
+		flush->FinishStatement();
+		REQUIRE(Commit(*flush).state == CommitState::COMMITTED);
+	}
+	FlushBase(domain, table, 1, 3);
+	{
+		auto relocate = domain.Begin();
+		relocate->BeginStatement();
+		RowGroupId groups[] = {1};
+		relocate->StageBaseRelocation(table, 1, groups);
+		relocate->FinishStatement();
+		REQUIRE(Commit(*relocate).state == CommitState::COMMITTED);
+	}
+	const auto target = *domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(3)));
+	const auto deleted = *domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(4)));
+	{
+		auto change = domain.Begin();
+		change->BeginStatement();
+		DataChunk value;
+		value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+		FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(99);
+		change->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+		DataChunk empty;
+		change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&deleted, 1});
+		change->FinishStatement();
+		REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+	}
+	auto old = domain.CaptureSnapshot();
+	const auto unchanged = old->BaseFiles(table, 1, 1).at(0);
+	const auto shared = old->BaseFiles(table, 1, 2).at(0);
+	CompactionOptions limits;
+	limits.max_groups = 2;
+	if (mode == 1) {
+		limits.max_input_bytes = 1;
+	}
+	if (mode == 2) {
+		limits.max_workspace_bytes = 131072;
+	}
+	if (mode == 3) {
+		limits.max_groups = 1;
+	}
+	if (mode == 4) {
+		limits.max_output_bytes = 1;
+	}
+	std::stop_source stop;
+	if (mode == 5) {
+		stop.request_stop();
+	}
+	limits.stop_token = stop.get_token();
+	if (mode == 6) {
+		limits.max_groups_examined = 1;
+	}
+	const auto attempts = domain.Metrics().write_attempts;
+	auto merge = domain.Begin();
+	merge->BeginStatement();
+	if (mode && mode < 7) {
+		REQUIRE_THROWS(merge->StageDueL0BaseRelocation(table, 1, limits));
+		REQUIRE_THROWS(merge->FinishStatement());
+		merge->Rollback();
+		REQUIRE(domain.Metrics().write_attempts == attempts);
+		REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1, 2).at(0) == shared);
+		return;
+	}
+	REQUIRE(merge->StageDueL0BaseRelocation(table, 1, limits).row_groups == 2);
+	merge->FinishStatement();
+	auto prepared = merge->PrepareCommit();
+	if (mode == 7) {
+		auto change = domain.Begin();
+		change->BeginStatement();
+		DataChunk empty;
+		change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&target, 1});
+		change->FinishStatement();
+		REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+		REQUIRE(merge->Commit(*prepared).state == CommitState::REJECTED);
+		REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1, 2).at(0) == shared);
+		return;
+	}
+	REQUIRE(merge->Commit(*prepared).state == CommitState::COMMITTED);
+	auto current = domain.CaptureSnapshot();
+	REQUIRE(current->BaseFiles(table, 1, 1).at(0) == unchanged);
+	REQUIRE(current->BaseFiles(table, 1, 2).at(0) == current->BaseFiles(table, 1, 3).at(0));
+	REQUIRE(current->RowGroup(table, 1, 2).row_count == 2);
+	REQUIRE(current->Read(table, 1, 2, 0, 2, BOTH).data.size() == 1);
+	REQUIRE(current->Read(table, 1, 2, 0, 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 99);
+	REQUIRE(*current->Lookup(table, 1, EncodePrimaryKey(int64_t(3))) == target);
+	REQUIRE_FALSE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(4))));
+	REQUIRE(current->GetBaseFileState(shared, 1)->references == 0);
+	REQUIRE(old->GetBaseFileState(shared, 1)->references == 1);
+	REQUIRE(current->GetL0BaseFileUsage(table, 1).files == 0);
+}
+
+TEST_CASE("One L0 file beyond the RG budget does not block smaller complete files in the same tablet",
+          "[rocks_l0_merge_selection]") {
+	const auto size_trigger = GENERATE(false, true);
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto clock = std::make_shared<PendingCommitClock>();
+	NativeDeltaOptions native;
+	native.env = std::make_shared<rocksdb::CompositeEnvWrapper>(rocksdb::Env::Default(), clock);
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	options.base_storage.l0_merge_min_bytes = size_trigger ? 1 : 256ULL << 20;
+	StorageDomain domain(fs, manager, TestCreatePath("l0-merge-selection"), 1, options, native);
+	const auto table = Seed(domain);
+	for (int64_t key = 1; key <= 5; ++key) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk rows;
+		Rows(rows, manager.GetBufferAllocator(), {{key, key * 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	{
+		auto flush = domain.Begin();
+		flush->BeginStatement();
+		CompactionOptions limits;
+		limits.max_groups = 3;
+		RowGroupId selected[] = {1, 2, 3};
+		flush->StageBaseFlush(table, 1, selected, limits);
+		flush->FinishStatement();
+		REQUIRE(Commit(*flush).state == CommitState::COMMITTED);
+	}
+	clock->millis += 600000;
+	FlushBase(domain, table, 1, 4);
+	FlushBase(domain, table, 1, 5);
+	const auto large = domain.CaptureSnapshot()->BaseFiles(table, 1, 1).at(0);
+	auto merge = domain.Begin();
+	merge->BeginStatement();
+	CompactionOptions limits;
+	limits.max_groups = 2;
+	REQUIRE(merge->StageDueL0BaseRelocation(table, 1, limits).row_groups == (size_trigger ? 2 : 0));
+	merge->FinishStatement();
+	if (!size_trigger) {
+		REQUIRE_FALSE(merge->HasWrites());
+		merge->FinishRead();
+		REQUIRE(domain.CaptureSnapshot()->GetL0BaseFileUsage(table, 1).files == 3);
+		return;
+	}
+	REQUIRE(Commit(*merge).state == CommitState::COMMITTED);
+	auto view = domain.CaptureSnapshot();
+	REQUIRE(view->BaseFiles(table, 1, 1).at(0) == large);
+	REQUIRE(view->BaseFiles(table, 1, 3).at(0) == large);
+	REQUIRE(view->GetBaseFileState(large, 1)->references == 3);
+	REQUIRE(view->BaseFiles(table, 1, 4).at(0) == view->BaseFiles(table, 1, 5).at(0));
+	REQUIRE(view->GetL0BaseFileUsage(table, 1).files == 1);
+}
+
+TEST_CASE("Base flush and L0 relocation close at the existing directory budget between complete RGs",
+          "[rocks_base_packing_directory]") {
+	const auto relocation = GENERATE(false, true);
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	options.base.max_metadata_bytes = 8192;
+	options.base_storage.l0_merge_min_bytes = 1;
+	StorageDomain domain(fs, manager, TestCreatePath("base-packing-directory-" + std::to_string(relocation)), 1,
+	                     options);
+	const auto table = Seed(domain);
+	for (int64_t key : {1, 3, 5}) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk rows;
+		Rows(rows, manager.GetBufferAllocator(), {{key, key * 10}, {key + 1, (key + 1) * 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		if (relocation) {
+			FlushBase(domain, table, 1, RowGroupId((key + 1) / 2));
+		}
+	}
+	auto maintain = domain.Begin();
+	maintain->BeginStatement();
+	CompactionOptions limits;
+	limits.max_groups = 3;
+	limits.rewrite_batch_rows = 1;
+	RowGroupId groups[] = {1, 2, 3};
+	const auto result = relocation ? maintain->StageDueL0BaseRelocation(table, 1, limits)
+	                               : maintain->StageBaseFlush(table, 1, groups, limits);
+	REQUIRE(result.row_groups == 3);
+	REQUIRE(result.files == 3);
+	maintain->FinishStatement();
+	REQUIRE(Commit(*maintain).state == CommitState::COMMITTED);
+	auto view = domain.CaptureSnapshot();
+	for (RowGroupId group : groups) {
+		REQUIRE(view->RowGroup(table, 1, group).row_count == 2);
+		REQUIRE(view->Read(table, 1, group, 0, 2, BOTH).data.size() == 2);
+		REQUIRE(view->GetBaseFileState(view->BaseFiles(table, 1, group).at(0), 1)->level ==
+		        (relocation ? BaseFileLevel::L1 : BaseFileLevel::L0));
 	}
 }

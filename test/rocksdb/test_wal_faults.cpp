@@ -632,7 +632,8 @@ TEST_CASE("Background Base UNKNOWN stops sending writes until the original domai
 }
 
 TEST_CASE("Background fragmented Base UNKNOWN stops sending writes until the original domain is reopened",
-          "[rocks_base_fragment_background_unknown]") {
+          "[rocks_base_fragment_background_unknown][rocks_l0_background_unknown]") {
+	const auto automatic_l0 = GENERATE(false, true);
 	FaultMode mode = FaultMode::BEFORE_APPEND;
 	SECTION("before underlying WAL append") {
 	}
@@ -653,7 +654,11 @@ TEST_CASE("Background fragmented Base UNKNOWN stops sending writes until the ori
 	StorageOptions options;
 	options.rowgroup_max_rows = 1;
 	options.base_storage.fragmentation_min_bytes = 1;
-	const auto root = TestCreatePath("base-fragment-background-unknown-" + std::to_string(uint32_t(mode)));
+	if (automatic_l0) {
+		options.base_storage.l0_merge_min_bytes = 1;
+	}
+	const auto root = TestCreatePath("base-fragment-background-unknown-" + std::to_string(uint32_t(mode)) + "-" +
+	                                 std::to_string(automatic_l0));
 	auto domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
 	const auto table = Seed(*domain);
 	for (int64_t key = 1; key <= 3; ++key) {
@@ -664,11 +669,16 @@ TEST_CASE("Background fragmented Base UNKNOWN stops sending writes until the ori
 		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
 		insert->FinishStatement();
 		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		if (automatic_l0) {
+			FlushBase(*domain, table, 1, RowGroupId(key));
+		}
 	}
-	FlushBase(*domain, table);
+	if (!automatic_l0) {
+		FlushBase(*domain, table);
+	}
 	const auto source = domain->CaptureSnapshot()->BaseFiles(table, 1, 3).at(0);
 	const auto location = domain->CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(3)))->location;
-	{
+	if (!automatic_l0) {
 		auto move = domain->Begin();
 		move->BeginStatement();
 		const std::array<RowGroupId, 2> groups {1, 2};
@@ -699,6 +709,9 @@ TEST_CASE("Background fragmented Base UNKNOWN stops sending writes until the ori
 		auto view = domain->CaptureSnapshot();
 		REQUIRE(view->Read(table, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
 		REQUIRE(view->GetPendingBaseBytes() == 0);
+		if (automatic_l0) {
+			REQUIRE(view->GetL0BaseFileUsage(table, 1).files == (mode == FaultMode::BEFORE_APPEND ? 3 : 0));
+		}
 		const auto current = view->BaseFiles(table, 1, 3).at(0);
 		REQUIRE((current == source) == (mode == FaultMode::BEFORE_APPEND));
 		REQUIRE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(3)))->location == location);

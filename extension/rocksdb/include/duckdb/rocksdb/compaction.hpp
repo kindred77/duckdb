@@ -8,7 +8,7 @@ namespace duckdb::rocks_storage {
 enum class CompactionMode { kAutomatic, kRewriteRows };
 struct CompactionOptions {
   CompactionMode mode = CompactionMode::kAutomatic;
-  std::uint64_t max_input_bytes = 128ULL << 20;
+  std::uint64_t max_input_bytes = 2ULL << 30;
   std::uint32_t max_groups = 1;
   std::uint32_t rewrite_batch_rows = 1024;
   std::uint64_t max_write_batch_bytes = 128ULL * 1024 * 1024;

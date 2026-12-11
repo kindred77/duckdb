@@ -1134,3 +1134,74 @@ TEST_CASE("Pending soft water configuration rejects zero and unaddressable value
 	}
 	REQUIRE(manager.GetUsedMemory() == baseline);
 }
+
+TEST_CASE("Original maintenance producer merges healthy L0 scopes with no async workers", "[rocks_l0_background]") {
+	const auto read_only = GENERATE(false, true);
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB db(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	options.base_storage.l0_merge_min_bytes = 1;
+	const auto root = TestCreatePath("l0-background-" + std::to_string(read_only));
+	auto domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+	const auto table = test_support::Seed(*domain, true);
+	int64_t value = 0;
+	for (TabletId tablet : {1, 2}) {
+		for (RowGroupId group : {1, 2}) {
+			auto insert = domain->Begin();
+			insert->BeginStatement();
+			DataChunk rows;
+			++value;
+			test_support::Rows(rows, manager.GetBufferAllocator(), {{value, value * 10}});
+			insert->Stage(table, tablet, MutationKind::INSERT, rows, test_support::BOTH);
+			insert->FinishStatement();
+			REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+			test_support::FlushBase(*domain, table, tablet, group);
+		}
+	}
+	auto old = domain->CaptureSnapshot();
+	const auto file = old->BaseFiles(table, 1, 1).at(0);
+	if (read_only) {
+		old.reset();
+		domain.reset();
+		options.read_only = true;
+		domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+	}
+	auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
+	auto registration = runtime->Register(domain);
+	if (read_only) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+	} else {
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+		while ((domain->CaptureSnapshot()->GetL0BaseFileUsage(table, 1).files ||
+		        domain->CaptureSnapshot()->GetL0BaseFileUsage(table, 2).files) &&
+		       std::chrono::steady_clock::now() < deadline) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		}
+	}
+	registration.reset();
+	runtime.reset();
+	for (TabletId tablet : {1, 2}) {
+		auto view = domain->CaptureSnapshot();
+		REQUIRE(view->GetL0BaseFileUsage(table, tablet).files == (read_only ? 2 : 0));
+		if (!read_only) {
+			REQUIRE(view->BaseFiles(table, tablet, 1).at(0) == view->BaseFiles(table, tablet, 2).at(0));
+			REQUIRE(view->GetBaseFileState(view->BaseFiles(table, tablet, 1).at(0), tablet)->level ==
+			        BaseFileLevel::L1);
+		}
+	}
+	if (!read_only) {
+		REQUIRE(old->BaseFiles(table, 1, 1).at(0) == file);
+		REQUIRE(old->Read(table, 1, 1, 0, 1, test_support::BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
+		REQUIRE(fs.FileExists(fs.JoinPath(root, file.relative_locator)));
+	}
+	REQUIRE(native->stats().active_merges == 0);
+	REQUIRE(native->stats().active_iterators == 0);
+}

@@ -545,31 +545,55 @@ void ValidateScanPredicate(const StorageTableDefinition &schema, const ColumnPre
 
 } // namespace
 
-struct BaseFileCursor::State {
-	State(const StorageSnapshot &view, const ReadRequestOptions &options, ObjectId after)
-	    : snapshot(view.state), stop_token(options.stop_token) {
-		workspace = std::make_shared<migration::WorkspaceLimit>(snapshot->core->domain->read_workspace,
-		                                                        options.max_workspace_bytes, stop_token);
+namespace {
+class DiscoveryScan {
+public:
+	DiscoveryScan(shared_ptr<SnapshotCore> snapshot, const ReadRequestOptions &options, KeyRange range)
+	    : snapshot(std::move(snapshot)), bounds(std::move(range)), stop(options.stop_token) {
+		workspace = std::make_shared<migration::WorkspaceLimit>(this->snapshot->domain->read_workspace,
+		                                                        options.max_workspace_bytes, stop);
 		control = ReserveCursor(workspace, 65536);
-		bounds.lower = BaseReferencePrefix(snapshot->core->domain->catalog);
-		bounds.upper = bounds.lower;
-		++bounds.upper.back();
-		if (after) {
-			bounds.lower += Number(after + 1);
-		}
 		lower = bounds.lower;
 		upper = bounds.upper;
-		auto reads = snapshot->core->Reads();
+		auto reads = this->snapshot->Reads();
 		reads.fill_cache = false;
 		reads.iterate_lower_bound = &lower;
 		reads.iterate_upper_bound = &upper;
-		iterator = snapshot->core->domain->NewIterator(reads);
+		iterator = this->snapshot->domain->NewIterator(reads);
 		iterator->SeekToFirst();
 		CheckRead(iterator->status());
 		if (!iterator->Valid()) {
 			Close();
 		}
 	}
+	template <class T, class DECODE>
+	std::optional<T> Next(DECODE decode) {
+		if (failure) {
+			std::rethrow_exception(failure);
+		}
+		if (done) {
+			return std::nullopt;
+		}
+		try {
+			if (stop.stop_requested()) {
+				throw InterruptException("Base discovery cancelled");
+			}
+			Require(iterator->value().size() <= 65536 / 4, "Base discovery value exceeds workspace");
+			auto result = decode(*snapshot, iterator->key().ToStringView(), iterator->value().ToStringView());
+			iterator->Next();
+			CheckRead(iterator->status());
+			if (!iterator->Valid()) {
+				Close();
+			}
+			return result;
+		} catch (...) {
+			failure = std::current_exception();
+			Close();
+			throw;
+		}
+	}
+
+private:
 	void Close() {
 		iterator.reset();
 		snapshot.reset();
@@ -580,63 +604,132 @@ struct BaseFileCursor::State {
 		workspace.reset();
 		done = true;
 	}
-	std::shared_ptr<migration::WorkspaceLimit> workspace;
-	CursorCharge control;
-	shared_ptr<StorageSnapshot::State> snapshot;
+	shared_ptr<SnapshotCore> snapshot;
 	KeyRange bounds;
 	rocksdb::Slice lower, upper;
+	std::stop_token stop;
+	std::shared_ptr<migration::WorkspaceLimit> workspace;
+	CursorCharge control;
 	std::unique_ptr<rocksdb::Iterator> iterator;
-	std::stop_token stop_token;
 	std::exception_ptr failure;
 	bool done = false;
+};
+KeyRange DiscoveryRange(const string &prefix, const string &after = {}) {
+	KeyRange range {prefix + after, prefix};
+	++range.upper.back();
+	return range;
+}
+void CheckDiscoveryOptions(const ReadRequestOptions &options) {
+	if (options.stop_token.stop_requested()) {
+		throw InterruptException("Base discovery cancelled");
+	}
+	Require(options.max_workspace_bytes && options.max_workspace_bytes <= uint64_t(INT64_MAX),
+	        "Invalid Base discovery workspace");
+}
+void CheckL0Scope(TableId table, TabletId tablet) {
+	Require(table > 0 && table < UINT64_MAX && tablet > 0 && tablet < UINT64_MAX, "Invalid L0 file scope");
+}
+} // namespace
+
+struct BaseFileCursor::State {
+	State(const StorageSnapshot &view, const ReadRequestOptions &options, ObjectId after, TableId table = 0,
+	      TabletId tablet = 0)
+	    : table(table), tablet(tablet) {
+		const auto core = view.state->core;
+		prefix =
+		    table ? L0BaseFilePrefix(core->domain->catalog, table, tablet) : BaseReferencePrefix(core->domain->catalog);
+		auto range = DiscoveryRange(prefix, after ? Number(after + 1) : string());
+		if (table) {
+			range.upper = L0BaseFilePrefix(core->domain->catalog, table, tablet + 1);
+		}
+		scan = make_uniq<DiscoveryScan>(core, options, std::move(range));
+	}
+	TableId table;
+	TabletId tablet;
+	string prefix;
+	unique_ptr<DiscoveryScan> scan;
 };
 BaseFileCursor::BaseFileCursor(unique_ptr<State> state) : state(std::move(state)) {
 }
 BaseFileCursor::~BaseFileCursor() = default;
 std::optional<BaseFileState> BaseFileCursor::Next() {
 	auto &s = *state;
-	if (s.failure) {
-		std::rethrow_exception(s.failure);
-	}
-	if (s.done) {
-		return std::nullopt;
-	}
-	try {
-		if (s.stop_token.stop_requested()) {
-			throw InterruptException("Base file discovery cancelled");
-		}
-		const auto key = s.iterator->key().ToStringView();
-		const auto prefix = BaseReferencePrefix(s.snapshot->core->domain->catalog);
-		Require(key.size() == prefix.size() + 8 && key.substr(0, prefix.size()) == prefix,
+	return s.scan->Next<BaseFileState>([&](const SnapshotCore &core, std::string_view key, std::string_view bytes) {
+		Require(key.size() == s.prefix.size() + 8 && key.substr(0, s.prefix.size()) == s.prefix,
 		        "Invalid Base file discovery key");
-		const auto object = ReadNumber(key.substr(prefix.size()));
-		Require(object > 0 && object != UINT64_MAX, "Invalid Base file discovery object");
-		const auto bytes = s.iterator->value().ToStringView();
-		Require(bytes.size() <= 65536 / 4, "Base file discovery value exceeds workspace");
-		const auto value = DecodeBaseReferences(bytes);
-		Require(value.reference.catalog_id == s.snapshot->core->domain->catalog && value.reference.object_id == object,
-		        "Base file discovery identity mismatch");
-		BaseFileState result {value.reference, value.tablet, value.count, value.level, value.commit_ms};
-		s.iterator->Next();
-		CheckRead(s.iterator->status());
-		if (!s.iterator->Valid()) {
-			s.Close();
+		const auto object = ReadNumber(key.substr(s.prefix.size()));
+		Require(object > 0 && object < UINT64_MAX, "Invalid Base file discovery object");
+		rocksdb::PinnableSlice point;
+		if (s.table) {
+			Require(bytes == std::string_view("YHLI\0\1", 6), "Invalid L0 file index");
+			CheckRead(core.domain->db->Get(core.Reads(), core.domain->db->DefaultColumnFamily(),
+			                               BaseReferenceKey(core.domain->catalog, object), &point));
+			Require(point.size() <= 65536 / 4, "Base file discovery value exceeds workspace");
+			bytes = point.ToStringView();
 		}
-		return result;
-	} catch (...) {
-		s.failure = std::current_exception();
-		s.Close();
-		throw;
-	}
+		const auto value = DecodeBaseReferences(bytes);
+		Require(value.reference.catalog_id == core.domain->catalog && value.reference.object_id == object,
+		        "Base file discovery identity mismatch");
+		Require(!s.table || (value.reference.table_id == s.table && value.tablet == s.tablet &&
+		                     value.level == BaseFileLevel::L0 && value.count),
+		        "L0 file index identity mismatch");
+		ValidateL0ReferenceState(core, value);
+		return BaseFileState {value.reference, value.tablet, value.count, value.level, value.commit_ms};
+	});
 }
 unique_ptr<BaseFileCursor> StorageSnapshot::OpenBaseFileScan(const ReadRequestOptions &options, ObjectId after) const {
-	if (options.stop_token.stop_requested()) {
-		throw InterruptException("Base file discovery cancelled");
-	}
-	Require(!state->overlay && options.max_workspace_bytes > 0 && options.max_workspace_bytes <= uint64_t(INT64_MAX) &&
-	            after < UINT64_MAX,
-	        "Invalid Base file discovery request");
+	CheckDiscoveryOptions(options);
+	Require(!state->overlay && after < UINT64_MAX, "Invalid Base file discovery request");
 	return unique_ptr<BaseFileCursor>(new BaseFileCursor(make_uniq<BaseFileCursor::State>(*this, options, after)));
+}
+L0BaseFileUsage StorageSnapshot::GetL0BaseFileUsage(TableId table, TabletId tablet) const {
+	CheckL0Scope(table, tablet);
+	Require(!state->overlay, "L0 file usage requires a committed snapshot");
+	return ReadL0BaseUsage(*state->core, table, tablet);
+}
+unique_ptr<BaseFileCursor> StorageSnapshot::OpenL0BaseFileScan(TableId table, TabletId tablet,
+                                                               const ReadRequestOptions &options,
+                                                               ObjectId after) const {
+	CheckL0Scope(table, tablet);
+	CheckDiscoveryOptions(options);
+	Require(!state->overlay && after < UINT64_MAX, "Invalid L0 file discovery request");
+	return unique_ptr<BaseFileCursor>(
+	    new BaseFileCursor(make_uniq<BaseFileCursor::State>(*this, options, after, table, tablet)));
+}
+struct L0BaseCompactionCursor::State {
+	State(const StorageSnapshot &view, const ReadRequestOptions &options, TableId table, TabletId tablet) {
+		prefix = L0CompactionPrefix(view.state->core->domain->catalog);
+		scan = make_uniq<DiscoveryScan>(view.state->core, options,
+		                                DiscoveryRange(prefix, table ? Number(table) + Number(tablet + 1) : string()));
+	}
+	string prefix;
+	unique_ptr<DiscoveryScan> scan;
+};
+L0BaseCompactionCursor::L0BaseCompactionCursor(unique_ptr<State> state) : state(std::move(state)) {
+}
+L0BaseCompactionCursor::~L0BaseCompactionCursor() = default;
+std::optional<L0BaseCompactionCandidate> L0BaseCompactionCursor::Next() {
+	auto &s = *state;
+	return s.scan->Next<L0BaseCompactionCandidate>(
+	    [&](const SnapshotCore &core, std::string_view key, std::string_view bytes) {
+		    Require(key.size() == s.prefix.size() + 16 && key.substr(0, s.prefix.size()) == s.prefix &&
+		                bytes == std::string_view("YHLC\0\1", 6),
+		            "Invalid L0 scope discovery record");
+		    const auto table = ReadNumber(key.substr(s.prefix.size(), 8));
+		    const auto tablet = ReadNumber(key.substr(s.prefix.size() + 8));
+		    CheckL0Scope(table, tablet);
+		    const auto usage = ReadL0BaseUsage(core, table, tablet);
+		    Require(usage.files >= 2, "L0 scope discovery is inconsistent");
+		    return L0BaseCompactionCandidate {table, tablet, usage};
+	    });
+}
+unique_ptr<L0BaseCompactionCursor> StorageSnapshot::OpenL0BaseCompactionScan(const ReadRequestOptions &options,
+                                                                             TableId table, TabletId tablet) const {
+	CheckDiscoveryOptions(options);
+	Require(!state->overlay && ((!table && !tablet) || (table && tablet && table < UINT64_MAX && tablet < UINT64_MAX)),
+	        "Invalid L0 scope discovery continuation");
+	return unique_ptr<L0BaseCompactionCursor>(
+	    new L0BaseCompactionCursor(make_uniq<L0BaseCompactionCursor::State>(*this, options, table, tablet)));
 }
 unique_ptr<BaseFileRowGroupCursor> StorageSnapshot::OpenBaseFileRowGroups(const BaseFileRef &reference, TabletId tablet,
                                                                           const ReadRequestOptions &options) const {
@@ -2576,6 +2669,161 @@ BaseFlushStats StorageTransaction::StageBaseRelocation(TableId table, TabletId t
 	auto &core = *state->core;
 	try {
 		return StageBaseRelocationData(core, table, tablet, row_groups, options);
+	} catch (...) {
+		core.invalid = true;
+		throw;
+	}
+}
+
+BaseFlushStats StorageTransaction::StageDueL0BaseRelocation(TableId table_id, TabletId tablet,
+                                                            const CompactionOptions &limits) {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
+	auto &core = *state->core;
+	try {
+		core.CheckMutation();
+		Require(core.finished.Empty() && core.pending.Empty(), "L0 maintenance cannot mix with other writes");
+		Require(limits.mode == CompactionMode::kAutomatic && limits.max_groups && limits.max_groups_examined &&
+		            limits.max_input_bytes && limits.max_workspace_bytes > 131072 &&
+		            limits.max_workspace_bytes <= uint64_t(INT64_MAX),
+		        "Invalid L0 aggregation limits");
+		CheckL0Scope(table_id, tablet);
+		auto stop = [&] {
+			if (limits.stop_token.stop_requested()) {
+				throw InterruptException("L0 aggregation cancelled");
+			}
+		};
+		stop();
+		auto &domain = *core.snapshot->domain;
+		StorageSnapshot view(*this);
+		BaseFlushStats stats;
+		const auto usage = view.GetL0BaseFileUsage(table_id, tablet);
+		if (usage.files < 2) {
+			return stats;
+		}
+		{
+			rocksdb::PinnableSlice table;
+			const auto status = domain.db->Get(core.snapshot->Reads(), domain.db->DefaultColumnFamily(),
+			                                   Key(KeyDomain::TABLE_METADATA, domain.catalog, table_id), &table);
+			if (status.IsNotFound()) {
+				return stats;
+			}
+			CheckRead(status);
+		}
+		const auto table = core.snapshot->Table(table_id);
+		const auto policy = ResolveBaseStoragePolicy(domain.BaseStorageDefaults(), table.definition.base_storage);
+		const auto now = domain.env->NowMicros() / 1000;
+		Require(now > 0 && now <= uint64_t(INT64_MAX), "Invalid L0 aggregation clock");
+		auto input = [&](uint64_t bytes) {
+			stats.input_bytes = Add(stats.input_bytes, bytes, limits.max_input_bytes);
+		};
+		auto file_input = [&](const BaseFileState &file) {
+			input(6 + EncodeBaseReferences({file.reference, file.tablet, file.references, file.level, file.commit_ms})
+			              .size());
+		};
+		const bool size_due = usage.bytes >= policy.l0_merge_min_bytes;
+		bool due = size_due;
+		if (!due) {
+			auto files = view.OpenL0BaseFileScan(table_id, tablet, {65536, limits.stop_token});
+			for (uint32_t examined = 0; examined < limits.max_groups_examined; ++examined) {
+				stop();
+				const auto file = files->Next();
+				if (!file) {
+					break;
+				}
+				file_input(*file);
+				if (now >= file->commit_ms && now - file->commit_ms >= policy.l0_merge_wait_ms) {
+					due = true;
+					break;
+				}
+			}
+		}
+		if (!due) {
+			return stats;
+		}
+		const auto selection_bytes = Add(2048, uint64_t(limits.max_groups) * 128, limits.max_workspace_bytes);
+		const auto fixed = Add(selection_bytes, 131072, limits.max_workspace_bytes);
+		Require(fixed < limits.max_workspace_bytes, "L0 selection has no directory workspace");
+		Reservation selection(domain.manager, selection_bytes);
+		Reservation scratch(domain.manager, MinValue<uint64_t>(domain.options.max_metadata_bytes,
+		                                                       (limits.max_workspace_bytes - fixed) / 2));
+		const auto root_workspace = limits.max_workspace_bytes - selection_bytes - scratch.bytes - 65536;
+		vector<RowGroupId> groups;
+		groups.reserve(limits.max_groups);
+		uint64_t selected_files = 0, selected_bytes = 0;
+		bool rejected = false, selected_due = size_due;
+		auto files = view.OpenL0BaseFileScan(table_id, tablet, {65536, limits.stop_token});
+		for (uint32_t examined = 0; examined < limits.max_groups_examined; ++examined) {
+			stop();
+			const auto file = files->Next();
+			if (!file) {
+				break;
+			}
+			file_input(*file);
+			if (selected_bytes > limits.max_input_bytes - stats.input_bytes ||
+			    file->reference.file_size > limits.max_input_bytes - stats.input_bytes - selected_bytes) {
+				rejected = true;
+				if (selected_files >= 2) {
+					break;
+				}
+				continue;
+			}
+			Require(stats.input_bytes < limits.max_input_bytes, "L0 selection exhausted input budget");
+			auto roots = view.OpenBaseFileRowGroups(file->reference, tablet, {root_workspace, limits.stop_token},
+			                                        limits.max_input_bytes - stats.input_bytes);
+			input(roots->Metrics().metadata_bytes);
+			uint64_t references = 0;
+			const auto previous = groups.size();
+			uint32_t physical = 0;
+			bool exceeded = false;
+			while (const auto group = roots->Next()) {
+				stop();
+				if (physical == limits.max_groups_examined) {
+					exceeded = true;
+					break;
+				}
+				++physical;
+				stats.groups_examined = uint32_t(Add(stats.groups_examined, 1, UINT32_MAX));
+				const auto count = CountFileReferences(*core.snapshot, file->reference, tablet, *group, scratch.bytes,
+				                                       limits.max_input_bytes, limits.stop_token, stats.input_bytes);
+				references = Add(references, count, UINT64_MAX - 1);
+				if (count && std::find(groups.begin(), groups.end(), *group) == groups.end()) {
+					if (groups.size() == limits.max_groups) {
+						exceeded = true;
+						break;
+					}
+					groups.push_back(*group);
+				}
+			}
+			if (exceeded) {
+				groups.resize(previous);
+				rejected = true;
+				if (selected_files >= 2) {
+					break;
+				}
+				continue;
+			}
+			Require(references == file->references && references > 0, "L0 file current reference proof disagrees");
+			selected_bytes = Add(selected_bytes, file->reference.file_size, limits.max_input_bytes);
+			++selected_files;
+			selected_due = selected_due || (now >= file->commit_ms && now - file->commit_ms >= policy.l0_merge_wait_ms);
+		}
+		if (selected_files < 2) {
+			Require(!rejected, "Complete L0 files exceed task selection budget");
+			return stats;
+		}
+		if (!selected_due) {
+			return stats;
+		}
+		files.reset();
+		scratch.Resize(0);
+		Require(stats.input_bytes < limits.max_input_bytes, "L0 selection exhausted input budget");
+		auto write_limits = limits;
+		write_limits.max_input_bytes -= stats.input_bytes;
+		write_limits.max_workspace_bytes -= selection_bytes;
+		auto result = StageBaseRelocationData(core, table_id, tablet, groups, write_limits);
+		result.input_bytes = Add(result.input_bytes, stats.input_bytes, limits.max_input_bytes);
+		result.groups_examined = stats.groups_examined;
+		return result;
 	} catch (...) {
 		core.invalid = true;
 		throw;
