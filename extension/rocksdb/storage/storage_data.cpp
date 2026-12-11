@@ -2497,59 +2497,39 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 	rewrite_head.active_group_id = 0;
 	transaction.pending.tablet_heads.insert_or_assign(std::make_pair(table_id, tablet), rewrite_head);
 	uint64_t output_rows = 0;
-	unique_ptr<BaseSegmentWriter> rewrite_writer;
-	RowGroupId writing_group = 0;
-	idx_t writing_rows = 0;
-	auto finish_rewrite_group = [&] {
-		if (!rewrite_writer) {
-			return;
-		}
-		check_stop();
-		auto prepared = rewrite_writer->Finish();
-		transaction.private_base_bytes =
-		    Add(transaction.private_base_bytes, prepared.Reference().file_size, transaction.PrivateBaseLimit());
-		BaseEntry entry {prepared.Reference(),
-		                 {writing_group, writing_rows, 0},
-		                 0,
-		                 transaction.statement_ordinal,
-		                 transaction.next_piece};
-		transaction.next_piece = NextOrdinal(transaction.next_piece);
-		entry.columns = columns;
-		std::sort(entry.columns.begin(), entry.columns.end());
-		entry.prepared = make_shared_ptr<PreparedBaseFile>(std::move(prepared));
-		transaction.Charge(Add(EncodeBaseSource(entry).size(), 512, transaction.Budget()));
-		transaction.pending.bases[{table_id, tablet, writing_group}].push_back(std::move(entry));
-		rewrite_writer.reset();
+	struct RewritePart {
+		idx_t first, read_count, count;
 	};
+	struct RewriteGroup {
+		RowGroupId id;
+		idx_t rows = 0, payload = 0, pages = 0;
+		vector<RewritePart> parts;
+	};
+	vector<RewriteGroup> outputs;
+	RewritePart part {};
 	const std::function<void(RowGroupId, idx_t, const DataChunk &)> append_rewrite = [&](RowGroupId id, idx_t first,
 	                                                                                     const DataChunk &batch) {
-		if (rewrite_writer && writing_group != id) {
-			finish_rewrite_group();
-		}
-		if (!rewrite_writer) {
+		if (outputs.empty() || outputs.back().id != id) {
 			Require(first == 0, "Rewrite output must start at the new RG beginning");
-			auto options = domain.BaseOptions(policy.page_max_bytes);
-			const auto files = ResolveBaseStoragePolicy(domain.BaseStorageDefaults(), table.definition.base_storage);
-			Require(transaction.private_base_bytes < transaction.PrivateBaseLimit(),
-			        "Compaction Base output budget exhausted");
-			options.max_file_bytes = MinValue<idx_t>(options.max_file_bytes, files.l1_max_bytes);
-			options.max_file_bytes =
-			    MinValue(options.max_file_bytes, transaction.PrivateBaseLimit() - transaction.private_base_bytes);
-			transaction.CheckBaseDiskSpace(options.max_file_bytes, transaction.BatchLimit());
-			vector<BaseColumnSpec> specs;
-			for (const auto &column : table.definition.columns) {
-				specs.push_back({column.column_id, column.type});
-			}
-			rewrite_writer = make_uniq<BaseSegmentWriter>(
-			    domain.fs, domain.manager, domain.root,
-			    BaseFileLayout {domain.catalog, table_id, domain.Allocate(false), table.schema_version, id},
-			    std::move(specs), options, BaseFileLevel::L1);
-			writing_group = id;
-			writing_rows = 0;
+			transaction.Charge(1024);
+			outputs.push_back({id});
 		}
-		Require(first == writing_rows, "Rewrite output RG positions must be contiguous");
-		rewrite_writer->Append(batch);
-		writing_rows += batch.size();
+		auto &output = outputs.back();
+		Require(first == output.rows && batch.size() == part.count, "Invalid rewrite output batch plan");
+		transaction.Charge(sizeof(RewritePart) * 4);
+		output.parts.push_back(part);
+		for (const auto &column : batch.data) {
+			for (idx_t offset = 0; offset < batch.size();) {
+				check_stop();
+				const auto count = MinValue<idx_t>(base_options.page_rows, batch.size() - offset);
+				auto encoded = EncodeColumnPage(column, offset, count, domain.manager.GetBufferAllocator(),
+				                                base_options.max_page_bytes, base_options.compress_pages);
+				output.payload = Add(output.payload, encoded.byte_count, transaction.PrivateBaseLimit());
+				output.pages = Add(output.pages, 1, UINT64_MAX);
+				offset += count;
+			}
+		}
+		output.rows = Add(output.rows, batch.size(), UINT64_MAX - 1);
 	};
 	for (uint32_t ordinal = 0; ordinal < original.page_set_count; ++ordinal) {
 		check_stop();
@@ -2629,6 +2609,9 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 					Require(length > 1, "Single rewrite row exceeds original page limit");
 					length = (length + 1) / 2;
 				}
+				const auto replay_first = visible.value()[offset];
+				const auto replay_last = visible.value()[offset + length - 1];
+				part = {first + replay_first, replay_last - replay_first + 1, length};
 				const auto active = SelectAppendGroup(transaction, table_id, tablet, length, bytes);
 				StageGroupData(transaction, table_id, tablet, active, MutationKind::INSERT, batch, columns, {}, policy,
 				               sizes, bytes, {}, append_rewrite);
@@ -2638,7 +2621,92 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 			page_offset += count;
 		}
 	}
-	finish_rewrite_group();
+	unique_ptr<BaseSegmentWriter> rewrite_writer;
+	vector<const RewriteGroup *> active_outputs;
+	idx_t cap = 0;
+	const auto files = ResolveBaseStoragePolicy(domain.BaseStorageDefaults(), table.definition.base_storage);
+	vector<BaseColumnSpec> specs;
+	for (const auto &column : table.definition.columns) {
+		specs.push_back({column.column_id, column.type});
+	}
+	auto finish_rewrite_file = [&] {
+		if (!rewrite_writer) {
+			return;
+		}
+		check_stop();
+		auto prepared = rewrite_writer->Finish();
+		transaction.private_base_bytes =
+		    Add(transaction.private_base_bytes, prepared.Reference().file_size, transaction.PrivateBaseLimit());
+		auto owner = make_shared_ptr<PreparedBaseFile>(std::move(prepared));
+		for (const auto output : active_outputs) {
+			BaseEntry entry {owner->Reference(),
+			                 {output->id, output->rows, 0},
+			                 0,
+			                 transaction.statement_ordinal,
+			                 transaction.next_piece};
+			transaction.next_piece = NextOrdinal(transaction.next_piece);
+			entry.columns = columns;
+			std::sort(entry.columns.begin(), entry.columns.end());
+			entry.prepared = owner;
+			transaction.Charge(Add(EncodeBaseSource(entry).size(), 512, transaction.Budget()));
+			transaction.pending.bases[{table_id, tablet, output->id}].push_back(std::move(entry));
+		}
+		rewrite_writer.reset();
+		active_outputs.clear();
+	};
+	for (const auto &output : outputs) {
+		check_stop();
+		const auto increment =
+		    Add(output.payload, BaseSegmentWriter::RowGroupMetadataBytes(columns.size(), output.pages),
+		        transaction.PrivateBaseLimit());
+		if (rewrite_writer && (increment > cap - rewrite_writer->SizeIfFinished() ||
+		                       !rewrite_writer->CanStartRowGroup(columns.size(), output.pages))) {
+			finish_rewrite_file();
+		}
+		if (!rewrite_writer) {
+			Require(transaction.private_base_bytes < transaction.PrivateBaseLimit(),
+			        "Compaction Base output budget exhausted");
+			cap = MinValue<idx_t>(base_options.max_file_bytes, files.l1_max_bytes);
+			cap = MinValue(cap, transaction.PrivateBaseLimit() - transaction.private_base_bytes);
+			Require(cap >= 112 && increment <= cap - 112, "Complete rewrite RG exceeds remaining file capacity");
+			transaction.CheckBaseDiskSpace(cap, transaction.BatchLimit());
+			auto options = base_options;
+			options.max_file_bytes = cap;
+			rewrite_writer = make_uniq<BaseSegmentWriter>(
+			    domain.fs, domain.manager, domain.root,
+			    BaseFileLayout {domain.catalog, table_id, domain.Allocate(false), table.schema_version, output.id},
+			    specs, options, BaseFileLevel::L1);
+		} else {
+			rewrite_writer->StartRowGroup(output.id, specs);
+		}
+		const auto before = rewrite_writer->SizeIfFinished();
+		idx_t rows = 0;
+		for (const auto &piece : output.parts) {
+			const auto bytes_needed = page_workspace(piece.first, piece.read_count, columns);
+			Require(bool(bytes_needed), "Rewrite replay exceeds cumulative workspace");
+			WorkspaceLease workspace(transaction, *bytes_needed);
+			DataChunk physical;
+			read_page(piece.first, piece.read_count, columns, physical);
+			auto visible = deleted.SelectVisible(piece.first, piece.read_count);
+			Require(visible.ok() && visible.value().size() == piece.count, "Invalid rewrite replay selection");
+			SelectionVector selection(piece.count);
+			for (idx_t index = 0; index < piece.count; ++index) {
+				selection.set_index(index, visible.value()[index]);
+			}
+			DataChunk batch;
+			batch.InitializeEmpty(physical.GetTypes());
+			batch.Slice(physical, selection, piece.count);
+			rewrite_writer->Append(batch);
+			rows = Add(rows, piece.count, output.rows);
+		}
+		Require(rows == output.rows && rewrite_writer->SizeIfFinished() == Add(before, increment, cap),
+		        "Rewrite output differs from its complete RG plan");
+		active_outputs.push_back(&output);
+		if (rewrite_writer->SizeIfFinished() >= files.l1_target_bytes) {
+			finish_rewrite_file();
+		}
+	}
+	finish_rewrite_file();
 	auto restored_head = transaction.Head(table_id, tablet, true);
 	if (restored_head.active_group_id) {
 		auto last = transaction.RowGroup(table_id, tablet, restored_head.active_group_id, true);

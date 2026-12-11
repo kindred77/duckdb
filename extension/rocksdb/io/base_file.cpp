@@ -18,6 +18,11 @@ namespace duckdb {
 namespace rocks_storage {
 namespace {
 using Hash = std::array<uint8_t, 32>;
+constexpr idx_t WRITER_CONTROL_BYTES = 1024;
+constexpr idx_t WRITER_GROUP_BYTES = 128;
+constexpr idx_t WRITER_COLUMN_BYTES = 256;
+constexpr idx_t WRITER_DIRECTORY_BYTES = 1024;
+constexpr idx_t WRITER_PAGE_BYTES = 512;
 
 idx_t Add(idx_t left, idx_t right, idx_t limit = std::numeric_limits<idx_t>::max()) {
 	if (left > limit || right > limit - left) {
@@ -270,10 +275,10 @@ struct BaseSegmentWriter::State {
 	      columns(std::move(columns)), options(CheckOptions(options)),
 	      budget(manager, this->options.max_metadata_bytes) {
 		Require(level == BaseFileLevel::L0 || level == BaseFileLevel::L1, "Invalid Base file level");
-		Require(this->columns.size() <= this->options.max_metadata_bytes / 256,
+		Require(this->columns.size() <= this->options.max_metadata_bytes / WRITER_COLUMN_BYTES,
 		        "Base schema exceeds its metadata budget");
 		CheckColumns(this->columns);
-		budget.Take(Add(1024, this->columns.size() * 256));
+		budget.Take(Add(WRITER_CONTROL_BYTES, this->columns.size() * WRITER_COLUMN_BYTES));
 		active_directories.assign(this->columns.size(), DConstants::INVALID_INDEX);
 		EncodeRowLocation({1, layout.row_group_id, 0});
 		row_groups.push_back(layout.row_group_id);
@@ -330,7 +335,7 @@ struct BaseSegmentWriter::State {
 			directory.digest = Digest(bytes);
 			directory.page_count = uint32_t(directory.pages.size());
 			Write(bytes);
-			const auto released = directory.pages.size() * 512;
+			const auto released = directory.pages.size() * WRITER_PAGE_BYTES;
 			vector<Page>().swap(directory.pages);
 			budget.used -= released;
 		}
@@ -369,10 +374,11 @@ void BaseSegmentWriter::StartRowGroup(RowGroupId group, vector<BaseColumnSpec> c
 		Require(s.row_count > 0, "Cannot close an empty Base rowgroup");
 		Require(std::find(s.row_groups.begin(), s.row_groups.end(), group) == s.row_groups.end(),
 		        "Base rowgroup cannot be reopened in the same file");
-		Require(columns.size() <= s.options.max_metadata_bytes / 256, "Base schema exceeds its metadata budget");
+		Require(columns.size() <= s.options.max_metadata_bytes / WRITER_COLUMN_BYTES,
+		        "Base schema exceeds its metadata budget");
 		CheckColumns(columns);
 		s.FlushRowGroup();
-		s.budget.Take(Add(128, columns.size() * 256));
+		s.budget.Take(Add(WRITER_GROUP_BYTES, columns.size() * WRITER_COLUMN_BYTES));
 		s.row_groups.push_back(group);
 		s.columns = std::move(columns);
 		s.active_directories.assign(s.columns.size(), DConstants::INVALID_INDEX);
@@ -383,6 +389,29 @@ void BaseSegmentWriter::StartRowGroup(RowGroupId group, vector<BaseColumnSpec> c
 		s.failed = true;
 		throw;
 	}
+}
+
+bool BaseSegmentWriter::CanStartRowGroup(idx_t columns, idx_t pages) const {
+	Require(state && !state->failed && state->row_count, "Base writer has no completed RG");
+	const auto &s = *state;
+	auto retained = s.budget.used;
+	for (const auto index : s.active_directories) {
+		if (index != DConstants::INVALID_INDEX) {
+			const auto released = s.directories[index].pages.size() * WRITER_PAGE_BYTES;
+			Require(released <= retained, "Invalid Base writer metadata accounting");
+			retained -= released;
+		}
+	}
+	auto remaining = s.options.max_metadata_bytes - retained;
+	if (!columns || remaining < WRITER_GROUP_BYTES) {
+		return false;
+	}
+	remaining -= WRITER_GROUP_BYTES;
+	if (columns > remaining / (WRITER_COLUMN_BYTES + WRITER_DIRECTORY_BYTES)) {
+		return false;
+	}
+	remaining -= columns * (WRITER_COLUMN_BYTES + WRITER_DIRECTORY_BYTES);
+	return pages <= remaining / WRITER_PAGE_BYTES;
 }
 
 void BaseSegmentWriter::Append(const DataChunk &input) {
@@ -400,14 +429,14 @@ void BaseSegmentWriter::Append(const DataChunk &input) {
 		Add(s.layout.first_row, next_rows, UINT64_MAX - 1);
 		for (idx_t i = 0; i < s.columns.size(); ++i) {
 			if (s.active_directories[i] == DConstants::INVALID_INDEX) {
-				s.budget.Take(1024);
+				s.budget.Take(WRITER_DIRECTORY_BYTES);
 				s.active_directories[i] = s.directories.size();
 				s.directories.push_back(
 				    {s.layout.row_group_id, 1, s.columns[i].column_id, StoragePhysicalType(s.columns[i].type)});
 			}
 			auto &directory = s.directories[s.active_directories[i]];
 			for (idx_t offset = 0; offset < input.size();) {
-				s.budget.Take(512);
+				s.budget.Take(WRITER_PAGE_BYTES);
 				const auto count = MinValue<idx_t>(s.options.page_rows, input.size() - offset);
 				auto encoded = EncodeColumnPage(input.data[i], offset, count, s.allocator, s.options.max_page_bytes,
 				                                s.options.compress_pages);
