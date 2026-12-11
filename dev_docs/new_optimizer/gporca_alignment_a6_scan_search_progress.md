@@ -41,3 +41,5 @@
 ## 远程集成核对
 
 本切片提交 `30f39946de6` 后正常合并远程 `8f12f9fab05`，无冲突。新增源码输入仅为未配置的 Rocks 存储与测试；十个切片源码哈希、十个运行输入状态及原有用户工作均保持，归档哈希逐项通过。见[集成记录](acceptance/artifacts/alignment/a6_scan_search_progress_v1/integration.json)。未重跑合并后全量测试，705通过/1失败仍绑定上文原验证纪元。
+
+后续[绑定与回调开销审计](gporca_alignment_a6_filter_binding_audit.md)已将重点从笼统绑定乘积收窄到整片段处理与局部依赖边界；没有生产修复或新增完整通过门，Q16仍开放。
