@@ -1,0 +1,743 @@
+diff --git a/src/include/duckdb/optimizer/cbo/memo.hpp b/src/include/duckdb/optimizer/cbo/memo.hpp
+index d4d31abe69e..67b89ef2817 100644
+--- a/src/include/duckdb/optimizer/cbo/memo.hpp
++++ b/src/include/duckdb/optimizer/cbo/memo.hpp
+@@ -202,6 +202,7 @@ private:
+ 	vector<unique_ptr<Group>> groups;
+ 	vector<unique_ptr<GroupExpression>> expressions;
+ 	unordered_map<hash_t, vector<GroupExpressionId>> index;
++	unordered_map<hash_t, vector<pair<GroupId, GroupId>>> alias_index;
+ 	idx_t maximum_depth;
+ 	idx_t maximum_nodes;
+ 	idx_t binding_epoch = 0;
+diff --git a/src/include/duckdb/optimizer/cbo/native_operator_view.hpp b/src/include/duckdb/optimizer/cbo/native_operator_view.hpp
+index 2d00fccc099..5e2df7d661e 100644
+--- a/src/include/duckdb/optimizer/cbo/native_operator_view.hpp
++++ b/src/include/duckdb/optimizer/cbo/native_operator_view.hpp
+@@ -1,10 +1,15 @@
+ #pragma once
+ 
+ #include "duckdb/planner/logical_operator.hpp"
++#include <functional>
+ 
+ namespace duckdb {
+ 
+ class NativeOperatorSnapshot;
++class LogicalGet;
++
++//! Equal frozen scan descriptions; callers also preserve the source evaluation occurrence.
++bool NativeScansEqual(const LogicalGet &left, const LogicalGet &right, const std::function<void()> &checkpoint);
+ 
+ struct CapturedNativeOperator {
+ 	unique_ptr<NativeOperatorSnapshot> snapshot;
+diff --git a/src/optimizer/cbo/memo.cpp b/src/optimizer/cbo/memo.cpp
+index 2c9b76cfa50..86e9db9f28e 100644
+--- a/src/optimizer/cbo/memo.cpp
++++ b/src/optimizer/cbo/memo.cpp
+@@ -316,12 +316,14 @@ GroupId Memo::InsertLogicalPlan(unique_ptr<LogicalOperator> plan) {
+ 	auto old_expressions = expressions.size();
+ 	auto old_version = version;
+ 	auto old_index = index;
++	auto old_alias_index = alias_index;
+ 	try {
+ 		return ResolveGroup(InsertLogicalPlanInternal(std::move(plan), 0));
+ 	} catch (...) {
+ 		groups.resize(old_groups);
+ 		expressions.resize(old_expressions);
+ 		index = std::move(old_index);
++		alias_index = std::move(old_alias_index);
+ 		version = old_version;
+ 		throw;
+ 	}
+@@ -366,6 +368,7 @@ MemoInsertion Memo::InsertEquivalentExpression(GroupId target, unique_ptr<Native
+ 	auto old_expressions = expressions.size();
+ 	auto old_version = version;
+ 	auto old_index = index;
++	auto old_alias_index = alias_index;
+ 	try {
+ 		auto result =
+ 		    InsertGroupExpressionInternal(std::move(snapshot), std::move(children), GroupExpressionId(),
+@@ -377,6 +380,7 @@ MemoInsertion Memo::InsertEquivalentExpression(GroupId target, unique_ptr<Native
+ 		groups.resize(old_groups);
+ 		expressions.resize(old_expressions);
+ 		index = std::move(old_index);
++		alias_index = std::move(old_alias_index);
+ 		version = old_version;
+ 		binding_epoch++;
+ 		throw;
+@@ -541,10 +545,12 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
+ 	auto old_expressions = expressions.size();
+ 	auto old_version = version;
+ 	auto old_index = index;
++	auto old_alias_index = alias_index;
+ 	auto restore = [&]() {
+ 		groups.resize(old_groups);
+ 		expressions.resize(old_expressions);
+ 		index = std::move(old_index);
++		alias_index = std::move(old_alias_index);
+ 		version = old_version;
+ 		binding_epoch++;
+ 	};
+@@ -680,6 +686,22 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
+ 				if (groups[owner.index]->original_bindings == bindings) {
+ 					return {owner, id};
+ 				}
++				hash_t alias_hash = CombineHash(owner.index, bindings.size());
++				for (auto &binding : bindings) {
++					alias_hash = CombineHash(alias_hash, binding.table_index.index);
++					alias_hash = CombineHash(alias_hash, binding.column_index.GetIndex());
++				}
++				auto known = alias_index.find(alias_hash);
++				if (known != alias_index.end()) {
++					for (auto &entry : known->second) {
++						if (entry.first == owner && entry.second.index < groups.size() &&
++						    groups[entry.second.index]->original_bindings == bindings &&
++						    ResolveGroup(entry.second) == ResolveGroup(owner) &&
++						    GetOutputSlotMapping(entry.second) == GetOutputSlotMapping(owner)) {
++							return {entry.second, id};
++						}
++					}
++				}
+ 				if (groups.size() >= maximum_nodes) {
+ 					throw InvalidInputException("Memo group limit exceeded");
+ 				}
+@@ -692,7 +714,10 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
+ 					alias->parent_slots.push_back(i);
+ 				}
+ 				auto result = GroupId(groups.size());
++				auto &aliases = alias_index[alias_hash];
++				aliases.reserve(aliases.size() + 1);
+ 				groups.push_back(std::move(alias));
++				aliases.emplace_back(owner, result);
+ 				version++;
+ 				return {result, id};
+ 			}
+@@ -1139,7 +1164,13 @@ bool Memo::GroupExpressionsEqual(const GroupExpression &left, const GroupExpress
+ 		return false;
+ 	}
+ 	if (left.occurrence || right.occurrence) {
+-		return false;
++		if (left.occurrence != right.occurrence || !left.children.empty() || !right.children.empty() ||
++		    left.snapshot->GetOperator().type != LogicalOperatorType::LOGICAL_GET ||
++		    right.snapshot->GetOperator().type != LogicalOperatorType::LOGICAL_GET) {
++			return false;
++		}
++		return NativeScansEqual(left.snapshot->GetOperator().Cast<LogicalGet>(),
++		                        right.snapshot->GetOperator().Cast<LogicalGet>(), []() {});
+ 	}
+ 	if (left.children.size() != right.children.size()) {
+ 		return false;
+@@ -1597,6 +1628,7 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
+ 		members.push_back(group->expressions);
+ 	}
+ 	auto old_index = index;
++	auto old_alias_index = alias_index;
+ 	auto old_epoch = binding_epoch;
+ 	try {
+ 		MergeGroupsWithOutputMapping(left, right, std::move(mapping));
+@@ -1612,6 +1644,7 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
+ 		}
+ 		binding_epoch++;
+ 		index = std::move(old_index);
++		alias_index = std::move(old_alias_index);
+ 		throw;
+ 	}
+ 	version++;
+diff --git a/src/optimizer/cbo/native_operator_view.cpp b/src/optimizer/cbo/native_operator_view.cpp
+index 999e85da5ba..538fc9d8c42 100644
+--- a/src/optimizer/cbo/native_operator_view.cpp
++++ b/src/optimizer/cbo/native_operator_view.cpp
+@@ -452,4 +452,148 @@ bool NativeOperatorSnapshot::RequiresSeparateEvaluation() const {
+ 	       node->HasSideEffects();
+ }
+ 
++static bool SameNativeScanTypes(const vector<LogicalType> &left, const vector<LogicalType> &right,
++                                const std::function<void()> &checkpoint) {
++	if (left.size() != right.size()) {
++		return false;
++	}
++	for (idx_t i = 0; i < left.size(); i++) {
++		checkpoint();
++		if (!left[i].EqualsIncludingCollation(right[i])) {
++			return false;
++		}
++	}
++	return true;
++}
++
++static bool SameNativeScanFilters(const TableFilterSet &left, const TableFilterSet &right,
++                                  const std::function<void()> &checkpoint) {
++	const auto &left_multi = left.GetMultiColumnFilters();
++	const auto &right_multi = right.GetMultiColumnFilters();
++	if (left.ColumnFilterCount() != right.ColumnFilterCount() || left_multi.size() != right_multi.size()) {
++		return false;
++	}
++	for (auto &entry : left.ColumnFilters()) {
++		checkpoint();
++		auto other = right.TryGetFilterByColumnIndex(entry.GetIndex());
++		if (!other || !entry.Filter().Cast<ExpressionFilter>().Equals(other->Cast<ExpressionFilter>())) {
++			return false;
++		}
++	}
++	for (idx_t i = 0; i < left_multi.size(); i++) {
++		checkpoint();
++		if (!left_multi[i]->Cast<ExpressionFilter>().Equals(right_multi[i]->Cast<ExpressionFilter>())) {
++			return false;
++		}
++	}
++	return true;
++}
++
++bool NativeScansEqual(const LogicalGet &left, const LogicalGet &right, const std::function<void()> &checkpoint) {
++	checkpoint();
++	if (!left.bind_data.shares_with(right.bind_data) || left.table_index != right.table_index ||
++	    left.function != right.function || left.function.GetDefinition() != right.function.GetDefinition() ||
++	    left.function.statistics_extended != right.function.statistics_extended ||
++	    left.function.get_metrics != right.function.get_metrics ||
++	    left.function.supports_pushdown_extract != right.function.supports_pushdown_extract ||
++	    left.function.get_partition_stats_bounded != right.function.get_partition_stats_bounded ||
++	    left.function.set_scan_order != right.function.set_scan_order ||
++	    left.function.set_partitions_to_scan != right.function.set_partitions_to_scan ||
++	    left.function.call_return_type != right.function.call_return_type ||
++	    left.function.function_info != right.function.function_info ||
++	    left.function.order_preservation_type != right.function.order_preservation_type ||
++	    left.function.parallelism != right.function.parallelism || left.names != right.names || left.bind_info ||
++	    right.bind_info || left.dynamic_filters || right.dynamic_filters ||
++	    left.projection_ids != right.projection_ids || left.GetColumnIds() != right.GetColumnIds() ||
++	    !SameNativeScanFilters(left.table_filters, right.table_filters, checkpoint) ||
++	    left.parameters.size() != right.parameters.size() ||
++	    left.named_parameters.size() != right.named_parameters.size() ||
++	    left.source_ordinality != right.source_ordinality || left.ordinality_idx != right.ordinality_idx ||
++	    left.input_table_names != right.input_table_names || left.projected_input != right.projected_input ||
++	    left.has_pushed_projection != right.has_pushed_projection ||
++	    left.scan_partition_indices != right.scan_partition_indices ||
++	    left.extra_info.file_filters != right.extra_info.file_filters ||
++	    left.extra_info.total_files != right.extra_info.total_files ||
++	    left.extra_info.filtered_files != right.extra_info.filtered_files ||
++	    left.virtual_columns.size() != right.virtual_columns.size() ||
++	    left.expressions.size() != right.expressions.size()) {
++		return false;
++	}
++	if (!SameNativeScanTypes(left.function.GetArguments(), right.function.GetArguments(), checkpoint) ||
++	    !SameNativeScanTypes(left.types, right.types, checkpoint) ||
++	    !SameNativeScanTypes(left.returned_types, right.returned_types, checkpoint) ||
++	    !SameNativeScanTypes(left.input_table_types, right.input_table_types, checkpoint)) {
++		return false;
++	}
++	for (idx_t i = 0; i < left.parameters.size(); i++) {
++		checkpoint();
++		if (!left.parameters[i].type().EqualsIncludingCollation(right.parameters[i].type()) ||
++		    !Value::NotDistinctFrom(left.parameters[i], right.parameters[i])) {
++			return false;
++		}
++	}
++	for (auto &parameter : left.named_parameters) {
++		checkpoint();
++		auto found = right.named_parameters.find(parameter.first);
++		if (found == right.named_parameters.end() ||
++		    !parameter.second.type().EqualsIncludingCollation(found->second.type()) ||
++		    !Value::NotDistinctFrom(parameter.second, found->second)) {
++			return false;
++		}
++	}
++
++	for (auto &column : left.virtual_columns) {
++		checkpoint();
++		auto found = right.virtual_columns.find(column.first);
++		if (found == right.virtual_columns.end() || column.second.name != found->second.name ||
++		    !column.second.type.EqualsIncludingCollation(found->second.type)) {
++			return false;
++		}
++	}
++	for (idx_t i = 0; i < left.expressions.size(); i++) {
++		checkpoint();
++		if (!left.expressions[i]->Equals(*right.expressions[i])) {
++			return false;
++		}
++	}
++	const auto &a = left.extra_info.file_filter_expressions;
++	const auto &b = right.extra_info.file_filter_expressions;
++	if (bool(a) != bool(b) || (a && a->size() != b->size())) {
++		return false;
++	}
++	if (a) {
++		for (idx_t i = 0; i < a->size(); i++) {
++			checkpoint();
++			if (!(*a)[i]->Equals(*(*b)[i])) {
++				return false;
++			}
++		}
++	}
++	const auto &a_sample = left.extra_info.sample_options;
++	const auto &b_sample = right.extra_info.sample_options;
++	if (bool(a_sample) != bool(b_sample) ||
++	    (a_sample && (!a_sample->sample_size.type().EqualsIncludingCollation(b_sample->sample_size.type()) ||
++	                  !Value::NotDistinctFrom(a_sample->sample_size, b_sample->sample_size) ||
++	                  a_sample->is_percentage != b_sample->is_percentage || a_sample->method != b_sample->method ||
++	                  a_sample->seed != b_sample->seed || a_sample->repeatable != b_sample->repeatable ||
++	                  a_sample->sample_rate != b_sample->sample_rate))) {
++		return false;
++	}
++	if (bool(left.at_clause) != bool(right.at_clause) ||
++	    (left.at_clause &&
++	     (left.at_clause->Unit() != right.at_clause->Unit() ||
++	      !left.at_clause->GetValue().type().EqualsIncludingCollation(right.at_clause->GetValue().type()) ||
++	      !Value::NotDistinctFrom(left.at_clause->GetValue(), right.at_clause->GetValue())))) {
++		return false;
++	}
++	const auto &a_order = left.row_group_order_options;
++	const auto &b_order = right.row_group_order_options;
++	return bool(a_order) == bool(b_order) &&
++	       (!a_order || (a_order->column_idx == b_order->column_idx && a_order->order_by == b_order->order_by &&
++	                     a_order->order_type == b_order->order_type && a_order->null_order == b_order->null_order &&
++	                     a_order->column_type == b_order->column_type && a_order->row_limit == b_order->row_limit &&
++	                     a_order->row_group_offset == b_order->row_group_offset &&
++	                     a_order->leading_null_group_offset == b_order->leading_null_group_offset));
++}
++
+ } // namespace duckdb
+diff --git a/src/optimizer/cbo/native_rule_fragment.cpp b/src/optimizer/cbo/native_rule_fragment.cpp
+index e597be2eb21..99abec10698 100644
+--- a/src/optimizer/cbo/native_rule_fragment.cpp
++++ b/src/optimizer/cbo/native_rule_fragment.cpp
+@@ -86,6 +86,7 @@ bool OwnsFragmentOutputs(LogicalOperatorType type) {
+ 	       type == LogicalOperatorType::LOGICAL_INTERSECT || type == LogicalOperatorType::LOGICAL_GET ||
+ 	       type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || type == LogicalOperatorType::LOGICAL_CTE_REF;
+ }
++
+ } // namespace
+ 
+ NativeRuleFragment::NativeRuleFragment(const Memo &memo_p, SearchBudget &budget_p, Binder &binder_p,
+@@ -256,6 +257,10 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
+ 	}
+ 	auto node = snapshot.CopyOperatorWithoutChildren();
+ 	CheckCurrent();
++	if (rewrite_scans && child_groups.empty() && node->type == LogicalOperatorType::LOGICAL_GET) {
++		// Writes detach from this fragment's frozen invocation before changing bind data.
++		node->Cast<LogicalGet>().bind_data = snapshot.GetOperator().Cast<LogicalGet>().bind_data;
++	}
+ 	TableIndex original_cte;
+ 	if (mandatory && node->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+ 		auto &cte = node->Cast<LogicalMaterializedCTE>();
+@@ -487,6 +492,14 @@ NativeCandidateInput NativeRuleFragment::CaptureNode(unique_ptr<LogicalOperator>
+ 			}
+ 			boundary.seen = true;
+ 			if (boundary.scan_source.IsValid()) {
++				const auto &source = memo.GetOperatorSnapshot(boundary.scan_source).GetOperator().Cast<LogicalGet>();
++				auto estimate = memo.GetPartitionEstimate(boundary.scan_source);
++				const bool same_estimate = !propagate_partition_to_scan || (estimate && root_partition_estimate &&
++				                                                            *estimate == *root_partition_estimate);
++				if (depth && same_estimate &&
++				    NativeScansEqual(node->Cast<LogicalGet>(), source, [&]() { ConsumeWork(); })) {
++					return NativeCandidateInput::ExistingGroup(boundary.group);
++				}
+ 				optional_ptr<LogicalOperator> original = *node;
+ 				auto type = node->type;
+ 				auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(node));
+diff --git a/src/optimizer/cbo/rule_registry.cpp b/src/optimizer/cbo/rule_registry.cpp
+index 17c38151f53..6c22dd6c522 100644
+--- a/src/optimizer/cbo/rule_registry.cpp
++++ b/src/optimizer/cbo/rule_registry.cpp
+@@ -276,12 +276,12 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
+ 					}
+ 					throw;
+ 				}
+-				if (once && !emit.candidates.empty() && !budget.IsExhausted()) {
+-					completed_bindings.push_back(std::move(binding_key));
+-				}
+ 				stage();
+ 			}
+ 			trigger.completed = !budget.IsExhausted();
++			if (once && trigger.completed) {
++				completed_bindings.push_back(std::move(binding_key));
++			}
+ 			return trigger.completed;
+ 		};
+ 		idx_t bindings = 0;
+diff --git a/test/optimizer/cbo_memo.cpp b/test/optimizer/cbo_memo.cpp
+index f2754a5dac9..e80f267b0e1 100644
+--- a/test/optimizer/cbo_memo.cpp
++++ b/test/optimizer/cbo_memo.cpp
+@@ -1957,3 +1957,96 @@ TEST_CASE("CBO Memo retains materialized CTE policy and consumer producer identi
+ 	CHECK(consumer_snapshot.GetOperator().Cast<LogicalCTERef>().cte_index == TableIndex(77));
+ 	CHECK(consumer_snapshot.GetOperator().Cast<LogicalCTERef>().correlated_columns == 0);
+ }
++
++TEST_CASE("Memo reuses raw binding aliases through representative changes and cancelled plan insertion",
++          "[cbo][cbo_alias_interning]") {
++	auto input = [](idx_t table, int32_t value) -> unique_ptr<LogicalOperator> {
++		vector<unique_ptr<Expression>> expressions;
++		expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(value)));
++		auto result = make_uniq<LogicalProjection>(TableIndex(table), std::move(expressions));
++		result->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
++		result->ResolveOperatorTypes();
++		return std::move(result);
++	};
++	auto filter = [&](idx_t table) -> unique_ptr<LogicalOperator> {
++		auto result = make_uniq<LogicalFilter>();
++		result->expressions.push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
++		result->children.push_back(input(table, 42));
++		result->ResolveOperatorTypes();
++		return std::move(result);
++	};
++	auto snapshot = [&](idx_t table) {
++		return NativeOperatorSnapshot::CaptureOperator(filter(table)).snapshot;
++	};
++	Memo memo;
++	auto left = memo.InsertLogicalPlan(input(10, 42));
++	auto right = memo.InsertLogicalPlan(input(11, 42));
++	memo.MergeGroups(left, right);
++	auto base = memo.InsertGroupExpression(snapshot(10), {left});
++	auto alias = memo.InsertGroupExpression(snapshot(11), {right});
++	for (idx_t phase = 0; phase < 2; phase++) {
++		if (phase) {
++			auto other = memo.InsertLogicalPlan(input(12, 42));
++			auto replacement = memo.InsertGroupExpression(snapshot(12), {other});
++			memo.MergeGroups(replacement.group, base.group);
++		}
++		auto groups = memo.GetGroupCount();
++		auto expressions = memo.GetExpressionCount();
++		auto version = memo.GetVersion();
++		for (idx_t repeat = 0; repeat < 3; repeat++) {
++			auto again = memo.InsertGroupExpression(snapshot(11), {right});
++			CHECK(again.expression == alias.expression);
++			CHECK(again.group == memo.ResolveGroup(alias.group));
++			CHECK(memo.GetGroupCount() == groups);
++			CHECK(memo.GetExpressionCount() == expressions);
++			CHECK(memo.GetVersion() == version);
++		}
++	}
++	auto fourth = memo.InsertLogicalPlan(input(13, 42));
++	memo.MergeGroups(left, fourth);
++	vector<unique_ptr<Expression>> target_expressions;
++	target_expressions.push_back(
++	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(10), ProjectionIndex(0))));
++	auto target_plan = make_uniq<LogicalProjection>(TableIndex(90), std::move(target_expressions));
++	target_plan->children.push_back(filter(10));
++	auto target = memo.InsertLogicalPlan(std::move(target_plan));
++	auto candidate = [&]() {
++		NativeCandidatePlan result;
++		auto child = result.AddExpression(snapshot(13), {NativeCandidateInput::ExistingGroup(fourth)});
++		vector<unique_ptr<Expression>> expressions;
++		expressions.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER,
++		                                                          ColumnBinding(TableIndex(13), ProjectionIndex(0))));
++		auto root = make_uniq<LogicalProjection>(TableIndex(99), std::move(expressions));
++		root->children.push_back(filter(13));
++		root->ResolveOperatorTypes();
++		result.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(root)).snapshot,
++		                     {NativeCandidateInput::NewExpression(child)});
++		return result;
++	};
++	auto groups = memo.GetGroupCount();
++	auto expressions = memo.GetExpressionCount();
++	auto version = memo.GetVersion();
++	idx_t permitted = 0;
++	CHECK_FALSE(memo.InsertEquivalentPlan(target, candidate(), {}, [&]() { return ++permitted < 2; }));
++	CHECK(memo.GetGroupCount() == groups);
++	CHECK(memo.GetExpressionCount() == expressions);
++	CHECK(memo.GetVersion() == version);
++	auto unrelated = memo.InsertLogicalPlan(input(13, 99));
++	auto retried = memo.InsertEquivalentPlan(target, candidate());
++	REQUIRE(retried);
++	auto selected_child = memo.GetChildGroups(retried->expression)[0];
++	CHECK(memo.ResolveGroup(selected_child) == memo.ResolveGroup(base.group));
++	CHECK(memo.ResolveGroup(selected_child) != memo.ResolveGroup(unrelated));
++	CHECK(memo.GetOriginalOutputBindings(selected_child) ==
++	      vector<ColumnBinding> {ColumnBinding(TableIndex(13), ProjectionIndex(0))});
++	const auto fifth = memo.InsertLogicalPlan(input(14, 42));
++	memo.MergeGroups(left, fifth);
++	groups = memo.GetGroupCount();
++	expressions = memo.GetExpressionCount();
++	version = memo.GetVersion();
++	CHECK_THROWS(memo.InsertEquivalentExpression(base.group, snapshot(14), {fifth}, {1}));
++	CHECK(memo.GetGroupCount() == groups);
++	CHECK(memo.GetExpressionCount() == expressions);
++	CHECK(memo.GetVersion() == version);
++	REQUIRE_NOTHROW(memo.InsertEquivalentExpression(base.group, snapshot(14), {fifth}));
++}
+diff --git a/test/optimizer/cbo_native_rules.cpp b/test/optimizer/cbo_native_rules.cpp
+index 398c0ee3654..8f42b857a1f 100644
+--- a/test/optimizer/cbo_native_rules.cpp
++++ b/test/optimizer/cbo_native_rules.cpp
+@@ -1,4 +1,6 @@
+ #include "duckdb/storage/statistics/numeric_stats.hpp"
++#include "duckdb/function/table/table_scan.hpp"
++#include "duckdb/planner/operator/logical_filter.hpp"
+ #include "cbo_table_in_out_helpers.hpp"
+ #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
+ #include "duckdb/planner/operator/logical_projection.hpp"
+@@ -5407,3 +5409,111 @@ TEST_CASE("CBO compression and TopKey retain certified evaluation occurrences",
+ 	}
+ 	con.Rollback();
+ }
++
++TEST_CASE("Rewrite-capable fragments reuse unchanged scan boundaries without hiding real changes",
++          "[cbo][cbo_fragment_scan_reuse]") {
++	const auto mutation = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3), idx_t(4), idx_t(5), idx_t(6), idx_t(7),
++	                               idx_t(8), idx_t(9), idx_t(10), idx_t(11));
++	CAPTURE(mutation);
++	DuckDB db(nullptr);
++	Connection con(db);
++	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fragment_scan_inputs(x INTEGER,y INTEGER)"));
++	con.BeginTransaction();
++	Parser parser(*con.context);
++	parser.ParseQuery("SELECT x,y FROM fragment_scan_inputs WHERE x>0");
++	Planner planner(*con.context);
++	planner.CreatePlan(std::move(parser.statements[0]));
++	while (planner.plan->type != LogicalOperatorType::LOGICAL_FILTER) {
++		REQUIRE(planner.plan->children.size() == 1);
++		auto child = std::move(planner.plan->children[0]);
++		planner.plan = std::move(child);
++	}
++	Memo memo;
++	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
++	auto expression = memo.GetRepresentativeExpressionId(root);
++	auto scan_group = memo.GetChildGroups(expression)[0];
++	auto source = memo.GetRepresentativeExpressionId(scan_group);
++	const auto original_order =
++	    memo.GetOperatorSnapshot(source).GetOperator().Cast<LogicalGet>().function.order_preservation_type;
++	const auto original_parallelism =
++	    memo.GetOperatorSnapshot(source).GetOperator().Cast<LogicalGet>().function.parallelism;
++	SearchBudget budget(*con.context, 100000);
++	GroupId previous_input;
++	for (idx_t repeat = 0; repeat < 2; repeat++) {
++		MemoBinding binding {root, expression, memo.GetVersion(), {{scan_group, source, memo.GetVersion(), {}}}};
++		auto fragment = NativeRuleFragment::CopyBinding(memo, binding, budget, *planner.binder, 64, 64, true);
++		REQUIRE(fragment);
++		auto &get = fragment->GetPlan()->children[0]->Cast<LogicalGet>();
++		switch (mutation) {
++		case 1:
++			get.table_filters.PushFilter(
++			    ProjectionIndex(0),
++			    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHAN, Value::INTEGER(0)));
++			break;
++		case 2:
++			get.bind_data.write().Cast<TableScanBindData>().is_index_scan = true;
++			break;
++		case 3:
++			get.extra_info.file_filter_expressions.emplace();
++			get.extra_info.file_filter_expressions->push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
++			break;
++		case 4:
++			get.extra_info.sample_options = make_uniq<SampleOptions>(42);
++			get.extra_info.sample_options->sample_size = Value::DOUBLE(50);
++			get.extra_info.sample_options->is_percentage = true;
++			get.extra_info.sample_options->method = SampleMethod::SYSTEM_SAMPLE;
++			break;
++		case 5:
++			get.row_group_order_options =
++			    make_uniq<RowGroupOrderOptions>(StorageIndex(0), OrderByStatistics::MIN, OrderType::ASCENDING,
++			                                    OrderByNullType::NULLS_LAST, OrderByColumnType::NUMERIC);
++			break;
++		case 6:
++			get.at_clause = make_uniq<BoundAtClause>(Identifier("version"), Value::BIGINT(1));
++			break;
++		case 7:
++			get.scan_partition_indices = {1};
++			break;
++		case 8:
++			get.virtual_columns.emplace(999, TableColumn(Identifier("virtual"), LogicalType::INTEGER));
++			break;
++		case 9:
++			get.has_pushed_projection = true;
++			break;
++		case 10:
++			get.function.order_preservation_type = original_order == OrderPreservationType::NO_ORDER
++			                                           ? OrderPreservationType::FIXED_ORDER
++			                                           : OrderPreservationType::NO_ORDER;
++			break;
++		case 11:
++			get.function.parallelism = original_parallelism == TableFunctionParallelism::FORCE_SINGLE_THREADED
++			                               ? TableFunctionParallelism::SELF_MANAGED_PARALLELISM
++			                               : TableFunctionParallelism::FORCE_SINGLE_THREADED;
++			break;
++		default:
++			break;
++		}
++		auto candidate = fragment->CreateCandidatePlan();
++		REQUIRE(candidate);
++		auto inserted = memo.InsertEquivalentPlan(root, std::move(*candidate));
++		REQUIRE(inserted);
++		auto actual_input = memo.GetChildGroups(inserted->expression)[0];
++		CHECK((actual_input == scan_group) == (mutation == 0));
++		if (repeat) {
++			CHECK((actual_input == previous_input) == (mutation != 2));
++		}
++		previous_input = actual_input;
++		const auto &original = memo.GetOperatorSnapshot(source).GetOperator().Cast<LogicalGet>();
++		CHECK_FALSE(original.table_filters.HasFilters());
++		CHECK_FALSE(original.bind_data.read().Cast<TableScanBindData>().is_index_scan);
++		CHECK_FALSE(original.extra_info.file_filter_expressions);
++		CHECK_FALSE(original.extra_info.sample_options);
++		CHECK_FALSE(original.at_clause);
++		CHECK_FALSE(original.row_group_order_options);
++		CHECK(original.scan_partition_indices.empty());
++		CHECK_FALSE(original.has_pushed_projection);
++		CHECK(original.function.order_preservation_type == original_order);
++		CHECK(original.function.parallelism == original_parallelism);
++	}
++	con.Rollback();
++}
+diff --git a/test/optimizer/cbo_optimizer.cpp b/test/optimizer/cbo_optimizer.cpp
+index d166ea014b2..eb5fb7c1df3 100644
+--- a/test/optimizer/cbo_optimizer.cpp
++++ b/test/optimizer/cbo_optimizer.cpp
+@@ -3612,3 +3612,94 @@ TEST_CASE("Complete native product search competes with its costed conditional C
+ 		CHECK(calls == 2);
+ 	}
+ }
++
++TEST_CASE("Q16 product search completes within its original work budget and replays its fixed root",
++          "[cbo][cbo_filter_search_progress]") {
++	const auto pruning = GENERATE(false, true);
++	CAPTURE(pruning);
++	DuckDB db(nullptr);
++	Connection con(db);
++	REQUIRE_NO_FAIL(con.Query(R"SQL(SET threads=1; SET memory_limit='256MB';
++CREATE TABLE part(p_partkey BIGINT NOT NULL, p_brand VARCHAR NOT NULL, p_type VARCHAR NOT NULL,
++                  p_size INTEGER NOT NULL);
++
++CREATE TABLE partsupp(ps_partkey BIGINT NOT NULL, ps_suppkey BIGINT NOT NULL);
++
++CREATE TABLE supplier(s_suppkey BIGINT NOT NULL, s_comment VARCHAR NOT NULL);
++
++INSERT INTO part VALUES
++	(1, 'Brand#11', 'SMALL BRUSHED', 49),
++	(2, 'Brand#11', 'SMALL BRUSHED', 49),
++	(3, 'Brand#45', 'SMALL BRUSHED', 49),
++	(4, 'Brand#22', 'MEDIUM POLISHED STEEL', 14),
++	(5, 'Brand#22', 'LARGE BRUSHED', 3),
++	(6, 'Brand#33', 'LARGE BRUSHED', 2);
++
++INSERT INTO partsupp VALUES
++	(1, 10), (1, 20), (2, 10), (2, 30),
++	(3, 60), (4, 70), (5, 40), (5, 50), (6, 80);
++
++INSERT INTO supplier VALUES
++	(10, 'regular supplier'),
++	(20, 'Customer service Complaints pending'),
++	(30, 'regular supplier'),
++	(40, 'regular supplier'),
++	(50, 'regular supplier'),
++	(60, 'regular supplier'),
++	(70, 'regular supplier'),
++	(80, 'regular supplier');)SQL"));
++	const string sql = R"SQL(SELECT p_brand, p_type, p_size, count(DISTINCT ps_suppkey) AS supplier_cnt
++FROM partsupp, part
++WHERE p_partkey = ps_partkey
++  AND p_brand <> 'Brand#45'
++  AND p_type NOT LIKE 'MEDIUM POLISHED%'
++  AND p_size IN (49, 14, 23, 45, 19, 3, 36, 9)
++  AND ps_suppkey NOT IN (
++      SELECT s_suppkey FROM supplier WHERE s_comment LIKE '%Customer%Complaints%')
++GROUP BY p_brand, p_type, p_size
++ORDER BY supplier_cnt DESC, p_brand, p_type, p_size;)SQL";
++	auto prepared = con.Prepare(sql);
++	REQUIRE_FALSE(prepared->HasError());
++	con.BeginTransaction();
++	{
++		shared_ptr<Binder> binder;
++		auto plan = BindOptimizerQuery(con, sql, binder);
++		CostBasedOptimizerOptions options;
++		options.enable_pruning = pruning;
++		CostBasedOptimizer optimizer(*binder, *con.context, options);
++		auto physical = optimizer.Optimize(std::move(plan));
++		CHECK(optimizer.GetInfo().outcome == SearchOutcome::COMPLETED);
++		CHECK(optimizer.GetInfo().optional_work < options.optional_work_limit);
++		CHECK(optimizer.GetInfo().selected_cost <= optimizer.GetInfo().incumbent_cost);
++		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
++		owner.physical_plan = std::move(physical);
++		owner.properties.always_require_rebind = false;
++	}
++	con.Commit();
++	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
++	optional_ptr<PhysicalOperator> root = owner.physical_plan->Root();
++	idx_t calls = 0;
++	auto &config = ClientConfig::GetConfig(*con.context);
++	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
++		REQUIRE(&data.physical_plan->Root() == root.get());
++		calls++;
++		return PhysicalResultCollector::GetResultCollector(context, data);
++	};
++	for (idx_t repeat = 0; repeat < 2; repeat++) {
++		auto actual = prepared->Execute();
++		REQUIRE_NO_FAIL(*actual);
++		REQUIRE(actual->GetTypes() == vector<LogicalType> {LogicalType::VARCHAR, LogicalType::VARCHAR,
++		                                                   LogicalType::INTEGER, LogicalType::BIGINT});
++		REQUIRE(actual->Collection().Count() == 2);
++		CHECK(actual->Collection().GetValue(0, 0) == Value("Brand#11"));
++		CHECK(actual->Collection().GetValue(1, 0) == Value("SMALL BRUSHED"));
++		CHECK(actual->Collection().GetValue(2, 0) == Value::INTEGER(49));
++		CHECK(actual->Collection().GetValue(3, 0) == Value::BIGINT(2));
++		CHECK(actual->Collection().GetValue(0, 1) == Value("Brand#22"));
++		CHECK(actual->Collection().GetValue(1, 1) == Value("LARGE BRUSHED"));
++		CHECK(actual->Collection().GetValue(2, 1) == Value::INTEGER(3));
++		CHECK(actual->Collection().GetValue(3, 1) == Value::BIGINT(2));
++	}
++	config.get_result_collector = nullptr;
++	CHECK(calls == 2);
++}
+diff --git a/test/optimizer/cbo_rules.cpp b/test/optimizer/cbo_rules.cpp
+index 961871c7a84..f2c000891ea 100644
+--- a/test/optimizer/cbo_rules.cpp
++++ b/test/optimizer/cbo_rules.cpp
+@@ -1741,3 +1741,59 @@ TEST_CASE("CBO statistics-dependent generation ignores unrelated inserts and fol
+ 	CHECK(generations == 2);
+ 	con.Rollback();
+ }
++
++TEST_CASE("Completed empty rule bindings survive unrelated changes while partial generation retries",
++          "[cbo][cbo_empty_rule_completion]") {
++	const auto dependency = GENERATE(NativeRuleDependency::MEMO_VERSION, NativeRuleDependency::BINDING_EXPRESSIONS,
++	                                 NativeRuleDependency::BINDING_REGION, NativeRuleDependency::BINDING_LAYOUTS,
++	                                 NativeRuleDependency::BINDING_STATISTICS);
++	const auto mode = GENERATE(idx_t(0), idx_t(1), idx_t(2));
++	CAPTURE(dependency, mode);
++	DuckDB db(nullptr);
++	Connection con(db);
++	con.BeginTransaction();
++	auto binder = Binder::CreateBinder(*con.context);
++	Optimizer optimizer(*binder, *con.context);
++	Memo memo;
++	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
++	auto expression = memo.GetRepresentativeExpressionId(root);
++	idx_t legal_calls = 0;
++	idx_t generations = 0;
++	NativeRuleRegistry registry;
++	auto rule = RegistryConstantRule("empty_binding_completion");
++	rule.dependency = dependency;
++	rule.pattern = MemoPattern::CreateOperatorPattern(
++	    LogicalOperatorType::LOGICAL_PROJECTION,
++	    {MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_DUMMY_SCAN)});
++	rule.work_limit = 256;
++	rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
++		legal_calls++;
++		return mode != 1;
++	};
++	rule.generate = [&](const MemoBinding &, NativeRuleContext &context, NativeCandidateEmitter &) {
++		generations++;
++		if (mode == 2 && generations == 1) {
++			for (idx_t i = 0; i < 1000; i++) {
++				if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
++					throw InternalException("Unexpected global budget exhaustion");
++				}
++			}
++		}
++	};
++	auto id = registry.RegisterRule(std::move(rule));
++	SearchBudget budget(*con.context, 100000);
++	NativeRuleSearch rules(optimizer, memo, budget, registry);
++	for (idx_t attempt = 0; attempt < 3; attempt++) {
++		CHECK(rules.ApplyRule(expression, id) ==
++		      (attempt == 0 && mode == 2 ? NativeRuleResult::WORK_LIMIT : NativeRuleResult::COMPLETED));
++		CHECK_FALSE(budget.IsExhausted());
++		if (attempt == 0) {
++			memo.InsertLogicalPlan(RuleConstant(100, 99));
++		}
++	}
++	const auto expected = dependency == NativeRuleDependency::MEMO_VERSION ? idx_t(3) : (mode == 2 ? 2 : 1);
++	CHECK(legal_calls == expected);
++	CHECK(generations == (mode == 1 ? 0 : expected));
++	CHECK(rules.GetCandidateRecords().empty());
++	con.Rollback();
++}

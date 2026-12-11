@@ -1,0 +1,5 @@
+{
+  "column_lifetime": 0,
+  "filter_pullup": 0,
+  "filter_pushdown,column_lifetime": 0
+}

@@ -1,0 +1,32 @@
+{
+  "baseline_commit": "62c0e8acfd3f2a4864dbea80783f153606063766",
+  "kind": "read-only frozen-Memo binding enumeration plus isolated rule callback accounting; no production changes",
+  "production_budget": 300000,
+  "enumeration_only_budget": 3000000,
+  "enumeration_budget_explanation": "Independent read-only post-search audit; not available to production optimization and never constructs or selects candidates. Actual consumed7827; exhaustive completion recorded.",
+  "reference_root": "/home/kindred/mywork/projects/cpp/yihudb/optimizer",
+  "reference_repository_head": "af834b1187d219fbdaffe86ffe7f35c1d03c6a23",
+  "reference_sha256": {
+    "libgpopt/src/search/CBinding.cpp": "08154f419e9a33e69a39805056c819a35ceae3e152f673d00f4778b85a4f41f4",
+    "libgpopt/src/operators/CNormalizer.cpp": "1c56d67765a44f6f844825da8805f8eac0b6072093ab959120a7cd67b0cd9c4a",
+    "libgpopt/src/xforms/CXformSelect2Apply.cpp": "484e4f256ff12827b424fc78071a25cef8236b172b1bdf35958c7a19575451d0",
+    "libgpopt/src/xforms/CXformSelect2IndexGet.cpp": "75030dc9c6295ea4e25812d26cf63e589a489c75335f87f07b92a0edbfc169cf",
+    "libgpopt/src/xforms/CXformPushDownLeftOuterJoin.cpp": "f3e09ab09475d81f79304fb9571200de7e5f90cab8e24442b048858045cbe442"
+  },
+  "unchanged_library_sha256": "b1f9c0c3e7eae629aba217088a973d2a62fbdeded0a09cee161b12d00280d414",
+  "scope_limitations": [
+    "Frozen stopped Memo only, not closure of future generated expressions",
+    "Shape eligibility only; does not certify full legality or semantic equivalence",
+    "Callback work counters are abstract SearchBudget work, not wall clock or CPU measurements",
+    "Probe replays search but does not execute selected plan; earlier fixed-root execution evidence remains separate",
+    "Two recorded searches use the same production source/library; isolated callbacks can have different candidate publication counts from historical runs. No exact candidate-order equivalence is claimed",
+    "A5/A6 and Q16 completion/plan assertions remain open"
+  ],
+  "result_line": "RESULT 1 0 1 1 outcome=2 cost=2029.3020140342601 incumbent=2029.3020140342601 work=300000 groups=62 expr=83 contexts=11",
+  "binding_total": "BINDING_TOTAL count=340 nodes=3860 shape_eligible=327 match_work=7827 exhausted=0",
+  "filter_profile": [
+    "FILTER_PROFILE rule=15 legal_calls=271 legal_work=7918 generate_calls=258 generate_work=83339",
+    "FILTER_PROFILE rule=16 legal_calls=259 legal_work=7398 generate_calls=246 generate_work=77119"
+  ],
+  "callback_work_total": 175774
+}

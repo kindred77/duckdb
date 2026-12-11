@@ -1957,3 +1957,96 @@ TEST_CASE("CBO Memo retains materialized CTE policy and consumer producer identi
 	CHECK(consumer_snapshot.GetOperator().Cast<LogicalCTERef>().cte_index == TableIndex(77));
 	CHECK(consumer_snapshot.GetOperator().Cast<LogicalCTERef>().correlated_columns == 0);
 }
+
+TEST_CASE("Memo reuses raw binding aliases through representative changes and cancelled plan insertion",
+          "[cbo][cbo_alias_interning]") {
+	auto input = [](idx_t table, int32_t value) -> unique_ptr<LogicalOperator> {
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(value)));
+		auto result = make_uniq<LogicalProjection>(TableIndex(table), std::move(expressions));
+		result->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		result->ResolveOperatorTypes();
+		return std::move(result);
+	};
+	auto filter = [&](idx_t table) -> unique_ptr<LogicalOperator> {
+		auto result = make_uniq<LogicalFilter>();
+		result->expressions.push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+		result->children.push_back(input(table, 42));
+		result->ResolveOperatorTypes();
+		return std::move(result);
+	};
+	auto snapshot = [&](idx_t table) {
+		return NativeOperatorSnapshot::CaptureOperator(filter(table)).snapshot;
+	};
+	Memo memo;
+	auto left = memo.InsertLogicalPlan(input(10, 42));
+	auto right = memo.InsertLogicalPlan(input(11, 42));
+	memo.MergeGroups(left, right);
+	auto base = memo.InsertGroupExpression(snapshot(10), {left});
+	auto alias = memo.InsertGroupExpression(snapshot(11), {right});
+	for (idx_t phase = 0; phase < 2; phase++) {
+		if (phase) {
+			auto other = memo.InsertLogicalPlan(input(12, 42));
+			auto replacement = memo.InsertGroupExpression(snapshot(12), {other});
+			memo.MergeGroups(replacement.group, base.group);
+		}
+		auto groups = memo.GetGroupCount();
+		auto expressions = memo.GetExpressionCount();
+		auto version = memo.GetVersion();
+		for (idx_t repeat = 0; repeat < 3; repeat++) {
+			auto again = memo.InsertGroupExpression(snapshot(11), {right});
+			CHECK(again.expression == alias.expression);
+			CHECK(again.group == memo.ResolveGroup(alias.group));
+			CHECK(memo.GetGroupCount() == groups);
+			CHECK(memo.GetExpressionCount() == expressions);
+			CHECK(memo.GetVersion() == version);
+		}
+	}
+	auto fourth = memo.InsertLogicalPlan(input(13, 42));
+	memo.MergeGroups(left, fourth);
+	vector<unique_ptr<Expression>> target_expressions;
+	target_expressions.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(10), ProjectionIndex(0))));
+	auto target_plan = make_uniq<LogicalProjection>(TableIndex(90), std::move(target_expressions));
+	target_plan->children.push_back(filter(10));
+	auto target = memo.InsertLogicalPlan(std::move(target_plan));
+	auto candidate = [&]() {
+		NativeCandidatePlan result;
+		auto child = result.AddExpression(snapshot(13), {NativeCandidateInput::ExistingGroup(fourth)});
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER,
+		                                                          ColumnBinding(TableIndex(13), ProjectionIndex(0))));
+		auto root = make_uniq<LogicalProjection>(TableIndex(99), std::move(expressions));
+		root->children.push_back(filter(13));
+		root->ResolveOperatorTypes();
+		result.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(root)).snapshot,
+		                     {NativeCandidateInput::NewExpression(child)});
+		return result;
+	};
+	auto groups = memo.GetGroupCount();
+	auto expressions = memo.GetExpressionCount();
+	auto version = memo.GetVersion();
+	idx_t permitted = 0;
+	CHECK_FALSE(memo.InsertEquivalentPlan(target, candidate(), {}, [&]() { return ++permitted < 2; }));
+	CHECK(memo.GetGroupCount() == groups);
+	CHECK(memo.GetExpressionCount() == expressions);
+	CHECK(memo.GetVersion() == version);
+	auto unrelated = memo.InsertLogicalPlan(input(13, 99));
+	auto retried = memo.InsertEquivalentPlan(target, candidate());
+	REQUIRE(retried);
+	auto selected_child = memo.GetChildGroups(retried->expression)[0];
+	CHECK(memo.ResolveGroup(selected_child) == memo.ResolveGroup(base.group));
+	CHECK(memo.ResolveGroup(selected_child) != memo.ResolveGroup(unrelated));
+	CHECK(memo.GetOriginalOutputBindings(selected_child) ==
+	      vector<ColumnBinding> {ColumnBinding(TableIndex(13), ProjectionIndex(0))});
+	const auto fifth = memo.InsertLogicalPlan(input(14, 42));
+	memo.MergeGroups(left, fifth);
+	groups = memo.GetGroupCount();
+	expressions = memo.GetExpressionCount();
+	version = memo.GetVersion();
+	CHECK_THROWS(memo.InsertEquivalentExpression(base.group, snapshot(14), {fifth}, {1}));
+	CHECK(memo.GetGroupCount() == groups);
+	CHECK(memo.GetExpressionCount() == expressions);
+	CHECK(memo.GetVersion() == version);
+	REQUIRE_NOTHROW(memo.InsertEquivalentExpression(base.group, snapshot(14), {fifth}));
+}

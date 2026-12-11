@@ -1,0 +1,588 @@
+#include "duckdb/optimizer/cbo/native_operator_view.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/filter/table_filter_functions.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_order.hpp"
+#include "duckdb/planner/operator/logical_top_n.hpp"
+#include "duckdb/planner/operator/logical_top_key_filter.hpp"
+#include "duckdb/planner/operator/logical_empty_result.hpp"
+#include "duckdb/planner/operator/logical_unnest.hpp"
+#include "duckdb/planner/operator/logical_window.hpp"
+#include "duckdb/planner/operator/logical_sample.hpp"
+#include "duckdb/planner/operator/logical_limit.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_dummy_scan.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_cross_product.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
+
+#include "duckdb/planner/operator/logical_set_operation.hpp"
+
+namespace duckdb {
+
+static vector<unique_ptr<Expression>> CopyExpressions(const vector<unique_ptr<Expression>> &source) {
+	vector<unique_ptr<Expression>> result;
+	for (auto &expression : source) {
+		result.push_back(expression->Copy());
+	}
+	return result;
+}
+
+static bool IsCapturedDynamicHint(const Expression &expression) {
+	if (expression.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return false;
+	}
+	auto &function = expression.Cast<BoundFunctionExpression>();
+	return function.Function().GetName() == OptionalFilterScalarFun::NAME && function.BindInfo() &&
+	       ExpressionFilter::ContainsInternalFunction(function, DynamicFilterScalarFun::NAME);
+}
+
+static void ValidateCapturedScanFilter(const Expression &expression) {
+	if (IsCapturedDynamicHint(expression)) {
+		return;
+	}
+	if (expression.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		for (auto &child : expression.Cast<BoundConjunctionExpression>().GetChildren()) {
+			ValidateCapturedScanFilter(*child);
+		}
+		return;
+	}
+	if (ExpressionFilter::ContainsInternalFunction(expression, DynamicFilterScalarFun::NAME)) {
+		throw NotImplementedException("Memo cannot snapshot live scan filter state");
+	}
+}
+
+// Pruning-only hints belong to the producer execution, not to an independent scan snapshot.
+static unique_ptr<Expression> RemoveCapturedDynamicHints(unique_ptr<Expression> expression) {
+	if (IsCapturedDynamicHint(*expression)) {
+		return nullptr;
+	}
+	if (expression->GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		auto &children = expression->Cast<BoundConjunctionExpression>().GetChildrenMutable();
+		vector<unique_ptr<Expression>> retained;
+		for (auto &child : children) {
+			auto copy = RemoveCapturedDynamicHints(std::move(child));
+			if (copy) {
+				retained.push_back(std::move(copy));
+			}
+		}
+		if (retained.empty()) {
+			return nullptr;
+		}
+		if (retained.size() == 1) {
+			return std::move(retained[0]);
+		}
+		children = std::move(retained);
+	}
+	return expression;
+}
+
+static TableFilterSet CopyCapturedScanFilters(const TableFilterSet &source) {
+	TableFilterSet result;
+	auto copy_filter = [](const TableFilter &filter) -> unique_ptr<TableFilter> {
+		auto &source_filter = ExpressionFilter::GetExpressionFilter(filter, "Memo scan snapshot");
+		auto expression = RemoveCapturedDynamicHints(source_filter.expr->Copy());
+		if (!expression) {
+			return nullptr;
+		}
+		return make_uniq<ExpressionFilter>(std::move(expression), source_filter.column_indexes);
+	};
+	for (auto &entry : source.ColumnFilters()) {
+		auto filter = copy_filter(entry.Filter());
+		if (filter) {
+			result.PushFilter(entry.GetIndex(), std::move(filter));
+		}
+	}
+	for (auto &entry : source.GetMultiColumnFilters()) {
+		auto filter = copy_filter(*entry);
+		if (filter) {
+			result.PushMultiColumnFilter(std::move(filter));
+		}
+	}
+	return result;
+}
+
+void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &node) {
+	switch (node.type) {
+	case LogicalOperatorType::LOGICAL_UNION:
+	case LogicalOperatorType::LOGICAL_EXCEPT:
+	case LogicalOperatorType::LOGICAL_INTERSECT:
+	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
+	case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
+	case LogicalOperatorType::LOGICAL_UNNEST:
+	case LogicalOperatorType::LOGICAL_WINDOW:
+	case LogicalOperatorType::LOGICAL_PROJECTION:
+	case LogicalOperatorType::LOGICAL_FILTER:
+	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+	case LogicalOperatorType::LOGICAL_ORDER_BY:
+	case LogicalOperatorType::LOGICAL_LIMIT:
+		return;
+	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
+		if (node.children.size() != 2) {
+			throw NotImplementedException("Memo CTE requires a producer and query child");
+		}
+		return;
+	case LogicalOperatorType::LOGICAL_CTE_REF: {
+		auto &ref = node.Cast<LogicalCTERef>();
+		if (!node.children.empty() || ref.is_recurring || ref.chunk_types.empty() ||
+		    ref.correlated_columns > ref.chunk_types.size()) {
+			throw NotImplementedException("Memo CTE requires a non-recurring consumer with a valid layout");
+		}
+		return;
+	}
+	case LogicalOperatorType::LOGICAL_TOP_KEY_FILTER: {
+		auto &filter = node.Cast<LogicalTopKeyFilter>();
+		if (filter.orders.empty() || !filter.limit) {
+			throw NotImplementedException("Memo cannot snapshot malformed TopKey filter");
+		}
+		return;
+	}
+	case LogicalOperatorType::LOGICAL_SAMPLE:
+		if (!node.Cast<LogicalSample>().sample_options) {
+			throw NotImplementedException("Memo cannot snapshot SAMPLE without options");
+		}
+		return;
+	case LogicalOperatorType::LOGICAL_TOP_N:
+		return;
+	case LogicalOperatorType::LOGICAL_GET: {
+		auto &get = node.Cast<LogicalGet>();
+		if (!get.children.empty()) {
+			if (get.children.size() != 1 || !get.function.in_out_function ||
+			    get.input_table_types.size() > get.children[0]->types.size() ||
+			    get.projected_input.size() > get.children[0]->types.size() ||
+			    (!get.projected_input.empty() && get.function.in_out_function_final)) {
+				throw NotImplementedException("Memo cannot snapshot this table-in-out input layout");
+			}
+			auto input_count = get.children[0]->types.size() - get.projected_input.size();
+			for (auto column : get.projected_input) {
+				if (column < input_count || column >= get.children[0]->types.size()) {
+					throw NotImplementedException("Memo cannot snapshot an invalid table-in-out projected input");
+				}
+			}
+		} else {
+			if (!get.projected_input.empty()) {
+				throw NotImplementedException("Memo table-in-out projected input requires a child");
+			}
+			if (!get.input_table_types.empty()) {
+				if (!get.function.in_out_function || get.input_table_types.size() != get.parameters.size()) {
+					throw NotImplementedException("Memo table-in-out source input does not match its parameters");
+				}
+				for (idx_t i = 0; i < get.input_table_types.size(); i++) {
+					if (!get.input_table_types[i].EqualsIncludingCollation(get.parameters[i].type())) {
+						throw NotImplementedException(
+						    "Memo table-in-out source input type does not match its parameter");
+					}
+				}
+			}
+		}
+		if (get.bind_info || get.dynamic_filters) {
+			throw NotImplementedException("Memo cannot snapshot opaque or live scan state");
+		}
+		get.table_filters.VisitFilters([](const TableFilter &filter, array_ptr<const ProjectionIndex>) {
+			auto &expression = ExpressionFilter::GetExpressionFilter(filter, "Memo scan snapshot");
+			ValidateCapturedScanFilter(*expression.expr);
+		});
+		return;
+	}
+	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+		if (node.Cast<LogicalComparisonJoin>().filter_pushdown) {
+			throw NotImplementedException("Memo cannot capture join filter construction state");
+		}
+		return;
+	default:
+		throw NotImplementedException("Memo has no native snapshot trait for %s", node.GetName());
+	}
+}
+
+CapturedNativeOperator NativeOperatorSnapshot::CaptureOperator(unique_ptr<LogicalOperator> node) {
+	ValidateSupportedOperator(*node);
+	if (node->type == LogicalOperatorType::LOGICAL_GET) {
+		auto &get = node->Cast<LogicalGet>();
+		get.table_filters = CopyCapturedScanFilters(get.table_filters);
+	}
+	CapturedNativeOperator result;
+	result.snapshot = make_uniq<NativeOperatorSnapshot>();
+	result.snapshot->bindings = node->GetColumnBindings();
+	for (auto &child : node->children) {
+		result.snapshot->child_bindings.push_back(child->GetColumnBindings());
+		result.snapshot->child_types.push_back(child->types);
+	}
+	if (node->type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER) {
+		node->Cast<LogicalTopKeyFilter>().dynamic_filter.reset();
+	} else if (node->type == LogicalOperatorType::LOGICAL_TOP_N) {
+		node->Cast<LogicalTopN>().dynamic_filter.reset();
+	}
+	result.children = std::move(node->children);
+	result.snapshot->node = std::move(node);
+	result.snapshot->CopyOperatorWithoutChildren();
+	return result;
+}
+
+static BoundLimitNode CopyLimitNode(const BoundLimitNode &source) {
+	switch (source.Type()) {
+	case LimitNodeType::UNSET:
+		return BoundLimitNode();
+	case LimitNodeType::CONSTANT_VALUE:
+		return BoundLimitNode::ConstantValue(source.GetConstantValue());
+	case LimitNodeType::CONSTANT_PERCENTAGE:
+		return BoundLimitNode::ConstantPercentage(source.GetConstantPercentage());
+	case LimitNodeType::EXPRESSION_VALUE:
+		return BoundLimitNode::ExpressionValue(source.GetValueExpression().Copy());
+	case LimitNodeType::EXPRESSION_PERCENTAGE:
+		return BoundLimitNode::ExpressionPercentage(source.GetPercentageExpression().Copy());
+	default:
+		throw InternalException("Unknown limit node type in Memo snapshot");
+	}
+}
+
+unique_ptr<LogicalOperator> NativeOperatorSnapshot::CopyOperatorWithoutChildren() const {
+	unique_ptr<LogicalOperator> result;
+	switch (node->type) {
+	case LogicalOperatorType::LOGICAL_UNION:
+	case LogicalOperatorType::LOGICAL_EXCEPT:
+	case LogicalOperatorType::LOGICAL_INTERSECT: {
+		auto &source = node->Cast<LogicalSetOperation>();
+		auto setop = make_uniq<LogicalSetOperation>(source.table_index, source.column_count,
+		                                            vector<unique_ptr<LogicalOperator>> {}, source.type,
+		                                            source.setop_all, source.allow_out_of_order);
+		setop->comparison_types = source.comparison_types;
+		setop->correlated_column_count = source.correlated_column_count;
+		result = std::move(setop);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE: {
+		auto &source = node->Cast<LogicalMaterializedCTE>();
+		auto cte = make_uniq<LogicalMaterializedCTE>(source.ctename, source.table_index, source.column_count, nullptr,
+		                                             nullptr, source.materialize);
+		cte->children.clear();
+		cte->correlated_columns = source.correlated_columns;
+		if (source.filter_dependency) {
+			cte->filter_dependency = make_uniq<CTEFilterDependency>(source.filter_dependency->row_scan,
+			                                                        source.filter_dependency->domain_scan);
+		}
+		result = std::move(cte);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_CTE_REF: {
+		auto &source = node->Cast<LogicalCTERef>();
+		auto ref = make_uniq<LogicalCTERef>(source.table_index, source.cte_index, source.chunk_types,
+		                                    source.bound_columns, source.is_recurring);
+		ref->correlated_columns = source.correlated_columns;
+		result = std::move(ref);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
+		result = make_uniq<LogicalDummyScan>(node->Cast<LogicalDummyScan>().table_index);
+		break;
+	case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
+		result = make_uniq<LogicalEmptyResult>(node->Cast<LogicalEmptyResult>().return_types,
+		                                       node->Cast<LogicalEmptyResult>().bindings);
+		break;
+	case LogicalOperatorType::LOGICAL_UNNEST:
+		result = make_uniq<LogicalUnnest>(node->Cast<LogicalUnnest>().unnest_index);
+		break;
+	case LogicalOperatorType::LOGICAL_SAMPLE: {
+		auto sample = make_uniq<LogicalSample>(node->Cast<LogicalSample>().sample_options->Copy(), nullptr);
+		sample->children.clear();
+		result = std::move(sample);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_WINDOW: {
+		auto &source = node->Cast<LogicalWindow>();
+		result = make_uniq<LogicalWindow>(source.window_index, source.partition_limit);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_PROJECTION:
+		result = make_uniq<LogicalProjection>(node->Cast<LogicalProjection>().table_index,
+		                                      vector<unique_ptr<Expression>> {});
+		break;
+	case LogicalOperatorType::LOGICAL_FILTER:
+		result = make_uniq<LogicalFilter>();
+		result->Cast<LogicalFilter>().projection_map = node->Cast<LogicalFilter>().projection_map;
+		result->Cast<LogicalFilter>().project_none = node->Cast<LogicalFilter>().project_none;
+		break;
+	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+		result = make_uniq<LogicalCrossProduct>(nullptr, nullptr);
+		result->children.clear();
+		break;
+	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
+		auto &source = node->Cast<LogicalAggregate>();
+		auto aggregate =
+		    make_uniq<LogicalAggregate>(source.group_index, source.aggregate_index, vector<unique_ptr<Expression>> {});
+		aggregate->groupings_index = source.groupings_index;
+		aggregate->groups = CopyExpressions(source.groups);
+		aggregate->grouping_sets = source.grouping_sets;
+		aggregate->grouping_functions = source.grouping_functions;
+		for (auto &stats : source.group_stats) {
+			aggregate->group_stats.push_back(stats ? make_uniq<BaseStatistics>(stats->Copy()) : nullptr);
+		}
+		aggregate->distinct_validity = source.distinct_validity;
+		aggregate->preserve_input_order = source.preserve_input_order;
+		result = std::move(aggregate);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_ORDER_BY: {
+		auto &source = node->Cast<LogicalOrder>();
+		vector<BoundOrderByNode> orders;
+		for (auto &order : source.orders) {
+			orders.push_back(order.Copy());
+		}
+		auto order = make_uniq<LogicalOrder>(std::move(orders));
+		order->projection_map = source.projection_map;
+		result = std::move(order);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_TOP_KEY_FILTER: {
+		auto &source = node->Cast<LogicalTopKeyFilter>();
+		vector<BoundOrderByNode> orders;
+		for (auto &order : source.orders) {
+			orders.push_back(order.Copy());
+		}
+		result = make_uniq<LogicalTopKeyFilter>(std::move(orders), source.limit);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_TOP_N: {
+		auto &source = node->Cast<LogicalTopN>();
+		vector<BoundOrderByNode> orders;
+		for (auto &order : source.orders) {
+			orders.push_back(order.Copy());
+		}
+		auto topn = make_uniq<LogicalTopN>(std::move(orders), source.limit, source.offset);
+		topn->unpruned_offset = source.unpruned_offset;
+		topn->warn_unordered_offset = source.warn_unordered_offset;
+		result = std::move(topn);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_LIMIT: {
+		auto &source = node->Cast<LogicalLimit>();
+		auto limit = make_uniq<LogicalLimit>(CopyLimitNode(source.limit_val), CopyLimitNode(source.offset_val));
+		limit->unpruned_offset = source.unpruned_offset;
+		result = std::move(limit);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
+		auto &source = node->Cast<LogicalComparisonJoin>();
+		auto join = make_uniq<LogicalComparisonJoin>(source.join_type);
+		join->mark_index = source.mark_index;
+		join->left_projection_map = source.left_projection_map;
+		join->right_projection_map = source.right_projection_map;
+		join->mark_types = source.mark_types;
+		join->duplicate_eliminated_columns = CopyExpressions(source.duplicate_eliminated_columns);
+		join->delim_flipped = source.delim_flipped;
+		for (auto &condition : source.conditions) {
+			join->conditions.push_back(condition.Copy());
+		}
+		result = std::move(join);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_GET: {
+		auto &source = node->Cast<LogicalGet>();
+		cow_ptr<FunctionData> data;
+		if (source.bind_data) {
+			data = cow_ptr<FunctionData>(source.bind_data->Copy());
+		}
+		auto get = make_uniq<LogicalGet>(source.table_index, source.function, std::move(data), source.returned_types,
+		                                 source.names, source.virtual_columns);
+		get->bind_info = source.bind_info;
+		get->projection_ids = source.projection_ids;
+		get->SetColumnIds(vector<ColumnIndex>(source.GetColumnIds()));
+		get->table_filters = std::move(*source.table_filters.Copy());
+		get->parameters = source.parameters;
+		get->named_parameters = source.named_parameters;
+		get->source_ordinality = source.source_ordinality;
+		get->input_table_types = source.input_table_types;
+		get->input_table_names = source.input_table_names;
+		get->projected_input = source.projected_input;
+		get->extra_info.file_filters = source.extra_info.file_filters;
+		get->extra_info.total_files = source.extra_info.total_files;
+		get->extra_info.filtered_files = source.extra_info.filtered_files;
+		if (source.extra_info.file_filter_expressions) {
+			get->extra_info.file_filter_expressions = CopyExpressions(*source.extra_info.file_filter_expressions);
+		}
+		if (source.extra_info.sample_options) {
+			get->extra_info.sample_options = source.extra_info.sample_options->Copy();
+		}
+		get->has_pushed_projection = source.has_pushed_projection;
+		if (source.at_clause) {
+			get->at_clause = make_uniq<BoundAtClause>(source.at_clause->Unit(), source.at_clause->GetValue());
+		}
+		get->dynamic_filters = source.dynamic_filters;
+		get->ordinality_idx = source.ordinality_idx;
+		if (source.row_group_order_options) {
+			get->row_group_order_options = make_uniq<RowGroupOrderOptions>(*source.row_group_order_options);
+		}
+		get->scan_partition_indices = source.scan_partition_indices;
+		result = std::move(get);
+		break;
+	}
+	default:
+		throw InternalException("Unsupported captured Memo node");
+	}
+	result->expressions = CopyExpressions(node->expressions);
+	result->types = node->types;
+	result->estimated_cardinality = node->estimated_cardinality;
+	result->has_estimated_cardinality = node->has_estimated_cardinality;
+	return result;
+}
+
+const LogicalOperator &NativeOperatorSnapshot::GetOperator() const {
+	return *node;
+}
+
+const vector<ColumnBinding> &NativeOperatorSnapshot::GetOutputBindings() const {
+	return bindings;
+}
+
+const vector<vector<ColumnBinding>> &NativeOperatorSnapshot::GetChildOutputBindings() const {
+	return child_bindings;
+}
+
+const vector<vector<LogicalType>> &NativeOperatorSnapshot::GetChildOutputTypes() const {
+	return child_types;
+}
+
+bool NativeOperatorSnapshot::RequiresSeparateEvaluation() const {
+	return node->type == LogicalOperatorType::LOGICAL_GET || node->type == LogicalOperatorType::LOGICAL_SAMPLE ||
+	       node->type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER || node->HasVolatileExpressions() ||
+	       node->HasSideEffects();
+}
+
+static bool SameNativeScanTypes(const vector<LogicalType> &left, const vector<LogicalType> &right,
+                                const std::function<void()> &checkpoint) {
+	if (left.size() != right.size()) {
+		return false;
+	}
+	for (idx_t i = 0; i < left.size(); i++) {
+		checkpoint();
+		if (!left[i].EqualsIncludingCollation(right[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool SameNativeScanFilters(const TableFilterSet &left, const TableFilterSet &right,
+                                  const std::function<void()> &checkpoint) {
+	const auto &left_multi = left.GetMultiColumnFilters();
+	const auto &right_multi = right.GetMultiColumnFilters();
+	if (left.ColumnFilterCount() != right.ColumnFilterCount() || left_multi.size() != right_multi.size()) {
+		return false;
+	}
+	for (auto &entry : left.ColumnFilters()) {
+		checkpoint();
+		auto other = right.TryGetFilterByColumnIndex(entry.GetIndex());
+		if (!other || !entry.Filter().Cast<ExpressionFilter>().Equals(other->Cast<ExpressionFilter>())) {
+			return false;
+		}
+	}
+	for (idx_t i = 0; i < left_multi.size(); i++) {
+		checkpoint();
+		if (!left_multi[i]->Cast<ExpressionFilter>().Equals(right_multi[i]->Cast<ExpressionFilter>())) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool NativeScansEqual(const LogicalGet &left, const LogicalGet &right, const std::function<void()> &checkpoint) {
+	checkpoint();
+	if (!left.bind_data.shares_with(right.bind_data) || left.table_index != right.table_index ||
+	    left.function != right.function || left.names != right.names || left.bind_info || right.bind_info ||
+	    left.dynamic_filters || right.dynamic_filters || left.projection_ids != right.projection_ids ||
+	    left.GetColumnIds() != right.GetColumnIds() ||
+	    !SameNativeScanFilters(left.table_filters, right.table_filters, checkpoint) ||
+	    left.parameters.size() != right.parameters.size() ||
+	    left.named_parameters.size() != right.named_parameters.size() ||
+	    left.source_ordinality != right.source_ordinality || left.ordinality_idx != right.ordinality_idx ||
+	    left.input_table_names != right.input_table_names || left.projected_input != right.projected_input ||
+	    left.has_pushed_projection != right.has_pushed_projection ||
+	    left.scan_partition_indices != right.scan_partition_indices ||
+	    left.extra_info.file_filters != right.extra_info.file_filters ||
+	    left.extra_info.total_files != right.extra_info.total_files ||
+	    left.extra_info.filtered_files != right.extra_info.filtered_files ||
+	    left.virtual_columns.size() != right.virtual_columns.size() ||
+	    left.expressions.size() != right.expressions.size()) {
+		return false;
+	}
+	if (!SameNativeScanTypes(left.types, right.types, checkpoint) ||
+	    !SameNativeScanTypes(left.returned_types, right.returned_types, checkpoint) ||
+	    !SameNativeScanTypes(left.input_table_types, right.input_table_types, checkpoint)) {
+		return false;
+	}
+	for (idx_t i = 0; i < left.parameters.size(); i++) {
+		checkpoint();
+		if (!left.parameters[i].type().EqualsIncludingCollation(right.parameters[i].type()) ||
+		    !Value::NotDistinctFrom(left.parameters[i], right.parameters[i])) {
+			return false;
+		}
+	}
+	for (auto &parameter : left.named_parameters) {
+		checkpoint();
+		auto found = right.named_parameters.find(parameter.first);
+		if (found == right.named_parameters.end() ||
+		    !parameter.second.type().EqualsIncludingCollation(found->second.type()) ||
+		    !Value::NotDistinctFrom(parameter.second, found->second)) {
+			return false;
+		}
+	}
+
+	for (auto &column : left.virtual_columns) {
+		checkpoint();
+		auto found = right.virtual_columns.find(column.first);
+		if (found == right.virtual_columns.end() || column.second.name != found->second.name ||
+		    !column.second.type.EqualsIncludingCollation(found->second.type)) {
+			return false;
+		}
+	}
+	for (idx_t i = 0; i < left.expressions.size(); i++) {
+		checkpoint();
+		if (!left.expressions[i]->Equals(*right.expressions[i])) {
+			return false;
+		}
+	}
+	const auto &a = left.extra_info.file_filter_expressions;
+	const auto &b = right.extra_info.file_filter_expressions;
+	if (bool(a) != bool(b) || (a && a->size() != b->size())) {
+		return false;
+	}
+	if (a) {
+		for (idx_t i = 0; i < a->size(); i++) {
+			checkpoint();
+			if (!(*a)[i]->Equals(*(*b)[i])) {
+				return false;
+			}
+		}
+	}
+	const auto &a_sample = left.extra_info.sample_options;
+	const auto &b_sample = right.extra_info.sample_options;
+	if (bool(a_sample) != bool(b_sample) ||
+	    (a_sample && (!a_sample->sample_size.type().EqualsIncludingCollation(b_sample->sample_size.type()) ||
+	                  !Value::NotDistinctFrom(a_sample->sample_size, b_sample->sample_size) ||
+	                  a_sample->is_percentage != b_sample->is_percentage || a_sample->method != b_sample->method ||
+	                  a_sample->seed != b_sample->seed || a_sample->repeatable != b_sample->repeatable ||
+	                  a_sample->sample_rate != b_sample->sample_rate))) {
+		return false;
+	}
+	if (bool(left.at_clause) != bool(right.at_clause) ||
+	    (left.at_clause &&
+	     (left.at_clause->Unit() != right.at_clause->Unit() ||
+	      !left.at_clause->GetValue().type().EqualsIncludingCollation(right.at_clause->GetValue().type()) ||
+	      !Value::NotDistinctFrom(left.at_clause->GetValue(), right.at_clause->GetValue())))) {
+		return false;
+	}
+	const auto &a_order = left.row_group_order_options;
+	const auto &b_order = right.row_group_order_options;
+	return bool(a_order) == bool(b_order) &&
+	       (!a_order || (a_order->column_idx == b_order->column_idx && a_order->order_by == b_order->order_by &&
+	                     a_order->order_type == b_order->order_type && a_order->null_order == b_order->null_order &&
+	                     a_order->column_type == b_order->column_type && a_order->row_limit == b_order->row_limit &&
+	                     a_order->row_group_offset == b_order->row_group_offset &&
+	                     a_order->leading_null_group_offset == b_order->leading_null_group_offset));
+}
+
+} // namespace duckdb

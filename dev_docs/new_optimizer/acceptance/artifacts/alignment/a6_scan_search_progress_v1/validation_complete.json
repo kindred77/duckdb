@@ -1,0 +1,18 @@
+{
+  "identity_stable": true,
+  "source_count": 20529,
+  "runtime_count": 10,
+  "runtime_verification": "Configured ten runtime/runner inputs: full byte hashes before/after; dev/inode/size/mtime_ns/ctime_ns stable at every phase boundary",
+  "original_work_preserved": true,
+  "results": {
+    "final_controls": 0,
+    "public": 0,
+    "warnings": 0,
+    "serializer": 0,
+    "disabled": 0,
+    "full_cbo": 1,
+    "distinct": 1,
+    "profitability": 1
+  },
+  "scope": "Reuse unchanged nested scan inputs inside rewrite-capable native rule fragments. Same frozen invocation, complete LogicalGet metadata and partition estimate must match; COW writes detach private bind data, actual rewrites retain normal capture. Completed empty and rejected bindings use the existing declared dependency key; interrupted/limited bindings remain retryable. Memo scan variants intern only with equal nonzero source occurrence and the same frozen COW bind data plus complete native description; independent calls and other separate-evaluation nodes stay distinct. Raw binding aliases are interned per immutable expression owner and exact binding layout, with composed-slot checks; the index participates in all Memo rollback paths. Table function callback, order and parallelism overrides remain distinct. Native kernels, coefficients and product 300k budget unchanged. Full A5/A6 remains open."
+}

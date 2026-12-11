@@ -1741,3 +1741,59 @@ TEST_CASE("CBO statistics-dependent generation ignores unrelated inserts and fol
 	CHECK(generations == 2);
 	con.Rollback();
 }
+
+TEST_CASE("Completed empty rule bindings survive unrelated changes while partial generation retries",
+          "[cbo][cbo_empty_rule_completion]") {
+	const auto dependency = GENERATE(NativeRuleDependency::MEMO_VERSION, NativeRuleDependency::BINDING_EXPRESSIONS,
+	                                 NativeRuleDependency::BINDING_REGION, NativeRuleDependency::BINDING_LAYOUTS,
+	                                 NativeRuleDependency::BINDING_STATISTICS);
+	const auto mode = GENERATE(idx_t(0), idx_t(1), idx_t(2));
+	CAPTURE(dependency, mode);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	idx_t legal_calls = 0;
+	idx_t generations = 0;
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("empty_binding_completion");
+	rule.dependency = dependency;
+	rule.pattern = MemoPattern::CreateOperatorPattern(
+	    LogicalOperatorType::LOGICAL_PROJECTION,
+	    {MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_DUMMY_SCAN)});
+	rule.work_limit = 256;
+	rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
+		legal_calls++;
+		return mode != 1;
+	};
+	rule.generate = [&](const MemoBinding &, NativeRuleContext &context, NativeCandidateEmitter &) {
+		generations++;
+		if (mode == 2 && generations == 1) {
+			for (idx_t i = 0; i < 1000; i++) {
+				if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+					throw InternalException("Unexpected global budget exhaustion");
+				}
+			}
+		}
+	};
+	auto id = registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	for (idx_t attempt = 0; attempt < 3; attempt++) {
+		CHECK(rules.ApplyRule(expression, id) ==
+		      (attempt == 0 && mode == 2 ? NativeRuleResult::WORK_LIMIT : NativeRuleResult::COMPLETED));
+		CHECK_FALSE(budget.IsExhausted());
+		if (attempt == 0) {
+			memo.InsertLogicalPlan(RuleConstant(100, 99));
+		}
+	}
+	const auto expected = dependency == NativeRuleDependency::MEMO_VERSION ? idx_t(3) : (mode == 2 ? 2 : 1);
+	CHECK(legal_calls == expected);
+	CHECK(generations == (mode == 1 ? 0 : expected));
+	CHECK(rules.GetCandidateRecords().empty());
+	con.Rollback();
+}

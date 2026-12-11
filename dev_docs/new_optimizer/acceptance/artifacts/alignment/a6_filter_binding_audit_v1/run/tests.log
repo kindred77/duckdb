@@ -1,0 +1,1089 @@
+RESULT 1 0 1 1 outcome=2 cost=2029.3020140342601 incumbent=2029.3020140342601 work=300000 groups=62 expr=83 contexts=11
+WORK 0 38122
+WORK 1 221373
+WORK 2 1811
+WORK 3 30746
+WORK 4 4131
+WORK 5 3817
+TRIGGER 15 expression=0 legal=0 candidates=0 complete=1
+TRIGGER 16 expression=0 legal=0 candidates=0 complete=1
+TRIGGER 15 expression=1 legal=0 candidates=0 complete=1
+TRIGGER 16 expression=1 legal=0 candidates=0 complete=1
+TRIGGER 15 expression=3 legal=0 candidates=0 complete=1
+TRIGGER 16 expression=3 legal=0 candidates=0 complete=1
+TRIGGER 15 expression=2 legal=0 candidates=0 complete=1
+TRIGGER 16 expression=2 legal=0 candidates=0 complete=1
+TRIGGER 14 expression=4 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=4 legal=0 candidates=0 complete=1
+TRIGGER 16 expression=4 legal=0 candidates=0 complete=1
+TRIGGER 15 expression=27 legal=0 candidates=0 complete=1
+TRIGGER 16 expression=27 legal=0 candidates=0 complete=1
+TRIGGER 15 expression=5 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=5 legal=0 candidates=0 complete=1
+TRIGGER 16 expression=5 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=5 legal=0 candidates=0 complete=1
+TRIGGER 14 expression=28 legal=0 candidates=0 complete=1
+TRIGGER 15 expression=28 legal=0 candidates=0 complete=1
+TRIGGER 16 expression=28 legal=0 candidates=0 complete=1
+TRIGGER 15 expression=29 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=29 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=6 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=6 legal=0 candidates=0 complete=1
+TRIGGER 15 expression=6 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=6 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=6 legal=0 candidates=0 complete=1
+TRIGGER 16 expression=6 legal=1 candidates=0 complete=1
+TRIGGER 19 expression=6 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=7 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=7 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=7 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=7 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=7 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=7 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=30 legal=0 candidates=0 complete=1
+TRIGGER 16 expression=30 legal=0 candidates=0 complete=1
+TRIGGER 14 expression=31 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=31 legal=0 candidates=0 complete=1
+TRIGGER 16 expression=31 legal=0 candidates=0 complete=1
+TRIGGER 15 expression=32 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=32 legal=1 candidates=0 complete=1
+TRIGGER 19 expression=32 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=35 legal=0 candidates=0 complete=1
+TRIGGER 16 expression=35 legal=0 candidates=0 complete=1
+TRIGGER 15 expression=36 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=36 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=37 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=37 legal=1 candidates=0 complete=1
+TRIGGER 19 expression=37 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=38 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=38 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=33 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=33 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=33 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=33 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=33 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=33 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=33 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=33 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=33 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=33 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=33 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=33 legal=1 candidates=0 complete=1
+TRIGGER 19 expression=33 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=34 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=34 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=34 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=34 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=34 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=34 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=34 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=34 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=34 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=34 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=34 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=34 legal=1 candidates=0 complete=1
+TRIGGER 3 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 6 expression=8 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=8 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=8 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=8 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=8 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=8 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 18 expression=8 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=8 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=8 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=8 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=8 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=8 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=8 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=8 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=8 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=8 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=43 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=43 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=43 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=43 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=43 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=43 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=49 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=49 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=49 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=49 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=49 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=49 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=45 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=45 legal=1 candidates=0 complete=1
+TRIGGER 19 expression=45 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=52 legal=0 candidates=0 complete=1
+TRIGGER 16 expression=52 legal=0 candidates=0 complete=1
+TRIGGER 15 expression=53 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=53 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=54 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=54 legal=1 candidates=0 complete=1
+TRIGGER 19 expression=54 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=55 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=55 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=46 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=46 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=46 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=46 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=46 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=46 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=46 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=46 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=46 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=46 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=46 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=46 legal=1 candidates=0 complete=1
+TRIGGER 19 expression=46 legal=1 candidates=0 complete=1
+TRIGGER 3 expression=44 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=49 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=49 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=49 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=49 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=49 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=49 legal=1 candidates=0 complete=1
+TRIGGER 19 expression=49 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=44 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=44 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=44 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=44 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=44 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=44 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=44 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=44 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=44 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=44 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=44 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=47 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=47 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=47 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=47 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=47 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=47 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=50 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=50 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=50 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=50 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=50 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=50 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=50 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=50 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=50 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=50 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=50 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=50 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=47 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=47 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=47 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=47 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=47 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=47 legal=1 candidates=0 complete=1
+TRIGGER 3 expression=51 legal=1 candidates=1 complete=1
+TRIGGER 6 expression=51 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=51 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=51 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=51 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=51 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=51 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=51 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=51 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=51 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=51 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=51 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=51 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=51 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=51 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=51 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=51 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=51 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=51 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=51 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=51 legal=1 candidates=0 complete=1
+TRIGGER 3 expression=48 legal=1 candidates=1 complete=1
+TRIGGER 6 expression=48 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=48 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=48 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=48 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=48 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=48 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=48 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=48 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=48 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=48 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=48 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=48 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=48 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=48 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=48 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=48 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=48 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=48 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=48 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=48 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=39 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=39 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=39 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=39 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=39 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=39 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=39 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=39 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=39 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=39 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=39 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=39 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=39 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=39 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=39 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=39 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=39 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=39 legal=1 candidates=1 complete=1
+TRIGGER 18 expression=39 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=39 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=39 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=39 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=39 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=39 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=39 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=39 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=39 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=39 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=68 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=68 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=68 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=68 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=68 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=68 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=68 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=68 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=68 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=68 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=70 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=70 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=70 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=70 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=70 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=70 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=70 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=70 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=70 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=70 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=70 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=70 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=70 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=70 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=70 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=70 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=70 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=70 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=70 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=69 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=69 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=69 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=69 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=69 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=69 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=69 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=69 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=69 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=69 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=69 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=69 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=69 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=69 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=69 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=69 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=69 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=69 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=69 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=56 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=56 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=56 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=56 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=56 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=56 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=56 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=56 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=56 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=56 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=60 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=60 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=60 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=60 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=60 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=60 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=60 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=60 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=60 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=60 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=60 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=60 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=57 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=57 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=57 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=57 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=57 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=57 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=57 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=57 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=57 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=57 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=57 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=60 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=60 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=60 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=60 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=60 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=60 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=60 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=64 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=64 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=64 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=64 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=64 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=64 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=64 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=64 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=64 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=64 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=64 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=64 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=64 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=64 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=64 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=64 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=64 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=64 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=64 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=71 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=71 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=71 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=71 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=71 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=71 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=71 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=71 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=71 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=71 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=71 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=71 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=71 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=71 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=71 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=71 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=71 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=71 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=71 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=58 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=58 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=58 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=58 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=58 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=58 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=58 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=58 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=65 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=65 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=65 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=65 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=65 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=65 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=65 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=65 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=65 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=65 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=65 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=65 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=65 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=65 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=65 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=65 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=65 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=65 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=65 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=65 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=61 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=61 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=61 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=61 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=61 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=61 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=61 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=61 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=59 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=59 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=59 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=59 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=59 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=59 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=59 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=59 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=66 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=66 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=66 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=66 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=66 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=66 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=66 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=66 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=66 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=66 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=66 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=66 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=66 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=66 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=62 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=62 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=62 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=62 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=62 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=62 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=62 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=62 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=62 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=62 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=62 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=62 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=62 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=62 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=62 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=62 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=62 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=62 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=62 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=62 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=62 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=62 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=62 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=62 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=62 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=62 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=67 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=67 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=67 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=67 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=67 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=67 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=67 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=67 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=67 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=67 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=67 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=67 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=67 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=67 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=63 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=63 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=63 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=63 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=63 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=63 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=63 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=63 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=63 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=63 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=63 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=63 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=63 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=63 legal=1 candidates=0 complete=0
+NODE 0 SEQ_SCAN owner=0 children= columns=2 table=0 filters=0 expressions=
+NODE 1 SEQ_SCAN owner=1 children= columns=4 table=1 filters=0 expressions=
+NODE 2 CROSS_PRODUCT owner=2 children=0:0,1:1, columns=6 expressions=
+NODE 3 SEQ_SCAN owner=3 children= columns=2 table=8 filters=0 expressions=
+NODE 4 FILTER owner=4 children=3:3, columns=2 none=0 map= expressions=(s_comment ~~ '%Customer%Complaints%');
+NODE 5 PROJECTION owner=5 children=4:4, columns=1 expressions=s_suppkey;
+NODE 6 COMPARISON_JOIN owner=6 children=2:2,5:5, columns=7 expressions=
+NODE 7 FILTER owner=7 children=6:6, columns=7 none=0 map= expressions=(p_partkey = ps_partkey);(p_brand != 'Brand#45');(NOT prefix(p_type, 'MEDIUM POLISHED'));(p_size IN (49, 14, 23, 45, 19, 3, 36, 9));(NOT SUBQUERY);
+NODE 8 AGGREGATE owner=8 children=7:7, columns=4 expressions=count(DISTINCT ps_suppkey);
+NODE 9 PROJECTION owner=9 children=8:8, columns=4 expressions=p_brand;p_type;p_size;supplier_cnt;
+NODE 10 ORDER_BY owner=10 children=9:9, columns=4 expressions=
+NODE 27 SEQ_SCAN owner=11 children= columns=2 table=8 filters=1 expressions=
+NODE 28 FILTER owner=12 children=3:3, columns=1 none=0 map=1, expressions=(s_comment ~~ '%Customer%Complaints%');
+NODE 29 PROJECTION owner=13 children=12:12, columns=1 expressions=s_suppkey;
+NODE 30 SEQ_SCAN owner=14 children= columns=4 table=1 filters=3 expressions=
+NODE 31 FILTER owner=15 children=14:14, columns=4 none=0 map= expressions=(p_size IN (49, 14, 23, 45, 19, 3, 36, 9));
+NODE 32 COMPARISON_JOIN owner=16 children=0:0,15:15, columns=6 expressions=
+NODE 33 COMPARISON_JOIN owner=17 children=16:16,5:5, columns=7 expressions=
+NODE 34 FILTER owner=18 children=17:17, columns=7 none=0 map= expressions=(NOT SUBQUERY);
+NODE 35 PROJECTION owner=19 children=0:0, columns=2 expressions=CAST(#[0.0] AS TINYINT);#[0.1];
+NODE 36 PROJECTION owner=20 children=15:15, columns=4 expressions=CAST(#[1.0] AS TINYINT);__internal_compress_string_uhugeint(#[1.1]);#[1.2];CAST(#[1.3] AS TINYINT);
+NODE 37 COMPARISON_JOIN owner=21 children=19:19,20:20, columns=6 expressions=
+NODE 38 PROJECTION owner=22 children=21:21, columns=6 expressions=CAST(#[16.0] AS BIGINT);#[16.1];CAST(#[17.0] AS BIGINT);__internal_decompress_string(#[17.1]);#[17.2];CAST(#[17.3] AS INTEGER);
+NODE 39 AGGREGATE owner=25 children=7:7, columns=4 expressions=
+NODE 40 AGGREGATE owner=26 children=25:25, columns=4 expressions=count(#[19.3]);
+NODE 41 PROJECTION owner=27 children=26:26, columns=4 expressions=#[21.0];#[21.1];#[21.2];#[22.0];
+NODE 42 PROJECTION owner=28 children=27:27, columns=4 expressions=#[23.0];#[23.1];#[23.2];#[23.3];
+NODE 43 FILTER owner=29 children=6:6, columns=4 none=0 map=1,3,4,5, expressions=(p_partkey = ps_partkey);(p_brand != 'Brand#45');(NOT prefix(p_type, 'MEDIUM POLISHED'));(p_size IN (49, 14, 23, 45, 19, 3, 36, 9));(NOT SUBQUERY);
+NODE 44 AGGREGATE owner=30 children=29:29, columns=4 expressions=count(DISTINCT ps_suppkey);
+NODE 45 COMPARISON_JOIN owner=31 children=0:0,15:15, columns=4 expressions=
+NODE 46 COMPARISON_JOIN owner=32 children=31:31,13:5, columns=5 expressions=
+NODE 47 FILTER owner=33 children=32:32, columns=4 none=0 map=0,1,2,3, expressions=(NOT SUBQUERY);
+NODE 48 AGGREGATE owner=34 children=33:33, columns=4 expressions=count(DISTINCT ps_suppkey);
+NODE 49 COMPARISON_JOIN owner=35 children=22:16,13:5, columns=5 expressions=
+NODE 50 FILTER owner=36 children=35:35, columns=4 none=0 map=0,1,2,3, expressions=(NOT SUBQUERY);
+NODE 51 AGGREGATE owner=37 children=36:36, columns=4 expressions=count(DISTINCT ps_suppkey);
+NODE 52 PROJECTION owner=39 children=0:0, columns=2 expressions=CAST(#[0.0] AS TINYINT);#[0.1];
+NODE 53 PROJECTION owner=40 children=15:15, columns=4 expressions=CAST(#[1.0] AS TINYINT);__internal_compress_string_uhugeint(#[1.1]);#[1.2];CAST(#[1.3] AS TINYINT);
+NODE 54 COMPARISON_JOIN owner=41 children=39:39,40:40, columns=4 expressions=
+NODE 55 PROJECTION owner=42 children=41:41, columns=4 expressions=#[25.1];__internal_decompress_string(#[26.1]);#[26.2];CAST(#[26.3] AS INTEGER);
+NODE 56 AGGREGATE owner=44 children=29:29, columns=4 expressions=
+NODE 57 AGGREGATE owner=45 children=44:44, columns=4 expressions=count(#[28.3]);
+NODE 58 PROJECTION owner=46 children=45:45, columns=4 expressions=#[30.0];#[30.1];#[30.2];#[31.0];
+NODE 59 PROJECTION owner=47 children=46:46, columns=4 expressions=#[32.0];#[32.1];#[32.2];#[32.3];
+NODE 60 AGGREGATE owner=50 children=36:36, columns=4 expressions=
+NODE 61 AGGREGATE owner=51 children=50:50, columns=4 expressions=count(#[34.3]);
+NODE 62 PROJECTION owner=52 children=51:51, columns=4 expressions=#[36.0];#[36.1];#[36.2];#[37.0];
+NODE 63 PROJECTION owner=53 children=52:52, columns=4 expressions=#[38.0];#[38.1];#[38.2];#[38.3];
+NODE 64 AGGREGATE owner=54 children=33:33, columns=4 expressions=
+NODE 65 AGGREGATE owner=55 children=54:54, columns=4 expressions=count(#[40.3]);
+NODE 66 PROJECTION owner=56 children=55:55, columns=4 expressions=#[42.0];#[42.1];#[42.2];#[43.0];
+NODE 67 PROJECTION owner=57 children=56:56, columns=4 expressions=#[44.0];#[44.1];#[44.2];#[44.3];
+NODE 68 AGGREGATE owner=58 children=29:29, columns=4 expressions=
+NODE 69 AGGREGATE owner=59 children=33:33, columns=4 expressions=
+NODE 70 AGGREGATE owner=60 children=36:36, columns=4 expressions=
+NODE 71 AGGREGATE owner=61 children=33:33, columns=4 expressions=
+RULE 14 source=4 target=4 insertion=27 all=1
+RULE 15 source=5 target=5 insertion=5 all=0
+RULE 16 source=5 target=5 insertion=29 all=1
+RULE 15 source=6 target=6 insertion=6 all=0
+RULE 16 source=6 target=6 insertion=6 all=0
+RULE 15 source=7 target=7 insertion=34 all=1
+RULE 15 source=7 target=7 insertion=34 all=0
+RULE 15 source=7 target=7 insertion=34 all=0
+RULE 16 source=7 target=7 insertion=7 all=0
+RULE 19 source=32 target=16 insertion=38 all=1
+RULE 15 source=33 target=17 insertion=33 all=0
+RULE 15 source=33 target=17 insertion=33 all=1
+RULE 16 source=33 target=17 insertion=33 all=0
+RULE 16 source=33 target=17 insertion=33 all=0
+RULE 15 source=34 target=7 insertion=34 all=0
+RULE 15 source=34 target=7 insertion=34 all=1
+RULE 16 source=34 target=7 insertion=34 all=0
+RULE 16 source=34 target=7 insertion=34 all=0
+RULE 3 source=8 target=8 insertion=42 all=1
+RULE 15 source=8 target=8 insertion=8 all=0
+RULE 15 source=8 target=8 insertion=8 all=0
+RULE 15 source=8 target=8 insertion=8 all=0
+RULE 15 source=8 target=8 insertion=8 all=0
+RULE 15 source=8 target=8 insertion=8 all=0
+RULE 16 source=8 target=8 insertion=44 all=1
+RULE 16 source=8 target=8 insertion=44 all=0
+RULE 16 source=8 target=8 insertion=44 all=0
+RULE 16 source=8 target=8 insertion=48 all=1
+RULE 16 source=8 target=8 insertion=48 all=0
+RULE 16 source=8 target=8 insertion=48 all=0
+RULE 16 source=8 target=8 insertion=51 all=1
+RULE 16 source=8 target=8 insertion=51 all=0
+RULE 16 source=8 target=8 insertion=51 all=0
+RULE 15 source=43 target=29 insertion=43 all=0
+RULE 16 source=43 target=29 insertion=43 all=0
+RULE 15 source=49 target=35 insertion=49 all=1
+RULE 15 source=49 target=35 insertion=49 all=0
+RULE 19 source=45 target=31 insertion=55 all=1
+RULE 15 source=46 target=32 insertion=46 all=0
+RULE 15 source=46 target=32 insertion=46 all=1
+RULE 16 source=46 target=32 insertion=46 all=0
+RULE 16 source=46 target=32 insertion=46 all=0
+RULE 3 source=44 target=8 insertion=59 all=1
+RULE 16 source=49 target=35 insertion=49 all=0
+RULE 16 source=49 target=35 insertion=49 all=0
+RULE 15 source=44 target=8 insertion=44 all=0
+RULE 16 source=44 target=8 insertion=44 all=0
+RULE 15 source=47 target=33 insertion=47 all=0
+RULE 15 source=47 target=33 insertion=47 all=1
+RULE 15 source=50 target=36 insertion=50 all=1
+RULE 15 source=50 target=36 insertion=50 all=0
+RULE 16 source=50 target=36 insertion=50 all=0
+RULE 16 source=50 target=36 insertion=50 all=0
+RULE 16 source=47 target=33 insertion=47 all=0
+RULE 16 source=47 target=33 insertion=47 all=0
+RULE 3 source=51 target=8 insertion=63 all=1
+RULE 15 source=51 target=8 insertion=51 all=0
+RULE 15 source=51 target=8 insertion=51 all=0
+RULE 16 source=51 target=8 insertion=48 all=0
+RULE 16 source=51 target=8 insertion=51 all=0
+RULE 3 source=48 target=8 insertion=67 all=1
+RULE 15 source=48 target=8 insertion=48 all=0
+RULE 15 source=48 target=8 insertion=48 all=0
+RULE 16 source=48 target=8 insertion=48 all=0
+RULE 16 source=48 target=8 insertion=48 all=0
+RULE 15 source=39 target=25 insertion=39 all=0
+RULE 15 source=39 target=25 insertion=39 all=0
+RULE 15 source=39 target=25 insertion=39 all=0
+RULE 15 source=39 target=25 insertion=39 all=0
+RULE 15 source=39 target=25 insertion=39 all=0
+RULE 16 source=39 target=25 insertion=68 all=1
+RULE 16 source=39 target=25 insertion=68 all=0
+RULE 16 source=39 target=25 insertion=68 all=0
+RULE 16 source=39 target=25 insertion=69 all=1
+RULE 16 source=39 target=25 insertion=69 all=0
+RULE 16 source=39 target=25 insertion=69 all=0
+RULE 16 source=39 target=25 insertion=70 all=1
+RULE 16 source=39 target=25 insertion=70 all=0
+RULE 16 source=39 target=25 insertion=70 all=0
+RULE 15 source=68 target=25 insertion=68 all=0
+RULE 16 source=68 target=25 insertion=68 all=0
+RULE 15 source=70 target=25 insertion=70 all=0
+RULE 15 source=70 target=25 insertion=70 all=0
+RULE 16 source=70 target=25 insertion=69 all=0
+RULE 16 source=70 target=25 insertion=70 all=0
+RULE 15 source=69 target=25 insertion=69 all=0
+RULE 15 source=69 target=25 insertion=69 all=0
+RULE 16 source=69 target=25 insertion=69 all=0
+RULE 16 source=69 target=25 insertion=69 all=0
+RULE 15 source=40 target=26 insertion=40 all=0
+RULE 15 source=40 target=26 insertion=40 all=0
+RULE 15 source=40 target=26 insertion=40 all=0
+RULE 15 source=40 target=26 insertion=40 all=0
+RULE 15 source=40 target=26 insertion=40 all=0
+RULE 15 source=40 target=26 insertion=40 all=0
+RULE 15 source=40 target=26 insertion=40 all=0
+RULE 15 source=40 target=26 insertion=40 all=0
+RULE 15 source=40 target=26 insertion=40 all=0
+RULE 15 source=40 target=26 insertion=40 all=0
+RULE 16 source=40 target=26 insertion=40 all=0
+RULE 16 source=40 target=26 insertion=40 all=0
+RULE 16 source=40 target=26 insertion=40 all=0
+RULE 16 source=40 target=26 insertion=40 all=0
+RULE 16 source=40 target=26 insertion=40 all=0
+RULE 16 source=40 target=26 insertion=40 all=0
+RULE 16 source=40 target=26 insertion=40 all=0
+RULE 16 source=40 target=26 insertion=40 all=0
+RULE 16 source=40 target=26 insertion=40 all=0
+RULE 16 source=40 target=26 insertion=40 all=0
+RULE 16 source=40 target=26 insertion=40 all=0
+RULE 16 source=40 target=26 insertion=40 all=0
+RULE 16 source=40 target=26 insertion=40 all=0
+RULE 16 source=40 target=26 insertion=40 all=0
+RULE 15 source=41 target=27 insertion=41 all=0
+RULE 15 source=41 target=27 insertion=41 all=0
+RULE 15 source=41 target=27 insertion=41 all=0
+RULE 15 source=41 target=27 insertion=41 all=0
+RULE 15 source=41 target=27 insertion=41 all=0
+RULE 15 source=41 target=27 insertion=41 all=0
+RULE 15 source=41 target=27 insertion=41 all=0
+RULE 15 source=41 target=27 insertion=41 all=0
+RULE 15 source=41 target=27 insertion=41 all=0
+RULE 15 source=41 target=27 insertion=41 all=0
+RULE 16 source=41 target=27 insertion=41 all=0
+RULE 16 source=41 target=27 insertion=41 all=0
+RULE 16 source=41 target=27 insertion=41 all=0
+RULE 16 source=41 target=27 insertion=41 all=0
+RULE 16 source=41 target=27 insertion=41 all=0
+RULE 16 source=41 target=27 insertion=41 all=0
+RULE 16 source=41 target=27 insertion=41 all=0
+RULE 16 source=41 target=27 insertion=41 all=0
+RULE 16 source=41 target=27 insertion=41 all=0
+RULE 16 source=41 target=27 insertion=41 all=0
+RULE 16 source=41 target=27 insertion=41 all=0
+RULE 16 source=41 target=27 insertion=41 all=0
+RULE 16 source=41 target=27 insertion=41 all=0
+RULE 16 source=41 target=27 insertion=41 all=0
+RULE 15 source=42 target=8 insertion=42 all=0
+RULE 15 source=42 target=8 insertion=42 all=0
+RULE 15 source=42 target=8 insertion=42 all=0
+RULE 15 source=42 target=8 insertion=42 all=0
+RULE 15 source=42 target=8 insertion=42 all=0
+RULE 15 source=42 target=8 insertion=42 all=0
+RULE 15 source=42 target=8 insertion=42 all=0
+RULE 15 source=42 target=8 insertion=42 all=0
+RULE 15 source=42 target=8 insertion=42 all=0
+RULE 15 source=42 target=8 insertion=42 all=0
+RULE 16 source=42 target=8 insertion=42 all=0
+RULE 16 source=42 target=8 insertion=42 all=0
+RULE 16 source=42 target=8 insertion=42 all=0
+RULE 16 source=42 target=8 insertion=42 all=0
+RULE 16 source=42 target=8 insertion=42 all=0
+RULE 16 source=42 target=8 insertion=42 all=0
+RULE 16 source=42 target=8 insertion=42 all=0
+RULE 16 source=42 target=8 insertion=42 all=0
+RULE 16 source=42 target=8 insertion=42 all=0
+RULE 16 source=42 target=8 insertion=42 all=0
+RULE 16 source=42 target=8 insertion=42 all=0
+RULE 16 source=42 target=8 insertion=42 all=0
+RULE 16 source=42 target=8 insertion=42 all=0
+RULE 16 source=42 target=8 insertion=42 all=0
+RULE 15 source=56 target=44 insertion=56 all=0
+RULE 16 source=56 target=44 insertion=56 all=0
+RULE 15 source=60 target=50 insertion=60 all=0
+RULE 15 source=60 target=50 insertion=60 all=0
+RULE 16 source=60 target=50 insertion=71 all=1
+RULE 16 source=60 target=50 insertion=60 all=0
+RULE 15 source=57 target=45 insertion=57 all=0
+RULE 16 source=57 target=45 insertion=57 all=0
+RULE 15 source=64 target=54 insertion=64 all=0
+RULE 15 source=64 target=54 insertion=64 all=0
+RULE 16 source=64 target=54 insertion=64 all=0
+RULE 16 source=64 target=54 insertion=64 all=0
+RULE 15 source=71 target=50 insertion=71 all=0
+RULE 15 source=71 target=50 insertion=71 all=0
+RULE 16 source=71 target=50 insertion=71 all=0
+RULE 16 source=71 target=50 insertion=71 all=0
+RULE 15 source=58 target=46 insertion=58 all=0
+RULE 16 source=58 target=46 insertion=58 all=0
+RULE 15 source=65 target=55 insertion=65 all=0
+RULE 15 source=65 target=55 insertion=65 all=0
+RULE 16 source=65 target=55 insertion=65 all=0
+RULE 16 source=65 target=55 insertion=65 all=0
+RULE 15 source=61 target=51 insertion=61 all=0
+RULE 15 source=61 target=51 insertion=61 all=0
+RULE 15 source=61 target=51 insertion=61 all=0
+RULE 15 source=61 target=51 insertion=61 all=0
+RULE 16 source=61 target=51 insertion=61 all=0
+RULE 16 source=61 target=51 insertion=61 all=0
+RULE 16 source=61 target=51 insertion=61 all=0
+RULE 16 source=61 target=51 insertion=61 all=0
+RULE 15 source=59 target=8 insertion=59 all=0
+RULE 16 source=59 target=8 insertion=59 all=0
+RULE 15 source=66 target=56 insertion=66 all=0
+RULE 15 source=66 target=56 insertion=66 all=0
+RULE 16 source=66 target=56 insertion=66 all=0
+RULE 16 source=66 target=56 insertion=66 all=0
+RULE 15 source=62 target=52 insertion=62 all=0
+RULE 15 source=62 target=52 insertion=62 all=0
+RULE 15 source=62 target=52 insertion=62 all=0
+RULE 15 source=62 target=52 insertion=62 all=0
+RULE 16 source=62 target=52 insertion=62 all=0
+RULE 16 source=62 target=52 insertion=62 all=0
+RULE 16 source=62 target=52 insertion=62 all=0
+RULE 16 source=62 target=52 insertion=62 all=0
+RULE 15 source=67 target=8 insertion=67 all=0
+RULE 15 source=67 target=8 insertion=67 all=0
+RULE 16 source=67 target=8 insertion=67 all=0
+RULE 16 source=67 target=8 insertion=67 all=0
+COST context=0 group=10 stage=1 id=48 expression=10 type=ORDER_BY state=2 exec=1 pruned=0 feasible=1 total=2029.3020140342601 local_cpu=37.664379613069713 groups=0 inrows=9.4160949032674282 outrows=9.4160949032674282 children=47,
+COST context=1 group=9 stage=1 id=47 expression=9 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1794.2114777322324 local_cpu=4 groups=0 inrows=9.4160949032674282 outrows=9.4160949032674282 children=46,
+COST context=2 group=8 stage=1 id=46 expression=8 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1789.2114777322324 local_cpu=194.16315626646502 groups=9.4160949032674282 inrows=10.800000000000001 outrows=9.4160949032674282 children=45,
+COST context=3 group=7 stage=1 id=45 expression=7 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1574.67138671875 local_cpu=1188 groups=0 inrows=54 outrows=10.800000000000001 children=44,
+COST context=4 group=6 stage=1 id=44 expression=6 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=331.8671875 local_cpu=55.600000000000001 groups=0 inrows=54 outrows=54 children=43,40,
+COST context=5 group=5 stage=1 id=40 expression=5 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=42.09375 local_cpu=1 groups=0 inrows=1.6000000000000001 outrows=1.6000000000000001 children=39,
+COST context=6 group=4 stage=1 id=39 expression=4 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=40.09375 local_cpu=24 groups=0 inrows=8 outrows=1.6000000000000001 children=38,
+COST context=7 group=3 stage=1 id=38 expression=3 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=8.046875 local_cpu=0 groups=0 inrows=0 outrows=8 children=
+COST context=8 group=2 stage=1 id=43 expression=2 type=CROSS_PRODUCT state=2 exec=1 pruned=0 feasible=1 total=123.779296875 local_cpu=0 groups=0 inrows=9 outrows=54 children=41,42,
+COST context=9 group=0 stage=1 id=41 expression=0 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=9.03515625 local_cpu=0 groups=0 inrows=0 outrows=9 children=
+COST context=10 group=1 stage=1 id=42 expression=1 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=6.064453125 local_cpu=0 groups=0 inrows=0 outrows=6 children=
+╭─ Order By ────────────────────────────────╮
+│ Order By: supplier_cnt, p_brand, p_type,  │
+│           p_size                          │
+│ ~9 rows                                   │
+╰─────────────────────┬─────────────────────╯
+╭─ Projection ────────┴─────────────────────╮
+│ Expressions: p_brand, p_type, p_size,     │
+│              supplier_cnt                 │
+│ ~9 rows                                   │
+╰─────────────────────┬─────────────────────╯
+╭─ Aggregate ─────────┴─────────────────────╮
+│ Groups: p_brand, p_type, p_size           │
+│ Expressions: count(DISTINCT ps_suppkey)   │
+│ ~9 rows                                   │
+╰─────────────────────┬─────────────────────╯
+╭─ Filter ────────────┴─────────────────────╮
+│ Expressions:                              │
+│ p_partkey = ps_partkey,                   │
+│ p_brand != 'Brand#45',                    │
+│ NOT prefix(p_type, 'MEDIUM POLISHED'),    │
+│ p_size IN (49, 14, 23, 45, 19, 3, 36, 9), │
+│ NOT SUBQUERY                              │
+│ ~10 rows                                  │
+╰─────────────────────┬─────────────────────╯
+╭─ Comparison Join ───┴─────────────────────╮
+│ Join Type: MARK                           │
+│ Conditions: ps_suppkey = #[49.0]          │
+│ ~54 rows                                  │
+╰─────────────────────┬─────────────────────╯
+                      ├─────────────────────────────────────────────────────────────────────────╮
+╭─ Cross Product ─────┴─────────────────────╮                               ╭─ Projection ──────┴──────────────────╮
+│ ~54 rows                                  │                               │ Expressions: s_suppkey               │
+╰─────────────────────┬─────────────────────╯                               │ ~1 row                               │
+                      ├─────────────────────────────────────╮               ╰───────────────────┬──────────────────╯
+╭─ Seq Scan ──────────┴─────────────────────╮  ╭─ Seq Scan ─┴────────────╮  ╭─ Filter ──────────┴──────────────────╮
+│ Table: memory.main.partsupp               │  │ Table: memory.main.part │  │ Expressions:                         │
+│ Type: Sequential Scan                     │  │ Type: Sequential Scan   │  │ s_comment ~~ '%Customer%Complaints%' │
+│ ~9 rows                                   │  │ ~6 rows                 │  │ ~1 row                               │
+╰───────────────────────────────────────────╯  ╰─────────────────────────╯  ╰───────────────────┬──────────────────╯
+                                                                            ╭─ Seq Scan ────────┴──────────────────╮
+                                                                            │ Table: memory.main.supplier          │
+                                                                            │ Type: Sequential Scan                │
+                                                                            │ ~8 rows                              │
+                                                                            ╰──────────────────────────────────────╯
+
+BINDING_AUDIT expression=0 type=SEQ_SCAN count=1 nodes=1 shape_eligible=0 min=1 max=1 match_work=3 status=0
+BINDING_AUDIT expression=1 type=SEQ_SCAN count=1 nodes=1 shape_eligible=0 min=1 max=1 match_work=3 status=0
+BINDING_AUDIT expression=2 type=CROSS_PRODUCT count=1 nodes=3 shape_eligible=0 min=3 max=3 match_work=11 status=0
+BINDING_AUDIT expression=3 type=SEQ_SCAN count=1 nodes=1 shape_eligible=0 min=1 max=1 match_work=3 status=0
+BINDING_AUDIT expression=4 type=FILTER count=1 nodes=2 shape_eligible=0 min=2 max=2 match_work=7 status=0
+BINDING_AUDIT expression=5 type=PROJECTION count=2 nodes=5 shape_eligible=1 min=2 max=3 match_work=14 status=0
+BINDING_AUDIT expression=6 type=COMPARISON_JOIN count=3 nodes=20 shape_eligible=2 min=6 max=7 match_work=48 status=0
+BINDING_AUDIT expression=7 type=FILTER count=3 nodes=23 shape_eligible=3 min=7 max=8 match_work=54 status=0
+BINDING_AUDIT expression=8 type=AGGREGATE count=9 nodes=93 shape_eligible=9 min=8 max=13 match_work=195 status=0
+BINDING_AUDIT expression=9 type=PROJECTION count=69 nodes=937 shape_eligible=69 min=9 max=17 match_work=1775 status=0
+BINDING_AUDIT expression=10 type=ORDER_BY count=0 nodes=0 shape_eligible=0 min=0 max=0 match_work=2 status=0
+BINDING_AUDIT expression=27 type=SEQ_SCAN count=1 nodes=1 shape_eligible=0 min=1 max=1 match_work=3 status=0
+BINDING_AUDIT expression=28 type=FILTER count=1 nodes=2 shape_eligible=0 min=2 max=2 match_work=7 status=0
+BINDING_AUDIT expression=29 type=PROJECTION count=1 nodes=3 shape_eligible=1 min=3 max=3 match_work=11 status=0
+BINDING_AUDIT expression=30 type=SEQ_SCAN count=1 nodes=1 shape_eligible=0 min=1 max=1 match_work=3 status=0
+BINDING_AUDIT expression=31 type=FILTER count=1 nodes=2 shape_eligible=0 min=2 max=2 match_work=7 status=0
+BINDING_AUDIT expression=32 type=COMPARISON_JOIN count=1 nodes=4 shape_eligible=1 min=4 max=4 match_work=15 status=0
+BINDING_AUDIT expression=33 type=COMPARISON_JOIN count=6 nodes=55 shape_eligible=6 min=7 max=11 match_work=121 status=0
+BINDING_AUDIT expression=34 type=FILTER count=6 nodes=61 shape_eligible=6 min=8 max=12 match_work=130 status=0
+BINDING_AUDIT expression=35 type=PROJECTION count=1 nodes=2 shape_eligible=0 min=2 max=2 match_work=7 status=0
+BINDING_AUDIT expression=36 type=PROJECTION count=1 nodes=3 shape_eligible=1 min=3 max=3 match_work=11 status=0
+BINDING_AUDIT expression=37 type=COMPARISON_JOIN count=1 nodes=6 shape_eligible=1 min=6 max=6 match_work=23 status=0
+BINDING_AUDIT expression=38 type=PROJECTION count=1 nodes=7 shape_eligible=1 min=7 max=7 match_work=27 status=0
+BINDING_AUDIT expression=39 type=AGGREGATE count=9 nodes=93 shape_eligible=9 min=8 max=13 match_work=195 status=0
+BINDING_AUDIT expression=40 type=AGGREGATE count=24 nodes=277 shape_eligible=24 min=9 max=14 match_work=557 status=0
+BINDING_AUDIT expression=41 type=PROJECTION count=24 nodes=301 shape_eligible=24 min=10 max=15 match_work=584 status=0
+BINDING_AUDIT expression=42 type=PROJECTION count=24 nodes=325 shape_eligible=24 min=11 max=16 match_work=611 status=0
+BINDING_AUDIT expression=43 type=FILTER count=3 nodes=23 shape_eligible=3 min=7 max=8 match_work=54 status=0
+BINDING_AUDIT expression=44 type=AGGREGATE count=3 nodes=26 shape_eligible=3 min=8 max=9 match_work=60 status=0
+BINDING_AUDIT expression=45 type=COMPARISON_JOIN count=1 nodes=4 shape_eligible=1 min=4 max=4 match_work=15 status=0
+BINDING_AUDIT expression=46 type=COMPARISON_JOIN count=6 nodes=55 shape_eligible=6 min=7 max=11 match_work=121 status=0
+BINDING_AUDIT expression=47 type=FILTER count=6 nodes=61 shape_eligible=6 min=8 max=12 match_work=130 status=0
+BINDING_AUDIT expression=48 type=AGGREGATE count=6 nodes=67 shape_eligible=6 min=9 max=13 match_work=139 status=0
+BINDING_AUDIT expression=49 type=COMPARISON_JOIN count=6 nodes=55 shape_eligible=6 min=7 max=11 match_work=121 status=0
+BINDING_AUDIT expression=50 type=FILTER count=6 nodes=61 shape_eligible=6 min=8 max=12 match_work=130 status=0
+BINDING_AUDIT expression=51 type=AGGREGATE count=6 nodes=67 shape_eligible=6 min=9 max=13 match_work=139 status=0
+BINDING_AUDIT expression=52 type=PROJECTION count=1 nodes=2 shape_eligible=0 min=2 max=2 match_work=7 status=0
+BINDING_AUDIT expression=53 type=PROJECTION count=1 nodes=3 shape_eligible=1 min=3 max=3 match_work=11 status=0
+BINDING_AUDIT expression=54 type=COMPARISON_JOIN count=1 nodes=6 shape_eligible=1 min=6 max=6 match_work=23 status=0
+BINDING_AUDIT expression=55 type=PROJECTION count=1 nodes=7 shape_eligible=1 min=7 max=7 match_work=27 status=0
+BINDING_AUDIT expression=56 type=AGGREGATE count=3 nodes=26 shape_eligible=3 min=8 max=9 match_work=60 status=0
+BINDING_AUDIT expression=57 type=AGGREGATE count=3 nodes=29 shape_eligible=3 min=9 max=10 match_work=66 status=0
+BINDING_AUDIT expression=58 type=PROJECTION count=3 nodes=32 shape_eligible=3 min=10 max=11 match_work=72 status=0
+BINDING_AUDIT expression=59 type=PROJECTION count=3 nodes=35 shape_eligible=3 min=11 max=12 match_work=78 status=0
+BINDING_AUDIT expression=60 type=AGGREGATE count=6 nodes=67 shape_eligible=6 min=9 max=13 match_work=139 status=0
+BINDING_AUDIT expression=61 type=AGGREGATE count=12 nodes=146 shape_eligible=12 min=10 max=14 match_work=292 status=0
+BINDING_AUDIT expression=62 type=PROJECTION count=12 nodes=158 shape_eligible=12 min=11 max=15 match_work=307 status=0
+BINDING_AUDIT expression=63 type=PROJECTION count=12 nodes=170 shape_eligible=12 min=12 max=16 match_work=322 status=0
+BINDING_AUDIT expression=64 type=AGGREGATE count=6 nodes=67 shape_eligible=6 min=9 max=13 match_work=139 status=0
+BINDING_AUDIT expression=65 type=AGGREGATE count=6 nodes=73 shape_eligible=6 min=10 max=14 match_work=148 status=0
+BINDING_AUDIT expression=66 type=PROJECTION count=6 nodes=79 shape_eligible=6 min=11 max=15 match_work=157 status=0
+BINDING_AUDIT expression=67 type=PROJECTION count=6 nodes=85 shape_eligible=6 min=12 max=16 match_work=166 status=0
+BINDING_AUDIT expression=68 type=AGGREGATE count=3 nodes=26 shape_eligible=3 min=8 max=9 match_work=60 status=0
+BINDING_AUDIT expression=69 type=AGGREGATE count=6 nodes=67 shape_eligible=6 min=9 max=13 match_work=139 status=0
+BINDING_AUDIT expression=70 type=AGGREGATE count=6 nodes=67 shape_eligible=6 min=9 max=13 match_work=139 status=0
+BINDING_AUDIT expression=71 type=AGGREGATE count=6 nodes=67 shape_eligible=6 min=9 max=13 match_work=139 status=0
+BINDING_TOTAL count=340 nodes=3860 shape_eligible=327 match_work=7827 exhausted=0

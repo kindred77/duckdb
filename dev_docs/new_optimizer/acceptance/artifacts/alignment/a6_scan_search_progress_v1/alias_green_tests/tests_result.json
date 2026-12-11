@@ -1,0 +1,16 @@
+{
+  "command": [
+    "build/reldebug/test/unittest",
+    "--workers",
+    "1",
+    "--max-retries",
+    "0",
+    "--max-threads",
+    "2",
+    "[cbo_fragment_scan_reuse],[cbo_filter_search_progress],[cbo_empty_rule_completion],[cbo_alias_interning]"
+  ],
+  "before_cpu_c": 49.0,
+  "thermal_abort": false,
+  "returncode": 1,
+  "after_cpu_c": 42.0
+}

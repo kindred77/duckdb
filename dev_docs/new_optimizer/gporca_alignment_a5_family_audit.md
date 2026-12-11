@@ -1,6 +1,6 @@
 # A5 全族、规则和入口审计
 
-> [分组 DISTINCT 工作量切片](gporca_alignment_a6_grouped_distinct_work.md)已补原生去重表 CPU，实际 RED→GREEN、八组合32次固定重放、三配置及完整 CBO **702/702、0 跳过**通过。原 Q16 第431行及 AVG 第38行计划门继续失败；当前 Q16 产品第二阶段耗尽30万总预算，限定聚合空间完成后仍按成本选原始。优先核对完整规则的有界有效进展与分组/投影等实际成本，随后继续全族、规则及 A6 资源/留出验收；完整 Task 8–10 和 A5/A6 保持开放。
+> [冻结扫描、规则完成记录与绑定别名切片](gporca_alignment_a6_scan_search_progress.md)已补四处真实缺口；18项底层及相邻控制、三份公共SQL的默认/三配置检查通过。完整CBO **705通过/1失败、0跳过**：原有702项及三个新底层测试通过，新增Q16完整搜索门仍红，原Q16第431行和AVG第38行计划门也保留。优先评估完整FilterRegion绑定乘积与原生全片段遍历的控制流程，保持原合法候选域，再继续原定成本校准、全族/规则/入口及A6验收；完整A5/A6未关闭。
 
 
 状态：**Task 8 未完成**。库存基线以 `8820d787095` 纪元源码核对，替代对 389 旧纪元注册数的依赖；不改写旧结果，不改动工作区已有 S5 文档。见[源码绑定库存](acceptance/artifacts/alignment/a5_family_scope_v1/inventory.json)。这是静态证据，合并后[406 目标重建与完整 CBO 验证](gporca_alignment_a5_4_quantified_mark_scan_integration.md)已通过；此库存自身仍只提供静态证据。

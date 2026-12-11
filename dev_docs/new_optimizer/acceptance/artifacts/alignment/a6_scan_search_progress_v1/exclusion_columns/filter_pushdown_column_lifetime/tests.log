@@ -1,0 +1,113 @@
+RESULT 1 0 1 1 outcome=0 cost=2029.3020140342601 incumbent=2029.3020140342601 work=12963 groups=15 expr=59 contexts=19
+WORK 0 393
+WORK 1 10299
+WORK 2 138
+WORK 3 1127
+WORK 4 298
+WORK 5 708
+TRIGGER 19 expression=6 legal=1 candidates=0 complete=1
+TRIGGER 3 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 19 expression=6 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=8 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=8 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=8 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=27 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=27 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=28 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=28 legal=1 candidates=0 complete=1
+TRIGGER 21 expression=28 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=29 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=29 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=30 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=30 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 17 expression=10 legal=1 candidates=0 complete=1
+TRIGGER 20 expression=10 legal=1 candidates=0 complete=1
+TRIGGER 20 expression=10 legal=1 candidates=0 complete=1
+RULE 3 source=8 target=8 insertion=30 all=1
+COST context=0 group=10 stage=1 id=48 expression=10 type=ORDER_BY state=2 exec=1 pruned=0 feasible=1 total=2029.3020140342601 local_cpu=37.664379613069713 groups=0 inrows=9.4160949032674282 outrows=9.4160949032674282 children=47,
+COST context=0 group=10 stage=1 id=76 expression=10 type=ORDER_BY state=2 exec=1 pruned=0 feasible=1 total=2029.3020140342601 local_cpu=37.664379613069713 groups=0 inrows=9.4160949032674282 outrows=9.4160949032674282 children=47,
+COST context=0 group=10 stage=1 id=77 expression=10 type=ORDER_BY state=2 exec=1 pruned=0 feasible=1 total=2031.5998269114361 local_cpu=36.94674751778215 groups=0 inrows=9.2366868794455375 outrows=9.2366868794455375 children=75,
+COST context=1 group=9 stage=1 id=47 expression=9 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1794.2114777322324 local_cpu=4 groups=0 inrows=9.4160949032674282 outrows=9.4160949032674282 children=46,
+COST context=1 group=9 stage=1 id=74 expression=9 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1794.2114777322324 local_cpu=4 groups=0 inrows=9.4160949032674282 outrows=9.4160949032674282 children=46,
+COST context=1 group=9 stage=1 id=75 expression=9 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1802.0139475118019 local_cpu=4 groups=0 inrows=9.2366868794455375 outrows=9.2366868794455375 children=73,
+COST context=2 group=8 stage=1 id=46 expression=8 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1789.2114777322324 local_cpu=194.16315626646502 groups=9.4160949032674282 inrows=10.800000000000001 outrows=9.4160949032674282 children=45,
+COST context=2 group=8 stage=1 id=59 expression=8 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1789.2114777322324 local_cpu=194.16315626646502 groups=9.4160949032674282 inrows=10.800000000000001 outrows=9.4160949032674282 children=45,
+COST context=2 group=8 stage=1 id=62 expression=8 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1820.1802277322324 local_cpu=194.16315626646502 groups=9.4160949032674282 inrows=10.800000000000001 outrows=9.4160949032674282 children=58,
+COST context=2 group=8 stage=1 id=73 expression=30 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1797.0139475118019 local_cpu=4 groups=0 inrows=9.2366868794455375 outrows=9.2366868794455375 children=65,
+COST context=3 group=7 stage=1 id=45 expression=7 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1574.67138671875 local_cpu=1188 groups=0 inrows=54 outrows=10.800000000000001 children=44,
+COST context=3 group=7 stage=1 id=57 expression=7 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1574.67138671875 local_cpu=1188 groups=0 inrows=54 outrows=10.800000000000001 children=44,
+COST context=3 group=7 stage=1 id=58 expression=7 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1605.64013671875 local_cpu=1188 groups=0 inrows=54 outrows=10.800000000000001 children=56,
+COST context=4 group=6 stage=1 id=44 expression=6 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=331.8671875 local_cpu=55.600000000000001 groups=0 inrows=54 outrows=54 children=43,40,
+COST context=4 group=6 stage=1 id=55 expression=6 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=331.8671875 local_cpu=55.600000000000001 groups=0 inrows=54 outrows=54 children=43,40,
+COST context=4 group=6 stage=1 id=56 expression=6 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=362.8359375 local_cpu=55.600000000000001 groups=0 inrows=54 outrows=54 children=43,40,
+COST context=5 group=5 stage=1 id=40 expression=5 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=42.09375 local_cpu=1 groups=0 inrows=1.6000000000000001 outrows=1.6000000000000001 children=39,
+COST context=5 group=5 stage=1 id=51 expression=5 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=42.09375 local_cpu=1 groups=0 inrows=1.6000000000000001 outrows=1.6000000000000001 children=39,
+COST context=6 group=4 stage=1 id=39 expression=4 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=40.09375 local_cpu=24 groups=0 inrows=8 outrows=1.6000000000000001 children=38,
+COST context=6 group=4 stage=1 id=50 expression=4 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=40.09375 local_cpu=24 groups=0 inrows=8 outrows=1.6000000000000001 children=38,
+COST context=7 group=3 stage=1 id=38 expression=3 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=8.046875 local_cpu=0 groups=0 inrows=0 outrows=8 children=
+COST context=7 group=3 stage=1 id=49 expression=3 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=8.046875 local_cpu=0 groups=0 inrows=0 outrows=8 children=
+COST context=8 group=2 stage=1 id=43 expression=2 type=CROSS_PRODUCT state=2 exec=1 pruned=0 feasible=1 total=123.779296875 local_cpu=0 groups=0 inrows=9 outrows=54 children=41,42,
+COST context=8 group=2 stage=1 id=54 expression=2 type=CROSS_PRODUCT state=2 exec=1 pruned=0 feasible=1 total=123.779296875 local_cpu=0 groups=0 inrows=9 outrows=54 children=41,42,
+COST context=9 group=0 stage=1 id=41 expression=0 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=9.03515625 local_cpu=0 groups=0 inrows=0 outrows=9 children=
+COST context=9 group=0 stage=1 id=52 expression=0 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=9.03515625 local_cpu=0 groups=0 inrows=0 outrows=9 children=
+COST context=10 group=1 stage=1 id=42 expression=1 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=6.064453125 local_cpu=0 groups=0 inrows=0 outrows=6 children=
+COST context=10 group=1 stage=1 id=53 expression=1 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=6.064453125 local_cpu=0 groups=0 inrows=0 outrows=6 children=
+COST context=13 group=13 stage=1 id=65 expression=29 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1792.0139475118019 local_cpu=4 groups=0 inrows=9.2366868794455375 outrows=9.2366868794455375 children=64,
+COST context=13 group=13 stage=1 id=72 expression=29 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1792.0139475118019 local_cpu=4 groups=0 inrows=9.2366868794455375 outrows=9.2366868794455375 children=64,
+COST context=14 group=12 stage=1 id=64 expression=28 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1787.0139475118019 local_cpu=84.505250131720132 groups=9.2366868794455375 inrows=10.563156266465016 outrows=9.2366868794455375 children=63,
+COST context=14 group=12 stage=1 id=70 expression=28 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1787.0139475118019 local_cpu=84.505250131720132 groups=9.2366868794455375 inrows=10.563156266465016 outrows=9.2366868794455375 children=63,
+COST context=15 group=11 stage=1 id=63 expression=27 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1682.5953828289651 local_cpu=86.400000000000006 groups=10.563156266465016 inrows=10.800000000000001 outrows=10.563156266465016 children=45,
+COST context=15 group=11 stage=1 id=66 expression=27 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1682.5953828289651 local_cpu=86.400000000000006 groups=10.563156266465016 inrows=10.800000000000001 outrows=10.563156266465016 children=45,
+COST context=15 group=11 stage=1 id=69 expression=27 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1713.5641328289651 local_cpu=86.400000000000006 groups=10.563156266465016 inrows=10.800000000000001 outrows=10.563156266465016 children=58,
+╭─ Order By ────────────────────────────────╮
+│ Order By: supplier_cnt, p_brand, p_type,  │
+│           p_size                          │
+│ ~9 rows                                   │
+╰─────────────────────┬─────────────────────╯
+╭─ Projection ────────┴─────────────────────╮
+│ Expressions: p_brand, p_type, p_size,     │
+│              supplier_cnt                 │
+│ ~9 rows                                   │
+╰─────────────────────┬─────────────────────╯
+╭─ Aggregate ─────────┴─────────────────────╮
+│ Groups: p_brand, p_type, p_size           │
+│ Expressions: count(DISTINCT ps_suppkey)   │
+│ ~9 rows                                   │
+╰─────────────────────┬─────────────────────╯
+╭─ Filter ────────────┴─────────────────────╮
+│ Expressions:                              │
+│ p_partkey = ps_partkey,                   │
+│ p_brand != 'Brand#45',                    │
+│ NOT prefix(p_type, 'MEDIUM POLISHED'),    │
+│ p_size IN (49, 14, 23, 45, 19, 3, 36, 9), │
+│ NOT SUBQUERY                              │
+│ ~10 rows                                  │
+╰─────────────────────┬─────────────────────╯
+╭─ Comparison Join ───┴─────────────────────╮
+│ Join Type: MARK                           │
+│ Conditions: ps_suppkey = #[25.0]          │
+│ ~54 rows                                  │
+╰─────────────────────┬─────────────────────╯
+                      ├─────────────────────────────────────────────────────────────────────────╮
+╭─ Cross Product ─────┴─────────────────────╮                               ╭─ Projection ──────┴──────────────────╮
+│ ~54 rows                                  │                               │ Expressions: s_suppkey               │
+╰─────────────────────┬─────────────────────╯                               │ ~1 row                               │
+                      ├─────────────────────────────────────╮               ╰───────────────────┬──────────────────╯
+╭─ Seq Scan ──────────┴─────────────────────╮  ╭─ Seq Scan ─┴────────────╮  ╭─ Filter ──────────┴──────────────────╮
+│ Table: memory.main.partsupp               │  │ Table: memory.main.part │  │ Expressions:                         │
+│ Type: Sequential Scan                     │  │ Type: Sequential Scan   │  │ s_comment ~~ '%Customer%Complaints%' │
+│ ~9 rows                                   │  │ ~6 rows                 │  │ ~1 row                               │
+╰───────────────────────────────────────────╯  ╰─────────────────────────╯  ╰───────────────────┬──────────────────╯
+                                                                            ╭─ Seq Scan ────────┴──────────────────╮
+                                                                            │ Table: memory.main.supplier          │
+                                                                            │ Type: Sequential Scan                │
+                                                                            │ ~8 rows                              │
+                                                                            ╰──────────────────────────────────────╯
+
+PRODUCT outcome=0 cost=2029.3020140342601
+PRODUCT_STAGE id=0 outcome=0 work=2868
+PRODUCT_STAGE id=1 outcome=0 work=10095

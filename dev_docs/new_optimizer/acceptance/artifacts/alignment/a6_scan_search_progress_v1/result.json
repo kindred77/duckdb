@@ -1,0 +1,54 @@
+{
+  "baseline": "b36227f08a128346e8068caa557a4b46a63c18b1",
+  "owned_source_sha256": {
+    "src/optimizer/cbo/native_rule_fragment.cpp": "106d58d7f139797bcc5ed902694def3372a0296f5176449dbb33ae366422a7ca",
+    "src/optimizer/cbo/native_operator_view.cpp": "03b8280870abb0d4e20a820c9dfb80e06c2ec257cac571d1677a990aed6f41a6",
+    "src/optimizer/cbo/memo.cpp": "a69b977fc741e3f232dc0c81631d2adf9ed247e4cefb0c84fc964caa141bcb7c",
+    "src/optimizer/cbo/rule_registry.cpp": "0a88f74928384c436dbb9a9ef12901d00ad791fe532f756be398ae2a08016b03",
+    "src/include/duckdb/optimizer/cbo/native_operator_view.hpp": "71b58ccfdd0961f2f1584292348fce52ca1ddca72ed440536ecbd4933944db32",
+    "src/include/duckdb/optimizer/cbo/memo.hpp": "847e23e69dbd8235b8774485ce4136d73f437f61474af88a4eaceb41e806d0b7",
+    "test/optimizer/cbo_native_rules.cpp": "d4243a27844b256d6b6904f10b01447a6a7ac1300402aa4da26f8d8abe5ad1a4",
+    "test/optimizer/cbo_optimizer.cpp": "96f90e1a700ff41e3097332c38571eead2f9824b8c936c560c28123815a4574a",
+    "test/optimizer/cbo_rules.cpp": "09426ff34515b01e364da1382f6f8fddd28f824798f766c3b8335496be8e735b",
+    "test/optimizer/cbo_memo.cpp": "c15b4002a15f579a72e06af039a39e69cda03414fc32a9422e8e6e8a3ea21677"
+  },
+  "actual_initial_red": "Two tests,six CHECK failures; Q16 fixed root results remained correct",
+  "empty_completion_red": "completion_red_tests2:20 CHECK failures on fully specified patterns; initial completion_red_tests contains a partially invalid fixture and is not the final behavior RED",
+  "variant_red": "Identical frozen rewrite got input2 then4,groups4 then6,return1",
+  "invariant_red": "Three independent failures: alias structural stability, order flag and parallelism flag",
+  "invariant_green": "Freshly compiled after Memo layout change; all3 pass",
+  "final_scope": {
+    "identity_stable": true,
+    "source_count": 20529,
+    "runtime_count": 10,
+    "runtime_verification": "Configured ten runtime/runner inputs: full byte hashes before/after; dev/inode/size/mtime_ns/ctime_ns stable at every phase boundary",
+    "original_work_preserved": true,
+    "results": {
+      "final_controls": 0,
+      "public": 0,
+      "warnings": 0,
+      "serializer": 0,
+      "disabled": 0,
+      "full_cbo": 1,
+      "distinct": 1,
+      "profitability": 1
+    },
+    "scope": "Reuse unchanged nested scan inputs inside rewrite-capable native rule fragments. Same frozen invocation, complete LogicalGet metadata and partition estimate must match; COW writes detach private bind data, actual rewrites retain normal capture. Completed empty and rejected bindings use the existing declared dependency key; interrupted/limited bindings remain retryable. Memo scan variants intern only with equal nonzero source occurrence and the same frozen COW bind data plus complete native description; independent calls and other separate-evaluation nodes stay distinct. Raw binding aliases are interned per immutable expression owner and exact binding layout, with composed-slot checks; the index participates in all Memo rollback paths. Table function callback, order and parallelism overrides remain distinct. Native kernels, coefficients and product 300k budget unchanged. Full A5/A6 remains open."
+  },
+  "full_cbo": {
+    "passed": 705,
+    "failed": 1,
+    "skipped": 0,
+    "known_unmet_gate": "Q16 product search completes within its original work budget and replays its fixed root"
+  },
+  "existing_tests": "All original702 plus three new low-level cases pass; new Q16 complete-search criterion still fails. Full CBO is NOT GREEN.",
+  "scope": "Source-lineage-safe frozen scan interning, unchanged nested scan reuse, completed empty/rejected binding memoization and transactional raw binding alias interning. Full function descriptor guards include order/parallelism/callback overrides. Product work limit, coefficients, native kernels and candidate rule domain unchanged.",
+  "remaining": [
+    "Q16 complete product search; whole-region filter binding enumeration needs architecture evaluation",
+    "original Q16/AVG plan gates",
+    "CTE heldout mode/resource calibration",
+    "complete Task8",
+    "Tasks9-10",
+    "whole A5/A6"
+  ]
+}

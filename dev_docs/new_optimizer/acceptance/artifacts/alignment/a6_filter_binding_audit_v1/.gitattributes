@@ -1,0 +1,4 @@
+*.log -text -whitespace
+*.cpp -text -whitespace
+*.txt -text
+*.sql -text -whitespace

@@ -1,0 +1,255 @@
+#pragma once
+
+#include "duckdb/common/typed_index.hpp"
+#include "duckdb/common/optional.hpp"
+#include <functional>
+#include "duckdb/common/unordered_map.hpp"
+#include "duckdb/common/unordered_set.hpp"
+#include "duckdb/optimizer/cbo/native_operator_view.hpp"
+#include "duckdb/optimizer/cbo/properties.hpp"
+
+namespace duckdb {
+
+struct GroupId : public TypedIndex<GroupId> {
+	using TypedIndex::TypedIndex;
+};
+
+struct GroupExpressionId : public TypedIndex<GroupExpressionId> {
+	using TypedIndex::TypedIndex;
+};
+
+struct OptimizationContextId : public TypedIndex<OptimizationContextId> {
+	using TypedIndex::TypedIndex;
+};
+
+struct RuleId : public TypedIndex<RuleId> {
+	using TypedIndex::TypedIndex;
+};
+
+struct ExpressionOrigin {
+	RuleId rule;
+	GroupExpressionId source;
+	bool intermediate = false;
+};
+
+struct PhysicalOperatorId : public TypedIndex<PhysicalOperatorId> {
+	using TypedIndex::TypedIndex;
+};
+
+enum class OptimizationLevel : uint8_t { LOW, HIGH };
+
+//! An implementation template, independent of estimated costs and frozen construction recipes.
+struct PhysicalExpressionDescriptor {
+	GroupExpressionId origin;
+	PhysicalOperatorId implementation;
+	idx_t implementation_version = 0;
+	OptimizationLevel optimization_level = OptimizationLevel::LOW;
+	bool enforcer = false;
+	OrderSpec order;
+	idx_t memo_version = 0;
+};
+
+struct MemoInsertion {
+	GroupId group;
+	GroupExpressionId expression;
+};
+
+enum class MemoState : uint8_t { UNEXPLORED, EXPLORING, EXPLORED, IMPLEMENTING, IMPLEMENTED, OPTIMIZING, OPTIMIZED };
+
+//! Native row-group weights estimate retention; they are not exact filtered row counts.
+struct NativePartitionEstimate {
+	GroupId source;
+	idx_t lower_rows = 0;
+	idx_t upper_rows = 0;
+	idx_t total_rows = 0;
+	idx_t overlap_rows = 0;
+	bool operator==(const NativePartitionEstimate &other) const {
+		return source == other.source && lower_rows == other.lower_rows && upper_rows == other.upper_rows &&
+		       total_rows == other.total_rows && overlap_rows == other.overlap_rows;
+	}
+};
+
+class NativeCandidatePlan;
+class Binder;
+class SearchBudget;
+
+class Memo {
+public:
+	explicit Memo(idx_t maximum_depth = 1000, idx_t maximum_nodes = 100000);
+	Memo(const Memo &) = delete;
+	Memo &operator=(const Memo &) = delete;
+	Memo(Memo &&) = delete;
+	Memo &operator=(Memo &&) = delete;
+	optional<MemoInsertion> InsertPhysicalExpression(PhysicalExpressionDescriptor physical, vector<GroupId> children,
+	                                                 const std::function<bool()> &permit_insert = {});
+	GroupId InsertLogicalPlan(unique_ptr<LogicalOperator> plan);
+	MemoInsertion InsertGroupExpression(unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children);
+	MemoInsertion InsertEquivalentExpression(GroupId target, unique_ptr<NativeOperatorSnapshot> snapshot,
+	                                         vector<GroupId> children, vector<idx_t> output_mapping = {},
+	                                         optional<ExpressionOrigin> origin = nullopt);
+	optional<MemoInsertion> InsertEquivalentPlan(GroupId target, NativeCandidatePlan candidate,
+	                                             vector<idx_t> output_mapping = {},
+	                                             const std::function<bool()> &permit_insert = {},
+	                                             const std::function<void()> &check_interrupt = {},
+	                                             optional<ExpressionOrigin> origin = nullopt);
+	void MergeGroups(GroupId left, GroupId right, vector<idx_t> right_to_left_slots = {});
+	//! Follow group merges to find the current representative group.
+	GroupId ResolveGroup(GroupId group) const;
+	vector<idx_t> GetOutputSlotMapping(GroupId group) const;
+	vector<idx_t> GetGroupSlotMapping(GroupId from, GroupId to, const std::function<void()> &checkpoint = {}) const;
+	vector<ColumnBinding> GetOutputBindings(GroupId group) const;
+	//! Stable coordinates at group creation; does not materialize any logical plan.
+	const vector<ColumnBinding> &GetOriginalOutputBindings(GroupId group) const;
+	//! Copy canonical coordinates for inspection; repeated instances can share bindings.
+	unique_ptr<LogicalOperator> CopyRepresentativePlan(GroupId group) const;
+	unique_ptr<LogicalOperator> CopyRepresentativePlan(GroupExpressionId expression) const;
+	//! Export an executable tree in the requested group's original output coordinates.
+	unique_ptr<LogicalOperator> ExtractLogicalPlan(GroupId group, Binder &binder, SearchBudget &budget) const;
+	//! Export this expression in its owning group's original output coordinates.
+	unique_ptr<LogicalOperator> ExtractLogicalPlan(GroupExpressionId expression, Binder &binder,
+	                                               SearchBudget &budget) const;
+	vector<GroupExpressionId> GetGroupExpressions(GroupId group) const;
+	vector<GroupExpressionId> GetLogicalGroupExpressions(GroupId group) const;
+	bool IsLogicalExpression(GroupExpressionId expression) const;
+	//! First insertion provenance; duplicate emissions never change the retained expression.
+	optional<ExpressionOrigin> GetExpressionOrigin(GroupExpressionId expression) const;
+	const PhysicalExpressionDescriptor &GetPhysicalExpression(GroupExpressionId expression) const;
+	GroupExpressionId GetRepresentativeExpressionId(GroupId group) const;
+	const NativeOperatorSnapshot &GetOperatorSnapshot(GroupExpressionId expression) const;
+	const vector<GroupId> &GetChildGroups(GroupExpressionId expression) const;
+	GroupExpressionId GetPartitionedOrderSource(GroupExpressionId expression) const;
+	GroupExpressionId GetTopKeySource(GroupExpressionId expression) const;
+	GroupExpressionId GetPartitionedSource(GroupExpressionId expression) const;
+	optional<NativePartitionEstimate> GetPartitionEstimate(GroupExpressionId expression) const;
+	//! Return the original owning group; use ResolveGroup to follow later merges.
+	GroupId GetExpressionGroup(GroupExpressionId expression) const;
+	vector<CorrelatedColumn> GetCorrelatedColumns(GroupId group) const;
+	idx_t GetOptimizationContextCount(GroupId group) const;
+	idx_t GetGroupCount() const;
+	idx_t GetExpressionCount() const;
+	idx_t GetVersion() const;
+	idx_t GetMaximumDepth() const;
+	idx_t GetMaximumNodes() const;
+
+private:
+	friend class MemoRequestRegistry;
+	friend class MemoSearchRegistry;
+	struct SearchState {
+		idx_t memo_version = DConstants::INVALID_INDEX;
+		MemoState state = MemoState::UNEXPLORED;
+	};
+	struct RequestTable {
+		idx_t memo_version = 0;
+		unordered_map<hash_t, vector<OptimizationContextId>> index;
+	};
+	struct Group {
+		GroupId parent;
+		GroupExpressionId representative;
+		vector<GroupExpressionId> expressions;
+		unordered_map<idx_t, RequestTable> requests;
+		unordered_map<idx_t, SearchState> search_states;
+		vector<idx_t> parent_slots;
+		vector<ColumnBinding> original_bindings;
+		vector<LogicalType> types;
+		mutable idx_t cache_epoch = DConstants::INVALID_INDEX;
+		mutable vector<ColumnBinding> cached_bindings;
+		mutable vector<LogicalType> cached_types;
+		mutable vector<idx_t> cached_slots;
+	};
+	struct GroupExpression {
+		GroupId group;
+		unordered_map<idx_t, SearchState> search_states;
+		optional<ExpressionOrigin> origin;
+		unique_ptr<NativeOperatorSnapshot> snapshot;
+		unique_ptr<const PhysicalExpressionDescriptor> physical;
+		vector<GroupId> children;
+		idx_t occurrence = 0;
+		GroupExpressionId partitioned_cover_source;
+		GroupExpressionId top_key_cover_source;
+		idx_t top_key_cover_occurrence = 0;
+		optional<NativePartitionEstimate> partition_estimate;
+	};
+	const GroupExpression &GetExpression(GroupExpressionId expression) const;
+	GroupId InsertLogicalPlanInternal(unique_ptr<LogicalOperator> plan, idx_t depth);
+	MemoInsertion InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children,
+	                                            GroupExpressionId scan_source = GroupExpressionId(),
+	                                            GroupExpressionId partitioned_cover_source = GroupExpressionId(),
+	                                            optional<NativePartitionEstimate> partition_estimate = nullopt,
+	                                            bool row_number_output = false,
+	                                            GroupExpressionId top_key_cover_source = GroupExpressionId(),
+	                                            idx_t top_key_cover_occurrence = 0,
+	                                            optional<ExpressionOrigin> origin = nullopt);
+	unique_ptr<LogicalOperator> CopyOperatorWithRemappedInputs(const GroupExpression &expression) const;
+	hash_t HashGroupExpression(const GroupExpression &expression) const;
+	bool GroupExpressionsEqual(const GroupExpression &left, const GroupExpression &right) const;
+	vector<ColumnBinding> GetNormalizedOutputBindings(const GroupExpression &expression) const;
+	unique_ptr<LogicalOperator> ExtractGroupPlan(GroupId group, idx_t depth, idx_t &remaining) const;
+	unique_ptr<LogicalOperator> ExtractExpressionPlan(const GroupExpression &expression, idx_t depth, idx_t &remaining,
+	                                                  vector<idx_t> &slots) const;
+	void RemapInputBindings(const GroupExpression &expression, LogicalOperator &node) const;
+	const GroupExpression &GetRepresentativeExpression(GroupId group) const;
+	void ValidateLogicalPlan(const LogicalOperator &node, idx_t depth) const;
+	void CheckDepthLimit(idx_t depth) const;
+	void ValidateExpressionOrigin(GroupId target, const optional<ExpressionOrigin> &origin) const;
+	bool CanReachGroup(GroupId from, GroupId target, vector<bool> &visited, idx_t depth) const;
+	void MergeGroupRepresentatives(GroupId left, GroupId right, const vector<idx_t> &mapping);
+	void MergeGroupsWithOutputMapping(GroupId left, GroupId right, vector<idx_t> mapping);
+	void RebuildExpressionIndex();
+	vector<idx_t> CollectEvaluationOccurrences(GroupId group, idx_t depth) const;
+	vector<reference<const Expression>> CollectCorrelatedReferences(GroupId group) const;
+
+private:
+	vector<unique_ptr<Group>> groups;
+	vector<unique_ptr<GroupExpression>> expressions;
+	unordered_map<hash_t, vector<GroupExpressionId>> index;
+	idx_t maximum_depth;
+	idx_t maximum_nodes;
+	idx_t binding_epoch = 0;
+	idx_t version = 0;
+	idx_t physical_expression_count = 0;
+	idx_t next_request_session = 0;
+	idx_t next_search_session = 0;
+	unordered_map<hash_t, vector<GroupExpressionId>> physical_index;
+};
+
+class MemoSearchRegistry {
+public:
+	explicit MemoSearchRegistry(Memo &memo);
+	~MemoSearchRegistry();
+	MemoSearchRegistry(const MemoSearchRegistry &) = delete;
+	MemoSearchRegistry &operator=(const MemoSearchRegistry &) = delete;
+	MemoState GetState(GroupId group) const;
+	MemoState GetState(GroupExpressionId expression) const;
+	void SetState(GroupId group, MemoState state);
+	void SetState(GroupExpressionId expression, MemoState state);
+	void Clear() noexcept;
+
+private:
+	MemoState ReadState(const unordered_map<idx_t, Memo::SearchState> &states) const;
+	void WriteState(unordered_map<idx_t, Memo::SearchState> &states, MemoState state);
+	Memo &memo;
+	idx_t session;
+	unordered_set<idx_t> registered_groups;
+	unordered_set<idx_t> registered_expressions;
+};
+
+class MemoRequestRegistry {
+public:
+	explicit MemoRequestRegistry(Memo &memo);
+	~MemoRequestRegistry();
+	MemoRequestRegistry(const MemoRequestRegistry &) = delete;
+	MemoRequestRegistry &operator=(const MemoRequestRegistry &) = delete;
+	MemoRequestRegistry(MemoRequestRegistry &&) = delete;
+	MemoRequestRegistry &operator=(MemoRequestRegistry &&) = delete;
+	const vector<OptimizationContextId> &Lookup(GroupId group, hash_t hash) const;
+	void Insert(GroupId group, hash_t hash, OptimizationContextId request);
+	void Clear() noexcept;
+
+private:
+	Memo &memo;
+	idx_t session;
+	unordered_set<idx_t> registered_groups;
+	const vector<OptimizationContextId> empty_bucket;
+};
+
+} // namespace duckdb

@@ -202,6 +202,7 @@ private:
 	vector<unique_ptr<Group>> groups;
 	vector<unique_ptr<GroupExpression>> expressions;
 	unordered_map<hash_t, vector<GroupExpressionId>> index;
+	unordered_map<hash_t, vector<pair<GroupId, GroupId>>> alias_index;
 	idx_t maximum_depth;
 	idx_t maximum_nodes;
 	idx_t binding_epoch = 0;

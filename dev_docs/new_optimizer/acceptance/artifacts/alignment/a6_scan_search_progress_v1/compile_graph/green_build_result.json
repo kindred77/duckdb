@@ -1,0 +1,29 @@
+{
+  "command": [
+    "g++",
+    "-std=c++17",
+    "-O2",
+    "-g0",
+    "-MMD",
+    "-MF",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/search_progress_v1/probe.d",
+    "-Isrc/include",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/search_progress_v1/probe.cpp",
+    "-Lbuild/reldebug/src",
+    "-lduckdb",
+    "-Wl,-rpath,/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src",
+    "-o",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/search_progress_v1/probe"
+  ],
+  "before_cpu_c": 49.0,
+  "thermal_abort": false,
+  "returncode": 0,
+  "after_cpu_c": 32.0,
+  "sources_unchanged": true,
+  "library_unchanged": true,
+  "probe_source_unchanged": true,
+  "source_manifest_sha256": "eb676d7a2e5a20bc4a90be4999d4ed8a0683ecc2acbcde22209e255fe2b8b77f",
+  "source_count": 20529,
+  "library_sha256": "2469331daad0cce82cf7f03a7ce425ec1418d8116dba6591f3e57e82e65c6776",
+  "probe_source_sha256": "b79834c6727e25466c12d4cac3a27713fcf5397c2d1c6d5393dfc9b2e47f5440"
+}
