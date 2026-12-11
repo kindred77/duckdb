@@ -1,4 +1,5 @@
 #include "storage_test_helpers.hpp"
+#include "duckdb/common/disk_space.hpp"
 #include "test_exception_matcher.hpp"
 #include "../../extension/rocksdb/storage/host_native_resources.hpp"
 #include "../../extension/rocksdb/storage/bitmap_codec.h"
@@ -1908,4 +1909,27 @@ TEST_CASE("Node growth releases its pre-WAL reservation on native refusal and re
 			REQUIRE(native->pending_node_bytes() == 146);
 		}
 	}
+}
+
+TEST_CASE("Local disk space reports capacity and caller availability for existing UTF8 directories",
+          "[rocks_disk_space_info]") {
+	DuckDB host(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*host.instance);
+	const auto root = TestCreatePath("disk-space-容量 with spaces");
+	fs.CreateDirectory(root);
+	const auto nested = fs.JoinPath(root, "子目录");
+	fs.CreateDirectory(nested);
+	const auto info = GetLocalDiskSpace(root);
+	REQUIRE(info);
+	REQUIRE(info->capacity_bytes > 0);
+	REQUIRE(info->available_bytes <= info->capacity_bytes);
+	REQUIRE(info->available_bytes <= info->free_bytes);
+	const auto child = GetLocalDiskSpace(nested);
+	REQUIRE(child);
+	REQUIRE(child->capacity_bytes == info->capacity_bytes);
+	REQUIRE(FileSystem::GetAvailableDiskSpace(root).IsValid());
+	const auto missing = fs.JoinPath(root, "missing-directory");
+	REQUIRE_FALSE(GetLocalDiskSpace(missing));
+	REQUIRE_FALSE(FileSystem::GetAvailableDiskSpace(missing).IsValid());
+	REQUIRE_FALSE(GetLocalDiskSpace(string()));
 }
