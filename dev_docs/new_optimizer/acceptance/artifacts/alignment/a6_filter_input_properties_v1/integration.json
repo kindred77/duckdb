@@ -1,0 +1,17 @@
+{
+  "feature_commit": "56d06a9024c",
+  "merged_remote": "2cb31759e64",
+  "merge_commit": "d187d38f3a10a34ab37e08cdcfdbc22f637e5f95",
+  "source_sha_delta": {
+    "scripts/ci/run_rocksdb_process_recovery.py": {
+      "before": null,
+      "after": "3c955226593f66b368eb32faa9262d5bc2b70c54fa1bfe9ee1ec3f3827ba5021"
+    }
+  },
+  "source_count": 20530,
+  "owned_source_unchanged": true,
+  "runtime10_hashes_and_tokens_unchanged": true,
+  "original_work_preserved": true,
+  "active_CBO_build_inputs_changed": false,
+  "rerun": "None: remote changes only standalone unconfigured Rocks recovery script and storage evidence/docs; not in CBO build/test commands. Full711/1 remains premerge source epoch; no storage-script runtime validation claimed."
+}

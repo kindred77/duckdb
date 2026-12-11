@@ -28,6 +28,7 @@
   "green_tests2/tests.log": "5ee886d467d455d0f676a41a741f564f09e7e86c3fd710d24b5702ca0661e8c9",
   "green_tests2/tests_result.json": "bc910e5770019e3b3eb829df2e3ca73ba8783eccde3f3a783120dec6f08bc43e",
   "green_tests2/tests_temperatures.jsonl": "9c7bb0314beba45d7acaf0f173b93e54bb6b5a9783b6f7b9a68c6dae51cb5f53",
+  "integration.json": "8d55fafdbb8483baf633f3e8ff3f9534610269986b058bce84158802a662658a",
   "known_search_progress_gate.json": "708e755d22163c6a20a7d38b2be91051be525bc55a259d986ad534b074ec59dc",
   "native_filters/tests.log": "c04f74f2ad60a1e6e907fc75508d459b9dac4591144ec027d9a6adb3755ef1b0",
   "native_filters/tests_result.json": "0542fbcff3f90768ef2cea027e875c9ed5092f863a55301b768a4cf138c54874",
