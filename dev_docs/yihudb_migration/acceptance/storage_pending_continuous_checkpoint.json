@@ -1,0 +1,101 @@
+{
+  "date": "2026-12-12",
+  "baseline": "53252356d92ec6d6978a9403c4360ab93892c8d6",
+  "status": "Windows continuous producer hard-backpressure functional checkpoint verified; overall P0/P1 active",
+  "production_changed": false,
+  "test": "Continuous pending producers remain bounded and progress through original background hard backpressure",
+  "branches": [
+    "tablet 438/584/146 bytes",
+    "node 438/584/146 bytes"
+  ],
+  "workload": {
+    "commits_per_branch": 24,
+    "rows_per_commit": 1,
+    "bytes_per_row": 146,
+    "rows_per_rg": 1,
+    "threads": 1,
+    "async_threads": 0,
+    "initial_control": "Hold original merge lease; fourth batch waits at original admission with three committed rows/438 bytes and no own WAL or PK publication.",
+    "progress": "Release original lease; original background producer repeatedly flushes while foreground commits continue. Only original REJECTED discards its preparation and creates a new transaction; UNKNOWN is an explicit failure.",
+    "retry_limit_per_key": 128,
+    "progress_deadline_seconds_per_branch": 50
+  },
+  "assertions": [
+    "Fourth batch crosses at least two additional original cancellable checks with write_attempts unchanged.",
+    "Original pending_node_bytes observed below 584 at 20ms intervals until producer completes and pending drains to zero.",
+    "All 24 commits complete per branch, all PK values and committed RG/ordinal identities survive background flush and reopen.",
+    "Old pending snapshot still reads initial three rows with no Base and does not see row four.",
+    "Original unregister/final runtime release returns active merge, iterator and write headroom to zero."
+  ],
+  "build": {
+    "exit_code": 0,
+    "elapsed_seconds": 19.25992350000888
+  },
+  "validation": {
+    "pending_continuous_direct_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_continuous_background]"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 1 passed, 0 skipped in 31s",
+      "log_sha256": "25d1332438e954c4486fe11222bea72b2fa2be0a779038fd6f8f0191b3a29e06"
+    },
+    "pending_continuous_adjacent_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_pressure_hard_background]",
+          "[rocks_pending_pressure_hard]",
+          "[rocks_pending_node_hard]",
+          "[rocks_pending_node_accounts]",
+          "[rocks_pending_node_rollback]",
+          "[rocks_pending_pressure_hard_wal]",
+          "[rocks_pending_node_unknown_flush]",
+          "[rocks_pending_node_wal]",
+          "[rocks_base_background_io_shutdown]"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 9 passed, 0 skipped in 2s",
+      "log_sha256": "48fce1e9048675993488448569e850b4452c97431d736b4eee89c90da9631404"
+    }
+  },
+  "frozen": {
+    "count": 115,
+    "unchanged": true,
+    "boundary": "Before adjacent run; direct used same final source/runtime with no intervening code edits.",
+    "manifest_sha256": "137169c64a0c7400218f647effdb6504382af0414120443fd138fef2214ab11b",
+    "runtime_sha256": {
+      "build/yihudb-migration-release/duckdb.exe": "8507c8f5512b9cc2c2a003b5928bfa94a1c4454b3cd694e3febcc8876b5c15a3",
+      "build/yihudb-migration-release/extension/core_functions/core_functions.duckdb_extension": "1e3cb765dca9e9179d3a40a4352af4147001fc994c21acbd9a3a370056b36ba0",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "8528cde6dc84d6087caf0fea54bb6bacea93175af1aa7b27d8afb9dd6f969e81",
+      "build/yihudb-migration-release/extension/test/test.duckdb_extension": "9df95eb1db891d984625b72634c58376a2ae232dfaf0c015f491a55c0352805d",
+      "build/yihudb-migration-release/src/duckdb.dll": "fc8423915190af98d0f39d71b03337a3b6ff26316b646f5bb1d1f44333c3a088",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "a1dbb8ada61cf74c84e5d4939e5da9c59b16819b3b7333975411a89926a5a2f9"
+    }
+  },
+  "limits": [
+    "One Catch case runs two generator branches; 48 committed rows total is not 48 test cases.",
+    "31-second controlled micro-watermark run is not a production throughput or long-duration/GiB/TB/RSS capacity proof.",
+    "Peak checks are sampled runtime assertions plus initial exact held-lane bound, not an exhaustive native event trace.",
+    "New direct run is not repeated inside adjacent selectors.",
+    "No full storage, CBO, Linux, sanitizer or process matrix rerun.",
+    "Soft slowdown implementation is pending the newly proposed single 25ms cancellable delay algorithm.",
+    "Independent merge lease and disk scope decisions remain pending; no scope changes here."
+  ]
+}

@@ -1522,6 +1522,177 @@ TEST_CASE("A blocked growing batch makes original background flush young data be
 	REQUIRE(native->stats().active_merges == 0);
 }
 
+TEST_CASE("Continuous pending producers remain bounded and progress through original background hard backpressure",
+          "[rocks_pending_continuous_background]") {
+	const auto node = GENERATE(false, true);
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB db(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	NativeResourceOptions resources;
+	if (node) {
+		resources.pending_node_soft_bytes = 438;
+		resources.pending_node_hard_bytes = 584;
+		resources.pending_node_resume_bytes = 146;
+	} else {
+		resources.pending_tablet_soft_bytes = 438;
+		resources.pending_tablet_hard_bytes = 584;
+		resources.pending_tablet_resume_bytes = 146;
+	}
+	auto native = domain_detail::CreateHostNativeResources(manager, resources);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	const auto root = TestCreatePath("pending-continuous-" + std::to_string(node));
+	auto domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+	const auto table = test_support::Seed(*domain);
+	auto blocked = native->TryAcquireMerge();
+	REQUIRE(blocked.has_value());
+	auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
+	auto registration = runtime->Register(domain);
+	std::stop_source stop;
+	std::mutex mutex;
+	std::condition_variable changed;
+	int64_t active_key = 0;
+	idx_t checks = 0, committed = 0, rejected = 0;
+	bool done = false;
+	std::exception_ptr error;
+	vector<RowLocation> locations;
+	std::thread writer([&] {
+		try {
+			for (int64_t key = 1; key <= 24; ++key) {
+				bool published = false;
+				for (idx_t attempt = 0; attempt < 128 && !stop.stop_requested(); ++attempt) {
+					auto insert = domain->Begin();
+					insert->BeginStatement();
+					DataChunk row;
+					test_support::Rows(row, manager.GetBufferAllocator(), {{key, key * 10}});
+					insert->Stage(table, 1, MutationKind::INSERT, row, test_support::BOTH);
+					insert->FinishStatement();
+					const auto location = insert->Lookup(table, 1, EncodePrimaryKey(key))->location;
+					auto prepared = insert->PrepareCommit();
+					{
+						std::lock_guard<std::mutex> guard(mutex);
+						active_key = key;
+						checks = 0;
+					}
+					const auto outcome = insert->Commit(*prepared, stop.get_token(), [&] {
+						std::lock_guard<std::mutex> guard(mutex);
+						++checks;
+						changed.notify_all();
+					});
+					if (outcome.state == CommitState::UNKNOWN) {
+						throw InternalException("Continuous producer must not retry UNKNOWN");
+					}
+					if (outcome.state == CommitState::COMMITTED) {
+						locations.push_back(location);
+						std::lock_guard<std::mutex> guard(mutex);
+						++committed;
+						published = true;
+						break;
+					}
+					insert->Rollback();
+					std::lock_guard<std::mutex> guard(mutex);
+					++rejected;
+				}
+				if (!published) {
+					throw InternalException("Continuous producer exhausted its bounded retries");
+				}
+			}
+		} catch (...) {
+			error = std::current_exception();
+		}
+		std::lock_guard<std::mutex> guard(mutex);
+		done = true;
+		changed.notify_all();
+	});
+	struct Join {
+		std::thread &writer;
+		std::stop_source &stop;
+		~Join() {
+			stop.request_stop();
+			if (writer.joinable()) {
+				writer.join();
+			}
+		}
+	} join {writer, stop};
+	{
+		std::unique_lock<std::mutex> guard(mutex);
+		REQUIRE(
+		    changed.wait_for(guard, std::chrono::seconds(3), [&] { return done || (active_key == 4 && checks >= 2); }));
+		REQUIRE_FALSE(done);
+		REQUIRE(committed == 3);
+	}
+	const auto attempts = domain->Metrics().write_attempts;
+	REQUIRE(native->pending_node_bytes() == 438);
+	REQUIRE_FALSE(domain->CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(4))));
+	{
+		std::unique_lock<std::mutex> guard(mutex);
+		const auto target = checks + 2;
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(3), [&] { return done || checks >= target; }));
+		REQUIRE_FALSE(done);
+	}
+	REQUIRE(domain->Metrics().write_attempts == attempts);
+	auto old = domain->CaptureSnapshot();
+	blocked.reset();
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(50);
+	{
+		std::unique_lock<std::mutex> guard(mutex);
+		while (!done && std::chrono::steady_clock::now() < deadline) {
+			REQUIRE(native->pending_node_bytes() < 584);
+			changed.wait_for(guard, std::chrono::milliseconds(20));
+		}
+		REQUIRE(done);
+		REQUIRE(committed == 24);
+		CAPTURE(rejected);
+	}
+	writer.join();
+	if (error) {
+		std::rethrow_exception(error);
+	}
+	while (native->pending_node_bytes() && std::chrono::steady_clock::now() < deadline) {
+		REQUIRE(native->pending_node_bytes() < 584);
+		std::unique_lock<std::mutex> guard(mutex);
+		changed.wait_for(guard, std::chrono::milliseconds(20));
+	}
+	REQUIRE(native->pending_node_bytes() == 0);
+	registration.reset();
+	runtime.reset();
+	REQUIRE(native->stats().active_merges == 0);
+	REQUIRE(native->stats().active_iterators == 0);
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+	REQUIRE(old->GetPendingBaseBytes() == 438);
+	for (int64_t key = 1; key <= 3; ++key) {
+		const auto target = old->Lookup(table, 1, EncodePrimaryKey(key));
+		REQUIRE(target);
+		REQUIRE(old->BaseFiles(table, 1, target->location.row_group_id).empty());
+		REQUIRE(old->Read(table, 1, target->location.row_group_id, target->location.ordinal, 1, test_support::BOTH)
+		            .data.GetValue(1, 0)
+		            .GetValue<int64_t>() == key * 10);
+	}
+	REQUIRE_FALSE(old->Lookup(table, 1, EncodePrimaryKey(int64_t(4))));
+	old.reset();
+	domain.reset();
+	StorageDomain reopened(fs, manager, root, 1, options, backend);
+	REQUIRE(reopened.CaptureSnapshot()->GetPendingBaseBytes() == 0);
+	REQUIRE(locations.size() == 24);
+	for (int64_t key = 1; key <= 24; ++key) {
+		auto view = reopened.CaptureSnapshot();
+		const auto target = view->Lookup(table, 1, EncodePrimaryKey(key));
+		REQUIRE(target);
+		REQUIRE(target->location.row_group_id == locations[key - 1].row_group_id);
+		REQUIRE(target->location.ordinal == locations[key - 1].ordinal);
+		REQUIRE(view->BaseFiles(table, 1, target->location.row_group_id).size() == 1);
+		REQUIRE(view->Read(table, 1, target->location.row_group_id, target->location.ordinal, 1, test_support::BOTH)
+		            .data.GetValue(1, 0)
+		            .GetValue<int64_t>() == key * 10);
+	}
+	REQUIRE_FALSE(reopened.NeedsRecovery());
+}
+
 TEST_CASE("Tablet hard admission sees positive scoped growth in a net zero multi table batch",
           "[rocks_pending_pressure_hard_scopes]") {
 	DuckDB db(nullptr);

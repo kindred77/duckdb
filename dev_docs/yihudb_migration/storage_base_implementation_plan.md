@@ -1,5 +1,22 @@
 # Base 文件与持久攒批实施任务
 
+## 当前生产施工队列（2026-12-12，核对源码 a955b3b01f5）
+
+本表是当前优先级与依赖入口，替代下方历史“下一步”描述；历史测试与检查点保留各自源码/运行纪元，不合计成整体完成。目标仍是完成全部 P0/P1，以下生产缺口不能以局部功能测试代替。
+
+| 顺序 | 剩余生产事项 | 当前事实与依赖 | 完成证据要求 |
+| --- | --- | --- | --- |
+| 1 / P0、P1 | 维护准入与租约进展 | `BaseMaintenance::State::Run` 仍在整个 Base 任务持 merge lease；`NativeResources::TryAdmitWrite` 普通部分仍按 `write_headroom_bytes`（默认128MiB）判断，尚无维护1GiB准入。已确认1GiB的原资格是持原lease的维护提交，具体lease范围修正仍待确认，不能直接解除资格或放大普通额度 | 原等待链的自动后台端到端 RED→GREEN，单lane/WBM压力下进展，维护1GiB精确边界/宿主拒绝/取消归还/普通写隔离及真实WAL恢复 |
+| 2 / P0 | 新 RG 创建默认 | `StorageOptions` 与创建策略仍是65,536行/64MiB；目标524,288行/128MiB已确认，不能提前打勾。依赖第1项使完整新几何 RG 真正可持久发布；现有目录几何通过不是提交能力通过 | 完整524,288行RG重写持久提交/重开、宽列/字符串/PK/bitmap/目录预算及多RG文件容量证明，随后切创建默认并验证旧持久策略不变 |
+| 3 / P0、P1 | 自动 Delta/bitmap 债务维护 | `StageNextCompaction` 有显式有界选择实现；现 `BaseMaintenance` 三phase仅pending、文件碎片及L0整理，没有自动债务消费者。依赖第1项的资源进展边界，不以现有自动文件整理冒充数据债务合并 | 原逐RG/冻结上界/有界续扫接原worker，Delta fold/bitmap rewrite、并发新写/UNKNOWN/取消关闭与低并发进展 |
+| 4 / P1 | 软减速及组合内存治理 | pending tablet/node硬/恢复已实现，软水位目前只提前触发后台，没有前台减速。25ms可取消单周期建议已提出，具体算法待确认；内存70/90/50联合准入尚未接入，现有宿主预算拒绝不等于该策略 | 已确认算法后，正净增长减速/减量维护保底、原fence重校验、硬等待/迟滞/取消与自持资源不死锁，其他压力未解除时不提前放行 |
+| 5 / P1 | 磁盘与可选文件数治理 | 磁盘capacity/available/free查询基础完成，20/10/25共享水位未接；原按卷共享范围与查询错误建议仍待确认。文件数80/100/60可选上限尚未实现，默认关闭保持 | 配置作用域、真实占用含历史/临时输出、硬准入/迟滞/取消、维护保留空间及与内存/pending压力交织 |
+| 6 / P0贯穿、P1收口 | 综合T8与规模证据 | 已有局部文件/WAL/创建/明确放弃/GC进程窗口、取消关闭、多代历史和连续微水位证据；它们不证明长期资源边界。最终综合依赖第1—5项真实生产行为 | 持续超维护吞吐、多tablet/多域、长快照及历史占用、组合压力/并发恢复，预声明影响面并冻结后做必要一次综合/规模，不因链接变化机械重复 |
+
+当前独立待确认仅保留各自原问题：merge lease具体使用范围、磁盘按卷/错误边界、软减速算法。未收到答复不推定批准；不重复资源选型，也不以其他局部检查点绕开这些边界。内存/文件数的既定水位仍是待实现合同，不因上述三个问题而被误写为“已完成”。
+
+本轮静态审计读取 `native_resource_options.h`、`native_resources.cpp::TryAdmitWrite`、`base_maintenance.cpp::Run/RunPending/RunFiles/RunL0`、`storage_domain.hpp::StorageOptions` 与已有准入/配置消费入口。只更新施工队列，无生产/测试改动，不构建或重跑测试；此前 a955b3b01f5、990bfc3ca0b、53252356d92、909ed142a33 的检查点仍保留其明确范围。
+
 2026-12-12 C8最新投影成本集成通过：在879a7ff580f检查点后再次正常合并远端570d2a2abd2，合并身份a9f1851aafd；7个新增生产/测试路径仍无存储/规范交集。Windows实际依赖重建成功，受原生投影构造与选计划变化影响的11个存储SQL全部通过、0跳过、2秒，139个源码/输入/产物冻结不变；未重跑不受该后续影响的存储API/进程或CBO全域。见同一[集成证据](acceptance/storage_unpublished_reclamation_integration_checkpoint.json)的projection_followup，17项旧检查点保留原纪元不混用。存储源码逐字等于8f6fa3bb68a，P0/P1剩余登记内部kill、缺目录/OS错误及组合恢复继续。
 
 2026-12-12 C8检查点远端集成通过：存储提交8f6fa3bb68a已正常合并远端15020607c91，合并身份879a7ff580f；远端19个CBO/过滤生产/测试路径与本轮存储/规范无交集，存储源码和测试逐字保持。当前Windows实际host/rocks/test/program闭包重建成功；11个存储SQL及6个登记/回收直接控制共17项通过、0跳过、6秒，134源码/输入/产物冻结不变。见[集成证据](acceptance/storage_unpublished_reclamation_integration_checkpoint.json)。原70项与18+8进程证据保留各自纪元，未因链接变化重复全存储/CBO/规模验收；本次不代替远端CBO专项验收。P0/P1与登记内部kill、缺目录/OS错误及组合恢复继续。
@@ -576,7 +593,7 @@ python scripts/ci/run_rocksdb_process_recovery.py --duckdb build/yihudb-migratio
 沿用已确认八项协议，使用 executing-plans 与 test-driven-development 执行，不新增设计确认项。
 
 - [x] 第一切片：四处生产 writer（直接 INSERT、pending flush/纯搬迁、列折叠、行重写）复用一个文件创建回调；仅生产回调启用头同步与原 Native 同步登记。PreparedBaseFile 持现有 pin 至真实 owner 销毁。原 TransactionCore 有界保留全部创建记录，含后来被覆盖/丢弃的输出；BuildPreparedBatch 按最终原引用变更，已发布删除登记，未采用原子标记明确放弃。内部 catalog 格式升版拒绝未知旧开发产物，不双读。先生产 pending flush 的 producer pin、发布/创建后 DROP/rollback 的持久归属 RED；再实现及验证四入口、失败准入、生命周期/预算。
-- [ ] 第二切片：原 ReclaimFiles 以同一 metadata 预算有界消费登记；仅原收据已拒绝或明确放弃且无 pin/引用/身份矛盾时删除，部分输出头与完整输出身份按原协议验证；文件缺失和删除/目录同步/清理 WAL 幂等。不扫描文件名或旧未知目录推断归属。
+- [x] 第二切片（当前Windows功能检查点，归属消费/命名空间与OS错误证据见文末）：原 ReclaimFiles 以同一 metadata 预算有界消费登记；仅原收据已拒绝或明确放弃且无 pin/引用/身份矛盾时删除，部分输出头与完整输出身份按原协议验证；文件缺失和删除/目录同步/清理 WAL 幂等。不扫描文件名或旧未知目录推断归属。
 - [ ] 第三切片：沿现有 WalFault/LocalFS 观察器与单一进程驱动验证新头同步/登记/发布/放弃/回收的故障窗、UNKNOWN、私有视图和取消关闭；更新旧恢复 oracle 使其区分有证明输出与未知文件，而不放宽原收据/数据校验。
 
 当前仅启动第一切片的定向 RED/实现；公开 BaseFileOptions 与内部公共头影响真实 reader/writer/域闭包，按实际依赖重建。稳定后先直接/相邻，若定向不足以覆盖四个生产入口和公共 header 的未知影响，再预声明必要一次存储领域回归；无 CBO/性能/Linux/sanitizer 自动扩围。每个物理文件一次额外头同步/登记 WAL 是用户已确认成本，小批 pending 提交不增加这项 IO。第二/三切片未通过前不宣称孤儿回收完成；merge lease 与磁盘策略仍独立待确认。
@@ -594,3 +611,49 @@ python scripts/ci/run_rocksdb_process_recovery.py --duckdb build/yihudb-migratio
 归属消费提交前审查修正：LocalFileSystem::FileExists 在stat失败时也返回false，不能作为缺失证明。目标文件存在但exists探针返回false的真实控制已RED（正常文件残留却清掉I；损坏头未拒绝），现沿现有NULL_IF_NOT_EXISTS严格OpenFile，仅明确缺失返回false，其他打开错误保留归属；验证返回实际存在状态，删除不再重复依赖exists探针。缺失父目录/实际OS删除或目录同步报错仍需第三切片控制，不以当前父目录存在的缺失文件用例替代。
 
 - [x] P0-2/C8原ReclaimFiles归属消费、共享有界候选/原收据/严格文件身份与当前Windows恢复检查点；见[证据](acceptance/storage_unpublished_reclamation_checkpoint.json)。第二/三切片的缺目录、实际OS删除/同步错误、新登记内部kill和综合关闭仍未完成；下一步优先这些明确故障窗，不再重复已完成资源复用选型。
+
+## P0-2/C8 命名空间与 OS 错误恢复切片（2026-12-12）
+
+上一轮02823a933ad为真实已提交进展，当前工作树干净。本轮沿原八项协议执行，不改回收资格、原收据/pin/F与不可变身份。复用SeedWalProcess(flush)、原WalFault及CheckpointLocalFileSystem，以原业务WAL前拒绝留下已登记未发布文件：先只在已验证空且位于本测试根内的base目录做SINGLE删除，验证缺失父目录恢复；另两分支在真正RemoveFile前暂存目标文件并在原路径建立空目录、在真正DirectorySync前将已验证空的base目录移到同根受控名称，使底层实际OS调用失败。所有移动均在已知测试根内，恢复后重开核对I保留、原收据、PK/RG/ordinal、Delta/bitmap/pending/catalog及幂等进展，不用NoOp或伪造成功。
+
+先观察缺失父目录RED。若证实缺口，原回收路径只在已取得可信归属与原拒绝/明确放弃证明后，沿现有CreateDirectoryExtended恢复原base命名空间；严格打开验证仍为唯一文件存在/身份依据，其他IO错误不得清I。缺失文件的目录/父目录同步须完成后才清理原Native记录，不能在目录同步失败后丢失下次恢复证明。不新增磁盘格式/事务日志/资源池或配置、不修改原已发布退休文件路径。先三分支及归属/严格打开/清理WAL/预算相邻；共享测试文件系统被改动时仅复核受影响Base/GC六进程检查点，不自动重跑18全矩阵/存储全域/CBO/规模。新登记内部kill仍是接下来的独立故障窗。
+
+命名空间恢复补充控制：在真实缺父目录RED及两种实际OS错误保留控制之外，增加修复目录后父目录同步注入失败、关闭/重开后再试仍必须同步父目录的控制；Windows再用原FileLockType::WRITE_LOCK制造真实共享冲突，证明已有目录的其他打开错误不会被误转为文件缺失。测试观察器在生产输出生成前启用，父目录同步以处理前后计数差验证，不能用已有同步次数冒充新同步。原回收证明不变，未发布文件缺失路径才补父目录同步；已发布退休路径及正常完整文件删除开销不改。
+
+## P0-2/C8 创建登记内部进程退出控制启动（2026-12-12）
+
+命名空间/OS错误五分支已GREEN，生产代码冻结，仅扩现有测试观察器与单一进程驱动。六点：原64字节头同步前/后、登记WAL Append前/成功Sync后、首段用户载荷Write前/实际写入后。前三点无持久I，恢复必须保留未知文件且不补造归属；后三点I已同步，恢复用原REJECTED收据与已存在证明收掉64字节/部分载荷。所有点保留同一pending/PK/RG/ordinal/Delta/bitmap/catalog原子事实，不能将已执行NativeSync与业务COMMITTED混同。
+
+复用WalFault（登记前/后用原Native暂停）、LocalFS真正FileSync/Write观察和原CLI父进程kill/wait，不加生产钩子。原Base恢复验证函数泛化为同一个未发布来源验证器，删除旧专用名字；查询原I证明实际存在/缺失，不由文件名/分配counter推断。父进程核对header/首段载荷/最终同步计数与真实长度，未知文件的哈希必须原样保留，已登记输出清空。普通C++模式六点真正暂停后由主线程先解除故障模式再Release，并完成原业务提交，避免把第二次Native写误当成登记点。新--creation-checkpoints仅扩原driver，默认仍原四场景；当前只新六及受同观察器影响的Base/GC六检查点，不重跑原18全矩阵/全存储/CBO。
+
+- [x] 2026-12-12 P0-2/C8命名空间与创建内部恢复检查点通过：缺失base父目录真实RED已修复；仅对有可信归属且原收据允许回收的未发布输出恢复原目录，缺失文件重试在base及父目录同步成功后才删除I。实际OS删除失败、目录同步失败、Windows共享冲突及修复父目录同步注入失败/重开五分支通过，错误保留归属与原数据。新增头同步前/后、登记Append前/Sync后、首段载荷写前/后六个实际进程kill点全部通过；前三点无I的未知文件哈希原样保留，后三点已登记输出按原REJECTED收据回收。受共享观察器影响的原Base/GC六进程点亦通过，共12场景；普通暂停/释放控制4项及相邻30项通过、0跳过，115源码/输入/产物冻结不变。见[证据](acceptance/storage_unpublished_namespace_creation_checkpoint.json)。原已发布回收路径、tablet/RG/ordinal、事务与资源限额不变；旧专用恢复验证函数已合并删除，复用原驱动。本故障窗完成，组合压力/取消关闭/长历史及P0/P1继续，未知窗口不冒称已自动清理，merge lease及磁盘策略保持独立待确认。
+
+## P0-2/C8 载荷期间取消与旧 owner 恢复组合（2026-12-12）
+
+上一轮ae578de9740已提交推送且工作树干净。复用原CompactionOptions.stop_token、WalFault/CheckpointLocalFileSystem与SeedWalProcess(flush)，在首段用户载荷真实Write前/后暂停，主线程明确request_stop后释放；分别允许/拒绝原私有TryRemoveFile，共四分支。验证暂停时原pin/计费/Native pending不提前释放，取消返回INTERRUPT且不发布业务原子批，原pending/PK/RG/ordinal/Delta/bitmap/catalog及收据保持；Rollback后本epoch原收据UNKNOWN仍不得回收I。关闭facade/事务时旧snapshot继续保留原domain与节点pending计费；最后owner释放后才可重开，原恢复栅栏得REJECTED，已删除/仍部分存在的有归属输出均幂等回收I，新显式落地事务继续进展。沿原失效事务只能Rollback，不为取消新增abort收据或同步日志。只增加测试和证据，已有后台真实IO注销/最终关闭等待证据不重复替代；先四分支及原取消/归属/GC/WAL相邻，不全存储/CBO/进程矩阵/规模。若发现生产缺陷先真实RED再按原合同修复，不新增设计。
+
+- [x] 2026-12-12 P0-2/C8载荷期间取消/旧owner恢复组合通过：首段真实载荷Write前/后明确request_stop，分别允许/拒绝原私有TryRemoveFile，1个Catch用例内四分支全部通过。暂停时原pin/宿主计费保留，只有一次创建登记，无最终文件同步或业务发布；取消返回INTERRUPT，原失效事务Rollback后收据仍UNKNOWN，原Reclaim不删除I。关闭事务/facade后旧snapshot继续拥有原domain并保持节点pending计量，最后owner释放才归零；重开原恢复栅栏核实REJECTED，有归属的缺失/部分文件均1/0幂等回收，新显式flush提交成功，原PK/RG/ordinal/Delta/bitmap/pending/catalog不变。生产代码未改；沿既有测试观察器与stop token，未新增日志、资源或abort收据。定向1项及包含它的去重相邻28项通过、0跳过、13秒，115源码/输入/产物冻结不变。见[证据](acceptance/storage_base_payload_cancel_checkpoint.json)。这是明确前台取消+最后owner关闭组合，与既有实际后台注销/最终停机等待证据分别保留，不当进程kill/断电/长期历史验收；P0/P1、持续过载/历史与其他组合压力仍活跃，merge lease和磁盘边界独立待确认。
+
+## P0-2/C8 已发布退役文件严格缺失证明（2026-12-12）
+
+上一轮25d79d4bc53已提交推送。审计原ReclaimRetiredFiles仍以FileExists=false跳过物理验证/删除后清理F/R，与已实证的stat失败误判同族；本轮优先修复这一正确性缺口，而不凭更多历史循环掩盖它。复用SeedWalProcess(rewrite)、CheckpointLocalFileSystem的目标exists隐藏、真实rewrite/收据与原F0/R证明，先正常旧文件及损坏旧头两分支RED：目标FileExists=false而实际文件存在，正常输出应真实删除，损坏则拒绝并保留F/R。若实证，原证明/水位/pin/引用资格完全保持，只用现有READ|NULL_IF_NOT_EXISTS严格OpenFile判定缺失，存在文件继续原BaseSegmentReader完整身份校验、RemoveFile/DirectorySync/Native清理；其他打开错误必须保留证明。局部GC可多持一个短生命周期FileHandle，不新增格式/日志/资源池/扫描权威，不改读路径或公共reader合同；原有不存在但父目录存在的幂等路径保持。先定向、GC/WAL/快照/共享引用相邻；修复影响原GC六个WAL/Remove临界点，仅定向这些进程点，不重复全18/24矩阵或全存储/CBO。实际底层打开错误和缺失控制可沿同夹具扩展，Windows证据不代替Linux/断电。
+
+- [x] 2026-12-12 P0-2/C8已发布退役文件缺失误判修复：原ReclaimRetiredFiles以FileExists=false跳过物理验证/删除却清理F/R，正常文件漏删、损坏文件未拒绝两分支运行时RED均已实证。现沿已有READ|NULL_IF_NOT_EXISTS严格打开，仅明确不存在跳过；存在文件仍用原完整BaseSegmentReader身份校验/RemoveFile/DirectorySync，再原Native清理。打开冲突和损坏均无Native写、保留F/R；正常删除、真实缺失及Windows共享冲突释放后重开重试四分支通过。原快照水位/pin/当前引用/退役资格及格式、reader API、资源限额不变；每合格GC候选以短生命周期严格read open/close替代stat，保留原校验打开，不额外同步/读用户页。最终相邻44项通过、0跳过、17秒，受影响rewrite/清理WAL/实际Remove六个进程点全部通过，115源码/输入/产物冻结不变。首次夹具缺codec头编译错误已单列，不当行为RED；运行时两反例及GREEN见[证据](acceptance/storage_retired_strict_open_checkpoint.json)。P0/P1与持续过载/长历史/其他组合压力继续，未决merge lease及磁盘策略不由本轮推定解决。
+
+## T7/T8 多代历史文件与分阶段快照水位功能检查（2026-12-12）
+
+上一轮909ed142a33已提交推送且树干净。本轮复用StorageDomain/原Lookup目标/原UPDATE和DELETE/纯搬迁及强制行重写，单表单tablet交替32轮，每轮真实提交且一次Reclaim(1)；最早快照保留初始3行，中间快照保留第16轮2行，当前值每轮变化。只通过公开入口生产F/R和创建登记，不伪造元数据、不添加生产钩子。核对纯搬迁保留RG/ordinal/Delta/bitmap、行重写新RG并吸收债务；最早快照保留时33个物理文件及其字节与32个F0均可精确解释，任何候选不得提前删除。释放最早快照后原水位只允许前16代退役文件安全清理，中间及后续保留；再释放中间快照，在每次max_records=1且最多2N+4次调用内清理剩余16代，仅当前文件保留。各阶段实际文件数/长度总和与原F扫描的零/正引用一致，旧/中/当前PK与值及删除可见性稳定；重开不复活历史、回收幂等并可继续显式写入/维护。仅功能规模32轮，不宣称长期过载、实际磁盘空间水位或TB级RSS/空间上界，独立merge lease与磁盘未决项不变。只新增测试与证据，先定向及历史/GC/共享引用/compaction相邻，不重跑全领域或已不受影响的进程矩阵；若实证缺陷再记录RED按原规则修复。
+
+- [x] 2026-12-12 T7/T8多代历史功能检查点通过：单表/tablet交替32轮真实纯搬迁/行重写与UPDATE，首轮DELETE，分别保留初始和第16轮原快照。最早快照保留时33个物理文件/32个F0且每轮Reclaim(1)=0；释放最早后前16代回收，保留17文件/16个F0；释放中间后再回收16代，仅当前1文件。每次最多消费1候选，每阶段在2N+4调用内进展；各阶段实际文件集合和长度总和逐一对齐不可变引用及F扫描。旧/中/当前值10/116/132及删除可见性一致，纯搬迁保留RG/ordinal/Delta，行重写换RG并吸收债务；重开无历史复活，继续显式UPDATE至133/行重写提交及1/0回收通过。生产代码未改，原水位/pin/收据/资源合同保持。最终去重相邻34项通过、0跳过、14秒，115源码/输入/产物冻结不变，见[证据](acceptance/storage_base_history_generations_checkpoint.json)。仅32轮3初始行的功能证据，不代表长期过载、GiB/TB/RSS或磁盘水位验收；P0/P1、长历史资源上界和其他组合压力继续，独立merge lease/磁盘未决项不变。
+
+## T7 连续生产者与硬背压进展功能控制（2026-12-12）
+
+上一轮53252356d92已推送且树干净。软水位延迟算法未有明确已确认合同，本轮已一次提出复用25ms周期的具体建议，未答前不施工该行为；原merge lease与磁盘边界仍独立待确认。继续不依赖该选择的硬背压功能验证：复用原NativeResources、BaseMaintenance、原提交回调/stop及宿主threads=1/async=0，分别tablet/node微水位438/584/146，单RG一行146字节。连续生产者提交24个单行事务；先持原merge lease限制后台吞吐，第四批必须经过至少两轮原等待且无WAL/PK发布，当前计438。保留此时前三行旧snapshot后释放lease，原worker自动落地并继续多轮背压；REJECTED仅丢弃旧准备并创建新事务，UNKNOWN明确失败不自动重试，单key重试和总时限有界。监测原pending始终小于584，最终24批完成、pending排空、每个原RG/ordinal与值无漏重；旧pending快照继续读前三行，注销/最终关闭后原Native工作资源归零，重开仍完整。仅24批微水位的连续功能进展，不宣称生产吞吐/长期过载/GiB/TB/RSS边界，原水位/迟滞/事务/资源设计不改。测试先定向两分支，再原硬水位/节点/后台/取消/WAL相邻；如源码不改，不重跑全存储/CBO/既有进程矩阵。
+
+- [x] 2026-12-12 T7连续生产者硬背压功能控制通过：threads=1/async=0，tablet/node分别用438/584/146字节微水位，单RG一行146字节，两分支各连续提交24事务。先持原merge lease限制维护，前三行438已提交，第四批多轮原取消检查仍在WAL前等待且PK不可见/write_attempts不增；释放lease后原worker反复落地并让生产者完成，只对明确REJECTED新建事务，UNKNOWN直接失败且每key/总时限有界。20ms观察窗口内pending始终小于584，最终排空；旧快照继续读初始三行/无Base且不见第四行，注销/最终关闭工作额度归零，重开24行值与提交时原RG/ordinal全部一致。生产代码未改。新定向1项含两分支通过、31秒；独立相邻9项通过、0跳过、2秒，不机械重跑新31秒控制，115源码/输入/产物冻结不变。见[证据](acceptance/storage_pending_continuous_checkpoint.json)。本次为可控微水位的连续功能进展，采样检查不是完整事件轨迹，不代表生产吞吐/长期过载/GiB/TB/RSS验收。软水位具体算法本轮一次提出每增长提交复用25ms可取消周期的建议，未确认不改行为；原merge lease/磁盘未决项仍独立，P0/P1及长期资源/组合治理继续。
+
+## P0-2/C8 明确放弃输出与业务收据原子批进程控制（2026-12-12）
+
+上一轮990bfc3ca0b已推送且树干净。沿已确认原协议复用SeedWalProcess(flush)小pending夹具、AbortStatement恢复普通准入和原SetCatalogRecord：创建并同步登记完整Base，拒绝原私有TryRemoveFile使其保留，成功Abort该维护语句，再同一原事务修改catalog并准备提交。仅扩原WalFault/CheckpointLocalFileSystem与单一process driver，不以两表128MiB大批替代同一持久处置语义。最终业务WAL Append前、成功Sync后两进程点：前者恢复原REJECTED/I非discard/catalog baseline，后者恢复COMMITTED/I明确discard/catalog committed-discard；两个状态都无F发布，原pending/PK/RG/ordinal/Delta/bitmap保留，沿原Reclaim清理有证明文件1/0而不新造abort收据。先普通暂停/释放控制两路成功提交，再实际kill/wait/新进程核对原I、收据、物理哈希集合与数据。泛化现有未发布验证器消费明确discard，不复制新oracle；因此新两点及受该验证器影响的Base四点/创建内部六点需要定向复核，不重跑其余WAL/GC/full存储/CBO。driver新增可选--discard-checkpoints，默认仍原四场景；不增加生产钩子/格式/资源权威。软减速具体算法及原merge lease、磁盘范围三项未决保持，不推定批准。
+
+- [x] 2026-12-12 P0-2/C8明确放弃输出的业务原子批进程控制通过：沿原小pending flush生成完整有登记文件，原私有清理拒绝后Abort维护语句，同一事务SetCatalogRecord并准备提交；最终WAL Append前/成功Sync后真实kill/wait及新进程恢复，分别核实原REJECTED+I非discard+catalog baseline、原COMMITTED+I明确discard+catalog committed-discard，后者收据版本等于原snapshot版本。两路都未发布F，原pending/PK/RG/ordinal/Delta/bitmap保持，原Reclaim仅据可信归属及原收据/明确处置回收1/0。复用同一未发布验证器，受影响Base四点/创建内部六点也通过，共12进程点；普通3项暂停释放控制及独立7项相邻通过、0跳过，115源码/输入/产物冻结不变，见[证据](acceptance/storage_base_discard_process_checkpoint.json)。生产代码/设计未改，driver仅加可选--discard-checkpoints，默认仍原四场景；全flags现26场景不等于本轮跑全矩阵。已完成本原子处置恢复窗口，P0/P1、长期资源与其他组合压力/恢复继续，三项独立未决不推定批准。

@@ -1,0 +1,92 @@
+{
+  "date": "2026-12-12",
+  "baseline": "ae578de9740bf24a72e9c6ff75ab3657053bc3fe",
+  "status": "Windows cancellation / last-owner checkpoint verified; overall P0/P1 active",
+  "production_changed": false,
+  "test": "Cancelled Base payload retains original ownership and pending charges until the last snapshot closes",
+  "branches": {
+    "pause": [
+      "before first real payload Write",
+      "after first real payload Write"
+    ],
+    "private_cleanup": [
+      "original TryRemoveFile succeeds",
+      "original private TryRemoveFile refuses cleanup"
+    ],
+    "combinations": 4
+  },
+  "assertions": [
+    "Header and registration completed once, no final Base FileSync or business WAL publication.",
+    "Original producer pin and host charge remain while IO is paused.",
+    "Explicit original stop token returns INTERRUPT; transaction is invalid and rolled back through the original path.",
+    "Original current-epoch receipt remains UNKNOWN after rollback; original Reclaim keeps ownership regardless of private file cleanup.",
+    "Old snapshot retains original pending, PK, RG/ordinal, Delta, bitmap and catalog facts.",
+    "Closing transaction and facade preserves node pending accounting while the old snapshot still owns the domain.",
+    "Last snapshot release returns node pending accounting to zero.",
+    "Original durable ownership remains with the original transaction and no explicit discard fabricated.",
+    "Reopen uses original recovery fence to resolve creator REJECTED.",
+    "Both absent and incomplete owned outputs reclaim 1 then 0; later explicit flush commits with original identities and values."
+  ],
+  "build": {
+    "exit_code": 0,
+    "elapsed_seconds": 22.15585709991865
+  },
+  "validation": {
+    "base_payload_cancel_direct_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_payload_cancel]"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 1 passed, 0 skipped in 1s",
+      "log_sha256": "38e81ad5f057868f15950b4a97e53df483a0e764d085de099e755c8800962613"
+    },
+    "base_payload_cancel_adjacent_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_wal_fault]",
+          "[rocks_reclamation]"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 28 passed, 0 skipped in 13s",
+      "log_sha256": "a0c7786b84d4ebfcd005ec222d25e8842e467cedb43070fcd7addab5795856db"
+    }
+  },
+  "frozen": {
+    "count": 115,
+    "unchanged": true,
+    "manifest_sha256": "7e0933500bed8e3d594d8e9ce12e821a3f205ac55ebdd31cb64cebabfc454c91",
+    "runtime_sha256": {
+      "build/yihudb-migration-release/duckdb.exe": "8507c8f5512b9cc2c2a003b5928bfa94a1c4454b3cd694e3febcc8876b5c15a3",
+      "build/yihudb-migration-release/extension/core_functions/core_functions.duckdb_extension": "1e3cb765dca9e9179d3a40a4352af4147001fc994c21acbd9a3a370056b36ba0",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "84ed801decca7fa0889712fb6fd113a7764a5844097365c7d6fec294fd086dfd",
+      "build/yihudb-migration-release/extension/test/test.duckdb_extension": "9df95eb1db891d984625b72634c58376a2ae232dfaf0c015f491a55c0352805d",
+      "build/yihudb-migration-release/src/duckdb.dll": "fc8423915190af98d0f39d71b03337a3b6ff26316b646f5bb1d1f44333c3a088",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "f953ddd4ad92dc5fdd855d4d0ee802b5ad2f75e299e2fba73f6d3ce02150673a"
+    }
+  },
+  "limits": [
+    "One Catch case covers four generator branches; not four separately reported cases.",
+    "Existing producer/stop/GC mechanisms only; no new production hook, durable state, pool or abort receipt.",
+    "Foreground explicit stop plus actual last-owner close is distinct from previous real background unregister/final shutdown waiting evidence.",
+    "No process-kill, power-loss, Linux, scale, full storage or CBO rerun.",
+    "Long overload/history and remaining combined pressure still open.",
+    "Independent merge lease and disk-scope choices remain pending."
+  ]
+}

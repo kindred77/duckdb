@@ -1,0 +1,327 @@
+{
+  "date": "2026-12-12",
+  "baseline": "02823a933ad",
+  "status": "Windows checkpoint verified; overall P0/P1 active",
+  "build": {
+    "exit_code": 0,
+    "elapsed_seconds": 41.77774389996193
+  },
+  "test_bundle_build": {
+    "exit_code": 0,
+    "elapsed_seconds": 21.9071264998056
+  },
+  "validation": {
+    "unpublished_fs_recovery_red_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_unpublished_fs_recovery]"
+        ],
+        "exit_code": 1
+      },
+      "summary": "❌ ran tests: 0 passed, 1 failed, 0 skipped in 1s",
+      "log_sha256": "b985fd3fa5645c8115400679f64f04c71fa62338c99afc891bfa5a7ff5177c8f"
+    },
+    "unpublished_fs_recovery_green_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_unpublished_fs_recovery]"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 1 passed, 0 skipped in 2s",
+      "log_sha256": "585d2873e969b2fdde4cdca7bbbcc9f4558a1f868626b3243ff443690714ae33"
+    },
+    "base_creation_internal_controls_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_creation_process_checkpoint]",
+          "[rocks_unpublished_fs_recovery]",
+          "[rocks_base_process_checkpoint]",
+          "[rocks_gc_process_checkpoint]"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 4 passed, 0 skipped in 2s",
+      "log_sha256": "8bf082a081d2d1c959fedf27a18ff15a8043614f17228047f01f1027ee2cca9e"
+    },
+    "unpublished_namespace_adjacent_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_reclamation]",
+          "[rocks_wal_fault]",
+          "test/sql/rocksdb/base_policy.test",
+          "test/sql/rocksdb/base_node_policy.test",
+          "test/sql/rocksdb/transactions.test"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 30 passed, 0 skipped in 13s",
+      "log_sha256": "3231348015408739830dc364a5a2e73fa56b41682340f317fd4c46dcd61d7de4"
+    }
+  },
+  "process": {
+    "status": "PASS",
+    "elapsed_seconds": 7.382386700017378,
+    "cases": {
+      "creation_before_header_sync": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "0",
+          "orphan_remains": "1"
+        },
+        "registered": false,
+        "completed_creation_calls": {
+          "header_syncs": 0,
+          "payload_writes": 0,
+          "file_syncs": 0,
+          "base_directory_syncs": 0,
+          "catalog_directory_syncs": 0,
+          "file_bytes": 64
+        }
+      },
+      "creation_after_header_sync": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "0",
+          "orphan_remains": "1"
+        },
+        "registered": false,
+        "completed_creation_calls": {
+          "header_syncs": 1,
+          "payload_writes": 0,
+          "file_syncs": 0,
+          "base_directory_syncs": 0,
+          "catalog_directory_syncs": 0,
+          "file_bytes": 64
+        }
+      },
+      "creation_before_registration_append": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "0",
+          "orphan_remains": "1"
+        },
+        "registered": false,
+        "completed_creation_calls": {
+          "header_syncs": 1,
+          "payload_writes": 0,
+          "file_syncs": 0,
+          "base_directory_syncs": 0,
+          "catalog_directory_syncs": 0,
+          "file_bytes": 64
+        }
+      },
+      "creation_after_registration_sync": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        },
+        "registered": true,
+        "completed_creation_calls": {
+          "header_syncs": 1,
+          "payload_writes": 0,
+          "file_syncs": 0,
+          "base_directory_syncs": 0,
+          "catalog_directory_syncs": 0,
+          "file_bytes": 64
+        }
+      },
+      "creation_before_payload": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        },
+        "registered": true,
+        "completed_creation_calls": {
+          "header_syncs": 1,
+          "payload_writes": 0,
+          "file_syncs": 0,
+          "base_directory_syncs": 0,
+          "catalog_directory_syncs": 0,
+          "file_bytes": 64
+        }
+      },
+      "creation_after_payload": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        },
+        "registered": true,
+        "completed_creation_calls": {
+          "header_syncs": 1,
+          "payload_writes": 1,
+          "file_syncs": 0,
+          "base_directory_syncs": 0,
+          "catalog_directory_syncs": 0,
+          "file_bytes": 79
+        }
+      },
+      "base_before_file_sync": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        }
+      },
+      "base_after_file_sync": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        }
+      },
+      "base_after_base_directory_sync": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        }
+      },
+      "base_after_catalog_directory_sync": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        }
+      },
+      "gc_before_remove": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "COMMITTED",
+          "pending_bytes": "146",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        }
+      },
+      "gc_after_remove": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "COMMITTED",
+          "pending_bytes": "146",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        }
+      }
+    }
+  },
+  "frozen": {
+    "count": 115,
+    "unchanged": true,
+    "manifest_sha256": "78e05991005fb29a6473e91b896124aa273bc8616f22bb956dd0ada15de4ad2d",
+    "runtime_sha256": {
+      "build/yihudb-migration-release/duckdb.exe": "d6d7e4027ea9f054a30c9772f2a336c001e2f00ef019aab9f7c93659f87bd45f",
+      "build/yihudb-migration-release/extension/core_functions/core_functions.duckdb_extension": "960d8722402b85441848c21cd45794452c46ce7751f57238280ed3c46498087a",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "a0c114638e9d97ee66cb88c4d7dafa9c021585d5aa9dd639c4ee36beb5a4c562",
+      "build/yihudb-migration-release/extension/test/test.duckdb_extension": "025b49520133e290c79b15ff2bd06d2382a9f23693913a738c8f1e7c085c1597",
+      "build/yihudb-migration-release/src/duckdb.dll": "29d9f7e8129f847bd3cc66e34bcdeb3d5d36fccccd1373f1a6d093cb4dc89fb3",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "b685cf9e097cd133784dde838be48d5b55cbc519a4fcce336a4f9e89281d3bee"
+    }
+  },
+  "limits": [
+    "Process kill is not hardware power loss.",
+    "Unknown pre-registration files remain unchanged.",
+    "No Linux, sanitizer, full storage, CBO or scale rerun.",
+    "Combined pressure, cancellation/shutdown and long history remain open.",
+    "Independent merge lease and disk decisions remain pending."
+  ],
+  "remote_integration": {
+    "remote": "b7c0ac23c5a",
+    "merge": "cb2a10660c38ba518e530e4146f3fd0ea4f55892",
+    "storage_source_equals": "060b341c02d",
+    "scope": "6 CBO/partition source or test paths; no storage or AGENTS intersection",
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 89.43141199997626
+    },
+    "sql": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "test/sql/rocksdb/*"
+      ],
+      "exit_code": 0
+    },
+    "summary": "11 passed, 0 skipped in 2s",
+    "log_sha256": "bec0a626729f46c2517ea80473be1cc98b6793056cca30d5f9f3d1f045dd3106",
+    "frozen_count": 121,
+    "frozen_unchanged": true,
+    "frozen_manifest_sha256": "d66acf011780ce56cbf872aa841aba8ae56adbec01f00b9780617b7474ee80b8",
+    "runtime_sha256": {
+      "build/yihudb-migration-release/duckdb.exe": "8507c8f5512b9cc2c2a003b5928bfa94a1c4454b3cd694e3febcc8876b5c15a3",
+      "build/yihudb-migration-release/extension/core_functions/core_functions.duckdb_extension": "1e3cb765dca9e9179d3a40a4352af4147001fc994c21acbd9a3a370056b36ba0",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "84ed801decca7fa0889712fb6fd113a7764a5844097365c7d6fec294fd086dfd",
+      "build/yihudb-migration-release/extension/test/test.duckdb_extension": "9df95eb1db891d984625b72634c58376a2ae232dfaf0c015f491a55c0352805d",
+      "build/yihudb-migration-release/src/duckdb.dll": "fc8423915190af98d0f39d71b03337a3b6ff26316b646f5bb1d1f44333c3a088",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "54c68747b2daaf88128029b8ed6f4432e6a4eb2c5a510a7b34958e871a2cf9b6"
+    },
+    "limits": "Earlier API/process proofs retain original source/runtime epoch; no unaffected API/process, full storage or CBO rerun."
+  }
+}
