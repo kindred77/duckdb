@@ -18,6 +18,7 @@ NativeFilterProperties::NativeFilterProperties(Optimizer &optimizer_p, const Mem
 
 void NativeFilterProperties::Refresh() {
 	if (version != memo.GetVersion()) {
+		fragments.clear();
 		safe.clear();
 		guarantees.clear();
 		visiting.clear();
@@ -121,15 +122,31 @@ bool NativeFilterProperties::IsRewriteSafe(GroupId group, idx_t depth) {
 	return result;
 }
 
-optional<NativeRuleFragment> NativeFilterProperties::CopyExpression(GroupId group, GroupExpressionId expression) {
+optional_ptr<NativeRuleFragment> NativeFilterProperties::GetExpressionFragment(GroupId group,
+                                                                               GroupExpressionId expression) {
+	if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+		return nullptr;
+	}
+	auto &members = fragments[group.index];
+	auto found = members.find(expression.index);
+	if (found != members.end()) {
+		return *found->second;
+	}
 	if (memo.GetChildGroups(expression).size() >= 64) {
-		return nullopt;
+		return nullptr;
 	}
 	MemoBinding binding {group, expression, version, {}};
 	for (auto child : memo.GetChildGroups(expression)) {
 		binding.children.push_back({child, GroupExpressionId(), version, {}});
 	}
-	return NativeRuleFragment::CopyBinding(memo, binding, budget, optimizer.binder);
+	auto copied = NativeRuleFragment::CopyBinding(memo, binding, budget, optimizer.binder);
+	if (!copied) {
+		return nullptr;
+	}
+	auto fragment = make_uniq<NativeRuleFragment>(std::move(*copied));
+	auto result = optional_ptr<NativeRuleFragment>(*fragment);
+	members.emplace(expression.index, std::move(fragment));
+	return result;
 }
 
 bool NativeFilterProperties::HasAppliedOptionalFilter(GroupId group, const Expression &filter) {
@@ -157,7 +174,7 @@ bool NativeFilterProperties::FindInputFilter(GroupId group, const Expression &fi
 	auto slots = memo.GetGroupSlotMapping(group, memo.GetExpressionGroup(representative));
 	auto &types = memo.GetOperatorSnapshot(representative).GetOperator().types;
 	for (auto expression : memo.GetLogicalGroupExpressions(group)) {
-		auto fragment = CopyExpression(group, expression);
+		auto fragment = GetExpressionFragment(group, expression);
 		if (!fragment) {
 			if (!budget.GetRemainingWork()) {
 				return false;
@@ -293,7 +310,7 @@ bool NativeFilterProperties::Collect(GroupId group, const BoundColumnRefExpressi
 		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
 			return false;
 		}
-		auto fragment = CopyExpression(group, expression);
+		auto fragment = GetExpressionFragment(group, expression);
 		if (!fragment) {
 			if (!budget.GetRemainingWork()) {
 				return false;

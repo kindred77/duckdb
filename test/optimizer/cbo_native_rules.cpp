@@ -5881,6 +5881,11 @@ TEST_CASE(
 	    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::INTEGER(9));
 	CHECK(properties.IsFilterImplied(root, *weaker->ToExpression(key)));
 	CHECK_FALSE(properties.IsFilterImplied(root, *stronger->ToExpression(key)));
+	for (auto mode : {SearchBudget::WorkScope::LimitMode::THROW, SearchBudget::WorkScope::LimitMode::STOP_SEARCH}) {
+		SearchBudget::WorkScope scope(budget, 16, mode);
+		CHECK(properties.IsFilterImplied(root, *weaker->ToExpression(key)));
+		CHECK_FALSE(properties.IsFilterImplied(root, *stronger->ToExpression(key)));
+	}
 
 	filters.clear();
 	start = budget.GetConsumedWork();

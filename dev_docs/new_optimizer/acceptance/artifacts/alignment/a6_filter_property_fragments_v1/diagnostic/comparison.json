@@ -1,0 +1,22 @@
+{
+  "NODE": {
+    "equal": true,
+    "baseline_count": 114,
+    "prototype_count": 114
+  },
+  "TRIGGER": {
+    "equal": true,
+    "baseline_count": 512,
+    "prototype_count": 512
+  },
+  "RULE": {
+    "equal": true,
+    "baseline_count": 313,
+    "prototype_count": 313
+  },
+  "COST": {
+    "equal": true,
+    "baseline_count": 416,
+    "prototype_count": 416
+  }
+}

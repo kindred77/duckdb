@@ -1,5 +1,8 @@
 # GPORCA 核心框架对齐与优先级
 
+> [原生过滤性质只读片段复用](gporca_alignment_a6_filter_property_fragments.md)已验证：同版本内复用原始 group/表达式片段，版本改变即清空；独立性质/别名/重试控制、公共 SQL 默认/五配置及完整 CBO 通过。待完成过滤准备的严格预算门、原 DISTINCT/AVG 与完整 A5/A6 仍开放。
+
+
 > [等待中的探索 Job 生命周期](gporca_alignment_a6_inactive_expression.md)已补齐：Memo 版本变化后不再为退出活动成员的表达式重建变换任务。独立定向、公共 SQL 默认/五配置和完整 CBO 通过；待完成过滤准备组合、原 DISTINCT/AVG 与完整 A5/A6 仍开放。
 
 

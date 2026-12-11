@@ -1,0 +1,102 @@
+{
+  "scope": "Only query-owned read-only property fragment reuse. Five pending mapped-filter preparation/interner files parked. Full Task8-10/A5/A6 remain open.",
+  "red": "Existing property fixture true/false implication under16work THROW/STOP_SEARCH fails due repeated copies; RED had pending mapped preparation present, independent final validation parks it.",
+  "validation": {
+    "focused": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 54 passed, 0 skipped in 7s"
+      ],
+      "failures": []
+    },
+    "public": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ],
+      "failures": []
+    },
+    "warnings_as_errors": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ],
+      "failures": []
+    },
+    "verify_serializer": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ],
+      "failures": []
+    },
+    "disable_optimizer": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 1s"
+      ],
+      "failures": []
+    },
+    "verification_projection": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 8s"
+      ],
+      "failures": []
+    },
+    "verify_column_bindings": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ],
+      "failures": []
+    },
+    "full_cbo": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 726 passed, 0 skipped in 190s"
+      ],
+      "failures": []
+    },
+    "distinct": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 22 passed, 1 failed, 0 skipped in 8s"
+      ],
+      "failures": [
+        "sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test"
+      ]
+    },
+    "avg": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+      ],
+      "failures": [
+        "sql:test/optimizer/avg_rewrite_profitability.test"
+      ]
+    }
+  },
+  "identity": {
+    "parent_head": "927582381b5eb957040d08d06865d863d2b62022",
+    "source_count": 20535,
+    "runtime_count": 10,
+    "owned_sources": {
+      "src/optimizer/cbo/native_filter_properties.cpp": "2f9d036d48c0abbe936c2d86a36f51d72cdf1fcdd4e63712f8e41a86ecc798e1",
+      "src/include/duckdb/optimizer/cbo/native_filter_properties.hpp": "ed785c1a8e42d25d34d3815dc77a79b04ee9c3c1104713c0d3e12d0a7a892537",
+      "test/optimizer/cbo_native_rules.cpp": "dcd5d8f9fc593f5737620ba8a18f2b10ed54b1d5fa37cd82026728b1447c236b"
+    },
+    "original_work_preserved": 290,
+    "source_runtime_identity_stable": true,
+    "reference": {
+      "src/optimizer/filter_pushdown_guarantees.cpp": "c874096c19bd28c3b19442de7dcdc19fbc35124cfebb0c88966075a2d5f6e3ba",
+      "src/optimizer/cbo/native_rule_fragment.cpp": "4d81e8de384662534f307ed0039eff682d4b25de1988fef2f16c33e0d3d1d25d",
+      "src/include/duckdb/optimizer/cbo/native_rule_fragment.hpp": "c4e811442b43c82e2e7bc6b0c76ac8894fecad9730548302434db97943a98fea"
+    }
+  },
+  "limitations": [
+    "Original DISTINCT431 and AVG38 remain open; statements beyond failure unverified.",
+    "No whole default/product/resources/performance/clean committed-tree closure.",
+    "Diagnostic457897to371892work retains graph117/321/80 and cost164.77211914062499 in mapped source epoch; strict300000stillfails, no runtime performance acceptance."
+  ]
+}

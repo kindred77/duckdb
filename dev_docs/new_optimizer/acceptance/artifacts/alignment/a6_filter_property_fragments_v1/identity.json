@@ -1,0 +1,17 @@
+{
+  "parent_head": "927582381b5eb957040d08d06865d863d2b62022",
+  "source_count": 20535,
+  "runtime_count": 10,
+  "owned_sources": {
+    "src/optimizer/cbo/native_filter_properties.cpp": "2f9d036d48c0abbe936c2d86a36f51d72cdf1fcdd4e63712f8e41a86ecc798e1",
+    "src/include/duckdb/optimizer/cbo/native_filter_properties.hpp": "ed785c1a8e42d25d34d3815dc77a79b04ee9c3c1104713c0d3e12d0a7a892537",
+    "test/optimizer/cbo_native_rules.cpp": "dcd5d8f9fc593f5737620ba8a18f2b10ed54b1d5fa37cd82026728b1447c236b"
+  },
+  "original_work_preserved": 290,
+  "source_runtime_identity_stable": true,
+  "reference": {
+    "src/optimizer/filter_pushdown_guarantees.cpp": "c874096c19bd28c3b19442de7dcdc19fbc35124cfebb0c88966075a2d5f6e3ba",
+    "src/optimizer/cbo/native_rule_fragment.cpp": "4d81e8de384662534f307ed0039eff682d4b25de1988fef2f16c33e0d3d1d25d",
+    "src/include/duckdb/optimizer/cbo/native_rule_fragment.hpp": "c4e811442b43c82e2e7bc6b0c76ac8894fecad9730548302434db97943a98fea"
+  }
+}

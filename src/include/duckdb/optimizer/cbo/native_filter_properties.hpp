@@ -21,7 +21,7 @@ public:
 
 private:
 	void Refresh();
-	optional<NativeRuleFragment> CopyExpression(GroupId group, GroupExpressionId expression);
+	optional_ptr<NativeRuleFragment> GetExpressionFragment(GroupId group, GroupExpressionId expression);
 	bool FindInputFilter(GroupId group, const Expression &filter, idx_t depth, bool hint);
 	bool IsRewriteSafe(GroupId group, idx_t depth);
 	bool Collect(GroupId group, const BoundColumnRefExpression &column, vector<unique_ptr<Expression>> &result,
@@ -32,6 +32,7 @@ private:
 	const Memo &memo;
 	SearchBudget &budget;
 	idx_t version = DConstants::INVALID_INDEX;
+	unordered_map<idx_t, unordered_map<idx_t, unique_ptr<NativeRuleFragment>>> fragments;
 	unordered_map<idx_t, bool> safe;
 	unordered_map<idx_t, unordered_map<idx_t, vector<unique_ptr<Expression>>>> guarantees;
 	unordered_set<idx_t> visiting;
