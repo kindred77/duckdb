@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""Check committed Rocks storage state after killing a live DuckDB CLI process."""
+
+import argparse
+import csv
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+
+def sql_string(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def digest(path):
+    result = hashlib.sha256()
+    with path.open("rb") as source:
+        for block in iter(lambda: source.read(1048576), b""):
+            result.update(block)
+    return result.hexdigest()
+
+
+def base_files(root):
+    return {str(path.relative_to(root)): digest(path) for path in sorted((root / "base").glob("*.yhb"))}
+
+
+class Session:
+    def __init__(self, args, directory, name):
+        self.args = args
+        self.directory = directory
+        self.name = name
+        self.sql_path = directory / (name + ".sql")
+        self.out = (directory / (name + ".stdout")).open("xb")
+        self.err = (directory / (name + ".stderr")).open("xb")
+        self.command = [str(args.duckdb), "-unsigned", "-batch", "-bail", "-csv", "-noheader"]
+        self.process = subprocess.Popen(
+            self.command,
+            stdin=subprocess.PIPE,
+            stdout=self.out,
+            stderr=self.err,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        self.record = {"command": self.command, "pid": self.process.pid, "sql": str(self.sql_path)}
+
+    def __enter__(self):
+        return self
+
+    def send(self, sql):
+        with self.sql_path.open("a", encoding="utf-8", newline="\n") as source:
+            source.write(sql + "\n")
+        self.process.stdin.write((sql + "\n").encode("utf-8"))
+        self.process.stdin.flush()
+
+    def wait_marker(self, marker, expected):
+        deadline = time.monotonic() + self.args.timeout
+        while time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                raise RuntimeError(f"{self.name} exited before checkpoint; see {self.directory}")
+            try:
+                ready = marker.read_text(encoding="utf-8").strip() == expected
+            except (FileNotFoundError, PermissionError):
+                ready = False
+            if ready:
+                return
+            time.sleep(0.025)
+        raise TimeoutError(f"{self.name} checkpoint did not complete within {self.args.timeout}s")
+
+    def kill_live(self):
+        if self.process.poll() is not None:
+            raise RuntimeError("The process must still be live at the crash checkpoint")
+        self.record["live_before_kill"] = True
+        self.process.kill()
+        code = self.process.wait(timeout=self.args.timeout)
+        self.record["exit_code"] = code
+        self.record["termination"] = "subprocess.Popen.kill"
+        expected = 1 if os.name == "nt" else -signal.SIGKILL
+        if code != expected:
+            raise AssertionError(f"Forced process exit returned {code}, expected {expected}")
+
+    def finish(self):
+        self.process.stdin.close()
+        code = self.process.wait(timeout=self.args.timeout)
+        self.record["exit_code"] = code
+        return code
+
+    def __exit__(self, *_):
+        try:
+            if self.process.poll() is None:
+                self.process.kill()
+                self.process.wait(timeout=self.args.timeout)
+        finally:
+            try:
+                self.process.stdin.close()
+            except OSError:
+                pass
+            self.out.close()
+            self.err.close()
+            self.record.setdefault("exit_code", self.process.poll())
+            (self.directory / (self.name + ".process.json")).write_text(
+                json.dumps(self.record, indent=2) + "\n", encoding="utf-8"
+            )
+
+
+def prelude(args, root, read_only=False):
+    return (
+        f"LOAD {sql_string(args.extension.as_posix())};\n"
+        "SET max_execution_time=5000;\n"
+        f"ATTACH {sql_string(root.as_posix())} AS r (TYPE rocksdb{', READ_ONLY' if read_only else ''});"
+    )
+
+
+def checkpoint(marker, value):
+    return f"COPY (SELECT {sql_string(value)}) TO {sql_string(marker.as_posix())} (FORMAT CSV, HEADER false);"
+
+
+def probe(args, directory, root, name, query=None, expected=None, statements="", error=None, read_only=True):
+    result_path = directory / (name + ".csv")
+    sql = prelude(args, root, read_only) + "\n" + statements
+    if query is not None:
+        sql += f"\nCOPY ({query}) TO {sql_string(result_path.as_posix())} (FORMAT CSV, HEADER false);"
+    with Session(args, directory, name) as session:
+        session.send(sql)
+        code = session.finish()
+        record = session.record
+    if error is not None:
+        output = (directory / (name + ".stdout")).read_text(encoding="utf-8", errors="replace")
+        output += (directory / (name + ".stderr")).read_text(encoding="utf-8", errors="replace")
+        if code == 0 or error.lower() not in output.lower():
+            raise AssertionError(f"{name} did not report the expected {error!r} error; see {directory}")
+        record["expected_error"] = error
+    else:
+        if code != 0:
+            raise AssertionError(f"{name} failed; see {directory}")
+        if expected is not None:
+            with result_path.open(newline="", encoding="utf-8") as rows:
+                actual = list(csv.reader(rows))
+            if actual != [[str(value) for value in row] for row in expected]:
+                raise AssertionError(f"{name} recovered unexpected rows: {actual!r}")
+            record["verified_rows"] = len(actual)
+            record["csv_sha256"] = digest(result_path)
+    return record
+
+
+def run_case(args, name):
+    directory = args.output_dir / name
+    directory.mkdir()
+    root = directory / "catalog"
+    mixed = name.startswith("mixed")
+    private_tail = name.endswith("private_tail")
+    marker = directory / "committed.csv"
+    setup = (
+        prelude(args, root)
+        + "\n"
+        + (
+            "CREATE TABLE r.main.t(id BIGINT PRIMARY KEY, value BIGINT, payload VARCHAR) "
+            "WITH (base_flush_wait_ms=3600000);\nBEGIN;\n"
+        )
+    )
+    if mixed:
+        # The original same-statement 128 MiB logical boundary publishes Base synchronously.
+        rows = " UNION ALL ".join(f"SELECT {i}, {i * 10}, repeat('p',1048576)" for i in range(128))
+        setup += "INSERT INTO r.main.t " + rows + ";\nCOMMIT;\n"
+        setup += (
+            "BEGIN;\nUPDATE r.main.t SET value=999 WHERE id=1;\nDELETE FROM r.main.t WHERE id=2;\n"
+            "INSERT INTO r.main.t VALUES (200,2000,'tail');\nCOMMIT;\n"
+        )
+        expected = [(i, 999 if i == 1 else i * 10) for i in range(128) if i != 2] + [(200, 2000)]
+    else:
+        setup += "INSERT INTO r.main.t VALUES (1,10,'seed'),(2,20,'seed'),(3,30,'seed');\nCOMMIT;\n"
+        expected = [(1, 10), (2, 20), (3, 30)]
+    setup += checkpoint(marker, "committed")
+    with Session(args, directory, "writer") as writer:
+        writer.send(setup)
+        writer.wait_marker(marker, "committed")
+        initial_files = base_files(root)
+        if bool(initial_files) != mixed:
+            raise AssertionError(f"{name} did not establish the required pending/Base source state")
+        if private_tail:
+            private_marker = directory / "private.csv"
+            writer.send(
+                "BEGIN;\nINSERT INTO r.main.t VALUES (999,12345,'uncommitted');\n"
+                "UPDATE r.main.t SET value=12345 WHERE id=1;\nDELETE FROM r.main.t WHERE id=3;\n"
+                "COPY (SELECT "
+                "(SELECT count(*) FROM r.main.t WHERE id=999 AND value=12345 AND payload='uncommitted'),"
+                "(SELECT count(*) FROM r.main.t WHERE id=1 AND value=12345),"
+                "(SELECT count(*) FROM r.main.t WHERE id=3)) "
+                f"TO {sql_string(private_marker.as_posix())} (FORMAT CSV, HEADER false);"
+            )
+            writer.wait_marker(private_marker, "1,1,0")
+        writer.kill_live()
+        result = {
+            "writer": writer.record,
+            "checkpoint": "private_tail" if private_tail else "acknowledged_commit",
+            "base_before_kill": initial_files,
+            "probes": [],
+        }
+        if private_tail:
+            result["private_view_before_kill"] = private_marker.read_text(encoding="utf-8").strip()
+        (directory / "crash.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    if base_files(root) != initial_files:
+        raise AssertionError("Base objects changed across the forced exit")
+    if mixed:
+        required = root / next(iter(initial_files))
+        held = required.with_suffix(".required-base-held")
+        if not required.resolve().is_relative_to(directory.resolve()):
+            raise AssertionError("Required Base probe must stay inside the owned run directory")
+        required.rename(held)
+        try:
+            result["probes"].append(
+                probe(
+                    args, directory, root, "required_base_missing", query="SELECT id,value FROM r.main.t", error=".yhb"
+                )
+            )
+        finally:
+            held.rename(required)
+    result["probes"].append(
+        probe(
+            args, directory, root, "recover_rows", query="SELECT id,value FROM r.main.t ORDER BY id", expected=expected
+        )
+    )
+    result["probes"].append(
+        probe(
+            args,
+            directory,
+            root,
+            "recover_payload",
+            query=f"SELECT length(payload),md5(payload) FROM r.main.t WHERE id={0 if mixed else 1}",
+            expected=[(1048576 if mixed else 4, hashlib.md5(b"p" * 1048576 if mixed else b"seed").hexdigest())],
+        )
+    )
+    if mixed:
+        result["probes"].append(
+            probe(
+                args,
+                directory,
+                root,
+                "recover_pending_payload",
+                query="SELECT payload FROM r.main.t WHERE id=200",
+                expected=[("tail",)],
+            )
+        )
+    result["probes"].append(
+        probe(
+            args,
+            directory,
+            root,
+            "duplicate_pk",
+            statements="INSERT INTO r.main.t VALUES (1,0,'duplicate');",
+            error="Duplicate storage primary key",
+            read_only=False,
+        )
+    )
+    if mixed:
+        result["probes"].append(
+            probe(
+                args,
+                directory,
+                root,
+                "reuse_deleted_pk",
+                statements="BEGIN; INSERT INTO r.main.t VALUES (2,222,'reused'); COMMIT;",
+                query="SELECT id,value,payload FROM r.main.t WHERE id=2",
+                expected=[(2, 222, "reused")],
+                read_only=False,
+            )
+        )
+    result["probes"].append(
+        probe(
+            args,
+            directory,
+            root,
+            "reuse_private_pk",
+            statements="BEGIN; INSERT INTO r.main.t VALUES (999,9990,'fresh'); COMMIT;",
+            query="SELECT id,value FROM r.main.t WHERE id=999",
+            expected=[(999, 9990)],
+            read_only=False,
+        )
+    )
+    if base_files(root) != initial_files:
+        raise AssertionError("Recovery or a new small commit modified an immutable Base object")
+    result["status"] = "PASS"
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--duckdb", type=Path, required=True)
+    parser.add_argument("--extension", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--timeout", type=float, default=30)
+    parser.add_argument(
+        "--case", action="append", choices=["pending", "pending_private_tail", "mixed", "mixed_private_tail"]
+    )
+    args = parser.parse_args()
+    if not 0 < args.timeout <= 60:
+        parser.error("--timeout must be positive and at most 60 seconds")
+    args.duckdb = args.duckdb.resolve(strict=True)
+    args.extension = args.extension.resolve(strict=True)
+    args.output_dir = args.output_dir.resolve()
+    args.output_dir.mkdir(parents=True, exist_ok=False)
+    inputs = [args.duckdb, args.extension, Path(__file__).resolve()]
+    native_host = args.duckdb.parent / "src" / "duckdb.dll"
+    if native_host.exists():
+        inputs.append(native_host)
+    frozen = {str(path): digest(path) for path in inputs}
+    result = {
+        "status": "RUNNING",
+        "inputs_sha256": frozen,
+        "cases": {},
+        "platform": os.name,
+        "python_version": sys.version,
+        "invocation": sys.argv,
+    }
+    started = time.monotonic()
+    try:
+        for name in args.case or ["pending", "pending_private_tail", "mixed", "mixed_private_tail"]:
+            result["cases"][name] = run_case(args, name)
+            print(f"PASS {name}", flush=True)
+        if {str(path): digest(path) for path in inputs} != frozen:
+            raise AssertionError("Input identities changed during the recovery run")
+        result["status"] = "PASS"
+    except Exception as error:
+        result["status"] = "FAIL"
+        result["error"] = str(error)
+        raise
+    finally:
+        result["elapsed_seconds"] = time.monotonic() - started
+        (args.output_dir / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
