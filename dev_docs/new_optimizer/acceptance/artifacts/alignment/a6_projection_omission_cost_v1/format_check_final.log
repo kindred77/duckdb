@@ -1,0 +1,9 @@
+Checking files listed in .superpowers/sdd/gporca_alignment_a5_a6_plan/projection_omission_cost_v1/format_files.txt
+src/include/duckdb/execution/projection_plan.hpp
+src/execution/physical_plan/plan_projection.cpp
+src/include/duckdb/optimizer/cbo/native_rule_fragment.hpp
+src/optimizer/cbo/native_rule_fragment.cpp
+src/optimizer/cbo/physical_candidate.cpp
+test/optimizer/cbo_physical_candidates.cpp
+test/optimizer/cbo_optimizer.cpp
+Passed format-check

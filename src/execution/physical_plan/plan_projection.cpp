@@ -1,9 +1,25 @@
+#include "duckdb/execution/projection_plan.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 
 namespace duckdb {
+
+bool CanOmitNativeProjection(const LogicalProjection &projection, const vector<LogicalType> &input_types) {
+	if (input_types.size() != projection.types.size() || projection.expressions.size() != projection.types.size()) {
+		return false;
+	}
+	for (idx_t i = 0; i < input_types.size(); i++) {
+		const auto &expression = *projection.expressions[i];
+		if (expression.GetExpressionType() != ExpressionType::BOUND_REF ||
+		    expression.Cast<BoundReferenceExpression>().Index() != i ||
+		    !projection.types[i].EqualsIncludingCollation(input_types[i])) {
+			return false;
+		}
+	}
+	return true;
+}
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalProjection &op) {
 	D_ASSERT(op.children.size() == 1);
@@ -15,25 +31,8 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalProjection &op) {
 		D_ASSERT(!expr->IsAggregate());
 	}
 #endif
-	if (plan.GetTypes().size() == op.types.size()) {
-		// check if this projection can be omitted entirely
-		// this happens if a projection simply emits the columns in the same order
-		// e.g. PROJECTION(#0, #1, #2, #3, ...)
-		bool omit_projection = true;
-		for (idx_t i = 0; i < op.types.size(); i++) {
-			if (op.expressions[i]->GetExpressionType() == ExpressionType::BOUND_REF) {
-				auto &bound_ref = op.expressions[i]->Cast<BoundReferenceExpression>();
-				if (bound_ref.Index() == i && op.types[i].EqualsIncludingCollation(plan.GetTypes()[i])) {
-					continue;
-				}
-			}
-			omit_projection = false;
-			break;
-		}
-		if (omit_projection) {
-			// the projection only directly projects the child' columns: omit it entirely
-			return plan;
-		}
+	if (CanOmitNativeProjection(op, plan.GetTypes())) {
+		return plan;
 	}
 
 	auto &proj = Make<PhysicalProjection>(op.types, std::move(op.expressions), op.estimated_cardinality);

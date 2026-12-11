@@ -1,0 +1,24 @@
+from pathlib import Path
+import hashlib,json,shutil,subprocess,sys
+s=Path(__file__).parent;v=s/'validation_v2';a=Path('dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_projection_omission_cost_v1')
+complete=json.loads((v/'complete.json').read_text()); assert complete['source_runtime_identity_stable']
+sys.path.insert(0,str(Path.cwd()/'dev_docs/new_optimizer/acceptance'))
+from source_identity import source_fingerprints,digest
+assert source_fingerprints(Path.cwd())==json.loads((v/'source_manifest.json').read_text())
+assert all(digest(p)==h for p,h in json.loads((v/'runtime_manifest.json').read_text()).items())
+assert not a.exists();a.mkdir()
+for p in s.rglob('*'):
+ if not p.is_file():continue
+ target=a/p.relative_to(s)
+ if p.suffix=='.py': target=target.with_suffix('.py.txt')
+ target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(p,target)
+owned=(s/'format_files.txt').read_text().splitlines()
+for p in owned:
+ target=a/'source_final'/p;target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(p,target)
+for name,path in [('guarded_build.py.txt',s.parent/'guarded_intrinsic_volatile_build.py'),('guarded_tests.py.txt',s.parent/'filter_memo_locality_v1/guarded_tests.py'),('distinct_cbo_config.json',s.parent/'distinct_cbo_config.json'),('distinct_sql_files.txt',s.parent/'distinct_sql_files.txt')]:
+ target=a/'drivers'/name;target.parent.mkdir(exist_ok=True);shutil.copyfile(path,target)
+result={'baseline_commit':json.loads((s/'base.json').read_text())['head'],'owned_source_sha256':{p:digest(p) for p in owned},'validation':complete,'red':'red_tests: six actual failed checks for physical omission still priced, zero and normal optional budgets; reversals and same fixed physical graph replays pass','controls':'Five output forms times original/reversed canonical child times two budgets: twenty constructions and forty complete typed INTEGER/NULL fixed graph executions after destroying Memo and provider. Reversed aliases intentionally use seed selection to preserve the noncanonical physical child; ordinary cases run full physical optimization. Exact collation, bound slot, arity and native metadata/computation cost controls remain.','tool_errors_excluded':['Initial formatter missing black in system Python; use existing /tmp/cbo-format-runtime/bin/python. Missing -y invocation exited without mutation.','green_build2 intentionally stopped SIGTERM before applying official formatting; no thermal abort or test failure.','First green generic contract expected VECTOR_PROJECTION for now-omitted identity shape4; precise native graph and CPU proof supported updating only that expected operation.'],'scope':'Native bound projection omission is shared by physical factory and CBO finalization. Existing one-node fragment layout machinery consumes actual selected children; query-local cache retains immutable selected graph owners and clears on Memo version changes. Only omitted projection extra work becomes zero; no cost coefficients, rule set, budgets, forced winners or hard resource proof changed.','adjacent_eligibility_control':'Prior full epoch722PASS2FAIL included old exactoneHASH expectation for sparse DISTINCT. Explicit two-key dedup/noaggregates plus ordinary nonDISTINCT grouping and eight complete fixed graph replays now prove the legal two-HASH selection; noPERFECT restriction remains. Production sources unchanged between epochs; only C++ bundle rebuilt, SQL/default/config results remain attributed to their original epoch.', 'remaining':'Full Tasks8-10, all families/rules/entries, original open Q16/DISTINCT/AVG gates as recorded, empirical timing/heldout/peak calibration, independent committed-tree build and final whole-goal review remain required.'}
+(a/'result.json').write_text(json.dumps(result,indent=2)+'\n')
+(a/'README.md').write_text('# Native projection omission and fixed-child pricing\n\nSee result.json and validation/results.json for exact scope and remaining failures. RED logs are behavioral failures; compilation/tooling stops and the superseded generic cost expectation are separately classified. Historical drivers preserve scratch paths and are provenance, not portable commands. Validation binds the mixed worktree and ten configured runtime/runner inputs; it does not prove an independent clean committed-tree build or full A5/A6 closure.\n')
+(a/'manifest.json').write_text(json.dumps({str(p.relative_to(a)):digest(p) for p in sorted(a.rglob('*')) if p.is_file()},indent=2)+'\n')
+print(json.dumps({'artifact':str(a),'files':len(list(a.rglob('*'))),'results':complete['results']},indent=2))

@@ -1,0 +1,8 @@
+{
+  "changed_sources": [
+    "test/optimizer/cbo_optimizer.cpp"
+  ],
+  "production_unchanged": true,
+  "previous_validation": "validation",
+  "next_validation": "validation_v2"
+}

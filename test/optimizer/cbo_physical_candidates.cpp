@@ -1,3 +1,4 @@
+#include "duckdb/execution/projection_plan.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "cbo_table_in_out_helpers.hpp"
@@ -427,6 +428,126 @@ TEST_CASE("CBO bag sorting proxy uses native SORT layout work units", "[cbo][cbo
 	CHECK(cost.cpu_work - 2 * child.cpu_work >= native_sort_cpu);
 	REQUIRE(model.GetLowerBound(candidate.cost, {}).total <= cost.total);
 	con.Rollback();
+}
+
+TEST_CASE("CBO omitted native projections have no execution cost", "[cbo][cbo_projection_omission]") {
+	const auto shape = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3), idx_t(4));
+	const auto aliased = GENERATE(false, true);
+	const auto quota = GENERATE(idx_t(0), idx_t(100000));
+	CAPTURE(shape, aliased, quota);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cp_omission(a INTEGER,b INTEGER); "
+	                          "INSERT INTO cp_omission VALUES (1,10),(2,20),(NULL,30)"));
+	const vector<string> outputs {"a,b", "b,a", "a,a", "42,b", "a+1,b"};
+	const string sql = "SELECT " + outputs[shape] + " FROM (SELECT a,b FROM cp_omission) q";
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	optional_ptr<PhysicalOperator> fixed;
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		if (aliased) {
+			auto input = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root))[0];
+			auto expression = memo.GetRepresentativeExpressionId(input);
+			const auto &snapshot = memo.GetOperatorSnapshot(expression);
+			REQUIRE(snapshot.GetOperator().type == LogicalOperatorType::LOGICAL_PROJECTION);
+			auto reversed = snapshot.CopyOperatorWithoutChildren();
+			std::swap(reversed->expressions[0], reversed->expressions[1]);
+			reversed->children.push_back(
+			    make_uniq<LogicalEmptyResult>(snapshot.GetChildOutputTypes()[0], snapshot.GetChildOutputBindings()[0]));
+			reversed->ResolveOperatorTypes();
+			auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(reversed));
+			auto alias =
+			    memo.InsertGroupExpression(std::move(captured.snapshot), memo.GetChildGroups(expression)).group;
+			memo.MergeGroups(alias, input, {1, 0});
+		}
+		SearchBudget budget(*con.context, quota);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		SearchEngine engine(memo, statistics, budget, provider, false);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		auto chosen = aliased ? engine.CreateIncumbent(root, required) : engine.Optimize(root, required).best;
+		REQUIRE(chosen);
+		REQUIRE(chosen->children.size() == 1);
+		auto artifact = NativePlanSelection::Extract(memo, root, *chosen, provider, budget, *planner.binder);
+		auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+		idx_t projections = 0;
+		vector<reference<const PhysicalOperator>> nodes {physical->Root()};
+		while (!nodes.empty()) {
+			auto &node = nodes.back().get();
+			nodes.pop_back();
+			projections += node.type == PhysicalOperatorType::PROJECTION;
+			for (auto &child : node.children) {
+				nodes.push_back(child.get());
+			}
+		}
+		const bool omitted = (!aliased && shape == 0) || (aliased && shape == 1);
+		REQUIRE(projections == idx_t(aliased) + idx_t(!omitted));
+		const auto &child = *chosen->children[0];
+		if (!omitted) {
+			CHECK(chosen->cost.cpu_work > child.cost.cpu_work);
+		} else {
+			CHECK(chosen->input.operation == CostOperation::PASS_THROUGH);
+			CHECK(chosen->input.extra_cpu_work == 0);
+			CHECK(chosen->cost.cpu_work == child.cost.cpu_work);
+			CHECK(chosen->cost.read_bytes == child.cost.read_bytes);
+		}
+		NativeCostModel model;
+		CHECK(model.GetLowerBound(chosen->input, {}).total <= chosen->cost.total);
+		if (!quota) {
+			CHECK(budget.GetConsumedWork() == 0);
+		}
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan = std::move(physical);
+		owner.properties.always_require_rebind = false;
+		fixed = owner.physical_plan->Root();
+	}
+	con.Commit();
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		REQUIRE(&data.physical_plan->Root() == fixed.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto actual = prepared->Execute();
+		REQUIRE_NO_FAIL(*actual);
+		REQUIRE(actual->GetTypes() == expected->GetTypes());
+		REQUIRE(actual->Collection().Count() == 3);
+		for (idx_t row = 0; row < 3; row++) {
+			for (idx_t column = 0; column < 2; column++) {
+				CHECK(Value::NotDistinctFrom(actual->Collection().GetValue(column, row),
+				                             expected->Collection().GetValue(column, row)));
+			}
+		}
+	}
+	config.get_result_collector = nullptr;
+}
+
+TEST_CASE("Native projection omission preserves collation and bound output slots", "[cbo][cbo_projection_omission]") {
+	const auto binary = LogicalType::VARCHAR;
+	const auto nocase = LogicalType::VARCHAR_COLLATION("nocase");
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(make_uniq<BoundReferenceExpression>(binary, 0));
+	expressions.push_back(make_uniq<BoundReferenceExpression>(nocase, 1));
+	LogicalProjection projection(TableIndex(0), std::move(expressions));
+	projection.ResolveOperatorTypes();
+	CHECK(CanOmitNativeProjection(projection, {binary, nocase}));
+	CHECK_FALSE(CanOmitNativeProjection(projection, {binary, binary}));
+	CHECK_FALSE(CanOmitNativeProjection(projection, {nocase, binary}));
+	CHECK_FALSE(CanOmitNativeProjection(projection, {binary}));
+	std::swap(projection.expressions[0], projection.expressions[1]);
+	projection.ResolveOperatorTypes();
+	CHECK_FALSE(CanOmitNativeProjection(projection, {nocase, binary}));
 }
 
 TEST_CASE("CBO projection costs distinguish vector metadata from computed values", "[cbo][cbo_projection_cost]") {
@@ -5698,8 +5819,9 @@ TEST_CASE("Native generic finalizers retain selected statistics across supported
 		const auto &recipe = provider.GetRecipe(plan->implementation);
 		const bool projection = recipe.implementation == NativePhysicalImplementation::PROJECTION;
 		const bool expected_projection =
-		    !projection ||
-		    plan->input.operation == (shape == 5 ? CostOperation::PROJECTION : CostOperation::VECTOR_PROJECTION);
+		    !projection || plan->input.operation == (shape == 5   ? CostOperation::PROJECTION
+		                                             : shape == 4 ? CostOperation::PASS_THROUGH
+		                                                          : CostOperation::VECTOR_PROJECTION);
 		if (recipe.implementation == kinds[shape] && expected_projection) {
 			checked++;
 			REQUIRE(plan->statistics);

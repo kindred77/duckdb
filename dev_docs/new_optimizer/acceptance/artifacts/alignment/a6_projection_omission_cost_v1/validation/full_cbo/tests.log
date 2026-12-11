@@ -1,0 +1,106 @@
+config: test_flags=--max-threads 2, patterns=['[cbo]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+....
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO perfect hash eligibility keeps sparse distinct and grouping sets on hash
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:810
+    [90m807[0m          CostBasedOptimizer optimizer(*binder, *con.context);
+    [90m808[0m          auto physical = optimizer.Optimize(std::move(logical));
+    [90m809[0m          REQUIRE(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::PERFECT_HASH_GROUP_BY) == 0);
+  [31m>[0m [90m810[0m          REQUIRE(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::HASH_GROUP_BY) == 1);
+    [90m811[0m      }
+    [90m812[0m      con.Rollback();
+    [90m813[0m  }
+2 == 1
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/10] (0%): CBO plan origin distinguishes intermediate nodes and existing group leaves
+[1/10] (10%): CBO plan origin distinguishes intermediate nodes and existing group leaves took 0.064s
+[2/10] (20%): CBO partition source capabilities retain identity and validate coordinates took 0.014s
+[3/10] (30%): CBO physical statistics refinement validates both snapshots before replacement took 0.121s
+[4/10] (40%): CBO perfect hash cost accounts for unoccupied dense slots and initialization took 0.014s
+[5/10] (50%): CBO physical template identity is independent of finalized recipe and cost took 0.134s
+[6/10] (60%): CBO physical optimization requests retain separate selected child costs took 0.139s
+[7/10] (70%): CBO perfect hash recipe freezes native range statistics without changing Memo took 0.164s
+[8/10] (80%): CBO partition source descriptors answer every ordered key vector on selected recipes took 0.182s
+[9/10] (90%): CBO perfect hash eligibility keeps sparse distinct and grouping sets on hash took 0.050s
+[10/10] (100%): CBO partition scan pushdown retains native range cardinalities took 0.073s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO partition scan pushdown retains native range cardinalities","cpp:duckdb_tests:CBO partition source capabilities retain identity and validate coordinates","cpp:duckdb_tests:CBO partition source descriptors answer every ordered key vector on selected recipes","cpp:duckdb_tests:CBO perfect hash cost accounts for unoccupied dense slots and initialization","cpp:duckdb_tests:CBO perfect hash eligibility keeps sparse distinct and grouping sets on hash","cpp:duckdb_tests:CBO perfect hash recipe freezes native range statistics without changing Memo","cpp:duckdb_tests:CBO physical optimization requests retain separate selected child costs","cpp:duckdb_tests:CBO physical statistics refinement validates both snapshots before replacement","cpp:duckdb_tests:CBO physical template identity is independent of finalized recipe and cost","cpp:duckdb_tests:CBO plan origin distinguishes intermediate nodes and existing group leaves"'[0m
+
+.......................................
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3703
+    [90m3700[0m  options.enable_pruning = pruning;
+    [90m3701[0m  CostBasedOptimizer optimizer(*binder, *con.context, options);
+    [90m3702[0m  auto physical = optimizer.Optimize(std::move(plan));
+  [31m>[0m [90m3703[0m  CHECK(optimizer.GetInfo().outcome == SearchOutcome::COMPLETED);
+    [90m3704[0m  CHECK(optimizer.GetInfo().optional_work < options.optional_work_limit);
+    [90m3705[0m  CHECK(optimizer.GetInfo().selected_cost <= optimizer.GetInfo().incumbent_cost);
+    [90m3706[0m  auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+2 == 0
+pruning := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3704
+    [90m3701[0m  CostBasedOptimizer optimizer(*binder, *con.context, options);
+    [90m3702[0m  auto physical = optimizer.Optimize(std::move(plan));
+    [90m3703[0m  CHECK(optimizer.GetInfo().outcome == SearchOutcome::COMPLETED);
+  [31m>[0m [90m3704[0m  CHECK(optimizer.GetInfo().optional_work < options.optional_work_limit);
+    [90m3705[0m  CHECK(optimizer.GetInfo().selected_cost <= optimizer.GetInfo().incumbent_cost);
+    [90m3706[0m  auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+    [90m3707[0m  owner.physical_plan = std::move(physical);
+300000 (0x493e0) < 300000 (0x493e0)
+pruning := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3703
+    [90m3700[0m  options.enable_pruning = pruning;
+    [90m3701[0m  CostBasedOptimizer optimizer(*binder, *con.context, options);
+    [90m3702[0m  auto physical = optimizer.Optimize(std::move(plan));
+  [31m>[0m [90m3703[0m  CHECK(optimizer.GetInfo().outcome == SearchOutcome::COMPLETED);
+    [90m3704[0m  CHECK(optimizer.GetInfo().optional_work < options.optional_work_limit);
+    [90m3705[0m  CHECK(optimizer.GetInfo().selected_cost <= optimizer.GetInfo().incumbent_cost);
+    [90m3706[0m  auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+2 == 0
+pruning := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3704
+    [90m3701[0m  CostBasedOptimizer optimizer(*binder, *con.context, options);
+    [90m3702[0m  auto physical = optimizer.Optimize(std::move(plan));
+    [90m3703[0m  CHECK(optimizer.GetInfo().outcome == SearchOutcome::COMPLETED);
+  [31m>[0m [90m3704[0m  CHECK(optimizer.GetInfo().optional_work < options.optional_work_limit);
+    [90m3705[0m  CHECK(optimizer.GetInfo().selected_cost <= optimizer.GetInfo().incumbent_cost);
+    [90m3706[0m  auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+    [90m3707[0m  owner.physical_plan = std::move(physical);
+300000 (0x493e0) < 300000 (0x493e0)
+pruning := true
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 4):
+
+[0/10] (0%): Projection pullup preserves implicit root output permutations
+[1/10] (10%): Projection pullup preserves implicit root output permutations took 0.044s
+[2/10] (20%): Opaque fragment inputs survive native projection and set rewrites without becoming empty relations took 0.189s
+[3/10] (30%): Opaque fragment layouts cannot provide cardinality or become physical input plans took 0.024s
+[4/10] (40%): Native unused aggregate checkpoints propagate interruption and preserve fresh retry took 0.057s
+[5/10] (50%): Rewrite-capable fragments reuse unchanged scan boundaries without hiding real changes took 0.239s
+[6/10] (60%): Relation filter matching factors independent grandchild alternatives and retains inferred constraints took 0.131s
+[7/10] (70%): Partitioned aggregate eligibility follows prepared native function metadata took 0.412s
+[8/10] (80%): Native table scan sampling initialization clears previous sampling configuration took 0.006s
+[9/10] (90%): Native unary costs retain fractional selected plan statistics took 0.696s
+[10/10] (100%): Q16 product search completes within its original work budget and replays its fixed root took 0.458s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Native table scan sampling initialization clears previous sampling configuration","cpp:duckdb_tests:Native unary costs retain fractional selected plan statistics","cpp:duckdb_tests:Native unused aggregate checkpoints propagate interruption and preserve fresh retry","cpp:duckdb_tests:Opaque fragment inputs survive native projection and set rewrites without becoming empty relations","cpp:duckdb_tests:Opaque fragment layouts cannot provide cardinality or become physical input plans","cpp:duckdb_tests:Partitioned aggregate eligibility follows prepared native function metadata","cpp:duckdb_tests:Projection pullup preserves implicit root output permutations","cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root","cpp:duckdb_tests:Relation filter matching factors independent grandchild alternatives and retains inferred constraints","cpp:duckdb_tests:Rewrite-capable fragments reuse unchanged scan boundaries without hiding real changes"'[0m
+
+....... [100%]
+❌ ran tests: 722 passed, 2 failed, 0 skipped in 191s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO perfect hash eligibility keeps sparse distinct and grouping sets on hash","cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root"'

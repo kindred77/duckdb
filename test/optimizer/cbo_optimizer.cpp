@@ -1,3 +1,5 @@
+#include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "cbo_test_helpers.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
@@ -795,21 +797,85 @@ TEST_CASE("CBO perfect hash eligibility keeps sparse distinct and grouping sets 
           "[cbo][cbo_optimizer][cbo_perfect_aggregate]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE co_sparse(k BIGINT,v INTEGER); "
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE co_sparse(k BIGINT,v INTEGER); "
 	                          "INSERT INTO co_sparse VALUES(-9000000000,1),(9000000000,2); "
 	                          "CREATE TABLE co_sparse_legal(k INTEGER); INSERT INTO co_sparse_legal VALUES(0),(1000)"));
-	con.BeginTransaction();
-	for (auto sql : {"SELECT k,sum(v) FROM co_sparse GROUP BY k", "SELECT k,count(*) FROM co_sparse_legal GROUP BY k",
-	                 "SELECT v,count(DISTINCT k) FROM co_sparse GROUP BY v",
-	                 "SELECT v,count(*) FROM co_sparse GROUP BY GROUPING SETS((v),())"}) {
-		shared_ptr<Binder> binder;
-		auto logical = BindOptimizerQuery(con, sql, binder);
-		CostBasedOptimizer optimizer(*binder, *con.context);
-		auto physical = optimizer.Optimize(std::move(logical));
-		REQUIRE(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::PERFECT_HASH_GROUP_BY) == 0);
-		REQUIRE(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::HASH_GROUP_BY) == 1);
+	const vector<string> queries {"SELECT k,sum(v) FROM co_sparse GROUP BY k",
+	                              "SELECT k,count(*) FROM co_sparse_legal GROUP BY k",
+	                              "SELECT v,count(DISTINCT k) FROM co_sparse GROUP BY v",
+	                              "SELECT v,count(*) FROM co_sparse GROUP BY GROUPING SETS((v),())"};
+	auto tuples = [](QueryResult &result) {
+		vector<string> rows;
+		for (idx_t row = 0; row < result.Collection().Count(); row++) {
+			string tuple;
+			for (idx_t column = 0; column < result.ColumnCount(); column++) {
+				auto value = result.Collection().GetValue(column, row).ToString();
+				tuple += std::to_string(value.size()) + ":" + value;
+			}
+			rows.push_back(std::move(tuple));
+		}
+		std::sort(rows.begin(), rows.end());
+		return rows;
+	};
+	for (idx_t shape = 0; shape < queries.size(); shape++) {
+		const auto &sql = queries[shape];
+		CAPTURE(sql);
+		auto expected = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		con.BeginTransaction();
+		optional_ptr<PhysicalOperator> fixed;
+		{
+			shared_ptr<Binder> binder;
+			auto logical = BindOptimizerQuery(con, sql, binder);
+			CostBasedOptimizer optimizer(*binder, *con.context);
+			auto physical = optimizer.Optimize(std::move(logical));
+			REQUIRE(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::PERFECT_HASH_GROUP_BY) == 0);
+			REQUIRE(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::HASH_GROUP_BY) ==
+			        (shape == 2 ? 2 : 1));
+			if (shape == 2) {
+				idx_t deduplications = 0;
+				idx_t ordinary_counts = 0;
+				vector<reference<const PhysicalOperator>> nodes {physical->Root()};
+				while (!nodes.empty()) {
+					auto &node = nodes.back().get();
+					nodes.pop_back();
+					if (node.type == PhysicalOperatorType::HASH_GROUP_BY) {
+						const auto &data = node.Cast<PhysicalHashAggregate>().grouped_aggregate_data;
+						deduplications += data.groups.size() == 2 && data.aggregates.empty();
+						if (data.groups.size() == 1 && data.aggregates.size() == 1) {
+							const auto &aggregate = data.aggregates[0]->Cast<BoundAggregateExpression>();
+							REQUIRE_FALSE(aggregate.IsDistinct());
+							ordinary_counts++;
+						}
+					}
+					for (auto &child : node.children) {
+						nodes.push_back(child.get());
+					}
+				}
+				REQUIRE(deduplications == 1);
+				REQUIRE(ordinary_counts == 1);
+			}
+			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+			owner.physical_plan = std::move(physical);
+			owner.properties.always_require_rebind = false;
+			fixed = owner.physical_plan->Root();
+		}
+		con.Commit();
+		auto &config = ClientConfig::GetConfig(*con.context);
+		config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+			REQUIRE(&data.physical_plan->Root() == fixed.get());
+			return PhysicalResultCollector::GetResultCollector(context, data);
+		};
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			auto actual = prepared->Execute();
+			REQUIRE_NO_FAIL(*actual);
+			REQUIRE(actual->GetTypes() == expected->GetTypes());
+			CHECK(tuples(*actual) == tuples(*expected));
+		}
+		config.get_result_collector = nullptr;
 	}
-	con.Rollback();
 }
 
 TEST_CASE("CBO aggregate winners execute fixed and ordered states after search destruction",

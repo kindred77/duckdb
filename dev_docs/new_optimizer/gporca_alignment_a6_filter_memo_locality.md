@@ -1,5 +1,7 @@
 # Task 8 / A6：Memo 输入性质与局部过滤变换
 
+> 后续：[投影省略定价修复](gporca_alignment_a6_projection_omission_cost.md)已恢复过滤 DISTINCT 计划门，当前原CBO DISTINCT为22通过/1失败。下文21/2及投影误计价是本过滤切片的历史诊断与验证纪元；原第431行、AVG及Q16继续开放。
+
 状态：**已形成可评审的实现检查点，完整 A5/A6 未完成**。基线 `42cef4d0796`；[结果与身份](acceptance/artifacts/alignment/a6_filter_memo_locality_v1/result.json)、[原始证据](acceptance/artifacts/alignment/a6_filter_memo_locality_v1/README.md)。最终验证为 `validation_v3`；先前 `validation_v2` 的六个失败完整保留，不能混用源码身份或数字。
 
 ## 原生流程与性质依赖

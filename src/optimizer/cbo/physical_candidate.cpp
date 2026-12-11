@@ -1,3 +1,7 @@
+#include "duckdb/execution/projection_plan.hpp"
+#include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
+#include "duckdb/common/reference_map.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
 #include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
 #include "duckdb/execution/top_key_plan.hpp"
@@ -378,6 +382,12 @@ struct NativePhysicalCandidateProvider::State {
 	mutable idx_t observed_memo_version;
 	mutable idx_t provider_version;
 	mutable unordered_map<idx_t, vector<vector<idx_t>>> unique_sets_cache;
+	struct SelectedLayout {
+		shared_ptr<const CostContext> owner;
+		NativeRuleFragment::InputLayout layout;
+	};
+	mutable reference_map_t<const CostContext, unique_ptr<SelectedLayout>> selected_layouts;
+	shared_ptr<Binder> layout_binder;
 	string default_collation;
 	idx_t perfect_hash_threshold;
 	bool enable_optimizer;
@@ -422,6 +432,7 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		if (observed_memo_version != memo.GetVersion()) {
 			unique_sets_cache.clear();
+			selected_layouts.clear();
 			observed_memo_version = memo.GetVersion();
 			provider_version = NextNativeProviderVersion();
 		}
@@ -2373,6 +2384,89 @@ struct NativePhysicalCandidateProvider::State {
 		}
 	}
 
+	optional<NativeRuleFragment::CopiedNode> CopySelectedLayout(const CostContext &owner, NativeCandidateWork &work,
+	                                                            idx_t depth) {
+		work.Step();
+		if (depth >= 1000 || owner.children.size() != memo.GetChildGroups(owner.expression).size()) {
+			throw InternalException("Invalid selected native layout graph");
+		}
+		vector<NativeRuleFragment::InputLayout> inputs;
+		const auto &groups = memo.GetChildGroups(owner.expression);
+		for (idx_t i = 0; i < owner.children.size(); i++) {
+			work.Step();
+			auto &child = owner.children[i];
+			if (!child || child->key.group != memo.ResolveGroup(groups[i])) {
+				throw InternalException("Selected native layout has a foreign child");
+			}
+			const auto &layout = GetSelectedLayout(child, work, depth + 1);
+			NativeRuleFragment::InputLayout input;
+			input.types = layout.types;
+			for (auto slot : Slots(groups[i], child->key.group, work)) {
+				work.Step();
+				if (slot >= layout.positions.size()) {
+					throw InternalException("Selected native layout lost an output slot");
+				}
+				input.positions.push_back(layout.positions[slot]);
+			}
+			inputs.push_back(std::move(input));
+		}
+		if (!layout_binder) {
+			layout_binder = Binder::CreateBinder(context);
+		}
+		return NativeRuleFragment::CopySelectedNode(memo, owner.expression, inputs, work.budget, *layout_binder,
+		                                            work.mandatory);
+	}
+
+	const NativeRuleFragment::InputLayout &GetSelectedLayout(const shared_ptr<const CostContext> &owner,
+	                                                         NativeCandidateWork &work, idx_t depth) {
+		work.Step();
+		if (depth >= 1000) {
+			throw InvalidInputException("Selected native layout depth limit exceeded");
+		}
+		if (owner->enforcer) {
+			if (owner->children.size() != 1 || !owner->children[0] ||
+			    owner->key.group != owner->children[0]->key.group) {
+				throw InternalException("Selected native layout has an invalid enforcer");
+			}
+			return GetSelectedLayout(owner->children[0], work, depth + 1);
+		}
+		auto found = selected_layouts.find(*owner);
+		if (found != selected_layouts.end()) {
+			return found->second->layout;
+		}
+		auto copied = CopySelectedLayout(*owner, work, depth);
+		if (!copied) {
+			throw NativeCandidateBudgetExhausted();
+		}
+		auto result = make_uniq<SelectedLayout>();
+		result->owner = owner;
+		result->layout.types = copied->plan->types;
+		result->layout.positions = std::move(copied->output_positions);
+		auto inserted = selected_layouts.emplace(*owner, std::move(result));
+		return inserted.first->second->layout;
+	}
+
+	bool OmitsSelectedProjection(const CostContext &owner, NativeCandidateWork &work) {
+		for (auto &expression : memo.GetOperatorSnapshot(owner.expression).GetOperator().expressions) {
+			work.Step();
+			if (expression->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+				return false;
+			}
+		}
+		auto copied = CopySelectedLayout(owner, work, 0);
+		if (!copied) {
+			throw NativeCandidateBudgetExhausted();
+		}
+		auto &projection = copied->plan->Cast<LogicalProjection>();
+		auto &child = *projection.children[0];
+		ColumnBindingResolver resolver(child.GetColumnBindings(), child.types);
+		for (auto &expression : projection.expressions) {
+			work.Step();
+			resolver.VisitExpression(&expression);
+		}
+		return CanOmitNativeProjection(projection, child.types);
+	}
+
 	void FinalizePlanCost(SearchCandidate &candidate, NativePhysicalImplementation implementation,
 	                      double expression_work, const SearchEnvironment &environment, NativeCandidateWork &work) {
 		work.Step();
@@ -2428,6 +2522,11 @@ struct NativePhysicalCandidateProvider::State {
 					units = NativeCandidateAdd(result.cost.inputs[0].local_rows, result.cost.inputs[1].local_rows);
 				}
 				result.cost.extra_cpu_work = MinValue(std::numeric_limits<double>::max(), expression_work * units);
+				if (implementation == NativePhysicalImplementation::PROJECTION &&
+				    OmitsSelectedProjection(owner, work)) {
+					result.cost.operation = CostOperation::PASS_THROUGH;
+					result.cost.extra_cpu_work = 0;
+				}
 				const auto &recipe = *recipes[base.index];
 				vector<BoundOrderByNode> keys;
 				for (auto &key : recipe.enforced_keys) {

@@ -1,0 +1,10 @@
+{
+  "head": "15020607c9145025b8d98a117fc6dd71b25b2a85",
+  "sources": {
+    "test/optimizer/cbo_physical_candidates.cpp": "67e3a7e2393907ce8d598e2f2ade6acb5c213ac035cdeb2f6c66fa275657ac76",
+    "src/optimizer/cbo/physical_candidate.cpp": "9d809b6147add97ac022f95b1634b92c0408b3a4e36b2630756bbd949fdef192",
+    "src/optimizer/cbo/native_rule_fragment.cpp": "40331d6043e24d8ef1fd77f636c49d1910ad96e333d7fd234687f4e1c6de7fff",
+    "src/include/duckdb/optimizer/cbo/native_rule_fragment.hpp": "67a243f0a2fc47fab9e87a021d2c45dc0f95a281947b263896379dc09afd8d1b",
+    "src/execution/physical_plan/plan_projection.cpp": "67748c77398b0f00f904e809a530ed2a1e2d90ddcf95aaba36ee342f7e94e0a4"
+  }
+}

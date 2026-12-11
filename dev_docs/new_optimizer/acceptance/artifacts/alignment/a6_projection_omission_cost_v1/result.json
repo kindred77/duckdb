@@ -1,0 +1,130 @@
+{
+  "baseline_commit": "15020607c9145025b8d98a117fc6dd71b25b2a85",
+  "owned_source_sha256": {
+    "src/include/duckdb/execution/projection_plan.hpp": "fe701c0a513f22781827649832ce85d74423735e60c3da5103b05f7f807317d0",
+    "src/execution/physical_plan/plan_projection.cpp": "f60ca799f41f1cd9951ad4720f23206e2ad1a3c456aa0c417a62b190f17044cb",
+    "src/include/duckdb/optimizer/cbo/native_rule_fragment.hpp": "c4e811442b43c82e2e7bc6b0c76ac8894fecad9730548302434db97943a98fea",
+    "src/optimizer/cbo/native_rule_fragment.cpp": "4d81e8de384662534f307ed0039eff682d4b25de1988fef2f16c33e0d3d1d25d",
+    "src/optimizer/cbo/physical_candidate.cpp": "ff1e001bee5a1360516984f0189e6b26b4cceb5cc72ad3c56a4c14803ba427df",
+    "test/optimizer/cbo_physical_candidates.cpp": "da7f91d95146221d3a6e0c8cc667ac108c7ebb6fad50cc0376cacc24b3806c6a",
+    "test/optimizer/cbo_optimizer.cpp": "800dad879d6ec2cc51f28a2aaed81a48a7e83892f7c6cd13d147771ed7e2d5a6"
+  },
+  "validation": {
+    "source_count": 20535,
+    "runtime_count": 10,
+    "source_runtime_identity_stable": true,
+    "original_work_preserved": true,
+    "scope": "Projection omission native authority and selected-child layouts; not full Tasks8-10 closure",
+    "results": {
+      "focused": {
+        "returncode": 0,
+        "summary": [
+          "ran tests: 8 passed, 0 skipped in 2s"
+        ],
+        "failures": []
+      },
+      "distinct": {
+        "returncode": 1,
+        "summary": [
+          "ran tests: 22 passed, 1 failed, 0 skipped in 9s"
+        ],
+        "failures": [
+          "sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test"
+        ]
+      },
+      "avg": {
+        "returncode": 1,
+        "summary": [
+          "ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+        ],
+        "failures": [
+          "sql:test/optimizer/avg_rewrite_profitability.test"
+        ]
+      },
+      "full_cbo": {
+        "returncode": 1,
+        "summary": [
+          "ran tests: 723 passed, 1 failed, 0 skipped in 187s"
+        ],
+        "failures": [
+          "cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root"
+        ]
+      }
+    },
+    "prior_production_epoch_results": {
+      "focused": {
+        "returncode": 0,
+        "summary": [
+          "ran tests: 65 passed, 0 skipped in 68s"
+        ],
+        "failures": []
+      },
+      "public": {
+        "returncode": 0,
+        "summary": [
+          "ran tests: 5 passed, 0 skipped in 2s"
+        ],
+        "failures": []
+      },
+      "warnings_as_errors": {
+        "returncode": 0,
+        "summary": [
+          "ran tests: 5 passed, 0 skipped in 2s"
+        ],
+        "failures": []
+      },
+      "verify_serializer": {
+        "returncode": 0,
+        "summary": [
+          "ran tests: 5 passed, 0 skipped in 2s"
+        ],
+        "failures": []
+      },
+      "disable_optimizer": {
+        "returncode": 0,
+        "summary": [
+          "ran tests: 5 passed, 0 skipped in 1s"
+        ],
+        "failures": []
+      },
+      "verification_projection": {
+        "returncode": 0,
+        "summary": [
+          "ran tests: 5 passed, 0 skipped in 3s"
+        ],
+        "failures": []
+      },
+      "verify_column_bindings": {
+        "returncode": 0,
+        "summary": [
+          "ran tests: 5 passed, 0 skipped in 2s"
+        ],
+        "failures": []
+      },
+      "native_default": {
+        "returncode": 0,
+        "summary": [
+          "ran tests: 24 passed, 0 skipped in 5s"
+        ],
+        "failures": []
+      }
+    },
+    "prior_epoch": "validation",
+    "epoch_source_delta": [
+      "test/optimizer/cbo_optimizer.cpp"
+    ],
+    "epoch_runtime_delta": [
+      "build/reldebug/test/extension/duckdb_tests.duckdb_extension"
+    ]
+  },
+  "red": "red_tests: six actual failed checks for physical omission still priced, zero and normal optional budgets; reversals and same fixed physical graph replays pass",
+  "controls": "Five output forms times original/reversed canonical child times two budgets: twenty constructions and forty complete typed INTEGER/NULL fixed graph executions after destroying Memo and provider. Reversed aliases intentionally use seed selection to preserve the noncanonical physical child; ordinary cases run full physical optimization. Exact collation, bound slot, arity and native metadata/computation cost controls remain.",
+  "tool_errors_excluded": [
+    "Initial formatter missing black in system Python; use existing /tmp/cbo-format-runtime/bin/python. Missing -y invocation exited without mutation.",
+    "green_build2 intentionally stopped SIGTERM before applying official formatting; no thermal abort or test failure.",
+    "First green generic contract expected VECTOR_PROJECTION for now-omitted identity shape4; precise native graph and CPU proof supported updating only that expected operation."
+  ],
+  "scope": "Native bound projection omission is shared by physical factory and CBO finalization. Existing one-node fragment layout machinery consumes actual selected children; query-local cache retains immutable selected graph owners and clears on Memo version changes. Only omitted projection extra work becomes zero; no cost coefficients, rule set, budgets, forced winners or hard resource proof changed.",
+  "adjacent_eligibility_control": "Prior full epoch722PASS2FAIL included old exactoneHASH expectation for sparse DISTINCT. Explicit two-key dedup/noaggregates plus ordinary nonDISTINCT grouping and eight complete fixed graph replays now prove the legal two-HASH selection; noPERFECT restriction remains. Production sources unchanged between epochs; only C++ bundle rebuilt, SQL/default/config results remain attributed to their original epoch.",
+  "remaining": "Full Tasks8-10, all families/rules/entries, original open Q16/DISTINCT/AVG gates as recorded, empirical timing/heldout/peak calibration, independent committed-tree build and final whole-goal review remain required."
+}

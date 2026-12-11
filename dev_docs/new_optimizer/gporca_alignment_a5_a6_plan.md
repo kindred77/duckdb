@@ -1,5 +1,8 @@
 # A5/A6 Implementation Plan
 
+> [原生投影省略与固定子计划计价](gporca_alignment_a6_projection_omission_cost.md)已修复：定价与物理工厂共用原生省略条件，消费选定孩子的实际列布局；换序、重复列、常量、计算及 collation 控制保持。首纪元65项控制、公共SQL默认/五配置及24项默认聚合通过；最终纪元8项控制通过，完整CBO **723 passed, 1 failed, 0 skipped in 187s**。过滤 DISTINCT 原计划门恢复通过，原CBO DISTINCT为 **22通过/1失败**；原第431行、AVG第38行、Q16及完整A5/A6继续开放。
+
+
 > [不透明输入语义边界](gporca_alignment_a6_opaque_input.md)已移除片段中的假空表载体，布局输入不能伪造零基数或成为物理计划。八种SQL形态16次导出执行、33项控制及五份SQL的默认/五配置通过；切片纪元完整CBO **710通过/1失败、0跳过**，Q16搜索完成门及原DISTINCT/AVG计划门继续保留。关系过滤的局部依赖和原生性质输入仍待完成，不据此关闭Task8–10或A5/A6。
 
 
@@ -271,7 +274,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 ## Task 10 — A6：原生成本校准与最终审计
 
-- [ ] 优先修复原生恒等投影已被物理构造省略、但 VECTOR_PROJECTION 仍计价的缺口；当前过滤 DISTINCT 的完整搜索与四候选构造/逻辑结果已核对，原计划门由22/1回退为21/2，保留失败。复用原生省略条件并验证选定孩子布局/类型，保留真实重排/常量/计算成本，不调系数或强选算法。见[当前诊断](gporca_alignment_a6_filter_memo_locality.md)。
+- [x] 修复原生恒等投影省略与固定子计划计价的一致性，覆盖实际换序别名、列数/类型/collation、重复列、常量/计算及固定物理图执行；过滤 DISTINCT 原计划门已恢复通过。见[结果](gporca_alignment_a6_projection_omission_cost.md)。本项不关闭其余成本校准、Q16 或 Task 8–10。
 
 - [ ] LIMITED_DISTINCT 的实际停止位置、分布偏斜和原生峰值测量；核对固定 STRUCT 分组向量的子分配及 global/local 状态描述，不能把当前分量预估当成已校准峰值。
 
