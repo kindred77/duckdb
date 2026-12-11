@@ -3012,3 +3012,194 @@ TEST_CASE("Retired Base cleanup never treats a false existence probe as proof th
 		REQUIRE(WalProcessValue(*reopened.CaptureSnapshot(), initial.table, 1) == 100);
 	}
 }
+
+TEST_CASE(
+    "Repeated Base maintenance preserves historical snapshots and reclaims each released generation in bounded calls",
+    "[rocks_base_history_generations][rocks_reclamation]") {
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &fs = FileSystem::GetFileSystem(*host.instance);
+	const auto root = TestCreatePath("base-history-generations");
+	StorageOptions options;
+	options.rowgroup_max_rows = 8;
+	TableId table;
+	vector<BaseFileRef> generations;
+	RowGroupId final_group;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		table = Seed(domain);
+		{
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk data;
+			Rows(data, manager.GetBufferAllocator(), {{1, 10}, {2, 20}, {3, 30}});
+			insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		FlushBase(domain, table);
+		auto oldest = domain.CaptureSnapshot();
+		generations.push_back(oldest->BaseFiles(table, 1, 1).at(0));
+		unique_ptr<StorageSnapshot> middle;
+		for (uint32_t round = 1; round <= 32; ++round) {
+			CAPTURE(round);
+			const auto target = *domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+			{
+				auto update = domain.Begin();
+				update->BeginStatement();
+				DataChunk value;
+				value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+				FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(100 + round);
+				update->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+				if (round == 1) {
+					const auto erased = *oldest->Lookup(table, 1, EncodePrimaryKey(int64_t(2)));
+					DataChunk empty;
+					update->Stage(table, 1, MutationKind::DELETE, empty, {}, {&erased, 1});
+				}
+				update->FinishStatement();
+				REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+			}
+			const bool relocate = round % 2 != 0;
+			{
+				auto maintenance = domain.Begin();
+				maintenance->BeginStatement();
+				if (relocate) {
+					const std::array<RowGroupId, 1> groups {target.location.row_group_id};
+					REQUIRE(maintenance->StageBaseRelocation(table, 1, groups).files == 1);
+				} else {
+					REQUIRE(maintenance
+					            ->StageCompaction(table, 1, target.location.row_group_id,
+					                              CompactionOptions {CompactionMode::kRewriteRows})
+					            .row_rewrites == 1);
+				}
+				maintenance->FinishStatement();
+				REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
+			}
+			{
+				auto view = domain.CaptureSnapshot();
+				const auto current = view->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location;
+				REQUIRE((current.row_group_id == target.location.row_group_id) == relocate);
+				REQUIRE(current.ordinal == target.location.ordinal);
+				final_group = current.row_group_id;
+				const auto file = view->BaseFiles(table, 1, final_group).at(0);
+				REQUIRE(file.object_id != generations.back().object_id);
+				generations.push_back(file);
+				const auto rows =
+				    view->Read(table, 1, final_group, 0, view->RowGroup(table, 1, final_group).row_count, BOTH, true);
+				REQUIRE(rows.data.size() == 2);
+				REQUIRE((rows.metrics.delta_records > 0) == relocate);
+				REQUIRE(WalProcessValue(*view, table, 1) == 100 + round);
+				REQUIRE(WalProcessValue(*view, table, 3) == 30);
+				REQUIRE_FALSE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(2))));
+				REQUIRE(view->GetPendingBaseBytes() == 0);
+			}
+			REQUIRE(domain.Reclaim(1) == 0);
+			if (round == 16) {
+				middle = domain.CaptureSnapshot();
+			}
+		}
+		auto check_files = [&](idx_t first) {
+			std::set<string> expected;
+			uint64_t expected_bytes = 0;
+			for (idx_t i = first; i < generations.size(); ++i) {
+				expected.insert(generations[i].relative_locator);
+				expected_bytes += generations[i].file_size;
+			}
+			uint64_t physical_bytes = 0;
+			idx_t physical_files = 0;
+			const auto base = fs.JoinPath(root, "base");
+			REQUIRE(fs.ListFiles(base, [&](const string &name, bool directory) {
+				REQUIRE_FALSE(directory);
+				const auto path = fs.JoinPath(base, name);
+				REQUIRE(expected.erase(fs.JoinPath("base", name)) == 1);
+				physical_bytes += fs.GetFileSize(*fs.OpenFile(path, FileFlags::FILE_FLAGS_READ));
+				++physical_files;
+			}));
+			REQUIRE(expected.empty());
+			REQUIRE(physical_files == generations.size() - first);
+			REQUIRE(physical_bytes == expected_bytes);
+			auto view = domain.CaptureSnapshot();
+			auto cursor = view->OpenBaseFileScan();
+			idx_t retired = 0, live = 0;
+			uint64_t recorded_bytes = 0;
+			while (const auto file = cursor->Next()) {
+				recorded_bytes += file->reference.file_size;
+				if (file->references) {
+					++live;
+					REQUIRE(file->references == 1);
+					REQUIRE(file->reference.object_id == generations.back().object_id);
+				} else {
+					++retired;
+				}
+			}
+			REQUIRE(live == 1);
+			REQUIRE(retired == generations.size() - first - 1);
+			REQUIRE(recorded_bytes == physical_bytes);
+		};
+		auto reclaim = [&] {
+			idx_t count = 0;
+			for (idx_t calls = 0; calls < 2 * generations.size() + 4 && count < 16; ++calls) {
+				const auto step = domain.Reclaim(1);
+				REQUIRE(step <= 1);
+				count += step;
+			}
+			REQUIRE(count == 16);
+		};
+		check_files(0);
+		REQUIRE(WalProcessValue(*oldest, table, 1) == 10);
+		REQUIRE(WalProcessValue(*oldest, table, 2) == 20);
+		REQUIRE(WalProcessValue(*oldest, table, 3) == 30);
+		REQUIRE(WalProcessValue(*middle, table, 1) == 116);
+		REQUIRE_FALSE(middle->Lookup(table, 1, EncodePrimaryKey(int64_t(2))));
+		oldest.reset();
+		reclaim();
+		check_files(16);
+		REQUIRE(WalProcessValue(*middle, table, 1) == 116);
+		REQUIRE(WalProcessValue(*middle, table, 3) == 30);
+		middle.reset();
+		reclaim();
+		check_files(32);
+		REQUIRE(domain.Reclaim(1) == 0);
+		REQUIRE_FALSE(domain.NeedsRecovery());
+	}
+	StorageDomain reopened(fs, manager, root, 1, options);
+	REQUIRE(reopened.Reclaim(1) == 0);
+	REQUIRE(reopened.CaptureSnapshot()->BaseFiles(table, 1, final_group).at(0).object_id ==
+	        generations.back().object_id);
+	REQUIRE(WalProcessValue(*reopened.CaptureSnapshot(), table, 1) == 132);
+	REQUIRE(WalProcessValue(*reopened.CaptureSnapshot(), table, 3) == 30);
+	REQUIRE_FALSE(reopened.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(2))));
+	{
+		const auto target = *reopened.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+		auto update = reopened.Begin();
+		update->BeginStatement();
+		DataChunk value;
+		value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+		FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(133);
+		update->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+		update->FinishStatement();
+		REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+	}
+	{
+		auto maintenance = reopened.Begin();
+		maintenance->BeginStatement();
+		REQUIRE(maintenance->StageCompaction(table, 1, final_group, CompactionOptions {CompactionMode::kRewriteRows})
+		            .row_rewrites == 1);
+		maintenance->FinishStatement();
+		REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
+	}
+	REQUIRE(reopened.Reclaim(1) == 1);
+	REQUIRE(reopened.Reclaim(1) == 0);
+	for (const auto &file : generations) {
+		REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, file.relative_locator)));
+	}
+	const auto view = reopened.CaptureSnapshot();
+	const auto current = view->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location;
+	REQUIRE(current.row_group_id > final_group);
+	REQUIRE(current.ordinal == 0);
+	REQUIRE(view->GetPendingBaseBytes() == 0);
+	REQUIRE(WalProcessValue(*view, table, 1) == 133);
+	REQUIRE(WalProcessValue(*view, table, 3) == 30);
+	REQUIRE_FALSE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(2))));
+	REQUIRE_FALSE(reopened.NeedsRecovery());
+}
