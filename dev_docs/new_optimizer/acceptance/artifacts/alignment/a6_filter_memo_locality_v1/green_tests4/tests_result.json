@@ -1,0 +1,16 @@
+{
+  "command": [
+    "build/reldebug/test/unittest",
+    "--workers",
+    "1",
+    "--max-retries",
+    "0",
+    "--max-threads",
+    "2",
+    "[cbo_filter_locality],test/optimizer/cbo/filter_region.test,test/optimizer/cbo/native_ungrouped_distinct.test"
+  ],
+  "before_cpu_c": 48.0,
+  "thermal_abort": false,
+  "returncode": 1,
+  "after_cpu_c": 42.0
+}

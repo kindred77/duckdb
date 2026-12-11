@@ -1,0 +1,30 @@
+[1/2] Building CXX object test/optimizer/CMakeFiles/test_cbo_memo.dir/ub_test_cbo_memo.cpp.o
+FAILED: [code=1] test/optimizer/CMakeFiles/test_cbo_memo.dir/ub_test_cbo_memo.cpp.o 
+/usr/bin/c++ -DDUCKDB_BUILD_LIBRARY -DDUCKDB_HAVE_FDATASYNC=1 -DDUCKDB_MAJOR_VERSION=2 -DDUCKDB_MINOR_VERSION=1 -DDUCKDB_PATCH_VERSION=0 -I/home/kindred/mywork/projects/cpp/duckdb/test/include -I/home/kindred/mywork/projects/cpp/duckdb/src/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fsst -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fmt/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/hyperloglog -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fastpforlib -I/home/kindred/mywork/projects/cpp/duckdb/third_party/skiplist -I/home/kindred/mywork/projects/cpp/duckdb/third_party/ska_sort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fast_float -I/home/kindred/mywork/projects/cpp/duckdb/third_party/re2 -I/home/kindred/mywork/projects/cpp/duckdb/third_party/miniz -I/home/kindred/mywork/projects/cpp/duckdb/third_party/utf8proc/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/concurrentqueue -I/home/kindred/mywork/projects/cpp/duckdb/third_party/pcg -I/home/kindred/mywork/projects/cpp/duckdb/third_party/pdqsort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/tdigest -I/home/kindred/mywork/projects/cpp/duckdb/third_party/mbedtls/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/httplib -I/home/kindred/mywork/projects/cpp/duckdb/third_party/jaro_winkler -I/home/kindred/mywork/projects/cpp/duckdb/third_party/vergesort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/yyjson/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/zstd/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/jemalloc/include -I/home/kindred/mywork/projects/cpp/duckdb/test/../third_party/catch -I/home/kindred/mywork/projects/cpp/duckdb/test/../third_party/sqlite/include -I/home/kindred/mywork/projects/cpp/duckdb/test/extension/debug_fs/include -DDUCKDB_ENABLE_JEMALLOC -O3 -DNDEBUG -ffunction-sections -fdata-sections -O3 -DNDEBUG   -g -std=c++17 -fPIC -fdiagnostics-color=always -MD -MT test/optimizer/CMakeFiles/test_cbo_memo.dir/ub_test_cbo_memo.cpp.o -MF test/optimizer/CMakeFiles/test_cbo_memo.dir/ub_test_cbo_memo.cpp.o.d -o test/optimizer/CMakeFiles/test_cbo_memo.dir/ub_test_cbo_memo.cpp.o -c /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/ub_test_cbo_memo.cpp
+In file included from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/ub_test_cbo_memo.cpp:2:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp: In function ‘void ____C_A_T_C_H____T_E_S_T____235()’:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:666:9: error: ‘NativeBindingCursor’ was not declared in this scope
+  666 |         NativeBindingCursor excluded(memo, circular, MemoPattern::CreateFilterRegionPattern(), budget);
+      |         ^~~~~~~~~~~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:667:21: error: aggregate ‘duckdb::MemoBinding binding’ has incomplete type and cannot be defined
+  667 |         MemoBinding binding;
+      |                     ^~~~~~~
+In file included from /home/kindred/mywork/projects/cpp/duckdb/test/include/catch.hpp:11,
+                 from /home/kindred/mywork/projects/cpp/duckdb/test/include/test_exception_matcher.hpp:3,
+                 from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:10:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:668:15: error: ‘excluded’ was not declared in this scope
+  668 |         CHECK(excluded.Next(binding) == MemoBindingResult::EXHAUSTED);
+      |               ^~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:668:41: error: ‘MemoBindingResult’ has not been declared
+  668 |         CHECK(excluded.Next(binding) == MemoBindingResult::EXHAUSTED);
+      |                                         ^~~~~~~~~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:668:41: error: ‘MemoBindingResult’ has not been declared
+  668 |         CHECK(excluded.Next(binding) == MemoBindingResult::EXHAUSTED);
+      |                                         ^~~~~~~~~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:668:15: error: ‘excluded’ was not declared in this scope
+  668 |         CHECK(excluded.Next(binding) == MemoBindingResult::EXHAUSTED);
+      |               ^~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:668:41: error: ‘MemoBindingResult’ has not been declared
+  668 |         CHECK(excluded.Next(binding) == MemoBindingResult::EXHAUSTED);
+      |                                         ^~~~~~~~~~~~~~~~~
+ninja: build stopped: subcommand failed.

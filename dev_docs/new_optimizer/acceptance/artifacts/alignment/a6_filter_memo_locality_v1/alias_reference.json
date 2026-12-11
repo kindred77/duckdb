@@ -1,0 +1,12 @@
+{
+  "kind": "Current local reference bytes; not proof of unmodified upstream or replacement of historical A0 reference identity",
+  "head": "af834b1187d219fbdaffe86ffe7f35c1d03c6a23",
+  "sha256": {
+    "optimizer/libgpopt/src/search/CMemo.cpp": "b2c8df38424f105170ebf570557ebb44b0f2a7b8db41b4992371a32ca1efc039",
+    "optimizer/libgpopt/src/search/CGroup.cpp": "4995b5954bb24ed5f9ed9097bac50f536cde6bb5fd389520a4a54b05c6f7a1e6",
+    "optimizer/libgpopt/src/search/CGroupExpression.cpp": "8acb20c361421489b29eabbca4a689eef08653a3cd346fa9f17e0b9ca03c345a",
+    "optimizer/libgpopt/src/search/CBinding.cpp": "08154f419e9a33e69a39805056c819a35ceae3e152f673d00f4778b85a4f41f4",
+    "optimizer/libgpopt/src/engine/CEngine.cpp": "e5914f3a5499931b280008d8f4cab9def0f9f8abd6b4c5a5d27c7e666ca2bcba"
+  },
+  "usage": "Responsibilities for duplicate groups, direct circular logical dependencies, finite binding/statistics/implementation; no GPOS/operator dependency copied"
+}

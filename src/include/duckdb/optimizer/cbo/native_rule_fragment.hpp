@@ -29,6 +29,7 @@ public:
 	                                                      ExtractNodeCallback on_extract = {},
 	                                                      ExtractLayoutCallback on_layout = {});
 	unique_ptr<LogicalOperator> &GetPlan();
+	optional<GroupId> GetInputGroup(const LogicalOperator &input) const;
 	const vector<ColumnBinding> &GetOutputBindings() const;
 	const vector<idx_t> &GetOutputMapping() const;
 	optional<NativeCandidatePlan> CreateCandidatePlan();

@@ -1,0 +1,22 @@
+{
+  "status": "OPEN: new CBO plan-ranking regression, not waived",
+  "gate": "test/sql/aggregate/distinct/rewrite/distinct_ungrouped_filter_plan.test:13",
+  "previous_distinct_counts": {
+    "passed": 22,
+    "failed": 1
+  },
+  "current_distinct_counts": {
+    "passed": 21,
+    "failed": 2
+  },
+  "search_completed": true,
+  "optional_work": 28910,
+  "selected_cost_approx": 35.0176,
+  "dedup_count_star_cost_approx": 35.0254,
+  "cost_precision": "six significant digits printed by the current-ABI probe; not elapsed time",
+  "coverage": "Four actual costed root alternatives exist; all four logical exports return one BIGINT value 2 with reoptimization disabled",
+  "native_construction": "All four frozen native recipe graphs build with exactly one physical PROJECTION; the explicit dedup logical graph has two additional identity projections, while the model charges two units each",
+  "source": "src/execution/physical_plan/plan_projection.cpp identity omission; src/optimizer/cbo/physical_candidate.cpp VECTOR_PROJECTION pricing",
+  "next": "Share native projection omission with pricing after validating selected child layout/types; use PASS_THROUGH for physically omitted projections, preserve real permutations/constants/computations, then rerun original gates. No forced plan, coefficient tweak or removed assertion.",
+  "limits": "Logical exports and fixed recipe construction are not new physical execution/timing/peak-memory evidence"
+}

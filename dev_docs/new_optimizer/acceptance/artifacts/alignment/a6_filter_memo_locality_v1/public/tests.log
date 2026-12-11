@@ -1,0 +1,120 @@
+config: test_flags=--max-threads 2, patterns=['test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test'], workers=1, retry=0, max_retries=0, batch_size=5, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m sql:test/optimizer/cbo/filter_region.test
+test/optimizer/cbo/filter_region.test:54
+    [90m51[0m  statement ok
+    [90m52[0m  INSERT INTO cfr_s VALUES('a'),('bad'),(NULL);
+    [90m53[0m  
+  [31m>[0m [90m54[0m  query T
+    [90m55[0m  SELECT * FROM (SELECT s COLLATE NOCASE s FROM cfr_s INTERSECT ALL SELECT 'A' COLLATE NOCASE) t WHERE hex(s)=hex('A');
+    [90m56[0m  ----
+
+1. test/optimizer/cbo/filter_region.test:54
+================================================================================
+Query unexpectedly failed (test/optimizer/cbo/filter_region.test:54)
+ (test/optimizer/cbo/filter_region.test:54)!
+================================================================================
+SELECT * FROM (SELECT s COLLATE NOCASE s FROM cfr_s INTERSECT ALL SELECT 'A' COLLATE NOCASE) t WHERE hex(s)=hex('A');
+================================================================================
+Actual result:
+================================================================================
+INTERNAL Error: Native filter property requested an incompatible group column type
+
+Stack Trace:
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0x69836d) [0x7b686829836d]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0x6983e8) [0x7b68682983e8]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0x69a495) [0x7b686829a495]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0x20c6cf) [0x7b6867e0c6cf]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0xc63f76) [0x7b6868863f76]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0xe0c506) [0x7b6868a0c506]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0xe0d16d) [0x7b6868a0d16d]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0xe0cee0) [0x7b6868a0cee0]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0xc6376a) [0x7b686886376a]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0xc63d99) [0x7b6868863d99]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0xc777c3) [0x7b68688777c3]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0xc8c2cc) [0x7b686888c2cc]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0xc31473) [0x7b6868831473]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0xc316bf) [0x7b68688316bf]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0xcc4929) [0x7b68688c4929]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0xcc553c) [0x7b68688c553c]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0xc423d3) [0x7b68688423d3]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0xccf6e3) [0x7b68688cf6e3]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0xcd0694) [0x7b68688d0694]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0xcd236e) [0x7b68688d236e]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0xcd38e3) [0x7b68688d38e3]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0xcd436a) [0x7b68688d436a]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0x8c504f) [0x7b68684c504f]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0x8c5b8a) [0x7b68684c5b8a]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0x8cb6ea) [0x7b68684cb6ea]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0x8d19e5) [0x7b68684d19e5]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0x8d235e) [0x7b68684d235e]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0x8d6f8f) [0x7b68684d6f8f]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0x8d7706) [0x7b68684d7706]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0x291968e) [0x7b686a51968e]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0x291dc84) [0x7b686a51dc84]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0x2918be6) [0x7b686a518be6]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0x29191d9) [0x7b686a5191d9]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0x2922026) [0x7b686a522026]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0x2924b0a) [0x7b686a524b0a]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0x2925063) [0x7b686a525063]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0x2925aa6) [0x7b686a525aa6]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension(+0x28ee2dd) [0x7b686a4ee2dd]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb(duckdb::TableScanGlobalSourceState::TableScanGlobalSourceState(duckdb::ClientContext&, duckdb::PhysicalTableScan const&)+0x4b2) [0x5f3b4b799252]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb(duckdb::PhysicalTableScan::GetGlobalSourceState(duckdb::ClientContext&) const+0x32) [0x5f3b4b799872]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb(duckdb::PhysicalOperator::GetGlobalSourceState(duckdb::ClientContext&, duckdb::OperatorPartitionInfo const&) const+0x23) [0x5f3b4b851a03]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb(duckdb::Pipeline::ResetSource(bool)+0xe6) [0x5f3b4ba2b396]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb(duckdb::Executor::ScheduleEventsInternal(duckdb::ScheduleEventData&)+0x425) [0x5f3b4ba2bc75]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb(duckdb::Executor::InitializeInternal(duckdb::PhysicalOperator&)+0x70c) [0x5f3b4ba2e4bc]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb(duckdb::ClientContext::SubmitPreparedStatementInternal(duckdb::ClientContextLock&, duckdb::shared_ptr<duckdb::PreparedStatementData, true>, duckdb::QueryParameters const&)+0x620) [0x5f3b4b9d14a0]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb(duckdb::ClientContext::SubmitStatementInternal(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&)+0x1d8) [0x5f3b4b9d04d8]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb(duckdb::ClientContext::SubmitStatement(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&, bool, duckdb::ClientContext::Retention)+0x5f5) [0x5f3b4b9d6e45]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb(duckdb::ClientContext::SubmitInternal(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&, bool, duckdb::ClientContext::Retention)+0x7e) [0x5f3b4b9d77be]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb(duckdb::ClientContext::Query(duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&)+0x110) [0x5f3b4b9dbf40]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb(duckdb::ClientContext::Query(duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::shared_ptr<duckdb::ResultFormat, true>)+0x5e) [0x5f3b4b9dc13e]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb(duckdb::Connection::Query(duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::shared_ptr<duckdb::ResultFormat, true>)+0x52) [0x5f3b4b9dc1e2]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb(duckdb_shell::ShellState::ExecuteStatement(duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>)+0x221) [0x5f3b49fe17b1]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb(duckdb_shell::ShellState::ExecuteSQL(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x22a) [0x5f3b49ff05ca]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb(duckdb_shell::ShellState::RunOneSqlLine(duckdb_shell::InputMode, char*)+0x88) [0x5f3b49ff1cd8]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb(duckdb_shell::ShellState::ProcessInput(duckdb_shell::InputMode)+0x6d6) [0x5f3b49ff25c6]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb(RunShell(int, char const**)+0xee8) [0x5f3b49ff3e78]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb(main+0x39) [0x5f3b49fd1789]
+/lib/x86_64-linux-gnu/libc.so.6(+0x2a1ca) [0x7b6a3402a1ca]
+/lib/x86_64-linux-gnu/libc.so.6(__libc_start_main+0x8b) [0x7b6a3402a28b]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb(_start+0x25) [0x5f3b49fd1d55]
+
+This error signals an assertion failure within DuckDB. This usually occurs due to unexpected conditions or errors in the program's logic.
+For more information, see https://duckdb.org/docs/current/dev/internal_errors
+================================================================
+error: [31mFAIL[0m sql:test/optimizer/cbo/native_ungrouped_distinct.test
+test/optimizer/cbo/native_ungrouped_distinct.test:24
+    [90m21[0m  ----
+    [90m22[0m  3   2   5
+    [90m23[0m  
+  [31m>[0m [90m24[0m  query III
+    [90m25[0m  SELECT count(DISTINCT x) FILTER(WHERE keep),
+    [90m26[0m         count(DISTINCT x) FILTER(WHERE NOT keep),
+    [90m27[0m         count(DISTINCT x) FILTER(WHERE keep IS NULL) FROM ungrouped_distinct_inputs
+
+2. test/optimizer/cbo/native_ungrouped_distinct.test:24
+================================================================================
+Query unexpectedly failed (test/optimizer/cbo/native_ungrouped_distinct.test:24)
+ (test/optimizer/cbo/native_ungrouped_distinct.test:24)!
+================================================================================
+SELECT count(DISTINCT x) FILTER(WHERE keep),
+       count(DISTINCT x) FILTER(WHERE NOT keep),
+       count(DISTINCT x) FILTER(WHERE keep IS NULL) FROM ungrouped_distinct_inputs;
+================================================================================
+Actual result:
+================================================================================
+Invalid Input Error: Memo merge would create a cycle
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"sql:test/optimizer/cbo/filter_region.test","sql:test/optimizer/cbo/join_types.test","sql:test/optimizer/cbo/native_aggregate_rewrites.test","sql:test/optimizer/cbo/native_grouped_distinct.test","sql:test/optimizer/cbo/native_ungrouped_distinct.test"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 3 passed, 2 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"sql:test/optimizer/cbo/filter_region.test","sql:test/optimizer/cbo/native_ungrouped_distinct.test"'

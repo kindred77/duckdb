@@ -1,0 +1,13 @@
+[1/13] Building CXX object src/optimizer/pushdown/CMakeFiles/duckdb_optimizer_pushdown.dir/ub_duckdb_optimizer_pushdown.cpp.o
+[2/13] Linking CXX static library src/libduckdb_static.a
+[3/13] Linking CXX shared library src/libduckdb.so
+[4/13] Building CXX object test/optimizer/CMakeFiles/test_cbo_rules.dir/ub_test_cbo_rules.cpp.o
+[5/13] Building CXX object test/optimizer/CMakeFiles/test_cbo_native_rules.dir/ub_test_cbo_native_rules.cpp.o
+[6/13] Building CXX object test/optimizer/CMakeFiles/test_cbo_search_engine.dir/ub_test_cbo_search_engine.cpp.o
+[7/13] Linking CXX shared library extension/test/test.duckdb_extension
+[8/13] Linking CXX executable test/block_allocator_fault_injection
+[9/13] Linking CXX executable duckdb
+[10/13] Linking CXX shared library test/extension/loadable_extension_demo.duckdb_extension
+[11/13] Linking CXX shared library test/extension/duckdb_tests.duckdb_extension
+[12/13] Linking CXX shared library test/extension/explicit_extension_schema_alias.duckdb_extension
+[13/13] Linking CXX shared library test/extension/loadable_extension_demo_double.duckdb_extension

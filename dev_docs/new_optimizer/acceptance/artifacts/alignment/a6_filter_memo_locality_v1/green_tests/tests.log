@@ -1,0 +1,67 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_filter_locality]'], workers=1, retry=0, max_retries=0, batch_size=3, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Local filter closure retains the native full region transformations on small candidate spaces
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:5955
+    [90m5952[0m  NativeRuleRegistry registry;
+    [90m5953[0m  RegisterNativeFilterRules(registry);
+    [90m5954[0m  NativeRuleSearch local(optimizer, memo, budget, registry);
+  [31m>[0m [90m5955[0m  REQUIRE(local.Explore(root) == SchedulerResult::COMPLETED);
+    [90m5956[0m  const auto closed_version = memo.GetVersion();
+    [90m5957[0m  NativeRuleRegistry oracle;
+    [90m5958[0m  NativeRuleDefinition full;
+local.Explore(root) == SchedulerResult::COMPLETED
+{"exception_type":"Invalid Input","exception_message":"Memo merge would create a cycle"}
+SELECT l.k FROM (SELECT k FROM closure_l) l SEMI JOIN (SELECT k FROM closure_r WHERE k>=8) r ON l.k=r.k WHERE l.k<10
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:6048
+    [90m6045[0m      oracle.RegisterRule(std::move(full));
+    [90m6046[0m      NativeRuleSearch reference(optimizer, memo, budget, oracle);
+    [90m6047[0m      REQUIRE(reference.Explore(root) == SchedulerResult::COMPLETED);
+  [31m>[0m [90m6048[0m      CHECK(memo.GetVersion() == closed_version);
+    [90m6049[0m      con.Rollback();
+    [90m6050[0m  }
+16 == 12
+SELECT k FROM closure_l WHERE k>=8 INTERSECT ALL SELECT k FROM closure_r
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:5955
+    [90m5952[0m  NativeRuleRegistry registry;
+    [90m5953[0m  RegisterNativeFilterRules(registry);
+    [90m5954[0m  NativeRuleSearch local(optimizer, memo, budget, registry);
+  [31m>[0m [90m5955[0m  REQUIRE(local.Explore(root) == SchedulerResult::COMPLETED);
+    [90m5956[0m  const auto closed_version = memo.GetVersion();
+    [90m5957[0m  NativeRuleRegistry oracle;
+    [90m5958[0m  NativeRuleDefinition full;
+local.Explore(root) == SchedulerResult::COMPLETED
+{"exception_type":"Invalid Input","exception_message":"Memo merge would create a cycle"}
+SELECT k FROM (SELECT k FROM closure_l EXCEPT ALL SELECT k FROM closure_r WHERE k<8) q WHERE k<10
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Memo filter properties track equivalent alternatives and raw output mappings without publishing partial facts
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:5908
+    [90m5905[0m  NativeFilterProperties retry(optimizer, memo, budget);
+    [90m5906[0m  {
+    [90m5907[0m      SearchBudget::WorkScope scope(budget, 3);
+  [31m>[0m [90m5908[0m      CHECK_THROWS_AS(retry.CollectGuaranteedFilters(root, key, filters), SearchBudget::WorkLimitReached);
+    [90m5909[0m  }
+    [90m5910[0m  CHECK(filters.empty());
+    [90m5911[0m  REQUIRE(retry.CollectGuaranteedFilters(root, key, filters));
+{Unknown expression after the reported line}
+{"exception_type":"INTERNAL","exception_message":"Attempted to dereference unique_ptr that is NULL!","stack_trace_pointers":"99610547343165;99610547343288;99610547359541;99610523249325;99610533807204;130776770471227;130776779227530;130776779372435;130776779456273;130776779513391;130776779515742;130776779518518;130771927882129;99610551239554;99610551241122;99610551995187;99610553934998;99610553937269;99610553947580;99610553566624;99610553562584;99610553589573;99610553591998;99610553610304;99610553610814;99610553610978;99610526373281;99610526434234;99610526440136;99610526442422;99610526448744;99610526307705;130779950784970;130779950785163;99610526309189"}
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 4):
+
+[0/3] (0%): Relation filter matching factors independent grandchild alternatives and retains inferred constraints
+[1/3] (33%): Relation filter matching factors independent grandchild alternatives and retains inferred constraints took 0.032s
+[2/3] (66%): Memo filter properties track equivalent alternatives and raw output mappings without publishing partial facts took 0.036s
+[3/3] (100%): Local filter closure retains the native full region transformations on small candidate spaces took 0.147s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Local filter closure retains the native full region transformations on small candidate spaces","cpp:duckdb_tests:Memo filter properties track equivalent alternatives and raw output mappings without publishing partial facts","cpp:duckdb_tests:Relation filter matching factors independent grandchild alternatives and retains inferred constraints"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 1 passed, 2 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Local filter closure retains the native full region transformations on small candidate spaces","cpp:duckdb_tests:Memo filter properties track equivalent alternatives and raw output mappings without publishing partial facts"'

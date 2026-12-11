@@ -500,6 +500,16 @@ unique_ptr<LogicalOperator> &NativeRuleFragment::GetPlan() {
 	return plan;
 }
 
+optional<GroupId> NativeRuleFragment::GetInputGroup(const LogicalOperator &input) const {
+	CheckCurrent();
+	for (auto &boundary : boundaries) {
+		if (boundary.node.get() == &input) {
+			return boundary.group;
+		}
+	}
+	return nullopt;
+}
+
 const vector<ColumnBinding> &NativeRuleFragment::GetOutputBindings() const {
 	CheckCurrent();
 	return output_bindings;

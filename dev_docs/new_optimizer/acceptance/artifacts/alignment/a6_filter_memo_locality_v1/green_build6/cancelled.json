@@ -1,0 +1,5 @@
+{
+  "reason": "Mutation script assertion stopped before rule cleanup/test additions; terminate owned partial build before correct coherent build",
+  "pid": 2154702,
+  "command": "cmake --build build/reldebug --target duckdb_tests_loadable_extension test_loadable_extension shell loadable_extension_demo_loadable_extension loadable_extension_demo_double_loadable_extension explicit_extension_schema_alias_loadable_extension -j1 "
+}

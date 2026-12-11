@@ -1,0 +1,120 @@
+PHASE native_filters
+{"command": ["build/reldebug/test/unittest", "--workers", "1", "--max-retries", "0", "--max-threads", "2", "[filter_pushdown]"], "before_cpu_c": 56.0, "thermal_abort": false, "returncode": 0, "after_cpu_c": 40.0}
+config: test_flags=--max-threads 2, patterns=['[filter_pushdown]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+.................................................. [100%]
+all tests passed in 4s
+ran tests: 27 passed, 0 skipped in 4s
+
+PHASE final_controls
+{"command": ["build/reldebug/test/unittest", "--workers", "1", "--max-retries", "0", "--max-threads", "2", "[cbo_memo_alias_cycle],[cbo_memo_export],[cbo_physical_memo],[cbo_filter_locality],[cbo_filter_input_properties],[cbo_opaque_input],[cbo_fragments],[cbo_cross_filter],[cbo_column_locality],[cbo_fragment_scan_reuse],[cbo_empty_rule_completion],[cbo_alias_interning],[cbo_scan_pushdown],[cbo_filter_region],[cbo_rule_work_limit],[cbo_conditional_admission],[cbo_conditional_admission_native]"], "before_cpu_c": 55.0, "thermal_abort": false, "returncode": 0, "after_cpu_c": 41.0}
+config: test_flags=--max-threads 2, patterns=['[cbo_memo_alias_cycle],[cbo_memo_export],[cbo_physical_memo],[cbo_filter_locality],[cbo_filter_input_properties],[cbo_opaque_input],[cbo_fragments],[cbo_cross_filter],[cbo_column_locality],[cbo_fragment_scan_reuse],[cbo_empty_rule_completion],[cbo_alias_interning],[cbo_scan_pushdown],[cbo_filter_region],[cbo_rule_work_limit],[cbo_conditional_admission],[cbo_conditional_admission_native]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+.................................................. [100%]
+all tests passed in 10s
+ran tests: 53 passed, 0 skipped in 10s
+
+PHASE public
+{"command": ["build/reldebug/test/unittest", "--workers", "1", "--max-retries", "0", "--max-threads", "2", "test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test"], "before_cpu_c": 55.0, "thermal_abort": false, "returncode": 0, "after_cpu_c": 41.0}
+config: test_flags=--max-threads 2, patterns=['test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test'], workers=1, retry=0, max_retries=0, batch_size=5, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+.................................................. [100%]
+all tests passed in 2s
+ran tests: 5 passed, 0 skipped in 2s
+
+PHASE warnings
+{"command": ["build/reldebug/test/unittest", "--workers", "1", "--max-retries", "0", "--max-threads", "2", "--test-config", "test/configs/warnings_as_errors.json", "test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test"], "before_cpu_c": 54.0, "thermal_abort": false, "returncode": 0, "after_cpu_c": 41.0}
+=== config run: test/configs/warnings_as_errors.json ===
+config: test_config=test/configs/warnings_as_errors.json, test_flags=--max-threads 2 --test-config test/configs/warnings_as_errors.json, patterns=['test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test'], workers=1, retry=0, max_retries=0, batch_size=5, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+.................................................. [100%]
+all tests passed in 2s
+ran tests: 5 passed, 0 skipped in 2s
+
+PHASE serializer
+{"command": ["build/reldebug/test/unittest", "--workers", "1", "--max-retries", "0", "--max-threads", "2", "--test-config", "test/configs/verify_serializer.json", "test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test"], "before_cpu_c": 57.0, "thermal_abort": false, "returncode": 0, "after_cpu_c": 46.0}
+=== config run: test/configs/verify_serializer.json ===
+config: test_config=test/configs/verify_serializer.json, test_flags=--max-threads 2 --test-config test/configs/verify_serializer.json, patterns=['test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test'], workers=1, retry=0, max_retries=0, batch_size=5, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+.................................................. [100%]
+all tests passed in 2s
+ran tests: 5 passed, 0 skipped in 2s
+
+PHASE disabled
+{"command": ["build/reldebug/test/unittest", "--workers", "1", "--max-retries", "0", "--max-threads", "2", "--test-config", "test/configs/disable_optimizer.json", "test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test"], "before_cpu_c": 57.0, "thermal_abort": false, "returncode": 0, "after_cpu_c": 41.0}
+=== config run: test/configs/disable_optimizer.json ===
+config: test_config=test/configs/disable_optimizer.json, test_flags=--max-threads 2 --test-config test/configs/disable_optimizer.json, patterns=['test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test'], workers=1, retry=0, max_retries=0, batch_size=5, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+.................................................. [100%]
+all tests passed in 2s
+ran tests: 5 passed, 0 skipped in 2s
+
+PHASE verification_projection
+{"command": ["build/reldebug/test/unittest", "--workers", "1", "--max-retries", "0", "--max-threads", "2", "--test-config", "test/configs/verification_projection.json", "test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test"], "before_cpu_c": 54.0, "thermal_abort": false, "returncode": 0, "after_cpu_c": 42.0}
+=== config run: test/configs/verification_projection.json ===
+config: test_config=test/configs/verification_projection.json, test_flags=--max-threads 2 --test-config test/configs/verification_projection.json, patterns=['test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test'], workers=1, retry=0, max_retries=0, batch_size=5, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+.................................................. [100%]
+all tests passed in 2s
+ran tests: 5 passed, 0 skipped in 2s
+
+PHASE verify_column_bindings
+{"command": ["build/reldebug/test/unittest", "--workers", "1", "--max-retries", "0", "--max-threads", "2", "--test-config", "test/configs/verify_column_bindings.json", "test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test"], "before_cpu_c": 56.0, "thermal_abort": false, "returncode": 0, "after_cpu_c": 43.0}
+=== config run: test/configs/verify_column_bindings.json ===
+config: test_config=test/configs/verify_column_bindings.json, test_flags=--max-threads 2 --test-config test/configs/verify_column_bindings.json, patterns=['test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test'], workers=1, retry=0, max_retries=0, batch_size=5, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+.................................................. [100%]
+all tests passed in 2s
+ran tests: 5 passed, 0 skipped in 2s
+
+PHASE full_cbo
+{"command": ["build/reldebug/test/unittest", "--workers", "1", "--max-retries", "0", "--max-threads", "2", "[cbo]"], "before_cpu_c": 55.0, "thermal_abort": false, "returncode": 1, "after_cpu_c": 41.0}
+ion /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Native unused aggregate checkpoints propagate interruption and preserve fresh retry","cpp:duckdb_tests:Opaque fragment inputs survive native projection and set rewrites without becoming empty relations","cpp:duckdb_tests:Opaque fragment layouts cannot provide cardinality or become physical input plans","cpp:duckdb_tests:Partitioned aggregate eligibility follows prepared native function metadata","cpp:duckdb_tests:Projection pullup preserves implicit root output permutations","cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root","cpp:duckdb_tests:Relation filter matching factors independent grandchild alternatives and retains inferred constraints","cpp:duckdb_tests:Rewrite-capable fragments reuse unchanged scan boundaries without hiding real changes","cpp:duckdb_tests:SYSTEM row sampling can stream the same batch capable input under a small memory budget","cpp:duckdb_tests:Selected native source metadata matches physical source order and batch support"'[0m
+
+....... [100%]
+❌ ran tests: 721 passed, 1 failed, 0 skipped in 186s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root"'
+
+ORIGINAL distinct
+{"command": ["build/reldebug/test/unittest", "--workers", "1", "--max-retries", "0", "--max-threads", "2", "--test-config", ".superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json", "test/sql/aggregate/distinct/distinct_limit.test,test/sql/aggregate/distinct/distinct_on_nulls.test,test/sql/aggregate/distinct/distinct_on_order_by.test,test/sql/aggregate/distinct/distinct_planned_as_aggregate.test,test/sql/aggregate/distinct/grouped/combined_with_grouping.test,test/sql/aggregate/distinct/grouped/identical_inputs.test,test/sql/aggregate/distinct/grouped/issue_5070.test,test/sql/aggregate/distinct/grouped/multiple_grouping_sets.test,test/sql/aggregate/distinct/grouped/string_agg.test,test/sql/aggregate/distinct/issue19616.test,test/sql/aggregate/distinct/issue2656.test,test/sql/aggregate/distinct/issue8505.test,test/sql/aggregate/distinct/issue9241.test,test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test,test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite_join_order.test,test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite_order_by_keys.test,test/sql/aggregate/distinct/rewrite/distinct_ungrouped_filter_plan.test,test/sql/aggregate/distinct/test_distinct.test,test/sql/aggregate/distinct/test_distinct_on.test,test/sql/aggregate/distinct/test_distinct_on_columns.test,test/sql/aggregate/distinct/test_distinct_order_by.test,test/sql/aggregate/distinct/ungrouped/test_distinct_ungrouped.test,test/sql/aggregate/distinct/ungrouped/test_distinct_ungrouped_shared_input.test"], "before_cpu_c": 56.0, "thermal_abort": false, "returncode": 1, "after_cpu_c": 41.0}
+reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --test-config .superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json' --test-config .superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json '"sql:test/sql/aggregate/distinct/issue2656.test","sql:test/sql/aggregate/distinct/issue8505.test","sql:test/sql/aggregate/distinct/issue9241.test","sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test","sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite_join_order.test","sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite_order_by_keys.test","sql:test/sql/aggregate/distinct/rewrite/distinct_ungrouped_filter_plan.test","sql:test/sql/aggregate/distinct/test_distinct.test","sql:test/sql/aggregate/distinct/test_distinct_on.test","sql:test/sql/aggregate/distinct/test_distinct_on_columns.test"'[0m
+
+................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 21 passed, 2 failed, 0 skipped in 10s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' --test-config .superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json '"sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test","sql:test/sql/aggregate/distinct/rewrite/distinct_ungrouped_filter_plan.test"'
+
+ORIGINAL profitability
+{"command": ["build/reldebug/test/unittest", "--workers", "1", "--max-retries", "0", "--max-threads", "2", "--test-config", ".superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json", "test/optimizer/avg_rewrite_profitability.test"], "before_cpu_c": 57.0, "thermal_abort": false, "returncode": 1, "after_cpu_c": 57.0}
+================
+logical_opt	╭─ Projection ──────────────────╮
+│ Expressions: g, a0, sum(x)    │
+│ ~2 rows                       │
+╰───────────────┬───────────────╯
+╭─ Aggregate ───┴───────────────╮
+│ Groups: g                     │
+│ Expressions: avg(x), sum(x)   │
+│ ~2 rows                       │
+╰───────────────┬───────────────╯
+╭─ Seq Scan ────┴───────────────╮
+│ Table: memory.main.avg_inputs │
+│ Type: Sequential Scan         │
+│ ~5 rows                       │
+╰───────────────────────────────╯
+
+
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --test-config .superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json' --test-config .superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json '"sql:test/optimizer/avg_rewrite_profitability.test"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 1 failed, 0 skipped in 0s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' --test-config .superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json '"sql:test/optimizer/avg_rewrite_profitability.test"'
+

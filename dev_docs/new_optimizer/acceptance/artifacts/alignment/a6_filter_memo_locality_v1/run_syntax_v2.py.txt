@@ -1,0 +1,8 @@
+import subprocess,sys,json
+from pathlib import Path
+p=Path(__file__).parent
+for name in ['native_filter_properties','native_filter_rules','memo','native_rule_adapter']:
+ folder=p/'native_syntax_v2'/name
+ print('SYNTAX '+name,flush=True)
+ subprocess.run([sys.executable,str(p/'guarded_command.py'),str(folder),str(folder/'command.json')],check=True)
+(p/'native_syntax_v2/complete.json').write_text(json.dumps({'sources':4,'passed':True})+'\n')

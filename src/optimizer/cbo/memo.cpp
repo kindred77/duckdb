@@ -599,7 +599,21 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			inserted_expressions.push_back(result.expression);
 			depths.push_back(depth);
 		}
-		MergeGroups(target, result.group, std::move(output_mapping));
+		if (ResolveGroup(result.group).index < ResolveGroup(target).index) {
+			vector<idx_t> inverse(output_mapping.size());
+			vector<bool> used(output_mapping.size(), false);
+			for (idx_t i = 0; i < output_mapping.size(); i++) {
+				if (output_mapping[i] >= output_mapping.size() || used[output_mapping[i]]) {
+					throw InvalidInputException("Memo merge requires a type-preserving output bijection");
+				}
+				used[output_mapping[i]] = true;
+				inverse[output_mapping[i]] = i;
+			}
+			// Reuse the earlier interned group when a transformation rediscovers it.
+			MergeGroups(result.group, target, std::move(inverse));
+		} else {
+			MergeGroups(target, result.group, std::move(output_mapping));
+		}
 		result.group = ResolveGroup(target);
 		return result;
 	} catch (...) {
@@ -1209,6 +1223,9 @@ unique_ptr<LogicalOperator> Memo::ExtractGroupPlan(GroupId group, idx_t depth, i
 unique_ptr<LogicalOperator> Memo::ExtractExpressionPlan(const GroupExpression &expression, idx_t depth,
                                                         idx_t &remaining, vector<idx_t> &slots) const {
 	CheckDepthLimit(depth);
+	if (ContainsCircularDependencies(expression)) {
+		throw InvalidInputException("Cannot materialize a circular Memo expression");
+	}
 	if (!remaining) {
 		throw InvalidInputException("Memo materialization node limit exceeded");
 	}
@@ -1302,7 +1319,7 @@ bool Memo::CanReachGroup(GroupId from, GroupId target, vector<bool> &visited, id
 	visited[from.index] = true;
 	for (auto id : groups[from.index]->expressions) {
 		auto &expression = expressions[id.index];
-		if (!expression->snapshot) {
+		if (!expression->snapshot || ContainsCircularDependencies(*expression)) {
 			continue;
 		}
 		for (auto child : expression->children) {
@@ -1464,12 +1481,26 @@ void Memo::MergeGroupRepresentatives(GroupId left, GroupId right, const vector<i
 		return;
 	}
 	vector<bool> visited(groups.size(), false);
-	if (CanReachGroup(left, right, visited, 0)) {
-		throw InvalidInputException("Memo merge would create a cycle");
-	}
+	const bool left_reaches_right = CanReachGroup(left, right, visited, 0);
 	std::fill(visited.begin(), visited.end(), false);
-	if (CanReachGroup(right, left, visited, 0)) {
-		throw InvalidInputException("Memo merge would create a cycle");
+	const bool right_reaches_left = CanReachGroup(right, left, visited, 0);
+	auto has_indirect_path = [&](GroupId from, GroupId target) {
+		for (auto id : GetLogicalGroupExpressions(from)) {
+			for (auto child : GetChildGroups(id)) {
+				if (ResolveGroup(child) == target) {
+					continue;
+				}
+				vector<bool> visited(groups.size(), false);
+				if (CanReachGroup(child, target, visited, 0)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	};
+	if ((left_reaches_right && has_indirect_path(left, right)) ||
+	    (right_reaches_left && has_indirect_path(right, left))) {
+		throw InvalidInputException("Memo merge would create an indirect cycle");
 	}
 	if (CollectEvaluationOccurrences(left, 0) != CollectEvaluationOccurrences(right, 0)) {
 		throw InvalidInputException("Memo merge changes evaluation occurrences");
@@ -1508,6 +1539,17 @@ void Memo::MergeGroupRepresentatives(GroupId left, GroupId right, const vector<i
 		if (!inserted.second && inserted.first->second != a.cached_bindings[mapping[i]]) {
 			throw InvalidInputException("Memo merge maps a repeated binding inconsistently");
 		}
+	}
+	const auto &representative = GetRepresentativeExpression(left);
+	if (std::any_of(representative.children.begin(), representative.children.end(),
+	                [&](GroupId child) { return ResolveGroup(child) == right; })) {
+		vector<idx_t> inverse_mapping(mapping.size());
+		for (idx_t i = 0; i < mapping.size(); i++) {
+			inverse_mapping[mapping[i]] = i;
+		}
+		// Keep the finite input representative when the parent becomes self-dependent.
+		MergeGroupRepresentatives(right, left, inverse_mapping);
+		return;
 	}
 	vector<idx_t> inverse(mapping.size());
 	for (idx_t i = 0; i < a.cached_slots.size(); i++) {
@@ -1584,6 +1626,17 @@ void Memo::RebuildExpressionIndex() {
 			for (auto other : bucket) {
 				if (ResolveGroup(expressions[i]->group) != ResolveGroup(expressions[other.index]->group) &&
 				    GroupExpressionsEqual(*expressions[i], *expressions[other.index])) {
+					if (ContainsCircularDependencies(GroupExpressionId(i)) || ContainsCircularDependencies(other)) {
+						// Equal normalized outputs are in each expression's original slot order.
+						vector<idx_t> mapping;
+						for (idx_t slot = 0; slot < expressions[i]->snapshot->GetOutputBindings().size(); slot++) {
+							mapping.push_back(slot);
+						}
+						MergeGroupsWithOutputMapping(expressions[other.index]->group, expressions[i]->group,
+						                             std::move(mapping));
+						merged = true;
+						break;
+					}
 					vector<idx_t> left_slots;
 					vector<idx_t> right_slots;
 					idx_t remaining = maximum_nodes;
@@ -1746,7 +1799,8 @@ vector<GroupExpressionId> Memo::GetGroupExpressions(GroupId group) const {
 	vector<GroupExpressionId> result;
 	for (auto id : groups[group.index]->expressions) {
 		const auto &expression = GetExpression(id);
-		if (!expression.physical || expression.physical->memo_version == version) {
+		if ((!expression.physical || expression.physical->memo_version == version) &&
+		    !ContainsCircularDependencies(expression)) {
 			result.push_back(id);
 		}
 	}
@@ -1770,6 +1824,23 @@ const Memo::GroupExpression &Memo::GetExpression(GroupExpressionId expression) c
 
 bool Memo::IsLogicalExpression(GroupExpressionId expression) const {
 	return bool(GetExpression(expression).snapshot);
+}
+
+bool Memo::ContainsCircularDependencies(const GroupExpression &expression) const {
+	if (!expression.snapshot) {
+		return false;
+	}
+	auto owner = ResolveGroup(expression.group);
+	for (auto child : expression.children) {
+		if (ResolveGroup(child) == owner) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool Memo::ContainsCircularDependencies(GroupExpressionId expression) const {
+	return ContainsCircularDependencies(GetExpression(expression));
 }
 
 const PhysicalExpressionDescriptor &Memo::GetPhysicalExpression(GroupExpressionId expression) const {

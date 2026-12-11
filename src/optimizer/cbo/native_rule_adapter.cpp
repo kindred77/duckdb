@@ -100,7 +100,7 @@ bool MemoPattern::IsFullySpecified() const {
 		auto &current = pending.back().get();
 		pending.pop_back();
 		if (current.group_leaf || current.projection_order || current.projection_aggregate || current.aggregate_input ||
-		    current.column_lifetime) {
+		    current.column_lifetime || current.filter_local) {
 			return false;
 		}
 		for (auto &child : current.children) {
@@ -121,7 +121,7 @@ bool MemoPattern::CanMatchRoot(LogicalOperatorType operator_type, idx_t child_co
 		return (operator_type == LogicalOperatorType::LOGICAL_GET && allow_scan && !child_count) ||
 		       (operator_type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && child_count == 2);
 	}
-	if (filter_region || column_lifetime) {
+	if (filter_region || column_lifetime || filter_local) {
 		switch (operator_type) {
 		case LogicalOperatorType::LOGICAL_GET:
 		case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
@@ -175,6 +175,13 @@ MemoPattern MemoPattern::CreateFilterRegionPattern() {
 	MemoPattern result;
 	result.group_leaf = false;
 	result.filter_region = true;
+	return result;
+}
+
+MemoPattern MemoPattern::CreateFilterLocalPattern() {
+	MemoPattern result;
+	result.group_leaf = false;
+	result.filter_local = true;
 	return result;
 }
 
@@ -254,6 +261,9 @@ struct NativeBindingCursor::State {
 	bool failed = false;
 
 	bool Match(Frame &frame, GroupExpressionId expression) {
+		if (memo.ContainsCircularDependencies(expression)) {
+			return false;
+		}
 		const auto &pattern = frame.pattern.get();
 		const auto &children = memo.GetChildGroups(expression);
 		auto type = memo.GetOperatorSnapshot(expression).GetOperator().type;
@@ -272,6 +282,17 @@ struct NativeBindingCursor::State {
 			}
 			matched = expanded;
 		}
+		if (pattern.filter_local && frame.depth >= 2 && type != LogicalOperatorType::LOGICAL_FILTER &&
+		    type != LogicalOperatorType::LOGICAL_GET && type != LogicalOperatorType::LOGICAL_DUMMY_SCAN &&
+		    type != LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
+			if (frame.opaque_emitted) {
+				return false;
+			}
+			frame.opaque_emitted = true;
+			frame.expanded = MemoPattern::CreateGroupPattern();
+			frame.expression = GroupExpressionId();
+			return true;
+		}
 		if (pattern.column_lifetime && frame.depth &&
 		    (type == LogicalOperatorType::LOGICAL_PROJECTION ||
 		     type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
@@ -285,14 +306,15 @@ struct NativeBindingCursor::State {
 			frame.expression = GroupExpressionId();
 			return true;
 		}
-		if (pattern.filter_region || pattern.column_lifetime) {
+		if (pattern.filter_region || pattern.column_lifetime || pattern.filter_local) {
 			vector<MemoPattern> child_patterns;
 			for (idx_t i = 0; i < children.size(); i++) {
 				if (!budget.TryConsumeWork(SearchWork::MATCH)) {
 					return false;
 				}
-				child_patterns.push_back(pattern.column_lifetime ? MemoPattern::CreateColumnLifetimePattern()
-				                                                 : MemoPattern::CreateFilterRegionPattern());
+				child_patterns.push_back(pattern.filter_local      ? MemoPattern::CreateFilterLocalPattern()
+				                         : pattern.column_lifetime ? MemoPattern::CreateColumnLifetimePattern()
+				                                                   : MemoPattern::CreateFilterRegionPattern());
 			}
 			expanded = MemoPattern::CreateOperatorPattern(type, std::move(child_patterns));
 			matched = expanded;
@@ -331,7 +353,7 @@ struct NativeBindingCursor::State {
 			return false;
 		}
 		if (pattern.join_region || pattern.filter_region || pattern.projection_order || pattern.projection_aggregate ||
-		    pattern.aggregate_input || pattern.column_lifetime) {
+		    pattern.aggregate_input || pattern.column_lifetime || pattern.filter_local) {
 			frame.expanded = std::move(expanded);
 		}
 		frame.expression = expression;

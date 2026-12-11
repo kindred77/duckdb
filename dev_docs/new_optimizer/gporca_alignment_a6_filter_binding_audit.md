@@ -1,5 +1,8 @@
 # Task 8 / A6：过滤区域绑定与原生遍历开销审计
 
+> [Memo 输入性质与局部过滤检查点](gporca_alignment_a6_filter_memo_locality.md)已实现局部绑定、有限等价别名与较早驻留组复用，修复重复投影拆分及阶段种子成本回退。27项原生过滤、53项相邻控制、公共SQL默认/五配置及额外原生SQL通过；完整CBO **721通过/1个已知Q16失败、0跳过**。原CBO DISTINCT现为 **21通过/2失败**，新增过滤计划误排名已定位到被原生构造省略的恒等投影仍计价，优先继续修复；AVG、全族迁移及A5/A6仍开放。
+
+
 状态：**根因范围进一步明确，尚无生产修复**。基线 `62c0e8acfd3`；不关闭 Q16 完整搜索门、原计划门或 A5/A6。证据见[范围、身份及结果](acceptance/artifacts/alignment/a6_filter_binding_audit_v1/result.json)、[说明](acceptance/artifacts/alignment/a6_filter_binding_audit_v1/README.md)。
 
 ## 实际观察

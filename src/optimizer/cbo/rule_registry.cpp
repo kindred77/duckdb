@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/cbo/memo_search.hpp"
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
+#include "duckdb/optimizer/cbo/native_filter_properties.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/common/types/hash.hpp"
@@ -176,6 +177,26 @@ bool NativeRuleSearch::BuildStatisticsKey(const MemoBinding &binding, vector<idx
 	return true;
 }
 
+bool NativeRuleSearch::BuildFilterPropertiesKey(const MemoBinding &binding, vector<idx_t> &key) {
+	vector<reference<const MemoBinding>> pending {binding};
+	while (!pending.empty()) {
+		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+			return false;
+		}
+		auto &current = pending.back().get();
+		pending.pop_back();
+		if (!current.expression.IsValid()) {
+			if (!filter_properties->AppendDependencyKey(current.group, key)) {
+				return false;
+			}
+		}
+		for (auto &child : current.children) {
+			pending.push_back(child);
+		}
+	}
+	return true;
+}
+
 bool NativeRuleSearch::RuleMatchesRoot(GroupExpressionId expression, RuleId rule) const {
 	return registry.rules[rule.index].pattern.CanMatchRoot(memo.GetOperatorSnapshot(expression).GetOperator().type,
 	                                                       memo.GetChildGroups(expression).size());
@@ -200,6 +221,12 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 		return NativeRuleResult::COMPLETED;
 	}
 	NativeRuleContext context {optimizer, memo, budget};
+	if (rule.dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES) {
+		if (!filter_properties) {
+			filter_properties = make_uniq<NativeFilterProperties>(optimizer, memo, budget);
+		}
+		context.filter_properties = *filter_properties;
+	}
 	if (policy) {
 		context.policy = *policy;
 	}
@@ -223,7 +250,8 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	const bool once = rule.dependency == NativeRuleDependency::BINDING_EXPRESSIONS ||
 	                  rule.dependency == NativeRuleDependency::BINDING_REGION ||
 	                  rule.dependency == NativeRuleDependency::BINDING_LAYOUTS ||
-	                  rule.dependency == NativeRuleDependency::BINDING_STATISTICS;
+	                  rule.dependency == NativeRuleDependency::BINDING_STATISTICS ||
+	                  rule.dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES;
 	auto work_limit = rule.work_limit;
 	auto bound_work = [&](idx_t limit) {
 		if (!work_limit || limit < *work_limit) {
@@ -247,6 +275,10 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 				}
 				if (rule.dependency == NativeRuleDependency::BINDING_STATISTICS &&
 				    !BuildStatisticsKey(binding, binding_key)) {
+					return false;
+				}
+				if (rule.dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES &&
+				    !BuildFilterPropertiesKey(binding, binding_key)) {
 					return false;
 				}
 				if (generated_bindings.find(binding_key) != generated_bindings.end()) {

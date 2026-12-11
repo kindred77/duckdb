@@ -1,0 +1,72 @@
+{
+  "build/reldebug/duckdb": [
+    64512,
+    57291469,
+    1437823112,
+    1796989639863566408,
+    1796989639864705655
+  ],
+  "build/reldebug/src/libduckdb.so": [
+    64512,
+    57291442,
+    1404815840,
+    1796989613397892936,
+    1796989613399262049
+  ],
+  "build/reldebug/test/extension/duckdb_tests.duckdb_extension": [
+    64512,
+    57291471,
+    734152558,
+    1796989914765485544,
+    1796989914765485544
+  ],
+  "build/reldebug/extension/test/test.duckdb_extension": [
+    64512,
+    57291444,
+    1410488782,
+    1796989627484718353,
+    1796989627484718353
+  ],
+  "build/reldebug/test/unittest": [
+    64512,
+    57308479,
+    1271,
+    1796478054348856585,
+    1796986976383092883
+  ],
+  "scripts/ci/run_tests.py": [
+    64512,
+    53092398,
+    138366,
+    1796712390668323995,
+    1796712390668323995
+  ],
+  "scripts/ci/test_runner_wrapper.py": [
+    64512,
+    53093199,
+    2368,
+    1796477587648393422,
+    1796477587648393422
+  ],
+  "build/reldebug/test/extension/loadable_extension_demo.duckdb_extension": [
+    64512,
+    57291477,
+    1031785566,
+    1796989650494436991,
+    1796989650494436991
+  ],
+  "build/reldebug/test/extension/loadable_extension_demo_double.duckdb_extension": [
+    64512,
+    57308268,
+    988214102,
+    1796989705095787111,
+    1796989705095787111
+  ],
+  "build/reldebug/test/extension/explicit_extension_schema_alias.duckdb_extension": [
+    64512,
+    57308240,
+    988262702,
+    1796989674517148076,
+    1796989674517148076
+  ]
+}

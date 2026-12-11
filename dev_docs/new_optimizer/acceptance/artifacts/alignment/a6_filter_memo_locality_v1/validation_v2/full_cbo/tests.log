@@ -1,0 +1,307 @@
+config: test_flags=--max-threads 2, patterns=['[cbo]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.........
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO aggregate consumers preserve nullable HAVING counts sums and nested filters
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:3632
+    [90m3629[0m      con.Rollback();
+    [90m3630[0m  }
+    [90m3631[0m  
+  [31m>[0m [90m3632[0m  TEST_CASE("CBO aggregate consumers preserve nullable HAVING counts sums and nested filters",
+    [90m3633[0m            "[cbo][cbo_native_rules][cbo_a58_aggregate_output_layouts]") {
+    [90m3634[0m      struct Profile {
+    [90m3635[0m          string sql;
+{Unknown expression after the reported line}
+{"exception_type":"Invalid Input","exception_message":"CBO task limit exceeded"}
+SELECT k FROM (SELECT k,avg(v) AS unused FROM aggregate_common GROUP BY k HAVING count(*)>1) WHERE k>=2
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/10] (0%): CBO aggregate candidate generation respects the native optimizer option
+[1/10] (10%): CBO aggregate candidate generation respects the native optimizer option took 0.179s
+[2/10] (20%): CBO aggregate generation does not expose overflow from rows discarded by the join took 0.287s
+[3/10] (30%): CBO aggregate generation preserves inequality and null-safe join predicates took 0.302s
+[4/10] (40%): CBO aggregate alternatives consume native order and non-null input contexts took 0.105s
+[5/10] (50%): CBO aggregate function contexts stop atomically at local limits and resume with the same query budget took 0.119s
+[6/10] (60%): CBO aggregate function expansion preserves its original at shape limits took 0.045s
+[7/10] (70%): CBO aggregate consumers preserve nullable HAVING counts sums and nested filters took 3.289s
+[8/10] (80%): CBO aggregate cost requires explicit nonempty group state took 0.009s
+[9/10] (90%): CBO adaptive CTE materialization estimates do not become parent resident floors took 0.008s
+[10/10] (100%): CBO adaptive CTE search retains a streamable fixed graph under its native memory limit took 0.798s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO adaptive CTE materialization estimates do not become parent resident floors","cpp:duckdb_tests:CBO adaptive CTE search retains a streamable fixed graph under its native memory limit","cpp:duckdb_tests:CBO aggregate alternatives consume native order and non-null input contexts","cpp:duckdb_tests:CBO aggregate candidate generation respects the native optimizer option","cpp:duckdb_tests:CBO aggregate consumers preserve nullable HAVING counts sums and nested filters","cpp:duckdb_tests:CBO aggregate cost requires explicit nonempty group state","cpp:duckdb_tests:CBO aggregate function contexts stop atomically at local limits and resume with the same query budget","cpp:duckdb_tests:CBO aggregate function expansion preserves its original at shape limits","cpp:duckdb_tests:CBO aggregate generation does not expose overflow from rows discarded by the join","cpp:duckdb_tests:CBO aggregate generation preserves inequality and null-safe join predicates"'[0m
+
+.........................
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO group expression lists retain order and ownership through merge and rejection
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:1205
+    [90m1202[0m      auto before = memo.GetGroupExpressions(left);
+    [90m1203[0m      REQUIRE(before == vector<GroupExpressionId> {first, second, current->expression});
+    [90m1204[0m      auto child = memo.GetChildGroups(first)[0];
+  [31m>[0m [90m1205[0m      REQUIRE_THROWS_WITH(memo.MergeGroups(left, child), Catch::Contains("cycle"));
+    [90m1206[0m      REQUIRE(memo.GetGroupExpressions(left) == before);
+    [90m1207[0m      REQUIRE(memo.GetGroupExpressions(right) == before);
+    [90m1208[0m  }
+memo.MergeGroups(left, child), Catch::Contains("cycle")
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/10] (0%): CBO group patterns remain opaque and native matching does not copy scans
+[1/10] (10%): CBO group patterns remain opaque and native matching does not copy scans took 0.135s
+[2/10] (20%): CBO group expression lists retain order and ownership through merge and rejection took 0.018s
+[3/10] (30%): CBO generated CTE fragments validate consumer ownership and layout took 0.274s
+[4/10] (40%): CBO full registry propagates aggregate consumers across HAVING before pruning unused states took 0.647s
+[5/10] (50%): CBO frozen table-in-out input casts reject a changed selected schema took 0.202s
+[6/10] (60%): CBO group output metadata preserves bounded compression search and aggregate alternatives took 0.355s
+[7/10] (70%): CBO full-query extraction composes aggregate and join alternatives took 0.042s
+[8/10] (80%): CBO frozen stage rule sets defer native Join exploration while retaining complete implementations took 0.306s
+[9/10] (90%): CBO full native selection constructs the actual searched join winner took 0.045s
+[10/10] (100%): CBO full sorting remains competitive with a large TopN heap took 0.081s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO frozen stage rule sets defer native Join exploration while retaining complete implementations","cpp:duckdb_tests:CBO frozen table-in-out input casts reject a changed selected schema","cpp:duckdb_tests:CBO full native selection constructs the actual searched join winner","cpp:duckdb_tests:CBO full registry propagates aggregate consumers across HAVING before pruning unused states","cpp:duckdb_tests:CBO full sorting remains competitive with a large TopN heap","cpp:duckdb_tests:CBO full-query extraction composes aggregate and join alternatives","cpp:duckdb_tests:CBO generated CTE fragments validate consumer ownership and layout","cpp:duckdb_tests:CBO group expression lists retain order and ownership through merge and rejection","cpp:duckdb_tests:CBO group output metadata preserves bounded compression search and aggregate alternatives","cpp:duckdb_tests:CBO group patterns remain opaque and native matching does not copy scans"'[0m
+
+................ [ 50%]
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO native shared groups coalesce jobs and survive a rejected merge
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:3066
+    [90m3063[0m  auto version = memo.GetVersion();
+    [90m3064[0m  auto used = budget.GetConsumedWork();
+    [90m3065[0m  auto events = engine.GetJobEvents().size();
+  [31m>[0m [90m3066[0m  REQUIRE_THROWS_WITH(memo.MergeGroups(children[0], common), Catch::Contains("cycle"));
+    [90m3067[0m  REQUIRE(memo.GetVersion() == version);
+    [90m3068[0m  REQUIRE(engine.GetMemoState(root) == MemoState::OPTIMIZED);
+    [90m3069[0m  REQUIRE(engine.GetMemoState(common) == MemoState::OPTIMIZED);
+memo.MergeGroups(children[0], common), Catch::Contains("cycle")
+reverse := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:3066
+    [90m3063[0m  auto version = memo.GetVersion();
+    [90m3064[0m  auto used = budget.GetConsumedWork();
+    [90m3065[0m  auto events = engine.GetJobEvents().size();
+  [31m>[0m [90m3066[0m  REQUIRE_THROWS_WITH(memo.MergeGroups(children[0], common), Catch::Contains("cycle"));
+    [90m3067[0m  REQUIRE(memo.GetVersion() == version);
+    [90m3068[0m  REQUIRE(engine.GetMemoState(root) == MemoState::OPTIMIZED);
+    [90m3069[0m  REQUIRE(engine.GetMemoState(common) == MemoState::OPTIMIZED);
+memo.MergeGroups(children[0], common), Catch::Contains("cycle")
+reverse := true
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 2):
+
+[0/10] (0%): CBO native unused aggregate alternatives remove unreferenced list helper states
+[1/10] (10%): CBO native unused aggregate alternatives remove unreferenced list helper states took 0.182s
+[2/10] (20%): CBO native single value batches are independent of hash distribution took 0.015s
+[3/10] (30%): CBO native statistics are query owned across transactions and data changes took 0.066s
+[4/10] (40%): CBO native statistics respect transaction-local metadata visibility took 0.037s
+[5/10] (50%): CBO nested width overflow saturates to a finite estimate took 0.032s
+[6/10] (60%): CBO native sort enforcers pass through the selected statistics pair took 0.031s
+[7/10] (70%): CBO native shared groups coalesce jobs and survive a rejected merge took 0.058s
+[8/10] (80%): CBO native sort recipes enforce order without claiming rewind or remote execution took 0.055s
+[9/10] (90%): CBO native unknown memory and interruption cannot turn into fallback success took 0.145s
+[10/10] (100%): CBO native selection rejects malformed or stale graphs and preserves cancellation took 0.127s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO native selection rejects malformed or stale graphs and preserves cancellation","cpp:duckdb_tests:CBO native shared groups coalesce jobs and survive a rejected merge","cpp:duckdb_tests:CBO native single value batches are independent of hash distribution","cpp:duckdb_tests:CBO native sort enforcers pass through the selected statistics pair","cpp:duckdb_tests:CBO native sort recipes enforce order without claiming rewind or remote execution","cpp:duckdb_tests:CBO native statistics are query owned across transactions and data changes","cpp:duckdb_tests:CBO native statistics respect transaction-local metadata visibility","cpp:duckdb_tests:CBO native unknown memory and interruption cannot turn into fallback success","cpp:duckdb_tests:CBO native unused aggregate alternatives remove unreferenced list helper states","cpp:duckdb_tests:CBO nested width overflow saturates to a finite estimate"'[0m
+
+......
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO product compilation consumes default and explicit search strategies and reuses their fixed plans
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3214
+    [90m3211[0m  }
+    [90m3212[0m  CHECK(work == info.optional_work);
+    [90m3213[0m  CHECK(info.optional_work <= idx_t(quota));
+  [31m>[0m [90m3214[0m  CHECK(info.selected_cost <= info.incumbent_cost);
+    [90m3215[0m  for (auto enabled : info.stages[0].exploration_rules) {
+    [90m3216[0m      CHECK_FALSE(enabled);
+    [90m3217[0m  }
+76.5634859418 <= 70.5634859418
+strategy := 0
+quota := 200000 (0x30d40)
+pruning := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3214
+    [90m3211[0m  }
+    [90m3212[0m  CHECK(work == info.optional_work);
+    [90m3213[0m  CHECK(info.optional_work <= idx_t(quota));
+  [31m>[0m [90m3214[0m  CHECK(info.selected_cost <= info.incumbent_cost);
+    [90m3215[0m  for (auto enabled : info.stages[0].exploration_rules) {
+    [90m3216[0m      CHECK_FALSE(enabled);
+    [90m3217[0m  }
+76.5634859418 <= 70.5634859418
+strategy := 0
+quota := 200000 (0x30d40)
+pruning := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3214
+    [90m3211[0m  }
+    [90m3212[0m  CHECK(work == info.optional_work);
+    [90m3213[0m  CHECK(info.optional_work <= idx_t(quota));
+  [31m>[0m [90m3214[0m  CHECK(info.selected_cost <= info.incumbent_cost);
+    [90m3215[0m  for (auto enabled : info.stages[0].exploration_rules) {
+    [90m3216[0m      CHECK_FALSE(enabled);
+    [90m3217[0m  }
+76.5634859418 <= 70.5634859418
+strategy := 1
+quota := 200000 (0x30d40)
+pruning := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3214
+    [90m3211[0m  }
+    [90m3212[0m  CHECK(work == info.optional_work);
+    [90m3213[0m  CHECK(info.optional_work <= idx_t(quota));
+  [31m>[0m [90m3214[0m  CHECK(info.selected_cost <= info.incumbent_cost);
+    [90m3215[0m  for (auto enabled : info.stages[0].exploration_rules) {
+    [90m3216[0m      CHECK_FALSE(enabled);
+    [90m3217[0m  }
+76.5634859418 <= 70.5634859418
+strategy := 1
+quota := 200000 (0x30d40)
+pruning := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3214
+    [90m3211[0m  }
+    [90m3212[0m  CHECK(work == info.optional_work);
+    [90m3213[0m  CHECK(info.optional_work <= idx_t(quota));
+  [31m>[0m [90m3214[0m  CHECK(info.selected_cost <= info.incumbent_cost);
+    [90m3215[0m  for (auto enabled : info.stages[0].exploration_rules) {
+    [90m3216[0m      CHECK_FALSE(enabled);
+    [90m3217[0m  }
+76.5634859418 <= 70.5634859418
+strategy := 2
+quota := 200000 (0x30d40)
+pruning := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3214
+    [90m3211[0m  }
+    [90m3212[0m  CHECK(work == info.optional_work);
+    [90m3213[0m  CHECK(info.optional_work <= idx_t(quota));
+  [31m>[0m [90m3214[0m  CHECK(info.selected_cost <= info.incumbent_cost);
+    [90m3215[0m  for (auto enabled : info.stages[0].exploration_rules) {
+    [90m3216[0m      CHECK_FALSE(enabled);
+    [90m3217[0m  }
+76.5634859418 <= 70.5634859418
+strategy := 2
+quota := 200000 (0x30d40)
+pruning := true
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO product stage cost targets stop later search only with a qualifying native plan
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3392
+    [90m3389[0m  CHECK(info.stages[0].optional_work == 0);
+    [90m3390[0m  CHECK(info.stages[0].best_cost > 0);
+    [90m3391[0m  CHECK(info.stages[0].outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+  [31m>[0m [90m3392[0m  CHECK(info.selected_cost <= info.incumbent_cost);
+    [90m3393[0m  if (reached) {
+    [90m3394[0m      CHECK(info.outcome == SearchOutcome::COST_THRESHOLD_WITH_PLAN);
+    [90m3395[0m      CHECK(info.optional_work == 0);
+76.5634859418 <= 70.5634859418
+reached := false
+pruning := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3392
+    [90m3389[0m  CHECK(info.stages[0].optional_work == 0);
+    [90m3390[0m  CHECK(info.stages[0].best_cost > 0);
+    [90m3391[0m  CHECK(info.stages[0].outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+  [31m>[0m [90m3392[0m  CHECK(info.selected_cost <= info.incumbent_cost);
+    [90m3393[0m  if (reached) {
+    [90m3394[0m      CHECK(info.outcome == SearchOutcome::COST_THRESHOLD_WITH_PLAN);
+    [90m3395[0m      CHECK(info.optional_work == 0);
+76.5634859418 <= 70.5634859418
+reached := false
+pruning := true
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 8):
+
+[0/10] (0%): CBO projection statistics retain native scalar bounds without source range metadata
+[1/10] (10%): CBO projection statistics retain native scalar bounds without source range metadata took 0.346s
+[2/10] (20%): CBO properties require available typed output slots took 0.008s
+[3/10] (30%): CBO pruning matches hand-enumerated framework costs and deterministic ties took 0.026s
+[4/10] (40%): CBO projection costs distinguish vector metadata from computed values took 0.199s
+[5/10] (50%): CBO product compilation consumes default and explicit search strategies and reuses their fixed plans took 1.535s
+[6/10] (60%): CBO product strategies reject all invalid stage configuration before metadata callbacks took 0.124s
+[7/10] (70%): CBO product reports a locally limited search without a plan as limited rather than infeasible took 0.024s
+[8/10] (80%): CBO product stage cost targets stop later search only with a qualifying native plan took 0.291s
+[9/10] (90%): CBO product stage time limits retain fixed native plans and continue with the query budget took 0.203s
+[10/10] (100%): CBO product reports a timed stage without a plan as a timeout rather than infeasible took 0.026s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO product compilation consumes default and explicit search strategies and reuses their fixed plans","cpp:duckdb_tests:CBO product reports a locally limited search without a plan as limited rather than infeasible","cpp:duckdb_tests:CBO product reports a timed stage without a plan as a timeout rather than infeasible","cpp:duckdb_tests:CBO product stage cost targets stop later search only with a qualifying native plan","cpp:duckdb_tests:CBO product stage time limits retain fixed native plans and continue with the query budget","cpp:duckdb_tests:CBO product strategies reject all invalid stage configuration before metadata callbacks","cpp:duckdb_tests:CBO projection costs distinguish vector metadata from computed values","cpp:duckdb_tests:CBO projection statistics retain native scalar bounds without source range metadata","cpp:duckdb_tests:CBO properties require available typed output slots","cpp:duckdb_tests:CBO pruning matches hand-enumerated framework costs and deterministic ties"'[0m
+
+......................................
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3703
+    [90m3700[0m  options.enable_pruning = pruning;
+    [90m3701[0m  CostBasedOptimizer optimizer(*binder, *con.context, options);
+    [90m3702[0m  auto physical = optimizer.Optimize(std::move(plan));
+  [31m>[0m [90m3703[0m  CHECK(optimizer.GetInfo().outcome == SearchOutcome::COMPLETED);
+    [90m3704[0m  CHECK(optimizer.GetInfo().optional_work < options.optional_work_limit);
+    [90m3705[0m  CHECK(optimizer.GetInfo().selected_cost <= optimizer.GetInfo().incumbent_cost);
+    [90m3706[0m  auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+2 == 0
+pruning := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3704
+    [90m3701[0m  CostBasedOptimizer optimizer(*binder, *con.context, options);
+    [90m3702[0m  auto physical = optimizer.Optimize(std::move(plan));
+    [90m3703[0m  CHECK(optimizer.GetInfo().outcome == SearchOutcome::COMPLETED);
+  [31m>[0m [90m3704[0m  CHECK(optimizer.GetInfo().optional_work < options.optional_work_limit);
+    [90m3705[0m  CHECK(optimizer.GetInfo().selected_cost <= optimizer.GetInfo().incumbent_cost);
+    [90m3706[0m  auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+    [90m3707[0m  owner.physical_plan = std::move(physical);
+300000 (0x493e0) < 300000 (0x493e0)
+pruning := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3703
+    [90m3700[0m  options.enable_pruning = pruning;
+    [90m3701[0m  CostBasedOptimizer optimizer(*binder, *con.context, options);
+    [90m3702[0m  auto physical = optimizer.Optimize(std::move(plan));
+  [31m>[0m [90m3703[0m  CHECK(optimizer.GetInfo().outcome == SearchOutcome::COMPLETED);
+    [90m3704[0m  CHECK(optimizer.GetInfo().optional_work < options.optional_work_limit);
+    [90m3705[0m  CHECK(optimizer.GetInfo().selected_cost <= optimizer.GetInfo().incumbent_cost);
+    [90m3706[0m  auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+2 == 0
+pruning := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3704
+    [90m3701[0m  CostBasedOptimizer optimizer(*binder, *con.context, options);
+    [90m3702[0m  auto physical = optimizer.Optimize(std::move(plan));
+    [90m3703[0m  CHECK(optimizer.GetInfo().outcome == SearchOutcome::COMPLETED);
+  [31m>[0m [90m3704[0m  CHECK(optimizer.GetInfo().optional_work < options.optional_work_limit);
+    [90m3705[0m  CHECK(optimizer.GetInfo().selected_cost <= optimizer.GetInfo().incumbent_cost);
+    [90m3706[0m  auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+    [90m3707[0m  owner.physical_plan = std::move(physical);
+300000 (0x493e0) < 300000 (0x493e0)
+pruning := true
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 4):
+
+[0/10] (0%): Shared native sampling executes empty sources without optimizing the sample away
+[1/10] (10%): Shared native sampling executes empty sources without optimizing the sample away took 0.034s
+[2/10] (20%): Projection pullup preserves implicit root output permutations took 0.250s
+[3/10] (30%): Rewrite-capable fragments reuse unchanged scan boundaries without hiding real changes took 1.202s
+[4/10] (40%): Relation filter matching factors independent grandchild alternatives and retains inferred constraints took 0.029s
+[5/10] (50%): Source capabilities separate cached search contexts at zero and normal budget took 0.049s
+[6/10] (60%): Partitioned aggregate eligibility follows prepared native function metadata took 0.181s
+[7/10] (70%): Selected native source metadata matches physical source order and batch support took 5.058s
+[8/10] (80%): SYSTEM row sampling can stream the same batch capable input under a small memory budget took 0.518s
+[9/10] (90%): Q16 product search completes within its original work budget and replays its fixed root took 0.340s
+[10/10] (100%): Shared top key descriptions bound expansion and retain interrupt checkpoints took 0.126s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Partitioned aggregate eligibility follows prepared native function metadata","cpp:duckdb_tests:Projection pullup preserves implicit root output permutations","cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root","cpp:duckdb_tests:Relation filter matching factors independent grandchild alternatives and retains inferred constraints","cpp:duckdb_tests:Rewrite-capable fragments reuse unchanged scan boundaries without hiding real changes","cpp:duckdb_tests:SYSTEM row sampling can stream the same batch capable input under a small memory budget","cpp:duckdb_tests:Selected native source metadata matches physical source order and batch support","cpp:duckdb_tests:Shared native sampling executes empty sources without optimizing the sample away","cpp:duckdb_tests:Shared top key descriptions bound expansion and retain interrupt checkpoints","cpp:duckdb_tests:Source capabilities separate cached search contexts at zero and normal budget"'[0m
+
+...... [100%]
+❌ ran tests: 713 passed, 6 failed, 0 skipped in 209s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO aggregate consumers preserve nullable HAVING counts sums and nested filters","cpp:duckdb_tests:CBO group expression lists retain order and ownership through merge and rejection","cpp:duckdb_tests:CBO native shared groups coalesce jobs and survive a rejected merge","cpp:duckdb_tests:CBO product compilation consumes default and explicit search strategies and reuses their fixed plans","cpp:duckdb_tests:CBO product stage cost targets stop later search only with a qualifying native plan","cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root"'

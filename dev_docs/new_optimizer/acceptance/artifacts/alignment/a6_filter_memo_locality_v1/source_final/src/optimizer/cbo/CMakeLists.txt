@@ -1,0 +1,29 @@
+add_library_unity(
+  duckdb_optimizer_cbo
+  OBJECT
+  memo.cpp
+  native_operator_view.cpp
+  native_candidate_plan.cpp
+  native_rule_adapter.cpp
+  native_rule_fragment.cpp
+  native_rules.cpp
+  native_join_rules.cpp
+  native_topn_rules.cpp
+  native_scan_rules.cpp
+  native_filter_rules.cpp
+  native_filter_properties.cpp
+  native_compression_rules.cpp
+  native_partition_rules.cpp
+  properties.cpp
+  statistics_provider.cpp
+  cost_model.cpp
+  memo_search.cpp
+  search_engine.cpp
+  physical_candidate.cpp
+  native_plan_selection.cpp
+  cost_based_optimizer.cpp
+  rule_registry.cpp
+  search_scheduler.cpp)
+set(ALL_OBJECT_FILES
+    ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_optimizer_cbo>
+    PARENT_SCOPE)

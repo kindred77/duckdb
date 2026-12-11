@@ -1,0 +1,57 @@
+INCUMBENT
+cost 2 group 2/2 expr 2 PROJECTION total 183.088 self 2 rows 1
+  cost 1 group 1/1 expr 1 AGGREGATE total 181.088 self 161.044 rows 1
+    cost 0 group 0/0 expr 0 SEQ_SCAN total 20.0439 self 20.0439 rows 20
+FINAL_STATUS 0 work 28910 groups 37 expressions 145
+SELECTED
+cost 113 group 2/2 expr 2 PROJECTION total 35.0176 self 2 rows 1
+  cost 40 group 1/1 expr 16 AGGREGATE total 33.0176 self 29.0088 rows 1
+    cost 24 group 3/3 expr 15 SEQ_SCAN total 4.00879 self 4.00879 rows 4
+ALL_COSTED_ROOTS
+ROOT_CONTEXT 0
+cost 11 group 2/2 expr 2 PROJECTION total 183.088 self 2 rows 1
+  cost 10 group 1/1 expr 1 AGGREGATE total 181.088 self 161.044 rows 1
+    cost 9 group 0/0 expr 0 SEQ_SCAN total 20.0439 self 20.0439 rows 20
+ROOT_CONTEXT 0
+cost 113 group 2/2 expr 2 PROJECTION total 35.0176 self 2 rows 1
+  cost 40 group 1/1 expr 16 AGGREGATE total 33.0176 self 29.0088 rows 1
+    cost 24 group 3/3 expr 15 SEQ_SCAN total 4.00879 self 4.00879 rows 4
+ROOT_CONTEXT 0
+cost 114 group 2/2 expr 2 PROJECTION total 35.0254 self 2 rows 1
+  cost 109 group 1/1 expr 14 PROJECTION total 33.0254 self 2 rows 1
+    cost 105 group 6/6 expr 13 PROJECTION total 31.0254 self 2 rows 1
+      cost 94 group 5/5 expr 12 AGGREGATE total 29.0254 self 9.00781 rows 1
+        cost 41 group 4/4 expr 11 AGGREGATE total 20.0176 self 16.0088 rows 4
+          cost 24 group 3/3 expr 15 SEQ_SCAN total 4.00879 self 4.00879 rows 4
+ROOT_CONTEXT 0
+cost 115 group 2/2 expr 2 PROJECTION total 63.0254 self 2 rows 1
+  cost 111 group 1/1 expr 14 PROJECTION total 61.0254 self 2 rows 1
+    cost 107 group 6/6 expr 13 PROJECTION total 59.0254 self 2 rows 1
+      cost 97 group 5/5 expr 12 AGGREGATE total 57.0254 self 9.00781 rows 1
+        cost 42 group 4/4 expr 11 AGGREGATE total 48.0176 self 44.0088 rows 4
+          cost 24 group 3/3 expr 15 SEQ_SCAN total 4.00879 self 4.00879 rows 4
+projection 2 values count(DISTINCT x) FILTER (WHERE keep);
+projection 13 values #[10.0];
+projection 14 values #[11.0];
+projection 19 values #[16.0];
+projection 20 values #[17.0];
+projection 24 values #[0.0];CAST(#[0.1] AS TINYINT);
+projection 26 values CAST(#[7.0] AS BIGINT);
+projection 27 values CAST(#[0.1] AS TINYINT);
+projection 29 values CAST(#[7.0] AS BIGINT);
+projection 32 values #[26.0];
+projection 33 values #[27.0];
+projection 35 values #[0.0];CAST(#[0.1] AS TINYINT);
+projection 37 values CAST(#[13.0] AS BIGINT);
+projection 38 values CAST(#[0.1] AS TINYINT);
+projection 40 values CAST(#[13.0] AS BIGINT);
+projection 41 values CAST(#[0.1] AS TINYINT);
+projection 43 values CAST(#[23.0] AS BIGINT);
+export 0 cols 1 rows 1 result 2
+export 1 cols 1 rows 1 result 2
+export 2 cols 1 rows 1 result 2
+export 3 cols 1 rows 1 result 2
+root_alternative 11 expr 2 total 183.088 executable 1
+root_alternative 113 expr 2 total 35.0176 executable 1
+root_alternative 114 expr 2 total 35.0254 executable 1
+root_alternative 115 expr 2 total 63.0254 executable 1

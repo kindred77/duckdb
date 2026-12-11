@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
+#include "duckdb/optimizer/filter_implication.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
@@ -11,6 +12,9 @@
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/subquery/has_volatile_expressions.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 
 namespace duckdb {
 
@@ -279,12 +283,94 @@ unique_ptr<LogicalOperator> FilterPushdown::AddLogicalFilter(unique_ptr<LogicalO
 	return std::move(filter);
 }
 
+bool FilterSetImplies(ClientContext &context, const vector<unique_ptr<Expression>> &guaranteed,
+                      const Expression &filter) {
+	if (!FilterCombiner::CanCopyFilter(filter)) {
+		return false;
+	}
+	vector<reference<const Expression>> pending;
+	vector<reference<const Expression>> constraints;
+	for (auto &constraint : guaranteed) {
+		pending.push_back(*constraint);
+	}
+	while (!pending.empty()) {
+		auto &constraint = pending.back().get();
+		pending.pop_back();
+		if (constraint.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+			ExpressionIterator::EnumerateChildren(constraint,
+			                                      [&](const Expression &child) { pending.push_back(child); });
+		} else if (FilterCombiner::CanCopyFilter(constraint) && !ExpressionFilter::IsOptionalExpression(constraint)) {
+			constraints.push_back(constraint);
+		}
+	}
+	auto normalize = [&](bool include_filter, vector<unique_ptr<Expression>> &result) {
+		FilterCombiner combined(context);
+		for (auto &constraint : constraints) {
+			auto status = combined.AddConjuncts(constraint.get().Copy());
+			if (status != FilterResult::SUCCESS) {
+				return status;
+			}
+		}
+		if (include_filter) {
+			auto status = combined.AddConjuncts(filter.Copy());
+			if (status != FilterResult::SUCCESS) {
+				return status;
+			}
+		}
+		combined.GenerateFilters([&](unique_ptr<Expression> value) { result.push_back(std::move(value)); });
+		FilterCombiner::DeduplicateFilters(result);
+		return FilterResult::SUCCESS;
+	};
+	vector<unique_ptr<Expression>> before;
+	auto status = normalize(false, before);
+	if (status == FilterResult::UNSATISFIABLE) {
+		return true;
+	}
+	vector<unique_ptr<Expression>> after;
+	if (status != FilterResult::SUCCESS || normalize(true, after) != FilterResult::SUCCESS ||
+	    before.size() != after.size()) {
+		return false;
+	}
+	for (auto &value : before) {
+		bool found = false;
+		for (auto &candidate : after) {
+			found = found || value->Equals(*candidate);
+		}
+		if (!found) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool InputImpliesFilter(ClientContext &context, LogicalOperator &input, const Expression &filter,
+                               FilterPushdown::InputFilterCallback properties) {
+	vector<unique_ptr<Expression>> guaranteed;
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(filter, [&](const BoundColumnRefExpression &column) {
+		if (!column.Depth() && FilterCombiner::IsKeyConstraint(filter, {column})) {
+			FilterPushdown::CollectGuaranteedFilters(input, column, guaranteed, properties);
+		}
+	});
+	if (guaranteed.empty()) {
+		return false;
+	}
+	return FilterSetImplies(context, guaranteed, filter);
+}
+
 unique_ptr<LogicalOperator> FilterPushdown::PushFinalFilters(unique_ptr<LogicalOperator> op) {
 	vector<unique_ptr<Expression>> expressions;
 	for (auto &f : filters) {
+		if (input_properties && op->type == LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR && !f->has_barrier &&
+		    FilterCombiner::CanCopyFilter(*f->filter) &&
+		    InputImpliesFilter(
+		        optimizer.context, *op, *f->filter,
+		        [&](LogicalOperator &input, const BoundColumnRefExpression &column,
+		            vector<unique_ptr<Expression>> &result) { return CollectInputFilters(input, column, result); })) {
+			continue;
+		}
 		expressions.push_back(std::move(f->filter));
 	}
-
+	filters.clear();
 	return AddLogicalFilter(std::move(op), std::move(expressions));
 }
 

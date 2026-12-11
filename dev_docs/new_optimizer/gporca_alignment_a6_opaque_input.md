@@ -31,3 +31,7 @@ NativeRuleFragment原先将不透明Memo子组变成LogicalEmptyResult以提供�
 ## 发布集成
 
 功能提交`52310e838bf`后正常合并远程`ee9cda51813`，无冲突。源码增量仅为未配置的Rocks存储与测试；本切片两项源码、十个配置运行输入的状态及原有用户工作保持，活跃CBO与配置构建输入不变。见[集成身份](acceptance/artifacts/alignment/a6_opaque_input_v1/integration.json)。未为未配置扩展重复构建/测试，上文710/1继续绑定原验证纪元。
+
+## 后续接入检查点
+
+[Memo 输入性质与局部过滤](gporca_alignment_a6_filter_memo_locality.md)已接入本页原生接口与不透明边界，包含有限等价别名、原生投影拆分固定点及较早驻留身份。完整CBO721通过/1已知Q16失败；CBO DISTINCT新增过滤计划误排名（总计21/2）与AVG继续开放。本页此前数字与范围保留原源码纪元，不改写为本轮结果。

@@ -1,0 +1,72 @@
+config: test_flags=--max-threads 2, patterns=['[cbo]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+...........................................
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3703
+    [90m3700[0m  options.enable_pruning = pruning;
+    [90m3701[0m  CostBasedOptimizer optimizer(*binder, *con.context, options);
+    [90m3702[0m  auto physical = optimizer.Optimize(std::move(plan));
+  [31m>[0m [90m3703[0m  CHECK(optimizer.GetInfo().outcome == SearchOutcome::COMPLETED);
+    [90m3704[0m  CHECK(optimizer.GetInfo().optional_work < options.optional_work_limit);
+    [90m3705[0m  CHECK(optimizer.GetInfo().selected_cost <= optimizer.GetInfo().incumbent_cost);
+    [90m3706[0m  auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+2 == 0
+pruning := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3704
+    [90m3701[0m  CostBasedOptimizer optimizer(*binder, *con.context, options);
+    [90m3702[0m  auto physical = optimizer.Optimize(std::move(plan));
+    [90m3703[0m  CHECK(optimizer.GetInfo().outcome == SearchOutcome::COMPLETED);
+  [31m>[0m [90m3704[0m  CHECK(optimizer.GetInfo().optional_work < options.optional_work_limit);
+    [90m3705[0m  CHECK(optimizer.GetInfo().selected_cost <= optimizer.GetInfo().incumbent_cost);
+    [90m3706[0m  auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+    [90m3707[0m  owner.physical_plan = std::move(physical);
+300000 (0x493e0) < 300000 (0x493e0)
+pruning := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3703
+    [90m3700[0m  options.enable_pruning = pruning;
+    [90m3701[0m  CostBasedOptimizer optimizer(*binder, *con.context, options);
+    [90m3702[0m  auto physical = optimizer.Optimize(std::move(plan));
+  [31m>[0m [90m3703[0m  CHECK(optimizer.GetInfo().outcome == SearchOutcome::COMPLETED);
+    [90m3704[0m  CHECK(optimizer.GetInfo().optional_work < options.optional_work_limit);
+    [90m3705[0m  CHECK(optimizer.GetInfo().selected_cost <= optimizer.GetInfo().incumbent_cost);
+    [90m3706[0m  auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+2 == 0
+pruning := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3704
+    [90m3701[0m  CostBasedOptimizer optimizer(*binder, *con.context, options);
+    [90m3702[0m  auto physical = optimizer.Optimize(std::move(plan));
+    [90m3703[0m  CHECK(optimizer.GetInfo().outcome == SearchOutcome::COMPLETED);
+  [31m>[0m [90m3704[0m  CHECK(optimizer.GetInfo().optional_work < options.optional_work_limit);
+    [90m3705[0m  CHECK(optimizer.GetInfo().selected_cost <= optimizer.GetInfo().incumbent_cost);
+    [90m3706[0m  auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+    [90m3707[0m  owner.physical_plan = std::move(physical);
+300000 (0x493e0) < 300000 (0x493e0)
+pruning := true
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 4):
+
+[0/10] (0%): Projection pullup preserves implicit root output permutations
+[1/10] (10%): Projection pullup preserves implicit root output permutations took 0.043s
+[2/10] (20%): Opaque fragment inputs survive native projection and set rewrites without becoming empty relations took 0.185s
+[3/10] (30%): Opaque fragment layouts cannot provide cardinality or become physical input plans took 0.022s
+[4/10] (40%): Native unused aggregate checkpoints propagate interruption and preserve fresh retry took 0.059s
+[5/10] (50%): Rewrite-capable fragments reuse unchanged scan boundaries without hiding real changes took 0.240s
+[6/10] (60%): Relation filter matching factors independent grandchild alternatives and retains inferred constraints took 0.029s
+[7/10] (70%): Partitioned aggregate eligibility follows prepared native function metadata took 0.182s
+[8/10] (80%): Selected native source metadata matches physical source order and batch support took 5.165s
+[9/10] (90%): SYSTEM row sampling can stream the same batch capable input under a small memory budget took 0.488s
+[10/10] (100%): Q16 product search completes within its original work budget and replays its fixed root took 0.378s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Native unused aggregate checkpoints propagate interruption and preserve fresh retry","cpp:duckdb_tests:Opaque fragment inputs survive native projection and set rewrites without becoming empty relations","cpp:duckdb_tests:Opaque fragment layouts cannot provide cardinality or become physical input plans","cpp:duckdb_tests:Partitioned aggregate eligibility follows prepared native function metadata","cpp:duckdb_tests:Projection pullup preserves implicit root output permutations","cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root","cpp:duckdb_tests:Relation filter matching factors independent grandchild alternatives and retains inferred constraints","cpp:duckdb_tests:Rewrite-capable fragments reuse unchanged scan boundaries without hiding real changes","cpp:duckdb_tests:SYSTEM row sampling can stream the same batch capable input under a small memory budget","cpp:duckdb_tests:Selected native source metadata matches physical source order and batch support"'[0m
+
+....... [100%]
+❌ ran tests: 721 passed, 1 failed, 0 skipped in 186s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root"'
