@@ -496,7 +496,6 @@ bool NativeScansEqual(const LogicalGet &left, const LogicalGet &right, const std
 	    left.function.statistics_extended != right.function.statistics_extended ||
 	    left.function.get_metrics != right.function.get_metrics ||
 	    left.function.supports_pushdown_extract != right.function.supports_pushdown_extract ||
-	    left.function.get_partition_stats_bounded != right.function.get_partition_stats_bounded ||
 	    left.function.set_scan_order != right.function.set_scan_order ||
 	    left.function.set_partitions_to_scan != right.function.set_partitions_to_scan ||
 	    left.function.call_return_type != right.function.call_return_type ||
