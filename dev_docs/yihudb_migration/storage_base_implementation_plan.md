@@ -6,6 +6,16 @@
 
 ### 当前实施记录
 
+- 2026-12-11 T6自动碎片整理有界切片通过：原节点worker交替执行pending与文件阶段，按有效policy同时满足失效比例和最小字节阈值（默认50%且64MiB）选完整当前有效RG集合，经原纯搬迁/原子发布入口生成L1；保持RG/ordinal/PK、Delta/bitmap及tablet head。0引用交原Reclaim(1)，旧快照保留源文件，释放后回收；只读、低并发、merge lease、注销等待及UNKNOWN停止送写保持。输入合计及选择/writer工作区共预算，合法256KiB工作区真实RED已修，不扩大原限额；废弃pending重复发布块已删除。实际依赖闭包构建成功，定向5项/相邻101项分别通过；冻结前后6源码/6产物哈希一致，一次全存储326项通过、0跳过、100秒，见[证据](acceptance/storage_base_fragment_background_checkpoint.json)。L0累计大小/年龄整理、已确认2GiB维护磁盘分额实施、数据重写多RG打包及新RG默认、硬背压/恢复和T8/T9仍开放；P0/P1继续。
+
+- T6自动消费者提交前独立自审（遵循用户不启子代理要求）：核对完整文件选择/两阈值AND、原F/current manifest同快照证明、无Delta/bitmap吸收与head/PK不变、发布fence/UNKNOWN、只读/merge lane/关闭及旧快照GC；已修scratch与保留选择租约的累计工作区计算。既有pending送写逻辑提取为同一Publish，旧重复块删除。每任务当前仍受原128MiB输入/写批及256MiB私有容量；已确认2GiB维护磁盘分额尚未接代码，超限保留旧来源并明确失败，不擅自拆任务或全T6打勾。
+
+- T6自动碎片整理补查：首个低并发自动搬迁/旧快照/GC控制已GREEN。新增阈值AND、精确失效字节/百分比、完整有效RG集合、累积输入、prepared取消与陈旧引用控制；小工作区真实RED为按domain元数据上限整体预留导致合法256KiB请求失败。改为在请求工作区内划分选择scratch，选择结束释放scratch，保留RG选择租约从writer工作区扣除，不增预算。首轮新增测试还发现私有BaseFiles返回旧+新列表，fixture改用back取得输出（非生产缺陷）；首次缺domain_detail命名空间属编译错误，不记行为RED。生产文件worker的实际WAL追加前/同步后UNKNOWN、定向/相邻及一次预定全存储验证继续。
+
+- 2026-12-11 用户确认维护磁盘输出预算适配建议：维护任务的临时 Base 磁盘输出单独计量，每任务默认上限 2 GiB，并检查本次输出所需磁盘余量及必要保留空间；前台外置私有 Base 与待落地载荷共用的原 256 MiB 容量不变，原元数据、PK/Delta/bitmap 原子批及内存/工作区限制不变，不按文件大小机械放大。继续复用原 NativeResources、文件 owner 和提交/回收边界，不新增资源或事务权威。此项不再待确认；配置、流式输入/输出及失败清理仍须实施和验证，确认不等于验收。P0/P1 持续推进。
+
+- T6自动碎片整理消费者启动：按原F文件流/物理字节计量和有效表/节点policy，50%且至少64MiB（可配置）的碎片文件选择其完整当前有效RG集合，接原纯搬迁writer/事务fence，不吸收Delta/bitmap或改RG/ordinal/PK；0引用交原有界GC，旧快照保留空间不反复重写。节点仍一个原TaskScheduler任务/merge lane，pending与文件阶段有界交替，仅保留逻辑续扫ID、不跨空闲保留snapshot；只读不执行，提交/取消/关闭/UNKNOWN沿原发布入口。每轮F候选数及累积元数据/数据输入受原限额约束，不增资源权威/预算；L0聚合大小/年龄和大文件预算适配仍后续，不把碎片路径当全T6完成。先真实旧worker8秒不搬迁RED，再Native阈值AND/字节/取消/冲突、低并发自动执行/旧视图/有界GC及WAL故障；新生产worker行为覆盖所有SQL消费者，先定向/相邻稳定，再冻结执行一次全存储cpp:yihudb_rocks_tests:*与test/sql/rocksdb/*，旧323未启用自动文件消费者不能冒充；不跑全CBO/性能/Linux/sanitizer，不机械重跑。P0/P1继续。
+
 - 2026-12-11 T6物理碎片计量通过：GetBaseFileFragmentation结合认证footer/列目录与同快照逐物理RG定点manifest/F校验，按实际stored区间并集计有效/失效字节，不用RG数量或bitmap比例推算。原reader共享同一目录/页元数据解码，逻辑scope/coverage/范围校验保留，旧重复内联路径已删除；无新持久统计键/格式或预算变更。3RG中仅退役一个2MiB大RG即可超过50%失效，bitmap逻辑删除仍为0物理失效；旧快照/重开、4KiB snapshot、精确输入少1字节、组数/工作区/取消及损坏一致性控制通过。实际依赖闭包构建成功，相邻93项通过；冻结源码/产物一致，全存储323项通过、0跳过、93秒，见[证据](acceptance/storage_base_fragmentation_checkpoint.json)。计量不是载荷健康或安全删除证明，0引用仍走原GC。自动整理、数据重写多RG打包、大文件预算确认及新RG默认、硬背压/恢复和T8/T9继续，P0/P1未完成。
 
 - T6物理碎片计量启动：以认证footer/列目录的实际stored范围及同快照、按文件物理RG定点读取的manifest判断整个物理RG是否仍引用本文件，区间并集计有效字节，保留固定公共元数据；逻辑bitmap洞及尚未整体替换的RG不算物理失效。原footer/manifest/F为持久事实来源，重开重建，不增每RG统计键或扫描整表RG。复用原元数据codec/IO限流/Host和StatsOptions输入、组数、工作区、取消边界；0F引用仍走原GC，统计不能替代删除证明。为避免另造列页目录解析器，抽取原reader同一目录/页元数据解码供读取及计量共享，保持原reader scope/范围/校验语义。先缺API RED，再3RG变长物理大小、bitmap不计失效、退役1个大RG却占大多数字节、旧快照/重开及精确预算/损坏/取消控制。该共享codec进入全部Base读取，影响超过存储10%；先直接/相邻稳定，再冻结源码/产物执行一次全存储cpp:yihudb_rocks_tests:*及test/sql/rocksdb/*，旧85/316不覆盖当前codec消费者；不跑全CBO/性能/Linux/sanitizer，不机械重复全域。不变更既有预算/逻辑身份，自动选择/执行、大文件预算待确认及P0/P1继续。
@@ -315,6 +325,8 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 
 ### T5/T6：两种 compaction
 
+- [x] T6原worker自动消费碎片阈值、完整有效RG搬迁与原GC，取消/陈旧引用、只读/低并发/UNKNOWN及全存储326项通过，见[证据](acceptance/storage_base_fragment_background_checkpoint.json)。L0无碎片小文件大小/年龄聚合、较大预算和完整T6仍未完成。
+
 - [x] T6按认证物理区间/当前manifest核验文件有效/失效字节，bitmap洞不混算，旧快照/重开/预算/损坏及全存储323项通过，见[证据](acceptance/storage_base_fragmentation_checkpoint.json)。50%且64MiB等自动阈值消费、选择执行仍开放。
 
 - [x] T6原F流式发现/逻辑续扫与认证文件物理RG发现，1KiB snapshot下有界、取消/损坏/域及GC生命周期和相邻85项通过，见[证据](acceptance/storage_base_file_discovery_checkpoint.json)。候选不替代当前manifest，自动选择/执行及物理范围计量仍开放。
@@ -331,6 +343,7 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 - [ ] T5 RED：只合并 RG1 后 RG2/RG3 有效，bitmap 和 Delta 正确吸收，并发修改不得覆盖；生成新 RG 和 PK 原子重定位。
 - [ ] 在任务开始前按预算选择多个 RG，独占本任务输出文件并原子发布；两个独立任务不拼接输出，验证失败/取消无跨任务等待或引用混淆。
 - [ ] 核对当前 128 MiB 输入/1 GiB workspace 预估及随 rows×columns 放大的路径，用流式处理和准入适配新 RG；不能简单放大全部预算。
+- [ ] 已获确认的维护磁盘分额：在原CompactionOptions/私有文件owner内分离磁盘输出上限（默认每任务2GiB）与原Rocks写批/元数据/内存工作区，不影响前台256MiB；逐一适配flush、fold、rewrite、relocation及prepare检查，核对当前输入128MiB与整RG容量的真实配合，输出前检查磁盘余量、保留原取消/失败清理/UNKNOWN及安全回收。先精确边界RED与低预算控制，再启用更大文件/RG默认；不以确认记录或单入口通过打勾。
 - [ ] T6 RED：纯搬迁后 RG/ordinal/PK/Delta/bitmap 不变，旧快照仍读旧文件；高碎片和无碎片 L0 小文件均能整理。
 - [ ] 有效/失效物理字节统计、阈值和输出聚合共用现有元数据；验证碎片 50% 且可回收至少 64 MiB、零有效 RG 直接安全回收、旧快照空间不反复重写，以及 L0 小文件 256 MiB/10 分钟两路触发；bitmap 逻辑删除不算已可回收范围；两项各自验证并提交。
 

@@ -679,6 +679,52 @@ unique_ptr<BaseFileRowGroupCursor> StorageSnapshot::OpenBaseFileRowGroups(const 
 	                               reference, base, options.stop_token, std::move(owner), max_input_bytes));
 }
 
+namespace {
+uint64_t CountFileReferences(const SnapshotCore &core, const BaseFileRef &reference, TabletId tablet, RowGroupId group,
+                             idx_t scratch_bytes, uint64_t max_input_bytes, std::stop_token stop, uint64_t &input) {
+	auto &domain = *core.domain;
+	if (stop.stop_requested()) {
+		throw InterruptException("Base file fragmentation cancelled");
+	}
+	auto reads = core.Reads();
+	reads.fill_cache = false;
+	rocksdb::PinnableSlice row, manifest, generation;
+	const auto row_status = domain.db->Get(reads, domain.db->DefaultColumnFamily(),
+	                                       RowGroupKey(domain.catalog, reference.table_id, tablet, group), &row);
+	const auto manifest_status =
+	    domain.db->Get(reads, domain.db->DefaultColumnFamily(),
+	                   ManifestKey(domain.catalog, reference.table_id, tablet, group), &manifest);
+	if (!row_status.IsNotFound()) {
+		CheckRead(row_status);
+	}
+	if (!manifest_status.IsNotFound()) {
+		CheckRead(manifest_status);
+	}
+	Require(row_status.IsNotFound() == manifest_status.IsNotFound(), "Base footprint manifest or RG is missing");
+	if (row_status.IsNotFound()) {
+		return uint64_t(0);
+	}
+	input = Add(input, Add(row.size(), manifest.size(), max_input_bytes), max_input_bytes);
+	CheckRead(domain.db->Get(reads, domain.db->DefaultColumnFamily(),
+	                         ManifestGenerationKey(domain.catalog, reference.table_id, tablet, group), &generation));
+	input = Add(input, generation.size(), max_input_bytes);
+	const auto version = ReadNumber(generation.ToStringView());
+	Require(version > 0 && version <= core.descriptor.manifest_version, "Invalid Base footprint manifest generation");
+	Require(manifest.size() <= scratch_bytes / 16, "Base footprint manifest exceeds workspace");
+	uint64_t count = 0;
+	for (const auto &entry : DecodeManifest(manifest.ToStringView())) {
+		Require(entry.Catalog() == domain.catalog && entry.Table() == reference.table_id &&
+		            entry.scope.row_group_id == group && entry.commit_version <= core.descriptor.commit_version,
+		        "Base footprint manifest identity mismatch");
+		if (!entry.pending && entry.Object() == reference.object_id) {
+			Require(entry.reference == reference, "Base footprint file identity mismatch");
+			count = Add(count, 1, UINT64_MAX - 1);
+		}
+	}
+	return count;
+}
+} // namespace
+
 BaseFileFragmentation StorageSnapshot::GetBaseFileFragmentation(const BaseFileRef &reference, TabletId tablet,
                                                                 const StatsOptions &limits) const {
 	Require(!state->overlay && limits.max_groups && limits.max_input_bytes && limits.max_workspace_bytes > 65536 &&
@@ -699,47 +745,8 @@ BaseFileFragmentation StorageSnapshot::GetBaseFileFragmentation(const BaseFileRe
 	ReadRequestOptions request {limits.max_workspace_bytes - scratch_bytes, limits.stop_token};
 	auto cursor = OpenBaseFileRowGroups(reference, tablet, request, limits.max_input_bytes);
 	auto result = cursor->Inspect(limits.max_groups, limits.max_input_bytes, [&](RowGroupId group, uint64_t &input) {
-		if (limits.stop_token.stop_requested()) {
-			throw InterruptException("Base file fragmentation cancelled");
-		}
-		auto reads = core.Reads();
-		reads.fill_cache = false;
-		rocksdb::PinnableSlice row, manifest, generation;
-		const auto row_status = domain.db->Get(reads, domain.db->DefaultColumnFamily(),
-		                                       RowGroupKey(domain.catalog, reference.table_id, tablet, group), &row);
-		const auto manifest_status =
-		    domain.db->Get(reads, domain.db->DefaultColumnFamily(),
-		                   ManifestKey(domain.catalog, reference.table_id, tablet, group), &manifest);
-		if (!row_status.IsNotFound()) {
-			CheckRead(row_status);
-		}
-		if (!manifest_status.IsNotFound()) {
-			CheckRead(manifest_status);
-		}
-		Require(row_status.IsNotFound() == manifest_status.IsNotFound(), "Base footprint manifest or RG is missing");
-		if (row_status.IsNotFound()) {
-			return uint64_t(0);
-		}
-		input = Add(input, Add(row.size(), manifest.size(), limits.max_input_bytes), limits.max_input_bytes);
-		CheckRead(domain.db->Get(reads, domain.db->DefaultColumnFamily(),
-		                         ManifestGenerationKey(domain.catalog, reference.table_id, tablet, group),
-		                         &generation));
-		input = Add(input, generation.size(), limits.max_input_bytes);
-		const auto version = ReadNumber(generation.ToStringView());
-		Require(version > 0 && version <= core.descriptor.manifest_version,
-		        "Invalid Base footprint manifest generation");
-		Require(manifest.size() <= scratch_bytes / 16, "Base footprint manifest exceeds workspace");
-		uint64_t count = 0;
-		for (const auto &entry : DecodeManifest(manifest.ToStringView())) {
-			Require(entry.Catalog() == domain.catalog && entry.Table() == reference.table_id &&
-			            entry.scope.row_group_id == group && entry.commit_version <= core.descriptor.commit_version,
-			        "Base footprint manifest identity mismatch");
-			if (!entry.pending && entry.Object() == reference.object_id) {
-				Require(entry.reference == reference, "Base footprint file identity mismatch");
-				count = Add(count, 1, UINT64_MAX - 1);
-			}
-		}
-		return count;
+		return CountFileReferences(core, reference, tablet, group, scratch_bytes, limits.max_input_bytes,
+		                           limits.stop_token, input);
 	});
 	Require(result.reference_count == file->references, "Base footprint reference count mismatch");
 	return result;
@@ -2556,6 +2563,102 @@ BaseFlushStats StorageTransaction::StageBaseRelocation(TableId table, TabletId t
 	auto &core = *state->core;
 	try {
 		return StageBaseRelocationData(core, table, tablet, row_groups, options);
+	} catch (...) {
+		core.invalid = true;
+		throw;
+	}
+}
+
+BaseFlushStats StorageTransaction::StageFragmentedBaseRelocation(const BaseFileRef &reference, TabletId tablet,
+                                                                 const CompactionOptions &limits) {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
+	auto &core = *state->core;
+	try {
+		core.CheckMutation();
+		Require(core.finished.Empty() && core.pending.Empty(), "Base file maintenance cannot mix with other writes");
+		Require(limits.mode == CompactionMode::kAutomatic && limits.max_groups && limits.max_groups_examined &&
+		            limits.max_input_bytes && limits.max_workspace_bytes > 65536 &&
+		            limits.max_workspace_bytes <= uint64_t(INT64_MAX),
+		        "Invalid fragmented Base relocation limits");
+		if (limits.stop_token.stop_requested()) {
+			throw InterruptException("Fragmented Base relocation cancelled");
+		}
+		StorageSnapshot view(*this);
+		BaseFlushStats result;
+		const auto file = view.GetBaseFileState(reference, tablet);
+		if (!file || !file->references) {
+			return result;
+		}
+		auto &domain = *core.snapshot->domain;
+		{
+			rocksdb::PinnableSlice table;
+			const auto status =
+			    domain.db->Get(core.snapshot->Reads(), domain.db->DefaultColumnFamily(),
+			                   Key(KeyDomain::TABLE_METADATA, domain.catalog, reference.table_id), &table);
+			if (status.IsNotFound()) {
+				return result;
+			}
+			CheckRead(status);
+		}
+		const auto table = core.snapshot->Table(reference.table_id);
+		const auto policy = ResolveBaseStoragePolicy(domain.BaseStorageDefaults(), table.definition.base_storage);
+		if (reference.file_size < policy.fragmentation_min_bytes) {
+			return result;
+		}
+		StatsOptions inspection;
+		inspection.max_groups = limits.max_groups_examined;
+		inspection.max_input_bytes = limits.max_input_bytes;
+		inspection.max_workspace_bytes = limits.max_workspace_bytes;
+		inspection.stop_token = limits.stop_token;
+		const auto footprint = view.GetBaseFileFragmentation(reference, tablet, inspection);
+		result.input_bytes = footprint.input_bytes;
+		const auto required = (footprint.file_bytes / 100) * policy.fragmentation_percent +
+		                      ((footprint.file_bytes % 100) * policy.fragmentation_percent + 99) / 100;
+		if (!footprint.dead_bytes || footprint.dead_bytes < policy.fragmentation_min_bytes ||
+		    footprint.dead_bytes < required) {
+			return result;
+		}
+		Require(footprint.live_groups && footprint.live_groups <= limits.max_groups,
+		        "Fragmented Base live RG selection exceeds task budget");
+		const auto selection_bytes = Add(1024, footprint.live_groups * 128, limits.max_workspace_bytes);
+		Require(limits.max_workspace_bytes - selection_bytes > 65536,
+		        "Fragmented Base selection has no metadata workspace");
+		Reservation selection(domain.manager, selection_bytes);
+		Reservation scratch(domain.manager,
+		                    MinValue<uint64_t>(domain.options.max_metadata_bytes,
+		                                       (limits.max_workspace_bytes - selection_bytes - 65536) / 2));
+		const auto fixed = Add(selection_bytes, scratch.bytes, limits.max_workspace_bytes);
+		Require(limits.max_workspace_bytes - fixed > 65536, "Fragmented Base selection has no root workspace");
+		Require(result.input_bytes < limits.max_input_bytes, "Fragmented Base metadata exhausted input budget");
+		auto cursor =
+		    view.OpenBaseFileRowGroups(reference, tablet, {limits.max_workspace_bytes - fixed, limits.stop_token},
+		                               limits.max_input_bytes - result.input_bytes);
+		result.input_bytes = Add(result.input_bytes, cursor->Metrics().metadata_bytes, limits.max_input_bytes);
+		vector<RowGroupId> groups;
+		groups.reserve(footprint.live_groups);
+		uint64_t references = 0;
+		while (const auto group = cursor->Next()) {
+			if (limits.stop_token.stop_requested()) {
+				throw InterruptException("Fragmented Base relocation cancelled");
+			}
+			const auto count = CountFileReferences(*core.snapshot, reference, tablet, *group, scratch.bytes,
+			                                       limits.max_input_bytes, limits.stop_token, result.input_bytes);
+			references = Add(references, count, UINT64_MAX - 1);
+			if (count) {
+				groups.push_back(*group);
+			}
+		}
+		Require(groups.size() == footprint.live_groups && references == file->references,
+		        "Fragmented Base selection reference proof changed");
+		Require(result.input_bytes < limits.max_input_bytes, "Fragmented Base selection exhausted input budget");
+		cursor.reset();
+		scratch.Resize(0);
+		auto write_limits = limits;
+		write_limits.max_workspace_bytes -= selection_bytes;
+		write_limits.max_input_bytes -= result.input_bytes;
+		auto output = StageBaseRelocationData(core, reference.table_id, tablet, groups, write_limits);
+		output.input_bytes = Add(output.input_bytes, result.input_bytes, limits.max_input_bytes);
+		return output;
 	} catch (...) {
 		core.invalid = true;
 		throw;

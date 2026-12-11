@@ -586,6 +586,85 @@ TEST_CASE("Background Base UNKNOWN stops sending writes until the original domai
 	}
 }
 
+TEST_CASE("Background fragmented Base UNKNOWN stops sending writes until the original domain is reopened",
+          "[rocks_base_fragment_background_unknown]") {
+	FaultMode mode = FaultMode::BEFORE_APPEND;
+	SECTION("before underlying WAL append") {
+	}
+	SECTION("after durable underlying WAL sync") {
+		mode = FaultMode::AFTER_DURABLE_SYNC;
+	}
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB db(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto fault = std::make_shared<WalFault>();
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	REQUIRE(native->SetEnvironmentBeforeOpen(Environment(fault).env).ok());
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	options.base_storage.fragmentation_min_bytes = 1;
+	const auto root = TestCreatePath("base-fragment-background-unknown-" + std::to_string(uint32_t(mode)));
+	auto domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+	const auto table = Seed(*domain);
+	for (int64_t key = 1; key <= 3; ++key) {
+		auto insert = domain->Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{key, key * 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	FlushBase(*domain, table);
+	const auto source = domain->CaptureSnapshot()->BaseFiles(table, 1, 3).at(0);
+	const auto location = domain->CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(3)))->location;
+	{
+		auto move = domain->Begin();
+		move->BeginStatement();
+		const std::array<RowGroupId, 2> groups {1, 2};
+		CompactionOptions limits;
+		limits.max_groups = 2;
+		move->StageBaseRelocation(table, 1, groups, limits);
+		move->FinishStatement();
+		REQUIRE(Commit(*move).state == CommitState::COMMITTED);
+	}
+	fault->mode = mode;
+	auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
+	auto registration = runtime->Register(domain);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+	while (!domain->NeedsRecovery() && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	REQUIRE(domain->NeedsRecovery());
+	const auto attempts = domain->Metrics().write_attempts;
+	std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+	REQUIRE(domain->Metrics().write_attempts == attempts);
+	registration.reset();
+	runtime.reset();
+	domain.reset();
+	fault->mode = FaultMode::NONE;
+	domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+	REQUIRE_FALSE(domain->NeedsRecovery());
+	{
+		auto view = domain->CaptureSnapshot();
+		REQUIRE(view->Read(table, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
+		REQUIRE(view->GetPendingBaseBytes() == 0);
+		const auto current = view->BaseFiles(table, 1, 3).at(0);
+		REQUIRE((current == source) == (mode == FaultMode::BEFORE_APPEND));
+		REQUIRE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(3)))->location == location);
+		REQUIRE(view->Read(table, 1, 3, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 30);
+		REQUIRE(view->GetBaseFileState(source, 1)->references == (mode == FaultMode::BEFORE_APPEND ? 1 : 0));
+		if (mode == FaultMode::AFTER_DURABLE_SYNC) {
+			REQUIRE(view->GetBaseFileState(current, 1)->level == BaseFileLevel::L1);
+		}
+	}
+}
+
 TEST_CASE("Unregister waits for an already submitted background commit and retains its merge lease",
           "[rocks_base_background_close]") {
 	DBConfig config;
