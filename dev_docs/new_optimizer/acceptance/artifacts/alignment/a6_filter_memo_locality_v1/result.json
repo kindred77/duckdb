@@ -185,5 +185,16 @@
     "Mixed worktree identity preserves original user work; independent clean committed-tree build and final whole-goal review remain pending"
   ],
   "format": "Official formatter:19 exact owned source files, jobs1, skip unavailable typos; no unrelated files formatted",
-  "runtime_identity": "Ten runtime/runner inputs byte-hashed before and after, mutation tokens checked at each validation phase; final source equals existing_green_build/source_before.json"
+  "runtime_identity": "Ten runtime/runner inputs byte-hashed before and after, mutation tokens checked at each validation phase; final source equals existing_green_build/source_before.json",
+  "integration": {
+    "record": "integration.json",
+    "merge": "9a4732af2335e8b578b113df7fa97d5bd469cc65",
+    "source_count": 20534,
+    "counts": {
+      "controls": "ran tests: 27 passed, 0 skipped in 7s",
+      "filesystem": "ran tests: 72 passed, 0 skipped in 10s",
+      "public": "ran tests: 5 passed, 0 skipped in 1s"
+    },
+    "full_epoch_unchanged": true
+  }
 }

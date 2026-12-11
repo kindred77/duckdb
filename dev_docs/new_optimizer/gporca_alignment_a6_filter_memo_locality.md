@@ -52,3 +52,7 @@ CBO 的 `distinct_ungrouped_filter_plan.test:13` 从此前通过回退为失败�
 先修原生恒等投影省略与实际定价的一致性，保留真正的重排、常量和计算成本；再继续 Q16 性质/候选/上下文工作及 DISTINCT/AVG 实测校准。原 300000 产品预算、规则集合和严格断言保持。
 
 Task 8 全函数/类型/策略与算子族、raw Delim/LATERAL、其余 Join、递归/共享/动作/扩展入口、全部规则与旧代码退出继续开放。Task 9 完整语义/配置/并行/资源/取消/重绑定/恢复，Task 10 固定候选执行/留出/峰值校准、完整提交树独立验证和最终独立 review 也继续开放。
+
+## 远端集成
+
+实现提交 `e2b610e0f7d` 后，正常合并远端 `c559e29e2bc` 至 `9a4732af2335`，无冲突。17 个源码输入差异含公共文件系统磁盘空间查询及未启用的 RocksDB 源码/脚本；19 项专项源文件与原有 43 项工作保持。公共文件系统位于当前构建图，已串行重建 9 个目标；新纪元20534源码/10运行输入稳定。集成检查为 ran tests: 27 passed, 0 skipped in 7s；文件系统 ran tests: 72 passed, 0 skipped in 10s；公共SQL ran tests: 5 passed, 0 skipped in 1s。完整721/1仍是合并前的独立源码纪元，没有冒充合并后全量结果。详见[集成记录](acceptance/artifacts/alignment/a6_filter_memo_locality_v1/integration.json)。
