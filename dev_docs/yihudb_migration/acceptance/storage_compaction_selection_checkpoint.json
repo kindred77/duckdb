@@ -170,5 +170,76 @@
     "Original per-candidate governed iterator is released before compaction; logical ID seek is reused",
     "No automatic debt scheduling before pending lease-scope decision",
     "Micro functional coverage; no GiB/TB, throughput, full storage/CBO, Linux, sanitizer or replication acceptance"
-  ]
+  ],
+  "integration": {
+    "commit": "7c5a1168890",
+    "reviewed_remote": "33717a1a402",
+    "remote_scope": "CBO column lifetime locality and validation evidence; no storage or agent policy overlap",
+    "freeze": {
+      "build/yihudb-migration-release/src/duckdb.dll": "15473904aa2ad79f8fc86b4e68aeb40226f89436aa2608862d1114c552ec0e2a",
+      "build/yihudb-migration-release/duckdb.exe": "666e8c8131c9365e79edaa198e76a1e9ceae02213b039129f93f25bcfb7eb435",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "26db5f7567cb2b83b49047224b865049bca66eb0ae97c23193a3d4dfc0bbc2ee",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "c07e43ae52ee21310957af38207ede43034f995b0bf0efad6acd7d35e37c2e3e",
+      "build/yihudb-migration-release/program/dbclient/dbclient.exe": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+      "build/yihudb-migration-release/program/dbserver/dbserver.exe": "5bb0c3448086050a3cd8fd356623496326b5ac4cefc2ed390b38b2065143a3f4",
+      "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "3e0f0eaaca651ae016050fb9e645b09854a1a17f2fd3519161e4e0944db044d9",
+      "extension/rocksdb/storage/storage_domain_internal.hpp": "8e52f0b43250428e5ccc8d2f77203b80794256dad239b9078724eb3be9f70692",
+      "extension/rocksdb/storage/storage_domain.cpp": "f04fbddb446f08be2cb0de59218735aaa9db7692da25aa240a2223910cda21aa",
+      "extension/rocksdb/storage/storage_data.cpp": "370db01a9cb1e11f30e8c35286784919185bc01ecd1a956d9232ca2c6aad6274",
+      "test/rocksdb/test_delta_transaction.cpp": "8a69b8d1cfeab0836efea40ff446a8931f4aa4e234fd1b371697fbc9a0c0678d",
+      "test/rocksdb/test_wal_faults.cpp": "eccf8c0ddc47a57614ebbf57ab6daa9aeaab1ea27b3d123536ff65934db2d929"
+    },
+    "freeze_verified": true,
+    "storage_sources_unchanged": true,
+    "build": {
+      "id": "compaction_selection_integration_build_20261211a",
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 73.95718319993466
+      }
+    },
+    "run": {
+      "id": "compaction_selection_integration_20261211a",
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_compaction_selection]",
+          "[rocks_compaction_selection_guards]",
+          "[rocks_compaction_selection_wide]",
+          "[rocks_compaction_selection_wal]",
+          "[rocks_scan_analyzed_statistics]",
+          "[rocks_pending_pressure_sql_interrupt]",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 0
+      },
+      "passed": 17,
+      "skipped": 0,
+      "elapsed_seconds_reported": 5,
+      "log_sha256": "118d29d8b2ee4d5279206dc8d88cca90f54733268b5b68aeaa816f645ccb5906"
+    },
+    "scope": "Independent post-merge integration stage, not added to pre-integration counts and not full-domain acceptance"
+  }
 }
