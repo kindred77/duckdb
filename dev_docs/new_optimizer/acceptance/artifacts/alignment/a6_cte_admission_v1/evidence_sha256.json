@@ -213,5 +213,6 @@
   "post_matrix/all_lazy_prune_two/tests.log": "63c4862261718f2f8d0ddf0d7eee5037cf3aa7141db0a7d8c9694e5dd98b1c8d",
   "post_matrix/agg_eager_prune_two/tests_temperatures.jsonl": "ed57e1c7d67cadabfcd47f3176de6057795dd8ded9625662def8f21fd00b97fc",
   "post_matrix/agg_eager_prune_two/tests_result.json": "f8536daf56cda532ed62bdc6f9e2f637892b60028fab9d326bba0ac8f376a534",
-  "post_matrix/agg_eager_prune_two/tests.log": "69808114ec17984b68bb19714f8ca2677a72ab7c224a104881ab88a590911cd3"
+  "post_matrix/agg_eager_prune_two/tests.log": "69808114ec17984b68bb19714f8ca2677a72ab7c224a104881ab88a590911cd3",
+  "integration.json": "51212d02b852f2fc268c1b28ce485e02aecdfecfa87c887a5d68cf2d47bb34ca"
 }

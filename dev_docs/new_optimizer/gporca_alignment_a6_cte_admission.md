@@ -36,3 +36,5 @@
 因此主样本已获得实际共享收益；留出中固定共享虽然执行成功且更快，保守条件估计仍使产品优先原始。这是后续模式/资源定价校准的具体缺口，不能抹掉超预算保护或把一次成功执行当成完整峰值证明。
 
 固定候选计时、当前证据及归档见 [a6_cte_admission_v1](acceptance/artifacts/alignment/a6_cte_admission_v1/README.md)。历史 v2 计时保持原纪元。剩余 Q16/AVG 计划门、上述留出准入/模式定价和内存峰值校准、完整 Task 8 全族/规则/入口、Task 9–10 及 A5/A6 整体继续开放。
+
+交付时正常合并远程独立 Rocks 更新；当前构建图未配置 Rocks，本切片三份源码、十个运行文件的变更标记及原有工作保持不变。见[集成身份核对](acceptance/artifacts/alignment/a6_cte_admission_v1/integration.json)。保留原验证纪元，不宣称 Rocks 构建或合并后完整重验。

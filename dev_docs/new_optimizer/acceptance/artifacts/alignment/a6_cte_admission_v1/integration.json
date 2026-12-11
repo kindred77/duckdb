@@ -1,0 +1,24 @@
+{
+  "feature_commit": "59e4321da93",
+  "remote_integrated": "7444033e02b",
+  "merge_commit": "24fa6b41ee87d1afec7e5ab1ed0af4f3149e193a",
+  "changed_source_paths": [
+    "extension/rocksdb/include/duckdb/rocksdb/compaction.hpp",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp",
+    "extension/rocksdb/storage/base_maintenance.cpp",
+    "extension/rocksdb/storage/manifest_retirement.hpp",
+    "extension/rocksdb/storage/prepared_batch.hpp",
+    "extension/rocksdb/storage/storage_data.cpp",
+    "extension/rocksdb/storage/storage_domain.cpp",
+    "extension/rocksdb/storage/storage_domain_internal.hpp",
+    "test/rocksdb/test_delta_transaction.cpp",
+    "test/rocksdb/test_domain_metadata.cpp",
+    "test/rocksdb/test_native_resources.cpp",
+    "test/rocksdb/test_wal_faults.cpp"
+  ],
+  "only_unconfigured_rocks_sources_changed": true,
+  "owned_sources_unchanged": true,
+  "ten_runtime_mutation_tokens_unchanged": true,
+  "original_work_preserved": true,
+  "scope": "Normal merge of independent Rocks-only updates; no CBO/core ABI overlap. Current configured ninja graph has no extension/rocksdb sources. Preserve original validation epoch; no Rocks build or postmerge complete test claim."
+}
