@@ -20,7 +20,8 @@ WAL_CASES = [
 
 BASE_PHASES = ("before_file_sync", "after_file_sync", "after_base_directory_sync", "after_catalog_directory_sync")
 BASE_CASES = ["base_" + phase for phase in BASE_PHASES]
-CHECKPOINT_CASES = WAL_CASES + BASE_CASES
+GC_CASES = ["gc_before_remove", "gc_after_remove"]
+CHECKPOINT_CASES = WAL_CASES + BASE_CASES + GC_CASES
 
 
 def sql_string(value):
@@ -312,11 +313,12 @@ def test_protocol(args):
 def checkpoint_query(args, state_database, operation):
     protocol = test_protocol(args)
     _, _, bundles = protocol.resolve_test_protocol_paths(str(args.duckdb))
-    selector = (
-        "cpp:yihudb_rocks_tests:Base process checkpoints preserve pending data before publication"
-        if operation == "base"
-        else "cpp:yihudb_rocks_tests:Rocks WAL process checkpoints preserve atomic recovery"
-    )
+    if operation == "base":
+        selector = "cpp:yihudb_rocks_tests:Base process checkpoints preserve pending data before publication"
+    elif operation == "gc":
+        selector = "cpp:yihudb_rocks_tests:GC process checkpoints preserve live Base across physical deletion"
+    else:
+        selector = "cpp:yihudb_rocks_tests:Rocks WAL process checkpoints preserve atomic recovery"
     query = (
         f"SELECT * FROM run_tests({protocol.sql_string_list([selector])}, "
         f"extension_roots={protocol.sql_string_list(bundles)}, "
@@ -328,9 +330,12 @@ def checkpoint_query(args, state_database, operation):
 def run_checkpoint_case(args, name):
     directory = args.output_dir / name
     directory.mkdir()
-    operation, phase = (
-        ("base", name.removeprefix("base_")) if name in BASE_CASES else name.removeprefix("wal_").split("_", 1)
-    )
+    if name in BASE_CASES:
+        operation, phase = "base", name.removeprefix("base_")
+    elif name in GC_CASES:
+        operation, phase = "gc", name.removeprefix("gc_")
+    else:
+        operation, phase = name.removeprefix("wal_").split("_", 1)
     root, proof, verified = directory / "catalog", directory / "checkpoint.csv", directory / "verified.csv"
     environment = {
         "DUCKDB_TEST_BUILD_DIRECTORY": str(args.duckdb.parent),
@@ -364,6 +369,22 @@ def run_checkpoint_case(args, name):
             if len(counters) != 1 or {key: int(value) for key, value in counters[0].items()} != expected_counts:
                 raise AssertionError(f"Unexpected completed sync calls: {counters!r}")
             result["completed_sync_calls"] = expected_counts
+        if operation == "gc":
+            before = base_files(root)
+            live_key = str(Path(Path(str(proof) + ".output.path").read_text(encoding="utf-8")))
+            old_key = str(Path(Path(str(proof) + ".old.path").read_text(encoding="utf-8")))
+            if live_key not in before or (old_key in before) != (phase == "before_remove"):
+                raise AssertionError("GC checkpoint has unexpected live/retired files")
+            if len(before) != (2 if phase == "before_remove" else 1):
+                raise AssertionError("GC fixture has unexpected Base files")
+            with Path(str(proof) + ".sync.csv").open(newline="", encoding="utf-8") as source:
+                counters = list(csv.DictReader(source))
+            expected_counts = {"removes": int(phase == "after_remove"), "base_directory_syncs": 0}
+            if len(counters) != 1 or {key: int(value) for key, value in counters[0].items()} != expected_counts:
+                raise AssertionError(f"Unexpected completed GC calls: {counters!r}")
+            result["completed_gc_calls"] = expected_counts
+            result["base_before_verification"] = before
+            result["expected_live_files"] = {live_key: before[live_key]}
         (directory / "crash.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     environment["DUCKDB_ROCKS_WAL_PROCESS_ACTION"] = "verify"
     with Session(args, directory, "verify", environment) as verification:
@@ -374,11 +395,13 @@ def run_checkpoint_case(args, name):
         raise AssertionError(f"Native checkpoint recovery verification failed; see {directory}")
     with verified.open(newline="", encoding="utf-8") as source:
         rows = list(csv.DictReader(source))
-    expected = "COMMITTED" if phase == "after_sync" or operation == "reclaim" else "REJECTED"
+    expected = "COMMITTED" if phase == "after_sync" or operation in ("reclaim", "gc") else "REJECTED"
     if len(rows) != 1 or rows[0]["status"] != "verified" or rows[0]["receipt"] != expected:
         raise AssertionError(f"Unexpected recovered receipt: {rows!r}")
     if operation == "base" and base_files(root) != result["base_before_verification"]:
         raise AssertionError("Recovery changed or removed an unclassified Base output")
+    if operation == "gc" and base_files(root) != result["expected_live_files"]:
+        raise AssertionError("GC recovery lost or changed the live Base or retained a retired Base")
     result["recovered"] = rows[0]
     result["verified_sha256"] = digest(verified)
     result["status"] = "PASS"
@@ -395,6 +418,7 @@ def main():
     parser.add_argument(
         "--base-checkpoints", action="store_true", help="Also run four Base file/directory sync checkpoints"
     )
+    parser.add_argument("--gc-checkpoints", action="store_true", help="Also run two GC physical deletion checkpoints")
     parser.add_argument(
         "--case",
         action="append",
@@ -410,6 +434,8 @@ def main():
         selected = list(dict.fromkeys(selected + WAL_CASES))
     if args.base_checkpoints:
         selected = list(dict.fromkeys(selected + BASE_CASES))
+    if args.gc_checkpoints:
+        selected = list(dict.fromkeys(selected + GC_CASES))
     if len(selected) != len(set(selected)):
         parser.error("--case entries must be distinct")
     if any(name in CHECKPOINT_CASES for name in selected) and sys.version_info < (3, 10):
