@@ -1880,3 +1880,126 @@ TEST_CASE("GC process checkpoints preserve live Base across physical deletion",
 		REQUIRE_FALSE(domain.NeedsRecovery());
 	}
 }
+
+TEST_CASE("Base maintenance unregister and final shutdown retain in-flight IO until it finishes",
+          "[rocks_base_background_io_shutdown][rocks_wal_fault]") {
+	const auto final_shutdown = GENERATE(false, true);
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB host(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &plain = FileSystem::GetFileSystem(*host.instance);
+	const auto root = TestCreatePath("base-background-io-shutdown-" + std::to_string(final_shutdown));
+	auto fault = std::make_shared<WalFault>();
+	CheckpointLocalFileSystem local(root, fault);
+	BoundFileSystem fs(local, host.instance->GetContext());
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	REQUIRE(native->SetEnvironmentBeforeOpen(Environment(fault).env).ok());
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	auto domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+	const auto table = Seed(*domain);
+	{
+		auto insert = domain->Begin();
+		insert->BeginStatement();
+		DataChunk row;
+		Rows(row, manager.GetBufferAllocator(), {{1, 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, row, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto old = domain->CaptureSnapshot();
+	const auto before = old->GetPendingBaseBytes();
+	REQUIRE(before > 0);
+	const auto baseline = manager.GetUsedMemory();
+	std::mutex mutex;
+	std::condition_variable changed;
+	bool started = false, finished = false;
+	std::exception_ptr error;
+	std::thread remover;
+	fault->mode = FaultMode::PAUSE_BEFORE_BASE_FILE_SYNC;
+	local.armed = true;
+	auto runtime = std::make_shared<BaseMaintenance>(*host.instance, native);
+	auto registration = runtime->Register(domain);
+	struct Cleanup {
+		std::thread &thread;
+		std::shared_ptr<WalFault> fault;
+		~Cleanup() {
+			fault->Release();
+			if (thread.joinable()) {
+				thread.join();
+			}
+		}
+	} cleanup {remover, fault};
+	{
+		std::unique_lock<std::mutex> guard(fault->pause_mutex);
+		REQUIRE(fault->pause_changed.wait_for(guard, std::chrono::seconds(8), [&] { return fault->paused; }));
+	}
+	REQUIRE(manager.GetUsedMemory() > baseline);
+	if (final_shutdown) {
+		runtime.reset();
+	}
+	remover = std::thread([&] {
+		{
+			std::lock_guard<std::mutex> guard(mutex);
+			started = true;
+			changed.notify_all();
+		}
+		try {
+			registration.reset();
+		} catch (...) {
+			error = std::current_exception();
+		}
+		{
+			std::lock_guard<std::mutex> guard(mutex);
+			finished = true;
+			changed.notify_all();
+		}
+	});
+	{
+		std::unique_lock<std::mutex> guard(mutex);
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(2), [&] { return started; }));
+		REQUIRE_FALSE(changed.wait_for(guard, std::chrono::milliseconds(100), [&] { return finished; }));
+	}
+	REQUIRE(manager.GetUsedMemory() > baseline);
+	REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes() == before);
+	REQUIRE(domain->CaptureSnapshot()->BaseFiles(table, 1, 1).empty());
+	fault->Release();
+	{
+		std::unique_lock<std::mutex> guard(mutex);
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(8), [&] { return finished; }));
+	}
+	remover.join();
+	runtime.reset();
+	local.armed = false;
+	fault->mode = FaultMode::NONE;
+	if (error) {
+		std::rethrow_exception(error);
+	}
+	REQUIRE(native->stats().active_merges == 0);
+	REQUIRE(native->stats().active_iterators == 0);
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+	{
+		auto current = domain->CaptureSnapshot();
+		const auto pending = current->GetPendingBaseBytes();
+		REQUIRE((pending == before || pending == 0));
+		REQUIRE(native->pending_node_bytes() == pending);
+		REQUIRE(current->BaseFiles(table, 1, 1).empty() == (pending == before));
+		const auto location = current->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location;
+		REQUIRE(location.row_group_id == 1);
+		REQUIRE(location.ordinal == 0);
+		REQUIRE(WalProcessValue(*current, table, 1) == 10);
+		REQUIRE(WalProcessValue(*old, table, 1) == 10);
+		REQUIRE(old->GetPendingBaseBytes() == before);
+		REQUIRE(old->BaseFiles(table, 1, 1).empty());
+		idx_t files = 0;
+		REQUIRE(plain.ListFiles(plain.JoinPath(root, "base"), [&](const string &, bool) { ++files; }));
+		REQUIRE(files == (pending == before ? 0 : 1));
+	}
+	CAPTURE(baseline, manager.GetUsedMemory());
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	REQUIRE_FALSE(domain->NeedsRecovery());
+}

@@ -1,5 +1,11 @@
 # Base 文件与持久攒批实施任务
 
+2026-12-11 T7后台真实IO注销/最终关闭切片通过：threads=1/async=0，原producer实际落地在Local FileSync前挂起，普通注销和最后owner关闭两分支均等待IO完成且不提前归还工作额度；释放IO后原merge/iterator/write headroom归零、宿主内存回到保留旧snapshot的基线，无残留私有Base。按原取消/提交竞态允许整体取消或整体发布，原RG/ordinal/PK、当前及旧视图、共享pending计量均一致；不以thread-start推定stop线性化点。定向1项（两分支）及含本用例的相邻17项通过，0跳过、28秒，10源码/产物/输入冻结不变，测试bundle构建及改动行格式通过；仅新增测试。见[证据](acceptance/storage_base_background_io_shutdown_checkpoint.json)。本子项完成，持续超吞吐/长期历史、其他组合背压、待确认租约修正与T7/T8综合仍开放，不重复全领域；P0/P1继续。
+
+2026-12-11 用户确认按最新建议实施未发布 Base 持久归属证明：采用本计划对应八项协议，原 Rocks catalog 登记创建归属、业务原子批完成发布或明确放弃、原收据/pin/引用/身份共同证明回收；每物理文件新增头同步和 Native WAL 同步，登记前及旧未知文件继续保留。本次仅将该建议转为已确认待实施，不宣称生产回收已完成，也不将独立磁盘策略或 merge lease 范围一并视为批准。先收尾正在验证的后台 IO 注销/关闭切片，随后按 P0-2/C8/T8 实施、逐项验证。P0/P1 保持活跃。
+
+2026-12-11 T7后台IO与注销/最终关闭生命周期切片启动：核对T1—T8实际源及现有检查点，节点/tablet硬水位和简单文件/WAL/GC进程窗口已有证据；维护1GiB准入/新RG默认、自动债务、其他组合背压及未发布归属仍开放。本切片复用现有LocalFS FileSync暂停、原BaseMaintenance producer和原NativeResources，在threads=1/async=0下实际后台落地IO挂起，分别由另一线程注销登记、或释放外部runtime后注销最后登记而触发最终关闭。验证IO仍挂起时注销不提前返回、工作信用仍保留；显式释放IO后注销/关闭完成，原租约/iterator/write headroom无残留，源数据与旧snapshot始终一致。竞态允许原契约下整体提交或取消，只检查完整来源切换与资源生命周期，不凭thread-start或等待超时宣称已观察到stop请求/取消线性化点，不冻结待确认merge lease的持有范围。仅新增测试，无生产停止接口/钩子/锁；先两分支定向，再原后台/节点/WAL/GC及SQL相邻，不重跑全领域/CBO/规模。P0/P1继续。
+
 2026-12-11 T8 GC物理删除退出切片通过：原已提交rewrite的旧Base有零F/退役证明，真实RemoveFile调用前与成功返回后两窗口分别观测删除0/1次、目录同步0次及旧文件在/不在，父进程确认存活后kill/wait。新进程始终恢复原rewrite COMMITTED，旧F0仍在并由原Reclaim完成1次清理（可重删或确认已缺失），第二次为0；当前F1/新RG/PK和值100、已吸收Delta/bitmap、独立pending30及catalog保持，当前Base验证前后哈希相同且最终只保留当前文件。普通用例两次真实暂停释放并完成一次Remove/一次目录同步，无NoOp/杀runner；复用同一LocalFS观察器与原发布验证函数，删除旧内部专用函数名不留别名。两场景定向及包含原16场景的18场景矩阵全部通过，GC/WAL/Base/SQL相邻29项通过、0跳过、7秒；测试bundle、clang-format/Black通过，15源码/运行输入哈希不变。见[证据](acceptance/storage_gc_remove_process_checkpoint.json)。与此前目录同步后/清理WAL前后窗口衔接，不改生产GC/格式/资源或新归属协议，不重复全域，不宣称断电/系统调用内部中断或全部T7/T8收口；原未决边界不重复提问，P0/P1继续。
 
 2026-12-11 T8 GC物理删除进程退出切片启动：复用上一切片CheckpointLocalFileSystem/BoundFileSystem、WalFault及单一driver，新增真实RemoveFile调用前与成功返回后（尚未DirectorySync/清理WAL）的两个窗口。已提交rewrite产生旧Base零F/退役证明及当前L1，独立pending仍在；父进程核对实际Remove次数/目录同步0、旧/新文件存在状态后kill/wait。新进程沿原Reclaim删除或确认旧文件缺失，重放目录同步/原子元数据清理1次、再回收0；创建收据始终COMMITTED、当前Base及值/PK/Delta吸收/独立pending保持，驱动确认当前Base哈希不变。普通无环境模式两次真实暂停释放并完成回收，不杀runner；原收据/引用/物理校验合用同一验证函数，删除旧专用包装名不留别名。先两场景及默认控制，再原16+新2矩阵与GC/WAL/Base/SQL相邻去重；不全领域/CBO/Linux/sanitizer，生产删除规则/资源/格式/未决归属协议不改，不将进程kill冒充断电。P0/P1继续。
@@ -521,7 +527,7 @@ python scripts/ci/run_rocksdb_process_recovery.py --duckdb build/yihudb-migratio
 使用`--case pending`、`pending_private_tail`、`mixed`、`mixed_private_tail`选择定向场景；默认依次运行四项，超时有界，已有目录明确拒绝且不自动清理数据。当前仅验证Windows；脚本的POSIX路径不视为Linux验收。
 
 - [x] T8当前Windows Native WAL临界点六场景：mutation/flush/rewrite各在Append前与成功Sync后真实进程kill并新进程恢复；见storage_wal_process_checkpoint.json，仅该切片完成。
-- [ ] P0-2/C8/T8：已完成未发布Base的孤儿安全分类与有界回收；上述flush/rewrite在Append前退出后实证文件保留，必须先证明归属、无引用、无pin/恢复风险，未知文件继续保留。
+- [ ] P0-2/C8/T8：实施已确认的未发布 Base 持久归属证明与有界回收；已有反例与进程证据仅证明未知文件应保留，尚未完成生产登记/回收协议。
 
 在上述恢复驱动命令增加 `--wal-checkpoints` 可运行全部10场景（Python 3.10+，需要当前test扩展及yihudb_rocks_tests bundle）；`--case wal_rewrite_before_append` 等可单独定位，默认仍仅原四场景。
 
@@ -534,9 +540,9 @@ python scripts/ci/run_rocksdb_process_recovery.py --duckdb build/yihudb-migratio
 - [x] T7磁盘总量/可用/空闲同次查询基础及旧helper复用，当前Windows检查点见storage_disk_space_query_checkpoint.json；仅查询能力完成。
 - [ ] T7磁盘20%/10%/25%策略：按卷共享或全节点统一停止、容量查询失败处理新边界待确认；确认后再接共享迟滞、前台等待/取消、维护进展及其他压力叠加，不以查询能力替代该验收。
 
-## 待确认：未发布 Base 的持久归属证明
+## 已确认待实施：未发布 Base 的持久归属证明
 
-2026-12-11；**建议稿，尚未批准实施**。实际反例见[证据](acceptance/storage_orphan_ownership_audit_checkpoint.json)：有效文件头、已分配 object ID 与缺失 F 并不能区分未发布输出、外来文件和已发布文件的派生记录损坏。不能按这些条件扫描删除，也不能从现有目录反向补造可信归属。
+2026-12-11；**用户已确认按建议实施，生产协议尚未实现**。实际反例见[证据](acceptance/storage_orphan_ownership_audit_checkpoint.json)：有效文件头、已分配 object ID 与缺失 F 并不能区分未发布输出、外来文件和已发布文件的派生记录损坏。不能按这些条件扫描删除，也不能从现有目录反向补造可信归属。
 
 建议在现有 RocksDB catalog 内增加文件生命周期记录，继续使用原事务收据、原子发布、pin 和资源入口，不另建业务事务、rowset、独立日志或资源池：
 
@@ -547,8 +553,10 @@ python scripts/ci/run_rocksdb_process_recovery.py --duckdb build/yihudb-migratio
 5. **部分文件与已完成文件都验证身份。** 对确认归属但尚未完成 footer 的输出，须验证登记的原文件头和原 scope 后才能按未发布文件处理；完整文件仍验证已有物理身份。缺失文件的记录清理、文件删除/目录同步与归属记录清理的崩溃窗口须幂等重放。当前 epoch 回滚仍沿原私有 owner 最佳努力清理；无充分证明的失败残留等到原恢复栅栏核实，不能增加同步回滚 WAL 或降低取消/UNKNOWN 约束。
 6. **登记前窗口保持未知。** 独占创建到头同步/登记确认之间可能留下 0—64 字节文件。没有持久归属证明就继续保留，不能把这部分冒充已可自动清理；同样不回填旧的无登记文件或外来文件。新协议不授权清理未知目录。
 7. **成本与不变项。** 每个实际生成的 Base 文件新增一次文件头同步及一次 Native WAL 同步，发布时增加少量原子元数据操作；不是每个 RG 或每次小事务都加日志。小批持久 pending 路径保持，tablet/RG/ordinal、文件不可变性、RG 不跨文件、L0/L1、原文件/目录最终同步及全部既有资源限额保持。不为此增加复制或改写已发布文件。
-8. **实施门。** 上述新持久归属与额外 IO 边界先由用户确认；确认前本轮只提交反例测试/审计，保持生产删除规则。确认后再按登记失败、发布/未采用、原 WAL 两窗口、部分输出、旧视图/pin、取消/关闭、预算与 UNKNOWN/重开分别实施验证，最后按真实影响面安排一次必要整体回归。原磁盘和 merge lease 未决项不由本稿推定解决。
+8. **实施门。** 用户已确认上述新持久归属与额外 IO 边界；按登记失败、发布/未采用、原 WAL 两窗口、部分输出、旧视图/pin、取消/关闭、预算与 UNKNOWN/重开分别实施验证，最后按真实影响面安排一次必要整体回归。原磁盘和 merge lease 未决项不由本稿推定解决。
 
 - [x] T8当前Windows Base文件同步前/成功后、Base目录同步后/catalog目录同步后实际进程kill恢复，见storage_base_sync_process_checkpoint.json；不等于断电或所有T8收口。原驱动增加`--base-checkpoints`含四场景，与`--wal-checkpoints`组合运行全部16场景，默认仍原四场景；可用`--case base_after_catalog_directory_sync`等定向。
 
 - [x] T8当前Windows已退役Base真实RemoveFile前/成功后进程kill、目录及元数据清理重放/幂等，见storage_gc_remove_process_checkpoint.json。驱动新增`--gc-checkpoints`，与`--wal-checkpoints --base-checkpoints`一起运行全部18场景，默认仍原四场景；可`--case gc_before_remove`或`--case gc_after_remove`定向。其他压力/长快照/关闭组合及断电边界仍开放。
+
+- [x] T7实际后台Base IO挂起时，普通注销及最终owner关闭等待、工作信用/原Native资源释放与旧snapshot一致性；见[证据](acceptance/storage_base_background_io_shutdown_checkpoint.json)。只完成本生命周期检查点，长期过载/历史空间/组合压力仍待验收。
