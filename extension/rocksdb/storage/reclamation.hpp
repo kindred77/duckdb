@@ -108,7 +108,9 @@ inline idx_t ReclaimRetiredFiles(SnapshotCore &snapshot, idx_t &remaining) {
 		Require(references && references->count == 0, "Retired Base still has live references or no reference proof");
 		CheckRetiredBaseReferences(snapshot, retired);
 		const auto path = domain.fs.JoinPath(domain.root, retired.reference.relative_locator);
-		if (domain.fs.FileExists(path)) {
+		auto file = domain.fs.OpenFile(path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_NULL_IF_NOT_EXISTS);
+		if (file) {
+			file.reset();
 			{
 				BaseSegmentReader verify(domain.fs, domain.manager, domain.root, retired.reference, retired.scope, {},
 				                         domain.BaseOptions());

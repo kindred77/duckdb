@@ -10,6 +10,7 @@
 #include "rocksdb/file_system.h"
 #include "../../extension/rocksdb/storage/base_maintenance.hpp"
 #include "../../extension/rocksdb/storage/host_native_resources.hpp"
+#include "../../extension/rocksdb/storage/manifest_retirement.hpp"
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
 #include "duckdb/main/config.hpp"
 #include <chrono>
@@ -2916,4 +2917,98 @@ TEST_CASE("Cancelled Base payload retains original ownership and pending charges
 	}
 	REQUIRE_FALSE(current->Lookup(initial.table, 1, EncodePrimaryKey(int64_t(2))));
 	REQUIRE_FALSE(reopened.NeedsRecovery());
+}
+
+TEST_CASE("Retired Base cleanup never treats a false existence probe as proof that the physical file is absent",
+          "[rocks_retired_reclamation_stat][rocks_reclamation]") {
+#ifdef _WIN32
+	const auto mode = GENERATE(0, 1, 2, 3);
+#else
+	const auto mode = GENERATE(0, 1, 2);
+#endif
+	const bool corrupt = mode == 1, absent = mode == 2, blocked = mode == 3;
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &plain = FileSystem::GetFileSystem(*host.instance);
+	const auto root = TestCreatePath("retired-false-stat-" + std::to_string(mode));
+	auto fault = std::make_shared<WalFault>();
+	CheckpointLocalFileSystem local(root, fault);
+	BoundFileSystem fs(local, host.instance->GetContext());
+	const auto backend = Environment(fault);
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	WalProcessFixture initial;
+	BaseFileRef live;
+	RowGroupId group;
+	uint64_t transaction;
+	{
+		StorageDomain domain(fs, manager, root, 1, options, backend);
+		initial = SeedWalProcess(domain, manager, "rewrite");
+		REQUIRE(initial.old_file);
+		{
+			auto rewrite = domain.Begin();
+			rewrite->BeginStatement();
+			REQUIRE(rewrite->StageNextCompaction(initial.table, 1).row_rewrites == 1);
+			rewrite->FinishStatement();
+			group = rewrite->Lookup(initial.table, 1, EncodePrimaryKey(int64_t(1)))->location.row_group_id;
+			live = rewrite->BaseFiles(initial.table, 1, group).at(0);
+			auto prepared = rewrite->PrepareCommit();
+			transaction = prepared->TransactionId();
+			REQUIRE(rewrite->Commit(*prepared).state == CommitState::COMMITTED);
+		}
+		const auto path = plain.JoinPath(root, initial.old_file->relative_locator);
+		if (corrupt) {
+			auto file = plain.OpenFile(path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_WRITE);
+			char byte;
+			plain.Read(*file, &byte, 1, 16);
+			byte ^= 1;
+			plain.Write(*file, &byte, 1, 16);
+			file->Sync();
+		}
+		if (absent) {
+			plain.RemoveFile(path);
+			plain.DirectorySync(plain.JoinPath(root, "base"));
+		}
+		unique_ptr<FileHandle> blocker;
+		if (blocked) {
+			blocker = plain.OpenFile(path, FileFlags::FILE_FLAGS_READ | FileLockType::WRITE_LOCK);
+		}
+		local.armed = true;
+		local.target_object = initial.old_file->object_id;
+		local.hide_target_from_exists = true;
+		REQUIRE_FALSE(fs.FileExists(path));
+		REQUIRE(plain.FileExists(path) == !absent);
+		const auto attempts = domain.Metrics().write_attempts;
+		if (corrupt || blocked) {
+			REQUIRE_THROWS(domain.Reclaim(1));
+			REQUIRE(domain.Metrics().write_attempts == attempts);
+			REQUIRE(plain.FileExists(path));
+		} else {
+			REQUIRE(domain.Reclaim(1) == 1);
+			REQUIRE_FALSE(plain.FileExists(path));
+			REQUIRE(domain.Reclaim(1) == 0);
+		}
+		REQUIRE(domain.ResolveCommit(transaction).state == CommitState::COMMITTED);
+		const auto view = domain.CaptureSnapshot();
+		REQUIRE(view->GetPendingBaseBytes() == initial.pending_before);
+		REQUIRE(view->BaseFiles(initial.table, 1, group).at(0).object_id == live.object_id);
+		REQUIRE(WalProcessValue(*view, initial.table, 1) == 100);
+		REQUIRE(WalProcessValue(*view, initial.table, 3) == 30);
+		REQUIRE_FALSE(view->Lookup(initial.table, 1, EncodePrimaryKey(int64_t(2))));
+		REQUIRE(plain.FileExists(plain.JoinPath(root, live.relative_locator)));
+		REQUIRE_FALSE(domain.NeedsRecovery());
+	}
+	using namespace domain_detail;
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, options, backend);
+	REQUIRE(core->Get({}, RetiredBaseKey(1, initial.old_file->object_id)).has_value() == (corrupt || blocked));
+	REQUIRE(core->Get({}, BaseReferenceKey(1, initial.old_file->object_id)).has_value() == (corrupt || blocked));
+	core.reset();
+	if (blocked) {
+		StorageDomain reopened(fs, manager, root, 1, options, backend);
+		REQUIRE(reopened.Reclaim(1) == 1);
+		REQUIRE(reopened.Reclaim(1) == 0);
+		REQUIRE_FALSE(plain.FileExists(plain.JoinPath(root, initial.old_file->relative_locator)));
+		REQUIRE(reopened.ResolveCommit(transaction).state == CommitState::COMMITTED);
+		REQUIRE(WalProcessValue(*reopened.CaptureSnapshot(), initial.table, 1) == 100);
+	}
 }

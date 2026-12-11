@@ -1,0 +1,187 @@
+{
+  "date": "2026-12-12",
+  "baseline": "25d79d4bc53d38e5afffc1ee2f811c879d858088",
+  "status": "Windows retired-file strict missing proof fixed; overall P0/P1 active",
+  "problem": "FileExists false may mean stat error. Original retired GC skipped validation/removal and deleted persistent F/R even with a real normal or corrupt file present.",
+  "fix": "Replace exists probe with strict READ|NULL_IF_NOT_EXISTS OpenFile. Release probe handle, retain original full BaseSegmentReader identity validation, actual RemoveFile and directory sync before original Native F/R cleanup. Other opening/validation errors leave proof unchanged.",
+  "invariants": [
+    "No change to original retirement receipt, snapshot horizon, pin, reference or scope proofs.",
+    "No change to reader API, durable format, resource limits, output ownership or transaction semantics.",
+    "Probe stat is replaced by one bounded short-lived read open/close per eligible retired candidate; original validation opens remain. No extra sync or user payload read.",
+    "Existing missing-parent failure preserves proof; this change does not add namespace repair to the retired path."
+  ],
+  "controls": [
+    "Existing normal retired file hidden from exists is actually validated and removed.",
+    "Existing retired file with corrupt header hidden from exists rejects, performs no Native write and retains F/R.",
+    "Actually missing retired file with existing parent clears proof and replays idempotently.",
+    "Windows actual read-sharing conflict preserves F/R without Native write; unlock and reopen then reclaim 1/0."
+  ],
+  "builds": {
+    "retired_strict_open_red_build_20261212a": {
+      "result": {
+        "exit_code": 2,
+        "elapsed_seconds": 6.683004599995911
+      },
+      "native_log_sha256": "d92c6e99881cc4e5ce0360e7cba75cd95d4a9a0be9c3690e0098f154e34ccc00"
+    },
+    "retired_strict_open_red_build_20261212b": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 22.248316399985924
+      },
+      "native_log_sha256": "5545156b339cb30c45893297e2574ae4df85504e02cc31dbcd01bd5b252031b4"
+    },
+    "retired_strict_open_green_build_20261212a": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 43.465777799952775
+      },
+      "native_log_sha256": "6b0754c117ca60b31b75737982dd2318b0aef0df5423b383e295e2ddfd14f176"
+    }
+  },
+  "validation": {
+    "retired_strict_open_red_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_retired_reclamation_stat]"
+        ],
+        "exit_code": 1
+      },
+      "summary": "❌ ran tests: 0 passed, 1 failed, 0 skipped in 0s",
+      "log_sha256": "676a0060adfd0c30712b913e19a24ff89c320c404588dcdbba939f84fb752a18"
+    },
+    "retired_strict_open_green_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_retired_reclamation_stat]"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 1 passed, 0 skipped in 1s",
+      "log_sha256": "f97d937048391a51e50d6e7de87699abc8090d5fa0caa7199e35690d9156ec03"
+    },
+    "retired_strict_open_adjacent_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_wal_fault]",
+          "[rocks_reclamation]",
+          "[rocks_shared_base_retirement]",
+          "[rocks_snapshot]",
+          "[rocks_compaction]"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 44 passed, 0 skipped in 17s",
+      "log_sha256": "c90a05d7d79b19f3bf92f7f422294224fe8afa2b8c26ce0244c4c19ea1bea58a"
+    }
+  },
+  "process": {
+    "status": "PASS",
+    "elapsed_seconds": 3.8930218000896275,
+    "result_sha256": "2028c840ae9e074230b585e46298ccee6936e0b23966e95dd70832d3ec440137",
+    "cases": {
+      "wal_rewrite_before_append": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "146",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        }
+      },
+      "wal_rewrite_after_sync": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "COMMITTED",
+          "pending_bytes": "146",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        }
+      },
+      "wal_reclaim_before_append": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "COMMITTED",
+          "pending_bytes": "146",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        }
+      },
+      "wal_reclaim_after_sync": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "COMMITTED",
+          "pending_bytes": "146",
+          "reclaimed": "0",
+          "orphan_remains": "0"
+        }
+      },
+      "gc_before_remove": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "COMMITTED",
+          "pending_bytes": "146",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        }
+      },
+      "gc_after_remove": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "COMMITTED",
+          "pending_bytes": "146",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        }
+      }
+    }
+  },
+  "frozen": {
+    "count": 115,
+    "unchanged": true,
+    "manifest_sha256": "92c8eaf88e71bd107902a0922230480dce2bd8dac8307dbaf7622f018b6be84a",
+    "runtime_sha256": {
+      "build/yihudb-migration-release/duckdb.exe": "8507c8f5512b9cc2c2a003b5928bfa94a1c4454b3cd694e3febcc8876b5c15a3",
+      "build/yihudb-migration-release/extension/core_functions/core_functions.duckdb_extension": "1e3cb765dca9e9179d3a40a4352af4147001fc994c21acbd9a3a370056b36ba0",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "8528cde6dc84d6087caf0fea54bb6bacea93175af1aa7b27d8afb9dd6f969e81",
+      "build/yihudb-migration-release/extension/test/test.duckdb_extension": "9df95eb1db891d984625b72634c58376a2ae232dfaf0c015f491a55c0352805d",
+      "build/yihudb-migration-release/src/duckdb.dll": "fc8423915190af98d0f39d71b03337a3b6ff26316b646f5bb1d1f44333c3a088",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "7cacf7d3e82e49bf05d9a5c0c6f305b307b5a5d790f9250c48e656652884c731"
+    }
+  },
+  "limits": [
+    "Initial fixture build missed existing retirement codec header; corrected before runtime RED.",
+    "Runtime RED proved both normal-file leak and corrupt-file validation bypass; not inferred from compile failure.",
+    "Four generator branches are one Catch case, included in final 44-case regression; counts are not added.",
+    "No full storage, CBO, scale, Linux, sanitizer or hardware power-loss run.",
+    "Long overload/history and remaining combined pressure remain open.",
+    "Independent merge lease and disk scope choices remain pending."
+  ]
+}
