@@ -2675,6 +2675,161 @@ BaseFlushStats StorageTransaction::StageBaseRelocation(TableId table, TabletId t
 	}
 }
 
+BaseFlushStats StorageTransaction::StageDueL0BaseRelocation(TableId table_id, TabletId tablet,
+                                                            const CompactionOptions &limits) {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
+	auto &core = *state->core;
+	try {
+		core.CheckMutation();
+		Require(core.finished.Empty() && core.pending.Empty(), "L0 maintenance cannot mix with other writes");
+		Require(limits.mode == CompactionMode::kAutomatic && limits.max_groups && limits.max_groups_examined &&
+		            limits.max_input_bytes && limits.max_workspace_bytes > 131072 &&
+		            limits.max_workspace_bytes <= uint64_t(INT64_MAX),
+		        "Invalid L0 aggregation limits");
+		CheckL0Scope(table_id, tablet);
+		auto stop = [&] {
+			if (limits.stop_token.stop_requested()) {
+				throw InterruptException("L0 aggregation cancelled");
+			}
+		};
+		stop();
+		auto &domain = *core.snapshot->domain;
+		StorageSnapshot view(*this);
+		BaseFlushStats stats;
+		const auto usage = view.GetL0BaseFileUsage(table_id, tablet);
+		if (usage.files < 2) {
+			return stats;
+		}
+		{
+			rocksdb::PinnableSlice table;
+			const auto status = domain.db->Get(core.snapshot->Reads(), domain.db->DefaultColumnFamily(),
+			                                   Key(KeyDomain::TABLE_METADATA, domain.catalog, table_id), &table);
+			if (status.IsNotFound()) {
+				return stats;
+			}
+			CheckRead(status);
+		}
+		const auto table = core.snapshot->Table(table_id);
+		const auto policy = ResolveBaseStoragePolicy(domain.BaseStorageDefaults(), table.definition.base_storage);
+		const auto now = domain.env->NowMicros() / 1000;
+		Require(now > 0 && now <= uint64_t(INT64_MAX), "Invalid L0 aggregation clock");
+		auto input = [&](uint64_t bytes) {
+			stats.input_bytes = Add(stats.input_bytes, bytes, limits.max_input_bytes);
+		};
+		auto file_input = [&](const BaseFileState &file) {
+			input(6 + EncodeBaseReferences({file.reference, file.tablet, file.references, file.level, file.commit_ms})
+			              .size());
+		};
+		const bool size_due = usage.bytes >= policy.l0_merge_min_bytes;
+		bool due = size_due;
+		if (!due) {
+			auto files = view.OpenL0BaseFileScan(table_id, tablet, {65536, limits.stop_token});
+			for (uint32_t examined = 0; examined < limits.max_groups_examined; ++examined) {
+				stop();
+				const auto file = files->Next();
+				if (!file) {
+					break;
+				}
+				file_input(*file);
+				if (now >= file->commit_ms && now - file->commit_ms >= policy.l0_merge_wait_ms) {
+					due = true;
+					break;
+				}
+			}
+		}
+		if (!due) {
+			return stats;
+		}
+		const auto selection_bytes = Add(2048, uint64_t(limits.max_groups) * 128, limits.max_workspace_bytes);
+		const auto fixed = Add(selection_bytes, 131072, limits.max_workspace_bytes);
+		Require(fixed < limits.max_workspace_bytes, "L0 selection has no directory workspace");
+		Reservation selection(domain.manager, selection_bytes);
+		Reservation scratch(domain.manager, MinValue<uint64_t>(domain.options.max_metadata_bytes,
+		                                                       (limits.max_workspace_bytes - fixed) / 2));
+		const auto root_workspace = limits.max_workspace_bytes - selection_bytes - scratch.bytes - 65536;
+		vector<RowGroupId> groups;
+		groups.reserve(limits.max_groups);
+		uint64_t selected_files = 0, selected_bytes = 0;
+		bool rejected = false, selected_due = size_due;
+		auto files = view.OpenL0BaseFileScan(table_id, tablet, {65536, limits.stop_token});
+		for (uint32_t examined = 0; examined < limits.max_groups_examined; ++examined) {
+			stop();
+			const auto file = files->Next();
+			if (!file) {
+				break;
+			}
+			file_input(*file);
+			if (selected_bytes > limits.max_input_bytes - stats.input_bytes ||
+			    file->reference.file_size > limits.max_input_bytes - stats.input_bytes - selected_bytes) {
+				rejected = true;
+				if (selected_files >= 2) {
+					break;
+				}
+				continue;
+			}
+			Require(stats.input_bytes < limits.max_input_bytes, "L0 selection exhausted input budget");
+			auto roots = view.OpenBaseFileRowGroups(file->reference, tablet, {root_workspace, limits.stop_token},
+			                                        limits.max_input_bytes - stats.input_bytes);
+			input(roots->Metrics().metadata_bytes);
+			uint64_t references = 0;
+			const auto previous = groups.size();
+			uint32_t physical = 0;
+			bool exceeded = false;
+			while (const auto group = roots->Next()) {
+				stop();
+				if (physical == limits.max_groups_examined) {
+					exceeded = true;
+					break;
+				}
+				++physical;
+				stats.groups_examined = uint32_t(Add(stats.groups_examined, 1, UINT32_MAX));
+				const auto count = CountFileReferences(*core.snapshot, file->reference, tablet, *group, scratch.bytes,
+				                                       limits.max_input_bytes, limits.stop_token, stats.input_bytes);
+				references = Add(references, count, UINT64_MAX - 1);
+				if (count && std::find(groups.begin(), groups.end(), *group) == groups.end()) {
+					if (groups.size() == limits.max_groups) {
+						exceeded = true;
+						break;
+					}
+					groups.push_back(*group);
+				}
+			}
+			if (exceeded) {
+				groups.resize(previous);
+				rejected = true;
+				if (selected_files >= 2) {
+					break;
+				}
+				continue;
+			}
+			Require(references == file->references && references > 0, "L0 file current reference proof disagrees");
+			selected_bytes = Add(selected_bytes, file->reference.file_size, limits.max_input_bytes);
+			++selected_files;
+			selected_due = selected_due || (now >= file->commit_ms && now - file->commit_ms >= policy.l0_merge_wait_ms);
+		}
+		if (selected_files < 2) {
+			Require(!rejected, "Complete L0 files exceed task selection budget");
+			return stats;
+		}
+		if (!selected_due) {
+			return stats;
+		}
+		files.reset();
+		scratch.Resize(0);
+		Require(stats.input_bytes < limits.max_input_bytes, "L0 selection exhausted input budget");
+		auto write_limits = limits;
+		write_limits.max_input_bytes -= stats.input_bytes;
+		write_limits.max_workspace_bytes -= selection_bytes;
+		auto result = StageBaseRelocationData(core, table_id, tablet, groups, write_limits);
+		result.input_bytes = Add(result.input_bytes, stats.input_bytes, limits.max_input_bytes);
+		result.groups_examined = stats.groups_examined;
+		return result;
+	} catch (...) {
+		core.invalid = true;
+		throw;
+	}
+}
+
 BaseFlushStats StorageTransaction::StageFragmentedBaseRelocation(const BaseFileRef &reference, TabletId tablet,
                                                                  const CompactionOptions &limits) {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);

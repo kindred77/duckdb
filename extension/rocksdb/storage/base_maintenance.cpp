@@ -21,7 +21,9 @@ struct MaintenanceEntry {
 	std::stop_source stop;
 	std::optional<PendingBaseCandidate> after;
 	ObjectId after_file = 0;
-	bool files_phase = false;
+	uint8_t phase = 0;
+	TableId after_l0_table = 0;
+	TabletId after_l0_tablet = 0;
 	string last_error;
 	bool busy = false;
 	const bool read_only;
@@ -149,9 +151,9 @@ struct BaseMaintenance::State {
 		if (!lease) {
 			return false;
 		}
-		const bool files = entry.files_phase;
-		entry.files_phase = !files;
-		return files ? RunFiles(entry) : RunPending(entry);
+		const auto phase = entry.phase;
+		entry.phase = (phase + 1) % 3;
+		return phase == 0 ? RunPending(entry) : phase == 1 ? RunFiles(entry) : RunL0(entry);
 	}
 	std::optional<bool> Publish(MaintenanceEntry &entry, StorageTransaction &transaction, TableId table,
 	                            TabletId tablet) {
@@ -207,6 +209,41 @@ struct BaseMaintenance::State {
 			const auto result = transaction->StageFragmentedBaseRelocation(file->reference, file->tablet, limits);
 			remaining -= result.input_bytes;
 			if (const auto published = Publish(entry, *transaction, file->reference.table_id, file->tablet)) {
+				return *published;
+			}
+		}
+		return !entry.stop.stop_requested();
+	}
+	bool RunL0(MaintenanceEntry &entry) {
+		CompactionOptions limits;
+		limits.max_groups = 128;
+		limits.stop_token = entry.stop.get_token();
+		uint64_t remaining = limits.max_input_bytes;
+		for (uint32_t examined = 0; examined < 64 && !entry.stop.stop_requested(); ++examined) {
+			std::optional<L0BaseCompactionCandidate> candidate;
+			{
+				auto view = entry.domain->CaptureSnapshot();
+				auto cursor = view->OpenL0BaseCompactionScan({65536, entry.stop.get_token()}, entry.after_l0_table,
+				                                             entry.after_l0_tablet);
+				candidate = cursor->Next();
+			}
+			if (!candidate) {
+				entry.after_l0_table = 0;
+				entry.after_l0_tablet = 0;
+				return false;
+			}
+			entry.after_l0_table = candidate->table_id;
+			entry.after_l0_tablet = candidate->tablet_id;
+			if (!remaining) {
+				return true;
+			}
+			limits.max_input_bytes = remaining;
+			auto transaction = entry.domain->Begin();
+			transaction->BeginStatement();
+			const auto result =
+			    transaction->StageDueL0BaseRelocation(candidate->table_id, candidate->tablet_id, limits);
+			remaining -= result.input_bytes;
+			if (const auto published = Publish(entry, *transaction, candidate->table_id, candidate->tablet_id)) {
 				return *published;
 			}
 		}

@@ -296,3 +296,5 @@ GetBaseFileFragmentation返回同快照下完整文件的file/live/dead字节、
 沿用StatsOptions输入、组数、工作区与取消上限；只返回完整统计或错误，不返回半份结果。input_bytes计文件root/列目录及所检查RG/manifest/generation记录字节；F/table/head前置点查仍由原元数据读取权威治理。载荷不读，不能认证数据健康；dead_bytes是当前已失效物理范围，旧快照/pin/恢复可继续占用文件，维护发布和安全删除仍走原证明。格式仍catalog22/Base2/YHM1v5/YHBU2，未放大任何既有限额。
 
 2026-12-11 L0 发现切片合同：原 F 仍为文件持久引用/层级/发布时间权威，L(table,tablet,object)、U(table,tablet) 和 Q(table,tablet) 只是与 F 同原子批更新的派生发现索引/计量/候选。U 仅按有效物理文件计整文件字节，部分 RG 退役不减，最后一个引用退役才减；L1 不计入。Q 仅在至少两个有效 L0 文件时存在，不表示已达到大小/年龄阈值，也不限制文件数；读取与搬迁仍验证原 F/manifest/目录。原全局 F 与新按 scope 游标共用原快照、受治理迭代器及 64 KiB 请求控制额度，逻辑 ID 续扫，不缓存全表列表、不占空闲快照。内部 catalog 升至 23，旧 22 在打开 DB 前拒绝，不做旧格式双读或自动回填；Base/YHBU 编码保持。该发现基础不代表 L0 自动聚合消费者完成。
+
+2026-12-11 L0 整理生产入口已接通：StageDueL0BaseRelocation 从同 scope 有效物理文件中有界选择至少两个文件的完整当前 RG 集，先校验原 F/目录/manifest 再复用纯搬迁。大小资格使用原 scope 字节；年龄单独触发须实际选择到期文件，新文件不重置旧文件时间；跳过超预算文件不授权部分选择或提前搬迁年轻文件。后台沿原 worker/merge lease，pending、碎片、L0 三阶段轮转、逻辑 scope 续扫，保留只读/取消/关闭/UNKNOWN 语义。落地/搬迁/大批写入共用既有目录容量预测，在完整 RG 间封口；原格式、配置作用域、资源与原子发布权威不变。证据见 storage_l0_merge_background_checkpoint.json，GiB/TB 规模与 T7 综合治理仍开放。

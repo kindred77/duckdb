@@ -1853,6 +1853,7 @@ BaseFlushStats WriteBaseGroups(TransactionCore &transaction, TableId table_id, T
 	struct Plan {
 		StorageRowGroupInfo group;
 		idx_t upper_bytes;
+		idx_t pages;
 	};
 	vector<Plan> plans;
 	std::set<RowGroupId> seen;
@@ -1918,7 +1919,8 @@ BaseFlushStats WriteBaseGroups(TransactionCore &transaction, TableId table_id, T
 		}
 		stats.pending_sources += pending;
 		plans.push_back({std::move(original),
-		                 Add(payload, BaseSegmentWriter::RowGroupMetadataBytes(columns.size(), pages), UINT64_MAX)});
+		                 Add(payload, BaseSegmentWriter::RowGroupMetadataBytes(columns.size(), pages), UINT64_MAX),
+		                 pages});
 	}
 	if (plans.empty()) {
 		return stats;
@@ -2011,6 +2013,9 @@ BaseFlushStats WriteBaseGroups(TransactionCore &transaction, TableId table_id, T
 	};
 	for (const auto &plan : plans) {
 		stop();
+		if (writer && !writer->CanStartRowGroup(columns.size(), plan.pages)) {
+			finish();
+		}
 		auto increment = plan.upper_bytes;
 		bool exact = false;
 		Require(!writer || writer->SizeIfFinished() <= cap, "Base flush output metadata exceeds file capacity");
