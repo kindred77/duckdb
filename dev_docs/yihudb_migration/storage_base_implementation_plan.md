@@ -1,5 +1,11 @@
 # Base 文件与持久攒批实施任务
 
+2026-12-11 T8 WAL临界点远端整合通过：已审查并FF合入42cef4d0796（56d06a9024c的Native过滤输入性质及合并/证据，无存储或规范交集），实际host/扩展/program依赖闭包构建成功；新产物10场景恢复矩阵及6项暂停控制、统计default+CBO、SQL硬等待/scan/事务/DML通过、0跳过。测试源码、驱动和实际8项运行输入前后哈希一致，Black/diff检查通过。两阶段单独归档，不相加或冒称全领域验收；见storage_wal_process_checkpoint.json独立integration阶段。未发布Base安全分类/回收及原T7/T8剩余保持P0/P1活跃。
+
+2026-12-11 T8 WAL临界点真实进程退出切片通过：复用原WalFault/FSWritableFile与test bundle/run_tests，普通混合mutation、pending→Base、吸收Delta/bitmap的新RG重写三类，各在实际Append前及底层Sync/Fsync成功后暂停，父进程确认存活后kill/wait，再新进程用原StorageDomain/ResolveCommit验证整体状态。六场景分别恢复REJECTED完整旧状态或COMMITTED完整新状态；精确值、PK/RG定位、pending字节、catalog、Delta/bitmap和F引用均通过，重写发布后原GC回收旧Base且保留新Base。加原四场景矩阵共10项通过、输入哈希不变；普通Catch两种暂停释放真实提交及原WAL/选择/SQL相邻13项通过、0跳过，不与矩阵相加。生产C++/格式/默认预算/租约范围不改。发现并保留P0-2/C8/T8缺口：Append前退出的flush/rewrite已完成输出没有F发布记录，原GC保守保留，须以明确归属与未引用证明完成有界孤儿回收，不能按外部检查点或文件名直接删除。文件同步/删除中间点、部分WAL写入或sync中断、真正断电和长快照/压力综合仍开放。见[证据](acceptance/storage_wal_process_checkpoint.json)；P0/P1继续。
+
+2026-12-11 T8 WAL临界点进程退出切片启动：复用现有test_wal_faults的WalFault/原FSWritableFile包装与原test bundle/run_tests协议，不新增测试子程序、生产钩子或产品环境配置。测试Env在实际Append前及底层Sync/Fsync成功返回后暂停；仅测试进程的启动参数选择外部检查点，父CLI驱动确认PID存活后kill/wait，新进程用原StorageDomain/ResolveCommit核对收据和整体数据。覆盖普通混合mutation（pending+PK+Delta+bitmap+catalog）、pending→Base发布、吸收Delta/bitmap的新RG重写与旧Base退役三类×两个WAL窗口；before预期REJECTED/旧状态，after预期COMMITTED/完整新状态，验证精确行、定位、pending字节、F引用及原GC安全性，不用外部证明文件替代产品回收权威。无外部测试参数时新增Catch用例必须实际验证两种暂停可恢复提交，不留默认NoOp或会杀普通runner的测试。初始定向暂停控制和六场景，再原WalFault全部消费者及必要SQL相邻，不全领域/CBO/Linux/sanitizer/复制。未发布文件的原安全分类/回收边界保持，未验证的文件同步/删除中间点及真正断电继续开放；不重开原资源复用选型或越过待确认租约范围。
+
 2026-12-11 T8进程恢复远端整合通过：审查并无冲突合入b2ab85669d9（CBO opaque输入与空关系区分及证据，无存储/规范交集），合并420754a32bc后实际host/扩展/测试/program依赖闭包构建成功。新产物四场景恢复与5项统计default+CBO、SQL硬等待/scan/事务/DML整合通过；后续仅强化测试退出前私有视图：COPY定点查询确认INSERT999/UPDATE1/DELETE3返回1,1,0，再kill/reap和新进程验证全部消失。因新增该前置oracle，只重跑四场景矩阵，未重复未变SQL或全领域；22个独立恢复/约束oracle通过，二进制/驱动哈希前后一致，Black检查通过，见storage_process_recovery_checkpoint.json独立integration阶段。仍仅Windows已确认提交后/未提交尾部进程退出切片，不冒称WAL/文件/回收临界点或断电验收；P0/P1继续。
 
 2026-12-11 T8已确认提交后真实进程kill/私有尾部切片通过：新增单一标准Python/原CLI恢复驱动scripts/ci/run_rocksdb_process_recovery.py，独占新目录、SQL/CSV/日志与每进程PID/退出码留存，父进程确认COMMIT后标记且句柄存活，再Popen.kill并wait/reap；Windows四个writer退出码均1。pending及Base+Delta+bitmap+新pending两类来源，各自有/无已执行但未提交的INSERT/UPDATE/DELETE尾部，共4场景通过、22个独立进程oracle完成、约4秒。pending没有Base；混合按同一INSERT内128个合法1MiB单行输入批达到128MiB逻辑分界同步发布共享Base（不依赖睡眠/物理文件出现推定发布），表flush_wait仅为夹具设1小时；新进程只读精确恢复3/128条数值行及原Base payload长度/MD5、新pending字符串，私有尾部不可见，必需Base缺失须报错且finally恢复，重复PK拒绝、私有PK/已删除PK可重新插入，Base哈希不变。二进制/驱动哈希前后一致，Black格式检查通过；生产C++/默认预算/格式/资源/调度未修改，无需为新增外部测试驱动重建旧产物或重跑全领域。首次夹具错误为PK文案不匹配及Windows COPY标记独占写期间读取，已修正；128行×1MiB单DataChunk超过原4MiB页预算而被拒绝，改为同语句合法分批，不擅改页预算/拆批规则，此输入边界继续归入容量核对，不当成产品修复。见[证据](acceptance/storage_process_recovery_checkpoint.json)。仅证明当前Windows已确认提交后/私有事务尾部的进程强制退出，WAL/文件发布/回收临界点kill、UNKNOWN收据/长快照/压力交织及真正断电仍未验收，T8/P0/P1不关闭。后台租约建议仍待答复，不重复提问。
@@ -483,3 +489,8 @@ python scripts/ci/run_rocksdb_process_recovery.py --duckdb build/yihudb-migratio
 ```
 
 使用`--case pending`、`pending_private_tail`、`mixed`、`mixed_private_tail`选择定向场景；默认依次运行四项，超时有界，已有目录明确拒绝且不自动清理数据。当前仅验证Windows；脚本的POSIX路径不视为Linux验收。
+
+- [x] T8当前Windows Native WAL临界点六场景：mutation/flush/rewrite各在Append前与成功Sync后真实进程kill并新进程恢复；见storage_wal_process_checkpoint.json，仅该切片完成。
+- [ ] P0-2/C8/T8：已完成未发布Base的孤儿安全分类与有界回收；上述flush/rewrite在Append前退出后实证文件保留，必须先证明归属、无引用、无pin/恢复风险，未知文件继续保留。
+
+在上述恢复驱动命令增加 `--wal-checkpoints` 可运行全部10场景（Python 3.10+，需要当前test扩展及yihudb_rocks_tests bundle）；`--case wal_rewrite_before_append` 等可单独定位，默认仍仅原四场景。

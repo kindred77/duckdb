@@ -12,6 +12,12 @@ import subprocess
 import sys
 import time
 
+WAL_CASES = [
+    f"wal_{operation}_{phase}"
+    for operation in ("mutation", "flush", "rewrite")
+    for phase in ("before_append", "after_sync")
+]
+
 
 def sql_string(value):
     return "'" + str(value).replace("'", "''") + "'"
@@ -30,22 +36,25 @@ def base_files(root):
 
 
 class Session:
-    def __init__(self, args, directory, name):
+    def __init__(self, args, directory, name, environment=None):
         self.args = args
         self.directory = directory
         self.name = name
         self.sql_path = directory / (name + ".sql")
         self.out = (directory / (name + ".stdout")).open("xb")
         self.err = (directory / (name + ".stderr")).open("xb")
-        self.command = [str(args.duckdb), "-unsigned", "-batch", "-bail", "-csv", "-noheader"]
+        self.command = [str(args.duckdb), "-unsigned", "-no-agent", "-no-init", "-batch", "-bail", "-csv", "-noheader"]
         self.process = subprocess.Popen(
             self.command,
             stdin=subprocess.PIPE,
             stdout=self.out,
             stderr=self.err,
+            env={**os.environ, **environment} if environment else None,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
         self.record = {"command": self.command, "pid": self.process.pid, "sql": str(self.sql_path)}
+        if environment:
+            self.record["test_environment"] = dict(environment)
 
     def __enter__(self):
         return self
@@ -62,11 +71,12 @@ class Session:
             if self.process.poll() is not None:
                 raise RuntimeError(f"{self.name} exited before checkpoint; see {self.directory}")
             try:
-                ready = marker.read_text(encoding="utf-8").strip() == expected
+                text = marker.read_text(encoding="utf-8").strip()
+                ready = expected(text) if callable(expected) else text == expected
             except (FileNotFoundError, PermissionError):
                 ready = False
             if ready:
-                return
+                return text
             time.sleep(0.025)
         raise TimeoutError(f"{self.name} checkpoint did not complete within {self.args.timeout}s")
 
@@ -286,26 +296,107 @@ def run_case(args, name):
     return result
 
 
+def test_protocol(args):
+    repository = Path(__file__).resolve().parents[2]
+    if str(repository) not in sys.path:
+        sys.path.insert(0, str(repository))
+    from scripts.ci import run_tests
+
+    return run_tests
+
+
+def wal_query(args, state_database):
+    protocol = test_protocol(args)
+    _, _, bundles = protocol.resolve_test_protocol_paths(str(args.duckdb))
+    selector = "cpp:yihudb_rocks_tests:Rocks WAL process checkpoints preserve atomic recovery"
+    query = (
+        f"SELECT * FROM run_tests({protocol.sql_string_list([selector])}, "
+        f"extension_roots={protocol.sql_string_list(bundles)}, "
+        f"state_database={sql_string(state_database.as_posix())});"
+    )
+    return protocol.build_test_protocol_sql(str(args.duckdb), query)
+
+
+def run_wal_case(args, name):
+    directory = args.output_dir / name
+    directory.mkdir()
+    operation, phase = name.removeprefix("wal_").split("_", 1)
+    root, proof, verified = directory / "catalog", directory / "checkpoint.csv", directory / "verified.csv"
+    environment = {
+        "DUCKDB_TEST_BUILD_DIRECTORY": str(args.duckdb.parent),
+        "DUCKDB_ROCKS_WAL_PROCESS_ACTION": "write",
+        "DUCKDB_ROCKS_WAL_PROCESS_PHASE": phase,
+        "DUCKDB_ROCKS_WAL_PROCESS_OPERATION": operation,
+        "DUCKDB_ROCKS_WAL_PROCESS_ROOT": root.as_posix(),
+        "DUCKDB_ROCKS_WAL_PROCESS_PROOF": proof.as_posix(),
+        "DUCKDB_ROCKS_WAL_PROCESS_VERIFIED": verified.as_posix(),
+    }
+    with Session(args, directory, "writer", environment) as writer:
+        writer.send(wal_query(args, directory / "writer-state.duckdb"))
+        text = writer.wait_marker(proof, lambda value: value.endswith("\npaused"))
+        fields = list(csv.DictReader(text.splitlines()[:2]))
+        if len(fields) != 1 or fields[0]["phase"] != phase or fields[0]["operation"] != operation:
+            raise AssertionError("The writer reached a different WAL checkpoint")
+        writer.kill_live()
+        result = {"writer": writer.record, "checkpoint": fields[0], "probes": []}
+        (directory / "crash.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    environment["DUCKDB_ROCKS_WAL_PROCESS_ACTION"] = "verify"
+    with Session(args, directory, "verify", environment) as verification:
+        verification.send(wal_query(args, directory / "verify-state.duckdb"))
+        code = verification.finish()
+        result["probes"].append(verification.record)
+    if code != 0 or not verified.is_file():
+        raise AssertionError(f"Native WAL recovery verification failed; see {directory}")
+    with verified.open(newline="", encoding="utf-8") as source:
+        rows = list(csv.DictReader(source))
+    expected = "COMMITTED" if phase == "after_sync" else "REJECTED"
+    if len(rows) != 1 or rows[0]["status"] != "verified" or rows[0]["receipt"] != expected:
+        raise AssertionError(f"Unexpected recovered receipt: {rows!r}")
+    result["recovered"] = rows[0]
+    result["verified_sha256"] = digest(verified)
+    result["status"] = "PASS"
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--duckdb", type=Path, required=True)
     parser.add_argument("--extension", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--timeout", type=float, default=30)
+    parser.add_argument("--wal-checkpoints", action="store_true", help="Also run six Native WAL checkpoint cases")
     parser.add_argument(
-        "--case", action="append", choices=["pending", "pending_private_tail", "mixed", "mixed_private_tail"]
+        "--case",
+        action="append",
+        choices=["pending", "pending_private_tail", "mixed", "mixed_private_tail"] + WAL_CASES,
     )
     args = parser.parse_args()
     if not 0 < args.timeout <= 60:
         parser.error("--timeout must be positive and at most 60 seconds")
     args.duckdb = args.duckdb.resolve(strict=True)
     args.extension = args.extension.resolve(strict=True)
+    selected = args.case or ["pending", "pending_private_tail", "mixed", "mixed_private_tail"]
+    if args.wal_checkpoints:
+        selected = list(dict.fromkeys(selected + WAL_CASES))
+    if len(selected) != len(set(selected)):
+        parser.error("--case entries must be distinct")
+    if any(name in WAL_CASES for name in selected) and sys.version_info < (3, 10):
+        parser.error("Native WAL checkpoints reuse the CI protocol and require Python 3.10+")
     args.output_dir = args.output_dir.resolve()
     args.output_dir.mkdir(parents=True, exist_ok=False)
     inputs = [args.duckdb, args.extension, Path(__file__).resolve()]
     native_host = args.duckdb.parent / "src" / "duckdb.dll"
     if native_host.exists():
         inputs.append(native_host)
+    if any(name in WAL_CASES for name in selected):
+        protocol = test_protocol(args)
+        extension, _, bundles = protocol.resolve_test_protocol_paths(str(args.duckdb))
+        inputs.extend([extension.resolve(strict=True), Path(protocol.__file__).resolve()])
+        found = [root / "yihudb_rocks_tests.duckdb_extension" for root in bundles]
+        inputs.append(next(path.resolve() for path in found if path.is_file()))
+        core = args.duckdb.parent / "extension" / "core_functions" / "core_functions.duckdb_extension"
+        if core.exists():
+            inputs.append(core)
     frozen = {str(path): digest(path) for path in inputs}
     result = {
         "status": "RUNNING",
@@ -317,8 +408,8 @@ def main():
     }
     started = time.monotonic()
     try:
-        for name in args.case or ["pending", "pending_private_tail", "mixed", "mixed_private_tail"]:
-            result["cases"][name] = run_case(args, name)
+        for name in selected:
+            result["cases"][name] = run_wal_case(args, name) if name in WAL_CASES else run_case(args, name)
             print(f"PASS {name}", flush=True)
         if {str(path): digest(path) for path in inputs} != frozen:
             raise AssertionError("Input identities changed during the recovery run")
