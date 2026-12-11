@@ -4,9 +4,11 @@
 #include "cbo_table_in_out_helpers.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "test_exception_matcher.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/optimizer/row_number_rewriter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
@@ -5515,5 +5517,253 @@ TEST_CASE("Rewrite-capable fragments reuse unchanged scan boundaries without hid
 		CHECK(original.function.order_preservation_type == original_order);
 		CHECK(original.function.parallelism == original_parallelism);
 	}
+	con.Rollback();
+}
+
+TEST_CASE("Column lifetime factors independent input alternatives and preserves their evaluation",
+          "[cbo][cbo_column_locality]") {
+	const auto mode = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3));
+	CAPTURE(mode);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE local_columns(x INTEGER,y INTEGER); "
+	                          "INSERT INTO local_columns VALUES (1,2),(2,3),(NULL,4),(4,0),"
+	                          "(2147483647,1),(-2147483648,1); CREATE SEQUENCE local_evaluation"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	const auto output = mode == 1 ? "42" : mode == 2 ? "count(*)" : "x";
+	const auto extra = mode == 3 ? ",nextval('local_evaluation') AS v" : "";
+	parser.ParseQuery(string("SELECT ") + output + " FROM (SELECT x,y" + extra +
+	                  " FROM local_columns WHERE y>0) q WHERE x>0");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	if (mode == 2) {
+		while (planner.plan->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			REQUIRE(planner.plan->children.size() == 1);
+			auto child = std::move(planner.plan->children[0]);
+			planner.plan = std::move(child);
+		}
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto head = memo.GetRepresentativeExpressionId(root);
+	auto filter = memo.GetRepresentativeExpressionId(memo.GetChildGroups(head)[0]);
+	REQUIRE(memo.GetOperatorSnapshot(filter).GetOperator().type == LogicalOperatorType::LOGICAL_FILTER);
+	auto inner_group = memo.GetChildGroups(filter)[0];
+	auto inner = memo.GetRepresentativeExpressionId(inner_group);
+	REQUIRE(memo.GetOperatorSnapshot(inner).GetOperator().type == LogicalOperatorType::LOGICAL_PROJECTION);
+	for (idx_t i = 1; i <= (mode == 3 ? 0 : 8); i++) {
+		auto node = memo.GetOperatorSnapshot(inner).CopyOperatorWithoutChildren();
+		auto value = node->expressions[0]->Copy();
+		for (idx_t j = 0; j < i; j++) {
+			value = BoundCastExpression::AddCastToType(*con.context, std::move(value), LogicalType::BIGINT);
+			value = BoundCastExpression::AddCastToType(*con.context, std::move(value), LogicalType::INTEGER);
+		}
+		node->expressions[0] = std::move(value);
+		node->children.push_back(memo.CopyRepresentativePlan(memo.GetChildGroups(inner)[0]));
+		node->ResolveOperatorTypes();
+		memo.InsertEquivalentExpression(inner_group, NativeOperatorSnapshot::CaptureOperator(std::move(node)).snapshot,
+		                                memo.GetChildGroups(inner));
+	}
+	REQUIRE(memo.GetLogicalGroupExpressions(inner_group).size() == (mode == 3 ? 1 : 9));
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleRegistry registry;
+	RegisterNativeFilterRules(registry);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	REQUIRE(rules.ApplyRule(head, RuleId(1)) == NativeRuleResult::COMPLETED);
+	idx_t generated = 0;
+	for (auto &trigger : rules.GetRuleTriggers()) {
+		generated += trigger.legal;
+	}
+	CHECK(generated == 1);
+	REQUIRE(rules.GetCandidateRecords().size() == 1);
+	auto selected = rules.GetCandidateRecords()[0].insertion.expression;
+	auto mapped_filter = memo.GetRepresentativeExpressionId(memo.GetChildGroups(selected)[0]);
+	const auto &mapped = memo.GetOperatorSnapshot(mapped_filter).GetOperator().Cast<LogicalFilter>();
+	CHECK(mapped.project_none == (mode == 1 || mode == 2));
+	if (!mapped.project_none) {
+		REQUIRE(mapped.projection_map.size() == 1);
+		CHECK(mapped.projection_map[0].GetIndex() == 0);
+	}
+	CHECK(memo.ResolveGroup(memo.GetChildGroups(mapped_filter)[0]) == memo.ResolveGroup(inner_group));
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto plan = memo.ExtractLogicalPlan(selected, *planner.binder, budget);
+		auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+		REQUIRE_NO_FAIL(*actual);
+		if (mode == 2) {
+			REQUIRE(CHECK_COLUMN(actual, 0, {3}));
+		} else if (mode == 1) {
+			REQUIRE(CHECK_COLUMN(actual, 0, {42, 42, 42}));
+		} else {
+			REQUIRE(CHECK_COLUMN(actual, 0, {1, 2, 2147483647}));
+		}
+	}
+	if (mode == 3) {
+		auto calls = con.Query("SELECT nextval('local_evaluation')");
+		REQUIRE_NO_FAIL(*calls);
+		REQUIRE(CHECK_COLUMN(calls, 0, {11}));
+	}
+	con.Rollback();
+}
+
+TEST_CASE("Local column analysis retains parent join maps above independently trimmed inputs",
+          "[cbo][cbo_column_locality]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE local_join_columns(x INTEGER,y INTEGER,z INTEGER); "
+	                          "INSERT INTO local_join_columns VALUES (1,5,1),(1,6,1),(2,7,0),(NULL,8,1)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT l.x FROM (SELECT x,y FROM local_join_columns WHERE z>0) l "
+	                  "JOIN (SELECT x,y FROM local_join_columns WHERE z>0) r ON l.x=r.x");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Optimizer optimizer(*planner.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto head = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleRegistry registry;
+	RegisterNativeFilterRules(registry);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	REQUIRE(rules.ApplyRule(head, RuleId(1)) == NativeRuleResult::COMPLETED);
+	REQUIRE(rules.GetCandidateRecords().size() == 1);
+	auto selected = rules.GetCandidateRecords()[0].insertion.expression;
+	auto join = memo.GetRepresentativeExpressionId(memo.GetChildGroups(selected)[0]);
+	const auto &mapped = memo.GetOperatorSnapshot(join).GetOperator().Cast<LogicalComparisonJoin>();
+	REQUIRE(mapped.left_projection_map.size() == 1);
+	CHECK(mapped.left_projection_map[0].GetIndex() == 0);
+	REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
+	bool trimmed_input = false;
+	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		auto id = GroupExpressionId(i);
+		if (!memo.IsLogicalExpression(id)) {
+			continue;
+		}
+		const auto &op = memo.GetOperatorSnapshot(id).GetOperator();
+		if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
+			trimmed_input = trimmed_input || op.Cast<LogicalFilter>().projection_map.size() == 2;
+		}
+	}
+	CHECK(trimmed_input);
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto plan = memo.ExtractLogicalPlan(selected, *planner.binder, budget);
+		auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+		REQUIRE_NO_FAIL(*actual);
+		REQUIRE(CHECK_COLUMN(actual, 0, {1, 1, 1, 1}));
+	}
+	con.Rollback();
+}
+
+TEST_CASE("Local column trimming preserves a volatile input below a comma filter in a fixed graph",
+          "[cbo][cbo_column_locality]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE local_barrier_a(k INTEGER); "
+	                          "INSERT INTO local_barrier_a VALUES (1),(2),(NULL); "
+	                          "CREATE TABLE local_barrier_b(k INTEGER); "
+	                          "INSERT INTO local_barrier_b VALUES (1),(1),(2),(NULL); "
+	                          "CREATE SEQUENCE local_barrier_seq"));
+	con.BeginTransaction();
+	PreparedStatementData data(StatementType::SELECT_STATEMENT);
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT a.v,b.k FROM (SELECT k,nextval('local_barrier_seq') v FROM local_barrier_a) a,"
+		                  "local_barrier_b b WHERE a.k=b.k");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Optimizer optimizer(*planner.binder, *con.context);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		SearchBudget budget(*con.context, 100000);
+		NativeRuleRegistry registry;
+		RegisterNativeFilterRules(registry);
+		NativeRuleSearch rules(optimizer, memo, budget, registry);
+		REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
+		REQUIRE(rules.GetCandidateRecords().size() == 1);
+		const auto &candidate = rules.GetCandidateRecords()[0];
+		REQUIRE(candidate.rule == RuleId(1));
+		REQUIRE(memo.ResolveGroup(candidate.target) == memo.ResolveGroup(root));
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		SearchEngine engine(memo, statistics, budget, provider, false);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		auto result = engine.Optimize(root, required);
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(result.best);
+		bool found = false;
+		for (auto &cost : engine.GetOptimizationContext(result.best->context).cost_contexts) {
+			if (cost->expression != candidate.insertion.expression || !cost->IsExecutable()) {
+				continue;
+			}
+			auto fixed = NativePlanSelection::Extract(memo, root, *cost, provider, budget, *planner.binder);
+			data.types = fixed.logical->types;
+			data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+			found = true;
+			break;
+		}
+		REQUIRE(found);
+	}
+	REQUIRE(data.types == vector<LogicalType> {LogicalType::BIGINT, LogicalType::INTEGER});
+	idx_t cross_products = 0;
+	vector<reference<const PhysicalOperator>> pending {data.physical_plan->Root()};
+	while (!pending.empty()) {
+		const auto &op = pending.back().get();
+		pending.pop_back();
+		cross_products += op.type == PhysicalOperatorType::CROSS_PRODUCT;
+		REQUIRE(op.type != PhysicalOperatorType::HASH_JOIN);
+		REQUIRE(op.type != PhysicalOperatorType::NESTED_LOOP_JOIN);
+		for (auto child : op.GetChildren()) {
+			pending.emplace_back(child.get());
+		}
+	}
+	REQUIRE(cross_products == 1);
+	auto untouched = con.Query("SELECT nextval('local_barrier_seq')");
+	REQUIRE_NO_FAIL(*untouched);
+	REQUIRE(CHECK_COLUMN(untouched, 0, {1}));
+	optional_ptr<const PhysicalOperator> root = data.physical_plan->Root();
+	AggregateCandidateCollector collector(data);
+	AggregateCandidateExecutor executor(*con.context);
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		REQUIRE(&data.physical_plan->Root() == root.get());
+		executor.Initialize(collector);
+		auto start = std::chrono::steady_clock::now();
+		for (;;) {
+			auto state = executor.ExecuteTask();
+			if (IsTerminal(state)) {
+				REQUIRE(state == QueryResultState::FINISHED);
+				break;
+			}
+			REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+			if (state == QueryResultState::BLOCKED || state == QueryResultState::NO_TASKS_AVAILABLE) {
+				executor.WaitForTask();
+			}
+		}
+		executor.CancelTasks();
+		const auto &rows = collector.sink_state->Cast<AggregateCandidateRows>().rows;
+		REQUIRE(rows.size() == 3);
+		idx_t ones = 0;
+		for (const auto &row : rows) {
+			REQUIRE(row.size() == 2);
+			REQUIRE(row[0].type() == LogicalType::BIGINT);
+			REQUIRE(row[1].type() == LogicalType::INTEGER);
+			if (row[1] == Value::INTEGER(1)) {
+				ones++;
+				REQUIRE(row[0] == Value::BIGINT(repeat ? 5 : 2));
+			} else {
+				REQUIRE(row[1] == Value::INTEGER(2));
+				REQUIRE(row[0] == Value::BIGINT(repeat ? 6 : 3));
+			}
+		}
+		REQUIRE(ones == 2);
+		executor.Reset();
+	}
+	auto calls = con.Query("SELECT nextval('local_barrier_seq')");
+	REQUIRE_NO_FAIL(*calls);
+	REQUIRE(CHECK_COLUMN(calls, 0, {8}));
 	con.Rollback();
 }

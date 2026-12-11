@@ -1,0 +1,25 @@
+import json,subprocess,sys,os
+from pathlib import Path
+os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:2])
+r=Path('.superpowers/sdd/gporca_alignment_a5_a6_plan/column_locality_v1')
+v=r/'final_validation'
+assert (v/'validation_complete.json').exists()
+sys.path.insert(0,'dev_docs/new_optimizer/acceptance')
+from source_identity import source_fingerprints,digest
+source=json.loads((v/'source_manifest.json').read_text())
+metadata=json.loads((v/'runtime_metadata.json').read_text())
+def verify():
+ assert source_fingerprints(Path.cwd())==source
+ for name,expected in metadata.items():
+  s=Path(name).stat();assert [s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns]==expected,name
+verify()
+results={}
+pattern='test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test'
+for name,config in [('verification_projection','test/configs/verification_projection.json'),('verify_column_bindings','test/configs/verify_column_bindings.json')]:
+ folder=r/name;folder.mkdir()
+ results[name]=subprocess.run(['python3',str(r/'guarded_tests.py'),str(folder),pattern,config]).returncode
+ verify()
+ (r/'layout_config_results.json').write_text(json.dumps(results,indent=2)+'\n')
+ if results[name]:raise SystemExit(results[name])
+assert {name:digest(name) for name in metadata}==json.loads((v/'runtime_manifest.json').read_text())
+print('Two layout configuration gates complete; sources and runtime byte hashes remain identical',flush=True)

@@ -1,0 +1,18 @@
+{
+  "identity_stable": true,
+  "source_count": 20529,
+  "runtime_count": 10,
+  "runtime_verification": "Configured ten runtime/runner inputs: full byte hashes before/after; dev/inode/size/mtime_ns/ctime_ns stable at every phase boundary",
+  "original_work_preserved": true,
+  "results": {
+    "final_controls": 0,
+    "public": 0,
+    "warnings": 0,
+    "serializer": 0,
+    "disabled": 0,
+    "full_cbo": 1,
+    "distinct": 1,
+    "profitability": 1
+  },
+  "scope": "Native column lifetime matching stops at independent Projection/Aggregate/SetOp roots and preserves their Memo groups/layouts. Child jobs retain independent exploration. Parent Filter/Join projection changes are retained, with original native analyzer semantics. Pure layout trimming preserves opaque volatile evaluation. Filter pushdown and product300k budget unchanged. Full A5/A6 remains open."
+}

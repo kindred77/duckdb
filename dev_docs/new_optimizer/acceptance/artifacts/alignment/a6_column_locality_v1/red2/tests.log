@@ -1,0 +1,19 @@
+╭─ Projection ────────────────────────╮
+│ Expressions: x                      │
+╰──────────────────┬──────────────────╯
+╭─ Filter ─────────┴──────────────────╮
+│ Expressions: x > CAST(0 AS INTEGER) │
+╰──────────────────┬──────────────────╯
+╭─ Projection ─────┴──────────────────╮
+│ Expressions: x, y                   │
+╰──────────────────┬──────────────────╯
+╭─ Filter ─────────┴──────────────────╮
+│ Expressions: y > CAST(0 AS INTEGER) │
+╰──────────────────┬──────────────────╯
+╭─ Seq Scan ───────┴──────────────────╮
+│ Table: memory.main.local_columns    │
+│ Type: Sequential Scan               │
+╰─────────────────────────────────────╯
+
+LOCALITY outcome=0 generated=9 candidates=9 work=1111
+deep independent alternatives must not multiply parent column analysis

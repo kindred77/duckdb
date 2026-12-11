@@ -1,0 +1,69 @@
+{
+  "baseline_commit": "102f3d92e8a1d0b6853026cc8e1d3ca1bfc933ef",
+  "owned_source_sha256": {
+    "test/optimizer/cbo_native_rules.cpp": "936f8d3b5ae2e8c416f8e4fabf5c63e6f5f12175538273d64c54b7d838871cfd",
+    "src/optimizer/cbo/native_filter_rules.cpp": "90ba4eb9897b5085d7356d94b3498d9f40efa8a18121434559082dd0c2dff1c7",
+    "src/optimizer/cbo/native_rule_adapter.cpp": "a987c2b200ab85ec6b5b64b86ea1fdd7abb2c10bed4f6432ac2877048e3636f6",
+    "src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp": "a6698fc5a74208384ec6d7296b83dd0cf339bf74afb918b51c27346082dc42ee",
+    "test/optimizer/cbo_optimizer.cpp": "6487fb31d72b8b844fd9497399921e3f7e1af155406d198da29211f6f47e74cb"
+  },
+  "native_analyzer_unchanged_sha256": "c53ea8618c8da6e972934370ecf30d0437a718362492ba27c0de4c0fd4331d14",
+  "red": "red2:9 parent generations/9 candidates/1111work; red_tests2:valid unit fixture fails its parent-locality criteria",
+  "excluded_red_attempts": "red:Memo child arity fixture error; red_tests:illegal clone of volatile occurrence. Neither is a production behavior RED.",
+  "green": "Same real cast fixture:1 parent generation/1 candidate/72work. Three C++ cases pass, covering four scalar/constant/count/volatile profiles, parent join maps and fixed volatile barrier graph.",
+  "fixed_execution": "Ten exported logical executions with optimizer disabled; two additional real costed physical graph replays after Memo/optimizer destruction. Fixed graph keeps one CROSS_PRODUCT, no HASH_JOIN or NESTED_LOOP_JOIN, exact BIGINT/INTEGER bags, planning does not evaluate nextval and each replay evaluates its input3times.",
+  "initial_full_cbo": {
+    "passed": 706,
+    "failed": 2,
+    "skipped": 0,
+    "failures": [
+      "blanket no-candidate assertion for volatile subtree",
+      "Q16 complete search"
+    ],
+    "resolution": "First prove fixed physical barrier/evaluation behavior in a separate new test, then replace blanket assertion with exact rule/root/structure/volatile-source checks. Constant-false rejection, planning non-evaluation and arbitrary predicate fallback remain."
+  },
+  "final_scope": {
+    "identity_stable": true,
+    "source_count": 20529,
+    "runtime_count": 10,
+    "runtime_verification": "Configured ten runtime/runner inputs: full byte hashes before/after; dev/inode/size/mtime_ns/ctime_ns stable at every phase boundary",
+    "original_work_preserved": true,
+    "results": {
+      "final_controls": 0,
+      "public": 0,
+      "warnings": 0,
+      "serializer": 0,
+      "disabled": 0,
+      "full_cbo": 1,
+      "distinct": 1,
+      "profitability": 1
+    },
+    "scope": "Native column lifetime matching stops at independent Projection/Aggregate/SetOp roots and preserves their Memo groups/layouts. Child jobs retain independent exploration. Parent Filter/Join projection changes are retained, with original native analyzer semantics. Pure layout trimming preserves opaque volatile evaluation. Filter pushdown and product300k budget unchanged. Full A5/A6 remains open."
+  },
+  "full_cbo": {
+    "passed": 708,
+    "failed": 1,
+    "skipped": 0,
+    "known_failure": "Q16 complete search within original300k budget",
+    "green": false
+  },
+  "additional_layout_configurations": {
+    "verification_projection": 0,
+    "verify_column_bindings": 0
+  },
+  "original_plan_gates": {
+    "distinct": "22pass/1fail, distinct_aggregate_rewrite.test:431",
+    "avg": "0pass/1fail, avg_rewrite_profitability.test:38",
+    "later_statements": "Not verified after failed assertions"
+  },
+  "format": "Official scripts/format.py --check --jobs1 --skip-typos on the five owned source files passes; typos binary unavailable.",
+  "q16": "Same56logical expressions; column rule45generations/10emissions; total62groups/200expressions/48contexts, still300k BUDGET_WITH_PLAN at2029.3020140342601. Abstract work only, not a timing/peak calibration.",
+  "scope": "Only native column lifetime rule is factored into local layout dependencies; original native analyzer is unchanged. Relation filter pushdown still uses full regions. Product budget, rule registration domain, coefficients and kernels unchanged. Full A5/A6 remains open.",
+  "remaining": [
+    "Q16 complete search and original plan gates",
+    "Native relation filter locality and complete candidate/child-context work audit",
+    "Task8 complete family/rule/entry coverage and synchronized legacy exit",
+    "Task9 full framework/semantics/configuration/resource/lifecycle gates",
+    "Task10 native cost/resource calibration and final whole-goal review"
+  ]
+}

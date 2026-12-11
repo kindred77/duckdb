@@ -18,6 +18,7 @@ public:
 	static MemoPattern CreateAggregateOutputPattern();
 	static MemoPattern CreateAggregateInputPattern();
 	static MemoPattern CreateFilterRegionPattern();
+	static MemoPattern CreateColumnLifetimePattern();
 	bool IsFullySpecified() const;
 	bool CanMatchRoot(LogicalOperatorType operator_type, idx_t child_count) const;
 	static MemoPattern CreateOperatorPattern(LogicalOperatorType type, vector<MemoPattern> children = {});
@@ -31,6 +32,7 @@ private:
 	bool aggregate_output_filters = false;
 	bool aggregate_input = false;
 	bool filter_region = false;
+	bool column_lifetime = false;
 	bool allow_scan = false;
 	LogicalOperatorType type = LogicalOperatorType::LOGICAL_INVALID;
 	vector<MemoPattern> children;

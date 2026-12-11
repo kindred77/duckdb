@@ -1,0 +1,12 @@
+{
+  "build/reldebug/duckdb": "244ab4f3ce8fb01a37972d8bc7ff9e076cd5f58b4da6d0b516cbb226d56c35b7",
+  "build/reldebug/src/libduckdb.so": "60b5e21bbb7b6cd43ef731ff1bd740d71c1ec98dcc6cb1c986b9c361408463c6",
+  "build/reldebug/test/extension/duckdb_tests.duckdb_extension": "a3fd4cce5b7962ea50cd3b1b9f4c76ffe627525ea99d23ab132d233a35fcb87a",
+  "build/reldebug/extension/test/test.duckdb_extension": "e9d86c5e499b4946c97e96624a81c7f418e8510aefd0d6a9fa73977f1f82e457",
+  "build/reldebug/test/unittest": "4c3bfd97c2b8ddada455e8b131e5e820740ae38376c9faf8163ec7afc00056b6",
+  "scripts/ci/run_tests.py": "899930b474b086df8ac75832538bcb8dd00d34fc873a63b408b6ae4e8473151b",
+  "scripts/ci/test_runner_wrapper.py": "70f915c004023e0969546617ba7003207e411c9c6c31ad5e94fca08c8de997e1",
+  "build/reldebug/test/extension/loadable_extension_demo.duckdb_extension": "5d38bbbb8e9a2a864657547e24af300302d02e4e32ebe2095208633ff3fe4453",
+  "build/reldebug/test/extension/loadable_extension_demo_double.duckdb_extension": "429c7a7085590ff445160b260097b94fc4f825b5a5a798ca8efc0a8b9afdd27b",
+  "build/reldebug/test/extension/explicit_extension_schema_alias.duckdb_extension": "8ae1f1655aa7f537bcf906161268aae57b61d4c98e7cad82a9f2d8c5cbe94000"
+}

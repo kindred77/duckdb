@@ -2811,6 +2811,7 @@ TEST_CASE("CBO comma-filter regions retain effect barriers and arbitrary predica
 	REQUIRE_NO_FAIL(con.Query(
 	    "CREATE TABLE cf_guard_a(k INTEGER); INSERT INTO cf_guard_a VALUES (1),(2),(NULL); CREATE TABLE cf_guard_b(k "
 	    "INTEGER); INSERT INTO cf_guard_b VALUES (1),(1),(2),(NULL); CREATE SEQUENCE cf_guard_seq"));
+	idx_t query_index = 0;
 	for (const auto &sql :
 	     {"SELECT a.v,b.k FROM (SELECT k,nextval('cf_guard_seq') v FROM cf_guard_a) a,cf_guard_b b WHERE a.k=b.k",
 	      "SELECT a.k,b.k FROM cf_guard_a a,cf_guard_b b WHERE false"}) {
@@ -2819,7 +2820,7 @@ TEST_CASE("CBO comma-filter regions retain effect barriers and arbitrary predica
 		shared_ptr<Binder> binder;
 		auto logical = BindOptimizerQuery(con, sql, binder);
 		Memo memo;
-		memo.InsertLogicalPlan(std::move(logical));
+		auto root = memo.InsertLogicalPlan(std::move(logical));
 		auto count = memo.GetExpressionCount();
 		Optimizer optimizer(*binder, *con.context);
 		NativeRuleRegistry registry;
@@ -2827,8 +2828,39 @@ TEST_CASE("CBO comma-filter regions retain effect barriers and arbitrary predica
 		SearchBudget budget(*con.context, 100000);
 		NativeRuleSearch search(optimizer, memo, budget, registry);
 		REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
-		REQUIRE(search.GetCandidateRecords().empty());
-		REQUIRE(memo.GetExpressionCount() == count);
+		if (query_index++ == 0) {
+			REQUIRE(search.GetCandidateRecords().size() == 1);
+			const auto &candidate = search.GetCandidateRecords()[0];
+			REQUIRE(candidate.rule == RuleId(1));
+			REQUIRE(memo.ResolveGroup(candidate.target) == memo.ResolveGroup(root));
+			auto selected = memo.ExtractLogicalPlan(candidate.insertion.expression, *binder, budget);
+			idx_t crosses = 0;
+			idx_t filters = 0;
+			idx_t scans = 0;
+			idx_t volatile_expressions = 0;
+			vector<reference<LogicalOperator>> pending {*selected};
+			while (!pending.empty()) {
+				auto &op = pending.back().get();
+				pending.pop_back();
+				crosses += op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
+				filters += op.type == LogicalOperatorType::LOGICAL_FILTER;
+				scans += op.type == LogicalOperatorType::LOGICAL_GET;
+				REQUIRE(op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+				for (auto &expression : op.expressions) {
+					volatile_expressions += expression->IsVolatile();
+				}
+				for (auto &child : op.children) {
+					pending.emplace_back(*child);
+				}
+			}
+			REQUIRE(crosses == 1);
+			REQUIRE(filters == 1);
+			REQUIRE(scans == 2);
+			REQUIRE(volatile_expressions == 1);
+		} else {
+			REQUIRE(search.GetCandidateRecords().empty());
+			REQUIRE(memo.GetExpressionCount() == count);
+		}
 		con.Rollback();
 	}
 	auto sequence = con.Query("SELECT nextval('cf_guard_seq')");
