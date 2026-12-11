@@ -1668,6 +1668,7 @@ private:
 };
 void VerifyUnpublishedProcess(FileSystem &fs, BufferManager &manager, const string &root, const string &proof,
                               const string &verified, const string &phase, const string &operation, bool registered) {
+	const bool discarded = operation == "discard" && phase == "after_sync";
 	const auto lines = StringUtil::Split(ReadWalProcessProof(fs, proof), '\n');
 	REQUIRE(lines.size() >= 3);
 	REQUIRE(lines[2] == "paused");
@@ -1695,18 +1696,21 @@ void VerifyUnpublishedProcess(FileSystem &fs, BufferManager &manager, const stri
 			REQUIRE(value.reference.object_id == object);
 			REQUIRE(value.tablet == 1);
 			REQUIRE(value.transaction == transaction);
-			REQUIRE_FALSE(value.discarded);
+			REQUIRE(value.discarded == discarded);
 		}
 	}
 	{
 		StorageDomain domain(fs, manager, root, 1);
 		const auto outcome = domain.ResolveCommit(transaction);
-		REQUIRE(outcome.state == CommitState::REJECTED);
-		REQUIRE(outcome.commit_version == 0);
+		REQUIRE(outcome.state == (discarded ? CommitState::COMMITTED : CommitState::REJECTED));
+		REQUIRE((outcome.commit_version > 0) == discarded);
 		auto view = domain.CaptureSnapshot();
 		REQUIRE(view->GetPendingBaseBytes(table, 1) == before);
 		REQUIRE(view->GetPendingBaseStats(table, 1, 1).bytes == group_bytes);
-		REQUIRE(view->CatalogRecord(record) == std::optional<string>("baseline"));
+		REQUIRE(view->CatalogRecord(record) == std::optional<string>(discarded ? "committed-discard" : "baseline"));
+		if (discarded) {
+			REQUIRE(view->Descriptor().commit_version == outcome.commit_version);
+		}
 		REQUIRE(WalProcessValue(*view, table, 1) == 100);
 		REQUIRE(WalProcessValue(*view, table, 3) == 30);
 		REQUIRE_FALSE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(2))));
@@ -1731,9 +1735,9 @@ void VerifyUnpublishedProcess(FileSystem &fs, BufferManager &manager, const stri
 		REQUIRE_FALSE(domain.NeedsRecovery());
 	}
 	WriteWalProcessProof(fs, verified,
-	                     "status,receipt,pending_bytes,reclaimed,orphan_remains\nverified,REJECTED," +
-	                         std::to_string(before) + "," + std::to_string(registered ? 1 : 0) + "," +
-	                         std::to_string(registered ? 0 : 1) + "\n");
+	                     string("status,receipt,pending_bytes,reclaimed,orphan_remains\nverified,") +
+	                         (discarded ? "COMMITTED," : "REJECTED,") + std::to_string(before) + "," +
+	                         std::to_string(registered ? 1 : 0) + "," + std::to_string(registered ? 0 : 1) + "\n");
 }
 } // namespace
 
@@ -3202,4 +3206,133 @@ TEST_CASE(
 	REQUIRE(WalProcessValue(*view, table, 3) == 30);
 	REQUIRE_FALSE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(2))));
 	REQUIRE_FALSE(reopened.NeedsRecovery());
+}
+
+TEST_CASE("Discarded Base process checkpoints preserve original receipt and atomic disposition",
+          "[rocks_base_discard_process_checkpoint][rocks_wal_fault][rocks_reclamation]") {
+	const auto action = FileSystem::GetEnvVariable("DUCKDB_ROCKS_WAL_PROCESS_ACTION");
+	const auto phase = FileSystem::GetEnvVariable("DUCKDB_ROCKS_WAL_PROCESS_PHASE");
+	const auto operation = FileSystem::GetEnvVariable("DUCKDB_ROCKS_WAL_PROCESS_OPERATION");
+	const auto root = FileSystem::GetEnvVariable("DUCKDB_ROCKS_WAL_PROCESS_ROOT");
+	const auto proof = FileSystem::GetEnvVariable("DUCKDB_ROCKS_WAL_PROCESS_PROOF");
+	const auto verified = FileSystem::GetEnvVariable("DUCKDB_ROCKS_WAL_PROCESS_VERIFIED");
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &plain = FileSystem::GetFileSystem(*host.instance);
+	if (!action.empty()) {
+		REQUIRE(operation == "discard");
+		REQUIRE((phase == "before_append" || phase == "after_sync"));
+		REQUIRE_FALSE(root.empty());
+		REQUIRE_FALSE(proof.empty());
+		if (action == "verify") {
+			REQUIRE_FALSE(verified.empty());
+			VerifyUnpublishedProcess(plain, manager, root, proof, verified, phase, "discard", true);
+			return;
+		}
+		REQUIRE(action == "write");
+	} else {
+		REQUIRE(phase.empty());
+		REQUIRE(operation.empty());
+		REQUIRE(root.empty());
+		REQUIRE(proof.empty());
+		REQUIRE(verified.empty());
+	}
+	const vector<string> phases =
+	    action.empty() ? vector<string> {"before_append", "after_sync"} : vector<string> {phase};
+	for (const auto &point_name : phases) {
+		const auto directory = action.empty() ? TestCreatePath("base-discard-process-" + point_name) : root;
+		auto fault = std::make_shared<WalFault>();
+		CheckpointLocalFileSystem local(directory, fault);
+		BoundFileSystem fs(local, host.instance->GetContext());
+		StorageOptions options;
+		options.rowgroup_max_rows = 2;
+		StorageDomain domain(fs, manager, directory, 1, options, Environment(fault));
+		const auto initial = SeedWalProcess(domain, manager, "flush");
+		auto work = domain.Begin();
+		work->BeginStatement();
+		local.armed = true;
+		work->StageBaseFlush(initial.table, 1, RowGroupId(1));
+		const auto object = local.output_object.load();
+		REQUIRE(object > 0);
+		const auto locator = BaseObjectLocator(object);
+		REQUIRE(domain.IsFilePinned(object));
+		local.target_object = object;
+		local.refuse_private_cleanup = true;
+		work->AbortStatement();
+		REQUIRE(local.private_cleanup_refusals.load() == 1);
+		REQUIRE_FALSE(domain.IsFilePinned(object));
+		REQUIRE(plain.FileExists(plain.JoinPath(directory, locator)));
+		work->BeginStatement();
+		work->SetCatalogRecord(initial.record, "committed-discard");
+		work->FinishStatement();
+		auto prepared = work->PrepareCommit();
+		const auto point =
+		    point_name == "before_append" ? FaultMode::PAUSE_BEFORE_APPEND : FaultMode::PAUSE_AFTER_DURABLE_SYNC;
+		std::atomic<uint64_t> checkpoints {0};
+		fault->checkpoint = [&](FaultMode observed) {
+			if (observed != point) {
+				throw InternalException("Unexpected unused Base disposition checkpoint");
+			}
+			++checkpoints;
+			if (action.empty()) {
+				return;
+			}
+			WriteWalProcessProof(plain, proof + ".output.path", locator);
+			WriteWalProcessProof(
+			    plain, proof,
+			    "transaction_id,table_id,catalog_object,pending_before,pending_group,output_group,phase,operation\n" +
+			        std::to_string(prepared->TransactionId()) + "," + std::to_string(initial.table) + "," +
+			        std::to_string(initial.record) + "," + std::to_string(initial.pending_before) + "," +
+			        std::to_string(initial.pending_group) + ",1," + point_name + ",discard\npaused\n");
+		};
+		fault->mode = point;
+		if (!action.empty()) {
+			work->Commit(*prepared);
+			FAIL("External discard checkpoint returned without termination");
+		}
+		CommitOutcome outcome {};
+		std::exception_ptr error;
+		std::thread writer([&] {
+			try {
+				outcome = work->Commit(*prepared);
+			} catch (...) {
+				error = std::current_exception();
+			}
+		});
+		struct Join {
+			std::thread &thread;
+			std::shared_ptr<WalFault> fault;
+			~Join() {
+				fault->mode = FaultMode::NONE;
+				fault->Release();
+				if (thread.joinable()) {
+					thread.join();
+				}
+			}
+		} join {writer, fault};
+		bool reached;
+		{
+			std::unique_lock<std::mutex> guard(fault->pause_mutex);
+			reached = fault->pause_changed.wait_for(guard, std::chrono::seconds(3), [&] { return fault->paused; });
+		}
+		fault->mode = FaultMode::NONE;
+		fault->Release();
+		writer.join();
+		if (error) {
+			std::rethrow_exception(error);
+		}
+		REQUIRE(reached);
+		REQUIRE(checkpoints.load() == 1);
+		REQUIRE(outcome.state == CommitState::COMMITTED);
+		REQUIRE(domain.ResolveCommit(prepared->TransactionId()).state == CommitState::COMMITTED);
+		REQUIRE(domain.CaptureSnapshot()->CatalogRecord(initial.record) == std::optional<string>("committed-discard"));
+		REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes() == initial.pending_before);
+		REQUIRE(domain.CaptureSnapshot()->BaseFiles(initial.table, 1, 1).empty());
+		REQUIRE(WalProcessValue(*domain.CaptureSnapshot(), initial.table, 1) == 100);
+		REQUIRE(WalProcessValue(*domain.CaptureSnapshot(), initial.table, 3) == 30);
+		REQUIRE(domain.Reclaim(1) == 1);
+		REQUIRE(domain.Reclaim(1) == 0);
+		REQUIRE_FALSE(plain.FileExists(plain.JoinPath(directory, locator)));
+		REQUIRE_FALSE(domain.NeedsRecovery());
+	}
 }

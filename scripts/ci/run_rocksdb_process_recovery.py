@@ -31,7 +31,8 @@ CREATION_PHASES = (
 )
 CREATION_CASES = ["creation_" + phase for phase in CREATION_PHASES]
 REGISTERED_CREATION_PHASES = {"after_registration_sync", "before_payload", "after_payload"}
-CHECKPOINT_CASES = WAL_CASES + BASE_CASES + GC_CASES + CREATION_CASES
+DISCARD_CASES = ["discard_before_append", "discard_after_sync"]
+CHECKPOINT_CASES = WAL_CASES + BASE_CASES + GC_CASES + CREATION_CASES + DISCARD_CASES
 
 
 def sql_string(value):
@@ -329,6 +330,10 @@ def checkpoint_query(args, state_database, operation):
         selector = "cpp:yihudb_rocks_tests:GC process checkpoints preserve live Base across physical deletion"
     elif operation == "creation":
         selector = "cpp:yihudb_rocks_tests:Base creation process checkpoints preserve registration ownership and original pending data"
+    elif operation == "discard":
+        selector = (
+            "cpp:yihudb_rocks_tests:Discarded Base process checkpoints preserve original receipt and atomic disposition"
+        )
     else:
         selector = "cpp:yihudb_rocks_tests:Rocks WAL process checkpoints preserve atomic recovery"
     query = (
@@ -348,6 +353,8 @@ def run_checkpoint_case(args, name):
         operation, phase = "gc", name.removeprefix("gc_")
     elif name in CREATION_CASES:
         operation, phase = "creation", name.removeprefix("creation_")
+    elif name in DISCARD_CASES:
+        operation, phase = "discard", name.removeprefix("discard_")
     else:
         operation, phase = name.removeprefix("wal_").split("_", 1)
     root, proof, verified = directory / "catalog", directory / "checkpoint.csv", directory / "verified.csv"
@@ -424,7 +431,14 @@ def run_checkpoint_case(args, name):
             result["completed_gc_calls"] = expected_counts
             result["base_before_verification"] = before
             result["expected_live_files"] = {live_key: before[live_key]}
-        if operation not in ("base", "gc", "creation"):
+        if operation == "discard":
+            before = base_files(root)
+            if len(before) != 1:
+                raise AssertionError("Discard checkpoint did not retain exactly one unused output")
+            result["base_before_verification"] = before
+            result["expected_discarded"] = phase == "after_sync"
+            result["expected_live_files"] = {}
+        if operation not in ("base", "gc", "creation", "discard"):
             before = base_files(root)
             result["base_before_verification"] = before
             selected = (
@@ -477,6 +491,9 @@ def main():
         "--creation-checkpoints", action="store_true", help="Also run six Base creation ownership checkpoints"
     )
     parser.add_argument(
+        "--discard-checkpoints", action="store_true", help="Also run two atomic unused Base disposition checkpoints"
+    )
+    parser.add_argument(
         "--case",
         action="append",
         choices=["pending", "pending_private_tail", "mixed", "mixed_private_tail"] + CHECKPOINT_CASES,
@@ -495,6 +512,8 @@ def main():
         selected = list(dict.fromkeys(selected + GC_CASES))
     if args.creation_checkpoints:
         selected = list(dict.fromkeys(selected + CREATION_CASES))
+    if args.discard_checkpoints:
+        selected = list(dict.fromkeys(selected + DISCARD_CASES))
     if len(selected) != len(set(selected)):
         parser.error("--case entries must be distinct")
     if any(name in CHECKPOINT_CASES for name in selected) and sys.version_info < (3, 10):

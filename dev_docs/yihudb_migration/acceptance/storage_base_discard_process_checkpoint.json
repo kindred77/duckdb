@@ -1,0 +1,230 @@
+{
+  "date": "2026-12-12",
+  "baseline": "990bfc3ca0b4ede59d34e6e0398a425a1ae30c0e",
+  "status": "Windows atomic unused-output disposition process checkpoints verified; overall P0/P1 active",
+  "production_changed": false,
+  "fixture": "Original pending flush creates a complete registered Base; original private cleanup refuses removal; AbortStatement discards that statement; same transaction SetCatalogRecord then original PrepareCommit/Commit records explicit unused-file disposition in the business batch.",
+  "expected_recovery": {
+    "discard_before_append": {
+      "receipt": "REJECTED",
+      "I_discarded": false,
+      "catalog": "baseline"
+    },
+    "discard_after_sync": {
+      "receipt": "COMMITTED",
+      "I_discarded": true,
+      "catalog": "committed-discard"
+    }
+  },
+  "assertions": [
+    "Native ownership key is read directly after original recovery; original object/table/tablet/creator and discarded bit are checked.",
+    "COMMITTED receipt version equals original catalog snapshot commit version for committed discard.",
+    "No F/manifest publication for the unused output in either branch; all original pending, PK, RG/ordinal, Delta and bitmap facts remain.",
+    "Original reclaim removes owned output 1 then 0, while unknown unregistered outputs in shared old verifier still remain unchanged.",
+    "Driver checks one unused physical file before verification, then none; older creation unknown files retain exact hashes."
+  ],
+  "builds": {
+    "base_discard_process_build_20261212a": {
+      "exit_code": 0,
+      "elapsed_seconds": 22.939117499860004
+    },
+    "base_discard_process_build_20261212b": {
+      "exit_code": 0,
+      "elapsed_seconds": 22.842879500007257
+    }
+  },
+  "validation": {
+    "base_discard_process_controls_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_discard_process_checkpoint]",
+          "[rocks_base_process_checkpoint]",
+          "[rocks_base_creation_process_checkpoint]"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 3 passed, 0 skipped in 1s",
+      "log_sha256": "7b4df24a2c7b823442a41a925978f3e29bf39ed797ba2d25f0a1fd470cd44618"
+    },
+    "base_discard_process_adjacent_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_creation_ownership]",
+          "[rocks_unpublished_reclamation]",
+          "[rocks_unpublished_reclamation_wal]",
+          "[rocks_unpublished_reclamation_guards]",
+          "[rocks_base_creation_wal]",
+          "[rocks_maintenance_abort]"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 7 passed, 0 skipped in 4s",
+      "log_sha256": "e45ed215cca8ecf88bf97a41202c2baf77206cbd292e32f067fe7eed595e0527"
+    }
+  },
+  "process": {
+    "status": "PASS",
+    "elapsed_seconds": 7.31846829992719,
+    "result_sha256": "137193ed63d02006821602b4e67689eaed099c8b00ebd952663a97e0546a0432",
+    "cases": {
+      "discard_before_append": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        },
+        "expected_discarded": false
+      },
+      "discard_after_sync": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "COMMITTED",
+          "pending_bytes": "308",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        },
+        "expected_discarded": true
+      },
+      "base_before_file_sync": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        }
+      },
+      "base_after_file_sync": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        }
+      },
+      "base_after_base_directory_sync": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        }
+      },
+      "base_after_catalog_directory_sync": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        }
+      },
+      "creation_before_header_sync": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "0",
+          "orphan_remains": "1"
+        }
+      },
+      "creation_after_header_sync": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "0",
+          "orphan_remains": "1"
+        }
+      },
+      "creation_before_registration_append": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "0",
+          "orphan_remains": "1"
+        }
+      },
+      "creation_after_registration_sync": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        }
+      },
+      "creation_before_payload": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        }
+      },
+      "creation_after_payload": {
+        "status": "PASS",
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        }
+      }
+    }
+  },
+  "frozen": {
+    "count": 115,
+    "unchanged": true,
+    "manifest_sha256": "5af85f3c8a1f55b384efcb2c3351668c73882aef283ff47c4ca6f66531f7c863",
+    "runtime_sha256": {
+      "build/yihudb-migration-release/duckdb.exe": "8507c8f5512b9cc2c2a003b5928bfa94a1c4454b3cd694e3febcc8876b5c15a3",
+      "build/yihudb-migration-release/extension/core_functions/core_functions.duckdb_extension": "1e3cb765dca9e9179d3a40a4352af4147001fc994c21acbd9a3a370056b36ba0",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "8528cde6dc84d6087caf0fea54bb6bacea93175af1aa7b27d8afb9dd6f969e81",
+      "build/yihudb-migration-release/extension/test/test.duckdb_extension": "9df95eb1db891d984625b72634c58376a2ae232dfaf0c015f491a55c0352805d",
+      "build/yihudb-migration-release/src/duckdb.dll": "fc8423915190af98d0f39d71b03337a3b6ff26316b646f5bb1d1f44333c3a088",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "069e51fc65fb5c1340ebcb8e0d61ca012d572486553444a600a8e4f350492dad"
+    }
+  },
+  "limits": [
+    "Initial fixture inspection found BaseFiles excludes active pending statement output; use existing writer observation for locator only, Native record remains ownership authority.",
+    "No production change, new hook, durable state, resource pool or abort receipt.",
+    "Three ordinary Catch controls cover new two pause/release branches and affected previous Base/creation controls; seven independent adjacent cases do not repeat them.",
+    "Two new process points plus ten affected old points only; no full 26-case matrix or full storage/CBO/Linux/scale/sanitizer run.",
+    "Actual process termination is not hardware power-loss evidence.",
+    "Long-duration resource bounds and remaining combined pressure/recovery remain open.",
+    "Merge lease, disk scope and soft-delay algorithm decisions remain pending."
+  ]
+}
