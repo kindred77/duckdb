@@ -111,6 +111,8 @@ public:
 	vector<GroupExpressionId> GetGroupExpressions(GroupId group) const;
 	vector<GroupExpressionId> GetLogicalGroupExpressions(GroupId group) const;
 	bool IsLogicalExpression(GroupExpressionId expression) const;
+	//! Direct self-dependencies in logical expressions after equivalent group merges.
+	bool ContainsCircularDependencies(GroupExpressionId expression) const;
 	//! First insertion provenance; duplicate emissions never change the retained expression.
 	optional<ExpressionOrigin> GetExpressionOrigin(GroupExpressionId expression) const;
 	const PhysicalExpressionDescriptor &GetPhysicalExpression(GroupExpressionId expression) const;
@@ -192,6 +194,7 @@ private:
 	void CheckDepthLimit(idx_t depth) const;
 	void ValidateExpressionOrigin(GroupId target, const optional<ExpressionOrigin> &origin) const;
 	bool CanReachGroup(GroupId from, GroupId target, vector<bool> &visited, idx_t depth) const;
+	bool ContainsCircularDependencies(const GroupExpression &expression) const;
 	void MergeGroupRepresentatives(GroupId left, GroupId right, const vector<idx_t> &mapping);
 	void MergeGroupsWithOutputMapping(GroupId left, GroupId right, vector<idx_t> mapping);
 	void RebuildExpressionIndex();

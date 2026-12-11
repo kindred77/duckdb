@@ -1,0 +1,18 @@
+{
+  "command": [
+    "build/reldebug/test/unittest",
+    "--workers",
+    "1",
+    "--max-retries",
+    "0",
+    "--max-threads",
+    "2",
+    "--test-config",
+    "test/configs/verify_serializer.json",
+    "test/optimizer/pushdown/filter_pushdown_compressed_projection.test,test/optimizer/pushdown/filter_projection_map.test,test/optimizer/pushdown/lateral_projection_evaluation.test,test/optimizer/pushdown/join_filter_pushdown_struct_projection.test,test/optimizer/pushdown/join_filter_pushdown_cast.test,test/optimizer/pushdown/type_pushdown_projection_index.test,test/optimizer/filter_pullup_hidden_expressions.test,test/optimizer/filter_pullup_key_constraints.test,test/optimizer/pushdown/filter_pushdown_on_expressions_with_error.test_slow"
+  ],
+  "before_cpu_c": 51.0,
+  "thermal_abort": false,
+  "returncode": 0,
+  "after_cpu_c": 39.0
+}

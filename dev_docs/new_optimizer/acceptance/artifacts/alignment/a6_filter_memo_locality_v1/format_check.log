@@ -1,0 +1,21 @@
+Checking files listed in .superpowers/sdd/gporca_alignment_a5_a6_plan/filter_memo_locality_v1/format_files.txt
+src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp
+src/optimizer/cbo/native_rule_adapter.cpp
+src/include/duckdb/optimizer/cbo/native_rule_fragment.hpp
+src/optimizer/cbo/native_rule_fragment.cpp
+src/include/duckdb/optimizer/cbo/rule_registry.hpp
+src/optimizer/cbo/rule_registry.cpp
+src/optimizer/cbo/native_filter_rules.cpp
+src/optimizer/cbo/CMakeLists.txt
+src/include/duckdb/optimizer/cbo/native_filter_properties.hpp
+src/optimizer/cbo/native_filter_properties.cpp
+test/optimizer/cbo_native_rules.cpp
+src/optimizer/filter_pushdown.cpp
+src/include/duckdb/optimizer/filter_implication.hpp
+src/include/duckdb/optimizer/cbo/memo.hpp
+src/optimizer/cbo/memo.cpp
+test/optimizer/cbo_memo.cpp
+test/optimizer/cbo_rules.cpp
+test/optimizer/cbo_search_engine.cpp
+src/optimizer/pushdown/pushdown_projection.cpp
+Passed format-check

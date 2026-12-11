@@ -1,0 +1,179 @@
+INCUMBENT
+cost 6 group 6/6 expr 6 ORDER_BY total 70.5635 self 30.542 rows 3
+  cost 5 group 5/5 expr 5 PROJECTION total 40.0215 self 4 rows 3
+    cost 4 group 4/4 expr 4 COMPARISON_JOIN total 36.0215 self 13.0078 rows 3
+      cost 0 group 3/3 expr 3 SEQ_SCAN total 2.00195 self 2.00195 rows 2
+      cost 3 group 2/2 expr 2 COMPARISON_JOIN total 21.0117 self 15.0059 rows 3
+        cost 1 group 1/1 expr 1 SEQ_SCAN total 3.00293 self 3.00293 rows 3
+        cost 2 group 0/0 expr 0 SEQ_SCAN total 3.00293 self 3.00293 rows 3
+FINAL_STATUS 2 work 200000 groups 183 expressions 169
+SELECTED
+cost 33 group 6/6 expr 6 ORDER_BY total 76.5635 self 30.542 rows 3
+  cost 32 group 5/5 expr 5 PROJECTION total 46.0215 self 4 rows 3
+    cost 31 group 4/4 expr 4 COMPARISON_JOIN total 42.0215 self 13.0078 rows 3
+      cost 27 group 3/3 expr 3 SEQ_SCAN total 2.00195 self 2.00195 rows 2
+      cost 30 group 51/51 expr 54 COMPARISON_JOIN total 27.0117 self 21.0059 rows 3
+        cost 28 group 1/1 expr 1 SEQ_SCAN total 3.00293 self 3.00293 rows 3
+        cost 29 group 0/0 expr 0 SEQ_SCAN total 3.00293 self 3.00293 rows 3
+OLD_FIXED_AFTER
+cost 6 group 6/6 expr 6 ORDER_BY total 70.5635 self 30.542 rows 3
+  cost 5 group 5/5 expr 5 PROJECTION total 40.0215 self 4 rows 3
+    cost 4 group 4/4 expr 4 COMPARISON_JOIN total 36.0215 self 13.0078 rows 3
+      cost 0 group 3/3 expr 3 SEQ_SCAN total 2.00195 self 2.00195 rows 2
+      cost 3 group 2/51 expr 2 COMPARISON_JOIN total 21.0117 self 15.0059 rows 3
+        cost 1 group 1/1 expr 1 SEQ_SCAN total 3.00293 self 3.00293 rows 3
+        cost 2 group 0/0 expr 0 SEQ_SCAN total 3.00293 self 3.00293 rows 3
+memo 0 owner 0/0 rep 0 SEQ_SCAN children values 
+memo 1 owner 1/1 rep 1 SEQ_SCAN children values 
+memo 2 owner 2/51 rep 54 COMPARISON_JOIN children 0/0 1/1 values k;k;
+memo 3 owner 3/3 rep 3 SEQ_SCAN children values 
+memo 4 owner 4/4 rep 4 COMPARISON_JOIN children 2/51 3/3 values k;k;
+memo 5 owner 5/5 rep 5 PROJECTION children 4/4 values k;k;k;
+memo 6 owner 6/6 rep 6 ORDER_BY children 5/5 values k;k;k;
+memo 16 owner 7/51 rep 54 COMPARISON_JOIN children 1/1 0/0 values k;k;
+memo 17 owner 8/8 rep 17 PROJECTION children 0/0 values CAST(#[0.0] AS TINYINT);
+memo 18 owner 9/9 rep 18 PROJECTION children 1/1 values CAST(#[1.0] AS TINYINT);
+memo 19 owner 10/10 rep 19 COMPARISON_JOIN children 8/8 9/9 values k;k;
+memo 20 owner 11/51 rep 54 PROJECTION children 10/10 values CAST(#[9.0] AS INTEGER);CAST(#[10.0] AS INTEGER);
+memo 21 owner 12/12 rep 21 PROJECTION children 1/1 values CAST(#[1.0] AS TINYINT);
+memo 22 owner 13/13 rep 22 PROJECTION children 0/0 values CAST(#[0.0] AS TINYINT);
+memo 23 owner 14/14 rep 23 COMPARISON_JOIN children 12/12 13/13 values k;k;
+memo 24 owner 15/51 rep 54 PROJECTION children 14/14 values CAST(#[12.0] AS INTEGER);CAST(#[13.0] AS INTEGER);
+memo 25 owner 16/91 rep 90 COMPARISON_JOIN children 3/3 1/1 values k;k;
+memo 26 owner 17/4 rep 4 COMPARISON_JOIN children 16/91 0/0 values k;k;
+memo 27 owner 18/91 rep 90 COMPARISON_JOIN children 1/1 3/3 values k;k;
+memo 28 owner 19/4 rep 4 COMPARISON_JOIN children 18/91 0/0 values k;k;
+memo 29 owner 20/4 rep 4 COMPARISON_JOIN children 3/3 7/51 values k;k;
+memo 30 owner 21/4 rep 4 COMPARISON_JOIN children 3/3 2/51 values k;k;
+memo 31 owner 22/4 rep 4 COMPARISON_JOIN children 7/51 3/3 values k;k;
+memo 32 owner 23/4 rep 4 COMPARISON_JOIN children 0/0 16/91 values k;k;
+memo 33 owner 24/4 rep 4 COMPARISON_JOIN children 0/0 18/91 values k;k;
+memo 34 owner 25/4 rep 4 COMPARISON_JOIN children 2/51 3/3 values k;k;k;k;
+memo 35 owner 28/28 rep 35 PROJECTION children 2/51 values #[0.0];CAST(#[1.0] AS TINYINT);
+memo 36 owner 29/29 rep 36 PROJECTION children 3/3 values CAST(#[2.0] AS TINYINT);
+memo 37 owner 30/30 rep 37 COMPARISON_JOIN children 28/28 29/29 values k;k;
+memo 38 owner 31/4 rep 4 PROJECTION children 30/30 values #[15.0];CAST(#[15.1] AS INTEGER);CAST(#[16.0] AS INTEGER);
+memo 39 owner 32/51 rep 54 COMPARISON_JOIN children 1/1 0/0 values k;k;k;k;
+memo 40 owner 33/4 rep 4 COMPARISON_JOIN children 3/3 32/51 values k;k;k;k;
+memo 41 owner 36/36 rep 41 PROJECTION children 3/3 values CAST(#[2.0] AS TINYINT);
+memo 42 owner 37/37 rep 42 PROJECTION children 1/1 values CAST(#[1.0] AS TINYINT);
+memo 43 owner 38/38 rep 43 COMPARISON_JOIN children 36/36 37/37 values k;k;
+memo 44 owner 39/91 rep 90 PROJECTION children 38/38 values CAST(#[18.0] AS INTEGER);CAST(#[19.0] AS INTEGER);
+memo 45 owner 40/40 rep 45 PROJECTION children 1/1 values CAST(#[1.0] AS TINYINT);
+memo 46 owner 41/41 rep 46 PROJECTION children 3/3 values CAST(#[2.0] AS TINYINT);
+memo 47 owner 42/42 rep 47 COMPARISON_JOIN children 40/40 41/41 values k;k;
+memo 48 owner 43/91 rep 90 PROJECTION children 42/42 values CAST(#[21.0] AS INTEGER);CAST(#[22.0] AS INTEGER);
+memo 49 owner 44/4 rep 4 COMPARISON_JOIN children 16/91 0/0 values k;k;k;k;
+memo 50 owner 47/47 rep 50 PROJECTION children 3/3 values CAST(#[2.0] AS TINYINT);
+memo 51 owner 48/48 rep 51 PROJECTION children 7/51 values CAST(#[1.0] AS TINYINT);CAST(#[0.0] AS TINYINT);
+memo 52 owner 49/49 rep 52 COMPARISON_JOIN children 47/47 48/48 values k;k;
+memo 53 owner 50/4 rep 4 PROJECTION children 49/49 values CAST(#[24.0] AS INTEGER);CAST(#[25.0] AS INTEGER);CAST(#[25.1] AS INTEGER);
+memo 54 owner 51/51 rep 54 COMPARISON_JOIN children 0/0 1/1 values k;k;k;k;
+memo 55 owner 52/4 rep 4 COMPARISON_JOIN children 3/3 51/51 values k;k;k;k;
+memo 56 owner 55/55 rep 56 PROJECTION children 3/3 values CAST(#[2.0] AS TINYINT);
+memo 57 owner 56/56 rep 57 PROJECTION children 2/51 values CAST(#[0.0] AS TINYINT);CAST(#[1.0] AS TINYINT);
+memo 58 owner 57/57 rep 58 COMPARISON_JOIN children 55/55 56/56 values k;k;
+memo 59 owner 58/4 rep 4 PROJECTION children 57/57 values CAST(#[27.0] AS INTEGER);CAST(#[28.0] AS INTEGER);CAST(#[28.1] AS INTEGER);
+memo 60 owner 59/4 rep 4 COMPARISON_JOIN children 7/51 3/3 values k;k;k;k;
+memo 61 owner 62/62 rep 61 PROJECTION children 7/51 values CAST(#[1.0] AS TINYINT);#[0.0];
+memo 62 owner 63/63 rep 62 PROJECTION children 3/3 values CAST(#[2.0] AS TINYINT);
+memo 63 owner 64/64 rep 63 COMPARISON_JOIN children 62/62 63/63 values k;k;
+memo 64 owner 65/4 rep 4 PROJECTION children 64/64 values CAST(#[30.0] AS INTEGER);#[30.1];CAST(#[31.0] AS INTEGER);
+memo 65 owner 66/4 rep 4 COMPARISON_JOIN children 16/91 0/0 values k;k;k;k;
+memo 66 owner 67/4 rep 4 COMPARISON_JOIN children 18/91 0/0 values k;k;k;k;
+memo 67 owner 68/68 rep 67 COMPARISON_JOIN children 3/3 0/0 values k;k;
+memo 68 owner 69/4 rep 4 COMPARISON_JOIN children 68/68 1/1 values k;k;k;k;
+memo 69 owner 70/68 rep 67 COMPARISON_JOIN children 0/0 3/3 values k;k;
+memo 70 owner 71/4 rep 4 COMPARISON_JOIN children 70/68 1/1 values k;k;k;k;
+memo 71 owner 72/4 rep 4 COMPARISON_JOIN children 3/3 7/51 values k;k;k;k;
+memo 72 owner 73/4 rep 4 COMPARISON_JOIN children 3/3 2/51 values k;k;k;k;
+memo 73 owner 74/4 rep 4 COMPARISON_JOIN children 7/51 3/3 values k;k;k;k;
+memo 74 owner 75/4 rep 4 COMPARISON_JOIN children 1/1 68/68 values k;k;k;k;
+memo 75 owner 76/4 rep 4 COMPARISON_JOIN children 1/1 70/68 values k;k;k;k;
+memo 76 owner 77/4 rep 4 COMPARISON_JOIN children 0/0 16/91 values k;k;k;k;
+memo 77 owner 78/4 rep 4 COMPARISON_JOIN children 0/0 18/91 values k;k;k;k;
+memo 78 owner 79/4 rep 4 COMPARISON_JOIN children 3/3 2/51 values k;k;k;k;
+memo 79 owner 80/4 rep 4 COMPARISON_JOIN children 3/3 7/51 values k;k;k;k;
+memo 80 owner 81/4 rep 4 COMPARISON_JOIN children 2/51 3/3 values k;k;k;k;
+memo 81 owner 82/4 rep 4 COMPARISON_JOIN children 7/51 3/3 values k;k;k;k;k;k;
+memo 82 owner 83/51 rep 54 FILTER children 11/51 values (k = k);
+memo 83 owner 84/4 rep 4 COMPARISON_JOIN children 83/51 3/3 values k;k;k;k;k;k;
+memo 84 owner 85/51 rep 54 FILTER children 15/51 values (k = k);
+memo 85 owner 86/4 rep 4 COMPARISON_JOIN children 85/51 3/3 values k;k;k;k;k;k;
+memo 86 owner 87/87 rep 86 PROJECTION children 16/91 values #[2.0];CAST(#[1.0] AS TINYINT);
+memo 87 owner 88/88 rep 87 PROJECTION children 0/0 values CAST(#[0.0] AS TINYINT);
+memo 88 owner 89/89 rep 88 COMPARISON_JOIN children 87/87 88/88 values k;k;
+memo 89 owner 90/4 rep 4 PROJECTION children 89/89 values #[33.0];CAST(#[33.1] AS INTEGER);CAST(#[34.0] AS INTEGER);
+memo 90 owner 91/91 rep 90 COMPARISON_JOIN children 3/3 1/1 values k;k;k;k;
+memo 91 owner 92/4 rep 4 COMPARISON_JOIN children 0/0 91/91 values k;k;k;k;
+memo 92 owner 95/95 rep 92 PROJECTION children 0/0 values CAST(#[0.0] AS TINYINT);
+memo 93 owner 96/96 rep 93 PROJECTION children 16/91 values CAST(#[2.0] AS TINYINT);CAST(#[1.0] AS TINYINT);
+memo 94 owner 97/97 rep 94 COMPARISON_JOIN children 95/95 96/96 values k;k;
+memo 95 owner 98/4 rep 4 PROJECTION children 97/97 values CAST(#[36.0] AS INTEGER);CAST(#[37.0] AS INTEGER);CAST(#[37.1] AS INTEGER);
+memo 96 owner 101/101 rep 96 PROJECTION children 18/91 values CAST(#[1.0] AS TINYINT);#[2.0];
+memo 97 owner 102/102 rep 97 PROJECTION children 0/0 values CAST(#[0.0] AS TINYINT);
+memo 98 owner 103/103 rep 98 COMPARISON_JOIN children 101/101 102/102 values k;k;
+memo 99 owner 104/4 rep 4 PROJECTION children 103/103 values CAST(#[39.0] AS INTEGER);#[39.1];CAST(#[40.0] AS INTEGER);
+memo 100 owner 105/91 rep 90 COMPARISON_JOIN children 1/1 3/3 values k;k;k;k;
+memo 101 owner 106/4 rep 4 COMPARISON_JOIN children 0/0 105/91 values k;k;k;k;
+memo 102 owner 109/109 rep 102 PROJECTION children 0/0 values CAST(#[0.0] AS TINYINT);
+memo 103 owner 110/110 rep 103 PROJECTION children 18/91 values CAST(#[1.0] AS TINYINT);CAST(#[2.0] AS TINYINT);
+memo 104 owner 111/111 rep 104 COMPARISON_JOIN children 109/109 110/110 values k;k;
+memo 105 owner 112/4 rep 4 PROJECTION children 111/111 values CAST(#[42.0] AS INTEGER);CAST(#[43.0] AS INTEGER);CAST(#[43.1] AS INTEGER);
+memo 106 owner 113/4 rep 4 COMPARISON_JOIN children 70/68 1/1 values k;k;k;k;
+memo 107 owner 114/4 rep 4 COMPARISON_JOIN children 68/68 1/1 values k;k;k;k;
+memo 108 owner 115/4 rep 4 COMPARISON_JOIN children 0/0 18/91 values k;k;k;k;
+memo 109 owner 116/4 rep 4 COMPARISON_JOIN children 0/0 16/91 values k;k;k;k;
+memo 110 owner 117/4 rep 4 COMPARISON_JOIN children 18/91 0/0 values k;k;k;k;
+memo 111 owner 118/4 rep 4 COMPARISON_JOIN children 1/1 70/68 values k;k;k;k;
+memo 112 owner 119/4 rep 4 COMPARISON_JOIN children 1/1 68/68 values k;k;k;k;
+memo 113 owner 120/120 rep 113 PROJECTION children 0/0 values CAST(#[0.0] AS TINYINT);
+memo 114 owner 121/121 rep 114 PROJECTION children 1/1 values CAST(#[1.0] AS TINYINT);
+memo 115 owner 122/122 rep 115 COMPARISON_JOIN children 120/120 121/121 values k;k;
+memo 116 owner 123/51 rep 54 PROJECTION children 122/122 values CAST(#[45.0] AS INTEGER);CAST(#[46.0] AS INTEGER);
+memo 117 owner 124/124 rep 117 PROJECTION children 1/1 values CAST(#[1.0] AS TINYINT);
+memo 118 owner 125/125 rep 118 PROJECTION children 0/0 values CAST(#[0.0] AS TINYINT);
+memo 119 owner 126/126 rep 119 COMPARISON_JOIN children 124/124 125/125 values k;k;
+memo 120 owner 127/51 rep 54 PROJECTION children 126/126 values CAST(#[48.0] AS INTEGER);CAST(#[49.0] AS INTEGER);
+memo 121 owner 128/128 rep 121 PROJECTION children 3/3 values CAST(#[2.0] AS TINYINT);
+memo 122 owner 129/129 rep 122 PROJECTION children 0/0 values CAST(#[0.0] AS TINYINT);
+memo 123 owner 130/130 rep 123 COMPARISON_JOIN children 128/128 129/129 values k;k;
+memo 124 owner 131/68 rep 67 PROJECTION children 130/130 values CAST(#[51.0] AS INTEGER);CAST(#[52.0] AS INTEGER);
+memo 125 owner 132/132 rep 125 PROJECTION children 0/0 values CAST(#[0.0] AS TINYINT);
+memo 126 owner 133/133 rep 126 PROJECTION children 3/3 values CAST(#[2.0] AS TINYINT);
+memo 127 owner 134/134 rep 127 COMPARISON_JOIN children 132/132 133/133 values k;k;
+memo 128 owner 135/68 rep 67 PROJECTION children 134/134 values CAST(#[54.0] AS INTEGER);CAST(#[55.0] AS INTEGER);
+memo 129 owner 136/136 rep 129 PROJECTION children 3/3 values CAST(#[2.0] AS TINYINT);
+memo 130 owner 137/137 rep 130 PROJECTION children 1/1 values CAST(#[1.0] AS TINYINT);
+memo 131 owner 138/138 rep 131 COMPARISON_JOIN children 136/136 137/137 values k;k;
+memo 132 owner 139/91 rep 90 PROJECTION children 138/138 values CAST(#[57.0] AS INTEGER);CAST(#[58.0] AS INTEGER);
+memo 133 owner 140/140 rep 133 PROJECTION children 1/1 values CAST(#[1.0] AS TINYINT);
+memo 134 owner 141/141 rep 134 PROJECTION children 3/3 values CAST(#[2.0] AS TINYINT);
+memo 135 owner 142/142 rep 135 COMPARISON_JOIN children 140/140 141/141 values k;k;
+memo 136 owner 143/91 rep 90 PROJECTION children 142/142 values CAST(#[60.0] AS INTEGER);CAST(#[61.0] AS INTEGER);
+memo 137 owner 144/4 rep 4 COMPARISON_JOIN children 70/68 1/1 values k;k;k;k;k;k;
+memo 138 owner 145/4 rep 4 COMPARISON_JOIN children 68/68 1/1 values k;k;k;k;k;k;
+memo 139 owner 146/4 rep 4 COMPARISON_JOIN children 0/0 18/91 values k;k;k;k;k;k;
+memo 140 owner 147/4 rep 4 COMPARISON_JOIN children 0/0 16/91 values k;k;k;k;k;k;
+memo 141 owner 148/4 rep 4 COMPARISON_JOIN children 18/91 0/0 values k;k;k;k;k;k;
+memo 142 owner 149/4 rep 4 COMPARISON_JOIN children 16/91 0/0 values k;k;k;k;k;k;
+memo 143 owner 150/4 rep 4 COMPARISON_JOIN children 1/1 70/68 values k;k;k;k;k;k;
+memo 144 owner 151/4 rep 4 COMPARISON_JOIN children 1/1 68/68 values k;k;k;k;k;k;
+memo 145 owner 152/152 rep 145 FILTER children 11/51 values (k = k);
+memo 146 owner 153/4 rep 4 COMPARISON_JOIN children 3/3 152/152 values k;k;k;k;
+memo 147 owner 154/154 rep 147 FILTER children 15/51 values (k = k);
+memo 148 owner 155/4 rep 4 COMPARISON_JOIN children 3/3 154/154 values k;k;k;k;
+memo 149 owner 160/4 rep 4 COMPARISON_JOIN children 3/3 83/51 values k;k;k;k;
+memo 150 owner 161/4 rep 4 COMPARISON_JOIN children 3/3 85/51 values k;k;k;k;
+memo 151 owner 168/4 rep 4 COMPARISON_JOIN children 16/91 0/0 values k;k;k;k;
+memo 152 owner 169/4 rep 4 COMPARISON_JOIN children 18/91 0/0 values k;k;k;k;
+memo 153 owner 170/4 rep 4 COMPARISON_JOIN children 0/0 16/91 values k;k;k;k;
+memo 154 owner 171/4 rep 4 COMPARISON_JOIN children 0/0 18/91 values k;k;k;k;
+memo 155 owner 174/174 rep 155 PROJECTION children 2/51 values #[0.0];CAST(#[1.0] AS TINYINT);
+memo 156 owner 175/175 rep 156 PROJECTION children 3/3 values CAST(#[2.0] AS TINYINT);
+memo 157 owner 176/176 rep 157 COMPARISON_JOIN children 174/174 175/175 values k;k;
+memo 158 owner 177/4 rep 4 PROJECTION children 176/176 values #[63.0];CAST(#[63.1] AS INTEGER);CAST(#[64.0] AS INTEGER);
+memo 159 owner 178/4 rep 4 COMPARISON_JOIN children 2/51 3/3 values k;k;k;k;k;k;
+memo 160 owner 179/4 rep 4 COMPARISON_JOIN children 152/152 3/3 values k;k;k;k;k;k;
+memo 161 owner 180/4 rep 4 COMPARISON_JOIN children 154/154 3/3 values k;k;k;k;k;k;
+root_alternative 33 expr 6 total 76.5635 executable 1

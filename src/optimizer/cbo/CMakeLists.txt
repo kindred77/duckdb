@@ -11,6 +11,7 @@ add_library_unity(
   native_topn_rules.cpp
   native_scan_rules.cpp
   native_filter_rules.cpp
+  native_filter_properties.cpp
   native_compression_rules.cpp
   native_partition_rules.cpp
   properties.cpp

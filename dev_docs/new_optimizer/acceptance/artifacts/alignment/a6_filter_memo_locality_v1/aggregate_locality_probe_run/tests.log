@@ -1,0 +1,70 @@
+PHASE rules WORK 1821443 GROUPS 1287 EXPRESSIONS 1287
+{"exception_type":"Invalid Input","exception_message":"CBO task limit exceeded"}
+rule 0 calls 0 emissions 0
+rule 1 calls 0 emissions 0
+rule 2 calls 4 emissions 4
+rule 3 calls 0 emissions 0
+rule 4 calls 4 emissions 4
+rule 5 calls 2 emissions 0
+rule 6 calls 0 emissions 0
+rule 7 calls 447 emissions 1
+rule 8 calls 0 emissions 0
+rule 9 calls 0 emissions 0
+rule 10 calls 0 emissions 0
+rule 11 calls 0 emissions 0
+rule 12 calls 0 emissions 0
+rule 13 calls 0 emissions 0
+rule 14 calls 0 emissions 0
+rule 15 calls 882 emissions 513
+rule 16 calls 446 emissions 28
+rule 17 calls 0 emissions 0
+rule 18 calls 4 emissions 2
+rule 19 calls 0 emissions 0
+rule 20 calls 0 emissions 0
+rule 21 calls 4 emissions 0
+rule 22 calls 0 emissions 0
+expr 1242 group 1242 canonical 1242 FILTER children 1241/1241 values (k >= 2);
+expr 1243 group 1243 canonical 1157 PROJECTION children 1242/1242 values #[410.0];#[410.1];
+expr 1244 group 1244 canonical 1244 PROJECTION children 18/18 values CAST(#[2.0] AS INTEGER);#[3.0];
+expr 1245 group 1245 canonical 1245 FILTER children 1244/1244 values (k >= 2);
+expr 1246 group 1246 canonical 1160 PROJECTION children 1245/1245 values #[411.0];#[411.1];
+expr 1247 group 1247 canonical 1247 PROJECTION children 18/18 values CAST(#[2.0] AS INTEGER);#[3.0];
+expr 1248 group 1248 canonical 1248 FILTER children 1247/1247 values (k >= 2);
+expr 1249 group 1249 canonical 1163 PROJECTION children 1248/1248 values #[412.0];#[412.1];
+expr 1250 group 1250 canonical 1250 PROJECTION children 18/18 values CAST(#[2.0] AS INTEGER);#[3.0];
+expr 1251 group 1251 canonical 1251 FILTER children 1250/1250 values (k >= 2);
+expr 1252 group 1252 canonical 1166 PROJECTION children 1251/1251 values #[413.0];#[413.1];
+expr 1253 group 1253 canonical 1253 PROJECTION children 18/18 values CAST(#[2.0] AS INTEGER);#[3.0];
+expr 1254 group 1254 canonical 1254 FILTER children 1253/1253 values (k >= 2);
+expr 1255 group 1255 canonical 1169 PROJECTION children 1254/1254 values #[414.0];#[414.1];
+expr 1256 group 1256 canonical 1256 PROJECTION children 18/18 values CAST(#[2.0] AS INTEGER);#[3.0];
+expr 1257 group 1257 canonical 1257 FILTER children 1256/1256 values (k >= 2);
+expr 1258 group 1258 canonical 1172 PROJECTION children 1257/1257 values #[415.0];#[415.1];
+expr 1259 group 1259 canonical 1259 PROJECTION children 18/18 values CAST(#[2.0] AS INTEGER);#[3.0];
+expr 1260 group 1260 canonical 1260 FILTER children 1259/1259 values (k >= 2);
+expr 1261 group 1261 canonical 1175 PROJECTION children 1260/1260 values #[416.0];#[416.1];
+expr 1262 group 1262 canonical 1262 PROJECTION children 18/18 values CAST(#[2.0] AS INTEGER);#[3.0];
+expr 1263 group 1263 canonical 1263 FILTER children 1262/1262 values (k >= 2);
+expr 1264 group 1264 canonical 1178 PROJECTION children 1263/1263 values #[417.0];#[417.1];
+expr 1265 group 1265 canonical 1265 PROJECTION children 18/18 values CAST(#[2.0] AS INTEGER);#[3.0];
+expr 1266 group 1266 canonical 1266 FILTER children 1265/1265 values (k >= 2);
+expr 1267 group 1267 canonical 1181 PROJECTION children 1266/1266 values #[418.0];#[418.1];
+expr 1268 group 1268 canonical 1190 PROJECTION children 18/18 values CAST(#[2.0] AS INTEGER);#[3.0];
+expr 1269 group 1269 canonical 1269 PROJECTION children 10/10 values CAST(#[2.0] AS INTEGER);#[3.0];#[3.1];
+expr 1270 group 1270 canonical 1270 FILTER children 1269/1269 values (k >= 2);
+expr 1271 group 1271 canonical 1185 PROJECTION children 1270/1270 values #[419.0];#[419.1];#[419.2];
+expr 1272 group 1272 canonical 1272 PROJECTION children 10/10 values CAST(#[2.0] AS INTEGER);#[3.0];#[3.1];
+expr 1273 group 1273 canonical 1273 FILTER children 1272/1272 values (k >= 2);
+expr 1274 group 1274 canonical 1188 PROJECTION children 1273/1273 values #[420.0];#[420.1];#[420.2];
+expr 1275 group 1275 canonical 1275 PROJECTION children 10/10 values CAST(#[2.0] AS INTEGER);#[3.0];
+expr 1276 group 1276 canonical 1276 FILTER children 1275/1275 values (k >= 2);
+expr 1277 group 1277 canonical 1191 PROJECTION children 1276/1276 values #[421.0];#[421.1];
+expr 1278 group 1278 canonical 1278 PROJECTION children 18/18 values CAST(#[2.0] AS INTEGER);#[3.0];
+expr 1279 group 1279 canonical 1279 FILTER children 1278/1278 values (k >= 2);
+expr 1280 group 1280 canonical 1191 PROJECTION children 1279/1279 values #[422.0];#[422.1];
+expr 1281 group 1281 canonical 1281 PROJECTION children 18/18 values CAST(#[2.0] AS INTEGER);#[3.0];
+expr 1282 group 1282 canonical 1282 FILTER children 1281/1281 values (k >= 2);
+expr 1283 group 1283 canonical 1194 PROJECTION children 1282/1282 values #[423.0];#[423.1];
+expr 1284 group 1284 canonical 1284 PROJECTION children 18/18 values CAST(#[2.0] AS INTEGER);#[3.0];
+expr 1285 group 1285 canonical 1285 FILTER children 1284/1284 values (k >= 2);
+expr 1286 group 1286 canonical 1197 PROJECTION children 1285/1285 values #[424.0];#[424.1];

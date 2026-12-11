@@ -1,0 +1,24 @@
+from pathlib import Path
+import json,sys,subprocess
+p=Path(__file__).parent;v=p/'validation_v3';root=Path.cwd()
+sys.path.insert(0,str(root/'dev_docs/new_optimizer/acceptance'))
+from source_identity import source_fingerprints,digest
+source=json.loads((v/'source_manifest.json').read_text());runtime=json.loads((v/'runtime_manifest.json').read_text());metadata=json.loads((v/'runtime_metadata.json').read_text());original=json.loads((p.parent/'aggregate_ranking_v1/original_work_before_publication.json').read_text())
+def verify():
+ assert source_fingerprints(root)==source
+ for name,token in metadata.items():
+  st=Path(name).stat();assert [st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns]==token,name
+ for name,sha in original.items():assert digest(name)==sha,name
+files=['test/optimizer/pushdown/filter_pushdown_compressed_projection.test','test/optimizer/pushdown/filter_projection_map.test','test/optimizer/pushdown/lateral_projection_evaluation.test','test/optimizer/pushdown/join_filter_pushdown_struct_projection.test','test/optimizer/pushdown/join_filter_pushdown_cast.test','test/optimizer/pushdown/type_pushdown_projection_index.test','test/optimizer/filter_pullup_hidden_expressions.test','test/optimizer/filter_pullup_key_constraints.test','test/optimizer/pushdown/filter_pushdown_on_expressions_with_error.test_slow']
+for name in files:assert Path(name).is_file(),name
+results={}
+verify()
+for name,config in [('native_projection_sql',None),('native_projection_serializer','test/configs/verify_serializer.json')]:
+ folder=v/name;folder.mkdir();command=['python3',str(v/'guarded_tests.py'),str(folder),','.join(files)]
+ if config:command.append(config)
+ results[name]=subprocess.run(command).returncode
+ verify()
+ (v/'native_projection_results.json').write_text(json.dumps(results,indent=2)+'\n')
+ assert results[name]==0,name
+assert {name:digest(name) for name in runtime}==runtime
+(v/'native_projection_complete.json').write_text(json.dumps({'files':files,'results':results,'source_runtime_stable':True,'original_work_preserved':True},indent=2)+'\n')

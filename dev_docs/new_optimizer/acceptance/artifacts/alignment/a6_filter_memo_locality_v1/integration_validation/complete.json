@@ -1,0 +1,12 @@
+{
+  "source_runtime_stable": true,
+  "source_count": 20534,
+  "runtime_count": 10,
+  "original_work_preserved": true,
+  "results": {
+    "controls": 0,
+    "filesystem": 0,
+    "public": 0
+  },
+  "scope": "Postmerge coherent core rebuild for active common filesystem change; scoped CBO27, native filesystem and public SQL. Previous full721/1 and original plan gates remain their own premerge epoch; RocksDB is not in the configured build graph."
+}

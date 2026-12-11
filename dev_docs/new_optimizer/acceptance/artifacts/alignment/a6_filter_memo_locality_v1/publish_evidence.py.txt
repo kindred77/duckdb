@@ -1,0 +1,62 @@
+from pathlib import Path
+import hashlib,json,re,shutil,subprocess
+s=Path(__file__).parent
+v=s/'validation_v3'
+a=Path('dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_filter_memo_locality_v1')
+complete=json.loads((v/'validation_complete.json').read_text())
+assert complete['identity_stable'] and complete['original_work_preserved']
+assert json.loads((s/'native_syntax_v3/complete.json').read_text())['passed']
+assert json.loads((v/'native_projection_complete.json').read_text())['source_runtime_stable']
+assert json.loads((v/'native_original_complete.json').read_text())['source_runtime_stable']
+assert not a.exists()
+a.mkdir()
+def digest(path):return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+def copy(path,name=None):
+ target=a/(name or path.relative_to(s))
+ target.parent.mkdir(parents=True,exist_ok=True)
+ shutil.copyfile(path,target)
+for path in sorted(s.rglob('*')):
+ if not path.is_file() or path.name=='doc_draft.md':continue
+ if path.suffix in {'.json','.jsonl','.log','.txt','.cpp','.hpp','.gdb'} or 'before' in path.name:
+  copy(path)
+ elif path.suffix=='.py':copy(path,str(path.relative_to(s))+'.txt')
+owned=(s/'format_files.txt').read_text().splitlines()
+for name in owned:copy(Path(name),'source_final/'+name)
+copy(s.parent/'aggregate_ranking_v1/original_work_before_publication.json','original_work_before_publication.json')
+copy(s.parent/'guarded_intrinsic_volatile_build.py','drivers/guarded_build.py.txt')
+copy(s.parent/'distinct_cbo_config.json','drivers/distinct_cbo_config.json')
+copy(s.parent/'distinct_sql_files.txt','drivers/distinct_sql_files.txt')
+(a/'source.patch').write_bytes(subprocess.check_output(['git','diff','--',*owned]))
+def count(folder):
+ raw=re.sub(r'\x1b\[[0-9;]*m','',(folder/'tests.log').read_text())
+ return [line for line in raw.splitlines() if 'ran tests:' in line or 'all tests passed in' in line][-2:]
+result={
+ 'baseline_commit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
+ 'owned_source_sha256':{name:digest(name) for name in owned},
+ 'validation':complete,
+ 'new_filtered_distinct_ranking_gap':json.loads((v/'filtered_distinct_ranking_gap.json').read_text()),
+ 'native_projection_sql':json.loads((v/'native_projection_complete.json').read_text()),
+ 'native_original_gates':json.loads((v/'native_original_complete.json').read_text()),
+ 'counts':{folder.name:count(folder) for folder in sorted(v.iterdir()) if folder.is_dir() and (folder/'tests.log').exists()},
+ 'behavior_red':['red_tests:9 parent triggers vs1 with independent projection grandchildren','green_tests:SEMI/EXCEPT redundant filters and INTERSECT closure adds4versions','validation epoch1:public NOCASE type metadata and optional hint cycle','green_tests5:NOCASE computed predicate duplicate; green_tests6 fixes it but initial redundant WHERE still cycles','alias_red_tests:equivalent direct ancestor merge rejected','enforcer_red_tests:logical self-edge exclusion wrongly hides same-group physical enforcer'],
+ 'fixture_or_tool_errors_excluded':['green_tests parser reused moved statements; separate volatile Parser fixes fixture','green_build3 unsupported LogicalFilter vector constructor','green_build6 own build cancelled after mutation script assertion; not behavior evidence','enforcer_red_build missing explicit native_rule_adapter.hpp test include','enforcer_red_tests raw output binding equality assertion: executable exports intentionally receive fresh instance bindings; all six result/slot/congruence checks passed'],
+ 'scope':['Native projection splitting is idempotent when the unreferenced outputs are pure columns; guarded unreferenced computations retain their original split','Native candidate insertion reuses the earlier canonical interned group with validated inverse output slots, preserving the incumbent seed identity across equivalent rediscovery','Local filter root/child binding and explicit all-logical-input property dependencies replace full independent subtree enumeration','One-node native guaranteed predicate/purity adapter and shared native FilterCombiner implication; optional hints remain separate from row guarantees','Seven finite-space full-region closure profiles; actual-costed candidate freezes physical graph and replays twice after Memo destruction','Direct equivalent ancestor aliases select finite input representative; logical self-dependent expressions stay indexed for stable interning but are excluded from active bindings/implementations and explicit materialization','Both merge orientations, nonidentity output slots, invalid mapping rollback, indexed circular congruence rehash, six executable exports and physical enforcer control'],
+ 'limits':['Indirect multi-group cycles remain rejected; no full recursive binding capability claim','Q16/original DISTINCT/AVG gates remain open unless actual validation results prove otherwise; later statements after failing original gates are unverified','All remaining Task8 families/rules/entries, Task9 full product/resource/configuration scope and Task10 empirical cost/peak calibration remain active','New filtered DISTINCT plan gate regressed: CBO DISTINCT21pass2fail vs previous22pass1fail; actual complete candidate coverage and correct logical results, but physically omitted identity projections are still priced. Remains OPEN, not waived','Mixed worktree identity preserves original user work; independent clean committed-tree build and final whole-goal review remain pending'],
+ 'format':'Official formatter:19 exact owned source files, jobs1, skip unavailable typos; no unrelated files formatted',
+ 'runtime_identity':'Ten runtime/runner inputs byte-hashed before and after, mutation tokens checked at each validation phase; final source equals existing_green_build/source_before.json',
+}
+(a/'result.json').write_text(json.dumps(result,indent=2)+'\n')
+(a/'README.md').write_text('''# Memo filter locality and finite equivalent aliases
+
+The final validation epoch is validation_v3; validation_v2 is the frozen six-failure intermediate epoch; root-level source/runtime manifests and early public logs belong to the initial failed epoch. Do not mix their identities. The primary nine-to-one binding RED and subsequent real closure/alias/enforcer failures remain visible; fixture, compilation and tooling errors are separately classified in result.json. Historical drivers retain original scratch paths and are provenance, not portable acceptance commands. Probe binaries are excluded.
+
+The native filter semantic service remains authoritative. Memo input properties use one-node fragments, preserve raw output slots, keep optional metadata hints separate from guaranteed row predicates, and explicitly track dependencies across logical alternatives. Local rules retain independent child groups. Seven bounded closure profiles compare against the original full-region native transformation. These do not prove full product candidate coverage.
+
+Equivalent direct ancestor aliases retain a finite input representative, exclude logical self-edges from active matching/implementation and explicit tree materialization, and retain indexed interning. Physical same-group enforcers remain available. Equivalent candidate rediscovery retains the earlier interned group and inverse raw output mapping, preserving the original incumbent seed identity. Indirect cycles are still rejected. Existing occurrence, correlation, output mapping and transactional rollback checks remain required.
+
+The original CBO DISTINCT gates now have21passes/2failures (previous22/1): the additional filtered DISTINCT plan-ranking failure is explicitly OPEN. The complete search costs an additional lower-priced original DISTINCT candidate, while two identity projections in the explicit dedup plan are priced despite omission by native construction. All four logical exports return2; all four frozen recipe graphs build with one physical projection. This is not physical timing or peak-memory proof. Native default DISTINCT23/23 and AVG1/1 pass. See validation_v3/filtered_distinct_ranking_gap.json.
+
+Source manifests bind the mixed worktree, with original unrelated work preserved, and ten actual runtime/runner inputs. Complete committed-tree build/test, remaining product gates and full A5/A6 closure are not claimed. See result.json for actual counts and scope.
+''')
+(a/'manifest.json').write_text(json.dumps({str(path.relative_to(a)):digest(path) for path in sorted(a.rglob('*')) if path.is_file()},indent=2)+'\n')
+print(json.dumps({'files':len(list(a.rglob('*'))),'counts':result['counts']},indent=2))

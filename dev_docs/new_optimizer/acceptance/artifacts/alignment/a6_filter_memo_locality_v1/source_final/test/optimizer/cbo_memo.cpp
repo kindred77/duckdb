@@ -1,0 +1,2231 @@
+#include "cbo_test_helpers.hpp"
+#include "duckdb/main/client_data.hpp"
+#include "duckdb/main/prepared_statement_data.hpp"
+#include "duckdb/execution/operator/helper/physical_result_collector.hpp"
+#include "duckdb/execution/sample_plan.hpp"
+#include "duckdb/execution/operator/helper/physical_streaming_sample.hpp"
+#include "duckdb/execution/operator/helper/physical_reservoir_sample.hpp"
+#include "duckdb/execution/operator/helper/physical_limit.hpp"
+#include "duckdb/execution/operator/helper/physical_streaming_limit.hpp"
+#include "test_exception_matcher.hpp"
+#include "duckdb/main/settings.hpp"
+#include "duckdb/common/random_engine.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/execution/window_plan.hpp"
+#include "duckdb/execution/column_binding_resolver.hpp"
+#include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/operator/scan/physical_dummy_scan.hpp"
+#include "duckdb/optimizer/apply_functional_dependencies.hpp"
+#include "catch.hpp"
+#include "test_helpers.hpp"
+#include "duckdb/optimizer/cbo/memo.hpp"
+#include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
+#include "duckdb/optimizer/cbo/native_candidate_plan.hpp"
+#include "duckdb/planner/operator/logical_empty_result.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_order.hpp"
+#include "duckdb/planner/operator/logical_limit.hpp"
+#include "duckdb/planner/operator/logical_top_n.hpp"
+#include "duckdb/planner/operator/logical_window.hpp"
+#include "duckdb/planner/operator/logical_sample.hpp"
+#include "duckdb/planner/expression/bound_window_expression.hpp"
+#include "duckdb/optimizer/optimizer_extension.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/main/config.hpp"
+#include "duckdb/parser/parser.hpp"
+#include "duckdb/planner/planner.hpp"
+#include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/operator/logical_dummy_scan.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_cross_product.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/planner/operator/logical_set_operation.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/parser/statement/logical_plan_statement.hpp"
+#include "duckdb/optimizer/cbo/physical_candidate.hpp"
+#include "duckdb/parser/parsed_data/sample_options.hpp"
+#include "duckdb/optimizer/sampling_pushdown.hpp"
+#include "duckdb/main/client_config.hpp"
+#include "duckdb/main/profiler/profiler_print_format.hpp"
+
+#include <algorithm>
+#include <type_traits>
+
+using namespace duckdb;
+
+static_assert(!std::is_copy_constructible<Memo>::value && !std::is_copy_assignable<Memo>::value,
+              "Copying a Memo must not duplicate session-local group and expression identities");
+static_assert(!std::is_move_constructible<Memo>::value && !std::is_move_assignable<Memo>::value,
+              "Moving a Memo must not invalidate statistics, provider and engine references");
+static_assert(!std::is_copy_constructible<NativeOperatorSnapshot>::value &&
+                  !std::is_copy_assignable<NativeOperatorSnapshot>::value &&
+                  !std::is_move_constructible<NativeOperatorSnapshot>::value &&
+                  !std::is_move_assignable<NativeOperatorSnapshot>::value,
+              "Published native snapshots must retain stable addresses and exclusive ownership");
+
+TEST_CASE("CBO Memo interns physical templates separately from logical snapshots", "[cbo][cbo_physical_memo]") {
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	auto version = memo.GetVersion();
+	PhysicalExpressionDescriptor definition;
+	definition.origin = source;
+	definition.implementation = PhysicalOperatorId(17);
+	definition.implementation_version = 8;
+	auto first = memo.InsertPhysicalExpression(definition, {});
+	REQUIRE(first);
+	REQUIRE(first->group == root);
+	REQUIRE(first->expression != source);
+	REQUIRE_FALSE(memo.IsLogicalExpression(first->expression));
+	REQUIRE(memo.GetGroupExpressions(root).size() == 2);
+	REQUIRE(memo.GetLogicalGroupExpressions(root) == vector<GroupExpressionId> {source});
+	REQUIRE(memo.GetChildGroups(first->expression).empty());
+	REQUIRE(memo.GetPhysicalExpression(first->expression).implementation == PhysicalOperatorId(17));
+	REQUIRE(memo.GetPhysicalExpression(first->expression).memo_version == version);
+	REQUIRE_THROWS_WITH(memo.GetOperatorSnapshot(first->expression), Catch::Contains("no logical operator snapshot"));
+	auto duplicate = memo.InsertPhysicalExpression(definition, {});
+	REQUIRE(duplicate);
+	REQUIRE(duplicate->expression == first->expression);
+	REQUIRE(memo.GetExpressionCount() == 2);
+	definition.implementation = PhysicalOperatorId(18);
+	auto alternate = memo.InsertPhysicalExpression(definition, {});
+	REQUIRE(alternate);
+	REQUIRE(alternate->expression != first->expression);
+	REQUIRE(memo.GetVersion() == version);
+}
+
+TEST_CASE("CBO Memo invalidates physical templates after logical changes", "[cbo][cbo_physical_memo]") {
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	PhysicalExpressionDescriptor definition;
+	definition.origin = memo.GetRepresentativeExpressionId(root);
+	definition.implementation = PhysicalOperatorId(1);
+	auto first = memo.InsertPhysicalExpression(definition, {});
+	REQUIRE(first);
+	auto version = memo.GetVersion();
+	memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(99)));
+	REQUIRE(memo.GetVersion() != version);
+	REQUIRE_THROWS_WITH(memo.GetPhysicalExpression(first->expression), Catch::Contains("Stale physical Memo"));
+	auto replacement = memo.InsertPhysicalExpression(definition, {});
+	REQUIRE(replacement);
+	REQUIRE(replacement->expression != first->expression);
+	auto expressions = memo.GetGroupExpressions(root);
+	REQUIRE(std::find(expressions.begin(), expressions.end(), first->expression) == expressions.end());
+	REQUIRE(std::find(expressions.begin(), expressions.end(), replacement->expression) != expressions.end());
+}
+
+TEST_CASE("CBO Memo physical insertion is bounded and atomic under a shared permit", "[cbo][cbo_physical_memo]") {
+	Memo memo(1000, 1);
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	PhysicalExpressionDescriptor definition;
+	definition.origin = memo.GetRepresentativeExpressionId(root);
+	definition.implementation = PhysicalOperatorId(1);
+	definition.enforcer = true;
+	for (idx_t allowance = 0; allowance < 3; allowance++) {
+		idx_t used = 0;
+		REQUIRE_FALSE(memo.InsertPhysicalExpression(definition, {root}, [&]() { return used++ < allowance; }));
+		REQUIRE(memo.GetExpressionCount() == 1);
+	}
+	REQUIRE_THROWS_WITH(memo.InsertPhysicalExpression(definition, {root}, []() -> bool { throw InterruptException(); }),
+	                    Catch::Contains("Interrupted!"));
+	REQUIRE(memo.GetExpressionCount() == 1);
+	auto first = memo.InsertPhysicalExpression(definition, {root});
+	REQUIRE(first);
+	REQUIRE(memo.GetChildGroups(first->expression) == vector<GroupId> {root});
+	CHECK_FALSE(memo.ContainsCircularDependencies(first->expression));
+	auto members = memo.GetGroupExpressions(root);
+	CHECK(std::find(members.begin(), members.end(), first->expression) != members.end());
+	definition.implementation = PhysicalOperatorId(2);
+	REQUIRE_THROWS_WITH(memo.InsertPhysicalExpression(definition, {}), Catch::Contains("physical expression limit"));
+	REQUIRE(memo.GetExpressionCount() == 2);
+}
+
+TEST_CASE("CBO Memo executable exports own independent bindings and preserve layout caches", "[cbo][cbo_memo_export]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	auto dummy_index = binder->GenerateTableIndex();
+	vector<unique_ptr<Expression>> values;
+	values.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+	auto projection = make_uniq<LogicalProjection>(binder->GenerateTableIndex(), std::move(values));
+	projection->children.push_back(make_uniq<LogicalDummyScan>(dummy_index));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(projection));
+	auto bindings = memo.GetOutputBindings(root);
+	auto slots = memo.GetOutputSlotMapping(root);
+	auto version = memo.GetVersion();
+	SearchBudget budget(*con.context, 0);
+	vector<unique_ptr<LogicalOperator>> plans;
+	plans.push_back(memo.ExtractLogicalPlan(root, *binder, budget));
+	plans.push_back(memo.ExtractLogicalPlan(root, *binder, budget));
+	REQUIRE(plans[0]->GetColumnBindings() != plans[1]->GetColumnBindings());
+	REQUIRE(memo.GetOutputBindings(root) == bindings);
+	REQUIRE(memo.GetOutputSlotMapping(root) == slots);
+	REQUIRE(memo.GetVersion() == version);
+	REQUIRE(budget.GetConsumedWork() == 0);
+	REQUIRE(budget.GetMandatoryWorkCount() > 0);
+	for (auto &plan : plans) {
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	}
+}
+
+TEST_CASE("CBO Memo executable exports preserve requested alias output coordinates", "[cbo][cbo_memo_export]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	auto dummy_index = binder->GenerateTableIndex();
+	auto make_values = [&](bool reversed) {
+		vector<unique_ptr<Expression>> values;
+		values.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(reversed ? 9 : 7)));
+		values.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(reversed ? 7 : 9)));
+		auto projection = make_uniq<LogicalProjection>(binder->GenerateTableIndex(), std::move(values));
+		projection->children.push_back(make_uniq<LogicalDummyScan>(dummy_index));
+		return projection;
+	};
+	Memo memo;
+	auto first = memo.InsertLogicalPlan(make_values(false));
+	auto alias = memo.InsertLogicalPlan(make_values(true));
+	memo.MergeGroups(first, alias, {1, 0});
+	SearchBudget budget(*con.context, 0);
+	auto logical = memo.ExtractLogicalPlan(alias, *binder, budget);
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(logical)));
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, {9}));
+	REQUIRE(CHECK_COLUMN(result, 1, {7}));
+}
+
+TEST_CASE("Filters after pushed seeded sampling preserve the materialized sample", "[cbo][cbo_sample_filter]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE filter_sample AS SELECT i::INTEGER k FROM range(500000) t(i); "
+	              "CREATE TABLE sample_reference AS SELECT k FROM filter_sample "
+	              "TABLESAMPLE SYSTEM (50 PERCENT) REPEATABLE (42)"));
+	for (auto cut : {245760, 250001}) {
+		CAPTURE(cut);
+		auto predicate = "k >= " + std::to_string(cut);
+		auto expected = con.Query("SELECT k FROM sample_reference WHERE " + predicate + " ORDER BY k");
+		REQUIRE_NO_FAIL(*expected);
+		REQUIRE(expected->RowCount() > 0);
+		con.BeginTransaction();
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT k FROM filter_sample TABLESAMPLE SYSTEM (50 PERCENT) REPEATABLE (42) WHERE " +
+		                  predicate + " ORDER BY k");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		SamplingPushdown pushdown(*con.context);
+		auto logical = pushdown.Optimize(std::move(planner.plan));
+		logical->ResolveOperatorTypes();
+		auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(logical)));
+		REQUIRE_NO_FAIL(*actual);
+		REQUIRE(actual->GetTypes() == expected->GetTypes());
+		string error;
+		auto equal = ColumnDataCollection::ResultEquals(expected->Collection(), actual->Collection(), error);
+		INFO(error);
+		REQUIRE(equal);
+		con.Rollback();
+	}
+}
+
+TEST_CASE("CBO repeatable sampled range covers preserve the sampled row set", "[cbo][cbo_sampled_cover]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE cover_sample AS SELECT i::INTEGER k FROM range(500000) t(i)"));
+	idx_t cut = 245760;
+	SECTION("row-group boundary") {
+	}
+	SECTION("inside a vector") {
+		cut = 250001;
+	}
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT k FROM cover_sample TABLESAMPLE SYSTEM (50 PERCENT) REPEATABLE (42) ORDER BY k");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	SamplingPushdown pushdown(*con.context);
+	Memo memo;
+	memo.InsertLogicalPlan(pushdown.Optimize(std::move(planner.plan)));
+	SearchBudget export_budget(*con.context, 0);
+	GroupExpressionId source;
+	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+			continue;
+		}
+		auto id = GroupExpressionId(i);
+		if (memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_ORDER_BY) {
+			source = id;
+		}
+	}
+	REQUIRE(source.IsValid());
+	con.EnableProfiling();
+	ClientConfig::GetConfig(*con.context).profiler_print_format = "no_output";
+	auto original =
+	    con.Query(make_uniq<LogicalPlanStatement>(memo.ExtractLogicalPlan(source, *planner.binder, export_budget)));
+	REQUIRE_NO_FAIL(*original);
+	auto original_profile = con.GetProfilingInformation(ProfilerPrintFormat::JSON());
+	REQUIRE(original->RowCount() > 0);
+	REQUIRE(original->RowCount() < 500000);
+	auto candidate =
+	    NativeCandidatePlan::CreatePartitionedOrder(memo, source, {Value::INTEGER(int32_t(cut))}, TableIndex(1000000));
+	auto inserted = memo.InsertEquivalentPlan(memo.GetExpressionGroup(source), std::move(candidate));
+	REQUIRE(inserted);
+	auto actual = con.Query(
+	    make_uniq<LogicalPlanStatement>(memo.ExtractLogicalPlan(inserted->expression, *planner.binder, export_budget)));
+	REQUIRE_NO_FAIL(*actual);
+	auto actual_profile = con.GetProfilingInformation(ProfilerPrintFormat::JSON());
+	string error;
+	auto equal = ColumnDataCollection::ResultEquals(original->Collection(), actual->Collection(), error);
+	INFO(error);
+	INFO(original_profile);
+	INFO(actual_profile);
+	CAPTURE(original->RowCount(), actual->RowCount());
+	REQUIRE(equal);
+	con.Rollback();
+}
+
+TEST_CASE("CBO range partition cover preserves ordered bags and null placement", "[cbo][cbo_partition_cover]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cover_input(k INTEGER,id INTEGER); "
+	                          "INSERT INTO cover_input VALUES(-3,1),(0,2),(0,3),(5,4),(NULL,5),(NULL,6)"));
+	for (auto direction : {string("ASC"), string("DESC")}) {
+		for (auto nulls : {string("FIRST"), string("LAST")}) {
+			CAPTURE(direction, nulls);
+			con.BeginTransaction();
+			Parser parser(*con.context);
+			parser.ParseQuery("SELECT k,id FROM cover_input ORDER BY k " + direction + " NULLS " + nulls + ",id DESC");
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			Memo memo;
+			memo.InsertLogicalPlan(std::move(planner.plan));
+			GroupExpressionId source;
+			for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+				if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+					continue;
+				}
+				if (memo.GetOperatorSnapshot(GroupExpressionId(i)).GetOperator().type ==
+				    LogicalOperatorType::LOGICAL_ORDER_BY) {
+					source = GroupExpressionId(i);
+				}
+			}
+			REQUIRE(source.IsValid());
+			auto target = memo.GetExpressionGroup(source);
+			SearchBudget export_budget(*con.context, 0);
+			auto original = con.Query(
+			    make_uniq<LogicalPlanStatement>(memo.ExtractLogicalPlan(source, *planner.binder, export_budget)));
+			REQUIRE_NO_FAIL(*original);
+			auto plan = NativeCandidatePlan::CreatePartitionedOrder(
+			    memo, source, {Value::INTEGER(0), Value::INTEGER(3)}, TableIndex(1000000));
+			auto inserted = memo.InsertEquivalentPlan(target, std::move(plan));
+			REQUIRE(inserted);
+			REQUIRE(memo.ResolveGroup(inserted->group) == memo.ResolveGroup(target));
+			SearchBudget budget(*con.context, 100000);
+			NativeStatisticsProvider statistics(*con.context, memo, budget);
+			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			RequiredProperties required;
+			required.columns = provider.GetOutputColumns(target, budget);
+			auto candidates = CollectCandidatesForTest(provider, memo, target, required, {}, budget);
+			bool found = false;
+			for (auto &candidate : candidates.candidates) {
+				if (candidate.expression != inserted->expression) {
+					continue;
+				}
+				found = true;
+				auto properties = candidate.derive(required, {});
+				REQUIRE(properties.order.keys.size() == 2);
+				REQUIRE(properties.order.scope == PropertyScope::GLOBAL);
+				REQUIRE(properties.order.keys[0].direction ==
+				        (direction == "ASC" ? OrderType::ASCENDING : OrderType::DESCENDING));
+				REQUIRE(properties.order.keys[0].null_order ==
+				        (nulls == "FIRST" ? OrderByNullType::NULLS_FIRST : OrderByNullType::NULLS_LAST));
+			}
+			REQUIRE(found);
+			auto extracted = memo.ExtractLogicalPlan(inserted->expression, *planner.binder, export_budget);
+			REQUIRE(extracted->type == LogicalOperatorType::LOGICAL_UNION);
+			REQUIRE_FALSE(extracted->Cast<LogicalSetOperation>().allow_out_of_order);
+			auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(extracted)));
+			REQUIRE_NO_FAIL(*actual);
+			REQUIRE(actual->RowCount() == 6);
+			for (idx_t row = 0; row < 6; row++) {
+				for (idx_t col = 0; col < 2; col++) {
+					REQUIRE(Value::NotDistinctFrom(actual->Collection().GetValue(col, row),
+					                               original->Collection().GetValue(col, row)));
+				}
+			}
+			con.Rollback();
+		}
+	}
+}
+
+TEST_CASE("CBO partition covers reject invalid provenance and preserve atomic insertion",
+          "[cbo][cbo_partition_cover]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cover_contract(k INTEGER,id INTEGER); "
+	                          "INSERT INTO cover_contract VALUES(0,1),(5,2),(NULL,3)"));
+	con.BeginTransaction();
+	Memo memo;
+	auto bind = [&](const string &sql, bool volatile_scan = false, bool sampled_scan = false) {
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		if (volatile_scan || sampled_scan) {
+			reference<LogicalOperator> leaf = *planner.plan;
+			while (!leaf.get().children.empty()) {
+				leaf = *leaf.get().children[0];
+			}
+			auto &get = leaf.get().Cast<LogicalGet>();
+			if (volatile_scan) {
+				get.function.stability = FunctionStability::VOLATILE;
+			}
+			if (sampled_scan) {
+				get.extra_info.sample_options = make_uniq<SampleOptions>();
+				get.extra_info.sample_options->method = SampleMethod::SYSTEM_SAMPLE;
+				get.extra_info.sample_options->is_percentage = true;
+				get.extra_info.sample_options->sample_size = Value::DOUBLE(50);
+			}
+		}
+		auto begin = memo.GetExpressionCount();
+		memo.InsertLogicalPlan(std::move(planner.plan));
+		for (idx_t i = begin; i < memo.GetExpressionCount(); i++) {
+			if (memo.GetOperatorSnapshot(GroupExpressionId(i)).GetOperator().type ==
+			    LogicalOperatorType::LOGICAL_ORDER_BY) {
+				return GroupExpressionId(i);
+			}
+		}
+		throw InternalException("Missing partition test order");
+	};
+	auto source = bind("SELECT k,id FROM cover_contract ORDER BY k");
+	auto target = memo.GetExpressionGroup(source);
+	SECTION("invalid cut points") {
+		for (auto cuts :
+		     {vector<Value> {}, vector<Value> {Value()}, vector<Value> {Value::INTEGER(3), Value::INTEGER(0)},
+		      vector<Value> {Value::INTEGER(0), Value::INTEGER(0)}, vector<Value> {Value::BIGINT(0)}}) {
+			REQUIRE_THROWS(
+			    NativeCandidatePlan::CreatePartitionedOrder(memo, source, std::move(cuts), TableIndex(1000000)));
+		}
+	}
+	SECTION("volatile scan") {
+		auto unsafe = bind("SELECT k,id FROM cover_contract ORDER BY k", true);
+		REQUIRE_THROWS(
+		    NativeCandidatePlan::CreatePartitionedOrder(memo, unsafe, {Value::INTEGER(0)}, TableIndex(1000000)));
+	}
+	SECTION("volatile projection") {
+		auto unsafe = bind("SELECT k,random() FROM cover_contract ORDER BY k");
+		REQUIRE_THROWS(
+		    NativeCandidatePlan::CreatePartitionedOrder(memo, unsafe, {Value::INTEGER(0)}, TableIndex(1000000)));
+	}
+	SECTION("non-repeatable pushed sample") {
+		auto unsafe = bind("SELECT k,id FROM cover_contract ORDER BY k", false, true);
+		auto version = memo.GetVersion();
+		auto expressions = memo.GetExpressionCount();
+		REQUIRE_THROWS_WITH(
+		    NativeCandidatePlan::CreatePartitionedOrder(memo, unsafe, {Value::INTEGER(0)}, TableIndex(1000000)),
+		    Catch::Contains("repeatable"));
+		REQUIRE(memo.GetVersion() == version);
+		REQUIRE(memo.GetExpressionCount() == expressions);
+	}
+	SECTION("unrelated additions preserve the source identity") {
+		auto plan = NativeCandidatePlan::CreatePartitionedOrder(memo, source, {Value::INTEGER(0)}, TableIndex(1000000));
+		bind("SELECT k,id FROM cover_contract ORDER BY k DESC");
+		REQUIRE(memo.InsertEquivalentPlan(target, std::move(plan)));
+	}
+	SECTION("another Memo cannot reuse the certificate") {
+		auto plan = NativeCandidatePlan::CreatePartitionedOrder(memo, source, {Value::INTEGER(0)}, TableIndex(1000000));
+		Memo other;
+		other.InsertLogicalPlan(memo.CopyRepresentativePlan(source));
+		auto other_source = other.GetRepresentativeExpressionId(GroupId(other.GetGroupCount() - 1));
+		REQUIRE_THROWS(other.InsertEquivalentPlan(other.GetExpressionGroup(other_source), std::move(plan)));
+	}
+	SECTION("staged covers survive earlier insertion") {
+		auto first =
+		    NativeCandidatePlan::CreatePartitionedOrder(memo, source, {Value::INTEGER(0)}, TableIndex(1000000));
+		auto second =
+		    NativeCandidatePlan::CreatePartitionedOrder(memo, source, {Value::INTEGER(3)}, TableIndex(1000001));
+		REQUIRE(memo.InsertEquivalentPlan(target, std::move(first)));
+		REQUIRE(memo.InsertEquivalentPlan(target, std::move(second)));
+	}
+	SECTION("different target") {
+		auto other = bind("SELECT k,id FROM cover_contract ORDER BY k DESC");
+		auto plan = NativeCandidatePlan::CreatePartitionedOrder(memo, source, {Value::INTEGER(0)}, TableIndex(1000000));
+		REQUIRE_THROWS(memo.InsertEquivalentPlan(memo.GetExpressionGroup(other), std::move(plan)));
+	}
+	SECTION("changed root") {
+		auto plan = NativeCandidatePlan::CreatePartitionedOrder(memo, source, {Value::INTEGER(0)}, TableIndex(1000000));
+		const auto &root = plan.GetRootSnapshot();
+		auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+		filter->children.push_back(make_uniq<LogicalEmptyResult>(root.GetOperator().types, root.GetOutputBindings()));
+		filter->ResolveOperatorTypes();
+		auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(filter));
+		plan.AddExpression(std::move(captured.snapshot),
+		                   {NativeCandidateInput::NewExpression(CandidateExpressionId(plan.GetExpressionCount() - 1))});
+		REQUIRE_THROWS(memo.InsertEquivalentPlan(target, std::move(plan)));
+	}
+	SECTION("partial insertion rolls back") {
+		auto plan = NativeCandidatePlan::CreatePartitionedOrder(memo, source, {Value::INTEGER(0), Value::INTEGER(3)},
+		                                                        TableIndex(1000000));
+		auto groups = memo.GetGroupCount();
+		auto expressions = memo.GetExpressionCount();
+		auto version = memo.GetVersion();
+		idx_t inserts = 0;
+		REQUIRE_FALSE(memo.InsertEquivalentPlan(target, std::move(plan), {}, [&]() { return ++inserts <= 3; }));
+		REQUIRE(memo.GetGroupCount() == groups);
+		REQUIRE(memo.GetExpressionCount() == expressions);
+		REQUIRE(memo.GetVersion() == version);
+	}
+	SECTION("ordinary UNION does not inherit the cover certificate") {
+		auto plan = NativeCandidatePlan::CreatePartitionedOrder(memo, source, {Value::INTEGER(0)}, TableIndex(1000000));
+		auto inserted = memo.InsertEquivalentPlan(target, std::move(plan));
+		REQUIRE(inserted);
+		const auto &snapshot = memo.GetOperatorSnapshot(inserted->expression);
+		auto plain = snapshot.CopyOperatorWithoutChildren();
+		for (idx_t i = 0; i < snapshot.GetChildOutputBindings().size(); i++) {
+			plain->children.push_back(
+			    make_uniq<LogicalEmptyResult>(snapshot.GetChildOutputTypes()[i], snapshot.GetChildOutputBindings()[i]));
+		}
+		plain->ResolveOperatorTypes();
+		auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(plain));
+		auto groups = memo.GetGroupCount();
+		auto expressions = memo.GetExpressionCount();
+		auto version = memo.GetVersion();
+		REQUIRE_THROWS(memo.InsertEquivalentExpression(target, std::move(captured.snapshot),
+		                                               memo.GetChildGroups(inserted->expression)));
+		REQUIRE(memo.GetGroupCount() == groups);
+		REQUIRE(memo.GetExpressionCount() == expressions);
+		REQUIRE(memo.GetVersion() == version);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO Memo preserves TopN limits offsets direction and null placement", "[cbo][cbo_topn]") {
+	auto make_topn = [](idx_t limit, idx_t offset, OrderType direction, OrderByNullType null_order) {
+		vector<BoundOrderByNode> orders;
+		orders.emplace_back(direction, null_order, make_uniq<BoundConstantExpression>(Value::INTEGER(1)));
+		auto topn = make_uniq<LogicalTopN>(std::move(orders), limit, offset);
+		topn->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		topn->ResolveOperatorTypes();
+		return topn;
+	};
+	Memo memo;
+	auto first = memo.InsertLogicalPlan(make_topn(5, 2, OrderType::ASCENDING, OrderByNullType::NULLS_LAST));
+	REQUIRE(memo.InsertLogicalPlan(make_topn(5, 2, OrderType::ASCENDING, OrderByNullType::NULLS_LAST)) == first);
+	REQUIRE(memo.InsertLogicalPlan(make_topn(6, 2, OrderType::ASCENDING, OrderByNullType::NULLS_LAST)) != first);
+	REQUIRE(memo.InsertLogicalPlan(make_topn(5, 3, OrderType::ASCENDING, OrderByNullType::NULLS_LAST)) != first);
+	REQUIRE(memo.InsertLogicalPlan(make_topn(5, 2, OrderType::DESCENDING, OrderByNullType::NULLS_LAST)) != first);
+	REQUIRE(memo.InsertLogicalPlan(make_topn(5, 2, OrderType::ASCENDING, OrderByNullType::NULLS_FIRST)) != first);
+	auto extracted = memo.CopyRepresentativePlan(first);
+	extracted->Cast<LogicalTopN>().orders.clear();
+	REQUIRE(memo.CopyRepresentativePlan(first)->Cast<LogicalTopN>().orders.size() == 1);
+}
+
+namespace {
+unique_ptr<LogicalOperator> MemoConstant(idx_t table, int32_t value) {
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(value)));
+	auto result = make_uniq<LogicalProjection>(TableIndex(table), std::move(expressions));
+	result->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	result->ResolveOperatorTypes();
+	return std::move(result);
+}
+} // namespace
+
+TEST_CASE("CBO Memo deduplicates native semantics independently of estimates", "[cbo]") {
+	Memo memo;
+	auto first = MemoConstant(1, 42);
+	first->SetEstimatedCardinality(7);
+	auto a = memo.InsertLogicalPlan(std::move(first));
+	auto second = MemoConstant(1, 42);
+	second->SetEstimatedCardinality(999);
+	auto b = memo.InsertLogicalPlan(std::move(second));
+	REQUIRE(a == b);
+	REQUIRE(memo.GetGroupCount() == 2);
+	REQUIRE(memo.GetExpressionCount() == 2);
+	REQUIRE(memo.InsertLogicalPlan(MemoConstant(1, 43)) != a);
+	auto materialized = memo.CopyRepresentativePlan(a);
+	REQUIRE(materialized->expressions[0]->Cast<BoundConstantExpression>().GetValue() == Value::INTEGER(42));
+	materialized->expressions.clear();
+	REQUIRE(memo.CopyRepresentativePlan(a)->expressions.size() == 1);
+}
+
+TEST_CASE("CBO Memo preserves ordered inputs and distinct relation identities", "[cbo]") {
+	Memo memo;
+	auto left = MemoConstant(1, 7);
+	auto right = MemoConstant(2, 9);
+	auto a = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(std::move(left), std::move(right)));
+	auto b = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(MemoConstant(2, 9), MemoConstant(1, 7)));
+	REQUIRE(a != b);
+	REQUIRE(memo.InsertLogicalPlan(MemoConstant(3, 7)) != memo.InsertLogicalPlan(MemoConstant(4, 7)));
+}
+
+TEST_CASE("CBO Memo merges canonical groups and preserves output mappings", "[cbo]") {
+	Memo memo;
+	auto a = memo.InsertLogicalPlan(MemoConstant(1, 42));
+	auto b = memo.InsertLogicalPlan(MemoConstant(2, 42));
+	auto version = memo.GetVersion();
+	memo.MergeGroups(a, b);
+	REQUIRE(memo.ResolveGroup(a) == memo.ResolveGroup(b));
+	REQUIRE(memo.GetVersion() > version);
+	REQUIRE(memo.GetOutputBindings(b)[0] == ColumnBinding(TableIndex(1), ProjectionIndex(0)));
+	REQUIRE(memo.GetOutputSlotMapping(b) == vector<idx_t> {0});
+	REQUIRE(memo.InsertLogicalPlan(MemoConstant(2, 42)) == memo.ResolveGroup(a));
+}
+
+TEST_CASE("CBO Memo retains finite alternatives when equivalent parent and input groups merge",
+          "[cbo][cbo_memo_alias_cycle]") {
+	Memo memo;
+	auto leaf = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(0), ProjectionIndex(0))));
+	auto projection = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
+	projection->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto parent = memo.InsertLogicalPlan(std::move(projection));
+	auto finite = memo.GetRepresentativeExpressionId(leaf);
+	auto circular = memo.GetRepresentativeExpressionId(parent);
+	auto version = memo.GetVersion();
+	memo.MergeGroups(parent, leaf);
+	REQUIRE(memo.ResolveGroup(parent) == memo.ResolveGroup(leaf));
+	CHECK(memo.GetVersion() > version);
+	CHECK(memo.GetRepresentativeExpressionId(parent) == finite);
+	CHECK(memo.GetLogicalGroupExpressions(parent) == vector<GroupExpressionId> {finite});
+	CHECK(memo.ContainsCircularDependencies(circular));
+	CHECK_FALSE(memo.ContainsCircularDependencies(finite));
+	CHECK(memo.GetExpressionGroup(circular) == parent);
+	CHECK(memo.GetChildGroups(circular) == vector<GroupId> {leaf});
+	CHECK(memo.GetOutputSlotMapping(parent) == vector<idx_t> {0});
+	CHECK(memo.CopyRepresentativePlan(parent)->type == LogicalOperatorType::LOGICAL_DUMMY_SCAN);
+	CHECK_THROWS_WITH(memo.CopyRepresentativePlan(circular), Catch::Contains("circular"));
+	vector<unique_ptr<Expression>> repeated_expressions;
+	repeated_expressions.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(0), ProjectionIndex(0))));
+	auto repeated = make_uniq<LogicalProjection>(TableIndex(1), std::move(repeated_expressions));
+	repeated->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	CHECK(memo.InsertLogicalPlan(std::move(repeated)) == memo.ResolveGroup(parent));
+}
+
+TEST_CASE("CBO Memo keeps indirect dependency cycles outside active group merges", "[cbo][cbo_memo_alias_cycle]") {
+	Memo memo;
+	auto leaf = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	unique_ptr<LogicalOperator> plan = make_uniq<LogicalDummyScan>(TableIndex(0));
+	for (idx_t i = 1; i <= 2; i++) {
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundColumnRefExpression>(
+		    LogicalType::INTEGER, ColumnBinding(TableIndex(i - 1), ProjectionIndex(0))));
+		auto projection = make_uniq<LogicalProjection>(TableIndex(i), std::move(expressions));
+		projection->children.push_back(std::move(plan));
+		plan = std::move(projection);
+	}
+	auto parent = memo.InsertLogicalPlan(std::move(plan));
+	auto version = memo.GetVersion();
+	CHECK_THROWS_WITH(memo.MergeGroups(parent, leaf), Catch::Contains("cycle"));
+	CHECK(memo.GetVersion() == version);
+	CHECK(memo.ResolveGroup(parent) != memo.ResolveGroup(leaf));
+	CHECK(memo.CopyRepresentativePlan(parent)->children[0]->children.size() == 1);
+}
+
+TEST_CASE("CBO Memo direct ancestor aliases preserve reordered executable outputs and finite bindings",
+          "[cbo][cbo_memo_alias_cycle]") {
+	const bool reverse_merge = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto binder = Binder::CreateBinder(*con.context);
+	vector<unique_ptr<Expression>> constants;
+	constants.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(7)));
+	constants.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(9)));
+	auto input = make_uniq<LogicalProjection>(binder->GenerateTableIndex(), std::move(constants));
+	input->children.push_back(make_uniq<LogicalDummyScan>(binder->GenerateTableIndex()));
+	input->ResolveOperatorTypes();
+	auto input_bindings = input->GetColumnBindings();
+	vector<unique_ptr<Expression>> swapped;
+	swapped.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, input_bindings[1]));
+	swapped.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, input_bindings[0]));
+	auto parent = make_uniq<LogicalProjection>(binder->GenerateTableIndex(), std::move(swapped));
+	parent->children.push_back(std::move(input));
+	Memo memo;
+	auto output_index = parent->table_index;
+	auto ancestor = memo.InsertLogicalPlan(std::move(parent));
+	auto circular = memo.GetRepresentativeExpressionId(ancestor);
+	auto child = memo.GetChildGroups(circular)[0];
+	auto finite = memo.GetRepresentativeExpressionId(child);
+	CHECK_THROWS(memo.MergeGroups(ancestor, child, {0, 0}));
+	CHECK(memo.ResolveGroup(ancestor) != memo.ResolveGroup(child));
+	CHECK_FALSE(memo.ContainsCircularDependencies(circular));
+	memo.MergeGroups(reverse_merge ? child : ancestor, reverse_merge ? ancestor : child, {1, 0});
+	CHECK(memo.GetLogicalGroupExpressions(ancestor) == vector<GroupExpressionId> {finite});
+	CHECK(memo.GetOutputSlotMapping(ancestor) == vector<idx_t> {1, 0});
+	SearchBudget budget(*con.context, 100000);
+	NativeBindingCursor excluded(memo, circular, MemoPattern::CreateFilterRegionPattern(), budget);
+	MemoBinding binding;
+	CHECK(excluded.Next(binding) == MemoBindingResult::EXHAUSTED);
+	for (auto requested : {ancestor, child}) {
+		auto exported = memo.ExtractLogicalPlan(requested, *binder, budget);
+		CHECK(exported->types == vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER});
+		CHECK(exported->GetColumnBindings().size() == 2);
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(exported)));
+		REQUIRE_NO_FAIL(*result);
+		CHECK(CHECK_COLUMN(result, 0, {requested == ancestor ? 9 : 7}));
+		CHECK(CHECK_COLUMN(result, 1, {requested == ancestor ? 7 : 9}));
+	}
+	vector<unique_ptr<Expression>> other_constants;
+	other_constants.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(7)));
+	other_constants.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(9)));
+	auto other_input = make_uniq<LogicalProjection>(binder->GenerateTableIndex(), std::move(other_constants));
+	other_input->children.push_back(make_uniq<LogicalDummyScan>(binder->GenerateTableIndex()));
+	other_input->ResolveOperatorTypes();
+	auto other_bindings = other_input->GetColumnBindings();
+	vector<unique_ptr<Expression>> other_swapped;
+	other_swapped.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, other_bindings[1]));
+	other_swapped.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, other_bindings[0]));
+	auto other_parent = make_uniq<LogicalProjection>(output_index, std::move(other_swapped));
+	other_parent->children.push_back(std::move(other_input));
+	auto other = memo.InsertLogicalPlan(std::move(other_parent));
+	auto other_child = memo.GetChildGroups(memo.GetRepresentativeExpressionId(other))[0];
+	memo.MergeGroups(child, other_child);
+	CHECK(memo.ResolveGroup(other) == memo.ResolveGroup(ancestor));
+	CHECK(memo.GetOutputSlotMapping(other) == vector<idx_t> {1, 0});
+	auto exported = memo.ExtractLogicalPlan(other, *binder, budget);
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(exported)));
+	REQUIRE_NO_FAIL(*result);
+	CHECK(CHECK_COLUMN(result, 0, {9}));
+	CHECK(CHECK_COLUMN(result, 1, {7}));
+}
+
+TEST_CASE("CBO Memo equivalent ancestor merges preserve an existing finite representative",
+          "[cbo][cbo_memo_alias_cycle]") {
+	Memo memo;
+	auto target = memo.InsertLogicalPlan(MemoConstant(1, 42));
+	auto finite = memo.GetRepresentativeExpressionId(target);
+	auto original_bindings = memo.GetOutputBindings(target);
+	auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+	filter->children.push_back(MemoConstant(2, 42));
+	auto wrapper = memo.InsertLogicalPlan(std::move(filter));
+	auto circular = memo.GetRepresentativeExpressionId(wrapper);
+	auto input = memo.GetChildGroups(circular)[0];
+	memo.MergeGroups(target, wrapper);
+	CHECK(memo.GetRepresentativeExpressionId(target) == finite);
+	memo.MergeGroups(target, input);
+	CHECK(memo.ResolveGroup(target) == target);
+	CHECK(memo.GetRepresentativeExpressionId(target) == finite);
+	CHECK(memo.GetOutputBindings(target) == original_bindings);
+	CHECK(memo.ContainsCircularDependencies(circular));
+	auto active = memo.GetLogicalGroupExpressions(target);
+	CHECK(std::find(active.begin(), active.end(), finite) != active.end());
+	CHECK(std::find(active.begin(), active.end(), circular) == active.end());
+}
+
+TEST_CASE("CBO native candidate interning retains the earlier group and requested output slots",
+          "[cbo][cbo_memo_alias_cycle]") {
+	const bool swapped = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	auto values = [](idx_t table, bool reverse) {
+		auto plan = MemoConstant(table, reverse ? 9 : 7);
+		plan->expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(reverse ? 7 : 9)));
+		plan->ResolveOperatorTypes();
+		return plan;
+	};
+	Memo memo;
+	auto earlier = memo.InsertLogicalPlan(values(1, false));
+	auto finite = memo.GetRepresentativeExpressionId(earlier);
+	auto target = memo.InsertLogicalPlan(values(2, swapped));
+	auto original_bindings = memo.GetOriginalOutputBindings(target);
+	auto candidate = [&]() {
+		auto captured = NativeOperatorSnapshot::CaptureOperator(values(1, false));
+		NativeCandidatePlan plan;
+		plan.AddExpression(std::move(captured.snapshot),
+		                   {NativeCandidateInput::ExistingGroup(memo.GetChildGroups(finite)[0])});
+		return plan;
+	};
+	auto version = memo.GetVersion();
+	CHECK_THROWS_WITH(memo.InsertEquivalentPlan(target, candidate(), {1, 1}), Catch::Contains("output bijection"));
+	CHECK(memo.GetVersion() == version);
+	CHECK(memo.ResolveGroup(earlier) != memo.ResolveGroup(target));
+	auto inserted = memo.InsertEquivalentPlan(target, candidate(), swapped ? vector<idx_t> {1, 0} : vector<idx_t> {});
+	REQUIRE(inserted);
+	CHECK(inserted->expression == finite);
+	CHECK(inserted->group == earlier);
+	CHECK(memo.ResolveGroup(target) == earlier);
+	CHECK(memo.GetRepresentativeExpressionId(target) == finite);
+	CHECK(memo.GetOriginalOutputBindings(target) == original_bindings);
+	CHECK(memo.GetOutputSlotMapping(target) == (swapped ? vector<idx_t> {1, 0} : vector<idx_t> {0, 1}));
+	SearchBudget budget(*con.context, 100000);
+	auto exported = memo.ExtractLogicalPlan(target, *binder, budget);
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(exported)));
+	REQUIRE_NO_FAIL(*result);
+	CHECK(CHECK_COLUMN(result, 0, {swapped ? 9 : 7}));
+	CHECK(CHECK_COLUMN(result, 1, {swapped ? 7 : 9}));
+}
+
+namespace {
+struct MemoBindData : public TableFunctionData {
+	int32_t value = 42;
+	unique_ptr<FunctionData> Copy() const override {
+		auto result = make_uniq<MemoBindData>();
+		result->value = value;
+		return std::move(result);
+	}
+	bool Equals(const FunctionData &other) const override {
+		return other.Cast<MemoBindData>().value == value;
+	}
+};
+
+struct MemoRoundTripInfo : public OptimizerExtensionInfo {
+	idx_t calls = 0;
+	idx_t groups = 0;
+};
+
+unique_ptr<LogicalOperator> MemoScan(idx_t table) {
+	TableFunction function("memo_scan", vector<LogicalType> {}, nullptr);
+	auto result = make_uniq<LogicalGet>(TableIndex(table), BoundTableFunction(function),
+	                                    cow_ptr<FunctionData>(make_uniq<MemoBindData>()),
+	                                    vector<LogicalType> {LogicalType::INTEGER}, vector<Identifier> {"v"});
+	result->AddColumnId(0);
+	return std::move(result);
+}
+} // namespace
+
+TEST_CASE("CBO Memo copies scan bind data without serialization or mutable sharing", "[cbo]") {
+	Memo memo;
+	auto scan = MemoScan(5);
+	REQUIRE_FALSE(scan->Cast<LogicalGet>().function.HasSerializationCallbacks());
+	auto group = memo.InsertLogicalPlan(std::move(scan));
+	auto first = memo.CopyRepresentativePlan(group);
+	first->Cast<LogicalGet>().bind_data.write().Cast<MemoBindData>().value = 99;
+	auto second = memo.CopyRepresentativePlan(group);
+	REQUIRE(second->Cast<LogicalGet>().bind_data.read().Cast<MemoBindData>().value == 42);
+	REQUIRE(memo.InsertLogicalPlan(MemoScan(5)) != group);
+	REQUIRE(memo.InsertLogicalPlan(MemoScan(6)) != group);
+}
+
+TEST_CASE("CBO Memo preserves repeated filter outputs", "[cbo]") {
+	Memo memo;
+	auto filter = make_uniq<LogicalFilter>();
+	filter->projection_map = {ProjectionIndex(1), ProjectionIndex(0), ProjectionIndex(1)};
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(99)));
+	auto projection = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
+	projection->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	filter->children.push_back(std::move(projection));
+	auto group = memo.InsertLogicalPlan(std::move(filter));
+	auto copy = memo.CopyRepresentativePlan(group);
+	REQUIRE(copy->GetColumnBindings() == vector<ColumnBinding> {ColumnBinding(TableIndex(1), ProjectionIndex(1)),
+	                                                            ColumnBinding(TableIndex(1), ProjectionIndex(0)),
+	                                                            ColumnBinding(TableIndex(1), ProjectionIndex(1))});
+}
+
+TEST_CASE("CBO Memo distinguishes correlated reference depth", "[cbo]") {
+	Memo memo;
+	vector<GroupId> groups;
+	for (idx_t depth = 0; depth < 2; depth++) {
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundColumnRefExpression>(
+		    LogicalType::INTEGER, ColumnBinding(TableIndex(9), ProjectionIndex(0)), depth));
+		auto projection = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
+		projection->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		groups.push_back(memo.InsertLogicalPlan(std::move(projection)));
+	}
+	REQUIRE(groups[0] != groups[1]);
+	REQUIRE(memo.CopyRepresentativePlan(groups[1])->expressions[0]->Cast<BoundColumnRefExpression>().Depth() == 1);
+}
+
+TEST_CASE("CBO Memo validates mappings even for an already canonical group", "[cbo]") {
+	Memo memo;
+	auto group = memo.InsertLogicalPlan(MemoConstant(1, 42));
+	REQUIRE_THROWS(memo.MergeGroups(group, group, {99}));
+	REQUIRE(memo.CopyRepresentativePlan(group)->expressions[0]->Cast<BoundConstantExpression>().GetValue() ==
+	        Value::INTEGER(42));
+}
+
+TEST_CASE("CBO Memo closes congruence through parents after merging inputs", "[cbo]") {
+	Memo memo;
+	auto a = memo.InsertLogicalPlan(MemoConstant(1, 42));
+	auto b = memo.InsertLogicalPlan(MemoConstant(2, 42));
+	vector<GroupId> parents;
+	for (idx_t table = 1; table <= 2; table++) {
+		auto filter = make_uniq<LogicalFilter>();
+		filter->children.push_back(MemoConstant(table, 42));
+		parents.push_back(memo.InsertLogicalPlan(std::move(filter)));
+	}
+	REQUIRE(parents[0] != parents[1]);
+	memo.MergeGroups(a, b);
+	REQUIRE(memo.ResolveGroup(parents[0]) == memo.ResolveGroup(parents[1]));
+	REQUIRE(memo.CopyRepresentativePlan(parents[1])->GetColumnBindings()[0] ==
+	        ColumnBinding(TableIndex(1), ProjectionIndex(0)));
+}
+
+TEST_CASE("CBO Memo preserves typed slot permutations in parent references", "[cbo]") {
+	auto pair = [](idx_t table, int32_t a, int32_t b) {
+		auto node = MemoConstant(table, a);
+		node->expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(b)));
+		return node;
+	};
+	Memo memo;
+	auto a = memo.InsertLogicalPlan(pair(1, 10, 20));
+	auto b = memo.InsertLogicalPlan(pair(2, 20, 10));
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(2), ProjectionIndex(0))));
+	auto parent = make_uniq<LogicalProjection>(TableIndex(3), std::move(expressions));
+	parent->children.push_back(pair(2, 20, 10));
+	auto group = memo.InsertLogicalPlan(std::move(parent));
+	memo.MergeGroups(a, b, {1, 0});
+	REQUIRE(memo.GetOutputSlotMapping(b) == vector<idx_t> {1, 0});
+	auto materialized = memo.CopyRepresentativePlan(group);
+	REQUIRE(materialized->expressions[0]->Cast<BoundColumnRefExpression>().Binding() ==
+	        ColumnBinding(TableIndex(1), ProjectionIndex(1)));
+	REQUIRE(materialized->children[0]->expressions[1]->Cast<BoundConstantExpression>().GetValue() ==
+	        Value::INTEGER(20));
+}
+
+TEST_CASE("CBO Memo rejects incompatible correlation scopes", "[cbo]") {
+	Memo memo;
+	vector<GroupId> groups;
+	for (idx_t depth = 1; depth <= 2; depth++) {
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundColumnRefExpression>(
+		    LogicalType::INTEGER, ColumnBinding(TableIndex(9), ProjectionIndex(0)), depth));
+		auto node = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
+		node->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		groups.push_back(memo.InsertLogicalPlan(std::move(node)));
+	}
+	REQUIRE_THROWS(memo.MergeGroups(groups[0], groups[1]));
+	REQUIRE(memo.ResolveGroup(groups[0]) != memo.ResolveGroup(groups[1]));
+}
+
+TEST_CASE("CBO Memo returns stable expression IDs from insertion", "[cbo]") {
+	Memo memo;
+	auto child = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto capture = NativeOperatorSnapshot::CaptureOperator(MemoConstant(1, 42));
+	auto first = memo.InsertGroupExpression(std::move(capture.snapshot), {child});
+	auto other = NativeOperatorSnapshot::CaptureOperator(MemoConstant(1, 42));
+	auto repeated = memo.InsertGroupExpression(std::move(other.snapshot), {child});
+	REQUIRE(first.group == repeated.group);
+	REQUIRE(first.expression == repeated.expression);
+	REQUIRE(memo.GetLogicalGroupExpressions(first.group) == vector<GroupExpressionId> {first.expression});
+	REQUIRE(memo.GetOperatorSnapshot(first.expression).GetOutputBindings()[0] ==
+	        ColumnBinding(TableIndex(1), ProjectionIndex(0)));
+	REQUIRE(memo.GetChildGroups(first.expression) == vector<GroupId> {child});
+}
+
+TEST_CASE("CBO Memo insertion checks input types as well as binding names", "[cbo]") {
+	Memo memo;
+	auto string_child = MemoConstant(1, 42);
+	string_child->expressions[0] = make_uniq<BoundConstantExpression>(Value("text"));
+	auto child = memo.InsertLogicalPlan(std::move(string_child));
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0))));
+	auto parent = make_uniq<LogicalProjection>(TableIndex(2), std::move(expressions));
+	parent->children.push_back(MemoConstant(1, 42));
+	parent->ResolveOperatorTypes();
+	auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(parent));
+	REQUIRE_THROWS(memo.InsertGroupExpression(std::move(captured.snapshot), {child}));
+}
+
+namespace {
+struct UncopyableMemoData : public TableFunctionData {
+	unique_ptr<FunctionData> Copy() const override {
+		throw NotImplementedException("This source cannot be copied");
+	}
+	bool Equals(const FunctionData &) const override {
+		return false;
+	}
+};
+} // namespace
+
+TEST_CASE("CBO Memo refuses an uncopyable payload without retaining partial groups", "[cbo]") {
+	Memo memo;
+	auto scan = MemoScan(5);
+	scan->Cast<LogicalGet>().bind_data = cow_ptr<FunctionData>(make_uniq<UncopyableMemoData>());
+	REQUIRE_THROWS_WITH(memo.InsertLogicalPlan(std::move(scan)),
+	                    Catch::Matchers::Contains("This source cannot be copied"));
+	REQUIRE(memo.GetGroupCount() == 0);
+	REQUIRE(memo.GetExpressionCount() == 0);
+}
+
+TEST_CASE("CBO Memo enforces import and expansion limits atomically", "[cbo]") {
+	Memo shallow(1);
+	REQUIRE_THROWS(shallow.InsertLogicalPlan(MemoConstant(1, 42)));
+	REQUIRE(shallow.GetGroupCount() == 0);
+	Memo small(100, 1);
+	REQUIRE_THROWS(small.InsertLogicalPlan(MemoConstant(1, 42)));
+	REQUIRE(small.GetGroupCount() == 0);
+	Memo expansion(100, 3);
+	auto group = expansion.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(MemoConstant(1, 42), MemoConstant(1, 42)));
+	REQUIRE(expansion.GetGroupCount() == 3);
+	REQUIRE_THROWS(expansion.CopyRepresentativePlan(group));
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	SearchBudget budget(*con.context, 0);
+	REQUIRE_THROWS(expansion.ExtractLogicalPlan(group, *binder, budget));
+}
+
+TEST_CASE("CBO Memo keeps IDs valid through allocations and rejected merges", "[cbo]") {
+	Memo memo;
+	vector<GroupId> groups;
+	vector<GroupExpressionId> ids;
+	for (idx_t i = 1; i <= 128; i++) {
+		auto group = memo.InsertLogicalPlan(MemoConstant(i, 42));
+		groups.push_back(group);
+		ids.push_back(memo.GetLogicalGroupExpressions(group)[0]);
+	}
+	auto version = memo.GetVersion();
+	REQUIRE_THROWS(memo.MergeGroups(groups[0], groups[1], {1}));
+	REQUIRE(memo.GetVersion() == version);
+	REQUIRE(memo.ResolveGroup(groups[0]) != memo.ResolveGroup(groups[1]));
+	for (idx_t i = 1; i < groups.size(); i++) {
+		memo.MergeGroups(groups[0], groups[i]);
+	}
+	auto expressions = memo.GetLogicalGroupExpressions(groups[0]);
+	for (idx_t i = 0; i < groups.size(); i++) {
+		REQUIRE(memo.ResolveGroup(groups[i]) == memo.ResolveGroup(groups[0]));
+		REQUIRE(std::find(expressions.begin(), expressions.end(), ids[i]) != expressions.end());
+		REQUIRE(memo.CopyRepresentativePlan(groups[i])->expressions[0]->Cast<BoundConstantExpression>().GetValue() ==
+		        Value::INTEGER(42));
+	}
+}
+
+TEST_CASE("CBO Memo does not merge independent source occurrences", "[cbo]") {
+	Memo memo;
+	auto a = memo.InsertLogicalPlan(MemoScan(1));
+	auto b = memo.InsertLogicalPlan(MemoScan(2));
+	REQUIRE_THROWS(memo.MergeGroups(a, b));
+	REQUIRE(memo.ResolveGroup(a) != memo.ResolveGroup(b));
+}
+
+TEST_CASE("CBO Memo composes output mappings through multiple unions", "[cbo]") {
+	auto pair = [](idx_t table, int32_t a, int32_t b) {
+		auto node = MemoConstant(table, a);
+		node->expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(b)));
+		return node;
+	};
+	Memo memo;
+	auto a = memo.InsertLogicalPlan(pair(1, 10, 20));
+	auto b = memo.InsertLogicalPlan(pair(2, 20, 10));
+	auto c = memo.InsertLogicalPlan(pair(3, 10, 20));
+	memo.MergeGroups(a, b, {1, 0});
+	memo.MergeGroups(c, a);
+	REQUIRE(memo.ResolveGroup(b) == c);
+	REQUIRE(memo.GetOutputSlotMapping(b) == vector<idx_t> {1, 0});
+	REQUIRE(memo.GetOutputBindings(b) == vector<ColumnBinding> {ColumnBinding(TableIndex(3), ProjectionIndex(0)),
+	                                                            ColumnBinding(TableIndex(3), ProjectionIndex(1))});
+}
+
+TEST_CASE("CBO Memo refuses opaque mutable scan state", "[cbo]") {
+	Memo memo;
+	auto source = MemoScan(1);
+	source->Cast<LogicalGet>().bind_info = make_shared_ptr<TableFunctionInfo>();
+	REQUIRE_THROWS(memo.InsertLogicalPlan(std::move(source)));
+	REQUIRE(memo.GetGroupCount() == 0);
+}
+
+TEST_CASE("CBO Memo preserves independent volatile evaluation occurrences", "[cbo]") {
+	DuckDB db;
+	Connection connection(db);
+	connection.BeginTransaction();
+	Parser parser(*connection.context);
+	parser.ParseQuery("SELECT random()");
+	Planner planner(*connection.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	REQUIRE(planner.plan->expressions[0]->IsVolatile());
+	auto &original = planner.plan->Cast<LogicalProjection>();
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(original.expressions[0]->Copy());
+	auto repeated = make_uniq<LogicalProjection>(original.table_index, std::move(expressions));
+	repeated->children.push_back(
+	    make_uniq<LogicalDummyScan>(original.children[0]->Cast<LogicalDummyScan>().table_index));
+	Memo memo;
+	auto a = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto b = memo.InsertLogicalPlan(std::move(repeated));
+	REQUIRE(a != b);
+	REQUIRE_THROWS(memo.MergeGroups(a, b));
+	connection.Rollback();
+}
+
+TEST_CASE("CBO Memo merge mappings use the argument groups original slots", "[cbo]") {
+	auto pair = [](idx_t table, int32_t first, int32_t second) {
+		auto node = MemoConstant(table, first);
+		node->expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(second)));
+		return node;
+	};
+	Memo memo;
+	auto a = memo.InsertLogicalPlan(pair(1, 10, 20));
+	auto b = memo.InsertLogicalPlan(pair(2, 20, 10));
+	auto c = memo.InsertLogicalPlan(pair(3, 20, 10));
+	memo.MergeGroups(a, b, {1, 0});
+	memo.MergeGroups(b, c, {0, 1});
+	REQUIRE(memo.GetOutputSlotMapping(c) == vector<idx_t> {1, 0});
+	REQUIRE_NOTHROW(memo.MergeGroups(a, b, {1, 0}));
+}
+
+TEST_CASE("CBO Memo congruence preserves a nonrepresentative expression layout", "[cbo]") {
+	auto projection = [](idx_t table, idx_t input, int32_t first, int32_t second) {
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(first)));
+		expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(second)));
+		auto node = make_uniq<LogicalProjection>(TableIndex(table), std::move(expressions));
+		node->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(input)));
+		return node;
+	};
+	Memo memo;
+	auto a = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(10)));
+	auto b = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(11)));
+	auto p = memo.InsertLogicalPlan(projection(1, 10, 10, 20));
+	auto q = memo.InsertLogicalPlan(projection(1, 11, 10, 20));
+	auto x = memo.InsertLogicalPlan(projection(2, 11, 20, 10));
+	memo.MergeGroups(x, q, {1, 0});
+	memo.MergeGroups(a, b);
+	REQUIRE(memo.ResolveGroup(p) == memo.ResolveGroup(q));
+	REQUIRE(memo.ResolveGroup(q) == memo.ResolveGroup(x));
+	REQUIRE(memo.GetOutputSlotMapping(p) == memo.GetOutputSlotMapping(q));
+	auto reversed = memo.GetOutputSlotMapping(p);
+	std::reverse(reversed.begin(), reversed.end());
+	REQUIRE(memo.GetOutputSlotMapping(x) == reversed);
+}
+
+TEST_CASE("CBO Memo explicitly rejects table-in-out scan payloads", "[cbo]") {
+	Memo memo;
+	auto source = MemoScan(5);
+	auto &get = source->Cast<LogicalGet>();
+	get.input_table_types = {LogicalType::INTEGER};
+	get.input_table_names = {"input"};
+	get.projected_input = {0};
+	get.children.push_back(MemoConstant(1, 42));
+	REQUIRE_THROWS_WITH(memo.InsertLogicalPlan(std::move(source)), Catch::Matchers::Contains("table-in-out"));
+	REQUIRE(memo.GetGroupCount() == 0);
+}
+
+TEST_CASE("CBO Memo bounds occurrence traversal on a shared pure DAG", "[cbo]") {
+	Memo memo(100, 64);
+	auto child = memo.InsertLogicalPlan(MemoConstant(1, 42));
+	for (idx_t layer = 0; layer < 8; layer++) {
+		auto node = make_uniq<LogicalComparisonJoin>(JoinType::SEMI);
+		node->children.push_back(MemoConstant(1, 42));
+		node->children.push_back(MemoConstant(1, 42));
+		node->ResolveOperatorTypes();
+		auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(node));
+		child = memo.InsertGroupExpression(std::move(captured.snapshot), {child, child}).group;
+	}
+	auto other = memo.InsertLogicalPlan(MemoConstant(2, 42));
+	REQUIRE_THROWS_WITH(memo.MergeGroups(child, other), Catch::Matchers::Contains("occurrence traversal limit"));
+	REQUIRE(memo.ResolveGroup(child) != memo.ResolveGroup(other));
+}
+
+TEST_CASE("CBO Memo owns native payloads beyond the search session", "[cbo]") {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE memo_values(i INTEGER, s VARCHAR)"));
+	REQUIRE_NO_FAIL(connection.Query("INSERT INTO memo_values VALUES (1,'a'),(2,'b'),(2,'c'),(NULL,'n')"));
+	OptimizerExtension extension;
+	auto info = make_shared_ptr<MemoRoundTripInfo>();
+	extension.optimizer_info = info;
+	extension.pre_optimize_function = [](OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
+		Memo memo;
+		SearchBudget budget(input.context, 0);
+		plan = memo.ExtractLogicalPlan(memo.InsertLogicalPlan(std::move(plan)), input.optimizer.binder, budget);
+		auto &info = static_cast<MemoRoundTripInfo &>(*input.info);
+		info.calls++;
+		info.groups += memo.GetGroupCount();
+	};
+	OptimizerExtension::Register(DBConfig::GetConfig(*connection.context), std::move(extension));
+	for (idx_t repeat = 0; repeat < 3; repeat++) {
+		auto filtered = connection.Query("SELECT i AS kept_i, s AS kept_s FROM memo_values WHERE s='b'");
+		REQUIRE_NO_FAIL(*filtered);
+		REQUIRE(filtered->GetNames() == vector<Identifier> {"kept_i", "kept_s"});
+		REQUIRE(CHECK_COLUMN(filtered, 0, {2}));
+		REQUIRE(CHECK_COLUMN(filtered, 1, {"b"}));
+		auto joined = connection.Query("SELECT a.i,b.i FROM memo_values a JOIN memo_values b ON a.i<b.i "
+		                               "WHERE a.s='a' AND b.s='b'");
+		REQUIRE_NO_FAIL(*joined);
+		REQUIRE(CHECK_COLUMN(joined, 0, {1}));
+		REQUIRE(CHECK_COLUMN(joined, 1, {2}));
+		auto nested = connection.Query("SELECT {'v':[7,NULL]} AS nested");
+		REQUIRE_NO_FAIL(*nested);
+		REQUIRE(nested->Collection().GetValue(0, 0) ==
+		        Value::STRUCT(
+		            {{"v", Value::LIST(LogicalType::INTEGER, {Value::INTEGER(7), Value(LogicalType::INTEGER)})}}));
+	}
+	REQUIRE(info->calls == 9);
+	REQUIRE(info->groups > 0);
+}
+
+namespace {
+unique_ptr<LogicalOperator> MemoGroupingPlan() {
+	auto aggregate = make_uniq<LogicalAggregate>(TableIndex(10), TableIndex(11), vector<unique_ptr<Expression>> {});
+	aggregate->groups.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0))));
+	aggregate->grouping_sets.push_back({ProjectionIndex(0)});
+	aggregate->children.push_back(MemoConstant(1, 42));
+	aggregate->ResolveOperatorTypes();
+	return std::move(aggregate);
+}
+
+unique_ptr<LogicalOperator> MemoOrderedPlan(OrderType direction = OrderType::ASCENDING,
+                                            OrderByNullType null_order = OrderByNullType::NULLS_LAST) {
+	vector<BoundOrderByNode> orders;
+	orders.emplace_back(
+	    direction, null_order,
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0))));
+	auto order = make_uniq<LogicalOrder>(std::move(orders));
+	order->children.push_back(MemoConstant(1, 42));
+	order->ResolveOperatorTypes();
+	return std::move(order);
+}
+
+unique_ptr<LogicalOperator> MemoLimitedPlan(idx_t count, idx_t offset) {
+	auto limit = make_uniq<LogicalLimit>(BoundLimitNode::ConstantValue(count), BoundLimitNode::ConstantValue(offset));
+	limit->unpruned_offset = offset + 7;
+	limit->children.push_back(MemoOrderedPlan());
+	limit->ResolveOperatorTypes();
+	return std::move(limit);
+}
+} // namespace
+
+TEST_CASE("CBO aggregate snapshots preserve grouping semantics and ownership", "[cbo][cbo_traits]") {
+	Memo memo;
+	auto original = MemoGroupingPlan();
+	auto &aggregate = original->Cast<LogicalAggregate>();
+	aggregate.groupings_index = TableIndex(12);
+	aggregate.grouping_functions.push_back({ProjectionIndex(0)});
+	aggregate.preserve_input_order = true;
+	aggregate.ResolveOperatorTypes();
+	auto group = memo.InsertLogicalPlan(std::move(original));
+	auto copy = memo.CopyRepresentativePlan(group);
+	auto &restored = copy->Cast<LogicalAggregate>();
+	REQUIRE(restored.group_index == TableIndex(10));
+	REQUIRE(restored.aggregate_index == TableIndex(11));
+	REQUIRE(restored.groupings_index == TableIndex(12));
+	REQUIRE(restored.grouping_sets.size() == 1);
+	REQUIRE(restored.grouping_functions[0][0] == ProjectionIndex(0));
+	REQUIRE(restored.preserve_input_order);
+	restored.groups.clear();
+	REQUIRE(memo.CopyRepresentativePlan(group)->Cast<LogicalAggregate>().groups.size() == 1);
+	auto a = memo.InsertLogicalPlan(MemoGroupingPlan());
+	REQUIRE(a == memo.InsertLogicalPlan(MemoGroupingPlan()));
+	auto other = MemoGroupingPlan();
+	other->Cast<LogicalAggregate>().preserve_input_order = true;
+	REQUIRE(a != memo.InsertLogicalPlan(std::move(other)));
+	other = MemoGroupingPlan();
+	other->Cast<LogicalAggregate>().grouping_sets.push_back({});
+	REQUIRE(a != memo.InsertLogicalPlan(std::move(other)));
+}
+
+TEST_CASE("CBO order and limit snapshots distinguish all modifiers", "[cbo][cbo_traits]") {
+	Memo memo;
+	auto ascending = memo.InsertLogicalPlan(MemoOrderedPlan());
+	REQUIRE(ascending == memo.InsertLogicalPlan(MemoOrderedPlan()));
+	REQUIRE(ascending != memo.InsertLogicalPlan(MemoOrderedPlan(OrderType::DESCENDING)));
+	REQUIRE(ascending != memo.InsertLogicalPlan(MemoOrderedPlan(OrderType::ASCENDING, OrderByNullType::NULLS_FIRST)));
+	auto limited = memo.InsertLogicalPlan(MemoLimitedPlan(3, 2));
+	REQUIRE(limited == memo.InsertLogicalPlan(MemoLimitedPlan(3, 2)));
+	REQUIRE(limited != memo.InsertLogicalPlan(MemoLimitedPlan(4, 2)));
+	REQUIRE(limited != memo.InsertLogicalPlan(MemoLimitedPlan(3, 1)));
+	auto restored = memo.CopyRepresentativePlan(limited);
+	REQUIRE(restored->Cast<LogicalLimit>().limit_val.GetConstantValue() == 3);
+	REQUIRE(restored->Cast<LogicalLimit>().offset_val.GetConstantValue() == 2);
+	REQUIRE(restored->Cast<LogicalLimit>().unpruned_offset.GetIndex() == 9);
+	REQUIRE(restored->children[0]->Cast<LogicalOrder>().orders[0].null_order == OrderByNullType::NULLS_LAST);
+}
+
+TEST_CASE("CBO aggregate order and limit round trips retain SQL results", "[cbo][cbo_traits]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE memo_groups(i INTEGER, s VARCHAR)"));
+	REQUIRE_NO_FAIL(connection.Query("INSERT INTO memo_groups VALUES (1,'a'),(1,'a'),(NULL,'z'),(2,NULL)"));
+	vector<string> queries {
+	    "SELECT i,sum(i),count(*) FROM memo_groups GROUP BY i ORDER BY i NULLS LAST LIMIT 2 OFFSET 1",
+	    "SELECT s COLLATE nocase,count(*) FROM memo_groups GROUP BY s COLLATE nocase ORDER BY 1 NULLS LAST",
+	    "SELECT i,count(*) FROM memo_groups GROUP BY GROUPING SETS ((i),()) ORDER BY 1 NULLS FIRST,2",
+	    "SELECT sum(i) FILTER (WHERE s='a'),count(DISTINCT s) FROM memo_groups"};
+	vector<unique_ptr<QueryResult>> expected;
+	for (auto &query : queries) {
+		auto result = connection.Query(query);
+		REQUIRE_NO_FAIL(*result);
+		expected.push_back(std::move(result));
+	}
+	OptimizerExtension extension;
+	extension.pre_optimize_function = [](OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
+		Memo memo;
+		SearchBudget budget(input.context, 0);
+		plan = memo.ExtractLogicalPlan(memo.InsertLogicalPlan(std::move(plan)), input.optimizer.binder, budget);
+	};
+	OptimizerExtension::Register(DBConfig::GetConfig(*connection.context), std::move(extension));
+	for (idx_t q = 0; q < queries.size(); q++) {
+		auto result = connection.Query(queries[q]);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->GetNames() == expected[q]->GetNames());
+		REQUIRE(result->GetTypes() == expected[q]->GetTypes());
+		REQUIRE(result->Collection().Count() == expected[q]->Collection().Count());
+		for (idx_t row = 0; row < result->Collection().Count(); row++) {
+			for (idx_t col = 0; col < result->GetTypes().size(); col++) {
+				REQUIRE(Value::NotDistinctFrom(result->Collection().GetValue(col, row),
+				                               expected[q]->Collection().GetValue(col, row)));
+			}
+		}
+	}
+}
+
+TEST_CASE("CBO registered scan variants preserve lineage without merging independent invocations",
+          "[cbo][cbo_scan_pushdown]") {
+	Memo memo;
+	auto group = memo.InsertLogicalPlan(MemoScan(1));
+	auto source = memo.GetRepresentativeExpressionId(group);
+	auto copy = memo.GetOperatorSnapshot(source).CopyOperatorWithoutChildren();
+	NativeCandidatePlan variant;
+	variant.AddScanExpression(NativeOperatorSnapshot::CaptureOperator(std::move(copy)).snapshot, source);
+	REQUIRE(memo.InsertEquivalentPlan(group, std::move(variant)));
+	REQUIRE(memo.GetLogicalGroupExpressions(group).size() == 2);
+	auto independent = memo.InsertLogicalPlan(MemoScan(1));
+	REQUIRE_THROWS_WITH(memo.MergeGroups(group, independent), Catch::Contains("evaluation occurrences"));
+	REQUIRE(memo.ResolveGroup(group) != memo.ResolveGroup(independent));
+	auto groups = memo.GetGroupCount();
+	auto expressions = memo.GetExpressionCount();
+	auto version = memo.GetVersion();
+	copy = memo.GetOperatorSnapshot(source).CopyOperatorWithoutChildren();
+	copy->Cast<LogicalGet>().parameters.push_back(Value::INTEGER(99));
+	NativeCandidatePlan changed_invocation;
+	changed_invocation.AddScanExpression(NativeOperatorSnapshot::CaptureOperator(std::move(copy)).snapshot, source);
+	REQUIRE_THROWS_WITH(memo.InsertEquivalentPlan(group, std::move(changed_invocation)), Catch::Contains("invocation"));
+	REQUIRE(memo.GetGroupCount() == groups);
+	REQUIRE(memo.GetExpressionCount() == expressions);
+	REQUIRE(memo.GetVersion() == version);
+
+	const auto &snapshot = memo.GetOperatorSnapshot(source);
+	auto empty = make_uniq<LogicalEmptyResult>(snapshot.GetOperator().types, snapshot.GetOutputBindings());
+	empty->ResolveOperatorTypes();
+	NativeCandidatePlan pruned;
+	pruned.AddEmptyScanExpression(NativeOperatorSnapshot::CaptureOperator(std::move(empty)).snapshot, source);
+	REQUIRE(memo.InsertEquivalentPlan(group, std::move(pruned)));
+	REQUIRE(memo.GetLogicalGroupExpressions(group).size() == 3);
+	REQUIRE(memo.GetOperatorSnapshot(source).GetOperator().Cast<LogicalGet>().parameters.empty());
+}
+
+TEST_CASE("CBO set operation snapshots distinguish comparison and execution semantics", "[cbo][cbo_setops]") {
+	auto make_setop = [](LogicalOperatorType type, bool all, bool unordered, idx_t correlated, string collation) {
+		vector<unique_ptr<LogicalOperator>> children;
+		children.push_back(MemoConstant(1, 42));
+		children.push_back(MemoConstant(2, 42));
+		auto result = make_uniq<LogicalSetOperation>(TableIndex(3), 1, std::move(children), type, all, unordered);
+		result->correlated_column_count = correlated;
+		result->comparison_types = {LogicalType::VARCHAR_COLLATION(collation)};
+		result->ResolveOperatorTypes();
+		return result;
+	};
+	Memo memo;
+	auto first = memo.InsertLogicalPlan(make_setop(LogicalOperatorType::LOGICAL_UNION, true, true, 0, "nocase"));
+	REQUIRE(memo.InsertLogicalPlan(make_setop(LogicalOperatorType::LOGICAL_UNION, true, true, 0, "nocase")) == first);
+	REQUIRE(memo.InsertLogicalPlan(make_setop(LogicalOperatorType::LOGICAL_UNION, false, true, 0, "nocase")) != first);
+	REQUIRE(memo.InsertLogicalPlan(make_setop(LogicalOperatorType::LOGICAL_UNION, true, false, 0, "nocase")) != first);
+	REQUIRE(memo.InsertLogicalPlan(make_setop(LogicalOperatorType::LOGICAL_EXCEPT, true, true, 0, "nocase")) != first);
+	REQUIRE(memo.InsertLogicalPlan(make_setop(LogicalOperatorType::LOGICAL_INTERSECT, true, true, 0, "nocase")) !=
+	        first);
+	REQUIRE(memo.InsertLogicalPlan(make_setop(LogicalOperatorType::LOGICAL_UNION, true, true, 1, "nocase")) != first);
+	REQUIRE(memo.InsertLogicalPlan(make_setop(LogicalOperatorType::LOGICAL_UNION, true, true, 0, "noaccent")) != first);
+	auto copy = memo.CopyRepresentativePlan(first);
+	copy->Cast<LogicalSetOperation>().comparison_types.clear();
+	REQUIRE(memo.CopyRepresentativePlan(first)->Cast<LogicalSetOperation>().comparison_types.size() == 1);
+}
+
+TEST_CASE("CBO empty result identity retains independent output bindings", "[cbo][cbo_setops]") {
+	Memo memo;
+	auto make_empty = [](idx_t index) {
+		return make_uniq<LogicalEmptyResult>(
+		    vector<LogicalType> {LogicalType::INTEGER},
+		    vector<ColumnBinding> {ColumnBinding(TableIndex(index), ProjectionIndex(0))});
+	};
+	auto first = memo.InsertLogicalPlan(make_empty(1));
+	REQUIRE(memo.InsertLogicalPlan(make_empty(1)) == first);
+	REQUIRE(memo.InsertLogicalPlan(make_empty(2)) != first);
+}
+
+TEST_CASE("CBO deduplication preserves raw child layouts after equivalent inputs merge", "[cbo][cbo_compression]") {
+	Memo memo;
+	auto first = memo.InsertLogicalPlan(MemoConstant(10, 42));
+	auto second = memo.InsertLogicalPlan(MemoConstant(20, 42));
+	memo.MergeGroups(first, second);
+	auto make_filter = [](idx_t index) {
+		auto filter = make_uniq<LogicalFilter>(BoundComparisonExpression::Create(
+		    ExpressionType::COMPARE_EQUAL,
+		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER,
+		                                        ColumnBinding(TableIndex(index), ProjectionIndex(0))),
+		    make_uniq<BoundConstantExpression>(Value::INTEGER(42))));
+		filter->children.push_back(MemoConstant(index, 42));
+		filter->ResolveOperatorTypes();
+		return filter;
+	};
+	memo.InsertLogicalPlan(make_filter(10));
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(20), ProjectionIndex(0))));
+	auto projection = make_uniq<LogicalProjection>(TableIndex(30), std::move(expressions));
+	projection->children.push_back(make_filter(20));
+	projection->ResolveOperatorTypes();
+	auto root = memo.InsertLogicalPlan(std::move(projection));
+	auto extracted = memo.CopyRepresentativePlan(root);
+	REQUIRE(extracted->types == vector<LogicalType> {LogicalType::INTEGER});
+	REQUIRE(extracted->GetColumnBindings() ==
+	        vector<ColumnBinding> {ColumnBinding(TableIndex(30), ProjectionIndex(0))});
+	auto group_count = memo.GetGroupCount();
+	auto expression_count = memo.GetExpressionCount();
+	auto version = memo.GetVersion();
+	NativeCandidatePlan invalid;
+	auto filter_snapshot = NativeOperatorSnapshot::CaptureOperator(make_filter(20)).snapshot;
+	auto filter = invalid.AddExpression(std::move(filter_snapshot), {NativeCandidateInput::ExistingGroup(second)});
+	vector<unique_ptr<Expression>> invalid_expressions;
+	invalid_expressions.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, ColumnBinding(TableIndex(20), ProjectionIndex(0))));
+	auto parent = make_uniq<LogicalProjection>(TableIndex(40), std::move(invalid_expressions));
+	parent->children.push_back(
+	    make_uniq<LogicalEmptyResult>(vector<LogicalType> {LogicalType::BIGINT},
+	                                  vector<ColumnBinding> {ColumnBinding(TableIndex(20), ProjectionIndex(0))}));
+	parent->ResolveOperatorTypes();
+	invalid.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(parent)).snapshot,
+	                      {NativeCandidateInput::NewExpression(filter)});
+	REQUIRE_THROWS(memo.InsertEquivalentPlan(root, std::move(invalid)));
+	REQUIRE(memo.GetGroupCount() == group_count);
+	REQUIRE(memo.GetExpressionCount() == expression_count);
+	REQUIRE(memo.GetVersion() == version);
+	REQUIRE(memo.ResolveGroup(second) == memo.ResolveGroup(first));
+}
+
+TEST_CASE("CBO deduplication keeps reordered passthrough values distinct", "[cbo][cbo_compression]") {
+	auto make_input = [](idx_t table, bool reversed) {
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(reversed ? 2 : 1)));
+		expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(reversed ? 1 : 2)));
+		auto projection = make_uniq<LogicalProjection>(TableIndex(table), std::move(expressions));
+		projection->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		projection->ResolveOperatorTypes();
+		return projection;
+	};
+	Memo memo;
+	auto a = memo.InsertLogicalPlan(make_input(10, false));
+	auto b = memo.InsertLogicalPlan(make_input(20, true));
+	memo.MergeGroups(a, b, {1, 0});
+	auto cross = make_uniq<LogicalCrossProduct>(make_input(10, false), MemoConstant(30, 3));
+	memo.InsertLogicalPlan(std::move(cross));
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(20), ProjectionIndex(0))));
+	auto projection = make_uniq<LogicalProjection>(TableIndex(40), std::move(expressions));
+	projection->children.push_back(make_uniq<LogicalCrossProduct>(make_input(20, true), MemoConstant(30, 3)));
+	auto root = memo.InsertLogicalPlan(std::move(projection));
+	auto extracted = memo.CopyRepresentativePlan(root);
+	// B's first value is A's second value, independent of the raw names of those columns.
+	REQUIRE(extracted->expressions[0]->Cast<BoundColumnRefExpression>().Binding() ==
+	        extracted->children[0]->GetColumnBindings()[1]);
+}
+
+static unique_ptr<LogicalOperator> MemoBoundWindowPlan(Planner &planner) {
+	Parser parser(planner.context);
+	parser.ParseQuery("SELECT a, sum(a) FILTER (WHERE a > 0) OVER "
+	                  "(PARTITION BY a ORDER BY a DESC NULLS FIRST "
+	                  "ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM (SELECT 7::INTEGER a) t");
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto plan = std::move(planner.plan);
+	while (plan->type != LogicalOperatorType::LOGICAL_WINDOW) {
+		REQUIRE(plan->children.size() == 1);
+		auto child = std::move(plan->children[0]);
+		plan = std::move(child);
+	}
+	plan->ResolveOperatorTypes();
+	return plan;
+}
+
+TEST_CASE("CBO window snapshots own frame expressions and partition limits", "[cbo][cbo_window_traits]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Planner planner(*con.context);
+	auto plan = MemoBoundWindowPlan(planner);
+	plan->Cast<LogicalWindow>().partition_limit = optional_idx(5);
+	auto bindings = plan->GetColumnBindings();
+	auto types = plan->types;
+	REQUIRE(bindings.size() == 2);
+	auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(plan));
+	auto copy = captured.snapshot->CopyOperatorWithoutChildren();
+	auto independent = captured.snapshot->CopyOperatorWithoutChildren();
+	REQUIRE(copy->type == LogicalOperatorType::LOGICAL_WINDOW);
+	REQUIRE(copy->children.empty());
+	REQUIRE(copy->types == types);
+	REQUIRE(copy->Cast<LogicalWindow>().window_index == bindings.back().table_index);
+	REQUIRE(copy->Cast<LogicalWindow>().partition_limit.GetIndex() == 5);
+	REQUIRE(copy->expressions[0]->Equals(*captured.snapshot->GetOperator().expressions[0]));
+	REQUIRE(copy->expressions[0].get() != independent->expressions[0].get());
+	copy->Cast<LogicalWindow>().partition_limit = optional_idx(3);
+	copy->expressions[0]->Cast<BoundWindowExpression>().StartExprMutable() =
+	    make_uniq<BoundConstantExpression>(Value::BIGINT(2));
+	REQUIRE_FALSE(copy->expressions[0]->Equals(*independent->expressions[0]));
+	captured.snapshot.reset();
+	REQUIRE(independent->Cast<LogicalWindow>().partition_limit.GetIndex() == 5);
+	REQUIRE(independent->expressions[0]->Cast<BoundWindowExpression>().StartExpr());
+	con.Rollback();
+}
+
+TEST_CASE("CBO window identities and executable exports retain child bindings", "[cbo][cbo_window_traits]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Planner planner(*con.context);
+	auto plan = MemoBoundWindowPlan(planner);
+	auto original_bindings = plan->GetColumnBindings();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	REQUIRE(root == memo.InsertLogicalPlan(memo.CopyRepresentativePlan(root)));
+	auto limited = memo.CopyRepresentativePlan(root);
+	limited->Cast<LogicalWindow>().partition_limit = optional_idx(3);
+	REQUIRE(root != memo.InsertLogicalPlan(std::move(limited)));
+	auto renamed = memo.CopyRepresentativePlan(root);
+	renamed->Cast<LogicalWindow>().window_index = planner.binder->GenerateTableIndex();
+	REQUIRE(root != memo.InsertLogicalPlan(std::move(renamed)));
+	SearchBudget budget(*con.context, 0);
+	vector<unique_ptr<LogicalOperator>> exports;
+	exports.push_back(memo.ExtractLogicalPlan(root, *planner.binder, budget));
+	exports.push_back(memo.ExtractLogicalPlan(root, *planner.binder, budget));
+	REQUIRE(exports[0]->GetColumnBindings().back().table_index != exports[1]->GetColumnBindings().back().table_index);
+	REQUIRE(exports[0]->GetColumnBindings().back().table_index != original_bindings.back().table_index);
+	REQUIRE(memo.GetOutputBindings(root) == original_bindings);
+	REQUIRE(budget.GetConsumedWork() == 0);
+	for (auto &exported : exports) {
+		REQUIRE(exported->type == LogicalOperatorType::LOGICAL_WINDOW);
+		REQUIRE(exported->GetColumnBindings()[0] == exported->children[0]->GetColumnBindings()[0]);
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(exported)));
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(result, 0, {7}));
+		REQUIRE(CHECK_COLUMN(result, 1, {7}));
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO window round trips preserve multirow frames and evaluation counts", "[cbo][cbo_window_roundtrip]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE memo_window_rows AS SELECT i::BIGINT k, (i % 3)::INTEGER p, "
+	                          "CASE WHEN i % 4 = 0 THEN NULL ELSE (i % 5)::INTEGER END v, "
+	                          "CASE WHEN i % 2 = 0 THEN 'A' ELSE 'a' END s FROM range(12) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE memo_window_expected"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE memo_window_actual"));
+	vector<string> queries {
+	    "SELECT k, sum(v) FILTER (WHERE v > 1) OVER (PARTITION BY p ORDER BY k "
+	    "ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) w FROM memo_window_rows ORDER BY k",
+	    "SELECT k, sum(v) OVER (ORDER BY k RANGE BETWEEN 2 PRECEDING AND 1 FOLLOWING) w "
+	    "FROM memo_window_rows ORDER BY k",
+	    "SELECT k, list(v ORDER BY k DESC) FILTER (WHERE v IS NOT NULL) OVER (PARTITION BY p ORDER BY k "
+	    "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) w FROM memo_window_rows ORDER BY k",
+	    "SELECT k, lag(v, 2, -1 IGNORE NULLS) OVER (PARTITION BY p ORDER BY k) w "
+	    "FROM memo_window_rows ORDER BY k",
+	    "SELECT k, rank() OVER (ORDER BY s COLLATE NOCASE) r, count(*) OVER (ORDER BY s COLLATE NOCASE "
+	    "GROUPS BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE TIES) w FROM memo_window_rows ORDER BY k",
+	    "SELECT k, row_number() OVER (PARTITION BY p ORDER BY k DESC NULLS LAST) n, "
+	    "dense_rank() OVER (ORDER BY v NULLS FIRST) d, sum(v) OVER "
+	    "(ORDER BY k ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) w FROM memo_window_rows ORDER BY k",
+	    "SELECT k, count(DISTINCT v) FILTER (WHERE v >= 1) OVER (PARTITION BY p ORDER BY k "
+	    "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) w FROM memo_window_rows ORDER BY k",
+	    "SELECT k, sum(v) OVER (ORDER BY k ROWS BETWEEN 2 PRECEDING AND 1 FOLLOWING) w "
+	    "FROM memo_window_rows WHERE k < 0 ORDER BY k"};
+	vector<unique_ptr<QueryResult>> expected;
+	for (auto &query : queries) {
+		auto result = con.Query(query);
+		REQUIRE_NO_FAIL(*result);
+		expected.push_back(std::move(result));
+	}
+	auto volatile_query = [](const string &sequence) {
+		return "SELECT k, row_number() OVER (PARTITION BY nextval('" + sequence +
+		       "') % 3 ORDER BY k) w FROM memo_window_rows ORDER BY k";
+	};
+	auto expected_volatile = con.Query(volatile_query("memo_window_expected"));
+	REQUIRE_NO_FAIL(*expected_volatile);
+	OptimizerExtension extension;
+	extension.pre_optimize_function = [](OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
+		Memo memo;
+		SearchBudget budget(input.context, 0);
+		plan = memo.ExtractLogicalPlan(memo.InsertLogicalPlan(std::move(plan)), input.optimizer.binder, budget);
+		REQUIRE(budget.GetConsumedWork() == 0);
+	};
+	OptimizerExtension::Register(DBConfig::GetConfig(*con.context), std::move(extension));
+	auto compare = [](QueryResult &actual, QueryResult &reference) {
+		REQUIRE_NO_FAIL(actual);
+		REQUIRE(actual.GetNames() == reference.GetNames());
+		REQUIRE(actual.GetTypes() == reference.GetTypes());
+		REQUIRE(actual.Collection().Count() == reference.Collection().Count());
+		for (idx_t row = 0; row < actual.Collection().Count(); row++) {
+			for (idx_t col = 0; col < actual.GetTypes().size(); col++) {
+				REQUIRE(Value::NotDistinctFrom(actual.Collection().GetValue(col, row),
+				                               reference.Collection().GetValue(col, row)));
+			}
+		}
+	};
+	for (idx_t i = 0; i < queries.size(); i++) {
+		CAPTURE(queries[i]);
+		auto actual = con.Query(queries[i]);
+		compare(*actual, *expected[i]);
+	}
+	auto actual_volatile = con.Query(volatile_query("memo_window_actual"));
+	compare(*actual_volatile, *expected_volatile);
+	auto counters = con.Query("SELECT currval('memo_window_expected'), currval('memo_window_actual')");
+	REQUIRE_NO_FAIL(*counters);
+	REQUIRE(CHECK_COLUMN(counters, 0, {12}));
+	REQUIRE(CHECK_COLUMN(counters, 1, {12}));
+}
+
+TEST_CASE("Native Window recipes own modes output restoration and independent copies", "[cbo][cbo_window_program]") {
+	const auto single_source = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE wp_input AS SELECT i::INTEGER a,(i%3)::INTEGER b FROM range(12) t(i)"));
+	con.BeginTransaction();
+	const bool can_stream = single_source && Settings::Get<EnableOptimizerSetting>(*con.context);
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT a,b,row_number() OVER () s,"
+	                  "sum(a) OVER (PARTITION BY b ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) p,"
+	                  "sum(a) OVER (ORDER BY a ROWS BETWEEN CURRENT ROW AND CURRENT ROW) d FROM wp_input");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto logical = std::move(planner.plan);
+	while (logical->type != LogicalOperatorType::LOGICAL_WINDOW) {
+		REQUIRE(logical->children.size() == 1);
+		auto child = std::move(logical->children[0]);
+		logical = std::move(child);
+	}
+	logical->ResolveOperatorTypes();
+	auto unique_sets = ApplyFunctionalDependencies::GetUniqueColumnCombinations(*logical->children[0]);
+	auto bindings = logical->children[0]->GetColumnBindings();
+	ColumnBindingResolver resolver;
+	resolver.VisitOperator(*logical);
+	auto &window = logical->Cast<LogicalWindow>();
+	window.partition_limit = optional_idx(5);
+	auto recipe = CreateNativeWindowPlan(*con.context, window, unique_sets, bindings, single_source,
+	                                     [](const vector<unique_ptr<Expression>> &, vector<column_t> &columns) {
+		                                     columns = {1};
+		                                     return true;
+	                                     });
+	REQUIRE(recipe.groups.size() == 2);
+	REQUIRE(recipe.groups[0].mode == (can_stream ? NativeWindowMode::STREAMING : NativeWindowMode::PARTITIONED));
+	REQUIRE(recipe.groups[1].mode == NativeWindowMode::BLOCKING);
+	REQUIRE(recipe.projection.size() == 5);
+	REQUIRE(recipe.projection[2]->Cast<BoundReferenceExpression>().Index() == (can_stream ? 2 : 3));
+	REQUIRE(recipe.projection[3]->Cast<BoundReferenceExpression>().Index() == (can_stream ? 3 : 2));
+	REQUIRE(recipe.projection[4]->GetExpressionClass() != ExpressionClass::BOUND_REF);
+	auto copy = recipe.Copy();
+	REQUIRE(copy.groups[0].expressions[0].get() != recipe.groups[0].expressions[0].get());
+	REQUIRE(copy.projection[0].get() != recipe.projection[0].get());
+	REQUIRE(copy.groups[0].expressions[0]->Equals(*recipe.groups[0].expressions[0]));
+	recipe.partition_limit = optional_idx(3);
+	REQUIRE(copy.partition_limit.GetIndex() == 5);
+	logical.reset();
+	PhysicalPlanGenerator generator(*con.context);
+	generator.ArenaRef();
+	auto &child = generator.Make<PhysicalDummyScan>(copy.child_types, 12);
+	if (can_stream) {
+		auto &physical = BuildNativeWindowPlan(*con.context, generator, child, std::move(copy), 12);
+		REQUIRE(physical.GetSources().size() == 1);
+		REQUIRE(physical.GetTypes().size() == 5);
+	} else {
+		REQUIRE_THROWS_WITH(BuildNativeWindowPlan(*con.context, generator, child, std::move(copy), 12),
+		                    Catch::Contains("partition"));
+	}
+	con.Rollback();
+}
+
+TEST_CASE("Native Window recipes hoist volatile RANGE keys without evaluating them", "[cbo][cbo_window_program]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE wp_sequence; SELECT nextval('wp_sequence')"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT sum(i) OVER (ORDER BY nextval('wp_sequence') RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) "
+	                  "FROM range(12) t(i)");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto logical = std::move(planner.plan);
+	while (logical->type != LogicalOperatorType::LOGICAL_WINDOW) {
+		REQUIRE(logical->children.size() == 1);
+		auto child = std::move(logical->children[0]);
+		logical = std::move(child);
+	}
+	logical->ResolveOperatorTypes();
+	auto bindings = logical->children[0]->GetColumnBindings();
+	ColumnBindingResolver resolver;
+	resolver.VisitOperator(*logical);
+	auto recipe =
+	    CreateNativeWindowPlan(*con.context, logical->Cast<LogicalWindow>(), {}, bindings, true,
+	                           [](const vector<unique_ptr<Expression>> &, vector<column_t> &) { return false; });
+	REQUIRE(recipe.hoisted.size() == 1);
+	REQUIRE(recipe.input_types.size() == recipe.child_types.size() + 1);
+	REQUIRE(recipe.groups.size() == 1);
+	REQUIRE(recipe.groups[0].mode == NativeWindowMode::BLOCKING);
+	auto &expression = recipe.groups[0].expressions[0]->Cast<BoundWindowExpression>();
+	REQUIRE(expression.OrderBy()[0].expression->GetExpressionClass() == ExpressionClass::BOUND_REF);
+	auto copy = recipe.Copy();
+	REQUIRE(copy.hoisted[0].get() != recipe.hoisted[0].get());
+	REQUIRE(copy.hoisted[0]->Equals(*recipe.hoisted[0]));
+	logical.reset();
+	auto counter = con.Query("SELECT currval('wp_sequence')");
+	REQUIRE(CHECK_COLUMN(counter, 0, {1}));
+	con.Rollback();
+}
+
+TEST_CASE("Native Window recipes freeze compatible order groups and duplicate output slots",
+          "[cbo][cbo_window_program]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE wp_input AS SELECT i::INTEGER a,(i%3)::INTEGER b FROM range(12) t(i)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT a,b,sum(a) OVER (PARTITION BY b ORDER BY a) x,"
+	                  "count(*) OVER (PARTITION BY b ORDER BY a,b) y,"
+	                  "sum(a) OVER (PARTITION BY b ORDER BY a DESC) z FROM wp_input");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto logical = std::move(planner.plan);
+	while (logical->type != LogicalOperatorType::LOGICAL_WINDOW) {
+		REQUIRE(logical->children.size() == 1);
+		auto child = std::move(logical->children[0]);
+		logical = std::move(child);
+	}
+	REQUIRE(logical->expressions.size() == 3);
+	logical->expressions.push_back(logical->expressions[0]->Copy());
+	logical->ResolveOperatorTypes();
+	auto bindings = logical->children[0]->GetColumnBindings();
+	ColumnBindingResolver resolver;
+	resolver.VisitOperator(*logical);
+	auto recipe =
+	    CreateNativeWindowPlan(*con.context, logical->Cast<LogicalWindow>(), {}, bindings, true,
+	                           [](const vector<unique_ptr<Expression>> &, vector<column_t> &) { return false; });
+	REQUIRE(recipe.groups.size() == 2);
+	REQUIRE(recipe.groups[0].mode == NativeWindowMode::BLOCKING);
+	REQUIRE(recipe.groups[0].expressions.size() == 2);
+	REQUIRE(recipe.groups[1].expressions.size() == 1);
+	REQUIRE(recipe.projection.size() == 6);
+	REQUIRE(recipe.projection[2]->Cast<BoundReferenceExpression>().Index() == 2);
+	REQUIRE(recipe.projection[3]->Cast<BoundReferenceExpression>().Index() == 3);
+	REQUIRE(recipe.projection[4]->Cast<BoundReferenceExpression>().Index() == 4);
+	REQUIRE(recipe.projection[5]->Cast<BoundReferenceExpression>().Index() == 2);
+	logical.reset();
+	PhysicalPlanGenerator generator(*con.context);
+	generator.ArenaRef();
+	auto &child = generator.Make<PhysicalDummyScan>(recipe.child_types, 12);
+	auto &physical = BuildNativeWindowPlan(*con.context, generator, child, std::move(recipe), 12);
+	REQUIRE(physical.children[0].get().type == PhysicalOperatorType::WINDOW);
+	REQUIRE(physical.children[0].get().children[0].get().type == PhysicalOperatorType::WINDOW);
+	REQUIRE(physical.GetTypes().size() == 6);
+	con.Rollback();
+}
+
+TEST_CASE("CBO sample snapshots own all options and preserve evaluation occurrences", "[cbo][cbo_sample_traits]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	for (auto method : {SampleMethod::RESERVOIR_SAMPLE, SampleMethod::BERNOULLI_SAMPLE, SampleMethod::SYSTEM_SAMPLE}) {
+		for (auto seeded : {false, true}) {
+			CAPTURE(method, seeded);
+			RandomEngine expected_rng(123);
+			RandomEngine::Get(*con.context).SetSeed(123);
+			auto options = make_uniq<SampleOptions>(seeded ? 42 : -1);
+			options->method = method;
+			options->is_percentage = method != SampleMethod::RESERVOIR_SAMPLE;
+			options->sample_size = options->is_percentage ? Value::DOUBLE(12.5) : Value::BIGINT(7);
+			options->repeatable = true;
+			options->sample_rate = 0.125;
+			auto sample =
+			    make_uniq<LogicalSample>(std::move(options), make_uniq<LogicalDummyScan>(binder->GenerateTableIndex()));
+			sample->ResolveOperatorTypes();
+			auto bindings = sample->GetColumnBindings();
+			auto types = sample->types;
+			auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(sample));
+			REQUIRE(captured.snapshot->RequiresSeparateEvaluation());
+			REQUIRE(captured.snapshot->GetOutputBindings() == bindings);
+			REQUIRE(captured.children.size() == 1);
+			auto copy = captured.snapshot->CopyOperatorWithoutChildren();
+			auto independent = captured.snapshot->CopyOperatorWithoutChildren();
+			REQUIRE(copy->children.empty());
+			REQUIRE(copy->types == types);
+			auto &a = *copy->Cast<LogicalSample>().sample_options;
+			auto &b = *independent->Cast<LogicalSample>().sample_options;
+			REQUIRE(&a != &b);
+			REQUIRE(a.method == method);
+			REQUIRE(a.is_percentage == (method != SampleMethod::RESERVOIR_SAMPLE));
+			REQUIRE(a.sample_size == (a.is_percentage ? Value::DOUBLE(12.5) : Value::BIGINT(7)));
+			REQUIRE(a.seed.IsValid() == seeded);
+			REQUIRE(a.GetSeed() == (seeded ? 42 : -1));
+			REQUIRE(a.repeatable);
+			REQUIRE(a.sample_rate == 0.125);
+			a.method = SampleMethod::INVALID;
+			a.sample_size = Value::BIGINT(99);
+			a.SetSeed(99);
+			a.repeatable = false;
+			a.sample_rate = 0.75;
+			captured.snapshot.reset();
+			REQUIRE(b.method == method);
+			REQUIRE(b.sample_size == (b.is_percentage ? Value::DOUBLE(12.5) : Value::BIGINT(7)));
+			REQUIRE(b.GetSeed() == (seeded ? 42 : -1));
+			REQUIRE(b.repeatable);
+			REQUIRE(b.sample_rate == 0.125);
+			independent->children.push_back(std::move(captured.children[0]));
+			Memo memo;
+			auto root = memo.InsertLogicalPlan(std::move(independent));
+			auto second = memo.InsertLogicalPlan(memo.CopyRepresentativePlan(root));
+			REQUIRE(memo.ResolveGroup(root) != memo.ResolveGroup(second));
+			SearchBudget budget(*con.context, 0);
+			auto exported = memo.ExtractLogicalPlan(root, *binder, budget);
+			REQUIRE(exported->GetColumnBindings() == exported->children[0]->GetColumnBindings());
+			REQUIRE(exported->Cast<LogicalSample>().sample_options->GetSeed() == (seeded ? 42 : -1));
+			REQUIRE(budget.GetConsumedWork() == 0);
+			REQUIRE(RandomEngine::Get(*con.context).NextRandomInteger64() == expected_rng.NextRandomInteger64());
+			auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(exported)));
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->GetTypes() == types);
+			REQUIRE(result->Collection().Count() <= 1);
+			if (method == SampleMethod::RESERVOIR_SAMPLE) {
+				REQUIRE(result->Collection().Count() == 1);
+			}
+		}
+	}
+}
+
+TEST_CASE("Native sample lowering freezes options, rates and limit modes without RNG", "[cbo][cbo_sample_lowering]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	for (auto method : {SampleMethod::RESERVOIR_SAMPLE, SampleMethod::BERNOULLI_SAMPLE, SampleMethod::SYSTEM_SAMPLE}) {
+		for (auto percentage : {false, true}) {
+			if (method == SampleMethod::BERNOULLI_SAMPLE && !percentage) {
+				continue;
+			}
+			for (auto seeded : {false, true}) {
+				for (auto preserve : {false, true}) {
+					for (auto batch : {false, true}) {
+						CAPTURE(method, percentage, seeded, preserve, batch);
+						SampleOptions options(seeded ? 42 : -1);
+						options.method = method;
+						options.is_percentage = percentage;
+						options.sample_size = percentage ? Value::DOUBLE(12.5) : Value::BIGINT(7);
+						options.repeatable = true;
+						options.sample_rate = 0.75;
+						RandomEngine expected_rng(123);
+						RandomEngine::Get(*con.context).SetSeed(123);
+						auto plan = CreateNativeSamplePlan(options, 100, preserve, batch);
+						REQUIRE(plan.options->method == method);
+						REQUIRE(plan.options->sample_size == options.sample_size);
+						REQUIRE(plan.options->is_percentage == percentage);
+						REQUIRE(plan.options->GetSeed() == options.GetSeed());
+						REQUIRE(plan.options->repeatable);
+						const bool wrapped = method == SampleMethod::SYSTEM_SAMPLE && !percentage;
+						REQUIRE(plan.row_limit == (wrapped ? 7 : 0));
+						REQUIRE(plan.options->sample_rate == (wrapped ? 0.07 : 0.75));
+						auto mode = !wrapped ? NativeSampleLimitMode::NONE
+						                     : (!preserve ? NativeSampleLimitMode::STREAMING_PARALLEL
+						                                  : (batch ? NativeSampleLimitMode::BATCH
+						                                           : NativeSampleLimitMode::STREAMING_ORDERED));
+						REQUIRE(plan.limit_mode == mode);
+						NativeSampleRecipe recipe(std::move(plan));
+						auto copy = recipe.Copy();
+						copy.options->SetSeed(99);
+						copy.options->repeatable = false;
+						copy.options->sample_rate = 0.25;
+						auto independent = recipe.Copy();
+						REQUIRE(independent.options->GetSeed() == options.GetSeed());
+						REQUIRE(independent.options->repeatable);
+						REQUIRE(independent.options->sample_rate == (wrapped ? 0.07 : 0.75));
+						REQUIRE(options.sample_rate == 0.75);
+						REQUIRE(options.GetSeed() == (seeded ? 42 : -1));
+						REQUIRE(options.method == method);
+						REQUIRE(options.is_percentage == percentage);
+						REQUIRE(options.repeatable);
+						REQUIRE(RandomEngine::Get(*con.context).NextRandomInteger64() ==
+						        expected_rng.NextRandomInteger64());
+					}
+				}
+			}
+		}
+	}
+	SampleOptions rows;
+	rows.method = SampleMethod::SYSTEM_SAMPLE;
+	rows.is_percentage = false;
+	rows.sample_size = Value::BIGINT(7);
+	REQUIRE(CreateNativeSamplePlan(rows, 0, true, false).options->sample_rate == 1.0);
+	REQUIRE(CreateNativeSamplePlan(rows, 2, true, false).options->sample_rate == 3.5);
+	rows.sample_size = Value::BIGINT(0);
+	REQUIRE(CreateNativeSamplePlan(rows, 100, true, false).options->sample_rate == 0.0);
+	rows.method = SampleMethod::BERNOULLI_SAMPLE;
+	REQUIRE_THROWS_MATCHES(CreateNativeSamplePlan(rows, 100, true, false), std::exception,
+	                       ExceptionMatches(ExceptionType::PARSER, Catch::Contains("discrete sample count")));
+}
+
+namespace {
+class SampleCapabilityScan : public PhysicalDummyScan {
+public:
+	SampleCapabilityScan(PhysicalPlan &plan, bool ordered_p, bool batch_p)
+	    : PhysicalDummyScan(plan, {LogicalType::INTEGER}, 100), ordered(ordered_p), batch(batch_p) {
+	}
+	bool SupportsPartitioning(const OperatorPartitionInfo &info) const override {
+		return batch;
+	}
+	OrderPreservationType SourceOrder() const override {
+		return ordered ? OrderPreservationType::FIXED_ORDER : OrderPreservationType::NO_ORDER;
+	}
+
+private:
+	bool ordered;
+	bool batch;
+};
+} // namespace
+
+TEST_CASE("Native sample fixed construction validates modes and draws only an unassigned seed",
+          "[cbo][cbo_sample_lowering]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
+	for (auto ordered : {false, true}) {
+		for (auto batch : {false, true}) {
+			for (auto seeded : {false, true}) {
+				CAPTURE(ordered, batch, seeded);
+				PhysicalPlanGenerator generator(*con.context);
+				generator.ArenaRef();
+				auto &child = generator.Make<SampleCapabilityScan>(ordered, batch);
+				SampleOptions options(seeded ? 42 : -1);
+				options.method = SampleMethod::SYSTEM_SAMPLE;
+				options.sample_size = Value::BIGINT(7);
+				options.is_percentage = false;
+				options.repeatable = true;
+				auto plan = CreateNativeSamplePlan(options, 100, ordered, batch);
+				NativeSampleRecipe recipe(std::move(plan));
+				RandomEngine expected_rng(123);
+				RandomEngine::Get(*con.context).SetSeed(123);
+				auto expected_seed = seeded ? 42 : expected_rng.NextSeed32();
+				auto &physical = BuildNativeSamplePlan(*con.context, generator, child, recipe.Copy(), 7);
+				REQUIRE(physical.type ==
+				        (ordered && batch ? PhysicalOperatorType::LIMIT : PhysicalOperatorType::STREAMING_LIMIT));
+				auto &sample = physical.children[0].get().Cast<PhysicalStreamingSample>();
+				REQUIRE(sample.sample_options->GetSeed() == expected_seed);
+				REQUIRE(sample.sample_options->repeatable);
+				REQUIRE(sample.sample_options->sample_rate == 0.07);
+				REQUIRE(&sample.children[0].get() == &child);
+				REQUIRE_FALSE(sample.ParallelOperator());
+				if (physical.type == PhysicalOperatorType::STREAMING_LIMIT) {
+					REQUIRE(physical.Cast<PhysicalStreamingLimit>().parallel == !ordered);
+				}
+				REQUIRE(recipe.Copy().options->GetSeed() == options.GetSeed());
+				REQUIRE(RandomEngine::Get(*con.context).NextRandomInteger64() == expected_rng.NextRandomInteger64());
+				if (ordered) {
+					auto changed = CreateNativeSamplePlan(options, 100, false, batch);
+					RandomEngine::Get(*con.context).SetSeed(123);
+					RandomEngine reference(123);
+					REQUIRE_THROWS_MATCHES(BuildNativeSamplePlan(*con.context, generator, child, std::move(changed), 7),
+					                       std::exception,
+					                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("capabilities")));
+					REQUIRE(RandomEngine::Get(*con.context).NextRandomInteger64() == reference.NextRandomInteger64());
+				}
+			}
+		}
+	}
+}
+
+TEST_CASE("Native sample nonwrapping builds preserve repeatability and reject corrupt recipes",
+          "[cbo][cbo_sample_lowering]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	for (auto method : {SampleMethod::RESERVOIR_SAMPLE, SampleMethod::BERNOULLI_SAMPLE, SampleMethod::SYSTEM_SAMPLE}) {
+		for (auto percentage : {false, true}) {
+			if (!percentage && method != SampleMethod::RESERVOIR_SAMPLE) {
+				continue;
+			}
+			for (auto seeded : {false, true}) {
+				for (auto repeatable : {false, true}) {
+					CAPTURE(method, percentage, seeded, repeatable);
+					PhysicalPlanGenerator generator(*con.context);
+					generator.ArenaRef();
+					auto &child = generator.Make<PhysicalDummyScan>(vector<LogicalType> {LogicalType::INTEGER}, 100);
+					SampleOptions options(seeded ? 42 : -1);
+					options.method = method;
+					options.is_percentage = percentage;
+					options.sample_size = percentage ? Value::DOUBLE(12.5) : Value::BIGINT(7);
+					options.repeatable = repeatable;
+					NativeSampleRecipe recipe(CreateNativeSamplePlan(options, 100, true, false));
+					RandomEngine expected_rng(123);
+					RandomEngine::Get(*con.context).SetSeed(123);
+					auto expected_seed = seeded ? 42 : expected_rng.NextSeed32();
+					auto &physical = BuildNativeSamplePlan(*con.context, generator, child, recipe.Copy(), 12);
+					REQUIRE(physical.GetTypes() == child.GetTypes());
+					REQUIRE(physical.children.size() == 1);
+					REQUIRE(&physical.children[0].get() == &child);
+					if (method == SampleMethod::RESERVOIR_SAMPLE) {
+						REQUIRE(physical.type == PhysicalOperatorType::RESERVOIR_SAMPLE);
+						auto &sample = physical.Cast<PhysicalReservoirSample>();
+						REQUIRE(sample.options->GetSeed() == expected_seed);
+						REQUIRE(sample.options->repeatable == repeatable);
+						REQUIRE(sample.ParallelSink() == !repeatable);
+					} else {
+						REQUIRE(physical.type == PhysicalOperatorType::STREAMING_SAMPLE);
+						auto &sample = physical.Cast<PhysicalStreamingSample>();
+						REQUIRE(sample.sample_options->GetSeed() == expected_seed);
+						REQUIRE(sample.sample_options->repeatable == repeatable);
+						REQUIRE(sample.ParallelOperator() == !repeatable);
+					}
+					REQUIRE(recipe.Copy().options->GetSeed() == (seeded ? 42 : -1));
+					REQUIRE(RandomEngine::Get(*con.context).NextRandomInteger64() ==
+					        expected_rng.NextRandomInteger64());
+				}
+			}
+		}
+	}
+	PhysicalPlanGenerator generator(*con.context);
+	generator.ArenaRef();
+	auto &child = generator.Make<PhysicalDummyScan>(vector<LogicalType> {LogicalType::INTEGER}, 100);
+	SampleOptions options;
+	options.method = SampleMethod::SYSTEM_SAMPLE;
+	options.is_percentage = false;
+	options.sample_size = Value::BIGINT(7);
+	const auto ordered = PhysicalPlanGenerator::PreserveInsertionOrder(*con.context, child);
+	const auto batch = PhysicalPlanGenerator::UseBatchIndex(*con.context, child);
+	auto wrong_limit = CreateNativeSamplePlan(options, 100, ordered, batch);
+	wrong_limit.row_limit++;
+	RandomEngine expected_rng(123);
+	RandomEngine::Get(*con.context).SetSeed(123);
+	REQUIRE_THROWS_MATCHES(BuildNativeSamplePlan(*con.context, generator, child, std::move(wrong_limit), 7),
+	                       std::exception, ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("row limit")));
+	options.method = SampleMethod::BERNOULLI_SAMPLE;
+	options.is_percentage = true;
+	options.sample_size = Value::DOUBLE(12.5);
+	auto unexpected_limit = CreateNativeSamplePlan(options, 100, ordered, batch);
+	unexpected_limit.row_limit = 1;
+	REQUIRE_THROWS_MATCHES(BuildNativeSamplePlan(*con.context, generator, child, std::move(unexpected_limit), 7),
+	                       std::exception,
+	                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("unexpected limit")));
+	NativeSamplePlan missing;
+	REQUIRE_THROWS_MATCHES(missing.Copy(), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("no options")));
+	REQUIRE_THROWS_MATCHES(BuildNativeSamplePlan(*con.context, generator, child, std::move(missing), 7), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("no options")));
+	REQUIRE(RandomEngine::Get(*con.context).NextRandomInteger64() == expected_rng.NextRandomInteger64());
+}
+
+TEST_CASE("Shared native sampling executes empty sources without optimizing the sample away",
+          "[cbo][cbo_sample_lowering]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2; CREATE TABLE sample_empty(i INTEGER,s VARCHAR)"));
+	for (auto method : {SampleMethod::RESERVOIR_SAMPLE, SampleMethod::BERNOULLI_SAMPLE, SampleMethod::SYSTEM_SAMPLE}) {
+		for (auto percentage : {false, true}) {
+			if (method == SampleMethod::BERNOULLI_SAMPLE && !percentage) {
+				continue;
+			}
+			for (auto seeded : {false, true}) {
+				CAPTURE(method, percentage, seeded);
+				const string name = method == SampleMethod::RESERVOIR_SAMPLE   ? "reservoir"
+				                    : method == SampleMethod::BERNOULLI_SAMPLE ? "bernoulli"
+				                                                               : "system";
+				const string size = percentage ? "12.5 PERCENT" : "7 ROWS";
+				const string seed = seeded ? ",42" : "";
+				const string sql = "SELECT count(*) FROM (SELECT i,s FROM sample_empty) t USING SAMPLE " + size + " (" +
+				                   name + seed + ")";
+				auto prepared = con.Prepare(sql);
+				REQUIRE_FALSE(prepared->HasError());
+				con.BeginTransaction();
+				Parser parser(*con.context);
+				parser.ParseQuery(sql);
+				Planner planner(*con.context);
+				planner.CreatePlan(std::move(parser.statements[0]));
+				PhysicalPlanGenerator generator(*con.context);
+				auto physical = generator.Plan(std::move(planner.plan));
+				std::function<idx_t(const PhysicalOperator &)> count_samples = [&](const PhysicalOperator &node) {
+					idx_t count = node.type == PhysicalOperatorType::RESERVOIR_SAMPLE ||
+					              node.type == PhysicalOperatorType::STREAMING_SAMPLE;
+					for (auto &child : node.children) {
+						count += count_samples(child.get());
+					}
+					return count;
+				};
+				REQUIRE(count_samples(physical->Root()) == 1);
+				auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+				owner.physical_plan = std::move(physical);
+				owner.properties.always_require_rebind = false;
+				optional_ptr<const PhysicalOperator> root = owner.physical_plan->Root();
+				con.Commit();
+				idx_t calls = 0;
+				auto &config = ClientConfig::GetConfig(*con.context);
+				config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+					REQUIRE(&data.physical_plan->Root() == root.get());
+					calls++;
+					return PhysicalResultCollector::GetResultCollector(context, data);
+				};
+				for (idx_t repeat = 0; repeat < 2; repeat++) {
+					auto result = prepared->Execute();
+					REQUIRE_NO_FAIL(*result);
+					REQUIRE(result->GetTypes() == vector<LogicalType> {LogicalType::BIGINT});
+					REQUIRE(result->Collection().Count() == 1);
+					REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(0));
+				}
+				config.get_result_collector = nullptr;
+				REQUIRE(calls == 2);
+			}
+		}
+	}
+}
+
+TEST_CASE("CBO Memo retains materialized CTE policy and consumer producer identities",
+          "[cbo][cbo_memo][cbo_a54_cte_statistics]") {
+	Memo memo;
+	vector<unique_ptr<Expression>> values;
+	values.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(7)));
+	auto source = make_uniq<LogicalProjection>(TableIndex(1), std::move(values));
+	source->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto consumer = make_uniq<LogicalCTERef>(TableIndex(2), TableIndex(77), vector<LogicalType> {LogicalType::INTEGER},
+	                                         vector<Identifier> {"k"});
+	auto plan = make_uniq<LogicalMaterializedCTE>("ct", TableIndex(77), 1, std::move(source), std::move(consumer),
+	                                              CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+	GroupId root;
+	CHECK_NOTHROW(root = memo.InsertLogicalPlan(std::move(plan)));
+	if (!root.IsValid()) {
+		return;
+	}
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto &snapshot = memo.GetOperatorSnapshot(expression);
+	auto copy = memo.CopyRepresentativePlan(root);
+	auto &cte = copy->Cast<LogicalMaterializedCTE>();
+	CHECK(cte.table_index == TableIndex(77));
+	CHECK(cte.ctename == Identifier("ct"));
+	CHECK(cte.column_count == 1);
+	CHECK(cte.materialize == CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+	CHECK(cte.children[1]->Cast<LogicalCTERef>().cte_index == TableIndex(77));
+	CHECK(copy->GetColumnBindings() == vector<ColumnBinding> {ColumnBinding(TableIndex(2), ProjectionIndex(0))});
+	auto policy = snapshot.CopyOperatorWithoutChildren();
+	policy->Cast<LogicalMaterializedCTE>().materialize = CTEMaterialize::CTE_MATERIALIZE_DEFAULT;
+	for (idx_t i = 0; i < 2; i++) {
+		policy->children.push_back(
+		    make_uniq<LogicalEmptyResult>(snapshot.GetChildOutputTypes()[i], snapshot.GetChildOutputBindings()[i]));
+	}
+	policy->ResolveOperatorTypes();
+	auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(policy));
+	auto alternative = memo.InsertGroupExpression(std::move(captured.snapshot), memo.GetChildGroups(expression));
+	CHECK(memo.ResolveGroup(alternative.group) != memo.ResolveGroup(root));
+	auto consumer_group = memo.GetChildGroups(expression)[1];
+	auto consumer_expression = memo.GetRepresentativeExpressionId(consumer_group);
+	auto &consumer_snapshot = memo.GetOperatorSnapshot(consumer_expression);
+	for (idx_t field = 0; field < 4; field++) {
+		auto changed = consumer_snapshot.CopyOperatorWithoutChildren();
+		auto &ref = changed->Cast<LogicalCTERef>();
+		if (field == 0) {
+			ref.cte_index = TableIndex(78);
+		} else if (field == 1) {
+			ref.table_index = TableIndex(3);
+		} else if (field == 2) {
+			ref.correlated_columns = 1;
+		} else {
+			ref.bound_columns = {"renamed"};
+		}
+		auto definition = NativeOperatorSnapshot::CaptureOperator(std::move(changed));
+		auto inserted = memo.InsertGroupExpression(std::move(definition.snapshot), {});
+		CHECK(memo.ResolveGroup(inserted.group) != memo.ResolveGroup(consumer_group));
+	}
+	CHECK(consumer_snapshot.GetOperator().Cast<LogicalCTERef>().cte_index == TableIndex(77));
+	CHECK(consumer_snapshot.GetOperator().Cast<LogicalCTERef>().correlated_columns == 0);
+}
+
+TEST_CASE("Memo reuses raw binding aliases through representative changes and cancelled plan insertion",
+          "[cbo][cbo_alias_interning]") {
+	auto input = [](idx_t table, int32_t value) -> unique_ptr<LogicalOperator> {
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(value)));
+		auto result = make_uniq<LogicalProjection>(TableIndex(table), std::move(expressions));
+		result->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		result->ResolveOperatorTypes();
+		return std::move(result);
+	};
+	auto filter = [&](idx_t table) -> unique_ptr<LogicalOperator> {
+		auto result = make_uniq<LogicalFilter>();
+		result->expressions.push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+		result->children.push_back(input(table, 42));
+		result->ResolveOperatorTypes();
+		return std::move(result);
+	};
+	auto snapshot = [&](idx_t table) {
+		return NativeOperatorSnapshot::CaptureOperator(filter(table)).snapshot;
+	};
+	Memo memo;
+	auto left = memo.InsertLogicalPlan(input(10, 42));
+	auto right = memo.InsertLogicalPlan(input(11, 42));
+	memo.MergeGroups(left, right);
+	auto base = memo.InsertGroupExpression(snapshot(10), {left});
+	auto alias = memo.InsertGroupExpression(snapshot(11), {right});
+	for (idx_t phase = 0; phase < 2; phase++) {
+		if (phase) {
+			auto other = memo.InsertLogicalPlan(input(12, 42));
+			auto replacement = memo.InsertGroupExpression(snapshot(12), {other});
+			memo.MergeGroups(replacement.group, base.group);
+		}
+		auto groups = memo.GetGroupCount();
+		auto expressions = memo.GetExpressionCount();
+		auto version = memo.GetVersion();
+		for (idx_t repeat = 0; repeat < 3; repeat++) {
+			auto again = memo.InsertGroupExpression(snapshot(11), {right});
+			CHECK(again.expression == alias.expression);
+			CHECK(again.group == memo.ResolveGroup(alias.group));
+			CHECK(memo.GetGroupCount() == groups);
+			CHECK(memo.GetExpressionCount() == expressions);
+			CHECK(memo.GetVersion() == version);
+		}
+	}
+	auto fourth = memo.InsertLogicalPlan(input(13, 42));
+	memo.MergeGroups(left, fourth);
+	vector<unique_ptr<Expression>> target_expressions;
+	target_expressions.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(10), ProjectionIndex(0))));
+	auto target_plan = make_uniq<LogicalProjection>(TableIndex(90), std::move(target_expressions));
+	target_plan->children.push_back(filter(10));
+	auto target = memo.InsertLogicalPlan(std::move(target_plan));
+	auto candidate = [&]() {
+		NativeCandidatePlan result;
+		auto child = result.AddExpression(snapshot(13), {NativeCandidateInput::ExistingGroup(fourth)});
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER,
+		                                                          ColumnBinding(TableIndex(13), ProjectionIndex(0))));
+		auto root = make_uniq<LogicalProjection>(TableIndex(99), std::move(expressions));
+		root->children.push_back(filter(13));
+		root->ResolveOperatorTypes();
+		result.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(root)).snapshot,
+		                     {NativeCandidateInput::NewExpression(child)});
+		return result;
+	};
+	auto groups = memo.GetGroupCount();
+	auto expressions = memo.GetExpressionCount();
+	auto version = memo.GetVersion();
+	idx_t permitted = 0;
+	CHECK_FALSE(memo.InsertEquivalentPlan(target, candidate(), {}, [&]() { return ++permitted < 2; }));
+	CHECK(memo.GetGroupCount() == groups);
+	CHECK(memo.GetExpressionCount() == expressions);
+	CHECK(memo.GetVersion() == version);
+	auto unrelated = memo.InsertLogicalPlan(input(13, 99));
+	auto retried = memo.InsertEquivalentPlan(target, candidate());
+	REQUIRE(retried);
+	auto selected_child = memo.GetChildGroups(retried->expression)[0];
+	CHECK(memo.ResolveGroup(selected_child) == memo.ResolveGroup(base.group));
+	CHECK(memo.ResolveGroup(selected_child) != memo.ResolveGroup(unrelated));
+	CHECK(memo.GetOriginalOutputBindings(selected_child) ==
+	      vector<ColumnBinding> {ColumnBinding(TableIndex(13), ProjectionIndex(0))});
+	const auto fifth = memo.InsertLogicalPlan(input(14, 42));
+	memo.MergeGroups(left, fifth);
+	groups = memo.GetGroupCount();
+	expressions = memo.GetExpressionCount();
+	version = memo.GetVersion();
+	CHECK_THROWS(memo.InsertEquivalentExpression(base.group, snapshot(14), {fifth}, {1}));
+	CHECK(memo.GetGroupCount() == groups);
+	CHECK(memo.GetExpressionCount() == expressions);
+	CHECK(memo.GetVersion() == version);
+	REQUIRE_NOTHROW(memo.InsertEquivalentExpression(base.group, snapshot(14), {fifth}));
+}

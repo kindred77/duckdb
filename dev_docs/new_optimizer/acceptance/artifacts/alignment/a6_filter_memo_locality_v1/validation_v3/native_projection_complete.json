@@ -1,0 +1,19 @@
+{
+  "files": [
+    "test/optimizer/pushdown/filter_pushdown_compressed_projection.test",
+    "test/optimizer/pushdown/filter_projection_map.test",
+    "test/optimizer/pushdown/lateral_projection_evaluation.test",
+    "test/optimizer/pushdown/join_filter_pushdown_struct_projection.test",
+    "test/optimizer/pushdown/join_filter_pushdown_cast.test",
+    "test/optimizer/pushdown/type_pushdown_projection_index.test",
+    "test/optimizer/filter_pullup_hidden_expressions.test",
+    "test/optimizer/filter_pullup_key_constraints.test",
+    "test/optimizer/pushdown/filter_pushdown_on_expressions_with_error.test_slow"
+  ],
+  "results": {
+    "native_projection_sql": 0,
+    "native_projection_serializer": 0
+  },
+  "source_runtime_stable": true,
+  "original_work_preserved": true
+}

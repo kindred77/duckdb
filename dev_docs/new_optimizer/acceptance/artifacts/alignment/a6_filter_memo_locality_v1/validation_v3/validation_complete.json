@@ -1,0 +1,21 @@
+{
+  "identity_stable": true,
+  "source_count": 20533,
+  "runtime_count": 10,
+  "runtime_verification": "Configured ten runtime/runner inputs: full byte hashes before/after; dev/inode/size/mtime_ns/ctime_ns stable at every phase boundary",
+  "original_work_preserved": true,
+  "results": {
+    "native_filters": 0,
+    "final_controls": 0,
+    "public": 0,
+    "warnings": 0,
+    "serializer": 0,
+    "disabled": 0,
+    "verification_projection": 0,
+    "verify_column_bindings": 0,
+    "full_cbo": 1,
+    "distinct": 1,
+    "profitability": 1
+  },
+  "scope": "Production relation-filter now matches local root/child nodes, derives native input guarantees through one-node fragments across logical alternatives, keys all opaque dependency expressions and slot mappings, and reifies proven constraints for native Pullup. Native FilterCombiner implication removes redundant filters above opaque inputs, preventing ancestor merge cycles. Six filter-locality cases include seven small-space full-region closure oracles; direct equivalent ancestor aliases retain finite representatives, logical self-dependencies stay indexed for interning but are excluded from active binding and extraction; indirect cycles remain rejected and two fixed physical replays after Memo destruction. Native projection splitting now skips identity-only wrappers; three consecutive rewrites and six guarded/un-guarded typed row exports validate idempotence and throwing-expression protection. Product300k budget/rule set/coefficients unchanged; Q16 complete search, remaining original plan/cost gates, all full Tasks8-10 stay open."
+}

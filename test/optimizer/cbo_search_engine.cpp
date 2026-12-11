@@ -3063,7 +3063,7 @@ TEST_CASE("CBO native shared groups coalesce jobs and survive a rejected merge",
 	auto version = memo.GetVersion();
 	auto used = budget.GetConsumedWork();
 	auto events = engine.GetJobEvents().size();
-	REQUIRE_THROWS_WITH(memo.MergeGroups(children[0], common), Catch::Contains("cycle"));
+	REQUIRE_THROWS_WITH(memo.MergeGroups(children[0], common, {99}), Catch::Contains("output bijection"));
 	REQUIRE(memo.GetVersion() == version);
 	REQUIRE(engine.GetMemoState(root) == MemoState::OPTIMIZED);
 	REQUIRE(engine.GetMemoState(common) == MemoState::OPTIMIZED);

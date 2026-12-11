@@ -1,0 +1,29 @@
+from pathlib import Path
+import json,sys,subprocess
+p=Path(__file__).parent;out=p/'integration_validation';out.mkdir();root=Path.cwd()
+sys.path.insert(0,str(root/'dev_docs/new_optimizer/acceptance'))
+from source_identity import source_fingerprints,digest
+source=source_fingerprints(root);assert source==json.loads((p/'integration_build/source_before.json').read_text())
+paths=list(json.loads((p/'validation_v3/runtime_manifest.json').read_text()))
+def tokens():
+ result={}
+ for name in paths:
+  st=Path(name).stat();result[name]=[st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns]
+ return result
+metadata=tokens();runtime={name:digest(name) for name in paths};assert tokens()==metadata
+(out/'source_manifest.json').write_text(json.dumps(source,indent=2)+'\n');(out/'runtime_manifest.json').write_text(json.dumps(runtime,indent=2)+'\n');(out/'runtime_metadata.json').write_text(json.dumps(metadata,indent=2)+'\n')
+original=json.loads((p.parent/'aggregate_ranking_v1/original_work_before_publication.json').read_text())
+def verify():
+ assert source_fingerprints(root)==source
+ assert tokens()==metadata
+ for name,sha in original.items():assert digest(name)==sha,name
+public='test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test'
+phases=[('controls','[cbo_memo_alias_cycle],[cbo_filter_locality],[cbo_binding_cursor],[cbo_a53_dependencies],[cbo_a58_aggregate_output_layouts],[cbo_a55_product_stages],[cbo_a55_cost_threshold]'),('filesystem','[file_system]'),('public',public)]
+results={}
+for name,pattern in phases:
+ folder=out/name;folder.mkdir();results[name]=subprocess.run(['python3',str(p/'guarded_tests.py'),str(folder),pattern],stdout=(folder/'driver.log').open('w'),stderr=subprocess.STDOUT).returncode
+ verify();(out/'results.json').write_text(json.dumps(results,indent=2)+'\n')
+ assert results[name]==0,name
+assert {name:digest(name) for name in paths}==runtime
+(out/'complete.json').write_text(json.dumps({'source_runtime_stable':True,'source_count':len(source),'runtime_count':len(runtime),'original_work_preserved':True,'results':results,'scope':'Postmerge coherent core rebuild for active common filesystem change; scoped CBO27, native filesystem and public SQL. Previous full721/1 and original plan gates remain their own premerge epoch; RocksDB is not in the configured build graph.'},indent=2)+'\n')
+print(json.dumps(results),flush=True)

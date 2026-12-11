@@ -1,0 +1,85 @@
+{
+  "feature": "e2b610e0f7d9d6caa4293ade81d90d209110000d",
+  "remote": "c559e29e2bc4baa9b9a15c868fbb15dedd35afde",
+  "merge": "9a4732af2335e8b578b113df7fa97d5bd469cc65",
+  "source_count": 20534,
+  "source_delta": {
+    "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp": {
+      "before": "3b16ce997b97f00010f76072b1eead832d4406626741c5ba81b2b00ac166c566",
+      "after": "138e47487739532a6377d37e31a50d48cc0970fa58f066ce7f714f2989541445"
+    },
+    "extension/rocksdb/io/base_file.cpp": {
+      "before": "a68d8ce11859d31517b6ff8a0a6ef2b383cc0f6245e53912ddba2e3c06429739",
+      "after": "7210ad8e29f1410e990a179833c7541425e60a703a866b711b7ed78c6fa9c4f0"
+    },
+    "extension/rocksdb/storage/base_maintenance.cpp": {
+      "before": "6f090aa8f0a981c3b8e8ef717bfd5f24f3e33420ee954b0071a39c1bac09fb91",
+      "after": "725c0085b5e5aeaf8355a4907e5af37bfa93ee2dd6932eeb8111683f794878c2"
+    },
+    "extension/rocksdb/storage/native_resource_options.h": {
+      "before": "35ff8b1dd7775975ea8f2ba5a91f3eb9f8464771293c2f49cad0408a2c4f32ae",
+      "after": "4b6c88aab2dcc4c7dfb1f7a1faf40af46a80b01e85ec7c4b01eb6695d2fda850"
+    },
+    "extension/rocksdb/storage/native_resources.cpp": {
+      "before": "c2a0a7378ab3de265377887fcdacd3ebf91d324f15dacee098f82b62cd634138",
+      "after": "525e0e96f747c184e4d1af4f7411be32fa48a7583fc9502dfb3a13ff45e65740"
+    },
+    "extension/rocksdb/storage/native_resources.h": {
+      "before": "03a27eec94cfd3611434c5c33083f5fa0460db7ab2577d97629bd4005a823dc7",
+      "after": "62ecff3513e8150d48d2bc62bfb6df75a969288a3cd8a10b43aaca027894fe2d"
+    },
+    "extension/rocksdb/storage/prepared_batch.hpp": {
+      "before": "c9d1bcab33d7ec49e7ee3e4c2cbb9f531a016e9a3ce16111421b9daca4d492dd",
+      "after": "97c311630bd9bd3423b9d4d186b477fa748344e2ce674e0c378135d64fa12de4"
+    },
+    "extension/rocksdb/storage/storage_data.cpp": {
+      "before": "370db01a9cb1e11f30e8c35286784919185bc01ecd1a956d9232ca2c6aad6274",
+      "after": "5c2992394a9afbed97fc52de5dcd95b6c5d48b130175596679ae6f97d595c1d0"
+    },
+    "extension/rocksdb/storage/storage_domain.cpp": {
+      "before": "f04fbddb446f08be2cb0de59218735aaa9db7692da25aa240a2223910cda21aa",
+      "after": "e21e700f0f934af7a7486824e420f66e16c7005544277f5395b1c02a0754d784"
+    },
+    "extension/rocksdb/storage/storage_domain_internal.hpp": {
+      "before": "8e52f0b43250428e5ccc8d2f77203b80794256dad239b9078724eb3be9f70692",
+      "after": "f73e8a0f6623e1693f52ac799a92f0bd669692c3e5924bae106c33cd1d21367b"
+    },
+    "scripts/ci/run_rocksdb_process_recovery.py": {
+      "before": "3c955226593f66b368eb32faa9262d5bc2b70c54fa1bfe9ee1ec3f3827ba5021",
+      "after": "b4abc9b85cf85b4acf066727c28b11e8f451ba6431dbbf0338f26be39e9fadb4"
+    },
+    "src/common/base_file_system.cpp": {
+      "before": "681bbda00871c3fd18b31ae7a98f038bf4669031656ec66de4a7e31e4c617bdf",
+      "after": "bd72b78c3177b681232f37ebb6a9e608f1e9c59cf14d081f6aef7204bbcc61be"
+    },
+    "src/include/duckdb/common/disk_space.hpp": {
+      "before": null,
+      "after": "b0200c15dfecff879127c3d42e291b59622f1213a7d84246c5a21ddd16122ce5"
+    },
+    "test/rocksdb/test_delta_transaction.cpp": {
+      "before": "8a69b8d1cfeab0836efea40ff446a8931f4aa4e234fd1b371697fbc9a0c0678d",
+      "after": "c3dc1949d3100b09c8d8e9ff4b7c44ef7d7a7f00b75a907733da404f5c2dac9e"
+    },
+    "test/rocksdb/test_domain_metadata.cpp": {
+      "before": "c9ca14fe4a2fe1cb41d058ef5b06e1570fab02936e408a4b34fd1085263ce4a5",
+      "after": "c1d88c58f9b67531c4fea28e3d9516d938a9c54aa5419ec8a5e7d81aa5e58711"
+    },
+    "test/rocksdb/test_native_resources.cpp": {
+      "before": "2fe9a940217aa1729a49a4f78b50b8260c3171378b3d3f6c4167fa0d7560ec7d",
+      "after": "026d653faa45a022af34241844297adbbf7598b5cf6bd8cd402dbb41dcddc788"
+    },
+    "test/rocksdb/test_wal_faults.cpp": {
+      "before": "eccf8c0ddc47a57614ebbf57ab6daa9aeaab1ea27b3d123536ff65934db2d929",
+      "after": "2d0ac4514431e830ee6d0272847afee456063f20f6f0ec6338a2ae26508a5317"
+    }
+  },
+  "owned_source_unchanged": true,
+  "original_work_preserved": true,
+  "rocksdb_in_configured_build_graph": false,
+  "active_core_delta": [
+    "src/common/base_file_system.cpp",
+    "src/include/duckdb/common/disk_space.hpp"
+  ],
+  "decision": "Rebuild active common filesystem change and relink, then run scoped CBO/native/filesystem integration checks; do not relabel the previous721/1 full epoch as a postmerge full run.",
+  "tooling_note": "Initial orchestration had a Python not-in syntax typo before execution; no merge or child build ran. Corrected here."
+}

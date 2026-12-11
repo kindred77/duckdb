@@ -1,0 +1,124 @@
+
+TEST_CASE("Local filter closure retains the native full region transformations on small candidate spaces",
+          "[cbo][cbo_filter_locality]") {
+	const auto sql = GENERATE(
+	    "SELECT l.k FROM (SELECT k FROM closure_l) l SEMI JOIN "
+	    "(SELECT k FROM closure_r WHERE k>=8) r ON l.k=r.k WHERE l.k<10",
+	    "SELECT k FROM closure_l WHERE k>=8 INTERSECT ALL SELECT k FROM closure_r",
+	    "SELECT k FROM (SELECT k FROM closure_l EXCEPT ALL SELECT k FROM closure_r WHERE k<8) q WHERE k<10",
+	    "SELECT l.k FROM closure_l l JOIN closure_r r ON l.k=r.k WHERE l.k>=8 AND r.k<10",
+	    "SELECT k FROM (SELECT k FROM closure_l WHERE k>=8 UNION ALL SELECT k FROM closure_r) q WHERE k<10");
+	INFO(sql);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE closure_l(k INTEGER); INSERT INTO closure_l VALUES "
+	                          "(1),(8),(8),(9),(NULL); CREATE TABLE closure_r(k INTEGER); "
+	                          "INSERT INTO closure_r VALUES (1),(8),(9),(NULL)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 1000000);
+	NativeRuleRegistry registry;
+	RegisterNativeFilterRules(registry);
+	NativeRuleSearch local(optimizer, memo, budget, registry);
+	REQUIRE(local.Explore(root) == SchedulerResult::COMPLETED);
+	const auto closed_version = memo.GetVersion();
+	NativeRuleRegistry oracle;
+	NativeRuleDefinition full;
+	full.name = "test_full_native_filter_closure";
+	full.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+	full.pattern = MemoPattern::CreateFilterRegionPattern();
+	full.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+		vector<reference<const MemoBinding>> pending {binding};
+		while (!pending.empty()) {
+			auto &node = pending.back().get();
+			pending.pop_back();
+			if (!node.expression.IsValid()) {
+				return false;
+			}
+			auto &op = context.memo.GetOperatorSnapshot(node.expression).GetOperator();
+			if (op.HasVolatileExpressions() || op.HasSideEffects()) {
+				return false;
+			}
+			for (auto &child : node.children) {
+				pending.push_back(child);
+			}
+		}
+		return true;
+	};
+	full.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
+		                                                64, 64, true);
+		if (!fragment) {
+			return;
+		}
+		vector<pair<optional_ptr<LogicalOperator>, unique_ptr<TableFilterSet>>> scans;
+		vector<optional_ptr<LogicalOperator>> leaves;
+		idx_t original_cross = 0;
+		vector<reference<LogicalOperator>> pending {*fragment->GetPlan()};
+		while (!pending.empty()) {
+			auto &op = pending.back().get();
+			pending.pop_back();
+			original_cross += op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
+			for (auto &child : op.children) {
+				pending.push_back(*child);
+			}
+			if (op.children.empty()) {
+				leaves.emplace_back(op);
+			}
+			if (op.type == LogicalOperatorType::LOGICAL_GET) {
+				scans.emplace_back(op, op.Cast<LogicalGet>().table_filters.Copy());
+			}
+		}
+		FilterPullup pullup(context.optimizer.context);
+		fragment->GetPlan() = pullup.Rewrite(std::move(fragment->GetPlan()));
+		FilterPushdown pushdown(context.optimizer, FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
+		fragment->GetPlan() = pushdown.Rewrite(std::move(fragment->GetPlan()));
+		bool changed = false;
+		idx_t remaining_cross = 0;
+		idx_t remaining_leaves = 0;
+		pending = {*fragment->GetPlan()};
+		while (!pending.empty()) {
+			auto &op = pending.back().get();
+			pending.pop_back();
+			remaining_cross += op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
+			for (auto &child : op.children) {
+				pending.push_back(*child);
+			}
+			if (!op.children.empty()) {
+				continue;
+			}
+			bool retained = false;
+			for (auto &leaf : leaves) {
+				retained = retained || leaf.get() == &op;
+			}
+			if (!retained) {
+				return;
+			}
+			remaining_leaves++;
+			for (auto &scan : scans) {
+				if (scan.first.get() == &op) {
+					changed = changed || !op.Cast<LogicalGet>().table_filters.Equals(*scan.second);
+				}
+			}
+		}
+		if (remaining_leaves != leaves.size() || (!changed && original_cross == remaining_cross)) {
+			return;
+		}
+		fragment->GetPlan()->ResolveOperatorTypes();
+		auto candidate = fragment->CreateCandidatePlan();
+		if (candidate) {
+			emit.EmitPlanCandidate(std::move(*candidate), fragment->GetOutputMapping());
+		}
+	};
+	oracle.RegisterRule(std::move(full));
+	NativeRuleSearch reference(optimizer, memo, budget, oracle);
+	REQUIRE(reference.Explore(root) == SchedulerResult::COMPLETED);
+	CHECK(memo.GetVersion() == closed_version);
+	con.Rollback();
+}

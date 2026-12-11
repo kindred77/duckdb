@@ -1,0 +1,217 @@
+{"exception_type":"Invalid Input","exception_message":"Memo merge would create a cycle"}
+trigger 15:0 group 0 candidates 0
+trigger 3:1 group 1 candidates 1
+trigger 6:1 group 1 candidates 0
+trigger 15:1 group 1 candidates 1
+trigger 16:1 group 1 candidates 0
+trigger 18:1 group 1 candidates 0
+trigger 21:1 group 1 candidates 0
+trigger 15:3 group 3 candidates 0
+trigger 16:3 group 3 candidates 0
+trigger 15:23 group 23 candidates 0
+trigger 3:24 group 1 candidates 1
+trigger 6:24 group 1 candidates 0
+trigger 15:24 group 1 candidates 0
+trigger 16:24 group 1 candidates 0
+trigger 18:24 group 1 candidates 0
+trigger 21:24 group 1 candidates 0
+trigger 18:17 group 17 candidates 1
+trigger 18:6 group 6 candidates 1
+trigger 18:11 group 11 candidates 1
+trigger 15:49 group 49 candidates 0
+trigger 16:49 group 49 candidates 0
+trigger 18:49 group 49 candidates 0
+trigger 15:52 group 52 candidates 0
+trigger 16:52 group 52 candidates 0
+trigger 18:52 group 52 candidates 0
+trigger 15:46 group 46 candidates 0
+trigger 16:46 group 46 candidates 0
+trigger 18:46 group 46 candidates 0
+trigger 5:50 group 6 candidates 0
+trigger 7:50 group 6 candidates 0
+trigger 15:50 group 6 candidates 0
+trigger 16:50 group 6 candidates 0
+trigger 5:53 group 11 candidates 0
+trigger 7:53 group 11 candidates 0
+trigger 15:53 group 11 candidates 0
+trigger 16:53 group 11 candidates 0
+trigger 5:47 group 17 candidates 0
+trigger 7:47 group 17 candidates 0
+trigger 15:47 group 17 candidates 0
+trigger 16:47 group 17 candidates 0
+trigger 6:7 group 7 candidates 0
+trigger 6:7 group 7 candidates 0
+trigger 15:7 group 7 candidates 0
+trigger 15:7 group 7 candidates 0
+trigger 16:7 group 7 candidates 0
+trigger 18:7 group 7 candidates 0
+trigger 6:12 group 12 candidates 0
+trigger 6:12 group 12 candidates 0
+trigger 15:12 group 12 candidates 0
+trigger 15:12 group 12 candidates 0
+trigger 16:12 group 12 candidates 0
+trigger 18:12 group 12 candidates 0
+trigger 6:18 group 18 candidates 0
+trigger 6:18 group 18 candidates 0
+trigger 15:18 group 18 candidates 0
+trigger 15:18 group 18 candidates 0
+trigger 16:18 group 18 candidates 0
+trigger 18:18 group 18 candidates 0
+trigger 5:8 group 8 candidates 0
+trigger 7:8 group 8 candidates 0
+trigger 15:8 group 8 candidates 0
+trigger 16:8 group 8 candidates 0
+trigger 5:13 group 13 candidates 0
+trigger 7:13 group 13 candidates 0
+trigger 15:13 group 13 candidates 0
+trigger 16:13 group 13 candidates 0
+trigger 5:19 group 19 candidates 0
+trigger 7:19 group 19 candidates 0
+trigger 15:19 group 19 candidates 0
+trigger 16:19 group 19 candidates 0
+trigger 15:14 group 14 candidates 0
+trigger 15:20 group 20 candidates 0
+trigger 15:21 group 21 candidates 0
+trigger 16:21 group 21 candidates 0
+trigger 15:25 group 25 candidates 0
+trigger 16:25 group 25 candidates 0
+trigger 18:39 group 39 candidates 1
+trigger 18:28 group 28 candidates 1
+trigger 18:33 group 33 candidates 1
+trigger 15:58 group 58 candidates 0
+trigger 16:58 group 58 candidates 0
+trigger 18:58 group 58 candidates 0
+trigger 15:61 group 61 candidates 0
+trigger 16:61 group 61 candidates 0
+trigger 18:61 group 61 candidates 0
+trigger 15:55 group 55 candidates 0
+trigger 16:55 group 55 candidates 0
+trigger 18:55 group 55 candidates 0
+trigger 5:59 group 28 candidates 0
+trigger 7:59 group 28 candidates 0
+trigger 15:59 group 28 candidates 0
+trigger 16:59 group 28 candidates 0
+trigger 5:62 group 33 candidates 0
+trigger 7:62 group 33 candidates 0
+trigger 15:62 group 33 candidates 0
+trigger 16:62 group 33 candidates 0
+trigger 5:56 group 39 candidates 0
+trigger 7:56 group 39 candidates 0
+trigger 15:56 group 39 candidates 0
+trigger 16:56 group 39 candidates 0
+trigger 6:29 group 29 candidates 0
+trigger 6:29 group 29 candidates 0
+trigger 15:29 group 29 candidates 0
+trigger 15:29 group 29 candidates 0
+trigger 16:29 group 29 candidates 0
+trigger 18:29 group 29 candidates 0
+trigger 6:34 group 34 candidates 0
+trigger 6:34 group 34 candidates 0
+trigger 15:34 group 34 candidates 0
+trigger 15:34 group 34 candidates 0
+trigger 16:34 group 34 candidates 0
+trigger 18:34 group 34 candidates 0
+trigger 6:40 group 40 candidates 0
+trigger 6:40 group 40 candidates 0
+trigger 15:40 group 40 candidates 0
+trigger 15:40 group 40 candidates 0
+trigger 16:40 group 40 candidates 0
+trigger 18:40 group 40 candidates 0
+trigger 5:30 group 30 candidates 0
+trigger 7:30 group 30 candidates 0
+trigger 15:30 group 30 candidates 0
+trigger 16:30 group 30 candidates 0
+trigger 5:35 group 35 candidates 0
+trigger 7:35 group 35 candidates 0
+trigger 15:35 group 35 candidates 0
+trigger 16:35 group 35 candidates 0
+trigger 5:41 group 41 candidates 0
+trigger 7:41 group 41 candidates 0
+trigger 15:41 group 41 candidates 0
+trigger 16:41 group 41 candidates 0
+trigger 15:36 group 36 candidates 0
+trigger 15:42 group 42 candidates 0
+trigger 15:43 group 43 candidates 0
+trigger 16:43 group 43 candidates 0
+trigger 5:2 group 2 candidates 0
+trigger 5:2 group 2 candidates 0
+trigger 7:2 group 2 candidates 0
+trigger 7:2 group 2 candidates 0
+trigger 15:2 group 2 candidates 1
+trigger 15:2 group 2 candidates 1
+trigger 16:2 group 2 candidates 0
+trigger 14:63 group 63 candidates 1
+trigger 15:23 group 63 candidates 0
+trigger 15:63 group 63 candidates 1
+trigger 14:66 group 66 candidates 0
+trigger 15:66 group 66 candidates 0
+trigger 15:66 group 66 candidates 1
+expr 0 group 0 canonical 0 SEQ_SCAN children values 
+expr 1 group 1 canonical 1 AGGREGATE children 0/0 values count(DISTINCT x) FILTER (WHERE keep);count(DISTINCT x) FILTER (WHERE (NOT keep));count(DISTINCT x) FILTER (WHERE (keep IS NULL));
+expr 2 group 2 canonical 2 PROJECTION children 1/1 values count(DISTINCT x) FILTER (WHERE keep);count(DISTINCT x) FILTER (WHERE (NOT keep));count(DISTINCT x) FILTER (WHERE (keep IS NULL));
+expr 3 group 3 canonical 3 PROJECTION children 0/0 values #[0.0];#[0.1];
+expr 4 group 4 canonical 4 CTE_SCAN children values 
+expr 5 group 5 canonical 5 FILTER children 4/4 values keep;
+expr 6 group 6 canonical 6 AGGREGATE children 5/5 values x;
+expr 7 group 7 canonical 7 AGGREGATE children 6/6 values count(#[10.0]);
+expr 8 group 8 canonical 8 PROJECTION children 7/7 values #[13.0];
+expr 9 group 9 canonical 9 CTE_SCAN children values 
+expr 10 group 10 canonical 10 FILTER children 9/9 values (NOT keep);
+expr 11 group 11 canonical 11 AGGREGATE children 10/10 values x;
+expr 12 group 12 canonical 12 AGGREGATE children 11/11 values count(#[16.0]);
+expr 13 group 13 canonical 13 PROJECTION children 12/12 values #[19.0];
+expr 14 group 14 canonical 14 CROSS_PRODUCT children 8/8 13/13 values 
+expr 15 group 15 canonical 15 CTE_SCAN children values 
+expr 16 group 16 canonical 16 FILTER children 15/15 values (keep IS NULL);
+expr 17 group 17 canonical 17 AGGREGATE children 16/16 values x;
+expr 18 group 18 canonical 18 AGGREGATE children 17/17 values count(#[22.0]);
+expr 19 group 19 canonical 19 PROJECTION children 18/18 values #[25.0];
+expr 20 group 20 canonical 20 CROSS_PRODUCT children 14/14 19/19 values 
+expr 21 group 21 canonical 21 PROJECTION children 20/20 values #[14.0];#[20.0];#[26.0];
+expr 22 group 22 canonical 1 CTE children 3/3 21/21 values 
+expr 23 group 23 canonical 63 SEQ_SCAN children values 
+expr 24 group 24 canonical 1 AGGREGATE children 23/63 values count(DISTINCT x) FILTER (WHERE keep);count(DISTINCT x) FILTER (WHERE (NOT keep));count(DISTINCT x) FILTER (WHERE (keep IS NULL));
+expr 25 group 25 canonical 25 PROJECTION children 23/63 values #[0.0];#[0.1];
+expr 26 group 26 canonical 26 CTE_SCAN children values 
+expr 27 group 27 canonical 27 FILTER children 26/26 values keep;
+expr 28 group 28 canonical 28 AGGREGATE children 27/27 values x;
+expr 29 group 29 canonical 29 AGGREGATE children 28/28 values count(#[31.0]);
+expr 30 group 30 canonical 30 PROJECTION children 29/29 values #[34.0];
+expr 31 group 31 canonical 31 CTE_SCAN children values 
+expr 32 group 32 canonical 32 FILTER children 31/31 values (NOT keep);
+expr 33 group 33 canonical 33 AGGREGATE children 32/32 values x;
+expr 34 group 34 canonical 34 AGGREGATE children 33/33 values count(#[37.0]);
+expr 35 group 35 canonical 35 PROJECTION children 34/34 values #[40.0];
+expr 36 group 36 canonical 36 CROSS_PRODUCT children 30/30 35/35 values 
+expr 37 group 37 canonical 37 CTE_SCAN children values 
+expr 38 group 38 canonical 38 FILTER children 37/37 values (keep IS NULL);
+expr 39 group 39 canonical 39 AGGREGATE children 38/38 values x;
+expr 40 group 40 canonical 40 AGGREGATE children 39/39 values count(#[43.0]);
+expr 41 group 41 canonical 41 PROJECTION children 40/40 values #[46.0];
+expr 42 group 42 canonical 42 CROSS_PRODUCT children 36/36 41/41 values 
+expr 43 group 43 canonical 43 PROJECTION children 42/42 values #[35.0];#[41.0];#[47.0];
+expr 44 group 44 canonical 1 CTE children 25/25 43/43 values 
+expr 45 group 45 canonical 45 PROJECTION children 16/16 values #[21.0];CAST(#[21.1] AS TINYINT);
+expr 46 group 46 canonical 46 AGGREGATE children 45/45 values x;
+expr 47 group 47 canonical 17 PROJECTION children 46/46 values CAST(#[22.0] AS INTEGER);
+expr 48 group 48 canonical 48 PROJECTION children 5/5 values #[9.0];CAST(#[9.1] AS TINYINT);
+expr 49 group 49 canonical 49 AGGREGATE children 48/48 values x;
+expr 50 group 50 canonical 6 PROJECTION children 49/49 values CAST(#[10.0] AS INTEGER);
+expr 51 group 51 canonical 51 PROJECTION children 10/10 values #[15.0];CAST(#[15.1] AS TINYINT);
+expr 52 group 52 canonical 52 AGGREGATE children 51/51 values x;
+expr 53 group 53 canonical 11 PROJECTION children 52/52 values CAST(#[16.0] AS INTEGER);
+expr 54 group 54 canonical 54 PROJECTION children 38/38 values #[42.0];CAST(#[42.1] AS TINYINT);
+expr 55 group 55 canonical 55 AGGREGATE children 54/54 values x;
+expr 56 group 56 canonical 39 PROJECTION children 55/55 values CAST(#[43.0] AS INTEGER);
+expr 57 group 57 canonical 57 PROJECTION children 27/27 values #[30.0];CAST(#[30.1] AS TINYINT);
+expr 58 group 58 canonical 58 AGGREGATE children 57/57 values x;
+expr 59 group 59 canonical 28 PROJECTION children 58/58 values CAST(#[31.0] AS INTEGER);
+expr 60 group 60 canonical 60 PROJECTION children 32/32 values #[36.0];CAST(#[36.1] AS TINYINT);
+expr 61 group 61 canonical 61 AGGREGATE children 60/60 values x;
+expr 62 group 62 canonical 33 PROJECTION children 61/61 values CAST(#[37.0] AS INTEGER);
+expr 63 group 63 canonical 63 FILTER children 0/0 values __internal_tablefilter_optional(keep);
+expr 64 group 64 canonical 1 AGGREGATE children 63/63 values count(DISTINCT x) FILTER (WHERE keep);count(DISTINCT x) FILTER (WHERE (NOT keep));count(DISTINCT x) FILTER (WHERE (keep IS NULL));
+expr 65 group 65 canonical 2 PROJECTION children 64/1 values count(DISTINCT x) FILTER (WHERE keep);count(DISTINCT x) FILTER (WHERE (NOT keep));count(DISTINCT x) FILTER (WHERE (keep IS NULL));
+expr 66 group 66 canonical 66 FILTER children 23/63 values __internal_tablefilter_optional(keep);
+expr 67 group 67 canonical 67 AGGREGATE children 66/66 values count(DISTINCT x) FILTER (WHERE keep);count(DISTINCT x) FILTER (WHERE (NOT keep));count(DISTINCT x) FILTER (WHERE (keep IS NULL));
+expr 68 group 68 canonical 2 PROJECTION children 67/67 values count(DISTINCT x) FILTER (WHERE keep);count(DISTINCT x) FILTER (WHERE (NOT keep));count(DISTINCT x) FILTER (WHERE (keep IS NULL));

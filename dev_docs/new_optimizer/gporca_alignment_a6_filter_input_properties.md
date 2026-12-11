@@ -29,3 +29,7 @@ FilterPushdown 新增同步 RewriteWithProperties 入口，接收输入的保证
 ## 发布集成
 
 功能提交 `56d06a9024c` 后正常合并远程 `2cb31759e64`，无冲突。新增源码只有独立 Rocks 进程恢复测试脚本，其余为存储文档/证据；当前 Rocks 后端未配置，该脚本不属于本轮构建与测试命令。五份功能源码、十个运行输入的完整哈希和状态、原有用户工作保持；见[集成身份](acceptance/artifacts/alignment/a6_filter_input_properties_v1/integration.json)。上文 711/1 保持绑定合并前验证纪元，不宣称执行过新增存储脚本。
+
+## 后续接入检查点
+
+[Memo 输入性质与局部过滤](gporca_alignment_a6_filter_memo_locality.md)已接入本页原生接口与不透明边界，包含有限等价别名、原生投影拆分固定点及较早驻留身份。完整CBO721通过/1已知Q16失败；CBO DISTINCT新增过滤计划误排名（总计21/2）与AVG继续开放。本页此前数字与范围保留原源码纪元，不改写为本轮结果。

@@ -9,6 +9,7 @@ namespace duckdb {
 
 class Optimizer;
 class MemoSearch;
+class NativeFilterProperties;
 struct NativeRulePolicy;
 
 enum class NativeRuleDependency : uint8_t {
@@ -19,7 +20,9 @@ enum class NativeRuleDependency : uint8_t {
 	//! Opaque children expose immutable layouts only; their expressions and estimates must not be inspected.
 	BINDING_LAYOUTS,
 	//! Matched expressions and canonical statistics provenance; physical child alternatives remain opaque.
-	BINDING_STATISTICS
+	BINDING_STATISTICS,
+	//! Matched expressions plus all logical input alternatives and their output mappings.
+	BINDING_FILTER_PROPERTIES
 };
 
 struct NativeRuleContext {
@@ -27,6 +30,7 @@ struct NativeRuleContext {
 	const Memo &memo;
 	SearchBudget &budget;
 	optional_ptr<const NativeRulePolicy> policy = nullptr;
+	optional_ptr<NativeFilterProperties> filter_properties;
 	bool OptimizerDisabled(OptimizerType type) const;
 };
 
@@ -127,6 +131,7 @@ private:
 	};
 	bool BuildBindingKey(const MemoBinding &binding, vector<idx_t> &key);
 	bool BuildStatisticsKey(const MemoBinding &binding, vector<idx_t> &key);
+	bool BuildFilterPropertiesKey(const MemoBinding &binding, vector<idx_t> &key);
 
 	bool IsRuleEnabled(const NativeRuleDefinition &rule) const;
 
@@ -139,6 +144,7 @@ private:
 	SearchScheduler scheduler;
 	NativeCandidateSink sink;
 	unique_ptr<MemoSearch> jobs;
+	unique_ptr<NativeFilterProperties> filter_properties;
 	vector<NativeRuleTrigger> triggers;
 	unordered_set<vector<idx_t>, BindingKeyHash> generated_bindings;
 	bool applying = false;

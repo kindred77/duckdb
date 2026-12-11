@@ -19,6 +19,7 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/optimizer/cbo/memo.hpp"
+#include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
 #include "duckdb/optimizer/cbo/native_candidate_plan.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -137,6 +138,9 @@ TEST_CASE("CBO Memo physical insertion is bounded and atomic under a shared perm
 	auto first = memo.InsertPhysicalExpression(definition, {root});
 	REQUIRE(first);
 	REQUIRE(memo.GetChildGroups(first->expression) == vector<GroupId> {root});
+	CHECK_FALSE(memo.ContainsCircularDependencies(first->expression));
+	auto members = memo.GetGroupExpressions(root);
+	CHECK(std::find(members.begin(), members.end(), first->expression) != members.end());
 	definition.implementation = PhysicalOperatorId(2);
 	REQUIRE_THROWS_WITH(memo.InsertPhysicalExpression(definition, {}), Catch::Contains("physical expression limit"));
 	REQUIRE(memo.GetExpressionCount() == 2);
@@ -576,7 +580,8 @@ TEST_CASE("CBO Memo merges canonical groups and preserves output mappings", "[cb
 	REQUIRE(memo.InsertLogicalPlan(MemoConstant(2, 42)) == memo.ResolveGroup(a));
 }
 
-TEST_CASE("CBO Memo rejects merging an ancestor with its input", "[cbo]") {
+TEST_CASE("CBO Memo retains finite alternatives when equivalent parent and input groups merge",
+          "[cbo][cbo_memo_alias_cycle]") {
 	Memo memo;
 	auto leaf = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
 	vector<unique_ptr<Expression>> expressions;
@@ -585,9 +590,183 @@ TEST_CASE("CBO Memo rejects merging an ancestor with its input", "[cbo]") {
 	auto projection = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
 	projection->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
 	auto parent = memo.InsertLogicalPlan(std::move(projection));
-	REQUIRE_THROWS(memo.MergeGroups(parent, leaf));
-	REQUIRE(memo.ResolveGroup(parent) != memo.ResolveGroup(leaf));
-	REQUIRE(memo.CopyRepresentativePlan(parent)->children.size() == 1);
+	auto finite = memo.GetRepresentativeExpressionId(leaf);
+	auto circular = memo.GetRepresentativeExpressionId(parent);
+	auto version = memo.GetVersion();
+	memo.MergeGroups(parent, leaf);
+	REQUIRE(memo.ResolveGroup(parent) == memo.ResolveGroup(leaf));
+	CHECK(memo.GetVersion() > version);
+	CHECK(memo.GetRepresentativeExpressionId(parent) == finite);
+	CHECK(memo.GetLogicalGroupExpressions(parent) == vector<GroupExpressionId> {finite});
+	CHECK(memo.ContainsCircularDependencies(circular));
+	CHECK_FALSE(memo.ContainsCircularDependencies(finite));
+	CHECK(memo.GetExpressionGroup(circular) == parent);
+	CHECK(memo.GetChildGroups(circular) == vector<GroupId> {leaf});
+	CHECK(memo.GetOutputSlotMapping(parent) == vector<idx_t> {0});
+	CHECK(memo.CopyRepresentativePlan(parent)->type == LogicalOperatorType::LOGICAL_DUMMY_SCAN);
+	CHECK_THROWS_WITH(memo.CopyRepresentativePlan(circular), Catch::Contains("circular"));
+	vector<unique_ptr<Expression>> repeated_expressions;
+	repeated_expressions.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(0), ProjectionIndex(0))));
+	auto repeated = make_uniq<LogicalProjection>(TableIndex(1), std::move(repeated_expressions));
+	repeated->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	CHECK(memo.InsertLogicalPlan(std::move(repeated)) == memo.ResolveGroup(parent));
+}
+
+TEST_CASE("CBO Memo keeps indirect dependency cycles outside active group merges", "[cbo][cbo_memo_alias_cycle]") {
+	Memo memo;
+	auto leaf = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	unique_ptr<LogicalOperator> plan = make_uniq<LogicalDummyScan>(TableIndex(0));
+	for (idx_t i = 1; i <= 2; i++) {
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundColumnRefExpression>(
+		    LogicalType::INTEGER, ColumnBinding(TableIndex(i - 1), ProjectionIndex(0))));
+		auto projection = make_uniq<LogicalProjection>(TableIndex(i), std::move(expressions));
+		projection->children.push_back(std::move(plan));
+		plan = std::move(projection);
+	}
+	auto parent = memo.InsertLogicalPlan(std::move(plan));
+	auto version = memo.GetVersion();
+	CHECK_THROWS_WITH(memo.MergeGroups(parent, leaf), Catch::Contains("cycle"));
+	CHECK(memo.GetVersion() == version);
+	CHECK(memo.ResolveGroup(parent) != memo.ResolveGroup(leaf));
+	CHECK(memo.CopyRepresentativePlan(parent)->children[0]->children.size() == 1);
+}
+
+TEST_CASE("CBO Memo direct ancestor aliases preserve reordered executable outputs and finite bindings",
+          "[cbo][cbo_memo_alias_cycle]") {
+	const bool reverse_merge = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto binder = Binder::CreateBinder(*con.context);
+	vector<unique_ptr<Expression>> constants;
+	constants.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(7)));
+	constants.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(9)));
+	auto input = make_uniq<LogicalProjection>(binder->GenerateTableIndex(), std::move(constants));
+	input->children.push_back(make_uniq<LogicalDummyScan>(binder->GenerateTableIndex()));
+	input->ResolveOperatorTypes();
+	auto input_bindings = input->GetColumnBindings();
+	vector<unique_ptr<Expression>> swapped;
+	swapped.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, input_bindings[1]));
+	swapped.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, input_bindings[0]));
+	auto parent = make_uniq<LogicalProjection>(binder->GenerateTableIndex(), std::move(swapped));
+	parent->children.push_back(std::move(input));
+	Memo memo;
+	auto output_index = parent->table_index;
+	auto ancestor = memo.InsertLogicalPlan(std::move(parent));
+	auto circular = memo.GetRepresentativeExpressionId(ancestor);
+	auto child = memo.GetChildGroups(circular)[0];
+	auto finite = memo.GetRepresentativeExpressionId(child);
+	CHECK_THROWS(memo.MergeGroups(ancestor, child, {0, 0}));
+	CHECK(memo.ResolveGroup(ancestor) != memo.ResolveGroup(child));
+	CHECK_FALSE(memo.ContainsCircularDependencies(circular));
+	memo.MergeGroups(reverse_merge ? child : ancestor, reverse_merge ? ancestor : child, {1, 0});
+	CHECK(memo.GetLogicalGroupExpressions(ancestor) == vector<GroupExpressionId> {finite});
+	CHECK(memo.GetOutputSlotMapping(ancestor) == vector<idx_t> {1, 0});
+	SearchBudget budget(*con.context, 100000);
+	NativeBindingCursor excluded(memo, circular, MemoPattern::CreateFilterRegionPattern(), budget);
+	MemoBinding binding;
+	CHECK(excluded.Next(binding) == MemoBindingResult::EXHAUSTED);
+	for (auto requested : {ancestor, child}) {
+		auto exported = memo.ExtractLogicalPlan(requested, *binder, budget);
+		CHECK(exported->types == vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER});
+		CHECK(exported->GetColumnBindings().size() == 2);
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(exported)));
+		REQUIRE_NO_FAIL(*result);
+		CHECK(CHECK_COLUMN(result, 0, {requested == ancestor ? 9 : 7}));
+		CHECK(CHECK_COLUMN(result, 1, {requested == ancestor ? 7 : 9}));
+	}
+	vector<unique_ptr<Expression>> other_constants;
+	other_constants.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(7)));
+	other_constants.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(9)));
+	auto other_input = make_uniq<LogicalProjection>(binder->GenerateTableIndex(), std::move(other_constants));
+	other_input->children.push_back(make_uniq<LogicalDummyScan>(binder->GenerateTableIndex()));
+	other_input->ResolveOperatorTypes();
+	auto other_bindings = other_input->GetColumnBindings();
+	vector<unique_ptr<Expression>> other_swapped;
+	other_swapped.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, other_bindings[1]));
+	other_swapped.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, other_bindings[0]));
+	auto other_parent = make_uniq<LogicalProjection>(output_index, std::move(other_swapped));
+	other_parent->children.push_back(std::move(other_input));
+	auto other = memo.InsertLogicalPlan(std::move(other_parent));
+	auto other_child = memo.GetChildGroups(memo.GetRepresentativeExpressionId(other))[0];
+	memo.MergeGroups(child, other_child);
+	CHECK(memo.ResolveGroup(other) == memo.ResolveGroup(ancestor));
+	CHECK(memo.GetOutputSlotMapping(other) == vector<idx_t> {1, 0});
+	auto exported = memo.ExtractLogicalPlan(other, *binder, budget);
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(exported)));
+	REQUIRE_NO_FAIL(*result);
+	CHECK(CHECK_COLUMN(result, 0, {9}));
+	CHECK(CHECK_COLUMN(result, 1, {7}));
+}
+
+TEST_CASE("CBO Memo equivalent ancestor merges preserve an existing finite representative",
+          "[cbo][cbo_memo_alias_cycle]") {
+	Memo memo;
+	auto target = memo.InsertLogicalPlan(MemoConstant(1, 42));
+	auto finite = memo.GetRepresentativeExpressionId(target);
+	auto original_bindings = memo.GetOutputBindings(target);
+	auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+	filter->children.push_back(MemoConstant(2, 42));
+	auto wrapper = memo.InsertLogicalPlan(std::move(filter));
+	auto circular = memo.GetRepresentativeExpressionId(wrapper);
+	auto input = memo.GetChildGroups(circular)[0];
+	memo.MergeGroups(target, wrapper);
+	CHECK(memo.GetRepresentativeExpressionId(target) == finite);
+	memo.MergeGroups(target, input);
+	CHECK(memo.ResolveGroup(target) == target);
+	CHECK(memo.GetRepresentativeExpressionId(target) == finite);
+	CHECK(memo.GetOutputBindings(target) == original_bindings);
+	CHECK(memo.ContainsCircularDependencies(circular));
+	auto active = memo.GetLogicalGroupExpressions(target);
+	CHECK(std::find(active.begin(), active.end(), finite) != active.end());
+	CHECK(std::find(active.begin(), active.end(), circular) == active.end());
+}
+
+TEST_CASE("CBO native candidate interning retains the earlier group and requested output slots",
+          "[cbo][cbo_memo_alias_cycle]") {
+	const bool swapped = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	auto values = [](idx_t table, bool reverse) {
+		auto plan = MemoConstant(table, reverse ? 9 : 7);
+		plan->expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(reverse ? 7 : 9)));
+		plan->ResolveOperatorTypes();
+		return plan;
+	};
+	Memo memo;
+	auto earlier = memo.InsertLogicalPlan(values(1, false));
+	auto finite = memo.GetRepresentativeExpressionId(earlier);
+	auto target = memo.InsertLogicalPlan(values(2, swapped));
+	auto original_bindings = memo.GetOriginalOutputBindings(target);
+	auto candidate = [&]() {
+		auto captured = NativeOperatorSnapshot::CaptureOperator(values(1, false));
+		NativeCandidatePlan plan;
+		plan.AddExpression(std::move(captured.snapshot),
+		                   {NativeCandidateInput::ExistingGroup(memo.GetChildGroups(finite)[0])});
+		return plan;
+	};
+	auto version = memo.GetVersion();
+	CHECK_THROWS_WITH(memo.InsertEquivalentPlan(target, candidate(), {1, 1}), Catch::Contains("output bijection"));
+	CHECK(memo.GetVersion() == version);
+	CHECK(memo.ResolveGroup(earlier) != memo.ResolveGroup(target));
+	auto inserted = memo.InsertEquivalentPlan(target, candidate(), swapped ? vector<idx_t> {1, 0} : vector<idx_t> {});
+	REQUIRE(inserted);
+	CHECK(inserted->expression == finite);
+	CHECK(inserted->group == earlier);
+	CHECK(memo.ResolveGroup(target) == earlier);
+	CHECK(memo.GetRepresentativeExpressionId(target) == finite);
+	CHECK(memo.GetOriginalOutputBindings(target) == original_bindings);
+	CHECK(memo.GetOutputSlotMapping(target) == (swapped ? vector<idx_t> {1, 0} : vector<idx_t> {0, 1}));
+	SearchBudget budget(*con.context, 100000);
+	auto exported = memo.ExtractLogicalPlan(target, *binder, budget);
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(exported)));
+	REQUIRE_NO_FAIL(*result);
+	CHECK(CHECK_COLUMN(result, 0, {swapped ? 9 : 7}));
+	CHECK(CHECK_COLUMN(result, 1, {swapped ? 7 : 9}));
 }
 
 namespace {

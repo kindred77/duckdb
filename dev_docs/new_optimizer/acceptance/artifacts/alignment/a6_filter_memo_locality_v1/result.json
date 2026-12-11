@@ -1,0 +1,200 @@
+{
+  "baseline_commit": "42cef4d07962eca816f4924733c486be51b613c8",
+  "owned_source_sha256": {
+    "src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp": "c405a78f1c877136ceec1911d45db7e2d2aaa2c9f9d7f1eb7c5258806ac16084",
+    "src/optimizer/cbo/native_rule_adapter.cpp": "5ac5f0ab8b02a927feb22e86ba2eb6617524bd627c2568a068c7859071130450",
+    "src/include/duckdb/optimizer/cbo/native_rule_fragment.hpp": "67a243f0a2fc47fab9e87a021d2c45dc0f95a281947b263896379dc09afd8d1b",
+    "src/optimizer/cbo/native_rule_fragment.cpp": "40331d6043e24d8ef1fd77f636c49d1910ad96e333d7fd234687f4e1c6de7fff",
+    "src/include/duckdb/optimizer/cbo/rule_registry.hpp": "d952939b9e806e3e02b833452c8eb5bf0a3945cd0494e43fcd55994ef767b6d9",
+    "src/optimizer/cbo/rule_registry.cpp": "c26a193b5da20586f61a061ab3f6d6a556df57ee14d209ee968f1a7115faebbf",
+    "src/optimizer/cbo/native_filter_rules.cpp": "fb843eef8e1706d4141f173049ef5b2031a0794b20e30f1f8684426f3859f8d3",
+    "src/optimizer/cbo/CMakeLists.txt": "123817fede41a99cb3e1708dec2009ac6e49cd6247d9aca5b8527dc4d34865e0",
+    "src/include/duckdb/optimizer/cbo/native_filter_properties.hpp": "9582c5a67c844800657235679b3961ea3bc57005899564279dacefa15215734e",
+    "src/optimizer/cbo/native_filter_properties.cpp": "5821c0ee3206475e057efcc7b2eaee6f4c07eed06262520c6100a0fe06baf03e",
+    "test/optimizer/cbo_native_rules.cpp": "78998098f826b5ed4f67065f402b15d42e109e2883a4874333b24431dd96a9e2",
+    "src/optimizer/filter_pushdown.cpp": "c9050932175b2a027c1e18e732a10179ffedb4e76b296b4c44dd2de229606e86",
+    "src/include/duckdb/optimizer/filter_implication.hpp": "15c313508ce55d930f9d61213813edd539dcade4191afff1a2fcbd1e5c8d497f",
+    "src/include/duckdb/optimizer/cbo/memo.hpp": "3fe9858fce52ed8193d538cf76ef55d96e7483f243870c66a12a84a08a6a7865",
+    "src/optimizer/cbo/memo.cpp": "b1a177ec21ddc6e2a2166d540513a18832f7323b34c31b38af92ae45568c536a",
+    "test/optimizer/cbo_memo.cpp": "c9bb5d1e5db52089b6d380fa4351c4effc7da2e66187de0183b7ec1053024203",
+    "test/optimizer/cbo_rules.cpp": "31039a73938021d35c07137cd4d30193fa9dca8b1d9e97ea2094ecf4cdd1702f",
+    "test/optimizer/cbo_search_engine.cpp": "1488d8de1a07c290a9ee63186d4313a18ab87a619bc96874e1abdd93eb339e61",
+    "src/optimizer/pushdown/pushdown_projection.cpp": "e8ae588e64078185769e5c1c47f369bcaa4b45d7d29cc294bf4d772d9480f7f9"
+  },
+  "validation": {
+    "identity_stable": true,
+    "source_count": 20533,
+    "runtime_count": 10,
+    "runtime_verification": "Configured ten runtime/runner inputs: full byte hashes before/after; dev/inode/size/mtime_ns/ctime_ns stable at every phase boundary",
+    "original_work_preserved": true,
+    "results": {
+      "native_filters": 0,
+      "final_controls": 0,
+      "public": 0,
+      "warnings": 0,
+      "serializer": 0,
+      "disabled": 0,
+      "verification_projection": 0,
+      "verify_column_bindings": 0,
+      "full_cbo": 1,
+      "distinct": 1,
+      "profitability": 1
+    },
+    "scope": "Production relation-filter now matches local root/child nodes, derives native input guarantees through one-node fragments across logical alternatives, keys all opaque dependency expressions and slot mappings, and reifies proven constraints for native Pullup. Native FilterCombiner implication removes redundant filters above opaque inputs, preventing ancestor merge cycles. Six filter-locality cases include seven small-space full-region closure oracles; direct equivalent ancestor aliases retain finite representatives, logical self-dependencies stay indexed for interning but are excluded from active binding and extraction; indirect cycles remain rejected and two fixed physical replays after Memo destruction. Native projection splitting now skips identity-only wrappers; three consecutive rewrites and six guarded/un-guarded typed row exports validate idempotence and throwing-expression protection. Product300k budget/rule set/coefficients unchanged; Q16 complete search, remaining original plan/cost gates, all full Tasks8-10 stay open."
+  },
+  "new_filtered_distinct_ranking_gap": {
+    "status": "OPEN: new CBO plan-ranking regression, not waived",
+    "gate": "test/sql/aggregate/distinct/rewrite/distinct_ungrouped_filter_plan.test:13",
+    "previous_distinct_counts": {
+      "passed": 22,
+      "failed": 1
+    },
+    "current_distinct_counts": {
+      "passed": 21,
+      "failed": 2
+    },
+    "search_completed": true,
+    "optional_work": 28910,
+    "selected_cost_approx": 35.0176,
+    "dedup_count_star_cost_approx": 35.0254,
+    "cost_precision": "six significant digits printed by the current-ABI probe; not elapsed time",
+    "coverage": "Four actual costed root alternatives exist; all four logical exports return one BIGINT value 2 with reoptimization disabled",
+    "native_construction": "All four frozen native recipe graphs build with exactly one physical PROJECTION; the explicit dedup logical graph has two additional identity projections, while the model charges two units each",
+    "source": "src/execution/physical_plan/plan_projection.cpp identity omission; src/optimizer/cbo/physical_candidate.cpp VECTOR_PROJECTION pricing",
+    "next": "Share native projection omission with pricing after validating selected child layout/types; use PASS_THROUGH for physically omitted projections, preserve real permutations/constants/computations, then rerun original gates. No forced plan, coefficient tweak or removed assertion.",
+    "limits": "Logical exports and fixed recipe construction are not new physical execution/timing/peak-memory evidence"
+  },
+  "native_projection_sql": {
+    "files": [
+      "test/optimizer/pushdown/filter_pushdown_compressed_projection.test",
+      "test/optimizer/pushdown/filter_projection_map.test",
+      "test/optimizer/pushdown/lateral_projection_evaluation.test",
+      "test/optimizer/pushdown/join_filter_pushdown_struct_projection.test",
+      "test/optimizer/pushdown/join_filter_pushdown_cast.test",
+      "test/optimizer/pushdown/type_pushdown_projection_index.test",
+      "test/optimizer/filter_pullup_hidden_expressions.test",
+      "test/optimizer/filter_pullup_key_constraints.test",
+      "test/optimizer/pushdown/filter_pushdown_on_expressions_with_error.test_slow"
+    ],
+    "results": {
+      "native_projection_sql": 0,
+      "native_projection_serializer": 0
+    },
+    "source_runtime_stable": true,
+    "original_work_preserved": true
+  },
+  "native_original_gates": {
+    "results": {
+      "native_original_distinct": 0,
+      "native_original_profitability": 0
+    },
+    "source_runtime_stable": true,
+    "original_work_preserved": true
+  },
+  "counts": {
+    "disabled": [
+      "all tests passed in 2s",
+      "ran tests: 5 passed, 0 skipped in 2s"
+    ],
+    "final_controls": [
+      "all tests passed in 10s",
+      "ran tests: 53 passed, 0 skipped in 10s"
+    ],
+    "full_cbo": [
+      "\u274c ran tests: 721 passed, 1 failed, 0 skipped in 186s"
+    ],
+    "native_filters": [
+      "all tests passed in 4s",
+      "ran tests: 27 passed, 0 skipped in 4s"
+    ],
+    "native_original_distinct": [
+      "all tests passed in 3s",
+      "ran tests: 23 passed, 0 skipped in 3s"
+    ],
+    "native_original_profitability": [
+      "all tests passed in 0s",
+      "ran tests: 1 passed, 0 skipped in 0s"
+    ],
+    "native_projection_serializer": [
+      "all tests passed in 2s",
+      "ran tests: 9 passed, 0 skipped in 2s"
+    ],
+    "native_projection_sql": [
+      "all tests passed in 2s",
+      "ran tests: 9 passed, 0 skipped in 2s"
+    ],
+    "original_distinct": [
+      "\u274c ran tests: 21 passed, 2 failed, 0 skipped in 10s"
+    ],
+    "original_profitability": [
+      "\u274c ran tests: 0 passed, 1 failed, 0 skipped in 0s"
+    ],
+    "public": [
+      "all tests passed in 2s",
+      "ran tests: 5 passed, 0 skipped in 2s"
+    ],
+    "serializer": [
+      "all tests passed in 2s",
+      "ran tests: 5 passed, 0 skipped in 2s"
+    ],
+    "verification_projection": [
+      "all tests passed in 2s",
+      "ran tests: 5 passed, 0 skipped in 2s"
+    ],
+    "verify_column_bindings": [
+      "all tests passed in 2s",
+      "ran tests: 5 passed, 0 skipped in 2s"
+    ],
+    "warnings": [
+      "all tests passed in 2s",
+      "ran tests: 5 passed, 0 skipped in 2s"
+    ]
+  },
+  "behavior_red": [
+    "red_tests:9 parent triggers vs1 with independent projection grandchildren",
+    "green_tests:SEMI/EXCEPT redundant filters and INTERSECT closure adds4versions",
+    "validation epoch1:public NOCASE type metadata and optional hint cycle",
+    "green_tests5:NOCASE computed predicate duplicate; green_tests6 fixes it but initial redundant WHERE still cycles",
+    "alias_red_tests:equivalent direct ancestor merge rejected",
+    "enforcer_red_tests:logical self-edge exclusion wrongly hides same-group physical enforcer"
+  ],
+  "fixture_or_tool_errors_excluded": [
+    "green_tests parser reused moved statements; separate volatile Parser fixes fixture",
+    "green_build3 unsupported LogicalFilter vector constructor",
+    "green_build6 own build cancelled after mutation script assertion; not behavior evidence",
+    "enforcer_red_build missing explicit native_rule_adapter.hpp test include",
+    "enforcer_red_tests raw output binding equality assertion: executable exports intentionally receive fresh instance bindings; all six result/slot/congruence checks passed",
+    "split_green_tests native C++ logical export copied unresolved operator types: ResolveOperatorTypes added before LogicalPlanStatement; fixed-point and actual old HAVING controls already passed",
+    "filtered_distinct_probe2 first compile used QueryResult.GetValue instead of Collection().GetRows().GetValue; corrected diagnostic only"
+  ],
+  "scope": [
+    "Native projection splitting is idempotent when the unreferenced outputs are pure columns; guarded unreferenced computations retain their original split",
+    "Native candidate insertion reuses the earlier canonical interned group with validated inverse output slots, preserving the incumbent seed identity across equivalent rediscovery",
+    "Local filter root/child binding and explicit all-logical-input property dependencies replace full independent subtree enumeration",
+    "One-node native guaranteed predicate/purity adapter and shared native FilterCombiner implication; optional hints remain separate from row guarantees",
+    "Seven finite-space full-region closure profiles; actual-costed candidate freezes physical graph and replays twice after Memo destruction",
+    "Direct equivalent ancestor aliases select finite input representative; logical self-dependent expressions stay indexed for stable interning but are excluded from active bindings/implementations and explicit materialization",
+    "Both merge orientations, nonidentity output slots, invalid mapping rollback, indexed circular congruence rehash, six executable exports and physical enforcer control",
+    "Five alias cases include two additional actual exports for earlier candidate interning with plain/swapped raw output coordinates"
+  ],
+  "limits": [
+    "Indirect multi-group cycles remain rejected; no full recursive binding capability claim",
+    "Q16/original DISTINCT/AVG gates remain open unless actual validation results prove otherwise; later statements after failing original gates are unverified",
+    "All remaining Task8 families/rules/entries, Task9 full product/resource/configuration scope and Task10 empirical cost/peak calibration remain active",
+    "New filtered DISTINCT plan gate regressed: CBO DISTINCT21pass2fail vs previous22pass1fail; actual complete candidate coverage and correct logical results, but physically omitted identity projections are still priced. Remains OPEN, not waived",
+    "Mixed worktree identity preserves original user work; independent clean committed-tree build and final whole-goal review remain pending"
+  ],
+  "format": "Official formatter:19 exact owned source files, jobs1, skip unavailable typos; no unrelated files formatted",
+  "runtime_identity": "Ten runtime/runner inputs byte-hashed before and after, mutation tokens checked at each validation phase; final source equals existing_green_build/source_before.json",
+  "integration": {
+    "record": "integration.json",
+    "merge": "9a4732af2335e8b578b113df7fa97d5bd469cc65",
+    "source_count": 20534,
+    "counts": {
+      "controls": "ran tests: 27 passed, 0 skipped in 7s",
+      "filesystem": "ran tests: 72 passed, 0 skipped in 10s",
+      "public": "ran tests: 5 passed, 0 skipped in 1s"
+    },
+    "full_epoch_unchanged": true
+  }
+}

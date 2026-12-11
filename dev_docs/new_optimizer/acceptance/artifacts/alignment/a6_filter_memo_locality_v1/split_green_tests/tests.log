@@ -1,0 +1,167 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_filter_locality],[cbo_binding_cursor],[cbo_a53_dependencies],[cbo_a58_aggregate_output_layouts],[cbo_a55_product_stages],[cbo_a55_cost_threshold]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO product compilation consumes default and explicit search strategies and reuses their fixed plans
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3214
+    [90m3211[0m  }
+    [90m3212[0m  CHECK(work == info.optional_work);
+    [90m3213[0m  CHECK(info.optional_work <= idx_t(quota));
+  [31m>[0m [90m3214[0m  CHECK(info.selected_cost <= info.incumbent_cost);
+    [90m3215[0m  for (auto enabled : info.stages[0].exploration_rules) {
+    [90m3216[0m      CHECK_FALSE(enabled);
+    [90m3217[0m  }
+76.5634859418 <= 70.5634859418
+strategy := 0
+quota := 200000 (0x30d40)
+pruning := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3214
+    [90m3211[0m  }
+    [90m3212[0m  CHECK(work == info.optional_work);
+    [90m3213[0m  CHECK(info.optional_work <= idx_t(quota));
+  [31m>[0m [90m3214[0m  CHECK(info.selected_cost <= info.incumbent_cost);
+    [90m3215[0m  for (auto enabled : info.stages[0].exploration_rules) {
+    [90m3216[0m      CHECK_FALSE(enabled);
+    [90m3217[0m  }
+76.5634859418 <= 70.5634859418
+strategy := 0
+quota := 200000 (0x30d40)
+pruning := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3214
+    [90m3211[0m  }
+    [90m3212[0m  CHECK(work == info.optional_work);
+    [90m3213[0m  CHECK(info.optional_work <= idx_t(quota));
+  [31m>[0m [90m3214[0m  CHECK(info.selected_cost <= info.incumbent_cost);
+    [90m3215[0m  for (auto enabled : info.stages[0].exploration_rules) {
+    [90m3216[0m      CHECK_FALSE(enabled);
+    [90m3217[0m  }
+76.5634859418 <= 70.5634859418
+strategy := 1
+quota := 200000 (0x30d40)
+pruning := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3214
+    [90m3211[0m  }
+    [90m3212[0m  CHECK(work == info.optional_work);
+    [90m3213[0m  CHECK(info.optional_work <= idx_t(quota));
+  [31m>[0m [90m3214[0m  CHECK(info.selected_cost <= info.incumbent_cost);
+    [90m3215[0m  for (auto enabled : info.stages[0].exploration_rules) {
+    [90m3216[0m      CHECK_FALSE(enabled);
+    [90m3217[0m  }
+76.5634859418 <= 70.5634859418
+strategy := 1
+quota := 200000 (0x30d40)
+pruning := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3214
+    [90m3211[0m  }
+    [90m3212[0m  CHECK(work == info.optional_work);
+    [90m3213[0m  CHECK(info.optional_work <= idx_t(quota));
+  [31m>[0m [90m3214[0m  CHECK(info.selected_cost <= info.incumbent_cost);
+    [90m3215[0m  for (auto enabled : info.stages[0].exploration_rules) {
+    [90m3216[0m      CHECK_FALSE(enabled);
+    [90m3217[0m  }
+76.5634859418 <= 70.5634859418
+strategy := 2
+quota := 200000 (0x30d40)
+pruning := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3214
+    [90m3211[0m  }
+    [90m3212[0m  CHECK(work == info.optional_work);
+    [90m3213[0m  CHECK(info.optional_work <= idx_t(quota));
+  [31m>[0m [90m3214[0m  CHECK(info.selected_cost <= info.incumbent_cost);
+    [90m3215[0m  for (auto enabled : info.stages[0].exploration_rules) {
+    [90m3216[0m      CHECK_FALSE(enabled);
+    [90m3217[0m  }
+76.5634859418 <= 70.5634859418
+strategy := 2
+quota := 200000 (0x30d40)
+pruning := true
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO product stage cost targets stop later search only with a qualifying native plan
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3392
+    [90m3389[0m  CHECK(info.stages[0].optional_work == 0);
+    [90m3390[0m  CHECK(info.stages[0].best_cost > 0);
+    [90m3391[0m  CHECK(info.stages[0].outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+  [31m>[0m [90m3392[0m  CHECK(info.selected_cost <= info.incumbent_cost);
+    [90m3393[0m  if (reached) {
+    [90m3394[0m      CHECK(info.outcome == SearchOutcome::COST_THRESHOLD_WITH_PLAN);
+    [90m3395[0m      CHECK(info.optional_work == 0);
+76.5634859418 <= 70.5634859418
+reached := false
+pruning := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3392
+    [90m3389[0m  CHECK(info.stages[0].optional_work == 0);
+    [90m3390[0m  CHECK(info.stages[0].best_cost > 0);
+    [90m3391[0m  CHECK(info.stages[0].outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+  [31m>[0m [90m3392[0m  CHECK(info.selected_cost <= info.incumbent_cost);
+    [90m3393[0m  if (reached) {
+    [90m3394[0m      CHECK(info.outcome == SearchOutcome::COST_THRESHOLD_WITH_PLAN);
+    [90m3395[0m      CHECK(info.optional_work == 0);
+76.5634859418 <= 70.5634859418
+reached := false
+pruning := true
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 8):
+
+[0/10] (0%): Memo filter properties track equivalent alternatives and raw output mappings without publishing partial facts
+[1/10] (10%): Memo filter properties track equivalent alternatives and raw output mappings without publishing partial facts took 0.066s
+[2/10] (20%): Local filter closure retains the native full region transformations on small candidate spaces took 0.734s
+[3/10] (30%): Memo optional input hints remain available without becoming guaranteed row predicates took 0.027s
+[4/10] (40%): CBO ordered shared requests cancel without publishing incomplete parent choices took 0.085s
+[5/10] (50%): CBO stage cost targets cannot stop without a current complete selection took 0.115s
+[6/10] (60%): CBO rejects nonfinite or negative cost targets before any stage callbacks took 0.062s
+[7/10] (70%): CBO product compilation consumes default and explicit search strategies and reuses their fixed plans took 1.116s
+[8/10] (80%): CBO product strategies reject all invalid stage configuration before metadata callbacks took 0.159s
+[9/10] (90%): CBO product reports a locally limited search without a plan as limited rather than infeasible took 0.040s
+[10/10] (100%): CBO product stage cost targets stop later search only with a qualifying native plan took 0.277s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO ordered shared requests cancel without publishing incomplete parent choices","cpp:duckdb_tests:CBO product compilation consumes default and explicit search strategies and reuses their fixed plans","cpp:duckdb_tests:CBO product reports a locally limited search without a plan as limited rather than infeasible","cpp:duckdb_tests:CBO product stage cost targets stop later search only with a qualifying native plan","cpp:duckdb_tests:CBO product strategies reject all invalid stage configuration before metadata callbacks","cpp:duckdb_tests:CBO rejects nonfinite or negative cost targets before any stage callbacks","cpp:duckdb_tests:CBO stage cost targets cannot stop without a current complete selection","cpp:duckdb_tests:Local filter closure retains the native full region transformations on small candidate spaces","cpp:duckdb_tests:Memo filter properties track equivalent alternatives and raw output mappings without publishing partial facts","cpp:duckdb_tests:Memo optional input hints remain available without becoming guaranteed row predicates"'[0m
+
+................. [ 50%]
+................
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Native projection filter splitting reaches a fixed point while preserving guarded computations
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:2035
+    [90m2032[0m  if (matched[target]) {
+    [90m2033[0m      continue;
+    [90m2034[0m  }
+  [31m>[0m [90m2035[0m  REQUIRE(actual.ColumnCount() == expected[target].size());
+    [90m2036[0m  bool same = true;
+    [90m2037[0m  for (idx_t col = 0; col < actual.ColumnCount(); col++) {
+    [90m2038[0m      REQUIRE(actual.GetTypes()[col] == expected[target][col].type());
+0 == 2
+guarded := false
+round := 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:2035
+    [90m2032[0m  if (matched[target]) {
+    [90m2033[0m      continue;
+    [90m2034[0m  }
+  [31m>[0m [90m2035[0m  REQUIRE(actual.ColumnCount() == expected[target].size());
+    [90m2036[0m  bool same = true;
+    [90m2037[0m  for (idx_t col = 0; col < actual.ColumnCount(); col++) {
+    [90m2038[0m      REQUIRE(actual.GetTypes()[col] == expected[target][col].type());
+0 == 2
+guarded := true
+round := 0
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 2):
+
+[0/2] (0%): Relation filter matching factors independent grandchild alternatives and retains inferred constraints
+[1/2] (50%): Relation filter matching factors independent grandchild alternatives and retains inferred constraints took 0.033s
+[2/2] (100%): Native projection filter splitting reaches a fixed point while preserving guarded computations took 0.047s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Native projection filter splitting reaches a fixed point while preserving guarded computations","cpp:duckdb_tests:Relation filter matching factors independent grandchild alternatives and retains inferred constraints"'[0m
+
+.................................. [100%]
+❌ ran tests: 19 passed, 3 failed, 0 skipped in 6s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO product compilation consumes default and explicit search strategies and reuses their fixed plans","cpp:duckdb_tests:CBO product stage cost targets stop later search only with a qualifying native plan","cpp:duckdb_tests:Native projection filter splitting reaches a fixed point while preserving guarded computations"'

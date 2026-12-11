@@ -1,0 +1,18 @@
+INCUMBENT
+cost 6 group 6/6 expr 6 ORDER_BY total 70.5635 self 30.542 rows 3
+  cost 5 group 5/5 expr 5 PROJECTION total 40.0215 self 4 rows 3
+    cost 4 group 4/4 expr 4 COMPARISON_JOIN total 36.0215 self 13.0078 rows 3
+      cost 0 group 3/3 expr 3 SEQ_SCAN total 2.00195 self 2.00195 rows 2
+      cost 3 group 2/2 expr 2 COMPARISON_JOIN total 21.0117 self 15.0059 rows 3
+        cost 1 group 1/1 expr 1 SEQ_SCAN total 3.00293 self 3.00293 rows 3
+        cost 2 group 0/0 expr 0 SEQ_SCAN total 3.00293 self 3.00293 rows 3
+FINAL_STATUS 2 work 200000 groups 183 expressions 169
+SELECTED
+cost 33 group 6/6 expr 6 ORDER_BY total 76.5635 self 30.542 rows 3
+  cost 32 group 5/5 expr 5 PROJECTION total 46.0215 self 4 rows 3
+    cost 31 group 4/4 expr 4 COMPARISON_JOIN total 42.0215 self 13.0078 rows 3
+      cost 27 group 3/3 expr 3 SEQ_SCAN total 2.00195 self 2.00195 rows 2
+      cost 30 group 51/51 expr 54 COMPARISON_JOIN total 27.0117 self 21.0059 rows 3
+        cost 28 group 1/1 expr 1 SEQ_SCAN total 3.00293 self 3.00293 rows 3
+        cost 29 group 0/0 expr 0 SEQ_SCAN total 3.00293 self 3.00293 rows 3
+root_alternative 33 expr 6 total 76.5635 executable 1

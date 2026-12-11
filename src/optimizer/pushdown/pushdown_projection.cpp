@@ -120,14 +120,15 @@ unique_ptr<LogicalOperator> FilterPushdown::SplitProjection(unique_ptr<LogicalOp
 	for (auto &expr : split_expressions) {
 		CollectReferencedProjections(proj, *expr, referenced_projections);
 	}
-	bool all_projections_referenced = true;
-	for (auto referenced : referenced_projections) {
-		if (!referenced) {
-			all_projections_referenced = false;
+	bool moves_computation = false;
+	for (idx_t i = 0; i < proj.expressions.size(); i++) {
+		if (!referenced_projections[i] &&
+		    proj.expressions[i]->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			moves_computation = true;
 			break;
 		}
 	}
-	if (all_projections_referenced) {
+	if (!moves_computation) {
 		return AddLogicalFilter(std::move(op), std::move(split_expressions));
 	}
 

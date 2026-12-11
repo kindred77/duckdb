@@ -1202,7 +1202,7 @@ TEST_CASE("CBO group expression lists retain order and ownership through merge a
 	auto before = memo.GetGroupExpressions(left);
 	REQUIRE(before == vector<GroupExpressionId> {first, second, current->expression});
 	auto child = memo.GetChildGroups(first)[0];
-	REQUIRE_THROWS_WITH(memo.MergeGroups(left, child), Catch::Contains("cycle"));
+	REQUIRE_THROWS_WITH(memo.MergeGroups(left, child, {99}), Catch::Contains("output bijection"));
 	REQUIRE(memo.GetGroupExpressions(left) == before);
 	REQUIRE(memo.GetGroupExpressions(right) == before);
 }
