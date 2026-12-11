@@ -72,5 +72,57 @@
     }
   },
   "previous_proof": "storage_unpublished_reclamation_checkpoint.json remains bound to its original pre-merge source/runtime epochs; this record supplies the composed Windows SQL/host check",
-  "remaining": "Original P0/P1 backlog and new registration-internal kill/missing-directory/OS failure/combined recovery closure remain open"
+  "remaining": "Original P0/P1 backlog and new registration-internal kill/missing-directory/OS failure/combined recovery closure remain open",
+  "projection_followup": {
+    "integration": {
+      "remote": "570d2a2abd262e159472a9a3faef734e05350da8",
+      "merge": "a9f1851aafdce3cf63dd45d6c9363ab63cb408a2",
+      "remote_production_paths": [
+        "src/execution/physical_plan/plan_projection.cpp",
+        "src/include/duckdb/execution/projection_plan.hpp",
+        "src/include/duckdb/optimizer/cbo/native_rule_fragment.hpp",
+        "src/optimizer/cbo/native_rule_fragment.cpp",
+        "src/optimizer/cbo/physical_candidate.cpp",
+        "test/optimizer/cbo_optimizer.cpp",
+        "test/optimizer/cbo_physical_candidates.cpp"
+      ]
+    },
+    "storage_unchanged": true,
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 76.4569900999777
+    },
+    "validation": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 11 passed, 0 skipped in 2s",
+      "log_sha256": "bec0a626729f46c2517ea80473be1cc98b6793056cca30d5f9f3d1f045dd3106",
+      "scope": "Only all 11 storage SQL tests affected by the new projection construction/cost layout; no repeated pure API or CBO-wide run"
+    },
+    "frozen": {
+      "count": 139,
+      "manifest_sha256": "1a185b1e5c7f983681aae2159dc8c61a8bbe153583c3ffe617545a14292847e6",
+      "unchanged": true,
+      "runtime_sha256": {
+        "build/yihudb-migration-release/duckdb.exe": "d6d7e4027ea9f054a30c9772f2a336c001e2f00ef019aab9f7c93659f87bd45f",
+        "build/yihudb-migration-release/extension/core_functions/core_functions.duckdb_extension": "960d8722402b85441848c21cd45794452c46ce7751f57238280ed3c46498087a",
+        "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "c95333abefebf42e9477192d2e326a4e982ba363c6bdf82787632aa38cf57b36",
+        "build/yihudb-migration-release/extension/test/test.duckdb_extension": "025b49520133e290c79b15ff2bd06d2382a9f23693913a738c8f1e7c085c1597",
+        "build/yihudb-migration-release/src/duckdb.dll": "29d9f7e8129f847bd3cc66e34bcdeb3d5d36fccccd1373f1a6d093cb4dc89fb3",
+        "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "feff37bce5c223d9e6fc55b008ee3ca1d6586a209404b49bcf36f3728fd78abc",
+        "build/yihudb-migration-release/test/unittest.py": "6abc40b3a7624f9c351810d5d5522480a0bedb095c7790b5cb0e0b71a8b15344"
+      }
+    }
+  }
 }

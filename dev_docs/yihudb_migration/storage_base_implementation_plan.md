@@ -1,5 +1,7 @@
 # Base 文件与持久攒批实施任务
 
+2026-12-12 C8最新投影成本集成通过：在879a7ff580f检查点后再次正常合并远端570d2a2abd2，合并身份a9f1851aafd；7个新增生产/测试路径仍无存储/规范交集。Windows实际依赖重建成功，受原生投影构造与选计划变化影响的11个存储SQL全部通过、0跳过、2秒，139个源码/输入/产物冻结不变；未重跑不受该后续影响的存储API/进程或CBO全域。见同一[集成证据](acceptance/storage_unpublished_reclamation_integration_checkpoint.json)的projection_followup，17项旧检查点保留原纪元不混用。存储源码逐字等于8f6fa3bb68a，P0/P1剩余登记内部kill、缺目录/OS错误及组合恢复继续。
+
 2026-12-12 C8检查点远端集成通过：存储提交8f6fa3bb68a已正常合并远端15020607c91，合并身份879a7ff580f；远端19个CBO/过滤生产/测试路径与本轮存储/规范无交集，存储源码和测试逐字保持。当前Windows实际host/rocks/test/program闭包重建成功；11个存储SQL及6个登记/回收直接控制共17项通过、0跳过、6秒，134源码/输入/产物冻结不变。见[集成证据](acceptance/storage_unpublished_reclamation_integration_checkpoint.json)。原70项与18+8进程证据保留各自纪元，未因链接变化重复全存储/CBO/规模验收；本次不代替远端CBO专项验收。P0/P1与登记内部kill、缺目录/OS错误及组合恢复继续。
 
 2026-12-11 P0-2/C8未发布归属回收已接入原ReclaimFiles：复用原收据判定、gate/pin、Native准入/WAL与Base头/目录校验；R/I候选共用max_records/metadata预算并交替优先，处理前复核登记，UNKNOWN/活跃pin/F或退役/身份矛盾不删除。完整与64/96字节未完成输出、缺失文件、只读/16分支身份/预算保护、低ID UNKNOWN与退休pin不饥饿、普通两表大批同事务只放弃一个输出及私有视图均通过。Native登记准入拒绝后可进展；清理I的实际WAL写前失败/同步后报错已验证原恢复栅栏及幂等1/0重放。审查另实证FileExists=false不能证明缺失的RED，改严格NULL_IF_NOT_EXISTS打开并返回真实存在状态，正常隐藏文件正确移除，损坏头保留I。最终相邻70项通过、0跳过、31秒；原18进程矩阵通过，严格打开修正后仅重跑受影响8场景亦通过，所有保留Base哈希不变，拒绝创建者的输出被清理、原数据/收据保持。115最终源码/输入/产物冻结不变、实际依赖闭包/格式/Black通过，无全域/CBO/规模重复。见[证据](acceptance/storage_unpublished_reclamation_checkpoint.json)。第一切片准入/私有视图缺口已补；仅当前生产回收功能检查点完成，新登记内部kill、缺失父目录/OS删除与同步错误、压力/关闭/长历史综合仍开放；未知文件继续保留，P0/P1继续。
