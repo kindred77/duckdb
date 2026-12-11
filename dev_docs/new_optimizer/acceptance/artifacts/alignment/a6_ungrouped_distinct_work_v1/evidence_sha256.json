@@ -14,6 +14,7 @@
   ".gitattributes": "8ef647c396ef323a4dad0c8e075ebb80b8232dfaaef82d05c900e48b81bea6fc",
   "validation_complete.json": "e54cdd018e191739918fd46276faf95baf80efdb11fa8134df47fe190ad67752",
   "verify.py": "21c8a8933a157f6a2294e2d660dd6541e8adfe8433039cafeba34bd7ea1c0f93",
+  "integration.json": "b8053c2003d6ebca2ddcafb5a0df187928799cf5ccba690937c4899132ccdeac",
   "red_tests/tests_temperatures.jsonl": "08ea1cbe2f42bbf4d2a16b2b79bf9634bb3f2c8c6d9589df95358f682fc3b417",
   "red_tests/tests_result.json": "31cf7b105696d9b1d0856c7049e71e8eece8c99ab7707482de7f75729e746f9c",
   "red_tests/tests.log": "908e61d4c37a99ae668e36091a38c8714a0c1a2e3ff7feea15b06ac50e601465",

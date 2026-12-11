@@ -1,0 +1,20 @@
+{
+  "feature_commit": "fd1df4a9780",
+  "remote_integrated": "f556d8ffaa3",
+  "merge_commit": "7669a22fcb5d5c53e9a14a85be57bb28f6fc1343",
+  "changed_source_paths": [
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp",
+    "extension/rocksdb/storage/storage_data.cpp",
+    "extension/rocksdb/storage/storage_domain.cpp",
+    "extension/rocksdb/storage/storage_domain_internal.hpp",
+    "test/rocksdb/test_delta_transaction.cpp",
+    "test/rocksdb/test_wal_faults.cpp"
+  ],
+  "rocks_cache": [
+    "BUILD_YIHUDB_ROCKS_STORAGE:BOOL=OFF"
+  ],
+  "owned_sources_exact": true,
+  "configured_runtime_tokens_unchanged": true,
+  "original_work_preserved": true,
+  "scope": "Only disabled Rocks extension/test source changed after validation; no active CBO source/header/runtime overlap. Original validation epoch retained, no Rocks build or postmerge full runtime acceptance claimed."
+}
