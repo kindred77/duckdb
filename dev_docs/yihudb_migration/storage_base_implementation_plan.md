@@ -1,5 +1,13 @@
 # Base 文件与持久攒批实施任务
 
+2026-12-11 T7前台SQL硬等待/取消切片通过：真实SQL先复现隐式提交前ClientContext清除deadline而硬等待超过max_execution_time的RED，再复现跨catalog只读参与者提前取走deadline的RED。原RocksStatementState沿成功语句结束保留同查询的隐式提交deadline（含尾部只读语句），仅原有写事务在WAL前既有回调取一次检查；只读参与者不取，显式COMMIT继续当前query deadline，旧语句deadline不影响后续显式提交。复用原锁、上下文时间源及事务/UNKNOWN语义，无新持久权威或版本，不延伸ClientContext整体生命周期、不在WAL后补取消判断。新测试复用原StorageExtension/RocksCatalog/事务管理入口，以微水位验证真实阻塞，覆盖隐式/显式手动取消与超时、跨catalog只读先提交、多语句尾部只读、等待时另一连接读取、取消无数据发布/无recovery/租约归零、恢复后重试与detach重开；五种生成路径作为1个Catch testcase通过。夹具初始同名类型/不完整类型编译失败及配置强持Native owner清理异常、缺活跃事务等已修正并保留失败记录，未当作产品RED。最终实际公开头依赖闭包构建成功；冻结5源码与六产物前后哈希一致，定向1项/相邻29项均通过、0跳过，含真实WAL及全部11个Rocks SQL文件；最终增加多语句控制后因生产条件修正重新验证该相邻范围，未重复全存储或全CBO。见[证据](acceptance/storage_pending_sql_wait_checkpoint.json)。仅该T7子项完成；原租约范围建议仍待确认、维护膨胀1GiB/新RG默认、节点/其他水位/软减速、持续超吞吐与长快照、综合恢复/规模及自动债务继续，P0/P1保持活跃。
+
+2026-12-11 T7前台SQL等待/取消切片验证范围：新真实SQL测试先证实隐式提交清除deadline后硬等待不超时，再证实只读catalog先提交会误消费保留deadline，两项真实RED均保留。仅在原RocksStatementState成功语句结束时保留隐式提交deadline，原写事务在WAL前的既有回调取一次；只读参与者不取，不改变ClientContext整体生命周期或WAL后结果。最终先定向四组合（隐式/显式×手动/超时），再原硬等待/作用域/后台、Native事务、真实WAL与Rocks SQL扫描/事务/DML/upsert等相邻；源代码/产物冻结后执行一次该组合，不跑全存储、全CBO、Linux、sanitizer或规模。公开头实际依赖闭包构建；新增fixture弱引用Native owner并沿原StorageExtension/RocksCatalog/事务管理入口，无生产测试开关。等待/取消时间边界只证明当前微水位功能，不冒称默认GiB吞吐及完整T7/T8通过。
+
+2026-12-11 T7租约进展实证：新增原Catch bundle定向探针，单merge lane下持有租约，真实bitmap memtable flush进入原merge回调后等待；Native写入先准入，随后仅调低同一WBM水位引入真实memtable压力，同步写入进入IsStallActive。释放租约后，不先恢复WBM水位，flush和写入均完成且bitmap/写入值核对通过。此为原生边界可解除等待链的特征验证，结合BaseMaintenance::Run整任务持租约跨Publish/DomainCore::Write的调用链证实进展风险；尚不是自动后台端到端复现或修复验收。已提出一次具体修正建议待用户确认：bitmap专用merge lease仅由原回调持有，Base复用既有节点单任务/工作区/Native写入准入，不新增资源池或提高并发；已批准维护膨胀1GiB保持，资格由真实维护提交识别。未答复前不擅改该边界，其他P0/P1继续。审查合入的优化器比较引用不存在的get_partition_stats_bounded导致真实构建失败；删除该失效比较（已有BaseTableFunction相等判断比较实际get_partition_stats），实际host/扩展/program闭包构建成功。探针1项、相邻13项均通过，0跳过，含bitmap/WAL持久化、普通准入、后台、已分析统计及实际SQL事务/DML；不重复全领域，不冒称维护准入或新RG默认已完成。见[证据](acceptance/storage_merge_lane_progress_checkpoint.json)。
+
+2026-12-11 用户确认维护写膨胀准入建议：仅持有原 merge lease 的维护提交，在同一 NativeResources/宿主权威下沿原公式按需准入，每任务膨胀上限默认 1 GiB、保持可配置；前台普通写膨胀 128 MiB、原维护工作区 1 GiB、原子写批 128 MiB、共享 WBM、原事务与 UNKNOWN 恢复语义保持。本项从待确认转为实施，覆盖以下相反等待记录；确认不等于代码已修改或验收通过。实施须先核对单 merge lane 下维护任务、bitmap 回调与 WBM flush 的租约生命周期，避免等待自身持有资源，当前仅有静态疑点、尚未复现，不能自行拆分资源池或扩大并发。完整 524,288 行 RG 重写须从当前 WAL 前容量拒绝转为持久发布及重开验证，随后再验证新 RG 创建默认；P0/P1 继续。
+
 2026-12-11 T7单tablet硬/恢复切片通过：原512MiB软/1GiB硬/256MiB恢复可配置并校验次序，原PendingByteUpdates提取有界正净增长事实（全局净零的混合DDL/INSERT仍检查增长tablet），原Commit在同domain.gate/fence内判断，等待释放提交锁、不持Native写入/merge租约；原25ms检查、stop token和SQL InterruptCheck接通，回调在锁外。滞回为有界运行时派生状态，256字节/项按需计入既有宿主预算、原元数据上限控制，64项清理/恢复返还；不加持久权威/版本/事务协议，不刷新快照或改冲突粒度。自身批达到硬限明确拒绝以免等自己，默认256MiB私有容量低于1GiB硬限。原producer消费阻塞信号，使低于软水位的年轻已提交数据也可提前封口落地；旧fence变动仍REJECTED，由新事务重试。缺等待及后台不进展真实RED后GREEN，5项定向与26项相邻通过，覆盖跨请求滞回、取消/回调、无关表进展、多表净零、低async和真实WAL前/持久后UNKNOWN唤醒与重开。公开头实际依赖闭包构建成功。本次full347项实际346通过/1手工夹具失败/0跳过、129秒，冻结一致；唯一夹具漏传新增scope容量，按生产补齐后14项复测全通过，生产源码和其余五产物未变，保留346项证据、不机械重跑或篡改full为全绿，见[证据](acceptance/storage_pending_tablet_hard_checkpoint.json)。节点/内存/磁盘/文件数、软减速、SQL真实等待及T7/T8综合/规模、原待确认维护准入、新RG默认和自动债务仍开放，P0/P1继续。
 
 2026-12-11 当前T7切片回归范围预声明：新增单tablet净增长准入簿记接入原PendingByteUpdates/PreparedWriteBatch，原Commit在相同fence内可释放domain.gate等待并接SQL InterruptCheck，Write成功或UNKNOWN唤醒等待，后台消费有界运行时压力信号；影响所有提交、INSERT/DDL混合批、后台与恢复，审计超过存储领域10%。旧342项冻结在本机制前，不包含可取消等待、原fence冲突及WAL UNKNOWN唤醒。缺等待、低于软水位后台不进展已运行RED；5项定向GREEN覆盖滞回/取消、批自身超硬限、低async后台、多表净零及真实WAL两窗口（1秒）。先相邻提交/载荷/维护/资源/WAL与真实SQL，然后代码/审查稳定、冻结源码与六产物，仅一次全存储C++/rocksdb SQL，不扩全CBO/Linux/性能；失败只补对应域。节点/内存/磁盘/文件数、软减速、SQL等待端到端及T7/T8综合仍开放，不能以该单tablet切片冒称全部背压完成。
@@ -441,11 +449,13 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 - [ ] 下一步先核对新 RG 几何下目录/bitmap/PK 与原维护准入的真实容量，保留所有已确认预算和原模型；完成有界适配与规模证据后才启用 524,288 行/128 MiB 创建默认，遇未决容量冲突先提出确认。自动债务选择、硬背压与恢复综合验收仍继续，不以 T6 功能检查点关闭 P0/P1。
 
 - [x] 原4MiB目录内支持已验证新几何点，按capacity/编码暂存/排序范围计量，保持原Base2与投影失败释放；见storage_rg_geometry_capacity_checkpoint.json。
-- [ ] 每任务维护写膨胀1GiB提议等待已发出的用户确认，原Native普通128MiB不改；答复后才实施，完整524,288行RG重写真实反例必须转为持久发布/重开GREEN，创建默认及其他容量/故障覆盖仍未完成。等待期间继续其他P0/P1，不重复资源复用选型。
+- [ ] 用户已确认每任务维护写膨胀默认1GiB、可配置，沿原NativeResources/宿主及原公式按需准入，原Native普通128MiB不改；先核对原merge lease/bitmap回调/WBM低并发生命周期，再实施及验证精确上限、宿主拒绝与释放、普通写隔离和真实WAL两窗口。完整524,288行RG重写真实反例必须转为持久发布/重开GREEN，创建默认及其他容量/故障覆盖仍未完成。P0/P1继续，不重复资源复用选型。
 
-- [ ] T7????????????WBM/bitmap???Base???????merge_lanes=1???memtable flush/stall???WAL???????????????????????????????????????????????????
+- [ ] T7租约进展修正：原生边界探针已复现merge lease→bitmap flush→WBM同步写入等待链，见storage_merge_lane_progress_checkpoint.json；具体专用租约使用范围修正已提出待确认，原自动后台端到端反例与修复、取消/关闭和新维护准入联验仍须完成，不将特征验证视为修复通过。
 
 2026-12-11 全领域本次实际结果346项通过/1项失败/0跳过（129秒），冻结源码与六产物核对一致。唯一失败为旧私有pending测试手工构造PreparedWriteBatch，未像生产PrepareCommit一样预留新增准入scope向量；审计BuildPreparedBatch仅生产入口和该手工夹具两处调用，生产已正确传入原tablet_heads数量。现夹具补同生产容量与计费，不修改生产代码或放宽校验；按预声明只重跑失败夹具、簿记及硬水位相邻。其他346项生产源码/输入证据继续有效，不因测试bundle重链接机械重跑全域；不得将本次原full记作347全绿。
 
 - [x] T7单tablet已确认硬/恢复水位、原提交锁外可取消等待、原后台低软水位进展与真实UNKNOWN唤醒；仅该子项完成，证据见storage_pending_tablet_hard_checkpoint.json。
-- [ ] T7继续节点硬/恢复及其他压力合并、软准入减速、前台SQL真实等待、持续超吞吐/长快照、WBM/bitmap与维护租约交织、shutdown和综合恢复；保持原资源与事务权威。
+- [ ] T7继续节点硬/恢复及其他压力合并、软准入减速、持续超吞吐/长快照、WBM/bitmap与维护租约交织、shutdown和综合恢复；保持原资源与事务权威。前台SQL真实等待/取消当前微水位切片已完成，见storage_pending_sql_wait_checkpoint.json，不代表规模或T7综合验收。
+
+- [x] T7前台SQL真实硬等待、隐式/显式手动取消和deadline、跨catalog/多语句/旧deadline隔离及重试重开；仅完成本子项，证据见storage_pending_sql_wait_checkpoint.json。

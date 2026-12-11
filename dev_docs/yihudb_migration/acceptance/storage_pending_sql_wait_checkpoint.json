@@ -1,0 +1,172 @@
+{
+  "date": "2026-12-11",
+  "status": "T7 SQL hard-wait interrupt and deadline slice verified; full P0/P1 active",
+  "base_commit": "6c2eff4486a99d494d02e48e90e91913f715b439",
+  "final_freeze": {
+    "build/yihudb-migration-release/src/duckdb.dll": "58756d6081b6036f97d23347f1a93be100f48f12f047012575feecdee69e7c4a",
+    "build/yihudb-migration-release/duckdb.exe": "547d5b79dfe25f8a1c255318877ec46ad8b96643dfd58c441127081cc45c0e24",
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "b64ca1df9e401f24427b74b961fa45d4911f2295b8054a0c28f68e0b332df187",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "070eb105a6f5508edd89624ee1d0143ed44011425c524cdeb03a2ac1039a8c16",
+    "build/yihudb-migration-release/program/dbclient/dbclient.exe": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+    "build/yihudb-migration-release/program/dbserver/dbserver.exe": "746e63d261f99cdbee1b68eb95470413de7f5e1c7644441b1358a45912d1976a",
+    "extension/rocksdb/include/duckdb/rocksdb/rocks_statement.hpp": "539846c33a50be62d7fb6992373accecf062f14aa78c17462a4f81ab294fc46c",
+    "extension/rocksdb/transaction/rocks_transaction.cpp": "421a4e892f09b42278ff1062f1442c9f5cabe1b55bd72f70fbc86c3c8c50f4c4",
+    "extension/rocksdb/transaction/rocks_transaction_manager.cpp": "d2ac0d7437155f02030fd2f0c428d15b5510b2897d5ce447a1d1b504e005215f",
+    "test/rocksdb/test_catalog_scan.cpp": "d55b0b7f1a1371dcd63271d841cfa108cabbb806bc006d5866d724f3cf7572da",
+    "extension/rocksdb/storage/storage_domain.cpp": "7f55870bab7e7d7f8f445d543cfc2fe876c4cd77877fb78d51192aa20e1abe29"
+  },
+  "final_freeze_verified": true,
+  "build": {
+    "id": "pending_sql_deadline_multistatement_build_20261211a",
+    "command": [
+      "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+      "--build",
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+      "--target",
+      "duckdb",
+      "shell",
+      "test_loadable_extension",
+      "rocksdb_loadable_extension",
+      "yihudb_rocks_tests_loadable_extension",
+      "yihudb_program_tests_loadable_extension",
+      "dbclient",
+      "dbserver",
+      "duckdb_local_extension_repo",
+      "-j8"
+    ],
+    "result": {
+      "exit_code": 0,
+      "elapsed_seconds": 27.703471399843693
+    }
+  },
+  "runs": {
+    "pending_sql_interrupt_20261211a": {
+      "classification": "fixture native process crash",
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "30",
+          "--fail-require-skip",
+          "[rocks_pending_pressure_sql_interrupt]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "a386c03f99dde49a1cc91d5bb935a6c87b339e0f0c1f7ecd83f5aebf84ebe75c"
+    },
+    "pending_sql_interrupt_trace_20261211b": {
+      "classification": "fixture active transaction and duplicate path errors",
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "30",
+          "--fail-require-skip",
+          "[rocks_pending_pressure_sql_interrupt]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "1b269d34e88814a66e1f520e9512cf3e953f3e6378e85cb69ab609708b615e00"
+    },
+    "pending_sql_wait_20261211a": {
+      "classification": "product RED implicit deadline",
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "30",
+          "--fail-require-skip",
+          "[rocks_pending_pressure_sql_interrupt]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "57a7695a0c1b43644846da488dd1791532abcd4da945fa508e48d4da31b1f961"
+    },
+    "pending_sql_deadline_scope_red_20261211a": {
+      "classification": "product RED read-only participant consumes deadline",
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "30",
+          "--fail-require-skip",
+          "[rocks_pending_pressure_sql_interrupt]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "7befc7259507b063243aa61fa58dfa2949c8b18c91295d45c04e5e5512a8fe20"
+    },
+    "pending_sql_wait_multistatement_final_20261211a": {
+      "classification": "final GREEN one testcase with five generated paths",
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "30",
+          "--fail-require-skip",
+          "[rocks_pending_pressure_sql_interrupt]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "ea7499ae51d385b60a7c4305945aefed5d0a21f7291d00f0a9d93a3f8b0193cc"
+    },
+    "pending_sql_wait_multistatement_adjacent_20261211a": {
+      "classification": "final GREEN 29 adjacent tests",
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_pressure_hard]",
+          "[rocks_pending_pressure_hard_guards]",
+          "[rocks_pending_pressure_hard_scopes]",
+          "[rocks_pending_pressure_hard_background]",
+          "[rocks_native_transaction]",
+          "[rocks_wal_fault]",
+          "[rocks_bitmap_merge_migration]",
+          "[rocks_base_background_lane]",
+          "[rocks_scan_analyzed_statistics]",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "2a456df3d6d9a9f40243083813dae8b38ac21c90a438011e78afdb573216618d"
+    }
+  },
+  "coverage": [
+    "implicit INSERT manual interrupt",
+    "explicit COMMIT manual interrupt",
+    "implicit INSERT SELECT from read-only catalog deadline",
+    "explicit COMMIT deadline and expired old INSERT deadline isolation",
+    "implicit multi-statement INSERT SELECT plus trailing SELECT deadline",
+    "concurrent SQL observer sees only three committed rows",
+    "cancelled key absent, no recovery required, native write/merge leases released",
+    "flush and fresh SQL retry persist fourth row across detach/attach"
+  ],
+  "scope_limits": [
+    "Test-only StorageExtension fixture injects micro-watermarks and disables automatic maintenance by omitting registration; real RocksCatalog and original transaction manager remain in use",
+    "Not GiB/TB or throughput acceptance",
+    "No production Native lease lifecycle/capacity policy change in this slice",
+    "No full storage/CBO, Linux, sanitizer or replication run",
+    "WAL post-write outcomes use the unchanged Commit path; no SQL-specific after-durable-deadline injection added"
+  ]
+}

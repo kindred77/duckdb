@@ -4,6 +4,9 @@
 #include "test_exception_matcher.hpp"
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/parser/parsed_data/attach_info.hpp"
+#include "duckdb/storage/storage_extension.hpp"
+#include "../../extension/rocksdb/storage/base_maintenance.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -2221,8 +2224,8 @@ TEST_CASE("Native source statistics keep incomplete facts unknown and propagate 
 	}
 	Execute(connection, "DETACH rocks");
 	if (mode == 0) {
-		auto core =
-		    make_shared_ptr<domain_detail::DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		auto core = make_shared_ptr<domain_detail::DomainCore>(fs, manager, root, 1, rocks_storage::StorageOptions {},
+		                                                       NativeDeltaOptions {});
 		const auto key = domain_detail::Key(KeyDomain::TABLET_METADATA, 1, table, 1);
 		auto head = domain_detail::DecodeTabletMetadata(core->GetRequired({}, key));
 		head.group_max_rows = 1;
@@ -2243,8 +2246,8 @@ TEST_CASE("Native source statistics keep incomplete facts unknown and propagate 
 	}
 	Execute(connection, "DETACH rocks");
 	if (mode == 1) {
-		auto core =
-		    make_shared_ptr<domain_detail::DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		auto core = make_shared_ptr<domain_detail::DomainCore>(fs, manager, root, 1, rocks_storage::StorageOptions {},
+		                                                       NativeDeltaOptions {});
 		rocksdb::WriteBatch batch;
 		domain_detail::Check(batch.Put(domain_detail::BitmapKey(1, table, 1, 1), "bad"));
 		domain_detail::Check(core->Write(batch));
@@ -2257,8 +2260,8 @@ TEST_CASE("Native source statistics keep incomplete facts unknown and propagate 
 		}
 		fs.RemoveFile(fs.JoinPath(root, file));
 	} else if (mode == 3) {
-		auto core =
-		    make_shared_ptr<domain_detail::DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		auto core = make_shared_ptr<domain_detail::DomainCore>(fs, manager, root, 1, rocks_storage::StorageOptions {},
+		                                                       NativeDeltaOptions {});
 		rocksdb::WriteBatch batch;
 		const auto key = EncodeDeltaKey({{KeyDomain::DELTA, 1, table, 1}, 1, 1, 0});
 		domain_detail::Check(batch.Put(key, "bad"));
@@ -3381,4 +3384,153 @@ TEST_CASE("Native column statistics consume original analyzed facts in SQL colum
 		REQUIRE(result->RowCount() == 1);
 		REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
 	}
+}
+
+TEST_CASE("SQL pending hard waits honor interrupt and deadline before implicit and explicit commit",
+          "[rocks_pending_pressure_sql_interrupt]") {
+	using migration::NativeResourceOptions;
+	using migration::NativeResources;
+	const idx_t mode = GENERATE(0, 1, 2, 3, 4);
+	const bool explicit_commit = mode == 1 || mode == 3;
+	const bool deadline = mode >= 2;
+	CAPTURE(mode, explicit_commit, deadline);
+	struct FixtureInfo final : StorageExtensionInfo {
+		explicit FixtureInfo(std::shared_ptr<NativeResources> native) : native(std::move(native)) {
+		}
+		std::weak_ptr<NativeResources> native;
+	};
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	NativeResourceOptions limits;
+	limits.pending_tablet_soft_bytes = 438;
+	limits.pending_tablet_hard_bytes = 584;
+	limits.pending_tablet_resume_bytes = 146;
+	auto native = domain_detail::CreateHostNativeResources(manager, limits);
+	auto extension = CreateRocksStorageExtension();
+	extension->storage_info = make_shared_ptr<FixtureInfo>(native);
+	extension->attach = [](optional_ptr<StorageExtensionInfo> info, ClientContext &context, AttachedDatabase &attached,
+	                       const string &, AttachInfo &attach, AttachOptions &) -> unique_ptr<Catalog> {
+		NativeDeltaOptions backend;
+		backend.native_resources = static_cast<FixtureInfo &>(*info).native.lock();
+		auto &manager = BufferManager::GetBufferManager(*context.db);
+		rocks_storage::StorageOptions options;
+		options.rowgroup_max_rows = 1;
+		auto domain = make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*context.db), manager, attach.path, 1,
+		                                             options, backend);
+		return make_uniq<RocksCatalog>(attached, std::move(domain), attach.path);
+	};
+	StorageExtension::Register(DBConfig::GetConfig(*host.instance), "rocks_pressure_test", extension);
+	Connection writer(host), reader(host);
+	const auto root = TestCreatePath("pending-pressure-sql-interrupt-" + std::to_string(mode));
+	Execute(writer, "ATTACH " + SQLString::ToString(root) + " AS pressure (TYPE rocks_pressure_test)");
+	Execute(writer, "CREATE TABLE pressure.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
+	for (int64_t key = 1; key <= 3; ++key) {
+		Execute(writer, "INSERT INTO pressure.main.t VALUES (" + std::to_string(key) + ",10)");
+	}
+	writer.BeginTransaction();
+	auto domain = Catalog::GetCatalog(*writer.context, "pressure").Cast<RocksCatalog>().Domain();
+	writer.Commit();
+	const auto tables = domain->CaptureSnapshot()->Tables();
+	REQUIRE(tables.size() == 1);
+	const auto table = tables[0];
+	REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes(table, 1) == 438);
+	if (explicit_commit) {
+		Execute(writer, "BEGIN");
+		Execute(writer, "INSERT INTO pressure.main.t VALUES (4,40)");
+	}
+	if (deadline) {
+		Execute(writer, "SET max_execution_time=100");
+	}
+	if (!explicit_commit && deadline) {
+		Execute(writer, "ATTACH " + SQLString::ToString(root + "-source") + " AS source (TYPE rocks_pressure_test)");
+		Execute(writer, "CREATE TABLE source.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
+		Execute(writer, "INSERT INTO source.main.t VALUES (4,40)");
+	}
+	unique_ptr<QueryResult> result;
+	std::exception_ptr error;
+	std::atomic<bool> done {false};
+	std::thread task([&] {
+		try {
+			const string sql = explicit_commit ? "COMMIT"
+			                   : deadline      ? "INSERT INTO pressure.main.t SELECT * FROM source.main.t"
+			                                   : "INSERT INTO pressure.main.t VALUES (4,40)";
+			result = writer.Query(sql + (mode == 4 ? "; SELECT 99" : ""));
+			result->Complete();
+		} catch (...) {
+			error = std::current_exception();
+		}
+		done.store(true);
+	});
+	struct Join {
+		Connection &writer;
+		std::thread &task;
+		~Join() {
+			writer.Interrupt();
+			if (task.joinable()) {
+				task.join();
+			}
+		}
+	} join {writer, task};
+	auto wait = [](const std::function<bool()> &ready) {
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+		while (!ready() && std::chrono::steady_clock::now() < deadline) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		return ready();
+	};
+	const bool reached = wait([&] { return domain->HasPendingWritePressure(table, 1) || done.load(); });
+	const bool waiting = domain->HasPendingWritePressure(table, 1) && !done.load();
+	auto visible = reader.Query("SELECT count(*), sum(id) FROM pressure.main.t");
+	visible->Complete();
+	if (!deadline) {
+		writer.Interrupt();
+	}
+	const bool interrupted = wait([&] { return done.load(); });
+	if (!interrupted) {
+		// A missing SQL interrupt callback still exits through the original stale fence.
+		test_support::FlushBase(*domain, table);
+	}
+	task.join();
+	REQUIRE(reached);
+	REQUIRE(waiting);
+	REQUIRE(interrupted);
+	if (error) {
+		std::rethrow_exception(error);
+	}
+	REQUIRE(result);
+	REQUIRE(result->HasError());
+	INFO(result->GetError());
+	REQUIRE(result->GetError().find(deadline ? "Query exceeded maximum execution time" : "Interrupted") !=
+	        string::npos);
+	REQUIRE(result->GetError().find("UNKNOWN") == string::npos);
+	REQUIRE_FALSE(visible->HasError());
+	REQUIRE(visible->Collection().GetValue(0, 0).GetValue<int64_t>() == 3);
+	REQUIRE(visible->Collection().GetValue(1, 0).GetValue<int64_t>() == 6);
+	REQUIRE_FALSE(domain->NeedsRecovery());
+	REQUIRE_FALSE(domain->CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(4))));
+	REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes(table, 1) == 438);
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+	REQUIRE(native->stats().active_merges == 0);
+	result.reset();
+	visible.reset();
+	Execute(writer, "SET max_execution_time=0");
+	test_support::FlushBase(*domain, table);
+	if (explicit_commit && deadline) {
+		Execute(writer, "BEGIN");
+		Execute(writer, "SET max_execution_time=100");
+		Execute(writer, "INSERT INTO pressure.main.t VALUES (4,40)");
+		std::this_thread::sleep_for(std::chrono::milliseconds(150));
+		Execute(writer, "SET max_execution_time=0");
+		Execute(writer, "COMMIT");
+	} else {
+		Execute(writer, "INSERT INTO pressure.main.t VALUES (4,40)");
+	}
+	domain.reset();
+	Execute(writer, "DETACH pressure");
+	Execute(writer, "ATTACH " + SQLString::ToString(root) + " AS pressure (TYPE rocks_pressure_test)");
+	auto reopened = reader.Query("SELECT count(*), sum(id) FROM pressure.main.t");
+	reopened->Complete();
+	REQUIRE_FALSE(reopened->HasError());
+	REQUIRE(reopened->Collection().GetValue(0, 0).GetValue<int64_t>() == 4);
+	REQUIRE(reopened->Collection().GetValue(1, 0).GetValue<int64_t>() == 10);
 }

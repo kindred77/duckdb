@@ -1609,3 +1609,98 @@ TEST_CASE("Tablet hard admission sees positive scoped growth in a net zero multi
 	REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes(c, 1) == 146);
 	REQUIRE_FALSE(domain.CaptureSnapshot()->Lookup(b, 1, EncodePrimaryKey(int64_t(4))));
 }
+
+TEST_CASE("Held native merge lane blocks bitmap flush and a write admitted before WBM pressure",
+          "[rocks_merge_lane_progress_probe]") {
+	class ObservedMerge final : public rocksdb::MergeOperator {
+	public:
+		explicit ObservedMerge(std::shared_ptr<NativeResources> native)
+		    : delegate(MakeBitmapMergeOperator({}, std::move(native))) {
+		}
+		const char *Name() const override {
+			return delegate->Name();
+		}
+		bool FullMergeV2(const MergeOperationInput &input, MergeOperationOutput *output) const override {
+			entered.store(true);
+			return delegate->FullMergeV2(input, output);
+		}
+		bool PartialMergeMulti(const rocksdb::Slice &key, const std::deque<rocksdb::Slice> &operands,
+		                       std::string *output, rocksdb::Logger *logger) const override {
+			entered.store(true);
+			return delegate->PartialMergeMulti(key, operands, output, logger);
+		}
+		mutable std::atomic<bool> entered {false};
+		std::shared_ptr<rocksdb::MergeOperator> delegate;
+	};
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	auto observed = std::make_shared<ObservedMerge>(native);
+	rocksdb::Options options;
+	native->ConfigureDatabase(options);
+	native->ConfigureColumnFamily(options);
+	options.merge_operator = observed;
+	options.create_if_missing = true;
+	std::unique_ptr<rocksdb::DB> db;
+	REQUIRE(rocksdb::DB::Open(options, TestCreatePath("merge-lane-progress-probe"), &db).ok());
+	DeleteBitmap bitmap(7, 65536);
+	const std::array<uint32_t, 2> positions {1, 3};
+	REQUIRE(bitmap.AddDeleted(positions).ok());
+	const auto key = codec::DeleteBitmapKey(7);
+	const auto encoded = codec::EncodeDeleteBitmap(bitmap);
+	REQUIRE(db->Merge({}, key, encoded).ok());
+	REQUIRE(db->Merge({}, key, encoded).ok());
+	REQUIRE(db->Put({}, "payload", std::string(1ULL << 20, 'x')).ok());
+	auto admitted = native->TryAdmitWrite(64, 1);
+	REQUIRE(admitted.ok());
+	auto lane = native->TryAcquireMerge();
+	REQUIRE(lane);
+	observed->entered.store(false);
+	rocksdb::Status flushed, written;
+	std::atomic<bool> flush_done {false}, write_done {false};
+	std::thread flush([&] {
+		flushed = db->Flush(rocksdb::FlushOptions {});
+		flush_done.store(true);
+	});
+	auto wait = [](const std::function<bool()> &ready) {
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+		while (!ready() && std::chrono::steady_clock::now() < deadline) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		return ready();
+	};
+	const bool callback_entered = wait([&] { return observed->entered.load(); });
+	const bool flush_waiting = !flush_done.load();
+	auto wbm = native->write_buffer_manager();
+	const auto original_limit = wbm->buffer_size();
+	// Introduce pressure after admission without fabricating memtable charges.
+	const auto pressured_limit = wbm->memory_usage() / 2;
+	wbm->SetBufferSize(pressured_limit ? pressured_limit : 1);
+	std::thread write([&] {
+		written = db->Put(migration::ForegroundWriteOptions(true), "committed", "value");
+		write_done.store(true);
+	});
+	const bool stalled = wait([&] { return wbm->IsStallActive() || write_done.load(); });
+	const bool write_waiting = wbm->IsStallActive() && !write_done.load();
+	// Always break both waits before assertions or joining the workers.
+	lane.reset();
+	const bool progressed = wait([&] { return flush_done.load() && write_done.load(); });
+	wbm->SetBufferSize(original_limit);
+	flush.join();
+	write.join();
+	REQUIRE(callback_entered);
+	REQUIRE(flush_waiting);
+	REQUIRE(stalled);
+	REQUIRE(write_waiting);
+	REQUIRE(progressed);
+	REQUIRE(flushed.ok());
+	REQUIRE(written.ok());
+	std::string value;
+	REQUIRE(db->Get({}, key, &value).ok());
+	auto result = codec::DecodeDeleteBitmap(value, 7, 65536);
+	REQUIRE(result.ok());
+	REQUIRE(result.value().cardinality() == 2);
+	REQUIRE(db->Get({}, "committed", &value).ok());
+	REQUIRE(value == "value");
+	REQUIRE(native->stats().active_merges == 0);
+}

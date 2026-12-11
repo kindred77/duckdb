@@ -35,6 +35,7 @@ public:
 	shared_ptr<StorageSnapshot> ReadView(const shared_ptr<StorageTransaction> &owner);
 	void RefreshReadView(const shared_ptr<StorageTransaction> &owner);
 	void StatementEnd(ClientContext &context, optional_ptr<ErrorData> error) override;
+	optional_idx TakeCommitDeadline();
 	void OnTaskStart(Context &context) override;
 	void OnTaskStop(Context &context) override;
 	shared_ptr<StorageTransaction> storage;
@@ -45,6 +46,7 @@ private:
 		shared_ptr<StorageTransaction> owner;
 		shared_ptr<StorageSnapshot> snapshot;
 	};
+	optional_idx commit_deadline;
 	unique_ptr<StorageReservation> read_metadata;
 	vector<ReadEntry> reads;
 	unique_ptr<RocksWriteLease> writer;

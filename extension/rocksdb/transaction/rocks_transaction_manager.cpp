@@ -1,5 +1,7 @@
 #include "duckdb/rocksdb/rocks_transaction_manager.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/rocksdb/rocks_statement.hpp"
+#include <chrono>
 
 namespace duckdb {
 namespace rocks_storage {
@@ -39,6 +41,7 @@ ErrorData RocksTransactionManager::CommitTransaction(ClientContext &context, Tra
 			storage.FinishRead();
 			return {};
 		}
+		const auto deadline = owner->Statement(context)->TakeCommitDeadline();
 		if (owner->IsReadOnly()) {
 			throw InternalException("Rocks transaction contains writes without native modification registration");
 		}
@@ -52,7 +55,17 @@ ErrorData RocksTransactionManager::CommitTransaction(ClientContext &context, Tra
 		                                         "); reopen the catalog and resolve its receipt before retrying");
 		unknown.SetExtraInfo("transaction_id", id);
 		unknown.SetExtraInfo("commit_state", "UNKNOWN");
-		const auto outcome = storage.Commit(*prepared, {}, [&] { context.InterruptCheck(); });
+		const auto outcome = storage.Commit(*prepared, {}, [&] {
+			context.InterruptCheck();
+			if (deadline.IsValid()) {
+				const auto now = NumericCast<idx_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+				                                        std::chrono::steady_clock::now().time_since_epoch())
+				                                        .count());
+				if (now >= deadline.GetIndex()) {
+					throw InterruptException(ClientContext::QUERY_DEADLINE_ERROR);
+				}
+			}
+		});
 		if (outcome.state == CommitState::COMMITTED) {
 			return {};
 		}

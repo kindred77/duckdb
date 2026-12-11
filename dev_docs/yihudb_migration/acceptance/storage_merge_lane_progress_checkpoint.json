@@ -1,0 +1,73 @@
+{
+  "date": "2026-12-11",
+  "kind": "native-boundary-characterization-not-fix",
+  "base_commit": "758244b8cd55be2633552d98917361547c987dd3",
+  "build_failure": {
+    "exit_code": 2,
+    "elapsed_seconds": 26.80739520001225
+  },
+  "build_success": {
+    "exit_code": 0,
+    "elapsed_seconds": 79.40152159985155
+  },
+  "runs": {
+    "merge_lane_probe_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "30",
+          "--fail-require-skip",
+          "[rocks_merge_lane_progress_probe]"
+        ],
+        "exit_code": 0
+      },
+      "passed": 1,
+      "skipped": 0,
+      "log_sha256": "930e6f5920bdfdf0ba901b0b70b0c38b19e6a5bb55d62743d2930ffa573ca7d9"
+    },
+    "merge_lane_adjacent_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_merge_lane_progress_probe]",
+          "[rocks_native_resources_migration]",
+          "[rocks_bitmap_merge_migration]",
+          "[rocks_pending_native_capacity]",
+          "[rocks_base_background_lane]",
+          "[rocks_base_background_discovery]",
+          "[rocks_pending_pressure_hard_background]",
+          "[rocks_scan_analyzed_statistics]",
+          "test/sql/rocksdb/transactions.test",
+          "test/sql/rocksdb/dml.test"
+        ],
+        "exit_code": 0
+      },
+      "passed": 13,
+      "skipped": 0,
+      "log_sha256": "8a3449a48512374f8ca593760c0f98c83cfdd5db5ed258a3abb00ff38d60b7e1"
+    }
+  },
+  "limitations": [
+    "WBM pressure introduced using SetBufferSize over real memtables after original native admission",
+    "External held lease models the existing BaseMaintenance Run lifetime; automatic worker end-to-end reproduction remains open",
+    "No production lease lifecycle or capacity policy changed",
+    "No full-domain, sanitizer, Linux, scale or replication acceptance"
+  ],
+  "source_sha256": {
+    "test/rocksdb/test_native_resources.cpp": "2fe9a940217aa1729a49a4f78b50b8260c3171378b3d3f6c4167fa0d7560ec7d",
+    "src/optimizer/cbo/native_operator_view.cpp": "f143b30c1141ca4becdb7def7d93e620099c3199b41ef702ec62a7ba421b575c",
+    "extension/rocksdb/storage/base_maintenance.cpp": "1dbbbdc3e7381434105f0708cf1a4946df0baadea49712e44cbef2527beadbee",
+    "extension/rocksdb/storage/native_resources.h": "7ea9fa2e8b85e2554655a0aaf800810e61303e7228090ee5c7716344b2bd6259",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "46261f652dc192ff2b3dc6d8892ecb6b139e738190663c3adf23c4b51611c586"
+  }
+}
