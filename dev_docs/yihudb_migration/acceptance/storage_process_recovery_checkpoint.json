@@ -307,5 +307,352 @@
     "No production C++ change, new storage authority, resource policy or format",
     "Native Windows CLI verified; POSIX script branch not Linux acceptance",
     "No replication, full storage/CBO, sanitizer, throughput or TB-scale run"
-  ]
+  ],
+  "integration": {
+    "commit": "420754a32bc",
+    "reviewed_remote": "b2ab85669d9",
+    "remote_scope": "CBO opaque native fragment input representation and its tests/evidence; no storage or agent policy overlap",
+    "build": {
+      "id": "process_recovery_integration_build_20261211a",
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 73.5383955000434
+      }
+    },
+    "recovery": {
+      "run_directory": ".superpowers\\sdd\\storage_s2_s3\\runs\\process_recovery_private_view_integration_20261211a",
+      "result_sha256": "b278073aa9f68df057380b2dcebb0aed2b9ed4be8467e254b26411c13b771a48",
+      "inputs_sha256": {
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe": "16a4ef57249a6e5ab0913d34e0de2423ff55c1a4bde4b7960e1d21cace9e20c1",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\rocksdb\\rocksdb.duckdb_extension": "e71abb7cf54edd1bff257ba89b1d9be1916f17c4cdaadeb89ca0c76d92adef40",
+        "D:\\mywork\\projects\\cpp\\duckdb\\scripts\\ci\\run_rocksdb_process_recovery.py": "3c955226593f66b368eb32faa9262d5bc2b70c54fa1bfe9ee1ec3f3827ba5021",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\src\\duckdb.dll": "db61570ab0dc4a4e6685e776d9531d5284b8cd26403077173ca298e13a23a6fe"
+      },
+      "inputs_unchanged_verified": true,
+      "elapsed_seconds": 4.247487300075591,
+      "invocation": [
+        "scripts/ci/run_rocksdb_process_recovery.py",
+        "--duckdb",
+        "build/yihudb-migration-release/duckdb.exe",
+        "--extension",
+        "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension",
+        "--output-dir",
+        ".superpowers/sdd/storage_s2_s3/runs/process_recovery_private_view_integration_20261211a"
+      ],
+      "cases": {
+        "pending": {
+          "status": "PASS",
+          "writer": {
+            "command": [
+              "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+              "-unsigned",
+              "-batch",
+              "-bail",
+              "-csv",
+              "-noheader"
+            ],
+            "pid": 387312,
+            "sql": "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\process_recovery_private_view_integration_20261211a\\pending\\writer.sql",
+            "live_before_kill": true,
+            "exit_code": 1,
+            "termination": "subprocess.Popen.kill"
+          },
+          "checkpoint": "acknowledged_commit",
+          "private_view_before_kill": null,
+          "base_before_kill": {},
+          "probes": [
+            {
+              "name": "recover_rows",
+              "pid": 398960,
+              "exit_code": 0,
+              "expected_error": null,
+              "verified_rows": 3,
+              "csv_sha256": "ee2cb0fb201933421baec24b0b77f4e871cbd2079038f463745519001a159062"
+            },
+            {
+              "name": "recover_payload",
+              "pid": 395788,
+              "exit_code": 0,
+              "expected_error": null,
+              "verified_rows": 1,
+              "csv_sha256": "0b2b05b88746ba9d3225dee1486a3367b3c8fdbbb121dc498197b549201ca150"
+            },
+            {
+              "name": "duplicate_pk",
+              "pid": 398512,
+              "exit_code": 1,
+              "expected_error": "Duplicate storage primary key",
+              "verified_rows": null,
+              "csv_sha256": null
+            },
+            {
+              "name": "reuse_private_pk",
+              "pid": 396108,
+              "exit_code": 0,
+              "expected_error": null,
+              "verified_rows": 1,
+              "csv_sha256": "a362770a66ff9b09847984e7aafc89ad90505a6749e4ca12bf0e8ab0e7ca411c"
+            }
+          ]
+        },
+        "pending_private_tail": {
+          "status": "PASS",
+          "writer": {
+            "command": [
+              "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+              "-unsigned",
+              "-batch",
+              "-bail",
+              "-csv",
+              "-noheader"
+            ],
+            "pid": 398248,
+            "sql": "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\process_recovery_private_view_integration_20261211a\\pending_private_tail\\writer.sql",
+            "live_before_kill": true,
+            "exit_code": 1,
+            "termination": "subprocess.Popen.kill"
+          },
+          "checkpoint": "private_tail",
+          "private_view_before_kill": "1,1,0",
+          "base_before_kill": {},
+          "probes": [
+            {
+              "name": "recover_rows",
+              "pid": 397860,
+              "exit_code": 0,
+              "expected_error": null,
+              "verified_rows": 3,
+              "csv_sha256": "ee2cb0fb201933421baec24b0b77f4e871cbd2079038f463745519001a159062"
+            },
+            {
+              "name": "recover_payload",
+              "pid": 397948,
+              "exit_code": 0,
+              "expected_error": null,
+              "verified_rows": 1,
+              "csv_sha256": "0b2b05b88746ba9d3225dee1486a3367b3c8fdbbb121dc498197b549201ca150"
+            },
+            {
+              "name": "duplicate_pk",
+              "pid": 396620,
+              "exit_code": 1,
+              "expected_error": "Duplicate storage primary key",
+              "verified_rows": null,
+              "csv_sha256": null
+            },
+            {
+              "name": "reuse_private_pk",
+              "pid": 399048,
+              "exit_code": 0,
+              "expected_error": null,
+              "verified_rows": 1,
+              "csv_sha256": "a362770a66ff9b09847984e7aafc89ad90505a6749e4ca12bf0e8ab0e7ca411c"
+            }
+          ]
+        },
+        "mixed": {
+          "status": "PASS",
+          "writer": {
+            "command": [
+              "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+              "-unsigned",
+              "-batch",
+              "-bail",
+              "-csv",
+              "-noheader"
+            ],
+            "pid": 399016,
+            "sql": "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\process_recovery_private_view_integration_20261211a\\mixed\\writer.sql",
+            "live_before_kill": true,
+            "exit_code": 1,
+            "termination": "subprocess.Popen.kill"
+          },
+          "checkpoint": "acknowledged_commit",
+          "private_view_before_kill": null,
+          "base_before_kill": {
+            "base\\0000000000000083.yhb": "695fc4ae026e647a34610c0c343c6ca53c0c642e4a9ac36c8b9fb207f7ab9fbb"
+          },
+          "probes": [
+            {
+              "name": "required_base_missing",
+              "pid": 391380,
+              "exit_code": 1,
+              "expected_error": ".yhb",
+              "verified_rows": null,
+              "csv_sha256": null
+            },
+            {
+              "name": "recover_rows",
+              "pid": 398848,
+              "exit_code": 0,
+              "expected_error": null,
+              "verified_rows": 128,
+              "csv_sha256": "981354fd4a49c28b74435d91bf46c155af25b0bec8c27be11104c927f7812f00"
+            },
+            {
+              "name": "recover_payload",
+              "pid": 393524,
+              "exit_code": 0,
+              "expected_error": null,
+              "verified_rows": 1,
+              "csv_sha256": "f3f44be0deb23262c89df5c47641b89ec42eaa4c7d2e449cdd58b67618721572"
+            },
+            {
+              "name": "recover_pending_payload",
+              "pid": 397452,
+              "exit_code": 0,
+              "expected_error": null,
+              "verified_rows": 1,
+              "csv_sha256": "bc2d901b7d0a8558810c4f24b4cf8ae94efb29e3e4d10f4349a3b1e63ef96e7d"
+            },
+            {
+              "name": "duplicate_pk",
+              "pid": 399148,
+              "exit_code": 1,
+              "expected_error": "Duplicate storage primary key",
+              "verified_rows": null,
+              "csv_sha256": null
+            },
+            {
+              "name": "reuse_deleted_pk",
+              "pid": 393864,
+              "exit_code": 0,
+              "expected_error": null,
+              "verified_rows": 1,
+              "csv_sha256": "d64600d1d6996af3569daf3d71e02e2b6fa64de8ce320b39729d77681fd5c3d0"
+            },
+            {
+              "name": "reuse_private_pk",
+              "pid": 398728,
+              "exit_code": 0,
+              "expected_error": null,
+              "verified_rows": 1,
+              "csv_sha256": "a362770a66ff9b09847984e7aafc89ad90505a6749e4ca12bf0e8ab0e7ca411c"
+            }
+          ]
+        },
+        "mixed_private_tail": {
+          "status": "PASS",
+          "writer": {
+            "command": [
+              "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+              "-unsigned",
+              "-batch",
+              "-bail",
+              "-csv",
+              "-noheader"
+            ],
+            "pid": 397592,
+            "sql": "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\process_recovery_private_view_integration_20261211a\\mixed_private_tail\\writer.sql",
+            "live_before_kill": true,
+            "exit_code": 1,
+            "termination": "subprocess.Popen.kill"
+          },
+          "checkpoint": "private_tail",
+          "private_view_before_kill": "1,1,0",
+          "base_before_kill": {
+            "base\\0000000000000083.yhb": "695fc4ae026e647a34610c0c343c6ca53c0c642e4a9ac36c8b9fb207f7ab9fbb"
+          },
+          "probes": [
+            {
+              "name": "required_base_missing",
+              "pid": 393532,
+              "exit_code": 1,
+              "expected_error": ".yhb",
+              "verified_rows": null,
+              "csv_sha256": null
+            },
+            {
+              "name": "recover_rows",
+              "pid": 399244,
+              "exit_code": 0,
+              "expected_error": null,
+              "verified_rows": 128,
+              "csv_sha256": "981354fd4a49c28b74435d91bf46c155af25b0bec8c27be11104c927f7812f00"
+            },
+            {
+              "name": "recover_payload",
+              "pid": 394736,
+              "exit_code": 0,
+              "expected_error": null,
+              "verified_rows": 1,
+              "csv_sha256": "f3f44be0deb23262c89df5c47641b89ec42eaa4c7d2e449cdd58b67618721572"
+            },
+            {
+              "name": "recover_pending_payload",
+              "pid": 388688,
+              "exit_code": 0,
+              "expected_error": null,
+              "verified_rows": 1,
+              "csv_sha256": "bc2d901b7d0a8558810c4f24b4cf8ae94efb29e3e4d10f4349a3b1e63ef96e7d"
+            },
+            {
+              "name": "duplicate_pk",
+              "pid": 398084,
+              "exit_code": 1,
+              "expected_error": "Duplicate storage primary key",
+              "verified_rows": null,
+              "csv_sha256": null
+            },
+            {
+              "name": "reuse_deleted_pk",
+              "pid": 396832,
+              "exit_code": 0,
+              "expected_error": null,
+              "verified_rows": 1,
+              "csv_sha256": "d64600d1d6996af3569daf3d71e02e2b6fa64de8ce320b39729d77681fd5c3d0"
+            },
+            {
+              "name": "reuse_private_pk",
+              "pid": 399340,
+              "exit_code": 0,
+              "expected_error": null,
+              "verified_rows": 1,
+              "csv_sha256": "a362770a66ff9b09847984e7aafc89ad90505a6749e4ca12bf0e8ab0e7ca411c"
+            }
+          ]
+        }
+      }
+    },
+    "sql": {
+      "id": "process_recovery_sql_integration_20261211a",
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_scan_analyzed_statistics]",
+          "[rocks_pending_pressure_sql_interrupt]",
+          "test/sql/rocksdb/scan.test",
+          "test/sql/rocksdb/transactions.test",
+          "test/sql/rocksdb/dml.test"
+        ],
+        "exit_code": 0
+      },
+      "passed": 5,
+      "skipped": 0,
+      "log_sha256": "90e8f2944366859d4b052588051bc20a0215cba3e542c8c188f91e305ecc818b"
+    },
+    "scope": "Post-merge recovery matrix; strengthened read-own-writes private checkpoint prompted one rerun of the matrix only, not the unchanged SQL tests or full domain"
+  }
 }

@@ -185,9 +185,13 @@ def run_case(args, name):
             writer.send(
                 "BEGIN;\nINSERT INTO r.main.t VALUES (999,12345,'uncommitted');\n"
                 "UPDATE r.main.t SET value=12345 WHERE id=1;\nDELETE FROM r.main.t WHERE id=3;\n"
-                + checkpoint(private_marker, "private")
+                "COPY (SELECT "
+                "(SELECT count(*) FROM r.main.t WHERE id=999 AND value=12345 AND payload='uncommitted'),"
+                "(SELECT count(*) FROM r.main.t WHERE id=1 AND value=12345),"
+                "(SELECT count(*) FROM r.main.t WHERE id=3)) "
+                f"TO {sql_string(private_marker.as_posix())} (FORMAT CSV, HEADER false);"
             )
-            writer.wait_marker(private_marker, "private")
+            writer.wait_marker(private_marker, "1,1,0")
         writer.kill_live()
         result = {
             "writer": writer.record,
@@ -195,6 +199,8 @@ def run_case(args, name):
             "base_before_kill": initial_files,
             "probes": [],
         }
+        if private_tail:
+            result["private_view_before_kill"] = private_marker.read_text(encoding="utf-8").strip()
         (directory / "crash.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     if base_files(root) != initial_files:
         raise AssertionError("Base objects changed across the forced exit")
@@ -206,7 +212,9 @@ def run_case(args, name):
         required.rename(held)
         try:
             result["probes"].append(
-                probe(args, directory, root, "required_base_missing", query="SELECT * FROM r.main.t", error=".yhb")
+                probe(
+                    args, directory, root, "required_base_missing", query="SELECT id,value FROM r.main.t", error=".yhb"
+                )
             )
         finally:
             held.rename(required)
