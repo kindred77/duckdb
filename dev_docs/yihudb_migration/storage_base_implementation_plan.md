@@ -445,7 +445,7 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 - [x] 原4MiB目录内支持已验证新几何点，按capacity/编码暂存/排序范围计量，保持原Base2与投影失败释放；见storage_rg_geometry_capacity_checkpoint.json。
 - [ ] 用户已确认每任务维护写膨胀默认1GiB、可配置，沿原NativeResources/宿主及原公式按需准入，原Native普通128MiB不改；先核对原merge lease/bitmap回调/WBM低并发生命周期，再实施及验证精确上限、宿主拒绝与释放、普通写隔离和真实WAL两窗口。完整524,288行RG重写真实反例必须转为持久发布/重开GREEN，创建默认及其他容量/故障覆盖仍未完成。P0/P1继续，不重复资源复用选型。
 
-- [ ] T7????????????WBM/bitmap???Base???????merge_lanes=1???memtable flush/stall???WAL???????????????????????????????????????????????????
+- [ ] T7针对性进展审计：沿原WBM/bitmap回调和Base维护入口，在merge_lanes=1下验证真实memtable flush/stall及同步WAL交织，确认不等待自身持有的租约；目前仅静态疑点，不记为已复现缺陷，不重开资源复用框架选型。
 
 2026-12-11 全领域本次实际结果346项通过/1项失败/0跳过（129秒），冻结源码与六产物核对一致。唯一失败为旧私有pending测试手工构造PreparedWriteBatch，未像生产PrepareCommit一样预留新增准入scope向量；审计BuildPreparedBatch仅生产入口和该手工夹具两处调用，生产已正确传入原tablet_heads数量。现夹具补同生产容量与计费，不修改生产代码或放宽校验；按预声明只重跑失败夹具、簿记及硬水位相邻。其他346项生产源码/输入证据继续有效，不因测试bundle重链接机械重跑全域；不得将本次原full记作347全绿。
 
