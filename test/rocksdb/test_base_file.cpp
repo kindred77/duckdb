@@ -911,3 +911,49 @@ TEST_CASE("Base writer budget failures invalidate the private file and never lea
 		REQUIRE(manager.GetUsedMemory() == baseline);
 	}
 }
+
+TEST_CASE("One wide new RG fits the unchanged Base directory budget", "[rocks_rg_geometry_directory]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("rg-geometry-directory");
+	fs.CreateDirectory(root);
+	vector<BaseColumnSpec> columns;
+	vector<LogicalType> types;
+	for (uint32_t column = 0; column < 64; ++column) {
+		columns.push_back({column + 1, LogicalType::BIGINT});
+		types.push_back(LogicalType::BIGINT);
+	}
+	DataChunk rows;
+	rows.Initialize(manager.GetBufferAllocator(), types, 1024);
+	for (idx_t column = 0; column < rows.ColumnCount(); ++column) {
+		auto values = FlatVector::Writer<int64_t>(rows.data[column], 1024);
+		for (idx_t i = 0; i < 1024; ++i) {
+			values.WriteValue(int64_t(column * 1000000 + i));
+		}
+	}
+	rows.SetChildCardinality(1024);
+	BaseFileOptions options;
+	options.compress_pages = false;
+	BaseSegmentWriter writer(fs, manager, root, {1, 1, 1, 1, 1}, columns, options);
+	idx_t appended = 0;
+	while (appended < 524288 && uint64_t(appended / 1024) * 64 * (1024 * 8 + 64) < 128ULL << 20) {
+		CAPTURE(appended);
+		writer.Append(rows);
+		appended += rows.size();
+	}
+	REQUIRE(appended > 250000);
+	auto prepared = writer.Finish();
+	BaseSegmentReader reader(fs, manager, root, prepared.Reference(), {1, appended, 0}, columns, options);
+	DataChunk result;
+	reader.ReadRange(appended - 1, 1, result);
+	REQUIRE(result.GetValue(63, 0).GetValue<int64_t>() == 63001023);
+	const auto used = manager.GetUsedMemory();
+	auto small = options;
+	small.max_metadata_bytes = 256ULL << 10;
+	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, prepared.Reference(), {1, appended, 0}, columns, small));
+	REQUIRE(manager.GetUsedMemory() == used);
+	BaseSegmentReader projected(fs, manager, root, prepared.Reference(), {1, appended, 0}, {columns.back()}, small);
+	projected.ReadRange(1024, 1, result);
+	REQUIRE(result.GetValue(0, 0).GetValue<int64_t>() == 63000000);
+}

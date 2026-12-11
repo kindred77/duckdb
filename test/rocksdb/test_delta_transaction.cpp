@@ -9131,7 +9131,7 @@ TEST_CASE("Base flush and L0 relocation close at the existing directory budget b
 	const auto result = relocation ? maintain->StageDueL0BaseRelocation(table, 1, limits)
 	                               : maintain->StageBaseFlush(table, 1, groups, limits);
 	REQUIRE(result.row_groups == 3);
-	REQUIRE(result.files == 3);
+	REQUIRE(result.files == 2);
 	maintain->FinishStatement();
 	REQUIRE(Commit(*maintain).state == CommitState::COMMITTED);
 	auto view = domain.CaptureSnapshot();
@@ -9141,4 +9141,60 @@ TEST_CASE("Base flush and L0 relocation close at the existing directory budget b
 		REQUIRE(view->GetBaseFileState(view->BaseFiles(table, 1, group).at(0), 1)->level ==
 		        (relocation ? BaseFileLevel::L1 : BaseFileLevel::L0));
 	}
+}
+
+TEST_CASE("Configured524288 row RG remains intact when original Native capacity refuses its complete PK rewrite",
+          "[rocks_rg_geometry_rewrite]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 524288;
+	options.rowgroup_max_bytes = 128ULL << 20;
+	StorageDomain domain(fs, manager, TestCreatePath("rg-geometry-rewrite"), 1, options);
+	const auto table = Seed(domain);
+	for (idx_t first = 0; first < 524288; first += 8192) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk rows;
+		rows.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT}, 8192);
+		{
+			auto keys = FlatVector::Writer<int64_t>(rows.data[0], 8192);
+			auto values = FlatVector::Writer<int64_t>(rows.data[1], 8192);
+			for (idx_t i = 0; i < 8192; ++i) {
+				keys.WriteValue(int64_t(first + i));
+				values.WriteValue(int64_t(first + i));
+			}
+		}
+		rows.SetChildCardinality(8192);
+		insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	REQUIRE(domain.CaptureSnapshot()->RowGroup(table, 1, 1).row_count == 524288);
+	FlushBase(domain, table, 1, 1);
+	const auto original = domain.CaptureSnapshot()->BaseFiles(table, 1, 1).at(0);
+	auto rewrite = domain.Begin();
+	rewrite->BeginStatement();
+	const auto stats = rewrite->StageCompaction(table, 1, 1, CompactionOptions {CompactionMode::kRewriteRows});
+	CAPTURE(stats.input_rows, stats.output_rows, stats.input_bytes);
+	rewrite->FinishStatement();
+	auto prepared = rewrite->PrepareCommit();
+	const auto metrics = prepared->Metrics();
+	CAPTURE(metrics.mutation_count, metrics.serialized_bytes, metrics.native_buffer_capacity, metrics.reserved_bytes);
+	REQUIRE(metrics.mutation_count >= 524288);
+	REQUIRE(metrics.serialized_bytes <= CompactionOptions {}.max_write_batch_bytes);
+	const auto attempts = domain.Metrics().write_attempts;
+	REQUIRE_THROWS_MATCHES(rewrite->Commit(*prepared), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("write capacity exceeded")));
+	REQUIRE_FALSE(domain.NeedsRecovery());
+	REQUIRE(domain.Metrics().write_attempts == attempts);
+	prepared.reset();
+	rewrite->Rollback();
+	rewrite.reset();
+	auto current = domain.CaptureSnapshot();
+	REQUIRE(current->BaseFiles(table, 1, 1).at(0) == original);
+	REQUIRE(current->RowGroups(table, 1).size() == 1);
+	REQUIRE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(524287)))->location.row_group_id == 1);
+	REQUIRE(current->Read(table, 1, 1, 524287, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 524287);
 }

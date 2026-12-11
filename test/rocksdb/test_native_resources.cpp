@@ -1205,3 +1205,38 @@ TEST_CASE("Original maintenance producer merges healthy L0 scopes with no async 
 	REQUIRE(native->stats().active_merges == 0);
 	REQUIRE(native->stats().active_iterators == 0);
 }
+
+TEST_CASE("Original bitmap codec and catalog merge accept the new RG row domain above the debt trigger",
+          "[rocks_rg_geometry_bitmap]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	DeleteBitmap bitmap(1, 524288);
+	std::vector<uint32_t> deleted;
+	for (uint32_t row = 0; row < 524288; row += 2) {
+		deleted.push_back(row);
+	}
+	REQUIRE(bitmap.AddDeleted(deleted).ok());
+	const auto encoded = codec::EncodeDeleteBitmap(bitmap);
+	REQUIRE(encoded.size() > StorageOptions {}.bitmap_merge_max_bytes);
+	const auto root = TestCreatePath("rg-geometry-bitmap");
+	{
+		DomainCore core(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		rocksdb::WriteBatch batch;
+		REQUIRE(batch.Merge(BitmapKey(1, 1, 1, 1), encoded).ok());
+		REQUIRE(core.Write(batch).ok());
+		const auto merged = core.GetRequired({}, BitmapKey(1, 1, 1, 1));
+		auto restored = codec::DecodeDeleteBitmap(merged, 1, 524288);
+		REQUIRE(restored.ok());
+		REQUIRE(restored.value().cardinality() == 262144);
+		REQUIRE(restored.value().Contains(524286));
+		REQUIRE_FALSE(restored.value().Contains(524287));
+	}
+	StorageOptions options;
+	options.read_only = true;
+	DomainCore reopened(fs, manager, root, 1, options, NativeDeltaOptions {});
+	auto restored = codec::DecodeDeleteBitmap(reopened.GetRequired({}, BitmapKey(1, 1, 1, 1)), 1, 524288);
+	REQUIRE(restored.ok());
+	REQUIRE(restored.value().cardinality() == 262144);
+}

@@ -1,0 +1,281 @@
+{
+  "date": "2026-12-11",
+  "status": "Original4MiB Base directory ownership adaptation verified; new bitmap row domain verified; actual524288-row PK rewrite publication remains refused by unchanged ordinary Native admission, pending requested user decision; new RG defaults and P0/P1 remain incomplete",
+  "freeze": {
+    "head": "b36227f08a128346e8068caa557a4b46a63c18b1",
+    "sources": {
+      "extension/rocksdb/io/base_file.cpp": "e1d891fe769ea0eabfeffce5646b6f5ee351e019e6a119c25a21e831a8d951d8",
+      "test/rocksdb/test_base_file.cpp": "a766cdb2d88ebc6feb17d1fd6b6d03fe9736fac12579c4d5b25ef9e6669454e0",
+      "test/rocksdb/test_delta_transaction.cpp": "dd8a7105f5df80f5ca108e922e097aa384a24ea6eec59ed27a4a19fac161c4ce",
+      "test/rocksdb/test_native_resources.cpp": "9d5e360fc4b194a9d9c4af1674ad6adb3ac30f55719e6dc760c902649947a904",
+      "src/optimizer/cbo/physical_candidate.cpp": "f1a316e575d75feb1c5aaf167ba8718ec6d8dfa65a76147d76f8b2d8266e485d",
+      "src/optimizer/cbo/search_engine.cpp": "1f0b1edee2b7076b36be138335a5e986e73a06f14f56169d506b4e9595e62d2a"
+    },
+    "artifacts": {
+      "build/yihudb-migration-release/src/duckdb.dll": "4019aba7ea593782875aa256388d862373254d83eeb853bf34c5366838aaeb2c",
+      "build/yihudb-migration-release/duckdb.exe": "016e93d538fa58709e731e6246f81b27e620bc762dec5328cd3af0f41f687af1",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "5c33c7bf005e1017e13e5700d6f9abd305b1263eb1b57c9c3ea57117a72a9872",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "cee69a09e838edf04744d81a72294c26266a84c7a9f12918fccfa02576f4b86c",
+      "build/yihudb-migration-release/program/dbclient/dbclient.exe": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+      "build/yihudb-migration-release/program/dbserver/dbserver.exe": "3be04573e694bc8a4897ab4ff8c78270b5ec14f6db505ce0b00b3161d187bf7f"
+    }
+  },
+  "freeze_verified_after_tests": true,
+  "builds": {
+    "rg_geometry_probe_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 34.93161279987544
+      },
+      "log_sha256": "54119860e124f0d81a96fcd2930cc3e3ee048341b919fac29cbc76fbd9017408"
+    },
+    "rg_geometry_directory_green_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 35.384617999894544
+      },
+      "log_sha256": "a4ea47ee72b16b960a29b47faf7e3d023447e3f2ed814d746820e329ac5b250d"
+    },
+    "rg_geometry_directory_green_build_02": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 32.45620959997177
+      },
+      "log_sha256": "0ab60823a8f13565a3c1f2078ce86a0db7a5404d2ac5793df53dbbd352f15f0e"
+    },
+    "rg_geometry_directory_final_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 13.245080000022426
+      },
+      "log_sha256": "72795a2cc981431267749e85e3e6bf85b79223ab6c27c5f901d9fa6fcd70b67e"
+    },
+    "rg_geometry_integration_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 75.32204469991848
+      },
+      "log_sha256": "e78ba0899ba83b34147e666390b00cce7360a0203fbf6948bd44a38089bccfff"
+    }
+  },
+  "tests": {
+    "rg_geometry_probe_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_rg_geometry_rewrite]",
+          "[rocks_rg_geometry_directory]",
+          "[rocks_rg_geometry_bitmap]"
+        ],
+        "exit_code": 1
+      },
+      "summary": "ran tests: 1 passed, 2 failed, 0 skipped in 6s",
+      "log_sha256": "9b6dfa1d7159f91e267083d27e8511a83597c958efcb5288ffa4d0f0fd9f6764"
+    },
+    "rg_geometry_directory_green_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_rg_geometry_rewrite]",
+          "[rocks_rg_geometry_directory]",
+          "[rocks_rg_geometry_bitmap]",
+          "[rocks_base_size]",
+          "[rocks_base_groups]",
+          "[rocks_base_packing_directory]"
+        ],
+        "exit_code": 1
+      },
+      "summary": "ran tests: 7 passed, 1 failed, 0 skipped in 7s",
+      "log_sha256": "3d760bcba7e5680297f9058a7f18121b536bb0c788be49557d9d637f84613e30"
+    },
+    "rg_geometry_directory_final_direct_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_rg_geometry_rewrite]",
+          "[rocks_rg_geometry_directory]",
+          "[rocks_rg_geometry_bitmap]",
+          "[rocks_base_packing_directory]"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 4 passed, 0 skipped in 7s",
+      "log_sha256": "e3c914adfb02e75beb8696dd9f15067b32cb78c205107653118be71a42f31973"
+    },
+    "rg_geometry_directory_adjacent_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base]",
+          "[rocks_base_admission]",
+          "[rocks_base_directory_proof]",
+          "[rocks_base_group_admission]",
+          "[rocks_base_group_scale]",
+          "[rocks_base_groups]",
+          "[rocks_base_scope_input]",
+          "[rocks_base_shared_metadata]",
+          "[rocks_base_size]",
+          "[rocks_base_flush_groups]",
+          "[rocks_base_relocation]",
+          "[rocks_maintenance_output_budget]",
+          "[rocks_maintenance_output_guards]",
+          "[rocks_rewrite_file_packing]",
+          "[rocks_wal_fault]"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 32 passed, 0 skipped in 7s",
+      "log_sha256": "68973da0d068a3c0cc78c7e64b5e2299c519784a2bd1b59625f60539c8b220c3"
+    },
+    "rg_geometry_integration_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_rg_geometry_rewrite]",
+          "[rocks_rg_geometry_directory]",
+          "[rocks_rg_geometry_bitmap]",
+          "[rocks_base_packing_directory]",
+          "test/optimizer/cbo/native_grouped_distinct.test",
+          "test/optimizer/cbo/native_ungrouped_distinct.test"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 6 passed, 0 skipped in 8s",
+      "log_sha256": "155e66c4dbc8c9d2dd34385ddeaea4177f67601fed7216faa071e8f8b7f9b043"
+    },
+    "rg_geometry_full_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "cpp:yihudb_rocks_tests:*",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 342 passed, 0 skipped in 130s",
+      "log_sha256": "fad83ddf3f82bfbf76fd0fa495a82eb45c4d45bf3294c26ff90418d1d79d1513"
+    }
+  },
+  "capacity_probe": {
+    "rowgroup_rows": 524288,
+    "small_transactions": 64,
+    "rows_per_transaction": 8192,
+    "rewrite_input_rows": 524288,
+    "rewrite_output_rows": 524288,
+    "rewrite_input_bytes": 4294289,
+    "publication_records": 525334,
+    "serialized_bytes": 26434728,
+    "native_buffer_capacity": 30572074,
+    "prepared_reserved_bytes": 30573098,
+    "original_write_expansion_estimate_bytes": 733869696,
+    "ordinary_headroom_bytes": 134217728,
+    "failure": "Rocks native write capacity exceeded: native write expansion exceeds headroom",
+    "publication_state": "Original publication rejected before WAL append, write_attempts unchanged, no UNKNOWN, original RG/PK/data preserved after rollback",
+    "decision": "Asked once asynchronously: maintenance writes holding original merge lease use original expansion formula and same host/NativeResources authority on demand, proposed configurable1GiB/task ceiling; ordinary frontend128MiB, workspace1GiB, write batch128MiB, WBM/atomic publication unchanged. No answer received; not implemented."
+  },
+  "review": {
+    "directory": "Same original4MiB budget and Base2 bytes; writer charges capacity before reserve while old and new vectors coexist, explicitly admits bounded serialization scratch and releases only after owners die; reader reserves authenticated page counts in original directory traversal and charges sort ranges/raw metadata. Old coarse512byte page token removed; no extra root pass or parallel format",
+    "packing": "CanStartRowGroup uses the same vector-growth/encoding bound. Existing8KiB small test now legally packs2RG/file and yields2 files instead of3; bytes/complete-RG boundaries unchanged",
+    "geometry_test_scope": "Standalone64-column BIGINT directory case writes261120 rows, full projection succeeds with original4MiB;256KiB full projection refuses/releases, narrow projection succeeds. This is directory capacity evidence, not whole product RG acceptance or a performance claim",
+    "bitmap": "524288 row domain with262144 alternating deleted positions yields a portable record above64KiB; original catalog merge and read-only reopen pass.64KiB remains operand debt materialization trigger, not final bitmap ceiling",
+    "native_characterization": "Full actual native rewrite completes planning/files/preparation under current budgets; test now characterizes unchanged rejection and preserved old data, not acceptance of the desired final rewrite",
+    "integration": "Reviewed and fast-forwarded b36227f08a1: grouped DISTINCT work and conditional search admission changes plus evidence. Actual closure rebuilt; exact grouped/ungrouped DISTINCT SQL and geometry controls pass",
+    "limits": "Windows MSVC Release only; no Linux/sanitizer/GiB-TB throughput/replication claim"
+  },
+  "open": [
+    "Pending maintenance expansion decision and implementation",
+    "New RG creation default activation after capacity/geometry validation",
+    "Automatic Delta/bitmap debt selection and scheduling",
+    "Hard/resume pressure, combined crash/shutdown/long-history progress, larger files and production scale"
+  ]
+}
