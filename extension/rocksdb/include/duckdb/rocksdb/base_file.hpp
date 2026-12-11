@@ -102,6 +102,11 @@ private:
 	unique_ptr<State> state;
 };
 
+// Authenticate an owned output; only an open reporting a missing file returns false.
+bool ValidateUnpublishedBaseFile(FileSystem &fs, BufferManager &manager, const string &catalog_root,
+                                 const BaseFileRef &identity, std::string_view expected_header,
+                                 BaseFileOptions options = {});
+
 struct ScanReadMetrics;
 struct BaseFileMetadata;
 

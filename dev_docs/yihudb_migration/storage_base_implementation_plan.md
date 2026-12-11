@@ -1,5 +1,7 @@
 # Base 文件与持久攒批实施任务
 
+2026-12-11 P0-2/C8未发布归属回收已接入原ReclaimFiles：复用原收据判定、gate/pin、Native准入/WAL与Base头/目录校验；R/I候选共用max_records/metadata预算并交替优先，处理前复核登记，UNKNOWN/活跃pin/F或退役/身份矛盾不删除。完整与64/96字节未完成输出、缺失文件、只读/16分支身份/预算保护、低ID UNKNOWN与退休pin不饥饿、普通两表大批同事务只放弃一个输出及私有视图均通过。Native登记准入拒绝后可进展；清理I的实际WAL写前失败/同步后报错已验证原恢复栅栏及幂等1/0重放。审查另实证FileExists=false不能证明缺失的RED，改严格NULL_IF_NOT_EXISTS打开并返回真实存在状态，正常隐藏文件正确移除，损坏头保留I。最终相邻70项通过、0跳过、31秒；原18进程矩阵通过，严格打开修正后仅重跑受影响8场景亦通过，所有保留Base哈希不变，拒绝创建者的输出被清理、原数据/收据保持。115最终源码/输入/产物冻结不变、实际依赖闭包/格式/Black通过，无全域/CBO/规模重复。见[证据](acceptance/storage_unpublished_reclamation_checkpoint.json)。第一切片准入/私有视图缺口已补；仅当前生产回收功能检查点完成，新登记内部kill、缺失父目录/OS删除与同步错误、压力/关闭/长历史综合仍开放；未知文件继续保留，P0/P1继续。
+
 2026-12-11 P0-2/C8创建归属与原子处置已接入生产：四处原writer统一在64字节头同步后、用户页写入前，沿原Native准入/WAL登记I/object归属（120字节）；原pin随PreparedBaseFile owner保持，原业务原子批发布时删除登记、未采用输出明确标记放弃。原TransactionCore按每物理文件2048字节计入既有预算，Abort维护转普通提交保留记账；宿主拒绝该记账后按原失败契约使事务无效，RED已实证。catalog升24、Base格式不变、普通16MiB/Native128MiB不扩。创建pin RED、发布/普通大批后DROP/rollback/Abort继续与宿主拒绝、登记WAL两错误窗和原数据/收据均有控制。相邻39项通过；预声明唯一full实际364通过/2旧夹具失败/0跳过、128秒，修正late-prepare旧零WAL及producer尚存活旧无pin假设后8项定向通过；增加持久登记/无F/无收据/实际owner释放证明，不修改生产以迁就夹具。精确还原两个夹具后源码哈希等于full冻结版本，115输入仅该测试源及bundle变化，其余113不变；不重跑full。原18场景进程矩阵全部通过。见[证据](acceptance/storage_base_creation_ownership_checkpoint.json)。仅本生产接入检查点完成：I记录回收消费者、登记送写前准入拒绝/私有视图/部分采用与GC组合、新登记内部kill及部分输出恢复仍待完成；P0/P1继续，未知文件继续保留。
 
 2026-12-11 创建归属第一切片整体回归预声明：真实 producer pin RED、AbortStatement 记账准入失败后仍可 Finish 的 RED 均已复现并修正；最终定向/相邻39项通过、0跳过、31秒。四处生产 writer、原 PreparedWriteBatch 与内部公共头/新 catalog24 影响整个存储创建/读取/维护/回收闭包，超过存储领域10%；相邻尚未覆盖全部类型、统计/索引/目录消费者，旧 catalog23/无创建登记的 full 不能证明这些新路径。因此在9个改动C++文件格式固定点和真实host/扩展/program依赖闭包成功后冻结源码/输入/产物，先原18场景进程矩阵，再只运行一次 cpp:yihudb_rocks_tests:* 与 test/sql/rocksdb/*。不并行构建/测试、不重跑CBO/规模/Linux/sanitizer；若该次full失败，仅按根因修复并复核失败及必要相邻，不能因测试bundle重链接自动重复全域。生产回收消费者及新登记内部崩溃窗口仍是后续切片，不据本次通过关闭P0-2/C8/T8。
@@ -531,7 +533,7 @@ python scripts/ci/run_rocksdb_process_recovery.py --duckdb build/yihudb-migratio
 使用`--case pending`、`pending_private_tail`、`mixed`、`mixed_private_tail`选择定向场景；默认依次运行四项，超时有界，已有目录明确拒绝且不自动清理数据。当前仅验证Windows；脚本的POSIX路径不视为Linux验收。
 
 - [x] T8当前Windows Native WAL临界点六场景：mutation/flush/rewrite各在Append前与成功Sync后真实进程kill并新进程恢复；见storage_wal_process_checkpoint.json，仅该切片完成。
-- [ ] P0-2/C8/T8：实施已确认的未发布 Base 持久归属证明与有界回收；创建登记/原子发布与放弃已接入，未知文件继续保留；归属回收消费者及组合故障验证仍未完成。
+- [ ] P0-2/C8/T8：实施已确认的未发布 Base 持久归属证明与有界回收；登记/原子处置与归属回收消费者已接入，未知文件继续保留；新登记内部故障窗、缺目录/OS错误及组合故障收口未完成。
 
 在上述恢复驱动命令增加 `--wal-checkpoints` 可运行全部10场景（Python 3.10+，需要当前test扩展及yihudb_rocks_tests bundle）；`--case wal_rewrite_before_append` 等可单独定位，默认仍仅原四场景。
 
@@ -546,7 +548,7 @@ python scripts/ci/run_rocksdb_process_recovery.py --duckdb build/yihudb-migratio
 
 ## 已确认待实施：未发布 Base 的持久归属证明
 
-2026-12-11；**用户已确认；创建登记/原子处置已接入，归属回收消费及恢复综合仍待完成**。实际反例见[证据](acceptance/storage_orphan_ownership_audit_checkpoint.json)：有效文件头、已分配 object ID 与缺失 F 并不能区分未发布输出、外来文件和已发布文件的派生记录损坏。不能按这些条件扫描删除，也不能从现有目录反向补造可信归属。
+2026-12-11；**用户已确认；创建登记/原子处置与归属回收消费已接入，异常恢复综合仍待完成**。实际反例见[证据](acceptance/storage_orphan_ownership_audit_checkpoint.json)：有效文件头、已分配 object ID 与缺失 F 并不能区分未发布输出、外来文件和已发布文件的派生记录损坏。不能按这些条件扫描删除，也不能从现有目录反向补造可信归属。
 
 建议在现有 RocksDB catalog 内增加文件生命周期记录，继续使用原事务收据、原子发布、pin 和资源入口，不另建业务事务、rowset、独立日志或资源池：
 
@@ -569,10 +571,22 @@ python scripts/ci/run_rocksdb_process_recovery.py --duckdb build/yihudb-migratio
 
 沿用已确认八项协议，使用 executing-plans 与 test-driven-development 执行，不新增设计确认项。
 
-- [ ] 第一切片：四处生产 writer（直接 INSERT、pending flush/纯搬迁、列折叠、行重写）复用一个文件创建回调；仅生产回调启用头同步与原 Native 同步登记。PreparedBaseFile 持现有 pin 至真实 owner 销毁。原 TransactionCore 有界保留全部创建记录，含后来被覆盖/丢弃的输出；BuildPreparedBatch 按最终原引用变更，已发布删除登记，未采用原子标记明确放弃。内部 catalog 格式升版拒绝未知旧开发产物，不双读。先生产 pending flush 的 producer pin、发布/创建后 DROP/rollback 的持久归属 RED；再实现及验证四入口、失败准入、生命周期/预算。
+- [x] 第一切片：四处生产 writer（直接 INSERT、pending flush/纯搬迁、列折叠、行重写）复用一个文件创建回调；仅生产回调启用头同步与原 Native 同步登记。PreparedBaseFile 持现有 pin 至真实 owner 销毁。原 TransactionCore 有界保留全部创建记录，含后来被覆盖/丢弃的输出；BuildPreparedBatch 按最终原引用变更，已发布删除登记，未采用原子标记明确放弃。内部 catalog 格式升版拒绝未知旧开发产物，不双读。先生产 pending flush 的 producer pin、发布/创建后 DROP/rollback 的持久归属 RED；再实现及验证四入口、失败准入、生命周期/预算。
 - [ ] 第二切片：原 ReclaimFiles 以同一 metadata 预算有界消费登记；仅原收据已拒绝或明确放弃且无 pin/引用/身份矛盾时删除，部分输出头与完整输出身份按原协议验证；文件缺失和删除/目录同步/清理 WAL 幂等。不扫描文件名或旧未知目录推断归属。
 - [ ] 第三切片：沿现有 WalFault/LocalFS 观察器与单一进程驱动验证新头同步/登记/发布/放弃/回收的故障窗、UNKNOWN、私有视图和取消关闭；更新旧恢复 oracle 使其区分有证明输出与未知文件，而不放宽原收据/数据校验。
 
 当前仅启动第一切片的定向 RED/实现；公开 BaseFileOptions 与内部公共头影响真实 reader/writer/域闭包，按实际依赖重建。稳定后先直接/相邻，若定向不足以覆盖四个生产入口和公共 header 的未知影响，再预声明必要一次存储领域回归；无 CBO/性能/Linux/sanitizer 自动扩围。每个物理文件一次额外头同步/登记 WAL 是用户已确认成本，小批 pending 提交不增加这项 IO。第二/三切片未通过前不宣称孤儿回收完成；merge lease 与磁盘策略仍独立待确认。
 
-- [x] P0-2/C8创建归属生产接入/原子处置与当前Windows基本控制，见[证据](acceptance/storage_base_creation_ownership_checkpoint.json)。上述第一切片尚欠独立登记准入拒绝与私有视图组合控制，不据此勾选完整归属/GC任务；下一步先补这两类控制，再接原ReclaimFiles消费。
+- [x] P0-2/C8创建归属生产接入/原子处置与当前Windows基本控制，见[证据](acceptance/storage_base_creation_ownership_checkpoint.json)。独立登记准入拒绝、私有视图/部分采用与原ReclaimFiles消费本轮已补，见storage_unpublished_reclamation_checkpoint.json；不据此关闭完整归属/GC恢复任务。
+
+## P0-2/C8 归属回收消费切片启动（2026-12-11）
+
+上一轮 c559e29e2bc 为已验证进展，本轮继续原已确认协议。先复用 CheckpointLocalFileSystem 增加仅针对目标 Base 的私有 TryRemoveFile 拒绝控制（真实 GC RemoveFile 仍执行），验证原 Native 三个40MiB lease占满后登记在头同步后/Native送写前被拒绝，数据/收据/计量不变且释放后新事务可进展。再用普通语句两表大批各生成一物理多RG文件，同事务只DROP其中一表并保留DROP前私有视图：一个输出明确放弃、另一个正常发布；producer/私有视图 pin 保留至最后 owner 销毁，最佳努力清理失败后原Reclaim应安全回收已放弃文件而保留已发布文件，先观察真实RED。
+
+随后原ReclaimFiles共享同一max_records/metadata预算消费I/object，不增加资源池、业务状态权威或目录扫描推断。按原收据拒绝或明确放弃、无pin/F/身份矛盾证明，先验证原64字节头；完整文件复用原Base目录/范围校验，部分文件只凭可信创建头与原scope处理。缺失文件、删除/目录同步/清理WAL重放需幂等；UNKNOWN/活跃/只读/故障域与未知文件继续保留。候选有界续扫，不能因低object的阻塞记录让后续候选饥饿；已退役文件沿原证明不变。先定向、原GC/快照/多RG/预算及WAL相邻，再按真实改动更新原18进程oracle并验证；新登记内部kill仍第三切片，不自动全领域/CBO/规模/Linux/sanitizer。若复用现有Base校验存在真实缺口，先审计同族原语，按已批准身份/预算合同扩展，不擅改设计。
+
+回收消费实现依据：仅F缺失不证明未发布；可信创建登记、原收据/同批明确放弃与F/退役均不存在，合起来证明该独占object从未发布。该证明复用已确认的原子域及不复用对象ID合同，不逐候选扫描整表/所有tablet。处理前在原gate内复核登记仍为同一值，避免将捕获候选后已正常发布/放弃的陈旧I当成矛盾。两个候选前缀共用单次max_records并交替先后，防止被pin/UNKNOWN的低ID记录饿死另一类；iterator均先释放后进入文件IO。完整文件只复用原目录/范围验证，不读取用户页；无footer输出只按可信64字节创建身份处理，未登记0—64字节及旧未知文件始终不消费。
+
+归属消费提交前审查修正：LocalFileSystem::FileExists 在stat失败时也返回false，不能作为缺失证明。目标文件存在但exists探针返回false的真实控制已RED（正常文件残留却清掉I；损坏头未拒绝），现沿现有NULL_IF_NOT_EXISTS严格OpenFile，仅明确缺失返回false，其他打开错误保留归属；验证返回实际存在状态，删除不再重复依赖exists探针。缺失父目录/实际OS删除或目录同步报错仍需第三切片控制，不以当前父目录存在的缺失文件用例替代。
+
+- [x] P0-2/C8原ReclaimFiles归属消费、共享有界候选/原收据/严格文件身份与当前Windows恢复检查点；见[证据](acceptance/storage_unpublished_reclamation_checkpoint.json)。第二/三切片的缺目录、实际OS删除/同步错误、新登记内部kill和综合关闭仍未完成；下一步优先这些明确故障窗，不再重复已完成资源复用选型。

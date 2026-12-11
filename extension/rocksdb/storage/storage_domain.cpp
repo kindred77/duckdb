@@ -151,16 +151,7 @@ unique_ptr<StorageTransaction> StorageDomain::Begin() {
 CommitOutcome StorageDomain::ResolveCommit(uint64_t id) const {
 	auto &core = *state->core;
 	std::lock_guard<std::mutex> guard(core.gate);
-	Require(id > 0 && id != UINT64_MAX, "Invalid transaction receipt ID");
-	auto value = core.Get({}, TaggedKey(KeyDomain::COMMIT_RECEIPT, core.catalog, 'R', id));
-	if (value) {
-		const auto version = ReadNumber(*value);
-		CommitOutcome result {CommitState::COMMITTED, id, version};
-		ValidateCommitOutcome(result);
-		return result;
-	}
-	return {(!core.recovery && id <= core.opened_transaction_high) ? CommitState::REJECTED : CommitState::UNKNOWN, id,
-	        0};
+	return core.ResolveCommit(id);
 }
 bool StorageDomain::NeedsRecovery() const {
 	std::lock_guard<std::mutex> guard(state->core->gate);

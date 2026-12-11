@@ -1,0 +1,546 @@
+{
+  "date": "2026-12-11",
+  "base_commit": "c559e29e2bc4baa9b9a15c868fbb15dedd35afde",
+  "status": "Production unpublished collection functional/recovery checkpoint verified on Windows; full P0/P1 and registration-internal crash closure remain active",
+  "scope": [
+    "Original ReclaimFiles consumes existing I/object records with existing retired-file collection",
+    "Original receipt resolution moved to DomainCore and shared by the facade and collector under the original gate",
+    "A single bounded candidate reader, shared per-call max_records/metadata allowance, alternating namespace priority and independent bounded continuation coordinates",
+    "Original immutable-file header parser, metadata directory/range/type checks, host reservation and IO limiter reused; no payload decoding or full-table scanning"
+  ],
+  "proof": [
+    "Revalidate candidate bytes under original gate before acting; a concurrently published/discarded stale candidate is skipped",
+    "Trusted exclusive creation plus original REJECTED receipt or original COMMITTED receipt with explicit same-batch discard establishes never-published ownership",
+    "Any published F or retirement state, active producer/private-view pin, UNKNOWN receipt, mismatched header/identity, malformed metadata, read-only or failed admission prevents deletion",
+    "Only a strict open reporting not-found establishes file absence; a false FileExists probe cannot remove ownership proof",
+    "Validate full footer/directory ranges where a trailer is complete; otherwise require the complete trusted 64-byte creation header",
+    "Physical removal and directory sync precede I deletion through original synchronous Native WAL; missing file cleanup is idempotent; original receipt/PK/Delta/bitmap/pending state is untouched"
+  ],
+  "actual_reds": [
+    "Committed transaction publishes one output and discards another: private view and pin survive producer destruction; after the last view and best-effort deletion refusal, old collector incorrectly returns zero",
+    "False existence probe: old candidate cleanup deleted I while retaining the actual file, and failed to reject a corrupted actual header; both branches fail before strict-open correction"
+  ],
+  "validated": [
+    "Original 120 MiB of child Native write leases rejects registration after actual header sync but before Native submission; no fence/data/receipt/counter drift and new transaction progresses after release",
+    "Ordinary two-table 128 MiB-per-table batches produce two multi-RG files; DROP one table in same original transaction; private view protects unused output until actual owner destruction; collector removes only explicitly discarded file",
+    "16 complete/partial/missing/read-only/corrupt-header/record/F/receipt/catalog/directory/metadata-budget branches: original UNKNOWN preserved within epoch, original REJECTED verified after reopen, valid files removed once, contradictions preserved without cleanup WAL",
+    "One-candidate bound shared across R/I, live retired pin and low UNKNOWN I do not starve eligible work; original iterator credit returns to zero",
+    "Unpublished cleanup actual WAL before append/after successful sync: file removal precedes uncertain metadata result, existing snapshot reads remain correct, further writes fenced, reopen/receipt resolution and 1/0 replay outcomes match durability; original RG1 ordinals 0/1 remain stable for later inserts",
+    "Existing compaction/relocation failure oracle now requires proved unpublished outputs removed, while original source Base/Delta semantics remain unchanged",
+    "Process parent hashes exactly the retained Base set for all checkpoint operations, collects rejected creator outputs, and keeps original receipt/data/catalog checks"
+  ],
+  "builds": {
+    "unpublished_reclamation_red_build_20261211a": {
+      "exit_code": 0,
+      "elapsed_seconds": 20.67885440005921
+    },
+    "unpublished_reclamation_build_20261211a": {
+      "exit_code": 0,
+      "elapsed_seconds": 94.07082049991004
+    },
+    "unpublished_reclamation_stat_build_20261211a": {
+      "exit_code": 0,
+      "elapsed_seconds": 96.72139899991453
+    }
+  },
+  "runs": {
+    "unpublished_reclamation_red_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_creation_admission]",
+          "[rocks_unpublished_reclamation]"
+        ],
+        "exit_code": 1
+      },
+      "summary": "❌ ran tests: 1 passed, 1 failed, 0 skipped in 1s",
+      "log_sha256": "a58c9ff0e0391d3f8fbe06a833266b892bc17f3a245fddcd484b723f554d7b30"
+    },
+    "unpublished_reclamation_stat_red_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_unpublished_reclamation_stat]"
+        ],
+        "exit_code": 1
+      },
+      "summary": "❌ ran tests: 0 passed, 1 failed, 0 skipped in 0s",
+      "log_sha256": "dc72a0881b80005a868ef40e30fbd547a5f7537ae0615096ddddccc9b58844e0"
+    },
+    "unpublished_reclamation_guards_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_creation_admission]",
+          "[rocks_unpublished_reclamation]",
+          "[rocks_unpublished_reclamation_guards]",
+          "[rocks_unpublished_reclamation_budget]"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 4 passed, 0 skipped in 3s",
+      "log_sha256": "021d49b4e524b1486429d0eb70c7bb377937a22f5d4eb36742ba59f7a797ddd9"
+    },
+    "unpublished_reclamation_adjacent_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_reclamation]",
+          "[rocks_drop_reclamation]",
+          "[rocks_shared_base_retirement]",
+          "[rocks_unpublished_reclamation]",
+          "[rocks_base_creation_admission]",
+          "[rocks_wal_fault]",
+          "[rocks_base_background_unknown]",
+          "[rocks_base_fragment_background_unknown]",
+          "[rocks_base_background_close]",
+          "[rocks_snapshot]",
+          "[rocks_base_file]",
+          "[rocks_base_size]",
+          "[rocks_base_multi_rg]",
+          "[rocks_compaction]",
+          "test/sql/rocksdb/base_node_policy.test",
+          "test/sql/rocksdb/base_policy.test",
+          "test/sql/rocksdb/transactions.test"
+        ],
+        "exit_code": 1
+      },
+      "summary": "❌ ran tests: 48 passed, 1 failed, 0 skipped in 28s",
+      "log_sha256": "8a5ab2009a8b2dafedc5746aab587615abd399c154dc4fe83780690f6dd9c27b"
+    },
+    "unpublished_reclamation_closure_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_unpublished_reclamation_wal]",
+          "[rocks_base_relocation_wal]",
+          "[rocks_unpublished_reclamation]",
+          "[rocks_unpublished_reclamation_guards]",
+          "[rocks_unpublished_reclamation_budget]",
+          "[rocks_base_creation_admission]",
+          "[rocks_base]",
+          "[rocks_base_groups]",
+          "[rocks_base_shared_metadata]",
+          "[rocks_base_directory_proof]",
+          "[rocks_base_scope_input]",
+          "[rocks_base_group_admission]",
+          "[rocks_base_admission]",
+          "[rocks_rg_geometry_directory]"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 26 passed, 0 skipped in 8s",
+      "log_sha256": "4b84c7a857e6f2b99fbed5e4a97d8d57e92c1f807c1a554596577ef0de719f30"
+    },
+    "unpublished_reclamation_stat_green_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_unpublished_reclamation_stat]",
+          "[rocks_unpublished_reclamation_guards]",
+          "[rocks_unpublished_reclamation]",
+          "[rocks_unpublished_reclamation_budget]",
+          "[rocks_unpublished_reclamation_wal]",
+          "[rocks_base_creation_admission]"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 6 passed, 0 skipped in 4s",
+      "log_sha256": "66813a581a2143276f0f80c844903792506ad8d654858b0b6268e5a1788c9895"
+    },
+    "unpublished_reclamation_strict_adjacent_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_reclamation]",
+          "[rocks_drop_reclamation]",
+          "[rocks_shared_base_retirement]",
+          "[rocks_unpublished_reclamation]",
+          "[rocks_base_creation_admission]",
+          "[rocks_wal_fault]",
+          "[rocks_base_background_unknown]",
+          "[rocks_base_fragment_background_unknown]",
+          "[rocks_base_background_close]",
+          "[rocks_snapshot]",
+          "[rocks_base]",
+          "[rocks_base_size]",
+          "[rocks_base_groups]",
+          "[rocks_base_shared_metadata]",
+          "[rocks_base_directory_proof]",
+          "[rocks_base_scope_input]",
+          "[rocks_base_group_admission]",
+          "[rocks_base_admission]",
+          "[rocks_compaction]",
+          "test/sql/rocksdb/base_node_policy.test",
+          "test/sql/rocksdb/base_policy.test",
+          "test/sql/rocksdb/transactions.test"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 70 passed, 0 skipped in 31s",
+      "log_sha256": "f3d87d378dbc59d24e9254792f78c903bf82529ec9933f2c880b211c0dd2e193"
+    }
+  },
+  "process_matrices": {
+    "unpublished_reclamation_process_20261211a": {
+      "status": "PASS",
+      "cases": 18,
+      "elapsed_seconds": 12.005379299866036,
+      "result_sha256": "00e7625a6eb8537415276c2a2a8d17869efd96f5f9d8cf3409713905855ff0fc",
+      "inputs_sha256": {
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe": "8f1623a47e037da25103c2dda10f0a04950e778a4d5ca707e1d3ba0ffd62ed8c",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\rocksdb\\rocksdb.duckdb_extension": "ccc4c19ada497d61547eaa089ce91e670b71ab5260582cd02ab66f7c5aaef756",
+        "D:\\mywork\\projects\\cpp\\duckdb\\scripts\\ci\\run_rocksdb_process_recovery.py": "5ab0a1b784d4181fb77c55d4f0d2e4a5828b51bd0d0d97c1fdc36f861343fa03",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\src\\duckdb.dll": "23b4268e7834d65dd93cd5a91fa09d055a4622e8600ce827d4cd724d591e3736",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\test\\test.duckdb_extension": "2bb2dc04be1bd183901d8b004360ec073bf81d3a2f69f019b53af6370f80eeee",
+        "D:\\mywork\\projects\\cpp\\duckdb\\scripts\\ci\\run_tests.py": "c85287709b9ae3c543aa0e8eca2ab5fbe127e83da56db608c2242db457c17c4c",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\test\\extension\\yihudb_rocks_tests.duckdb_extension": "d269cbbbc7899889ddf7459f014790b4e1afa3cb90f5010f9b602b0142e82120",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\core_functions\\core_functions.duckdb_extension": "176c7c430716f38359f8d54a42d48820fb1b2f509a1947a5cb53934fafd9bc83"
+      },
+      "recovery": {
+        "pending": {
+          "recovered": null,
+          "expected_live_files": null
+        },
+        "pending_private_tail": {
+          "recovered": null,
+          "expected_live_files": null
+        },
+        "mixed": {
+          "recovered": null,
+          "expected_live_files": null
+        },
+        "mixed_private_tail": {
+          "recovered": null,
+          "expected_live_files": null
+        },
+        "wal_mutation_before_append": {
+          "recovered": {
+            "status": "verified",
+            "receipt": "REJECTED",
+            "pending_bytes": "0",
+            "reclaimed": "0",
+            "orphan_remains": "0"
+          },
+          "expected_live_files": {
+            "base\\0000000000000004.yhb": "8cfd47270d0dec7412499d835f7e230e9a43c2f982ee82603b03cbdb3bbe36f8"
+          }
+        },
+        "wal_mutation_after_sync": {
+          "recovered": {
+            "status": "verified",
+            "receipt": "COMMITTED",
+            "pending_bytes": "146",
+            "reclaimed": "0",
+            "orphan_remains": "0"
+          },
+          "expected_live_files": {
+            "base\\0000000000000004.yhb": "8cfd47270d0dec7412499d835f7e230e9a43c2f982ee82603b03cbdb3bbe36f8"
+          }
+        },
+        "wal_flush_before_append": {
+          "recovered": {
+            "status": "verified",
+            "receipt": "REJECTED",
+            "pending_bytes": "308",
+            "reclaimed": "1",
+            "orphan_remains": "0"
+          },
+          "expected_live_files": {}
+        },
+        "wal_flush_after_sync": {
+          "recovered": {
+            "status": "verified",
+            "receipt": "COMMITTED",
+            "pending_bytes": "146",
+            "reclaimed": "0",
+            "orphan_remains": "0"
+          },
+          "expected_live_files": {
+            "base\\0000000000000005.yhb": "eaa713722e032a0d6f9311247c69d8a68cc0e0d81a8e814566362ef95775b3aa"
+          }
+        },
+        "wal_rewrite_before_append": {
+          "recovered": {
+            "status": "verified",
+            "receipt": "REJECTED",
+            "pending_bytes": "146",
+            "reclaimed": "1",
+            "orphan_remains": "0"
+          },
+          "expected_live_files": {
+            "base\\0000000000000004.yhb": "8cfd47270d0dec7412499d835f7e230e9a43c2f982ee82603b03cbdb3bbe36f8"
+          }
+        },
+        "wal_rewrite_after_sync": {
+          "recovered": {
+            "status": "verified",
+            "receipt": "COMMITTED",
+            "pending_bytes": "146",
+            "reclaimed": "1",
+            "orphan_remains": "0"
+          },
+          "expected_live_files": {
+            "base\\0000000000000006.yhb": "a8e643575b12bc4709d3dab67497a167dcc4c42946e77c142df6fdbfea8159ab"
+          }
+        },
+        "wal_reclaim_before_append": {
+          "recovered": {
+            "status": "verified",
+            "receipt": "COMMITTED",
+            "pending_bytes": "146",
+            "reclaimed": "1",
+            "orphan_remains": "0"
+          },
+          "expected_live_files": {
+            "base\\0000000000000006.yhb": "a8e643575b12bc4709d3dab67497a167dcc4c42946e77c142df6fdbfea8159ab"
+          }
+        },
+        "wal_reclaim_after_sync": {
+          "recovered": {
+            "status": "verified",
+            "receipt": "COMMITTED",
+            "pending_bytes": "146",
+            "reclaimed": "0",
+            "orphan_remains": "0"
+          },
+          "expected_live_files": {
+            "base\\0000000000000006.yhb": "a8e643575b12bc4709d3dab67497a167dcc4c42946e77c142df6fdbfea8159ab"
+          }
+        },
+        "base_before_file_sync": {
+          "recovered": {
+            "status": "verified",
+            "receipt": "REJECTED",
+            "pending_bytes": "308",
+            "reclaimed": "1",
+            "orphan_remains": "0"
+          },
+          "expected_live_files": {}
+        },
+        "base_after_file_sync": {
+          "recovered": {
+            "status": "verified",
+            "receipt": "REJECTED",
+            "pending_bytes": "308",
+            "reclaimed": "1",
+            "orphan_remains": "0"
+          },
+          "expected_live_files": {}
+        },
+        "base_after_base_directory_sync": {
+          "recovered": {
+            "status": "verified",
+            "receipt": "REJECTED",
+            "pending_bytes": "308",
+            "reclaimed": "1",
+            "orphan_remains": "0"
+          },
+          "expected_live_files": {}
+        },
+        "base_after_catalog_directory_sync": {
+          "recovered": {
+            "status": "verified",
+            "receipt": "REJECTED",
+            "pending_bytes": "308",
+            "reclaimed": "1",
+            "orphan_remains": "0"
+          },
+          "expected_live_files": {}
+        },
+        "gc_before_remove": {
+          "recovered": {
+            "status": "verified",
+            "receipt": "COMMITTED",
+            "pending_bytes": "146",
+            "reclaimed": "1",
+            "orphan_remains": "0"
+          },
+          "expected_live_files": {
+            "base\\0000000000000006.yhb": "a8e643575b12bc4709d3dab67497a167dcc4c42946e77c142df6fdbfea8159ab"
+          }
+        },
+        "gc_after_remove": {
+          "recovered": {
+            "status": "verified",
+            "receipt": "COMMITTED",
+            "pending_bytes": "146",
+            "reclaimed": "1",
+            "orphan_remains": "0"
+          },
+          "expected_live_files": {
+            "base\\0000000000000006.yhb": "a8e643575b12bc4709d3dab67497a167dcc4c42946e77c142df6fdbfea8159ab"
+          }
+        }
+      }
+    },
+    "unpublished_reclamation_strict_process_20261211a": {
+      "status": "PASS",
+      "cases": 8,
+      "elapsed_seconds": 4.937946300022304,
+      "result_sha256": "91fc0f8831dcfc81be66157c732a0abc7c621687c42a5070488425e78eede4b2",
+      "inputs_sha256": {
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe": "8f1623a47e037da25103c2dda10f0a04950e778a4d5ca707e1d3ba0ffd62ed8c",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\rocksdb\\rocksdb.duckdb_extension": "35ccafdba125fb3d4ae6f4d6bcf63b24c07ede0f7637da2ce04bcd292bff8840",
+        "D:\\mywork\\projects\\cpp\\duckdb\\scripts\\ci\\run_rocksdb_process_recovery.py": "5ab0a1b784d4181fb77c55d4f0d2e4a5828b51bd0d0d97c1fdc36f861343fa03",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\src\\duckdb.dll": "23b4268e7834d65dd93cd5a91fa09d055a4622e8600ce827d4cd724d591e3736",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\test\\test.duckdb_extension": "2bb2dc04be1bd183901d8b004360ec073bf81d3a2f69f019b53af6370f80eeee",
+        "D:\\mywork\\projects\\cpp\\duckdb\\scripts\\ci\\run_tests.py": "c85287709b9ae3c543aa0e8eca2ab5fbe127e83da56db608c2242db457c17c4c",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\test\\extension\\yihudb_rocks_tests.duckdb_extension": "93698de50129f8f27d332e09f8519ab398c88034ddf0cfc3da81b67f3848a791",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\core_functions\\core_functions.duckdb_extension": "176c7c430716f38359f8d54a42d48820fb1b2f509a1947a5cb53934fafd9bc83"
+      },
+      "recovery": {
+        "wal_flush_before_append": {
+          "recovered": {
+            "status": "verified",
+            "receipt": "REJECTED",
+            "pending_bytes": "308",
+            "reclaimed": "1",
+            "orphan_remains": "0"
+          },
+          "expected_live_files": {}
+        },
+        "wal_rewrite_before_append": {
+          "recovered": {
+            "status": "verified",
+            "receipt": "REJECTED",
+            "pending_bytes": "146",
+            "reclaimed": "1",
+            "orphan_remains": "0"
+          },
+          "expected_live_files": {
+            "base\\0000000000000004.yhb": "8cfd47270d0dec7412499d835f7e230e9a43c2f982ee82603b03cbdb3bbe36f8"
+          }
+        },
+        "base_before_file_sync": {
+          "recovered": {
+            "status": "verified",
+            "receipt": "REJECTED",
+            "pending_bytes": "308",
+            "reclaimed": "1",
+            "orphan_remains": "0"
+          },
+          "expected_live_files": {}
+        },
+        "base_after_file_sync": {
+          "recovered": {
+            "status": "verified",
+            "receipt": "REJECTED",
+            "pending_bytes": "308",
+            "reclaimed": "1",
+            "orphan_remains": "0"
+          },
+          "expected_live_files": {}
+        },
+        "base_after_base_directory_sync": {
+          "recovered": {
+            "status": "verified",
+            "receipt": "REJECTED",
+            "pending_bytes": "308",
+            "reclaimed": "1",
+            "orphan_remains": "0"
+          },
+          "expected_live_files": {}
+        },
+        "base_after_catalog_directory_sync": {
+          "recovered": {
+            "status": "verified",
+            "receipt": "REJECTED",
+            "pending_bytes": "308",
+            "reclaimed": "1",
+            "orphan_remains": "0"
+          },
+          "expected_live_files": {}
+        },
+        "gc_before_remove": {
+          "recovered": {
+            "status": "verified",
+            "receipt": "COMMITTED",
+            "pending_bytes": "146",
+            "reclaimed": "1",
+            "orphan_remains": "0"
+          },
+          "expected_live_files": {
+            "base\\0000000000000006.yhb": "a8e643575b12bc4709d3dab67497a167dcc4c42946e77c142df6fdbfea8159ab"
+          }
+        },
+        "gc_after_remove": {
+          "recovered": {
+            "status": "verified",
+            "receipt": "COMMITTED",
+            "pending_bytes": "146",
+            "reclaimed": "1",
+            "orphan_remains": "0"
+          },
+          "expected_live_files": {
+            "base\\0000000000000006.yhb": "a8e643575b12bc4709d3dab67497a167dcc4c42946e77c142df6fdbfea8159ab"
+          }
+        }
+      }
+    }
+  },
+  "final_frozen_inputs": {
+    "count": 115,
+    "manifest_sha256": "870c0d900d3e4f22567719701d11ac0c21013cdb4048cfd954db0b34b41be87d",
+    "all_unchanged": true,
+    "current_cpp_driver_sha256": {
+      "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp": "15fcfb172858bdd08b8767bb9a1148f211d1930f1c3b8354ef9289866fbbe449",
+      "extension/rocksdb/io/base_file.cpp": "5aa4371423cd62da37c583378e60d8cd860067e65464cd0b3729a53198ab2278",
+      "extension/rocksdb/storage/reclamation.hpp": "3a1edbc85807bfdbb14d58d601a84d6584696e02541df787826e3a58886fa944",
+      "extension/rocksdb/storage/storage_domain.cpp": "75d8e15bef3df5a117064f94d2c6c693c7fee1304a3411d4f7c92c7b794b9559",
+      "extension/rocksdb/storage/storage_domain_internal.hpp": "e9516114f381efa190c33bfedb78eb1a367e125f673c13ea9ecd1ab3e87dec25",
+      "scripts/ci/run_rocksdb_process_recovery.py": "5ab0a1b784d4181fb77c55d4f0d2e4a5828b51bd0d0d97c1fdc36f861343fa03",
+      "test/rocksdb/test_delta_transaction.cpp": "abbb55f13d0c6d781338aaec54895a252476ff53538e932b280f16269c0cb898",
+      "test/rocksdb/test_wal_faults.cpp": "0090fbc7352fb1b21b6298fe1fc91670eb8e4d89f8bcd8263a1e68b2b0d70a24"
+    }
+  },
+  "verification_scope": "Final 70 direct/adjacent cases PASS, zero skipped; earlier 18 process cases PASS plus all 8 affected checkpoint cases after strict-open change PASS. No full-domain/CBO/scale/Linux/sanitizer rerun. Earlier 48/1 old-fixture result preserved, not counted as all green.",
+  "remaining": [
+    "Registration header/durable-owner/payload internal process-kill windows and broader T8 closure",
+    "Explicit OS remove/directory-sync failures and missing Base parent-directory recovery controls; strict opens conservatively keep I on unclassified open errors",
+    "Cancellation/shutdown/pressure and long-history/overload combined acceptance remains open",
+    "Separate merge-lease scope and disk-watermark scope decisions remain pending; maintenance 1 GiB/new RG defaults/other T7 work not implied complete"
+  ]
+}
