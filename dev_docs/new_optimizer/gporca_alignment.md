@@ -1,5 +1,5 @@
 # GPORCA 核心框架对齐与优先级
-> [LIMITED_DISTINCT 上下文与原生候选切片](gporca_alignment_a5_limited_distinct.md)已通过原始 LIMIT/DISTINCT 文件的全部计划与语义断言；完整 CBO 689/689、0 跳过。原 AVG 盈利性及两个 DISTINCT 计划失败、全族/规则/A6 继续开放。
+> [分组输出统计与压缩子组边界切片](gporca_alignment_a5_group_metadata.md)已通过 25 项定向合同、完整 CBO 696/696（0 跳过）及两份公共 SQL 的三配置检查。过滤 DISTINCT 原文件整份通过；原 DISTINCT 当前 22 通过/1 个共享输入计划失败，AVG 盈利性、全族/规则/A6 继续开放。
 
 
 - 更新：2026-12-11。
@@ -40,7 +40,7 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 | 后续验收 | A6 | 在新核心上完成框架对照、全量语义/资源/取消回归及实际成本校准 | A4 起随切片验证；完整关闭依赖 A5 | 小空间候选覆盖和剪枝对照；完整产品门及性能证据绑定新纪元 |
 | 后续验收 | A7 | 收尾来源/许可/依赖/目标平台检查，移除过渡生产搜索路径，更新产品验收状态 | 逐批登记；完整关闭依赖 A5、A6 | 适用声明保留、构建闭包清楚、无遗留双核心；不以本项自动触发默认切换 |
 
-当前全族迁移的具体缺口及源码绑定库存见[Task 8 全族审计](gporca_alignment_a5_family_audit.md)；静态注册数不作为验收完成依据。[table-in-out 输入与常量源切片](gporca_alignment_a5_table_in_out.md)定向及相邻 11/11、完整 CBO 684/684 已通过；该纪元暴露的 LIMITED_DISTINCT 计划门已由[后续切片](gporca_alignment_a5_limited_distinct.md)关闭：36 个固定图、72 次重放、完整 CBO 689/689；DISTINCT 当前 21 通过/2 个原有计划失败。下一步处理剩余聚合计划/成本门，继续完整全族/规则和 A6。
+当前全族迁移的具体缺口及源码绑定库存见[Task 8 全族审计](gporca_alignment_a5_family_audit.md)，静态注册数不作为完成依据。最新[分组统计与压缩切片](gporca_alignment_a5_group_metadata.md)补齐分组键 NULL/范围、保留压缩输入子组、按统计来源记录生成，并防止对已配对 TopKey 根重复变换；25 项定向及完整 CBO 696/696、0 跳过。过滤 DISTINCT 原文件已完整通过；优先继续共享 DISTINCT 与 AVG 盈利性/实际成本门，再推进完整全族、规则和 A6。
 
 ### A0：参考与对应表
 

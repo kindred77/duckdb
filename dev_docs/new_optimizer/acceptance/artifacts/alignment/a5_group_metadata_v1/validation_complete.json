@@ -1,0 +1,14 @@
+{
+  "identity_stable": true,
+  "results": {
+    "public": 0,
+    "warnings": 0,
+    "serializer": 0,
+    "disabled": 0,
+    "full_cbo": 0,
+    "order": 0,
+    "profitability": 1,
+    "distinct": 1
+  },
+  "scope_ruling": "Production changes are CBO group metadata propagation, opaque compression transformations and statistics-provenance generation keys. Native RBO and execution code unchanged, so do not mechanically repeat445-defaultSQL. FullCBO covers rule scheduling, aliases, costing, CTE lifetimes and all existing compression users; public/config/PREPARE-data-change/sequence checks cover both affected SQL files. Original remaining gates retained."
+}

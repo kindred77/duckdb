@@ -1,5 +1,5 @@
 # A5/A6 Implementation Plan
-> [VOLATILE 聚合发生身份切片](gporca_alignment_a5_intrinsic_volatile_aggregate.md)已修复共享 Binder 对源调用/别名的处理，验证实际 CBO 准入及固定物理执行；完整 CBO 674/674、0 跳过。全族/规则/A6 与原 AVG/DISTINCT 计划门继续开放。
+> [分组输出统计与压缩子组边界切片](gporca_alignment_a5_group_metadata.md)已通过 25 项定向合同、完整 CBO 696/696（0 跳过）及两份公共 SQL 的三配置检查。过滤 DISTINCT 原文件整份通过；原 DISTINCT 当前 22 通过/1 个共享输入计划失败，AVG 盈利性、全族/规则/A6 继续开放。
 
 
 > **For agentic workers:** Use `superpowers:executing-plans` in the current checkout. Each implementation slice follows RED → GREEN, scoped regression, isolated commit and push. Keep the full A5/A6 objective active until every gate below is proved.
@@ -206,6 +206,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 ## Task 8 — A5：全族/规则/入口迁移与退出
 
+[分组输出统计与压缩子组边界](gporca_alignment_a5_group_metadata.md)已验证：复用原生分组键 metadata，正确保留外部/本地作用域与 grouping-set NULL；压缩变换保留原输入子组，统计来源键避免无关重生成，TopKey 读取已有根证书防止重复配对。25 项定向、完整 CBO 696/696（0 跳过）；两份公共 SQL 在默认及 disabled/warnings/serializer 各完整通过，新文件含 13 条查询。原 DISTINCT 当前 22 通过/1 个共享输入计划失败，AVG 盈利性仍失败；原断言保留，失败文件后续语句不冒称已验证。下一步先做这两个实际成本/计划门，再继续本 Task 原有全族/规则/入口范围及 Tasks 9–10。以下切片段落保留各自历史纪元。
+
 [LIMITED_DISTINCT 上下文与原生候选](gporca_alignment_a5_limited_distinct.md)切片已验证：常量 LIMIT 许可、部分结果隔离、选定子统计/定价、原生分组与计算列范围、稠密资格及零额度备选、冻结构造和空输入行数修复。36 个固定图共 72 次重放；完整 CBO 689/689、0 跳过，445 个相邻默认 SQL 为 437 通过/8 条件跳过，另 1 项部分跳过。原 `distinct_limit.test` 在 CBO/默认原生均整份通过；原 DISTINCT 当前 21 通过/2 计划失败，AVG 盈利性仍失败。下一步继续这些计划/成本门及完整聚合、表函数和其他族/规则/入口；不据此关闭 Task 8、A5 或 A6。
 
 [原生 table-in-out 输入与常量参数源](gporca_alignment_a5_table_in_out.md)定向及相邻 11/11 已通过，包含 17 类形态的固定物理重放、选定子统计/剪枝、冻结 CAST、空输入 finalize、源能力和未知内存拒绝；稳定完整 CBO 684/684、0 跳过；原生相邻 21/21、三配置各 1/1。DISTINCT 为 20 通过/3 个计划门失败，该纪元新增 LIMITED_DISTINCT 候选缺口已由上述后续切片修复，原断言与默认原生阳性均保留。raw Delim/LATERAL、完整函数/类型/策略及其余族/规则/入口仍按本 Task 推进，不据此关闭 A5 或 A6。
@@ -228,7 +230,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 [选定聚合输入上下文](gporca_alignment_a5_aggregate_contexts.md)已验证：额外有界 Binding 复用原生函数/排序服务，真实非空证明、冻结策略、预算/取消及固定图执行通过；输入上下文切片纪元完整 CBO 642/642、0 跳过，原冗余排序文件整份通过。[准备入口](gporca_alignment_a5_distinct_entry.md)、[基础聚合候选](gporca_alignment_a5_aggregate_alternatives.md)及[生成边界](gporca_alignment_a5_aggregate_generation_bounds.md)按各自范围保留验收证据。
 
-原 DISTINCT 门仍 21 通过/2 个计划断言失败；完整函数/类型/策略、聚合状态共享与统计相关准备、其他上下文及以下入口范围仍开放，不据这些切片关闭全族、Task 8 或 A6。
+原 DISTINCT 最新为 22 通过/1 个共享输入计划断言失败；完整函数/类型/策略、聚合状态共享与统计相关准备、其他上下文及以下入口范围仍开放，不据这些切片关闭全族、Task 8 或 A6。
 
 [mandatory 准备入口切片](gporca_alignment_a5_mandatory_entry.md)已完成；原有下列三项全族/规则/退出合同继续开放，不以该入口或通过数关闭 Task 8。
 

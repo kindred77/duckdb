@@ -1,0 +1,49 @@
+config: test_flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT, patterns=['[cbo_a58_compression_topkey]'], workers=1, retry=0, max_retries=0, batch_size=1, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO compression and TopKey retain certified evaluation occurrences
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:5347
+    [90m5344[0m                       << " compression_start=" << compression_start);
+    [90m5345[0m          auto source = memo.ExtractLogicalPlan(last.expression, *planner.binder, budget);
+    [90m5346[0m          INFO(source->ToString());
+  [31m>[0m [90m5347[0m          FAIL(error.what());
+    [90m5348[0m      }
+    [90m5349[0m      throw;
+    [90m5350[0m  }
+{"exception_type":"Invalid Input","exception_message":"Memo merge changes evaluation occurrences"}
+rule=12 source=26 topn_start=11 compression_start=17
+╭─ Top N ──────────────────────────────────────╮
+╰───────────────────────┬──────────────────────╯
+╭─ Projection ──────────┴──────────────────────╮
+│ Expressions: k, count_star()                 │
+╰───────────────────────┬──────────────────────╯
+╭─ Aggregate ───────────┴──────────────────────╮
+│ Groups: k                                    │
+│ Expressions: count_star()                    │
+╰───────────────────────┬──────────────────────╯
+╭─ Top Key Filter ──────┴──────────────────────╮
+│ Keys: k ASC NULLS LAST                       │
+│ Limit: 4                                     │
+╰───────────────────────┬──────────────────────╯
+╭─ Seq Scan ────────────┴──────────────────────╮
+│ Table: memory.main.compression_topkey_source │
+│ Type: Sequential Scan                        │
+╰──────────────────────────────────────────────╯
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/1] (0%): CBO compression and TopKey retain certified evaluation occurrences
+[1/1] (100%): CBO compression and TopKey retain certified evaluation occurrences took 0.034s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO compression and TopKey retain certified evaluation occurrences"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 1 failed, 0 skipped in 0s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO compression and TopKey retain certified evaluation occurrences"'

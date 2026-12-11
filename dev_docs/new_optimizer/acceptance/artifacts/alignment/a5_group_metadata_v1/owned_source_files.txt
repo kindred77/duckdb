@@ -1,0 +1,13 @@
+test/optimizer/cbo_native_rules.cpp
+src/optimizer/cbo/statistics_provider.cpp
+test/optimizer/cbo_statistics.cpp
+test/optimizer/cbo/native_group_metadata.test
+test/optimizer/cbo_optimizer.cpp
+test/optimizer/cbo_client.cpp
+src/optimizer/cbo/native_compression_rules.cpp
+test/optimizer/cbo_rules.cpp
+src/include/duckdb/optimizer/cbo/rule_registry.hpp
+src/optimizer/cbo/rule_registry.cpp
+src/include/duckdb/optimizer/cbo/memo.hpp
+src/optimizer/cbo/memo.cpp
+src/optimizer/cbo/native_candidate_plan.cpp

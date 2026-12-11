@@ -229,6 +229,9 @@ TEST_CASE("CBO unified search compares aggregate transformations with physical i
 	REQUIRE(info.had_incumbent);
 	REQUIRE(info.logical_candidates > 0);
 	REQUIRE(info.aggregate_candidates > 0);
+	INFO("selected=" << info.selected_cost << " incumbent=" << info.incumbent_cost << " work=" << info.optional_work
+	                 << " outcome=" << idx_t(info.outcome));
+	INFO(physical->Root().ToString());
 	REQUIRE(info.selected_aggregate_alternatives > 0);
 	REQUIRE(info.selected_cost < info.incumbent_cost);
 	REQUIRE(info.contexts > 0);
@@ -306,6 +309,10 @@ TEST_CASE("CBO unified aggregate winners execute and reuse without the search se
 			CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
 			auto physical = optimizer.Optimize(std::move(planner.plan));
 			REQUIRE(optimizer.GetInfo().had_incumbent);
+			INFO("limit=" << limit << " selected=" << optimizer.GetInfo().selected_cost << " incumbent="
+			              << optimizer.GetInfo().incumbent_cost << " work=" << optimizer.GetInfo().optional_work
+			              << " outcome=" << idx_t(optimizer.GetInfo().outcome));
+			INFO(physical->Root().ToString());
 			if (limit) {
 				REQUIRE(optimizer.GetInfo().selected_aggregate_alternatives > 0);
 			} else {

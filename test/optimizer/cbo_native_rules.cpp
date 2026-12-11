@@ -4863,3 +4863,547 @@ TEST_CASE("CBO projection statistics retain native scalar bounds without source 
 	      Value::BIGINT(profile == 2 ? 8 : 7));
 	con.Rollback();
 }
+
+TEST_CASE("CBO distinct filter and shared-input rewrites have priced fixed native alternatives",
+          "[cbo][cbo_native_rules][cbo_a58_distinct_cost]") {
+	auto profile = GENERATE(idx_t(0), idx_t(1));
+	auto full_rules = GENERATE(false, true);
+	auto threads = GENERATE(idx_t(1), idx_t(2));
+	double reference_cost = 0;
+	for (auto pruning : {false, true}) {
+		DuckDB db(nullptr);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads) +
+		                          "; CREATE TABLE distinct_filter_cost AS "
+		                          "SELECT i x,i%10=0 keep FROM range(20) t(i); "
+		                          "CREATE TABLE distinct_fanout_cost AS "
+		                          "SELECT CASE WHEN i%5=0 THEN NULL ELSE i%7 END x,i%11 y FROM range(100) t(i)"));
+		const string sql = profile ? "SELECT count(DISTINCT x),count(DISTINCT y) FROM distinct_fanout_cost"
+		                           : "SELECT count(DISTINCT x) FILTER (WHERE keep) FROM distinct_filter_cost";
+		const vector<vector<Value>> expected = profile ? vector<vector<Value>> {{Value::BIGINT(7), Value::BIGINT(11)}}
+		                                               : vector<vector<Value>> {{Value::BIGINT(2)}};
+		auto native = con.Query(sql);
+		CheckCommonAggregateRows(*native, expected);
+		con.BeginTransaction();
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		planner.plan->ResolveOperatorTypes();
+		Optimizer optimizer(*planner.binder, *con.context);
+		Parser product_parser(*con.context);
+		product_parser.ParseQuery(sql);
+		Planner product_planner(*con.context);
+		product_planner.CreatePlan(std::move(product_parser.statements[0]));
+		product_planner.plan->ResolveOperatorTypes();
+		CostBasedOptimizerOptions product_options;
+		product_options.enable_pruning = pruning;
+		CostBasedOptimizer product(*product_planner.binder, *con.context, product_options);
+		auto product_plan = product.OptimizeLogicalForInspection(std::move(product_planner.plan));
+		REQUIRE(product.GetInfo().had_incumbent);
+		REQUIRE(product.GetInfo().search_finished);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		NativeRuleRegistry registry;
+		RegisterNativeAggregateRules(registry);
+		if (full_rules) {
+			RegisterNativeRowNumberRules(registry);
+			RegisterNativeSetOperationRules(registry);
+			RegisterNativeJoinRules(registry);
+			RegisterNativeTopNRules(registry);
+			RegisterNativeScanRules(registry);
+			RegisterNativeFilterRules(registry);
+			RegisterNativeCompressionRules(registry);
+			RegisterNativePartitionedExecutionRules(registry);
+		}
+
+		SearchBudget budget(*con.context, 1000000);
+		NativeRuleSearch rules(optimizer, memo, budget, registry);
+		REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		SearchEngine engine(memo, statistics, budget, provider, pruning);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		auto selected = engine.Optimize(root, required);
+		REQUIRE(selected.best);
+		if (!pruning) {
+			reference_cost = selected.best->cost.total;
+		} else {
+			CHECK(selected.best->cost.total == Approx(reference_cost));
+		}
+		const auto report_path = FileSystem::GetEnvVariable("CBO_AGGREGATE_COST_AUDIT");
+		std::ofstream report;
+		if (!report_path.empty()) {
+			report.open(report_path + ".distinct_" + to_string(profile) + "_" + to_string(full_rules) + "_" +
+			            to_string(threads) + "_" + to_string(pruning) + ".json");
+			REQUIRE(report.good());
+			report << std::setprecision(17) << "{\"public_cost\":" << product.GetInfo().selected_cost
+			       << ",\"public_work\":" << product.GetInfo().optional_work
+			       << ",\"public_outcome\":" << static_cast<idx_t>(product.GetInfo().outcome) << ",\"candidates\":[";
+		}
+		bool first = true;
+		bool original_costed = false;
+		bool rewritten_costed = false;
+		for (auto &cost : engine.GetOptimizationContext(selected.best->context).cost_contexts) {
+			if (!cost->IsExecutable()) {
+				continue;
+			}
+			auto fixed = NativePlanSelection::Extract(memo, root, *cost, provider, budget, *planner.binder);
+			idx_t distinct = 0;
+			idx_t filters = 0;
+			idx_t ctes = 0;
+			vector<const_reference<LogicalOperator>> operators {*fixed.logical};
+			while (!operators.empty()) {
+				auto &node = operators.back().get();
+				operators.pop_back();
+				filters += node.type == LogicalOperatorType::LOGICAL_FILTER;
+				if (node.type == LogicalOperatorType::LOGICAL_GET) {
+					filters += node.Cast<LogicalGet>().table_filters.HasFilters();
+				}
+				ctes += node.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
+				if (node.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+					for (auto &expr : node.expressions) {
+						distinct += expr->Cast<BoundAggregateExpression>().IsDistinct();
+					}
+				}
+				for (auto &child : node.children) {
+					operators.push_back(*child);
+				}
+			}
+			original_costed |= distinct > 0;
+			rewritten_costed |= !distinct && (profile ? ctes > 0 : filters > 0);
+			if (report.is_open()) {
+				if (!first) {
+					report << ",";
+				}
+				first = false;
+				report << "{\"distinct\":" << distinct << ",\"filters\":" << filters << ",\"ctes\":" << ctes
+				       << ",\"selected\":" << (cost->id == selected.best->id ? "true" : "false")
+				       << ",\"total\":" << cost->cost.total << ",\"nodes\":[";
+				bool first_node = true;
+				vector<const_reference<CostContext>> pending {*cost};
+				while (!pending.empty()) {
+					auto &node = pending.back().get();
+					pending.pop_back();
+					if (!first_node) {
+						report << ",";
+					}
+					first_node = false;
+					report << "{\"operation\":" << static_cast<idx_t>(node.input.operation) << ",\"logical\":"
+					       << static_cast<idx_t>(memo.GetOperatorSnapshot(node.expression).GetOperator().type)
+					       << ",\"total\":" << node.cost.total << ",\"cpu_work\":" << node.cost.cpu_work
+					       << ",\"extra_cpu\":" << node.input.extra_cpu_work
+					       << ",\"rows\":" << node.input.output.local_rows
+					       << ",\"memory\":" << node.cost.peak_memory_bytes << "}";
+					for (auto &child : node.children) {
+						pending.push_back(*child);
+					}
+				}
+				report << "]}";
+			}
+			PreparedStatementData data(StatementType::SELECT_STATEMENT);
+			data.types = fixed.logical->types;
+			data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+			AggregateCandidateCollector collector(data);
+			AggregateCandidateExecutor executor(*con.context);
+			for (idx_t repeat = 0; repeat < 2; repeat++) {
+				executor.Initialize(collector);
+				auto start = std::chrono::steady_clock::now();
+				for (;;) {
+					auto state = executor.ExecuteTask();
+					if (IsTerminal(state)) {
+						REQUIRE(state == QueryResultState::FINISHED);
+						break;
+					}
+					REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+					if (state == QueryResultState::BLOCKED || state == QueryResultState::NO_TASKS_AVAILABLE) {
+						executor.WaitForTask();
+					}
+				}
+				executor.CancelTasks();
+				const auto &rows = collector.sink_state->Cast<AggregateCandidateRows>().rows;
+				REQUIRE(rows.size() == 1);
+				REQUIRE(rows[0].size() == expected[0].size());
+				for (idx_t col = 0; col < rows[0].size(); col++) {
+					REQUIRE(rows[0][col].type() == expected[0][col].type());
+					CHECK(Value::NotDistinctFrom(rows[0][col], expected[0][col]));
+				}
+				executor.Reset();
+			}
+		}
+		if (report.is_open()) {
+			report << "],\"rewritten_costed\":" << (rewritten_costed ? "true" : "false") << "}\n";
+			report.close();
+		}
+		if (!pruning) {
+			REQUIRE(original_costed);
+			REQUIRE(rewritten_costed);
+		}
+		con.Rollback();
+	}
+}
+
+TEST_CASE("CBO grouped output retains native ranges and grouping-set nullability",
+          "[cbo][cbo_native_rules][cbo_a58_group_metadata]") {
+	auto profile = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3), idx_t(4));
+	INFO(profile);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE group_metadata(x INTEGER NOT NULL,y INTEGER); "
+	                          "INSERT INTO group_metadata SELECT (i%10)::INTEGER,"
+	                          "CASE WHEN i%10=0 THEN NULL ELSE (i%10)::INTEGER END FROM range(20) t(i)"));
+	const vector<string> queries {
+	    "SELECT x v FROM group_metadata GROUP BY x", "SELECT i%8 v FROM range(100) t(i) GROUP BY 1",
+	    "SELECT x v FROM group_metadata GROUP BY ROLLUP(x)", "SELECT y v FROM group_metadata GROUP BY y",
+	    "SELECT x v FROM group_metadata GROUP BY GROUPING SETS ((x),(x))"};
+	const int64_t rows = profile == 1 ? 8 : profile == 2 ? 11 : profile == 4 ? 20 : 10;
+	const bool nullable = profile == 2 || profile == 3;
+	auto native =
+	    con.Query("SELECT count(*),count(*)-count(v),min(v)::BIGINT,max(v)::BIGINT FROM (" + queries[profile] + ")");
+	CheckCommonAggregateRows(*native, {{Value::BIGINT(rows), Value::BIGINT(nullable ? 1 : 0),
+	                                    Value::BIGINT(profile == 3 ? 1 : 0), Value::BIGINT(profile == 1 ? 7 : 9)}});
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(queries[profile]);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	planner.plan->ResolveOperatorTypes();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	auto view = statistics.GetGroupStatistics(root);
+	REQUIRE(view.columns.size() == 1);
+	REQUIRE(view.columns[0].statistics);
+	auto &metadata = *view.columns[0].statistics;
+	// Range has no native column metadata, so its key remains conservatively nullable.
+	CHECK(metadata.CanHaveNull() == (nullable || profile == 1));
+	REQUIRE(NumericStats::HasMinMax(metadata));
+	CHECK(NumericStats::Min(metadata).DefaultCastAs(LogicalType::BIGINT) == Value::BIGINT(profile == 1   ? -7
+	                                                                                      : profile == 3 ? 1
+	                                                                                                     : 0));
+	CHECK(NumericStats::Max(metadata).DefaultCastAs(LogicalType::BIGINT) == Value::BIGINT(profile == 1 ? 7 : 9));
+	con.Rollback();
+}
+
+TEST_CASE("CBO group output metadata preserves bounded compression search and aggregate alternatives",
+          "[cbo][cbo_native_rules][cbo_a58_group_metadata_search]") {
+	auto compression = GENERATE(false, true);
+	auto pruning = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE metadata_fact(k INTEGER,v INTEGER); "
+	                          "INSERT INTO metadata_fact SELECT i%10,i FROM range(10000) t(i); "
+	                          "CREATE TABLE metadata_dim(k INTEGER); "
+	                          "INSERT INTO metadata_dim SELECT i FROM range(10) t(i)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(
+	    "SELECT d.k,sum(f.v) FROM metadata_fact f JOIN metadata_dim d ON f.k=d.k GROUP BY d.k ORDER BY d.k");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 300000);
+	auto plan = NativeRuleAdapter::NormalizeInput(optimizer, std::move(planner.plan), budget);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	NativeRuleRegistry registry;
+	RegisterNativeRowNumberRules(registry);
+	RegisterNativeAggregateRules(registry);
+	RegisterNativeSetOperationRules(registry);
+	RegisterNativeJoinRules(registry);
+	RegisterNativeTopNRules(registry);
+	RegisterNativeScanRules(registry);
+	RegisterNativeFilterRules(registry);
+	auto compression_start = registry.GetRuleCount();
+	RegisterNativeCompressionRules(registry);
+	RegisterNativePartitionedExecutionRules(registry);
+	NativeRulePolicy policy;
+	if (!compression) {
+		policy.disabled.insert(OptimizerType::COMPRESSED_MATERIALIZATION);
+	}
+	NativeRuleSearch rules(optimizer, memo, budget, registry, policy);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider, pruning, 100000, &rules);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	vector<SearchStage> stages {{SearchStageId(0), vector<RuleId> {}, 4096}, {SearchStageId(1)}};
+	auto incumbent = engine.CreateIncumbent(root, required, SearchEnvironment {}, stages[0].id);
+	REQUIRE(incumbent);
+	auto selected = engine.OptimizeStages(root, required, stages);
+	REQUIRE(selected.best);
+	CHECK(selected.outcome == SearchOutcome::COMPLETED);
+	CHECK(selected.best->cost.total < incumbent->cost.total);
+	for (auto &record : rules.GetCandidateRecords()) {
+		if (!record.invalidates_all || record.rule.index < compression_start ||
+		    record.rule.index >= compression_start + 3) {
+			continue;
+		}
+		REQUIRE(memo.GetOperatorSnapshot(record.insertion.expression).GetOperator().type ==
+		        LogicalOperatorType::LOGICAL_PROJECTION);
+		auto middle = memo.GetChildGroups(record.insertion.expression);
+		REQUIRE(middle.size() == 1);
+		auto materializer = memo.GetRepresentativeExpressionId(middle[0]);
+		CHECK(memo.GetOperatorSnapshot(materializer).GetOperator().type ==
+		      memo.GetOperatorSnapshot(record.source).GetOperator().type);
+		auto inputs = memo.GetChildGroups(materializer);
+		auto original = memo.GetChildGroups(record.source);
+		REQUIRE(inputs.size() == original.size());
+		for (idx_t i = 0; i < inputs.size(); i++) {
+			if (memo.ResolveGroup(inputs[i]) == memo.ResolveGroup(original[i])) {
+				continue;
+			}
+			auto projection = memo.GetRepresentativeExpressionId(inputs[i]);
+			REQUIRE(memo.GetOperatorSnapshot(projection).GetOperator().type == LogicalOperatorType::LOGICAL_PROJECTION);
+			auto boundary = memo.GetChildGroups(projection);
+			REQUIRE(boundary.size() == 1);
+			CHECK(memo.ResolveGroup(boundary[0]) == memo.ResolveGroup(original[i]));
+		}
+	}
+
+	const auto report_path = FileSystem::GetEnvVariable("CBO_AGGREGATE_COST_AUDIT");
+	if (!report_path.empty()) {
+		std::ofstream report(report_path + ".metadata_search_" + to_string(compression) + "_" + to_string(pruning) +
+		                     ".txt");
+		report << "cost=" << selected.best->cost.total << " incumbent=" << incumbent->cost.total
+		       << " outcome=" << idx_t(selected.outcome) << " work=" << budget.GetConsumedWork()
+		       << " groups=" << memo.GetGroupCount() << " expressions=" << memo.GetExpressionCount() << "\n";
+		for (auto &trigger : rules.GetRuleTriggers()) {
+			report << "trigger rule=" << trigger.rule.index << " expression=" << trigger.expression.index
+			       << " candidates=" << trigger.candidates << " completed=" << trigger.completed << "\n";
+		}
+		for (auto &record : rules.GetCandidateRecords()) {
+			report << "candidate rule=" << record.rule.index << " source=" << record.source.index
+			       << " inserted=" << record.insertion.expression.index << " new=" << record.invalidates_all << "\n"
+			       << memo.GetOperatorSnapshot(record.insertion.expression).GetOperator().ToString() << "\n";
+		}
+		auto fixed = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
+		report << "SELECTED\n" << fixed.logical->ToString() << "\n";
+	}
+	auto fixed = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
+	PreparedStatementData data(StatementType::SELECT_STATEMENT);
+	data.types = fixed.logical->types;
+	data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+	AggregateCandidateCollector collector(data);
+	AggregateCandidateExecutor executor(*con.context);
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		executor.Initialize(collector);
+		auto start = std::chrono::steady_clock::now();
+		for (;;) {
+			auto state = executor.ExecuteTask();
+			if (IsTerminal(state)) {
+				REQUIRE(state == QueryResultState::FINISHED);
+				break;
+			}
+			REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+			if (state == QueryResultState::BLOCKED || state == QueryResultState::NO_TASKS_AVAILABLE) {
+				executor.WaitForTask();
+			}
+		}
+		executor.CancelTasks();
+		const auto &rows = collector.sink_state->Cast<AggregateCandidateRows>().rows;
+		REQUIRE(rows.size() == 10);
+		for (idx_t row = 0; row < rows.size(); row++) {
+			REQUIRE(rows[row].size() == 2);
+			CHECK(rows[row][0].type() == LogicalType::INTEGER);
+			CHECK(rows[row][1].type() == LogicalType::HUGEINT);
+			CHECK(rows[row][0] == Value::INTEGER(NumericCast<int32_t>(row)));
+			CHECK(rows[row][1] == Value::HUGEINT(4995000 + 1000 * row));
+		}
+		executor.Reset();
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO fixed compression preserves opaque volatile input evaluation",
+          "[cbo][cbo_native_rules][cbo_a58_compression_boundary]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE compression_volatile_input(k INTEGER); "
+	                          "INSERT INTO compression_volatile_input VALUES(3),(1),(2); "
+	                          "CREATE SEQUENCE compression_volatile_sequence START 100"));
+	auto initial = con.Query("SELECT nextval('compression_volatile_sequence')");
+	CheckCommonAggregateRows(*initial, {{Value::BIGINT(100)}});
+	con.BeginTransaction();
+	PreparedStatementData data(StatementType::SELECT_STATEMENT);
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT nextval('compression_volatile_sequence') x,k "
+		                  "FROM compression_volatile_input ORDER BY k");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		auto source = memo.GetRepresentativeExpressionId(root);
+		REQUIRE(memo.GetOperatorSnapshot(source).GetOperator().type == LogicalOperatorType::LOGICAL_ORDER_BY);
+		Optimizer native(*planner.binder, *con.context);
+		SearchBudget budget(*con.context, 100000);
+		NativeRuleRegistry registry;
+		RegisterNativeCompressionRules(registry);
+		NativeRuleSearch rules(native, memo, budget, registry);
+		REQUIRE(rules.Explore(root) == SchedulerResult::COMPLETED);
+		GroupExpressionId candidate;
+		for (auto &record : rules.GetCandidateRecords()) {
+			if (record.source == source && record.invalidates_all) {
+				candidate = record.insertion.expression;
+				break;
+			}
+		}
+		REQUIRE(candidate.IsValid());
+		auto selected = NativeRuleFragment::ExtractLogicalPlan(
+		    memo, root, [&](GroupId group) { return group == root ? candidate : GroupExpressionId(); }, budget,
+		    *planner.binder);
+		CostBasedOptimizerOptions options;
+		options.optional_work_limit = 0;
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		data.physical_plan = optimizer.Optimize(std::move(selected));
+		data.types = data.physical_plan->Root().GetTypes();
+	}
+	auto planned = con.Query("SELECT currval('compression_volatile_sequence')");
+	CheckCommonAggregateRows(*planned, {{Value::BIGINT(100)}});
+	AggregateCandidateCollector collector(data);
+	AggregateCandidateExecutor executor(*con.context);
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		executor.Initialize(collector);
+		auto start = std::chrono::steady_clock::now();
+		for (;;) {
+			auto state = executor.ExecuteTask();
+			if (IsTerminal(state)) {
+				REQUIRE(state == QueryResultState::FINISHED);
+				break;
+			}
+			REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+			if (state == QueryResultState::BLOCKED || state == QueryResultState::NO_TASKS_AVAILABLE) {
+				executor.WaitForTask();
+			}
+		}
+		executor.CancelTasks();
+		const auto &rows = collector.sink_state->Cast<AggregateCandidateRows>().rows;
+		REQUIRE(rows.size() == 3);
+		const int64_t expected[] {102, 103, 101};
+		for (idx_t row = 0; row < rows.size(); row++) {
+			REQUIRE(rows[row].size() == 2);
+			CHECK(rows[row][0].type() == LogicalType::BIGINT);
+			CHECK(rows[row][1].type() == LogicalType::INTEGER);
+			CHECK(rows[row][0] == Value::BIGINT(expected[row] + NumericCast<int64_t>(3 * repeat)));
+			CHECK(rows[row][1] == Value::INTEGER(NumericCast<int32_t>(row + 1)));
+		}
+		executor.Reset();
+	}
+	auto executed = con.Query("SELECT currval('compression_volatile_sequence')");
+	CheckCommonAggregateRows(*executed, {{Value::BIGINT(106)}});
+	con.Rollback();
+}
+
+TEST_CASE("CBO compression and TopKey retain certified evaluation occurrences",
+          "[cbo][cbo_native_rules][cbo_a58_compression_topkey]") {
+	auto nested = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE compression_topkey_source AS "
+	                          "SELECT (i%20)::BIGINT k FROM range(500) r(i)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(nested
+	                      ? "SELECT k,sum(n) FROM (SELECT k,count(*) n FROM compression_topkey_source "
+	                        "GROUP BY k ORDER BY k LIMIT 10) d GROUP BY k ORDER BY k LIMIT 3 OFFSET 1"
+	                      : "SELECT k,count(*) FROM compression_topkey_source GROUP BY k ORDER BY k LIMIT 3 OFFSET 1");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, nested ? 5000000 : 1000000);
+	auto plan = NativeRuleAdapter::NormalizeInput(optimizer, std::move(planner.plan), budget);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	NativeRuleRegistry registry;
+	RegisterNativeRowNumberRules(registry);
+	RegisterNativeAggregateRules(registry);
+	RegisterNativeSetOperationRules(registry);
+	RegisterNativeJoinRules(registry);
+	auto topn_start = registry.GetRuleCount();
+	RegisterNativeTopNRules(registry);
+	RegisterNativeScanRules(registry);
+	RegisterNativeFilterRules(registry);
+	auto compression_start = registry.GetRuleCount();
+	RegisterNativeCompressionRules(registry);
+	RegisterNativePartitionedExecutionRules(registry);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider, true, 100000, &rules);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	vector<SearchStage> stages {{SearchStageId(0), vector<RuleId> {}, 4096}, {SearchStageId(1)}};
+	REQUIRE(engine.CreateIncumbent(root, required, SearchEnvironment {}, stages[0].id));
+	SearchResult selected;
+	try {
+		selected = engine.OptimizeStages(root, required, stages);
+	} catch (const std::exception &error) {
+		const auto &triggers = rules.GetRuleTriggers();
+		if (!triggers.empty()) {
+			auto &last = triggers.back();
+			INFO("rule=" << last.rule.index << " source=" << last.expression.index << " topn_start=" << topn_start
+			             << " compression_start=" << compression_start);
+			auto source = memo.ExtractLogicalPlan(last.expression, *planner.binder, budget);
+			INFO(source->ToString());
+			FAIL(error.what());
+		}
+		throw;
+	}
+	REQUIRE(selected.best);
+	bool compressed = false;
+	bool top_key = false;
+	bool outer_key = false;
+	bool inner_key = false;
+	for (auto &record : rules.GetCandidateRecords()) {
+		compressed |= record.rule.index >= compression_start && record.rule.index < compression_start + 3;
+		top_key |= record.rule.index > topn_start && record.rule.index < topn_start + 3;
+		if (record.rule.index > topn_start && record.rule.index < topn_start + 3) {
+			outer_key |= memo.ResolveGroup(record.target) == memo.ResolveGroup(root);
+			inner_key |= memo.GetOperatorSnapshot(record.source).GetOperator().types ==
+			             vector<LogicalType> {LogicalType::BIGINT, LogicalType::BIGINT};
+			REQUIRE(memo.GetTopKeySource(record.insertion.expression).IsValid());
+		}
+	}
+	REQUIRE(compressed);
+	REQUIRE(top_key);
+	REQUIRE(outer_key);
+	if (nested) {
+		REQUIRE(inner_key);
+	}
+	auto fixed = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
+	PreparedStatementData data(StatementType::SELECT_STATEMENT);
+	data.types = fixed.logical->types;
+	data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+	AggregateCandidateCollector collector(data);
+	AggregateCandidateExecutor executor(*con.context);
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		executor.Initialize(collector);
+		auto start = std::chrono::steady_clock::now();
+		for (;;) {
+			auto state = executor.ExecuteTask();
+			if (IsTerminal(state)) {
+				REQUIRE(state == QueryResultState::FINISHED);
+				break;
+			}
+			REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+			if (state == QueryResultState::BLOCKED || state == QueryResultState::NO_TASKS_AVAILABLE) {
+				executor.WaitForTask();
+			}
+		}
+		executor.CancelTasks();
+		const auto &rows = collector.sink_state->Cast<AggregateCandidateRows>().rows;
+		REQUIRE(rows.size() == 3);
+		for (idx_t row = 0; row < rows.size(); row++) {
+			REQUIRE(rows[row].size() == 2);
+			CHECK(rows[row][0].type() == LogicalType::BIGINT);
+			CHECK(rows[row][1].type() == (nested ? LogicalType::HUGEINT : LogicalType::BIGINT));
+			CHECK(rows[row][0] == Value::BIGINT(NumericCast<int64_t>(row + 1)));
+			CHECK(rows[row][1] == (nested ? Value::HUGEINT(25) : Value::BIGINT(25)));
+		}
+		executor.Reset();
+	}
+	con.Rollback();
+}

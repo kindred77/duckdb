@@ -1,0 +1,109 @@
+config: test_flags=--max-threads 2, patterns=['[cbo]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO client executes the jointly selected aggregate alternative
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_client.cpp:231
+    [90m228[0m  auto result = con.Query(
+    [90m229[0m      "SELECT d.k key_name,sum(f.v) total_name FROM cc_fact f JOIN cc_dim d ON f.k=d.k GROUP BY d.k ORDER BY d.k");
+    [90m230[0m  REQUIRE_NO_FAIL(*result);
+  [31m>[0m [90m231[0m  REQUIRE(aggregates >= 2);
+    [90m232[0m  REQUIRE(result->GetTypes() == vector<LogicalType> {LogicalType::INTEGER, LogicalType::HUGEINT});
+    [90m233[0m  REQUIRE(result->ColumnName(1) == "total_name");
+    [90m234[0m  REQUIRE(result->Collection().GetValue(1, 0) == Value::HUGEINT(49500));
+1 >= 2
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/10] (0%): CBO client EXPLAIN reports the same selected physical algorithm
+[1/10] (10%): CBO client EXPLAIN reports the same selected physical algorithm took 0.041s
+[2/10] (20%): CBO client cached PREPARE keeps the chosen algorithm and parameter values took 0.027s
+[3/10] (30%): CBO client rebinds data source prepares and supports logical inspection took 0.037s
+[4/10] (40%): CBO client executes the jointly selected aggregate alternative took 0.531s
+[5/10] (50%): CBO client chooses the native extension path before entering search took 0.026s
+[6/10] (60%): CBO client rejects scans without registered bind data copy support before entry took 0.031s
+[7/10] (70%): CBO client routes mandatory aggregate DAG lowering before entry took 0.240s
+[8/10] (80%): CBO client enters shared and nested CTE search without evaluating the producer during planning took 0.157s
+[9/10] (90%): CBO client CTE parameters and catalog changes use current bindings took 0.307s
+[10/10] (100%): CBO client searches correlated native plans and repeats the selected prepared graph took 2.590s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO client CTE parameters and catalog changes use current bindings","cpp:duckdb_tests:CBO client EXPLAIN reports the same selected physical algorithm","cpp:duckdb_tests:CBO client cached PREPARE keeps the chosen algorithm and parameter values","cpp:duckdb_tests:CBO client chooses the native extension path before entering search","cpp:duckdb_tests:CBO client enters shared and nested CTE search without evaluating the producer during planning","cpp:duckdb_tests:CBO client executes the jointly selected aggregate alternative","cpp:duckdb_tests:CBO client rebinds data source prepares and supports logical inspection","cpp:duckdb_tests:CBO client rejects scans without registered bind data copy support before entry","cpp:duckdb_tests:CBO client routes mandatory aggregate DAG lowering before entry","cpp:duckdb_tests:CBO client searches correlated native plans and repeats the selected prepared graph"'[0m
+
+................................. [ 50%]
+...........................
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO unified aggregate winners execute and reuse without the search session
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:310
+    [90m307[0m  auto physical = optimizer.Optimize(std::move(planner.plan));
+    [90m308[0m  REQUIRE(optimizer.GetInfo().had_incumbent);
+    [90m309[0m  if (limit) {
+  [31m>[0m [90m310[0m      REQUIRE(optimizer.GetInfo().selected_aggregate_alternatives > 0);
+    [90m311[0m  } else {
+    [90m312[0m      REQUIRE(optimizer.GetInfo().outcome == SearchOutcome::BUDGET_WITH_PLAN);
+    [90m313[0m      REQUIRE(optimizer.GetInfo().optional_work == 0);
+0 > 0
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/10] (0%): CBO typed job retains its state while waiting and releases ownership once
+[1/10] (10%): CBO typed job retains its state while waiting and releases ownership once took 0.024s
+[2/10] (20%): CBO topology distinguishes hosts from workers and distribution identities took 0.006s
+[3/10] (30%): CBO unary cost profiles preserve lower bounds and child feasibility took 0.005s
+[4/10] (40%): CBO unified aggregate winners execute and reuse without the search session took 0.364s
+[5/10] (50%): CBO unified logical inspection does not instantiate final native operators took 0.025s
+[6/10] (60%): CBO transmits set operation filters to both source scans took 0.057s
+[7/10] (70%): CBO top key snapshots own parameters without live boundaries took 0.031s
+[8/10] (80%): CBO top key statistics do not treat key limit as a row or domain bound took 0.027s
+[9/10] (90%): CBO top key statistics preserve native column ranges and nullability took 0.047s
+[10/10] (100%): CBO top key snapshots reject malformed key and limit parameters took 0.055s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO top key snapshots own parameters without live boundaries","cpp:duckdb_tests:CBO top key snapshots reject malformed key and limit parameters","cpp:duckdb_tests:CBO top key statistics do not treat key limit as a row or domain bound","cpp:duckdb_tests:CBO top key statistics preserve native column ranges and nullability","cpp:duckdb_tests:CBO topology distinguishes hosts from workers and distribution identities","cpp:duckdb_tests:CBO transmits set operation filters to both source scans","cpp:duckdb_tests:CBO typed job retains its state while waiting and releases ownership once","cpp:duckdb_tests:CBO unary cost profiles preserve lower bounds and child feasibility","cpp:duckdb_tests:CBO unified aggregate winners execute and reuse without the search session","cpp:duckdb_tests:CBO unified logical inspection does not instantiate final native operators"'[0m
+
+.
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO unified search compares aggregate transformations with physical implementations
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:232
+    [90m229[0m  REQUIRE(info.had_incumbent);
+    [90m230[0m  REQUIRE(info.logical_candidates > 0);
+    [90m231[0m  REQUIRE(info.aggregate_candidates > 0);
+  [31m>[0m [90m232[0m  REQUIRE(info.selected_aggregate_alternatives > 0);
+    [90m233[0m  REQUIRE(info.selected_cost < info.incumbent_cost);
+    [90m234[0m  REQUIRE(info.contexts > 0);
+    [90m235[0m  REQUIRE(info.physical_built);
+0 > 0
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/10] (0%): CBO unused aggregate alternatives preserve grouped empty filtered typed and duplicate outputs
+[1/10] (10%): CBO unused aggregate alternatives preserve grouped empty filtered typed and duplicate outputs took 0.449s
+[2/10] (20%): CBO unused aggregate consumers prune projection slots without removing aggregate states took 0.037s
+[3/10] (30%): CBO unique sets use structural native proofs instead of data or NDV took 0.175s
+[4/10] (40%): CBO unique sets remap primed caches after Memo group aliases took 0.245s
+[5/10] (50%): CBO unified native optimizer returns an executable zero quota incumbent took 0.153s
+[6/10] (60%): CBO unified search compares aggregate transformations with physical implementations took 0.401s
+[7/10] (70%): CBO unified optimizer distinguishes budget without plan from complete infeasibility took 0.028s
+[8/10] (80%): CBO unified query rejects configuration changes from native metadata callbacks took 0.026s
+[9/10] (90%): CBO unified optimizer propagates native cancellation took 0.024s
+[10/10] (100%): CBO unordered grouped OFFSET warns at selected fixed construction and not in probes took 0.040s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO unified native optimizer returns an executable zero quota incumbent","cpp:duckdb_tests:CBO unified optimizer distinguishes budget without plan from complete infeasibility","cpp:duckdb_tests:CBO unified optimizer propagates native cancellation","cpp:duckdb_tests:CBO unified query rejects configuration changes from native metadata callbacks","cpp:duckdb_tests:CBO unified search compares aggregate transformations with physical implementations","cpp:duckdb_tests:CBO unique sets remap primed caches after Memo group aliases","cpp:duckdb_tests:CBO unique sets use structural native proofs instead of data or NDV","cpp:duckdb_tests:CBO unordered grouped OFFSET warns at selected fixed construction and not in probes","cpp:duckdb_tests:CBO unused aggregate alternatives preserve grouped empty filtered typed and duplicate outputs","cpp:duckdb_tests:CBO unused aggregate consumers prune projection slots without removing aggregate states"'[0m
+
+...................... [100%]
+❌ ran tests: 689 passed, 3 failed, 0 skipped in 185s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO client executes the jointly selected aggregate alternative","cpp:duckdb_tests:CBO unified aggregate winners execute and reuse without the search session","cpp:duckdb_tests:CBO unified search compares aggregate transformations with physical implementations"'

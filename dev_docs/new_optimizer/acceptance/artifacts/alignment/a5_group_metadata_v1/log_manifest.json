@@ -1,0 +1,602 @@
+[
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cost_diagnostic_target/tests.log",
+    "published": "initial_cost_diagnostic/tests.log",
+    "sha256": "fa723dca87d85a67044fec70e493beb9f5f848514bc70752eb87da40c7e2bdfe"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cost_diagnostic_target/tests_result.json",
+    "published": "initial_cost_diagnostic/tests_result.json",
+    "sha256": "de4f5dc2da19c93f76ba52e859f5b19913c398934a77f9a7bdfddfe25ae41323"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cost_diagnostic_target/tests_temperatures.jsonl",
+    "published": "initial_cost_diagnostic/tests_temperatures.jsonl",
+    "sha256": "2843249c81719892715712d94f614b12d0004e89c040fd43c310bee958336b4c"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_red_target/tests.log",
+    "published": "group_metadata_red/tests.log",
+    "sha256": "b08573a68cf049779b31aa6d5889d8e14a673eb7b42e7988c820f3cf6279facc"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_red_target/tests_result.json",
+    "published": "group_metadata_red/tests_result.json",
+    "sha256": "4c0cf2b0693de736491639cb9a1a807277ccefb8a73bfe8b058c673c2679cbd1"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_red_target/tests_temperatures.jsonl",
+    "published": "group_metadata_red/tests_temperatures.jsonl",
+    "sha256": "bd7f46410000790f6c9862c1359928476a8007f04840526cbe7ee99343e76674"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_green_target/tests.log",
+    "published": "unknown_nullability_fixture_diagnostic/tests.log",
+    "sha256": "8540b02e0388b55c7ccf2d03780658afe5cb7d7dfcf4c4739c92050495bc3450"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_green_target/tests_result.json",
+    "published": "unknown_nullability_fixture_diagnostic/tests_result.json",
+    "sha256": "c5580be1f097edf2decdf74e693fede1e089d3c5b04d0b9adcf7457041d727f2"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_green_target/tests_temperatures.jsonl",
+    "published": "unknown_nullability_fixture_diagnostic/tests_temperatures.jsonl",
+    "sha256": "aa4283a03355f5079d526f2500dd6cad3c3afbe2fb63577d6eb6464880387942"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_outer_red/tests.log",
+    "published": "scoped_layout_red/tests.log",
+    "sha256": "ada7bc544b88ab417700df37658fc90788a429721a17f84877a4ff67cf2bd61f"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_outer_red/tests_result.json",
+    "published": "scoped_layout_red/tests_result.json",
+    "sha256": "012df116643884cc88b0ec42722bffa210be1e01d31239ba396dbb9a384e093f"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_outer_red/tests_temperatures.jsonl",
+    "published": "scoped_layout_red/tests_temperatures.jsonl",
+    "sha256": "15830e1dffa03dd08a233000dabfd38c73295b3c6cf32c2b7e6899b25b41dace"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_green2_target/tests.log",
+    "published": "scoped_layout_green/tests.log",
+    "sha256": "c4ed3563bc36593987f949e95b2cbf6d455b422077bf1edceb0761954c52cb5f"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_green2_target/tests_result.json",
+    "published": "scoped_layout_green/tests_result.json",
+    "sha256": "18dd79dd86b171cfb7a7c21270e82cf7abdd8e0e41c66225499a1fee4a770f24"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_green2_target/tests_temperatures.jsonl",
+    "published": "scoped_layout_green/tests_temperatures.jsonl",
+    "sha256": "6e77f35cf19e7397c7cdd91e994b4ff319ddbf81fc180b2b2372b619e0366211"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_original_filtered_green/tests.log",
+    "published": "original_filtered_gate_green/tests.log",
+    "sha256": "e60faadee7db81209ae27ca51b1a8fc0e722b40fbfed1f921976f9c272886488"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_original_filtered_green/tests_result.json",
+    "published": "original_filtered_gate_green/tests_result.json",
+    "sha256": "d9efd0072f8462645e454a990d58bf4eefef3bf395752fb579cb5aef93bbfe4d"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_original_filtered_green/tests_temperatures.jsonl",
+    "published": "original_filtered_gate_green/tests_temperatures.jsonl",
+    "sha256": "905fd1e8f2af411bdfe20d73da37bb062f19192b9198ef7bf0a804bd773e16e1"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_validation_full_cbo/tests.log",
+    "published": "integration_red/tests.log",
+    "sha256": "93a9dc20aaa8eff2e4581a8f67736c0ba3adf61bb1f20109c489469dc1cfd22b"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_validation_full_cbo/tests_result.json",
+    "published": "integration_red/tests_result.json",
+    "sha256": "537ca84280560c2d25823b13e161b4a76720c06724d90461921ef19df989d5bf"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_validation_full_cbo/tests_temperatures.jsonl",
+    "published": "integration_red/tests_temperatures.jsonl",
+    "sha256": "76343cb1291b96db890692c47e6ca58bb001d11767a24d61a4410eb5670316f6"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_regression_diagnostic_tests/tests.log",
+    "published": "selected_plan_diagnostic/tests.log",
+    "sha256": "4ad7f76ce33f3d58f7b8021cd6ca26b21e836d92c6d78e74ed67f931d1da324e"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_regression_diagnostic_tests/tests_result.json",
+    "published": "selected_plan_diagnostic/tests_result.json",
+    "sha256": "1740a12bae83ac965e6670bcb62f3752c0c0aaa200cad64a65036e36ec0fad5c"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_regression_diagnostic_tests/tests_temperatures.jsonl",
+    "published": "selected_plan_diagnostic/tests_temperatures.jsonl",
+    "sha256": "b0a68ce20eedb95d559831b00dcfbc16d1af448172d4a6f459215676cad56ca7"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_search_diagnostic_tests/tests.log",
+    "published": "recursive_compression_diagnostic/tests.log",
+    "sha256": "7241fd8ddc5a394185a2ec445e8aea25f88eec662d2712784d12d04bd59fea99"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_search_diagnostic_tests/tests_result.json",
+    "published": "recursive_compression_diagnostic/tests_result.json",
+    "sha256": "fd000920a76b24b3da790eb924e360f90085bb38325585cfa14387b16b84ab02"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_search_diagnostic_tests/tests_temperatures.jsonl",
+    "published": "recursive_compression_diagnostic/tests_temperatures.jsonl",
+    "sha256": "517fda51d2b76de7e5acdc948b95a34f66e19d55a71999dee63a599a331c1328"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_search_red_tests/tests.log",
+    "published": "bounded_search_red/tests.log",
+    "sha256": "0132c0217b83ffdfde5d14faf40555b4f9aa7f5256021df91e5f33ea87a17f6f"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_search_red_tests/tests_result.json",
+    "published": "bounded_search_red/tests_result.json",
+    "sha256": "1817e876199d7442cd8f0d5f2128a10a4cf964cab8c724973b26d07a3de115f2"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_search_red_tests/tests_temperatures.jsonl",
+    "published": "bounded_search_red/tests_temperatures.jsonl",
+    "sha256": "a69527c23464f246d410dd9cf07e287914a5dd4d38018bae8d2b27ffe1355deb"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_search_green_tests/tests.log",
+    "published": "memo_version_retry_diagnostic/tests.log",
+    "sha256": "972d660e096d7981d81730924c892b59aef1fba682353154b963f7c9e7aa37d7"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_search_green_tests/tests_result.json",
+    "published": "memo_version_retry_diagnostic/tests_result.json",
+    "sha256": "1a862bf4db54367f45659c8562087845490930ac91e3f4ddf3087c9e50b5a959"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_search_green_tests/tests_temperatures.jsonl",
+    "published": "memo_version_retry_diagnostic/tests_temperatures.jsonl",
+    "sha256": "f1c06c59a0261d39645825566ae64297093f303b724290a980fcfe6fb3cb1c1c"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_red_tests/tests.log",
+    "published": "dependency_fixture_diagnostic/tests.log",
+    "sha256": "63090920989adccd60abef81403fb23d07d2ca467ed94ef3002339e9862a57b3"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_red_tests/tests_result.json",
+    "published": "dependency_fixture_diagnostic/tests_result.json",
+    "sha256": "1b7c0753289a83d07229096ca68b1891cfb735aff473a99ec0104181e86b6823"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_red_tests/tests_temperatures.jsonl",
+    "published": "dependency_fixture_diagnostic/tests_temperatures.jsonl",
+    "sha256": "8275f865d2c52b75d5e97095a1a504d1337dfd0718d011cfb161ec52440046f8"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_red2_tests/tests.log",
+    "published": "dependency_generation_red/tests.log",
+    "sha256": "318743ed2bb534fa370db3f8a30838495af0686cec0198689e8752704d614b41"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_red2_tests/tests_result.json",
+    "published": "dependency_generation_red/tests_result.json",
+    "sha256": "51eb7b108d6109a0016a3263f9361f631d0c712199e347f42f8751bfb6050311"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_red2_tests/tests_temperatures.jsonl",
+    "published": "dependency_generation_red/tests_temperatures.jsonl",
+    "sha256": "7f0cbe55b5a9476c54b4643af6a0bfbc88f6ed93abb97ff18539f806938f69fb"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_green_tests/tests.log",
+    "published": "dependency_green_alias_fixture_diagnostic/tests.log",
+    "sha256": "08800ebb46ae593c11a2bc53fb9aaa4cf29535372011d6086a18094a56504f3c"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_green_tests/tests_result.json",
+    "published": "dependency_green_alias_fixture_diagnostic/tests_result.json",
+    "sha256": "886cfa75de78ab8c4138594a98f71534f0012c5ab2f092a1586e39dd0bdfe04d"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_green_tests/tests_temperatures.jsonl",
+    "published": "dependency_green_alias_fixture_diagnostic/tests_temperatures.jsonl",
+    "sha256": "f1a6888adfb20452a0ff16bfb0ffa0f0a251528cf41c8ab3c075be077c3211d7"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation2_full_cbo/tests.log",
+    "published": "topkey_integration_red/tests.log",
+    "sha256": "65ad848b783b69dd7e801933a40851801fe12d1749ef7116b10e63e3ec3a1b7a"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation2_full_cbo/tests_result.json",
+    "published": "topkey_integration_red/tests_result.json",
+    "sha256": "b0d30759748c5600dffaf4d0cfa416dc059f26c2b20ce0b582db1448e8a6e6a2"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation2_full_cbo/tests_temperatures.jsonl",
+    "published": "topkey_integration_red/tests_temperatures.jsonl",
+    "sha256": "d1a1606c4ed75d0efb41e7bfa8632b26dc5ec8cb51f3d73060f8acab9e4e57af"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_topkey_red_tests/tests.log",
+    "published": "topkey_rule_trace_red/tests.log",
+    "sha256": "f023f61260197ec86053774aacd799ed548970c295327531ab913498ff0d0fa4"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_topkey_red_tests/tests_result.json",
+    "published": "topkey_rule_trace_red/tests_result.json",
+    "sha256": "543591b370458c05047e88c24da24ebcab57d6b5dbb883d5e38786e59694c520"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_topkey_red_tests/tests_temperatures.jsonl",
+    "published": "topkey_rule_trace_red/tests_temperatures.jsonl",
+    "sha256": "2f30e37ed9572c2f15c7bbb644b3ef2413cc645950a136f1fe1ac675926ca42e"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_topkey_green3_tests/tests.log",
+    "published": "topkey_guard_green/tests.log",
+    "sha256": "7e4b7ec0df82cd00965e4d7b2977d3bf4897a9f8a185785fab076d386cbc12a0"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_topkey_green3_tests/tests_result.json",
+    "published": "topkey_guard_green/tests_result.json",
+    "sha256": "44a7a4572295ae80f6d9f80e4a0c5351bb70f845f3fbfdd71f9277c171ed8f55"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_topkey_green3_tests/tests_temperatures.jsonl",
+    "published": "topkey_guard_green/tests_temperatures.jsonl",
+    "sha256": "d7d6d44fccef0f16481a18d8b5539d67c73cf1aa1a5b615a742680c372fd19d6"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3_tests/tests.log",
+    "published": "controls/tests.log",
+    "sha256": "6ded7f429ccebf17b2db8d37551eb0b069f10093020282d2bfaac412a6eb568a"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3_tests/tests_result.json",
+    "published": "controls/tests_result.json",
+    "sha256": "560834995cef373664763da6d061d882c9e239408faf584975cf19661d614839"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3_tests/tests_temperatures.jsonl",
+    "published": "controls/tests_temperatures.jsonl",
+    "sha256": "b2215e6dc84a8649f4fdf23cb16c990885c091d8912dc3caaae3970a9a5ed7fc"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/build.log",
+    "published": "build_and_controls/build.log",
+    "sha256": "8c35b1682f73592d30612d7b0fabdb384fcfff35cb5a076cb48b85b1368aa794"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/build_result.json",
+    "published": "build_and_controls/build_result.json",
+    "sha256": "ffd615256f1b935e5a526dbd330dfcb991c159fbe3a7636ac977eacaf4640716"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/build_temperatures.jsonl",
+    "published": "build_and_controls/build_temperatures.jsonl",
+    "sha256": "ec2fd920cf7efc678665ac8ec6b203c8436f30bf8c040a2fc17bbeb5df3df888"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/complete.json",
+    "published": "build_and_controls/complete.json",
+    "sha256": "5523cfab05e9fd6ffa18594694cf2584d7ccb07f45f135720d289227069af92f"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_topkey_green3/build.log",
+    "published": "build_topkey_guard/build.log",
+    "sha256": "a4138964ef94d0c8af1a074221e97d8bab9f2c439ac5ce943c8aebd2ab2b0d2f"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_topkey_green3/build_result.json",
+    "published": "build_topkey_guard/build_result.json",
+    "sha256": "8f1e5f0b87b9251c99d42310b54976e279c9de6089b72c32682a5fdd9c9047c4"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_topkey_green3/build_temperatures.jsonl",
+    "published": "build_topkey_guard/build_temperatures.jsonl",
+    "sha256": "e9e74c1eefd4b872ca72f4e3eec9c40d7f5f6053dd564d611c230a2a21fd2bbc"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/costs",
+    "published": "costs/costs",
+    "sha256": "4c80f388990291f8e43456711a02ba2260d9bf4cdc3ba88495f69a9f5804ad87"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/costs.distinct_0_0_1_0.json",
+    "published": "costs/costs.distinct_0_0_1_0.json",
+    "sha256": "c922da1cc30a6501bd64db2d63762dd54f2c51f3a485d2e38b1bb238df02c474"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/costs.distinct_0_0_1_1.json",
+    "published": "costs/costs.distinct_0_0_1_1.json",
+    "sha256": "6d43ca43f0efd976ef822c6705bc3de60cec18533048898d467829f445c6eb32"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/costs.distinct_0_0_2_0.json",
+    "published": "costs/costs.distinct_0_0_2_0.json",
+    "sha256": "ae50094029ca2643fca6c30f42b046964ed9a9f92af5bf4579b126c69803295b"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/costs.distinct_0_0_2_1.json",
+    "published": "costs/costs.distinct_0_0_2_1.json",
+    "sha256": "3277208afd1ba4ede46741c80a01f181657a25ea11be69c78b253797ed57acdf"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/costs.distinct_0_1_1_0.json",
+    "published": "costs/costs.distinct_0_1_1_0.json",
+    "sha256": "6fa2490a5ffd5dde1b325c332dabd2abbc813223125fbc284d1e873b15919950"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/costs.distinct_0_1_1_1.json",
+    "published": "costs/costs.distinct_0_1_1_1.json",
+    "sha256": "5e3a845c3d2c8199a50cc50dbde2f25c33b58455e27079c295faa70c0ce8b90e"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/costs.distinct_0_1_2_0.json",
+    "published": "costs/costs.distinct_0_1_2_0.json",
+    "sha256": "525f081d5799edd51d0eae06e54748680b0e41ce0d4bf6555895ee467fc88e86"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/costs.distinct_0_1_2_1.json",
+    "published": "costs/costs.distinct_0_1_2_1.json",
+    "sha256": "b6b8f565db5dc0d80dd7d71f7032b07c788bfce0f668d168d3dc7d26e024f0d9"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/costs.distinct_1_0_1_0.json",
+    "published": "costs/costs.distinct_1_0_1_0.json",
+    "sha256": "9785cce77e0b94bf7a6b7e7a5637d85eb6081291ef658075dbdcbf74b6cd61fd"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/costs.distinct_1_0_1_1.json",
+    "published": "costs/costs.distinct_1_0_1_1.json",
+    "sha256": "e1decdc09dbeba8423af3cc2b13ca5af93e5566e2d079ef540ef1484009f9dfb"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/costs.distinct_1_0_2_0.json",
+    "published": "costs/costs.distinct_1_0_2_0.json",
+    "sha256": "439ab86085f4bee2372c197b99aecbef9f2902c65513cabb63b27cf42cf78059"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/costs.distinct_1_0_2_1.json",
+    "published": "costs/costs.distinct_1_0_2_1.json",
+    "sha256": "d1e6fe64d4117e53990d232611c1c799cbe71ee048c2500957f4812ed08bff6c"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/costs.distinct_1_1_1_0.json",
+    "published": "costs/costs.distinct_1_1_1_0.json",
+    "sha256": "9785cce77e0b94bf7a6b7e7a5637d85eb6081291ef658075dbdcbf74b6cd61fd"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/costs.distinct_1_1_1_1.json",
+    "published": "costs/costs.distinct_1_1_1_1.json",
+    "sha256": "e1decdc09dbeba8423af3cc2b13ca5af93e5566e2d079ef540ef1484009f9dfb"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/costs.distinct_1_1_2_0.json",
+    "published": "costs/costs.distinct_1_1_2_0.json",
+    "sha256": "439ab86085f4bee2372c197b99aecbef9f2902c65513cabb63b27cf42cf78059"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/costs.distinct_1_1_2_1.json",
+    "published": "costs/costs.distinct_1_1_2_1.json",
+    "sha256": "d1e6fe64d4117e53990d232611c1c799cbe71ee048c2500957f4812ed08bff6c"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/costs.metadata_search_0_0.txt",
+    "published": "costs/costs.metadata_search_0_0.txt",
+    "sha256": "dd9b9ba65403f19cb300444d42ce2a96efc1d66d7f8595516e340d30126d3b76"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/costs.metadata_search_0_1.txt",
+    "published": "costs/costs.metadata_search_0_1.txt",
+    "sha256": "57e10fba076a7b8f69503a6bd83dc51de65c1620cdaa39c0e765a74693b4bf4b"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/costs.metadata_search_1_0.txt",
+    "published": "costs/costs.metadata_search_1_0.txt",
+    "sha256": "22dc75b15e3c43dea7165d153a96e2ec6dec74a94c532b3128dbc5a24fc4a333"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_final_controls3/costs.metadata_search_1_1.txt",
+    "published": "costs/costs.metadata_search_1_1.txt",
+    "sha256": "7d51ced06bbef871da2d5f92f1446180ae1efffd04c37b256d761c77d22a6ad1"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3_public/tests.log",
+    "published": "public/tests.log",
+    "sha256": "b8e5bb471e1714204538ccd22a7052696b13f973066cbaa26a65e63add30a074"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3_public/tests_result.json",
+    "published": "public/tests_result.json",
+    "sha256": "e62a762eb3a0c9025e70b9301947780ecc31e394ad33455fb578e407b322d4ad"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3_public/tests_temperatures.jsonl",
+    "published": "public/tests_temperatures.jsonl",
+    "sha256": "84176916b93bb2d772b84343db59b97fa1f791fe52fe8fc2f1bede9aa83ec0bc"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3_warnings/tests.log",
+    "published": "warnings/tests.log",
+    "sha256": "0f9736d24b1bd5bbcf5e5d89e4d48448105a559089e61164a26bfcb0edc025b1"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3_warnings/tests_result.json",
+    "published": "warnings/tests_result.json",
+    "sha256": "ecdf07b7bd361bf5b04d36b6bba0870843bdfb097d26381620e80a246e6d4b84"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3_warnings/tests_temperatures.jsonl",
+    "published": "warnings/tests_temperatures.jsonl",
+    "sha256": "028051fc8235608d9c2be81bb110be69c589693828b74c288bc5ba81b71f4a5c"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3_serializer/tests.log",
+    "published": "serializer/tests.log",
+    "sha256": "0b15cc65261f7629add9bfdbae174273ff78b7ece406e73e1890b86dd6b0bd15"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3_serializer/tests_result.json",
+    "published": "serializer/tests_result.json",
+    "sha256": "558dbe1d0cebaf72263dcb34aca89821f6ad1e82bee8aaede273da2de8bfbe47"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3_serializer/tests_temperatures.jsonl",
+    "published": "serializer/tests_temperatures.jsonl",
+    "sha256": "ef96dd6f2c469d9f070c5971d56087fa365a6f8d6c031ae7f9667747ea144d1d"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3_disabled/tests.log",
+    "published": "disabled/tests.log",
+    "sha256": "ff110b0a0f3a1ddfa3e0eb1461a68cd2719b1866122d7f9c8779231fe3d9879b"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3_disabled/tests_result.json",
+    "published": "disabled/tests_result.json",
+    "sha256": "e4bda46536b16880e3a3841b779688711da7cda7d0274503d9f873c5666c944a"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3_disabled/tests_temperatures.jsonl",
+    "published": "disabled/tests_temperatures.jsonl",
+    "sha256": "b9605b436164f00dbea7c795be20dccfa9b5e5ddcad4f52fd817387da6b81f96"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3_full_cbo/tests.log",
+    "published": "full_cbo/tests.log",
+    "sha256": "292637a704b7e160c081b9ff9e202ed4b85f13ca262cd881b9ea39a2d4720c46"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3_full_cbo/tests_result.json",
+    "published": "full_cbo/tests_result.json",
+    "sha256": "3e89bafc8de0493d43a4a3a0a08a19b699393a16ed6d7b43bda0b0cfdedeede3"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3_full_cbo/tests_temperatures.jsonl",
+    "published": "full_cbo/tests_temperatures.jsonl",
+    "sha256": "bd601edc7fad037c3197fad0bd10e769e7036d77cd08c232311df3a8300559e3"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3_order/tests.log",
+    "published": "order/tests.log",
+    "sha256": "028267eb3c22e89927f71d5bf30935212ab3167e083d0d60305f9fd69cc01af6"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3_order/tests_result.json",
+    "published": "order/tests_result.json",
+    "sha256": "f21b22bfaaa63b55bc807fc1eb395fa656197640f8442d953b18e81e2cf75aa8"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3_order/tests_temperatures.jsonl",
+    "published": "order/tests_temperatures.jsonl",
+    "sha256": "385825b19147a6bbbbb9cdf6e63c15c1c4012420ccb49d3e3a7eacbdd5ac424c"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3_profitability/tests.log",
+    "published": "profitability/tests.log",
+    "sha256": "c3fad71c1ac5ca82f0909e22bea72b7e2c1235af21e9e1677ed3db7714893733"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3_profitability/tests_result.json",
+    "published": "profitability/tests_result.json",
+    "sha256": "cc5c0066e45b4396190f6ed24b680a9f5c6a8b11ff1aaaa56c2e059b122a3b69"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3_profitability/tests_temperatures.jsonl",
+    "published": "profitability/tests_temperatures.jsonl",
+    "sha256": "b3ddf0dd3ffb5155f2efcbb7e34d8c053791fda15aca1f75279abcdd059bcc43"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3_distinct/tests.log",
+    "published": "distinct/tests.log",
+    "sha256": "295653c2cb19fb13d49b52fa471968a57bf6ee278baad279e06df986c63fa867"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3_distinct/tests_result.json",
+    "published": "distinct/tests_result.json",
+    "sha256": "2b34d3c3d54ad4aa0c96e66e049de63dd47a3b02da19b138d73a14ea0b3bb237"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3_distinct/tests_temperatures.jsonl",
+    "published": "distinct/tests_temperatures.jsonl",
+    "sha256": "3e46b69a16f85c5ce8c2639ce68fa3c5734634a66fbc91bf69a5b78b539f79f0"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_search_diagnostic/costs.metadata_search_0.txt",
+    "published": "recursive_compression_diagnostic/costs.metadata_search_0.txt",
+    "sha256": "57e10fba076a7b8f69503a6bd83dc51de65c1620cdaa39c0e765a74693b4bf4b"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_search_diagnostic/costs.metadata_search_1.txt",
+    "published": "recursive_compression_diagnostic/costs.metadata_search_1.txt",
+    "sha256": "9a6817a7a9cf0cd1574ecfd9a4797ae3c8ad10b8580c9e2c0bc595ce7111e574"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_topkey_green/build.log",
+    "published": "input_property_build_stopped/build.log",
+    "sha256": "2f4aa18b23cac8b3195ed8a8783a3034772561e3681ed32d9df908c759dd14d2"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_topkey_green/build_result.json",
+    "published": "input_property_build_stopped/build_result.json",
+    "sha256": "896a52cbc997990e8422c8a2b9b39a9ab95ed8676ae165ae1594eaf613ad5204"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_topkey_green2/build.log",
+    "published": "signature_cleanup_build_stopped/build.log",
+    "sha256": "da8f7b455e18cbbc958eb6599a4e3f8ec8eeac1d3e465da1547c28da26e5f54f"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_topkey_green2/build_result.json",
+    "published": "signature_cleanup_build_stopped/build_result.json",
+    "sha256": "79190bc62335f0f5b99b8e8ba12b1732da6c50fc99693588dd5b919027995cf3"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3/after_distinct.json",
+    "published": "identity.json",
+    "sha256": "c095d4c23a1b849a47ca76c029584a26dfc293792a36d20f26ef1ca3c6bc890c"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_dependency_validation3/complete.json",
+    "published": "validation_complete.json",
+    "sha256": "f1a957602a2fc1aec8dc211346517feda4d6b3630184a3ed471a6dee0ea5d3f0"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json",
+    "published": "distinct_cbo_config.json",
+    "sha256": "4b78fc5207afd68fe70fd21b7122d4b2246c7c0e21ba82bea48cc29c6a4ad489"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_sql_files.txt",
+    "published": "distinct_sql_files.txt",
+    "sha256": "fafc68ce3101d239c6b48f10c2b201ed55a547c2b262f6105fb8be9d9499144e"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/guarded_mandatory_tests.py",
+    "published": "guarded_tests.py",
+    "sha256": "381dd5dbf6caea25b8f906d4e6329840a122862a0a1e03153c8f2eace656ef8f"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/guarded_intrinsic_volatile_build.py",
+    "published": "guarded_build.py",
+    "sha256": "49962052bf025c2d905470197da6b0e400ef7386570702b96342ebc1577f7825"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cost_format_files.txt",
+    "published": "owned_source_files.txt",
+    "sha256": "7f31afc8228d8177c9777db6b4b54472aa0bcde30e140eee37b25311d2cde578"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/group_metadata_format_check.log",
+    "published": "format_check.log",
+    "sha256": "822cfcc3bc76e391e235e0c9f7db35376e909476668f24ea2d2295f3ab6de116"
+  }
+]

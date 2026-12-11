@@ -1,0 +1,32 @@
+config: test_flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT, patterns=['[cbo_a58_distinct_cost],[cbo_a58_group_metadata]'], workers=1, retry=0, max_retries=0, batch_size=2, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO grouped output retains native ranges and grouping-set nullability
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:5079
+    [90m5076[0m  REQUIRE(view.columns.size() == 1);
+    [90m5077[0m  REQUIRE(view.columns[0].statistics);
+    [90m5078[0m  auto &metadata = *view.columns[0].statistics;
+  [31m>[0m [90m5079[0m  CHECK(metadata.CanHaveNull() == nullable);
+    [90m5080[0m  REQUIRE(NumericStats::HasMinMax(metadata));
+    [90m5081[0m  CHECK(NumericStats::Min(metadata).DefaultCastAs(LogicalType::BIGINT) == Value::BIGINT(profile == 1   ? -7
+    [90m5082[0m                                                                                        : profile == 3 ? 1
+true == false
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/2] (0%): CBO distinct filter and shared-input rewrites have priced fixed native alternatives
+[1/2] (50%): CBO distinct filter and shared-input rewrites have priced fixed native alternatives took 2.251s
+[2/2] (100%): CBO grouped output retains native ranges and grouping-set nullability took 0.650s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO distinct filter and shared-input rewrites have priced fixed native alternatives","cpp:duckdb_tests:CBO grouped output retains native ranges and grouping-set nullability"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 1 passed, 1 failed, 0 skipped in 3s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO grouped output retains native ranges and grouping-set nullability"'

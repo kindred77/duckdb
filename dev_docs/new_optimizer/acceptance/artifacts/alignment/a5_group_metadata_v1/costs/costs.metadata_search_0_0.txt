@@ -1,0 +1,147 @@
+cost=50413.9 incumbent=90288 outcome=0 work=10124 groups=15 expressions=65
+trigger rule=15 expression=0 candidates=0 completed=1
+trigger rule=16 expression=0 candidates=0 completed=1
+trigger rule=15 expression=1 candidates=0 completed=1
+trigger rule=16 expression=1 candidates=0 completed=1
+trigger rule=10 expression=2 candidates=2 completed=1
+trigger rule=15 expression=0 candidates=0 completed=1
+trigger rule=16 expression=0 candidates=0 completed=1
+trigger rule=15 expression=1 candidates=0 completed=1
+trigger rule=16 expression=1 candidates=0 completed=1
+trigger rule=15 expression=2 candidates=0 completed=1
+trigger rule=16 expression=2 candidates=0 completed=1
+trigger rule=10 expression=17 candidates=2 completed=1
+trigger rule=15 expression=17 candidates=0 completed=1
+trigger rule=16 expression=17 candidates=0 completed=1
+trigger rule=1 expression=3 candidates=1 completed=1
+trigger rule=1 expression=3 candidates=1 completed=1
+trigger rule=15 expression=0 candidates=0 completed=1
+trigger rule=16 expression=0 candidates=0 completed=1
+trigger rule=15 expression=1 candidates=0 completed=1
+trigger rule=16 expression=1 candidates=0 completed=1
+trigger rule=15 expression=2 candidates=0 completed=1
+trigger rule=16 expression=2 candidates=0 completed=1
+trigger rule=15 expression=17 candidates=0 completed=1
+trigger rule=16 expression=17 candidates=0 completed=1
+trigger rule=6 expression=3 candidates=0 completed=1
+trigger rule=6 expression=3 candidates=0 completed=1
+trigger rule=15 expression=3 candidates=0 completed=1
+trigger rule=15 expression=3 candidates=0 completed=1
+trigger rule=16 expression=3 candidates=0 completed=1
+trigger rule=16 expression=3 candidates=0 completed=1
+trigger rule=21 expression=3 candidates=0 completed=1
+trigger rule=21 expression=3 candidates=0 completed=1
+trigger rule=15 expression=18 candidates=0 completed=1
+trigger rule=16 expression=18 candidates=0 completed=1
+trigger rule=21 expression=18 candidates=0 completed=1
+trigger rule=15 expression=22 candidates=0 completed=1
+trigger rule=16 expression=22 candidates=0 completed=1
+trigger rule=21 expression=22 candidates=0 completed=1
+trigger rule=15 expression=19 candidates=0 completed=1
+trigger rule=16 expression=19 candidates=0 completed=1
+trigger rule=15 expression=23 candidates=0 completed=1
+trigger rule=16 expression=23 candidates=0 completed=1
+trigger rule=15 expression=20 candidates=0 completed=1
+trigger rule=16 expression=20 candidates=0 completed=1
+trigger rule=21 expression=20 candidates=0 completed=1
+trigger rule=15 expression=24 candidates=0 completed=1
+trigger rule=16 expression=24 candidates=0 completed=1
+trigger rule=21 expression=24 candidates=0 completed=1
+trigger rule=5 expression=21 candidates=0 completed=1
+trigger rule=7 expression=21 candidates=0 completed=1
+trigger rule=15 expression=21 candidates=0 completed=1
+trigger rule=16 expression=21 candidates=0 completed=1
+trigger rule=5 expression=25 candidates=0 completed=1
+trigger rule=7 expression=25 candidates=0 completed=1
+trigger rule=15 expression=25 candidates=0 completed=1
+trigger rule=16 expression=25 candidates=0 completed=1
+trigger rule=5 expression=4 candidates=0 completed=1
+trigger rule=5 expression=4 candidates=0 completed=1
+trigger rule=5 expression=4 candidates=0 completed=1
+trigger rule=7 expression=4 candidates=0 completed=1
+trigger rule=7 expression=4 candidates=0 completed=1
+trigger rule=7 expression=4 candidates=0 completed=1
+trigger rule=15 expression=4 candidates=0 completed=1
+trigger rule=15 expression=4 candidates=0 completed=1
+trigger rule=15 expression=4 candidates=0 completed=1
+trigger rule=15 expression=4 candidates=0 completed=1
+trigger rule=16 expression=4 candidates=0 completed=1
+trigger rule=16 expression=4 candidates=0 completed=1
+trigger rule=16 expression=4 candidates=0 completed=1
+trigger rule=16 expression=4 candidates=0 completed=1
+trigger rule=20 expression=5 candidates=0 completed=1
+trigger rule=20 expression=5 candidates=0 completed=1
+trigger rule=20 expression=5 candidates=0 completed=1
+trigger rule=20 expression=5 candidates=0 completed=1
+candidate rule=10 source=2 inserted=17 new=1
+╭─ Comparison Join ─╮
+│ Join Type: INNER  │
+│ Conditions: k = k │
+╰───────────────────╯
+
+candidate rule=10 source=2 inserted=2 new=0
+╭─ Comparison Join ─╮
+│ Join Type: INNER  │
+│ Conditions: k = k │
+╰───────────────────╯
+
+candidate rule=10 source=17 inserted=2 new=0
+╭─ Comparison Join ─╮
+│ Join Type: INNER  │
+│ Conditions: k = k │
+╰───────────────────╯
+
+candidate rule=10 source=17 inserted=17 new=0
+╭─ Comparison Join ─╮
+│ Join Type: INNER  │
+│ Conditions: k = k │
+╰───────────────────╯
+
+candidate rule=1 source=3 inserted=21 new=1
+╭─ Projection ────────────────────╮
+│ Expressions: #[10.0],           │
+│              finalize(#[11.0])  │
+╰─────────────────────────────────╯
+
+candidate rule=1 source=3 inserted=25 new=1
+╭─ Projection ────────────────────╮
+│ Expressions: #[15.0],           │
+│              finalize(#[16.0])  │
+╰─────────────────────────────────╯
+
+SELECTED
+╭─ Order By ─────────────────────────╮
+│ Order By: k                        │
+│ ~10 rows                           │
+╰──────────────────┬─────────────────╯
+╭─ Projection ─────┴─────────────────╮
+│ Expressions: k, sum(v)             │
+│ ~10 rows                           │
+╰──────────────────┬─────────────────╯
+╭─ Projection ─────┴─────────────────╮
+│ Expressions: #[22.0],              │
+│              finalize(#[23.0])     │
+│ ~10 rows                           │
+╰──────────────────┬─────────────────╯
+╭─ Aggregate ──────┴─────────────────╮
+│ Groups: k                          │
+│ Expressions: combine_aggr(#[20.0]) │
+│ ~10 rows                           │
+╰──────────────────┬─────────────────╯
+╭─ Comparison Join ┴─────────────────╮
+│ Join Type: INNER                   │
+│ Conditions: #[19.0] = k            │
+│ ~11 rows                           │
+╰──────────────────┬─────────────────╯
+                   ├─────────────────────────────────────╮
+╭─ Aggregate ──────┴─────────────────╮  ╭─ Seq Scan ─────┴────────────────╮
+│ Groups: #[18.0]                    │  │ Table: memory.main.metadata_dim │
+│ Expressions: sum(v) EXPORT_STATE   │  │ Type: Sequential Scan           │
+│ ~11 rows                           │  │ ~10 rows                        │
+╰──────────────────┬─────────────────╯  ╰─────────────────────────────────╯
+╭─ Seq Scan ───────┴─────────────────╮
+│ Table: memory.main.metadata_fact   │
+│ Type: Sequential Scan              │
+│ ~10,000 rows                       │
+╰────────────────────────────────────╯
+

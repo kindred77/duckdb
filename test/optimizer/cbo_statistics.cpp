@@ -2078,6 +2078,22 @@ TEST_CASE("CBO scoped Aggregate groups use one outer value and keep selected sta
 		CHECK(reference->estimated_rows == baseline_groups + idx_t(grouping_sets));
 		CHECK(selected->bindings == memo.GetOriginalOutputBindings(root));
 		CHECK(reference->bindings == selected->bindings);
+		REQUIRE(selected->columns[0].statistics);
+		REQUIRE(reference->columns[0].statistics);
+		CHECK(selected->columns[0].statistics->CanHaveNull() == (null_parameter || grouping_sets));
+		CHECK(reference->columns[0].statistics->CanHaveNull() == grouping_sets);
+		if (!null_parameter) {
+			CHECK(NumericStats::Max(*selected->columns[0].statistics) == Value::INTEGER(49));
+		}
+		CHECK(NumericStats::Max(*reference->columns[0].statistics) == Value::INTEGER(49));
+		if (local_group) {
+			REQUIRE(selected->columns[1].statistics);
+			REQUIRE(reference->columns[1].statistics);
+			CHECK(selected->columns[1].statistics->CanHaveNull() == grouping_sets);
+			CHECK(NumericStats::Max(*selected->columns[1].statistics) == Value::INTEGER(3));
+			CHECK(NumericStats::Max(*reference->columns[1].statistics) == Value::INTEGER(3));
+		}
+
 		CHECK(*cost.statistics == *selected);
 		CHECK(*cost.baseline_statistics == *reference);
 		CHECK(cost.OwnsStatistics());

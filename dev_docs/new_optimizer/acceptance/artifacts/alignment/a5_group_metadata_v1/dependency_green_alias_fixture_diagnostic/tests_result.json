@@ -1,0 +1,18 @@
+{
+  "command": [
+    "build/reldebug/test/unittest",
+    "--workers",
+    "1",
+    "--max-retries",
+    "0",
+    "--max-threads",
+    "2",
+    "--env-passthrough",
+    "CBO_AGGREGATE_COST_AUDIT",
+    "[cbo_a58_statistics_dependency],[cbo_a58_group_metadata_search],[cbo_compression],CBO client executes the jointly selected aggregate alternative,CBO unified aggregate winners execute and reuse without the search session,CBO unified search compares aggregate transformations with physical implementations"
+  ],
+  "before_cpu_c": 51.0,
+  "thermal_abort": false,
+  "returncode": 1,
+  "after_cpu_c": 49.0
+}

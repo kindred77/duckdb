@@ -118,6 +118,7 @@ public:
 	const NativeOperatorSnapshot &GetOperatorSnapshot(GroupExpressionId expression) const;
 	const vector<GroupId> &GetChildGroups(GroupExpressionId expression) const;
 	GroupExpressionId GetPartitionedOrderSource(GroupExpressionId expression) const;
+	GroupExpressionId GetTopKeySource(GroupExpressionId expression) const;
 	GroupExpressionId GetPartitionedSource(GroupExpressionId expression) const;
 	optional<NativePartitionEstimate> GetPartitionEstimate(GroupExpressionId expression) const;
 	//! Return the original owning group; use ResolveGroup to follow later merges.

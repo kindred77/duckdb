@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/cbo/memo_search.hpp"
+#include "duckdb/optimizer/cbo/statistics_provider.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/common/types/hash.hpp"
@@ -118,6 +119,63 @@ bool NativeRuleSearch::BuildBindingKey(const MemoBinding &binding, vector<idx_t>
 	return true;
 }
 
+bool NativeRuleSearch::BuildStatisticsKey(const MemoBinding &binding, vector<idx_t> &key) {
+	vector<reference<const MemoBinding>> bindings {binding};
+	vector<GroupId> pending;
+	while (!bindings.empty()) {
+		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+			return false;
+		}
+		auto &node = bindings.back().get();
+		bindings.pop_back();
+		pending.push_back(node.group);
+		for (auto &child : node.children) {
+			bindings.push_back(child);
+		}
+	}
+	unordered_set<idx_t> visited;
+	unique_ptr<NativeStatisticsProvider> statistics;
+	while (!pending.empty()) {
+		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+			return false;
+		}
+		auto input = pending.back();
+		pending.pop_back();
+		auto group = memo.ResolveGroup(input);
+		key.push_back(input.index);
+		key.push_back(group.index);
+		if (!visited.insert(group.index).second) {
+			key.push_back(DConstants::INVALID_INDEX);
+			continue;
+		}
+		auto expression = memo.GetRepresentativeExpressionId(group);
+		key.push_back(expression.index);
+		auto slots = memo.GetOutputSlotMapping(input);
+		key.push_back(slots.size());
+		for (auto slot : slots) {
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+				return false;
+			}
+			key.push_back(slot);
+		}
+		auto &children = memo.GetChildGroups(expression);
+		key.push_back(children.size());
+		for (auto child : children) {
+			pending.push_back(child);
+		}
+		const bool consumer =
+		    memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_CTE_REF;
+		key.push_back(consumer);
+		if (consumer) {
+			if (!statistics) {
+				statistics = make_uniq<NativeStatisticsProvider>(optimizer.context, memo, budget);
+			}
+			pending.push_back(statistics->GetCTEProducerGroup(expression));
+		}
+	}
+	return true;
+}
+
 bool NativeRuleSearch::RuleMatchesRoot(GroupExpressionId expression, RuleId rule) const {
 	return registry.rules[rule.index].pattern.CanMatchRoot(memo.GetOperatorSnapshot(expression).GetOperator().type,
 	                                                       memo.GetChildGroups(expression).size());
@@ -164,7 +222,8 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	vector<vector<idx_t>> completed_bindings;
 	const bool once = rule.dependency == NativeRuleDependency::BINDING_EXPRESSIONS ||
 	                  rule.dependency == NativeRuleDependency::BINDING_REGION ||
-	                  rule.dependency == NativeRuleDependency::BINDING_LAYOUTS;
+	                  rule.dependency == NativeRuleDependency::BINDING_LAYOUTS ||
+	                  rule.dependency == NativeRuleDependency::BINDING_STATISTICS;
 	auto work_limit = rule.work_limit;
 	auto bound_work = [&](idx_t limit) {
 		if (!work_limit || limit < *work_limit) {
@@ -184,6 +243,10 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 			vector<idx_t> binding_key {rule_id.index};
 			if (once) {
 				if (!BuildBindingKey(binding, binding_key)) {
+					return false;
+				}
+				if (rule.dependency == NativeRuleDependency::BINDING_STATISTICS &&
+				    !BuildStatisticsKey(binding, binding_key)) {
 					return false;
 				}
 				if (generated_bindings.find(binding_key) != generated_bindings.end()) {

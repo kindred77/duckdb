@@ -1,0 +1,32 @@
+config: test_flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT, patterns=['[cbo_a58_statistics_dependency]'], workers=1, retry=0, max_retries=0, batch_size=1, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO statistics-dependent generation ignores unrelated inserts and follows nested aliases
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:1695
+    [90m1692[0m  auto id = registry.RegisterRule(std::move(rule));
+    [90m1693[0m  SearchBudget budget(*con.context, 10000);
+    [90m1694[0m  NativeRuleSearch rules(optimizer, memo, budget, registry);
+  [31m>[0m [90m1695[0m  REQUIRE(rules.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+    [90m1696[0m  REQUIRE(generations == 1);
+    [90m1697[0m  REQUIRE(rules.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+    [90m1698[0m  CHECK(generations == 1);
+rules.ApplyRule(expression, id) == NativeRuleResult::COMPLETED
+{"exception_type":"INTERNAL","exception_message":"Memo child output boundary mismatch","stack_trace_pointers":"98360410068285;98360410068408;98360410084661;98360387148952;98360421965056;98360421966072;98360422224288;128175554658923;128175563819562;128175563964467;128175564048305;128175564105423;128175564107774;128175564110550;128175284554961;98360413964674;98360413966242;98360414720307;98360416660118;98360416662389;98360416672700;98360416291744;98360416287704;98360416314693;98360416317118;98360416335424;98360416335934;98360416336098;98360389101073;98360389162026;98360389167928;98360389170214;98360389176536;98360389035497;128183032783306;128183032783499;98360389036981"}
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/1] (0%): CBO statistics-dependent generation ignores unrelated inserts and follows nested aliases
+[1/1] (100%): CBO statistics-dependent generation ignores unrelated inserts and follows nested aliases took 0.031s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO statistics-dependent generation ignores unrelated inserts and follows nested aliases"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 1 failed, 0 skipped in 0s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO statistics-dependent generation ignores unrelated inserts and follows nested aliases"'

@@ -1,0 +1,56 @@
+config: test_flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT, patterns=['[cbo_a58_statistics_dependency]'], workers=1, retry=0, max_retries=0, batch_size=1, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO statistics-dependent generation ignores unrelated inserts and follows nested aliases
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:1704
+    [90m1701[0m  REQUIRE(rules.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+    [90m1702[0m  REQUIRE(generations == 1);
+    [90m1703[0m  REQUIRE(rules.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+  [31m>[0m [90m1704[0m  CHECK(generations == 1);
+    [90m1705[0m  memo.InsertLogicalPlan(RuleConstant(100, 99));
+    [90m1706[0m  REQUIRE(rules.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+    [90m1707[0m  CHECK(generations == 1);
+2 == 1
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:1707
+    [90m1704[0m  CHECK(generations == 1);
+    [90m1705[0m  memo.InsertLogicalPlan(RuleConstant(100, 99));
+    [90m1706[0m  REQUIRE(rules.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+  [31m>[0m [90m1707[0m  CHECK(generations == 1);
+    [90m1708[0m  memo.MergeGroups(nested, donor);
+    [90m1709[0m  REQUIRE(memo.ResolveGroup(child) == child);
+    [90m1710[0m  REQUIRE(rules.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+3 == 1
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:1711
+    [90m1708[0m      memo.MergeGroups(nested, donor);
+    [90m1709[0m      REQUIRE(memo.ResolveGroup(child) == child);
+    [90m1710[0m      REQUIRE(rules.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+  [31m>[0m [90m1711[0m      CHECK(generations == 2);
+    [90m1712[0m      REQUIRE(rules.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+    [90m1713[0m      CHECK(generations == 2);
+    [90m1714[0m  }
+4 == 2
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:1713
+    [90m1710[0m      REQUIRE(rules.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+    [90m1711[0m      CHECK(generations == 2);
+    [90m1712[0m      REQUIRE(rules.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+  [31m>[0m [90m1713[0m      CHECK(generations == 2);
+    [90m1714[0m  }
+5 == 2
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 4):
+
+[0/1] (0%): CBO statistics-dependent generation ignores unrelated inserts and follows nested aliases
+[1/1] (100%): CBO statistics-dependent generation ignores unrelated inserts and follows nested aliases took 0.026s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO statistics-dependent generation ignores unrelated inserts and follows nested aliases"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 1 failed, 0 skipped in 0s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO statistics-dependent generation ignores unrelated inserts and follows nested aliases"'

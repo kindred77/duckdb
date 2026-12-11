@@ -1,0 +1,5 @@
+config: test_flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT, patterns=['[cbo_a58_compression_topkey],[cbo_a58_limited_distinct],[cbo_top_key_diagnostics],[cbo_a58_compression_boundary],[cbo_a58_statistics_dependency],[cbo_a58_group_metadata_search],[cbo_compression],[cbo_partition_compression],[cbo_a58_distinct_cost],[cbo_a58_avg_sum_cost],[cbo_a58_group_metadata],[cbo_a54_outer_aggregate],[cbo_a58_count_statistics],[cbo_a58_limited_distinct_projection],CBO client executes the jointly selected aggregate alternative,CBO unified aggregate winners execute and reuse without the search session,CBO unified search compares aggregate transformations with physical implementations'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+.................................................. [100%]
+all tests passed in 10s
+ran tests: 25 passed, 0 skipped in 10s

@@ -63,7 +63,8 @@ optional<NativeCandidatePlan> NativeCandidatePlan::CreateTopKeyRewrite(const Mem
 			}
 			auto type = snapshot.GetOperator().type;
 			if (root) {
-				if (type != LogicalOperatorType::LOGICAL_TOP_N && type != LogicalOperatorType::LOGICAL_LIMIT) {
+				if ((type != LogicalOperatorType::LOGICAL_TOP_N && type != LogicalOperatorType::LOGICAL_LIMIT) ||
+				    memo.GetTopKeySource(node.expression).IsValid()) {
 					return nullopt;
 				}
 				root = false;
