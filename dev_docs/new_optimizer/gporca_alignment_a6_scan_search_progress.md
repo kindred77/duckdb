@@ -37,3 +37,7 @@
 当前完整 CBO **705通过、1失败、0跳过，169秒**，不是全绿。原有702项及新增三个底层测试通过；新增Q16完整搜索门仍失败，原断言保留。原 DISTINCT为22通过/1个 `distinct_aggregate_rewrite.test:431` 计划失败，AVG仍在 `avg_rewrite_profitability.test:38` 失败，失败后的语句不宣称已验证。
 
 20529项源码、十个实际运行/runner输入在各验证阶段保持一致；运行输入前后核对完整字节哈希，阶段边界核对设备/inode/大小/mtime/ctime。原有用户工作保持。新私有Memo索引改变布局，最终诊断均在相关29目标重建及独立probe重新编译后运行；不混用旧二进制。
+
+## 远程集成核对
+
+本切片提交 `30f39946de6` 后正常合并远程 `8f12f9fab05`，无冲突。新增源码输入仅为未配置的 Rocks 存储与测试；十个切片源码哈希、十个运行输入状态及原有用户工作均保持，归档哈希逐项通过。见[集成记录](acceptance/artifacts/alignment/a6_scan_search_progress_v1/integration.json)。未重跑合并后全量测试，705通过/1失败仍绑定上文原验证纪元。

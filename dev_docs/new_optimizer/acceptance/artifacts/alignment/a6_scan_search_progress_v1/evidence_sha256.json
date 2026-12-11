@@ -212,5 +212,6 @@
   "exclusion_columns/filter_pullup/tests.log": "dfcafcfd10b010769d996d0532bcb29f5df4646f4dfe524cebde66da549bedc5",
   "exclusion_columns/column_lifetime/tests_temperatures.jsonl": "b22a98869da8b531d0c6eab0a9880ab75b6fa2dd558a95592d36fc5468cf7c04",
   "exclusion_columns/column_lifetime/tests_result.json": "1209238fc9bf47abd3e09fbe6e8beb94cb634264625c1ef1fcab4f69df676261",
-  "exclusion_columns/column_lifetime/tests.log": "5bb88c85c6b8d31eeec9f8941cc5890d031d1a20f34ccac5806e5fb0b8cc9970"
+  "exclusion_columns/column_lifetime/tests.log": "5bb88c85c6b8d31eeec9f8941cc5890d031d1a20f34ccac5806e5fb0b8cc9970",
+  "integration.json": "ff289821c85fab7746bc0ec87e62a4747f3c97b68a70924d7a19c22480059a27"
 }

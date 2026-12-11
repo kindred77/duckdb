@@ -1,0 +1,26 @@
+{
+  "feature_commit": "30f39946de6",
+  "merge_commit": "c6cbb23bfff08a132d6c386a7dcaa41990306c4a",
+  "remote_tip": "8f12f9fab05",
+  "changed_source_inputs": [
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp",
+    "extension/rocksdb/io/base_file.cpp",
+    "extension/rocksdb/storage/base_maintenance.cpp",
+    "extension/rocksdb/storage/native_resource_options.h",
+    "extension/rocksdb/storage/native_resources.cpp",
+    "extension/rocksdb/storage/native_resources.h",
+    "extension/rocksdb/storage/prepared_batch.hpp",
+    "extension/rocksdb/storage/storage_domain.cpp",
+    "extension/rocksdb/storage/storage_domain_internal.hpp",
+    "extension/rocksdb/transaction/rocks_transaction_manager.cpp",
+    "test/rocksdb/test_base_file.cpp",
+    "test/rocksdb/test_delta_transaction.cpp",
+    "test/rocksdb/test_native_resources.cpp",
+    "test/rocksdb/test_wal_faults.cpp"
+  ],
+  "owned_source_hashes_match": true,
+  "runtime_mutation_tokens_unchanged": true,
+  "original_work_preserved": true,
+  "rocksdb_not_configured": true,
+  "validation_scope": "Historical 705 pass/1 known failure retained. No postmerge full test run claimed; remote edits affect only unconfigured Rocks sources/tests and migration docs."
+}
