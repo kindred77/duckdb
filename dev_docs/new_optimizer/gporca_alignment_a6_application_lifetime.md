@@ -31,3 +31,5 @@ Q16完整诊断542005→536947，减少5058 CONTEXT，其余五类工作不变�
 最终验证前后20540项源码、10项运行输入和7项参考保持一致，原290份工作保持。格式检查及64项证据清单哈希核对通过；混合工作区不代替完整独立提交树验收。
 
 远程存储更新的[集成验证](acceptance/artifacts/alignment/a6_application_lifetime_remote_integration_v1/result.json)无冲突：33项路径中3项RocksDB源码变化，CBO源码、10项运行输入、7项参考及原290份工作保持；六目标预演无构建工作，合并后5项定向通过。完整775/1与原DISTINCT/AVG保留前述验证纪元，不改写为合并后重跑。
+
+Push竞态后的[第二次远程集成](acceptance/artifacts/alignment/a6_application_lifetime_remote_integration_v1/second_merge.json)接入11项路径中的8项RocksDB源码/构建变化，新增3份源码使指纹计数变为20543；CBO源码、10项运行输入、7项参考及原290份工作仍保持，六目标预演无构建工作。上述5项定向和完整775/1保留原纪元，不机械重跑或宣称独立提交树验收。
