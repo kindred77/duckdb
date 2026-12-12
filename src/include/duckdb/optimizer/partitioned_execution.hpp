@@ -35,6 +35,11 @@ public:
 	void Optimize(unique_ptr<LogicalOperator> &op);
 	OrderPartitionInfo GetOrderPartitions(LogicalOperator &op, const std::function<void()> &checkpoint = {});
 	OrderPartitionInfo GetRangePartitions(LogicalOperator &op, const std::function<void()> &checkpoint = {});
+	//! Borrow a unary chain from range operator to scan, mapping each parent input into its selected child.
+	static OrderPartitionInfo
+	GetRangePartitions(Optimizer &optimizer, const vector<reference<const LogicalOperator>> &chain, idx_t cardinality,
+	                   const std::function<ColumnBinding(idx_t, const ColumnBinding &)> &map_child_column,
+	                   const std::function<void()> &checkpoint = {});
 
 private:
 	unique_ptr<PartitionedExecutionInfo> GetSplitInfo(LogicalOperator &op, const std::function<void()> &checkpoint);
