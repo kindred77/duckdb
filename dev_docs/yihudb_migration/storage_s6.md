@@ -121,3 +121,11 @@ manifest generation键集中构造为该rowset的ManifestKey后接字节`G`，�
 公共头实际host/扩展/program闭包构建成功；最终28项通过、0跳过、9秒，181项冻结及改动行格式/diff检查通过。包含长字符串、1024字节PK、私有Delta owner跨rollback、外部占用重试、串行回退、任务子作用域单次计费及取消后输出保留。前面1/2项控制与最终组合重叠，分别保存不相加。预算结论为既有workspace合同，不宣称RSS或所有独立host元数据都由任务预付。
 
 下一项是实际Native任务消费者：核对现有有界RG枚举、SnapshotCore缓存并发及共享预算，再接表函数global/local状态和原生调度。仍不能只修改MaxThreads，不能引入新线程池、无界任务表或等待自身输出额度；接口通过不关闭C6/S6/S7。
+
+### C6实际消费者的原方案映射（2026-12-13，只读核对）
+
+已按冻结原HEAD核对原并行扫描spec/plan，见[映射证据](acceptance/storage_original_scan_consumer_audit.json)。原任务接口没有生产调用方，原专项也明确尚未完成真实source并行；其既定方案是先single-local，再接有界任务。当前迁移不能越过该阶段，也不能将旧未完成项描述为已完成迁移。
+
+下一切片严格沿原方案：global保留配置/唯一领取权，local真正拥有cursor、TableFilterState及ExpressionExecutor，完整范围只由一个local移动领取，MaxThreads保持1；绑定对象身份和global/local归属校验，拒绝缺失、重复或跨global混用。现有直接回调测试迁入init_local，删除null-local旧用法，不增加兼容回落。Full/staged、指标累计、EOF/失败和保留输出共同验证。之后才接真实多worker。
+
+原任务枚举明确复用GetStats的BaseScanLayout及max_groups/max_input_bytes/after_group_id，不请求Delta布局或值载荷。当前GetStats已有共享workspace和private overlay支持，应直接复用；维护枚举器只支持committed，不能用于SQL私有视图。SnapshotCore元数据方法已有递归锁，但锁存在不等于并行资源验收；实际生命周期/缓存重复加载和额度进展仍随消费者验证。公共OperatorMetrics已有数值source/snapshot原语，不另建指标合并通路。
