@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | 1 / P0、P1 | 维护准入与租约进展 | 已实现：Base不持bitmap merge lease，真实维护按原Native/宿主按需准入，默认1GiB，普通128MiB保持；完整524288行RG重写提交/重开和自动落地已GREEN，见文末检查点 | 直接及37项相邻/WAL/SQL通过；实际低并发WBM、取消与联合压力继续并入最终组合验收，不重复询问已定边界 |
 | 2 / P0 | 新 RG 创建默认 | 已实现并验证：新tablet524288行/128MiB，已有持久策略保持。完整默认RG重写提交/重开、宽列目录、bitmap、多RG打包及SQL跨新边界通过 | 28项定向及相邻/SQL通过、0跳过、16秒；见文末新默认检查点。生产规模证据继续进入第6项，不将默认切换冒充规模验收 |
-| 3 / P0、P1 | 自动 Delta/bitmap 债务维护 | `StageNextCompaction` 有显式有界选择实现；现 `BaseMaintenance` 三phase仅pending、文件碎片及L0整理，没有自动债务消费者。依赖第1项的资源进展边界，不以现有自动文件整理冒充数据债务合并 | 原逐RG/冻结上界/有界续扫接原worker，Delta fold/bitmap rewrite、并发新写/UNKNOWN/取消关闭与低并发进展 |
+| 3 / P0、P1 | 自动 Delta/bitmap 债务维护 | 已接原worker第四phase及原StageNextCompaction；原RG索引有界发现、逐tablet冻结上界、64候选续扫，原fold/rewrite及原子提交保持 | 两分支运行RED→GREEN；70RG/单iterator/旧快照/重开、发现边界和WAL UNKNOWN通过，最终27项相邻/SQL通过。联合压力/吞吐与综合恢复继续并入第6项 |
 | 4 / P1 | 组合内存与硬背压治理 | pending tablet/node硬/恢复已实现；内存70/90/50联合准入尚未接入，现有宿主预算拒绝不等于该策略。用户决定前台软减速本轮先不做；既有软水位提前触发后台继续 | 原fence重校验、减量维护保底、硬等待/迟滞/取消与自持资源不死锁，其他压力未解除时不提前放行；前台软减速不再作为本轮依赖或退出门 |
 | 5 / P1 | 磁盘与可选文件数治理 | 磁盘capacity/available/free查询基础完成，20/10/25共享水位未接；用户已确认按实际卷共享、容量查询失败明确拒绝相关前台写入。文件数80/100/60可选上限尚未实现，默认关闭保持；前台软减速后置 | 配置作用域、真实占用含历史/临时输出、硬准入/迟滞/取消、维护保留空间及与内存/pending压力交织 |
 | 6 / P0贯穿、P1收口 | 综合T8与规模证据 | 已有局部文件/WAL/创建/明确放弃/GC进程窗口、取消关闭、多代历史和连续微水位证据；它们不证明长期资源边界。最终综合依赖第1—5项真实生产行为 | 持续超维护吞吐、多tablet/多域、长快照及历史占用、组合压力/并发恢复，预声明影响面并冻结后做必要一次综合/规模，不因链接变化机械重复 |
@@ -678,3 +678,15 @@ python scripts/ci/run_rocksdb_process_recovery.py --duckdb build/yihudb-migratio
 维护准入51ac144ef64已推送。已观察默认检查和真实新tablet持久头两项运行RED；现只将新创建默认改为524288行/128MiB，原Delta4096、page4MiB及bitmap触发保持。持久head解码继续以磁盘值为准，不迁移已有tablet；旧head golden显式保留65536/64MiB。完整RG重写用例改为实际默认入口，原65536配置回归明确固定旧策略；SQL跨组用例扩到257个2048行事务，继续验证新默认边界两侧的更新/删除重插，避免名称跨组而实际仅一个RG。先定向默认/重开/完整RG/宽目录/bitmap/多RG/字符串及SQL；该默认覆盖全新表，待自动债务等生产机制稳定后按综合影响面一次领域收口，不因该公共头重链重复旧进程矩阵。
 
 - [x] 2026-12-12 新RG创建默认已完成Windows定向检查点：两个运行时RED后，StorageOptions与新head默认切为524288行/128MiB；原持久头继续解码原行/字节策略，已有65536/64MiB与新tablets并存重开通过。原Delta4096/page4MiB/bitmap触发65536和编码格式保持，旧golden显式保留原策略。完整524288行重写改走实际默认，COMMITTED/旧快照/重开通过；目录、bitmap、字符串统计、完整RG打包与原65536配置回归、11个SQL共28项通过、0跳过、16秒。SQL跨组覆盖526336行并在0/524288两侧UPDATE、DELETE/重插核对精确总和。实际宿主/扩展/程序闭包构建成功，见[证据](acceptance/storage_rg_creation_defaults_checkpoint.json)。默认切换不强制重写已有tablet、不变更持久格式；自动债务消费者、联合硬治理及综合规模仍开放，继续推进，不重跑无关进程矩阵。
+
+## 自动Delta/bitmap债务消费者（2026-12-12，施工）
+
+沿原DiscoveryScan新增只读全域RG发现游标，直接扫描原ROW_GROUP_INDEX、解码原namespace/逻辑RG身份，不建持久候选索引/缓存/线程/资源池。游标只发现候选，不证明债务；原StageNextCompaction负责最新事务快照下的存在性、预算及原fold/rewrite决策。worker增加第四phase，按(table,tablet,RG)有界续扫，每轮最多64候选、累计原2GiB输入，每任务只选固定RG上界、原1GiB工作区/128MiB批/2GiB输出保持；快照/iterator在开始维护前释放，低iterator额度不自持等待。每轮扫过的高水位只在本地用于续扫，EOF重置，不持空闲snapshot，不把新RG无限吸入同轮。未知/失败保持原Report/恢复栅栏，原Publish不新增重试协议。先70RG的干净前缀后UPDATE/DELETE两分支运行RED，再原worker自动吸收；旧快照/干净RG/PK位置与资源释放保留。随后补发现边界/预算/取消/跨scope和原提交/WAL/关闭相邻，综合全域留待生产机制稳定后一轮。
+
+自动发现按原ROW_GROUP_INDEX固定逻辑顺序；每个tablet首次发现时从原持久head冻结next_group_id-1，之后新RG超出该界则用原保留RG上界续扫到下个tablet，下一完整轮再接新RG。只保留标量逻辑位置及冻结上界，不保留空闲snapshot，也不新增持久索引。
+
+- [x] 2026-12-12 自动债务消费者生产切片通过：原worker增加第四phase，复用原ROW_GROUP_INDEX/DiscoveryScan/StageNextCompaction/Publish，不新增候选持久化、线程、资源池或提交协议。原64KiB发现预算、每轮64候选、累计2GiB输入与原工作区/写批/输出保持；每tablet固定原head上界，新RG下一轮再处理，维护前释放发现snapshot/iterator。70RG中前69干净、末RG有UPDATE或UPDATE+DELETE，两个运行RED后自动fold/rewrite均GREEN；最终只有1个iterator额度，干净RG引用、旧快照、PK位置规则及重开持久性保持。发现跨2表/4tablet含255/256/最大合法ID、续扫/EOF/取消/预算和无效请求控制通过。初次发现夹具同表跨tablet重复PK被原唯一约束拒绝，已只修夹具、未改生产唯一性，不计生产RED。
+
+沿原WAL夹具泛化pending/debt各两错误窗，共1个Catch用例四分支：创建登记后业务Append前/成功Sync后报错，原UNKNOWN栅栏停止后续写，重开值和Delta吸收范围匹配真实持久结果。控制集合2项（含发现重叠）通过、0跳过、12秒；最终去重27项自动维护/发现/原选择/提交WAL/关闭取消/连续生产者/11 SQL通过、0跳过、89秒，实际宿主/扩展/程序闭包及最终改动行格式通过，见[证据](acceptance/storage_debt_background_checkpoint.json)。只完成该生产切片，联合硬治理、持续过载/历史空间与综合规模仍开放，不将局部小数据功能检查冒充整体资源验收。
+
+远端同步预声明：fetch实际完成后远端612cfc85bca新增CBO应用完成预检查与根类型筛选，4个优化器生产路径、1个测试路径及其专项证据，无存储/AGENTS交集。正常合并保留双方；集成后实际依赖闭包重建及11存储SQL验证原生规划消费者，不因重链重复上述存储API/故障/连续生产者，也不扩全CBO或进程矩阵。

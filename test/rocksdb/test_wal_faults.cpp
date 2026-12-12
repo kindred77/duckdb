@@ -623,8 +623,9 @@ TEST_CASE("Rocks native manager reports the actual uncertain WAL commit with a s
 	SaveProof(fs, "wal-native-proof.csv", *fault, recovered);
 }
 
-TEST_CASE("Background Base UNKNOWN stops sending writes until the original domain is reopened",
-          "[rocks_base_background_unknown]") {
+TEST_CASE("Background pending and debt Base UNKNOWN stops sending writes until the original domain is reopened",
+          "[rocks_base_background_unknown][rocks_debt_background_unknown]") {
+	const auto debt = GENERATE(false, true);
 	FaultMode mode = FaultMode::BEFORE_APPEND;
 	SECTION("before underlying WAL append") {
 	}
@@ -644,7 +645,8 @@ TEST_CASE("Background Base UNKNOWN stops sending writes until the original domai
 	backend.native_resources = native;
 	StorageOptions options;
 	options.base_storage.flush_wait_ms = 1;
-	const auto root = TestCreatePath("base-background-unknown-" + std::to_string(uint32_t(mode)));
+	const auto root =
+	    TestCreatePath("base-background-unknown-" + std::to_string(uint32_t(mode)) + "-" + std::to_string(debt));
 	auto domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
 	const auto table = Seed(*domain);
 	{
@@ -655,6 +657,18 @@ TEST_CASE("Background Base UNKNOWN stops sending writes until the original domai
 		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
 		insert->FinishStatement();
 		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	if (debt) {
+		FlushBase(*domain, table);
+		auto update = domain->Begin();
+		update->BeginStatement();
+		const auto target = domain->CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1))).value();
+		DataChunk values;
+		values.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 1);
+		FlatVector::Writer<int64_t>(values.data[0], 1).WriteValue(777);
+		update->Stage(table, 1, MutationKind::UPDATE, values, VALUE_ONLY, {&target, 1});
+		update->FinishStatement();
+		REQUIRE(Commit(*update).state == CommitState::COMMITTED);
 	}
 	fault->successful_syncs_to_pass = 1;
 	fault->mode = mode;
@@ -677,9 +691,17 @@ TEST_CASE("Background Base UNKNOWN stops sending writes until the original domai
 	REQUIRE_FALSE(domain->NeedsRecovery());
 	{
 		auto view = domain->CaptureSnapshot();
-		REQUIRE(view->Read(table, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
-		REQUIRE(view->GetPendingBaseStats(table, 1, 1).source_count == (mode == FaultMode::AFTER_DURABLE_SYNC ? 0 : 1));
-		REQUIRE(view->BaseFiles(table, 1, 1).empty() == (mode == FaultMode::BEFORE_APPEND));
+		auto row = view->Read(table, 1, 1, 0, 1, BOTH);
+		REQUIRE(row.data.GetValue(1, 0).GetValue<int64_t>() == (debt ? 777 : 10));
+		if (debt) {
+			REQUIRE(view->GetPendingBaseStats(table, 1, 1).source_count == 0);
+			REQUIRE_FALSE(view->BaseFiles(table, 1, 1).empty());
+			REQUIRE((row.metrics.delta_records > 0) == (mode == FaultMode::BEFORE_APPEND));
+		} else {
+			REQUIRE(view->GetPendingBaseStats(table, 1, 1).source_count ==
+			        (mode == FaultMode::AFTER_DURABLE_SYNC ? 0 : 1));
+			REQUIRE(view->BaseFiles(table, 1, 1).empty() == (mode == FaultMode::BEFORE_APPEND));
+		}
 		REQUIRE(view->GetPendingBaseBytes() == view->GetPendingBaseStats(table, 1, 1).bytes);
 		REQUIRE(view->GetPendingBaseBytes(table, 1) == view->GetPendingBaseBytes());
 	}

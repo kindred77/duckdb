@@ -1,0 +1,125 @@
+{
+  "date": "2026-12-12",
+  "base_commit": "a40199d1efc8233d557aa8cc1ad684f0841ab709",
+  "status": "Automatic bounded Delta/bitmap maintenance implemented and Windows targeted checks passed; combined hard governance and comprehensive acceptance remain active",
+  "runs": {
+    "debt_background_red_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_debt_background]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "d4ae327879bcc2245c48e5d6e7692912b55541bc52b91ef5faddf6bbd1dc7a4f"
+    },
+    "debt_background_green_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_debt_background]",
+          "[rocks_debt_discovery]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "92b0c2eda40d15525e246c14a96c49b3dad43875c4f8090e10e9f96a59aab133"
+    },
+    "debt_background_controls_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_debt_discovery]",
+          "[rocks_debt_background_unknown]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "5e5dcd2f8db8a74a780f0866e304b5931782d55baf21bdc549a3c97dce72168f"
+    },
+    "debt_background_final_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_debt_background]",
+          "[rocks_debt_discovery]",
+          "[rocks_compaction_selection]",
+          "[rocks_compaction_selection_guards]",
+          "[rocks_compaction_selection_wal]",
+          "[rocks_base_background_fragmentation]",
+          "[rocks_l0_background]",
+          "[rocks_base_background_discovery]",
+          "[rocks_base_background_close]",
+          "[rocks_base_fragment_background_unknown]",
+          "[rocks_base_background_io_shutdown]",
+          "[rocks_pending_continuous_background]",
+          "[rocks_maintenance_abort]",
+          "[rocks_compaction]",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "3967ec44e9b6e364990c8106e0e0373825815ef16c32b5498cd6a5f81e43d2e6"
+    }
+  },
+  "builds": {
+    "debt_background_green_build_20261212a": {
+      "exit_code": 0,
+      "elapsed_seconds": 99.57908220007084
+    },
+    "debt_background_controls_build_20261212a": {
+      "exit_code": 0,
+      "elapsed_seconds": 27.45799020002596
+    },
+    "debt_background_final_build_20261212a": {
+      "exit_code": 0,
+      "elapsed_seconds": 19.37165890005417
+    }
+  },
+  "source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "a3a7e4efe88453d4a9488e2c01553b4cc5c2ee58fdddd808740a73171faf5477",
+    "extension/rocksdb/storage/base_maintenance.cpp": "bd0f6d5bc6e60def861a5108eaddb162b69823add6d63e5ab358955e07674524",
+    "extension/rocksdb/storage/storage_domain.cpp": "9c7f6714724c20d7b5e9360f14a94f404def16674e47e42588f68f21eea45d89",
+    "test/rocksdb/test_native_resources.cpp": "bcad296221e96348189c7bfe9fef866b854a41166e81308cce18433f4f6b77b0",
+    "test/rocksdb/test_wal_faults.cpp": "0e1d0bee9b9ea09b053e3932aeb67995b587797de74fccf475a905e74face1ce"
+  },
+  "behavior": [
+    "Fourth phase in original node single-task worker; no new scheduler, persistent index, resource authority or commit protocol",
+    "DiscoveryScan reads original ROW_GROUP_INDEX keys, bounded64KiB workspace; cursor released before original StageNextCompaction",
+    "At most64 candidates and original cumulative2GiB input per phase; each tablet pass freezes original head upper RG bound and skips appended groups until a later pass",
+    "Original automatic fold/rewrite policy, sync WAL, native admission, input/output/workspace limits retained",
+    "Two actual RED branches before implementation; final70RG test passes fold/rewrite beyond64 clean candidates with only one iterator permit, old snapshots and reopen verified",
+    "Discovery across two tables/four tablets including255/256/max legal IDs, resume/EOF/invalid request/workspace/stop ownership passed",
+    "Existing WAL fixture extended to pending/debt and beforeAppend/afterSync: recovery fence stops subsequent writes and reopened data/debt match durable outcome",
+    "Final27 targeted/adjacent/SQL tests passed, zero skips,89s; separate2-test controls passed12s (includes discovery overlap and4 WAL branches)"
+  ],
+  "fixture_failure": "First discovery fixture repeated PKs across tablets in one table; original table-wide uniqueness correctly rejected them. Fixed fixture to unique keys; production uniqueness unchanged. Not counted as production RED.",
+  "limits": [
+    "Automatic worker pass/compound pressure throughput and scale acceptance still required",
+    "Memory/disk/file-count joint hard admission remains outstanding",
+    "No full storage/CBO/Linux/sanitizer/process-matrix or power-loss rerun",
+    "Foreground soft throttling remains deferred"
+  ]
+}

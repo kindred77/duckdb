@@ -741,6 +741,47 @@ unique_ptr<L0BaseCompactionCursor> StorageSnapshot::OpenL0BaseCompactionScan(con
 	return unique_ptr<L0BaseCompactionCursor>(
 	    new L0BaseCompactionCursor(make_uniq<L0BaseCompactionCursor::State>(*this, options, table, tablet)));
 }
+struct RowGroupCompactionCursor::State {
+	State(const StorageSnapshot &view, const ReadRequestOptions &options,
+	      const std::optional<RowGroupCompactionCandidate> &after) {
+		const auto core = view.state->core;
+		auto range = CatalogDomainRange(KeyDomain::ROW_GROUP_INDEX, core->domain->catalog);
+		if (after) {
+			range.lower =
+			    RowGroupKey(core->domain->catalog, after->table_id, after->tablet_id, after->row_group_id + 1);
+		}
+		scan = make_uniq<DiscoveryScan>(core, options, std::move(range));
+	}
+	unique_ptr<DiscoveryScan> scan;
+};
+RowGroupCompactionCursor::RowGroupCompactionCursor(unique_ptr<State> state) : state(std::move(state)) {
+}
+RowGroupCompactionCursor::~RowGroupCompactionCursor() = default;
+std::optional<RowGroupCompactionCandidate> RowGroupCompactionCursor::Next() {
+	return state->scan->NextKey<RowGroupCompactionCandidate>([](const SnapshotCore &core, std::string_view key) {
+		Require(key.size() == STORAGE_NAMESPACE_BYTES + 8, "Invalid compaction discovery key size");
+		const auto scope = DecodeNamespace(key.substr(0, STORAGE_NAMESPACE_BYTES));
+		const auto group = ReadNumber(key.substr(STORAGE_NAMESPACE_BYTES));
+		Require(scope.domain == KeyDomain::ROW_GROUP_INDEX && scope.catalog_id == core.domain->catalog && group > 0 &&
+		            group < UINT32_MAX,
+		        "Invalid compaction discovery identity");
+		return RowGroupCompactionCandidate {scope.table_id, scope.tablet_id, group};
+	});
+}
+unique_ptr<RowGroupCompactionCursor>
+StorageSnapshot::OpenRowGroupCompactionScan(const ReadRequestOptions &options,
+                                            std::optional<RowGroupCompactionCandidate> after) const {
+	CheckDiscoveryOptions(options);
+	Require(!state->overlay, "Compaction discovery requires a committed snapshot");
+	if (after) {
+		CheckL0Scope(after->table_id, after->tablet_id);
+		Require(after->row_group_id > 0 && after->row_group_id < UINT32_MAX,
+		        "Invalid compaction discovery continuation");
+	}
+	return unique_ptr<RowGroupCompactionCursor>(
+	    new RowGroupCompactionCursor(make_uniq<RowGroupCompactionCursor::State>(*this, options, after)));
+}
+
 unique_ptr<BaseFileRowGroupCursor> StorageSnapshot::OpenBaseFileRowGroups(const BaseFileRef &reference, TabletId tablet,
                                                                           const ReadRequestOptions &options) const {
 	return OpenBaseFileRowGroups(reference, tablet, options, UINT64_MAX);

@@ -994,6 +994,171 @@ TEST_CASE("Background discovery advances past a bounded prefix independently of 
 	}
 }
 
+TEST_CASE("Compaction discovery resumes across tables and tablets and releases bounded native ownership",
+          "[rocks_debt_discovery]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	NativeResourceOptions resources;
+	resources.max_iterators = 1;
+	auto native = domain_detail::CreateHostNativeResources(manager, resources);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("debt-discovery"), 1, options,
+	                     backend);
+	vector<RowGroupCompactionCandidate> expected;
+	for (idx_t table_index = 0; table_index < 2; ++table_index) {
+		auto create = domain.Begin();
+		create->BeginStatement();
+		auto definition = test_support::Definition();
+		definition.tablets = {1, 255, 256, UINT64_MAX - 1};
+		const auto table = create->CreateTable(definition);
+		create->FinishStatement();
+		REQUIRE(test_support::Commit(*create).state == CommitState::COMMITTED);
+		int64_t next_key = 0;
+		for (const auto tablet : definition.tablets) {
+			for (int64_t key = 1; key <= 2; ++key) {
+				auto insert = domain.Begin();
+				insert->BeginStatement();
+				DataChunk row;
+				test_support::Rows(row, manager.GetBufferAllocator(), {{++next_key, key * 10}});
+				insert->Stage(table, tablet, MutationKind::INSERT, row, test_support::BOTH);
+				insert->FinishStatement();
+				REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+				expected.push_back({table, tablet, RowGroupId(key)});
+			}
+		}
+	}
+	auto view = domain.CaptureSnapshot();
+	auto scan = view->OpenRowGroupCompactionScan({65536});
+	REQUIRE(native->stats().active_iterators == 1);
+	for (const auto &item : expected) {
+		auto candidate = scan->Next();
+		REQUIRE(candidate);
+		REQUIRE(candidate->table_id == item.table_id);
+		REQUIRE(candidate->tablet_id == item.tablet_id);
+		REQUIRE(candidate->row_group_id == item.row_group_id);
+	}
+	REQUIRE_FALSE(scan->Next());
+	REQUIRE_FALSE(scan->Next());
+	REQUIRE(native->stats().active_iterators == 0);
+	auto after = view->OpenRowGroupCompactionScan({65536}, expected[7]);
+	REQUIRE(after->Next()->table_id == expected[8].table_id);
+	after.reset();
+	auto skip = expected[0];
+	skip.row_group_id = UINT32_MAX - 1;
+	auto next_tablet = view->OpenRowGroupCompactionScan({65536}, skip);
+	REQUIRE(next_tablet->Next()->tablet_id == 255);
+	next_tablet.reset();
+	REQUIRE_THROWS(view->OpenRowGroupCompactionScan({65535}));
+	for (const RowGroupCompactionCandidate bad :
+	     {RowGroupCompactionCandidate {0, 1, 1}, {1, UINT64_MAX, 1}, {1, 1, 0}, {1, 1, UINT32_MAX}}) {
+		REQUIRE_THROWS(view->OpenRowGroupCompactionScan({65536}, bad));
+	}
+	std::stop_source stop;
+	auto cancelled = view->OpenRowGroupCompactionScan({65536, stop.get_token()});
+	stop.request_stop();
+	REQUIRE_THROWS(cancelled->Next());
+	REQUIRE_THROWS(cancelled->Next());
+	REQUIRE(native->stats().active_iterators == 0);
+}
+
+TEST_CASE("Original background worker absorbs Delta and bitmap debt beyond a bounded clean prefix",
+          "[rocks_debt_background]") {
+	const auto remove = GENERATE(false, true);
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB db(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	NativeResourceOptions resources;
+	resources.max_iterators = 1;
+	auto native = domain_detail::CreateHostNativeResources(manager, resources);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	const auto root = TestCreatePath("debt-background-" + std::to_string(remove));
+	auto domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+	const auto table = test_support::Seed(*domain);
+	for (int64_t group = 1; group <= 70; ++group) {
+		auto insert = domain->Begin();
+		insert->BeginStatement();
+		DataChunk rows;
+		test_support::Rows(rows, manager.GetBufferAllocator(),
+		                   {{group * 2 - 1, group * 20 - 10}, {group * 2, group * 20}});
+		insert->Stage(table, 1, MutationKind::INSERT, rows, test_support::BOTH);
+		insert->FinishStatement();
+		REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+	}
+	test_support::FlushBase(*domain, table);
+	auto old = domain->CaptureSnapshot();
+	const auto clean = old->BaseFiles(table, 1, 1);
+	const auto target = old->Lookup(table, 1, EncodePrimaryKey(int64_t(139))).value();
+	{
+		auto change = domain->Begin();
+		change->BeginStatement();
+		DataChunk value;
+		value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 1);
+		FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(7777);
+		change->Stage(table, 1, MutationKind::UPDATE, value, test_support::VALUE_ONLY, {&target, 1});
+		if (remove) {
+			const auto deleted = old->Lookup(table, 1, EncodePrimaryKey(int64_t(140))).value();
+			DataChunk empty;
+			change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&deleted, 1});
+		}
+		change->FinishStatement();
+		REQUIRE(test_support::Commit(*change).state == CommitState::COMMITTED);
+	}
+	auto debt = domain->CaptureSnapshot();
+	REQUIRE(debt->Read(table, 1, 70, 0, 1, test_support::BOTH).metrics.delta_records > 0);
+	auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
+	auto registration = runtime->Register(domain);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+	bool absorbed = false;
+	while (std::chrono::steady_clock::now() < deadline) {
+		auto view = domain->CaptureSnapshot();
+		const auto now = view->Lookup(table, 1, EncodePrimaryKey(int64_t(139))).value();
+		auto row = view->Read(table, 1, now.location.row_group_id, now.location.ordinal, 1, test_support::BOTH);
+		if (row.metrics.delta_records == 0 && (!remove || now.location.row_group_id != 70)) {
+			absorbed = true;
+			break;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	registration.reset();
+	runtime.reset();
+	REQUIRE(absorbed);
+	auto current = domain->CaptureSnapshot();
+	const auto now = current->Lookup(table, 1, EncodePrimaryKey(int64_t(139))).value();
+	REQUIRE((now.location.row_group_id != 70) == remove);
+	REQUIRE(current->BaseFiles(table, 1, 1) == clean);
+	REQUIRE(current->Read(table, 1, now.location.row_group_id, now.location.ordinal, 1, test_support::BOTH)
+	            .data.GetValue(1, 0)
+	            .GetValue<int64_t>() == 7777);
+	REQUIRE(bool(current->Lookup(table, 1, EncodePrimaryKey(int64_t(140)))) == !remove);
+	REQUIRE(old->Read(table, 1, 70, 0, 1, test_support::BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 1390);
+	REQUIRE(debt->Read(table, 1, 70, 0, 1, test_support::BOTH).metrics.delta_records > 0);
+	REQUIRE(native->stats().active_merges == 0);
+	REQUIRE(native->stats().active_iterators == 0);
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+	current.reset();
+	debt.reset();
+	old.reset();
+	domain.reset();
+	StorageDomain reopened(fs, manager, root, 1, options, backend);
+	auto restored = reopened.CaptureSnapshot();
+	const auto position = restored->Lookup(table, 1, EncodePrimaryKey(int64_t(139))).value();
+	REQUIRE(position.location == now.location);
+	auto row =
+	    restored->Read(table, 1, position.location.row_group_id, position.location.ordinal, 1, test_support::BOTH);
+	REQUIRE(row.metrics.delta_records == 0);
+	REQUIRE(row.data.GetValue(1, 0).GetValue<int64_t>() == 7777);
+	REQUIRE(bool(restored->Lookup(table, 1, EncodePrimaryKey(int64_t(140)))) == !remove);
+}
+
 TEST_CASE("Node maintenance automatically relocates fragmented Base files and defers GC for old snapshots",
           "[rocks_base_background_fragmentation]") {
 	DBConfig config;
