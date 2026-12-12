@@ -17,6 +17,7 @@
 #include "duckdb/storage/statistics/string_stats.hpp"
 #include "duckdb/rocksdb/rocks_catalog.hpp"
 #include "duckdb/rocksdb/rocks_statement.hpp"
+#include "duckdb/rocksdb/planning_facts.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/function/table_scan_work.hpp"
@@ -3837,4 +3838,162 @@ TEST_CASE("SQL streams thousands of RGs through old snapshots overlays and repea
 	REQUIRE(native->stats().active_iterators == 0);
 	REQUIRE(native->stats().active_merges == 0);
 	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+}
+
+TEST_CASE("Planning facts capture and archive feed real SQL statistics without live observations",
+          "[rocks_planning_facts_sql]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB host(nullptr, &config);
+	Connection connection(host);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection, "SET debug_enable_cbo=false");
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("planning-facts-sql")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES (1,10),(2,20),(3,NULL)");
+	const auto select = [&] {
+		auto result = RunQuery(connection, "SELECT id,value FROM rocks.main.t WHERE id<=2 ORDER BY id");
+		REQUIRE(result->RowCount() == 2);
+		REQUIRE(result->Collection().GetValue(1, 0).GetValue<int64_t>() == 10);
+		REQUIRE(result->Collection().GetValue(1, 1).GetValue<int64_t>() == 20);
+	};
+	auto prepared = connection.Prepare("SELECT id,value FROM rocks.main.t WHERE id<=2 ORDER BY id");
+	REQUIRE_FALSE(prepared->HasError());
+	PlanningFactsArchive archive;
+	{
+		PlanningFactsScope capture(*connection.context, PlanningFactsMode::Capture);
+		select();
+		REQUIRE_FALSE(prepared->Execute()->HasError());
+		REQUIRE(capture.Complete());
+		REQUIRE(capture.LiveObservations() > 0);
+		archive = capture.Export();
+		REQUIRE(archive.Records().size() == 1);
+		REQUIRE(archive.Records()[0].cardinality_captured);
+		REQUIRE(archive.Records()[0].visible_rows == 3);
+		REQUIRE(archive.Records()[0].columns_captured);
+		REQUIRE_FALSE(archive.Records()[0].columns);
+	}
+	{
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		REQUIRE_THROWS(replay.LoadArchive(vector<PlanningSourceRecord> {PlanningSourceRecord {}}));
+		auto malformed = archive.Records();
+		malformed[0].protocol_version = 99;
+		REQUIRE_THROWS(replay.LoadArchive(malformed));
+		auto duplicate = archive.Records();
+		duplicate.push_back(duplicate[0]);
+		REQUIRE_THROWS(replay.LoadArchive(duplicate));
+		auto oversized = archive.Records();
+		oversized[0].table.definition.columns.resize(65537);
+		REQUIRE_THROWS(replay.LoadArchive(oversized));
+		replay.LoadArchive(archive);
+		select();
+		REQUIRE_FALSE(prepared->Execute()->HasError());
+		REQUIRE(replay.LiveObservations() == 0);
+		REQUIRE(replay.ArchiveHits() > 0);
+		REQUIRE_THROWS(replay.LoadArchive(archive));
+	}
+	{
+		PlanningFactsScope missing(*connection.context, PlanningFactsMode::Archive);
+		missing.LoadArchive(vector<PlanningSourceRecord> {});
+		REQUIRE(connection.Query("SELECT * FROM rocks.main.t")->HasError());
+		REQUIRE(missing.LiveObservations() == 0);
+	}
+	for (const auto missing_columns : {false, true}) {
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		auto incomplete = archive.Records();
+		if (missing_columns) {
+			incomplete[0].columns_captured = false;
+		} else {
+			incomplete[0].cardinality_captured = false;
+			incomplete[0].visible_rows.reset();
+		}
+		replay.LoadArchive(incomplete);
+		REQUIRE(connection.Query("SELECT id,value FROM rocks.main.t WHERE id<=2")->HasError());
+		REQUIRE(replay.LiveObservations() == 0);
+	}
+	{
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		auto different = archive.Records();
+		different[0].table.definition.columns[1].column_id = 99;
+		replay.LoadArchive(different);
+		REQUIRE(connection.Query("SELECT * FROM rocks.main.t")->HasError());
+		REQUIRE(replay.LiveObservations() == 0);
+	}
+	Execute(connection, "SET debug_enable_cbo=true");
+	{
+		PlanningFactsScope capture(*connection.context, PlanningFactsMode::Capture);
+		select();
+		REQUIRE_FALSE(capture.Complete());
+	}
+	{
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		replay.LoadArchive(archive);
+		auto result = connection.Query("SELECT id,value FROM rocks.main.t WHERE id<=2 ORDER BY id");
+		REQUIRE(result->HasError());
+		REQUIRE(result->GetError().find("Missing archived scan layout") != string::npos);
+		REQUIRE(replay.LiveObservations() == 0);
+	}
+	Execute(connection, "SET debug_enable_cbo=false");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES (4,40)");
+	{
+		PlanningFactsScope stale(*connection.context, PlanningFactsMode::Archive);
+		stale.LoadArchive(archive);
+		REQUIRE(connection.Query("SELECT * FROM rocks.main.t")->HasError());
+		REQUIRE(stale.LiveObservations() == 0);
+	}
+}
+
+TEST_CASE("Planning archive owns available analyzed column facts and validates imports atomically",
+          "[rocks_planning_facts_columns]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB host(nullptr, &config);
+	Connection connection(host);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection, "SET debug_enable_cbo=false");
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("planning-facts-columns")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT, text VARCHAR)");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES (1,10,'a'),(2,20,'z'),(3,NULL,NULL)");
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &storage = catalog.TransactionFor(*connection.context).Storage();
+	const auto table = *storage.CatalogName(*storage.CatalogName(0, "main"), "t");
+	connection.Rollback();
+	catalog.Domain()->Analyze(table, 1);
+	const auto query = "SELECT id,value,text FROM rocks.main.t WHERE value<=20 ORDER BY id";
+	PlanningFactsArchive archive;
+	{
+		PlanningFactsScope capture(*connection.context, PlanningFactsMode::Capture);
+		REQUIRE_THROWS(PlanningFactsScope(*connection.context, PlanningFactsMode::Archive));
+		REQUIRE(RunQuery(connection, query)->RowCount() == 2);
+		archive = capture.Export();
+		REQUIRE(archive.Complete());
+		REQUIRE(archive.Records().size() == 1);
+		const auto &columns = *archive.Records()[0].columns;
+		REQUIRE(columns.row_count == 3);
+		REQUIRE(columns.values[1].distinct_count == 2);
+		REQUIRE(columns.values[1].null_count == 1);
+		REQUIRE(columns.values[1].minimum->GetValue<int64_t>() == 10);
+		REQUIRE(StringValue::Get(*columns.values[2].maximum) == "z");
+	}
+	{
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		auto malformed = archive.Records();
+		malformed[0].columns->source_sequence += 1;
+		REQUIRE_THROWS(replay.LoadArchive(malformed));
+		malformed = archive.Records();
+		malformed[0].columns->values[1].null_count = 99;
+		REQUIRE_THROWS(replay.LoadArchive(malformed));
+		malformed = archive.Records();
+		malformed[0].columns->values[1].minimum = Value("10");
+		REQUIRE_THROWS(replay.LoadArchive(malformed));
+		replay.LoadArchive(archive);
+		REQUIRE(RunQuery(connection, query)->RowCount() == 2);
+		REQUIRE(replay.LiveObservations() == 0);
+		REQUIRE(replay.ArchiveHits() > 0);
+	}
 }

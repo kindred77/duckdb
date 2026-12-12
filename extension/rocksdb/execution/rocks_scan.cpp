@@ -1,5 +1,6 @@
 #include "duckdb/rocksdb/rocks_catalog.hpp"
 #include "rocks_scan_work.hpp"
+#include "rocks_planning_facts.hpp"
 #include "rocks_scan_predicate.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
@@ -93,6 +94,8 @@ struct BoundScanStatistics {
 	}
 	StorageReservation reservation;
 	std::mutex lock;
+	shared_ptr<PlanningFactsState> facts;
+	std::optional<idx_t> facts_source;
 	bool captured = false;
 	std::optional<idx_t> visible_rows;
 	bool columns_captured = false;
@@ -345,7 +348,7 @@ shared_ptr<const TableScanPlan> PlanStagedSource(ClientContext &context, const L
 		}
 
 		auto work = EstimateRocksScanWork(context, get, state, binding.entry, binding.view, binding.storage_filtering,
-		                                  predicates, &request);
+		                                  predicates, &request, binding.statistics->facts);
 		if (!work) {
 			return nullptr;
 		}
@@ -538,45 +541,49 @@ unique_ptr<NodeStatistics> GetCardinality(ClientContext &context, const Function
 	std::lock_guard<std::mutex> guard(captured.lock);
 	context.InterruptCheck();
 	if (!captured.captured) {
-		std::optional<idx_t> rows;
-		try {
-			StatsOptions limits;
-			limits.collect_visible_rows = true;
-			limits.max_input_bytes = 16ULL << 20;
-			auto remaining_tablets = limits.max_groups;
-			idx_t total = 0;
-			bool complete = true;
-			const auto table = binding.view->Table(binding.entry->oid);
-			for (auto tablet : table.definition.tablets) {
-				context.InterruptCheck();
-				if (!remaining_tablets || !limits.max_groups || !limits.max_input_bytes) {
-					complete = false;
-					break;
+		auto observe = [&]() -> std::optional<idx_t> {
+			std::optional<idx_t> rows;
+			try {
+				StatsOptions limits;
+				limits.collect_visible_rows = true;
+				limits.max_input_bytes = 16ULL << 20;
+				auto remaining_tablets = limits.max_groups;
+				idx_t total = 0;
+				bool complete = true;
+				const auto table = binding.view->Table(binding.entry->oid);
+				for (auto tablet : table.definition.tablets) {
+					context.InterruptCheck();
+					if (!remaining_tablets || !limits.max_groups || !limits.max_input_bytes) {
+						complete = false;
+						break;
+					}
+					--remaining_tablets;
+					const auto stats = binding.view->GetStats(binding.entry->oid, tablet, limits);
+					context.InterruptCheck();
+					if (stats.has_more || !stats.visible_row_count ||
+					    *stats.visible_row_count > std::numeric_limits<idx_t>::max() - total) {
+						complete = false;
+						break;
+					}
+					total += *stats.visible_row_count;
+					limits.max_groups -= uint32_t(stats.group_count);
+					limits.max_input_bytes -= stats.input_bytes;
 				}
-				--remaining_tablets;
-				const auto stats = binding.view->GetStats(binding.entry->oid, tablet, limits);
-				context.InterruptCheck();
-				if (stats.has_more || !stats.visible_row_count ||
-				    *stats.visible_row_count > std::numeric_limits<idx_t>::max() - total) {
-					complete = false;
-					break;
+				if (complete) {
+					rows = total;
 				}
-				total += *stats.visible_row_count;
-				limits.max_groups -= uint32_t(stats.group_count);
-				limits.max_input_bytes -= stats.input_bytes;
+			} catch (const std::bad_alloc &) {
+				context.InterruptCheck();
+			} catch (const std::exception &error) {
+				context.InterruptCheck();
+				if (ErrorData(error).Type() != ExceptionType::OUT_OF_MEMORY) {
+					throw;
+				}
 			}
-			if (complete) {
-				rows = total;
-			}
-		} catch (const std::bad_alloc &) {
-			context.InterruptCheck();
-		} catch (const std::exception &error) {
-			context.InterruptCheck();
-			if (ErrorData(error).Type() != ExceptionType::OUT_OF_MEMORY) {
-				throw;
-			}
-		}
-		captured.visible_rows = rows;
+			return rows;
+		};
+		captured.visible_rows =
+		    captured.facts_source ? captured.facts->Rows(*captured.facts_source, observe) : observe();
 		captured.captured = true;
 	}
 	// Complete metadata is an estimate for planning, never an aggregate answer.
@@ -603,8 +610,16 @@ unique_ptr<BaseStatistics> GetColumnStatistics(ClientContext &context, const Fun
 			for (idx_t i = 0; i < count; ++i) {
 				captured.column_ids[i] = table.definition.columns[i].column_id;
 			}
-			captured.columns = binding.view->GetColumnStatistics(binding.entry->oid, table.definition.tablets[0]);
 		}
+		auto observe = [&]() -> std::optional<AnalyzedStatistics> {
+			if (table.definition.tablets.size() != 1) {
+				return std::nullopt;
+			}
+			return binding.view->GetColumnStatistics(binding.entry->oid, table.definition.tablets[0]);
+		};
+		captured.columns = captured.facts_source
+		                       ? captured.facts->Columns(*captured.facts_source, observe, captured.facts)
+		                       : observe();
 		context.InterruptCheck();
 		captured.columns_captured = true;
 	}
@@ -1367,9 +1382,22 @@ TableFunction RocksTableEntry::GetScanFunction(ClientContext &context, unique_pt
 	if (mode != ScanReadMode::Full && mode != ScanReadMode::EarlySelectionLate) {
 		throw InvalidInputException("Invalid Rocks scan read mode");
 	}
-	const auto storage_filtering = CaptureStorageFiltering();
+	auto storage_filtering = CaptureStorageFiltering();
 	auto view = Owner().TransactionFor(context).ReadView(context);
 	auto statistics = make_shared_ptr<BoundScanStatistics>(BufferManager::GetBufferManager(*context.db));
+	statistics->facts = PlanningFactsState::Current(context);
+	if (statistics->facts && statistics->facts->Mode() != PlanningFactsMode::Live) {
+		auto identity = view->GetSourceIdentity();
+		if (identity) {
+			statistics->facts_source =
+			    statistics->facts->BindSource(*identity, ParentSchema().oid, view->Table(oid), storage_filtering);
+			if (statistics->facts_source) {
+				storage_filtering = statistics->facts->Filtering(*statistics->facts_source);
+			}
+		} else {
+			statistics->facts->MissingPrivateSource();
+		}
+	}
 	bind_data = make_uniq<RocksScanBind>(shared_from_this(), std::move(view), storage_filtering, std::move(statistics),
 	                                     nullptr, mode);
 	TableFunction function("rocks_scan", {}, Scan, nullptr, InitializeScan);
@@ -1396,7 +1424,7 @@ TableFunction RocksTableEntry::GetScanFunction(ClientContext &context, unique_pt
 			predicates = &binding.storage_predicates->values;
 		}
 		return EstimateRocksScanWork(context, get, state, binding.entry, binding.view, binding.storage_filtering,
-		                             predicates);
+		                             predicates, nullptr, binding.statistics->facts);
 	};
 	function.pushdown_complex_filter = CaptureStoragePredicates;
 	function.pushdown_expression = [](ClientContext &, const LogicalGet &, Expression &) {
