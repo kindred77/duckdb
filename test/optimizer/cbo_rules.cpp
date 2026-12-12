@@ -1552,6 +1552,76 @@ TEST_CASE("CBO exploration state follows logical epochs and session ownership", 
 	REQUIRE(states.GetState(root) == MemoState::UNEXPLORED);
 }
 
+TEST_CASE("CBO exploration reuses immutable root dispatch while respecting local scopes and stage masks",
+          "[cbo][cbo_exploration_jobs][cbo_root_rule_dispatch]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 1));
+	NativeRuleRegistry registry;
+	idx_t calls = 0;
+	NativeRuleDefinition matching;
+	matching.name = "root_dispatch_projection";
+	matching.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	matching.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                      {MemoPattern::CreateGroupPattern()});
+	matching.legal = [&](const MemoBinding &, NativeRuleContext &) {
+		calls++;
+		return false;
+	};
+	matching.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+	};
+	registry.RegisterRule(std::move(matching));
+	for (idx_t i = 0; i < 64; i++) {
+		NativeRuleDefinition other;
+		other.name = "root_dispatch_filter_" + to_string(i);
+		other.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+		other.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER,
+		                                                   {MemoPattern::CreateGroupPattern()});
+		other.legal = [](const MemoBinding &, NativeRuleContext &) {
+			return false;
+		};
+		other.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+		};
+		registry.RegisterRule(std::move(other));
+	}
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
+	REQUIRE(calls == 1);
+	auto second = memo.InsertLogicalPlan(RuleConstant(2, 2));
+	auto start = budget.GetConsumedWork(SearchWork::CONTEXT);
+	REQUIRE(search.Explore(second) == SchedulerResult::COMPLETED);
+	CHECK(calls == 2);
+	CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - start < registry.GetRuleCount());
+	auto third = memo.InsertLogicalPlan(RuleConstant(3, 3));
+	start = budget.GetConsumedWork(SearchWork::CONTEXT);
+	{
+		SearchBudget::WorkScope local(budget, 10000);
+		REQUIRE(search.Explore(third) == SchedulerResult::COMPLETED);
+	}
+	CHECK(calls == 3);
+	CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - start >= registry.GetRuleCount());
+	auto enabled = search.GetEnabledExplorationRules();
+	enabled[0] = false;
+	auto &jobs = search.GetMemoSearch();
+	jobs.Prepare(99, enabled);
+	auto fourth = memo.InsertLogicalPlan(RuleConstant(4, 4));
+	SearchScheduler disabled(budget);
+	jobs.ScheduleExploration(disabled, fourth);
+	REQUIRE(disabled.ExecuteTasks() == SchedulerResult::COMPLETED);
+	CHECK(calls == 3);
+	enabled[0] = true;
+	jobs.Prepare(100, enabled);
+	auto fifth = memo.InsertLogicalPlan(RuleConstant(5, 5));
+	SearchScheduler reenabled(budget);
+	jobs.ScheduleExploration(reenabled, fifth);
+	REQUIRE(reenabled.ExecuteTasks() == SchedulerResult::COMPLETED);
+	CHECK(calls == 4);
+}
+
 TEST_CASE("CBO rooted exploration excludes unrelated Memo groups", "[cbo][cbo_exploration_jobs]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -1854,8 +1924,9 @@ TEST_CASE("Completed empty rule bindings survive unrelated changes while partial
 	con.Rollback();
 }
 
-TEST_CASE("CBO filter rule application checkpoints avoid rematching unchanged dependencies",
+TEST_CASE("CBO rule application checkpoints avoid rematching unchanged layout and filter dependencies",
           "[cbo][cbo_rules][cbo_application_dependencies]") {
+	const bool layouts = GENERATE(false, true);
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto binder = Binder::CreateBinder(*con.context);
@@ -1869,7 +1940,7 @@ TEST_CASE("CBO filter rule application checkpoints avoid rematching unchanged de
 	idx_t calls = 0;
 	NativeRuleDefinition rule;
 	rule.name = "observe_input_property_dependencies";
-	rule.dependency = NativeRuleDependency::BINDING_FILTER_PROPERTIES;
+	rule.dependency = layouts ? NativeRuleDependency::BINDING_LAYOUTS : NativeRuleDependency::BINDING_FILTER_PROPERTIES;
 	rule.pattern =
 	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {MemoPattern::CreateGroupPattern()});
 	rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
@@ -1883,9 +1954,11 @@ TEST_CASE("CBO filter rule application checkpoints avoid rematching unchanged de
 	NativeRuleSearch search(optimizer, memo, budget, registry);
 	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
 	REQUIRE(calls == 1);
+	auto matches = budget.GetConsumedWork(SearchWork::MATCH);
 	auto start = budget.GetConsumedWork();
 	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
 	CHECK(budget.GetConsumedWork() - start <= 6);
+	CHECK(budget.GetConsumedWork(SearchWork::MATCH) == matches);
 	CHECK(calls == 1);
 	con.Interrupt();
 	REQUIRE_THROWS_WITH(search.ApplyRule(head, id), Catch::Contains("Interrupted!"));
@@ -1895,11 +1968,13 @@ TEST_CASE("CBO filter rule application checkpoints avoid rematching unchanged de
 	memo.InsertLogicalPlan(RuleConstant(91, 117));
 	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
 	CHECK(calls == 1);
+	CHECK(budget.GetConsumedWork(SearchWork::MATCH) == matches);
 }
 
 TEST_CASE("CBO application dependencies revisit failed matches and new opaque input facts",
           "[cbo][cbo_rules][cbo_application_dependencies]") {
-	const bool properties_only = GENERATE(false, true);
+	const idx_t variant = GENERATE(0, 1, 2);
+	const bool properties_only = variant == 1;
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
@@ -1916,7 +1991,8 @@ TEST_CASE("CBO application dependencies revisit failed matches and new opaque in
 	idx_t facts = 0;
 	NativeRuleDefinition rule;
 	rule.name = "observe_new_dependency";
-	rule.dependency = NativeRuleDependency::BINDING_FILTER_PROPERTIES;
+	rule.dependency =
+	    variant == 2 ? NativeRuleDependency::BINDING_LAYOUTS : NativeRuleDependency::BINDING_FILTER_PROPERTIES;
 	auto child = properties_only ? MemoPattern::CreateGroupPattern()
 	                             : MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER,
 	                                                                  {MemoPattern::CreateGroupPattern()});
@@ -1971,6 +2047,7 @@ TEST_CASE("CBO application dependencies revisit failed matches and new opaque in
 
 TEST_CASE("CBO application prechecks preserve new binding progress under outer local limits",
           "[cbo][cbo_rules][cbo_application_dependencies]") {
+	const bool layouts = GENERATE(false, true);
 	const bool stop = GENERATE(false, true);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -1993,7 +2070,7 @@ TEST_CASE("CBO application prechecks preserve new binding progress under outer l
 	idx_t new_calls = 0;
 	NativeRuleDefinition rule;
 	rule.name = "observe_new_first_member";
-	rule.dependency = NativeRuleDependency::BINDING_FILTER_PROPERTIES;
+	rule.dependency = layouts ? NativeRuleDependency::BINDING_LAYOUTS : NativeRuleDependency::BINDING_FILTER_PROPERTIES;
 	rule.pattern =
 	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER,
 	                                       {MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
@@ -2031,6 +2108,7 @@ TEST_CASE("CBO application prechecks preserve new binding progress under outer l
 
 TEST_CASE("CBO application completion is not published on generation or insertion failure",
           "[cbo][cbo_rules][cbo_application_dependencies]") {
+	const bool layouts = GENERATE(false, true);
 	const idx_t kind = GENERATE(0, 1, 2);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -2046,7 +2124,7 @@ TEST_CASE("CBO application completion is not published on generation or insertio
 	bool fail = true;
 	NativeRuleDefinition rule;
 	rule.name = "retry_failed_application";
-	rule.dependency = NativeRuleDependency::BINDING_FILTER_PROPERTIES;
+	rule.dependency = layouts ? NativeRuleDependency::BINDING_LAYOUTS : NativeRuleDependency::BINDING_FILTER_PROPERTIES;
 	rule.pattern =
 	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {MemoPattern::CreateGroupPattern()});
 	rule.legal = [](const MemoBinding &, NativeRuleContext &) {
@@ -2056,9 +2134,7 @@ TEST_CASE("CBO application completion is not published on generation or insertio
 		calls++;
 		auto children = fail && kind == 2 ? vector<GroupId> {} : context.memo.GetChildGroups(binding.expression);
 		auto candidate = context.memo.GetOperatorSnapshot(binding.expression).CopyOperatorWithoutChildren();
-		for (auto child : context.memo.GetChildGroups(binding.expression)) {
-			candidate->children.push_back(context.memo.CopyRepresentativePlan(child));
-		}
+		candidate->children.push_back(RuleConstant(1, 42));
 		candidate->ResolveOperatorTypes();
 		auto snapshot = NativeOperatorSnapshot::CaptureOperator(std::move(candidate)).snapshot;
 		REQUIRE(emit.EmitCandidate(std::move(snapshot), std::move(children), {0}));

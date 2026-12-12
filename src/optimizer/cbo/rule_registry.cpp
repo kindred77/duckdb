@@ -354,7 +354,8 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 		bound_work(budget.GetRemainingWork() / *rule.remaining_work_divisor);
 	}
 	NativeRuleResult stop = NativeRuleResult::COMPLETED;
-	const bool record_application = rule.dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES &&
+	const bool record_application = (rule.dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES ||
+	                                 rule.dependency == NativeRuleDependency::BINDING_LAYOUTS) &&
 	                                !binding_limit && !work_limit && !budget.HasLocalLimit();
 	ApplicationCheckpoint checkpoint;
 	bool complete_application = false;

@@ -1,0 +1,11 @@
+{
+  "logical": true,
+  "triggers": true,
+  "costs": true,
+  "roots": true,
+  "space": true,
+  "selected": true,
+  "before_work": 1057423,
+  "after_work": 851281,
+  "saved": 206142
+}

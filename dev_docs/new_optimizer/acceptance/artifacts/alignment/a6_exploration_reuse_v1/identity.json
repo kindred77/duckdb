@@ -1,0 +1,12 @@
+{
+  "parent_head": "44e95a13454504a913b5f635280b21d051eb9461",
+  "source_count": 20535,
+  "runtime_count": 10,
+  "owned_sources": {
+    "src/optimizer/cbo/rule_registry.cpp": "ea3a46be302302a1cf893eee62ede9aa6c5be1618fe51c0f2343af46ccf626fa",
+    "src/optimizer/cbo/memo_search.cpp": "382314cbfdc9c5ccc9944b39abf2c160704c811e10059ea8679f34ff5bb77164",
+    "test/optimizer/cbo_rules.cpp": "d8d6e9d182d222545f70393c6dfb54fd53a48702a680b3c4c37c718cd15e8d59"
+  },
+  "original_work_preserved": 290,
+  "source_runtime_identity_stable": true
+}

@@ -1,0 +1,56 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_application_dependencies]'], workers=1, retry=0, max_retries=0, batch_size=8, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO rule application checkpoints avoid rematching unchanged layout and filter dependencies
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:1890
+    [90m1887[0m  auto matches = budget.GetConsumedWork(SearchWork::MATCH);
+    [90m1888[0m  auto start = budget.GetConsumedWork();
+    [90m1889[0m  REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+  [31m>[0m [90m1890[0m  CHECK(budget.GetConsumedWork() - start <= 6);
+    [90m1891[0m  CHECK(budget.GetConsumedWork(SearchWork::MATCH) == matches);
+    [90m1892[0m  CHECK(calls == 1);
+    [90m1893[0m  con.Interrupt();
+7 <= 6
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:1891
+    [90m1888[0m  auto start = budget.GetConsumedWork();
+    [90m1889[0m  REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+    [90m1890[0m  CHECK(budget.GetConsumedWork() - start <= 6);
+  [31m>[0m [90m1891[0m  CHECK(budget.GetConsumedWork(SearchWork::MATCH) == matches);
+    [90m1892[0m  CHECK(calls == 1);
+    [90m1893[0m  con.Interrupt();
+    [90m1894[0m  REQUIRE_THROWS_WITH(search.ApplyRule(head, id), Catch::Contains("Interrupted!"));
+10 == 5
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:1901
+    [90m1898[0m      memo.InsertLogicalPlan(RuleConstant(91, 117));
+    [90m1899[0m      REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+    [90m1900[0m      CHECK(calls == 1);
+  [31m>[0m [90m1901[0m      CHECK(budget.GetConsumedWork(SearchWork::MATCH) == matches);
+    [90m1902[0m  }
+    [90m1903[0m  
+    [90m1904[0m  TEST_CASE("CBO application dependencies revisit failed matches and new opaque input facts",
+20 == 5
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 3):
+
+[0/8] (0%): CBO rule application checkpoints avoid rematching unchanged layout and filter dependencies
+[1/8] (12%): CBO rule application checkpoints avoid rematching unchanged layout and filter dependencies took 0.575s
+[2/8] (25%): CBO application dependencies revisit failed matches and new opaque input facts took 0.589s
+[3/8] (37%): CBO application prechecks preserve new binding progress under outer local limits took 0.843s
+[4/8] (50%): CBO application completion is not published on generation or insertion failure took 0.593s
+[5/8] (62%): CBO binding read observers cannot modify the Memo or publish stale bindings took 0.520s
+[6/8] (75%): CBO binding read observation resumes after a local search stop took 0.602s
+[7/8] (87%): CBO binding observation preserves the Cartesian cursor across a local stop took 0.420s
+[8/8] (100%): CBO declared filter fact inputs invalidate matched expression completion records took 0.416s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO application completion is not published on generation or insertion failure","cpp:duckdb_tests:CBO application dependencies revisit failed matches and new opaque input facts","cpp:duckdb_tests:CBO application prechecks preserve new binding progress under outer local limits","cpp:duckdb_tests:CBO binding observation preserves the Cartesian cursor across a local stop","cpp:duckdb_tests:CBO binding read observation resumes after a local search stop","cpp:duckdb_tests:CBO binding read observers cannot modify the Memo or publish stale bindings","cpp:duckdb_tests:CBO declared filter fact inputs invalidate matched expression completion records","cpp:duckdb_tests:CBO rule application checkpoints avoid rematching unchanged layout and filter dependencies"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 7 passed, 1 failed, 0 skipped in 9s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO rule application checkpoints avoid rematching unchanged layout and filter dependencies"'

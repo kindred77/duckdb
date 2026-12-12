@@ -1,0 +1,126 @@
+{
+  "scope": "Reuse complete application readsets for BINDING_LAYOUTS and immutable root dispatch by exact (operator type, arity) in one stage enabled mask. No numeric/time local cache use; no candidate/rule/quota/cost changes.",
+  "red": {
+    "layout_application": "7PASS1FAIL,3 failed checks: unchanged MATCH5->10,unrelated20vs5,warmwork7vs<=6. New member/local progress/failure controls pass.",
+    "root_dispatch": "0PASS1FAIL: warmCONTEXT140 vs65rule registry. Exact matched callback count/local bypass/stage disable-reenable controls already pass."
+  },
+  "validation": {
+    "focused": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 29 passed, 0 skipped in 3s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "public": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "warnings_as_errors": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "verify_serializer": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "disable_optimizer": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 1s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "verification_projection": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 43s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "verify_column_bindings": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "full_cbo": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 742 passed, 0 skipped in 197s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "distinct": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 22 passed, 1 failed, 0 skipped in 8s"
+      ],
+      "failures": [
+        "sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test"
+      ],
+      "failure_locations": [
+        "test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test:431"
+      ]
+    },
+    "avg": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+      ],
+      "failures": [
+        "sql:test/optimizer/avg_rewrite_profitability.test"
+      ],
+      "failure_locations": [
+        "test/optimizer/avg_rewrite_profitability.test:38"
+      ]
+    }
+  },
+  "comparison_with_pending_join_metadata": {
+    "logical": true,
+    "triggers": true,
+    "costs": true,
+    "roots": true,
+    "space": true,
+    "selected": true,
+    "before_work": 1057423,
+    "after_work": 851281,
+    "saved": 206142
+  },
+  "identity": {
+    "parent_head": "44e95a13454504a913b5f635280b21d051eb9461",
+    "source_count": 20535,
+    "runtime_count": 10,
+    "owned_sources": {
+      "src/optimizer/cbo/rule_registry.cpp": "ea3a46be302302a1cf893eee62ede9aa6c5be1618fe51c0f2343af46ccf626fa",
+      "src/optimizer/cbo/memo_search.cpp": "382314cbfdc9c5ccc9944b39abf2c160704c811e10059ea8679f34ff5bb77164",
+      "test/optimizer/cbo_rules.cpp": "d8d6e9d182d222545f70393c6dfb54fd53a48702a680b3c4c37c718cd15e8d59"
+    },
+    "original_work_preserved": 290,
+    "source_runtime_identity_stable": true
+  },
+  "limitations": [
+    "Pending JOIN metadata remains unfinished; with that metadata complete Q16 closure still851281work above unchanged300000 quota.",
+    "Independent acceptance parks JOIN3paths byte-exact. Runtime identity does not include restored pending sources after publication.",
+    "The diagnostic job_profile source embeds the older private MemoSearch::State before the new dispatch field; do not link/reuse that diagnostic executable against the later library.",
+    "Full Tasks8-10/A5/A6 family/rule/entry/old-code exit, framework/product/resource/parallel/cancel/rebind/recovery, empirical cost/peak/heldout, clean committed-tree and final-review gates remain open."
+  ]
+}

@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/cbo/memo_search.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/cbo/search_engine.hpp"
+#include "duckdb/common/map.hpp"
 
 #include <algorithm>
 
@@ -17,6 +18,7 @@ struct MemoSearch::State {
 	optional_ptr<PhysicalCandidateProvider> implementations;
 	MemoSearchRegistry lifecycle;
 	vector<bool> enabled;
+	map<pair<LogicalOperatorType, idx_t>, vector<RuleId>> matching_rules;
 	unordered_map<idx_t, idx_t> revisions;
 	idx_t next_revision = 0;
 	optional<idx_t> stage;
@@ -93,21 +95,53 @@ struct MemoSearch::State {
 			}
 			if (state == Phase::CHILDREN_EXPLORED) {
 				if (!transformations_scheduled) {
-					for (idx_t r = 0; r < search.enabled.size(); r++) {
-						if (!search.enabled[r]) {
-							continue;
-						}
+					auto key = make_pair(search.memo.GetOperatorSnapshot(expression).GetOperator().type,
+					                     search.memo.GetChildGroups(expression).size());
+					const bool cacheable = !search.budget.HasLocalLimit();
+					optional_ptr<const vector<RuleId>> cached;
+					if (cacheable) {
 						if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
 							return SearchJobResult::YIELD;
 						}
-						if (!search.rules->RuleMatchesRoot(expression, RuleId(r))) {
-							continue;
+						auto found = search.matching_rules.find(key);
+						if (found != search.matching_rules.end()) {
+							cached = found->second;
 						}
+					}
+					auto schedule = [&](RuleId rule) {
 						auto task = scheduler.ScheduleJob(
-						    {SearchTaskType::TRANSFORM, expression.index, r, search.Revision()},
-						    make_uniq<TransformationJob>(search, scheduler, expression, RuleId(r)));
-						if (!scheduler.AddDependency(GetTaskId(), task)) {
-							return SearchJobResult::YIELD;
+						    {SearchTaskType::TRANSFORM, expression.index, rule.index, search.Revision()},
+						    make_uniq<TransformationJob>(search, scheduler, expression, rule));
+						return scheduler.AddDependency(GetTaskId(), task);
+					};
+					if (cached) {
+						for (auto rule : *cached) {
+							if (!search.budget.TryConsumeWork(SearchWork::CONTEXT) || !schedule(rule)) {
+								return SearchJobResult::YIELD;
+							}
+						}
+					} else {
+						vector<RuleId> matching;
+						for (idx_t r = 0; r < search.enabled.size(); r++) {
+							if (!search.enabled[r]) {
+								continue;
+							}
+							if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
+								return SearchJobResult::YIELD;
+							}
+							auto rule = RuleId(r);
+							if (!search.rules->RuleMatchesRoot(expression, rule)) {
+								continue;
+							}
+							if (cacheable) {
+								matching.push_back(rule);
+							}
+							if (!schedule(rule)) {
+								return SearchJobResult::YIELD;
+							}
+						}
+						if (cacheable) {
+							search.matching_rules.emplace(key, std::move(matching));
 						}
 					}
 					transformations_scheduled = true;
@@ -463,6 +497,7 @@ void MemoSearch::CompleteOptimization(GroupId group) {
 void MemoSearch::Clear() noexcept {
 	state->lifecycle.Clear();
 	state->revisions.clear();
+	state->matching_rules.clear();
 	if (state->rules) {
 		state->rules->ResetApplications();
 	}
