@@ -1,0 +1,1569 @@
+{
+  "date": "2026-12-12",
+  "base_commit": "2d5ebf12591c03e54679587d3896c59f7fe2255f",
+  "production_changed": false,
+  "status": "Representative complete SQL comparison and focused rewrite geometry diagnosis verified; continuous automatic debt and larger capacity remain open",
+  "cases": [
+    "[.][rocks_sql_layout_cost]",
+    "[.][rocks_rewrite_batch_geometry]"
+  ],
+  "reuse": "Existing test_catalog_scan.cpp RunQuery/Execute/RocksProfile/RocksCounter, existing custom storage attach fixture pattern; actual RocksCatalog and original SQL storage operators; existing Base-only FS counter and native cursor for diagnostic",
+  "sql_fixture": {
+    "rows_per_layout": 2097152,
+    "commit_rows": 8192,
+    "layouts": "two independent roots; each RG flush vs four-RG packed flush; original default524288row/128MiB RG geometry",
+    "columns": "BIGINT primary key and64ASCII-byte VARCHAR",
+    "compression": false,
+    "host_threads": 1,
+    "async_threads": 0,
+    "native_owner": "one shared original Native owner across two catalogs; native_reserved_bytes equality checked, do not sum",
+    "worker": "test-only attachment omits automatic Base registration to fix explicit maintenance windows; product attachment unchanged",
+    "effective_debug_enable_cbo": 0,
+    "queries": {
+      "0": "full COUNT/SUM(id)/SUM(length(value))",
+      "1": "same aggregates WHERE id BETWEEN524280 AND524295, crosses original RG boundary",
+      "2": "same aggregates for changed value sql-cost-updated outside original Base value range"
+    },
+    "sequence": "landed -> committed UPDATE -> original full-RG fold -> committed DELETE -> original new-RG rewrite; old SQL read transaction primed on both catalogs, complete old aggregates after rewrite, then release/GC/DETACH/reopen and complete new aggregates",
+    "balanced_order": [
+      0,
+      1,
+      1,
+      0,
+      1,
+      0,
+      0,
+      1
+    ],
+    "samples_per_layout_query_phase": 4,
+    "warmups": "one per layout/query/phase; UPDATE one/layout before timed same-value updates",
+    "timing": "whole Query+Complete elapsed microseconds including parse/bind/plan/native execution and result completion; tiny aggregate oracle/profile extraction outside measured interval",
+    "sample_count": 130,
+    "notes": "DELETE has one committed sample/layout, diagnostic only; source counters are not whole-engine IO or write metrics"
+  },
+  "sql_samples": [
+    {
+      "phase": "landed",
+      "operation": "0",
+      "layout": 0,
+      "samples": 4,
+      "median_us": 2066283.0,
+      "min_us": 2059552,
+      "max_us": 2110908,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "2097152"
+        ],
+        "returned_rows": [
+          "2097152"
+        ],
+        "base_bytes": [
+          "159916032"
+        ],
+        "base_pages": [
+          "4096"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "0"
+        ],
+        "native_rows": [
+          "2097152"
+        ]
+      }
+    },
+    {
+      "phase": "landed",
+      "operation": "0",
+      "layout": 1,
+      "samples": 4,
+      "median_us": 2092950.5,
+      "min_us": 2076898,
+      "max_us": 2094478,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "2097152"
+        ],
+        "returned_rows": [
+          "2097152"
+        ],
+        "base_bytes": [
+          "159916032"
+        ],
+        "base_pages": [
+          "4096"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "0"
+        ],
+        "native_rows": [
+          "2097152"
+        ]
+      }
+    },
+    {
+      "phase": "landed",
+      "operation": "1",
+      "layout": 0,
+      "samples": 4,
+      "median_us": 2055335.0,
+      "min_us": 2045847,
+      "max_us": 2217719,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "2097152"
+        ],
+        "returned_rows": [
+          "2097152"
+        ],
+        "base_bytes": [
+          "159916032"
+        ],
+        "base_pages": [
+          "4096"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "0"
+        ],
+        "native_rows": [
+          "16"
+        ]
+      }
+    },
+    {
+      "phase": "landed",
+      "operation": "1",
+      "layout": 1,
+      "samples": 4,
+      "median_us": 2049689.0,
+      "min_us": 2047322,
+      "max_us": 2074339,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "2097152"
+        ],
+        "returned_rows": [
+          "2097152"
+        ],
+        "base_bytes": [
+          "159916032"
+        ],
+        "base_pages": [
+          "4096"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "0"
+        ],
+        "native_rows": [
+          "16"
+        ]
+      }
+    },
+    {
+      "phase": "landed",
+      "operation": "2",
+      "layout": 0,
+      "samples": 4,
+      "median_us": 2014.5,
+      "min_us": 1969,
+      "max_us": 3324,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "0"
+        ],
+        "returned_rows": [
+          "0"
+        ],
+        "base_bytes": [
+          "0"
+        ],
+        "base_pages": [
+          "0"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "2097152"
+        ],
+        "native_rows": [
+          "0"
+        ]
+      }
+    },
+    {
+      "phase": "landed",
+      "operation": "2",
+      "layout": 1,
+      "samples": 4,
+      "median_us": 2223.5,
+      "min_us": 1930,
+      "max_us": 3719,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "0"
+        ],
+        "returned_rows": [
+          "0"
+        ],
+        "base_bytes": [
+          "0"
+        ],
+        "base_pages": [
+          "0"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "2097152"
+        ],
+        "native_rows": [
+          "0"
+        ]
+      }
+    },
+    {
+      "phase": "update",
+      "operation": "update",
+      "layout": 0,
+      "samples": 4,
+      "median_us": 6186.5,
+      "min_us": 5999,
+      "max_us": 7759,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "524288"
+        ],
+        "returned_rows": [
+          "1"
+        ],
+        "base_bytes": [
+          "16640"
+        ],
+        "base_pages": [
+          "2"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "2095104"
+        ],
+        "native_rows": [
+          "1"
+        ]
+      }
+    },
+    {
+      "phase": "update",
+      "operation": "update",
+      "layout": 1,
+      "samples": 4,
+      "median_us": 6345.0,
+      "min_us": 5633,
+      "max_us": 7940,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "524288"
+        ],
+        "returned_rows": [
+          "1"
+        ],
+        "base_bytes": [
+          "16640"
+        ],
+        "base_pages": [
+          "2"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "2095104"
+        ],
+        "native_rows": [
+          "1"
+        ]
+      }
+    },
+    {
+      "phase": "updated",
+      "operation": "0",
+      "layout": 0,
+      "samples": 4,
+      "median_us": 2076996.5,
+      "min_us": 2066603,
+      "max_us": 2092847,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "2097152"
+        ],
+        "returned_rows": [
+          "2097152"
+        ],
+        "base_bytes": [
+          "159916032"
+        ],
+        "base_pages": [
+          "4096"
+        ],
+        "delta_bytes": [
+          "278"
+        ],
+        "delta_pages": [
+          "2"
+        ],
+        "rows_pruned": [
+          "0"
+        ],
+        "native_rows": [
+          "2097152"
+        ]
+      }
+    },
+    {
+      "phase": "updated",
+      "operation": "0",
+      "layout": 1,
+      "samples": 4,
+      "median_us": 2094344.5,
+      "min_us": 2070720,
+      "max_us": 2184181,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "2097152"
+        ],
+        "returned_rows": [
+          "2097152"
+        ],
+        "base_bytes": [
+          "159916032"
+        ],
+        "base_pages": [
+          "4096"
+        ],
+        "delta_bytes": [
+          "278"
+        ],
+        "delta_pages": [
+          "2"
+        ],
+        "rows_pruned": [
+          "0"
+        ],
+        "native_rows": [
+          "2097152"
+        ]
+      }
+    },
+    {
+      "phase": "updated",
+      "operation": "1",
+      "layout": 0,
+      "samples": 4,
+      "median_us": 2051811.0,
+      "min_us": 2039448,
+      "max_us": 2065319,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "2097152"
+        ],
+        "returned_rows": [
+          "2097152"
+        ],
+        "base_bytes": [
+          "159916032"
+        ],
+        "base_pages": [
+          "4096"
+        ],
+        "delta_bytes": [
+          "278"
+        ],
+        "delta_pages": [
+          "2"
+        ],
+        "rows_pruned": [
+          "0"
+        ],
+        "native_rows": [
+          "16"
+        ]
+      }
+    },
+    {
+      "phase": "updated",
+      "operation": "1",
+      "layout": 1,
+      "samples": 4,
+      "median_us": 2042439.5,
+      "min_us": 2041824,
+      "max_us": 2048091,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "2097152"
+        ],
+        "returned_rows": [
+          "2097152"
+        ],
+        "base_bytes": [
+          "159916032"
+        ],
+        "base_pages": [
+          "4096"
+        ],
+        "delta_bytes": [
+          "278"
+        ],
+        "delta_pages": [
+          "2"
+        ],
+        "rows_pruned": [
+          "0"
+        ],
+        "native_rows": [
+          "16"
+        ]
+      }
+    },
+    {
+      "phase": "updated",
+      "operation": "2",
+      "layout": 0,
+      "samples": 4,
+      "median_us": 6527.5,
+      "min_us": 5223,
+      "max_us": 9533,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "524288"
+        ],
+        "returned_rows": [
+          "1"
+        ],
+        "base_bytes": [
+          "156168"
+        ],
+        "base_pages": [
+          "4"
+        ],
+        "delta_bytes": [
+          "139"
+        ],
+        "delta_pages": [
+          "1"
+        ],
+        "rows_pruned": [
+          "2095104"
+        ],
+        "native_rows": [
+          "1"
+        ]
+      }
+    },
+    {
+      "phase": "updated",
+      "operation": "2",
+      "layout": 1,
+      "samples": 4,
+      "median_us": 5628.0,
+      "min_us": 5359,
+      "max_us": 5957,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "524288"
+        ],
+        "returned_rows": [
+          "1"
+        ],
+        "base_bytes": [
+          "156168"
+        ],
+        "base_pages": [
+          "4"
+        ],
+        "delta_bytes": [
+          "139"
+        ],
+        "delta_pages": [
+          "1"
+        ],
+        "rows_pruned": [
+          "2095104"
+        ],
+        "native_rows": [
+          "1"
+        ]
+      }
+    },
+    {
+      "phase": "folded",
+      "operation": "0",
+      "layout": 0,
+      "samples": 4,
+      "median_us": 2079328.0,
+      "min_us": 2056472,
+      "max_us": 2151767,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "2097152"
+        ],
+        "returned_rows": [
+          "2097152"
+        ],
+        "base_bytes": [
+          "159915984"
+        ],
+        "base_pages": [
+          "4096"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "0"
+        ],
+        "native_rows": [
+          "2097152"
+        ]
+      }
+    },
+    {
+      "phase": "folded",
+      "operation": "0",
+      "layout": 1,
+      "samples": 4,
+      "median_us": 2109189.0,
+      "min_us": 2080334,
+      "max_us": 2137523,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "2097152"
+        ],
+        "returned_rows": [
+          "2097152"
+        ],
+        "base_bytes": [
+          "159915984"
+        ],
+        "base_pages": [
+          "4096"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "0"
+        ],
+        "native_rows": [
+          "2097152"
+        ]
+      }
+    },
+    {
+      "phase": "folded",
+      "operation": "1",
+      "layout": 0,
+      "samples": 4,
+      "median_us": 2050621.0,
+      "min_us": 2038176,
+      "max_us": 2061896,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "2097152"
+        ],
+        "returned_rows": [
+          "2097152"
+        ],
+        "base_bytes": [
+          "159915984"
+        ],
+        "base_pages": [
+          "4096"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "0"
+        ],
+        "native_rows": [
+          "16"
+        ]
+      }
+    },
+    {
+      "phase": "folded",
+      "operation": "1",
+      "layout": 1,
+      "samples": 4,
+      "median_us": 2047215.0,
+      "min_us": 2033505,
+      "max_us": 2057829,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "2097152"
+        ],
+        "returned_rows": [
+          "2097152"
+        ],
+        "base_bytes": [
+          "159915984"
+        ],
+        "base_pages": [
+          "4096"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "0"
+        ],
+        "native_rows": [
+          "16"
+        ]
+      }
+    },
+    {
+      "phase": "folded",
+      "operation": "2",
+      "layout": 0,
+      "samples": 4,
+      "median_us": 6361.5,
+      "min_us": 5930,
+      "max_us": 7600,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "524288"
+        ],
+        "returned_rows": [
+          "1"
+        ],
+        "base_bytes": [
+          "156120"
+        ],
+        "base_pages": [
+          "4"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "2095104"
+        ],
+        "native_rows": [
+          "1"
+        ]
+      }
+    },
+    {
+      "phase": "folded",
+      "operation": "2",
+      "layout": 1,
+      "samples": 4,
+      "median_us": 5659.5,
+      "min_us": 5262,
+      "max_us": 6210,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "524288"
+        ],
+        "returned_rows": [
+          "1"
+        ],
+        "base_bytes": [
+          "156120"
+        ],
+        "base_pages": [
+          "4"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "2095104"
+        ],
+        "native_rows": [
+          "1"
+        ]
+      }
+    },
+    {
+      "phase": "delete",
+      "operation": "delete",
+      "layout": 0,
+      "samples": 1,
+      "median_us": 6974,
+      "min_us": 6974,
+      "max_us": 6974,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "524288"
+        ],
+        "returned_rows": [
+          "1"
+        ],
+        "base_bytes": [
+          "16640"
+        ],
+        "base_pages": [
+          "2"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "2095104"
+        ],
+        "native_rows": [
+          "1"
+        ]
+      }
+    },
+    {
+      "phase": "delete",
+      "operation": "delete",
+      "layout": 1,
+      "samples": 1,
+      "median_us": 7226,
+      "min_us": 7226,
+      "max_us": 7226,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "524288"
+        ],
+        "returned_rows": [
+          "1"
+        ],
+        "base_bytes": [
+          "16640"
+        ],
+        "base_pages": [
+          "2"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "2095104"
+        ],
+        "native_rows": [
+          "1"
+        ]
+      }
+    },
+    {
+      "phase": "deleted",
+      "operation": "0",
+      "layout": 0,
+      "samples": 4,
+      "median_us": 2071959.0,
+      "min_us": 2052078,
+      "max_us": 2083294,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "2097152"
+        ],
+        "returned_rows": [
+          "2097151"
+        ],
+        "base_bytes": [
+          "159915984"
+        ],
+        "base_pages": [
+          "4096"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "0"
+        ],
+        "native_rows": [
+          "2097151"
+        ]
+      }
+    },
+    {
+      "phase": "deleted",
+      "operation": "0",
+      "layout": 1,
+      "samples": 4,
+      "median_us": 2082142.5,
+      "min_us": 2063328,
+      "max_us": 2105693,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "2097152"
+        ],
+        "returned_rows": [
+          "2097151"
+        ],
+        "base_bytes": [
+          "159915984"
+        ],
+        "base_pages": [
+          "4096"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "0"
+        ],
+        "native_rows": [
+          "2097151"
+        ]
+      }
+    },
+    {
+      "phase": "deleted",
+      "operation": "1",
+      "layout": 0,
+      "samples": 4,
+      "median_us": 2055501.5,
+      "min_us": 2027171,
+      "max_us": 2074670,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "2097152"
+        ],
+        "returned_rows": [
+          "2097151"
+        ],
+        "base_bytes": [
+          "159915984"
+        ],
+        "base_pages": [
+          "4096"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "0"
+        ],
+        "native_rows": [
+          "16"
+        ]
+      }
+    },
+    {
+      "phase": "deleted",
+      "operation": "1",
+      "layout": 1,
+      "samples": 4,
+      "median_us": 2049090.0,
+      "min_us": 2042631,
+      "max_us": 2056656,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "2097152"
+        ],
+        "returned_rows": [
+          "2097151"
+        ],
+        "base_bytes": [
+          "159915984"
+        ],
+        "base_pages": [
+          "4096"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "0"
+        ],
+        "native_rows": [
+          "16"
+        ]
+      }
+    },
+    {
+      "phase": "deleted",
+      "operation": "2",
+      "layout": 0,
+      "samples": 4,
+      "median_us": 5620.5,
+      "min_us": 5343,
+      "max_us": 5884,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "524288"
+        ],
+        "returned_rows": [
+          "1"
+        ],
+        "base_bytes": [
+          "156120"
+        ],
+        "base_pages": [
+          "4"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "2095104"
+        ],
+        "native_rows": [
+          "1"
+        ]
+      }
+    },
+    {
+      "phase": "deleted",
+      "operation": "2",
+      "layout": 1,
+      "samples": 4,
+      "median_us": 5707.5,
+      "min_us": 5640,
+      "max_us": 8536,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "524288"
+        ],
+        "returned_rows": [
+          "1"
+        ],
+        "base_bytes": [
+          "156120"
+        ],
+        "base_pages": [
+          "4"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "2095104"
+        ],
+        "native_rows": [
+          "1"
+        ]
+      }
+    },
+    {
+      "phase": "rewritten",
+      "operation": "0",
+      "layout": 0,
+      "samples": 4,
+      "median_us": 2793634.0,
+      "min_us": 2415225,
+      "max_us": 2829900,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "2097151"
+        ],
+        "returned_rows": [
+          "2097151"
+        ],
+        "base_bytes": [
+          "159915908"
+        ],
+        "base_pages": [
+          "4096"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "0"
+        ],
+        "native_rows": [
+          "2097151"
+        ]
+      }
+    },
+    {
+      "phase": "rewritten",
+      "operation": "0",
+      "layout": 1,
+      "samples": 4,
+      "median_us": 2805651.0,
+      "min_us": 2472893,
+      "max_us": 2848170,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "2097151"
+        ],
+        "returned_rows": [
+          "2097151"
+        ],
+        "base_bytes": [
+          "159915908"
+        ],
+        "base_pages": [
+          "4096"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "0"
+        ],
+        "native_rows": [
+          "2097151"
+        ]
+      }
+    },
+    {
+      "phase": "rewritten",
+      "operation": "1",
+      "layout": 0,
+      "samples": 4,
+      "median_us": 2770217.0,
+      "min_us": 2676514,
+      "max_us": 2819384,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "2097151"
+        ],
+        "returned_rows": [
+          "2097151"
+        ],
+        "base_bytes": [
+          "159915908"
+        ],
+        "base_pages": [
+          "4096"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "0"
+        ],
+        "native_rows": [
+          "16"
+        ]
+      }
+    },
+    {
+      "phase": "rewritten",
+      "operation": "1",
+      "layout": 1,
+      "samples": 4,
+      "median_us": 2707544.5,
+      "min_us": 2701833,
+      "max_us": 2764931,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "2097151"
+        ],
+        "returned_rows": [
+          "2097151"
+        ],
+        "base_bytes": [
+          "159915908"
+        ],
+        "base_pages": [
+          "4096"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "0"
+        ],
+        "native_rows": [
+          "16"
+        ]
+      }
+    },
+    {
+      "phase": "rewritten",
+      "operation": "2",
+      "layout": 0,
+      "samples": 4,
+      "median_us": 10068.0,
+      "min_us": 9625,
+      "max_us": 11508,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "524287"
+        ],
+        "returned_rows": [
+          "1"
+        ],
+        "base_bytes": [
+          "77960"
+        ],
+        "base_pages": [
+          "2"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "2096128"
+        ],
+        "native_rows": [
+          "1"
+        ]
+      }
+    },
+    {
+      "phase": "rewritten",
+      "operation": "2",
+      "layout": 1,
+      "samples": 4,
+      "median_us": 10836.5,
+      "min_us": 10515,
+      "max_us": 11299,
+      "work": {
+        "read_mode": [
+          "full"
+        ],
+        "candidate_rows": [
+          "524287"
+        ],
+        "returned_rows": [
+          "1"
+        ],
+        "base_bytes": [
+          "77960"
+        ],
+        "base_pages": [
+          "2"
+        ],
+        "delta_bytes": [
+          "0"
+        ],
+        "delta_pages": [
+          "0"
+        ],
+        "rows_pruned": [
+          "2096128"
+        ],
+        "native_rows": [
+          "1"
+        ]
+      }
+    }
+  ],
+  "sql_findings": [
+    "For each phase/query, two layouts have identical Base payload/codec/Delta source work in this fixture",
+    "Initial full aggregate medians2066283us isolated vs2092950.5us packed; after rewrite2793634us vs2805651us, both increase, do not call this a packing-specific regression",
+    "Current default optimizer leaves BETWEEN as Native residual: storage delivers2097152 rows initially, Native outputs16; this query cannot be described as storage-selective or a universal optimizer result",
+    "Changed-value query initially prunes all original Base rows, after UPDATE finds exactly key0 with persisted Delta; after fold/rewrite Delta decode counter returns0",
+    "Source counter absence would be NA only for profiler-proven EMPTY_RESULT; actual observations have active source counters, including measured0 bytes when all groups are pruned",
+    "PK/bitmap/Delta exact aggregate, UPDATE/DELETE count1, source identity/fold/rewrite, complete old SQL snapshots and new reopened aggregates all pass",
+    "Four samples/layout describe this fixed workload; do not claim broad SQL latency benefit from small absolute differences or broaden to all CBO/settings/types"
+  ],
+  "geometry_fixture": {
+    "rows_per_variant": 524288,
+    "columns": "two BIGINT, exact sequential key/value oracle",
+    "variants": "unrewritten original2048-row append geometry; original default1024 rewrite; existing explicit2048 rewrite control",
+    "comparison": "production default remains1024; no budgets changed",
+    "order": "1,2,3,3,2,1 repeated twice after warmup",
+    "samples": [
+      {
+        "tablet": 1,
+        "rewrite_batch_rows": 0,
+        "samples": 4,
+        "median_us": 293876.5,
+        "min_us": 291296,
+        "max_us": 300760,
+        "work": {
+          "logical_pages": [
+            256
+          ],
+          "cursor_pages": [
+            256
+          ],
+          "output_batches": [
+            256
+          ],
+          "decoded_pages": [
+            1024
+          ],
+          "base_reads": [
+            2304
+          ],
+          "base_read_bytes": [
+            29831168
+          ],
+          "payload_bytes": [
+            8519680
+          ]
+        }
+      },
+      {
+        "tablet": 2,
+        "rewrite_batch_rows": 1024,
+        "samples": 4,
+        "median_us": 523308.5,
+        "min_us": 520490,
+        "max_us": 531087,
+        "work": {
+          "logical_pages": [
+            512
+          ],
+          "cursor_pages": [
+            512
+          ],
+          "output_batches": [
+            512
+          ],
+          "decoded_pages": [
+            1024
+          ],
+          "base_reads": [
+            3584
+          ],
+          "base_read_bytes": [
+            51142656
+          ],
+          "payload_bytes": [
+            8519680
+          ]
+        }
+      },
+      {
+        "tablet": 3,
+        "rewrite_batch_rows": 2048,
+        "samples": 4,
+        "median_us": 216332.5,
+        "min_us": 214261,
+        "max_us": 218022,
+        "work": {
+          "logical_pages": [
+            256
+          ],
+          "cursor_pages": [
+            256
+          ],
+          "output_batches": [
+            256
+          ],
+          "decoded_pages": [
+            512
+          ],
+          "base_reads": [
+            1792
+          ],
+          "base_read_bytes": [
+            19214336
+          ],
+          "payload_bytes": [
+            8519680
+          ]
+        }
+      }
+    ]
+  },
+  "geometry_findings": [
+    "Same8519680 payload bytes for all variants; original/default rewrite decode1024 physical pages, while explicit2048 decodes512",
+    "Default1024 rewrite doubles primary logical pages and cursor output batches256->512, Base read calls2304->3584 and successful Base read bytes29831168->51142656",
+    "Numeric cursor medians293876.5us original,523308.5us default1024,216332.5us explicit2048; controlled work counts reproduce a batch/page cost factor without assigning all VARCHAR SQL elapsed time to that factor",
+    "2048 is diagnostic public CompactionOptions input only, not new default/configuration or a decision to change page geometry; preserve approved original1024 behavior and budgets"
+  ],
+  "runs": {
+    "sql_layout_cost_v1": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "600",
+        "--track-rss-memory",
+        "1",
+        "--fail-require-skip",
+        "[rocks_sql_layout_cost]"
+      ],
+      "exit_code": 0
+    },
+    "rewrite_geometry_v1": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "180",
+        "--track-rss-memory",
+        "1",
+        "--fail-require-skip",
+        "[rocks_rewrite_batch_geometry]"
+      ],
+      "exit_code": 0
+    }
+  },
+  "validation": {
+    "sql_passed": 1,
+    "sql_skipped": 0,
+    "sql_seconds": 287,
+    "sql_sampled_peak_rss_mib": 437,
+    "geometry_passed": 1,
+    "geometry_skipped": 0,
+    "geometry_seconds": 33,
+    "geometry_sampled_peak_rss_mib": 374,
+    "rss": "runner50ms sampled maximum, roundedMiB, includes fixture/oracles; not OS exact peak or per-layout RSS",
+    "frozen_count": 154,
+    "sql_inputs_unchanged_at_terminal": true,
+    "geometry_inputs_unchanged_at_terminal": true,
+    "changed_after_sql_epoch": [
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension",
+      "test/rocksdb/test_base_scale.cpp"
+    ],
+    "sql_cpp_byte_identical": true,
+    "storage_runtime_and_host_unchanged": true,
+    "format": "changed-hunk clang-format --dry-run --Werror pass",
+    "full_suite_repeated": false
+  },
+  "builds": {
+    "sql_layout_cost_build": {
+      "exit_code": 2,
+      "elapsed_seconds": 10.06776320002973
+    },
+    "sql_layout_cost_build2": {
+      "exit_code": 0,
+      "elapsed_seconds": 38.412851499859244
+    },
+    "sql_layout_cost_profile_build": {
+      "exit_code": 0,
+      "elapsed_seconds": 38.526650599902496
+    },
+    "rewrite_geometry_build": {
+      "exit_code": 0,
+      "elapsed_seconds": 24.12354509998113
+    }
+  },
+  "fixture_history": [
+    "First compile required rocks_storage::StorageOptions qualification, explicit Identifier(alias), and QueryResult.Collection().GetValue; fixture-only API corrections",
+    "No runtime SQL failure or production fix; successful287s SQL matrix not rerun for a new independent geometry diagnostic",
+    "Geometry is a targeted lower-payload diagnosis of a concrete observed cost; it does not replace the full SQL evidence"
+  ],
+  "limits": [
+    "No production design/default/format/threshold/resource changes",
+    "Current debug_enable_cbo0 only; no full CBO suite or general SQL latency guarantee",
+    "Explicit fixture maintenance does not prove continuous automatic Delta/bitmap debt throughput",
+    "2m rows/layout do not prove TB scale or actual default8GiB pending capacity",
+    "Numeric geometry control proves work differences, not complete CPU attribution or a safe new universal batch default"
+  ],
+  "review": "Author self-review per user no-subagents requirement",
+  "raw_artifacts": {
+    "geometry_hashes.json.gz": "08540329438f878ec1b702dba0082242d18ed58f6a487978c967e31e4aa25e2d",
+    "rewrite_geometry_v1.geometry.csv.gz": "9cbd218414eeba27248d9258198d6e76943300e8b457103fee6d284caf49de49",
+    "rewrite_geometry_v1.log.gz": "58c1901a9b324001b13ee9d63f6fd89b5a84c32ff79e0d0d3653cf557d7d2342",
+    "sql_hashes.json.gz": "474c471feb491f58924a7cd0c2b44358f88be85107ef834a7a1fb4a24bfeb697",
+    "sql_layout_cost_v1.log.gz": "64b4ea93f6ad7e4d59644a2c6967119aa962bd9575177219cb3ce983680e972d",
+    "sql_layout_cost_v1.sql.csv.gz": "281ce8ab99c72277a81c25d7ea1357ad8174947ff0b3379aeb9abbf01d0e9b6d",
+    "sql_layout_profile_adjacent.log.gz": "8a12a7bae107ffdf9343815df1fea8765182f816a60a8fa8bf89192033bb4a09"
+  },
+  "adjacent_profile_controls": {
+    "run": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "90",
+        "--fail-require-skip",
+        "[rocks_scan_profile_sql]",
+        "[rocks_scan_profile_source]"
+      ],
+      "exit_code": 0
+    },
+    "passed": 2,
+    "skipped": 0,
+    "seconds": 1,
+    "scope": "existing SQL profiler default/CBO and EOF/disabled/error source controls"
+  }
+}

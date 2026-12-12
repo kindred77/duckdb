@@ -3543,3 +3543,218 @@ TEST_CASE("SQL pending hard waits honor interrupt and deadline before implicit a
 	REQUIRE(reopened->Collection().GetValue(0, 0).GetValue<int64_t>() == 4);
 	REQUIRE(reopened->Collection().GetValue(1, 0).GetValue<int64_t>() == 10);
 }
+
+TEST_CASE("SQL layout cost compares complete queries DML and long snapshot maintenance", "[.][rocks_sql_layout_cost]") {
+	using migration::NativeResources;
+	struct FixtureInfo final : StorageExtensionInfo {
+		explicit FixtureInfo(std::shared_ptr<NativeResources> native) : native(std::move(native)) {
+		}
+		std::weak_ptr<NativeResources> native;
+	};
+	constexpr idx_t rows = 4 * 524288, commit_rows = 8192;
+	const string changed_value = "sql-cost-updated";
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB host(nullptr, &config);
+	Connection writer(host), reader(host);
+	Execute(writer,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &fs = FileSystem::GetFileSystem(*host.instance);
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	auto extension = CreateRocksStorageExtension();
+	extension->storage_info = make_shared_ptr<FixtureInfo>(native);
+	extension->attach = [](optional_ptr<StorageExtensionInfo> info, ClientContext &context, AttachedDatabase &attached,
+	                       const string &, AttachInfo &attach, AttachOptions &) -> unique_ptr<Catalog> {
+		NativeDeltaOptions backend;
+		backend.native_resources = static_cast<FixtureInfo &>(*info).native.lock();
+		rocks_storage::StorageOptions options;
+		options.base.compress_pages = false;
+		auto domain = make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*context.db),
+		                                             BufferManager::GetBufferManager(*context.db), attach.path, 1,
+		                                             options, backend);
+		return make_uniq<RocksCatalog>(attached, std::move(domain), attach.path);
+	};
+	StorageExtension::Register(DBConfig::GetConfig(*host.instance), "rocks_sql_cost_test", extension);
+	std::array<shared_ptr<StorageDomain>, 2> domains;
+	std::array<TableId, 2> tables;
+	std::array<string, 2> roots;
+	std::array<BaseFileRef, 2> sources;
+	for (idx_t layout = 0; layout < 2; ++layout) {
+		CAPTURE(layout);
+		const auto alias = layout ? string("base_b") : string("base_a");
+		roots[layout] = TestCreatePath("sql-layout-cost-" + std::to_string(layout));
+		Execute(writer,
+		        "ATTACH " + SQLString::ToString(roots[layout]) + " AS " + alias + " (TYPE rocks_sql_cost_test)");
+		Execute(writer, "CREATE TABLE " + alias + ".main.t(id BIGINT PRIMARY KEY, value VARCHAR)");
+		for (idx_t first = 0; first < rows; first += commit_rows) {
+			Execute(writer, "INSERT INTO " + alias + ".main.t SELECT i,rpad(i::VARCHAR,64,'x') FROM range(" +
+			                    std::to_string(first) + "," + std::to_string(first + commit_rows) + ") t(i)");
+		}
+		writer.BeginTransaction();
+		domains[layout] = Catalog::GetCatalog(*writer.context, Identifier(alias)).Cast<RocksCatalog>().Domain();
+		writer.Commit();
+		auto view = domains[layout]->CaptureSnapshot();
+		tables[layout] = *view->CatalogName(*view->CatalogName(0, "main"), "t");
+		const auto groups = view->RowGroups(tables[layout], 1);
+		REQUIRE(groups.size() == 4);
+		if (layout) {
+			FlushBase(*domains[layout], tables[layout]);
+		} else {
+			for (auto group : groups) {
+				FlushBase(*domains[layout], tables[layout], 1, group);
+			}
+		}
+		sources[layout] = domains[layout]->CaptureSnapshot()->BaseFiles(tables[layout], 1, groups.front()).at(0);
+		REQUIRE(domains[layout]->CaptureSnapshot()->GetPendingBaseBytes() == 0);
+	}
+	REQUIRE(domains[0]->Metrics().native_reserved_bytes == domains[1]->Metrics().native_reserved_bytes);
+	const auto cbo =
+	    RunQuery(writer, "SELECT current_setting('debug_enable_cbo')")->Collection().GetValue(0, 0).GetValue<bool>();
+	const auto proof_path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
+	unique_ptr<FileHandle> proof;
+	if (!proof_path.empty()) {
+		proof =
+		    fs.OpenFile(proof_path + ".sql.csv", FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		auto header = string("cbo,phase,layout,operation,sample,duration_us,read_mode,candidate_rows,returned_rows,"
+		                     "base_bytes,base_pages,delta_bytes,delta_pages,rows_pruned,native_rows\n");
+		fs.Write(*proof, header.data(), header.size(), 0);
+	}
+	Execute(writer, "SET enable_profiling='no_output'");
+	const auto report = [&](const string &phase, idx_t layout, const string &operation, idx_t sample, int64_t micros) {
+		const auto info = RocksProfile(writer);
+		bool empty_result = false;
+		for (const auto &node : QueryProfiler::Get(*writer.context).GetTreeMap()) {
+			empty_result = empty_result ||
+			               node.second.get().GetOperatorMetrics().operator_type == PhysicalOperatorType::EMPTY_RESULT;
+		}
+		REQUIRE((!info.empty() || empty_result));
+		if (!proof) {
+			return;
+		}
+		auto text = std::to_string(cbo) + "," + phase + "," + std::to_string(layout) + "," + operation + "," +
+		            std::to_string(sample) + "," + std::to_string(micros) + "," +
+		            (info.empty() ? string("empty_result") : info.at("rocks_scan.read_mode"));
+		for (auto key : {"rocks_scan.total.candidate_rows", "rocks_scan.total.returned_rows",
+		                 "rocks_scan.total.base_bytes", "rocks_scan.total.base_pages_decoded",
+		                 "rocks_scan.total.delta_bytes", "rocks_scan.total.delta_pages_decoded",
+		                 "rocks_scan.total.rows_pruned", "rocks_scan.native.output_rows"}) {
+			text += info.empty() ? ",NA" : "," + std::to_string(RocksCounter(info, key));
+		}
+		text += "\n";
+		fs.Write(*proof, text.data(), text.size(), idx_t(proof->GetFileSize()));
+		proof->Sync();
+	};
+	const auto query = [&](Connection &connection, idx_t layout, uint8_t kind, bool updated, bool deleted) {
+		const auto table = layout ? string("base_b.main.t") : string("base_a.main.t");
+		auto sql =
+		    string("SELECT count(*),coalesce(sum(id),0)::BIGINT,coalesce(sum(length(value)),0)::BIGINT FROM ") + table;
+		if (kind == 1) {
+			sql += " WHERE id BETWEEN 524280 AND 524295";
+		} else if (kind == 2) {
+			sql += " WHERE value='" + changed_value + "'";
+		}
+		const auto start = std::chrono::steady_clock::now();
+		auto result = RunQuery(connection, sql);
+		const auto micros =
+		    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+		const int64_t count = kind == 1 ? 16 : kind == 2 ? int64_t(updated) : int64_t(rows) - int64_t(deleted);
+		const int64_t sum = kind == 1 ? 8388600 : kind == 2 ? 0 : int64_t(rows) * (rows - 1) / 2 - int64_t(deleted);
+		const int64_t bytes = kind == 1   ? 1024
+		                      : kind == 2 ? int64_t(updated) * changed_value.size()
+		                                  : int64_t(rows * 64) - int64_t(deleted) * 64 +
+		                                        int64_t(updated) * (int64_t(changed_value.size()) - 64);
+		REQUIRE(result->RowCount() == 1);
+		REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == count);
+		REQUIRE(result->Collection().GetValue(1, 0).GetValue<int64_t>() == sum);
+		REQUIRE(result->Collection().GetValue(2, 0).GetValue<int64_t>() == bytes);
+		return micros;
+	};
+	const std::array<idx_t, 8> order {0, 1, 1, 0, 1, 0, 0, 1};
+	const auto measure = [&](const string &phase, bool updated, bool deleted) {
+		for (uint8_t kind = 0; kind < 3; ++kind) {
+			CAPTURE(phase, kind);
+			for (idx_t layout = 0; layout < 2; ++layout) {
+				query(writer, layout, kind, updated, deleted);
+			}
+			std::array<idx_t, 2> samples {0, 0};
+			for (auto layout : order) {
+				const auto micros = query(writer, layout, kind, updated, deleted);
+				if (kind == 0) {
+					REQUIRE(RocksCounter(RocksProfile(writer), "rocks_scan.total.base_bytes") > 0);
+				}
+				report(phase, layout, std::to_string(kind), samples[layout]++, micros);
+			}
+		}
+	};
+	measure("landed", false, false);
+	reader.BeginTransaction();
+	query(reader, 0, 0, false, false);
+	query(reader, 1, 0, false, false);
+	for (idx_t step = 0; step < 10; ++step) {
+		const auto layout = step < 2 ? step : order[step - 2];
+		const auto table = layout ? string("base_b.main.t") : string("base_a.main.t");
+		const auto start = std::chrono::steady_clock::now();
+		auto result = RunQuery(writer, "UPDATE " + table + " SET value='" + changed_value + "' WHERE id=0");
+		const auto micros =
+		    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+		REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
+		if (step >= 2) {
+			report("update", layout, "update", step - 2, micros);
+		}
+	}
+	measure("updated", true, false);
+	for (idx_t layout = 0; layout < 2; ++layout) {
+		auto fold = domains[layout]->Begin();
+		fold->BeginStatement();
+		REQUIRE(fold->StageCompaction(tables[layout], 1, 1).column_folds == 1);
+		fold->FinishStatement();
+		REQUIRE(Commit(*fold).state == CommitState::COMMITTED);
+	}
+	measure("folded", true, false);
+	for (idx_t layout = 0; layout < 2; ++layout) {
+		const auto table = layout ? string("base_b.main.t") : string("base_a.main.t");
+		const auto start = std::chrono::steady_clock::now();
+		auto result = RunQuery(writer, "DELETE FROM " + table + " WHERE id=1");
+		const auto micros =
+		    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+		REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
+		report("delete", layout, "delete", 0, micros);
+	}
+	measure("deleted", true, true);
+	for (idx_t layout = 0; layout < 2; ++layout) {
+		auto rewrite = domains[layout]->Begin();
+		rewrite->BeginStatement();
+		const auto result =
+		    rewrite->StageCompaction(tables[layout], 1, 1, CompactionOptions {CompactionMode::kRewriteRows});
+		REQUIRE(result.row_rewrites == 1);
+		REQUIRE(result.output_rows == 524287);
+		rewrite->FinishStatement();
+		REQUIRE(Commit(*rewrite).state == CommitState::COMMITTED);
+	}
+	measure("rewritten", true, true);
+	query(reader, 0, 0, false, false);
+	query(reader, 1, 0, false, false);
+	reader.Commit();
+	for (idx_t layout = 0; layout < 2; ++layout) {
+		for (idx_t step = 0; step < 16; ++step) {
+			domains[layout]->Reclaim(1);
+		}
+		REQUIRE(fs.FileExists(fs.JoinPath(roots[layout], sources[layout].relative_locator)) == bool(layout));
+		const auto alias = layout ? string("base_b") : string("base_a");
+		domains[layout].reset();
+		Execute(writer, "DETACH " + alias);
+		Execute(writer,
+		        "ATTACH " + SQLString::ToString(roots[layout]) + " AS " + alias + " (TYPE rocks_sql_cost_test)");
+		query(writer, layout, 0, true, true);
+		query(writer, layout, 1, true, true);
+		query(writer, layout, 2, true, true);
+		Execute(writer, "DETACH " + alias);
+	}
+	REQUIRE(native->stats().active_merges == 0);
+	REQUIRE(native->stats().active_iterators == 0);
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+	REQUIRE(native->pending_node_bytes() == 0);
+}
