@@ -1,0 +1,58 @@
+{
+  "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": {
+    "after": "5b52bfefa681add5eafdb47e2cf2892932692674f3c74327b5cdc109d1c56c01",
+    "before": "eb2605a346f59167cc268b04fbaa54879a8e84eca5d7facafaec80fa18a0efb8"
+  },
+  "extension/rocksdb/storage/base_maintenance.cpp": {
+    "after": "da1d1726d0a81e308c24d13b5fed6b562d36f1c11eb1cc7348e531dd14b39e8e",
+    "before": "5aaba449400585d983bae4efd964befe123046d447006d9b0b7cdbb64d6ca41d"
+  },
+  "extension/rocksdb/storage/native_resource_options.h": {
+    "after": "bdb11599ca110631d621d179c72e1cec7cd169a6e1a39b4c912c2bc0b836a699",
+    "before": "098a505ff68da21bc24968f5ab2e3750cb424d6c6486c8003ba60509d888bb2d"
+  },
+  "extension/rocksdb/storage/native_resources.cpp": {
+    "after": "9528c48117945479dd9911cb86f5096ad59e9d31806d5b5b3de6a1bfcd4a72ce",
+    "before": "50e3b91c17018b04b1572875aa1be86e45c4518272fb2b82f1426d7fc0134b43"
+  },
+  "extension/rocksdb/storage/native_resources.h": {
+    "after": "059bfcc33c772261624676eb99709b2dc67f12a15589c863e297559af31dae1a",
+    "before": "c6bd95438b7777047b52c02facacf64095479f75cd936a0a70e2630f6ad044de"
+  },
+  "extension/rocksdb/storage/storage_domain.cpp": {
+    "after": "c16229c6e394f431c80b44a910a478febf8023be416ad4188b4cbcae63e1cc7a",
+    "before": "36c19fc446b67bf2cf010b4a503685881e388322083494488f031b2e0c43017c"
+  },
+  "extension/rocksdb/storage/storage_domain_internal.hpp": {
+    "after": "cff8285c813d3f3022b8f31fbccd3de88326f40006e425ed012b50f00bfe653b",
+    "before": "85d4ec194668aace634b3a8e1981765447ac85b1a3aae7499fbd06356dab752f"
+  },
+  "src/common/base_file_system.cpp": {
+    "after": "9fda3795249cefb9912ae06dca5e07a4c76cfb878ee4cf0dd5610bda53d6aa79",
+    "before": "bd72b78c3177b681232f37ebb6a9e608f1e9c59cf14d081f6aef7204bbcc61be"
+  },
+  "src/common/file_system.cpp": {
+    "after": "34c0173d8a771c4f3fe58d922d42f487653735ef86bae971f2562ec4c1bc8372",
+    "before": "094ee66cb2d63698022890d8199456521548e25866e0fdff1750d776e9627bff"
+  },
+  "src/include/duckdb/common/base_file_system.hpp": {
+    "after": "1beda97d937e4fa9bdded365e08d0b691f34ee9c098a5b3490683e9b6d5d5901",
+    "before": "cf45899756a9b154004596c259c1d1f644be6c25401eb8a25ff4d3ddf208dc97"
+  },
+  "src/include/duckdb/common/disk_space.hpp": {
+    "after": "7592471e1c5061b826b7950cf6c0505a5eafeac43649432b2b4f0fddbd01c355",
+    "before": "b0200c15dfecff879127c3d42e291b59622f1213a7d84246c5a21ddd16122ce5"
+  },
+  "src/include/duckdb/common/file_system.hpp": {
+    "after": "18bf4383e1330fba83d7ea8e5645b90d26426cab2b150fe2e5c6316a479809a9",
+    "before": "8c8cadb732181a469aa95d045fe66784cc92432fa43ad69dbd72cf6877fad2ab"
+  },
+  "test/rocksdb/test_delta_transaction.cpp": {
+    "after": "0fa97ac5585f1e71a382260b07f2bee88761118a9e2c6771b228da3f336fa2c1",
+    "before": "c78df7a770649a8a7938e9034dd06d87a46cc304a71e4c7e75076e445efaf70e"
+  },
+  "test/rocksdb/test_native_resources.cpp": {
+    "after": "0017639775c0aed3dda5bc39aa332aa8bdc9163baf777bef23b97297c3e258d5",
+    "before": "fa495d76095309a1167efd971579a4305ce431136929f87d9d25231f1c0468d4"
+  }
+}

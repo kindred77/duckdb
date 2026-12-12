@@ -1,0 +1,22 @@
+{
+  "status": "building",
+  "feature_commit": "4df08a02ff5",
+  "merge_commit": "c69360d2caa07d0c0a933da44130a4d3b01fdf16",
+  "remote_tip": "0e4ba13452d4043ae87a2fbf8a4597de035e582d",
+  "merge_conflicts": false,
+  "source_count": 20536,
+  "source_delta_paths": 14,
+  "source_manifest_sha256": "44e0661f3564c8a96c367f63af71730fe1f47a8caad86490518ac2336a956221",
+  "original290_preserved": true,
+  "abi_change": "BaseFileSystem virtual method plus DiskSpaceInfo member; old runtime must not be used until all targets are rebuilt",
+  "planned_operations": 382,
+  "build_driver_session": 81694,
+  "build_command": [
+    "python3",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/guarded_intrinsic_volatile_build.py",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/input_coordinates_v1/remote_build"
+  ],
+  "postmerge_tests": null,
+  "build_result": null,
+  "scope": "Feature full749pass/1knownQ16fail and default/fiveconfigs are premerge evidence; no postmerge runtime/integration acceptance yet. Continue the active build, do not restart based on timeouts."
+}
