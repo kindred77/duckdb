@@ -1,0 +1,34 @@
+{
+  "implementation": "bda6033a71a",
+  "merge": "bddc84b5db1dda7a6c4cdbad5a45d1282a11c66c",
+  "remote": "bb5b5866ed190b880a5a66ae92083f60dedb7e20",
+  "incoming_files": 20,
+  "source_diff": {
+    "test/rocksdb/test_native_resources.cpp": {
+      "before": "a88b5b9cd663e4338df3ec01cf5c44ce6ccbf0a7f1fb33ea02b9d903b55c8560",
+      "after": "61fbaa1675c71ed4ee9b6817bf6df4d7e919183f0fd829cb86db45d06874eee4"
+    }
+  },
+  "implementation_inputs_unchanged": 12,
+  "runtime_unchanged": {
+    "build/reldebug/duckdb": "8f96121a183bc431d1b66b7ca32e28e171d0cc13782323934241922d24d0e54a",
+    "build/reldebug/extension/test/test.duckdb_extension": "338736493e4cb96d4f320503417fd57c618039f2344e10391f0a677569a3ff26",
+    "build/reldebug/src/libduckdb.so": "d77d645d2b9b28588ecece07bd08e112d8242d6705fd5bdcff5e3b068926a17b",
+    "build/reldebug/test/extension/duckdb_tests.duckdb_extension": "d59e15a6374f5ea7990492dff848498b71e746baa28598af3d016f08e1797836",
+    "build/reldebug/test/extension/explicit_extension_schema_alias.duckdb_extension": "4da2e3dbf43ceb44fa29c737a2f7d0e9f665c836b32e6207f70179c78a1c73df",
+    "build/reldebug/test/extension/loadable_extension_demo.duckdb_extension": "2c803454916e83ee364e6e1c0b98693f11212f960bdda77d108d624a9ccd7a75",
+    "build/reldebug/test/extension/loadable_extension_demo_double.duckdb_extension": "fd6d46b487a017bfbc54e928d4fd3096048894bd76d368d12ee423f706bcfe52",
+    "build/reldebug/test/unittest": "4c3bfd97c2b8ddada455e8b131e5e820740ae38376c9faf8163ec7afc00056b6",
+    "scripts/ci/run_tests.py": "899930b474b086df8ac75832538bcb8dd00d34fc873a63b408b6ae4e8473151b",
+    "scripts/ci/test_runner_wrapper.py": "70f915c004023e0969546617ba7003207e411c9c6c31ad5e94fca08c8de997e1"
+  },
+  "references_unchanged": {
+    "/home/kindred/mywork/projects/cpp/yihudb/optimizer/libgpopt/src/base/CCostContext.cpp": "42d25f887ef2934192713cccf7a044aea74fb6a4e1686bada119c007042c3c49",
+    "/home/kindred/mywork/projects/cpp/yihudb/optimizer/libgpopt/src/operators/CExpressionHandle.cpp": "0514a24a9cb08bcb5ddffd730e3782b78d278830a2bac869491022f7ab16b585",
+    "/home/kindred/mywork/projects/cpp/yihudb/optimizer/libgpopt/src/search/CGroup.cpp": "4995b5954bb24ed5f9ed9097bac50f536cde6bb5fd389520a4a54b05c6f7a1e6"
+  },
+  "original_work_files_preserved": 290,
+  "ninja_dry_run": "six runtime targets: no work to do",
+  "post_merge_tests": "12 passed,0skipped",
+  "scope": "No full CBO rerun after this non-overlapping RocksDB test integration;764/1 and SQL results remain their original epoch"
+}
