@@ -439,9 +439,9 @@
   "resolved_this_turn": "separate WBM probe and automatic lane tests did not prove joint worker chain; added combined actual Base worker/native bitmap flush/WBM stall control",
   "remaining": [
     {
-      "priority": "overall migration reconciliation",
-      "item": "Reconcile final source with original migration facts/ANALYZE and C3/C7 consumer acceptance before overall closure",
-      "state": "Do not infer missing implementation or completion from old unchecked historical lists; audit existing consumers first"
+      "priority": "original facts migration",
+      "item": "Restore original complete Capture/Archive/import/archive-only replay and finish C3/C7 consumer reconciliation",
+      "state": "Explicit Analyze API and existing Native statistics consumer verified; original translator has no SQL ANALYZE production entry, so adding SQL is not a migration completion gate"
     },
     {
       "priority": "scope limitation",
@@ -538,5 +538,10 @@
         "sha256": "b8e521e8c32a64bb7fc0655c74fb8c9e5c160e32bd4a14e22599442bde680b9b"
       }
     ]
+  },
+  "analyzed_publication_checkpoint": {
+    "evidence": "storage_analyzed_publication_checkpoint.json",
+    "scope": "Explicit original API publication/owner/admission/WAL and Native consumer wiring; source production unchanged",
+    "remaining": "Complete original planning-facts archive/replay, not a new SQL command"
   }
 }

@@ -1,0 +1,48 @@
+{
+  "date": "2026-12-13",
+  "parent_commit": "8cb2df0e9350edd9b5546a97fba6ea75e226e4e2",
+  "scope": "Original explicit Analyze API publication/cancellation/concurrency/WAL recovery/private owner contracts plus existing Native consumer; tests only, no production change",
+  "original": {
+    "head": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+    "tablet_analyze_path": "E:\\mywork\\projects\\cpp\\yihudb\\storage\\src\\column_page_tablet.cpp",
+    "sha256": "d8ac647caee16c4cc0cb3b2c5edc3db967e9435b074497150f77526232801fb8",
+    "writer_fence": "Original Tablet::Analyze captures a read view, scans outside writer, then checks cancellation and exact DB sequence under writer before one metadata Put; migrated API preserves this behavior",
+    "translator_source_analyze_or_vacuum_matches": [],
+    "ruling": "No original production SQL ANALYZE entry found in translator source; native old tests explicitly call Tablet::Analyze. Adding a new SQL entry is not necessary to restore this original contract; do not expand SQL without user authorization."
+  },
+  "new_controls": {
+    "wal": "Both pending/Base inputs x before Append/after durable Sync: error enters NeedsRecovery, blocks resubmission, old view/owner survives; reopen exactly old/new source/snapshot sequence, all PK values/null/NDV/bounds preserved",
+    "interleaving": "Paused actual Base read: explicit cancel / same table DML / other table same DB DML. Cancel or original global-sequence conflict publishes no statistic, Native attempt accounting exact, old owner valid, explicit retry fresh",
+    "admission_and_private": "Three original default leases use120MiB/128MiB, analysis refuses before WAL without recovery. Releasing leases permits analysis. Private updated overlay never reuses committed bounds even after rollback; retained owner stable."
+  },
+  "validation": {
+    "initial_new_cases": {
+      "passed": 2,
+      "skipped": 0,
+      "seconds": 1
+    },
+    "adjacent": {
+      "passed": 10,
+      "failed": 1,
+      "skipped": 0,
+      "seconds": 9,
+      "failure": "Fixture incorrectly expected one concurrent lease to exhaust write admission; original120MiB three-lease control reused; no production defect or changed budget"
+    },
+    "corrected_failed_case": {
+      "passed": 1,
+      "skipped": 0,
+      "seconds": 0
+    },
+    "frozen_inputs": 173,
+    "inputs_unchanged_each_epoch": true,
+    "build_exit_code": 0,
+    "format_diff_checks": "changed-hunk clang dry-run and git diff --check PASS",
+    "not_run": "no repeated full storage/CBO/slow scale/process matrices, no Linux or sanitizer"
+  },
+  "source_continuity": "Production source/runtime remains8cb2df0e935; only tests and documentation changed, original original API/Native consumer checks each keep source epoch",
+  "artifacts": "artifacts/analyzed_publication/",
+  "remaining": [
+    "Original complete planning facts Capture/Archive/import/replay; shared in-process captures do not complete this contract",
+    "Overall migration acceptance reconciliation; no new SQL behavior authorized"
+  ]
+}

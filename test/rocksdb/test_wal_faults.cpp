@@ -44,7 +44,8 @@ enum class FaultMode : uint8_t {
 	PAUSE_BEFORE_BASE_HEADER_SYNC,
 	PAUSE_AFTER_BASE_HEADER_SYNC,
 	PAUSE_BEFORE_BASE_PAYLOAD_WRITE,
-	PAUSE_AFTER_BASE_PAYLOAD_WRITE
+	PAUSE_AFTER_BASE_PAYLOAD_WRITE,
+	PAUSE_BEFORE_BASE_READ
 };
 struct WalFault {
 	std::atomic<FaultMode> mode {FaultMode::NONE};
@@ -1852,6 +1853,13 @@ public:
 	CheckpointLocalFileSystem(string root, std::shared_ptr<WalFault> fault)
 	    : root(NormalizeCheckpointPath(root)), fault(std::move(fault)) {
 	}
+	void Read(FileHandle &handle, void *buffer, int64_t bytes, idx_t offset) override {
+		if (fault->mode.load() == FaultMode::PAUSE_BEFORE_BASE_READ && BaseObject(handle.GetPath()) &&
+		    !read_seen.exchange(true)) {
+			Pause(FaultMode::PAUSE_BEFORE_BASE_READ);
+		}
+		LocalFileSystem::Read(handle, buffer, bytes, offset);
+	}
 	void Write(FileHandle &handle, void *buffer, int64_t bytes, idx_t offset) override {
 		const auto base = BaseObject(handle.GetPath());
 		if (base) {
@@ -1957,6 +1965,7 @@ public:
 	std::atomic<ObjectId> target_object {0};
 	std::atomic<bool> armed {false};
 	std::atomic<bool> payload_seen {false};
+	std::atomic<bool> read_seen {false};
 	std::atomic<uint64_t> payload_writes {0};
 	std::atomic<uint64_t> header_syncs {0}, file_syncs {0}, base_syncs {0}, catalog_syncs {0};
 	std::atomic<ObjectId> output_object {0};
@@ -4691,4 +4700,250 @@ TEST_CASE("Retained default pending capacity data completes original reclamation
 	REQUIRE_FALSE(root.empty());
 	REQUIRE_FALSE(rows.empty());
 	VerifyDefaultPendingCapacity(true, root, std::stoull(rows));
+}
+
+TEST_CASE("Original explicit analysis WAL faults preserve old owners and recover exactly one statistics record",
+          "[rocks_analyzed_wal]") {
+	const auto external = GENERATE(false, true);
+	for (auto mode : {FaultMode::BEFORE_APPEND, FaultMode::AFTER_DURABLE_SYNC}) {
+		DuckDB host(nullptr);
+		auto &manager = BufferManager::GetBufferManager(*host.instance);
+		auto &fs = FileSystem::GetFileSystem(*host.instance);
+		auto fault = std::make_shared<WalFault>();
+		const auto backend = Environment(fault);
+		const auto root =
+		    TestCreatePath("analyzed-wal-" + std::to_string(external) + "-" + std::to_string(uint8_t(mode)));
+		TableId table;
+		uint64_t original_sequence;
+		std::optional<AnalyzedStatistics> retained;
+		{
+			StorageDomain domain(fs, manager, root, 1, {}, backend);
+			table = Seed(domain);
+			{
+				auto insert = domain.Begin();
+				insert->BeginStatement();
+				DataChunk rows;
+				Rows(rows, manager.GetBufferAllocator(), {{1, 10}, {2, 20}, {3, std::nullopt}});
+				insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+				insert->FinishStatement();
+				REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+			}
+			if (external) {
+				FlushBase(domain, table);
+			}
+			domain.Analyze(table, 1);
+			auto old = domain.CaptureSnapshot();
+			retained = old->GetColumnStatistics(table, 1);
+			REQUIRE(retained);
+			original_sequence = retained->source_sequence;
+			REQUIRE(retained->snapshot_sequence == original_sequence + 1);
+			const auto attempts = domain.Metrics().write_attempts;
+			fault->mode = mode;
+			REQUIRE_THROWS_MATCHES(domain.Analyze(table, 1), std::exception,
+			                       ExceptionMatches(ExceptionType::IO, Catch::Contains("")));
+			REQUIRE(domain.NeedsRecovery());
+			REQUIRE(domain.Metrics().write_attempts == attempts + 1);
+			REQUIRE_THROWS(domain.Analyze(table, 1));
+			REQUIRE(domain.Metrics().write_attempts == attempts + 1);
+			REQUIRE(old->GetColumnStatistics(table, 1)->source_sequence == original_sequence);
+			REQUIRE(old->Read(table, 1, 1, 0, 3, BOTH).data.size() == 3);
+		}
+		fault->mode = FaultMode::NONE;
+		StorageDomain reopened(fs, manager, root, 1, {}, backend);
+		auto current = reopened.CaptureSnapshot();
+		const auto recovered = current->GetColumnStatistics(table, 1);
+		REQUIRE(recovered);
+		const auto durable = mode == FaultMode::AFTER_DURABLE_SYNC;
+		REQUIRE(recovered->source_sequence == original_sequence + uint64_t(durable));
+		REQUIRE(recovered->snapshot_sequence == recovered->source_sequence + 1);
+		REQUIRE(recovered->row_count == 3);
+		REQUIRE(recovered->columns[1].null_count == 1);
+		REQUIRE(recovered->columns[1].distinct_count == 2);
+		REQUIRE(recovered->columns[1].maximum->GetValue<int64_t>() == 20);
+		REQUIRE(retained->source_sequence == original_sequence);
+		REQUIRE(retained->columns[1].maximum->GetValue<int64_t>() == 20);
+		for (int64_t key = 1; key <= 3; ++key) {
+			const auto target = current->Lookup(table, 1, EncodePrimaryKey(key));
+			REQUIRE(target);
+			const auto data = current->Read(table, 1, target->location.row_group_id, target->location.ordinal, 1, BOTH);
+			REQUIRE(data.data.GetValue(0, 0).GetValue<int64_t>() == key);
+			if (key == 3) {
+				REQUIRE(data.data.GetValue(1, 0).IsNull());
+			} else {
+				REQUIRE(data.data.GetValue(1, 0).GetValue<int64_t>() == key * 10);
+			}
+		}
+		REQUIRE((durable ? fault->durable_sync_errors.load() : fault->blocked_appends.load()) > 0);
+	}
+}
+
+TEST_CASE("Original explicit analysis rejects intervening writes and cancels without partial publication",
+          "[rocks_analyzed_interleaving]") {
+	const auto mode = GENERATE(0, 1, 2);
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto fault = std::make_shared<WalFault>();
+	const auto root = TestCreatePath("analyzed-interleaving-" + std::to_string(mode));
+	CheckpointLocalFileSystem local(root, fault);
+	BoundFileSystem fs(local, host.instance->GetContext());
+	StorageDomain domain(fs, manager, root, 1);
+	const auto table = Seed(domain), other = Seed(domain);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk rows;
+		Rows(rows, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+		insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	FlushBase(domain, table);
+	domain.Analyze(table, 1);
+	auto old = domain.CaptureSnapshot();
+	const auto retained = old->GetColumnStatistics(table, 1);
+	REQUIRE(retained);
+	const auto attempts = domain.Metrics().write_attempts;
+	std::exception_ptr error;
+	std::atomic<bool> done {false};
+	std::jthread analyzer;
+	struct Cleanup {
+		std::jthread &thread;
+		std::shared_ptr<WalFault> fault;
+		~Cleanup() {
+			thread.request_stop();
+			fault->mode = FaultMode::NONE;
+			fault->Release();
+			if (thread.joinable()) {
+				thread.join();
+			}
+		}
+	} cleanup {analyzer, fault};
+	fault->mode = FaultMode::PAUSE_BEFORE_BASE_READ;
+	local.armed = true;
+	analyzer = std::jthread([&](std::stop_token stop) {
+		try {
+			AnalyzeOptions options;
+			options.stop_token = stop;
+			domain.Analyze(table, 1, options);
+		} catch (...) {
+			error = std::current_exception();
+		}
+		done = true;
+		fault->pause_changed.notify_all();
+	});
+	{
+		std::unique_lock<std::mutex> guard(fault->pause_mutex);
+		REQUIRE(fault->pause_changed.wait_for(guard, std::chrono::seconds(5),
+		                                      [&] { return fault->paused || done.load(); }));
+		REQUIRE(fault->paused);
+	}
+	if (mode == 0) {
+		analyzer.request_stop();
+	} else {
+		auto write = domain.Begin();
+		if (mode == 1) {
+			const auto target = write->Lookup(table, 1, EncodePrimaryKey(int64_t(1))).value();
+			write->BeginStatement();
+			DataChunk value;
+			value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 1);
+			FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(99);
+			write->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+		} else {
+			write->BeginStatement();
+			DataChunk rows;
+			Rows(rows, manager.GetBufferAllocator(), {{100, 1000}});
+			write->Stage(other, 1, MutationKind::INSERT, rows, BOTH);
+		}
+		write->FinishStatement();
+		REQUIRE(Commit(*write).state == CommitState::COMMITTED);
+	}
+	fault->mode = FaultMode::NONE;
+	fault->Release();
+	{
+		std::unique_lock<std::mutex> guard(fault->pause_mutex);
+		REQUIRE(fault->pause_changed.wait_for(guard, std::chrono::seconds(5), [&] { return done.load(); }));
+	}
+	analyzer.join();
+	REQUIRE(error);
+	const auto rethrow = [&] {
+		std::rethrow_exception(error);
+	};
+	if (mode == 0) {
+		REQUIRE_THROWS_MATCHES(rethrow(), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("")));
+	} else {
+		REQUIRE_THROWS_MATCHES(rethrow(), std::exception,
+		                       ExceptionMatches(ExceptionType::TRANSACTION, Catch::Contains("Data changed")));
+	}
+	REQUIRE_FALSE(domain.NeedsRecovery());
+	REQUIRE(domain.Metrics().write_attempts == attempts + idx_t(mode != 0));
+	REQUIRE(old->GetColumnStatistics(table, 1)->source_sequence == retained->source_sequence);
+	REQUIRE(retained->columns[1].maximum->GetValue<int64_t>() == 20);
+	REQUIRE(bool(domain.CaptureSnapshot()->GetColumnStatistics(table, 1)) == (mode == 0));
+	domain.Analyze(table, 1);
+	const auto fresh = domain.CaptureSnapshot()->GetColumnStatistics(table, 1);
+	REQUIRE(fresh);
+	REQUIRE(fresh->row_count == 2);
+	REQUIRE(fresh->columns[1].maximum->GetValue<int64_t>() == (mode == 1 ? 99 : 20));
+}
+
+TEST_CASE("Explicit analysis preserves fresh statistics on original Native admission refusal and private overlays",
+          "[rocks_analyzed_admission]") {
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageDomain domain(FileSystem::GetFileSystem(*host.instance), manager, TestCreatePath("analyzed-admission"), 1,
+	                     {}, backend);
+	const auto table = Seed(domain);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk rows;
+		Rows(rows, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+		insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	domain.Analyze(table, 1);
+	const auto original = domain.CaptureSnapshot()->GetColumnStatistics(table, 1);
+	REQUIRE(original);
+	const auto attempts = domain.Metrics().write_attempts;
+	{
+		auto held = native->TryAdmitWrite(0, 0);
+		auto second = native->TryAdmitWrite(0, 0);
+		auto third = native->TryAdmitWrite(0, 0);
+		REQUIRE(held.ok());
+		REQUIRE(second.ok());
+		REQUIRE(third.ok());
+		REQUIRE(native->stats().write_headroom_in_use_bytes == 120ULL << 20);
+		REQUIRE_THROWS_MATCHES(
+		    domain.Analyze(table, 1), std::exception,
+		    ExceptionMatches(ExceptionType::TRANSACTION, Catch::Contains("Rocks native resource backpressure")));
+		REQUIRE_FALSE(domain.NeedsRecovery());
+		REQUIRE(domain.Metrics().write_attempts == attempts);
+		REQUIRE(domain.CaptureSnapshot()->GetColumnStatistics(table, 1)->source_sequence == original->source_sequence);
+	}
+	domain.Analyze(table, 1);
+	const auto fresh = domain.CaptureSnapshot()->GetColumnStatistics(table, 1);
+	REQUIRE(fresh);
+	REQUIRE(fresh->source_sequence == original->source_sequence + 1);
+	{
+		auto write = domain.Begin();
+		const auto target = write->Lookup(table, 1, EncodePrimaryKey(int64_t(1))).value();
+		write->BeginStatement();
+		DataChunk value;
+		value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 1);
+		FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(99);
+		write->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+		write->FinishStatement();
+		StorageSnapshot overlay(*write);
+		REQUIRE_FALSE(overlay.GetColumnStatistics(table, 1));
+		REQUIRE(domain.CaptureSnapshot()->GetColumnStatistics(table, 1)->source_sequence == fresh->source_sequence);
+		write->Rollback();
+		REQUIRE_FALSE(overlay.GetColumnStatistics(table, 1));
+	}
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+	REQUIRE(original->columns[1].maximum->GetValue<int64_t>() == 20);
 }
