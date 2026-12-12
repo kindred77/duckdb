@@ -1,0 +1,23 @@
+[01m[K/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/column_applicability_v1/fragment_profile/native_rule_fragment.cpp:[m[K In member function ‘[01m[Kduckdb::NativeRuleFragment::CopiedNode duckdb::NativeRuleFragment::[01;32m[KCopyNode[m[K(const duckdb::MemoBinding&, duckdb::idx_t, duckdb::idx_t&, duckdb::optional_ptr<const InputLayout>)[m[K’:
+[01m[K/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/column_applicability_v1/fragment_profile/native_rule_fragment.cpp:406:9:[m[K [01;31m[Kerror: [m[K‘[01m[Kcolumn_binding_map_t[m[K’ was not declared in this scope
+  406 |         [01;31m[Kcolumn_binding_map_t[m[K<ColumnBinding> replacements;
+      |         [01;31m[K^~~~~~~~~~~~~~~~~~~~[m[K
+[01m[K/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/column_applicability_v1/fragment_profile/native_rule_fragment.cpp:406:43:[m[K [01;31m[Kerror: [m[Kexpected primary-expression before ‘[01m[K>[m[K’ token
+  406 |         column_binding_map_t<ColumnBinding[01;31m[K>[m[K replacements;
+      |                                           [01;31m[K^[m[K
+[01m[K/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/column_applicability_v1/fragment_profile/native_rule_fragment.cpp:406:45:[m[K [01;31m[Kerror: [m[K‘[01m[Kreplacements[m[K’ was not declared in this scope; did you mean ‘[01m[KReplacementScan[m[K’?
+  406 |         column_binding_map_t<ColumnBinding> [01;31m[Kreplacements[m[K;
+      |                                             [01;31m[K^~~~~~~~~~~~[m[K
+      |                                             [32m[KReplacementScan[m[K
+[01m[K/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/column_applicability_v1/fragment_profile/native_rule_fragment.cpp:515:42:[m[K [01;31m[Kerror: [m[Kexpected primary-expression before ‘[01m[K>[m[K’ token
+  515 |         column_binding_map_t<vector<idx_t[01;31m[K>>[m[K actual_positions;
+      |                                          [01;31m[K^~[m[K
+[01m[K/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/column_applicability_v1/fragment_profile/native_rule_fragment.cpp:515:45:[m[K [01;31m[Kerror: [m[K‘[01m[Kactual_positions[m[K’ was not declared in this scope
+  515 |         column_binding_map_t<vector<idx_t>> [01;31m[Kactual_positions[m[K;
+      |                                             [01;31m[K^~~~~~~~~~~~~~~~[m[K
+[01m[K/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/column_applicability_v1/fragment_profile/native_rule_fragment.cpp:520:35:[m[K [01;31m[Kerror: [m[Kexpected primary-expression before ‘[01m[K>[m[K’ token
+  520 |         column_binding_map_t<idx_t[01;31m[K>[m[K used;
+      |                                   [01;31m[K^[m[K
+[01m[K/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/column_applicability_v1/fragment_profile/native_rule_fragment.cpp:520:37:[m[K [01;31m[Kerror: [m[K‘[01m[Kused[m[K’ was not declared in this scope
+  520 |         column_binding_map_t<idx_t> [01;31m[Kused[m[K;
+      |                                     [01;31m[K^~~~[m[K

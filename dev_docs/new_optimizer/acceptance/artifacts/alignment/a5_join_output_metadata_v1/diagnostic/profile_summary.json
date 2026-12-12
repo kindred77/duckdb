@@ -1,0 +1,18 @@
+{
+  "profile": {
+    "1": {
+      "calls": 352,
+      "generate_work": 84855
+    },
+    "0": {
+      "calls": 110,
+      "generate_work": 5074
+    }
+  },
+  "trace": [
+    "TRACE root=10 selected=1666 cost=162.991455078125 incumbent=2024.4154854394662 work=758336 outcome=0"
+  ],
+  "space": [
+    "SPACE groups=249 expressions=746 contexts=206 candidates=728"
+  ]
+}

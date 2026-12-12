@@ -1,0 +1,11 @@
+{
+  "head": "612cfc85bca659dc0241f02f68cb66f2f7ed831f",
+  "owned": [
+    "src/optimizer/cbo/native_rule_fragment.cpp",
+    "test/optimizer/cbo_fragments.cpp",
+    "src/optimizer/cbo/statistics_provider.cpp",
+    "test/optimizer/cbo_statistics.cpp",
+    "test/optimizer/cbo/join_output_metadata.test"
+  ],
+  "scope": "Complete pending Join output metadata and fragment coordinate transport; no isolated no-map rule change."
+}

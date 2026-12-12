@@ -1,0 +1,140 @@
+# name: test/optimizer/cbo/join_output_metadata.test
+# description: Native join output facts preserve COUNT and NULL extension through preparation and rebinding
+# group: [cbo]
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+CREATE TABLE jm_left(k INTEGER NOT NULL,v INTEGER);
+
+statement ok
+INSERT INTO jm_left VALUES(1,10),(2,NULL),(3,30);
+
+statement ok
+CREATE TABLE jm_right(k INTEGER,w INTEGER);
+
+statement ok
+INSERT INTO jm_right VALUES(1,NULL),(4,40),(NULL,99);
+
+query III
+SELECT count(l.k),count(r.k),count(*) FROM jm_left l LEFT JOIN jm_right r ON l.k=r.k;
+----
+3	1	3
+
+query III
+SELECT count(l.k),count(r.k),count(*) FROM jm_left l RIGHT JOIN jm_right r ON l.k=r.k;
+----
+1	2	3
+
+query III
+SELECT count(l.k),count(r.k),count(*) FROM jm_left l FULL JOIN jm_right r ON l.k=r.k;
+----
+3	2	5
+
+query III
+SELECT count(k),count(v),count(*) FROM jm_left SEMI JOIN jm_right USING(k);
+----
+1	1	1
+
+query III
+SELECT count(k),count(v),count(*) FROM jm_left ANTI JOIN jm_right USING(k);
+----
+2	1	2
+
+query III
+SELECT count(k),count(hit),count(*) FROM
+(SELECT k,k IN (SELECT k FROM jm_right) AS hit FROM jm_left) q;
+----
+3	1	3
+
+query II
+SELECT count(k),count(*) FROM jm_left WHERE k NOT IN (SELECT k FROM jm_right);
+----
+0	0
+
+query III
+SELECT count(DISTINCT l.k),count(DISTINCT r.k),sum(l.v)
+FROM jm_left l LEFT JOIN jm_right r ON l.k=r.k;
+----
+3	1	40
+
+statement ok
+CREATE TABLE jm_nn(k INTEGER NOT NULL);
+
+statement ok
+INSERT INTO jm_nn VALUES(1),(4);
+
+query I
+SELECT count(z) FROM (SELECT (SELECT r.k FROM jm_nn r WHERE r.k=l.k) AS z FROM jm_left l) q;
+----
+1
+
+statement ok
+CREATE TABLE jm_empty(k INTEGER NOT NULL);
+
+query III
+SELECT count(l.k),count(r.k),count(*) FROM jm_left l LEFT JOIN jm_empty r ON l.k=r.k;
+----
+3	0	3
+
+statement ok
+PREPARE jm_mark AS SELECT count(k),count(hit),count(*) FROM
+(SELECT k,k IN (SELECT k FROM jm_right) AS hit FROM jm_left WHERE k >= $1) q;
+
+query III
+EXECUTE jm_mark(1);
+----
+3	1	3
+
+query III
+EXECUTE jm_mark(2);
+----
+2	0	2
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO jm_right VALUES(2,20);
+
+query III
+EXECUTE jm_mark(2);
+----
+2	1	2
+
+statement ok
+ROLLBACK;
+
+query III
+EXECUTE jm_mark(2);
+----
+2	0	2
+
+statement ok
+CREATE TABLE jm_values(k INTEGER,v INTEGER);
+
+statement ok
+INSERT INTO jm_values VALUES(1,10),(2,20);
+
+statement ok
+PREPARE jm_values_count AS SELECT count(l.v) FROM jm_values l LEFT JOIN jm_nn r ON l.k=r.k;
+
+query I
+EXECUTE jm_values_count;
+----
+2
+
+statement ok
+INSERT INTO jm_values VALUES(3,NULL);
+
+query I
+EXECUTE jm_values_count;
+----
+2
+
+statement ok
+DEALLOCATE jm_values_count;
+
+statement ok
+DEALLOCATE jm_mark;

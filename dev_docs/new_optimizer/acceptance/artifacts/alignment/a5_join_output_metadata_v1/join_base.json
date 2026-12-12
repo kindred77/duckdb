@@ -1,0 +1,8 @@
+{
+  "head": "eaa1cd3f96912ff5d787fe62e5ec320d728218e7",
+  "owned_sources": [
+    "src/optimizer/cbo/statistics_provider.cpp",
+    "test/optimizer/cbo_statistics.cpp",
+    "test/optimizer/cbo/join_output_metadata.test"
+  ]
+}

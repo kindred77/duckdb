@@ -1,0 +1,133 @@
+{
+  "scope": "Complete native comparison-Join sidecar metadata with exact fragment coordinate transport; full A5/A6 remains active.",
+  "validation": {
+    "focused": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 35 passed, 0 skipped in 8s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "public": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 7 passed, 0 skipped in 2s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "warnings_as_errors": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 7 passed, 0 skipped in 2s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "verify_serializer": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 7 passed, 0 skipped in 3s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "disable_optimizer": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 7 passed, 0 skipped in 1s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "verification_projection": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 7 passed, 0 skipped in 82s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "verify_column_bindings": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 7 passed, 0 skipped in 3s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "full_cbo": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 748 passed, 1 failed, 0 skipped in 203s"
+      ],
+      "failures": [
+        "cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root"
+      ],
+      "failure_locations": []
+    },
+    "distinct": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 22 passed, 1 failed, 0 skipped in 9s"
+      ],
+      "failures": [
+        "sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test"
+      ],
+      "failure_locations": [
+        "test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test:431"
+      ]
+    },
+    "avg": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+      ],
+      "failures": [
+        "sql:test/optimizer/avg_rewrite_profitability.test"
+      ],
+      "failure_locations": [
+        "test/optimizer/avg_rewrite_profitability.test:38"
+      ]
+    }
+  },
+  "full_cbo_green": false,
+  "q16_budget_failure_retained": true,
+  "q16_failure_checks": "only outcome and original work-limit, both pruning modes; fixed-root execution/type/tuple controls pass",
+  "diagnostic": {
+    "logical": true,
+    "triggers": true,
+    "costs": true,
+    "space": true,
+    "roots": true,
+    "selected": true,
+    "before": [
+      "WORK kind=0 value=47213",
+      "WORK kind=1 value=425517",
+      "WORK kind=2 value=4561",
+      "WORK kind=3 value=200044",
+      "WORK kind=4 value=45710",
+      "WORK kind=5 value=35291",
+      "TRACE root=10 selected=1666 cost=162.991455078125 incumbent=2024.4154854394662 work=758336 outcome=0"
+    ],
+    "after": [
+      "WORK kind=0 value=47213",
+      "WORK kind=1 value=362916",
+      "WORK kind=2 value=4561",
+      "WORK kind=3 value=200044",
+      "WORK kind=4 value=45710",
+      "WORK kind=5 value=35291",
+      "TRACE root=10 selected=1666 cost=162.991455078125 incumbent=2024.4154854394662 work=695735 outcome=0"
+    ]
+  },
+  "source_count": 20536,
+  "runtime_count": 10,
+  "original290_preserved": true,
+  "pending_join_files_included_in_commit": true,
+  "remaining": [
+    "Q16 original300000 search-completion gate",
+    "original DISTINCT431 and AVG38 plan gates if still failed",
+    "complete Tasks8-10, all families/rules/entries, exhaustive/product/resource/performance/heldout/clean-tree/final review"
+  ]
+}

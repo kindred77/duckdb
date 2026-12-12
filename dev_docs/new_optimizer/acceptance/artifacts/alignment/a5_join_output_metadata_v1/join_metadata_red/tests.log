@@ -1,0 +1,489 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_join_output_metadata]'], workers=1, retry=0, max_retries=0, batch_size=2, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO comparison join sidecars consume native output null extension and range facts
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2416
+    [90m2413[0m      continue;
+    [90m2414[0m  }
+    [90m2415[0m  inherited++;
+  [31m>[0m [90m2416[0m  REQUIRE(metadata);
+    [90m2417[0m  CHECK(metadata->GetType() == native->GetType());
+    [90m2418[0m  CHECK(metadata->CanHaveNull() == native->CanHaveNull());
+    [90m2419[0m  CHECK(NumericStats::HasMinMax(*metadata) == NumericStats::HasMinMax(*native));
+{?}
+type := 1
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2416
+    [90m2413[0m      continue;
+    [90m2414[0m  }
+    [90m2415[0m  inherited++;
+  [31m>[0m [90m2416[0m  REQUIRE(metadata);
+    [90m2417[0m  CHECK(metadata->GetType() == native->GetType());
+    [90m2418[0m  CHECK(metadata->CanHaveNull() == native->CanHaveNull());
+    [90m2419[0m  CHECK(NumericStats::HasMinMax(*metadata) == NumericStats::HasMinMax(*native));
+{?}
+type := 2
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2416
+    [90m2413[0m      continue;
+    [90m2414[0m  }
+    [90m2415[0m  inherited++;
+  [31m>[0m [90m2416[0m  REQUIRE(metadata);
+    [90m2417[0m  CHECK(metadata->GetType() == native->GetType());
+    [90m2418[0m  CHECK(metadata->CanHaveNull() == native->CanHaveNull());
+    [90m2419[0m  CHECK(NumericStats::HasMinMax(*metadata) == NumericStats::HasMinMax(*native));
+{?}
+type := 5
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2416
+    [90m2413[0m      continue;
+    [90m2414[0m  }
+    [90m2415[0m  inherited++;
+  [31m>[0m [90m2416[0m  REQUIRE(metadata);
+    [90m2417[0m  CHECK(metadata->GetType() == native->GetType());
+    [90m2418[0m  CHECK(metadata->CanHaveNull() == native->CanHaveNull());
+    [90m2419[0m  CHECK(NumericStats::HasMinMax(*metadata) == NumericStats::HasMinMax(*native));
+{?}
+type := 6
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2416
+    [90m2413[0m      continue;
+    [90m2414[0m  }
+    [90m2415[0m  inherited++;
+  [31m>[0m [90m2416[0m  REQUIRE(metadata);
+    [90m2417[0m  CHECK(metadata->GetType() == native->GetType());
+    [90m2418[0m  CHECK(metadata->CanHaveNull() == native->CanHaveNull());
+    [90m2419[0m  CHECK(NumericStats::HasMinMax(*metadata) == NumericStats::HasMinMax(*native));
+{?}
+type := '\t'
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2416
+    [90m2413[0m      continue;
+    [90m2414[0m  }
+    [90m2415[0m  inherited++;
+  [31m>[0m [90m2416[0m  REQUIRE(metadata);
+    [90m2417[0m  CHECK(metadata->GetType() == native->GetType());
+    [90m2418[0m  CHECK(metadata->CanHaveNull() == native->CanHaveNull());
+    [90m2419[0m  CHECK(NumericStats::HasMinMax(*metadata) == NumericStats::HasMinMax(*native));
+{?}
+type := '\n'
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2416
+    [90m2413[0m      continue;
+    [90m2414[0m  }
+    [90m2415[0m  inherited++;
+  [31m>[0m [90m2416[0m  REQUIRE(metadata);
+    [90m2417[0m  CHECK(metadata->GetType() == native->GetType());
+    [90m2418[0m  CHECK(metadata->CanHaveNull() == native->CanHaveNull());
+    [90m2419[0m  CHECK(NumericStats::HasMinMax(*metadata) == NumericStats::HasMinMax(*native));
+{?}
+type := 7
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2416
+    [90m2413[0m      continue;
+    [90m2414[0m  }
+    [90m2415[0m  inherited++;
+  [31m>[0m [90m2416[0m  REQUIRE(metadata);
+    [90m2417[0m  CHECK(metadata->GetType() == native->GetType());
+    [90m2418[0m  CHECK(metadata->CanHaveNull() == native->CanHaveNull());
+    [90m2419[0m  CHECK(NumericStats::HasMinMax(*metadata) == NumericStats::HasMinMax(*native));
+{?}
+type := 8
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO scoped outer mark and single joins preserve native bounds and null extension
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 1
+depth := 1
+empty := 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 1
+depth := 1
+empty := 1
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 1
+depth := 1
+empty := 2
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 1
+depth := 1
+empty := 3
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 1
+depth := 2
+empty := 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 1
+depth := 2
+empty := 1
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 1
+depth := 2
+empty := 2
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 1
+depth := 2
+empty := 3
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 2
+depth := 1
+empty := 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 2
+depth := 1
+empty := 1
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 2
+depth := 1
+empty := 2
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 2
+depth := 1
+empty := 3
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 2
+depth := 2
+empty := 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 2
+depth := 2
+empty := 1
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 2
+depth := 2
+empty := 2
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 2
+depth := 2
+empty := 3
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 7
+depth := 1
+empty := 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 7
+depth := 1
+empty := 1
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 7
+depth := 1
+empty := 2
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 7
+depth := 1
+empty := 3
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 7
+depth := 2
+empty := 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 7
+depth := 2
+empty := 1
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 7
+depth := 2
+empty := 2
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 7
+depth := 2
+empty := 3
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 8
+depth := 1
+empty := 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 8
+depth := 1
+empty := 1
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 8
+depth := 1
+empty := 2
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 8
+depth := 1
+empty := 3
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 8
+depth := 2
+empty := 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 8
+depth := 2
+empty := 1
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 8
+depth := 2
+empty := 2
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2347
+    [90m2344[0m  for (idx_t i = 0; i < native.columns.size(); i++) {
+    [90m2345[0m      auto metadata = native.relation.columns[i].base_stats;
+    [90m2346[0m      if (metadata) {
+  [31m>[0m [90m2347[0m          REQUIRE(snapshot->columns[i].statistics);
+    [90m2348[0m          CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+    [90m2349[0m          CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+    [90m2350[0m      } else {
+{?}
+type := 8
+depth := 2
+empty := 3
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 40):
+
+[0/2] (0%): CBO scoped outer mark and single joins preserve native bounds and null extension
+[1/2] (50%): CBO scoped outer mark and single joins preserve native bounds and null extension took 0.741s
+[2/2] (100%): CBO comparison join sidecars consume native output null extension and range facts took 0.225s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO comparison join sidecars consume native output null extension and range facts","cpp:duckdb_tests:CBO scoped outer mark and single joins preserve native bounds and null extension"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 2 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO comparison join sidecars consume native output null extension and range facts","cpp:duckdb_tests:CBO scoped outer mark and single joins preserve native bounds and null extension"'

@@ -1,0 +1,42 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_fragment_identity_layout]'], workers=1, retry=0, max_retries=0, batch_size=1, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO fragment layout copying avoids reconstructing unchanged output coordinates
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:153
+    [90m150[0m      }
+    [90m151[0m  };
+    [90m152[0m  auto fragment = copy();
+  [31m>[0m [90m153[0m  REQUIRE(fragment);
+    [90m154[0m  const auto actual = fragment->GetPlan()->GetColumnBindings();
+    [90m155[0m  const auto child = fragment->GetPlan()->children[0]->GetColumnBindings();
+    [90m156[0m  REQUIRE(actual.size() == width);
+{?}
+opaque := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:153
+    [90m150[0m      }
+    [90m151[0m  };
+    [90m152[0m  auto fragment = copy();
+  [31m>[0m [90m153[0m  REQUIRE(fragment);
+    [90m154[0m  const auto actual = fragment->GetPlan()->GetColumnBindings();
+    [90m155[0m  const auto child = fragment->GetPlan()->children[0]->GetColumnBindings();
+    [90m156[0m  REQUIRE(actual.size() == width);
+{?}
+opaque := true
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 2):
+
+[0/1] (0%): CBO fragment layout copying avoids reconstructing unchanged output coordinates
+[1/1] (100%): CBO fragment layout copying avoids reconstructing unchanged output coordinates took 0.044s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO fragment layout copying avoids reconstructing unchanged output coordinates"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 1 failed, 0 skipped in 0s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO fragment layout copying avoids reconstructing unchanged output coordinates"'

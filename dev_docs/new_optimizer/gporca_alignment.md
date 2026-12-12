@@ -1,5 +1,8 @@
 # GPORCA 核心框架对齐与优先级
 
+> [Join输出统计与片段坐标适配](gporca_alignment_a5_join_output_metadata.md)已提交验证范围：Comparison Join元数据桥接纳入本批，片段适配减少62601工作且打印候选/成本图保持。完整CBO状态为 **ran tests: 748 passed, 1 failed, 0 skipped in 203s**；Q16原预算及完整A5/A6继续开放。
+
+
 > [规则完成检查前移](gporca_alignment_a6_dispatch_precheck.md)已独立验证：精确读集检查先于变换Job创建，列生命周期使用静态根适用性，动态Promise/局部额度路径保留。含待完成Join统计的闭包792654→758336，原预算及完整A5/A6仍开放。
 
 

@@ -334,15 +334,23 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		// Native passes may inspect the layout, but must not infer an empty relation.
 		auto representative = memo.GetRepresentativeExpressionId(binding.group);
 		auto &source_types = memo.GetOperatorSnapshot(representative).GetOperator().types;
-		auto slots =
-		    memo.GetGroupSlotMapping(binding.group, memo.GetExpressionGroup(representative), [&]() { ConsumeWork(); });
 		auto bindings = memo.GetOriginalOutputBindings(binding.group);
 		vector<LogicalType> types;
 		vector<idx_t> positions;
-		for (idx_t i = 0; i < slots.size(); i++) {
-			ConsumeWork();
-			types.push_back(source_types[slots[i]]);
-			positions.push_back(i);
+		if (binding.group == memo.GetExpressionGroup(representative)) {
+			for (idx_t i = 0; i < bindings.size(); i++) {
+				ConsumeWork();
+				types.push_back(source_types[i]);
+				positions.push_back(i);
+			}
+		} else {
+			auto slots = memo.GetGroupSlotMapping(binding.group, memo.GetExpressionGroup(representative),
+			                                      [&]() { ConsumeWork(); });
+			for (idx_t i = 0; i < slots.size(); i++) {
+				ConsumeWork();
+				types.push_back(source_types[slots[i]]);
+				positions.push_back(i);
+			}
 		}
 		auto carrier = make_uniq<NativeFragmentInput>(types, bindings);
 		carrier->ResolveOperatorTypes();
@@ -494,32 +502,52 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 	node->ResolveOperatorTypes();
 	auto actual = node->GetColumnBindings();
 	vector<idx_t> owner_positions;
-	column_binding_map_t<vector<idx_t>> actual_positions;
-	for (idx_t i = 0; i < actual.size(); i++) {
-		ConsumeWork();
-		actual_positions[actual[i]].push_back(i);
-	}
-	column_binding_map_t<idx_t> used;
-	for (auto original : snapshot.GetOutputBindings()) {
-		ConsumeWork();
-		auto found = replacements.find(original);
-		auto instance = instance_bindings.find(original.table_index);
-		if (instance != instance_bindings.end()) {
-			original.table_index = instance->second;
-		} else if (!OwnsFragmentOutputs(node->type) && found != replacements.end()) {
-			original = found->second;
+	const auto &original_outputs = snapshot.GetOutputBindings();
+	bool unchanged_outputs =
+	    OwnsFragmentOutputs(node->type) && instance_bindings.empty() && actual.size() == original_outputs.size();
+	if (unchanged_outputs) {
+		for (idx_t i = 0; i < actual.size(); i++) {
+			ConsumeWork();
+			if (actual[i] != original_outputs[i]) {
+				unchanged_outputs = false;
+				break;
+			}
+			owner_positions.push_back(i);
 		}
-		auto positions = actual_positions.find(original);
-		auto offset = used[original]++;
-		if (positions == actual_positions.end() || offset >= positions->second.size()) {
-			throw InternalException("Native fragment lost an output binding");
-		}
-		owner_positions.push_back(positions->second[offset]);
 	}
-	auto mapping = memo.GetGroupSlotMapping(binding.group, owner, [&]() { ConsumeWork(); });
+	if (!unchanged_outputs) {
+		owner_positions.clear();
+		column_binding_map_t<vector<idx_t>> actual_positions;
+		for (idx_t i = 0; i < actual.size(); i++) {
+			ConsumeWork();
+			actual_positions[actual[i]].push_back(i);
+		}
+		column_binding_map_t<idx_t> used;
+		for (auto original : snapshot.GetOutputBindings()) {
+			ConsumeWork();
+			auto found = replacements.find(original);
+			auto instance = instance_bindings.find(original.table_index);
+			if (instance != instance_bindings.end()) {
+				original.table_index = instance->second;
+			} else if (!OwnsFragmentOutputs(node->type) && found != replacements.end()) {
+				original = found->second;
+			}
+			auto positions = actual_positions.find(original);
+			auto offset = used[original]++;
+			if (positions == actual_positions.end() || offset >= positions->second.size()) {
+				throw InternalException("Native fragment lost an output binding");
+			}
+			owner_positions.push_back(positions->second[offset]);
+		}
+	}
 	vector<idx_t> positions;
-	for (auto slot : mapping) {
-		positions.push_back(owner_positions[slot]);
+	if (binding.group == owner) {
+		positions = std::move(owner_positions);
+	} else {
+		auto mapping = memo.GetGroupSlotMapping(binding.group, owner, [&]() { ConsumeWork(); });
+		for (auto slot : mapping) {
+			positions.push_back(owner_positions[slot]);
+		}
 	}
 	if (node->children.empty()) {
 		boundaries.push_back({*node, owner, node->type, actual, node->types, false,

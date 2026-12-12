@@ -110,6 +110,73 @@ TEST_CASE("CBO owned fragments copy only explicit bindings and reuse leaf groups
 	            .GetValue() == Value::INTEGER(7));
 }
 
+TEST_CASE("CBO fragment layout copying avoids reconstructing unchanged output coordinates",
+          "[cbo][cbo_fragments][cbo_fragment_identity_layout]") {
+	const bool opaque = GENERATE(false, true);
+	CAPTURE(opaque);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	const idx_t width = 64;
+	vector<unique_ptr<Expression>> values;
+	for (idx_t i = 0; i < width; i++) {
+		values.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(i)));
+	}
+	auto input = make_uniq<LogicalProjection>(TableIndex(2), std::move(values));
+	input->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	vector<unique_ptr<Expression>> expressions;
+	for (idx_t i = 0; i < width; i++) {
+		expressions.push_back(make_uniq<BoundColumnRefExpression>(
+		    LogicalType::INTEGER, ColumnBinding(TableIndex(2), ProjectionIndex((i * 7) % (width / 2)))));
+	}
+	auto plan = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
+	plan->children.push_back(std::move(input));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	SearchBudget budget(*con.context, 100000);
+	auto child_pattern = opaque ? MemoPattern::CreateGroupPattern() : FragmentProjectionPattern();
+	auto pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION, {child_pattern});
+	auto bindings = FragmentBindings(memo, root, budget, pattern);
+	REQUIRE(bindings.size() == 1);
+	auto copy = [&]() {
+		SearchBudget::WorkScope scope(budget, width * 6);
+		try {
+			return NativeRuleFragment::CopyBinding(memo, bindings[0], budget, *binder);
+		} catch (const SearchBudget::WorkLimitReached &stop) {
+			if (!scope.OwnsLimit(stop)) {
+				throw;
+			}
+			return optional<NativeRuleFragment>();
+		}
+	};
+	auto fragment = copy();
+	REQUIRE(fragment);
+	const auto actual = fragment->GetPlan()->GetColumnBindings();
+	const auto child = fragment->GetPlan()->children[0]->GetColumnBindings();
+	REQUIRE(actual.size() == width);
+	REQUIRE(child.size() == width);
+	for (idx_t i = 0; i < width; i++) {
+		CHECK(fragment->GetOutputMapping()[i] == i);
+		CHECK(fragment->GetOutputBindings()[i] == actual[i]);
+		CHECK(fragment->GetPlan()->expressions[i]->Cast<BoundColumnRefExpression>().Binding() ==
+		      child[(i * 7) % (width / 2)]);
+	}
+	auto candidate = fragment->CreateCandidatePlan();
+	REQUIRE(candidate);
+	NativeCandidateSink sink(memo, budget);
+	REQUIRE(sink.InsertPlanCandidate(RuleId(0), bindings[0].expression, root, std::move(*candidate)));
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(memo.ExtractLogicalPlan(root, *binder, budget)));
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->ColumnCount() == width);
+		REQUIRE(result->Collection().Count() == 1);
+		for (idx_t i = 0; i < width; i++) {
+			CHECK(result->Collection().GetValue(i, 0) == Value::INTEGER((i * 7) % (width / 2)));
+		}
+	}
+}
+
 TEST_CASE("CBO owned fragments preserve aliases and permuted output coordinates", "[cbo][cbo_fragments]") {
 	DuckDB db(nullptr);
 	Connection con(db);

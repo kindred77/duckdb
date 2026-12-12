@@ -2272,7 +2272,7 @@ TEST_CASE("CBO scoped semi and anti joins bind parameters on the preserved side 
 }
 
 TEST_CASE("CBO scoped outer mark and single joins preserve native bounds and null extension",
-          "[cbo][cbo_statistics][cbo_a54_outer_preserved_join]") {
+          "[cbo][cbo_statistics][cbo_a54_outer_preserved_join][cbo_join_output_metadata]") {
 	const auto type = GENERATE(JoinType::LEFT, JoinType::RIGHT, JoinType::OUTER, JoinType::MARK, JoinType::SINGLE);
 	const auto depth = GENERATE(1, 2);
 	const auto empty = GENERATE(0, 1, 2, 3);
@@ -2339,6 +2339,19 @@ TEST_CASE("CBO scoped outer mark and single joins preserve native bounds and nul
 		auto view = selected->CopyStatistics(budget);
 		CHECK(bool(view.relation.columns[0].base_stats) == (type != JoinType::RIGHT && type != JoinType::OUTER));
 		CHECK(bool(view.relation.columns[1].base_stats) == (type == JoinType::RIGHT));
+		for (auto snapshot : {selected, reference}) {
+			auto native = snapshot->CopyStatistics(budget);
+			for (idx_t i = 0; i < native.columns.size(); i++) {
+				auto metadata = native.relation.columns[i].base_stats;
+				if (metadata) {
+					REQUIRE(snapshot->columns[i].statistics);
+					CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+					CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+				} else {
+					CHECK((!snapshot->columns[i].statistics || snapshot->columns[i].statistics->CanHaveNull()));
+				}
+			}
+		}
 		if (type == JoinType::MARK) {
 			CHECK(selected->columns[1].type == LogicalType::BOOLEAN);
 		} else {
@@ -2353,6 +2366,67 @@ TEST_CASE("CBO scoped outer mark and single joins preserve native bounds and nul
 	CHECK(outer_current->estimated_rows == 100);
 	CHECK(outer_current->columns[0].distinct_count == optional_idx(7));
 	CHECK(outer_baseline->columns[0].distinct_count == optional_idx(20));
+	CHECK(budget.GetConsumedWork() == 0);
+	con.Rollback();
+}
+
+TEST_CASE("CBO comparison join sidecars consume native output null extension and range facts",
+          "[cbo][cbo_statistics][cbo_join_output_metadata]") {
+	const auto type =
+	    GENERATE(JoinType::INNER, JoinType::LEFT, JoinType::RIGHT, JoinType::OUTER, JoinType::SEMI, JoinType::ANTI,
+	             JoinType::RIGHT_SEMI, JoinType::RIGHT_ANTI, JoinType::MARK, JoinType::SINGLE);
+	CAPTURE(type);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE metadata_left(k INTEGER NOT NULL,v INTEGER); "
+	                          "INSERT INTO metadata_left VALUES(1,10),(2,NULL),(3,30); "
+	                          "CREATE TABLE metadata_right(k INTEGER NOT NULL,w INTEGER); "
+	                          "INSERT INTO metadata_right VALUES(1,NULL),(4,40)"));
+	con.BeginTransaction();
+	auto plan = BindStatisticsQuery(con, "SELECT l.k,l.v,r.k,r.w FROM metadata_left l "
+	                                     "JOIN metadata_right r ON l.k=r.k");
+	while (plan->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		REQUIRE(plan->children.size() == 1);
+		auto child = std::move(plan->children[0]);
+		plan = std::move(child);
+	}
+	auto &join = plan->Cast<LogicalComparisonJoin>();
+	join.join_type = type;
+	join.mark_index = TableIndex(1000);
+	plan->ResolveOperatorTypes();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto view = provider.GetExpressionStatistics(expression);
+	auto version = memo.GetVersion();
+	idx_t inherited = 0;
+	for (idx_t i = 0; i < view.columns.size(); i++) {
+		auto native = view.relation.columns[i].base_stats;
+		auto metadata = view.columns[i].statistics;
+		if (!native) {
+			if (type != JoinType::MARK) {
+				CHECK((!metadata || metadata->CanHaveNull()));
+			}
+			continue;
+		}
+		inherited++;
+		REQUIRE(metadata);
+		CHECK(metadata->GetType() == native->GetType());
+		CHECK(metadata->CanHaveNull() == native->CanHaveNull());
+		CHECK(NumericStats::HasMinMax(*metadata) == NumericStats::HasMinMax(*native));
+		if (NumericStats::HasMinMax(*native)) {
+			CHECK(NumericStats::Min(*metadata) == NumericStats::Min(*native));
+			CHECK(NumericStats::Max(*metadata) == NumericStats::Max(*native));
+		}
+	}
+	CHECK(inherited == (type == JoinType::OUTER ? 0 : (type == JoinType::INNER ? 4 : 2)));
+	auto cached = provider.GetGroupStatisticsSnapshot(root);
+	for (idx_t i = 0; i < view.columns.size(); i++) {
+		CHECK(bool(cached->columns[i].statistics) == bool(view.columns[i].statistics));
+	}
+	CHECK(memo.GetVersion() == version);
 	CHECK(budget.GetConsumedWork() == 0);
 	con.Rollback();
 }
