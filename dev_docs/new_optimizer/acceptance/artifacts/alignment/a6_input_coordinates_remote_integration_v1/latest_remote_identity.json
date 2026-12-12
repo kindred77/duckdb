@@ -1,0 +1,29 @@
+{
+  "merge_commit": "ef06d82356420cf924788874f173a00b5b0fad9f",
+  "original290_preserved": true,
+  "remote_tip": "b958a8d5504",
+  "runtime10_unchanged": true,
+  "scope": "Only unconfigured RocksDB test sources/build list changed. Prior validation remains tied to its original source epoch; no RocksDB test execution is claimed.",
+  "source_count": 20537,
+  "source_delta": {
+    "test/rocksdb/CMakeLists.txt": {
+      "after": "b3e9b170a702a399d95bcf8cb9825b264b7d383011d74210c33be81cb6dd3c12",
+      "before": "b3ba7ac29b67a52710d397d5a87ebce6e76f8ad63b5d97e9ab18be425f41ec63"
+    },
+    "test/rocksdb/test_base_scale.cpp": {
+      "after": "c122287ea13e51072eb56067f5bf21ceb970b2b8a3bb6a1ddf2f44e07b046e47",
+      "before": null
+    },
+    "test/rocksdb/test_native_resources.cpp": {
+      "after": "3c17ea2265eb71b5762e499af60632e185fd29f56de6411215dfe391bdd0d93e",
+      "before": "0017639775c0aed3dda5bc39aa332aa8bdc9163baf777bef23b97297c3e258d5"
+    }
+  },
+  "status": "source_test_only_merge_runtime_unchanged",
+  "target_dry_run": {
+    "jobs": 1,
+    "returncode": 0,
+    "stdout": "ninja: no work to do.",
+    "targets": "same six targets as build_result.json"
+  }
+}
