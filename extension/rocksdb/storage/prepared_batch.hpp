@@ -7,7 +7,7 @@ namespace duckdb {
 namespace rocks_storage {
 namespace domain_detail {
 
-enum class PublicationField : uint8_t { COMMIT, SCHEMA, MANIFEST, COMMIT_MILLIS, PENDING_BYTES };
+enum class PublicationField : uint8_t { COMMIT, SCHEMA, MANIFEST, COMMIT_MILLIS, PENDING_BYTES, PENDING_TABLE_BYTES };
 
 // Native Iterate locates fields in the native encoding; only our fixed-width
 // application fields change. Tags, sequence header and native framing stay intact.
@@ -108,7 +108,8 @@ public:
 		frozen = true;
 	}
 	void PublishVersions(const SnapshotDescriptor &descriptor, uint64_t commit_ms = 0,
-	                     std::optional<uint64_t> pending_bytes = std::nullopt) {
+	                     std::optional<uint64_t> pending_bytes = std::nullopt,
+	                     std::optional<uint64_t> pending_table_bytes = std::nullopt) {
 		Require(frozen, "Storage batch was not prepared");
 		for (const auto &stamp : stamps) {
 			uint64_t value;
@@ -126,6 +127,11 @@ public:
 				Require(pending_bytes && *pending_bytes <= uint64_t(INT64_MAX),
 				        "Missing or invalid pending byte publication total");
 				value = *pending_bytes;
+				break;
+			case PublicationField::PENDING_TABLE_BYTES:
+				Require(pending_table_bytes && *pending_table_bytes <= uint64_t(INT64_MAX),
+				        "Missing or invalid pending table publication total");
+				value = *pending_table_bytes;
 				break;
 			case PublicationField::COMMIT_MILLIS:
 				Require(commit_ms > 0 && commit_ms <= uint64_t(INT64_MAX), "Invalid storage publication time");
@@ -239,7 +245,7 @@ inline void WriteBaseReferenceUpdates(PreparedWriteBatch &batch, const BaseRefer
 inline idx_t PublicationStampCount(const TransactionCore &core) {
 	Reservation scratch(core.snapshot->domain->manager, 0);
 	const auto limit = core.snapshot->domain->options.max_metadata_bytes / sizeof(PreparedWriteBatch::Stamp);
-	auto count = Add(5, core.finished.tables.size() * 2, limit);
+	auto count = Add(core.maintenance_guard ? 6 : 5, core.finished.tables.size() * 2, limit);
 	for (const auto &entry : core.finished.compactions) {
 		if (entry.second.retired) {
 			count = Add(count, core.snapshot->Bases(entry.first, scratch).size(), limit);
@@ -289,6 +295,9 @@ public:
 		for (const auto &entry : values) {
 			batch.PutRecord(PendingBytesKey(catalog, entry.first.first, entry.first.second),
 			                Number(entry.second.after));
+			if (core.maintenance_guard && !entry.first.second) {
+				batch.AddStamp(false, 0, PublicationField::PENDING_TABLE_BYTES);
+			}
 			batch.AddPendingGrowth(entry.first.first, entry.first.second, entry.second.before, entry.second.after);
 		}
 		batch.SetPendingBytesChange(added, removed);

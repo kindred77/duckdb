@@ -59,7 +59,12 @@ struct PreparedCommit::State {
 	unique_ptr<Reservation> buffer;
 	unique_ptr<Reservation> metadata;
 	unique_ptr<PreparedWriteBatch> batch;
-	vector<std::pair<TableId, CommitVersion>> table_fences;
+	struct TableFence {
+		TableId table;
+		CommitVersion version;
+		bool exclusive;
+	};
+	vector<TableFence> table_fences;
 	vector<RowGroupCoordinate> group_fences;
 	vector<std::pair<string, uint64_t>> manifest_fences;
 	const char *reason = "";
@@ -147,6 +152,9 @@ unique_ptr<StorageSnapshot> StorageDomain::CaptureSnapshot() {
 }
 unique_ptr<StorageTransaction> StorageDomain::Begin() {
 	return make_uniq<StorageTransaction>(*this);
+}
+unique_ptr<StorageTransaction> StorageDomain::BeginMaintenance(TableId table, TabletId tablet, std::stop_token stop) {
+	return unique_ptr<StorageTransaction>(new StorageTransaction(*this, table, tablet, stop));
 }
 CommitOutcome StorageDomain::ResolveCommit(uint64_t id) const {
 	auto &core = *state->core;
@@ -302,7 +310,7 @@ ObjectId StorageTransaction::AllocateObjectId() {
 		core.Charge(64);
 		return core.snapshot->domain->Allocate(false);
 	} catch (...) {
-		core.invalid = true;
+		core.Invalidate();
 		throw;
 	}
 }
@@ -326,7 +334,7 @@ void StorageTransaction::SetCatalogName(ObjectId parent, const Identifier &name,
 		core.pending.catalog_names.insert_or_assign(key, object);
 		core.pending.schema_changed = true;
 	} catch (...) {
-		core.invalid = true;
+		core.Invalidate();
 		throw;
 	}
 }
@@ -2411,6 +2419,13 @@ unique_ptr<ColumnScanCursor> StorageSnapshot::OpenColumnScan(TableId table, Tabl
 StorageTransaction::StorageTransaction(StorageDomain &domain) : state(make_shared_ptr<State>()) {
 	state->core = make_shared_ptr<TransactionCore>(domain.state->core);
 }
+StorageTransaction::StorageTransaction(StorageDomain &domain, TableId table, TabletId tablet, std::stop_token stop)
+    : state(make_shared_ptr<State>()) {
+	state->core = make_shared_ptr<TransactionCore>(domain.state->core, std::make_pair(table, tablet), stop);
+	const auto definition = state->core->snapshot->Table(table).definition;
+	Require(std::find(definition.tablets.begin(), definition.tablets.end(), tablet) != definition.tablets.end(),
+	        "Unknown maintenance tablet");
+}
 StorageTransaction::~StorageTransaction() = default;
 uint64_t StorageTransaction::TransactionId() {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
@@ -2462,7 +2477,7 @@ TableId StorageTransaction::CreateTable(const StorageTableDefinition &definition
 		}
 		return id;
 	} catch (...) {
-		core.invalid = true;
+		core.Invalidate();
 		throw;
 	}
 }
@@ -2481,7 +2496,7 @@ void StorageTransaction::SetBaseStoragePolicy(TableId table_id, const BaseStorag
 		table.definition.base_storage = overrides;
 		core.pending.tables.insert_or_assign(table_id, std::move(table));
 	} catch (...) {
-		core.invalid = true;
+		core.Invalidate();
 		throw;
 	}
 }
@@ -2496,7 +2511,7 @@ void StorageTransaction::DropTable(TableId table) {
 		core.pending.tables.insert_or_assign(table, std::nullopt);
 		core.pending.schema_changed = true;
 	} catch (...) {
-		core.invalid = true;
+		core.Invalidate();
 		throw;
 	}
 }
@@ -2512,7 +2527,7 @@ void StorageTransaction::SetCatalogRecord(ObjectId object, std::optional<string>
 		core.pending.catalog.insert_or_assign(object, std::move(record));
 		core.pending.schema_changed = true;
 	} catch (...) {
-		core.invalid = true;
+		core.Invalidate();
 		throw;
 	}
 }
@@ -2523,7 +2538,7 @@ void StorageTransaction::Stage(TableId table, TabletId tablet, MutationKind kind
 	try {
 		StageData(core, table, tablet, kind, input, columns, targets);
 	} catch (...) {
-		core.invalid = true;
+		core.Invalidate();
 		throw;
 	}
 }
@@ -2542,7 +2557,7 @@ void StorageTransaction::FinishStatement() {
 		core.finished.Merge(core.pending);
 		core.statement = false;
 	} catch (...) {
-		core.invalid = true;
+		core.Invalidate();
 		throw;
 	}
 }
@@ -2568,7 +2583,7 @@ void StorageTransaction::AbortStatement() {
 			core.logical_bytes = retained;
 			core.private_base_bytes = 0;
 		} catch (...) {
-			core.invalid = true;
+			core.Invalidate();
 			throw;
 		}
 	}
@@ -2601,7 +2616,7 @@ void StorageTransaction::SetCatalogRecordBytes(ObjectId object, std::string_view
 		core.pending.catalog.insert_or_assign(object, string(record));
 		core.pending.schema_changed = true;
 	} catch (...) {
-		core.invalid = true;
+		core.Invalidate();
 		throw;
 	}
 }
@@ -2767,7 +2782,7 @@ CompactionStats StorageTransaction::StageNextCompaction(TableId table, TabletId 
 		}
 		return total;
 	} catch (...) {
-		core.invalid = true;
+		core.Invalidate();
 		throw;
 	}
 }
@@ -2779,7 +2794,7 @@ CompactionStats StorageTransaction::StageCompaction(TableId table, TabletId tabl
 	try {
 		return StageCompactionData(core, table, tablet, row_group, options);
 	} catch (...) {
-		core.invalid = true;
+		core.Invalidate();
 		throw;
 	}
 }
@@ -2792,7 +2807,7 @@ CompactionStats StorageTransaction::StageCompaction(TableId table, TabletId tabl
 		Require(options.mode == CompactionMode::kRewriteRows, "Explicit RG merge requires row rewrite mode");
 		return StageCompactionData(core, table, tablet, groups, options);
 	} catch (...) {
-		core.invalid = true;
+		core.Invalidate();
 		throw;
 	}
 }
@@ -2809,7 +2824,7 @@ BaseFlushStats SelectBaseFlush(StorageTransaction &owner, TransactionCore &core,
 		                                       options.after_group_id);
 		return StageSelectedBaseFlushData(core, table, tablet, std::move(cursor), options, include_active, only_due);
 	} catch (...) {
-		core.invalid = true;
+		core.Invalidate();
 		throw;
 	}
 }
@@ -2836,7 +2851,7 @@ BaseFlushStats StorageTransaction::StageBaseFlush(TableId table, TabletId tablet
 	try {
 		return StageBaseFlushData(core, table, tablet, row_groups, options);
 	} catch (...) {
-		core.invalid = true;
+		core.Invalidate();
 		throw;
 	}
 }
@@ -2849,7 +2864,7 @@ BaseFlushStats StorageTransaction::StageBaseRelocation(TableId table, TabletId t
 	try {
 		return StageBaseRelocationData(core, table, tablet, row_groups, options);
 	} catch (...) {
-		core.invalid = true;
+		core.Invalidate();
 		throw;
 	}
 }
@@ -3027,7 +3042,7 @@ BaseFlushStats StorageTransaction::StageDueBaseRelocation(TableId table_id, Tabl
 		result.groups_examined = stats.groups_examined;
 		return result;
 	} catch (...) {
-		core.invalid = true;
+		core.Invalidate();
 		throw;
 	}
 }
@@ -3123,7 +3138,7 @@ BaseFlushStats StorageTransaction::StageFragmentedBaseRelocation(const BaseFileR
 		output.input_bytes = Add(output.input_bytes, result.input_bytes, limits.max_input_bytes);
 		return output;
 	} catch (...) {
-		core.invalid = true;
+		core.Invalidate();
 		throw;
 	}
 }
@@ -3143,6 +3158,15 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 	Require(item.core.get() == state->core.get() && !item.consumed && !core.closed && core.prepared,
 	        "Prepared commit does not belong to this active transaction");
 	auto &domain = *core.snapshot->domain;
+	struct MaintenanceCompletion {
+		TransactionCore &core;
+		~MaintenanceCompletion() {
+			if (core.maintenance_guard) {
+				core.closed = true;
+				core.maintenance_guard.reset();
+			}
+		}
+	} maintenance_completion {core};
 	std::unique_lock<std::mutex> guard(domain.gate, std::defer_lock);
 	std::stop_callback wake(stop_token, [&] { domain.pending_changed.notify_all(); });
 	const auto reject = [&](const char *reason) {
@@ -3166,6 +3190,30 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 		}
 		guard.lock();
 		Require(!domain.recovery, "Storage domain requires recovery");
+		bool tablet_wait = false;
+		for (const auto &scope : domain.maintenance_scopes) {
+			if (core.maintenance_guard && core.maintenance_guard->scope == scope) {
+				continue;
+			}
+			const auto touches = [&](const auto &records) {
+				const auto entry = records.lower_bound(RowGroupCoordinate {scope.first, scope.second, 0});
+				return entry != records.end() && std::get<0>(entry->first) == scope.first &&
+				       std::get<1>(entry->first) == scope.second;
+			};
+			tablet_wait = tablet_wait || core.finished.tablet_heads.count(scope) || touches(core.finished.row_groups) ||
+			              touches(core.finished.bases) || touches(core.finished.compactions);
+			for (const auto &fence : item.table_fences) {
+				tablet_wait = tablet_wait || (fence.exclusive && fence.table == scope.first);
+			}
+			if (tablet_wait) {
+				break;
+			}
+		}
+		if (tablet_wait) {
+			domain.pending_changed.wait_for(guard, std::chrono::milliseconds(25));
+			guard.unlock();
+			continue;
+		}
 		if (core.compaction_options && core.compaction_options->stop_token.stop_requested()) {
 			return reject("maintenance cancelled before publication");
 		}
@@ -3180,8 +3228,18 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 			}
 		}
 		for (const auto &entry : item.table_fences) {
-			const auto latest = domain.Get({}, Key(KeyDomain::TABLE_METADATA, domain.catalog, entry.first));
-			if (!latest || DecodeTable(*latest).write_version != entry.second) {
+			const auto latest = domain.Get({}, Key(KeyDomain::TABLE_METADATA, domain.catalog, entry.table));
+			if (core.maintenance_guard && core.maintenance_guard->scope.first == entry.table && !entry.exclusive) {
+				const auto original = core.snapshot->Table(entry.table);
+				if (!latest) {
+					return reject("maintenance table was dropped");
+				}
+				const auto current_table = DecodeTable(*latest);
+				if (current_table.schema_version != original.schema_version ||
+				    !SameTableDefinition(current_table.definition, original.definition)) {
+					return reject("maintenance table definition changed");
+				}
+			} else if (!latest || DecodeTable(*latest).write_version != entry.version) {
 				return reject("table write version changed");
 			}
 		}
@@ -3199,6 +3257,14 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 			Require(pending_bytes <= pending_before ||
 			            pending_bytes - pending_before < domain.native_resources->pending_node_hard_bytes(),
 			        "One node pending payload reaches its hard limit");
+		}
+		std::optional<uint64_t> pending_table_bytes;
+		if (core.maintenance_guard) {
+			const auto table_before = DecodePendingBytes(
+			    domain.GetRequired({}, PendingBytesKey(domain.catalog, core.maintenance_guard->scope.first)));
+			Require(table_before >= item.batch->PendingBytesRemoved(), "Pending table byte counter underflow");
+			pending_table_bytes =
+			    Add(table_before - item.batch->PendingBytesRemoved(), item.batch->PendingBytesAdded(), INT64_MAX);
 		}
 		auto expansion = domain.native_resources->EstimateWrite(
 		    item.batch->GetDataSize(), item.batch->Count(), item.batch->PayloadBytes(),
@@ -3251,7 +3317,8 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 					                             domain.manager.GetUsedMemory(), domain.manager.GetMaxMemory()))) {
 						    throw ResourcePublicationPressure();
 					    }
-					    item.batch->PublishVersions(descriptor, domain.env->NowMicros() / 1000, pending_bytes);
+					    item.batch->PublishVersions(descriptor, domain.env->NowMicros() / 1000, pending_bytes,
+					                                pending_table_bytes);
 					    item.consumed = true;
 					    core.closed = true;
 					    for (auto &entry : core.finished.bases) {
@@ -3295,6 +3362,7 @@ void StorageTransaction::FinishRead() {
 	core.CheckActive();
 	Require(!core.statement && !HasWrites(), "Read-only completion cannot discard writes or an active statement");
 	core.closed = true;
+	core.maintenance_guard.reset();
 }
 void StorageTransaction::Rollback() noexcept {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
@@ -3304,6 +3372,7 @@ void StorageTransaction::Rollback() noexcept {
 	core.unpublished_bases.clear();
 	core.reservation.reset();
 	core.closed = true;
+	core.maintenance_guard.reset();
 }
 
 PreparedCommit::PreparedCommit(StorageTransaction &transaction) : state(make_uniq<State>()) {
@@ -3316,6 +3385,31 @@ PreparedCommit::PreparedCommit(StorageTransaction &transaction) : state(make_uni
 	state->core = transaction.state->core;
 	try {
 		auto &domain = *core.snapshot->domain;
+		if (core.maintenance_guard) {
+			const auto scope = core.maintenance_guard->scope;
+			Require(core.compaction_options && !core.finished.compactions.empty() && core.finished.tables.size() == 1 &&
+			            !core.finished.schema_changed,
+			        "Protected maintenance requires a single tablet maintenance write");
+			for (const auto &entry : core.finished.tables) {
+				const auto original = core.snapshot->Table(entry.first);
+				Require(entry.first == scope.first && entry.second &&
+				            entry.second->schema_version == original.schema_version &&
+				            SameTableDefinition(entry.second->definition, original.definition),
+				        "Protected maintenance cannot change table definitions");
+			}
+			const auto check = [&](const auto &records) {
+				for (const auto &entry : records) {
+					Require(std::get<0>(entry.first) == scope.first && std::get<1>(entry.first) == scope.second,
+					        "Protected maintenance cannot cross tablets");
+				}
+			};
+			check(core.finished.row_groups);
+			check(core.finished.bases);
+			check(core.finished.compactions);
+			for (const auto &entry : core.finished.tablet_heads) {
+				Require(entry.first == scope, "Protected maintenance cannot cross tablets");
+			}
+		}
 		const auto stamps = PublicationStampCount(core);
 		const auto limit = domain.options.max_metadata_bytes;
 		const auto table_width = sizeof(decltype(state->table_fences)::value_type) * 2;
@@ -3343,7 +3437,7 @@ PreparedCommit::PreparedCommit(StorageTransaction &transaction) : state(make_uni
 		for (const auto &entry : core.finished.compactions) {
 			state->group_fences.push_back(entry.first);
 			const auto table_id = std::get<0>(entry.first);
-			state->table_fences.emplace_back(table_id, core.snapshot->Table(table_id).write_version);
+			state->table_fences.push_back({table_id, core.snapshot->Table(table_id).write_version, false});
 		}
 		for (const auto &entry : core.finished.bases) {
 			if (core.IsDropped(std::get<0>(entry.first))) {
@@ -3359,7 +3453,10 @@ PreparedCommit::PreparedCommit(StorageTransaction &transaction) : state(make_uni
 			for (const auto &entry : core.finished.tables) {
 				const auto original = core.snapshot->tables.find(entry.first);
 				if (original != core.snapshot->tables.end()) {
-					state->table_fences.emplace_back(entry.first, original->second.write_version);
+					const bool exclusive = !entry.second ||
+					                       entry.second->schema_version != original->second.schema_version ||
+					                       !SameTableDefinition(entry.second->definition, original->second.definition);
+					state->table_fences.push_back({entry.first, original->second.write_version, exclusive});
 				}
 			}
 			for (const auto &entry : core.finished.row_groups) {
@@ -3382,7 +3479,7 @@ PreparedCommit::PreparedCommit(StorageTransaction &transaction) : state(make_uni
 		core.CheckBaseDiskSpace(0, state->batch->GetDataSize());
 		core.prepared = true;
 	} catch (...) {
-		core.invalid = true;
+		core.Invalidate();
 		throw;
 	}
 }

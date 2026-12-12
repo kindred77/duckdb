@@ -9,6 +9,8 @@
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
 #include "duckdb/common/string_util.hpp"
 #include <thread>
+#include <atomic>
+#include <exception>
 
 #include <chrono>
 #include <map>
@@ -717,4 +719,358 @@ TEST_CASE("Rewrite batch geometry exposes logical page and cursor work without c
 	REQUIRE(native->stats().active_merges == 0);
 	REQUIRE(native->stats().active_iterators == 0);
 	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+}
+
+TEST_CASE("Default RG automatic debt maintenance faces continuous writers across two domains and drains safely",
+          "[.][rocks_debt_continuous_scale]") {
+	constexpr idx_t rows = 524288;
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB host(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &fs = FileSystem::GetFileSystem(*host.instance);
+	auto authority = std::make_shared<domain_detail::HostNativeAdmission>(manager);
+	auto created = migration::NativeResources::Create(authority);
+	REQUIRE(created.ok());
+	auto native = std::move(created.value());
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	std::array<string, 2> roots;
+	std::array<shared_ptr<StorageDomain>, 2> domains;
+	std::array<TableId, 2> tables;
+	std::array<unique_ptr<StorageSnapshot>, 2> old;
+	std::array<ObjectId, 4> last_objects;
+	std::array<uint64_t, 4> observed {};
+	std::array<std::array<uint64_t, 4>, 4> windows {};
+	std::array<std::atomic<uint64_t>, 4> committed {}, rejected {}, native_refusals {};
+	std::array<std::exception_ptr, 2> errors;
+	std::atomic<bool> failed {false};
+	std::array<std::map<string, uint64_t>, 2> reasons;
+	for (idx_t domain = 0; domain < 2; ++domain) {
+		roots[domain] = TestCreatePath("debt-continuous-scale-" + std::to_string(domain));
+		domains[domain] = make_shared_ptr<StorageDomain>(fs, manager, roots[domain], 1, options, backend);
+		auto create = domains[domain]->Begin();
+		create->BeginStatement();
+		tables[domain] =
+		    create->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::BIGINT, false}}, 1, {1, 2}});
+		create->FinishStatement();
+		REQUIRE(test_support::Commit(*create).state == CommitState::COMMITTED);
+		for (TabletId tablet = 1; tablet <= 2; ++tablet) {
+			for (idx_t first = 0; first < rows; first += 8192) {
+				auto insert = domains[domain]->Begin();
+				insert->BeginStatement();
+				for (idx_t batch = first; batch < first + 8192; batch += 2048) {
+					DataChunk data;
+					data.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT}, 2048);
+					{
+						auto keys = FlatVector::Writer<int64_t>(data.data[0], 2048);
+						auto values = FlatVector::Writer<int64_t>(data.data[1], 2048);
+						for (idx_t index = batch; index < batch + 2048; ++index) {
+							const auto key = int64_t((tablet - 1) * rows + index);
+							keys.WriteValue(key);
+							values.WriteValue(key * 10);
+						}
+					}
+					insert->Stage(tables[domain], tablet, MutationKind::INSERT, data, test_support::BOTH);
+				}
+				insert->FinishStatement();
+				REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+			}
+			test_support::FlushBase(*domains[domain], tables[domain], tablet);
+			const auto view = domains[domain]->CaptureSnapshot();
+			REQUIRE(view->RowGroups(tables[domain], tablet) == vector<RowGroupId> {1});
+			REQUIRE(view->RowGroup(tables[domain], tablet, 1).row_count == rows);
+			last_objects[domain * 2 + tablet - 1] = view->BaseFiles(tables[domain], tablet, 1).at(0).object_id;
+		}
+		old[domain] = domains[domain]->CaptureSnapshot();
+		REQUIRE(old[domain]->GetPendingBaseBytes() == 0);
+	}
+	REQUIRE(domains[0]->Metrics().native_reserved_bytes == domains[1]->Metrics().native_reserved_bytes);
+	const auto proof_path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
+	unique_ptr<FileHandle> proof;
+	if (!proof_path.empty()) {
+		proof =
+		    fs.OpenFile(proof_path + ".debt.csv", FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		auto header =
+		    string("phase,elapsed_ms,window,scope,committed,rejected,native_refusals,observed_publications,object,"
+		           "active_iterators,active_merges,write_headroom,host_used,native_host_peak\n");
+		fs.Write(*proof, header.data(), header.size(), 0);
+	}
+	auto runtime = std::make_shared<BaseMaintenance>(*host.instance, native);
+	std::array<std::unique_ptr<BaseMaintenanceRegistration>, 2> registrations;
+	for (idx_t domain = 0; domain < 2; ++domain) {
+		registrations[domain] = runtime->Register(domains[domain]);
+	}
+	const auto started = std::chrono::steady_clock::now();
+	const auto deadline = started + std::chrono::seconds(60);
+	std::vector<std::jthread> writers;
+	for (idx_t domain = 0; domain < 2; ++domain) {
+		writers.emplace_back([&, domain](std::stop_token stop) {
+			try {
+				idx_t turn = 0;
+				while (!stop.stop_requested() && std::chrono::steady_clock::now() < deadline) {
+					const auto tick = std::chrono::steady_clock::now();
+					const TabletId tablet = 1 + (turn++ % 2);
+					const auto scope = domain * 2 + tablet - 1;
+					const auto count = committed[scope].load();
+					const auto base = int64_t((tablet - 1) * rows);
+					auto transaction = domains[domain]->Begin();
+					try {
+						const auto hot = transaction->Lookup(tables[domain], tablet, EncodePrimaryKey(base)).value();
+						const auto removed =
+						    transaction->Lookup(tables[domain], tablet, EncodePrimaryKey(base + int64_t(count) + 1))
+						        .value();
+						for (idx_t update = 1; update <= 3; ++update) {
+							transaction->BeginStatement();
+							DataChunk value;
+							value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 1);
+							FlatVector::Writer<int64_t>(value.data[0], 1)
+							    .WriteValue(1000000000 + int64_t(count * 3 + update));
+							transaction->Stage(tables[domain], tablet, MutationKind::UPDATE, value,
+							                   test_support::VALUE_ONLY, {&hot, 1});
+							transaction->FinishStatement();
+						}
+						transaction->BeginStatement();
+						DataChunk empty;
+						transaction->Stage(tables[domain], tablet, MutationKind::DELETE, empty, {}, {&removed, 1});
+						transaction->FinishStatement();
+						auto prepared = transaction->PrepareCommit();
+						const auto result = transaction->Commit(*prepared, stop);
+						if (result.state == CommitState::COMMITTED) {
+							++committed[scope];
+						} else if (result.state == CommitState::REJECTED) {
+							++rejected[scope];
+							++reasons[domain][prepared->RejectionReason()];
+							transaction->Rollback();
+						} else {
+							throw InvalidInputException("Continuous debt writer UNKNOWN transaction %llu",
+							                            result.transaction_id);
+						}
+					} catch (const TransactionException &error) {
+						if (domains[domain]->NeedsRecovery() ||
+						    !StringUtil::Contains(error.what(), "Rocks native resource backpressure")) {
+							throw;
+						}
+						++native_refusals[scope];
+						++reasons[domain][error.what()];
+						transaction->Rollback();
+					}
+					std::this_thread::sleep_until(tick + std::chrono::milliseconds(200));
+				}
+			} catch (const InterruptException &) {
+				if (!stop.stop_requested()) {
+					errors[domain] = std::current_exception();
+					failed = true;
+				}
+			} catch (...) {
+				errors[domain] = std::current_exception();
+				failed = true;
+			}
+		});
+	}
+	const auto observe = [&](const char *phase) {
+		const auto elapsed = uint64_t(
+		    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count());
+		const auto window = MinValue<idx_t>(3, elapsed / 15000);
+		for (idx_t domain = 0; domain < 2; ++domain) {
+			auto view = domains[domain]->CaptureSnapshot();
+			for (TabletId tablet = 1; tablet <= 2; ++tablet) {
+				const auto scope = domain * 2 + tablet - 1;
+				const auto key = int64_t((tablet - 1) * rows);
+				const auto target = view->Lookup(tables[domain], tablet, EncodePrimaryKey(key)).value();
+				const auto object =
+				    view->BaseFiles(tables[domain], tablet, target.location.row_group_id).at(0).object_id;
+				if (object != last_objects[scope]) {
+					if (string(phase) == "load") {
+						++observed[scope];
+						++windows[window][scope];
+					}
+					last_objects[scope] = object;
+				}
+				const auto stats = native->stats();
+				REQUIRE(stats.write_headroom_in_use_bytes <= stats.write_headroom_limit_bytes);
+				REQUIRE(view->GetPendingBaseBytes() == 0);
+				if (proof) {
+					auto text = string(phase);
+					for (auto value : {elapsed, uint64_t(window), uint64_t(scope), committed[scope].load(),
+					                   rejected[scope].load(), native_refusals[scope].load(), observed[scope],
+					                   uint64_t(object), uint64_t(stats.active_iterators),
+					                   uint64_t(stats.active_merges), stats.write_headroom_in_use_bytes,
+					                   uint64_t(manager.GetUsedMemory()), authority->peakWorkspaceMemoryBytes()}) {
+						text += "," + std::to_string(value);
+					}
+					text += "\n";
+					fs.Write(*proof, text.data(), text.size(), idx_t(proof->GetFileSize()));
+				}
+			}
+		}
+		if (proof) {
+			proof->Sync();
+		}
+	};
+	while (!failed.load() && std::chrono::steady_clock::now() < deadline) {
+		observe("load");
+		std::this_thread::sleep_for(std::chrono::seconds(1));
+	}
+	for (auto &writer : writers) {
+		writer.request_stop();
+	}
+	for (auto &writer : writers) {
+		writer.join();
+	}
+	observe("writers_stopped");
+	for (const auto &error : errors) {
+		if (error) {
+			std::rethrow_exception(error);
+		}
+	}
+	const auto drained = [&]() {
+		bool done = true;
+		for (idx_t domain = 0; domain < 2; ++domain) {
+			auto view = domains[domain]->CaptureSnapshot();
+			for (TabletId tablet = 1; tablet <= 2; ++tablet) {
+				const auto scope = domain * 2 + tablet - 1;
+				const auto count = committed[scope].load();
+				const auto target =
+				    view->Lookup(tables[domain], tablet, EncodePrimaryKey(int64_t((tablet - 1) * rows))).value();
+				const auto group = view->RowGroup(tables[domain], tablet, target.location.row_group_id);
+				auto row = view->Read(tables[domain], tablet, target.location.row_group_id, target.location.ordinal, 1,
+				                      test_support::BOTH);
+				done = done && group.row_count == rows - count && row.metrics.delta_records == 0;
+			}
+		}
+		return done;
+	};
+	const auto drain_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+	while (!drained() && std::chrono::steady_clock::now() < drain_deadline) {
+		observe("drain");
+		std::this_thread::sleep_for(std::chrono::milliseconds(250));
+	}
+	const bool finished = drained();
+	observe("final");
+	for (auto &registration : registrations) {
+		registration.reset();
+	}
+	runtime.reset();
+	REQUIRE(finished);
+	const auto verify = [&](StorageSnapshot &view, idx_t domain, bool original) {
+		for (TabletId tablet = 1; tablet <= 2; ++tablet) {
+			const auto scope = domain * 2 + tablet - 1;
+			const auto count = original ? 0 : committed[scope].load();
+			const auto base = int64_t((tablet - 1) * rows);
+			ScanReadPlan plan;
+			plan.batch_rows = 2048;
+			plan.collect_metrics = true;
+			auto scan = view.OpenColumnScan(tables[domain], tablet, plan);
+			idx_t seen = 0;
+			while (auto batch = scan->Next()) {
+				auto keys = batch->data.data[0].Values<int64_t>();
+				auto values = batch->data.data[1].Values<int64_t>();
+				for (auto entry : keys) {
+					const auto key = base + int64_t(seen == 0 ? 0 : seen + count);
+					const auto value = !original && seen == 0 ? 1000000000 + int64_t(count * 3) : key * 10;
+					if (!entry.IsValid() || entry.GetValue() != key || !values[entry.GetIndex()].IsValid() ||
+					    values[entry.GetIndex()].GetValue() != value) {
+						throw InvalidInputException(
+						    "Continuous debt full scan mismatch domain %llu tablet %llu row %llu", domain, tablet,
+						    seen);
+					}
+					++seen;
+				}
+			}
+			REQUIRE(seen == rows - count);
+			REQUIRE(scan->metrics()->delta_pages_decoded == 0);
+			StatsOptions limits;
+			limits.collect_visible_rows = true;
+			limits.collect_delta_layout = true;
+			const auto stats = view.GetStats(tables[domain], tablet, limits);
+			REQUIRE(stats.row_count == rows - count);
+			REQUIRE(stats.visible_row_count == rows - count);
+			REQUIRE(stats.delta_layout);
+			REQUIRE(stats.delta_layout->chunks.empty());
+			for (uint64_t key = 1; key <= committed[scope].load(); ++key) {
+				REQUIRE(bool(view.Lookup(tables[domain], tablet, EncodePrimaryKey(base + int64_t(key)))) == original);
+			}
+		}
+	};
+	for (idx_t domain = 0; domain < 2; ++domain) {
+		auto current = domains[domain]->CaptureSnapshot();
+		verify(*current, domain, false);
+		verify(*old[domain], domain, true);
+		old[domain].reset();
+		current.reset();
+		domains[domain]->Reclaim();
+		domains[domain].reset();
+		domains[domain] = make_shared_ptr<StorageDomain>(fs, manager, roots[domain], 1, options, backend);
+		current = domains[domain]->CaptureSnapshot();
+		verify(*current, domain, false);
+		current.reset();
+		domains[domain].reset();
+	}
+	REQUIRE(native->stats().active_merges == 0);
+	REQUIRE(native->stats().active_iterators == 0);
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+	REQUIRE(native->pending_node_bytes() == 0);
+	backend.native_resources.reset();
+	native.reset();
+	REQUIRE(authority->workspaceMemoryBytes() == 0);
+	for (idx_t scope = 0; scope < 4; ++scope) {
+		CAPTURE(scope, committed[scope].load(), rejected[scope].load(), native_refusals[scope].load(), observed[scope],
+		        reasons[scope / 2]);
+		REQUIRE(committed[scope].load() >= 20);
+		REQUIRE(observed[scope] > 0);
+	}
+}
+
+TEST_CASE("Original maintenance publication rejects a concurrent update even on another tablet of its table",
+          "[rocks_debt_publication_fence]") {
+	const auto other = GENERATE(false, true);
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	StorageDomain domain(FileSystem::GetFileSystem(*host.instance), manager,
+	                     TestCreatePath("debt-publication-fence-" + std::to_string(other)), 1, options);
+	const auto table = test_support::Seed(domain, true);
+	for (TabletId tablet = 1; tablet <= 2; ++tablet) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		test_support::Rows(data, manager.GetBufferAllocator(),
+		                   {{int64_t(tablet * 2 - 1), 10}, {int64_t(tablet * 2), 20}});
+		insert->Stage(table, tablet, MutationKind::INSERT, data, test_support::BOTH);
+		insert->FinishStatement();
+		REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+		test_support::FlushBase(domain, table, tablet);
+	}
+	auto old = domain.CaptureSnapshot();
+	const auto source = old->BaseFiles(table, 1, 1).at(0);
+	auto maintenance = domain.Begin();
+	maintenance->BeginStatement();
+	REQUIRE(maintenance->StageCompaction(table, 1, 1, CompactionOptions {CompactionMode::kRewriteRows}).output_rows ==
+	        2);
+	maintenance->FinishStatement();
+	auto prepared = maintenance->PrepareCommit();
+	{
+		const TabletId tablet = other ? 2 : 1;
+		auto change = domain.Begin();
+		const auto target = change->Lookup(table, tablet, EncodePrimaryKey(int64_t(tablet * 2 - 1))).value();
+		change->BeginStatement();
+		DataChunk value;
+		value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 1);
+		FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(909);
+		change->Stage(table, tablet, MutationKind::UPDATE, value, test_support::VALUE_ONLY, {&target, 1});
+		change->FinishStatement();
+		REQUIRE(test_support::Commit(*change).state == CommitState::COMMITTED);
+	}
+	REQUIRE(maintenance->Commit(*prepared).state == CommitState::REJECTED);
+	REQUIRE(string(prepared->RejectionReason()) == "table write version changed");
+	maintenance->Rollback();
+	auto current = domain.CaptureSnapshot();
+	REQUIRE(current->BaseFiles(table, 1, 1).at(0) == source);
+	REQUIRE(current->Read(table, 1, 1, 0, 1, test_support::BOTH).data.GetValue(1, 0).GetValue<int64_t>() ==
+	        (other ? 10 : 909));
+	REQUIRE(old->Read(table, 1, 1, 0, 1, test_support::BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
 }

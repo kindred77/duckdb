@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -217,6 +218,27 @@ inline void ValidateDefinition(const StorageTableDefinition &definition) {
 	for (auto tablet : definition.tablets) {
 		Require(tablet > 0 && tablet != UINT64_MAX && tablets.insert(tablet).second, "Invalid or duplicate tablet ID");
 	}
+}
+inline bool SameTableDefinition(const StorageTableDefinition &left, const StorageTableDefinition &right) {
+	if (left.primary_key_column != right.primary_key_column || left.tablets != right.tablets ||
+	    left.columns.size() != right.columns.size()) {
+		return false;
+	}
+	for (idx_t index = 0; index < left.columns.size(); ++index) {
+		const auto &a = left.columns[index];
+		const auto &b = right.columns[index];
+		if (a.column_id != b.column_id || a.type != b.type || a.nullable != b.nullable) {
+			return false;
+		}
+	}
+	const auto a = BasePolicyFields(left.base_storage);
+	const auto b = BasePolicyFields(right.base_storage);
+	for (idx_t index = 0; index < a.size(); ++index) {
+		if (*a[index] != *b[index]) {
+			return false;
+		}
+	}
+	return true;
 }
 inline string EncodeTable(const StorageTableInfo &table) {
 	ValidateDefinition(table.definition);
@@ -1011,6 +1033,7 @@ struct DomainCore {
 	Reservation pressure_memory;
 	std::set<std::pair<TableId, TabletId>> pending_stalls;
 	std::set<std::pair<TableId, TabletId>> base_file_stalls;
+	std::set<std::pair<TableId, TabletId>> maintenance_scopes;
 	std::pair<TableId, TabletId> pending_stall_after {};
 	std::mutex reclamation_gate;
 	ObjectId next_reclaim_object = 0;
@@ -1027,6 +1050,34 @@ struct DomainCore {
 	std::mutex pins_gate;
 	std::map<ObjectId, weak_ptr<FilePin>> pins;
 	std::multiset<CommitVersion> snapshot_horizons;
+};
+
+struct TabletMaintenanceGuard {
+	TabletMaintenanceGuard(shared_ptr<DomainCore> domain, std::pair<TableId, TabletId> scope, std::stop_token stop)
+	    : domain(std::move(domain)), scope(scope), control(this->domain->manager, 0) {
+		std::unique_lock<std::mutex> guard(this->domain->gate);
+		std::stop_callback wake(stop, [&] { this->domain->pending_changed.notify_all(); });
+		while (this->domain->maintenance_scopes.count(scope)) {
+			if (stop.stop_requested()) {
+				throw InterruptException("Tablet maintenance admission cancelled");
+			}
+			this->domain->pending_changed.wait_for(guard, std::chrono::milliseconds(25));
+		}
+		if (stop.stop_requested()) {
+			throw InterruptException("Tablet maintenance admission cancelled");
+		}
+		Require(!this->domain->recovery, "Storage domain requires recovery");
+		control.Resize(256);
+		Require(this->domain->maintenance_scopes.insert(scope).second, "Duplicate tablet maintenance scope");
+	}
+	~TabletMaintenanceGuard() {
+		std::lock_guard<std::mutex> guard(domain->gate);
+		domain->maintenance_scopes.erase(scope);
+		domain->pending_changed.notify_all();
+	}
+	shared_ptr<DomainCore> domain;
+	std::pair<TableId, TabletId> scope;
+	Reservation control;
 };
 
 using RowGroupCoordinate = std::tuple<TableId, TabletId, RowGroupId>;
@@ -1323,11 +1374,19 @@ inline TabletMetadata ReadTabletHead(const SnapshotCore &snapshot, const Metadat
 
 struct TransactionCore {
 	static constexpr idx_t BASE_CREATION_METADATA_BYTES = 2048;
-	explicit TransactionCore(shared_ptr<DomainCore> domain)
-	    : snapshot(make_shared_ptr<SnapshotCore>(std::move(domain))) {
+	explicit TransactionCore(shared_ptr<DomainCore> domain,
+	                         std::optional<std::pair<TableId, TabletId>> maintenance = {}, std::stop_token stop = {}) {
+		if (maintenance) {
+			maintenance_guard = make_uniq<TabletMaintenanceGuard>(domain, *maintenance, stop);
+		}
+		snapshot = make_shared_ptr<SnapshotCore>(std::move(domain));
 	}
 	void CheckActive() const {
 		Require(!invalid && !closed && !prepared, "Storage transaction is invalid, closed or prepared");
+	}
+	void Invalidate() {
+		invalid = true;
+		maintenance_guard.reset();
 	}
 	bool IsDropped(TableId table) const {
 		const auto entry = finished.tables.find(table);
@@ -1521,6 +1580,7 @@ struct TransactionCore {
 		auto found = finished.row_groups.find(coordinate);
 		return found != finished.row_groups.end() ? found->second : snapshot->RowGroup(table, tablet, row_group);
 	}
+	unique_ptr<TabletMaintenanceGuard> maintenance_guard;
 	shared_ptr<SnapshotCore> snapshot;
 	mutable std::recursive_mutex operation_gate;
 	shared_ptr<Reservation> reservation;
