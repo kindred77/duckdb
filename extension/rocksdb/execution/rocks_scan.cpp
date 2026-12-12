@@ -247,8 +247,7 @@ struct StagedSourcePlan final : public TableScanPlan {
 			throw InvalidInputException("Staged Rocks source dependency proof differs from its frozen plan");
 		}
 		auto active_facts = PlanningFactsState::Current(context);
-		if (active_facts && active_facts->Mode() != PlanningFactsMode::Live &&
-		    binding.statistics->facts != active_facts) {
+		if (active_facts && binding.statistics->facts != active_facts) {
 			throw InvalidInputException("Staged source binding bypassed its active planning facts scope");
 		}
 
@@ -1516,8 +1515,7 @@ void PrepareRocksPlanningDependencies(ClientContext &context, LogicalOperator &r
 			if (node.type == LogicalOperatorType::LOGICAL_GET) {
 				auto &get = node.Cast<LogicalGet>();
 				if (IsRocksPlanningSource(get)) {
-					if (facts && facts->Mode() != PlanningFactsMode::Live &&
-					    get.bind_data->Cast<RocksScanBind>().statistics->facts != facts) {
+					if (facts && get.bind_data->Cast<RocksScanBind>().statistics->facts != facts) {
 						throw InvalidInputException("Rocks source binding bypassed its active planning facts scope");
 					}
 					get.bind_data->Cast<RocksScanBind>().statistics->dependencies_prepared = true;
@@ -1698,7 +1696,7 @@ TableFunction RocksTableEntry::GetScanFunction(ClientContext &context, unique_pt
 	auto view = Owner().TransactionFor(context).ReadView(context);
 	auto statistics = make_shared_ptr<BoundScanStatistics>(BufferManager::GetBufferManager(*context.db));
 	statistics->facts = PlanningFactsState::Current(context);
-	if (statistics->facts && statistics->facts->Mode() != PlanningFactsMode::Live) {
+	if (statistics->facts) {
 		auto identity = view->GetSourceIdentity();
 		if (identity) {
 			statistics->facts_source = statistics->facts->BindSource(*identity, ParentSchema().oid, view->Table(oid),

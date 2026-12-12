@@ -137,3 +137,15 @@ ORDER BY id LIMIT 1捕获后改为ORDER BY value LIMIT 1仍被Archive接受的�
 远端2453e7e8af7已审查，仅CBO源注册/统计生命周期四个生产/头及优化器测试/文档，无存储或规则交集；本切片提交后正常合并，重建实际闭包，只补归档/依赖/CTE/Native统计所需集成控制，独立纪元保存。
 
 本轮集成：正常merge0284895010c合入2453e7e8af7，所有存储/证明/测试源码与d806204ae65完全一致。实际依赖闭包构建exit0；七项额外early/可达CTE/当前冻结绑定及batch/行数/布局/列统计归档控制通过、0跳过、8秒，178项冻结保持。与合并前25项是独立且重叠纪元，不合计为一次32项全绿。原Live保留与降级/准入及最终C4消费者复核继续活跃，其余已授权迁移任务保持原范围。
+
+### 当前切片：Live特殊源保留与原降级顺序
+
+原ScanSource明确将Live按Capture保留源，通用Observe调用仍直接走provider；Live导出为空的真实预编译SQL反例已RED。恢复Live身份/batch/依赖/布局源记录保留，普通行数/列统计保持实时而不填Capture缓存；作用域预编译语句同样重绑定，并验证当前facts权威。默认无scope的原缓存路径不改。
+
+原Measure明确计入Base/Delta/synopsis数组元素；属性映射等标量数组只计payload/allocation，不将原MAX_ENTRIES误解为仅map键数。下一步同一源保留超限先去synopsis再去可选布局，消费准入后的结果，不能Capture用完整Live成本而Archive用降级成本。保留原16MiB/64MiB/65536上限与宿主预算，不新增旁路或资源池。先定向反例和有必要的模式/成本/未知相邻，不重复完整领域或容量/恢复长测。
+
+本切片结果：[Live与源降级检查点](acceptance/storage_planning_live_degradation_checkpoint.json)。真实Live源保留反例与同一作用域65536-entry容量反例均RED→GREEN；第三源保留2048个Base页但无synopsis，第四源保留captured-unknown布局，作用域仍完整。Capture/Archive普通与过滤work的九个字段、known/unknown一致，四表真实SQL行数一致，Archive实时统计观察为0。最终七项通过、0跳过、3秒，178项源码/输入/产物冻结保持；实际闭包构建、改动行格式和diff检查通过。
+
+夹具过程单独保留：纯flush和大批rewrite不会凭物理page_rows重建旧逻辑网格；窄表逐行rewrite先触维护预算，均不计目标RED。最终改用64列、250/234/32/32行的真实表和原有逐行rewrite，保留相同数组条目压力、降低重写行数；仅夹具预算调整，产品上限不变。过滤控制经既有storage predicate回调接线，synopsis缺失时过滤work仍未知，不将普通work存在误要求为过滤work存在。
+
+下一项是原源标量数组的entries计数准入和最终producer→consumer退出核对：现Native对schema/batch/early标量数组额外计entries，而原相应数组仅计payload/allocation，须按原合同逐项纠正与补边界证据。Base/Delta/synopsis元素继续计entries；禁止借此取消原有数组元素计数。完整C4及其他已授权任务保持活跃，不重跑已验规模/恢复长测，不新增设计决策。

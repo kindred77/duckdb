@@ -16,7 +16,7 @@ public:
 	static shared_ptr<PlanningFactsState> Current(ClientContext &context);
 	PlanningFactsMode Mode() const;
 	bool CanRequestRebind() override {
-		return Mode() != PlanningFactsMode::Live;
+		return true;
 	}
 	RebindQueryInfo OnRebindPreparedStatement(ClientContext &, BindPreparedStatementCallbackInfo &,
 	                                          RebindQueryInfo) override {

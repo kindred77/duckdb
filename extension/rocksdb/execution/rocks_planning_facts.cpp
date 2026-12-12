@@ -471,9 +471,6 @@ std::optional<idx_t> PlanningFactsState::BindSource(StorageSourceIdentity identi
                                                     const StorageOptions &options) {
 	std::lock_guard<std::mutex> guard(lock);
 	state->started = true;
-	if (state->mode == PlanningFactsMode::Live) {
-		return std::nullopt;
-	}
 	PlanningSourceRecord input;
 	input.identity = std::move(identity);
 	input.schema_id = schema;
@@ -618,6 +615,10 @@ std::optional<vector<uint32_t>> PlanningFactsState::Dependencies(idx_t source, b
 
 std::optional<idx_t> PlanningFactsState::Rows(idx_t source, const std::function<std::optional<idx_t>()> &observe) {
 	std::lock_guard<std::mutex> guard(lock);
+	if (state->mode == PlanningFactsMode::Live) {
+		++state->live;
+		return observe();
+	}
 	auto &record = state->records.at(source);
 	if (record.cardinality_captured) {
 		if (state->mode == PlanningFactsMode::Archive) {
@@ -639,6 +640,10 @@ std::optional<AnalyzedStatistics>
 PlanningFactsState::Columns(idx_t source, const std::function<std::optional<AnalyzedStatistics>()> &observe,
                             const shared_ptr<PlanningFactsState> &owner) {
 	std::lock_guard<std::mutex> guard(lock);
+	if (state->mode == PlanningFactsMode::Live) {
+		++state->live;
+		return observe();
+	}
 	auto &record = state->records.at(source);
 	if (!record.columns_captured) {
 		if (state->mode == PlanningFactsMode::Archive) {
@@ -706,70 +711,71 @@ PlanningFactsState::Layouts(idx_t source, const std::function<std::optional<vect
 		++state->live;
 		auto value = observe();
 		if (value) {
-			try {
-				Usage estimate = state->usage;
-				estimate.Add(value->size() * 128, value->size() * sizeof(PlanningTabletFacts), value->size());
-				for (const auto &stats : *value) {
-					const auto base = stats.base_layout->pages;
-					const auto delta = stats.delta_layout->chunks;
-					const auto ranges =
-					    stats.synopsis_layout ? stats.synopsis_layout->ranges : std::span<const ScanSynopsisRange>();
-					estimate.Add(base.size() * 24 + delta.size() * 32 + ranges.size() * 64,
-					             base.size() * sizeof(BaseScanPageLayout) +
-					                 delta.size() * sizeof(DeltaScanChunkLayout) +
-					                 ranges.size() * sizeof(ScanSynopsisRange),
-					             base.size() + delta.size() + ranges.size());
-					for (const auto &range : ranges) {
-						if (range.values) {
-							MeasureValue(estimate, range.values->minimum);
-							MeasureValue(estimate, range.values->maximum);
+			for (idx_t attempt = 0; attempt < 2; ++attempt) {
+				try {
+					Usage estimate = state->usage;
+					estimate.Add(value->size() * 128, value->size() * sizeof(PlanningTabletFacts), value->size());
+					for (const auto &stats : *value) {
+						const auto base = stats.base_layout->pages;
+						const auto delta = stats.delta_layout->chunks;
+						const auto ranges = !attempt && stats.synopsis_layout ? stats.synopsis_layout->ranges
+						                                                      : std::span<const ScanSynopsisRange>();
+						estimate.Add(base.size() * 24 + delta.size() * 32 + ranges.size() * 64,
+						             base.size() * sizeof(BaseScanPageLayout) +
+						                 delta.size() * sizeof(DeltaScanChunkLayout) +
+						                 ranges.size() * sizeof(ScanSynopsisRange),
+						             base.size() + delta.size() + ranges.size());
+						for (const auto &range : ranges) {
+							if (range.values) {
+								MeasureValue(estimate, range.values->minimum);
+								MeasureValue(estimate, range.values->maximum);
+							}
 						}
 					}
-				}
-				state->memory.Resize(estimate.allocation);
-				vector<PlanningTabletFacts> layouts;
-				layouts.reserve(value->size());
-				for (idx_t i = 0; i < value->size(); ++i) {
-					const auto &stats = (*value)[i];
-					PlanningTabletFacts layout;
-					layout.tablet = record.table.definition.tablets[i];
-					layout.group_count = stats.group_count;
-					layout.page_count = stats.page_count;
-					layout.row_count = stats.row_count;
-					layout.page_bytes = stats.page_bytes;
-					layout.visible_rows = *stats.visible_row_count;
-					layout.input_bytes = stats.input_bytes;
-					layout.publication_revision = stats.base_layout->publication_revision;
-					layout.delta_page_rows = stats.base_layout->delta_page_rows;
-					layout.snapshot_sequence = record.identity.native_sequence;
-					layout.base.assign(stats.base_layout->pages.begin(), stats.base_layout->pages.end());
-					layout.delta.assign(stats.delta_layout->chunks.begin(), stats.delta_layout->chunks.end());
-					std::sort(layout.base.begin(), layout.base.end(),
-					          [](const auto &a, const auto &b) { return PageKey(a) < PageKey(b); });
-					std::sort(layout.delta.begin(), layout.delta.end(),
-					          [](const auto &a, const auto &b) { return LayoutDeltaKey(a) < LayoutDeltaKey(b); });
-					if (stats.synopsis_layout) {
-						layout.synopsis_complete = true;
-						layout.synopsis.assign(stats.synopsis_layout->ranges.begin(),
-						                       stats.synopsis_layout->ranges.end());
-						std::sort(layout.synopsis.begin(), layout.synopsis.end(),
-						          [](const auto &a, const auto &b) { return RangeKey(a) < RangeKey(b); });
+					state->memory.Resize(estimate.allocation);
+					vector<PlanningTabletFacts> layouts;
+					layouts.reserve(value->size());
+					for (idx_t i = 0; i < value->size(); ++i) {
+						const auto &stats = (*value)[i];
+						PlanningTabletFacts layout;
+						layout.tablet = record.table.definition.tablets[i];
+						layout.group_count = stats.group_count;
+						layout.page_count = stats.page_count;
+						layout.row_count = stats.row_count;
+						layout.page_bytes = stats.page_bytes;
+						layout.visible_rows = *stats.visible_row_count;
+						layout.input_bytes = stats.input_bytes;
+						layout.publication_revision = stats.base_layout->publication_revision;
+						layout.delta_page_rows = stats.base_layout->delta_page_rows;
+						layout.snapshot_sequence = record.identity.native_sequence;
+						layout.base.assign(stats.base_layout->pages.begin(), stats.base_layout->pages.end());
+						layout.delta.assign(stats.delta_layout->chunks.begin(), stats.delta_layout->chunks.end());
+						std::sort(layout.base.begin(), layout.base.end(),
+						          [](const auto &a, const auto &b) { return PageKey(a) < PageKey(b); });
+						std::sort(layout.delta.begin(), layout.delta.end(),
+						          [](const auto &a, const auto &b) { return LayoutDeltaKey(a) < LayoutDeltaKey(b); });
+						if (!attempt && stats.synopsis_layout) {
+							layout.synopsis_complete = true;
+							layout.synopsis.assign(stats.synopsis_layout->ranges.begin(),
+							                       stats.synopsis_layout->ranges.end());
+							std::sort(layout.synopsis.begin(), layout.synopsis.end(),
+							          [](const auto &a, const auto &b) { return RangeKey(a) < RangeKey(b); });
+						}
+						ValidateLayout(layout, record.table.definition, record.identity.native_sequence,
+						               BufferManager::GetBufferManager(*state->owner));
+						layouts.push_back(std::move(layout));
 					}
-					ValidateLayout(layout, record.table.definition, record.identity.native_sequence,
-					               BufferManager::GetBufferManager(*state->owner));
-					layouts.push_back(std::move(layout));
+					Usage actual = state->usage;
+					MeasureLayouts(actual, layouts);
+					state->memory.Resize(actual.allocation);
+					record.layouts = std::move(layouts);
+					state->usage = actual;
+					break;
+				} catch (const std::bad_alloc &) {
+					state->memory.Resize(state->usage.allocation);
+				} catch (const OutOfMemoryException &) {
+					state->memory.Resize(state->usage.allocation);
 				}
-				Usage actual = state->usage;
-				MeasureLayouts(actual, layouts);
-				state->memory.Resize(actual.allocation);
-				record.layouts = std::move(layouts);
-				state->usage = actual;
-			} catch (const std::bad_alloc &) {
-				state->complete = false;
-				return value;
-			} catch (const OutOfMemoryException &) {
-				state->complete = false;
-				return value;
 			}
 		}
 		record.layouts_captured = true;

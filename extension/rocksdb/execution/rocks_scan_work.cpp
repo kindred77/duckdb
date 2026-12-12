@@ -213,7 +213,10 @@ void Capture(SourceFacts &source, ScanWorkState &state, ClientContext &context,
 	bool observed = false;
 	auto observe = [&]() -> std::optional<vector<TabletStats>> {
 		observed = true;
+		const auto entries = state.entries, input = state.input_bytes;
 		CaptureLive(source, state, context);
+		state.entries = entries;
+		state.input_bytes = input;
 		if (!source.complete) {
 			return std::nullopt;
 		}
@@ -226,7 +229,9 @@ void Capture(SourceFacts &source, ScanWorkState &state, ClientContext &context,
 	};
 	auto archived = facts->Layouts(*facts_source, observe, facts);
 	if (observed) {
-		return;
+		source.layouts.clear();
+		source.workspace.reset();
+		source.complete = false;
 	}
 	source.captured = true;
 	if (!archived) {
