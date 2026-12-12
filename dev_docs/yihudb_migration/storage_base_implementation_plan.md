@@ -1110,3 +1110,5 @@ SQL终态与几何终态各154输入冻结；后者仅新增独立诊断，SQL�
 逐阶段记录实际持久pending、原宿主Reservation/Native容量及独立Windows进程内存、物理文件/WAL/SST占用，区分逻辑8GiB与压缩后物理字节。全值扫描用batch_rows=1以遵守宽行输出预算，保留峰值旧快照跨落地验证，再释放、GC及重开验证。全部等待有stop/deadline和故障解除后join清理，关闭后检查原owner/Native归还。仅新增一个隐藏容量用例及必要相邻，不重复已GREEN持续/整域或既有规模；此计划未声称已执行或通过。
 
 2026-12-13本切片最终当前Windows组合414项通过、0跳过、347秒（403 C++＋11 SQL），排除的6个隐藏慢例原证据独立保持；173个源码/输入/实际产物冻结不变。改动6个C++文件全部通过改动行format dry-run，git diff --check通过。逐项复核单tablet占用→新快照、原gate下多tablet一次检查、等待期间无Native写额度、schema/definition/RG/manifest原fence及所有异常归还；未受保护的显式prepared维护仍保留原表版本拒绝。移除19处独立失效赋值并统一Invalidate，无新资源池/持久格式/软减速。[本轮原FAIL、GREEN和完整组合证据](acceptance/storage_debt_continuous_checkpoint.json)。当前纠偏功能检查点完成，远端整合后继续实际默认8GiB pending；专项不整体关闭。
+
+2026-12-13隔离纠正远端整合：生产/证据提交9023b002a70，正常合并120768c3855，合并身份a9c70cdd01a4d74ec8ccb0444c45a527db22e3b2。四个CBO生产/公共头和两测试及文档无存储/规范交集，存储源码/测试逐字保持；实际host/扩展/test/program闭包构建exit0，11存储SQL＋2profiling共13项通过、0跳过、10秒，173输入冻结不变。414项与105秒证据各保留原纪元，不因外域重链重复全域/慢例。继续默认8GiB容量。

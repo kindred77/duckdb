@@ -1,7 +1,7 @@
 {
   "date": "2026-12-13",
   "base_commit": "e436494bc9c016c2f7b58b9aa547828d1339feb2",
-  "status": "Original tablet isolation restored; directed and complete continuous publication gates PASS; current414case non-slow combination PASS; remote integration next",
+  "status": "Original tablet isolation correction current Windows checkpoint PASS; remote integrated; actual default8GiB capacity next",
   "production_changed": true,
   "fixture": {
     "domains": 2,
@@ -96,7 +96,6 @@
     "causality_limit": "No actual automatic per-rejection count/reason instrumentation; explicit controls and code identify candidate mechanism, not exact worker retry attribution"
   },
   "remaining": [
-    "remote integration",
     "actual default8GiB pending capacity",
     "overall final resource/recovery/scale audit"
   ],
@@ -207,5 +206,23 @@
     "inputs_unchanged": true,
     "run": "tablet_scope_combination"
   },
-  "self_review": "Audited same/other tablet commits, atomic multi-tablet check under original gate, protected fresh snapshot and retained schema/definition/RG/manifest fences, guard ordering on all exits, fixed per-operation host accounting. Six changed C++ files changed-hunk formatting dry-run and git diff --check PASS. No worktree/subagent."
+  "self_review": "Audited same/other tablet commits, atomic multi-tablet check under original gate, protected fresh snapshot and retained schema/definition/RG/manifest fences, guard ordering on all exits, fixed per-operation host accounting. Six changed C++ files changed-hunk formatting dry-run and git diff --check PASS. No worktree/subagent.",
+  "remote_integration": {
+    "remote": "120768c3855",
+    "merge": "a9c70cdd01a4d74ec8ccb0444c45a527db22e3b2",
+    "review": "4 CBO production/header paths plus2CBO tests and CBO documentation; no storage/policy intersection. Storage source/tests byte-identical to9023b002a70. Borrowed Memo output types/bindings share original-coordinate layout.",
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 89.7544338000007
+    },
+    "tests": {
+      "passed": 13,
+      "skipped": 0,
+      "seconds": 10,
+      "scope": "11storage SQL+2profiling"
+    },
+    "frozen_inputs": 173,
+    "inputs_unchanged": true,
+    "prior_epochs": "414case/105second current storage epochs retained; no unrelated slow or full rerun"
+  }
 }
