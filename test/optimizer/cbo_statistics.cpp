@@ -27,6 +27,7 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -39,6 +40,21 @@
 using namespace duckdb;
 
 namespace {
+struct RegistrationCopyGuardData : public FunctionData {
+	explicit RegistrationCopyGuardData(shared_ptr<std::function<void()>> observe_p) : observe(std::move(observe_p)) {
+	}
+	unique_ptr<FunctionData> Copy() const override {
+		if (*observe) {
+			(*observe)();
+		}
+		return make_uniq<RegistrationCopyGuardData>(observe);
+	}
+	bool Equals(const FunctionData &other) const override {
+		return observe == other.Cast<RegistrationCopyGuardData>().observe;
+	}
+	shared_ptr<std::function<void()>> observe;
+};
+
 struct StatisticsBindData : TableFunctionData {
 	idx_t rows = 12;
 	shared_ptr<idx_t> metadata_calls = make_shared_ptr<idx_t>(0);
@@ -2034,6 +2050,168 @@ TEST_CASE("CBO fixed output statistics retain the selected input dependency proo
 	memo.InsertEquivalentExpression(dependency, std::move(captured.snapshot), {dependency});
 	REQUIRE(fixed->group_version == memo.GetLogicalPropertiesVersion(root));
 	CHECK_FALSE(fixed->HasCurrentGroup(memo, budget));
+	con.Rollback();
+}
+
+TEST_CASE("CBO statistics register sources without walking unrelated logical expressions",
+          "[cbo][cbo_statistics][cbo_statistics_registration_locality]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto calls = make_shared_ptr<idx_t>(0);
+	memo.InsertLogicalPlan(StatisticsScan(calls, true));
+	auto unrelated = [&](idx_t value) {
+		auto plan = StatisticsConstants(100 + value, false);
+		plan->expressions[0] = make_uniq<BoundConstantExpression>(Value::INTEGER(int32_t(value)));
+		return memo.InsertLogicalPlan(std::move(plan));
+	};
+	for (idx_t value = 100; value < 164; value++) {
+		unrelated(value);
+	}
+	SearchBudget budget(*con.context, 100000);
+	auto before = budget.GetMandatoryWorkCount();
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	CHECK(budget.GetMandatoryWorkCount() - before <= 4);
+	CHECK(*calls == 0);
+	for (idx_t value = 200; value < 202; value++) {
+		auto old_version = provider.GetVersion();
+		unrelated(value);
+		before = budget.GetMandatoryWorkCount();
+		CHECK_FALSE(provider.GetVersion() == old_version);
+		CHECK(budget.GetMandatoryWorkCount() - before <= 4);
+		CHECK(*calls == 0);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO statistics source registration recovers after rolled-back consumer insertion",
+          "[cbo][cbo_statistics][cbo_statistics_registration_locality]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(StatisticsConstants(1, false));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	REQUIRE(provider.GetGroupStatisticsSnapshot(root));
+	auto consumer = make_uniq<LogicalCTERef>(TableIndex(99), TableIndex(77),
+	                                         vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER},
+	                                         vector<Identifier> {"x", "y"});
+	consumer->ResolveOperatorTypes();
+	NativeCandidatePlan candidate;
+	auto input = candidate.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(consumer)).snapshot, {});
+	auto plan = StatisticsConstants(100, false);
+	plan->children[0] = make_uniq<LogicalEmptyResult>(
+	    vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER},
+	    vector<ColumnBinding> {{TableIndex(99), ProjectionIndex(0)}, {TableIndex(99), ProjectionIndex(1)}});
+	plan->ResolveOperatorTypes();
+	candidate.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(plan)).snapshot,
+	                        {NativeCandidateInput::NewExpression(input)});
+	auto count = memo.GetExpressionCount();
+	idx_t permits = 0;
+	CHECK_FALSE(memo.InsertEquivalentPlan(root, std::move(candidate), {}, [&]() {
+		if (++permits == 1) {
+			return true;
+		}
+		CHECK_THROWS_WITH(provider.GetVersion(), Catch::Contains("no producer definition"));
+		CHECK_THROWS_WITH(provider.GetVersion(), Catch::Contains("no producer definition"));
+		return false;
+	}));
+	REQUIRE(permits == 2);
+	REQUIRE(memo.GetExpressionCount() == count);
+	CHECK_NOTHROW(provider.GetVersion());
+	CHECK(provider.GetGroupStatisticsSnapshot(root)->estimated_rows == 1);
+	con.Rollback();
+}
+
+TEST_CASE("CBO CTE registration follows producer aliases and rejects rolled-back ownership",
+          "[cbo][cbo_statistics][cbo_statistics_registration_locality]") {
+	const bool rollback = GENERATE(false, true);
+	CAPTURE(rollback);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto definition = [&](idx_t table, bool cast) {
+		auto producer = StatisticsConstants(table, false);
+		if (cast) {
+			producer->expressions[0] = BoundCastExpression::AddCastToType(
+			    *con.context, make_uniq<BoundConstantExpression>(Value::BIGINT(7)), LogicalType::INTEGER);
+		}
+		auto consumer = make_uniq<LogicalCTERef>(TableIndex(table + 1), TableIndex(77),
+		                                         vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER},
+		                                         vector<Identifier> {"x", "y"});
+		return memo.InsertLogicalPlan(make_uniq<LogicalMaterializedCTE>("registered", TableIndex(77), 2,
+		                                                                std::move(producer), std::move(consumer),
+		                                                                CTEMaterialize::CTE_MATERIALIZE_ALWAYS));
+	};
+	auto left = definition(1, false);
+	auto left_input = memo.GetChildGroups(memo.GetRepresentativeExpressionId(left))[0];
+	auto observe = make_shared_ptr<std::function<void()>>();
+	Parser guard_parser(*con.context);
+	guard_parser.ParseQuery("SELECT 1+2");
+	Planner guard_planner(*con.context);
+	guard_planner.CreatePlan(std::move(guard_parser.statements[0]));
+	auto &guard = guard_planner.plan->expressions[0]->Cast<BoundFunctionExpression>();
+	guard.BindInfoMutable() = make_uniq<RegistrationCopyGuardData>(observe);
+	memo.InsertLogicalPlan(std::move(guard_planner.plan));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto right = definition(3, true);
+	auto right_input = memo.GetChildGroups(memo.GetRepresentativeExpressionId(right))[0];
+	REQUIRE(memo.ResolveGroup(left_input) != memo.ResolveGroup(right_input));
+	CHECK_THROWS_WITH(provider.GetVersion(), Catch::Contains("Ambiguous native CTE producer"));
+	CHECK_THROWS_WITH(provider.GetVersion(), Catch::Contains("Ambiguous native CTE producer"));
+	if (rollback) {
+		bool saw_current = false;
+		*observe = [&]() {
+			provider.GetVersion();
+			saw_current = true;
+			throw InvalidInputException("reject after source registration");
+		};
+		CHECK_THROWS_WITH(memo.MergeGroups(left_input, right_input),
+		                  Catch::Contains("reject after source registration"));
+		*observe = {};
+		REQUIRE(saw_current);
+		REQUIRE(memo.ResolveGroup(left_input) != memo.ResolveGroup(right_input));
+		CHECK_THROWS_WITH(provider.GetVersion(), Catch::Contains("Ambiguous native CTE producer"));
+		CHECK_THROWS_WITH(provider.GetVersion(), Catch::Contains("Ambiguous native CTE producer"));
+	}
+	memo.MergeGroups(left_input, right_input);
+	CHECK_NOTHROW(provider.GetVersion());
+	auto consumer = memo.GetChildGroups(memo.GetRepresentativeExpressionId(left))[1];
+	CHECK(memo.ResolveGroup(provider.GetCTEProducerGroup(memo.GetRepresentativeExpressionId(consumer))) ==
+	      memo.ResolveGroup(left_input));
+	con.Rollback();
+}
+
+TEST_CASE("CBO source registration refuses Memo changes inside a native table lookup",
+          "[cbo][cbo_statistics][cbo_statistics_registration_locality]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	bool enabled = false;
+	auto scan = StatisticsScan(make_shared_ptr<idx_t>(0), true);
+	scan->bind_data.write().Cast<StatisticsBindData>().on_metadata = [&]() {
+		if (enabled) {
+			memo.InsertLogicalPlan(StatisticsConstants(17, false));
+		}
+	};
+	auto function = *scan->function.GetDefinition();
+	function.get_table_entry = [](optional_ptr<const FunctionData> data) -> optional_ptr<TableCatalogEntry> {
+		data->Cast<StatisticsBindData>().on_metadata();
+		return nullptr;
+	};
+	scan->function = BoundTableFunction(function);
+	memo.InsertLogicalPlan(std::move(scan));
+	SearchBudget budget(*con.context, 100000);
+	enabled = true;
+	CHECK_THROWS_WITH(NativeStatisticsProvider(*con.context, memo, budget),
+	                  Catch::Contains("Memo changed during CBO source registration"));
+	enabled = false;
+	CHECK_NOTHROW(NativeStatisticsProvider(*con.context, memo, budget));
 	con.Rollback();
 }
 

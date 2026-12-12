@@ -126,7 +126,13 @@ private:
 	                                      optional_ptr<const vector<NativeStatisticsView>> selected = nullptr,
 	                                      optional_ptr<const vector<NativeStatisticsScope>> outer = nullptr);
 	NativeStatisticsView DeriveGroup(GroupId group, idx_t depth);
-	void CaptureCatalogs();
+	void CaptureSources();
+	bool SourcesAreCurrent();
+	struct ProducerOwner {
+		GroupId group;
+		idx_t group_identity;
+		idx_t owner_identity;
+	};
 	vector<NativeStatisticsDependency> CaptureDependencies(GroupId group);
 
 private:
@@ -136,6 +142,8 @@ private:
 	StatisticsVersion version;
 	idx_t logical_epoch = 0;
 	idx_t source_generation = 0;
+	idx_t sources_version = DConstants::INVALID_INDEX;
+	vector<ProducerOwner> producer_owners;
 	vector<CatalogVersion> catalogs;
 	unordered_map<idx_t, GroupId> cte_producers;
 	unordered_map<idx_t, shared_ptr<const CachedStatistics>> cache;
