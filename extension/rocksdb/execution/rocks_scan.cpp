@@ -347,8 +347,9 @@ shared_ptr<const TableScanPlan> PlanStagedSource(ClientContext &context, const L
 			predicates = &binding.storage_predicates->values;
 		}
 
-		auto work = EstimateRocksScanWork(context, get, state, binding.entry, binding.view, binding.storage_filtering,
-		                                  predicates, &request, binding.statistics->facts);
+		auto work =
+		    EstimateRocksScanWork(context, get, state, binding.entry, binding.view, binding.storage_filtering,
+		                          predicates, &request, binding.statistics->facts, binding.statistics->facts_source);
 		if (!work) {
 			return nullptr;
 		}
@@ -1424,7 +1425,7 @@ TableFunction RocksTableEntry::GetScanFunction(ClientContext &context, unique_pt
 			predicates = &binding.storage_predicates->values;
 		}
 		return EstimateRocksScanWork(context, get, state, binding.entry, binding.view, binding.storage_filtering,
-		                             predicates, nullptr, binding.statistics->facts);
+		                             predicates, nullptr, binding.statistics->facts, binding.statistics->facts_source);
 	};
 	function.pushdown_complex_filter = CaptureStoragePredicates;
 	function.pushdown_expression = [](ClientContext &, const LogicalGet &, Expression &) {

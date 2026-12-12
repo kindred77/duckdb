@@ -116,7 +116,7 @@ struct ScanWorkState final : public TableFunctionInfo {
 	vector<unique_ptr<SourceFacts>> sources;
 };
 
-void Capture(SourceFacts &source, ScanWorkState &state, ClientContext &context) {
+void CaptureLive(SourceFacts &source, ScanWorkState &state, ClientContext &context) {
 	if (source.captured) {
 		return;
 	}
@@ -199,6 +199,91 @@ void Capture(SourceFacts &source, ScanWorkState &state, ClientContext &context) 
 		source.workspace.reset();
 	}
 	source.captured = true;
+}
+
+void Capture(SourceFacts &source, ScanWorkState &state, ClientContext &context,
+             const shared_ptr<PlanningFactsState> &facts, std::optional<idx_t> facts_source) {
+	if (source.captured) {
+		return;
+	}
+	if (!facts_source) {
+		CaptureLive(source, state, context);
+		return;
+	}
+	bool observed = false;
+	auto observe = [&]() -> std::optional<vector<TabletStats>> {
+		observed = true;
+		CaptureLive(source, state, context);
+		if (!source.complete) {
+			return std::nullopt;
+		}
+		vector<TabletStats> result;
+		result.reserve(source.layouts.size());
+		for (const auto &layout : source.layouts) {
+			result.push_back(layout.stats);
+		}
+		return result;
+	};
+	auto archived = facts->Layouts(*facts_source, observe, facts);
+	if (observed) {
+		return;
+	}
+	source.captured = true;
+	if (!archived) {
+		return;
+	}
+	try {
+		source.table = source.view->Table(source.entry->oid);
+		source.workspace = source.view->CreateReadWorkspace();
+		source.layouts.reserve(archived->size());
+		idx_t entries = 0, input = 0, tablet = 0;
+		for (const auto &stats : *archived) {
+			const auto head = source.view->TabletHead(source.entry->oid, source.table.definition.tablets[tablet++]);
+			if (head.publication_revision != stats.base_layout->publication_revision ||
+			    head.delta_page_rows != stats.base_layout->delta_page_rows) {
+				throw InvalidInputException("Archived layout publication differs from source tablet");
+			}
+			context.InterruptCheck();
+			const auto base = stats.base_layout->pages.size(), delta = stats.delta_layout->chunks.size();
+			const auto ranges = stats.synopsis_layout ? stats.synopsis_layout->ranges.size() : 0;
+			if (base + delta + ranges > MAX_FACT_ENTRIES - state.entries - entries ||
+			    stats.input_bytes > MAX_FACT_BYTES - state.bytes - state.input_bytes - input) {
+				throw OutOfMemoryException("Archived scan facts observation capacity");
+			}
+			entries += base + delta + ranges;
+			input += stats.input_bytes;
+			Layout layout;
+			layout.stats = stats;
+			layout.synopsis_complete = stats.synopsis_layout.has_value();
+			layout.indices_charge = Reserve(source.workspace, (base + delta + ranges) * sizeof(idx_t) + 256, context);
+			layout.base = Order(stats.base_layout->pages, context);
+			layout.delta.resize(delta);
+			std::iota(layout.delta.begin(), layout.delta.end(), idx_t(0));
+			const auto chunks = stats.delta_layout->chunks;
+			std::sort(layout.delta.begin(), layout.delta.end(), [&](idx_t a, idx_t b) {
+				return std::tie(chunks[a].group_id, chunks[a].column_ordinal, chunks[a].chunk_ordinal) <
+				       std::tie(chunks[b].group_id, chunks[b].column_ordinal, chunks[b].chunk_ordinal);
+			});
+			if (layout.synopsis_complete) {
+				layout.ranges = Order(stats.synopsis_layout->ranges, context);
+			}
+			source.layouts.push_back(std::move(layout));
+		}
+		state.entries += entries;
+		state.input_bytes += input;
+		source.complete = true;
+	} catch (const std::bad_alloc &) {
+		context.InterruptCheck();
+	} catch (const std::exception &error) {
+		context.InterruptCheck();
+		if (ErrorData(error).Type() != ExceptionType::OUT_OF_MEMORY) {
+			throw;
+		}
+	}
+	if (!source.complete) {
+		source.layouts.clear();
+		source.workspace.reset();
+	}
 }
 
 unique_ptr<TableScanWork> Estimate(const SourceFacts &source, const vector<uint32_t> &columns,
@@ -375,10 +460,7 @@ unique_ptr<TableScanWork>
 EstimateRocksScanWork(ClientContext &context, const LogicalGet &get, shared_ptr<TableFunctionInfo> &state,
                       const shared_ptr<RocksTableEntry> &entry, const shared_ptr<StorageSnapshot> &view, bool filtering,
                       optional_ptr<const vector<ColumnPredicate>> predicates, optional_ptr<const StagedScanWork> staged,
-                      shared_ptr<PlanningFactsState> facts) {
-	if (facts) {
-		facts->RequireLayout();
-	}
+                      shared_ptr<PlanningFactsState> facts, std::optional<idx_t> facts_source) {
 	try {
 		context.InterruptCheck();
 		for (const auto &column : get.GetColumnIds()) {
@@ -394,7 +476,7 @@ EstimateRocksScanWork(ClientContext &context, const LogicalGet &get, shared_ptr<
 		if (!source) {
 			return nullptr;
 		}
-		Capture(*source, cache, context);
+		Capture(*source, cache, context, facts, facts_source);
 		if (!source->complete) {
 			return nullptr;
 		}

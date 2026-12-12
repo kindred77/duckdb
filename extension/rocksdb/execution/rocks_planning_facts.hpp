@@ -25,7 +25,9 @@ public:
 	std::optional<AnalyzedStatistics> Columns(idx_t source,
 	                                          const std::function<std::optional<AnalyzedStatistics>()> &observe,
 	                                          const shared_ptr<PlanningFactsState> &owner);
-	void RequireLayout();
+	std::optional<vector<TabletStats>> Layouts(idx_t source,
+	                                           const std::function<std::optional<vector<TabletStats>>()> &observe,
+	                                           const shared_ptr<PlanningFactsState> &owner);
 	PlanningFactsArchive Export() const;
 	void LoadArchive(const vector<PlanningSourceRecord> &records);
 	bool Complete() const;

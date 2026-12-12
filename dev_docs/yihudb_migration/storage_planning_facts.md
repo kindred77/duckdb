@@ -93,3 +93,15 @@ GetSourceIdentity切片17项通过、0跳过、2秒，173输入/源码/实际产
 当前切片结果：[检查点证据](acceptance/storage_planning_facts_scope_checkpoint.json)。公共入口缺失编译 RED 已观察；端点类型反例实际 RED（编码器隐式转型导致畸形记录被接受），加源 schema 精确类型证明后，最终16项通过、0跳过、3秒。包含两项新 SQL 捕获/回放及14项原行数/列统计、普通/staged work、绑定/过滤/策略相邻；177项源码/输入/实际产物冻结前后保持。公共头实际 host/rocks/test/program 构建闭包 exit0；改动行格式及 diff 检查通过。预编译语句重绑定、已捕获 unknown、缺请求/源变化、畸形/重复/超限导入原子拒绝均验证，无新增 SQL/持久格式/优化器或资源池。
 
 下一步直接扩展既有 ScanWorkState 的原 Base/Delta/visible/synopsis 源记录，接同一作用域；归档再按已冻结列/谓词/额外 early 依赖计算普通和 staged work，删除临时缺布局拒绝占位。先新增实际消费者反例，再恢复完整归档，不重复本轮已经通过的身份/容量/恢复矩阵。完整步骤4/5和C4继续活跃。
+
+### 当前切片：原始 scan-work 布局归档接线
+
+实际 CBO SQL Capture 完整性反例已 RED。扩展同一 owned 源记录保存逐 tablet 的 Base/Delta/visible/synopsis，复用原 ScanWorkState 生产者和成本计算；Archive 仅从已验证记录构建索引，不调用 GetStats，移除临时 RequireLayout 占位。按原 ValidScanSourceFacts 校验规范页网格、Delta 覆盖、逐列/页/组 synopsis 顺序和包含关系，复用现有 synopsis/统计 codec；同一宿主资源权威及原事实配额保持。普通/staged 候选共享原始事实，冻结列映射/early 依赖的完整重验继续按原合同补齐，不以仅能跑通 SQL 冒充所有 C4 验收。
+
+验证先新实际 CBO SQL、Base+Delta+bitmap 的普通/staged work 回放及已捕获 unknown/缺请求，再畸形/重复/乱序/预算导入原子拒绝；补必要原 work、统计与 staged 相邻。公共头改动重建实际依赖闭包，不重复身份/容量/恢复长测。
+
+原 LoadArchive 在成功 clone/swap 后即置 started，禁止同一作用域再次导入；此前适配只在第一次绑定后锁定，违反原一次安装合同。本轮先补实际反例并观察 RED，再恢复成功导入立即锁定；非法/超限导入仍不锁定，允许在尚未成功安装时纠正输入。16种布局结构/预算反例、发布证明拒绝、外置Base+Delta+bitmap与实际CBO SQL纯归档消费均纳入本轮定向，不新增设计决策。
+
+本轮结果：[原始布局检查点](acceptance/storage_planning_layout_checkpoint.json)。真实 CBO Capture 完整性及成功导入后二次导入两个反例均实际 RED→GREEN。修复后17项通过、0跳过、4秒；177项源码/输入/实际产物冻结保持，所用公共头闭包与改动行格式/diff检查通过。外置Base 6000物理行、Delta及bitmap下5999可见行，普通/过滤/staged九项工作量与捕获完全一致；环境剪枝策略反转仍只消费归档，真实CBO SQL返回5998/payload且实时统计观察为0。16类畸形/超限布局导入原子拒绝、修正后可安装，发布版本变化在消费前拒绝，已捕获unknown不重新观察。
+
+下一项保留完整请求/批大小/额外early依赖的归档证明与Native绑定重验，以及原C3/C7等消费者验收；本轮只关闭临时缺布局占位，C4与全项目标继续活跃。远端3f6331fa04f的四个CBO生产/头及优化器测试/文档已审查，无存储或规则交集；正常合并并只补实际集成所需控制，不重复完整领域或规模矩阵。
