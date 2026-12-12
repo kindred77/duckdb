@@ -164,6 +164,7 @@ public:
 	idx_t GetLogicalPropertiesEpoch() const;
 	//! Logical changes in this group and its inputs, independent of unrelated Memo insertions.
 	GroupPropertyVersion GetLogicalPropertiesVersion(GroupId group) const;
+	GroupPropertyVersion GetLogicalMembersVersion(GroupId group) const;
 	idx_t GetMaximumDepth() const;
 	idx_t GetMaximumNodes() const;
 
@@ -193,6 +194,7 @@ private:
 		vector<LogicalType> types;
 		idx_t logical_identity = 0;
 		idx_t logical_properties_version = 0;
+		idx_t logical_members_version = 0;
 		unordered_set<idx_t> logical_parents;
 		mutable idx_t cache_epoch = DConstants::INVALID_INDEX;
 		mutable vector<ColumnBinding> cached_bindings;
