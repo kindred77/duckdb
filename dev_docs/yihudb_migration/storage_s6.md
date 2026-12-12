@@ -151,3 +151,15 @@ manifest generation键集中构造为该rowset的ManifestKey后接字节`G`，�
 同RG三页经共享GetStats Base布局枚举及同一4MiB额度预付，Native REGULAR池三个worker同时进入有界门，随后各自完整读取。预检后提交id4更新及id6删除，最新视图五行；销毁原view后旧任务仍返回六行旧值、既有Delta和canonical group/ordinal，读取不增加Delta Get。任务结束及父取消后额度仍随保留输出，最后释放归零。无新生产线程池、队列或审计共享整数。
 
 最终17项通过、0跳过、8秒；187项输入/产物冻结及改动行格式/diff保持。公开/内部API不变，实际host/扩展/program闭包构建通过，后续只重编新增控制。测试曾误用不存在DELETE_ROWS枚举，修正为既有DELETE后编译通过，不计运行缺陷。原1/2项控制与最终17项重叠，不相加。SQL source仍MaxThreads1，真实有界任务队列/阻塞唤醒及并行SQL尚未接线，C6/S6/S7保持活跃。
+
+### C6共享读视图累计RG缓存校正（2026-12-13，当前Windows已验证）
+
+原ReadView::Impl只保留schema/head/Native snapshot，不将历次访问的RG/manifest累积为视图常驻；当前SnapshotCore::RowGroup与Bases返回独立值副本，但将全部访问对象留在metadata限额内，只有ColumnScanCursor显式释放，点查/Read/维护等会累积。这是主文档已登记的C6缓存差项，也是页任务共享视图前置。复用既有metadata_gate、row_group_charges和ReleaseRowGroupCache，不新增缓存池/参数/持久格式。
+
+先在test_domain_metadata新增单view、小metadata额度、多个单行RG的顺序Read/Lookup和保留输出反例，分别覆盖pending及外置Base；旧快照跨更新仍正确。RED后只在原RG缓存准入不足时释放既有可重建RG项，Table保留及单RG/manifest本身超限拒绝不变；准入/异常回滚按当前加载项实际已收字节核对，避免释放旧项后恢复陈旧used。核查所有返回均按值/独立pin，不释放活跃输出。之后原metadata预算、PK/列读取、维护、Native页任务和SQL相邻验证。真实SQL任务队列/唤醒仍独立未完成，不以本项替代。
+
+[缓存校正证据](acceptance/storage_snapshot_rg_cache_checkpoint.json)：8192字节单视图访问第3个pending RG即失败的真实RED后，复用原metadata锁/占用表/释放方法，在必要准入不足时淘汰可重建RG/manifest缓存；不增大额度、不新增池/参数、单对象超限仍拒绝。Table/RowGroup异常只退本次已收字节，不恢复淘汰前的陈旧used。返回的目录/manifest按值和独立pin保活；Prepared group fence已有Native快照key保底，缓存缺失不跳过冲突验证。
+
+pending及外置Base各32单行RG在同一8KiB视图完整Read/Lookup，保留旧输出跨淘汰/更新/视图销毁正确。未来提交manifest在已淘汰旧缓存之后仍被拒绝，额度等于表/实际缓存及显式占用之和，无半成品缓存；归还占用后合法RG可再载入。Native三worker控制另加8KiB跨三RG分支，有界GetStats max_groups1按真实续扫值枚举/释放布局；旧同RG三页分支保留。两种分支均验证冻结旧快照、预检/逻辑Get及输出最终释放。
+
+内部头实际host/扩展/program闭包构建通过（105秒），最终61项通过、0跳过、25秒，187项冻结及改动行格式/diff保持。覆盖元数据、PK/列读、原维护/多RG/选择/GC、prepare退休栅栏、普通/private/staged及真实scan/dml/upsert SQL。原1/2项控制重叠不相加。未测RSS/性能，不宣称改善比例；本轮只纠正原读视图工作集边界，不关闭实际SQL页队列/唤醒或C6/S6/S7。
