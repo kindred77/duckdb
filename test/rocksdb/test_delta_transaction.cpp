@@ -111,8 +111,15 @@ std::map<RowGroupId, vector<ObjectId>> InstallTestPendingSources(FileSystem &fs,
 			batch.PutRecord(ManifestKey(1, table, tablet, group_id), EncodeManifest(entries));
 		}
 		references.WriteLevelUpdates(batch);
+		std::map<TabletId, uint64_t> removed_files;
 		for (const auto &file : originals) {
 			batch.DeleteRecord(BaseReferenceKey(1, file.first));
+			++removed_files[tablet];
+		}
+		for (const auto &removed : removed_files) {
+			const auto current = core->CurrentBaseFileCount(table, removed.first);
+			REQUIRE(current >= removed.second);
+			batch.PutRecord(BaseFileCountKey(1, table, removed.first), Number(current - removed.second));
 		}
 		for (const auto &key : {PendingBytesKey(1), PendingBytesKey(1, table), PendingBytesKey(1, table, tablet)}) {
 			const auto current = DecodePendingBytes(core->GetRequired(source.Reads(), key));
@@ -3126,6 +3133,7 @@ TEST_CASE("Shared Base files retire only after their final manifest reference", 
 			install.PutRecord(key, EncodeManifest(entries));
 		}
 		WriteBaseReferenceUpdates(install, references);
+		install.PutRecord(BaseFileCountKey(1, table, 1), Number(core->CurrentBaseFileCount(table, 1) + 1));
 		install.Freeze();
 		install.PublishVersions(source.descriptor, 1);
 		Check(core->Write(install));
@@ -3134,6 +3142,7 @@ TEST_CASE("Shared Base files retire only after their final manifest reference", 
 	{
 		StorageDomain domain(fs, manager, root, 1, options);
 		REQUIRE(domain.Reclaim() == 2);
+		REQUIRE(domain.ManagedBaseFileCount(table, 1) == 1);
 		REQUIRE(domain.CaptureSnapshot()->GetL0BaseFileUsage(table, 1).files == 1);
 		REQUIRE(domain.CaptureSnapshot()->GetL0BaseFileUsage(table, 1).bytes == shared.file_size);
 		REQUIRE_FALSE(domain.CaptureSnapshot()->OpenL0BaseCompactionScan()->Next());
@@ -3213,8 +3222,14 @@ TEST_CASE("Shared Base files retire only after their final manifest reference", 
 			}
 		}
 		REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, shared.relative_locator)));
+		REQUIRE(domain.ManagedBaseFileCount(table, 1) == (drop ? 0 : 2 + uint64_t(bounded || conflict)));
 	}
 	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, options, NativeDeltaOptions {});
+	if (bounded || conflict) {
+		REQUIRE(core->CurrentBaseFileCount(table, 1) == 3);
+		REQUIRE(ReclaimFiles(core, 64) == 1);
+	}
+	REQUIRE(core->CurrentBaseFileCount(table, 1) == (drop ? 0 : 2));
 	REQUIRE_FALSE(core->Get({}, RetiredBaseKey(1, object)).has_value());
 	REQUIRE_FALSE(core->Get({}, BaseReferenceKey(1, object)).has_value());
 	const auto prefix = Key(KeyDomain::CATALOG, 1) + 'F';
@@ -10291,4 +10306,124 @@ TEST_CASE("Healthy L1 selection preserves complete RGs Delta bitmap budgets and 
 	auto view = reopened.CaptureSnapshot();
 	REQUIRE(view->BaseFiles(table, 1, 2).at(0) == view->BaseFiles(table, 1, 3).at(0));
 	REQUIRE(view->Read(table, 1, 2, 0, 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 99);
+}
+
+TEST_CASE("Column fold workspace refusal does not accumulate registered outputs across retries",
+          "[rocks_fold_capacity_retry]") {
+	bool late_page = false, late_delta = false;
+	SECTION("the first page cannot fit") {
+	}
+	SECTION("a later logical page cannot fit") {
+		late_page = true;
+	}
+	SECTION("a later Delta range within one logical page cannot fit") {
+		late_delta = true;
+	}
+	const idx_t ordinal = late_delta ? 4096 : late_page ? 1 : 0;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root =
+	    TestCreatePath("fold-capacity-retry-" + std::to_string(late_page) + "-" + std::to_string(late_delta));
+	StorageDomain domain(fs, manager, root, 1);
+	StorageTableDefinition definition;
+	definition.primary_key_column = 1;
+	definition.tablets = {1};
+	vector<uint32_t> columns;
+	vector<LogicalType> types;
+	for (uint32_t column = 1; column <= (late_delta ? 22 : 32); ++column) {
+		const auto type = column == 1 || (late_delta && column != 2) ? LogicalType::BIGINT : LogicalType::VARCHAR;
+		definition.columns.push_back({column, type, false});
+		columns.push_back(column);
+		types.push_back(type);
+	}
+	auto create = domain.Begin();
+	create->BeginStatement();
+	const auto table = create->CreateTable(definition);
+	create->FinishStatement();
+	REQUIRE(Commit(*create).state == CommitState::COMMITTED);
+	for (idx_t batch = 0; batch <= (late_page ? 1 : 0); ++batch) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		const idx_t count = late_delta ? 4097 : 1;
+		DataChunk data;
+		data.Initialize(manager.GetBufferAllocator(), types, count);
+		const string original(late_delta ? 1 : batch == ordinal ? 100000 : 4, 'a');
+		for (idx_t column = 0; column < types.size(); ++column) {
+			if (types[column] == LogicalType::BIGINT) {
+				auto writer = FlatVector::Writer<int64_t>(data.data[column], count);
+				for (idx_t row = 0; row < count; ++row) {
+					writer.WriteValue(int64_t(batch + row + 1));
+				}
+			} else {
+				auto writer = FlatVector::Writer<string_t>(data.data[column], count);
+				for (idx_t row = 0; row < count; ++row) {
+					writer.WriteValue(string_t(original));
+				}
+			}
+		}
+		insert->Stage(table, 1, MutationKind::INSERT, data, columns);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	FlushBase(domain, table);
+	auto old = domain.CaptureSnapshot();
+	const auto source = old->BaseFiles(table, 1).at(0);
+	const auto target = *old->Lookup(table, 1, EncodePrimaryKey(int64_t(ordinal + 1)));
+	const string changed(late_delta ? 512 * 1024 : 100000, 'b');
+	if (late_delta) {
+		REQUIRE(old->RowGroup(table, 1).page_set_count == 1);
+		REQUIRE(old->RowGroup(table, 1).pages[0].row_count == 4097);
+	}
+	{
+		auto update = domain.Begin();
+		update->BeginStatement();
+		DataChunk value;
+		value.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR});
+		FlatVector::Writer<string_t>(value.data[0], 1).WriteValue(string_t(changed));
+		update->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+		update->FinishStatement();
+		REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+	}
+	const auto baseline_files = domain.ManagedBaseFileCount(table, 1);
+	REQUIRE(baseline_files == 1);
+	const auto writes = domain.Metrics().write_attempts;
+	for (idx_t attempt = 0; attempt < 4; ++attempt) {
+		auto work = domain.Begin();
+		work->BeginStatement();
+		CompactionOptions limits;
+		limits.max_workspace_bytes = 64ULL << 20;
+		REQUIRE_THROWS_MATCHES(
+		    work->StageCompaction(table, 1, 1, limits), std::exception,
+		    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Complete fold RG page exceeds workspace")));
+		work->Rollback();
+		REQUIRE(domain.ManagedBaseFileCount(table, 1) == baseline_files);
+		REQUIRE(domain.Metrics().write_attempts == writes);
+		REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1).at(0) == source);
+		REQUIRE(domain.CaptureSnapshot()
+		            ->Read(table, 1, 1, ordinal, 1, VALUE_ONLY)
+		            .data.GetValue(0, 0)
+		            .GetValue<string>() == changed);
+	}
+	REQUIRE(domain.Reclaim() == 0);
+	{
+		auto work = domain.Begin();
+		work->BeginStatement();
+		REQUIRE(work->StageCompaction(table, 1, 1).column_folds == 1);
+		work->FinishStatement();
+		REQUIRE(Commit(*work).state == CommitState::COMMITTED);
+	}
+	auto current = domain.CaptureSnapshot();
+	REQUIRE(current->BaseFiles(table, 1).size() == 1);
+	REQUIRE(current->Lookup(table, 1, target.identity.encoded_primary_key)->location == target.location);
+	const auto data = current->Read(table, 1, 1, ordinal, 1, columns);
+	REQUIRE(data.data.GetValue(1, 0).GetValue<string>() == changed);
+	if (late_delta) {
+		REQUIRE(data.data.GetValue(types.size() - 1, 0).GetValue<int64_t>() == int64_t(ordinal + 1));
+	} else {
+		REQUIRE(data.data.GetValue(types.size() - 1, 0).GetValue<string>() == string(100000, 'a'));
+	}
+	REQUIRE(data.metrics.delta_records == 0);
+	REQUIRE(old->Read(table, 1, 1, ordinal, 1, VALUE_ONLY).data.GetValue(0, 0).GetValue<string>() ==
+	        string(late_delta ? 1 : 100000, 'a'));
 }
