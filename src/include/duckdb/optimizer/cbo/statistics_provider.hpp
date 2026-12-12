@@ -97,6 +97,7 @@ public:
 	NativeStatisticsProvider(const NativeStatisticsProvider &) = delete;
 	NativeStatisticsProvider &operator=(const NativeStatisticsProvider &) = delete;
 	StatisticsVersion GetVersion();
+	void ValidateSession(const ClientContext &context, const Memo &memo, const SearchBudget &budget) const;
 	shared_ptr<const NativeStatisticsSnapshot> CreateSnapshot(GroupId group, const NativeStatisticsView &view,
 	                                                          SearchBudget &snapshot_budget);
 	GroupId GetCTEProducerGroup(GroupExpressionId consumer);

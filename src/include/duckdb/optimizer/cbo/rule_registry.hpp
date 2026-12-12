@@ -11,6 +11,8 @@ namespace duckdb {
 class Optimizer;
 class MemoSearch;
 class NativeFilterProperties;
+class NativeStatisticsProvider;
+class NativeRuleSearch;
 struct NativeRulePolicy;
 
 enum class NativeRuleDependency : uint8_t {
@@ -27,12 +29,18 @@ enum class NativeRuleDependency : uint8_t {
 };
 
 struct NativeRuleContext {
+	NativeRuleContext(Optimizer &optimizer, const Memo &memo, SearchBudget &budget, NativeRuleSearch &search);
+
 	Optimizer &optimizer;
 	const Memo &memo;
 	SearchBudget &budget;
 	optional_ptr<const NativeRulePolicy> policy = nullptr;
 	optional_ptr<NativeFilterProperties> filter_properties;
 	bool OptimizerDisabled(OptimizerType type) const;
+	NativeStatisticsProvider &GetStatistics();
+
+private:
+	NativeRuleSearch &search;
 };
 
 class NativeCandidateEmitter {
@@ -114,7 +122,8 @@ struct NativeRulePolicy {
 class NativeRuleSearch {
 public:
 	NativeRuleSearch(Optimizer &optimizer, Memo &memo, SearchBudget &budget, NativeRuleRegistry &registry,
-	                 optional<NativeRulePolicy> policy = nullopt);
+	                 optional<NativeRulePolicy> policy = nullopt,
+	                 optional_ptr<NativeStatisticsProvider> statistics = nullptr);
 	~NativeRuleSearch();
 	NativeRuleSearch(const NativeRuleSearch &) = delete;
 	NativeRuleSearch &operator=(const NativeRuleSearch &) = delete;
@@ -132,6 +141,8 @@ public:
 
 private:
 	friend class MemoSearch;
+	friend struct NativeRuleContext;
+	NativeStatisticsProvider &GetStatistics();
 	struct ApplicationCheckpoint {
 		map<idx_t, bool> groups;
 		set<idx_t> properties;
@@ -172,6 +183,8 @@ private:
 	NativeCandidateSink sink;
 	unique_ptr<MemoSearch> jobs;
 	unique_ptr<NativeFilterProperties> filter_properties;
+	unique_ptr<NativeStatisticsProvider> owned_statistics;
+	optional_ptr<NativeStatisticsProvider> statistics_provider;
 	vector<NativeRuleTrigger> triggers;
 	unordered_set<vector<idx_t>, BindingKeyHash> generated_bindings;
 	idx_t normalized_history_version = DConstants::INVALID_INDEX;

@@ -419,7 +419,7 @@ NativeSelectedPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pl
 	environment.resources.memory_limit_bytes =
 	    MinValue(environment.resources.memory_limit_bytes, double(native_memory_limit));
 	environment.resources.max_threads = MinValue(environment.resources.max_threads, native_threads);
-	NativeRuleSearch rules(native, memo, budget, registry, policy);
+	NativeRuleSearch rules(native, memo, budget, registry, policy, statistics);
 	SearchEngine engine(memo, statistics, budget, provider, options.enable_pruning, 100000, &rules);
 	auto incumbent = engine.CreateIncumbent(root, required, environment, stages[0].id);
 	info.had_incumbent = incumbent != nullptr;

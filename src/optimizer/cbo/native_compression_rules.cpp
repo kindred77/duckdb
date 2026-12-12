@@ -41,7 +41,7 @@ void RegisterNativeCompressionRules(NativeRuleRegistry &registry) {
 		rule.legal = CompressionBindingIsLegal;
 		rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 			statistics_map_t statistics_map;
-			NativeStatisticsProvider statistics(context.optimizer.context, context.memo, context.budget);
+			auto &statistics = context.GetStatistics();
 			auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget,
 			                                                context.optimizer.binder, 64, 64, false, {}, true);
 			if (!fragment || !context.budget.TryConsumeWork(SearchWork::GENERATE)) {

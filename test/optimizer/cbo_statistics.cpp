@@ -2,6 +2,9 @@
 #include "test_helpers.hpp"
 #include "test_exception_matcher.hpp"
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
+#include "duckdb/optimizer/cbo/native_rules.hpp"
+#include "duckdb/optimizer/cbo/rule_registry.hpp"
+#include "duckdb/optimizer/cbo/memo_search.hpp"
 #include "duckdb/optimizer/cbo/search_engine.hpp"
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
@@ -18,6 +21,7 @@
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
@@ -266,6 +270,180 @@ TEST_CASE("CBO statistics retain unknown NDV and cache immutable source estimate
 	REQUIRE(budget.GetMandatoryWorkCount() > 0);
 	con.Rollback();
 	REQUIRE_THROWS_WITH(provider.GetGroupStatistics(root), Catch::Contains("stale CBO statistics"));
+}
+
+TEST_CASE("CBO compression bindings share query-owned source statistics",
+          "[cbo][cbo_statistics][cbo_rule_statistics_service]") {
+	const bool expired = GENERATE(false, true);
+	const bool stages = GENERATE(false, true);
+	CAPTURE(expired, stages);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto calls = make_shared_ptr<idx_t>(0);
+	auto input = memo.InsertLogicalPlan(StatisticsScan(calls, true));
+	vector<GroupExpressionId> roots;
+	for (auto direction : {OrderType::ASCENDING, OrderType::DESCENDING}) {
+		vector<BoundOrderByNode> orders;
+		orders.emplace_back(
+		    direction, OrderByNullType::NULLS_LAST,
+		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, memo.GetOriginalOutputBindings(input)[0]));
+		auto plan = make_uniq<LogicalOrder>(std::move(orders));
+		plan->children.push_back(memo.CopyRepresentativePlan(input));
+		plan->ResolveOperatorTypes();
+		auto root =
+		    memo.InsertGroupExpression(NativeOperatorSnapshot::CaptureOperator(std::move(plan)).snapshot, {input});
+		roots.push_back(root.expression);
+	}
+	NativeRuleRegistry registry;
+	RegisterNativeCompressionRules(registry);
+	NativeRulePolicy policy;
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry, policy);
+	REQUIRE(*calls == 0);
+	for (idx_t index = 0; index < roots.size(); index++) {
+		auto root = roots[index];
+		if (stages) {
+			search.GetMemoSearch().Prepare(17 + index);
+		}
+		for (idx_t rule = 0; rule < registry.GetRuleCount(); rule++) {
+			REQUIRE(search.ApplyRule(root, RuleId(rule)) == NativeRuleResult::COMPLETED);
+		}
+		CHECK(*calls == 1);
+	}
+	REQUIRE(search.GetRuleTriggers().size() == 2);
+	for (auto &trigger : search.GetRuleTriggers()) {
+		CHECK(trigger.legal);
+		CHECK(trigger.completed);
+	}
+	auto order_rule = search.GetRuleTriggers()[0].rule;
+	con.Rollback();
+	if (expired) {
+		CHECK_THROWS_WITH(search.ApplyRule(roots[0], order_rule), Catch::Contains("stale CBO statistics"));
+	}
+}
+
+TEST_CASE("CBO rule statistics reuse the injected service without caching selected children as group statistics",
+          "[cbo][cbo_statistics][cbo_rule_statistics_service]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto calls = make_shared_ptr<idx_t>(0);
+	auto input = memo.InsertLogicalPlan(StatisticsScan(calls, true));
+	vector<BoundOrderByNode> orders;
+	orders.emplace_back(
+	    OrderType::ASCENDING, OrderByNullType::NULLS_LAST,
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, memo.GetOriginalOutputBindings(input)[0]));
+	auto order = make_uniq<LogicalOrder>(std::move(orders));
+	order->children.push_back(memo.CopyRepresentativePlan(input));
+	order->ResolveOperatorTypes();
+	auto root = memo.InsertGroupExpression(NativeOperatorSnapshot::CaptureOperator(std::move(order)).snapshot, {input});
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget, 19);
+	auto view = statistics.GetGroupStatistics(input);
+	REQUIRE(view.GetEstimatedRows() == 12);
+	REQUIRE(*calls == 1);
+	RelationStatisticsHelper::ApplyCardinality(view.relation, 3);
+	view.rows = view.GetEstimatedRows();
+	auto selected = statistics.CreateSnapshot(input, view, budget);
+	auto fixed = statistics.GetPlanStatisticsSnapshot(root.expression, root.group, {selected});
+	REQUIRE(fixed->estimated_rows == 3);
+	NativeRuleDefinition rule;
+	rule.name = "query_statistics_service";
+	rule.dependency = NativeRuleDependency::BINDING_STATISTICS;
+	rule.pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_ORDER_BY, {MemoPattern::CreateGroupPattern()});
+	rule.legal = [](const MemoBinding &, NativeRuleContext &) {
+		return true;
+	};
+	idx_t reads = 0;
+	rule.generate = [&](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &) {
+		reads++;
+		CHECK(&context.GetStatistics() == &statistics);
+		CHECK(context.GetStatistics().GetVersion().parameters == 19);
+		CHECK(context.GetStatistics().GetGroupStatistics(binding.group).GetEstimatedRows() == 12);
+	};
+	NativeRuleRegistry registry;
+	auto id = registry.RegisterRule(std::move(rule));
+	NativeRulePolicy policy;
+	NativeRuleSearch search(optimizer, memo, budget, registry, policy, statistics);
+	REQUIRE(search.ApplyRule(root.expression, id) == NativeRuleResult::COMPLETED);
+	CHECK(reads == 1);
+	CHECK(*calls == 1);
+	CHECK(fixed->estimated_rows == 3);
+	CHECK(fixed->HasCurrentGroup(memo, budget));
+	CHECK(statistics.GetGroupStatistics(root.group).GetEstimatedRows() == 12);
+	con.Rollback();
+}
+
+TEST_CASE("CBO rule statistics reject services from another Memo budget or connection",
+          "[cbo][cbo_statistics][cbo_rule_statistics_service]") {
+	const idx_t foreign = GENERATE(idx_t(0), idx_t(1), idx_t(2));
+	CAPTURE(foreign);
+	DuckDB db(nullptr);
+	Connection con(db);
+	Connection other(db);
+	con.BeginTransaction();
+	other.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	Memo other_memo;
+	memo.InsertLogicalPlan(StatisticsConstants(1, false));
+	other_memo.InsertLogicalPlan(StatisticsConstants(2, false));
+	SearchBudget budget(*con.context, 100000);
+	SearchBudget other_budget(*con.context, 100000);
+	SearchBudget other_context_budget(*other.context, 100000);
+	unique_ptr<NativeStatisticsProvider> statistics;
+	if (foreign == 0) {
+		statistics = make_uniq<NativeStatisticsProvider>(*con.context, other_memo, budget);
+	} else if (foreign == 1) {
+		statistics = make_uniq<NativeStatisticsProvider>(*con.context, memo, other_budget);
+	} else {
+		statistics = make_uniq<NativeStatisticsProvider>(*other.context, memo, other_context_budget);
+	}
+	NativeRuleRegistry registry;
+	CHECK_THROWS_WITH(NativeRuleSearch(optimizer, memo, budget, registry, nullopt, *statistics),
+	                  Catch::Contains("another CBO session"));
+	RegisterNativeCompressionRules(registry);
+	CHECK(registry.GetRuleCount() == 3);
+	other.Rollback();
+	con.Rollback();
+}
+
+TEST_CASE("CBO layout-only rules keep their statistics service lazy",
+          "[cbo][cbo_statistics][cbo_rule_statistics_service]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(StatisticsConstants(1, false));
+	NativeRuleDefinition rule;
+	rule.name = "layout_service_lifetime";
+	rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                  {MemoPattern::CreateGroupPattern()});
+	rule.legal = [](const MemoBinding &, NativeRuleContext &) {
+		return false;
+	};
+	rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+	};
+	NativeRuleRegistry registry;
+	auto id = registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeRulePolicy policy;
+	NativeRuleSearch search(optimizer, memo, budget, registry, policy);
+	con.Rollback();
+	CHECK(search.ApplyRule(memo.GetRepresentativeExpressionId(root), id) == NativeRuleResult::COMPLETED);
+	CHECK(search.GetRuleTriggers().size() == 1);
 }
 
 TEST_CASE("CBO native group statistics retain source derivations across unrelated logical insertions",

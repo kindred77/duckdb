@@ -8,6 +8,15 @@
 
 namespace duckdb {
 
+NativeRuleContext::NativeRuleContext(Optimizer &optimizer_p, const Memo &memo_p, SearchBudget &budget_p,
+                                     NativeRuleSearch &search_p)
+    : optimizer(optimizer_p), memo(memo_p), budget(budget_p), search(search_p) {
+}
+
+NativeStatisticsProvider &NativeRuleContext::GetStatistics() {
+	return search.GetStatistics();
+}
+
 bool NativeRuleContext::OptimizerDisabled(OptimizerType type) const {
 	if (policy) {
 		return !policy->enabled || policy->disabled.count(type);
@@ -83,10 +92,23 @@ void NativeRuleRegistry::Freeze() {
 }
 
 NativeRuleSearch::NativeRuleSearch(Optimizer &optimizer_p, Memo &memo_p, SearchBudget &budget_p,
-                                   NativeRuleRegistry &registry_p, optional<NativeRulePolicy> policy_p)
+                                   NativeRuleRegistry &registry_p, optional<NativeRulePolicy> policy_p,
+                                   optional_ptr<NativeStatisticsProvider> statistics_p)
     : optimizer(optimizer_p), memo(memo_p), budget(budget_p), registry(registry_p), policy(std::move(policy_p)),
-      scheduler(budget), sink(memo, budget), jobs(make_uniq<MemoSearch>(memo, budget, this)) {
+      scheduler(budget), sink(memo, budget), jobs(make_uniq<MemoSearch>(memo, budget, this)),
+      statistics_provider(statistics_p) {
+	if (statistics_provider) {
+		statistics_provider->ValidateSession(optimizer.context, memo, budget);
+	}
 	registry.Freeze();
+}
+
+NativeStatisticsProvider &NativeRuleSearch::GetStatistics() {
+	if (!statistics_provider) {
+		owned_statistics = make_uniq<NativeStatisticsProvider>(optimizer.context, memo, budget);
+		statistics_provider = *owned_statistics;
+	}
+	return *statistics_provider;
 }
 
 bool NativeRuleSearch::IsRuleEnabled(const NativeRuleDefinition &rule) const {
@@ -207,6 +229,8 @@ bool NativeRuleSearch::BuildBindingKey(const MemoBinding &binding, vector<idx_t>
 }
 
 bool NativeRuleSearch::BuildStatisticsKey(const MemoBinding &binding, vector<idx_t> &key) {
+	auto &statistics = GetStatistics();
+	statistics.GetVersion();
 	vector<reference<const MemoBinding>> bindings {binding};
 	vector<GroupId> pending;
 	while (!bindings.empty()) {
@@ -221,7 +245,6 @@ bool NativeRuleSearch::BuildStatisticsKey(const MemoBinding &binding, vector<idx
 		}
 	}
 	unordered_set<idx_t> visited;
-	unique_ptr<NativeStatisticsProvider> statistics;
 	while (!pending.empty()) {
 		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 			return false;
@@ -254,10 +277,7 @@ bool NativeRuleSearch::BuildStatisticsKey(const MemoBinding &binding, vector<idx
 		    memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_CTE_REF;
 		key.push_back(consumer);
 		if (consumer) {
-			if (!statistics) {
-				statistics = make_uniq<NativeStatisticsProvider>(optimizer.context, memo, budget);
-			}
-			pending.push_back(statistics->GetCTEProducerGroup(expression));
+			pending.push_back(statistics.GetCTEProducerGroup(expression));
 		}
 	}
 	return true;
@@ -452,7 +472,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	if (!IsRuleEnabled(rule)) {
 		return NativeRuleResult::COMPLETED;
 	}
-	NativeRuleContext context {optimizer, memo, budget};
+	NativeRuleContext context(optimizer, memo, budget, *this);
 	if (rule.dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES) {
 		if (!filter_properties) {
 			filter_properties = make_uniq<NativeFilterProperties>(optimizer, memo, budget);
