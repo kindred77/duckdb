@@ -1539,8 +1539,10 @@
   "review": "Author self-review per user no-subagents requirement",
   "raw_artifacts": {
     "geometry_hashes.json.gz": "08540329438f878ec1b702dba0082242d18ed58f6a487978c967e31e4aa25e2d",
+    "remote_hashes.json.gz": "3a5b92ff4997f993c5bd237f8de3593448adb57f20697b367805b7c365ab8874",
     "rewrite_geometry_v1.geometry.csv.gz": "9cbd218414eeba27248d9258198d6e76943300e8b457103fee6d284caf49de49",
     "rewrite_geometry_v1.log.gz": "58c1901a9b324001b13ee9d63f6fd89b5a84c32ff79e0d0d3653cf557d7d2342",
+    "sql_cost_remote.log.gz": "599eaab023e924f7c8299ec9f720e7fdf0b390f8d7cc616b28f68cb03118a79d",
     "sql_hashes.json.gz": "474c471feb491f58924a7cd0c2b44358f88be85107ef834a7a1fb4a24bfeb697",
     "sql_layout_cost_v1.log.gz": "64b4ea93f6ad7e4d59644a2c6967119aa962bd9575177219cb3ce983680e972d",
     "sql_layout_cost_v1.sql.csv.gz": "281ce8ab99c72277a81c25d7ea1357ad8174947ff0b3379aeb9abbf01d0e9b6d",
@@ -1565,5 +1567,35 @@
     "skipped": 0,
     "seconds": 1,
     "scope": "existing SQL profiler default/CBO and EOF/disabled/error source controls"
+  },
+  "remote_integration": {
+    "remote": "422e559a312",
+    "merge": "f2458145f8566cd0f48bfea9a9993215de4717d3",
+    "review": "five CBO source/header files retain local exploration using group-property dependency proofs, plus two CBO tests/docs; no storage or AGENTS intersection",
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 127.54040699987672
+    },
+    "test": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "90",
+        "--fail-require-skip",
+        "test/sql/rocksdb/*.test",
+        "[rocks_scan_profile_sql]",
+        "[rocks_scan_profile_source]"
+      ],
+      "exit_code": 0
+    },
+    "passed": 13,
+    "skipped": 0,
+    "seconds": 13,
+    "frozen_inputs": 161,
+    "unchanged": true,
+    "epoch": "SQL287s and geometry33s retained at their original binaries; no storage production change, no mechanical long-run repetition"
   }
 }

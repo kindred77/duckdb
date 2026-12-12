@@ -474,5 +474,10 @@
   "s7_sql_cost_checkpoint": {
     "evidence": "storage_sql_layout_cost_checkpoint.json",
     "state": "representative end-to-end SQL queries/DML/old transaction/reopen comparison and targeted geometry cost diagnosis verified; current default planner only, production unchanged"
+  },
+  "scan_metadata_audit_next": {
+    "priority": "P0 audit before further scale",
+    "state": "code evidence suggests completed scan groups remain in cumulative4MiB snapshot cache; exact full-cursor RED and original write-fence/owner audit required before edits",
+    "constraints": "keep confirmed writing budget denial; PrepareCommit currently relies on cached original-group existence; do not remove that fence while releasing read cache"
   }
 }
