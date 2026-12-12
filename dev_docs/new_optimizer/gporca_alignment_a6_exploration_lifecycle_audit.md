@@ -1,6 +1,6 @@
 # 探索生命周期与晚到绑定源码核对
 
-状态：完成只读源码核对，尚未实现或运行本项回归；归属 A5 Task 8 与 A6 Task 9，不新增阶段或关闭原有门。文件系统 ABI 重建仍在运行，当前不能使用旧运行产物。核对身份见[记录](acceptance/artifacts/alignment/a6_exploration_lifecycle_audit_v1/source_review.json)。
+状态：源码核对已完成；后续生命周期回归已实际复现两处重复孩子探索 Job 的断言失败，生产修复尚未实施。测试改动仍在工作区，本次文档提交不纳入；归属 A5 Task 8 第 1 项及 A6 Task 9。文件系统 ABI 集成重建/验证已经完成，见[集成结果](acceptance/artifacts/alignment/a6_input_coordinates_remote_integration_v1/status.json)。原只读核对身份见[记录](acceptance/artifacts/alignment/a6_exploration_lifecycle_audit_v1/source_review.json)。
 
 ## 实际参考流程
 
@@ -26,7 +26,7 @@
 
 ## 后续实现必须保留的控制
 
-以下是源码中已存在的合同和测试，尚未在本轮重新运行：
+以下保留原源码核对时列出的合同；后续新增生命周期测试的实际 RED 只证明无关插入触发重复孩子 Job，全域控制仍须随生产修复重验：
 
 | 控制 | 现有证据入口/后续验证要求 |
 | --- | --- |
@@ -38,3 +38,5 @@
 | 局部停止、取消、恢复和阶段 | 未完成绑定不能标记完成；共享查询预算不重置，阶段掩码和 provider 身份仍隔离 |
 
 实施时先用相同注册规则及小空间完整候选集合对照证明覆盖，再比较完整 Q16 图、成本和工作量。原生产300000预算、两种剪枝模式、DISTINCT 第431行及 AVG 第38行原门保持；减少 Job 次数不能替代这些门通过。具体机制仍待实现与 RED→GREEN 证明，本核对不预先宣称任何工作量或时间收益。
+
+后续实施优先级统一见[主清单](gporca_alignment.md#当前剩余事项的统一执行顺序)及[Task 8](gporca_alignment_a5_a6_plan.md)。以 GPORCA 长期生产验证的流程为默认基准，已有缓存和检查点只关闭对应局部问题；本项须完成生命周期根因修复及候选闭包证明后才能关闭。
