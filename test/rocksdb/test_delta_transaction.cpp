@@ -1633,6 +1633,8 @@ TEST_CASE("Production INSERT routing uses statement tablet bytes and publishes w
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
 	const auto root = TestCreatePath("pending-insert-route-" + std::to_string(mode));
 	StorageOptions options;
+	options.rowgroup_max_rows = 65536;
+	options.rowgroup_max_bytes = 64ULL << 20;
 	if (mode == 3) {
 		options.base_storage.l0_target_bytes = 128;
 		options.base_storage.l0_max_bytes = 256;
@@ -1768,7 +1770,10 @@ TEST_CASE("Production direct INSERT streams beyond pending capacity and rolls ba
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
 	const auto root = TestCreatePath("pending-insert-stream-" + std::to_string(mode));
-	StorageDomain domain(fs, manager, root, 1);
+	StorageOptions options;
+	options.rowgroup_max_rows = 65536;
+	options.rowgroup_max_bytes = 64ULL << 20;
+	StorageDomain domain(fs, manager, root, 1, options);
 	StorageTableDefinition definition;
 	definition.primary_key_column = 1;
 	definition.tablets = {1};
