@@ -2293,14 +2293,17 @@ std::optional<StorageReadBatch> ColumnScanCursor::Next() {
 }
 ColumnScanTaskPreparation ColumnScanCursor::PrepareFullPageTask() {
 	auto &s = *state;
+	if (s.failure) {
+		std::rethrow_exception(s.failure);
+	}
+	const auto &range = s.range;
+	Require(range.after_group_id != UINT32_MAX && range.through_group_id == range.after_group_id + 1 &&
+	            range.first_page_ordinal != UINT32_MAX &&
+	            range.past_last_page_ordinal == range.first_page_ordinal + 1 && !s.read_started &&
+	            s.mode != State::Mode::STAGED,
+	        "Task preparation requires an unread single Full page");
 	try {
 		s.Check();
-		const auto &range = s.range;
-		Require(range.after_group_id != UINT32_MAX && range.through_group_id == range.after_group_id + 1 &&
-		            range.first_page_ordinal != UINT32_MAX &&
-		            range.past_last_page_ordinal == range.first_page_ordinal + 1 && !s.read_started &&
-		            s.mode != State::Mode::STAGED,
-		        "Task preparation requires an unread single Full page");
 		if (s.reserved_task_peak) {
 			return {*s.reserved_task_peak, true};
 		}

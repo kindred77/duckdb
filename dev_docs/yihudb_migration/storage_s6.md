@@ -139,3 +139,15 @@ manifest generation键集中构造为该rowset的ManifestKey后接字节`G`，�
 补验发现MySQL节点策略旧断言仍要求小批INSERT同步生成Base，已按确认的pending/WAL方案和现有SQL控制同步：事务内INSERT成功/rollback，跨会话读到节点设置，节点reset后表覆盖仍保留。生产写入逻辑未改。真实MySQL wire Rocks DML/默认-CBO/事务、该节点策略及base_node_policy SQL三项通过、0跳过、1秒；最终182项冻结和改动行格式/diff保持。28项命令中的不存在mysql.test模式没有选择任何MySQL用例，不计覆盖。
 
 下一步保持原任务枚举/准入方案：GetStats只取有界BaseScanLayout，不提前读取Delta载荷；global分发有界页任务，local独占状态，资源不足仍可单worker推进，取消/EOF/失败须唤醒及排空。真实多worker、staged动态峰值和进展/性能验收仍未完成，C6/S6/S7继续活跃。
+
+### 页任务接线前的原拒绝协议校正（2026-12-13，当前Windows已验证）
+
+冻结原column_prepared_page_cases.h明确要求：staged token遭PrepareFullPageTask拒绝后仍可ReadSelected；column_page_tablet.cpp在GuardReadCall内直接返回InvalidArgument，不调用Stop。当前Prepare把资格拒绝放在统一Fail捕获内，清掉pending/缓冲并粘住错误，已偏离原协议。先扩展现有rocks_scan_task_prepare：已开始ordinary及非单页拒绝后可继续读取，staged逐批拒绝后原token/晚列和无重复读指标有效；观察RED后仅将调用资格校验移出破坏性失败路径，保留实际读取/资源/取消的失败处理。随后定向及相关普通/staged/SQL回归，不重复整域或规模测试。真实并行消费仍独立活跃。
+
+本校正同时补原Task3已完成但迁移尚缺的并发控制：共享GetStats Base页布局枚举同RG三页，在同一scan额度预付后交给现有Native TaskScheduler三个实际worker读取；预检不解码/不重复Get、范围并集与canonical target、销毁原view后完成、已完成输出继续持有额度和取消后最终归零。只扩展既有test_scan_cursor，不新增生产线程/队列/预算或审计共享整数；这不是SQL并行接线验收。
+
+[本轮证据](acceptance/storage_original_scan_prepare_refusal_checkpoint.json)：资格拒绝导致后续Next粘住的真实RED后，仅将Prepare资格校验移出破坏性失败捕获，既有终止错误优先和实际读取/取消失败处理保持。非单页、已开始ordinary拒绝后可继续；staged每批拒绝后原token/晚列有效，拒绝不增加Get或Base解码。原staged-only反例未单独执行，不冒称独立RED。
+
+同RG三页经共享GetStats Base布局枚举及同一4MiB额度预付，Native REGULAR池三个worker同时进入有界门，随后各自完整读取。预检后提交id4更新及id6删除，最新视图五行；销毁原view后旧任务仍返回六行旧值、既有Delta和canonical group/ordinal，读取不增加Delta Get。任务结束及父取消后额度仍随保留输出，最后释放归零。无新生产线程池、队列或审计共享整数。
+
+最终17项通过、0跳过、8秒；187项输入/产物冻结及改动行格式/diff保持。公开/内部API不变，实际host/扩展/program闭包构建通过，后续只重编新增控制。测试曾误用不存在DELETE_ROWS枚举，修正为既有DELETE后编译通过，不计运行缺陷。原1/2项控制与最终17项重叠，不相加。SQL source仍MaxThreads1，真实有界任务队列/阻塞唤醒及并行SQL尚未接线，C6/S6/S7保持活跃。
