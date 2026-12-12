@@ -1,0 +1,1411 @@
+RESULT 1 0 0 1 outcome=0 cost=164.77211914062499 incumbent=2024.3020140342601 work=347004 groups=117 expr=321 contexts=80
+WORK 0 26819
+WORK 1 168520
+WORK 2 1888
+WORK 3 118607
+WORK 4 17064
+WORK 5 14106
+STAGE 0 outcome=0 work=2950
+STAGE 1 outcome=0 work=344054
+TRIGGER 15 expression=0 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=1 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=3 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=2 legal=1 candidates=0 complete=1
+TRIGGER 14 expression=4 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=4 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=27 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=5 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=5 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=5 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=5 legal=1 candidates=0 complete=1
+TRIGGER 14 expression=28 legal=0 candidates=0 complete=1
+TRIGGER 15 expression=28 legal=1 candidates=1 complete=1
+TRIGGER 14 expression=30 legal=0 candidates=0 complete=1
+TRIGGER 15 expression=30 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=30 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=29 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=29 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=29 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=29 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=29 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=29 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=31 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=31 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=31 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=6 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=6 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=6 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=6 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=6 legal=1 candidates=0 complete=1
+TRIGGER 19 expression=6 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=7 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=33 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=36 legal=1 candidates=0 complete=1
+TRIGGER 14 expression=37 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=37 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=38 legal=1 candidates=1 complete=1
+TRIGGER 19 expression=38 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=39 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=39 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=40 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=40 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=41 legal=1 candidates=1 complete=1
+TRIGGER 19 expression=41 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=42 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=42 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=34 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=34 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=34 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=34 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=34 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=34 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=34 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=34 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=34 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=34 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=34 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=34 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=34 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=34 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=34 legal=1 candidates=0 complete=1
+TRIGGER 19 expression=34 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=35 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=35 legal=1 candidates=1 complete=1
+TRIGGER 3 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 6 expression=8 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=8 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 18 expression=8 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=47 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=51 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=55 legal=1 candidates=1 complete=1
+TRIGGER 19 expression=55 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=63 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=63 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=64 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=64 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=65 legal=1 candidates=1 complete=1
+TRIGGER 19 expression=65 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=66 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=66 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=62 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=62 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=62 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=56 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=56 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=56 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=56 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=56 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=56 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=56 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=56 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=56 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=56 legal=1 candidates=0 complete=1
+TRIGGER 19 expression=56 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=59 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=59 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=59 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=59 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=59 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=59 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=59 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=59 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=59 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=59 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=59 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=59 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=59 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=59 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=59 legal=1 candidates=0 complete=1
+TRIGGER 19 expression=59 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=47 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=49 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=57 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=52 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=52 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=52 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=52 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=52 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=52 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=52 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=52 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=52 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=52 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=52 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=52 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=52 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=52 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=52 legal=1 candidates=0 complete=1
+TRIGGER 19 expression=52 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=60 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=60 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=70 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=70 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=68 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=53 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=53 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=53 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=71 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=69 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=72 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=72 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=72 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=73 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=67 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=67 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=67 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=43 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=43 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=43 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=43 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=43 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=43 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=43 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=43 legal=1 candidates=1 complete=1
+TRIGGER 18 expression=43 legal=1 candidates=0 complete=1
+TRIGGER 3 expression=61 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=78 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=78 legal=1 candidates=1 complete=1
+TRIGGER 3 expression=50 legal=1 candidates=1 complete=1
+TRIGGER 6 expression=50 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=50 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=50 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=50 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=50 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=50 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=50 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=50 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=50 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=50 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=50 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=50 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=50 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=50 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=50 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=50 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=50 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=76 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=76 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=76 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=76 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=76 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=76 legal=1 candidates=1 complete=1
+TRIGGER 18 expression=76 legal=1 candidates=0 complete=1
+TRIGGER 3 expression=58 legal=1 candidates=1 complete=1
+TRIGGER 6 expression=58 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=58 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=58 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=58 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=58 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=58 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=58 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=58 legal=1 candidates=1 complete=1
+TRIGGER 18 expression=58 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=77 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=77 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=77 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=77 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=77 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=77 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=77 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=77 legal=1 candidates=1 complete=1
+TRIGGER 18 expression=77 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=61 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=61 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=61 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=61 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=61 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=61 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=61 legal=1 candidates=1 complete=1
+TRIGGER 18 expression=61 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=50 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=74 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=74 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=74 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=74 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=74 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=74 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=74 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=74 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=74 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=74 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=74 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=74 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=74 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=75 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=75 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=75 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=75 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=75 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=75 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=75 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=75 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=75 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=75 legal=1 candidates=1 complete=1
+TRIGGER 18 expression=75 legal=1 candidates=0 complete=1
+TRIGGER 3 expression=54 legal=1 candidates=1 complete=1
+TRIGGER 6 expression=54 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=54 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=54 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=54 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=54 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=54 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=54 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=54 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=54 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=54 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=54 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=54 legal=1 candidates=1 complete=1
+TRIGGER 18 expression=54 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=90 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=90 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=108 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=108 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=104 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=104 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=104 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=92 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=92 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=94 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=94 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=88 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=88 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=88 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=88 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=88 legal=1 candidates=1 complete=1
+TRIGGER 6 expression=44 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=44 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=44 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=44 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=44 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=44 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=44 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=44 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=44 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=44 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=44 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=44 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=44 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=44 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=44 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=44 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=44 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=44 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=44 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=44 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=44 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=45 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=45 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=45 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=45 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=46 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=46 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=46 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=46 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=8 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=8 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=80 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=80 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=80 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=80 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=80 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=80 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=80 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=80 legal=1 candidates=1 complete=1
+TRIGGER 18 expression=80 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=84 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=84 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=84 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=84 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=84 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=84 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=84 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=84 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=84 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=84 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=84 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=84 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=84 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=97 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=97 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=97 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=97 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=97 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=97 legal=1 candidates=1 complete=1
+TRIGGER 18 expression=97 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=125 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=125 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=125 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=125 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=125 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=125 legal=1 candidates=1 complete=1
+TRIGGER 18 expression=125 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=127 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=127 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=127 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=127 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=127 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=127 legal=1 candidates=1 complete=1
+TRIGGER 18 expression=127 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=128 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=128 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=128 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=128 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=128 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=128 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=128 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=128 legal=1 candidates=1 complete=1
+TRIGGER 18 expression=128 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=98 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=98 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=98 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=98 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=98 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=124 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=124 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=124 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=124 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=124 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=124 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=124 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=124 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=124 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=124 legal=1 candidates=1 complete=1
+TRIGGER 18 expression=124 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=126 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=126 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=126 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=126 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=126 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=126 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=126 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=126 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=126 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=126 legal=1 candidates=1 complete=1
+TRIGGER 18 expression=126 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=116 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=116 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=116 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=116 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=116 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=116 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=116 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=116 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=116 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=116 legal=1 candidates=1 complete=1
+TRIGGER 18 expression=116 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=129 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=129 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=129 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=129 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=129 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=129 legal=1 candidates=1 complete=1
+TRIGGER 18 expression=129 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=99 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=99 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=99 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=99 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=117 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=117 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=117 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=117 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=117 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=117 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=117 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=117 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=100 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=100 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=100 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=100 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=118 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=118 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=118 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=118 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=81 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=81 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=81 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=81 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=81 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=81 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=81 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=81 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=81 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=81 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=81 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=119 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=119 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=119 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=119 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=85 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=85 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=85 legal=1 candidates=0 complete=1
+TRIGGER 6 expression=85 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=85 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=85 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=85 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=85 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=85 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=85 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=85 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=85 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=85 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=85 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=85 legal=1 candidates=1 complete=1
+TRIGGER 16 expression=85 legal=1 candidates=0 complete=1
+TRIGGER 18 expression=85 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=82 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=82 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=82 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=82 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=86 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=86 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=86 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=86 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=83 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=83 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=83 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=83 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=87 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=87 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=87 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=87 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 5 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 7 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=9 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=9 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=9 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=9 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=9 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=9 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=9 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=9 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=9 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=9 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=9 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=9 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=9 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=9 legal=1 candidates=1 complete=1
+TRIGGER 15 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 15 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 16 expression=9 legal=1 candidates=0 complete=1
+TRIGGER 17 expression=10 legal=1 candidates=0 complete=1
+NODE 0 SEQ_SCAN owner=0 children= columns=2 table=0 filters=0 expressions=
+NODE 1 SEQ_SCAN owner=1 children= columns=4 table=1 filters=0 expressions=
+NODE 2 CROSS_PRODUCT owner=2 children=0:0,1:1, columns=6 expressions=
+NODE 3 SEQ_SCAN owner=3 children= columns=2 table=8 filters=0 expressions=
+NODE 4 FILTER owner=4 children=3:3, columns=2 none=0 map= expressions=(s_comment ~~ '%Customer%Complaints%');
+NODE 5 PROJECTION owner=5 children=4:4, columns=1 expressions=s_suppkey;
+NODE 6 COMPARISON_JOIN owner=6 children=2:2,5:5, columns=7 expressions=
+NODE 7 FILTER owner=7 children=6:6, columns=7 none=0 map= expressions=(p_partkey = ps_partkey);(p_brand != 'Brand#45');(NOT prefix(p_type, 'MEDIUM POLISHED'));(p_size IN (49, 14, 23, 45, 19, 3, 36, 9));(NOT SUBQUERY);
+NODE 8 AGGREGATE owner=8 children=7:7, columns=4 expressions=count(DISTINCT ps_suppkey);
+NODE 9 PROJECTION owner=9 children=8:8, columns=4 expressions=p_brand;p_type;p_size;supplier_cnt;
+NODE 10 ORDER_BY owner=10 children=9:9, columns=4 expressions=
+NODE 27 SEQ_SCAN owner=11 children= columns=2 table=8 filters=1 expressions=
+NODE 28 FILTER owner=12 children=3:3, columns=1 none=0 map=1, expressions=(s_comment ~~ '%Customer%Complaints%');
+NODE 29 PROJECTION owner=13 children=12:12, columns=1 expressions=s_suppkey;
+NODE 30 FILTER owner=14 children=11:4, columns=1 none=0 map=1, expressions=
+NODE 31 FILTER owner=15 children=12:12, columns=1 none=0 map= expressions=
+NODE 32 PROJECTION owner=16 children=15:12, columns=1 expressions=s_suppkey;
+NODE 33 FILTER owner=17 children=2:2, columns=6 none=0 map= expressions=(NOT prefix(p_type, 'MEDIUM POLISHED'));(p_size IN (49, 14, 23, 45, 19, 3, 36, 9));(p_partkey = ps_partkey);(p_brand != 'Brand#45');
+NODE 34 COMPARISON_JOIN owner=18 children=17:17,5:5, columns=7 expressions=
+NODE 35 FILTER owner=19 children=18:18, columns=7 none=0 map= expressions=(NOT SUBQUERY);
+NODE 36 SEQ_SCAN owner=20 children= columns=4 table=1 filters=3 expressions=
+NODE 37 FILTER owner=21 children=20:20, columns=4 none=0 map= expressions=(p_size IN (49, 14, 23, 45, 19, 3, 36, 9));
+NODE 38 COMPARISON_JOIN owner=22 children=0:0,21:21, columns=6 expressions=
+NODE 39 PROJECTION owner=23 children=0:0, columns=2 expressions=CAST(#[0.0] AS TINYINT);#[0.1];
+NODE 40 PROJECTION owner=24 children=21:21, columns=4 expressions=CAST(#[1.0] AS TINYINT);__internal_compress_string_uhugeint(#[1.1]);#[1.2];CAST(#[1.3] AS TINYINT);
+NODE 41 COMPARISON_JOIN owner=25 children=23:23,24:24, columns=6 expressions=
+NODE 42 PROJECTION owner=26 children=25:25, columns=6 expressions=CAST(#[16.0] AS BIGINT);#[16.1];CAST(#[17.0] AS BIGINT);__internal_decompress_string(#[17.1]);#[17.2];CAST(#[17.3] AS INTEGER);
+NODE 43 AGGREGATE owner=28 children=7:7, columns=4 expressions=
+NODE 44 AGGREGATE owner=29 children=28:28, columns=4 expressions=count(#[19.3]);
+NODE 45 PROJECTION owner=30 children=29:29, columns=4 expressions=#[21.0];#[21.1];#[21.2];#[22.0];
+NODE 46 PROJECTION owner=31 children=30:30, columns=4 expressions=#[23.0];#[23.1];#[23.2];#[23.3];
+NODE 47 FILTER owner=32 children=6:6, columns=7 none=0 map= expressions=(NOT prefix(p_type, 'MEDIUM POLISHED'));(p_size IN (49, 14, 23, 45, 19, 3, 36, 9));(NOT SUBQUERY);(p_partkey = ps_partkey);(p_brand != 'Brand#45');
+NODE 48 AGGREGATE owner=33 children=32:7, columns=4 expressions=count(DISTINCT ps_suppkey);
+NODE 49 FILTER owner=34 children=6:6, columns=4 none=0 map=1,3,4,5, expressions=(p_partkey = ps_partkey);(p_brand != 'Brand#45');(NOT prefix(p_type, 'MEDIUM POLISHED'));(p_size IN (49, 14, 23, 45, 19, 3, 36, 9));(NOT SUBQUERY);
+NODE 50 AGGREGATE owner=35 children=34:34, columns=4 expressions=count(DISTINCT ps_suppkey);
+NODE 51 FILTER owner=36 children=2:2, columns=4 none=0 map=1,3,4,5, expressions=(NOT prefix(p_type, 'MEDIUM POLISHED'));(p_size IN (49, 14, 23, 45, 19, 3, 36, 9));(p_partkey = ps_partkey);(p_brand != 'Brand#45');
+NODE 52 COMPARISON_JOIN owner=37 children=36:36,5:5, columns=5 expressions=
+NODE 53 FILTER owner=38 children=37:37, columns=4 none=0 map=0,1,2,3, expressions=(NOT SUBQUERY);
+NODE 54 AGGREGATE owner=39 children=38:38, columns=4 expressions=count(DISTINCT ps_suppkey);
+NODE 55 COMPARISON_JOIN owner=40 children=0:0,21:21, columns=4 expressions=
+NODE 56 COMPARISON_JOIN owner=41 children=40:40,5:5, columns=5 expressions=
+NODE 57 FILTER owner=42 children=41:41, columns=4 none=0 map=0,1,2,3, expressions=(NOT SUBQUERY);
+NODE 58 AGGREGATE owner=43 children=42:42, columns=4 expressions=count(DISTINCT ps_suppkey);
+NODE 59 COMPARISON_JOIN owner=44 children=17:17,5:5, columns=5 expressions=
+NODE 60 FILTER owner=45 children=44:44, columns=4 none=0 map=0,1,2,3, expressions=(NOT SUBQUERY);
+NODE 61 AGGREGATE owner=46 children=45:45, columns=4 expressions=count(DISTINCT ps_suppkey);
+NODE 62 FILTER owner=47 children=22:17, columns=4 none=0 map=1,3,4,5, expressions=
+NODE 63 PROJECTION owner=48 children=0:0, columns=2 expressions=CAST(#[0.0] AS TINYINT);#[0.1];
+NODE 64 PROJECTION owner=49 children=21:21, columns=4 expressions=CAST(#[1.0] AS TINYINT);__internal_compress_string_uhugeint(#[1.1]);#[1.2];CAST(#[1.3] AS TINYINT);
+NODE 65 COMPARISON_JOIN owner=50 children=48:48,49:49, columns=4 expressions=
+NODE 66 PROJECTION owner=51 children=50:50, columns=4 expressions=#[25.1];__internal_decompress_string(#[26.1]);#[26.2];CAST(#[26.3] AS INTEGER);
+NODE 67 FILTER owner=54 children=19:7, columns=4 none=0 map=1,3,4,5, expressions=
+NODE 68 FILTER owner=55 children=41:41, columns=5 none=0 map= expressions=(NOT SUBQUERY);
+NODE 69 FILTER owner=56 children=55:55, columns=4 none=0 map=0,1,2,3, expressions=
+NODE 70 FILTER owner=57 children=44:44, columns=5 none=0 map= expressions=(NOT SUBQUERY);
+NODE 71 FILTER owner=58 children=57:57, columns=4 none=0 map=0,1,2,3, expressions=
+NODE 72 FILTER owner=59 children=37:37, columns=5 none=0 map= expressions=(NOT SUBQUERY);
+NODE 73 FILTER owner=60 children=59:59, columns=4 none=0 map=0,1,2,3, expressions=
+NODE 74 AGGREGATE owner=61 children=34:34, columns=4 expressions=
+NODE 75 AGGREGATE owner=62 children=38:38, columns=4 expressions=
+NODE 76 AGGREGATE owner=63 children=42:42, columns=4 expressions=
+NODE 77 AGGREGATE owner=64 children=45:45, columns=4 expressions=
+NODE 78 FILTER owner=65 children=6:6, columns=4 none=0 map=1,3,4,5, expressions=(NOT prefix(p_type, 'MEDIUM POLISHED'));(p_size IN (49, 14, 23, 45, 19, 3, 36, 9));(NOT SUBQUERY);(p_partkey = ps_partkey);(p_brand != 'Brand#45');
+NODE 79 AGGREGATE owner=66 children=65:34, columns=4 expressions=
+NODE 80 AGGREGATE owner=67 children=45:45, columns=4 expressions=
+NODE 81 AGGREGATE owner=68 children=67:67, columns=4 expressions=count(#[28.3]);
+NODE 82 PROJECTION owner=69 children=68:68, columns=4 expressions=#[30.0];#[30.1];#[30.2];#[31.0];
+NODE 83 PROJECTION owner=70 children=69:69, columns=4 expressions=#[32.0];#[32.1];#[32.2];#[32.3];
+NODE 84 AGGREGATE owner=71 children=34:34, columns=4 expressions=
+NODE 85 AGGREGATE owner=72 children=71:71, columns=4 expressions=count(#[34.3]);
+NODE 86 PROJECTION owner=73 children=72:72, columns=4 expressions=#[36.0];#[36.1];#[36.2];#[37.0];
+NODE 87 PROJECTION owner=74 children=73:73, columns=4 expressions=#[38.0];#[38.1];#[38.2];#[38.3];
+NODE 88 FILTER owner=75 children=34:34, columns=4 none=0 map= expressions=
+NODE 89 AGGREGATE owner=76 children=75:34, columns=4 expressions=count(DISTINCT ps_suppkey);
+NODE 90 FILTER owner=77 children=38:38, columns=4 none=0 map= expressions=
+NODE 91 AGGREGATE owner=78 children=77:38, columns=4 expressions=count(DISTINCT ps_suppkey);
+NODE 92 FILTER owner=79 children=42:42, columns=4 none=0 map= expressions=
+NODE 93 AGGREGATE owner=80 children=79:42, columns=4 expressions=count(DISTINCT ps_suppkey);
+NODE 94 FILTER owner=81 children=45:45, columns=4 none=0 map= expressions=
+NODE 95 AGGREGATE owner=82 children=81:45, columns=4 expressions=count(DISTINCT ps_suppkey);
+NODE 96 AGGREGATE owner=83 children=79:42, columns=4 expressions=
+NODE 97 AGGREGATE owner=84 children=42:42, columns=4 expressions=
+NODE 98 AGGREGATE owner=85 children=84:84, columns=4 expressions=count(#[40.3]);
+NODE 99 PROJECTION owner=86 children=85:85, columns=4 expressions=#[42.0];#[42.1];#[42.2];#[43.0];
+NODE 100 PROJECTION owner=87 children=86:86, columns=4 expressions=#[44.0];#[44.1];#[44.2];#[44.3];
+NODE 101 AGGREGATE owner=88 children=77:38, columns=4 expressions=
+NODE 102 AGGREGATE owner=89 children=81:45, columns=4 expressions=
+NODE 103 AGGREGATE owner=90 children=75:34, columns=4 expressions=
+NODE 104 FILTER owner=91 children=36:36, columns=4 none=0 map= expressions=
+NODE 105 COMPARISON_JOIN owner=92 children=91:36,5:5, columns=5 expressions=
+NODE 106 FILTER owner=93 children=92:37, columns=4 none=0 map=0,1,2,3, expressions=(NOT SUBQUERY);
+NODE 107 AGGREGATE owner=94 children=93:38, columns=4 expressions=
+NODE 108 FILTER owner=95 children=40:40, columns=4 none=0 map= expressions=
+NODE 109 COMPARISON_JOIN owner=96 children=95:40,5:5, columns=5 expressions=
+NODE 110 FILTER owner=97 children=96:41, columns=4 none=0 map=0,1,2,3, expressions=(NOT SUBQUERY);
+NODE 111 AGGREGATE owner=98 children=97:42, columns=4 expressions=
+NODE 112 FILTER owner=99 children=93:38, columns=4 none=0 map= expressions=
+NODE 113 AGGREGATE owner=100 children=99:38, columns=4 expressions=
+NODE 114 FILTER owner=101 children=97:42, columns=4 none=0 map= expressions=
+NODE 115 AGGREGATE owner=102 children=101:42, columns=4 expressions=
+NODE 116 AGGREGATE owner=103 children=38:38, columns=4 expressions=
+NODE 117 AGGREGATE owner=104 children=103:103, columns=4 expressions=count(#[46.3]);
+NODE 118 PROJECTION owner=105 children=104:104, columns=4 expressions=#[48.0];#[48.1];#[48.2];#[49.0];
+NODE 119 PROJECTION owner=106 children=105:105, columns=4 expressions=#[50.0];#[50.1];#[50.2];#[50.3];
+NODE 120 AGGREGATE owner=107 children=93:38, columns=4 expressions=count(DISTINCT ps_suppkey);
+NODE 121 AGGREGATE owner=108 children=97:42, columns=4 expressions=count(DISTINCT ps_suppkey);
+NODE 122 AGGREGATE owner=109 children=99:38, columns=4 expressions=count(DISTINCT ps_suppkey);
+NODE 123 AGGREGATE owner=110 children=101:42, columns=4 expressions=count(DISTINCT ps_suppkey);
+NODE 124 AGGREGATE owner=111 children=38:38, columns=4 expressions=
+NODE 125 AGGREGATE owner=112 children=42:42, columns=4 expressions=
+NODE 126 AGGREGATE owner=113 children=77:38, columns=4 expressions=
+NODE 127 AGGREGATE owner=114 children=79:42, columns=4 expressions=
+NODE 128 AGGREGATE owner=115 children=81:45, columns=4 expressions=
+NODE 129 AGGREGATE owner=116 children=42:42, columns=4 expressions=
+RULE 14 source=4 target=4 insertion=27 all=1
+RULE 15 source=4 target=4 insertion=27 all=0
+RULE 15 source=5 target=5 insertion=5 all=0
+RULE 16 source=5 target=5 insertion=29 all=1
+RULE 15 source=28 target=12 insertion=30 all=1
+RULE 15 source=30 target=12 insertion=30 all=0
+RULE 15 source=29 target=5 insertion=29 all=0
+RULE 15 source=29 target=5 insertion=29 all=0
+RULE 16 source=29 target=5 insertion=32 all=1
+RULE 15 source=31 target=15 insertion=30 all=1
+RULE 15 source=31 target=15 insertion=30 all=0
+RULE 15 source=31 target=15 insertion=30 all=0
+RULE 15 source=6 target=6 insertion=6 all=0
+RULE 15 source=6 target=6 insertion=6 all=0
+RULE 15 source=6 target=6 insertion=6 all=0
+RULE 15 source=7 target=7 insertion=35 all=1
+RULE 15 source=33 target=17 insertion=38 all=1
+RULE 15 source=37 target=21 insertion=37 all=0
+RULE 15 source=38 target=17 insertion=38 all=0
+RULE 19 source=38 target=17 insertion=42 all=1
+RULE 15 source=40 target=24 insertion=40 all=0
+RULE 15 source=41 target=25 insertion=41 all=0
+RULE 15 source=42 target=17 insertion=42 all=0
+RULE 15 source=34 target=18 insertion=34 all=0
+RULE 15 source=34 target=18 insertion=34 all=0
+RULE 15 source=34 target=18 insertion=34 all=0
+RULE 15 source=34 target=18 insertion=34 all=0
+RULE 15 source=34 target=18 insertion=34 all=0
+RULE 15 source=34 target=18 insertion=34 all=0
+RULE 15 source=34 target=18 insertion=34 all=0
+RULE 15 source=34 target=18 insertion=34 all=0
+RULE 15 source=34 target=18 insertion=34 all=0
+RULE 15 source=34 target=18 insertion=34 all=0
+RULE 15 source=34 target=18 insertion=34 all=1
+RULE 15 source=34 target=18 insertion=34 all=0
+RULE 15 source=34 target=18 insertion=34 all=0
+RULE 15 source=35 target=7 insertion=35 all=0
+RULE 15 source=35 target=7 insertion=35 all=0
+RULE 3 source=8 target=8 insertion=46 all=1
+RULE 15 source=8 target=8 insertion=48 all=1
+RULE 15 source=8 target=8 insertion=8 all=0
+RULE 16 source=8 target=8 insertion=50 all=1
+RULE 16 source=8 target=8 insertion=54 all=1
+RULE 16 source=8 target=8 insertion=58 all=1
+RULE 16 source=8 target=8 insertion=61 all=1
+RULE 15 source=47 target=32 insertion=35 all=1
+RULE 15 source=51 target=36 insertion=62 all=1
+RULE 15 source=55 target=40 insertion=55 all=0
+RULE 19 source=55 target=40 insertion=66 all=1
+RULE 15 source=64 target=49 insertion=64 all=0
+RULE 15 source=65 target=50 insertion=65 all=0
+RULE 15 source=66 target=40 insertion=66 all=0
+RULE 15 source=62 target=36 insertion=62 all=0
+RULE 15 source=62 target=36 insertion=62 all=0
+RULE 15 source=56 target=41 insertion=56 all=0
+RULE 15 source=56 target=41 insertion=56 all=0
+RULE 15 source=56 target=41 insertion=56 all=0
+RULE 15 source=56 target=41 insertion=56 all=0
+RULE 15 source=56 target=41 insertion=56 all=0
+RULE 15 source=56 target=41 insertion=56 all=1
+RULE 15 source=56 target=41 insertion=56 all=0
+RULE 15 source=56 target=41 insertion=56 all=0
+RULE 15 source=59 target=44 insertion=59 all=0
+RULE 15 source=59 target=44 insertion=59 all=0
+RULE 15 source=59 target=44 insertion=59 all=0
+RULE 15 source=59 target=44 insertion=59 all=0
+RULE 15 source=59 target=44 insertion=59 all=0
+RULE 15 source=59 target=44 insertion=59 all=0
+RULE 15 source=59 target=44 insertion=59 all=0
+RULE 15 source=59 target=44 insertion=59 all=0
+RULE 15 source=59 target=44 insertion=59 all=0
+RULE 15 source=59 target=44 insertion=59 all=0
+RULE 15 source=59 target=44 insertion=59 all=1
+RULE 15 source=59 target=44 insertion=59 all=0
+RULE 15 source=59 target=44 insertion=59 all=0
+RULE 15 source=47 target=7 insertion=35 all=0
+RULE 15 source=49 target=34 insertion=67 all=1
+RULE 15 source=57 target=42 insertion=69 all=1
+RULE 15 source=52 target=37 insertion=52 all=0
+RULE 15 source=52 target=37 insertion=52 all=0
+RULE 15 source=52 target=37 insertion=52 all=0
+RULE 15 source=52 target=37 insertion=52 all=0
+RULE 15 source=52 target=37 insertion=52 all=0
+RULE 15 source=52 target=37 insertion=52 all=0
+RULE 15 source=52 target=37 insertion=52 all=0
+RULE 15 source=52 target=37 insertion=52 all=0
+RULE 15 source=52 target=37 insertion=52 all=0
+RULE 15 source=52 target=37 insertion=52 all=0
+RULE 15 source=52 target=37 insertion=52 all=0
+RULE 15 source=52 target=37 insertion=52 all=0
+RULE 15 source=52 target=37 insertion=52 all=0
+RULE 15 source=60 target=45 insertion=71 all=1
+RULE 15 source=60 target=45 insertion=71 all=0
+RULE 15 source=70 target=57 insertion=70 all=0
+RULE 15 source=70 target=57 insertion=70 all=0
+RULE 15 source=68 target=55 insertion=68 all=0
+RULE 15 source=53 target=38 insertion=73 all=1
+RULE 15 source=53 target=38 insertion=73 all=0
+RULE 15 source=53 target=38 insertion=73 all=0
+RULE 15 source=71 target=45 insertion=71 all=0
+RULE 15 source=69 target=42 insertion=69 all=0
+RULE 15 source=72 target=59 insertion=72 all=0
+RULE 15 source=72 target=59 insertion=72 all=0
+RULE 15 source=72 target=59 insertion=72 all=0
+RULE 15 source=73 target=38 insertion=73 all=0
+RULE 15 source=67 target=34 insertion=67 all=0
+RULE 15 source=67 target=34 insertion=67 all=0
+RULE 15 source=67 target=34 insertion=67 all=0
+RULE 15 source=43 target=28 insertion=43 all=0
+RULE 15 source=43 target=28 insertion=43 all=0
+RULE 15 source=43 target=28 insertion=43 all=0
+RULE 16 source=43 target=28 insertion=74 all=1
+RULE 16 source=43 target=28 insertion=75 all=1
+RULE 16 source=43 target=28 insertion=76 all=1
+RULE 16 source=43 target=28 insertion=77 all=1
+RULE 16 source=43 target=28 insertion=79 all=1
+RULE 3 source=61 target=8 insertion=83 all=1
+RULE 15 source=78 target=65 insertion=67 all=1
+RULE 15 source=78 target=34 insertion=67 all=0
+RULE 3 source=50 target=8 insertion=87 all=1
+RULE 15 source=50 target=8 insertion=50 all=0
+RULE 15 source=50 target=8 insertion=50 all=0
+RULE 15 source=50 target=8 insertion=50 all=0
+RULE 15 source=50 target=8 insertion=50 all=0
+RULE 15 source=50 target=8 insertion=50 all=0
+RULE 16 source=50 target=8 insertion=89 all=1
+RULE 16 source=50 target=8 insertion=91 all=1
+RULE 16 source=50 target=8 insertion=93 all=1
+RULE 16 source=50 target=8 insertion=95 all=1
+RULE 16 source=50 target=8 insertion=89 all=0
+RULE 15 source=76 target=28 insertion=76 all=0
+RULE 15 source=76 target=28 insertion=76 all=0
+RULE 16 source=76 target=28 insertion=96 all=1
+RULE 16 source=76 target=28 insertion=96 all=0
+RULE 3 source=58 target=8 insertion=100 all=1
+RULE 15 source=58 target=8 insertion=58 all=0
+RULE 15 source=58 target=8 insertion=58 all=0
+RULE 16 source=58 target=8 insertion=93 all=0
+RULE 16 source=58 target=8 insertion=93 all=0
+RULE 15 source=77 target=28 insertion=77 all=0
+RULE 15 source=77 target=28 insertion=77 all=0
+RULE 16 source=77 target=28 insertion=75 all=0
+RULE 16 source=77 target=28 insertion=76 all=0
+RULE 16 source=77 target=28 insertion=101 all=1
+RULE 16 source=77 target=28 insertion=96 all=0
+RULE 16 source=77 target=28 insertion=102 all=1
+RULE 15 source=61 target=8 insertion=61 all=0
+RULE 15 source=61 target=8 insertion=61 all=0
+RULE 16 source=61 target=8 insertion=54 all=0
+RULE 16 source=61 target=8 insertion=58 all=0
+RULE 16 source=61 target=8 insertion=91 all=0
+RULE 16 source=61 target=8 insertion=93 all=0
+RULE 16 source=61 target=8 insertion=95 all=0
+RULE 15 source=74 target=28 insertion=74 all=0
+RULE 15 source=74 target=28 insertion=74 all=0
+RULE 15 source=74 target=28 insertion=74 all=0
+RULE 15 source=74 target=28 insertion=74 all=0
+RULE 15 source=74 target=28 insertion=74 all=0
+RULE 16 source=74 target=28 insertion=103 all=1
+RULE 16 source=74 target=28 insertion=101 all=0
+RULE 16 source=74 target=28 insertion=96 all=0
+RULE 16 source=74 target=28 insertion=102 all=0
+RULE 16 source=74 target=28 insertion=103 all=0
+RULE 15 source=75 target=28 insertion=75 all=0
+RULE 15 source=75 target=28 insertion=75 all=0
+RULE 16 source=75 target=28 insertion=107 all=1
+RULE 16 source=75 target=28 insertion=111 all=1
+RULE 16 source=75 target=28 insertion=101 all=0
+RULE 16 source=75 target=28 insertion=113 all=1
+RULE 16 source=75 target=28 insertion=115 all=1
+RULE 16 source=75 target=28 insertion=101 all=0
+RULE 3 source=54 target=8 insertion=119 all=1
+RULE 15 source=54 target=8 insertion=54 all=0
+RULE 15 source=54 target=8 insertion=54 all=0
+RULE 16 source=54 target=8 insertion=120 all=1
+RULE 16 source=54 target=8 insertion=121 all=1
+RULE 16 source=54 target=8 insertion=91 all=0
+RULE 16 source=54 target=8 insertion=122 all=1
+RULE 16 source=54 target=8 insertion=123 all=1
+RULE 16 source=54 target=8 insertion=91 all=0
+RULE 15 source=90 target=77 insertion=73 all=1
+RULE 15 source=90 target=77 insertion=73 all=0
+RULE 15 source=108 target=95 insertion=55 all=1
+RULE 15 source=108 target=95 insertion=66 all=0
+RULE 15 source=104 target=91 insertion=62 all=1
+RULE 15 source=104 target=91 insertion=62 all=0
+RULE 15 source=104 target=91 insertion=62 all=0
+RULE 15 source=92 target=79 insertion=69 all=1
+RULE 15 source=92 target=79 insertion=69 all=0
+RULE 15 source=94 target=81 insertion=71 all=1
+RULE 15 source=94 target=81 insertion=71 all=0
+RULE 15 source=88 target=75 insertion=67 all=1
+RULE 15 source=88 target=75 insertion=67 all=0
+RULE 15 source=88 target=75 insertion=67 all=0
+RULE 15 source=88 target=75 insertion=67 all=0
+RULE 15 source=88 target=75 insertion=67 all=0
+RULE 15 source=44 target=29 insertion=44 all=0
+RULE 15 source=44 target=29 insertion=44 all=0
+RULE 15 source=44 target=29 insertion=44 all=0
+RULE 15 source=44 target=29 insertion=44 all=0
+RULE 15 source=44 target=29 insertion=44 all=0
+RULE 15 source=44 target=29 insertion=44 all=0
+RULE 15 source=44 target=29 insertion=44 all=0
+RULE 15 source=44 target=29 insertion=44 all=0
+RULE 15 source=44 target=29 insertion=44 all=0
+RULE 15 source=44 target=29 insertion=44 all=0
+RULE 15 source=44 target=29 insertion=44 all=0
+RULE 15 source=44 target=29 insertion=44 all=0
+RULE 15 source=44 target=29 insertion=44 all=0
+RULE 15 source=44 target=29 insertion=44 all=0
+RULE 15 source=8 target=8 insertion=8 all=0
+RULE 16 source=8 target=8 insertion=50 all=0
+RULE 15 source=80 target=67 insertion=80 all=0
+RULE 15 source=80 target=67 insertion=80 all=0
+RULE 16 source=80 target=67 insertion=124 all=1
+RULE 16 source=80 target=67 insertion=125 all=1
+RULE 16 source=80 target=67 insertion=124 all=0
+RULE 16 source=80 target=67 insertion=125 all=0
+RULE 16 source=80 target=67 insertion=80 all=0
+RULE 15 source=84 target=71 insertion=84 all=0
+RULE 15 source=84 target=71 insertion=84 all=0
+RULE 15 source=84 target=71 insertion=84 all=0
+RULE 15 source=84 target=71 insertion=84 all=0
+RULE 15 source=84 target=71 insertion=84 all=0
+RULE 16 source=84 target=71 insertion=84 all=0
+RULE 16 source=84 target=71 insertion=126 all=1
+RULE 16 source=84 target=71 insertion=127 all=1
+RULE 16 source=84 target=71 insertion=128 all=1
+RULE 16 source=84 target=71 insertion=84 all=0
+RULE 15 source=97 target=84 insertion=97 all=0
+RULE 15 source=97 target=84 insertion=97 all=0
+RULE 16 source=97 target=84 insertion=97 all=0
+RULE 16 source=97 target=84 insertion=97 all=0
+RULE 15 source=125 target=67 insertion=125 all=0
+RULE 15 source=125 target=67 insertion=125 all=0
+RULE 16 source=125 target=67 insertion=125 all=0
+RULE 16 source=125 target=67 insertion=125 all=0
+RULE 15 source=127 target=71 insertion=127 all=0
+RULE 15 source=127 target=71 insertion=127 all=0
+RULE 16 source=127 target=71 insertion=127 all=0
+RULE 16 source=127 target=71 insertion=127 all=0
+RULE 15 source=128 target=71 insertion=128 all=0
+RULE 15 source=128 target=71 insertion=128 all=0
+RULE 16 source=128 target=71 insertion=126 all=0
+RULE 16 source=128 target=71 insertion=127 all=0
+RULE 16 source=128 target=71 insertion=126 all=0
+RULE 16 source=128 target=71 insertion=127 all=0
+RULE 16 source=128 target=71 insertion=128 all=0
+RULE 15 source=98 target=85 insertion=98 all=0
+RULE 15 source=98 target=85 insertion=98 all=0
+RULE 15 source=124 target=67 insertion=124 all=0
+RULE 15 source=124 target=67 insertion=124 all=0
+RULE 16 source=124 target=67 insertion=124 all=0
+RULE 16 source=124 target=67 insertion=125 all=0
+RULE 16 source=124 target=67 insertion=124 all=0
+RULE 16 source=124 target=67 insertion=124 all=0
+RULE 16 source=124 target=67 insertion=125 all=0
+RULE 16 source=124 target=67 insertion=124 all=0
+RULE 15 source=126 target=71 insertion=126 all=0
+RULE 15 source=126 target=71 insertion=126 all=0
+RULE 16 source=126 target=71 insertion=126 all=0
+RULE 16 source=126 target=71 insertion=127 all=0
+RULE 16 source=126 target=71 insertion=126 all=0
+RULE 16 source=126 target=71 insertion=126 all=0
+RULE 16 source=126 target=71 insertion=127 all=0
+RULE 16 source=126 target=71 insertion=126 all=0
+RULE 15 source=116 target=103 insertion=116 all=0
+RULE 15 source=116 target=103 insertion=116 all=0
+RULE 16 source=116 target=103 insertion=116 all=0
+RULE 16 source=116 target=103 insertion=129 all=1
+RULE 16 source=116 target=103 insertion=116 all=0
+RULE 16 source=116 target=103 insertion=116 all=0
+RULE 16 source=116 target=103 insertion=129 all=0
+RULE 16 source=116 target=103 insertion=116 all=0
+RULE 15 source=129 target=103 insertion=129 all=0
+RULE 15 source=129 target=103 insertion=129 all=0
+RULE 16 source=129 target=103 insertion=129 all=0
+RULE 16 source=129 target=103 insertion=129 all=0
+RULE 15 source=117 target=104 insertion=117 all=0
+RULE 15 source=117 target=104 insertion=117 all=0
+RULE 15 source=117 target=104 insertion=117 all=0
+RULE 15 source=117 target=104 insertion=117 all=0
+RULE 15 source=81 target=68 insertion=81 all=0
+RULE 15 source=81 target=68 insertion=81 all=0
+RULE 15 source=81 target=68 insertion=81 all=0
+RULE 15 source=81 target=68 insertion=81 all=0
+RULE 15 source=81 target=68 insertion=81 all=0
+RULE 15 source=81 target=68 insertion=81 all=0
+RULE 15 source=85 target=72 insertion=85 all=0
+RULE 15 source=85 target=72 insertion=85 all=0
+RULE 15 source=85 target=72 insertion=85 all=0
+RULE 15 source=85 target=72 insertion=85 all=0
+RULE 15 source=85 target=72 insertion=85 all=0
+RULE 15 source=85 target=72 insertion=85 all=0
+RULE 15 source=85 target=72 insertion=85 all=0
+RULE 15 source=85 target=72 insertion=85 all=0
+RULE 15 source=85 target=72 insertion=85 all=0
+RULE 15 source=85 target=72 insertion=85 all=0
+RULE 15 source=85 target=72 insertion=85 all=0
+RULE 15 source=9 target=9 insertion=9 all=0
+RULE 15 source=9 target=9 insertion=9 all=0
+RULE 15 source=9 target=9 insertion=9 all=0
+RULE 15 source=9 target=9 insertion=9 all=0
+RULE 15 source=9 target=9 insertion=9 all=0
+RULE 15 source=9 target=9 insertion=9 all=0
+RULE 15 source=9 target=9 insertion=9 all=0
+RULE 15 source=9 target=9 insertion=9 all=0
+RULE 15 source=9 target=9 insertion=9 all=0
+RULE 15 source=9 target=9 insertion=9 all=0
+RULE 15 source=9 target=9 insertion=9 all=0
+RULE 15 source=9 target=9 insertion=9 all=0
+RULE 15 source=9 target=9 insertion=9 all=0
+RULE 15 source=9 target=9 insertion=9 all=0
+COST context=0 group=10 stage=1 id=48 expression=10 type=ORDER_BY state=2 exec=1 pruned=0 feasible=1 total=2024.3020140342601 local_cpu=37.664379613069713 groups=0 inrows=9.4160949032674282 outrows=9.4160949032674282 children=47,
+COST context=0 group=10 stage=1 id=583 expression=10 type=ORDER_BY state=2 exec=1 pruned=0 feasible=1 total=164.77211914062499 local_cpu=4 groups=0 inrows=1 outrows=1 children=575,
+COST context=0 group=10 stage=1 id=584 expression=10 type=ORDER_BY state=2 exec=1 pruned=0 feasible=1 total=273.491943359375 local_cpu=4 groups=0 inrows=1 outrows=1 children=576,
+COST context=0 group=10 stage=1 id=585 expression=10 type=ORDER_BY state=2 exec=1 pruned=0 feasible=1 total=1985.3821898155102 local_cpu=37.664379613069713 groups=0 inrows=9.4160949032674282 outrows=9.4160949032674282 children=577,
+COST context=0 group=10 stage=1 id=586 expression=10 type=ORDER_BY state=2 exec=1 pruned=0 feasible=1 total=1400.1158764939805 local_cpu=7.1402787911071028 groups=0 inrows=1.7850696977767757 outrows=1.7850696977767757 children=581,
+COST context=0 group=10 stage=1 id=587 expression=10 type=ORDER_BY state=2 exec=1 pruned=0 feasible=1 total=1977.6800026926858 local_cpu=36.94674751778215 groups=0 inrows=9.2366868794455375 outrows=9.2366868794455375 children=582,
+COST context=1 group=9 stage=1 id=47 expression=9 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1789.2114777322324 local_cpu=0 groups=0 inrows=9.4160949032674282 outrows=9.4160949032674282 children=46,
+COST context=1 group=9 stage=1 id=575 expression=9 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=148.74575195312499 local_cpu=0 groups=0 inrows=1 outrows=1 children=230,
+COST context=1 group=9 stage=1 id=576 expression=9 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=257.465576171875 local_cpu=0 groups=0 inrows=1 outrows=1 children=240,
+COST context=1 group=9 stage=1 id=577 expression=9 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1750.2916535134825 local_cpu=0 groups=0 inrows=9.4160949032674282 outrows=9.4160949032674282 children=289,
+COST context=1 group=9 stage=1 id=578 expression=9 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1372.7362137806595 local_cpu=0 groups=0 inrows=1.7850696977767757 outrows=1.7850696977767757 children=309,
+COST context=1 group=9 stage=1 id=579 expression=9 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=148.76508789062501 local_cpu=0 groups=0 inrows=1 outrows=1 children=545,
+COST context=1 group=9 stage=1 id=580 expression=9 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=257.48491210937499 local_cpu=0 groups=0 inrows=1 outrows=1 children=548,
+COST context=1 group=9 stage=1 id=581 expression=9 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1371.5076940621302 local_cpu=0 groups=0 inrows=1.7850696977767757 outrows=1.7850696977767757 children=561,
+COST context=1 group=9 stage=1 id=582 expression=9 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1748.0941232930518 local_cpu=0 groups=0 inrows=9.2366868794455375 outrows=9.2366868794455375 children=567,
+COST context=2 group=8 stage=1 id=46 expression=8 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1789.2114777322324 local_cpu=194.16315626646502 groups=9.4160949032674282 inrows=10.800000000000001 outrows=9.4160949032674282 children=45,
+COST context=2 group=8 stage=1 id=230 expression=58 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=148.74575195312499 local_cpu=32.399999999999999 groups=1 inrows=1.8 outrows=1 children=186,
+COST context=2 group=8 stage=1 id=234 expression=8 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1750.3364777322324 local_cpu=194.16315626646502 groups=9.4160949032674282 inrows=10.800000000000001 outrows=9.4160949032674282 children=101,
+COST context=2 group=8 stage=1 id=240 expression=58 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=257.465576171875 local_cpu=32.399999999999999 groups=1 inrows=1.8 outrows=1 children=191,
+COST context=2 group=8 stage=1 id=244 expression=8 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1781.3052277322324 local_cpu=194.16315626646502 groups=9.4160949032674282 inrows=10.800000000000001 outrows=9.4160949032674282 children=107,
+COST context=2 group=8 stage=1 id=250 expression=58 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=153.28989257812501 local_cpu=32.399999999999999 groups=1 inrows=1.8 outrows=1 children=196,
+COST context=2 group=8 stage=1 id=253 expression=8 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1372.8295536244095 local_cpu=38.741085489132573 groups=1.7850696977767757 inrows=2.1600000000000001 outrows=1.7850696977767757 children=201,
+COST context=2 group=8 stage=1 id=259 expression=58 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=261.98334960937501 local_cpu=32.399999999999999 groups=1 inrows=1.8 outrows=1 children=199,
+COST context=2 group=8 stage=1 id=261 expression=8 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=148.82353515624999 local_cpu=32.399999999999999 groups=1 inrows=1.8 outrows=1 children=205,
+COST context=2 group=8 stage=1 id=266 expression=8 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=293.54775390625002 local_cpu=32.399999999999999 groups=1 inrows=1.8 outrows=1 children=210,
+COST context=2 group=8 stage=1 id=271 expression=8 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1377.7433036244095 local_cpu=38.741085489132573 groups=1.7850696977767757 inrows=2.1600000000000001 outrows=1.7850696977767757 children=215,
+COST context=2 group=8 stage=1 id=274 expression=8 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=153.36767578125 local_cpu=32.399999999999999 groups=1 inrows=1.8 outrows=1 children=220,
+COST context=2 group=8 stage=1 id=277 expression=8 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=298.06552734374998 local_cpu=32.399999999999999 groups=1 inrows=1.8 outrows=1 children=225,
+COST context=2 group=8 stage=1 id=279 expression=61 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1372.7784012806596 local_cpu=38.741085489132573 groups=1.7850696977767757 inrows=2.1600000000000001 outrows=1.7850696977767757 children=202,
+COST context=2 group=8 stage=1 id=284 expression=61 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=148.78090820312499 local_cpu=32.399999999999999 groups=1 inrows=1.8 outrows=1 children=206,
+COST context=2 group=8 stage=1 id=289 expression=50 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1750.2916535134825 local_cpu=194.16315626646502 groups=9.4160949032674282 inrows=10.800000000000001 outrows=9.4160949032674282 children=103,
+COST context=2 group=8 stage=1 id=291 expression=61 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=293.505126953125 local_cpu=32.399999999999999 groups=1 inrows=1.8 outrows=1 children=211,
+COST context=2 group=8 stage=1 id=295 expression=50 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1781.2604035134825 local_cpu=194.16315626646502 groups=9.4160949032674282 inrows=10.800000000000001 outrows=9.4160949032674282 children=109,
+COST context=2 group=8 stage=1 id=297 expression=61 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1377.6921512806596 local_cpu=38.741085489132573 groups=1.7850696977767757 inrows=2.1600000000000001 outrows=1.7850696977767757 children=216,
+COST context=2 group=8 stage=1 id=301 expression=50 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1375.0127567494096 local_cpu=38.741085489132573 groups=1.7850696977767757 inrows=2.1600000000000001 outrows=1.7850696977767757 children=255,
+COST context=2 group=8 stage=1 id=303 expression=61 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=153.32504882812501 local_cpu=32.399999999999999 groups=1 inrows=1.8 outrows=1 children=221,
+COST context=2 group=8 stage=1 id=306 expression=50 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=150.64287109374999 local_cpu=32.399999999999999 groups=1 inrows=1.8 outrows=1 children=262,
+COST context=2 group=8 stage=1 id=307 expression=61 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=298.02290039062495 local_cpu=32.399999999999999 groups=1 inrows=1.8 outrows=1 children=226,
+COST context=2 group=8 stage=1 id=308 expression=50 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=295.36708984375002 local_cpu=32.399999999999999 groups=1 inrows=1.8 outrows=1 children=267,
+COST context=2 group=8 stage=1 id=309 expression=54 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1372.7362137806595 local_cpu=38.741085489132573 groups=1.7850696977767757 inrows=2.1600000000000001 outrows=1.7850696977767757 children=228,
+COST context=2 group=8 stage=1 id=313 expression=50 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1379.9265067494096 local_cpu=38.741085489132573 groups=1.7850696977767757 inrows=2.1600000000000001 outrows=1.7850696977767757 children=272,
+COST context=2 group=8 stage=1 id=314 expression=54 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=157.87758789062499 local_cpu=32.399999999999999 groups=1 inrows=1.8 outrows=1 children=238,
+COST context=2 group=8 stage=1 id=318 expression=50 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=155.18701171875 local_cpu=32.399999999999999 groups=1 inrows=1.8 outrows=1 children=275,
+COST context=2 group=8 stage=1 id=319 expression=54 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=302.601806640625 local_cpu=32.399999999999999 groups=1 inrows=1.8 outrows=1 children=248,
+COST context=2 group=8 stage=1 id=320 expression=50 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=299.88486328124998 local_cpu=32.399999999999999 groups=1 inrows=1.8 outrows=1 children=278,
+COST context=2 group=8 stage=1 id=321 expression=54 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1377.6499637806596 local_cpu=38.741085489132573 groups=1.7850696977767757 inrows=2.1600000000000001 outrows=1.7850696977767757 children=257,
+COST context=2 group=8 stage=1 id=322 expression=54 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=162.42172851562501 local_cpu=32.399999999999999 groups=1 inrows=1.8 outrows=1 children=264,
+COST context=2 group=8 stage=1 id=323 expression=54 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=307.11958007812495 local_cpu=32.399999999999999 groups=1 inrows=1.8 outrows=1 children=269,
+COST context=2 group=8 stage=1 id=545 expression=100 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=148.76508789062501 local_cpu=0 groups=0 inrows=1 outrows=1 children=539,
+COST context=2 group=8 stage=1 id=548 expression=100 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=257.48491210937499 local_cpu=0 groups=0 inrows=1 outrows=1 children=542,
+COST context=2 group=8 stage=1 id=557 expression=83 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=148.76508789062501 local_cpu=0 groups=0 inrows=1 outrows=1 children=546,
+COST context=2 group=8 stage=1 id=558 expression=119 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=148.76508789062501 local_cpu=0 groups=0 inrows=1 outrows=1 children=547,
+COST context=2 group=8 stage=1 id=561 expression=83 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1371.5076940621302 local_cpu=0 groups=0 inrows=1.7850696977767757 outrows=1.7850696977767757 children=549,
+COST context=2 group=8 stage=1 id=562 expression=119 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1371.5076940621302 local_cpu=0 groups=0 inrows=1.7850696977767757 outrows=1.7850696977767757 children=550,
+COST context=2 group=8 stage=1 id=565 expression=83 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=257.48491210937499 local_cpu=0 groups=0 inrows=1 outrows=1 children=551,
+COST context=2 group=8 stage=1 id=566 expression=119 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=257.48491210937499 local_cpu=0 groups=0 inrows=1 outrows=1 children=552,
+COST context=2 group=8 stage=1 id=567 expression=46 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1748.0941232930518 local_cpu=0 groups=0 inrows=9.2366868794455375 outrows=9.2366868794455375 children=553,
+COST context=2 group=8 stage=1 id=568 expression=87 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1748.0941232930518 local_cpu=0 groups=0 inrows=9.2366868794455375 outrows=9.2366868794455375 children=554,
+COST context=2 group=8 stage=1 id=569 expression=46 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=148.76508789062501 local_cpu=0 groups=0 inrows=1 outrows=1 children=555,
+COST context=2 group=8 stage=1 id=570 expression=87 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=148.76508789062501 local_cpu=0 groups=0 inrows=1 outrows=1 children=556,
+COST context=2 group=8 stage=1 id=571 expression=46 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1371.5076940621302 local_cpu=0 groups=0 inrows=1.7850696977767757 outrows=1.7850696977767757 children=559,
+COST context=2 group=8 stage=1 id=572 expression=87 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1371.5076940621302 local_cpu=0 groups=0 inrows=1.7850696977767757 outrows=1.7850696977767757 children=560,
+COST context=2 group=8 stage=1 id=573 expression=46 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=257.48491210937499 local_cpu=0 groups=0 inrows=1 outrows=1 children=563,
+COST context=2 group=8 stage=1 id=574 expression=87 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=257.48491210937499 local_cpu=0 groups=0 inrows=1 outrows=1 children=564,
+COST context=3 group=7 stage=1 id=45 expression=7 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1574.67138671875 local_cpu=1188 groups=0 inrows=54 outrows=10.800000000000001 children=44,
+COST context=3 group=7 stage=1 id=101 expression=7 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1535.79638671875 local_cpu=1188 groups=0 inrows=54 outrows=10.800000000000001 children=94,
+COST context=3 group=7 stage=1 id=102 expression=47 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1535.79638671875 local_cpu=1188 groups=0 inrows=54 outrows=10.800000000000001 children=94,
+COST context=3 group=7 stage=1 id=107 expression=7 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1566.76513671875 local_cpu=1188 groups=0 inrows=54 outrows=10.800000000000001 children=98,
+COST context=3 group=7 stage=1 id=108 expression=47 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1566.76513671875 local_cpu=1188 groups=0 inrows=54 outrows=10.800000000000001 children=98,
+COST context=3 group=7 stage=1 id=201 expression=35 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1330.1112304687501 local_cpu=21.600000000000001 groups=0 inrows=10.800000000000001 outrows=2.1600000000000001 children=137,
+COST context=3 group=7 stage=1 id=205 expression=35 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=113.596728515625 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=140,
+COST context=3 group=7 stage=1 id=210 expression=35 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=258.32094726562502 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=148,
+COST context=3 group=7 stage=1 id=215 expression=35 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1335.0249804687501 local_cpu=21.600000000000001 groups=0 inrows=10.800000000000001 outrows=2.1600000000000001 children=162,
+COST context=3 group=7 stage=1 id=220 expression=35 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=118.140869140625 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=177,
+COST context=3 group=7 stage=1 id=225 expression=35 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=262.83872070312498 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=193,
+COST context=4 group=6 stage=1 id=44 expression=6 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=331.8671875 local_cpu=55.600000000000001 groups=0 inrows=54 outrows=54 children=43,40,
+COST context=4 group=6 stage=1 id=83 expression=6 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=329.8671875 local_cpu=55.600000000000001 groups=0 inrows=54 outrows=54 children=43,74,
+COST context=4 group=6 stage=1 id=94 expression=6 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=292.9921875 local_cpu=55.600000000000001 groups=0 inrows=54 outrows=54 children=43,75,
+COST context=4 group=6 stage=1 id=97 expression=6 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=360.8359375 local_cpu=55.600000000000001 groups=0 inrows=54 outrows=54 children=43,74,
+COST context=4 group=6 stage=1 id=98 expression=6 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=323.9609375 local_cpu=55.600000000000001 groups=0 inrows=54 outrows=54 children=43,75,
+COST context=5 group=5 stage=1 id=40 expression=5 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=42.09375 local_cpu=1 groups=0 inrows=1.6000000000000001 outrows=1.6000000000000001 children=39,
+COST context=5 group=5 stage=1 id=70 expression=5 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=42.09375 local_cpu=1 groups=0 inrows=1.6000000000000001 outrows=1.6000000000000001 children=39,
+COST context=5 group=5 stage=1 id=72 expression=5 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=3.609375 local_cpu=1 groups=0 inrows=1.6000000000000001 outrows=1.6000000000000001 children=66,
+COST context=5 group=5 stage=1 id=74 expression=29 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=40.09375 local_cpu=0 groups=0 inrows=1.6000000000000001 outrows=1.6000000000000001 children=65,
+COST context=5 group=5 stage=1 id=75 expression=29 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=3.21875 local_cpu=0 groups=0 inrows=1.6000000000000001 outrows=1.6000000000000001 children=73,
+COST context=6 group=4 stage=1 id=39 expression=4 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=40.09375 local_cpu=24 groups=0 inrows=8 outrows=1.6000000000000001 children=38,
+COST context=6 group=4 stage=1 id=66 expression=27 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=1.609375 local_cpu=0 groups=0 inrows=0 outrows=1.6000000000000001 children=
+COST context=6 group=4 stage=1 id=68 expression=4 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=40.09375 local_cpu=24 groups=0 inrows=8 outrows=1.6000000000000001 children=38,
+COST context=7 group=3 stage=1 id=38 expression=3 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=8.046875 local_cpu=0 groups=0 inrows=0 outrows=8 children=
+COST context=7 group=3 stage=1 id=67 expression=3 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=8.046875 local_cpu=0 groups=0 inrows=0 outrows=8 children=
+COST context=8 group=2 stage=1 id=43 expression=2 type=CROSS_PRODUCT state=2 exec=1 pruned=0 feasible=1 total=123.779296875 local_cpu=0 groups=0 inrows=9 outrows=54 children=41,42,
+COST context=8 group=2 stage=1 id=80 expression=2 type=CROSS_PRODUCT state=2 exec=1 pruned=0 feasible=1 total=123.779296875 local_cpu=0 groups=0 inrows=9 outrows=54 children=41,42,
+COST context=9 group=0 stage=1 id=41 expression=0 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=9.03515625 local_cpu=0 groups=0 inrows=0 outrows=9 children=
+COST context=9 group=0 stage=1 id=76 expression=0 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=9.03515625 local_cpu=0 groups=0 inrows=0 outrows=9 children=
+COST context=10 group=1 stage=1 id=42 expression=1 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=6.064453125 local_cpu=0 groups=0 inrows=0 outrows=6 children=
+COST context=10 group=1 stage=1 id=78 expression=1 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=6.064453125 local_cpu=0 groups=0 inrows=0 outrows=6 children=
+COST context=11 group=34 stage=1 id=49 expression=49 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1574.67138671875 local_cpu=1188 groups=0 inrows=54 outrows=10.800000000000001 children=44,
+COST context=11 group=34 stage=1 id=103 expression=49 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1535.79638671875 local_cpu=1188 groups=0 inrows=54 outrows=10.800000000000001 children=94,
+COST context=11 group=34 stage=1 id=104 expression=78 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1535.79638671875 local_cpu=1188 groups=0 inrows=54 outrows=10.800000000000001 children=94,
+COST context=11 group=34 stage=1 id=109 expression=49 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1566.76513671875 local_cpu=1188 groups=0 inrows=54 outrows=10.800000000000001 children=98,
+COST context=11 group=34 stage=1 id=110 expression=78 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1566.76513671875 local_cpu=1188 groups=0 inrows=54 outrows=10.800000000000001 children=98,
+COST context=11 group=34 stage=1 id=236 expression=67 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1546.7572265624999 local_cpu=0 groups=0 inrows=10.800000000000001 outrows=10.800000000000001 children=101,
+COST context=11 group=34 stage=1 id=246 expression=67 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1577.7259765624999 local_cpu=0 groups=0 inrows=10.800000000000001 outrows=10.800000000000001 children=107,
+COST context=11 group=34 stage=1 id=255 expression=67 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1332.3033984375002 local_cpu=0 groups=0 inrows=2.1600000000000001 outrows=2.1600000000000001 children=201,
+COST context=11 group=34 stage=1 id=262 expression=67 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=115.42353515625 local_cpu=0 groups=0 inrows=1.8 outrows=1.8 children=205,
+COST context=11 group=34 stage=1 id=267 expression=67 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=260.14775390625005 local_cpu=0 groups=0 inrows=1.8 outrows=1.8 children=210,
+COST context=11 group=34 stage=1 id=272 expression=67 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1337.2171484375001 local_cpu=0 groups=0 inrows=2.1600000000000001 outrows=2.1600000000000001 children=215,
+COST context=11 group=34 stage=1 id=275 expression=67 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=119.96767578124999 local_cpu=0 groups=0 inrows=1.8 outrows=1.8 children=220,
+COST context=11 group=34 stage=1 id=278 expression=67 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=264.66552734375 local_cpu=0 groups=0 inrows=1.8 outrows=1.8 children=225,
+COST context=12 group=45 stage=1 id=52 expression=60 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1368.9440429687502 local_cpu=21.600000000000001 groups=0 inrows=10.800000000000001 outrows=2.1600000000000001 children=51,
+COST context=12 group=45 stage=1 id=202 expression=60 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1330.0690429687502 local_cpu=21.600000000000001 groups=0 inrows=10.800000000000001 outrows=2.1600000000000001 children=138,
+COST context=12 group=45 stage=1 id=206 expression=60 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=113.561572265625 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=141,
+COST context=12 group=45 stage=1 id=211 expression=60 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=258.28579101562502 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=149,
+COST context=12 group=45 stage=1 id=216 expression=60 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1334.9827929687501 local_cpu=21.600000000000001 groups=0 inrows=10.800000000000001 outrows=2.1600000000000001 children=163,
+COST context=12 group=45 stage=1 id=221 expression=60 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=118.105712890625 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=178,
+COST context=12 group=45 stage=1 id=226 expression=60 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=262.80356445312498 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=194,
+COST context=12 group=45 stage=1 id=237 expression=71 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1332.2527734375001 local_cpu=0 groups=0 inrows=2.1600000000000001 outrows=2.1600000000000001 children=203,
+COST context=12 group=45 stage=1 id=247 expression=71 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=115.38134765625 local_cpu=0 groups=0 inrows=1.8 outrows=1.8 children=207,
+COST context=12 group=45 stage=1 id=256 expression=71 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=260.10556640625003 local_cpu=0 groups=0 inrows=1.8 outrows=1.8 children=212,
+COST context=12 group=45 stage=1 id=263 expression=71 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1337.1665234375 local_cpu=0 groups=0 inrows=2.1600000000000001 outrows=2.1600000000000001 children=217,
+COST context=12 group=45 stage=1 id=268 expression=71 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=119.92548828125 local_cpu=0 groups=0 inrows=1.8 outrows=1.8 children=222,
+COST context=12 group=45 stage=1 id=273 expression=71 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=264.62333984374999 local_cpu=0 groups=0 inrows=1.8 outrows=1.8 children=227,
+COST context=13 group=44 stage=1 id=51 expression=59 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=1336.4253906250001 local_cpu=12.4 groups=0 inrows=10.800000000000001 outrows=10.800000000000001 children=50,40,
+COST context=13 group=44 stage=1 id=118 expression=59 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=1334.4253906250001 local_cpu=12.4 groups=0 inrows=10.800000000000001 outrows=10.800000000000001 children=50,74,
+COST context=13 group=44 stage=1 id=122 expression=59 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=123.3376953125 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=81,74,
+COST context=13 group=44 stage=1 id=126 expression=59 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=124.0537109375 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=86,74,
+COST context=13 group=44 stage=1 id=130 expression=59 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=268.06191406250002 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=113,74,
+COST context=13 group=44 stage=1 id=134 expression=59 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=268.75156250000003 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=115,74,
+COST context=13 group=44 stage=1 id=138 expression=59 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=1297.5503906250001 local_cpu=12.4 groups=0 inrows=10.800000000000001 outrows=10.800000000000001 children=50,75,
+COST context=13 group=44 stage=1 id=141 expression=59 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=86.462695312500003 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=81,75,
+COST context=13 group=44 stage=1 id=145 expression=59 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=87.1787109375 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=86,75,
+COST context=13 group=44 stage=1 id=149 expression=59 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=231.18691406250002 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=113,75,
+COST context=13 group=44 stage=1 id=152 expression=59 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=231.87656250000001 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=115,75,
+COST context=13 group=44 stage=1 id=159 expression=59 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=1339.339140625 local_cpu=12.4 groups=0 inrows=10.800000000000001 outrows=10.800000000000001 children=50,74,
+COST context=13 group=44 stage=1 id=163 expression=59 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=1302.464140625 local_cpu=12.4 groups=0 inrows=10.800000000000001 outrows=10.800000000000001 children=50,75,
+COST context=13 group=44 stage=1 id=167 expression=59 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=127.1658203125 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=81,74,
+COST context=13 group=44 stage=1 id=171 expression=59 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=90.290820312500003 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=81,75,
+COST context=13 group=44 stage=1 id=175 expression=59 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=127.8818359375 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=86,74,
+COST context=13 group=44 stage=1 id=178 expression=59 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=91.0068359375 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=86,75,
+COST context=13 group=44 stage=1 id=181 expression=59 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=271.89003906250002 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=113,74,
+COST context=13 group=44 stage=1 id=184 expression=59 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=235.01503906250002 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=113,75,
+COST context=13 group=44 stage=1 id=189 expression=59 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=272.57968749999998 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=115,74,
+COST context=13 group=44 stage=1 id=194 expression=59 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=235.70468750000001 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=115,75,
+COST context=14 group=17 stage=1 id=50 expression=33 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1258.5703125 local_cpu=1080 groups=0 inrows=54 outrows=10.800000000000001 children=43,
+COST context=14 group=17 stage=1 id=81 expression=38 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=52.908984375000003 local_cpu=10.199999999999999 groups=0 inrows=9 outrows=9 children=41,54,
+COST context=14 group=17 stage=1 id=85 expression=33 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1258.5703125 local_cpu=1080 groups=0 inrows=54 outrows=10.800000000000001 children=43,
+COST context=14 group=17 stage=1 id=86 expression=38 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=53.625 local_cpu=10.199999999999999 groups=0 inrows=9 outrows=9 children=41,54,
+COST context=14 group=17 stage=1 id=113 expression=42 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=197.63320312500002 local_cpu=90 groups=0 inrows=9 outrows=9 children=89,
+COST context=14 group=17 stage=1 id=115 expression=42 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=198.32285156250001 local_cpu=90 groups=0 inrows=9 outrows=9 children=111,
+COST context=15 group=42 stage=1 id=57 expression=57 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=152.40141601562499 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=56,
+COST context=15 group=42 stage=1 id=186 expression=57 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=113.526416015625 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=136,
+COST context=15 group=42 stage=1 id=191 expression=57 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=222.24624023437502 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=143,
+COST context=15 group=42 stage=1 id=196 expression=57 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=118.070556640625 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=164,
+COST context=15 group=42 stage=1 id=199 expression=57 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=226.76401367187501 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=179,
+COST context=15 group=42 stage=1 id=209 expression=69 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=115.34619140625 local_cpu=0 groups=0 inrows=1.8 outrows=1.8 children=187,
+COST context=15 group=42 stage=1 id=214 expression=69 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=224.06601562500003 local_cpu=0 groups=0 inrows=1.8 outrows=1.8 children=192,
+COST context=15 group=42 stage=1 id=219 expression=69 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=119.89033203125 local_cpu=0 groups=0 inrows=1.8 outrows=1.8 children=197,
+COST context=15 group=42 stage=1 id=224 expression=69 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=228.58378906250002 local_cpu=0 groups=0 inrows=1.8 outrows=1.8 children=200,
+COST context=16 group=41 stage=1 id=56 expression=56 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=125.3025390625 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=55,40,
+COST context=16 group=41 stage=1 id=120 expression=56 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=123.3025390625 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=55,74,
+COST context=16 group=41 stage=1 id=124 expression=56 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=124.0185546875 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=90,74,
+COST context=16 group=41 stage=1 id=128 expression=56 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=232.02236328125002 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=114,74,
+COST context=16 group=41 stage=1 id=132 expression=56 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=232.71201171875001 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=116,74,
+COST context=16 group=41 stage=1 id=136 expression=56 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=86.427539062500003 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=55,75,
+COST context=16 group=41 stage=1 id=139 expression=56 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=87.1435546875 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=90,75,
+COST context=16 group=41 stage=1 id=143 expression=56 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=195.14736328125002 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=114,75,
+COST context=16 group=41 stage=1 id=147 expression=56 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=195.83701171875001 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=116,75,
+COST context=16 group=41 stage=1 id=154 expression=56 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=127.1306640625 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=55,74,
+COST context=16 group=41 stage=1 id=156 expression=56 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=90.255664062500003 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=55,75,
+COST context=16 group=41 stage=1 id=160 expression=56 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=127.8466796875 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=90,74,
+COST context=16 group=41 stage=1 id=164 expression=56 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=90.9716796875 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=90,75,
+COST context=16 group=41 stage=1 id=168 expression=56 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=235.85048828125002 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=114,74,
+COST context=16 group=41 stage=1 id=172 expression=56 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=198.97548828125002 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=114,75,
+COST context=16 group=41 stage=1 id=176 expression=56 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=236.54013671875001 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=116,74,
+COST context=16 group=41 stage=1 id=179 expression=56 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=199.66513671875001 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=116,75,
+COST context=17 group=40 stage=1 id=55 expression=55 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=52.908984375000003 local_cpu=10.199999999999999 groups=0 inrows=9 outrows=9 children=41,54,
+COST context=17 group=40 stage=1 id=82 expression=55 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=52.908984375000003 local_cpu=10.199999999999999 groups=0 inrows=9 outrows=9 children=41,54,
+COST context=17 group=40 stage=1 id=90 expression=55 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=53.625 local_cpu=10.199999999999999 groups=0 inrows=9 outrows=9 children=41,54,
+COST context=17 group=40 stage=1 id=114 expression=66 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=161.62880859375002 local_cpu=54 groups=0 inrows=9 outrows=9 children=93,
+COST context=17 group=40 stage=1 id=116 expression=66 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=162.31845703125001 local_cpu=54 groups=0 inrows=9 outrows=9 children=112,
+COST context=18 group=21 stage=1 id=54 expression=37 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=14.425781250000004 local_cpu=12.000000000000002 groups=0 inrows=1.2000000000000002 outrows=1.2000000000000002 children=53,
+COST context=18 group=21 stage=1 id=79 expression=37 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=14.425781250000004 local_cpu=12.000000000000002 groups=0 inrows=1.2000000000000002 outrows=1.2000000000000002 children=53,
+COST context=19 group=20 stage=1 id=53 expression=36 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=1.2128906250000002 local_cpu=0 groups=0 inrows=0 outrows=1.2000000000000002 children=
+COST context=19 group=20 stage=1 id=77 expression=36 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=1.2128906250000002 local_cpu=0 groups=0 inrows=0 outrows=1.2000000000000002 children=
+COST context=20 group=38 stage=1 id=60 expression=53 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1368.90185546875 local_cpu=21.600000000000001 groups=0 inrows=10.800000000000001 outrows=2.1600000000000001 children=59,
+COST context=20 group=38 stage=1 id=228 expression=53 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1330.02685546875 local_cpu=21.600000000000001 groups=0 inrows=10.800000000000001 outrows=2.1600000000000001 children=157,
+COST context=20 group=38 stage=1 id=238 expression=53 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=122.658251953125 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=161,
+COST context=20 group=38 stage=1 id=248 expression=53 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=267.38247070312502 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=169,
+COST context=20 group=38 stage=1 id=257 expression=53 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1334.9406054687502 local_cpu=21.600000000000001 groups=0 inrows=10.800000000000001 outrows=2.1600000000000001 children=185,
+COST context=20 group=38 stage=1 id=264 expression=53 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=127.202392578125 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=204,
+COST context=20 group=38 stage=1 id=269 expression=53 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=271.90024414062498 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=223,
+COST context=20 group=38 stage=1 id=276 expression=73 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1332.2105859374999 local_cpu=0 groups=0 inrows=2.1600000000000001 outrows=2.1600000000000001 children=229,
+COST context=20 group=38 stage=1 id=281 expression=73 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=124.47802734375 local_cpu=0 groups=0 inrows=1.8 outrows=1.8 children=239,
+COST context=20 group=38 stage=1 id=286 expression=73 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=269.20224609375003 local_cpu=0 groups=0 inrows=1.8 outrows=1.8 children=249,
+COST context=20 group=38 stage=1 id=292 expression=73 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1337.1243359375001 local_cpu=0 groups=0 inrows=2.1600000000000001 outrows=2.1600000000000001 children=258,
+COST context=20 group=38 stage=1 id=298 expression=73 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=129.02216796875001 local_cpu=0 groups=0 inrows=1.8 outrows=1.8 children=265,
+COST context=20 group=38 stage=1 id=304 expression=73 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=273.72001953124999 local_cpu=0 groups=0 inrows=1.8 outrows=1.8 children=270,
+COST context=21 group=37 stage=1 id=59 expression=52 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=1336.3832031249999 local_cpu=12.4 groups=0 inrows=10.800000000000001 outrows=10.800000000000001 children=58,40,
+COST context=21 group=37 stage=1 id=142 expression=52 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=1334.3832031249999 local_cpu=12.4 groups=0 inrows=10.800000000000001 outrows=10.800000000000001 children=58,74,
+COST context=21 group=37 stage=1 id=146 expression=52 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=132.43437500000002 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=123,74,
+COST context=21 group=37 stage=1 id=150 expression=52 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=133.150390625 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=127,74,
+COST context=21 group=37 stage=1 id=153 expression=52 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=277.15859375000002 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=131,74,
+COST context=21 group=37 stage=1 id=155 expression=52 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=277.84824218750003 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=135,74,
+COST context=21 group=37 stage=1 id=157 expression=52 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=1297.5082031249999 local_cpu=12.4 groups=0 inrows=10.800000000000001 outrows=10.800000000000001 children=58,75,
+COST context=21 group=37 stage=1 id=161 expression=52 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=95.559375000000003 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=123,75,
+COST context=21 group=37 stage=1 id=165 expression=52 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=96.275390625 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=127,75,
+COST context=21 group=37 stage=1 id=169 expression=52 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=240.28359375000002 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=131,75,
+COST context=21 group=37 stage=1 id=173 expression=52 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=240.97324218750001 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=135,75,
+COST context=21 group=37 stage=1 id=182 expression=52 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=1339.2969531250001 local_cpu=12.4 groups=0 inrows=10.800000000000001 outrows=10.800000000000001 children=58,74,
+COST context=21 group=37 stage=1 id=185 expression=52 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=1302.4219531250001 local_cpu=12.4 groups=0 inrows=10.800000000000001 outrows=10.800000000000001 children=58,75,
+COST context=21 group=37 stage=1 id=190 expression=52 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=136.26249999999999 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=123,74,
+COST context=21 group=37 stage=1 id=195 expression=52 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=99.387500000000003 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=123,75,
+COST context=21 group=37 stage=1 id=198 expression=52 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=136.978515625 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=127,74,
+COST context=21 group=37 stage=1 id=204 expression=52 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=100.103515625 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=127,75,
+COST context=21 group=37 stage=1 id=208 expression=52 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=280.98671875000002 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=131,74,
+COST context=21 group=37 stage=1 id=213 expression=52 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=244.11171875000002 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=131,75,
+COST context=21 group=37 stage=1 id=218 expression=52 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=281.67636718749998 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=135,74,
+COST context=21 group=37 stage=1 id=223 expression=52 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=244.80136718750001 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=135,75,
+COST context=22 group=36 stage=1 id=58 expression=51 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1258.5703125 local_cpu=1080 groups=0 inrows=54 outrows=10.800000000000001 children=43,
+COST context=22 group=36 stage=1 id=84 expression=51 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1258.5703125 local_cpu=1080 groups=0 inrows=54 outrows=10.800000000000001 children=43,
+COST context=22 group=36 stage=1 id=119 expression=62 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1269.528515625 local_cpu=0 groups=0 inrows=10.800000000000001 outrows=10.800000000000001 children=50,
+COST context=22 group=36 stage=1 id=123 expression=62 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=62.040820312500003 local_cpu=0 groups=0 inrows=9 outrows=9 children=81,
+COST context=22 group=36 stage=1 id=127 expression=62 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=62.7568359375 local_cpu=0 groups=0 inrows=9 outrows=9 children=86,
+COST context=22 group=36 stage=1 id=131 expression=62 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=206.76503906250002 local_cpu=0 groups=0 inrows=9 outrows=9 children=113,
+COST context=22 group=36 stage=1 id=135 expression=62 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=207.45468750000001 local_cpu=0 groups=0 inrows=9 outrows=9 children=115,
+COST context=23 group=18 stage=1 id=61 expression=34 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=1336.4253906250001 local_cpu=12.4 groups=0 inrows=10.800000000000001 outrows=10.800000000000001 children=50,40,
+COST context=23 group=18 stage=1 id=117 expression=34 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=1334.4253906250001 local_cpu=12.4 groups=0 inrows=10.800000000000001 outrows=10.800000000000001 children=50,74,
+COST context=23 group=18 stage=1 id=121 expression=34 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=123.3376953125 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=81,74,
+COST context=23 group=18 stage=1 id=125 expression=34 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=124.0537109375 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=86,74,
+COST context=23 group=18 stage=1 id=129 expression=34 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=268.06191406250002 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=113,74,
+COST context=23 group=18 stage=1 id=133 expression=34 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=268.75156250000003 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=115,74,
+COST context=23 group=18 stage=1 id=137 expression=34 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=1297.5503906250001 local_cpu=12.4 groups=0 inrows=10.800000000000001 outrows=10.800000000000001 children=50,75,
+COST context=23 group=18 stage=1 id=140 expression=34 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=86.462695312500003 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=81,75,
+COST context=23 group=18 stage=1 id=144 expression=34 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=87.1787109375 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=86,75,
+COST context=23 group=18 stage=1 id=148 expression=34 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=231.18691406250002 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=113,75,
+COST context=23 group=18 stage=1 id=151 expression=34 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=231.87656250000001 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=115,75,
+COST context=23 group=18 stage=1 id=158 expression=34 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=1339.339140625 local_cpu=12.4 groups=0 inrows=10.800000000000001 outrows=10.800000000000001 children=50,74,
+COST context=23 group=18 stage=1 id=162 expression=34 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=1302.464140625 local_cpu=12.4 groups=0 inrows=10.800000000000001 outrows=10.800000000000001 children=50,75,
+COST context=23 group=18 stage=1 id=166 expression=34 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=127.1658203125 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=81,74,
+COST context=23 group=18 stage=1 id=170 expression=34 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=90.290820312500003 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=81,75,
+COST context=23 group=18 stage=1 id=174 expression=34 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=127.8818359375 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=86,74,
+COST context=23 group=18 stage=1 id=177 expression=34 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=91.0068359375 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=86,75,
+COST context=23 group=18 stage=1 id=180 expression=34 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=271.89003906250002 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=113,74,
+COST context=23 group=18 stage=1 id=183 expression=34 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=235.01503906250002 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=113,75,
+COST context=23 group=18 stage=1 id=188 expression=34 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=272.57968749999998 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=115,74,
+COST context=23 group=18 stage=1 id=193 expression=34 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=235.70468750000001 local_cpu=10.6 groups=0 inrows=9 outrows=9 children=115,75,
+COST context=24 group=57 stage=1 id=62 expression=70 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1368.9440429687502 local_cpu=21.600000000000001 groups=0 inrows=10.800000000000001 outrows=2.1600000000000001 children=51,
+COST context=24 group=57 stage=1 id=203 expression=70 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1330.0690429687502 local_cpu=21.600000000000001 groups=0 inrows=10.800000000000001 outrows=2.1600000000000001 children=138,
+COST context=24 group=57 stage=1 id=207 expression=70 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=113.561572265625 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=141,
+COST context=24 group=57 stage=1 id=212 expression=70 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=258.28579101562502 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=149,
+COST context=24 group=57 stage=1 id=217 expression=70 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1334.9827929687501 local_cpu=21.600000000000001 groups=0 inrows=10.800000000000001 outrows=2.1600000000000001 children=163,
+COST context=24 group=57 stage=1 id=222 expression=70 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=118.105712890625 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=178,
+COST context=24 group=57 stage=1 id=227 expression=70 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=262.80356445312498 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=194,
+COST context=25 group=55 stage=1 id=63 expression=68 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=152.40141601562499 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=56,
+COST context=25 group=55 stage=1 id=187 expression=68 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=113.526416015625 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=136,
+COST context=25 group=55 stage=1 id=192 expression=68 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=222.24624023437502 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=143,
+COST context=25 group=55 stage=1 id=197 expression=68 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=118.070556640625 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=164,
+COST context=25 group=55 stage=1 id=200 expression=68 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=226.76401367187501 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=179,
+COST context=26 group=59 stage=1 id=64 expression=72 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1368.90185546875 local_cpu=21.600000000000001 groups=0 inrows=10.800000000000001 outrows=2.1600000000000001 children=59,
+COST context=26 group=59 stage=1 id=229 expression=72 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1330.02685546875 local_cpu=21.600000000000001 groups=0 inrows=10.800000000000001 outrows=2.1600000000000001 children=157,
+COST context=26 group=59 stage=1 id=239 expression=72 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=122.658251953125 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=161,
+COST context=26 group=59 stage=1 id=249 expression=72 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=267.38247070312502 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=169,
+COST context=26 group=59 stage=1 id=258 expression=72 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1334.9406054687502 local_cpu=21.600000000000001 groups=0 inrows=10.800000000000001 outrows=2.1600000000000001 children=185,
+COST context=26 group=59 stage=1 id=265 expression=72 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=127.202392578125 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=204,
+COST context=26 group=59 stage=1 id=270 expression=72 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=271.90024414062498 local_cpu=18 groups=0 inrows=9 outrows=1.8 children=223,
+COST context=27 group=12 stage=1 id=65 expression=28 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=40.09375 local_cpu=24 groups=0 inrows=8 outrows=1.6000000000000001 children=38,
+COST context=27 group=12 stage=1 id=69 expression=28 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=40.09375 local_cpu=24 groups=0 inrows=8 outrows=1.6000000000000001 children=38,
+COST context=27 group=12 stage=1 id=71 expression=30 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=41.703125 local_cpu=0 groups=0 inrows=1.6000000000000001 outrows=1.6000000000000001 children=39,
+COST context=27 group=12 stage=1 id=73 expression=30 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=3.21875 local_cpu=0 groups=0 inrows=1.6000000000000001 outrows=1.6000000000000001 children=66,
+COST context=28 group=25 stage=1 id=89 expression=41 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=98.538720703125009 local_cpu=10.199999999999999 groups=0 inrows=9 outrows=9 children=88,87,
+COST context=28 group=25 stage=1 id=105 expression=41 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=98.538720703125009 local_cpu=10.199999999999999 groups=0 inrows=9 outrows=9 children=88,87,
+COST context=28 group=25 stage=1 id=111 expression=41 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=99.228369140625006 local_cpu=10.199999999999999 groups=0 inrows=9 outrows=9 children=88,87,
+COST context=29 group=24 stage=1 id=87 expression=40 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=24.038671875000006 local_cpu=8.4000000000000021 groups=0 inrows=1.2000000000000002 outrows=1.2000000000000002 children=54,
+COST context=29 group=24 stage=1 id=95 expression=40 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=24.038671875000006 local_cpu=8.4000000000000021 groups=0 inrows=1.2000000000000002 outrows=1.2000000000000002 children=54,
+COST context=30 group=23 stage=1 id=88 expression=39 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=45.0703125 local_cpu=27 groups=0 inrows=9 outrows=9 children=41,
+COST context=30 group=23 stage=1 id=99 expression=39 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=45.0703125 local_cpu=27 groups=0 inrows=9 outrows=9 children=41,
+COST context=31 group=50 stage=1 id=93 expression=65 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=98.538720703125009 local_cpu=10.199999999999999 groups=0 inrows=9 outrows=9 children=92,91,
+COST context=31 group=50 stage=1 id=106 expression=65 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=98.538720703125009 local_cpu=10.199999999999999 groups=0 inrows=9 outrows=9 children=92,91,
+COST context=31 group=50 stage=1 id=112 expression=65 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=99.228369140625006 local_cpu=10.199999999999999 groups=0 inrows=9 outrows=9 children=92,91,
+COST context=32 group=49 stage=1 id=91 expression=64 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=24.038671875000006 local_cpu=8.4000000000000021 groups=0 inrows=1.2000000000000002 outrows=1.2000000000000002 children=54,
+COST context=32 group=49 stage=1 id=96 expression=64 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=24.038671875000006 local_cpu=8.4000000000000021 groups=0 inrows=1.2000000000000002 outrows=1.2000000000000002 children=54,
+COST context=33 group=48 stage=1 id=92 expression=63 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=45.0703125 local_cpu=27 groups=0 inrows=9 outrows=9 children=41,
+COST context=33 group=48 stage=1 id=100 expression=63 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=45.0703125 local_cpu=27 groups=0 inrows=9 outrows=9 children=41,
+COST context=43 group=86 stage=1 id=326 expression=99 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=187.64008789062498 local_cpu=0 groups=0 inrows=1 outrows=1 children=325,
+COST context=43 group=86 stage=1 id=539 expression=99 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=148.76508789062501 local_cpu=0 groups=0 inrows=1 outrows=1 children=511,
+COST context=43 group=86 stage=1 id=542 expression=99 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=257.48491210937499 local_cpu=0 groups=0 inrows=1 outrows=1 children=514,
+COST context=44 group=85 stage=1 id=325 expression=98 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=187.64008789062498 local_cpu=14.4 groups=1 inrows=1.8 outrows=1 children=324,
+COST context=44 group=85 stage=1 id=511 expression=98 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=148.76508789062501 local_cpu=14.4 groups=1 inrows=1.8 outrows=1 children=339,
+COST context=44 group=85 stage=1 id=514 expression=98 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=257.48491210937499 local_cpu=14.4 groups=1 inrows=1.8 outrows=1 children=399,
+COST context=45 group=84 stage=1 id=324 expression=97 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=170.42075195312498 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=57,
+COST context=45 group=84 stage=1 id=339 expression=97 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=131.54575195312501 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=186,
+COST context=45 group=84 stage=1 id=399 expression=97 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=240.26557617187501 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=191,
+COST context=45 group=84 stage=1 id=449 expression=97 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=136.08989257812499 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=196,
+COST context=45 group=84 stage=1 id=470 expression=97 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=244.78334960937499 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=199,
+COST context=46 group=30 stage=1 id=329 expression=45 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1787.0139475118019 local_cpu=0 groups=0 inrows=9.2366868794455375 outrows=9.2366868794455375 children=328,
+COST context=46 group=30 stage=1 id=553 expression=45 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1748.0941232930518 local_cpu=0 groups=0 inrows=9.2366868794455375 outrows=9.2366868794455375 children=525,
+COST context=46 group=30 stage=1 id=555 expression=45 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=148.76508789062501 local_cpu=0 groups=0 inrows=1 outrows=1 children=535,
+COST context=46 group=30 stage=1 id=559 expression=45 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1371.5076940621302 local_cpu=0 groups=0 inrows=1.7850696977767757 outrows=1.7850696977767757 children=540,
+COST context=46 group=30 stage=1 id=563 expression=45 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=257.48491210937499 local_cpu=0 groups=0 inrows=1 outrows=1 children=543,
+COST context=47 group=29 stage=1 id=328 expression=44 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1787.0139475118019 local_cpu=84.505250131720132 groups=9.2366868794455375 inrows=10.563156266465016 outrows=9.2366868794455375 children=327,
+COST context=47 group=29 stage=1 id=525 expression=44 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1748.0941232930518 local_cpu=84.505250131720132 groups=9.2366868794455375 inrows=10.563156266465016 outrows=9.2366868794455375 children=343,
+COST context=47 group=29 stage=1 id=535 expression=44 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=148.76508789062501 local_cpu=14.4 groups=1 inrows=1.8 outrows=1 children=347,
+COST context=47 group=29 stage=1 id=540 expression=44 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1371.5076940621302 local_cpu=16.168683913060569 groups=1.7850696977767757 inrows=2.0210854891325711 outrows=1.7850696977767757 children=349,
+COST context=47 group=29 stage=1 id=543 expression=44 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=257.48491210937499 local_cpu=14.4 groups=1 inrows=1.8 outrows=1 children=407,
+COST context=48 group=28 stage=1 id=327 expression=43 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1682.5953828289651 local_cpu=86.400000000000006 groups=10.563156266465016 inrows=10.800000000000001 outrows=10.563156266465016 children=45,
+COST context=48 group=28 stage=1 id=341 expression=43 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1643.7203828289651 local_cpu=86.400000000000006 groups=10.563156266465016 inrows=10.800000000000001 outrows=10.563156266465016 children=101,
+COST context=48 group=28 stage=1 id=343 expression=74 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1643.6755586102149 local_cpu=86.400000000000006 groups=10.563156266465016 inrows=10.800000000000001 outrows=10.563156266465016 children=103,
+COST context=48 group=28 stage=1 id=345 expression=77 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1351.5533315828827 local_cpu=17.280000000000001 groups=2.0210854891325711 inrows=2.1600000000000001 outrows=2.0210854891325711 children=202,
+COST context=48 group=28 stage=1 id=347 expression=76 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=131.54575195312501 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=186,
+COST context=48 group=28 stage=1 id=349 expression=75 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1351.5111440828825 local_cpu=17.280000000000001 groups=2.0210854891325711 inrows=2.1600000000000001 outrows=2.0210854891325711 children=228,
+COST context=48 group=28 stage=1 id=401 expression=43 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1674.6891328289651 local_cpu=86.400000000000006 groups=10.563156266465016 inrows=10.800000000000001 outrows=10.563156266465016 children=107,
+COST context=48 group=28 stage=1 id=403 expression=74 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1674.6443086102149 local_cpu=86.400000000000006 groups=10.563156266465016 inrows=10.800000000000001 outrows=10.563156266465016 children=109,
+COST context=48 group=28 stage=1 id=405 expression=77 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=131.58090820312501 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=206,
+COST context=48 group=28 stage=1 id=407 expression=76 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=240.26557617187501 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=191,
+COST context=48 group=28 stage=1 id=409 expression=75 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=140.67758789062501 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=238,
+COST context=48 group=28 stage=1 id=450 expression=43 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1351.6044839266326 local_cpu=17.280000000000001 groups=2.0210854891325711 inrows=2.1600000000000001 outrows=2.0210854891325711 children=201,
+COST context=48 group=28 stage=1 id=452 expression=74 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1353.7876870516327 local_cpu=17.280000000000001 groups=2.0210854891325711 inrows=2.1600000000000001 outrows=2.0210854891325711 children=255,
+COST context=48 group=28 stage=1 id=454 expression=77 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=276.30512695312501 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=211,
+COST context=48 group=28 stage=1 id=455 expression=76 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=136.08989257812499 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=196,
+COST context=48 group=28 stage=1 id=456 expression=75 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=285.40180664062501 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=248,
+COST context=48 group=28 stage=1 id=471 expression=43 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=131.62353515625 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=205,
+COST context=48 group=28 stage=1 id=472 expression=74 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=133.44287109375 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=262,
+COST context=48 group=28 stage=1 id=473 expression=77 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1356.4670815828827 local_cpu=17.280000000000001 groups=2.0210854891325711 inrows=2.1600000000000001 outrows=2.0210854891325711 children=216,
+COST context=48 group=28 stage=1 id=474 expression=76 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=244.78334960937499 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=199,
+COST context=48 group=28 stage=1 id=475 expression=75 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1356.4248940828827 local_cpu=17.280000000000001 groups=2.0210854891325711 inrows=2.1600000000000001 outrows=2.0210854891325711 children=257,
+COST context=48 group=28 stage=1 id=485 expression=43 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=276.34775390625003 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=210,
+COST context=48 group=28 stage=1 id=486 expression=74 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=278.16708984375003 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=267,
+COST context=48 group=28 stage=1 id=487 expression=77 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=136.12504882812499 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=221,
+COST context=48 group=28 stage=1 id=488 expression=75 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=145.22172851562499 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=264,
+COST context=48 group=28 stage=1 id=495 expression=43 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1356.5182339266325 local_cpu=17.280000000000001 groups=2.0210854891325711 inrows=2.1600000000000001 outrows=2.0210854891325711 children=215,
+COST context=48 group=28 stage=1 id=496 expression=74 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1358.7014370516326 local_cpu=17.280000000000001 groups=2.0210854891325711 inrows=2.1600000000000001 outrows=2.0210854891325711 children=272,
+COST context=48 group=28 stage=1 id=497 expression=77 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=280.82290039062497 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=226,
+COST context=48 group=28 stage=1 id=498 expression=75 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=289.91958007812497 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=269,
+COST context=48 group=28 stage=1 id=505 expression=43 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=136.16767578125001 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=220,
+COST context=48 group=28 stage=1 id=506 expression=74 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=137.98701171874998 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=275,
+COST context=48 group=28 stage=1 id=508 expression=43 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=280.86552734374999 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=225,
+COST context=48 group=28 stage=1 id=509 expression=74 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=282.68486328124999 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=278,
+COST context=49 group=69 stage=1 id=332 expression=82 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1410.4248815621304 local_cpu=0 groups=0 inrows=1.7850696977767757 outrows=1.7850696977767757 children=331,
+COST context=49 group=69 stage=1 id=546 expression=82 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=148.76508789062501 local_cpu=0 groups=0 inrows=1 outrows=1 children=515,
+COST context=49 group=69 stage=1 id=549 expression=82 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1371.5076940621302 local_cpu=0 groups=0 inrows=1.7850696977767757 outrows=1.7850696977767757 children=523,
+COST context=49 group=69 stage=1 id=551 expression=82 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=257.48491210937499 local_cpu=0 groups=0 inrows=1 outrows=1 children=529,
+COST context=50 group=68 stage=1 id=331 expression=81 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1410.4248815621304 local_cpu=16.168683913060569 groups=1.7850696977767757 inrows=2.0210854891325711 outrows=1.7850696977767757 children=330,
+COST context=50 group=68 stage=1 id=515 expression=81 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=148.76508789062501 local_cpu=14.4 groups=1 inrows=1.8 outrows=1 children=353,
+COST context=50 group=68 stage=1 id=523 expression=81 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1371.5076940621302 local_cpu=16.168683913060569 groups=1.7850696977767757 inrows=2.0210854891325711 outrows=1.7850696977767757 children=355,
+COST context=50 group=68 stage=1 id=529 expression=81 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=257.48491210937499 local_cpu=14.4 groups=1 inrows=1.8 outrows=1 children=413,
+COST context=51 group=67 stage=1 id=330 expression=80 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1390.4283315828827 local_cpu=17.280000000000001 groups=2.0210854891325711 inrows=2.1600000000000001 outrows=2.0210854891325711 children=52,
+COST context=51 group=67 stage=1 id=351 expression=80 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1351.5533315828827 local_cpu=17.280000000000001 groups=2.0210854891325711 inrows=2.1600000000000001 outrows=2.0210854891325711 children=202,
+COST context=51 group=67 stage=1 id=353 expression=125 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=131.54575195312501 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=186,
+COST context=51 group=67 stage=1 id=355 expression=124 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1351.5111440828825 local_cpu=17.280000000000001 groups=2.0210854891325711 inrows=2.1600000000000001 outrows=2.0210854891325711 children=228,
+COST context=51 group=67 stage=1 id=411 expression=80 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=131.58090820312501 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=206,
+COST context=51 group=67 stage=1 id=413 expression=125 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=240.26557617187501 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=191,
+COST context=51 group=67 stage=1 id=415 expression=124 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=140.67758789062501 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=238,
+COST context=51 group=67 stage=1 id=457 expression=80 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=276.30512695312501 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=211,
+COST context=51 group=67 stage=1 id=458 expression=125 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=136.08989257812499 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=196,
+COST context=51 group=67 stage=1 id=459 expression=124 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=285.40180664062501 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=248,
+COST context=51 group=67 stage=1 id=476 expression=80 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1356.4670815828827 local_cpu=17.280000000000001 groups=2.0210854891325711 inrows=2.1600000000000001 outrows=2.0210854891325711 children=216,
+COST context=51 group=67 stage=1 id=477 expression=125 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=244.78334960937499 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=199,
+COST context=51 group=67 stage=1 id=478 expression=124 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1356.4248940828827 local_cpu=17.280000000000001 groups=2.0210854891325711 inrows=2.1600000000000001 outrows=2.0210854891325711 children=257,
+COST context=51 group=67 stage=1 id=489 expression=80 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=136.12504882812499 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=221,
+COST context=51 group=67 stage=1 id=490 expression=124 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=145.22172851562499 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=264,
+COST context=51 group=67 stage=1 id=499 expression=80 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=280.82290039062497 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=226,
+COST context=51 group=67 stage=1 id=500 expression=124 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=289.91958007812497 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=269,
+COST context=52 group=73 stage=1 id=335 expression=86 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1786.9691232930518 local_cpu=0 groups=0 inrows=9.2366868794455375 outrows=9.2366868794455375 children=334,
+COST context=52 group=73 stage=1 id=554 expression=86 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1748.0941232930518 local_cpu=0 groups=0 inrows=9.2366868794455375 outrows=9.2366868794455375 children=527,
+COST context=52 group=73 stage=1 id=556 expression=86 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=148.76508789062501 local_cpu=0 groups=0 inrows=1 outrows=1 children=537,
+COST context=52 group=73 stage=1 id=560 expression=86 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1371.5076940621302 local_cpu=0 groups=0 inrows=1.7850696977767757 outrows=1.7850696977767757 children=541,
+COST context=52 group=73 stage=1 id=564 expression=86 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=257.48491210937499 local_cpu=0 groups=0 inrows=1 outrows=1 children=544,
+COST context=53 group=72 stage=1 id=334 expression=85 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1786.9691232930518 local_cpu=84.505250131720132 groups=9.2366868794455375 inrows=10.563156266465016 outrows=9.2366868794455375 children=333,
+COST context=53 group=72 stage=1 id=527 expression=85 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1748.0941232930518 local_cpu=84.505250131720132 groups=9.2366868794455375 inrows=10.563156266465016 outrows=9.2366868794455375 children=357,
+COST context=53 group=72 stage=1 id=537 expression=85 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=148.76508789062501 local_cpu=14.4 groups=1 inrows=1.8 outrows=1 children=361,
+COST context=53 group=72 stage=1 id=541 expression=85 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1371.5076940621302 local_cpu=16.168683913060569 groups=1.7850696977767757 inrows=2.0210854891325711 outrows=1.7850696977767757 children=363,
+COST context=53 group=72 stage=1 id=544 expression=85 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=257.48491210937499 local_cpu=14.4 groups=1 inrows=1.8 outrows=1 children=421,
+COST context=54 group=71 stage=1 id=333 expression=84 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1682.5505586102149 local_cpu=86.400000000000006 groups=10.563156266465016 inrows=10.800000000000001 outrows=10.563156266465016 children=49,
+COST context=54 group=71 stage=1 id=357 expression=84 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1643.6755586102149 local_cpu=86.400000000000006 groups=10.563156266465016 inrows=10.800000000000001 outrows=10.563156266465016 children=103,
+COST context=54 group=71 stage=1 id=359 expression=128 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1351.5533315828827 local_cpu=17.280000000000001 groups=2.0210854891325711 inrows=2.1600000000000001 outrows=2.0210854891325711 children=202,
+COST context=54 group=71 stage=1 id=361 expression=127 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=131.54575195312501 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=186,
+COST context=54 group=71 stage=1 id=363 expression=126 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1351.5111440828825 local_cpu=17.280000000000001 groups=2.0210854891325711 inrows=2.1600000000000001 outrows=2.0210854891325711 children=228,
+COST context=54 group=71 stage=1 id=417 expression=84 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1674.6443086102149 local_cpu=86.400000000000006 groups=10.563156266465016 inrows=10.800000000000001 outrows=10.563156266465016 children=109,
+COST context=54 group=71 stage=1 id=419 expression=128 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=131.58090820312501 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=206,
+COST context=54 group=71 stage=1 id=421 expression=127 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=240.26557617187501 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=191,
+COST context=54 group=71 stage=1 id=423 expression=126 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=140.67758789062501 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=238,
+COST context=54 group=71 stage=1 id=460 expression=84 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1353.7876870516327 local_cpu=17.280000000000001 groups=2.0210854891325711 inrows=2.1600000000000001 outrows=2.0210854891325711 children=255,
+COST context=54 group=71 stage=1 id=462 expression=128 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=276.30512695312501 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=211,
+COST context=54 group=71 stage=1 id=463 expression=127 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=136.08989257812499 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=196,
+COST context=54 group=71 stage=1 id=464 expression=126 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=285.40180664062501 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=248,
+COST context=54 group=71 stage=1 id=479 expression=84 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=133.44287109375 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=262,
+COST context=54 group=71 stage=1 id=480 expression=128 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1356.4670815828827 local_cpu=17.280000000000001 groups=2.0210854891325711 inrows=2.1600000000000001 outrows=2.0210854891325711 children=216,
+COST context=54 group=71 stage=1 id=481 expression=127 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=244.78334960937499 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=199,
+COST context=54 group=71 stage=1 id=482 expression=126 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1356.4248940828827 local_cpu=17.280000000000001 groups=2.0210854891325711 inrows=2.1600000000000001 outrows=2.0210854891325711 children=257,
+COST context=54 group=71 stage=1 id=491 expression=84 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=278.16708984375003 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=267,
+COST context=54 group=71 stage=1 id=492 expression=128 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=136.12504882812499 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=221,
+COST context=54 group=71 stage=1 id=493 expression=126 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=145.22172851562499 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=264,
+COST context=54 group=71 stage=1 id=501 expression=84 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1358.7014370516326 local_cpu=17.280000000000001 groups=2.0210854891325711 inrows=2.1600000000000001 outrows=2.0210854891325711 children=272,
+COST context=54 group=71 stage=1 id=502 expression=128 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=280.82290039062497 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=226,
+COST context=54 group=71 stage=1 id=503 expression=126 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=289.91958007812497 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=269,
+COST context=54 group=71 stage=1 id=507 expression=84 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=137.98701171874998 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=275,
+COST context=54 group=71 stage=1 id=510 expression=84 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=282.68486328124999 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=278,
+COST context=55 group=105 stage=1 id=338 expression=118 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1410.3826940621302 local_cpu=0 groups=0 inrows=1.7850696977767757 outrows=1.7850696977767757 children=337,
+COST context=55 group=105 stage=1 id=547 expression=118 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=148.76508789062501 local_cpu=0 groups=0 inrows=1 outrows=1 children=517,
+COST context=55 group=105 stage=1 id=550 expression=118 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1371.5076940621302 local_cpu=0 groups=0 inrows=1.7850696977767757 outrows=1.7850696977767757 children=524,
+COST context=55 group=105 stage=1 id=552 expression=118 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=257.48491210937499 local_cpu=0 groups=0 inrows=1 outrows=1 children=530,
+COST context=56 group=104 stage=1 id=337 expression=117 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1410.3826940621302 local_cpu=16.168683913060569 groups=1.7850696977767757 inrows=2.0210854891325711 outrows=1.7850696977767757 children=336,
+COST context=56 group=104 stage=1 id=517 expression=117 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=148.76508789062501 local_cpu=14.4 groups=1 inrows=1.8 outrows=1 children=365,
+COST context=56 group=104 stage=1 id=524 expression=117 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1371.5076940621302 local_cpu=16.168683913060569 groups=1.7850696977767757 inrows=2.0210854891325711 outrows=1.7850696977767757 children=367,
+COST context=56 group=104 stage=1 id=530 expression=117 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=257.48491210937499 local_cpu=14.4 groups=1 inrows=1.8 outrows=1 children=425,
+COST context=57 group=103 stage=1 id=336 expression=116 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1390.3861440828825 local_cpu=17.280000000000001 groups=2.0210854891325711 inrows=2.1600000000000001 outrows=2.0210854891325711 children=60,
+COST context=57 group=103 stage=1 id=365 expression=129 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=131.54575195312501 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=186,
+COST context=57 group=103 stage=1 id=367 expression=116 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1351.5111440828825 local_cpu=17.280000000000001 groups=2.0210854891325711 inrows=2.1600000000000001 outrows=2.0210854891325711 children=228,
+COST context=57 group=103 stage=1 id=425 expression=129 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=240.26557617187501 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=191,
+COST context=57 group=103 stage=1 id=427 expression=116 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=140.67758789062501 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=238,
+COST context=57 group=103 stage=1 id=465 expression=129 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=136.08989257812499 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=196,
+COST context=57 group=103 stage=1 id=466 expression=116 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=285.40180664062501 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=248,
+COST context=57 group=103 stage=1 id=483 expression=129 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=244.78334960937499 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=199,
+COST context=57 group=103 stage=1 id=484 expression=116 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1356.4248940828827 local_cpu=17.280000000000001 groups=2.0210854891325711 inrows=2.1600000000000001 outrows=2.0210854891325711 children=257,
+COST context=57 group=103 stage=1 id=494 expression=116 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=145.22172851562499 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=264,
+COST context=57 group=103 stage=1 id=504 expression=116 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=289.91958007812497 local_cpu=14.4 groups=1.8 inrows=1.8 outrows=1.8 children=269,
+╭─ Order By ──────────────────────────────╮
+│ Order By: supplier_cnt, p_brand,        │
+│           p_type, p_size                │
+│ ~1 row                                  │
+╰────────────────────┬────────────────────╯
+╭─ Projection ───────┴────────────────────╮
+│ Expressions: p_brand, p_type, p_size,   │
+│              supplier_cnt               │
+│ ~1 row                                  │
+╰────────────────────┬────────────────────╯
+╭─ Aggregate ────────┴────────────────────╮
+│ Groups: p_brand, p_type, p_size         │
+│ Expressions: count(DISTINCT ps_suppkey) │
+│ ~1 row                                  │
+╰────────────────────┬────────────────────╯
+╭─ Filter ───────────┴────────────────────╮
+│ Expressions: NOT SUBQUERY               │
+│ ~1 row                                  │
+╰────────────────────┬────────────────────╯
+╭─ Comparison Join ──┴────────────────────╮
+│ Join Type: MARK                         │
+│ Conditions: ps_suppkey = #[55.0]        │
+│ ~9 rows                                 │
+╰────────────────────┬────────────────────╯
+                     ├──────────────────────────────────────────────────────────────────────────────────────────────────────╮
+╭─ Comparison Join ──┴────────────────────╮                                                             ╭─ Projection ──────┴──────────────────╮
+│ Join Type: INNER                        │                                                             │ Expressions: s_suppkey               │
+│ Conditions: ps_partkey = p_partkey      │                                                             │ ~1 row                               │
+│ ~9 rows                                 │                                                             ╰───────────────────┬──────────────────╯
+╰────────────────────┬────────────────────╯                                                             ╭─ Filter ──────────┴──────────────────╮
+                     ├───────────────────────────────────────────────────╮                              │ ~1 row                               │
+╭─ Seq Scan ─────────┴────────────────────╮  ╭─ Filter ──────────────────┴───────────────────────────╮  ╰───────────────────┬──────────────────╯
+│ Table: memory.main.partsupp             │  │ Expressions:                                          │  ╭─ Seq Scan ────────┴──────────────────╮
+│ Type: Sequential Scan                   │  │ p_size IN (49, 14, 23, 45, 19, 3, 36, 9)              │  │ Filters:                             │
+│ ~9 rows                                 │  │ ~1 row                                                │  │ s_comment ~~ '%Customer%Complaints%' │
+╰─────────────────────────────────────────╯  ╰───────────────────────────┬───────────────────────────╯  │ Table: memory.main.supplier          │
+                                             ╭─ Seq Scan ────────────────┴───────────────────────────╮  │ Type: Sequential Scan                │
+                                             │ Filters:                                              │  │ ~1 row                               │
+                                             │ p_brand != 'Brand#45',                                │  ╰──────────────────────────────────────╯
+                                             │ NOT prefix(p_type, 'MEDIUM POLISHED'),                │
+                                             │ optional: (p_size IN (3, 9, 14, 19, 23, 36, 45, 49))  │
+                                             │ Table: memory.main.part                               │
+                                             │ Type: Sequential Scan                                 │
+                                             │ ~1 row                                                │
+                                             ╰───────────────────────────────────────────────────────╯
+
+ROOT_CACHE 1253 91

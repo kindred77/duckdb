@@ -1,0 +1,20 @@
+import json,os,re,sys,subprocess
+from pathlib import Path
+os.sched_setaffinity(0,sorted(os.sched_getaffinity(0))[:2])
+root=Path.cwd();base=root/'.superpowers/sdd/gporca_alignment_a5_a6_plan';w=base/'property_fragment_lifetime_v1';v=w/'independent_validation';out=w/'final_checks'
+sys.path.insert(0,str(root/'dev_docs/new_optimizer/acceptance'))
+from source_identity import source_fingerprints,digest
+assert json.loads((w/'final_build/build_result.json').read_text())['returncode']==0
+before=json.loads((v/'source_manifest.json').read_text());source=source_fingerprints(root);diff=[p for p in set(before)|set(source) if before.get(p)!=source.get(p)];assert diff==['test/optimizer/cbo_native_rules.cpp'],diff
+prior=json.loads((v/'runtime_manifest.json').read_text());runtime={p:digest(p) for p in prior};runtime_diff=[p for p in runtime if runtime[p]!=prior[p]];assert runtime_diff==['build/reldebug/test/extension/duckdb_tests.duckdb_extension'],runtime_diff
+original=json.loads((base/'aggregate_ranking_v1/original_work_before_publication.json').read_text())
+def verify():
+ assert source_fingerprints(root)==source
+ assert all(digest(p)==h for p,h in runtime.items())
+ assert all(digest(p)==h for p,h in original.items())
+verify()
+for name,data in [('source_manifest',source),('runtime_manifest',runtime),('epoch_delta',{'source':diff,'runtime':runtime_diff,'production_source_and_other9runtime_unchanged':True})]: (out/(name+'.json')).write_text(json.dumps(data,indent=2,sort_keys=True)+'\n')
+focused=out/'focused';focused.mkdir();pattern='[cbo_filter_locality],[cbo_fragments],[cbo_application_dependencies],[cbo_filter_search_progress],[cbo_a58_statistics_dependency]';status=subprocess.run(['python3',str(base/'filter_memo_locality_v1/guarded_tests.py'),str(focused),pattern],stdout=(focused/'driver.log').open('w'),stderr=subprocess.STDOUT).returncode
+record=json.loads((focused/'tests_result.json').read_text());assert not record['thermal_abort'];assert status==0
+raw=re.sub(r'\x1b\[[0-9;]*m','',(focused/'tests.log').read_text());summary=re.findall(r'ran tests: [^\n]+',raw)[-1];verify()
+result={'source_count':len(source),'runtime_count':len(runtime),'returncode':status,'focused':summary,'test_only_source_delta':diff,'runtime_delta':runtime_diff,'production_source_and_other9runtime_unchanged':True,'source_runtime_identity_stable':True,'original_work_preserved':len(original),'full_cbo_and_public_configs_epoch':'independent_validation before test-only conservative-inference expectation refinement; no production change'};(out/'complete.json').write_text(json.dumps(result,indent=2)+'\n');print(json.dumps(result))

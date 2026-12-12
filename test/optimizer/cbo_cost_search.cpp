@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "test_exception_matcher.hpp"
 #include "duckdb/optimizer/cbo/cost_model.hpp"
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
 
@@ -962,4 +963,57 @@ TEST_CASE("CBO grouped MARK memory adds nonspillable counters to hash state", "[
 	input.can_spill_while_scanning = false;
 	input.operation = CostOperation::NESTED_LOOP_JOIN;
 	REQUIRE_THROWS(model.GetLowerBound(input, {}));
+}
+
+TEST_CASE("CBO native DISTINCT replay reads retain child cost execution scaling and input validity",
+          "[cbo][cbo_cost_search][cbo_distinct_reads]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput input;
+	input.operation = CostOperation::HASH_AGGREGATE;
+	input.inputs = {CostRows(100)};
+	input.output = CostRows(3);
+	input.groups = 3;
+	input.group_state_bytes = 24;
+	input.executions = 3;
+	CostEstimate child;
+	child.read_bytes = 17;
+	child.total = 7;
+	child.startup = 2;
+	auto baseline = model.Estimate(input, resources, {child});
+	input.distinct_inputs = {{20, 20, 16, false, false}, {10, 10, 4, false, false}};
+	auto replay = model.Estimate(input, resources, {child});
+	CHECK(replay.read_bytes - baseline.read_bytes == Approx(1080));
+	CHECK(replay.total - baseline.total == Approx(1080.0 / 4096));
+	CHECK(replay.startup - baseline.startup == Approx(1080.0 / 4096));
+	CHECK(replay.cpu_work == baseline.cpu_work);
+	CHECK(replay.child_cost == baseline.child_cost);
+	CHECK(replay.peak_memory_bytes == baseline.peak_memory_bytes);
+	CHECK(replay.write_bytes == baseline.write_bytes);
+	CHECK(model.GetLowerBound(input, resources).read_bytes == Approx(replay.read_bytes - child.read_bytes));
+	input.distinct_inputs[0].has_unknown_rows = true;
+	CHECK(model.Estimate(input, resources, {child}).statistics_unknown);
+	for (auto invalid : {std::numeric_limits<double>::quiet_NaN(), -1.0, std::numeric_limits<double>::infinity()}) {
+		auto wrong = input;
+		wrong.distinct_inputs[0].width_bytes = invalid;
+		CHECK_THROWS_MATCHES(model.Estimate(wrong, resources, {child}), std::exception,
+		                     ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("non-negative finite")));
+	}
+	{
+		auto wrong = input;
+		wrong.distinct_inputs[0].global_rows = 19;
+		CHECK_THROWS_MATCHES(model.Estimate(wrong, resources, {child}), std::exception,
+		                     ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("explicit host scope")));
+		wrong.distinct_inputs[0] = CostRows(101);
+		CHECK_THROWS_MATCHES(model.Estimate(wrong, resources, {child}), std::exception,
+		                     ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("exceeds its input")));
+	}
+	{
+		auto many = input;
+		many.distinct_inputs.assign(100001, CostRelation {0, 0, 8, false, false});
+		CHECK(model.GetLowerBound(many, resources).feasible);
+	}
+	input.operation = CostOperation::FILTER;
+	CHECK_THROWS_MATCHES(model.Estimate(input, resources, {child}), std::exception,
+	                     ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("hash aggregate inputs")));
 }

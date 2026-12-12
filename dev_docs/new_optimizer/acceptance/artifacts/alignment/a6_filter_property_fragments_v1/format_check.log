@@ -1,0 +1,5 @@
+Checking files listed in .superpowers/sdd/gporca_alignment_a5_a6_plan/filter_property_calls_v1/format_files.txt
+src/optimizer/cbo/native_filter_properties.cpp
+src/include/duckdb/optimizer/cbo/native_filter_properties.hpp
+test/optimizer/cbo_native_rules.cpp
+Passed format-check

@@ -1,0 +1,14 @@
+{
+  "head": "927582381b5eb957040d08d06865d863d2b62022",
+  "sources": {
+    "src/optimizer/cbo/native_filter_properties.cpp": "4a1cae26ba2e7d2a3bbd662c3b6f65bac09afa4df058dfd452c42d3128792ed1",
+    "src/include/duckdb/optimizer/cbo/native_filter_properties.hpp": "873e8e58db5232bc0235a29c908c7c6f74b53deba2321892adcf0cb2d04e77c1",
+    "test/optimizer/cbo_native_rules.cpp": "a170a0da12494a4c6d6ad5e1be9debd686ce4cf2832d03425718b86efde09d59"
+  },
+  "source_scope": "sources are RED-era pending mapped preparation including bounded test; parent_sources are the committed base before the independent cache slice",
+  "parent_sources": {
+    "src/optimizer/cbo/native_filter_properties.cpp": "5821c0ee3206475e057efcc7b2eaee6f4c07eed06262520c6100a0fe06baf03e",
+    "src/include/duckdb/optimizer/cbo/native_filter_properties.hpp": "9582c5a67c844800657235679b3961ea3bc57005899564279dacefa15215734e",
+    "test/optimizer/cbo_native_rules.cpp": "d6ee88e88c05d09bcb3987bd6830597a7f46cd2c10fe6e335e94936a52bad9a1"
+  }
+}

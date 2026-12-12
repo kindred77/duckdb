@@ -992,6 +992,13 @@ struct NativePhysicalCandidateProvider::State {
 						    NativeCandidateAdd(MaxValue(0.0, cost.extra_cpu_work - cost.inputs[0].local_rows), rows);
 					}
 					auto table = distinct_info->table_map.at(index);
+					CostRelation replay {rows, rows, 0, cost.inputs[0].has_unknown_rows, false};
+					for (auto &type : data.grouped_aggregate_data[table]->group_types) {
+						replay.width_bytes = NativeCandidateAdd(
+						    replay.width_bytes, NativeStatisticsView::EstimateTypeWidth(type, replay.has_variable_width,
+						                                                                [&]() { work.Step(); }));
+					}
+					cost.distinct_inputs.push_back(replay);
 					if (!priced.insert(table).second) {
 						continue;
 					}
@@ -1356,6 +1363,7 @@ struct NativePhysicalCandidateProvider::State {
 		cost.memory_check_deferred = false;
 		cost.fixed_memory_bytes = 0;
 		cost.aggregate_memory_bytes.reset();
+		cost.distinct_inputs.clear();
 		cost.allocated_groups = 0;
 		cost.group_state_bytes = 0;
 		cost.can_spill = false;

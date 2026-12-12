@@ -1,0 +1,314 @@
+diff --git a/src/include/duckdb/optimizer/cbo/native_filter_properties.hpp b/src/include/duckdb/optimizer/cbo/native_filter_properties.hpp
+index 95aa4e2ff1e..b57ba217722 100644
+--- a/src/include/duckdb/optimizer/cbo/native_filter_properties.hpp
++++ b/src/include/duckdb/optimizer/cbo/native_filter_properties.hpp
+@@ -11,6 +11,7 @@ class BoundColumnRefExpression;
+ class NativeFilterProperties {
+ public:
+ 	NativeFilterProperties(Optimizer &optimizer, const Memo &memo, SearchBudget &budget);
++	//! Append an exact query-local input identity after completing all dependencies.
+ 	bool AppendDependencyKey(GroupId group, vector<idx_t> &key);
+ 	bool IsRewriteSafe(GroupId group);
+ 	//! Availability of the same native pruning hint is not a row constraint.
+@@ -20,7 +21,11 @@ public:
+ 	                              vector<unique_ptr<Expression>> &result);
+ 
+ private:
++	struct DependencyKeyHash {
++		idx_t operator()(const vector<idx_t> &key) const;
++	};
+ 	void Refresh();
++	bool BuildDependencyKey(GroupId group, vector<idx_t> &key);
+ 	optional_ptr<NativeRuleFragment> GetExpressionFragment(GroupId group, GroupExpressionId expression);
+ 	bool FindInputFilter(GroupId group, const Expression &filter, idx_t depth, bool hint);
+ 	bool IsRewriteSafe(GroupId group, idx_t depth);
+@@ -33,6 +38,8 @@ private:
+ 	SearchBudget &budget;
+ 	idx_t version = DConstants::INVALID_INDEX;
+ 	unordered_map<idx_t, unordered_map<idx_t, unique_ptr<NativeRuleFragment>>> fragments;
++	unordered_map<idx_t, idx_t> dependency_ids;
++	unordered_map<vector<idx_t>, idx_t, DependencyKeyHash> dependency_keys;
+ 	unordered_map<idx_t, bool> safe;
+ 	unordered_map<idx_t, unordered_map<idx_t, vector<unique_ptr<Expression>>>> guarantees;
+ 	unordered_set<idx_t> visiting;
+diff --git a/src/optimizer/cbo/native_filter_properties.cpp b/src/optimizer/cbo/native_filter_properties.cpp
+index 73c7ed08cc8..c309ccc2db1 100644
+--- a/src/optimizer/cbo/native_filter_properties.cpp
++++ b/src/optimizer/cbo/native_filter_properties.cpp
+@@ -1,3 +1,4 @@
++#include "duckdb/common/types/hash.hpp"
+ #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
+ #include "duckdb/optimizer/filter_pushdown.hpp"
+ #include "duckdb/optimizer/filter_implication.hpp"
+@@ -19,6 +20,7 @@ NativeFilterProperties::NativeFilterProperties(Optimizer &optimizer_p, const Mem
+ void NativeFilterProperties::Refresh() {
+ 	if (version != memo.GetVersion()) {
+ 		fragments.clear();
++		dependency_ids.clear();
+ 		safe.clear();
+ 		guarantees.clear();
+ 		visiting.clear();
+@@ -26,8 +28,40 @@ void NativeFilterProperties::Refresh() {
+ 	}
+ }
+ 
++idx_t NativeFilterProperties::DependencyKeyHash::operator()(const vector<idx_t> &key) const {
++	hash_t hash = 0;
++	for (auto value : key) {
++		hash = CombineHash(hash, value);
++	}
++	return hash;
++}
++
+ bool NativeFilterProperties::AppendDependencyKey(GroupId group, vector<idx_t> &key) {
+ 	Refresh();
++	if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
++		return false;
++	}
++	auto found = dependency_ids.find(group.index);
++	if (found == dependency_ids.end()) {
++		vector<idx_t> dependency;
++		if (!BuildDependencyKey(group, dependency)) {
++			return false;
++		}
++		auto existing = dependency_keys.find(dependency);
++		idx_t id;
++		if (existing == dependency_keys.end()) {
++			id = dependency_keys.size();
++			dependency_keys.emplace(std::move(dependency), id);
++		} else {
++			id = existing->second;
++		}
++		found = dependency_ids.emplace(group.index, id).first;
++	}
++	key.insert(key.end(), {group.index, found->second});
++	return true;
++}
++
++bool NativeFilterProperties::BuildDependencyKey(GroupId group, vector<idx_t> &key) {
+ 	vector<GroupId> pending {group};
+ 	unordered_set<idx_t> seen;
+ 	while (!pending.empty()) {
+diff --git a/src/optimizer/pushdown/pushdown_filter.cpp b/src/optimizer/pushdown/pushdown_filter.cpp
+index c3f6b261f67..7698133812d 100644
+--- a/src/optimizer/pushdown/pushdown_filter.cpp
++++ b/src/optimizer/pushdown/pushdown_filter.cpp
+@@ -1,3 +1,4 @@
++#include "duckdb/planner/expression/expression_barrier.hpp"
+ #include "duckdb/optimizer/filter_pushdown.hpp"
+ #include "duckdb/planner/operator/logical_empty_result.hpp"
+ #include "duckdb/planner/operator/logical_filter.hpp"
+@@ -11,7 +12,18 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownFilter(unique_ptr<LogicalOpe
+ 	auto &filter = op->Cast<LogicalFilter>();
+ 	if (filter.HasProjectionMap()) {
+ 		if (!filter.expressions.empty()) {
+-			return FinishPushdown(std::move(op));
++			for (auto &expression : filter.expressions) {
++				if (expression->CanThrow() || expression->IsVolatile() || ExpressionBarrier::Contains(*expression)) {
++					return FinishPushdown(std::move(op));
++				}
++			}
++			auto predicates = make_uniq<LogicalFilter>();
++			predicates->expressions = std::move(filter.expressions);
++			predicates->children.push_back(std::move(filter.children[0]));
++			if (filter.has_estimated_cardinality) {
++				predicates->SetEstimatedCardinality(filter.estimated_cardinality);
++			}
++			filter.children[0] = std::move(predicates);
+ 		}
+ 		vector<unique_ptr<Expression>> remain_expressions;
+ 		for (idx_t i = 0; i < filters.size(); i++) {
+@@ -23,6 +35,10 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownFilter(unique_ptr<LogicalOpe
+ 		}
+ 		// Preserve the output layout and the evaluation boundary of unsafe predicates.
+ 		RewriteChild(*op, 0);
++		if (filter.GetColumnBindings() == filter.children[0]->GetColumnBindings()) {
++			auto child = std::move(filter.children[0]);
++			op = std::move(child);
++		}
+ 		return AddLogicalFilter(std::move(op), std::move(remain_expressions));
+ 	}
+ 	// filter: gather the filters and remove the filter from the set of operations
+diff --git a/test/optimizer/cbo_native_rules.cpp b/test/optimizer/cbo_native_rules.cpp
+index 6ae32759c8a..f0ade34b929 100644
+--- a/test/optimizer/cbo_native_rules.cpp
++++ b/test/optimizer/cbo_native_rules.cpp
+@@ -5863,7 +5863,39 @@ TEST_CASE(
+ 	auto original = memo.GetOriginalOutputBindings(root);
+ 	BoundColumnRefExpression key(LogicalType::INTEGER, original[0]);
+ 	vector<idx_t> before;
++	auto dependency_start = budget.GetConsumedWork();
+ 	REQUIRE(properties.AppendDependencyKey(root, before));
++	const auto cold_dependency_work = budget.GetConsumedWork() - dependency_start;
++	REQUIRE(cold_dependency_work > 4);
++	vector<idx_t> cached_dependency;
++	dependency_start = budget.GetConsumedWork();
++	REQUIRE(properties.AppendDependencyKey(root, cached_dependency));
++	CHECK(cached_dependency == before);
++	CHECK(budget.GetConsumedWork() - dependency_start <= 4);
++	Parser unrelated_parser(*con.context);
++	unrelated_parser.ParseQuery("SELECT 117");
++	Planner unrelated_planner(*con.context);
++	unrelated_planner.CreatePlan(std::move(unrelated_parser.statements[0]));
++	memo.InsertLogicalPlan(std::move(unrelated_planner.plan));
++	vector<idx_t> unchanged_dependency;
++	REQUIRE(properties.AppendDependencyKey(root, unchanged_dependency));
++	CHECK(unchanged_dependency == before);
++	for (auto mode : {SearchBudget::WorkScope::LimitMode::THROW, SearchBudget::WorkScope::LimitMode::STOP_SEARCH}) {
++		NativeFilterProperties limited_keys(optimizer, memo, budget);
++		vector<idx_t> prefix {91, 92};
++		{
++			SearchBudget::WorkScope scope(budget, 2, mode);
++			if (mode == SearchBudget::WorkScope::LimitMode::THROW) {
++				CHECK_THROWS_AS(limited_keys.AppendDependencyKey(root, prefix), SearchBudget::WorkLimitReached);
++			} else {
++				CHECK_FALSE(limited_keys.AppendDependencyKey(root, prefix));
++			}
++		}
++		CHECK(prefix == vector<idx_t> {91, 92});
++		REQUIRE(limited_keys.AppendDependencyKey(root, prefix));
++		CHECK(prefix[0] == 91);
++		CHECK(prefix[1] == 92);
++	}
+ 	{
+ 		SearchBudget::WorkScope scope(budget, 1);
+ 		CHECK_THROWS_AS(properties.IsRewriteSafe(root), SearchBudget::WorkLimitReached);
+diff --git a/test/optimizer/filter_pushdown_join_projection.cpp b/test/optimizer/filter_pushdown_join_projection.cpp
+index 93e041b1967..8c50c11864f 100644
+--- a/test/optimizer/filter_pushdown_join_projection.cpp
++++ b/test/optimizer/filter_pushdown_join_projection.cpp
+@@ -1,3 +1,5 @@
++#include "duckdb/planner/expression/expression_barrier.hpp"
++#include "duckdb/planner/operator/logical_filter.hpp"
+ #include "catch.hpp"
+ 
+ #include "duckdb.hpp"
+@@ -55,3 +57,128 @@ TEST_CASE("Inner join pushdown preserves projected columns when the join disappe
+ 	REQUIRE(row->GetValue(1, 0) == Value::INTEGER(1));
+ 	REQUIRE(row->GetValue(2, 0) == Value::INTEGER(3));
+ }
++
++TEST_CASE("Mapped pure filters retain native pushdown and exact output layout",
++          "[optimizer][filter_pushdown][mapped_filter]") {
++	const auto mode = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3), idx_t(4), idx_t(5), idx_t(6));
++	CAPTURE(mode);
++	DuckDB db;
++	Connection con(db);
++	con.Query("SET threads=1; CREATE TABLE mapped_l(k INTEGER,s VARCHAR COLLATE NOCASE); "
++	          "INSERT INTO mapped_l VALUES (1,'1'),(1,'1'),(2,'2'),(NULL,NULL); "
++	          "CREATE TABLE mapped_r(k INTEGER); INSERT INTO mapped_r VALUES(1),(1),(2),(NULL); "
++	          "CREATE SEQUENCE mapped_filter_calls")
++	    ->ThrowIfError();
++	con.BeginTransaction();
++	string predicate = "l.k=r.k AND l.k<3";
++	if (mode == 2) {
++		predicate += " AND CAST(l.s AS INTEGER)>0";
++	} else if (mode == 3) {
++		predicate += " AND nextval('mapped_filter_calls')>0";
++	} else if (mode == 4) {
++		predicate += " AND FALSE";
++	}
++	Parser parser(*con.context);
++	parser.ParseQuery(string("SELECT ") + (mode == 1 ? "count(*)" : "l.k,l.s,r.k") +
++	                  " FROM mapped_l l,mapped_r r WHERE " + predicate);
++	Planner planner(*con.context);
++	planner.CreatePlan(std::move(parser.statements[0]));
++	auto find_filter = [](unique_ptr<LogicalOperator> &root) -> reference<unique_ptr<LogicalOperator>> {
++		reference<unique_ptr<LogicalOperator>> slot = root;
++		while (slot.get()->type != LogicalOperatorType::LOGICAL_FILTER) {
++			REQUIRE(slot.get()->children.size() == 1);
++			slot = slot.get()->children[0];
++		}
++		return slot;
++	};
++	auto source = find_filter(planner.plan);
++	auto &filter = source.get()->Cast<LogicalFilter>();
++	filter.project_none = mode == 1;
++	if (!filter.project_none) {
++		filter.projection_map = {ProjectionIndex(1), ProjectionIndex(0), ProjectionIndex(1)};
++	}
++	if (mode == 6) {
++		filter.projection_map = {ProjectionIndex(0), ProjectionIndex(1), ProjectionIndex(2)};
++	}
++	if (mode == 5) {
++		filter.expressions[0] = ExpressionBarrier::Wrap(std::move(filter.expressions[0]));
++	}
++	filter.ResolveOperatorTypes();
++	const auto bindings = filter.GetColumnBindings();
++	const auto types = filter.types;
++	auto plan = mode == 1 ? std::move(planner.plan) : std::move(source.get());
++	plan->ResolveOperatorTypes();
++	auto original = plan->Copy(*con.context);
++	original->ResolveOperatorTypes();
++	Optimizer optimizer(*planner.binder, *con.context);
++	FilterPushdown pushdown(optimizer);
++	auto target = find_filter(plan);
++	target.get() = pushdown.Rewrite(std::move(target.get()));
++	plan->ResolveOperatorTypes();
++	CHECK(target.get()->GetColumnBindings() == bindings);
++	REQUIRE(target.get()->types.size() == types.size());
++	for (idx_t i = 0; i < types.size(); i++) {
++		CHECK(target.get()->types[i].EqualsIncludingCollation(types[i]));
++	}
++	idx_t crosses = 0;
++	idx_t joins = 0;
++	vector<reference<LogicalOperator>> pending {*plan};
++	while (!pending.empty()) {
++		auto &node = pending.back().get();
++		pending.pop_back();
++		crosses += node.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
++		joins += node.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
++		for (auto &child : node.children) {
++			pending.push_back(*child);
++		}
++	}
++	CHECK(crosses == (mode == 2 || mode == 3 || mode == 5 ? 1 : 0));
++	CHECK(joins == (mode == 0 || mode == 1 || mode == 6 ? 1 : 0));
++	if (mode == 6) {
++		CHECK(target.get()->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
++	}
++	con.Query("SET enable_optimizer=false")->ThrowIfError();
++	auto expected = con.Query(make_uniq<LogicalPlanStatement>(std::move(original)));
++	expected->ThrowIfError();
++	int64_t calls = 0;
++	if (mode == 3) {
++		auto value = con.Query("SELECT currval('mapped_filter_calls')");
++		value->ThrowIfError();
++		calls = value->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>();
++		REQUIRE(calls > 0);
++	}
++	auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
++	actual->ThrowIfError();
++	REQUIRE(actual->GetTypes() == expected->GetTypes());
++	REQUIRE(actual->RowCount() == expected->RowCount());
++	CHECK(actual->RowCount() == (mode == 1 ? 1 : mode == 4 ? 0 : 5));
++	auto actual_rows = actual->Collection().GetRows();
++	auto expected_rows = expected->Collection().GetRows();
++	vector<bool> matched(expected->RowCount(), false);
++	for (idx_t row = 0; row < actual->RowCount(); row++) {
++		bool found = false;
++		for (idx_t expected_row = 0; expected_row < expected->RowCount(); expected_row++) {
++			if (matched[expected_row]) {
++				continue;
++			}
++			bool equal = true;
++			for (idx_t column = 0; column < actual->ColumnCount(); column++) {
++				equal = equal && Value::NotDistinctFrom(actual_rows.GetValue(column, row),
++				                                        expected_rows.GetValue(column, expected_row));
++			}
++			if (equal) {
++				matched[expected_row] = found = true;
++				break;
++			}
++		}
++		CHECK(found);
++	}
++	if (mode == 1) {
++		CHECK(actual_rows.GetValue(0, 0) == Value::BIGINT(5));
++	} else if (mode == 3) {
++		auto value = con.Query("SELECT currval('mapped_filter_calls')");
++		value->ThrowIfError();
++		CHECK(value->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(2 * calls));
++	}
++	con.Rollback();
++}

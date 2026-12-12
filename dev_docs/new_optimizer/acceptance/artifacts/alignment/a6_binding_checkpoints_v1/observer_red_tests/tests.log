@@ -1,0 +1,85 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_application_dependencies]'], workers=1, retry=0, max_retries=0, batch_size=5, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO application completion is not published on generation or insertion failure
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:2081
+    [90m2078[0m  CHECK(memo.GetExpressionCount() == expressions);
+    [90m2079[0m  CHECK(search.GetCandidateRecords().empty());
+    [90m2080[0m  fail = false;
+  [31m>[0m [90m2081[0m  REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+    [90m2082[0m  CHECK(calls == 2);
+    [90m2083[0m  REQUIRE(search.GetCandidateRecords().size() == 1);
+    [90m2084[0m  REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+search.ApplyRule(head, id) == NativeRuleResult::COMPLETED
+{"exception_type":"INTERNAL","exception_message":"Memo child output boundary mismatch","stack_trace_pointers":"97072868779357;97072868779480;97072868795733;97072845835252;97072880677325;97072880678488;97072881022609;133368178895559;133368188251210;133368188396115;133368188479953;133368188537071;133368188539422;133368188542198;133368034342737;97072872675778;97072872677346;97072873431491;97072875371286;97072875373557;97072875383868;97072875002912;97072874998872;97072875025861;97072875028286;97072875046592;97072875047102;97072875047266;97072847804993;97072847865946;97072847871848;97072847874134;97072847880456;97072847739417;133375717450186;133375717450379;97072847740901"}
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:2081
+    [90m2078[0m  CHECK(memo.GetExpressionCount() == expressions);
+    [90m2079[0m  CHECK(search.GetCandidateRecords().empty());
+    [90m2080[0m  fail = false;
+  [31m>[0m [90m2081[0m  REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+    [90m2082[0m  CHECK(calls == 2);
+    [90m2083[0m  REQUIRE(search.GetCandidateRecords().size() == 1);
+    [90m2084[0m  REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+search.ApplyRule(head, id) == NativeRuleResult::COMPLETED
+{"exception_type":"INTERNAL","exception_message":"Memo child output boundary mismatch","stack_trace_pointers":"97072868779357;97072868779480;97072868795733;97072845835252;97072880677325;97072880678488;97072881022609;133368178895559;133368188251210;133368188396115;133368188479953;133368188537071;133368188539422;133368188542198;133368034342737;97072872675778;97072872677346;97072873431491;97072875371286;97072875373557;97072875383868;97072875002912;97072874998872;97072875025861;97072875028286;97072875046592;97072875047102;97072875047266;97072847804993;97072847865946;97072847871848;97072847874134;97072847880456;97072847739417;133375717450186;133375717450379;97072847740901"}
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:2081
+    [90m2078[0m  CHECK(memo.GetExpressionCount() == expressions);
+    [90m2079[0m  CHECK(search.GetCandidateRecords().empty());
+    [90m2080[0m  fail = false;
+  [31m>[0m [90m2081[0m  REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+    [90m2082[0m  CHECK(calls == 2);
+    [90m2083[0m  REQUIRE(search.GetCandidateRecords().size() == 1);
+    [90m2084[0m  REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+search.ApplyRule(head, id) == NativeRuleResult::COMPLETED
+{"exception_type":"INTERNAL","exception_message":"Memo child output boundary mismatch","stack_trace_pointers":"97072868779357;97072868779480;97072868795733;97072845835252;97072880677325;97072880678488;97072881022609;133368178895559;133368188251210;133368188396115;133368188479953;133368188537071;133368188539422;133368188542198;133368034342737;97072872675778;97072872677346;97072873431491;97072875371286;97072875373557;97072875383868;97072875002912;97072874998872;97072875025861;97072875028286;97072875046592;97072875047102;97072875047266;97072847804993;97072847865946;97072847871848;97072847874134;97072847880456;97072847739417;133375717450186;133375717450379;97072847740901"}
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO binding read observers cannot modify the Memo or publish stale bindings
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:2123
+    [90m2120[0m  MemoBinding binding {GroupId(91), GroupExpressionId(92), 93, {}};
+    [90m2121[0m  {
+    [90m2122[0m      SearchBudget::WorkScope scope(budget, 8);
+  [31m>[0m [90m2123[0m      REQUIRE_THROWS_WITH(cursor.Next(binding), Catch::Contains("Memo changed during native rule matching"));
+    [90m2124[0m  }
+    [90m2125[0m  CHECK(binding.group == GroupId(91));
+    [90m2126[0m  CHECK(binding.expression == GroupExpressionId(92));
+cursor.Next(binding), Catch::Contains("Memo changed during native rule matching")
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:2123
+    [90m2120[0m  MemoBinding binding {GroupId(91), GroupExpressionId(92), 93, {}};
+    [90m2121[0m  {
+    [90m2122[0m      SearchBudget::WorkScope scope(budget, 8);
+  [31m>[0m [90m2123[0m      REQUIRE_THROWS_WITH(cursor.Next(binding), Catch::Contains("Memo changed during native rule matching"));
+    [90m2124[0m  }
+    [90m2125[0m  CHECK(binding.group == GroupId(91));
+    [90m2126[0m  CHECK(binding.expression == GroupExpressionId(92));
+cursor.Next(binding), Catch::Contains("Memo changed during native rule matching")
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:2123
+    [90m2120[0m  MemoBinding binding {GroupId(91), GroupExpressionId(92), 93, {}};
+    [90m2121[0m  {
+    [90m2122[0m      SearchBudget::WorkScope scope(budget, 8);
+  [31m>[0m [90m2123[0m      REQUIRE_THROWS_WITH(cursor.Next(binding), Catch::Contains("Memo changed during native rule matching"));
+    [90m2124[0m  }
+    [90m2125[0m  CHECK(binding.group == GroupId(91));
+    [90m2126[0m  CHECK(binding.expression == GroupExpressionId(92));
+"Unknown exception" contains: "Memo changed during native rule matching"
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 6):
+
+[0/5] (0%): CBO filter rule application checkpoints avoid rematching unchanged dependencies
+[1/5] (20%): CBO filter rule application checkpoints avoid rematching unchanged dependencies took 0.024s
+[2/5] (40%): CBO application dependencies revisit failed matches and new opaque input facts took 0.041s
+[3/5] (60%): CBO application prechecks preserve new binding progress under outer local limits took 0.049s
+[4/5] (80%): CBO application completion is not published on generation or insertion failure took 0.190s
+[5/5] (100%): CBO binding read observers cannot modify the Memo or publish stale bindings took 0.063s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO application completion is not published on generation or insertion failure","cpp:duckdb_tests:CBO application dependencies revisit failed matches and new opaque input facts","cpp:duckdb_tests:CBO application prechecks preserve new binding progress under outer local limits","cpp:duckdb_tests:CBO binding read observers cannot modify the Memo or publish stale bindings","cpp:duckdb_tests:CBO filter rule application checkpoints avoid rematching unchanged dependencies"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 3 passed, 2 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO application completion is not published on generation or insertion failure","cpp:duckdb_tests:CBO binding read observers cannot modify the Memo or publish stale bindings"'

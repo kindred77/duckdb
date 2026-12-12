@@ -1,0 +1,28 @@
+{
+  "parent_head": "ad3888927c376db2ab752a4703a7e2e7c223739e",
+  "source_count": 20535,
+  "runtime_count": 10,
+  "owned_sources": {
+    "src/include/duckdb/optimizer/cbo/native_filter_properties.hpp": "fdcc4d5e5658d6e19efff1258d40c06f520ca03586e57395b675443b8b6a9e73",
+    "src/optimizer/cbo/native_filter_properties.cpp": "debd9d636c9f5a579a4538004d8efaf709ecd66014cc1022d30c08a06e0cde95",
+    "test/optimizer/cbo_native_rules.cpp": "ac83e11b1af29bbd5be847b40733c414e1786397c522a3d6cd8cf7dcbb9b7d4f"
+  },
+  "source_runtime_identity_stable": true,
+  "final_test_epoch": {
+    "source_count": 20535,
+    "runtime_count": 10,
+    "returncode": 0,
+    "focused": "ran tests: 29 passed, 0 skipped in 8s",
+    "test_only_source_delta": [
+      "test/optimizer/cbo_native_rules.cpp"
+    ],
+    "runtime_delta": [
+      "build/reldebug/test/extension/duckdb_tests.duckdb_extension"
+    ],
+    "production_source_and_other9runtime_unchanged": true,
+    "source_runtime_identity_stable": true,
+    "original_work_preserved": 290,
+    "full_cbo_and_public_configs_epoch": "independent_validation before test-only conservative-inference expectation refinement; no production change"
+  },
+  "original_work_preserved": 290
+}

@@ -1,0 +1,54 @@
+import json,shutil,subprocess,sys,difflib
+from pathlib import Path
+root=Path.cwd();base=root/'.superpowers/sdd/gporca_alignment_a5_a6_plan';work=base/'root_dispatch_v1';val=work/'independent_validation';layout=base/'layout_application_v1'
+sys.path.insert(0,str(root/'dev_docs/new_optimizer/acceptance'))
+from source_identity import source_fingerprints,digest
+complete=json.loads((val/'complete.json').read_text());results=complete['results'];assert all(item['returncode']==0 for name,item in results.items() if name not in ['distinct','avg'])
+assert source_fingerprints(root)==json.loads((val/'source_manifest.json').read_text())
+original=json.loads((base/'aggregate_ranking_v1/original_work_before_publication.json').read_text());assert all(digest(p)==h for p,h in original.items())
+archive=root/'dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_exploration_reuse_v1';archive.mkdir()
+def copy_folder(src,dst):
+ for p in src.rglob('*'):
+  if p.is_file():
+   target=dst/p.relative_to(src);target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(p,target)
+for name in ['red_build','red_tests','green_build','green_tests','closure','independent_build','independent_validation']:copy_folder(work/name,archive/name)
+for name in ['red_build','red_tests','green_build','green_tests']:copy_folder(layout/name,archive/'layout_application'/name)
+for name in ['plan.md','comparison.json','publication_format_files.txt','validate.py','package.py']:
+ shutil.copyfile(work/name,archive/(name+'.txt' if name.endswith('.py') else name))
+for label,name in [('graph_before','graph_diagnosis/before'),('graph_after_layout','graph_diagnosis/after'),('graph_compile','graph_diagnosis/compile'),('jobs','job_profile/closure'),('jobs_compile','job_profile/compile')]:copy_folder(layout/name,archive/'diagnostic'/label)
+for name in ['probe.cpp','optimizer.cpp','memo_search.cpp','build.py','run.py','build_command.json','probe.disabled.json']:
+ src=layout/'job_profile'/name;target=archive/'diagnostic'/(name+'.txt' if name.endswith(('.py','.cpp')) else name);target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(src,target)
+for name in ['setup.sql','query.sql']:shutil.copyfile(base/'search_progress_v1'/name,archive/'diagnostic'/name)
+source='src/optimizer/cbo/statistics_provider.cpp';before=subprocess.check_output(['git','show','HEAD:'+source],text=True);after=(work/'pending_join/0.original').read_text();(archive/'diagnostic/pending_join_metadata.patch.txt').write_text(''.join(difflib.unified_diff(before.splitlines(True),after.splitlines(True),fromfile='a/'+source,tofile='b/'+source)))
+comparison=json.loads((work/'comparison.json').read_text());identity={'parent_head':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'source_count':complete['source_count'],'runtime_count':complete['runtime_count'],'owned_sources':{p:digest(p) for p in (work/'publication_format_files.txt').read_text().splitlines()},'original_work_preserved':len(original),'source_runtime_identity_stable':True}
+(archive/'identity.json').write_text(json.dumps(identity,indent=2)+'\n')
+result={'scope':'Reuse complete application readsets for BINDING_LAYOUTS and immutable root dispatch by exact (operator type, arity) in one stage enabled mask. No numeric/time local cache use; no candidate/rule/quota/cost changes.','red':{'layout_application':'7PASS1FAIL,3 failed checks: unchanged MATCH5->10,unrelated20vs5,warmwork7vs<=6. New member/local progress/failure controls pass.','root_dispatch':'0PASS1FAIL: warmCONTEXT140 vs65rule registry. Exact matched callback count/local bypass/stage disable-reenable controls already pass.'},'validation':results,'comparison_with_pending_join_metadata':comparison,'identity':identity,'limitations':['Pending JOIN metadata remains unfinished; with that metadata complete Q16 closure still851281work above unchanged300000 quota.','Independent acceptance parks JOIN3paths byte-exact. Runtime identity does not include restored pending sources after publication.','The diagnostic job_profile source embeds the older private MemoSearch::State before the new dispatch field; do not link/reuse that diagnostic executable against the later library.','Full Tasks8-10/A5/A6 family/rule/entry/old-code exit, framework/product/resource/parallel/cancel/rebind/recovery, empirical cost/peak/heldout, clean committed-tree and final-review gates remain open.']}
+(archive/'result.json').write_text(json.dumps(result,indent=2)+'\n')
+doc=root/'dev_docs/new_optimizer/gporca_alignment_a6_exploration_reuse.md';assert not doc.exists();full=results['full_cbo']['summary'][0];focused=results['focused']['summary'][0]
+doc.write_text(f'''# 布局规则完成记录与根匹配复用
+
+本切片减少探索中的重复匹配和规则分派，完整 Task 8–10、A5/A6 继续开放。见[验收证据](acceptance/artifacts/alignment/a6_exploration_reuse_v1/result.json)。
+
+## 原因与实现
+
+原完整规则应用检查点只用于过滤性质规则。BINDING_LAYOUTS 已声明不读取不透明孩子的表达式或估计，但仍在无关 Memo 变化后重复匹配同一批布局绑定。现将相同的完整匹配读集检查点扩展到布局规则，保留失败分支、原始组/别名槽及活动成员顺序；新成员、变化的别名、阶段重置、错误和取消仍按已有路径恢复。数值和时间局部额度、规则绑定/工作限制均不发布整次应用完成记录。
+
+另一个开销来自 ExpressionExplorationJob：每次恢复都扫描当前启用的全部规则，而根匹配只依赖冻结规则的逻辑算子类型和孩子数量。现在按精确的类型与孩子数量复用当前阶段的匹配规则序列，保留原规则顺序。冷扫描仍边扫描边调度，只在完整成功后发布；任何数值/时间局部作用域都走原扫描路径。阶段、启用掩码或实现语义变化通过既有 Clear 清除匹配序列。
+
+这些改动不改原生规则、候选准入、SQL 语义、生产预算、统计和成本。MemoSearch 的私有 State 增加了字段；历史包含旧 State 定义的诊断覆盖程序必须重编译，不能混用新动态库。
+
+## 验证与边界
+
+- 布局检查点的实际 RED 为三处工作量/匹配检查；扩展夹具同时保留失败匹配后的新成员、外部局部停止、生成/插入失败及中断恢复。
+- 根分派的实际 RED 使用65条真实注册规则：第二个相同形态仍消耗140个CONTEXT单位。匹配回调次数、局部绕过以及阶段禁用/重新启用控制保留。
+- 独立定向：**{focused}**；六份公共SQL默认及五种配置通过。
+- 独立完整CBO：**{full}**。原DISTINCT/AVG失败及失败后未执行部分按证据保留。
+- 最终独立批的{complete['source_count']}项源码、{complete['runtime_count']}项运行输入稳定，原有{len(original)}项工作保持。待完成Join统计的三份源码/测试按字节暂存，发布后恢复，不包含在本提交中。
+
+含待完成Join统计的完整闭包诊断：布局检查点将1057423工作降至937209，根分派再降至851281，合计减少206142。215个活动逻辑表达式、全部触发/定价/根计划记录、选中计划及249组/746表达式/206上下文/728候选保持一致。该组合的原300000预算门仍失败；这不是实测性能收益，也不关闭Join衔接、原DISTINCT/AVG、全族或完整A5/A6。
+''')
+main=root/'dev_docs/new_optimizer/gporca_alignment.md';plan=root/'dev_docs/new_optimizer/gporca_alignment_a5_a6_plan.md';assert all(str(p.relative_to(root)) not in original for p in [doc,main,plan])
+s=main.read_text();pos=s.index('\n')+1;main.write_text(s[:pos]+'\n> [布局规则完成与根匹配复用](gporca_alignment_a6_exploration_reuse.md)已独立验收：精确完成读集扩展到不可变布局规则，根分派按类型/孩子数量及阶段掩码复用，保留局部额度路径。含待完成Join统计的完整闭包节省206142工作，但该组合Q16严格预算及完整Task8–10/A5/A6仍开放。\n\n'+s[pos:])
+s=plan.read_text();marker='- [ ] 核对全部规则与后处理成本依赖';assert marker in s;s=s.replace(marker,'- [x] [布局规则完成与根匹配复用](gporca_alignment_a6_exploration_reuse.md)：精确匹配读集复用于布局规则；阶段内根分派复用类型/孩子数量匹配序列，局部额度与阶段掩码保持。待完成Join统计组合的Q16预算及全族范围继续开放。\n'+marker);plan.write_text(s)
+manifest={str(p.relative_to(archive)):digest(p) for p in sorted(archive.rglob('*')) if p.is_file()};(archive/'manifest.json').write_text(json.dumps(manifest,sort_keys=True,indent=2)+'\n')
+paths=(work/'publication_format_files.txt').read_text().splitlines()+[str(p.relative_to(root)) for p in [doc,main,plan]]+[str(p.relative_to(root)) for p in sorted(archive.rglob('*')) if p.is_file()];(work/'publication_paths.json').write_text(json.dumps(paths,indent=2)+'\n');print(json.dumps({'owned_paths':len(paths),'archive_files':len(manifest)+1,'full_cbo':full,'focused':focused}))

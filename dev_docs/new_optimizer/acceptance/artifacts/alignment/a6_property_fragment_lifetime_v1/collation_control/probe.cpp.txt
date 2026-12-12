@@ -1,0 +1,43 @@
+#include "duckdb.hpp"
+#include "duckdb/optimizer/cbo/native_filter_properties.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/operator/logical_dummy_scan.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include <iostream>
+using namespace duckdb;
+int main(int argc,char **argv) {
+ try {
+  DuckDB db(nullptr); Connection con(db); con.BeginTransaction();
+  auto binder=Binder::CreateBinder(*con.context); Optimizer optimizer(*binder,*con.context);
+  auto input=[](idx_t index,LogicalType type) {
+   vector<unique_ptr<Expression>> expressions;
+   auto value=make_uniq<BoundConstantExpression>(Value("x"));value->SetReturnType(type);
+   expressions.push_back(std::move(value));
+   auto node=make_uniq<LogicalProjection>(TableIndex(index),std::move(expressions));
+   node->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(1000)));
+   node->ResolveOperatorTypes();return node;
+  };
+  Memo memo;auto earlier=memo.InsertLogicalPlan(input(1,LogicalType::VARCHAR_COLLATION("nocase")));
+  auto plain=memo.InsertLogicalPlan(input(2,LogicalType::VARCHAR));
+  BoundColumnRefExpression column(LogicalType::VARCHAR,memo.GetOriginalOutputBindings(plain)[0]);
+  auto predicate=ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL,Value("x"));
+  auto filter=make_uniq<LogicalFilter>(predicate->ToExpression(column));
+  filter->children.push_back(memo.CopyRepresentativePlan(plain));filter->ResolveOperatorTypes();
+  auto root=memo.InsertLogicalPlan(std::move(filter)); SearchBudget budget(*con.context,100000);
+  NativeFilterProperties properties(optimizer,memo,budget);
+  if(!properties.IsFilterImplied(root,*predicate->ToExpression(column)))throw std::runtime_error("cold implication false");
+  memo.MergeGroups(earlier,plain,{0});
+  try {properties.IsFilterImplied(root,*predicate->ToExpression(column));}
+  catch(const std::exception &ex) {
+   std::cout<<ex.what()<<"\n";
+   if(string(ex.what()).find("Native fragment child output type or position changed")!=string::npos) {con.Rollback();return 0;}
+   throw;
+  }
+  throw std::runtime_error("missing current child-collation rejection");
+ }catch(const std::exception &ex){std::cerr<<ex.what()<<"\n";return 1;}
+}

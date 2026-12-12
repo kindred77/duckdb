@@ -1,0 +1,4 @@
+{
+  "reason": "Private MemoSearch::State layout changed when root dispatch cache was added. This diagnostic override embeds the older State; do not run it with the newer shared library. Sources and original run evidence are preserved as historical records.",
+  "disabled_executable": ".superpowers/sdd/gporca_alignment_a5_a6_plan/layout_application_v1/job_profile/probe"
+}

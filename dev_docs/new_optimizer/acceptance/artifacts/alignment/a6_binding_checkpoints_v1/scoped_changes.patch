@@ -1,0 +1,1723 @@
+diff --git a/src/include/duckdb/optimizer/cbo/native_filter_properties.hpp b/src/include/duckdb/optimizer/cbo/native_filter_properties.hpp
+index 95aa4e2ff1e..b57ba217722 100644
+--- a/src/include/duckdb/optimizer/cbo/native_filter_properties.hpp
++++ b/src/include/duckdb/optimizer/cbo/native_filter_properties.hpp
+@@ -11,6 +11,7 @@ class BoundColumnRefExpression;
+ class NativeFilterProperties {
+ public:
+ 	NativeFilterProperties(Optimizer &optimizer, const Memo &memo, SearchBudget &budget);
++	//! Append an exact query-local input identity after completing all dependencies.
+ 	bool AppendDependencyKey(GroupId group, vector<idx_t> &key);
+ 	bool IsRewriteSafe(GroupId group);
+ 	//! Availability of the same native pruning hint is not a row constraint.
+@@ -20,7 +21,11 @@ public:
+ 	                              vector<unique_ptr<Expression>> &result);
+ 
+ private:
++	struct DependencyKeyHash {
++		idx_t operator()(const vector<idx_t> &key) const;
++	};
+ 	void Refresh();
++	bool BuildDependencyKey(GroupId group, vector<idx_t> &key);
+ 	optional_ptr<NativeRuleFragment> GetExpressionFragment(GroupId group, GroupExpressionId expression);
+ 	bool FindInputFilter(GroupId group, const Expression &filter, idx_t depth, bool hint);
+ 	bool IsRewriteSafe(GroupId group, idx_t depth);
+@@ -33,6 +38,8 @@ private:
+ 	SearchBudget &budget;
+ 	idx_t version = DConstants::INVALID_INDEX;
+ 	unordered_map<idx_t, unordered_map<idx_t, unique_ptr<NativeRuleFragment>>> fragments;
++	unordered_map<idx_t, idx_t> dependency_ids;
++	unordered_map<vector<idx_t>, idx_t, DependencyKeyHash> dependency_keys;
+ 	unordered_map<idx_t, bool> safe;
+ 	unordered_map<idx_t, unordered_map<idx_t, vector<unique_ptr<Expression>>>> guarantees;
+ 	unordered_set<idx_t> visiting;
+diff --git a/src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp b/src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp
+index 829e59b65b1..fc02c15d973 100644
+--- a/src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp
++++ b/src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp
+@@ -55,10 +55,12 @@ enum class MemoBindingResult : uint8_t { MATCHED, EXHAUSTED, BUDGET_EXHAUSTED };
+ 
+ class NativeBindingCursor {
+ public:
++	//! Reports raw group coordinates and reads of ordered logical members.
++	using ReadCallback = std::function<void(GroupId, bool)>;
+ 	NativeBindingCursor(const Memo &memo, GroupId group, MemoPattern pattern, SearchBudget &budget,
+-	                    idx_t maximum_depth = 1000);
++	                    idx_t maximum_depth = 1000, ReadCallback on_read = {});
+ 	NativeBindingCursor(const Memo &memo, GroupExpressionId expression, MemoPattern pattern, SearchBudget &budget,
+-	                    idx_t maximum_depth = 1000);
++	                    idx_t maximum_depth = 1000, ReadCallback on_read = {});
+ 	~NativeBindingCursor();
+ 	NativeBindingCursor(const NativeBindingCursor &) = delete;
+ 	NativeBindingCursor &operator=(const NativeBindingCursor &) = delete;
+@@ -80,10 +82,12 @@ public:
+ 	//! Callbacks may stage candidates, but must not mutate the Memo during enumeration.
+ 	static MemoMatchResult EnumerateBindings(const Memo &memo, GroupId group, const MemoPattern &pattern,
+ 	                                         SearchBudget &budget, const std::function<bool(const MemoBinding &)> &emit,
+-	                                         idx_t maximum_depth = 1000);
++	                                         idx_t maximum_depth = 1000,
++	                                         NativeBindingCursor::ReadCallback on_read = {});
+ 	static MemoMatchResult EnumerateBindings(const Memo &memo, GroupExpressionId expression, const MemoPattern &pattern,
+ 	                                         SearchBudget &budget, const std::function<bool(const MemoBinding &)> &emit,
+-	                                         idx_t maximum_depth = 1000);
++	                                         idx_t maximum_depth = 1000,
++	                                         NativeBindingCursor::ReadCallback on_read = {});
+ };
+ 
+ struct NativeCandidateRecord {
+diff --git a/src/include/duckdb/optimizer/cbo/rule_registry.hpp b/src/include/duckdb/optimizer/cbo/rule_registry.hpp
+index 0928154bc22..3a561708e18 100644
+--- a/src/include/duckdb/optimizer/cbo/rule_registry.hpp
++++ b/src/include/duckdb/optimizer/cbo/rule_registry.hpp
+@@ -4,6 +4,7 @@
+ #include "duckdb/common/enums/optimizer_type.hpp"
+ #include "duckdb/common/unordered_set.hpp"
+ #include "duckdb/common/set.hpp"
++#include "duckdb/common/map.hpp"
+ 
+ namespace duckdb {
+ 
+@@ -67,6 +68,8 @@ struct NativeRuleDefinition {
+ 	optional<idx_t> binding_limit;
+ 	optional<idx_t> work_limit;
+ 	optional<idx_t> remaining_work_divisor;
++	//! Additional groups whose logical alternatives supply filter facts for this binding.
++	std::function<vector<GroupId>(const MemoBinding &, const Memo &)> filter_inputs;
+ 	std::function<bool(GroupExpressionId, NativeRuleContext &)> promise;
+ 	std::function<bool(const MemoBinding &, NativeRuleContext &)> legal;
+ 	std::function<void(const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &)> generate;
+@@ -126,12 +129,21 @@ public:
+ 	MemoSearch &GetMemoSearch();
+ 
+ private:
++	friend class MemoSearch;
++	struct ApplicationCheckpoint {
++		map<idx_t, bool> groups;
++		set<idx_t> properties;
++		vector<idx_t> key;
++	};
+ 	struct BindingKeyHash {
+ 		idx_t operator()(const vector<idx_t> &key) const;
+ 	};
+ 	bool BuildBindingKey(const MemoBinding &binding, vector<idx_t> &key);
+ 	bool BuildStatisticsKey(const MemoBinding &binding, vector<idx_t> &key);
+-	bool BuildFilterPropertiesKey(const MemoBinding &binding, vector<idx_t> &key);
++	bool BuildFilterPropertiesKey(const MemoBinding &binding, const NativeRuleDefinition &rule, vector<idx_t> &key,
++	                              optional_ptr<ApplicationCheckpoint> checkpoint = nullptr);
++	bool BuildApplicationKey(const ApplicationCheckpoint &checkpoint, vector<idx_t> &key);
++	void ResetApplications() noexcept;
+ 
+ 	bool IsRuleEnabled(const NativeRuleDefinition &rule) const;
+ 
+@@ -147,6 +159,10 @@ private:
+ 	unique_ptr<NativeFilterProperties> filter_properties;
+ 	vector<NativeRuleTrigger> triggers;
+ 	unordered_set<vector<idx_t>, BindingKeyHash> generated_bindings;
++	unordered_map<idx_t, unordered_map<idx_t, ApplicationCheckpoint>> completed_applications;
++	idx_t group_dependency_version = DConstants::INVALID_INDEX;
++	map<pair<idx_t, bool>, idx_t> group_dependency_ids;
++	unordered_map<vector<idx_t>, idx_t, BindingKeyHash> group_dependency_keys;
+ 	bool applying = false;
+ 	bool running = false;
+ 	bool failed = false;
+diff --git a/src/include/duckdb/optimizer/cbo/search_scheduler.hpp b/src/include/duckdb/optimizer/cbo/search_scheduler.hpp
+index 3aa12cc289f..af68cf7b3a6 100644
+--- a/src/include/duckdb/optimizer/cbo/search_scheduler.hpp
++++ b/src/include/duckdb/optimizer/cbo/search_scheduler.hpp
+@@ -36,6 +36,7 @@ public:
+ 	idx_t GetConsumedWork(SearchWork kind) const;
+ 	idx_t GetMandatoryWorkCount() const;
+ 	bool IsExhausted() const;
++	bool HasLocalLimit() const;
+ 
+ private:
+ 	ClientContext &context;
+diff --git a/src/optimizer/cbo/memo.cpp b/src/optimizer/cbo/memo.cpp
+index 6ab66ddb146..987a7f3fee6 100644
+--- a/src/optimizer/cbo/memo.cpp
++++ b/src/optimizer/cbo/memo.cpp
+@@ -1,4 +1,7 @@
+ #include "duckdb/optimizer/cbo/memo.hpp"
++#include "duckdb/parser/expression_map.hpp"
++#include "duckdb/planner/expression/expression_barrier.hpp"
++#include <algorithm>
+ 
+ #include <iterator>
+ #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
+@@ -845,6 +848,18 @@ static bool LimitParametersEqual(const BoundLimitNode &left, const BoundLimitNod
+ 	return true;
+ }
+ 
++static bool FilterExpressionsCanCommute(const LogicalOperator &op) {
++	if (op.type != LogicalOperatorType::LOGICAL_FILTER) {
++		return false;
++	}
++	for (auto &expression : op.expressions) {
++		if (expression->CanThrow() || expression->IsVolatile() || ExpressionBarrier::Contains(*expression)) {
++			return false;
++		}
++	}
++	return true;
++}
++
+ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOperator &right) {
+ 	if (left.type != right.type || left.types != right.types) {
+ 		return false;
+@@ -854,9 +869,27 @@ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOp
+ 	if (l.size() != r.size()) {
+ 		return false;
+ 	}
+-	for (idx_t i = 0; i < l.size(); i++) {
+-		if (!l[i].get().Equals(r[i].get())) {
+-			return false;
++	const auto commute = FilterExpressionsCanCommute(left);
++	if (commute != FilterExpressionsCanCommute(right)) {
++		return false;
++	}
++	if (commute) {
++		expression_map_t<idx_t> counts;
++		for (auto &expression : l) {
++			counts[expression.get()]++;
++		}
++		for (auto &expression : r) {
++			auto found = counts.find(expression.get());
++			if (found == counts.end() || !found->second) {
++				return false;
++			}
++			found->second--;
++		}
++	} else {
++		for (idx_t i = 0; i < l.size(); i++) {
++			if (!l[i].get().Equals(r[i].get())) {
++				return false;
++			}
+ 		}
+ 	}
+ 	switch (left.type) {
+@@ -1122,8 +1155,23 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
+ 		default:
+ 			break;
+ 		}
+-		for (auto &expr : CollectOperatorExpressions(*normalized)) {
+-			hash = CombineHash(hash, expr.get().Hash());
++		const auto commute = FilterExpressionsCanCommute(*normalized);
++		if (normalized->type == LogicalOperatorType::LOGICAL_FILTER) {
++			hash = CombineHash(hash, commute);
++		}
++		if (commute) {
++			vector<hash_t> expression_hashes;
++			for (auto &expr : CollectOperatorExpressions(*normalized)) {
++				expression_hashes.push_back(expr.get().Hash());
++			}
++			std::sort(expression_hashes.begin(), expression_hashes.end());
++			for (auto expression_hash : expression_hashes) {
++				hash = CombineHash(hash, expression_hash);
++			}
++		} else {
++			for (auto &expr : CollectOperatorExpressions(*normalized)) {
++				hash = CombineHash(hash, expr.get().Hash());
++			}
+ 		}
+ 	}
+ 	return hash;
+diff --git a/src/optimizer/cbo/memo_search.cpp b/src/optimizer/cbo/memo_search.cpp
+index fc36ad4e533..cb1f079df6c 100644
+--- a/src/optimizer/cbo/memo_search.cpp
++++ b/src/optimizer/cbo/memo_search.cpp
+@@ -463,6 +463,9 @@ void MemoSearch::CompleteOptimization(GroupId group) {
+ void MemoSearch::Clear() noexcept {
+ 	state->lifecycle.Clear();
+ 	state->revisions.clear();
++	if (state->rules) {
++		state->rules->ResetApplications();
++	}
+ }
+ 
+ } // namespace duckdb
+diff --git a/src/optimizer/cbo/native_filter_properties.cpp b/src/optimizer/cbo/native_filter_properties.cpp
+index 73c7ed08cc8..534ec1d1d16 100644
+--- a/src/optimizer/cbo/native_filter_properties.cpp
++++ b/src/optimizer/cbo/native_filter_properties.cpp
+@@ -1,3 +1,4 @@
++#include "duckdb/common/types/hash.hpp"
+ #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
+ #include "duckdb/optimizer/filter_pushdown.hpp"
+ #include "duckdb/optimizer/filter_implication.hpp"
+@@ -7,6 +8,7 @@
+ #include "duckdb/planner/logical_operator_visitor.hpp"
+ #include "duckdb/planner/filter/expression_filter.hpp"
+ #include "duckdb/planner/operator/logical_filter.hpp"
++#include "duckdb/planner/operator/logical_comparison_join.hpp"
+ #include "duckdb/planner/operator/logical_get.hpp"
+ #include "duckdb/planner/operator/logical_projection.hpp"
+ 
+@@ -19,6 +21,7 @@ NativeFilterProperties::NativeFilterProperties(Optimizer &optimizer_p, const Mem
+ void NativeFilterProperties::Refresh() {
+ 	if (version != memo.GetVersion()) {
+ 		fragments.clear();
++		dependency_ids.clear();
+ 		safe.clear();
+ 		guarantees.clear();
+ 		visiting.clear();
+@@ -26,8 +29,40 @@ void NativeFilterProperties::Refresh() {
+ 	}
+ }
+ 
++idx_t NativeFilterProperties::DependencyKeyHash::operator()(const vector<idx_t> &key) const {
++	hash_t hash = 0;
++	for (auto value : key) {
++		hash = CombineHash(hash, value);
++	}
++	return hash;
++}
++
+ bool NativeFilterProperties::AppendDependencyKey(GroupId group, vector<idx_t> &key) {
+ 	Refresh();
++	if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
++		return false;
++	}
++	auto found = dependency_ids.find(group.index);
++	if (found == dependency_ids.end()) {
++		vector<idx_t> dependency;
++		if (!BuildDependencyKey(group, dependency)) {
++			return false;
++		}
++		auto existing = dependency_keys.find(dependency);
++		idx_t id;
++		if (existing == dependency_keys.end()) {
++			id = dependency_keys.size();
++			dependency_keys.emplace(std::move(dependency), id);
++		} else {
++			id = existing->second;
++		}
++		found = dependency_ids.emplace(group.index, id).first;
++	}
++	key.insert(key.end(), {group.index, found->second});
++	return true;
++}
++
++bool NativeFilterProperties::BuildDependencyKey(GroupId group, vector<idx_t> &key) {
+ 	vector<GroupId> pending {group};
+ 	unordered_set<idx_t> seen;
+ 	while (!pending.empty()) {
+@@ -39,13 +74,17 @@ bool NativeFilterProperties::AppendDependencyKey(GroupId group, vector<idx_t> &k
+ 		auto canonical = memo.ResolveGroup(input);
+ 		key.push_back(input.index);
+ 		key.push_back(canonical.index);
+-		auto slots = memo.GetGroupSlotMapping(input, canonical);
+-		key.push_back(slots.size());
+-		for (auto slot : slots) {
+-			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+-				return false;
++		if (input == canonical) {
++			key.push_back(DConstants::INVALID_INDEX);
++		} else {
++			auto slots = memo.GetGroupSlotMapping(input, canonical);
++			key.push_back(slots.size());
++			for (auto slot : slots) {
++				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
++					return false;
++				}
++				key.push_back(slot);
+ 			}
+-			key.push_back(slot);
+ 		}
+ 		if (!seen.insert(canonical.index).second) {
+ 			key.push_back(DConstants::INVALID_INDEX);
+@@ -226,6 +265,20 @@ bool NativeFilterProperties::FindInputFilter(GroupId group, const Expression &fi
+ 				return true;
+ 			}
+ 		}
++		if (!hint && op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
++			auto &join = op.Cast<LogicalComparisonJoin>();
++			if (join.join_type == JoinType::INNER) {
++				for (auto &condition : join.conditions) {
++					if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
++						return false;
++					}
++					auto predicate = JoinCondition::CreateExpression(condition.Copy());
++					if (FilterCombiner::CanCopyFilter(*predicate)) {
++						guaranteed.push_back(std::move(predicate));
++					}
++				}
++			}
++		}
+ 		if (!hint && !guaranteed.empty() && FilterSetImplies(optimizer.context, guaranteed, *mapped)) {
+ 			return true;
+ 		}
+diff --git a/src/optimizer/cbo/native_filter_rules.cpp b/src/optimizer/cbo/native_filter_rules.cpp
+index 2e62cb8430a..cbb807e99dd 100644
+--- a/src/optimizer/cbo/native_filter_rules.cpp
++++ b/src/optimizer/cbo/native_filter_rules.cpp
+@@ -3,6 +3,7 @@
+ #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
+ #include "duckdb/planner/operator/logical_comparison_join.hpp"
+ #include "duckdb/planner/expression/bound_columnref_expression.hpp"
++#include "duckdb/planner/expression/expression_barrier.hpp"
+ #include "duckdb/planner/filter/expression_filter.hpp"
+ #include "duckdb/optimizer/filter_pullup.hpp"
+ #include "duckdb/optimizer/filter_pushdown.hpp"
+@@ -67,6 +68,12 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
+ 	rule.dependency = NativeRuleDependency::BINDING_FILTER_PROPERTIES;
+ 	rule.option = OptimizerType::FILTER_PUSHDOWN;
+ 	rule.pattern = MemoPattern::CreateFilterLocalPattern();
++	rule.filter_inputs = [](const MemoBinding &binding, const Memo &memo) {
++		if (memo.GetOperatorSnapshot(binding.expression).GetOperator().type == LogicalOperatorType::LOGICAL_FILTER) {
++			return memo.GetChildGroups(binding.expression);
++		}
++		return vector<GroupId> {};
++	};
+ 	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+ 		return IsRegionLegal(binding, context);
+ 	};
+@@ -76,6 +83,28 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
+ 		if (!fragment) {
+ 			return;
+ 		}
++		bool removed_implied = false;
++		auto &original_root = context.memo.GetOperatorSnapshot(binding.expression).GetOperator();
++		if (original_root.type == LogicalOperatorType::LOGICAL_FILTER) {
++			auto &copied_root = *fragment->GetPlan();
++			D_ASSERT(copied_root.type == LogicalOperatorType::LOGICAL_FILTER);
++			D_ASSERT(original_root.expressions.size() == copied_root.expressions.size());
++			auto input = context.memo.GetChildGroups(binding.expression)[0];
++			vector<unique_ptr<Expression>> retained;
++			for (idx_t i = 0; i < original_root.expressions.size(); i++) {
++				if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
++					return;
++				}
++				auto &predicate = original_root.expressions[i];
++				if (!predicate->CanThrow() && !predicate->IsVolatile() && !ExpressionBarrier::Contains(*predicate) &&
++				    context.filter_properties->IsFilterImplied(input, *predicate)) {
++					removed_implied = true;
++				} else {
++					retained.push_back(std::move(copied_root.expressions[i]));
++				}
++			}
++			copied_root.expressions = std::move(retained);
++		}
+ 		struct OriginalNode {
+ 			optional_ptr<LogicalOperator> node;
+ 			LogicalOperatorType type;
+@@ -214,7 +243,7 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
+ 			}
+ 		}
+ 		context.budget.CheckInterrupt();
+-		bool changed = false;
++		bool changed = removed_implied;
+ 		bool changed_scan = false;
+ 		idx_t remaining_cross_products = 0;
+ 		idx_t remaining_nodes = 0;
+diff --git a/src/optimizer/cbo/native_rule_adapter.cpp b/src/optimizer/cbo/native_rule_adapter.cpp
+index 9abb7d2a3cc..c8cc1974b51 100644
+--- a/src/optimizer/cbo/native_rule_adapter.cpp
++++ b/src/optimizer/cbo/native_rule_adapter.cpp
+@@ -252,9 +252,10 @@ struct NativeBindingCursor::State {
+ 		vector<unique_ptr<Frame>> children;
+ 	};
+ 
+-	State(const Memo &memo, GroupId group, MemoPattern pattern, SearchBudget &budget, idx_t maximum_depth)
++	State(const Memo &memo, GroupId group, MemoPattern pattern, SearchBudget &budget, idx_t maximum_depth,
++	      ReadCallback on_read)
+ 	    : memo(memo), budget(budget), version(memo.GetVersion()), maximum_depth(maximum_depth),
+-	      pattern(std::move(pattern)) {
++	      pattern(std::move(pattern)), on_read(std::move(on_read)) {
+ 		if (!maximum_depth) {
+ 			throw InvalidInputException("Native rule matching depth limit must be positive");
+ 		}
+@@ -267,11 +268,39 @@ struct NativeBindingCursor::State {
+ 	idx_t version;
+ 	idx_t maximum_depth;
+ 	MemoPattern pattern;
++	ReadCallback on_read;
+ 	unique_ptr<Frame> root;
+ 	bool exhausted = false;
+ 	bool failed = false;
++	//! Retain a selected frame until its binding has been published.
++	bool pending_binding = false;
++
++	bool ReadGroup(GroupId group, bool members) {
++		D_ASSERT(on_read);
++		auto count = memo.GetExpressionCount();
++		auto verify = [&]() {
++			if (memo.GetVersion() != version || memo.GetExpressionCount() != count) {
++				throw InternalException("Memo changed during native rule matching");
++			}
++		};
++		try {
++			on_read(group, members);
++		} catch (const SearchBudget::WorkLimitReached &) {
++			verify();
++			throw;
++		}
++		verify();
++		return !budget.IsExhausted();
++	}
+ 
+ 	bool Match(Frame &frame, GroupExpressionId expression) {
++		if (on_read) {
++			for (auto child : memo.GetChildGroups(expression)) {
++				if (!ReadGroup(child, false)) {
++					return false;
++				}
++			}
++		}
+ 		if (memo.ContainsCircularDependencies(expression)) {
+ 			return false;
+ 		}
+@@ -389,8 +418,11 @@ struct NativeBindingCursor::State {
+ 				frame.children.resize(++index);
+ 				continue;
+ 			}
++			if (budget.IsExhausted()) {
++				return false;
++			}
+ 			frame.children.resize(index);
+-			if (budget.IsExhausted() || !index) {
++			if (!index) {
+ 				return false;
+ 			}
+ 			index--;
+@@ -406,6 +438,10 @@ struct NativeBindingCursor::State {
+ 			if (!budget.TryConsumeWork(SearchWork::MATCH)) {
+ 				return false;
+ 			}
++			if (on_read &&
++			    !ReadGroup(frame.group, !frame.pattern.get().group_leaf && !frame.fixed_expression.IsValid())) {
++				return false;
++			}
+ 			frame.initialized = true;
+ 			if (!frame.pattern.get().group_leaf) {
+ 				frame.alternatives = frame.fixed_expression.IsValid()
+@@ -427,6 +463,7 @@ struct NativeBindingCursor::State {
+ 				return true;
+ 			}
+ 			if (budget.IsExhausted()) {
++				frame.current = true;
+ 				return false;
+ 			}
+ 		}
+@@ -435,6 +472,7 @@ struct NativeBindingCursor::State {
+ 				return false;
+ 			}
+ 			auto expression = frame.alternatives[frame.next++];
++			const auto opaque_emitted = frame.opaque_emitted;
+ 			frame.children.clear();
+ 			frame.expanded.reset();
+ 			if (Match(frame, expression) && AdvanceChildren(frame, 0)) {
+@@ -442,6 +480,10 @@ struct NativeBindingCursor::State {
+ 				return true;
+ 			}
+ 			if (budget.IsExhausted()) {
++				frame.next--;
++				frame.children.clear();
++				frame.expanded.reset();
++				frame.opaque_emitted = opaque_emitted;
+ 				return false;
+ 			}
+ 		}
+@@ -469,13 +511,14 @@ struct NativeBindingCursor::State {
+ };
+ 
+ NativeBindingCursor::NativeBindingCursor(const Memo &memo, GroupId group, MemoPattern pattern, SearchBudget &budget,
+-                                         idx_t maximum_depth)
+-    : state(make_uniq<State>(memo, group, std::move(pattern), budget, maximum_depth)) {
++                                         idx_t maximum_depth, ReadCallback on_read)
++    : state(make_uniq<State>(memo, group, std::move(pattern), budget, maximum_depth, std::move(on_read))) {
+ }
+ 
+ NativeBindingCursor::NativeBindingCursor(const Memo &memo, GroupExpressionId expression, MemoPattern pattern,
+-                                         SearchBudget &budget, idx_t maximum_depth)
+-    : NativeBindingCursor(memo, memo.GetExpressionGroup(expression), std::move(pattern), budget, maximum_depth) {
++                                         SearchBudget &budget, idx_t maximum_depth, ReadCallback on_read)
++    : NativeBindingCursor(memo, memo.GetExpressionGroup(expression), std::move(pattern), budget, maximum_depth,
++                          std::move(on_read)) {
+ 	if (!memo.IsLogicalExpression(expression) || state->pattern.group_leaf) {
+ 		throw InvalidInputException("Expression binding requires a logical operator root");
+ 	}
+@@ -500,18 +543,22 @@ MemoBindingResult NativeBindingCursor::Next(MemoBinding &binding) {
+ 		if (state->budget.IsExhausted()) {
+ 			return MemoBindingResult::BUDGET_EXHAUSTED;
+ 		}
+-		if (!state->Advance(*state->root)) {
+-			if (state->budget.IsExhausted()) {
+-				return MemoBindingResult::BUDGET_EXHAUSTED;
++		if (!state->pending_binding) {
++			if (!state->Advance(*state->root)) {
++				if (state->budget.IsExhausted()) {
++					return MemoBindingResult::BUDGET_EXHAUSTED;
++				}
++				state->exhausted = true;
++				return MemoBindingResult::EXHAUSTED;
+ 			}
+-			state->exhausted = true;
+-			return MemoBindingResult::EXHAUSTED;
++			state->pending_binding = true;
+ 		}
+ 		MemoBinding value;
+ 		if (!state->BuildBinding(*state->root, value)) {
+ 			return MemoBindingResult::BUDGET_EXHAUSTED;
+ 		}
+ 		binding = std::move(value);
++		state->pending_binding = false;
+ 		return MemoBindingResult::MATCHED;
+ 	} catch (...) {
+ 		state->failed = true;
+@@ -559,16 +606,16 @@ static MemoMatchResult EnumerateCursorBindings(const Memo &memo, NativeBindingCu
+ MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, GroupId group, const MemoPattern &pattern,
+                                                      SearchBudget &budget,
+                                                      const std::function<bool(const MemoBinding &)> &emit,
+-                                                     idx_t maximum_depth) {
+-	NativeBindingCursor cursor(memo, group, pattern, budget, maximum_depth);
++                                                     idx_t maximum_depth, NativeBindingCursor::ReadCallback on_read) {
++	NativeBindingCursor cursor(memo, group, pattern, budget, maximum_depth, std::move(on_read));
+ 	return EnumerateCursorBindings(memo, cursor, budget, emit);
+ }
+ 
+ MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, GroupExpressionId expression,
+                                                      const MemoPattern &pattern, SearchBudget &budget,
+                                                      const std::function<bool(const MemoBinding &)> &emit,
+-                                                     idx_t maximum_depth) {
+-	NativeBindingCursor cursor(memo, expression, pattern, budget, maximum_depth);
++                                                     idx_t maximum_depth, NativeBindingCursor::ReadCallback on_read) {
++	NativeBindingCursor cursor(memo, expression, pattern, budget, maximum_depth, std::move(on_read));
+ 	return EnumerateCursorBindings(memo, cursor, budget, emit);
+ }
+ 
+diff --git a/src/optimizer/cbo/rule_registry.cpp b/src/optimizer/cbo/rule_registry.cpp
+index dbb3170a08b..8d7ca28c584 100644
+--- a/src/optimizer/cbo/rule_registry.cpp
++++ b/src/optimizer/cbo/rule_registry.cpp
+@@ -60,6 +60,9 @@ RuleId NativeRuleRegistry::RegisterRule(NativeRuleDefinition rule) {
+ 	if (!rule.legal || !rule.generate) {
+ 		throw InvalidInputException("Native rule requires legality and generation callbacks");
+ 	}
++	if (rule.filter_inputs && rule.dependency != NativeRuleDependency::BINDING_FILTER_PROPERTIES) {
++		throw InvalidInputException("Filter fact inputs require filter property dependencies");
++	}
+ 	if (rule.remaining_work_divisor && *rule.remaining_work_divisor < 2) {
+ 		throw InvalidInputException("Native rule work share requires a divisor of at least two");
+ 	}
+@@ -177,7 +180,17 @@ bool NativeRuleSearch::BuildStatisticsKey(const MemoBinding &binding, vector<idx
+ 	return true;
+ }
+ 
+-bool NativeRuleSearch::BuildFilterPropertiesKey(const MemoBinding &binding, vector<idx_t> &key) {
++bool NativeRuleSearch::BuildFilterPropertiesKey(const MemoBinding &binding, const NativeRuleDefinition &rule,
++                                                vector<idx_t> &key, optional_ptr<ApplicationCheckpoint> checkpoint) {
++	auto append_input = [&](GroupId input) {
++		if (checkpoint && !checkpoint->properties.count(input.index)) {
++			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
++				return false;
++			}
++			checkpoint->properties.insert(input.index);
++		}
++		return filter_properties->AppendDependencyKey(input, key);
++	};
+ 	vector<reference<const MemoBinding>> pending {binding};
+ 	while (!pending.empty()) {
+ 		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+@@ -185,15 +198,91 @@ bool NativeRuleSearch::BuildFilterPropertiesKey(const MemoBinding &binding, vect
+ 		}
+ 		auto &current = pending.back().get();
+ 		pending.pop_back();
+-		if (!current.expression.IsValid()) {
+-			if (!filter_properties->AppendDependencyKey(current.group, key)) {
+-				return false;
+-			}
++		if (!current.expression.IsValid() && !append_input(current.group)) {
++			return false;
+ 		}
+ 		for (auto &child : current.children) {
+ 			pending.push_back(child);
+ 		}
+ 	}
++	if (rule.filter_inputs) {
++		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
++			return false;
++		}
++		auto inputs = rule.filter_inputs(binding, memo);
++		key.push_back(inputs.size());
++		for (auto input : inputs) {
++			if (!append_input(input)) {
++				return false;
++			}
++		}
++	}
++	return true;
++}
++
++void NativeRuleSearch::ResetApplications() noexcept {
++	completed_applications.clear();
++	group_dependency_ids.clear();
++	group_dependency_keys.clear();
++	group_dependency_version = DConstants::INVALID_INDEX;
++}
++
++bool NativeRuleSearch::BuildApplicationKey(const ApplicationCheckpoint &checkpoint, vector<idx_t> &key) {
++	if (group_dependency_version != memo.GetVersion()) {
++		group_dependency_ids.clear();
++		group_dependency_version = memo.GetVersion();
++	}
++	key.push_back(checkpoint.groups.size());
++	for (auto &entry : checkpoint.groups) {
++		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
++			return false;
++		}
++		auto lookup = make_pair(entry.first, entry.second);
++		auto found = group_dependency_ids.find(lookup);
++		if (found == group_dependency_ids.end()) {
++			GroupId group(entry.first);
++			auto canonical = memo.ResolveGroup(group);
++			vector<idx_t> signature {group.index, canonical.index, idx_t(entry.second)};
++			if (group == canonical) {
++				signature.push_back(DConstants::INVALID_INDEX);
++			} else {
++				auto slots = memo.GetGroupSlotMapping(group, canonical);
++				signature.push_back(slots.size());
++				for (auto slot : slots) {
++					if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
++						return false;
++					}
++					signature.push_back(slot);
++				}
++			}
++			if (entry.second) {
++				auto members = memo.GetLogicalGroupExpressions(group);
++				signature.push_back(members.size());
++				for (auto member : members) {
++					if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
++						return false;
++					}
++					signature.push_back(member.index);
++				}
++			}
++			auto existing = group_dependency_keys.find(signature);
++			idx_t id;
++			if (existing == group_dependency_keys.end()) {
++				id = group_dependency_keys.size();
++				group_dependency_keys.emplace(std::move(signature), id);
++			} else {
++				id = existing->second;
++			}
++			found = group_dependency_ids.emplace(lookup, id).first;
++		}
++		key.push_back(found->second);
++	}
++	key.push_back(checkpoint.properties.size());
++	for (auto input : checkpoint.properties) {
++		if (!filter_properties->AppendDependencyKey(GroupId(input), key)) {
++			return false;
++		}
++	}
+ 	return true;
+ }
+ 
+@@ -265,6 +354,14 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
+ 		bound_work(budget.GetRemainingWork() / *rule.remaining_work_divisor);
+ 	}
+ 	NativeRuleResult stop = NativeRuleResult::COMPLETED;
++	const bool record_application = rule.dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES &&
++	                                !binding_limit && !work_limit && !budget.HasLocalLimit();
++	ApplicationCheckpoint checkpoint;
++	bool complete_application = false;
++	optional_ptr<ApplicationCheckpoint> application_reads;
++	if (record_application) {
++		application_reads = checkpoint;
++	}
+ 	{
+ 		SearchBudget::WorkScope work(budget, work_limit);
+ 		auto apply_binding = [&](const MemoBinding &binding) {
+@@ -278,7 +375,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
+ 					return false;
+ 				}
+ 				if (rule.dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES &&
+-				    !BuildFilterPropertiesKey(binding, binding_key)) {
++				    !BuildFilterPropertiesKey(binding, rule, binding_key, application_reads)) {
+ 					return false;
+ 				}
+ 				if (generated_bindings.find(binding_key) != generated_bindings.end()) {
+@@ -319,15 +416,52 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
+ 		idx_t bindings = 0;
+ 		bool limited = false;
+ 		try {
++			NativeBindingCursor::ReadCallback on_read;
++			if (record_application) {
++				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
++					return NativeRuleResult::BUDGET_EXHAUSTED;
++				}
++				auto previous = completed_applications.find(expression.index);
++				if (previous != completed_applications.end()) {
++					auto entry = previous->second.find(rule_id.index);
++					if (entry != previous->second.end()) {
++						vector<idx_t> key;
++						if (!BuildApplicationKey(entry->second, key)) {
++							return NativeRuleResult::BUDGET_EXHAUSTED;
++						}
++						if (key == entry->second.key) {
++							return NativeRuleResult::COMPLETED;
++						}
++					}
++				}
++				on_read = [&](GroupId input, bool members) {
++					auto found = checkpoint.groups.find(input.index);
++					if (found == checkpoint.groups.end()) {
++						if (budget.TryConsumeWork(SearchWork::CONTEXT)) {
++							checkpoint.groups.emplace(input.index, members);
++						}
++					} else {
++						found->second = found->second || members;
++					}
++				};
++			}
+ 			auto result = NativeRuleAdapter::EnumerateBindings(
+-			    memo, expression, rule.pattern, budget, [&](const MemoBinding &binding) {
++			    memo, expression, rule.pattern, budget,
++			    [&](const MemoBinding &binding) {
+ 				    bindings++;
+ 				    if (!apply_binding(binding)) {
+ 					    return false;
+ 				    }
+ 				    limited = binding_limit && bindings >= *binding_limit;
+ 				    return !limited;
+-			    });
++			    },
++			    1000, std::move(on_read));
++			if (record_application && result == MemoMatchResult::COMPLETED && !limited) {
++				if (!BuildApplicationKey(checkpoint, checkpoint.key)) {
++					return NativeRuleResult::BUDGET_EXHAUSTED;
++				}
++				complete_application = true;
++			}
+ 			if (result == MemoMatchResult::BUDGET_EXHAUSTED) {
+ 				return NativeRuleResult::BUDGET_EXHAUSTED;
+ 			}
+@@ -358,6 +492,9 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
+ 	for (auto &key : completed_bindings) {
+ 		generated_bindings.insert(std::move(key));
+ 	}
++	if (complete_application && stop == NativeRuleResult::COMPLETED) {
++		completed_applications[expression.index][rule_id.index] = std::move(checkpoint);
++	}
+ 	return stop;
+ }
+ 
+diff --git a/src/optimizer/cbo/search_scheduler.cpp b/src/optimizer/cbo/search_scheduler.cpp
+index f586bb648e2..b2b4203d273 100644
+--- a/src/optimizer/cbo/search_scheduler.cpp
++++ b/src/optimizer/cbo/search_scheduler.cpp
+@@ -97,6 +97,15 @@ idx_t SearchBudget::GetRemainingWork() const {
+ 	return remaining;
+ }
+ 
++bool SearchBudget::HasLocalLimit() const {
++	for (auto scope = work_scope; scope; scope = scope->previous) {
++		if (scope->limit || scope->time_limit_ms) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ idx_t SearchBudget::GetConsumedWork(SearchWork kind) const {
+ 	if (kind >= SearchWork::COUNT) {
+ 		throw InternalException("Invalid CBO search work kind");
+diff --git a/src/optimizer/pushdown/pushdown_filter.cpp b/src/optimizer/pushdown/pushdown_filter.cpp
+index c3f6b261f67..7698133812d 100644
+--- a/src/optimizer/pushdown/pushdown_filter.cpp
++++ b/src/optimizer/pushdown/pushdown_filter.cpp
+@@ -1,3 +1,4 @@
++#include "duckdb/planner/expression/expression_barrier.hpp"
+ #include "duckdb/optimizer/filter_pushdown.hpp"
+ #include "duckdb/planner/operator/logical_empty_result.hpp"
+ #include "duckdb/planner/operator/logical_filter.hpp"
+@@ -11,7 +12,18 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownFilter(unique_ptr<LogicalOpe
+ 	auto &filter = op->Cast<LogicalFilter>();
+ 	if (filter.HasProjectionMap()) {
+ 		if (!filter.expressions.empty()) {
+-			return FinishPushdown(std::move(op));
++			for (auto &expression : filter.expressions) {
++				if (expression->CanThrow() || expression->IsVolatile() || ExpressionBarrier::Contains(*expression)) {
++					return FinishPushdown(std::move(op));
++				}
++			}
++			auto predicates = make_uniq<LogicalFilter>();
++			predicates->expressions = std::move(filter.expressions);
++			predicates->children.push_back(std::move(filter.children[0]));
++			if (filter.has_estimated_cardinality) {
++				predicates->SetEstimatedCardinality(filter.estimated_cardinality);
++			}
++			filter.children[0] = std::move(predicates);
+ 		}
+ 		vector<unique_ptr<Expression>> remain_expressions;
+ 		for (idx_t i = 0; i < filters.size(); i++) {
+@@ -23,6 +35,10 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownFilter(unique_ptr<LogicalOpe
+ 		}
+ 		// Preserve the output layout and the evaluation boundary of unsafe predicates.
+ 		RewriteChild(*op, 0);
++		if (filter.GetColumnBindings() == filter.children[0]->GetColumnBindings()) {
++			auto child = std::move(filter.children[0]);
++			op = std::move(child);
++		}
+ 		return AddLogicalFilter(std::move(op), std::move(remain_expressions));
+ 	}
+ 	// filter: gather the filters and remove the filter from the set of operations
+diff --git a/test/optimizer/cbo_memo.cpp b/test/optimizer/cbo_memo.cpp
+index 1ed83df320c..61d950f382f 100644
+--- a/test/optimizer/cbo_memo.cpp
++++ b/test/optimizer/cbo_memo.cpp
+@@ -45,6 +45,8 @@
+ #include "duckdb/planner/operator/logical_materialized_cte.hpp"
+ #include "duckdb/planner/operator/logical_set_operation.hpp"
+ #include "duckdb/planner/expression/bound_constant_expression.hpp"
++#include "duckdb/planner/expression/bound_cast_expression.hpp"
++#include "duckdb/planner/expression/expression_barrier.hpp"
+ #include "duckdb/planner/expression/bound_comparison_expression.hpp"
+ #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+ #include "duckdb/parser/statement/logical_plan_statement.hpp"
+@@ -2266,3 +2268,107 @@ TEST_CASE("Memo reuses raw binding aliases through representative changes and ca
+ 	CHECK(memo.GetVersion() == version);
+ 	REQUIRE_NOTHROW(memo.InsertEquivalentExpression(base.group, snapshot(14), {fifth}));
+ }
++
++TEST_CASE("Memo pure filter conjunctions preserve multiplicity while ignoring predicate order",
++          "[cbo][cbo_filter_conjunction]") {
++	const bool repeated = GENERATE(false, true);
++	const bool null_input = GENERATE(false, true);
++	DuckDB db(nullptr);
++	Connection con(db);
++	con.BeginTransaction();
++	auto binder = Binder::CreateBinder(*con.context);
++	auto make_filter = [&](bool reverse, bool different) {
++		auto column =
++		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0)));
++		auto lower = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHANOREQUALTO, column->Copy(),
++		                                               make_uniq<BoundConstantExpression>(Value::INTEGER(0)));
++		auto upper = BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN, column->Copy(),
++		                                               make_uniq<BoundConstantExpression>(Value::INTEGER(50)));
++		auto filter = make_uniq<LogicalFilter>();
++		filter->expressions.push_back(reverse ? upper->Copy() : lower->Copy());
++		filter->expressions.push_back(reverse ? lower->Copy() : upper->Copy());
++		if (repeated) {
++			filter->expressions.push_back(different ? upper->Copy() : lower->Copy());
++		} else if (different) {
++			filter->expressions[1] = filter->expressions[0]->Copy();
++		}
++		auto input = MemoConstant(1, 42);
++		if (null_input) {
++			input->expressions[0] = make_uniq<BoundConstantExpression>(Value(LogicalType::INTEGER));
++		}
++		filter->children.push_back(std::move(input));
++		filter->ResolveOperatorTypes();
++		return filter;
++	};
++	Memo memo;
++	auto first = memo.InsertLogicalPlan(make_filter(false, false));
++	auto representative = memo.GetRepresentativeExpressionId(first);
++	auto original = memo.GetOperatorSnapshot(representative).GetOperator().expressions[0]->ToString();
++	auto reversed = memo.InsertLogicalPlan(make_filter(true, false));
++	CHECK(reversed == first);
++	CHECK(memo.GetRepresentativeExpressionId(first) == representative);
++	CHECK(memo.GetOperatorSnapshot(representative).GetOperator().expressions[0]->ToString() == original);
++	CHECK(memo.InsertLogicalPlan(make_filter(false, true)) != first);
++	auto hidden = make_filter(false, false);
++	hidden->project_none = true;
++	hidden->ResolveOperatorTypes();
++	CHECK(memo.InsertLogicalPlan(std::move(hidden)) != first);
++	auto duplicated = make_filter(false, false);
++	duplicated->projection_map = {ProjectionIndex(0), ProjectionIndex(0)};
++	duplicated->ResolveOperatorTypes();
++	CHECK(memo.InsertLogicalPlan(std::move(duplicated)) != first);
++	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
++	SearchBudget budget(*con.context, 100000);
++	for (auto group : {first, reversed}) {
++		auto plan = memo.ExtractLogicalPlan(group, *binder, budget);
++		auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
++		REQUIRE_NO_FAIL(*actual);
++		REQUIRE(actual->GetTypes() == vector<LogicalType> {LogicalType::INTEGER});
++		REQUIRE(actual->Collection().Count() == (null_input ? 0 : 1));
++		if (!null_input) {
++			CHECK(actual->Collection().GetValue(0, 0) == Value::INTEGER(42));
++		}
++	}
++	con.Rollback();
++}
++
++TEST_CASE("Memo filter conjunctions retain observable predicate ordering", "[cbo][cbo_filter_conjunction]") {
++	const idx_t kind = GENERATE(0, 1, 2);
++	DuckDB db(nullptr);
++	Connection con(db);
++	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE memo_conjunction_sequence"));
++	con.BeginTransaction();
++	Parser parser(*con.context);
++	parser.ParseQuery("SELECT nextval('memo_conjunction_sequence') > 0");
++	Planner planner(*con.context);
++	planner.CreatePlan(std::move(parser.statements[0]));
++	auto observable = planner.plan->expressions[0]->Copy();
++	if (kind == 0) {
++		auto cast = BoundCastExpression::AddCastToType(*con.context, make_uniq<BoundConstantExpression>(Value("bad")),
++		                                               LogicalType::INTEGER);
++		observable = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN, std::move(cast),
++		                                               make_uniq<BoundConstantExpression>(Value::INTEGER(0)));
++		REQUIRE(observable->CanThrow());
++	} else if (kind == 1) {
++		observable = ExpressionBarrier::Wrap(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
++		REQUIRE(ExpressionBarrier::Contains(*observable));
++	} else {
++		REQUIRE(observable->IsVolatile());
++	}
++	auto make_filter = [&](bool reverse) {
++		auto filter = make_uniq<LogicalFilter>();
++		auto pure = BoundComparisonExpression::Create(
++		    ExpressionType::COMPARE_GREATERTHAN,
++		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0))),
++		    make_uniq<BoundConstantExpression>(Value::INTEGER(0)));
++		filter->expressions.push_back(reverse ? observable->Copy() : pure->Copy());
++		filter->expressions.push_back(reverse ? pure->Copy() : observable->Copy());
++		filter->children.push_back(MemoConstant(1, 42));
++		filter->ResolveOperatorTypes();
++		return filter;
++	};
++	Memo memo;
++	auto first = memo.InsertLogicalPlan(make_filter(false));
++	CHECK(memo.InsertLogicalPlan(make_filter(true)) != first);
++	con.Rollback();
++}
+diff --git a/test/optimizer/cbo_native_rules.cpp b/test/optimizer/cbo_native_rules.cpp
+index 6ae32759c8a..a0ca239a3d1 100644
+--- a/test/optimizer/cbo_native_rules.cpp
++++ b/test/optimizer/cbo_native_rules.cpp
+@@ -5863,7 +5863,39 @@ TEST_CASE(
+ 	auto original = memo.GetOriginalOutputBindings(root);
+ 	BoundColumnRefExpression key(LogicalType::INTEGER, original[0]);
+ 	vector<idx_t> before;
++	auto dependency_start = budget.GetConsumedWork();
+ 	REQUIRE(properties.AppendDependencyKey(root, before));
++	const auto cold_dependency_work = budget.GetConsumedWork() - dependency_start;
++	REQUIRE(cold_dependency_work > 4);
++	vector<idx_t> cached_dependency;
++	dependency_start = budget.GetConsumedWork();
++	REQUIRE(properties.AppendDependencyKey(root, cached_dependency));
++	CHECK(cached_dependency == before);
++	CHECK(budget.GetConsumedWork() - dependency_start <= 4);
++	Parser unrelated_parser(*con.context);
++	unrelated_parser.ParseQuery("SELECT 117");
++	Planner unrelated_planner(*con.context);
++	unrelated_planner.CreatePlan(std::move(unrelated_parser.statements[0]));
++	memo.InsertLogicalPlan(std::move(unrelated_planner.plan));
++	vector<idx_t> unchanged_dependency;
++	REQUIRE(properties.AppendDependencyKey(root, unchanged_dependency));
++	CHECK(unchanged_dependency == before);
++	for (auto mode : {SearchBudget::WorkScope::LimitMode::THROW, SearchBudget::WorkScope::LimitMode::STOP_SEARCH}) {
++		NativeFilterProperties limited_keys(optimizer, memo, budget);
++		vector<idx_t> prefix {91, 92};
++		{
++			SearchBudget::WorkScope scope(budget, 2, mode);
++			if (mode == SearchBudget::WorkScope::LimitMode::THROW) {
++				CHECK_THROWS_AS(limited_keys.AppendDependencyKey(root, prefix), SearchBudget::WorkLimitReached);
++			} else {
++				CHECK_FALSE(limited_keys.AppendDependencyKey(root, prefix));
++			}
++		}
++		CHECK(prefix == vector<idx_t> {91, 92});
++		REQUIRE(limited_keys.AppendDependencyKey(root, prefix));
++		CHECK(prefix[0] == 91);
++		CHECK(prefix[1] == 92);
++	}
+ 	{
+ 		SearchBudget::WorkScope scope(budget, 1);
+ 		CHECK_THROWS_AS(properties.IsRewriteSafe(root), SearchBudget::WorkLimitReached);
+@@ -6310,3 +6342,102 @@ TEST_CASE("Range partition bindings follow native input tracing before enumerati
+ 	CHECK(memo.GetExpressionCount() == before);
+ 	con.Rollback();
+ }
++
++TEST_CASE("Memo filter dependency construction does not materialize canonical identity slots",
++          "[cbo][cbo_filter_locality][cbo_filter_dependency_identity]") {
++	const bool stop = GENERATE(false, true);
++	DuckDB db(nullptr);
++	Connection con(db);
++	con.BeginTransaction();
++	string sql = "SELECT 0";
++	for (idx_t col = 1; col < 64; col++) {
++		sql += "," + to_string(col);
++	}
++	Parser parser(*con.context);
++	parser.ParseQuery(sql);
++	Planner planner(*con.context);
++	planner.CreatePlan(std::move(parser.statements[0]));
++	Memo memo;
++	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
++	Optimizer optimizer(*planner.binder, *con.context);
++	SearchBudget budget(*con.context, 10000);
++	NativeFilterProperties properties(optimizer, memo, budget);
++	vector<idx_t> key {91, 92};
++	{
++		SearchBudget::WorkScope scope(budget, 8,
++		                              stop ? SearchBudget::WorkScope::LimitMode::STOP_SEARCH
++		                                   : SearchBudget::WorkScope::LimitMode::THROW);
++		REQUIRE(properties.AppendDependencyKey(root, key));
++	}
++	CHECK(key[0] == 91);
++	CHECK(key[1] == 92);
++	vector<idx_t> repeated {91, 92};
++	REQUIRE(properties.AppendDependencyKey(root, repeated));
++	CHECK(repeated == key);
++	con.Rollback();
++}
++
++TEST_CASE("Memo filter properties retain full inner join conditions without assuming outer or null-safe equality",
++          "[cbo][cbo_filter_locality][cbo_filter_join_properties]") {
++	const idx_t mode = GENERATE(0, 1, 2, 3, 4);
++	CAPTURE(mode);
++	DuckDB db(nullptr);
++	Connection con(db);
++	REQUIRE_NO_FAIL(con.Query("CREATE TABLE join_facts_a(k INTEGER); INSERT INTO join_facts_a VALUES (1),(NULL); "
++	                          "CREATE TABLE join_facts_b(k INTEGER); INSERT INTO join_facts_b VALUES (1),(2),(NULL)"));
++	con.BeginTransaction();
++	const vector<string> joins {"INNER", "LEFT", "RIGHT", "FULL", "INNER"};
++	const auto comparison = mode == 4 ? " IS NOT DISTINCT FROM " : "=";
++	Parser parser(*con.context);
++	parser.ParseQuery("SELECT a.k,b.k FROM join_facts_a a " + joins[mode] + " JOIN join_facts_b b ON a.k" + comparison +
++	                  "b.k");
++	Planner planner(*con.context);
++	planner.CreatePlan(std::move(parser.statements[0]));
++	Memo memo;
++	auto group = memo.InsertLogicalPlan(std::move(planner.plan));
++	while (memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(group)).GetOperator().type !=
++	       LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
++		auto children = memo.GetChildGroups(memo.GetRepresentativeExpressionId(group));
++		REQUIRE(children.size() == 1);
++		group = children[0];
++	}
++	Optimizer optimizer(*planner.binder, *con.context);
++	SearchBudget budget(*con.context, 100000);
++	NativeFilterProperties properties(optimizer, memo, budget);
++	auto &join =
++	    memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(group)).GetOperator().Cast<LogicalComparisonJoin>();
++	REQUIRE(join.conditions.size() == 1);
++	auto condition = JoinCondition::CreateExpression(join.conditions[0].Copy());
++	CHECK(properties.IsFilterImplied(group, *condition) == (mode == 0 || mode == 4));
++	auto equality = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, join.conditions[0].GetLHS().Copy(),
++	                                                  join.conditions[0].GetRHS().Copy());
++	CHECK(properties.IsFilterImplied(group, *equality) == (mode == 0));
++	if (mode == 0 || mode == 4) {
++		auto expression = memo.GetRepresentativeExpressionId(group);
++		auto children = memo.GetChildGroups(expression);
++		auto swapped = memo.GetOperatorSnapshot(expression).CopyOperatorWithoutChildren();
++		std::swap(children[0], children[1]);
++		for (auto child : children) {
++			swapped->children.push_back(memo.CopyRepresentativePlan(child));
++		}
++		swapped->ResolveOperatorTypes();
++		auto alias =
++		    memo.InsertGroupExpression(NativeOperatorSnapshot::CaptureOperator(std::move(swapped)).snapshot, children);
++		memo.MergeGroups(group, alias.group, {1, 0});
++		auto bindings = memo.GetOriginalOutputBindings(alias.group);
++		auto alias_condition = BoundComparisonExpression::Create(
++		    mode == 4 ? ExpressionType::COMPARE_NOT_DISTINCT_FROM : ExpressionType::COMPARE_EQUAL,
++		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, bindings[0]),
++		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, bindings[1]));
++		if (mode == 0) {
++			CHECK(properties.IsFilterImplied(alias.group, *alias_condition));
++		}
++		auto mapped_condition = BoundComparisonExpression::Create(
++		    mode == 4 ? ExpressionType::COMPARE_NOT_DISTINCT_FROM : ExpressionType::COMPARE_EQUAL,
++		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, bindings[1]),
++		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, bindings[0]));
++		CHECK(properties.IsFilterImplied(alias.group, *mapped_condition));
++		CHECK(properties.IsFilterImplied(group, *condition));
++	}
++	con.Rollback();
++}
+diff --git a/test/optimizer/cbo_rules.cpp b/test/optimizer/cbo_rules.cpp
+index c52d096d9e8..d70cc647f5e 100644
+--- a/test/optimizer/cbo_rules.cpp
++++ b/test/optimizer/cbo_rules.cpp
+@@ -4,6 +4,9 @@
+ #include "duckdb/optimizer/cbo/physical_candidate.hpp"
+ #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
+ #include "duckdb/optimizer/cbo/rule_registry.hpp"
++#include "duckdb/optimizer/cbo/native_filter_properties.hpp"
++#include "duckdb/planner/expression/bound_columnref_expression.hpp"
++#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+ #include "duckdb/optimizer/optimizer.hpp"
+ #include "duckdb/optimizer/remove_redundant_order.hpp"
+ #include "duckdb/planner/binder.hpp"
+@@ -1850,3 +1853,437 @@ TEST_CASE("Completed empty rule bindings survive unrelated changes while partial
+ 	CHECK(rules.GetCandidateRecords().empty());
+ 	con.Rollback();
+ }
++
++TEST_CASE("CBO filter rule application checkpoints avoid rematching unchanged dependencies",
++          "[cbo][cbo_rules][cbo_application_dependencies]") {
++	DuckDB db(nullptr);
++	Connection con(db);
++	auto binder = Binder::CreateBinder(*con.context);
++	Optimizer optimizer(*binder, *con.context);
++	Memo memo;
++	auto filter = make_uniq<LogicalFilter>();
++	filter->children.push_back(RuleConstant(1, 42));
++	auto root = memo.InsertLogicalPlan(std::move(filter));
++	auto head = memo.GetRepresentativeExpressionId(root);
++	NativeRuleRegistry registry;
++	idx_t calls = 0;
++	NativeRuleDefinition rule;
++	rule.name = "observe_input_property_dependencies";
++	rule.dependency = NativeRuleDependency::BINDING_FILTER_PROPERTIES;
++	rule.pattern =
++	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {MemoPattern::CreateGroupPattern()});
++	rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
++		calls++;
++		return false;
++	};
++	rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
++	};
++	auto id = registry.RegisterRule(std::move(rule));
++	SearchBudget budget(*con.context, 100000);
++	NativeRuleSearch search(optimizer, memo, budget, registry);
++	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
++	REQUIRE(calls == 1);
++	auto start = budget.GetConsumedWork();
++	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
++	CHECK(budget.GetConsumedWork() - start <= 6);
++	CHECK(calls == 1);
++	con.Interrupt();
++	REQUIRE_THROWS_WITH(search.ApplyRule(head, id), Catch::Contains("Interrupted!"));
++	con.context->ClearInterrupt();
++	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
++	CHECK(calls == 1);
++	memo.InsertLogicalPlan(RuleConstant(91, 117));
++	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
++	CHECK(calls == 1);
++}
++
++TEST_CASE("CBO application dependencies revisit failed matches and new opaque input facts",
++          "[cbo][cbo_rules][cbo_application_dependencies]") {
++	const bool properties_only = GENERATE(false, true);
++	DuckDB db(nullptr);
++	Connection con(db);
++	con.BeginTransaction();
++	auto binder = Binder::CreateBinder(*con.context);
++	Optimizer optimizer(*binder, *con.context);
++	Memo memo;
++	auto filter = make_uniq<LogicalFilter>();
++	filter->children.push_back(RuleConstant(1, 42));
++	auto root = memo.InsertLogicalPlan(std::move(filter));
++	auto head = memo.GetRepresentativeExpressionId(root);
++	auto input = memo.GetChildGroups(head)[0];
++	NativeRuleRegistry registry;
++	idx_t calls = 0;
++	idx_t facts = 0;
++	NativeRuleDefinition rule;
++	rule.name = "observe_new_dependency";
++	rule.dependency = NativeRuleDependency::BINDING_FILTER_PROPERTIES;
++	auto child = properties_only ? MemoPattern::CreateGroupPattern()
++	                             : MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER,
++	                                                                  {MemoPattern::CreateGroupPattern()});
++	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {child});
++	rule.legal = [&](const MemoBinding &binding, NativeRuleContext &context) {
++		calls++;
++		if (properties_only) {
++			auto group = binding.children[0].group;
++			BoundColumnRefExpression column(LogicalType::INTEGER, context.memo.GetOriginalOutputBindings(group)[0]);
++			vector<unique_ptr<Expression>> filters;
++			REQUIRE(context.filter_properties->CollectGuaranteedFilters(group, column, filters));
++			facts += filters.size();
++		}
++		return false;
++	};
++	rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
++	};
++	auto id = registry.RegisterRule(std::move(rule));
++	SearchBudget budget(*con.context, 100000);
++	NativeRuleSearch search(optimizer, memo, budget, registry);
++	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
++	CHECK(calls == (properties_only ? 1 : 0));
++	CHECK(facts == 0);
++	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
++	auto other = memo.InsertLogicalPlan(RuleConstant(2, 42));
++	auto alternative = make_uniq<LogicalFilter>();
++	if (properties_only) {
++		alternative->expressions.push_back(BoundComparisonExpression::Create(
++		    ExpressionType::COMPARE_GREATERTHANOREQUALTO,
++		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(2), ProjectionIndex(0))),
++		    make_uniq<BoundConstantExpression>(Value::INTEGER(8))));
++	}
++	alternative->children.push_back(RuleConstant(2, 42));
++	alternative->ResolveOperatorTypes();
++	auto snapshot = NativeOperatorSnapshot::CaptureOperator(std::move(alternative)).snapshot;
++	memo.InsertEquivalentExpression(input, std::move(snapshot), {other}, {0});
++	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
++	CHECK(calls == (properties_only ? 2 : 1));
++	if (properties_only) {
++		CHECK(facts > 0);
++	}
++	auto matches = budget.GetConsumedWork(SearchWork::MATCH);
++	search.GetMemoSearch().Prepare(17);
++	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
++	CHECK(budget.GetConsumedWork(SearchWork::MATCH) > matches);
++	auto prior = calls;
++	NativeRuleSearch isolated(optimizer, memo, budget, registry);
++	REQUIRE(isolated.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
++	CHECK(calls == prior + 1);
++	con.Rollback();
++}
++
++TEST_CASE("CBO application prechecks preserve new binding progress under outer local limits",
++          "[cbo][cbo_rules][cbo_application_dependencies]") {
++	const bool stop = GENERATE(false, true);
++	DuckDB db(nullptr);
++	Connection con(db);
++	auto binder = Binder::CreateBinder(*con.context);
++	Optimizer optimizer(*binder, *con.context);
++	Memo memo;
++	auto earlier = memo.InsertLogicalPlan(RuleConstant(900, 42));
++	auto filter = make_uniq<LogicalFilter>();
++	filter->children.push_back(RuleConstant(1, 42));
++	auto root = memo.InsertLogicalPlan(std::move(filter));
++	auto head = memo.GetRepresentativeExpressionId(root);
++	auto input = memo.GetChildGroups(head)[0];
++	auto dummy = memo.GetChildGroups(memo.GetRepresentativeExpressionId(input))[0];
++	for (idx_t table = 10; table < 74; table++) {
++		auto snapshot = NativeOperatorSnapshot::CaptureOperator(RuleConstant(table, 42)).snapshot;
++		memo.InsertEquivalentExpression(input, std::move(snapshot), {dummy}, {0});
++	}
++	REQUIRE(memo.GetLogicalGroupExpressions(input).size() >= 64);
++	NativeRuleRegistry registry;
++	idx_t new_calls = 0;
++	NativeRuleDefinition rule;
++	rule.name = "observe_new_first_member";
++	rule.dependency = NativeRuleDependency::BINDING_FILTER_PROPERTIES;
++	rule.pattern =
++	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER,
++	                                       {MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
++	                                                                           {MemoPattern::CreateGroupPattern()})});
++	rule.legal = [&](const MemoBinding &binding, NativeRuleContext &context) {
++		auto expression = binding.children[0].expression;
++		if (context.memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalProjection>().table_index ==
++		    TableIndex(900)) {
++			new_calls++;
++		}
++		return false;
++	};
++	rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
++	};
++	auto id = registry.RegisterRule(std::move(rule));
++	SearchBudget budget(*con.context, 100000);
++	NativeRuleSearch search(optimizer, memo, budget, registry);
++	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
++	CHECK(new_calls == 0);
++	memo.MergeGroups(earlier, input, {0});
++	{
++		SearchBudget::WorkScope scope(budget, 25,
++		                              stop ? SearchBudget::WorkScope::LimitMode::STOP_SEARCH
++		                                   : SearchBudget::WorkScope::LimitMode::THROW);
++		if (stop) {
++			CHECK(search.ApplyRule(head, id) == NativeRuleResult::BUDGET_EXHAUSTED);
++		} else {
++			CHECK_THROWS_AS(search.ApplyRule(head, id), SearchBudget::WorkLimitReached);
++		}
++	}
++	CHECK(new_calls == 1);
++	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
++	CHECK(new_calls == 2);
++}
++
++TEST_CASE("CBO application completion is not published on generation or insertion failure",
++          "[cbo][cbo_rules][cbo_application_dependencies]") {
++	const idx_t kind = GENERATE(0, 1, 2);
++	DuckDB db(nullptr);
++	Connection con(db);
++	auto binder = Binder::CreateBinder(*con.context);
++	Optimizer optimizer(*binder, *con.context);
++	Memo memo;
++	auto filter = make_uniq<LogicalFilter>();
++	filter->children.push_back(RuleConstant(1, 42));
++	auto root = memo.InsertLogicalPlan(std::move(filter));
++	auto head = memo.GetRepresentativeExpressionId(root);
++	NativeRuleRegistry registry;
++	idx_t calls = 0;
++	bool fail = true;
++	NativeRuleDefinition rule;
++	rule.name = "retry_failed_application";
++	rule.dependency = NativeRuleDependency::BINDING_FILTER_PROPERTIES;
++	rule.pattern =
++	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {MemoPattern::CreateGroupPattern()});
++	rule.legal = [](const MemoBinding &, NativeRuleContext &) {
++		return true;
++	};
++	rule.generate = [&](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
++		calls++;
++		auto children = fail && kind == 2 ? vector<GroupId> {} : context.memo.GetChildGroups(binding.expression);
++		auto candidate = context.memo.GetOperatorSnapshot(binding.expression).CopyOperatorWithoutChildren();
++		for (auto child : context.memo.GetChildGroups(binding.expression)) {
++			candidate->children.push_back(context.memo.CopyRepresentativePlan(child));
++		}
++		candidate->ResolveOperatorTypes();
++		auto snapshot = NativeOperatorSnapshot::CaptureOperator(std::move(candidate)).snapshot;
++		REQUIRE(emit.EmitCandidate(std::move(snapshot), std::move(children), {0}));
++		if (fail && kind == 0) {
++			throw InternalException("application generation failed");
++		}
++		if (fail && kind == 1) {
++			con.Interrupt();
++			context.budget.CheckInterrupt();
++		}
++	};
++	auto id = registry.RegisterRule(std::move(rule));
++	SearchBudget budget(*con.context, 100000);
++	NativeRuleSearch search(optimizer, memo, budget, registry);
++	auto groups = memo.GetGroupCount();
++	auto expressions = memo.GetExpressionCount();
++	REQUIRE_THROWS(search.ApplyRule(head, id));
++	if (kind == 1) {
++		con.context->ClearInterrupt();
++	}
++	CHECK(calls == 1);
++	CHECK(memo.GetGroupCount() == groups);
++	CHECK(memo.GetExpressionCount() == expressions);
++	CHECK(search.GetCandidateRecords().empty());
++	fail = false;
++	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
++	CHECK(calls == 2);
++	REQUIRE(search.GetCandidateRecords().size() == 1);
++	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
++	CHECK(calls == 2);
++}
++
++TEST_CASE("CBO binding read observers cannot modify the Memo or publish stale bindings",
++          "[cbo][cbo_rules][cbo_application_dependencies]") {
++	const idx_t kind = GENERATE(0, 1, 2);
++	DuckDB db(nullptr);
++	Connection con(db);
++	Memo memo;
++	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
++	auto head = memo.GetRepresentativeExpressionId(root);
++	SearchBudget budget(*con.context, 1000);
++	bool modified = false;
++	NativeBindingCursor cursor(memo, head,
++	                           MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
++	                                                              {MemoPattern::CreateGroupPattern()}),
++	                           budget, 1000, [&](GroupId, bool) {
++		                           if (modified) {
++			                           return;
++		                           }
++		                           modified = true;
++		                           if (kind == 1) {
++			                           PhysicalExpressionDescriptor descriptor;
++			                           descriptor.origin = head;
++			                           descriptor.implementation = PhysicalOperatorId(17);
++			                           REQUIRE(memo.InsertPhysicalExpression(descriptor, memo.GetChildGroups(head)));
++		                           } else {
++			                           memo.InsertLogicalPlan(RuleConstant(99, 117));
++		                           }
++		                           if (kind == 2) {
++			                           for (idx_t step = 0; step < 16; step++) {
++				                           budget.TryConsumeWork(SearchWork::CONTEXT);
++			                           }
++		                           }
++	                           });
++	MemoBinding binding {GroupId(91), GroupExpressionId(92), 93, {}};
++	{
++		SearchBudget::WorkScope scope(budget, 8);
++		REQUIRE_THROWS_WITH(cursor.Next(binding), Catch::Contains("Memo changed during native rule matching"));
++	}
++	CHECK(binding.group == GroupId(91));
++	CHECK(binding.expression == GroupExpressionId(92));
++	CHECK(binding.memo_version == 93);
++	CHECK(binding.children.empty());
++}
++
++TEST_CASE("CBO binding read observation resumes after a local search stop",
++          "[cbo][cbo_rules][cbo_application_dependencies]") {
++	DuckDB db(nullptr);
++	Connection con(db);
++	Memo memo;
++	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
++	auto head = memo.GetRepresentativeExpressionId(root);
++	SearchBudget budget(*con.context, 1000);
++	NativeBindingCursor cursor(memo, head,
++	                           MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
++	                                                              {MemoPattern::CreateGroupPattern()}),
++	                           budget, 1000, [&](GroupId, bool) { budget.TryConsumeWork(SearchWork::CONTEXT); });
++	MemoBinding binding {GroupId(91), GroupExpressionId(92), 93, {}};
++	{
++		SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
++		REQUIRE(cursor.Next(binding) == MemoBindingResult::BUDGET_EXHAUSTED);
++	}
++	CHECK(binding.group == GroupId(91));
++	CHECK(binding.expression == GroupExpressionId(92));
++	CHECK(binding.memo_version == 93);
++	REQUIRE(cursor.Next(binding) == MemoBindingResult::MATCHED);
++	CHECK(binding.expression == head);
++	CHECK(binding.memo_version == memo.GetVersion());
++}
++
++TEST_CASE("CBO binding observation preserves the Cartesian cursor across a local stop",
++          "[cbo][cbo_rules][cbo_application_dependencies]") {
++	const idx_t prefix = GENERATE(0, 1, 3);
++	const idx_t allowance = GENERATE(1, 3, 6, 12, 20, 40);
++	CAPTURE(prefix, allowance);
++	DuckDB db(nullptr);
++	Connection con(db);
++	Memo memo;
++	auto root = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(RuleConstant(1, 42), RuleConstant(2, 99)));
++	auto head = memo.GetRepresentativeExpressionId(root);
++	auto inputs = memo.GetChildGroups(head);
++	auto dummy = memo.GetChildGroups(memo.GetRepresentativeExpressionId(inputs[0]))[0];
++	for (idx_t side = 0; side < 2; side++) {
++		memo.InsertEquivalentExpression(inputs[side], RuleConstantSnapshot(side ? 20 : 10, side ? 99 : 42), {dummy},
++		                                {0});
++	}
++	auto input_pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
++	                                                        {MemoPattern::CreateGroupPattern()});
++	auto pattern =
++	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT, {input_pattern, input_pattern});
++	vector<pair<idx_t, idx_t>> expected;
++	SearchBudget reference_budget(*con.context, 100000);
++	REQUIRE(
++	    NativeRuleAdapter::EnumerateBindings(memo, head, pattern, reference_budget, [&](const MemoBinding &binding) {
++		    expected.emplace_back(binding.children[0].expression.index, binding.children[1].expression.index);
++		    return true;
++	    }) == MemoMatchResult::COMPLETED);
++	REQUIRE(expected.size() == 4);
++	SearchBudget budget(*con.context, 100000);
++	NativeBindingCursor cursor(memo, head, pattern, budget, 1000,
++	                           [&](GroupId, bool) { budget.TryConsumeWork(SearchWork::CONTEXT); });
++	MemoBinding binding {GroupId(91), GroupExpressionId(92), 93, {}};
++	vector<pair<idx_t, idx_t>> actual;
++	auto record = [&]() {
++		REQUIRE(binding.children.size() == 2);
++		actual.emplace_back(binding.children[0].expression.index, binding.children[1].expression.index);
++		REQUIRE(actual.size() <= expected.size());
++	};
++	for (idx_t i = 0; i < prefix; i++) {
++		REQUIRE(cursor.Next(binding) == MemoBindingResult::MATCHED);
++		record();
++	}
++	auto previous = binding;
++	MemoBindingResult result;
++	{
++		SearchBudget::WorkScope scope(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
++		result = cursor.Next(binding);
++	}
++	REQUIRE(result != MemoBindingResult::EXHAUSTED);
++	if (result == MemoBindingResult::MATCHED) {
++		record();
++	} else {
++		CHECK(binding.group == previous.group);
++		CHECK(binding.expression == previous.expression);
++		CHECK(binding.memo_version == previous.memo_version);
++		CHECK(binding.children.size() == previous.children.size());
++	}
++	for (;;) {
++		auto next = cursor.Next(binding);
++		if (next == MemoBindingResult::EXHAUSTED) {
++			break;
++		}
++		REQUIRE(next == MemoBindingResult::MATCHED);
++		record();
++	}
++	CHECK(actual == expected);
++}
++
++TEST_CASE("CBO declared filter fact inputs invalidate matched expression completion records",
++          "[cbo][cbo_rules][cbo_application_dependencies][cbo_filter_join_properties]") {
++	DuckDB db(nullptr);
++	Connection con(db);
++	con.BeginTransaction();
++	auto binder = Binder::CreateBinder(*con.context);
++	Optimizer optimizer(*binder, *con.context);
++	Memo memo;
++	auto filter = make_uniq<LogicalFilter>();
++	filter->children.push_back(RuleConstant(1, 42));
++	auto root = memo.InsertLogicalPlan(std::move(filter));
++	auto head = memo.GetRepresentativeExpressionId(root);
++	auto input = memo.GetChildGroups(head)[0];
++	auto predicate = BoundComparisonExpression::Create(
++	    ExpressionType::COMPARE_GREATERTHANOREQUALTO,
++	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, memo.GetOriginalOutputBindings(input)[0]),
++	    make_uniq<BoundConstantExpression>(Value::INTEGER(8)));
++	NativeRuleRegistry registry;
++	idx_t calls = 0;
++	idx_t proofs = 0;
++	NativeRuleDefinition rule;
++	rule.name = "observe_matched_input_facts";
++	rule.dependency = NativeRuleDependency::BINDING_FILTER_PROPERTIES;
++	rule.pattern =
++	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER,
++	                                       {MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
++	                                                                           {MemoPattern::CreateGroupPattern()})});
++	rule.filter_inputs = [](const MemoBinding &binding, const Memo &memo) {
++		return memo.GetChildGroups(binding.expression);
++	};
++	rule.legal = [&](const MemoBinding &, NativeRuleContext &context) {
++		calls++;
++		proofs += context.filter_properties->IsFilterImplied(input, *predicate);
++		return false;
++	};
++	rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
++	};
++	auto id = registry.RegisterRule(std::move(rule));
++	SearchBudget budget(*con.context, 100000);
++	NativeRuleSearch search(optimizer, memo, budget, registry);
++	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
++	CHECK(calls == 1);
++	CHECK(proofs == 0);
++	auto other = memo.InsertLogicalPlan(RuleConstant(2, 42));
++	auto alternative = make_uniq<LogicalFilter>();
++	alternative->expressions.push_back(BoundComparisonExpression::Create(
++	    ExpressionType::COMPARE_GREATERTHANOREQUALTO,
++	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, memo.GetOriginalOutputBindings(other)[0]),
++	    make_uniq<BoundConstantExpression>(Value::INTEGER(8))));
++	alternative->children.push_back(memo.CopyRepresentativePlan(other));
++	alternative->ResolveOperatorTypes();
++	memo.InsertEquivalentExpression(input, NativeOperatorSnapshot::CaptureOperator(std::move(alternative)).snapshot,
++	                                {other}, {0});
++	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
++	CHECK(calls == 2);
++	CHECK(proofs == 1);
++	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
++	CHECK(calls == 2);
++	con.Rollback();
++}
+diff --git a/test/optimizer/filter_pushdown_join_projection.cpp b/test/optimizer/filter_pushdown_join_projection.cpp
+index 93e041b1967..8c50c11864f 100644
+--- a/test/optimizer/filter_pushdown_join_projection.cpp
++++ b/test/optimizer/filter_pushdown_join_projection.cpp
+@@ -1,3 +1,5 @@
++#include "duckdb/planner/expression/expression_barrier.hpp"
++#include "duckdb/planner/operator/logical_filter.hpp"
+ #include "catch.hpp"
+ 
+ #include "duckdb.hpp"
+@@ -55,3 +57,128 @@ TEST_CASE("Inner join pushdown preserves projected columns when the join disappe
+ 	REQUIRE(row->GetValue(1, 0) == Value::INTEGER(1));
+ 	REQUIRE(row->GetValue(2, 0) == Value::INTEGER(3));
+ }
++
++TEST_CASE("Mapped pure filters retain native pushdown and exact output layout",
++          "[optimizer][filter_pushdown][mapped_filter]") {
++	const auto mode = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3), idx_t(4), idx_t(5), idx_t(6));
++	CAPTURE(mode);
++	DuckDB db;
++	Connection con(db);
++	con.Query("SET threads=1; CREATE TABLE mapped_l(k INTEGER,s VARCHAR COLLATE NOCASE); "
++	          "INSERT INTO mapped_l VALUES (1,'1'),(1,'1'),(2,'2'),(NULL,NULL); "
++	          "CREATE TABLE mapped_r(k INTEGER); INSERT INTO mapped_r VALUES(1),(1),(2),(NULL); "
++	          "CREATE SEQUENCE mapped_filter_calls")
++	    ->ThrowIfError();
++	con.BeginTransaction();
++	string predicate = "l.k=r.k AND l.k<3";
++	if (mode == 2) {
++		predicate += " AND CAST(l.s AS INTEGER)>0";
++	} else if (mode == 3) {
++		predicate += " AND nextval('mapped_filter_calls')>0";
++	} else if (mode == 4) {
++		predicate += " AND FALSE";
++	}
++	Parser parser(*con.context);
++	parser.ParseQuery(string("SELECT ") + (mode == 1 ? "count(*)" : "l.k,l.s,r.k") +
++	                  " FROM mapped_l l,mapped_r r WHERE " + predicate);
++	Planner planner(*con.context);
++	planner.CreatePlan(std::move(parser.statements[0]));
++	auto find_filter = [](unique_ptr<LogicalOperator> &root) -> reference<unique_ptr<LogicalOperator>> {
++		reference<unique_ptr<LogicalOperator>> slot = root;
++		while (slot.get()->type != LogicalOperatorType::LOGICAL_FILTER) {
++			REQUIRE(slot.get()->children.size() == 1);
++			slot = slot.get()->children[0];
++		}
++		return slot;
++	};
++	auto source = find_filter(planner.plan);
++	auto &filter = source.get()->Cast<LogicalFilter>();
++	filter.project_none = mode == 1;
++	if (!filter.project_none) {
++		filter.projection_map = {ProjectionIndex(1), ProjectionIndex(0), ProjectionIndex(1)};
++	}
++	if (mode == 6) {
++		filter.projection_map = {ProjectionIndex(0), ProjectionIndex(1), ProjectionIndex(2)};
++	}
++	if (mode == 5) {
++		filter.expressions[0] = ExpressionBarrier::Wrap(std::move(filter.expressions[0]));
++	}
++	filter.ResolveOperatorTypes();
++	const auto bindings = filter.GetColumnBindings();
++	const auto types = filter.types;
++	auto plan = mode == 1 ? std::move(planner.plan) : std::move(source.get());
++	plan->ResolveOperatorTypes();
++	auto original = plan->Copy(*con.context);
++	original->ResolveOperatorTypes();
++	Optimizer optimizer(*planner.binder, *con.context);
++	FilterPushdown pushdown(optimizer);
++	auto target = find_filter(plan);
++	target.get() = pushdown.Rewrite(std::move(target.get()));
++	plan->ResolveOperatorTypes();
++	CHECK(target.get()->GetColumnBindings() == bindings);
++	REQUIRE(target.get()->types.size() == types.size());
++	for (idx_t i = 0; i < types.size(); i++) {
++		CHECK(target.get()->types[i].EqualsIncludingCollation(types[i]));
++	}
++	idx_t crosses = 0;
++	idx_t joins = 0;
++	vector<reference<LogicalOperator>> pending {*plan};
++	while (!pending.empty()) {
++		auto &node = pending.back().get();
++		pending.pop_back();
++		crosses += node.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
++		joins += node.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
++		for (auto &child : node.children) {
++			pending.push_back(*child);
++		}
++	}
++	CHECK(crosses == (mode == 2 || mode == 3 || mode == 5 ? 1 : 0));
++	CHECK(joins == (mode == 0 || mode == 1 || mode == 6 ? 1 : 0));
++	if (mode == 6) {
++		CHECK(target.get()->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
++	}
++	con.Query("SET enable_optimizer=false")->ThrowIfError();
++	auto expected = con.Query(make_uniq<LogicalPlanStatement>(std::move(original)));
++	expected->ThrowIfError();
++	int64_t calls = 0;
++	if (mode == 3) {
++		auto value = con.Query("SELECT currval('mapped_filter_calls')");
++		value->ThrowIfError();
++		calls = value->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>();
++		REQUIRE(calls > 0);
++	}
++	auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
++	actual->ThrowIfError();
++	REQUIRE(actual->GetTypes() == expected->GetTypes());
++	REQUIRE(actual->RowCount() == expected->RowCount());
++	CHECK(actual->RowCount() == (mode == 1 ? 1 : mode == 4 ? 0 : 5));
++	auto actual_rows = actual->Collection().GetRows();
++	auto expected_rows = expected->Collection().GetRows();
++	vector<bool> matched(expected->RowCount(), false);
++	for (idx_t row = 0; row < actual->RowCount(); row++) {
++		bool found = false;
++		for (idx_t expected_row = 0; expected_row < expected->RowCount(); expected_row++) {
++			if (matched[expected_row]) {
++				continue;
++			}
++			bool equal = true;
++			for (idx_t column = 0; column < actual->ColumnCount(); column++) {
++				equal = equal && Value::NotDistinctFrom(actual_rows.GetValue(column, row),
++				                                        expected_rows.GetValue(column, expected_row));
++			}
++			if (equal) {
++				matched[expected_row] = found = true;
++				break;
++			}
++		}
++		CHECK(found);
++	}
++	if (mode == 1) {
++		CHECK(actual_rows.GetValue(0, 0) == Value::BIGINT(5));
++	} else if (mode == 3) {
++		auto value = con.Query("SELECT currval('mapped_filter_calls')");
++		value->ThrowIfError();
++		CHECK(value->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(2 * calls));
++	}
++	con.Rollback();
++}

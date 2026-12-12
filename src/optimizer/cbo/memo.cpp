@@ -1,4 +1,7 @@
 #include "duckdb/optimizer/cbo/memo.hpp"
+#include "duckdb/parser/expression_map.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
+#include <algorithm>
 
 #include <iterator>
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
@@ -845,6 +848,18 @@ static bool LimitParametersEqual(const BoundLimitNode &left, const BoundLimitNod
 	return true;
 }
 
+static bool FilterExpressionsCanCommute(const LogicalOperator &op) {
+	if (op.type != LogicalOperatorType::LOGICAL_FILTER) {
+		return false;
+	}
+	for (auto &expression : op.expressions) {
+		if (expression->CanThrow() || expression->IsVolatile() || ExpressionBarrier::Contains(*expression)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOperator &right) {
 	if (left.type != right.type || left.types != right.types) {
 		return false;
@@ -854,9 +869,27 @@ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOp
 	if (l.size() != r.size()) {
 		return false;
 	}
-	for (idx_t i = 0; i < l.size(); i++) {
-		if (!l[i].get().Equals(r[i].get())) {
-			return false;
+	const auto commute = FilterExpressionsCanCommute(left);
+	if (commute != FilterExpressionsCanCommute(right)) {
+		return false;
+	}
+	if (commute) {
+		expression_map_t<idx_t> counts;
+		for (auto &expression : l) {
+			counts[expression.get()]++;
+		}
+		for (auto &expression : r) {
+			auto found = counts.find(expression.get());
+			if (found == counts.end() || !found->second) {
+				return false;
+			}
+			found->second--;
+		}
+	} else {
+		for (idx_t i = 0; i < l.size(); i++) {
+			if (!l[i].get().Equals(r[i].get())) {
+				return false;
+			}
 		}
 	}
 	switch (left.type) {
@@ -1122,8 +1155,23 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 		default:
 			break;
 		}
-		for (auto &expr : CollectOperatorExpressions(*normalized)) {
-			hash = CombineHash(hash, expr.get().Hash());
+		const auto commute = FilterExpressionsCanCommute(*normalized);
+		if (normalized->type == LogicalOperatorType::LOGICAL_FILTER) {
+			hash = CombineHash(hash, commute);
+		}
+		if (commute) {
+			vector<hash_t> expression_hashes;
+			for (auto &expr : CollectOperatorExpressions(*normalized)) {
+				expression_hashes.push_back(expr.get().Hash());
+			}
+			std::sort(expression_hashes.begin(), expression_hashes.end());
+			for (auto expression_hash : expression_hashes) {
+				hash = CombineHash(hash, expression_hash);
+			}
+		} else {
+			for (auto &expr : CollectOperatorExpressions(*normalized)) {
+				hash = CombineHash(hash, expr.get().Hash());
+			}
 		}
 	}
 	return hash;
@@ -1621,9 +1669,31 @@ void Memo::RebuildExpressionIndex() {
 			if (!expressions[i]->snapshot) {
 				continue;
 			}
+			auto id = GroupExpressionId(i);
+			auto group = ResolveGroup(expressions[i]->group);
+			auto &members = groups[group.index]->expressions;
+			if (std::find(members.begin(), members.end(), id) == members.end()) {
+				continue;
+			}
 			auto hash = HashGroupExpression(*expressions[i]);
 			auto &bucket = rebuilt[hash];
-			for (auto other : bucket) {
+			bool duplicate = false;
+			for (auto &other : bucket) {
+				if (ResolveGroup(expressions[other.index]->group) == group &&
+				    GroupExpressionsEqual(*expressions[i], *expressions[other.index]) &&
+				    GetGroupSlotMapping(expressions[i]->group, group) ==
+				        GetGroupSlotMapping(expressions[other.index]->group, group)) {
+					auto removed = id;
+					if (groups[group.index]->representative == id) {
+						removed = other;
+						other = id;
+					}
+					auto member = std::find(members.begin(), members.end(), removed);
+					D_ASSERT(member != members.end());
+					members.erase(member);
+					duplicate = true;
+					break;
+				}
 				if (ResolveGroup(expressions[i]->group) != ResolveGroup(expressions[other.index]->group) &&
 				    GroupExpressionsEqual(*expressions[i], *expressions[other.index])) {
 					if (ContainsCircularDependencies(GroupExpressionId(i)) || ContainsCircularDependencies(other)) {
@@ -1660,7 +1730,9 @@ void Memo::RebuildExpressionIndex() {
 					break;
 				}
 			}
-			bucket.push_back(GroupExpressionId(i));
+			if (!duplicate) {
+				bucket.push_back(id);
+			}
 		}
 		if (!merged) {
 			index = std::move(rebuilt);

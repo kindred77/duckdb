@@ -1,0 +1,14 @@
+{
+  "parent_head": "3ee7d7dd05b1d67cc0e0abfe7c6083f0c47950fe",
+  "source_count": 20535,
+  "runtime_count": 10,
+  "owned_sources": {
+    "src/optimizer/cbo/memo_search.cpp": "7cccb360f3f4bb7ab2018b3785092daa67a40873b64f34f59818f66ee55910e0",
+    "test/optimizer/cbo_rules.cpp": "4d30b9d72e4213114e0facfb83e4b9637f57ed97abbb590c0753643116174ba7"
+  },
+  "original_work_preserved": 290,
+  "source_runtime_identity_stable": true,
+  "reference": {
+    "/home/kindred/mywork/projects/cpp/yihudb/optimizer/libgpopt/src/search/CJobGroupExploration.cpp": "d832145c41b4a5f65a630d01c3a9e7c1240cd0d02a49d98b99c5ddeea0704a91"
+  }
+}

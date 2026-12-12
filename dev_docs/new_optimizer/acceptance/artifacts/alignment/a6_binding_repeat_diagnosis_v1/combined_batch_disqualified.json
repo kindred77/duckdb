@@ -1,0 +1,7 @@
+{
+  "folders": [
+    "combined_closure",
+    "combined_strict"
+  ],
+  "reason": "Second process launched without waiting for the first returned live session. Retain raw logs but exclude this batch from acceptance. Re-run through a single subprocess.run driver."
+}

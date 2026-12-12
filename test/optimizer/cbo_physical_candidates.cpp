@@ -7618,6 +7618,7 @@ TEST_CASE("Grouped DISTINCT costs include its native deduplication work and stat
 	              "SELECT CASE WHEN i%5=0 THEN NULL ELSE (i%7)::INTEGER END x, 'g' || (i%4)::VARCHAR AS g FROM range(" +
 	              to_string(rows) + ") t(i)"));
 	vector<CostInput> costs;
+	vector<double> local_reads;
 	for (auto distinct : {false, true}) {
 		string sql = distinct ? "SELECT g,count(DISTINCT x) FROM cp_grouped_distinct_work"
 		                      : "SELECT g,count(x) FROM cp_grouped_distinct_work";
@@ -7667,6 +7668,8 @@ TEST_CASE("Grouped DISTINCT costs include its native deduplication work and stat
 				CHECK(result.best->cost.memory_is_estimate);
 			}
 			costs.push_back(result.best->input);
+			REQUIRE(result.best->children.size() == 1);
+			local_reads.push_back(result.best->cost.read_bytes - result.best->children[0]->cost.read_bytes);
 			auto fixed = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
 			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
 			owner.physical_plan =
@@ -7701,6 +7704,16 @@ TEST_CASE("Grouped DISTINCT costs include its native deduplication work and stat
 		CHECK(calls == 2);
 	}
 	REQUIRE(costs.size() == 2);
+	REQUIRE(local_reads.size() == 2);
+	for (idx_t i = 0; i < costs.size(); i++) {
+		auto external_reads = costs[i].inputs[0].local_rows * costs[i].inputs[0].width_bytes;
+		CAPTURE(i, local_reads[i], external_reads);
+		if (i == 1 && (rows || unknown)) {
+			CHECK(local_reads[i] > external_reads);
+		} else {
+			CHECK(local_reads[i] == Approx(external_reads));
+		}
+	}
 	CAPTURE(costs[0].extra_cpu_work, costs[1].extra_cpu_work, costs[0].fixed_memory_bytes, costs[1].fixed_memory_bytes,
 	        costs[0].group_state_bytes, costs[1].group_state_bytes);
 	CHECK(bool(costs[1].aggregate_memory_bytes));
@@ -7711,4 +7724,97 @@ TEST_CASE("Grouped DISTINCT costs include its native deduplication work and stat
 		CHECK(costs[1].extra_cpu_work == 0);
 		CHECK(costs[1].fixed_memory_bytes < 1024);
 	}
+}
+
+TEST_CASE("Native DISTINCT replay inputs follow filtered mixed grouped and nested fixed plans",
+          "[cbo][cbo_distinct_reads]") {
+	const idx_t profile = GENERATE(0, 1, 2, 3, 4, 5, 6);
+	CAPTURE(profile);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE replay_inputs AS "
+	                          "SELECT CASE WHEN i%5=0 THEN NULL ELSE (i%7)::INTEGER END x, "
+	                          "'g' || (i%4)::VARCHAR AS g FROM range(100) t(i)"));
+	const vector<string> expressions {"count(DISTINCT x)",
+	                                  "count(DISTINCT x),count(*)",
+	                                  "count(DISTINCT x) FILTER (WHERE false)",
+	                                  "count(DISTINCT x),sum(DISTINCT x)",
+	                                  "count(DISTINCT x)",
+	                                  "count(DISTINCT [x,x]::INTEGER[2])",
+	                                  "count(DISTINCT {'a':x,'b':[x,x]::INTEGER[2]})"};
+	auto sql = "SELECT g," + expressions[profile] + " FROM replay_inputs GROUP BY " +
+	           string(profile == 4 ? "GROUPING SETS ((g),())" : "g");
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		while (planner.plan->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			REQUIRE(planner.plan->children.size() == 1);
+			auto child = std::move(planner.plan->children[0]);
+			planner.plan = std::move(child);
+		}
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		SearchBudget budget(*con.context, 1000000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		SearchEngine engine(memo, statistics, budget, provider);
+		auto selected = engine.Optimize(root, required);
+		REQUIRE(selected.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(selected.best);
+		auto &inputs = selected.best->input.distinct_inputs;
+		REQUIRE(inputs.size() == (profile == 3 || profile == 4 ? 2 : 1));
+		for (idx_t i = 0; i < inputs.size(); i++) {
+			const double width = profile == 5 ? 24 : (profile == 6 ? 28 : 20);
+			CHECK(inputs[i].width_bytes == width);
+			CHECK(inputs[i].local_rows <= selected.best->input.inputs[0].local_rows);
+			CHECK(inputs[i].has_variable_width);
+		}
+		auto fixed = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+		owner.properties.always_require_rebind = false;
+	}
+	con.Commit();
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	optional_ptr<PhysicalOperator> root = owner.physical_plan->Root();
+	idx_t calls = 0;
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		REQUIRE(&data.physical_plan->Root() == root.get());
+		calls++;
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto actual = prepared->Execute();
+		REQUIRE_NO_FAIL(*actual);
+		auto expected_types = vector<LogicalType> {LogicalType::VARCHAR, LogicalType::BIGINT};
+		if (profile == 1 || profile == 3) {
+			expected_types.push_back(profile == 1 ? LogicalType::BIGINT : LogicalType::HUGEINT);
+		}
+		CHECK(actual->GetTypes() == expected_types);
+		REQUIRE(actual->RowCount() == (profile == 4 ? 5 : 4));
+		auto rows = actual->Collection().GetRows();
+		set<string> groups;
+		for (idx_t i = 0; i < actual->RowCount(); i++) {
+			auto key = rows.GetValue(0, i);
+			CHECK(groups.insert(key.IsNull() ? "all" : key.GetValue<string>()).second);
+			CHECK(rows.GetValue(1, i) == Value::BIGINT(profile == 2 ? 0 : (profile >= 5 ? 8 : 7)));
+			if (profile == 1 || profile == 3) {
+				CHECK(rows.GetValue(2, i) == (profile == 1 ? Value::BIGINT(25) : Value::HUGEINT(21)));
+			}
+		}
+		for (idx_t i = 0; i < 4; i++) {
+			CHECK(groups.count("g" + to_string(i)) == 1);
+		}
+		CHECK(groups.count("all") == (profile == 4 ? 1 : 0));
+	}
+	config.get_result_collector = nullptr;
+	CHECK(calls == 2);
 }

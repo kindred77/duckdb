@@ -1,0 +1,7 @@
+{
+  "head": "3ee7d7dd05b1d67cc0e0abfe7c6083f0c47950fe",
+  "sources": {
+    "src/optimizer/cbo/memo_search.cpp": "e789f3fc4865bb924ede3e7d61a20eb14943ef85595cb2190a7c4865f06212df",
+    "test/optimizer/cbo_rules.cpp": "31039a73938021d35c07137cd4d30193fa9dca8b1d9e97ea2094ecf4cdd1702f"
+  }
+}

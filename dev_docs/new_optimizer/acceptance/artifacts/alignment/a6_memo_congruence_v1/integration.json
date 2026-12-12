@@ -1,0 +1,30 @@
+{
+  "feature_commit": "f5d3bfa5285",
+  "merge_head": "1583f067273721e0f5916381443f22102e662c43",
+  "remote_merged": "dad724e375b9b75c31897e781cdce95f2329d5eb",
+  "source_count": 20535,
+  "source_deltas": {
+    "extension/rocksdb/storage/reclamation.hpp": {
+      "before": "3a1edbc85807bfdbb14d58d601a84d6584696e02541df787826e3a58886fa944",
+      "after": "cc61711e2b1924d305c6b32dc34477d549e28129683e000097bda9402e04c4a5"
+    },
+    "scripts/ci/run_rocksdb_process_recovery.py": {
+      "before": "5ab0a1b784d4181fb77c55d4f0d2e4a5828b51bd0d0d97c1fdc36f861343fa03",
+      "after": "be1d2b4588e50652ac8deef3cec83182ee9f0ea9f0dba9ae621c528317ef65d0"
+    },
+    "test/rocksdb/test_native_resources.cpp": {
+      "before": "026d653faa45a022af34241844297adbbf7598b5cf6bd8cd402dbb41dcddc788",
+      "after": "59219eceee4c659cc5c9c42d1028482fd40283a06c09d092f6f02601c09db38c"
+    },
+    "test/rocksdb/test_wal_faults.cpp": {
+      "before": "0090fbc7352fb1b21b6298fe1fc91670eb8e4d89f8bcd8263a1e68b2b0d70a24",
+      "after": "29fc8338e89494f27625a7bd89777c80097e50421a2bad001fdc63b51c14e26a"
+    }
+  },
+  "owned_source_and_10_runtime_byte_and_mutation_identities_unchanged": true,
+  "original_work_preserved": 290,
+  "build_ninja_has_no_rocksdb": true,
+  "ninja_compiler_dependencies_have_no_changed_rocksdb_header": true,
+  "compiler_dependency_dump_sha256": "420f12dff850e671f26db6a752b757638a4b84de3f57896eb0d0440fce4025cd",
+  "validation_epoch": "Isolated feature before remote merge. No active optimizer source/build/runtime changes in merge; no mechanical rerun or unrun RocksDB test claim."
+}

@@ -263,10 +263,18 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [ ] 依主覆盖矩阵迁完 Join、Aggregate、Order/TopN、SetOp、Window、Sample、TopKey，以及相关/CTE/递归/共享状态和原生扩展/特殊入口的既定能力；逐项消费所需合同，不按单个成功 SQL 关闭一族。
 - [x] 范围分区匹配复用原生键追踪输入边界；原 Q16 完整搜索门在原预算、全部规则和两种剪枝模式下通过，固定根重复执行正确。见[结果](gporca_alignment_a6_partition_binding.md)。
 - [ ] 原生过滤性质与局部边界已接入，继续核对其余候选准备、上下文及预算路径，保留合法候选域；原 DISTINCT/AVG 成本门和完整产品范围继续按矩阵验证。
+  [历史绑定依赖诊断](gporca_alignment_a6_binding_repeat_diagnosis.md)的290208/291342为当时原型工作量；[正式实现与恢复验收](gporca_alignment_a6_binding_checkpoints.md)已完成本切片，完整候选域对照及本项全族范围继续开放。
   [原生输入性质接口](gporca_alignment_a6_filter_input_properties.md)已验证同步回调、子工作器继承及异常恢复，原生保证谓词算法不复制；26项原生过滤/34项相邻控制通过，完整CBO711通过/1已知Q16失败。Memo性质派生、依赖身份与局部匹配已在上述检查点接入，七种局部闭包通过；完整产品候选覆盖与Q16工作仍开放。
   [布局载体修复](gporca_alignment_a6_opaque_input.md)已验证；下一步必须提供原生保证谓词与求值性质的准确依赖，或由等价子变换暴露所需结构，并做完整候选覆盖对照；不能将不透明节点直接视为无副作用或空关系。
   [列生命周期局部化](gporca_alignment_a6_column_locality.md)已替换该规则的整区域路径，完整候选闭包、其他边界与生命周期对照继续按Task8/9验收。
   最新[固定图绑定与回调开销审计](gporca_alignment_a6_filter_binding_audit.md)：340个完整绑定、匹配7827工作；两条过滤规则合法性/生成合计175774工作。优先为列生命周期及过滤下推建立显式局部依赖与不透明边界，先做候选闭包对照，不将已停止图规模视为最终闭包证明。
+- [x] [Memo 同余重建去重](gporca_alignment_a6_memo_congruence.md)：重复表达式退出活动成员，保留稳定 ID、代表表达式和原始输出槽；独立完整 CBO 与 Q16 原预算门通过，不代替本 Task 的全族/规则验收。
+- [x] [等待中的探索 Job 生命周期](gporca_alignment_a6_inactive_expression.md)：退出活动成员的旧表达式 Job 在版本恢复时结束；两种真实等待/合并顺序及独立 CBO 验证通过。过滤准备组合与完整候选覆盖继续开放。
+- [x] [原生性质只读片段复用](gporca_alignment_a6_filter_property_fragments.md)：同一 Memo 版本内共享只读适配片段；原始槽、别名/合并、局部停止与重试控制及独立完整 CBO 通过。过滤准备组合的严格预算回归继续开放。
+- [x] [绑定完成依赖与原生过滤准备](gporca_alignment_a6_binding_checkpoints.md)：正式实现完整读依赖、暂停恢复、纯合取身份及映射过滤准备；INNER ON性质与声明式输入依赖修复阶段间接环，原Q16严格预算及完整CBO通过。其余候选覆盖、原DISTINCT/AVG和全族范围继续开放。
+- [x] [精确过滤依赖子图复用](gporca_alignment_a6_filter_dependency_dag.md)：迭代后序派生并复用完整子图身份，保留原始别名槽和全部逻辑替代；含待完成 Join 元数据的严格预算回归与全族范围仍开放。
+- [x] [布局规则完成与根匹配复用](gporca_alignment_a6_exploration_reuse.md)：精确匹配读集复用于布局规则；阶段内根分派复用类型/孩子数量匹配序列，局部额度与阶段掩码保持。待完成Join统计组合的Q16预算及全族范围继续开放。
+- [x] [只读过滤片段生命周期](gporca_alignment_a6_property_fragment_lifetime.md)：跨版本复用私有冻结读取片段，实际孩子布局/collation变化仍重新复制并保留拒绝；事实失效和通用候选版本保护不变。待完成Join统计的严格预算及全族范围仍开放。
 - [ ] 核对全部规则与后处理成本依赖、发生身份/列映射/volatile 与副作用、绑定/求值/资源恢复；未完成门保持活跃。
 - [ ] 随每个替代 slice 移除旧适配、接口与构建引用；只有全部族、规则和入口的验收证据匹配当前源码后关闭 A5。
 
@@ -279,6 +287,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 ## Task 10 — A6：原生成本校准与最终审计
 
 - [x] 修复原生恒等投影省略与固定子计划计价的一致性，覆盖实际换序别名、列数/类型/collation、重复列、常量/计算及固定物理图执行；过滤 DISTINCT 原计划门已恢复通过。见[结果](gporca_alignment_a6_projection_omission_cost.md)。本项不关闭其余成本校准、Q16 或 Task 8–10。
+
+- [x] [DISTINCT 回灌读取成本](gporca_alignment_a6_distinct_replay_reads.md)：补齐分组/标量去重 source 的内部读取，按真实聚合和 grouping set 记录，保留外部孩子一次计价；CPU 阶段及实际峰值校准继续开放。
 
 - [ ] LIMITED_DISTINCT 的实际停止位置、分布偏斜和原生峰值测量；核对固定 STRUCT 分组向量的子分配及 global/local 状态描述，不能把当前分量预估当成已校准峰值。
 

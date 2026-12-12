@@ -79,6 +79,8 @@ struct CostInput {
 	optional<TableScanWork> scan_work;
 	CostRelation output;
 	vector<CostRelation> inputs;
+	//! Native DISTINCT source reads, once per aggregate and grouping set.
+	vector<CostRelation> distinct_inputs;
 	//! Native internal Window grouping layouts, in input order.
 	vector<CostWindowInput> window_inputs;
 	//! Fixed native Window lowering stages; external child costs enter the pipeline once.

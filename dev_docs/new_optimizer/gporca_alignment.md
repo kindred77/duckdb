@@ -1,5 +1,32 @@
 # GPORCA 核心框架对齐与优先级
 
+> [只读过滤片段生命周期](gporca_alignment_a6_property_fragment_lifetime.md)已独立验收：跨Memo版本复用冻结读取片段，保留实际孩子类型/collation校验、事实失效及通用候选版本保护。含待完成Join统计的诊断减少58627工作；该组合Q16严格预算和完整Task8–10/A5/A6仍开放。
+
+
+> [布局规则完成与根匹配复用](gporca_alignment_a6_exploration_reuse.md)已独立验收：精确完成读集扩展到不可变布局规则，根分派按类型/孩子数量及阶段掩码复用，保留局部额度路径。含待完成Join统计的完整闭包节省206142工作，但该组合Q16严格预算及完整Task8–10/A5/A6仍开放。
+
+
+> [精确过滤依赖子图复用](gporca_alignment_a6_filter_dependency_dag.md)已独立验收：完整依赖身份按子图复用，保留别名与完整逻辑替代。含待完成 Join 元数据的诊断节省51189工作，但该组合的Q16预算回归仍开放；完整Task8–10/A5/A6未关闭。
+
+
+> [DISTINCT 回灌读取成本](gporca_alignment_a6_distinct_replay_reads.md)已补齐：按原生聚合/grouping-set source 布局记录内部读取，复用既有类型宽度与选定统计；完整 CBO 和默认/配置证据见该页。CPU/峰值校准、其余 Task8–10 与 A5/A6 仍开放。
+
+
+> [绑定完成依赖与原生过滤准备](gporca_alignment_a6_binding_checkpoints.md)已通过正式原预算、暂停恢复、JOIN性质及阶段回归；完整CBO与默认/配置、原生过滤影响面证据见该页。原DISTINCT/AVG、完整Task8–10与A5/A6仍开放。
+
+
+> [绑定完成依赖与预算诊断](gporca_alignment_a6_binding_repeat_diagnosis.md)已找到受控原型的原预算完成路径：两种剪枝290208/291342工作，固定根各执行两次正确。生产实现与局部额度/取消控制仍待完成，原产品门及完整A5/A6保持开放。
+
+
+> [原生过滤性质只读片段复用](gporca_alignment_a6_filter_property_fragments.md)已验证：同版本内复用原始 group/表达式片段，版本改变即清空；独立性质/别名/重试控制、公共 SQL 默认/五配置及完整 CBO 通过。待完成过滤准备的严格预算门、原 DISTINCT/AVG 与完整 A5/A6 仍开放。
+
+
+> [等待中的探索 Job 生命周期](gporca_alignment_a6_inactive_expression.md)已补齐：Memo 版本变化后不再为退出活动成员的表达式重建变换任务。独立定向、公共 SQL 默认/五配置和完整 CBO 通过；待完成过滤准备组合、原 DISTINCT/AVG 与完整 A5/A6 仍开放。
+
+
+> [Memo 同余重建与活动成员去重](gporca_alignment_a6_memo_congruence.md)已补齐：保留原表达式 ID、代表及输出槽映射，移除合并后的重复活动成员。独立验收 18 项控制、六份 SQL 默认/五配置及完整 CBO 通过；完整 A5/A6 与原 DISTINCT/AVG 门继续开放。
+
+
 > [范围分区绑定与原生追踪边界](gporca_alignment_a6_partition_binding.md)已对齐：匹配器与原生服务共享输入链谓词，避免先展开原生不支持的区域。原Q16严格300000预算门在两种剪枝模式下通过，当前诊断用量269658/270452；完整CBO **725通过、0失败、0跳过**。原DISTINCT第431行、AVG第38行及完整Task8–10/A5/A6继续开放。
 
 

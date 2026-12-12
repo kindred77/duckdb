@@ -36,6 +36,7 @@ public:
 	idx_t GetConsumedWork(SearchWork kind) const;
 	idx_t GetMandatoryWorkCount() const;
 	bool IsExhausted() const;
+	bool HasLocalLimit() const;
 
 private:
 	ClientContext &context;

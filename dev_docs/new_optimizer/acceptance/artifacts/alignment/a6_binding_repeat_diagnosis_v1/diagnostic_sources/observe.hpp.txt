@@ -1,0 +1,30 @@
+#pragma once
+#include "duckdb/optimizer/cbo/native_filter_properties.hpp"
+#include <map>
+#include <tuple>
+#include <iostream>
+namespace duckdb {
+struct RootObservation {std::map<idx_t,bool> groups; std::map<idx_t,bool> properties; vector<idx_t> key;};
+inline RootObservation *active_observation=nullptr;
+inline std::map<std::tuple<const void*,idx_t,idx_t>,RootObservation> root_cache;
+inline idx_t root_hits=0,root_misses=0;
+struct Report {~Report(){std::cerr<<"ROOT_CACHE "<<root_hits<<" "<<root_misses<<"\n";}};
+inline Report report;
+inline void ObserveGroup(GroupId group,bool members){if(active_observation)active_observation->groups[group.index]=active_observation->groups[group.index] || members;}
+inline void ObserveProperty(GroupId group){if(active_observation)active_observation->properties[group.index]=true;}
+struct ObserveScope {RootObservation &value;ObserveScope(RootObservation &v):value(v){active_observation=&value;}~ObserveScope(){active_observation=nullptr;}};
+inline bool BuildReadKey(const Memo &memo,SearchBudget &budget,NativeFilterProperties &properties,const RootObservation &observation,vector<idx_t> &key){
+ key.push_back(observation.groups.size());
+ for(auto &entry:observation.groups){
+  if(!budget.TryConsumeWork(SearchWork::CONTEXT))return false;
+  GroupId group(entry.first);auto canonical=memo.ResolveGroup(group);
+  key.insert(key.end(),{group.index,canonical.index,idx_t(entry.second)});
+  auto slots=memo.GetGroupSlotMapping(group,canonical);key.push_back(slots.size());
+  for(auto slot:slots){if(!budget.TryConsumeWork(SearchWork::CONTEXT))return false;key.push_back(slot);}
+  if(entry.second){auto members=memo.GetLogicalGroupExpressions(group);key.push_back(members.size());for(auto id:members){if(!budget.TryConsumeWork(SearchWork::CONTEXT))return false;key.push_back(id.index);}}
+ }
+ key.push_back(observation.properties.size());
+ for(auto &entry:observation.properties){if(!properties.AppendDependencyKey(GroupId(entry.first),key))return false;}
+ return true;
+}
+}

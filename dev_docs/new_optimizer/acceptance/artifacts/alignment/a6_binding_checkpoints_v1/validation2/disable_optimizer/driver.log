@@ -1,0 +1,8 @@
+{"command": ["build/reldebug/test/unittest", "--workers", "1", "--max-retries", "0", "--max-threads", "2", "--test-config", "test/configs/disable_optimizer.json", "test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test,test/optimizer/cbo/partitioned_aggregate.test"], "before_cpu_c": 62.0, "thermal_abort": false, "returncode": 0, "after_cpu_c": 46.0}
+=== config run: test/configs/disable_optimizer.json ===
+config: test_config=test/configs/disable_optimizer.json, test_flags=--max-threads 2 --test-config test/configs/disable_optimizer.json, patterns=['test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test,test/optimizer/cbo/partitioned_aggregate.test'], workers=1, retry=0, max_retries=0, batch_size=6, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+.................................................. [100%]
+all tests passed in 1s
+ran tests: 6 passed, 0 skipped in 1s
+

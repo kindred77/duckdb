@@ -1,0 +1,16 @@
+{
+  "command": [
+    "build/reldebug/test/unittest",
+    "--workers",
+    "1",
+    "--max-retries",
+    "0",
+    "--max-threads",
+    "2",
+    "[cbo_root_rule_dispatch],[cbo_application_dependencies],[cbo_exploration_jobs],[cbo_rule_work_limit],[cbo_filter_search_progress]"
+  ],
+  "before_cpu_c": 38.0,
+  "thermal_abort": false,
+  "returncode": 1,
+  "after_cpu_c": 39.0
+}

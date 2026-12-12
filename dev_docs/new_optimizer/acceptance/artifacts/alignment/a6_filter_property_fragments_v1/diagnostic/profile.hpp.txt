@@ -1,0 +1,24 @@
+#pragma once
+#include "duckdb/optimizer/cbo/native_rules.hpp"
+#include "duckdb/planner/expression.hpp"
+#include <map>
+#include <array>
+#include <iostream>
+#include <vector>
+using namespace duckdb;
+struct MethodCounters {std::map<string,std::array<idx_t,13>> values; std::map<string,std::map<idx_t,idx_t>> depths; ~MethodCounters(){for(auto &entry:values){std::cerr<<"METHOD "<<entry.first; for(auto n:entry.second)std::cerr<<" "<<n; std::cerr<<"\n";}for(auto &m:depths){for(auto &d:m.second)std::cerr<<"DEPTH "<<m.first<<" "<<d.first<<" "<<d.second<<"\n";}}};
+inline MethodCounters counters;
+struct MethodProfile;
+inline std::vector<MethodProfile *> stack;
+struct MethodProfile { SearchBudget &budget; string name; std::array<idx_t,6> before{},child{}; MethodProfile(SearchBudget &b,string n):budget(b),name(n){for(idx_t i=0;i<6;i++)before[i]=b.GetConsumedWork(SearchWork(i));stack.push_back(this);} ~MethodProfile(){stack.pop_back();auto &v=counters.values[name];v[0]++;for(idx_t i=0;i<6;i++){auto delta=budget.GetConsumedWork(SearchWork(i))-before[i];v[i+1]+=delta;v[i+7]+=delta-child[i];if(!stack.empty())stack.back()->child[i]+=delta;}}};
+
+struct QueryEntry {idx_t group,version;bool hint;unique_ptr<Expression> expression;};
+inline std::vector<QueryEntry> queries;
+struct QueryProfile {SearchBudget &budget; bool repeat=false; string name;std::array<idx_t,6> before{};
+ QueryProfile(SearchBudget &b,idx_t version,idx_t group,const Expression &filter,bool hint):budget(b),name(hint?"RepeatedHint":"RepeatedImplication"){
+ for(auto &q:queries)if(q.version==version && q.group==group && q.hint==hint && q.expression->Equals(filter)){repeat=true;break;}
+ if(!repeat)queries.push_back({group,version,hint,filter.Copy()});
+ for(idx_t i=0;i<6;i++)before[i]=b.GetConsumedWork(SearchWork(i));
+ }
+ ~QueryProfile(){if(!repeat)return;auto &v=counters.values[name];v[0]++;for(idx_t i=0;i<6;i++)v[i+1]+=budget.GetConsumedWork(SearchWork(i))-before[i];}
+};

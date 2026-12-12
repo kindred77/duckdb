@@ -1,0 +1,42 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_memo_congruence]'], workers=1, retry=0, max_retries=0, batch_size=1, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO Memo closes congruence through parents after merging inputs
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:876
+    [90m873[0m  memo.MergeGroups(a, b);
+    [90m874[0m  REQUIRE(memo.ResolveGroup(parents[0]) == memo.ResolveGroup(parents[1]));
+    [90m875[0m  auto active = memo.GetLogicalGroupExpressions(parents[0]);
+  [31m>[0m [90m876[0m  CHECK(active.size() == 1);
+    [90m877[0m  CHECK(std::find(active.begin(), active.end(), memo.GetRepresentativeExpressionId(parents[0])) != active.end());
+    [90m878[0m  for (auto id : original_ids) {
+    [90m879[0m      CHECK(memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_FILTER);
+2 == 1
+merge_parents_first := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:876
+    [90m873[0m  memo.MergeGroups(a, b);
+    [90m874[0m  REQUIRE(memo.ResolveGroup(parents[0]) == memo.ResolveGroup(parents[1]));
+    [90m875[0m  auto active = memo.GetLogicalGroupExpressions(parents[0]);
+  [31m>[0m [90m876[0m  CHECK(active.size() == 1);
+    [90m877[0m  CHECK(std::find(active.begin(), active.end(), memo.GetRepresentativeExpressionId(parents[0])) != active.end());
+    [90m878[0m  for (auto id : original_ids) {
+    [90m879[0m      CHECK(memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_FILTER);
+2 == 1
+merge_parents_first := true
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 2):
+
+[0/1] (0%): CBO Memo closes congruence through parents after merging inputs
+[1/1] (100%): CBO Memo closes congruence through parents after merging inputs took 0.024s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO Memo closes congruence through parents after merging inputs"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 1 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO Memo closes congruence through parents after merging inputs"'

@@ -190,6 +190,15 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	for (auto &relation : input.inputs) {
 		ValidateRelation(relation, input.topology);
 	}
+	if (!input.distinct_inputs.empty() && input.operation != CostOperation::HASH_AGGREGATE) {
+		throw InvalidInputException("Native DISTINCT reads require hash aggregate inputs");
+	}
+	for (auto &source : input.distinct_inputs) {
+		ValidateRelation(source, input.topology);
+		if (source.global_rows > input.inputs[0].global_rows || source.local_rows > input.inputs[0].local_rows) {
+			throw InvalidInputException("Native DISTINCT source exceeds its input");
+		}
+	}
 	if (!input.window_inputs.empty() &&
 	    ((input.operation != CostOperation::EXCEPT_ALL && input.operation != CostOperation::INTERSECT_ALL) ||
 	     input.window_inputs.size() != input.inputs.size())) {
@@ -350,6 +359,10 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	for (auto &relation : input.inputs) {
 		result.statistics_unknown = result.statistics_unknown || relation.has_unknown_rows;
 		read_bytes = AddCost(read_bytes, MultiplyCost(relation.local_rows, relation.width_bytes));
+	}
+	for (auto &source : input.distinct_inputs) {
+		result.statistics_unknown = result.statistics_unknown || source.has_unknown_rows;
+		read_bytes = AddCost(read_bytes, MultiplyCost(source.local_rows, source.width_bytes));
 	}
 	switch (input.operation) {
 	case CostOperation::PASS_THROUGH:

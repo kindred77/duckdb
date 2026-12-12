@@ -1,0 +1,93 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_filter_dependency_identity],[cbo_filter_conjunction],[cbo_application_dependencies]'], workers=1, retry=0, max_retries=0, batch_size=4, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO filter rule application checkpoints avoid rematching unchanged dependencies
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:1885
+    [90m1882[0m  REQUIRE(calls == 1);
+    [90m1883[0m  auto start = budget.GetConsumedWork();
+    [90m1884[0m  REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+  [31m>[0m [90m1885[0m  CHECK(budget.GetConsumedWork() - start <= 6);
+    [90m1886[0m  CHECK(calls == 1);
+    [90m1887[0m  memo.InsertLogicalPlan(RuleConstant(91, 117));
+    [90m1888[0m  REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+10 <= 6
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Memo filter dependency construction does not materialize canonical identity slots
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:6370
+    [90m6367[0m      SearchBudget::WorkScope scope(budget, 8,
+    [90m6368[0m                                    stop ? SearchBudget::WorkScope::LimitMode::STOP_SEARCH
+    [90m6369[0m                                         : SearchBudget::WorkScope::LimitMode::THROW);
+  [31m>[0m [90m6370[0m      REQUIRE(properties.AppendDependencyKey(root, key));
+    [90m6371[0m  }
+    [90m6372[0m  CHECK(key[0] == 91);
+    [90m6373[0m  CHECK(key[1] == 92);
+properties.AppendDependencyKey(root, key)
+Unknown exception
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:6370
+    [90m6367[0m      SearchBudget::WorkScope scope(budget, 8,
+    [90m6368[0m                                    stop ? SearchBudget::WorkScope::LimitMode::STOP_SEARCH
+    [90m6369[0m                                         : SearchBudget::WorkScope::LimitMode::THROW);
+  [31m>[0m [90m6370[0m      REQUIRE(properties.AppendDependencyKey(root, key));
+    [90m6371[0m  }
+    [90m6372[0m  CHECK(key[0] == 91);
+    [90m6373[0m  CHECK(key[1] == 92);
+false
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Memo pure filter conjunctions preserve multiplicity while ignoring predicate order
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:2308
+    [90m2305[0m  auto representative = memo.GetRepresentativeExpressionId(first);
+    [90m2306[0m  auto original = memo.GetOperatorSnapshot(representative).GetOperator().expressions[0]->ToString();
+    [90m2307[0m  auto reversed = memo.InsertLogicalPlan(make_filter(true, false));
+  [31m>[0m [90m2308[0m  CHECK(reversed == first);
+    [90m2309[0m  CHECK(memo.GetRepresentativeExpressionId(first) == representative);
+    [90m2310[0m  CHECK(memo.GetOperatorSnapshot(representative).GetOperator().expressions[0]->ToString() == original);
+    [90m2311[0m  CHECK(memo.InsertLogicalPlan(make_filter(false, true)) != first);
+{?} == {?}
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:2308
+    [90m2305[0m  auto representative = memo.GetRepresentativeExpressionId(first);
+    [90m2306[0m  auto original = memo.GetOperatorSnapshot(representative).GetOperator().expressions[0]->ToString();
+    [90m2307[0m  auto reversed = memo.InsertLogicalPlan(make_filter(true, false));
+  [31m>[0m [90m2308[0m  CHECK(reversed == first);
+    [90m2309[0m  CHECK(memo.GetRepresentativeExpressionId(first) == representative);
+    [90m2310[0m  CHECK(memo.GetOperatorSnapshot(representative).GetOperator().expressions[0]->ToString() == original);
+    [90m2311[0m  CHECK(memo.InsertLogicalPlan(make_filter(false, true)) != first);
+{?} == {?}
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:2308
+    [90m2305[0m  auto representative = memo.GetRepresentativeExpressionId(first);
+    [90m2306[0m  auto original = memo.GetOperatorSnapshot(representative).GetOperator().expressions[0]->ToString();
+    [90m2307[0m  auto reversed = memo.InsertLogicalPlan(make_filter(true, false));
+  [31m>[0m [90m2308[0m  CHECK(reversed == first);
+    [90m2309[0m  CHECK(memo.GetRepresentativeExpressionId(first) == representative);
+    [90m2310[0m  CHECK(memo.GetOperatorSnapshot(representative).GetOperator().expressions[0]->ToString() == original);
+    [90m2311[0m  CHECK(memo.InsertLogicalPlan(make_filter(false, true)) != first);
+{?} == {?}
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:2308
+    [90m2305[0m  auto representative = memo.GetRepresentativeExpressionId(first);
+    [90m2306[0m  auto original = memo.GetOperatorSnapshot(representative).GetOperator().expressions[0]->ToString();
+    [90m2307[0m  auto reversed = memo.InsertLogicalPlan(make_filter(true, false));
+  [31m>[0m [90m2308[0m  CHECK(reversed == first);
+    [90m2309[0m  CHECK(memo.GetRepresentativeExpressionId(first) == representative);
+    [90m2310[0m  CHECK(memo.GetOperatorSnapshot(representative).GetOperator().expressions[0]->ToString() == original);
+    [90m2311[0m  CHECK(memo.InsertLogicalPlan(make_filter(false, true)) != first);
+{?} == {?}
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 7):
+
+[0/4] (0%): Memo pure filter conjunctions preserve multiplicity while ignoring predicate order
+[1/4] (25%): Memo pure filter conjunctions preserve multiplicity while ignoring predicate order took 0.117s
+[2/4] (50%): Memo filter conjunctions retain observable predicate ordering took 0.106s
+[3/4] (75%): CBO filter rule application checkpoints avoid rematching unchanged dependencies took 0.034s
+[4/4] (100%): Memo filter dependency construction does not materialize canonical identity slots took 0.132s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO filter rule application checkpoints avoid rematching unchanged dependencies","cpp:duckdb_tests:Memo filter conjunctions retain observable predicate ordering","cpp:duckdb_tests:Memo filter dependency construction does not materialize canonical identity slots","cpp:duckdb_tests:Memo pure filter conjunctions preserve multiplicity while ignoring predicate order"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 1 passed, 3 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO filter rule application checkpoints avoid rematching unchanged dependencies","cpp:duckdb_tests:Memo filter dependency construction does not materialize canonical identity slots","cpp:duckdb_tests:Memo pure filter conjunctions preserve multiplicity while ignoring predicate order"'

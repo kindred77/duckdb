@@ -1,0 +1,8 @@
+{
+  "head": "ad3888927c376db2ab752a4703a7e2e7c223739e",
+  "owned": [
+    "src/include/duckdb/optimizer/cbo/native_filter_properties.hpp",
+    "src/optimizer/cbo/native_filter_properties.cpp",
+    "test/optimizer/cbo_native_rules.cpp"
+  ]
+}

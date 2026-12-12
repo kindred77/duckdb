@@ -1,0 +1,4 @@
+Checking files listed in .superpowers/sdd/gporca_alignment_a5_a6_plan/memo_congruence_v1/format_files.txt
+src/optimizer/cbo/memo.cpp
+test/optimizer/cbo_memo.cpp
+Passed format-check

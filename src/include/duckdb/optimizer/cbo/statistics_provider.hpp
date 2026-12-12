@@ -36,6 +36,8 @@ struct NativeStatisticsView {
 	RelationStats relation;
 	vector<NativeColumnStatistics> columns;
 	idx_t GetEstimatedRows() const;
+	static double EstimateTypeWidth(const LogicalType &type, bool &variable, const std::function<void()> &checkpoint,
+	                                idx_t depth = 0);
 	static NativeStatisticsView Remap(NativeStatisticsView source, const vector<idx_t> &mapping,
 	                                  const vector<ColumnBinding> &bindings, SearchBudget &budget);
 };

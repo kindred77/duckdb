@@ -1,0 +1,101 @@
+{
+  "scope": "Only Memo active-member congruence; pending mapped-filter preparation is not included. Full A5/A6 and Tasks8-10 remain open.",
+  "red": "Two merge orders each expose two congruent active members instead of one; original ID/binding checks pass.",
+  "green_controls": "Four merge/permutation cases, preserve representative and immutable IDs; eight exported logical executions with optimizer disabled preserve column counts and complete rows.",
+  "validation": {
+    "focused": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 18 passed, 0 skipped in 3s"
+      ],
+      "failures": []
+    },
+    "public": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ],
+      "failures": []
+    },
+    "warnings_as_errors": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ],
+      "failures": []
+    },
+    "verify_serializer": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ],
+      "failures": []
+    },
+    "disable_optimizer": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 1s"
+      ],
+      "failures": []
+    },
+    "verification_projection": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 4s"
+      ],
+      "failures": []
+    },
+    "verify_column_bindings": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 3s"
+      ],
+      "failures": []
+    },
+    "full_cbo": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 725 passed, 0 skipped in 196s"
+      ],
+      "failures": []
+    },
+    "distinct": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 22 passed, 1 failed, 0 skipped in 9s"
+      ],
+      "failures": [
+        "sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test"
+      ]
+    },
+    "avg": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+      ],
+      "failures": [
+        "sql:test/optimizer/avg_rewrite_profitability.test"
+      ]
+    }
+  },
+  "identity": {
+    "parent_head": "b7c0ac23c5a44d778b450d81e343640740a44350",
+    "source_count": 20535,
+    "runtime_count": 10,
+    "owned_sources": {
+      "src/optimizer/cbo/memo.cpp": "cced3fb84d86c6c0472a0ed0c4b687c2378fc5d21a7c61b9867c24f2f033db1f",
+      "test/optimizer/cbo_memo.cpp": "95a429bd28b242d19972d8bab804f592a010c9e3fd5bb5a6a3badc9b93a1e7a9"
+    },
+    "original_work_preserved": 290,
+    "source_runtime_identity_stable": true,
+    "reference": {
+      "/home/kindred/mywork/projects/cpp/yihudb/optimizer/libgpopt/src/search/CMemo.cpp": "b2c8df38424f105170ebf570557ebb44b0f2a7b8db41b4992371a32ca1efc039",
+      "/home/kindred/mywork/projects/cpp/yihudb/optimizer/libgpopt/src/search/CGroup.cpp": "4995b5954bb24ed5f9ed9097bac50f536cde6bb5fd389520a4a54b05c6f7a1e6"
+    }
+  },
+  "limitations": [
+    "Original DISTINCT431 and AVG38 gates remain open; later statements after failure are unverified.",
+    "No full default/allunit/product/resource/performance/platform or clean committed-tree closure.",
+    "Development work counters with pending mapped-filter changes are not this isolated source epoch or a performance acceptance result."
+  ]
+}

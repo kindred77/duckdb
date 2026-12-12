@@ -1,6 +1,7 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "cbo_table_in_out_helpers.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
@@ -5863,7 +5864,39 @@ TEST_CASE(
 	auto original = memo.GetOriginalOutputBindings(root);
 	BoundColumnRefExpression key(LogicalType::INTEGER, original[0]);
 	vector<idx_t> before;
+	auto dependency_start = budget.GetConsumedWork();
 	REQUIRE(properties.AppendDependencyKey(root, before));
+	const auto cold_dependency_work = budget.GetConsumedWork() - dependency_start;
+	REQUIRE(cold_dependency_work > 4);
+	vector<idx_t> cached_dependency;
+	dependency_start = budget.GetConsumedWork();
+	REQUIRE(properties.AppendDependencyKey(root, cached_dependency));
+	CHECK(cached_dependency == before);
+	CHECK(budget.GetConsumedWork() - dependency_start <= 4);
+	Parser unrelated_parser(*con.context);
+	unrelated_parser.ParseQuery("SELECT 117");
+	Planner unrelated_planner(*con.context);
+	unrelated_planner.CreatePlan(std::move(unrelated_parser.statements[0]));
+	memo.InsertLogicalPlan(std::move(unrelated_planner.plan));
+	vector<idx_t> unchanged_dependency;
+	REQUIRE(properties.AppendDependencyKey(root, unchanged_dependency));
+	CHECK(unchanged_dependency == before);
+	for (auto mode : {SearchBudget::WorkScope::LimitMode::THROW, SearchBudget::WorkScope::LimitMode::STOP_SEARCH}) {
+		NativeFilterProperties limited_keys(optimizer, memo, budget);
+		vector<idx_t> prefix {91, 92};
+		{
+			SearchBudget::WorkScope scope(budget, 2, mode);
+			if (mode == SearchBudget::WorkScope::LimitMode::THROW) {
+				CHECK_THROWS_AS(limited_keys.AppendDependencyKey(root, prefix), SearchBudget::WorkLimitReached);
+			} else {
+				CHECK_FALSE(limited_keys.AppendDependencyKey(root, prefix));
+			}
+		}
+		CHECK(prefix == vector<idx_t> {91, 92});
+		REQUIRE(limited_keys.AppendDependencyKey(root, prefix));
+		CHECK(prefix[0] == 91);
+		CHECK(prefix[1] == 92);
+	}
 	{
 		SearchBudget::WorkScope scope(budget, 1);
 		CHECK_THROWS_AS(properties.IsRewriteSafe(root), SearchBudget::WorkLimitReached);
@@ -5881,6 +5914,11 @@ TEST_CASE(
 	    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::INTEGER(9));
 	CHECK(properties.IsFilterImplied(root, *weaker->ToExpression(key)));
 	CHECK_FALSE(properties.IsFilterImplied(root, *stronger->ToExpression(key)));
+	for (auto mode : {SearchBudget::WorkScope::LimitMode::THROW, SearchBudget::WorkScope::LimitMode::STOP_SEARCH}) {
+		SearchBudget::WorkScope scope(budget, 16, mode);
+		CHECK(properties.IsFilterImplied(root, *weaker->ToExpression(key)));
+		CHECK_FALSE(properties.IsFilterImplied(root, *stronger->ToExpression(key)));
+	}
 
 	filters.clear();
 	start = budget.GetConsumedWork();
@@ -6303,5 +6341,243 @@ TEST_CASE("Range partition bindings follow native input tracing before enumerati
 	CHECK(rules.GetRuleTriggers().size() == (shape == 5 ? 1 : 0));
 	CHECK(rules.GetCandidateRecords().empty());
 	CHECK(memo.GetExpressionCount() == before);
+	con.Rollback();
+}
+
+TEST_CASE("Memo read-only property fragments survive unrelated inserts while new facts are derived",
+          "[cbo][cbo_filter_locality][cbo_filter_fragment_lifetime]") {
+	const bool stop = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fragment_lifetime(k INTEGER CHECK(k>=9)); "
+	                          "INSERT INTO fragment_lifetime VALUES (9),(10),(NULL)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT k FROM fragment_lifetime WHERE k>=8");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto head = memo.GetRepresentativeExpressionId(root);
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 100000);
+	NativeFilterProperties properties(optimizer, memo, budget);
+	BoundColumnRefExpression key(LogicalType::INTEGER, memo.GetOriginalOutputBindings(root)[0]);
+	auto weak =
+	    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::INTEGER(7));
+	auto strong =
+	    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::INTEGER(9));
+	auto beyond =
+	    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::INTEGER(11));
+	REQUIRE(properties.IsFilterImplied(root, *weak->ToExpression(key)));
+	const bool strong_before_insert = properties.IsFilterImplied(root, *strong->ToExpression(key));
+	CHECK_FALSE(properties.IsFilterImplied(root, *beyond->ToExpression(key)));
+	Parser unrelated_parser(*con.context);
+	unrelated_parser.ParseQuery("SELECT 117");
+	Planner unrelated(*con.context);
+	unrelated.CreatePlan(std::move(unrelated_parser.statements[0]));
+	memo.InsertLogicalPlan(std::move(unrelated.plan));
+	{
+		SearchBudget::WorkScope scope(budget, 16,
+		                              stop ? SearchBudget::WorkScope::LimitMode::STOP_SEARCH
+		                                   : SearchBudget::WorkScope::LimitMode::THROW);
+		CHECK(properties.IsFilterImplied(root, *weak->ToExpression(key)));
+		CHECK(properties.IsFilterImplied(root, *strong->ToExpression(key)) == strong_before_insert);
+	}
+	auto filtered = memo.GetChildGroups(head)[0];
+	auto filter_expression = memo.GetRepresentativeExpressionId(filtered);
+	REQUIRE(memo.GetOperatorSnapshot(filter_expression).GetOperator().type == LogicalOperatorType::LOGICAL_FILTER);
+	auto input = memo.GetChildGroups(filter_expression)[0];
+	auto alternative = memo.GetOperatorSnapshot(filter_expression).CopyOperatorWithoutChildren();
+	alternative->expressions.clear();
+	BoundColumnRefExpression input_key(LogicalType::INTEGER, memo.GetOriginalOutputBindings(input)[0]);
+	alternative->expressions.push_back(strong->ToExpression(input_key));
+	alternative->children.push_back(memo.CopyRepresentativePlan(input));
+	alternative->ResolveOperatorTypes();
+	auto snapshot = NativeOperatorSnapshot::CaptureOperator(std::move(alternative)).snapshot;
+	memo.InsertEquivalentExpression(filtered, std::move(snapshot), {input}, {0});
+	CHECK(properties.IsFilterImplied(root, *weak->ToExpression(key)));
+	CHECK(properties.IsFilterImplied(root, *strong->ToExpression(key)));
+	CHECK_FALSE(properties.IsFilterImplied(root, *beyond->ToExpression(key)));
+	con.Rollback();
+}
+
+TEST_CASE("Memo property fragment reuse retains child collation validation after a merge",
+          "[cbo][cbo_filter_locality][cbo_filter_fragment_lifetime]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	auto input = [](idx_t index, const LogicalType &type) {
+		vector<unique_ptr<Expression>> expressions;
+		auto value = make_uniq<BoundConstantExpression>(Value("x"));
+		value->SetReturnType(type);
+		expressions.push_back(std::move(value));
+		auto node = make_uniq<LogicalProjection>(TableIndex(index), std::move(expressions));
+		node->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(1000)));
+		node->ResolveOperatorTypes();
+		return node;
+	};
+	Memo memo;
+	auto earlier = memo.InsertLogicalPlan(input(1, LogicalType::VARCHAR_COLLATION("nocase")));
+	auto plain = memo.InsertLogicalPlan(input(2, LogicalType::VARCHAR));
+	BoundColumnRefExpression column(LogicalType::VARCHAR, memo.GetOriginalOutputBindings(plain)[0]);
+	auto predicate = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value("x"));
+	auto filter = make_uniq<LogicalFilter>(predicate->ToExpression(column));
+	filter->children.push_back(memo.CopyRepresentativePlan(plain));
+	filter->ResolveOperatorTypes();
+	auto root = memo.InsertLogicalPlan(std::move(filter));
+	SearchBudget budget(*con.context, 100000);
+	NativeFilterProperties properties(optimizer, memo, budget);
+	REQUIRE(properties.IsFilterImplied(root, *predicate->ToExpression(column)));
+	memo.MergeGroups(earlier, plain, {0});
+	CHECK_THROWS_MATCHES(properties.IsFilterImplied(root, *predicate->ToExpression(column)), std::exception,
+	                     ExceptionMatches(ExceptionType::INTERNAL,
+	                                      Catch::Contains("Native fragment child output type or position changed")));
+	con.Rollback();
+}
+
+TEST_CASE("Memo filter dependency traversal shares completed descendant identities",
+          "[cbo][cbo_filter_locality][cbo_filter_dependency_descendants]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE dependency_descendants(k INTEGER); INSERT INTO dependency_descendants VALUES (1)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(
+	    "SELECT k+1 FROM (SELECT k FROM (SELECT k FROM dependency_descendants WHERE k>0) a WHERE k<10) b");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 100000);
+	NativeFilterProperties properties(optimizer, memo, budget);
+	vector<idx_t> root_key;
+	REQUIRE(properties.AppendDependencyKey(root, root_key));
+	vector<GroupId> pending {root};
+	unordered_set<idx_t> seen;
+	while (!pending.empty()) {
+		auto group = pending.back();
+		pending.pop_back();
+		if (!seen.insert(group.index).second) {
+			continue;
+		}
+		CAPTURE(group.index);
+		auto start = budget.GetConsumedWork();
+		vector<idx_t> key;
+		REQUIRE(properties.AppendDependencyKey(group, key));
+		CHECK(budget.GetConsumedWork() - start <= 1);
+		vector<idx_t> repeated;
+		REQUIRE(properties.AppendDependencyKey(group, repeated));
+		CHECK(repeated == key);
+		for (auto expression : memo.GetLogicalGroupExpressions(group)) {
+			for (auto child : memo.GetChildGroups(expression)) {
+				pending.push_back(child);
+			}
+		}
+	}
+	REQUIRE(seen.size() >= 5);
+	con.Rollback();
+}
+
+TEST_CASE("Memo filter dependency construction does not materialize canonical identity slots",
+          "[cbo][cbo_filter_locality][cbo_filter_dependency_identity]") {
+	const bool stop = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	string sql = "SELECT 0";
+	for (idx_t col = 1; col < 64; col++) {
+		sql += "," + to_string(col);
+	}
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 10000);
+	NativeFilterProperties properties(optimizer, memo, budget);
+	vector<idx_t> key {91, 92};
+	{
+		SearchBudget::WorkScope scope(budget, 8,
+		                              stop ? SearchBudget::WorkScope::LimitMode::STOP_SEARCH
+		                                   : SearchBudget::WorkScope::LimitMode::THROW);
+		REQUIRE(properties.AppendDependencyKey(root, key));
+	}
+	CHECK(key[0] == 91);
+	CHECK(key[1] == 92);
+	vector<idx_t> repeated {91, 92};
+	REQUIRE(properties.AppendDependencyKey(root, repeated));
+	CHECK(repeated == key);
+	con.Rollback();
+}
+
+TEST_CASE("Memo filter properties retain full inner join conditions without assuming outer or null-safe equality",
+          "[cbo][cbo_filter_locality][cbo_filter_join_properties]") {
+	const idx_t mode = GENERATE(0, 1, 2, 3, 4);
+	CAPTURE(mode);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE join_facts_a(k INTEGER); INSERT INTO join_facts_a VALUES (1),(NULL); "
+	                          "CREATE TABLE join_facts_b(k INTEGER); INSERT INTO join_facts_b VALUES (1),(2),(NULL)"));
+	con.BeginTransaction();
+	const vector<string> joins {"INNER", "LEFT", "RIGHT", "FULL", "INNER"};
+	const auto comparison = mode == 4 ? " IS NOT DISTINCT FROM " : "=";
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT a.k,b.k FROM join_facts_a a " + joins[mode] + " JOIN join_facts_b b ON a.k" + comparison +
+	                  "b.k");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto group = memo.InsertLogicalPlan(std::move(planner.plan));
+	while (memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(group)).GetOperator().type !=
+	       LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		auto children = memo.GetChildGroups(memo.GetRepresentativeExpressionId(group));
+		REQUIRE(children.size() == 1);
+		group = children[0];
+	}
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 100000);
+	NativeFilterProperties properties(optimizer, memo, budget);
+	auto &join =
+	    memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(group)).GetOperator().Cast<LogicalComparisonJoin>();
+	REQUIRE(join.conditions.size() == 1);
+	auto condition = JoinCondition::CreateExpression(join.conditions[0].Copy());
+	CHECK(properties.IsFilterImplied(group, *condition) == (mode == 0 || mode == 4));
+	auto equality = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, join.conditions[0].GetLHS().Copy(),
+	                                                  join.conditions[0].GetRHS().Copy());
+	CHECK(properties.IsFilterImplied(group, *equality) == (mode == 0));
+	if (mode == 0 || mode == 4) {
+		auto expression = memo.GetRepresentativeExpressionId(group);
+		auto children = memo.GetChildGroups(expression);
+		auto swapped = memo.GetOperatorSnapshot(expression).CopyOperatorWithoutChildren();
+		std::swap(children[0], children[1]);
+		for (auto child : children) {
+			swapped->children.push_back(memo.CopyRepresentativePlan(child));
+		}
+		swapped->ResolveOperatorTypes();
+		auto alias =
+		    memo.InsertGroupExpression(NativeOperatorSnapshot::CaptureOperator(std::move(swapped)).snapshot, children);
+		memo.MergeGroups(group, alias.group, {1, 0});
+		auto bindings = memo.GetOriginalOutputBindings(alias.group);
+		auto alias_condition = BoundComparisonExpression::Create(
+		    mode == 4 ? ExpressionType::COMPARE_NOT_DISTINCT_FROM : ExpressionType::COMPARE_EQUAL,
+		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, bindings[0]),
+		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, bindings[1]));
+		if (mode == 0) {
+			CHECK(properties.IsFilterImplied(alias.group, *alias_condition));
+		}
+		auto mapped_condition = BoundComparisonExpression::Create(
+		    mode == 4 ? ExpressionType::COMPARE_NOT_DISTINCT_FROM : ExpressionType::COMPARE_EQUAL,
+		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, bindings[1]),
+		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, bindings[0]));
+		CHECK(properties.IsFilterImplied(alias.group, *mapped_condition));
+		CHECK(properties.IsFilterImplied(group, *condition));
+	}
 	con.Rollback();
 }

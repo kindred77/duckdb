@@ -1,0 +1,33 @@
+
+#include "duckdb.hpp"
+#include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/parser/parser.hpp"
+#include "duckdb/planner/planner.hpp"
+#include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
+#include <iostream>
+#include <fstream>
+#include <stdexcept>
+using namespace duckdb;
+int main(int argc, char **argv) {
+ try {
+  if(argc!=2) throw std::runtime_error("mode required");
+  const bool avg=string(argv[1])=="avg";
+  DuckDB db(nullptr); Connection con(db);
+  string setup,query;
+  if(avg){
+   setup="SET threads=1; CREATE TABLE avg_inputs(g INTEGER,x INTEGER,y INTEGER,d DECIMAL(12,2)); INSERT INTO avg_inputs VALUES(1,10,100,1.5),(1,NULL,200,NULL),(1,20,NULL,3.5),(2,NULL,NULL,NULL),(2,NULL,400,NULL)";
+   query="SELECT g,avg(x),sum(x) FROM avg_inputs GROUP BY g";
+  }else{
+   std::ifstream a(".superpowers/sdd/gporca_alignment_a5_a6_plan/search_progress_v1/setup.sql"); setup.assign(std::istreambuf_iterator<char>(a),{});
+   std::ifstream b(".superpowers/sdd/gporca_alignment_a5_a6_plan/search_progress_v1/query.sql"); query.assign(std::istreambuf_iterator<char>(b),{});
+  }
+  auto init=con.Query(setup);if(init->HasError())throw std::runtime_error(init->GetError());
+  con.BeginTransaction(); Parser parser(*con.context);parser.ParseQuery(query);
+  Planner planner(*con.context);planner.CreatePlan(std::move(parser.statements[0]));
+  CostBasedOptimizerOptions options; options.enable_pruning=false;
+  CostBasedOptimizer cbo(*planner.binder,*con.context,options);
+  auto plan=cbo.OptimizeLogicalForInspection(std::move(planner.plan));
+  std::cout<<"SELECTED\n"<<plan->ToString()<<"\n";
+  return 0;
+ } catch(const std::exception &ex){std::cerr<<ex.what()<<"\n";return 1;}
+}

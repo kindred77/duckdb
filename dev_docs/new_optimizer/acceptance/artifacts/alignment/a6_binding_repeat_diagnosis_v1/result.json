@@ -1,0 +1,240 @@
+{
+  "scope": "Controlled Q16 SearchEngine diagnostic only. Published production untouched; mapped preparation5 remains pending. Not Task8-10 or A5/A6 closure.",
+  "identity": {
+    "head": "af9183a3a9f8268e935d21f430c3fcc8476f9457",
+    "source_count": 20535,
+    "source_stable_during_diagnosis": true,
+    "runtime_identity_timing": "runtime_after.json collected after all runs, not a before/after runtime freeze acceptance",
+    "original_work_preserved": 290,
+    "prototype_is_not_production": true
+  },
+  "results": {
+    "baseline_closure": {
+      "result": "RESULT 1 0 0 1 outcome=0 cost=164.77211914062499 incumbent=2024.3020140342601 work=371892 groups=117 expr=321 contexts=80",
+      "work": [
+        "WORK 0 61428",
+        "WORK 1 168520",
+        "WORK 2 1888",
+        "WORK 3 108886",
+        "WORK 4 17064",
+        "WORK 5 14106"
+      ],
+      "execution": []
+    },
+    "baseline_strict": {
+      "result": "RESULT 1 0 0 1 outcome=2 cost=2024.3020140342601 incumbent=2024.3020140342601 work=300000 groups=117 expr=141 contexts=11",
+      "work": [
+        "WORK 0 58669",
+        "WORK 1 109846",
+        "WORK 2 1247",
+        "WORK 3 103761",
+        "WORK 4 14898",
+        "WORK 5 11579"
+      ],
+      "execution": []
+    },
+    "closure": {
+      "result": "RESULT 1 0 0 1 outcome=0 cost=164.77211914062499 incumbent=2024.3020140342601 work=347004 groups=117 expr=321 contexts=80",
+      "work": [
+        "WORK 0 26819",
+        "WORK 1 168520",
+        "WORK 2 1888",
+        "WORK 3 118607",
+        "WORK 4 17064",
+        "WORK 5 14106"
+      ],
+      "execution": []
+    },
+    "strict": {
+      "result": "RESULT 1 0 0 1 outcome=2 cost=2024.3020140342601 incumbent=2024.3020140342601 work=300000 groups=117 expr=321 contexts=34",
+      "work": [
+        "WORK 0 26819",
+        "WORK 1 123794",
+        "WORK 2 1888",
+        "WORK 3 118240",
+        "WORK 4 16821",
+        "WORK 5 12438"
+      ],
+      "execution": []
+    },
+    "intern_closure": {
+      "result": "RESULT 1 0 0 1 outcome=0 cost=164.77211914062499 incumbent=2024.3020140342601 work=323956 groups=117 expr=321 contexts=80",
+      "work": [
+        "WORK 0 26819",
+        "WORK 1 168520",
+        "WORK 2 1888",
+        "WORK 3 95559",
+        "WORK 4 17064",
+        "WORK 5 14106"
+      ],
+      "execution": []
+    },
+    "intern_strict": {
+      "result": "RESULT 1 0 0 1 outcome=2 cost=2024.3020140342601 incumbent=2024.3020140342601 work=300000 groups=117 expr=321 contexts=62",
+      "work": [
+        "WORK 0 26819",
+        "WORK 1 145520",
+        "WORK 2 1888",
+        "WORK 3 95406",
+        "WORK 4 16954",
+        "WORK 5 13413"
+      ],
+      "execution": []
+    },
+    "combined_repeat_closure": {
+      "result": "RESULT 1 0 0 1 outcome=0 cost=164.77211914062499 incumbent=2024.3020140342601 work=308892 groups=113 expr=315 contexts=80",
+      "work": [
+        "WORK 0 25265",
+        "WORK 1 160144",
+        "WORK 2 1787",
+        "WORK 3 91924",
+        "WORK 4 16291",
+        "WORK 5 13481"
+      ],
+      "execution": []
+    },
+    "combined_repeat_strict": {
+      "result": "RESULT 1 0 0 1 outcome=2 cost=2024.3020140342601 incumbent=2024.3020140342601 work=300000 groups=113 expr=315 contexts=78",
+      "work": [
+        "WORK 0 25265",
+        "WORK 1 151483",
+        "WORK 2 1787",
+        "WORK 3 91868",
+        "WORK 4 16287",
+        "WORK 5 13310"
+      ],
+      "execution": []
+    },
+    "identity_closure": {
+      "result": "RESULT 1 0 0 1 outcome=0 cost=164.77211914062499 incumbent=2024.3020140342601 work=290208 groups=113 expr=315 contexts=80",
+      "work": [
+        "WORK 0 25265",
+        "WORK 1 160144",
+        "WORK 2 1787",
+        "WORK 3 73240",
+        "WORK 4 16291",
+        "WORK 5 13481"
+      ],
+      "execution": []
+    },
+    "identity_strict": {
+      "result": "RESULT 1 0 0 1 outcome=0 cost=164.77211914062499 incumbent=2024.3020140342601 work=290208 groups=113 expr=315 contexts=80",
+      "work": [
+        "WORK 0 25265",
+        "WORK 1 160144",
+        "WORK 2 1787",
+        "WORK 3 73240",
+        "WORK 4 16291",
+        "WORK 5 13481"
+      ],
+      "execution": []
+    },
+    "identity_prune": {
+      "result": "RESULT 1 0 1 1 outcome=0 cost=164.77211914062499 incumbent=2024.3020140342601 work=291342 groups=113 expr=315 contexts=80",
+      "work": [
+        "WORK 0 25265",
+        "WORK 1 161278",
+        "WORK 2 1787",
+        "WORK 3 73240",
+        "WORK 4 16291",
+        "WORK 5 13481"
+      ],
+      "execution": []
+    },
+    "execution_strict": {
+      "result": "RESULT 1 0 0 1 outcome=0 cost=164.77211914062499 incumbent=2024.3020140342601 work=290208 groups=113 expr=315 contexts=80",
+      "work": [
+        "WORK 0 25265",
+        "WORK 1 160144",
+        "WORK 2 1787",
+        "WORK 3 73240",
+        "WORK 4 16291",
+        "WORK 5 13481"
+      ],
+      "execution": [
+        "EXECUTED fixed_root=1 calls=2 rows=2 typed_values=1"
+      ]
+    },
+    "execution_prune": {
+      "result": "RESULT 1 0 1 1 outcome=0 cost=164.77211914062499 incumbent=2024.3020140342601 work=291342 groups=113 expr=315 contexts=80",
+      "work": [
+        "WORK 0 25265",
+        "WORK 1 161278",
+        "WORK 2 1787",
+        "WORK 3 73240",
+        "WORK 4 16291",
+        "WORK 5 13481"
+      ],
+      "execution": [
+        "EXECUTED fixed_root=1 calls=2 rows=2 typed_values=1"
+      ]
+    }
+  },
+  "comparisons": {
+    "baseline_closure vs closure": {
+      "NODE": {
+        "equal": true,
+        "count": 114
+      },
+      "TRIGGER": {
+        "equal": true,
+        "count": 512
+      },
+      "RULE": {
+        "equal": true,
+        "count": 313
+      },
+      "COST": {
+        "equal": true,
+        "count": 416
+      }
+    },
+    "baseline_closure vs intern_closure": {
+      "NODE": {
+        "equal": true,
+        "count": 114
+      },
+      "TRIGGER": {
+        "equal": true,
+        "count": 512
+      },
+      "RULE": {
+        "equal": true,
+        "count": 313
+      },
+      "COST": {
+        "equal": true,
+        "count": 416
+      }
+    },
+    "combined_repeat_closure vs identity_closure": {
+      "NODE": {
+        "equal": true,
+        "count": 110
+      },
+      "TRIGGER": {
+        "equal": true,
+        "count": 478
+      },
+      "RULE": {
+        "equal": true,
+        "count": 285
+      },
+      "COST": {
+        "equal": true,
+        "count": 412
+      }
+    }
+  },
+  "excluded_batches": [
+    "combined_closure",
+    "combined_strict"
+  ],
+  "limitations": [
+    "Prototype uses static diagnostic state and lacks production ownership, local quota and cancellation/recovery validation.",
+    "Conjunction dedup still needs safe/unsafe multiplicity/output mapping and complete execution controls.",
+    "No complete public optimizer/config/default/resource/performance acceptance for the prototype.",
+    "Original DISTINCT431/AVG38 and whole product migration remain open.",
+    "Runtime hashes were captured after diagnostic runs; no before/after runtime identity claim."
+  ]
+}

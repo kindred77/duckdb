@@ -1,0 +1,136 @@
+config: test_flags=--max-threads 2, patterns=['[cbo]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+......
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO product compilation consumes default and explicit search strategies and reuses their fixed plans
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3232
+    [90m3229[0m            "[cbo][cbo_optimizer][cbo_a55_product_stages]") {
+    [90m3230[0m      const auto strategy = GENERATE(0, 1, 2, 3);
+    [90m3231[0m      const auto quota = GENERATE(0, 200000);
+  [31m>[0m [90m3232[0m      const auto pruning = GENERATE(false, true);
+    [90m3233[0m      CAPTURE(strategy, quota, pruning);
+    [90m3234[0m      DuckDB db(nullptr);
+    [90m3235[0m      Connection con(db);
+{Unknown expression after the reported line}
+{"exception_type":"Invalid Input","exception_message":"Memo merge would create an indirect cycle"}
+strategy := 0
+quota := 200000 (0x30d40)
+pruning := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3232
+    [90m3229[0m            "[cbo][cbo_optimizer][cbo_a55_product_stages]") {
+    [90m3230[0m      const auto strategy = GENERATE(0, 1, 2, 3);
+    [90m3231[0m      const auto quota = GENERATE(0, 200000);
+  [31m>[0m [90m3232[0m      const auto pruning = GENERATE(false, true);
+    [90m3233[0m      CAPTURE(strategy, quota, pruning);
+    [90m3234[0m      DuckDB db(nullptr);
+    [90m3235[0m      Connection con(db);
+{Unknown expression after the reported line}
+{"exception_type":"Invalid Input","exception_message":"Memo merge would create an indirect cycle"}
+strategy := 0
+quota := 200000 (0x30d40)
+pruning := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3232
+    [90m3229[0m            "[cbo][cbo_optimizer][cbo_a55_product_stages]") {
+    [90m3230[0m      const auto strategy = GENERATE(0, 1, 2, 3);
+    [90m3231[0m      const auto quota = GENERATE(0, 200000);
+  [31m>[0m [90m3232[0m      const auto pruning = GENERATE(false, true);
+    [90m3233[0m      CAPTURE(strategy, quota, pruning);
+    [90m3234[0m      DuckDB db(nullptr);
+    [90m3235[0m      Connection con(db);
+{Unknown expression after the reported line}
+{"exception_type":"Invalid Input","exception_message":"Memo merge would create an indirect cycle"}
+strategy := 1
+quota := 200000 (0x30d40)
+pruning := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3232
+    [90m3229[0m            "[cbo][cbo_optimizer][cbo_a55_product_stages]") {
+    [90m3230[0m      const auto strategy = GENERATE(0, 1, 2, 3);
+    [90m3231[0m      const auto quota = GENERATE(0, 200000);
+  [31m>[0m [90m3232[0m      const auto pruning = GENERATE(false, true);
+    [90m3233[0m      CAPTURE(strategy, quota, pruning);
+    [90m3234[0m      DuckDB db(nullptr);
+    [90m3235[0m      Connection con(db);
+{Unknown expression after the reported line}
+{"exception_type":"Invalid Input","exception_message":"Memo merge would create an indirect cycle"}
+strategy := 1
+quota := 200000 (0x30d40)
+pruning := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3232
+    [90m3229[0m            "[cbo][cbo_optimizer][cbo_a55_product_stages]") {
+    [90m3230[0m      const auto strategy = GENERATE(0, 1, 2, 3);
+    [90m3231[0m      const auto quota = GENERATE(0, 200000);
+  [31m>[0m [90m3232[0m      const auto pruning = GENERATE(false, true);
+    [90m3233[0m      CAPTURE(strategy, quota, pruning);
+    [90m3234[0m      DuckDB db(nullptr);
+    [90m3235[0m      Connection con(db);
+{Unknown expression after the reported line}
+{"exception_type":"Invalid Input","exception_message":"Memo merge would create an indirect cycle"}
+strategy := 2
+quota := 200000 (0x30d40)
+pruning := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3232
+    [90m3229[0m            "[cbo][cbo_optimizer][cbo_a55_product_stages]") {
+    [90m3230[0m      const auto strategy = GENERATE(0, 1, 2, 3);
+    [90m3231[0m      const auto quota = GENERATE(0, 200000);
+  [31m>[0m [90m3232[0m      const auto pruning = GENERATE(false, true);
+    [90m3233[0m      CAPTURE(strategy, quota, pruning);
+    [90m3234[0m      DuckDB db(nullptr);
+    [90m3235[0m      Connection con(db);
+{Unknown expression after the reported line}
+{"exception_type":"Invalid Input","exception_message":"Memo merge would create an indirect cycle"}
+strategy := 2
+quota := 200000 (0x30d40)
+pruning := true
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO product stage cost targets stop later search only with a qualifying native plan
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3421
+    [90m3418[0m  TEST_CASE("CBO product stage cost targets stop later search only with a qualifying native plan",
+    [90m3419[0m            "[cbo][cbo_optimizer][cbo_a55_cost_threshold]") {
+    [90m3420[0m      const auto reached = GENERATE(false, true);
+  [31m>[0m [90m3421[0m      const auto pruning = GENERATE(false, true);
+    [90m3422[0m      CAPTURE(reached, pruning);
+    [90m3423[0m      DuckDB db(nullptr);
+    [90m3424[0m      Connection con(db);
+{Unknown expression after the reported line}
+{"exception_type":"Invalid Input","exception_message":"Memo merge would create an indirect cycle"}
+reached := false
+pruning := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3421
+    [90m3418[0m  TEST_CASE("CBO product stage cost targets stop later search only with a qualifying native plan",
+    [90m3419[0m            "[cbo][cbo_optimizer][cbo_a55_cost_threshold]") {
+    [90m3420[0m      const auto reached = GENERATE(false, true);
+  [31m>[0m [90m3421[0m      const auto pruning = GENERATE(false, true);
+    [90m3422[0m      CAPTURE(reached, pruning);
+    [90m3423[0m      DuckDB db(nullptr);
+    [90m3424[0m      Connection con(db);
+{Unknown expression after the reported line}
+{"exception_type":"Invalid Input","exception_message":"Memo merge would create an indirect cycle"}
+reached := false
+pruning := true
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 8):
+
+[0/10] (0%): CBO projection statistics retain native scalar bounds without source range metadata
+[1/10] (10%): CBO projection statistics retain native scalar bounds without source range metadata took 0.162s
+[2/10] (20%): CBO properties require available typed output slots took 0.005s
+[3/10] (30%): CBO pruning matches hand-enumerated framework costs and deterministic ties took 0.025s
+[4/10] (40%): CBO projection costs distinguish vector metadata from computed values took 0.045s
+[5/10] (50%): CBO product compilation consumes default and explicit search strategies and reuses their fixed plans took 0.913s
+[6/10] (60%): CBO product strategies reject all invalid stage configuration before metadata callbacks took 0.252s
+[7/10] (70%): CBO product reports a locally limited search without a plan as limited rather than infeasible took 0.164s
+[8/10] (80%): CBO product stage cost targets stop later search only with a qualifying native plan took 0.925s
+[9/10] (90%): CBO product stage time limits retain fixed native plans and continue with the query budget took 0.494s
+[10/10] (100%): CBO product reports a timed stage without a plan as a timeout rather than infeasible took 0.034s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO product compilation consumes default and explicit search strategies and reuses their fixed plans","cpp:duckdb_tests:CBO product reports a locally limited search without a plan as limited rather than infeasible","cpp:duckdb_tests:CBO product reports a timed stage without a plan as a timeout rather than infeasible","cpp:duckdb_tests:CBO product stage cost targets stop later search only with a qualifying native plan","cpp:duckdb_tests:CBO product stage time limits retain fixed native plans and continue with the query budget","cpp:duckdb_tests:CBO product strategies reject all invalid stage configuration before metadata callbacks","cpp:duckdb_tests:CBO projection costs distinguish vector metadata from computed values","cpp:duckdb_tests:CBO projection statistics retain native scalar bounds without source range metadata","cpp:duckdb_tests:CBO properties require available typed output slots","cpp:duckdb_tests:CBO pruning matches hand-enumerated framework costs and deterministic ties"'[0m
+
+............................................ [100%]
+❌ ran tests: 734 passed, 2 failed, 0 skipped in 194s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO product compilation consumes default and explicit search strategies and reuses their fixed plans","cpp:duckdb_tests:CBO product stage cost targets stop later search only with a qualifying native plan"'

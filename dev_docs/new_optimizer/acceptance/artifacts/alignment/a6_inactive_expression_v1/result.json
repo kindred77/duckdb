@@ -1,0 +1,99 @@
+{
+  "scope": "Only waiting exploration job active membership revalidation. Five pending mapped-filter files parked; full Task8-10 and A5/A6 remain open.",
+  "red": "Both child merge orders trigger one rule callback for a retired parent expression, expected zero. RED ran with the five pending mapped-filter files still present; independent final validation parks them. The custom rule fixture invokes no native filter preparation.",
+  "validation": {
+    "focused": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 54 passed, 0 skipped in 6s"
+      ],
+      "failures": []
+    },
+    "public": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ],
+      "failures": []
+    },
+    "warnings_as_errors": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ],
+      "failures": []
+    },
+    "verify_serializer": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ],
+      "failures": []
+    },
+    "disable_optimizer": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 1s"
+      ],
+      "failures": []
+    },
+    "verification_projection": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 3s"
+      ],
+      "failures": []
+    },
+    "verify_column_bindings": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ],
+      "failures": []
+    },
+    "full_cbo": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 726 passed, 0 skipped in 214s"
+      ],
+      "failures": []
+    },
+    "distinct": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 22 passed, 1 failed, 0 skipped in 6s"
+      ],
+      "failures": [
+        "sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test"
+      ]
+    },
+    "avg": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+      ],
+      "failures": [
+        "sql:test/optimizer/avg_rewrite_profitability.test"
+      ]
+    }
+  },
+  "identity": {
+    "parent_head": "3ee7d7dd05b1d67cc0e0abfe7c6083f0c47950fe",
+    "source_count": 20535,
+    "runtime_count": 10,
+    "owned_sources": {
+      "src/optimizer/cbo/memo_search.cpp": "7cccb360f3f4bb7ab2018b3785092daa67a40873b64f34f59818f66ee55910e0",
+      "test/optimizer/cbo_rules.cpp": "4d30b9d72e4213114e0facfb83e4b9637f57ed97abbb590c0753643116174ba7"
+    },
+    "original_work_preserved": 290,
+    "source_runtime_identity_stable": true,
+    "reference": {
+      "/home/kindred/mywork/projects/cpp/yihudb/optimizer/libgpopt/src/search/CJobGroupExploration.cpp": "d832145c41b4a5f65a630d01c3a9e7c1240cd0d02a49d98b99c5ddeea0704a91"
+    }
+  },
+  "limitations": [
+    "Original DISTINCT431 and AVG38 gates remain open; later statements after failure are unverified.",
+    "No complete default/product/resource/performance/clean committed-tree closure.",
+    "592826 to457897 diagnostic work counters include pending mapped preparation and are NOT this independent source epoch or performance acceptance."
+  ]
+}
