@@ -384,5 +384,28 @@
     "result_sha256": "e391d03ee3d67a9d03e1bc56bcd4200462b3c259a259189e5c2107f7a2cea4ee",
     "note": "6 actual parent-confirmed live-process kill/wait and recovery cases. Driver checks original receipts, current references, retained file hashes and safe GC; cleanup consumes new count in the same Native batch. No power-loss/replication claim."
   },
-  "verification_limits": "One Windows domain combination only; original full FAIL preserved, not reported as fresh400 passes. Only test source and its bundle changed after full. No repeated full/GiB/long-load/old26-process matrix/fullCBO/Linux/sanitizers. PE import inspection confirms shell and Rocks extension do not import src/duckdb.dll; frozen primary binaries contain their engine implementation. Remaining comprehensive long-duration/production-scale evidence remains separate."
+  "verification_limits": "One Windows domain combination only; original full FAIL preserved, not reported as fresh400 passes. Only test source and its bundle changed after full. No repeated full/GiB/long-load/old26-process matrix/fullCBO/Linux/sanitizers. PE import inspection confirms shell and Rocks extension do not import src/duckdb.dll; frozen primary binaries contain their engine implementation. Remaining comprehensive long-duration/production-scale evidence remains separate.",
+  "remote_integration": {
+    "remote_head": "df475546619",
+    "merge_head": "497dda3918347e032657b2481c264a3643e3723f",
+    "reviewed_changes": "Native function statistics input metadata API and six optimizer source/header paths, CBO tests and docs; no storage/AGENTS intersection.",
+    "build": "file_count_remote_integration_build: actual host/shell/test/Rocks/bundles/program/local repository closure exit0.",
+    "verification": {
+      "run": "file_count_remote_sql",
+      "passed": 11,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": 9
+    },
+    "input_count": 203,
+    "all_before_after_hashes_equal": true,
+    "storage_sources_and_sql_equal_to_final_file_count_epoch": true,
+    "new_runtime_hashes": {
+      "build/yihudb-migration-release/duckdb.exe": "a49f188641dab3fcc5c5f0e2fc955a7288ba2ca16f5460d33f6074528a8f60b9",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "c475783f6e56b5a27daa1dd442ef2dc9cf950c5ede83370e41ef05b8844519c9",
+      "build/yihudb-migration-release/extension/test/test.duckdb_extension": "4ea23070fa2343463adf4680ea8f15acee61e648d715e3d604622c36375ab6bb",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "ebb41031adb5278081468be07e8660265fea2b9577db30abf145330c6377306a"
+    },
+    "note": "Only affected11 SQL checked after external optimizer integration; no repeated storage domain/GiB/6 process cases."
+  }
 }
