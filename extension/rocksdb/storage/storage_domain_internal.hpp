@@ -1610,7 +1610,7 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
                std::span<const uint32_t> columns, std::span<const RowTarget> targets);
 // Execution-local prepared sources for one immutable logical page and projection.
 struct ReadDataCache {
-	explicit ReadDataCache(std::shared_ptr<const void> owner);
+	explicit ReadDataCache(std::shared_ptr<const void> owner, bool index_rows = true);
 	~ReadDataCache();
 	struct State;
 	unique_ptr<State> state;
@@ -1622,6 +1622,12 @@ synopsis::ColumnSynopsis ReadSynopsis(const SnapshotCore &snapshot, const Metada
                                       optional_ptr<ScanReadMetrics> metrics = nullptr,
                                       optional_ptr<uint64_t> input_bytes = nullptr, bool fill_cache = true,
                                       optional_ptr<DataChunk> scratch = nullptr, std::span<uint8_t> scratch_bytes = {});
+void PrepareReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
+                     TabletId tablet, const StorageRowGroupInfo &row_group, idx_t first, idx_t count,
+                     std::span<const uint32_t> columns, bool include_targets, ReadDataCache &cache,
+                     const std::function<void(idx_t, idx_t)> &charge_delta, optional_ptr<ScanReadMetrics> scan_metrics,
+                     const std::function<void()> &check);
+
 void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
               TabletId tablet, const StorageRowGroupInfo &row_group, idx_t first, idx_t count,
               std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata,

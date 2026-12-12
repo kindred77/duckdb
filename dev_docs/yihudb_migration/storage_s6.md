@@ -102,8 +102,8 @@ manifest generation键集中构造为该rowset的ManifestKey后接字节`G`，�
 按writing-plans/executing-plans在当前分支实施，不用子代理/新worktree。原spec为冻结column_page_tablet.h/.cpp的ColumnScanRange、PrepareFullPageTask和CreateScanTaskWorkspace；workspace_limit.h既有预付容量是共同权威，范围先于预留、预留先于实际并行消费者，不能仅加MaxThreads就声称迁完。
 
 - [x] 当前Windows范围前置完成，见下方证据；单页预留/共享workspace/实际任务消费仍需完成。原要求：storage_domain.hpp声明原四字段ColumnScanRange及OpenColumnScan范围重载；storage_domain.cpp在既有Native/private RG游标限定(after,through]和每组[first,past)页，不改默认全域接口/身份/格式。test_scan_cursor写编译RED，随后真实两RG/四页、Base+Delta+bitmap、旧/private视图、空/反向范围、投影/targets与原默认相邻GREEN。
-- [ ] 单页任务：同一cursor恢复PrepareFullPageTask；未读单Full页才可准备，先观察/保留原页工作集，按同一工作区预留完整输出切片峰值；不足返回未预留且仍可串行/重试，空/剪枝0，不提前消费第一批。原Next/staged互斥、取消/失败粘住及输出owner额度覆盖不变。
-- [ ] 子工作区：复用CreateReadWorkspace及WorkspaceLimit::CreateWithCapacity恢复原同runtime父作用域验证、任务一次预付/不重复计费、超限/取消拒绝与保留输出生命周期；不建立新池或等待自己持有的配额。
+- [x] 当前Windows接口切片完成，见下方证据。单页任务：同一cursor恢复PrepareFullPageTask；未读单Full页才可准备，先观察/保留原页工作集，按同一工作区预留完整输出切片峰值；不足返回未预留且仍可串行/重试，空/剪枝0，不提前消费第一批。原Next/staged互斥、取消/失败粘住及输出owner额度覆盖不变。
+- [x] 当前Windows接口切片完成，见下方证据。子工作区：复用CreateReadWorkspace及WorkspaceLimit::CreateWithCapacity恢复原同runtime父作用域验证、任务一次预付/不重复计费、超限/取消拒绝与保留输出生命周期；不建立新池或等待自己持有的配额。
 - [ ] 实际消费：在上述能力与定向边界稳定后接既有Native TaskScheduler/表函数任务状态，保持普通候选/成本及快照/metrics/取消合同；只有实际有界并行和串行保底证据匹配时关闭原C6任务，不以接口测试冒充SQL接线。每切片实际依赖闭包、定向/必要相邻和显式commit/push，不机械全域/规模复跑。
 
 ### C6范围前置检查点（2026-12-13）
@@ -113,3 +113,11 @@ manifest generation键集中构造为该rowset的ManifestKey后接字节`G`，�
 最终十项通过、0跳过、2秒，181项输入/产物冻结保持，公共头实际host/扩展/program依赖闭包及改动行格式/diff检查通过。真实两组四页拼接等于完整扫描，Delta/bitmap/旧快照、canonical targets、空/反向/越界范围、空范围predicate校验、范围内staged token/ReadSelected、整组pruning和private owner跨rollback均通过。首次实现脚本匹配旧缩进而未安装API，后续纠正后再构建；不冒称运行期缺陷。此前一项GREEN与最终十项重叠，分纪元保留。
 
 下一步直接恢复未读单Full页PrepareFullPageTask及既有父workspace预付合同：原Prepare先通过AdmitReadPage保留Base/Delta预检与页工作集，不先解码用户输出；未预留仍能普通Next/重试，空/剪枝为0，所有输出切片保留容量。Native已有ReadPageWorkspaceBound/ReadData及compaction页Delta预检可复用核对，不能用读取并消费第一批替代准备。范围能力只是此原任务前置，不关闭C6/S6/S7，不声称SQL已并行。
+
+### C6单Full页准备及任务工作区检查点（2026-12-13）
+
+[原任务接口证据](acceptance/storage_original_scan_task_checkpoint.json)：恢复未读单页PrepareFullPageTask和同runtime的CreateScanTaskWorkspace。准备保留原页及编码Delta工作集，不解码用户值、不消费首批；峰值包含全部输出切片。整峰值不足返回未预留，保留串行读取或释放占用后重试；空/剪枝任务为0。复用原WorkspaceLimit预付能力和ReadDataCache/Delta读取，Full准备不建立稀疏ordinal映射，指标只计一次。取消/失败粘住，关闭cursor不提前释放仍由输出持有的额度。
+
+公共头实际host/扩展/program闭包构建成功；最终28项通过、0跳过、9秒，181项冻结及改动行格式/diff检查通过。包含长字符串、1024字节PK、私有Delta owner跨rollback、外部占用重试、串行回退、任务子作用域单次计费及取消后输出保留。前面1/2项控制与最终组合重叠，分别保存不相加。预算结论为既有workspace合同，不宣称RSS或所有独立host元数据都由任务预付。
+
+下一项是实际Native任务消费者：核对现有有界RG枚举、SnapshotCore缓存并发及共享预算，再接表函数global/local状态和原生调度。仍不能只修改MaxThreads，不能引入新线程池、无界任务表或等待自身输出额度；接口通过不关闭C6/S6/S7。

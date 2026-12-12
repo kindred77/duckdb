@@ -1,0 +1,100 @@
+{
+  "date": "2026-12-13",
+  "parent": "ef016743ed5d69c98be3772bbdc08389d44771ec",
+  "scope": "Original C6 unread single Full-page preparation and prepaid child workspace; actual Native task consumer remains open",
+  "expected_red": {
+    "exit_code": 2,
+    "elapsed_seconds": 6.578925300156698
+  },
+  "builds": {
+    "scan_task_first_build": {
+      "exit_code": 2,
+      "elapsed_seconds": 47.89262460009195
+    },
+    "scan_task_include_build": {
+      "exit_code": 0,
+      "elapsed_seconds": 69.36651580012403
+    },
+    "scan_task_strings_build": {
+      "exit_code": 0,
+      "elapsed_seconds": 99.71396790002473
+    },
+    "scan_task_final_build": {
+      "exit_code": 0,
+      "elapsed_seconds": 24.50315560004674
+    }
+  },
+  "construction": "First implementation build lacked workspace_reservation_builder.h in test; fixed before control runs. Not a behavioral production RED.",
+  "final": {
+    "command": [
+      "E:/software/msys64/ucrt64/bin/python.exe",
+      "build/yihudb-migration-release/test/unittest.py",
+      "--workers",
+      "1",
+      "--batch-timeout",
+      "90",
+      "--batch-size",
+      "5",
+      "--fail-require-skip",
+      "[rocks_scan_task_prepare]",
+      "[rocks_scan_task_strings]",
+      "[rocks_scan_range]",
+      "[rocks_scan_cursor]",
+      "[rocks_scan_cursor_owner]",
+      "[rocks_scan_cursor_retention]",
+      "[rocks_scan_cursor_late]",
+      "[rocks_scan_cursor_private]",
+      "[rocks_scan_page_cache]",
+      "[rocks_scan_late_budget]",
+      "[rocks_scan_late_private]",
+      "[rocks_scan_late_pages]",
+      "[rocks_scan_unselected_delta]",
+      "[rocks_scan_metrics]",
+      "[rocks_scan_metrics_failure]",
+      "[rocks_lookup_columns]",
+      "[rocks_selected_base]",
+      "[rocks_original_maintenance]",
+      "test/sql/rocksdb/scan.test",
+      "test/sql/rocksdb/upsert.test"
+    ],
+    "exit_code": 0
+  },
+  "result": {
+    "passed": 28,
+    "skipped": 0,
+    "seconds": 9,
+    "freeze_count": 181,
+    "freeze_unchanged": true,
+    "manifest_sha256": "354715c86de5a582bcd4ad26bb4ef13f7b06a8ef5dc56d0b081dc5ce81124662",
+    "changed_hunks_format_passed": true
+  },
+  "coverage": [
+    "Preflight retains encoded Delta envelopes without decoding Base/Delta user data or consuming first batch; repeated prepare does not reread",
+    "Whole output slice peak prepaid; insufficient total peak preserves serial fallback; occupied parent retry succeeds after release",
+    "Four retained outputs preserve quota after cursor close; last output returns credit; child task uses same root authority and charges peak once",
+    "Empty/pruned zero tasks; non-single range, ordinary/staged mixing, foreign parent, invalid peaks reject",
+    "Own/parent cancellation is sticky; retained variable output remains valid and charged after cancellation/close",
+    "1024-byte string PKs and 32/64KiB values with Delta and canonical targets",
+    "Private Delta prepared cursor survives rollback and source view destruction; public snapshot unchanged",
+    "Adjacent range, ordinary/staged, retention, sparse/late, metrics, lookup, maintenance and actual scan/upsert SQL"
+  ],
+  "implementation": [
+    "Existing WorkspaceLimit tryReserveCapacity/CreateWithCapacity/hasPrepaidScanParent; no new pool/budget",
+    "Existing ReadDataCache binding/VisitRange and Delta decoder shared by preflight and actual read; Full path avoids sparse ordinal map",
+    "Prepared charge transfers to existing retained output owner; preflight metrics transferred once",
+    "Ordinary unprepared path remains same decoder and admission authority"
+  ],
+  "limitations": [
+    "Windows MSVC Release only; no full/scale/recovery rerun",
+    "Task peak covers existing workspace accounting, not RSS or independent host Base metadata reservations",
+    "No actual Native scheduler/parallel SQL consumer yet; C6/S6/S7 remain active",
+    "Earlier 1/2-case controls overlap final 28 cases and are not added"
+  ],
+  "source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "32a978c0f346de7b2c6ff33c71b5f8f7008c03d107f8b961d0d4fb15a7d22ddb",
+    "extension/rocksdb/storage/storage_data.cpp": "61c20bee26cb787a21fd707d60440993ffb67f7bca83139a15bf6d54edfc6f1e",
+    "extension/rocksdb/storage/storage_domain.cpp": "f54aecc7a80e55950df83a25b07b252ee786422a3c1b90365ce58534732ae61f",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "5fa4e742877f5c0bef998cd5863a47ddb13a5fa4c1443b5c7e8ac813b227757b",
+    "test/rocksdb/test_scan_cursor.cpp": "518701058eb99adb09108cda334ffbcfc93032f686c7356e67d990ac791b3c94"
+  }
+}

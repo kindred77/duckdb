@@ -1,6 +1,7 @@
 #include "storage_test_helpers.hpp"
 #include "test_exception_matcher.hpp"
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
+#include "../../extension/rocksdb/storage/storage_common/workspace_reservation_builder.h"
 #include "rocksdb/perf_context.h"
 #include "rocksdb/perf_level.h"
 
@@ -1387,4 +1388,263 @@ TEST_CASE("Original scan ranges partition logical pages over Base Delta and bitm
 		}
 		REQUIRE(ids == vector<int64_t> {9, 10});
 	}
+}
+
+TEST_CASE("Original Full page task prepares without consuming rows and retains prepaid output owners",
+          "[rocks_scan_task_prepare]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("original-page-task"), 1);
+	const auto table = Seed(domain);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk input;
+	Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, 20}, {3, 30}, {4, 40}});
+	insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	FlushBase(domain, table);
+	auto update = domain.Begin();
+	const auto target = *update->Lookup(table, 1, EncodePrimaryKey(int64_t(3)));
+	update->BeginStatement();
+	DataChunk value;
+	value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+	FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(333);
+	update->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+	update->FinishStatement();
+	REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+	auto view = domain.CaptureSnapshot();
+	ScanReadPlan plan;
+	plan.output_columns = {1, 2};
+	plan.batch_rows = 1;
+	plan.collect_metrics = true;
+	const ColumnScanRange range {0, 1, 0, 1};
+	const auto check = [](const StorageReadBatch &batch, int64_t id) {
+		REQUIRE(batch.data.GetValue(0, 0).GetValue<int64_t>() == id);
+		REQUIRE(batch.data.GetValue(1, 0).GetValue<int64_t>() == (id == 3 ? 333 : id * 10));
+	};
+	const ReadRequestOptions limits {1ULL << 20};
+	auto scope = view->CreateReadWorkspace(limits);
+	auto cursor = view->OpenColumnScan(table, 1, plan, limits, range, false, scope);
+	const auto prepared = cursor->PrepareFullPageTask();
+	REQUIRE(prepared.reserved);
+	REQUIRE(prepared.required_workspace_bytes > 0);
+	REQUIRE(scope->workspaceMemoryBytes() == prepared.required_workspace_bytes);
+	REQUIRE(cursor->metrics()->base_pages_decoded == 0);
+	REQUIRE(cursor->metrics()->delta_pages_decoded == 0);
+	const auto gets = cursor->metrics()->delta_gets;
+	REQUIRE(gets > 0);
+	REQUIRE(cursor->PrepareFullPageTask().required_workspace_bytes == prepared.required_workspace_bytes);
+	vector<StorageReadBatch> retained;
+	while (auto batch = cursor->Next()) {
+		check(*batch, int64_t(retained.size() + 1));
+		retained.push_back(std::move(*batch));
+	}
+	REQUIRE(retained.size() == 4);
+	REQUIRE(cursor->metrics()->delta_gets == gets);
+	REQUIRE(cursor->metrics()->delta_pages_decoded == 1);
+	cursor.reset();
+	REQUIRE(scope->workspaceMemoryBytes() == prepared.required_workspace_bytes);
+	for (idx_t row = 0; row < retained.size(); ++row) {
+		check(retained[row], int64_t(row + 1));
+	}
+	retained.clear();
+	REQUIRE(scope->workspaceMemoryBytes() == 0);
+	{
+		auto pending = domain.Begin();
+		const auto first = *pending->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+		pending->BeginStatement();
+		DataChunk patch;
+		patch.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+		FlatVector::Writer<int64_t>(patch.data[0], 1).WriteValue(777);
+		pending->Stage(table, 1, MutationKind::UPDATE, patch, VALUE_ONLY, {&first, 1});
+		pending->FinishStatement();
+		auto private_view = make_uniq<StorageSnapshot>(*pending);
+		auto execution = private_view->OpenColumnScan(table, 1, plan, limits, range, false, scope);
+		REQUIRE(execution->PrepareFullPageTask().reserved);
+		private_view.reset();
+		pending->Rollback();
+		int64_t row = 1;
+		while (auto batch = execution->Next()) {
+			REQUIRE(batch->data.GetValue(0, 0).GetValue<int64_t>() == row);
+			REQUIRE(batch->data.GetValue(1, 0).GetValue<int64_t>() == (row == 1 ? 777 : row == 3 ? 333 : row * 10));
+			++row;
+		}
+		REQUIRE(row == 5);
+		execution.reset();
+		REQUIRE(scope->workspaceMemoryBytes() == 0);
+		REQUIRE(view->Read(table, 1, 1, 0, 1, VALUE_ONLY).data.GetValue(0, 0).GetValue<int64_t>() == 10);
+	}
+	{
+		const ReadRequestOptions small {384ULL << 10};
+		auto narrow = view->CreateReadWorkspace(small);
+		auto serial = view->OpenColumnScan(table, 1, plan, small, range, false, narrow);
+		const auto attempt = serial->PrepareFullPageTask();
+		REQUIRE_FALSE(attempt.reserved);
+		REQUIRE(attempt.required_workspace_bytes > small.max_workspace_bytes);
+		int64_t id = 1;
+		while (auto batch = serial->Next()) {
+			check(*batch, id++);
+		}
+		REQUIRE(id == 5);
+	}
+	{
+		migration::storage_common::WorkspaceMemoryReservationBuilder bound(scope, false);
+		REQUIRE(bound.addBytes(700000).isOk());
+		auto occupied = bound.reserve({});
+		REQUIRE(occupied.isOk());
+		std::optional<migration::storage_common::WorkspaceMemoryReservation> hold;
+		hold.emplace(std::move(occupied).value());
+		auto retry = view->OpenColumnScan(table, 1, plan, limits, range, false, scope);
+		REQUIRE_FALSE(retry->PrepareFullPageTask().reserved);
+		const auto observed_gets = retry->metrics()->delta_gets;
+		hold.reset();
+		REQUIRE(retry->PrepareFullPageTask().reserved);
+		REQUIRE(retry->metrics()->delta_gets == observed_gets);
+		check(*retry->Next(), 1);
+	}
+	REQUIRE(scope->workspaceMemoryBytes() == 0);
+	{
+		auto task = view->CreateScanTaskWorkspace(limits, scope, prepared.required_workspace_bytes);
+		REQUIRE(scope->workspaceMemoryBytes() == prepared.required_workspace_bytes);
+		auto execution = view->OpenColumnScan(table, 1, plan, limits, range, false, task);
+		REQUIRE(execution->PrepareFullPageTask().reserved);
+		REQUIRE(scope->workspaceMemoryBytes() == prepared.required_workspace_bytes);
+		retained.push_back(std::move(*execution->Next()));
+		execution.reset();
+		task.reset();
+		check(retained.front(), 1);
+		REQUIRE(scope->workspaceMemoryBytes() == prepared.required_workspace_bytes);
+		retained.clear();
+	}
+	REQUIRE(scope->workspaceMemoryBytes() == 0);
+	{
+		auto empty = view->OpenColumnScan(table, 1, plan, limits, ColumnScanRange {1, 2, 0, 1});
+		const auto preparation = empty->PrepareFullPageTask();
+		REQUIRE(preparation.reserved);
+		REQUIRE(preparation.required_workspace_bytes == 0);
+		REQUIRE_FALSE(empty->Next());
+		auto pruned = plan;
+		pruned.allow_pruning = true;
+		pruned.predicates.push_back({1, PredicateOperator::GREATER, Value::BIGINT(999)});
+		auto skipped = view->OpenColumnScan(table, 1, pruned, limits, range);
+		REQUIRE(skipped->PrepareFullPageTask().required_workspace_bytes == 0);
+		REQUIRE_FALSE(skipped->Next());
+	}
+	REQUIRE_THROWS(view->OpenColumnScan(table, 1, plan)->PrepareFullPageTask());
+	{
+		auto started = view->OpenColumnScan(table, 1, plan, limits, range);
+		REQUIRE(started->Next());
+		REQUIRE_THROWS(started->PrepareFullPageTask());
+	}
+	{
+		auto staged = view->OpenColumnScan(table, 1, plan, limits, range);
+		REQUIRE(staged->NextCandidates());
+		REQUIRE_THROWS(staged->PrepareFullPageTask());
+	}
+	{
+		std::stop_source stop;
+		auto cancelled = view->OpenColumnScan(table, 1, plan, {limits.max_workspace_bytes, stop.get_token()}, range);
+		stop.request_stop();
+		REQUIRE_THROWS_MATCHES(cancelled->PrepareFullPageTask(), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("cancelled")));
+		REQUIRE_THROWS(cancelled->Next());
+	}
+	{
+		std::stop_source stop;
+		auto parent = view->CreateReadWorkspace({limits.max_workspace_bytes, stop.get_token()});
+		auto execution = view->OpenColumnScan(table, 1, plan, limits, range, false, parent);
+		REQUIRE(execution->PrepareFullPageTask().reserved);
+		stop.request_stop();
+		REQUIRE_THROWS_MATCHES(execution->PrepareFullPageTask(), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("cancelled")));
+		execution.reset();
+		REQUIRE(parent->workspaceMemoryBytes() == 0);
+	}
+	{
+		StorageDomain other(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("foreign-page-task"), 2);
+		auto foreign = other.CaptureSnapshot()->CreateReadWorkspace(limits);
+		REQUIRE_THROWS(view->CreateScanTaskWorkspace(limits, foreign, 100000));
+		REQUIRE_THROWS(view->OpenColumnScan(table, 1, plan, limits, range, false, foreign));
+		REQUIRE(foreign->workspaceMemoryBytes() == 0);
+	}
+}
+
+TEST_CASE("Prepaid page tasks retain variable values and 1024 byte SQL targets through cancellation",
+          "[rocks_scan_task_strings]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("page-task-strings"), 1);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	const auto table =
+	    insert->CreateTable({{{1, LogicalType::VARCHAR, false}, {2, LogicalType::VARCHAR, true}}, 1, {1}});
+	insert->FinishStatement();
+	insert->BeginStatement();
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR, LogicalType::VARCHAR});
+	const string base(32768, 'b'), changed(65536, 'd');
+	vector<string> keys;
+	for (idx_t row = 0; row < 4; ++row) {
+		keys.push_back(string(1023, 'k') + char('0' + row));
+	}
+	{
+		auto primary = FlatVector::Writer<string_t>(input.data[0], 4);
+		auto values = FlatVector::Writer<string_t>(input.data[1], 4);
+		for (const auto &key : keys) {
+			primary.WriteValue(string_t(key));
+			values.WriteValue(string_t(base));
+		}
+	}
+	insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	FlushBase(domain, table);
+	auto update = domain.Begin();
+	const auto target = *update->Lookup(table, 1, EncodePrimaryKey(std::string_view(keys[2])));
+	update->BeginStatement();
+	DataChunk value;
+	value.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR});
+	FlatVector::Writer<string_t>(value.data[0], 1).WriteValue(string_t(changed));
+	update->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+	update->FinishStatement();
+	REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+	auto view = domain.CaptureSnapshot();
+	ReadRequestOptions limits {8ULL << 20};
+	std::stop_source stop;
+	auto scope = view->CreateReadWorkspace({limits.max_workspace_bytes, stop.get_token()});
+	ScanReadPlan plan;
+	plan.output_columns = {2};
+	plan.batch_rows = 1;
+	plan.collect_metrics = true;
+	auto cursor = view->OpenColumnScan(table, 1, plan, limits, ColumnScanRange {0, 1, 0, 1}, true, scope);
+	const auto preparation = cursor->PrepareFullPageTask();
+	REQUIRE(preparation.reserved);
+	REQUIRE(cursor->metrics()->base_pages_decoded == 0);
+	REQUIRE(cursor->metrics()->delta_pages_decoded == 0);
+	vector<StorageReadBatch> retained;
+	while (auto batch = cursor->Next()) {
+		retained.push_back(std::move(*batch));
+	}
+	REQUIRE(retained.size() == 4);
+	cursor.reset();
+	REQUIRE(scope->workspaceMemoryBytes() == preparation.required_workspace_bytes);
+	for (idx_t row = 0; row < 4; ++row) {
+		REQUIRE(retained[row].data.GetValue(0, 0).GetValue<string>() == (row == 2 ? changed : base));
+		REQUIRE(retained[row].targets[0].identity.encoded_primary_key == keys[row]);
+	}
+	retained.clear();
+	REQUIRE(scope->workspaceMemoryBytes() == 0);
+	REQUIRE_THROWS(view->CreateScanTaskWorkspace(limits, scope, 0));
+	REQUIRE_THROWS(view->CreateScanTaskWorkspace(limits, scope, limits.max_workspace_bytes + 1));
+	cursor = view->OpenColumnScan(table, 1, plan, limits, ColumnScanRange {0, 1, 0, 1}, true, scope);
+	REQUIRE(cursor->PrepareFullPageTask().reserved);
+	auto first = cursor->Next();
+	stop.request_stop();
+	REQUIRE_THROWS(cursor->Next());
+	cursor.reset();
+	REQUIRE(scope->workspaceMemoryBytes() > 0);
+	REQUIRE(first->data.GetValue(0, 0).GetValue<string>() == base);
+	first.reset();
+	REQUIRE(scope->workspaceMemoryBytes() == 0);
 }
