@@ -129,3 +129,13 @@ manifest generation键集中构造为该rowset的ManifestKey后接字节`G`，�
 下一切片严格沿原方案：global保留配置/唯一领取权，local真正拥有cursor、TableFilterState及ExpressionExecutor，完整范围只由一个local移动领取，MaxThreads保持1；绑定对象身份和global/local归属校验，拒绝缺失、重复或跨global混用。现有直接回调测试迁入init_local，删除null-local旧用法，不增加兼容回落。Full/staged、指标累计、EOF/失败和保留输出共同验证。之后才接真实多worker。
 
 原任务枚举明确复用GetStats的BaseScanLayout及max_groups/max_input_bytes/after_group_id，不请求Delta布局或值载荷。当前GetStats已有共享workspace和private overlay支持，应直接复用；维护枚举器只支持committed，不能用于SQL私有视图。SnapshotCore元数据方法已有递归锁，但锁存在不等于并行资源验收；实际生命周期/缓存重复加载和额度进展仍随消费者验证。公共OperatorMetrics已有数值source/snapshot原语，不另建指标合并通路。
+
+### C6 single-local已接线（2026-12-13，当前Windows）
+
+[执行与验证证据](acceptance/storage_original_scan_local_checkpoint.json)：global只保留唯一待领取执行计划和绑定身份；init_local移动领取同一计划后，local拥有cursor、TableFilterState、ExpressionExecutor、失败状态及指标source。过滤状态和执行器在local初始化，原已重映射的表达式/谓词RHS不额外复制。借用的过滤模板由Native PhysicalTableScan静态/动态filter owner保活，初始化后释放该临时引用。锁保护一次领取，绑定内容相同的另一FunctionData也不能领取；缺失local、重复领取及跨global混用拒绝。原调用绑定不匹配后的粘住失败语义保持。
+
+17处既有直接初始化调用已迁入init_local，删除旧null-local用法；公共指标仍用现有数值快照，不新增归并通路。编译及宿主/扩展/program实际闭包通过，新注册入口真实RED→GREEN；最终28项通过、0跳过、61秒，181项冻结保持。MaxThreads仍1，未接实际并行任务。
+
+补验发现MySQL节点策略旧断言仍要求小批INSERT同步生成Base，已按确认的pending/WAL方案和现有SQL控制同步：事务内INSERT成功/rollback，跨会话读到节点设置，节点reset后表覆盖仍保留。生产写入逻辑未改。真实MySQL wire Rocks DML/默认-CBO/事务、该节点策略及base_node_policy SQL三项通过、0跳过、1秒；最终182项冻结和改动行格式/diff保持。28项命令中的不存在mysql.test模式没有选择任何MySQL用例，不计覆盖。
+
+下一步保持原任务枚举/准入方案：GetStats只取有界BaseScanLayout，不提前读取Delta载荷；global分发有界页任务，local独占状态，资源不足仍可单worker推进，取消/EOF/失败须唤醒及排空。真实多worker、staged动态峰值和进展/性能验收仍未完成，C6/S6/S7继续活跃。

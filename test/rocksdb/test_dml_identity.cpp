@@ -3,6 +3,8 @@
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/execution/expression_executor_state.hpp"
+#include "duckdb/execution/execution_context.hpp"
+#include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
@@ -371,10 +373,13 @@ TEST_CASE("Rocks shared readers keep one overlay while other connections finish 
 	auto function = entry->GetScanFunction(*reader.context, bind);
 	TableFunctionInitInput initialize(bind.get(), vector<column_t> {0, 1}, vector<idx_t> {}, nullptr);
 	auto state = function.init_global(*reader.context, initialize);
+	ThreadContext thread(*reader.context);
+	ExecutionContext execution(*reader.context, thread, nullptr);
+	auto local = function.init_local(execution, initialize, state.get());
 	DataChunk output;
 	output.Initialize(BufferManager::GetBufferManager(*database.instance).GetBufferAllocator(),
 	                  {LogicalType::BIGINT, LogicalType::BIGINT});
-	TableFunctionInput input(bind.get(), nullptr, state.get());
+	TableFunctionInput input(bind.get(), local.get(), state.get());
 	function.function(*reader.context, input, output);
 	const auto first_count = output.size();
 	REQUIRE(first_count > 0);
@@ -393,6 +398,7 @@ TEST_CASE("Rocks shared readers keep one overlay while other connections finish 
 		count += output.size();
 	}
 	REQUIRE(count == 3000);
+	local.reset();
 	state.reset();
 	bind.reset();
 	native.RefreshReadView(*reader.context);

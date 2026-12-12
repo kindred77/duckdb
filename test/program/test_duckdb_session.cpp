@@ -82,10 +82,16 @@ TEST_CASE("MySQL backend clients share live Rocks node defaults and retain table
 	command(worker, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY)");
 	command(worker, "INSERT INTO rocks.main.t VALUES (1)");
 	command(admin, "SET GLOBAL rocksdb_base_policy = MAP {'base_l0_target_bytes':128, 'base_l0_max_bytes':256}");
-	Capture rejected;
-	const auto failure = worker.Execute("INSERT INTO rocks.main.t VALUES (2)", rejected);
-	REQUIRE_FALSE(failure.ok);
-	REQUIRE(failure.error.find("Base") != std::string::npos);
+	Capture defaults;
+	REQUIRE(
+	    worker
+	        .Execute("SELECT map_extract_value(current_setting('rocksdb_base_policy'), 'base_l0_max_bytes')", defaults)
+	        .ok);
+	REQUIRE(defaults.first_rows.size() == 1);
+	REQUIRE(defaults.first_rows[0][0] == "256");
+	command(worker, "BEGIN");
+	command(worker, "INSERT INTO rocks.main.t VALUES (2)");
+	command(worker, "ROLLBACK");
 	command(admin, "ALTER TABLE rocks.main.t SET (base_l0_target_bytes=524288, base_l0_max_bytes=1048576)");
 	command(worker, "INSERT INTO rocks.main.t VALUES (2)");
 	Capture rows;
@@ -94,6 +100,16 @@ TEST_CASE("MySQL backend clients share live Rocks node defaults and retain table
 	REQUIRE(rows.first_rows[0][0] == "1");
 	REQUIRE(rows.first_rows[1][0] == "2");
 	command(admin, "RESET GLOBAL rocksdb_base_policy");
+	Capture definition;
+	REQUIRE(worker
+	            .Execute("SELECT sql FROM duckdb_tables() WHERE database_name='rocks' AND schema_name='main' "
+	                     "AND table_name='t'",
+	                     definition)
+	            .ok);
+	REQUIRE(definition.first_rows.size() == 1);
+	REQUIRE(definition.first_rows[0][0]);
+	REQUIRE(definition.first_rows[0][0]->find("base_l0_max_bytes") != std::string::npos);
+	REQUIRE(definition.first_rows[0][0]->find("1048576") != std::string::npos);
 	command(admin, "ALTER TABLE rocks.main.t RESET (base_l0_target_bytes, base_l0_max_bytes)");
 	command(worker, "INSERT INTO rocks.main.t VALUES (3)");
 }
