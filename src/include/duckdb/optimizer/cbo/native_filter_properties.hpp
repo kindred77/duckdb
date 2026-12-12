@@ -1,6 +1,7 @@
 #pragma once
 
-#include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
+#include "duckdb/optimizer/cbo/memo_expression_handle.hpp"
+#include "duckdb/optimizer/cbo/search_scheduler.hpp"
 
 namespace duckdb {
 
@@ -22,14 +23,13 @@ public:
 	                              vector<unique_ptr<Expression>> &result);
 
 private:
-	struct ExpressionFragment;
 	struct DependencyKeyHash {
 		idx_t operator()(const vector<idx_t> &key) const;
 	};
 	void Refresh();
 	void CheckGroup(GroupId group);
 	bool BuildDependencyKey(GroupId group);
-	optional_ptr<ExpressionFragment> GetExpressionFragment(GroupId group, GroupExpressionId expression);
+	optional_ptr<MemoExpressionHandle> GetExpressionHandle(GroupId group, GroupExpressionId expression);
 	bool FindInputFilter(GroupId group, const Expression &filter, idx_t depth, bool hint);
 	bool IsRewriteSafe(GroupId group, idx_t depth);
 	bool Collect(GroupId group, const BoundColumnRefExpression &column, vector<unique_ptr<Expression>> &result,
@@ -41,7 +41,7 @@ private:
 	SearchBudget &budget;
 	idx_t version = DConstants::INVALID_INDEX;
 	unordered_map<idx_t, GroupPropertyVersion> property_versions;
-	unordered_map<idx_t, unordered_map<idx_t, unique_ptr<ExpressionFragment>>> fragments;
+	unordered_map<idx_t, unordered_map<idx_t, unique_ptr<MemoExpressionHandle>>> handles;
 	unordered_map<idx_t, idx_t> dependency_ids;
 	unordered_map<vector<idx_t>, idx_t, DependencyKeyHash> dependency_keys;
 	unordered_map<idx_t, bool> safe;

@@ -1,0 +1,50 @@
+{
+  "scope": "Borrowed Memo expression/property reads and shared native guarantee algorithm, goals1\u20136 still open",
+  "baseline_head": "422e559a312c078356b1b89b68a19b0bae4ccbd4",
+  "red": "unrelated projection bind-data Copy observed1 vs0 expected; predicates passed",
+  "local": "14 passed,0 skipped",
+  "native": "37 passed,0 skipped",
+  "full_cbo": "ran tests: 768 passed, 1 failed, 0 skipped in 184s",
+  "distinct": "ran tests: 22 passed, 1 failed, 0 skipped in 6s",
+  "avg": "ran tests: 0 passed, 1 failed, 0 skipped in 0s",
+  "work_before": 536055,
+  "work_after": 535805,
+  "work_saved": 250,
+  "work_buckets": {
+    "0": 45417,
+    "1": 278466,
+    "2": 4561,
+    "3": 166320,
+    "4": 24313,
+    "5": 16728
+  },
+  "graph_comparisons": {
+    "logical_groups": true,
+    "logical_expressions": true,
+    "local_cost_records": true,
+    "cost_dag": true,
+    "trigger_totals": true,
+    "root_plans": true,
+    "selected": true,
+    "space": true,
+    "referenced_binding_bijection": true
+  },
+  "cost_dag_differences": {
+    "before_only": 0,
+    "after_only": 0
+  },
+  "candidate_counts": [
+    126,
+    215,
+    206,
+    728
+  ],
+  "selected_cost": 162.991455078125,
+  "original_budget": 300000,
+  "source_count": 20540,
+  "runtime_count": 10,
+  "reference_count": 3,
+  "original_work_preserved": 290,
+  "differential": "Same Memo public driver and prechange native property class under a diagnostic name: group1 new incomplete/empty versus old complete/empty; dynamic linked single variable coarse-boundary control records COARSE_CHILD and restores missing candidates. Static CLI preload run is nonconclusive and not success evidence. Baseline source is diagnostic only and excluded from production builds.",
+  "limits": "Printed fields for one Q16 fixture, not all properties or wall-clock/performance proof. Original Q16/DISTINCT/AVG and full goals1\u20136 remain open. No full A5/A6 close."
+}

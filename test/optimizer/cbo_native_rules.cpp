@@ -6448,7 +6448,7 @@ TEST_CASE("Memo property fragment reuse retains child collation validation after
 	memo.MergeGroups(earlier, plain, {0});
 	CHECK_THROWS_MATCHES(properties.IsFilterImplied(root, *predicate->ToExpression(column)), std::exception,
 	                     ExceptionMatches(ExceptionType::INTERNAL,
-	                                      Catch::Contains("Native fragment child output type or position changed")));
+	                                      Catch::Contains("Memo property child output type or position changed")));
 	con.Rollback();
 }
 
@@ -6663,5 +6663,52 @@ TEST_CASE("Memo logical property lifetime retains unrelated facts and refreshes 
 	REQUIRE(properties.CollectGuaranteedFilters(root, key, filters));
 	CHECK(properties.IsFilterImplied(root, *strong->ToExpression(key)));
 	CHECK(properties.IsRewriteSafe(root));
+	con.Rollback();
+}
+
+namespace {
+struct PropertyReadCopyObserver : public FunctionData {
+	explicit PropertyReadCopyObserver(idx_t &copies_p) : copies(copies_p) {
+	}
+	unique_ptr<FunctionData> Copy() const override {
+		copies++;
+		return make_uniq<PropertyReadCopyObserver>(copies);
+	}
+	bool Equals(const FunctionData &other) const override {
+		return &other.Cast<PropertyReadCopyObserver>().copies == &copies;
+	}
+	idx_t &copies;
+};
+} // namespace
+
+TEST_CASE("CBO Memo property reads borrow frozen operators without copying unrelated scalar state",
+          "[cbo][cbo_filter_locality][cbo_memo_property_handle]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE property_read(k INTEGER); INSERT INTO property_read VALUES (9),(10),(NULL)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT k,k+1 FROM property_read WHERE k>=9");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	auto &expression = planner.plan->expressions[1]->Cast<BoundFunctionExpression>();
+	idx_t copies = 0;
+	expression.BindInfoMutable() = make_uniq<PropertyReadCopyObserver>(copies);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	copies = 0;
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 100000);
+	NativeFilterProperties properties(optimizer, memo, budget);
+	BoundColumnRefExpression key(LogicalType::INTEGER, memo.GetOriginalOutputBindings(root)[0]);
+	vector<unique_ptr<Expression>> filters;
+	REQUIRE(properties.CollectGuaranteedFilters(root, key, filters));
+	REQUIRE(filters.size() == 1);
+	auto expected =
+	    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::INTEGER(9));
+	CHECK(properties.IsFilterImplied(root, *expected->ToExpression(key)));
+	CHECK(copies == 0);
 	con.Rollback();
 }

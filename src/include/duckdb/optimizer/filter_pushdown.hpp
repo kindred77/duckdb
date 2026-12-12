@@ -46,6 +46,14 @@ public:
 	//! Append sound key constraints; bounded inference does not prove that no other constraints exist.
 	static void CollectGuaranteedFilters(LogicalOperator &op, const BoundColumnRefExpression &column,
 	                                     vector<unique_ptr<Expression>> &result, InputFilterCallback inputs = {});
+	using ChildFilterCallback =
+	    std::function<void(idx_t, const BoundColumnRefExpression &, vector<unique_ptr<Expression>> &)>;
+	using ChildBindingCallback = std::function<bool(idx_t, const ColumnBinding &)>;
+	//! Derive from one immutable operator and explicit child properties, without materializing a tree.
+	static void CollectGuaranteedFilters(const LogicalOperator &op, idx_t child_count,
+	                                     const ChildBindingCallback &has_binding, const ChildFilterCallback &inputs,
+	                                     const BoundColumnRefExpression &column,
+	                                     vector<unique_ptr<Expression>> &result);
 	//! Return a reference to the client context (from the optimizer)
 	ClientContext &GetContext();
 
