@@ -587,3 +587,134 @@ TEST_CASE("Base layout comparison measures packing fold rewrite and partial-file
 	native.reset();
 	REQUIRE(authority->workspaceMemoryBytes() == 0);
 }
+
+TEST_CASE("Rewrite batch geometry exposes logical page and cursor work without changing node defaults",
+          "[.][rocks_rewrite_batch_geometry]") {
+	constexpr idx_t rows = 524288;
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB host(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	LayoutWorkFileSystem local;
+	BoundFileSystem fs(local, host.instance->GetContext());
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.base.compress_pages = false;
+	StorageDomain domain(fs, manager, TestCreatePath("rewrite-batch-geometry"), 1, options, backend);
+	TableId table;
+	{
+		auto create = domain.Begin();
+		create->BeginStatement();
+		table = create->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::BIGINT, false}}, 1, {1, 2, 3}});
+		create->FinishStatement();
+		REQUIRE(test_support::Commit(*create).state == CommitState::COMMITTED);
+	}
+	for (TabletId tablet = 1; tablet <= 3; ++tablet) {
+		for (idx_t first = 0; first < rows; first += 8192) {
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			for (idx_t batch = first; batch < first + 8192; batch += 2048) {
+				DataChunk data;
+				data.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT}, 2048);
+				{
+					auto keys = FlatVector::Writer<int64_t>(data.data[0], 2048);
+					auto values = FlatVector::Writer<int64_t>(data.data[1], 2048);
+					for (idx_t index = batch; index < batch + 2048; ++index) {
+						const auto key = int64_t((tablet - 1) * rows + index);
+						keys.WriteValue(key);
+						values.WriteValue(key * 10);
+					}
+				}
+				insert->Stage(table, tablet, MutationKind::INSERT, data, test_support::BOTH);
+			}
+			insert->FinishStatement();
+			REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+		}
+		test_support::FlushBase(domain, table, tablet);
+		if (tablet > 1) {
+			auto rewrite = domain.Begin();
+			rewrite->BeginStatement();
+			CompactionOptions limits;
+			limits.mode = CompactionMode::kRewriteRows;
+			limits.rewrite_batch_rows = tablet == 2 ? 1024 : 2048;
+			REQUIRE(rewrite->StageCompaction(table, tablet, 1, limits).output_rows == rows);
+			rewrite->FinishStatement();
+			REQUIRE(test_support::Commit(*rewrite).state == CommitState::COMMITTED);
+		}
+	}
+	const auto proof_path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
+	unique_ptr<FileHandle> proof;
+	if (!proof_path.empty()) {
+		auto &host_fs = FileSystem::GetFileSystem(*host.instance);
+		proof = host_fs.OpenFile(proof_path + ".geometry.csv",
+		                         FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		auto header =
+		    string("tablet,batch_rows,sample,logical_pages,cursor_pages,output_batches,decoded_pages,base_reads,"
+		           "base_read_bytes,payload_bytes,duration_us\n");
+		host_fs.Write(*proof, header.data(), header.size(), 0);
+	}
+	const auto scan = [&](TabletId tablet, int64_t sample) {
+		auto view = domain.CaptureSnapshot();
+		const auto group = view->RowGroup(table, tablet, tablet == 1 ? 1 : 2);
+		idx_t logical_pages = 0;
+		for (const auto &page : group.pages) {
+			logical_pages += page.column_id == 0;
+		}
+		const auto read_calls = local.reads, read_bytes = local.read_bytes;
+		const auto started = std::chrono::steady_clock::now();
+		ScanReadPlan plan;
+		plan.batch_rows = 2048;
+		plan.collect_metrics = true;
+		auto cursor = view->OpenColumnScan(table, tablet, plan);
+		idx_t seen = 0;
+		while (auto batch = cursor->Next()) {
+			auto keys = batch->data.data[0].Values<int64_t>();
+			auto values = batch->data.data[1].Values<int64_t>();
+			for (auto entry : keys) {
+				if (entry.GetValue() != int64_t((tablet - 1) * rows + seen) ||
+				    values[entry.GetIndex()].GetValue() != entry.GetValue() * 10) {
+					throw InvalidInputException("Rewrite geometry changed row identity");
+				}
+				++seen;
+			}
+		}
+		const auto micros =
+		    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count();
+		REQUIRE(seen == rows);
+		const auto &work = *cursor->metrics();
+		REQUIRE(work.returned_rows == rows);
+		REQUIRE(work.pages_considered == logical_pages);
+		if (proof && sample >= 0) {
+			auto text = std::to_string(tablet) + "," +
+			            std::to_string(tablet == 1   ? 0
+			                           : tablet == 2 ? 1024
+			                                         : 2048) +
+			            "," + std::to_string(sample);
+			for (auto value :
+			     {uint64_t(logical_pages), work.pages_considered, work.output_batches, work.base_pages_decoded,
+			      local.reads - read_calls, local.read_bytes - read_bytes, work.base_bytes, uint64_t(micros)}) {
+				text += "," + std::to_string(value);
+			}
+			text += "\n";
+			auto &host_fs = FileSystem::GetFileSystem(*host.instance);
+			host_fs.Write(*proof, text.data(), text.size(), idx_t(proof->GetFileSize()));
+			proof->Sync();
+		}
+	};
+	for (TabletId tablet = 1; tablet <= 3; ++tablet) {
+		scan(tablet, -1);
+	}
+	const std::array<TabletId, 6> order {1, 2, 3, 3, 2, 1};
+	std::array<int64_t, 3> samples {0, 0, 0};
+	for (idx_t pass = 0; pass < 2; ++pass) {
+		for (auto tablet : order) {
+			scan(tablet, samples[tablet - 1]++);
+		}
+	}
+	REQUIRE(native->stats().active_merges == 0);
+	REQUIRE(native->stats().active_iterators == 0);
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+}

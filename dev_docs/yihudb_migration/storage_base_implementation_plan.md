@@ -1000,3 +1000,29 @@ S7夹具核对：原StageCompaction只要存在delete bitmap就走RG重写，首
 两布局Native宿主容量准入峰值均1959627588字节，写膨胀峰值134217728字节，属于原预算内预留，不是RSS；runner50ms采样的整体进程峰值报告401MiB（取整），包含两分支和验证oracle，不作分布局RSS对比。本切片不关闭总体S7：完整SQL端到端成本、持续自动Delta/bitmap债务吞吐/资源以及更大/default8GiB待落地容量继续保留；已有GiB/634秒/进程恢复证据不重跑、不冒充TB验收。
 
 本对照独立落地包含四次维护发布、打包包含一次发布，少量Rocks键值差额同时包含收据、引用和索引记录，不全归为文件信封；逐键PK点查只覆盖变更键0/1，全量游标则验证所有存储键和值，未冒充全PK点查负载。
+
+## S7完整SQL布局成本对照（2026-12-12，施工）
+
+复用test_catalog_scan.cpp现有自定义测试附件（原rocks_pressure_test attach模式）、原RunQuery/Execute/RocksProfile/RocksCounter与原RocksCatalog/原存储扩展；测试附件仅不注册自动Base worker，以固定显式维护比较窗口，不改产品附件或调度。两目录共享同一原Native节点owner，单host线程/零async、原默认RG和预算、压缩均关闭。每目录相同2097152行×BIGINT+64字节VARCHAR，通过原SQL每8192行一事务INSERT SELECT range/rpad生成；独立四次显式RG落地对比四RG一次打包落地。不是重复前一游标字节探针：补完整解析/绑定/规划/Native执行/SQL DML/事务提交和SQL旧快照/重开链。
+
+查询覆盖强制读取id/value的全表count/sum/length聚合、跨RG边界16行范围聚合、Base原范围外的更新字符串等值过滤。每阶段每查询预热两布局，固定ABBA+BAAB共四样本/布局，保留原SQL profiler精确累计计数与完整Query完成耗时（微秒）。两布局使用相同会话有效优化设置，不新增/强选计划；统计当前debug_enable_cbo，不跑整域CBO。UPDATE同一行先预热后相同顺序多次真实提交，DELETE一次仅诊断不作稳定吞吐比较。依次观察原始、Delta更新、原完整RG fold、bitmap删除、原新RG重写；长SQL读事务预先读两附件，之后验证完整旧聚合仍成立，提交后原安全GC、DETACH/重开完整新聚合再验证。
+
+该单一隐藏定向用例rocks_sql_layout_cost设600秒有界，RSS复用runner50ms采样；原输入/输出/工作区/元数据/批/Native预算不改。记录前后实际Base文件与原定位、SQL source计数及样本，不能把微秒样本自动当成显著性能结论，也不把固定维护窗口当自动债务吞吐。后者与默认8GiB pending容量仍开放；不重复旧GiB、634秒、进程矩阵或全域。
+
+完整SQL首轮1项通过、0跳过、287秒，130样本，154输入冻结保持，runner50ms整体采样峰值437MiB。两布局各阶段读取payload/解码量相同；原始全表查询中位数约2.07/2.09秒，重写后约2.79/2.81秒。该增加同时出现在独立/打包布局，不能归为打包回退，也不能未定位便忽略。下一步只增加定向几何诊断：同524288行数值RG，比较不重写、原1024行rewrite_batch_rows与显式2048控制；用原RowGroup目录、ColumnScanCursor pages/output_batches、Base路径读请求及平衡样本定位，不重复287秒SQL矩阵，不改生产默认或逻辑页/文件设计。
+
+### S7代表性完整SQL成本与重写几何检查点（2026-12-12）
+
+[130条原始SQL样本、12条几何控制及源/运行纪元](acceptance/storage_sql_layout_cost_checkpoint.json)。完整SQL用例1项通过、0跳过、287秒，包含每布局2097152行SQL分批INSERT、五阶段×三查询×ABBA/BAAB四样本/布局、真实提交UPDATE/DELETE、旧SQL读事务、回收和DETACH/重开完整聚合；初始全表中位数独立2.066秒/打包2.093秒，重写后2.794/2.806秒。各阶段同查询的Base payload/解码和Delta工作量在两布局完全相同。当前debug_enable_cbo=0，BETWEEN仍是Native残余过滤：初始存储交付2097152行，Native输出16行，不写成存储只读16行。Base原范围外的更新字符串在Delta存在时可查，fold/rewrite后Delta解码为0。437MiB是runner50ms整体采样峰值取整，不是分布局RSS或精确OS峰值。
+
+几何诊断另1项通过、0跳过、33秒：同524288行两BIGINT RG，原2048行输入形成256个主列逻辑页；原默认1024行重写后512页、游标输出批次256→512。payload同为8519680字节，默认重写与原始同解码1024个物理页，但Base读请求2304→3584，字节29831168→51142656。平衡四样本的游标中位数约0.294→0.523秒。原公开CompactionOptions显式2048控制为256逻辑页、256输出批、512物理解码页、1792读请求/19214336字节，中位数约0.216秒。该数值型控制证明一个可复现的批/页工作量因素，不把全部VARCHAR SQL时间增加唯一归因于它；生产1024默认、页/文件模型和所有预算保持，2048只是诊断控制，不是新设计决定或当前阻塞确认项。
+
+SQL终态与几何终态各154输入冻结；后者仅新增独立诊断，SQL测试cpp逐字相同、生产runtime/host逐字保持，仅test_base_scale.cpp及bundle变化，未重复287秒矩阵。两文件改动范围格式dry-run通过，未跑全域/CBO整域、旧GiB/634秒或进程矩阵。本轮不做批参数调优或BETWEEN优化；下一优先级转持续自动Delta/bitmap债务的前台并发与尾部进展、默认容量证据，不再把已完成代表性SQL对照列为未实施。
+
+2026-12-12 SQL成本远端整合：审查合入422e559a312，实际交集是五个CBO源码/公共头及两CBO测试（局部探索完成状态依赖group属性版本），无存储/AGENTS交集。合并f2458145f85后实际host/扩展/test/program闭包构建exit0，11存储SQL及两profiling控制共13项通过、0跳过、13秒；161输入冻结保持。287秒SQL和33秒几何证据各保留原纪元，不为外域重链重跑。
+
+### 下一优先级：扫描元数据生命周期与默认容量（先RED核对）
+
+源码核对发现ColumnScanCursor::Advance虽释放当前group_charge/group_metadata，但snapshot.RowGroup仍缓存到SnapshotCore.row_groups/bases，4MiB metadata.used累计；4096RG任务拒绝控制已验证累计缓存边界，但未验证完整列游标是否也因此在大量合法RG时拒绝。先用4096个合法单行RG、分64RG落地复现完整游标，兼测共享旧快照的两个游标、保留输出及并发UPDATE/DELETE后旧/新视图；不要先把疑点写成已修复。
+
+若确认读流式容量缺口，优先沿原快照和原资源owner在游标完成/关闭时释放不再需要的缓存，保持原4MiB/任务/写入预算；禁止全局放宽快照缓存来绕过已确认4096RG写任务拒绝。必须审计并保持PrepareCommit的原fence：当前finished.row_groups通过snapshot.row_groups缓存存在性决定group_fences，不能清缓存后漏校验；需要以同一原Native快照证明原RG存在，并补冲突回归。Bases/RowGroup返回值、文件pin/输出owner、overlay、同快照多游标/旧值及元数据实际计费均需核对。此为现有资源生命周期的实现验证，不新建缓存池、持久格式或改原tablet/RG/ordinal设计；真正超出已确认设计才提未决项。确认并修复必要读容量后，再推进持续前台更新下自动Delta/bitmap债务与实际默认8GiB pending容量，不用小RG/微水位控制冒称默认规模。

@@ -439,7 +439,7 @@
     {
       "priority": "S7/T8 final",
       "item": "same-condition file/metadata/write-amplification/query/update/resource comparisons at final file-maintenance behavior",
-      "state": "Base layout/cursor/fold/rewrite/GC comparison now verified; complete SQL costs, sustained automatic Delta/bitmap debt and larger/default8GiB pending capacity remain unproven; retain existing GiB/RSS/634s evidence"
+      "state": "Base layout and representative complete SQL cost comparisons verified. Continuous automatic Delta/bitmap debt under foreground load and larger/default8GiB pending capacity remain unproven; retain existing GiB/RSS/634s/process evidence without repetition"
     }
   ],
   "deferred_by_user": [
@@ -470,5 +470,14 @@
   "s7_base_layout_checkpoint": {
     "evidence": "storage_base_layout_comparison_checkpoint.json",
     "state": "same-condition default-RG Base layout/cursor/fold/rewrite/GC/KV/reservation comparison verified; not full SQL or automatic worker throughput"
+  },
+  "s7_sql_cost_checkpoint": {
+    "evidence": "storage_sql_layout_cost_checkpoint.json",
+    "state": "representative end-to-end SQL queries/DML/old transaction/reopen comparison and targeted geometry cost diagnosis verified; current default planner only, production unchanged"
+  },
+  "scan_metadata_audit_next": {
+    "priority": "P0 audit before further scale",
+    "state": "code evidence suggests completed scan groups remain in cumulative4MiB snapshot cache; exact full-cursor RED and original write-fence/owner audit required before edits",
+    "constraints": "keep confirmed writing budget denial; PrepareCommit currently relies on cached original-group existence; do not remove that fence while releasing read cache"
   }
 }
