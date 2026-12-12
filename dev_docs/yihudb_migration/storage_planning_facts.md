@@ -50,3 +50,10 @@
 [完整证据](acceptance/storage_analyzed_publication_checkpoint.json)。新WAL与交错控制2项通过、0跳过、1秒；预定相邻11项为10通过/1准入夹具失败/0跳过、9秒。唯一失败是夹具误以为一份普通租约占满节点；原Native按共享128MiB额度准入并发，改用既有三个租约占120MiB的原控制后，失败项通过、0跳过，不重复10个已通过项。各纪元冻结输入/实际产物保持；只有test_wal_faults.cpp和测试bundle发生变化，生产代码、参数与资源边界不改。复用原CheckpointLocalFileSystem增一个Base读取暂停点，无产品钩子。改动行格式和diff检查通过。
 
 原源码a81b9c39871的Tablet::Analyze在扫描后持原writer核对取消与DB sequence、再单Put发布；新控制对应此原合同。只读核对原translator_duckdb/src的全部cpp/h/hpp，大小写不敏感搜索analyze/vacuum无生产入口，旧translator测试通过显式Tablet::Analyze提供列统计。Ruling：撤销历史计划把“新增SQL ANALYZE入口”列为迁移必做的推断——用户要求迁移并禁止擅自扩设计，原API/Native消费者已恢复，不能自行新增SQL命令或修改SQL事务语义。将来明确要求SQL入口时另行确认；原facts Capture/Archive/import/replay仍是本轮必做，未以此移出范围。
+
+## 原facts归档下一切片的复用入口（2026-12-13，只读核对）
+
+- 原CPlanningFacts::Records/LoadArchive是有界、独占值语义的typed records，导入先全量校验/计量再swap，且必须先于首次请求；原合同不要求新增数据库文件或第二持久层。Native实现须恢复Live/Capture/Archive模式、已捕获unknown、缺请求拒绝和纯归档消费，不能把现有shared owner或CopyStatistics直接命名为Archive。
+- 当前rocks_scan_work.cpp::ScanWorkState/SourceFacts已保存Base/Delta/visible/synopsis并消费原GetStats，含现有16MiB/65536项边界和capacity fallback；它仍用entry/view作规划期本地索引，没有归档导入。优先扩展这个真实生产者，并复用Native BaseStatistics的既有序列化/快照元数据及TableFunction serialize/deserialize入口。下一步核对LogicalGet的函数/表反序列化及work-state归属，再选最小接线；不先造仅测试可用的重放器。
+- 当前catalog.identity仅含格式及catalog编号，不是跨不同数据目录的唯一源身份；不能用路径/运行时Catalog OID或view指针替代原source identity。已有RocksDB DB::GetDbIdentity读取Native IDENTITY，db.h:2830及db_impl.cc:7218有现成接口，应先验证同DB重开稳定、两个独立DB不同以及复制/副本语义，再结合已有catalog/schema/table/tablet及schema/revision/snapshot证明作Native必要映射。此处没有决定新增存储身份字段或格式，也不把Native物理DB身份冒称全局cluster身份。
+- 原ScanSource完整性校验（列映射排列、所有列行覆盖一致、固定Delta分块、摘要顺序/覆盖/类型和值域）及16MiB payload/64MiB allocation/65536 entries均保留。先完成上述接口/身份复用核对与有界载体，再以实际捕获→导入→关闭实时观察→规划/绑定使用同一记录证明生产消费；成本和执行证明共用事实，Archive缺键不得回退实时观察。
