@@ -55,6 +55,8 @@ public:
 	StatisticsPropagator(Optimizer &optimizer, unique_ptr<LogicalOperator> &root,
 	                     StatisticsPropagationMode mode = StatisticsPropagationMode::FULL,
 	                     std::function<void()> expression_checkpoint = {});
+	//! Propagate local expressions using explicit input metadata, without a logical tree or optimizer.
+	explicit StatisticsPropagator(ClientContext &context, std::function<void()> expression_checkpoint = {});
 
 	//! Propagate bottom-up, returning a subtree with resolved types (including any replacement operators).
 	unique_ptr<NodeStatistics> PropagateStatistics(unique_ptr<LogicalOperator> &node_ptr);
@@ -63,8 +65,9 @@ public:
 	PropagateExpressionStatistics(unique_ptr<Expression> &expr,
 	                              column_binding_map_t<unique_ptr<BaseStatistics>> column_statistics);
 
-	//! Propagate one owned aggregate/Window node using supplied child metadata, without visiting its child.
-	void PropagateOperatorExpressions(LogicalOperator &node,
+	//! Propagate one owned aggregate/Window node using supplied input metadata, without visiting children.
+	void PropagateOperatorExpressions(LogicalOperator &node, const vector<ColumnBinding> &bindings,
+	                                  const vector<LogicalType> &types,
 	                                  column_binding_map_t<unique_ptr<BaseStatistics>> column_statistics,
 	                                  unique_ptr<NodeStatistics> child_statistics);
 
@@ -211,11 +214,11 @@ private:
 	unique_ptr<NodeStatistics> PropagateUnion(LogicalSetOperation &setop, unique_ptr<LogicalOperator> &node_ptr);
 
 private:
-	Optimizer &optimizer;
+	optional_ptr<Optimizer> optimizer;
 	ClientContext &context;
 	StatisticsPropagationMode mode;
 	//! Reference to the owning pointer so root replacements remain visible
-	unique_ptr<LogicalOperator> &root;
+	optional_ptr<unique_ptr<LogicalOperator>> root;
 	//! Optional work and interrupt checkpoint for each propagated expression
 	std::function<void()> expression_checkpoint;
 	//! The map of ColumnBinding -> statistics for the various nodes

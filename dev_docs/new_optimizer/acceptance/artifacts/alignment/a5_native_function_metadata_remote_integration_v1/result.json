@@ -1,0 +1,68 @@
+{
+  "head": "19d74c38ae34af50e14dac016598a9cb6784ec51",
+  "source_count": 20537,
+  "source_delta": {
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": {
+      "before": "5b52bfefa681add5eafdb47e2cf2892932692674f3c74327b5cdc109d1c56c01",
+      "after": "f431eb7284c611d258773cf99ebee5d8a165aa362e134b0c0ddca803ff614c54"
+    },
+    "extension/rocksdb/storage/base_maintenance.cpp": {
+      "before": "da1d1726d0a81e308c24d13b5fed6b562d36f1c11eb1cc7348e531dd14b39e8e",
+      "after": "59a8a916c4765a0298fb5a867e9c4fc235154e40f83f9356093dfff6226ac7e1"
+    },
+    "extension/rocksdb/storage/manifest_retirement.hpp": {
+      "before": "99b19a522f02910fa9b180c2988898bcc39ab95171900b1e03dbab1a3e24e126",
+      "after": "a042da8868c6b09cb9cb7203609ac6a0fc9e6e8ff9c33e2fb72d0f811cf6c72e"
+    },
+    "extension/rocksdb/storage/prepared_batch.hpp": {
+      "before": "f1541dcc9515a9d93ea634c5b94b7274a86473afec2a40685250340f9ac1f97a",
+      "after": "ad89ce7e44907080725c484be1f5e532b278d5b269f1018b97d97c51800415a3"
+    },
+    "extension/rocksdb/storage/storage_data.cpp": {
+      "before": "5c2992394a9afbed97fc52de5dcd95b6c5d48b130175596679ae6f97d595c1d0",
+      "after": "39965fef3096537a86a1b5b293025145337234efa4f3258d2e4f23585c659ba4"
+    },
+    "extension/rocksdb/storage/storage_domain.cpp": {
+      "before": "c16229c6e394f431c80b44a910a478febf8023be416ad4188b4cbcae63e1cc7a",
+      "after": "4d9d1007c63e665f07885c00d679604a138f88fe3ecfb2e287157829a344c7ec"
+    },
+    "test/rocksdb/test_delta_transaction.cpp": {
+      "before": "173530c49535c1582de7ea3a8bab5d3d8a780001df8d57e274768704e6e0da5f",
+      "after": "3a080727a2d3eb31dda3ce5c811ff4f6d2a3200e07ba63acc45f479fd7a636e7"
+    },
+    "test/rocksdb/test_native_resources.cpp": {
+      "before": "3c17ea2265eb71b5762e499af60632e185fd29f56de6411215dfe391bdd0d93e",
+      "after": "616355f3b5c3a5fef2bd87a87e30b93780952052b02d8bf85f2473adc3a470ec"
+    },
+    "test/sql/rocksdb/rowgroups.test": {
+      "before": "e3b2926c02d5971e589a548885b5de2f97fcc099ea5e0cb9ef7fe61e70359810",
+      "after": "40b7729a972bc51366055dffa23eef6bc8e3060674dcec81a20a0332054d6bd2"
+    }
+  },
+  "own_inputs_unchanged": true,
+  "runtime10_unchanged": true,
+  "original290_preserved": true,
+  "dry_run_command": [
+    "cmake",
+    "--build",
+    "build/reldebug",
+    "--target",
+    "duckdb_tests_loadable_extension",
+    "test_loadable_extension",
+    "shell",
+    "loadable_extension_demo_loadable_extension",
+    "loadable_extension_demo_double_loadable_extension",
+    "explicit_extension_schema_alias_loadable_extension",
+    "-j1",
+    "--",
+    "-n"
+  ],
+  "dry_run_returncode": 0,
+  "dry_run_stdout": "ninja: no work to do.\n",
+  "smoke_summary": [
+    "ran tests: 5 passed, 0 skipped in 2s"
+  ],
+  "runtime10_unchanged_after_smoke": true,
+  "source_delta_stable_after_smoke": true,
+  "original290_preserved_after_smoke": true
+}

@@ -1,0 +1,156 @@
+{
+  "base_head": "c381003c7448e75dc5ca09eb9a90b73df869feb3",
+  "scope": "Explicit native function input metadata and optional finalization recursion budget, part of priority2; not completion of priorities1–6. Known original Q16/DISTINCT/AVG gates retained.",
+  "source_count": 20537,
+  "runtime_count": 10,
+  "source_runtime_stable": true,
+  "original_work_preserved": true,
+  "results": {
+    "red": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+      ],
+      "failures": [
+        "cpp:duckdb_tests:Native function metadata recursion observes the optional finalization budget before callbacks"
+      ],
+      "source_locations": [
+        "cbo_physical_candidates.cpp:7882",
+        "cbo_physical_candidates.cpp:7884",
+        "cbo_physical_candidates.cpp:7885",
+        "cbo_physical_candidates.cpp:7887",
+        "cbo_physical_candidates.cpp:7888",
+        "cbo_physical_candidates.cpp:7893"
+      ]
+    },
+    "first_focused": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 111 passed, 1 failed, 0 skipped in 32s"
+      ],
+      "failures": [
+        "cpp:duckdb_tests:Native function metadata recursion observes the optional finalization budget before callbacks"
+      ],
+      "source_locations": [
+        "cbo_physical_candidates.cpp:7899"
+      ]
+    },
+    "focused": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 112 passed, 0 skipped in 37s"
+      ],
+      "failures": [],
+      "source_locations": []
+    },
+    "verify_serializer": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 11 passed, 0 skipped in 5s"
+      ],
+      "failures": [],
+      "source_locations": []
+    },
+    "warnings_as_errors": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 11 passed, 0 skipped in 6s"
+      ],
+      "failures": [],
+      "source_locations": []
+    },
+    "verification_projection": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 11 passed, 0 skipped in 133s"
+      ],
+      "failures": [],
+      "source_locations": []
+    },
+    "verify_column_bindings": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 11 passed, 0 skipped in 4s"
+      ],
+      "failures": [],
+      "source_locations": []
+    },
+    "native_avg_control": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 1 passed, 0 skipped in 1s"
+      ],
+      "failures": [],
+      "source_locations": []
+    },
+    "public": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 11 passed, 0 skipped in 4s"
+      ],
+      "failures": [],
+      "source_locations": []
+    },
+    "disable_optimizer": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 11 passed, 0 skipped in 2s"
+      ],
+      "failures": [],
+      "source_locations": []
+    },
+    "avg": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+      ],
+      "failures": [
+        "sql:test/optimizer/avg_rewrite_profitability.test"
+      ],
+      "source_locations": [
+        "test/optimizer/avg_rewrite_profitability.test:38"
+      ]
+    },
+    "full_cbo": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 754 passed, 1 failed, 0 skipped in 191s"
+      ],
+      "failures": [
+        "cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root"
+      ],
+      "source_locations": [
+        "cbo_optimizer.cpp:3769",
+        "cbo_optimizer.cpp:3770"
+      ]
+    },
+    "native": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 10 passed, 0 skipped in 2s"
+      ],
+      "failures": [],
+      "source_locations": []
+    },
+    "distinct": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 22 passed, 1 failed, 0 skipped in 9s"
+      ],
+      "failures": [
+        "sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test"
+      ],
+      "source_locations": [
+        "test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test:431"
+      ]
+    },
+    "native_distinct_control": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 4 passed, 0 skipped in 1s"
+      ],
+      "failures": [],
+      "source_locations": []
+    }
+  }
+}

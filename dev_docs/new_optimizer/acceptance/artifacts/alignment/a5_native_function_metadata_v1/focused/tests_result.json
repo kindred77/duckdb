@@ -1,0 +1,16 @@
+{
+  "command": [
+    "build/reldebug/test/unittest",
+    "--workers",
+    "1",
+    "--max-retries",
+    "0",
+    "--max-threads",
+    "2",
+    "[cbo_native_function_metadata],[cbo_aggregate_metadata_local],[cbo_a5_aggregate_failure],[cbo_a5_aggregate_metadata],[cbo_a5_aggregate_eligibility],[cbo_a5_aggregate_unknown],[cbo_a5_aggregate_cost],[cbo_a5_window_cost],[cbo_aggregate_memory],[cbo_perfect_aggregate],[cbo_statistics],[cbo_native_rules],[cbo_window_partition_source],[cbo_window_partition_fixed]"
+  ],
+  "before_cpu_c": 61.0,
+  "thermal_abort": false,
+  "returncode": 1,
+  "after_cpu_c": 47.0
+}

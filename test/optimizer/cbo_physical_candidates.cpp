@@ -236,6 +236,19 @@ struct NativeAggregateMetadataFailure : ClientContextState {
 		return nullptr;
 	}
 };
+
+struct NativeFunctionMetadataBudget : ClientContextState {
+	idx_t callbacks = 0;
+
+	static unique_ptr<BaseStatistics> Statistics(ClientContext &context, BoundAggregateExpression &,
+	                                             AggregateStatisticsInput &) {
+		auto state =
+		    context.GetContext().GetRegisteredState().Get<NativeFunctionMetadataBudget>("cbo-function-metadata-budget");
+		REQUIRE(state);
+		state->callbacks++;
+		return nullptr;
+	}
+};
 } // namespace
 
 TEST_CASE("CBO native search places physical expressions in the owning Memo group", "[cbo][cbo_physical_memo]") {
@@ -2264,6 +2277,7 @@ TEST_CASE("CBO fixed Window recipes preserve widest partition proofs with real s
 
 TEST_CASE("Native aggregate metadata uses supplied opaque child bounds and writes back function changes",
           "[cbo][cbo_aggregate_metadata_local]") {
+	const auto standalone = GENERATE(false, true);
 	const auto window = GENERATE(false, true);
 	const auto known = GENERATE(false, true);
 	const auto nullable = GENERATE(false, true);
@@ -2297,8 +2311,12 @@ TEST_CASE("Native aggregate metadata uses supplied opaque child bounds and write
 		supplied.emplace(bindings[0], std::move(stats));
 	}
 	Optimizer optimizer(*planner.binder, *con.context);
-	StatisticsPropagator propagator(optimizer, root);
-	propagator.PropagateOperatorExpressions(*root, std::move(supplied), make_uniq<NodeStatistics>(3));
+	auto propagator =
+	    standalone ? make_uniq<StatisticsPropagator>(*con.context) : make_uniq<StatisticsPropagator>(optimizer, root);
+	if (standalone) {
+		root->children.clear();
+	}
+	propagator->PropagateOperatorExpressions(*root, bindings, types, std::move(supplied), make_uniq<NodeStatistics>(3));
 	const auto expected = known && !nullable && !distinct ? idx_t(0) : idx_t(1);
 	if (window) {
 		auto &expression = root->expressions[0]->Cast<BoundWindowExpression>();
@@ -2311,11 +2329,16 @@ TEST_CASE("Native aggregate metadata uses supplied opaque child bounds and write
 		CHECK(expression.GetChildren().size() == expected);
 		CHECK(expression.Function().GetName() == Identifier(expected ? "count" : "count_star"));
 	}
-	CHECK(root->children[0]->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT);
+	if (standalone) {
+		CHECK(root->children.empty());
+		CHECK_THROWS_WITH(propagator->PropagateStatistics(root), Catch::Contains("requires an optimizer"));
+	} else {
+		CHECK(root->children[0]->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT);
+	}
 	column_binding_map_t<unique_ptr<BaseStatistics>> foreign;
 	foreign.emplace(ColumnBinding(TableIndex(999), ProjectionIndex(0)),
 	                make_uniq<BaseStatistics>(BaseStatistics::CreateUnknown(types[0])));
-	CHECK_THROWS_WITH(propagator.PropagateOperatorExpressions(*root, std::move(foreign), nullptr),
+	CHECK_THROWS_WITH(propagator->PropagateOperatorExpressions(*root, bindings, types, std::move(foreign), nullptr),
 	                  Catch::Contains("input binding"));
 	con.Rollback();
 }
@@ -7817,4 +7840,138 @@ TEST_CASE("Native DISTINCT replay inputs follow filtered mixed grouped and neste
 	}
 	config.get_result_collector = nullptr;
 	CHECK(calls == 2);
+}
+
+TEST_CASE("Native function metadata recursion observes the optional finalization budget before callbacks",
+          "[cbo][cbo_native_function_metadata][cbo_a5_aggregate_failure]") {
+	const auto mode =
+	    GENERATE(SearchBudget::WorkScope::LimitMode::THROW, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE metadata_budget(k INTEGER NOT NULL); "
+	                          "INSERT INTO metadata_budget VALUES(10),(20),(30)"));
+	auto state = make_shared_ptr<NativeFunctionMetadataBudget>();
+	con.context->GetContext().GetRegisteredState().Insert("cbo-function-metadata-budget", state);
+	con.BeginTransaction();
+	string filter = "coalesce(";
+	for (idx_t i = 0; i < 512; i++) {
+		filter += "NULL::BOOLEAN,";
+	}
+	filter += "true)";
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT count(k) FILTER(WHERE " + filter + ") FROM metadata_budget");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	while (planner.plan->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		REQUIRE(planner.plan->children.size() == 1);
+		auto child = std::move(planner.plan->children[0]);
+		planner.plan = std::move(child);
+	}
+	REQUIRE(planner.plan->expressions.size() == 1);
+	planner.plan->expressions[0]->Cast<BoundAggregateExpression>().FunctionMutable().SetStatisticsCallback(
+	    NativeFunctionMetadataBudget::Statistics);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto original = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEngine engine(memo, statistics, budget, provider, false);
+	auto owner = engine.CreateIncumbent(root, required);
+	REQUIRE(owner);
+	auto candidate = provider.GetSeedCandidate(root, required, {}, budget);
+	REQUIRE(candidate);
+	REQUIRE(candidate->finalize);
+	state->callbacks = 0;
+	auto before = budget.GetConsumedWork();
+	{
+		SearchBudget::WorkScope local(budget, 128, mode);
+		if (mode == SearchBudget::WorkScope::LimitMode::THROW) {
+			REQUIRE_THROWS_AS(candidate->finalize(*owner, budget, false), SearchBudget::WorkLimitReached);
+		} else {
+			CHECK_FALSE(candidate->finalize(*owner, budget, false));
+			CHECK(local.IsSearchStopped());
+		}
+		CHECK(state->callbacks == 0);
+		CHECK(budget.GetConsumedWork() - before == 128);
+	}
+	CHECK_FALSE(budget.IsExhausted());
+	auto finalized = candidate->finalize(*owner, budget, false);
+	REQUIRE(finalized);
+	CHECK(state->callbacks == 1);
+	auto &unchanged = memo.GetOperatorSnapshot(original).GetOperator().expressions[0]->Cast<BoundAggregateExpression>();
+	REQUIRE(unchanged.GetFilter());
+	idx_t nodes = 0;
+	vector<reference<const Expression>> pending {*unchanged.GetFilter()};
+	while (!pending.empty()) {
+		auto &node = pending.back().get();
+		pending.pop_back();
+		nodes++;
+		ExpressionIterator::EnumerateChildren(node, [&](const Expression &child) { pending.push_back(child); });
+	}
+	CHECK(nodes > 512);
+	con.context->GetContext().GetRegisteredState().Remove("cbo-function-metadata-budget");
+	con.Rollback();
+}
+
+TEST_CASE("Native function metadata validates explicit layouts before invoking callbacks",
+          "[cbo][cbo_native_function_metadata]") {
+	const auto collated = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE metadata_layout(k " + string(collated ? "VARCHAR COLLATE nocase" : "INTEGER") + ")"));
+	auto state = make_shared_ptr<NativeFunctionMetadataBudget>();
+	con.context->GetContext().GetRegisteredState().Insert("cbo-function-metadata-budget", state);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT count(k) FROM metadata_layout");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto root = std::move(planner.plan);
+	while (root->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		REQUIRE(root->children.size() == 1);
+		auto child = std::move(root->children[0]);
+		root = std::move(child);
+	}
+	root->ResolveOperatorTypes();
+	auto bindings = root->children[0]->GetColumnBindings();
+	auto types = root->children[0]->types;
+	REQUIRE(bindings.size() == 1);
+	REQUIRE(types.size() == 1);
+	root->children.clear();
+	root->expressions[0]->Cast<BoundAggregateExpression>().FunctionMutable().SetStatisticsCallback(
+	    NativeFunctionMetadataBudget::Statistics);
+	StatisticsPropagator propagator(*con.context);
+	CHECK_THROWS_WITH(propagator.PropagateOperatorExpressions(*root, bindings, {}, {}, nullptr),
+	                  Catch::Contains("input layout"));
+	auto conflicting_bindings = bindings;
+	conflicting_bindings.push_back(bindings[0]);
+	auto conflicting_types = types;
+	conflicting_types.push_back(LogicalType::BIGINT);
+	CHECK_THROWS_WITH(
+	    propagator.PropagateOperatorExpressions(*root, conflicting_bindings, conflicting_types, {}, nullptr),
+	    Catch::Contains("conflicting input binding types"));
+	column_binding_map_t<unique_ptr<BaseStatistics>> missing;
+	missing.emplace(bindings[0], nullptr);
+	CHECK_THROWS_WITH(propagator.PropagateOperatorExpressions(*root, bindings, types, std::move(missing), nullptr),
+	                  Catch::Contains("input binding"));
+	column_binding_map_t<unique_ptr<BaseStatistics>> mistyped;
+	mistyped.emplace(bindings[0],
+	                 BaseStatistics::CreateUnknown(collated ? LogicalType::VARCHAR : LogicalType::BIGINT).ToUnique());
+	CHECK_THROWS_WITH(propagator.PropagateOperatorExpressions(*root, bindings, types, std::move(mistyped), nullptr),
+	                  Catch::Contains("input binding"));
+	LogicalDummyScan unsupported(TableIndex(1000));
+	CHECK_THROWS_WITH(propagator.PropagateOperatorExpressions(unsupported, bindings, types, {}, nullptr),
+	                  Catch::Contains("aggregate or Window"));
+	CHECK(state->callbacks == 0);
+	column_binding_map_t<unique_ptr<BaseStatistics>> valid;
+	valid.emplace(bindings[0], BaseStatistics::CreateUnknown(types[0]).ToUnique());
+	propagator.PropagateOperatorExpressions(*root, bindings, types, std::move(valid), make_uniq<NodeStatistics>(3));
+	CHECK(state->callbacks == 1);
+	CHECK(root->children.empty());
+	con.context->GetContext().GetRegisteredState().Remove("cbo-function-metadata-budget");
+	con.Rollback();
 }

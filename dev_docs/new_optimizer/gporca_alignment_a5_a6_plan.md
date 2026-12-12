@@ -208,7 +208,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 ## Task 8 — A5：根因修复、全族/规则/入口迁移与退出
 
-当前用户目标为主清单第 1–6 项，未决机制参考 GPORCA；第 7–9 项继续作为专项后续门保留。本切片已实现[Group 探索收尾与初始 Job 排空](gporca_alignment_a6_group_exploration_completion.md)，原 Q16 预算及完整第 1–6 项继续开放。
+当前用户目标为主清单第 1–6 项，未决机制参考 GPORCA；第 7–9 项继续作为专项后续门保留。已有[Group 探索收尾与初始 Job 排空](gporca_alignment_a6_group_exploration_completion.md)及[原生函数统计显式输入](gporca_alignment_a5_native_function_metadata.md)切片；原 Q16 预算及完整第 1–6 项继续开放。
 
 前四项沿用主清单的顺序，完成依据包括 GPORCA 机制对应及运行证明；已完成的短期优化保留成果，根因继续开放。参考身份以 A0 指纹和后续实际读取记录为准，本地扩展不自动等同于任意上游 GPORCA 版本。
 
@@ -221,6 +221,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 ### 2. 最高优先：减轻原生适配层，统一 Memo 表达式/性质读取
 
+- [x] 局部函数统计消费显式绑定/类型/列统计/行数，候选准备和分组统计移除对应Binder/Optimizer与空表载体；Window按冻结布局解析，原生统计规则使用局部入口，候选递归接入同一工作预算。112项定向、原生及公共SQL/五配置通过，完整CBO754通过/1个原Q16失败；只关闭[此接口切片](gporca_alignment_a5_native_function_metadata.md)，以下完整职责与适配范围仍开放。
 - [ ] 对齐 `CBinding`/`PatternLeaf`、`CExpressionHandle` 和逻辑性质/统计派生的职责：局部算子消费组引用、输出布局、统计及求值性质，清楚区分 group 事实与固定 CostContext 的 current/baseline。
 - [ ] 改造过滤、列生命周期及函数/成本准备的原生接口，复用 DuckDB 算法与冻结配方；减少每绑定复制片段、重建 Binder/Optimizer/StatisticsPropagator 和重新捕获的工作。明确真正需复制的可变节点与 opaque 输入边界，不复制第二套 SQL 语义。
 - [ ] 在完整候选域下对照原生准备与 Memo 局部变换闭包，覆盖别名/布局/collation、NULL 扩展、volatile/副作用、求值身份、预算和异常恢复；移除已被替代的往返适配及构建引用。现有只读片段缓存、依赖 DAG、恒等映射跳过仅证明对应切片，不能关闭本项。
