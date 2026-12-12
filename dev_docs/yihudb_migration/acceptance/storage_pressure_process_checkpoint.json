@@ -1,0 +1,614 @@
+{
+  "date": "2026-12-12",
+  "base_commit": "b958a8d5504b8791809e84ad70701ace384833d3",
+  "status": "Windows cross-domain hard-wait plus maintenance WAL process termination/recovery control passed; overall P0/P1 remains active",
+  "production_changed": false,
+  "reuse": [
+    "Original WalFault Append/Sync pause and native resource owner",
+    "Original SeedWalProcess(flush), StageBaseFlush, atomic batch and receipt",
+    "Same VerifyPublicationProcess and process recovery driver; no production hook, log, pool or transaction authority"
+  ],
+  "scope": {
+    "node_soft_hard_resume_bytes": [
+      292,
+      584,
+      146
+    ],
+    "first_pending_before": 308,
+    "selected_first_rg_bytes": 162,
+    "other_pending_before": 146,
+    "proposed_other_growth_bytes": 146,
+    "shared_pending_while_paused": 454,
+    "maintenance": "Explicit original StageBaseFlush, not an automatic-worker crash test",
+    "durability": "Popen.kill of confirmed-live CLI after real checkpoint; not power-loss or syscall-interior interruption"
+  },
+  "new_process_cases": {
+    "pressure_before_append": {
+      "writer": {
+        "command": [
+          "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+          "-unsigned",
+          "-no-agent",
+          "-no-init",
+          "-batch",
+          "-bail",
+          "-csv",
+          "-noheader"
+        ],
+        "pid": 421172,
+        "sql": "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\pressure_process_kill_20261212b\\pressure_before_append\\writer.sql",
+        "test_environment": {
+          "DUCKDB_TEST_BUILD_DIRECTORY": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+          "DUCKDB_ROCKS_WAL_PROCESS_ACTION": "write",
+          "DUCKDB_ROCKS_WAL_PROCESS_PHASE": "before_append",
+          "DUCKDB_ROCKS_WAL_PROCESS_OPERATION": "pressure",
+          "DUCKDB_ROCKS_WAL_PROCESS_ROOT": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_kill_20261212b/pressure_before_append/catalog",
+          "DUCKDB_ROCKS_WAL_PROCESS_PROOF": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_kill_20261212b/pressure_before_append/checkpoint.csv",
+          "DUCKDB_ROCKS_WAL_PROCESS_VERIFIED": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_kill_20261212b/pressure_before_append/verified.csv"
+        },
+        "live_before_kill": true,
+        "exit_code": 1,
+        "termination": "subprocess.Popen.kill"
+      },
+      "checkpoint": {
+        "transaction_id": "3",
+        "table_id": "1",
+        "catalog_object": "2",
+        "pending_before": "308",
+        "pending_group": "162",
+        "output_group": "1",
+        "phase": "before_append",
+        "operation": "pressure"
+      },
+      "probes": [
+        {
+          "command": [
+            "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+            "-unsigned",
+            "-no-agent",
+            "-no-init",
+            "-batch",
+            "-bail",
+            "-csv",
+            "-noheader"
+          ],
+          "pid": 421860,
+          "sql": "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\pressure_process_kill_20261212b\\pressure_before_append\\verify.sql",
+          "test_environment": {
+            "DUCKDB_TEST_BUILD_DIRECTORY": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+            "DUCKDB_ROCKS_WAL_PROCESS_ACTION": "verify",
+            "DUCKDB_ROCKS_WAL_PROCESS_PHASE": "before_append",
+            "DUCKDB_ROCKS_WAL_PROCESS_OPERATION": "pressure",
+            "DUCKDB_ROCKS_WAL_PROCESS_ROOT": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_kill_20261212b/pressure_before_append/catalog",
+            "DUCKDB_ROCKS_WAL_PROCESS_PROOF": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_kill_20261212b/pressure_before_append/checkpoint.csv",
+            "DUCKDB_ROCKS_WAL_PROCESS_VERIFIED": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_kill_20261212b/pressure_before_append/verified.csv"
+          },
+          "exit_code": 0
+        }
+      ],
+      "pressure_before_kill": {
+        "other_table": 1,
+        "other_transaction": 3,
+        "other_pending": 146,
+        "node_before": 454,
+        "node_paused": 454,
+        "checks_before": 3,
+        "checks_paused": 5,
+        "attempts_before": 5,
+        "attempts_paused": 5,
+        "write_headroom": 41973648,
+        "old_views_valid": 1
+      },
+      "base_before_verification": {
+        "base\\0000000000000005.yhb": "eaa713722e032a0d6f9311247c69d8a68cc0e0d81a8e814566362ef95775b3aa"
+      },
+      "expected_live_files": {
+        "base\\0000000000000401.yhb": "c1488f774387553490b2d39c8138ef20dae6b560cf59cec3c7916f2be1e84184"
+      },
+      "pressure_recovered": {
+        "other_receipt": "REJECTED",
+        "first_pending": "0",
+        "other_pending": "292",
+        "node_pending": "292",
+        "retry_receipt": "COMMITTED"
+      },
+      "recovered": {
+        "status": "verified",
+        "receipt": "REJECTED",
+        "pending_bytes": "308",
+        "reclaimed": "1",
+        "orphan_remains": "0"
+      },
+      "verified_sha256": "6ff0db3b2309fe008cac223ee1d6ebe04659aa99b4e9be3e4bf0e0d042fd5646",
+      "status": "PASS"
+    },
+    "pressure_after_sync": {
+      "writer": {
+        "command": [
+          "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+          "-unsigned",
+          "-no-agent",
+          "-no-init",
+          "-batch",
+          "-bail",
+          "-csv",
+          "-noheader"
+        ],
+        "pid": 420456,
+        "sql": "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\pressure_process_kill_20261212b\\pressure_after_sync\\writer.sql",
+        "test_environment": {
+          "DUCKDB_TEST_BUILD_DIRECTORY": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+          "DUCKDB_ROCKS_WAL_PROCESS_ACTION": "write",
+          "DUCKDB_ROCKS_WAL_PROCESS_PHASE": "after_sync",
+          "DUCKDB_ROCKS_WAL_PROCESS_OPERATION": "pressure",
+          "DUCKDB_ROCKS_WAL_PROCESS_ROOT": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_kill_20261212b/pressure_after_sync/catalog",
+          "DUCKDB_ROCKS_WAL_PROCESS_PROOF": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_kill_20261212b/pressure_after_sync/checkpoint.csv",
+          "DUCKDB_ROCKS_WAL_PROCESS_VERIFIED": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_kill_20261212b/pressure_after_sync/verified.csv"
+        },
+        "live_before_kill": true,
+        "exit_code": 1,
+        "termination": "subprocess.Popen.kill"
+      },
+      "checkpoint": {
+        "transaction_id": "3",
+        "table_id": "1",
+        "catalog_object": "2",
+        "pending_before": "308",
+        "pending_group": "162",
+        "output_group": "1",
+        "phase": "after_sync",
+        "operation": "pressure"
+      },
+      "probes": [
+        {
+          "command": [
+            "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+            "-unsigned",
+            "-no-agent",
+            "-no-init",
+            "-batch",
+            "-bail",
+            "-csv",
+            "-noheader"
+          ],
+          "pid": 421896,
+          "sql": "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\pressure_process_kill_20261212b\\pressure_after_sync\\verify.sql",
+          "test_environment": {
+            "DUCKDB_TEST_BUILD_DIRECTORY": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+            "DUCKDB_ROCKS_WAL_PROCESS_ACTION": "verify",
+            "DUCKDB_ROCKS_WAL_PROCESS_PHASE": "after_sync",
+            "DUCKDB_ROCKS_WAL_PROCESS_OPERATION": "pressure",
+            "DUCKDB_ROCKS_WAL_PROCESS_ROOT": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_kill_20261212b/pressure_after_sync/catalog",
+            "DUCKDB_ROCKS_WAL_PROCESS_PROOF": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_kill_20261212b/pressure_after_sync/checkpoint.csv",
+            "DUCKDB_ROCKS_WAL_PROCESS_VERIFIED": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_kill_20261212b/pressure_after_sync/verified.csv"
+          },
+          "exit_code": 0
+        }
+      ],
+      "pressure_before_kill": {
+        "other_table": 1,
+        "other_transaction": 3,
+        "other_pending": 146,
+        "node_before": 454,
+        "node_paused": 454,
+        "checks_before": 3,
+        "checks_paused": 5,
+        "attempts_before": 5,
+        "attempts_paused": 5,
+        "write_headroom": 41973648,
+        "old_views_valid": 1
+      },
+      "base_before_verification": {
+        "base\\0000000000000005.yhb": "eaa713722e032a0d6f9311247c69d8a68cc0e0d81a8e814566362ef95775b3aa"
+      },
+      "expected_live_files": {
+        "base\\0000000000000005.yhb": "eaa713722e032a0d6f9311247c69d8a68cc0e0d81a8e814566362ef95775b3aa",
+        "base\\0000000000000401.yhb": "0529e665f2ef33483bcab43d8069aad70fafb55fec12995bbbc8f5af97524fc6"
+      },
+      "pressure_recovered": {
+        "other_receipt": "REJECTED",
+        "first_pending": "0",
+        "other_pending": "292",
+        "node_pending": "292",
+        "retry_receipt": "COMMITTED"
+      },
+      "recovered": {
+        "status": "verified",
+        "receipt": "COMMITTED",
+        "pending_bytes": "146",
+        "reclaimed": "0",
+        "orphan_remains": "0"
+      },
+      "verified_sha256": "5525b93aa29d9abf911cf97919b712065abf3382997ba570e149fd4c16aaeccc",
+      "status": "PASS"
+    }
+  },
+  "new_process_seconds": 2.06468279985711,
+  "adjacent_process_cases": {
+    "wal_flush_before_append": {
+      "status": "PASS",
+      "receipt": "REJECTED",
+      "writer": {
+        "command": [
+          "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+          "-unsigned",
+          "-no-agent",
+          "-no-init",
+          "-batch",
+          "-bail",
+          "-csv",
+          "-noheader"
+        ],
+        "pid": 419064,
+        "sql": "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\pressure_process_adj_20261212a\\wal_flush_before_append\\writer.sql",
+        "test_environment": {
+          "DUCKDB_TEST_BUILD_DIRECTORY": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+          "DUCKDB_ROCKS_WAL_PROCESS_ACTION": "write",
+          "DUCKDB_ROCKS_WAL_PROCESS_PHASE": "before_append",
+          "DUCKDB_ROCKS_WAL_PROCESS_OPERATION": "flush",
+          "DUCKDB_ROCKS_WAL_PROCESS_ROOT": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_adj_20261212a/wal_flush_before_append/catalog",
+          "DUCKDB_ROCKS_WAL_PROCESS_PROOF": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_adj_20261212a/wal_flush_before_append/checkpoint.csv",
+          "DUCKDB_ROCKS_WAL_PROCESS_VERIFIED": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_adj_20261212a/wal_flush_before_append/verified.csv"
+        },
+        "live_before_kill": true,
+        "exit_code": 1,
+        "termination": "subprocess.Popen.kill"
+      },
+      "retained_base": {}
+    },
+    "wal_flush_after_sync": {
+      "status": "PASS",
+      "receipt": "COMMITTED",
+      "writer": {
+        "command": [
+          "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+          "-unsigned",
+          "-no-agent",
+          "-no-init",
+          "-batch",
+          "-bail",
+          "-csv",
+          "-noheader"
+        ],
+        "pid": 422140,
+        "sql": "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\pressure_process_adj_20261212a\\wal_flush_after_sync\\writer.sql",
+        "test_environment": {
+          "DUCKDB_TEST_BUILD_DIRECTORY": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+          "DUCKDB_ROCKS_WAL_PROCESS_ACTION": "write",
+          "DUCKDB_ROCKS_WAL_PROCESS_PHASE": "after_sync",
+          "DUCKDB_ROCKS_WAL_PROCESS_OPERATION": "flush",
+          "DUCKDB_ROCKS_WAL_PROCESS_ROOT": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_adj_20261212a/wal_flush_after_sync/catalog",
+          "DUCKDB_ROCKS_WAL_PROCESS_PROOF": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_adj_20261212a/wal_flush_after_sync/checkpoint.csv",
+          "DUCKDB_ROCKS_WAL_PROCESS_VERIFIED": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_adj_20261212a/wal_flush_after_sync/verified.csv"
+        },
+        "live_before_kill": true,
+        "exit_code": 1,
+        "termination": "subprocess.Popen.kill"
+      },
+      "retained_base": {
+        "base\\0000000000000005.yhb": "eaa713722e032a0d6f9311247c69d8a68cc0e0d81a8e814566362ef95775b3aa"
+      }
+    },
+    "wal_rewrite_before_append": {
+      "status": "PASS",
+      "receipt": "REJECTED",
+      "writer": {
+        "command": [
+          "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+          "-unsigned",
+          "-no-agent",
+          "-no-init",
+          "-batch",
+          "-bail",
+          "-csv",
+          "-noheader"
+        ],
+        "pid": 416396,
+        "sql": "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\pressure_process_adj_20261212a\\wal_rewrite_before_append\\writer.sql",
+        "test_environment": {
+          "DUCKDB_TEST_BUILD_DIRECTORY": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+          "DUCKDB_ROCKS_WAL_PROCESS_ACTION": "write",
+          "DUCKDB_ROCKS_WAL_PROCESS_PHASE": "before_append",
+          "DUCKDB_ROCKS_WAL_PROCESS_OPERATION": "rewrite",
+          "DUCKDB_ROCKS_WAL_PROCESS_ROOT": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_adj_20261212a/wal_rewrite_before_append/catalog",
+          "DUCKDB_ROCKS_WAL_PROCESS_PROOF": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_adj_20261212a/wal_rewrite_before_append/checkpoint.csv",
+          "DUCKDB_ROCKS_WAL_PROCESS_VERIFIED": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_adj_20261212a/wal_rewrite_before_append/verified.csv"
+        },
+        "live_before_kill": true,
+        "exit_code": 1,
+        "termination": "subprocess.Popen.kill"
+      },
+      "retained_base": {
+        "base\\0000000000000004.yhb": "8cfd47270d0dec7412499d835f7e230e9a43c2f982ee82603b03cbdb3bbe36f8"
+      }
+    },
+    "wal_rewrite_after_sync": {
+      "status": "PASS",
+      "receipt": "COMMITTED",
+      "writer": {
+        "command": [
+          "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+          "-unsigned",
+          "-no-agent",
+          "-no-init",
+          "-batch",
+          "-bail",
+          "-csv",
+          "-noheader"
+        ],
+        "pid": 422900,
+        "sql": "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\pressure_process_adj_20261212a\\wal_rewrite_after_sync\\writer.sql",
+        "test_environment": {
+          "DUCKDB_TEST_BUILD_DIRECTORY": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+          "DUCKDB_ROCKS_WAL_PROCESS_ACTION": "write",
+          "DUCKDB_ROCKS_WAL_PROCESS_PHASE": "after_sync",
+          "DUCKDB_ROCKS_WAL_PROCESS_OPERATION": "rewrite",
+          "DUCKDB_ROCKS_WAL_PROCESS_ROOT": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_adj_20261212a/wal_rewrite_after_sync/catalog",
+          "DUCKDB_ROCKS_WAL_PROCESS_PROOF": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_adj_20261212a/wal_rewrite_after_sync/checkpoint.csv",
+          "DUCKDB_ROCKS_WAL_PROCESS_VERIFIED": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_adj_20261212a/wal_rewrite_after_sync/verified.csv"
+        },
+        "live_before_kill": true,
+        "exit_code": 1,
+        "termination": "subprocess.Popen.kill"
+      },
+      "retained_base": {
+        "base\\0000000000000006.yhb": "a8e643575b12bc4709d3dab67497a167dcc4c42946e77c142df6fdbfea8159ab"
+      }
+    },
+    "wal_reclaim_before_append": {
+      "status": "PASS",
+      "receipt": "COMMITTED",
+      "writer": {
+        "command": [
+          "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+          "-unsigned",
+          "-no-agent",
+          "-no-init",
+          "-batch",
+          "-bail",
+          "-csv",
+          "-noheader"
+        ],
+        "pid": 422508,
+        "sql": "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\pressure_process_adj_20261212a\\wal_reclaim_before_append\\writer.sql",
+        "test_environment": {
+          "DUCKDB_TEST_BUILD_DIRECTORY": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+          "DUCKDB_ROCKS_WAL_PROCESS_ACTION": "write",
+          "DUCKDB_ROCKS_WAL_PROCESS_PHASE": "before_append",
+          "DUCKDB_ROCKS_WAL_PROCESS_OPERATION": "reclaim",
+          "DUCKDB_ROCKS_WAL_PROCESS_ROOT": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_adj_20261212a/wal_reclaim_before_append/catalog",
+          "DUCKDB_ROCKS_WAL_PROCESS_PROOF": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_adj_20261212a/wal_reclaim_before_append/checkpoint.csv",
+          "DUCKDB_ROCKS_WAL_PROCESS_VERIFIED": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_adj_20261212a/wal_reclaim_before_append/verified.csv"
+        },
+        "live_before_kill": true,
+        "exit_code": 1,
+        "termination": "subprocess.Popen.kill"
+      },
+      "retained_base": {
+        "base\\0000000000000006.yhb": "a8e643575b12bc4709d3dab67497a167dcc4c42946e77c142df6fdbfea8159ab"
+      }
+    },
+    "wal_reclaim_after_sync": {
+      "status": "PASS",
+      "receipt": "COMMITTED",
+      "writer": {
+        "command": [
+          "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+          "-unsigned",
+          "-no-agent",
+          "-no-init",
+          "-batch",
+          "-bail",
+          "-csv",
+          "-noheader"
+        ],
+        "pid": 413952,
+        "sql": "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\pressure_process_adj_20261212a\\wal_reclaim_after_sync\\writer.sql",
+        "test_environment": {
+          "DUCKDB_TEST_BUILD_DIRECTORY": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+          "DUCKDB_ROCKS_WAL_PROCESS_ACTION": "write",
+          "DUCKDB_ROCKS_WAL_PROCESS_PHASE": "after_sync",
+          "DUCKDB_ROCKS_WAL_PROCESS_OPERATION": "reclaim",
+          "DUCKDB_ROCKS_WAL_PROCESS_ROOT": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_adj_20261212a/wal_reclaim_after_sync/catalog",
+          "DUCKDB_ROCKS_WAL_PROCESS_PROOF": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_adj_20261212a/wal_reclaim_after_sync/checkpoint.csv",
+          "DUCKDB_ROCKS_WAL_PROCESS_VERIFIED": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_adj_20261212a/wal_reclaim_after_sync/verified.csv"
+        },
+        "live_before_kill": true,
+        "exit_code": 1,
+        "termination": "subprocess.Popen.kill"
+      },
+      "retained_base": {
+        "base\\0000000000000006.yhb": "a8e643575b12bc4709d3dab67497a167dcc4c42946e77c142df6fdbfea8159ab"
+      }
+    },
+    "gc_before_remove": {
+      "status": "PASS",
+      "receipt": "COMMITTED",
+      "writer": {
+        "command": [
+          "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+          "-unsigned",
+          "-no-agent",
+          "-no-init",
+          "-batch",
+          "-bail",
+          "-csv",
+          "-noheader"
+        ],
+        "pid": 420008,
+        "sql": "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\pressure_process_adj_20261212a\\gc_before_remove\\writer.sql",
+        "test_environment": {
+          "DUCKDB_TEST_BUILD_DIRECTORY": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+          "DUCKDB_ROCKS_WAL_PROCESS_ACTION": "write",
+          "DUCKDB_ROCKS_WAL_PROCESS_PHASE": "before_remove",
+          "DUCKDB_ROCKS_WAL_PROCESS_OPERATION": "gc",
+          "DUCKDB_ROCKS_WAL_PROCESS_ROOT": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_adj_20261212a/gc_before_remove/catalog",
+          "DUCKDB_ROCKS_WAL_PROCESS_PROOF": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_adj_20261212a/gc_before_remove/checkpoint.csv",
+          "DUCKDB_ROCKS_WAL_PROCESS_VERIFIED": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_adj_20261212a/gc_before_remove/verified.csv"
+        },
+        "live_before_kill": true,
+        "exit_code": 1,
+        "termination": "subprocess.Popen.kill"
+      },
+      "retained_base": {
+        "base\\0000000000000006.yhb": "a8e643575b12bc4709d3dab67497a167dcc4c42946e77c142df6fdbfea8159ab"
+      }
+    },
+    "gc_after_remove": {
+      "status": "PASS",
+      "receipt": "COMMITTED",
+      "writer": {
+        "command": [
+          "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+          "-unsigned",
+          "-no-agent",
+          "-no-init",
+          "-batch",
+          "-bail",
+          "-csv",
+          "-noheader"
+        ],
+        "pid": 422180,
+        "sql": "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\pressure_process_adj_20261212a\\gc_after_remove\\writer.sql",
+        "test_environment": {
+          "DUCKDB_TEST_BUILD_DIRECTORY": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+          "DUCKDB_ROCKS_WAL_PROCESS_ACTION": "write",
+          "DUCKDB_ROCKS_WAL_PROCESS_PHASE": "after_remove",
+          "DUCKDB_ROCKS_WAL_PROCESS_OPERATION": "gc",
+          "DUCKDB_ROCKS_WAL_PROCESS_ROOT": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_adj_20261212a/gc_after_remove/catalog",
+          "DUCKDB_ROCKS_WAL_PROCESS_PROOF": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_adj_20261212a/gc_after_remove/checkpoint.csv",
+          "DUCKDB_ROCKS_WAL_PROCESS_VERIFIED": "D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/pressure_process_adj_20261212a/gc_after_remove/verified.csv"
+        },
+        "live_before_kill": true,
+        "exit_code": 1,
+        "termination": "subprocess.Popen.kill"
+      },
+      "retained_base": {
+        "base\\0000000000000006.yhb": "a8e643575b12bc4709d3dab67497a167dcc4c42946e77c142df6fdbfea8159ab"
+      }
+    }
+  },
+  "adjacent_process_seconds": 5.041804899927229,
+  "control": {
+    "result": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_pressure_process_checkpoint]"
+      ],
+      "exit_code": 0
+    },
+    "passed": 1,
+    "branches": 2,
+    "seconds": 1,
+    "log_sha256": "9ef63ffa6e4cd3631ba2dcae348c83637f123bedcf6bf82fe500b88df70b7d78"
+  },
+  "builds": {
+    "pressure_process_build_20261212a": {
+      "exit_code": 0,
+      "elapsed_seconds": 23.851546499878168
+    },
+    "pressure_process_build_20261212b": {
+      "exit_code": 0,
+      "elapsed_seconds": 23.87829550006427
+    }
+  },
+  "initial_failure": {
+    "run": "pressure_process_kill_20261212a",
+    "assertion": "146 == 0 at post-recovery drain",
+    "cause": "Fixture used original max_groups=1 while expecting both pending RGs to drain; fixture now explicitly selects up to 64. Production unchanged; not behavioral RED",
+    "proof": "First writer was killed at before_append with original wait/counter/snapshot assertions valid; verification reached original recovery then failed at fixture drain expectation"
+  },
+  "freeze": {
+    "count": 75,
+    "unchanged_for_final_control_new_kill_and_adjacent_epoch": true,
+    "sha256": {
+      ".superpowers/sdd/storage_s2_s3/run_domain_red.py": "c0e31d67824932c00a83e5b18bcd542b69bd6c35816e437beef3234c4c4f9656",
+      "build/yihudb-migration-release/duckdb.exe": "e7794d70bf6391246d61f2a19ea869add5bedd0202671e0bdd629752125c7d7e",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "c62f803e123065f24309e830a0b46fd209a8927d137d1f57bdbf7aab926b6505",
+      "build/yihudb-migration-release/extension/test/test.duckdb_extension": "eb2aa2dc9a47e32859ec6fd126d69cb577992830920069cc392f9c73288667d4",
+      "build/yihudb-migration-release/repository/042b8ab310/windows_amd64/rocksdb.duckdb_extension": "8cd3595358d982a35a263b0714f85c6b828f652ce12b6ab635761862b5e8e8bc",
+      "build/yihudb-migration-release/repository/042b8ab310/windows_amd64/test.duckdb_extension": "986b7b6781c600eb49175db0ba967162d6304847335bb18c8b4bc05c97f60a96",
+      "build/yihudb-migration-release/repository/0e4ba13452/windows_amd64/rocksdb.duckdb_extension": "c62f803e123065f24309e830a0b46fd209a8927d137d1f57bdbf7aab926b6505",
+      "build/yihudb-migration-release/repository/0e4ba13452/windows_amd64/test.duckdb_extension": "eb2aa2dc9a47e32859ec6fd126d69cb577992830920069cc392f9c73288667d4",
+      "build/yihudb-migration-release/repository/39b727fcb4/windows_amd64/rocksdb.duckdb_extension": "26fe4d7638e978a5eeb0026fa381e2965689b6db4138dfefade2462f511bfc53",
+      "build/yihudb-migration-release/repository/39b727fcb4/windows_amd64/test.duckdb_extension": "c310324a4679624d7fd77814a39a912c72782439ed947d35aa4e66619a08d316",
+      "build/yihudb-migration-release/repository/428a1ed9c6/windows_amd64/rocksdb.duckdb_extension": "35ccafdba125fb3d4ae6f4d6bcf63b24c07ede0f7637da2ce04bcd292bff8840",
+      "build/yihudb-migration-release/repository/428a1ed9c6/windows_amd64/test.duckdb_extension": "2bb2dc04be1bd183901d8b004360ec073bf81d3a2f69f019b53af6370f80eeee",
+      "build/yihudb-migration-release/repository/589d130ac4/windows_amd64/rocksdb.duckdb_extension": "499cf8cf64b533d69f6b0d3eddefff525b606feb39f120b8c1ef16cc3f2f9144",
+      "build/yihudb-migration-release/repository/589d130ac4/windows_amd64/test.duckdb_extension": "ca77f1eec3af457f0eda9c1b8fdf318666a13609731c1245022e52090465d9d9",
+      "build/yihudb-migration-release/repository/62b438dc2d/windows_amd64/rocksdb.duckdb_extension": "ecae743372cfb98e34d8a26b8c42fafd8f4aa498989939d73cc87079490e4d05",
+      "build/yihudb-migration-release/repository/62b438dc2d/windows_amd64/test.duckdb_extension": "83fab9f2fbab00c1573fa76608588bab8a1ec9baeace3f34967a4eb56c85fdbe",
+      "build/yihudb-migration-release/repository/6eeca22b54/windows_amd64/rocksdb.duckdb_extension": "0464617eab7d7aa39ca3f5164dabdc5ee4de7218827f25cb192387a7efd47e7f",
+      "build/yihudb-migration-release/repository/6eeca22b54/windows_amd64/test.duckdb_extension": "093544e34a2f22b0afc8e1617596ed38903ee3680010da5ac409956b3561cd20",
+      "build/yihudb-migration-release/repository/79eecd70ab/windows_amd64/rocksdb.duckdb_extension": "3fe089b26266c2b0060d59448947218b8e5e73b76129a56527650b8d1602fd66",
+      "build/yihudb-migration-release/repository/79eecd70ab/windows_amd64/test.duckdb_extension": "631794807d8e81e662bebe6f3537bf345790e648982875ed2baa37f298b65f48",
+      "build/yihudb-migration-release/repository/81e144d7ea/windows_amd64/rocksdb.duckdb_extension": "3ed5313c6076853769cd8aec13bcff0f043ffc75d80b46933bbc7849bfc04660",
+      "build/yihudb-migration-release/repository/81e144d7ea/windows_amd64/test.duckdb_extension": "5048dfd3732668a31ee80c587bfd4b473d214524c0926a750f664e8c34248317",
+      "build/yihudb-migration-release/repository/879a7ff580/windows_amd64/rocksdb.duckdb_extension": "1cdb9a117139d55298ac05a7d96baac9e177506d9bf4d826b8b4ec31dcc259ec",
+      "build/yihudb-migration-release/repository/879a7ff580/windows_amd64/test.duckdb_extension": "784d963638ccd4cded31d4cde94ad328494ffc6288c133eabf2d9a18fe419768",
+      "build/yihudb-migration-release/repository/8b4b838978/windows_amd64/rocksdb.duckdb_extension": "c5d55ce90bc440d38779a68d710d4c27c0dbaa68a37d4b8f0c8e1fcf1047ab90",
+      "build/yihudb-migration-release/repository/8b4b838978/windows_amd64/test.duckdb_extension": "3784fa08ee36c91708c9f04be97e771771a76e31fe96a8554307ea8077d4aad5",
+      "build/yihudb-migration-release/repository/8e75cfb76d/windows_amd64/rocksdb.duckdb_extension": "d99b2a405720e38f3c7907c5db7eb406f241d24832760d57a5f7ef48f2be6ebc",
+      "build/yihudb-migration-release/repository/8e75cfb76d/windows_amd64/test.duckdb_extension": "96a3ba54a31ede8f7845014232925b92b7a812186552ebc3577f553e6f16a2ed",
+      "build/yihudb-migration-release/repository/9262975054/windows_amd64/rocksdb.duckdb_extension": "fcc1670f35f912ed34d35b6c90f33c9977e1feb7c08cc2b8d993e410b69fe308",
+      "build/yihudb-migration-release/repository/9262975054/windows_amd64/test.duckdb_extension": "dae2e00764a4b7bdbd12c1739834e2b951f32de161553a691d418b0bcd5b35c7",
+      "build/yihudb-migration-release/repository/943b12d7a2/windows_amd64/rocksdb.duckdb_extension": "62c9b5f1ad4116bbb75ff21bddabca72f5eaf60827bc0125bafce07bd9876c55",
+      "build/yihudb-migration-release/repository/943b12d7a2/windows_amd64/test.duckdb_extension": "5ce7c3463bbc7476bd5c244bce0299b7c9707c2ae0c64dd04039149b558a895c",
+      "build/yihudb-migration-release/repository/98104c0fec/windows_amd64/rocksdb.duckdb_extension": "9175266dfb186dc1787dda10ae12cd0e3ca9cfcef2bb3c756200fa810dd87f34",
+      "build/yihudb-migration-release/repository/98104c0fec/windows_amd64/test.duckdb_extension": "29ed57e650670d419894e1dbea46406fa47d6b522231aabec4f619d153796711",
+      "build/yihudb-migration-release/repository/9897b0913b/windows_amd64/rocksdb.duckdb_extension": "d4618abdbd44d249e74239aeaf7cf7a2bf1209599cbded6724bf2c95d922f310",
+      "build/yihudb-migration-release/repository/9897b0913b/windows_amd64/test.duckdb_extension": "e8cae6aedcbdcf18f5002054d3ace0a0c9e5d79d0c44b5ba18d8d8654930ed51",
+      "build/yihudb-migration-release/repository/9cac148402/windows_amd64/rocksdb.duckdb_extension": "aee013ef2d4554c95e055f4c2d9745c4eb2864caf0f807a576401c0e21221c74",
+      "build/yihudb-migration-release/repository/9cac148402/windows_amd64/test.duckdb_extension": "4c5b41e409a484f3ed6a0528030cab7674a04ccd35f75917aa5e9bfb64d92c0f",
+      "build/yihudb-migration-release/repository/c8577c21c2/windows_amd64/rocksdb.duckdb_extension": "6604efe00545ce2959d71aa83f78688961985419732740407607e3e4855aa7a6",
+      "build/yihudb-migration-release/repository/c8577c21c2/windows_amd64/test.duckdb_extension": "0204d6612f45ca4994a9e46323a8a137da433cb16d9e4c292130b0c288ad9d73",
+      "build/yihudb-migration-release/src/duckdb.dll": "48621afd1211185ee10318a70b52acff7fe3115a9c2860508f6cb12f4fe31b4c",
+      "build/yihudb-migration-release/test/extension/yihudb_program_tests.duckdb_extension": "c62e292227603c4ed9bfc20a2b85dd0a177991c0f10ea6019437352ba116c804",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "e83fe37c3055f4c6424a7cf25a69b12bd8d878bc63944a7ee18e18374da10b65",
+      "build/yihudb-migration-release/test/unittest.py": "6abc40b3a7624f9c351810d5d5522480a0bedb095c7790b5cb0e0b71a8b15344",
+      "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "e9397e613962447c3d95d07b4a6af3321c8c94645d15791ec66d42ade92055c1",
+      "extension/rocksdb/storage/base_maintenance.cpp": "eead8c7170eef6c7c9def6eaf56c1ced4b2ced438298ed0181bffba042326570",
+      "extension/rocksdb/storage/native_resource_options.h": "b8e521e8c32a64bb7fc0655c74fb8c9e5c160e32bd4a14e22599442bde680b9b",
+      "extension/rocksdb/storage/native_resources.cpp": "baed7bd00f65e47cb26ee9157b638bb2104de719a6b6ea737c7d8aad5f1477ea",
+      "extension/rocksdb/storage/native_resources.h": "edb228343957dedc557fde5c0be6ccc3e093d699d6514be6a3afa7c69f6ec1d7",
+      "extension/rocksdb/storage/storage_domain.cpp": "03cf0113e1ced6d3de795f353cd1673f0638a11f193cd478a37f022dd89656fd",
+      "extension/rocksdb/storage/storage_domain_internal.hpp": "d7241b7537dfce7271351945ea17d9fafd8764a0cabc2d2c6d0eb70d16aa6269",
+      "scripts/ci/run_rocksdb_process_recovery.py": "3c475d50e39207c940e5edeaf6bf087fa87e5870978d9613fa00ed3507493f2f",
+      "src/common/base_file_system.cpp": "e30445ce6633d44012a258efd906a22e2808586819270e7f388323a92b8d7faa",
+      "src/common/file_system.cpp": "fb198d80a1af2fb4e05f26c51e952bf6417fb6e71f4d824581bd4b8a719b9aa6",
+      "src/include/duckdb/common/base_file_system.hpp": "c03cb433d152913ec09bc7c3ee3ac74c28dc93a4458d02b915863863d7bdfca3",
+      "src/include/duckdb/common/disk_space.hpp": "c7c1c1f3b54e6bf076db836149e97a43cc86ce825d5d3414344d0494acc953a0",
+      "src/include/duckdb/common/file_system.hpp": "bae02764ec511ee8db6e36e8d38e3a0fbcfc8f103e452ab6194d159eb92bfaa6",
+      "src/optimizer/cbo/memo.cpp": "b6c530c66c0affb617c126f8b7a5db20a14dc9918879349a18f8a979824c1826",
+      "src/optimizer/cbo/native_rule_fragment.cpp": "76efcd6f3c8dfff3674520f926f033ec8bf990e6ed2132eb38c000dae6440c59",
+      "test/rocksdb/CMakeLists.txt": "7b59fcacf5cde066270a8c6735854cde2de3ad67c0552936651fbb777ce656eb",
+      "test/rocksdb/test_base_scale.cpp": "c87eacec9e4e4b135af82e6b24f9eb927a3bb262515bcf9ed69ab353310e0d5a",
+      "test/rocksdb/test_delta_transaction.cpp": "1a06abc4e6928533afaddaa2d088c21fe73aa86a5cef913b2198037790adea93",
+      "test/rocksdb/test_native_resources.cpp": "99a885eff4383515969006fd8ec3f179c953ee59aa6420423bffa17bcb0d0857",
+      "test/rocksdb/test_wal_faults.cpp": "ca29c2c8376f080a4445d651c334fae0f729aa8b4d4d26bc2693b85d4ee365a3",
+      "test/sql/rocksdb/attach.test": "9ccf6c32375f58a620b4ece54b9b129ba3b16ac22b413be653615e0b4d073073",
+      "test/sql/rocksdb/base_node_policy.test": "13c321273f4be6418dfee8e45cb8803d2e0e19a69e55fde58756b22b16aa36d0",
+      "test/sql/rocksdb/base_policy.test": "d6132de3955940c57fcf9d290cf695214953beef7d39bbcd454fcd646907cc24",
+      "test/sql/rocksdb/ddl.test": "3b6793ad84bfe0e36fe42715c8c0233499239123b2e8446cc287752f771e8832",
+      "test/sql/rocksdb/dml.test": "1b9ca50a2bf553d4a80c6e0c6395591f1cb1ca61190882fc945caad00fecfbbf",
+      "test/sql/rocksdb/predicates.test": "194bffbe027bcc4cbd7e4c574615228707d8ed32d486a0aaa85e48a7f9c5b45b",
+      "test/sql/rocksdb/readonly.test": "cf9b33e1f124bf1eff43c6d87e9ba4e4f17e82ff1d24bf17e8bc221ef9e2dd2d",
+      "test/sql/rocksdb/rowgroups.test": "206ab0ffb68799d3403aba202a37d39588958edcb343387b85c8a9b33a4c9762",
+      "test/sql/rocksdb/scan.test": "6d674ba575be0b05ad248f26c8b02ff81eb0216fc707be884f593af953e109a0",
+      "test/sql/rocksdb/transactions.test": "f31051d71155d4839772d20b5eec33ead4745d7557b04ddcf3805727e9a335be",
+      "test/sql/rocksdb/upsert.test": "28aa5809a578385a131c28c53c843d5b94998bdd34201494e777f246b6089688"
+    }
+  },
+  "format": "Changed C++ ranges fixed; repository Black settings line-length 120 and skip-string-normalization. Unrelated formatting restored with AST equality; no runtime change",
+  "remaining": [
+    "Automatic-worker process termination under combined pressure remains separate from this explicit-maintenance process control",
+    "Optional file-count scope awaits prior user clarification; default disabled",
+    "One justified current-production storage-domain combination regression and larger scale/resource acceptance remain active"
+  ]
+}
