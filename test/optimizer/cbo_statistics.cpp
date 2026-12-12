@@ -1081,6 +1081,65 @@ TEST_CASE("CBO cost statistics derive each fixed current and baseline selection"
 	con.Rollback();
 }
 
+TEST_CASE("CBO reused costing statistics validate both frozen frame identities",
+          "[cbo][cbo_cost_statistics][cbo_reused_statistics_identity]") {
+	const bool baseline = GENERATE(false, true);
+	const idx_t field = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3), idx_t(4), idx_t(5));
+	CAPTURE(baseline, field);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cbo_reused_stats AS SELECT i::INTEGER k FROM range(100) t(i)"));
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(BindStatisticsQuery(con, "SELECT k FROM cbo_reused_stats"));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto parent = StatisticsParent(memo, provider, budget, memo.GetRepresentativeExpressionId(root), 10);
+	parent.DeriveStatistics(memo, provider, budget);
+	auto current = parent.statistics;
+	auto unpruned = parent.baseline_statistics;
+	auto &slot = baseline ? parent.baseline_statistics : parent.statistics;
+	auto saved = slot;
+	auto version = saved->version;
+	auto group = saved->group;
+	switch (field) {
+	case 0:
+		version.session++;
+		break;
+	case 1:
+		version.transaction++;
+		break;
+	case 2:
+		version.query++;
+		break;
+	case 3:
+		version.parameters++;
+		break;
+	case 4:
+		version.memo++;
+		break;
+	case 5:
+		group = parent.children[0]->key.group;
+		REQUIRE(group != parent.key.group);
+		break;
+	}
+	auto source = field == 5 ? provider.GetGroupStatisticsSnapshot(group) : saved;
+	auto invalid = make_shared_ptr<const NativeStatisticsSnapshot>(version, group, source->CopyStatistics(budget),
+	                                                               budget, source->group_version, source->dependencies);
+	REQUIRE(invalid->HasCurrentGroup(memo, budget));
+	slot = invalid;
+	CHECK_THROWS_MATCHES(parent.DeriveStatistics(memo, provider, budget), std::exception,
+	                     ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("statistics")));
+	CHECK(slot == invalid);
+	slot = saved;
+	REQUIRE_NOTHROW(parent.DeriveStatistics(memo, provider, budget));
+	CHECK(parent.statistics == current);
+	CHECK(parent.baseline_statistics == unpruned);
+	CHECK(parent.statistics->estimated_rows == 10);
+	CHECK(parent.baseline_statistics->estimated_rows == 100);
+	con.Rollback();
+}
+
 TEST_CASE("CBO failed plan statistics never publish a partial pair", "[cbo][cbo_cost_statistics]") {
 	DuckDB db(nullptr);
 	Connection con(db);

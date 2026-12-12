@@ -1,0 +1,23 @@
+{
+  "base": "5eb8c6112a4f04ab9c7fa67e055b5f58528b5c37",
+  "scope": "Reject foreign/stale/wrong-group current or baseline frames on CostContext reuse while preserving valid frame pointers and selected estimates; full priorities1\u20136 remain open",
+  "red": "12 failures,current/baseline \u00d7 session/transaction/query/parameters/memo/group; every corrupted frame still has current group provenance",
+  "green": {
+    "focused_pass": 48,
+    "focused_fail": 0,
+    "focused_skip": 0,
+    "cbo_pass": 765,
+    "cbo_fail": 1,
+    "cbo_skip": 0,
+    "cbo_seconds": 170
+  },
+  "remaining_failure": "original Q16 budget300000 and both pruning modes; original DISTINCT431/AVG38 and unexecuted suffixes remain open, not rerun this slice",
+  "stable_inputs": {
+    "sources": 20537,
+    "runtime": 10,
+    "references": 3,
+    "original_work_files": 290
+  },
+  "build": "guarded six runtime target rebuild,j1,2CPU; testsworker1/maxthreads2/retry0,thermal89,no sanitizer",
+  "limits": "mixed worktree, no independent submitted-tree or whole-goal review; no cost/budget/statistics algorithm changes or performance claim"
+}
