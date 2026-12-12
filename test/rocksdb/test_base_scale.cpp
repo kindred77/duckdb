@@ -1,9 +1,12 @@
 #include "storage_test_helpers.hpp"
+#include "bound_file_system.hpp"
 #include "duckdb/rocksdb/native_delta_options.hpp"
 #include "../../extension/rocksdb/storage/base_maintenance.hpp"
 #include "../../extension/rocksdb/storage/host_native_resources.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/common/local_file_system.hpp"
+#include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
 #include "duckdb/common/string_util.hpp"
 #include <thread>
 
@@ -311,4 +314,276 @@ TEST_CASE("GiB Base packing retains long snapshots and rewrites only one shared 
 	native.reset();
 	REQUIRE(authority->workspaceMemoryBytes() == 0);
 	report("closed", rows, reclaimed);
+}
+
+namespace {
+class LayoutWorkFileSystem final : public LocalFileSystem {
+public:
+	void Read(FileHandle &handle, void *buffer, int64_t bytes, idx_t offset) override {
+		LocalFileSystem::Read(handle, buffer, bytes, offset);
+		if (StringUtil::Replace(handle.GetPath(), "\\", "/").find("/base/") != string::npos) {
+			read_bytes += uint64_t(bytes);
+			++reads;
+		}
+	}
+	void Write(FileHandle &handle, void *buffer, int64_t bytes, idx_t offset) override {
+		LocalFileSystem::Write(handle, buffer, bytes, offset);
+		if (StringUtil::Replace(handle.GetPath(), "\\", "/").find("/base/") != string::npos) {
+			write_bytes += uint64_t(bytes);
+			++writes;
+		}
+	}
+	uint64_t read_bytes = 0, write_bytes = 0, reads = 0, writes = 0;
+};
+string LayoutValue(idx_t key) {
+	auto value = std::to_string(key);
+	value.resize(64, 'x');
+	return value;
+}
+struct LayoutRecords {
+	uint64_t count = 0, bytes = 0;
+};
+LayoutRecords InspectLayoutRecords(FileSystem &fs, BufferManager &manager, const string &root,
+                                   const StorageOptions &options, const NativeDeltaOptions &backend) {
+	auto core = make_shared_ptr<domain_detail::DomainCore>(fs, manager, root, 1, options, backend);
+	LayoutRecords result;
+	auto cursor = core->NewIterator(rocksdb::ReadOptions {});
+	for (cursor->SeekToFirst(); cursor->Valid(); cursor->Next()) {
+		++result.count;
+		result.bytes += cursor->key().size() + cursor->value().size();
+	}
+	REQUIRE(cursor->status().ok());
+	return result;
+}
+ScanReadMetrics ScanLayoutRows(StorageSnapshot &view, TableId table, idx_t rows, bool updated, bool deleted = false) {
+	uint64_t seen = 0, sum = 0;
+	vector<uint8_t> present(rows, 0);
+	ScanReadPlan plan;
+	plan.output_columns = {1, 2};
+	plan.batch_rows = 2048;
+	plan.collect_metrics = true;
+	auto cursor = view.OpenColumnScan(table, 1, plan);
+	while (auto batch = cursor->Next()) {
+		auto keys = batch->data.data[0].Values<int64_t>();
+		auto values = batch->data.data[1].Values<string_t>();
+		for (auto entry : keys) {
+			const auto key = entry.GetValue();
+			const auto index = entry.GetIndex();
+			if (key < 0 || uint64_t(key) >= rows || (deleted && key == 1) || present[key] || !values[index].IsValid() ||
+			    values[index].GetValue().GetString() !=
+			        (updated && key == 0 ? string("layout-updated") : LayoutValue(idx_t(key)))) {
+				throw InvalidInputException("Layout comparison row mismatch at key %lld", key);
+			}
+			present[key] = 1;
+			++seen;
+			sum += uint64_t(key);
+		}
+	}
+	REQUIRE(seen == rows - idx_t(deleted));
+	REQUIRE(sum == uint64_t(rows) * (rows - 1) / 2 - uint64_t(deleted));
+	REQUIRE(cursor->metrics());
+	REQUIRE(cursor->metrics()->returned_rows == seen);
+	return *cursor->metrics();
+}
+} // namespace
+
+TEST_CASE("Base layout comparison measures packing fold rewrite and partial-file retention",
+          "[.][rocks_base_layout_comparison]") {
+	const bool packed = GENERATE(false, true);
+	CAPTURE(packed);
+	constexpr idx_t rows = 4 * 524288, commit_rows = 8192;
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB host(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &host_fs = FileSystem::GetFileSystem(*host.instance);
+	LayoutWorkFileSystem local;
+	BoundFileSystem fs(local, host.instance->GetContext());
+	auto authority = std::make_shared<domain_detail::HostNativeAdmission>(manager);
+	auto created = migration::NativeResources::Create(authority);
+	REQUIRE(created.ok());
+	auto native = std::move(created.value());
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.base.compress_pages = false;
+	const auto root = TestCreatePath("base-layout-comparison-" + std::to_string(packed));
+	auto domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+	TableId table;
+	{
+		auto create = domain->Begin();
+		create->BeginStatement();
+		table = create->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::VARCHAR, false}}, 1, {1}});
+		create->FinishStatement();
+		REQUIRE(test_support::Commit(*create).state == CommitState::COMMITTED);
+	}
+	REQUIRE(local.write_bytes == 0);
+	const auto proof_path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
+	unique_ptr<FileHandle> proof;
+	if (!proof_path.empty()) {
+		proof = host_fs.OpenFile(proof_path + ".comparison.csv",
+		                         packed ? FileFlags::FILE_FLAGS_WRITE
+		                                : FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	}
+	auto report = [&](const string &phase, const ScaleFiles &files, const ScanReadMetrics &work = {},
+	                  LayoutRecords records = {}) {
+		if (!proof) {
+			return;
+		}
+		if (!proof->GetFileSize()) {
+			auto header =
+			    string("packed,phase,files,retired,bytes,live_bytes,base_reads,base_read_bytes,base_writes,"
+			           "base_write_bytes,payload_read_bytes,pages_decoded,delta_pages_decoded,delta_encoded_read_bytes,"
+			           "rocks_records,rocks_encoded_bytes,host_used,native_host_peak,native_write_peak\n");
+			host_fs.Write(*proof, header.data(), header.size(), 0);
+		}
+		auto text = std::to_string(packed) + "," + phase;
+		for (auto value : {uint64_t(files.files), uint64_t(files.retired), files.bytes, files.live_bytes, local.reads,
+		                   local.read_bytes, local.writes, local.write_bytes, work.base_bytes, work.base_pages_decoded,
+		                   work.delta_pages_decoded, work.delta_bytes, records.count, records.bytes,
+		                   uint64_t(manager.GetUsedMemory()), authority->peakWorkspaceMemoryBytes(),
+		                   native->stats().write_headroom_peak_bytes}) {
+			text += "," + std::to_string(value);
+		}
+		text += "\n";
+		host_fs.Write(*proof, text.data(), text.size(), idx_t(proof->GetFileSize()));
+		proof->Sync();
+	};
+	for (idx_t first = 0; first < rows; first += commit_rows) {
+		auto insert = domain->Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		data.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR}, commit_rows);
+		{
+			auto keys = FlatVector::Writer<int64_t>(data.data[0], commit_rows);
+			auto values = FlatVector::Writer<string_t>(data.data[1], commit_rows);
+			for (idx_t index = first; index < first + commit_rows; ++index) {
+				keys.WriteValue(int64_t(index));
+				values.WriteValue(string_t(LayoutValue(index)));
+			}
+		}
+		insert->Stage(table, 1, MutationKind::INSERT, data, test_support::BOTH);
+		insert->FinishStatement();
+		REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+	}
+	const auto groups = domain->CaptureSnapshot()->RowGroups(table, 1);
+	REQUIRE(groups.size() == 4);
+	if (packed) {
+		test_support::FlushBase(*domain, table);
+	} else {
+		for (auto group : groups) {
+			test_support::FlushBase(*domain, table, 1, group);
+		}
+	}
+	REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes() == 0);
+	domain.reset();
+	const auto records = InspectLayoutRecords(fs, manager, root, options, backend);
+	domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+	auto original = domain->CaptureSnapshot();
+	const auto initial = InspectScaleFiles(*original, fs, root);
+	REQUIRE(initial.files == (packed ? 1 : 4));
+	REQUIRE(initial.retired == 0);
+	REQUIRE(local.writes > 0);
+	REQUIRE(local.write_bytes == initial.bytes);
+	const auto source = original->BaseFiles(table, 1, groups.front()).at(0);
+	report("landed", initial, {}, records);
+	for (uint8_t pass = 0; pass < 3; ++pass) {
+		const auto work = ScanLayoutRows(*original, table, rows, false);
+		report(pass == 0 ? "warm" : pass == 1 ? "scan1" : "scan2", initial, work);
+	}
+	{
+		auto change = domain->Begin();
+		change->BeginStatement();
+		const auto updated = original->Lookup(table, 1, EncodePrimaryKey(int64_t(0))).value();
+		DataChunk value;
+		value.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR}, 1);
+		FlatVector::Writer<string_t>(value.data[0], 1).WriteValue(string_t("layout-updated"));
+		change->Stage(table, 1, MutationKind::UPDATE, value, test_support::VALUE_ONLY, {&updated, 1});
+		change->FinishStatement();
+		REQUIRE(test_support::Commit(*change).state == CommitState::COMMITTED);
+	}
+	{
+		auto view = domain->CaptureSnapshot();
+		report("mutated", InspectScaleFiles(*view, fs, root), ScanLayoutRows(*view, table, rows, true));
+	}
+	{
+		auto fold = domain->Begin();
+		fold->BeginStatement();
+		const auto result = fold->StageCompaction(table, 1, groups.front());
+		REQUIRE(result.column_folds == 1);
+		fold->FinishStatement();
+		REQUIRE(test_support::Commit(*fold).state == CommitState::COMMITTED);
+	}
+	{
+		auto view = domain->CaptureSnapshot();
+		REQUIRE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(0)))->location.row_group_id == groups.front());
+		report("folded", InspectScaleFiles(*view, fs, root), ScanLayoutRows(*view, table, rows, true));
+	}
+	{
+		auto change = domain->Begin();
+		change->BeginStatement();
+		const auto removed = domain->CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1))).value();
+		DataChunk empty;
+		change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&removed, 1});
+		change->FinishStatement();
+		REQUIRE(test_support::Commit(*change).state == CommitState::COMMITTED);
+	}
+	{
+		auto rewrite = domain->Begin();
+		rewrite->BeginStatement();
+		const auto result =
+		    rewrite->StageCompaction(table, 1, groups.front(), CompactionOptions {CompactionMode::kRewriteRows});
+		REQUIRE(result.row_rewrites == 1);
+		REQUIRE(result.input_rows == 524288);
+		REQUIRE(result.output_rows == 524287);
+		rewrite->FinishStatement();
+		REQUIRE(test_support::Commit(*rewrite).state == CommitState::COMMITTED);
+	}
+	{
+		auto current = domain->CaptureSnapshot();
+		REQUIRE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(0)))->location.row_group_id != groups.front());
+		report("rewritten", InspectScaleFiles(*current, fs, root), ScanLayoutRows(*current, table, rows, true, true));
+		if (packed) {
+			const auto fragmentation = current->GetBaseFileFragmentation(source, 1);
+			REQUIRE(fragmentation.live_groups == 3);
+			REQUIRE(fragmentation.dead_bytes > 0);
+			REQUIRE(fragmentation.dead_bytes < options.base_storage.fragmentation_min_bytes);
+		}
+	}
+	REQUIRE(original->Read(table, 1, groups.front(), 0, 2, test_support::BOTH).data.size() == 2);
+	for (idx_t step = 0; step < 16; ++step) {
+		domain->Reclaim(1);
+	}
+	REQUIRE(fs.FileExists(fs.JoinPath(root, source.relative_locator)));
+	report("old_snapshot_gc", InspectScaleFiles(*domain->CaptureSnapshot(), fs, root));
+	original.reset();
+	for (idx_t step = 0; step < 16; ++step) {
+		domain->Reclaim(1);
+	}
+	const auto reclaimed = InspectScaleFiles(*domain->CaptureSnapshot(), fs, root);
+	REQUIRE(reclaimed.retired == 0);
+	REQUIRE(reclaimed.files == (packed ? 2 : 4));
+	REQUIRE(fs.FileExists(fs.JoinPath(root, source.relative_locator)) == packed);
+	domain.reset();
+	const auto final_records = InspectLayoutRecords(fs, manager, root, options, backend);
+	report("reclaimed", reclaimed, {}, final_records);
+	domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+	{
+		auto view = domain->CaptureSnapshot();
+		REQUIRE_FALSE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(1))));
+		const auto target = view->Lookup(table, 1, EncodePrimaryKey(int64_t(0))).value();
+		const auto batch =
+		    view->Read(table, 1, target.location.row_group_id, target.location.ordinal, 1, test_support::BOTH);
+		REQUIRE(batch.data.GetValue(1, 0).GetValue<string>() == "layout-updated");
+		REQUIRE(batch.metrics.delta_records == 0);
+	}
+	domain.reset();
+	REQUIRE(native->stats().active_merges == 0);
+	REQUIRE(native->stats().active_iterators == 0);
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+	REQUIRE(native->pending_node_bytes() == 0);
+	backend.native_resources.reset();
+	native.reset();
+	REQUIRE(authority->workspaceMemoryBytes() == 0);
 }
