@@ -1,0 +1,226 @@
+{
+  "date": "2026-12-13",
+  "base_commit": "8bad1b3a6b8dbd2e1fda342f8e38db765a0a8da3",
+  "status": "Actual default8GiB contract evidence complete across immutable failed-fixture prefix and retained-data GC/reopen continuation; no rewritten all-green full-run claim",
+  "default_options_unchanged": true,
+  "fixture": {
+    "row_bytes": 1048576,
+    "preflight_rows": 128,
+    "tablets": 10,
+    "writer_tablets": 9,
+    "default_rg_rows": 524288,
+    "node_soft_hard_resume": [
+      4294967296,
+      8589934592,
+      2147483648
+    ],
+    "tablet_soft_hard_resume": [
+      536870912,
+      1073741824,
+      268435456
+    ],
+    "original_compression": true,
+    "same_original_host_native_owner": true
+  },
+  "preflight": {
+    "first": "FAIL empty targets fixture assumption; Base landing had succeeded",
+    "corrected": {
+      "passed": 1,
+      "skipped": 0,
+      "seconds": 3,
+      "checks": "128original atomic commits, byte sealed RG, pending0, old/current full values and all PK point reads"
+    }
+  },
+  "capacity_red": {
+    "passed": 0,
+    "failed": 1,
+    "skipped": 0,
+    "seconds": 221,
+    "hard_wait": {
+      "phase": "hard_wait",
+      "elapsed_ms": "184501",
+      "committed": "8189",
+      "rejected": "0",
+      "native_refusals": "0",
+      "pending": "8589033180",
+      "host_used": "1417437684",
+      "native_host_peak": "1375737028",
+      "base_files": "2",
+      "base_bytes": "551492",
+      "wal_bytes": "2109108",
+      "sst_bytes": "50407202"
+    },
+    "hard_wait_no_new_commits_no_new_native_write_attempts_next_pk_absent": true,
+    "failure": "Pending tablet byte counter underflow after first maintenance publication",
+    "incomplete": [
+      "resume hysteresis",
+      "tail drain",
+      "peak old snapshot complete data",
+      "complete reopen and host return"
+    ],
+    "frozen_inputs": 173,
+    "inputs_unchanged": true,
+    "memory_samples": 365,
+    "memory_peaks": {
+      "working_set": 196304896,
+      "peak_working_set": 202817536,
+      "private_bytes": 176857088,
+      "peak_pagefile": 183013376
+    }
+  },
+  "small_red": {
+    "run": "pending_table_rebase_red",
+    "seconds": 0.076,
+    "actual_table_pending": 0,
+    "expected": 146,
+    "global_and_tablet_totals_correct": true
+  },
+  "root_cause": "Protected maintenance skipped unrelated table write_version changes but PendingByteUpdates still published table aggregate as snapshot absolute value, overwriting other tablet growth. Reuse current original gate and fixed-width prepared publication stamps to rebase same-table pending delta in the original WAL batch. No new count authority or persistent format.",
+  "artifacts": "artifacts/pending_default_capacity/",
+  "remaining": [
+    "overall migration source/evidence reconciliation (including original facts/ANALYZE consumers); default8GiB contract evidence complete"
+  ],
+  "correction": {
+    "production_files": [
+      "extension/rocksdb/storage/prepared_batch.hpp",
+      "extension/rocksdb/storage/storage_domain.cpp"
+    ],
+    "mechanism": "Protected single-table maintenance refreshes current table pending total under original commit gate using original per-batch added/removed deltas; one fixed-width publication stamp in same original Native WAL batch; original schema/RG/manifest guards retained",
+    "no_new_persistent_format_authority_or_budget": true,
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 56.97416489990428
+    },
+    "direct": {
+      "passed": 5,
+      "skipped": 0,
+      "seconds": 21,
+      "includes_two_delta_directions": true
+    },
+    "adjacent": {
+      "passed": 78,
+      "skipped": 0,
+      "seconds": 94,
+      "cpp": 67,
+      "sql": 11,
+      "frozen_inputs": 174,
+      "inputs_unchanged": true
+    },
+    "source_review": "Only protected table aggregate can skip original ordinary write-version conflict; its arithmetic now follows current persisted table total, like existing catalog total. Sole protected table and unchanged definition validated at Prepare. Extra stamp accounted in original bounded prepared metadata; no extra write/lock order."
+  },
+  "diagnostic_interrupted_epoch": {
+    "run": "pending_default_capacity_green",
+    "seconds": 160,
+    "last_logical_pending": 6184313634,
+    "frozen_inputs": 173,
+    "inputs_unchanged": true,
+    "cause": "report callback reopened a just-enumerated SST; Windows deletion/sharing race caused Access Denied. No business data operation failed here.",
+    "correction": "Reuse existing extended directory listing metadata file_size; do not open SSTs. Production code unchanged. Strengthen table/tablet total checks in actual capacity case."
+  },
+  "capacity_corrected_prefix": {
+    "run": "pending_default_capacity_final",
+    "full_run_state": "FAIL fixture Reclaim65536 exceeds original metadata batch bound4096; no process was killed, it had already finished when stop identity was checked",
+    "seconds": 364,
+    "actual_hard_resume_drain_and_old_current_data_oracles_passed": true,
+    "peak_catalog_table_tablet_totals_agree": true,
+    "old_table_pending_stayed_at_peak_after_landing": true,
+    "events": {
+      "hard_wait": {
+        "phase": "hard_wait",
+        "elapsed_ms": "211997",
+        "committed": "8189",
+        "rejected": "0",
+        "native_refusals": "0",
+        "pending": "8589033180",
+        "host_used": "1417437684",
+        "native_host_peak": "1375737028",
+        "base_files": "2",
+        "base_bytes": "551492",
+        "wal_bytes": "2109108",
+        "sst_bytes": "36648785"
+      },
+      "resumed": {
+        "phase": "resumed",
+        "elapsed_ms": "257128",
+        "committed": "8192",
+        "rejected": "8",
+        "native_refusals": "0",
+        "pending": "1910771484",
+        "host_used": "1363281108",
+        "native_host_peak": "1375737028",
+        "base_files": "9",
+        "base_bytes": "27989559",
+        "wal_bytes": "2101626",
+        "sst_bytes": "37459050"
+      },
+      "verify": {
+        "phase": "verify",
+        "elapsed_ms": "297239",
+        "committed": "8192",
+        "rejected": "8",
+        "native_refusals": "0",
+        "pending": "0",
+        "host_used": "1363150020",
+        "native_host_peak": "1375737028",
+        "base_files": "13",
+        "base_bytes": "35836927",
+        "wal_bytes": "2362608",
+        "sst_bytes": "38733327"
+      }
+    },
+    "committed": 8192,
+    "known_rejected": 8,
+    "native_refusals": 0,
+    "missing": [
+      "valid bounded reclamation",
+      "reopen full data and all counters",
+      "explicit final Native/host return assertions"
+    ],
+    "frozen_inputs": 173,
+    "inputs_unchanged": true,
+    "memory_samples": 608,
+    "memory_peaks": {
+      "working_set": 200232960,
+      "peak_working_set": 202764288,
+      "private_bytes": 181800960,
+      "peak_pagefile": 182865920
+    },
+    "resume_strategy": "Original exact retained fixture catalog/base/Native data remains under private unittest temp root. Verify13Base files/35836927bytes against terminal proof, preserve hashes, use same fixture helper with explicit retained-root/row-count and original default reclamation to finish remaining checks; no reinserting8GiB, no rewrite of failed full result."
+  },
+  "continuation": {
+    "run": "pending_capacity_resume_result",
+    "passed": 1,
+    "skipped": 0,
+    "seconds": 26,
+    "retained_fixture": "D:\\mywork\\projects\\cpp\\duckdb\\duckdb_unittest_tempdir\\3470323b-da14-45d1-b7ef-467a6ae295dd\\Actual_default_eight_GiB_pending_capacity_retains_hard_wait_recovery_and_snapshot_data\\pending-default-eight-gib",
+    "committed_writer_rows": 8192,
+    "preflight_and_sentinel_rows": 129,
+    "total_exact_rows": 8321,
+    "same_production_source_runtime_as_capacity_prefix": true,
+    "allowed_test_only_changed_paths": [
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension",
+      "test/rocksdb/test_wal_faults.cpp"
+    ],
+    "frozen_inputs": 173,
+    "inputs_unchanged": true,
+    "base_files_before": 13,
+    "base_files_after": 13,
+    "surviving_base_bytes_hashes_unchanged": true,
+    "checks": [
+      "original default bounded reclamation",
+      "close and reopen original retained catalog",
+      "all8321rows full ordered values and every PK point-read",
+      "catalog/table/all10tablet pending totals zero",
+      "Native merges/iterators/write headroom zero",
+      "host BufferManager accounting back to baseline"
+    ],
+    "scope_limit": "New host/domain owner validates reopen and final accounting; original long prefix retains its fixture FAIL result. No re-ingestion, no TB or physical8GiB claim."
+  },
+  "final_controls": {
+    "passed": 2,
+    "skipped": 0,
+    "seconds": 3,
+    "scope": "current helper default branch and two-direction table pending regression"
+  },
+  "self_review": "Original gate arithmetic and fixed-width stamp retain same Native atomic batch, all schema/source/manifest guards and budget. Original default Reclaim64 restored; same helper offers explicit retained fixture continuation. Existing extended directory enumeration avoids SST reopen races. Three changed C++ files formatting dry-run and git diff --check PASS."
+}

@@ -4286,3 +4286,409 @@ TEST_CASE("Maintenance ownership can make progress when the existing pressure re
 	REQUIRE(core->maintenance_scopes.empty());
 	REQUIRE(manager.GetUsedMemory() == occupied);
 }
+
+namespace {
+void VerifyDefaultPendingCapacity(bool capacity, const string &retained_root = {}, uint64_t retained_rows = 0) {
+	constexpr idx_t payload_bytes = 1ULL << 20;
+	constexpr idx_t preflight_rows = 128;
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB host(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	const auto baseline = manager.GetUsedMemory();
+	const auto root = retained_root.empty()
+	                      ? TestCreatePath(capacity ? "pending-default-eight-gib" : "pending-wide-preflight")
+	                      : retained_root;
+	auto fault = std::make_shared<WalFault>();
+	CheckpointLocalFileSystem local(root, fault);
+	BoundFileSystem fs(local, host.instance->GetContext());
+	auto authority = std::make_shared<domain_detail::HostNativeAdmission>(manager);
+	auto created = migration::NativeResources::Create(authority);
+	REQUIRE(created.ok());
+	auto native = std::move(created.value());
+	REQUIRE(native->pending_node_hard_bytes() == 8ULL << 30);
+	REQUIRE(native->pending_tablet_hard_bytes() == 1ULL << 30);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	REQUIRE(options.rowgroup_max_rows == 524288);
+	auto domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+	TableId table;
+	if (retained_root.empty()) {
+		auto create = domain->Begin();
+		create->BeginStatement();
+		table = create->CreateTable(
+		    {{{1, LogicalType::BIGINT, false}, {2, LogicalType::VARCHAR, false}}, 1, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}});
+		create->FinishStatement();
+		REQUIRE(Commit(*create).state == CommitState::COMMITTED);
+	} else {
+		const auto tables = domain->CaptureSnapshot()->Tables();
+		REQUIRE(tables.size() == 1);
+		table = tables.front();
+	}
+	const auto value = [&](int64_t key) {
+		string result(payload_bytes, char('a' + uint64_t(key + 10000) % 26));
+		const auto prefix = std::to_string(key) + ":";
+		result.replace(0, prefix.size(), prefix);
+		return result;
+	};
+	const auto stage = [&](StorageTransaction &transaction, TabletId tablet, int64_t key) {
+		DataChunk input;
+		input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR}, 1);
+		FlatVector::Writer<int64_t>(input.data[0], 1).WriteValue(key);
+		const auto text = value(key);
+		FlatVector::Writer<string_t>(input.data[1], 1).WriteValue(string_t(text));
+		transaction.BeginStatement();
+		transaction.Stage(table, tablet, MutationKind::INSERT, input, BOTH);
+		transaction.FinishStatement();
+	};
+	unique_ptr<StorageSnapshot> pending_preflight;
+	if (retained_root.empty()) {
+		for (idx_t row = 0; row < preflight_rows; ++row) {
+			auto insert = domain->Begin();
+			stage(*insert, 1, -int64_t(row) - 1);
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		pending_preflight = domain->CaptureSnapshot();
+		FlushBase(*domain, table);
+		REQUIRE(native->pending_node_bytes() == 0);
+	}
+
+	const auto verify = [&](StorageSnapshot &view, uint64_t rows, bool sentinel) {
+		uint64_t seen = 0;
+		for (TabletId tablet = 1; tablet <= 10; ++tablet) {
+			ScanReadPlan plan;
+			plan.batch_rows = 1;
+			auto scan = view.OpenColumnScan(table, tablet, plan);
+			uint64_t tablet_seen = 0;
+			while (auto batch = scan->Next()) {
+				REQUIRE(batch->data.size() == 1);
+				const auto key = batch->data.GetValue(0, 0).GetValue<int64_t>();
+				if (tablet == 1) {
+					REQUIRE(((key < 0 && key >= -int64_t(preflight_rows)) || (sentinel && key == 0)));
+				} else {
+					REQUIRE(key >= 1);
+					REQUIRE(uint64_t(key) <= rows);
+					REQUIRE(TabletId((key - 1) % 9 + 2) == tablet);
+				}
+				REQUIRE(batch->data.GetValue(1, 0).GetValue<string>() == value(key));
+				const auto target = view.Lookup(table, tablet, EncodePrimaryKey(key));
+				REQUIRE(target);
+				auto point = view.Read(table, tablet, target->location.row_group_id, target->location.ordinal, 1, BOTH);
+				REQUIRE(point.data.GetValue(0, 0).GetValue<int64_t>() == key);
+				REQUIRE(point.data.GetValue(1, 0).GetValue<string>() == value(key));
+				const auto expected_key = tablet == 1 ? (tablet_seen < preflight_rows ? -int64_t(tablet_seen) - 1 : 0)
+				                                      : int64_t(tablet_seen * 9 + tablet - 1);
+				REQUIRE(key == expected_key);
+				++tablet_seen;
+				++seen;
+			}
+			const auto expected =
+			    tablet == 1 ? preflight_rows + idx_t(sentinel) : rows / 9 + idx_t(tablet - 2 < rows % 9);
+			REQUIRE(tablet_seen == expected);
+		}
+		REQUIRE(seen == preflight_rows + idx_t(sentinel) + rows);
+	};
+	if (!retained_root.empty()) {
+		REQUIRE(retained_rows > 0);
+		REQUIRE(retained_rows <= 11000);
+		REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes() == 0);
+		REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes(table) == 0);
+		domain->Reclaim();
+		domain.reset();
+		domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+		verify(*domain->CaptureSnapshot(), retained_rows, true);
+		REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes() == 0);
+		REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes(table) == 0);
+		for (TabletId tablet = 1; tablet <= 10; ++tablet) {
+			REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes(table, tablet) == 0);
+		}
+		REQUIRE(native->stats().active_merges == 0);
+		REQUIRE(native->stats().active_iterators == 0);
+		REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+		domain.reset();
+		backend.native_resources.reset();
+		native.reset();
+		REQUIRE(manager.GetUsedMemory() == baseline);
+		return;
+	}
+	verify(*pending_preflight, 0, false);
+	verify(*domain->CaptureSnapshot(), 0, false);
+	pending_preflight.reset();
+	const auto inspect_files = [&] {
+		std::array<uint64_t, 4> totals {};
+		for (const auto &directory : {string("base"), string("delta")}) {
+			const auto path = fs.JoinPath(root, directory);
+			REQUIRE(fs.ListFiles(path, [&](OpenFileInfo &info) {
+				const auto &name = info.path;
+				if (FileSystem::IsDirectory(info) ||
+				    !(StringUtil::EndsWith(name, ".yhb") || StringUtil::EndsWith(name, ".log") ||
+				      StringUtil::EndsWith(name, ".sst"))) {
+					return;
+				}
+				idx_t bytes = 0;
+				REQUIRE(info.extended_info);
+				REQUIRE(info.extended_info->TryGetOption<idx_t>("file_size", bytes));
+				if (StringUtil::EndsWith(name, ".yhb")) {
+					++totals[0];
+					totals[1] += bytes;
+				} else {
+					totals[StringUtil::EndsWith(name, ".log") ? 2 : 3] += bytes;
+				}
+			}));
+		}
+		return totals;
+	};
+	REQUIRE(inspect_files()[0] > 0);
+	if (!capacity) {
+		return;
+	}
+	{
+		auto insert = domain->Begin();
+		stage(*insert, 1, 0);
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	fault->mode = FaultMode::PAUSE_BEFORE_BASE_PAYLOAD_WRITE;
+	local.armed = true;
+	auto runtime = std::make_shared<BaseMaintenance>(*host.instance, native);
+	auto registration = runtime->Register(domain);
+	std::jthread writer;
+	struct Cleanup {
+		std::jthread &writer;
+		std::shared_ptr<WalFault> fault;
+		~Cleanup() {
+			writer.request_stop();
+			fault->mode = FaultMode::NONE;
+			fault->Release();
+			if (writer.joinable()) {
+				writer.join();
+			}
+		}
+	};
+
+	const auto started = std::chrono::steady_clock::now();
+	const auto deadline = started + std::chrono::minutes(8);
+	std::atomic<uint64_t> committed {0}, rejected {0}, native_refusals {0}, target {UINT64_MAX};
+	std::atomic<uint64_t> resumed_pending {UINT64_MAX};
+	std::atomic<bool> released {false}, failed {false}, done {false};
+	std::exception_ptr error;
+	const auto proof_name = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
+	unique_ptr<FileHandle> proof;
+	if (!proof_name.empty()) {
+		proof = fs.OpenFile(proof_name + ".capacity.csv",
+		                    FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		string header = "phase,elapsed_ms,committed,rejected,native_refusals,pending,host_used,native_host_peak,base_"
+		                "files,base_bytes,wal_bytes,sst_bytes\n";
+		fs.Write(*proof, header.data(), header.size(), 0);
+	}
+	const auto report = [&](const char *phase) {
+		if (!proof) {
+			return;
+		}
+		const auto elapsed =
+		    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+		const auto physical = inspect_files();
+		string line(phase);
+		for (auto entry : {uint64_t(elapsed), committed.load(), rejected.load(), native_refusals.load(),
+		                   native->pending_node_bytes(), uint64_t(manager.GetUsedMemory()),
+		                   authority->peakWorkspaceMemoryBytes(), physical[0], physical[1], physical[2], physical[3]}) {
+			line += "," + std::to_string(entry);
+		}
+		line += "\n";
+		fs.Write(*proof, line.data(), line.size(), idx_t(proof->GetFileSize()));
+		proof->Sync();
+	};
+	Cleanup cleanup {writer, fault};
+	{
+		std::unique_lock<std::mutex> guard(fault->pause_mutex);
+		REQUIRE(fault->pause_changed.wait_for(guard, std::chrono::seconds(45), [&] { return fault->paused; }));
+	}
+	writer = std::jthread([&](std::stop_token stop) {
+		try {
+			while (!stop.stop_requested() && committed.load() < target.load()) {
+				if (std::chrono::steady_clock::now() >= deadline || committed.load() >= 11000) {
+					throw InterruptException("Default pending capacity producer deadline");
+				}
+				const auto key = int64_t(committed.load() + 1);
+				auto insert = domain->Begin();
+				try {
+					stage(*insert, TabletId((key - 1) % 9 + 2), key);
+					auto prepared = insert->PrepareCommit();
+					const auto result = insert->Commit(*prepared, stop, [&] {
+						if (std::chrono::steady_clock::now() >= deadline) {
+							throw InterruptException("Default pending capacity commit deadline");
+						}
+					});
+					if (result.state == CommitState::UNKNOWN) {
+						throw TransactionException("Default pending capacity commit UNKNOWN");
+					}
+					if (result.state == CommitState::COMMITTED) {
+						++committed;
+						if (released.load() && resumed_pending.load() == UINT64_MAX) {
+							resumed_pending = native->pending_node_bytes();
+						}
+					} else {
+						++rejected;
+						insert->Rollback();
+					}
+				} catch (const TransactionException &ex) {
+					const string message(ex.what());
+					if (message.find("Rocks native resource backpressure") == string::npos || domain->NeedsRecovery()) {
+						throw;
+					}
+					insert->Rollback();
+					++native_refusals;
+					std::this_thread::sleep_for(std::chrono::milliseconds(10));
+				}
+			}
+		} catch (const InterruptException &) {
+			if (!stop.stop_requested()) {
+				error = std::current_exception();
+				failed = true;
+			}
+		} catch (...) {
+			error = std::current_exception();
+			failed = true;
+		}
+		done = true;
+	});
+	while (!failed.load() && !native->PendingNodeStalled() && std::chrono::steady_clock::now() < deadline) {
+		report("fill");
+		std::this_thread::sleep_for(std::chrono::seconds(1));
+	}
+	REQUIRE_FALSE(failed.load());
+	REQUIRE(native->PendingNodeStalled());
+	const auto count = committed.load(), peak = native->pending_node_bytes();
+	const auto attempts = domain->Metrics().write_attempts;
+	REQUIRE(peak < native->pending_node_hard_bytes());
+	REQUIRE(peak >= native->pending_node_hard_bytes() - 2 * payload_bytes);
+	std::this_thread::sleep_for(std::chrono::milliseconds(150));
+	REQUIRE(committed.load() == count);
+	REQUIRE(native->pending_node_bytes() == peak);
+	REQUIRE(domain->Metrics().write_attempts == attempts);
+	auto old = domain->CaptureSnapshot();
+	REQUIRE(old->GetPendingBaseBytes() == peak);
+	REQUIRE(old->GetPendingBaseBytes(table) == peak);
+	uint64_t tablet_pending = 0;
+	for (TabletId tablet = 1; tablet <= 10; ++tablet) {
+		const auto bytes = old->GetPendingBaseBytes(table, tablet);
+		REQUIRE(bytes < native->pending_tablet_hard_bytes());
+		tablet_pending += bytes;
+	}
+	REQUIRE(tablet_pending == peak);
+	REQUIRE_FALSE(old->Lookup(table, TabletId(count % 9 + 2), EncodePrimaryKey(int64_t(count + 1))));
+	report("hard_wait");
+	target = count + 3;
+	released = true;
+	fault->mode = FaultMode::NONE;
+	fault->Release();
+	while (!done.load() && std::chrono::steady_clock::now() < deadline) {
+		report("resume_wait");
+		std::this_thread::sleep_for(std::chrono::seconds(1));
+	}
+	REQUIRE(done.load());
+	writer.join();
+	if (error) {
+		std::rethrow_exception(error);
+	}
+	REQUIRE(committed.load() == target.load());
+	REQUIRE(resumed_pending.load() <= (2ULL << 30) + 2 * payload_bytes);
+	report("resumed");
+	while (native->pending_node_bytes() && std::chrono::steady_clock::now() < deadline) {
+		report("drain");
+		std::this_thread::sleep_for(std::chrono::seconds(1));
+	}
+	REQUIRE(native->pending_node_bytes() == 0);
+	registration.reset();
+	runtime.reset();
+	report("verify");
+	verify(*old, count, true);
+	verify(*domain->CaptureSnapshot(), target.load(), true);
+	REQUIRE(old->GetPendingBaseBytes(table) == peak);
+	old.reset();
+	domain->Reclaim();
+	domain.reset();
+	domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+	verify(*domain->CaptureSnapshot(), target.load(), true);
+	REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes() == 0);
+	REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes(table) == 0);
+	for (TabletId tablet = 1; tablet <= 10; ++tablet) {
+		REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes(table, tablet) == 0);
+	}
+	REQUIRE(native->stats().active_merges == 0);
+	REQUIRE(native->stats().active_iterators == 0);
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+	report("final");
+	domain.reset();
+	backend.native_resources.reset();
+	native.reset();
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
+} // namespace
+
+TEST_CASE("Default byte sealed wide rowgroups flush without raising any resource budget",
+          "[rocks_pending_wide_preflight]") {
+	VerifyDefaultPendingCapacity(false);
+}
+
+TEST_CASE("Actual default eight GiB pending capacity retains hard wait recovery and snapshot data",
+          "[.][rocks_pending_default_capacity]") {
+	VerifyDefaultPendingCapacity(true);
+}
+
+TEST_CASE("Protected tablet maintenance preserves concurrent other tablet pending totals",
+          "[rocks_pending_table_rebase]") {
+	const auto other_flush = GENERATE(false, true);
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*host.instance), manager,
+	                     TestCreatePath("pending-table-rebase-" + std::to_string(other_flush)), 1);
+	const auto table = Seed(domain, true);
+	const auto insert = [&](TabletId tablet, int64_t key) {
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{key, key * 10}});
+		transaction->Stage(table, tablet, MutationKind::INSERT, input, BOTH);
+		transaction->FinishStatement();
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	};
+	insert(1, 1);
+	if (other_flush) {
+		insert(2, 2);
+	}
+	auto maintenance = domain.BeginMaintenance(table, 1);
+	maintenance->BeginStatement();
+	maintenance->StageBaseFlush(table, 1, RowGroupId(1));
+	maintenance->FinishStatement();
+	auto prepared = maintenance->PrepareCommit();
+	if (other_flush) {
+		FlushBase(domain, table, 2);
+	} else {
+		insert(2, 2);
+	}
+	auto old = domain.CaptureSnapshot();
+	const auto before = old->GetPendingBaseBytes();
+	const auto other = old->GetPendingBaseBytes(table, 2);
+	REQUIRE((other > 0) == !other_flush);
+	REQUIRE(maintenance->Commit(*prepared).state == CommitState::COMMITTED);
+	auto current = domain.CaptureSnapshot();
+	REQUIRE(current->GetPendingBaseBytes() == other);
+	REQUIRE(current->GetPendingBaseBytes(table, 1) == 0);
+	REQUIRE(current->GetPendingBaseBytes(table, 2) == other);
+	REQUIRE(current->GetPendingBaseBytes(table) == other);
+	REQUIRE(old->GetPendingBaseBytes(table) == before);
+	FlushBase(domain, table, 2);
+	REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes(table) == 0);
+	REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes() == 0);
+}
+
+TEST_CASE("Retained default pending capacity data completes original reclamation and full reopen checks",
+          "[.][rocks_pending_capacity_reopen]") {
+	const auto root = FileSystem::GetEnvVariable("DUCKDB_ROCKS_CAPACITY_REOPEN_ROOT");
+	const auto rows = FileSystem::GetEnvVariable("DUCKDB_ROCKS_CAPACITY_REOPEN_ROWS");
+	REQUIRE_FALSE(root.empty());
+	REQUIRE_FALSE(rows.empty());
+	VerifyDefaultPendingCapacity(true, root, std::stoull(rows));
+}

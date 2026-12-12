@@ -74,9 +74,10 @@
         "storage_debt_background_checkpoint.json",
         "storage_fold_single_file_checkpoint.json",
         "storage_fold_capacity_retry_checkpoint.json",
-        "storage_base_file_count_checkpoint.json"
+        "storage_base_file_count_checkpoint.json",
+        "storage_debt_continuous_checkpoint.json"
       ],
-      "assessment": "listed automatic consumer/guards/correctness verified; latest sustained ingest is pending/INSERT, not a continuous Delta/bitmap production benchmark",
+      "assessment": "Original automatic debt consumer and guards verified; corrected original tablet isolation has407commits across four scopes and2observed publications each during60seconds, complete data/drain/reopen verified. This is bounded sustained evidence, not indefinite throughput.",
       "current_source_checks": [
         {
           "path": "extension/rocksdb/storage/base_maintenance.cpp",
@@ -123,9 +124,10 @@
         "storage_memory_hard_checkpoint.json",
         "storage_multidomain_overload_epochs_checkpoint.json",
         "storage_pressure_process_checkpoint.json",
-        "storage_base_wbm_progress_checkpoint.json"
+        "storage_base_wbm_progress_checkpoint.json",
+        "storage_pending_default_capacity_checkpoint.json"
       ],
-      "assessment": "listed pressure/cancel/recovery/owner behavior verified; micro hard8MiB test is not actual production8GiB capacity; foreground soft delay deferred",
+      "assessment": "Original tablet/node hard/resume and host/disk joint controls verified in prior checkpoints; actual default8GiB hard wait/resume/drain and retained-data full reopen/accounting now verified across explicit immutable epochs. No physical8GiB or TB completion claim.",
       "current_source_checks": [
         {
           "path": "extension/rocksdb/storage/native_resource_options.h",
@@ -437,9 +439,14 @@
   "resolved_this_turn": "separate WBM probe and automatic lane tests did not prove joint worker chain; added combined actual Base worker/native bitmap flush/WBM stall control",
   "remaining": [
     {
-      "priority": "S7/T8 final",
-      "item": "same-condition file/metadata/write-amplification/query/update/resource comparisons at final file-maintenance behavior",
-      "state": "Base layout and representative complete SQL cost comparisons verified. Continuous automatic Delta/bitmap debt under foreground load and larger/default8GiB pending capacity remain unproven; retain existing GiB/RSS/634s/process evidence without repetition"
+      "priority": "overall migration reconciliation",
+      "item": "Reconcile final source with original migration facts/ANALYZE and C3/C7 consumer acceptance before overall closure",
+      "state": "Do not infer missing implementation or completion from old unchecked historical lists; audit existing consumers first"
+    },
+    {
+      "priority": "scope limitation",
+      "item": "TB/billion-row and indefinite soak/other-platform evidence",
+      "state": "Not run or claimed; keep user-deferred Linux/sanitizer/distributed/replication constraints. Do not repeat validated controls without new cause."
     }
   ],
   "deferred_by_user": [
@@ -480,10 +487,56 @@
     "state": "Exact old right scan fails after1684of4096RG before fix; original cursor cache lifecycle corrected, dual old views/retained outputs/SQL/Stats and retirement-fence guards verified; current407 non-slow cases pass0skip383s",
     "constraints": "Original4MiB snapshot and write-task budget denial retained; same original Native snapshot used for commit-fence existence fallback",
     "evidence": "storage_scan_cache_lifecycle_checkpoint.json",
-    "next": "continuous automatic debt under foreground load, then actual default8GiB pending capacity"
+    "next": "Scan lifecycle and continuous debt now verified; actual default8GiB capacity evidence complete; next overall evidence/consumer reconciliation"
   },
   "continuous_debt_checkpoint": {
     "path": "storage_debt_continuous_checkpoint.json",
-    "status": "Original tablet isolation restored;7 directed controls, complete60second continuous publication gate and414case current non-slow combination PASS; remote integration then default8GiB capacity"
+    "status": "Original tablet isolation restored; directed7, complete60second publication gate and414case isolation epoch PASS; later table-total correction separately in default capacity checkpoint"
+  },
+  "latest_reconciliation": {
+    "date": "2026-12-13",
+    "source_parent": "8bad1b3a6b8",
+    "current_default_capacity_checkpoint": "storage_pending_default_capacity_checkpoint.json",
+    "storage_isolation_combination_epoch": "414pass0skip347s before narrow table aggregate correction",
+    "table_aggregate_current_validation": "5direct +78adjacent +2final controls, actual8GiB prefix and26s retained-data GC/reopen continuation; results kept separately",
+    "historical_source_checks": "Original per-contract current_source_checks were captured at the original audit base_commit, retained as historical evidence; latest actual markers below",
+    "source_checks": [
+      {
+        "path": "extension/rocksdb/storage/prepared_batch.hpp",
+        "marker": "PENDING_TABLE_BYTES",
+        "line": 10,
+        "sha256": "2475e0548afff6a186055798d80cf1fbd6a2a9c2fef91456e70619adc273e4a0"
+      },
+      {
+        "path": "extension/rocksdb/storage/storage_domain.cpp",
+        "marker": "std::optional<uint64_t> pending_table_bytes;",
+        "line": 3261,
+        "sha256": "05f4d55c67b48bc3307f83121c47b4591009d9271253ccd413c2316fc4709081"
+      },
+      {
+        "path": "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp",
+        "marker": "rowgroup_max_rows = 524288",
+        "line": 58,
+        "sha256": "2b13b6279676fa4d3d41088ca41c91a64b08a73c7345cff4a3e20d33c0f4c6be"
+      },
+      {
+        "path": "extension/rocksdb/storage/base_maintenance.cpp",
+        "marker": "entry.domain->BeginMaintenance(",
+        "line": 196,
+        "sha256": "6bd87b7a85dc53e30e5688b1a2570cd9f7f0afd26889eaaea8da969e2ebade27"
+      },
+      {
+        "path": "extension/rocksdb/storage/storage_domain_internal.hpp",
+        "marker": "control.Resize(256);",
+        "line": 1070,
+        "sha256": "f4461652f8e79d0879d3673bc1773448eae768f7f01c361980986982e3267972"
+      },
+      {
+        "path": "extension/rocksdb/storage/native_resource_options.h",
+        "marker": "pending_node_hard_bytes = 8ULL << 30;",
+        "line": 20,
+        "sha256": "b8e521e8c32a64bb7fc0655c74fb8c9e5c160e32bd4a14e22599442bde680b9b"
+      }
+    ]
   }
 }

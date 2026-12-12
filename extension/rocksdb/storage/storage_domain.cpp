@@ -3258,6 +3258,14 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 			            pending_bytes - pending_before < domain.native_resources->pending_node_hard_bytes(),
 			        "One node pending payload reaches its hard limit");
 		}
+		std::optional<uint64_t> pending_table_bytes;
+		if (core.maintenance_guard) {
+			const auto table_before = DecodePendingBytes(
+			    domain.GetRequired({}, PendingBytesKey(domain.catalog, core.maintenance_guard->scope.first)));
+			Require(table_before >= item.batch->PendingBytesRemoved(), "Pending table byte counter underflow");
+			pending_table_bytes =
+			    Add(table_before - item.batch->PendingBytesRemoved(), item.batch->PendingBytesAdded(), INT64_MAX);
+		}
 		auto expansion = domain.native_resources->EstimateWrite(
 		    item.batch->GetDataSize(), item.batch->Count(), item.batch->PayloadBytes(),
 		    maintenance ? migration::NativeWriteKind::Maintenance : migration::NativeWriteKind::Ordinary);
@@ -3309,7 +3317,8 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 					                             domain.manager.GetUsedMemory(), domain.manager.GetMaxMemory()))) {
 						    throw ResourcePublicationPressure();
 					    }
-					    item.batch->PublishVersions(descriptor, domain.env->NowMicros() / 1000, pending_bytes);
+					    item.batch->PublishVersions(descriptor, domain.env->NowMicros() / 1000, pending_bytes,
+					                                pending_table_bytes);
 					    item.consumed = true;
 					    core.closed = true;
 					    for (auto &entry : core.finished.bases) {
