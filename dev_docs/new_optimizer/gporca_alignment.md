@@ -54,6 +54,8 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 当前实现验证见[组级逻辑性质结果](acceptance/artifacts/alignment/a6_group_property_lifetime_v1/result.json)：完整 CBO 759 通过/1 个已知 Q16 失败/0 跳过；定向45及14份公共 SQL 默认/五配置通过。独立14组串行模型覆盖4个变动组的失效传播；原 DISTINCT 第431行、AVG 第38行及失败后未执行语句继续开放。此前[文件系统 ABI 集成纪元](acceptance/artifacts/alignment/a6_input_coordinates_remote_integration_v1/status.json)的72项文件系统测试保留原范围，不改写为本次重新执行；当前仍不属于全绿验收。
 
+随后[本切片远程集成](acceptance/artifacts/alignment/a6_group_property_lifetime_remote_integration_v1/result.json)无冲突：8项存储/测试源码变化未影响本切片输入及10个运行文件，六目标预演无构建工作，合并后5项定向通过；完整CBO与配置数字仍保留上述验证纪元。
+
 前一局部函数统计切片的[远程存储并发集成](acceptance/artifacts/alignment/a5_native_function_metadata_remote_integration_v1/result.json)无冲突：当时该切片输入及10个运行文件未变，六目标预演无构建工作，合并后5项定向通过；其完整CBO与配置数字保留对应纪元，不改写为当前切片重新执行。
 
 既有条件内存排名修复已经恢复主样本共享收益，剩余留出与模式估价归第 3 项，见[CTE 准入](gporca_alignment_a6_cte_admission.md)；AVG 已进入实际定价，剩余工作量描述与校准归第 4 项，见[AVG 审计](gporca_alignment_a5_avg_sum_cost_audit.md)。已修复事项不重新列为待定位问题。全族范围见[源码库存与缺口](gporca_alignment_a5_family_audit.md)。
