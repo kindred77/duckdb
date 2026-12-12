@@ -877,6 +877,7 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 				auto alias = make_uniq<Group>();
 				alias->logical_identity = ++next_logical_properties_version;
 				alias->logical_properties_version = alias->logical_identity;
+				alias->logical_members_version = alias->logical_identity;
 				alias->parent = owner;
 				alias->original_bindings = bindings;
 				alias->types = expression->snapshot->GetOperator().types;
@@ -899,6 +900,7 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 	auto group = make_uniq<Group>();
 	group->logical_identity = ++next_logical_properties_version;
 	group->logical_properties_version = group->logical_identity;
+	group->logical_members_version = group->logical_identity;
 	group->parent = GroupId(groups.size());
 	group->representative = GroupExpressionId(expressions.size());
 	group->expressions.push_back(group->representative);
@@ -1921,6 +1923,7 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
 	vector<vector<GroupExpressionId>> members;
 	vector<unordered_set<idx_t>> logical_parents;
 	vector<idx_t> logical_versions;
+	vector<idx_t> member_versions;
 	for (auto &group : groups) {
 		parents.push_back(group->parent);
 		slots.push_back(group->parent_slots);
@@ -1928,6 +1931,7 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
 		members.push_back(group->expressions);
 		logical_parents.push_back(group->logical_parents);
 		logical_versions.push_back(group->logical_properties_version);
+		member_versions.push_back(group->logical_members_version);
 	}
 	auto old_index = index;
 	auto old_alias_index = alias_index;
@@ -1950,6 +1954,7 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
 			groups[i]->expressions = std::move(members[i]);
 			groups[i]->logical_parents = std::move(logical_parents[i]);
 			groups[i]->logical_properties_version = logical_versions[i];
+			groups[i]->logical_members_version = member_versions[i];
 		}
 		binding_epoch++;
 		index = std::move(old_index);
@@ -1968,10 +1973,16 @@ GroupPropertyVersion Memo::GetLogicalPropertiesVersion(GroupId group) const {
 	return {groups[group.index]->logical_identity, groups[owner.index]->logical_properties_version};
 }
 
+GroupPropertyVersion Memo::GetLogicalMembersVersion(GroupId group) const {
+	auto owner = ResolveGroup(group);
+	return {groups[group.index]->logical_identity, groups[owner.index]->logical_members_version};
+}
+
 void Memo::InvalidateLogicalProperties(GroupId group) {
 	vector<GroupId> pending {group};
 	vector<bool> visited(groups.size(), false);
 	const auto revision = ++next_logical_properties_version;
+	groups[ResolveGroup(group).index]->logical_members_version = revision;
 	while (!pending.empty()) {
 		auto current = ResolveGroup(pending.back());
 		pending.pop_back();

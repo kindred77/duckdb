@@ -137,7 +137,13 @@ private:
 		set<idx_t> properties;
 		vector<idx_t> key;
 		idx_t checked_version = DConstants::INVALID_INDEX;
+		idx_t source_identity = DConstants::INVALID_INDEX;
 		bool complete = false;
+	};
+	struct GroupDependency {
+		GroupPropertyVersion version;
+		idx_t owner_identity;
+		idx_t id;
 	};
 	struct BindingKeyHash {
 		idx_t operator()(const vector<idx_t> &key) const;
@@ -170,8 +176,7 @@ private:
 	unordered_set<vector<idx_t>, BindingKeyHash> generated_bindings;
 	idx_t normalized_history_version = DConstants::INVALID_INDEX;
 	unordered_map<idx_t, unordered_map<idx_t, ApplicationCheckpoint>> completed_applications;
-	idx_t group_dependency_version = DConstants::INVALID_INDEX;
-	map<pair<idx_t, bool>, idx_t> group_dependency_ids;
+	map<pair<idx_t, bool>, GroupDependency> group_dependency_ids;
 	unordered_map<vector<idx_t>, idx_t, BindingKeyHash> group_dependency_keys;
 	bool applying = false;
 	bool running = false;

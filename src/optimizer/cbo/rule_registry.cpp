@@ -131,7 +131,11 @@ bool NativeRuleSearch::AppendBindingNode(GroupId group, GroupExpressionId expres
 		}
 	}
 	key.push_back(group.index);
+	key.push_back(memo.GetLogicalMembersVersion(group).group_identity);
 	key.push_back(expression.index);
+	key.push_back(expression.IsValid()
+	                  ? memo.GetLogicalMembersVersion(memo.GetExpressionGroup(expression)).group_identity
+	                  : DConstants::INVALID_INDEX);
 	key.push_back(arity);
 	return true;
 }
@@ -149,16 +153,30 @@ bool NativeRuleSearch::NormalizeGeneratedBindings() {
 		vector<idx_t> key {entry.at(0)};
 		idx_t offset = 1;
 		idx_t pending = 1;
+		bool stale = false;
 		while (pending) {
-			if (offset + 3 > entry.size() || entry[offset + 2] > entry.size() - pending) {
+			if (offset + 5 > entry.size() || entry[offset + 4] > entry.size() - pending) {
 				throw InternalException("Invalid native binding history shape");
 			}
-			pending = pending - 1 + entry[offset + 2];
-			if (!AppendBindingNode(GroupId(entry[offset]), GroupExpressionId(entry[offset + 1]), entry[offset + 2],
-			                       key)) {
+			GroupId group(entry[offset]);
+			GroupExpressionId expression(entry[offset + 2]);
+			if (group.index >= memo.GetGroupCount() ||
+			    memo.GetLogicalMembersVersion(group).group_identity != entry[offset + 1] ||
+			    (expression.IsValid() &&
+			     (expression.index >= memo.GetExpressionCount() ||
+			      memo.GetLogicalMembersVersion(memo.GetExpressionGroup(expression)).group_identity !=
+			          entry[offset + 3]))) {
+				stale = true;
+				break;
+			}
+			pending = pending - 1 + entry[offset + 4];
+			if (!AppendBindingNode(group, expression, entry[offset + 4], key)) {
 				return false;
 			}
-			offset += 3;
+			offset += 5;
+		}
+		if (stale) {
+			continue;
 		}
 		for (; offset < entry.size(); offset++) {
 			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
@@ -289,25 +307,24 @@ void NativeRuleSearch::ResetApplications() noexcept {
 	completed_applications.clear();
 	group_dependency_ids.clear();
 	group_dependency_keys.clear();
-	group_dependency_version = DConstants::INVALID_INDEX;
 }
 
 bool NativeRuleSearch::BuildApplicationKey(const ApplicationCheckpoint &checkpoint, vector<idx_t> &key) {
-	if (group_dependency_version != memo.GetVersion()) {
-		group_dependency_ids.clear();
-		group_dependency_version = memo.GetVersion();
-	}
 	key.push_back(checkpoint.groups.size());
 	for (auto &entry : checkpoint.groups) {
 		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 			return false;
 		}
 		auto lookup = make_pair(entry.first, entry.second);
+		GroupId group(entry.first);
+		auto canonical = memo.ResolveGroup(group);
+		auto version = memo.GetLogicalMembersVersion(group);
+		auto owner_identity = memo.GetLogicalMembersVersion(canonical).group_identity;
 		auto found = group_dependency_ids.find(lookup);
-		if (found == group_dependency_ids.end()) {
-			GroupId group(entry.first);
-			auto canonical = memo.ResolveGroup(group);
-			vector<idx_t> signature {group.index, canonical.index, idx_t(entry.second)};
+		if (found == group_dependency_ids.end() || found->second.version.group_identity != version.group_identity ||
+		    found->second.owner_identity != owner_identity || (entry.second && !(found->second.version == version))) {
+			vector<idx_t> signature {group.index, version.group_identity, canonical.index, owner_identity,
+			                         idx_t(entry.second)};
 			if (group == canonical) {
 				signature.push_back(DConstants::INVALID_INDEX);
 			} else {
@@ -328,6 +345,7 @@ bool NativeRuleSearch::BuildApplicationKey(const ApplicationCheckpoint &checkpoi
 						return false;
 					}
 					signature.push_back(member.index);
+					signature.push_back(memo.GetLogicalMembersVersion(memo.GetExpressionGroup(member)).group_identity);
 				}
 			}
 			auto existing = group_dependency_keys.find(signature);
@@ -338,9 +356,10 @@ bool NativeRuleSearch::BuildApplicationKey(const ApplicationCheckpoint &checkpoi
 			} else {
 				id = existing->second;
 			}
-			found = group_dependency_ids.emplace(lookup, id).first;
+			group_dependency_ids[lookup] = {version, owner_identity, id};
+			found = group_dependency_ids.find(lookup);
 		}
-		key.push_back(found->second);
+		key.push_back(found->second.id);
 	}
 	key.push_back(checkpoint.properties.size());
 	for (auto input : checkpoint.properties) {
@@ -390,13 +409,27 @@ optional<bool> NativeRuleSearch::CheckApplicationComplete(GroupExpressionId expr
 		return false;
 	}
 	auto &checkpoint = entry->second;
-	if (checkpoint.checked_version != memo.GetVersion()) {
+	if (checkpoint.source_identity !=
+	    memo.GetLogicalMembersVersion(memo.GetExpressionGroup(expression)).group_identity) {
+		return false;
+	}
+	if (checkpoint.checked_version != memo.GetLogicalPropertiesEpoch()) {
+		for (auto &input : checkpoint.groups) {
+			if (input.first >= memo.GetGroupCount()) {
+				return false;
+			}
+		}
+		for (auto input : checkpoint.properties) {
+			if (input >= memo.GetGroupCount()) {
+				return false;
+			}
+		}
 		vector<idx_t> key;
 		if (!BuildApplicationKey(checkpoint, key)) {
 			return nullopt;
 		}
 		checkpoint.complete = key == checkpoint.key;
-		checkpoint.checked_version = memo.GetVersion();
+		checkpoint.checked_version = memo.GetLogicalPropertiesEpoch();
 	}
 	return checkpoint.complete;
 }
@@ -468,6 +501,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	                                 rule.dependency == NativeRuleDependency::BINDING_LAYOUTS) &&
 	                                !binding_limit && !work_limit && !budget.HasLocalLimit();
 	ApplicationCheckpoint checkpoint;
+	checkpoint.source_identity = memo.GetLogicalMembersVersion(memo.GetExpressionGroup(expression)).group_identity;
 	bool complete_application = false;
 	optional_ptr<ApplicationCheckpoint> application_reads;
 	if (record_application) {
