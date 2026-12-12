@@ -1,0 +1,296 @@
+{
+  "date": "2026-12-12",
+  "base_commit": "a785cd3386e50324e928b95c842589458d3e31c4",
+  "production_changed": false,
+  "status": "S7 Base layout and maintenance work comparison verified; broader S7 remains open",
+  "case": "[.][rocks_base_layout_comparison]",
+  "fixture": {
+    "rows_per_layout": 2097152,
+    "commit_rows": 8192,
+    "user_bytes_per_row": 72,
+    "user_bytes_per_layout": 150994944,
+    "rg_rows": 524288,
+    "rg_bytes": 134217728,
+    "groups": 4,
+    "layouts": "same row/column/default RG geometry; isolated per-RG flush vs one four-RG flush, separate roots and original Native owners",
+    "compress_pages": false,
+    "host_threads": 1,
+    "async_threads": 0,
+    "maintenance": "original explicit public API to fix comparison boundaries, not automatic worker throughput",
+    "mutations": "UPDATE key0, original full-RG column fold, DELETE key1, explicit original new-RG rewrite",
+    "budgets": "all original input/output/workspace/metadata/atomic/Native/IO budgets unchanged"
+  },
+  "measurements": {
+    "0": {
+      "landed": {
+        "packed": 0,
+        "files": 4,
+        "retired": 0,
+        "bytes": 160249024,
+        "live_bytes": 160249024,
+        "base_reads": 0,
+        "base_read_bytes": 0,
+        "base_writes": 4116,
+        "base_write_bytes": 160249024,
+        "payload_read_bytes": 0,
+        "pages_decoded": 0,
+        "delta_pages_decoded": 0,
+        "delta_encoded_read_bytes": 0,
+        "rocks_records": 2097965,
+        "rocks_encoded_bytes": 98723127,
+        "host_used": 1363148800,
+        "native_host_peak": 1368953860,
+        "native_write_peak": 52920240
+      },
+      "scan1": {
+        "base_reads": 5376,
+        "base_read_bytes": 181227520,
+        "base_writes": 0,
+        "base_write_bytes": 0
+      },
+      "scan2": {
+        "base_reads": 5376,
+        "base_read_bytes": 181227520,
+        "base_writes": 0,
+        "base_write_bytes": 0
+      },
+      "fold_base_write_bytes": 40062206,
+      "rewrite_base_write_bytes": 40062130,
+      "rewritten": {
+        "packed": 0,
+        "files": 6,
+        "retired": 2,
+        "bytes": 240373360,
+        "live_bytes": 160248898,
+        "base_reads": 46794,
+        "base_read_bytes": 1419042124,
+        "base_writes": 6174,
+        "base_write_bytes": 240373360,
+        "payload_read_bytes": 159915906,
+        "pages_decoded": 4096,
+        "delta_pages_decoded": 0,
+        "delta_encoded_read_bytes": 0,
+        "rocks_records": 0,
+        "rocks_encoded_bytes": 0,
+        "host_used": 1367344324,
+        "native_host_peak": 1959627588,
+        "native_write_peak": 134217728
+      },
+      "reclaimed": {
+        "packed": 0,
+        "files": 4,
+        "retired": 0,
+        "bytes": 160248898,
+        "live_bytes": 160248898,
+        "base_reads": 46807,
+        "base_read_bytes": 1419204000,
+        "base_writes": 6174,
+        "base_write_bytes": 240373360,
+        "payload_read_bytes": 0,
+        "pages_decoded": 0,
+        "delta_pages_decoded": 0,
+        "delta_encoded_read_bytes": 0,
+        "rocks_records": 2098865,
+        "rocks_encoded_bytes": 98966058,
+        "host_used": 1358954496,
+        "native_host_peak": 1959627588,
+        "native_write_peak": 134217728
+      },
+      "base_write_amplification": 1.5919298595852323
+    },
+    "1": {
+      "landed": {
+        "packed": 1,
+        "files": 1,
+        "retired": 0,
+        "bytes": 160248688,
+        "live_bytes": 160248688,
+        "base_reads": 0,
+        "base_read_bytes": 0,
+        "base_writes": 4107,
+        "base_write_bytes": 160248688,
+        "payload_read_bytes": 0,
+        "pages_decoded": 0,
+        "delta_pages_decoded": 0,
+        "delta_encoded_read_bytes": 0,
+        "rocks_records": 2097955,
+        "rocks_encoded_bytes": 98722188,
+        "host_used": 1363148800,
+        "native_host_peak": 1368953860,
+        "native_write_peak": 52920240
+      },
+      "scan1": {
+        "base_reads": 5376,
+        "base_read_bytes": 181350400,
+        "base_writes": 0,
+        "base_write_bytes": 0
+      },
+      "scan2": {
+        "base_reads": 5376,
+        "base_read_bytes": 181350400,
+        "base_writes": 0,
+        "base_write_bytes": 0
+      },
+      "fold_base_write_bytes": 40062206,
+      "rewrite_base_write_bytes": 40062130,
+      "rewritten": {
+        "packed": 1,
+        "files": 3,
+        "retired": 1,
+        "bytes": 240373024,
+        "live_bytes": 200310818,
+        "base_reads": 46794,
+        "base_read_bytes": 1420087084,
+        "base_writes": 6165,
+        "base_write_bytes": 240373024,
+        "payload_read_bytes": 159915906,
+        "pages_decoded": 4096,
+        "delta_pages_decoded": 0,
+        "delta_encoded_read_bytes": 0,
+        "rocks_records": 0,
+        "rocks_encoded_bytes": 0,
+        "host_used": 1367344324,
+        "native_host_peak": 1959627588,
+        "native_write_peak": 134217728
+      },
+      "reclaimed": {
+        "packed": 1,
+        "files": 2,
+        "retired": 0,
+        "bytes": 200310818,
+        "live_bytes": 200310818,
+        "base_reads": 46815,
+        "base_read_bytes": 1420581824,
+        "base_writes": 6165,
+        "base_write_bytes": 240373024,
+        "payload_read_bytes": 0,
+        "pages_decoded": 0,
+        "delta_pages_decoded": 0,
+        "delta_encoded_read_bytes": 0,
+        "rocks_records": 2098857,
+        "rocks_encoded_bytes": 98965366,
+        "host_used": 1358954496,
+        "native_host_peak": 1959627588,
+        "native_write_peak": 134217728
+      },
+      "base_write_amplification": 1.5919276343451605
+    }
+  },
+  "interpretation": {
+    "initial_files": "4 -> 1; exactly336 fewer file bytes (three112-byte file envelopes)",
+    "scan": "equal5376 successful Base read requests, equal159916032 payload bytes and4096 decoded pages per full scan; packed extra122880 Base metadata read bytes (+0.0678 percent total) in this fixture; scan1/scan2 counters exactly match in each branch",
+    "fold": "both layouts write40062206 Base bytes for one updated cell under approved whole-RG fold contract",
+    "rewrite": "both write40062130 Base bytes for one deleted row; original group/ordinal retained by fold and replaced by row rewrite",
+    "after_gc": "isolated4 files160248898 bytes vs packed2 files200310818 bytes; packed retains40061920 extra physical bytes (~38.206MiB) because three source RGs stay valid and dead ranges are below original64MiB/50percent fragmentation trigger",
+    "rocks_metadata": "initial current KV2097965/98723127 encoded bytes vs2097955/98722188; after GC2098865/98966058 vs2098857/98965366; packing does not collapse original RG/PK/Delta/bitmap metadata; independent flush has four publications vs one packed publication, so small KV differences include receipts/reference/index records, not only file envelopes",
+    "base_write_amplification": "about1.592x relative to144MiB original user key/value input, including landing+fold+rewrite; excludes original DML delta/bitmap/Rocks WAL/SST/device writes",
+    "resources": "both Native host admission peaks1959627588 bytes and native write headroom peaks134217728 bytes; these are accounted reservations, not RSS. Runner50ms sampled overall peak reports401MiB rounded, includes test oracles and both sequential layouts, not per-layout RSS comparison"
+  },
+  "final": {
+    "run": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "600",
+        "--track-rss-memory",
+        "1",
+        "--fail-require-skip",
+        "[rocks_base_layout_comparison]"
+      ],
+      "exit_code": 0
+    },
+    "passed_cases": 1,
+    "generated_layouts": 2,
+    "skipped": 0,
+    "seconds": 74,
+    "runner_sampled_peak_rss_mib": 401,
+    "frozen_inputs": 154,
+    "unchanged": true,
+    "format": "changed-hunk clang-format dry-run --Werror pass",
+    "diff_check": "pass"
+  },
+  "builds": {
+    "base_layout_comparison_build": {
+      "exit_code": 2,
+      "elapsed_seconds": 8.014430599985644
+    },
+    "base_layout_comparison_build2": {
+      "exit_code": 2,
+      "elapsed_seconds": 7.822020099963993
+    },
+    "base_layout_comparison_build3": {
+      "exit_code": 0,
+      "elapsed_seconds": 23.916294200113043
+    },
+    "base_layout_comparison_cursor_build": {
+      "exit_code": 0,
+      "elapsed_seconds": 23.844469500007108
+    },
+    "base_layout_comparison_final_build": {
+      "exit_code": 0,
+      "elapsed_seconds": 24.19335119985044
+    }
+  },
+  "history": {
+    "first_point_api_run": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "600",
+        "--track-rss-memory",
+        "1",
+        "--fail-require-skip",
+        "[rocks_base_layout_comparison]"
+      ],
+      "exit_code": 1
+    },
+    "first_cursor_run": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "600",
+        "--track-rss-memory",
+        "1",
+        "--fail-require-skip",
+        "[rocks_base_layout_comparison]"
+      ],
+      "exit_code": 0
+    },
+    "corrections": [
+      "LocalFileSystem must be wrapped by existing BoundFileSystem/context; compile fixture only",
+      "Original any-delete-bitmap selection rewrites rather than folds; split UPDATE->fold->DELETE->rewrite, do not change production rule",
+      "Use production ColumnScanCursor and exact per-key uniqueness/string/row/metric oracles; do not infer query scan cost from repeated point Read",
+      "Original counter included14-byte format marker; final counts only /base/ path; create-table zero-write and landed-write==actual-Base-bytes controls verify probe",
+      "Earlier epochs retain raw logs/CSV and are not combined into final all-green or RSS/performance claims"
+    ]
+  },
+  "reuse": "Existing test_base_scale.cpp, runner/Catch bundle, original storage APIs, LocalFileSystem override pattern, DomainCore governed iterator and Native owner; no product hooks/config/resources added",
+  "scope_limits": [
+    "Base path logical successful FS requests, not physical device IO",
+    "Rocks counts are current default-CF key+value encoded bytes, not SST allocation or WAL write amplification",
+    "Full cursor storage API work only, not SQL end-to-end latency; no unbalanced wall-clock speedup claim",
+    "Explicit phases do not prove sustained automatic Delta/bitmap worker throughput",
+    "144MiB per layout and current default RG geometry do not prove TB scale or default8GiB pending admission capacity",
+    "No repeat old GiB/634s/process matrix or full storage/CBO suite",
+    "PK lookup oracles target mutated keys0/1; full cursor verifies all stored keys and values, not a full per-key PK lookup workload"
+  ],
+  "review": "Author self-review per user no-subagents requirement; old scale helper bodies and production sources unchanged",
+  "raw_artifacts": {
+    "base_layout_comparison_cursor.comparison.csv.gz": "489227a7d80305976452da6657159ad26bbaf51128e481940950ec94797357c5",
+    "base_layout_comparison_cursor.log.gz": "35f0fa229c267342d161bfb334baf65e861b8e971ffdf18f7bc9d41b255ec448",
+    "base_layout_comparison_final.comparison.csv.gz": "e15a33e11538419f0d66403e90702eb5da92f91c578ac0ec90e0f841c11a4784",
+    "base_layout_comparison_final.log.gz": "b50ec5935e0fce815867d0dab45db5008e6d2f4a4000a555711221bf37f9e7a0",
+    "base_layout_comparison_v1.comparison.csv.gz": "246b191a8c965db5c0e614f837b9edf546972af80300aa5b613b3242ce7c0ca8",
+    "base_layout_comparison_v1.log.gz": "ebc458cbd7a1b881f4c64693a38bb8d341fac9ef2aed14f5a31a00f68a5a5705",
+    "final_hashes.json.gz": "7420b93183588216c203372429251ed0487606906812b857c395c0c5411d7a46"
+  }
+}
