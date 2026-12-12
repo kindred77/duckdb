@@ -116,6 +116,41 @@
     "Complete frozen scan invocation proof including request/batch and extra early dependencies",
     "Full original C4 archive acceptance, other original migration tasks, cross-platform or performance acceptance"
   ],
-  "remote_pending_integration": "origin/cbo_20261204 3f6331fa04f reviewed: four CBO production/header files, optimizer tests/docs/evidence; no storage or policy overlap",
-  "local_evidence_root": ".superpowers\\sdd\\storage_s2_s3\\runs\\planning_layout_verified"
+  "local_evidence_root": ".superpowers\\sdd\\storage_s2_s3\\runs\\planning_layout_verified",
+  "remote_integration": {
+    "merged_remote": "3f6331fa04f",
+    "merge": "209e552173fa17ff854aa519f36ead2b2e9cd1e9",
+    "review": "Four CBO production/header files plus optimizer tests/docs/evidence; no storage or policy intersection; storage and tests exactly match product commit f8c9b07b379",
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 89.77450190018862
+    },
+    "passed": 6,
+    "skipped": 0,
+    "seconds": 1,
+    "runner": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "90",
+        "--fail-require-skip",
+        "[rocks_planning_layout_work]",
+        "[rocks_planning_facts_sql]",
+        "[rocks_planning_facts_columns]",
+        "[rocks_scan_work_source]",
+        "[rocks_scan_compiled_sql]",
+        "[rocks_scan_profile_sql]"
+      ],
+      "exit_code": 0
+    },
+    "freeze": {
+      "count": 177,
+      "unchanged": true,
+      "test_exit_code": 0
+    },
+    "scope": "New archive raw work and SQL/columns plus original work/default-CBO compiled SQL/profile controls; not a full optimizer or storage rerun"
+  }
 }
