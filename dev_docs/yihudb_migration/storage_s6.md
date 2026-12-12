@@ -88,3 +88,11 @@ manifest generation键集中构造为该rowset的ManifestKey后接字节`G`，�
 最终结果：`s6-reclamation-final-merged-build`退出0，`s6-reclamation-final-controls`68项通过、0失败、0跳过，40秒。来源、二进制哈希、RED/恢复及WAL证据见[回收检查点](acceptance/storage_s6_reclamation_checkpoint.json)。下一步继续DROP的namespace/文件退休、未发布与UNKNOWN孤儿确认回收，再推进有界维护债务/子配额/背压/取消/shutdown及真实进程退出恢复；不据本切片勾选整个S6。
 
 提交67512dced8d后，推送前fetch发现c984b0850f3：仅CBO集合运算成本、优化器测试及证据/计划文档，无政策或存储重叠，已合并为a071cb81353。存储源码与68项证据身份不变；原生host改变后重建所用依赖闭包，补`[rocks_reclamation]`、`[rocks_filters]`、`[rocks_sql_scan]`及dml/upsert SQL。理由是实际过滤对照包含EXCEPT ALL、默认/CBO及真实供数，而独立GC控制检查合入后的使用链；不机械重跑68项或冒称其是在新host上一批全绿。`s6-reclamation-setop-merge-build`退出0，`s6-reclamation-setop-merge-controls`7项通过、0跳过、27秒；新host哈希及命令已补入同一检查点，原68项身份保留。
+
+## C6原页任务能力重新定位（2026-12-13，只读核对）
+
+本节核对当前源码，不根据历史未勾选项重新施工已完成维护/回收。原column_page_tablet.h包含ColumnScanRange（group范围和每组半开page范围）、ColumnScanTaskPreparation、PrepareFullPageTask及CreateScanTaskWorkspace。原Prepare只允许未读的单Full页：计算包含所有输出切片的峰值并尝试预留；未预留保留同cursor串行Next/再次预留能力，空/剪枝任务返回0，取消/错误保持原合同。CreateScanTaskWorkspace验证同runtime父作用域，再用既有WorkspaceLimit::CreateWithCapacity领取整个任务容量。
+
+当前Native ScanReadPlan和ColumnScanCursor没有对应range/PrepareFullPageTask公开能力；RocksScanState只持单一cursor，未override GlobalTableFunctionState::MaxThreads，继承值1。因此单游标已可正确供数不等于原任务能力完成，下一独立实施点应是原范围/单页预留接口及实际消费者，而不是重复完成过的维护worker或重开资源选型。
+
+复用点已存在：storage/workspace_limit.h的tryReserveCapacity/CreateWithCapacity/hasPrepaidScanParent及宿主共享workspace，现有snapshot/不可变private owner、选择性读页缓存和Native TaskScheduler。原C5资源边界保持，不另建线程池/节点预算，不将未实现的页任务或并行SQL写成已验收；该方向独立于待确认的OperationId事务范围，可以继续推进。此为源码差项定位，尚无新接口运行验收。

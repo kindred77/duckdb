@@ -68,5 +68,43 @@
     "extension/rocksdb/storage/storage_data.cpp": "73d9538eab345735c07c60260c1394335fa83a92e1602785bc9d29e994a77741",
     "extension/rocksdb/include/duckdb/rocksdb/storage_contracts.hpp": "1d6ebb0f6986fc1fb8d2bb287da02aedfd1375b50998ea5db1cb53a0fdf45054",
     "test/rocksdb/test_dml_identity.cpp": "cfb38741ba3fd63711283b6a91a9e0151448114e6ed38f2375ef22a808e61d0d"
+  },
+  "integration": {
+    "local_product": "d52c2c4b861",
+    "reviewed_remote": "60cc2c0d8b0",
+    "merge": "0a53e80bc2d79e72a01f8c036f11b619d8efeb5e",
+    "scope": "Seven CBO production/header paths plus optimizer tests/docs/artifacts; no storage, migration policy or AGENTS overlap. Query rule search now shares NativeStatisticsProvider with ValidateSession.",
+    "storage_and_test_diff_from_product_empty": true,
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 93.21532979980111
+    },
+    "tests": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "90",
+        "--fail-require-skip",
+        "[rocks_dml_private_target_lifetime]",
+        "[rocks_planning_archive_provider_isolation]",
+        "[rocks_planning_layout_work]",
+        "[rocks_planning_early_matrix]",
+        "[rocks_planning_early_binding]",
+        "[rocks_scan_analyzed_statistics]",
+        "[rocks_planning_facts_sql]",
+        "test/sql/rocksdb/upsert.test"
+      ],
+      "exit_code": 0
+    },
+    "passed": 8,
+    "skipped": 0,
+    "seconds": 11,
+    "freeze_count": 181,
+    "freeze_unchanged": true,
+    "manifest_sha256": "0aa94bab7a811d855143d31f0ff050bfab567c50860455cc6f9b0dfeaf0dff4a",
+    "limit": "Independent overlapping epoch from pre-merge3; no sum, no all-domain/CBO whole-suite claim."
   }
 }
