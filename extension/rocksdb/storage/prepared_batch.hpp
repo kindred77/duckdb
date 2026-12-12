@@ -233,7 +233,7 @@ inline void WriteBaseReferenceUpdates(PreparedWriteBatch &batch, const BaseRefer
 			}
 		}
 	}
-	references.WriteL0Updates(batch);
+	references.WriteLevelUpdates(batch);
 }
 
 inline idx_t PublicationStampCount(const TransactionCore &core) {

@@ -283,14 +283,14 @@ struct BaseFileState {
 	uint64_t commit_ms;
 };
 
-struct L0BaseFileUsage {
+struct BaseFileUsage {
 	uint64_t files = 0;
 	uint64_t bytes = 0;
 };
 struct L0BaseCompactionCandidate {
 	TableId table_id;
 	TabletId tablet_id;
-	L0BaseFileUsage usage;
+	BaseFileUsage usage;
 };
 
 struct RowGroupCompactionCandidate {
@@ -368,7 +368,9 @@ public:
 	const SnapshotDescriptor &Descriptor() const;
 	vector<TableId> Tables() const;
 	unique_ptr<BaseFileCursor> OpenBaseFileScan(const ReadRequestOptions &options = {}, ObjectId after = 0) const;
-	L0BaseFileUsage GetL0BaseFileUsage(TableId table, TabletId tablet) const;
+	unique_ptr<BaseFileCursor> OpenBaseFileScan(TableId table, TabletId tablet, BaseFileLevel level,
+	                                            const ReadRequestOptions &options = {}, ObjectId after = 0) const;
+	BaseFileUsage GetL0BaseFileUsage(TableId table, TabletId tablet) const;
 	unique_ptr<BaseFileCursor> OpenL0BaseFileScan(TableId table, TabletId tablet,
 	                                              const ReadRequestOptions &options = {}, ObjectId after = 0) const;
 	unique_ptr<L0BaseCompactionCursor> OpenL0BaseCompactionScan(const ReadRequestOptions &options = {},
@@ -477,7 +479,8 @@ public:
 	                              const CompactionOptions &options = {});
 	BaseFlushStats StageBaseRelocation(TableId table, TabletId tablet, std::span<const RowGroupId> row_groups,
 	                                   const CompactionOptions &options = {});
-	BaseFlushStats StageDueL0BaseRelocation(TableId table, TabletId tablet, const CompactionOptions &options);
+	BaseFlushStats StageDueBaseRelocation(TableId table, TabletId tablet, const CompactionOptions &options,
+	                                      BaseFileLevel level = BaseFileLevel::L0, ObjectId after = 0);
 	BaseFlushStats StageFragmentedBaseRelocation(const BaseFileRef &reference, TabletId tablet,
 	                                             const CompactionOptions &options = {});
 	void FinishStatement();

@@ -646,19 +646,20 @@ void CheckL0Scope(TableId table, TabletId tablet) {
 
 struct BaseFileCursor::State {
 	State(const StorageSnapshot &view, const ReadRequestOptions &options, ObjectId after, TableId table = 0,
-	      TabletId tablet = 0)
-	    : table(table), tablet(tablet) {
+	      TabletId tablet = 0, BaseFileLevel level = BaseFileLevel::L0)
+	    : table(table), tablet(tablet), level(level) {
 		const auto core = view.state->core;
-		prefix =
-		    table ? L0BaseFilePrefix(core->domain->catalog, table, tablet) : BaseReferencePrefix(core->domain->catalog);
+		prefix = table ? LevelBaseFilePrefix(core->domain->catalog, table, tablet, level)
+		               : BaseReferencePrefix(core->domain->catalog);
 		auto range = DiscoveryRange(prefix, after ? Number(after + 1) : string());
 		if (table) {
-			range.upper = L0BaseFilePrefix(core->domain->catalog, table, tablet + 1);
+			range.upper = LevelBaseFilePrefix(core->domain->catalog, table, tablet + 1, level);
 		}
 		scan = make_uniq<DiscoveryScan>(core, options, std::move(range));
 	}
 	TableId table;
 	TabletId tablet;
+	BaseFileLevel level;
 	string prefix;
 	unique_ptr<DiscoveryScan> scan;
 };
@@ -684,9 +685,9 @@ std::optional<BaseFileState> BaseFileCursor::Next() {
 		Require(value.reference.catalog_id == core.domain->catalog && value.reference.object_id == object,
 		        "Base file discovery identity mismatch");
 		Require(!s.table || (value.reference.table_id == s.table && value.tablet == s.tablet &&
-		                     value.level == BaseFileLevel::L0 && value.count),
+		                     value.level == s.level && value.count),
 		        "L0 file index identity mismatch");
-		ValidateL0ReferenceState(core, value);
+		ValidateLevelReferenceState(core, value);
 		return BaseFileState {value.reference, value.tablet, value.count, value.level, value.commit_ms};
 	});
 }
@@ -695,23 +696,29 @@ unique_ptr<BaseFileCursor> StorageSnapshot::OpenBaseFileScan(const ReadRequestOp
 	Require(!state->overlay && after < UINT64_MAX, "Invalid Base file discovery request");
 	return unique_ptr<BaseFileCursor>(new BaseFileCursor(make_uniq<BaseFileCursor::State>(*this, options, after)));
 }
-L0BaseFileUsage StorageSnapshot::GetL0BaseFileUsage(TableId table, TabletId tablet) const {
+BaseFileUsage StorageSnapshot::GetL0BaseFileUsage(TableId table, TabletId tablet) const {
 	CheckL0Scope(table, tablet);
 	Require(!state->overlay, "L0 file usage requires a committed snapshot");
-	return ReadL0BaseUsage(*state->core, table, tablet);
+	return ReadLevelBaseUsage(*state->core, table, tablet);
 }
 unique_ptr<BaseFileCursor> StorageSnapshot::OpenL0BaseFileScan(TableId table, TabletId tablet,
                                                                const ReadRequestOptions &options,
                                                                ObjectId after) const {
+	return OpenBaseFileScan(table, tablet, BaseFileLevel::L0, options, after);
+}
+unique_ptr<BaseFileCursor> StorageSnapshot::OpenBaseFileScan(TableId table, TabletId tablet, BaseFileLevel level,
+                                                             const ReadRequestOptions &options, ObjectId after) const {
 	CheckL0Scope(table, tablet);
 	CheckDiscoveryOptions(options);
-	Require(!state->overlay && after < UINT64_MAX, "Invalid L0 file discovery request");
+	Require(!state->overlay && after < UINT64_MAX && (level == BaseFileLevel::L0 || level == BaseFileLevel::L1),
+	        "Invalid scoped Base file discovery request");
 	return unique_ptr<BaseFileCursor>(
-	    new BaseFileCursor(make_uniq<BaseFileCursor::State>(*this, options, after, table, tablet)));
+	    new BaseFileCursor(make_uniq<BaseFileCursor::State>(*this, options, after, table, tablet, level)));
 }
+
 struct L0BaseCompactionCursor::State {
 	State(const StorageSnapshot &view, const ReadRequestOptions &options, TableId table, TabletId tablet) {
-		prefix = L0CompactionPrefix(view.state->core->domain->catalog);
+		prefix = LevelCompactionPrefix(view.state->core->domain->catalog);
 		scan = make_uniq<DiscoveryScan>(view.state->core, options,
 		                                DiscoveryRange(prefix, table ? Number(table) + Number(tablet + 1) : string()));
 	}
@@ -731,7 +738,7 @@ std::optional<L0BaseCompactionCandidate> L0BaseCompactionCursor::Next() {
 		    const auto table = ReadNumber(key.substr(s.prefix.size(), 8));
 		    const auto tablet = ReadNumber(key.substr(s.prefix.size() + 8));
 		    CheckL0Scope(table, tablet);
-		    const auto usage = ReadL0BaseUsage(core, table, tablet);
+		    const auto usage = ReadLevelBaseUsage(core, table, tablet);
 		    Require(usage.files >= 2, "L0 scope discovery is inconsistent");
 		    return L0BaseCompactionCandidate {table, tablet, usage};
 	    });
@@ -2827,28 +2834,31 @@ BaseFlushStats StorageTransaction::StageBaseRelocation(TableId table, TabletId t
 	}
 }
 
-BaseFlushStats StorageTransaction::StageDueL0BaseRelocation(TableId table_id, TabletId tablet,
-                                                            const CompactionOptions &limits) {
+BaseFlushStats StorageTransaction::StageDueBaseRelocation(TableId table_id, TabletId tablet,
+                                                          const CompactionOptions &limits, BaseFileLevel level,
+                                                          ObjectId after) {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
 	try {
 		core.CheckMutation();
-		Require(core.finished.Empty() && core.pending.Empty(), "L0 maintenance cannot mix with other writes");
+		Require(core.finished.Empty() && core.pending.Empty(), "Base maintenance cannot mix with other writes");
 		Require(limits.mode == CompactionMode::kAutomatic && limits.max_groups && limits.max_groups_examined &&
 		            limits.max_input_bytes && limits.max_workspace_bytes > 131072 &&
 		            limits.max_workspace_bytes <= uint64_t(INT64_MAX),
-		        "Invalid L0 aggregation limits");
+		        "Invalid Base aggregation limits");
 		CheckL0Scope(table_id, tablet);
 		auto stop = [&] {
 			if (limits.stop_token.stop_requested()) {
-				throw InterruptException("L0 aggregation cancelled");
+				throw InterruptException("Base aggregation cancelled");
 			}
 		};
 		stop();
+		Require(level == BaseFileLevel::L0 || level == BaseFileLevel::L1, "Invalid Base aggregation level");
+		const bool l1 = level == BaseFileLevel::L1;
 		auto &domain = *core.snapshot->domain;
 		StorageSnapshot view(*this);
 		BaseFlushStats stats;
-		const auto usage = view.GetL0BaseFileUsage(table_id, tablet);
+		const auto usage = ReadLevelBaseUsage(*core.snapshot, table_id, tablet, level);
 		if (usage.files < 2) {
 			return stats;
 		}
@@ -2864,7 +2874,7 @@ BaseFlushStats StorageTransaction::StageDueL0BaseRelocation(TableId table_id, Ta
 		const auto table = core.snapshot->Table(table_id);
 		const auto policy = ResolveBaseStoragePolicy(domain.BaseStorageDefaults(), table.definition.base_storage);
 		const auto now = domain.env->NowMicros() / 1000;
-		Require(now > 0 && now <= uint64_t(INT64_MAX), "Invalid L0 aggregation clock");
+		Require(now > 0 && now <= uint64_t(INT64_MAX), "Invalid Base aggregation clock");
 		auto input = [&](uint64_t bytes) {
 			stats.input_bytes = Add(stats.input_bytes, bytes, limits.max_input_bytes);
 		};
@@ -2872,10 +2882,11 @@ BaseFlushStats StorageTransaction::StageDueL0BaseRelocation(TableId table_id, Ta
 			input(6 + EncodeBaseReferences({file.reference, file.tablet, file.references, file.level, file.commit_ms})
 			              .size());
 		};
-		const bool size_due = usage.bytes >= policy.l0_merge_min_bytes;
+		const auto target = l1 ? policy.l1_target_bytes : policy.l0_merge_min_bytes;
+		const bool size_due = usage.bytes >= target;
 		bool due = size_due;
-		if (!due) {
-			auto files = view.OpenL0BaseFileScan(table_id, tablet, {65536, limits.stop_token});
+		if (!due && !l1) {
+			auto files = view.OpenBaseFileScan(table_id, tablet, level, {65536, limits.stop_token}, after);
 			for (uint32_t examined = 0; examined < limits.max_groups_examined; ++examined) {
 				stop();
 				const auto file = files->Next();
@@ -2894,7 +2905,7 @@ BaseFlushStats StorageTransaction::StageDueL0BaseRelocation(TableId table_id, Ta
 		}
 		const auto selection_bytes = Add(2048, uint64_t(limits.max_groups) * 128, limits.max_workspace_bytes);
 		const auto fixed = Add(selection_bytes, 131072, limits.max_workspace_bytes);
-		Require(fixed < limits.max_workspace_bytes, "L0 selection has no directory workspace");
+		Require(fixed < limits.max_workspace_bytes, "Base selection has no directory workspace");
 		Reservation selection(domain.manager, selection_bytes);
 		Reservation scratch(domain.manager, MinValue<uint64_t>(domain.options.max_metadata_bytes,
 		                                                       (limits.max_workspace_bytes - fixed) / 2));
@@ -2903,7 +2914,7 @@ BaseFlushStats StorageTransaction::StageDueL0BaseRelocation(TableId table_id, Ta
 		groups.reserve(limits.max_groups);
 		uint64_t selected_files = 0, selected_bytes = 0;
 		bool rejected = false, selected_due = size_due;
-		auto files = view.OpenL0BaseFileScan(table_id, tablet, {65536, limits.stop_token});
+		auto files = view.OpenBaseFileScan(table_id, tablet, level, {65536, limits.stop_token}, after);
 		for (uint32_t examined = 0; examined < limits.max_groups_examined; ++examined) {
 			stop();
 			const auto file = files->Next();
@@ -2911,6 +2922,21 @@ BaseFlushStats StorageTransaction::StageDueL0BaseRelocation(TableId table_id, Ta
 				break;
 			}
 			file_input(*file);
+			if (l1) {
+				if (file->reference.file_size >= target) {
+					continue;
+				}
+				StatsOptions inspection;
+				inspection.max_groups = limits.max_groups_examined;
+				inspection.max_input_bytes = limits.max_input_bytes - stats.input_bytes;
+				inspection.max_workspace_bytes = root_workspace;
+				inspection.stop_token = limits.stop_token;
+				const auto footprint = view.GetBaseFileFragmentation(file->reference, tablet, inspection);
+				input(footprint.input_bytes);
+				if (footprint.dead_bytes) {
+					continue;
+				}
+			}
 			if (selected_bytes > limits.max_input_bytes - stats.input_bytes ||
 			    file->reference.file_size > limits.max_input_bytes - stats.input_bytes - selected_bytes) {
 				rejected = true;
@@ -2919,7 +2945,7 @@ BaseFlushStats StorageTransaction::StageDueL0BaseRelocation(TableId table_id, Ta
 				}
 				continue;
 			}
-			Require(stats.input_bytes < limits.max_input_bytes, "L0 selection exhausted input budget");
+			Require(stats.input_bytes < limits.max_input_bytes, "Base selection exhausted input budget");
 			auto roots = view.OpenBaseFileRowGroups(file->reference, tablet, {root_workspace, limits.stop_token},
 			                                        limits.max_input_bytes - stats.input_bytes);
 			input(roots->Metrics().metadata_bytes);
@@ -2954,21 +2980,25 @@ BaseFlushStats StorageTransaction::StageDueL0BaseRelocation(TableId table_id, Ta
 				}
 				continue;
 			}
-			Require(references == file->references && references > 0, "L0 file current reference proof disagrees");
+			Require(references == file->references && references > 0, "Base file current reference proof disagrees");
 			selected_bytes = Add(selected_bytes, file->reference.file_size, limits.max_input_bytes);
 			++selected_files;
-			selected_due = selected_due || (now >= file->commit_ms && now - file->commit_ms >= policy.l0_merge_wait_ms);
+			selected_due =
+			    selected_due || (!l1 && now >= file->commit_ms && now - file->commit_ms >= policy.l0_merge_wait_ms);
+			if (l1 && selected_files >= 2 && selected_bytes >= target) {
+				break;
+			}
 		}
 		if (selected_files < 2) {
-			Require(!rejected, "Complete L0 files exceed task selection budget");
+			Require(!rejected, "Complete Base files exceed task selection budget");
 			return stats;
 		}
-		if (!selected_due) {
+		if ((l1 && selected_bytes < target) || !selected_due) {
 			return stats;
 		}
 		files.reset();
 		scratch.Resize(0);
-		Require(stats.input_bytes < limits.max_input_bytes, "L0 selection exhausted input budget");
+		Require(stats.input_bytes < limits.max_input_bytes, "Base selection exhausted input budget");
 		auto write_limits = limits;
 		write_limits.max_input_bytes -= stats.input_bytes;
 		write_limits.max_workspace_bytes -= selection_bytes;
