@@ -1,0 +1,33 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_a58_common_budget]'], workers=1, retry=0, max_retries=0, batch_size=1, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO common aggregate native work limits are atomic and recover without resetting query work
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:2260
+    [90m2257[0m  auto stopped = limited.ApplyRule(original, RuleId(4));
+    [90m2258[0m  INFO("result=" << idx_t(stopped) << ", work=" << budget.GetConsumedWork()
+    [90m2259[0m                 << ", insert=" << budget.GetConsumedWork(SearchWork::INSERT));
+  [31m>[0m [90m2260[0m  REQUIRE(stopped == NativeRuleResult::WORK_LIMIT);
+    [90m2261[0m  REQUIRE(budget.GetConsumedWork() == limit);
+    [90m2262[0m  REQUIRE_FALSE(budget.IsExhausted());
+    [90m2263[0m  REQUIRE(limited.GetCandidateRecords().empty());
+0 == 2
+2048
+result=0, work=1852, insert=4
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/1] (0%): CBO common aggregate native work limits are atomic and recover without resetting query work
+[1/1] (100%): CBO common aggregate native work limits are atomic and recover without resetting query work took 0.223s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO common aggregate native work limits are atomic and recover without resetting query work"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 1 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO common aggregate native work limits are atomic and recover without resetting query work"'

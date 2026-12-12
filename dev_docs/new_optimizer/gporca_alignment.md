@@ -1,5 +1,8 @@
 # GPORCA 核心框架对齐与优先级
 
+> [未变输入坐标与同组映射](gporca_alignment_a6_input_coordinates.md)减少66416生成工作，完整打印候选/成本图逐字一致；完整CBO为 **ran tests: 749 passed, 1 failed, 0 skipped in 186s**。Q16原预算、原计划门及完整A5/A6仍开放，下一优先核对组/表达式局部变化与派生属性生命周期。
+
+
 > [Join输出统计与片段坐标适配](gporca_alignment_a5_join_output_metadata.md)已提交验证范围：Comparison Join元数据桥接纳入本批，片段适配减少62601工作且打印候选/成本图保持。完整CBO状态为 **ran tests: 748 passed, 1 failed, 0 skipped in 203s**；Q16原预算及完整A5/A6继续开放。
 
 

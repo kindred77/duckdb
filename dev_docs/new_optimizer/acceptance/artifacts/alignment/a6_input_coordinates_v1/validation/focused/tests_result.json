@@ -1,0 +1,16 @@
+{
+  "command": [
+    "build/reldebug/test/unittest",
+    "--workers",
+    "1",
+    "--max-retries",
+    "0",
+    "--max-threads",
+    "2",
+    "[cbo_a58_common_budget],[cbo_a58_common_cancel],[cbo_a58_common_volatile_input],[cbo_fragments],[cbo_memo_alias_cycle],[cbo_cross_layout]"
+  ],
+  "before_cpu_c": 53.0,
+  "thermal_abort": false,
+  "returncode": 0,
+  "after_cpu_c": 38.0
+}

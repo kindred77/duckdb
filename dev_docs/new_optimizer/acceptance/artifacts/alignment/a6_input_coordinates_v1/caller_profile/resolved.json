@@ -1,0 +1,1409 @@
+[
+  {
+    "kind": 0,
+    "offset": "0xf08835",
+    "count": 5050,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": []
+  },
+  {
+    "kind": 0,
+    "offset": "0xf09d0d",
+    "count": 14672,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": []
+  },
+  {
+    "kind": 0,
+    "offset": "0xf09e83",
+    "count": 15756,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": []
+  },
+  {
+    "kind": 0,
+    "offset": "0xf0a65c",
+    "count": 3662,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": []
+  },
+  {
+    "kind": 0,
+    "offset": "0xf0a72d",
+    "count": 1407,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": []
+  },
+  {
+    "kind": 0,
+    "offset": "0xf0a7f9",
+    "count": 1090,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": []
+  },
+  {
+    "kind": 0,
+    "offset": "0xf0a8c5",
+    "count": 744,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": []
+  },
+  {
+    "kind": 0,
+    "offset": "0xf0aa7e",
+    "count": 383,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": []
+  },
+  {
+    "kind": 0,
+    "offset": "0xf0ab4b",
+    "count": 231,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": []
+  },
+  {
+    "kind": 0,
+    "offset": "0xf0ade6",
+    "count": 51,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": []
+  },
+  {
+    "kind": 0,
+    "offset": "0xf0b50d",
+    "count": 2967,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": []
+  },
+  {
+    "kind": 0,
+    "offset": "0xf0cf9b",
+    "count": 1200,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": []
+  },
+  {
+    "kind": 1,
+    "offset": "0xeccc45",
+    "count": 8045,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "std::_Function_handler<void (duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*), duckdb::(anonymous namespace)::IsRegionLegal(duckdb::MemoBinding const&, duckdb::NativeRuleContext&)::{lambda(duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*)#1}>::_M_invoke(std::_Any_data const&, duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*&&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_rules.cpp:52 (discriminator 1)",
+      "__invoke_impl<void, duckdb::(anonymous namespace)::IsRegionLegal(const duckdb::MemoBinding&, duckdb::NativeRuleContext&)::<lambda(const duckdb::unique_ptr<duckdb::Expression>*)>&, const duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>*>",
+      "/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)",
+      "__invoke_r<void, duckdb::(anonymous namespace)::IsRegionLegal(const duckdb::MemoBinding&, duckdb::NativeRuleContext&)::<lambda(const duckdb::unique_ptr<duckdb::Expression>*)>&, const duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>*>",
+      "/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)",
+      "_M_invoke",
+      "/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)"
+    ],
+    "site": "native_filter_rules.cpp:52 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xecccc5",
+    "count": 1502,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "std::_Function_handler<void (duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*), duckdb::NativeFilterProperties::IsRewriteSafe(duckdb::GroupId, unsigned long)::{lambda(duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*)#1}>::_M_invoke(std::_Any_data const&, duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*&&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:200 (discriminator 1)",
+      "__invoke_impl<void, duckdb::NativeFilterProperties::IsRewriteSafe(duckdb::GroupId, duckdb::idx_t)::<lambda(const duckdb::unique_ptr<duckdb::Expression>*)>&, const duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>*>",
+      "/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)",
+      "__invoke_r<void, duckdb::NativeFilterProperties::IsRewriteSafe(duckdb::GroupId, duckdb::idx_t)::<lambda(const duckdb::unique_ptr<duckdb::Expression>*)>&, const duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>*>",
+      "/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)",
+      "_M_invoke",
+      "/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)"
+    ],
+    "site": "native_filter_properties.cpp:200 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xeccd35",
+    "count": 286,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "std::_Function_handler<void (duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*), duckdb::(anonymous namespace)::CompressionBindingIsLegal(duckdb::MemoBinding const&, duckdb::NativeRuleContext&)::{lambda(duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*)#1}>::_M_invoke(std::_Any_data const&, duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*&&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_compression_rules.cpp:23 (discriminator 1)",
+      "__invoke_impl<void, duckdb::(anonymous namespace)::CompressionBindingIsLegal(const duckdb::MemoBinding&, duckdb::NativeRuleContext&)::<lambda(const duckdb::unique_ptr<duckdb::Expression>*)>&, const duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>*>",
+      "/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)",
+      "__invoke_r<void, duckdb::(anonymous namespace)::CompressionBindingIsLegal(const duckdb::MemoBinding&, duckdb::NativeRuleContext&)::<lambda(const duckdb::unique_ptr<duckdb::Expression>*)>&, const duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>*>",
+      "/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)",
+      "_M_invoke",
+      "/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)"
+    ],
+    "site": "native_compression_rules.cpp:23 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xecce0e",
+    "count": 76,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::(anonymous namespace)::CompressionBindingIsLegal(duckdb::MemoBinding const&, duckdb::NativeRuleContext&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_compression_rules.cpp:13 (discriminator 1)"
+    ],
+    "site": "native_compression_rules.cpp:13 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xeccff1",
+    "count": 2,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "std::_Function_handler<bool (duckdb::MemoBinding const&, duckdb::NativeRuleContext&), duckdb::RegisterNativeScanRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&)#1}>::_M_invoke(std::_Any_data const&, duckdb::MemoBinding const&, duckdb::NativeRuleContext&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_scan_rules.cpp:25 (discriminator 1)",
+      "__invoke_impl<bool, duckdb::RegisterNativeScanRules(NativeRuleRegistry&)::<lambda(const duckdb::MemoBinding&, duckdb::NativeRuleContext&)>&, const duckdb::MemoBinding&, duckdb::NativeRuleContext&>",
+      "/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)",
+      "__invoke_r<bool, duckdb::RegisterNativeScanRules(NativeRuleRegistry&)::<lambda(const duckdb::MemoBinding&, duckdb::NativeRuleContext&)>&, const duckdb::MemoBinding&, duckdb::NativeRuleContext&>",
+      "/usr/include/c++/13/bits/invoke.h:114 (discriminator 1)",
+      "_M_invoke",
+      "/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)"
+    ],
+    "site": "native_scan_rules.cpp:25 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xecd1e9",
+    "count": 4785,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "std::_Function_handler<void (), duckdb::RegisterNativeAggregateRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#7}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const::{lambda()#1}>::_M_invoke(std::_Any_data const&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_rules.cpp:394 (discriminator 1)",
+      "__invoke_impl<void, duckdb::RegisterNativeAggregateRules(NativeRuleRegistry&)::<lambda(const duckdb::MemoBinding&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)>::<lambda()>&>",
+      "/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)",
+      "__invoke_r<void, duckdb::RegisterNativeAggregateRules(NativeRuleRegistry&)::<lambda(const duckdb::MemoBinding&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)>::<lambda()>&>",
+      "/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)",
+      "_M_invoke",
+      "/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)"
+    ],
+    "site": "native_rules.cpp:394 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xecd219",
+    "count": 695,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "std::_Function_handler<void (), duckdb::RegisterNativeAggregateRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#5}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const::{lambda()#1}>::_M_invoke(std::_Any_data const&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_rules.cpp:290 (discriminator 1)",
+      "__invoke_impl<void, duckdb::RegisterNativeAggregateRules(NativeRuleRegistry&)::<lambda(const duckdb::MemoBinding&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)>::<lambda()>&>",
+      "/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)",
+      "__invoke_r<void, duckdb::RegisterNativeAggregateRules(NativeRuleRegistry&)::<lambda(const duckdb::MemoBinding&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)>::<lambda()>&>",
+      "/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)",
+      "_M_invoke",
+      "/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)"
+    ],
+    "site": "native_rules.cpp:290 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xecd249",
+    "count": 200,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "std::_Function_handler<void (), duckdb::RegisterNativeAggregateRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#4}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const::{lambda()#1}>::_M_invoke(std::_Any_data const&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_rules.cpp:251 (discriminator 1)",
+      "__invoke_impl<void, duckdb::RegisterNativeAggregateRules(NativeRuleRegistry&)::<lambda(const duckdb::MemoBinding&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)>::<lambda()>&>",
+      "/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)",
+      "__invoke_r<void, duckdb::RegisterNativeAggregateRules(NativeRuleRegistry&)::<lambda(const duckdb::MemoBinding&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)>::<lambda()>&>",
+      "/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)",
+      "_M_invoke",
+      "/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)"
+    ],
+    "site": "native_rules.cpp:251 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xecd2d9",
+    "count": 1156,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "std::_Function_handler<void (), duckdb::NativeFilterProperties::GetExpressionFragment(duckdb::GroupId, duckdb::GroupExpressionId)::{lambda()#1}>::_M_invoke(std::_Any_data const&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:230 (discriminator 1)",
+      "__invoke_impl<void, duckdb::NativeFilterProperties::GetExpressionFragment(duckdb::GroupId, duckdb::GroupExpressionId)::<lambda()>&>",
+      "/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)",
+      "__invoke_r<void, duckdb::NativeFilterProperties::GetExpressionFragment(duckdb::GroupId, duckdb::GroupExpressionId)::<lambda()>&>",
+      "/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)",
+      "_M_invoke",
+      "/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)"
+    ],
+    "site": "native_filter_properties.cpp:230 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xecd309",
+    "count": 208,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "std::_Function_handler<void (), duckdb::RegisterNativeAggregateRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#6}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const::{lambda()#1}>::_M_invoke(std::_Any_data const&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_rules.cpp:339 (discriminator 1)",
+      "__invoke_impl<void, duckdb::RegisterNativeAggregateRules(NativeRuleRegistry&)::<lambda(const duckdb::MemoBinding&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)>::<lambda()>&>",
+      "/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)",
+      "__invoke_r<void, duckdb::RegisterNativeAggregateRules(NativeRuleRegistry&)::<lambda(const duckdb::MemoBinding&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)>::<lambda()>&>",
+      "/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)",
+      "_M_invoke",
+      "/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)"
+    ],
+    "site": "native_rules.cpp:339 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xed0ec1",
+    "count": 165767,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeRuleFragment::ConsumeWork()",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_rule_fragment.cpp:163 (discriminator 1)"
+    ],
+    "site": "native_rule_fragment.cpp:163 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xed142e",
+    "count": 19194,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::(anonymous namespace)::NativeCandidateWork::Step() [clone .isra.0]",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:77 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xed1916",
+    "count": 308,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "std::_Function_handler<void (), duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateHashState(duckdb::LogicalAggregate&, duckdb::SearchEnvironment const&, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::optional_ptr<duckdb::NativeStatisticsView const, true>, bool)::{lambda()#1}>::_M_invoke(std::_Any_data const&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "operator()",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:999 (discriminator 1)",
+      "__invoke_impl<void, duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateHashState(duckdb::LogicalAggregate&, const duckdb::SearchEnvironment&, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::optional_ptr<const duckdb::NativeStatisticsView>, bool)::<lambda()>&>",
+      "/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)",
+      "__invoke_r<void, duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateHashState(duckdb::LogicalAggregate&, const duckdb::SearchEnvironment&, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::optional_ptr<const duckdb::NativeStatisticsView>, bool)::<lambda()>&>",
+      "/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)",
+      "_M_invoke",
+      "/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:999 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xed1996",
+    "count": 10944,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "std::_Function_handler<void (), duckdb::NativePhysicalCandidateProvider::State::FunctionInputStatistics(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::optional_ptr<duckdb::CostContext const, true>, unsigned long)::{lambda()#1}>::_M_invoke(std::_Any_data const&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "operator()",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1055 (discriminator 1)",
+      "__invoke_impl<void, duckdb::NativePhysicalCandidateProvider::State::FunctionInputStatistics(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::optional_ptr<const duckdb::CostContext>, duckdb::idx_t)::<lambda()>&>",
+      "/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)",
+      "__invoke_r<void, duckdb::NativePhysicalCandidateProvider::State::FunctionInputStatistics(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::optional_ptr<const duckdb::CostContext>, duckdb::idx_t)::<lambda()>&>",
+      "/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)",
+      "_M_invoke",
+      "/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:1055 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xed1a16",
+    "count": 36068,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "std::_Function_handler<void (), duckdb::NativePhysicalCandidateProvider::State::Slots(duckdb::GroupId, duckdb::GroupId, duckdb::(anonymous namespace)::NativeCandidateWork&) const::{lambda()#1}>::_M_invoke(std::_Any_data const&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "operator()",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:443 (discriminator 1)",
+      "__invoke_impl<void, duckdb::NativePhysicalCandidateProvider::State::Slots(duckdb::GroupId, duckdb::GroupId, duckdb::(anonymous namespace)::NativeCandidateWork&) const::<lambda()>&>",
+      "/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)",
+      "__invoke_r<void, duckdb::NativePhysicalCandidateProvider::State::Slots(duckdb::GroupId, duckdb::GroupId, duckdb::(anonymous namespace)::NativeCandidateWork&) const::<lambda()>&>",
+      "/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)",
+      "_M_invoke",
+      "/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:443 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xede61d",
+    "count": 525,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateHashState(duckdb::LogicalAggregate&, duckdb::SearchEnvironment const&, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::optional_ptr<duckdb::NativeStatisticsView const, true>, bool)::{lambda(duckdb::TupleDataLayout const&, double, bool, bool)#1}::operator()(duckdb::TupleDataLayout const&, double, bool, bool) const",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "operator()",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:849 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:849 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xeeaeca",
+    "count": 409,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativePhysicalCandidateProvider::State::FinalizePlanCost(duckdb::SearchCandidate&, duckdb::NativePhysicalImplementation, double, duckdb::SearchEnvironment const&, duckdb::(anonymous namespace)::NativeCandidateWork&) [clone .isra.0]",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "FinalizePlanCost",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:2480 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:2480 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xeef59a",
+    "count": 7629,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativePhysicalCandidateProvider::State::InspectExpressions(duckdb::LogicalOperator const&, duckdb::(anonymous namespace)::NativeCandidateWork&, unsigned long&, bool&) const [clone .constprop.0]",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "InspectExpressions",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:758 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:758 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xef3f2a",
+    "count": 9932,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativePhysicalCandidateProvider::State::Columns(duckdb::GroupId, duckdb::(anonymous namespace)::NativeCandidateWork&) const",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "Columns",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:452 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:452 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xef59a8",
+    "count": 84,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativePhysicalCandidateProvider::State::Implementations(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&) const",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "Implementations",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:668 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:668 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xefa68a",
+    "count": 1065,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativePhysicalCandidateProvider::State::InputSlot(std::unordered_map<duckdb::ColumnBinding, unsigned long, duckdb::ColumnBindingHashFunction, duckdb::ColumnBindingEquality, std::allocator<std::pair<duckdb::ColumnBinding const, unsigned long> > > const&, duckdb::Expression const&, duckdb::(anonymous namespace)::NativeCandidateWork&) const [clone .isra.0]",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "InputSlot",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:779 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:779 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf0071a",
+    "count": 6670,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "std::_Function_handler<void (duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*), duckdb::NativePhysicalCandidateProvider::State::InspectExpressions(duckdb::LogicalOperator const&, duckdb::(anonymous namespace)::NativeCandidateWork&, unsigned long&, bool&) const::{lambda(duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*)#1}>::_M_invoke(std::_Any_data const&, duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*&&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "operator()",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:753 (discriminator 1)",
+      "__invoke_impl<void, duckdb::NativePhysicalCandidateProvider::State::InspectExpressions(const duckdb::LogicalOperator&, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::idx_t&, bool&) const::<lambda(const duckdb::unique_ptr<duckdb::Expression>*)>&, const duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>*>",
+      "/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)",
+      "__invoke_r<void, duckdb::NativePhysicalCandidateProvider::State::InspectExpressions(const duckdb::LogicalOperator&, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::idx_t&, bool&) const::<lambda(const duckdb::unique_ptr<duckdb::Expression>*)>&, const duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>*>",
+      "/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)",
+      "_M_invoke",
+      "/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:753 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf05cda",
+    "count": 12,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativePhysicalCandidateProvider::State::PrepareSortCost(duckdb::vector<duckdb::BoundOrderByNode, true, std::allocator<duckdb::BoundOrderByNode> > const&, duckdb::vector<duckdb::PropertyColumn, true, std::allocator<duckdb::PropertyColumn> > const&, duckdb::vector<duckdb::ColumnBinding, true, std::allocator<duckdb::ColumnBinding> >, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "PrepareSortCost",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:800 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:800 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf05f4a",
+    "count": 12,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativePhysicalCandidateProvider::State::PrepareSortCost(duckdb::vector<duckdb::BoundOrderByNode, true, std::allocator<duckdb::BoundOrderByNode> > const&, duckdb::vector<duckdb::PropertyColumn, true, std::allocator<duckdb::PropertyColumn> > const&, duckdb::vector<duckdb::ColumnBinding, true, std::allocator<duckdb::ColumnBinding> >, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "PrepareSortCost",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:806 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:806 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf19dda",
+    "count": 500,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativePhysicalCandidateProvider::GetImplementationTemplates(duckdb::GroupExpressionId, duckdb::SearchBudget&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "duckdb::NativePhysicalCandidateProvider::GetImplementationTemplates(duckdb::GroupExpressionId, duckdb::SearchBudget&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:3864 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:3864 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf1c76e",
+    "count": 3045,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeCandidateEmitter::EmitPlanCandidate(duckdb::NativeCandidatePlan, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:40 (discriminator 1)"
+    ],
+    "site": "rule_registry.cpp:40 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf2f571",
+    "count": 758,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativePhysicalCandidateProvider::State::Register(duckdb::GroupExpressionId, duckdb::NativePhysicalImplementation, duckdb::OrderSpec const&, unsigned long, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::vector<duckdb::BoundOrderByNode, true, std::allocator<duckdb::BoundOrderByNode> >, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >, duckdb::shared_ptr<duckdb::NativeAggregateRecipe const, true>, duckdb::shared_ptr<duckdb::NativeCTEParameters const, true>, duckdb::shared_ptr<duckdb::TableScanPlan const, true>, duckdb::shared_ptr<duckdb::NativeTableInOutInputPlan const, true>, duckdb::shared_ptr<duckdb::NativeLimitedDistinctPlan const, true>)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "Register",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:724 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:724 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf2f952",
+    "count": 817,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativePhysicalCandidateProvider::State::Register(duckdb::GroupExpressionId, duckdb::NativePhysicalImplementation, duckdb::OrderSpec const&, unsigned long, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::vector<duckdb::BoundOrderByNode, true, std::allocator<duckdb::BoundOrderByNode> >, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >, duckdb::shared_ptr<duckdb::NativeAggregateRecipe const, true>, duckdb::shared_ptr<duckdb::NativeCTEParameters const, true>, duckdb::shared_ptr<duckdb::TableScanPlan const, true>, duckdb::shared_ptr<duckdb::NativeTableInOutInputPlan const, true>, duckdb::shared_ptr<duckdb::NativeLimitedDistinctPlan const, true>)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "Register",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:715 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:715 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf62cea",
+    "count": 163,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::SearchEngine::State::PreferPlan(duckdb::shared_ptr<duckdb::CostContext const, true> const&, duckdb::shared_ptr<duckdb::CostContext const, true> const&, bool)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/search_engine.cpp:759 (discriminator 1)"
+    ],
+    "site": "search_engine.cpp:759 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf642e2",
+    "count": 3620,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::SearchEngine::State::VisitFrontier(bool)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/search_engine.cpp:806 (discriminator 1)",
+      "duckdb::SearchEngine::State::PriceCost(duckdb::OptimizationContext&, duckdb::shared_ptr<duckdb::CostContext, true>, bool)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/search_engine.cpp:951 (discriminator 1)"
+    ],
+    "site": "search_engine.cpp:951 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf64652",
+    "count": 2073,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::SearchEngine::State::VisitFrontier(bool)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/search_engine.cpp:806 (discriminator 1)",
+      "duckdb::SearchEngine::State::PriceCost(duckdb::OptimizationContext&, duckdb::shared_ptr<duckdb::CostContext, true>, bool)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/search_engine.cpp:960 (discriminator 1)"
+    ],
+    "site": "search_engine.cpp:960 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf652e1",
+    "count": 1421,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeFilterProperties::IsRewriteSafe(duckdb::GroupId, unsigned long)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:169 (discriminator 1)"
+    ],
+    "site": "native_filter_properties.cpp:169 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf6546d",
+    "count": 874,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeFilterProperties::IsRewriteSafe(duckdb::GroupId, unsigned long)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:191"
+    ],
+    "site": "native_filter_properties.cpp:191"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf65886",
+    "count": 5308,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::(anonymous namespace)::IsRegionLegal(duckdb::MemoBinding const&, duckdb::NativeRuleContext&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_rules.cpp:31"
+    ],
+    "site": "native_filter_rules.cpp:31"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf68447",
+    "count": 1532,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "std::_Function_handler<bool (duckdb::MemoBinding const&), duckdb::NativeRuleSearch::ApplyRule(duckdb::GroupExpressionId, duckdb::RuleId)::{lambda(duckdb::MemoBinding const&)#2}>::_M_invoke(std::_Any_data const&, duckdb::MemoBinding const&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:428 (discriminator 1)",
+      "operator()",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:481 (discriminator 1)",
+      "__invoke_impl<bool, duckdb::NativeRuleSearch::ApplyRule(duckdb::GroupExpressionId, duckdb::RuleId)::<lambda(const duckdb::MemoBinding&)>&, const duckdb::MemoBinding&>",
+      "/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)",
+      "__invoke_r<bool, duckdb::NativeRuleSearch::ApplyRule(duckdb::GroupExpressionId, duckdb::RuleId)::<lambda(const duckdb::MemoBinding&)>&, const duckdb::MemoBinding&>",
+      "/usr/include/c++/13/bits/invoke.h:114 (discriminator 1)",
+      "_M_invoke",
+      "/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)"
+    ],
+    "site": "rule_registry.cpp:481 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf75ae2",
+    "count": 6210,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeFilterProperties::GetExpressionFragment(duckdb::GroupId, duckdb::GroupExpressionId)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:218 (discriminator 1)"
+    ],
+    "site": "native_filter_properties.cpp:218 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf75e11",
+    "count": 6500,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeFilterProperties::GetExpressionFragment(duckdb::GroupId, duckdb::GroupExpressionId)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:230 (discriminator 1)",
+      "duckdb::NativeFilterProperties::GetExpressionFragment(duckdb::GroupId, duckdb::GroupExpressionId)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:246 (discriminator 1)"
+    ],
+    "site": "native_filter_properties.cpp:246 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf76350",
+    "count": 913,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeFilterProperties::GetExpressionFragment(duckdb::GroupId, duckdb::GroupExpressionId)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:277 (discriminator 1)"
+    ],
+    "site": "native_filter_properties.cpp:277 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf76533",
+    "count": 451,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeFilterProperties::GetExpressionFragment(duckdb::GroupId, duckdb::GroupExpressionId)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:284 (discriminator 1)"
+    ],
+    "site": "native_filter_properties.cpp:284 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf76aab",
+    "count": 699,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeFilterProperties::FindInputFilter(duckdb::GroupId, duckdb::Expression const&, unsigned long, bool)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:321 (discriminator 1)"
+    ],
+    "site": "native_filter_properties.cpp:321 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf7781b",
+    "count": 7753,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeFilterProperties::Collect(duckdb::GroupId, duckdb::BoundColumnRefExpression const&, duckdb::vector<duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>, true, std::allocator<duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> > >&, unsigned long)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:441 (discriminator 1)"
+    ],
+    "site": "native_filter_properties.cpp:441 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf77a6e",
+    "count": 1342,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeFilterProperties::Collect(duckdb::GroupId, duckdb::BoundColumnRefExpression const&, duckdb::vector<duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>, true, std::allocator<duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> > >&, unsigned long)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:466 (discriminator 1)"
+    ],
+    "site": "native_filter_properties.cpp:466 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf77b8f",
+    "count": 5511,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeFilterProperties::Collect(duckdb::GroupId, duckdb::BoundColumnRefExpression const&, duckdb::vector<duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>, true, std::allocator<duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> > >&, unsigned long)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:476 (discriminator 1)"
+    ],
+    "site": "native_filter_properties.cpp:476 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf77dec",
+    "count": 308,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeFilterProperties::Collect(duckdb::GroupId, duckdb::BoundColumnRefExpression const&, duckdb::vector<duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>, true, std::allocator<duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> > >&, unsigned long)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:509 (discriminator 1)"
+    ],
+    "site": "native_filter_properties.cpp:509 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf788da",
+    "count": 2916,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::RegisterNativeFilterRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#2}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_rules.cpp:363"
+    ],
+    "site": "native_filter_rules.cpp:363"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf79279",
+    "count": 2392,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::RegisterNativeFilterRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#1}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_rules.cpp:120 (discriminator 1)"
+    ],
+    "site": "native_filter_rules.cpp:120 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf793fc",
+    "count": 35,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::RegisterNativeFilterRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#1}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_rules.cpp:95 (discriminator 1)"
+    ],
+    "site": "native_filter_rules.cpp:95 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf79c69",
+    "count": 2392,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::RegisterNativeFilterRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#1}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_rules.cpp:159 (discriminator 1)"
+    ],
+    "site": "native_filter_rules.cpp:159 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf7a632",
+    "count": 2518,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::RegisterNativeFilterRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#1}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_rules.cpp:217 (discriminator 1)"
+    ],
+    "site": "native_filter_rules.cpp:217 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf7a83e",
+    "count": 2518,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::RegisterNativeFilterRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#1}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_rules.cpp:253"
+    ],
+    "site": "native_filter_rules.cpp:253"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf7b453",
+    "count": 822,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::RegisterNativeFilterRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#1}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_rules.cpp:299"
+    ],
+    "site": "native_filter_rules.cpp:299"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf7ba0b",
+    "count": 1,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::RegisterNativeScanRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#1}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_scan_rules.cpp:56 (discriminator 1)"
+    ],
+    "site": "native_scan_rules.cpp:56 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf7d27c",
+    "count": 104,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::RegisterNativeAggregateRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#6}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_rules.cpp:339 (discriminator 1)",
+      "operator()",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_rules.cpp:351 (discriminator 1)"
+    ],
+    "site": "native_rules.cpp:351 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf7d300",
+    "count": 428,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::RegisterNativeAggregateRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#6}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_rules.cpp:339 (discriminator 1)",
+      "operator()",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_rules.cpp:354 (discriminator 1)"
+    ],
+    "site": "native_rules.cpp:354 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf7edcb",
+    "count": 1552,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativePhysicalCandidateProvider::State::CopySelectedLayout(duckdb::CostContext const&, duckdb::(anonymous namespace)::NativeCandidateWork&, unsigned long)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "CopySelectedLayout",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:2413 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:2413 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf7efda",
+    "count": 387,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativePhysicalCandidateProvider::State::CopySelectedLayout(duckdb::CostContext const&, duckdb::(anonymous namespace)::NativeCandidateWork&, unsigned long)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "CopySelectedLayout",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:2404 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:2404 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf7effa",
+    "count": 378,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativePhysicalCandidateProvider::State::CopySelectedLayout(duckdb::CostContext const&, duckdb::(anonymous namespace)::NativeCandidateWork&, unsigned long)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "CopySelectedLayout",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:2397 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:2397 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf7f358",
+    "count": 387,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativePhysicalCandidateProvider::State::GetSelectedLayout(duckdb::shared_ptr<duckdb::CostContext const, true> const&, duckdb::(anonymous namespace)::NativeCandidateWork&, unsigned long)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "GetSelectedLayout",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:2430 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:2430 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf8dbe2",
+    "count": 962,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativePhysicalCandidateProvider::State::PrepareFunctionMetadata(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::optional_ptr<duckdb::CostContext const, true>)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "PrepareFunctionMetadata",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1244 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:1244 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf8e2b2",
+    "count": 4211,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativePhysicalCandidateProvider::State::PrepareFunctionMetadata(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::optional_ptr<duckdb::CostContext const, true>)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "PrepareFunctionMetadata",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1266 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:1266 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf8e942",
+    "count": 1620,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativePhysicalCandidateProvider::State::PreparePerfectHashAggregate(duckdb::GroupExpressionId, duckdb::LogicalAggregate&, duckdb::optional_ptr<duckdb::CostContext const, true>, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "PreparePerfectHashAggregate",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1152 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:1152 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf8ea33",
+    "count": 5182,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativePhysicalCandidateProvider::State::PreparePerfectHashAggregate(duckdb::GroupExpressionId, duckdb::LogicalAggregate&, duckdb::optional_ptr<duckdb::CostContext const, true>, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "PreparePerfectHashAggregate",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1159 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:1159 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf8f113",
+    "count": 370,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateCost(duckdb::GroupExpressionId, duckdb::NativePhysicalImplementation, duckdb::SearchEnvironment const&, duckdb::optional_ptr<duckdb::CostContext const, true>, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "PrepareAggregateCost",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1374 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:1374 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf8fca5",
+    "count": 172,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateCost(duckdb::GroupExpressionId, duckdb::NativePhysicalImplementation, duckdb::SearchEnvironment const&, duckdb::optional_ptr<duckdb::CostContext const, true>, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "PrepareAggregateHashState",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:836 (discriminator 1)",
+      "PrepareAggregateCost",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1431 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:1431 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf902ba",
+    "count": 77,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateCost(duckdb::GroupExpressionId, duckdb::NativePhysicalImplementation, duckdb::SearchEnvironment const&, duckdb::optional_ptr<duckdb::CostContext const, true>, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "PrepareAggregateHashState",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:921 (discriminator 1)",
+      "PrepareAggregateCost",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1431 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:1431 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf9241a",
+    "count": 1646,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativePhysicalCandidateProvider::State::FinalizePlanCost(duckdb::SearchCandidate&, duckdb::NativePhysicalImplementation, double, duckdb::SearchEnvironment const&, duckdb::(anonymous namespace)::NativeCandidateWork&)::{lambda(duckdb::CostContext const&, duckdb::SearchBudget&, bool)#1}::operator()(duckdb::CostContext const&, duckdb::SearchBudget&, bool) const",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "operator()",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:2503 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:2503 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf9247a",
+    "count": 1540,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativePhysicalCandidateProvider::State::FinalizePlanCost(duckdb::SearchCandidate&, duckdb::NativePhysicalImplementation, double, duckdb::SearchEnvironment const&, duckdb::(anonymous namespace)::NativeCandidateWork&)::{lambda(duckdb::CostContext const&, duckdb::SearchBudget&, bool)#1}::operator()(duckdb::CostContext const&, duckdb::SearchBudget&, bool) const",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)",
+      "operator()",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:2491 (discriminator 1)"
+    ],
+    "site": "physical_candidate.cpp:2491 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf95c95",
+    "count": 76,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::RegisterNativeCompressionRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#1}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_compression_rules.cpp:47 (discriminator 3)"
+    ],
+    "site": "native_compression_rules.cpp:47 (discriminator 3)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf95dc8",
+    "count": 341,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::RegisterNativeCompressionRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#1}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_compression_rules.cpp:59 (discriminator 1)"
+    ],
+    "site": "native_compression_rules.cpp:59 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xf963ff",
+    "count": 235,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::RegisterNativeCompressionRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#1}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_compression_rules.cpp:77 (discriminator 1)"
+    ],
+    "site": "native_compression_rules.cpp:77 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xfc1c0d",
+    "count": 409,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::SearchEngine::State::ExpressionOptimizationJob::Execute()",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/search_engine.cpp:1054 (discriminator 1)"
+    ],
+    "site": "search_engine.cpp:1054 (discriminator 1)"
+  },
+  {
+    "kind": 1,
+    "offset": "0xfc1c75",
+    "count": 3873,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::SearchEngine::State::ExpressionOptimizationJob::Execute()",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/search_engine.cpp:1082 (discriminator 1)"
+    ],
+    "site": "search_engine.cpp:1082 (discriminator 1)"
+  },
+  {
+    "kind": 2,
+    "offset": "0xf5cde0",
+    "count": 3045,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": []
+  },
+  {
+    "kind": 2,
+    "offset": "0xf6d860",
+    "count": 500,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": []
+  },
+  {
+    "kind": 2,
+    "offset": "0xf6dadf",
+    "count": 514,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": []
+  },
+  {
+    "kind": 2,
+    "offset": "0xf6dd22",
+    "count": 13,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": []
+  },
+  {
+    "kind": 2,
+    "offset": "0xf6dd81",
+    "count": 489,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": []
+  },
+  {
+    "kind": 3,
+    "offset": "0xf0cbc0",
+    "count": 10535,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeRuleSearch::BuildBindingKey(duckdb::MemoBinding const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:111"
+    ],
+    "site": "rule_registry.cpp:111"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf1e1e2",
+    "count": 4591,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "std::_Function_handler<void (duckdb::GroupId, bool), duckdb::NativeRuleSearch::ApplyRule(duckdb::GroupExpressionId, duckdb::RuleId)::{lambda(duckdb::GroupId, bool)#1}>::_M_invoke(std::_Any_data const&, duckdb::GroupId&&, bool&&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:469 (discriminator 1)",
+      "__invoke_impl<void, duckdb::NativeRuleSearch::ApplyRule(duckdb::GroupExpressionId, duckdb::RuleId)::<lambda(duckdb::GroupId, bool)>&, duckdb::GroupId, bool>",
+      "/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)",
+      "__invoke_r<void, duckdb::NativeRuleSearch::ApplyRule(duckdb::GroupExpressionId, duckdb::RuleId)::<lambda(duckdb::GroupId, bool)>&, duckdb::GroupId, bool>",
+      "/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)",
+      "_M_invoke",
+      "/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)"
+    ],
+    "site": "rule_registry.cpp:469 (discriminator 1)"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf62068",
+    "count": 2999,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeRuleSearch::BuildStatisticsKey(duckdb::MemoBinding const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:130"
+    ],
+    "site": "rule_registry.cpp:130"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf621f6",
+    "count": 12247,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeRuleSearch::BuildStatisticsKey(duckdb::MemoBinding const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:143"
+    ],
+    "site": "rule_registry.cpp:143"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf623b2",
+    "count": 37931,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeRuleSearch::BuildStatisticsKey(duckdb::MemoBinding const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:160 (discriminator 1)"
+    ],
+    "site": "rule_registry.cpp:160 (discriminator 1)"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf65b39",
+    "count": 2546,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeFilterProperties::BuildDependencyKey(duckdb::GroupId)::{lambda(duckdb::GroupId)#1}::operator()(duckdb::GroupId) const",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:90"
+    ],
+    "site": "native_filter_properties.cpp:90"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf65d01",
+    "count": 1087,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "std::vector<unsigned long, std::allocator<unsigned long> >::push_back(unsigned long const&)",
+      "/usr/include/c++/13/bits/stl_vector.h:1283",
+      "duckdb::NativeFilterProperties::BuildDependencyKey(duckdb::GroupId)::{lambda(duckdb::GroupId)#1}::operator()(duckdb::GroupId) const",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:107"
+    ],
+    "site": "native_filter_properties.cpp:107"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf65dec",
+    "count": 3651,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeFilterProperties::BuildDependencyKey(duckdb::GroupId)::{lambda(duckdb::GroupId)#1}::operator()(duckdb::GroupId) const",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:113"
+    ],
+    "site": "native_filter_properties.cpp:113"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf663a3",
+    "count": 4501,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeFilterProperties::BuildDependencyKey(duckdb::GroupId)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:133 (discriminator 1)"
+    ],
+    "site": "native_filter_properties.cpp:133 (discriminator 1)"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf66b5e",
+    "count": 6810,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeFilterProperties::AppendDependencyKey(duckdb::GroupId, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:65 (discriminator 1)"
+    ],
+    "site": "native_filter_properties.cpp:65 (discriminator 1)"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf66e4e",
+    "count": 58526,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeRuleSearch::BuildApplicationKey(duckdb::NativeRuleSearch::ApplicationCheckpoint const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:237 (discriminator 1)"
+    ],
+    "site": "rule_registry.cpp:237 (discriminator 1)"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf672a1",
+    "count": 1862,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeRuleSearch::BuildApplicationKey(duckdb::NativeRuleSearch::ApplicationCheckpoint const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:252 (discriminator 1)"
+    ],
+    "site": "rule_registry.cpp:252 (discriminator 1)"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf67395",
+    "count": 4425,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeRuleSearch::BuildApplicationKey(duckdb::NativeRuleSearch::ApplicationCheckpoint const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:262 (discriminator 1)"
+    ],
+    "site": "rule_registry.cpp:262 (discriminator 1)"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf67933",
+    "count": 10780,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeRuleSearch::CheckApplicationComplete(duckdb::GroupExpressionId, duckdb::RuleId)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:308 (discriminator 1)"
+    ],
+    "site": "rule_registry.cpp:308 (discriminator 1)"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf67eb1",
+    "count": 2392,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeRuleSearch::BuildFilterPropertiesKey(duckdb::MemoBinding const&, duckdb::NativeRuleDefinition const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&, duckdb::optional_ptr<duckdb::NativeRuleSearch::ApplicationCheckpoint, true>)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:196"
+    ],
+    "site": "rule_registry.cpp:196"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf67f64",
+    "count": 588,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeRuleSearch::BuildFilterPropertiesKey(duckdb::MemoBinding const&, duckdb::NativeRuleDefinition const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&, duckdb::optional_ptr<duckdb::NativeRuleSearch::ApplicationCheckpoint, true>)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:209 (discriminator 1)"
+    ],
+    "site": "rule_registry.cpp:209 (discriminator 1)"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf680ca",
+    "count": 352,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeRuleSearch::BuildFilterPropertiesKey(duckdb::MemoBinding const&, duckdb::NativeRuleDefinition const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&, duckdb::optional_ptr<duckdb::NativeRuleSearch::ApplicationCheckpoint, true>)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:187 (discriminator 1)",
+      "duckdb::NativeRuleSearch::BuildFilterPropertiesKey(duckdb::MemoBinding const&, duckdb::NativeRuleDefinition const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&, duckdb::optional_ptr<duckdb::NativeRuleSearch::ApplicationCheckpoint, true>)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:201 (discriminator 1)"
+    ],
+    "site": "rule_registry.cpp:201 (discriminator 1)"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf6816e",
+    "count": 27,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::NativeRuleSearch::BuildFilterPropertiesKey(duckdb::MemoBinding const&, duckdb::NativeRuleDefinition const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&, duckdb::optional_ptr<duckdb::NativeRuleSearch::ApplicationCheckpoint, true>)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:187 (discriminator 1)",
+      "duckdb::NativeRuleSearch::BuildFilterPropertiesKey(duckdb::MemoBinding const&, duckdb::NativeRuleDefinition const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&, duckdb::optional_ptr<duckdb::NativeRuleSearch::ApplicationCheckpoint, true>)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:215 (discriminator 1)"
+    ],
+    "site": "rule_registry.cpp:215 (discriminator 1)"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf6a8e6",
+    "count": 197,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::SearchEngine::State::GetContext(duckdb::OptimizationContextKey, bool)",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/search_engine.cpp:672 (discriminator 3)"
+    ],
+    "site": "search_engine.cpp:672 (discriminator 3)"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf6b6de",
+    "count": 5364,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::MemoSearch::State::ExpressionExplorationJob::Execute()",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/memo_search.cpp:86 (discriminator 1)"
+    ],
+    "site": "memo_search.cpp:86 (discriminator 1)"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf6b870",
+    "count": 4700,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::MemoSearch::State::ExpressionExplorationJob::Execute()",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/memo_search.cpp:103 (discriminator 1)"
+    ],
+    "site": "memo_search.cpp:103 (discriminator 1)"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf6ba58",
+    "count": 161,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::MemoSearch::State::ExpressionExplorationJob::Execute()",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/memo_search.cpp:136 (discriminator 1)"
+    ],
+    "site": "memo_search.cpp:136 (discriminator 1)"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf6bc18",
+    "count": 17028,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::MemoSearch::State::ExpressionExplorationJob::Execute()",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/memo_search.cpp:126 (discriminator 1)"
+    ],
+    "site": "memo_search.cpp:126 (discriminator 1)"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf6c0c5",
+    "count": 514,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::MemoSearch::State::ExpressionImplementationJob::Execute()",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/memo_search.cpp:345 (discriminator 1)"
+    ],
+    "site": "memo_search.cpp:345 (discriminator 1)"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf6c172",
+    "count": 230,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::MemoSearch::State::ExpressionImplementationJob::Execute()",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/memo_search.cpp:316 (discriminator 1)"
+    ],
+    "site": "memo_search.cpp:316 (discriminator 1)"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf6c5ce",
+    "count": 4629,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::MemoSearch::State::GroupExplorationJob::Execute()",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/memo_search.cpp:191 (discriminator 1)"
+    ],
+    "site": "memo_search.cpp:191 (discriminator 1)"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf6ca0e",
+    "count": 226,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "duckdb::MemoSearch::State::GroupImplementationJob::Execute()",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/memo_search.cpp:393 (discriminator 1)"
+    ],
+    "site": "memo_search.cpp:393 (discriminator 1)"
+  },
+  {
+    "kind": 3,
+    "offset": "0xf6ce60",
+    "count": 1145,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": [
+      "std::vector<duckdb::GroupExpressionId, std::allocator<duckdb::GroupExpressionId> >::size() const",
+      "/usr/include/c++/13/bits/stl_vector.h:993",
+      "duckdb::GroupExpressionId& duckdb::vector<duckdb::GroupExpressionId, true, std::allocator<duckdb::GroupExpressionId> >::get<true>(unsigned long)",
+      "/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/vector.hpp:71",
+      "duckdb::vector<duckdb::GroupExpressionId, true, std::allocator<duckdb::GroupExpressionId> >::operator[](unsigned long)",
+      "/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/vector.hpp:85",
+      "duckdb::SearchEngine::State::GroupOptimizationJob::CollectExpressions()",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/search_engine.cpp:1384"
+    ],
+    "site": "search_engine.cpp:1384"
+  },
+  {
+    "kind": 4,
+    "offset": "0xf03d4a",
+    "count": 45710,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": []
+  },
+  {
+    "kind": 5,
+    "offset": "0xf1eed1",
+    "count": 35291,
+    "object": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "frames": []
+  }
+]

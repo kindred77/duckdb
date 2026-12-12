@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
+#include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
@@ -394,6 +395,14 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		throw InternalException("Native set operation has unexpected scalar expressions");
 	}
 	column_binding_map_t<ColumnBinding> replacements;
+	auto add_replacement = [&](ColumnBinding original, ColumnBinding target) {
+		ConsumeWork();
+		auto inserted = replacements.emplace(original, target);
+		if (!inserted.second && inserted.first->second != target) {
+			throw InternalException("Ambiguous native fragment input binding");
+		}
+	};
+	bool unchanged_inputs = !restore_input_layout && !original_cte.IsValid();
 	for (idx_t i = 0; i < binding.children.size(); i++) {
 		if (binding.children[i].group != child_groups[i]) {
 			throw InternalException("Native fragment child group does not match its expression");
@@ -415,6 +424,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 			throw InternalException("Native fragment child output arity changed");
 		}
 		bool preserves_order = true;
+		bool unchanged_child = unchanged_inputs;
 		for (idx_t slot = 0; slot < original.size(); slot++) {
 			preserves_order = preserves_order && child.output_positions[slot] == slot;
 			ConsumeWork();
@@ -423,6 +433,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 			        snapshot.GetChildOutputTypes()[i][slot])) {
 				throw InternalException("Native fragment child output type or position changed");
 			}
+			unchanged_child = unchanged_child && original[slot] == actual[child.output_positions[slot]];
 		}
 		if ((restore_input_layout || (original_cte.IsValid() && i == 0)) &&
 		    (!preserves_order || actual.size() != original.size())) {
@@ -453,12 +464,17 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 			preserves_order = true;
 		}
 		if (!positional_inputs) {
-			for (idx_t slot = 0; slot < original.size(); slot++) {
-				ConsumeWork();
-				auto target = actual[child.output_positions[slot]];
-				auto inserted = replacements.emplace(original[slot], target);
-				if (!inserted.second && inserted.first->second != target) {
-					throw InternalException("Ambiguous native fragment input binding");
+			if (unchanged_inputs && !unchanged_child) {
+				for (idx_t previous = 0; previous < i; previous++) {
+					for (auto &original : snapshot.GetChildOutputBindings()[previous]) {
+						add_replacement(original, original);
+					}
+				}
+				unchanged_inputs = false;
+			}
+			if (!unchanged_inputs) {
+				for (idx_t slot = 0; slot < original.size(); slot++) {
+					add_replacement(original[slot], actual[child.output_positions[slot]]);
 				}
 			}
 		}
@@ -484,27 +500,29 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 	}
 	auto instance_bindings =
 	    mandatory && !input_layouts ? RebindFragmentInstance(*node, binder) : unordered_map<TableIndex, TableIndex>();
-	LogicalOperatorVisitor::EnumerateExpressions(*node, [&](optional_ptr<unique_ptr<Expression>> expression) {
-		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
-		    *expression, [&](BoundColumnRefExpression &ref, unique_ptr<Expression> &slot) {
-			    ConsumeWork();
-			    auto found = replacements.find(ref.Binding());
-			    if (!ref.Depth() && found != replacements.end()) {
-				    slot = ref.WithBinding(found->second);
-			    } else if (!ref.Depth()) {
-				    auto instance = instance_bindings.find(ref.Binding().table_index);
-				    if (instance != instance_bindings.end()) {
-					    slot = ref.WithBinding(ColumnBinding(instance->second, ref.Binding().column_index));
+	if (!unchanged_inputs || !instance_bindings.empty()) {
+		LogicalOperatorVisitor::EnumerateExpressions(*node, [&](optional_ptr<unique_ptr<Expression>> expression) {
+			ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+			    *expression, [&](BoundColumnRefExpression &ref, unique_ptr<Expression> &slot) {
+				    ConsumeWork();
+				    auto found = replacements.find(ref.Binding());
+				    if (!ref.Depth() && found != replacements.end()) {
+					    slot = ref.WithBinding(found->second);
+				    } else if (!ref.Depth()) {
+					    auto instance = instance_bindings.find(ref.Binding().table_index);
+					    if (instance != instance_bindings.end()) {
+						    slot = ref.WithBinding(ColumnBinding(instance->second, ref.Binding().column_index));
+					    }
 				    }
-			    }
-		    });
-	});
+			    });
+		});
+	}
 	node->ResolveOperatorTypes();
 	auto actual = node->GetColumnBindings();
 	vector<idx_t> owner_positions;
 	const auto &original_outputs = snapshot.GetOutputBindings();
-	bool unchanged_outputs =
-	    OwnsFragmentOutputs(node->type) && instance_bindings.empty() && actual.size() == original_outputs.size();
+	bool unchanged_outputs = (OwnsFragmentOutputs(node->type) || unchanged_inputs) && instance_bindings.empty() &&
+	                         actual.size() == original_outputs.size();
 	if (unchanged_outputs) {
 		for (idx_t i = 0; i < actual.size(); i++) {
 			ConsumeWork();

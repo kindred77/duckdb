@@ -1,0 +1,51 @@
+{
+  "source_count": 20536,
+  "runtime_count": 10,
+  "source_runtime_identity_stable": true,
+  "original_work_preserved": true,
+  "scope": "Final test-only common-budget fixture update after exact input-coordinate optimization; prior sevenSQL default/fiveconfigs retained at their unchanged-production epoch. Q16 original gate retained. Full Tasks8-10 remain open.",
+  "results": {
+    "focused": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 19 passed, 0 skipped in 4s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "full_cbo": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 749 passed, 1 failed, 0 skipped in 186s"
+      ],
+      "failures": [
+        "cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root"
+      ],
+      "failure_locations": []
+    },
+    "distinct": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 22 passed, 1 failed, 0 skipped in 10s"
+      ],
+      "failures": [
+        "sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test"
+      ],
+      "failure_locations": [
+        "test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test:431"
+      ]
+    },
+    "avg": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+      ],
+      "failures": [
+        "sql:test/optimizer/avg_rewrite_profitability.test"
+      ],
+      "failure_locations": [
+        "test/optimizer/avg_rewrite_profitability.test:38"
+      ]
+    }
+  }
+}

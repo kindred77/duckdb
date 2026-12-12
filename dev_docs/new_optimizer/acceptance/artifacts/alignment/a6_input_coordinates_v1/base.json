@@ -1,0 +1,10 @@
+{
+  "head": "d06fa9d6c88226821e438890ebcecc8c23cc7e70",
+  "owned": [
+    "src/optimizer/cbo/native_rule_fragment.cpp",
+    "src/optimizer/cbo/memo.cpp",
+    "test/optimizer/cbo_fragments.cpp",
+    "test/optimizer/cbo_memo.cpp",
+    "test/optimizer/cbo_native_rules.cpp"
+  ]
+}

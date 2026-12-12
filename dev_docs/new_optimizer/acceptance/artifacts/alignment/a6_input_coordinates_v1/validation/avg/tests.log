@@ -1,0 +1,69 @@
+=== config run: .superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json ===
+config: test_config=.superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json, test_flags=--max-threads 2 --test-config .superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json, patterns=['test/optimizer/avg_rewrite_profitability.test'], workers=1, retry=0, max_retries=0, batch_size=1, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m sql:test/optimizer/avg_rewrite_profitability.test
+test/optimizer/avg_rewrite_profitability.test:38
+    [90m35[0m  logical_opt <REGEX>:.*avg\(x\).*
+    [90m36[0m  
+    [90m37[0m  # An existing SUM or COUNT of the same nullable argument is reusable in either order.
+  [31m>[0m [90m38[0m  query II
+    [90m39[0m  EXPLAIN SELECT g, avg(x) AS a0, sum(x) FROM avg_inputs GROUP BY g;
+    [90m40[0m  ----
+    [90m41[0m  logical_opt <!REGEX>:.*avg\(x\).*
+
+1. test/optimizer/avg_rewrite_profitability.test:38
+================================================================================
+Wrong result in query! (test/optimizer/avg_rewrite_profitability.test:38)!
+================================================================================
+EXPLAIN SELECT g, avg(x) AS a0, sum(x) FROM avg_inputs GROUP BY g;
+================================================================================
+Mismatch on row 1, column explain_value(index 2)
+╭─ Projection ──────────────────╮
+│ Expressions: g, a0, sum(x)    │
+│ ~2 rows                       │
+╰───────────────┬───────────────╯
+╭─ Aggregate ───┴───────────────╮
+│ Groups: g                     │
+│ Expressions: avg(x), sum(x)   │
+│ ~2 rows                       │
+╰───────────────┬───────────────╯
+╭─ Seq Scan ────┴───────────────╮
+│ Table: memory.main.avg_inputs │
+│ Type: Sequential Scan         │
+│ ~5 rows                       │
+╰───────────────────────────────╯
+ <> <!REGEX>:.*avg\(x\).*
+================================================================================
+Expected result:
+================================================================================
+logical_opt	<!REGEX>:.*avg\(x\).*
+
+================================================================================
+Actual result:
+================================================================================
+logical_opt	╭─ Projection ──────────────────╮
+│ Expressions: g, a0, sum(x)    │
+│ ~2 rows                       │
+╰───────────────┬───────────────╯
+╭─ Aggregate ───┴───────────────╮
+│ Groups: g                     │
+│ Expressions: avg(x), sum(x)   │
+│ ~2 rows                       │
+╰───────────────┬───────────────╯
+╭─ Seq Scan ────┴───────────────╮
+│ Table: memory.main.avg_inputs │
+│ Type: Sequential Scan         │
+│ ~5 rows                       │
+╰───────────────────────────────╯
+
+
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --test-config .superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json' --test-config .superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json '"sql:test/optimizer/avg_rewrite_profitability.test"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 1 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' --test-config .superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json '"sql:test/optimizer/avg_rewrite_profitability.test"'

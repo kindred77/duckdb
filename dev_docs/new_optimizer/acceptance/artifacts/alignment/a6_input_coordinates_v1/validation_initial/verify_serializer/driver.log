@@ -1,0 +1,8 @@
+{"command": ["build/reldebug/test/unittest", "--workers", "1", "--max-retries", "0", "--max-threads", "2", "--test-config", "test/configs/verify_serializer.json", "test/optimizer/cbo/join_output_metadata.test,test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test,test/optimizer/cbo/partitioned_aggregate.test"], "before_cpu_c": 55.0, "thermal_abort": false, "returncode": 0, "after_cpu_c": 38.0}
+=== config run: test/configs/verify_serializer.json ===
+config: test_config=test/configs/verify_serializer.json, test_flags=--max-threads 2 --test-config test/configs/verify_serializer.json, patterns=['test/optimizer/cbo/join_output_metadata.test,test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test,test/optimizer/cbo/partitioned_aggregate.test'], workers=1, retry=0, max_retries=0, batch_size=7, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+.................................................. [100%]
+all tests passed in 2s
+ran tests: 7 passed, 0 skipped in 2s
+

@@ -71,6 +71,35 @@ static_assert(!std::is_copy_constructible<NativeOperatorSnapshot>::value &&
                   !std::is_move_assignable<NativeOperatorSnapshot>::value,
               "Published native snapshots must retain stable addresses and exclusive ownership");
 
+TEST_CASE("CBO self slot mappings avoid traversing the same alias coordinates twice",
+          "[cbo][cbo_memo_alias_cycle][cbo_identity_mapping]") {
+	Memo memo;
+	auto constants = [](idx_t table, bool swapped) {
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(swapped ? 9 : 7)));
+		expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(swapped ? 7 : 9)));
+		auto result = make_uniq<LogicalProjection>(TableIndex(table), std::move(expressions));
+		result->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		return result;
+	};
+	auto first = memo.InsertLogicalPlan(constants(1, false));
+	auto second = memo.InsertLogicalPlan(constants(2, true));
+	memo.MergeGroups(first, second, {1, 0});
+	auto version = memo.GetVersion();
+	for (auto group : {first, second}) {
+		idx_t work = 0;
+		auto slots = memo.GetGroupSlotMapping(group, group, [&]() { work++; });
+		CHECK(slots == vector<idx_t> {0, 1});
+		CHECK(work <= slots.size());
+	}
+	CHECK(memo.GetGroupSlotMapping(first, second) == vector<idx_t> {1, 0});
+	CHECK(memo.GetGroupSlotMapping(second, first) == vector<idx_t> {1, 0});
+	auto unrelated = memo.GetChildGroups(memo.GetRepresentativeExpressionId(first))[0];
+	CHECK_THROWS_WITH(memo.GetGroupSlotMapping(first, unrelated), Catch::Contains("unrelated"));
+	CHECK_THROWS_WITH(memo.GetGroupSlotMapping(GroupId(), GroupId()), Catch::Contains("Group ID"));
+	CHECK(memo.GetVersion() == version);
+}
+
 TEST_CASE("CBO Memo interns physical templates separately from logical snapshots", "[cbo][cbo_physical_memo]") {
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
