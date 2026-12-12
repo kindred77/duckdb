@@ -3810,3 +3810,479 @@ TEST_CASE("Automatic Base publication recovers from a real shared WBM stall behi
 	REQUIRE(native->stats().active_iterators == 0);
 	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
 }
+
+TEST_CASE("Automatic Base rewrite preserves original tablet writer isolation through paused output",
+          "[rocks_maintenance_tablet_isolation]") {
+	const auto other = GENERATE(false, true);
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB host(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	const auto root = TestCreatePath("maintenance-tablet-isolation-" + std::to_string(other));
+	auto fault = std::make_shared<WalFault>();
+	CheckpointLocalFileSystem local(root, fault);
+	BoundFileSystem fs(local, host.instance->GetContext());
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	auto domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+	const auto table = Seed(*domain, true);
+	for (TabletId tablet = 1; tablet <= 2; ++tablet) {
+		auto insert = domain->Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{int64_t(tablet * 2 - 1), 10}, {int64_t(tablet * 2), 20}});
+		insert->Stage(table, tablet, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		FlushBase(*domain, table, tablet);
+	}
+	auto old = domain->CaptureSnapshot();
+	{
+		auto change = domain->Begin();
+		const auto removed = change->Lookup(table, 1, EncodePrimaryKey(int64_t(2))).value();
+		change->BeginStatement();
+		DataChunk empty;
+		change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&removed, 1});
+		change->FinishStatement();
+		REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+	}
+	fault->mode = FaultMode::PAUSE_BEFORE_BASE_PAYLOAD_WRITE;
+	local.armed = true;
+	auto runtime = std::make_shared<BaseMaintenance>(*host.instance, native);
+	auto registration = runtime->Register(domain);
+	std::mutex mutex;
+	std::condition_variable changed;
+	std::thread writer;
+	std::stop_source stop;
+	bool ready = false, done = false;
+	CommitState outcome = CommitState::UNKNOWN;
+	std::exception_ptr error;
+	struct Cleanup {
+		std::thread &writer;
+		std::stop_source &stop;
+		std::shared_ptr<WalFault> fault;
+		~Cleanup() {
+			stop.request_stop();
+			fault->mode = FaultMode::NONE;
+			fault->Release();
+			if (writer.joinable()) {
+				writer.join();
+			}
+		}
+	} cleanup {writer, stop, fault};
+	{
+		std::unique_lock<std::mutex> guard(fault->pause_mutex);
+		REQUIRE(fault->pause_changed.wait_for(guard, std::chrono::seconds(8), [&] { return fault->paused; }));
+	}
+	const auto output = local.output_object.load();
+	const auto attempts = domain->Metrics().write_attempts;
+	writer = std::thread([&] {
+		try {
+			const TabletId tablet = other ? 2 : 1;
+			auto transaction = domain->Begin();
+			const auto target = transaction->Lookup(table, tablet, EncodePrimaryKey(int64_t(tablet * 2 - 1))).value();
+			transaction->BeginStatement();
+			DataChunk value;
+			value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 1);
+			FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(777);
+			transaction->Stage(table, tablet, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+			transaction->FinishStatement();
+			auto prepared = transaction->PrepareCommit();
+			{
+				std::lock_guard<std::mutex> guard(mutex);
+				ready = true;
+			}
+			changed.notify_all();
+			const auto result = transaction->Commit(*prepared, stop.get_token());
+			{
+				std::lock_guard<std::mutex> guard(mutex);
+				outcome = result.state;
+				done = true;
+			}
+		} catch (...) {
+			std::lock_guard<std::mutex> guard(mutex);
+			error = std::current_exception();
+			done = true;
+		}
+		changed.notify_all();
+	});
+	{
+		std::unique_lock<std::mutex> guard(mutex);
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(2), [&] { return ready || done; }));
+		REQUIRE(ready);
+		if (other) {
+			REQUIRE(changed.wait_for(guard, std::chrono::seconds(2), [&] { return done; }));
+			REQUIRE(outcome == CommitState::COMMITTED);
+		} else {
+			REQUIRE_FALSE(changed.wait_for(guard, std::chrono::milliseconds(150), [&] { return done; }));
+			REQUIRE(domain->Metrics().write_attempts == attempts);
+		}
+	}
+	fault->mode = FaultMode::NONE;
+	fault->Release();
+	{
+		std::unique_lock<std::mutex> guard(mutex);
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(8), [&] { return done; }));
+	}
+	writer.join();
+	if (error) {
+		std::rethrow_exception(error);
+	}
+	REQUIRE(outcome == (other ? CommitState::COMMITTED : CommitState::REJECTED));
+	bool published = false;
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+	while (std::chrono::steady_clock::now() < deadline) {
+		auto view = domain->CaptureSnapshot();
+		const auto target = view->Lookup(table, 1, EncodePrimaryKey(int64_t(1))).value();
+		if (target.location.row_group_id != 1) {
+			REQUIRE(view->BaseFiles(table, 1, target.location.row_group_id).at(0).object_id == output);
+			REQUIRE(view->Read(table, 1, target.location.row_group_id, target.location.ordinal, 1, BOTH)
+			            .data.GetValue(1, 0)
+			            .GetValue<int64_t>() == 10);
+			REQUIRE_FALSE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(2))));
+			published = true;
+			break;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	REQUIRE(published);
+	REQUIRE(old->Lookup(table, 1, EncodePrimaryKey(int64_t(2))));
+	REQUIRE(old->Read(table, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
+	registration.reset();
+	runtime.reset();
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+}
+
+TEST_CASE("Tablet maintenance ownership returns before retained failed cancelled or completed handles release",
+          "[rocks_maintenance_scope_lifecycle]") {
+	const auto mode = GENERATE(0, 1, 2, 3, 4, 5, 6);
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	StorageDomain domain(FileSystem::GetFileSystem(*host.instance), manager,
+	                     TestCreatePath("maintenance-scope-lifecycle-" + std::to_string(mode)), 1, options);
+	const auto table = Seed(domain, true);
+	for (TabletId tablet = 1; tablet <= 2; ++tablet) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{int64_t(tablet * 2 - 1), 10}, {int64_t(tablet * 2), 20}});
+		insert->Stage(table, tablet, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		FlushBase(domain, table, tablet);
+	}
+	auto maintenance = domain.BeginMaintenance(table, 1);
+	unique_ptr<PreparedCommit> retained;
+	if (mode == 0) {
+		maintenance->FinishRead();
+	} else if (mode == 1) {
+		maintenance->Rollback();
+	} else if (mode == 2) {
+		maintenance.reset();
+	} else {
+		maintenance->BeginStatement();
+		CompactionOptions limits;
+		limits.mode = CompactionMode::kRewriteRows;
+		if (mode == 3) {
+			limits.max_groups = 0;
+			REQUIRE_THROWS(maintenance->StageCompaction(table, 1, 1, limits));
+		} else {
+			maintenance->StageCompaction(table, mode == 4 ? 2 : 1, 1, limits);
+			maintenance->FinishStatement();
+			if (mode == 4) {
+				REQUIRE_THROWS(maintenance->PrepareCommit());
+			} else {
+				retained = maintenance->PrepareCommit();
+				if (mode == 5) {
+					std::stop_source stop;
+					stop.request_stop();
+					REQUIRE_THROWS(maintenance->Commit(*retained, stop.get_token()));
+				} else {
+					REQUIRE(maintenance->Commit(*retained).state == CommitState::COMMITTED);
+				}
+			}
+		}
+	}
+	std::mutex mutex;
+	std::condition_variable changed;
+	bool done = false;
+	CommitState outcome = CommitState::UNKNOWN;
+	std::exception_ptr error;
+	std::jthread writer([&](std::stop_token stop) {
+		try {
+			auto change = domain.Begin();
+			const auto target = change->Lookup(table, 1, EncodePrimaryKey(int64_t(1))).value();
+			change->BeginStatement();
+			DataChunk value;
+			value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 1);
+			FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(808);
+			change->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+			change->FinishStatement();
+			auto prepared = change->PrepareCommit();
+			const auto result = change->Commit(*prepared, stop);
+			std::lock_guard<std::mutex> guard(mutex);
+			outcome = result.state;
+			done = true;
+		} catch (...) {
+			std::lock_guard<std::mutex> guard(mutex);
+			error = std::current_exception();
+			done = true;
+		}
+		changed.notify_all();
+	});
+	{
+		std::unique_lock<std::mutex> guard(mutex);
+		CAPTURE(mode);
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(2), [&] { return done; }));
+	}
+	writer.join();
+	if (error) {
+		std::rethrow_exception(error);
+	}
+	REQUIRE(outcome == CommitState::COMMITTED);
+	auto view = domain.CaptureSnapshot();
+	const auto target = view->Lookup(table, 1, EncodePrimaryKey(int64_t(1))).value();
+	REQUIRE(view->Read(table, 1, target.location.row_group_id, target.location.ordinal, 1, BOTH)
+	            .data.GetValue(1, 0)
+	            .GetValue<int64_t>() == 808);
+}
+
+TEST_CASE("Tablet maintenance admission cancels before taking a snapshot and failed construction returns accounting",
+          "[rocks_maintenance_scope_cancel]") {
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*host.instance), manager, TestCreatePath("maintenance-scope-cancel"),
+	                     1);
+	const auto table = Seed(domain);
+	const auto before = manager.GetUsedMemory();
+	for (idx_t attempt = 0; attempt < 10; ++attempt) {
+		REQUIRE_THROWS(domain.BeginMaintenance(table, 999));
+		REQUIRE(manager.GetUsedMemory() == before);
+	}
+	auto maintenance = domain.BeginMaintenance(table, 1);
+	const auto held = manager.GetUsedMemory();
+	const auto attempts = domain.Metrics().write_attempts;
+	std::mutex mutex;
+	std::condition_variable changed;
+	bool started = false, done = false, cancelled = false;
+	std::exception_ptr error;
+	std::jthread waiter([&](std::stop_token stop) {
+		{
+			std::lock_guard<std::mutex> guard(mutex);
+			started = true;
+		}
+		changed.notify_all();
+		try {
+			auto blocked = domain.BeginMaintenance(table, 1, stop);
+			blocked->FinishRead();
+		} catch (const InterruptException &) {
+			std::lock_guard<std::mutex> guard(mutex);
+			cancelled = true;
+		} catch (...) {
+			std::lock_guard<std::mutex> guard(mutex);
+			error = std::current_exception();
+		}
+		{
+			std::lock_guard<std::mutex> guard(mutex);
+			done = true;
+		}
+		changed.notify_all();
+	});
+	{
+		std::unique_lock<std::mutex> guard(mutex);
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(2), [&] { return started; }));
+		REQUIRE_FALSE(changed.wait_for(guard, std::chrono::milliseconds(150), [&] { return done; }));
+	}
+	waiter.request_stop();
+	{
+		std::unique_lock<std::mutex> guard(mutex);
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(2), [&] { return done; }));
+	}
+	waiter.join();
+	if (error) {
+		std::rethrow_exception(error);
+	}
+	REQUIRE(cancelled);
+	REQUIRE(manager.GetUsedMemory() == held);
+	REQUIRE(domain.Metrics().write_attempts == attempts);
+	maintenance->FinishRead();
+	maintenance.reset();
+	REQUIRE(manager.GetUsedMemory() == before);
+	auto next = domain.BeginMaintenance(table, 1);
+	next->FinishRead();
+}
+
+TEST_CASE("Table policy and DROP publication wait for tablet maintenance before changing its definition",
+          "[rocks_maintenance_table_definition]") {
+	const auto drop = GENERATE(false, true);
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*host.instance), manager,
+	                     TestCreatePath("maintenance-table-definition-" + std::to_string(drop)), 1);
+	const auto table = Seed(domain);
+	auto maintenance = domain.BeginMaintenance(table, 1);
+	const auto attempts = domain.Metrics().write_attempts;
+	std::mutex mutex;
+	std::condition_variable changed;
+	bool ready = false, done = false;
+	CommitState outcome = CommitState::UNKNOWN;
+	std::exception_ptr error;
+	std::jthread writer([&](std::stop_token stop) {
+		try {
+			auto change = domain.Begin();
+			change->BeginStatement();
+			if (drop) {
+				change->DropTable(table);
+			} else {
+				BaseStorageOverrides policy;
+				policy.flush_wait_ms = 7;
+				change->SetBaseStoragePolicy(table, policy);
+			}
+			change->FinishStatement();
+			auto prepared = change->PrepareCommit();
+			{
+				std::lock_guard<std::mutex> guard(mutex);
+				ready = true;
+			}
+			changed.notify_all();
+			const auto result = change->Commit(*prepared, stop);
+			std::lock_guard<std::mutex> guard(mutex);
+			outcome = result.state;
+			done = true;
+		} catch (...) {
+			std::lock_guard<std::mutex> guard(mutex);
+			error = std::current_exception();
+			done = true;
+		}
+		changed.notify_all();
+	});
+	{
+		std::unique_lock<std::mutex> guard(mutex);
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(2), [&] { return ready || done; }));
+		REQUIRE(ready);
+		REQUIRE_FALSE(changed.wait_for(guard, std::chrono::milliseconds(150), [&] { return done; }));
+	}
+	REQUIRE(domain.Metrics().write_attempts == attempts);
+	maintenance->FinishRead();
+	{
+		std::unique_lock<std::mutex> guard(mutex);
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(2), [&] { return done; }));
+	}
+	writer.join();
+	if (error) {
+		std::rethrow_exception(error);
+	}
+	REQUIRE(outcome == CommitState::COMMITTED);
+	if (drop) {
+		REQUIRE_THROWS(domain.CaptureSnapshot()->Table(table));
+	} else {
+		REQUIRE(domain.CaptureSnapshot()->Table(table).definition.base_storage.flush_wait_ms == 7);
+	}
+}
+
+TEST_CASE("A multi tablet foreground batch waits for every maintenance scope and publishes one atomic WAL batch",
+          "[rocks_maintenance_multi_tablet]") {
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*host.instance), manager, TestCreatePath("maintenance-multi-tablet"),
+	                     1);
+	const auto table = Seed(domain, true);
+	auto first = domain.BeginMaintenance(table, 1);
+	auto second = domain.BeginMaintenance(table, 2);
+	std::mutex mutex;
+	std::condition_variable changed;
+	bool ready = false, done = false;
+	CommitState outcome = CommitState::UNKNOWN;
+	std::exception_ptr error;
+	std::jthread writer([&](std::stop_token stop) {
+		try {
+			auto transaction = domain.Begin();
+			transaction->BeginStatement();
+			for (TabletId tablet = 1; tablet <= 2; ++tablet) {
+				DataChunk data;
+				Rows(data, manager.GetBufferAllocator(), {{int64_t(tablet), int64_t(tablet * 10)}});
+				transaction->Stage(table, tablet, MutationKind::INSERT, data, BOTH);
+			}
+			transaction->FinishStatement();
+			auto prepared = transaction->PrepareCommit();
+			{
+				std::lock_guard<std::mutex> guard(mutex);
+				ready = true;
+			}
+			changed.notify_all();
+			const auto result = transaction->Commit(*prepared, stop);
+			std::lock_guard<std::mutex> guard(mutex);
+			outcome = result.state;
+			done = true;
+		} catch (...) {
+			std::lock_guard<std::mutex> guard(mutex);
+			error = std::current_exception();
+			done = true;
+		}
+		changed.notify_all();
+	});
+	{
+		std::unique_lock<std::mutex> guard(mutex);
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(2), [&] { return ready || done; }));
+		REQUIRE(ready);
+		REQUIRE_FALSE(changed.wait_for(guard, std::chrono::milliseconds(150), [&] { return done; }));
+	}
+	const auto attempts = domain.Metrics().write_attempts;
+	const auto absent = [&] {
+		auto view = domain.CaptureSnapshot();
+		REQUIRE_FALSE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(1))));
+		REQUIRE_FALSE(view->Lookup(table, 2, EncodePrimaryKey(int64_t(2))));
+		REQUIRE(domain.Metrics().write_attempts == attempts);
+	};
+	absent();
+	first->FinishRead();
+	{
+		std::unique_lock<std::mutex> guard(mutex);
+		REQUIRE_FALSE(changed.wait_for(guard, std::chrono::milliseconds(150), [&] { return done; }));
+	}
+	absent();
+	second->FinishRead();
+	{
+		std::unique_lock<std::mutex> guard(mutex);
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(2), [&] { return done; }));
+	}
+	writer.join();
+	if (error) {
+		std::rethrow_exception(error);
+	}
+	REQUIRE(outcome == CommitState::COMMITTED);
+	REQUIRE(domain.Metrics().write_attempts == attempts + 1);
+	auto view = domain.CaptureSnapshot();
+	REQUIRE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(1))));
+	REQUIRE(view->Lookup(table, 2, EncodePrimaryKey(int64_t(2))));
+}
+
+TEST_CASE("Maintenance ownership can make progress when the existing pressure registry budget is occupied",
+          "[rocks_maintenance_scope_pressure]") {
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &fs = FileSystem::GetFileSystem(*host.instance);
+	const auto root = TestCreatePath("maintenance-scope-pressure");
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+	}
+	auto core =
+	    make_shared_ptr<domain_detail::DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+	core->pressure_memory.Resize(core->options.max_metadata_bytes);
+	const auto occupied = manager.GetUsedMemory();
+	{
+		domain_detail::TabletMaintenanceGuard guard(core, {table, 1}, {});
+		REQUIRE(core->pressure_memory.bytes == core->options.max_metadata_bytes);
+		REQUIRE(core->maintenance_scopes.count({table, 1}) == 1);
+	}
+	REQUIRE(core->maintenance_scopes.empty());
+	REQUIRE(manager.GetUsedMemory() == occupied);
+}

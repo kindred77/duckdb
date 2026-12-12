@@ -510,6 +510,8 @@ public:
 private:
 	friend class PreparedCommit;
 	friend class StorageSnapshot;
+	friend class StorageDomain;
+	StorageTransaction(StorageDomain &domain, TableId table, TabletId tablet, std::stop_token stop);
 	struct State;
 	shared_ptr<State> state;
 };
@@ -523,6 +525,8 @@ public:
 	~StorageDomain();
 	unique_ptr<StorageSnapshot> CaptureSnapshot();
 	unique_ptr<StorageTransaction> Begin();
+	// Holds the original tablet writer exclusion before capturing the maintenance snapshot.
+	unique_ptr<StorageTransaction> BeginMaintenance(TableId table, TabletId tablet, std::stop_token stop = {});
 	CommitOutcome ResolveCommit(uint64_t transaction_id) const;
 	bool NeedsRecovery() const;
 	bool IsFilePinned(ObjectId object) const;

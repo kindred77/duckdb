@@ -481,5 +481,9 @@
     "constraints": "Original4MiB snapshot and write-task budget denial retained; same original Native snapshot used for commit-fence existence fallback",
     "evidence": "storage_scan_cache_lifecycle_checkpoint.json",
     "next": "continuous automatic debt under foreground load, then actual default8GiB pending capacity"
+  },
+  "continuous_debt_checkpoint": {
+    "path": "storage_debt_continuous_checkpoint.json",
+    "status": "Original tablet isolation restored;7 directed controls, complete60second continuous publication gate and414case current non-slow combination PASS; remote integration then default8GiB capacity"
   }
 }

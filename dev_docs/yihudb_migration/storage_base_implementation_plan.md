@@ -17,6 +17,7 @@
 | 顺序 | 生产事项及验收状态 | 当前事实与依赖 | 完成证据要求 |
 | --- | --- | --- | --- |
 | 0 / P0 | 列fold单RG单文件（已纠正） | 已将原逐列页建文件路径替换为完整RG单文件；保留原RG/ordinal/PK、Delta吸收、原子发布和快照/回收语义。增加未更新列复制成本已获确认 | 已实现完整RG换文件，删除逐页建文件路径；32项定向/相邻、自动债务1项及SQL/工作区检查点见文末，不冒充整体专项验收 |
+| 0.05 / P0 | 恢复原tablet维护/写隔离（当前Windows组合通过） | 原60秒持续598次写入未见Base发布，停写后才清空；只读原a81b9c39871证实原tablet writer与迁移整表乐观fence不等价。用户已明确按建议继续，不再待确认 | 原暂停隔离、失败资源退出及满压力组件均有RED→GREEN；最终7项定向和105秒完整持续门通过，407次提交、各scope2次负载内发布、实际尾部不超过23.974秒；403 C++＋11 SQL组合414项通过、0跳过、347秒，见文末 |
 | 0.1 / P1 | 健康L1自动聚合（计数分离已实现并定向验证） | 原文件整理消费者已接同表同tablet健康小文件聚合；至少两个各自低于目标的文件，累计物理字节达到现有L1目标才纯搬迁，不新增年龄/数量触发 | 原33项相邻/SQL及22项冻结WAL保护保留；已按确认分离为节点默认4096/4096，候选发现64及原预算保持；256RG两组自动正控制、4096RG快照子预算拒绝控制通过，见文末检查点 |
 | 1 / P0、P1 | 维护准入与租约进展 | 已实现：Base不持bitmap merge lease，真实维护按原Native/宿主按需准入，默认1GiB，普通128MiB保持；完整524288行RG重写提交/重开和自动落地已GREEN，见文末检查点 | 原直接及37项相邻/WAL/SQL保留；新增自动Base/真实bitmap flush/WBM stall联合进展及相邻6项通过，见文末。已有取消/联合压力另有具体证据，不将短控制冒充长期容量 |
 | 2 / P0 | 新 RG 创建默认 | 已实现并验证：新tablet524288行/128MiB，已有持久策略保持。完整默认RG重写提交/重开、宽列目录、bitmap、多RG打包及SQL跨新边界通过 | 28项定向及相邻/SQL通过、0跳过、16秒；见文末新默认检查点。生产规模证据继续进入第6项，不将默认切换冒充规模验收 |
@@ -1052,3 +1053,60 @@ SQL终态与几何终态各154输入冻结；后者仅新增独立诊断，SQL�
 窗口内原后台worker真实运行，不插前台屏障或暂停来冒充连续进展，不降低默认RG/原子冲突或资源预算。停止生产后另设有界尾部清空阶段，分别报告“持续写入期间发布”和“静默后清空”，核对热点值、删除集合、完整游标/PK、Delta归零及bitmap被新Base吸收、旧快照、回收/重开和Native归还。若持续写入导致原table/group/manifest fence反复拒绝，先保存真实结果并核对原设计；不得为做绿测试而放宽fence或自行加前台软减速。此测试不声称8GiB容量或TB验收；实际默认pending容量是随后独立切片。
 
 2026-12-12 P0缓存修复远端整合：修复提交abb71a56167，正常合并0ce7b0c9586，合并身份f8c759f45cd；实际审查七个CBO生产/头/CMake路径及一个优化器测试，无存储/规范交集，存储源码与测试逐字保持。实际host/扩展/测试/program闭包重建exit0，11存储SQL+2profiling共13项通过、0跳过、12秒，169源码/输入/实际产物冻结保持；Ninja确认storage_domain.cpp对内部头依赖有效。407项缓存/fence组合保留刚完成的原纪元，不为外域重链重复非SQL或慢规模。下一持续自动债务/默认容量切片继续，专项未关闭。
+
+### 连续自动债务用例施工记录（2026-12-13）
+
+初次用例77秒FAIL发生在夹具：同一statement连续三次Stage同一热点行，违反原“A storage statement targeted the same row more than once”合同，四scope均0提交，不能算维护并发或产品RED。保持原重复目标保护，修正为同一原事务中的三条UPDATE statement和一条DELETE statement，仍一次原子提交；错误后终止观察并请求其他生产者停止，不空等60秒。生产代码/默认值/预算均未改。每scope一默认524288行RG、两域四tablet，数据准备不计60秒负载；前台约200ms节奏、四个15秒窗口，1秒采样只计实际Base引用变化的发布下界，不能当精确后台提交次数。停止写入后最多120秒尾部清空，原完整游标/Stats/PK、旧快照与重开独立检查，再校验各scope持续窗口内至少观测一次真实发布；若最后一门失败，须保留前面通过的正确性/清空结果和该负载下进展缺口，不为通过而改生产栅栏或放慢前台。
+
+复用已有Windows sample_scale_memory本地诊断，仅允许传既有runner selector、输入哈希基线和proof文件后缀；原进程枚举/GetProcessMemoryInfo、0.5秒采样、真实CLI路径/进程句柄与冻结前后校验保持，不新增入库测试框架。Native容量/宿主reservation与实际进程working set/private bytes分列，不以预留冒称RSS。此为单一新隐藏规模用例与原小控制必要相邻，不重复刚完成407项整域或旧长规模/进程矩阵。
+
+### 新发现的维护并发迁移偏差与已确认纠正方向（2026-12-13）
+
+连续负载最终119秒FAIL仅在持续发布门：60秒内四scope提交150/149/150/149，共598次、前台明确拒绝0次；四个15秒窗口均未采到任何新Base引用。停止写入后约36.27秒完成四scope物理行数/Delta清空；随后完整新/旧游标、Stats物理/可见行数、全部删除PK、重开及Native/宿主归还检查均已通过，最后observed_publications>0才失败。1秒采样是观测下界，零变化证明本次采样未见发布，不冒充精确后台拒绝计数。
+
+小型真实两分支控制已核对：先准备tablet1行重写，再提交同tablet或同表另一tablet的UPDATE，维护均明确REJECTED，RejectionReason为table write version changed；原Base/旧值保持。加原自动债务与WAL UNKNOWN共3项通过、0跳过、25秒。源码指向PrepareCommit为全部compactions追加表级write_version fence，以及Commit的整表版本拒绝；这是本次持续负载失败的具体候选机制，未记录实际自动worker每次拒绝原因，不能伪造精确归因或次数。
+
+进一步只读核对原仓库E:/mywork/projects/cpp/yihudb，HEAD=a81b9c3987193bceab22da8cbc02a3735b1caa6d。原storage/src/column_page_tablet.cpp::Tablet::Compact在3908行先持impl_->writer，从读取head/PrepareCompaction直至Install；前台写也持同一tablet的writer。原设计是tablet内写/维护串行，其他tablet不因这个writer互斥；当前迁移实现则锁外生成Base、遇整表写版本变化后拒绝，二者不等价。此处须作为迁移偏差处理，不能用旧短测试或停止写入后成功冒充原并发合同。
+
+建议纠正方向：恢复tablet级维护/写发布互斥与隔离，其他tablet的普通DML不使本tablet已生成的Base无条件重做；同tablet写提交可能等待原维护边界。复用原事务/原子批/Native/取消与快照，不创建第二提交域、不引入前台软减速或弱化PK/布局/删除冲突。实现前明确多tablet事务按稳定坐标取锁、等待期间不持全域提交锁/Native写headroom等会阻塞维护的资源、维护捕获与发布的同一tablet保护、原prepared重验、取消/shutdown和UNKNOWN；优先复用既有tablet metadata/revision及schema/manifest事实，不自行新增持久版本格式。原独立Tablet同步API需适配拆分Stage/Commit的Native SQL事务；用户已确认继续恢复原隔离语义，当前实现和GREEN见下方，不再作为待确认项。
+
+### Tablet维护隔离纠正实施计划（2026-12-13，用户已要求按建议继续）
+
+**目标/依据**：恢复原a81b9c39871的Tablet writer隔离；上方“待确认”状态已被用户“按你的建议继续”及原先纠偏授权覆盖，不再请求确认。使用writing-plans/既有TDD及systematic-debugging流程，当前分支内联施工，不启用subagent/worktree。
+
+**架构/技术**：沿现有DomainCore::gate/pending_changed治理短期tablet维护占用，以原宿主每操作Reservation单独计费，不引入节点新资源池或持久版本；原Native SQL Stage/Prepare/Commit原子域、C++20/Windows MSVC Release保持。后台事务在取得tablet占用后捕获原Native新快照，在发布/失败/取消/无工作结束后归还；前台发布对所有触及scope一次检查，等待释放原domain gate，不持Native写准入。无需多个mutex嵌套，因此多tablet事务不形成逐锁循环。原显式未受保护prepared维护仍保留原冲突拒绝，只有已证明持有单tablet保护的后台事务可避免无关tablet普通DML导致的整表重做。
+
+**实现边界**：后台仍同表同tablet建Base、RG不可跨文件、原RG/ordinal/PK/Delta/bitmap语义和全部预算保持；schema变化保留原全局校验，表policy/结构变化须等待相关tablet维护释放，不能以跳过write_version覆盖新policy。原prepared普通DML继续重验，已退役目标拒绝，不静默重放UNKNOWN；取消关闭不得依赖全域锁/Native headroom或自己的占用进展。
+
+- [x] 在test_wal_faults复用CheckpointLocalFileSystem/WalFault暂停自动重写输出：同tablet准备好的前台写必须等待且无Native WAL；其他tablet可提交，恢复后维护发布的必须是暂停的同一个输出对象，不能丢弃重做。先原生产RED。
+- [x] 修改storage_domain_internal.hpp/storage_domain.hpp/storage_domain.cpp：原gate下有界、计费、可取消的活跃维护scope；单tablet后台事务入口在占用之后建快照；Commit等待冲突scope时释放gate，结构/policy排他事实计入原准备预算；仅受保护维护跳过普通表写版本变化，schema/manifest/RG/PK/UNKNOWN和跨tablet原子发布仍校验。成功、拒绝、异常、rollback、FinishRead、析构都归还并唤醒。
+- [x] 修改base_maintenance.cpp四个原phase：同一后台任务在明确候选tablet后使用受保护事务，无新worker/复制维护框架。取消和相邻域仍沿原owner。
+- [x] 完整公共头实际依赖闭包构建，先新RED→GREEN、同/异tablet及原显式prepared冲突、policy/DDL、无工作/取消/UNKNOWN；再原硬背压、关闭/保留输出及必要SQL相邻。
+- [x] 生产稳定后重跑一次刚失败的60秒连续用例（此次生产机制已改变，原119秒FAIL不能替代GREEN），同170输入冻结与真实Windows内存采样，保持持续窗口与尾部清空分别报告。
+- [ ] 最终按Commit和所有四phase实际影响预声明必要一次非慢速存储组合；不机械重跑旧GiB/TB/进程或CBO整域。保存原FAIL和新GREEN各自源码/产物，更新本主文档/审计并提交push，再继续默认8GiB pending容量。
+
+2026-12-13隔离纠正中间结果：自动输出暂停用例在原生产两分支真实RED（同tablet前台未等待；另一tablet提交后原维护未及时发布）。受保护事务/四phase接入后首批3项通过、0跳过、19秒；再以保留事务/Prepared句柄的七种退出补回归，Stage失败和Prepare失败两分支RED，取消准入及policy/DROP两项通过。将原19处invalid赋值接入同一Invalidate，立即归还仅序列化占用，不提前归还保留数据/输出的预算；最新6项通过、0跳过、19秒，覆盖七退出、准入取消/十次构造失败计费、policy/DROP、同/异tablet暂停、未受保护显式prepared原fence及真实WAL UNKNOWN。新增多tablet前台必须等待所有scope、释放一个仍无任何PK/Native发布、全部释放后同一WAL一次发布的控制，test-only重建；生产闭包最后一次build exit0、91.7秒，未重跑旧全域或长规模。当前尚未宣称60秒持续门已GREEN。
+
+2026-12-13最终定向5项通过、0跳过、8秒：同/异tablet暂停、七种退出、取消/构造失败计费、policy/DROP和多tablet原子等待；只有test_wal_faults增补最后一个原子控制，生产字节不再改。开始同一默认RG/两域四tablet/60秒持续窗口的必要GREEN复验，沿原Windows采样器冻结170输入，独占build/数据/测试。当前互斥会使前台存在等待中的提交，窗口结束对生产者请求取消，仅正常处理明确请求的Interrupt；追加writers_stopped阶段时间，尾部清空从实际生产者退出起单算，不把在途等待隐藏进“已停止”。保留原四窗口、每scope至少20提交及至少一次可见Base发布门，不降低门槛，不以静默清空替代持续发布；完整旧/新/重开和资源归还合同保持。无新Node配置/持久格式/全域或旧规模重复。
+
+2026-12-13补充资源边界RED：直接占满原pressure_memory的4MiB组件预算时，维护guard的256字节计费也落入该组件，会在真实宿主仍有余量时被同一压力登记额度拒绝，形成依赖正在维护清理的登记空间的问题。小型容量注入用例已实际RED（0.096秒，不冒称制造了海量真实tablet）；改为每个活跃维护guard复用原BufferManager/Reservation的固定256字节控制预留，归还时随guard析构，原4MiB压力组件和快照子预算不扩容，没有新节点池/配置。等待scope时仍为0控制预留、未取Native快照；入域后的控制节点与后续原快照均受原宿主绝对容量限制，生命周期/构造失败计费与预算满占用进展都需GREEN后再长跑。
+
+同60秒复验第一次在约8秒因原Native写门明确WAL前backpressure退出（完整用例23秒），不算60秒或持续门通过；170输入冻结保持，单列保存。复用本文件原GiB用例既有做法：仅匹配Rocks native resource backpressure且本域NeedsRecovery=false的明确未提交拒绝，回滚/重建并单计native_refusals，按原200ms输入节奏继续；UNKNOWN与其他错误仍致命。只改夹具，未改Native准入、Commit返回合同、预算或生产重试策略。
+
+### Tablet隔离纠正：持续门GREEN及最终组合预声明（2026-12-13）
+
+原119秒持续门FAIL及首轮8秒明确Native准入拒绝均保留独立纪元。纠正后的完整用例1项通过、0跳过、105秒；默认524288行RG，两域四tablet，共407次真实提交（102/103/100/102），负载期间每scope观测2次Base引用发布。旧/新全量数据、删除PK、Delta/bitmap吸收、实际停止后尾部清空、GC/重开及资源归还断言通过。170输入前后冻结保持；Windows 0.5秒181次采样，working set峰值433725440字节、OS记录峰值468893696字节、private bytes峰值436146176字节，分别报告，不冒称容量预留是RSS。生产者在60183ms全部退出，84157ms已清空，实际尾部不超过23.974秒。
+
+此纪元诊断CSV表头14列而数据13列，遗漏native_refusals输出；原文件和精确已编译测试源码保留，另存按实际源码13列顺序还原的normalized CSV，缺失计数不可推断。发布/提交门使用测试中的真实数组，与CSV无关。仅修正输出列，不更改负载或断言；不为诊断列重复105秒规模验证。
+
+最后一次7项定向控制通过、0跳过、20秒，包括满压力登记组件、跨tablet原子等待、所有权七种退出、取消与构造失败计费、policy/DDL、真实暂停发布及WAL UNKNOWN。本次Commit/PreparedCommit和自动维护四phase均有变化，影响存储领域超过10%；定向不足以覆盖全部预算、硬背压、取消、catalog和WAL组合。旧407项早于本轮生产机制，不能替代。现预声明必要一次当前非隐藏慢速Rocks C++与11个存储SQL，沿原runner单worker、批大小5、批超时120秒、禁止require跳过；发现实际列表并排除6个隐藏规模用例（持续用例本轮已单跑）。源码/输入/实际产物冻结，独占构建与测试。禁止为外域或收尾重复旧GiB、634秒、SQL成本287秒、几何、进程、CBO整域或sanitizer。该组合及审查完成后提交push本纠正切片，随后继续默认8GiB容量。
+
+### 下一切片：原默认8GiB pending容量实测计划（已确认合同内验证）
+
+复用test_wal_faults的CheckpointLocalFileSystem/WalFault与原单BaseMaintenance，不新建测试框架。原默认pending tablet512MiB/1GiB/256MiB、节点4GiB/8GiB/2GiB、RG524288行/128MiB、压缩和Native预算保持。一个表10个tablet：tablet1只用于暂停自动Base payload；后台持其维护占用时，前台仅向另9个tablet轮询写入。禁止将暂停tablet也放入轮询，否则新恢复的原tablet隔离会先阻塞生产者，使容量验证无效。
+
+先小型宽行合法性预检：单行1MiB、独立原子提交，累计形成字节封口RG，沿原预算落Base/完整值验证，不把该预检当容量证据。实际容量用同样合法小提交累计持久pending，而不是一个超大事务；9个生产tablet分担节点8GiB，避免先撞单tablet1GiB。原单worker在真实Base payload前暂停，待真实PendingNodeStalled且提交计数稳定后，记录当前持久pending接近8GiB、源值/旧快照及未提交下一行无可见性。解除暂停后由同一原worker完成发布和后续落地；首个恢复提交须满足原2GiB恢复迟滞（允许一行计量误差），UNKNOWN致命，只允许已明确WAL前Native拒绝回滚重建。
+
+逐阶段记录实际持久pending、原宿主Reservation/Native容量及独立Windows进程内存、物理文件/WAL/SST占用，区分逻辑8GiB与压缩后物理字节。全值扫描用batch_rows=1以遵守宽行输出预算，保留峰值旧快照跨落地验证，再释放、GC及重开验证。全部等待有stop/deadline和故障解除后join清理，关闭后检查原owner/Native归还。仅新增一个隐藏容量用例及必要相邻，不重复已GREEN持续/整域或既有规模；此计划未声称已执行或通过。
+
+2026-12-13本切片最终当前Windows组合414项通过、0跳过、347秒（403 C++＋11 SQL），排除的6个隐藏慢例原证据独立保持；173个源码/输入/实际产物冻结不变。改动6个C++文件全部通过改动行format dry-run，git diff --check通过。逐项复核单tablet占用→新快照、原gate下多tablet一次检查、等待期间无Native写额度、schema/definition/RG/manifest原fence及所有异常归还；未受保护的显式prepared维护仍保留原表版本拒绝。移除19处独立失效赋值并统一Invalidate，无新资源池/持久格式/软减速。[本轮原FAIL、GREEN和完整组合证据](acceptance/storage_debt_continuous_checkpoint.json)。当前纠偏功能检查点完成，远端整合后继续实际默认8GiB pending；专项不整体关闭。

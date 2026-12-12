@@ -1,0 +1,211 @@
+{
+  "date": "2026-12-13",
+  "base_commit": "e436494bc9c016c2f7b58b9aa547828d1339feb2",
+  "status": "Original tablet isolation restored; directed and complete continuous publication gates PASS; current414case non-slow combination PASS; remote integration next",
+  "production_changed": true,
+  "fixture": {
+    "domains": 2,
+    "tablets_per_domain": 2,
+    "rows_per_scope": 524288,
+    "columns": "BIGINT PK and BIGINT nonnullable value",
+    "native_owner": "one original shared NativeResources and HostNativeAdmission",
+    "compression": "original default",
+    "host_threads": 1,
+    "async_threads": 0,
+    "load_seconds": 60,
+    "period_ms": 200,
+    "transaction": "three UPDATE statements on hot key plus one DELETE statement; one original atomic commit",
+    "deletion": "per-tablet contiguous key prefix, excluding hot key",
+    "retry": "only known REJECTED; UNKNOWN retains receipt and aborts",
+    "worker": "original BaseMaintenance; no quiet window or foreground barrier during load"
+  },
+  "fixture_initial_failure": {
+    "run": "debt_continuous",
+    "exit_code": 1,
+    "seconds": 77,
+    "reason": "Repeated same row within one statement; original duplicate-target guard correctly rejects; zero committed writes, not product RED"
+  },
+  "continuous": {
+    "run": "debt_continuous_statement",
+    "exit_code": 1,
+    "passed": 0,
+    "failed": 1,
+    "skipped": 0,
+    "seconds": 119,
+    "commits_per_scope": [
+      150,
+      149,
+      150,
+      149
+    ],
+    "total_commits": 598,
+    "foreground_rejections": 0,
+    "load_samples": 240,
+    "observed_live_publications_per_scope": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "windows": "four15second windows all zero new Base references observed",
+    "sampling_limit": "1second sampling is publication lower bound; not exact worker publication/rejection count",
+    "tail_drain_elapsed_ms": 36266,
+    "tail_deadline_seconds": 120,
+    "passed_before_final_failure": [
+      "physical rows and visible rows exact, Delta zero after drain",
+      "full current/old cursor identity and value checks",
+      "all deleted PKs absent current/present old",
+      "safe reclaim and reopened full cursor/Stats/PK checks",
+      "active merge/iterator/headroom/pending zero; shared host admission returns zero"
+    ],
+    "failure": "final observed[scope]>0 assertion; first reported scope0, CSV shows zero for all four"
+  },
+  "memory": {
+    "method": "existing Windows sample_scale_memory process/image validation,0.5s polling; optional selector/input/proof suffix",
+    "frozen_inputs": 170,
+    "hashes_unchanged": true,
+    "samples": 187,
+    "max_counters": {
+      "working_set": 430284800,
+      "peak_working_set": 469905408,
+      "private_bytes": 422379520,
+      "peak_pagefile": 462413824
+    },
+    "max_host_used_reservation_bytes": 2231049624,
+    "max_native_host_provisioned_bytes": 1958418052,
+    "reservations_are_not_RSS": true
+  },
+  "publication_fence_controls": {
+    "run": "debt_publication_fence",
+    "passed": 3,
+    "skipped": 0,
+    "seconds": 25,
+    "new_case": "[rocks_debt_publication_fence]: same-tablet and other-tablet UPDATE after rewrite prepare; both REJECTED with table write version changed; original source/old value retained",
+    "adjacent": [
+      "[rocks_debt_background]",
+      "[rocks_debt_background_unknown]"
+    ],
+    "epoch": "later bundle with appended diagnostic; original continuous source archived by exact frozen hash, long case not repeated"
+  },
+  "original_audit": {
+    "head": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+    "path": "storage/src/column_page_tablet.cpp",
+    "sha256": "d8ac647caee16c4cc0cb3b2c5edc3db967e9435b074497150f77526232801fb8",
+    "matches_HEAD": true,
+    "finding": "Tablet::Compact holds impl_->writer across head/PrepareCompaction/Install; foreground writers hold same tablet writer. Migrated compactions use whole-table optimistic write_version fence after lock-free Base generation.",
+    "causality_limit": "No actual automatic per-rejection count/reason instrumentation; explicit controls and code identify candidate mechanism, not exact worker retry attribution"
+  },
+  "remaining": [
+    "remote integration",
+    "actual default8GiB pending capacity",
+    "overall final resource/recovery/scale audit"
+  ],
+  "artifacts": "artifacts/debt_continuous/",
+  "confirmed_direction": "Restore original tablet-local maintenance/write isolation, adapted to existing Stage/Commit/multi-tablet atomic domain; user explicitly said 按你的建议继续; current implementation restores protected single-tablet background publication, prior failed epoch remains immutable",
+  "implementation_progress": {
+    "scoped_admission": "Existing DomainCore gate/condition; per-operation original host Reservation256bytes, not pressure component; snapshot captured after scope ownership. No persistent format or node pool change.",
+    "ordinary_commit": "waits for all conflicting scopes before Native admission, releases gate during wait; table policy/definition exclusive",
+    "protected_commit": "only single-tablet maintenance with unchanged definition skips unrelated ordinary table write-version changes; live schema/definition/source/manifest guards kept",
+    "exit": "commit/UNKNOWN/cancel/FinishRead/rollback/destruction and common invalidation return serialization ownership; retained output owners/charges unchanged",
+    "tests": [
+      {
+        "run": "tablet_isolation_red",
+        "passed": 0,
+        "failed": 1,
+        "seconds": 14,
+        "two_failed_branches": true
+      },
+      {
+        "run": "tablet_isolation_green",
+        "passed": 3,
+        "skipped": 0,
+        "seconds": 19
+      },
+      {
+        "run": "tablet_lifecycle_red",
+        "passed": 2,
+        "failed": 1,
+        "seconds": 6,
+        "failing_modes": [
+          3,
+          4
+        ]
+      },
+      {
+        "run": "tablet_lifecycle_green",
+        "passed": 6,
+        "skipped": 0,
+        "seconds": 19
+      },
+      {
+        "run": "tablet_scope_pressure_red",
+        "passed": 0,
+        "failed": 1,
+        "seconds": 0.096
+      },
+      {
+        "run": "tablet_scope_pressure_green",
+        "passed": 7,
+        "skipped": 0,
+        "seconds": 20
+      }
+    ]
+  },
+  "continuous_green": {
+    "run": "debt_continuous_tablet_final",
+    "passed": 1,
+    "skipped": 0,
+    "seconds": 105,
+    "committed": [
+      102,
+      103,
+      100,
+      102
+    ],
+    "known_rejected": [
+      2,
+      2,
+      2,
+      2
+    ],
+    "observed_publications_during_load": [
+      2,
+      2,
+      2,
+      2
+    ],
+    "writers_stopped_ms": 60183,
+    "drain_observed_ms": 84157,
+    "tail_upper_bound_ms": 23974,
+    "all_exact_data_old_current_reopen_and_resource_oracles_passed": true,
+    "frozen_inputs": 170,
+    "inputs_unchanged": true,
+    "memory": {
+      "samples": 181,
+      "interval_seconds": 0.5,
+      "working_set_max": 433725440,
+      "os_peak_working_set_max": 468893696,
+      "private_bytes_max": 436146176,
+      "peak_pagefile_max": 471633920
+    },
+    "telemetry_correction": {
+      "raw": "debt_continuous_tablet_final_proof.csv.debt.csv.gz",
+      "normalized": "debt_continuous_tablet_final_proof_normalized.csv.gz",
+      "issue": "14-column header, 13-column rows: native_refusals missing from emitted values. Raw preserved. Normalization uses exact compiled source order and omits unavailable count. Actual test gates use arrays, independent of CSV. Source output fixed afterward; no workload/oracle modification."
+    },
+    "sampled_host_reservation_peak": 2222313745,
+    "native_host_capacity_peak": 1958603044
+  },
+  "combination": {
+    "passed": 414,
+    "skipped": 0,
+    "seconds": 347,
+    "cpp": 403,
+    "sql": 11,
+    "hidden_excluded": 6,
+    "frozen_inputs": 173,
+    "inputs_unchanged": true,
+    "run": "tablet_scope_combination"
+  },
+  "self_review": "Audited same/other tablet commits, atomic multi-tablet check under original gate, protected fresh snapshot and retained schema/definition/RG/manifest fences, guard ordering on all exits, fixed per-operation host accounting. Six changed C++ files changed-hunk formatting dry-run and git diff --check PASS. No worktree/subagent."
+}

@@ -192,13 +192,15 @@ struct BaseMaintenance::State {
 				return true;
 			}
 			limits.max_input_bytes = remaining;
-			auto transaction = entry.domain->Begin();
+			auto transaction =
+			    entry.domain->BeginMaintenance(file->reference.table_id, file->tablet, entry.stop.get_token());
 			transaction->BeginStatement();
 			auto result = transaction->StageFragmentedBaseRelocation(file->reference, file->tablet, limits);
 			if (!result.row_groups && file->level == BaseFileLevel::L1 && result.input_bytes < remaining) {
 				transaction->FinishStatement();
 				transaction->FinishRead();
-				transaction = entry.domain->Begin();
+				transaction =
+				    entry.domain->BeginMaintenance(file->reference.table_id, file->tablet, entry.stop.get_token());
 				transaction->BeginStatement();
 				auto aggregation = limits;
 				aggregation.max_input_bytes -= result.input_bytes;
@@ -238,7 +240,8 @@ struct BaseMaintenance::State {
 				return true;
 			}
 			limits.max_input_bytes = remaining;
-			auto transaction = entry.domain->Begin();
+			auto transaction =
+			    entry.domain->BeginMaintenance(candidate->table_id, candidate->tablet_id, entry.stop.get_token());
 			transaction->BeginStatement();
 			const auto result = transaction->StageDueBaseRelocation(candidate->table_id, candidate->tablet_id, limits);
 			remaining -= result.input_bytes;
@@ -281,7 +284,8 @@ struct BaseMaintenance::State {
 			limits.after_group_id = uint32_t(candidate->row_group_id - 1);
 			limits.through_group_id = uint32_t(candidate->row_group_id);
 			limits.max_input_bytes = remaining;
-			auto transaction = entry.domain->Begin();
+			auto transaction =
+			    entry.domain->BeginMaintenance(candidate->table_id, candidate->tablet_id, entry.stop.get_token());
 			transaction->BeginStatement();
 			const auto result = transaction->StageNextCompaction(candidate->table_id, candidate->tablet_id, limits);
 			remaining -= result.input_bytes;
@@ -313,7 +317,8 @@ struct BaseMaintenance::State {
 				return false;
 			}
 			entry.after = candidate;
-			auto transaction = entry.domain->Begin();
+			auto transaction =
+			    entry.domain->BeginMaintenance(candidate->table_id, candidate->tablet_id, entry.stop.get_token());
 			transaction->BeginStatement();
 			CompactionOptions limits;
 			limits.max_groups = 64;
