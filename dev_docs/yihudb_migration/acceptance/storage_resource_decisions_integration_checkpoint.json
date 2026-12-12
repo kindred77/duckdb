@@ -1,0 +1,76 @@
+{
+  "date": "2026-12-12",
+  "status": "Approved boundaries recorded; foreground soft throttling deferred; Windows remote integration verified; overall P0/P1 incomplete",
+  "decisions_commit": "8438386eaf5",
+  "remote": "c3460145464",
+  "merge": "b5ed93fc412394a0763fe49562c7538a94bfded4",
+  "storage_source_equals": "a955b3b01f5",
+  "remote_scope": {
+    "source_or_test_paths": [
+      "src/include/duckdb/optimizer/cbo/cost_model.hpp",
+      "src/include/duckdb/optimizer/cbo/native_filter_properties.hpp",
+      "src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp",
+      "src/include/duckdb/optimizer/cbo/rule_registry.hpp",
+      "src/include/duckdb/optimizer/cbo/search_scheduler.hpp",
+      "src/include/duckdb/optimizer/cbo/statistics_provider.hpp",
+      "src/optimizer/cbo/cost_model.cpp",
+      "src/optimizer/cbo/memo.cpp",
+      "src/optimizer/cbo/memo_search.cpp",
+      "src/optimizer/cbo/native_filter_properties.cpp",
+      "src/optimizer/cbo/native_filter_rules.cpp",
+      "src/optimizer/cbo/native_rule_adapter.cpp",
+      "src/optimizer/cbo/physical_candidate.cpp",
+      "src/optimizer/cbo/rule_registry.cpp",
+      "src/optimizer/cbo/search_scheduler.cpp",
+      "src/optimizer/cbo/statistics_provider.cpp",
+      "src/optimizer/pushdown/pushdown_filter.cpp",
+      "test/optimizer/cbo_cost_search.cpp",
+      "test/optimizer/cbo_memo.cpp",
+      "test/optimizer/cbo_native_rules.cpp",
+      "test/optimizer/cbo_physical_candidates.cpp",
+      "test/optimizer/cbo_rules.cpp",
+      "test/optimizer/filter_pushdown_join_projection.cpp"
+    ],
+    "storage_or_AGENTS_overlap": false
+  },
+  "build": {
+    "exit_code": 0,
+    "elapsed_seconds": 131.7282748001162
+  },
+  "validation": {
+    "result": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "test/sql/rocksdb/*"
+      ],
+      "exit_code": 0
+    },
+    "summary": "11 passed, 0 skipped in 3s",
+    "log_sha256": "9c72490d5b5c3a2954307436c6df05184ad22e361018df935262afe2bb86d952"
+  },
+  "frozen": {
+    "count": 138,
+    "unchanged": true,
+    "manifest_sha256": "5b576531b93f12f4948f9d7b6da36b7e36cd559aa67a390a19bd4ffe01f8692d",
+    "runtime_sha256": {
+      "build/yihudb-migration-release/duckdb.exe": "3878587eefa9d381d78364daff7573bc2a58b66054e70e7190071f65d19a65c0",
+      "build/yihudb-migration-release/extension/core_functions/core_functions.duckdb_extension": "49306b25eb42317dc70abe14f1d79261c75ca8ce26bd0ddfda2f399f56a57ef0",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "cf46ed0d93b46c08fe649950be62963656a09fd4ff9fd15c3a3667406125f84b",
+      "build/yihudb-migration-release/extension/test/test.duckdb_extension": "d1e64b3d4cfd938cfe921dcf0a8bb43fd7be2cc0bbc745674b52636d797630f7",
+      "build/yihudb-migration-release/src/duckdb.dll": "24e052ca08581a495269df3b63ce110fd643d7faa1259c3660a939a89d535192",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "93ebdeca0c51980bc320fcbc297ef847654fb2d51573ee24759ab7cb768d044f"
+    }
+  },
+  "limits": [
+    "Only decision/plan documentation changed locally; resource policy implementations remain outstanding.",
+    "Old storage API/process evidence retains original runtime epoch; no unaffected rerun.",
+    "No full storage, CBO, Linux, sanitizer, scale or power-loss validation.",
+    "Foreground soft throttling deferred by user; existing early background triggers and hard/resume behavior retained."
+  ]
+}
