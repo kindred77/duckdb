@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/disk_space.hpp"
 #include "duckdb/common/enums/file_compression_type.hpp"
 #include "duckdb/common/enums/file_glob_options.hpp"
 #include "duckdb/common/enums/file_write_mode.hpp"
@@ -228,6 +229,8 @@ public:
 	//! Returns the file stats of the attached handle.
 	DUCKDB_API virtual FileMetadata Stats(FileHandle &handle);
 	//! Returns the stats of a file, or nullopt if the file does not exist.
+	//! Capacity, caller availability and local volume identity, or unknown.
+	DUCKDB_API virtual optional<DiskSpaceInfo> GetDiskSpace(Context &context, const string &path);
 	DUCKDB_API virtual optional<FileMetadata> GetStatsIfExists(Context &context, const OpenFileInfo &file);
 	//! Truncate a file to a maximum size of new_size, new_size should be smaller than or equal to the current size of
 	//! the file

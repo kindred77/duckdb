@@ -1,4 +1,6 @@
 #include "storage_test_helpers.hpp"
+#include "bound_file_system.hpp"
+#include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/disk_space.hpp"
 #include "test_exception_matcher.hpp"
 #include "../../extension/rocksdb/storage/host_native_resources.hpp"
@@ -16,6 +18,42 @@
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::migration;
+
+namespace {
+class ControlledDiskFileSystem final : public LocalFileSystem {
+public:
+	explicit ControlledDiskFileSystem(string volume) : volume(std::move(volume)) {
+	}
+	optional<DiskSpaceInfo> GetDiskSpace(Context &, const string &) override {
+		const auto mode = failure.load();
+		if (mode == 1) {
+			return nullopt;
+		}
+		if (mode == 5) {
+			throw IOException("controlled disk capacity query failure");
+		}
+		const auto free = available.load();
+		auto info = DiskSpaceInfo {capacity, free, free, volume};
+		if (mode == 2) {
+			info.capacity_bytes = 0;
+		}
+		if (mode == 3) {
+			info.available_bytes = capacity + 1;
+		}
+		if (mode == 4) {
+			info.volume_id.clear();
+		}
+		if (mode == 6) {
+			info.volume_id += "-changed";
+		}
+		return info;
+	}
+	const string volume;
+	const uint64_t capacity = 100ULL << 30;
+	std::atomic<uint64_t> available {50ULL << 30};
+	std::atomic<int> failure {0};
+};
+} // namespace
 
 TEST_CASE("Prepared atomic batches keep metadata and pending payload capacities separate",
           "[rocks_pending_batch_budget]") {
@@ -1727,8 +1765,9 @@ TEST_CASE("A prepared write cannot wait for its own memory to become recoverable
 }
 
 TEST_CASE("Memory pressure after Native admission releases its lease and pending grant before retrying",
-          "[rocks_memory_publication_race]") {
+          "[rocks_memory_publication_race][rocks_disk_publication_race]") {
 	const auto stale = GENERATE(false, true);
+	const auto disk_race = GENERATE(false, true);
 	using namespace migration::storage_common;
 	class InjectAdmission final : public WorkspaceMemoryAdmission {
 	public:
@@ -1769,9 +1808,11 @@ TEST_CASE("Memory pressure after Native admission releases its lease and pending
 	auto native = created.value();
 	NativeDeltaOptions backend;
 	backend.native_resources = native;
-	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
-	                     TestCreatePath("memory-publication-race-" + std::to_string(stale)), 1, StorageOptions {},
-	                     backend);
+	ControlledDiskFileSystem disk("publication-volume");
+	BoundFileSystem fs(disk, db.instance->GetContext());
+	StorageDomain domain(fs, manager,
+	                     TestCreatePath("publication-race-" + std::to_string(stale) + "-" + std::to_string(disk_race)),
+	                     1, StorageOptions {}, backend);
 	const auto table = test_support::Seed(domain);
 	auto transaction = domain.Begin();
 	transaction->BeginStatement();
@@ -1791,7 +1832,12 @@ TEST_CASE("Memory pressure after Native admission releases its lease and pending
 	manager.SetMemoryLimit(capacity);
 	std::unique_ptr<StorageReservation> pressure;
 	admission->inject = [&] {
-		pressure = std::make_unique<StorageReservation>(manager, capacity - capacity / 10 - manager.GetUsedMemory());
+		if (disk_race) {
+			disk.available = disk.capacity * 9 / 100;
+		} else {
+			pressure =
+			    std::make_unique<StorageReservation>(manager, capacity - capacity / 10 - manager.GetUsedMemory());
+		}
 	};
 	admission->armed = true;
 	const auto attempts = domain.Metrics().write_attempts;
@@ -1802,6 +1848,7 @@ TEST_CASE("Memory pressure after Native admission releases its lease and pending
 			REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
 			REQUIRE(native->pending_node_bytes() == 0);
 			pressure.reset();
+			disk.available = disk.capacity / 2;
 			if (stale) {
 				test_support::Seed(domain);
 			}
@@ -2705,6 +2752,304 @@ TEST_CASE("Node growth releases its pre-WAL reservation on native refusal and re
 	}
 }
 
+TEST_CASE("Native disk accounts share hysteresis and charge only live volume state", "[rocks_disk_volume_accounts]") {
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto authority = std::make_shared<domain_detail::HostNativeAdmission>(manager);
+	auto created = NativeResources::Create(authority);
+	REQUIRE(created.ok());
+	auto native = std::move(created.value());
+	const auto provision = authority->workspaceMemoryBytes();
+	REQUIRE(native->tracked_disk_volumes() == 0);
+	{
+		auto first = native->AcquireDiskVolume("volume-A");
+		REQUIRE(first.ok());
+		const auto charge = first.value().reserved_bytes();
+		REQUIRE(authority->workspaceMemoryBytes() == provision + charge);
+		auto same = native->AcquireDiskVolume("volume-A");
+		REQUIRE(same.ok());
+		REQUIRE(authority->workspaceMemoryBytes() == provision + charge);
+		REQUIRE(native->tracked_disk_volumes() == 1);
+		REQUIRE_FALSE(first.value().Pressure(20, 100));
+		REQUIRE(first.value().Pressure(19, 100));
+		REQUIRE_FALSE(first.value().MustWait(10, 100));
+		REQUIRE(first.value().MustWait(9, 100));
+		REQUIRE(same.value().MustWait(15, 100));
+		auto healthy = native->AcquireDiskVolume("volume-B");
+		REQUIRE(healthy.ok());
+		REQUIRE_FALSE(healthy.value().MustWait(50, 100));
+		REQUIRE(native->tracked_disk_volumes() == 2);
+		REQUIRE_FALSE(same.value().MustWait(25, 100));
+		REQUIRE_FALSE(first.value().MustWait(10, 100));
+		REQUIRE(first.value().MustWait(10, 101));
+		REQUIRE(first.value().MustWait(25, 101));
+		REQUIRE_FALSE(first.value().MustWait(26, 101));
+		REQUIRE(first.value().MustWait(0, UINT64_MAX));
+		REQUIRE_FALSE(first.value().MustWait(UINT64_MAX, UINT64_MAX));
+	}
+	REQUIRE(native->tracked_disk_volumes() == 0);
+	REQUIRE(authority->workspaceMemoryBytes() == provision);
+	{
+		struct Restore {
+			BufferManager &manager;
+			idx_t limit;
+			~Restore() {
+				manager.SetMemoryLimit(limit);
+			}
+		} restore {manager, manager.GetMaxMemory()};
+		manager.SetMemoryLimit(manager.GetUsedMemory());
+		const auto refused = native->AcquireDiskVolume("no-host-capacity");
+		REQUIRE_FALSE(refused.ok());
+		REQUIRE(native->tracked_disk_volumes() == 0);
+		REQUIRE(authority->workspaceMemoryBytes() == provision);
+	}
+	std::optional<NativeResources::DiskAccount> retained;
+	{
+		auto acquired = native->AcquireDiskVolume("volume-A");
+		REQUIRE(acquired.ok());
+		retained.emplace(std::move(acquired.value()));
+	}
+	std::weak_ptr<NativeResources> weak = native;
+	native.reset();
+	REQUIRE_FALSE(weak.expired());
+	retained.reset();
+	REQUIRE(weak.expired());
+	REQUIRE(authority->workspaceMemoryBytes() == 0);
+}
+
+TEST_CASE("Disk hard pressure waits across domains on one volume while another volume progresses",
+          "[rocks_disk_hard_commit]") {
+	const auto cancel = GENERATE(false, true);
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	ControlledDiskFileSystem disk("controlled-volume-A"), healthy_disk("controlled-volume-B");
+	BoundFileSystem fs(disk, host.instance->GetContext()), healthy_fs(healthy_disk, host.instance->GetContext());
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageDomain domain(fs, manager, TestCreatePath("disk-hard-" + std::to_string(cancel)), 1, StorageOptions {},
+	                     backend);
+	StorageDomain other(fs, manager, TestCreatePath("disk-hard-other-" + std::to_string(cancel)), 2, StorageOptions {},
+	                    backend);
+	StorageDomain healthy(healthy_fs, manager, TestCreatePath("disk-healthy-" + std::to_string(cancel)), 3,
+	                      StorageOptions {}, backend);
+	const auto table = test_support::Seed(domain);
+	auto transaction = domain.Begin();
+	transaction->BeginStatement();
+	DataChunk row;
+	test_support::Rows(row, manager.GetBufferAllocator(), {{1, 10}});
+	transaction->Stage(table, 1, MutationKind::INSERT, row, test_support::BOTH);
+	transaction->FinishStatement();
+	auto prepared = transaction->PrepareCommit();
+	auto second = other.Begin();
+	second->BeginStatement();
+	second->SetCatalogRecord(7, "blocked volume");
+	second->FinishStatement();
+	auto second_prepared = second->PrepareCommit();
+	const auto attempts = domain.Metrics().write_attempts;
+	struct Restore {
+		BufferManager &manager;
+		idx_t limit;
+		~Restore() {
+			manager.SetMemoryLimit(limit);
+		}
+	} restore {manager, manager.GetMaxMemory()};
+	StorageReservation memory_pressure(manager, 0);
+	disk.available = disk.capacity * 9 / 100;
+	std::stop_source stop;
+	std::mutex mutex;
+	std::condition_variable changed;
+	idx_t checks = 0;
+	bool done = false;
+	std::exception_ptr error;
+	CommitOutcome result {};
+	std::thread writer([&] {
+		try {
+			result = transaction->Commit(*prepared, stop.get_token(), [&] {
+				std::lock_guard<std::mutex> guard(mutex);
+				++checks;
+				changed.notify_all();
+			});
+		} catch (...) {
+			error = std::current_exception();
+		}
+		std::lock_guard<std::mutex> guard(mutex);
+		done = true;
+		changed.notify_all();
+	});
+	struct Join {
+		std::thread &writer;
+		std::stop_source &stop;
+		~Join() {
+			stop.request_stop();
+			if (writer.joinable()) {
+				writer.join();
+			}
+		}
+	} join {writer, stop};
+	{
+		std::unique_lock<std::mutex> guard(mutex);
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(3), [&] { return done || checks >= 3; }));
+		REQUIRE_FALSE(done);
+	}
+	REQUIRE(domain.Metrics().write_attempts == attempts);
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+	disk.available = disk.capacity * 15 / 100;
+	idx_t second_checks = 0;
+	REQUIRE_THROWS_MATCHES(second->Commit(*second_prepared, {},
+	                                      [&] {
+		                                      if (++second_checks >= 2) {
+			                                      throw InterruptException("same volume hysteresis");
+		                                      }
+	                                      }),
+	                       std::exception,
+	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("same volume hysteresis")));
+	REQUIRE_FALSE(other.CaptureSnapshot()->CatalogRecord(7));
+	auto allowed = healthy.Begin();
+	allowed->BeginStatement();
+	allowed->SetCatalogRecord(7, "healthy volume");
+	allowed->FinishStatement();
+	auto healthy_prepared = allowed->PrepareCommit();
+	idx_t healthy_checks = 0;
+	REQUIRE(allowed
+	            ->Commit(*healthy_prepared, {},
+	                     [&] {
+		                     if (++healthy_checks > 2) {
+			                     throw InterruptException("healthy volume must progress");
+		                     }
+	                     })
+	            .state == CommitState::COMMITTED);
+	REQUIRE(healthy.CaptureSnapshot()->CatalogRecord(7) == string("healthy volume"));
+	const auto base = manager.GetUsedMemory();
+	const auto capacity = base * 4;
+	manager.SetMemoryLimit(capacity);
+	auto wait_again = [&] {
+		std::unique_lock<std::mutex> guard(mutex);
+		const auto target = checks + 3;
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(3), [&] { return done || checks >= target; }));
+		REQUIRE_FALSE(done);
+		REQUIRE(domain.Metrics().write_attempts == attempts);
+	};
+	memory_pressure.Resize(capacity - capacity / 10 - base);
+	wait_again();
+	memory_pressure.Resize(capacity * 45 / 100 - base);
+	wait_again();
+	memory_pressure.Resize(capacity - capacity / 10 - base);
+	wait_again();
+	disk.available = disk.capacity / 4;
+	wait_again();
+	if (cancel) {
+		stop.request_stop();
+	} else {
+		memory_pressure.Resize(0);
+	}
+
+	{
+		std::unique_lock<std::mutex> guard(mutex);
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(3), [&] { return done; }));
+	}
+	writer.join();
+	if (cancel) {
+		REQUIRE(error);
+		REQUIRE(domain.Metrics().write_attempts == attempts);
+	} else {
+		if (error) {
+			std::rethrow_exception(error);
+		}
+		REQUIRE(result.state == CommitState::COMMITTED);
+	}
+	REQUIRE_FALSE(domain.NeedsRecovery());
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+}
+
+TEST_CASE("Unknown disk capacity rejects foreground publication without submitting its WAL",
+          "[rocks_disk_query_failure]") {
+	const auto mode = GENERATE(1, 2, 3, 4, 5, 6);
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	ControlledDiskFileSystem disk("controlled-volume");
+	BoundFileSystem fs(disk, host.instance->GetContext());
+	StorageDomain domain(fs, manager, TestCreatePath("disk-query-failure-" + std::to_string(mode)), 1);
+	const auto table = test_support::Seed(domain);
+	auto transaction = domain.Begin();
+	transaction->BeginStatement();
+	DataChunk row;
+	test_support::Rows(row, manager.GetBufferAllocator(), {{1, 10}});
+	transaction->Stage(table, 1, MutationKind::INSERT, row, test_support::BOTH);
+	transaction->FinishStatement();
+	auto prepared = transaction->PrepareCommit();
+	const auto attempts = domain.Metrics().write_attempts;
+	disk.failure = mode;
+	REQUIRE_THROWS_MATCHES(transaction->Commit(*prepared), std::exception,
+	                       ExceptionMatches(ExceptionType::IO, Catch::Contains("disk capacity")));
+	REQUIRE(domain.Metrics().write_attempts == attempts);
+	REQUIRE_FALSE(domain.NeedsRecovery());
+	REQUIRE_FALSE(domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1))));
+}
+
+TEST_CASE("Disk pressure and missing capacity still allow young maintenance with absolute space proof",
+          "[rocks_disk_background]") {
+	const auto available_percent = GENERATE(15, 9, 0);
+	class ControlledSpaceEnv final : public rocksdb::EnvWrapper {
+	public:
+		explicit ControlledSpaceEnv(ControlledDiskFileSystem &disk) : EnvWrapper(rocksdb::Env::Default()), disk(disk) {
+		}
+		rocksdb::Status GetFreeSpace(const std::string &, uint64_t *bytes) override {
+			*bytes = disk.available.load();
+			return rocksdb::Status::OK();
+		}
+		ControlledDiskFileSystem &disk;
+	};
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB host(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	ControlledDiskFileSystem disk("background-volume");
+	BoundFileSystem fs(disk, host.instance->GetContext());
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	REQUIRE(native->SetEnvironmentBeforeOpen(std::make_shared<ControlledSpaceEnv>(disk)).ok());
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.base_storage.flush_wait_ms = 60000;
+	auto domain = make_shared_ptr<StorageDomain>(
+	    fs, manager, TestCreatePath("disk-background-" + std::to_string(available_percent)), 1, options, backend);
+	const auto table = test_support::Seed(*domain);
+	{
+		auto insert = domain->Begin();
+		insert->BeginStatement();
+		DataChunk row;
+		test_support::Rows(row, manager.GetBufferAllocator(), {{1, 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, row, test_support::BOTH);
+		insert->FinishStatement();
+		REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto old = domain->CaptureSnapshot();
+	const auto location = old->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location;
+	REQUIRE_FALSE(old->RowGroup(table, 1).sealed);
+	if (available_percent) {
+		disk.available = disk.capacity / 100 * available_percent;
+	} else {
+		disk.failure = 1;
+	}
+	auto runtime = std::make_shared<BaseMaintenance>(*host.instance, native);
+	auto registration = runtime->Register(domain);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while (native->pending_node_bytes() && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	registration.reset();
+	runtime.reset();
+	REQUIRE(native->pending_node_bytes() == 0);
+	auto current = domain->CaptureSnapshot();
+	REQUIRE(current->BaseFiles(table, 1, 1).size() == 1);
+	REQUIRE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location == location);
+	REQUIRE(old->Read(table, 1, 1, 0, 1, test_support::BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+	REQUIRE(native->stats().active_merges == 0);
+}
+
 TEST_CASE("Local disk space reports capacity and caller availability for existing UTF8 directories",
           "[rocks_disk_space_info]") {
 	DuckDB host(nullptr);
@@ -2721,6 +3066,9 @@ TEST_CASE("Local disk space reports capacity and caller availability for existin
 	const auto child = GetLocalDiskSpace(nested);
 	REQUIRE(child);
 	REQUIRE(child->capacity_bytes == info->capacity_bytes);
+	REQUIRE_FALSE(info->volume_id.empty());
+	REQUIRE(child->volume_id == info->volume_id);
+	REQUIRE(fs.GetDiskSpace(root)->volume_id == info->volume_id);
 	REQUIRE(FileSystem::GetAvailableDiskSpace(root).IsValid());
 	const auto missing = fs.JoinPath(root, "missing-directory");
 	REQUIRE_FALSE(GetLocalDiskSpace(missing));

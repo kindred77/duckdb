@@ -6841,6 +6841,9 @@ TEST_CASE("Storage prepares an owned serialized batch with bounded native reserv
 	transaction->BeginStatement();
 	transaction->SetCatalogRecord(1, string(500, 'x'));
 	transaction->FinishStatement();
+	const auto before_control = domain.Metrics().native_sequence;
+	domain.HasDiskWritePressure();
+	REQUIRE(domain.Metrics().native_sequence == before_control);
 	const auto memory = manager.GetUsedMemory();
 	const auto sequence = domain.Metrics().native_sequence;
 	auto prepared = transaction->PrepareCommit();

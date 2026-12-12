@@ -859,6 +859,59 @@ struct DomainCore {
 			throw;
 		}
 	}
+	DiskSpaceInfo QueryDiskSpace() const {
+		auto info = fs.GetDiskSpace(root);
+		if (!info || !info->capacity_bytes || info->available_bytes > info->capacity_bytes ||
+		    info->available_bytes > info->free_bytes || info->volume_id.empty() || info->volume_id.size() > 4096) {
+			throw IOException("Storage disk capacity query failed or lacks a stable volume identity");
+		}
+		return std::move(*info);
+	}
+	void EnsureDiskAccount() {
+		{
+			std::lock_guard<std::mutex> guard(disk_gate);
+			if (disk_account) {
+				return;
+			}
+		}
+		const auto info = QueryDiskSpace();
+		auto acquired = native_resources->AcquireDiskVolume(info.volume_id);
+		if (!acquired.ok()) {
+			throw OutOfMemoryException("Storage disk pressure admission failed: %s", acquired.error().message);
+		}
+		std::lock_guard<std::mutex> guard(disk_gate);
+		if (!disk_account) {
+			disk_account.emplace(std::move(acquired.value()));
+		}
+		if (disk_account->volume() != info.volume_id) {
+			throw IOException("Storage disk capacity volume changed; reopen the catalog");
+		}
+	}
+	bool DiskWriteMustWait() {
+		const auto info = QueryDiskSpace();
+		std::lock_guard<std::mutex> guard(disk_gate);
+		if (!disk_account || disk_account->volume() != info.volume_id) {
+			throw IOException("Storage disk capacity volume changed; reopen the catalog");
+		}
+		return disk_account->MustWait(info.available_bytes, info.capacity_bytes);
+	}
+	bool DiskPressure() {
+		try {
+			EnsureDiskAccount();
+			const auto info = QueryDiskSpace();
+			std::lock_guard<std::mutex> guard(disk_gate);
+			if (disk_account->volume() != info.volume_id) {
+				return true;
+			}
+			return disk_account->Pressure(info.available_bytes, info.capacity_bytes);
+		} catch (const IOException &) {
+			return true;
+		}
+	}
+	idx_t DiskRetainedBytes() const {
+		std::lock_guard<std::mutex> guard(disk_gate);
+		return disk_account ? disk_account->reserved_bytes() : 0;
+	}
 	uint64_t Allocate(bool transaction) {
 		std::lock_guard<std::mutex> guard(gate);
 		Require(!options.read_only, "Read-only Rocks storage cannot allocate persistent IDs");
@@ -888,6 +941,8 @@ struct DomainCore {
 	std::shared_ptr<HostNativeAdmission> read_workspace;
 	std::shared_ptr<migration::NativeResources> native_resources;
 	std::shared_ptr<rocksdb::Env> env;
+	mutable std::mutex disk_gate;
+	std::optional<migration::NativeResources::DiskAccount> disk_account;
 	std::unique_ptr<rocksdb::FileLock, NativeLockDeleter> readonly_lock;
 	std::unique_ptr<rocksdb::DB> db;
 	std::optional<migration::NativeResources::PendingAccount> pending_account;
@@ -1271,6 +1326,12 @@ struct TransactionCore {
 	}
 	void CheckBaseDiskSpace(idx_t output_bytes, idx_t batch_bytes) const {
 		if (!compaction_options) {
+			if (output_bytes) {
+				snapshot->domain->EnsureDiskAccount();
+				if (snapshot->domain->DiskWriteMustWait()) {
+					throw TransactionException("Storage disk hard watermark prevents private Base output");
+				}
+			}
 			return;
 		}
 		uint64_t available = 0;
@@ -1296,7 +1357,8 @@ struct TransactionCore {
 		return bytes;
 	}
 	idx_t RetainedMemoryBytes() const {
-		idx_t bytes = snapshot->domain->native_resources->provisioned_bytes();
+		idx_t bytes = Add(snapshot->domain->native_resources->provisioned_bytes(),
+		                  snapshot->domain->DiskRetainedBytes(), UINT64_MAX);
 		bytes = Add(bytes, snapshot->metadata.bytes, UINT64_MAX);
 		if (reservation) {
 			bytes = Add(bytes, reservation->bytes, UINT64_MAX);

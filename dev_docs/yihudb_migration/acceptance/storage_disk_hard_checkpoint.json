@@ -1,0 +1,172 @@
+{
+  "date": "2026-12-12",
+  "base_commit": "92613a91bdad404a316f8204cbd9ad3547502154",
+  "status": "Actual-volume disk hard watermarks implemented and Windows targeted checks passed; file-count scope awaits user clarification and comprehensive acceptance remains active",
+  "runs": {
+    "disk_hard_red_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_disk_space_info]",
+          "[rocks_disk_hard_commit]",
+          "[rocks_disk_query_failure]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "dec576b034acd8925dcd3f512b2dac4068403f503541e756b18838af22362c66"
+    },
+    "disk_hard_green_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_disk_space_info]",
+          "[rocks_disk_hard_commit]",
+          "[rocks_disk_query_failure]",
+          "[rocks_disk_volume_accounts]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "ba5455e976cc978292dfb5f8fbc384f34f2dbe9862e9c58fc628058d12ef49d1"
+    },
+    "disk_hard_controls_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_disk_space_info]",
+          "[rocks_disk_hard_commit]",
+          "[rocks_disk_query_failure]",
+          "[rocks_disk_volume_accounts]",
+          "[rocks_disk_publication_race]",
+          "[rocks_disk_background]",
+          "[rocks_memory_hard_commit]",
+          "[rocks_memory_background]",
+          "[rocks_memory_self_wait]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "9a148d34483dc99e7623bdb5c0653907e7d4829c9d9dabe5dc9122c9bce566b3"
+    },
+    "disk_hard_adj_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base]",
+          "[rocks_chunk]",
+          "[rocks_resources]",
+          "[rocks_transaction]",
+          "[rocks_snapshot]",
+          "[rocks_compaction]",
+          "[rocks_maintenance_abort]",
+          "[rocks_pending_pressure_hard_wal]",
+          "[rocks_pending_node_unknown_flush]",
+          "[rocks_debt_background_unknown]",
+          "[rocks_base_background_close]",
+          "[rocks_base_background_io_shutdown]",
+          "[rocks_base_creation_admission]",
+          "[rocks_base_creation_wal]",
+          "[rocks_unpublished_reclamation]",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "cefc88e1eea6568558ded6bbc1a327bb0c5cfa5f6c534721a42b245b737f27b1"
+    },
+    "disk_hard_prepare_green_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_prepare]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "00127239ef41fa12af04e85dfdf526d9749aa2b3d7bedacea143ce5e3b191c1d"
+    }
+  },
+  "builds": {
+    "disk_hard_red_build_20261212a": {
+      "exit_code": 0,
+      "elapsed_seconds": 498.6379754000809
+    },
+    "disk_hard_green_build_20261212a": {
+      "exit_code": 2,
+      "elapsed_seconds": 14.453377099940553
+    },
+    "disk_hard_green_build_20261212b": {
+      "exit_code": 0,
+      "elapsed_seconds": 89.58898030011915
+    },
+    "disk_hard_controls_build_20261212a": {
+      "exit_code": 0,
+      "elapsed_seconds": 20.975012000184506
+    },
+    "disk_hard_prepare_build_20261212a": {
+      "exit_code": 0,
+      "elapsed_seconds": 33.76782159996219
+    }
+  },
+  "source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "e9397e613962447c3d95d07b4a6af3321c8c94645d15791ec66d42ade92055c1",
+    "extension/rocksdb/storage/base_maintenance.cpp": "eead8c7170eef6c7c9def6eaf56c1ced4b2ced438298ed0181bffba042326570",
+    "extension/rocksdb/storage/native_resource_options.h": "b8e521e8c32a64bb7fc0655c74fb8c9e5c160e32bd4a14e22599442bde680b9b",
+    "extension/rocksdb/storage/native_resources.cpp": "baed7bd00f65e47cb26ee9157b638bb2104de719a6b6ea737c7d8aad5f1477ea",
+    "extension/rocksdb/storage/native_resources.h": "edb228343957dedc557fde5c0be6ccc3e093d699d6514be6a3afa7c69f6ec1d7",
+    "extension/rocksdb/storage/storage_domain.cpp": "03cf0113e1ced6d3de795f353cd1673f0638a11f193cd478a37f022dd89656fd",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "d7241b7537dfce7271351945ea17d9fafd8764a0cabc2d2c6d0eb70d16aa6269",
+    "src/common/base_file_system.cpp": "e30445ce6633d44012a258efd906a22e2808586819270e7f388323a92b8d7faa",
+    "src/common/file_system.cpp": "fb198d80a1af2fb4e05f26c51e952bf6417fb6e71f4d824581bd4b8a719b9aa6",
+    "src/include/duckdb/common/base_file_system.hpp": "c03cb433d152913ec09bc7c3ee3ac74c28dc93a4458d02b915863863d7bdfca3",
+    "src/include/duckdb/common/disk_space.hpp": "c7c1c1f3b54e6bf076db836149e97a43cc86ce825d5d3414344d0494acc953a0",
+    "src/include/duckdb/common/file_system.hpp": "bae02764ec511ee8db6e36e8d38e3a0fbcfc8f103e452ab6194d159eb92bfaa6",
+    "test/rocksdb/test_delta_transaction.cpp": "1a06abc4e6928533afaddaa2d088c21fe73aa86a5cef913b2198037790adea93",
+    "test/rocksdb/test_native_resources.cpp": "62ff6d3e60ec159cba088ae67279cb17086b04238e6352f503dee514bf314f8d"
+  },
+  "behavior": [
+    "Existing caller-available disk query extended with node-local volume identity and context-bound overridable filesystem query; old GetAvailableDiskSpace unchanged",
+    "Windows volume GUID follows actual mount point; POSIX st_dev implementation not runtime validated here",
+    "Original NativeResources owns configurable20/10/25 pressure state shared by actual volume; distinct healthy volumes continue",
+    "Weak volume registry and move-only domain accounts charge existing host once per live state; last owner closes state and charge, no unbounded historical registry",
+    "Initial volume binding/account admission outside original publication gate; subsequent samples reject missing/invalid capacity/identity and changed volume",
+    "Foreground publication combines disk, memory and pending waits, original stop/fences; WAL-before callback rechecks disk and releases original lease and provisional pending on race",
+    "Foreground private Base output checks disk before creation; original maintenance absolute output+atomic batch proof retained; unknown relative capacity refuses foreground but original maintenance can proceed with absolute proof",
+    "9 direct/control tests passed, zero skips,3s: real UTF8/parent-child volume query, exact/free percent and ownership, six invalid/unknown/changed facts, same-volume cross-domain hysteresis, other healthy volume, two-way memory/disk recovery, cancellation, native-admission race with stale schema, soft/hard/unknown young maintenance",
+    "Adjacent run65 passed/1 fixture failure/0 skipped in26s; failing preparation baseline differed exactly1220 bytes of new long-lived volume state. Initialized that state before recording baseline and asserted initialization does not advance native sequence; exact release and no-WAL assertions retained. Three preparation controls passed after fix; no repeat of65 unaffected tests"
+  ],
+  "build_failure": "First production build failed moving Result instead of its move-only value into optional; corrected std::move(acquired.value()). Compile failure is not behavior RED.",
+  "limits": [
+    "Controlled filesystem facts simulate two volumes and pressure; real Windows volume identity validated on current volume, no claim of real disk exhaustion",
+    "File-count max_files counting scope asked once and awaiting user; do not infer approval",
+    "Combined pending/disk/memory sustained overload, scale and final composite recovery acceptance remain active",
+    "Foreground soft throttling remains deferred",
+    "No Linux, sanitizer, power-loss/full CBO or unaffected process-matrix rerun"
+  ]
+}

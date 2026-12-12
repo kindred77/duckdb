@@ -19,6 +19,8 @@ struct DiskSpaceInfo {
 	idx_t available_bytes;
 	//! All free bytes, including space unavailable to the calling user.
 	idx_t free_bytes;
+	//! Node-local filesystem identity; empty when it cannot be determined.
+	string volume_id;
 };
 
 //! Query one local directory, retaining the OS caller/quota semantics. Unavailable information returns nullopt.

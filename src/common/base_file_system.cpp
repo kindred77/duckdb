@@ -286,6 +286,37 @@ string FileSystem::GetWorkingDirectory() {
 
 #endif
 
+static string GetNativeDiskVolume(const string &path) {
+#ifdef _WIN32
+	const auto unicode_path = WindowsUtil::UTF8ToUnicode(path.c_str());
+	wchar_t mount[MAX_PATH + 1];
+	const wchar_t *mount_path = mount;
+	unique_ptr<wchar_t[]> extended;
+	if (!GetVolumePathNameW(unicode_path.c_str(), mount, MAX_PATH + 1)) {
+		extended = make_unsafe_uniq_array<wchar_t>(32768);
+		if (!GetVolumePathNameW(unicode_path.c_str(), extended.get(), 32768)) {
+			return {};
+		}
+		mount_path = extended.get();
+	}
+	wchar_t volume[64];
+	if (!GetVolumeNameForVolumeMountPointW(mount_path, volume, 64)) {
+		return {};
+	}
+	return StringUtil::Lower(WindowsUtil::UnicodeToUTF8(volume));
+#else
+	struct stat info;
+	if (stat(path.c_str(), &info) != 0) {
+		return {};
+	}
+	return "dev:" + std::to_string(static_cast<uint64_t>(info.st_dev));
+#endif
+}
+
+optional<DiskSpaceInfo> BaseFileSystem::GetDiskSpace(Context &, const string &path) {
+	return GetLocalDiskSpace(path);
+}
+
 optional<DiskSpaceInfo> GetLocalDiskSpace(const string &path) {
 	const auto native = GetNativeDiskSpace(path);
 	if (!native) {
@@ -297,6 +328,7 @@ optional<DiskSpaceInfo> GetLocalDiskSpace(const string &path) {
 	    !TryMultiplyOperator::Operation(native->unit_bytes, native->free_units, result.free_bytes)) {
 		return nullopt;
 	}
+	result.volume_id = GetNativeDiskVolume(path);
 	return result;
 }
 

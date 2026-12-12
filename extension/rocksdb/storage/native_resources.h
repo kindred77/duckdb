@@ -10,6 +10,8 @@
 #include <condition_variable>
 #include <mutex>
 #include <optional>
+#include <map>
+#include <string>
 
 #include "migration_result.hpp"
 #include "native_resource_options.h"
@@ -44,16 +46,21 @@ struct NativeResourceStats {
 // One node owns native facilities. Reservations are capacity provisioning,
 // not a bound on allocator overhead, memtable overshoot or process RSS.
 class NativeResources : public std::enable_shared_from_this<NativeResources> {
-   public:
-    static Result<std::shared_ptr<NativeResources>> Create(
-        std::shared_ptr<storage_common::WorkspaceMemoryAdmission>,
-        const NativeResourceOptions& = {});
-    std::shared_ptr<rocksdb::Cache> cache() const { return cache_; }
-    std::shared_ptr<rocksdb::WriteBufferManager> write_buffer_manager() const {
-        return wbm_;
-    }
-    std::shared_ptr<rocksdb::RateLimiter> rate_limiter() const { return io_; }
-    NativeResourceStats stats() const;
+	struct DiskPressureState;
+
+public:
+	static Result<std::shared_ptr<NativeResources>> Create(std::shared_ptr<storage_common::WorkspaceMemoryAdmission>,
+	                                                       const NativeResourceOptions & = {});
+	std::shared_ptr<rocksdb::Cache> cache() const {
+		return cache_;
+	}
+	std::shared_ptr<rocksdb::WriteBufferManager> write_buffer_manager() const {
+		return wbm_;
+	}
+	std::shared_ptr<rocksdb::RateLimiter> rate_limiter() const {
+		return io_;
+	}
+	NativeResourceStats stats() const;
 	std::uint64_t pending_tablet_soft_bytes() const {
 		return options_.pending_tablet_soft_bytes;
 	}
@@ -81,6 +88,24 @@ class NativeResources : public std::enable_shared_from_this<NativeResources> {
 		return reservation_.bytes();
 	}
 
+	class DiskAccount {
+	public:
+		DiskAccount(DiskAccount &&) noexcept = default;
+		DiskAccount(const DiskAccount &) = delete;
+		~DiskAccount();
+		const std::string &volume() const;
+		std::uint64_t reserved_bytes() const;
+		bool MustWait(std::uint64_t available, std::uint64_t capacity);
+		bool Pressure(std::uint64_t available, std::uint64_t capacity);
+
+	private:
+		friend class NativeResources;
+		DiskAccount(std::shared_ptr<NativeResources> owner, std::shared_ptr<DiskPressureState> state);
+		std::shared_ptr<NativeResources> owner_;
+		std::shared_ptr<DiskPressureState> state_;
+	};
+	Result<DiskAccount> AcquireDiskVolume(const std::string &volume);
+	std::uint64_t tracked_disk_volumes() const;
 	class PendingAccount {
 	public:
 		PendingAccount(std::shared_ptr<NativeResources> owner, std::uint64_t bytes);
@@ -188,6 +213,7 @@ private:
 	std::uint64_t pending_bytes_ = 0;
 	bool pending_stalled_ = false;
 	bool memory_stalled_ = false;
+	std::map<std::string, std::weak_ptr<DiskPressureState>> disk_volumes_;
 	std::atomic<std::uint64_t> write_gate_refusals_ {0}, write_buffer_refusals_ {0};
 	std::mutex merge_mutex_;
 	std::condition_variable merge_available_;

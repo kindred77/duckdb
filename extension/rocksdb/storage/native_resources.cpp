@@ -94,6 +94,10 @@ Result<std::shared_ptr<NativeResources>> NativeResources::Create(
 	    options.write_buffer_bytes > std::numeric_limits<std::size_t>::max()) {
 		return Error {ErrorCode::kInvalidArgument, "invalid native resource options"};
 	}
+	if (!options.disk_hard_free_percent || options.disk_hard_free_percent >= options.disk_soft_free_percent ||
+	    options.disk_soft_free_percent >= options.disk_resume_free_percent || options.disk_resume_free_percent > 100) {
+		return Error {ErrorCode::kInvalidArgument, "invalid disk free-space watermarks"};
+	}
 	if (!options.memory_resume_percent || options.memory_resume_percent >= options.memory_soft_percent ||
 	    options.memory_soft_percent >= options.memory_hard_percent || options.memory_hard_percent > 100) {
 		return Error {ErrorCode::kInvalidArgument, "invalid memory watermarks"};
@@ -330,16 +334,16 @@ Result<void> NativeResources::CheckWritePreparation() {
     return {};
 }
 namespace {
-std::uint64_t MemoryPercent(std::uint64_t capacity, std::uint32_t percent, bool round_up) {
+std::uint64_t BudgetPercent(std::uint64_t capacity, std::uint32_t percent, bool round_up) {
 	return (capacity / 100) * percent + ((capacity % 100) * percent + (round_up ? 99 : 0)) / 100;
 }
 } // namespace
 bool NativeResources::MemoryWriteMustWait(std::uint64_t used, std::uint64_t capacity, std::uint64_t additional) {
 	std::lock_guard<std::mutex> guard(pending_mutex_);
-	if (used <= MemoryPercent(capacity, options_.memory_resume_percent, false)) {
+	if (used <= BudgetPercent(capacity, options_.memory_resume_percent, false)) {
 		memory_stalled_ = false;
 	}
-	const auto hard = MemoryPercent(capacity, options_.memory_hard_percent, true);
+	const auto hard = BudgetPercent(capacity, options_.memory_hard_percent, true);
 	if (used >= hard || additional >= hard - std::min(used, hard)) {
 		memory_stalled_ = true;
 	}
@@ -347,12 +351,92 @@ bool NativeResources::MemoryWriteMustWait(std::uint64_t used, std::uint64_t capa
 }
 bool NativeResources::MemoryPressure(std::uint64_t used, std::uint64_t capacity) {
 	const auto stalled = MemoryWriteMustWait(used, capacity);
-	return stalled || used >= MemoryPercent(capacity, options_.memory_soft_percent, true);
+	return stalled || used >= BudgetPercent(capacity, options_.memory_soft_percent, true);
 }
 bool NativeResources::MemoryCanRecover(std::uint64_t retained, std::uint64_t capacity, std::uint64_t additional) const {
-	const auto hard = MemoryPercent(capacity, options_.memory_hard_percent, true);
-	return retained <= MemoryPercent(capacity, options_.memory_resume_percent, false) && retained < hard &&
+	const auto hard = BudgetPercent(capacity, options_.memory_hard_percent, true);
+	return retained <= BudgetPercent(capacity, options_.memory_resume_percent, false) && retained < hard &&
 	       additional < hard - retained;
+}
+struct NativeResources::DiskPressureState {
+	DiskPressureState(std::string volume, storage_common::WorkspaceMemoryReservation charge)
+	    : volume(std::move(volume)), charge(std::move(charge)) {
+	}
+	std::string volume;
+	storage_common::WorkspaceMemoryReservation charge;
+	bool stalled = false;
+};
+NativeResources::DiskAccount::DiskAccount(std::shared_ptr<NativeResources> owner,
+                                          std::shared_ptr<DiskPressureState> state)
+    : owner_(std::move(owner)), state_(std::move(state)) {
+}
+NativeResources::DiskAccount::~DiskAccount() {
+	if (!owner_) {
+		return;
+	}
+	std::lock_guard<std::mutex> guard(owner_->pending_mutex_);
+	if (state_.use_count() == 1) {
+		owner_->disk_volumes_.erase(state_->volume);
+	}
+}
+const std::string &NativeResources::DiskAccount::volume() const {
+	return state_->volume;
+}
+std::uint64_t NativeResources::DiskAccount::reserved_bytes() const {
+	return state_->charge.bytes();
+}
+bool NativeResources::DiskAccount::MustWait(std::uint64_t available, std::uint64_t capacity) {
+	std::lock_guard<std::mutex> guard(owner_->pending_mutex_);
+	if (!capacity) {
+		return true;
+	}
+	if (available >= BudgetPercent(capacity, owner_->options_.disk_resume_free_percent, true)) {
+		state_->stalled = false;
+	}
+	if (available < BudgetPercent(capacity, owner_->options_.disk_hard_free_percent, true)) {
+		state_->stalled = true;
+	}
+	return state_->stalled;
+}
+bool NativeResources::DiskAccount::Pressure(std::uint64_t available, std::uint64_t capacity) {
+	return MustWait(available, capacity) ||
+	       available < BudgetPercent(capacity, owner_->options_.disk_soft_free_percent, true);
+}
+std::uint64_t NativeResources::tracked_disk_volumes() const {
+	std::lock_guard<std::mutex> guard(pending_mutex_);
+	return disk_volumes_.size();
+}
+Result<NativeResources::DiskAccount> NativeResources::AcquireDiskVolume(const std::string &volume) {
+	if (volume.empty() || volume.size() > 4096) {
+		return Error {ErrorCode::kInvalidArgument, "invalid disk volume identity"};
+	}
+	{
+		std::lock_guard<std::mutex> guard(pending_mutex_);
+		const auto found = disk_volumes_.find(volume);
+		if (found != disk_volumes_.end()) {
+			if (auto state = found->second.lock()) {
+				return DiskAccount(shared_from_this(), std::move(state));
+			}
+		}
+	}
+	storage_common::WorkspaceMemoryReservationBuilder builder(host_admission_, false);
+	builder.addBytes(1024 + volume.size() * 4);
+	auto reservation = builder.reserve({});
+	if (!reservation.isOk()) {
+		return Error {ErrorCode::kCapacityExceeded, "disk pressure metadata exceeds host capacity"};
+	}
+	auto state = std::make_shared<DiskPressureState>(volume, std::move(reservation).value());
+	{
+		std::lock_guard<std::mutex> guard(pending_mutex_);
+		const auto found = disk_volumes_.find(volume);
+		if (found != disk_volumes_.end()) {
+			if (auto existing = found->second.lock()) {
+				return DiskAccount(shared_from_this(), std::move(existing));
+			}
+		}
+		disk_volumes_.insert_or_assign(volume, state);
+	}
+	return DiskAccount(shared_from_this(), std::move(state));
 }
 std::uint64_t NativeResources::pending_node_bytes() const {
 	std::lock_guard<std::mutex> guard(pending_mutex_);

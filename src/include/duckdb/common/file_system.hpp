@@ -134,6 +134,7 @@ public:
 	DUCKDB_API bool RemoveDirectoryExtended(const string &directory, const RemoveDirectoryOptions &options);
 	DUCKDB_API void MoveFile(const string &source, const string &target);
 	DUCKDB_API bool FileExists(const string &filename);
+	DUCKDB_API optional<DiskSpaceInfo> GetDiskSpace(const string &path);
 	DUCKDB_API optional<FileMetadata> GetStatsIfExists(const OpenFileInfo &file);
 	DUCKDB_API bool IsPipe(const string &filename);
 	DUCKDB_API void RemoveFile(const string &filename);
