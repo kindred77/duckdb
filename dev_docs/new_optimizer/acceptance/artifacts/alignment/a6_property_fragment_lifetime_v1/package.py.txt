@@ -1,0 +1,50 @@
+import json,shutil,subprocess,sys,difflib
+from pathlib import Path
+root=Path.cwd();base=root/'.superpowers/sdd/gporca_alignment_a5_a6_plan';work=base/'property_fragment_lifetime_v1';val=work/'independent_validation'
+sys.path.insert(0,str(root/'dev_docs/new_optimizer/acceptance'))
+from source_identity import source_fingerprints,digest
+complete=json.loads((val/'complete.json').read_text());results=complete['results'];assert all(v['returncode']==0 for n,v in results.items() if n not in ['distinct','avg']);final=json.loads((work/'final_checks/complete.json').read_text());assert final['returncode']==0;assert source_fingerprints(root)==json.loads((work/'final_checks/source_manifest.json').read_text())
+original=json.loads((base/'aggregate_ranking_v1/original_work_before_publication.json').read_text());assert all(digest(p)==h for p,h in original.items())
+a=root/'dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_property_fragment_lifetime_v1';a.mkdir()
+def copy_tree(src,dst):
+ for p in src.rglob('*'):
+  if p.is_file():
+   q=dst/p.relative_to(src);q.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(p,q)
+for folder in ['red_build','red_tests','green_build','green_build2','green_tests','closure_before','closure_after','independent_build','independent_validation','final_build','final_checks']:copy_tree(work/folder,a/folder)
+for folder in ['compile','before']:copy_tree(work/'collation_control'/folder,a/'collation_control'/folder)
+for name in ['probe.cpp','build.py','run.py','build_command.json']:
+ shutil.copyfile(work/'collation_control'/name,a/'collation_control'/(name+'.txt' if name.endswith(('.cpp','.py')) else name))
+for name in ['plan.md','base.json','format_files.txt','comparison_initial.json','validate.py','final_validate.py','package.py']:
+ shutil.copyfile(work/name,a/(name+'.txt' if name.endswith('.py') else name))
+for name in ['probe.cpp','optimizer.cpp','build.py','run.py','build_command.json']:
+ dst=a/'diagnostic'/(name+'.txt' if name.endswith(('.cpp','.py')) else name);dst.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(base/'layout_application_v1/graph_diagnosis'/name,dst)
+for name in ['setup.sql','query.sql']:shutil.copyfile(base/'search_progress_v1'/name,a/'diagnostic'/name)
+p='src/optimizer/cbo/statistics_provider.cpp';before=subprocess.check_output(['git','show','HEAD:'+p],text=True);after=(work/'pending_join'/json.loads((work/'pending_join/manifest.json').read_text())[p]['file']).read_text();(a/'diagnostic/pending_join_metadata.patch.txt').write_text(''.join(difflib.unified_diff(before.splitlines(True),after.splitlines(True),fromfile='a/'+p,tofile='b/'+p)))
+comparison=json.loads((work/'comparison_initial.json').read_text());identity={'parent_head':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'source_count':complete['source_count'],'runtime_count':complete['runtime_count'],'owned_sources':{p:digest(p) for p in (work/'format_files.txt').read_text().splitlines()},'source_runtime_identity_stable':True,'final_test_epoch':final,'original_work_preserved':len(original)};(a/'identity.json').write_text(json.dumps(identity,indent=2)+'\n')
+result={'scope':'Private owned read-only property fragments reused across Memo versions after exact current child layout/collation validation. Fact/safe/guarantee invalidation and generic NativeRuleFragment epoch/candidate guards unchanged.','red':'Real bound CHECK(k>=9) SQL fixture: quota16 after unrelated insert throws twice in THROW mode and returns false for implied weak filter in STOP mode; all other original/new fact assertions pass.','negative_control':'Fresh pre-change standalone run verifies cached-child representative changing binary->nocase still rejected by generic copy. Same case included in official unit controls.','validation':results,'final_test_controls':final,'pending_join_comparison':comparison,'identity':identity,'limitations':['The JOIN metadata combination still exceeds the unchanged300000 quota (792654 vs851281).','JOIN3paths parked byte-exact for independent acceptance and restored after publication.','Full CBO/public/config results belong to the prior test epoch; final refinement only replaces a conservative-inference FALSE expectation with unchanged-before/after availability. Final29controls pass; production and other9runtime unchanged.','First green build failed because the new control lacked LogicalDummyScan full header; production had linked, so no tests ran until coherent green_build2.','NativeFilterProperties private map value/dtor changed. Known old direct-property/registry-override executables removed; old inline-destructor binaries must be rebuilt.','Query-local cache ownership is not full resource/peak/performance, complete family/rule/entry, product/cancel/rebind/recovery, clean committed-tree or final A5/A6 acceptance.']};(a/'result.json').write_text(json.dumps(result,indent=2)+'\n')
+doc=root/'dev_docs/new_optimizer/gporca_alignment_a6_property_fragment_lifetime.md';assert not doc.exists();doc.write_text(f'''# 只读过滤片段的生命周期
+
+本切片减少无关 Memo 变化后的只读片段复制，完整 Task 8–10、A5/A6 继续开放。见[验收证据](acceptance/artifacts/alignment/a6_property_fragment_lifetime_v1/result.json)。
+
+## 原因与实现
+
+NativeFilterProperties 原来在每个 Memo 版本变化时销毁所有只读适配片段。片段只包含冻结表达式、原始输出坐标及不透明孩子的布局；无关插入后仍重复复制，使同一性质查询无法在原局部额度内完成已有的蕴含证明。
+
+现在由私有 ExpressionFragment 拥有计划、输出绑定和原始输入组边界，不保留通用候选句柄。缓存仍按原始组及表达式 ID 区分；跨版本复用前核对孩子当前代表的槽映射、类型和 collation，检查本身消耗工作额度。布局变化时销毁旧片段，走原生 fresh CopyBinding，保留原来的拒绝和异常行为。事实、安全性、保证谓词和依赖缓存继续按 Memo 版本失效；新等价成员仍重新推导。
+
+已有 rawgroup 与表达式 owner 的相对坐标由一致的组并保持；原始输出绑定与表达式孩子角色不变。通用 NativeRuleFragment 的版本检查、候选构造、可写变换和最终提取没有放宽。读取片段只在该性质对象内部拥有，随查询释放。
+
+## 验证与边界
+
+- 实际 RED：真实绑定的 CHECK(k>=9) 表，弱过滤>=7已被>=8保证；无关插入后16工作单位内出现两处 THROW 额度异常及 STOP 未完成弱谓词证明。新等价>=9成员的事实检查同时保留。
+- 独立负向控制先在旧实现确认：合并导致孩子代表的 binary/nocase collation 不兼容时，fresh copy 拒绝。官方控制在复用实现中继续验证同一拒绝。
+- 定向及相邻：**{final['focused']}**，包含通用片段 stale-state 拒绝、别名/新成员、局部停止、中断和恢复。
+- 六份公共SQL默认及五种配置通过；完整CBO：**{results['full_cbo']['summary'][0]}**，对应生产不变的前一测试纪元；随后仅把保守推导的FALSE期望改为插入前后证明可用性一致，最终重跑上述29项控制。原DISTINCT/AVG门的失败及其后未执行部分保留。
+- 生产验收批及最终定向批各自绑定{complete['source_count']}项源码、{complete['runtime_count']}项运行输入，原有{len(original)}项工作保持。两批只改变一份测试源码和测试bundle，其余生产源码及9项运行输入一致。待完成Join统计三份源码/测试按字节暂存，发布后恢复，不包含在本提交中。
+
+含待完成Join统计的诊断，完整闭包由851281降为792654工作，减少58627个GENERATE单位；逻辑头、全部触发/定价/根计划记录、选中计划及249组/746表达式/206上下文/728候选均一致。该组合原300000预算门仍失败；不能据此关闭Join衔接、原计划门、全族或A5/A6，也不把工作单位当成实测毫秒。
+
+内部 NativeFilterProperties 的私有缓存类型和析构方式改变，直接包含旧定义的诊断程序必须重编译；已移除已知旧的直接性质/规则覆盖程序二进制，保留历史源码文本及原始记录。缓存峰值与完整资源、取消和产品范围仍按主计划验收。
+''')
+main=root/'dev_docs/new_optimizer/gporca_alignment.md';plan=root/'dev_docs/new_optimizer/gporca_alignment_a5_a6_plan.md';assert all(str(p.relative_to(root)) not in original for p in [doc,main,plan]);s=main.read_text();pos=s.index('\n')+1;main.write_text(s[:pos]+'\n> [只读过滤片段生命周期](gporca_alignment_a6_property_fragment_lifetime.md)已独立验收：跨Memo版本复用冻结读取片段，保留实际孩子类型/collation校验、事实失效及通用候选版本保护。含待完成Join统计的诊断减少58627工作；该组合Q16严格预算和完整Task8–10/A5/A6仍开放。\n\n'+s[pos:]);s=plan.read_text();marker='- [ ] 核对全部规则与后处理成本依赖';assert marker in s;s=s.replace(marker,'- [x] [只读过滤片段生命周期](gporca_alignment_a6_property_fragment_lifetime.md)：跨版本复用私有冻结读取片段，实际孩子布局/collation变化仍重新复制并保留拒绝；事实失效和通用候选版本保护不变。待完成Join统计的严格预算及全族范围仍开放。\n'+marker);plan.write_text(s)
+manifest={str(p.relative_to(a)):digest(p) for p in sorted(a.rglob('*')) if p.is_file()};(a/'manifest.json').write_text(json.dumps(manifest,indent=2,sort_keys=True)+'\n');paths=(work/'format_files.txt').read_text().splitlines()+[str(p.relative_to(root)) for p in [doc,main,plan]]+[str(p.relative_to(root)) for p in sorted(a.rglob('*')) if p.is_file()];(work/'publication_paths.json').write_text(json.dumps(paths,indent=2)+'\n');print(json.dumps({'owned':len(paths),'archive_files':len(manifest)+1,'full_cbo':results['full_cbo']['summary'],'focused':results['focused']['summary']}))

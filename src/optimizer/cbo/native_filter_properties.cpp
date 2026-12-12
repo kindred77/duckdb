@@ -14,13 +14,36 @@
 
 namespace duckdb {
 
+struct NativeFilterProperties::ExpressionFragment {
+	unique_ptr<LogicalOperator> plan;
+	vector<ColumnBinding> outputs;
+	vector<pair<optional_ptr<LogicalOperator>, GroupId>> inputs;
+	idx_t memo_version = DConstants::INVALID_INDEX;
+
+	unique_ptr<LogicalOperator> &GetPlan() {
+		return plan;
+	}
+	const vector<ColumnBinding> &GetOutputBindings() const {
+		return outputs;
+	}
+	optional<GroupId> GetInputGroup(const LogicalOperator &op) const {
+		for (auto &entry : inputs) {
+			if (entry.first.get() == &op) {
+				return entry.second;
+			}
+		}
+		return nullopt;
+	}
+};
+
 NativeFilterProperties::NativeFilterProperties(Optimizer &optimizer_p, const Memo &memo_p, SearchBudget &budget_p)
     : optimizer(optimizer_p), memo(memo_p), budget(budget_p) {
 }
 
+NativeFilterProperties::~NativeFilterProperties() = default;
+
 void NativeFilterProperties::Refresh() {
 	if (version != memo.GetVersion()) {
-		fragments.clear();
 		dependency_ids.clear();
 		safe.clear();
 		guarantees.clear();
@@ -190,15 +213,53 @@ bool NativeFilterProperties::IsRewriteSafe(GroupId group, idx_t depth) {
 	return result;
 }
 
-optional_ptr<NativeRuleFragment> NativeFilterProperties::GetExpressionFragment(GroupId group,
-                                                                               GroupExpressionId expression) {
+optional_ptr<NativeFilterProperties::ExpressionFragment>
+NativeFilterProperties::GetExpressionFragment(GroupId group, GroupExpressionId expression) {
 	if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
 		return nullptr;
 	}
 	auto &members = fragments[group.index];
 	auto found = members.find(expression.index);
 	if (found != members.end()) {
-		return *found->second;
+		auto &fragment = *found->second;
+		if (fragment.memo_version != version) {
+			struct Incomplete {};
+			bool compatible = true;
+			try {
+				auto work = [&]() {
+					if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+						throw Incomplete();
+					}
+				};
+				auto &children = memo.GetChildGroups(expression);
+				auto &expected = memo.GetOperatorSnapshot(expression).GetChildOutputTypes();
+				for (idx_t i = 0; i < children.size() && compatible; i++) {
+					auto representative = memo.GetRepresentativeExpressionId(children[i]);
+					auto owner = memo.GetExpressionGroup(representative);
+					auto &types = memo.GetOperatorSnapshot(representative).GetOperator().types;
+					vector<idx_t> slots;
+					if (children[i] != owner) {
+						slots = memo.GetGroupSlotMapping(children[i], owner, work);
+					}
+					compatible = (children[i] == owner ? types.size() : slots.size()) == expected[i].size();
+					for (idx_t column = 0; column < expected[i].size() && compatible; column++) {
+						work();
+						auto slot = children[i] == owner ? column : slots[column];
+						compatible = slot < types.size() && types[slot].EqualsIncludingCollation(expected[i][column]);
+					}
+				}
+			} catch (const Incomplete &) {
+				return nullptr;
+			}
+			if (!compatible) {
+				members.erase(found);
+			} else {
+				fragment.memo_version = version;
+				return fragment;
+			}
+		} else {
+			return fragment;
+		}
 	}
 	if (memo.GetChildGroups(expression).size() >= 64) {
 		return nullptr;
@@ -211,8 +272,31 @@ optional_ptr<NativeRuleFragment> NativeFilterProperties::GetExpressionFragment(G
 	if (!copied) {
 		return nullptr;
 	}
-	auto fragment = make_uniq<NativeRuleFragment>(std::move(*copied));
-	auto result = optional_ptr<NativeRuleFragment>(*fragment);
+	auto fragment = make_uniq<ExpressionFragment>();
+	for (auto binding : copied->GetOutputBindings()) {
+		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+			return nullptr;
+		}
+		fragment->outputs.push_back(binding);
+	}
+	vector<reference<LogicalOperator>> pending {*copied->GetPlan()};
+	while (!pending.empty()) {
+		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+			return nullptr;
+		}
+		auto &op = pending.back().get();
+		pending.pop_back();
+		auto input = copied->GetInputGroup(op);
+		if (input) {
+			fragment->inputs.emplace_back(op, *input);
+		}
+		for (auto &child : op.children) {
+			pending.push_back(*child);
+		}
+	}
+	fragment->plan = std::move(copied->GetPlan());
+	fragment->memo_version = version;
+	auto result = optional_ptr<ExpressionFragment>(*fragment);
 	members.emplace(expression.index, std::move(fragment));
 	return result;
 }

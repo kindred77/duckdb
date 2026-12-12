@@ -1,0 +1,9 @@
+{
+  "production_source_and_other9runtime_unchanged": true,
+  "runtime": [
+    "build/reldebug/test/extension/duckdb_tests.duckdb_extension"
+  ],
+  "source": [
+    "test/optimizer/cbo_native_rules.cpp"
+  ]
+}

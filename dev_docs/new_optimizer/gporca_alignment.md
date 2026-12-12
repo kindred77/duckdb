@@ -1,5 +1,8 @@
 # GPORCA 核心框架对齐与优先级
 
+> [只读过滤片段生命周期](gporca_alignment_a6_property_fragment_lifetime.md)已独立验收：跨Memo版本复用冻结读取片段，保留实际孩子类型/collation校验、事实失效及通用候选版本保护。含待完成Join统计的诊断减少58627工作；该组合Q16严格预算和完整Task8–10/A5/A6仍开放。
+
+
 > [布局规则完成与根匹配复用](gporca_alignment_a6_exploration_reuse.md)已独立验收：精确完成读集扩展到不可变布局规则，根分派按类型/孩子数量及阶段掩码复用，保留局部额度路径。含待完成Join统计的完整闭包节省206142工作，但该组合Q16严格预算及完整Task8–10/A5/A6仍开放。
 
 

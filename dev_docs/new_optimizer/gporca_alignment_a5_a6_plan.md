@@ -274,6 +274,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [绑定完成依赖与原生过滤准备](gporca_alignment_a6_binding_checkpoints.md)：正式实现完整读依赖、暂停恢复、纯合取身份及映射过滤准备；INNER ON性质与声明式输入依赖修复阶段间接环，原Q16严格预算及完整CBO通过。其余候选覆盖、原DISTINCT/AVG和全族范围继续开放。
 - [x] [精确过滤依赖子图复用](gporca_alignment_a6_filter_dependency_dag.md)：迭代后序派生并复用完整子图身份，保留原始别名槽和全部逻辑替代；含待完成 Join 元数据的严格预算回归与全族范围仍开放。
 - [x] [布局规则完成与根匹配复用](gporca_alignment_a6_exploration_reuse.md)：精确匹配读集复用于布局规则；阶段内根分派复用类型/孩子数量匹配序列，局部额度与阶段掩码保持。待完成Join统计组合的Q16预算及全族范围继续开放。
+- [x] [只读过滤片段生命周期](gporca_alignment_a6_property_fragment_lifetime.md)：跨版本复用私有冻结读取片段，实际孩子布局/collation变化仍重新复制并保留拒绝；事实失效和通用候选版本保护不变。待完成Join统计的严格预算及全族范围仍开放。
 - [ ] 核对全部规则与后处理成本依赖、发生身份/列映射/volatile 与副作用、绑定/求值/资源恢复；未完成门保持活跃。
 - [ ] 随每个替代 slice 移除旧适配、接口与构建引用；只有全部族、规则和入口的验收证据匹配当前源码后关闭 A5。
 

@@ -1,0 +1,173 @@
+{
+  "scope": "Private owned read-only property fragments reused across Memo versions after exact current child layout/collation validation. Fact/safe/guarantee invalidation and generic NativeRuleFragment epoch/candidate guards unchanged.",
+  "red": "Real bound CHECK(k>=9) SQL fixture: quota16 after unrelated insert throws twice in THROW mode and returns false for implied weak filter in STOP mode; all other original/new fact assertions pass.",
+  "negative_control": "Fresh pre-change standalone run verifies cached-child representative changing binary->nocase still rejected by generic copy. Same case included in official unit controls.",
+  "validation": {
+    "focused": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 29 passed, 0 skipped in 4s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "public": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "warnings_as_errors": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "verify_serializer": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "disable_optimizer": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 1s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "verification_projection": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 45s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "verify_column_bindings": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "full_cbo": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 744 passed, 0 skipped in 187s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "distinct": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 22 passed, 1 failed, 0 skipped in 8s"
+      ],
+      "failures": [
+        "sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test"
+      ],
+      "failure_locations": [
+        "test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test:431"
+      ]
+    },
+    "avg": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+      ],
+      "failures": [
+        "sql:test/optimizer/avg_rewrite_profitability.test"
+      ],
+      "failure_locations": [
+        "test/optimizer/avg_rewrite_profitability.test:38"
+      ]
+    }
+  },
+  "final_test_controls": {
+    "source_count": 20535,
+    "runtime_count": 10,
+    "returncode": 0,
+    "focused": "ran tests: 29 passed, 0 skipped in 8s",
+    "test_only_source_delta": [
+      "test/optimizer/cbo_native_rules.cpp"
+    ],
+    "runtime_delta": [
+      "build/reldebug/test/extension/duckdb_tests.duckdb_extension"
+    ],
+    "production_source_and_other9runtime_unchanged": true,
+    "source_runtime_identity_stable": true,
+    "original_work_preserved": 290,
+    "full_cbo_and_public_configs_epoch": "independent_validation before test-only conservative-inference expectation refinement; no production change"
+  },
+  "pending_join_comparison": {
+    "logical_headers": true,
+    "triggers": true,
+    "costs": true,
+    "roots": true,
+    "space": true,
+    "selected": true,
+    "before": [
+      "WORK kind=0 value=46354",
+      "WORK kind=1 value=483266",
+      "WORK kind=2 value=4561",
+      "WORK kind=3 value=198185",
+      "WORK kind=4 value=71334",
+      "WORK kind=5 value=47581",
+      "TRACE root=10 selected=1666 cost=162.991455078125 incumbent=2024.4154854394662 work=851281 outcome=0"
+    ],
+    "after": [
+      "WORK kind=0 value=46354",
+      "WORK kind=1 value=424639",
+      "WORK kind=2 value=4561",
+      "WORK kind=3 value=198185",
+      "WORK kind=4 value=71334",
+      "WORK kind=5 value=47581",
+      "TRACE root=10 selected=1666 cost=162.991455078125 incumbent=2024.4154854394662 work=792654 outcome=0"
+    ]
+  },
+  "identity": {
+    "parent_head": "ad3888927c376db2ab752a4703a7e2e7c223739e",
+    "source_count": 20535,
+    "runtime_count": 10,
+    "owned_sources": {
+      "src/include/duckdb/optimizer/cbo/native_filter_properties.hpp": "fdcc4d5e5658d6e19efff1258d40c06f520ca03586e57395b675443b8b6a9e73",
+      "src/optimizer/cbo/native_filter_properties.cpp": "debd9d636c9f5a579a4538004d8efaf709ecd66014cc1022d30c08a06e0cde95",
+      "test/optimizer/cbo_native_rules.cpp": "ac83e11b1af29bbd5be847b40733c414e1786397c522a3d6cd8cf7dcbb9b7d4f"
+    },
+    "source_runtime_identity_stable": true,
+    "final_test_epoch": {
+      "source_count": 20535,
+      "runtime_count": 10,
+      "returncode": 0,
+      "focused": "ran tests: 29 passed, 0 skipped in 8s",
+      "test_only_source_delta": [
+        "test/optimizer/cbo_native_rules.cpp"
+      ],
+      "runtime_delta": [
+        "build/reldebug/test/extension/duckdb_tests.duckdb_extension"
+      ],
+      "production_source_and_other9runtime_unchanged": true,
+      "source_runtime_identity_stable": true,
+      "original_work_preserved": 290,
+      "full_cbo_and_public_configs_epoch": "independent_validation before test-only conservative-inference expectation refinement; no production change"
+    },
+    "original_work_preserved": 290
+  },
+  "limitations": [
+    "The JOIN metadata combination still exceeds the unchanged300000 quota (792654 vs851281).",
+    "JOIN3paths parked byte-exact for independent acceptance and restored after publication.",
+    "Full CBO/public/config results belong to the prior test epoch; final refinement only replaces a conservative-inference FALSE expectation with unchanged-before/after availability. Final29controls pass; production and other9runtime unchanged.",
+    "First green build failed because the new control lacked LogicalDummyScan full header; production had linked, so no tests ran until coherent green_build2.",
+    "NativeFilterProperties private map value/dtor changed. Known old direct-property/registry-override executables removed; old inline-destructor binaries must be rebuilt.",
+    "Query-local cache ownership is not full resource/peak/performance, complete family/rule/entry, product/cancel/rebind/recovery, clean committed-tree or final A5/A6 acceptance."
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "logical_headers": true,
+  "triggers": true,
+  "costs": true,
+  "roots": true,
+  "space": true,
+  "selected": true,
+  "before": [
+    "WORK kind=0 value=46354",
+    "WORK kind=1 value=483266",
+    "WORK kind=2 value=4561",
+    "WORK kind=3 value=198185",
+    "WORK kind=4 value=71334",
+    "WORK kind=5 value=47581",
+    "TRACE root=10 selected=1666 cost=162.991455078125 incumbent=2024.4154854394662 work=851281 outcome=0"
+  ],
+  "after": [
+    "WORK kind=0 value=46354",
+    "WORK kind=1 value=424639",
+    "WORK kind=2 value=4561",
+    "WORK kind=3 value=198185",
+    "WORK kind=4 value=71334",
+    "WORK kind=5 value=47581",
+    "TRACE root=10 selected=1666 cost=162.991455078125 incumbent=2024.4154854394662 work=792654 outcome=0"
+  ]
+}
