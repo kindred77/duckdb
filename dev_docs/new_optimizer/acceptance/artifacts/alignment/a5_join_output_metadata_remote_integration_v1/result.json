@@ -1,0 +1,11 @@
+{
+  "implementation_commit": "2befef59ed9",
+  "merge_commit": "9db311aa9f2100bf74f95e72f3777a2c103a50e7",
+  "remote_tip": "92613a91bda",
+  "merge_conflicts": false,
+  "build_dry_run": "same six guarded targets: ninja no work to do",
+  "tests": "61 passed,0 skipped in10s",
+  "source_delta": "9 paths, all remote RocksDB storage/test files; CBO sources and accepted runtime10 unchanged",
+  "original290_preserved": true,
+  "scope": "Postmerge CBO integration controls; previous full748pass/1knownQ16fail and default/fiveconfigs retain their explicit premerge source epoch. No local RocksDB platform/build acceptance or full A5/A6 completion claim."
+}

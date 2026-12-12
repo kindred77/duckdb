@@ -1,0 +1,53 @@
+{
+  "delta": {
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": {
+      "after": "eb2605a346f59167cc268b04fbaa54879a8e84eca5d7facafaec80fa18a0efb8",
+      "before": "2f0b3e66abc9f3caebf6224ef31ee748887185626680a441047acde11a2f0580"
+    },
+    "extension/rocksdb/storage/base_maintenance.cpp": {
+      "after": "5aaba449400585d983bae4efd964befe123046d447006d9b0b7cdbb64d6ca41d",
+      "before": "44da8159966a3e6c398b0b36739a5a0500cfc7116f78ac8f3de01012236095e7"
+    },
+    "extension/rocksdb/storage/native_resource_options.h": {
+      "after": "098a505ff68da21bc24968f5ab2e3750cb424d6c6486c8003ba60509d888bb2d",
+      "before": "12f8642f8a6085ebcdfe5731a4f719865aa40c291e833be1a5e371639b5722b2"
+    },
+    "extension/rocksdb/storage/native_resources.cpp": {
+      "after": "50e3b91c17018b04b1572875aa1be86e45c4518272fb2b82f1426d7fc0134b43",
+      "before": "231d4f0f6db74e2a269026286538813d59fd60dc82b65132edc96e485ca06fc6"
+    },
+    "extension/rocksdb/storage/native_resources.h": {
+      "after": "c6bd95438b7777047b52c02facacf64095479f75cd936a0a70e2630f6ad044de",
+      "before": "fc30e4b4c1fa7e2315a309cf8375bfd0f8ff573035df19516c912c7a0c9dd864"
+    },
+    "extension/rocksdb/storage/storage_domain.cpp": {
+      "after": "36c19fc446b67bf2cf010b4a503685881e388322083494488f031b2e0c43017c",
+      "before": "7c93829cc788687db6dcabc3fafbc0febf98a5324aa1d8e3535ccebf89893dd8"
+    },
+    "extension/rocksdb/storage/storage_domain_internal.hpp": {
+      "after": "85d4ec194668aace634b3a8e1981765447ac85b1a3aae7499fbd06356dab752f",
+      "before": "955ef5f6b254ab0873b427aa3c0db8a0456e04fe2a5c968f475f22a9560d12bb"
+    },
+    "test/rocksdb/test_native_resources.cpp": {
+      "after": "fa495d76095309a1167efd971579a4305ce431136929f87d9d25231f1c0468d4",
+      "before": "d980ce14d5b516e23ca26ee4a87b6d137318d497eeb52bc4f9021dd171f7a19e"
+    },
+    "test/rocksdb/test_wal_faults.cpp": {
+      "after": "d0573defa321d37ca1b3f1cc1990bf29a86facd2e1b52ab70a4d3b065243dc17",
+      "before": "76c2c976265e1c7f581a504450ffea76e1155f05cc0102ba495263863ad5cadc"
+    }
+  },
+  "runtime_unchanged": {
+    "build/reldebug/duckdb": "81419fb50dc9fd5fd3921951f9e7f18c8bda3a0e3741c0661418879a2904c81f",
+    "build/reldebug/extension/test/test.duckdb_extension": "25ee63b4372f1d5f50b6cf251796f6b345ba7da21880b8a0a76193284579dad8",
+    "build/reldebug/src/libduckdb.so": "c1fd19443a010e8ac7e1edcb6fd958ccb6013d3868479c0cc4ee67b8d2dd7bd7",
+    "build/reldebug/test/extension/duckdb_tests.duckdb_extension": "3a3d3c0fa50d6cb9a9c58ed1d9b7f13e68a2fc485257fa14187f2610225b47f6",
+    "build/reldebug/test/extension/explicit_extension_schema_alias.duckdb_extension": "124f2925283be8226d380250dad0e7f743cf8e98010144cf1c1ac246022579b9",
+    "build/reldebug/test/extension/loadable_extension_demo.duckdb_extension": "40486e0a82fea51d4e68315bf5fd3d34125c8dd3f5bf1f6f609f532c655a9362",
+    "build/reldebug/test/extension/loadable_extension_demo_double.duckdb_extension": "6ba55e40a7b8cb4257599d95332e2b6431efe78ef97afccfa09ef85a320a4331",
+    "build/reldebug/test/unittest": "4c3bfd97c2b8ddada455e8b131e5e820740ae38376c9faf8163ec7afc00056b6",
+    "scripts/ci/run_tests.py": "899930b474b086df8ac75832538bcb8dd00d34fc873a63b408b6ae4e8473151b",
+    "scripts/ci/test_runner_wrapper.py": "70f915c004023e0969546617ba7003207e411c9c6c31ad5e94fca08c8de997e1"
+  },
+  "source_count": 20536
+}
