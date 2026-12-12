@@ -346,11 +346,7 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 	columns.dependency = NativeRuleDependency::BINDING_LAYOUTS;
 	columns.option = OptimizerType::COLUMN_LIFETIME;
 	columns.pattern = MemoPattern::CreateColumnLifetimePattern();
-	columns.promise = [](GroupExpressionId expression, NativeRuleContext &context) {
-		auto type = context.memo.GetOperatorSnapshot(expression).GetOperator().type;
-		return type == LogicalOperatorType::LOGICAL_PROJECTION ||
-		       type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
-	};
+	columns.root_types = {LogicalOperatorType::LOGICAL_PROJECTION, LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY};
 	columns.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
 		return IsRegionLegal(binding, context);
 	};

@@ -1,0 +1,39 @@
+import json,os,re,subprocess,sys
+from pathlib import Path
+os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:2])
+root=Path.cwd(); base=Path('.superpowers/sdd/gporca_alignment_a5_a6_plan'); out=base/'dispatch_precheck_v1'; val=out/'independent_validation'
+sys.path.insert(0,str(root/'dev_docs/new_optimizer/acceptance'))
+from source_identity import source_fingerprints,digest
+assert json.loads((out/'independent_build/build_result.json').read_text())['returncode']==0
+source=source_fingerprints(root); assert source==json.loads((out/'independent_build/source_before.json').read_text())
+paths=[entry['path'] for entry in json.loads(Path('dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_group_metadata_v1/identity.json').read_text())['runtime']]
+runtime={p:digest(p) for p in paths}; original=json.loads((base/'aggregate_ranking_v1/original_work_before_publication.json').read_text())
+def metadata():
+ return {p:[getattr(Path(p).stat(),f) for f in ['st_dev','st_ino','st_size','st_mtime_ns','st_ctime_ns']] for p in paths}
+meta=metadata()
+def verify():
+ assert source==source_fingerprints(root)
+ assert meta==metadata()
+ assert all(digest(p)==h for p,h in original.items())
+for name,value in [('source_manifest',source),('runtime_manifest',runtime),('runtime_metadata',meta)]: (val/(name+'.json')).write_text(json.dumps(value,sort_keys=True,indent=2)+'\n')
+public='test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test,test/optimizer/cbo/partitioned_aggregate.test'
+phases=[('focused','[cbo_dispatch_precheck],[cbo_rules],[cbo_review_r3],[cbo_application_dependencies],[cbo_filter_search_progress],[cbo_a58_statistics_dependency]',None),('public',public,None)]
+phases += [(name,public,'test/configs/'+name+'.json') for name in ['warnings_as_errors','verify_serializer','disable_optimizer','verification_projection','verify_column_bindings']]
+phases += [('full_cbo','[cbo]',None),('distinct',','.join((base/'distinct_sql_files.txt').read_text().splitlines()),str(base/'distinct_cbo_config.json')),('avg','test/optimizer/avg_rewrite_profitability.test',str(base/'distinct_cbo_config.json'))]
+results={}
+for name,pattern,config in phases:
+ verify(); folder=val/name; folder.mkdir(); print('PHASE '+name,flush=True)
+ command=['python3',str(base/'filter_memo_locality_v1/guarded_tests.py'),str(folder),pattern]
+ if config:command.append(config)
+ status=subprocess.run(command,stdout=(folder/'driver.log').open('w'),stderr=subprocess.STDOUT).returncode
+ record=json.loads((folder/'tests_result.json').read_text()); assert not record['thermal_abort']
+ raw=re.sub(r'\x1b\[[0-9;]*m','',(folder/'tests.log').read_text())
+ summary=re.findall(r'ran tests: [^\n]+',raw)
+ failures=re.findall(r'^error:\s+FAIL\s+(.+)$',raw,re.M)
+ results[name]={'returncode':status,'summary':summary[-1:] or [],'failures':failures,'failure_locations':sorted(set(re.findall(r'(?m)^(test/[^\n]+\.test:\d+)\s*$',raw)))}
+ (val/'results.json').write_text(json.dumps(results,indent=2)+'\n'); print(json.dumps({name:results[name]}),flush=True); verify()
+ if status:
+  expected={'distinct':['sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test'],'avg':['sql:test/optimizer/avg_rewrite_profitability.test']}
+  assert name in expected and failures==expected[name],(name,failures)
+assert runtime=={p:digest(p) for p in paths}
+(val/'complete.json').write_text(json.dumps({'source_count':len(source),'runtime_count':len(runtime),'source_runtime_identity_stable':True,'original_work_preserved':True,'scope':'Exact completed-application dispatch precheck and static root-type applicability. Dynamic Promise and local quota paths preserved. Pending JOIN source/test3 parked byte-exact. Full Tasks8-10 remain open.','results':results},indent=2)+'\n')

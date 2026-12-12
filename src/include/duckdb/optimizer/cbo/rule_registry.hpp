@@ -65,6 +65,8 @@ struct NativeRuleDefinition {
 	NativeRuleDependency dependency = NativeRuleDependency::MEMO_VERSION;
 	optional<OptimizerType> option;
 	MemoPattern pattern;
+	//! Optional root restriction in addition to the binding pattern.
+	set<LogicalOperatorType> root_types;
 	optional<idx_t> binding_limit;
 	optional<idx_t> work_limit;
 	optional<idx_t> remaining_work_divisor;
@@ -134,6 +136,8 @@ private:
 		map<idx_t, bool> groups;
 		set<idx_t> properties;
 		vector<idx_t> key;
+		idx_t checked_version = DConstants::INVALID_INDEX;
+		bool complete = false;
 	};
 	struct BindingKeyHash {
 		idx_t operator()(const vector<idx_t> &key) const;
@@ -143,6 +147,8 @@ private:
 	bool BuildFilterPropertiesKey(const MemoBinding &binding, const NativeRuleDefinition &rule, vector<idx_t> &key,
 	                              optional_ptr<ApplicationCheckpoint> checkpoint = nullptr);
 	bool BuildApplicationKey(const ApplicationCheckpoint &checkpoint, vector<idx_t> &key);
+	optional<bool> CanSkipApplication(GroupExpressionId expression, RuleId rule);
+	optional<bool> CheckApplicationComplete(GroupExpressionId expression, RuleId rule);
 	void ResetApplications() noexcept;
 
 	bool IsRuleEnabled(const NativeRuleDefinition &rule) const;

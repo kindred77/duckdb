@@ -1,0 +1,24 @@
+[1/19] Building CXX object src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o
+In file included from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/ub_duckdb_optimizer_cbo.cpp:20:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp: In lambda function:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:2696:93: warning: ‘duckdb::NativePhysicalCandidateProvider::State::FinalizeStagedFilter(duckdb::SearchCandidate&, duckdb::GroupExpressionId)::<lambda(const duckdb::CostContext&, duckdb::SearchBudget&, bool)>::<lambda(duckdb::unique_ptr<duckdb::Expression>&)>’ has a field ‘duckdb::{anonymous}::NativeCandidateWork& duckdb::NativePhysicalCandidateProvider::State::FinalizeStagedFilter(duckdb::SearchCandidate&, duckdb::GroupExpressionId)::<lambda(const duckdb::CostContext&, duckdb::SearchBudget&, bool)>::<lambda(duckdb::unique_ptr<duckdb::Expression>&)>::<work capture>’ whose type uses the anonymous namespace [-Wsubobject-linkage]
+ 2696 |                                             predicate, ExpressionClass::BOUND_COLUMN_REF, [&](unique_ptr<Expression> &node) {
+      |                                                                                             ^
+[2/19] Linking CXX static library src/libduckdb_static.a
+[3/19] Linking CXX shared library src/libduckdb.so
+[4/19] Building CXX object test/optimizer/CMakeFiles/test_cbo_rules.dir/ub_test_cbo_rules.cpp.o
+[5/19] Building CXX object test/optimizer/CMakeFiles/test_cbo_native_rules.dir/ub_test_cbo_native_rules.cpp.o
+[6/19] Building CXX object test/optimizer/CMakeFiles/test_cbo_join_rules.dir/ub_test_cbo_join_rules.cpp.o
+[7/19] Building CXX object test/optimizer/CMakeFiles/test_cbo_extraction.dir/ub_test_cbo_extraction.cpp.o
+[8/19] Building CXX object test/optimizer/CMakeFiles/test_cbo_sql_driver.dir/ub_test_cbo_sql_driver.cpp.o
+[9/19] Building CXX object test/optimizer/CMakeFiles/test_cbo_search_engine.dir/ub_test_cbo_search_engine.cpp.o
+[10/19] Building CXX object test/optimizer/CMakeFiles/test_cbo_physical_candidates.dir/ub_test_cbo_physical_candidates.cpp.o
+[11/19] Building CXX object test/optimizer/CMakeFiles/test_cbo_optimizer.dir/ub_test_cbo_optimizer.cpp.o
+[12/19] Building CXX object test/optimizer/CMakeFiles/test_cbo_top_key_filter.dir/ub_test_cbo_top_key_filter.cpp.o
+[13/19] Linking CXX shared library extension/test/test.duckdb_extension
+[14/19] Linking CXX executable test/block_allocator_fault_injection
+[15/19] Linking CXX executable duckdb
+[16/19] Linking CXX shared library test/extension/loadable_extension_demo.duckdb_extension
+[17/19] Linking CXX shared library test/extension/duckdb_tests.duckdb_extension
+[18/19] Linking CXX shared library test/extension/explicit_extension_schema_alias.duckdb_extension
+[19/19] Linking CXX shared library test/extension/loadable_extension_demo_double.duckdb_extension

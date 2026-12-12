@@ -1,0 +1,5 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_dispatch_precheck],[cbo_rules],[cbo_review_r3],[cbo_application_dependencies],[cbo_filter_search_progress],[cbo_a58_statistics_dependency]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+.................................................. [100%]
+all tests passed in 8s
+ran tests: 49 passed, 0 skipped in 8s
