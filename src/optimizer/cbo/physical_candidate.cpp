@@ -1710,7 +1710,8 @@ struct NativePhysicalCandidateProvider::State {
 						    MinValue(view.columns[i].distinct_count.GetIndex(), view.relation.cardinality.GetIndex()));
 					}
 				}
-				return make_shared_ptr<const NativeStatisticsSnapshot>(source->version, source->group, view, budget);
+				return make_shared_ptr<const NativeStatisticsSnapshot>(source->version, source->group, view, budget,
+				                                                       source->group_version, source->dependencies);
 			};
 			result.statistics = PlanStatistics {refine(owner.statistics), refine(owner.baseline_statistics)};
 			cost.output = CostRelation::FromSingleHostStatistics(*result.statistics->current);
@@ -2084,7 +2085,8 @@ struct NativePhysicalCandidateProvider::State {
 				if (!options.is_percentage && options.method == SampleMethod::SYSTEM_SAMPLE) {
 					physical_rate = MinValue(1.0, program.options->sample_rate);
 				}
-				auto derive_statistics = [&](const shared_ptr<const NativeStatisticsSnapshot> &source) {
+				auto derive_statistics = [&](const shared_ptr<const NativeStatisticsSnapshot> &source,
+				                             const shared_ptr<const NativeStatisticsSnapshot> &output) {
 					work.Step();
 					auto view = NativeStatisticsView::Remap(source->CopyStatistics(budget), mapping, bindings, budget);
 					auto relation =
@@ -2103,13 +2105,15 @@ struct NativePhysicalCandidateProvider::State {
 						                                     : optional_idx(domain.distinct_count.GetIndex());
 					}
 					return make_shared_ptr<const NativeStatisticsSnapshot>(context_key.statistics, context_key.group,
-					                                                       view, budget);
+					                                                       view, budget, output->group_version,
+					                                                       output->dependencies);
 				};
 				PlanStatistics pair;
-				pair.baseline = derive_statistics(selected[0]->baseline_statistics);
-				pair.current = selected[0]->statistics == selected[0]->baseline_statistics
+				pair.baseline = derive_statistics(selected[0]->baseline_statistics, cost_context.baseline_statistics);
+				pair.current = selected[0]->statistics == selected[0]->baseline_statistics &&
+				                       cost_context.statistics == cost_context.baseline_statistics
 				                   ? pair.baseline
-				                   : derive_statistics(selected[0]->statistics);
+				                   : derive_statistics(selected[0]->statistics, cost_context.statistics);
 				result.statistics = pair;
 				auto view = selected[0]->statistics->CopyStatistics(budget);
 				auto &cost = result.cost;

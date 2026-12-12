@@ -38,6 +38,8 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 [统计来源登记前置修复](gporca_alignment_a6_statistics_registration.md)已分离CTE登记与派生缓存，并保证登记失败后持续拒绝；其余统计生命周期根因与第1–6项继续开放。
 
+[统计生命周期切片](gporca_alignment_a6_statistics_lifetime.md)进一步接通组依赖失效、回滚实例身份和固定选择的实际来源证明；47项定向通过。来源登记全Memo扫描及完整第1–6项仍开放。
+
 本表统一本专项剩余待办与优先级；详细修复合同见 [Task 8–10 实施计划](gporca_alignment_a5_a6_plan.md)。序号仅表示执行顺序，不替换 A5/A6/A7 或 Task 编号，也不改动既有 P0–P4 产品门。A0–A4、A5.1–A5.5 的既有验收保留；以下根因修复属于其后续完善，局部通过不关闭 A5/A6。
 
 | 顺序 | 优先级 | 所属 | 剩余事项与关闭条件 |
@@ -54,7 +56,7 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 第 1、2 项先解决搜索工作的组织方式，第 3、4 项完善真实方案评价；第 6 项随实现提供证明，不等到所有族迁完才发现框架缺口。各切片仍先定向、再按影响面验证，不机械重复完整领域测试。
 
-当前实现验证见[组级逻辑性质结果](acceptance/artifacts/alignment/a6_group_property_lifetime_v1/result.json)：完整 CBO 759 通过/1 个已知 Q16 失败/0 跳过；定向45及14份公共 SQL 默认/五配置通过。独立14组串行模型覆盖4个变动组的失效传播；原 DISTINCT 第431行、AVG 第38行及失败后未执行语句继续开放。此前[文件系统 ABI 集成纪元](acceptance/artifacts/alignment/a6_input_coordinates_remote_integration_v1/status.json)的72项文件系统测试保留原范围，不改写为本次重新执行；当前仍不属于全绿验收。
+当前实现验证见[统计生命周期结果](acceptance/artifacts/alignment/a6_statistics_lifetime_v1/result.json)：完整CBO764通过/1个原Q16失败/0跳过，定向47通过；原DISTINCT第431行、AVG第38行及失败后未执行语句继续开放。此前[组级逻辑性质结果](acceptance/artifacts/alignment/a6_group_property_lifetime_v1/result.json)的独立14组串行失效模型、公共SQL默认/五配置保留原验证纪元，不改写为本次重跑；当前仍不属于全绿验收。
 
 随后[本切片远程集成](acceptance/artifacts/alignment/a6_group_property_lifetime_remote_integration_v1/result.json)无冲突：8项存储/测试源码变化未影响本切片输入及10个运行文件，六目标预演无构建工作，合并后5项定向通过；完整CBO与配置数字仍保留上述验证纪元。
 

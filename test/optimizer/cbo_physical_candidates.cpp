@@ -180,8 +180,9 @@ private:
 					view.relation.columns[0].total_domain =
 					    DistinctCount(profile.distinct, DistinctCountSource::CARDINALITY);
 					view.relation.columns[0].current_domain = view.relation.columns[0].total_domain;
-					auto current = make_shared_ptr<const NativeStatisticsSnapshot>(owner.key.statistics,
-					                                                               owner.key.group, view, budget);
+					auto current = make_shared_ptr<const NativeStatisticsSnapshot>(
+					    owner.key.statistics, owner.key.group, view, budget, owner.statistics->group_version,
+					    owner.statistics->dependencies);
 					PlanStatistics pair {current, owner.baseline_statistics};
 					auto refined = owner;
 					refined.RefineStatistics(pair, budget);
@@ -6446,8 +6447,7 @@ TEST_CASE("Native aggregate recipes retain selected column metadata at equal car
 			view.columns[0].statistics = column;
 			view.relation.columns[0].base_stats = column;
 			view.relation.columns[0].value_bounds = column;
-			child->statistics = make_shared_ptr<const NativeStatisticsSnapshot>(statistics.GetVersion(),
-			                                                                    child->key.group, view, budget);
+			child->statistics = statistics.CreateSnapshot(child->key.group, view, budget);
 			auto owner = *selected.best;
 			owner.children = {child};
 			owner.statistics = statistics.GetPlanStatisticsSnapshot(expression, group, {child->statistics});
@@ -7191,7 +7191,8 @@ private:
 		column.base_stats = metadata;
 		column.value_bounds = metadata;
 		column.semi_anti_join_domain_evidence.Invalidate();
-		return make_shared_ptr<const NativeStatisticsSnapshot>(source.version, source.group, view, budget);
+		return make_shared_ptr<const NativeStatisticsSnapshot>(source.version, source.group, view, budget,
+		                                                       source.group_version, source.dependencies);
 	}
 
 	vector<SearchCandidate> Observe(vector<SearchCandidate> candidates) {

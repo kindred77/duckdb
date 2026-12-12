@@ -1,0 +1,48 @@
+{
+  "base": "9b606cb3aabe94030f5cce748250e180e3dca066",
+  "scope": "Group dependency lifetime, frozen group incarnation and actual selected-input provenance; full priorities1\u20136 remain open",
+  "actual_reds": [
+    "original61dd statistics implementation: source callback2vs1 and rolled-back ID reuse7vs9 plus stale outer frames accepted (cancel/throw)",
+    "selected-input provenance regression:3lifetime tests pass/1fails before fixed-output dependency handoff repair"
+  ],
+  "final": {
+    "focused": {
+      "pass": 47,
+      "fail": 0,
+      "skip": 0
+    },
+    "cbo": {
+      "pass": 764,
+      "fail": 1,
+      "skip": 0,
+      "seconds": 158,
+      "failure": "original Q16 budget300000, both pruning modes"
+    },
+    "distinct": {
+      "pass": 22,
+      "fail": 1,
+      "skip": 0,
+      "failure": "original rewrite file431"
+    },
+    "avg": {
+      "pass": 0,
+      "fail": 1,
+      "skip": 0,
+      "failure": "original profitability38"
+    }
+  },
+  "stable_inputs": {
+    "sources": 20537,
+    "runtime": 10,
+    "references": 3,
+    "original_work_files": 290
+  },
+  "thermal": "CBO terminal89C; next two guards refused startup, no SQL ran; cooled58C then45C, ran original forced-CBO SQL gates; no thermal abort",
+  "build_attempts": "owned controlled stop after static private-member finding; four stack constructor migration errors; wrong SAMPLE callback variable name; corrected. CTE fixture occurrence rejection corrected using existing group reference. These are not production behavior REDs. Coherent runtime targets finally rebuilt and input identities frozen.",
+  "limitations": [
+    "mixed worktree; independent commit-tree gate remains open",
+    "full Memo source registration scan still remains",
+    "complete exploration/native adaptation, CTE mode/workload calibration, all-family migration and exhaustive candidate/pruning proofs still open",
+    "original failed SQL statements leave suffixes unverified; no default/config full rerun or new wall-clock claim"
+  ]
+}

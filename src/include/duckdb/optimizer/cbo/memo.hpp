@@ -138,6 +138,7 @@ public:
 	idx_t GetGroupCount() const;
 	idx_t GetExpressionCount() const;
 	idx_t GetVersion() const;
+	idx_t GetLogicalPropertiesEpoch() const;
 	//! Logical changes in this group and its inputs, independent of unrelated Memo insertions.
 	GroupPropertyVersion GetLogicalPropertiesVersion(GroupId group) const;
 	idx_t GetMaximumDepth() const;

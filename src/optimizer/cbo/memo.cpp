@@ -1809,6 +1809,10 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
 	version++;
 }
 
+idx_t Memo::GetLogicalPropertiesEpoch() const {
+	return next_logical_properties_version;
+}
+
 GroupPropertyVersion Memo::GetLogicalPropertiesVersion(GroupId group) const {
 	auto owner = ResolveGroup(group);
 	return {groups[group.index]->logical_identity, groups[owner.index]->logical_properties_version};

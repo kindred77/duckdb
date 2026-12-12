@@ -1,0 +1,1 @@
+{"jobs": ["selected_last_distinct", "selected_last_avg"], "state": "not_started", "observed_guard": "AssertionError: 89.0 at startup before opening test log", "after_cbo_c": 89.0}

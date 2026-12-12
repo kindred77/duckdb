@@ -3125,8 +3125,7 @@ TEST_CASE("CBO UNION ALL preserves selected raw sums and native cost boundaries"
 				view.relation.max_cardinality = optional_idx();
 				RelationStatisticsHelper::ApplyCardinality(view.relation, child->cost.global_rows);
 				view.rows = view.GetEstimatedRows();
-				child->statistics = make_shared_ptr<const NativeStatisticsSnapshot>(
-				    statistics.GetVersion(), child->key.group, view, control_budget);
+				child->statistics = statistics.CreateSnapshot(child->key.group, view, control_budget);
 			}
 			auto owner = DirectFinalizationContext(*result.best, required, environment, {left, right});
 			owner.statistics.reset();

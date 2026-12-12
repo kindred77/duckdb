@@ -252,6 +252,96 @@ TEST_CASE("CBO statistics retain unknown NDV and cache immutable source estimate
 	REQUIRE_THROWS_WITH(provider.GetGroupStatistics(root), Catch::Contains("stale CBO statistics"));
 }
 
+TEST_CASE("CBO native group statistics retain source derivations across unrelated logical insertions",
+          "[cbo][cbo_statistics][cbo_statistics_lifetime]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto calls = make_shared_ptr<idx_t>(0);
+	auto root = memo.InsertLogicalPlan(StatisticsScan(calls, true));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto before = provider.GetGroupStatisticsSnapshot(root);
+	REQUIRE(*calls == 1);
+	REQUIRE(before->estimated_rows == 12);
+	memo.InsertLogicalPlan(StatisticsConstants(2, false));
+	auto after = provider.GetGroupStatisticsSnapshot(root);
+	CHECK_FALSE(after->version == before->version);
+	CHECK(after->version == provider.GetVersion());
+	CHECK(after->estimated_rows == 12);
+	CHECK(provider.GetExpressionStatistics(memo.GetRepresentativeExpressionId(root)).GetEstimatedRows() == 12);
+	CHECK(*calls == 1);
+	CHECK(before->estimated_rows == 12);
+	con.Rollback();
+}
+
+TEST_CASE("CBO native statistics reject frozen frames from rolled-back groups after numeric ID reuse",
+          "[cbo][cbo_statistics][cbo_statistics_lifetime]") {
+	const bool throws = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto source = memo.InsertLogicalPlan(StatisticsConstants(1, false));
+	auto dummy = memo.GetChildGroups(memo.GetRepresentativeExpressionId(source))[0];
+	vector<unique_ptr<Expression>> correlated_expressions;
+	correlated_expressions.push_back(make_uniq<BoundColumnRefExpression>(
+	    LogicalType::INTEGER, ColumnBinding(TableIndex(55), ProjectionIndex(0)), 1));
+	auto correlated = make_uniq<LogicalProjection>(TableIndex(77), std::move(correlated_expressions));
+	correlated->children.push_back(memo.CopyRepresentativePlan(source));
+	correlated->ResolveOperatorTypes();
+	auto outer = memo.InsertLogicalPlan(std::move(correlated));
+	auto expression = memo.GetRepresentativeExpressionId(outer);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	NativeCandidatePlan candidate;
+	auto child =
+	    candidate.AddExpression(NativeOperatorSnapshot::CaptureOperator(StatisticsConstants(55, false)).snapshot,
+	                            {NativeCandidateInput::ExistingGroup(dummy)});
+	vector<unique_ptr<Expression>> expressions;
+	for (auto slot : ProjectionIndex::GetIndexes(2)) {
+		expressions.push_back(
+		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(55), slot)));
+	}
+	auto parent = make_uniq<LogicalProjection>(TableIndex(88), std::move(expressions));
+	parent->children.push_back(StatisticsConstants(55, false));
+	parent->ResolveOperatorTypes();
+	candidate.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(parent)).snapshot,
+	                        {NativeCandidateInput::NewExpression(child)});
+	auto groups = memo.GetGroupCount();
+	shared_ptr<const NativeStatisticsSnapshot> saved;
+	idx_t calls = 0;
+	auto permit = [&]() {
+		if (++calls == 1) {
+			return true;
+		}
+		saved = provider.GetGroupStatisticsSnapshot(GroupId(groups));
+		if (throws) {
+			throw InvalidInputException("cancel frozen statistics fixture");
+		}
+		return false;
+	};
+	if (throws) {
+		CHECK_THROWS_WITH(memo.InsertEquivalentPlan(source, std::move(candidate), {}, permit),
+		                  Catch::Contains("cancel frozen statistics fixture"));
+	} else {
+		CHECK_FALSE(memo.InsertEquivalentPlan(source, std::move(candidate), {}, permit));
+	}
+	REQUIRE(calls == 2);
+	REQUIRE(saved);
+	REQUIRE(memo.GetGroupCount() == groups);
+	auto reused = memo.InsertLogicalPlan(StatisticsConstants(55, true));
+	REQUIRE(reused.index == groups);
+	REQUIRE(saved->version == provider.GetVersion());
+	auto fresh = provider.GetGroupStatisticsSnapshot(reused);
+	REQUIRE(fresh->columns[0].statistics);
+	CHECK(NumericStats::Min(*fresh->columns[0].statistics) == Value::INTEGER(9));
+	auto input = provider.GetGroupStatisticsSnapshot(source);
+	CHECK_THROWS_WITH(provider.GetPlanStatistics(expression, {input}, {{saved, 1}}), Catch::Contains("stale"));
+	con.Rollback();
+}
+
 TEST_CASE("CBO missing statistics remain unknown with a native fallback estimate", "[cbo][cbo_statistics]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -604,7 +694,7 @@ TEST_CASE("CBO complete statistics snapshots isolate every native metadata role"
 	column.list_stats = list;
 	column.semi_anti_join_domain_evidence.MarkUnique();
 	column.semi_anti_join_domain_evidence.TightenDomainBound(20);
-	NativeStatisticsSnapshot frozen({1, 2, 3, 4, 5}, GroupId(0), view, budget);
+	NativeStatisticsSnapshot frozen({1, 2, 3, 4, 5}, GroupId(0), view, budget, GroupPropertyVersion {1, 1}, {});
 	SECTION("source aliases cannot alter the frozen view") {
 		NumericStats::SetMin(*metadata, Value::INTEGER(7));
 		NumericStats::SetMin(ListStats::GetChildStats(*list), Value::INTEGER(7));
@@ -638,7 +728,7 @@ TEST_CASE("CBO snapshot identity includes complete relational statistics", "[cbo
 	view.relation.columns.emplace_back(ColumnBinding(TableIndex(1), ProjectionIndex(0)),
 	                                   DistinctCount(10, DistinctCountSource::HLL), "k");
 	view.columns.push_back({LogicalType::INTEGER, optional_idx(10), nullptr});
-	NativeStatisticsSnapshot before({1, 2, 3, 4, 5}, GroupId(0), view, budget);
+	NativeStatisticsSnapshot before({1, 2, 3, 4, 5}, GroupId(0), view, budget, GroupPropertyVersion {1, 1}, {});
 	SECTION("total domain") {
 		view.relation.columns[0].total_domain.distinct_count = 20;
 	}
@@ -681,9 +771,10 @@ TEST_CASE("CBO snapshot identity includes complete relational statistics", "[cbo
 		view.relation.columns[0].list_stats = make_shared_ptr<BaseStatistics>(
 		    BaseStatistics::FromConstant(Value::LIST(LogicalType::INTEGER, {Value::INTEGER(7)})));
 	}
-	NativeStatisticsSnapshot after({1, 2, 3, 4, 5}, GroupId(0), view, budget);
+	NativeStatisticsSnapshot after({1, 2, 3, 4, 5}, GroupId(0), view, budget, GroupPropertyVersion {1, 1}, {});
 	REQUIRE_FALSE(before == after);
-	NativeStatisticsSnapshot equal({1, 2, 3, 4, 5}, GroupId(0), after.CopyStatistics(budget), budget);
+	NativeStatisticsSnapshot equal({1, 2, 3, 4, 5}, GroupId(0), after.CopyStatistics(budget), budget,
+	                               after.group_version, after.dependencies);
 	REQUIRE(equal == after);
 	REQUIRE(equal.HashValue() == after.HashValue());
 }
@@ -724,13 +815,11 @@ TEST_CASE("CBO plan statistics use the fixed child snapshots", "[cbo][cbo_plan_s
 	const auto &groups = memo.GetChildGroups(expression);
 	for (idx_t i = 0; i < groups.size(); i++) {
 		auto view = provider.GetGroupStatistics(groups[i]);
-		baseline.push_back(
-		    make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), groups[i], view, budget));
+		baseline.push_back(provider.CreateSnapshot(groups[i], view, budget));
 		view.relation.max_cardinality = optional_idx(1000);
 		RelationStatisticsHelper::ApplyCardinality(view.relation, (i + 1) * 10);
 		view.rows = view.GetEstimatedRows();
-		selected.push_back(
-		    make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), groups[i], view, budget));
+		selected.push_back(provider.CreateSnapshot(groups[i], view, budget));
 		auto input = view.relation;
 		const auto &bindings = snapshot.GetChildOutputBindings()[i];
 		for (idx_t j = 0; j < bindings.size(); j++) {
@@ -785,15 +874,20 @@ TEST_CASE("CBO plan statistics reject incomplete or foreign selected inputs", "[
 	}
 	SECTION("foreign session") {
 		version.session++;
-		inputs.push_back(make_shared_ptr<const NativeStatisticsSnapshot>(version, child, view, budget));
+		inputs.push_back(make_shared_ptr<const NativeStatisticsSnapshot>(version, child, view, budget,
+		                                                                 memo.GetLogicalPropertiesVersion(child),
+		                                                                 vector<NativeStatisticsDependency>()));
 	}
 	SECTION("stale memo") {
 		version.memo++;
-		inputs.push_back(make_shared_ptr<const NativeStatisticsSnapshot>(version, child, view, budget));
+		inputs.push_back(make_shared_ptr<const NativeStatisticsSnapshot>(version, child, view, budget,
+		                                                                 memo.GetLogicalPropertiesVersion(child),
+		                                                                 vector<NativeStatisticsDependency>()));
 	}
 	SECTION("wrong producer") {
-		inputs.push_back(
-		    make_shared_ptr<const NativeStatisticsSnapshot>(version, root, provider.GetGroupStatistics(root), budget));
+		inputs.push_back(make_shared_ptr<const NativeStatisticsSnapshot>(
+		    version, root, provider.GetGroupStatistics(root), budget, memo.GetLogicalPropertiesVersion(root),
+		    vector<NativeStatisticsDependency>()));
 	}
 	REQUIRE_THROWS_MATCHES(provider.GetPlanStatistics(expression, inputs), std::exception,
 	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CBO plan statistics")));
@@ -819,7 +913,7 @@ TEST_CASE("CBO selected statistics follow merged child slot permutations", "[cbo
 	SearchBudget budget(*con.context, 10000);
 	NativeStatisticsProvider provider(*con.context, memo, budget);
 	auto view = provider.GetGroupStatistics(swapped);
-	auto child = make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), swapped, view, budget);
+	auto child = provider.CreateSnapshot(swapped, view, budget);
 	auto result = provider.GetPlanStatistics(expression, {child});
 	REQUIRE(result.columns[0].statistics);
 	REQUIRE(NumericStats::Min(*result.columns[0].statistics) == Value::INTEGER(7));
@@ -952,10 +1046,10 @@ CostContext StatisticsParent(Memo &memo, NativeStatisticsProvider &provider, Sea
                              GroupExpressionId expression, idx_t rows) {
 	auto group = memo.GetChildGroups(expression)[0];
 	auto view = provider.GetGroupStatistics(group);
-	auto baseline = make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), group, view, budget);
+	auto baseline = provider.CreateSnapshot(group, view, budget);
 	RelationStatisticsHelper::ApplyCardinality(view.relation, rows);
 	view.rows = view.GetEstimatedRows();
-	auto current = make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), group, view, budget);
+	auto current = provider.CreateSnapshot(group, view, budget);
 	return StatisticsParent(memo, provider, expression, {current}, {baseline});
 }
 } // namespace
@@ -1008,7 +1102,8 @@ TEST_CASE("CBO failed plan statistics never publish a partial pair", "[cbo][cbo_
 		auto version = provider.GetVersion();
 		version.session++;
 		child->statistics = make_shared_ptr<const NativeStatisticsSnapshot>(
-		    version, child->key.group, child->statistics->CopyStatistics(budget), budget);
+		    version, child->key.group, child->statistics->CopyStatistics(budget), budget,
+		    child->statistics->group_version, child->statistics->dependencies);
 		REQUIRE_THROWS_MATCHES(parent.DeriveStatistics(memo, provider, budget), std::exception,
 		                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CBO plan statistics")));
 	}
@@ -1095,8 +1190,8 @@ TEST_CASE("CBO physical statistics refinement validates both snapshots before re
 	auto baseline = first.baseline_statistics;
 	auto version = provider.GetVersion();
 	version.session++;
-	auto foreign =
-	    make_shared_ptr<const NativeStatisticsSnapshot>(version, root, baseline->CopyStatistics(budget), budget);
+	auto foreign = make_shared_ptr<const NativeStatisticsSnapshot>(
+	    version, root, baseline->CopyStatistics(budget), budget, baseline->group_version, baseline->dependencies);
 	REQUIRE_THROWS_MATCHES(first.RefineStatistics({other.statistics, foreign}, budget), std::exception,
 	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CBO physical statistics")));
 	REQUIRE(first.statistics == current);
@@ -1344,7 +1439,7 @@ TEST_CASE("CBO scoped projection statistics distinguish local and outer binding 
 		if (domain_bound) {
 			column.semi_anti_join_domain_evidence.TightenDomainBound(7);
 		}
-		return make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), child, view, budget);
+		return provider.CreateSnapshot(child, view, budget);
 	};
 	auto first = scope(101);
 	auto second = scope(201);
@@ -1398,7 +1493,7 @@ TEST_CASE("CBO scoped projection statistics distinguish local and outer binding 
 	if (domain_bound) {
 		population_column.semi_anti_join_domain_evidence.TightenDomainBound(7);
 	}
-	auto frame = make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), child, population, budget);
+	auto frame = provider.CreateSnapshot(child, population, budget);
 	vector<NativeStatisticsScope> varied_outer {{frame, 1}, {second, 2}};
 	if (reverse) {
 		std::reverse(varied_outer.begin(), varied_outer.end());
@@ -1427,8 +1522,7 @@ TEST_CASE("CBO scoped projection statistics distinguish local and outer binding 
 	reject({{foreign.GetGroupStatisticsSnapshot(child), 1}, {second, 2}});
 	auto invalid_type = first->CopyStatistics(budget);
 	invalid_type.columns[0].type = LogicalType::VARCHAR;
-	reject({{make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), child, invalid_type, budget), 1},
-	        {second, 2}});
+	reject({{provider.CreateSnapshot(child, invalid_type, budget), 1}, {second, 2}});
 	auto canonical = provider.GetGroupStatisticsSnapshot(root);
 	CHECK_FALSE(canonical->columns[1].statistics);
 	reject({});
@@ -1483,7 +1577,7 @@ TEST_CASE("CBO scoped projection keeps local rows and scales native outer list m
 		column.total_domain = column.current_domain = DistinctCount(1, DistinctCountSource::EXACT);
 		column.base_stats = column.list_stats = metadata;
 		column.value_bounds = metadata;
-		auto scope = make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), child, view, budget);
+		auto scope = provider.CreateSnapshot(child, view, budget);
 		auto result = provider.GetPlanStatisticsSnapshot(expression, root, {input}, {{scope, 1}});
 		CHECK(result->estimated_rows == 24);
 		CHECK(result->max_cardinality == input->max_cardinality);
@@ -1539,7 +1633,7 @@ TEST_CASE("CBO scoped Filter statistics consume parameter bounds and preserve lo
 	column.total_domain = column.current_domain = DistinctCount(4, DistinctCountSource::EXACT);
 	column.base_stats = range;
 	column.value_bounds = range;
-	auto input = make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), child, view, budget);
+	auto input = provider.CreateSnapshot(child, view, budget);
 	auto parameter = [&](const Value &value) {
 		auto scope = view;
 		RelationStatisticsHelper::ApplyCardinality(scope.relation, 1);
@@ -1551,7 +1645,7 @@ TEST_CASE("CBO scoped Filter statistics consume parameter bounds and preserve lo
 		bound.total_domain = bound.current_domain = DistinctCount(1, DistinctCountSource::EXACT);
 		bound.base_stats = metadata;
 		bound.value_bounds = metadata;
-		return make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), child, scope, budget);
+		return provider.CreateSnapshot(child, scope, budget);
 	};
 	for (int32_t value : {1, 9}) {
 		CAPTURE(value);
@@ -1580,7 +1674,7 @@ TEST_CASE("CBO scoped Filter statistics consume parameter bounds and preserve lo
 	unknown.columns[0].statistics = nullptr;
 	unknown.relation.columns[0].base_stats = nullptr;
 	unknown.relation.columns[0].value_bounds = nullptr;
-	auto unknown_scope = make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), child, unknown, budget);
+	auto unknown_scope = provider.CreateSnapshot(child, unknown, budget);
 	auto estimated = provider.GetPlanStatisticsSnapshot(expression, root, {input}, {{unknown_scope, 1}});
 	CHECK(estimated->estimated_rows == 3);
 	CHECK(estimated->max_cardinality == input->max_cardinality);
@@ -1596,7 +1690,7 @@ TEST_CASE("CBO scoped Filter statistics consume parameter bounds and preserve lo
 	null_input.relation.columns[0].value_bounds = null_metadata;
 	null_input.relation.columns[0].total_domain = null_input.relation.columns[0].current_domain =
 	    DistinctCount(0, DistinctCountSource::EXACT);
-	auto null_rows = make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), child, null_input, budget);
+	auto null_rows = provider.CreateSnapshot(child, null_input, budget);
 	auto null_result = provider.GetPlanStatisticsSnapshot(expression, root, {null_rows}, {{null_scope, 1}});
 	CHECK(null_result->estimated_rows == (comparison == ExpressionType::COMPARE_NOT_DISTINCT_FROM ? 12 : 0));
 	CHECK(input->estimated_rows == 12);
@@ -1641,10 +1735,10 @@ TEST_CASE("CBO scoped Filter derives local conditions before parameter condition
 	for (auto &column : view.columns) {
 		column.distinct_count = optional_idx(4);
 	}
-	auto input = make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), child, view, budget);
+	auto input = provider.CreateSnapshot(child, view, budget);
 	RelationStatisticsHelper::ApplyCardinality(view.relation, 1);
 	view.rows = 1;
-	auto scope = make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), child, view, budget);
+	auto scope = provider.CreateSnapshot(child, view, budget);
 	auto result = provider.GetPlanStatisticsSnapshot(expression, root, {input}, {{scope, 1}});
 	// Local IN retains six rows; its updated x domain makes the parameter equality estimate ceil(6/3.5).
 	CHECK(result->estimated_rows == 2);
@@ -1708,8 +1802,7 @@ TEST_CASE("CBO scoped INNER Join statistics condition selected children without 
 			column.base_stats = metadata;
 			column.value_bounds = metadata;
 		}
-		children.push_back(
-		    make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), groups[i], view, budget));
+		children.push_back(provider.CreateSnapshot(groups[i], view, budget));
 	}
 	for (int32_t value : {1, 9}) {
 		CAPTURE(value);
@@ -1723,7 +1816,7 @@ TEST_CASE("CBO scoped INNER Join statistics condition selected children without 
 		    DistinctCount(1, DistinctCountSource::EXACT);
 		view.relation.columns[0].base_stats = metadata;
 		view.relation.columns[0].value_bounds = metadata;
-		auto scope = make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), groups[0], view, budget);
+		auto scope = provider.CreateSnapshot(groups[0], view, budget);
 		shared_ptr<const NativeStatisticsSnapshot> result;
 		CHECK_NOTHROW(result = provider.GetPlanStatisticsSnapshot(expression, root, children, {{scope, 1}}));
 		if (result) {
@@ -1802,6 +1895,89 @@ TEST_CASE("CBO scoped Join statistics reject duplicate-eliminated and extra-expr
 	con.Rollback();
 }
 
+TEST_CASE("CBO CTE statistics propagate implicit producer invalidation through ordinary parents",
+          "[cbo][cbo_statistics][cbo_statistics_lifetime]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto calls = make_shared_ptr<idx_t>(0);
+	auto consumer = make_uniq<LogicalCTERef>(TableIndex(2), TableIndex(77), vector<LogicalType> {LogicalType::INTEGER},
+	                                         vector<Identifier> {"k"});
+	vector<unique_ptr<Expression>> output;
+	output.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(2), ProjectionIndex(0))));
+	auto query = make_uniq<LogicalProjection>(TableIndex(90), std::move(output));
+	query->children.push_back(std::move(consumer));
+	auto plan = make_uniq<LogicalMaterializedCTE>("dependency", TableIndex(77), 1, StatisticsScan(calls, true),
+	                                              std::move(query), CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto children = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root));
+	auto producer = children[0];
+	auto parent = children[1];
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto before = provider.GetGroupStatisticsSnapshot(parent);
+	REQUIRE(before->estimated_rows == 12);
+	REQUIRE(*calls == 1);
+	auto parent_version = memo.GetLogicalPropertiesVersion(parent);
+	vector<unique_ptr<Expression>> identity;
+	identity.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0))));
+	auto projection = make_uniq<LogicalProjection>(TableIndex(1), std::move(identity));
+	auto &source_node = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(producer)).GetOperator();
+	projection->children.push_back(
+	    make_uniq<LogicalEmptyResult>(source_node.types, memo.GetOriginalOutputBindings(producer)));
+	projection->ResolveOperatorTypes();
+	auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(projection));
+	memo.InsertEquivalentExpression(producer, std::move(captured.snapshot), {producer});
+	REQUIRE(parent_version == memo.GetLogicalPropertiesVersion(parent));
+	CHECK_FALSE(before->HasCurrentGroup(memo, budget));
+	auto after = provider.GetGroupStatisticsSnapshot(parent);
+	CHECK(after->estimated_rows == 12);
+	CHECK(*calls == 2);
+	CHECK(after->HasCurrentGroup(memo, budget));
+	CHECK(before->estimated_rows == 12);
+	con.Rollback();
+}
+
+TEST_CASE("CBO fixed output statistics retain the selected input dependency proof",
+          "[cbo][cbo_statistics][cbo_statistics_lifetime]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(StatisticsConstants(1, false));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(expression)[0];
+	auto dependency = memo.InsertLogicalPlan(StatisticsConstants(55, false));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto original = provider.GetGroupStatisticsSnapshot(child);
+	auto dependencies = original->dependencies;
+	dependencies.push_back({dependency, memo.GetLogicalPropertiesVersion(dependency)});
+	auto selected =
+	    make_shared_ptr<const NativeStatisticsSnapshot>(original->version, child, original->CopyStatistics(budget),
+	                                                    budget, original->group_version, std::move(dependencies));
+	auto fixed = provider.GetPlanStatisticsSnapshot(expression, root, {selected});
+	REQUIRE(fixed->HasCurrentGroup(memo, budget));
+	vector<unique_ptr<Expression>> output;
+	for (auto slot : ProjectionIndex::GetIndexes(2)) {
+		output.push_back(
+		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(55), slot)));
+	}
+	auto projection = make_uniq<LogicalProjection>(TableIndex(55), std::move(output));
+	auto &source = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(dependency)).GetOperator();
+	projection->children.push_back(
+	    make_uniq<LogicalEmptyResult>(source.types, memo.GetOriginalOutputBindings(dependency)));
+	projection->ResolveOperatorTypes();
+	auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(projection));
+	memo.InsertEquivalentExpression(dependency, std::move(captured.snapshot), {dependency});
+	REQUIRE(fixed->group_version == memo.GetLogicalPropertiesVersion(root));
+	CHECK_FALSE(fixed->HasCurrentGroup(memo, budget));
+	con.Rollback();
+}
+
 TEST_CASE("CBO statistics source registration retries invalid Memo updates atomically",
           "[cbo][cbo_statistics][cbo_statistics_registration]") {
 	DuckDB db(nullptr);
@@ -1866,7 +2042,7 @@ TEST_CASE("CBO CTE consumers rebind complete producer populations and costing st
 		column.semi_anti_join_domain_evidence.TightenDomainBound(12);
 		column.base_stats = metadata;
 		column.value_bounds = metadata;
-		return make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), source, view, budget);
+		return provider.CreateSnapshot(source, view, budget);
 	};
 	auto current = population(3, !unknown_rows);
 	auto baseline = population(12, true);
@@ -2035,7 +2211,7 @@ shared_ptr<const NativeStatisticsSnapshot> ScopedAggregateFrame(NativeStatistics
 	column.current_domain = DistinctCount(current, DistinctCountSource::EXACT);
 	column.base_stats = metadata;
 	column.value_bounds = metadata;
-	return make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), group, view, budget);
+	return provider.CreateSnapshot(group, view, budget);
 }
 } // namespace
 
@@ -2251,7 +2427,7 @@ TEST_CASE("CBO scoped semi and anti joins bind parameters on the preserved side 
 		auto snapshot = ScopedAggregateFrame(provider, groups[rhs], budget, rows, domain, 50, known_empty);
 		auto view = snapshot->CopyStatistics(budget);
 		view.relation.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(domain);
-		return make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), groups[rhs], view, budget);
+		return provider.CreateSnapshot(groups[rhs], view, budget);
 	};
 	current[rhs] = rhs_frame(empty_rhs ? 0 : 10, empty_rhs ? 0 : 5, empty_rhs);
 	baseline[rhs] = rhs_frame(20, 10, false);

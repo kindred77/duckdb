@@ -108,6 +108,7 @@ private:
 		for (auto &statistics : {plan.statistics, plan.baseline_statistics}) {
 			budget.RecordMandatoryWork();
 			if (!(statistics->version == statistics_version) || statistics->group != plan.key.group ||
+			    !statistics->HasCurrentGroup(memo, budget) ||
 			    statistics->bindings != memo.GetOriginalOutputBindings(plan.key.group)) {
 				throw InternalException("Native selection statistics do not match their context");
 			}

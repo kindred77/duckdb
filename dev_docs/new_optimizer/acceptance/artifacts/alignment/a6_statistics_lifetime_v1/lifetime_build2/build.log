@@ -1,0 +1,80 @@
+[1/31] Building CXX object src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o
+In file included from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/ub_duckdb_optimizer_cbo.cpp:20:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp: In lambda function:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:2692:93: warning: ‘duckdb::NativePhysicalCandidateProvider::State::FinalizeStagedFilter(duckdb::SearchCandidate&, duckdb::GroupExpressionId)::<lambda(const duckdb::CostContext&, duckdb::SearchBudget&, bool)>::<lambda(duckdb::unique_ptr<duckdb::Expression>&)>’ has a field ‘duckdb::{anonymous}::NativeCandidateWork& duckdb::NativePhysicalCandidateProvider::State::FinalizeStagedFilter(duckdb::SearchCandidate&, duckdb::GroupExpressionId)::<lambda(const duckdb::CostContext&, duckdb::SearchBudget&, bool)>::<lambda(duckdb::unique_ptr<duckdb::Expression>&)>::<work capture>’ whose type uses the anonymous namespace [-Wsubobject-linkage]
+ 2692 |                                             predicate, ExpressionClass::BOUND_COLUMN_REF, [&](unique_ptr<Expression> &node) {
+      |                                                                                             ^
+[2/31] Building CXX object src/main/CMakeFiles/duckdb_main.dir/ub_duckdb_main.cpp.o
+[3/31] Linking CXX static library src/libduckdb_static.a
+[4/31] Linking CXX shared library src/libduckdb.so
+[5/31] Building CXX object test/optimizer/CMakeFiles/test_cbo_memo.dir/ub_test_cbo_memo.cpp.o
+[6/31] Building CXX object test/optimizer/CMakeFiles/test_cbo_scheduler.dir/ub_test_cbo_scheduler.cpp.o
+[7/31] Building CXX object test/optimizer/CMakeFiles/test_cbo_rules.dir/ub_test_cbo_rules.cpp.o
+[8/31] Building CXX object test/optimizer/CMakeFiles/test_cbo_aggregate.dir/ub_test_cbo_aggregate.cpp.o
+[9/31] Building CXX object test/optimizer/CMakeFiles/test_cbo_candidate_plan.dir/ub_test_cbo_candidate_plan.cpp.o
+[10/31] Building CXX object test/optimizer/CMakeFiles/test_cbo_fragments.dir/ub_test_cbo_fragments.cpp.o
+[11/31] Building CXX object test/optimizer/CMakeFiles/test_cbo_native_rules.dir/ub_test_cbo_native_rules.cpp.o
+[12/31] Building CXX object test/optimizer/CMakeFiles/test_cbo_join_rules.dir/ub_test_cbo_join_rules.cpp.o
+[13/31] Building CXX object test/optimizer/CMakeFiles/test_cbo_extraction.dir/ub_test_cbo_extraction.cpp.o
+[14/31] Building CXX object test/optimizer/CMakeFiles/test_cbo_sql_driver.dir/ub_test_cbo_sql_driver.cpp.o
+[15/31] Building CXX object test/optimizer/CMakeFiles/test_cbo_properties.dir/ub_test_cbo_properties.cpp.o
+[16/31] Building CXX object test/optimizer/CMakeFiles/test_cbo_statistics.dir/ub_test_cbo_statistics.cpp.o
+FAILED: [code=1] test/optimizer/CMakeFiles/test_cbo_statistics.dir/ub_test_cbo_statistics.cpp.o 
+/usr/bin/c++ -DDUCKDB_BUILD_LIBRARY -DDUCKDB_HAVE_FDATASYNC=1 -DDUCKDB_MAJOR_VERSION=2 -DDUCKDB_MINOR_VERSION=1 -DDUCKDB_PATCH_VERSION=0 -I/home/kindred/mywork/projects/cpp/duckdb/test/include -I/home/kindred/mywork/projects/cpp/duckdb/src/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fsst -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fmt/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/hyperloglog -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fastpforlib -I/home/kindred/mywork/projects/cpp/duckdb/third_party/skiplist -I/home/kindred/mywork/projects/cpp/duckdb/third_party/ska_sort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fast_float -I/home/kindred/mywork/projects/cpp/duckdb/third_party/re2 -I/home/kindred/mywork/projects/cpp/duckdb/third_party/miniz -I/home/kindred/mywork/projects/cpp/duckdb/third_party/utf8proc/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/concurrentqueue -I/home/kindred/mywork/projects/cpp/duckdb/third_party/pcg -I/home/kindred/mywork/projects/cpp/duckdb/third_party/pdqsort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/tdigest -I/home/kindred/mywork/projects/cpp/duckdb/third_party/mbedtls/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/httplib -I/home/kindred/mywork/projects/cpp/duckdb/third_party/jaro_winkler -I/home/kindred/mywork/projects/cpp/duckdb/third_party/vergesort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/yyjson/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/zstd/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/jemalloc/include -I/home/kindred/mywork/projects/cpp/duckdb/test/../third_party/catch -I/home/kindred/mywork/projects/cpp/duckdb/test/../third_party/sqlite/include -I/home/kindred/mywork/projects/cpp/duckdb/test/extension/debug_fs/include -DDUCKDB_ENABLE_JEMALLOC -O3 -DNDEBUG -ffunction-sections -fdata-sections -O3 -DNDEBUG   -g -std=c++17 -fPIC -fdiagnostics-color=always -MD -MT test/optimizer/CMakeFiles/test_cbo_statistics.dir/ub_test_cbo_statistics.cpp.o -MF test/optimizer/CMakeFiles/test_cbo_statistics.dir/ub_test_cbo_statistics.cpp.o.d -o test/optimizer/CMakeFiles/test_cbo_statistics.dir/ub_test_cbo_statistics.cpp.o -c /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/ub_test_cbo_statistics.cpp
+In file included from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/ub_test_cbo_statistics.cpp:2:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp: In function ‘void ____C_A_T_C_H____T_E_S_T____44()’:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:697:82: error: no matching function for call to ‘duckdb::NativeStatisticsSnapshot::NativeStatisticsSnapshot(<brace-enclosed initializer list>, duckdb::GroupId, duckdb::NativeStatisticsView&, duckdb::SearchBudget&)’
+  697 |         NativeStatisticsSnapshot frozen({1, 2, 3, 4, 5}, GroupId(0), view, budget);
+      |                                                                                  ^
+In file included from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:4:
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/statistics_provider.hpp:56:9: note: candidate: ‘duckdb::NativeStatisticsSnapshot::NativeStatisticsSnapshot(duckdb::StatisticsVersion, duckdb::GroupId, const duckdb::NativeStatisticsView&, duckdb::SearchBudget&, duckdb::GroupPropertyVersion, duckdb::vector<duckdb::NativeStatisticsDependency>)’
+   56 |         NativeStatisticsSnapshot(StatisticsVersion version, GroupId group, const NativeStatisticsView &statistics,
+      |         ^~~~~~~~~~~~~~~~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/statistics_provider.hpp:56:9: note:   candidate expects 6 arguments, 4 provided
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/statistics_provider.hpp:50:8: note: candidate: ‘duckdb::NativeStatisticsSnapshot::NativeStatisticsSnapshot(const duckdb::NativeStatisticsSnapshot&)’
+   50 | struct NativeStatisticsSnapshot {
+      |        ^~~~~~~~~~~~~~~~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/statistics_provider.hpp:50:8: note:   candidate expects 1 argument, 4 provided
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/statistics_provider.hpp:50:8: note: candidate: ‘duckdb::NativeStatisticsSnapshot::NativeStatisticsSnapshot(duckdb::NativeStatisticsSnapshot&&)’
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/statistics_provider.hpp:50:8: note:   candidate expects 1 argument, 4 provided
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp: In function ‘void ____C_A_T_C_H____T_E_S_T____48()’:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:731:82: error: no matching function for call to ‘duckdb::NativeStatisticsSnapshot::NativeStatisticsSnapshot(<brace-enclosed initializer list>, duckdb::GroupId, duckdb::NativeStatisticsView&, duckdb::SearchBudget&)’
+  731 |         NativeStatisticsSnapshot before({1, 2, 3, 4, 5}, GroupId(0), view, budget);
+      |                                                                                  ^
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/statistics_provider.hpp:56:9: note: candidate: ‘duckdb::NativeStatisticsSnapshot::NativeStatisticsSnapshot(duckdb::StatisticsVersion, duckdb::GroupId, const duckdb::NativeStatisticsView&, duckdb::SearchBudget&, duckdb::GroupPropertyVersion, duckdb::vector<duckdb::NativeStatisticsDependency>)’
+   56 |         NativeStatisticsSnapshot(StatisticsVersion version, GroupId group, const NativeStatisticsView &statistics,
+      |         ^~~~~~~~~~~~~~~~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/statistics_provider.hpp:56:9: note:   candidate expects 6 arguments, 4 provided
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/statistics_provider.hpp:50:8: note: candidate: ‘duckdb::NativeStatisticsSnapshot::NativeStatisticsSnapshot(const duckdb::NativeStatisticsSnapshot&)’
+   50 | struct NativeStatisticsSnapshot {
+      |        ^~~~~~~~~~~~~~~~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/statistics_provider.hpp:50:8: note:   candidate expects 1 argument, 4 provided
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/statistics_provider.hpp:50:8: note: candidate: ‘duckdb::NativeStatisticsSnapshot::NativeStatisticsSnapshot(duckdb::NativeStatisticsSnapshot&&)’
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/statistics_provider.hpp:50:8: note:   candidate expects 1 argument, 4 provided
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:774:81: error: no matching function for call to ‘duckdb::NativeStatisticsSnapshot::NativeStatisticsSnapshot(<brace-enclosed initializer list>, duckdb::GroupId, duckdb::NativeStatisticsView&, duckdb::SearchBudget&)’
+  774 |         NativeStatisticsSnapshot after({1, 2, 3, 4, 5}, GroupId(0), view, budget);
+      |                                                                                 ^
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/statistics_provider.hpp:56:9: note: candidate: ‘duckdb::NativeStatisticsSnapshot::NativeStatisticsSnapshot(duckdb::StatisticsVersion, duckdb::GroupId, const duckdb::NativeStatisticsView&, duckdb::SearchBudget&, duckdb::GroupPropertyVersion, duckdb::vector<duckdb::NativeStatisticsDependency>)’
+   56 |         NativeStatisticsSnapshot(StatisticsVersion version, GroupId group, const NativeStatisticsView &statistics,
+      |         ^~~~~~~~~~~~~~~~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/statistics_provider.hpp:56:9: note:   candidate expects 6 arguments, 4 provided
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/statistics_provider.hpp:50:8: note: candidate: ‘duckdb::NativeStatisticsSnapshot::NativeStatisticsSnapshot(const duckdb::NativeStatisticsSnapshot&)’
+   50 | struct NativeStatisticsSnapshot {
+      |        ^~~~~~~~~~~~~~~~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/statistics_provider.hpp:50:8: note:   candidate expects 1 argument, 4 provided
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/statistics_provider.hpp:50:8: note: candidate: ‘duckdb::NativeStatisticsSnapshot::NativeStatisticsSnapshot(duckdb::NativeStatisticsSnapshot&&)’
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/statistics_provider.hpp:50:8: note:   candidate expects 1 argument, 4 provided
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:776:105: error: no matching function for call to ‘duckdb::NativeStatisticsSnapshot::NativeStatisticsSnapshot(<brace-enclosed initializer list>, duckdb::GroupId, duckdb::NativeStatisticsView, duckdb::SearchBudget&)’
+  776 |         NativeStatisticsSnapshot equal({1, 2, 3, 4, 5}, GroupId(0), after.CopyStatistics(budget), budget);
+      |                                                                                                         ^
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/statistics_provider.hpp:56:9: note: candidate: ‘duckdb::NativeStatisticsSnapshot::NativeStatisticsSnapshot(duckdb::StatisticsVersion, duckdb::GroupId, const duckdb::NativeStatisticsView&, duckdb::SearchBudget&, duckdb::GroupPropertyVersion, duckdb::vector<duckdb::NativeStatisticsDependency>)’
+   56 |         NativeStatisticsSnapshot(StatisticsVersion version, GroupId group, const NativeStatisticsView &statistics,
+      |         ^~~~~~~~~~~~~~~~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/statistics_provider.hpp:56:9: note:   candidate expects 6 arguments, 4 provided
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/statistics_provider.hpp:50:8: note: candidate: ‘duckdb::NativeStatisticsSnapshot::NativeStatisticsSnapshot(const duckdb::NativeStatisticsSnapshot&)’
+   50 | struct NativeStatisticsSnapshot {
+      |        ^~~~~~~~~~~~~~~~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/statistics_provider.hpp:50:8: note:   candidate expects 1 argument, 4 provided
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/statistics_provider.hpp:50:8: note: candidate: ‘duckdb::NativeStatisticsSnapshot::NativeStatisticsSnapshot(duckdb::NativeStatisticsSnapshot&&)’
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/statistics_provider.hpp:50:8: note:   candidate expects 1 argument, 4 provided
+ninja: build stopped: subcommand failed.

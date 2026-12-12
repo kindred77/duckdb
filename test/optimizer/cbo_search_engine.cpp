@@ -1957,7 +1957,7 @@ shared_ptr<const NativeStatisticsSnapshot> FrameworkStatistics(NativeStatisticsP
 	view.relation.max_cardinality = optional_idx();
 	RelationStatisticsHelper::ApplyCardinality(view.relation, rows);
 	view.rows = rows;
-	return make_shared_ptr<const NativeStatisticsSnapshot>(statistics.GetVersion(), group, view, budget);
+	return statistics.CreateSnapshot(group, view, budget);
 }
 
 unique_ptr<LogicalOperator> FrameworkProjection(idx_t table, int32_t value, bool two_columns = false) {
@@ -1994,7 +1994,7 @@ TEST_CASE("CBO input snapshots freeze native column metadata", "[cbo][cbo_input_
 	auto view = statistics.GetGroupStatistics(group);
 	auto mutable_stats = make_shared_ptr<BaseStatistics>(BaseStatistics::FromConstant(Value::INTEGER(42)));
 	view.columns[0].statistics = mutable_stats;
-	auto snapshot = make_shared_ptr<const NativeStatisticsSnapshot>(statistics.GetVersion(), group, view, budget);
+	auto snapshot = statistics.CreateSnapshot(group, view, budget);
 	NumericStats::SetMin(*mutable_stats, Value::INTEGER(7));
 	REQUIRE(NumericStats::Min(*snapshot->columns[0].statistics) == Value::INTEGER(42));
 	REQUIRE(snapshot->bindings == memo.GetOriginalOutputBindings(group));
@@ -2121,7 +2121,7 @@ TEST_CASE("CBO correlated projection derives selected and baseline outer statist
 		view.columns[0].statistics = metadata;
 		view.relation.columns[0].base_stats = metadata;
 		view.relation.columns[0].value_bounds = metadata;
-		return make_shared_ptr<const NativeStatisticsSnapshot>(statistics.GetVersion(), outer, view, budget);
+		return statistics.CreateSnapshot(outer, view, budget);
 	};
 	OptimizationInputs inputs;
 	inputs.outer_statistics.push_back({frame(10), nullptr, 1});
@@ -3590,7 +3590,7 @@ TEST_CASE("CBO scoped Filter publishes selected and baseline estimates as one pa
 		view.columns[0].statistics = metadata;
 		view.relation.columns[0].base_stats = metadata;
 		view.relation.columns[0].value_bounds = metadata;
-		return make_shared_ptr<const NativeStatisticsSnapshot>(statistics.GetVersion(), outer, view, budget);
+		return statistics.CreateSnapshot(outer, view, budget);
 	};
 	OptimizationInputs inputs;
 	inputs.outer_statistics = {{frame(9), frame(7), 1}};
@@ -3652,7 +3652,7 @@ TEST_CASE("CBO scoped INNER Join publishes selected and baseline estimates as on
 		view.columns[0].statistics = metadata;
 		view.relation.columns[0].base_stats = metadata;
 		view.relation.columns[0].value_bounds = metadata;
-		return make_shared_ptr<const NativeStatisticsSnapshot>(statistics.GetVersion(), outer, view, budget);
+		return statistics.CreateSnapshot(outer, view, budget);
 	};
 	OptimizationInputs inputs;
 	inputs.outer_statistics = {{frame(9), frame(7), 1}};

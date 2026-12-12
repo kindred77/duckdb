@@ -1,0 +1,41 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_statistics],[cbo_complete_statistics],[cbo_plan_statistics],[cbo_cost_statistics],[cbo_child_statistics]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO CTE statistics propagate implicit producer invalidation through ordinary parents
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:1898
+    [90m1895[0m      con.Rollback();
+    [90m1896[0m  }
+    [90m1897[0m  
+  [31m>[0m [90m1898[0m  TEST_CASE("CBO CTE statistics propagate implicit producer invalidation through ordinary parents",
+    [90m1899[0m            "[cbo][cbo_statistics][cbo_statistics_lifetime]") {
+    [90m1900[0m      DuckDB db(nullptr);
+    [90m1901[0m      Connection con(db);
+{Unknown expression after the reported line}
+{"exception_type":"Invalid Input","exception_message":"Memo merge changes evaluation occurrences"}
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/10] (0%): CBO UNION domains retain native complete-population origins
+[1/10] (10%): CBO UNION domains retain native complete-population origins took 0.306s
+[2/10] (20%): CBO complete statistics snapshots isolate every native metadata role took 0.047s
+[3/10] (30%): CBO cost statistics derive each fixed current and baseline selection took 0.024s
+[4/10] (40%): CBO failed plan statistics never publish a partial pair took 0.078s
+[5/10] (50%): CBO current derivation failure after a successful baseline leaves no published pair took 0.028s
+[6/10] (60%): CBO child statistics columns cross merged groups in raw child coordinates took 0.038s
+[7/10] (70%): CBO CTE statistics propagate implicit producer invalidation through ordinary parents took 0.047s
+[8/10] (80%): CBO CTE consumers rebind complete producer populations and costing statistics pairs took 0.117s
+[9/10] (90%): CBO CTE population inputs preserve producer slot permutations took 0.046s
+[10/10] (100%): CBO comparison join sidecars consume native output null extension and range facts took 0.278s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO CTE consumers rebind complete producer populations and costing statistics pairs","cpp:duckdb_tests:CBO CTE population inputs preserve producer slot permutations","cpp:duckdb_tests:CBO CTE statistics propagate implicit producer invalidation through ordinary parents","cpp:duckdb_tests:CBO UNION domains retain native complete-population origins","cpp:duckdb_tests:CBO child statistics columns cross merged groups in raw child coordinates","cpp:duckdb_tests:CBO comparison join sidecars consume native output null extension and range facts","cpp:duckdb_tests:CBO complete statistics snapshots isolate every native metadata role","cpp:duckdb_tests:CBO cost statistics derive each fixed current and baseline selection","cpp:duckdb_tests:CBO current derivation failure after a successful baseline leaves no published pair","cpp:duckdb_tests:CBO failed plan statistics never publish a partial pair"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 45 passed, 1 failed, 0 skipped in 6s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO CTE statistics propagate implicit producer invalidation through ordinary parents"'
