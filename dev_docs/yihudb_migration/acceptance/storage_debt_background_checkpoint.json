@@ -121,5 +121,37 @@
     "Memory/disk/file-count joint hard admission remains outstanding",
     "No full storage/CBO/Linux/sanitizer/process-matrix or power-loss rerun",
     "Foreground soft throttling remains deferred"
-  ]
+  ],
+  "remote_integration": {
+    "remote": "612cfc85bca",
+    "merge": "6e3a575023a3ca76721e299789ce93b667ea5548",
+    "source_equals": "af286d53522",
+    "source_hashes_unchanged": true,
+    "scope": [
+      "src/include/duckdb/optimizer/cbo/rule_registry.hpp",
+      "src/optimizer/cbo/memo_search.cpp",
+      "src/optimizer/cbo/native_filter_rules.cpp",
+      "src/optimizer/cbo/rule_registry.cpp",
+      "test/optimizer/cbo_rules.cpp"
+    ],
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 76.20131059992127
+    },
+    "sql_result": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "test/sql/rocksdb/*"
+      ],
+      "exit_code": 0
+    },
+    "sql_log_sha256": "1c45b3c9e2660a61f7c2b2743230941ba5c6f0103c7b2e94dd0bf07c3faab36c",
+    "sql_summary": "11 passed,0 skipped,5s"
+  }
 }
