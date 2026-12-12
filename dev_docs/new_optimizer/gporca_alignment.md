@@ -1,70 +1,13 @@
 # GPORCA 核心框架对齐与优先级
 
-> [未变输入坐标与同组映射](gporca_alignment_a6_input_coordinates.md)减少66416生成工作，完整打印候选/成本图逐字一致；完整CBO为 **ran tests: 749 passed, 1 failed, 0 skipped in 186s**。Q16原预算、原计划门及完整A5/A6仍开放，下一优先核对组/表达式局部变化与派生属性生命周期。
-
-
-> [Join输出统计与片段坐标适配](gporca_alignment_a5_join_output_metadata.md)已提交验证范围：Comparison Join元数据桥接纳入本批，片段适配减少62601工作且打印候选/成本图保持。完整CBO状态为 **ran tests: 748 passed, 1 failed, 0 skipped in 203s**；Q16原预算及完整A5/A6继续开放。
-
-
-> [规则完成检查前移](gporca_alignment_a6_dispatch_precheck.md)已独立验证：精确读集检查先于变换Job创建，列生命周期使用静态根适用性，动态Promise/局部额度路径保留。含待完成Join统计的闭包792654→758336，原预算及完整A5/A6仍开放。
-
-
-> [只读过滤片段生命周期](gporca_alignment_a6_property_fragment_lifetime.md)已独立验收：跨Memo版本复用冻结读取片段，保留实际孩子类型/collation校验、事实失效及通用候选版本保护。含待完成Join统计的诊断减少58627工作；该组合Q16严格预算和完整Task8–10/A5/A6仍开放。
-
-
-> [布局规则完成与根匹配复用](gporca_alignment_a6_exploration_reuse.md)已独立验收：精确完成读集扩展到不可变布局规则，根分派按类型/孩子数量及阶段掩码复用，保留局部额度路径。含待完成Join统计的完整闭包节省206142工作，但该组合Q16严格预算及完整Task8–10/A5/A6仍开放。
-
-
-> [精确过滤依赖子图复用](gporca_alignment_a6_filter_dependency_dag.md)已独立验收：完整依赖身份按子图复用，保留别名与完整逻辑替代。含待完成 Join 元数据的诊断节省51189工作，但该组合的Q16预算回归仍开放；完整Task8–10/A5/A6未关闭。
-
-
-> [DISTINCT 回灌读取成本](gporca_alignment_a6_distinct_replay_reads.md)已补齐：按原生聚合/grouping-set source 布局记录内部读取，复用既有类型宽度与选定统计；完整 CBO 和默认/配置证据见该页。CPU/峰值校准、其余 Task8–10 与 A5/A6 仍开放。
-
-
-> [绑定完成依赖与原生过滤准备](gporca_alignment_a6_binding_checkpoints.md)已通过正式原预算、暂停恢复、JOIN性质及阶段回归；完整CBO与默认/配置、原生过滤影响面证据见该页。原DISTINCT/AVG、完整Task8–10与A5/A6仍开放。
-
-
-> [绑定完成依赖与预算诊断](gporca_alignment_a6_binding_repeat_diagnosis.md)已找到受控原型的原预算完成路径：两种剪枝290208/291342工作，固定根各执行两次正确。生产实现与局部额度/取消控制仍待完成，原产品门及完整A5/A6保持开放。
-
-
-> [原生过滤性质只读片段复用](gporca_alignment_a6_filter_property_fragments.md)已验证：同版本内复用原始 group/表达式片段，版本改变即清空；独立性质/别名/重试控制、公共 SQL 默认/五配置及完整 CBO 通过。待完成过滤准备的严格预算门、原 DISTINCT/AVG 与完整 A5/A6 仍开放。
-
-
-> [等待中的探索 Job 生命周期](gporca_alignment_a6_inactive_expression.md)已补齐：Memo 版本变化后不再为退出活动成员的表达式重建变换任务。独立定向、公共 SQL 默认/五配置和完整 CBO 通过；待完成过滤准备组合、原 DISTINCT/AVG 与完整 A5/A6 仍开放。
-
-
-> [Memo 同余重建与活动成员去重](gporca_alignment_a6_memo_congruence.md)已补齐：保留原表达式 ID、代表及输出槽映射，移除合并后的重复活动成员。独立验收 18 项控制、六份 SQL 默认/五配置及完整 CBO 通过；完整 A5/A6 与原 DISTINCT/AVG 门继续开放。
-
-
-> [范围分区绑定与原生追踪边界](gporca_alignment_a6_partition_binding.md)已对齐：匹配器与原生服务共享输入链谓词，避免先展开原生不支持的区域。原Q16严格300000预算门在两种剪枝模式下通过，当前诊断用量269658/270452；完整CBO **725通过、0失败、0跳过**。原DISTINCT第431行、AVG第38行及完整Task8–10/A5/A6继续开放。
-
-
-> [原生投影省略与固定子计划计价](gporca_alignment_a6_projection_omission_cost.md)已修复：定价与物理工厂共用原生省略条件，消费选定孩子的实际列布局；换序、重复列、常量、计算及 collation 控制保持。首纪元65项控制、公共SQL默认/五配置及24项默认聚合通过；最终纪元8项控制通过，完整CBO **723 passed, 1 failed, 0 skipped in 187s**。过滤 DISTINCT 原计划门恢复通过，原CBO DISTINCT为 **22通过/1失败**；原第431行、AVG第38行、Q16及完整A5/A6继续开放。
-
-
-> [Memo 输入性质与局部过滤检查点](gporca_alignment_a6_filter_memo_locality.md)已实现局部绑定、有限等价别名与较早驻留组复用，修复重复投影拆分及阶段种子成本回退。27项原生过滤、53项相邻控制、公共SQL默认/五配置及额外原生SQL通过；完整CBO **721通过/1个已知Q16失败、0跳过**。原CBO DISTINCT现为 **21通过/2失败**，新增过滤计划误排名已定位到被原生构造省略的恒等投影仍计价，优先继续修复；AVG、全族迁移及A5/A6仍开放。
-
-
-> [原生过滤输入性质接口](gporca_alignment_a6_filter_input_properties.md)已验证：同步保证谓词/volatile 回调、子工作器继承和异常作用域恢复，复用同一原生有界推导服务。26项原生过滤、34项相邻控制及五份SQL默认/五配置通过；完整CBO **711通过/1失败、0跳过**，Q16和原DISTINCT/AVG门仍红。该接口切片纪元的生产规则仍使用完整FilterRegion；后续接入见上方局部过滤检查点。
-
-
-> [不透明输入语义边界](gporca_alignment_a6_opaque_input.md)已移除片段中的假空表载体，布局输入不能伪造零基数或成为物理计划。八种SQL形态16次导出执行、33项控制及五份SQL的默认/五配置通过；切片纪元完整CBO **710通过/1失败、0跳过**，Q16搜索完成门及原DISTINCT/AVG计划门继续保留。关系过滤的局部依赖和原生性质输入仍待完成，不据此关闭Task8–10或A5/A6。
-
-
-> [列生命周期局部变换](gporca_alignment_a6_column_locality.md)已通过23项定向/相邻控制，五份SQL的默认及五配置检查；切片纪元完整CBO **708通过/1失败、0跳过**，Q16搜索完成门仍失败；后续远程集成重建及23项控制见同页记录。原生列分析器不变，父层保留Filter/Join投影，独立子树由子Job探索；固定物理图证明volatile输入求值屏障保持。下一步继续原生过滤下推边界及候选准备工作，原计划/成本门、全族迁移与A6整体仍开放。
-
-
-> [冻结扫描、规则完成记录与绑定别名切片](gporca_alignment_a6_scan_search_progress.md)已补四处真实缺口；18项底层及相邻控制、三份公共SQL的默认/三配置检查通过。完整CBO **705通过/1失败、0跳过**：原有702项及三个新底层测试通过，新增Q16完整搜索门仍红，原Q16第431行和AVG第38行计划门也保留。优先评估完整FilterRegion绑定乘积与原生全片段遍历的控制流程，保持原合法候选域，再继续原定成本校准、全族/规则/入口及A6验收；完整A5/A6未关闭。
-
-> [分组输出统计与压缩子组边界切片](gporca_alignment_a5_group_metadata.md)已通过 25 项定向合同、完整 CBO 696/696（0 跳过）及两份公共 SQL 的三配置检查。过滤 DISTINCT 原文件整份通过；原 DISTINCT 当前 22 通过/1 个共享输入计划失败，AVG 盈利性、全族/规则/A6 继续开放。
-
-
 - 更新：2026-12-12。
 - 状态：**A0–A4、A5.1–A5.5 已验收**。早期核心和独立 review 见 [A4 审计](gporca_alignment_a4_audit.md)及[修复](gporca_alignment_a4_review.md)，阶段策略见 [A5.5 逐项审计](gporca_alignment_a5_5_audit.md)。历史[量词 MARK 集成纪元](gporca_alignment_a5_4_quantified_mark.md)完整 CBO **624/624、0 跳过**，只证明对应纪元覆盖范围。A5.4 已按逐项审计关闭，全产品族迁移和 A6 尚未完成，整体顺序仍为 A5 → A6 → A7。
-- 用户方向：尽量对齐熟悉且经过生产实践的 GPORCA 框架语义和流程，不原样搬入全部依赖。
+- 用户方向：GPORCA 的设计和实现已经过长期生产考验；尽量对齐其职责、状态机、所有权及调用流程，沿用 DuckDB 风格和原生能力，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](migration_map.md)、[历史实施方案](implementation_plan.md)、[S5/S6 产品待办](s5_s6_execution_plan.md)。
 
 ## 1. 决策与适用范围
+
+**长期对齐原则：以 GPORCA 经长期生产验证的设计和实现为默认基准。** 每个修复先核对实际参考类、方法、状态与依赖，再决定 DuckDB 适配；确有执行模型或原生接口差异时，记录偏离原因、合同和验证证据。类名相似、局部测试通过或新增缓存均不足以证明对齐。短期修复已有收益但根因未解的事项继续待办，按根本职责和流程修复后才能关闭。
 
 采用“保留参考核心职责、状态机和主要调用流程，以 DuckDB 原生能力替换语义及基础设施依赖”的路线。首批原生路径的搜索核心已按该路线调整；完成依据是实际状态、所有权、调用和执行回归。
 
@@ -72,38 +15,44 @@
 
 DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理执行算子、基础统计来源和执行能力继续作为权威。首批具体规则沿用 DuckDB；不引入 ORCA operator 层次、MD、DXL、GPDB 成本系数或完整 GPOS。框架对象和搜索描述可以新增，不建立第二套 SQL 语义。
 
-本文件的 `A0`–`A7` 是框架对齐工作包编号。表中优先级只描述这些工作包的先后，与既有 P0–P4 产品验收编号分别管理；原产品待办仍有效。后续实施顺序以本文件为准，历史 GREEN 仍只证明对应源码纪元和验收范围，不能自动证明新框架已通过。
+本文件的 `A0`–`A7` 是框架对齐工作包编号。当前执行顺序统一由第 3 节剩余事项表规定，历史切片中的“下一步”仅描述当时纪元。表中优先级只描述这些工作包的先后，与既有 P0–P4 产品验收编号分别管理；原产品待办仍有效。后续实施顺序以本文件为准，历史 GREEN 仍只证明对应源码纪元和验收范围，不能自动证明新框架已通过。
 
 ## 2. 当前差异与资产处置
 
 | 部分 | 当前实现 | 处置 |
 | --- | --- | --- |
 | Memo | 逻辑/物理表达式进入统一存储；Group 持有成员和按搜索会话隔离的请求注册，Binding 使用持久游标；逻辑表达式保存首次变换来源，搜索/抽取引用物理 ID | 首批状态、实现变换 Job 和上下文归属已验收；后续迁移保持同一核心 |
-| 搜索 | 请求按阶段隔离；OptimizationContext 持有生命周期、胜者及 CostContext 定价记录；frontier 按完整统计对安全淘汰，首批算子的 finalize 消费固定子选择 | A5.1 将选定计划统计与定价合同推广至其余已支持算子；旧步进器和生产回调调度已删除 |
-| 调度 | Main、探索/实现/优化 Job 共享依赖队列并可追踪等待/恢复；阶段身份/隔离已接入 | A5.2 已接通规则局部停止/结果发布，A5.3 补子优化顺序，A5.5 让阶段持有实际策略；首期仍为单线程 |
+| 搜索 | 请求按阶段隔离；OptimizationContext 持有生命周期、胜者及 CostContext 定价记录；frontier 按完整统计对安全淘汰，首批算子的 finalize 消费固定子选择 | 已接纳范围的固定子统计与定价合同已验收；继续全族覆盖和模式/工作量根因修复，旧步进器和生产回调调度保持删除 |
+| 调度 | Main、探索/实现/优化 Job 共享依赖队列并可追踪等待/恢复；阶段身份/隔离已接入 | A5.2–A5.5 基础合同已验收；当前优先对齐初始探索与晚到绑定收尾，消除全局版本驱动的重复 Job；保留单线程调度 |
 | 属性与统计 | CostContext 拥有固定子选择、完整 current/baseline 及定价输入；Expression 检查属性后请求 enforcer | 全算子及相关/CTE 估计器能力继续按 A5 迁移，不伪造支持 |
-| 原生接入 | 原生规则、绑定保护、能力检查、固定物理构造已有实现 | 复用语义与构造能力，调整到 exploration/implementation/extraction 边界 |
+| 原生接入 | 原生规则、绑定保护、能力检查、固定物理构造已有实现 | 复用语义与构造能力；当前优先统一 Memo 性质读取、减轻树往返适配，保留 exploration/implementation/extraction 边界 |
 | 证据 | SQL、框架单测、固定候选执行及成本测量已有积累 | 保留历史材料；迁移后按新源码身份复验，增加框架流程证据 |
 
 物理表达式进入 Memo 指优化描述进入 Memo，不是共享或反复改写带运行时状态的 `PhysicalOperator`。列映射、出现身份、volatile/副作用、所有权和资源合法性保护必须保留。TopKey/partition 等规则专有证明应通过原生适配接口提交，避免继续扩散到通用搜索核心。
 
 ## 3. 按优先级排列的工作包
 
-[无分组 DISTINCT 工作量/状态切片](gporca_alignment_a6_ungrouped_distinct_work.md)已通过实际 RED→GREEN、八组合固定重放、12 项定向、三种配置及完整 CBO 698/698（0 跳过）。限定聚合搜索中的两组低基数共享成本已低于原始，但完整产品仍报告完成并返回原始；优先核对候选准入、阶段及父组恢复差异。原 DISTINCT 22 通过/1 个计划失败及 AVG 门继续保留，不关闭 A5/A6。
+### 当前剩余事项的统一执行顺序
 
-前一轮[八组聚合实测](gporca_alignment_a5_aggregate_ranking_v2.md)保留 1040 次固定执行、896 次计时及两组低基数 DISTINCT 误排名证据；本轮工作量修复与联合流程诊断见上段，原测量纪元不改写。
+本表统一本专项剩余待办与优先级；详细修复合同见 [Task 8–10 实施计划](gporca_alignment_a5_a6_plan.md)。序号仅表示执行顺序，不替换 A5/A6/A7 或 Task 编号，也不改动既有 P0–P4 产品门。A0–A4、A5.1–A5.5 的既有验收保留；以下根因修复属于其后续完善，局部通过不关闭 A5/A6。
 
-前一轮[六组聚合实测](gporca_alignment_a5_aggregate_ranking.md)的 780 次固定执行及 672 次计时均未分辨排名；更大输入的后续证据见上段。该历史结果不关闭原小夹具计划门。
+| 顺序 | 优先级 | 所属 | 剩余事项与关闭条件 |
+| --- | --- | --- | --- |
+| 1 | 最高 | A5 Task 8 / A6 Task 9 | **探索生命周期与晚到绑定闭包**：对齐 Group/Expression 初始 Job、探索收尾、归并规范化和变换历史；消除无关全局版本变化导致的重复探索，保留全局依赖、动态 Promise、孩子闭包、阶段和恢复语义。 |
+| 2 | 最高 | A5 Task 8 / A6 Task 9 | **减轻原生适配层，统一 Memo 表达式/性质读取**：对齐 PatternLeaf 与 CExpressionHandle 的职责；减少每绑定的树复制、原生流程重建和重新捕获，保留原生语义及完整候选域。缓存和恒等映射优化不作为根因关闭证明。 |
+| 3 | 高 | A5 Task 8 / A6 Task 10 | **CTE/共享输入执行模式与成本、资源一致**：流式共享、缓冲、物化及重复执行的模式合同贯穿候选、准入、定价与构造；完成留出样本与峰值校准，保留硬内存边界。 |
+| 4 | 高 | A5 Task 8 / A6 Task 10 | **聚合/标量实际工作量模型**：从冻结配方描述参数求值、update/combine/finalize、DISTINCT 和输出工作；用固定候选与留出实测校准，替代过粗的节点数代理，不按单条 SQL 调整权重或强选计划。 |
+| 5 | 高 | A5 Task 8 | **完成全族、规则和入口迁移**：按矩阵继续 Join、Aggregate、Order/TopN、SetOp、Window、Sample、TopKey、相关/CTE/递归/共享状态及原生扩展/特殊入口；核对全部函数、类型、策略和求值身份。替代实现验证后同步删除旧适配、接口与构建引用。 |
+| 6 | 随 1–5 推进，最终统一关闭 | A6 Task 9 | **框架候选覆盖与剪枝证明**：受控小空间对照 GPORCA 实际流程及穷举结果，覆盖子顺序、统计对、阶段、属性、归并和剪枝安全；保持原 Q16 300000 预算两种剪枝及 DISTINCT/AVG 原门。 |
+| 7 | 稳定源码后完成全量 | A6 Task 9–10 | **完整产品与成本/资源验收**：CBO、默认/配置、语义、并行、取消、重绑定及错误恢复；实际峰值、spill、LIMITED_DISTINCT 停止位置、偏斜和 global/local 状态；按固定根、平衡重放及留出协议验收。失败和条件跳过逐项保留。 |
+| 8 | A5/A6 最终关闭前 | A6 Task 10 | **独立提交树及整体审查**：完整提交树独立构建/测试、矩阵与证据匹配、旧代码退出；一次 fresh whole-branch review 后处理重要问题，提交/push并核对远程。混合工作区通过不能代替此门。 |
+| 9 | 随切片登记，A5/A6 后最终关闭 | A7 | **来源、许可、平台与依赖收尾**：核对修改来源及声明、C++17 与依赖闭包、目标平台和剩余退出项；完成不自动触发默认切换。 |
 
-A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作按以下优先级推进，具体接口和失败测试在各工作包开始前细化。
+第 1、2 项先解决搜索工作的组织方式，第 3、4 项完善真实方案评价；第 6 项随实现提供证明，不等到所有族迁完才发现框架缺口。各切片仍先定向、再按影响面验证，不机械重复完整领域测试。
 
-| 优先级 | 编号 | 事项与交付物 | 前置 | 验收重点 |
-| --- | --- | --- | --- | --- |
-| 高 | A5 | A5.1–A5.5 已完成；按依赖继续全族、规则与入口迁移 | A4 | 选定子统计进入实际定价；变换有界且保留有效进展；请求/阶段策略实际驱动 Job；固定构造不重选算法 |
-| 后续验收 | A6 | 在新核心上完成框架对照、全量语义/资源/取消回归及实际成本校准 | A4 起随切片验证；完整关闭依赖 A5 | 小空间候选覆盖和剪枝对照；完整产品门及性能证据绑定新纪元 |
-| 后续验收 | A7 | 收尾来源/许可/依赖/目标平台检查，移除过渡生产搜索路径，更新产品验收状态 | 逐批登记；完整关闭依赖 A5、A6 | 适用声明保留、构建闭包清楚、无遗留双核心；不以本项自动触发默认切换 |
+最新已发布生产验证纪元见[文件系统 ABI 集成结果](acceptance/artifacts/alignment/a6_input_coordinates_remote_integration_v1/status.json)：完整 CBO 749 通过/1 个已知 Q16 失败/0 跳过；文件系统72、定向45及七份公共 SQL 默认/五配置通过。原 DISTINCT 第431行、AVG 第38行及失败后未执行语句继续开放。后续工作区新增生命周期测试已复现两处重复孩子 Job 断言失败，尚未实现修复；不把上述旧纪元结果外推为当前工作区全绿。
 
-当前全族迁移的具体缺口及源码绑定库存见[Task 8 全族审计](gporca_alignment_a5_family_audit.md)，静态注册数不作为完成依据。最新[分组统计与压缩切片](gporca_alignment_a5_group_metadata.md)补齐分组键 NULL/范围、保留压缩输入子组、按统计来源记录生成，并防止对已配对 TopKey 根重复变换；25 项定向及完整 CBO 696/696、0 跳过。过滤 DISTINCT 原文件已完整通过；优先继续共享 DISTINCT 与 AVG 盈利性/实际成本门，再推进完整全族、规则和 A6。
+既有条件内存排名修复已经恢复主样本共享收益，剩余留出与模式估价归第 3 项，见[CTE 准入](gporca_alignment_a6_cte_admission.md)；AVG 已进入实际定价，剩余工作量描述与校准归第 4 项，见[AVG 审计](gporca_alignment_a5_avg_sum_cost_audit.md)。已修复事项不重新列为待定位问题。全族范围见[源码库存与缺口](gporca_alignment_a5_family_audit.md)。
 
 ### A0：参考与对应表
 
@@ -136,7 +85,7 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 
 ### A5：后续框架对齐与算子迁移（进行中）
 
-用户已授权完成 A5、A6，按 [A5/A6 实施计划](gporca_alignment_a5_a6_plan.md)逐切片推进。Task 1–5（A5.1–A5.3）已验收，A5.3 验收纪元完整 `[cbo]` 为 547/547、0 跳过，见 [A5.1 审计](gporca_alignment_a5_1c_audit.md)、[A5.2 审计](gporca_alignment_a5_2_audit.md)和 [A5.3 审计](gporca_alignment_a5_3_audit.md)。Task 6 / A5.4 已验收，当前推进 Task 8 全族迁移，Projection/Filter/INNER Join 外部统计切片见[能力边界](gporca_alignment_a5_4_outer_statistics.md)、[Filter 说明](gporca_alignment_a5_4_filter_statistics.md)、[Join 说明](gporca_alignment_a5_4_join_statistics.md)、[固定 CTE 执行](gporca_alignment_a5_4_cte_execution.md)及[CTE 统计](gporca_alignment_a5_4_cte_statistics.md)及[CTE 提取](gporca_alignment_a5_4_cte_extraction.md)及[CTE 内部搜索](gporca_alignment_a5_4_cte_search.md)及[CTE 物理上下文](gporca_alignment_a5_4_cte_properties.md)及[CTE 重优化](gporca_alignment_a5_4_cte_reoptimization.md)；A5.5 已按[逐项审计](gporca_alignment_a5_5_audit.md)完成；全产品族迁移和 A6 仍未完成。
+用户已授权完成 A5、A6，按 [A5/A6 实施计划](gporca_alignment_a5_a6_plan.md)逐切片推进。Task 1–5（A5.1–A5.3）已验收，A5.3 验收纪元完整 `[cbo]` 为 547/547、0 跳过，见 [A5.1 审计](gporca_alignment_a5_1c_audit.md)、[A5.2 审计](gporca_alignment_a5_2_audit.md)和 [A5.3 审计](gporca_alignment_a5_3_audit.md)。Task 6 / A5.4 已验收，当前按本节统一顺序推进 Task 8 根因修复及全族迁移，Projection/Filter/INNER Join 外部统计切片见[能力边界](gporca_alignment_a5_4_outer_statistics.md)、[Filter 说明](gporca_alignment_a5_4_filter_statistics.md)、[Join 说明](gporca_alignment_a5_4_join_statistics.md)、[固定 CTE 执行](gporca_alignment_a5_4_cte_execution.md)及[CTE 统计](gporca_alignment_a5_4_cte_statistics.md)及[CTE 提取](gporca_alignment_a5_4_cte_extraction.md)及[CTE 内部搜索](gporca_alignment_a5_4_cte_search.md)及[CTE 物理上下文](gporca_alignment_a5_4_cte_properties.md)及[CTE 重优化](gporca_alignment_a5_4_cte_reoptimization.md)；A5.5 已按[逐项审计](gporca_alignment_a5_5_audit.md)完成；全产品族迁移和 A6 仍未完成。
 
 复核来源：2026-12-09 以 `72a991d1305` 的 CBO 实现为基线，核对当时 73 个冻结 GPORCA 参考文件指纹。这是当时的静态审查记录；A5.1–A5.3 的后续实现与运行证据以各自审计为准。本节继续跟踪未闭合事项，不重复开启已关闭的 R1–R7。
 
@@ -248,3 +197,65 @@ Task 7 已按[逐项审计](gporca_alignment_a5_5_audit.md)关闭：阶段冻结
 5. **及时移除废弃和过时代码。** 替代实现通过对应验证后，在相应切片或明确的后续清理切片中删除已废弃实现、旧接口、失效开关和无用的构建引用，不保留大段注释旧代码，也不长期并存两套生产流程干扰阅读和 review。确需临时保留的兼容入口须写明用途、退出条件及所属工作包，条件满足后立即移除，不把所有清理一律拖到 A7。旧实现的追溯交给 Git 历史；仍有效的语义回归和历史验收证据按其用途保留，不能以清理为由删除尚未解决的失败或必要测试。
 
 用户已在清单评估后授权推进 A0–A4，取代此前“仅更新文档”的限制。既有 P0–P4 产品待办不删除，沿新架构重新接入验收；P5 默认切换不在当前范围，`debug_enable_cbo=false` 保持。既有构建/温控要求见 [专项约束](hardware_safety.md)，执行时同时遵守会话中更新、更严格的限制。
+
+## 5. 历史切片纪元
+
+以下保留各切片原始状态和链接，只用于追溯；其中通过数、待完成组合和“下一步”不覆盖第 3 节的当前状态与执行顺序。
+
+> [未变输入坐标与同组映射](gporca_alignment_a6_input_coordinates.md)减少66416生成工作，完整打印候选/成本图逐字一致；完整CBO为 **ran tests: 749 passed, 1 failed, 0 skipped in 186s**。Q16原预算、原计划门及完整A5/A6仍开放，下一优先核对组/表达式局部变化与派生属性生命周期。
+
+
+> [Join输出统计与片段坐标适配](gporca_alignment_a5_join_output_metadata.md)已提交验证范围：Comparison Join元数据桥接纳入本批，片段适配减少62601工作且打印候选/成本图保持。完整CBO状态为 **ran tests: 748 passed, 1 failed, 0 skipped in 203s**；Q16原预算及完整A5/A6继续开放。
+
+
+> [规则完成检查前移](gporca_alignment_a6_dispatch_precheck.md)已独立验证：精确读集检查先于变换Job创建，列生命周期使用静态根适用性，动态Promise/局部额度路径保留。含待完成Join统计的闭包792654→758336，原预算及完整A5/A6仍开放。
+
+
+> [只读过滤片段生命周期](gporca_alignment_a6_property_fragment_lifetime.md)已独立验收：跨Memo版本复用冻结读取片段，保留实际孩子类型/collation校验、事实失效及通用候选版本保护。含待完成Join统计的诊断减少58627工作；该组合Q16严格预算和完整Task8–10/A5/A6仍开放。
+
+
+> [布局规则完成与根匹配复用](gporca_alignment_a6_exploration_reuse.md)已独立验收：精确完成读集扩展到不可变布局规则，根分派按类型/孩子数量及阶段掩码复用，保留局部额度路径。含待完成Join统计的完整闭包节省206142工作，但该组合Q16严格预算及完整Task8–10/A5/A6仍开放。
+
+
+> [精确过滤依赖子图复用](gporca_alignment_a6_filter_dependency_dag.md)已独立验收：完整依赖身份按子图复用，保留别名与完整逻辑替代。含待完成 Join 元数据的诊断节省51189工作，但该组合的Q16预算回归仍开放；完整Task8–10/A5/A6未关闭。
+
+
+> [DISTINCT 回灌读取成本](gporca_alignment_a6_distinct_replay_reads.md)已补齐：按原生聚合/grouping-set source 布局记录内部读取，复用既有类型宽度与选定统计；完整 CBO 和默认/配置证据见该页。CPU/峰值校准、其余 Task8–10 与 A5/A6 仍开放。
+
+
+> [绑定完成依赖与原生过滤准备](gporca_alignment_a6_binding_checkpoints.md)已通过正式原预算、暂停恢复、JOIN性质及阶段回归；完整CBO与默认/配置、原生过滤影响面证据见该页。原DISTINCT/AVG、完整Task8–10与A5/A6仍开放。
+
+
+> [绑定完成依赖与预算诊断](gporca_alignment_a6_binding_repeat_diagnosis.md)已找到受控原型的原预算完成路径：两种剪枝290208/291342工作，固定根各执行两次正确。生产实现与局部额度/取消控制仍待完成，原产品门及完整A5/A6保持开放。
+
+
+> [原生过滤性质只读片段复用](gporca_alignment_a6_filter_property_fragments.md)已验证：同版本内复用原始 group/表达式片段，版本改变即清空；独立性质/别名/重试控制、公共 SQL 默认/五配置及完整 CBO 通过。待完成过滤准备的严格预算门、原 DISTINCT/AVG 与完整 A5/A6 仍开放。
+
+
+> [等待中的探索 Job 生命周期](gporca_alignment_a6_inactive_expression.md)已补齐：Memo 版本变化后不再为退出活动成员的表达式重建变换任务。独立定向、公共 SQL 默认/五配置和完整 CBO 通过；待完成过滤准备组合、原 DISTINCT/AVG 与完整 A5/A6 仍开放。
+
+
+> [Memo 同余重建与活动成员去重](gporca_alignment_a6_memo_congruence.md)已补齐：保留原表达式 ID、代表及输出槽映射，移除合并后的重复活动成员。独立验收 18 项控制、六份 SQL 默认/五配置及完整 CBO 通过；完整 A5/A6 与原 DISTINCT/AVG 门继续开放。
+
+
+> [范围分区绑定与原生追踪边界](gporca_alignment_a6_partition_binding.md)已对齐：匹配器与原生服务共享输入链谓词，避免先展开原生不支持的区域。原Q16严格300000预算门在两种剪枝模式下通过，当前诊断用量269658/270452；完整CBO **725通过、0失败、0跳过**。原DISTINCT第431行、AVG第38行及完整Task8–10/A5/A6继续开放。
+
+
+> [原生投影省略与固定子计划计价](gporca_alignment_a6_projection_omission_cost.md)已修复：定价与物理工厂共用原生省略条件，消费选定孩子的实际列布局；换序、重复列、常量、计算及 collation 控制保持。首纪元65项控制、公共SQL默认/五配置及24项默认聚合通过；最终纪元8项控制通过，完整CBO **723 passed, 1 failed, 0 skipped in 187s**。过滤 DISTINCT 原计划门恢复通过，原CBO DISTINCT为 **22通过/1失败**；原第431行、AVG第38行、Q16及完整A5/A6继续开放。
+
+
+> [Memo 输入性质与局部过滤检查点](gporca_alignment_a6_filter_memo_locality.md)已实现局部绑定、有限等价别名与较早驻留组复用，修复重复投影拆分及阶段种子成本回退。27项原生过滤、53项相邻控制、公共SQL默认/五配置及额外原生SQL通过；完整CBO **721通过/1个已知Q16失败、0跳过**。原CBO DISTINCT现为 **21通过/2失败**，新增过滤计划误排名已定位到被原生构造省略的恒等投影仍计价，优先继续修复；AVG、全族迁移及A5/A6仍开放。
+
+
+> [原生过滤输入性质接口](gporca_alignment_a6_filter_input_properties.md)已验证：同步保证谓词/volatile 回调、子工作器继承和异常作用域恢复，复用同一原生有界推导服务。26项原生过滤、34项相邻控制及五份SQL默认/五配置通过；完整CBO **711通过/1失败、0跳过**，Q16和原DISTINCT/AVG门仍红。该接口切片纪元的生产规则仍使用完整FilterRegion；后续接入见上方局部过滤检查点。
+
+
+> [不透明输入语义边界](gporca_alignment_a6_opaque_input.md)已移除片段中的假空表载体，布局输入不能伪造零基数或成为物理计划。八种SQL形态16次导出执行、33项控制及五份SQL的默认/五配置通过；切片纪元完整CBO **710通过/1失败、0跳过**，Q16搜索完成门及原DISTINCT/AVG计划门继续保留。关系过滤的局部依赖和原生性质输入仍待完成，不据此关闭Task8–10或A5/A6。
+
+
+> [列生命周期局部变换](gporca_alignment_a6_column_locality.md)已通过23项定向/相邻控制，五份SQL的默认及五配置检查；切片纪元完整CBO **708通过/1失败、0跳过**，Q16搜索完成门仍失败；后续远程集成重建及23项控制见同页记录。原生列分析器不变，父层保留Filter/Join投影，独立子树由子Job探索；固定物理图证明volatile输入求值屏障保持。下一步继续原生过滤下推边界及候选准备工作，原计划/成本门、全族迁移与A6整体仍开放。
+
+
+> [冻结扫描、规则完成记录与绑定别名切片](gporca_alignment_a6_scan_search_progress.md)已补四处真实缺口；18项底层及相邻控制、三份公共SQL的默认/三配置检查通过。完整CBO **705通过/1失败、0跳过**：原有702项及三个新底层测试通过，新增Q16完整搜索门仍红，原Q16第431行和AVG第38行计划门也保留。优先评估完整FilterRegion绑定乘积与原生全片段遍历的控制流程，保持原合法候选域，再继续原定成本校准、全族/规则/入口及A6验收；完整A5/A6未关闭。
+
+> [分组输出统计与压缩子组边界切片](gporca_alignment_a5_group_metadata.md)已通过 25 项定向合同、完整 CBO 696/696（0 跳过）及两份公共 SQL 的三配置检查。过滤 DISTINCT 原文件整份通过；原 DISTINCT 当前 22 通过/1 个共享输入计划失败，AVG 盈利性、全族/规则/A6 继续开放。
