@@ -86,15 +86,14 @@ std::uint64_t NativeResources::wal_bytes_limit() const {
 Result<std::shared_ptr<NativeResources>> NativeResources::Create(
     std::shared_ptr<storage_common::WorkspaceMemoryAdmission> authority,
     const NativeResourceOptions& options) {
-    if (!authority || !options.cache_bytes || !options.write_buffer_bytes ||
-        !options.write_headroom_bytes || !options.iterator_reserved_bytes ||
-        !options.max_iterators || !options.merge_lanes ||
-        !options.io_bytes_per_second ||
-        options.io_bytes_per_second > INT64_MAX ||
-        options.cache_bytes > std::numeric_limits<std::size_t>::max() ||
-        options.write_buffer_bytes > std::numeric_limits<std::size_t>::max())
-        return Error{ErrorCode::kInvalidArgument,
-                     "invalid native resource options"};
+	if (!authority || !options.cache_bytes || !options.write_buffer_bytes || !options.write_headroom_bytes ||
+	    !options.iterator_reserved_bytes || !options.maintenance_write_headroom_bytes ||
+	    options.maintenance_write_headroom_bytes > INT64_MAX || !options.max_iterators || !options.merge_lanes ||
+	    !options.io_bytes_per_second || options.io_bytes_per_second > INT64_MAX ||
+	    options.cache_bytes > std::numeric_limits<std::size_t>::max() ||
+	    options.write_buffer_bytes > std::numeric_limits<std::size_t>::max()) {
+		return Error {ErrorCode::kInvalidArgument, "invalid native resource options"};
+	}
 	if (!options.pending_tablet_soft_bytes || !options.pending_node_soft_bytes ||
 	    options.pending_tablet_soft_bytes >= options.pending_tablet_hard_bytes ||
 	    options.pending_tablet_resume_bytes >= options.pending_tablet_soft_bytes ||
@@ -237,68 +236,74 @@ void NativeResources::ConfigureColumnFamily(
     }
 }
 Result<NativeResources::WriteLease> NativeResources::TryAdmitWriteBatch(const rocksdb::WriteBatch &batch,
-                                                                        std::uint64_t payload_bytes) {
-    return TryAdmitWrite(batch.GetDataSize(), batch.Count(), payload_bytes);
+                                                                        std::uint64_t payload_bytes,
+                                                                        NativeWriteKind kind) {
+	return TryAdmitWrite(batch.GetDataSize(), batch.Count(), payload_bytes, kind);
 }
 Result<NativeResources::WriteLease> NativeResources::TryAdmitWrite(std::uint64_t bytes, std::uint64_t count,
-                                                                   std::uint64_t payload_bytes) {
-    // Keep the existing numerical capacity contract. Retained memtables are
-    // WBM-tracked/provisioned; this allowance covers per-CF arena transition
-    // slack for each admitted write, plus encoded/index expansion below. It
-    // is not a sum over every resident CF slot under the budgeted policy.
-    constexpr std::uint64_t arena = std::uint64_t(codec::kColumnFamilyCount) * kMemtableBuffers * kMemtableBytes;
-    if (payload_bytes > bytes) {
-        return Error {ErrorCode::kInvalidArgument, "native payload exceeds batch bytes"};
-    }
-    const auto ordinary_bytes = bytes - payload_bytes;
-    if (bytes > (UINT64_MAX - arena) / 16 || count > (UINT64_MAX - arena - bytes * 16) / 512 ||
-        arena + ordinary_bytes * 16 + count * 512 > options_.write_headroom_bytes) {
-        return Error {ErrorCode::kCapacityExceeded, "native write expansion exceeds headroom"};
-    }
-    std::unique_lock<std::mutex> lock;
-    std::optional<storage_common::WorkspaceMemoryReservation> charge;
-    bool admitted = false;
-    if (write_admission_) {
-        storage_common::WorkspaceMemoryReservationBuilder estimate(write_admission_, false);
-        estimate.addBytes(arena + ordinary_bytes * 16 + count * 512);
-        auto reserved = estimate.reserve({});
-        if (reserved.isOk()) {
-            charge.emplace(std::move(reserved).value());
-            admitted = true;
-        } else if (reserved.status().error() != storage_common::StorageError::kNoSpace) {
-            return Error {ErrorCode::kCorruption, reserved.status().message()};
-        }
-    } else {
-        lock = std::unique_lock(write_mutex_, std::try_to_lock);
-        admitted = lock.owns_lock();
-    }
-    if (!admitted) {
-        write_gate_refusals_.fetch_add(1, std::memory_order_relaxed);
-        return Error {ErrorCode::kBackpressure, "native write gate busy; retry after active write"};
-    }
-    std::optional<storage_common::WorkspaceMemoryReservation> payload_charge;
-    if (payload_bytes) {
-        // Payload expansion uses the same estimate, charged on demand to the
-        // existing host authority instead of the ordinary fixed provision.
-        storage_common::WorkspaceMemoryReservationBuilder estimate(host_admission_, false);
-        estimate.addBytes(payload_bytes * 16);
-        auto reserved = estimate.reserve({});
-        if (!reserved.isOk()) {
-            if (reserved.status().error() != storage_common::StorageError::kNoSpace) {
-                return Error {ErrorCode::kCorruption, reserved.status().message()};
-            }
-            write_gate_refusals_.fetch_add(1, std::memory_order_relaxed);
-            return Error {ErrorCode::kBackpressure, "native payload expansion exceeds available host capacity"};
-        }
-        payload_charge.emplace(std::move(reserved).value());
-    }
-    if (wbm_->memory_usage() >= options_.write_buffer_bytes) {
-        write_buffer_refusals_.fetch_add(1, std::memory_order_relaxed);
-        return Error {ErrorCode::kBackpressure, "native write buffer busy; retry after flush"};
-    }
-    return WriteLease(shared_from_this(), std::move(lock),
-                      charge ? std::move(*charge) : storage_common::WorkspaceMemoryReservation {},
-                      payload_charge ? std::move(*payload_charge) : storage_common::WorkspaceMemoryReservation {});
+                                                                   std::uint64_t payload_bytes, NativeWriteKind kind) {
+	// Keep the existing numerical capacity contract. Retained memtables are
+	// WBM-tracked/provisioned; this allowance covers per-CF arena transition
+	// slack for each admitted write, plus encoded/index expansion below. It
+	// is not a sum over every resident CF slot under the budgeted policy.
+	constexpr std::uint64_t arena = std::uint64_t(codec::kColumnFamilyCount) * kMemtableBuffers * kMemtableBytes;
+	if (payload_bytes > bytes) {
+		return Error {ErrorCode::kInvalidArgument, "native payload exceeds batch bytes"};
+	}
+	const auto ordinary_bytes = bytes - payload_bytes;
+	const auto limit = kind == NativeWriteKind::Maintenance ? options_.maintenance_write_headroom_bytes
+	                                                        : options_.write_headroom_bytes;
+	if (bytes > (UINT64_MAX - arena) / 16 || count > (UINT64_MAX - arena - bytes * 16) / 512 ||
+	    arena + ordinary_bytes * 16 + count * 512 > limit) {
+		return Error {ErrorCode::kCapacityExceeded, "native write expansion exceeds headroom"};
+	}
+	const auto expansion = arena + ordinary_bytes * 16 + count * 512;
+	const auto fixed_charge = std::min(expansion, options_.write_headroom_bytes);
+	const auto host_charge = expansion - fixed_charge + payload_bytes * 16;
+	std::unique_lock<std::mutex> lock;
+	std::optional<storage_common::WorkspaceMemoryReservation> charge;
+	bool admitted = false;
+	if (write_admission_) {
+		storage_common::WorkspaceMemoryReservationBuilder estimate(write_admission_, false);
+		estimate.addBytes(fixed_charge);
+		auto reserved = estimate.reserve({});
+		if (reserved.isOk()) {
+			charge.emplace(std::move(reserved).value());
+			admitted = true;
+		} else if (reserved.status().error() != storage_common::StorageError::kNoSpace) {
+			return Error {ErrorCode::kCorruption, reserved.status().message()};
+		}
+	} else {
+		lock = std::unique_lock(write_mutex_, std::try_to_lock);
+		admitted = lock.owns_lock();
+	}
+	if (!admitted) {
+		write_gate_refusals_.fetch_add(1, std::memory_order_relaxed);
+		return Error {ErrorCode::kBackpressure, "native write gate busy; retry after active write"};
+	}
+	std::optional<storage_common::WorkspaceMemoryReservation> payload_charge;
+	if (host_charge) {
+		// Maintenance and payload expansion share the existing host authority;
+		// the ordinary fixed provision continues to govern concurrent writes.
+		storage_common::WorkspaceMemoryReservationBuilder estimate(host_admission_, false);
+		estimate.addBytes(host_charge);
+		auto reserved = estimate.reserve({});
+		if (!reserved.isOk()) {
+			if (reserved.status().error() != storage_common::StorageError::kNoSpace) {
+				return Error {ErrorCode::kCorruption, reserved.status().message()};
+			}
+			write_gate_refusals_.fetch_add(1, std::memory_order_relaxed);
+			return Error {ErrorCode::kBackpressure, "native write expansion exceeds available host capacity"};
+		}
+		payload_charge.emplace(std::move(reserved).value());
+	}
+	if (wbm_->memory_usage() >= options_.write_buffer_bytes) {
+		write_buffer_refusals_.fetch_add(1, std::memory_order_relaxed);
+		return Error {ErrorCode::kBackpressure, "native write buffer busy; retry after flush"};
+	}
+	return WriteLease(shared_from_this(), std::move(lock),
+	                  charge ? std::move(*charge) : storage_common::WorkspaceMemoryReservation {},
+	                  payload_charge ? std::move(*payload_charge) : storage_common::WorkspaceMemoryReservation {});
 }
 Result<void> NativeResources::CheckWritePreparation() {
     // Reuse both node gate and WBM checks, including the base expansion bound.

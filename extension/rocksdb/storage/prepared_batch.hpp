@@ -210,8 +210,8 @@ inline rocksdb::Status DomainCore::Write(PreparedWriteBatch &batch) {
 }
 
 template <class BEFORE_WRITE>
-rocksdb::Status DomainCore::Write(PreparedWriteBatch &batch, BEFORE_WRITE before_write) {
-	return Write(static_cast<rocksdb::WriteBatch &>(batch), std::move(before_write), batch.PayloadBytes());
+rocksdb::Status DomainCore::Write(PreparedWriteBatch &batch, BEFORE_WRITE before_write, bool maintenance) {
+	return Write(static_cast<rocksdb::WriteBatch &>(batch), std::move(before_write), batch.PayloadBytes(), maintenance);
 }
 
 inline void WriteBaseReferenceUpdates(PreparedWriteBatch &batch, const BaseReferenceUpdates &references) {

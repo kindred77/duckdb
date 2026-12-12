@@ -1,19 +1,19 @@
 # Base 文件与持久攒批实施任务
 
-## 当前生产施工队列（2026-12-12，核对源码 a955b3b01f5）
+## 当前生产施工队列（2026-12-12，维护准入切片已落地，其他生产缺口继续）
 
 本表是当前优先级与依赖入口，替代下方历史“下一步”描述；历史测试与检查点保留各自源码/运行纪元，不合计成整体完成。目标仍是完成全部 P0/P1，以下生产缺口不能以局部功能测试代替。
 
 | 顺序 | 剩余生产事项 | 当前事实与依赖 | 完成证据要求 |
 | --- | --- | --- | --- |
-| 1 / P0、P1 | 维护准入与租约进展 | `BaseMaintenance::State::Run` 仍在整个 Base 任务持 merge lease；`NativeResources::TryAdmitWrite` 普通部分仍按 `write_headroom_bytes`（默认128MiB）判断，尚无维护1GiB准入。已确认1GiB的原资格是持原lease的维护提交，具体lease范围修正仍待确认，不能直接解除资格或放大普通额度 | 原等待链的自动后台端到端 RED→GREEN，单lane/WBM压力下进展，维护1GiB精确边界/宿主拒绝/取消归还/普通写隔离及真实WAL恢复 |
-| 2 / P0 | 新 RG 创建默认 | `StorageOptions` 与创建策略仍是65,536行/64MiB；目标524,288行/128MiB已确认，不能提前打勾。依赖第1项使完整新几何 RG 真正可持久发布；现有目录几何通过不是提交能力通过 | 完整524,288行RG重写持久提交/重开、宽列/字符串/PK/bitmap/目录预算及多RG文件容量证明，随后切创建默认并验证旧持久策略不变 |
+| 1 / P0、P1 | 维护准入与租约进展 | 已实现：Base不持bitmap merge lease，真实维护按原Native/宿主按需准入，默认1GiB，普通128MiB保持；完整524288行RG重写提交/重开和自动落地已GREEN，见文末检查点 | 直接及37项相邻/WAL/SQL通过；实际低并发WBM、取消与联合压力继续并入最终组合验收，不重复询问已定边界 |
+| 2 / P0 | 新 RG 创建默认 | 已实现并验证：新tablet524288行/128MiB，已有持久策略保持。完整默认RG重写提交/重开、宽列目录、bitmap、多RG打包及SQL跨新边界通过 | 28项定向及相邻/SQL通过、0跳过、16秒；见文末新默认检查点。生产规模证据继续进入第6项，不将默认切换冒充规模验收 |
 | 3 / P0、P1 | 自动 Delta/bitmap 债务维护 | `StageNextCompaction` 有显式有界选择实现；现 `BaseMaintenance` 三phase仅pending、文件碎片及L0整理，没有自动债务消费者。依赖第1项的资源进展边界，不以现有自动文件整理冒充数据债务合并 | 原逐RG/冻结上界/有界续扫接原worker，Delta fold/bitmap rewrite、并发新写/UNKNOWN/取消关闭与低并发进展 |
-| 4 / P1 | 软减速及组合内存治理 | pending tablet/node硬/恢复已实现，软水位目前只提前触发后台，没有前台减速。25ms可取消单周期建议已提出，具体算法待确认；内存70/90/50联合准入尚未接入，现有宿主预算拒绝不等于该策略 | 已确认算法后，正净增长减速/减量维护保底、原fence重校验、硬等待/迟滞/取消与自持资源不死锁，其他压力未解除时不提前放行 |
-| 5 / P1 | 磁盘与可选文件数治理 | 磁盘capacity/available/free查询基础完成，20/10/25共享水位未接；原按卷共享范围与查询错误建议仍待确认。文件数80/100/60可选上限尚未实现，默认关闭保持 | 配置作用域、真实占用含历史/临时输出、硬准入/迟滞/取消、维护保留空间及与内存/pending压力交织 |
+| 4 / P1 | 组合内存与硬背压治理 | pending tablet/node硬/恢复已实现；内存70/90/50联合准入尚未接入，现有宿主预算拒绝不等于该策略。用户决定前台软减速本轮先不做；既有软水位提前触发后台继续 | 原fence重校验、减量维护保底、硬等待/迟滞/取消与自持资源不死锁，其他压力未解除时不提前放行；前台软减速不再作为本轮依赖或退出门 |
+| 5 / P1 | 磁盘与可选文件数治理 | 磁盘capacity/available/free查询基础完成，20/10/25共享水位未接；用户已确认按实际卷共享、容量查询失败明确拒绝相关前台写入。文件数80/100/60可选上限尚未实现，默认关闭保持；前台软减速后置 | 配置作用域、真实占用含历史/临时输出、硬准入/迟滞/取消、维护保留空间及与内存/pending压力交织 |
 | 6 / P0贯穿、P1收口 | 综合T8与规模证据 | 已有局部文件/WAL/创建/明确放弃/GC进程窗口、取消关闭、多代历史和连续微水位证据；它们不证明长期资源边界。最终综合依赖第1—5项真实生产行为 | 持续超维护吞吐、多tablet/多域、长快照及历史占用、组合压力/并发恢复，预声明影响面并冻结后做必要一次综合/规模，不因链接变化机械重复 |
 
-当前独立待确认仅保留各自原问题：merge lease具体使用范围、磁盘按卷/错误边界、软减速算法。未收到答复不推定批准；不重复资源选型，也不以其他局部检查点绕开这些边界。内存/文件数的既定水位仍是待实现合同，不因上述三个问题而被误写为“已完成”。
+2026-12-12最新用户决定：前两项按建议实施，具体为bitmap回调专用merge lease、Base复用原单任务/工作区/Native准入，维护1GiB资格改由真实维护提交识别；磁盘按实际卷共享，容量查询失败明确拒绝相关前台写入。前台软水位减速先不做、以后再议，25ms算法撤出当前施工范围和退出门；现有软水位提前触发后台、硬等待/恢复及原取消/UNKNOWN不变。此前三项确认阻塞已解除；本段覆盖下方相反历史等待记录，确认不冒充实现或验收。内存/磁盘/可选文件数的硬水位及恢复治理仍须实施，不因软减速后置而删除。
 
 本轮静态审计读取 `native_resource_options.h`、`native_resources.cpp::TryAdmitWrite`、`base_maintenance.cpp::Run/RunPending/RunFiles/RunL0`、`storage_domain.hpp::StorageOptions` 与已有准入/配置消费入口。只更新施工队列，无生产/测试改动，不构建或重跑测试；此前 a955b3b01f5、990bfc3ca0b、53252356d92、909ed142a33 的检查点仍保留其明确范围。
 
@@ -657,3 +657,24 @@ python scripts/ci/run_rocksdb_process_recovery.py --duckdb build/yihudb-migratio
 上一轮990bfc3ca0b已推送且树干净。沿已确认原协议复用SeedWalProcess(flush)小pending夹具、AbortStatement恢复普通准入和原SetCatalogRecord：创建并同步登记完整Base，拒绝原私有TryRemoveFile使其保留，成功Abort该维护语句，再同一原事务修改catalog并准备提交。仅扩原WalFault/CheckpointLocalFileSystem与单一process driver，不以两表128MiB大批替代同一持久处置语义。最终业务WAL Append前、成功Sync后两进程点：前者恢复原REJECTED/I非discard/catalog baseline，后者恢复COMMITTED/I明确discard/catalog committed-discard；两个状态都无F发布，原pending/PK/RG/ordinal/Delta/bitmap保留，沿原Reclaim清理有证明文件1/0而不新造abort收据。先普通暂停/释放控制两路成功提交，再实际kill/wait/新进程核对原I、收据、物理哈希集合与数据。泛化现有未发布验证器消费明确discard，不复制新oracle；因此新两点及受该验证器影响的Base四点/创建内部六点需要定向复核，不重跑其余WAL/GC/full存储/CBO。driver新增可选--discard-checkpoints，默认仍原四场景；不增加生产钩子/格式/资源权威。软减速具体算法及原merge lease、磁盘范围三项未决保持，不推定批准。
 
 - [x] 2026-12-12 P0-2/C8明确放弃输出的业务原子批进程控制通过：沿原小pending flush生成完整有登记文件，原私有清理拒绝后Abort维护语句，同一事务SetCatalogRecord并准备提交；最终WAL Append前/成功Sync后真实kill/wait及新进程恢复，分别核实原REJECTED+I非discard+catalog baseline、原COMMITTED+I明确discard+catalog committed-discard，后者收据版本等于原snapshot版本。两路都未发布F，原pending/PK/RG/ordinal/Delta/bitmap保持，原Reclaim仅据可信归属及原收据/明确处置回收1/0。复用同一未发布验证器，受影响Base四点/创建内部六点也通过，共12进程点；普通3项暂停释放控制及独立7项相邻通过、0跳过，115源码/输入/产物冻结不变，见[证据](acceptance/storage_base_discard_process_checkpoint.json)。生产代码/设计未改，driver仅加可选--discard-checkpoints，默认仍原四场景；全flags现26场景不等于本轮跑全矩阵。已完成本原子处置恢复窗口，P0/P1、长期资源与其他组合压力/恢复继续，三项独立未决不推定批准。
+
+## 新目标执行：大RG、自动债务、联合硬治理与综合验收（2026-12-12）
+
+用户要求继续2/3/4/5、加快且不重复，前台软减速继续后置。先完成第2项必要的已授权前置：Base不持bitmap专用merge lease；维护写膨胀按真实core.compaction_options及finished.compactions识别，不接受普通INSERT/手工Base安装伪装。新增NativeResourceOptions维护上限默认1GiB、原128MiB普通子额度保持，沿原公式估算；原固定子账本承接min(估算,普通上限)，超出部分与现有payload扩展合并向原宿主按需计费，不新增固定预留/池。原WBM/IO/gate/UNKNOWN和取消契约保持。
+
+先将既有524288行反例改为真实提交/旧快照/重开GREEN合同，并新增自动Base在bitmap lease占用时仍能落地的运行RED；然后实施Native资格/有界计费和Base租约修正。原“用bitmap lane冻结Base”的测试仅替换该失效前提，保留背压/取消/发现与生命周期断言；连续生产者改为原有延迟注册后台的受控吞吐入口，不造新生产钩子。补原Native入口精确上限/超限、普通写隔离、宿主/WBM拒绝归还与真实WAL；实际依赖闭包构建，直接/相邻验证一次，不因每次链接重复进程矩阵。完成完整大RG持久能力后接创建默认与自动StageNextCompaction消费者，再联合硬治理和必要综合/规模；跨切片复用已证输入与结果，整体目标不缩小。
+
+## 维护准入与bitmap租约分离实现检查点（2026-12-12）
+
+- [x] 两项运行时RED已复现：占用bitmap lease阻塞自动Base落地；完整524288行RG重写准备成功但原128MiB Native膨胀拒绝。现Base沿原节点单任务调度、不持bitmap lease；真实维护提交由compaction_options及非空finished.compactions共同识别，默认维护膨胀1GiB可配置。原128MiB固定子账本承接min(估算,普通额度)，超出部分与pending载荷沿原宿主按需计费，不新增固定预留或资源权威；普通写、WBM/IO、同批sync WAL、UNKNOWN保持。
+- [x] 完整RG重写真实COMMITTED、旧snapshot读取及重开定位/值通过；bitmap lease占用时原自动worker落地成功。维护精确1GiB/超限、普通隔离、宿主和WBM拒绝归还通过。5项定向通过、0跳过、38秒；独立37项Native/维护/取消关闭/真实WAL/SQL相邻通过、0跳过、31秒，实际宿主/扩展/程序闭包构建成功。原用bitmap lease冻结Base的测试改为延迟注册后台；原关闭测试保留等待已提交WAL及写准入断言，bitmap lease为零。见[证据](acceptance/storage_maintenance_admission_checkpoint.json)。
+
+当前队列第1项核心生产修正与定向证据落地；继续第2项创建默认与宽列/目录/多RG边界、第3项自动债务消费者，随后第4/5项联合硬治理及综合规模。未以本检查点关闭整体P0/P1；前台软减速仍后置，无Linux/断电/规模或完整领域验收声明。
+
+格式固定点复核后实际闭包重建成功；仅格式变化对应5项Native/原WBM等待链/后台关闭控制再核对通过，0跳过、1秒，不重复完整RG或连续31秒控制。
+
+## 新RG创建默认切换（2026-12-12，施工）
+
+维护准入51ac144ef64已推送。已观察默认检查和真实新tablet持久头两项运行RED；现只将新创建默认改为524288行/128MiB，原Delta4096、page4MiB及bitmap触发保持。持久head解码继续以磁盘值为准，不迁移已有tablet；旧head golden显式保留65536/64MiB。完整RG重写用例改为实际默认入口，原65536配置回归明确固定旧策略；SQL跨组用例扩到257个2048行事务，继续验证新默认边界两侧的更新/删除重插，避免名称跨组而实际仅一个RG。先定向默认/重开/完整RG/宽目录/bitmap/多RG/字符串及SQL；该默认覆盖全新表，待自动债务等生产机制稳定后按综合影响面一次领域收口，不因该公共头重链重复旧进程矩阵。
+
+- [x] 2026-12-12 新RG创建默认已完成Windows定向检查点：两个运行时RED后，StorageOptions与新head默认切为524288行/128MiB；原持久头继续解码原行/字节策略，已有65536/64MiB与新tablets并存重开通过。原Delta4096/page4MiB/bitmap触发65536和编码格式保持，旧golden显式保留原策略。完整524288行重写改走实际默认，COMMITTED/旧快照/重开通过；目录、bitmap、字符串统计、完整RG打包与原65536配置回归、11个SQL共28项通过、0跳过、16秒。SQL跨组覆盖526336行并在0/524288两侧UPDATE、DELETE/重插核对精确总和。实际宿主/扩展/程序闭包构建成功，见[证据](acceptance/storage_rg_creation_defaults_checkpoint.json)。默认切换不强制重写已有tablet、不变更持久格式；自动债务消费者、联合硬治理及综合规模仍开放，继续推进，不重跑无关进程矩阵。

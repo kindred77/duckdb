@@ -1,0 +1,130 @@
+{
+  "date": "2026-12-12",
+  "base_commit": "b56ef8beee2a08b0ff8408de9f6c9ee8417cf83a",
+  "status": "Maintenance admission and Base/bitmap lease separation implemented; P0/P1 remain active",
+  "build": {
+    "exit_code": 0,
+    "elapsed_seconds": 89.00147089990787
+  },
+  "runs": {
+    "maintenance_admission_red_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_rg_geometry_rewrite]",
+          "[rocks_base_bitmap_lane_progress]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "fc6127a1bb944edc03c9256cd2f2f7c218c38381cd21815d5e266fa31143d008"
+    },
+    "maintenance_admission_green_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_rg_geometry_rewrite]",
+          "[rocks_base_bitmap_lane_progress]",
+          "[rocks_maintenance_native_admission]",
+          "[rocks_base_background_discovery]",
+          "[rocks_pending_continuous_background]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "7113f8578e81d14dbe1bef7947684a230930010f6427867a01c7daae3e43cecf"
+    },
+    "maintenance_admission_adj_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_native_capacity]",
+          "[rocks_pending_native_admission]",
+          "[rocks_native_resources_migration]",
+          "[rocks_native_consumers]",
+          "[rocks_base_background_lane]",
+          "[rocks_base_background_fragmentation]",
+          "[rocks_l0_background]",
+          "[rocks_pending_pressure_hard_background]",
+          "[rocks_compaction]",
+          "[rocks_maintenance_abort]",
+          "[rocks_compaction_selection]",
+          "[rocks_compaction_selection_guards]",
+          "[rocks_base_background_close]",
+          "[rocks_base_background_unknown]",
+          "[rocks_base_fragment_background_unknown]",
+          "[rocks_base_background_io_shutdown]",
+          "[rocks_pending_node_unknown_flush]",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "2c74fb47b1d623df354807bf980030dcde31feb9a287f5db4b589f0505924e19"
+    },
+    "maintenance_admission_format_check_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_maintenance_native_admission]",
+          "[rocks_pending_native_admission]",
+          "[rocks_merge_lane_progress_probe]",
+          "[rocks_base_background_close]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "64bbc25df652a7bc856c208bfd7a47210014fa1b82b472eb4b22f11f627864f4"
+    }
+  },
+  "source_sha256": {
+    "extension/rocksdb/storage/base_maintenance.cpp": "37117b40746323928f442368ab5beba38ba8072dc08d7060afea068a66d0e1e4",
+    "extension/rocksdb/storage/native_resource_options.h": "64ed68c17191115fe3f4f559395201702712aad735bbfded3298c4168c27134f",
+    "extension/rocksdb/storage/native_resources.cpp": "55b51df4e07af272a9d4a408f1cdc173b0d63f1e5a4a8908ed4c4286671deae0",
+    "extension/rocksdb/storage/native_resources.h": "2815a822cac20d8545702e796976fb5b4293480e4595b87654a253ae48ab7e39",
+    "extension/rocksdb/storage/prepared_batch.hpp": "4e4a560e225d1884e0256408f6b8a85a7c26e060c90d9d7b9ed8b2257e007116",
+    "extension/rocksdb/storage/storage_domain.cpp": "7bfee9385aab6bba6c546cdee5be31136db1abb5047440ad286c02202e9a8f20",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "02b3a78f4a177b4a5afc9775e705605a55d3971b76aef282ed748f6d9f0b8a92",
+    "test/rocksdb/test_delta_transaction.cpp": "91f7537e0325796b4ba219e7829cb349279bade269a171d6aeda005138b6c147",
+    "test/rocksdb/test_native_resources.cpp": "da831b3e885737a9dc61e82ba6925bf90394e1e991e24afc1267e3b2847b6626",
+    "test/rocksdb/test_wal_faults.cpp": "9b9464dd4aa1233865481e9e9b7accd22ad279dcedd59aff7c1aaa0078c014aa"
+  },
+  "behavior": [
+    "Base uses original single-task scheduler without holding bitmap merge lease",
+    "Real prepared maintenance only qualifies for configurable 1GiB expansion cap; ordinary 128MiB unchanged",
+    "Existing child ledger charges up to ordinary allowance; excess plus pending payload charges original host on demand",
+    "Original sync WAL, atomicity, WBM, IO and UNKNOWN semantics retained",
+    "Full 524288-row rewrite committed and reopened, old snapshot preserved",
+    "5 direct tests and 37 adjacent/SQL tests passed, zero skips"
+  ],
+  "limits": [
+    "No new RG creation default yet",
+    "Automatic debt worker, combined hard watermarks and scale acceptance outstanding",
+    "No Linux, power-loss, replication, sanitizer or full-domain rerun",
+    "Old background-close assertion now checks retained write admission and zero bitmap leases"
+  ],
+  "final_format_build": {
+    "exit_code": 0,
+    "elapsed_seconds": 88.21286069997586
+  }
+}

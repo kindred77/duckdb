@@ -654,6 +654,64 @@ TEST_CASE("Catalog bitmap merge adapts only valid owned namespaces and preserves
 	REQUIRE_THROWS(domain_detail::BitmapKey(1, 2, 3, uint64_t(UINT32_MAX) + 1));
 }
 
+TEST_CASE("Maintenance expansion preserves ordinary admission and returns host charges on refusal",
+          "[rocks_maintenance_native_admission]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	const auto used = manager.GetUsedMemory();
+	const auto provision = native->stats().reserved_bytes;
+	constexpr uint64_t capacity = 1ULL << 30;
+	constexpr uint64_t ordinary = 128ULL << 20;
+	constexpr uint64_t arena = uint64_t(codec::kColumnFamilyCount) * 2 * (4ULL << 20);
+	constexpr uint64_t encoded = (capacity - arena) / 16;
+	constexpr uint64_t extra = capacity - ordinary;
+	SECTION("exact maintenance limit and ordinary isolation") {
+		auto rejected = native->TryAdmitWrite(encoded, 0);
+		REQUIRE_FALSE(rejected.ok());
+		REQUIRE(rejected.error().code == ErrorCode::kCapacityExceeded);
+		{
+			auto admitted = native->TryAdmitWrite(encoded, 0, 0, NativeWriteKind::Maintenance);
+			REQUIRE(admitted.ok());
+			REQUIRE(manager.GetUsedMemory() == used + extra);
+			REQUIRE(native->stats().write_headroom_in_use_bytes == ordinary);
+			REQUIRE(native->stats().reserved_bytes == provision);
+			auto busy = native->TryAdmitWrite(0, 0);
+			REQUIRE_FALSE(busy.ok());
+			REQUIRE(busy.error().code == ErrorCode::kBackpressure);
+		}
+		auto excessive = native->TryAdmitWrite(encoded + 1, 0, 0, NativeWriteKind::Maintenance);
+		REQUIRE_FALSE(excessive.ok());
+		REQUIRE(excessive.error().code == ErrorCode::kCapacityExceeded);
+	}
+	SECTION("host refusal returns fixed headroom") {
+		struct Restore {
+			BufferManager &manager;
+			idx_t limit;
+			~Restore() {
+				manager.SetMemoryLimit(limit);
+			}
+		} restore {manager, manager.GetMaxMemory()};
+		manager.SetMemoryLimit(used + extra - 1);
+		auto refused = native->TryAdmitWrite(encoded, 0, 0, NativeWriteKind::Maintenance);
+		REQUIRE_FALSE(refused.ok());
+		REQUIRE(refused.error().code == ErrorCode::kBackpressure);
+	}
+	SECTION("WBM refusal returns both charges") {
+		auto wbm = native->write_buffer_manager();
+		const auto fill = 64ULL << 20;
+		wbm->ReserveMem(fill);
+		auto refused = native->TryAdmitWrite(encoded, 0, 0, NativeWriteKind::Maintenance);
+		wbm->ScheduleFreeMem(fill);
+		wbm->FreeMem(fill);
+		REQUIRE_FALSE(refused.ok());
+		REQUIRE(refused.error().code == ErrorCode::kBackpressure);
+	}
+	REQUIRE(manager.GetUsedMemory() == used);
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+	REQUIRE(native->TryAdmitWrite(0, 0).ok());
+}
+
 TEST_CASE("Original native admission owns one host provision and bounded child write leases",
           "[rocks_native_resources_migration]") {
 	DuckDB db(nullptr);
@@ -858,7 +916,7 @@ TEST_CASE("Nonblocking merge admission preserves the original shared lane and ow
 	REQUIRE(manager.GetUsedMemory() == baseline);
 }
 
-TEST_CASE("Background discovery advances past a bounded prefix and cancels while the merge lane is occupied",
+TEST_CASE("Background discovery advances past a bounded prefix independently of the bitmap merge lane",
           "[rocks_base_background_discovery]") {
 	DBConfig config;
 	config.SetOptionByName("threads", Value::BIGINT(1));
@@ -905,8 +963,7 @@ TEST_CASE("Background discovery advances past a bounded prefix and cancels while
 		auto lane = native->AcquireMerge();
 		auto registration = runtime->Register(domain);
 		std::this_thread::sleep_for(std::chrono::milliseconds(1100));
-		REQUIRE(domain->CaptureSnapshot()->BaseFiles(due, 1, 1).empty());
-		// Unregister must not wait for the lane which this caller still holds.
+		// Unregister must not wait for the bitmap lane which this caller still holds.
 		registration.reset();
 		REQUIRE(native->stats().active_merges == 1);
 	}
@@ -1522,6 +1579,50 @@ TEST_CASE("A blocked growing batch makes original background flush young data be
 	REQUIRE(native->stats().active_merges == 0);
 }
 
+TEST_CASE("Base background flush progresses while the bitmap merge lease is occupied",
+          "[rocks_base_bitmap_lane_progress]") {
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB host(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &fs = FileSystem::GetFileSystem(*host.instance);
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	auto domain =
+	    make_shared_ptr<StorageDomain>(fs, manager, TestCreatePath("base-bitmap-lane-progress"), 1, options, backend);
+	const auto table = test_support::Seed(*domain);
+	{
+		auto insert = domain->Begin();
+		insert->BeginStatement();
+		DataChunk row;
+		test_support::Rows(row, manager.GetBufferAllocator(), {{1, 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, row, test_support::BOTH);
+		insert->FinishStatement();
+		REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto lane = native->TryAcquireMerge();
+	REQUIRE(lane);
+	auto runtime = std::make_shared<BaseMaintenance>(*host.instance, native);
+	auto registration = runtime->Register(domain);
+	const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+	while (native->pending_node_bytes() && std::chrono::steady_clock::now() < end) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	const bool progressed = native->pending_node_bytes() == 0;
+	const auto held = native->stats().active_merges;
+	lane.reset();
+	registration.reset();
+	runtime.reset();
+	REQUIRE(progressed);
+	REQUIRE(held == 1);
+	REQUIRE(domain->CaptureSnapshot()->BaseFiles(table, 1, 1).size() == 1);
+	REQUIRE(native->stats().active_merges == 0);
+}
+
 TEST_CASE("Continuous pending producers remain bounded and progress through original background hard backpressure",
           "[rocks_pending_continuous_background]") {
 	const auto node = GENERATE(false, true);
@@ -1549,10 +1650,6 @@ TEST_CASE("Continuous pending producers remain bounded and progress through orig
 	const auto root = TestCreatePath("pending-continuous-" + std::to_string(node));
 	auto domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
 	const auto table = test_support::Seed(*domain);
-	auto blocked = native->TryAcquireMerge();
-	REQUIRE(blocked.has_value());
-	auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
-	auto registration = runtime->Register(domain);
 	std::stop_source stop;
 	std::mutex mutex;
 	std::condition_variable changed;
@@ -1637,7 +1734,8 @@ TEST_CASE("Continuous pending producers remain bounded and progress through orig
 	}
 	REQUIRE(domain->Metrics().write_attempts == attempts);
 	auto old = domain->CaptureSnapshot();
-	blocked.reset();
+	auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
+	auto registration = runtime->Register(domain);
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(50);
 	{
 		std::unique_lock<std::mutex> guard(mutex);

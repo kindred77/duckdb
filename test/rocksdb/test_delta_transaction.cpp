@@ -3470,11 +3470,14 @@ TEST_CASE("Streaming rewrite keeps a large original page atomic under cumulative
 	}
 }
 
-TEST_CASE("Original maintenance rewrites a default 65536 row group", "[rocks_original_maintenance_large]") {
+TEST_CASE("Original maintenance rewrites a configured 65536 row group", "[rocks_original_maintenance_large]") {
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions original;
+	original.rowgroup_max_rows = 65536;
+	original.rowgroup_max_bytes = 64ULL << 20;
 	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("original-default-rewrite"),
-	                     1);
+	                     1, original);
 	const auto table = Seed(domain);
 	for (idx_t start = 0; start < 65536; start += 1024) {
 		auto insert = domain.Begin();
@@ -4117,8 +4120,7 @@ TEST_CASE("Original binary primary keys persist without escaping and reject exce
 	REQUIRE(domain.Metrics().write_attempts == attempts);
 }
 
-TEST_CASE("Original tablet page defaults remain independent of the DuckDB vector size",
-          "[rocks_original_tablet_policy]") {
+TEST_CASE("Approved RG creation defaults preserve original page and Delta geometry", "[rocks_original_tablet_policy]") {
 	StorageOptions options;
 	SECTION("Delta range") {
 		REQUIRE(options.delta_rows_per_range == 4096);
@@ -4126,8 +4128,8 @@ TEST_CASE("Original tablet page defaults remain independent of the DuckDB vector
 	SECTION("column page limit") {
 		REQUIRE(options.base.max_page_bytes == 4ULL * 1024 * 1024);
 	}
-	REQUIRE(options.rowgroup_max_rows == 65536);
-	REQUIRE(options.rowgroup_max_bytes == 64ULL * 1024 * 1024);
+	REQUIRE(options.rowgroup_max_rows == 524288);
+	REQUIRE(options.rowgroup_max_bytes == 128ULL * 1024 * 1024);
 }
 
 TEST_CASE("Original append moves a whole batch when either group limit would be exceeded",
@@ -7068,6 +7070,8 @@ TEST_CASE("Original rewrite restores the previous active group instead of append
 TEST_CASE("Original tablet head codec retains all cursor revision and policy bytes", "[rocks_tablet_head_codec]") {
 	using namespace domain_detail;
 	TabletMetadata head;
+	head.group_max_rows = 65536;
+	head.group_max_bytes = 64ULL << 20;
 	head.next_group_id = 7;
 	head.active_group_id = 3;
 	head.next_row_id = 9;
@@ -7228,6 +7232,37 @@ TEST_CASE("Original tablet counter exhaustion cannot publish new rows or groups"
 	REQUIRE(snapshot->Descriptor().commit_version == before);
 	REQUIRE(snapshot->RowGroups(table, 1).empty());
 	REQUIRE_FALSE(snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(1))));
+}
+
+TEST_CASE("New RG defaults apply to new tablets while old persisted geometry survives reopen",
+          "[rocks_rg_creation_defaults]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("rg-creation-defaults");
+	TableId old_table;
+	{
+		StorageOptions original;
+		original.rowgroup_max_rows = 65536;
+		original.rowgroup_max_bytes = 64ULL << 20;
+		StorageDomain domain(fs, manager, root, 1, original);
+		old_table = Seed(domain);
+	}
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		const auto new_table = Seed(domain);
+		auto view = domain.CaptureSnapshot();
+		const auto old_head = view->TabletHead(old_table, 1);
+		const auto new_head = view->TabletHead(new_table, 1);
+		REQUIRE(old_head.group_max_rows == 65536);
+		REQUIRE(old_head.group_max_bytes == 64ULL << 20);
+		REQUIRE(new_head.group_max_rows == 524288);
+		REQUIRE(new_head.group_max_bytes == 128ULL << 20);
+		REQUIRE(old_head.delta_page_rows == new_head.delta_page_rows);
+		REQUIRE(new_head.delta_page_rows == 4096);
+		REQUIRE(old_head.bitmap_merge_max_bytes == new_head.bitmap_merge_max_bytes);
+		REQUIRE(new_head.bitmap_merge_max_bytes == 65536);
+	}
 }
 
 TEST_CASE("Original tablet head survives reopen and continues its active group with persisted limits",
@@ -9216,15 +9251,15 @@ TEST_CASE("Base flush and L0 relocation close at the existing directory budget b
 	}
 }
 
-TEST_CASE("Configured524288 row RG remains intact when original Native capacity refuses its complete PK rewrite",
+TEST_CASE("Default524288 row RG rewrites atomically and survives reopening within maintenance admission",
           "[rocks_rg_geometry_rewrite]") {
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
 	StorageOptions options;
-	options.rowgroup_max_rows = 524288;
-	options.rowgroup_max_bytes = 128ULL << 20;
-	StorageDomain domain(fs, manager, TestCreatePath("rg-geometry-rewrite"), 1, options);
+	const auto root = TestCreatePath("rg-geometry-rewrite");
+	auto domain_owner = make_uniq<StorageDomain>(fs, manager, root, 1, options);
+	auto &domain = *domain_owner;
 	const auto table = Seed(domain);
 	for (idx_t first = 0; first < 524288; first += 8192) {
 		auto insert = domain.Begin();
@@ -9246,7 +9281,8 @@ TEST_CASE("Configured524288 row RG remains intact when original Native capacity 
 	}
 	REQUIRE(domain.CaptureSnapshot()->RowGroup(table, 1, 1).row_count == 524288);
 	FlushBase(domain, table, 1, 1);
-	const auto original = domain.CaptureSnapshot()->BaseFiles(table, 1, 1).at(0);
+	auto old = domain.CaptureSnapshot();
+	const auto original = old->BaseFiles(table, 1, 1).at(0);
 	auto rewrite = domain.Begin();
 	rewrite->BeginStatement();
 	const auto stats = rewrite->StageCompaction(table, 1, 1, CompactionOptions {CompactionMode::kRewriteRows});
@@ -9257,19 +9293,33 @@ TEST_CASE("Configured524288 row RG remains intact when original Native capacity 
 	CAPTURE(metrics.mutation_count, metrics.serialized_bytes, metrics.native_buffer_capacity, metrics.reserved_bytes);
 	REQUIRE(metrics.mutation_count >= 524288);
 	REQUIRE(metrics.serialized_bytes <= CompactionOptions {}.max_write_batch_bytes);
-	const auto attempts = domain.Metrics().write_attempts;
-	REQUIRE_THROWS_MATCHES(rewrite->Commit(*prepared), std::exception,
-	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("write capacity exceeded")));
+	const auto outcome = rewrite->Commit(*prepared);
+	REQUIRE(outcome.state == CommitState::COMMITTED);
 	REQUIRE_FALSE(domain.NeedsRecovery());
-	REQUIRE(domain.Metrics().write_attempts == attempts);
 	prepared.reset();
-	rewrite->Rollback();
 	rewrite.reset();
 	auto current = domain.CaptureSnapshot();
-	REQUIRE(current->BaseFiles(table, 1, 1).at(0) == original);
+	const auto group = current->Lookup(table, 1, EncodePrimaryKey(int64_t(524287)))->location.row_group_id;
+	REQUIRE(group != 1);
 	REQUIRE(current->RowGroups(table, 1).size() == 1);
-	REQUIRE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(524287)))->location.row_group_id == 1);
-	REQUIRE(current->Read(table, 1, 1, 524287, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 524287);
+	REQUIRE(current->RowGroup(table, 1, group).row_count == 524288);
+	REQUIRE(current->BaseFiles(table, 1, group).at(0).object_id != original.object_id);
+	REQUIRE(current->Read(table, 1, group, 524287, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 524287);
+	REQUIRE(old->BaseFiles(table, 1, 1).at(0) == original);
+	REQUIRE(old->Read(table, 1, 1, 524287, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 524287);
+	current.reset();
+	old.reset();
+	domain_owner.reset();
+	StorageDomain reopened(fs, manager, root, 1, options);
+	REQUIRE(reopened.ResolveCommit(outcome.transaction_id).state == CommitState::COMMITTED);
+	const auto restored = reopened.CaptureSnapshot();
+	REQUIRE(restored->RowGroup(table, 1, group).row_count == 524288);
+	for (int64_t key : {0, 262144, 524287}) {
+		const auto row = restored->Lookup(table, 1, EncodePrimaryKey(key))->location;
+		REQUIRE(row.row_group_id == group);
+		REQUIRE(row.ordinal == idx_t(key));
+		REQUIRE(restored->Read(table, 1, group, row.ordinal, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == key);
+	}
 }
 
 TEST_CASE("Bounded original RG compaction selection skips clean groups and freezes the pass end",

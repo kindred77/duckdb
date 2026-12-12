@@ -7,6 +7,7 @@ struct NativeResourceOptions {
   std::uint64_t write_buffer_bytes = 64ULL << 20;  // soft flush/stall threshold
   std::uint64_t write_headroom_bytes =
       128ULL << 20;  // admitted native-write expansion (aggregate in concurrent mode)
+  std::uint64_t maintenance_write_headroom_bytes = 1ULL << 30; // on-demand host expansion cap
   std::uint64_t iterator_reserved_bytes = 16ULL
                                           << 20;  // estimate, not hard byte cap
   std::uint32_t max_iterators = 64;

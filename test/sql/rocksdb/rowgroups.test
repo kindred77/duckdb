@@ -12,7 +12,7 @@ ATTACH '{TEST_DIR}/rocks_rowgroups' AS r (TYPE rocksdb)
 statement ok
 CREATE TABLE r.main.t(k BIGINT PRIMARY KEY, v BIGINT)
 
-loop i 0 33
+loop i 0 257
 
 statement ok
 INSERT INTO r.main.t SELECT k, k FROM range(${i} * 2048, (${i} + 1) * 2048) x(k)
@@ -22,27 +22,27 @@ endloop
 query III
 SELECT count(*), count(DISTINCT k), sum(v) FROM r.main.t
 ----
-67584	67584	2283764736
+526336	526336	138514529280
 
 statement ok
-UPDATE r.main.t SET v = -1 WHERE k IN (0, 65536)
+UPDATE r.main.t SET v = -1 WHERE k IN (0, 524288)
 
 query II rowsort
-SELECT k, v FROM r.main.t WHERE k IN (0, 65536)
+SELECT k, v FROM r.main.t WHERE k IN (0, 524288)
 ----
 0	-1
-65536	-1
+524288	-1
 
 statement ok
-DELETE FROM r.main.t WHERE k IN (0, 65536)
+DELETE FROM r.main.t WHERE k IN (0, 524288)
 
 statement ok
-INSERT INTO r.main.t VALUES (0, 100), (65536, 200)
+INSERT INTO r.main.t VALUES (0, 100), (524288, 200)
 
 query III
 SELECT count(*), count(DISTINCT k), sum(v) FROM r.main.t
 ----
-67584	67584	2283699500
+526336	526336	138514005292
 
 statement ok
 DETACH r

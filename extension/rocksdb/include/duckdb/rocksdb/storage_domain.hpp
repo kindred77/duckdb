@@ -55,8 +55,8 @@ struct StorageOptions {
 	idx_t max_metadata_bytes = 4 * 1024 * 1024;
 	idx_t max_private_base_bytes = 256 * 1024 * 1024;
 	uint32_t delta_rows_per_range = 4096;
-	idx_t rowgroup_max_rows = 65536;
-	uint64_t rowgroup_max_bytes = 64ULL * 1024 * 1024;
+	idx_t rowgroup_max_rows = 524288;
+	uint64_t rowgroup_max_bytes = 128ULL * 1024 * 1024;
 	uint32_t id_reservation_size = 1024;
 	// Creation defaults; each tablet retains its persisted merge policy on reopen.
 	uint32_t bitmap_merge_max_operands = 32;
@@ -106,8 +106,8 @@ struct TabletMetadata {
 	uint32_t active_group_id = 0;
 	uint64_t next_row_id = 0;
 	uint64_t publication_revision = 0;
-	uint32_t group_max_rows = 65536;
-	uint64_t group_max_bytes = 64ULL * 1024 * 1024;
+	uint32_t group_max_rows = 524288;
+	uint64_t group_max_bytes = 128ULL * 1024 * 1024;
 	uint64_t page_max_bytes = 4ULL * 1024 * 1024;
 	uint32_t bitmap_merge_max_operands = 32;
 	uint64_t bitmap_merge_max_bytes = 65536;
