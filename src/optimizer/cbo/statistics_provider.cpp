@@ -500,6 +500,13 @@ shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::CreateSnaps
 	    version, group, view, snapshot_budget, memo.GetLogicalPropertiesVersion(group), std::move(dependencies));
 }
 
+void NativeStatisticsProvider::ValidateSession(const ClientContext &expected_context, const Memo &expected_memo,
+                                               const SearchBudget &expected_budget) const {
+	if (&expected_context != &context || &expected_memo != &memo || &expected_budget != &budget) {
+		throw InvalidInputException("Native statistics provider belongs to another CBO session");
+	}
+}
+
 StatisticsVersion NativeStatisticsProvider::GetVersion() {
 	CheckCurrent();
 	return version;

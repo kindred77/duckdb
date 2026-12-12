@@ -62,7 +62,7 @@ void RegisterNativePartitionedExecutionRules(NativeRuleRegistry &registry) {
 			    source.Cast<LogicalAggregate>().preserve_input_order) {
 				return;
 			}
-			NativeStatisticsProvider statistics(context.optimizer.context, context.memo, context.budget);
+			auto &statistics = context.GetStatistics();
 			auto fragment = NativeRuleFragment::CopyBinding(
 			    context.memo, binding, context.budget, context.optimizer.binder, 64, 64, false,
 			    [&](const MemoBinding &node, unique_ptr<LogicalOperator> &logical, const vector<idx_t> &) {
