@@ -185,6 +185,39 @@
     "l1_count_diagnose.log.gz": "3d24d98f65e3ff789689fc3a309eacf61f8ca55d6a20b456989e8e1e04c3cede",
     "l1_count_final.log.gz": "7e1098ef9b4cc8eaf0d02a6dc4a345035abbf05705b7f8a1270443940d22c93b",
     "l1_count_metadata_guard.log.gz": "48032dd3bc565f1dceab022b272f82b1fd5d05a4391e7781d884266df5f710d7",
-    "l1_count_window.log.gz": "307b600f7551cff17bd471ad09a210663f0cc1a1cc35849c85b9ef225af7e8d9"
-  }
+    "l1_count_remote.log.gz": "003a833e6611aff2f90dfdf566335914e905be3d454e47dc4ac417725a630704",
+    "l1_count_window.log.gz": "307b600f7551cff17bd471ad09a210663f0cc1a1cc35849c85b9ef225af7e8d9",
+    "remote_hashes.json.gz": "f36e8f25482ca96d4ff9cac5badcd9042e2aecde37dcee2a3788c4ea66a79a5a"
+  },
+  "remote_integration": {
+    "remote": "9b80d010d1c",
+    "merge": "e81a2df90b1369481140cc29a1064b2d723fb287",
+    "review": "CBO reused statistics version/group identity validation in search_engine.cpp with matching CBO test/docs; no storage or AGENTS intersection",
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 114.20474840002134
+    },
+    "test": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "90",
+        "--fail-require-skip",
+        "test/sql/rocksdb/*.test"
+      ],
+      "exit_code": 0
+    },
+    "passed": 11,
+    "failed": 0,
+    "skipped": 0,
+    "seconds": 12,
+    "frozen_inputs": 154,
+    "unchanged": true,
+    "direct_count_case": "Retained original run epoch; no storage production change from this CBO integration"
+  },
+  "dependency_check": "Actual Ninja deps for base_maintenance.cpp.obj include node_base_policy.hpp and compaction.hpp; native test object includes compaction.hpp",
+  "documentation_correction": "PowerShell pipe encoding corrupted new Chinese paragraphs in first local commit; repaired full new section and current queue as UTF-8 before push; code/tests unaffected"
 }

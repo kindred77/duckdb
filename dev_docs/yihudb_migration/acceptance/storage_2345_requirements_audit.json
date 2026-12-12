@@ -464,6 +464,7 @@
   },
   "l1_count_resolution": {
     "state": "user approved and implemented; two automatic256RG controls and original4096RG snapshot metadata refusal verified",
-    "evidence": "storage_l1_group_budget_checkpoint.json"
+    "evidence": "storage_l1_group_budget_checkpoint.json",
+    "remote_integration": "11 SQL pass after e81a2df90b1; storage production unchanged; see checkpoint"
   }
 }
