@@ -4836,3 +4836,109 @@ TEST_CASE("Source fact admission drops synopsis before layout at the original sh
 		REQUIRE(replay.LiveObservations() == 0);
 	}
 }
+
+TEST_CASE("Archived known unknown and absent source requests never invoke supplied live providers",
+          "[rocks_planning_archive_provider_isolation]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB host(nullptr, &config);
+	Connection connection(host);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection, "SET debug_enable_cbo=true");
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("archive-provider-isolation")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY,value BIGINT)");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES(1,10),(2,20),(3,30)");
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &storage = catalog.TransactionFor(*connection.context).Storage();
+	const auto table = *storage.CatalogName(*storage.CatalogName(0, "main"), "t");
+	connection.Rollback();
+	catalog.Domain()->Analyze(table, 1);
+	const auto query = "SELECT id,value FROM rocks.main.t WHERE value>=20 ORDER BY id";
+	PlanningFactsArchive archive;
+	string captured_plan;
+	{
+		PlanningFactsScope capture(*connection.context, PlanningFactsMode::Capture);
+		REQUIRE(RunQuery(connection, query)->RowCount() == 2);
+		captured_plan = RunQuery(connection, "EXPLAIN " + string(query))->Collection().GetValue(1, 0).ToString();
+		archive = capture.Export();
+		REQUIRE(archive.Complete());
+		REQUIRE(archive.Records().size() == 1);
+		REQUIRE(archive.Records()[0].visible_rows == 3);
+		REQUIRE(archive.Records()[0].columns);
+		REQUIRE(archive.Records()[0].layouts);
+	}
+	idx_t calls = 0;
+	const auto rows = [&]() -> std::optional<idx_t> {
+		++calls;
+		throw InvalidInputException("Live row provider is blocked");
+	};
+	const auto columns = [&]() -> std::optional<AnalyzedStatistics> {
+		++calls;
+		throw InvalidInputException("Live column provider is blocked");
+	};
+	const auto layouts = [&]() -> std::optional<vector<TabletStats>> {
+		++calls;
+		throw InvalidInputException("Live layout provider is blocked");
+	};
+	REQUIRE_THROWS_MATCHES(
+	    rows(), std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Live row provider is blocked")));
+	REQUIRE_THROWS_MATCHES(
+	    columns(), std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Live column provider is blocked")));
+	REQUIRE_THROWS_MATCHES(
+	    layouts(), std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Live layout provider is blocked")));
+	REQUIRE(calls == 3);
+	calls = 0;
+	std::optional<AnalyzedStatistics> retained_columns;
+	std::optional<vector<TabletStats>> retained_layouts;
+	for (idx_t kind = 0; kind < 3; ++kind) {
+		INFO("archive request kind " << kind);
+		auto records = archive.Records();
+		if (kind) {
+			auto &record = records[0];
+			record.visible_rows.reset();
+			record.columns.reset();
+			record.layouts.reset();
+			record.cardinality_captured = record.columns_captured = record.layouts_captured = kind == 1;
+		}
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		replay.LoadArchive(records);
+		auto state = PlanningFactsState::Current(*connection.context);
+		if (kind == 2) {
+			REQUIRE_THROWS_WITH(state->Rows(0, rows), Catch::Matchers::Contains("Missing archived cardinality"));
+			REQUIRE_THROWS_WITH(state->Columns(0, columns, state),
+			                    Catch::Matchers::Contains("Missing archived column"));
+			REQUIRE_THROWS_WITH(state->Layouts(0, layouts, state),
+			                    Catch::Matchers::Contains("Missing archived scan layout"));
+			REQUIRE(connection.Query(query)->HasError());
+		} else {
+			const auto count = state->Rows(0, rows);
+			auto values = state->Columns(0, columns, state);
+			auto pages = state->Layouts(0, layouts, state);
+			REQUIRE(bool(count) == (kind == 0));
+			REQUIRE(bool(values) == (kind == 0));
+			REQUIRE(bool(pages) == (kind == 0));
+			if (!kind) {
+				REQUIRE(*count == 3);
+				retained_columns = std::move(values);
+				retained_layouts = std::move(pages);
+				REQUIRE(RunQuery(connection, "EXPLAIN " + string(query))->Collection().GetValue(1, 0).ToString() ==
+				        captured_plan);
+			}
+			auto result = RunQuery(connection, query);
+			REQUIRE(result->RowCount() == 2);
+			REQUIRE(result->Collection().GetValue(1, 1).GetValue<int64_t>() == 30);
+		}
+		REQUIRE(calls == 0);
+		REQUIRE(replay.LiveObservations() == 0);
+	}
+	archive = PlanningFactsArchive();
+	REQUIRE(retained_columns->columns[1].minimum->GetValue<int64_t>() == 10);
+	REQUIRE(retained_layouts->front().row_count == 3);
+	REQUIRE_FALSE(retained_layouts->front().base_layout->pages.empty());
+}

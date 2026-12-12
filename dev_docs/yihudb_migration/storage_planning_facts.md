@@ -1,6 +1,6 @@
 # 原规划事实与列统计迁移核对及实施顺序
 
-2026-12-13当前核对：Native scan 的列统计消费者已在 rocks_scan.cpp::GetColumnStatistics 接入，test_catalog_scan.cpp::rocks_scan_analyzed_statistics 已覆盖 SQL 列顺序、未知失效及两种规划入口；下方早期“消费者未接”不再作为待办。原显式 Analyze API 的并发/取消/WAL故障合同已补验，见文末。本次只迁移原功能：原 translator 生产源码没有 SQL ANALYZE 入口，新增 SQL 命令不作为迁移退出门；有界typed归档/原子导入和纯归档真实消费者已恢复；完整C4仍须按文末差项完成原合同逐项退出复核。
+2026-12-13当前核对：Native scan 的列统计消费者已在 rocks_scan.cpp::GetColumnStatistics 接入，test_catalog_scan.cpp::rocks_scan_analyzed_statistics 已覆盖 SQL 列顺序、未知失效及两种规划入口；下方早期“消费者未接”不再作为待办。原显式 Analyze API 的并发/取消/WAL故障合同已补验，见文末。本次只迁移原功能：原 translator 生产源码没有 SQL ANALYZE 入口，新增 SQL 命令不作为迁移退出门；有界typed归档/原子导入和纯归档真实消费者已恢复；原facts步骤4/5/6当前Windows退出复核已完成，见文末映射与证据；完整迁移及S6/S7仍按主文档推进。
 
 > 执行方式：按 executing-plans 在当前分支逐项实施；不启动子代理、不另建工作树。本文属于当前迁移专项。
 
@@ -31,9 +31,9 @@
 1. [x] 当前Windows切片已验证分析累积与持久 codec，见[证据](acceptance/storage_original_analyzed_statistics_checkpoint.json)。原实施要求：先在现有 Rocks Catch bundle 写原合同反例，再用 Native Vector 迭代器读取 DataChunk；复用原 codec/校验、宿主预留和现有持久元数据入口。候选文件为 `storage/column_statistics.*`、公开存储统计头及 `test/rocksdb` 现有注册，不搬旧 ColumnBatch 执行表示。验证 NULL/空表、四类当前支持类型、长字符串、NaN/正负零、精确 NDV 及耗尽未知、错误输入和损坏记录。
 2. [x] 显式 Analyze/GetColumnStatistics 存储API及本轮发布边界通过：pending/Base两种输入的WAL故障、旧快照/owner、同表和其他表冲突、读中取消、Native拒绝和私有overlay均有实际控制。新增SQL入口非原工程功能，不列为本轮退出门。原实施要求：复用当前 cursor、snapshot、事务 writer gate 和原子提交域，先验证有界扫描/取消/并发写冲突、发布失败不安装、旧快照及重开、新鲜度失效；不得按 chunk 发布。原生 `plan_vacuum.cpp`/`physical_vacuum.cpp` 只支持DuckDB表；本轮不为新增SQL入口改通用执行器。
 3. [x] 原Native列统计消费者已接入并核对：rocks_scan.statistics按绑定view消费，传统StatisticsPropagator与CBO NativeStatisticsProvider均调用同一回调；原SQL列顺序、copy owner、旧/新鲜度及默认/CBO查询控制通过。此项不代表完整facts归档或成本比较关闭。原实施要求：优先 `TableFunction.statistics/statistics_extended`，使用同一 RocksScanBind view 与不可变 owner；复用 Native BaseStatistics、NumericStats/StringStats/DistinctStatistics 及现有 CBO StatisticsProvider，准确表示 NDV 精确/未知和边界可信度。验证真实 SQL 与默认/CBO 计划，不以手工注入统计或读取 wrapper 测试冒充接线完成。
-4. [ ] 恢复规划事实归档。先核对 Native StatisticsProvider 已有 BaseStatistics BinarySerializer 快照元数据、TableFunction serialize/deserialize 与逻辑计划序列化的实际边界。共享owned载体/原子导入/真实消费及身份/batch/early证明已有文末证据；原Live源事实特殊保留、源synopsis优先降级和标量数组准入口径已有文末证据；退出前补最终producer→consumer逐项映射，禁止造只供测试调用的Rocks私有重放器。已注册普通候选保留，不改变成本常数或另建优化器。
-5. [ ] 验证归档真实消费。捕获后移除/阻断实时统计 provider，Archive 仍得到同一可用/未知事实与候选；改变环境策略不能重新观察。缺键、schema/revision/snapshot/列依赖不匹配、超限、损坏/重复/乱序页、未知版本须拒绝。不同查询参数/CTE/额外 early 依赖不得错误共享；H=1 验证不冒充分布式验收。
-6. [ ] 每切片删除被替换的重复实现/构建注册及失效测试，保留有效反例；补源码到消费者映射及定向证据，英文 commit 并正常 push。完整回归必须按实际影响面提前限定；此审计不授权全库、sanitizer 或性能长跑。
+4. [x] 当前Windows原规划事实归档及producer→consumer退出映射完成，见文末。原实施要求：恢复规划事实归档。先核对 Native StatisticsProvider 已有 BaseStatistics BinarySerializer 快照元数据、TableFunction serialize/deserialize 与逻辑计划序列化的实际边界。共享owned载体/原子导入/真实消费及身份/batch/early证明已有文末证据；原Live源事实特殊保留、源synopsis优先降级和标量数组准入口径已有文末证据；退出前补最终producer→consumer逐项映射，禁止造只供测试调用的Rocks私有重放器。已注册普通候选保留，不改变成本常数或另建优化器。
+5. [x] 当前Windows归档真实消费、无provider控制和实际Native计划一致性已验证，见文末。原实施要求：验证归档真实消费。捕获后移除/阻断实时统计 provider，Archive 仍得到同一可用/未知事实与候选；改变环境策略不能重新观察。缺键、schema/revision/snapshot/列依赖不匹配、超限、损坏/重复/乱序页、未知版本须拒绝。不同查询参数/CTE/额外 early 依赖不得错误共享；H=1 验证不冒充分布式验收。
+6. [x] 本facts切片的映射、已替换路径删除、定向证据及分批提交push已完成；不代替全专项C8审计。原实施要求：每切片删除被替换的重复实现/构建注册及失效测试，保留有效反例；补源码到消费者映射及定向证据，英文 commit 并正常 push。完整回归必须按实际影响面提前限定；此审计不授权全库、sanitizer 或性能长跑。
 
 原统计先恢复到可供 Native 捕获的真实源，再恢复完整事实归档，避免先建立没有生产者的归档框架。其余 C3/C5–C8、S6/S7 仍按[主文档](主跟踪文档.md)推进，本核对不关闭 C4。
 
@@ -157,3 +157,22 @@ schema列/tablet ID、batch容量和additional-early标量数组恢复原payload
 [本轮证据](acceptance/storage_planning_scalar_entries_checkpoint.json)：五项定向通过、0跳过、5秒；同一注册测试含上述两种真实布局形态，Capture/Archive普通/过滤work、未知状态、SQL行数一致且Archive实时观察为0。178项冻结保持，实际目标闭包及改动行格式/diff检查通过。首次generator共用目录导致重复建表属于夹具失败，改为独立路径后才确认目标RED。与前轮七项分纪元保留、不叠加计数。
 
 原Live特殊源保留、synopsis/layout降级和本次标量准入口径已恢复。下一步仅对照原producer→consumer逐项整理退出映射及尚缺的实际控制，再决定C4步骤4/5/6能否关闭；不重新开发已验证的归档框架，不重复容量/恢复/CBO长测。其他迁移任务仍按主施工队列，设计边界不变。
+
+### 原facts生产者到消费者退出映射（2026-12-13，当前Windows）
+
+原步骤4/5/6已逐项核对，不再循环列为待开发归档框架。[逐项源码/证据映射](acceptance/storage_planning_consumer_exit_checkpoint.json)包含以下链路：
+
+| 原合同 | 当前生产者 → 实际消费者 | 行为证据 |
+| --- | --- | --- |
+| 身份、schema/属性映射、batch/过滤策略 | Native DB identity+固定snapshot → BindSource → 真实扫描绑定及冻结staged Bind | identity/batch/early检查点；同源重开、物理PK最后排列及当前新绑定反例 |
+| query-wide early上界 | 既有post_bind与scan/可达CTE collector → owned依赖 → 普通/staged共同消费及Bind核验 | early检查点七形态、计算未知、unused CTE、关闭optimizer及错误新绑定 |
+| Base/Delta/visible/synopsis | 原GetStats → 同一源记录 → ScanWorkState索引 → 原Estimate → Native physical_candidate | layout检查点九项work、真实SQL和降级/未知控制 |
+| 列统计与行数 | 原Analyze原子发布/GetColumnStatistics、GetStats → Rows/Columns → 原生StatisticsPropagator及CBO NativeStatisticsProvider | analyzed/publication/scope检查点；没有新增SQL ANALYZE |
+| 模式、导入和原配额 | 同一PlanningFactsScope/State → 校验计量后swap、作用域预编译重绑定 → 所有生产回调 | Live特殊保留、一次导入/失败原子性、已知/未知/缺失区分、共享预算及先synopsis后layout降级 |
+| 原规划消费与owner | 真实CBO查询/EXPLAIN → 已导入事实 → Native计划/普通及staged成本；返回spans持事实owner | 新provider隔离控制、相同EXPLAIN/SQL值、作用域及archive销毁后返回列/页仍有效 |
+
+新增`rocks_planning_archive_provider_isolation`将真实Rows/Columns/Layouts所接收的三个实时回调设为调用即抛错；先直接调用确认三个拒绝有效，再验证归档known/unknown/missing均不调用。已知归档得到逐字相同的真实CBO EXPLAIN，unknown保留正确SQL结果，missing明确拒绝，实时观察均0。该拒绝回调是在实际共享facts方法边界供应，并非对SQL执行物理FS/RocksDB做故障注入；实际SQL调用链另以源码与0观察控制核对，不能混称二者。
+
+本轮仅新增测试和退出映射，生产源码/成本常数/资源/格式不变，编译修正只涉及本仓库异常匹配宏。最终三项通过、0跳过、1秒，178项输入/产物冻结保持，测试bundle/repo构建及改动行格式/diff检查通过。旧各检查点保留原源码纪元，不相加冒称一次全绿；无新全域、规模、恢复或其他平台结论。CMake只注册一份facts实现，临时RequireLayout路径已在原layout切片删除，无新私有重放器、SQL入口或整执行计划序列化要求。
+
+接下来转原C3批量/选择性读取消费者与C7类型/临时目标/收据审计，按已完成证据排除重复任务；C5/C6及S6/S7仍依主队列，不以本次facts退出代替总体迁移验收。
