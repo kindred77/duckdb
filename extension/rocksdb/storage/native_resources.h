@@ -25,6 +25,10 @@ inline constexpr bool kShareNativeTableFactory = true;
 // Exact false restores the original borrowed/default Env and mutable pools.
 inline constexpr bool kUseFixedNodeBackgroundEnv = true;
 enum class NativeWriteKind { Ordinary, Maintenance };
+struct NativeWriteExpansion {
+	std::uint64_t fixed_bytes;
+	std::uint64_t host_bytes;
+};
 struct NativeResourceStats {
     std::uint64_t reserved_bytes = 0, cache_usage_bytes = 0,
                   memtable_usage_bytes = 0;
@@ -67,6 +71,16 @@ class NativeResources : public std::enable_shared_from_this<NativeResources> {
 	}
 	std::uint64_t pending_node_bytes() const;
 	bool PendingNodeStalled() const;
+	Result<NativeWriteExpansion> EstimateWrite(std::uint64_t bytes, std::uint64_t records,
+	                                           std::uint64_t payload_bytes = 0,
+	                                           NativeWriteKind kind = NativeWriteKind::Ordinary) const;
+	bool MemoryWriteMustWait(std::uint64_t used, std::uint64_t capacity, std::uint64_t additional = 0);
+	bool MemoryPressure(std::uint64_t used, std::uint64_t capacity);
+	bool MemoryCanRecover(std::uint64_t retained, std::uint64_t capacity, std::uint64_t additional) const;
+	std::uint64_t provisioned_bytes() const {
+		return reservation_.bytes();
+	}
+
 	class PendingAccount {
 	public:
 		PendingAccount(std::shared_ptr<NativeResources> owner, std::uint64_t bytes);
@@ -173,6 +187,7 @@ private:
 	mutable std::mutex pending_mutex_;
 	std::uint64_t pending_bytes_ = 0;
 	bool pending_stalled_ = false;
+	bool memory_stalled_ = false;
 	std::atomic<std::uint64_t> write_gate_refusals_ {0}, write_buffer_refusals_ {0};
 	std::mutex merge_mutex_;
 	std::condition_variable merge_available_;

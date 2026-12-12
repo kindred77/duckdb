@@ -741,6 +741,47 @@ unique_ptr<L0BaseCompactionCursor> StorageSnapshot::OpenL0BaseCompactionScan(con
 	return unique_ptr<L0BaseCompactionCursor>(
 	    new L0BaseCompactionCursor(make_uniq<L0BaseCompactionCursor::State>(*this, options, table, tablet)));
 }
+struct RowGroupCompactionCursor::State {
+	State(const StorageSnapshot &view, const ReadRequestOptions &options,
+	      const std::optional<RowGroupCompactionCandidate> &after) {
+		const auto core = view.state->core;
+		auto range = CatalogDomainRange(KeyDomain::ROW_GROUP_INDEX, core->domain->catalog);
+		if (after) {
+			range.lower =
+			    RowGroupKey(core->domain->catalog, after->table_id, after->tablet_id, after->row_group_id + 1);
+		}
+		scan = make_uniq<DiscoveryScan>(core, options, std::move(range));
+	}
+	unique_ptr<DiscoveryScan> scan;
+};
+RowGroupCompactionCursor::RowGroupCompactionCursor(unique_ptr<State> state) : state(std::move(state)) {
+}
+RowGroupCompactionCursor::~RowGroupCompactionCursor() = default;
+std::optional<RowGroupCompactionCandidate> RowGroupCompactionCursor::Next() {
+	return state->scan->NextKey<RowGroupCompactionCandidate>([](const SnapshotCore &core, std::string_view key) {
+		Require(key.size() == STORAGE_NAMESPACE_BYTES + 8, "Invalid compaction discovery key size");
+		const auto scope = DecodeNamespace(key.substr(0, STORAGE_NAMESPACE_BYTES));
+		const auto group = ReadNumber(key.substr(STORAGE_NAMESPACE_BYTES));
+		Require(scope.domain == KeyDomain::ROW_GROUP_INDEX && scope.catalog_id == core.domain->catalog && group > 0 &&
+		            group < UINT32_MAX,
+		        "Invalid compaction discovery identity");
+		return RowGroupCompactionCandidate {scope.table_id, scope.tablet_id, group};
+	});
+}
+unique_ptr<RowGroupCompactionCursor>
+StorageSnapshot::OpenRowGroupCompactionScan(const ReadRequestOptions &options,
+                                            std::optional<RowGroupCompactionCandidate> after) const {
+	CheckDiscoveryOptions(options);
+	Require(!state->overlay, "Compaction discovery requires a committed snapshot");
+	if (after) {
+		CheckL0Scope(after->table_id, after->tablet_id);
+		Require(after->row_group_id > 0 && after->row_group_id < UINT32_MAX,
+		        "Invalid compaction discovery continuation");
+	}
+	return unique_ptr<RowGroupCompactionCursor>(
+	    new RowGroupCompactionCursor(make_uniq<RowGroupCompactionCursor::State>(*this, options, after)));
+}
+
 unique_ptr<BaseFileRowGroupCursor> StorageSnapshot::OpenBaseFileRowGroups(const BaseFileRef &reference, TabletId tablet,
                                                                           const ReadRequestOptions &options) const {
 	return OpenBaseFileRowGroups(reference, tablet, options, UINT64_MAX);
@@ -3034,6 +3075,13 @@ BaseFlushStats StorageTransaction::StageFragmentedBaseRelocation(const BaseFileR
 	}
 }
 
+namespace {
+class MemoryPublicationPressure : public TransactionException {
+public:
+	MemoryPublicationPressure() : TransactionException("Storage memory hard watermark reached before WAL") {
+	}
+};
+} // namespace
 CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_token stop_token,
                                          const std::function<void()> &interrupt_check) {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
@@ -3050,6 +3098,10 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 		core.closed = true;
 		return CommitOutcome {CommitState::REJECTED, core.id, 0};
 	};
+	const bool maintenance = core.compaction_options && !core.finished.compactions.empty();
+	const auto retained = maintenance ? 0
+	                                  : Add(Add(core.RetainedMemoryBytes(), item.buffer->bytes, UINT64_MAX),
+	                                        item.metadata->bytes, UINT64_MAX);
 	SnapshotDescriptor current {};
 	uint64_t pending_before = 0, pending_bytes = 0;
 	while (true) {
@@ -3095,67 +3147,90 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 			            pending_bytes - pending_before < domain.native_resources->pending_node_hard_bytes(),
 			        "One node pending payload reaches its hard limit");
 		}
-		if (!domain.PendingWriteMustWait(item.batch->PendingGrowths()) &&
+		auto expansion = domain.native_resources->EstimateWrite(
+		    item.batch->GetDataSize(), item.batch->Count(), item.batch->PayloadBytes(),
+		    maintenance ? migration::NativeWriteKind::Maintenance : migration::NativeWriteKind::Ordinary);
+		if (!expansion.ok()) {
+			throw InvalidInputException("Rocks native write capacity exceeded: %s", expansion.error().message);
+		}
+		const auto additional = expansion.value().host_bytes;
+		const bool pending_wait = domain.PendingWriteMustWait(item.batch->PendingGrowths());
+		const bool memory_wait =
+		    !maintenance && domain.native_resources->MemoryWriteMustWait(domain.manager.GetUsedMemory(),
+		                                                                 domain.manager.GetMaxMemory(), additional);
+		if (memory_wait) {
+			Require(domain.native_resources->MemoryCanRecover(retained, domain.manager.GetMaxMemory(), additional),
+			        "Storage write cannot reach memory recovery while retaining its prepared buffers");
+		}
+		if (!pending_wait && !memory_wait &&
 		    (!item.batch->HasPendingBytesChange() || domain.pending_account->TryAdmit(pending_bytes))) {
-			break;
+			struct PendingAdmission {
+				DomainCore &domain;
+				uint64_t before;
+				bool active;
+				~PendingAdmission() {
+					if (active && !domain.recovery) {
+						domain.pending_account->Set(before);
+					}
+				}
+			} pending_admission {domain, pending_before, item.batch->HasPendingBytesChange()};
+			const auto version = NextVersion(current.commit_version);
+			auto descriptor = current;
+			descriptor.commit_version = version;
+			descriptor.manifest_version = NextVersion(current.manifest_version);
+			if (core.finished.schema_changed) {
+				descriptor.schema_version = NextVersion(current.schema_version);
+			}
+			bool retry_memory = false;
+			auto unknown = [&]() {
+				item.reason = "native WAL commit outcome is unknown";
+				return CommitOutcome {CommitState::UNKNOWN, core.id, 0};
+			};
+			try {
+				const auto status = domain.Write(
+				    *item.batch,
+				    [&] {
+					    if (!maintenance && domain.native_resources->MemoryWriteMustWait(
+					                            domain.manager.GetUsedMemory(), domain.manager.GetMaxMemory())) {
+						    throw MemoryPublicationPressure();
+					    }
+					    item.batch->PublishVersions(descriptor, domain.env->NowMicros() / 1000, pending_bytes);
+					    item.consumed = true;
+					    core.closed = true;
+					    for (auto &entry : core.finished.bases) {
+						    if (core.IsDropped(std::get<0>(entry.first))) {
+							    continue;
+						    }
+						    for (auto &base : entry.second) {
+							    if (base.prepared) {
+								    base.prepared->Retain();
+							    }
+						    }
+					    }
+				    },
+				    core.compaction_options && !core.finished.compactions.empty());
+				if (!status.ok()) {
+					return unknown();
+				}
+			} catch (const MemoryPublicationPressure &) {
+				retry_memory = true;
+			} catch (...) {
+				if (domain.recovery) {
+					return unknown();
+				}
+				throw;
+			}
+			if (!retry_memory) {
+				if (item.batch->HasPendingBytesChange()) {
+					domain.pending_account->Set(pending_bytes);
+				}
+				pending_admission.active = false;
+				return {CommitState::COMMITTED, core.id, version};
+			}
 		}
 		domain.pending_changed.wait_for(guard, std::chrono::milliseconds(25));
 		guard.unlock();
 	}
-	struct PendingAdmission {
-		DomainCore &domain;
-		uint64_t before;
-		bool active;
-		~PendingAdmission() {
-			if (active && !domain.recovery) {
-				domain.pending_account->Set(before);
-			}
-		}
-	} pending_admission {domain, pending_before, item.batch->HasPendingBytesChange()};
-	const auto version = NextVersion(current.commit_version);
-	auto descriptor = current;
-	descriptor.commit_version = version;
-	descriptor.manifest_version = NextVersion(current.manifest_version);
-	if (core.finished.schema_changed) {
-		descriptor.schema_version = NextVersion(current.schema_version);
-	}
-	auto unknown = [&]() {
-		item.reason = "native WAL commit outcome is unknown";
-		return CommitOutcome {CommitState::UNKNOWN, core.id, 0};
-	};
-	try {
-		const auto status = domain.Write(
-		    *item.batch,
-		    [&] {
-			    item.batch->PublishVersions(descriptor, domain.env->NowMicros() / 1000, pending_bytes);
-			    item.consumed = true;
-			    core.closed = true;
-			    for (auto &entry : core.finished.bases) {
-				    if (core.IsDropped(std::get<0>(entry.first))) {
-					    continue;
-				    }
-				    for (auto &base : entry.second) {
-					    if (base.prepared) {
-						    base.prepared->Retain();
-					    }
-				    }
-			    }
-		    },
-		    core.compaction_options && !core.finished.compactions.empty());
-		if (!status.ok()) {
-			return unknown();
-		}
-	} catch (...) {
-		if (domain.recovery) {
-			return unknown();
-		}
-		throw;
-	}
-	if (item.batch->HasPendingBytesChange()) {
-		domain.pending_account->Set(pending_bytes);
-	}
-	pending_admission.active = false;
-	return {CommitState::COMMITTED, core.id, version};
 }
 void StorageTransaction::FinishRead() {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);

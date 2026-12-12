@@ -293,6 +293,24 @@ struct L0BaseCompactionCandidate {
 	L0BaseFileUsage usage;
 };
 
+struct RowGroupCompactionCandidate {
+	TableId table_id;
+	TabletId tablet_id;
+	RowGroupId row_group_id;
+};
+class RowGroupCompactionCursor {
+public:
+	~RowGroupCompactionCursor();
+	// Discovery only; the original planner must validate current debt and fences.
+	std::optional<RowGroupCompactionCandidate> Next();
+
+private:
+	friend class StorageSnapshot;
+	struct State;
+	explicit RowGroupCompactionCursor(unique_ptr<State> state);
+	unique_ptr<State> state;
+};
+
 struct PendingBaseStats {
 	uint64_t source_count = 0;
 	uint64_t bytes = 0;
@@ -364,6 +382,9 @@ public:
 	unique_ptr<PendingBaseCursor> OpenPendingBaseScan(TableId table, TabletId tablet,
 	                                                  const ReadRequestOptions &options = {},
 	                                                  RowGroupId after_group = 0) const;
+	unique_ptr<RowGroupCompactionCursor>
+	OpenRowGroupCompactionScan(const ReadRequestOptions &options = {},
+	                           std::optional<RowGroupCompactionCandidate> after = {}) const;
 	StorageTableInfo Table(TableId table) const;
 	TabletMetadata TabletHead(TableId table, TabletId tablet) const;
 	std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission>
@@ -404,6 +425,7 @@ private:
 	friend class PendingBaseCursor;
 	friend class BaseFileCursor;
 	friend class L0BaseCompactionCursor;
+	friend class RowGroupCompactionCursor;
 	unique_ptr<BaseFileRowGroupCursor> OpenBaseFileRowGroups(const BaseFileRef &reference, TabletId tablet,
 	                                                         const ReadRequestOptions &options,
 	                                                         uint64_t max_input_bytes) const;

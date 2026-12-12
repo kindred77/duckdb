@@ -21,6 +21,8 @@ struct MaintenanceEntry {
 	std::stop_source stop;
 	std::optional<PendingBaseCandidate> after;
 	ObjectId after_file = 0;
+	std::optional<RowGroupCompactionCandidate> after_debt;
+	uint32_t debt_through_group = 0;
 	uint8_t phase = 0;
 	TableId after_l0_table = 0;
 	TabletId after_l0_tablet = 0;
@@ -112,15 +114,19 @@ struct BaseMaintenance::State {
 		}
 	}
 	bool NodePendingPressure(MaintenanceEntry &) {
-		return native->PendingNodeStalled() || native->pending_node_bytes() >= native->pending_node_soft_bytes();
+		return native->MemoryPressure(manager.GetUsedMemory(), manager.GetMaxMemory()) ||
+		       native->PendingNodeStalled() || native->pending_node_bytes() >= native->pending_node_soft_bytes();
 	}
 	bool Run(MaintenanceEntry &entry) {
 		if (entry.read_only || entry.stop.stop_requested() || entry.domain->NeedsRecovery()) {
 			return false;
 		}
 		const auto phase = entry.phase;
-		entry.phase = (phase + 1) % 3;
-		return phase == 0 ? RunPending(entry) : phase == 1 ? RunFiles(entry) : RunL0(entry);
+		entry.phase = (phase + 1) % 4;
+		return phase == 0   ? RunPending(entry)
+		       : phase == 1 ? RunFiles(entry)
+		       : phase == 2 ? RunL0(entry)
+		                    : RunDebt(entry);
 	}
 	std::optional<bool> Publish(MaintenanceEntry &entry, StorageTransaction &transaction, TableId table,
 	                            TabletId tablet) {
@@ -209,6 +215,49 @@ struct BaseMaintenance::State {
 			transaction->BeginStatement();
 			const auto result =
 			    transaction->StageDueL0BaseRelocation(candidate->table_id, candidate->tablet_id, limits);
+			remaining -= result.input_bytes;
+			if (const auto published = Publish(entry, *transaction, candidate->table_id, candidate->tablet_id)) {
+				return *published;
+			}
+		}
+		return !entry.stop.stop_requested();
+	}
+	bool RunDebt(MaintenanceEntry &entry) {
+		CompactionOptions limits;
+		limits.max_groups = 1;
+		limits.max_groups_examined = 1;
+		limits.stop_token = entry.stop.get_token();
+		uint64_t remaining = limits.max_input_bytes;
+		for (uint32_t examined = 0; examined < 64 && !entry.stop.stop_requested(); ++examined) {
+			std::optional<RowGroupCompactionCandidate> candidate;
+			{
+				auto view = entry.domain->CaptureSnapshot();
+				auto cursor = view->OpenRowGroupCompactionScan({65536, entry.stop.get_token()}, entry.after_debt);
+				candidate = cursor->Next();
+				if (candidate && (!entry.after_debt || candidate->table_id != entry.after_debt->table_id ||
+				                  candidate->tablet_id != entry.after_debt->tablet_id)) {
+					entry.debt_through_group =
+					    view->TabletHead(candidate->table_id, candidate->tablet_id).next_group_id - 1;
+				}
+			}
+			if (!candidate) {
+				entry.after_debt.reset();
+				return false;
+			}
+			if (!remaining) {
+				return true;
+			}
+			entry.after_debt = candidate;
+			if (candidate->row_group_id > entry.debt_through_group) {
+				entry.after_debt->row_group_id = UINT32_MAX - 1;
+				continue;
+			}
+			limits.after_group_id = uint32_t(candidate->row_group_id - 1);
+			limits.through_group_id = uint32_t(candidate->row_group_id);
+			limits.max_input_bytes = remaining;
+			auto transaction = entry.domain->Begin();
+			transaction->BeginStatement();
+			const auto result = transaction->StageNextCompaction(candidate->table_id, candidate->tablet_id, limits);
 			remaining -= result.input_bytes;
 			if (const auto published = Publish(entry, *transaction, candidate->table_id, candidate->tablet_id)) {
 				return *published;

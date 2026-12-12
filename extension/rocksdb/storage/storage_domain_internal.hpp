@@ -338,6 +338,9 @@ public:
 		}
 		memory.Resize(actual);
 	}
+	idx_t ReservedBytes() const {
+		return memory.bytes;
+	}
 	idx_t DataBytes() const {
 		return data_bytes;
 	}
@@ -1289,6 +1292,24 @@ struct TransactionCore {
 					}
 				}
 			}
+		}
+		return bytes;
+	}
+	idx_t RetainedMemoryBytes() const {
+		idx_t bytes = snapshot->domain->native_resources->provisioned_bytes();
+		bytes = Add(bytes, snapshot->metadata.bytes, UINT64_MAX);
+		if (reservation) {
+			bytes = Add(bytes, reservation->bytes, UINT64_MAX);
+		}
+		for (const auto &entry : finished.bases) {
+			for (const auto &base : entry.second) {
+				if (base.pending_data) {
+					bytes = Add(bytes, base.pending_data->ReservedBytes(), UINT64_MAX);
+				}
+			}
+		}
+		for (const auto &entry : finished.deltas) {
+			bytes = Add(bytes, entry.second->record.bytes.GetSize(), UINT64_MAX);
 		}
 		return bytes;
 	}

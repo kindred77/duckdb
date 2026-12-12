@@ -19,6 +19,9 @@ struct NativeResourceOptions {
   std::uint64_t pending_node_soft_bytes = 4ULL << 30;
   std::uint64_t pending_node_hard_bytes = 8ULL << 30;
   std::uint64_t pending_node_resume_bytes = 2ULL << 30;
+  std::uint32_t memory_soft_percent = 70;
+  std::uint32_t memory_hard_percent = 90;
+  std::uint32_t memory_resume_percent = 50;
   // Fixed node Env pools; each DB's limits must fit the corresponding pool.
   std::uint32_t background_flush_threads = 1;
   std::uint32_t background_compaction_threads = 1;
