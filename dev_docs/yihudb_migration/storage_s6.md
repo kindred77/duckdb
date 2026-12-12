@@ -91,8 +91,25 @@ manifest generation键集中构造为该rowset的ManifestKey后接字节`G`，�
 
 ## C6原页任务能力重新定位（2026-12-13，只读核对）
 
-本节核对当前源码，不根据历史未勾选项重新施工已完成维护/回收。原column_page_tablet.h包含ColumnScanRange（group范围和每组半开page范围）、ColumnScanTaskPreparation、PrepareFullPageTask及CreateScanTaskWorkspace。原Prepare只允许未读的单Full页：计算包含所有输出切片的峰值并尝试预留；未预留保留同cursor串行Next/再次预留能力，空/剪枝任务返回0，取消/错误保持原合同。CreateScanTaskWorkspace验证同runtime父作用域，再用既有WorkspaceLimit::CreateWithCapacity领取整个任务容量。
+本节核对2578b634574时源码，不根据历史未勾选项重新施工已完成维护/回收。原column_page_tablet.h包含ColumnScanRange（group范围和每组半开page范围）、ColumnScanTaskPreparation、PrepareFullPageTask及CreateScanTaskWorkspace。原Prepare只允许未读的单Full页：计算包含所有输出切片的峰值并尝试预留；未预留保留同cursor串行Next/再次预留能力，空/剪枝任务返回0，取消/错误保持原合同。CreateScanTaskWorkspace验证同runtime父作用域，再用既有WorkspaceLimit::CreateWithCapacity领取整个任务容量。
 
 当前Native ScanReadPlan和ColumnScanCursor没有对应range/PrepareFullPageTask公开能力；RocksScanState只持单一cursor，未override GlobalTableFunctionState::MaxThreads，继承值1。因此单游标已可正确供数不等于原任务能力完成，下一独立实施点应是原范围/单页预留接口及实际消费者，而不是重复完成过的维护worker或重开资源选型。
 
 复用点已存在：storage/workspace_limit.h的tryReserveCapacity/CreateWithCapacity/hasPrepaidScanParent及宿主共享workspace，现有snapshot/不可变private owner、选择性读页缓存和Native TaskScheduler。原C5资源边界保持，不另建线程池/节点预算，不将未实现的页任务或并行SQL写成已验收；该方向独立于待确认的OperationId事务范围，可以继续推进。此为源码差项定位，尚无新接口运行验收。
+
+## 原C6页任务实施步骤（沿原合同，不新增设计）
+
+按writing-plans/executing-plans在当前分支实施，不用子代理/新worktree。原spec为冻结column_page_tablet.h/.cpp的ColumnScanRange、PrepareFullPageTask和CreateScanTaskWorkspace；workspace_limit.h既有预付容量是共同权威，范围先于预留、预留先于实际并行消费者，不能仅加MaxThreads就声称迁完。
+
+- [x] 当前Windows范围前置完成，见下方证据；单页预留/共享workspace/实际任务消费仍需完成。原要求：storage_domain.hpp声明原四字段ColumnScanRange及OpenColumnScan范围重载；storage_domain.cpp在既有Native/private RG游标限定(after,through]和每组[first,past)页，不改默认全域接口/身份/格式。test_scan_cursor写编译RED，随后真实两RG/四页、Base+Delta+bitmap、旧/private视图、空/反向范围、投影/targets与原默认相邻GREEN。
+- [ ] 单页任务：同一cursor恢复PrepareFullPageTask；未读单Full页才可准备，先观察/保留原页工作集，按同一工作区预留完整输出切片峰值；不足返回未预留且仍可串行/重试，空/剪枝0，不提前消费第一批。原Next/staged互斥、取消/失败粘住及输出owner额度覆盖不变。
+- [ ] 子工作区：复用CreateReadWorkspace及WorkspaceLimit::CreateWithCapacity恢复原同runtime父作用域验证、任务一次预付/不重复计费、超限/取消拒绝与保留输出生命周期；不建立新池或等待自己持有的配额。
+- [ ] 实际消费：在上述能力与定向边界稳定后接既有Native TaskScheduler/表函数任务状态，保持普通候选/成本及快照/metrics/取消合同；只有实际有界并行和串行保底证据匹配时关闭原C6任务，不以接口测试冒充SQL接线。每切片实际依赖闭包、定向/必要相邻和显式commit/push，不机械全域/规模复跑。
+
+### C6范围前置检查点（2026-12-13）
+
+[原范围证据](acceptance/storage_original_scan_range_checkpoint.json)：缺ColumnScanRange/重载的编译RED后，恢复原(after_group,through_group]和每组[first_page,past_last_page)；默认全范围接口委托同一游标。Native iterator及private RG合并同范围，页边界仍用原不可变逻辑网格，不按物理Base文件切身份，不新增codec/数据版本。
+
+最终十项通过、0跳过、2秒，181项输入/产物冻结保持，公共头实际host/扩展/program依赖闭包及改动行格式/diff检查通过。真实两组四页拼接等于完整扫描，Delta/bitmap/旧快照、canonical targets、空/反向/越界范围、空范围predicate校验、范围内staged token/ReadSelected、整组pruning和private owner跨rollback均通过。首次实现脚本匹配旧缩进而未安装API，后续纠正后再构建；不冒称运行期缺陷。此前一项GREEN与最终十项重叠，分纪元保留。
+
+下一步直接恢复未读单Full页PrepareFullPageTask及既有父workspace预付合同：原Prepare先通过AdmitReadPage保留Base/Delta预检与页工作集，不先解码用户输出；未预留仍能普通Next/重试，空/剪枝为0，所有输出切片保留容量。Native已有ReadPageWorkspaceBound/ReadData及compaction页Delta预检可复用核对，不能用读取并消费第一批替代准备。范围能力只是此原任务前置，不关闭C6/S6/S7，不声称SQL已并行。

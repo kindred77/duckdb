@@ -1272,3 +1272,119 @@ TEST_CASE("Scanned transaction snapshots keep original retirement fences after c
 	            .data.GetValue(1, 0)
 	            .GetValue<int64_t>() == (mode == 0 ? 100 : 10));
 }
+
+TEST_CASE("Original scan ranges partition logical pages over Base Delta and bitmap views", "[rocks_scan_range]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 4;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("original-scan-range"), 1,
+	                     options);
+	const auto table = Seed(domain);
+	for (int64_t first = 1; first <= 7; first += 2) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{first, first * 10}, {first + 1, (first + 1) * 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto old = domain.CaptureSnapshot();
+	REQUIRE(old->RowGroups(table, 1) == vector<RowGroupId> {1, 2});
+	FlushBase(domain, table);
+	auto change = domain.Begin();
+	const auto fourth = *change->Lookup(table, 1, EncodePrimaryKey(int64_t(4)));
+	const auto fifth = *change->Lookup(table, 1, EncodePrimaryKey(int64_t(5)));
+	change->BeginStatement();
+	DataChunk value, empty;
+	value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+	FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(444);
+	change->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&fourth, 1});
+	change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&fifth, 1});
+	change->FinishStatement();
+	REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+	auto current = domain.CaptureSnapshot();
+	ScanReadPlan plan;
+	plan.output_columns = {1, 2};
+	plan.batch_rows = 1;
+	plan.collect_metrics = true;
+	const auto collect = [&](StorageSnapshot &view, const ColumnScanRange &range, bool previous) {
+		auto cursor = view.OpenColumnScan(table, 1, plan, {}, range, true);
+		vector<int64_t> ids;
+		while (auto batch = cursor->Next()) {
+			for (idx_t row = 0; row < batch->data.size(); ++row) {
+				const auto id = batch->data.GetValue(0, row).GetValue<int64_t>();
+				ids.push_back(id);
+				REQUIRE(batch->data.GetValue(1, row).GetValue<int64_t>() == (!previous && id == 4 ? 444 : id * 10));
+				REQUIRE(batch->targets[row].location.row_group_id == uint64_t((id - 1) / 4 + 1));
+				REQUIRE(batch->targets[row].location.ordinal == uint64_t((id - 1) % 4));
+			}
+		}
+		REQUIRE_FALSE(cursor->Next());
+		return ids;
+	};
+	for (const bool previous : {false, true}) {
+		auto &view = previous ? *old : *current;
+		vector<int64_t> partitioned;
+		for (uint32_t group = 1; group <= 2; ++group) {
+			for (uint32_t page = 0; page < 2; ++page) {
+				const auto ids = collect(view, {group - 1, group, page, page + 1}, previous);
+				partitioned.insert(partitioned.end(), ids.begin(), ids.end());
+			}
+		}
+		REQUIRE(partitioned == collect(view, {}, previous));
+		REQUIRE(partitioned.size() == (previous ? 8 : 7));
+		REQUIRE(collect(view, {0, 2, 1, 2}, previous) == vector<int64_t> {3, 4, 7, 8});
+	}
+	{
+		auto staged = plan;
+		staged.output_columns = {2};
+		staged.early_columns = {1};
+		auto cursor = current->OpenColumnScan(table, 1, staged, {}, ColumnScanRange {1, 2, 1, 2});
+		vector<int64_t> ids;
+		while (auto candidate = cursor->NextCandidates()) {
+			REQUIRE(candidate->token.group_id == 2);
+			REQUIRE(candidate->token.page_ordinal == 1);
+			const auto id = candidate->early.data.GetValue(0, 0).GetValue<int64_t>();
+			auto late = cursor->ReadSelected(candidate->token, candidate->row_ordinals);
+			REQUIRE(late.data.GetValue(0, 0).GetValue<int64_t>() == id * 10);
+			ids.push_back(id);
+		}
+		REQUIRE(ids == vector<int64_t> {7, 8});
+	}
+	{
+		auto pruned = plan;
+		pruned.allow_pruning = true;
+		pruned.predicates.push_back({1, PredicateOperator::GREATER, Value::BIGINT(1000)});
+		auto cursor = current->OpenColumnScan(table, 1, pruned, {}, ColumnScanRange {0, 1, 0, 1});
+		REQUIRE_FALSE(cursor->Next());
+		REQUIRE(cursor->metrics()->groups_skipped == 1);
+		REQUIRE(cursor->metrics()->pages_considered == 0);
+	}
+	for (const auto &range : vector<ColumnScanRange> {{1, 1, 0, 1}, {0, 2, 1, 1}, {0, 2, 10, 11}, {50, 51, 0, 1}}) {
+		REQUIRE(collect(*current, range, false).empty());
+	}
+	REQUIRE_THROWS(current->OpenColumnScan(table, 1, plan, {}, ColumnScanRange {2, 1, 0, 1}));
+	REQUIRE_THROWS(current->OpenColumnScan(table, 1, plan, {}, ColumnScanRange {0, 2, 2, 1}));
+	auto invalid = plan;
+	invalid.predicates.push_back({999, PredicateOperator::EQUAL, Value::BIGINT(1)});
+	REQUIRE_THROWS(current->OpenColumnScan(table, 1, invalid, {}, ColumnScanRange {1, 1, 0, 1}));
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{9, 90}, {10, 100}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		auto private_view = make_uniq<StorageSnapshot>(*insert);
+		auto cursor = private_view->OpenColumnScan(table, 1, plan, {}, ColumnScanRange {2, 3, 0, 1});
+		private_view.reset();
+		insert->Rollback();
+		vector<int64_t> ids;
+		while (auto batch = cursor->Next()) {
+			ids.push_back(batch->data.GetValue(0, 0).GetValue<int64_t>());
+		}
+		REQUIRE(ids == vector<int64_t> {9, 10});
+	}
+}

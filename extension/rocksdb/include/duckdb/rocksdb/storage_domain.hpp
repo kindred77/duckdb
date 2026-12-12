@@ -214,6 +214,12 @@ struct ColumnPredicate {
 
 void ValidateColumnPredicate(const StorageColumn &column, const ColumnPredicate &predicate);
 
+struct ColumnScanRange {
+	uint32_t after_group_id = 0;
+	uint32_t through_group_id = UINT32_MAX;
+	uint32_t first_page_ordinal = 0;
+	uint32_t past_last_page_ordinal = UINT32_MAX;
+};
 struct ScanReadPlan {
 	vector<uint32_t> output_columns;
 	vector<uint32_t> early_columns;
@@ -428,6 +434,9 @@ public:
 
 	unique_ptr<ColumnScanCursor> OpenColumnScan(TableId table, TabletId tablet, const ScanReadPlan &plan = {},
 	                                            const ReadRequestOptions &options = {},
+	                                            bool include_targets = false) const;
+	unique_ptr<ColumnScanCursor> OpenColumnScan(TableId table, TabletId tablet, const ScanReadPlan &plan,
+	                                            const ReadRequestOptions &options, const ColumnScanRange &range,
 	                                            bool include_targets = false) const;
 
 private:

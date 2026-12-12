@@ -1627,7 +1627,11 @@ struct ColumnScanCursor::State {
 	}
 	std::optional<RowGroupId> NextGroup() {
 		auto &core = *snapshot.state->core;
-		const auto bounds = NamespaceRange({KeyDomain::ROW_GROUP_INDEX, core.domain->catalog, table, tablet});
+		if (after_group >= range.through_group_id) {
+			return std::nullopt;
+		}
+		auto bounds = NamespaceRange({KeyDomain::ROW_GROUP_INDEX, core.domain->catalog, table, tablet});
+		bounds.upper = RowGroupKey(core.domain->catalog, table, tablet, uint64_t(range.through_group_id) + 1);
 		const auto seek = RowGroupKey(core.domain->catalog, table, tablet, after_group);
 		rocksdb::Slice lower(bounds.lower), upper(bounds.upper);
 		auto reads = core.Reads();
@@ -1661,6 +1665,9 @@ struct ColumnScanCursor::State {
 			       std::get<1>(entry->first) == tablet;
 			     ++entry) {
 				const auto id = std::get<2>(entry->first);
+				if (id > range.through_group_id) {
+					break;
+				}
 				if (!retired(id) && (!found || id < *found)) {
 					found = id;
 					break;
@@ -1756,13 +1763,17 @@ struct ColumnScanCursor::State {
 				++m->groups_considered;
 			}
 			after_group = *id;
-			first = 0;
+			const auto start =
+			    std::find_if(group->pages.begin(), group->pages.end(), [&](const StoragePageEntry &entry) {
+				    return entry.column_id == 0 && entry.page_ordinal == range.first_page_ordinal;
+			    });
+			first = start == group->pages.end() ? group->row_count : start->first_row_ordinal;
 			const auto limit = options.max_workspace_bytes;
 			const auto descriptor_bytes = Add(40, group->pages.size() * 20, limit);
 			Require(descriptor_bytes <= limit / 16 && group->row_count <= limit / 64, "Scan group exceeds workspace");
 			const auto bound = Add(Add(65536, descriptor_bytes * 16, limit), group->row_count * 64, limit);
 			group_charge = ReserveCursor(workspace, bound);
-			if (!group->row_count) {
+			if (first == group->row_count) {
 				continue;
 			}
 			if (!MayRead(synopsis::GROUP_PAGE)) {
@@ -2027,6 +2038,10 @@ struct ColumnScanCursor::State {
 					    return p.column_id == 0 && p.first_row_ordinal == first;
 				    });
 				Require(entry != group->pages.end(), "Scan range has no original primary page");
+				if (entry->page_ordinal >= range.past_last_page_ordinal) {
+					first = group->row_count;
+					continue;
+				}
 				if (auto *m = Metrics()) {
 					++m->pages_considered;
 					m->candidate_rows += entry->row_count;
@@ -2166,6 +2181,7 @@ struct ColumnScanCursor::State {
 	bool allow_pruning = false;
 	idx_t batch_rows = 0, first = 0, last_first = 0, last_count = 0;
 	uint32_t last_page = 0;
+	ColumnScanRange range;
 	RowGroupId after_group = 0;
 	std::optional<StorageRowGroupInfo> group;
 	std::shared_ptr<Candidate> pending;
@@ -2345,12 +2361,19 @@ StorageReadBatch ColumnScanCursor::ReadSelected(const ScanPageToken &token, std:
 unique_ptr<ColumnScanCursor> StorageSnapshot::OpenColumnScan(TableId table, TabletId tablet, const ScanReadPlan &plan,
                                                              const ReadRequestOptions &options,
                                                              bool include_targets) const {
+	return OpenColumnScan(table, tablet, plan, options, {}, include_targets);
+}
+unique_ptr<ColumnScanCursor> StorageSnapshot::OpenColumnScan(TableId table, TabletId tablet, const ScanReadPlan &plan,
+                                                             const ReadRequestOptions &options,
+                                                             const ColumnScanRange &range, bool include_targets) const {
 	if (options.stop_token.stop_requested()) {
 		throw InterruptException("Storage scan cancelled");
 	}
 	Require(plan.batch_rows > 0 && options.max_workspace_bytes > 0 &&
 	            options.max_workspace_bytes <= uint64_t(INT64_MAX),
 	        "Invalid scan request limits");
+	Require(range.after_group_id <= range.through_group_id && range.first_page_ordinal <= range.past_last_page_ordinal,
+	        "Invalid scan range");
 	const auto schema = Table(table);
 	Require(std::find(schema.definition.tablets.begin(), schema.definition.tablets.end(), tablet) !=
 	            schema.definition.tablets.end(),
@@ -2423,6 +2446,9 @@ unique_ptr<ColumnScanCursor> StorageSnapshot::OpenColumnScan(TableId table, Tabl
 	if (plan.collect_metrics) {
 		s.metrics_state.emplace();
 	}
+	s.range = range;
+	s.after_group = range.after_group_id;
+	s.done = range.after_group_id == range.through_group_id || range.first_page_ordinal == range.past_last_page_ordinal;
 	s.batch_rows = plan.batch_rows;
 	s.include_targets = include_targets;
 	return cursor;
