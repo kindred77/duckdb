@@ -402,3 +402,74 @@ TEST_CASE("Rocks shared readers keep one overlay while other connections finish 
 	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 30000);
 	execute(writer, "ROLLBACK");
 }
+
+TEST_CASE("Prepared DML refreshes private targets after rollback and duplicate targets stay statement local",
+          "[rocks_dml_private_target_lifetime]") {
+	for (const bool cbo : {false, true}) {
+		INFO("CBO enabled " << cbo);
+		DBConfig config;
+		config.SetOptionByName("allow_unsigned_extensions", true);
+		DuckDB database(nullptr, &config);
+		Connection connection(database);
+		const auto query = [&](const string &sql) {
+			auto result = connection.Query(sql);
+			result->Complete();
+			INFO(sql);
+			INFO((result->HasError() ? result->GetError() : string()));
+			REQUIRE_FALSE(result->HasError());
+			return result;
+		};
+		query("LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+		query("SET debug_enable_cbo=" + string(cbo ? "true" : "false"));
+		query("ATTACH " + SQLString::ToString(TestCreatePath(cbo ? "private-target-cbo" : "private-target-native")) +
+		      " AS rocks (TYPE rocksdb)");
+		query("CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY,n BIGINT)");
+		query("BEGIN");
+		query("INSERT INTO rocks.main.t VALUES(1,10)");
+		auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<rocks_storage::RocksCatalog>();
+		auto &initial = catalog.TransactionFor(*connection.context).Storage();
+		const auto table = *initial.CatalogName(*initial.CatalogName(0, "main"), "t");
+		const auto discarded = *initial.Lookup(table, 1, rocks_storage::EncodePrimaryKey(int64_t(1)));
+		auto prepared = connection.Prepare("UPDATE rocks.main.t SET n=n+1 WHERE id=1");
+		REQUIRE_FALSE(prepared->HasError());
+		query("ROLLBACK");
+		query("BEGIN");
+		query("INSERT INTO rocks.main.t VALUES(1,100),(2,200)");
+		auto &current = catalog.TransactionFor(*connection.context).Storage();
+		const auto fresh = *current.Lookup(table, 1, rocks_storage::EncodePrimaryKey(int64_t(1)));
+		REQUIRE(fresh.location == discarded.location);
+		auto frozen = make_uniq<rocks_storage::StorageSnapshot>(current);
+		const auto execute_prepared = [&] {
+			auto result = prepared->Execute();
+			result->Complete();
+			INFO((result->HasError() ? result->GetError() : string()));
+			REQUIRE_FALSE(result->HasError());
+			REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
+		};
+		execute_prepared();
+		REQUIRE(query("SELECT n FROM rocks.main.t WHERE id=1")->Collection().GetValue(0, 0).GetValue<int64_t>() == 101);
+		REQUIRE(frozen
+		            ->Read(table, 1, fresh.location.row_group_id, fresh.location.ordinal, 1,
+		                   rocks_storage::test_support::VALUE_ONLY)
+		            .data.GetValue(0, 0)
+		            .GetValue<int64_t>() == 100);
+		query("COMMIT");
+		execute_prepared();
+		REQUIRE(query("SELECT n FROM rocks.main.t WHERE id=1")->Collection().GetValue(0, 0).GetValue<int64_t>() == 102);
+		const auto erase = "DELETE FROM rocks.main.t USING (VALUES(1),(1)) src(id) WHERE t.id=src.id";
+		query("BEGIN");
+		REQUIRE(query(erase)->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
+		query("ROLLBACK");
+		REQUIRE(query("SELECT n FROM rocks.main.t WHERE id=1")->Collection().GetValue(0, 0).GetValue<int64_t>() == 102);
+		REQUIRE(query(erase)->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
+		auto remaining = query("SELECT id,n FROM rocks.main.t");
+		REQUIRE(remaining->RowCount() == 1);
+		REQUIRE(remaining->Collection().GetValue(0, 0).GetValue<int64_t>() == 2);
+		REQUIRE(remaining->Collection().GetValue(1, 0).GetValue<int64_t>() == 200);
+		REQUIRE(frozen
+		            ->Read(table, 1, fresh.location.row_group_id, fresh.location.ordinal, 1,
+		                   rocks_storage::test_support::VALUE_ONLY)
+		            .data.GetValue(0, 0)
+		            .GetValue<int64_t>() == 100);
+	}
+}

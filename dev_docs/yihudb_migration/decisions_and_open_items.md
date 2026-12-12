@@ -1,3 +1,5 @@
+2026-12-13新增待确认：原OperationId映射范围。原Tablet接受调用方OperationId（最多256字节），用请求摘要判同请求幂等/不同请求冲突，同步重试仅确认收据不重放行；当前Native只有内部发号的transaction_id/ResolveCommit及UNKNOWN恢复，没有调用方请求ID API。建议将可选OperationId映射整个Native事务，在同一catalog内唯一；保留内部transaction_id，同原子批持久化ID/摘要/收据，不新增SQL语法，恢复原同步确认和UNKNOWN栅栏。原单tablet写命令到多语句/多表原子事务的范围是待决项，已异步提问，未回复不视为批准；不改相关API/格式/实现。此项来源于用户“迁移而非重构、未决先确认”的明确约束，不重开资源复用/软减速等已决边界。临时目标/重复PK及其他独立任务继续，证据见[本轮审计](acceptance/storage_private_target_lifetime_checkpoint.json)。
+
 # 已定口径与剩余决策
 
 2026-12-11 新待确认：未发布Base缺少持久创建归属，不能凭header/O上界/缺F删除；实际反例见storage_orphan_ownership_audit_checkpoint.json。建议协议与逐项成本/失败边界集中于[实施计划](storage_base_implementation_plan.md#待确认未发布-base-的持久归属证明)。仅建议，未新增生产记录/IO/删除路径；原磁盘/merge lease问题不重复提交，也未视作已解决。
