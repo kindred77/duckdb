@@ -64,7 +64,7 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 第 1、2 项先解决搜索工作的组织方式，第 3、4 项完善真实方案评价；第 6 项随实现提供证明，不等到所有族迁完才发现框架缺口。各切片仍先定向、再按影响面验证，不机械重复完整领域测试。
 
-当前实现验证见[固定统计复用身份结果](acceptance/artifacts/alignment/a6_reused_statistics_identity_v1/result.json)：完整CBO765通过/1个原Q16失败/0跳过，定向48通过；[统计生命周期结果](acceptance/artifacts/alignment/a6_statistics_lifetime_v1/result.json)保留其47项及764/1纪元。原DISTINCT第431行、AVG第38行及失败后未执行语句继续开放。此前[组级逻辑性质结果](acceptance/artifacts/alignment/a6_group_property_lifetime_v1/result.json)的独立14组串行失效模型、公共SQL默认/五配置保留原验证纪元，不改写为本次重跑；当前仍不属于全绿验收。
+当前实现验证见[Memo性质读取结果](acceptance/artifacts/alignment/a6_memo_property_handle_v1/result.json)：完整CBO768通过/1个原Q16失败/0跳过，性质14项和原生37项通过。先前[固定统计复用身份结果](acceptance/artifacts/alignment/a6_reused_statistics_identity_v1/result.json)保留其765/1及定向48项纪元；[统计生命周期结果](acceptance/artifacts/alignment/a6_statistics_lifetime_v1/result.json)保留其47项及764/1纪元。原DISTINCT第431行、AVG第38行及失败后未执行语句继续开放。此前[组级逻辑性质结果](acceptance/artifacts/alignment/a6_group_property_lifetime_v1/result.json)的独立14组串行失效模型、公共SQL默认/五配置保留原验证纪元，不改写为本次重跑；当前仍不属于全绿验收。
 
 组级性质切片的[远程集成](acceptance/artifacts/alignment/a6_group_property_lifetime_remote_integration_v1/result.json)无冲突：8项存储/测试源码变化未影响本切片输入及10个运行文件，六目标预演无构建工作，合并后5项定向通过；完整CBO与配置数字仍保留上述验证纪元。
 
