@@ -2582,7 +2582,7 @@ TEST_CASE("Pure relocation preserves a folded column alongside newer Delta and d
 	}
 	update(3, 1111, true);
 	auto old = domain.CaptureSnapshot();
-	REQUIRE(old->BaseFiles(table, 1, 1).size() == 2);
+	REQUIRE(old->BaseFiles(table, 1, 1).size() == 1);
 	for (const auto &file : old->BaseFiles(table, 1, 1)) {
 		const auto state = old->GetBaseFileState(file, 1);
 		REQUIRE(state->level == (file == original_file ? BaseFileLevel::L0 : BaseFileLevel::L1));
@@ -5555,8 +5555,7 @@ TEST_CASE("Reclamation checks pins current references and replay after file remo
 	}
 }
 
-TEST_CASE("Original column folds retain PK files and rewrites retire sources behind lazy snapshots",
-          "[rocks_reclamation]") {
+TEST_CASE("Column folds retain PK locations and retire complete sources behind lazy snapshots", "[rocks_reclamation]") {
 	DuckDB db(nullptr);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
@@ -5601,16 +5600,17 @@ TEST_CASE("Original column folds retain PK files and rewrites retire sources beh
 		compact(CompactionMode::kAutomatic);
 		auto middle = domain.CaptureSnapshot();
 		retired = middle->BaseFiles(table, 1);
-		REQUIRE(retired.size() == 2);
-		REQUIRE(retired[0] == original);
+		REQUIRE(retired.size() == 1);
+		REQUIRE_FALSE(retired[0] == original);
+		retired.push_back(original);
 		update(7, 700);
 		compact(CompactionMode::kAutomatic);
 		{
 			auto current = domain.CaptureSnapshot();
 			const auto files = current->BaseFiles(table, 1);
-			REQUIRE(files.size() == 2);
-			REQUIRE(files[0] == original);
-			retired.push_back(files[1]);
+			REQUIRE(files.size() == 1);
+			REQUIRE_FALSE(files[0] == original);
+			retired.push_back(files[0]);
 		}
 		compact(CompactionMode::kRewriteRows);
 		auto current = domain.CaptureSnapshot();
@@ -5620,7 +5620,8 @@ TEST_CASE("Original column folds retain PK files and rewrites retire sources beh
 		REQUIRE(domain.Reclaim() == 0);
 		REQUIRE(old->Read(table, 1, 1, 0, 8, BOTH).data.GetValue(1, 7).GetValue<int64_t>() == 80);
 		old.reset();
-		REQUIRE(domain.Reclaim() == 0);
+		REQUIRE(domain.Reclaim() == 1);
+		REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, original.relative_locator)));
 		REQUIRE(middle->Read(table, 1, 1, 0, 8, BOTH).data.GetValue(1, 7).GetValue<int64_t>() == 800);
 		middle.reset();
 		string foreign = "unmanaged fixture bytes";
@@ -5634,7 +5635,7 @@ TEST_CASE("Original column folds retain PK files and rewrites retire sources beh
 	REQUIRE(reclaimed == 1);
 	for (idx_t attempt = 0; attempt < 8; ++attempt)
 		reclaimed += reopened.Reclaim(1);
-	REQUIRE(reclaimed == 3);
+	REQUIRE(reclaimed == 2);
 	for (const auto &file : retired)
 		REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, file.relative_locator)));
 	auto view = reopened.CaptureSnapshot();
@@ -10023,4 +10024,125 @@ TEST_CASE("Retired and unpublished collection share one candidate bound and make
 	REQUIRE(core->GetRequired({}, UnpublishedBaseKey(1, unknown.file.object_id)) == unknown.ownership);
 	REQUIRE(core->ResolveCommit(unknown.transaction).state == CommitState::UNKNOWN);
 	REQUIRE(core->native_resources->stats().active_iterators == 0);
+}
+
+TEST_CASE("Column fold publishes one complete RG file while preserving newer Delta and snapshots",
+          "[rocks_fold_single_file]") {
+	bool concurrent = false, shared = false;
+	SECTION("later Delta remains separate") {
+	}
+	SECTION("concurrent Delta rejects stale preparation") {
+		concurrent = true;
+	}
+	SECTION("another RG retains the shared source file") {
+		shared = true;
+	}
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("fold-single-file");
+	TableId table;
+	const uint32_t columns[] = {1, 2, 3};
+	{
+		StorageOptions options;
+		options.rowgroup_max_rows = 6;
+		StorageDomain domain(fs, manager, root, 1, options);
+		auto create = domain.Begin();
+		create->BeginStatement();
+		table = create->CreateTable(
+		    {{{1, LogicalType::BIGINT, false}, {2, LogicalType::BIGINT, true}, {3, LogicalType::BIGINT, true}},
+		     1,
+		     {1}});
+		create->FinishStatement();
+		REQUIRE(Commit(*create).state == CommitState::COMMITTED);
+		for (int64_t first : (shared ? vector<int64_t> {1, 4, 7} : vector<int64_t> {1, 4})) {
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk data;
+			data.Initialize(manager.GetBufferAllocator(),
+			                {LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::BIGINT});
+			for (idx_t column = 0; column < 3; ++column) {
+				auto writer = FlatVector::Writer<int64_t>(data.data[column], 3);
+				for (int64_t row = first; row < first + 3; ++row) {
+					writer.WriteValue(row * (column == 0 ? 1 : column == 1 ? 10 : 100));
+				}
+			}
+			insert->Stage(table, 1, MutationKind::INSERT, data, columns);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		FlushBase(domain, table);
+		auto old = domain.CaptureSnapshot();
+		const auto old_file = old->BaseFiles(table, 1).at(0);
+		REQUIRE(old->RowGroup(table, 1).page_set_count == 2);
+		if (shared) {
+			REQUIRE(old->BaseFiles(table, 1, 2).at(0) == old_file);
+		}
+		auto update = [&](int64_t key, uint32_t column, int64_t value) {
+			auto transaction = domain.Begin();
+			const auto target = *transaction->Lookup(table, 1, EncodePrimaryKey(key));
+			transaction->BeginStatement();
+			DataChunk data;
+			data.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+			FlatVector::Writer<int64_t>(data.data[0], 1).WriteValue(value);
+			transaction->Stage(table, 1, MutationKind::UPDATE, data, {&column, 1}, {&target, 1});
+			transaction->FinishStatement();
+			REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+		};
+		update(1, 2, 111);
+		update(6, 2, 666);
+		auto before = domain.CaptureSnapshot();
+		auto maintenance = domain.Begin();
+		maintenance->BeginStatement();
+		const auto stats = maintenance->StageCompaction(table, 1, 1);
+		REQUIRE(stats.column_folds == 1);
+		REQUIRE(stats.row_rewrites == 0);
+		maintenance->FinishStatement();
+		auto prepared = maintenance->PrepareCommit();
+		if (concurrent) {
+			update(3, 3, 3333);
+			REQUIRE(maintenance->Commit(*prepared).state == CommitState::REJECTED);
+			maintenance->Rollback();
+			maintenance = domain.Begin();
+			maintenance->BeginStatement();
+			REQUIRE(maintenance->StageCompaction(table, 1, 1).column_folds == 1);
+			maintenance->FinishStatement();
+			REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
+		} else {
+			REQUIRE(maintenance->Commit(*prepared).state == CommitState::COMMITTED);
+			update(3, 3, 3333);
+		}
+		auto current = domain.CaptureSnapshot();
+		const auto files = current->BaseFiles(table, 1);
+		REQUIRE(files.size() == 1);
+		REQUIRE_FALSE(files[0] == old_file);
+		const auto result = current->Read(table, 1, 1, 0, 6, columns);
+		REQUIRE(result.data.size() == 6);
+		REQUIRE(result.data.GetValue(1, 0).GetValue<int64_t>() == 111);
+		REQUIRE(result.data.GetValue(1, 5).GetValue<int64_t>() == 666);
+		REQUIRE(result.data.GetValue(2, 2).GetValue<int64_t>() == 3333);
+		REQUIRE(result.metrics.delta_records == (concurrent ? 0 : 1));
+		for (int64_t key = 1; key <= 6; ++key) {
+			REQUIRE(current->Lookup(table, 1, EncodePrimaryKey(key))->location ==
+			        old->Lookup(table, 1, EncodePrimaryKey(key))->location);
+			REQUIRE(result.data.GetValue(0, key - 1).GetValue<int64_t>() == key);
+			if (key != 3) {
+				REQUIRE(result.data.GetValue(2, key - 1).GetValue<int64_t>() == key * 100);
+			}
+		}
+		domain.Reclaim();
+		REQUIRE(fs.FileExists(fs.JoinPath(root, old_file.relative_locator)));
+		if (shared) {
+			REQUIRE(current->BaseFiles(table, 1, 2).at(0) == old_file);
+			REQUIRE(current->Read(table, 1, 2, 0, 3, columns).data.GetValue(2, 2).GetValue<int64_t>() == 900);
+		}
+		REQUIRE(old->Read(table, 1, 1, 0, 6, columns).data.GetValue(1, 0).GetValue<int64_t>() == 10);
+		REQUIRE(before->Read(table, 1, 1, 0, 6, columns).data.GetValue(2, 2).GetValue<int64_t>() == 300);
+	}
+	StorageDomain reopened(fs, manager, root, 1);
+	auto view = reopened.CaptureSnapshot();
+	REQUIRE(view->BaseFiles(table, 1).size() == 1);
+	const auto result = view->Read(table, 1, 1, 0, 6, columns);
+	REQUIRE(result.data.GetValue(1, 5).GetValue<int64_t>() == 666);
+	REQUIRE(result.data.GetValue(2, 2).GetValue<int64_t>() == 3333);
 }

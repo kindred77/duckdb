@@ -24,6 +24,10 @@ SELECT count(*), count(DISTINCT k), sum(v) FROM r.main.t
 ----
 526336	526336	138514529280
 
+# Keep the mutation sequence atomic while automatic maintenance consumes committed debt.
+statement ok
+BEGIN
+
 statement ok
 UPDATE r.main.t SET v = -1 WHERE k IN (0, 524288)
 
@@ -38,6 +42,9 @@ DELETE FROM r.main.t WHERE k IN (0, 524288)
 
 statement ok
 INSERT INTO r.main.t VALUES (0, 100), (524288, 200)
+
+statement ok
+COMMIT
 
 query III
 SELECT count(*), count(DISTINCT k), sum(v) FROM r.main.t

@@ -2505,42 +2505,13 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 		columns.push_back(column.column_id);
 	}
 	std::map<uint32_t, synopsis::ColumnSynopsis> rebuilt_synopses;
-	auto write_fold = [&](const StoragePageEntry &page, DataChunk &values) {
+	auto stage_fold_synopsis = [&](const StoragePageEntry &page, DataChunk &values) {
 		const auto &column = table.definition.columns[page.column_id];
 		auto summary = synopsis::Build(column, uint32_t(source), page.column_id, page.page_ordinal, values.data[0]);
 		StageSynopsis(transaction, column, table_id, tablet, summary);
 		auto group_summary = rebuilt_synopses.try_emplace(
 		    page.column_id, synopsis::ColumnSynopsis {uint32_t(source), page.column_id, synopsis::GROUP_PAGE, 0});
 		group_summary.first->second = synopsis::Union(column, group_summary.first->second, summary);
-		const auto logical = table.definition.columns[page.column_id].column_id;
-		auto options = domain.BaseOptions(policy.page_max_bytes);
-		options.max_file_bytes = MinValue<idx_t>(
-		    options.max_file_bytes,
-		    ResolveBaseStoragePolicy(domain.BaseStorageDefaults(), table.definition.base_storage).l1_max_bytes);
-		Require(transaction.private_base_bytes < transaction.PrivateBaseLimit(),
-		        "Compaction Base output budget exhausted");
-		options.max_file_bytes =
-		    MinValue(options.max_file_bytes, transaction.PrivateBaseLimit() - transaction.private_base_bytes);
-		transaction.CheckBaseDiskSpace(options.max_file_bytes, transaction.BatchLimit());
-		transaction.TrackBaseCreation(options, tablet, BaseFileLevel::L1);
-		BaseSegmentWriter writer(
-		    domain.fs, domain.manager, domain.root,
-		    {domain.catalog, table_id, domain.Allocate(false), table.schema_version, source, page.first_row_ordinal},
-		    {{logical, table.definition.columns[page.column_id].type}}, options, BaseFileLevel::L1);
-		writer.Append(values);
-		auto prepared = writer.Finish();
-		transaction.private_base_bytes =
-		    Add(transaction.private_base_bytes, prepared.Reference().file_size, transaction.PrivateBaseLimit());
-		transaction.Charge(1024);
-		BaseEntry entry {prepared.Reference(),
-		                 {source, page.row_count, page.first_row_ordinal},
-		                 0,
-		                 transaction.statement_ordinal,
-		                 transaction.next_piece};
-		transaction.next_piece = NextOrdinal(transaction.next_piece);
-		entry.columns = {logical};
-		entry.prepared = make_shared_ptr<PreparedBaseFile>(std::move(prepared));
-		transaction.pending.bases[coordinate].push_back(std::move(entry));
 	};
 	bool rewrite = inputs.size() > 1 || deleted.cardinality() || compact.mode == CompactionMode::kRewriteRows;
 	auto group = original;
@@ -2564,7 +2535,7 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 				break;
 			}
 			page.page_bytes = uint32_t(bytes);
-			write_fold(page, values);
+			stage_fold_synopsis(page, values);
 		}
 		if (!rewrite) {
 			for (const auto &entry : rebuilt_synopses) {
@@ -2575,6 +2546,56 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 				group.bytes = Add(group.bytes, page.page_bytes, UINT64_MAX);
 			const auto valid = ValidateGroup(table.definition.columns.size(), group);
 			Require(valid.ok(), valid.ok() ? "" : valid.error().message.c_str());
+			auto options = domain.BaseOptions(policy.page_max_bytes);
+			const auto files = ResolveBaseStoragePolicy(domain.BaseStorageDefaults(), table.definition.base_storage);
+			Require(transaction.private_base_bytes < transaction.PrivateBaseLimit(),
+			        "Compaction Base output budget exhausted");
+			options.max_file_bytes = MinValue<idx_t>(MinValue<idx_t>(options.max_file_bytes, files.l1_max_bytes),
+			                                         transaction.PrivateBaseLimit() - transaction.private_base_bytes);
+			transaction.CheckBaseDiskSpace(options.max_file_bytes, transaction.BatchLimit());
+			transaction.TrackBaseCreation(options, tablet, BaseFileLevel::L1);
+			vector<BaseColumnSpec> specs;
+			for (const auto &column : table.definition.columns) {
+				specs.push_back({column.column_id, column.type});
+			}
+			BaseSegmentWriter writer(domain.fs, domain.manager, domain.root,
+			                         {domain.catalog, table_id, domain.Allocate(false), table.schema_version, source},
+			                         specs, options, BaseFileLevel::L1);
+			for (const auto &page : original.pages) {
+				if (page.column_id != 0) {
+					continue;
+				}
+				for (idx_t offset = 0; offset < page.row_count;) {
+					check_stop();
+					const auto first = page.first_row_ordinal + offset;
+					auto count = MinValue<idx_t>(compact.rewrite_batch_rows, page.row_count - offset);
+					auto needed = page_workspace(first, count, columns);
+					while (!needed && count > 1) {
+						count = (count + 1) / 2;
+						needed = page_workspace(first, count, columns);
+					}
+					Require(bool(needed), "Complete fold RG page exceeds workspace");
+					WorkspaceLease workspace(transaction, *needed);
+					DataChunk values;
+					read_page(first, count, columns, values);
+					writer.Append(values);
+					offset += count;
+				}
+			}
+			auto prepared = writer.Finish();
+			transaction.private_base_bytes =
+			    Add(transaction.private_base_bytes, prepared.Reference().file_size, transaction.PrivateBaseLimit());
+			transaction.Charge(Add(1024, columns.size() * 64, transaction.Budget()));
+			BaseEntry output {prepared.Reference(),
+			                  {source, original.row_count, 0},
+			                  0,
+			                  transaction.statement_ordinal,
+			                  transaction.next_piece};
+			transaction.next_piece = NextOrdinal(transaction.next_piece);
+			output.columns = columns;
+			std::sort(output.columns.begin(), output.columns.end());
+			output.prepared = make_shared_ptr<PreparedBaseFile>(std::move(prepared));
+			transaction.pending.bases[coordinate].push_back(std::move(output));
 			transaction.pending.tables.emplace(table_id, table);
 			transaction.pending.compactions.emplace(coordinate, MetadataChanges::Compaction {std::move(group), false});
 			stats.groups_compacted = 1;
