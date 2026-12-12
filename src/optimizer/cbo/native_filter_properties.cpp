@@ -43,13 +43,22 @@ NativeFilterProperties::NativeFilterProperties(Optimizer &optimizer_p, const Mem
 NativeFilterProperties::~NativeFilterProperties() = default;
 
 void NativeFilterProperties::Refresh() {
+	version = memo.GetVersion();
+}
+
+void NativeFilterProperties::CheckGroup(GroupId group) {
 	if (version != memo.GetVersion()) {
-		dependency_ids.clear();
-		safe.clear();
-		guarantees.clear();
-		visiting.clear();
-		version = memo.GetVersion();
+		throw InternalException("Memo changed during native filter property derivation");
 	}
+	auto current = memo.GetLogicalPropertiesVersion(group);
+	auto found = property_versions.find(group.index);
+	if (found != property_versions.end() && found->second == current) {
+		return;
+	}
+	dependency_ids.erase(group.index);
+	safe.erase(group.index);
+	guarantees.erase(group.index);
+	property_versions.insert_or_assign(group.index, current);
 }
 
 idx_t NativeFilterProperties::DependencyKeyHash::operator()(const vector<idx_t> &key) const {
@@ -62,6 +71,7 @@ idx_t NativeFilterProperties::DependencyKeyHash::operator()(const vector<idx_t> 
 
 bool NativeFilterProperties::AppendDependencyKey(GroupId group, vector<idx_t> &key) {
 	Refresh();
+	CheckGroup(group);
 	if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 		return false;
 	}
@@ -90,11 +100,13 @@ bool NativeFilterProperties::BuildDependencyKey(GroupId group) {
 		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 			return false;
 		}
+		CheckGroup(input);
 		auto canonical = memo.ResolveGroup(input);
 		if (!visiting.insert(canonical.index).second) {
 			throw InternalException("Cycle in native filter property dependencies");
 		}
-		Frame frame {input, canonical, {input.index, canonical.index}, {}};
+		const auto properties = memo.GetLogicalPropertiesVersion(input);
+		Frame frame {input, canonical, {input.index, properties.group_identity, canonical.index}, {}};
 		if (input == canonical) {
 			frame.key.push_back(DConstants::INVALID_INDEX);
 		} else {
@@ -134,6 +146,7 @@ bool NativeFilterProperties::BuildDependencyKey(GroupId group) {
 				return false;
 			}
 			auto child = frame.children[frame.next_child];
+			CheckGroup(child);
 			auto found = dependency_ids.find(child.index);
 			if (found == dependency_ids.end()) {
 				if (!append(child)) {
@@ -170,6 +183,7 @@ bool NativeFilterProperties::IsRewriteSafe(GroupId group, idx_t depth) {
 		return false;
 	}
 	group = memo.ResolveGroup(group);
+	CheckGroup(group);
 	auto found = safe.find(group.index);
 	if (found != safe.end()) {
 		return found->second;
@@ -441,6 +455,7 @@ bool NativeFilterProperties::Collect(GroupId group, const BoundColumnRefExpressi
 	if (!budget.TryConsumeWork(SearchWork::GENERATE) || depth >= memo.GetMaximumDepth()) {
 		return false;
 	}
+	CheckGroup(group);
 	auto &bindings = memo.GetOriginalOutputBindings(group);
 	idx_t slot = 0;
 	while (slot < bindings.size() && bindings[slot] != column.Binding()) {

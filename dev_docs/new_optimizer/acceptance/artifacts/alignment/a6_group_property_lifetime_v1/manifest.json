@@ -1,0 +1,370 @@
+{
+  "README.md": {
+    "sha256": "b50359165f74cb0372333f06a8ad7c1b241f67a0177ecc79a4c84cd3e079169b",
+    "size": 529
+  },
+  "aba_red_build/build.log.gz": {
+    "sha256": "4316cae5c30fec8409e74c4a3f890dc35872d76bf85b244a78f06db1ce3d70f9",
+    "size": 143
+  },
+  "aba_red_build/build_result.json": {
+    "sha256": "1e194141d9fd38a0321458f3bddd85f0212aa9211f5f345dbfad9842096d491e",
+    "size": 439
+  },
+  "aba_red_build/build_temperatures.jsonl": {
+    "sha256": "2e59f1f4be84ab05db0a082a9f82a2932e0b1b6caf849ebacee2123d31354758",
+    "size": 125
+  },
+  "aba_red_native_properties.cpp.gz": {
+    "sha256": "f49caa51b365d21936cf57210750a38a73a85826f55be32cf8ca5d9a6a48f46e",
+    "size": 4298
+  },
+  "aba_red_sources.json.gz": {
+    "sha256": "b40b845f1201b61f40b6098dd66df3d6b9dda5a6cad0d73e232130ec92f37f6c",
+    "size": 976016
+  },
+  "aba_red_test.cpp.gz": {
+    "sha256": "75c009b988ebc1b001f7b8677ad2d98f26fa5d9c2cecde2d72d63fe67d08b0b3",
+    "size": 23320
+  },
+  "aba_red_tests/tests.log.gz": {
+    "sha256": "a992eef39f1ee7a256870b3a41315ef99b92fd2ebdefa0a217f0b9b611342c55",
+    "size": 1097
+  },
+  "aba_red_tests/tests_result.json": {
+    "sha256": "1b2580381a771500db284e7eb6dcd986392b4ac331fd4cc4abf739d2d4dc0fa3",
+    "size": 273
+  },
+  "aba_red_tests/tests_temperatures.jsonl": {
+    "sha256": "7ae9a0fb4227aad756d39d8bb5154d4306d7f31cdfc26b295de637d310e0bfac",
+    "size": 63
+  },
+  "distinct_cbo_config.json": {
+    "sha256": "4b78fc5207afd68fe70fd21b7122d4b2246c7c0e21ba82bea48cc29c6a4ad489",
+    "size": 164
+  },
+  "final_build/build.log.gz": {
+    "sha256": "0b9829ed3c60075980e7ca3883c372829872207bc20f6bce16fccaad34058b57",
+    "size": 659
+  },
+  "final_build/build_result.json": {
+    "sha256": "ed81116380ff15877a37197895cef219c1b56e79e03b3a345826208f99274a7e",
+    "size": 439
+  },
+  "final_build/build_temperatures.jsonl": {
+    "sha256": "69c3d8615acf6bcaacb57a9fdb18a98996c927d94d6223b3a48773f64f378eb3",
+    "size": 315
+  },
+  "final_sources.json.gz": {
+    "sha256": "261cfbd4e36c9312acd81cdab09f335a3ca1ccebc7f6df6988502c1c63831f95",
+    "size": 976018
+  },
+  "first_controls/tests.log.gz": {
+    "sha256": "d4cc12cf21cd7eaa1366acc73a1b4e293f40a4ee8855c5c5b0318f9fc6a224f7",
+    "size": 1456
+  },
+  "first_controls/tests_result.json": {
+    "sha256": "62fff64a0b707192bf331f9498a5be0552eded321bf82fc1fe6c1b6a8ab148da",
+    "size": 273
+  },
+  "first_controls/tests_temperatures.jsonl": {
+    "sha256": "f9f10e308c17cf4a27ec1db386e93d480c594f7b68051387384dd9d0c99937eb",
+    "size": 63
+  },
+  "first_core_test.cpp.gz": {
+    "sha256": "5fe6d94fdb65e732f0c641c92388f4e33ed8f2f18c44440b3585bf671584c93e",
+    "size": 22469
+  },
+  "green_build/build.log.gz": {
+    "sha256": "8a928a8821e261e51b1c96e0f4a40e6030292c290bd0de71e7c21ad14ce184b5",
+    "size": 960
+  },
+  "green_build/build_result.json": {
+    "sha256": "e6a481649e713d26a60a5b30712e0db4f294b6997be5a434b3761c773bbdc562",
+    "size": 439
+  },
+  "green_build/build_temperatures.jsonl": {
+    "sha256": "65aaa010483b5537bbd3b4cfecec5b314855ef574c47156be6d8a6054a6388c4",
+    "size": 1192
+  },
+  "green_sources.json.gz": {
+    "sha256": "f318bed175c9f3ebb5ad2302588357d8e0965582fbfd57f2ee3d1f05d021c13f",
+    "size": 976016
+  },
+  "guarded_build.py": {
+    "sha256": "49962052bf025c2d905470197da6b0e400ef7386570702b96342ebc1577f7825",
+    "size": 3126
+  },
+  "guarded_tests.py": {
+    "sha256": "381dd5dbf6caea25b8f906d4e6329840a122862a0a1e03153c8f2eace656ef8f",
+    "size": 2993
+  },
+  "identity.json": {
+    "sha256": "63e8dad76e52eb98129fe360ca40b66fe3c66e4ab33e733af1b3ced9add99797",
+    "size": 1574
+  },
+  "plan.md": {
+    "sha256": "7d1656b8c8a368acf2b7b03a1e3bdfebb4a479d7ccafe01bf7a823cc83e57b9d",
+    "size": 4559
+  },
+  "red_build/build.log.gz": {
+    "sha256": "800470687fc2ae8b116bc080ba7f494236678e1200ac653acf839515752a997b",
+    "size": 148
+  },
+  "red_build/build_result.json": {
+    "sha256": "6c80c13b45f5b0114ae374c1e2d193023e6d7b11b5ab913073965a469b2926b8",
+    "size": 439
+  },
+  "red_build/build_temperatures.jsonl": {
+    "sha256": "cf36e41f9cb20932eb175399cea4e24ead33026ee5ac9f8b58c923adf733e9a4",
+    "size": 125
+  },
+  "red_sources.json.gz": {
+    "sha256": "a353693e0d8fb37525d7110750d8f67056e7bf0d43a58b17749a9065e4807eae",
+    "size": 976020
+  },
+  "red_test.cpp.gz": {
+    "sha256": "e336e6086a6508effc7384f32a35bb134cfe2274d877f57beb04559a10193fdb",
+    "size": 42657
+  },
+  "red_tests/tests.log.gz": {
+    "sha256": "1d9d792551ccafb9cb60829b25f9504246346acd61bc9188ee8aea70e6e3f0fb",
+    "size": 1216
+  },
+  "red_tests/tests_result.json": {
+    "sha256": "f7842d92f369933921974667c46b945d484a416e4c713fb27102eb40a0aeae9a",
+    "size": 273
+  },
+  "red_tests/tests_temperatures.jsonl": {
+    "sha256": "f875d65470e3d86e7858493f3ac0f2fdeaa56260a9042692ac7855f9a0316cf3",
+    "size": 63
+  },
+  "reference.json": {
+    "sha256": "ad40d766eaeb20a5d7cfa7533616ab66b386ad1905bc187077990394789f809f",
+    "size": 859
+  },
+  "reference_source/optimizer/libgpopt/include/gpopt/search/CGroup.h": {
+    "sha256": "9949757c55bfcc21c675df4c29b45190a8a8da1d3e49104c51bf92733ee9eee5",
+    "size": 17733
+  },
+  "reference_source/optimizer/libgpopt/src/base/CCostContext.cpp.gz": {
+    "sha256": "b360a5ac619abbe4dc4d22ddcf05098abb931e4823aaa82c4b20c4cea739c7bd",
+    "size": 7957
+  },
+  "reference_source/optimizer/libgpopt/src/operators/CExpressionHandle.cpp.gz": {
+    "sha256": "f4930be056523dc2a3834ba2314e31cb9f1798154ce40a254fe1a7d4ddfabc02",
+    "size": 9997
+  },
+  "reference_source/optimizer/libgpopt/src/search/CGroup.cpp.gz": {
+    "sha256": "4d834b35d4febe8541397776f3f4f1c63c8f6303afcc1adb7c12a99aeeaf6742",
+    "size": 13932
+  },
+  "reference_source/optimizer/libgpopt/src/search/CGroupExpression.cpp.gz": {
+    "sha256": "1ab82bb89aa29539661e89c6a78766e2b14697f09eb819dd726188f227c5d17e",
+    "size": 7780
+  },
+  "reference_source/optimizer/libgpopt/src/search/CMemo.cpp.gz": {
+    "sha256": "4393d780296ff7668f2058d938918d97b67f8e4a9d00049c1280537c563c950b",
+    "size": 4800
+  },
+  "result.json": {
+    "sha256": "68e95a0728e1c9b46fe07f023a86bfeee6ca00bf02c1f572a6ce23d86904af76",
+    "size": 4159
+  },
+  "runtime_before.json": {
+    "sha256": "bfcd7c47a6887ac5461adc1d89ef236056bd0a4be45dd06ab7bc2020132e7baf",
+    "size": 1214
+  },
+  "source_final/src/include/duckdb/optimizer/cbo/memo.hpp": {
+    "sha256": "2a9b55b9ca4a2a429360504f9fb593fa72560b43a889bcdfa55f6818f41445f7",
+    "size": 12717
+  },
+  "source_final/src/include/duckdb/optimizer/cbo/native_filter_properties.hpp": {
+    "sha256": "80c3c9c98a462a87f49cbd1ff23e3ef4fb164a582143d0d4651af17a08c591e0",
+    "size": 2086
+  },
+  "source_final/src/optimizer/cbo/memo.cpp.gz": {
+    "sha256": "9154e1cef1eab92ba4a9ee19a3f47c2edcec4a5736ffefba1f78f02389f5f1ba",
+    "size": 15317
+  },
+  "source_final/src/optimizer/cbo/native_filter_properties.cpp.gz": {
+    "sha256": "86ebb9cfd39ba34a23d13e2c08c0633d55c472dbcf35dd9aca9df846ab649e6b",
+    "size": 4321
+  },
+  "source_final/test/optimizer/cbo_memo.cpp.gz": {
+    "sha256": "75c009b988ebc1b001f7b8677ad2d98f26fa5d9c2cecde2d72d63fe67d08b0b3",
+    "size": 23320
+  },
+  "source_final/test/optimizer/cbo_native_rules.cpp.gz": {
+    "sha256": "e336e6086a6508effc7384f32a35bb134cfe2274d877f57beb04559a10193fdb",
+    "size": 42657
+  },
+  "validation_avg/guard_stdout.log.gz": {
+    "sha256": "2b77d1724a01fdb1e318b6e6511174474740188a84a5b1d6798958cdcc141aad",
+    "size": 726
+  },
+  "validation_avg/tests.log.gz": {
+    "sha256": "3abc9bf19dab89086026efa1aaaa60e6d92d6488c49a0de084f55d6508066531",
+    "size": 1089
+  },
+  "validation_avg/tests_result.json": {
+    "sha256": "d986f25d40b65fd1178bab33a70d35df772acbbde17288a8472c10b5444db471",
+    "size": 428
+  },
+  "validation_avg/tests_temperatures.jsonl": {
+    "sha256": "c6a59d28d4ab9d27910a4ffc1c42f93be6bd4cc27e7d1f3444d4ddcda5d7a399",
+    "size": 64
+  },
+  "validation_disable_optimizer/guard_stdout.log.gz": {
+    "sha256": "a293d578e47c7332e4a0abd89a7eb2f989ec07684e503a880f37adc2c35759e2",
+    "size": 506
+  },
+  "validation_disable_optimizer/tests.log.gz": {
+    "sha256": "d63aa3e568334387a6266e59ed680bf05acea909b666a3ff2d72987dadf9cbc4",
+    "size": 382
+  },
+  "validation_disable_optimizer/tests_result.json": {
+    "sha256": "25ed4362f7ea41dd6ea0e70a1c7944b76802600e5deb7c184e22aa9da1d15775",
+    "size": 926
+  },
+  "validation_disable_optimizer/tests_temperatures.jsonl": {
+    "sha256": "21fb1073b9cca8bc668027a750625ca8c5822ab3f90f2bffa0ac827f37da6622",
+    "size": 63
+  },
+  "validation_distinct/guard_stdout.log.gz": {
+    "sha256": "862f349afd5e8c65a9b126769059887b2cb1cf312fc240119fab44b0835bae72",
+    "size": 796
+  },
+  "validation_distinct/tests.log.gz": {
+    "sha256": "f61930512c30290e7e57d516b51ea2b0cf0d0c2ac0456e64754e426ffbb3e7ab",
+    "size": 2214
+  },
+  "validation_distinct/tests_result.json": {
+    "sha256": "3b4fb0860740df51691f2987d1dd50611e141cd51e5f33c788480cb023e1c951",
+    "size": 1720
+  },
+  "validation_distinct/tests_temperatures.jsonl": {
+    "sha256": "f68cc35d13d7c2eb65369a5adbed2f0fa340a60ce43a171aef9451069c8a92ea",
+    "size": 64
+  },
+  "validation_focused/guard_stdout.log.gz": {
+    "sha256": "ecdd2917fbcfb2feba17e72c40af89eca42aebd7116f5e632c63a96a7d58a52d",
+    "size": 415
+  },
+  "validation_focused/tests.log.gz": {
+    "sha256": "7a814124f51707a6111665587d475b282a7b6b791f2665693c6f64fe873038da",
+    "size": 305
+  },
+  "validation_focused/tests_result.json": {
+    "sha256": "33112e5aa112d96115aab34d812b0c6e8925ee49ff57165f6efd2c754429bdde",
+    "size": 489
+  },
+  "validation_focused/tests_temperatures.jsonl": {
+    "sha256": "3fe97a5aaf26ca36fc85f039e8b50fcddc397a5208016736ba3cc66c295f9bac",
+    "size": 63
+  },
+  "validation_full_cbo/guard_stdout.log.gz": {
+    "sha256": "fdeed521a74b7248d65e2663aef5640cb4746fa888b2a0f68ffcadc747eab588",
+    "size": 910
+  },
+  "validation_full_cbo/tests.log.gz": {
+    "sha256": "3607c1e7753b591e5658fab39a8b7d1b61708c04f28d6a29125099b661e579ce",
+    "size": 1622
+  },
+  "validation_full_cbo/tests_result.json": {
+    "sha256": "7bee9a8302766c1d43e49022dbd81f2dc3dee6d3ba6d5eb765eeac27374bf951",
+    "size": 249
+  },
+  "validation_full_cbo/tests_temperatures.jsonl": {
+    "sha256": "cca16b58d04c470fc1caf9e8a7de147c71567271eacb52642bac9d105de90199",
+    "size": 440
+  },
+  "validation_public/guard_stdout.log.gz": {
+    "sha256": "6ae6f29b2f23ee9c1c7fef4a7bc675184453349ea0c2a5afe19ee07e80c9312e",
+    "size": 460
+  },
+  "validation_public/tests.log.gz": {
+    "sha256": "b909415ed8903b5a468e43041dc5f7eb1aaafd29cb834b48ea6fbce209f49c19",
+    "size": 340
+  },
+  "validation_public/tests_result.json": {
+    "sha256": "6945a545271f0244bd379df555a94b0ab5862797dda582951b5333ec270c8b78",
+    "size": 862
+  },
+  "validation_public/tests_temperatures.jsonl": {
+    "sha256": "4de2c6caf9699bb2841c80c9298ae5fb389535e9f8baa734c92595f00595cc2f",
+    "size": 63
+  },
+  "validation_queue.py": {
+    "sha256": "8f07b4a4636a083a3da946f5b1ce435b5f533a3ab474651efb03914ed4a40305",
+    "size": 3767
+  },
+  "validation_results.json": {
+    "sha256": "291fd6df460b67abb6571aa679c3139a1761e2c34ad73bfc4b3a8969af82f874",
+    "size": 2087
+  },
+  "validation_verification_projection/guard_stdout.log.gz": {
+    "sha256": "c41ddd6ce2b0e68b25350ff321b4c6e983ada39085a3512bfea8ccfbb1f4ab14",
+    "size": 515
+  },
+  "validation_verification_projection/tests.log.gz": {
+    "sha256": "6e7dc0bd6906df1877f67d2229f0c9b6f6e49a74da8f8c8f433c8014c583af33",
+    "size": 393
+  },
+  "validation_verification_projection/tests_result.json": {
+    "sha256": "588949373285305553d5dbad94456b3a6e80694c73e7c0e40ecb26ee467f2b39",
+    "size": 932
+  },
+  "validation_verification_projection/tests_temperatures.jsonl": {
+    "sha256": "19b2aed253cab5f5f95ac619e92ef5bcee9f59635f022d4873e3bd1fd86d0797",
+    "size": 501
+  },
+  "validation_verify_column_bindings/guard_stdout.log.gz": {
+    "sha256": "8daeb8e252961f7c730dff71653bf43cf6d49dae5a2b0f4ac324728e9abae036",
+    "size": 513
+  },
+  "validation_verify_column_bindings/tests.log.gz": {
+    "sha256": "aa0c44086f4af14d0921eaba6028b49653f50eedb78fa7cdd9ece6462e302ff6",
+    "size": 389
+  },
+  "validation_verify_column_bindings/tests_result.json": {
+    "sha256": "4bc7f5f874bce932e329239dc7af21b2f8eedcc2d0305cc9afad3de1014e2aa2",
+    "size": 931
+  },
+  "validation_verify_column_bindings/tests_temperatures.jsonl": {
+    "sha256": "6c309949eea07e5da1c75fac765e3ad4f1252820a8dac5124444dc537e910624",
+    "size": 63
+  },
+  "validation_verify_serializer/guard_stdout.log.gz": {
+    "sha256": "cfc2599982901480888f411b0ea90a2ceadb81db120c0f653cfd3f49662bdab9",
+    "size": 507
+  },
+  "validation_verify_serializer/tests.log.gz": {
+    "sha256": "14ef73f466e7bc21264e75954b9c6eb98028f9866446379cfffa3eab7f329de4",
+    "size": 384
+  },
+  "validation_verify_serializer/tests_result.json": {
+    "sha256": "10b69b1e0293dfce7a2f9522f45cd521987d4d44a924f24ff291630714169e05",
+    "size": 926
+  },
+  "validation_verify_serializer/tests_temperatures.jsonl": {
+    "sha256": "f66a683710539e4caf87fcd234d64a755d6ca11d1819d0bd4bbe4f78ca0a4ece",
+    "size": 63
+  },
+  "validation_warnings_as_errors/guard_stdout.log.gz": {
+    "sha256": "1c5d21488a81cf123b78efdfe42da6ac550905a33a0054cf239624e9e3d51e87",
+    "size": 509
+  },
+  "validation_warnings_as_errors/tests.log.gz": {
+    "sha256": "9d69acc3b9e764fab7acc386e3d209003a68a63448e117b0b7e7e3aedf04e04a",
+    "size": 383
+  },
+  "validation_warnings_as_errors/tests_result.json": {
+    "sha256": "490013e70448483438492a37ef5cb6376ce8b6d971f236a949b5673a3836fce4",
+    "size": 927
+  },
+  "validation_warnings_as_errors/tests_temperatures.jsonl": {
+    "sha256": "4e53ff2952c9375b2fc277033b49db9947e12a8b429d0338d9893e8a917f7395",
+    "size": 63
+  }
+}

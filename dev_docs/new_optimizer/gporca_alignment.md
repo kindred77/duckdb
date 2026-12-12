@@ -34,7 +34,7 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 ### 当前剩余事项的统一执行顺序
 
-当前用户目标是推进完成本表第 1–6 项，未决机制参考 GPORCA；第 7–9 项保留为专项后续事项。[Group 探索收尾首切片](gporca_alignment_a6_group_exploration_completion.md)已接通初始 Job 排空及晚到绑定处理；[原生局部函数统计](gporca_alignment_a5_native_function_metadata.md)已改为显式输入元数据，移除对应Binder/Optimizer和空表载体，补齐候选定价递归预算。有限候选域已有串行收敛对照；完整第1–6项仍开放，继续按下表推进。
+当前用户目标是推进完成本表第 1–6 项，未决机制参考 GPORCA；第 7–9 项保留为专项后续事项。[Group 探索收尾](gporca_alignment_a6_group_exploration_completion.md)、[原生局部函数统计](gporca_alignment_a5_native_function_metadata.md)及[组级逻辑性质依赖](gporca_alignment_a6_group_property_lifetime.md)首切片已实现：晚到绑定由Group收尾，函数统计消费显式元数据，过滤性质按组依赖版本失效并区分回滚后的别名实例。有限候选域已有串行收敛对照；完整第1–6项仍开放，继续按下表推进。
 
 本表统一本专项剩余待办与优先级；详细修复合同见 [Task 8–10 实施计划](gporca_alignment_a5_a6_plan.md)。序号仅表示执行顺序，不替换 A5/A6/A7 或 Task 编号，也不改动既有 P0–P4 产品门。A0–A4、A5.1–A5.5 的既有验收保留；以下根因修复属于其后续完善，局部通过不关闭 A5/A6。
 
@@ -52,9 +52,9 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 第 1、2 项先解决搜索工作的组织方式，第 3、4 项完善真实方案评价；第 6 项随实现提供证明，不等到所有族迁完才发现框架缺口。各切片仍先定向、再按影响面验证，不机械重复完整领域测试。
 
-当前实现验证见[局部函数统计结果](acceptance/artifacts/alignment/a5_native_function_metadata_v1/result.json)：完整 CBO 754 通过/1 个已知 Q16 失败/0 跳过；定向112、10份原生SQL及11份公共 SQL 默认/五配置通过。原 DISTINCT 第431行、AVG 第38行及失败后未执行语句继续开放。此前[文件系统 ABI 集成纪元](acceptance/artifacts/alignment/a6_input_coordinates_remote_integration_v1/status.json)的72项文件系统测试保留原范围，不改写为本次重新执行；当前仍不属于全绿验收。
+当前实现验证见[组级逻辑性质结果](acceptance/artifacts/alignment/a6_group_property_lifetime_v1/result.json)：完整 CBO 759 通过/1 个已知 Q16 失败/0 跳过；定向45及14份公共 SQL 默认/五配置通过。独立14组串行模型覆盖4个变动组的失效传播；原 DISTINCT 第431行、AVG 第38行及失败后未执行语句继续开放。此前[文件系统 ABI 集成纪元](acceptance/artifacts/alignment/a6_input_coordinates_remote_integration_v1/status.json)的72项文件系统测试保留原范围，不改写为本次重新执行；当前仍不属于全绿验收。
 
-随后[远程存储并发集成](acceptance/artifacts/alignment/a5_native_function_metadata_remote_integration_v1/result.json)无冲突：本切片输入及10个运行文件未变，六目标预演无构建工作，合并后5项定向通过；上述完整CBO与配置数字保留对应纪元，不改写为合并后重新执行。
+前一局部函数统计切片的[远程存储并发集成](acceptance/artifacts/alignment/a5_native_function_metadata_remote_integration_v1/result.json)无冲突：当时该切片输入及10个运行文件未变，六目标预演无构建工作，合并后5项定向通过；其完整CBO与配置数字保留对应纪元，不改写为当前切片重新执行。
 
 既有条件内存排名修复已经恢复主样本共享收益，剩余留出与模式估价归第 3 项，见[CTE 准入](gporca_alignment_a6_cte_admission.md)；AVG 已进入实际定价，剩余工作量描述与校准归第 4 项，见[AVG 审计](gporca_alignment_a5_avg_sum_cost_audit.md)。已修复事项不重新列为待定位问题。全族范围见[源码库存与缺口](gporca_alignment_a5_family_audit.md)。
 

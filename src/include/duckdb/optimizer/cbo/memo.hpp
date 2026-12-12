@@ -56,6 +56,14 @@ struct MemoInsertion {
 
 enum class MemoState : uint8_t { UNEXPLORED, EXPLORING, EXPLORED, IMPLEMENTING, IMPLEMENTED, OPTIMIZING, OPTIMIZED };
 
+struct GroupPropertyVersion {
+	idx_t group_identity;
+	idx_t revision;
+	bool operator==(const GroupPropertyVersion &other) const {
+		return group_identity == other.group_identity && revision == other.revision;
+	}
+};
+
 //! Native row-group weights estimate retention; they are not exact filtered row counts.
 struct NativePartitionEstimate {
 	GroupId source;
@@ -130,6 +138,8 @@ public:
 	idx_t GetGroupCount() const;
 	idx_t GetExpressionCount() const;
 	idx_t GetVersion() const;
+	//! Logical changes in this group and its inputs, independent of unrelated Memo insertions.
+	GroupPropertyVersion GetLogicalPropertiesVersion(GroupId group) const;
 	idx_t GetMaximumDepth() const;
 	idx_t GetMaximumNodes() const;
 
@@ -153,6 +163,9 @@ private:
 		vector<idx_t> parent_slots;
 		vector<ColumnBinding> original_bindings;
 		vector<LogicalType> types;
+		idx_t logical_identity = 0;
+		idx_t logical_properties_version = 0;
+		unordered_set<idx_t> logical_parents;
 		mutable idx_t cache_epoch = DConstants::INVALID_INDEX;
 		mutable vector<ColumnBinding> cached_bindings;
 		mutable vector<LogicalType> cached_types;
@@ -198,6 +211,8 @@ private:
 	void MergeGroupRepresentatives(GroupId left, GroupId right, const vector<idx_t> &mapping);
 	void MergeGroupsWithOutputMapping(GroupId left, GroupId right, vector<idx_t> mapping);
 	void RebuildExpressionIndex();
+	void InvalidateLogicalProperties(GroupId group);
+	void RemoveLogicalParents(idx_t first_group);
 	vector<idx_t> CollectEvaluationOccurrences(GroupId group, idx_t depth) const;
 	vector<reference<const Expression>> CollectCorrelatedReferences(GroupId group) const;
 
@@ -210,6 +225,7 @@ private:
 	idx_t maximum_nodes;
 	idx_t binding_epoch = 0;
 	idx_t version = 0;
+	idx_t next_logical_properties_version = 0;
 	idx_t physical_expression_count = 0;
 	idx_t next_request_session = 0;
 	idx_t next_search_session = 0;

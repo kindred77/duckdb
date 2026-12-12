@@ -6595,3 +6595,73 @@ TEST_CASE("Memo filter properties retain full inner join conditions without assu
 	}
 	con.Rollback();
 }
+
+TEST_CASE("Memo logical property lifetime retains unrelated facts and refreshes reachable child changes",
+          "[cbo][cbo_filter_locality][cbo_group_property_lifetime]") {
+	const bool stop = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE property_lifetime(k INTEGER CHECK(k>=9)); "
+	                          "INSERT INTO property_lifetime VALUES(9),(10),(NULL)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT k FROM (SELECT k FROM property_lifetime WHERE k>=8) t");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 100000);
+	NativeFilterProperties properties(optimizer, memo, budget);
+	BoundColumnRefExpression key(LogicalType::INTEGER, memo.GetOriginalOutputBindings(root)[0]);
+	vector<idx_t> before;
+	REQUIRE(properties.AppendDependencyKey(root, before));
+	REQUIRE(properties.IsRewriteSafe(root));
+	vector<unique_ptr<Expression>> filters;
+	REQUIRE(properties.CollectGuaranteedFilters(root, key, filters));
+	REQUIRE(filters.size() == 1);
+	Parser unrelated_parser(*con.context);
+	unrelated_parser.ParseQuery("SELECT 117");
+	Planner unrelated(*con.context);
+	unrelated.CreatePlan(std::move(unrelated_parser.statements[0]));
+	memo.InsertLogicalPlan(std::move(unrelated.plan));
+	{
+		SearchBudget::WorkScope scope(budget, 8,
+		                              stop ? SearchBudget::WorkScope::LimitMode::STOP_SEARCH
+		                                   : SearchBudget::WorkScope::LimitMode::THROW);
+		vector<idx_t> unchanged;
+		CHECK(properties.AppendDependencyKey(root, unchanged));
+		CHECK(unchanged == before);
+		CHECK(properties.IsRewriteSafe(root));
+		filters.clear();
+		CHECK(properties.CollectGuaranteedFilters(root, key, filters));
+		CHECK(filters.size() == 1);
+	}
+	auto filtered = root;
+	while (memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(filtered)).GetOperator().type !=
+	       LogicalOperatorType::LOGICAL_FILTER) {
+		auto &children = memo.GetChildGroups(memo.GetRepresentativeExpressionId(filtered));
+		REQUIRE(children.size() == 1);
+		filtered = children[0];
+	}
+	auto expression = memo.GetRepresentativeExpressionId(filtered);
+	auto input = memo.GetChildGroups(expression)[0];
+	auto alternative = memo.GetOperatorSnapshot(expression).CopyOperatorWithoutChildren();
+	BoundColumnRefExpression input_key(LogicalType::INTEGER, memo.GetOriginalOutputBindings(input)[0]);
+	auto strong =
+	    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::INTEGER(9));
+	alternative->expressions.clear();
+	alternative->expressions.push_back(strong->ToExpression(input_key));
+	alternative->children.push_back(memo.CopyRepresentativePlan(input));
+	alternative->ResolveOperatorTypes();
+	memo.InsertEquivalentExpression(filtered, NativeOperatorSnapshot::CaptureOperator(std::move(alternative)).snapshot,
+	                                {input}, {0});
+	vector<idx_t> changed;
+	REQUIRE(properties.AppendDependencyKey(root, changed));
+	CHECK(changed != before);
+	filters.clear();
+	REQUIRE(properties.CollectGuaranteedFilters(root, key, filters));
+	CHECK(properties.IsFilterImplied(root, *strong->ToExpression(key)));
+	CHECK(properties.IsRewriteSafe(root));
+	con.Rollback();
+}

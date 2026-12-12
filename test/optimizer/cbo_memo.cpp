@@ -21,6 +21,7 @@
 #include "duckdb/optimizer/cbo/memo.hpp"
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
 #include "duckdb/optimizer/cbo/native_candidate_plan.hpp"
+#include "duckdb/optimizer/cbo/native_filter_properties.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
@@ -2400,4 +2401,283 @@ TEST_CASE("Memo filter conjunctions retain observable predicate ordering", "[cbo
 	auto first = memo.InsertLogicalPlan(make_filter(false));
 	CHECK(memo.InsertLogicalPlan(make_filter(true)) != first);
 	con.Rollback();
+}
+
+TEST_CASE("Memo logical property versions follow all reachable parents and raw aliases",
+          "[cbo][cbo_group_property_lifetime]") {
+	Memo memo;
+	auto source = memo.InsertLogicalPlan(MemoConstant(1, 7));
+	auto alias = GroupId(memo.GetGroupCount());
+	memo.InsertLogicalPlan(MemoConstant(2, 7));
+	REQUIRE(memo.GetGroupCount() == alias.index + 1);
+	memo.MergeGroups(source, alias);
+	auto snapshot = [&](GroupId child, idx_t table, bool filter, bool constant, int32_t lower = 0) {
+		auto bindings = memo.GetOriginalOutputBindings(child);
+		unique_ptr<LogicalOperator> node;
+		if (filter) {
+			auto value = make_uniq<LogicalFilter>();
+			value->expressions.push_back(
+			    constant ? unique_ptr<Expression>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)))
+			             : BoundComparisonExpression::Create(
+			                   ExpressionType::COMPARE_GREATERTHANOREQUALTO,
+			                   make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, bindings[0]),
+			                   make_uniq<BoundConstantExpression>(Value::INTEGER(lower))));
+			node = std::move(value);
+		} else {
+			vector<unique_ptr<Expression>> expressions;
+			expressions.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, bindings[0]));
+			node = make_uniq<LogicalProjection>(TableIndex(table), std::move(expressions));
+		}
+		node->children.push_back(make_uniq<LogicalEmptyResult>(vector<LogicalType> {LogicalType::INTEGER}, bindings));
+		node->ResolveOperatorTypes();
+		return NativeOperatorSnapshot::CaptureOperator(std::move(node)).snapshot;
+	};
+	auto left = memo.InsertGroupExpression(snapshot(source, 3, false, false), {source}).group;
+	auto right = memo.InsertGroupExpression(snapshot(source, 4, true, false), {source}).group;
+	auto parent = memo.InsertGroupExpression(snapshot(left, 5, false, false), {left}).group;
+	auto through_alias = memo.InsertGroupExpression(snapshot(alias, 6, true, false, 1), {alias}).group;
+	vector<GroupId> affected {source, alias, left, right, parent, through_alias};
+	vector<GroupPropertyVersion> before;
+	for (auto group : affected) {
+		before.push_back(memo.GetLogicalPropertiesVersion(group));
+	}
+	CHECK(before[0].group_identity != before[1].group_identity);
+	CHECK(before[0].revision == before[1].revision);
+	auto unrelated = memo.InsertLogicalPlan(MemoConstant(7, 9));
+	auto unrelated_version = memo.GetLogicalPropertiesVersion(unrelated);
+	PhysicalExpressionDescriptor definition;
+	definition.origin = memo.GetRepresentativeExpressionId(source);
+	definition.implementation = PhysicalOperatorId(17);
+	definition.implementation_version = 1;
+	auto memo_version = memo.GetVersion();
+	REQUIRE(memo.InsertPhysicalExpression(definition, memo.GetChildGroups(definition.origin)));
+	CHECK(memo.GetVersion() == memo_version);
+	for (idx_t i = 0; i < affected.size(); i++) {
+		CHECK(memo.GetLogicalPropertiesVersion(affected[i]) == before[i]);
+	}
+	CHECK_THROWS(memo.MergeGroups(source, unrelated, {1}));
+	for (idx_t i = 0; i < affected.size(); i++) {
+		CHECK(memo.GetLogicalPropertiesVersion(affected[i]) == before[i]);
+	}
+	auto alternative = memo.InsertGroupExpression(snapshot(source, 8, true, true), {source});
+	memo.MergeGroups(source, alternative.group);
+	CHECK(memo.ContainsCircularDependencies(alternative.expression));
+	CHECK(memo.GetLogicalPropertiesVersion(unrelated) == unrelated_version);
+	for (idx_t i = 0; i < affected.size(); i++) {
+		auto after = memo.GetLogicalPropertiesVersion(affected[i]);
+		CHECK(after.group_identity == before[i].group_identity);
+		CHECK_FALSE(after == before[i]);
+	}
+	CHECK(memo.GetLogicalPropertiesVersion(source).revision == memo.GetLogicalPropertiesVersion(alias).revision);
+}
+
+TEST_CASE("Memo logical property identities and reverse parents survive cancelled insertion and ID reuse",
+          "[cbo][cbo_group_property_lifetime]") {
+	const bool throws = GENERATE(false, true);
+	const bool alias = GENERATE(false, true);
+	Memo memo;
+	auto source = memo.InsertLogicalPlan(MemoConstant(1, 7));
+	GroupId first_alias;
+	GroupId second_alias;
+	if (alias) {
+		first_alias = memo.InsertLogicalPlan(MemoConstant(55, 7));
+		second_alias = memo.InsertLogicalPlan(MemoConstant(56, 7));
+		memo.MergeGroups(source, first_alias);
+		memo.MergeGroups(source, second_alias);
+	}
+	auto make_filter = [&](GroupId child) {
+		auto filter = make_uniq<LogicalFilter>();
+		filter->expressions.push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+		filter->children.push_back(make_uniq<LogicalEmptyResult>(vector<LogicalType> {LogicalType::INTEGER},
+		                                                         memo.GetOriginalOutputBindings(child)));
+		filter->ResolveOperatorTypes();
+		return filter;
+	};
+	if (alias) {
+		memo.InsertGroupExpression(NativeOperatorSnapshot::CaptureOperator(make_filter(source)).snapshot, {source});
+	}
+	auto source_version = memo.GetLogicalPropertiesVersion(source);
+	auto candidate = [&]() {
+		NativeCandidatePlan result;
+		auto input = alias ? first_alias : source;
+		auto node = make_filter(input);
+		auto bindings = node->GetColumnBindings();
+		auto child = result.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(node)).snapshot,
+		                                  {NativeCandidateInput::ExistingGroup(input)});
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, bindings[0]));
+		auto parent = make_uniq<LogicalProjection>(TableIndex(99), std::move(expressions));
+		parent->children.push_back(make_uniq<LogicalEmptyResult>(vector<LogicalType> {LogicalType::INTEGER}, bindings));
+		parent->ResolveOperatorTypes();
+		result.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(parent)).snapshot,
+		                     {NativeCandidateInput::NewExpression(child)});
+		return result;
+	};
+	auto groups = memo.GetGroupCount();
+	auto expressions = memo.GetExpressionCount();
+	auto version = memo.GetVersion();
+	GroupPropertyVersion transient {0, 0};
+	idx_t calls = 0;
+	auto permit = [&]() {
+		if (++calls == 1) {
+			return true;
+		}
+		transient = memo.GetLogicalPropertiesVersion(GroupId(groups));
+		if (throws) {
+			throw InvalidInputException("cancel logical property fixture");
+		}
+		return false;
+	};
+	if (throws) {
+		CHECK_THROWS_WITH(memo.InsertEquivalentPlan(source, candidate(), {}, permit),
+		                  Catch::Contains("cancel logical property fixture"));
+	} else {
+		CHECK_FALSE(memo.InsertEquivalentPlan(source, candidate(), {}, permit));
+	}
+	REQUIRE(calls == 2);
+	CHECK(memo.GetGroupCount() == groups);
+	CHECK(memo.GetExpressionCount() == expressions);
+	CHECK(memo.GetVersion() == version);
+	CHECK(memo.GetLogicalPropertiesVersion(source) == source_version);
+	if (alias) {
+		memo.InsertGroupExpression(NativeOperatorSnapshot::CaptureOperator(make_filter(second_alias)).snapshot,
+		                           {second_alias});
+	} else {
+		memo.InsertLogicalPlan(MemoConstant(56, 9));
+	}
+	REQUIRE(memo.GetGroupCount() == groups + 1);
+	auto reused = GroupId(groups);
+	auto reused_version = memo.GetLogicalPropertiesVersion(reused);
+	CHECK(reused_version.group_identity != transient.group_identity);
+	if (alias) {
+		CHECK(reused_version.revision == transient.revision);
+	}
+	auto replacement =
+	    memo.InsertGroupExpression(NativeOperatorSnapshot::CaptureOperator(make_filter(source)).snapshot, {source});
+	memo.MergeGroups(source, replacement.group);
+	if (alias) {
+		CHECK_FALSE(memo.GetLogicalPropertiesVersion(reused) == reused_version);
+	} else {
+		CHECK(memo.GetLogicalPropertiesVersion(reused) == reused_version);
+	}
+}
+
+TEST_CASE("Memo exact property dependency keys distinguish rolled-back raw aliases with reused IDs",
+          "[cbo][cbo_group_property_lifetime][cbo_filter_locality]") {
+	const bool throws = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto input = memo.InsertLogicalPlan(MemoConstant(1, 7));
+	auto first = memo.InsertLogicalPlan(MemoConstant(55, 7));
+	auto second = memo.InsertLogicalPlan(MemoConstant(56, 7));
+	memo.MergeGroups(input, first);
+	memo.MergeGroups(input, second);
+	auto snapshot = [&](GroupId child) {
+		auto filter = make_uniq<LogicalFilter>();
+		filter->expressions.push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+		filter->children.push_back(make_uniq<LogicalEmptyResult>(vector<LogicalType> {LogicalType::INTEGER},
+		                                                         memo.GetOriginalOutputBindings(child)));
+		filter->ResolveOperatorTypes();
+		return NativeOperatorSnapshot::CaptureOperator(std::move(filter)).snapshot;
+	};
+	auto source = memo.InsertGroupExpression(snapshot(input), {input}).group;
+	SearchBudget budget(*con.context, 100000);
+	NativeFilterProperties properties(optimizer, memo, budget);
+	vector<idx_t> original_key;
+	REQUIRE(properties.AppendDependencyKey(source, original_key));
+	NativeCandidatePlan candidate;
+	auto child = candidate.AddExpression(snapshot(first), {NativeCandidateInput::ExistingGroup(first)});
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(55), ProjectionIndex(0))));
+	auto parent = make_uniq<LogicalProjection>(TableIndex(99), std::move(expressions));
+	parent->children.push_back(MemoConstant(55, 7));
+	parent->ResolveOperatorTypes();
+	candidate.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(parent)).snapshot,
+	                        {NativeCandidateInput::NewExpression(child)});
+	auto groups = memo.GetGroupCount();
+	vector<idx_t> transient;
+	idx_t calls = 0;
+	auto permit = [&]() {
+		if (++calls == 1) {
+			return true;
+		}
+		REQUIRE(properties.AppendDependencyKey(GroupId(groups), transient));
+		if (throws) {
+			throw InvalidInputException("cancel exact dependency alias");
+		}
+		return false;
+	};
+	if (throws) {
+		CHECK_THROWS_WITH(memo.InsertEquivalentPlan(source, std::move(candidate), {}, permit),
+		                  Catch::Contains("cancel exact dependency alias"));
+	} else {
+		CHECK_FALSE(memo.InsertEquivalentPlan(source, std::move(candidate), {}, permit));
+	}
+	REQUIRE(calls == 2);
+	REQUIRE(memo.GetGroupCount() == groups);
+	memo.InsertGroupExpression(snapshot(second), {second});
+	REQUIRE(memo.GetGroupCount() == groups + 1);
+	auto reused = GroupId(groups);
+	vector<idx_t> current;
+	REQUIRE(properties.AppendDependencyKey(reused, current));
+	CHECK(current != transient);
+	vector<idx_t> unchanged;
+	REQUIRE(properties.AppendDependencyKey(source, unchanged));
+	CHECK(unchanged == original_key);
+	con.Rollback();
+}
+
+TEST_CASE("Memo logical property invalidation agrees with a serial reachable-input oracle",
+          "[cbo][cbo_group_property_lifetime]") {
+	const idx_t target = GENERATE(0, 1, 4, 8);
+	const vector<idx_t> inputs {0, 1, 0, 1, 2, 0, 3, 2, 4, 6, 1, 9, 8, 5};
+	Memo memo;
+	vector<GroupId> nodes {memo.InsertLogicalPlan(MemoConstant(1, 7)), memo.InsertLogicalPlan(MemoConstant(2, 9))};
+	for (idx_t i = 2; i < inputs.size(); i++) {
+		auto child = nodes[inputs[i]];
+		auto bindings = memo.GetOriginalOutputBindings(child);
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, bindings[0]));
+		expressions.push_back(make_uniq<BoundConstantExpression>(Value::BIGINT(100 + i)));
+		auto projection = make_uniq<LogicalProjection>(TableIndex(10 + i), std::move(expressions));
+		auto types = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(child)).GetOperator().types;
+		projection->children.push_back(make_uniq<LogicalEmptyResult>(types, bindings));
+		projection->ResolveOperatorTypes();
+		nodes.push_back(
+		    memo.InsertGroupExpression(NativeOperatorSnapshot::CaptureOperator(std::move(projection)).snapshot, {child})
+		        .group);
+	}
+	vector<GroupPropertyVersion> before;
+	for (auto node : nodes) {
+		before.push_back(memo.GetLogicalPropertiesVersion(node));
+	}
+	vector<bool> changed(nodes.size(), false);
+	changed[target] = true;
+	bool progress = true;
+	while (progress) {
+		progress = false;
+		for (idx_t i = 2; i < nodes.size(); i++) {
+			if (!changed[i] && changed[inputs[i]]) {
+				changed[i] = true;
+				progress = true;
+			}
+		}
+	}
+	auto filter = make_uniq<LogicalFilter>();
+	filter->expressions.push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+	auto types = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(nodes[target])).GetOperator().types;
+	filter->children.push_back(make_uniq<LogicalEmptyResult>(types, memo.GetOriginalOutputBindings(nodes[target])));
+	filter->ResolveOperatorTypes();
+	auto alternative = memo.InsertGroupExpression(NativeOperatorSnapshot::CaptureOperator(std::move(filter)).snapshot,
+	                                              {nodes[target]});
+	memo.MergeGroups(nodes[target], alternative.group);
+	for (idx_t i = 0; i < nodes.size(); i++) {
+		CAPTURE(target, i);
+		CHECK(!(memo.GetLogicalPropertiesVersion(nodes[i]) == before[i]) == changed[i]);
+	}
 }
