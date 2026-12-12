@@ -31,7 +31,7 @@
 1. [x] 当前Windows切片已验证分析累积与持久 codec，见[证据](acceptance/storage_original_analyzed_statistics_checkpoint.json)。原实施要求：先在现有 Rocks Catch bundle 写原合同反例，再用 Native Vector 迭代器读取 DataChunk；复用原 codec/校验、宿主预留和现有持久元数据入口。候选文件为 `storage/column_statistics.*`、公开存储统计头及 `test/rocksdb` 现有注册，不搬旧 ColumnBatch 执行表示。验证 NULL/空表、四类当前支持类型、长字符串、NaN/正负零、精确 NDV 及耗尽未知、错误输入和损坏记录。
 2. [x] 显式 Analyze/GetColumnStatistics 存储API及本轮发布边界通过：pending/Base两种输入的WAL故障、旧快照/owner、同表和其他表冲突、读中取消、Native拒绝和私有overlay均有实际控制。新增SQL入口非原工程功能，不列为本轮退出门。原实施要求：复用当前 cursor、snapshot、事务 writer gate 和原子提交域，先验证有界扫描/取消/并发写冲突、发布失败不安装、旧快照及重开、新鲜度失效；不得按 chunk 发布。原生 `plan_vacuum.cpp`/`physical_vacuum.cpp` 只支持DuckDB表；本轮不为新增SQL入口改通用执行器。
 3. [x] 原Native列统计消费者已接入并核对：rocks_scan.statistics按绑定view消费，传统StatisticsPropagator与CBO NativeStatisticsProvider均调用同一回调；原SQL列顺序、copy owner、旧/新鲜度及默认/CBO查询控制通过。此项不代表完整facts归档或成本比较关闭。原实施要求：优先 `TableFunction.statistics/statistics_extended`，使用同一 RocksScanBind view 与不可变 owner；复用 Native BaseStatistics、NumericStats/StringStats/DistinctStatistics 及现有 CBO StatisticsProvider，准确表示 NDV 精确/未知和边界可信度。验证真实 SQL 与默认/CBO 计划，不以手工注入统计或读取 wrapper 测试冒充接线完成。
-4. [ ] 恢复规划事实归档。先核对 Native StatisticsProvider 已有 BaseStatistics BinarySerializer 快照元数据、TableFunction serialize/deserialize 与逻辑计划序列化的实际边界。共享owned载体/原子导入/真实消费及身份/batch/early证明已有文末证据；退出前复核原Live源事实特殊保留、源synopsis优先降级和保留/准入口径，禁止造只供测试调用的Rocks私有重放器。已注册普通候选保留，不改变成本常数或另建优化器。
+4. [ ] 恢复规划事实归档。先核对 Native StatisticsProvider 已有 BaseStatistics BinarySerializer 快照元数据、TableFunction serialize/deserialize 与逻辑计划序列化的实际边界。共享owned载体/原子导入/真实消费及身份/batch/early证明已有文末证据；原Live源事实特殊保留、源synopsis优先降级和标量数组准入口径已有文末证据；退出前补最终producer→consumer逐项映射，禁止造只供测试调用的Rocks私有重放器。已注册普通候选保留，不改变成本常数或另建优化器。
 5. [ ] 验证归档真实消费。捕获后移除/阻断实时统计 provider，Archive 仍得到同一可用/未知事实与候选；改变环境策略不能重新观察。缺键、schema/revision/snapshot/列依赖不匹配、超限、损坏/重复/乱序页、未知版本须拒绝。不同查询参数/CTE/额外 early 依赖不得错误共享；H=1 验证不冒充分布式验收。
 6. [ ] 每切片删除被替换的重复实现/构建注册及失效测试，保留有效反例；补源码到消费者映射及定向证据，英文 commit 并正常 push。完整回归必须按实际影响面提前限定；此审计不授权全库、sanitizer 或性能长跑。
 
@@ -149,3 +149,11 @@ ORDER BY id LIMIT 1捕获后改为ORDER BY value LIMIT 1仍被Archive接受的�
 夹具过程单独保留：纯flush和大批rewrite不会凭物理page_rows重建旧逻辑网格；窄表逐行rewrite先触维护预算，均不计目标RED。最终改用64列、250/234/32/32行的真实表和原有逐行rewrite，保留相同数组条目压力、降低重写行数；仅夹具预算调整，产品上限不变。过滤控制经既有storage predicate回调接线，synopsis缺失时过滤work仍未知，不将普通work存在误要求为过滤work存在。
 
 下一项是原源标量数组的entries计数准入和最终producer→consumer退出核对：现Native对schema/batch/early标量数组额外计entries，而原相应数组仅计payload/allocation，须按原合同逐项纠正与补边界证据。Base/Delta/synopsis元素继续计entries；禁止借此取消原有数组元素计数。完整C4及其他已授权任务保持活跃，不重跑已验规模/恢复长测，不新增设计决策。
+
+### 原源标量数组准入计数纠正
+
+schema列/tablet ID、batch容量和additional-early标量数组恢复原payload/allocation计费，不额外占entries；源键、Base/Delta/synopsis元素及原有结构/字节上限保持。Dependencies准备和导入MeasureRecord同口径。真实64列250/250/10/10行临界形态已先RED（第三源synopsis被提前去掉）再GREEN；原250/234/32/32降级形态仍保持先去synopsis、后布局未知，不能借修正计数取消原数组条目上限。
+
+[本轮证据](acceptance/storage_planning_scalar_entries_checkpoint.json)：五项定向通过、0跳过、5秒；同一注册测试含上述两种真实布局形态，Capture/Archive普通/过滤work、未知状态、SQL行数一致且Archive实时观察为0。178项冻结保持，实际目标闭包及改动行格式/diff检查通过。首次generator共用目录导致重复建表属于夹具失败，改为独立路径后才确认目标RED。与前轮七项分纪元保留、不叠加计数。
+
+原Live特殊源保留、synopsis/layout降级和本次标量准入口径已恢复。下一步仅对照原producer→consumer逐项整理退出映射及尚缺的实际控制，再决定C4步骤4/5/6能否关闭；不重新开发已验证的归档框架，不重复容量/恢复/CBO长测。其他迁移任务仍按主施工队列，设计边界不变。

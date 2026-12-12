@@ -4682,6 +4682,7 @@ TEST_CASE("Live planning keeps original source facts while ordinary statistics s
 
 TEST_CASE("Source fact admission drops synopsis before layout at the original shared entry limit",
           "[rocks_planning_source_degradation]") {
+	const bool scalar_boundary = GENERATE(false, true);
 	RocksSqlPolicyEnvironment policy;
 	policy.Set("1");
 	DBConfig config;
@@ -4707,9 +4708,12 @@ TEST_CASE("Source fact admission drops synopsis before layout at the original sh
 		return make_uniq<RocksCatalog>(attached, std::move(domain), attach.path);
 	};
 	StorageExtension::Register(DBConfig::GetConfig(*host.instance), "rocks_fact_admission", extension);
-	Execute(connection, "ATTACH " + SQLString::ToString(TestCreatePath("source-fact-admission")) +
+	Execute(connection, "ATTACH " +
+	                        SQLString::ToString(TestCreatePath(scalar_boundary ? "source-fact-scalar-admission"
+	                                                                           : "source-fact-admission")) +
 	                        " AS rocks (TYPE rocks_fact_admission)");
-	const vector<idx_t> sizes {250, 234, 32, 32};
+	const vector<idx_t> sizes = scalar_boundary ? vector<idx_t> {250, 250, 10, 10} : vector<idx_t> {250, 234, 32, 32};
+	INFO("scalar array boundary " << scalar_boundary);
 	string columns = "id BIGINT PRIMARY KEY", values = "i";
 	for (idx_t column = 1; column < 64; ++column) {
 		columns += ",c" + std::to_string(column) + " BIGINT";
@@ -4798,8 +4802,8 @@ TEST_CASE("Source fact admission drops synopsis before layout at the original sh
 		REQUIRE(archive.Records()[1].layouts->front().synopsis_complete);
 		REQUIRE(archive.Records()[2].layouts_captured);
 		REQUIRE(archive.Records()[2].layouts);
-		REQUIRE(archive.Records()[2].layouts->front().base.size() == 2048);
-		REQUIRE_FALSE(archive.Records()[2].layouts->front().synopsis_complete);
+		REQUIRE(archive.Records()[2].layouts->front().base.size() == sizes[2] * 64);
+		REQUIRE(archive.Records()[2].layouts->front().synopsis_complete == scalar_boundary);
 		REQUIRE(archive.Records()[3].layouts_captured);
 		REQUIRE_FALSE(archive.Records()[3].layouts);
 		REQUIRE(capture.Complete());
@@ -4811,7 +4815,7 @@ TEST_CASE("Source fact admission drops synopsis before layout at the original sh
 			const auto replayed = work(i);
 			for (idx_t kind = 0; kind < replayed.size(); ++kind) {
 				REQUIRE(bool(replayed[kind]) == bool(captured[i][kind]));
-				REQUIRE(bool(replayed[kind]) == (i < (kind ? 2 : 3)));
+				REQUIRE(bool(replayed[kind]) == (i < (kind && !scalar_boundary ? 2 : 3)));
 				if (!replayed[kind]) {
 					continue;
 				}

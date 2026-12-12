@@ -280,19 +280,18 @@ void MeasureRecord(Usage &usage, const PlanningSourceRecord &record) {
 	usage.Add(512 + record.identity.database_id.size() + definition.columns.size() * 32 + definition.tablets.size() * 8,
 	          record.identity.database_id.capacity() + 1 + definition.columns.capacity() * sizeof(StorageColumn) +
 	              definition.tablets.capacity() * sizeof(TabletId) + 128,
-	          1 + definition.columns.size() + definition.tablets.size());
+	          1);
 	if (record.read_batch_rows.size() > MAX_ENTRIES ||
 	    record.read_batch_rows.capacity() > MAX_ALLOCATION / sizeof(uint32_t)) {
 		throw OutOfMemoryException("Planning batch policy exceeds retention limits");
 	}
-	usage.Add(record.read_batch_rows.size() * sizeof(uint32_t), record.read_batch_rows.capacity() * sizeof(uint32_t),
-	          record.read_batch_rows.size());
+	usage.Add(record.read_batch_rows.size() * sizeof(uint32_t), record.read_batch_rows.capacity() * sizeof(uint32_t));
 	if (record.additional_early_columns.size() > MAX_ENTRIES ||
 	    record.additional_early_columns.capacity() > MAX_ALLOCATION / sizeof(uint32_t)) {
 		throw OutOfMemoryException("Planning dependency capacity exceeded");
 	}
 	usage.Add(record.additional_early_columns.size() * sizeof(uint32_t),
-	          record.additional_early_columns.capacity() * sizeof(uint32_t), record.additional_early_columns.size());
+	          record.additional_early_columns.capacity() * sizeof(uint32_t));
 	if (record.columns) {
 		MeasureColumns(usage, *record.columns);
 	}
@@ -590,7 +589,7 @@ std::optional<vector<uint32_t>> PlanningFactsState::Dependencies(idx_t source, b
 		}
 		try {
 			auto estimate = state->usage;
-			estimate.Add(columns.size() * sizeof(uint32_t), columns.size() * sizeof(uint32_t), columns.size());
+			estimate.Add(columns.size() * sizeof(uint32_t), columns.size() * sizeof(uint32_t));
 			state->memory.Resize(estimate.allocation);
 			vector<uint32_t> retained(columns);
 			if (retained.capacity() > columns.size()) {
