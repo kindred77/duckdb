@@ -3,6 +3,7 @@ add_library_unity(
   OBJECT
   memo.cpp
   native_operator_view.cpp
+  memo_expression_handle.cpp
   native_candidate_plan.cpp
   native_rule_adapter.cpp
   native_rule_fragment.cpp

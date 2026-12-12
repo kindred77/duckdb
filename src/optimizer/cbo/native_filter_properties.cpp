@@ -1,5 +1,6 @@
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
+#include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/filter_implication.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -13,28 +14,6 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 
 namespace duckdb {
-
-struct NativeFilterProperties::ExpressionFragment {
-	unique_ptr<LogicalOperator> plan;
-	vector<ColumnBinding> outputs;
-	vector<pair<optional_ptr<LogicalOperator>, GroupId>> inputs;
-	idx_t memo_version = DConstants::INVALID_INDEX;
-
-	unique_ptr<LogicalOperator> &GetPlan() {
-		return plan;
-	}
-	const vector<ColumnBinding> &GetOutputBindings() const {
-		return outputs;
-	}
-	optional<GroupId> GetInputGroup(const LogicalOperator &op) const {
-		for (auto &entry : inputs) {
-			if (entry.first.get() == &op) {
-				return entry.second;
-			}
-		}
-		return nullopt;
-	}
-};
 
 NativeFilterProperties::NativeFilterProperties(Optimizer &optimizer_p, const Memo &memo_p, SearchBudget &budget_p)
     : optimizer(optimizer_p), memo(memo_p), budget(budget_p) {
@@ -55,6 +34,7 @@ void NativeFilterProperties::CheckGroup(GroupId group) {
 	if (found != property_versions.end() && found->second == current) {
 		return;
 	}
+	handles.erase(group.index);
 	dependency_ids.erase(group.index);
 	safe.erase(group.index);
 	guarantees.erase(group.index);
@@ -227,91 +207,24 @@ bool NativeFilterProperties::IsRewriteSafe(GroupId group, idx_t depth) {
 	return result;
 }
 
-optional_ptr<NativeFilterProperties::ExpressionFragment>
-NativeFilterProperties::GetExpressionFragment(GroupId group, GroupExpressionId expression) {
+optional_ptr<MemoExpressionHandle> NativeFilterProperties::GetExpressionHandle(GroupId group,
+                                                                               GroupExpressionId expression) {
 	if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
 		return nullptr;
 	}
-	auto &members = fragments[group.index];
+	CheckGroup(group);
+	auto &members = handles[group.index];
 	auto found = members.find(expression.index);
 	if (found != members.end()) {
-		auto &fragment = *found->second;
-		if (fragment.memo_version != version) {
-			struct Incomplete {};
-			bool compatible = true;
-			try {
-				auto work = [&]() {
-					if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
-						throw Incomplete();
-					}
-				};
-				auto &children = memo.GetChildGroups(expression);
-				auto &expected = memo.GetOperatorSnapshot(expression).GetChildOutputTypes();
-				for (idx_t i = 0; i < children.size() && compatible; i++) {
-					auto representative = memo.GetRepresentativeExpressionId(children[i]);
-					auto owner = memo.GetExpressionGroup(representative);
-					auto &types = memo.GetOperatorSnapshot(representative).GetOperator().types;
-					vector<idx_t> slots;
-					if (children[i] != owner) {
-						slots = memo.GetGroupSlotMapping(children[i], owner, work);
-					}
-					compatible = (children[i] == owner ? types.size() : slots.size()) == expected[i].size();
-					for (idx_t column = 0; column < expected[i].size() && compatible; column++) {
-						work();
-						auto slot = children[i] == owner ? column : slots[column];
-						compatible = slot < types.size() && types[slot].EqualsIncludingCollation(expected[i][column]);
-					}
-				}
-			} catch (const Incomplete &) {
-				return nullptr;
-			}
-			if (!compatible) {
-				members.erase(found);
-			} else {
-				fragment.memo_version = version;
-				return fragment;
-			}
-		} else {
-			return fragment;
-		}
+		return *found->second;
 	}
-	if (memo.GetChildGroups(expression).size() >= 64) {
+	auto handle = MemoExpressionHandle::Attach(memo, group, expression, budget);
+	if (!handle) {
 		return nullptr;
 	}
-	MemoBinding binding {group, expression, version, {}};
-	for (auto child : memo.GetChildGroups(expression)) {
-		binding.children.push_back({child, GroupExpressionId(), version, {}});
-	}
-	auto copied = NativeRuleFragment::CopyBinding(memo, binding, budget, optimizer.binder);
-	if (!copied) {
-		return nullptr;
-	}
-	auto fragment = make_uniq<ExpressionFragment>();
-	for (auto binding : copied->GetOutputBindings()) {
-		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
-			return nullptr;
-		}
-		fragment->outputs.push_back(binding);
-	}
-	vector<reference<LogicalOperator>> pending {*copied->GetPlan()};
-	while (!pending.empty()) {
-		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
-			return nullptr;
-		}
-		auto &op = pending.back().get();
-		pending.pop_back();
-		auto input = copied->GetInputGroup(op);
-		if (input) {
-			fragment->inputs.emplace_back(op, *input);
-		}
-		for (auto &child : op.children) {
-			pending.push_back(*child);
-		}
-	}
-	fragment->plan = std::move(copied->GetPlan());
-	fragment->memo_version = version;
-	auto result = optional_ptr<ExpressionFragment>(*fragment);
-	members.emplace(expression.index, std::move(fragment));
+	auto saved = make_uniq<MemoExpressionHandle>(std::move(*handle));
+	auto result = optional_ptr<MemoExpressionHandle>(*saved);
+	members.emplace(expression.index, std::move(saved));
 	return result;
 }
 
@@ -340,8 +253,8 @@ bool NativeFilterProperties::FindInputFilter(GroupId group, const Expression &fi
 	auto slots = memo.GetGroupSlotMapping(group, memo.GetExpressionGroup(representative));
 	auto &types = memo.GetOperatorSnapshot(representative).GetOperator().types;
 	for (auto expression : memo.GetLogicalGroupExpressions(group)) {
-		auto fragment = GetExpressionFragment(group, expression);
-		if (!fragment) {
+		auto handle = GetExpressionHandle(group, expression);
+		if (!handle) {
 			if (!budget.GetRemainingWork()) {
 				return false;
 			}
@@ -360,12 +273,12 @@ bool NativeFilterProperties::FindInputFilter(GroupId group, const Expression &fi
 				    compatible = false;
 				    return;
 			    }
-			    value = column.WithBinding(fragment->GetOutputBindings()[slot]);
+			    value = column.WithBinding(handle->GetOutputBindings()[slot]);
 		    });
 		if (!compatible) {
 			continue;
 		}
-		auto &op = *fragment->GetPlan();
+		auto &op = handle->GetOperator();
 		vector<unique_ptr<Expression>> guaranteed;
 		if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
 			for (auto &value : op.expressions) {
@@ -428,8 +341,16 @@ bool NativeFilterProperties::FindInputFilter(GroupId group, const Expression &fi
 					    value = column.WithBinding(source.Cast<BoundColumnRefExpression>().Binding());
 				    });
 			}
-			auto child = fragment->GetInputGroup(*op.children[0]);
-			if (compatible && child && FindInputFilter(*child, *mapped, depth + 1, hint)) {
+			ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+			    mapped, [&](BoundColumnRefExpression &column, unique_ptr<Expression> &value) {
+				    auto input = handle->MapChildColumn(0, column, hint);
+				    if (!input) {
+					    compatible = false;
+				    } else {
+					    value = std::move(input);
+				    }
+			    });
+			if (compatible && FindInputFilter(handle->GetChildGroup(0), *mapped, depth + 1, hint)) {
 				return true;
 			}
 		}
@@ -491,29 +412,46 @@ bool NativeFilterProperties::Collect(GroupId group, const BoundColumnRefExpressi
 		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
 			return false;
 		}
-		auto fragment = GetExpressionFragment(group, expression);
-		if (!fragment) {
+		auto handle = GetExpressionHandle(group, expression);
+		if (!handle) {
 			if (!budget.GetRemainingWork()) {
 				return false;
 			}
 			continue;
 		}
-		auto mapped = column.WithBinding(fragment->GetOutputBindings()[slot]);
+		auto mapped = column.WithBinding(handle->GetOutputBindings()[slot]);
 		vector<unique_ptr<Expression>> filters;
 		bool complete = true;
+		auto &children = handle->GetChildBindings();
 		FilterPushdown::CollectGuaranteedFilters(
-		    *fragment->GetPlan(), mapped->Cast<BoundColumnRefExpression>(), filters,
-		    [&](LogicalOperator &op, const BoundColumnRefExpression &key, vector<unique_ptr<Expression>> &values) {
-			    if (&op == fragment->GetPlan().get()) {
-				    return false;
+		    handle->GetOperator(), children.size(),
+		    [&](idx_t child, const ColumnBinding &binding) {
+			    for (auto &value : children[child]) {
+				    if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+					    complete = false;
+					    return false;
+				    }
+				    if (value == binding) {
+					    return true;
+				    }
 			    }
-			    auto input = fragment->GetInputGroup(op);
+			    return false;
+		    },
+		    [&](idx_t child, const BoundColumnRefExpression &key, vector<unique_ptr<Expression>> &values) {
+			    auto input = handle->MapChildColumn(child, key, false);
 			    if (!input) {
-				    return false;
+				    complete = false;
+				    return;
 			    }
-			    complete = Collect(*input, key, values, depth + 1) && complete;
-			    return true;
-		    });
+			    vector<unique_ptr<Expression>> supplied;
+			    complete = Collect(handle->GetChildGroup(child), input->Cast<BoundColumnRefExpression>(), supplied,
+			                       depth + 1) &&
+			               complete;
+			    for (auto &value : supplied) {
+				    values.push_back(ExpressionIterator::ReplaceExpression(*value, *input, key));
+			    }
+		    },
+		    mapped->Cast<BoundColumnRefExpression>(), filters);
 		if (!complete) {
 			return false;
 		}

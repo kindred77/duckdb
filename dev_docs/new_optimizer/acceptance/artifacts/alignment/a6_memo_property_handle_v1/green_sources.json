@@ -1,0 +1,10 @@
+{
+  "src/include/duckdb/optimizer/filter_pushdown.hpp": "b5ea4922cfbac4f17f3e61e57b8851d2d5c714abc91170f0ff847cee9d73c7d8",
+  "src/optimizer/filter_pushdown_guarantees.cpp": "6e6c1c0228b25975b9c9dde02f29120b64d7047ea4546aceffaa272628774aee",
+  "src/include/duckdb/optimizer/cbo/memo_expression_handle.hpp": "fdc29cef6ec840d7797d160240d8588b9bfef6712cca364d54a4acde26ae2e15",
+  "src/optimizer/cbo/memo_expression_handle.cpp": "657a69e44e7ed820a56fa694ac61b23381f0109285e3d02e6c79fc0d5f2ae1c1",
+  "src/optimizer/cbo/CMakeLists.txt": "7eae05b7491d3a25439658218ca5c7120edc85dd81213c66526f23512db9e437",
+  "src/include/duckdb/optimizer/cbo/native_filter_properties.hpp": "5891576aaf77390b486edf44812e58b608d38fc78efa0beca500d7a968cd30de",
+  "src/optimizer/cbo/native_filter_properties.cpp": "55ea6eb655638086ed46ff0e558d3da5541aedfa6c23ea286a93774b2004f845",
+  "test/optimizer/cbo_native_rules.cpp": "b135112da2941fbd720c625f9a2f196901ee2f07f742bc6528a8f3a56121286b"
+}

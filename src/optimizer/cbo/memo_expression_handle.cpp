@@ -1,0 +1,112 @@
+#include "duckdb/optimizer/cbo/memo_expression_handle.hpp"
+#include "duckdb/optimizer/cbo/search_scheduler.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+
+namespace duckdb {
+
+MemoExpressionHandle::MemoExpressionHandle(const Memo &memo_p, GroupId group_p, GroupExpressionId expression_p,
+                                           SearchBudget &budget_p)
+    : memo(memo_p), group(group_p), expression(expression_p), budget(budget_p),
+      properties(memo.GetLogicalPropertiesVersion(group)) {
+}
+
+optional<MemoExpressionHandle> MemoExpressionHandle::Attach(const Memo &memo, GroupId group,
+                                                            GroupExpressionId expression, SearchBudget &budget) {
+	if (!memo.IsLogicalExpression(expression) ||
+	    memo.ResolveGroup(group) != memo.ResolveGroup(memo.GetExpressionGroup(expression))) {
+		throw InternalException("Memo property handle requires a logical member of the requested group");
+	}
+	MemoExpressionHandle result(memo, group, expression, budget);
+	struct Incomplete {};
+	auto work = [&]() {
+		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+			throw Incomplete();
+		}
+	};
+	try {
+		work();
+		auto &snapshot = memo.GetOperatorSnapshot(expression);
+		auto &children = memo.GetChildGroups(expression);
+		auto &expected = snapshot.GetChildOutputTypes();
+		for (idx_t child = 0; child < children.size(); child++) {
+			work();
+			auto representative = memo.GetRepresentativeExpressionId(children[child]);
+			auto owner = memo.GetExpressionGroup(representative);
+			auto &types = memo.GetOperatorSnapshot(representative).GetOperator().types;
+			auto slots = memo.GetGroupSlotMapping(children[child], owner, work);
+			if (slots.size() != expected[child].size()) {
+				throw InternalException("Memo property child output type or position changed");
+			}
+			for (idx_t column = 0; column < slots.size(); column++) {
+				work();
+				if (slots[column] >= types.size() ||
+				    !types[slots[column]].EqualsIncludingCollation(expected[child][column])) {
+					throw InternalException("Memo property child output type or position changed");
+				}
+			}
+		}
+		auto &bindings = snapshot.GetOutputBindings();
+		auto owner = memo.GetExpressionGroup(expression);
+		if (group == owner) {
+			for (auto binding : bindings) {
+				work();
+				result.outputs.push_back(binding);
+			}
+		} else {
+			for (auto slot : memo.GetGroupSlotMapping(group, owner, work)) {
+				work();
+				result.outputs.push_back(bindings.at(slot));
+			}
+		}
+	} catch (const Incomplete &) {
+		return nullopt;
+	}
+	result.CheckCurrent();
+	return result;
+}
+
+void MemoExpressionHandle::CheckCurrent() const {
+	if (!(properties == memo.GetLogicalPropertiesVersion(group))) {
+		throw InternalException("Memo changed during attached property derivation");
+	}
+}
+
+const LogicalOperator &MemoExpressionHandle::GetOperator() const {
+	CheckCurrent();
+	return memo.GetOperatorSnapshot(expression).GetOperator();
+}
+
+const vector<ColumnBinding> &MemoExpressionHandle::GetOutputBindings() const {
+	CheckCurrent();
+	return outputs;
+}
+
+const vector<vector<ColumnBinding>> &MemoExpressionHandle::GetChildBindings() const {
+	CheckCurrent();
+	return memo.GetOperatorSnapshot(expression).GetChildOutputBindings();
+}
+
+GroupId MemoExpressionHandle::GetChildGroup(idx_t child) const {
+	CheckCurrent();
+	return memo.GetChildGroups(expression).at(child);
+}
+
+unique_ptr<Expression> MemoExpressionHandle::MapChildColumn(idx_t child, const BoundColumnRefExpression &column,
+                                                            bool exact_collation) const {
+	CheckCurrent();
+	auto &snapshot = memo.GetOperatorSnapshot(expression);
+	auto &bindings = snapshot.GetChildOutputBindings().at(child);
+	auto &types = snapshot.GetChildOutputTypes().at(child);
+	for (idx_t slot = 0; slot < bindings.size(); slot++) {
+		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+			return nullptr;
+		}
+		if (!column.Depth() && bindings[slot] == column.Binding() && types[slot] == column.GetReturnType() &&
+		    (!exact_collation || types[slot].EqualsIncludingCollation(column.GetReturnType()))) {
+			return column.WithBinding(memo.GetOriginalOutputBindings(GetChildGroup(child)).at(slot));
+		}
+	}
+	return nullptr;
+}
+
+} // namespace duckdb

@@ -1,0 +1,16 @@
+[
+  "dev_docs/yihudb_migration/acceptance/artifacts/sql_layout_cost/geometry_hashes.json.gz",
+  "dev_docs/yihudb_migration/acceptance/artifacts/sql_layout_cost/remote_hashes.json.gz",
+  "dev_docs/yihudb_migration/acceptance/artifacts/sql_layout_cost/rewrite_geometry_v1.geometry.csv.gz",
+  "dev_docs/yihudb_migration/acceptance/artifacts/sql_layout_cost/rewrite_geometry_v1.log.gz",
+  "dev_docs/yihudb_migration/acceptance/artifacts/sql_layout_cost/sql_cost_remote.log.gz",
+  "dev_docs/yihudb_migration/acceptance/artifacts/sql_layout_cost/sql_hashes.json.gz",
+  "dev_docs/yihudb_migration/acceptance/artifacts/sql_layout_cost/sql_layout_cost_v1.log.gz",
+  "dev_docs/yihudb_migration/acceptance/artifacts/sql_layout_cost/sql_layout_cost_v1.sql.csv.gz",
+  "dev_docs/yihudb_migration/acceptance/artifacts/sql_layout_cost/sql_layout_profile_adjacent.log.gz",
+  "dev_docs/yihudb_migration/acceptance/storage_2345_requirements_audit.json",
+  "dev_docs/yihudb_migration/acceptance/storage_sql_layout_cost_checkpoint.json",
+  "dev_docs/yihudb_migration/storage_base_implementation_plan.md",
+  "test/rocksdb/test_base_scale.cpp",
+  "test/rocksdb/test_catalog_scan.cpp"
+]
