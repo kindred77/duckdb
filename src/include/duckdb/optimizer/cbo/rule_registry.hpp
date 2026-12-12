@@ -142,6 +142,8 @@ private:
 	struct BindingKeyHash {
 		idx_t operator()(const vector<idx_t> &key) const;
 	};
+	bool AppendBindingNode(GroupId group, GroupExpressionId expression, idx_t arity, vector<idx_t> &key);
+	bool NormalizeGeneratedBindings();
 	bool BuildBindingKey(const MemoBinding &binding, vector<idx_t> &key);
 	bool BuildStatisticsKey(const MemoBinding &binding, vector<idx_t> &key);
 	bool BuildFilterPropertiesKey(const MemoBinding &binding, const NativeRuleDefinition &rule, vector<idx_t> &key,
@@ -166,6 +168,7 @@ private:
 	unique_ptr<NativeFilterProperties> filter_properties;
 	vector<NativeRuleTrigger> triggers;
 	unordered_set<vector<idx_t>, BindingKeyHash> generated_bindings;
+	idx_t normalized_history_version = DConstants::INVALID_INDEX;
 	unordered_map<idx_t, unordered_map<idx_t, ApplicationCheckpoint>> completed_applications;
 	idx_t group_dependency_version = DConstants::INVALID_INDEX;
 	map<pair<idx_t, bool>, idx_t> group_dependency_ids;

@@ -63,6 +63,21 @@ struct RuleBindData : public TableFunctionData {
 	}
 };
 
+struct HistoryCopyGuardData : public FunctionData {
+	explicit HistoryCopyGuardData(shared_ptr<std::function<void()>> observe_p) : observe(std::move(observe_p)) {
+	}
+	shared_ptr<std::function<void()>> observe;
+	unique_ptr<FunctionData> Copy() const override {
+		if (*observe) {
+			(*observe)();
+		}
+		return make_uniq<HistoryCopyGuardData>(observe);
+	}
+	bool Equals(const FunctionData &other) const override {
+		return observe == other.Cast<HistoryCopyGuardData>().observe;
+	}
+};
+
 unique_ptr<LogicalOperator> RuleScan(idx_t table, shared_ptr<idx_t> copies) {
 	TableFunction function("rule_scan", vector<LogicalType> {}, nullptr);
 	auto get = make_uniq<LogicalGet>(TableIndex(table), BoundTableFunction(function),
@@ -1411,6 +1426,135 @@ TEST_CASE("CBO failed plan insertion leaves no expression origin behind", "[cbo]
 	REQUIRE(origin);
 	REQUIRE(origin->rule == RuleId(11));
 	REQUIRE(origin->source == source);
+}
+
+TEST_CASE("CBO generated binding history follows retired roots and retains new child bindings",
+          "[cbo][cbo_history_normalization]") {
+	const bool stop = GENERATE(false, true);
+	const auto columns = GENERATE(idx_t(1), idx_t(64));
+	CAPTURE(stop, columns);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto input = [&](idx_t table, idx_t cast) {
+		auto plan = RuleConstant(table, 7);
+		plan->expressions.clear();
+		for (idx_t column = 0; column < columns; column++) {
+			auto value = cast == 0   ? Value::INTEGER(int32_t(7 + column))
+			             : cast == 1 ? Value::BIGINT(int64_t(7 + column))
+			                         : Value(std::to_string(7 + column));
+			plan->expressions.push_back(BoundCastExpression::AddCastToType(
+			    *con.context, make_uniq<BoundConstantExpression>(value), LogicalType::INTEGER));
+		}
+		plan->ResolveOperatorTypes();
+		return plan;
+	};
+	auto left = memo.InsertLogicalPlan(input(1, 0));
+	auto right = memo.InsertLogicalPlan(input(2, 1));
+	REQUIRE(memo.ResolveGroup(left) != memo.ResolveGroup(right));
+	auto parent = [&](idx_t table, GroupId child) {
+		auto plan = RuleConstant(table, 42);
+		plan->children[0] = memo.CopyRepresentativePlan(child);
+		return memo.InsertLogicalPlan(std::move(plan));
+	};
+	auto left_root = parent(10, left);
+	auto right_root = parent(10, right);
+	auto retired = memo.GetRepresentativeExpressionId(right_root);
+	idx_t generations = 0;
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("congruent_root_history");
+	rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+	rule.pattern = MemoPattern::CreateOperatorPattern(
+	    LogicalOperatorType::LOGICAL_PROJECTION,
+	    {MemoPattern::CreateOperatorPattern(
+	        LogicalOperatorType::LOGICAL_PROJECTION,
+	        {MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_DUMMY_SCAN)})});
+	rule.generate = [&](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		generations++;
+		auto inputs = context.memo.GetChildGroups(binding.expression);
+		auto candidate = RuleConstant(99, 42);
+		candidate->children[0] = context.memo.CopyRepresentativePlan(inputs[0]);
+		candidate->ResolveOperatorTypes();
+		emit.EmitCandidate(NativeOperatorSnapshot::CaptureOperator(std::move(candidate)).snapshot, std::move(inputs));
+	};
+	auto pattern = rule.pattern;
+	auto id = registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	REQUIRE(rules.ApplyRule(retired, id) == NativeRuleResult::COMPLETED);
+	REQUIRE(generations == 1);
+	auto observe = make_shared_ptr<std::function<void()>>();
+	Parser guard_parser(*con.context);
+	guard_parser.ParseQuery("SELECT 1+2");
+	Planner guard_planner(*con.context);
+	guard_planner.CreatePlan(std::move(guard_parser.statements[0]));
+	REQUIRE(guard_planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	auto &guarded = guard_planner.plan->expressions[0]->Cast<BoundFunctionExpression>();
+	guarded.BindInfoMutable() = make_uniq<HistoryCopyGuardData>(observe);
+	auto guard_group = memo.InsertLogicalPlan(std::move(guard_planner.plan));
+	REQUIRE_FALSE(
+	    memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(guard_group)).RequiresSeparateEvaluation());
+	bool saw_retired = false;
+	*observe = [&]() {
+		saw_retired = memo.ResolveExpression(retired) != retired;
+		throw InvalidInputException("reject after duplicate retirement");
+	};
+	REQUIRE_THROWS_WITH(memo.MergeGroups(left, right), Catch::Contains("reject after duplicate retirement"));
+	*observe = {};
+	CHECK(saw_retired);
+	CHECK(memo.ResolveExpression(retired) == retired);
+	CHECK(memo.ResolveGroup(left) != memo.ResolveGroup(right));
+	CHECK(memo.ResolveGroup(left_root) != memo.ResolveGroup(right_root));
+	REQUIRE(rules.ApplyRule(retired, id) == NativeRuleResult::COMPLETED);
+	CHECK(generations == 1);
+	memo.MergeGroups(left, right);
+	REQUIRE(memo.ResolveGroup(left_root) == memo.ResolveGroup(right_root));
+	auto current = memo.GetRepresentativeExpressionId(left_root);
+	REQUIRE(current != retired);
+	auto members = memo.GetLogicalGroupExpressions(left_root);
+	REQUIRE(std::find(members.begin(), members.end(), retired) == members.end());
+	CHECK(memo.ResolveExpression(retired) == current);
+	if (stop) {
+		auto before_match = budget.GetConsumedWork();
+		{
+			NativeBindingCursor cursor(memo, current, pattern, budget);
+			MemoBinding binding;
+			REQUIRE(cursor.Next(binding) == MemoBindingResult::MATCHED);
+		}
+		auto match_work = budget.GetConsumedWork() - before_match;
+		auto before_context = budget.GetConsumedWork(SearchWork::CONTEXT);
+		{
+			SearchBudget::WorkScope scope(budget, match_work + 2);
+			REQUIRE_THROWS_AS(rules.ApplyRule(current, id), SearchBudget::WorkLimitReached);
+		}
+		CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - before_context == 2);
+		CHECK(generations == 1);
+	}
+	auto before_apply = budget.GetConsumedWork(SearchWork::CONTEXT);
+	REQUIRE(rules.ApplyRule(current, id) == NativeRuleResult::COMPLETED);
+	CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - before_apply <= 64);
+	CHECK(generations == 2);
+	REQUIRE(rules.ApplyRule(current, id) == NativeRuleResult::COMPLETED);
+	CHECK(generations == 2);
+	auto third = memo.InsertLogicalPlan(input(3, 2));
+	auto third_root = parent(10, third);
+	auto third_expression = memo.GetRepresentativeExpressionId(third_root);
+	memo.MergeGroups(third_root, left_root);
+	memo.MergeGroups(third, left);
+	CHECK(memo.ResolveExpression(current) == third_expression);
+	CHECK(memo.ResolveExpression(retired) == third_expression);
+	REQUIRE(rules.ApplyRule(third_expression, id) == NativeRuleResult::COMPLETED);
+	CHECK(generations == 3);
+	auto normalization = memo.GetNormalizationVersion();
+	memo.InsertLogicalPlan(RuleConstant(123, 123));
+	CHECK(memo.GetNormalizationVersion() == normalization);
+	REQUIRE(rules.ApplyRule(third_expression, id) == NativeRuleResult::COMPLETED);
+	CHECK(generations == 3);
+	CHECK_THROWS_WITH(memo.ResolveExpression(GroupExpressionId()), Catch::Contains("Expression ID"));
+	con.Rollback();
 }
 
 TEST_CASE("CBO expression binding selects the scheduled expression after group merge",

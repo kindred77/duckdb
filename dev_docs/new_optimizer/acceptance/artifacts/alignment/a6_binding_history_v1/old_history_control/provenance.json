@@ -1,0 +1,4 @@
+{
+  "rule_registry_source": "git show120768c385558c50e81152725a98f23d62840ca6:src/optimizer/cbo/rule_registry.cpp",
+  "scope": "Old rule methods recompiled against current actual class headers; current Memo and native layout methods remain in shared library. New history helpers are unused. No copied private State class and no old binary reuse. Must verify control closure graph and expected old context count before interpreting bounded search results. Counts/selection only, not timings."
+}

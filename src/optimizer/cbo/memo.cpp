@@ -59,6 +59,57 @@ GroupId Memo::ResolveGroup(GroupId group) const {
 	return group;
 }
 
+GroupExpressionId Memo::ResolveExpression(GroupExpressionId expression, const std::function<void()> &checkpoint) const {
+	idx_t steps = 0;
+	while (GetExpression(expression).duplicate.IsValid()) {
+		if (checkpoint) {
+			checkpoint();
+		}
+		expression = GetExpression(expression).duplicate;
+		if (++steps > expressions.size()) {
+			throw InternalException("Cycle in Memo duplicate expressions");
+		}
+	}
+	return expression;
+}
+
+idx_t Memo::GetNormalizationVersion() const {
+	return normalization_version;
+}
+
+bool Memo::HasIdentityOutputPath(GroupId group, const std::function<void()> &checkpoint) const {
+	while (groups[group.index]->parent != group) {
+		if (checkpoint) {
+			checkpoint();
+		}
+		auto &entry = *groups[group.index];
+		if (!entry.parent_slots_identity) {
+			return false;
+		}
+		group = entry.parent;
+	}
+	return true;
+}
+
+bool Memo::HasSameOutputCoordinates(GroupId left, GroupId right, const std::function<void()> &checkpoint) const {
+	if (ResolveGroup(left) != ResolveGroup(right)) {
+		return false;
+	}
+	if (left == right || (HasIdentityOutputPath(left, checkpoint) && HasIdentityOutputPath(right, checkpoint))) {
+		return true;
+	}
+	auto slots = GetGroupSlotMapping(left, right, checkpoint);
+	for (idx_t i = 0; i < slots.size(); i++) {
+		if (checkpoint) {
+			checkpoint();
+		}
+		if (slots[i] != i) {
+			return false;
+		}
+	}
+	return true;
+}
+
 vector<idx_t> Memo::GetGroupSlotMapping(GroupId from, GroupId to, const std::function<void()> &checkpoint) const {
 	auto source_group = ResolveGroup(from);
 	if (from == to) {
@@ -147,7 +198,7 @@ MemoOutputLayout Memo::GetOutputLayout(GroupId group, const std::function<void()
 	auto expression = GetRepresentativeExpressionId(group);
 	auto owner = GetExpressionGroup(expression);
 	vector<idx_t> slots;
-	if (group != owner) {
+	if (group != owner && !HasIdentityOutputPath(group, checkpoint)) {
 		slots = GetGroupSlotMapping(group, owner, checkpoint);
 	}
 	return MemoOutputLayout(GetOperatorSnapshot(expression).GetOperator().types, GetOriginalOutputBindings(group),
@@ -1712,8 +1763,11 @@ void Memo::MergeGroupRepresentatives(GroupId left, GroupId right, const vector<i
 		inverse[a.cached_slots[i]] = i;
 	}
 	vector<idx_t> parent_slots;
+	bool parent_slots_identity = true;
 	for (auto slot : b.cached_slots) {
-		parent_slots.push_back(inverse[mapping[slot]]);
+		auto position = inverse[mapping[slot]];
+		parent_slots_identity = parent_slots_identity && position == parent_slots.size();
+		parent_slots.push_back(position);
 	}
 	vector<GroupExpressionId> combined;
 	combined.reserve(a.expressions.size() + b.expressions.size());
@@ -1728,6 +1782,7 @@ void Memo::MergeGroupRepresentatives(GroupId left, GroupId right, const vector<i
 	b.logical_parents.clear();
 	b.parent = left;
 	b.parent_slots = std::move(parent_slots);
+	b.parent_slots_identity = parent_slots_identity;
 	binding_epoch++;
 	InvalidateLogicalProperties(left);
 }
@@ -1774,7 +1829,7 @@ void Memo::MergeGroupsWithOutputMapping(GroupId left, GroupId right, vector<idx_
 	MergeGroupRepresentatives(left_root, right_root, actual_mapping);
 }
 
-void Memo::RebuildExpressionIndex() {
+void Memo::RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpressionId>> &duplicate_changes) {
 	for (;;) {
 		unordered_map<hash_t, vector<GroupExpressionId>> rebuilt;
 		bool merged = false;
@@ -1794,8 +1849,7 @@ void Memo::RebuildExpressionIndex() {
 			for (auto &other : bucket) {
 				if (ResolveGroup(expressions[other.index]->group) == group &&
 				    GroupExpressionsEqual(*expressions[i], *expressions[other.index]) &&
-				    GetGroupSlotMapping(expressions[i]->group, group) ==
-				        GetGroupSlotMapping(expressions[other.index]->group, group)) {
+				    HasSameOutputCoordinates(expressions[i]->group, expressions[other.index]->group)) {
 					auto removed = id;
 					if (groups[group.index]->representative == id) {
 						removed = other;
@@ -1804,6 +1858,9 @@ void Memo::RebuildExpressionIndex() {
 					auto member = std::find(members.begin(), members.end(), removed);
 					D_ASSERT(member != members.end());
 					members.erase(member);
+					duplicate_changes.emplace_back(removed, expressions[removed.index]->duplicate);
+					expressions[removed.index]->duplicate = other;
+					normalization_version++;
 					InvalidateLogicalProperties(group);
 					duplicate = true;
 					break;
@@ -1860,12 +1917,14 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
 	ResolveGroup(right);
 	vector<GroupId> parents;
 	vector<vector<idx_t>> slots;
+	vector<bool> identities;
 	vector<vector<GroupExpressionId>> members;
 	vector<unordered_set<idx_t>> logical_parents;
 	vector<idx_t> logical_versions;
 	for (auto &group : groups) {
 		parents.push_back(group->parent);
 		slots.push_back(group->parent_slots);
+		identities.push_back(group->parent_slots_identity);
 		members.push_back(group->expressions);
 		logical_parents.push_back(group->logical_parents);
 		logical_versions.push_back(group->logical_properties_version);
@@ -1873,16 +1932,21 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
 	auto old_index = index;
 	auto old_alias_index = alias_index;
 	auto old_epoch = binding_epoch;
+	vector<pair<GroupExpressionId, GroupExpressionId>> duplicate_changes;
 	try {
 		MergeGroupsWithOutputMapping(left, right, std::move(mapping));
 		if (old_epoch == binding_epoch) {
 			return;
 		}
-		RebuildExpressionIndex();
+		RebuildExpressionIndex(duplicate_changes);
 	} catch (...) {
+		for (auto entry = duplicate_changes.rbegin(); entry != duplicate_changes.rend(); entry++) {
+			expressions[entry->first.index]->duplicate = entry->second;
+		}
 		for (idx_t i = 0; i < groups.size(); i++) {
 			groups[i]->parent = parents[i];
 			groups[i]->parent_slots = std::move(slots[i]);
+			groups[i]->parent_slots_identity = identities[i];
 			groups[i]->expressions = std::move(members[i]);
 			groups[i]->logical_parents = std::move(logical_parents[i]);
 			groups[i]->logical_properties_version = logical_versions[i];

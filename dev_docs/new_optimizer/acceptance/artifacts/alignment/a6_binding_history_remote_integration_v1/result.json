@@ -1,0 +1,24 @@
+{
+  "implementation": "9e4a376d7e88a0967bdeaec40a9fe33d33a0b549",
+  "remote_parent": "05ccc6a3d4914b8e380dd639dd2029d2e67ef5b3",
+  "merge_head": "732aefbb34f7e11fc37dfcc3861f1e0537c637f1",
+  "conflicts": false,
+  "incoming_paths": 151,
+  "source_delta": [
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp",
+    "extension/rocksdb/storage/base_maintenance.cpp",
+    "extension/rocksdb/storage/prepared_batch.hpp",
+    "extension/rocksdb/storage/storage_domain.cpp",
+    "extension/rocksdb/storage/storage_domain_internal.hpp",
+    "test/rocksdb/test_base_scale.cpp",
+    "test/rocksdb/test_wal_faults.cpp"
+  ],
+  "own_source_files_unchanged": 6,
+  "runtime_files_unchanged": 10,
+  "references_unchanged": 7,
+  "original_work_preserved": 290,
+  "six_targets": "ninja: no work to do.",
+  "post_merge_tests": "4 passed,0 skipped",
+  "full_cbo_epoch": "772 passed,1 original Q16 failed,0 skipped169s before storage-only merge; not rerun",
+  "reason_no_full_repeat": "Only7RocksDBsources changed; CBO6inputs/runtime10 stable and targets need no work; no new CBO/source concern beyond preserved original gates."
+}

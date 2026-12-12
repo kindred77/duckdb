@@ -105,17 +105,82 @@ idx_t NativeRuleSearch::BindingKeyHash::operator()(const vector<idx_t> &key) con
 	return hash;
 }
 
-bool NativeRuleSearch::BuildBindingKey(const MemoBinding &binding, vector<idx_t> &key) {
-	vector<reference<const MemoBinding>> pending {binding};
-	while (!pending.empty()) {
+bool NativeRuleSearch::AppendBindingNode(GroupId group, GroupExpressionId expression, idx_t arity, vector<idx_t> &key) {
+	if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+		return false;
+	}
+	struct Incomplete {};
+	if (expression.IsValid()) {
+		auto owner = memo.GetExpressionGroup(expression);
+		auto work = [&]() {
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+				throw Incomplete();
+			}
+		};
+		try {
+			expression = memo.ResolveExpression(expression, work);
+			auto current_owner = memo.GetExpressionGroup(expression);
+			if (group == owner) {
+				// Duplicate members have identical output mappings.
+				group = current_owner;
+			} else if (group != current_owner && memo.HasSameOutputCoordinates(group, current_owner, work)) {
+				group = current_owner;
+			}
+		} catch (const Incomplete &) {
+			return false;
+		}
+	}
+	key.push_back(group.index);
+	key.push_back(expression.index);
+	key.push_back(arity);
+	return true;
+}
+
+bool NativeRuleSearch::NormalizeGeneratedBindings() {
+	auto version = memo.GetNormalizationVersion();
+	if (normalized_history_version == version) {
+		return true;
+	}
+	unordered_set<vector<idx_t>, BindingKeyHash> normalized;
+	for (auto &entry : generated_bindings) {
 		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 			return false;
 		}
+		vector<idx_t> key {entry.at(0)};
+		idx_t offset = 1;
+		idx_t pending = 1;
+		while (pending) {
+			if (offset + 3 > entry.size() || entry[offset + 2] > entry.size() - pending) {
+				throw InternalException("Invalid native binding history shape");
+			}
+			pending = pending - 1 + entry[offset + 2];
+			if (!AppendBindingNode(GroupId(entry[offset]), GroupExpressionId(entry[offset + 1]), entry[offset + 2],
+			                       key)) {
+				return false;
+			}
+			offset += 3;
+		}
+		for (; offset < entry.size(); offset++) {
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+				return false;
+			}
+			key.push_back(entry[offset]);
+		}
+		normalized.insert(std::move(key));
+	}
+	generated_bindings.swap(normalized);
+	normalized_history_version = version;
+	return true;
+}
+
+bool NativeRuleSearch::BuildBindingKey(const MemoBinding &binding, vector<idx_t> &key) {
+	vector<reference<const MemoBinding>> pending {binding};
+	while (!pending.empty()) {
 		auto &current = pending.back().get();
 		pending.pop_back();
-		key.push_back(current.group.index);
-		key.push_back(current.expression.index);
-		key.push_back(current.children.size());
+		if (!AppendBindingNode(current.group, current.expression, current.children.size(), key)) {
+			return false;
+		}
 		for (idx_t i = current.children.size(); i > 0; i--) {
 			pending.push_back(current.children[i - 1]);
 		}
@@ -413,7 +478,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 		auto apply_binding = [&](const MemoBinding &binding) {
 			vector<idx_t> binding_key {rule_id.index};
 			if (once) {
-				if (!BuildBindingKey(binding, binding_key)) {
+				if (!NormalizeGeneratedBindings() || !BuildBindingKey(binding, binding_key)) {
 					return false;
 				}
 				if (rule.dependency == NativeRuleDependency::BINDING_STATISTICS &&
