@@ -437,15 +437,9 @@
   "resolved_this_turn": "separate WBM probe and automatic lane tests did not prove joint worker chain; added combined actual Base worker/native bitmap flush/WBM stall control",
   "remaining": [
     {
-      "priority": "P1 before further broad scale",
-      "item": "L1 selected-RG and per-file physical inspection limits",
-      "state": "counterexamples verified; proposed node default4096 unconfirmed, do not implement before answer",
-      "evidence": "storage_l1_group_capacity_audit.json"
-    },
-    {
       "priority": "S7/T8 final",
       "item": "same-condition file/metadata/write-amplification/query/update/resource comparisons at final file-maintenance behavior",
-      "state": "existing GiB space/RSS and634s overload evidence retained; comprehensive comparison and larger/default-node capacity remain unproven, do not mechanically repeat before L1 decision"
+      "state": "Final L1 count behavior now verified; existing GiB/RSS/634s evidence retained; same-condition comparisons and larger/default-node capacity remain unproven"
     }
   ],
   "deferred_by_user": [
@@ -467,5 +461,9 @@
     "passed_sql": 11,
     "seconds": 9,
     "frozen_inputs": 157
+  },
+  "l1_count_resolution": {
+    "state": "user approved and implemented; two automatic256RG controls and original4096RG snapshot metadata refusal verified",
+    "evidence": "storage_l1_group_budget_checkpoint.json"
   }
 }

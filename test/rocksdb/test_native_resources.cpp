@@ -3853,3 +3853,218 @@ TEST_CASE("File disk and memory pressure preserve maintenance pending commits an
 	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
 	REQUIRE(native->pending_node_bytes() == 0);
 }
+
+TEST_CASE("Base file maintenance separates RG counts and retains original snapshot metadata limits",
+          "[rocks_l1_group_budget]") {
+	const idx_t groups_per_file = GENERATE(32, 128, 64);
+	const idx_t group_count = groups_per_file == 64 ? 4096 : 256;
+	CAPTURE(groups_per_file, group_count);
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB host(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &fs = FileSystem::GetFileSystem(*host.instance);
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	options.base.compress_pages = false;
+	const auto root = TestCreatePath("l1-count-cap-audit-" + std::to_string(groups_per_file));
+	auto domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+	TableId table;
+	{
+		auto create = domain->Begin();
+		create->BeginStatement();
+		table = create->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::VARCHAR, false}}, 1, {1}});
+		create->FinishStatement();
+		REQUIRE(test_support::Commit(*create).state == CommitState::COMMITTED);
+	}
+	for (idx_t key = 0; key < group_count; ++key) {
+		auto insert = domain->Begin();
+		insert->BeginStatement();
+		DataChunk rows;
+		rows.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR}, 1);
+		FlatVector::Writer<int64_t>(rows.data[0], 1).WriteValue(int64_t(key));
+		const auto value = std::to_string(key) + string(1024 - std::to_string(key).size(), 'x');
+		FlatVector::Writer<string_t>(rows.data[1], 1).WriteValue(string_t(value));
+		insert->Stage(table, 1, MutationKind::INSERT, rows, test_support::BOTH);
+		insert->FinishStatement();
+		REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+	}
+	if (group_count == 4096) {
+		for (RowGroupId first = 1; first <= group_count; first += 64) {
+			vector<RowGroupId> batch;
+			for (RowGroupId group = first; group < first + 64; ++group) {
+				batch.push_back(group);
+			}
+			auto flush = domain->Begin();
+			flush->BeginStatement();
+			CompactionOptions limits;
+			limits.max_groups = 64;
+			flush->StageBaseFlush(table, 1, batch, limits);
+			flush->FinishStatement();
+			REQUIRE(test_support::Commit(*flush).state == CommitState::COMMITTED);
+		}
+	} else {
+		test_support::FlushBase(*domain, table);
+	}
+	INFO("Source flush completed");
+	const auto groups = domain->CaptureSnapshot()->RowGroups(table, 1);
+	REQUIRE(groups.size() == group_count);
+	for (idx_t first = 0; first < groups.size(); first += groups_per_file) {
+		auto move = domain->Begin();
+		move->BeginStatement();
+		CompactionOptions limits;
+		limits.max_groups = uint32_t(groups_per_file);
+		REQUIRE(move->StageBaseRelocation(table, 1, {groups.data() + first, groups_per_file}, limits).files == 1);
+		move->FinishStatement();
+		REQUIRE(test_support::Commit(*move).state == CommitState::COMMITTED);
+	}
+	{
+		auto configure = domain->Begin();
+		configure->BeginStatement();
+		BaseStorageOverrides policy;
+		policy.l0_target_bytes = 112;
+		policy.l1_target_bytes = 256ULL << 10;
+		configure->SetBaseStoragePolicy(table, policy);
+		configure->FinishStatement();
+		REQUIRE(test_support::Commit(*configure).state == CommitState::COMMITTED);
+	}
+	INFO("Source L1 relocation and policy completed");
+	auto old = domain->CaptureSnapshot();
+	auto live_files = [&] {
+		auto view = domain->CaptureSnapshot();
+		auto cursor = view->OpenBaseFileScan();
+		idx_t count = 0;
+		while (const auto file = cursor->Next()) {
+			if (file->references) {
+				REQUIRE(file->level == BaseFileLevel::L1);
+				++count;
+			}
+		}
+		return count;
+	};
+	REQUIRE(live_files() == group_count / groups_per_file);
+	uint64_t source_bytes = 0;
+	{
+		auto cursor = old->OpenBaseFileScan();
+		while (const auto file = cursor->Next()) {
+			if (file->references) {
+				REQUIRE(file->reference.file_size < 256ULL << 10);
+				StatsOptions verification;
+				verification.max_groups = 256;
+				REQUIRE(old->GetBaseFileFragmentation(file->reference, 1, verification).dead_bytes == 0);
+				source_bytes += file->reference.file_size;
+			}
+		}
+	}
+	REQUIRE(source_bytes >= 256ULL << 10);
+	if (groups_per_file == 128) {
+		for (uint8_t guard = 0; guard < 4; ++guard) {
+			CAPTURE(guard);
+			auto limited = domain->Begin();
+			limited->BeginStatement();
+			CompactionOptions limits;
+			limits.max_groups = guard == 0 ? 64 : 4096;
+			limits.max_file_groups_examined = guard == 1 ? 64 : guard == 3 ? 0 : 4096;
+			if (guard == 2) {
+				limits.max_groups_examined = 1;
+				REQUIRE(limited->StageDueBaseRelocation(table, 1, limits, BaseFileLevel::L1).row_groups == 0);
+			} else {
+				REQUIRE_THROWS(limited->StageDueBaseRelocation(table, 1, limits, BaseFileLevel::L1));
+			}
+			limited->Rollback();
+		}
+	}
+	Connection connection(host);
+	auto load = connection.Query("LOAD '" + TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension'");
+	REQUIRE_FALSE(load->HasError());
+	REQUIRE_FALSE(connection.Query("SET enable_logging=true")->HasError());
+	const auto key = groups_per_file != 128 ? "base_maintenance_max_groups" : "base_maintenance_max_file_groups";
+	auto configure = connection.Query(string("SET GLOBAL rocksdb_base_policy = MAP {'") + key + "':64}");
+	REQUIRE_FALSE(configure->HasError());
+	if (group_count == 4096) {
+		auto policy = domain->Begin();
+		policy->BeginStatement();
+		BaseStorageOverrides exact;
+		exact.l0_target_bytes = 112;
+		exact.l1_target_bytes = source_bytes;
+		policy->SetBaseStoragePolicy(table, exact);
+		policy->FinishStatement();
+		REQUIRE(test_support::Commit(*policy).state == CommitState::COMMITTED);
+	}
+	const auto source = old->BaseFiles(table, 1, 1).at(0);
+	auto changed = [&] {
+		return domain->CaptureSnapshot()->BaseFiles(table, 1, 1).at(0) != source;
+	};
+	if (group_count == 4096) {
+		auto probe = domain->CaptureSnapshot();
+		idx_t loaded = 0;
+		REQUIRE_THROWS_MATCHES(
+		    ([&] {
+			    for (auto group : groups) {
+				    probe->RowGroup(table, 1, group);
+				    ++loaded;
+			    }
+		    }()),
+		    std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Storage resource budget")));
+		REQUIRE(loaded > 64);
+		REQUIRE(loaded < group_count);
+		probe.reset();
+		auto limited = domain->Begin();
+		limited->BeginStatement();
+		CompactionOptions limits;
+		limits.max_groups = 4096;
+		limits.max_file_groups_examined = 4096;
+		REQUIRE_THROWS_MATCHES(
+		    limited->StageDueBaseRelocation(table, 1, limits, BaseFileLevel::L1), std::exception,
+		    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Storage resource budget")));
+		limited->Rollback();
+		REQUIRE_FALSE(changed());
+	} else {
+		auto runtime = std::make_shared<BaseMaintenance>(*host.instance, native);
+		auto registration = runtime->Register(domain);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+		REQUIRE_FALSE(changed());
+		auto reset = connection.Query("RESET GLOBAL rocksdb_base_policy");
+		REQUIRE_FALSE(reset->HasError());
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+		while (!changed() && std::chrono::steady_clock::now() < deadline) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		}
+		registration.reset();
+		runtime.reset();
+		if (!changed()) {
+			INFO(connection.Query("SELECT message FROM duckdb_logs() WHERE message LIKE '%Base%'")->ToString());
+			REQUIRE(changed());
+		}
+	}
+	auto current = domain->CaptureSnapshot();
+	REQUIRE(current->RowGroups(table, 1) == groups);
+	for (idx_t key = 0; key < group_count; ++key) {
+		CAPTURE(key);
+		if (group_count == 4096 && key % 64 == 0) {
+			current = domain->CaptureSnapshot();
+		}
+		const auto target = current->Lookup(table, 1, EncodePrimaryKey(int64_t(key)));
+		REQUIRE(target);
+		if (group_count == 4096) {
+			REQUIRE(target->location.row_group_id == key + 1);
+			REQUIRE(target->location.ordinal == 0);
+		} else {
+			REQUIRE(target->location == old->Lookup(table, 1, EncodePrimaryKey(int64_t(key)))->location);
+		}
+		const auto row =
+		    current->Read(table, 1, target->location.row_group_id, target->location.ordinal, 1, test_support::BOTH);
+		REQUIRE(row.data.GetValue(1, 0).GetValue<string>() ==
+		        std::to_string(key) + string(1024 - std::to_string(key).size(), 'x'));
+	}
+	REQUIRE(changed() == (group_count != 4096));
+	REQUIRE(live_files() <= (group_count == 4096 ? 64 : 4));
+	REQUIRE(old->BaseFiles(table, 1, 1).at(0) == source);
+	REQUIRE(native->stats().active_merges == 0);
+	REQUIRE(native->stats().active_iterators == 0);
+}
