@@ -1,0 +1,75 @@
+{
+  "date": "2026-12-12",
+  "base_commit": "51ac144ef643c126287b83a6fd566afef286cfa5",
+  "status": "New tablet defaults524288 rows/128MiB implemented and verified on Windows; existing persisted policies retained; overall P0/P1 active",
+  "build": {
+    "exit_code": 0,
+    "elapsed_seconds": 99.33499250002205
+  },
+  "runs": {
+    "rg_defaults_red_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_original_tablet_policy]",
+          "[rocks_rg_creation_defaults]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "5e11390da8a8c77fa309fa3b6309d4082b4027d71eba85cd16669ad0a8dd8e23"
+    },
+    "rg_defaults_green_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_original_tablet_policy]",
+          "[rocks_rg_creation_defaults]",
+          "[rocks_tablet_head_codec]",
+          "[rocks_tablet_head_reopen]",
+          "[rocks_rg_geometry_rewrite]",
+          "[rocks_rg_geometry_directory]",
+          "[rocks_rg_geometry_bitmap]",
+          "[rocks_base_packing_directory]",
+          "[rocks_rewrite_file_packing]",
+          "[rocks_multi_rg_compaction]",
+          "[rocks_tablet_stats_strings]",
+          "[rocks_original_maintenance_large]",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "7bc623fa40384be72c8a3c062178eb8c8939189bf86fbfca1aa882563969197f"
+    }
+  },
+  "source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "fc7565326709d0f304ac11c927ae1d5675578edf451c884ee54f5eabf9b89f82",
+    "test/rocksdb/test_delta_transaction.cpp": "c7125cd98d10d50980db1dc24cbd8ba9cd1a6ab8827bcd4b7eb351d6b9eab7c2",
+    "test/sql/rocksdb/rowgroups.test": "206ab0ffb68799d3403aba202a37d39588958edcb343387b85c8a9b33a4c9762"
+  },
+  "evidence": [
+    "Two runtime REDs observed before changing production defaults",
+    "28 tests passed, zero skips in16s; includes11 RocksDB SQL files",
+    "Full524288-row rewrite now uses actual defaults, atomic commit, old snapshot and reopen",
+    "Old persisted65536-row/64MiB tablet retained alongside new default tablet after reopen",
+    "Delta4096/page4MiB/bitmap65536 trigger unchanged; original head codec golden explicit old values retained",
+    "SQL rowgroups test now creates526336 rows across new default boundary; update/delete/reinsert checks exact results"
+  ],
+  "limits": [
+    "No format bump or existing-tablet policy rewrite",
+    "No sustained overload/TB/RSS/power-loss or Linux acceptance",
+    "Automatic debt worker and combined hard governance remain outstanding",
+    "No full-domain/CBO or unaffected process recovery rerun"
+  ]
+}

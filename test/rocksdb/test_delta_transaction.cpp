@@ -3470,11 +3470,14 @@ TEST_CASE("Streaming rewrite keeps a large original page atomic under cumulative
 	}
 }
 
-TEST_CASE("Original maintenance rewrites a default 65536 row group", "[rocks_original_maintenance_large]") {
+TEST_CASE("Original maintenance rewrites a configured 65536 row group", "[rocks_original_maintenance_large]") {
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions original;
+	original.rowgroup_max_rows = 65536;
+	original.rowgroup_max_bytes = 64ULL << 20;
 	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("original-default-rewrite"),
-	                     1);
+	                     1, original);
 	const auto table = Seed(domain);
 	for (idx_t start = 0; start < 65536; start += 1024) {
 		auto insert = domain.Begin();
@@ -4117,8 +4120,7 @@ TEST_CASE("Original binary primary keys persist without escaping and reject exce
 	REQUIRE(domain.Metrics().write_attempts == attempts);
 }
 
-TEST_CASE("Original tablet page defaults remain independent of the DuckDB vector size",
-          "[rocks_original_tablet_policy]") {
+TEST_CASE("Approved RG creation defaults preserve original page and Delta geometry", "[rocks_original_tablet_policy]") {
 	StorageOptions options;
 	SECTION("Delta range") {
 		REQUIRE(options.delta_rows_per_range == 4096);
@@ -4126,8 +4128,8 @@ TEST_CASE("Original tablet page defaults remain independent of the DuckDB vector
 	SECTION("column page limit") {
 		REQUIRE(options.base.max_page_bytes == 4ULL * 1024 * 1024);
 	}
-	REQUIRE(options.rowgroup_max_rows == 65536);
-	REQUIRE(options.rowgroup_max_bytes == 64ULL * 1024 * 1024);
+	REQUIRE(options.rowgroup_max_rows == 524288);
+	REQUIRE(options.rowgroup_max_bytes == 128ULL * 1024 * 1024);
 }
 
 TEST_CASE("Original append moves a whole batch when either group limit would be exceeded",
@@ -7068,6 +7070,8 @@ TEST_CASE("Original rewrite restores the previous active group instead of append
 TEST_CASE("Original tablet head codec retains all cursor revision and policy bytes", "[rocks_tablet_head_codec]") {
 	using namespace domain_detail;
 	TabletMetadata head;
+	head.group_max_rows = 65536;
+	head.group_max_bytes = 64ULL << 20;
 	head.next_group_id = 7;
 	head.active_group_id = 3;
 	head.next_row_id = 9;
@@ -7228,6 +7232,37 @@ TEST_CASE("Original tablet counter exhaustion cannot publish new rows or groups"
 	REQUIRE(snapshot->Descriptor().commit_version == before);
 	REQUIRE(snapshot->RowGroups(table, 1).empty());
 	REQUIRE_FALSE(snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(1))));
+}
+
+TEST_CASE("New RG defaults apply to new tablets while old persisted geometry survives reopen",
+          "[rocks_rg_creation_defaults]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("rg-creation-defaults");
+	TableId old_table;
+	{
+		StorageOptions original;
+		original.rowgroup_max_rows = 65536;
+		original.rowgroup_max_bytes = 64ULL << 20;
+		StorageDomain domain(fs, manager, root, 1, original);
+		old_table = Seed(domain);
+	}
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		const auto new_table = Seed(domain);
+		auto view = domain.CaptureSnapshot();
+		const auto old_head = view->TabletHead(old_table, 1);
+		const auto new_head = view->TabletHead(new_table, 1);
+		REQUIRE(old_head.group_max_rows == 65536);
+		REQUIRE(old_head.group_max_bytes == 64ULL << 20);
+		REQUIRE(new_head.group_max_rows == 524288);
+		REQUIRE(new_head.group_max_bytes == 128ULL << 20);
+		REQUIRE(old_head.delta_page_rows == new_head.delta_page_rows);
+		REQUIRE(new_head.delta_page_rows == 4096);
+		REQUIRE(old_head.bitmap_merge_max_bytes == new_head.bitmap_merge_max_bytes);
+		REQUIRE(new_head.bitmap_merge_max_bytes == 65536);
+	}
 }
 
 TEST_CASE("Original tablet head survives reopen and continues its active group with persisted limits",
@@ -9216,14 +9251,12 @@ TEST_CASE("Base flush and L0 relocation close at the existing directory budget b
 	}
 }
 
-TEST_CASE("Configured524288 row RG rewrites atomically and survives reopening within maintenance admission",
+TEST_CASE("Default524288 row RG rewrites atomically and survives reopening within maintenance admission",
           "[rocks_rg_geometry_rewrite]") {
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
 	StorageOptions options;
-	options.rowgroup_max_rows = 524288;
-	options.rowgroup_max_bytes = 128ULL << 20;
 	const auto root = TestCreatePath("rg-geometry-rewrite");
 	auto domain_owner = make_uniq<StorageDomain>(fs, manager, root, 1, options);
 	auto &domain = *domain_owner;
