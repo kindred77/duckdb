@@ -83,3 +83,13 @@
 先验证两个同描述DB不同身份、提交后新旧view序列/版本区别、私有overlay未知且提交后也不能冒充已提交view、身份值不保留DB owner、关闭重开token保持。公共头变动重建实际host/rocks/test/program依赖闭包；随后仅新getter及原Native身份、快照/列统计/Native消费者相邻，不因getter而重复全领域或既有规模。
 
 GetSourceIdentity切片17项通过、0跳过、2秒，173输入/源码/实际产物冻结保持；公共头实际host/rocks/test/program闭包exit0，旧/新view、私有overlay未知、只读事务view、关闭重开及原消费者均验证。3个改动C++文件格式dry-run/diff通过。此前正常合入b5b13f3bb30，merge3f55f4b52a3；四个CBO生产/头、两测试无存储/规范交集，实际闭包及14项SQL/profiling/Native统计消费者通过、0跳过、10秒，源纪元独立保留。新API只提供完整归档所需的原始身份字段，不代表Live/Capture/Archive载体或导入/重放已完成；下一项直接实施同一事实作用域及owned records，沿上方任务接真实回调。
+
+### 当前切片：共享作用域与真实 SQL 行数/列统计
+
+复用 ClientContext RegisteredStateManager 安装 Live/Capture/Archive，绑定保留同一作用域；实际 cardinality/statistics 回调消费无 view/entry/路径指针的 owned records。Archive 在首次请求之前完整校验、计量、复制后安装；已捕获 unknown 不重新观察，缺失源或源版本变化拒绝。预编译语句在活动作用域中要求重绑定。原 16MiB payload/64MiB allocation/65536 entries 上限保持，Capture 容量失败保留 Live 结果并标不完整。
+
+本切片尚未恢复 Base/Delta/synopsis 和 staged 布局归档；真实 scan-work 回调在 Capture 标不完整，Archive 明确拒绝缺失布局，不能回退实时观察。完整事实归档任务仍未完成，不据本切片关闭 C4。先缺公共入口编译 RED，再新 SQL 控制及必要原统计/scan-work 相邻；公共头和新增构建注册重建实际依赖闭包，不重复旧容量/恢复/全领域矩阵。
+
+当前切片结果：[检查点证据](acceptance/storage_planning_facts_scope_checkpoint.json)。公共入口缺失编译 RED 已观察；端点类型反例实际 RED（编码器隐式转型导致畸形记录被接受），加源 schema 精确类型证明后，最终16项通过、0跳过、3秒。包含两项新 SQL 捕获/回放及14项原行数/列统计、普通/staged work、绑定/过滤/策略相邻；177项源码/输入/实际产物冻结前后保持。公共头实际 host/rocks/test/program 构建闭包 exit0；改动行格式及 diff 检查通过。预编译语句重绑定、已捕获 unknown、缺请求/源变化、畸形/重复/超限导入原子拒绝均验证，无新增 SQL/持久格式/优化器或资源池。
+
+下一步直接扩展既有 ScanWorkState 的原 Base/Delta/visible/synopsis 源记录，接同一作用域；归档再按已冻结列/谓词/额外 early 依赖计算普通和 staged work，删除临时缺布局拒绝占位。先新增实际消费者反例，再恢复完整归档，不重复本轮已经通过的身份/容量/恢复矩阵。完整步骤4/5和C4继续活跃。

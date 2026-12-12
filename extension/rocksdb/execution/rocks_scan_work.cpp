@@ -1,3 +1,4 @@
+#include "rocks_planning_facts.hpp"
 #include "rocks_scan_work.hpp"
 #include "../storage/storage_reservation.hpp"
 #include "../storage/workspace_limit.h"
@@ -370,12 +371,14 @@ unique_ptr<TableScanWork> Estimate(const SourceFacts &source, const vector<uint3
 }
 } // namespace
 
-unique_ptr<TableScanWork> EstimateRocksScanWork(ClientContext &context, const LogicalGet &get,
-                                                shared_ptr<TableFunctionInfo> &state,
-                                                const shared_ptr<RocksTableEntry> &entry,
-                                                const shared_ptr<StorageSnapshot> &view, bool filtering,
-                                                optional_ptr<const vector<ColumnPredicate>> predicates,
-                                                optional_ptr<const StagedScanWork> staged) {
+unique_ptr<TableScanWork>
+EstimateRocksScanWork(ClientContext &context, const LogicalGet &get, shared_ptr<TableFunctionInfo> &state,
+                      const shared_ptr<RocksTableEntry> &entry, const shared_ptr<StorageSnapshot> &view, bool filtering,
+                      optional_ptr<const vector<ColumnPredicate>> predicates, optional_ptr<const StagedScanWork> staged,
+                      shared_ptr<PlanningFactsState> facts) {
+	if (facts) {
+		facts->RequireLayout();
+	}
 	try {
 		context.InterruptCheck();
 		for (const auto &column : get.GetColumnIds()) {
