@@ -1,5 +1,7 @@
 # A5/A6 Implementation Plan
 
+> 当前继续项：[探索生命周期与晚到绑定核对](gporca_alignment_a6_exploration_lifecycle_audit.md)已确认本地参考的显式探索收尾流程及当前全局版本重启差异；只完成源码核对，尚未实现。优先完成正在运行的文件系统 ABI 集成重建/验证，再推进同一 Task 8/9 的生命周期对齐，保留动态 Promise、孩子闭包和有根范围。下列通过数属于各历史切片，当前原 Q16 300000预算、DISTINCT/AVG及 Task 8–10仍开放。
+
 > [范围分区绑定与原生追踪边界](gporca_alignment_a6_partition_binding.md)已对齐：匹配器与原生服务共享输入链谓词，避免先展开原生不支持的区域。原Q16严格300000预算门在两种剪枝模式下通过，当前诊断用量269658/270452；完整CBO **725通过、0失败、0跳过**。原DISTINCT第431行、AVG第38行及完整Task8–10/A5/A6继续开放。
 
 

@@ -1,0 +1,40 @@
+# 探索生命周期与晚到绑定源码核对
+
+状态：完成只读源码核对，尚未实现或运行本项回归；归属 A5 Task 8 与 A6 Task 9，不新增阶段或关闭原有门。文件系统 ABI 重建仍在运行，当前不能使用旧运行产物。核对身份见[记录](acceptance/artifacts/alignment/a6_exploration_lifecycle_audit_v1/source_review.json)。
+
+## 实际参考流程
+
+本地 `../yihudb/optimizer` 所属仓库 HEAD 为 `af834b1187d219fbdaffe86ffe7f35c1d03c6a23`。本次核对的 Engine、Memo、Group、Expression 与三个探索/变换 Job 共16份头文件/源码，在读取前后均与 A0 冻结哈希相同，optimizer 工作区干净；以下结论针对这份本地参考，不外推为任意上游 GPORCA 版本。
+
+- `CJobGroupExploration::FScheduleGroupExpressions` 从上次调度位置继续遍历，只调度尚未探索且无循环依赖的表达式；表达式 Job 先等待孩子，再执行变换。
+- `CMemo::PgroupInsert` 在已探索组收到逻辑成员时标记晚到绑定；组归并也会记录需要补齐的绑定。
+- `CEngine::FinalizeExploration` 先归并组，再按晚到绑定/探索环标记调用 `CompleteExplorationBindings`。后者按逻辑表达式快照调用同一注册变换路径，每轮完成状态、组归并和历史规范化，直到 Memo revision 不再变化或阶段超时。
+- `SExplorationHistory` 按根表达式、规则、阶段及绑定节点身份记忆成功变换；opaque 节点使用规范组身份，展开节点使用规范表达式身份。归并后规范化重复代表，不保存整棵复制树或统计。
+- `CGroupExpression::Transform` 仍先计匹配次数，再检查历史；仅产生结果时记忆成功绑定，保留 apply-once/停止规则和绑定阈值。`FinalizeSearchStage` 清历史并重置组状态。
+- 参考也支持变换前派生统计和变换后重置统计，不能将它简化为所有统计一律延迟到探索结束。
+
+## 当前实现的实际差异
+
+`MemoSearchRegistry::ReadState` 在全局逻辑 Memo version 改变后，将本 session 的组和表达式状态视为未探索。`MemoSearch::State::Revision` 同样取全局版本；Group/Expression Job 据此重新调度成员、孩子和规则，`AllExplorationJob` 重扫所有规范组。已有精确应用检查点能减少重复回调，但尚未消除上述全局生命周期重启。
+
+这使参考的“初始 Job → 晚到绑定收尾 → 实现”边界值得继续对齐。当前生产搜索由 `GroupOptimizationJob` 请求组实现，表达式实现又等待探索；独立 `NativeRuleSearch::Explore(root)` 则有只探索可达子图的合同。后续改动必须同时明确这两个入口的闭包责任，不能直接把全 Memo 快照扫描接到有根 API。
+
+另有两项必须区分的语义差异：
+
+- 当前 `TransformationJob` 会丢弃旧版本任务，这与孩子闭包保护有关，不能仅为减少工作删除版本检查。
+- 当前阶段切换清除 completed applications，但保留 generated bindings；生产 `NativeRulePolicy` 在查询内冻结。仅凭参考历史含 stage，尚不能判定跨阶段保留成功生成记录有错；需要验证阶段策略和候选保留合同，再决定记录生命周期。
+
+## 后续实现必须保留的控制
+
+以下是源码中已存在的合同和测试，尚未在本轮重新运行：
+
+| 控制 | 现有证据入口/后续验证要求 |
+| --- | --- |
+| 孩子闭包先于父变换 | `cbo_rules.cpp` 的 `CBO exploration waits for child closure before parent transformation`；加入晚到孩子成员和别名归并顺序后仍须成立 |
+| 动态 Promise 与全局依赖 | `CBO rule promise is reconsidered after late Memo alternatives`；任意 `MEMO_VERSION`/动态回调不能被局部完成状态永久跳过 |
+| 有根与全 Memo 探索范围 | `CBO rooted exploration excludes unrelated Memo groups`；有根闭包不得触发无关组规则 |
+| 会话、物理插入与逻辑变化 | `CBO exploration state follows logical epochs and session ownership`；状态测试需随新生命周期合同调整，保留会话隔离及物理插入不重开探索 |
+| 归并和失活表达式 | 保留原始输出槽、重复表达式代表及等待 Job 退出；不能重新发布失活成员 |
+| 局部停止、取消、恢复和阶段 | 未完成绑定不能标记完成；共享查询预算不重置，阶段掩码和 provider 身份仍隔离 |
+
+实施时先用相同注册规则及小空间完整候选集合对照证明覆盖，再比较完整 Q16 图、成本和工作量。原生产300000预算、两种剪枝模式、DISTINCT 第431行及 AVG 第38行原门保持；减少 Job 次数不能替代这些门通过。具体机制仍待实现与 RED→GREEN 证明，本核对不预先宣称任何工作量或时间收益。
