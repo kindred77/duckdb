@@ -253,13 +253,16 @@ bool NativeRuleSearch::BuildStatisticsKey(const MemoBinding &binding, vector<idx
 		pending.pop_back();
 		auto group = memo.ResolveGroup(input);
 		key.push_back(input.index);
+		key.push_back(memo.GetLogicalMembersVersion(input).group_identity);
 		key.push_back(group.index);
+		key.push_back(memo.GetLogicalMembersVersion(group).group_identity);
 		if (!visited.insert(group.index).second) {
 			key.push_back(DConstants::INVALID_INDEX);
 			continue;
 		}
 		auto expression = memo.GetRepresentativeExpressionId(group);
 		key.push_back(expression.index);
+		key.push_back(memo.GetLogicalMembersVersion(memo.GetExpressionGroup(expression)).group_identity);
 		auto slots = memo.GetOutputSlotMapping(input);
 		key.push_back(slots.size());
 		for (auto slot : slots) {

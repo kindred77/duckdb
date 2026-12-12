@@ -3230,3 +3230,103 @@ TEST_CASE("CBO partition metadata reads do not copy bound scalar state", "[cbo][
 	*observe = {};
 	con.Rollback();
 }
+
+TEST_CASE("CBO statistics histories distinguish rolled-back implicit CTE producer instances",
+          "[cbo][cbo_rules][cbo_statistics_history_incarnation]") {
+	const bool throws = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto target = memo.InsertLogicalPlan(RuleConstant(99, 42));
+	auto dummy = memo.GetChildGroups(memo.GetRepresentativeExpressionId(target))[0];
+	auto plan = RuleConstant(3, 1);
+	plan->children[0] = make_uniq<LogicalCTERef>(TableIndex(2), TableIndex(77),
+	                                             vector<LogicalType> {LogicalType::INTEGER}, vector<Identifier> {"k"});
+	plan->ResolveOperatorTypes();
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto consumer = memo.GetRepresentativeExpressionId(memo.GetChildGroups(expression)[0]);
+	idx_t legal_calls = 0;
+	vector<Value> observed_values;
+	GroupId provisional;
+	GroupExpressionId provisional_expression;
+	idx_t provisional_identity = 0;
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("implicit_producer_instance");
+	rule.dependency = NativeRuleDependency::BINDING_STATISTICS;
+	rule.legal = [&](const MemoBinding &, NativeRuleContext &context) {
+		legal_calls++;
+		provisional = context.GetStatistics().GetCTEProducerGroup(consumer);
+		provisional_expression = context.memo.GetRepresentativeExpressionId(provisional);
+		provisional_identity = context.memo.GetLogicalMembersVersion(provisional).group_identity;
+		auto view = context.GetStatistics().GetGroupStatistics(provisional);
+		REQUIRE(view.columns[0].statistics);
+		observed_values.push_back(NumericStats::Min(*view.columns[0].statistics));
+		return false;
+	};
+	auto id = registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto candidate = [&](int32_t value) {
+		NativeCandidatePlan result;
+		auto producer =
+		    result.AddExpression(RuleConstantSnapshot(55, value), {NativeCandidateInput::ExistingGroup(dummy)});
+		auto cte = make_uniq<LogicalMaterializedCTE>("history_cte", TableIndex(77), 1, RuleConstant(55, value),
+		                                             memo.CopyRepresentativePlan(root),
+		                                             CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+		cte->ResolveOperatorTypes();
+		auto definition = result.AddExpression(
+		    NativeOperatorSnapshot::CaptureOperator(std::move(cte)).snapshot,
+		    {NativeCandidateInput::NewExpression(producer), NativeCandidateInput::ExistingGroup(root)});
+		auto parent = RuleConstant(88, 42);
+		parent->children[0] = memo.CopyRepresentativePlan(root);
+		parent->ResolveOperatorTypes();
+		result.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(parent)).snapshot,
+		                     {NativeCandidateInput::NewExpression(definition)});
+		return result;
+	};
+	auto groups = memo.GetGroupCount();
+	auto expressions = memo.GetExpressionCount();
+	idx_t permits = 0;
+	auto permit = [&]() {
+		if (++permits < 3) {
+			return true;
+		}
+		REQUIRE(search.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+		REQUIRE(legal_calls == 1);
+		if (throws) {
+			throw InvalidInputException("discard provisional CTE history fixture");
+		}
+		return false;
+	};
+	if (throws) {
+		CHECK_THROWS_WITH(memo.InsertEquivalentPlan(target, candidate(7), {}, permit),
+		                  Catch::Contains("discard provisional CTE history fixture"));
+	} else {
+		CHECK_FALSE(memo.InsertEquivalentPlan(target, candidate(7), {}, permit));
+	}
+	REQUIRE(permits == 3);
+	REQUIRE(memo.GetGroupCount() == groups);
+	REQUIRE(memo.GetExpressionCount() == expressions);
+	REQUIRE(provisional.IsValid());
+	CHECK_THROWS_WITH(search.ApplyRule(expression, id), Catch::Contains("producer definition"));
+	REQUIRE(memo.InsertEquivalentPlan(target, candidate(9)));
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	auto current = statistics.GetCTEProducerGroup(consumer);
+	REQUIRE(current == provisional);
+	REQUIRE(memo.GetRepresentativeExpressionId(current) == provisional_expression);
+	CHECK(memo.GetLogicalMembersVersion(current).group_identity != provisional_identity);
+	auto fresh = statistics.GetGroupStatistics(current);
+	REQUIRE(fresh.columns[0].statistics);
+	CHECK(NumericStats::Min(*fresh.columns[0].statistics) == Value::INTEGER(9));
+	REQUIRE(search.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+	CHECK(legal_calls == 2);
+	REQUIRE(search.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+	CHECK(legal_calls == 2);
+	vector<Value> expected_values {Value::INTEGER(7), Value::INTEGER(9)};
+	CHECK(observed_values == expected_values);
+	con.Rollback();
+}
