@@ -1,0 +1,11 @@
+{
+  "implementation_commit": "4a06ff17c2d",
+  "merge_commit": "81820a776842103735b09b96d6d423962346eff0",
+  "remote_tip": "a40199d1efc",
+  "merge_conflicts": false,
+  "build_dry_run": "ninja -C build/reldebug -n <same six guarded targets>: no work to do",
+  "tests": "50 passed,0 skipped in8s",
+  "source_changes": "12 paths, all within upstream RocksDB changes; CBO sources and accepted runtime10 byte-exact",
+  "original290_preserved": true,
+  "scope": "CBO dispatch integration controls only; no local RocksDB platform/build acceptance or complete A5/A6 closure claimed. Full746/default+fiveconfigs retain their separately identified premerge epoch."
+}
