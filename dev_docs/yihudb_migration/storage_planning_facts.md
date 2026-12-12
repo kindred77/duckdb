@@ -57,3 +57,29 @@
 - 当前rocks_scan_work.cpp::ScanWorkState/SourceFacts已保存Base/Delta/visible/synopsis并消费原GetStats，含现有16MiB/65536项边界和capacity fallback；它仍用entry/view作规划期本地索引，没有归档导入。优先扩展这个真实生产者，并复用Native BaseStatistics的既有序列化/快照元数据及TableFunction serialize/deserialize入口。下一步核对LogicalGet的函数/表反序列化及work-state归属，再选最小接线；不先造仅测试可用的重放器。
 - 当前catalog.identity仅含格式及catalog编号，不是跨不同数据目录的唯一源身份；不能用路径/运行时Catalog OID或view指针替代原source identity。已有RocksDB DB::GetDbIdentity读取Native IDENTITY，db.h:2830及db_impl.cc:7218有现成接口，应先验证同DB重开稳定、两个独立DB不同以及复制/副本语义，再结合已有catalog/schema/table/tablet及schema/revision/snapshot证明作Native必要映射。此处没有决定新增存储身份字段或格式，也不把Native物理DB身份冒称全局cluster身份。
 - 原ScanSource完整性校验（列映射排列、所有列行覆盖一致、固定Delta分块、摘要顺序/覆盖/类型和值域）及16MiB payload/64MiB allocation/65536 entries均保留。先完成上述接口/身份复用核对与有界载体，再以实际捕获→导入→关闭实时观察→规划/绑定使用同一记录证明生产消费；成本和执行证明共用事实，Archive缺键不得回退实时观察。
+
+## Native归档接线核对与身份控制（2026-12-13，进行中）
+
+实际FunctionSerializer::DeserializeTableFunction首先按函数名去catalog查找；rocks_scan由表entry直接提供，没有全局函数注册。因此只加serialize/deserialize回调无法使完整LogicalGet往返。LogicalGet还会拒绝带process-local bind_info的源。原CPlanningFacts归档是有界typed事实记录，不是整棵计划序列化；本轮不把完整计划重建或新增SQL函数注册自行升级为迁移要求。优先在真实cardinality/statistics/get_scan_work和staged源绑定生产路径恢复原事实模式，仍共用一个事实权威。
+
+现有Native候选provider的scan_work_states由get_scan_work回调共享，普通和staged消费者已经共用；Rocks ScanWorkState捕获Base/Delta/visible/synopsis后再按本次列/谓词推导工作量。原字段与模式恢复应扩展这些实际生产者/消费者，不另建测试重放器。ClientContext的RegisteredStateManager已有query-local状态生命周期，可复用承接原会话作用域；上述为已定位入口，尚未宣称归档完成。
+
+先以原Catch bundle增加Native身份控制，不新增产品ID字段/API/格式：两个独立DB在相同catalog编号和相同初始descriptor下，GetDbIdentity必须不同；普通单批写不改变persistent identity，关闭/重开persistent identity保持、GetDbSessionId改变，序列及数据保持。该控制用于排除catalog.identity或运行时指针作唯一源身份的错误路线；Native IDENTITY复制语义须按其原文限定，不冒称全局cluster/replication身份。只构建测试bundle+repo、执行这一精确定向；无全域/规模重复。
+
+身份控制1项通过、0跳过：等同catalog descriptor的两个独立Native DB身份不同，单Put后身份不变，重开持久身份/sequence/数据保持、会话ID变化；原测试bundle原生构建通过，改动行格式/diff检查通过。[证据](acceptance/storage_planning_source_identity_checkpoint.json)。此为原生能力控制，没有新增产品ID、格式、SQL、优化器或归档接口；复制DB可保留persistent ID是vendor明确边界，未据此宣称全局cluster/replication身份。下一切片按实际回调接原模式和有界记录，不走新增完整计划重建路线。
+
+### 原模式恢复实施任务（接前述原步骤4/5）
+
+1. 扩展现有Rocks规划事实生产者和BoundScanStatistics的共同作用域：复用ClientContext RegisteredStateManager承接Live/Capture/Archive，默认Live行为保持；同一作用域供cardinality、列统计、普通/staged scan-work与绑定证明消费，不新建SQL入口或另一优化器。
+2. 归档载体为无entry/view/回调/路径指针的独占typed源记录，包含原完整身份、属性映射/额外early依赖、策略、请求是否捕获/available及Base/Delta/visible/synopsis/列统计。Native必要身份映射优先复用已有DB身份、catalog/schema/table/tablet/schema/revision/snapshot字段，明确本机源实例与全局cluster边界；不得只用catalog.identity的编号判断同源。
+3. 导入在首次请求之前完成：先完整结构校验及原16MiB payload/64MiB allocation/65536 entries计量，再安装独占副本；非法/超限失败不安装半份记录。Capture超限保留原Live规划结果并标不完整，源准备沿原synopsis/可选layout降级；Archive缺请求或输入证明不符明确拒绝，已捕获unknown不能重新观察。
+4. 生产回调先查同一事实权威；Archive消费导入的源事实，再用当前已冻结列/谓词/early依赖推导成本与程序，禁止回到实时GetStats/GetColumnStatistics。保持普通合法候选、原staged输入重验和未知保底。不得另造仅测试调用的私有重放器，也不新增整计划序列化要求。
+5. 按TDD先缺Archive模式/导入拒绝的原合同RED，再最小接线、实际SQL/Native规划消费。定向覆盖unknown、缺键、身份/依赖/策略变化、无实时provider、畸形/重复/乱序页及预算原子拒绝；旧已通过统计/容量/进程矩阵不机械重复。逐切片提交push，完整归档未完成前本任务持续活跃。
+
+### 源身份读取切片（原归档生产者所需字段）
+
+公共StorageSnapshot缺少原ReadView的Native snapshot sequence及可移植源实例读取入口；新调用GetSourceIdentity的编译RED已实际观察（C2039，不是运行时伪造失败）。恢复只读StorageSourceIdentity：Native DB lineage ID＋现有SnapshotDescriptor＋该view固定Native sequence，不含路径/指针/全局cluster声明。私有overlay返回未知，不得把其底层已提交快照当成完整私有源证明；空的只读事务view可返回真实身份。新增API复用RocksDB现有GetDbIdentity及已持有Snapshot，既不写存储也不新增持久字段。完整table/tablet/schema/依赖证明和归档仍由后续载体完成，不把这个token称作完整归档。
+
+先验证两个同描述DB不同身份、提交后新旧view序列/版本区别、私有overlay未知且提交后也不能冒充已提交view、身份值不保留DB owner、关闭重开token保持。公共头变动重建实际host/rocks/test/program依赖闭包；随后仅新getter及原Native身份、快照/列统计/Native消费者相邻，不因getter而重复全领域或既有规模。
+
+GetSourceIdentity切片17项通过、0跳过、2秒，173输入/源码/实际产物冻结保持；公共头实际host/rocks/test/program闭包exit0，旧/新view、私有overlay未知、只读事务view、关闭重开及原消费者均验证。3个改动C++文件格式dry-run/diff通过。此前正常合入b5b13f3bb30，merge3f55f4b52a3；四个CBO生产/头、两测试无存储/规范交集，实际闭包及14项SQL/profiling/Native统计消费者通过、0跳过、10秒，源纪元独立保留。新API只提供完整归档所需的原始身份字段，不代表Live/Capture/Archive载体或导入/重放已完成；下一项直接实施同一事实作用域及owned records，沿上方任务接真实回调。
