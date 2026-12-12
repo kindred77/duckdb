@@ -1,0 +1,26 @@
+{
+  "README.md": {
+    "sha256": "42685d328a1d681bb9ecbd6ec5c30fb25212e80b4e41f23f346980f1cd2533a9",
+    "size": 479
+  },
+  "build_dry_run.log": {
+    "sha256": "8c35b1682f73592d30612d7b0fabdb384fcfff35cb5a076cb48b85b1368aa794",
+    "size": 22
+  },
+  "result.json": {
+    "sha256": "0ad78d542fc843c8b3e4c64dc6d60de3016288289e3cc09df62f8e9215ece415",
+    "size": 2737
+  },
+  "smoke/tests.log.gz": {
+    "sha256": "9508ba5216ee2149e842e8fea1669c1f07b01949c98ac618405ba32ff6ae93c2",
+    "size": 220
+  },
+  "smoke/tests_result.json": {
+    "sha256": "b983388f3f97a5f373beb4c45743f4c28b2c2a4efa5498ae7f752771aa3577e6",
+    "size": 273
+  },
+  "smoke/tests_temperatures.jsonl": {
+    "sha256": "397d4c78d752a74572e1582dc8333c0e91cbca954c1261988185e7d1f93b2875",
+    "size": 64
+  }
+}

@@ -334,6 +334,7 @@ GroupId Memo::InsertLogicalPlan(unique_ptr<LogicalOperator> plan) {
 	try {
 		return ResolveGroup(InsertLogicalPlanInternal(std::move(plan), 0));
 	} catch (...) {
+		RemoveLogicalParents(old_groups);
 		groups.resize(old_groups);
 		expressions.resize(old_expressions);
 		index = std::move(old_index);
@@ -391,6 +392,7 @@ MemoInsertion Memo::InsertEquivalentExpression(GroupId target, unique_ptr<Native
 		result.group = ResolveGroup(target);
 		return result;
 	} catch (...) {
+		RemoveLogicalParents(old_groups);
 		groups.resize(old_groups);
 		expressions.resize(old_expressions);
 		index = std::move(old_index);
@@ -561,6 +563,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 	auto old_index = index;
 	auto old_alias_index = alias_index;
 	auto restore = [&]() {
+		RemoveLogicalParents(old_groups);
 		groups.resize(old_groups);
 		expressions.resize(old_expressions);
 		index = std::move(old_index);
@@ -735,6 +738,8 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 				}
 				// Equal normalized expressions share values, while their raw binding names can differ.
 				auto alias = make_uniq<Group>();
+				alias->logical_identity = ++next_logical_properties_version;
+				alias->logical_properties_version = alias->logical_identity;
 				alias->parent = owner;
 				alias->original_bindings = bindings;
 				alias->types = expression->snapshot->GetOperator().types;
@@ -755,6 +760,8 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 		throw InvalidInputException("Memo group limit exceeded");
 	}
 	auto group = make_uniq<Group>();
+	group->logical_identity = ++next_logical_properties_version;
+	group->logical_properties_version = group->logical_identity;
 	group->parent = GroupId(groups.size());
 	group->representative = GroupExpressionId(expressions.size());
 	group->expressions.push_back(group->representative);
@@ -779,8 +786,12 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 	try {
 		groups.push_back(std::move(group));
 		expressions.push_back(std::move(expression));
+		for (auto child : expressions.back()->children) {
+			groups[ResolveGroup(child).index]->logical_parents.insert(result.index);
+		}
 		index[hash].push_back(GroupExpressionId(old_expressions));
 	} catch (...) {
+		RemoveLogicalParents(old_groups);
 		groups.resize(old_groups);
 		expressions.resize(old_expressions);
 		throw;
@@ -1623,11 +1634,16 @@ void Memo::MergeGroupRepresentatives(GroupId left, GroupId right, const vector<i
 	std::merge(a.expressions.begin(), a.expressions.end(), b.expressions.begin(), b.expressions.end(),
 	           std::back_inserter(combined),
 	           [](GroupExpressionId a, GroupExpressionId b) { return a.index < b.index; });
+	auto logical_parents = a.logical_parents;
+	logical_parents.insert(b.logical_parents.begin(), b.logical_parents.end());
 	a.expressions = std::move(combined);
+	a.logical_parents = std::move(logical_parents);
 	b.expressions.clear();
+	b.logical_parents.clear();
 	b.parent = left;
 	b.parent_slots = std::move(parent_slots);
 	binding_epoch++;
+	InvalidateLogicalProperties(left);
 }
 
 void Memo::MergeGroupsWithOutputMapping(GroupId left, GroupId right, vector<idx_t> mapping) {
@@ -1702,6 +1718,7 @@ void Memo::RebuildExpressionIndex() {
 					auto member = std::find(members.begin(), members.end(), removed);
 					D_ASSERT(member != members.end());
 					members.erase(member);
+					InvalidateLogicalProperties(group);
 					duplicate = true;
 					break;
 				}
@@ -1758,10 +1775,14 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
 	vector<GroupId> parents;
 	vector<vector<idx_t>> slots;
 	vector<vector<GroupExpressionId>> members;
+	vector<unordered_set<idx_t>> logical_parents;
+	vector<idx_t> logical_versions;
 	for (auto &group : groups) {
 		parents.push_back(group->parent);
 		slots.push_back(group->parent_slots);
 		members.push_back(group->expressions);
+		logical_parents.push_back(group->logical_parents);
+		logical_versions.push_back(group->logical_properties_version);
 	}
 	auto old_index = index;
 	auto old_alias_index = alias_index;
@@ -1777,6 +1798,8 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
 			groups[i]->parent = parents[i];
 			groups[i]->parent_slots = std::move(slots[i]);
 			groups[i]->expressions = std::move(members[i]);
+			groups[i]->logical_parents = std::move(logical_parents[i]);
+			groups[i]->logical_properties_version = logical_versions[i];
 		}
 		binding_epoch++;
 		index = std::move(old_index);
@@ -1784,6 +1807,43 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
 		throw;
 	}
 	version++;
+}
+
+GroupPropertyVersion Memo::GetLogicalPropertiesVersion(GroupId group) const {
+	auto owner = ResolveGroup(group);
+	return {groups[group.index]->logical_identity, groups[owner.index]->logical_properties_version};
+}
+
+void Memo::InvalidateLogicalProperties(GroupId group) {
+	vector<GroupId> pending {group};
+	vector<bool> visited(groups.size(), false);
+	const auto revision = ++next_logical_properties_version;
+	while (!pending.empty()) {
+		auto current = ResolveGroup(pending.back());
+		pending.pop_back();
+		if (visited[current.index]) {
+			continue;
+		}
+		visited[current.index] = true;
+		auto &entry = *groups[current.index];
+		entry.logical_properties_version = revision;
+		for (auto parent : entry.logical_parents) {
+			pending.emplace_back(parent);
+		}
+	}
+}
+
+void Memo::RemoveLogicalParents(idx_t first_group) {
+	for (idx_t i = first_group; i < groups.size(); i++) {
+		for (auto expression : groups[i]->expressions) {
+			if (expression.index >= expressions.size() || !expressions[expression.index]->snapshot) {
+				continue;
+			}
+			for (auto child : expressions[expression.index]->children) {
+				groups[ResolveGroup(child).index]->logical_parents.erase(i);
+			}
+		}
+	}
 }
 
 optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescriptor physical, vector<GroupId> children,

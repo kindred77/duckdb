@@ -1,0 +1,150 @@
+{
+  "base_head": "df47554661988f4a4fd91544ea3dd039a47627f2",
+  "scope": "Group-owned logical dependency lifetime plus native filter property consumers and exact alias incarnation; finite forward oracle. Full goal1–6, global statistics-provider migration and original product gates remain open.",
+  "source_count": 20537,
+  "runtime_count": 10,
+  "source_runtime_stable": true,
+  "original_work_preserved": true,
+  "max_recorded_cpu_c": 80.0,
+  "reference_count": 6,
+  "results": {
+    "red_tests": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+      ],
+      "failures": [
+        "cpp:duckdb_tests:Memo logical property lifetime retains unrelated facts and refreshes reachable child changes"
+      ],
+      "locations": [
+        "cbo_native_rules.cpp:6633",
+        "cbo_native_rules.cpp:6634",
+        "cbo_native_rules.cpp:6635",
+        "cbo_native_rules.cpp:6637",
+        "cbo_native_rules.cpp:6638"
+      ]
+    },
+    "first_controls": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 1 passed, 2 failed, 0 skipped in 0s"
+      ],
+      "failures": [
+        "cpp:duckdb_tests:Memo logical property identities and reverse parents survive cancelled insertion and ID reuse",
+        "cpp:duckdb_tests:Memo logical property versions follow all reachable parents and raw aliases"
+      ],
+      "locations": [
+        "cbo_memo.cpp:2441",
+        "cbo_memo.cpp:2465",
+        "cbo_memo.cpp:2467",
+        "cbo_memo.cpp:2531",
+        "cbo_memo.cpp:2537"
+      ]
+    },
+    "aba_red_tests": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 4 passed, 1 failed, 0 skipped in 1s"
+      ],
+      "failures": [
+        "cpp:duckdb_tests:Memo exact property dependency keys distinguish rolled-back raw aliases with reused IDs"
+      ],
+      "locations": [
+        "cbo_memo.cpp:2628"
+      ]
+    },
+    "verify_serializer": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 14 passed, 0 skipped in 5s"
+      ],
+      "failures": [],
+      "locations": []
+    },
+    "focused": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 45 passed, 0 skipped in 8s"
+      ],
+      "failures": [],
+      "locations": []
+    },
+    "warnings_as_errors": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 14 passed, 0 skipped in 6s"
+      ],
+      "failures": [],
+      "locations": []
+    },
+    "verification_projection": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 14 passed, 0 skipped in 212s"
+      ],
+      "failures": [],
+      "locations": []
+    },
+    "verify_column_bindings": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 14 passed, 0 skipped in 4s"
+      ],
+      "failures": [],
+      "locations": []
+    },
+    "public": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 14 passed, 0 skipped in 6s"
+      ],
+      "failures": [],
+      "locations": []
+    },
+    "disable_optimizer": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 14 passed, 0 skipped in 3s"
+      ],
+      "failures": [],
+      "locations": []
+    },
+    "avg": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+      ],
+      "failures": [
+        "sql:test/optimizer/avg_rewrite_profitability.test"
+      ],
+      "locations": [
+        "test/optimizer/avg_rewrite_profitability.test:38"
+      ]
+    },
+    "full_cbo": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 759 passed, 1 failed, 0 skipped in 202s"
+      ],
+      "failures": [
+        "cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root"
+      ],
+      "locations": [
+        "cbo_optimizer.cpp:3769",
+        "cbo_optimizer.cpp:3770"
+      ]
+    },
+    "distinct": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 22 passed, 1 failed, 0 skipped in 9s"
+      ],
+      "failures": [
+        "sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test"
+      ],
+      "locations": [
+        "test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test:431"
+      ]
+    }
+  }
+}
