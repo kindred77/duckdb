@@ -161,6 +161,8 @@ public:
 	idx_t GetExpressionCount() const;
 	idx_t GetVersion() const;
 	idx_t GetNormalizationVersion() const;
+	const vector<GroupExpressionId> &GetStatisticsSources() const;
+	idx_t GetStatisticsSourcesVersion() const;
 	idx_t GetLogicalPropertiesEpoch() const;
 	//! Logical changes in this group and its inputs, independent of unrelated Memo insertions.
 	GroupPropertyVersion GetLogicalPropertiesVersion(GroupId group) const;
@@ -245,12 +247,15 @@ private:
 	void RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpressionId>> &duplicate_changes);
 	void InvalidateLogicalProperties(GroupId group);
 	void RemoveLogicalParents(idx_t first_group);
+	void TruncateStatisticsSources(idx_t first_expression);
 	vector<idx_t> CollectEvaluationOccurrences(GroupId group, idx_t depth) const;
 	vector<reference<const Expression>> CollectCorrelatedReferences(GroupId group) const;
 
 private:
 	vector<unique_ptr<Group>> groups;
 	vector<unique_ptr<GroupExpression>> expressions;
+	vector<GroupExpressionId> statistics_sources;
+	idx_t statistics_sources_version = 0;
 	unordered_map<hash_t, vector<GroupExpressionId>> index;
 	unordered_map<hash_t, vector<pair<GroupId, GroupId>>> alias_index;
 	idx_t maximum_depth;

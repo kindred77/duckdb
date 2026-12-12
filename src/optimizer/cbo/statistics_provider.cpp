@@ -289,36 +289,51 @@ NativeStatisticsProvider::NativeStatisticsProvider(ClientContext &context_p, con
 	auto &transaction = MetaTransaction::Get(context);
 	version = {next_session.fetch_add(1), transaction.global_transaction_id, context.transaction.GetActiveQuery(),
 	           parameter_version, memo.GetVersion()};
-	CaptureCatalogs();
+	CaptureSources();
 	logical_epoch = memo.GetLogicalPropertiesEpoch();
 	source_generation++;
 }
 
-void NativeStatisticsProvider::CaptureCatalogs() {
+void NativeStatisticsProvider::CaptureSources() {
+	const auto memo_version = memo.GetVersion();
+	const auto properties_epoch = memo.GetLogicalPropertiesEpoch();
+	const auto registration_version = memo.GetStatisticsSourcesVersion();
+	auto verify = [&]() {
+		if (memo.GetVersion() != memo_version || memo.GetLogicalPropertiesEpoch() != properties_epoch ||
+		    memo.GetStatisticsSourcesVersion() != registration_version) {
+			throw InternalException("Memo changed during CBO source registration");
+		}
+	};
+	vector<GroupExpressionId> sources;
+	for (auto expression : memo.GetStatisticsSources()) {
+		budget.RecordMandatoryWork();
+		sources.push_back(expression);
+	}
 	auto captured_catalogs = catalogs;
 	unordered_map<idx_t, GroupId> captured_producers;
 	unordered_map<TableIndex, GroupId> producers;
+	vector<ProducerOwner> captured_owners;
 	vector<pair<GroupExpressionId, TableIndex>> consumers;
-	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+	for (auto expression : sources) {
 		budget.RecordMandatoryWork();
-		if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
-			continue;
-		}
-		auto &node = memo.GetOperatorSnapshot(GroupExpressionId(i)).GetOperator();
+		auto &node = memo.GetOperatorSnapshot(expression).GetOperator();
 		if (node.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
-			auto producer = memo.GetChildGroups(GroupExpressionId(i))[0];
+			auto producer = memo.GetChildGroups(expression)[0];
+			captured_owners.push_back({producer, memo.GetLogicalMembersVersion(producer).group_identity,
+			                           memo.GetLogicalMembersVersion(memo.ResolveGroup(producer)).group_identity});
 			auto inserted = producers.emplace(node.Cast<LogicalMaterializedCTE>().table_index, producer);
 			if (!inserted.second && memo.ResolveGroup(inserted.first->second) != memo.ResolveGroup(producer)) {
 				throw InvalidInputException("Ambiguous native CTE producer definition");
 			}
 		}
 		if (node.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-			consumers.emplace_back(GroupExpressionId(i), node.Cast<LogicalCTERef>().cte_index);
+			consumers.emplace_back(expression, node.Cast<LogicalCTERef>().cte_index);
 		}
 		if (node.type != LogicalOperatorType::LOGICAL_GET) {
 			continue;
 		}
 		auto table = node.Cast<LogicalGet>().GetTable();
+		verify();
 		if (!table) {
 			continue;
 		}
@@ -330,6 +345,7 @@ void NativeStatisticsProvider::CaptureCatalogs() {
 		if (!known) {
 			captured_catalogs.push_back({catalog, catalog.GetCatalogVersion(context)});
 		}
+		verify();
 	}
 	for (auto &consumer : consumers) {
 		budget.RecordMandatoryWork();
@@ -339,8 +355,29 @@ void NativeStatisticsProvider::CaptureCatalogs() {
 		}
 		captured_producers.emplace(consumer.first.index, found->second);
 	}
+	verify();
 	catalogs = std::move(captured_catalogs);
 	cte_producers = std::move(captured_producers);
+	producer_owners = std::move(captured_owners);
+	sources_version = registration_version;
+}
+
+bool NativeStatisticsProvider::SourcesAreCurrent() {
+	if (sources_version != memo.GetStatisticsSourcesVersion()) {
+		return false;
+	}
+	if (logical_epoch == memo.GetLogicalPropertiesEpoch()) {
+		return true;
+	}
+	for (auto &entry : producer_owners) {
+		budget.RecordMandatoryWork();
+		if (entry.group.index >= memo.GetGroupCount() ||
+		    memo.GetLogicalMembersVersion(entry.group).group_identity != entry.group_identity ||
+		    memo.GetLogicalMembersVersion(memo.ResolveGroup(entry.group)).group_identity != entry.owner_identity) {
+			return false;
+		}
+	}
+	return true;
 }
 
 void NativeStatisticsProvider::CheckCurrent() {
@@ -360,7 +397,9 @@ void NativeStatisticsProvider::CheckCurrent() {
 		}
 	}
 	if (version.memo != memo.GetVersion() || logical_epoch != memo.GetLogicalPropertiesEpoch()) {
-		CaptureCatalogs();
+		if (!SourcesAreCurrent()) {
+			CaptureSources();
+		}
 		group_statistics.clear();
 		version.memo = memo.GetVersion();
 		logical_epoch = memo.GetLogicalPropertiesEpoch();

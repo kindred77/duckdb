@@ -473,6 +473,7 @@ GroupId Memo::InsertLogicalPlan(unique_ptr<LogicalOperator> plan) {
 	} catch (...) {
 		RemoveLogicalParents(old_groups);
 		groups.resize(old_groups);
+		TruncateStatisticsSources(old_expressions);
 		expressions.resize(old_expressions);
 		index = std::move(old_index);
 		alias_index = std::move(old_alias_index);
@@ -531,6 +532,7 @@ MemoInsertion Memo::InsertEquivalentExpression(GroupId target, unique_ptr<Native
 	} catch (...) {
 		RemoveLogicalParents(old_groups);
 		groups.resize(old_groups);
+		TruncateStatisticsSources(old_expressions);
 		expressions.resize(old_expressions);
 		index = std::move(old_index);
 		alias_index = std::move(old_alias_index);
@@ -702,6 +704,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 	auto restore = [&]() {
 		RemoveLogicalParents(old_groups);
 		groups.resize(old_groups);
+		TruncateStatisticsSources(old_expressions);
 		expressions.resize(old_expressions);
 		index = std::move(old_index);
 		alias_index = std::move(old_alias_index);
@@ -928,10 +931,17 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 		for (auto child : expressions.back()->children) {
 			groups[ResolveGroup(child).index]->logical_parents.insert(result.index);
 		}
+		auto type = expressions.back()->snapshot->GetOperator().type;
+		if (type == LogicalOperatorType::LOGICAL_GET || type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
+		    type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			statistics_sources.emplace_back(old_expressions);
+			statistics_sources_version++;
+		}
 		index[hash].push_back(GroupExpressionId(old_expressions));
 	} catch (...) {
 		RemoveLogicalParents(old_groups);
 		groups.resize(old_groups);
+		TruncateStatisticsSources(old_expressions);
 		expressions.resize(old_expressions);
 		throw;
 	}
@@ -1959,9 +1969,29 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
 		binding_epoch++;
 		index = std::move(old_index);
 		alias_index = std::move(old_alias_index);
+		// Invalidate readers that observed a provisional merge.
+		next_logical_properties_version++;
 		throw;
 	}
 	version++;
+}
+
+const vector<GroupExpressionId> &Memo::GetStatisticsSources() const {
+	return statistics_sources;
+}
+
+idx_t Memo::GetStatisticsSourcesVersion() const {
+	return statistics_sources_version;
+}
+
+void Memo::TruncateStatisticsSources(idx_t first_expression) {
+	auto count = statistics_sources.size();
+	while (!statistics_sources.empty() && statistics_sources.back().index >= first_expression) {
+		statistics_sources.pop_back();
+	}
+	if (count != statistics_sources.size()) {
+		statistics_sources_version++;
+	}
 }
 
 idx_t Memo::GetLogicalPropertiesEpoch() const {
