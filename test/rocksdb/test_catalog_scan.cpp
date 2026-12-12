@@ -1,3 +1,5 @@
+#include "../../extension/rocksdb/execution/rocks_planning_facts.hpp"
+#include "duckdb/planner/operator/logical_top_n.hpp"
 #include "storage_test_helpers.hpp"
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
 #include "../../extension/rocksdb/storage/tablet_metadata.hpp"
@@ -4051,6 +4053,7 @@ TEST_CASE("Archived raw layouts drive ordinary and staged work over Base Delta a
 		                          vector<Identifier> {Identifier("id"), Identifier("value"), Identifier("text")});
 		get->SetColumnIds({ColumnIndex(0), ColumnIndex(1), ColumnIndex(2)});
 		get->ResolveOperatorTypes();
+		PrepareRocksPlanningDependencies(*connection.context, *get);
 		shared_ptr<TableFunctionInfo> cache;
 		auto full = function.get_scan_work(*connection.context, *get, cache);
 		REQUIRE(full);
@@ -4346,4 +4349,596 @@ TEST_CASE("Archived scan facts reject changed native read batch capacity after r
 		REQUIRE(cte->Collection().GetValue(0, 0).GetValue<int64_t>() == 5998);
 		REQUIRE(replay.LiveObservations() == 0);
 	}
+}
+
+TEST_CASE("Archived scan dependencies reject a changed TopN early column before live observations",
+          "[rocks_planning_early_proof]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB host(nullptr, &config);
+	Connection connection(host);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection, "SET debug_enable_cbo=true");
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("planning-early-proof")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY,value BIGINT)");
+	Execute(connection, "INSERT INTO rocks.main.t SELECT i,1000-i FROM range(200) t(i)");
+	const auto query = "SELECT id,value FROM rocks.main.t WHERE id>=100 ORDER BY id LIMIT 1";
+	PlanningFactsArchive archive;
+	{
+		PlanningFactsScope capture(*connection.context, PlanningFactsMode::Capture);
+		auto result = RunQuery(connection, query);
+		REQUIRE(result->RowCount() == 1);
+		REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 100);
+		REQUIRE(capture.Complete());
+		archive = capture.Export();
+	}
+	REQUIRE(archive.Records()[0].dependencies_captured);
+	REQUIRE(archive.Records()[0].additional_early_known);
+	REQUIRE(archive.Records()[0].additional_early_columns == vector<uint32_t> {1});
+	{
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		for (idx_t mutation = 0; mutation < 6; ++mutation) {
+			auto invalid = archive.Records();
+			auto &record = invalid[0];
+			switch (mutation) {
+			case 0:
+				record.additional_early_known = false;
+				break;
+			case 1:
+				record.additional_early_columns = {1, 1};
+				break;
+			case 2:
+				record.additional_early_columns = {99};
+				break;
+			case 3:
+				record.additional_early_columns = {0};
+				break;
+			case 4:
+				record.dependencies_captured = false;
+				break;
+			case 5:
+				record.additional_early_columns.resize(65537);
+				break;
+			}
+			REQUIRE_THROWS(replay.LoadArchive(invalid));
+		}
+		replay.LoadArchive(archive);
+		REQUIRE(RunQuery(connection, query)->RowCount() == 1);
+		REQUIRE(replay.LiveObservations() == 0);
+	}
+	{
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		auto missing = archive.Records();
+		missing[0].dependencies_captured = false;
+		missing[0].additional_early_known = false;
+		missing[0].additional_early_columns.clear();
+		replay.LoadArchive(missing);
+		auto result = connection.Query(query);
+		REQUIRE(result->HasError());
+		REQUIRE(result->GetError().find("dependency") != string::npos);
+		REQUIRE(replay.LiveObservations() == 0);
+	}
+	{
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		replay.LoadArchive(archive);
+		auto changed = connection.Query("SELECT id,value FROM rocks.main.t WHERE id>=100 ORDER BY value LIMIT 1");
+		REQUIRE(changed->HasError());
+		REQUIRE(changed->GetError().find("dependency") != string::npos);
+		REQUIRE(replay.LiveObservations() == 0);
+	}
+	{
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		replay.LoadArchive(archive);
+		auto result = RunQuery(connection, query);
+		REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 100);
+		REQUIRE(replay.LiveObservations() == 0);
+	}
+}
+
+TEST_CASE("Planning dependency proof distinguishes pure order unknown lineage and reachable CTE hints",
+          "[rocks_planning_early_matrix]") {
+	const auto mode = GENERATE(0, 1, 2, 3, 4, 5, 6);
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB host(nullptr, &config);
+	Connection connection(host);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection, "SET debug_enable_cbo=true");
+	Execute(connection, "ATTACH " + SQLString::ToString(TestCreatePath("early-matrix-" + std::to_string(mode))) +
+	                        " AS rocks (TYPE rocksdb)");
+	Execute(connection, mode == 5 ? "CREATE TABLE rocks.main.t(value BIGINT,id BIGINT PRIMARY KEY)"
+	                              : "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY,value BIGINT)");
+	Execute(connection, mode == 5 ? "INSERT INTO rocks.main.t SELECT 1000-i,i FROM range(200) t(i)"
+	                              : "INSERT INTO rocks.main.t SELECT i,1000-i FROM range(200) t(i)");
+	Execute(connection, "CREATE TABLE rocks.main.unused(id BIGINT PRIMARY KEY,value BIGINT)");
+	Execute(connection, "INSERT INTO rocks.main.unused VALUES(1,1)");
+	string query;
+	vector<uint32_t> expected;
+	bool known = true;
+	int64_t first = 100;
+	idx_t count = 1;
+	switch (mode) {
+	case 0:
+		query = "SELECT id,value FROM rocks.main.t WHERE id>=100 ORDER BY id";
+		count = 100;
+		break;
+	case 1:
+		query = "SELECT id,value FROM rocks.main.t WHERE id>=100 ORDER BY value*2+id LIMIT 1";
+		known = false;
+		first = 199;
+		break;
+	case 2:
+		query = "WITH q AS MATERIALIZED (SELECT id,value FROM rocks.main.t) SELECT id,value FROM q WHERE id>=100 ORDER "
+		        "BY value LIMIT 1";
+		expected = {2};
+		first = 199;
+		break;
+	case 3:
+		query = "WITH q AS MATERIALIZED (SELECT id,value FROM rocks.main.unused ORDER BY id+value LIMIT 1) SELECT "
+		        "id,value FROM rocks.main.t WHERE id>=100 ORDER BY id LIMIT 1";
+		expected = {1};
+		break;
+	case 4:
+		Execute(connection, "SET enable_optimizer=false");
+		query = "SELECT id,value FROM rocks.main.t WHERE id>=100 ORDER BY id LIMIT 1";
+		expected = {1};
+		break;
+	case 5:
+		query = "SELECT id,value FROM rocks.main.t WHERE id>=100 ORDER BY id LIMIT 1";
+		expected = {2};
+		break;
+	case 6:
+		query = "SELECT a.id,a.value FROM rocks.main.t a JOIN rocks.main.t b ON a.id=b.id WHERE a.id>=100 ORDER BY "
+		        "a.id LIMIT 1";
+		expected = {1};
+		break;
+	}
+	const auto verify = [&](const string &sql) {
+		auto result = RunQuery(connection, sql);
+		REQUIRE(result->RowCount() == count);
+		REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == first);
+	};
+	PlanningFactsArchive archive;
+	{
+		PlanningFactsScope capture(*connection.context, PlanningFactsMode::Capture);
+		verify(query);
+		REQUIRE(capture.Complete());
+		archive = capture.Export();
+		idx_t active = 0;
+		for (const auto &record : archive.Records()) {
+			if (!record.dependencies_captured) {
+				REQUIRE_FALSE(record.layouts_captured);
+				continue;
+			}
+			++active;
+			REQUIRE(record.additional_early_known == known);
+			REQUIRE(record.additional_early_columns == expected);
+		}
+		REQUIRE(active == 1);
+	}
+	{
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		replay.LoadArchive(archive);
+		verify(query);
+		REQUIRE(replay.LiveObservations() == 0);
+	}
+	if (mode == 0) {
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		replay.LoadArchive(archive);
+		auto changed = RunQuery(connection, "SELECT id,value FROM rocks.main.t WHERE id>=100 ORDER BY value");
+		REQUIRE(changed->RowCount() == 100);
+		REQUIRE(changed->Collection().GetValue(0, 0).GetValue<int64_t>() == 199);
+		REQUIRE(replay.LiveObservations() == 0);
+	}
+}
+
+TEST_CASE("Frozen staged source rejects a changed query-wide early dependency proof",
+          "[rocks_planning_early_binding]") {
+	RocksSqlPolicyEnvironment policy;
+	policy.Set("0");
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB host(nullptr, &config);
+	Connection connection(host);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	auto extension = CreateRocksStorageExtension();
+	extension->attach = [](optional_ptr<StorageExtensionInfo>, ClientContext &context, AttachedDatabase &attached,
+	                       const string &, AttachInfo &attach, AttachOptions &) -> unique_ptr<Catalog> {
+		auto &manager = BufferManager::GetBufferManager(*context.db);
+		rocks_storage::StorageOptions options;
+		options.base.max_read_rows = 1;
+		NativeDeltaOptions backend;
+		backend.native_resources = domain_detail::CreateHostNativeResources(manager);
+		auto domain = make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*context.db), manager, attach.path, 1,
+		                                             options, backend);
+		return make_uniq<RocksCatalog>(attached, std::move(domain), attach.path);
+	};
+	StorageExtension::Register(DBConfig::GetConfig(*host.instance), "rocks_early_binding", extension);
+	Execute(connection, "ATTACH " + SQLString::ToString(TestCreatePath("early-frozen-binding")) +
+	                        " AS rocks (TYPE rocks_early_binding)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY,value BIGINT,text VARCHAR)");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES(1,10,'a'),(2,20,'z')");
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &transaction = catalog.TransactionFor(*connection.context);
+	const auto schema = *transaction.Storage().CatalogName(0, "main");
+	const auto table = *transaction.Storage().CatalogName(schema, "t");
+	auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), table);
+	unique_ptr<FunctionData> binding;
+	auto function = entry->GetScanFunction(*connection.context, binding);
+	auto get =
+	    make_uniq<LogicalGet>(TableIndex(108), BoundTableFunction(function), binding->Copy(),
+	                          vector<LogicalType> {LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::VARCHAR},
+	                          vector<Identifier> {Identifier("id"), Identifier("value"), Identifier("text")});
+	get->SetColumnIds({ColumnIndex(0), ColumnIndex(1), ColumnIndex(2)});
+	get->ResolveOperatorTypes();
+	get->projection_ids = {ProjectionIndex(0), ProjectionIndex(2)};
+	get->table_filters.PushFilter(ProjectionIndex(1), ExpressionFilter::CreateComparisonFilter(
+	                                                      ExpressionType::COMPARE_GREATERTHAN, Value::BIGINT(0)));
+	shared_ptr<TableFunctionInfo> cache;
+	auto baseline = function.get_staged_scan(*connection.context, *get, cache);
+	REQUIRE(baseline);
+	auto &scan = *get;
+	vector<BoundOrderByNode> orders;
+	orders.emplace_back(
+	    OrderType::ASCENDING, OrderByNullType::NULLS_LAST,
+	    make_uniq<BoundColumnRefExpression>(LogicalType::VARCHAR, ColumnBinding(TableIndex(108), ProjectionIndex(2))));
+	LogicalTopN root(std::move(orders), 1, 0);
+	root.children.push_back(std::move(get));
+	PrepareRocksPlanningDependencies(*connection.context, root);
+	auto extra = function.get_staged_scan(*connection.context, scan, cache);
+	REQUIRE(extra);
+	REQUIRE(extra->work.base_bytes < baseline->work.base_bytes);
+	root.orders[0].expression =
+	    make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, ColumnBinding(TableIndex(108), ProjectionIndex(0)));
+	PrepareRocksPlanningDependencies(*connection.context, root);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	const auto limit = manager.GetMaxMemory();
+	try {
+		manager.SetMemoryLimit(manager.GetUsedMemory() + 2048);
+		PrepareRocksPlanningDependencies(*connection.context, root);
+	} catch (...) {
+		manager.SetMemoryLimit(limit);
+		throw;
+	}
+	manager.SetMemoryLimit(limit);
+	REQUIRE_FALSE(function.get_staged_scan(*connection.context, scan, cache));
+	REQUIRE(function.get_scan_work(*connection.context, scan, cache));
+	PrepareRocksPlanningDependencies(*connection.context, root);
+	REQUIRE(function.get_staged_scan(*connection.context, scan, cache));
+	REQUIRE_THROWS_MATCHES(extra->Bind(*connection.context, scan), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("dependency")));
+	root.orders[0].expression =
+	    make_uniq<BoundColumnRefExpression>(LogicalType::VARCHAR, ColumnBinding(TableIndex(108), ProjectionIndex(2)));
+	PrepareRocksPlanningDependencies(*connection.context, root);
+	unique_ptr<FunctionData> fresh_binding;
+	auto fresh_function = entry->GetScanFunction(*connection.context, fresh_binding);
+	auto fresh =
+	    make_uniq<LogicalGet>(TableIndex(108), BoundTableFunction(fresh_function), fresh_binding->Copy(),
+	                          vector<LogicalType> {LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::VARCHAR},
+	                          vector<Identifier> {Identifier("id"), Identifier("value"), Identifier("text")});
+	fresh->SetColumnIds({ColumnIndex(0), ColumnIndex(1), ColumnIndex(2)});
+	fresh->ResolveOperatorTypes();
+	fresh->projection_ids = {ProjectionIndex(0), ProjectionIndex(2)};
+	fresh->table_filters.PushFilter(ProjectionIndex(1), ExpressionFilter::CreateComparisonFilter(
+	                                                        ExpressionType::COMPARE_GREATERTHAN, Value::BIGINT(0)));
+	auto &fresh_scan = *fresh;
+	vector<BoundOrderByNode> fresh_orders;
+	fresh_orders.emplace_back(
+	    OrderType::ASCENDING, OrderByNullType::NULLS_LAST,
+	    make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, ColumnBinding(TableIndex(108), ProjectionIndex(0))));
+	LogicalTopN fresh_root(std::move(fresh_orders), 1, 0);
+	fresh_root.children.push_back(std::move(fresh));
+	PrepareRocksPlanningDependencies(*connection.context, fresh_root);
+	REQUIRE_THROWS_MATCHES(extra->Bind(*connection.context, fresh_scan), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("dependency")));
+	fresh_root.orders[0].expression =
+	    make_uniq<BoundColumnRefExpression>(LogicalType::VARCHAR, ColumnBinding(TableIndex(108), ProjectionIndex(2)));
+	PrepareRocksPlanningDependencies(*connection.context, fresh_root);
+	REQUIRE_NOTHROW(extra->Bind(*connection.context, fresh_scan));
+	connection.Rollback();
+}
+
+TEST_CASE("Live planning keeps original source facts while ordinary statistics stay live",
+          "[rocks_planning_live_source]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB host(nullptr, &config);
+	Connection connection(host);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection, "SET debug_enable_cbo=true");
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("planning-live-source")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY,value BIGINT)");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES(1,10),(2,20),(3,30)");
+	const auto query = "SELECT id,value FROM rocks.main.t WHERE value>=20 ORDER BY id";
+	auto prepared = connection.Prepare(query);
+	REQUIRE_FALSE(prepared->HasError());
+	PlanningFactsScope live(*connection.context, PlanningFactsMode::Live);
+	REQUIRE_FALSE(prepared->Execute()->HasError());
+	auto first = live.Export();
+	REQUIRE(live.Complete());
+	REQUIRE(first.Records().size() == 1);
+	REQUIRE(first.Records()[0].dependencies_captured);
+	REQUIRE(first.Records()[0].layouts_captured);
+	REQUIRE(first.Records()[0].layouts);
+	REQUIRE_FALSE(first.Records()[0].cardinality_captured);
+	REQUIRE_FALSE(first.Records()[0].columns_captured);
+	const auto before = live.LiveObservations();
+	REQUIRE(before > 0);
+	REQUIRE(RunQuery(connection, query)->RowCount() == 2);
+	REQUIRE(live.LiveObservations() > before);
+	auto second = live.Export();
+	REQUIRE(second.Records().size() == 1);
+	REQUIRE(second.Records()[0].layouts->front().visible_rows == 3);
+	REQUIRE_FALSE(second.Records()[0].cardinality_captured);
+	REQUIRE_FALSE(second.Records()[0].columns_captured);
+}
+
+TEST_CASE("Source fact admission drops synopsis before layout at the original shared entry limit",
+          "[rocks_planning_source_degradation]") {
+	const bool scalar_boundary = GENERATE(false, true);
+	RocksSqlPolicyEnvironment policy;
+	policy.Set("1");
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB host(nullptr, &config);
+	Connection connection(host);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection, "SET debug_enable_cbo=true");
+	auto extension = CreateRocksStorageExtension();
+	extension->attach = [](optional_ptr<StorageExtensionInfo>, ClientContext &context, AttachedDatabase &attached,
+	                       const string &, AttachInfo &attach, AttachOptions &) -> unique_ptr<Catalog> {
+		auto &manager = BufferManager::GetBufferManager(*context.db);
+		rocks_storage::StorageOptions options;
+		options.max_transaction_bytes = 128ULL << 20;
+		options.max_metadata_bytes = 16ULL << 20;
+		options.base.page_rows = 1;
+		options.base.max_metadata_bytes = 16ULL << 20;
+		NativeDeltaOptions backend;
+		backend.native_resources = domain_detail::CreateHostNativeResources(manager);
+		auto domain = make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*context.db), manager, attach.path, 1,
+		                                             options, backend);
+		return make_uniq<RocksCatalog>(attached, std::move(domain), attach.path);
+	};
+	StorageExtension::Register(DBConfig::GetConfig(*host.instance), "rocks_fact_admission", extension);
+	Execute(connection, "ATTACH " +
+	                        SQLString::ToString(TestCreatePath(scalar_boundary ? "source-fact-scalar-admission"
+	                                                                           : "source-fact-admission")) +
+	                        " AS rocks (TYPE rocks_fact_admission)");
+	const vector<idx_t> sizes = scalar_boundary ? vector<idx_t> {250, 250, 10, 10} : vector<idx_t> {250, 234, 32, 32};
+	INFO("scalar array boundary " << scalar_boundary);
+	string columns = "id BIGINT PRIMARY KEY", values = "i";
+	for (idx_t column = 1; column < 64; ++column) {
+		columns += ",c" + std::to_string(column) + " BIGINT";
+		values += ",i";
+	}
+	vector<TableId> tables;
+	for (idx_t i = 0; i < sizes.size(); ++i) {
+		const auto name = "t" + std::to_string(i);
+		INFO("fixture table " << name);
+		Execute(connection, "CREATE TABLE rocks.main." + name + "(" + columns + ")");
+		Execute(connection, "INSERT INTO rocks.main." + name + " SELECT " + values + " FROM range(" +
+		                        std::to_string(sizes[i]) + ") t(i)");
+		connection.BeginTransaction();
+		auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+		auto &storage = catalog.TransactionFor(*connection.context).Storage();
+		tables.push_back(*storage.CatalogName(*storage.CatalogName(0, "main"), Identifier(name)));
+		auto domain = catalog.Domain();
+		connection.Rollback();
+		StorageSnapshot snapshot(*domain);
+		auto groups = snapshot.RowGroups(tables.back(), 1);
+		auto flush = domain->Begin();
+		flush->BeginStatement();
+		CompactionOptions rewrite;
+		rewrite.mode = CompactionMode::kRewriteRows;
+		rewrite.rewrite_batch_rows = 1;
+		INFO("before row rewrite");
+		flush->StageCompaction(tables.back(), 1, groups, rewrite);
+		INFO("after row rewrite");
+		flush->FinishStatement();
+		REQUIRE(Commit(*flush).state == CommitState::COMMITTED);
+		INFO("after rewrite commit");
+	}
+	const auto query = [&](idx_t index) {
+		return "SELECT count(*) FROM rocks.main.t" + std::to_string(index);
+	};
+	const auto work = [&](idx_t index) {
+		connection.BeginTransaction();
+		auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+		auto &transaction = catalog.TransactionFor(*connection.context);
+		const auto schema = *transaction.Storage().CatalogName(0, "main");
+		auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), tables[index]);
+		unique_ptr<FunctionData> binding;
+		auto function = entry->GetScanFunction(*connection.context, binding);
+		vector<Identifier> names;
+		vector<ColumnIndex> ids;
+		for (idx_t column = 0; column < 64; ++column) {
+			names.emplace_back("c" + std::to_string(column));
+			ids.emplace_back(column);
+		}
+		auto get = make_uniq<LogicalGet>(TableIndex(91), BoundTableFunction(function), binding->Copy(),
+		                                 vector<LogicalType>(64, LogicalType::BIGINT), std::move(names));
+		get->SetColumnIds(std::move(ids));
+		get->ResolveOperatorTypes();
+		PrepareRocksPlanningDependencies(*connection.context, *get);
+		shared_ptr<TableFunctionInfo> cache;
+		auto full = function.get_scan_work(*connection.context, *get, cache);
+		vector<unique_ptr<Expression>> predicates;
+		predicates.push_back(BoundComparisonExpression::Create(
+		    ExpressionType::COMPARE_GREATERTHANOREQUALTO,
+		    make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, ColumnBinding(TableIndex(91), ProjectionIndex(1))),
+		    make_uniq<BoundConstantExpression>(Value::BIGINT(sizes[index] - 1))));
+		function.pushdown_complex_filter(*connection.context, *get, get->bind_data.get(), predicates);
+		get->table_filters.PushFilter(
+		    ProjectionIndex(1), ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHANOREQUALTO,
+		                                                                 Value::BIGINT(sizes[index] - 1)));
+		auto filtered = function.get_scan_work(*connection.context, *get, cache);
+		vector<std::optional<TableScanWork>> result;
+		result.push_back(full ? std::optional<TableScanWork>(*full) : std::nullopt);
+		result.push_back(filtered ? std::optional<TableScanWork>(*filtered) : std::nullopt);
+		connection.Rollback();
+		return result;
+	};
+	vector<vector<std::optional<TableScanWork>>> captured;
+	PlanningFactsArchive archive;
+	{
+		PlanningFactsScope capture(*connection.context, PlanningFactsMode::Capture);
+		for (idx_t i = 0; i < sizes.size(); ++i) {
+			captured.push_back(work(i));
+			auto result = RunQuery(connection, query(i));
+			REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == sizes[i]);
+		}
+		archive = capture.Export();
+		REQUIRE(archive.Records().size() == 4);
+		REQUIRE(archive.Records()[0].layouts->front().base.size() == 16000);
+		REQUIRE(archive.Records()[0].layouts->front().synopsis_complete);
+		REQUIRE(archive.Records()[1].layouts->front().synopsis_complete);
+		REQUIRE(archive.Records()[2].layouts_captured);
+		REQUIRE(archive.Records()[2].layouts);
+		REQUIRE(archive.Records()[2].layouts->front().base.size() == sizes[2] * 64);
+		REQUIRE(archive.Records()[2].layouts->front().synopsis_complete == scalar_boundary);
+		REQUIRE(archive.Records()[3].layouts_captured);
+		REQUIRE_FALSE(archive.Records()[3].layouts);
+		REQUIRE(capture.Complete());
+	}
+	{
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		replay.LoadArchive(archive);
+		for (idx_t i = 0; i < sizes.size(); ++i) {
+			const auto replayed = work(i);
+			for (idx_t kind = 0; kind < replayed.size(); ++kind) {
+				REQUIRE(bool(replayed[kind]) == bool(captured[i][kind]));
+				REQUIRE(bool(replayed[kind]) == (i < (kind && !scalar_boundary ? 2 : 3)));
+				if (!replayed[kind]) {
+					continue;
+				}
+				REQUIRE(replayed[kind]->base_gets == captured[i][kind]->base_gets);
+				REQUIRE(replayed[kind]->base_bytes == captured[i][kind]->base_bytes);
+				REQUIRE(replayed[kind]->delta_gets == captured[i][kind]->delta_gets);
+				REQUIRE(replayed[kind]->delta_bytes == captured[i][kind]->delta_bytes);
+				REQUIRE(replayed[kind]->synopsis_gets == captured[i][kind]->synopsis_gets);
+				REQUIRE(replayed[kind]->storage_predicate_evaluations ==
+				        captured[i][kind]->storage_predicate_evaluations);
+				REQUIRE(replayed[kind]->native_filter_rows == captured[i][kind]->native_filter_rows);
+				REQUIRE(replayed[kind]->candidate_batches == captured[i][kind]->candidate_batches);
+				REQUIRE(replayed[kind]->selection_rows == captured[i][kind]->selection_rows);
+			}
+			auto result = RunQuery(connection, query(i));
+			REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == sizes[i]);
+		}
+		REQUIRE(replay.LiveObservations() == 0);
+	}
+}
+
+TEST_CASE("Archived known unknown and absent source requests never invoke supplied live providers",
+          "[rocks_planning_archive_provider_isolation]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB host(nullptr, &config);
+	Connection connection(host);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection, "SET debug_enable_cbo=true");
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("archive-provider-isolation")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY,value BIGINT)");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES(1,10),(2,20),(3,30)");
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &storage = catalog.TransactionFor(*connection.context).Storage();
+	const auto table = *storage.CatalogName(*storage.CatalogName(0, "main"), "t");
+	connection.Rollback();
+	catalog.Domain()->Analyze(table, 1);
+	const auto query = "SELECT id,value FROM rocks.main.t WHERE value>=20 ORDER BY id";
+	PlanningFactsArchive archive;
+	string captured_plan;
+	{
+		PlanningFactsScope capture(*connection.context, PlanningFactsMode::Capture);
+		REQUIRE(RunQuery(connection, query)->RowCount() == 2);
+		captured_plan = RunQuery(connection, "EXPLAIN " + string(query))->Collection().GetValue(1, 0).ToString();
+		archive = capture.Export();
+		REQUIRE(archive.Complete());
+		REQUIRE(archive.Records().size() == 1);
+		REQUIRE(archive.Records()[0].visible_rows == 3);
+		REQUIRE(archive.Records()[0].columns);
+		REQUIRE(archive.Records()[0].layouts);
+	}
+	idx_t calls = 0;
+	const auto rows = [&]() -> std::optional<idx_t> {
+		++calls;
+		throw InvalidInputException("Live row provider is blocked");
+	};
+	const auto columns = [&]() -> std::optional<AnalyzedStatistics> {
+		++calls;
+		throw InvalidInputException("Live column provider is blocked");
+	};
+	const auto layouts = [&]() -> std::optional<vector<TabletStats>> {
+		++calls;
+		throw InvalidInputException("Live layout provider is blocked");
+	};
+	REQUIRE_THROWS_MATCHES(
+	    rows(), std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Live row provider is blocked")));
+	REQUIRE_THROWS_MATCHES(
+	    columns(), std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Live column provider is blocked")));
+	REQUIRE_THROWS_MATCHES(
+	    layouts(), std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Live layout provider is blocked")));
+	REQUIRE(calls == 3);
+	calls = 0;
+	std::optional<AnalyzedStatistics> retained_columns;
+	std::optional<vector<TabletStats>> retained_layouts;
+	for (idx_t kind = 0; kind < 3; ++kind) {
+		INFO("archive request kind " << kind);
+		auto records = archive.Records();
+		if (kind) {
+			auto &record = records[0];
+			record.visible_rows.reset();
+			record.columns.reset();
+			record.layouts.reset();
+			record.cardinality_captured = record.columns_captured = record.layouts_captured = kind == 1;
+		}
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		replay.LoadArchive(records);
+		auto state = PlanningFactsState::Current(*connection.context);
+		if (kind == 2) {
+			REQUIRE_THROWS_WITH(state->Rows(0, rows), Catch::Matchers::Contains("Missing archived cardinality"));
+			REQUIRE_THROWS_WITH(state->Columns(0, columns, state),
+			                    Catch::Matchers::Contains("Missing archived column"));
+			REQUIRE_THROWS_WITH(state->Layouts(0, layouts, state),
+			                    Catch::Matchers::Contains("Missing archived scan layout"));
+			REQUIRE(connection.Query(query)->HasError());
+		} else {
+			const auto count = state->Rows(0, rows);
+			auto values = state->Columns(0, columns, state);
+			auto pages = state->Layouts(0, layouts, state);
+			REQUIRE(bool(count) == (kind == 0));
+			REQUIRE(bool(values) == (kind == 0));
+			REQUIRE(bool(pages) == (kind == 0));
+			if (!kind) {
+				REQUIRE(*count == 3);
+				retained_columns = std::move(values);
+				retained_layouts = std::move(pages);
+				REQUIRE(RunQuery(connection, "EXPLAIN " + string(query))->Collection().GetValue(1, 0).ToString() ==
+				        captured_plan);
+			}
+			auto result = RunQuery(connection, query);
+			REQUIRE(result->RowCount() == 2);
+			REQUIRE(result->Collection().GetValue(1, 1).GetValue<int64_t>() == 30);
+		}
+		REQUIRE(calls == 0);
+		REQUIRE(replay.LiveObservations() == 0);
+	}
+	archive = PlanningFactsArchive();
+	REQUIRE(retained_columns->columns[1].minimum->GetValue<int64_t>() == 10);
+	REQUIRE(retained_layouts->front().row_count == 3);
+	REQUIRE_FALSE(retained_layouts->front().base_layout->pages.empty());
 }

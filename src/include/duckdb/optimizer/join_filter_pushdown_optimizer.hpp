@@ -59,6 +59,9 @@ public:
 	                                 const vector<JoinFilterPushdownColumn> &columns,
 	                                 vector<PushdownFilterTarget> &targets);
 
+	static void GetCTEFilterTargets(LogicalOperator &op, const vector<JoinFilterPushdownColumn> &columns,
+	                                reference_map_t<LogicalCTERef, vector<JoinFilterPushdownColumn>> &targets);
+
 	static bool IsFiltering(const unique_ptr<LogicalOperator> &op);
 
 private:
@@ -66,8 +69,6 @@ private:
 	void GenerateCTEFilters(LogicalOperator &op);
 	void GenerateJoinFilters(LogicalComparisonJoin &join);
 	static bool CanGenerateJoinFilters(const LogicalComparisonJoin &join);
-	static void GetCTEFilterTargets(LogicalOperator &op, const vector<JoinFilterPushdownColumn> &columns,
-	                                reference_map_t<LogicalCTERef, vector<JoinFilterPushdownColumn>> &targets);
 
 private:
 	Optimizer &optimizer;

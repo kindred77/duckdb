@@ -280,13 +280,18 @@ void MeasureRecord(Usage &usage, const PlanningSourceRecord &record) {
 	usage.Add(512 + record.identity.database_id.size() + definition.columns.size() * 32 + definition.tablets.size() * 8,
 	          record.identity.database_id.capacity() + 1 + definition.columns.capacity() * sizeof(StorageColumn) +
 	              definition.tablets.capacity() * sizeof(TabletId) + 128,
-	          1 + definition.columns.size() + definition.tablets.size());
+	          1);
 	if (record.read_batch_rows.size() > MAX_ENTRIES ||
 	    record.read_batch_rows.capacity() > MAX_ALLOCATION / sizeof(uint32_t)) {
 		throw OutOfMemoryException("Planning batch policy exceeds retention limits");
 	}
-	usage.Add(record.read_batch_rows.size() * sizeof(uint32_t), record.read_batch_rows.capacity() * sizeof(uint32_t),
-	          record.read_batch_rows.size());
+	usage.Add(record.read_batch_rows.size() * sizeof(uint32_t), record.read_batch_rows.capacity() * sizeof(uint32_t));
+	if (record.additional_early_columns.size() > MAX_ENTRIES ||
+	    record.additional_early_columns.capacity() > MAX_ALLOCATION / sizeof(uint32_t)) {
+		throw OutOfMemoryException("Planning dependency capacity exceeded");
+	}
+	usage.Add(record.additional_early_columns.size() * sizeof(uint32_t),
+	          record.additional_early_columns.capacity() * sizeof(uint32_t));
 	if (record.columns) {
 		MeasureColumns(usage, *record.columns);
 	}
@@ -343,6 +348,21 @@ void Validate(const PlanningSourceRecord &record, BufferManager &manager) {
 	for (auto rows : record.read_batch_rows) {
 		Require(rows <= previous, "Invalid archived source batch capacity");
 		previous = rows;
+	}
+	Require(record.dependencies_captured || (!record.additional_early_known && record.additional_early_columns.empty()),
+	        "Uncaptured source dependencies contain values");
+	Require(record.additional_early_known || record.additional_early_columns.empty(),
+	        "Unknown source dependencies contain columns");
+	vector<uint32_t> attributes;
+	for (const auto &column : record.table.definition.columns) {
+		attributes.push_back(column.column_id);
+	}
+	std::sort(attributes.begin(), attributes.end());
+	uint32_t previous_column = 0;
+	for (auto column : record.additional_early_columns) {
+		Require(column > previous_column && std::binary_search(attributes.begin(), attributes.end(), column),
+		        "Invalid archived source dependency column");
+		previous_column = column;
 	}
 	Require(record.cardinality_captured || !record.visible_rows, "Uncaptured planning cardinality contains a value");
 	Require(record.columns_captured || !record.columns, "Uncaptured planning columns contain values");
@@ -450,9 +470,6 @@ std::optional<idx_t> PlanningFactsState::BindSource(StorageSourceIdentity identi
                                                     const StorageOptions &options) {
 	std::lock_guard<std::mutex> guard(lock);
 	state->started = true;
-	if (state->mode == PlanningFactsMode::Live) {
-		return std::nullopt;
-	}
 	PlanningSourceRecord input;
 	input.identity = std::move(identity);
 	input.schema_id = schema;
@@ -554,8 +571,53 @@ idx_t PlanningFactsState::BatchRows(idx_t source, idx_t columns) const {
 	return state->records.at(source).read_batch_rows.at(columns);
 }
 
+void PlanningFactsState::MarkIncomplete() {
+	std::lock_guard<std::mutex> guard(lock);
+	state->complete = false;
+}
+std::optional<vector<uint32_t>> PlanningFactsState::Dependencies(idx_t source, bool known,
+                                                                 const vector<uint32_t> &columns) {
+	std::lock_guard<std::mutex> guard(lock);
+	auto &record = state->records.at(source);
+	if (record.dependencies_captured) {
+		if (known != record.additional_early_known || columns != record.additional_early_columns) {
+			throw InvalidInputException("Archived scan dependency contract differs from prepared query");
+		}
+	} else {
+		if (state->mode == PlanningFactsMode::Archive) {
+			throw InvalidInputException("Missing archived scan dependency request");
+		}
+		try {
+			auto estimate = state->usage;
+			estimate.Add(columns.size() * sizeof(uint32_t), columns.size() * sizeof(uint32_t));
+			state->memory.Resize(estimate.allocation);
+			vector<uint32_t> retained(columns);
+			if (retained.capacity() > columns.size()) {
+				estimate.Add(0, (retained.capacity() - columns.size()) * sizeof(uint32_t));
+			}
+			state->memory.Resize(estimate.allocation);
+			record.additional_early_columns = std::move(retained);
+			record.additional_early_known = known;
+			record.dependencies_captured = true;
+			state->usage = estimate;
+		} catch (const std::bad_alloc &) {
+			state->complete = false;
+			return known ? std::optional<vector<uint32_t>>(columns) : std::nullopt;
+		} catch (const OutOfMemoryException &) {
+			state->complete = false;
+			return known ? std::optional<vector<uint32_t>>(columns) : std::nullopt;
+		}
+	}
+	return record.additional_early_known ? std::optional<vector<uint32_t>>(record.additional_early_columns)
+	                                     : std::nullopt;
+}
+
 std::optional<idx_t> PlanningFactsState::Rows(idx_t source, const std::function<std::optional<idx_t>()> &observe) {
 	std::lock_guard<std::mutex> guard(lock);
+	if (state->mode == PlanningFactsMode::Live) {
+		++state->live;
+		return observe();
+	}
 	auto &record = state->records.at(source);
 	if (record.cardinality_captured) {
 		if (state->mode == PlanningFactsMode::Archive) {
@@ -577,6 +639,10 @@ std::optional<AnalyzedStatistics>
 PlanningFactsState::Columns(idx_t source, const std::function<std::optional<AnalyzedStatistics>()> &observe,
                             const shared_ptr<PlanningFactsState> &owner) {
 	std::lock_guard<std::mutex> guard(lock);
+	if (state->mode == PlanningFactsMode::Live) {
+		++state->live;
+		return observe();
+	}
 	auto &record = state->records.at(source);
 	if (!record.columns_captured) {
 		if (state->mode == PlanningFactsMode::Archive) {
@@ -644,70 +710,71 @@ PlanningFactsState::Layouts(idx_t source, const std::function<std::optional<vect
 		++state->live;
 		auto value = observe();
 		if (value) {
-			try {
-				Usage estimate = state->usage;
-				estimate.Add(value->size() * 128, value->size() * sizeof(PlanningTabletFacts), value->size());
-				for (const auto &stats : *value) {
-					const auto base = stats.base_layout->pages;
-					const auto delta = stats.delta_layout->chunks;
-					const auto ranges =
-					    stats.synopsis_layout ? stats.synopsis_layout->ranges : std::span<const ScanSynopsisRange>();
-					estimate.Add(base.size() * 24 + delta.size() * 32 + ranges.size() * 64,
-					             base.size() * sizeof(BaseScanPageLayout) +
-					                 delta.size() * sizeof(DeltaScanChunkLayout) +
-					                 ranges.size() * sizeof(ScanSynopsisRange),
-					             base.size() + delta.size() + ranges.size());
-					for (const auto &range : ranges) {
-						if (range.values) {
-							MeasureValue(estimate, range.values->minimum);
-							MeasureValue(estimate, range.values->maximum);
+			for (idx_t attempt = 0; attempt < 2; ++attempt) {
+				try {
+					Usage estimate = state->usage;
+					estimate.Add(value->size() * 128, value->size() * sizeof(PlanningTabletFacts), value->size());
+					for (const auto &stats : *value) {
+						const auto base = stats.base_layout->pages;
+						const auto delta = stats.delta_layout->chunks;
+						const auto ranges = !attempt && stats.synopsis_layout ? stats.synopsis_layout->ranges
+						                                                      : std::span<const ScanSynopsisRange>();
+						estimate.Add(base.size() * 24 + delta.size() * 32 + ranges.size() * 64,
+						             base.size() * sizeof(BaseScanPageLayout) +
+						                 delta.size() * sizeof(DeltaScanChunkLayout) +
+						                 ranges.size() * sizeof(ScanSynopsisRange),
+						             base.size() + delta.size() + ranges.size());
+						for (const auto &range : ranges) {
+							if (range.values) {
+								MeasureValue(estimate, range.values->minimum);
+								MeasureValue(estimate, range.values->maximum);
+							}
 						}
 					}
-				}
-				state->memory.Resize(estimate.allocation);
-				vector<PlanningTabletFacts> layouts;
-				layouts.reserve(value->size());
-				for (idx_t i = 0; i < value->size(); ++i) {
-					const auto &stats = (*value)[i];
-					PlanningTabletFacts layout;
-					layout.tablet = record.table.definition.tablets[i];
-					layout.group_count = stats.group_count;
-					layout.page_count = stats.page_count;
-					layout.row_count = stats.row_count;
-					layout.page_bytes = stats.page_bytes;
-					layout.visible_rows = *stats.visible_row_count;
-					layout.input_bytes = stats.input_bytes;
-					layout.publication_revision = stats.base_layout->publication_revision;
-					layout.delta_page_rows = stats.base_layout->delta_page_rows;
-					layout.snapshot_sequence = record.identity.native_sequence;
-					layout.base.assign(stats.base_layout->pages.begin(), stats.base_layout->pages.end());
-					layout.delta.assign(stats.delta_layout->chunks.begin(), stats.delta_layout->chunks.end());
-					std::sort(layout.base.begin(), layout.base.end(),
-					          [](const auto &a, const auto &b) { return PageKey(a) < PageKey(b); });
-					std::sort(layout.delta.begin(), layout.delta.end(),
-					          [](const auto &a, const auto &b) { return LayoutDeltaKey(a) < LayoutDeltaKey(b); });
-					if (stats.synopsis_layout) {
-						layout.synopsis_complete = true;
-						layout.synopsis.assign(stats.synopsis_layout->ranges.begin(),
-						                       stats.synopsis_layout->ranges.end());
-						std::sort(layout.synopsis.begin(), layout.synopsis.end(),
-						          [](const auto &a, const auto &b) { return RangeKey(a) < RangeKey(b); });
+					state->memory.Resize(estimate.allocation);
+					vector<PlanningTabletFacts> layouts;
+					layouts.reserve(value->size());
+					for (idx_t i = 0; i < value->size(); ++i) {
+						const auto &stats = (*value)[i];
+						PlanningTabletFacts layout;
+						layout.tablet = record.table.definition.tablets[i];
+						layout.group_count = stats.group_count;
+						layout.page_count = stats.page_count;
+						layout.row_count = stats.row_count;
+						layout.page_bytes = stats.page_bytes;
+						layout.visible_rows = *stats.visible_row_count;
+						layout.input_bytes = stats.input_bytes;
+						layout.publication_revision = stats.base_layout->publication_revision;
+						layout.delta_page_rows = stats.base_layout->delta_page_rows;
+						layout.snapshot_sequence = record.identity.native_sequence;
+						layout.base.assign(stats.base_layout->pages.begin(), stats.base_layout->pages.end());
+						layout.delta.assign(stats.delta_layout->chunks.begin(), stats.delta_layout->chunks.end());
+						std::sort(layout.base.begin(), layout.base.end(),
+						          [](const auto &a, const auto &b) { return PageKey(a) < PageKey(b); });
+						std::sort(layout.delta.begin(), layout.delta.end(),
+						          [](const auto &a, const auto &b) { return LayoutDeltaKey(a) < LayoutDeltaKey(b); });
+						if (!attempt && stats.synopsis_layout) {
+							layout.synopsis_complete = true;
+							layout.synopsis.assign(stats.synopsis_layout->ranges.begin(),
+							                       stats.synopsis_layout->ranges.end());
+							std::sort(layout.synopsis.begin(), layout.synopsis.end(),
+							          [](const auto &a, const auto &b) { return RangeKey(a) < RangeKey(b); });
+						}
+						ValidateLayout(layout, record.table.definition, record.identity.native_sequence,
+						               BufferManager::GetBufferManager(*state->owner));
+						layouts.push_back(std::move(layout));
 					}
-					ValidateLayout(layout, record.table.definition, record.identity.native_sequence,
-					               BufferManager::GetBufferManager(*state->owner));
-					layouts.push_back(std::move(layout));
+					Usage actual = state->usage;
+					MeasureLayouts(actual, layouts);
+					state->memory.Resize(actual.allocation);
+					record.layouts = std::move(layouts);
+					state->usage = actual;
+					break;
+				} catch (const std::bad_alloc &) {
+					state->memory.Resize(state->usage.allocation);
+				} catch (const OutOfMemoryException &) {
+					state->memory.Resize(state->usage.allocation);
 				}
-				Usage actual = state->usage;
-				MeasureLayouts(actual, layouts);
-				state->memory.Resize(actual.allocation);
-				record.layouts = std::move(layouts);
-				state->usage = actual;
-			} catch (const std::bad_alloc &) {
-				state->complete = false;
-				return value;
-			} catch (const OutOfMemoryException &) {
-				state->complete = false;
-				return value;
 			}
 		}
 		record.layouts_captured = true;
