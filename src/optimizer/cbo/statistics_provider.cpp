@@ -1164,7 +1164,9 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 			    BaseStatistics::FromConstant(node->expressions[i]->Cast<BoundConstantExpression>().GetValue()));
 		} else if (i < group_metadata.size()) {
 			column.statistics = group_metadata[i];
-		} else if (node->type == LogicalOperatorType::LOGICAL_PROJECTION && result.relation.columns[i].base_stats &&
+		} else if ((node->type == LogicalOperatorType::LOGICAL_PROJECTION ||
+		            node->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) &&
+		           result.relation.columns[i].base_stats &&
 		           result.relation.columns[i].base_stats->GetType().EqualsIncludingCollation(column.type)) {
 			column.statistics = make_shared_ptr<BaseStatistics>(result.relation.columns[i].base_stats->Copy());
 		}

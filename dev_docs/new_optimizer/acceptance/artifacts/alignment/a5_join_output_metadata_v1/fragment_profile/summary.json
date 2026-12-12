@@ -1,0 +1,99 @@
+{
+  "methods": [
+    "FRAGMENT_PROFILE CaptureNode calls=4236 work=67326 mandatory=0",
+    "FRAGMENT_PROFILE CopyBinding calls=1755 work=194826 mandatory=0",
+    "FRAGMENT_PROFILE CopyNode calls=8662 work=542202 mandatory=61347",
+    "FRAGMENT_PROFILE CopySelectedNode calls=459 work=17436 mandatory=3486",
+    "FRAGMENT_PROFILE CreateCandidatePlan calls=728 work=16106 mandatory=0",
+    "FRAGMENT_PROFILE ExtractLogicalPlan calls=16 work=0 mandatory=8568"
+  ],
+  "optional_work_sites": [
+    {
+      "calls": 61503,
+      "diagnostic_line": 539,
+      "statement": "auto mapping = memo.GetGroupSlotMapping(binding.group, owner, [&]() { RecordFragmentWork(__LINE__, mandatory); ConsumeWork(); });"
+    },
+    {
+      "calls": 24978,
+      "diagnostic_line": 432,
+      "statement": "RecordFragmentWork(__LINE__, mandatory); ConsumeWork();"
+    },
+    {
+      "calls": 24978,
+      "diagnostic_line": 469,
+      "statement": "RecordFragmentWork(__LINE__, mandatory); ConsumeWork();"
+    },
+    {
+      "calls": 24918,
+      "diagnostic_line": 519,
+      "statement": "RecordFragmentWork(__LINE__, mandatory); ConsumeWork();"
+    },
+    {
+      "calls": 24918,
+      "diagnostic_line": 524,
+      "statement": "RecordFragmentWork(__LINE__, mandatory); ConsumeWork();"
+    },
+    {
+      "calls": 15282,
+      "diagnostic_line": 502,
+      "statement": "RecordFragmentWork(__LINE__, mandatory); ConsumeWork();"
+    },
+    {
+      "calls": 14826,
+      "diagnostic_line": 358,
+      "statement": "memo.GetGroupSlotMapping(binding.group, memo.GetExpressionGroup(representative), [&]() { RecordFragmentWork(__LINE__, mandatory); ConsumeWork(); });"
+    },
+    {
+      "calls": 8255,
+      "diagnostic_line": 328,
+      "statement": "RecordFragmentWork(__LINE__, mandatory); ConsumeWork();"
+    },
+    {
+      "calls": 7690,
+      "diagnostic_line": 622,
+      "statement": "RecordFragmentWork(__LINE__, mandatory); ConsumeWork();"
+    },
+    {
+      "calls": 7197,
+      "diagnostic_line": 363,
+      "statement": "RecordFragmentWork(__LINE__, mandatory); ConsumeWork();"
+    },
+    {
+      "calls": 4236,
+      "diagnostic_line": 602,
+      "statement": "RecordFragmentWork(__LINE__, mandatory); ConsumeWork();"
+    },
+    {
+      "calls": 4180,
+      "diagnostic_line": 635,
+      "statement": "NativeScansEqual(node->Cast<LogicalGet>(), source, [&]() { RecordFragmentWork(__LINE__, mandatory); ConsumeWork(); })) {"
+    },
+    {
+      "calls": 1552,
+      "diagnostic_line": 229,
+      "statement": "RecordFragmentWork(__LINE__, extractor.mandatory); extractor.ConsumeWork();"
+    },
+    {
+      "calls": 1552,
+      "diagnostic_line": 347,
+      "statement": "RecordFragmentWork(__LINE__, mandatory); ConsumeWork();"
+    },
+    {
+      "calls": 1529,
+      "diagnostic_line": 224,
+      "statement": "RecordFragmentWork(__LINE__, extractor.mandatory); extractor.ConsumeWork();"
+    },
+    {
+      "calls": 387,
+      "diagnostic_line": 238,
+      "statement": "RecordFragmentWork(__LINE__, extractor.mandatory); extractor.ConsumeWork();"
+    },
+    {
+      "calls": 387,
+      "diagnostic_line": 342,
+      "statement": "RecordFragmentWork(__LINE__, mandatory); ConsumeWork();"
+    }
+  ],
+  "graph_same_after_stripping_counters": true,
+  "warning": "Method totals include nested calls; do not add inclusive totals. First standalone compile failed for missing column_binding_map.hpp supplied by unity; compile2/run are green, no production behavior RED there."
+}

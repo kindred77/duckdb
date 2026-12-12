@@ -1,0 +1,63 @@
+import json,re,shutil,subprocess,sys
+from pathlib import Path
+root=Path.cwd();base=root/'.superpowers/sdd/gporca_alignment_a5_a6_plan';work=base/'column_applicability_v1';val=work/'validation'
+sys.path.insert(0,str(root/'dev_docs/new_optimizer/acceptance'))
+from source_identity import source_fingerprints,digest
+complete=json.loads((val/'complete.json').read_text());results=complete['results']
+assert all(v['returncode']==0 for n,v in results.items() if n not in ['full_cbo','distinct','avg'])
+if results['full_cbo']['returncode']:
+ raw=(val/'full_cbo/tests.log').read_text();locations=re.findall(r'cbo_optimizer\.cpp:(\d+)',raw);assert sorted(locations)==['3769','3769','3770','3770'],locations
+assert source_fingerprints(root)==json.loads((val/'source_manifest.json').read_text())
+assert all(digest(p)==h for p,h in json.loads((val/'runtime_manifest.json').read_text()).items())
+original=json.loads((base/'aggregate_ranking_v1/original_work_before_publication.json').read_text());assert all(digest(p)==h for p,h in original.items())
+comparison=json.loads((work/'identity_comparison.json').read_text());assert all(comparison[n] for n in ['logical','triggers','costs','space','roots','selected'])
+a=root/'dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_join_output_metadata_v1';a.mkdir()
+def tree(src,dst):
+ for p in src.rglob('*'):
+  if p.is_file():
+   target=dst/p.relative_to(src);target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(p,target)
+for folder in ['coherent_build','strict_before','identity_red_build','identity_red_tests','identity_red_build2','identity_red_tests2','identity_green_build','identity_green_tests','validation']:tree(work/folder,a/folder)
+tree(base/'join_output_metadata_v1/red_tests',a/'join_metadata_red')
+for name in ['plan.md','base.json']:shutil.copyfile(base/'join_output_metadata_v1'/name,a/('join_'+name))
+for folder in ['diagnostic','identity_diagnostic']:
+ for sub in ['compile','closure']:tree(work/folder/sub,a/folder/sub)
+ for name in ['probe.cpp','optimizer.cpp','build.py','run.py','build_command.json']:
+  target=a/folder/(name+'.txt' if name.endswith(('.cpp','.py')) else name);shutil.copyfile(work/folder/name,target)
+shutil.copyfile(work/'diagnostic/native_filter_rules.cpp',a/'diagnostic/native_filter_rules.cpp.txt');shutil.copyfile(work/'diagnostic/profile_summary.json',a/'diagnostic/profile_summary.json')
+profile=a/'fragment_profile';profile.mkdir()
+for name in ['native_rule_fragment.cpp','build_command.json','summary.json']:shutil.copyfile(work/'fragment_profile'/name,profile/(name+'.txt' if name.endswith('.cpp') else name))
+for folder in ['compile','compile2']:tree(work/'fragment_profile'/folder,profile/folder)
+(profile/'counters.log').write_text('\n'.join(line for line in (work/'fragment_profile/closure/tests.log').read_text().splitlines() if line.startswith('FRAGMENT_PROFILE '))+'\n')
+shutil.copyfile(work/'fragment_profile/closure/tests_result.json',profile/'tests_result.json')
+for name in ['plan.md','base.json','identity_scope.md','format_files.txt','validate.py','package.py','identity_comparison.json']:shutil.copyfile(work/name,a/(name+'.txt' if name.endswith('.py') else name))
+result={'scope':'Complete native comparison-Join sidecar metadata with exact fragment coordinate transport; full A5/A6 remains active.','validation':results,'full_cbo_green':results['full_cbo']['returncode']==0,'q16_budget_failure_retained':results['full_cbo']['returncode']!=0,'q16_failure_checks':'only outcome and original work-limit, both pruning modes; fixed-root execution/type/tuple controls pass','diagnostic':comparison,'source_count':complete['source_count'],'runtime_count':complete['runtime_count'],'original290_preserved':True,'pending_join_files_included_in_commit':True,'remaining':['Q16 original300000 search-completion gate','original DISTINCT431 and AVG38 plan gates if still failed','complete Tasks8-10, all families/rules/entries, exhaustive/product/resource/performance/heldout/clean-tree/final review']}
+(a/'result.json').write_text(json.dumps(result,indent=2)+'\n')
+(a/'README.md').write_text('''# Join output metadata and exact fragment coordinates
+
+The full CBO result is deliberately NOT labeled green when the unchanged Q16 completion gate fails. The original300000 budget and outcome assertions remain, as do the original DISTINCT/AVG plan assertions. Tests, nonzero statuses and failure locations are retained. Full A5/A6 remains open.
+
+Unlike earlier independent infrastructure slices, this publication includes the three previously pending Join source/test files. Native NULL/range metadata is transported without weakening NULL-extension/marker uncertainty. Public SQL/default/config and fixed-root execution evidence is separate from complete search/performance closure.
+
+Wide fragment RED2 catches only its own384-work limit; both opaque/expanded cases then fail REQUIRE(fragment). RED1's unknown exception was clarified by RED2, not relied on alone. Fragment standalone profiling's first compilation missed a unity-provided header; compile2 and its run succeeded. Method profiling totals are inclusive; line counters count actual work sites and must not be added to inclusive methods. The discarded no-map applicability prototype found only5074 work and was not implemented. Graph comparison for the actual fragment fix is exact, including IDs, triggers, costs and selected/root plans.
+
+Source/runtime manifests bind working-tree epochs. Original290 unrelated paths are byte-exact. Historical scratch-path drivers and source text are provenance, not portable commands. Probe binaries are excluded. This is not an independent committed-tree build or final whole-goal review.
+''')
+doc=root/'dev_docs/new_optimizer/gporca_alignment_a5_join_output_metadata.md';main=root/'dev_docs/new_optimizer/gporca_alignment.md';plan=root/'dev_docs/new_optimizer/gporca_alignment_a5_a6_plan.md';assert all(str(p.relative_to(root)) not in original for p in [doc,main,plan])
+full=results['full_cbo']['summary'][0];focused=results['focused']['summary'][0]
+doc.write_text('''# Join 输出统计与片段坐标适配
+
+本批提交 Comparison Join 的输出元数据桥接和片段坐标适配修正；**A5/A6、Task 8–10 继续开放，完整 CBO 不据此判绿**。见[验收记录](acceptance/artifacts/alignment/a5_join_output_metadata_v1/result.json)。此前暂存的三份 Join 源码/测试纳入本批，便于远程 review。
+
+原生 RelationStats 已持有部分 Join 输出的 NULL/范围事实，但 CBO 列统计侧表未接收。现与 Projection 共用类型及 collation 精确相等的复制路径；事实来自原生输出，不另造 JoinType 推导。NULL 扩展侧和 MARK 标记的不确定性保留。普通十种 JoinType 和既有 scoped current/baseline 矩阵验证侧表、缓存、零可选工作预算和 Memo 不变性；公共 SQL 验证 NULL、COUNT、DISTINCT、参数、重绑定及事务恢复。这些统计矩阵不宣称十种 Join 均完成全部物理/入口验收。
+
+片段适配不再为同一原始组到自身重新计算槽映射；已校验的位置直接传递。输出由算子拥有、无实例重绑定且输出绑定逐列相同时，直接建立位置序列，省去两张哈希表。绑定不一致、实例重绑定或不同别名组仍走原通用算法。输入类型/collation 校验、重复绑定、换序和版本/陈旧片段保护保留；没有新增缓存、修改私有布局、放宽规则或改变成本/预算。
+
+新增64列测试先观察到两个绑定均耗尽自己的384工作限额，修正后通过；覆盖展开/不透明输入、重复与换序引用、输出坐标，以及两次实际执行。独立定向：**'''+focused+'''**；七份 SQL 默认及五配置通过。完整 CBO：**'''+full+'''**。Q16 失败仅涉及两种剪枝的 outcome/原工作限额四项检查，固定根、类型和完整结果检查继续通过；原 DISTINCT/AVG 的实际状态及未执行后缀见记录。
+
+同一包含 Join 统计的完整闭包，工作量758336→695735，减少62601；215个活动逻辑表达式、规则触发、成本记录、249组/746表达式/206上下文/728候选、根计划和最终计划均逐字相同。这里比较完整打印图，不代替每个候选实际执行或全框架穷举。该闭包仍高于原300000上限，预算问题继续处理。
+
+验证绑定'''+str(complete['source_count'])+'''项源码和'''+str(complete['runtime_count'])+'''项运行输入，原290份工作保持。本批纳入此前待提交的 Join 桥接，更完整元数据暴露的预算问题继续按原始失败记录跟进。下一步继续搜索开销、原 DISTINCT/AVG 成本门以及完整全族/规则/入口、产品和资源验收。完整提交树构建与最终整体审查尚未完成。
+''')
+s=main.read_text();pos=s.index('\n')+1;main.write_text(s[:pos]+'\n> [Join输出统计与片段坐标适配](gporca_alignment_a5_join_output_metadata.md)已提交验证范围：Comparison Join元数据桥接纳入本批，片段适配减少62601工作且打印候选/成本图保持。完整CBO状态为 **'+full+'**；Q16原预算及完整A5/A6继续开放。\n\n'+s[pos:])
+s=plan.read_text();marker='- [ ] 核对全部规则与后处理成本依赖';assert marker in s;s=s.replace(marker,'- [x] [Join输出元数据与片段坐标适配](gporca_alignment_a5_join_output_metadata.md)：原生NULL/范围事实进入侧表，保留扩展侧/标记未知；准确复用同组及未变输出坐标。Join三份文件已纳入提交，Q16严格预算失败保留，完整Join族与Task8–10继续开放。\n'+marker);plan.write_text(s)
+manifest={str(p.relative_to(a)):digest(p) for p in sorted(a.rglob('*')) if p.is_file()};(a/'manifest.json').write_text(json.dumps(manifest,sort_keys=True,indent=2)+'\n');paths=(work/'format_files.txt').read_text().splitlines()+[str(p.relative_to(root)) for p in [doc,main,plan]]+[str(p.relative_to(root)) for p in sorted(a.rglob('*')) if p.is_file()];(work/'publication_paths.json').write_text(json.dumps(paths,indent=2)+'\n');print(json.dumps({'publication_paths':len(paths),'focused':focused,'full_cbo':full,'all_goal_complete':False}))
