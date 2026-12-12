@@ -2363,6 +2363,306 @@ TEST_CASE("Continuous pending producers remain bounded and progress through orig
 	REQUIRE_FALSE(reopened.NeedsRecovery());
 }
 
+TEST_CASE("Two domains sustain multi tablet writes through combined pressure and shared background admission",
+          "[.][rocks_pending_multidomain_overload]") {
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB host(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	ControlledDiskFileSystem disk("overload-shared-volume");
+	BoundFileSystem fs(disk, host.instance->GetContext());
+	NativeResourceOptions resources;
+	resources.pending_node_soft_bytes = 4ULL << 20;
+	resources.pending_node_hard_bytes = 8ULL << 20;
+	resources.pending_node_resume_bytes = 2ULL << 20;
+	resources.pending_tablet_soft_bytes = 2ULL << 20;
+	resources.pending_tablet_hard_bytes = 4ULL << 20;
+	resources.pending_tablet_resume_bytes = 1ULL << 20;
+	resources.io_bytes_per_second = 8ULL << 20;
+	auto authority = std::make_shared<domain_detail::HostNativeAdmission>(manager);
+	auto created = NativeResources::Create(authority, resources);
+	REQUIRE(created.ok());
+	auto native = std::move(created.value());
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.base.compress_pages = false;
+	constexpr idx_t batch_rows = 1024, batches = 96, scopes = 3;
+	auto value_for = [](int64_t key, idx_t scope) {
+		auto prefix = std::to_string(scope) + ":" + std::to_string(key) + ":";
+		return prefix + string(256 - prefix.size(), char('a' + scope));
+	};
+	vector<shared_ptr<StorageDomain>> domains;
+	vector<TableId> tables;
+	vector<unique_ptr<StorageSnapshot>> old;
+	for (idx_t scope = 0; scope < 2; ++scope) {
+		auto domain = make_shared_ptr<StorageDomain>(
+		    fs, manager, TestCreatePath("multidomain-overload-" + std::to_string(scope)), scope + 1, options, backend);
+		auto create = domain->Begin();
+		create->BeginStatement();
+		const auto table =
+		    create->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::VARCHAR, false}}, 1, {1, 2, 3}});
+		create->FinishStatement();
+		REQUIRE(test_support::Commit(*create).state == CommitState::COMMITTED);
+		for (idx_t tablet = 1; tablet <= scopes; ++tablet) {
+			auto seed = domain->Begin();
+			seed->BeginStatement();
+			DataChunk chunk;
+			chunk.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR}, batch_rows);
+			{
+				auto keys = FlatVector::Writer<int64_t>(chunk.data[0], batch_rows);
+				auto values = FlatVector::Writer<string_t>(chunk.data[1], batch_rows);
+				for (idx_t row = 0; row < batch_rows; ++row) {
+					const auto key = -int64_t(tablet * batch_rows + row);
+					keys.WriteValue(key);
+					const auto value = value_for(key, scope);
+					values.WriteValue(string_t(value));
+				}
+			}
+			seed->Stage(table, tablet, MutationKind::INSERT, chunk, test_support::BOTH);
+			seed->FinishStatement();
+			REQUIRE(test_support::Commit(*seed).state == CommitState::COMMITTED);
+		}
+		tables.push_back(table);
+		old.push_back(domain->CaptureSnapshot());
+		domains.push_back(std::move(domain));
+	}
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(90);
+	const auto pending_before = native->pending_node_bytes();
+	REQUIRE(pending_before > 0);
+	struct RestoreLimit {
+		BufferManager &manager;
+		idx_t limit;
+		~RestoreLimit() {
+			manager.SetMemoryLimit(limit);
+		}
+	} restore {manager, manager.GetMaxMemory()};
+	StorageReservation pressure(manager, 0);
+	std::stop_source stop;
+	std::mutex mutex;
+	std::condition_variable changed;
+	idx_t committed[2] = {}, checks[2] = {}, done = 0, continuous_waits = 0, rejected = 0;
+	std::exception_ptr errors[2];
+	vector<std::thread> writers;
+	struct JoinWriters {
+		vector<std::thread> &writers;
+		std::stop_source &stop;
+		~JoinWriters() {
+			stop.request_stop();
+			for (auto &writer : writers) {
+				if (writer.joinable()) {
+					writer.join();
+				}
+			}
+		}
+	} join {writers, stop};
+	disk.available = disk.capacity * 9 / 100;
+	for (idx_t scope = 0; scope < 2; ++scope) {
+		writers.emplace_back([&, scope] {
+			try {
+				for (idx_t batch = 0; batch < batches; ++batch) {
+					bool published = false;
+					for (idx_t attempt = 0; attempt < 128 && !published; ++attempt) {
+						if (stop.stop_requested() || std::chrono::steady_clock::now() >= deadline) {
+							throw InterruptException("Multidomain overload deadline");
+						}
+						auto transaction = domains[scope]->Begin();
+						transaction->BeginStatement();
+						DataChunk chunk;
+						chunk.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR},
+						                 batch_rows);
+						{
+							auto keys = FlatVector::Writer<int64_t>(chunk.data[0], batch_rows);
+							auto values = FlatVector::Writer<string_t>(chunk.data[1], batch_rows);
+							for (idx_t row = 0; row < batch_rows; ++row) {
+								const auto key = int64_t(batch * batch_rows + row);
+								keys.WriteValue(key);
+								const auto value = value_for(key, scope);
+								values.WriteValue(string_t(value));
+							}
+						}
+						transaction->Stage(tables[scope], batch % scopes + 1, MutationKind::INSERT, chunk,
+						                   test_support::BOTH);
+						transaction->FinishStatement();
+						auto prepared = transaction->PrepareCommit();
+						idx_t local_checks = 0;
+						const auto outcome = transaction->Commit(*prepared, stop.get_token(), [&] {
+							if (std::chrono::steady_clock::now() >= deadline) {
+								throw InterruptException("Multidomain overload commit deadline");
+							}
+							std::lock_guard<std::mutex> guard(mutex);
+							++checks[scope];
+							if (++local_checks == 4 && batch > 0) {
+								++continuous_waits;
+							}
+							changed.notify_all();
+						});
+						if (outcome.state == CommitState::UNKNOWN) {
+							throw InternalException("Multidomain overload must not retry UNKNOWN");
+						}
+						published = outcome.state == CommitState::COMMITTED;
+						if (!published) {
+							transaction->Rollback();
+						}
+						std::lock_guard<std::mutex> guard(mutex);
+						if (published) {
+							++committed[scope];
+						} else {
+							++rejected;
+						}
+						changed.notify_all();
+					}
+					if (!published) {
+						throw InternalException("Multidomain overload exhausted retries");
+					}
+				}
+			} catch (...) {
+				errors[scope] = std::current_exception();
+			}
+			std::lock_guard<std::mutex> guard(mutex);
+			++done;
+			changed.notify_all();
+		});
+	}
+	auto wait_blocked = [&] {
+		std::unique_lock<std::mutex> guard(mutex);
+		const auto first = checks[0] + 3, second = checks[1] + 3;
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(3),
+		                         [&] { return done || (checks[0] >= first && checks[1] >= second); }));
+		REQUIRE(done == 0);
+		REQUIRE(committed[0] == 0);
+		REQUIRE(committed[1] == 0);
+	};
+	wait_blocked();
+	auto runtime = std::make_shared<BaseMaintenance>(*host.instance, native);
+	auto first_registration = runtime->Register(domains[0]);
+	auto second_registration = runtime->Register(domains[1]);
+	while (native->pending_node_bytes() && std::chrono::steady_clock::now() < deadline) {
+		std::unique_lock<std::mutex> guard(mutex);
+		changed.wait_for(guard, std::chrono::milliseconds(20));
+	}
+	REQUIRE(native->pending_node_bytes() == 0);
+	wait_blocked();
+	const auto base = manager.GetUsedMemory();
+	const auto capacity = base * 4;
+	manager.SetMemoryLimit(capacity);
+	pressure.Resize(capacity - capacity / 10 - base);
+	wait_blocked();
+	disk.available = disk.capacity / 4;
+	wait_blocked();
+	pressure.Resize(0);
+	uint64_t peak_pending = 0;
+	{
+		std::unique_lock<std::mutex> guard(mutex);
+		while (done < 2 && std::chrono::steady_clock::now() < deadline) {
+			peak_pending = MaxValue(peak_pending, native->pending_node_bytes());
+			REQUIRE(peak_pending < resources.pending_node_hard_bytes);
+			changed.wait_for(guard, std::chrono::milliseconds(10));
+		}
+		REQUIRE(done == 2);
+	}
+	for (auto &writer : writers) {
+		writer.join();
+	}
+	for (const auto &error : errors) {
+		if (error) {
+			std::rethrow_exception(error);
+		}
+	}
+	CAPTURE(rejected, continuous_waits, peak_pending);
+	REQUIRE(committed[0] == batches);
+	REQUIRE(committed[1] == batches);
+	REQUIRE(continuous_waits >= 4);
+	const auto ingest_done_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+	                                std::chrono::steady_clock::now() - (deadline - std::chrono::seconds(90)))
+	                                .count();
+	const auto now_ms = uint64_t(
+	    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+	        .count());
+	uint64_t youngest_pending_age_ms = UINT64_MAX;
+	for (idx_t scope = 0; scope < 2; ++scope) {
+		auto view = domains[scope]->CaptureSnapshot();
+		for (idx_t tablet = 1; tablet <= scopes; ++tablet) {
+			for (auto group : view->RowGroups(tables[scope], tablet)) {
+				const auto stats = view->GetPendingBaseStats(tables[scope], tablet, group);
+				if (stats.bytes) {
+					REQUIRE(stats.oldest_commit_ms <= now_ms);
+					youngest_pending_age_ms = MinValue(youngest_pending_age_ms, now_ms - stats.oldest_commit_ms);
+				}
+			}
+		}
+	}
+	CAPTURE(ingest_done_ms, youngest_pending_age_ms);
+	const auto drain_deadline = std::chrono::steady_clock::now() +
+	                            std::chrono::milliseconds(options.base_storage.flush_wait_ms) +
+	                            std::chrono::seconds(30);
+	while (native->pending_node_bytes() && std::chrono::steady_clock::now() < drain_deadline) {
+		REQUIRE(native->pending_node_bytes() < resources.pending_node_hard_bytes);
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	REQUIRE(native->pending_node_bytes() == 0);
+	first_registration.reset();
+	second_registration.reset();
+	runtime.reset();
+	for (idx_t scope = 0; scope < 2; ++scope) {
+		REQUIRE(old[scope]->GetPendingBaseBytes() > 0);
+		for (idx_t tablet = 1; tablet <= scopes; ++tablet) {
+			const auto key = -int64_t(tablet * batch_rows);
+			const auto target = old[scope]->Lookup(tables[scope], tablet, EncodePrimaryKey(key));
+			REQUIRE(target);
+			REQUIRE(old[scope]
+			            ->Read(tables[scope], tablet, target->location.row_group_id, target->location.ordinal, 1,
+			                   test_support::BOTH)
+			            .data.GetValue(1, 0)
+			            .GetValue<string>() == value_for(key, scope));
+		}
+		REQUIRE_FALSE(old[scope]->Lookup(tables[scope], 1, EncodePrimaryKey(int64_t(0))));
+	}
+	old.clear();
+	domains.clear();
+	for (idx_t scope = 0; scope < 2; ++scope) {
+		StorageDomain reopened(fs, manager, TestCreatePath("multidomain-overload-" + std::to_string(scope)), scope + 1,
+		                       options, backend);
+		auto view = reopened.CaptureSnapshot();
+		idx_t seen = 0;
+		vector<bool> present(batches * batch_rows, false);
+		for (idx_t tablet = 1; tablet <= scopes; ++tablet) {
+			for (auto group : view->RowGroups(tables[scope], tablet)) {
+				const auto info = view->RowGroup(tables[scope], tablet, group);
+				for (idx_t first = 0; first < info.row_count; first += batch_rows) {
+					auto batch = view->Read(tables[scope], tablet, group, first,
+					                        MinValue<idx_t>(batch_rows, info.row_count - first), test_support::BOTH);
+					auto keys = batch.data.data[0].Values<int64_t>();
+					auto values = batch.data.data[1].Values<string_t>();
+					for (auto entry : keys) {
+						const auto key = entry.GetValue();
+						REQUIRE(values[entry.GetIndex()].GetValue().GetString() == value_for(key, scope));
+						if (key >= 0) {
+							REQUIRE(uint64_t(key) < present.size());
+							REQUIRE_FALSE(present[key]);
+							REQUIRE(idx_t(key) / batch_rows % scopes + 1 == tablet);
+							present[key] = true;
+						}
+						++seen;
+					}
+				}
+			}
+		}
+		REQUIRE(seen == (batches + scopes) * batch_rows);
+		for (bool exists : present) {
+			REQUIRE(exists);
+		}
+		REQUIRE_FALSE(reopened.NeedsRecovery());
+	}
+	REQUIRE(native->stats().active_merges == 0);
+	REQUIRE(native->stats().active_iterators == 0);
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+	backend.native_resources.reset();
+	native.reset();
+	REQUIRE(authority->workspaceMemoryBytes() == 0);
+}
+
 TEST_CASE("Tablet hard admission sees positive scoped growth in a net zero multi table batch",
           "[rocks_pending_pressure_hard_scopes]") {
 	DuckDB db(nullptr);
