@@ -128,6 +128,11 @@ bool FileSystem::FileExists(const string &filename) {
 	return FindFileSystem(filename).FileExists(GetContext(), filename);
 }
 
+optional<DiskSpaceInfo> FileSystem::GetDiskSpace(const string &path) {
+	VerifyCanAccessDirectory(path);
+	return FindFileSystem(path).GetDiskSpace(GetContext(), path);
+}
+
 optional<FileMetadata> FileSystem::GetStatsIfExists(const OpenFileInfo &file) {
 	VerifyCanAccessFile(file.path);
 	return FindFileSystem(file.path).GetStatsIfExists(GetContext(), file);

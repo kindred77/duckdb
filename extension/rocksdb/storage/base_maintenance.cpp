@@ -113,9 +113,10 @@ struct BaseMaintenance::State {
 		} catch (...) {
 		}
 	}
-	bool NodePendingPressure(MaintenanceEntry &) {
+	bool NodePendingPressure(MaintenanceEntry &entry) {
 		return native->MemoryPressure(manager.GetUsedMemory(), manager.GetMaxMemory()) ||
-		       native->PendingNodeStalled() || native->pending_node_bytes() >= native->pending_node_soft_bytes();
+		       native->PendingNodeStalled() || native->pending_node_bytes() >= native->pending_node_soft_bytes() ||
+		       entry.domain->HasDiskWritePressure();
 	}
 	bool Run(MaintenanceEntry &entry) {
 		if (entry.read_only || entry.stop.stop_requested() || entry.domain->NeedsRecovery()) {

@@ -524,6 +524,7 @@ public:
 	bool NeedsRecovery() const;
 	bool IsFilePinned(ObjectId object) const;
 	StorageDomainMetrics Metrics() const;
+	bool HasDiskWritePressure() const;
 	bool HasPendingWritePressure(TableId table, TabletId tablet) const;
 	const StorageOptions &Options() const;
 	BaseStoragePolicy BaseStorageDefaults() const;

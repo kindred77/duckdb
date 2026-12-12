@@ -22,6 +22,9 @@ struct NativeResourceOptions {
   std::uint32_t memory_soft_percent = 70;
   std::uint32_t memory_hard_percent = 90;
   std::uint32_t memory_resume_percent = 50;
+  std::uint32_t disk_soft_free_percent = 20;
+  std::uint32_t disk_hard_free_percent = 10;
+  std::uint32_t disk_resume_free_percent = 25;
   // Fixed node Env pools; each DB's limits must fit the corresponding pool.
   std::uint32_t background_flush_threads = 1;
   std::uint32_t background_compaction_threads = 1;

@@ -168,6 +168,9 @@ StorageDomainMetrics StorageDomain::Metrics() const {
 	std::lock_guard<std::mutex> guard(core.gate);
 	return {core.db->GetLatestSequenceNumber(), core.write_attempts, core.native_resources->stats().reserved_bytes};
 }
+bool StorageDomain::HasDiskWritePressure() const {
+	return state->core->DiskPressure();
+}
 bool StorageDomain::HasPendingWritePressure(TableId table, TabletId tablet) const {
 	auto &core = *state->core;
 	std::lock_guard<std::mutex> guard(core.gate);
@@ -3076,9 +3079,9 @@ BaseFlushStats StorageTransaction::StageFragmentedBaseRelocation(const BaseFileR
 }
 
 namespace {
-class MemoryPublicationPressure : public TransactionException {
+class ResourcePublicationPressure : public TransactionException {
 public:
-	MemoryPublicationPressure() : TransactionException("Storage memory hard watermark reached before WAL") {
+	ResourcePublicationPressure() : TransactionException("Storage resource hard watermark reached before WAL") {
 	}
 };
 } // namespace
@@ -3099,9 +3102,6 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 		return CommitOutcome {CommitState::REJECTED, core.id, 0};
 	};
 	const bool maintenance = core.compaction_options && !core.finished.compactions.empty();
-	const auto retained = maintenance ? 0
-	                                  : Add(Add(core.RetainedMemoryBytes(), item.buffer->bytes, UINT64_MAX),
-	                                        item.metadata->bytes, UINT64_MAX);
 	SnapshotDescriptor current {};
 	uint64_t pending_before = 0, pending_bytes = 0;
 	while (true) {
@@ -3110,6 +3110,9 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 		}
 		if (interrupt_check) {
 			interrupt_check();
+		}
+		if (!maintenance) {
+			domain.EnsureDiskAccount();
 		}
 		guard.lock();
 		Require(!domain.recovery, "Storage domain requires recovery");
@@ -3158,11 +3161,14 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 		const bool memory_wait =
 		    !maintenance && domain.native_resources->MemoryWriteMustWait(domain.manager.GetUsedMemory(),
 		                                                                 domain.manager.GetMaxMemory(), additional);
+		const bool disk_wait = !maintenance && domain.DiskWriteMustWait();
 		if (memory_wait) {
+			const auto retained =
+			    Add(Add(core.RetainedMemoryBytes(), item.buffer->bytes, UINT64_MAX), item.metadata->bytes, UINT64_MAX);
 			Require(domain.native_resources->MemoryCanRecover(retained, domain.manager.GetMaxMemory(), additional),
 			        "Storage write cannot reach memory recovery while retaining its prepared buffers");
 		}
-		if (!pending_wait && !memory_wait &&
+		if (!pending_wait && !memory_wait && !disk_wait &&
 		    (!item.batch->HasPendingBytesChange() || domain.pending_account->TryAdmit(pending_bytes))) {
 			struct PendingAdmission {
 				DomainCore &domain;
@@ -3181,7 +3187,7 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 			if (core.finished.schema_changed) {
 				descriptor.schema_version = NextVersion(current.schema_version);
 			}
-			bool retry_memory = false;
+			bool retry_pressure = false;
 			auto unknown = [&]() {
 				item.reason = "native WAL commit outcome is unknown";
 				return CommitOutcome {CommitState::UNKNOWN, core.id, 0};
@@ -3190,9 +3196,10 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 				const auto status = domain.Write(
 				    *item.batch,
 				    [&] {
-					    if (!maintenance && domain.native_resources->MemoryWriteMustWait(
-					                            domain.manager.GetUsedMemory(), domain.manager.GetMaxMemory())) {
-						    throw MemoryPublicationPressure();
+					    if (!maintenance && (domain.DiskWriteMustWait() ||
+					                         domain.native_resources->MemoryWriteMustWait(
+					                             domain.manager.GetUsedMemory(), domain.manager.GetMaxMemory()))) {
+						    throw ResourcePublicationPressure();
 					    }
 					    item.batch->PublishVersions(descriptor, domain.env->NowMicros() / 1000, pending_bytes);
 					    item.consumed = true;
@@ -3212,15 +3219,15 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 				if (!status.ok()) {
 					return unknown();
 				}
-			} catch (const MemoryPublicationPressure &) {
-				retry_memory = true;
+			} catch (const ResourcePublicationPressure &) {
+				retry_pressure = true;
 			} catch (...) {
 				if (domain.recovery) {
 					return unknown();
 				}
 				throw;
 			}
-			if (!retry_memory) {
+			if (!retry_pressure) {
 				if (item.batch->HasPendingBytesChange()) {
 					domain.pending_account->Set(pending_bytes);
 				}
