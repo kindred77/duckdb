@@ -114,7 +114,8 @@ struct BaseMaintenance::State {
 		}
 	}
 	bool NodePendingPressure(MaintenanceEntry &) {
-		return native->PendingNodeStalled() || native->pending_node_bytes() >= native->pending_node_soft_bytes();
+		return native->MemoryPressure(manager.GetUsedMemory(), manager.GetMaxMemory()) ||
+		       native->PendingNodeStalled() || native->pending_node_bytes() >= native->pending_node_soft_bytes();
 	}
 	bool Run(MaintenanceEntry &entry) {
 		if (entry.read_only || entry.stop.stop_requested() || entry.domain->NeedsRecovery()) {

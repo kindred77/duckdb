@@ -1,0 +1,133 @@
+{
+  "date": "2026-12-12",
+  "base_commit": "66615582130e0864cfe165d25128f2c9f205a999",
+  "status": "Shared host memory hard watermarks implemented and Windows targeted checks passed; disk/file-count joint gates and comprehensive acceptance remain outstanding",
+  "runs": {
+    "memory_hard_red_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_memory_hard_commit]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "a2fe6848b2657bd4382d361e447c0e184496dbab1046f3b3e5aa2cdc86baecc3"
+    },
+    "memory_hard_green_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_memory_hard_commit]",
+          "[rocks_memory_watermarks]",
+          "[rocks_memory_self_wait]",
+          "[rocks_memory_publication_race]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "7a161f93111ad1c4f666f1dd629577ecbaa693eafc2ede803ab7a71fb5703b7f"
+    },
+    "memory_hard_controls_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_memory_hard_commit]",
+          "[rocks_memory_watermarks]",
+          "[rocks_memory_self_wait]",
+          "[rocks_memory_publication_race]",
+          "[rocks_memory_background]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "49261d0462d7c61e09a6d20fccd36133bffcdee11cf45182b6db04395bc5535a"
+    },
+    "memory_hard_adj_20261212a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_native_capacity]",
+          "[rocks_pending_native_admission]",
+          "[rocks_native_resources_migration]",
+          "[rocks_maintenance_native_admission]",
+          "[rocks_pending_pressure_hard]",
+          "[rocks_pending_pressure_hard_guards]",
+          "[rocks_pending_pressure_hard_scopes]",
+          "[rocks_pending_node_hard]",
+          "[rocks_pending_pressure_hard_wal]",
+          "[rocks_pending_node_wal]",
+          "[rocks_pending_node_unknown_flush]",
+          "[rocks_transaction]",
+          "[rocks_snapshot]",
+          "[rocks_compaction_selection_wal]",
+          "[rocks_maintenance_abort]",
+          "[rocks_debt_background_unknown]",
+          "[rocks_base_background_close]",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "9c0dd16c367f37c15d513f40651b83501762a0444a19e742243aa7f1d857cde2"
+    }
+  },
+  "builds": {
+    "memory_hard_green_build_20261212a": {
+      "exit_code": 0,
+      "elapsed_seconds": 87.74122989992611
+    },
+    "memory_hard_controls_build_20261212a": {
+      "exit_code": 0,
+      "elapsed_seconds": 20.297355100046843
+    }
+  },
+  "source_sha256": {
+    "extension/rocksdb/storage/base_maintenance.cpp": "6f7341c6e49dc80bc275235e47bb5f59a90b5c98b72b800ce7ae70753786ab97",
+    "extension/rocksdb/storage/native_resource_options.h": "306de1ebda6bc4d1c517b3f82439e173693b847fea45e7337d65b7969a58df5c",
+    "extension/rocksdb/storage/native_resources.cpp": "0b951b2f987ccefe42c2cd72f47f6ea39af70b1629906ff50d653aa27197c82e",
+    "extension/rocksdb/storage/native_resources.h": "2fe549a15a9454d6b0d384540a8329630b7ad644ec32c718130afbfff6447c6a",
+    "extension/rocksdb/storage/storage_domain.cpp": "3fe706daade6282ab3b8a297d6c056483a9399d66fdcea4fc636bf554512b265",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "d54495c8c7980f62a61c84d1721532b5c6c8f462ab4265fefd56b0bfc150c2f2",
+    "test/rocksdb/test_native_resources.cpp": "bfaa5c6ee0a5b8210fdd971bf9400dca815b61f6909d0d01f4159ee2bac191ee"
+  },
+  "behavior": [
+    "Original NativeResources owner stores configurable70/90/50 memory percentages and node hysteresis; no new authority or fixed provision",
+    "BufferManager assigned memory accounting and current limit are authoritative; no RSS bound claimed",
+    "Original Native expansion formula extracted once for both admission and forecast, ordinary/maintenance capacities unchanged",
+    "Foreground wait releases original domain gate and holds no Native write lease; original stop/deadline/fences rechecked on wake",
+    "After actual Native expansion admission, original before_write callback checks actual memory before publication stamps/WAL; retry releases lease and provisional pending grant",
+    "Owned Native provision, snapshot/transaction/prepared/pending/Delta retained memory detects unreachable recovery and impossible batch expansion with explicit capacity refusal",
+    "Original maintenance/ID/creation/GC admission remains usable; memory soft/hard pressure accelerates original pending flush; no foreground soft delay",
+    "Two actual runtime RED branches observed before implementation",
+    "Final5 direct tests passed, zero skips,1s: exact thresholds/overflow/options, cross-domain hysteresis/cancel, self-wait refusal, admission race with stale-schema recheck, soft/hard background progress",
+    "58 adjacent transaction/snapshot/native/pending/maintenance/WAL/SQL tests passed, zero skips,25s; includes11 SQL files"
+  ],
+  "limits": [
+    "No Linux, sanitizer, RSS/performance, sustained scale or power-loss acceptance",
+    "Combined memory/disk/file-count conditions and full composite overload/recovery acceptance remain active",
+    "Exact recovery may require increasing host budget if irreducible Native provision and current write buffers already exceed recovery threshold; refusal replaces infinite self wait",
+    "Foreground soft throttling remains deferred by user",
+    "No full storage/CBO or unaffected process-matrix rerun; comprehensive domain check reserved for stabilized combined governance"
+  ]
+}

@@ -94,6 +94,10 @@ Result<std::shared_ptr<NativeResources>> NativeResources::Create(
 	    options.write_buffer_bytes > std::numeric_limits<std::size_t>::max()) {
 		return Error {ErrorCode::kInvalidArgument, "invalid native resource options"};
 	}
+	if (!options.memory_resume_percent || options.memory_resume_percent >= options.memory_soft_percent ||
+	    options.memory_soft_percent >= options.memory_hard_percent || options.memory_hard_percent > 100) {
+		return Error {ErrorCode::kInvalidArgument, "invalid memory watermarks"};
+	}
 	if (!options.pending_tablet_soft_bytes || !options.pending_node_soft_bytes ||
 	    options.pending_tablet_soft_bytes >= options.pending_tablet_hard_bytes ||
 	    options.pending_tablet_resume_bytes >= options.pending_tablet_soft_bytes ||
@@ -240,8 +244,8 @@ Result<NativeResources::WriteLease> NativeResources::TryAdmitWriteBatch(const ro
                                                                         NativeWriteKind kind) {
 	return TryAdmitWrite(batch.GetDataSize(), batch.Count(), payload_bytes, kind);
 }
-Result<NativeResources::WriteLease> NativeResources::TryAdmitWrite(std::uint64_t bytes, std::uint64_t count,
-                                                                   std::uint64_t payload_bytes, NativeWriteKind kind) {
+Result<NativeWriteExpansion> NativeResources::EstimateWrite(std::uint64_t bytes, std::uint64_t count,
+                                                            std::uint64_t payload_bytes, NativeWriteKind kind) const {
 	// Keep the existing numerical capacity contract. Retained memtables are
 	// WBM-tracked/provisioned; this allowance covers per-CF arena transition
 	// slack for each admitted write, plus encoded/index expansion below. It
@@ -259,7 +263,17 @@ Result<NativeResources::WriteLease> NativeResources::TryAdmitWrite(std::uint64_t
 	}
 	const auto expansion = arena + ordinary_bytes * 16 + count * 512;
 	const auto fixed_charge = std::min(expansion, options_.write_headroom_bytes);
-	const auto host_charge = expansion - fixed_charge + payload_bytes * 16;
+	return NativeWriteExpansion {fixed_charge, expansion - fixed_charge + payload_bytes * 16};
+}
+
+Result<NativeResources::WriteLease> NativeResources::TryAdmitWrite(std::uint64_t bytes, std::uint64_t count,
+                                                                   std::uint64_t payload_bytes, NativeWriteKind kind) {
+	auto expansion = EstimateWrite(bytes, count, payload_bytes, kind);
+	if (!expansion.ok()) {
+		return expansion.error();
+	}
+	const auto fixed_charge = expansion.value().fixed_bytes;
+	const auto host_charge = expansion.value().host_bytes;
 	std::unique_lock<std::mutex> lock;
 	std::optional<storage_common::WorkspaceMemoryReservation> charge;
 	bool admitted = false;
@@ -314,6 +328,31 @@ Result<void> NativeResources::CheckWritePreparation() {
         return probe.error();
     }
     return {};
+}
+namespace {
+std::uint64_t MemoryPercent(std::uint64_t capacity, std::uint32_t percent, bool round_up) {
+	return (capacity / 100) * percent + ((capacity % 100) * percent + (round_up ? 99 : 0)) / 100;
+}
+} // namespace
+bool NativeResources::MemoryWriteMustWait(std::uint64_t used, std::uint64_t capacity, std::uint64_t additional) {
+	std::lock_guard<std::mutex> guard(pending_mutex_);
+	if (used <= MemoryPercent(capacity, options_.memory_resume_percent, false)) {
+		memory_stalled_ = false;
+	}
+	const auto hard = MemoryPercent(capacity, options_.memory_hard_percent, true);
+	if (used >= hard || additional >= hard - std::min(used, hard)) {
+		memory_stalled_ = true;
+	}
+	return memory_stalled_;
+}
+bool NativeResources::MemoryPressure(std::uint64_t used, std::uint64_t capacity) {
+	const auto stalled = MemoryWriteMustWait(used, capacity);
+	return stalled || used >= MemoryPercent(capacity, options_.memory_soft_percent, true);
+}
+bool NativeResources::MemoryCanRecover(std::uint64_t retained, std::uint64_t capacity, std::uint64_t additional) const {
+	const auto hard = MemoryPercent(capacity, options_.memory_hard_percent, true);
+	return retained <= MemoryPercent(capacity, options_.memory_resume_percent, false) && retained < hard &&
+	       additional < hard - retained;
 }
 std::uint64_t NativeResources::pending_node_bytes() const {
 	std::lock_guard<std::mutex> guard(pending_mutex_);

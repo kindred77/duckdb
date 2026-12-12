@@ -1643,6 +1643,366 @@ TEST_CASE("Tablet hard water rejects self-sized batches and validates configured
 		REQUIRE_FALSE(domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1))));
 	}
 }
+TEST_CASE("Memory watermarks preserve exact boundaries and Native write expansion estimates",
+          "[rocks_memory_watermarks]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	REQUIRE_FALSE(native->MemoryPressure(69, 100));
+	REQUIRE(native->MemoryPressure(70, 100));
+	REQUIRE_FALSE(native->MemoryWriteMustWait(89, 100));
+	REQUIRE(native->MemoryWriteMustWait(90, 100));
+	REQUIRE(native->MemoryWriteMustWait(70, 100));
+	REQUIRE(native->MemoryWriteMustWait(51, 100));
+	REQUIRE_FALSE(native->MemoryWriteMustWait(50, 100));
+	REQUIRE(native->MemoryWriteMustWait(60, 100, 30));
+	REQUIRE(native->MemoryCanRecover(50, 100, 39));
+	REQUIRE_FALSE(native->MemoryCanRecover(51, 100, 1));
+	REQUIRE_FALSE(native->MemoryCanRecover(50, 100, 40));
+	REQUIRE_FALSE(native->MemoryWriteMustWait(0, UINT64_MAX));
+	REQUIRE(native->MemoryWriteMustWait(UINT64_MAX, UINT64_MAX));
+	REQUIRE_FALSE(native->MemoryWriteMustWait(UINT64_MAX / 2, UINT64_MAX));
+	REQUIRE(native->MemoryWriteMustWait(0, UINT64_MAX, UINT64_MAX));
+	REQUIRE_FALSE(native->MemoryWriteMustWait(0, 101));
+	REQUIRE_FALSE(native->MemoryWriteMustWait(90, 101));
+	REQUIRE(native->MemoryWriteMustWait(91, 101));
+	REQUIRE_FALSE(native->MemoryWriteMustWait(50, 101));
+	const auto pending = native->EstimateWrite(1024 + 8ULL * 1024 * 1024, 2, 8ULL << 20);
+	REQUIRE(pending.ok());
+	REQUIRE(pending.value().host_bytes == 128ULL << 20);
+	REQUIRE(pending.value().fixed_bytes == (40ULL << 20) + 1024 * 16 + 2 * 512);
+	REQUIRE_FALSE(native->EstimateWrite(UINT64_MAX, 1).ok());
+	for (idx_t mode = 0; mode < 3; ++mode) {
+		NativeResourceOptions invalid;
+		if (mode == 0) {
+			invalid.memory_resume_percent = 0;
+		}
+		if (mode == 1) {
+			invalid.memory_soft_percent = invalid.memory_hard_percent;
+		}
+		if (mode == 2) {
+			invalid.memory_hard_percent = 101;
+		}
+		REQUIRE_THROWS(domain_detail::CreateHostNativeResources(manager, invalid));
+	}
+}
+
+TEST_CASE("A prepared write cannot wait for its own memory to become recoverable", "[rocks_memory_self_wait]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("memory-self-wait"), 1);
+	const auto table = test_support::Seed(domain);
+	auto transaction = domain.Begin();
+	transaction->BeginStatement();
+	DataChunk row;
+	test_support::Rows(row, manager.GetBufferAllocator(), {{1, 10}});
+	transaction->Stage(table, 1, MutationKind::INSERT, row, test_support::BOTH);
+	transaction->FinishStatement();
+	auto prepared = transaction->PrepareCommit();
+	struct Restore {
+		BufferManager &manager;
+		idx_t limit;
+		~Restore() {
+			manager.SetMemoryLimit(limit);
+		}
+	} restore {manager, manager.GetMaxMemory()};
+	manager.SetMemoryLimit(manager.GetUsedMemory());
+	const auto attempts = domain.Metrics().write_attempts;
+	idx_t checks = 0;
+	REQUIRE_THROWS_MATCHES(
+	    transaction->Commit(*prepared, {},
+	                        [&] {
+		                        if (++checks > 2) {
+			                        throw InterruptException("unexpected memory self wait");
+		                        }
+	                        }),
+	    std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("cannot reach memory recovery")));
+	REQUIRE(domain.Metrics().write_attempts == attempts);
+	REQUIRE_FALSE(domain.NeedsRecovery());
+	prepared.reset();
+	transaction->Rollback();
+	manager.SetMemoryLimit(restore.limit);
+	REQUIRE_FALSE(domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1))));
+}
+
+TEST_CASE("Memory pressure after Native admission releases its lease and pending grant before retrying",
+          "[rocks_memory_publication_race]") {
+	const auto stale = GENERATE(false, true);
+	using namespace migration::storage_common;
+	class InjectAdmission final : public WorkspaceMemoryAdmission {
+	public:
+		explicit InjectAdmission(BufferManager &manager) : delegate(manager) {
+		}
+		StorageStatus reserveWorkspaceMemory(uint64_t bytes, const OperationContext &context) override {
+			return tryReserveWorkspaceMemory(bytes, context);
+		}
+		StorageStatus tryReserveWorkspaceMemory(uint64_t bytes, const OperationContext &context) override {
+			auto result = delegate.tryReserveWorkspaceMemory(bytes, context);
+			if (result.isOk() && armed) {
+				armed = false;
+				inject();
+			}
+			return result;
+		}
+		StorageStatus releaseWorkspaceMemory(uint64_t bytes) override {
+			return delegate.releaseWorkspaceMemory(bytes);
+		}
+		uint64_t workspaceMemoryBytes() const override {
+			return delegate.workspaceMemoryBytes();
+		}
+		uint64_t peakWorkspaceMemoryBytes() const override {
+			return delegate.peakWorkspaceMemoryBytes();
+		}
+		uint64_t maximumWorkspaceMemoryBytes() const override {
+			return delegate.maximumWorkspaceMemoryBytes();
+		}
+		domain_detail::HostNativeAdmission delegate;
+		bool armed = false;
+		std::function<void()> inject;
+	};
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto admission = std::make_shared<InjectAdmission>(manager);
+	auto created = NativeResources::Create(admission);
+	REQUIRE(created.ok());
+	auto native = created.value();
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
+	                     TestCreatePath("memory-publication-race-" + std::to_string(stale)), 1, StorageOptions {},
+	                     backend);
+	const auto table = test_support::Seed(domain);
+	auto transaction = domain.Begin();
+	transaction->BeginStatement();
+	DataChunk row;
+	test_support::Rows(row, manager.GetBufferAllocator(), {{1, 10}});
+	transaction->Stage(table, 1, MutationKind::INSERT, row, test_support::BOTH);
+	transaction->FinishStatement();
+	auto prepared = transaction->PrepareCommit();
+	struct Restore {
+		BufferManager &manager;
+		idx_t limit;
+		~Restore() {
+			manager.SetMemoryLimit(limit);
+		}
+	} restore {manager, manager.GetMaxMemory()};
+	const auto capacity = manager.GetUsedMemory() * 4;
+	manager.SetMemoryLimit(capacity);
+	std::unique_ptr<StorageReservation> pressure;
+	admission->inject = [&] {
+		pressure = std::make_unique<StorageReservation>(manager, capacity - capacity / 10 - manager.GetUsedMemory());
+	};
+	admission->armed = true;
+	const auto attempts = domain.Metrics().write_attempts;
+	idx_t checks = 0;
+	const auto outcome = transaction->Commit(*prepared, {}, [&] {
+		if (++checks == 2) {
+			REQUIRE(domain.Metrics().write_attempts == attempts);
+			REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+			REQUIRE(native->pending_node_bytes() == 0);
+			pressure.reset();
+			if (stale) {
+				test_support::Seed(domain);
+			}
+		}
+		if (checks > 3) {
+			throw InterruptException("publication pressure failed to recover");
+		}
+	});
+	admission->inject = {};
+	REQUIRE(outcome.state == (stale ? CommitState::REJECTED : CommitState::COMMITTED));
+	REQUIRE(checks == 2);
+	REQUIRE_FALSE(admission->armed);
+	REQUIRE(domain.Metrics().write_attempts == attempts + 1);
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+	REQUIRE(native->pending_node_bytes() == (stale ? 0 : 146));
+	REQUIRE(bool(domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))) == !stale);
+}
+
+TEST_CASE("Host memory hard pressure waits before WAL and retains hysteresis until recovery or cancellation",
+          "[rocks_memory_hard_commit]") {
+	const auto cancel = GENERATE(false, true);
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
+	                     TestCreatePath("memory-hard-commit-" + std::to_string(cancel)), 1, StorageOptions {}, backend);
+	const auto table = test_support::Seed(domain);
+	auto transaction = domain.Begin();
+	transaction->BeginStatement();
+	DataChunk row;
+	test_support::Rows(row, manager.GetBufferAllocator(), {{1, 10}});
+	transaction->Stage(table, 1, MutationKind::INSERT, row, test_support::BOTH);
+	transaction->FinishStatement();
+	auto prepared = transaction->PrepareCommit();
+	StorageDomain other(FileSystem::GetFileSystem(*db.instance), manager,
+	                    TestCreatePath("memory-hard-other-" + std::to_string(cancel)), 2, StorageOptions {}, backend);
+	auto other_transaction = other.Begin();
+	other_transaction->BeginStatement();
+	other_transaction->SetCatalogRecord(7, "must wait for shared memory recovery");
+	other_transaction->FinishStatement();
+	auto other_prepared = other_transaction->PrepareCommit();
+	const auto base = manager.GetUsedMemory();
+	struct Restore {
+		BufferManager &manager;
+		idx_t limit;
+		~Restore() {
+			manager.SetMemoryLimit(limit);
+		}
+	} restore {manager, manager.GetMaxMemory()};
+	const auto capacity = base * 4;
+	manager.SetMemoryLimit(capacity);
+	StorageReservation pressure(manager, capacity - capacity / 10 - base);
+	const auto attempts = domain.Metrics().write_attempts;
+	std::stop_source stop;
+	std::mutex mutex;
+	std::condition_variable changed;
+	idx_t checks = 0;
+	bool done = false;
+	CommitOutcome outcome {};
+	std::exception_ptr error;
+	std::thread writer([&] {
+		try {
+			outcome = transaction->Commit(*prepared, stop.get_token(), [&] {
+				std::lock_guard<std::mutex> guard(mutex);
+				++checks;
+				changed.notify_all();
+			});
+		} catch (...) {
+			error = std::current_exception();
+		}
+		std::lock_guard<std::mutex> guard(mutex);
+		done = true;
+		changed.notify_all();
+	});
+	struct Join {
+		std::thread &writer;
+		std::stop_source &stop;
+		~Join() {
+			stop.request_stop();
+			if (writer.joinable()) {
+				writer.join();
+			}
+		}
+	} join {writer, stop};
+	{
+		std::unique_lock<std::mutex> guard(mutex);
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(3), [&] { return done || checks >= 3; }));
+		REQUIRE_FALSE(done);
+	}
+	REQUIRE(domain.Metrics().write_attempts == attempts);
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+	REQUIRE(native->stats().active_merges == 0);
+	REQUIRE_FALSE(domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1))));
+	pressure.Resize(capacity * 7 / 10 - base);
+	{
+		std::unique_lock<std::mutex> guard(mutex);
+		const auto target = checks + 3;
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(3), [&] { return done || checks >= target; }));
+		REQUIRE_FALSE(done);
+	}
+	REQUIRE(domain.Metrics().write_attempts == attempts);
+	const auto other_attempts = other.Metrics().write_attempts;
+	idx_t other_checks = 0;
+	REQUIRE_THROWS_MATCHES(
+	    other_transaction->Commit(*other_prepared, {},
+	                              [&] {
+		                              if (++other_checks >= 2) {
+			                              throw InterruptException("shared memory hysteresis observed");
+		                              }
+	                              }),
+	    std::exception, ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("shared memory hysteresis")));
+	REQUIRE(other.Metrics().write_attempts == other_attempts);
+	REQUIRE_FALSE(other.CaptureSnapshot()->CatalogRecord(7));
+	other_prepared.reset();
+	other_transaction->Rollback();
+	if (cancel) {
+		stop.request_stop();
+	} else {
+		pressure.Resize(capacity * 45 / 100 - base);
+	}
+	{
+		std::unique_lock<std::mutex> guard(mutex);
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(3), [&] { return done; }));
+	}
+	writer.join();
+	if (cancel) {
+		REQUIRE(error);
+		REQUIRE(domain.Metrics().write_attempts == attempts);
+		prepared.reset();
+		transaction->Rollback();
+	} else {
+		if (error) {
+			std::rethrow_exception(error);
+		}
+		REQUIRE(outcome.state == CommitState::COMMITTED);
+		REQUIRE(domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1))));
+	}
+	REQUIRE_FALSE(domain.NeedsRecovery());
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+}
+
+TEST_CASE("Memory pressure triggers young pending maintenance with soft and hard host occupancy",
+          "[rocks_memory_background]") {
+	const auto hard = GENERATE(false, true);
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB db(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.base_storage.flush_wait_ms = 60000;
+	auto domain = make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*db.instance), manager,
+	                                             TestCreatePath("memory-background-" + std::to_string(hard)), 1,
+	                                             options, backend);
+	const auto table = test_support::Seed(*domain);
+	{
+		auto insert = domain->Begin();
+		insert->BeginStatement();
+		DataChunk row;
+		test_support::Rows(row, manager.GetBufferAllocator(), {{1, 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, row, test_support::BOTH);
+		insert->FinishStatement();
+		REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto old = domain->CaptureSnapshot();
+	const auto location = old->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location;
+	REQUIRE(old->BaseFiles(table, 1, 1).empty());
+	REQUIRE_FALSE(old->RowGroup(table, 1).sealed);
+	struct Restore {
+		BufferManager &manager;
+		idx_t limit;
+		~Restore() {
+			manager.SetMemoryLimit(limit);
+		}
+	} restore {manager, manager.GetMaxMemory()};
+	const auto base = manager.GetUsedMemory();
+	const auto capacity = base * 4;
+	manager.SetMemoryLimit(capacity);
+	StorageReservation pressure(manager, capacity / 100 * (hard ? 91 : 75) - base);
+	auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
+	auto registration = runtime->Register(domain);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while (native->pending_node_bytes() && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	registration.reset();
+	runtime.reset();
+	REQUIRE(native->pending_node_bytes() == 0);
+	auto current = domain->CaptureSnapshot();
+	REQUIRE(current->BaseFiles(table, 1, 1).size() == 1);
+	REQUIRE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location == location);
+	REQUIRE(old->Read(table, 1, 1, 0, 1, test_support::BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+	REQUIRE(native->stats().active_merges == 0);
+}
+
 TEST_CASE("A blocked growing batch makes original background flush young data below the soft water",
           "[rocks_pending_pressure_hard_background][rocks_pending_node_background]") {
 	const auto node = GENERATE(false, true);
