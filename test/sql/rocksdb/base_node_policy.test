@@ -141,3 +141,40 @@ RESET rocksdb_base_policy
 
 statement ok
 DETACH rocks
+
+# File-maintenance count guards are node-only and independent of table geometry.
+statement ok
+SET GLOBAL rocksdb_base_policy = MAP {'base_maintenance_max_groups':256, 'base_maintenance_max_file_groups':128}
+
+query II
+SELECT map_extract_value(current_setting('rocksdb_base_policy'), 'base_maintenance_max_groups'), map_extract_value(current_setting('rocksdb_base_policy'), 'base_maintenance_max_file_groups')
+----
+256	128
+
+statement error
+SET GLOBAL rocksdb_base_policy = MAP {'base_maintenance_max_groups':0}
+----
+RG limit
+
+statement error
+SET GLOBAL rocksdb_base_policy = MAP {'base_maintenance_max_file_groups':4294967296}
+----
+RG limit
+
+statement error
+SET GLOBAL rocksdb_base_policy = MAP {'base_maintenance_max_groups':64, 'BASE_MAINTENANCE_MAX_GROUPS':128}
+----
+Duplicate Rocks Base option
+
+statement error
+SET SESSION rocksdb_base_policy = MAP {'base_maintenance_max_groups':128}
+----
+<REGEX>:.*[Gg]lobal.*
+
+query I
+SELECT map_extract_value(current_setting('rocksdb_base_policy'), 'base_maintenance_max_groups')
+----
+256
+
+statement ok
+RESET GLOBAL rocksdb_base_policy

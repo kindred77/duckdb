@@ -2853,8 +2853,8 @@ BaseFlushStats StorageTransaction::StageDueBaseRelocation(TableId table_id, Tabl
 		core.CheckMutation();
 		Require(core.finished.Empty() && core.pending.Empty(), "Base maintenance cannot mix with other writes");
 		Require(limits.mode == CompactionMode::kAutomatic && limits.max_groups && limits.max_groups_examined &&
-		            limits.max_input_bytes && limits.max_workspace_bytes > 131072 &&
-		            limits.max_workspace_bytes <= uint64_t(INT64_MAX),
+		            limits.max_file_groups_examined.value_or(limits.max_groups_examined) && limits.max_input_bytes &&
+		            limits.max_workspace_bytes > 131072 && limits.max_workspace_bytes <= uint64_t(INT64_MAX),
 		        "Invalid Base aggregation limits");
 		CheckL0Scope(table_id, tablet);
 		auto stop = [&] {
@@ -2937,7 +2937,7 @@ BaseFlushStats StorageTransaction::StageDueBaseRelocation(TableId table_id, Tabl
 					continue;
 				}
 				StatsOptions inspection;
-				inspection.max_groups = limits.max_groups_examined;
+				inspection.max_groups = limits.max_file_groups_examined.value_or(limits.max_groups_examined);
 				inspection.max_input_bytes = limits.max_input_bytes - stats.input_bytes;
 				inspection.max_workspace_bytes = root_workspace;
 				inspection.stop_token = limits.stop_token;
@@ -2965,7 +2965,7 @@ BaseFlushStats StorageTransaction::StageDueBaseRelocation(TableId table_id, Tabl
 			bool exceeded = false;
 			while (const auto group = roots->Next()) {
 				stop();
-				if (physical == limits.max_groups_examined) {
+				if (physical == limits.max_file_groups_examined.value_or(limits.max_groups_examined)) {
 					exceeded = true;
 					break;
 				}
@@ -3030,8 +3030,8 @@ BaseFlushStats StorageTransaction::StageFragmentedBaseRelocation(const BaseFileR
 		core.CheckMutation();
 		Require(core.finished.Empty() && core.pending.Empty(), "Base file maintenance cannot mix with other writes");
 		Require(limits.mode == CompactionMode::kAutomatic && limits.max_groups && limits.max_groups_examined &&
-		            limits.max_input_bytes && limits.max_workspace_bytes > 65536 &&
-		            limits.max_workspace_bytes <= uint64_t(INT64_MAX),
+		            limits.max_file_groups_examined.value_or(limits.max_groups_examined) && limits.max_input_bytes &&
+		            limits.max_workspace_bytes > 65536 && limits.max_workspace_bytes <= uint64_t(INT64_MAX),
 		        "Invalid fragmented Base relocation limits");
 		if (limits.stop_token.stop_requested()) {
 			throw InterruptException("Fragmented Base relocation cancelled");
@@ -3059,7 +3059,7 @@ BaseFlushStats StorageTransaction::StageFragmentedBaseRelocation(const BaseFileR
 			return result;
 		}
 		StatsOptions inspection;
-		inspection.max_groups = limits.max_groups_examined;
+		inspection.max_groups = limits.max_file_groups_examined.value_or(limits.max_groups_examined);
 		inspection.max_input_bytes = limits.max_input_bytes;
 		inspection.max_workspace_bytes = limits.max_workspace_bytes;
 		inspection.stop_token = limits.stop_token;

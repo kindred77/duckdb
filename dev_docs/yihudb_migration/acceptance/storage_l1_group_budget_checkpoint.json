@@ -1,0 +1,223 @@
+{
+  "date": "2026-12-12",
+  "base_commit": "d6e63cf521b1331fb25eeb429a521a146a987184",
+  "status": "Approved RG count separation implemented; two automatic positive layouts and original snapshot metadata refusal verified",
+  "user_confirmation": "User agreed node selection/per-file inspection defaults4096; candidate discovery64 and all original byte budgets unchanged",
+  "implementation": {
+    "node_setting": "rocksdb_base_policy (existing GLOBAL MAP, replace/reset semantics)",
+    "keys": {
+      "base_maintenance_max_groups": 4096,
+      "base_maintenance_max_file_groups": 4096
+    },
+    "valid_range": "1..UINT32_MAX; zero/overflow/NULL/case duplicate/session rejected",
+    "consumer": "RunFiles snapshots node count options per task",
+    "public_callers": "optional max_file_groups_examined; unset inherits original max_groups_examined",
+    "persisted_format_changed": false,
+    "other_stages_changed": false
+  },
+  "positive_controls": [
+    "256 immutable RGs in 8 healthy L1 files,32RG/file: lower selection64 retains sources; RESET and bounded original cursor continuation allow automatic merge; original PK/ordinal/values retained",
+    "256 immutable RGs in 2 healthy L1 files,128RG/file: lower per-file inspection64 refuses; RESET and original cursor continuation allow automatic relocation; original identities and values retained"
+  ],
+  "negative_controls": [
+    "independent selected64 vs per-file4096 rejection",
+    "selected4096 vs per-file64 rejection",
+    "candidate discovery1 with inspection4096 produces no relocation",
+    "explicit per-file inspection0 rejected",
+    "4096RG/64source files: public snapshot RowGroup loading exceeds original4MiB metadata cache before all4096; explicit StageDueBaseRelocation with both4096 refuses same original budget; no publication and all4096 values/identities verified with fresh bounded oracle snapshots"
+  ],
+  "runs": {
+    "l1_count_approved_red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "90",
+        "--fail-require-skip",
+        "[rocks_l1_group_budget]"
+      ],
+      "exit_code": 1
+    },
+    "l1_count_final": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "180",
+        "--fail-require-skip",
+        "[rocks_l1_group_budget]",
+        "[rocks_l1_background]",
+        "[rocks_l1_merge_guards]",
+        "[rocks_l0_background]",
+        "[rocks_l0_merge_guards]",
+        "[rocks_l0_merge_selection]",
+        "[rocks_base_background_fragmentation]",
+        "[rocks_base_fragment_selection]",
+        "[rocks_base_file_fragmentation_guards]",
+        "[rocks_base_fragment_background_unknown]",
+        "[rocks_base_background_close]",
+        "[rocks_base_node_policy]",
+        "test/sql/rocksdb/base_node_policy.test"
+      ],
+      "exit_code": 1
+    },
+    "l1_count_diagnose": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "180",
+        "--fail-require-skip",
+        "[rocks_l1_group_budget]"
+      ],
+      "exit_code": 1
+    },
+    "l1_count_cursor_fixture": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "180",
+        "--fail-require-skip",
+        "[rocks_l1_group_budget]"
+      ],
+      "exit_code": 1
+    },
+    "l1_count_boundary_trace": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "180",
+        "--fail-require-skip",
+        "[rocks_l1_group_budget]"
+      ],
+      "exit_code": 1
+    },
+    "l1_count_window": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "180",
+        "--fail-require-skip",
+        "[rocks_l1_group_budget]"
+      ],
+      "exit_code": 1
+    },
+    "l1_count_metadata_guard": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "180",
+        "--fail-require-skip",
+        "[rocks_l1_group_budget]"
+      ],
+      "exit_code": 0
+    }
+  },
+  "validation": {
+    "red": "Original production with two auto layouts fails both changed() assertions",
+    "adjacency": "12 passed/1 new-test failure/0 skipped,55s; old L1/L0,fragmentation,UNKNOWN,close,node config/SQL passed; final production unchanged thereafter",
+    "final_new_case": "1 passed/0 skipped,28s; three generated layouts plus four explicit guard branches",
+    "not_combined_into_fresh_full_pass": true,
+    "frozen_inputs": 152,
+    "unchanged": true,
+    "changes_since_adjacency": [
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension",
+      "test/rocksdb/test_native_resources.cpp"
+    ],
+    "changed_hunk_format": "clang-format dry-run --Werror passed",
+    "diff_check": "passed"
+  },
+  "builds": {
+    "l1_count_approved_red_build": {
+      "exit_code": 0,
+      "elapsed_seconds": 33.50770159997046
+    },
+    "l1_count_approved_green_build": {
+      "exit_code": 0,
+      "elapsed_seconds": 143.35405610012822
+    },
+    "l1_count_final_build": {
+      "exit_code": 0,
+      "elapsed_seconds": 38.41304769995622
+    },
+    "l1_count_metadata_guard_build": {
+      "exit_code": 0,
+      "elapsed_seconds": 32.72295909980312
+    }
+  },
+  "failure_history": [
+    "Original two-layout RED is a production defect reproducer",
+    "Expanded test fixture single4096 flush exceeds original preparation budget; prepare in64RG batches",
+    "Table policy replaces overrides: exact small L1 fixture must retain l0_target112",
+    "After low inspection rejection original file cursor needs wrap; original5s oracle too short,20s test observation retains production schedule",
+    "4096 source set also exceeds independent original4MiB SnapshotCore RG/manifest cache; public loading probe confirms64<loaded<4096. It is an expected original budget refusal, not proof all4096 fit. Oracle refreshes every64RG rather than overrunning same cache. Prior failures retained"
+  ],
+  "limits": [
+    "4096 count ceilings do not grant admission over original input/output/workspace/metadata/atomic/Native/IO budgets",
+    "No4096 automatic success claim; positive auto cases have256RG",
+    "MiB single-row RG fixture does not prove GiB/default8GiB pending/TB capacity",
+    "No full storage rerun; no GiB/634s or process matrix repetition"
+  ],
+  "review": "Author self-review per user no-subagents instruction; scope and budget consumers audited",
+  "raw_artifacts": {
+    "final_hashes.json.gz": "dd8a8c6d98c11dd2a61f4abf3bcc9b9385b209d26cb62c6d822f03a2fe334e38",
+    "l1_count_approved_red.log.gz": "a9df64da8b4d0e16d11e23f52f02994de0a75e613fa1b005c166b518a546f545",
+    "l1_count_boundary_trace.log.gz": "c621290b443e9a708bb181d2f805e1d8964afb30575ffddf407caeaf71e6a75f",
+    "l1_count_cursor_fixture.log.gz": "7322a0040aa8776b0596486bfcaa120063ff1bec803ba77aa271b1ce46ef9926",
+    "l1_count_diagnose.log.gz": "3d24d98f65e3ff789689fc3a309eacf61f8ca55d6a20b456989e8e1e04c3cede",
+    "l1_count_final.log.gz": "7e1098ef9b4cc8eaf0d02a6dc4a345035abbf05705b7f8a1270443940d22c93b",
+    "l1_count_metadata_guard.log.gz": "48032dd3bc565f1dceab022b272f82b1fd5d05a4391e7781d884266df5f710d7",
+    "l1_count_remote.log.gz": "003a833e6611aff2f90dfdf566335914e905be3d454e47dc4ac417725a630704",
+    "l1_count_window.log.gz": "307b600f7551cff17bd471ad09a210663f0cc1a1cc35849c85b9ef225af7e8d9",
+    "remote_hashes.json.gz": "f36e8f25482ca96d4ff9cac5badcd9042e2aecde37dcee2a3788c4ea66a79a5a"
+  },
+  "remote_integration": {
+    "remote": "9b80d010d1c",
+    "merge": "e81a2df90b1369481140cc29a1064b2d723fb287",
+    "review": "CBO reused statistics version/group identity validation in search_engine.cpp with matching CBO test/docs; no storage or AGENTS intersection",
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 114.20474840002134
+    },
+    "test": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "90",
+        "--fail-require-skip",
+        "test/sql/rocksdb/*.test"
+      ],
+      "exit_code": 0
+    },
+    "passed": 11,
+    "failed": 0,
+    "skipped": 0,
+    "seconds": 12,
+    "frozen_inputs": 154,
+    "unchanged": true,
+    "direct_count_case": "Retained original run epoch; no storage production change from this CBO integration"
+  },
+  "dependency_check": "Actual Ninja deps for base_maintenance.cpp.obj include node_base_policy.hpp and compaction.hpp; native test object includes compaction.hpp",
+  "documentation_correction": "PowerShell pipe encoding corrupted new Chinese paragraphs in first local commit; repaired full new section and current queue as UTF-8 before push; code/tests unaffected"
+}

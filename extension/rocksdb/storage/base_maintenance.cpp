@@ -1,5 +1,6 @@
 #include "base_maintenance.hpp"
 #include "native_resources.h"
+#include "node_base_policy.hpp"
 #include "storage_reservation.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/logging/logger.hpp"
@@ -162,7 +163,9 @@ struct BaseMaintenance::State {
 	bool RunFiles(MaintenanceEntry &entry) {
 		entry.domain->Reclaim(1);
 		CompactionOptions limits;
-		limits.max_groups = 64;
+		const auto policy = domain_detail::ReadNodeBaseConfiguration(DBConfig::GetConfig(db));
+		limits.max_groups = policy.maintenance_max_groups;
+		limits.max_file_groups_examined = policy.maintenance_max_file_groups;
 		limits.stop_token = entry.stop.get_token();
 		uint64_t remaining = limits.max_input_bytes;
 		for (uint32_t examined = 0; examined < 64 && !entry.stop.stop_requested(); ++examined) {
