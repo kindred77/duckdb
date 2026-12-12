@@ -96,5 +96,23 @@
     "continuous foreground updates/deletes with original automatic Delta/bitmap maintenance and bounded tail drain",
     "actual default8GiB pending capacity/admission",
     "overall final resource/recovery/scale scope; no TB or other-platform completion claim"
-  ]
+  ],
+  "remote_integration": {
+    "remote": "0ce7b0c9586",
+    "merge": "f8c759f45cd43f12f05d76903548f99a26921a75",
+    "source_review": "Seven CBO production/header/CMake paths and one optimizer test path; no storage or AGENTS intersection. Borrowed Memo property handles replace copied property fragments; public filter callback extension integrated through actual host dependency closure. Storage source/tests byte-identical to abb71a56167",
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 184.69202960003167
+    },
+    "tests": {
+      "passed": 13,
+      "skipped": 0,
+      "seconds": 12,
+      "scope": "11storageSQL+2profiling controls"
+    },
+    "frozen_inputs": 169,
+    "hashes_unchanged": true,
+    "storage_combination": "407case current cache/fence epoch retained; unrelated CBO integration does not require repeating non-SQL API/slow scale/process matrices"
+  }
 }

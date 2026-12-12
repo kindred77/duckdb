@@ -1044,3 +1044,11 @@ SQL终态与几何终态各154输入冻结；后者仅新增独立诊断，SQL�
 [本次RED、四分支组fence、407项组合及164冻结输入证据](acceptance/storage_scan_cache_lifecycle_checkpoint.json)。完整当前非慢速存储组合396个C+++11个SQL，共407项通过、0跳过、383秒；164个源码/输入/实际产物哈希全部保持。原双游标/SQL/Stats和4096RG写任务预算拒绝控制通过，扫描完成/关闭/取消后退役fence均按原`rowgroup was retired`拒绝，无竞争则正常提交。GetStats原本直接流式读元数据，本轮只补大RG数正控制，没有虚构统计实现修复。作者自审原owner/副本、metadata_gate、异常插入回滚和同原Native快照fence；改动范围格式dry-run及diff检查通过。初次列表生成遇隐藏慢例触发assert而未生成清单，随后的runner0项执行即拒绝缺文件；原配置失败单列保留，按真实slow标记筛除后冻结396CPP清单，不混称产品失败或重复全域。
 
 当前P0读流式容量切片已通过并进入提交；专项继续。下一项优先级为默认RG几何、共享原Native资源下持续前台UPDATE/DELETE与自动Delta/bitmap维护的并发进展和有界尾部清空；再实际默认8GiB pending容量。不把当前非慢速组合、已有微水位或GiB局部证据替代二者，不新增软延迟/第三层/replication，也不重开已确认设计。
+
+### 下一切片执行范围：连续自动债务，不改原发布设计
+
+复用test_base_scale现有默认RG/完整游标oracle、原BaseMaintenance注册、共享Native owner、真实StorageTransaction/PreparedCommit及原runner，不另建维护框架或产品测试钩子。计划两个domain各两个tablet，每scope一个默认524288行数值RG；数据生成、初始落地和oracle准备在负载窗口外。每domain一个前台生产者持续交替tablet，固定约200ms提交节奏，包含热点多次UPDATE与递增key DELETE；约60秒负载分四个观察窗口，同时观察真实Base引用发布进展、拒绝及共享资源占用，保留负载前旧快照。这里只对明确REJECTED重建事务，UNKNOWN立即保留收据并终止测试，禁止自动重放。
+
+窗口内原后台worker真实运行，不插前台屏障或暂停来冒充连续进展，不降低默认RG/原子冲突或资源预算。停止生产后另设有界尾部清空阶段，分别报告“持续写入期间发布”和“静默后清空”，核对热点值、删除集合、完整游标/PK、Delta归零及bitmap被新Base吸收、旧快照、回收/重开和Native归还。若持续写入导致原table/group/manifest fence反复拒绝，先保存真实结果并核对原设计；不得为做绿测试而放宽fence或自行加前台软减速。此测试不声称8GiB容量或TB验收；实际默认pending容量是随后独立切片。
+
+2026-12-12 P0缓存修复远端整合：修复提交abb71a56167，正常合并0ce7b0c9586，合并身份f8c759f45cd；实际审查七个CBO生产/头/CMake路径及一个优化器测试，无存储/规范交集，存储源码与测试逐字保持。实际host/扩展/测试/program闭包重建exit0，11存储SQL+2profiling共13项通过、0跳过、12秒，169源码/输入/实际产物冻结保持；Ninja确认storage_domain.cpp对内部头依赖有效。407项缓存/fence组合保留刚完成的原纪元，不为外域重链重复非SQL或慢规模。下一持续自动债务/默认容量切片继续，专项未关闭。
