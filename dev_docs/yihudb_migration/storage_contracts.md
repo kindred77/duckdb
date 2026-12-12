@@ -302,3 +302,13 @@ GetBaseFileFragmentation返回同快照下完整文件的file/live/dead字节、
 2026-12-11 页目录容量适配：原Base2与原4MiB固定工作集不变；writer在扩容前准入旧/新vector容量，独立准入编码暂存并在实际owner释放后返还；reader沿原目录遍历按认证页数reserve并计入排序范围/元数据暂存。CanStartRowGroup复用同一增长/编码预测。每次元数据读取仍受原max_metadata_bytes/4限制，过宽投影可显式拒绝，失败完整返还；未授权Native维护膨胀提议仍待答复，不启用新RG默认，容量实证见acceptance/storage_rg_geometry_capacity_checkpoint.json。
 
 2026-12-11 单tablet pending硬准入：默认1GiB硬/256MiB恢复（512MiB软），按原持久计数与准备批正净增长判断；仅当前景增长可能达硬限或该scope仍处滞回时等待，恢复需降至恢复值并重新满足本批容量。自身批达到硬限明确拒绝，不拆批、不等未提交自身载荷。等待在WAL前释放原domain.gate，不持Native写入/merge租约，保留事务快照/私有owner及原fence，使用原25ms间隔、stop token和SQL InterruptCheck；回调锁外，成功/UNKNOWN唤醒，可能已提交的批不反报取消。原后台消费有界运行时压力信号提前落地已提交数据，保持RG/ordinal，原fence变化仍REJECTED；运行时滞回不是持久数据权威。节点与其他水位及综合进展仍未完成，证据见acceptance/storage_pending_tablet_hard_checkpoint.json。
+
+## 原C3消费者与C7文本类型边界核对（2026-12-13）
+
+原Rocks tablet的ColumnType只有int64/double/bool/string；column_batch.cpp::PhysicalType将kString映射为kVarchar。公共storage_common库另有kVarbinary并不代表Rocks tablet曾支持BLOB。原validateColumnValue及columnValueIsNull对kVarchar检查UTF8，允许内嵌NUL；原PK编码函数保存任意二进制字节与“用户VARCHAR入库是否合法”是两个合同，不能互相代替。不新增BLOB或放宽文本类型设计。
+
+此次真实缺口是Native StageData只校验shape/type/nullability，短文本由synopsis创建Value时偶然拒绝非法UTF8；超过摘要端点上限的512字节非法文本会绕过而被接受。实际反例已RED→GREEN：在公共StageData形状/schema校验后，复用Value::StringIsValid和Vector.ValidValues迭代每个非NULL VARCHAR，不构造逐格Value/字符串副本，在分组/编码前拒绝。验证只在外层写入口执行，不在每个拆分RG重复；主键/普通值、INSERT/UPDATE共用。原类型、key、格式、字节/资源上限及原子发布不变。
+
+[本轮证据](acceptance/storage_original_string_ingress_checkpoint.json)：35项通过、0跳过、8秒，178项冻结保持，实际构建闭包与改动行格式/diff检查通过。新增控制包含合法UTF8多字节边界、ASCII/NUL、空键及1024字节键，经外置Base、Delta更新、bitmap删除、两个RG重写和重开后精确字节一致，旧快照不变；2/512字节非法主键/普通值INSERT及512字节UPDATE均拒绝，无可见PK/数据变化。原任意0..255字符串夹具违背UTF8合同，及单个过大输入批误期望拆成两个RG均属于夹具纠正，不冒称生产RED。
+
+C3生产消费链核对：原translator_duckdb/src没有Lookup/LookupColumns调用，原Tablet::Lookup行适配器消费LookupColumns；不能把新增SQL/CBO PK访问候选列迁移必做。当前共享ResolveRows/LookupRowLocations供实际DML、标量PK、LookupColumnsData及维护重写使用；Snapshot/Transaction的列结果统一输出Native DataChunk和密集probe positions，原分组bitmap、选页/重复/缺失/owner控制保留。该消费对应关系和本轮数据验证完成，不重开新的点查优化器；整体C3/C8逐项审查及C7 OperationId/收据、临时目标/重复PK边界仍按主队列推进。
