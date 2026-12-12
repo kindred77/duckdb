@@ -162,11 +162,47 @@
     "Final original CPlanningFacts contract audit including Live source-fact retention and source synopsis/layout degradation/admission semantics",
     "Complete original source-to-cost/execution consumer exit mapping and other C3/C5-C8/S6-S7 migration requirements; no full-domain/platform/performance acceptance claim"
   ],
-  "remote_pending_integration": "2453e7e8af7 reviewed: four CBO source registry/statistics production/header files plus optimizer tests/docs/evidence; no storage or policy overlap",
   "count_correction": {
     "planning_layout_remote_actual": 177,
     "planning_batch_final_actual": 177,
     "note": "Prior prose said181; original JSONs say177. Correct prose only; pass/skip and unchanged flags are unaffected."
   },
-  "local_evidence_root": ".superpowers\\sdd\\storage_s2_s3\\runs\\planning_early_final"
+  "local_evidence_root": ".superpowers\\sdd\\storage_s2_s3\\runs\\planning_early_final",
+  "remote_integration": {
+    "remote": "2453e7e8af7",
+    "merge": "0284895010c954f4c9de771210674022330406ca",
+    "review": "Four CBO source registry/statistics production/header files plus optimizer tests/docs/evidence; no storage or policy overlap. All product sources/tests exactly match d806204ae65.",
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 91.48523069988005
+    },
+    "passed": 7,
+    "skipped": 0,
+    "seconds": 8,
+    "runner": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "90",
+        "--fail-require-skip",
+        "[rocks_planning_early_proof]",
+        "[rocks_planning_early_matrix]",
+        "[rocks_planning_early_binding]",
+        "[rocks_planning_batch_proof]",
+        "[rocks_planning_facts_sql]",
+        "[rocks_planning_layout_work]",
+        "[rocks_planning_facts_columns]"
+      ],
+      "exit_code": 0
+    },
+    "freeze": {
+      "count": 178,
+      "unchanged": true,
+      "test_exit_code": 0
+    },
+    "scope": "Actual early/CTE/binding/batch/rows/layout/column archive consumers; independent epoch from pre-merge25, not a full domain rerun or additive32-case run"
+  }
 }
