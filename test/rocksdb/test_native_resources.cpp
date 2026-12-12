@@ -3375,3 +3375,96 @@ TEST_CASE("Local disk space reports capacity and caller availability for existin
 	REQUIRE_FALSE(FileSystem::GetAvailableDiskSpace(missing).IsValid());
 	REQUIRE_FALSE(GetLocalDiskSpace(string()));
 }
+
+TEST_CASE("Original maintenance aggregates healthy L1 files only at the tablet size target", "[rocks_l1_background]") {
+	const auto mode = GENERATE(0, 1, 2, 3);
+	CAPTURE(mode);
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB db(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	const auto root = TestCreatePath("l1-background-" + std::to_string(mode));
+	auto domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+	const auto table = test_support::Seed(*domain, true);
+	const RowGroupId groups = mode == 2 ? 1 : 2;
+	uint64_t bytes = 0;
+	int64_t key = 0;
+	for (TabletId tablet : {1, 2}) {
+		for (RowGroupId group = 1; group <= groups; ++group) {
+			auto insert = domain->Begin();
+			insert->BeginStatement();
+			DataChunk rows;
+			++key;
+			test_support::Rows(rows, manager.GetBufferAllocator(), {{key, key * 10}});
+			insert->Stage(table, tablet, MutationKind::INSERT, rows, test_support::BOTH);
+			insert->FinishStatement();
+			REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+			test_support::FlushBase(*domain, table, tablet, group);
+			auto relocation = domain->Begin();
+			relocation->BeginStatement();
+			const std::array<RowGroupId, 1> selected {group};
+			REQUIRE(relocation->StageBaseRelocation(table, tablet, selected).files == 1);
+			relocation->FinishStatement();
+			REQUIRE(test_support::Commit(*relocation).state == CommitState::COMMITTED);
+			const auto file = domain->CaptureSnapshot()->BaseFiles(table, tablet, group).at(0);
+			if (tablet == 1) {
+				bytes += file.file_size;
+			}
+			REQUIRE(domain->CaptureSnapshot()->GetBaseFileFragmentation(file, tablet).dead_bytes == 0);
+		}
+	}
+	{
+		auto configure = domain->Begin();
+		configure->BeginStatement();
+		BaseStorageOverrides policy;
+		policy.l0_target_bytes = 112;
+		policy.l1_target_bytes = mode == 1 ? bytes + 1 : mode == 2 ? bytes * 2 : mode == 3 ? bytes / 2 : bytes;
+		configure->SetBaseStoragePolicy(table, policy);
+		configure->FinishStatement();
+		REQUIRE(test_support::Commit(*configure).state == CommitState::COMMITTED);
+	}
+	auto old = domain->CaptureSnapshot();
+	auto joined = [&] {
+		auto view = domain->CaptureSnapshot();
+		return view->BaseFiles(table, 1, 1).at(0) == view->BaseFiles(table, 1, groups).at(0) &&
+		       view->BaseFiles(table, 2, 1).at(0) == view->BaseFiles(table, 2, groups).at(0);
+	};
+	auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
+	auto registration = runtime->Register(domain);
+	if (mode == 0) {
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+		while (!joined() && std::chrono::steady_clock::now() < deadline) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		}
+	} else {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+	}
+	registration.reset();
+	runtime.reset();
+	if (mode == 0) {
+		REQUIRE(joined());
+	}
+	for (TabletId tablet : {1, 2}) {
+		for (RowGroupId group = 1; group <= groups; ++group) {
+			auto view = domain->CaptureSnapshot();
+			const auto file = view->BaseFiles(table, tablet, group).at(0);
+			REQUIRE((file == old->BaseFiles(table, tablet, group).at(0)) == (mode != 0));
+			const auto result = view->Read(table, tablet, group, 0, 1, test_support::BOTH);
+			const auto key = result.data.GetValue(0, 0).GetValue<int64_t>();
+			REQUIRE(result.data.GetValue(1, 0).GetValue<int64_t>() == key * 10);
+			REQUIRE(view->Lookup(table, tablet, EncodePrimaryKey(key))->location ==
+			        old->Lookup(table, tablet, EncodePrimaryKey(key))->location);
+			REQUIRE(old->Read(table, tablet, group, 0, 1, test_support::BOTH).data.GetValue(1, 0).GetValue<int64_t>() ==
+			        key * 10);
+		}
+	}
+	REQUIRE(native->stats().active_merges == 0);
+	REQUIRE(native->stats().active_iterators == 0);
+}

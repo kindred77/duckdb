@@ -70,22 +70,25 @@ inline string BaseReferenceKey(CatalogId catalog, ObjectId object) {
 	return BaseReferencePrefix(catalog) + Number(object);
 }
 
-inline string L0BaseFilePrefix(CatalogId catalog, TableId table, TabletId tablet) {
-	return Key(KeyDomain::CATALOG, catalog) + 'L' + Number(table) + Number(tablet);
+inline string LevelBaseFilePrefix(CatalogId catalog, TableId table, TabletId tablet,
+                                  BaseFileLevel level = BaseFileLevel::L0) {
+	return Key(KeyDomain::CATALOG, catalog) + (level == BaseFileLevel::L0 ? 'L' : 'l') + Number(table) + Number(tablet);
 }
-inline string L0BaseFileKey(const BaseFileRef &file, TabletId tablet) {
-	return L0BaseFilePrefix(file.catalog_id, file.table_id, tablet) + Number(file.object_id);
+inline string LevelBaseFileKey(const BaseFileRef &file, TabletId tablet, BaseFileLevel level = BaseFileLevel::L0) {
+	return LevelBaseFilePrefix(file.catalog_id, file.table_id, tablet, level) + Number(file.object_id);
 }
-inline string L0BaseUsageKey(CatalogId catalog, TableId table, TabletId tablet) {
-	return Key(KeyDomain::CATALOG, catalog) + 'U' + Number(table) + Number(tablet);
+inline string LevelBaseUsageKey(CatalogId catalog, TableId table, TabletId tablet,
+                                BaseFileLevel level = BaseFileLevel::L0) {
+	return Key(KeyDomain::CATALOG, catalog) + (level == BaseFileLevel::L0 ? 'U' : 'u') + Number(table) + Number(tablet);
 }
-inline string L0CompactionPrefix(CatalogId catalog) {
-	return Key(KeyDomain::CATALOG, catalog) + 'Q';
+inline string LevelCompactionPrefix(CatalogId catalog, BaseFileLevel level = BaseFileLevel::L0) {
+	return Key(KeyDomain::CATALOG, catalog) + (level == BaseFileLevel::L0 ? 'Q' : 'q');
 }
-inline string L0CompactionKey(CatalogId catalog, TableId table, TabletId tablet) {
-	return L0CompactionPrefix(catalog) + Number(table) + Number(tablet);
+inline string LevelCompactionKey(CatalogId catalog, TableId table, TabletId tablet,
+                                 BaseFileLevel level = BaseFileLevel::L0) {
+	return LevelCompactionPrefix(catalog, level) + Number(table) + Number(tablet);
 }
-inline string EncodeL0BaseUsage(const L0BaseFileUsage &usage) {
+inline string EncodeBaseFileUsage(const BaseFileUsage &usage) {
 	Require(usage.files && usage.files <= usage.bytes / 112 && usage.bytes <= uint64_t(INT64_MAX),
 	        "Invalid L0 physical file usage");
 	string bytes("YHLU\0\1", 6);
@@ -93,23 +96,24 @@ inline string EncodeL0BaseUsage(const L0BaseFileUsage &usage) {
 	UInt(bytes, usage.bytes);
 	return bytes;
 }
-inline L0BaseFileUsage DecodeL0BaseUsage(std::string_view bytes) {
+inline BaseFileUsage DecodeBaseFileUsage(std::string_view bytes) {
 	Reader reader(bytes);
 	reader.ReadHeader("YHLU", 1);
-	L0BaseFileUsage value {reader.Get(8), reader.Get(8)};
+	BaseFileUsage value {reader.Get(8), reader.Get(8)};
 	reader.End();
-	EncodeL0BaseUsage(value);
+	EncodeBaseFileUsage(value);
 	return value;
 }
-inline L0BaseFileUsage ReadL0BaseUsage(const SnapshotCore &snapshot, TableId table, TabletId tablet) {
+inline BaseFileUsage ReadLevelBaseUsage(const SnapshotCore &snapshot, TableId table, TabletId tablet,
+                                        BaseFileLevel level = BaseFileLevel::L0) {
 	auto &domain = *snapshot.domain;
 	rocksdb::PinnableSlice bytes;
 	const auto status = domain.db->Get(snapshot.Reads(), domain.db->DefaultColumnFamily(),
-	                                   L0BaseUsageKey(domain.catalog, table, tablet), &bytes);
-	L0BaseFileUsage result;
+	                                   LevelBaseUsageKey(domain.catalog, table, tablet, level), &bytes);
+	BaseFileUsage result;
 	if (status.IsNotFound()) {
-		const auto prefix = L0BaseFilePrefix(domain.catalog, table, tablet);
-		const auto end = L0BaseFilePrefix(domain.catalog, table, tablet + 1);
+		const auto prefix = LevelBaseFilePrefix(domain.catalog, table, tablet, level);
+		const auto end = LevelBaseFilePrefix(domain.catalog, table, tablet + 1, level);
 		rocksdb::Slice lower(prefix), upper(end);
 		auto reads = snapshot.Reads();
 		reads.fill_cache = false;
@@ -118,21 +122,21 @@ inline L0BaseFileUsage ReadL0BaseUsage(const SnapshotCore &snapshot, TableId tab
 		std::unique_ptr<rocksdb::Iterator> scan(domain.NewIterator(reads));
 		scan->SeekToFirst();
 		CheckRead(scan->status());
-		Require(!scan->Valid(), "L0 file usage is missing");
+		Require(!scan->Valid(), "Base level file usage is missing");
 	} else {
 		CheckRead(status);
-		Require(bytes.size() == 22, "Invalid L0 file usage length");
-		result = DecodeL0BaseUsage(bytes.ToStringView());
+		Require(bytes.size() == 22, "Invalid Base level file usage length");
+		result = DecodeBaseFileUsage(bytes.ToStringView());
 	}
 	rocksdb::PinnableSlice candidate;
 	const auto queued = domain.db->Get(snapshot.Reads(), domain.db->DefaultColumnFamily(),
-	                                   L0CompactionKey(domain.catalog, table, tablet), &candidate);
+	                                   LevelCompactionKey(domain.catalog, table, tablet, level), &candidate);
 	if (!queued.IsNotFound()) {
 		CheckRead(queued);
 	}
-	Require((result.files >= 2) == !queued.IsNotFound(), "L0 scope candidate disagrees with file usage");
+	Require((result.files >= 2) == !queued.IsNotFound(), "Base level scope candidate disagrees with file usage");
 	Require(queued.IsNotFound() || candidate.ToStringView() == std::string_view("YHLC\0\1", 6),
-	        "Invalid L0 scope candidate");
+	        "Invalid Base level scope candidate");
 	return result;
 }
 
@@ -176,20 +180,20 @@ inline BaseReferences DecodeBaseReferences(std::string_view bytes) {
 	return {std::move(reference), tablet, count, BaseFileLevel(level), commit_ms};
 }
 
-inline void ValidateL0ReferenceState(const SnapshotCore &snapshot, const BaseReferences &value) {
+inline void ValidateLevelReferenceState(const SnapshotCore &snapshot, const BaseReferences &value) {
 	auto &domain = *snapshot.domain;
 	rocksdb::PinnableSlice index;
 	const auto status = domain.db->Get(snapshot.Reads(), domain.db->DefaultColumnFamily(),
-	                                   L0BaseFileKey(value.reference, value.tablet), &index);
+	                                   LevelBaseFileKey(value.reference, value.tablet, value.level), &index);
 	if (!status.IsNotFound()) {
 		CheckRead(status);
 	}
-	const bool live = value.level == BaseFileLevel::L0 && value.count > 0;
-	Require(live == !status.IsNotFound(), "L0 file index disagrees with reference state");
+	const bool live = value.count > 0;
+	Require(live == !status.IsNotFound(), "Base level file index disagrees with reference state");
 	if (live) {
-		Require(index.ToStringView() == std::string_view("YHLI\0\1", 6), "Invalid L0 file index");
-		const auto usage = ReadL0BaseUsage(snapshot, value.reference.table_id, value.tablet);
-		Require(usage.files > 0 && usage.bytes >= value.reference.file_size, "L0 file usage is inconsistent");
+		Require(index.ToStringView() == std::string_view("YHLI\0\1", 6), "Invalid Base level file index");
+		const auto usage = ReadLevelBaseUsage(snapshot, value.reference.table_id, value.tablet, value.level);
+		Require(usage.files > 0 && usage.bytes >= value.reference.file_size, "Base level file usage is inconsistent");
 	}
 }
 
@@ -207,7 +211,7 @@ inline std::optional<BaseReferences> ReadBaseReferences(const SnapshotCore &snap
 	auto value = DecodeBaseReferences(bytes.ToStringView());
 	Require(value.reference == reference && value.tablet == tablet && reference.catalog_id == domain.catalog,
 	        "Base file reference identity mismatch");
-	ValidateL0ReferenceState(snapshot, value);
+	ValidateLevelReferenceState(snapshot, value);
 	return value;
 }
 
@@ -241,46 +245,51 @@ public:
 		change.retired = RetiredBase {base.reference, tablet, base.scope, version};
 	}
 	template <class BATCH>
-	void WriteL0Updates(BATCH &batch) const {
-		std::map<std::pair<TableId, TabletId>, L0BaseFileUsage> scopes;
+	void WriteLevelUpdates(BATCH &batch) const {
+		std::map<std::tuple<TableId, TabletId, BaseFileLevel>, BaseFileUsage> scopes;
 		Reservation scratch(snapshot.domain->manager, 0);
 		for (const auto &entry : changes) {
 			const auto &change = entry.second;
-			if (change.value.level != BaseFileLevel::L0 || bool(change.original_count) == bool(change.value.count)) {
+			if (bool(change.original_count) == bool(change.value.count)) {
 				continue;
 			}
-			const auto scope = std::make_pair(change.value.reference.table_id, change.value.tablet);
+			const auto scope =
+			    std::make_tuple(change.value.reference.table_id, change.value.tablet, change.value.level);
 			if (!scopes.count(scope)) {
 				scratch.Resize(domain_detail::Add(scratch.bytes, 512, limit));
-				scopes.emplace(scope, ReadL0BaseUsage(snapshot, scope.first, scope.second));
+				scopes.emplace(
+				    scope, ReadLevelBaseUsage(snapshot, std::get<0>(scope), std::get<1>(scope), std::get<2>(scope)));
 			}
 			auto &usage = scopes.at(scope);
 			if (change.value.count) {
 				usage.files = domain_detail::Add(usage.files, 1, INT64_MAX);
 				usage.bytes = domain_detail::Add(usage.bytes, change.value.reference.file_size, INT64_MAX);
-				batch.PutRecord(L0BaseFileKey(change.value.reference, change.value.tablet),
+				batch.PutRecord(LevelBaseFileKey(change.value.reference, change.value.tablet, change.value.level),
 				                std::string_view("YHLI\0\1", 6));
 			} else {
-				Require(usage.files && usage.bytes >= change.value.reference.file_size, "L0 file usage underflow");
+				Require(usage.files && usage.bytes >= change.value.reference.file_size,
+				        "Base level file usage underflow");
 				--usage.files;
 				usage.bytes -= change.value.reference.file_size;
-				batch.DeleteRecord(L0BaseFileKey(change.value.reference, change.value.tablet));
+				batch.DeleteRecord(LevelBaseFileKey(change.value.reference, change.value.tablet, change.value.level));
 			}
 		}
 		for (const auto &entry : scopes) {
-			const auto table = entry.first.first, tablet = entry.first.second;
+			const auto table = std::get<0>(entry.first), tablet = std::get<1>(entry.first);
+			const auto level = std::get<2>(entry.first);
 			const auto &usage = entry.second;
 			if (!usage.files) {
-				Require(!usage.bytes, "Empty L0 file usage retains bytes");
-				batch.DeleteRecord(L0BaseUsageKey(snapshot.domain->catalog, table, tablet));
+				Require(!usage.bytes, "Empty Base level file usage retains bytes");
+				batch.DeleteRecord(LevelBaseUsageKey(snapshot.domain->catalog, table, tablet, level));
 			} else {
-				batch.PutRecord(L0BaseUsageKey(snapshot.domain->catalog, table, tablet), EncodeL0BaseUsage(usage));
+				batch.PutRecord(LevelBaseUsageKey(snapshot.domain->catalog, table, tablet, level),
+				                EncodeBaseFileUsage(usage));
 			}
 			if (usage.files >= 2) {
-				batch.PutRecord(L0CompactionKey(snapshot.domain->catalog, table, tablet),
+				batch.PutRecord(LevelCompactionKey(snapshot.domain->catalog, table, tablet, level),
 				                std::string_view("YHLC\0\1", 6));
 			} else {
-				batch.DeleteRecord(L0CompactionKey(snapshot.domain->catalog, table, tablet));
+				batch.DeleteRecord(LevelCompactionKey(snapshot.domain->catalog, table, tablet, level));
 			}
 		}
 	}

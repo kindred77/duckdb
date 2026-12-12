@@ -110,7 +110,7 @@ std::map<RowGroupId, vector<ObjectId>> InstallTestPendingSources(FileSystem &fs,
 			after_bytes += PendingBytes(entries);
 			batch.PutRecord(ManifestKey(1, table, tablet, group_id), EncodeManifest(entries));
 		}
-		references.WriteL0Updates(batch);
+		references.WriteLevelUpdates(batch);
 		for (const auto &file : originals) {
 			batch.DeleteRecord(BaseReferenceKey(1, file.first));
 		}
@@ -9010,7 +9010,7 @@ TEST_CASE("Healthy L0 files merge by physical bytes or oldest publication withou
 	limits.max_groups = 2;
 	auto merge = domain.Begin();
 	merge->BeginStatement();
-	const auto result = merge->StageDueL0BaseRelocation(table, 1, limits);
+	const auto result = merge->StageDueBaseRelocation(table, 1, limits);
 	const bool due = mode == 1 || mode == 2;
 	REQUIRE(result.row_groups == (due ? 2 : 0));
 	REQUIRE(result.files == (due ? 1 : 0));
@@ -9121,14 +9121,14 @@ TEST_CASE("L0 selection keeps complete shared-file RG sets bounded and original 
 	auto merge = domain.Begin();
 	merge->BeginStatement();
 	if (mode && mode < 7) {
-		REQUIRE_THROWS(merge->StageDueL0BaseRelocation(table, 1, limits));
+		REQUIRE_THROWS(merge->StageDueBaseRelocation(table, 1, limits));
 		REQUIRE_THROWS(merge->FinishStatement());
 		merge->Rollback();
 		REQUIRE(domain.Metrics().write_attempts == attempts);
 		REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1, 2).at(0) == shared);
 		return;
 	}
-	REQUIRE(merge->StageDueL0BaseRelocation(table, 1, limits).row_groups == 2);
+	REQUIRE(merge->StageDueBaseRelocation(table, 1, limits).row_groups == 2);
 	merge->FinishStatement();
 	auto prepared = merge->PrepareCommit();
 	if (mode == 7) {
@@ -9197,7 +9197,7 @@ TEST_CASE("One L0 file beyond the RG budget does not block smaller complete file
 	merge->BeginStatement();
 	CompactionOptions limits;
 	limits.max_groups = 2;
-	REQUIRE(merge->StageDueL0BaseRelocation(table, 1, limits).row_groups == (size_trigger ? 2 : 0));
+	REQUIRE(merge->StageDueBaseRelocation(table, 1, limits).row_groups == (size_trigger ? 2 : 0));
 	merge->FinishStatement();
 	if (!size_trigger) {
 		REQUIRE_FALSE(merge->HasWrites());
@@ -9245,7 +9245,7 @@ TEST_CASE("Base flush and L0 relocation close at the existing directory budget b
 	limits.max_groups = 3;
 	limits.rewrite_batch_rows = 1;
 	RowGroupId groups[] = {1, 2, 3};
-	const auto result = relocation ? maintain->StageDueL0BaseRelocation(table, 1, limits)
+	const auto result = relocation ? maintain->StageDueBaseRelocation(table, 1, limits)
 	                               : maintain->StageBaseFlush(table, 1, groups, limits);
 	REQUIRE(result.row_groups == 3);
 	REQUIRE(result.files == 2);
@@ -10145,4 +10145,150 @@ TEST_CASE("Column fold publishes one complete RG file while preserving newer Del
 	const auto result = view->Read(table, 1, 1, 0, 6, columns);
 	REQUIRE(result.data.GetValue(1, 5).GetValue<int64_t>() == 666);
 	REQUIRE(result.data.GetValue(2, 2).GetValue<int64_t>() == 3333);
+}
+
+TEST_CASE("Healthy L1 selection preserves complete RGs Delta bitmap budgets and original fences",
+          "[rocks_l1_merge_guards]") {
+	const auto mode = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8);
+	CAPTURE(mode);
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	const auto root = TestCreatePath("l1-merge-guards-" + std::to_string(mode));
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		table = Seed(domain);
+		for (int64_t key : {1, 3, 5}) {
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk rows;
+			Rows(rows, manager.GetBufferAllocator(), {{key, key * 10}, {key + 1, (key + 1) * 10}});
+			insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		FlushBase(domain, table);
+		for (const auto &groups : {vector<RowGroupId> {1, 2}, vector<RowGroupId> {3}}) {
+			auto move = domain.Begin();
+			move->BeginStatement();
+			CompactionOptions limits;
+			limits.max_groups = 2;
+			move->StageBaseRelocation(table, 1, groups, limits);
+			move->FinishStatement();
+			REQUIRE(Commit(*move).state == CommitState::COMMITTED);
+		}
+		auto before = domain.CaptureSnapshot();
+		const auto shared = before->BaseFiles(table, 1, 2).at(0);
+		const auto other = before->BaseFiles(table, 1, 3).at(0);
+		{
+			auto configure = domain.Begin();
+			configure->BeginStatement();
+			BaseStorageOverrides policy;
+			policy.l0_target_bytes = 112;
+			policy.l1_target_bytes = shared.file_size + other.file_size;
+			configure->SetBaseStoragePolicy(table, policy);
+			configure->FinishStatement();
+			REQUIRE(Commit(*configure).state == CommitState::COMMITTED);
+		}
+		if (mode == 8) {
+			auto move = domain.Begin();
+			move->BeginStatement();
+			const std::array<RowGroupId, 1> group {1};
+			move->StageBaseRelocation(table, 1, group);
+			move->FinishStatement();
+			REQUIRE(Commit(*move).state == CommitState::COMMITTED);
+			REQUIRE(domain.CaptureSnapshot()->GetBaseFileFragmentation(shared, 1).dead_bytes > 0);
+		}
+		const auto target = *before->Lookup(table, 1, EncodePrimaryKey(int64_t(3)));
+		const auto deleted = *before->Lookup(table, 1, EncodePrimaryKey(int64_t(4)));
+		{
+			auto change = domain.Begin();
+			change->BeginStatement();
+			DataChunk value;
+			value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+			FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(99);
+			change->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+			DataChunk empty;
+			change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&deleted, 1});
+			change->FinishStatement();
+			REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+		}
+		auto old = domain.CaptureSnapshot();
+		CompactionOptions limits;
+		limits.max_groups = 3;
+		if (mode == 1) {
+			limits.max_input_bytes = 1;
+		}
+		if (mode == 2) {
+			limits.max_workspace_bytes = 131072;
+		}
+		if (mode == 3) {
+			limits.max_groups = 1;
+		}
+		if (mode == 4) {
+			limits.max_output_bytes = 1;
+		}
+		if (mode == 6) {
+			limits.max_groups_examined = 1;
+		}
+		std::stop_source stop;
+		if (mode == 5) {
+			stop.request_stop();
+		}
+		limits.stop_token = stop.get_token();
+		const auto attempts = domain.Metrics().write_attempts;
+		auto merge = domain.Begin();
+		merge->BeginStatement();
+		if (mode && mode < 7) {
+			REQUIRE_THROWS(merge->StageDueBaseRelocation(table, 1, limits, BaseFileLevel::L1));
+			REQUIRE_THROWS(merge->FinishStatement());
+			merge->Rollback();
+			REQUIRE(domain.Metrics().write_attempts == attempts);
+			REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1, 2).at(0) == shared);
+			return;
+		}
+		const auto result = merge->StageDueBaseRelocation(table, 1, limits, BaseFileLevel::L1);
+		if (mode == 8) {
+			REQUIRE(result.row_groups == 0);
+			merge->FinishStatement();
+			REQUIRE_FALSE(merge->HasWrites());
+			merge->FinishRead();
+			REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1, 2).at(0) == shared);
+			return;
+		}
+		REQUIRE(result.row_groups == 3);
+		REQUIRE(result.files == 1);
+		merge->FinishStatement();
+		auto prepared = merge->PrepareCommit();
+		if (mode == 7) {
+			auto change = domain.Begin();
+			change->BeginStatement();
+			DataChunk empty;
+			change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&target, 1});
+			change->FinishStatement();
+			REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+			REQUIRE(merge->Commit(*prepared).state == CommitState::REJECTED);
+			REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1, 2).at(0) == shared);
+			return;
+		}
+		REQUIRE(merge->Commit(*prepared).state == CommitState::COMMITTED);
+		auto current = domain.CaptureSnapshot();
+		REQUIRE(current->BaseFiles(table, 1, 1).at(0) == current->BaseFiles(table, 1, 2).at(0));
+		REQUIRE(current->BaseFiles(table, 1, 2).at(0) == current->BaseFiles(table, 1, 3).at(0));
+		REQUIRE(current->Read(table, 1, 2, 0, 2, BOTH).data.size() == 1);
+		const auto rows = current->Read(table, 1, 2, 0, 2, BOTH);
+		REQUIRE(rows.data.GetValue(1, 0).GetValue<int64_t>() == 99);
+		REQUIRE(rows.metrics.delta_records > 0);
+		REQUIRE(*current->Lookup(table, 1, EncodePrimaryKey(int64_t(3))) == target);
+		REQUIRE_FALSE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(4))));
+		REQUIRE(old->BaseFiles(table, 1, 2).at(0) == shared);
+		REQUIRE(old->Read(table, 1, 2, 0, 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 99);
+	}
+	StorageDomain reopened(fs, manager, root, 1);
+	auto view = reopened.CaptureSnapshot();
+	REQUIRE(view->BaseFiles(table, 1, 2).at(0) == view->BaseFiles(table, 1, 3).at(0));
+	REQUIRE(view->Read(table, 1, 2, 0, 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 99);
 }

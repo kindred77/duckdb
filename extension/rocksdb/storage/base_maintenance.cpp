@@ -180,7 +180,19 @@ struct BaseMaintenance::State {
 			limits.max_input_bytes = remaining;
 			auto transaction = entry.domain->Begin();
 			transaction->BeginStatement();
-			const auto result = transaction->StageFragmentedBaseRelocation(file->reference, file->tablet, limits);
+			auto result = transaction->StageFragmentedBaseRelocation(file->reference, file->tablet, limits);
+			if (!result.row_groups && file->level == BaseFileLevel::L1 && result.input_bytes < remaining) {
+				transaction->FinishStatement();
+				transaction->FinishRead();
+				transaction = entry.domain->Begin();
+				transaction->BeginStatement();
+				auto aggregation = limits;
+				aggregation.max_input_bytes -= result.input_bytes;
+				auto merged = transaction->StageDueBaseRelocation(file->reference.table_id, file->tablet, aggregation,
+				                                                  BaseFileLevel::L1, file->reference.object_id - 1);
+				merged.input_bytes += result.input_bytes;
+				result = merged;
+			}
 			remaining -= result.input_bytes;
 			if (const auto published = Publish(entry, *transaction, file->reference.table_id, file->tablet)) {
 				return *published;
@@ -214,8 +226,7 @@ struct BaseMaintenance::State {
 			limits.max_input_bytes = remaining;
 			auto transaction = entry.domain->Begin();
 			transaction->BeginStatement();
-			const auto result =
-			    transaction->StageDueL0BaseRelocation(candidate->table_id, candidate->tablet_id, limits);
+			const auto result = transaction->StageDueBaseRelocation(candidate->table_id, candidate->tablet_id, limits);
 			remaining -= result.input_bytes;
 			if (const auto published = Publish(entry, *transaction, candidate->table_id, candidate->tablet_id)) {
 				return *published;
