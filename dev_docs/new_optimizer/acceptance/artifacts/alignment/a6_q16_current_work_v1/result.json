@@ -1,0 +1,64 @@
+{
+  "kind": "Current Q16 complete-search work baseline and callback attribution; diagnostic only, all goal1\u20136 open",
+  "head": "05847c192eaf11edccc327d76a01faba447ede91",
+  "diagnostic_limit": 2000000,
+  "production_gate_limit": 300000,
+  "work": {
+    "0": 45417,
+    "1": 278716,
+    "2": 4561,
+    "3": 163804,
+    "4": 24313,
+    "5": 16728
+  },
+  "total_work": 533539,
+  "previous_group_closure_work": 564532,
+  "saved_since_recorded_closure": 30993,
+  "active_groups": 126,
+  "active_expressions": 215,
+  "allocated_groups": 241,
+  "allocated_expressions": 738,
+  "contexts": 206,
+  "candidates": 728,
+  "selected_cost": 162.991455078125,
+  "incumbent_cost": 2024.4154854394662,
+  "callback_totals": [
+    1200,
+    156169,
+    0,
+    0,
+    0,
+    0
+  ],
+  "outside_callback_generate": 122547,
+  "outside_callback_context": 163804,
+  "comparisons": {
+    "logical_groups": true,
+    "logical_expressions": true,
+    "local_cost_records": true,
+    "cost_dag": true,
+    "trigger_totals": true,
+    "root_plans": true,
+    "selected": true,
+    "space": true,
+    "referenced_binding_bijection": true
+  },
+  "observational_control": {
+    "logical_groups": true,
+    "logical_expressions": true,
+    "local_cost_records": true,
+    "cost_dag": true,
+    "trigger_totals": true,
+    "root_plans": true,
+    "selected": true,
+    "space": true,
+    "referenced_binding_bijection": true
+  },
+  "source_runtime_reference_counts": [
+    20538,
+    10,
+    3
+  ],
+  "original_work_preserved": 290,
+  "scope_limit": "Printed graph/cost/DAG/selection equality only for this fixture; no full-property proof, fixed-root execution or wall-clock claim; productQ16 still fails original300000. CONTEXT is a work category, not solely optimization-context creation."
+}

@@ -1,0 +1,15 @@
+{
+  "production_optimizer": "c0cf4b5e70f7b5fe54399ab592ab4a6c30865df3f412d11bb11f010f86131d04",
+  "diagnostic_sources": {
+    "query.sql": "f8b66cc57d3d68fb85bc50fce56d1e77878ecc4306485def26870c412c89de98",
+    "setup.sql": "775e28a8239b312cbd7d2aae6f1fe0127809d8722e00c30719e126c0bdc59278",
+    "optimizer.cpp": "607750e2dee330c79fda9d50ccbc06eeb67dadb3f2a812fbda0b479ea9759b51",
+    "build_command.json": "74fb1a2cee03b76abf2fd49ebd7482d6e5f5e49ee219d92615dd86b6d35f09ca",
+    "instrumentation.diff": "f46e2697f30cb3524a03b9391b076f854630b2469d9401928dda4e18ffb286db",
+    "build.py": "abc9146f5e884bcbb4e33e109550d96b22f91dff54649d0d2b1ce55cd542bd8e",
+    "run.py": "ba4f1e780ef442406b17cf062746d3096714f0a1d7a4687f4c59a8a1e8c14396",
+    "probe.cpp": "033ec8429abff25045476db891113dc90f5be1d8a35b979285bcfa2baa7753b6"
+  },
+  "purpose": "Fresh public-wrapper Q16 complete-search work baseline, original production budget remains300000; diagnostic closure mode2m unchanged from prior evidence",
+  "constraints": "No private MemoSearch/registry State copy; current headers/runtime, j1-equivalent single compiler,2CPU,89C guarded; no sanitizer; no performance claim"
+}
