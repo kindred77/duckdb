@@ -336,5 +336,14 @@
     "One enabled-storage Windows combination, no full rerun after test-only fixture corrections",
     "No repeated slow workloads, old process matrix, CBO full domain, Linux/sanitizer or replication",
     "Optional file-count enforcement scope and larger-scale acceptance remain open; this is not overall P0/P1 completion"
-  ]
+  ],
+  "remote_integration": {
+    "storage_checkpoint_commit": "684978f8e25",
+    "remote_commit": "0d8b5553fb3",
+    "merge_commit": "ca1957b5a9fc305981d4f1fadeefd49f54aaf87c",
+    "scope": "Optimizer project docs/evidence only; src/extension/test/scripts/AGENTS unchanged",
+    "followup_runtime_inputs_unchanged": 167,
+    "plan_only_updated_after_followup": true,
+    "build_or_tests_repeated": false
+  }
 }
