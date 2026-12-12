@@ -42,6 +42,11 @@ struct NativeStatisticsView {
 	                                  const vector<ColumnBinding> &bindings, SearchBudget &budget);
 };
 
+struct NativeStatisticsDependency {
+	GroupId group;
+	GroupPropertyVersion version;
+};
+
 struct NativeStatisticsSnapshot {
 private:
 	const NativeStatisticsView statistics;
@@ -49,9 +54,12 @@ private:
 
 public:
 	NativeStatisticsSnapshot(StatisticsVersion version, GroupId group, const NativeStatisticsView &statistics,
-	                         SearchBudget &budget);
+	                         SearchBudget &budget, GroupPropertyVersion group_version,
+	                         vector<NativeStatisticsDependency> dependencies);
 	const StatisticsVersion version;
 	const GroupId group;
+	const GroupPropertyVersion group_version;
+	const vector<NativeStatisticsDependency> dependencies;
 	const StatisticsSource source;
 	const optional_idx rows;
 	const idx_t estimated_rows;
@@ -64,6 +72,7 @@ public:
 	const vector<string> column_metadata;
 	bool operator==(const NativeStatisticsSnapshot &other) const;
 	hash_t HashValue() const;
+	bool HasCurrentGroup(const Memo &memo, SearchBudget &budget) const;
 	NativeStatisticsView CopyStatistics(SearchBudget &budget) const;
 	CardinalityValue GetCardinalityForCost() const;
 	idx_t GetCardinalityForPlan() const;
@@ -88,6 +97,8 @@ public:
 	NativeStatisticsProvider(const NativeStatisticsProvider &) = delete;
 	NativeStatisticsProvider &operator=(const NativeStatisticsProvider &) = delete;
 	StatisticsVersion GetVersion();
+	shared_ptr<const NativeStatisticsSnapshot> CreateSnapshot(GroupId group, const NativeStatisticsView &view,
+	                                                          SearchBudget &snapshot_budget);
 	GroupId GetCTEProducerGroup(GroupExpressionId consumer);
 	NativeStatisticsView GetGroupStatistics(GroupId group);
 	shared_ptr<const NativeStatisticsSnapshot> GetGroupStatisticsSnapshot(GroupId group);
@@ -103,6 +114,9 @@ public:
 
 private:
 	struct CachedStatistics;
+	bool IsCurrent(const CachedStatistics &entry, idx_t depth);
+	shared_ptr<CachedStatistics> BeginStatistics(GroupExpressionId expression);
+	void AddDependency(CachedStatistics &entry, GroupId group, bool auxiliary = false);
 	struct CatalogVersion {
 		reference<Catalog> catalog;
 		optional_idx version;
@@ -113,12 +127,15 @@ private:
 	                                      optional_ptr<const vector<NativeStatisticsScope>> outer = nullptr);
 	NativeStatisticsView DeriveGroup(GroupId group, idx_t depth);
 	void CaptureCatalogs();
+	vector<NativeStatisticsDependency> CaptureDependencies(GroupId group);
 
 private:
 	ClientContext &context;
 	const Memo &memo;
 	SearchBudget &budget;
 	StatisticsVersion version;
+	idx_t logical_epoch = 0;
+	idx_t source_generation = 0;
 	vector<CatalogVersion> catalogs;
 	unordered_map<idx_t, GroupId> cte_producers;
 	unordered_map<idx_t, shared_ptr<const CachedStatistics>> cache;

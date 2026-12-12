@@ -973,13 +973,15 @@ TEST_CASE("CBO extraction rejects mixed stage and statistics selection graphs", 
 		auto version = best->key.statistics;
 		version.session++;
 		malformed.statistics = make_shared_ptr<const NativeStatisticsSnapshot>(
-		    version, best->key.group, best->statistics->CopyStatistics(budget), budget);
+		    version, best->key.group, best->statistics->CopyStatistics(budget), budget, best->statistics->group_version,
+		    best->statistics->dependencies);
 	}
 	SECTION("foreign baseline statistics") {
 		auto version = best->key.statistics;
 		version.session++;
 		malformed.baseline_statistics = make_shared_ptr<const NativeStatisticsSnapshot>(
-		    version, best->key.group, best->baseline_statistics->CopyStatistics(budget), budget);
+		    version, best->key.group, best->baseline_statistics->CopyStatistics(budget), budget,
+		    best->baseline_statistics->group_version, best->baseline_statistics->dependencies);
 	}
 	REQUIRE_THROWS_MATCHES(NativePlanSelection::Extract(memo, root, malformed, provider, budget, *binder),
 	                       std::exception, ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("selection")));

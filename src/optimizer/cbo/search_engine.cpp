@@ -63,11 +63,28 @@ void CostContext::RefineStatistics(const PlanStatistics &pair, SearchBudget &bud
 	if (state != CostContextState::COSTING || !group_statistics || !pair.current || !pair.baseline) {
 		throw InternalException("CBO physical statistics require a complete costing pair");
 	}
+	idx_t frame_index = 0;
 	for (auto &view : {pair.current, pair.baseline}) {
+		auto source = frame_index++ == 0 ? statistics : baseline_statistics;
+		if (!source) {
+			source = group_statistics;
+		}
 		if (!(view->version == key.statistics) || view->group != key.group ||
-		    view->bindings != group_statistics->bindings || view->columns.size() != group_statistics->columns.size() ||
-		    !std::isfinite(view->width_bytes) || view->width_bytes < 0) {
+		    !(view->group_version == group_statistics->group_version) || view->bindings != group_statistics->bindings ||
+		    view->columns.size() != group_statistics->columns.size() || !std::isfinite(view->width_bytes) ||
+		    view->width_bytes < 0) {
 			throw InvalidInputException("CBO physical statistics change their request identity or layout");
+		}
+		if (view->dependencies.size() != source->dependencies.size()) {
+			throw InvalidInputException("CBO physical statistics change their derivation dependencies");
+		}
+		for (idx_t i = 0; i < view->dependencies.size(); i++) {
+			budget.RecordMandatoryWork();
+			const auto &expected = source->dependencies[i];
+			const auto &actual = view->dependencies[i];
+			if (actual.group != expected.group || !(actual.version == expected.version)) {
+				throw InvalidInputException("CBO physical statistics change their derivation dependencies");
+			}
 		}
 		for (idx_t i = 0; i < view->columns.size(); i++) {
 			budget.RecordMandatoryWork();
@@ -88,6 +105,11 @@ void CostContext::DeriveStatistics(const Memo &memo, NativeStatisticsProvider &p
 		throw InvalidInputException("CBO plan statistics belong to a different query or Memo version");
 	}
 	if (statistics || baseline_statistics) {
+		for (auto &snapshot : {statistics, baseline_statistics}) {
+			if (snapshot && !snapshot->HasCurrentGroup(memo, budget)) {
+				throw InvalidInputException("stale CBO cost context statistics group");
+			}
+		}
 		if (!statistics || !baseline_statistics) {
 			throw InternalException("CBO cost context has a partial statistics pair");
 		}
@@ -476,6 +498,9 @@ struct SearchEngine::State {
 		budget.RecordMandatoryWork();
 		if (!snapshot || !(snapshot->version == *statistics_version)) {
 			throw InvalidInputException("CBO statistics snapshot belongs to a different query or Memo version");
+		}
+		if (!snapshot->HasCurrentGroup(memo, budget)) {
+			throw InvalidInputException("stale CBO statistics snapshot group");
 		}
 		auto canonical = memo.ResolveGroup(snapshot->group);
 		const auto &bindings = memo.GetOriginalOutputBindings(snapshot->group);

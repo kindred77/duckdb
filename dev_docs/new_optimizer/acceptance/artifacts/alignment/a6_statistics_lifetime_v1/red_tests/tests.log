@@ -1,0 +1,68 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_statistics_lifetime]'], workers=1, retry=0, max_retries=0, batch_size=2, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO native group statistics retain source derivations across unrelated logical insertions
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:274
+    [90m271[0m      CHECK(after->version == provider.GetVersion());
+    [90m272[0m      CHECK(after->estimated_rows == 12);
+    [90m273[0m      CHECK(provider.GetExpressionStatistics(memo.GetRepresentativeExpressionId(root)).GetEstimatedRows() == 12);
+  [31m>[0m [90m274[0m      CHECK(*calls == 1);
+    [90m275[0m      CHECK(before->estimated_rows == 12);
+    [90m276[0m      con.Rollback();
+    [90m277[0m  }
+2 == 1
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO native statistics reject frozen frames from rolled-back groups after numeric ID reuse
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:339
+    [90m336[0m  REQUIRE(saved->version == provider.GetVersion());
+    [90m337[0m  auto fresh = provider.GetGroupStatisticsSnapshot(reused);
+    [90m338[0m  REQUIRE(fresh->columns[0].statistics);
+  [31m>[0m [90m339[0m  CHECK(NumericStats::Min(*fresh->columns[0].statistics) == Value::INTEGER(9));
+    [90m340[0m  auto input = provider.GetGroupStatisticsSnapshot(source);
+    [90m341[0m  CHECK_THROWS_WITH(provider.GetPlanStatistics(expression, {input}, {{saved, 1}}), Catch::Contains("stale"));
+    [90m342[0m  con.Rollback();
+7 == 9
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:341
+    [90m338[0m      REQUIRE(fresh->columns[0].statistics);
+    [90m339[0m      CHECK(NumericStats::Min(*fresh->columns[0].statistics) == Value::INTEGER(9));
+    [90m340[0m      auto input = provider.GetGroupStatisticsSnapshot(source);
+  [31m>[0m [90m341[0m      CHECK_THROWS_WITH(provider.GetPlanStatistics(expression, {input}, {{saved, 1}}), Catch::Contains("stale"));
+    [90m342[0m      con.Rollback();
+    [90m343[0m  }
+provider.GetPlanStatistics(expression, {input}, {{saved, 1}}), Catch::Contains("stale")
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:339
+    [90m336[0m  REQUIRE(saved->version == provider.GetVersion());
+    [90m337[0m  auto fresh = provider.GetGroupStatisticsSnapshot(reused);
+    [90m338[0m  REQUIRE(fresh->columns[0].statistics);
+  [31m>[0m [90m339[0m  CHECK(NumericStats::Min(*fresh->columns[0].statistics) == Value::INTEGER(9));
+    [90m340[0m  auto input = provider.GetGroupStatisticsSnapshot(source);
+    [90m341[0m  CHECK_THROWS_WITH(provider.GetPlanStatistics(expression, {input}, {{saved, 1}}), Catch::Contains("stale"));
+    [90m342[0m  con.Rollback();
+7 == 9
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:341
+    [90m338[0m      REQUIRE(fresh->columns[0].statistics);
+    [90m339[0m      CHECK(NumericStats::Min(*fresh->columns[0].statistics) == Value::INTEGER(9));
+    [90m340[0m      auto input = provider.GetGroupStatisticsSnapshot(source);
+  [31m>[0m [90m341[0m      CHECK_THROWS_WITH(provider.GetPlanStatistics(expression, {input}, {{saved, 1}}), Catch::Contains("stale"));
+    [90m342[0m      con.Rollback();
+    [90m343[0m  }
+provider.GetPlanStatistics(expression, {input}, {{saved, 1}}), Catch::Contains("stale")
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 5):
+
+[0/2] (0%): CBO native group statistics retain source derivations across unrelated logical insertions
+[1/2] (50%): CBO native group statistics retain source derivations across unrelated logical insertions took 0.127s
+[2/2] (100%): CBO native statistics reject frozen frames from rolled-back groups after numeric ID reuse took 0.240s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO native group statistics retain source derivations across unrelated logical insertions","cpp:duckdb_tests:CBO native statistics reject frozen frames from rolled-back groups after numeric ID reuse"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 2 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO native group statistics retain source derivations across unrelated logical insertions","cpp:duckdb_tests:CBO native statistics reject frozen frames from rolled-back groups after numeric ID reuse"'

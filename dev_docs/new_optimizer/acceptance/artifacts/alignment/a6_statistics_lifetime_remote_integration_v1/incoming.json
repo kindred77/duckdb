@@ -1,0 +1,27 @@
+{
+  "remote": "bb5b5866ed190b880a5a66ae92083f60dedb7e20",
+  "files": [
+    "dev_docs/yihudb_migration/acceptance/artifacts/l1_group_capacity_audit/l1_capacity_audit.log.gz",
+    "dev_docs/yihudb_migration/acceptance/artifacts/l1_group_capacity_audit/l1_capacity_audit2-explicit.csv.gz",
+    "dev_docs/yihudb_migration/acceptance/artifacts/l1_group_capacity_audit/l1_capacity_audit2-worker.csv.gz",
+    "dev_docs/yihudb_migration/acceptance/artifacts/l1_group_capacity_audit/l1_capacity_audit2.log.gz",
+    "dev_docs/yihudb_migration/acceptance/artifacts/l1_group_capacity_audit/l1_capacity_audit2_hashes.json.gz",
+    "dev_docs/yihudb_migration/acceptance/artifacts/l1_group_capacity_audit/l1_capacity_audit_valid_case.cpp.gz",
+    "dev_docs/yihudb_migration/acceptance/artifacts/l1_group_capacity_audit/l1_capacity_restored_controls.log.gz",
+    "dev_docs/yihudb_migration/acceptance/artifacts/l1_group_capacity_audit/l1_inspection_audit.log.gz",
+    "dev_docs/yihudb_migration/acceptance/artifacts/l1_group_capacity_audit/l1_inspection_audit2-explicit.csv.gz",
+    "dev_docs/yihudb_migration/acceptance/artifacts/l1_group_capacity_audit/l1_inspection_audit2.log.gz",
+    "dev_docs/yihudb_migration/acceptance/artifacts/l1_group_capacity_audit/l1_inspection_audit2_hashes.json.gz",
+    "dev_docs/yihudb_migration/acceptance/artifacts/l1_group_capacity_audit/l1_inspection_audit_case.cpp.gz",
+    "dev_docs/yihudb_migration/acceptance/artifacts/multidomain_overload_epochs/overload_epochs_long.csv.gz",
+    "dev_docs/yihudb_migration/acceptance/artifacts/multidomain_overload_epochs/overload_epochs_long.log.gz",
+    "dev_docs/yihudb_migration/acceptance/artifacts/multidomain_overload_epochs/overload_epochs_short.csv.gz",
+    "dev_docs/yihudb_migration/acceptance/artifacts/multidomain_overload_epochs/overload_epochs_short.log.gz",
+    "dev_docs/yihudb_migration/acceptance/storage_l1_group_capacity_audit.json",
+    "dev_docs/yihudb_migration/acceptance/storage_multidomain_overload_epochs_checkpoint.json",
+    "dev_docs/yihudb_migration/storage_base_implementation_plan.md",
+    "test/rocksdb/test_native_resources.cpp"
+  ],
+  "overlap_original": [],
+  "overlap_implementation": []
+}
