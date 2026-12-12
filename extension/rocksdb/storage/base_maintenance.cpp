@@ -118,10 +118,6 @@ struct BaseMaintenance::State {
 		if (entry.read_only || entry.stop.stop_requested() || entry.domain->NeedsRecovery()) {
 			return false;
 		}
-		auto lease = native->TryAcquireMerge();
-		if (!lease) {
-			return false;
-		}
 		const auto phase = entry.phase;
 		entry.phase = (phase + 1) % 3;
 		return phase == 0 ? RunPending(entry) : phase == 1 ? RunFiles(entry) : RunL0(entry);

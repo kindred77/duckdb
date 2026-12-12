@@ -779,7 +779,7 @@ TEST_CASE("Background fragmented Base UNKNOWN stops sending writes until the ori
 	}
 }
 
-TEST_CASE("Unregister waits for an already submitted background commit and retains its merge lease",
+TEST_CASE("Unregister waits for an already submitted background commit and retains its write admission",
           "[rocks_base_background_close]") {
 	DBConfig config;
 	config.SetOptionByName("threads", Value::BIGINT(1));
@@ -849,11 +849,13 @@ TEST_CASE("Unregister waits for an already submitted background commit and retai
 	std::this_thread::sleep_for(std::chrono::milliseconds(50));
 	const auto waited = !unregistered.load();
 	const auto held = native->stats().active_merges;
+	const auto write_charge = native->stats().write_headroom_in_use_bytes;
 	fault->Release();
 	closing.thread.join();
 	REQUIRE(closing_started);
 	REQUIRE(waited);
-	REQUIRE(held == 1);
+	REQUIRE(held == 0);
+	REQUIRE(write_charge > 0);
 	REQUIRE(unregistered);
 	runtime.reset();
 	REQUIRE(fault->successful_syncs_to_pass.load() == 0);

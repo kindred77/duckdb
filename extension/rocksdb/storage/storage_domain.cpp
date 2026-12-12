@@ -3124,21 +3124,24 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 		return CommitOutcome {CommitState::UNKNOWN, core.id, 0};
 	};
 	try {
-		const auto status = domain.Write(*item.batch, [&] {
-			item.batch->PublishVersions(descriptor, domain.env->NowMicros() / 1000, pending_bytes);
-			item.consumed = true;
-			core.closed = true;
-			for (auto &entry : core.finished.bases) {
-				if (core.IsDropped(std::get<0>(entry.first))) {
-					continue;
-				}
-				for (auto &base : entry.second) {
-					if (base.prepared) {
-						base.prepared->Retain();
-					}
-				}
-			}
-		});
+		const auto status = domain.Write(
+		    *item.batch,
+		    [&] {
+			    item.batch->PublishVersions(descriptor, domain.env->NowMicros() / 1000, pending_bytes);
+			    item.consumed = true;
+			    core.closed = true;
+			    for (auto &entry : core.finished.bases) {
+				    if (core.IsDropped(std::get<0>(entry.first))) {
+					    continue;
+				    }
+				    for (auto &base : entry.second) {
+					    if (base.prepared) {
+						    base.prepared->Retain();
+					    }
+				    }
+			    }
+		    },
+		    core.compaction_options && !core.finished.compactions.empty());
 		if (!status.ok()) {
 			return unknown();
 		}

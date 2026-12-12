@@ -1,12 +1,12 @@
 # Base 文件与持久攒批实施任务
 
-## 当前生产施工队列（2026-12-12，核对源码 a955b3b01f5）
+## 当前生产施工队列（2026-12-12，维护准入切片已落地，其他生产缺口继续）
 
 本表是当前优先级与依赖入口，替代下方历史“下一步”描述；历史测试与检查点保留各自源码/运行纪元，不合计成整体完成。目标仍是完成全部 P0/P1，以下生产缺口不能以局部功能测试代替。
 
 | 顺序 | 剩余生产事项 | 当前事实与依赖 | 完成证据要求 |
 | --- | --- | --- | --- |
-| 1 / P0、P1 | 维护准入与租约进展 | `BaseMaintenance::State::Run` 仍在整个 Base 任务持 merge lease；`NativeResources::TryAdmitWrite` 普通部分仍按 `write_headroom_bytes`（默认128MiB）判断，尚无维护1GiB准入。2026-12-12用户已确认：bitmap回调专用lease，Base沿原单任务/工作区/Native准入运行；1GiB资格按真实维护事务及准备结果识别，普通额度保持。边界已定，生产实现仍待完成 | 原等待链的自动后台端到端 RED→GREEN，单lane/WBM压力下进展，维护1GiB精确边界/宿主拒绝/取消归还/普通写隔离及真实WAL恢复 |
+| 1 / P0、P1 | 维护准入与租约进展 | 已实现：Base不持bitmap merge lease，真实维护按原Native/宿主按需准入，默认1GiB，普通128MiB保持；完整524288行RG重写提交/重开和自动落地已GREEN，见文末检查点 | 直接及37项相邻/WAL/SQL通过；实际低并发WBM、取消与联合压力继续并入最终组合验收，不重复询问已定边界 |
 | 2 / P0 | 新 RG 创建默认 | `StorageOptions` 与创建策略仍是65,536行/64MiB；目标524,288行/128MiB已确认，不能提前打勾。依赖第1项使完整新几何 RG 真正可持久发布；现有目录几何通过不是提交能力通过 | 完整524,288行RG重写持久提交/重开、宽列/字符串/PK/bitmap/目录预算及多RG文件容量证明，随后切创建默认并验证旧持久策略不变 |
 | 3 / P0、P1 | 自动 Delta/bitmap 债务维护 | `StageNextCompaction` 有显式有界选择实现；现 `BaseMaintenance` 三phase仅pending、文件碎片及L0整理，没有自动债务消费者。依赖第1项的资源进展边界，不以现有自动文件整理冒充数据债务合并 | 原逐RG/冻结上界/有界续扫接原worker，Delta fold/bitmap rewrite、并发新写/UNKNOWN/取消关闭与低并发进展 |
 | 4 / P1 | 组合内存与硬背压治理 | pending tablet/node硬/恢复已实现；内存70/90/50联合准入尚未接入，现有宿主预算拒绝不等于该策略。用户决定前台软减速本轮先不做；既有软水位提前触发后台继续 | 原fence重校验、减量维护保底、硬等待/迟滞/取消与自持资源不死锁，其他压力未解除时不提前放行；前台软减速不再作为本轮依赖或退出门 |
@@ -657,3 +657,18 @@ python scripts/ci/run_rocksdb_process_recovery.py --duckdb build/yihudb-migratio
 上一轮990bfc3ca0b已推送且树干净。沿已确认原协议复用SeedWalProcess(flush)小pending夹具、AbortStatement恢复普通准入和原SetCatalogRecord：创建并同步登记完整Base，拒绝原私有TryRemoveFile使其保留，成功Abort该维护语句，再同一原事务修改catalog并准备提交。仅扩原WalFault/CheckpointLocalFileSystem与单一process driver，不以两表128MiB大批替代同一持久处置语义。最终业务WAL Append前、成功Sync后两进程点：前者恢复原REJECTED/I非discard/catalog baseline，后者恢复COMMITTED/I明确discard/catalog committed-discard；两个状态都无F发布，原pending/PK/RG/ordinal/Delta/bitmap保留，沿原Reclaim清理有证明文件1/0而不新造abort收据。先普通暂停/释放控制两路成功提交，再实际kill/wait/新进程核对原I、收据、物理哈希集合与数据。泛化现有未发布验证器消费明确discard，不复制新oracle；因此新两点及受该验证器影响的Base四点/创建内部六点需要定向复核，不重跑其余WAL/GC/full存储/CBO。driver新增可选--discard-checkpoints，默认仍原四场景；不增加生产钩子/格式/资源权威。软减速具体算法及原merge lease、磁盘范围三项未决保持，不推定批准。
 
 - [x] 2026-12-12 P0-2/C8明确放弃输出的业务原子批进程控制通过：沿原小pending flush生成完整有登记文件，原私有清理拒绝后Abort维护语句，同一事务SetCatalogRecord并准备提交；最终WAL Append前/成功Sync后真实kill/wait及新进程恢复，分别核实原REJECTED+I非discard+catalog baseline、原COMMITTED+I明确discard+catalog committed-discard，后者收据版本等于原snapshot版本。两路都未发布F，原pending/PK/RG/ordinal/Delta/bitmap保持，原Reclaim仅据可信归属及原收据/明确处置回收1/0。复用同一未发布验证器，受影响Base四点/创建内部六点也通过，共12进程点；普通3项暂停释放控制及独立7项相邻通过、0跳过，115源码/输入/产物冻结不变，见[证据](acceptance/storage_base_discard_process_checkpoint.json)。生产代码/设计未改，driver仅加可选--discard-checkpoints，默认仍原四场景；全flags现26场景不等于本轮跑全矩阵。已完成本原子处置恢复窗口，P0/P1、长期资源与其他组合压力/恢复继续，三项独立未决不推定批准。
+
+## 新目标执行：大RG、自动债务、联合硬治理与综合验收（2026-12-12）
+
+用户要求继续2/3/4/5、加快且不重复，前台软减速继续后置。先完成第2项必要的已授权前置：Base不持bitmap专用merge lease；维护写膨胀按真实core.compaction_options及finished.compactions识别，不接受普通INSERT/手工Base安装伪装。新增NativeResourceOptions维护上限默认1GiB、原128MiB普通子额度保持，沿原公式估算；原固定子账本承接min(估算,普通上限)，超出部分与现有payload扩展合并向原宿主按需计费，不新增固定预留/池。原WBM/IO/gate/UNKNOWN和取消契约保持。
+
+先将既有524288行反例改为真实提交/旧快照/重开GREEN合同，并新增自动Base在bitmap lease占用时仍能落地的运行RED；然后实施Native资格/有界计费和Base租约修正。原“用bitmap lane冻结Base”的测试仅替换该失效前提，保留背压/取消/发现与生命周期断言；连续生产者改为原有延迟注册后台的受控吞吐入口，不造新生产钩子。补原Native入口精确上限/超限、普通写隔离、宿主/WBM拒绝归还与真实WAL；实际依赖闭包构建，直接/相邻验证一次，不因每次链接重复进程矩阵。完成完整大RG持久能力后接创建默认与自动StageNextCompaction消费者，再联合硬治理和必要综合/规模；跨切片复用已证输入与结果，整体目标不缩小。
+
+## 维护准入与bitmap租约分离实现检查点（2026-12-12）
+
+- [x] 两项运行时RED已复现：占用bitmap lease阻塞自动Base落地；完整524288行RG重写准备成功但原128MiB Native膨胀拒绝。现Base沿原节点单任务调度、不持bitmap lease；真实维护提交由compaction_options及非空finished.compactions共同识别，默认维护膨胀1GiB可配置。原128MiB固定子账本承接min(估算,普通额度)，超出部分与pending载荷沿原宿主按需计费，不新增固定预留或资源权威；普通写、WBM/IO、同批sync WAL、UNKNOWN保持。
+- [x] 完整RG重写真实COMMITTED、旧snapshot读取及重开定位/值通过；bitmap lease占用时原自动worker落地成功。维护精确1GiB/超限、普通隔离、宿主和WBM拒绝归还通过。5项定向通过、0跳过、38秒；独立37项Native/维护/取消关闭/真实WAL/SQL相邻通过、0跳过、31秒，实际宿主/扩展/程序闭包构建成功。原用bitmap lease冻结Base的测试改为延迟注册后台；原关闭测试保留等待已提交WAL及写准入断言，bitmap lease为零。见[证据](acceptance/storage_maintenance_admission_checkpoint.json)。
+
+当前队列第1项核心生产修正与定向证据落地；继续第2项创建默认与宽列/目录/多RG边界、第3项自动债务消费者，随后第4/5项联合硬治理及综合规模。未以本检查点关闭整体P0/P1；前台软减速仍后置，无Linux/断电/规模或完整领域验收声明。
+
+格式固定点复核后实际闭包重建成功；仅格式变化对应5项Native/原WBM等待链/后台关闭控制再核对通过，0跳过、1秒，不重复完整RG或连续31秒控制。

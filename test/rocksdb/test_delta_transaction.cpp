@@ -9216,7 +9216,7 @@ TEST_CASE("Base flush and L0 relocation close at the existing directory budget b
 	}
 }
 
-TEST_CASE("Configured524288 row RG remains intact when original Native capacity refuses its complete PK rewrite",
+TEST_CASE("Configured524288 row RG rewrites atomically and survives reopening within maintenance admission",
           "[rocks_rg_geometry_rewrite]") {
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
@@ -9224,7 +9224,9 @@ TEST_CASE("Configured524288 row RG remains intact when original Native capacity 
 	StorageOptions options;
 	options.rowgroup_max_rows = 524288;
 	options.rowgroup_max_bytes = 128ULL << 20;
-	StorageDomain domain(fs, manager, TestCreatePath("rg-geometry-rewrite"), 1, options);
+	const auto root = TestCreatePath("rg-geometry-rewrite");
+	auto domain_owner = make_uniq<StorageDomain>(fs, manager, root, 1, options);
+	auto &domain = *domain_owner;
 	const auto table = Seed(domain);
 	for (idx_t first = 0; first < 524288; first += 8192) {
 		auto insert = domain.Begin();
@@ -9246,7 +9248,8 @@ TEST_CASE("Configured524288 row RG remains intact when original Native capacity 
 	}
 	REQUIRE(domain.CaptureSnapshot()->RowGroup(table, 1, 1).row_count == 524288);
 	FlushBase(domain, table, 1, 1);
-	const auto original = domain.CaptureSnapshot()->BaseFiles(table, 1, 1).at(0);
+	auto old = domain.CaptureSnapshot();
+	const auto original = old->BaseFiles(table, 1, 1).at(0);
 	auto rewrite = domain.Begin();
 	rewrite->BeginStatement();
 	const auto stats = rewrite->StageCompaction(table, 1, 1, CompactionOptions {CompactionMode::kRewriteRows});
@@ -9257,19 +9260,33 @@ TEST_CASE("Configured524288 row RG remains intact when original Native capacity 
 	CAPTURE(metrics.mutation_count, metrics.serialized_bytes, metrics.native_buffer_capacity, metrics.reserved_bytes);
 	REQUIRE(metrics.mutation_count >= 524288);
 	REQUIRE(metrics.serialized_bytes <= CompactionOptions {}.max_write_batch_bytes);
-	const auto attempts = domain.Metrics().write_attempts;
-	REQUIRE_THROWS_MATCHES(rewrite->Commit(*prepared), std::exception,
-	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("write capacity exceeded")));
+	const auto outcome = rewrite->Commit(*prepared);
+	REQUIRE(outcome.state == CommitState::COMMITTED);
 	REQUIRE_FALSE(domain.NeedsRecovery());
-	REQUIRE(domain.Metrics().write_attempts == attempts);
 	prepared.reset();
-	rewrite->Rollback();
 	rewrite.reset();
 	auto current = domain.CaptureSnapshot();
-	REQUIRE(current->BaseFiles(table, 1, 1).at(0) == original);
+	const auto group = current->Lookup(table, 1, EncodePrimaryKey(int64_t(524287)))->location.row_group_id;
+	REQUIRE(group != 1);
 	REQUIRE(current->RowGroups(table, 1).size() == 1);
-	REQUIRE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(524287)))->location.row_group_id == 1);
-	REQUIRE(current->Read(table, 1, 1, 524287, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 524287);
+	REQUIRE(current->RowGroup(table, 1, group).row_count == 524288);
+	REQUIRE(current->BaseFiles(table, 1, group).at(0).object_id != original.object_id);
+	REQUIRE(current->Read(table, 1, group, 524287, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 524287);
+	REQUIRE(old->BaseFiles(table, 1, 1).at(0) == original);
+	REQUIRE(old->Read(table, 1, 1, 524287, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 524287);
+	current.reset();
+	old.reset();
+	domain_owner.reset();
+	StorageDomain reopened(fs, manager, root, 1, options);
+	REQUIRE(reopened.ResolveCommit(outcome.transaction_id).state == CommitState::COMMITTED);
+	const auto restored = reopened.CaptureSnapshot();
+	REQUIRE(restored->RowGroup(table, 1, group).row_count == 524288);
+	for (int64_t key : {0, 262144, 524287}) {
+		const auto row = restored->Lookup(table, 1, EncodePrimaryKey(key))->location;
+		REQUIRE(row.row_group_id == group);
+		REQUIRE(row.ordinal == idx_t(key));
+		REQUIRE(restored->Read(table, 1, group, row.ordinal, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == key);
+	}
 }
 
 TEST_CASE("Bounded original RG compaction selection skips clean groups and freezes the pass end",

@@ -819,15 +819,18 @@ struct DomainCore {
 	}
 	rocksdb::Status Write(PreparedWriteBatch &batch);
 	template <class BEFORE_WRITE>
-	rocksdb::Status Write(PreparedWriteBatch &batch, BEFORE_WRITE before_write);
+	rocksdb::Status Write(PreparedWriteBatch &batch, BEFORE_WRITE before_write, bool maintenance = false);
 	rocksdb::Status Write(rocksdb::WriteBatch &batch) {
 		return Write(batch, [] {});
 	}
 	template <class BEFORE_WRITE>
-	rocksdb::Status Write(rocksdb::WriteBatch &batch, BEFORE_WRITE before_write, uint64_t payload_bytes = 0) {
+	rocksdb::Status Write(rocksdb::WriteBatch &batch, BEFORE_WRITE before_write, uint64_t payload_bytes = 0,
+	                      bool maintenance = false) {
 		Require(!options.read_only, "Read-only Rocks storage cannot write");
 		Require(!recovery, "Storage domain requires recovery");
-		auto admitted = native_resources->TryAdmitWriteBatch(batch, payload_bytes);
+		auto admitted = native_resources->TryAdmitWriteBatch(batch, payload_bytes,
+		                                                     maintenance ? migration::NativeWriteKind::Maintenance
+		                                                                 : migration::NativeWriteKind::Ordinary);
 		if (!admitted.ok()) {
 			if (admitted.error().code == migration::ErrorCode::kBackpressure) {
 				throw TransactionException("Rocks native resource backpressure: %s", admitted.error().message);

@@ -24,6 +24,7 @@ bool CleanReclaimEnabled();
 inline constexpr bool kShareNativeTableFactory = true;
 // Exact false restores the original borrowed/default Env and mutable pools.
 inline constexpr bool kUseFixedNodeBackgroundEnv = true;
+enum class NativeWriteKind { Ordinary, Maintenance };
 struct NativeResourceStats {
     std::uint64_t reserved_bytes = 0, cache_usage_bytes = 0,
                   memtable_usage_bytes = 0;
@@ -141,16 +142,17 @@ class NativeResources : public std::enable_shared_from_this<NativeResources> {
         storage_common::WorkspaceMemoryReservation charge_;
         storage_common::WorkspaceMemoryReservation payload_charge_;
     };
-    Result<WriteLease> TryAdmitWriteBatch(const rocksdb::WriteBatch &, std::uint64_t payload_bytes = 0);
-    Result<WriteLease> TryAdmitWrite(std::uint64_t encoded_bytes, std::uint64_t records,
-                                     std::uint64_t payload_bytes = 0);
-    // Advisory only: releases the temporary probe lease before returning.
-    // Every installation still needs exact batch admission; no capacity grant.
-    Result<void> CheckWritePreparation();
-    bool TryAcquireIterator();
-    void ReleaseIterator() {
-        --iterators_;
-    }
+	Result<WriteLease> TryAdmitWriteBatch(const rocksdb::WriteBatch &, std::uint64_t payload_bytes = 0,
+	                                      NativeWriteKind kind = NativeWriteKind::Ordinary);
+	Result<WriteLease> TryAdmitWrite(std::uint64_t encoded_bytes, std::uint64_t records,
+	                                 std::uint64_t payload_bytes = 0, NativeWriteKind kind = NativeWriteKind::Ordinary);
+	// Advisory only: releases the temporary probe lease before returning.
+	// Every installation still needs exact batch admission; no capacity grant.
+	Result<void> CheckWritePreparation();
+	bool TryAcquireIterator();
+	void ReleaseIterator() {
+		--iterators_;
+	}
 
 private:
     explicit NativeResources(storage_common::WorkspaceMemoryReservation reservation, const NativeResourceOptions &,
