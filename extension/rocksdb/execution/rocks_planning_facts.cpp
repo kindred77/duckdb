@@ -4,6 +4,10 @@
 #include "../storage/column_statistics.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/common/error_data.hpp"
+#include "duckdb/common/value_operations/value_operations.hpp"
+#include "duckdb/rocksdb/column_page_synopsis.hpp"
+#include <algorithm>
 #include <set>
 #include <tuple>
 
@@ -51,6 +55,215 @@ void MeasureColumns(Usage &usage, const PlanningColumnFacts &columns) {
 	}
 }
 
+void MeasureLayouts(Usage &usage, const vector<PlanningTabletFacts> &layouts) {
+	if (layouts.size() > 64 || layouts.capacity() > MAX_ALLOCATION / sizeof(PlanningTabletFacts)) {
+		throw OutOfMemoryException("Planning tablet facts exceed retention limits");
+	}
+	usage.Add(layouts.size() * 128, layouts.capacity() * sizeof(PlanningTabletFacts), layouts.size());
+	for (const auto &layout : layouts) {
+		if (layout.base.size() > MAX_ENTRIES || layout.delta.size() > MAX_ENTRIES ||
+		    layout.synopsis.size() > MAX_ENTRIES ||
+		    layout.base.capacity() > MAX_ALLOCATION / sizeof(BaseScanPageLayout) ||
+		    layout.delta.capacity() > MAX_ALLOCATION / sizeof(DeltaScanChunkLayout) ||
+		    layout.synopsis.capacity() > MAX_ALLOCATION / sizeof(ScanSynopsisRange)) {
+			throw OutOfMemoryException("Planning layout arrays exceed retention limits");
+		}
+		usage.Add(layout.base.size() * 24 + layout.delta.size() * 32 + layout.synopsis.size() * 64,
+		          layout.base.capacity() * sizeof(BaseScanPageLayout) +
+		              layout.delta.capacity() * sizeof(DeltaScanChunkLayout) +
+		              layout.synopsis.capacity() * sizeof(ScanSynopsisRange),
+		          layout.base.size() + layout.delta.size() + layout.synopsis.size());
+		for (const auto &range : layout.synopsis) {
+			StoragePhysicalType(range.type);
+			if (range.values) {
+				MeasureValue(usage, range.values->minimum);
+				MeasureValue(usage, range.values->maximum);
+			}
+		}
+	}
+}
+
+auto PageKey(const BaseScanPageLayout &page) {
+	return std::tie(page.group_id, page.column_ordinal, page.page_ordinal);
+}
+auto RangeKey(const ScanSynopsisRange &range) {
+	return std::tie(range.group_id, range.column_ordinal, range.page_ordinal);
+}
+auto LayoutDeltaKey(const DeltaScanChunkLayout &chunk) {
+	return std::tie(chunk.group_id, chunk.column_ordinal, chunk.chunk_ordinal);
+}
+
+void ValidateLayout(const PlanningTabletFacts &layout, const StorageTableDefinition &schema, uint64_t snapshot,
+                    BufferManager &manager) {
+	using domain_detail::Require;
+	Require(layout.delta_page_rows && layout.visible_rows <= layout.row_count && layout.input_bytes <= MAX_PAYLOAD &&
+	            layout.snapshot_sequence == snapshot && (layout.synopsis_complete || layout.synopsis.empty()),
+	        "Invalid archived layout declaration");
+	idx_t at = 0;
+	uint32_t previous_group = 0;
+	uint64_t total = 0, groups = 0, pages = 0;
+	while (at < layout.base.size()) {
+		const auto group = layout.base[at].group_id;
+		Require(group > previous_group && group != UINT32_MAX, "Archived Base groups are not canonical");
+		uint64_t group_rows = 0;
+		const auto start = at;
+		idx_t first_column_end = start;
+		for (idx_t column = 0; column < schema.columns.size(); ++column) {
+			uint64_t rows = 0, ordinal = 0;
+			Require(at < layout.base.size() && layout.base[at].group_id == group &&
+			            layout.base[at].column_ordinal == column,
+			        "Archived Base column is missing");
+			while (at < layout.base.size() && layout.base[at].group_id == group &&
+			       layout.base[at].column_ordinal == column) {
+				const auto &page = layout.base[at++];
+				Require(page.page_ordinal == ordinal++ && page.first_row_ordinal == rows && page.row_count &&
+				            page.encoded_bytes && page.row_count <= UINT32_MAX - rows,
+				        "Invalid archived Base page");
+				if (column) {
+					Require(ordinal <= first_column_end - start, "Archived Base page grids differ");
+					const auto &pk = layout.base[start + ordinal - 1];
+					Require(pk.first_row_ordinal == page.first_row_ordinal && pk.row_count == page.row_count,
+					        "Archived Base page grids differ");
+				}
+				rows += page.row_count;
+			}
+			if (!column) {
+				group_rows = rows;
+				first_column_end = at;
+				pages += ordinal;
+			} else {
+				Require(rows == group_rows && ordinal == first_column_end - start, "Archived Base columns differ");
+			}
+		}
+		Require(group_rows <= UINT64_MAX - total, "Archived Base row count overflow");
+		total += group_rows;
+		++groups;
+		previous_group = group;
+	}
+	Require(total == layout.row_count && groups == layout.group_count && pages == layout.page_count,
+	        "Archived layout totals differ from Base");
+	idx_t base_at = 0;
+	uint32_t delta_group = 0;
+	uint64_t group_rows = 0;
+	for (idx_t i = 0; i < layout.delta.size(); ++i) {
+		const auto &chunk = layout.delta[i];
+		Require((!i || LayoutDeltaKey(layout.delta[i - 1]) < LayoutDeltaKey(chunk)) && chunk.group_id &&
+		            chunk.column_ordinal && chunk.column_ordinal < schema.columns.size() && chunk.encoded_bytes >= 32,
+		        "Invalid or unordered archived Delta chunk");
+		if (delta_group != chunk.group_id) {
+			while (base_at < layout.base.size() && layout.base[base_at].group_id < chunk.group_id) {
+				++base_at;
+			}
+			Require(base_at < layout.base.size() && layout.base[base_at].group_id == chunk.group_id,
+			        "Archived Delta has no Base group");
+			group_rows = 0;
+			for (auto p = base_at;
+			     p < layout.base.size() && layout.base[p].group_id == chunk.group_id && !layout.base[p].column_ordinal;
+			     ++p) {
+				group_rows += layout.base[p].row_count;
+			}
+			delta_group = chunk.group_id;
+		}
+		const auto first = uint64_t(chunk.chunk_ordinal) * layout.delta_page_rows;
+		Require(first < group_rows && chunk.first_row_ordinal == first &&
+		            chunk.covered_rows == MinValue<uint64_t>(layout.delta_page_rows, group_rows - first),
+		        "Archived Delta range differs from Base");
+	}
+	if (!layout.synopsis_complete) {
+		return;
+	}
+	for (idx_t i = 1; i < layout.synopsis.size(); ++i) {
+		Require(RangeKey(layout.synopsis[i - 1]) < RangeKey(layout.synopsis[i]),
+		        "Archived synopsis is unordered or duplicated");
+	}
+	idx_t range_at = 0, page_at = 0;
+	while (page_at < layout.base.size()) {
+		const auto group = layout.base[page_at].group_id;
+		for (idx_t column = 0; column < schema.columns.size(); ++column) {
+			const auto range_start = range_at;
+			uint32_t rows = 0;
+			while (page_at < layout.base.size() && layout.base[page_at].group_id == group &&
+			       layout.base[page_at].column_ordinal == column) {
+				const auto &page = layout.base[page_at++];
+				Require(range_at < layout.synopsis.size(), "Archived page synopsis is missing");
+				const auto &range = layout.synopsis[range_at++];
+				Require(RangeKey(range) == PageKey(page) && range.row_count == page.row_count,
+				        "Archived synopsis page differs from Base");
+				rows += page.row_count;
+			}
+			Require(range_at < layout.synopsis.size(), "Archived group synopsis is missing");
+			const auto &whole = layout.synopsis[range_at++];
+			Require(whole.group_id == group && whole.column_ordinal == column && whole.page_ordinal == UINT32_MAX &&
+			            whole.row_count == rows,
+			        "Archived group synopsis differs from Base");
+			for (idx_t i = range_start; i < range_at; ++i) {
+				const auto &range = layout.synopsis[i];
+				const auto &definition = schema.columns[column];
+				Require(range.type.EqualsIncludingCollation(definition.type) && range.nullable == definition.nullable,
+				        "Archived synopsis schema differs");
+				if (!range.values) {
+					continue;
+				}
+				const auto &values = *range.values;
+				Require(bool(values.minimum) == bool(values.maximum) && (values.minimum || values.has_null) &&
+				            (!values.has_null || definition.nullable),
+				        "Invalid archived synopsis values");
+				for (const auto *endpoint : {&values.minimum, &values.maximum}) {
+					Require(!*endpoint || ((*endpoint)->type().EqualsIncludingCollation(definition.type) &&
+					                       !(*endpoint)->IsNull()),
+					        "Archived synopsis endpoint type differs");
+				}
+				synopsis::ColumnSynopsis summary;
+				summary.group = group;
+				summary.column = uint32_t(column);
+				summary.page = range.page_ordinal;
+				summary.rows = range.row_count;
+				summary.has_null = values.has_null;
+				summary.has_non_null = values.minimum.has_value();
+				summary.minimum = values.minimum;
+				summary.maximum = values.maximum;
+				const auto encoded = synopsis::Encode(definition, summary, manager.GetBufferAllocator());
+				synopsis::Decode(definition, encoded, group, uint32_t(column), range.page_ordinal, range.row_count,
+				                 manager.GetBufferAllocator());
+				if (i + 1 < range_at && whole.values) {
+					Require(bool(whole.values->minimum) == bool(whole.values->maximum),
+					        "Archived group synopsis bounds are incomplete");
+					Require((!values.has_null || whole.values->has_null) && (!values.minimum || whole.values->minimum),
+					        "Archived group synopsis does not cover page");
+					if (values.minimum) {
+						Require(ValueOperations::LessThanEquals(*whole.values->minimum, *values.minimum) &&
+						            ValueOperations::LessThanEquals(*values.maximum, *whole.values->maximum),
+						        "Archived group bounds do not cover page");
+					}
+				}
+			}
+		}
+	}
+	Require(range_at == layout.synopsis.size(), "Archived synopsis has extra ranges");
+}
+
+vector<uint32_t> CaptureBatchRows(const StorageTableDefinition &table, const StorageOptions &options) {
+	vector<uint32_t> columns;
+	columns.reserve(table.columns.size());
+	for (const auto &column : table.columns) {
+		columns.push_back(column.column_id);
+	}
+	vector<uint32_t> rows(table.columns.size() + 1, 0);
+	for (idx_t count = 0; count < rows.size(); ++count) {
+		try {
+			rows[count] = uint32_t(MinValue<idx_t>(
+			    STANDARD_VECTOR_SIZE,
+			    StorageReadRowCapacity(options, table, std::span<const uint32_t>(columns.data(), count), false)));
+		} catch (const std::exception &error) {
+			if (ErrorData(error).Type() != ExceptionType::INVALID_INPUT) {
+				throw;
+			}
+			break;
+		}
+	}
+	return rows;
+}
+
 void MeasureRecord(Usage &usage, const PlanningSourceRecord &record) {
 	const auto &definition = record.table.definition;
 	if (definition.columns.size() > MAX_ENTRIES || definition.tablets.size() > MAX_ENTRIES ||
@@ -68,8 +281,17 @@ void MeasureRecord(Usage &usage, const PlanningSourceRecord &record) {
 	          record.identity.database_id.capacity() + 1 + definition.columns.capacity() * sizeof(StorageColumn) +
 	              definition.tablets.capacity() * sizeof(TabletId) + 128,
 	          1 + definition.columns.size() + definition.tablets.size());
+	if (record.read_batch_rows.size() > MAX_ENTRIES ||
+	    record.read_batch_rows.capacity() > MAX_ALLOCATION / sizeof(uint32_t)) {
+		throw OutOfMemoryException("Planning batch policy exceeds retention limits");
+	}
+	usage.Add(record.read_batch_rows.size() * sizeof(uint32_t), record.read_batch_rows.capacity() * sizeof(uint32_t),
+	          record.read_batch_rows.size());
 	if (record.columns) {
 		MeasureColumns(usage, *record.columns);
+	}
+	if (record.layouts) {
+		MeasureLayouts(usage, *record.layouts);
 	}
 }
 
@@ -115,8 +337,36 @@ void Validate(const PlanningSourceRecord &record, BufferManager &manager) {
 	            record.table.write_version <= record.identity.descriptor.commit_version,
 	        "Invalid planning source identity");
 	ValidateDefinition(record.table.definition);
+	Require(record.read_batch_rows.size() == record.table.definition.columns.size() + 1,
+	        "Archived source batch policy is missing");
+	uint32_t previous = STANDARD_VECTOR_SIZE;
+	for (auto rows : record.read_batch_rows) {
+		Require(rows <= previous, "Invalid archived source batch capacity");
+		previous = rows;
+	}
 	Require(record.cardinality_captured || !record.visible_rows, "Uncaptured planning cardinality contains a value");
 	Require(record.columns_captured || !record.columns, "Uncaptured planning columns contain values");
+	Require(record.layouts_captured || !record.layouts, "Uncaptured planning layout contains values");
+	if (record.layouts) {
+		Require(record.layouts->size() == record.table.definition.tablets.size(),
+		        "Archived tablet layout count differs");
+		uint64_t visible = 0;
+		for (idx_t i = 0; i < record.layouts->size(); ++i) {
+			const auto &layout = (*record.layouts)[i];
+			Require(layout.tablet == record.table.definition.tablets[i] &&
+			            (!layout.synopsis_complete || record.storage_filtering),
+			        "Archived layout tablet or policy differs");
+			ValidateLayout(layout, record.table.definition, record.identity.native_sequence, manager);
+			Require(layout.visible_rows <= UINT64_MAX - visible, "Archived visible row overflow");
+			visible += layout.visible_rows;
+		}
+		Require(!record.visible_rows || *record.visible_rows == visible, "Archived cardinality differs from layouts");
+		if (record.columns) {
+			Require(record.layouts->size() == 1 &&
+			            record.columns->publication_revision == record.layouts->front().publication_revision,
+			        "Archived column statistics publication differs from layout");
+		}
+	}
 	if (record.columns) {
 		const auto &input = *record.columns;
 		Require(record.table.definition.tablets.size() == 1 &&
@@ -196,7 +446,8 @@ PlanningFactsMode PlanningFactsState::Mode() const {
 }
 
 std::optional<idx_t> PlanningFactsState::BindSource(StorageSourceIdentity identity, ObjectId schema,
-                                                    StorageTableInfo table, bool filtering) {
+                                                    StorageTableInfo table, bool filtering,
+                                                    const StorageOptions &options) {
 	std::lock_guard<std::mutex> guard(lock);
 	state->started = true;
 	if (state->mode == PlanningFactsMode::Live) {
@@ -207,6 +458,27 @@ std::optional<idx_t> PlanningFactsState::BindSource(StorageSourceIdentity identi
 	input.schema_id = schema;
 	input.table = std::move(table);
 	input.storage_filtering = filtering;
+	std::optional<StorageReservation> preparation;
+	try {
+		if (input.table.definition.columns.size() >= MAX_ENTRIES) {
+			throw OutOfMemoryException("Planning batch policy column limit");
+		}
+		preparation.emplace(BufferManager::GetBufferManager(*state->owner),
+		                    (input.table.definition.columns.size() * 2 + 1) * sizeof(uint32_t) + 256);
+		input.read_batch_rows = CaptureBatchRows(input.table.definition, options);
+	} catch (const std::bad_alloc &) {
+		if (state->mode == PlanningFactsMode::Archive) {
+			throw;
+		}
+		state->complete = false;
+		return std::nullopt;
+	} catch (const OutOfMemoryException &) {
+		if (state->mode == PlanningFactsMode::Archive) {
+			throw;
+		}
+		state->complete = false;
+		return std::nullopt;
+	}
 	const auto found = state->index.find(input);
 	if (found != state->index.end()) {
 		const auto &record = state->records[*found];
@@ -214,6 +486,9 @@ std::optional<idx_t> PlanningFactsState::BindSource(StorageSourceIdentity identi
 		    input.table.schema_version != record.table.schema_version ||
 		    input.table.write_version != record.table.write_version) {
 			throw InvalidInputException("Archived source schema differs from current binding");
+		}
+		if (input.read_batch_rows != record.read_batch_rows) {
+			throw InvalidInputException("Archived source batch capacity differs from current binding");
 		}
 		if (state->mode == PlanningFactsMode::Capture && filtering != record.storage_filtering) {
 			throw InvalidInputException("Source policy changed during facts capture");
@@ -272,6 +547,11 @@ void PlanningFactsState::MissingPrivateSource() {
 bool PlanningFactsState::Filtering(idx_t source) const {
 	std::lock_guard<std::mutex> guard(lock);
 	return state->records.at(source).storage_filtering;
+}
+
+idx_t PlanningFactsState::BatchRows(idx_t source, idx_t columns) const {
+	std::lock_guard<std::mutex> guard(lock);
+	return state->records.at(source).read_batch_rows.at(columns);
 }
 
 std::optional<idx_t> PlanningFactsState::Rows(idx_t source, const std::function<std::optional<idx_t>()> &observe) {
@@ -352,14 +632,113 @@ PlanningFactsState::Columns(idx_t source, const std::function<std::optional<Anal
 	                           columns.values};
 }
 
-void PlanningFactsState::RequireLayout() {
+std::optional<vector<TabletStats>>
+PlanningFactsState::Layouts(idx_t source, const std::function<std::optional<vector<TabletStats>>()> &observe,
+                            const shared_ptr<PlanningFactsState> &owner) {
 	std::lock_guard<std::mutex> guard(lock);
+	auto &record = state->records.at(source);
+	if (!record.layouts_captured) {
+		if (state->mode == PlanningFactsMode::Archive) {
+			throw InvalidInputException("Missing archived scan layout request");
+		}
+		++state->live;
+		auto value = observe();
+		if (value) {
+			try {
+				Usage estimate = state->usage;
+				estimate.Add(value->size() * 128, value->size() * sizeof(PlanningTabletFacts), value->size());
+				for (const auto &stats : *value) {
+					const auto base = stats.base_layout->pages;
+					const auto delta = stats.delta_layout->chunks;
+					const auto ranges =
+					    stats.synopsis_layout ? stats.synopsis_layout->ranges : std::span<const ScanSynopsisRange>();
+					estimate.Add(base.size() * 24 + delta.size() * 32 + ranges.size() * 64,
+					             base.size() * sizeof(BaseScanPageLayout) +
+					                 delta.size() * sizeof(DeltaScanChunkLayout) +
+					                 ranges.size() * sizeof(ScanSynopsisRange),
+					             base.size() + delta.size() + ranges.size());
+					for (const auto &range : ranges) {
+						if (range.values) {
+							MeasureValue(estimate, range.values->minimum);
+							MeasureValue(estimate, range.values->maximum);
+						}
+					}
+				}
+				state->memory.Resize(estimate.allocation);
+				vector<PlanningTabletFacts> layouts;
+				layouts.reserve(value->size());
+				for (idx_t i = 0; i < value->size(); ++i) {
+					const auto &stats = (*value)[i];
+					PlanningTabletFacts layout;
+					layout.tablet = record.table.definition.tablets[i];
+					layout.group_count = stats.group_count;
+					layout.page_count = stats.page_count;
+					layout.row_count = stats.row_count;
+					layout.page_bytes = stats.page_bytes;
+					layout.visible_rows = *stats.visible_row_count;
+					layout.input_bytes = stats.input_bytes;
+					layout.publication_revision = stats.base_layout->publication_revision;
+					layout.delta_page_rows = stats.base_layout->delta_page_rows;
+					layout.snapshot_sequence = record.identity.native_sequence;
+					layout.base.assign(stats.base_layout->pages.begin(), stats.base_layout->pages.end());
+					layout.delta.assign(stats.delta_layout->chunks.begin(), stats.delta_layout->chunks.end());
+					std::sort(layout.base.begin(), layout.base.end(),
+					          [](const auto &a, const auto &b) { return PageKey(a) < PageKey(b); });
+					std::sort(layout.delta.begin(), layout.delta.end(),
+					          [](const auto &a, const auto &b) { return LayoutDeltaKey(a) < LayoutDeltaKey(b); });
+					if (stats.synopsis_layout) {
+						layout.synopsis_complete = true;
+						layout.synopsis.assign(stats.synopsis_layout->ranges.begin(),
+						                       stats.synopsis_layout->ranges.end());
+						std::sort(layout.synopsis.begin(), layout.synopsis.end(),
+						          [](const auto &a, const auto &b) { return RangeKey(a) < RangeKey(b); });
+					}
+					ValidateLayout(layout, record.table.definition, record.identity.native_sequence,
+					               BufferManager::GetBufferManager(*state->owner));
+					layouts.push_back(std::move(layout));
+				}
+				Usage actual = state->usage;
+				MeasureLayouts(actual, layouts);
+				state->memory.Resize(actual.allocation);
+				record.layouts = std::move(layouts);
+				state->usage = actual;
+			} catch (const std::bad_alloc &) {
+				state->complete = false;
+				return value;
+			} catch (const OutOfMemoryException &) {
+				state->complete = false;
+				return value;
+			}
+		}
+		record.layouts_captured = true;
+	}
 	if (state->mode == PlanningFactsMode::Archive) {
-		throw InvalidInputException("Missing archived scan layout request");
+		++state->hits;
 	}
-	if (state->mode == PlanningFactsMode::Capture) {
-		state->complete = false;
+	if (!record.layouts) {
+		return std::nullopt;
 	}
+	vector<TabletStats> result;
+	result.reserve(record.layouts->size());
+	auto retained = std::make_shared<shared_ptr<PlanningFactsState>>(owner);
+	for (const auto &layout : *record.layouts) {
+		TabletStats stats;
+		stats.group_count = layout.group_count;
+		stats.page_count = layout.page_count;
+		stats.row_count = layout.row_count;
+		stats.page_bytes = layout.page_bytes;
+		stats.visible_row_count = layout.visible_rows;
+		stats.input_bytes = layout.input_bytes;
+		stats.base_layout = BaseScanLayout {layout.publication_revision, layout.delta_page_rows, retained, layout.base};
+		stats.delta_layout =
+		    DeltaScanLayout {layout.publication_revision, layout.delta_page_rows, retained, layout.delta};
+		if (layout.synopsis_complete) {
+			stats.synopsis_layout =
+			    ScanSynopsisLayout {layout.publication_revision, layout.snapshot_sequence, retained, layout.synopsis};
+		}
+		result.push_back(std::move(stats));
+	}
+	return result;
 }
 
 PlanningFactsArchive PlanningFactsState::Export() const {
@@ -395,6 +774,7 @@ void PlanningFactsState::LoadArchive(const vector<PlanningSourceRecord> &records
 			throw InvalidInputException("Duplicate archived source");
 		}
 	}
+	staged->started = true;
 	state.swap(staged);
 }
 

@@ -18,14 +18,17 @@ public:
 		return RebindQueryInfo::ATTEMPT_TO_REBIND;
 	}
 	std::optional<idx_t> BindSource(StorageSourceIdentity identity, ObjectId schema, StorageTableInfo table,
-	                                bool filtering);
+	                                bool filtering, const StorageOptions &options);
 	void MissingPrivateSource();
 	bool Filtering(idx_t source) const;
+	idx_t BatchRows(idx_t source, idx_t columns) const;
 	std::optional<idx_t> Rows(idx_t source, const std::function<std::optional<idx_t>()> &observe);
 	std::optional<AnalyzedStatistics> Columns(idx_t source,
 	                                          const std::function<std::optional<AnalyzedStatistics>()> &observe,
 	                                          const shared_ptr<PlanningFactsState> &owner);
-	void RequireLayout();
+	std::optional<vector<TabletStats>> Layouts(idx_t source,
+	                                           const std::function<std::optional<vector<TabletStats>>()> &observe,
+	                                           const shared_ptr<PlanningFactsState> &owner);
 	PlanningFactsArchive Export() const;
 	void LoadArchive(const vector<PlanningSourceRecord> &records);
 	bool Complete() const;

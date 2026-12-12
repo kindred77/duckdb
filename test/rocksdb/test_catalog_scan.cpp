@@ -3922,10 +3922,19 @@ TEST_CASE("Planning facts capture and archive feed real SQL statistics without l
 		REQUIRE(replay.LiveObservations() == 0);
 	}
 	Execute(connection, "SET debug_enable_cbo=true");
+	PlanningFactsArchive work_archive;
 	{
 		PlanningFactsScope capture(*connection.context, PlanningFactsMode::Capture);
 		select();
-		REQUIRE_FALSE(capture.Complete());
+		REQUIRE(capture.Complete());
+		work_archive = capture.Export();
+	}
+	{
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		replay.LoadArchive(work_archive);
+		select();
+		REQUIRE(replay.LiveObservations() == 0);
+		REQUIRE(replay.ArchiveHits() > 0);
 	}
 	{
 		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
@@ -3995,5 +4004,346 @@ TEST_CASE("Planning archive owns available analyzed column facts and validates i
 		REQUIRE(RunQuery(connection, query)->RowCount() == 2);
 		REQUIRE(replay.LiveObservations() == 0);
 		REQUIRE(replay.ArchiveHits() > 0);
+	}
+}
+
+TEST_CASE("Archived raw layouts drive ordinary and staged work over Base Delta and persistent deletes",
+          "[rocks_planning_layout_work]") {
+	RocksSqlPolicyEnvironment policy;
+	policy.Set("1");
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB host(nullptr, &config);
+	Connection connection(host);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("archived-layout-work")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY,value BIGINT,text VARCHAR)");
+	Execute(connection, "INSERT INTO rocks.main.t SELECT i,i*10,'payload' FROM range(6000) t(i)");
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &transaction = catalog.TransactionFor(*connection.context);
+	const auto schema = *transaction.Storage().CatalogName(0, "main");
+	const auto table = *transaction.Storage().CatalogName(schema, "t");
+	auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), table);
+	connection.Rollback();
+	{
+		auto domain = catalog.Domain();
+		StorageSnapshot snapshot(*domain);
+		const auto groups = snapshot.RowGroups(table, 1);
+		auto flush = domain->Begin();
+		flush->BeginStatement();
+		flush->StageBaseFlush(table, 1, groups);
+		flush->FinishStatement();
+		REQUIRE(Commit(*flush).state == CommitState::COMMITTED);
+	}
+	Execute(connection, "UPDATE rocks.main.t SET value=777 WHERE id=5999");
+	Execute(connection, "DELETE FROM rocks.main.t WHERE id=0");
+	connection.BeginTransaction();
+	const auto work = [&]() {
+		unique_ptr<FunctionData> binding;
+		auto function = entry->GetScanFunction(*connection.context, binding);
+		function.cardinality(*connection.context, binding.get());
+		auto get =
+		    make_uniq<LogicalGet>(TableIndex(91), BoundTableFunction(function), binding->Copy(),
+		                          vector<LogicalType> {LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::VARCHAR},
+		                          vector<Identifier> {Identifier("id"), Identifier("value"), Identifier("text")});
+		get->SetColumnIds({ColumnIndex(0), ColumnIndex(1), ColumnIndex(2)});
+		get->ResolveOperatorTypes();
+		shared_ptr<TableFunctionInfo> cache;
+		auto full = function.get_scan_work(*connection.context, *get, cache);
+		REQUIRE(full);
+		vector<unique_ptr<Expression>> predicates;
+		predicates.push_back(BoundComparisonExpression::Create(
+		    ExpressionType::COMPARE_GREATERTHANOREQUALTO,
+		    make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, ColumnBinding(TableIndex(91), ProjectionIndex(1))),
+		    make_uniq<BoundConstantExpression>(Value::BIGINT(59980))));
+		function.pushdown_complex_filter(*connection.context, *get, get->bind_data.get(), predicates);
+		get->table_filters.PushFilter(
+		    ProjectionIndex(1), ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHANOREQUALTO,
+		                                                                 Value::BIGINT(59980)));
+		auto filtered = function.get_scan_work(*connection.context, *get, cache);
+		REQUIRE(filtered);
+		get->projection_ids = {ProjectionIndex(0), ProjectionIndex(2)};
+		auto staged = function.get_staged_scan(*connection.context, *get, cache);
+		REQUIRE(staged);
+		REQUIRE(full->delta_bytes > 0);
+		REQUIRE(filtered->synopsis_gets > 0);
+		REQUIRE(filtered->base_bytes < full->base_bytes);
+		return vector<TableScanWork> {*full, *filtered, staged->work};
+	};
+	PlanningFactsArchive archive;
+	vector<TableScanWork> captured;
+	{
+		PlanningFactsScope capture(*connection.context, PlanningFactsMode::Capture);
+		captured = work();
+		REQUIRE(capture.Complete());
+		archive = capture.Export();
+		REQUIRE(archive.Records().size() == 1);
+		const auto &record = archive.Records()[0];
+		REQUIRE(record.layouts_captured);
+		REQUIRE(record.layouts->size() == 1);
+		const auto &layout = record.layouts->front();
+		REQUIRE(layout.row_count == 6000);
+		REQUIRE(layout.visible_rows == 5999);
+		REQUIRE(layout.base.size() > 3);
+		REQUIRE_FALSE(layout.delta.empty());
+		REQUIRE(layout.synopsis_complete);
+		REQUIRE_FALSE(layout.synopsis.empty());
+	}
+	policy.Set("0");
+	{
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		replay.LoadArchive(archive);
+		const auto replayed = work();
+		REQUIRE(replay.LiveObservations() == 0);
+		REQUIRE(replay.ArchiveHits() > 0);
+		for (idx_t i = 0; i < captured.size(); ++i) {
+			REQUIRE(replayed[i].base_gets == captured[i].base_gets);
+			REQUIRE(replayed[i].base_bytes == captured[i].base_bytes);
+			REQUIRE(replayed[i].delta_gets == captured[i].delta_gets);
+			REQUIRE(replayed[i].delta_bytes == captured[i].delta_bytes);
+			REQUIRE(replayed[i].synopsis_gets == captured[i].synopsis_gets);
+			REQUIRE(replayed[i].storage_predicate_evaluations == captured[i].storage_predicate_evaluations);
+			REQUIRE(replayed[i].native_filter_rows == captured[i].native_filter_rows);
+			REQUIRE(replayed[i].candidate_batches == captured[i].candidate_batches);
+			REQUIRE(replayed[i].selection_rows == captured[i].selection_rows);
+		}
+	}
+	{
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		for (idx_t mutation = 0; mutation < 16; ++mutation) {
+			auto invalid = archive.Records();
+			auto &layout = invalid[0].layouts->front();
+			switch (mutation) {
+			case 0:
+				std::swap(layout.base[0], layout.base[1]);
+				break;
+			case 1:
+				layout.base.push_back(layout.base.back());
+				break;
+			case 2:
+				++layout.base[0].row_count;
+				break;
+			case 3:
+				++layout.delta[0].first_row_ordinal;
+				break;
+			case 4:
+				std::swap(layout.synopsis[0], layout.synopsis[1]);
+				break;
+			case 5:
+				layout.synopsis.pop_back();
+				break;
+			case 6:
+				++layout.snapshot_sequence;
+				break;
+			case 7:
+				layout.visible_rows = 6001;
+				break;
+			case 8:
+				layout.base.resize(65537);
+				break;
+			case 9:
+			case 10:
+			case 11: {
+				auto whole = std::find_if(layout.synopsis.begin(), layout.synopsis.end(), [](const auto &range) {
+					return !range.column_ordinal && range.page_ordinal == UINT32_MAX;
+				});
+				REQUIRE(whole != layout.synopsis.end());
+				if (mutation == 9) {
+					whole->values->maximum.reset();
+				}
+				if (mutation == 10) {
+					whole->values->maximum = Value("bad");
+				}
+				if (mutation == 11) {
+					whole->values->minimum = Value::BIGINT(1);
+				}
+				break;
+			}
+			case 12:
+				++layout.tablet;
+				break;
+			case 13:
+				layout.delta.push_back(layout.delta[0]);
+				break;
+			case 14:
+				layout.input_bytes = (16ULL << 20) + 1;
+				break;
+			case 15:
+				layout.delta_page_rows = 0;
+				break;
+			}
+			REQUIRE_THROWS(replay.LoadArchive(invalid));
+		}
+		replay.LoadArchive(archive);
+		REQUIRE_THROWS(replay.LoadArchive(archive));
+		work();
+		REQUIRE(replay.LiveObservations() == 0);
+	}
+	{
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		auto unknown = archive.Records();
+		unknown[0].layouts.reset();
+		replay.LoadArchive(unknown);
+		unique_ptr<FunctionData> binding;
+		auto function = entry->GetScanFunction(*connection.context, binding);
+		LogicalGet get(TableIndex(92), BoundTableFunction(function), binding->Copy(), {LogicalType::BIGINT},
+		               {Identifier("id")});
+		get.SetColumnIds({ColumnIndex(0)});
+		shared_ptr<TableFunctionInfo> cache;
+		REQUIRE_FALSE(function.get_scan_work(*connection.context, get, cache));
+		REQUIRE(replay.LiveObservations() == 0);
+	}
+	{
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		auto changed = archive.Records();
+		++changed[0].layouts->front().publication_revision;
+		replay.LoadArchive(changed);
+		REQUIRE_THROWS(work());
+		REQUIRE(replay.LiveObservations() == 0);
+	}
+	connection.Rollback();
+	Execute(connection, "SET debug_enable_cbo=true");
+	const auto sql = "SELECT id,text FROM rocks.main.t WHERE value>=59980 ORDER BY id";
+	const auto verify = [&]() {
+		auto result = RunQuery(connection, sql);
+		REQUIRE(result->RowCount() == 1);
+		REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 5998);
+		REQUIRE(StringValue::Get(result->Collection().GetValue(1, 0)) == "payload");
+	};
+	PlanningFactsArchive sql_archive;
+	policy.Set("1");
+	{
+		PlanningFactsScope capture(*connection.context, PlanningFactsMode::Capture);
+		verify();
+		REQUIRE(capture.Complete());
+		sql_archive = capture.Export();
+		REQUIRE(sql_archive.Records()[0].layouts_captured);
+	}
+	policy.Set("0");
+	{
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		replay.LoadArchive(sql_archive);
+		verify();
+		REQUIRE(replay.LiveObservations() == 0);
+		REQUIRE(replay.ArchiveHits() > 0);
+	}
+}
+
+TEST_CASE("Archived scan facts reject changed native read batch capacity after reopen",
+          "[rocks_planning_batch_proof]") {
+	struct BatchInfo : StorageExtensionInfo {
+		uint32_t rows = 1024;
+		idx_t metadata_bytes = 4ULL << 20;
+	};
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB host(nullptr, &config);
+	Connection connection(host);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	auto info = make_shared_ptr<BatchInfo>();
+	auto extension = CreateRocksStorageExtension();
+	extension->storage_info = info;
+	extension->attach = [](optional_ptr<StorageExtensionInfo> state, ClientContext &context, AttachedDatabase &attached,
+	                       const string &, AttachInfo &attach, AttachOptions &) -> unique_ptr<Catalog> {
+		auto &manager = BufferManager::GetBufferManager(*context.db);
+		rocks_storage::StorageOptions options;
+		options.base.max_read_rows = static_cast<BatchInfo &>(*state).rows;
+		options.max_metadata_bytes = static_cast<BatchInfo &>(*state).metadata_bytes;
+		NativeDeltaOptions backend;
+		backend.native_resources = domain_detail::CreateHostNativeResources(manager);
+		auto domain = make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*context.db), manager, attach.path, 1,
+		                                             options, backend);
+		return make_uniq<RocksCatalog>(attached, std::move(domain), attach.path);
+	};
+	StorageExtension::Register(DBConfig::GetConfig(*host.instance), "rocks_batch_proof", extension);
+	const auto path = TestCreatePath("planning-batch-proof");
+	const auto attach = [&] {
+		Execute(connection, "ATTACH " + SQLString::ToString(path) + " AS rocks (TYPE rocks_batch_proof)");
+	};
+	attach();
+	Execute(connection, "SET debug_enable_cbo=true");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY,value BIGINT)");
+	Execute(connection, "INSERT INTO rocks.main.t SELECT i,i*10 FROM range(6000) t(i)");
+	const auto query = "SELECT id,value FROM rocks.main.t WHERE value>=59980 ORDER BY id";
+	PlanningFactsArchive archive;
+	{
+		PlanningFactsScope capture(*connection.context, PlanningFactsMode::Capture);
+		REQUIRE(RunQuery(connection, query)->RowCount() == 2);
+		REQUIRE(capture.Complete());
+		archive = capture.Export();
+	}
+	REQUIRE(archive.Records()[0].read_batch_rows == vector<uint32_t> {1024, 1024, 1024});
+	{
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		for (idx_t mutation = 0; mutation < 5; ++mutation) {
+			auto invalid = archive.Records();
+			auto &batch = invalid[0].read_batch_rows;
+			switch (mutation) {
+			case 0:
+				batch.clear();
+				break;
+			case 1:
+				batch.pop_back();
+				break;
+			case 2:
+				batch[0] = STANDARD_VECTOR_SIZE + 1;
+				break;
+			case 3:
+				batch.back() = STANDARD_VECTOR_SIZE;
+				break;
+			case 4:
+				batch.resize(65537);
+				break;
+			}
+			REQUIRE_THROWS(replay.LoadArchive(invalid));
+		}
+		replay.LoadArchive(archive);
+		REQUIRE(RunQuery(connection, query)->RowCount() == 2);
+		REQUIRE(replay.LiveObservations() == 0);
+	}
+	const auto identity = archive.Records()[0].identity;
+	Execute(connection, "DETACH rocks");
+	info->rows = 512;
+	attach();
+	connection.BeginTransaction();
+	{
+		auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+		StorageSnapshot snapshot(*catalog.Domain());
+		REQUIRE(snapshot.GetSourceIdentity() == identity);
+	}
+	connection.Rollback();
+	{
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		replay.LoadArchive(archive);
+		auto result = connection.Query(query);
+		REQUIRE(result->HasError());
+		REQUIRE(result->GetError().find("batch") != string::npos);
+		REQUIRE(replay.LiveObservations() == 0);
+	}
+	Execute(connection, "DETACH rocks");
+	info->rows = 1024;
+	info->metadata_bytes = 8ULL << 20;
+	attach();
+	{
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		replay.LoadArchive(archive);
+		auto result = RunQuery(connection, query);
+		REQUIRE(result->RowCount() == 2);
+		REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 5998);
+		auto parameter = connection.Prepare("SELECT id,value FROM rocks.main.t WHERE value>=? ORDER BY id");
+		REQUIRE_FALSE(parameter->HasError());
+		auto changed = parameter->Execute(Value::BIGINT(59970));
+		REQUIRE_FALSE(changed->HasError());
+		REQUIRE(changed->RowCount() == 3);
+		REQUIRE(changed->Collection().GetValue(0, 0).GetValue<int64_t>() == 5997);
+		auto cte = RunQuery(connection, "WITH q AS MATERIALIZED (SELECT id,value FROM rocks.main.t) SELECT id,value "
+		                                "FROM q WHERE value>=59980 ORDER BY id");
+		REQUIRE(cte->RowCount() == 2);
+		REQUIRE(cte->Collection().GetValue(0, 0).GetValue<int64_t>() == 5998);
+		REQUIRE(replay.LiveObservations() == 0);
 	}
 }

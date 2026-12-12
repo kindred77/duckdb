@@ -14,16 +14,31 @@ struct PlanningColumnFacts {
 	vector<ColumnStatistics> values;
 };
 
+struct PlanningTabletFacts {
+	TabletId tablet = 0;
+	uint64_t group_count = 0, page_count = 0, row_count = 0, page_bytes = 0, visible_rows = 0, input_bytes = 0;
+	uint64_t publication_revision = 0, snapshot_sequence = 0;
+	uint32_t delta_page_rows = 0;
+	bool synopsis_complete = false;
+	vector<BaseScanPageLayout> base;
+	vector<DeltaScanChunkLayout> delta;
+	vector<ScanSynopsisRange> synopsis;
+};
+
 struct PlanningSourceRecord {
 	uint32_t protocol_version = 2;
 	StorageSourceIdentity identity {};
 	ObjectId schema_id = 0;
 	StorageTableInfo table {};
 	bool storage_filtering = false;
+	// Capacity indexed by the number of distinct projected source columns.
+	vector<uint32_t> read_batch_rows;
 	bool cardinality_captured = false;
 	std::optional<uint64_t> visible_rows;
 	bool columns_captured = false;
 	std::optional<PlanningColumnFacts> columns;
+	bool layouts_captured = false;
+	std::optional<vector<PlanningTabletFacts>> layouts;
 };
 
 class PlanningFactsArchive {
