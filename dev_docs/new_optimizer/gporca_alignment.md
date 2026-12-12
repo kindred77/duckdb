@@ -1,5 +1,8 @@
 # GPORCA 核心框架对齐与优先级
 
+> [规则完成检查前移](gporca_alignment_a6_dispatch_precheck.md)已独立验证：精确读集检查先于变换Job创建，列生命周期使用静态根适用性，动态Promise/局部额度路径保留。含待完成Join统计的闭包792654→758336，原预算及完整A5/A6仍开放。
+
+
 > [只读过滤片段生命周期](gporca_alignment_a6_property_fragment_lifetime.md)已独立验收：跨Memo版本复用冻结读取片段，保留实际孩子类型/collation校验、事实失效及通用候选版本保护。含待完成Join统计的诊断减少58627工作；该组合Q16严格预算和完整Task8–10/A5/A6仍开放。
 
 

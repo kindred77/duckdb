@@ -1,0 +1,20 @@
+import json,re
+from pathlib import Path
+base=Path('.superpowers/sdd/gporca_alignment_a5_a6_plan')
+out=base/'dispatch_precheck_v1'
+before=(base/'job_returns_v1/diagnostic/closure/tests.log').read_text()
+after=(out/'diagnostic/closure/tests.log').read_text()
+def lines(text,prefix): return [line for line in text.splitlines() if line.startswith(prefix)]
+def roots(text):return re.findall(r'ROOT_PLAN .*?\n.*?\nEND_ROOT_PLAN',text,re.S)
+result={name:extract(before)==extract(after) for name,extract in {
+'logical_headers':lambda t:lines(t,'LOGICAL '),
+ 'triggers':lambda t:lines(t,'TRIGGER '),
+ 'costs':lambda t:lines(t,'COST '),
+ 'roots':roots,
+ 'space':lambda t:lines(t,'SPACE '),
+ 'selected':lambda t:t.split('SELECTED\n')[1]}.items()}
+result['before']=lines(before,'WORK ')+lines(before,'TRACE ')
+result['after']=lines(after,'WORK ')+lines(after,'TRACE ')
+(out/'comparison.json').write_text(json.dumps(result,indent=2)+'\n')
+print(json.dumps(result,indent=2))
+assert all(result[n] for n in ['logical_headers','triggers','costs','roots','space','selected'])

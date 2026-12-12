@@ -1,0 +1,196 @@
+{
+  "scope": "Exact completion precheck before transformation-job creation and static native column root applicability; full Tasks8-10 remain open.",
+  "validation": {
+    "focused": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 49 passed, 0 skipped in 8s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "public": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "warnings_as_errors": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "verify_serializer": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "disable_optimizer": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 0s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "verification_projection": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 49s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "verify_column_bindings": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "full_cbo": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 746 passed, 0 skipped in 187s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "distinct": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 22 passed, 1 failed, 0 skipped in 9s"
+      ],
+      "failures": [
+        "sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test"
+      ],
+      "failure_locations": [
+        "test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test:431"
+      ]
+    },
+    "avg": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 0 passed, 1 failed, 0 skipped in 0s"
+      ],
+      "failures": [
+        "sql:test/optimizer/avg_rewrite_profitability.test"
+      ],
+      "failure_locations": [
+        "test/optimizer/avg_rewrite_profitability.test:38"
+      ]
+    }
+  },
+  "diagnostic": {
+    "logical_groups": true,
+    "logical_expressions": true,
+    "cost_dag": true,
+    "trigger_totals": true,
+    "root_plans": true,
+    "selected": true,
+    "space": true,
+    "referenced_binding_bijection": true,
+    "binding_map": {
+      "9": "9",
+      "23": "23",
+      "3": "3",
+      "4": "4",
+      "42": "42",
+      "48": "52",
+      "62": "64",
+      "76": "74",
+      "142": "142",
+      "16": "16",
+      "17": "17",
+      "19": "19",
+      "21": "21",
+      "22": "22",
+      "27": "27",
+      "28": "28",
+      "0": "0",
+      "1": "1",
+      "15": "15",
+      "36": "36",
+      "32": "32",
+      "34": "34",
+      "35": "35",
+      "38": "38",
+      "40": "40",
+      "41": "41",
+      "44": "48",
+      "46": "50",
+      "47": "51",
+      "122": "122",
+      "128": "128",
+      "58": "60",
+      "60": "62",
+      "61": "63",
+      "98": "98",
+      "25": "25",
+      "72": "70",
+      "74": "72",
+      "75": "73",
+      "114": "114",
+      "80": "80",
+      "94": "94",
+      "96": "96",
+      "97": "97",
+      "64": "66",
+      "110": "110",
+      "112": "112",
+      "113": "113",
+      "78": "76",
+      "118": "118",
+      "120": "120",
+      "121": "121",
+      "124": "124",
+      "126": "126",
+      "127": "127",
+      "50": "54",
+      "132": "130",
+      "54": "46",
+      "136": "136",
+      "138": "140",
+      "140": "138",
+      "2": "2"
+    },
+    "work": [
+      [
+        "WORK kind=0 value=46354",
+        "WORK kind=1 value=424639",
+        "WORK kind=2 value=4561",
+        "WORK kind=3 value=198185",
+        "WORK kind=4 value=71334",
+        "WORK kind=5 value=47581",
+        "TRACE root=10 selected=1666 cost=162.991455078125 incumbent=2024.4154854394662 work=792654 outcome=0"
+      ],
+      [
+        "WORK kind=0 value=47213",
+        "WORK kind=1 value=425517",
+        "WORK kind=2 value=4561",
+        "WORK kind=3 value=200044",
+        "WORK kind=4 value=45710",
+        "WORK kind=5 value=35291",
+        "TRACE root=10 selected=1666 cost=162.991455078125 incumbent=2024.4154854394662 work=758336 outcome=0"
+      ]
+    ]
+  },
+  "source_count": 20535,
+  "runtime_count": 10,
+  "original290_preserved": true,
+  "remaining": [
+    "pending Join strict300000 gate: full closure758336",
+    "original DISTINCT431 and AVG38 plan gates",
+    "full Tasks8-10/A5-A6",
+    "clean committed-tree build and final whole-goal review"
+  ]
+}

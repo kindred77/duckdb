@@ -1,0 +1,743 @@
+[
+  {
+    "name": "generate:compressed_materialization_AGGREGATE:execute",
+    "calls": 65,
+    "work": 3813,
+    "kinds": [
+      0,
+      3813,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "generate:compressed_materialization_COMPARISON_JOIN:execute",
+    "calls": 9,
+    "work": 629,
+    "kinds": [
+      0,
+      629,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "generate:compressed_materialization_ORDER_BY:execute",
+    "calls": 2,
+    "work": 105,
+    "kinds": [
+      0,
+      105,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "generate:native_aggregate_statistics:execute",
+    "calls": 104,
+    "work": 9956,
+    "kinds": [
+      0,
+      9956,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "generate:native_common_aggregate:execute",
+    "calls": 145,
+    "work": 16715,
+    "kinds": [
+      0,
+      16715,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "generate:native_distinct_aggregate_stages:execute",
+    "calls": 10,
+    "work": 810,
+    "kinds": [
+      0,
+      810,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "generate:native_filter_output_columns:execute",
+    "calls": 462,
+    "work": 89929,
+    "kinds": [
+      0,
+      89929,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "generate:native_relation_filter_pushdown:execute",
+    "calls": 588,
+    "work": 121903,
+    "kinds": [
+      0,
+      121903,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "generate:native_unused_aggregate:execute",
+    "calls": 145,
+    "work": 20805,
+    "kinds": [
+      0,
+      20805,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "generate:scan_filter_pushdown:execute",
+    "calls": 2,
+    "work": 70,
+    "kinds": [
+      0,
+      70,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "key:BuildApplicationKey:execute",
+    "calls": 9609,
+    "work": 79875,
+    "kinds": [
+      0,
+      0,
+      0,
+      79875,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "key:BuildFilterPropertiesKey:execute",
+    "calls": 588,
+    "work": 4805,
+    "kinds": [
+      0,
+      0,
+      0,
+      4805,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "key:BuildStatisticsKey:execute",
+    "calls": 1149,
+    "work": 51275,
+    "kinds": [
+      0,
+      0,
+      0,
+      51275,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "legal:compressed_materialization_AGGREGATE:execute",
+    "calls": 65,
+    "work": 325,
+    "kinds": [
+      0,
+      325,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "legal:compressed_materialization_COMPARISON_JOIN:execute",
+    "calls": 9,
+    "work": 27,
+    "kinds": [
+      0,
+      27,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "legal:compressed_materialization_ORDER_BY:execute",
+    "calls": 2,
+    "work": 10,
+    "kinds": [
+      0,
+      10,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "legal:native_aggregate_statistics:execute",
+    "calls": 104,
+    "work": 0,
+    "kinds": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "legal:native_common_aggregate:execute",
+    "calls": 145,
+    "work": 600,
+    "kinds": [
+      600,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "legal:native_distinct_aggregate_stages:execute",
+    "calls": 10,
+    "work": 0,
+    "kinds": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "legal:native_filter_output_columns:execute",
+    "calls": 462,
+    "work": 6621,
+    "kinds": [
+      0,
+      6621,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "legal:native_relation_filter_pushdown:execute",
+    "calls": 588,
+    "work": 10402,
+    "kinds": [
+      0,
+      10402,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "legal:native_unused_aggregate:execute",
+    "calls": 145,
+    "work": 600,
+    "kinds": [
+      600,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "legal:scan_filter_pushdown:execute",
+    "calls": 4,
+    "work": 2,
+    "kinds": [
+      0,
+      2,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:compressed_materialization_AGGREGATE:execute",
+    "calls": 503,
+    "work": 36151,
+    "kinds": [
+      2515,
+      4203,
+      90,
+      29343,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:compressed_materialization_COMPARISON_JOIN:execute",
+    "calls": 643,
+    "work": 29865,
+    "kinds": [
+      4501,
+      665,
+      8,
+      24691,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:compressed_materialization_ORDER_BY:execute",
+    "calls": 3,
+    "work": 317,
+    "kinds": [
+      15,
+      117,
+      3,
+      182,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:native_aggregate_functions:promise_false",
+    "calls": 524,
+    "work": 0,
+    "kinds": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:native_aggregate_input_functions:promise_false",
+    "calls": 514,
+    "work": 0,
+    "kinds": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:native_aggregate_range_split:execute",
+    "calls": 473,
+    "work": 9908,
+    "kinds": [
+      9908,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:native_aggregate_statistics:application_complete",
+    "calls": 102,
+    "work": 1126,
+    "kinds": [
+      0,
+      0,
+      0,
+      1126,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:native_aggregate_statistics:execute",
+    "calls": 25,
+    "work": 11686,
+    "kinds": [
+      723,
+      10060,
+      0,
+      903,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:native_aggregate_statistics:promise_false",
+    "calls": 387,
+    "work": 0,
+    "kinds": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:native_common_aggregate:application_complete",
+    "calls": 1357,
+    "work": 7919,
+    "kinds": [
+      0,
+      0,
+      0,
+      7919,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:native_common_aggregate:execute",
+    "calls": 113,
+    "work": 21106,
+    "kinds": [
+      2180,
+      16860,
+      0,
+      2066,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:native_distinct_aggregate_stages:application_complete",
+    "calls": 70,
+    "work": 210,
+    "kinds": [
+      0,
+      0,
+      0,
+      210,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:native_distinct_aggregate_stages:execute",
+    "calls": 10,
+    "work": 980,
+    "kinds": [
+      50,
+      820,
+      40,
+      70,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:native_distinct_aggregate_stages:promise_false",
+    "calls": 444,
+    "work": 0,
+    "kinds": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:native_filter_output_columns:application_complete",
+    "calls": 1806,
+    "work": 15828,
+    "kinds": [
+      0,
+      0,
+      0,
+      15828,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:native_filter_output_columns:execute",
+    "calls": 178,
+    "work": 112558,
+    "kinds": [
+      8474,
+      97012,
+      1320,
+      5752,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:native_filter_output_columns:promise_false",
+    "calls": 2476,
+    "work": 0,
+    "kinds": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:native_join_graph_alternatives:execute",
+    "calls": 296,
+    "work": 1482,
+    "kinds": [
+      1482,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:native_join_graph_alternatives:promise_false",
+    "calls": 350,
+    "work": 0,
+    "kinds": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:native_order_range_split:execute",
+    "calls": 2,
+    "work": 245,
+    "kinds": [
+      245,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:native_relation_filter_pushdown:application_complete",
+    "calls": 4258,
+    "work": 50555,
+    "kinds": [
+      0,
+      0,
+      0,
+      50555,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:native_relation_filter_pushdown:execute",
+    "calls": 220,
+    "work": 152512,
+    "kinds": [
+      6688,
+      132893,
+      1583,
+      11348,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:native_unused_aggregate:application_complete",
+    "calls": 1357,
+    "work": 7836,
+    "kinds": [
+      0,
+      0,
+      0,
+      7836,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:native_unused_aggregate:execute",
+    "calls": 113,
+    "work": 25608,
+    "kinds": [
+      2517,
+      20950,
+      0,
+      2141,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:scan_filter_pushdown:execute",
+    "calls": 1337,
+    "work": 7067,
+    "kinds": [
+      6314,
+      74,
+      1,
+      678,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:single_side_aggregate_pushdown:execute",
+    "calls": 137,
+    "work": 742,
+    "kinds": [
+      742,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "rule:single_side_aggregate_pushdown:promise_false",
+    "calls": 387,
+    "work": 0,
+    "kinds": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "job:ExpressionExplorationJob:execute",
+    "calls": 14508,
+    "work": 91877,
+    "kinds": [
+      0,
+      0,
+      0,
+      30631,
+      61246,
+      0
+    ]
+  },
+  {
+    "name": "job:ExpressionImplementationJob:execute",
+    "calls": 904,
+    "work": 4144,
+    "kinds": [
+      0,
+      0,
+      0,
+      744,
+      3400,
+      0
+    ]
+  },
+  {
+    "name": "job:GroupExplorationJob:execute",
+    "calls": 6188,
+    "work": 10251,
+    "kinds": [
+      0,
+      0,
+      0,
+      4594,
+      5657,
+      0
+    ]
+  },
+  {
+    "name": "job:GroupImplementationJob:execute",
+    "calls": 276,
+    "work": 454,
+    "kinds": [
+      0,
+      0,
+      0,
+      226,
+      228,
+      0
+    ]
+  },
+  {
+    "name": "job:ImplementationTransformationJob:execute",
+    "calls": 226,
+    "work": 2042,
+    "kinds": [
+      0,
+      526,
+      1516,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "job:TransformationJob:execute",
+    "calls": 18085,
+    "work": 493701,
+    "kinds": [
+      46354,
+      283654,
+      3045,
+      160648,
+      0,
+      0
+    ]
+  },
+  {
+    "name": "job:TransformationJob:stale",
+    "calls": 1988,
+    "work": 0,
+    "kinds": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  }
+]

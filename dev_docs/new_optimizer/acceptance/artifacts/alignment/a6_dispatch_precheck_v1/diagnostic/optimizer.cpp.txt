@@ -1,0 +1,594 @@
+#include <iostream>
+#include <iomanip>
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+#include "duckdb/execution/aggregate_plan.hpp"
+#include "duckdb/optimizer/group_by_top_key.hpp"
+#include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
+#include "duckdb/optimizer/cbo/native_rules.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/optimizer_extension.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_cross_product.hpp"
+#include "duckdb/common/unordered_set.hpp"
+#include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/main/config.hpp"
+#include "duckdb/main/settings.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/logical_plan_verifier.hpp"
+#include "duckdb/planner/planner.hpp"
+#include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/operator/logical_explain.hpp"
+#include "duckdb/planner/operator/logical_limit.hpp"
+#include "duckdb/planner/operator/logical_prepare.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/function/table/table_scan.hpp"
+#include "duckdb/common/multi_file/table_function_multi_file.hpp"
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+#include "duckdb/common/enums/output_type.hpp"
+#include "duckdb/common/tree_renderer.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
+
+#include <chrono>
+
+namespace duckdb {
+namespace {
+class NativeCBORun {
+public:
+	NativeCBORun(bool &running, bool &failed) : running(running) {
+		if (running) {
+			failed = true;
+			throw InternalException("CBO optimizer cannot be reentered");
+		}
+		running = true;
+		failed = false;
+	}
+	~NativeCBORun() {
+		running = false;
+	}
+
+private:
+	bool &running;
+};
+
+bool HasOptimizerCallbacks(ClientContext &context) {
+	for (auto &extension : OptimizerExtension::Iterate(context)) {
+		if (extension.pre_optimize_function || extension.optimize_function) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool IsSingletonOuterJoin(const LogicalOperator &op) {
+	if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN || op.children.size() != 2) {
+		return false;
+	}
+	auto &join = op.Cast<LogicalComparisonJoin>();
+	if (join.join_type != JoinType::LEFT || !join.conditions.empty() || !join.expressions.empty() ||
+	    !join.mark_types.empty() || !join.duplicate_eliminated_columns.empty() || join.delim_flipped ||
+	    !join.left_projection_map.empty() || !join.right_projection_map.empty() ||
+	    join.children[1]->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		return false;
+	}
+	auto &aggregate = join.children[1]->Cast<LogicalAggregate>();
+	return aggregate.children.size() == 1 && aggregate.groups.empty() && aggregate.grouping_functions.empty() &&
+	       (aggregate.grouping_sets.empty() ||
+	        (aggregate.grouping_sets.size() == 1 && aggregate.grouping_sets[0].empty()));
+}
+
+void NormalizeSingletonOuterJoins(unique_ptr<LogicalOperator> &plan, SearchBudget &budget) {
+	vector<pair<reference<unique_ptr<LogicalOperator>>, idx_t>> pending;
+	pending.emplace_back(plan, 0);
+	idx_t nodes = 0;
+	while (!pending.empty()) {
+		auto entry = pending.back();
+		pending.pop_back();
+		budget.RecordMandatoryWork();
+		if (entry.second >= 1000 || ++nodes > 100000) {
+			throw InvalidInputException("CBO singleton join preparation traversal limit exceeded");
+		}
+		auto &node = entry.first.get();
+		if (IsSingletonOuterJoin(*node)) {
+			auto replacement =
+			    make_uniq<LogicalCrossProduct>(std::move(node->children[0]), std::move(node->children[1]));
+			replacement->types = std::move(node->types);
+			if (node->has_estimated_cardinality) {
+				replacement->SetEstimatedCardinality(node->estimated_cardinality);
+			}
+			node = std::move(replacement);
+		}
+		for (auto &child : node->children) {
+			pending.emplace_back(child, entry.second + 1);
+		}
+	}
+}
+
+bool CanOptimizeStatement(ClientContext &context, const LogicalOperator &plan, idx_t depth) {
+	context.InterruptCheck();
+	if (depth >= 1000 || HasOptimizerCallbacks(context)) {
+		return false;
+	}
+	if (plan.type == LogicalOperatorType::LOGICAL_PREPARE) {
+		auto &prepare = plan.Cast<LogicalPrepare>();
+		if (plan.children.size() != 1 || !prepare.prepared->properties.bound_all_parameters ||
+		    prepare.prepared->properties.always_require_rebind ||
+		    (!prepare.prepared->properties.read_databases.empty() && Optimizer::ContainsDataSource(plan))) {
+			return false;
+		}
+		return CanOptimizeStatement(context, *plan.children[0], depth + 1);
+	}
+	if (plan.type == LogicalOperatorType::LOGICAL_EXPLAIN) {
+		return plan.children.size() == 1 && CanOptimizeStatement(context, *plan.children[0], depth + 1);
+	}
+	return CostBasedOptimizer::CanOptimize(context, plan, depth);
+}
+
+double NativePlanningMilliseconds(std::chrono::steady_clock::time_point start) {
+	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
+} // namespace
+
+CostBasedOptimizer::CostBasedOptimizer(Binder &binder, ClientContext &context)
+    : CostBasedOptimizer(binder, context, CostBasedOptimizerOptions()) {
+}
+CostBasedOptimizer::CostBasedOptimizer(Binder &binder, ClientContext &context, CostBasedOptimizerOptions options)
+    : binder(binder), context(context), options(std::move(options)) {
+}
+
+bool CostBasedOptimizer::CanOptimize(ClientContext &context, const LogicalOperator &plan, idx_t initial_depth) {
+	context.InterruptCheck();
+	if (HasOptimizerCallbacks(context)) {
+		return false;
+	}
+	vector<NativeTopKeyPair> pairs;
+	if (!GroupByTopKey::DescribeExistingPairs(plan, pairs, [&]() { context.InterruptCheck(); })) {
+		return false;
+	}
+	struct CapabilityNode {
+		reference<const LogicalOperator> op;
+		idx_t depth;
+		optional_idx cte_scope;
+	};
+	vector<CapabilityNode> pending {{plan, initial_depth, {}}};
+	vector<pair<reference<const LogicalMaterializedCTE>, optional_idx>> cte_scopes;
+	unordered_set<TableIndex> cte_producers;
+	idx_t nodes = 0;
+	idx_t expressions = 0;
+	while (!pending.empty()) {
+		context.InterruptCheck();
+		auto entry = pending.back();
+		pending.pop_back();
+		auto &op = entry.op.get();
+		if (entry.depth >= 1000 || ++nodes > 100000) {
+			return false;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_GET) {
+			auto &get = op.Cast<LogicalGet>();
+			if (get.bind_data && !get.function.supports_bind_data_copy &&
+			    !TableScanFunction::SupportsBindDataCopy(get.function) &&
+			    !TableFunctionMultiFileWrapper::SupportsBindDataCopy(get.function, *get.bind_data)) {
+				return false;
+			}
+		}
+		try {
+			NativeOperatorSnapshot::ValidateSupportedOperator(op);
+		} catch (const NotImplementedException &) {
+			return false;
+		}
+		bool supported = IsSingletonOuterJoin(op) ||
+		                 (op.type == LogicalOperatorType::LOGICAL_CTE_REF &&
+		                  NativePhysicalPlanBuilder::IsSupported(op, NativePhysicalImplementation::COLUMN_DATA_SCAN,
+		                                                         op.children.size()));
+		for (auto implementation : {NativePhysicalImplementation::TABLE_SCAN,
+		                            NativePhysicalImplementation::DUMMY_SCAN,
+		                            NativePhysicalImplementation::FILTER,
+		                            NativePhysicalImplementation::PROJECTION,
+		                            NativePhysicalImplementation::HASH_JOIN,
+		                            NativePhysicalImplementation::NESTED_LOOP_JOIN,
+		                            NativePhysicalImplementation::HASH_AGGREGATE,
+		                            NativePhysicalImplementation::UNGROUPED_AGGREGATE,
+		                            NativePhysicalImplementation::ORDER,
+		                            NativePhysicalImplementation::STREAMING_LIMIT,
+		                            NativePhysicalImplementation::TOP_N,
+		                            NativePhysicalImplementation::CROSS_PRODUCT,
+		                            NativePhysicalImplementation::EMPTY_RESULT,
+		                            NativePhysicalImplementation::UNNEST,
+		                            NativePhysicalImplementation::UNION_ALL,
+		                            NativePhysicalImplementation::UNION_DISTINCT,
+		                            NativePhysicalImplementation::EXCEPT_ALL,
+		                            NativePhysicalImplementation::EXCEPT_DISTINCT,
+		                            NativePhysicalImplementation::INTERSECT_ALL,
+		                            NativePhysicalImplementation::INTERSECT_DISTINCT,
+		                            NativePhysicalImplementation::WINDOW,
+		                            NativePhysicalImplementation::SAMPLE,
+		                            NativePhysicalImplementation::SAMPLE_SCAN,
+		                            NativePhysicalImplementation::TOP_KEY_FILTER,
+		                            NativePhysicalImplementation::MATERIALIZED_CTE,
+		                            NativePhysicalImplementation::TABLE_IN_OUT}) {
+			if (NativePhysicalPlanBuilder::IsSupported(op, implementation, op.children.size())) {
+				supported = true;
+				break;
+			}
+		}
+		if (!supported) {
+			return false;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			auto &consumer = op.Cast<LogicalCTERef>();
+			auto scope = entry.cte_scope;
+			while (scope.IsValid() && cte_scopes[scope.GetIndex()].first.get().table_index != consumer.cte_index) {
+				context.InterruptCheck();
+				scope = cte_scopes[scope.GetIndex()].second;
+			}
+			if (!scope.IsValid()) {
+				return false;
+			}
+			auto &producer = cte_scopes[scope.GetIndex()].first.get();
+			if (consumer.chunk_types.size() != producer.column_count) {
+				return false;
+			}
+			auto &types = producer.children[0]->types;
+			for (idx_t i = 0; i < types.size(); i++) {
+				context.InterruptCheck();
+				if (!types[i].EqualsIncludingCollation(consumer.chunk_types[i])) {
+					return false;
+				}
+			}
+		}
+		vector<pair<reference<const Expression>, idx_t>> scalar;
+		LogicalOperatorVisitor::EnumerateExpressions(
+		    op, [&](const unique_ptr<Expression> *expression) { scalar.emplace_back(**expression, 0); });
+		while (!scalar.empty()) {
+			context.InterruptCheck();
+			auto current = scalar.back();
+			scalar.pop_back();
+			auto &expression = current.first.get();
+			if (expression.GetExpressionClass() == ExpressionClass::BOUND_AGGREGATE) {
+				auto &aggregate = expression.Cast<BoundAggregateExpression>();
+				if (aggregate.StateExportMode() != AggregateStateExportMode::STATE_EXPORT &&
+				    aggregate.Function().HasRewriteCallback() &&
+				    aggregate.Function().GetRewritePolicy() == AggregateRewritePolicy::MANDATORY) {
+					return false;
+				}
+			}
+			if (current.second >= 1000 || ++expressions > 100000 ||
+			    expression.GetReturnType().id() == LogicalTypeId::UNKNOWN ||
+			    expression.GetReturnType().id() == LogicalTypeId::INVALID ||
+			    expression.GetExpressionClass() == ExpressionClass::BOUND_SUBQUERY ||
+			    expression.GetExpressionClass() == ExpressionClass::BOUND_REF ||
+			    (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+			     expression.Cast<BoundColumnRefExpression>().Depth())) {
+				return false;
+			}
+			ExpressionIterator::EnumerateChildren(
+			    expression, [&](const Expression &child) { scalar.emplace_back(child, current.second + 1); });
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+			auto &cte = op.Cast<LogicalMaterializedCTE>();
+			if (!cte.table_index.IsValid() || !cte.column_count || !cte_producers.insert(cte.table_index).second ||
+			    (!cte.children[0]->types.empty() && cte.column_count != cte.children[0]->types.size())) {
+				return false;
+			}
+			auto scope = cte_scopes.size();
+			cte_scopes.emplace_back(cte, entry.cte_scope);
+			pending.push_back({*cte.children[1], entry.depth + 1, scope});
+			pending.push_back({*cte.children[0], entry.depth + 1, entry.cte_scope});
+		} else {
+			for (auto &child : op.children) {
+				pending.push_back({*child, entry.depth + 1, entry.cte_scope});
+			}
+		}
+	}
+	return true;
+}
+
+bool CostBasedOptimizer::ShouldOptimize(ClientContext &context, const LogicalOperator &plan) {
+	return Settings::Get<DebugEnableCboSetting>(context) && Settings::Get<EnableOptimizerSetting>(context) &&
+	       !Settings::Get<DebugDisableOptimizerSetting>(context) && CanOptimizeStatement(context, plan, 0);
+}
+
+NativeSelectedPlan CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOperator> plan, idx_t depth) {
+	context.InterruptCheck();
+	if (!plan || depth >= 1000 || !CanOptimizeStatement(context, *plan, depth)) {
+		throw NotImplementedException("CBO statement is outside the registered native capability domain");
+	}
+	if (plan->type != LogicalOperatorType::LOGICAL_EXPLAIN && plan->type != LogicalOperatorType::LOGICAL_PREPARE) {
+		return SelectPlan(std::move(plan));
+	}
+	auto child = std::move(plan->children[0]);
+	auto selected = SelectStatement(std::move(child), depth + 1);
+	plan->children[0] = std::move(selected.logical);
+	if (plan->type == LogicalOperatorType::LOGICAL_EXPLAIN) {
+		auto &explain = plan->Cast<LogicalExplain>();
+		if (explain.explain_type == ExplainType::EXPLAIN_SQL) {
+			EmitSelectedWarnings(selected);
+			selected.logical = explain.CreateSQLResult(context, binder.GenerateTableIndex());
+			selected.recipes = {{{}, NativePhysicalImplementation::COLUMN_DATA_SCAN}};
+			return selected;
+		}
+		explain.logical_plan_opt = explain.children[0]->ToString(context, explain.format);
+		auto renderer = TreeRenderer::CreateRenderer(context, explain.format);
+		if (explain.explain_type == ExplainType::EXPLAIN_STANDARD && (!renderer || !renderer->RendersSinglePlan()) &&
+		    Settings::Get<ExplainOutputSetting>(context) == ExplainOutputType::OPTIMIZED_ONLY) {
+			EmitSelectedWarnings(selected);
+			selected.logical = LogicalExplain::CreateResult(context, binder.GenerateTableIndex(),
+			                                                {{"logical_opt", explain.logical_plan_opt}});
+			selected.recipes = {{{}, NativePhysicalImplementation::COLUMN_DATA_SCAN}};
+			return selected;
+		}
+	}
+	for (auto &recipe : selected.recipes) {
+		recipe.path.insert(recipe.path.begin(), 0);
+	}
+	selected.recipes.insert(selected.recipes.begin(), {{},
+	                                                   plan->type == LogicalOperatorType::LOGICAL_EXPLAIN
+	                                                       ? NativePhysicalImplementation::EXPLAIN
+	                                                       : NativePhysicalImplementation::PREPARE});
+	plan->ResolveOperatorTypes();
+	selected.logical = std::move(plan);
+	CheckCurrent();
+	return selected;
+}
+
+void CostBasedOptimizer::EmitSelectedWarnings(NativeSelectedPlan &selected) {
+	for (idx_t i = 0; i < selected.unordered_offset_warnings; i++) {
+		CheckCurrent();
+		LogicalLimit::WarnUnorderedOffset(context);
+	}
+	selected.unordered_offset_warnings = 0;
+	CheckCurrent();
+}
+
+void CostBasedOptimizer::CheckCurrent() const {
+	context.InterruptCheck();
+	if (failed) {
+		throw InternalException("CBO optimizer failed during a reentrant callback");
+	}
+	if (validate_configuration) {
+		validate_configuration();
+	}
+}
+
+NativeSelectedPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> plan) {
+	const auto start = std::chrono::steady_clock::now();
+	if (!plan) {
+		throw InternalException("CBO optimizer requires a native logical plan");
+	}
+	if (!CanOptimize(context, *plan)) {
+		throw NotImplementedException("CBO input is outside the registered native capability domain");
+	}
+	NativeRulePolicy policy;
+	const bool enabled = Settings::Get<EnableOptimizerSetting>(context);
+	const bool debug_disabled = Settings::Get<DebugDisableOptimizerSetting>(context);
+	policy.enabled = enabled && !debug_disabled;
+	policy.disabled = DBConfig::GetConfig(context).GetDisabledOptimizers();
+	const auto native_memory_limit = BufferManager::GetBufferManager(context).GetMaxMemory();
+	const auto native_threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
+	const auto default_collation = Settings::Get<DefaultCollationSetting>(context);
+	const auto perfect_hash_threshold = Settings::Get<PerfectHtThresholdSetting>(context);
+	validate_configuration = [this, enabled, debug_disabled, policy, native_memory_limit, native_threads,
+	                          default_collation, perfect_hash_threshold]() {
+		if (enabled != Settings::Get<EnableOptimizerSetting>(context) ||
+		    debug_disabled != Settings::Get<DebugDisableOptimizerSetting>(context) ||
+		    policy.disabled != DBConfig::GetConfig(context).GetDisabledOptimizers() ||
+		    native_memory_limit != BufferManager::GetBufferManager(context).GetMaxMemory() ||
+		    native_threads != TaskScheduler::GetScheduler(context).NumberOfThreads() ||
+		    default_collation != Settings::Get<DefaultCollationSetting>(context) ||
+		    perfect_hash_threshold != Settings::Get<PerfectHtThresholdSetting>(context) ||
+		    HasOptimizerCallbacks(context)) {
+			throw InternalException("CBO configuration changed during query planning");
+		}
+	};
+	CheckCurrent();
+	SearchBudget budget(context, options.optional_work_limit);
+	NativeRuleRegistry registry;
+	RegisterNativeRowNumberRules(registry);
+	RegisterNativeAggregateRules(registry);
+	RegisterNativeSetOperationRules(registry);
+	RegisterNativeJoinRules(registry);
+	RegisterNativeTopNRules(registry);
+	RegisterNativeScanRules(registry);
+	RegisterNativeFilterRules(registry);
+	RegisterNativeCompressionRules(registry);
+	RegisterNativePartitionedExecutionRules(registry);
+	auto stages = options.stages ? *options.stages
+	                             : vector<SearchStage> {{SearchStageId(0), vector<RuleId> {},
+	                                                     MinValue<idx_t>(4096, options.optional_work_limit / 8)},
+	                                                    {SearchStageId(1)}};
+	SearchStage::Validate(stages, registry.GetRuleCount(), budget);
+	Optimizer native(binder, context);
+	CTEFilterDependency::Clear(*plan);
+	NormalizeSingletonOuterJoins(plan, budget);
+	if (policy.enabled) {
+		plan = NativeRuleAdapter::NormalizeInput(native, std::move(plan), budget);
+	}
+	Planner::VerifyPlan(context, plan);
+	CheckCurrent();
+	if (!CanOptimize(context, *plan)) {
+		throw NotImplementedException("CBO prepared input is outside the registered native capability domain");
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	NativeStatisticsProvider statistics(context, memo, budget);
+	NativePhysicalCandidateProvider provider(context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto environment = options.environment;
+	environment.resources.memory_limit_bytes =
+	    MinValue(environment.resources.memory_limit_bytes, double(native_memory_limit));
+	environment.resources.max_threads = MinValue(environment.resources.max_threads, native_threads);
+	NativeRuleSearch rules(native, memo, budget, registry, policy);
+	SearchEngine engine(memo, statistics, budget, provider, options.enable_pruning, 100000, &rules);
+	auto incumbent = engine.CreateIncumbent(root, required, environment, stages[0].id);
+	info.had_incumbent = incumbent != nullptr;
+	info.incumbent_cost = incumbent ? incumbent->cost.total : 0;
+	info.initial_contexts = engine.GetContextCount();
+	CheckCurrent();
+	auto result = engine.OptimizeStages(root, required, stages, environment);
+	CheckCurrent();
+	const auto &records = rules.GetCandidateRecords();
+	unordered_map<idx_t, LogicalOperatorType> alternatives;
+	for (auto &record : records) {
+		budget.RecordMandatoryWork();
+		if (!record.invalidates_all || record.source == record.insertion.expression) {
+			continue;
+		}
+		auto type = memo.GetOperatorSnapshot(record.source).GetOperator().type;
+		info.logical_candidates++;
+		info.aggregate_candidates += type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
+		info.join_candidates += type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
+		alternatives.emplace(record.insertion.expression.index, type);
+	}
+
+	info.search_finished = true;
+	info.outcome = result.outcome;
+	for (const auto &stage : engine.GetStageResults()) {
+		budget.RecordMandatoryWork();
+		info.stages.push_back({stage.stage, stage.result.outcome, stage.optional_work, stage.result.best != nullptr,
+		                       stage.result.best ? stage.result.best->cost.total : 0, stage.exploration_rules});
+	}
+	info.groups = memo.GetGroupCount();
+	info.expressions = memo.GetExpressionCount();
+	info.contexts = engine.GetContextCount();
+	info.pruned_candidates = engine.GetPrunedCandidateCount();
+	info.optional_work = budget.GetConsumedWork();
+	info.mandatory_work = budget.GetMandatoryWorkCount();
+	if (!result.best) {
+		if (result.outcome == SearchOutcome::BUDGET_WITHOUT_PLAN) {
+			throw InvalidInputException("CBO budget exhausted without a feasible physical plan");
+		}
+		if (result.outcome == SearchOutcome::STAGE_TIMEOUT_WITHOUT_PLAN) {
+			throw InvalidInputException("CBO stage time limit reached without a feasible physical plan");
+		}
+		if (result.outcome == SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN) {
+			throw InvalidInputException("CBO stage work limit reached without a feasible physical plan");
+		}
+		throw InvalidInputException("CBO found no feasible physical plan");
+	}
+
+	for (idx_t g = 0; g < memo.GetGroupCount(); g++) {
+		auto group = GroupId(g);
+		if (memo.ResolveGroup(group) != group) continue;
+		for (auto expr : memo.GetLogicalGroupExpressions(group)) {
+			auto &op = memo.GetOperatorSnapshot(expr).GetOperator();
+			auto origin = memo.GetExpressionOrigin(expr);
+			std::cout << "LOGICAL group=" << g << " expression=" << expr.index << " type=" << idx_t(op.type)
+			          << " rule=" << (origin ? origin->rule.index : DConstants::INVALID_INDEX)
+			          << " source=" << (origin ? origin->source.index : DConstants::INVALID_INDEX) << " children=";
+			for(auto child: memo.GetChildGroups(expr)) std::cout << child.index << ":" << memo.ResolveGroup(child).index << ",";
+			std::cout << "\n" << op.ToString() << "\n";
+		}
+	}
+	for (auto &trigger : rules.GetRuleTriggers()) {
+		std::cout << "TRIGGER rule=" << trigger.rule.index << " expression=" << trigger.expression.index
+		          << " version=" << trigger.memo_version << " legal=" << trigger.legal << " candidates=" << trigger.candidates << "\n";
+	}
+	std::cout << "SPACE groups=" << memo.GetGroupCount() << " expressions=" << memo.GetExpressionCount()
+	          << " contexts=" << engine.GetContextCount() << " candidates=" << rules.GetCandidateRecords().size() << "\n";
+	for (idx_t i = 0; i < idx_t(SearchWork::COUNT); i++) {
+		std::cout << "WORK kind=" << i << " value=" << budget.GetConsumedWork(SearchWork(i)) << "\n";
+	}
+	std::cout << std::setprecision(17) << "TRACE root=" << root.index << " selected=" << result.best->id.index
+	          << " cost=" << result.best->cost.total << " incumbent=" << info.incumbent_cost
+	          << " work=" << budget.GetConsumedWork() << " outcome=" << idx_t(result.outcome) << "\n";
+	for (idx_t i = 0; i < engine.GetContextCount(); i++) {
+		auto &ctx = engine.GetOptimizationContext(OptimizationContextId(i));
+		for (auto &cost : ctx.cost_contexts) {
+			auto &recipe = provider.GetRecipe(cost->implementation);
+			std::cout << "COST id=" << cost->id.index << " context=" << i << " group=" << ctx.key.group.index
+			          << " stage=" << ctx.key.stage.index << " expression=" << cost->expression.index
+			          << " op=" << memo.GetOperatorSnapshot(cost->expression).GetOperator().GetName()
+			          << " impl=" << idx_t(recipe.implementation) << " executable=" << cost->IsExecutable()
+			          << " total=" << cost->cost.total << " cpu=" << cost->cost.cpu_work
+			          << " extra=" << cost->input.extra_cpu_work << " memory=" << cost->cost.peak_memory_bytes
+			          << " rows=" << cost->input.output.local_rows << " groups=" << cost->input.groups
+			          << " inrows=" << (cost->input.inputs.empty() ? 0 : cost->input.inputs[0].local_rows)
+			          << " children=";
+			for (auto &child : cost->children) std::cout << child->id.index << ",";
+			std::cout << " functions=";
+			if (recipe.aggregate_program) {
+				for (auto &expr : recipe.aggregate_program->Copy()) std::cout << expr->ToString() << ";";
+			}
+			std::cout << " output_nulls=";
+			if (cost->statistics) {
+				for (auto &column : cost->statistics->columns) {
+					std::cout << (column.statistics ? (column.statistics->CanHaveNull() ? "1" : "0") : "?") << ",";
+				}
+			}
+			std::cout << " relation_nulls=";
+			if (cost->statistics) {
+				auto view = cost->statistics->CopyStatistics(budget);
+				for (auto &column : view.relation.columns) {
+					std::cout << (column.base_stats ? (column.base_stats->CanHaveNull() ? "1" : "0") : "?") << ",";
+				}
+			}
+			std::cout << " replays=" << cost->input.distinct_inputs.size() << "\n";
+		}
+	}
+	for (auto &cost : engine.GetOptimizationContext(result.best->context).cost_contexts) {
+		if (!cost->IsExecutable()) continue;
+		auto candidate = NativePlanSelection::Extract(memo, root, *cost, provider, budget, binder);
+		std::cout << "ROOT_PLAN " << cost->id.index << " " << cost->cost.total << "\n"
+		          << candidate.logical->ToString() << "\nEND_ROOT_PLAN\n";
+	}
+	info.selected_cost = result.best->cost.total;
+	vector<reference<const CostContext>> selected {*result.best};
+	idx_t nodes = 0;
+	while (!selected.empty()) {
+		budget.RecordMandatoryWork();
+		auto &node = selected.back().get();
+		selected.pop_back();
+		if (++nodes > 100000) {
+			throw InvalidInputException("CBO selected diagnostics graph limit exceeded");
+		}
+		auto found = alternatives.find(node.expression.index);
+		if (!node.enforcer && found != alternatives.end()) {
+			info.selected_aggregate_alternatives +=
+			    found->second == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
+			info.selected_join_alternatives += found->second == LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
+		}
+		for (auto &child : node.children) {
+			selected.emplace_back(*child);
+		}
+	}
+	auto artifact = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, binder);
+	LogicalPlanVerifier::Verify(context, *artifact.logical);
+	CheckCurrent();
+	for (auto &recipe : artifact.recipes) {
+		info.implementations.push_back(recipe.implementation);
+	}
+	info.mandatory_work = budget.GetMandatoryWorkCount();
+	info.planning_time_ms = NativePlanningMilliseconds(start);
+	return artifact;
+}
+
+unique_ptr<PhysicalPlan> CostBasedOptimizer::Optimize(unique_ptr<LogicalOperator> plan) {
+	NativeCBORun run(running, failed);
+	info = CostBasedOptimizerInfo();
+	validate_configuration = {};
+	auto selected = SelectStatement(std::move(plan), 0);
+	const auto start = std::chrono::steady_clock::now();
+	auto physical = NativePhysicalPlanBuilder::Plan(context, std::move(selected.logical), selected.recipes);
+	CheckCurrent();
+	info.native_build_time_ms = NativePlanningMilliseconds(start);
+	info.physical_built = true;
+	return physical;
+}
+unique_ptr<LogicalOperator> CostBasedOptimizer::OptimizeLogicalForInspection(unique_ptr<LogicalOperator> plan) {
+	NativeCBORun run(running, failed);
+	info = CostBasedOptimizerInfo();
+	validate_configuration = {};
+	auto selected = SelectStatement(std::move(plan), 0);
+	CheckCurrent();
+	return std::move(selected.logical);
+}
+const CostBasedOptimizerInfo &CostBasedOptimizer::GetInfo() const {
+	return info;
+}
+} // namespace duckdb

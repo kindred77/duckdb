@@ -109,6 +109,13 @@ struct MemoSearch::State {
 						}
 					}
 					auto schedule = [&](RuleId rule) {
+						auto complete = search.rules->CanSkipApplication(expression, rule);
+						if (!complete) {
+							return false;
+						}
+						if (*complete) {
+							return true;
+						}
 						auto task = scheduler.ScheduleJob(
 						    {SearchTaskType::TRANSFORM, expression.index, rule.index, search.Revision()},
 						    make_uniq<TransformationJob>(search, scheduler, expression, rule));
