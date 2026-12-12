@@ -176,7 +176,7 @@
         "storage_memory_hard_checkpoint.json": "a3768116c60c7c1202f2b2b9218efcfbb6721e062c6483cc2da2f8d21c8f1e72",
         "storage_multidomain_overload_epochs_checkpoint.json": "caad87acbde0fa37da6ec5664046d05e2ed29ff199ed8a2d8a160ee50ac813ab",
         "storage_pressure_process_checkpoint.json": "71041a024335302832a77b489edce3b109cdc2c879a7cf974eb4afe0d903207c",
-        "storage_base_wbm_progress_checkpoint.json": "383378b7b9ffae956b0a19a0642c522d79a6920512c9c04fb264c1a39fe29a5d"
+        "storage_base_wbm_progress_checkpoint.json": "45497560701d352bc3423e4615a2d10df5d5e87044d7a4feb8c3a272e246cdda"
       }
     },
     "5": {
@@ -458,5 +458,14 @@
     "disk adjacency65pass/1fail then three preparation controls pass, not original all-green",
     "file-count full399pass/1fixture-fail then corrected case passes, not fresh400pass",
     "historical statuses/checklists kept in dated epochs; current queue reconciled instead of reopening settled policies"
-  ]
+  ],
+  "remote_integration": {
+    "checkpoint": "storage_base_wbm_progress_checkpoint.json",
+    "remote": "5eb8c6112a4",
+    "merge": "368b3c8a687152e2779c072ae3bbeb9a91eb5605",
+    "current_storage_source_checks_unchanged": true,
+    "passed_sql": 11,
+    "seconds": 9,
+    "frozen_inputs": 157
+  }
 }
