@@ -60,7 +60,18 @@ GroupId Memo::ResolveGroup(GroupId group) const {
 }
 
 vector<idx_t> Memo::GetGroupSlotMapping(GroupId from, GroupId to, const std::function<void()> &checkpoint) const {
-	if (ResolveGroup(from) != ResolveGroup(to)) {
+	auto source_group = ResolveGroup(from);
+	if (from == to) {
+		vector<idx_t> slots;
+		for (idx_t i = 0; i < groups[from.index]->types.size(); i++) {
+			if (checkpoint) {
+				checkpoint();
+			}
+			slots.push_back(i);
+		}
+		return slots;
+	}
+	if (source_group != ResolveGroup(to)) {
 		throw InternalException("Cannot map outputs between unrelated Memo groups");
 	}
 	auto root_slots = [&](GroupId group) {

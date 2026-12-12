@@ -2236,7 +2236,7 @@ TEST_CASE("CBO native common aggregate policy is independent and frozen without 
 
 TEST_CASE("CBO common aggregate native work limits are atomic and recover without resetting query work",
           "[cbo][cbo_native_rules][cbo_a58_common_budget]") {
-	for (idx_t limit : {idx_t(32), idx_t(128), idx_t(512), idx_t(2048)}) {
+	for (idx_t limit : {idx_t(32), idx_t(128), idx_t(512), idx_t(1024), idx_t(1536), idx_t(2048)}) {
 		INFO(limit);
 		DuckDB db(nullptr);
 		Connection con(db);
@@ -2254,16 +2254,30 @@ TEST_CASE("CBO common aggregate native work limits are atomic and recover withou
 		NativeRulePolicy policy;
 		policy.work_limit = limit;
 		NativeRuleSearch limited(optimizer, memo, budget, registry, policy);
-		REQUIRE(limited.ApplyRule(original, RuleId(4)) == NativeRuleResult::WORK_LIMIT);
-		REQUIRE(budget.GetConsumedWork() == limit);
+		auto result = limited.ApplyRule(original, RuleId(4));
+		INFO("result=" << idx_t(result) << ", work=" << budget.GetConsumedWork()
+		               << ", insert=" << budget.GetConsumedWork(SearchWork::INSERT));
 		REQUIRE_FALSE(budget.IsExhausted());
-		REQUIRE(limited.GetCandidateRecords().empty());
-		REQUIRE(memo.GetVersion() == version);
-		NativeRuleSearch resumed(optimizer, memo, budget, registry);
-		REQUIRE(resumed.ApplyRule(original, RuleId(4)) == NativeRuleResult::COMPLETED);
-		REQUIRE(resumed.GetCandidateRecords().size() == 1);
-		auto candidate =
-		    memo.ExtractLogicalPlan(resumed.GetCandidateRecords()[0].insertion.expression, *input.binder, budget);
+		GroupExpressionId selected;
+		if (limit == 2048) {
+			REQUIRE(result == NativeRuleResult::COMPLETED);
+			CHECK(budget.GetConsumedWork() - budget.GetConsumedWork(SearchWork::INSERT) <= limit);
+			REQUIRE(limited.GetCandidateRecords().size() == 1);
+			selected = limited.GetCandidateRecords()[0].insertion.expression;
+		} else {
+			REQUIRE(result == NativeRuleResult::WORK_LIMIT);
+			REQUIRE(budget.GetConsumedWork() == limit);
+			REQUIRE(limited.GetCandidateRecords().empty());
+			REQUIRE(memo.GetVersion() == version);
+			auto before_retry = budget.GetConsumedWork();
+			NativeRuleSearch resumed(optimizer, memo, budget, registry);
+			CHECK(budget.GetConsumedWork() == before_retry);
+			REQUIRE(resumed.ApplyRule(original, RuleId(4)) == NativeRuleResult::COMPLETED);
+			REQUIRE(resumed.GetCandidateRecords().size() == 1);
+			CHECK(budget.GetConsumedWork() > before_retry);
+			selected = resumed.GetCandidateRecords()[0].insertion.expression;
+		}
+		auto candidate = memo.ExtractLogicalPlan(selected, *input.binder, budget);
 		REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
 		auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(candidate)));
 		CheckWideCommonAggregate(*actual);

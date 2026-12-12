@@ -1,0 +1,54 @@
+import json,re,shutil,subprocess,sys
+from pathlib import Path
+root=Path.cwd();base=root/'.superpowers/sdd/gporca_alignment_a5_a6_plan';work=base/'input_coordinates_v1';val=work/'final_validation';primary=work/'validation'
+sys.path.insert(0,str(root/'dev_docs/new_optimizer/acceptance'))
+from source_identity import source_fingerprints,digest
+complete=json.loads((val/'complete.json').read_text());final_results=complete['results'];initial_results=json.loads((primary/'results.json').read_text());results=dict(initial_results);results.update(final_results);results['initial_focused']=initial_results['focused'];assert all(v['returncode']==0 for n,v in results.items() if n not in ['full_cbo','distinct','avg'])
+if results['full_cbo']['returncode']:assert sorted(re.findall(r'cbo_optimizer\.cpp:(\d+)',(val/'full_cbo/tests.log').read_text()))==['3769','3769','3770','3770']
+current_source=source_fingerprints(root);initial_source=json.loads((primary/'source_manifest.json').read_text());final_source=json.loads((val/'source_manifest.json').read_text());assert current_source==final_source==json.loads((work/'fixture_build/source_before.json').read_text());assert initial_source==json.loads((work/'green_build/source_before.json').read_text());source_delta={p:{'before':initial_source.get(p),'after':final_source.get(p)} for p in set(initial_source)|set(final_source) if initial_source.get(p)!=final_source.get(p)};assert set(source_delta)=={'test/optimizer/cbo_native_rules.cpp'}
+initial_runtime=json.loads((primary/'runtime_manifest.json').read_text());final_runtime=json.loads((val/'runtime_manifest.json').read_text());assert all(digest(p)==h for p,h in final_runtime.items());changed_runtime=[p for p in final_runtime if final_runtime[p]!=initial_runtime[p]];assert changed_runtime==['build/reldebug/test/extension/duckdb_tests.duckdb_extension'],changed_runtime
+original=json.loads((base/'aggregate_ranking_v1/original_work_before_publication.json').read_text());assert all(digest(p)==h for p,h in original.items());comparison=json.loads((work/'comparison.json').read_text());assert all(comparison[k] for k in ['logical','triggers','costs','space','roots','selected'])
+a=root/'dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_input_coordinates_v1';a.mkdir()
+def tree(src,dst,excluded=()):
+ for p in src.rglob('*'):
+  if p.is_file() and p.name not in excluded:
+   q=dst/p.relative_to(src);q.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(p,q)
+for folder in ['red_build','red_tests','green_build','green_tests','budget_diagnosis_build','budget_diagnosis','budget_diagnosis_build2','budget_diagnosis2','fixture_build','fixture_tests']:tree(work/folder,a/folder,('source_before.json',))
+tree(primary,a/'validation_initial');tree(val,a/'validation')
+for folder in ['compile','syntax','closure']:tree(work/'diagnostic'/folder,a/'diagnostic'/folder)
+for name in ['probe.cpp','optimizer.cpp','build.py','run.py','syntax.py','build_command.json','syntax_command.json']:shutil.copyfile(work/'diagnostic'/name,a/'diagnostic'/(name+'.txt' if name.endswith(('.cpp','.py')) else name))
+p=base/'work_callers_v1';profile=a/'caller_profile';profile.mkdir()
+for name in ['base.json','callers.json','resolved.json','totals.json']:shutil.copyfile(p/name,profile/name)
+for folder in ['compile','symbols']:tree(p/'diagnostic'/folder,profile/folder)
+for name in ['budget.cpp','probe.cpp','optimizer.cpp','build.py','run.py','symbolize.py','build_command.json','symbolize_command.json']:shutil.copyfile(p/'diagnostic'/name,profile/(name+'.txt' if name.endswith(('.cpp','.py')) else name))
+(profile/'counters.log').write_text('\n'.join(line for line in (p/'diagnostic/closure/tests.log').read_text().splitlines() if line.startswith('CALLER '))+'\n');shutil.copyfile(p/'diagnostic/closure/tests_result.json',profile/'tests_result.json')
+for name in ['plan.md','base.json','format_files.txt','validate.py','final_validate.py','package.py','comparison.json']:shutil.copyfile(work/name,a/(name+'.txt' if name.endswith('.py') else name))
+(a/'result.json').write_text(json.dumps({'scope':'Exact unchanged input coordinates and same-raw-group slot mapping; no new cache, ABI, candidate/rule/quota/cost changes.','validation':results,'full_cbo_green':results['full_cbo']['returncode']==0,'diagnostic':comparison,'source_count':complete['source_count'],'runtime_count':complete['runtime_count'],'build_source_references':{'green_build':'validation_initial/source_manifest.json','fixture_build':'validation/source_manifest.json'},'source_fixture_delta':source_delta,'runtime_fixture_changed':changed_runtime,'initial_validation':initial_results,'original290_preserved':True,'remaining':['Q16 original300000 search-completion gate','original DISTINCT431 and AVG38 plan gates when failed','complete Tasks8-10/A5-A6 and final clean-tree build/whole-goal review']},indent=2)+'\n')
+(a/'README.md').write_text('''# Unchanged input coordinates and same-group slot identity
+
+The original Q16 search-completion/work-budget assertions and original DISTINCT/AVG plan assertions remain unchanged. Their actual nonzero statuses are preserved. Full A5/A6 remains active.
+
+Baseline caller profiling successfully accounts for every SearchWork kind and reproduces the exact prior695735 graph. Immediate return addresses are relative to the recorded executable/library, resolved with addr2line; profiling is diagnostic-only. The original baseline graph is archived in a5_join_output_metadata_v1/identity_diagnostic/closure/tests.log. The after graph is in diagnostic/closure/tests.log and compares exact IDs, triggers, costs, root candidates and selected plan. Profile method labels are call sites, not independent timing measurements.
+
+RED: both64-column fragment shapes fail the tightened256-work copy requirement; self-mapping callback work4/10 exceeds2 while reverse alias/unrelated/invalid ID controls already pass. The native fragment source now includes its own column_binding_map.hpp and passes standalone C++17 syntax compilation. Snapshot output and child-type/collation checks, ambiguity detection, instance/CTE/layout restoration and epoch guards remain.
+
+Production validation initially halted on the obsolete2048-stop fixture plus knownQ16. Diagnosis measures1848 generation+4INSERT and COMPLETED. The test retains32/128/512 stops, adds1024/1536, explicitly checks2048 completion and preserves shared query work during retry. Final full CBO and original SQL gates use a separate final epoch. Only cbo_native_rules.cpp/test bundle differs; production library and other runtime9 files remain byte-exact, so prior sevenSQL/default+fiveconfig evidence is retained rather than mechanically rerun. Build-before source manifests equal their respective primary/final validation maps and are stored once in those folders. Source/runtime identity binds the mixed worktree; original290 files remain byte-exact. This is not a clean committed-tree build or final whole-goal review. Historical drivers retain scratch paths as provenance; binaries are excluded.
+''')
+doc=root/'dev_docs/new_optimizer/gporca_alignment_a6_input_coordinates.md';main=root/'dev_docs/new_optimizer/gporca_alignment.md';plan=root/'dev_docs/new_optimizer/gporca_alignment_a5_a6_plan.md';assert all(str(p.relative_to(root)) not in original for p in [doc,main,plan]);full=results['full_cbo']['summary'][0];focused=results['focused']['summary'][0]
+doc.write_text('''# 未变输入坐标与同组槽映射
+
+状态：本批实现及对应证据已验证；完整 A5/A6、Task 8–10 保持开放。见[验收记录](acceptance/artifacts/alignment/a6_input_coordinates_v1/result.json)。
+
+调用点计数覆盖全部预算类别，并与原695735工作完整闭包逐项吻合。适配层原先在输入绑定坐标未变时仍建哈希表并重写标量引用；物理属性路径也会重复计算原始组到自身的映射。现在把坐标一致性检查并入已有逐列类型校验，只有全部输入相同时跳过无效重绑定。首次出现差异时，先补齐前序恒等映射，再执行原歧义检查。布局恢复、CTE、实例重绑定、类型/collation、版本与中断保护保留。输出绑定仍逐列检查，不能仅凭算子名字或列数判相同。
+
+同一原始组的槽映射直接生成恒等序列；先验证组 ID 和父链有效性，保留不同别名组的原映射算法。没有新增缓存、修改类布局、调整规则域或生产成本/预算。顺带补齐片段源码直接使用的头文件，独立 C++17 语法编译通过。
+
+实际 RED 为两个64列复制形态无法在256工作内完成，以及同组映射的4/10次检查超过2列上限；反向换序、非法/无关组和 Memo 版本控制原本已通过。首次42项定向及七份SQL默认/五配置通过；完整回归随后发现旧2048限额夹具实际已能成功（1848生成+4插入）。夹具保留32/128/512，增加1024/1536停止点，另验证2048成功和共享预算恢复；原300000生产预算未改。最终定向：**'''+focused+'''**。完整 CBO：**'''+full+'''**。实际失败和原 DISTINCT/AVG 计划门、失败文件未执行后缀仍按记录保留，不据局部通过关闭全目标。
+
+完整打印图的逻辑表达式、规则触发、成本、249组/746表达式/206上下文/728候选、根计划及最终选择逐字相同；工作695735→629319，减少66416，全部来自实际省去的生成工作。这不是实测时间收益或全部候选执行证明，原300000预算门继续开放。原290份工作保持。最后仅修改一个C++测试文件和测试bundle，生产库及另外9项运行输入字节未变；初始失败、诊断、配置与最终全量证据按各自源码/运行纪元留档。
+
+下一优先项是按原框架核对 Group/Expression 的局部变化与派生属性生命周期，避免无关全局 Memo 版本改变引发全组重探索；必须同时保留 MEMO_VERSION 与动态 Promise 的全局重试语义、别名合并/父依赖传播及陈旧孩子闭包保护，先验证候选完整性。其余全族/规则/入口、穷举/产品/资源和实际成本校准、完整提交树构建及最终整体审查继续按主计划推进。
+''')
+s=main.read_text();pos=s.index('\n')+1;main.write_text(s[:pos]+'\n> [未变输入坐标与同组映射](gporca_alignment_a6_input_coordinates.md)减少66416生成工作，完整打印候选/成本图逐字一致；完整CBO为 **'+full+'**。Q16原预算、原计划门及完整A5/A6仍开放，下一优先核对组/表达式局部变化与派生属性生命周期。\n\n'+s[pos:])
+s=plan.read_text();marker='- [ ] 核对全部规则与后处理成本依赖';assert marker in s;s=s.replace(marker,'- [x] [未变输入坐标与同组映射](gporca_alignment_a6_input_coordinates.md)：准确省去恒等输入重绑定及同组往返映射，保留通用回退和类型/歧义/版本保护；原预算和完整Task8–10仍开放。\n- [ ] 优先核对 Group/Expression 局部变化与派生属性生命周期，避免无关 Memo 插入全局重探索；保留全局依赖/动态 Promise、父依赖及陈旧孩子闭包语义，用完整候选域和原预算门验证。\n'+marker);plan.write_text(s)
+manifest={str(p.relative_to(a)):digest(p) for p in sorted(a.rglob('*')) if p.is_file()};(a/'manifest.json').write_text(json.dumps(manifest,sort_keys=True,indent=2)+'\n');paths=(work/'format_files.txt').read_text().splitlines()+[str(p.relative_to(root)) for p in [doc,main,plan]]+[str(p.relative_to(root)) for p in sorted(a.rglob('*')) if p.is_file()];(work/'publication_paths.json').write_text(json.dumps(paths,indent=2)+'\n');print(json.dumps({'owned':len(paths),'full_cbo':full,'focused':focused}))

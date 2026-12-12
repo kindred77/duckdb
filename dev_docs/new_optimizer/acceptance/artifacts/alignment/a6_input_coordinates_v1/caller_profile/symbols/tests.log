@@ -1,0 +1,474 @@
+0x0000000000eccc45
+std::_Function_handler<void (duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*), duckdb::(anonymous namespace)::IsRegionLegal(duckdb::MemoBinding const&, duckdb::NativeRuleContext&)::{lambda(duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*)#1}>::_M_invoke(std::_Any_data const&, duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*&&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_rules.cpp:52 (discriminator 1)
+__invoke_impl<void, duckdb::(anonymous namespace)::IsRegionLegal(const duckdb::MemoBinding&, duckdb::NativeRuleContext&)::<lambda(const duckdb::unique_ptr<duckdb::Expression>*)>&, const duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>*>
+/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)
+__invoke_r<void, duckdb::(anonymous namespace)::IsRegionLegal(const duckdb::MemoBinding&, duckdb::NativeRuleContext&)::<lambda(const duckdb::unique_ptr<duckdb::Expression>*)>&, const duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>*>
+/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)
+_M_invoke
+/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)
+0x0000000000ecccc5
+std::_Function_handler<void (duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*), duckdb::NativeFilterProperties::IsRewriteSafe(duckdb::GroupId, unsigned long)::{lambda(duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*)#1}>::_M_invoke(std::_Any_data const&, duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*&&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:200 (discriminator 1)
+__invoke_impl<void, duckdb::NativeFilterProperties::IsRewriteSafe(duckdb::GroupId, duckdb::idx_t)::<lambda(const duckdb::unique_ptr<duckdb::Expression>*)>&, const duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>*>
+/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)
+__invoke_r<void, duckdb::NativeFilterProperties::IsRewriteSafe(duckdb::GroupId, duckdb::idx_t)::<lambda(const duckdb::unique_ptr<duckdb::Expression>*)>&, const duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>*>
+/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)
+_M_invoke
+/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)
+0x0000000000eccd35
+std::_Function_handler<void (duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*), duckdb::(anonymous namespace)::CompressionBindingIsLegal(duckdb::MemoBinding const&, duckdb::NativeRuleContext&)::{lambda(duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*)#1}>::_M_invoke(std::_Any_data const&, duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*&&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_compression_rules.cpp:23 (discriminator 1)
+__invoke_impl<void, duckdb::(anonymous namespace)::CompressionBindingIsLegal(const duckdb::MemoBinding&, duckdb::NativeRuleContext&)::<lambda(const duckdb::unique_ptr<duckdb::Expression>*)>&, const duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>*>
+/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)
+__invoke_r<void, duckdb::(anonymous namespace)::CompressionBindingIsLegal(const duckdb::MemoBinding&, duckdb::NativeRuleContext&)::<lambda(const duckdb::unique_ptr<duckdb::Expression>*)>&, const duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>*>
+/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)
+_M_invoke
+/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)
+0x0000000000ecce0e
+duckdb::(anonymous namespace)::CompressionBindingIsLegal(duckdb::MemoBinding const&, duckdb::NativeRuleContext&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_compression_rules.cpp:13 (discriminator 1)
+0x0000000000eccff1
+std::_Function_handler<bool (duckdb::MemoBinding const&, duckdb::NativeRuleContext&), duckdb::RegisterNativeScanRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&)#1}>::_M_invoke(std::_Any_data const&, duckdb::MemoBinding const&, duckdb::NativeRuleContext&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_scan_rules.cpp:25 (discriminator 1)
+__invoke_impl<bool, duckdb::RegisterNativeScanRules(NativeRuleRegistry&)::<lambda(const duckdb::MemoBinding&, duckdb::NativeRuleContext&)>&, const duckdb::MemoBinding&, duckdb::NativeRuleContext&>
+/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)
+__invoke_r<bool, duckdb::RegisterNativeScanRules(NativeRuleRegistry&)::<lambda(const duckdb::MemoBinding&, duckdb::NativeRuleContext&)>&, const duckdb::MemoBinding&, duckdb::NativeRuleContext&>
+/usr/include/c++/13/bits/invoke.h:114 (discriminator 1)
+_M_invoke
+/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)
+0x0000000000ecd1e9
+std::_Function_handler<void (), duckdb::RegisterNativeAggregateRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#7}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const::{lambda()#1}>::_M_invoke(std::_Any_data const&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_rules.cpp:394 (discriminator 1)
+__invoke_impl<void, duckdb::RegisterNativeAggregateRules(NativeRuleRegistry&)::<lambda(const duckdb::MemoBinding&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)>::<lambda()>&>
+/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)
+__invoke_r<void, duckdb::RegisterNativeAggregateRules(NativeRuleRegistry&)::<lambda(const duckdb::MemoBinding&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)>::<lambda()>&>
+/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)
+_M_invoke
+/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)
+0x0000000000ecd219
+std::_Function_handler<void (), duckdb::RegisterNativeAggregateRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#5}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const::{lambda()#1}>::_M_invoke(std::_Any_data const&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_rules.cpp:290 (discriminator 1)
+__invoke_impl<void, duckdb::RegisterNativeAggregateRules(NativeRuleRegistry&)::<lambda(const duckdb::MemoBinding&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)>::<lambda()>&>
+/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)
+__invoke_r<void, duckdb::RegisterNativeAggregateRules(NativeRuleRegistry&)::<lambda(const duckdb::MemoBinding&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)>::<lambda()>&>
+/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)
+_M_invoke
+/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)
+0x0000000000ecd249
+std::_Function_handler<void (), duckdb::RegisterNativeAggregateRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#4}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const::{lambda()#1}>::_M_invoke(std::_Any_data const&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_rules.cpp:251 (discriminator 1)
+__invoke_impl<void, duckdb::RegisterNativeAggregateRules(NativeRuleRegistry&)::<lambda(const duckdb::MemoBinding&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)>::<lambda()>&>
+/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)
+__invoke_r<void, duckdb::RegisterNativeAggregateRules(NativeRuleRegistry&)::<lambda(const duckdb::MemoBinding&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)>::<lambda()>&>
+/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)
+_M_invoke
+/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)
+0x0000000000ecd2d9
+std::_Function_handler<void (), duckdb::NativeFilterProperties::GetExpressionFragment(duckdb::GroupId, duckdb::GroupExpressionId)::{lambda()#1}>::_M_invoke(std::_Any_data const&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:230 (discriminator 1)
+__invoke_impl<void, duckdb::NativeFilterProperties::GetExpressionFragment(duckdb::GroupId, duckdb::GroupExpressionId)::<lambda()>&>
+/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)
+__invoke_r<void, duckdb::NativeFilterProperties::GetExpressionFragment(duckdb::GroupId, duckdb::GroupExpressionId)::<lambda()>&>
+/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)
+_M_invoke
+/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)
+0x0000000000ecd309
+std::_Function_handler<void (), duckdb::RegisterNativeAggregateRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#6}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const::{lambda()#1}>::_M_invoke(std::_Any_data const&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_rules.cpp:339 (discriminator 1)
+__invoke_impl<void, duckdb::RegisterNativeAggregateRules(NativeRuleRegistry&)::<lambda(const duckdb::MemoBinding&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)>::<lambda()>&>
+/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)
+__invoke_r<void, duckdb::RegisterNativeAggregateRules(NativeRuleRegistry&)::<lambda(const duckdb::MemoBinding&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)>::<lambda()>&>
+/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)
+_M_invoke
+/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)
+0x0000000000ed0ec1
+duckdb::NativeRuleFragment::ConsumeWork()
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_rule_fragment.cpp:163 (discriminator 1)
+0x0000000000ed142e
+duckdb::(anonymous namespace)::NativeCandidateWork::Step() [clone .isra.0]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+0x0000000000ed1916
+std::_Function_handler<void (), duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateHashState(duckdb::LogicalAggregate&, duckdb::SearchEnvironment const&, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::optional_ptr<duckdb::NativeStatisticsView const, true>, bool)::{lambda()#1}>::_M_invoke(std::_Any_data const&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+operator()
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:999 (discriminator 1)
+__invoke_impl<void, duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateHashState(duckdb::LogicalAggregate&, const duckdb::SearchEnvironment&, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::optional_ptr<const duckdb::NativeStatisticsView>, bool)::<lambda()>&>
+/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)
+__invoke_r<void, duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateHashState(duckdb::LogicalAggregate&, const duckdb::SearchEnvironment&, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::optional_ptr<const duckdb::NativeStatisticsView>, bool)::<lambda()>&>
+/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)
+_M_invoke
+/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)
+0x0000000000ed1996
+std::_Function_handler<void (), duckdb::NativePhysicalCandidateProvider::State::FunctionInputStatistics(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::optional_ptr<duckdb::CostContext const, true>, unsigned long)::{lambda()#1}>::_M_invoke(std::_Any_data const&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+operator()
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1055 (discriminator 1)
+__invoke_impl<void, duckdb::NativePhysicalCandidateProvider::State::FunctionInputStatistics(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::optional_ptr<const duckdb::CostContext>, duckdb::idx_t)::<lambda()>&>
+/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)
+__invoke_r<void, duckdb::NativePhysicalCandidateProvider::State::FunctionInputStatistics(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::optional_ptr<const duckdb::CostContext>, duckdb::idx_t)::<lambda()>&>
+/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)
+_M_invoke
+/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)
+0x0000000000ed1a16
+std::_Function_handler<void (), duckdb::NativePhysicalCandidateProvider::State::Slots(duckdb::GroupId, duckdb::GroupId, duckdb::(anonymous namespace)::NativeCandidateWork&) const::{lambda()#1}>::_M_invoke(std::_Any_data const&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+operator()
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:443 (discriminator 1)
+__invoke_impl<void, duckdb::NativePhysicalCandidateProvider::State::Slots(duckdb::GroupId, duckdb::GroupId, duckdb::(anonymous namespace)::NativeCandidateWork&) const::<lambda()>&>
+/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)
+__invoke_r<void, duckdb::NativePhysicalCandidateProvider::State::Slots(duckdb::GroupId, duckdb::GroupId, duckdb::(anonymous namespace)::NativeCandidateWork&) const::<lambda()>&>
+/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)
+_M_invoke
+/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)
+0x0000000000ede61d
+duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateHashState(duckdb::LogicalAggregate&, duckdb::SearchEnvironment const&, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::optional_ptr<duckdb::NativeStatisticsView const, true>, bool)::{lambda(duckdb::TupleDataLayout const&, double, bool, bool)#1}::operator()(duckdb::TupleDataLayout const&, double, bool, bool) const
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+operator()
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:849 (discriminator 1)
+0x0000000000eeaeca
+duckdb::NativePhysicalCandidateProvider::State::FinalizePlanCost(duckdb::SearchCandidate&, duckdb::NativePhysicalImplementation, double, duckdb::SearchEnvironment const&, duckdb::(anonymous namespace)::NativeCandidateWork&) [clone .isra.0]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+FinalizePlanCost
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:2480 (discriminator 1)
+0x0000000000eef59a
+duckdb::NativePhysicalCandidateProvider::State::InspectExpressions(duckdb::LogicalOperator const&, duckdb::(anonymous namespace)::NativeCandidateWork&, unsigned long&, bool&) const [clone .constprop.0]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+InspectExpressions
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:758 (discriminator 1)
+0x0000000000ef3f2a
+duckdb::NativePhysicalCandidateProvider::State::Columns(duckdb::GroupId, duckdb::(anonymous namespace)::NativeCandidateWork&) const
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+Columns
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:452 (discriminator 1)
+0x0000000000ef59a8
+duckdb::NativePhysicalCandidateProvider::State::Implementations(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&) const
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+Implementations
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:668 (discriminator 1)
+0x0000000000efa68a
+duckdb::NativePhysicalCandidateProvider::State::InputSlot(std::unordered_map<duckdb::ColumnBinding, unsigned long, duckdb::ColumnBindingHashFunction, duckdb::ColumnBindingEquality, std::allocator<std::pair<duckdb::ColumnBinding const, unsigned long> > > const&, duckdb::Expression const&, duckdb::(anonymous namespace)::NativeCandidateWork&) const [clone .isra.0]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+InputSlot
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:779 (discriminator 1)
+0x0000000000f0071a
+std::_Function_handler<void (duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*), duckdb::NativePhysicalCandidateProvider::State::InspectExpressions(duckdb::LogicalOperator const&, duckdb::(anonymous namespace)::NativeCandidateWork&, unsigned long&, bool&) const::{lambda(duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*)#1}>::_M_invoke(std::_Any_data const&, duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*&&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+operator()
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:753 (discriminator 1)
+__invoke_impl<void, duckdb::NativePhysicalCandidateProvider::State::InspectExpressions(const duckdb::LogicalOperator&, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::idx_t&, bool&) const::<lambda(const duckdb::unique_ptr<duckdb::Expression>*)>&, const duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>*>
+/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)
+__invoke_r<void, duckdb::NativePhysicalCandidateProvider::State::InspectExpressions(const duckdb::LogicalOperator&, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::idx_t&, bool&) const::<lambda(const duckdb::unique_ptr<duckdb::Expression>*)>&, const duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>*>
+/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)
+_M_invoke
+/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)
+0x0000000000f05cda
+duckdb::NativePhysicalCandidateProvider::State::PrepareSortCost(duckdb::vector<duckdb::BoundOrderByNode, true, std::allocator<duckdb::BoundOrderByNode> > const&, duckdb::vector<duckdb::PropertyColumn, true, std::allocator<duckdb::PropertyColumn> > const&, duckdb::vector<duckdb::ColumnBinding, true, std::allocator<duckdb::ColumnBinding> >, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+PrepareSortCost
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:800 (discriminator 1)
+0x0000000000f05f4a
+duckdb::NativePhysicalCandidateProvider::State::PrepareSortCost(duckdb::vector<duckdb::BoundOrderByNode, true, std::allocator<duckdb::BoundOrderByNode> > const&, duckdb::vector<duckdb::PropertyColumn, true, std::allocator<duckdb::PropertyColumn> > const&, duckdb::vector<duckdb::ColumnBinding, true, std::allocator<duckdb::ColumnBinding> >, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+PrepareSortCost
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:806 (discriminator 1)
+0x0000000000f19dda
+duckdb::NativePhysicalCandidateProvider::GetImplementationTemplates(duckdb::GroupExpressionId, duckdb::SearchBudget&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+duckdb::NativePhysicalCandidateProvider::GetImplementationTemplates(duckdb::GroupExpressionId, duckdb::SearchBudget&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:3864 (discriminator 1)
+0x0000000000f1c76e
+duckdb::NativeCandidateEmitter::EmitPlanCandidate(duckdb::NativeCandidatePlan, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:40 (discriminator 1)
+0x0000000000f2f571
+duckdb::NativePhysicalCandidateProvider::State::Register(duckdb::GroupExpressionId, duckdb::NativePhysicalImplementation, duckdb::OrderSpec const&, unsigned long, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::vector<duckdb::BoundOrderByNode, true, std::allocator<duckdb::BoundOrderByNode> >, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >, duckdb::shared_ptr<duckdb::NativeAggregateRecipe const, true>, duckdb::shared_ptr<duckdb::NativeCTEParameters const, true>, duckdb::shared_ptr<duckdb::TableScanPlan const, true>, duckdb::shared_ptr<duckdb::NativeTableInOutInputPlan const, true>, duckdb::shared_ptr<duckdb::NativeLimitedDistinctPlan const, true>)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+Register
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:724 (discriminator 1)
+0x0000000000f2f952
+duckdb::NativePhysicalCandidateProvider::State::Register(duckdb::GroupExpressionId, duckdb::NativePhysicalImplementation, duckdb::OrderSpec const&, unsigned long, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::vector<duckdb::BoundOrderByNode, true, std::allocator<duckdb::BoundOrderByNode> >, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >, duckdb::shared_ptr<duckdb::NativeAggregateRecipe const, true>, duckdb::shared_ptr<duckdb::NativeCTEParameters const, true>, duckdb::shared_ptr<duckdb::TableScanPlan const, true>, duckdb::shared_ptr<duckdb::NativeTableInOutInputPlan const, true>, duckdb::shared_ptr<duckdb::NativeLimitedDistinctPlan const, true>)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+Register
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:715 (discriminator 1)
+0x0000000000f62cea
+duckdb::SearchEngine::State::PreferPlan(duckdb::shared_ptr<duckdb::CostContext const, true> const&, duckdb::shared_ptr<duckdb::CostContext const, true> const&, bool)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/search_engine.cpp:759 (discriminator 1)
+0x0000000000f642e2
+duckdb::SearchEngine::State::VisitFrontier(bool)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/search_engine.cpp:806 (discriminator 1)
+duckdb::SearchEngine::State::PriceCost(duckdb::OptimizationContext&, duckdb::shared_ptr<duckdb::CostContext, true>, bool)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/search_engine.cpp:951 (discriminator 1)
+0x0000000000f64652
+duckdb::SearchEngine::State::VisitFrontier(bool)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/search_engine.cpp:806 (discriminator 1)
+duckdb::SearchEngine::State::PriceCost(duckdb::OptimizationContext&, duckdb::shared_ptr<duckdb::CostContext, true>, bool)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/search_engine.cpp:960 (discriminator 1)
+0x0000000000f652e1
+duckdb::NativeFilterProperties::IsRewriteSafe(duckdb::GroupId, unsigned long)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:169 (discriminator 1)
+0x0000000000f6546d
+duckdb::NativeFilterProperties::IsRewriteSafe(duckdb::GroupId, unsigned long)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:191
+0x0000000000f65886
+duckdb::(anonymous namespace)::IsRegionLegal(duckdb::MemoBinding const&, duckdb::NativeRuleContext&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_rules.cpp:31
+0x0000000000f68447
+std::_Function_handler<bool (duckdb::MemoBinding const&), duckdb::NativeRuleSearch::ApplyRule(duckdb::GroupExpressionId, duckdb::RuleId)::{lambda(duckdb::MemoBinding const&)#2}>::_M_invoke(std::_Any_data const&, duckdb::MemoBinding const&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:428 (discriminator 1)
+operator()
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:481 (discriminator 1)
+__invoke_impl<bool, duckdb::NativeRuleSearch::ApplyRule(duckdb::GroupExpressionId, duckdb::RuleId)::<lambda(const duckdb::MemoBinding&)>&, const duckdb::MemoBinding&>
+/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)
+__invoke_r<bool, duckdb::NativeRuleSearch::ApplyRule(duckdb::GroupExpressionId, duckdb::RuleId)::<lambda(const duckdb::MemoBinding&)>&, const duckdb::MemoBinding&>
+/usr/include/c++/13/bits/invoke.h:114 (discriminator 1)
+_M_invoke
+/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)
+0x0000000000f75ae2
+duckdb::NativeFilterProperties::GetExpressionFragment(duckdb::GroupId, duckdb::GroupExpressionId)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:218 (discriminator 1)
+0x0000000000f75e11
+duckdb::NativeFilterProperties::GetExpressionFragment(duckdb::GroupId, duckdb::GroupExpressionId)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:230 (discriminator 1)
+duckdb::NativeFilterProperties::GetExpressionFragment(duckdb::GroupId, duckdb::GroupExpressionId)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:246 (discriminator 1)
+0x0000000000f76350
+duckdb::NativeFilterProperties::GetExpressionFragment(duckdb::GroupId, duckdb::GroupExpressionId)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:277 (discriminator 1)
+0x0000000000f76533
+duckdb::NativeFilterProperties::GetExpressionFragment(duckdb::GroupId, duckdb::GroupExpressionId)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:284 (discriminator 1)
+0x0000000000f76aab
+duckdb::NativeFilterProperties::FindInputFilter(duckdb::GroupId, duckdb::Expression const&, unsigned long, bool)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:321 (discriminator 1)
+0x0000000000f7781b
+duckdb::NativeFilterProperties::Collect(duckdb::GroupId, duckdb::BoundColumnRefExpression const&, duckdb::vector<duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>, true, std::allocator<duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> > >&, unsigned long)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:441 (discriminator 1)
+0x0000000000f77a6e
+duckdb::NativeFilterProperties::Collect(duckdb::GroupId, duckdb::BoundColumnRefExpression const&, duckdb::vector<duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>, true, std::allocator<duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> > >&, unsigned long)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:466 (discriminator 1)
+0x0000000000f77b8f
+duckdb::NativeFilterProperties::Collect(duckdb::GroupId, duckdb::BoundColumnRefExpression const&, duckdb::vector<duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>, true, std::allocator<duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> > >&, unsigned long)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:476 (discriminator 1)
+0x0000000000f77dec
+duckdb::NativeFilterProperties::Collect(duckdb::GroupId, duckdb::BoundColumnRefExpression const&, duckdb::vector<duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>, true, std::allocator<duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> > >&, unsigned long)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:509 (discriminator 1)
+0x0000000000f788da
+duckdb::RegisterNativeFilterRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#2}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_rules.cpp:363
+0x0000000000f79279
+duckdb::RegisterNativeFilterRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#1}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_rules.cpp:120 (discriminator 1)
+0x0000000000f793fc
+duckdb::RegisterNativeFilterRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#1}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_rules.cpp:95 (discriminator 1)
+0x0000000000f79c69
+duckdb::RegisterNativeFilterRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#1}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_rules.cpp:159 (discriminator 1)
+0x0000000000f7a632
+duckdb::RegisterNativeFilterRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#1}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_rules.cpp:217 (discriminator 1)
+0x0000000000f7a83e
+duckdb::RegisterNativeFilterRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#1}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_rules.cpp:253
+0x0000000000f7b453
+duckdb::RegisterNativeFilterRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#1}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_rules.cpp:299
+0x0000000000f7ba0b
+duckdb::RegisterNativeScanRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#1}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_scan_rules.cpp:56 (discriminator 1)
+0x0000000000f7d27c
+duckdb::RegisterNativeAggregateRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#6}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_rules.cpp:339 (discriminator 1)
+operator()
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_rules.cpp:351 (discriminator 1)
+0x0000000000f7d300
+duckdb::RegisterNativeAggregateRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#6}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_rules.cpp:339 (discriminator 1)
+operator()
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_rules.cpp:354 (discriminator 1)
+0x0000000000f7edcb
+duckdb::NativePhysicalCandidateProvider::State::CopySelectedLayout(duckdb::CostContext const&, duckdb::(anonymous namespace)::NativeCandidateWork&, unsigned long)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+CopySelectedLayout
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:2413 (discriminator 1)
+0x0000000000f7efda
+duckdb::NativePhysicalCandidateProvider::State::CopySelectedLayout(duckdb::CostContext const&, duckdb::(anonymous namespace)::NativeCandidateWork&, unsigned long)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+CopySelectedLayout
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:2404 (discriminator 1)
+0x0000000000f7effa
+duckdb::NativePhysicalCandidateProvider::State::CopySelectedLayout(duckdb::CostContext const&, duckdb::(anonymous namespace)::NativeCandidateWork&, unsigned long)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+CopySelectedLayout
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:2397 (discriminator 1)
+0x0000000000f7f358
+duckdb::NativePhysicalCandidateProvider::State::GetSelectedLayout(duckdb::shared_ptr<duckdb::CostContext const, true> const&, duckdb::(anonymous namespace)::NativeCandidateWork&, unsigned long)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+GetSelectedLayout
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:2430 (discriminator 1)
+0x0000000000f8dbe2
+duckdb::NativePhysicalCandidateProvider::State::PrepareFunctionMetadata(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::optional_ptr<duckdb::CostContext const, true>)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+PrepareFunctionMetadata
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1244 (discriminator 1)
+0x0000000000f8e2b2
+duckdb::NativePhysicalCandidateProvider::State::PrepareFunctionMetadata(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::optional_ptr<duckdb::CostContext const, true>)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+PrepareFunctionMetadata
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1266 (discriminator 1)
+0x0000000000f8e942
+duckdb::NativePhysicalCandidateProvider::State::PreparePerfectHashAggregate(duckdb::GroupExpressionId, duckdb::LogicalAggregate&, duckdb::optional_ptr<duckdb::CostContext const, true>, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+PreparePerfectHashAggregate
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1152 (discriminator 1)
+0x0000000000f8ea33
+duckdb::NativePhysicalCandidateProvider::State::PreparePerfectHashAggregate(duckdb::GroupExpressionId, duckdb::LogicalAggregate&, duckdb::optional_ptr<duckdb::CostContext const, true>, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+PreparePerfectHashAggregate
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1159 (discriminator 1)
+0x0000000000f8f113
+duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateCost(duckdb::GroupExpressionId, duckdb::NativePhysicalImplementation, duckdb::SearchEnvironment const&, duckdb::optional_ptr<duckdb::CostContext const, true>, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+PrepareAggregateCost
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1374 (discriminator 1)
+0x0000000000f8fca5
+duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateCost(duckdb::GroupExpressionId, duckdb::NativePhysicalImplementation, duckdb::SearchEnvironment const&, duckdb::optional_ptr<duckdb::CostContext const, true>, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+PrepareAggregateHashState
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:836 (discriminator 1)
+PrepareAggregateCost
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1431 (discriminator 1)
+0x0000000000f902ba
+duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateCost(duckdb::GroupExpressionId, duckdb::NativePhysicalImplementation, duckdb::SearchEnvironment const&, duckdb::optional_ptr<duckdb::CostContext const, true>, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+PrepareAggregateHashState
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:921 (discriminator 1)
+PrepareAggregateCost
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1431 (discriminator 1)
+0x0000000000f9241a
+duckdb::NativePhysicalCandidateProvider::State::FinalizePlanCost(duckdb::SearchCandidate&, duckdb::NativePhysicalImplementation, double, duckdb::SearchEnvironment const&, duckdb::(anonymous namespace)::NativeCandidateWork&)::{lambda(duckdb::CostContext const&, duckdb::SearchBudget&, bool)#1}::operator()(duckdb::CostContext const&, duckdb::SearchBudget&, bool) const
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+operator()
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:2503 (discriminator 1)
+0x0000000000f9247a
+duckdb::NativePhysicalCandidateProvider::State::FinalizePlanCost(duckdb::SearchCandidate&, duckdb::NativePhysicalImplementation, double, duckdb::SearchEnvironment const&, duckdb::(anonymous namespace)::NativeCandidateWork&)::{lambda(duckdb::CostContext const&, duckdb::SearchBudget&, bool)#1}::operator()(duckdb::CostContext const&, duckdb::SearchBudget&, bool) const
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:77 (discriminator 1)
+operator()
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:2491 (discriminator 1)
+0x0000000000f95c95
+duckdb::RegisterNativeCompressionRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#1}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_compression_rules.cpp:47 (discriminator 3)
+0x0000000000f95dc8
+duckdb::RegisterNativeCompressionRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#1}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_compression_rules.cpp:59 (discriminator 1)
+0x0000000000f963ff
+duckdb::RegisterNativeCompressionRules(duckdb::NativeRuleRegistry&)::{lambda(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&)#1}::operator()(duckdb::MemoBinding const&, duckdb::NativeRuleContext&, duckdb::NativeCandidateEmitter&) const [clone .isra.0]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_compression_rules.cpp:77 (discriminator 1)
+0x0000000000fc1c0d
+duckdb::SearchEngine::State::ExpressionOptimizationJob::Execute()
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/search_engine.cpp:1054 (discriminator 1)
+0x0000000000fc1c75
+duckdb::SearchEngine::State::ExpressionOptimizationJob::Execute()
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/search_engine.cpp:1082 (discriminator 1)
+0x0000000000f0cbc0
+duckdb::NativeRuleSearch::BuildBindingKey(duckdb::MemoBinding const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:111
+0x0000000000f1e1e2
+std::_Function_handler<void (duckdb::GroupId, bool), duckdb::NativeRuleSearch::ApplyRule(duckdb::GroupExpressionId, duckdb::RuleId)::{lambda(duckdb::GroupId, bool)#1}>::_M_invoke(std::_Any_data const&, duckdb::GroupId&&, bool&&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:469 (discriminator 1)
+__invoke_impl<void, duckdb::NativeRuleSearch::ApplyRule(duckdb::GroupExpressionId, duckdb::RuleId)::<lambda(duckdb::GroupId, bool)>&, duckdb::GroupId, bool>
+/usr/include/c++/13/bits/invoke.h:61 (discriminator 1)
+__invoke_r<void, duckdb::NativeRuleSearch::ApplyRule(duckdb::GroupExpressionId, duckdb::RuleId)::<lambda(duckdb::GroupId, bool)>&, duckdb::GroupId, bool>
+/usr/include/c++/13/bits/invoke.h:111 (discriminator 1)
+_M_invoke
+/usr/include/c++/13/bits/std_function.h:290 (discriminator 1)
+0x0000000000f62068
+duckdb::NativeRuleSearch::BuildStatisticsKey(duckdb::MemoBinding const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:130
+0x0000000000f621f6
+duckdb::NativeRuleSearch::BuildStatisticsKey(duckdb::MemoBinding const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:143
+0x0000000000f623b2
+duckdb::NativeRuleSearch::BuildStatisticsKey(duckdb::MemoBinding const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:160 (discriminator 1)
+0x0000000000f65b39
+duckdb::NativeFilterProperties::BuildDependencyKey(duckdb::GroupId)::{lambda(duckdb::GroupId)#1}::operator()(duckdb::GroupId) const
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:90
+0x0000000000f65d01
+std::vector<unsigned long, std::allocator<unsigned long> >::push_back(unsigned long const&)
+/usr/include/c++/13/bits/stl_vector.h:1283
+duckdb::NativeFilterProperties::BuildDependencyKey(duckdb::GroupId)::{lambda(duckdb::GroupId)#1}::operator()(duckdb::GroupId) const
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:107
+0x0000000000f65dec
+duckdb::NativeFilterProperties::BuildDependencyKey(duckdb::GroupId)::{lambda(duckdb::GroupId)#1}::operator()(duckdb::GroupId) const
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:113
+0x0000000000f663a3
+duckdb::NativeFilterProperties::BuildDependencyKey(duckdb::GroupId)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:133 (discriminator 1)
+0x0000000000f66b5e
+duckdb::NativeFilterProperties::AppendDependencyKey(duckdb::GroupId, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_filter_properties.cpp:65 (discriminator 1)
+0x0000000000f66e4e
+duckdb::NativeRuleSearch::BuildApplicationKey(duckdb::NativeRuleSearch::ApplicationCheckpoint const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:237 (discriminator 1)
+0x0000000000f672a1
+duckdb::NativeRuleSearch::BuildApplicationKey(duckdb::NativeRuleSearch::ApplicationCheckpoint const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:252 (discriminator 1)
+0x0000000000f67395
+duckdb::NativeRuleSearch::BuildApplicationKey(duckdb::NativeRuleSearch::ApplicationCheckpoint const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:262 (discriminator 1)
+0x0000000000f67933
+duckdb::NativeRuleSearch::CheckApplicationComplete(duckdb::GroupExpressionId, duckdb::RuleId)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:308 (discriminator 1)
+0x0000000000f67eb1
+duckdb::NativeRuleSearch::BuildFilterPropertiesKey(duckdb::MemoBinding const&, duckdb::NativeRuleDefinition const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&, duckdb::optional_ptr<duckdb::NativeRuleSearch::ApplicationCheckpoint, true>)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:196
+0x0000000000f67f64
+duckdb::NativeRuleSearch::BuildFilterPropertiesKey(duckdb::MemoBinding const&, duckdb::NativeRuleDefinition const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&, duckdb::optional_ptr<duckdb::NativeRuleSearch::ApplicationCheckpoint, true>)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:209 (discriminator 1)
+0x0000000000f680ca
+duckdb::NativeRuleSearch::BuildFilterPropertiesKey(duckdb::MemoBinding const&, duckdb::NativeRuleDefinition const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&, duckdb::optional_ptr<duckdb::NativeRuleSearch::ApplicationCheckpoint, true>)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:187 (discriminator 1)
+duckdb::NativeRuleSearch::BuildFilterPropertiesKey(duckdb::MemoBinding const&, duckdb::NativeRuleDefinition const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&, duckdb::optional_ptr<duckdb::NativeRuleSearch::ApplicationCheckpoint, true>)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:201 (discriminator 1)
+0x0000000000f6816e
+duckdb::NativeRuleSearch::BuildFilterPropertiesKey(duckdb::MemoBinding const&, duckdb::NativeRuleDefinition const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&, duckdb::optional_ptr<duckdb::NativeRuleSearch::ApplicationCheckpoint, true>)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:187 (discriminator 1)
+duckdb::NativeRuleSearch::BuildFilterPropertiesKey(duckdb::MemoBinding const&, duckdb::NativeRuleDefinition const&, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >&, duckdb::optional_ptr<duckdb::NativeRuleSearch::ApplicationCheckpoint, true>)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/rule_registry.cpp:215 (discriminator 1)
+0x0000000000f6a8e6
+duckdb::SearchEngine::State::GetContext(duckdb::OptimizationContextKey, bool)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/search_engine.cpp:672 (discriminator 3)
+0x0000000000f6b6de
+duckdb::MemoSearch::State::ExpressionExplorationJob::Execute()
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/memo_search.cpp:86 (discriminator 1)
+0x0000000000f6b870
+duckdb::MemoSearch::State::ExpressionExplorationJob::Execute()
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/memo_search.cpp:103 (discriminator 1)
+0x0000000000f6ba58
+duckdb::MemoSearch::State::ExpressionExplorationJob::Execute()
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/memo_search.cpp:136 (discriminator 1)
+0x0000000000f6bc18
+duckdb::MemoSearch::State::ExpressionExplorationJob::Execute()
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/memo_search.cpp:126 (discriminator 1)
+0x0000000000f6c0c5
+duckdb::MemoSearch::State::ExpressionImplementationJob::Execute()
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/memo_search.cpp:345 (discriminator 1)
+0x0000000000f6c172
+duckdb::MemoSearch::State::ExpressionImplementationJob::Execute()
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/memo_search.cpp:316 (discriminator 1)
+0x0000000000f6c5ce
+duckdb::MemoSearch::State::GroupExplorationJob::Execute()
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/memo_search.cpp:191 (discriminator 1)
+0x0000000000f6ca0e
+duckdb::MemoSearch::State::GroupImplementationJob::Execute()
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/memo_search.cpp:393 (discriminator 1)
+0x0000000000f6ce60
+std::vector<duckdb::GroupExpressionId, std::allocator<duckdb::GroupExpressionId> >::size() const
+/usr/include/c++/13/bits/stl_vector.h:993
+duckdb::GroupExpressionId& duckdb::vector<duckdb::GroupExpressionId, true, std::allocator<duckdb::GroupExpressionId> >::get<true>(unsigned long)
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/vector.hpp:71
+duckdb::vector<duckdb::GroupExpressionId, true, std::allocator<duckdb::GroupExpressionId> >::operator[](unsigned long)
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/vector.hpp:85
+duckdb::SearchEngine::State::GroupOptimizationJob::CollectExpressions()
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/search_engine.cpp:1384

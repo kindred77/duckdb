@@ -1,0 +1,5 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_fragments],[cbo_memo_alias_cycle],[cbo_cross_layout],[cbo_join_output_metadata],[cbo_filter_locality],[cbo_column_locality],[cbo_application_dependencies],[cbo_a58_statistics_dependency]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+.................................................. [100%]
+all tests passed in 8s
+ran tests: 42 passed, 0 skipped in 8s

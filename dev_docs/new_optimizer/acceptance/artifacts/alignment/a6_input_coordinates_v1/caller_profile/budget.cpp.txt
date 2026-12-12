@@ -1,0 +1,43 @@
+#include "duckdb/optimizer/cbo/search_scheduler.hpp"
+#include "duckdb/main/client_context.hpp"
+#include <cstdint>
+#include <dlfcn.h>
+#include <iostream>
+#include <map>
+namespace duckdb {
+namespace {
+struct CallerTotals {
+ std::map<std::pair<idx_t,uintptr_t>,idx_t> counts;
+ ~CallerTotals(){for(auto &entry:counts){Dl_info info {}; if(!dladdr(reinterpret_cast<void *>(entry.first.second),&info))std::terminate(); std::cout << "CALLER kind=" << entry.first.first << " offset=0x" << std::hex << entry.first.second-reinterpret_cast<uintptr_t>(info.dli_fbase) << std::dec << " count=" << entry.second << " object=" << info.dli_fname << "\n";}}
+};
+CallerTotals caller_totals;
+}
+bool SearchBudget::TryConsumeWork(SearchWork kind) {
+	CheckInterrupt();
+	if (kind >= SearchWork::COUNT) {
+		throw InternalException("Invalid CBO search work kind");
+	}
+	if (used >= optional_limit) {
+		exhausted = true;
+		return false;
+	}
+	for (auto scope = work_scope; scope; scope = scope->previous) {
+		if (scope->time_limit_ms && idx_t(scope->start_time.ElapsedMillis()) >= *scope->time_limit_ms) {
+			scope->stop_reason = WorkScope::StopReason::TIME_LIMIT;
+			return false;
+		}
+		if (scope->limit && used - scope->start >= *scope->limit) {
+			if (scope->mode == WorkScope::LimitMode::STOP_SEARCH) {
+				scope->stop_reason = WorkScope::StopReason::WORK_LIMIT;
+				return false;
+			}
+			throw WorkLimitReached {*scope};
+		}
+	}
+	caller_totals.counts[{idx_t(kind), reinterpret_cast<uintptr_t>(__builtin_return_address(0))}]++;
+	used++;
+	work[static_cast<idx_t>(kind)]++;
+	return true;
+}
+
+}

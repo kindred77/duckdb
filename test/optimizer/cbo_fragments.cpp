@@ -139,7 +139,7 @@ TEST_CASE("CBO fragment layout copying avoids reconstructing unchanged output co
 	auto bindings = FragmentBindings(memo, root, budget, pattern);
 	REQUIRE(bindings.size() == 1);
 	auto copy = [&]() {
-		SearchBudget::WorkScope scope(budget, width * 6);
+		SearchBudget::WorkScope scope(budget, width * 4);
 		try {
 			return NativeRuleFragment::CopyBinding(memo, bindings[0], budget, *binder);
 		} catch (const SearchBudget::WorkLimitReached &stop) {

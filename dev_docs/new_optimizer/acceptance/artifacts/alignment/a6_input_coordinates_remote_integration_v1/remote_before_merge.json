@@ -1,0 +1,23 @@
+{
+  "local": "4df08a02ff5b9d2e2b6d08565078bf3350b535e9",
+  "remote": "0e4ba13452d4043ae87a2fbf8a4597de035e582d",
+  "paths": [
+    "dev_docs/yihudb_migration/acceptance/storage_disk_hard_checkpoint.json",
+    "dev_docs/yihudb_migration/storage_base_implementation_plan.md",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp",
+    "extension/rocksdb/storage/base_maintenance.cpp",
+    "extension/rocksdb/storage/native_resource_options.h",
+    "extension/rocksdb/storage/native_resources.cpp",
+    "extension/rocksdb/storage/native_resources.h",
+    "extension/rocksdb/storage/storage_domain.cpp",
+    "extension/rocksdb/storage/storage_domain_internal.hpp",
+    "src/common/base_file_system.cpp",
+    "src/common/file_system.cpp",
+    "src/include/duckdb/common/base_file_system.hpp",
+    "src/include/duckdb/common/disk_space.hpp",
+    "src/include/duckdb/common/file_system.hpp",
+    "test/rocksdb/test_delta_transaction.cpp",
+    "test/rocksdb/test_native_resources.cpp"
+  ],
+  "abi_change": "BaseFileSystem virtual GetDiskSpace plus DiskSpaceInfo.volume_id; rebuild all affected targets before runtime use"
+}
