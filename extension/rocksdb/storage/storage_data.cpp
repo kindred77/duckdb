@@ -2554,6 +2554,17 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 			                                         transaction.PrivateBaseLimit() - transaction.private_base_bytes);
 			transaction.CheckBaseDiskSpace(options.max_file_bytes, transaction.BatchLimit());
 			transaction.TrackBaseCreation(options, tablet, BaseFileLevel::L1);
+			for (const auto &page : original.pages) {
+				if (page.column_id != 0) {
+					continue;
+				}
+				for (idx_t first = page.first_row_ordinal, end = first + page.row_count; first < end;) {
+					check_stop();
+					Require(bool(page_workspace(first, 1, columns)), "Complete fold RG page exceeds workspace");
+					first += MinValue<idx_t>(end - first,
+					                         original.delta_rows_per_range - first % original.delta_rows_per_range);
+				}
+			}
 			vector<BaseColumnSpec> specs;
 			for (const auto &column : table.definition.columns) {
 				specs.push_back({column.column_id, column.type});
