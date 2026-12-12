@@ -6343,6 +6343,51 @@ TEST_CASE("Range partition bindings follow native input tracing before enumerati
 	con.Rollback();
 }
 
+TEST_CASE("Memo filter dependency traversal shares completed descendant identities",
+          "[cbo][cbo_filter_locality][cbo_filter_dependency_descendants]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE dependency_descendants(k INTEGER); INSERT INTO dependency_descendants VALUES (1)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(
+	    "SELECT k+1 FROM (SELECT k FROM (SELECT k FROM dependency_descendants WHERE k>0) a WHERE k<10) b");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 100000);
+	NativeFilterProperties properties(optimizer, memo, budget);
+	vector<idx_t> root_key;
+	REQUIRE(properties.AppendDependencyKey(root, root_key));
+	vector<GroupId> pending {root};
+	unordered_set<idx_t> seen;
+	while (!pending.empty()) {
+		auto group = pending.back();
+		pending.pop_back();
+		if (!seen.insert(group.index).second) {
+			continue;
+		}
+		CAPTURE(group.index);
+		auto start = budget.GetConsumedWork();
+		vector<idx_t> key;
+		REQUIRE(properties.AppendDependencyKey(group, key));
+		CHECK(budget.GetConsumedWork() - start <= 1);
+		vector<idx_t> repeated;
+		REQUIRE(properties.AppendDependencyKey(group, repeated));
+		CHECK(repeated == key);
+		for (auto expression : memo.GetLogicalGroupExpressions(group)) {
+			for (auto child : memo.GetChildGroups(expression)) {
+				pending.push_back(child);
+			}
+		}
+	}
+	REQUIRE(seen.size() >= 5);
+	con.Rollback();
+}
+
 TEST_CASE("Memo filter dependency construction does not materialize canonical identity slots",
           "[cbo][cbo_filter_locality][cbo_filter_dependency_identity]") {
 	const bool stop = GENERATE(false, true);

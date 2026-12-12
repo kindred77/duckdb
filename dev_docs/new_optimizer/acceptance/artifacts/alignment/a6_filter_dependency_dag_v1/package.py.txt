@@ -1,0 +1,67 @@
+import json, shutil, sys, subprocess
+from pathlib import Path
+root=Path.cwd(); base=root/'.superpowers/sdd/gporca_alignment_a5_a6_plan'; work=base/'join_output_metadata_v1/dependency_dag'; val=work/'independent_validation'
+sys.path.insert(0,str(root/'dev_docs/new_optimizer/acceptance'))
+from source_identity import source_fingerprints,digest
+complete=json.loads((val/'complete.json').read_text());results=complete['results']
+assert all(item['returncode']==0 for name,item in results.items() if name not in ['distinct','avg'])
+assert source_fingerprints(root)==json.loads((val/'source_manifest.json').read_text())
+original=json.loads((base/'aggregate_ranking_v1/original_work_before_publication.json').read_text());assert all(digest(p)==h for p,h in original.items())
+archive=root/'dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_filter_dependency_dag_v1';archive.mkdir()
+for folder in ['red_build','red_tests','green_build','green_tests','closure','independent_build','independent_validation']:
+ for src in (work/folder).rglob('*'):
+  if src.is_file():
+   dst=archive/folder/src.relative_to(work/folder);dst.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(src,dst)
+for name in ['plan.md','format_files.txt','comparison.json','validate.py','package.py']:
+ shutil.copyfile(work/name,archive/(name+'.txt' if name.endswith('.py') else name))
+for label, folder in [('closure_before','closure_diagnosis/closure'),('profile','work_profile/closure'),('profile_compile','work_profile/compile')]:
+ src_dir=base/'join_output_metadata_v1'/folder
+ for src in src_dir.iterdir():
+  if src.is_file():
+   dst=archive/'diagnostic'/label/src.name;dst.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(src,dst)
+for name in ['probe.cpp','optimizer.cpp','registry.cpp','properties.cpp','build.py','run.py','build_command.json']:
+ src=base/'join_output_metadata_v1/work_profile'/name
+ dst=archive/'diagnostic'/(name+'.txt' if name.endswith(('.cpp','.py')) else name);dst.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(src,dst)
+for name in ['setup.sql','query.sql']:
+ shutil.copyfile(base/'search_progress_v1'/name,archive/'diagnostic'/name)
+import difflib
+source='src/optimizer/cbo/statistics_provider.cpp'
+old=subprocess.check_output(['git','show','HEAD:'+source],text=True)
+new=(work/'pending_join/0.original').read_text()
+(archive/'diagnostic/pending_join_metadata.patch.txt').write_text(''.join(difflib.unified_diff(old.splitlines(True),new.splitlines(True),fromfile='a/'+source,tofile='b/'+source)))
+comparison=json.loads((work/'comparison.json').read_text())
+identity={'parent_head':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'source_count':complete['source_count'],'runtime_count':complete['runtime_count'],'owned_sources':{p:digest(p) for p in (work/'format_files.txt').read_text().splitlines()},'original_work_preserved':len(original),'source_runtime_identity_stable':True}
+(archive/'identity.json').write_text(json.dumps(identity,indent=2)+'\n')
+result={'scope':'Exact filter-property input identities, with fully completed descendants reused in the same Memo version. No candidate, rule, budget, statistics or cost changes.','red':'One real bound tree test fails five descendant-work checks before production changes.','validation':results,'comparison_with_pending_join_metadata':comparison,'identity':identity,'limitations':['The pre/post closure diagnostic contains pending JOIN output metadata and remains above the unchanged300000 work quota. It is not independent publication acceptance.','Independent acceptance parks pending JOIN source/test edits byte-exact; pending changes are restored after publication and remain unfinished.','All Task8–10/A5/A6 family/rule/entry, full product/resource/calibration, clean committed-tree and final review gates remain open.']}
+(archive/'result.json').write_text(json.dumps(result,indent=2)+'\n')
+doc=root/'dev_docs/new_optimizer/gporca_alignment_a6_filter_dependency_dag.md';assert not doc.exists()
+focused=results['focused']['summary'][0]; full=results['full_cbo']['summary'][0]
+doc.write_text(f'''# 精确过滤依赖的子图身份复用
+
+本切片只减少过滤性质依赖身份的重复遍历，完整 Task 8–10、A5/A6 继续开放。见[验收证据](acceptance/artifacts/alignment/a6_filter_dependency_dag_v1/result.json)。
+
+## 原因与实现
+
+原 NativeFilterProperties 遍历全部可达逻辑替代来构建根组依赖身份，但只缓存被请求根组。随后请求已经遍历过的子组时，仍需重新读取整段共享子图。
+
+现在以迭代后序遍历构建精确依赖 DAG：每个节点包含原始组、规范组、别名槽映射、按原顺序排列的逻辑表达式和原始孩子，以及每个孩子的完整依赖身份。身份分配通过完整向量相等判断，哈希只定位桶；不以哈希相等替代依赖相等。完成的每个子组均在当前 Memo 版本内复用，版本变化仍重新检查，查询内精确身份表保留，因而无关插入不会伪造依赖变化。
+
+局部停止、中断或异常不发布未完成祖先，也不修改调用者的输出前缀；已完整完成的孩子可以复用。活动表达式排除直接自环，Memo 合并拒绝间接环；遍历另保留环保护。原生性质算法、候选准入、规则、生产预算、统计和成本均未改变。
+
+## 验证与边界
+
+- 实际 RED：真实绑定的多层 Projection/Filter 树，根遍历后五个子组仍重复消耗工作量。新检查在改动前失败，改动后通过。
+- 别名换序、嵌套合并、无关插入、局部 THROW/STOP_SEARCH、中断恢复和宽输出身份检查继续保留。独立定向结果：**{focused}**。
+- 六份公共 SQL 默认及五种配置通过；独立完整 CBO：**{full}**。原 DISTINCT/AVG 的失败与失败后未执行部分按原记录保留。
+- {complete['source_count']} 项源码、{complete['runtime_count']} 项运行输入在独立批内稳定，原有 {len(original)} 项工作指纹保持。未完成的 Join 元数据改动在独立验收时按字节暂存，发布后恢复，不包含在本切片提交中。
+
+含待完成 Join 元数据的前后诊断中，完整闭包由 1108612 降至 1057423 个工作单位，减少 51189；249 组、746 表达式、206 上下文、728 候选及 1289 条定价/根计划记录一致，选中逻辑计划相同。该诊断仍超过原 300000 预算，不能据此关闭 Join 衔接后的 Q16 回归，也不代表实测性能收益。后续继续剩余重复工作、原 DISTINCT/AVG 门及全族、产品、资源和成本校准。
+''')
+main=root/'dev_docs/new_optimizer/gporca_alignment.md'; plan=root/'dev_docs/new_optimizer/gporca_alignment_a5_a6_plan.md'
+for p in [doc,main,plan]:assert str(p.relative_to(root)) not in original
+s=main.read_text();pos=s.index('\n')+1;s=s[:pos]+'\n> [精确过滤依赖子图复用](gporca_alignment_a6_filter_dependency_dag.md)已独立验收：完整依赖身份按子图复用，保留别名与完整逻辑替代。含待完成 Join 元数据的诊断节省51189工作，但该组合的Q16预算回归仍开放；完整Task8–10/A5/A6未关闭。\n\n'+s[pos:];main.write_text(s)
+s=plan.read_text();marker='- [ ] 核对全部规则与后处理成本依赖';assert marker in s
+s=s.replace(marker,'- [x] [精确过滤依赖子图复用](gporca_alignment_a6_filter_dependency_dag.md)：迭代后序派生并复用完整子图身份，保留原始别名槽和全部逻辑替代；含待完成 Join 元数据的严格预算回归与全族范围仍开放。\n'+marker);plan.write_text(s)
+manifest={str(p.relative_to(archive)):digest(p) for p in sorted(archive.rglob('*')) if p.is_file()};(archive/'manifest.json').write_text(json.dumps(manifest,sort_keys=True,indent=2)+'\n')
+paths=(work/'format_files.txt').read_text().splitlines()+[str(p.relative_to(root)) for p in [doc,main,plan]]+[str(p.relative_to(root)) for p in sorted(archive.rglob('*')) if p.is_file()]
+(work/'publication_paths.json').write_text(json.dumps(paths,indent=2)+'\n');print(json.dumps({'owned_paths':len(paths),'archive_files':len(manifest)+1,'full_cbo':full,'focused':focused}))

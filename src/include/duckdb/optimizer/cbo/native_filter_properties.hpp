@@ -25,7 +25,7 @@ private:
 		idx_t operator()(const vector<idx_t> &key) const;
 	};
 	void Refresh();
-	bool BuildDependencyKey(GroupId group, vector<idx_t> &key);
+	bool BuildDependencyKey(GroupId group);
 	optional_ptr<NativeRuleFragment> GetExpressionFragment(GroupId group, GroupExpressionId expression);
 	bool FindInputFilter(GroupId group, const Expression &filter, idx_t depth, bool hint);
 	bool IsRewriteSafe(GroupId group, idx_t depth);

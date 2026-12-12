@@ -1,5 +1,8 @@
 # GPORCA 核心框架对齐与优先级
 
+> [精确过滤依赖子图复用](gporca_alignment_a6_filter_dependency_dag.md)已独立验收：完整依赖身份按子图复用，保留别名与完整逻辑替代。含待完成 Join 元数据的诊断节省51189工作，但该组合的Q16预算回归仍开放；完整Task8–10/A5/A6未关闭。
+
+
 > [DISTINCT 回灌读取成本](gporca_alignment_a6_distinct_replay_reads.md)已补齐：按原生聚合/grouping-set source 布局记录内部读取，复用既有类型宽度与选定统计；完整 CBO 和默认/配置证据见该页。CPU/峰值校准、其余 Task8–10 与 A5/A6 仍开放。
 
 

@@ -1,0 +1,3 @@
+test/optimizer/cbo_native_rules.cpp
+src/optimizer/cbo/native_filter_properties.cpp
+src/include/duckdb/optimizer/cbo/native_filter_properties.hpp

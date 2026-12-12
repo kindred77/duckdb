@@ -1,0 +1,12 @@
+{
+  "parent_head": "eaa1cd3f96912ff5d787fe62e5ec320d728218e7",
+  "source_count": 20535,
+  "runtime_count": 10,
+  "owned_sources": {
+    "test/optimizer/cbo_native_rules.cpp": "aaccbea618e2d2c2da7e36dcdb4685ab11de7be5cf7785e133f2ba74739540d2",
+    "src/optimizer/cbo/native_filter_properties.cpp": "a7f3dee503679cacf64bcf2b4f7e6fdaa1e94dbd3a6bcffc3479160fbe175d61",
+    "src/include/duckdb/optimizer/cbo/native_filter_properties.hpp": "19d933f808723994d58149eedb20204ec8e08252959041c94bc5e1873fc95bd2"
+  },
+  "original_work_preserved": 290,
+  "source_runtime_identity_stable": true
+}

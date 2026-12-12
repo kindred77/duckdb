@@ -1,0 +1,120 @@
+{
+  "scope": "Exact filter-property input identities, with fully completed descendants reused in the same Memo version. No candidate, rule, budget, statistics or cost changes.",
+  "red": "One real bound tree test fails five descendant-work checks before production changes.",
+  "validation": {
+    "focused": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 16 passed, 0 skipped in 32s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "public": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 12s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "warnings_as_errors": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 6s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "verify_serializer": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 4s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "disable_optimizer": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 1s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "verification_projection": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 29s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "verify_column_bindings": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "full_cbo": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 741 passed, 0 skipped in 201s"
+      ],
+      "failures": [],
+      "failure_locations": []
+    },
+    "distinct": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 22 passed, 1 failed, 0 skipped in 8s"
+      ],
+      "failures": [
+        "sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test"
+      ],
+      "failure_locations": [
+        "test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test:431"
+      ]
+    },
+    "avg": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+      ],
+      "failures": [
+        "sql:test/optimizer/avg_rewrite_profitability.test"
+      ],
+      "failure_locations": [
+        "test/optimizer/avg_rewrite_profitability.test:38"
+      ]
+    }
+  },
+  "comparison_with_pending_join_metadata": {
+    "before_work": 1108612,
+    "after_work": 1057423,
+    "work_saved": 51189,
+    "cost_records_equal": true,
+    "cost_record_count": 1289,
+    "space_equal": true,
+    "selected_plan_equal": true
+  },
+  "identity": {
+    "parent_head": "eaa1cd3f96912ff5d787fe62e5ec320d728218e7",
+    "source_count": 20535,
+    "runtime_count": 10,
+    "owned_sources": {
+      "test/optimizer/cbo_native_rules.cpp": "aaccbea618e2d2c2da7e36dcdb4685ab11de7be5cf7785e133f2ba74739540d2",
+      "src/optimizer/cbo/native_filter_properties.cpp": "a7f3dee503679cacf64bcf2b4f7e6fdaa1e94dbd3a6bcffc3479160fbe175d61",
+      "src/include/duckdb/optimizer/cbo/native_filter_properties.hpp": "19d933f808723994d58149eedb20204ec8e08252959041c94bc5e1873fc95bd2"
+    },
+    "original_work_preserved": 290,
+    "source_runtime_identity_stable": true
+  },
+  "limitations": [
+    "The pre/post closure diagnostic contains pending JOIN output metadata and remains above the unchanged300000 work quota. It is not independent publication acceptance.",
+    "Independent acceptance parks pending JOIN source/test edits byte-exact; pending changes are restored after publication and remain unfinished.",
+    "All Task8\u201310/A5/A6 family/rule/entry, full product/resource/calibration, clean committed-tree and final review gates remain open."
+  ]
+}
