@@ -1,0 +1,900 @@
+[
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15554222,
+    "count": 6219,
+    "frames": [
+      [
+        "duckdb::(anonymous namespace)::NativeCandidateWork::Step() [clone .isra.0]",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ]
+    ]
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15555478,
+    "count": 264,
+    "frames": [
+      [
+        "std::_Function_handler<void (), duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateHashState(duckdb::LogicalAggregate&, duckdb::SearchEnvironment const&, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::optional_ptr<duckdb::NativeStatisticsView const, true>, bool)::{lambda()#1}>::_M_invoke(std::_Any_data const&)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "operator()",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:998"
+      ],
+      [
+        "__invoke_impl<void, duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateHashState(duckdb::LogicalAggregate&, const duckdb::SearchEnvironment&, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::optional_ptr<const duckdb::NativeStatisticsView>, bool)::<lambda()>&>",
+        "/usr/include/c++/13/bits/invoke.h:61"
+      ],
+      [
+        "__invoke_r<void, duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateHashState(duckdb::LogicalAggregate&, const duckdb::SearchEnvironment&, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::optional_ptr<const duckdb::NativeStatisticsView>, bool)::<lambda()>&>",
+        "/usr/include/c++/13/bits/invoke.h:111"
+      ],
+      [
+        "_M_invoke",
+        "/usr/include/c++/13/bits/std_function.h:290"
+      ]
+    ]
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15555542,
+    "count": 5784,
+    "frames": [
+      [
+        "std::_Function_handler<void (), duckdb::NativePhysicalCandidateProvider::State::FunctionInputStatistics(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::optional_ptr<duckdb::CostContext const, true>, unsigned long)::{lambda()#1}>::_M_invoke(std::_Any_data const&)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "operator()",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1054"
+      ],
+      [
+        "__invoke_impl<void, duckdb::NativePhysicalCandidateProvider::State::FunctionInputStatistics(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::optional_ptr<const duckdb::CostContext>, duckdb::idx_t)::<lambda()>&>",
+        "/usr/include/c++/13/bits/invoke.h:61"
+      ],
+      [
+        "__invoke_r<void, duckdb::NativePhysicalCandidateProvider::State::FunctionInputStatistics(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::optional_ptr<const duckdb::CostContext>, duckdb::idx_t)::<lambda()>&>",
+        "/usr/include/c++/13/bits/invoke.h:111"
+      ],
+      [
+        "_M_invoke",
+        "/usr/include/c++/13/bits/std_function.h:290"
+      ]
+    ]
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15555606,
+    "count": 3348,
+    "frames": [
+      [
+        "std::_Function_handler<void (), duckdb::NativePhysicalCandidateProvider::State::PrepareFunctionMetadata(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::optional_ptr<duckdb::CostContext const, true>)::{lambda()#1}>::_M_invoke(std::_Any_data const&)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "operator()",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1280"
+      ],
+      [
+        "__invoke_impl<void, duckdb::NativePhysicalCandidateProvider::State::PrepareFunctionMetadata(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::optional_ptr<const duckdb::CostContext>)::<lambda()>&>",
+        "/usr/include/c++/13/bits/invoke.h:61"
+      ],
+      [
+        "__invoke_r<void, duckdb::NativePhysicalCandidateProvider::State::PrepareFunctionMetadata(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::optional_ptr<const duckdb::CostContext>)::<lambda()>&>",
+        "/usr/include/c++/13/bits/invoke.h:111"
+      ],
+      [
+        "_M_invoke",
+        "/usr/include/c++/13/bits/std_function.h:290"
+      ]
+    ]
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15555734,
+    "count": 1629,
+    "frames": [
+      [
+        "std::_Function_handler<void (), duckdb::NativePhysicalCandidateProvider::State::Slots(duckdb::GroupId, duckdb::GroupId, duckdb::(anonymous namespace)::NativeCandidateWork&) const::{lambda()#1}>::_M_invoke(std::_Any_data const&)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "operator()",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:442"
+      ],
+      [
+        "__invoke_impl<void, duckdb::NativePhysicalCandidateProvider::State::Slots(duckdb::GroupId, duckdb::GroupId, duckdb::(anonymous namespace)::NativeCandidateWork&) const::<lambda()>&>",
+        "/usr/include/c++/13/bits/invoke.h:61"
+      ],
+      [
+        "__invoke_r<void, duckdb::NativePhysicalCandidateProvider::State::Slots(duckdb::GroupId, duckdb::GroupId, duckdb::(anonymous namespace)::NativeCandidateWork&) const::<lambda()>&>",
+        "/usr/include/c++/13/bits/invoke.h:111"
+      ],
+      [
+        "_M_invoke",
+        "/usr/include/c++/13/bits/std_function.h:290"
+      ]
+    ]
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15604333,
+    "count": 448,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateHashState(duckdb::LogicalAggregate&, duckdb::SearchEnvironment const&, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::optional_ptr<duckdb::NativeStatisticsView const, true>, bool)::{lambda(duckdb::TupleDataLayout const&, double, bool, bool)#1}::operator()(duckdb::TupleDataLayout const&, double, bool, bool) const",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "operator()",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:848"
+      ]
+    ]
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15675466,
+    "count": 3188,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::InspectExpressions(duckdb::LogicalOperator const&, duckdb::(anonymous namespace)::NativeCandidateWork&, unsigned long&, bool&) const [clone .constprop.0]",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "InspectExpressions",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:757"
+      ]
+    ]
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15760298,
+    "count": 3056,
+    "frames": [
+      [
+        "std::_Function_handler<void (duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*), duckdb::NativePhysicalCandidateProvider::State::InspectExpressions(duckdb::LogicalOperator const&, duckdb::(anonymous namespace)::NativeCandidateWork&, unsigned long&, bool&) const::{lambda(duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*)#1}>::_M_invoke(std::_Any_data const&, duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*&&)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "operator()",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:752"
+      ],
+      [
+        "__invoke_impl<void, duckdb::NativePhysicalCandidateProvider::State::InspectExpressions(const duckdb::LogicalOperator&, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::idx_t&, bool&) const::<lambda(const duckdb::unique_ptr<duckdb::Expression>*)>&, const duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>*>",
+        "/usr/include/c++/13/bits/invoke.h:61"
+      ],
+      [
+        "__invoke_r<void, duckdb::NativePhysicalCandidateProvider::State::InspectExpressions(const duckdb::LogicalOperator&, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::idx_t&, bool&) const::<lambda(const duckdb::unique_ptr<duckdb::Expression>*)>&, const duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>*>",
+        "/usr/include/c++/13/bits/invoke.h:111"
+      ],
+      [
+        "_M_invoke",
+        "/usr/include/c++/13/bits/std_function.h:290"
+      ]
+    ]
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15962481,
+    "count": 475,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::Register(duckdb::GroupExpressionId, duckdb::NativePhysicalImplementation, duckdb::OrderSpec const&, unsigned long, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::vector<duckdb::BoundOrderByNode, true, std::allocator<duckdb::BoundOrderByNode> >, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >, duckdb::shared_ptr<duckdb::NativeAggregateRecipe const, true>, duckdb::shared_ptr<duckdb::NativeCTEParameters const, true>, duckdb::shared_ptr<duckdb::TableScanPlan const, true>, duckdb::shared_ptr<duckdb::NativeTableInOutInputPlan const, true>, duckdb::shared_ptr<duckdb::NativeLimitedDistinctPlan const, true>)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "Register",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:723"
+      ]
+    ]
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15963474,
+    "count": 685,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::Register(duckdb::GroupExpressionId, duckdb::NativePhysicalImplementation, duckdb::OrderSpec const&, unsigned long, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::vector<duckdb::BoundOrderByNode, true, std::allocator<duckdb::BoundOrderByNode> >, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >, duckdb::shared_ptr<duckdb::NativeAggregateRecipe const, true>, duckdb::shared_ptr<duckdb::NativeCTEParameters const, true>, duckdb::shared_ptr<duckdb::TableScanPlan const, true>, duckdb::shared_ptr<duckdb::NativeTableInOutInputPlan const, true>, duckdb::shared_ptr<duckdb::NativeLimitedDistinctPlan const, true>)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "Register",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:714"
+      ]
+    ]
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16281739,
+    "count": 1552,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::CopySelectedLayout(duckdb::CostContext const&, duckdb::(anonymous namespace)::NativeCandidateWork&, unsigned long)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "CopySelectedLayout",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:2413"
+      ]
+    ]
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16282266,
+    "count": 387,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::CopySelectedLayout(duckdb::CostContext const&, duckdb::(anonymous namespace)::NativeCandidateWork&, unsigned long)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "CopySelectedLayout",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:2404"
+      ]
+    ]
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16282298,
+    "count": 378,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::CopySelectedLayout(duckdb::CostContext const&, duckdb::(anonymous namespace)::NativeCandidateWork&, unsigned long)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "CopySelectedLayout",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:2397"
+      ]
+    ]
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16283160,
+    "count": 387,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::GetSelectedLayout(duckdb::shared_ptr<duckdb::CostContext const, true> const&, duckdb::(anonymous namespace)::NativeCandidateWork&, unsigned long)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "GetSelectedLayout",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:2430"
+      ]
+    ]
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16345018,
+    "count": 764,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::PrepareFunctionMetadata(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::optional_ptr<duckdb::CostContext const, true>)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "PrepareFunctionMetadata",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1243"
+      ]
+    ]
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16346954,
+    "count": 3356,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::PrepareFunctionMetadata(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::optional_ptr<duckdb::CostContext const, true>)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "PrepareFunctionMetadata",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1263"
+      ]
+    ]
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16348450,
+    "count": 1382,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::PreparePerfectHashAggregate(duckdb::GroupExpressionId, duckdb::LogicalAggregate&, duckdb::optional_ptr<duckdb::CostContext const, true>, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >&)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "PreparePerfectHashAggregate",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1151"
+      ]
+    ]
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16348691,
+    "count": 4453,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::PreparePerfectHashAggregate(duckdb::GroupExpressionId, duckdb::LogicalAggregate&, duckdb::optional_ptr<duckdb::CostContext const, true>, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >&)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "PreparePerfectHashAggregate",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1158"
+      ]
+    ]
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16350451,
+    "count": 292,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateCost(duckdb::GroupExpressionId, duckdb::NativePhysicalImplementation, duckdb::SearchEnvironment const&, duckdb::optional_ptr<duckdb::CostContext const, true>, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >&)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "PrepareAggregateCost",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1369"
+      ]
+    ]
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16353413,
+    "count": 146,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateCost(duckdb::GroupExpressionId, duckdb::NativePhysicalImplementation, duckdb::SearchEnvironment const&, duckdb::optional_ptr<duckdb::CostContext const, true>, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >&)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "PrepareAggregateHashState",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:835"
+      ],
+      [
+        "PrepareAggregateCost",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1426"
+      ]
+    ]
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16354970,
+    "count": 66,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateCost(duckdb::GroupExpressionId, duckdb::NativePhysicalImplementation, duckdb::SearchEnvironment const&, duckdb::optional_ptr<duckdb::CostContext const, true>, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >&)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "PrepareAggregateHashState",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:920"
+      ],
+      [
+        "PrepareAggregateCost",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1426"
+      ]
+    ]
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16363530,
+    "count": 1646,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::FinalizePlanCost(duckdb::SearchCandidate&, duckdb::NativePhysicalImplementation, double, duckdb::SearchEnvironment const&, duckdb::(anonymous namespace)::NativeCandidateWork&)::{lambda(duckdb::CostContext const&, duckdb::SearchBudget&, bool)#1}::operator()(duckdb::CostContext const&, duckdb::SearchBudget&, bool) const",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "operator()",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:2503"
+      ]
+    ]
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16363626,
+    "count": 1540,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::FinalizePlanCost(duckdb::SearchCandidate&, duckdb::NativePhysicalImplementation, double, duckdb::SearchEnvironment const&, duckdb::(anonymous namespace)::NativeCandidateWork&)::{lambda(duckdb::CostContext const&, duckdb::SearchBudget&, bool)#1}::operator()(duckdb::CostContext const&, duckdb::SearchBudget&, bool) const",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "operator()",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:2491"
+      ]
+    ]
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15554222,
+    "count": 11170,
+    "frames": [
+      [
+        "duckdb::(anonymous namespace)::NativeCandidateWork::Step() [clone .isra.0]",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ]
+    ]
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15555478,
+    "count": 44,
+    "frames": [
+      [
+        "std::_Function_handler<void (), duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateHashState(duckdb::LogicalAggregate&, duckdb::SearchEnvironment const&, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::optional_ptr<duckdb::NativeStatisticsView const, true>, bool)::{lambda()#1}>::_M_invoke(std::_Any_data const&)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "operator()",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:998"
+      ],
+      [
+        "__invoke_impl<void, duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateHashState(duckdb::LogicalAggregate&, const duckdb::SearchEnvironment&, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::optional_ptr<const duckdb::NativeStatisticsView>, bool)::<lambda()>&>",
+        "/usr/include/c++/13/bits/invoke.h:61"
+      ],
+      [
+        "__invoke_r<void, duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateHashState(duckdb::LogicalAggregate&, const duckdb::SearchEnvironment&, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::optional_ptr<const duckdb::NativeStatisticsView>, bool)::<lambda()>&>",
+        "/usr/include/c++/13/bits/invoke.h:111"
+      ],
+      [
+        "_M_invoke",
+        "/usr/include/c++/13/bits/std_function.h:290"
+      ]
+    ]
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15555606,
+    "count": 870,
+    "frames": [
+      [
+        "std::_Function_handler<void (), duckdb::NativePhysicalCandidateProvider::State::PrepareFunctionMetadata(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::optional_ptr<duckdb::CostContext const, true>)::{lambda()#1}>::_M_invoke(std::_Any_data const&)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "operator()",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1280"
+      ],
+      [
+        "__invoke_impl<void, duckdb::NativePhysicalCandidateProvider::State::PrepareFunctionMetadata(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::optional_ptr<const duckdb::CostContext>)::<lambda()>&>",
+        "/usr/include/c++/13/bits/invoke.h:61"
+      ],
+      [
+        "__invoke_r<void, duckdb::NativePhysicalCandidateProvider::State::PrepareFunctionMetadata(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::optional_ptr<const duckdb::CostContext>)::<lambda()>&>",
+        "/usr/include/c++/13/bits/invoke.h:111"
+      ],
+      [
+        "_M_invoke",
+        "/usr/include/c++/13/bits/std_function.h:290"
+      ]
+    ]
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15555734,
+    "count": 19004,
+    "frames": [
+      [
+        "std::_Function_handler<void (), duckdb::NativePhysicalCandidateProvider::State::Slots(duckdb::GroupId, duckdb::GroupId, duckdb::(anonymous namespace)::NativeCandidateWork&) const::{lambda()#1}>::_M_invoke(std::_Any_data const&)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "operator()",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:442"
+      ],
+      [
+        "__invoke_impl<void, duckdb::NativePhysicalCandidateProvider::State::Slots(duckdb::GroupId, duckdb::GroupId, duckdb::(anonymous namespace)::NativeCandidateWork&) const::<lambda()>&>",
+        "/usr/include/c++/13/bits/invoke.h:61"
+      ],
+      [
+        "__invoke_r<void, duckdb::NativePhysicalCandidateProvider::State::Slots(duckdb::GroupId, duckdb::GroupId, duckdb::(anonymous namespace)::NativeCandidateWork&) const::<lambda()>&>",
+        "/usr/include/c++/13/bits/invoke.h:111"
+      ],
+      [
+        "_M_invoke",
+        "/usr/include/c++/13/bits/std_function.h:290"
+      ]
+    ]
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15604333,
+    "count": 77,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateHashState(duckdb::LogicalAggregate&, duckdb::SearchEnvironment const&, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::optional_ptr<duckdb::NativeStatisticsView const, true>, bool)::{lambda(duckdb::TupleDataLayout const&, double, bool, bool)#1}::operator()(duckdb::TupleDataLayout const&, double, bool, bool) const",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "operator()",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:848"
+      ]
+    ]
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15658026,
+    "count": 409,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::FinalizePlanCost(duckdb::SearchCandidate&, duckdb::NativePhysicalImplementation, double, duckdb::SearchEnvironment const&, duckdb::(anonymous namespace)::NativeCandidateWork&) [clone .isra.0]",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "FinalizePlanCost",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:2480"
+      ]
+    ]
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15675466,
+    "count": 4441,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::InspectExpressions(duckdb::LogicalOperator const&, duckdb::(anonymous namespace)::NativeCandidateWork&, unsigned long&, bool&) const [clone .constprop.0]",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "InspectExpressions",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:757"
+      ]
+    ]
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15697002,
+    "count": 9932,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::Columns(duckdb::GroupId, duckdb::(anonymous namespace)::NativeCandidateWork&) const",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "Columns",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:451"
+      ]
+    ]
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15713800,
+    "count": 58,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::Implementations(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&) const",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "Implementations",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:667"
+      ]
+    ]
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15736250,
+    "count": 1065,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::InputSlot(std::unordered_map<duckdb::ColumnBinding, unsigned long, duckdb::ColumnBindingHashFunction, duckdb::ColumnBindingEquality, std::allocator<std::pair<duckdb::ColumnBinding const, unsigned long> > > const&, duckdb::Expression const&, duckdb::(anonymous namespace)::NativeCandidateWork&) const [clone .isra.0]",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "InputSlot",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:778"
+      ]
+    ]
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15760298,
+    "count": 3614,
+    "frames": [
+      [
+        "std::_Function_handler<void (duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*), duckdb::NativePhysicalCandidateProvider::State::InspectExpressions(duckdb::LogicalOperator const&, duckdb::(anonymous namespace)::NativeCandidateWork&, unsigned long&, bool&) const::{lambda(duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*)#1}>::_M_invoke(std::_Any_data const&, duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true> const*&&)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "operator()",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:752"
+      ],
+      [
+        "__invoke_impl<void, duckdb::NativePhysicalCandidateProvider::State::InspectExpressions(const duckdb::LogicalOperator&, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::idx_t&, bool&) const::<lambda(const duckdb::unique_ptr<duckdb::Expression>*)>&, const duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>*>",
+        "/usr/include/c++/13/bits/invoke.h:61"
+      ],
+      [
+        "__invoke_r<void, duckdb::NativePhysicalCandidateProvider::State::InspectExpressions(const duckdb::LogicalOperator&, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::idx_t&, bool&) const::<lambda(const duckdb::unique_ptr<duckdb::Expression>*)>&, const duckdb::unique_ptr<duckdb::Expression, std::default_delete<duckdb::Expression>, true>*>",
+        "/usr/include/c++/13/bits/invoke.h:111"
+      ],
+      [
+        "_M_invoke",
+        "/usr/include/c++/13/bits/std_function.h:290"
+      ]
+    ]
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15782458,
+    "count": 12,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::PrepareSortCost(duckdb::vector<duckdb::BoundOrderByNode, true, std::allocator<duckdb::BoundOrderByNode> > const&, duckdb::vector<duckdb::PropertyColumn, true, std::allocator<duckdb::PropertyColumn> > const&, duckdb::vector<duckdb::ColumnBinding, true, std::allocator<duckdb::ColumnBinding> >, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "PrepareSortCost",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:799"
+      ]
+    ]
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15783082,
+    "count": 12,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::PrepareSortCost(duckdb::vector<duckdb::BoundOrderByNode, true, std::allocator<duckdb::BoundOrderByNode> > const&, duckdb::vector<duckdb::PropertyColumn, true, std::allocator<duckdb::PropertyColumn> > const&, duckdb::vector<duckdb::ColumnBinding, true, std::allocator<duckdb::ColumnBinding> >, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "PrepareSortCost",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:805"
+      ]
+    ]
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15962481,
+    "count": 283,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::Register(duckdb::GroupExpressionId, duckdb::NativePhysicalImplementation, duckdb::OrderSpec const&, unsigned long, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::vector<duckdb::BoundOrderByNode, true, std::allocator<duckdb::BoundOrderByNode> >, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >, duckdb::shared_ptr<duckdb::NativeAggregateRecipe const, true>, duckdb::shared_ptr<duckdb::NativeCTEParameters const, true>, duckdb::shared_ptr<duckdb::TableScanPlan const, true>, duckdb::shared_ptr<duckdb::NativeTableInOutInputPlan const, true>, duckdb::shared_ptr<duckdb::NativeLimitedDistinctPlan const, true>)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "Register",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:723"
+      ]
+    ]
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15963474,
+    "count": 132,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::Register(duckdb::GroupExpressionId, duckdb::NativePhysicalImplementation, duckdb::OrderSpec const&, unsigned long, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::vector<duckdb::BoundOrderByNode, true, std::allocator<duckdb::BoundOrderByNode> >, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >, duckdb::shared_ptr<duckdb::NativeAggregateRecipe const, true>, duckdb::shared_ptr<duckdb::NativeCTEParameters const, true>, duckdb::shared_ptr<duckdb::TableScanPlan const, true>, duckdb::shared_ptr<duckdb::NativeTableInOutInputPlan const, true>, duckdb::shared_ptr<duckdb::NativeLimitedDistinctPlan const, true>)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "Register",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:714"
+      ]
+    ]
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16131690,
+    "count": 1805,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::PrepareStatisticsRequests(duckdb::SearchCandidate&, duckdb::(anonymous namespace)::NativeCandidateWork&)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "PrepareStatisticsRequests",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:583"
+      ]
+    ]
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16345018,
+    "count": 198,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::PrepareFunctionMetadata(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::optional_ptr<duckdb::CostContext const, true>)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "PrepareFunctionMetadata",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1243"
+      ]
+    ]
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16346954,
+    "count": 855,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::PrepareFunctionMetadata(duckdb::GroupExpressionId, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::optional_ptr<duckdb::CostContext const, true>)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "PrepareFunctionMetadata",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1263"
+      ]
+    ]
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16348450,
+    "count": 238,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::PreparePerfectHashAggregate(duckdb::GroupExpressionId, duckdb::LogicalAggregate&, duckdb::optional_ptr<duckdb::CostContext const, true>, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >&)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "PreparePerfectHashAggregate",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1151"
+      ]
+    ]
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16348691,
+    "count": 729,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::PreparePerfectHashAggregate(duckdb::GroupExpressionId, duckdb::LogicalAggregate&, duckdb::optional_ptr<duckdb::CostContext const, true>, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >&)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "PreparePerfectHashAggregate",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1158"
+      ]
+    ]
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16350451,
+    "count": 78,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateCost(duckdb::GroupExpressionId, duckdb::NativePhysicalImplementation, duckdb::SearchEnvironment const&, duckdb::optional_ptr<duckdb::CostContext const, true>, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >&)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "PrepareAggregateCost",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1369"
+      ]
+    ]
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16353413,
+    "count": 26,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateCost(duckdb::GroupExpressionId, duckdb::NativePhysicalImplementation, duckdb::SearchEnvironment const&, duckdb::optional_ptr<duckdb::CostContext const, true>, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >&)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "PrepareAggregateHashState",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:835"
+      ],
+      [
+        "PrepareAggregateCost",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1426"
+      ]
+    ]
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16354970,
+    "count": 11,
+    "frames": [
+      [
+        "duckdb::NativePhysicalCandidateProvider::State::PrepareAggregateCost(duckdb::GroupExpressionId, duckdb::NativePhysicalImplementation, duckdb::SearchEnvironment const&, duckdb::optional_ptr<duckdb::CostContext const, true>, duckdb::(anonymous namespace)::NativeCandidateWork&, duckdb::CostInput&, duckdb::vector<duckdb::shared_ptr<duckdb::BaseStatistics const, true>, true, std::allocator<duckdb::shared_ptr<duckdb::BaseStatistics const, true> > >&)",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:76"
+      ],
+      [
+        "PrepareAggregateHashState",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:920"
+      ],
+      [
+        "PrepareAggregateCost",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:1426"
+      ]
+    ]
+  }
+]

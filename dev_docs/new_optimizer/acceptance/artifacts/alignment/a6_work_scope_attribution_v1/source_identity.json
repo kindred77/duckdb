@@ -1,0 +1,8 @@
+{
+  "production_optimizer": "c0cf4b5e70f7b5fe54399ab592ab4a6c30865df3f412d11bb11f010f86131d04",
+  "production_registry": "d2bd618bef8ef0d652c329434ef5b27b43f2207f8e3d38c76672ce42d8ccf713",
+  "production_fragment": "08da88c782eb702c0e86baaf909ead0e875b2e2fc9363dfe1ecc8e616af175f2",
+  "baseline_head": "0ce7b0c9586",
+  "baseline_work": 535805,
+  "production_scheduler": "e266055fb935bde47ba1a45f2ee5a2c41672e56cbfb25faf49f4969bfed10cbd"
+}

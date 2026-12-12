@@ -81,6 +81,23 @@ class NativeCandidatePlan;
 class Binder;
 class SearchBudget;
 
+//! Borrowed logical outputs in the requested group's original coordinates; valid until Memo mutation.
+class MemoOutputLayout {
+public:
+	idx_t GetColumnCount() const;
+	const LogicalType &GetType(idx_t slot) const;
+	const ColumnBinding &GetBinding(idx_t slot) const;
+
+private:
+	friend class Memo;
+	MemoOutputLayout(const vector<LogicalType> &types, const vector<ColumnBinding> &bindings, vector<idx_t> slots);
+
+private:
+	const vector<LogicalType> &types;
+	const vector<ColumnBinding> &bindings;
+	vector<idx_t> slots;
+};
+
 class Memo {
 public:
 	explicit Memo(idx_t maximum_depth = 1000, idx_t maximum_nodes = 100000);
@@ -108,6 +125,7 @@ public:
 	vector<ColumnBinding> GetOutputBindings(GroupId group) const;
 	//! Stable coordinates at group creation; does not materialize any logical plan.
 	const vector<ColumnBinding> &GetOriginalOutputBindings(GroupId group) const;
+	MemoOutputLayout GetOutputLayout(GroupId group, const std::function<void()> &checkpoint = {}) const;
 	//! Copy canonical coordinates for inspection; repeated instances can share bindings.
 	unique_ptr<LogicalOperator> CopyRepresentativePlan(GroupId group) const;
 	unique_ptr<LogicalOperator> CopyRepresentativePlan(GroupExpressionId expression) const;

@@ -1,0 +1,42 @@
+{
+  "sample_native_control": "CBO disabled, public native prepared statements only: 20 pairs,1 native-vs-native row-ID mismatch; root cause still open",
+  "scope": "Shared borrowed Memo logical output layout; full goals1\u20136 remain open",
+  "base_head": "62bdb5be61a4bc52dffca6939060a5660b011c07",
+  "before_work": 535805,
+  "after_work": 524976,
+  "work_buckets": {
+    "0": 45417,
+    "1": 267637,
+    "2": 4561,
+    "3": 166320,
+    "4": 24313,
+    "5": 16728
+  },
+  "graph_comparisons": {
+    "logical_groups": true,
+    "logical_expressions": true,
+    "local_cost_records": true,
+    "cost_dag": true,
+    "trigger_totals": true,
+    "root_plans": true,
+    "selected": true,
+    "space": true,
+    "referenced_binding_bijection": true
+  },
+  "cost_dag_differences": {
+    "before_only": 0,
+    "after_only": 0
+  },
+  "source_count": 20540,
+  "runtime_count": 10,
+  "reference_count": 7,
+  "original_work_preserved": 290,
+  "limits": "Mixed workspace source epoch; printed Q16 graph/cost comparison only, not all properties, timings or independent submitted-tree verification. Original300000 both-pruning and DISTINCT/AVG gates retained.",
+  "red_tests": "ran tests: 0 passed, 1 failed, 0 skipped in 0s",
+  "local": "ran tests: 20 passed, 0 skipped in 1s",
+  "native": "ran tests: 37 passed, 0 skipped in 4s",
+  "full_cbo": "ran tests: 769 passed, 2 failed, 0 skipped in 179s",
+  "distinct": "ran tests: 22 passed, 1 failed, 0 skipped in 6s",
+  "avg": "ran tests: 0 passed, 1 failed, 0 skipped in 0s",
+  "sample_isolated": "ran tests: 1 passed, 0 skipped in 4s"
+}

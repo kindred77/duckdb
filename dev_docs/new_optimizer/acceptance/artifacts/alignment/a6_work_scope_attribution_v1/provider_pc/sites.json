@@ -1,0 +1,1052 @@
+[
+  {
+    "scope": "ApplyRule",
+    "kind": 2,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16213248,
+    "count": 3045
+  },
+  {
+    "scope": "BuildApplicationKey",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/work_scope_attribution_v1/provider_pc/probe",
+    "offset": 1348428,
+    "count": 49915
+  },
+  {
+    "scope": "BuildApplicationKey",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/work_scope_attribution_v1/provider_pc/probe",
+    "offset": 1349091,
+    "count": 1415
+  },
+  {
+    "scope": "BuildApplicationKey",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/work_scope_attribution_v1/provider_pc/probe",
+    "offset": 1349430,
+    "count": 3936
+  },
+  {
+    "scope": "BuildApplicationKey",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16159337,
+    "count": 6
+  },
+  {
+    "scope": "BuildApplicationKey",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16160093,
+    "count": 8
+  },
+  {
+    "scope": "BuildApplicationKey",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16161571,
+    "count": 12
+  },
+  {
+    "scope": "BuildApplicationKey",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16163657,
+    "count": 5159
+  },
+  {
+    "scope": "BuildBindingKey",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/work_scope_attribution_v1/provider_pc/probe",
+    "offset": 1342888,
+    "count": 10004
+  },
+  {
+    "scope": "BuildFilterPropertiesKey",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/work_scope_attribution_v1/provider_pc/probe",
+    "offset": 1346365,
+    "count": 379
+  },
+  {
+    "scope": "BuildFilterPropertiesKey",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/work_scope_attribution_v1/provider_pc/probe",
+    "offset": 1346842,
+    "count": 2392
+  },
+  {
+    "scope": "BuildFilterPropertiesKey",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/work_scope_attribution_v1/provider_pc/probe",
+    "offset": 1347252,
+    "count": 588
+  },
+  {
+    "scope": "BuildFilterPropertiesKey",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16159337,
+    "count": 133
+  },
+  {
+    "scope": "BuildFilterPropertiesKey",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16159850,
+    "count": 27
+  },
+  {
+    "scope": "BuildFilterPropertiesKey",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16160093,
+    "count": 233
+  },
+  {
+    "scope": "BuildFilterPropertiesKey",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16161571,
+    "count": 253
+  },
+  {
+    "scope": "BuildFilterPropertiesKey",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16163657,
+    "count": 603
+  },
+  {
+    "scope": "BuildStatisticsKey",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/work_scope_attribution_v1/provider_pc/probe",
+    "offset": 1344391,
+    "count": 2492
+  },
+  {
+    "scope": "BuildStatisticsKey",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/work_scope_attribution_v1/provider_pc/probe",
+    "offset": 1344740,
+    "count": 10541
+  },
+  {
+    "scope": "BuildStatisticsKey",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/work_scope_attribution_v1/provider_pc/probe",
+    "offset": 1345201,
+    "count": 32695
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/work_scope_attribution_v1/provider_pc/probe",
+    "offset": 1336636,
+    "count": 3045
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15534083,
+    "count": 281
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15535118,
+    "count": 1823
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15536681,
+    "count": 4785
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15536729,
+    "count": 695
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15536777,
+    "count": 200
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15536921,
+    "count": 208
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15536965,
+    "count": 2493
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15724948,
+    "count": 229
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15725053,
+    "count": 237
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15725433,
+    "count": 978
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15725790,
+    "count": 535
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15726463,
+    "count": 404
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15940713,
+    "count": 1624
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15941629,
+    "count": 699
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15945339,
+    "count": 4295
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15945950,
+    "count": 1408
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15946239,
+    "count": 925
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15947564,
+    "count": 64
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16255866,
+    "count": 2916
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16258329,
+    "count": 2392
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16258692,
+    "count": 35
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16260841,
+    "count": 2392
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16263573,
+    "count": 2518
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16264617,
+    "count": 2518
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16265712,
+    "count": 822
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16267931,
+    "count": 1
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16274467,
+    "count": 104
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16274599,
+    "count": 428
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16378133,
+    "count": 76
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16378440,
+    "count": 341
+  },
+  {
+    "scope": "CallbackGenerate",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16380031,
+    "count": 235
+  },
+  {
+    "scope": "CallbackLegal",
+    "kind": 0,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15811387,
+    "count": 1200
+  },
+  {
+    "scope": "CallbackLegal",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15534213,
+    "count": 8045
+  },
+  {
+    "scope": "CallbackLegal",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15534341,
+    "count": 435
+  },
+  {
+    "scope": "CallbackLegal",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15534453,
+    "count": 286
+  },
+  {
+    "scope": "CallbackLegal",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15535694,
+    "count": 76
+  },
+  {
+    "scope": "CallbackLegal",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15536177,
+    "count": 2
+  },
+  {
+    "scope": "CallbackLegal",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16157185,
+    "count": 685
+  },
+  {
+    "scope": "CallbackLegal",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16157597,
+    "count": 122
+  },
+  {
+    "scope": "CallbackLegal",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16158646,
+    "count": 5308
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15554222,
+    "count": 6219
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15555478,
+    "count": 264
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15555542,
+    "count": 5784
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15555606,
+    "count": 3348
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15555734,
+    "count": 1629
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15604333,
+    "count": 448
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15675466,
+    "count": 3188
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15760298,
+    "count": 3056
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15962481,
+    "count": 475
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15963474,
+    "count": 685
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16281739,
+    "count": 1552
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16282266,
+    "count": 387
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16282298,
+    "count": 378
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16283160,
+    "count": 387
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16345018,
+    "count": 764
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16346954,
+    "count": 3356
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16348450,
+    "count": 1382
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16348691,
+    "count": 4453
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16350451,
+    "count": 292
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16353413,
+    "count": 146
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16354970,
+    "count": 66
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16363530,
+    "count": 1646
+  },
+  {
+    "scope": "CandidateFinalizeOptional",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16363626,
+    "count": 1540
+  },
+  {
+    "scope": "CheckApplicationComplete",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/work_scope_attribution_v1/provider_pc/probe",
+    "offset": 1351694,
+    "count": 9250
+  },
+  {
+    "scope": "CopyBinding",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/work_scope_attribution_v1/provider_pc/probe",
+    "offset": 1473123,
+    "count": 85148
+  },
+  {
+    "scope": "CopySelectedNode",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/work_scope_attribution_v1/provider_pc/probe",
+    "offset": 1473123,
+    "count": 13869
+  },
+  {
+    "scope": "CreateCandidatePlan",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/work_scope_attribution_v1/provider_pc/probe",
+    "offset": 1473123,
+    "count": 16106
+  },
+  {
+    "scope": "EnumerateBindings",
+    "kind": 0,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15793589,
+    "count": 5162
+  },
+  {
+    "scope": "EnumerateBindings",
+    "kind": 0,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15798925,
+    "count": 13645
+  },
+  {
+    "scope": "EnumerateBindings",
+    "kind": 0,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15799299,
+    "count": 15406
+  },
+  {
+    "scope": "EnumerateBindings",
+    "kind": 0,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15802060,
+    "count": 3370
+  },
+  {
+    "scope": "EnumerateBindings",
+    "kind": 0,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15802250,
+    "count": 1407
+  },
+  {
+    "scope": "EnumerateBindings",
+    "kind": 0,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15802549,
+    "count": 1090
+  },
+  {
+    "scope": "EnumerateBindings",
+    "kind": 0,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15802740,
+    "count": 744
+  },
+  {
+    "scope": "EnumerateBindings",
+    "kind": 0,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15802924,
+    "count": 383
+  },
+  {
+    "scope": "EnumerateBindings",
+    "kind": 0,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15803115,
+    "count": 231
+  },
+  {
+    "scope": "EnumerateBindings",
+    "kind": 0,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15805229,
+    "count": 2779
+  },
+  {
+    "scope": "EnumerateBindings",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/work_scope_attribution_v1/provider_pc/probe",
+    "offset": 1354658,
+    "count": 1532
+  },
+  {
+    "scope": "EnumerateBindings",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/work_scope_attribution_v1/provider_pc/probe",
+    "offset": 1355753,
+    "count": 4591
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15554222,
+    "count": 11170
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15555478,
+    "count": 44
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15555606,
+    "count": 870
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15555734,
+    "count": 19004
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15604333,
+    "count": 77
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15658026,
+    "count": 409
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15675466,
+    "count": 4441
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15697002,
+    "count": 9932
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15713800,
+    "count": 58
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15736250,
+    "count": 1065
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15760298,
+    "count": 3614
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15782458,
+    "count": 12
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15783082,
+    "count": 12
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15962481,
+    "count": 283
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15963474,
+    "count": 132
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16131690,
+    "count": 1805
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16345018,
+    "count": 198
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16346954,
+    "count": 855
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16348450,
+    "count": 238
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16348691,
+    "count": 729
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16350451,
+    "count": 78
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16353413,
+    "count": 26
+  },
+  {
+    "scope": "ProviderPrepare",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16354970,
+    "count": 11
+  },
+  {
+    "scope": "ProviderTemplates",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15713800,
+    "count": 26
+  },
+  {
+    "scope": "ProviderTemplates",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15868890,
+    "count": 500
+  },
+  {
+    "scope": "outside",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16147082,
+    "count": 160
+  },
+  {
+    "scope": "outside",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16152266,
+    "count": 3619
+  },
+  {
+    "scope": "outside",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16153003,
+    "count": 2051
+  },
+  {
+    "scope": "outside",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16565773,
+    "count": 409
+  },
+  {
+    "scope": "outside",
+    "kind": 1,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16565877,
+    "count": 3873
+  },
+  {
+    "scope": "outside",
+    "kind": 2,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16221824,
+    "count": 500
+  },
+  {
+    "scope": "outside",
+    "kind": 2,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16222463,
+    "count": 514
+  },
+  {
+    "scope": "outside",
+    "kind": 2,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16223042,
+    "count": 13
+  },
+  {
+    "scope": "outside",
+    "kind": 2,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16223137,
+    "count": 489
+  },
+  {
+    "scope": "outside",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16168857,
+    "count": 224
+  },
+  {
+    "scope": "outside",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16169390,
+    "count": 161
+  },
+  {
+    "scope": "outside",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16170034,
+    "count": 1110
+  },
+  {
+    "scope": "outside",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16181542,
+    "count": 197
+  },
+  {
+    "scope": "outside",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16185021,
+    "count": 389
+  },
+  {
+    "scope": "outside",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16186069,
+    "count": 514
+  },
+  {
+    "scope": "outside",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16186242,
+    "count": 230
+  },
+  {
+    "scope": "outside",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16187678,
+    "count": 226
+  },
+  {
+    "scope": "outside",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16218048,
+    "count": 1145
+  },
+  {
+    "scope": "outside",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16495698,
+    "count": 3973
+  },
+  {
+    "scope": "outside",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16496281,
+    "count": 4286
+  },
+  {
+    "scope": "outside",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16496647,
+    "count": 3653
+  },
+  {
+    "scope": "outside",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16496926,
+    "count": 13064
+  },
+  {
+    "scope": "outside",
+    "kind": 3,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 16497341,
+    "count": 2516
+  },
+  {
+    "scope": "outside",
+    "kind": 4,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15774378,
+    "count": 24313
+  },
+  {
+    "scope": "outside",
+    "kind": 5,
+    "module": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so",
+    "offset": 15889617,
+    "count": 16728
+  }
+]

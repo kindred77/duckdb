@@ -302,6 +302,38 @@ GroupId FindCandidateJoin(const Memo &memo) {
 }
 } // namespace
 
+TEST_CASE("CBO output metadata reads only visit owned output columns", "[cbo][cbo_output_layout]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	string sql = "SELECT ";
+	for (idx_t column = 0; column < 64; column++) {
+		if (column) {
+			sql += ",";
+		}
+		sql += std::to_string(column) + "::INTEGER";
+	}
+	auto group = BindCandidateQuery(con, memo, sql);
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	for (idx_t read = 0; read < 2; read++) {
+		if (read) {
+			BindCandidateQuery(con, memo, "SELECT 'unrelated'::VARCHAR");
+		}
+		auto before = budget.GetMandatoryWorkCount();
+		auto columns = provider.GetOutputColumns(group, budget);
+		REQUIRE(columns.size() == 64);
+		for (idx_t column = 0; column < columns.size(); column++) {
+			CHECK(columns[column].slot == column);
+			CHECK(columns[column].type == LogicalType::INTEGER);
+		}
+		CHECK(budget.GetMandatoryWorkCount() - before <= 64);
+		CHECK(budget.GetConsumedWork() == 0);
+	}
+}
+
 TEST_CASE("CBO bag candidates include mandatory Window grouping materialization", "[cbo][cbo_bag_window_cost]") {
 	const auto intersect = GENERATE(false, true);
 	const auto variable = GENERATE(false, true);
