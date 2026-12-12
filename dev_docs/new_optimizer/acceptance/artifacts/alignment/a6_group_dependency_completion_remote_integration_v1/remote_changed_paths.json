@@ -1,0 +1,21 @@
+[
+  "dev_docs/yihudb_migration/acceptance/artifacts/l1_group_budget/final_hashes.json.gz",
+  "dev_docs/yihudb_migration/acceptance/artifacts/l1_group_budget/l1_count_approved_red.log.gz",
+  "dev_docs/yihudb_migration/acceptance/artifacts/l1_group_budget/l1_count_boundary_trace.log.gz",
+  "dev_docs/yihudb_migration/acceptance/artifacts/l1_group_budget/l1_count_cursor_fixture.log.gz",
+  "dev_docs/yihudb_migration/acceptance/artifacts/l1_group_budget/l1_count_diagnose.log.gz",
+  "dev_docs/yihudb_migration/acceptance/artifacts/l1_group_budget/l1_count_final.log.gz",
+  "dev_docs/yihudb_migration/acceptance/artifacts/l1_group_budget/l1_count_metadata_guard.log.gz",
+  "dev_docs/yihudb_migration/acceptance/artifacts/l1_group_budget/l1_count_remote.log.gz",
+  "dev_docs/yihudb_migration/acceptance/artifacts/l1_group_budget/l1_count_window.log.gz",
+  "dev_docs/yihudb_migration/acceptance/artifacts/l1_group_budget/remote_hashes.json.gz",
+  "dev_docs/yihudb_migration/acceptance/storage_2345_requirements_audit.json",
+  "dev_docs/yihudb_migration/acceptance/storage_l1_group_budget_checkpoint.json",
+  "dev_docs/yihudb_migration/storage_base_implementation_plan.md",
+  "extension/rocksdb/include/duckdb/rocksdb/compaction.hpp",
+  "extension/rocksdb/storage/base_maintenance.cpp",
+  "extension/rocksdb/storage/node_base_policy.hpp",
+  "extension/rocksdb/storage/storage_domain.cpp",
+  "test/rocksdb/test_native_resources.cpp",
+  "test/sql/rocksdb/base_node_policy.test"
+]

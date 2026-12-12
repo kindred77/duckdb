@@ -1554,6 +1554,46 @@ TEST_CASE("CBO exploration state follows logical epochs and session ownership", 
 	REQUIRE(states.GetState(root) == MemoState::UNEXPLORED);
 }
 
+TEST_CASE("CBO local exploration proof preserves only explored state across unrelated changes",
+          "[cbo][cbo_exploration_jobs][cbo_local_group_completion]") {
+	const bool global = GENERATE(false, true);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	MemoSearchRegistry states(memo);
+	MemoSearchRegistry other(memo);
+	states.SetState(root, MemoState::EXPLORING);
+	states.SetState(expression, MemoState::EXPLORING);
+	states.CompleteExploration(expression, global);
+	states.CompleteExploration(root, global);
+	for (auto state : {MemoState::IMPLEMENTING, MemoState::IMPLEMENTED}) {
+		states.SetState(expression, state);
+		states.SetState(root, state);
+	}
+	states.SetState(root, MemoState::OPTIMIZING);
+	states.SetState(root, MemoState::OPTIMIZED);
+	memo.InsertLogicalPlan(RuleConstant(90, 117));
+	auto expected = global ? MemoState::UNEXPLORED : MemoState::EXPLORED;
+	CHECK(states.GetState(root) == expected);
+	CHECK(states.GetState(expression) == expected);
+	CHECK(other.GetState(root) == MemoState::UNEXPLORED);
+	CHECK(other.GetState(expression) == MemoState::UNEXPLORED);
+	if (!global) {
+		states.SetState(root, MemoState::IMPLEMENTING);
+		states.SetState(expression, MemoState::IMPLEMENTING);
+		CHECK(states.GetState(root) == MemoState::IMPLEMENTING);
+		CHECK(states.GetState(expression) == MemoState::IMPLEMENTING);
+	}
+	memo.InsertEquivalentExpression(root, RuleConstantSnapshot(2, 42), memo.GetChildGroups(expression));
+	CHECK(states.GetState(root) == MemoState::UNEXPLORED);
+	CHECK(states.GetState(expression) == MemoState::UNEXPLORED);
+	states.SetState(root, MemoState::EXPLORING);
+	states.CompleteExploration(root, false);
+	states.Clear();
+	CHECK(states.GetState(root) == MemoState::UNEXPLORED);
+	CHECK(states.GetState(expression) == MemoState::UNEXPLORED);
+}
+
 TEST_CASE("CBO exploration reuses immutable root dispatch while respecting local scopes and stage masks",
           "[cbo][cbo_exploration_jobs][cbo_root_rule_dispatch]") {
 	DuckDB db(nullptr);
@@ -2003,7 +2043,8 @@ TEST_CASE("CBO completed applications are checked before transformation jobs are
 		SearchBudget::WorkScope scope(budget, 10000);
 		auto local = run();
 		CHECK(local.jobs == 0);
-		CHECK(local.closure == 1);
+		CHECK(local.closure == 0);
+		CHECK(calls == 2);
 	}
 	jobs.Prepare(99);
 	CHECK(run().jobs == 1);
@@ -2576,6 +2617,64 @@ TEST_CASE("CBO late binding closure preserves explored child jobs while retrying
 		                        event.key.object == child_expression.index;
 	}
 	CHECK(child_explored_again);
+}
+
+TEST_CASE("CBO unchanged local exploration closures survive unrelated Memo insertions",
+          "[cbo][cbo_exploration_jobs][cbo_exploration_closure][cbo_local_group_completion]") {
+	const auto dependency =
+	    GENERATE(NativeRuleDependency::BINDING_LAYOUTS, NativeRuleDependency::BINDING_FILTER_PROPERTIES);
+	const bool capped = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	unique_ptr<LogicalOperator> plan = RuleConstant(1, 42);
+	for (idx_t i = 0; i < 8; i++) {
+		auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+		filter->children.push_back(std::move(plan));
+		filter->ResolveOperatorTypes();
+		plan = std::move(filter);
+	}
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	NativeRuleRegistry registry;
+	idx_t calls = 0;
+	NativeRuleDefinition rule;
+	rule.name = "unchanged_local_group_closure";
+	rule.dependency = dependency;
+	rule.pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {MemoPattern::CreateGroupPattern()});
+	if (capped) {
+		rule.work_limit = 1000;
+	}
+	rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
+		calls++;
+		return false;
+	};
+	rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+	};
+	registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto &jobs = search.GetMemoSearch();
+	jobs.Prepare();
+	SearchScheduler scheduler(budget);
+	jobs.ScheduleExploration(scheduler, root);
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	REQUIRE(calls == 8);
+	auto properties = memo.GetLogicalPropertiesVersion(root);
+	memo.InsertLogicalPlan(RuleConstant(99, 7));
+	REQUIRE(properties == memo.GetLogicalPropertiesVersion(root));
+	auto before = budget.GetConsumedWork(SearchWork::CONTEXT);
+	jobs.ScheduleExploration(scheduler, root);
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	CHECK(calls == 8);
+	if (capped) {
+		CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - before > 8);
+	} else {
+		CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - before <= 8);
+	}
+	CHECK(jobs.GetState(root) == MemoState::EXPLORED);
 }
 
 TEST_CASE("CBO exploration drains initial transformation jobs before completing late bindings",

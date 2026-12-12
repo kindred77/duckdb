@@ -21,6 +21,7 @@ struct MemoSearch::State {
 	vector<bool> enabled;
 	map<pair<LogicalOperatorType, idx_t>, vector<RuleId>> matching_rules;
 	unordered_map<idx_t, idx_t> explored_expressions;
+	unordered_set<idx_t> global_expressions;
 	unordered_map<idx_t, idx_t> revisions;
 	idx_t next_revision = 0;
 	optional<idx_t> stage;
@@ -52,7 +53,13 @@ struct MemoSearch::State {
 			auto found = matching_rules.find(key);
 			if (found != matching_rules.end()) {
 				for (auto rule : found->second) {
-					if (!budget.TryConsumeWork(SearchWork::CONTEXT) || !visit(rule)) {
+					if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+						return false;
+					}
+					if (rules->HasGlobalExplorationDependency(rule)) {
+						global_expressions.insert(expression.index);
+					}
+					if (!visit(rule)) {
 						return false;
 					}
 				}
@@ -74,6 +81,9 @@ struct MemoSearch::State {
 			if (cacheable) {
 				matching.push_back(rule);
 			}
+			if (rules->HasGlobalExplorationDependency(rule)) {
+				global_expressions.insert(expression.index);
+			}
 			if (!visit(rule)) {
 				return false;
 			}
@@ -84,15 +94,45 @@ struct MemoSearch::State {
 		return true;
 	}
 
-	void CompleteExpression(GroupExpressionId expression) {
+	bool CompleteExpression(GroupExpressionId expression) {
+		bool global = budget.HasLocalLimit() || global_expressions.count(expression.index);
+		if (!global) {
+			for (auto child : memo.GetChildGroups(expression)) {
+				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+					return false;
+				}
+				if (lifecycle.HasGlobalExplorationDependency(child)) {
+					global = true;
+					break;
+				}
+			}
+		}
 		auto current = lifecycle.GetState(expression);
 		if (current < MemoState::EXPLORED) {
 			if (current == MemoState::UNEXPLORED) {
 				lifecycle.SetState(expression, MemoState::EXPLORING);
 			}
-			lifecycle.SetState(expression, MemoState::EXPLORED);
+			lifecycle.CompleteExploration(expression, global);
 		}
 		explored_expressions[expression.index] = memo.GetVersion();
+		return true;
+	}
+
+	bool CompleteGroup(GroupId group) {
+		bool global = budget.HasLocalLimit();
+		if (!global) {
+			for (auto expression : memo.GetLogicalGroupExpressions(group)) {
+				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+					return false;
+				}
+				if (lifecycle.HasGlobalExplorationDependency(expression)) {
+					global = true;
+					break;
+				}
+			}
+		}
+		lifecycle.CompleteExploration(group, global);
+		return true;
 	}
 
 	class TransformationJob final : public SearchJob {
@@ -178,8 +218,7 @@ struct MemoSearch::State {
 				}
 				state = Phase::SELF_EXPLORED;
 			}
-			search.CompleteExpression(expression);
-			return SearchJobResult::COMPLETED;
+			return search.CompleteExpression(expression) ? SearchJobResult::COMPLETED : SearchJobResult::YIELD;
 		}
 
 	private:
@@ -218,7 +257,8 @@ struct MemoSearch::State {
 					}
 					auto previous = search.explored_expressions.find(expression.index);
 					if (previous != search.explored_expressions.end()) {
-						if (previous->second != version) {
+						if (previous->second != version ||
+						    search.lifecycle.GetState(expression) < MemoState::EXPLORED) {
 							late_expressions.push_back(expression);
 						}
 						continue;
@@ -268,12 +308,13 @@ struct MemoSearch::State {
 				if (!search.VisitMatchingRules(expression, apply)) {
 					return SearchJobResult::YIELD;
 				}
-				search.CompleteExpression(expression);
+				if (!search.CompleteExpression(expression)) {
+					return SearchJobResult::YIELD;
+				}
 				next_expression++;
 				completed_rules.clear();
 			}
-			search.lifecycle.SetState(group, MemoState::EXPLORED);
-			return SearchJobResult::COMPLETED;
+			return search.CompleteGroup(group) ? SearchJobResult::COMPLETED : SearchJobResult::YIELD;
 		}
 
 	private:
@@ -581,6 +622,7 @@ void MemoSearch::Clear() noexcept {
 	state->revisions.clear();
 	state->matching_rules.clear();
 	state->explored_expressions.clear();
+	state->global_expressions.clear();
 	if (state->rules) {
 		state->rules->ResetApplications();
 	}

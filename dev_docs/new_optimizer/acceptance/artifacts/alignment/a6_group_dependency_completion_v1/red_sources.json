@@ -1,0 +1,8 @@
+{
+  "src/include/duckdb/optimizer/cbo/memo.hpp": "d76f368770e85862a33a96aba6ff13ab4babf6e1d938d59e5e9baa8bafab38a0",
+  "src/optimizer/cbo/memo.cpp": "4e79a5da4f304a83476ac90a17100546c9b4489bad427bc39d4d5004626c17c2",
+  "src/optimizer/cbo/memo_search.cpp": "bec1db17fc80918521b0a8fe3d6f2a73d769e9f8e418d9d084e27a2cba4e515f",
+  "src/optimizer/cbo/rule_registry.cpp": "8785aeeb76b9a6532b5556712e2e2f77110d0c46d9eab32ba7f33c1ec8a3430e",
+  "src/include/duckdb/optimizer/cbo/rule_registry.hpp": "400d948fb10068fa48591ace222ea7fa188b8762fc621a8db24428a1d0b4ba43",
+  "test/optimizer/cbo_rules.cpp": "e2459116a1d2bc15a5588ef76f03005691a8ca254f2e1c212f6a99ac4a11e5bf"
+}

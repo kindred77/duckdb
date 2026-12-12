@@ -150,6 +150,9 @@ private:
 	struct SearchState {
 		idx_t memo_version = DConstants::INVALID_INDEX;
 		MemoState state = MemoState::UNEXPLORED;
+		GroupPropertyVersion properties {0, 0};
+		bool exploration_complete = false;
+		bool global_exploration = true;
 	};
 	struct RequestTable {
 		idx_t memo_version = 0;
@@ -243,11 +246,17 @@ public:
 	MemoState GetState(GroupExpressionId expression) const;
 	void SetState(GroupId group, MemoState state);
 	void SetState(GroupExpressionId expression, MemoState state);
+	void CompleteExploration(GroupId group, bool global_dependency);
+	void CompleteExploration(GroupExpressionId expression, bool global_dependency);
+	bool HasGlobalExplorationDependency(GroupId group) const;
+	bool HasGlobalExplorationDependency(GroupExpressionId expression) const;
 	void Clear() noexcept;
 
 private:
-	MemoState ReadState(const unordered_map<idx_t, Memo::SearchState> &states) const;
-	void WriteState(unordered_map<idx_t, Memo::SearchState> &states, MemoState state);
+	MemoState ReadState(const unordered_map<idx_t, Memo::SearchState> &states, GroupId group, bool local) const;
+	bool HasGlobalExplorationDependency(const unordered_map<idx_t, Memo::SearchState> &states, GroupId group) const;
+	void WriteState(unordered_map<idx_t, Memo::SearchState> &states, MemoState state, MemoState current,
+	                GroupPropertyVersion properties);
 	Memo &memo;
 	idx_t session;
 	unordered_set<idx_t> registered_groups;

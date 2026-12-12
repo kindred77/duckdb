@@ -1,0 +1,24 @@
+{
+  "implementation": "6bbee5b3fdd",
+  "remote": "a785cd3386e",
+  "merge": "870a0b3e45b36434fc5e5072222924fb97ba65c4",
+  "source_counts": [
+    20538,
+    20538
+  ],
+  "changed_source_files": [
+    "extension/rocksdb/include/duckdb/rocksdb/compaction.hpp",
+    "extension/rocksdb/storage/base_maintenance.cpp",
+    "extension/rocksdb/storage/node_base_policy.hpp",
+    "extension/rocksdb/storage/storage_domain.cpp",
+    "test/rocksdb/test_native_resources.cpp",
+    "test/sql/rocksdb/base_node_policy.test"
+  ],
+  "own_seven_sources_unchanged": true,
+  "runtime10_unchanged": true,
+  "reference4_unchanged": true,
+  "original290_preserved": true,
+  "six_target_dry_run": "ninja: no work to do.",
+  "focused": "10 passed,0 skipped",
+  "scope": "Storage-only remote integration; no claim of rerunning complete CBO or original gates after merge."
+}
