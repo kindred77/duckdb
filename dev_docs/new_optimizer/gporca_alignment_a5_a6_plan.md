@@ -222,6 +222,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 ### 2. 最高优先：减轻原生适配层，统一 Memo 表达式/性质读取
 
+- [ ] [细分归因后的组布局职责](gporca_alignment_a6_work_scope_attribution.md)：对齐CGroup/CExpressionHandle的输出列事实，将稳定逻辑布局提供给原生准备与现有Memo句柄；保留当前代表类型/collation、别名排列、回滚实例和预算/取消，不把固定物理孩子统计或实际复制混入免费读取。准备阶段槽映射19004、输出列组装9932为本次Q16计数，实际收益须经RED→GREEN及候选域对照，不预先关闭。
+
 - [x] [只读保证谓词接口切片](gporca_alignment_a6_memo_property_handle.md)：Memo表达式句柄借用冻结算子及组/孩子布局，与原生树共享保证谓词算法；删除已替代的ExpressionFragment树与缓存。冷读取复制1→0，性质14项、原生37项通过，完整CBO768通过/1个原Q16失败；不关闭以下完整接口职责。
 
 - [x] 局部函数统计消费显式绑定/类型/列统计/行数，候选准备和分组统计移除对应Binder/Optimizer与空表载体；Window按冻结布局解析，原生统计规则使用局部入口，候选递归接入同一工作预算。112项定向、原生及公共SQL/五配置通过，完整CBO754通过/1个原Q16失败；只关闭[此接口切片](gporca_alignment_a5_native_function_metadata.md)，以下完整职责与适配范围仍开放。

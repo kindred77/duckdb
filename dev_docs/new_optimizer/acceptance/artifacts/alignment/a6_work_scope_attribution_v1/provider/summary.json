@@ -1,0 +1,401 @@
+{
+  "ProviderSeeds": {
+    "calls": 230,
+    "inclusive": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      29173
+    ],
+    "exclusive": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      29173
+    ]
+  },
+  "CandidateChildRequest": {
+    "calls": 625,
+    "inclusive": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "exclusive": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "CandidateFinalizeMandatory": {
+    "calls": 152,
+    "inclusive": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      7186
+    ],
+    "exclusive": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      4548
+    ]
+  },
+  "CopySelectedNode": {
+    "calls": 459,
+    "inclusive": [
+      0,
+      13869,
+      0,
+      0,
+      0,
+      0,
+      2638
+    ],
+    "exclusive": [
+      0,
+      13869,
+      0,
+      0,
+      0,
+      0,
+      2638
+    ]
+  },
+  "ProviderTemplates": {
+    "calls": 226,
+    "inclusive": [
+      0,
+      526,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "exclusive": [
+      0,
+      526,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "ProviderPrepare": {
+    "calls": 766,
+    "inclusive": [
+      0,
+      55063,
+      0,
+      0,
+      0,
+      0,
+      31006
+    ],
+    "exclusive": [
+      0,
+      55063,
+      0,
+      0,
+      0,
+      0,
+      31006
+    ]
+  },
+  "CandidateFinalizeOptional": {
+    "calls": 1540,
+    "inclusive": [
+      0,
+      55314,
+      0,
+      0,
+      0,
+      0,
+      20008
+    ],
+    "exclusive": [
+      0,
+      41445,
+      0,
+      0,
+      0,
+      0,
+      20008
+    ]
+  },
+  "ProviderCTERequest": {
+    "calls": 1158,
+    "inclusive": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "exclusive": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "CheckApplicationComplete": {
+    "calls": 9250,
+    "inclusive": [
+      0,
+      0,
+      0,
+      64202,
+      0,
+      0,
+      0
+    ],
+    "exclusive": [
+      0,
+      0,
+      0,
+      9250,
+      0,
+      0,
+      0
+    ]
+  },
+  "BuildBindingKey": {
+    "calls": 2779,
+    "inclusive": [
+      0,
+      0,
+      0,
+      10004,
+      0,
+      0,
+      0
+    ],
+    "exclusive": [
+      0,
+      0,
+      0,
+      10004,
+      0,
+      0,
+      0
+    ]
+  },
+  "BuildFilterPropertiesKey": {
+    "calls": 588,
+    "inclusive": [
+      0,
+      0,
+      0,
+      4608,
+      0,
+      0,
+      0
+    ],
+    "exclusive": [
+      0,
+      0,
+      0,
+      4608,
+      0,
+      0,
+      0
+    ]
+  },
+  "CallbackLegal": {
+    "calls": 1534,
+    "inclusive": [
+      1200,
+      14959,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "exclusive": [
+      1200,
+      14959,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "CopyBinding": {
+    "calls": 1532,
+    "inclusive": [
+      0,
+      85148,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "exclusive": [
+      0,
+      85148,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "CallbackGenerate": {
+    "calls": 1532,
+    "inclusive": [
+      0,
+      140960,
+      0,
+      0,
+      0,
+      0,
+      50478
+    ],
+    "exclusive": [
+      0,
+      39706,
+      0,
+      0,
+      0,
+      0,
+      50478
+    ]
+  },
+  "EnumerateBindings": {
+    "calls": 3629,
+    "inclusive": [
+      45417,
+      157451,
+      0,
+      64931,
+      0,
+      0,
+      50478
+    ],
+    "exclusive": [
+      44217,
+      1532,
+      0,
+      4591,
+      0,
+      0,
+      0
+    ]
+  },
+  "BuildApplicationKey": {
+    "calls": 8583,
+    "inclusive": [
+      0,
+      0,
+      0,
+      60451,
+      0,
+      0,
+      0
+    ],
+    "exclusive": [
+      0,
+      0,
+      0,
+      60451,
+      0,
+      0,
+      0
+    ]
+  },
+  "ApplyRule": {
+    "calls": 6330,
+    "inclusive": [
+      45417,
+      157451,
+      3045,
+      72824,
+      0,
+      0,
+      50478
+    ],
+    "exclusive": [
+      0,
+      0,
+      3045,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "CreateCandidatePlan": {
+    "calls": 728,
+    "inclusive": [
+      0,
+      16106,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "exclusive": [
+      0,
+      16106,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "BuildStatisticsKey": {
+    "calls": 1006,
+    "inclusive": [
+      0,
+      0,
+      0,
+      45728,
+      0,
+      0,
+      0
+    ],
+    "exclusive": [
+      0,
+      0,
+      0,
+      45728,
+      0,
+      0,
+      0
+    ]
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "total_work": 535805,
+  "buckets": [
+    45417,
+    278466,
+    4561,
+    166320,
+    24313,
+    16728
+  ],
+  "counter_sites": 150,
+  "exclusive_scopes_covered": [
+    45417,
+    268354,
+    3045,
+    134632,
+    0,
+    0
+  ],
+  "outside_observed_scopes": [
+    0,
+    10112,
+    1516,
+    31688,
+    24313,
+    16728
+  ],
+  "prepare_slots_generate": 19004,
+  "prepare_columns_generate": 9932,
+  "build_application_key_context": 60451,
+  "build_statistics_key_context": 45728,
+  "prepare_generate": 55063,
+  "finalize_optional_inclusive_generate": 55314,
+  "copy_selected_node_generate_inside_finalize": 13869,
+  "finalize_optional_exclusive_generate": 41445,
+  "no_duplicate_finalization_claim": "PrepareCost calls finalize once per attempt; counts do not prove same-input repetition.",
+  "generic_step_prepare_generate": 11170,
+  "generic_step_finalize_generate": 6219,
+  "limits": "One Q16 fixture, optional work attribution only; no wall-clock claim, no full-property or execution proof. Original300000 and full goals1\u20136 open."
+}
