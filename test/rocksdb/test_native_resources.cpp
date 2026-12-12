@@ -3649,3 +3649,192 @@ TEST_CASE("Managed Base counts retain retired physical files across snapshots GC
 	raw.ReadRange(0, 1, data);
 	REQUIRE(data.GetValue(1, 0).GetValue<int64_t>() == 10);
 }
+
+TEST_CASE("File disk and memory pressure preserve maintenance pending commits and cancellation",
+          "[rocks_file_disk_memory_combination]") {
+	const auto cancel = GENERATE(false, true);
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB host(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	ControlledDiskFileSystem disk("file-disk-memory-" + std::to_string(cancel));
+	BoundFileSystem fs(disk, host.instance->GetContext());
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	options.base_storage.max_files = 5;
+	options.base_storage.l0_merge_min_bytes = 1;
+	const auto root = TestCreatePath("file-disk-memory-" + std::to_string(cancel));
+	TableId table;
+	{
+		auto domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+		table = test_support::Seed(*domain);
+		for (int64_t key = 1; key <= 5; ++key) {
+			auto insert = domain->Begin();
+			insert->BeginStatement();
+			DataChunk row;
+			test_support::Rows(row, manager.GetBufferAllocator(), {{key, key * 10}});
+			insert->Stage(table, 1, MutationKind::INSERT, row, test_support::BOTH);
+			insert->FinishStatement();
+			REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+			test_support::FlushBase(*domain, table, 1, RowGroupId(key));
+		}
+		auto old = domain->CaptureSnapshot();
+		REQUIRE(domain->ManagedBaseFileCount(table, 1) == 5);
+		REQUIRE(domain->HasBaseFilePressure(table, 1));
+		struct Restore {
+			BufferManager &manager;
+			idx_t limit;
+			~Restore() {
+				manager.SetMemoryLimit(limit);
+			}
+		} restore {manager, manager.GetMaxMemory()};
+		StorageReservation pressure(manager, 0);
+		auto runtime = std::make_shared<BaseMaintenance>(*host.instance, native);
+		const auto base = manager.GetUsedMemory();
+		const auto capacity = base * 4;
+		manager.SetMemoryLimit(capacity);
+		pressure.Resize(capacity - capacity / 10 - base);
+		disk.available = disk.capacity * 9 / 100;
+		auto registration = runtime->Register(domain);
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+		while (domain->CaptureSnapshot()->GetL0BaseFileUsage(table, 1).files &&
+		       std::chrono::steady_clock::now() < deadline) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		}
+		REQUIRE(domain->CaptureSnapshot()->GetL0BaseFileUsage(table, 1).files == 0);
+		REQUIRE(domain->ManagedBaseFileCount(table, 1) == 6);
+		REQUIRE(domain->HasBaseFilePressure(table, 1));
+		REQUIRE(domain->HasDiskWritePressure());
+		REQUIRE(native->MemoryWriteMustWait(manager.GetUsedMemory(), manager.GetMaxMemory()));
+		auto transaction = domain->Begin();
+		transaction->BeginStatement();
+		DataChunk row;
+		test_support::Rows(row, manager.GetBufferAllocator(), {{6, 60}});
+		transaction->Stage(table, 1, MutationKind::INSERT, row, test_support::BOTH);
+		transaction->FinishStatement();
+		auto prepared = transaction->PrepareCommit();
+		const auto attempts = domain->Metrics().write_attempts;
+		std::stop_source stop;
+		std::mutex mutex;
+		std::condition_variable changed;
+		idx_t checks = 0;
+		bool done = false;
+		std::exception_ptr error;
+		CommitOutcome result {};
+		std::thread writer([&] {
+			try {
+				result = transaction->Commit(*prepared, stop.get_token(), [&] {
+					std::lock_guard<std::mutex> guard(mutex);
+					++checks;
+					changed.notify_all();
+				});
+			} catch (...) {
+				error = std::current_exception();
+			}
+			std::lock_guard<std::mutex> guard(mutex);
+			done = true;
+			changed.notify_all();
+		});
+		struct Join {
+			std::thread &writer;
+			std::stop_source &stop;
+			~Join() {
+				stop.request_stop();
+				if (writer.joinable()) {
+					writer.join();
+				}
+			}
+		} join {writer, stop};
+		auto wait_blocked = [&] {
+			std::unique_lock<std::mutex> guard(mutex);
+			const auto target = checks + 3;
+			REQUIRE(changed.wait_for(guard, std::chrono::seconds(3), [&] { return done || checks >= target; }));
+			REQUIRE_FALSE(done);
+			REQUIRE(domain->Metrics().write_attempts == attempts);
+		};
+		wait_blocked();
+		REQUIRE_FALSE(domain->CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(6))));
+		disk.available = disk.capacity / 4;
+		wait_blocked();
+		REQUIRE_FALSE(domain->HasDiskWritePressure());
+		REQUIRE(domain->HasBaseFilePressure(table, 1));
+		if (cancel) {
+			stop.request_stop();
+		} else {
+			pressure.Resize(0);
+		}
+		{
+			std::unique_lock<std::mutex> guard(mutex);
+			REQUIRE(changed.wait_for(guard, std::chrono::seconds(5), [&] { return done; }));
+		}
+		writer.join();
+		if (cancel) {
+			REQUIRE(error);
+			REQUIRE_THROWS_MATCHES(std::rethrow_exception(error), std::exception,
+			                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("cancel")));
+			REQUIRE(domain->Metrics().write_attempts == attempts);
+			transaction->Rollback();
+			pressure.Resize(0);
+		} else {
+			if (error) {
+				std::rethrow_exception(error);
+			}
+			REQUIRE(result.state == CommitState::COMMITTED);
+			const auto flush_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+			while (domain->CaptureSnapshot()->GetPendingBaseBytes(table, 1) &&
+			       std::chrono::steady_clock::now() < flush_deadline) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(10));
+			}
+			REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes(table, 1) == 0);
+		}
+		prepared.reset();
+		transaction.reset();
+		registration.reset();
+		runtime.reset();
+		REQUIRE(domain->ManagedBaseFileCount(table, 1) == (cancel ? 6 : 7));
+		for (int64_t key = 1; key <= 5; ++key) {
+			const auto target = *old->Lookup(table, 1, EncodePrimaryKey(key));
+			REQUIRE(domain->CaptureSnapshot()->Lookup(table, 1, target.identity.encoded_primary_key)->location ==
+			        target.location);
+			REQUIRE(old->Read(table, 1, RowGroupId(key), 0, 1, test_support::BOTH)
+			            .data.GetValue(1, 0)
+			            .GetValue<int64_t>() == key * 10);
+		}
+		REQUIRE_FALSE(old->Lookup(table, 1, EncodePrimaryKey(int64_t(6))));
+		old.reset();
+		idx_t reclaimed = 0;
+		for (idx_t pass = 0; pass < 3 && reclaimed < 5; ++pass) {
+			reclaimed += domain->Reclaim(64);
+		}
+		REQUIRE(reclaimed == 5);
+		REQUIRE(domain->ManagedBaseFileCount(table, 1) == (cancel ? 1 : 2));
+		REQUIRE_FALSE(domain->HasBaseFilePressure(table, 1));
+		REQUIRE_FALSE(domain->NeedsRecovery());
+	}
+	{
+		StorageDomain reopened(fs, manager, root, 1, options, backend);
+		REQUIRE(reopened.ManagedBaseFileCount(table, 1) == (cancel ? 1 : 2));
+		REQUIRE(reopened.CaptureSnapshot()->GetPendingBaseBytes(table, 1) == 0);
+		auto view = reopened.CaptureSnapshot();
+		for (int64_t key = 1; key <= 5; ++key) {
+			const auto rows = view->Read(table, 1, RowGroupId(key), 0, 1, test_support::BOTH);
+			REQUIRE(rows.data.GetValue(0, 0).GetValue<int64_t>() == key);
+			REQUIRE(rows.data.GetValue(1, 0).GetValue<int64_t>() == key * 10);
+		}
+		const auto added = view->Lookup(table, 1, EncodePrimaryKey(int64_t(6)));
+		REQUIRE(added.has_value() == !cancel);
+		if (added) {
+			const auto rows = reopened.CaptureSnapshot()->Read(table, 1, added->location.row_group_id,
+			                                                   added->location.ordinal, 1, test_support::BOTH);
+			REQUIRE(rows.data.GetValue(1, 0).GetValue<int64_t>() == 60);
+		}
+	}
+	REQUIRE(native->stats().active_merges == 0);
+	REQUIRE(native->stats().active_iterators == 0);
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+	REQUIRE(native->pending_node_bytes() == 0);
+}
