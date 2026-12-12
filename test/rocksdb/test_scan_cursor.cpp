@@ -1074,3 +1074,201 @@ TEST_CASE("Prepared late sources reset at original logical page boundaries withi
 	REQUIRE(held.front().data.GetValue(0, 0).GetValue<int64_t>() == 1001);
 	REQUIRE(held[4].data.GetValue(0, 0).GetValue<int64_t>() == 1017);
 }
+
+TEST_CASE("Many RG scans release completed metadata while shared old cursors and retained strings stay valid",
+          "[rocks_scan_many_groups]") {
+	constexpr idx_t count = 4096;
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &fs = FileSystem::GetFileSystem(*host.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	options.base.compress_pages = false;
+	StorageDomain domain(fs, manager, TestCreatePath("scan-many-groups"), 1, options);
+	TableId table;
+	{
+		auto create = domain.Begin();
+		create->BeginStatement();
+		table = create->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::VARCHAR, false}}, 1, {1}});
+		create->FinishStatement();
+		REQUIRE(Commit(*create).state == CommitState::COMMITTED);
+	}
+	const auto value = [](idx_t key) {
+		auto text = std::to_string(key);
+		text.resize(64, 'x');
+		return text;
+	};
+	for (idx_t key = 1; key <= count; ++key) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		data.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR}, 1);
+		FlatVector::Writer<int64_t>(data.data[0], 1).WriteValue(int64_t(key));
+		FlatVector::Writer<string_t>(data.data[1], 1).WriteValue(string_t(value(key)));
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	for (RowGroupId first = 1; first <= count; first += 64) {
+		vector<RowGroupId> groups;
+		for (RowGroupId group = first; group < first + 64; ++group) {
+			groups.push_back(group);
+		}
+		auto flush = domain.Begin();
+		flush->BeginStatement();
+		CompactionOptions limits;
+		limits.max_groups = 64;
+		flush->StageBaseFlush(table, 1, groups, limits);
+		flush->FinishStatement();
+		REQUIRE(Commit(*flush).state == CommitState::COMMITTED);
+	}
+	auto old = domain.CaptureSnapshot();
+	ScanReadPlan plan;
+	plan.batch_rows = 1;
+	plan.collect_metrics = true;
+	auto left = old->OpenColumnScan(table, 1, plan);
+	auto right = old->OpenColumnScan(table, 1, plan);
+	auto retained = left->Next();
+	REQUIRE(retained);
+	{
+		auto change = domain.Begin();
+		change->BeginStatement();
+		const auto updated = old->Lookup(table, 1, EncodePrimaryKey(int64_t(1))).value();
+		const auto removed = old->Lookup(table, 1, EncodePrimaryKey(int64_t(2))).value();
+		DataChunk data;
+		data.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR}, 1);
+		FlatVector::Writer<string_t>(data.data[0], 1).WriteValue(string_t("new-value"));
+		change->Stage(table, 1, MutationKind::UPDATE, data, VALUE_ONLY, {&updated, 1});
+		DataChunk empty;
+		change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&removed, 1});
+		change->FinishStatement();
+		REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+	}
+	idx_t seen = 0;
+	try {
+		while (auto batch = right->Next()) {
+			++seen;
+			REQUIRE(batch->data.size() == 1);
+			REQUIRE(batch->data.GetValue(0, 0).GetValue<int64_t>() == int64_t(seen));
+			REQUIRE(batch->data.GetValue(1, 0).GetValue<string>() == value(seen));
+		}
+	} catch (const std::exception &error) {
+		INFO("Right scan after all source flushes and concurrent mutation; completed rows=" << seen);
+		FAIL(error.what());
+	}
+	REQUIRE(seen == count);
+	REQUIRE(retained->data.GetValue(1, 0).GetValue<string>() == value(1));
+	seen = 1;
+	while (auto batch = left->Next()) {
+		++seen;
+		REQUIRE(batch->data.GetValue(0, 0).GetValue<int64_t>() == int64_t(seen));
+		REQUIRE(batch->data.GetValue(1, 0).GetValue<string>() == value(seen));
+	}
+	REQUIRE(seen == count);
+	REQUIRE(left->metrics()->returned_rows == count);
+	REQUIRE(right->metrics()->returned_rows == count);
+	auto fresh = domain.CaptureSnapshot()->OpenColumnScan(table, 1, plan);
+	seen = 0;
+	while (auto batch = fresh->Next()) {
+		++seen;
+		const auto key = seen == 1 ? 1 : seen + 1;
+		REQUIRE(batch->data.GetValue(0, 0).GetValue<int64_t>() == int64_t(key));
+		REQUIRE(batch->data.GetValue(1, 0).GetValue<string>() == (key == 1 ? string("new-value") : value(key)));
+	}
+	REQUIRE(seen == count - 1);
+	StatsOptions stats;
+	stats.max_groups = count;
+	stats.collect_visible_rows = true;
+	stats.collect_base_layout = true;
+	const auto original_stats = old->GetStats(table, 1, stats);
+	REQUIRE(original_stats.group_count == count);
+	REQUIRE(original_stats.visible_row_count == count);
+	REQUIRE_FALSE(original_stats.has_more);
+	const auto current_stats = domain.CaptureSnapshot()->GetStats(table, 1, stats);
+	REQUIRE(current_stats.group_count == count);
+	REQUIRE(current_stats.visible_row_count == count - 1);
+	REQUIRE_FALSE(current_stats.has_more);
+}
+
+TEST_CASE("Scanned transaction snapshots keep original retirement fences after completion close and cancellation",
+          "[rocks_scan_commit_fence]") {
+	uint32_t mode = 0;
+	SECTION("completed scan without competing publication commits") {
+	}
+	SECTION("completed scan preserves retirement rejection") {
+		mode = 1;
+	}
+	SECTION("closed scan preserves retirement rejection") {
+		mode = 2;
+	}
+	SECTION("cancelled scan preserves retirement rejection") {
+		mode = 3;
+	}
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	StorageDomain domain(FileSystem::GetFileSystem(*host.instance), manager,
+	                     TestCreatePath("scan-commit-fence-" + std::to_string(mode)), 1, options);
+	const auto table = Seed(domain);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk rows;
+		Rows(rows, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+		insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	FlushBase(domain, table);
+	auto writer = domain.Begin();
+	StorageSnapshot original(*writer);
+	const auto target = writer->Lookup(table, 1, EncodePrimaryKey(int64_t(1))).value();
+	writer->BeginStatement();
+	DataChunk updated;
+	updated.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 1);
+	FlatVector::Writer<int64_t>(updated.data[0], 1).WriteValue(100);
+	writer->Stage(table, 1, MutationKind::UPDATE, updated, VALUE_ONLY, {&target, 1});
+	writer->FinishStatement();
+	ScanReadPlan plan;
+	plan.batch_rows = 1;
+	std::stop_source stop;
+	ReadRequestOptions limits;
+	limits.stop_token = stop.get_token();
+	auto scan = original.OpenColumnScan(table, 1, plan, limits);
+	auto retained = scan->Next();
+	REQUIRE(retained);
+	REQUIRE(retained->data.GetValue(1, 0).GetValue<int64_t>() == 10);
+	if (mode <= 1) {
+		REQUIRE(scan->Next());
+		REQUIRE_FALSE(scan->Next());
+	} else if (mode == 2) {
+		scan.reset();
+	} else {
+		stop.request_stop();
+		REQUIRE_THROWS(scan->Next());
+	}
+	if (mode != 0) {
+		auto rewrite = domain.Begin();
+		rewrite->BeginStatement();
+		rewrite->StageCompaction(table, 1, target.location.row_group_id,
+		                         CompactionOptions {CompactionMode::kRewriteRows});
+		rewrite->FinishStatement();
+		REQUIRE(Commit(*rewrite).state == CommitState::COMMITTED);
+		REQUIRE(domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location.row_group_id !=
+		        target.location.row_group_id);
+	}
+	auto prepared = writer->PrepareCommit();
+	const auto result = writer->Commit(*prepared);
+	REQUIRE(result.state == (mode == 0 ? CommitState::COMMITTED : CommitState::REJECTED));
+	if (mode != 0) {
+		REQUIRE(string(prepared->RejectionReason()) == "rowgroup was retired");
+		writer->Rollback();
+	}
+	REQUIRE(retained->data.GetValue(1, 0).GetValue<int64_t>() == 10);
+	const auto current = domain.CaptureSnapshot();
+	const auto position = current->Lookup(table, 1, EncodePrimaryKey(int64_t(1))).value();
+	REQUIRE(current->Read(table, 1, position.location.row_group_id, position.location.ordinal, 1, BOTH)
+	            .data.GetValue(1, 0)
+	            .GetValue<int64_t>() == (mode == 0 ? 100 : 10));
+}
