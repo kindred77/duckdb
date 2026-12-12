@@ -1157,6 +1157,16 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 	const auto table_info = transaction.Table(table, true);
 	const auto &definition = table_info.definition;
 	ValidateMutationColumns(table_info, kind, input, columns, targets);
+	for (const auto &column : input.data) {
+		if (column.GetType() != LogicalType::VARCHAR) {
+			continue;
+		}
+		auto values = column.ValidValues<string_t>();
+		for (auto entry : values) {
+			const auto text = entry.GetValue();
+			Require(Value::StringIsValid(text.GetData(), text.GetSize()), "Invalid unicode in storage VARCHAR input");
+		}
+	}
 	Require(std::find(definition.tablets.begin(), definition.tablets.end(), tablet) != definition.tablets.end(),
 	        "Unknown storage tablet");
 	const auto count = kind == MutationKind::DELETE ? targets.size() : input.size();

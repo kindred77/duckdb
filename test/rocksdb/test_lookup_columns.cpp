@@ -474,3 +474,124 @@ TEST_CASE("Column lookup preserves string primary probes and typed Delta values"
 	REQUIRE_THROWS(current->LookupColumns(table, 1, wrong));
 	REQUIRE_THROWS(current->LookupColumns(table, 1, too_long));
 }
+
+TEST_CASE("Original UTF8 and NUL string bytes survive grouped lookup Base Delta rewrite and reopen",
+          "[rocks_lookup_string_bytes]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("lookup-original-string-bytes");
+	string bytes;
+	for (idx_t byte = 0; byte < 128; ++byte) {
+		bytes.push_back(char(byte));
+	}
+	bytes += "\xc2\x80\xdf\xbf\xe0\xa0\x80\xef\xbf\xbf\xf0\x90\x80\x80\xf4\x8f\xbf\xbf";
+	const string old_value = bytes + bytes;
+	const string changed = "changed" + bytes + "tail";
+	string long_key;
+	while (long_key.size() + bytes.size() <= 1024) {
+		long_key += bytes;
+	}
+	long_key.resize(1024, 'k');
+	const vector<string> keys {"", string("\xc2\x80\0", 3), long_key};
+	Vector probes(LogicalType::VARCHAR);
+	{
+		auto writer = FlatVector::Writer<string_t>(probes, 5);
+		for (const auto &key : vector<string> {keys[1], "missing", keys[1], keys[0], keys[2]}) {
+			writer.WriteValue(string_t(key));
+		}
+	}
+	const auto verify = [&](StorageSnapshot &view, TableId table, bool previous) {
+		auto result = view.LookupColumns(table, 1, probes, VALUE_ONLY);
+		const vector<idx_t> positions = previous ? vector<idx_t> {0, 2, 3, 4} : vector<idx_t> {0, 2, 4};
+		REQUIRE(result.positions == positions);
+		auto primary = result.batch.data[0].Values<string_t>();
+		auto values = result.batch.data[1].Values<string_t>();
+		for (idx_t row = 0; row < positions.size(); ++row) {
+			const auto &key = positions[row] == 4 ? keys[2] : positions[row] == 3 ? keys[0] : keys[1];
+			REQUIRE(primary[row].GetValue().GetString() == key);
+			REQUIRE(values[row].GetValue().GetString() == (!previous && positions[row] < 3 ? changed : old_value));
+		}
+		REQUIRE(bool(view.Lookup(table, 1, EncodePrimaryKey(std::string_view(keys[0])))) == previous);
+	};
+	TableId table;
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		table = insert->CreateTable({{{1, LogicalType::VARCHAR, false}, {2, LogicalType::VARCHAR, true}}, 1, {1}});
+		insert->FinishStatement();
+		insert->BeginStatement();
+		for (const auto &key : keys) {
+			DataChunk input;
+			input.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR, LogicalType::VARCHAR});
+			FlatVector::Writer<string_t>(input.data[0], 1).WriteValue(string_t(key));
+			FlatVector::Writer<string_t>(input.data[1], 1).WriteValue(string_t(old_value));
+			insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		}
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		FlushBase(domain, table);
+		auto old = domain.CaptureSnapshot();
+		REQUIRE(old->RowGroups(table, 1).size() == 2);
+		verify(*old, table, true);
+		auto update = domain.Begin();
+		const auto target = *update->Lookup(table, 1, EncodePrimaryKey(std::string_view(keys[1])));
+		const auto removed = *update->Lookup(table, 1, EncodePrimaryKey(std::string_view(keys[0])));
+		update->BeginStatement();
+		DataChunk value, empty;
+		value.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR});
+		FlatVector::Writer<string_t>(value.data[0], 1).WriteValue(string_t(changed));
+		update->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+		update->Stage(table, 1, MutationKind::DELETE, empty, {}, {&removed, 1});
+		update->FinishStatement();
+		REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+		verify(*domain.CaptureSnapshot(), table, false);
+		verify(*old, table, true);
+		for (const bool primary : {false, true}) {
+			for (const auto &bad : vector<string> {string("\xff\0", 2), string(512, char(0xff))}) {
+				INFO("invalid text byte count " << bad.size());
+				auto invalid = domain.Begin();
+				invalid->BeginStatement();
+				DataChunk rejected;
+				rejected.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR, LogicalType::VARCHAR});
+				INFO("invalid primary column " << primary);
+				FlatVector::Writer<string_t>(rejected.data[0], 1).WriteValue(string_t(primary ? bad : "invalid"));
+				FlatVector::Writer<string_t>(rejected.data[1], 1).WriteValue(string_t(primary ? "valid" : bad));
+				REQUIRE_THROWS_MATCHES(invalid->Stage(table, 1, MutationKind::INSERT, rejected, BOTH), std::exception,
+				                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("unicode")));
+				invalid->Rollback();
+				REQUIRE_FALSE(
+				    domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(std::string_view("invalid"))));
+			}
+		}
+		{
+			auto invalid = domain.Begin();
+			invalid->BeginStatement();
+			DataChunk value;
+			value.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR});
+			const string bad(512, char(0xff));
+			FlatVector::Writer<string_t>(value.data[0], 1).WriteValue(string_t(bad));
+			REQUIRE_THROWS_MATCHES(invalid->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1}),
+			                       std::exception,
+			                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("unicode")));
+			invalid->Rollback();
+			verify(*domain.CaptureSnapshot(), table, false);
+		}
+		const auto groups = domain.CaptureSnapshot()->RowGroups(table, 1);
+		auto rewrite = domain.Begin();
+		rewrite->BeginStatement();
+		CompactionOptions compaction;
+		compaction.mode = CompactionMode::kRewriteRows;
+		compaction.max_groups = uint32_t(groups.size());
+		rewrite->StageCompaction(table, 1, groups, compaction);
+		rewrite->FinishStatement();
+		REQUIRE(Commit(*rewrite).state == CommitState::COMMITTED);
+		verify(*domain.CaptureSnapshot(), table, false);
+		verify(*old, table, true);
+	}
+	StorageDomain reopened(fs, manager, root, 1, options);
+	verify(*reopened.CaptureSnapshot(), table, false);
+}
