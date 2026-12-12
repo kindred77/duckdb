@@ -1,0 +1,8 @@
+{
+  "src/include/duckdb/optimizer/cbo/memo.hpp": "95de0aae07822ef49fdc892d8e30d079bcc144dc0d2727a0eb22bd50a62b0fc8",
+  "src/optimizer/cbo/memo.cpp": "cb5a516998a4e998ba3eb450ff72296f7fc431a6bb61e708161d10bbec3bb499",
+  "src/optimizer/cbo/physical_candidate.cpp": "c84997d84cf7cb966d4d088578b0878dda2ed3b7afa38333113646cfe8762bf6",
+  "src/optimizer/cbo/memo_expression_handle.cpp": "3cf6ef8984f43c1b6ed1c4728aca6785803f872e9df2851f6c6f9be5167dd004",
+  "test/optimizer/cbo_memo.cpp": "97349d9a219a7379a0c5f09238ce219a2597627b664975091303a712573eb921",
+  "test/optimizer/cbo_physical_candidates.cpp": "71fca20702fdb6858ed4d7fca93b90d70e1b79ebaa27bb8b40e968add56ddfaa"
+}

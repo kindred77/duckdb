@@ -48,7 +48,9 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 [Memo表达式句柄与原生性质读取](gporca_alignment_a6_memo_property_handle.md)已替代保证谓词/hint/蕴含检查的只读树往返，冷读取无关函数状态复制1→0；原生树和Memo共享同一谓词推导算法。性质14项、原生37项通过，完整CBO768通过/1个原Q16失败；完整诊断535805工作，比前纪元减少250，打印图及成本DAG保持。其他规则/函数/成本准备的完整接口迁移及第1–6项继续开放。
 
-[Q16细分归因](gporca_alignment_a6_work_scope_attribution.md)已用scope及成功计数调用点核对：工作总量535805及九项打印对照保持，应用键60451 CONTEXT、统计键45728 CONTEXT、候选准备55063 GENERATE和最终化55314 GENERATE均有边界证据。准备中槽映射19004、输出列组装9932，下一步优先统一组输出布局的逻辑性质读取；调用次数不作为重复最终化的证明。完整第1–6项继续开放。
+[Q16细分归因](gporca_alignment_a6_work_scope_attribution.md)已用scope及成功计数调用点核对：工作总量535805及九项打印对照保持，应用键60451 CONTEXT、统计键45728 CONTEXT、候选准备55063 GENERATE和最终化55314 GENERATE均有边界证据。准备中槽映射19004、输出列组装9932，据此推进下述组输出布局读取；调用次数不作为重复最终化的证明。完整第1–6项继续开放。
+
+[组输出布局统一读取](gporca_alignment_a6_output_layout.md)已提供借用当前代表类型及原始绑定的Memo接口，原生准备与性质句柄共同消费，真实别名映射及结果复制仍计费。宽输出读取实际RED128→不超过64；20项定向、37项原生相邻通过。完整CBO769通过/2失败/0跳过：原Q16门及历史SYSTEM SAMPLE不一致；SAMPLE单项通过，关闭CBO的原生公共API控制20对中也有1对不一致，具体竞态仍开放。Q16完整诊断524976，比535805减少10829生成工作，九项打印图/成本对照保持。完整第1–6项继续开放。
 
 本表统一本专项剩余待办与优先级；详细修复合同见 [Task 8–10 实施计划](gporca_alignment_a5_a6_plan.md)。序号仅表示执行顺序，不替换 A5/A6/A7 或 Task 编号，也不改动既有 P0–P4 产品门。A0–A4、A5.1–A5.5 的既有验收保留；以下根因修复属于其后续完善，局部通过不关闭 A5/A6。
 
@@ -66,7 +68,7 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 第 1、2 项先解决搜索工作的组织方式，第 3、4 项完善真实方案评价；第 6 项随实现提供证明，不等到所有族迁完才发现框架缺口。各切片仍先定向、再按影响面验证，不机械重复完整领域测试。
 
-当前实现验证见[Memo性质读取结果](acceptance/artifacts/alignment/a6_memo_property_handle_v1/result.json)：完整CBO768通过/1个原Q16失败/0跳过，性质14项和原生37项通过。先前[固定统计复用身份结果](acceptance/artifacts/alignment/a6_reused_statistics_identity_v1/result.json)保留其765/1及定向48项纪元；[统计生命周期结果](acceptance/artifacts/alignment/a6_statistics_lifetime_v1/result.json)保留其47项及764/1纪元。原DISTINCT第431行、AVG第38行及失败后未执行语句继续开放。此前[组级逻辑性质结果](acceptance/artifacts/alignment/a6_group_property_lifetime_v1/result.json)的独立14组串行失效模型、公共SQL默认/五配置保留原验证纪元，不改写为本次重跑；当前仍不属于全绿验收。
+前一Memo性质读取纪元见[Memo性质读取结果](acceptance/artifacts/alignment/a6_memo_property_handle_v1/result.json)：完整CBO768通过/1个原Q16失败/0跳过，性质14项和原生37项通过。先前[固定统计复用身份结果](acceptance/artifacts/alignment/a6_reused_statistics_identity_v1/result.json)保留其765/1及定向48项纪元；[统计生命周期结果](acceptance/artifacts/alignment/a6_statistics_lifetime_v1/result.json)保留其47项及764/1纪元。原DISTINCT第431行、AVG第38行及失败后未执行语句继续开放。此前[组级逻辑性质结果](acceptance/artifacts/alignment/a6_group_property_lifetime_v1/result.json)的独立14组串行失效模型、公共SQL默认/五配置保留原验证纪元，不改写为本次重跑；当前仍不属于全绿验收。
 
 组级性质切片的[远程集成](acceptance/artifacts/alignment/a6_group_property_lifetime_remote_integration_v1/result.json)无冲突：8项存储/测试源码变化未影响本切片输入及10个运行文件，六目标预演无构建工作，合并后5项定向通过；完整CBO与配置数字仍保留上述验证纪元。
 

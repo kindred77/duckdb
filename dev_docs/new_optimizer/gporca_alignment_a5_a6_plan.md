@@ -1,7 +1,7 @@
 # A5/A6 Implementation Plan
 
 
-> 当前剩余事项与执行顺序统一见[主清单第 3 节](gporca_alignment.md#当前剩余事项的统一执行顺序)：先 Task 8 的探索生命周期和过重适配层，再修 CTE 模式与聚合工作量，继续全族迁移和 Tasks 9–10。原 A5/A6/A7、Task 1–10 编号及完整范围保留。文件系统 ABI 集成重建和验证已完成；原 Q16 预算、DISTINCT/AVG 门仍开放。生命周期测试已实际 RED，生产修复尚未实施，本次文档提交不包含工作区测试改动。
+> 当前剩余事项与执行顺序统一见[主清单第 3 节](gporca_alignment.md#当前剩余事项的统一执行顺序)：先 Task 8 的探索生命周期和过重适配层，再修 CTE 模式与聚合工作量，继续全族迁移和 Tasks 9–10。原 A5/A6/A7、Task 1–10 编号及完整范围保留。文件系统 ABI 集成重建和验证已完成；原 Q16 预算、DISTINCT/AVG 门仍开放。已有生命周期、性质读取和组输出布局切片；对应验证及仍开放的根因范围以主清单当前记录为准。
 
 > **For agentic workers:** Use `superpowers:executing-plans` in the current checkout. Each implementation slice follows RED → GREEN, scoped regression, isolated commit and push. Keep the full A5/A6 objective active until every gate below is proved.
 
@@ -218,11 +218,11 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] Memo组维护逻辑依赖版本及反向父依赖，过滤性质保留无关插入前的事实；归并/同余规范化向祖先失效，取消清理父边，原始别名实例进入精确键以防ID复用。45项定向、14份公共SQL/五配置及独立14组/4变动点串行模型通过；完整CBO759通过/1个原Q16失败。只关闭[本生命周期切片](gporca_alignment_a6_group_property_lifetime.md)，统计提供者和其他完整合同仍开放。
 - [ ] 对齐 `CJobGroupExploration`、`CJobGroupExpressionExploration`、`CEngine::FinalizeExploration/CompleteExplorationBindings`：区分初始 Job 和晚到绑定收尾，按新增成员、归并和性质依赖补齐探索；使无关 Memo 插入不再重建已完成孩子探索链。
 - [ ] 核对变换历史的绑定、阶段、归并代表及完成语义；保留动态 Promise/MEMO_VERSION 重试、有根可达范围、孩子闭包、失活表达式退出、局部停止/取消/恢复及实现/统计版本保护。不能仅删除全局版本检查或改事件名字来通过测试。
-- [ ] 已有实际 RED 的生命周期测试先转 GREEN，再补晚到孩子成员、归并及小空间闭包对照；核对完整候选/成本图和原 Q16 300000 预算两种剪枝模式。分派缓存、完成检查点的局部收益不代替本项关闭。见[源码核对](gporca_alignment_a6_exploration_lifecycle_audit.md)。
+- [ ] 保留已有生命周期RED→GREEN切片，继续完成晚到孩子成员、归并及小空间闭包对照；核对完整候选/成本图和原 Q16 300000 预算两种剪枝模式。分派缓存、完成检查点的局部收益不代替本项关闭。见[源码核对](gporca_alignment_a6_exploration_lifecycle_audit.md)。
 
 ### 2. 最高优先：减轻原生适配层，统一 Memo 表达式/性质读取
 
-- [ ] [细分归因后的组布局职责](gporca_alignment_a6_work_scope_attribution.md)：对齐CGroup/CExpressionHandle的输出列事实，将稳定逻辑布局提供给原生准备与现有Memo句柄；保留当前代表类型/collation、别名排列、回滚实例和预算/取消，不把固定物理孩子统计或实际复制混入免费读取。准备阶段槽映射19004、输出列组装9932为本次Q16计数，实际收益须经RED→GREEN及候选域对照，不预先关闭。
+- [x] [组输出布局读取切片](gporca_alignment_a6_output_layout.md)：Memo统一提供当前代表类型/collation、原始绑定和别名排列，原生准备及性质句柄已迁移；实际复制和映射仍计费。20项定向、37项原生相邻通过，Q16诊断535805→524976、九项打印图/成本对照保持。完整CBO769通过/2失败，原Q16及历史SYSTEM SAMPLE不一致保留；仅关闭两处逻辑布局迁移，不关闭以下完整职责。
 
 - [x] [只读保证谓词接口切片](gporca_alignment_a6_memo_property_handle.md)：Memo表达式句柄借用冻结算子及组/孩子布局，与原生树共享保证谓词算法；删除已替代的ExpressionFragment树与缓存。冷读取复制1→0，性质14项、原生37项通过，完整CBO768通过/1个原Q16失败；不关闭以下完整接口职责。
 

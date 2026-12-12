@@ -72,6 +72,47 @@ static_assert(!std::is_copy_constructible<NativeOperatorSnapshot>::value &&
                   !std::is_move_assignable<NativeOperatorSnapshot>::value,
               "Published native snapshots must retain stable addresses and exclusive ownership");
 
+TEST_CASE("Memo output layouts retain alias positions and current representative collation",
+          "[cbo][cbo_output_layout]") {
+	auto input = [](idx_t table, bool reversed, const LogicalType &text_type) {
+		vector<unique_ptr<Expression>> values;
+		auto text = make_uniq<BoundConstantExpression>(Value("x"));
+		text->SetReturnType(text_type);
+		values.push_back(std::move(text));
+		values.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(7)));
+		if (reversed) {
+			std::swap(values[0], values[1]);
+		}
+		auto node = make_uniq<LogicalProjection>(TableIndex(table), std::move(values));
+		node->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(1000)));
+		return node;
+	};
+	Memo memo;
+	auto canonical = memo.InsertLogicalPlan(input(1, false, LogicalType::VARCHAR_COLLATION("nocase")));
+	auto alias = memo.InsertLogicalPlan(input(2, true, LogicalType::VARCHAR));
+	REQUIRE(memo.GetOutputLayout(alias).GetType(1).EqualsIncludingCollation(LogicalType::VARCHAR));
+	memo.MergeGroups(canonical, alias, {1, 0});
+	idx_t checkpoints = 0;
+	auto direct = memo.GetOutputLayout(canonical, [&]() { checkpoints++; });
+	CHECK(checkpoints == 0);
+	CHECK(direct.GetColumnCount() == 2);
+	CHECK(direct.GetType(0).EqualsIncludingCollation(LogicalType::VARCHAR_COLLATION("nocase")));
+	CHECK(direct.GetType(1) == LogicalType::INTEGER);
+	auto mapped = memo.GetOutputLayout(alias, [&]() { checkpoints++; });
+	CHECK(checkpoints > 0);
+	CHECK(mapped.GetColumnCount() == 2);
+	CHECK(mapped.GetType(0) == LogicalType::INTEGER);
+	CHECK(mapped.GetType(1).EqualsIncludingCollation(LogicalType::VARCHAR_COLLATION("nocase")));
+	CHECK(mapped.GetBinding(0) == ColumnBinding(TableIndex(2), ProjectionIndex(0)));
+	CHECK(mapped.GetBinding(1) == ColumnBinding(TableIndex(2), ProjectionIndex(1)));
+	auto version = memo.GetVersion();
+	CHECK_THROWS_WITH(memo.GetOutputLayout(alias, []() { throw InvalidInputException("cancel layout mapping"); }),
+	                  Catch::Contains("cancel layout mapping"));
+	CHECK(memo.GetVersion() == version);
+	CHECK(memo.GetOutputLayout(alias).GetType(0) == LogicalType::INTEGER);
+	CHECK_THROWS_WITH(memo.GetOutputLayout(GroupId()), Catch::Contains("Group ID"));
+}
+
 TEST_CASE("CBO self slot mappings avoid traversing the same alias coordinates twice",
           "[cbo][cbo_memo_alias_cycle][cbo_identity_mapping]") {
 	Memo memo;
@@ -2539,6 +2580,7 @@ TEST_CASE("Memo logical property identities and reverse parents survive cancelle
 	CHECK(memo.GetExpressionCount() == expressions);
 	CHECK(memo.GetVersion() == version);
 	CHECK(memo.GetLogicalPropertiesVersion(source) == source_version);
+	CHECK(memo.GetOutputLayout(source).GetType(0) == LogicalType::INTEGER);
 	if (alias) {
 		memo.InsertGroupExpression(NativeOperatorSnapshot::CaptureOperator(make_filter(second_alias)).snapshot,
 		                           {second_alias});
@@ -2548,6 +2590,7 @@ TEST_CASE("Memo logical property identities and reverse parents survive cancelle
 	REQUIRE(memo.GetGroupCount() == groups + 1);
 	auto reused = GroupId(groups);
 	auto reused_version = memo.GetLogicalPropertiesVersion(reused);
+	CHECK(memo.GetOutputLayout(reused).GetType(0) == LogicalType::INTEGER);
 	CHECK(reused_version.group_identity != transient.group_identity);
 	if (alias) {
 		CHECK(reused_version.revision == transient.revision);

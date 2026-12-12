@@ -1,0 +1,16 @@
+{
+  "command": [
+    "build/reldebug/test/unittest",
+    "--workers",
+    "1",
+    "--max-retries",
+    "0",
+    "--max-threads",
+    "2",
+    "[cbo_output_layout]"
+  ],
+  "before_cpu_c": 54.0,
+  "thermal_abort": false,
+  "returncode": 1,
+  "after_cpu_c": 54.0
+}

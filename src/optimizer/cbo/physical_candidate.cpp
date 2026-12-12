@@ -443,13 +443,11 @@ struct NativePhysicalCandidateProvider::State {
 	}
 
 	vector<PropertyColumn> Columns(GroupId group, NativeCandidateWork &work) const {
-		auto expression = memo.GetRepresentativeExpressionId(group);
-		const auto &types = memo.GetOperatorSnapshot(expression).GetOperator().types;
-		auto slots = Slots(memo.GetExpressionGroup(expression), group, work);
-		vector<PropertyColumn> result(types.size());
-		for (idx_t i = 0; i < types.size(); i++) {
+		auto layout = memo.GetOutputLayout(group, [&]() { work.Step(); });
+		vector<PropertyColumn> result(layout.GetColumnCount());
+		for (idx_t slot = 0; slot < result.size(); slot++) {
 			work.Step();
-			result[slots[i]] = {slots[i], types[i]};
+			result[slot] = {slot, layout.GetType(slot)};
 		}
 		return result;
 	}

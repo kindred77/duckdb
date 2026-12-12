@@ -123,6 +123,37 @@ const vector<ColumnBinding> &Memo::GetOriginalOutputBindings(GroupId group) cons
 	return groups[group.index]->original_bindings;
 }
 
+MemoOutputLayout::MemoOutputLayout(const vector<LogicalType> &types_p, const vector<ColumnBinding> &bindings_p,
+                                   vector<idx_t> slots_p)
+    : types(types_p), bindings(bindings_p), slots(std::move(slots_p)) {
+	if (types.size() != bindings.size() || (!slots.empty() && slots.size() != types.size())) {
+		throw InternalException("Memo output layout arity changed");
+	}
+}
+
+idx_t MemoOutputLayout::GetColumnCount() const {
+	return bindings.size();
+}
+
+const LogicalType &MemoOutputLayout::GetType(idx_t slot) const {
+	return types.at(slots.empty() ? slot : slots.at(slot));
+}
+
+const ColumnBinding &MemoOutputLayout::GetBinding(idx_t slot) const {
+	return bindings.at(slot);
+}
+
+MemoOutputLayout Memo::GetOutputLayout(GroupId group, const std::function<void()> &checkpoint) const {
+	auto expression = GetRepresentativeExpressionId(group);
+	auto owner = GetExpressionGroup(expression);
+	vector<idx_t> slots;
+	if (group != owner) {
+		slots = GetGroupSlotMapping(group, owner, checkpoint);
+	}
+	return MemoOutputLayout(GetOperatorSnapshot(expression).GetOperator().types, GetOriginalOutputBindings(group),
+	                        std::move(slots));
+}
+
 const Memo::GroupExpression &Memo::GetRepresentativeExpression(GroupId group) const {
 	return *expressions[GetRepresentativeExpressionId(group).index];
 }

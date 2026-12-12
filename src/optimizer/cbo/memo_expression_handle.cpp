@@ -30,17 +30,13 @@ optional<MemoExpressionHandle> MemoExpressionHandle::Attach(const Memo &memo, Gr
 		auto &expected = snapshot.GetChildOutputTypes();
 		for (idx_t child = 0; child < children.size(); child++) {
 			work();
-			auto representative = memo.GetRepresentativeExpressionId(children[child]);
-			auto owner = memo.GetExpressionGroup(representative);
-			auto &types = memo.GetOperatorSnapshot(representative).GetOperator().types;
-			auto slots = memo.GetGroupSlotMapping(children[child], owner, work);
-			if (slots.size() != expected[child].size()) {
+			auto layout = memo.GetOutputLayout(children[child], work);
+			if (layout.GetColumnCount() != expected[child].size()) {
 				throw InternalException("Memo property child output type or position changed");
 			}
-			for (idx_t column = 0; column < slots.size(); column++) {
+			for (idx_t column = 0; column < layout.GetColumnCount(); column++) {
 				work();
-				if (slots[column] >= types.size() ||
-				    !types[slots[column]].EqualsIncludingCollation(expected[child][column])) {
+				if (!layout.GetType(column).EqualsIncludingCollation(expected[child][column])) {
 					throw InternalException("Memo property child output type or position changed");
 				}
 			}
