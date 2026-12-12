@@ -28,6 +28,7 @@ struct MaintenanceEntry {
 	TabletId after_l0_tablet = 0;
 	string last_error;
 	bool busy = false;
+	bool file_pressure = false, file_pressure_seen = false, extra_file_pass = false;
 	const bool read_only;
 };
 } // namespace
@@ -122,6 +123,11 @@ struct BaseMaintenance::State {
 		if (entry.read_only || entry.stop.stop_requested() || entry.domain->NeedsRecovery()) {
 			return false;
 		}
+		if (entry.file_pressure && !entry.extra_file_pass) {
+			entry.extra_file_pass = true;
+			return RunFiles(entry);
+		}
+		entry.extra_file_pass = false;
 		const auto phase = entry.phase;
 		entry.phase = (phase + 1) % 4;
 		return phase == 0   ? RunPending(entry)
@@ -168,9 +174,14 @@ struct BaseMaintenance::State {
 			}
 			if (!file) {
 				entry.after_file = 0;
+				entry.file_pressure = entry.file_pressure_seen;
+				entry.file_pressure_seen = false;
 				return false;
 			}
 			entry.after_file = file->reference.object_id;
+			entry.file_pressure_seen =
+			    entry.file_pressure_seen || entry.domain->HasBaseFilePressure(file->reference.table_id, file->tablet);
+			entry.file_pressure = entry.file_pressure_seen;
 			if (!file->references) {
 				continue;
 			}

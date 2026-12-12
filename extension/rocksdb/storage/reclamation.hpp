@@ -124,10 +124,14 @@ inline idx_t ReclaimRetiredFiles(SnapshotCore &snapshot, idx_t &remaining) {
 		{
 			std::lock_guard<std::mutex> guard(domain.gate);
 			Require(!domain.recovery, "Storage domain requires recovery");
+			domain.ChangeBaseFileCount(cleanup, retired.reference.table_id, retired.tablet, false);
 			const auto status = domain.Write(cleanup);
 			if (!status.ok()) {
 				domain.recovery = true;
 				Check(status);
+			}
+			if (!domain.CurrentBaseFileCount(retired.reference.table_id, retired.tablet)) {
+				domain.BaseFileCreationMustWait(retired.reference.table_id, retired.tablet, 0);
 			}
 		}
 		++reclaimed;
@@ -203,7 +207,11 @@ inline idx_t ReclaimUnpublishedFiles(SnapshotCore &snapshot, idx_t &remaining) {
 		{
 			std::lock_guard<std::mutex> guard(domain.gate);
 			Require(!domain.recovery, "Storage domain requires recovery");
+			domain.ChangeBaseFileCount(cleanup, record.reference.table_id, record.tablet, false);
 			Check(domain.Write(cleanup));
+			if (!domain.CurrentBaseFileCount(record.reference.table_id, record.tablet)) {
+				domain.BaseFileCreationMustWait(record.reference.table_id, record.tablet, 0);
+			}
 		}
 		++reclaimed;
 	}

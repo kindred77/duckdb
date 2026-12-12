@@ -171,6 +171,16 @@ StorageDomainMetrics StorageDomain::Metrics() const {
 bool StorageDomain::HasDiskWritePressure() const {
 	return state->core->DiskPressure();
 }
+uint64_t StorageDomain::ManagedBaseFileCount(TableId table, TabletId tablet) const {
+	auto &core = *state->core;
+	std::lock_guard<std::mutex> guard(core.gate);
+	return core.CurrentBaseFileCount(table, tablet);
+}
+bool StorageDomain::HasBaseFilePressure(TableId table, TabletId tablet) const {
+	auto &core = *state->core;
+	std::lock_guard<std::mutex> guard(core.gate);
+	return core.BaseFilePressure(table, tablet);
+}
 bool StorageDomain::HasPendingWritePressure(TableId table, TabletId tablet) const {
 	auto &core = *state->core;
 	std::lock_guard<std::mutex> guard(core.gate);

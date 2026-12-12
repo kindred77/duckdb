@@ -587,6 +587,14 @@ inline string PendingBytesKey(CatalogId catalog, TableId table = 0, TabletId tab
 	}
 	return key;
 }
+inline string BaseFileCountKey(CatalogId catalog, TableId table, TabletId tablet) {
+	Require(table > 0 && table < UINT64_MAX && tablet > 0 && tablet < UINT64_MAX,
+	        "Invalid physical Base file counter scope");
+	return Key(KeyDomain::CATALOG, catalog) + 'N' + Number(table) + Number(tablet);
+}
+inline string BaseFileCountFormatKey(CatalogId catalog) {
+	return Key(KeyDomain::CATALOG, catalog) + 'n';
+}
 inline uint64_t DecodePendingBytes(std::string_view bytes) {
 	Require(bytes.size() == 8, "Invalid pending byte counter length");
 	const auto value = ReadNumber(bytes);
@@ -621,7 +629,7 @@ struct DomainCore {
 	DomainCore(FileSystem &fs, BufferManager &manager, string root, CatalogId catalog, StorageOptions options,
 	           const NativeDeltaOptions &native_options)
 	    : fs(fs), manager(manager), root(std::move(root)), catalog(catalog), options(options),
-	      read_workspace(std::make_shared<HostNativeAdmission>(manager)), pending_pressure_memory(manager, 0) {
+	      read_workspace(std::make_shared<HostNativeAdmission>(manager)), pressure_memory(manager, 0) {
 		EncodeSnapshot({catalog, 1, 0, 0});
 		BaseStorageDefaults();
 		Require(options.max_metadata_bytes >= 1024 && options.max_metadata_bytes <= idx_t(INT32_MAX) &&
@@ -702,11 +710,14 @@ struct DomainCore {
 			rocksdb::WriteBatch batch;
 			batch.Put(Key(KeyDomain::CATALOG, catalog), EncodeSnapshot({catalog, 1, 0, 0}));
 			batch.Put(PendingBytesKey(catalog), Number(0));
+			batch.Put(BaseFileCountFormatKey(catalog), Number(1));
 			Check(Write(batch));
 			fs.DirectorySync(this->root);
 		}
 		const auto descriptor = DecodeSnapshot(GetRequired({}, Key(KeyDomain::CATALOG, catalog)));
 		Require(descriptor.catalog_id == catalog, "Storage catalog identity mismatch");
+		Require(GetRequired({}, BaseFileCountFormatKey(catalog)) == Number(1),
+		        "Unsupported physical Base ownership accounting format");
 		pending_account.emplace(native_resources, DecodePendingBytes(GetRequired({}, PendingBytesKey(catalog))));
 		transaction_high = Counter('T');
 		object_high = Counter('O');
@@ -731,6 +742,55 @@ struct DomainCore {
 		Require(result.has_value(), "Required storage metadata is missing");
 		return std::move(*result);
 	}
+	uint64_t CurrentBaseFileCount(TableId table, TabletId tablet) const {
+		const auto value = Get({}, BaseFileCountKey(catalog, table, tablet));
+		return value ? DecodePendingBytes(*value) : 0;
+	}
+	void ChangeBaseFileCount(rocksdb::WriteBatch &batch, TableId table, TabletId tablet, bool increase) const {
+		const auto current = CurrentBaseFileCount(table, tablet);
+		Require(increase || current > 0, "Physical Base file counter underflow");
+		const auto next = increase ? Add(current, 1, INT64_MAX) : current - 1;
+		if (next) {
+			Check(batch.Put(BaseFileCountKey(catalog, table, tablet), Number(next)));
+		} else {
+			Check(batch.Delete(BaseFileCountKey(catalog, table, tablet)));
+		}
+	}
+	bool BaseFileCreationMustWait(TableId table, TabletId tablet, uint64_t maximum) {
+		const auto scope = std::make_pair(table, tablet);
+		const auto count = CurrentBaseFileCount(table, tablet);
+		const auto resume = (maximum / 100) * 60 + ((maximum % 100) * 60) / 100;
+		if (!maximum || count <= resume) {
+			if (base_file_stalls.erase(scope)) {
+				pressure_memory.Resize(pressure_memory.bytes - 256);
+			}
+			return false;
+		}
+		if (count >= maximum && !base_file_stalls.count(scope)) {
+			const auto before = pressure_memory.bytes;
+			pressure_memory.Resize(Add(before, 256, options.max_metadata_bytes));
+			try {
+				base_file_stalls.insert(scope);
+			} catch (...) {
+				pressure_memory.Resize(before);
+				throw;
+			}
+		}
+		return base_file_stalls.count(scope) != 0;
+	}
+	bool BaseFilePressure(TableId table, TabletId tablet) {
+		const auto bytes = Get({}, Key(KeyDomain::TABLE_METADATA, catalog, table));
+		if (!bytes) {
+			BaseFileCreationMustWait(table, tablet, 0);
+			return false;
+		}
+		Reservation metadata(manager, TableMetadataCost(*bytes, options.max_metadata_bytes));
+		const auto policy =
+		    ResolveBaseStoragePolicy(BaseStorageDefaults(), DecodeTable(*bytes).definition.base_storage);
+		const auto stalled = BaseFileCreationMustWait(table, tablet, policy.max_files);
+		const auto soft = (policy.max_files / 100) * 80 + ((policy.max_files % 100) * 80 + 99) / 100;
+		return stalled || (policy.max_files && CurrentBaseFileCount(table, tablet) >= soft);
+	}
 	uint64_t CurrentPendingTablet(TableId table, TabletId tablet) const {
 		const auto bytes = Get({}, PendingBytesKey(catalog, table, tablet));
 		if (bytes) {
@@ -741,7 +801,7 @@ struct DomainCore {
 	}
 	void ClearPendingStall(const std::pair<TableId, TabletId> &scope) {
 		if (pending_stalls.erase(scope)) {
-			pending_pressure_memory.Resize(pending_pressure_memory.bytes - 256);
+			pressure_memory.Resize(pressure_memory.bytes - 256);
 		}
 	}
 	template <class GROWTHS>
@@ -778,12 +838,12 @@ struct DomainCore {
 				continue;
 			}
 			if (current >= hard - growth.bytes) {
-				const auto before = pending_pressure_memory.bytes;
-				pending_pressure_memory.Resize(Add(before, 256, options.max_metadata_bytes));
+				const auto before = pressure_memory.bytes;
+				pressure_memory.Resize(Add(before, 256, options.max_metadata_bytes));
 				try {
 					pending_stalls.insert(scope);
 				} catch (...) {
-					pending_pressure_memory.Resize(before);
+					pressure_memory.Resize(before);
 					throw;
 				}
 				wait = true;
@@ -948,8 +1008,9 @@ struct DomainCore {
 	std::optional<migration::NativeResources::PendingAccount> pending_account;
 	mutable std::mutex gate;
 	std::condition_variable pending_changed;
-	Reservation pending_pressure_memory;
+	Reservation pressure_memory;
 	std::set<std::pair<TableId, TabletId>> pending_stalls;
+	std::set<std::pair<TableId, TabletId>> base_file_stalls;
 	std::pair<TableId, TabletId> pending_stall_after {};
 	std::mutex reclamation_gate;
 	ObjectId next_reclaim_object = 0;
@@ -1309,6 +1370,12 @@ struct TransactionCore {
 			auto owner = std::make_shared<Owner>(Owner {domain, make_shared_ptr<FilePin>()});
 			std::lock_guard<std::mutex> guard(domain->gate);
 			Require(!domain->recovery, "Storage domain requires recovery");
+			const auto policy = ResolveBaseStoragePolicy(
+			    domain->BaseStorageDefaults(), transaction.Table(reference.table_id, true).definition.base_storage);
+			if (!transaction.compaction_options &&
+			    domain->BaseFileCreationMustWait(reference.table_id, tablet, policy.max_files)) {
+				throw TransactionException("Storage Base file hard watermark prevents private Base output");
+			}
 			Require(!domain->Get({}, UnpublishedBaseKey(domain->catalog, reference.object_id)) &&
 			            !domain->Get({}, TaggedKey(KeyDomain::CATALOG, domain->catalog, 'F', reference.object_id)),
 			        "Base creation already has durable ownership");
@@ -1320,6 +1387,7 @@ struct TransactionCore {
 			}
 			rocksdb::WriteBatch registration;
 			Check(registration.Put(UnpublishedBaseKey(domain->catalog, reference.object_id), bytes));
+			domain->ChangeBaseFileCount(registration, reference.table_id, tablet, true);
 			Check(domain->Write(registration));
 			return std::static_pointer_cast<const void>(owner);
 		};

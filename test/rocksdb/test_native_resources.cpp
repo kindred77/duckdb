@@ -9,6 +9,7 @@
 #include "../../extension/rocksdb/storage/bitmap_namespace.hpp"
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
 #include "../../extension/rocksdb/storage/prepared_batch.hpp"
+#include "../../extension/rocksdb/storage/reclamation.hpp"
 #include "duckdb/main/config.hpp"
 #include "rocksdb/advanced_cache.h"
 #include "../../extension/rocksdb/storage/base_maintenance.hpp"
@@ -3467,4 +3468,184 @@ TEST_CASE("Original maintenance aggregates healthy L1 files only at the tablet s
 	}
 	REQUIRE(native->stats().active_merges == 0);
 	REQUIRE(native->stats().active_iterators == 0);
+}
+
+namespace {
+BaseFileRef CreateCountedBaseOutput(shared_ptr<domain_detail::DomainCore> core, TableId table, TabletId tablet,
+                                    bool maintenance = false, uint32_t groups = 1) {
+	using namespace domain_detail;
+	TransactionCore transaction(core);
+	if (maintenance) {
+		transaction.compaction_options = CompactionOptions {};
+	}
+	auto options = core->BaseOptions();
+	transaction.TrackBaseCreation(options, tablet, BaseFileLevel::L0);
+	const vector<BaseColumnSpec> columns {{1, LogicalType::BIGINT}, {2, LogicalType::BIGINT}};
+	BaseSegmentWriter writer(core->fs, core->manager, core->root,
+	                         {core->catalog, table, core->Allocate(false), transaction.Table(table).schema_version, 1},
+	                         columns, options);
+	for (RowGroupId group = 1; group <= groups; ++group) {
+		if (group > 1) {
+			writer.StartRowGroup(group, columns);
+		}
+		DataChunk data;
+		test_support::Rows(data, core->manager.GetBufferAllocator(), {{int64_t(group), int64_t(group * 10)}});
+		writer.Append(data);
+	}
+	auto prepared = writer.Finish();
+	const auto result = prepared.Reference();
+	prepared.Retain();
+	return result;
+}
+} // namespace
+
+TEST_CASE("Optional Base file admission counts physical files per tablet and permits pending and maintenance",
+          "[rocks_base_file_limit]") {
+	const auto limited = GENERATE(false, true);
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	StorageOptions options;
+	options.base_storage.max_files = limited ? 1 : 0;
+	const auto root = TestCreatePath("base-file-limit-tablets-" + std::to_string(limited));
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		table = test_support::Seed(domain, true);
+	}
+	{
+		auto core = make_shared_ptr<domain_detail::DomainCore>(fs, manager, root, 1, options, NativeDeltaOptions {});
+		const auto file = CreateCountedBaseOutput(core, table, 1, false, 3);
+		BaseSegmentReader reader(fs, manager, root, file, {3, 1}, {{1, LogicalType::BIGINT}});
+		DataChunk data;
+		reader.ReadRange(0, 1, data);
+		REQUIRE(data.GetValue(0, 0).GetValue<int64_t>() == 3);
+		if (limited) {
+			REQUIRE_THROWS(CreateCountedBaseOutput(core, table, 1));
+		} else {
+			REQUIRE_NOTHROW(CreateCountedBaseOutput(core, table, 1));
+		}
+		REQUIRE_NOTHROW(CreateCountedBaseOutput(core, table, 2));
+	}
+	StorageDomain domain(fs, manager, root, 1, options);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk rows;
+	test_support::Rows(rows, manager.GetBufferAllocator(), {{5, 50}});
+	insert->Stage(table, 1, MutationKind::INSERT, rows, test_support::BOTH);
+	insert->FinishStatement();
+	REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+	REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes(table, 1) > 0);
+	test_support::FlushBase(domain, table, 1);
+	REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes(table, 1) == 0);
+	REQUIRE(domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(5))));
+}
+
+TEST_CASE("Base file hard admission retains registered private outputs until safe reclaim and sixty percent recovery",
+          "[rocks_base_file_limit]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("base-file-limit-recovery");
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = test_support::Seed(domain);
+		auto configure = domain.Begin();
+		configure->BeginStatement();
+		BaseStorageOverrides policy;
+		policy.max_files = 5;
+		configure->SetBaseStoragePolicy(table, policy);
+		configure->FinishStatement();
+		REQUIRE(test_support::Commit(*configure).state == CommitState::COMMITTED);
+	}
+	{
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		for (uint32_t i = 0; i < 6; ++i) {
+			CreateCountedBaseOutput(core, table, 1, true);
+		}
+	}
+	{
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		REQUIRE_THROWS(CreateCountedBaseOutput(core, table, 1));
+		REQUIRE(ReclaimFiles(core, 2) == 2);
+		REQUIRE_THROWS(CreateCountedBaseOutput(core, table, 1));
+		REQUIRE(ReclaimFiles(core, 1) == 1);
+		REQUIRE_NOTHROW(CreateCountedBaseOutput(core, table, 1));
+	}
+}
+
+TEST_CASE("Managed Base counts retain retired physical files across snapshots GC and reopen",
+          "[rocks_base_file_count_lifecycle]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	options.base_storage.max_files = 5;
+	const auto root = TestCreatePath("base-file-count-lifecycle");
+	TableId table;
+	BaseFileRef live;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		table = test_support::Seed(domain);
+		for (int64_t key = 1; key <= 5; ++key) {
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk rows;
+			test_support::Rows(rows, manager.GetBufferAllocator(), {{key, key * 10}});
+			insert->Stage(table, 1, MutationKind::INSERT, rows, test_support::BOTH);
+			insert->FinishStatement();
+			REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+			test_support::FlushBase(domain, table, 1, RowGroupId(key));
+			REQUIRE(domain.ManagedBaseFileCount(table, 1) == uint64_t(key));
+			REQUIRE(domain.HasBaseFilePressure(table, 1) == (key >= 4));
+		}
+		auto old = domain.CaptureSnapshot();
+		{
+			auto move = domain.Begin();
+			move->BeginStatement();
+			const std::array<RowGroupId, 5> groups {1, 2, 3, 4, 5};
+			CompactionOptions limits;
+			limits.max_groups = 5;
+			REQUIRE(move->StageBaseRelocation(table, 1, groups, limits).files == 1);
+			move->FinishStatement();
+			REQUIRE(test_support::Commit(*move).state == CommitState::COMMITTED);
+		}
+		live = domain.CaptureSnapshot()->BaseFiles(table, 1, 1).at(0);
+		REQUIRE(domain.ManagedBaseFileCount(table, 1) == 6);
+		REQUIRE(domain.Reclaim() == 0);
+		REQUIRE(old->Read(table, 1, 1, 0, 1, test_support::BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
+		old.reset();
+		REQUIRE(domain.Reclaim(2) == 2);
+		REQUIRE(domain.ManagedBaseFileCount(table, 1) == 4);
+		REQUIRE(domain.HasBaseFilePressure(table, 1));
+		REQUIRE(domain.Reclaim(1) == 1);
+		REQUIRE(domain.ManagedBaseFileCount(table, 1) == 3);
+		REQUIRE_FALSE(domain.HasBaseFilePressure(table, 1));
+		REQUIRE(domain.Reclaim() == 2);
+		REQUIRE(domain.ManagedBaseFileCount(table, 1) == 1);
+	}
+	{
+		StorageDomain reopened(fs, manager, root, 1, options);
+		REQUIRE(reopened.ManagedBaseFileCount(table, 1) == 1);
+		REQUIRE_FALSE(reopened.HasBaseFilePressure(table, 1));
+		REQUIRE(reopened.CaptureSnapshot()
+		            ->Read(table, 1, 5, 0, 1, test_support::BOTH)
+		            .data.GetValue(1, 0)
+		            .GetValue<int64_t>() == 50);
+	}
+	{
+		auto core = make_shared_ptr<domain_detail::DomainCore>(fs, manager, root, 1, options, NativeDeltaOptions {});
+		rocksdb::WriteBatch damage;
+		REQUIRE(damage.Delete(domain_detail::BaseFileCountFormatKey(1)).ok());
+		REQUIRE(core->Write(damage).ok());
+	}
+	REQUIRE_THROWS(StorageDomain(fs, manager, root, 1, options));
+	REQUIRE(fs.FileExists(fs.JoinPath(root, live.relative_locator)));
+	BaseSegmentReader raw(fs, manager, root, live, {1, 1}, {{1, LogicalType::BIGINT}, {2, LogicalType::BIGINT}});
+	DataChunk data;
+	raw.ReadRange(0, 1, data);
+	REQUIRE(data.GetValue(1, 0).GetValue<int64_t>() == 10);
 }

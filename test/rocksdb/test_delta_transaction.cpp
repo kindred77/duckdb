@@ -111,8 +111,15 @@ std::map<RowGroupId, vector<ObjectId>> InstallTestPendingSources(FileSystem &fs,
 			batch.PutRecord(ManifestKey(1, table, tablet, group_id), EncodeManifest(entries));
 		}
 		references.WriteLevelUpdates(batch);
+		std::map<TabletId, uint64_t> removed_files;
 		for (const auto &file : originals) {
 			batch.DeleteRecord(BaseReferenceKey(1, file.first));
+			++removed_files[tablet];
+		}
+		for (const auto &removed : removed_files) {
+			const auto current = core->CurrentBaseFileCount(table, removed.first);
+			REQUIRE(current >= removed.second);
+			batch.PutRecord(BaseFileCountKey(1, table, removed.first), Number(current - removed.second));
 		}
 		for (const auto &key : {PendingBytesKey(1), PendingBytesKey(1, table), PendingBytesKey(1, table, tablet)}) {
 			const auto current = DecodePendingBytes(core->GetRequired(source.Reads(), key));
@@ -3126,6 +3133,7 @@ TEST_CASE("Shared Base files retire only after their final manifest reference", 
 			install.PutRecord(key, EncodeManifest(entries));
 		}
 		WriteBaseReferenceUpdates(install, references);
+		install.PutRecord(BaseFileCountKey(1, table, 1), Number(core->CurrentBaseFileCount(table, 1) + 1));
 		install.Freeze();
 		install.PublishVersions(source.descriptor, 1);
 		Check(core->Write(install));
@@ -3134,6 +3142,7 @@ TEST_CASE("Shared Base files retire only after their final manifest reference", 
 	{
 		StorageDomain domain(fs, manager, root, 1, options);
 		REQUIRE(domain.Reclaim() == 2);
+		REQUIRE(domain.ManagedBaseFileCount(table, 1) == 1);
 		REQUIRE(domain.CaptureSnapshot()->GetL0BaseFileUsage(table, 1).files == 1);
 		REQUIRE(domain.CaptureSnapshot()->GetL0BaseFileUsage(table, 1).bytes == shared.file_size);
 		REQUIRE_FALSE(domain.CaptureSnapshot()->OpenL0BaseCompactionScan()->Next());
@@ -3213,8 +3222,14 @@ TEST_CASE("Shared Base files retire only after their final manifest reference", 
 			}
 		}
 		REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, shared.relative_locator)));
+		REQUIRE(domain.ManagedBaseFileCount(table, 1) == (drop ? 0 : 2 + uint64_t(bounded || conflict)));
 	}
 	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, options, NativeDeltaOptions {});
+	if (bounded || conflict) {
+		REQUIRE(core->CurrentBaseFileCount(table, 1) == 3);
+		REQUIRE(ReclaimFiles(core, 64) == 1);
+	}
+	REQUIRE(core->CurrentBaseFileCount(table, 1) == (drop ? 0 : 2));
 	REQUIRE_FALSE(core->Get({}, RetiredBaseKey(1, object)).has_value());
 	REQUIRE_FALSE(core->Get({}, BaseReferenceKey(1, object)).has_value());
 	const auto prefix = Key(KeyDomain::CATALOG, 1) + 'F';
