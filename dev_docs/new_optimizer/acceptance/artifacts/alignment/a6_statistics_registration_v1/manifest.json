@@ -1,0 +1,23 @@
+{
+  "result.json": "81c347cd70dcc52567f0e79342186aae17e2dcbdba0eedc74b84e377e4634b92",
+  "committed_test.cpp": "5e8a6266a3d3538956900d766353906e39c7443a618b1bd15dab52b1ba97ffa6",
+  "workspace_sources.json": "7218ed4b3c36b281227ea8ca98a0b9a68623e70e6504c544a8dc849853a94f05",
+  "registration_red_tests/tests_temperatures.jsonl": "ecc2c1cf51ce1f480d4837f6d1a3697ca7e1edf383ea87d46264b5b3b8496b4f",
+  "registration_red_tests/tests_result.json": "2280ed16a3dd364e3601a7f32ee96a1da288a006986801815fb45d324e5fa13d",
+  "registration_red_tests/tests.log": "e0c995bb45c5e48018b83de9f013e29fc6422142145f3e0707fcfd22edb8bb94",
+  "registration_green_build/build_result.json": "5c23b995df674ae6a0c18c17ca8cbb08fd30a2bd63433d4bd73516f218e6c200",
+  "registration_green_build/build.log": "d1171cbed0e89782d83a53d992ad0beb23d4565a58723398779e77fa393fc7d0",
+  "registration_green_build/build_temperatures.jsonl": "d0b559b1b7c632731ab85105ce28f28f423e4160f9842a1a55cc1661232a288d",
+  "registration_red_build/build_result.json": "9bb140a98da15ce3cdce38f4934b4aa96f6d4ca4a385e105806dbfdc2f4aea82",
+  "registration_red_build/build.log": "6aebad748fba0bd1800fa9c28e56e9f1548083e5009fa55f8f4f94267d4711f0",
+  "registration_red_build/build_temperatures.jsonl": "b18add3c42b8eb7423a03908812a5575ddc6e773e02d463ffc43f5401836bdf7",
+  "registration_red_build2/build_result.json": "076cd6c78d321cb13cbf3fb64814134c87d5ee043588bf9dc915c9d84eb22a5b",
+  "registration_red_build2/build.log": "593a0f16cc59704fbfa650e33d9c9554dc71a3d6a6633d07b1451454f8f28b1b",
+  "registration_red_build2/build_temperatures.jsonl": "06ad8ecfa06309a130424396b11f6275d060fa5c52acdb2657ca7d0d88a4a9a2",
+  "registration_statistics_tests/tests_temperatures.jsonl": "4e2a69911235033baa0bcae025d382221417f938e6a4aa2be61eeef65b9a6406",
+  "registration_statistics_tests/tests_result.json": "c686104d07ef274ef629e2afab7b6b458c2c8c77f9ab237ff4e511e1509978a3",
+  "registration_statistics_tests/tests.log": "1a79018fc8629ee3492ed1b9cc0d3c2ff79024c410893802a9ad55fda51ed878",
+  "registration_green_tests/tests_temperatures.jsonl": "4de59d01af5f738789468e9839839675d5b319b27581f548ae92b5859458b037",
+  "registration_green_tests/tests_result.json": "98f7ab137991f3089a01f3a0a57e941b6c767d7b44d789a5cab16835cb539392",
+  "registration_green_tests/tests.log": "2087db74774ba23f246f1dce9fce277cb2a12157d43a21991caf8b21fc3b4e5a"
+}

@@ -39,8 +39,6 @@ namespace duckdb {
 
 struct NativeStatisticsProvider::CachedStatistics {
 	optional<NativeStatisticsView> statistics;
-	//! A CTE dependency is registered before its canonical statistics are derived.
-	GroupId cte_producer;
 	//! Borrowed catalog origins stay inside this query-scoped provider.
 	vector<optional<TableColumnOrigin>> origins;
 };
@@ -249,6 +247,8 @@ NativeStatisticsProvider::NativeStatisticsProvider(ClientContext &context_p, con
 }
 
 void NativeStatisticsProvider::CaptureCatalogs() {
+	auto captured_catalogs = catalogs;
+	unordered_map<idx_t, GroupId> captured_producers;
 	unordered_map<TableIndex, GroupId> producers;
 	vector<pair<GroupExpressionId, TableIndex>> consumers;
 	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
@@ -276,11 +276,11 @@ void NativeStatisticsProvider::CaptureCatalogs() {
 		}
 		auto &catalog = table->ParentCatalog();
 		bool known = false;
-		for (auto &entry : catalogs) {
+		for (auto &entry : captured_catalogs) {
 			known = known || &entry.catalog.get() == &catalog;
 		}
 		if (!known) {
-			catalogs.push_back({catalog, catalog.GetCatalogVersion(context)});
+			captured_catalogs.push_back({catalog, catalog.GetCatalogVersion(context)});
 		}
 	}
 	for (auto &consumer : consumers) {
@@ -289,10 +289,10 @@ void NativeStatisticsProvider::CaptureCatalogs() {
 		if (found == producers.end()) {
 			throw InvalidInputException("Native CTE consumer has no producer definition");
 		}
-		auto entry = make_shared_ptr<CachedStatistics>();
-		entry->cte_producer = found->second;
-		cache.insert_or_assign(consumer.first.index, std::move(entry));
+		captured_producers.emplace(consumer.first.index, found->second);
 	}
+	catalogs = std::move(captured_catalogs);
+	cte_producers = std::move(captured_producers);
 }
 
 void NativeStatisticsProvider::CheckCurrent() {
@@ -312,10 +312,10 @@ void NativeStatisticsProvider::CheckCurrent() {
 		}
 	}
 	if (version.memo != memo.GetVersion()) {
+		CaptureCatalogs();
 		cache.clear();
 		group_statistics.clear();
 		version.memo = memo.GetVersion();
-		CaptureCatalogs();
 	}
 }
 
@@ -326,12 +326,12 @@ StatisticsVersion NativeStatisticsProvider::GetVersion() {
 
 GroupId NativeStatisticsProvider::GetCTEProducerGroup(GroupExpressionId consumer) {
 	CheckCurrent();
-	auto found = cache.find(consumer.index);
+	auto found = cte_producers.find(consumer.index);
 	if (memo.GetOperatorSnapshot(consumer).GetOperator().type != LogicalOperatorType::LOGICAL_CTE_REF ||
-	    found == cache.end() || !found->second->cte_producer.IsValid()) {
+	    found == cte_producers.end() || !found->second.IsValid()) {
 		throw InvalidInputException("Missing native CTE producer definition");
 	}
-	return found->second->cte_producer;
+	return found->second;
 }
 
 NativeStatisticsView NativeStatisticsProvider::GetGroupStatistics(GroupId group) {
@@ -472,7 +472,7 @@ NativeStatisticsView NativeStatisticsProvider::GetPlanStatistics(
 		if (found == cte_index.end()) {
 			throw InvalidInputException("Missing native CTE producer statistics");
 		}
-		auto producer = cache.at(expression.index)->cte_producer;
+		auto producer = cte_producers.at(expression.index);
 		auto &input = ctes[found->second].statistics;
 		if (memo.ResolveGroup(input->group) != memo.ResolveGroup(producer)) {
 			throw InvalidInputException("Native CTE statistics belong to a different producer");
@@ -921,10 +921,11 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 	}
 	auto &snapshot = memo.GetOperatorSnapshot(expression);
 	if (snapshot.GetOperator().type == LogicalOperatorType::LOGICAL_CTE_REF) {
-		if (found == cache.end() || !found->second->cte_producer.IsValid()) {
+		auto source = cte_producers.find(expression.index);
+		if (source == cte_producers.end() || !source->second.IsValid()) {
 			throw InvalidInputException("Missing native CTE producer definition");
 		}
-		auto producer = found->second->cte_producer;
+		auto producer = source->second;
 		auto node = snapshot.CopyOperatorWithoutChildren();
 		auto result = RebindCTEStatistics(DeriveGroup(producer, depth + 1), *node, budget);
 		if (memo.GetVersion() != memo_version) {
@@ -933,7 +934,6 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		CheckCurrent();
 		auto entry = make_shared_ptr<CachedStatistics>();
 		entry->statistics = result;
-		entry->cte_producer = producer;
 		cache.insert_or_assign(expression.index, std::move(entry));
 		return result;
 	}

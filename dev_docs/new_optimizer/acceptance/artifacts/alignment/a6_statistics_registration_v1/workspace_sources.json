@@ -1,0 +1,5 @@
+{
+  "src/optimizer/cbo/statistics_provider.cpp": "1d61147b8e36e0bc423f44329df48a04104cac786406927f4171df448e1ee565",
+  "src/include/duckdb/optimizer/cbo/statistics_provider.hpp": "c99fbed61cdd7fd7b47d4af8e91a5cd024f73fa95c74f14f26d71edf20af7e45",
+  "test/optimizer/cbo_statistics.cpp": "550e443974d91f772c53f7d3baf6ac9b0fa30e25f4f2eb12f9488c9eaaf13f1c"
+}

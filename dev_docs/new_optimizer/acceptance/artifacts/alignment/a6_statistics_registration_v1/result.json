@@ -1,0 +1,10 @@
+{
+  "base": "61dd36cdc596f3ad2569211e1bb5813c49ec37d7",
+  "scope": "Separate CTE source registry from canonical statistics and publish source registration atomically; full priorities1-6 remain open",
+  "red": "1 registration test fails five checks; initial fixture type compile error retained separately",
+  "green": "9 focused pass, 0 skipped",
+  "statistics": "27 pass, 2 previously introduced lifetime RED tests fail, 0 skipped",
+  "original_work_files_unchanged": 290,
+  "build": "25 steps, six runtime targets, j1, two CPU affinity, thermal89 guard",
+  "evidence_limit": "mixed workspace validation; committed test excludes two pending lifetime RED tests; independent commit-tree validation remains open"
+}

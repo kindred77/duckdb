@@ -36,6 +36,8 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 当前用户目标是推进完成本表第 1–6 项，未决机制参考 GPORCA；第 7–9 项保留为专项后续事项。[Group 探索收尾](gporca_alignment_a6_group_exploration_completion.md)、[原生局部函数统计](gporca_alignment_a5_native_function_metadata.md)及[组级逻辑性质依赖](gporca_alignment_a6_group_property_lifetime.md)首切片已实现：晚到绑定由Group收尾，函数统计消费显式元数据，过滤性质按组依赖版本失效并区分回滚后的别名实例。有限候选域已有串行收敛对照；完整第1–6项仍开放，继续按下表推进。
 
+[统计来源登记前置修复](gporca_alignment_a6_statistics_registration.md)已分离CTE登记与派生缓存，并保证登记失败后持续拒绝；其余统计生命周期根因与第1–6项继续开放。
+
 本表统一本专项剩余待办与优先级；详细修复合同见 [Task 8–10 实施计划](gporca_alignment_a5_a6_plan.md)。序号仅表示执行顺序，不替换 A5/A6/A7 或 Task 编号，也不改动既有 P0–P4 产品门。A0–A4、A5.1–A5.5 的既有验收保留；以下根因修复属于其后续完善，局部通过不关闭 A5/A6。
 
 | 顺序 | 优先级 | 所属 | 剩余事项与关闭条件 |
