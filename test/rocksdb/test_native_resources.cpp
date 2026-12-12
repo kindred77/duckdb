@@ -2389,7 +2389,11 @@ TEST_CASE("Two domains sustain multi tablet writes through combined pressure and
 	backend.native_resources = native;
 	StorageOptions options;
 	options.base.compress_pages = false;
-	constexpr idx_t batch_rows = 1024, batches = 96, scopes = 3;
+	constexpr idx_t batch_rows = 1024, scopes = 3, epoch_batches = 96;
+	const auto long_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_OVERLOAD_LONG");
+	REQUIRE((long_mode.empty() || long_mode == "1"));
+	const idx_t batches = long_mode.empty() ? epoch_batches : epoch_batches * 8;
+	const auto proof = FileSystem::GetEnvVariable("DUCKDB_ROCKS_OVERLOAD_PROOF");
 	auto value_for = [](int64_t key, idx_t scope) {
 		auto prefix = std::to_string(scope) + ":" + std::to_string(key) + ":";
 		return prefix + string(256 - prefix.size(), char('a' + scope));
@@ -2429,7 +2433,8 @@ TEST_CASE("Two domains sustain multi tablet writes through combined pressure and
 		old.push_back(domain->CaptureSnapshot());
 		domains.push_back(std::move(domain));
 	}
-	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(90);
+	const auto started = std::chrono::steady_clock::now();
+	const auto deadline = started + std::chrono::seconds(90 * batches / epoch_batches);
 	const auto pending_before = native->pending_node_bytes();
 	REQUIRE(pending_before > 0);
 	struct RestoreLimit {
@@ -2444,6 +2449,11 @@ TEST_CASE("Two domains sustain multi tablet writes through combined pressure and
 	std::mutex mutex;
 	std::condition_variable changed;
 	idx_t committed[2] = {}, checks[2] = {}, done = 0, continuous_waits = 0, rejected = 0;
+	struct Epoch {
+		idx_t waits[2] = {};
+		uint64_t pending_peak = 0, host_peak = 0, observed_ms = 0;
+	};
+	vector<Epoch> epochs(batches / epoch_batches);
 	std::exception_ptr errors[2];
 	vector<std::thread> writers;
 	struct JoinWriters {
@@ -2496,6 +2506,7 @@ TEST_CASE("Two domains sustain multi tablet writes through combined pressure and
 							++checks[scope];
 							if (++local_checks == 4 && batch > 0) {
 								++continuous_waits;
+								++epochs[batch / epoch_batches].waits[scope];
 							}
 							changed.notify_all();
 						});
@@ -2558,6 +2569,13 @@ TEST_CASE("Two domains sustain multi tablet writes through combined pressure and
 		std::unique_lock<std::mutex> guard(mutex);
 		while (done < 2 && std::chrono::steady_clock::now() < deadline) {
 			peak_pending = MaxValue(peak_pending, native->pending_node_bytes());
+			auto &epoch =
+			    epochs[MinValue<idx_t>(epochs.size() - 1, MinValue(committed[0], committed[1]) / epoch_batches)];
+			epoch.pending_peak = MaxValue(epoch.pending_peak, native->pending_node_bytes());
+			epoch.host_peak = MaxValue<uint64_t>(epoch.host_peak, manager.GetUsedMemory());
+			epoch.observed_ms = uint64_t(
+			    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started)
+			        .count());
 			REQUIRE(peak_pending < resources.pending_node_hard_bytes);
 			changed.wait_for(guard, std::chrono::milliseconds(10));
 		}
@@ -2575,9 +2593,12 @@ TEST_CASE("Two domains sustain multi tablet writes through combined pressure and
 	REQUIRE(committed[0] == batches);
 	REQUIRE(committed[1] == batches);
 	REQUIRE(continuous_waits >= 4);
-	const auto ingest_done_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-	                                std::chrono::steady_clock::now() - (deadline - std::chrono::seconds(90)))
-	                                .count();
+	for (idx_t epoch = 0; epoch < epochs.size(); ++epoch) {
+		CAPTURE(epoch, epochs[epoch].waits[0], epochs[epoch].waits[1]);
+		REQUIRE(epochs[epoch].waits[0] + epochs[epoch].waits[1] > 0);
+	}
+	const auto ingest_done_ms =
+	    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
 	const auto now_ms = uint64_t(
 	    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
 	        .count());
@@ -2662,6 +2683,19 @@ TEST_CASE("Two domains sustain multi tablet writes through combined pressure and
 	backend.native_resources.reset();
 	native.reset();
 	REQUIRE(authority->workspaceMemoryBytes() == 0);
+	if (!proof.empty()) {
+		auto output = fs.OpenFile(proof, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		string text = "epoch,batches_per_writer,waits0,waits1,pending_peak,host_peak,observed_ms,ingest_ms,rejected\n";
+		for (idx_t epoch = 0; epoch < epochs.size(); ++epoch) {
+			const auto &item = epochs[epoch];
+			text += std::to_string(epoch) + "," + std::to_string(batches) + "," + std::to_string(item.waits[0]) + "," +
+			        std::to_string(item.waits[1]) + "," + std::to_string(item.pending_peak) + "," +
+			        std::to_string(item.host_peak) + "," + std::to_string(item.observed_ms) + "," +
+			        std::to_string(ingest_done_ms) + "," + std::to_string(rejected) + "\n";
+		}
+		fs.Write(*output, text.data(), text.size(), 0);
+		output->Sync();
+	}
 }
 
 TEST_CASE("Tablet hard admission sees positive scoped growth in a net zero multi table batch",
