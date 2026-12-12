@@ -5,3 +5,5 @@ The six requested targets rebuilt successfully at -j1 after merging 0e4ba13452d 
 Filesystem72 and focused45 tests passed. Seven public SQL files passed under default settings and five configurations, with zero skips. Full CBO749 passed/1 known Q16 budget failure/0 skipped in191s. The four failure checks remain cbo_optimizer.cpp3769/3770 under both pruning modes. DISTINCT22 passed/1 original431 failure; AVG0 passed/1 original38 failure. Statements after failed SQL assertions are not covered. Raw phase logs and exact commands/results are retained under tests/.
 
 This is scoped integration evidence, not all-green acceptance. No RocksDB-specific platform test claim is made. Q16 original300000 budget, DISTINCT/AVG plan gates and full Tasks8-10/A5/A6 remain open. A later remote storage-test update is a separate integration epoch.
+
+The two SQL failure logs containing whitespace in rendered source excerpts are stored as lossless tests.log.gz files; decompression restores their exact original bytes.
