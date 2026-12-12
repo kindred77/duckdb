@@ -107,3 +107,15 @@ GetSourceIdentity切片17项通过、0跳过、2秒，173输入/源码/实际产
 下一项保留完整请求/批大小/额外early依赖的归档证明与Native绑定重验，以及原C3/C7等消费者验收；本轮只关闭临时缺布局占位，C4与全项目标继续活跃。远端3f6331fa04f的四个CBO生产/头及优化器测试/文档已审查，无存储或规则交集；正常合并并只补实际集成所需控制，不重复完整领域或规模矩阵。
 
 集成已完成：正常merge209e552173f合入3f6331fa04f，存储及测试与f8c9b07b379完全相同。实际host/扩展依赖闭包构建exit0；只补新归档普通/staged work与真实SQL/列统计及原work、默认/CBO过滤和profiling六项，全部通过、0跳过、1秒，181项源码/输入/实际产物冻结保持。与合并前17项为独立纪元且存在重叠，不相加宣称一次23项全绿。原请求/批大小/额外early证明与完整C4及其他专项任务保持活跃。
+
+### 当前切片：原 batch capacity 绑定证明
+
+原 RocksCatalogSession::Prepare 对 captured.batch_rows 与当前准备值做精确比较；之前的Native源记录缺少此证明。同一DB重开后Native读批1024→512、identity/descriptor/sequence不变的真实CBO SQL反例已实际RED（最初夹具在无活动事务调用Catalog，已修正后确认目标失败）。按Native既有 StorageReadRowCapacity/标准向量上限生成逐投影宽度的实际批容量，纳入同一有界owned源记录、导入结构校验和绑定比对；staged成本/程序读取已捕获值，公式及默认不变，不按SQL/谓词另建请求键或执行计划序列化。
+
+额外early原合同指可选运行时hint上界。Native通用TopN目标按filter_pushdown等现有资格识别；不能仅凭Rocks没有显式TopN字段便登记为空。本轮不写假的known-empty，下一项接实际query-wide资格与lineage/可达CTE依赖证明，保留普通合法候选和原Native冻结输入重验。完整C4仍未完成。
+
+验证只跑新重开批策略反例、原Scope/布局归档及staged相关定向，公共头重建实际依赖闭包；不重复容量/恢复长测。非法批数组和失败后修正导入应拒绝，改变环境策略仍纯归档，恢复原批策略可重放。
+
+本切片结果：[批容量证明证据](acceptance/storage_planning_batch_checkpoint.json)。同源/同快照重开1024→512未拒绝的目标反例RED→GREEN；最终10项通过、0跳过、2秒，181项源码/输入/产物冻结保持，实际公共头闭包及改动行格式/diff检查通过。五类畸形/超限批数组导入原子拒绝后可修正；恢复1024且metadata4→8MiB而实际容量相同时接受，证明确认的是Native批容量而非原始配置。改参数及materialized可达CTE真实结果分别5997起三行/5998起两行，Archive实时统计观察为0；不新增query/predicate请求键，也不冻结错误的查询结果。
+
+下一项：复用OptimizerExtension的pre-optimize根入口，按Native GetTopNFilterTargets/GetPushdownFilterTargets资格和lineage、可达CTE收集原additional-early上界，并接同一源记录和Native冻结绑定重验。先写实际TopN/计算列/CTE依赖变化反例；不把当前缺失登记为空，不新增Native优化器或runtime hint旁路。完整原C4步骤4/5和其他专项任务继续活跃。

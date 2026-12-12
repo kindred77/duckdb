@@ -31,6 +31,8 @@ struct PlanningSourceRecord {
 	ObjectId schema_id = 0;
 	StorageTableInfo table {};
 	bool storage_filtering = false;
+	// Capacity indexed by the number of distinct projected source columns.
+	vector<uint32_t> read_batch_rows;
 	bool cardinality_captured = false;
 	std::optional<uint64_t> visible_rows;
 	bool columns_captured = false;

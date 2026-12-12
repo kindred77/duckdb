@@ -333,6 +333,13 @@ shared_ptr<const TableScanPlan> PlanStagedSource(ClientContext &context, const L
 		    MinValue<idx_t>(STANDARD_VECTOR_SIZE,
 		                    StorageReadRowCapacity(binding.entry->Owner().Domain()->Options(),
 		                                           binding.view->Table(binding.entry->oid).definition, all, false));
+		if (binding.statistics->facts_source) {
+			const auto captured = binding.statistics->facts->BatchRows(*binding.statistics->facts_source, all.size());
+			if (captured != request.batch_rows) {
+				throw InvalidInputException("Staged source batch capacity differs from archived proof");
+			}
+			request.batch_rows = captured;
+		}
 		if (!request.batch_rows) {
 			return nullptr;
 		}
@@ -1390,8 +1397,8 @@ TableFunction RocksTableEntry::GetScanFunction(ClientContext &context, unique_pt
 	if (statistics->facts && statistics->facts->Mode() != PlanningFactsMode::Live) {
 		auto identity = view->GetSourceIdentity();
 		if (identity) {
-			statistics->facts_source =
-			    statistics->facts->BindSource(*identity, ParentSchema().oid, view->Table(oid), storage_filtering);
+			statistics->facts_source = statistics->facts->BindSource(*identity, ParentSchema().oid, view->Table(oid),
+			                                                         storage_filtering, Owner().Domain()->Options());
 			if (statistics->facts_source) {
 				storage_filtering = statistics->facts->Filtering(*statistics->facts_source);
 			}

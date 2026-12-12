@@ -4231,3 +4231,119 @@ TEST_CASE("Archived raw layouts drive ordinary and staged work over Base Delta a
 		REQUIRE(replay.ArchiveHits() > 0);
 	}
 }
+
+TEST_CASE("Archived scan facts reject changed native read batch capacity after reopen",
+          "[rocks_planning_batch_proof]") {
+	struct BatchInfo : StorageExtensionInfo {
+		uint32_t rows = 1024;
+		idx_t metadata_bytes = 4ULL << 20;
+	};
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB host(nullptr, &config);
+	Connection connection(host);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	auto info = make_shared_ptr<BatchInfo>();
+	auto extension = CreateRocksStorageExtension();
+	extension->storage_info = info;
+	extension->attach = [](optional_ptr<StorageExtensionInfo> state, ClientContext &context, AttachedDatabase &attached,
+	                       const string &, AttachInfo &attach, AttachOptions &) -> unique_ptr<Catalog> {
+		auto &manager = BufferManager::GetBufferManager(*context.db);
+		rocks_storage::StorageOptions options;
+		options.base.max_read_rows = static_cast<BatchInfo &>(*state).rows;
+		options.max_metadata_bytes = static_cast<BatchInfo &>(*state).metadata_bytes;
+		NativeDeltaOptions backend;
+		backend.native_resources = domain_detail::CreateHostNativeResources(manager);
+		auto domain = make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*context.db), manager, attach.path, 1,
+		                                             options, backend);
+		return make_uniq<RocksCatalog>(attached, std::move(domain), attach.path);
+	};
+	StorageExtension::Register(DBConfig::GetConfig(*host.instance), "rocks_batch_proof", extension);
+	const auto path = TestCreatePath("planning-batch-proof");
+	const auto attach = [&] {
+		Execute(connection, "ATTACH " + SQLString::ToString(path) + " AS rocks (TYPE rocks_batch_proof)");
+	};
+	attach();
+	Execute(connection, "SET debug_enable_cbo=true");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY,value BIGINT)");
+	Execute(connection, "INSERT INTO rocks.main.t SELECT i,i*10 FROM range(6000) t(i)");
+	const auto query = "SELECT id,value FROM rocks.main.t WHERE value>=59980 ORDER BY id";
+	PlanningFactsArchive archive;
+	{
+		PlanningFactsScope capture(*connection.context, PlanningFactsMode::Capture);
+		REQUIRE(RunQuery(connection, query)->RowCount() == 2);
+		REQUIRE(capture.Complete());
+		archive = capture.Export();
+	}
+	REQUIRE(archive.Records()[0].read_batch_rows == vector<uint32_t> {1024, 1024, 1024});
+	{
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		for (idx_t mutation = 0; mutation < 5; ++mutation) {
+			auto invalid = archive.Records();
+			auto &batch = invalid[0].read_batch_rows;
+			switch (mutation) {
+			case 0:
+				batch.clear();
+				break;
+			case 1:
+				batch.pop_back();
+				break;
+			case 2:
+				batch[0] = STANDARD_VECTOR_SIZE + 1;
+				break;
+			case 3:
+				batch.back() = STANDARD_VECTOR_SIZE;
+				break;
+			case 4:
+				batch.resize(65537);
+				break;
+			}
+			REQUIRE_THROWS(replay.LoadArchive(invalid));
+		}
+		replay.LoadArchive(archive);
+		REQUIRE(RunQuery(connection, query)->RowCount() == 2);
+		REQUIRE(replay.LiveObservations() == 0);
+	}
+	const auto identity = archive.Records()[0].identity;
+	Execute(connection, "DETACH rocks");
+	info->rows = 512;
+	attach();
+	connection.BeginTransaction();
+	{
+		auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+		StorageSnapshot snapshot(*catalog.Domain());
+		REQUIRE(snapshot.GetSourceIdentity() == identity);
+	}
+	connection.Rollback();
+	{
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		replay.LoadArchive(archive);
+		auto result = connection.Query(query);
+		REQUIRE(result->HasError());
+		REQUIRE(result->GetError().find("batch") != string::npos);
+		REQUIRE(replay.LiveObservations() == 0);
+	}
+	Execute(connection, "DETACH rocks");
+	info->rows = 1024;
+	info->metadata_bytes = 8ULL << 20;
+	attach();
+	{
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		replay.LoadArchive(archive);
+		auto result = RunQuery(connection, query);
+		REQUIRE(result->RowCount() == 2);
+		REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 5998);
+		auto parameter = connection.Prepare("SELECT id,value FROM rocks.main.t WHERE value>=? ORDER BY id");
+		REQUIRE_FALSE(parameter->HasError());
+		auto changed = parameter->Execute(Value::BIGINT(59970));
+		REQUIRE_FALSE(changed->HasError());
+		REQUIRE(changed->RowCount() == 3);
+		REQUIRE(changed->Collection().GetValue(0, 0).GetValue<int64_t>() == 5997);
+		auto cte = RunQuery(connection, "WITH q AS MATERIALIZED (SELECT id,value FROM rocks.main.t) SELECT id,value "
+		                                "FROM q WHERE value>=59980 ORDER BY id");
+		REQUIRE(cte->RowCount() == 2);
+		REQUIRE(cte->Collection().GetValue(0, 0).GetValue<int64_t>() == 5998);
+		REQUIRE(replay.LiveObservations() == 0);
+	}
+}

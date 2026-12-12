@@ -4,6 +4,7 @@
 #include "../storage/column_statistics.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
 #include "duckdb/rocksdb/column_page_synopsis.hpp"
 #include <algorithm>
@@ -241,6 +242,28 @@ void ValidateLayout(const PlanningTabletFacts &layout, const StorageTableDefinit
 	Require(range_at == layout.synopsis.size(), "Archived synopsis has extra ranges");
 }
 
+vector<uint32_t> CaptureBatchRows(const StorageTableDefinition &table, const StorageOptions &options) {
+	vector<uint32_t> columns;
+	columns.reserve(table.columns.size());
+	for (const auto &column : table.columns) {
+		columns.push_back(column.column_id);
+	}
+	vector<uint32_t> rows(table.columns.size() + 1, 0);
+	for (idx_t count = 0; count < rows.size(); ++count) {
+		try {
+			rows[count] = uint32_t(MinValue<idx_t>(
+			    STANDARD_VECTOR_SIZE,
+			    StorageReadRowCapacity(options, table, std::span<const uint32_t>(columns.data(), count), false)));
+		} catch (const std::exception &error) {
+			if (ErrorData(error).Type() != ExceptionType::INVALID_INPUT) {
+				throw;
+			}
+			break;
+		}
+	}
+	return rows;
+}
+
 void MeasureRecord(Usage &usage, const PlanningSourceRecord &record) {
 	const auto &definition = record.table.definition;
 	if (definition.columns.size() > MAX_ENTRIES || definition.tablets.size() > MAX_ENTRIES ||
@@ -258,6 +281,12 @@ void MeasureRecord(Usage &usage, const PlanningSourceRecord &record) {
 	          record.identity.database_id.capacity() + 1 + definition.columns.capacity() * sizeof(StorageColumn) +
 	              definition.tablets.capacity() * sizeof(TabletId) + 128,
 	          1 + definition.columns.size() + definition.tablets.size());
+	if (record.read_batch_rows.size() > MAX_ENTRIES ||
+	    record.read_batch_rows.capacity() > MAX_ALLOCATION / sizeof(uint32_t)) {
+		throw OutOfMemoryException("Planning batch policy exceeds retention limits");
+	}
+	usage.Add(record.read_batch_rows.size() * sizeof(uint32_t), record.read_batch_rows.capacity() * sizeof(uint32_t),
+	          record.read_batch_rows.size());
 	if (record.columns) {
 		MeasureColumns(usage, *record.columns);
 	}
@@ -308,6 +337,13 @@ void Validate(const PlanningSourceRecord &record, BufferManager &manager) {
 	            record.table.write_version <= record.identity.descriptor.commit_version,
 	        "Invalid planning source identity");
 	ValidateDefinition(record.table.definition);
+	Require(record.read_batch_rows.size() == record.table.definition.columns.size() + 1,
+	        "Archived source batch policy is missing");
+	uint32_t previous = STANDARD_VECTOR_SIZE;
+	for (auto rows : record.read_batch_rows) {
+		Require(rows <= previous, "Invalid archived source batch capacity");
+		previous = rows;
+	}
 	Require(record.cardinality_captured || !record.visible_rows, "Uncaptured planning cardinality contains a value");
 	Require(record.columns_captured || !record.columns, "Uncaptured planning columns contain values");
 	Require(record.layouts_captured || !record.layouts, "Uncaptured planning layout contains values");
@@ -410,7 +446,8 @@ PlanningFactsMode PlanningFactsState::Mode() const {
 }
 
 std::optional<idx_t> PlanningFactsState::BindSource(StorageSourceIdentity identity, ObjectId schema,
-                                                    StorageTableInfo table, bool filtering) {
+                                                    StorageTableInfo table, bool filtering,
+                                                    const StorageOptions &options) {
 	std::lock_guard<std::mutex> guard(lock);
 	state->started = true;
 	if (state->mode == PlanningFactsMode::Live) {
@@ -421,6 +458,27 @@ std::optional<idx_t> PlanningFactsState::BindSource(StorageSourceIdentity identi
 	input.schema_id = schema;
 	input.table = std::move(table);
 	input.storage_filtering = filtering;
+	std::optional<StorageReservation> preparation;
+	try {
+		if (input.table.definition.columns.size() >= MAX_ENTRIES) {
+			throw OutOfMemoryException("Planning batch policy column limit");
+		}
+		preparation.emplace(BufferManager::GetBufferManager(*state->owner),
+		                    (input.table.definition.columns.size() * 2 + 1) * sizeof(uint32_t) + 256);
+		input.read_batch_rows = CaptureBatchRows(input.table.definition, options);
+	} catch (const std::bad_alloc &) {
+		if (state->mode == PlanningFactsMode::Archive) {
+			throw;
+		}
+		state->complete = false;
+		return std::nullopt;
+	} catch (const OutOfMemoryException &) {
+		if (state->mode == PlanningFactsMode::Archive) {
+			throw;
+		}
+		state->complete = false;
+		return std::nullopt;
+	}
 	const auto found = state->index.find(input);
 	if (found != state->index.end()) {
 		const auto &record = state->records[*found];
@@ -428,6 +486,9 @@ std::optional<idx_t> PlanningFactsState::BindSource(StorageSourceIdentity identi
 		    input.table.schema_version != record.table.schema_version ||
 		    input.table.write_version != record.table.write_version) {
 			throw InvalidInputException("Archived source schema differs from current binding");
+		}
+		if (input.read_batch_rows != record.read_batch_rows) {
+			throw InvalidInputException("Archived source batch capacity differs from current binding");
 		}
 		if (state->mode == PlanningFactsMode::Capture && filtering != record.storage_filtering) {
 			throw InvalidInputException("Source policy changed during facts capture");
@@ -486,6 +547,11 @@ void PlanningFactsState::MissingPrivateSource() {
 bool PlanningFactsState::Filtering(idx_t source) const {
 	std::lock_guard<std::mutex> guard(lock);
 	return state->records.at(source).storage_filtering;
+}
+
+idx_t PlanningFactsState::BatchRows(idx_t source, idx_t columns) const {
+	std::lock_guard<std::mutex> guard(lock);
+	return state->records.at(source).read_batch_rows.at(columns);
 }
 
 std::optional<idx_t> PlanningFactsState::Rows(idx_t source, const std::function<std::optional<idx_t>()> &observe) {
