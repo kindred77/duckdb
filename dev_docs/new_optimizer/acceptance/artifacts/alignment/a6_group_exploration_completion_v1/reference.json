@@ -1,0 +1,23 @@
+{
+  "all16_match_before_and_a0": true,
+  "files": {
+    "libgpopt/include/gpopt/engine/CEngine.h": "4da507a407297c7190e27594e57709f4dbabe83efaba649dd8da0e1e9e576e02",
+    "libgpopt/include/gpopt/search/CGroup.h": "9949757c55bfcc21c675df4c29b45190a8a8da1d3e49104c51bf92733ee9eee5",
+    "libgpopt/include/gpopt/search/CGroupExpression.h": "8cbcf43e53af08d98a101bcaca6fbbfc98d44ec0508a11e605b9cc7133e88321",
+    "libgpopt/include/gpopt/search/CJobGroup.h": "3a7bb3fc90c30a35f3c9e52947478261998cab09e51060d7cfde6b902d98536e",
+    "libgpopt/include/gpopt/search/CJobGroupExploration.h": "24a95969cbb118f2076752dc7c9e9282453cf2c4e6cfb230c02b0a0a142661f7",
+    "libgpopt/include/gpopt/search/CJobGroupExpressionExploration.h": "5b41b3c09702fb9df72676de6654a72446e5d13ebdd395a9ccdef7112a240ef9",
+    "libgpopt/include/gpopt/search/CJobTransformation.h": "50eb798071b47be550b148f928dd3f1b1fa35efdc2281fc3af0011f57790a19e",
+    "libgpopt/include/gpopt/search/CMemo.h": "e4691ac85d996963c6b690bb421b205dd75ef39e5374fff5a535ab2c6845a6ca",
+    "libgpopt/src/engine/CEngine.cpp": "e5914f3a5499931b280008d8f4cab9def0f9f8abd6b4c5a5d27c7e666ca2bcba",
+    "libgpopt/src/search/CGroup.cpp": "4995b5954bb24ed5f9ed9097bac50f536cde6bb5fd389520a4a54b05c6f7a1e6",
+    "libgpopt/src/search/CGroupExpression.cpp": "8acb20c361421489b29eabbca4a689eef08653a3cd346fa9f17e0b9ca03c345a",
+    "libgpopt/src/search/CJobGroup.cpp": "a6485d8a1b8b0a62316166ec5cdbb202337cbacf97757ecb9f96bf75a8066b7c",
+    "libgpopt/src/search/CJobGroupExploration.cpp": "d832145c41b4a5f65a630d01c3a9e7c1240cd0d02a49d98b99c5ddeea0704a91",
+    "libgpopt/src/search/CJobGroupExpressionExploration.cpp": "8c484114716db4abfdb208ec82c521fc4273703ab4238e22f916cae6156f7c3a",
+    "libgpopt/src/search/CJobTransformation.cpp": "8d8b08787cca692e5bf99eb68d84d8d687a8892b8a0ce942f4521dcfce486319",
+    "libgpopt/src/search/CMemo.cpp": "b2c8df38424f105170ebf570557ebb44b0f2a7b8db41b4992371a32ca1efc039"
+  },
+  "head": "af834b1187d219fbdaffe86ffe7f35c1d03c6a23",
+  "optimizer_status": ""
+}

@@ -1,0 +1,114 @@
+{
+  "source_count": 20537,
+  "runtime_count": 10,
+  "source_runtime_identity_stable": true,
+  "original_work_preserved": true,
+  "scope": "Group-owned late binding completion and initial Job draining; focused framework/closure controls plus seven public SQL default/five configurations and full CBO. Exact original Q16/DISTINCT/AVG failures remain explicit if present. This slice does not complete all six goal items.",
+  "results": {
+    "focused": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 98 passed, 0 skipped in 14s"
+      ],
+      "failures": [],
+      "failure_locations": [],
+      "cpp_failure_locations": []
+    },
+    "public": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 7 passed, 0 skipped in 2s"
+      ],
+      "failures": [],
+      "failure_locations": [],
+      "cpp_failure_locations": []
+    },
+    "warnings_as_errors": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 7 passed, 0 skipped in 2s"
+      ],
+      "failures": [],
+      "failure_locations": [],
+      "cpp_failure_locations": []
+    },
+    "verify_serializer": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 7 passed, 0 skipped in 2s"
+      ],
+      "failures": [],
+      "failure_locations": [],
+      "cpp_failure_locations": []
+    },
+    "disable_optimizer": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 7 passed, 0 skipped in 1s"
+      ],
+      "failures": [],
+      "failure_locations": [],
+      "cpp_failure_locations": []
+    },
+    "verification_projection": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 7 passed, 0 skipped in 146s"
+      ],
+      "failures": [],
+      "failure_locations": [],
+      "cpp_failure_locations": []
+    },
+    "verify_column_bindings": {
+      "returncode": 0,
+      "summary": [
+        "ran tests: 7 passed, 0 skipped in 2s"
+      ],
+      "failures": [],
+      "failure_locations": [],
+      "cpp_failure_locations": []
+    },
+    "full_cbo": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 752 passed, 1 failed, 0 skipped in 194s"
+      ],
+      "failures": [
+        "cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root"
+      ],
+      "failure_locations": [],
+      "cpp_failure_locations": [
+        "cbo_optimizer.cpp:3769",
+        "cbo_optimizer.cpp:3770",
+        "cbo_optimizer.cpp:3769",
+        "cbo_optimizer.cpp:3770"
+      ]
+    },
+    "distinct": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 22 passed, 1 failed, 0 skipped in 7s"
+      ],
+      "failures": [
+        "sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test"
+      ],
+      "failure_locations": [
+        "test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test:431"
+      ],
+      "cpp_failure_locations": []
+    },
+    "avg": {
+      "returncode": 1,
+      "summary": [
+        "ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+      ],
+      "failures": [
+        "sql:test/optimizer/avg_rewrite_profitability.test"
+      ],
+      "failure_locations": [
+        "test/optimizer/avg_rewrite_profitability.test:38"
+      ],
+      "cpp_failure_locations": []
+    }
+  }
+}

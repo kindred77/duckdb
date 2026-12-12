@@ -208,10 +208,13 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 ## Task 8 — A5：根因修复、全族/规则/入口迁移与退出
 
+当前用户目标为主清单第 1–6 项，未决机制参考 GPORCA；第 7–9 项继续作为专项后续门保留。本切片已实现[Group 探索收尾与初始 Job 排空](gporca_alignment_a6_group_exploration_completion.md)，原 Q16 预算及完整第 1–6 项继续开放。
+
 前四项沿用主清单的顺序，完成依据包括 GPORCA 机制对应及运行证明；已完成的短期优化保留成果，根因继续开放。参考身份以 A0 指纹和后续实际读取记录为准，本地扩展不自动等同于任意上游 GPORCA 版本。
 
 ### 1. 最高优先：探索生命周期与晚到绑定闭包
 
+- [x] 初始变换 Job 排空后由 Group 补齐晚到绑定，已探索孩子不再重建 Expression Job；共享分派、全局规则/动态 Promise、孩子闭包、阶段和局部控制通过；有限空间的六种规则顺序/两入口与串行收敛结果相同。此项只关闭本切片，完整闭包、原预算及以下根因范围仍待验收。
 - [ ] 对齐 `CJobGroupExploration`、`CJobGroupExpressionExploration`、`CEngine::FinalizeExploration/CompleteExplorationBindings`：区分初始 Job 和晚到绑定收尾，按新增成员、归并和性质依赖补齐探索；使无关 Memo 插入不再重建已完成孩子探索链。
 - [ ] 核对变换历史的绑定、阶段、归并代表及完成语义；保留动态 Promise/MEMO_VERSION 重试、有根可达范围、孩子闭包、失活表达式退出、局部停止/取消/恢复及实现/统计版本保护。不能仅删除全局版本检查或改事件名字来通过测试。
 - [ ] 已有实际 RED 的生命周期测试先转 GREEN，再补晚到孩子成员、归并及小空间闭包对照；核对完整候选/成本图和原 Q16 300000 预算两种剪枝模式。分派缓存、完成检查点的局部收益不代替本项关闭。见[源码核对](gporca_alignment_a6_exploration_lifecycle_audit.md)。
