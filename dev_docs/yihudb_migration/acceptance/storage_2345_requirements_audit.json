@@ -1,0 +1,462 @@
+{
+  "date": "2026-12-12",
+  "base_commit": "bb5b5866ed190b880a5a66ae92083f60dedb7e20",
+  "scope": "2/3/4/5 requirements/current-source/exact-evidence reconciliation; not fresh full-domain pass or overall completion",
+  "contracts": {
+    "2": {
+      "requirements": [
+        "new RG524288rows/128MiB",
+        "persisted geometry retained",
+        "whole-input RG and PK/ordinal/Delta/bitmap semantics",
+        "complete RG single-file maintenance and bounded workspace"
+      ],
+      "evidence": [
+        "storage_rg_creation_defaults_checkpoint.json",
+        "storage_rg_geometry_capacity_checkpoint.json",
+        "storage_fold_single_file_checkpoint.json",
+        "storage_fold_capacity_retry_checkpoint.json",
+        "storage_base_physical_memory_checkpoint.json"
+      ],
+      "assessment": "listed Windows functional/capacity/reopen checks exist; not TB/default-node pending capacity proof",
+      "current_source_checks": [
+        {
+          "path": "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp",
+          "line": 58,
+          "marker": "rowgroup_max_rows = 524288",
+          "sha256": "1209aa660cc56d0d1473d23a66cd4945bf805c6b249a25fc0f0b92b55a7e5159"
+        },
+        {
+          "path": "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp",
+          "line": 59,
+          "marker": "rowgroup_max_bytes = 128ULL",
+          "sha256": "1209aa660cc56d0d1473d23a66cd4945bf805c6b249a25fc0f0b92b55a7e5159"
+        },
+        {
+          "path": "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp",
+          "line": 57,
+          "marker": "delta_rows_per_range = 4096",
+          "sha256": "1209aa660cc56d0d1473d23a66cd4945bf805c6b249a25fc0f0b92b55a7e5159"
+        },
+        {
+          "path": "extension/rocksdb/storage/tablet_metadata.hpp",
+          "line": 37,
+          "marker": "head.group_max_rows = GetLE32",
+          "sha256": "c084de93999c287c0e4ec0e8c3aa46fe6deaddde1e19a6a918a9e4b1c5f4cc25"
+        },
+        {
+          "path": "extension/rocksdb/storage/tablet_metadata.hpp",
+          "line": 38,
+          "marker": "head.group_max_bytes = GetLE64",
+          "sha256": "c084de93999c287c0e4ec0e8c3aa46fe6deaddde1e19a6a918a9e4b1c5f4cc25"
+        },
+        {
+          "path": "extension/rocksdb/storage/storage_data.cpp",
+          "line": 722,
+          "marker": "const bool exceeds_rows = count > head.group_max_rows",
+          "sha256": "51551aed110cf0b9fb8b0b72a664a93d7853721dcf09654499a92d18a107ce8b"
+        }
+      ],
+      "evidence_sha256": {
+        "storage_rg_creation_defaults_checkpoint.json": "79100bf7c960d34c1e7914bc57a527ef3b1832bb1d388d14bfb0e32bad589d1e",
+        "storage_rg_geometry_capacity_checkpoint.json": "2b9ad22277fe197ee9f3fbd17a49a6ac05f641d8dd1bd77f91a946f5f38267ff",
+        "storage_fold_single_file_checkpoint.json": "2c6f4391a14da66baf32957313613502d98270be03213f44ced288802bcc2f90",
+        "storage_fold_capacity_retry_checkpoint.json": "2c04b528e9fc27dce035268f825e5040930d4897d79c416dfc33adbd774e0dae",
+        "storage_base_physical_memory_checkpoint.json": "1533eb026ffdfc1b0e339b18a7dd7900ccd20ca0403bd040d93e2b002cc10a06"
+      }
+    },
+    "3": {
+      "requirements": [
+        "automatic original Delta/bitmap fold/rewrite",
+        "bounded RG discovery/continuation/frozen tablet upper bound",
+        "original atomic fences/UNKNOWN and logical identity"
+      ],
+      "evidence": [
+        "storage_debt_background_checkpoint.json",
+        "storage_fold_single_file_checkpoint.json",
+        "storage_fold_capacity_retry_checkpoint.json",
+        "storage_base_file_count_checkpoint.json"
+      ],
+      "assessment": "listed automatic consumer/guards/correctness verified; latest sustained ingest is pending/INSERT, not a continuous Delta/bitmap production benchmark",
+      "current_source_checks": [
+        {
+          "path": "extension/rocksdb/storage/base_maintenance.cpp",
+          "line": 248,
+          "marker": "bool RunDebt(",
+          "sha256": "670b4405f61ec2e2045879f6fbf5d14b80dc48ac8226a0cff8d65deed2aa8ef7"
+        },
+        {
+          "path": "extension/rocksdb/storage/base_maintenance.cpp",
+          "line": 251,
+          "marker": "limits.max_groups_examined = 1",
+          "sha256": "670b4405f61ec2e2045879f6fbf5d14b80dc48ac8226a0cff8d65deed2aa8ef7"
+        },
+        {
+          "path": "extension/rocksdb/storage/base_maintenance.cpp",
+          "line": 262,
+          "marker": "entry.debt_through_group =",
+          "sha256": "670b4405f61ec2e2045879f6fbf5d14b80dc48ac8226a0cff8d65deed2aa8ef7"
+        },
+        {
+          "path": "extension/rocksdb/storage/base_maintenance.cpp",
+          "line": 283,
+          "marker": "transaction->StageNextCompaction(",
+          "sha256": "670b4405f61ec2e2045879f6fbf5d14b80dc48ac8226a0cff8d65deed2aa8ef7"
+        }
+      ],
+      "evidence_sha256": {
+        "storage_debt_background_checkpoint.json": "dc5c1e815a79a3d1b6da2e007aede1092944ab0b53156335bd57296b8a1571b1",
+        "storage_fold_single_file_checkpoint.json": "2c6f4391a14da66baf32957313613502d98270be03213f44ced288802bcc2f90",
+        "storage_fold_capacity_retry_checkpoint.json": "2c04b528e9fc27dce035268f825e5040930d4897d79c416dfc33adbd774e0dae",
+        "storage_base_file_count_checkpoint.json": "05c152be1065115f0dff91870eba091a3a5fb535cf965f094f48ad2a35a7da88"
+      }
+    },
+    "4": {
+      "requirements": [
+        "atomic pending tablet/node hard/resume",
+        "shared memory70/90/50 and forecast/pre-WAL recheck",
+        "self-recovery rejection/cancellation/owner accounting",
+        "maintenance progress under joint pressure"
+      ],
+      "evidence": [
+        "storage_pending_tablet_hard_checkpoint.json",
+        "storage_pending_node_hard_checkpoint.json",
+        "storage_memory_hard_checkpoint.json",
+        "storage_multidomain_overload_epochs_checkpoint.json",
+        "storage_pressure_process_checkpoint.json",
+        "storage_base_wbm_progress_checkpoint.json"
+      ],
+      "assessment": "listed pressure/cancel/recovery/owner behavior verified; micro hard8MiB test is not actual production8GiB capacity; foreground soft delay deferred",
+      "current_source_checks": [
+        {
+          "path": "extension/rocksdb/storage/native_resource_options.h",
+          "line": 20,
+          "marker": "pending_node_hard_bytes = 8ULL",
+          "sha256": "b8e521e8c32a64bb7fc0655c74fb8c9e5c160e32bd4a14e22599442bde680b9b"
+        },
+        {
+          "path": "extension/rocksdb/storage/native_resource_options.h",
+          "line": 22,
+          "marker": "memory_soft_percent = 70",
+          "sha256": "b8e521e8c32a64bb7fc0655c74fb8c9e5c160e32bd4a14e22599442bde680b9b"
+        },
+        {
+          "path": "extension/rocksdb/storage/native_resource_options.h",
+          "line": 23,
+          "marker": "memory_hard_percent = 90",
+          "sha256": "b8e521e8c32a64bb7fc0655c74fb8c9e5c160e32bd4a14e22599442bde680b9b"
+        },
+        {
+          "path": "extension/rocksdb/storage/native_resource_options.h",
+          "line": 24,
+          "marker": "memory_resume_percent = 50",
+          "sha256": "b8e521e8c32a64bb7fc0655c74fb8c9e5c160e32bd4a14e22599442bde680b9b"
+        },
+        {
+          "path": "extension/rocksdb/storage/storage_domain.cpp",
+          "line": 3200,
+          "marker": "const bool pending_wait = domain.PendingWriteMustWait",
+          "sha256": "352baf1d524564ef6a44b451300ba2e2c6f93d1459436dbca1b1da0d10bf10a0"
+        },
+        {
+          "path": "extension/rocksdb/storage/storage_domain.cpp",
+          "line": 3208,
+          "marker": "MemoryCanRecover(retained",
+          "sha256": "352baf1d524564ef6a44b451300ba2e2c6f93d1459436dbca1b1da0d10bf10a0"
+        },
+        {
+          "path": "extension/rocksdb/storage/storage_domain.cpp",
+          "line": 3202,
+          "marker": "domain.native_resources->MemoryWriteMustWait(",
+          "sha256": "352baf1d524564ef6a44b451300ba2e2c6f93d1459436dbca1b1da0d10bf10a0"
+        }
+      ],
+      "evidence_sha256": {
+        "storage_pending_tablet_hard_checkpoint.json": "f2bdac0821e136684d746166622d33e9c0d79cd08ecc7f0ae750d48516c501bd",
+        "storage_pending_node_hard_checkpoint.json": "8e52cdc19c699d2135c7ccf83e6326964f0c6b6a2d67193a6dd4d386a14b576c",
+        "storage_memory_hard_checkpoint.json": "a3768116c60c7c1202f2b2b9218efcfbb6721e062c6483cc2da2f8d21c8f1e72",
+        "storage_multidomain_overload_epochs_checkpoint.json": "caad87acbde0fa37da6ec5664046d05e2ed29ff199ed8a2d8a160ee50ac813ab",
+        "storage_pressure_process_checkpoint.json": "71041a024335302832a77b489edce3b109cdc2c879a7cf974eb4afe0d903207c",
+        "storage_base_wbm_progress_checkpoint.json": "383378b7b9ffae956b0a19a0642c522d79a6920512c9c04fb264c1a39fe29a5d"
+      }
+    },
+    "5": {
+      "requirements": [
+        "actual-volume disk20/10/25 and query-error refusal",
+        "per-tablet optional physical file80/100/60",
+        "count I/live/retired until safe deletion",
+        "pending and necessary maintenance preserve progress"
+      ],
+      "evidence": [
+        "storage_disk_hard_checkpoint.json",
+        "storage_disk_space_query_checkpoint.json",
+        "storage_base_file_count_checkpoint.json",
+        "storage_file_disk_memory_checkpoint.json",
+        "storage_base_physical_memory_checkpoint.json",
+        "storage_l1_group_capacity_audit.json"
+      ],
+      "assessment": "listed accounting and pressure controls verified; L1 small-RG count limits are a known open capacity boundary awaiting user decision",
+      "current_source_checks": [
+        {
+          "path": "extension/rocksdb/storage/native_resource_options.h",
+          "line": 25,
+          "marker": "disk_soft_free_percent = 20",
+          "sha256": "b8e521e8c32a64bb7fc0655c74fb8c9e5c160e32bd4a14e22599442bde680b9b"
+        },
+        {
+          "path": "extension/rocksdb/storage/native_resource_options.h",
+          "line": 26,
+          "marker": "disk_hard_free_percent = 10",
+          "sha256": "b8e521e8c32a64bb7fc0655c74fb8c9e5c160e32bd4a14e22599442bde680b9b"
+        },
+        {
+          "path": "extension/rocksdb/storage/native_resource_options.h",
+          "line": 27,
+          "marker": "disk_resume_free_percent = 25",
+          "sha256": "b8e521e8c32a64bb7fc0655c74fb8c9e5c160e32bd4a14e22599442bde680b9b"
+        },
+        {
+          "path": "extension/rocksdb/storage/storage_domain_internal.hpp",
+          "line": 759,
+          "marker": "bool BaseFileCreationMustWait(",
+          "sha256": "6aebccbc707134ccaf699bf77665976a82d79b9891eecb44404ff1db9622d006"
+        },
+        {
+          "path": "extension/rocksdb/storage/storage_domain_internal.hpp",
+          "line": 1390,
+          "marker": "domain->ChangeBaseFileCount(registration",
+          "sha256": "6aebccbc707134ccaf699bf77665976a82d79b9891eecb44404ff1db9622d006"
+        },
+        {
+          "path": "extension/rocksdb/storage/storage_domain_internal.hpp",
+          "line": 1377,
+          "marker": "Storage Base file hard watermark prevents private Base output",
+          "sha256": "6aebccbc707134ccaf699bf77665976a82d79b9891eecb44404ff1db9622d006"
+        },
+        {
+          "path": "extension/rocksdb/storage/reclamation.hpp",
+          "line": 127,
+          "marker": "domain.ChangeBaseFileCount(cleanup,",
+          "sha256": "072dd2882827e5751dc950f7d8154b98d9ddd8c9d0e9f040926a268f0045a4e9"
+        }
+      ],
+      "evidence_sha256": {
+        "storage_disk_hard_checkpoint.json": "c117bef5ed867065f66d404e2b7e19262f8f052580f9ed6a195bc05047c99cc0",
+        "storage_disk_space_query_checkpoint.json": "3d947c42320b5316f8f7d5cace8ff6193f1d3cef88f0735cadfa852d6cc581d9",
+        "storage_base_file_count_checkpoint.json": "05c152be1065115f0dff91870eba091a3a5fb535cf965f094f48ad2a35a7da88",
+        "storage_file_disk_memory_checkpoint.json": "3a4d77d81b74b24c594e09137cf1192f5269555ae521614474e265e698eee9d9",
+        "storage_base_physical_memory_checkpoint.json": "1533eb026ffdfc1b0e339b18a7dd7900ccd20ca0403bd040d93e2b002cc10a06",
+        "storage_l1_group_capacity_audit.json": "cb19c9e4b98345a4fee048c3058c22981251bb17f1ffb18cf041b6e6dfbbb36e"
+      }
+    }
+  },
+  "verified_primary_report_logs": {
+    "storage_rg_creation_defaults_checkpoint.json": {
+      "rg_defaults_green_20261212a": {
+        "exit_code": 0,
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_original_tablet_policy]",
+          "[rocks_rg_creation_defaults]",
+          "[rocks_tablet_head_codec]",
+          "[rocks_tablet_head_reopen]",
+          "[rocks_rg_geometry_rewrite]",
+          "[rocks_rg_geometry_directory]",
+          "[rocks_rg_geometry_bitmap]",
+          "[rocks_base_packing_directory]",
+          "[rocks_rewrite_file_packing]",
+          "[rocks_multi_rg_compaction]",
+          "[rocks_tablet_stats_strings]",
+          "[rocks_original_maintenance_large]",
+          "test/sql/rocksdb/*"
+        ],
+        "log_sha256": "7bc623fa40384be72c8a3c062178eb8c8939189bf86fbfca1aa882563969197f",
+        "summary": "ran tests: 28 passed, 0 skipped in 16s\r"
+      }
+    },
+    "storage_debt_background_checkpoint.json": {
+      "debt_background_final_20261212a": {
+        "exit_code": 0,
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_debt_background]",
+          "[rocks_debt_discovery]",
+          "[rocks_compaction_selection]",
+          "[rocks_compaction_selection_guards]",
+          "[rocks_compaction_selection_wal]",
+          "[rocks_base_background_fragmentation]",
+          "[rocks_l0_background]",
+          "[rocks_base_background_discovery]",
+          "[rocks_base_background_close]",
+          "[rocks_base_fragment_background_unknown]",
+          "[rocks_base_background_io_shutdown]",
+          "[rocks_pending_continuous_background]",
+          "[rocks_maintenance_abort]",
+          "[rocks_compaction]",
+          "test/sql/rocksdb/*"
+        ],
+        "log_sha256": "3967ec44e9b6e364990c8106e0e0373825815ef16c32b5498cd6a5f81e43d2e6",
+        "summary": "ran tests: 27 passed, 0 skipped in 89s\r"
+      }
+    },
+    "storage_memory_hard_checkpoint.json": {
+      "memory_hard_controls_20261212a": {
+        "exit_code": 0,
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_memory_hard_commit]",
+          "[rocks_memory_watermarks]",
+          "[rocks_memory_self_wait]",
+          "[rocks_memory_publication_race]",
+          "[rocks_memory_background]"
+        ],
+        "log_sha256": "49261d0462d7c61e09a6d20fccd36133bffcdee11cf45182b6db04395bc5535a",
+        "summary": "ran tests: 5 passed, 0 skipped in 1s\r"
+      },
+      "memory_hard_adj_20261212a": {
+        "exit_code": 0,
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_native_capacity]",
+          "[rocks_pending_native_admission]",
+          "[rocks_native_resources_migration]",
+          "[rocks_maintenance_native_admission]",
+          "[rocks_pending_pressure_hard]",
+          "[rocks_pending_pressure_hard_guards]",
+          "[rocks_pending_pressure_hard_scopes]",
+          "[rocks_pending_node_hard]",
+          "[rocks_pending_pressure_hard_wal]",
+          "[rocks_pending_node_wal]",
+          "[rocks_pending_node_unknown_flush]",
+          "[rocks_transaction]",
+          "[rocks_snapshot]",
+          "[rocks_compaction_selection_wal]",
+          "[rocks_maintenance_abort]",
+          "[rocks_debt_background_unknown]",
+          "[rocks_base_background_close]",
+          "test/sql/rocksdb/*"
+        ],
+        "log_sha256": "9c0dd16c367f37c15d513f40651b83501762a0444a19e742243aa7f1d857cde2",
+        "summary": "ran tests: 58 passed, 0 skipped in 25s\r"
+      }
+    },
+    "storage_disk_hard_checkpoint.json": {
+      "disk_hard_controls_20261212a": {
+        "exit_code": 0,
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_disk_space_info]",
+          "[rocks_disk_hard_commit]",
+          "[rocks_disk_query_failure]",
+          "[rocks_disk_volume_accounts]",
+          "[rocks_disk_publication_race]",
+          "[rocks_disk_background]",
+          "[rocks_memory_hard_commit]",
+          "[rocks_memory_background]",
+          "[rocks_memory_self_wait]"
+        ],
+        "log_sha256": "9a148d34483dc99e7623bdb5c0653907e7d4829c9d9dabe5dc9122c9bce566b3",
+        "summary": "ran tests: 9 passed, 0 skipped in 3s\r"
+      },
+      "disk_hard_adj_20261212a": {
+        "exit_code": 1,
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base]",
+          "[rocks_chunk]",
+          "[rocks_resources]",
+          "[rocks_transaction]",
+          "[rocks_snapshot]",
+          "[rocks_compaction]",
+          "[rocks_maintenance_abort]",
+          "[rocks_pending_pressure_hard_wal]",
+          "[rocks_pending_node_unknown_flush]",
+          "[rocks_debt_background_unknown]",
+          "[rocks_base_background_close]",
+          "[rocks_base_background_io_shutdown]",
+          "[rocks_base_creation_admission]",
+          "[rocks_base_creation_wal]",
+          "[rocks_unpublished_reclamation]",
+          "test/sql/rocksdb/*"
+        ],
+        "log_sha256": "cefc88e1eea6568558ded6bbc1a327bb0c5cfa5f6c534721a42b245b737f27b1",
+        "summary": "\\u274c ran tests: 65 passed, 1 failed, 0 skipped in 26s\r"
+      },
+      "disk_hard_prepare_green_20261212a": {
+        "exit_code": 0,
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_prepare]"
+        ],
+        "log_sha256": "00127239ef41fa12af04e85dfdf526d9749aa2b3d7bedacea143ce5e3b191c1d",
+        "summary": "ran tests: 3 passed, 0 skipped in 0s\r"
+      }
+    }
+  },
+  "resolved_this_turn": "separate WBM probe and automatic lane tests did not prove joint worker chain; added combined actual Base worker/native bitmap flush/WBM stall control",
+  "remaining": [
+    {
+      "priority": "P1 before further broad scale",
+      "item": "L1 selected-RG and per-file physical inspection limits",
+      "state": "counterexamples verified; proposed node default4096 unconfirmed, do not implement before answer",
+      "evidence": "storage_l1_group_capacity_audit.json"
+    },
+    {
+      "priority": "S7/T8 final",
+      "item": "same-condition file/metadata/write-amplification/query/update/resource comparisons at final file-maintenance behavior",
+      "state": "existing GiB space/RSS and634s overload evidence retained; comprehensive comparison and larger/default-node capacity remain unproven, do not mechanically repeat before L1 decision"
+    }
+  ],
+  "deferred_by_user": [
+    "foreground soft delay",
+    "replication",
+    "third/cold Base level",
+    "cross-transaction append to published file"
+  ],
+  "reporting_corrections": [
+    "disk adjacency65pass/1fail then three preparation controls pass, not original all-green",
+    "file-count full399pass/1fixture-fail then corrected case passes, not fresh400pass",
+    "historical statuses/checklists kept in dated epochs; current queue reconciled instead of reopening settled policies"
+  ]
+}

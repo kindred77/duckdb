@@ -1,4 +1,5 @@
 #include "storage_test_helpers.hpp"
+#include "bitmap_merge_test_helpers.hpp"
 #include "bound_file_system.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/disk_space.hpp"
@@ -2798,30 +2799,10 @@ TEST_CASE("Tablet hard admission sees positive scoped growth in a net zero multi
 
 TEST_CASE("Held native merge lane blocks bitmap flush and a write admitted before WBM pressure",
           "[rocks_merge_lane_progress_probe]") {
-	class ObservedMerge final : public rocksdb::MergeOperator {
-	public:
-		explicit ObservedMerge(std::shared_ptr<NativeResources> native)
-		    : delegate(MakeBitmapMergeOperator({}, std::move(native))) {
-		}
-		const char *Name() const override {
-			return delegate->Name();
-		}
-		bool FullMergeV2(const MergeOperationInput &input, MergeOperationOutput *output) const override {
-			entered.store(true);
-			return delegate->FullMergeV2(input, output);
-		}
-		bool PartialMergeMulti(const rocksdb::Slice &key, const std::deque<rocksdb::Slice> &operands,
-		                       std::string *output, rocksdb::Logger *logger) const override {
-			entered.store(true);
-			return delegate->PartialMergeMulti(key, operands, output, logger);
-		}
-		mutable std::atomic<bool> entered {false};
-		std::shared_ptr<rocksdb::MergeOperator> delegate;
-	};
 	DuckDB host(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*host.instance);
 	auto native = domain_detail::CreateHostNativeResources(manager);
-	auto observed = std::make_shared<ObservedMerge>(native);
+	auto observed = std::make_shared<test_support::ObservedBitmapMerge>(native);
 	rocksdb::Options options;
 	native->ConfigureDatabase(options);
 	native->ConfigureColumnFamily(options);
