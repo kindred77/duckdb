@@ -75,3 +75,11 @@
 3. 导入在首次请求之前完成：先完整结构校验及原16MiB payload/64MiB allocation/65536 entries计量，再安装独占副本；非法/超限失败不安装半份记录。Capture超限保留原Live规划结果并标不完整，源准备沿原synopsis/可选layout降级；Archive缺请求或输入证明不符明确拒绝，已捕获unknown不能重新观察。
 4. 生产回调先查同一事实权威；Archive消费导入的源事实，再用当前已冻结列/谓词/early依赖推导成本与程序，禁止回到实时GetStats/GetColumnStatistics。保持普通合法候选、原staged输入重验和未知保底。不得另造仅测试调用的私有重放器，也不新增整计划序列化要求。
 5. 按TDD先缺Archive模式/导入拒绝的原合同RED，再最小接线、实际SQL/Native规划消费。定向覆盖unknown、缺键、身份/依赖/策略变化、无实时provider、畸形/重复/乱序页及预算原子拒绝；旧已通过统计/容量/进程矩阵不机械重复。逐切片提交push，完整归档未完成前本任务持续活跃。
+
+### 源身份读取切片（原归档生产者所需字段）
+
+公共StorageSnapshot缺少原ReadView的Native snapshot sequence及可移植源实例读取入口；新调用GetSourceIdentity的编译RED已实际观察（C2039，不是运行时伪造失败）。恢复只读StorageSourceIdentity：Native DB lineage ID＋现有SnapshotDescriptor＋该view固定Native sequence，不含路径/指针/全局cluster声明。私有overlay返回未知，不得把其底层已提交快照当成完整私有源证明；空的只读事务view可返回真实身份。新增API复用RocksDB现有GetDbIdentity及已持有Snapshot，既不写存储也不新增持久字段。完整table/tablet/schema/依赖证明和归档仍由后续载体完成，不把这个token称作完整归档。
+
+先验证两个同描述DB不同身份、提交后新旧view序列/版本区别、私有overlay未知且提交后也不能冒充已提交view、身份值不保留DB owner、关闭重开token保持。公共头变动重建实际host/rocks/test/program依赖闭包；随后仅新getter及原Native身份、快照/列统计/Native消费者相邻，不因getter而重复全领域或既有规模。
+
+GetSourceIdentity切片17项通过、0跳过、2秒，173输入/源码/实际产物冻结保持；公共头实际host/rocks/test/program闭包exit0，旧/新view、私有overlay未知、只读事务view、关闭重开及原消费者均验证。3个改动C++文件格式dry-run/diff通过。此前正常合入b5b13f3bb30，merge3f55f4b52a3；四个CBO生产/头、两测试无存储/规范交集，实际闭包及14项SQL/profiling/Native统计消费者通过、0跳过、10秒，源纪元独立保留。新API只提供完整归档所需的原始身份字段，不代表Live/Capture/Archive载体或导入/重放已完成；下一项直接实施同一事实作用域及owned records，沿上方任务接真实回调。

@@ -10472,3 +10472,50 @@ TEST_CASE("Native database identity distinguishes equal catalog namespaces and s
 	REQUIRE(reopened->db->GetLatestSequenceNumber() == sequence);
 	REQUIRE(reopened->GetRequired({}, TaggedKey(KeyDomain::CATALOG, 1, 'X', 1)) == "identity-probe");
 }
+
+TEST_CASE("Committed source identity retains the exact Native snapshot and excludes private overlays",
+          "[rocks_snapshot_source_identity]") {
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &fs = FileSystem::GetFileSystem(*host.instance);
+	const auto root = TestCreatePath("snapshot-source-identity");
+	auto first = make_uniq<StorageDomain>(fs, manager, root, 1);
+	StorageDomain other(fs, manager, TestCreatePath("snapshot-source-other"), 1);
+	const auto table = Seed(*first);
+	REQUIRE(Seed(other) == table);
+	auto old = first->CaptureSnapshot();
+	const auto before = old->GetSourceIdentity();
+	REQUIRE(before);
+	REQUIRE(before->descriptor == old->Descriptor());
+	REQUIRE(before->native_sequence > 0);
+	REQUIRE_FALSE(before->database_id.empty());
+	const auto foreign = other.CaptureSnapshot()->GetSourceIdentity();
+	REQUIRE(foreign);
+	REQUIRE(foreign->descriptor == before->descriptor);
+	REQUIRE(foreign->database_id != before->database_id);
+	{
+		auto write = first->Begin();
+		StorageSnapshot read_only(*write);
+		REQUIRE(read_only.GetSourceIdentity() == before);
+		write->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{1, 10}});
+		write->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		write->FinishStatement();
+		StorageSnapshot private_view(*write);
+		REQUIRE_FALSE(private_view.GetSourceIdentity());
+		REQUIRE(first->CaptureSnapshot()->GetSourceIdentity() == before);
+		REQUIRE(Commit(*write).state == CommitState::COMMITTED);
+		REQUIRE_FALSE(private_view.GetSourceIdentity());
+	}
+	const auto after = first->CaptureSnapshot()->GetSourceIdentity();
+	REQUIRE(after);
+	REQUIRE(after->database_id == before->database_id);
+	REQUIRE(after->native_sequence > before->native_sequence);
+	REQUIRE(after->descriptor.commit_version > before->descriptor.commit_version);
+	REQUIRE(old->GetSourceIdentity() == before);
+	old.reset();
+	first.reset();
+	StorageDomain reopened(fs, manager, root, 1);
+	REQUIRE(reopened.CaptureSnapshot()->GetSourceIdentity() == after);
+}

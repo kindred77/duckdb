@@ -360,12 +360,22 @@ private:
 	unique_ptr<State> state;
 };
 
+struct StorageSourceIdentity {
+	// Native DB lineage, not a global cluster identity.
+	string database_id;
+	SnapshotDescriptor descriptor;
+	uint64_t native_sequence = 0;
+	bool operator==(const StorageSourceIdentity &) const = default;
+};
+
 class StorageSnapshot {
 public:
 	explicit StorageSnapshot(StorageDomain &domain);
 	explicit StorageSnapshot(StorageTransaction &transaction);
 	~StorageSnapshot();
 	const SnapshotDescriptor &Descriptor() const;
+	// Private overlays cannot supply a committed-source identity.
+	std::optional<StorageSourceIdentity> GetSourceIdentity() const;
 	vector<TableId> Tables() const;
 	unique_ptr<BaseFileCursor> OpenBaseFileScan(const ReadRequestOptions &options = {}, ObjectId after = 0) const;
 	unique_ptr<BaseFileCursor> OpenBaseFileScan(TableId table, TabletId tablet, BaseFileLevel level,

@@ -341,6 +341,18 @@ void StorageTransaction::SetCatalogName(ObjectId parent, const Identifier &name,
 const SnapshotDescriptor &StorageSnapshot::Descriptor() const {
 	return state->core->descriptor;
 }
+std::optional<StorageSourceIdentity> StorageSnapshot::GetSourceIdentity() const {
+	if (state->overlay) {
+		return std::nullopt;
+	}
+	auto &core = *state->core;
+	StorageSourceIdentity identity;
+	CheckRead(core.domain->db->GetDbIdentity(identity.database_id));
+	Require(!identity.database_id.empty() && identity.database_id.size() <= 256, "Invalid Native database identity");
+	identity.descriptor = core.descriptor;
+	identity.native_sequence = core.snapshot->GetSequenceNumber();
+	return identity;
+}
 vector<TableId> StorageSnapshot::Tables() const {
 	auto result = state->core->Tables();
 	if (state->overlay) {
