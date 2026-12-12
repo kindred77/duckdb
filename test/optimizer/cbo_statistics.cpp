@@ -1802,6 +1802,26 @@ TEST_CASE("CBO scoped Join statistics reject duplicate-eliminated and extra-expr
 	con.Rollback();
 }
 
+TEST_CASE("CBO statistics source registration retries invalid Memo updates atomically",
+          "[cbo][cbo_statistics][cbo_statistics_registration]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(StatisticsConstants(1, false));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	REQUIRE(provider.GetGroupStatisticsSnapshot(root));
+	auto consumer = make_uniq<LogicalCTERef>(TableIndex(99), TableIndex(77), vector<LogicalType> {LogicalType::INTEGER},
+	                                         vector<Identifier> {"k"});
+	memo.InsertLogicalPlan(std::move(consumer));
+	for (idx_t attempt = 0; attempt < 3; attempt++) {
+		CHECK_THROWS_WITH(provider.GetVersion(), Catch::Contains("no producer definition"));
+		CHECK_THROWS_WITH(provider.GetGroupStatisticsSnapshot(root), Catch::Contains("no producer definition"));
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO CTE consumers rebind complete producer populations and costing statistics pairs",
           "[cbo][cbo_statistics][cbo_a54_cte_statistics]") {
 	const auto unknown_rows = GENERATE(false, true);

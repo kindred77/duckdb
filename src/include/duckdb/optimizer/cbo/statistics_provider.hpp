@@ -120,6 +120,7 @@ private:
 	SearchBudget &budget;
 	StatisticsVersion version;
 	vector<CatalogVersion> catalogs;
+	unordered_map<idx_t, GroupId> cte_producers;
 	unordered_map<idx_t, shared_ptr<const CachedStatistics>> cache;
 	unordered_map<idx_t, shared_ptr<const NativeStatisticsSnapshot>> group_statistics;
 };
