@@ -72,6 +72,42 @@ static_assert(!std::is_copy_constructible<NativeOperatorSnapshot>::value &&
                   !std::is_move_assignable<NativeOperatorSnapshot>::value,
               "Published native snapshots must retain stable addresses and exclusive ownership");
 
+TEST_CASE("Memo coordinate facts preserve nonidentity edges and composed identity layouts",
+          "[cbo][cbo_output_layout][cbo_history_normalization]") {
+	auto input = [](idx_t table, bool swapped) {
+		vector<unique_ptr<Expression>> values;
+		for (auto value : {swapped ? 20 : 10, swapped ? 10 : 20, 30}) {
+			values.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(value)));
+		}
+		auto plan = make_uniq<LogicalProjection>(TableIndex(table), std::move(values));
+		plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		return plan;
+	};
+	Memo memo;
+	auto first = memo.InsertLogicalPlan(input(1, false));
+	auto second = memo.InsertLogicalPlan(input(2, true));
+	auto third = memo.InsertLogicalPlan(input(3, false));
+	CHECK_FALSE(memo.HasSameOutputCoordinates(first, second));
+	memo.MergeGroups(second, first, {1, 0, 2});
+	CHECK_FALSE(memo.HasSameOutputCoordinates(first, second));
+	memo.MergeGroups(third, second, {1, 0, 2});
+	CHECK(memo.HasSameOutputCoordinates(first, third));
+	CHECK_FALSE(memo.HasSameOutputCoordinates(second, third));
+	auto fourth = memo.InsertLogicalPlan(input(4, false));
+	memo.MergeGroups(third, fourth);
+	idx_t checkpoints = 0;
+	CHECK(memo.HasSameOutputCoordinates(fourth, third, [&]() { checkpoints++; }));
+	CHECK(checkpoints <= 1);
+	checkpoints = 0;
+	CHECK(memo.HasSameOutputCoordinates(first, first, [&]() { checkpoints++; }));
+	CHECK(checkpoints == 0);
+	auto layout = memo.GetOutputLayout(first);
+	REQUIRE(layout.GetColumnCount() == 3);
+	CHECK(layout.GetBinding(0) == ColumnBinding(TableIndex(1), ProjectionIndex(0)));
+	CHECK(layout.GetType(0) == LogicalType::INTEGER);
+	CHECK_THROWS_WITH(memo.HasSameOutputCoordinates(GroupId(), first), Catch::Contains("Group ID"));
+}
+
 TEST_CASE("Memo output layouts retain alias positions and current representative collation",
           "[cbo][cbo_output_layout]") {
 	auto input = [](idx_t table, bool reversed, const LogicalType &text_type) {

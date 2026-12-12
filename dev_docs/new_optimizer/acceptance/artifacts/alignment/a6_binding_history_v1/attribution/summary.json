@@ -1,0 +1,86 @@
+{
+  "NormalizeGeneratedBindings": {
+    "calls": 2779,
+    "inclusive": [
+      0,
+      0,
+      0,
+      15164,
+      0,
+      0,
+      0
+    ],
+    "exclusive": [
+      0,
+      0,
+      0,
+      9216,
+      0,
+      0,
+      0
+    ]
+  },
+  "AppendBindingNode": {
+    "calls": 15952,
+    "inclusive": [
+      0,
+      0,
+      0,
+      50634,
+      0,
+      0,
+      0
+    ],
+    "exclusive": [
+      0,
+      0,
+      0,
+      15952,
+      0,
+      0,
+      0
+    ]
+  },
+  "BuildBindingKey": {
+    "calls": 2779,
+    "inclusive": [
+      0,
+      0,
+      0,
+      44686,
+      0,
+      0,
+      0
+    ],
+    "exclusive": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "HistoryAliasMapping": {
+    "calls": 2020,
+    "inclusive": [
+      0,
+      0,
+      0,
+      34682,
+      0,
+      0,
+      0
+    ],
+    "exclusive": [
+      0,
+      0,
+      0,
+      34682,
+      0,
+      0,
+      0
+    ]
+  }
+}

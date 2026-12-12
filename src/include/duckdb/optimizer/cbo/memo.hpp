@@ -120,8 +120,12 @@ public:
 	void MergeGroups(GroupId left, GroupId right, vector<idx_t> right_to_left_slots = {});
 	//! Follow group merges to find the current representative group.
 	GroupId ResolveGroup(GroupId group) const;
+	//! Follow duplicate logical members retired during congruence closure.
+	GroupExpressionId ResolveExpression(GroupExpressionId expression,
+	                                    const std::function<void()> &checkpoint = {}) const;
 	vector<idx_t> GetOutputSlotMapping(GroupId group) const;
 	vector<idx_t> GetGroupSlotMapping(GroupId from, GroupId to, const std::function<void()> &checkpoint = {}) const;
+	bool HasSameOutputCoordinates(GroupId left, GroupId right, const std::function<void()> &checkpoint = {}) const;
 	vector<ColumnBinding> GetOutputBindings(GroupId group) const;
 	//! Stable coordinates at group creation; does not materialize any logical plan.
 	const vector<ColumnBinding> &GetOriginalOutputBindings(GroupId group) const;
@@ -156,6 +160,7 @@ public:
 	idx_t GetGroupCount() const;
 	idx_t GetExpressionCount() const;
 	idx_t GetVersion() const;
+	idx_t GetNormalizationVersion() const;
 	idx_t GetLogicalPropertiesEpoch() const;
 	//! Logical changes in this group and its inputs, independent of unrelated Memo insertions.
 	GroupPropertyVersion GetLogicalPropertiesVersion(GroupId group) const;
@@ -183,6 +188,7 @@ private:
 		unordered_map<idx_t, RequestTable> requests;
 		unordered_map<idx_t, SearchState> search_states;
 		vector<idx_t> parent_slots;
+		bool parent_slots_identity = true;
 		vector<ColumnBinding> original_bindings;
 		vector<LogicalType> types;
 		idx_t logical_identity = 0;
@@ -195,6 +201,7 @@ private:
 	};
 	struct GroupExpression {
 		GroupId group;
+		GroupExpressionId duplicate;
 		unordered_map<idx_t, SearchState> search_states;
 		optional<ExpressionOrigin> origin;
 		unique_ptr<NativeOperatorSnapshot> snapshot;
@@ -232,7 +239,8 @@ private:
 	bool ContainsCircularDependencies(const GroupExpression &expression) const;
 	void MergeGroupRepresentatives(GroupId left, GroupId right, const vector<idx_t> &mapping);
 	void MergeGroupsWithOutputMapping(GroupId left, GroupId right, vector<idx_t> mapping);
-	void RebuildExpressionIndex();
+	bool HasIdentityOutputPath(GroupId group, const std::function<void()> &checkpoint) const;
+	void RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpressionId>> &duplicate_changes);
 	void InvalidateLogicalProperties(GroupId group);
 	void RemoveLogicalParents(idx_t first_group);
 	vector<idx_t> CollectEvaluationOccurrences(GroupId group, idx_t depth) const;
@@ -246,6 +254,7 @@ private:
 	idx_t maximum_depth;
 	idx_t maximum_nodes;
 	idx_t binding_epoch = 0;
+	idx_t normalization_version = 0;
 	idx_t version = 0;
 	idx_t next_logical_properties_version = 0;
 	idx_t physical_expression_count = 0;

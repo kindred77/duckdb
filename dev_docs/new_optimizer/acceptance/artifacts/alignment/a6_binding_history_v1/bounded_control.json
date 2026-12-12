@@ -1,0 +1,72 @@
+{
+  "old_history_control/closure": {
+    "returncode": 0,
+    "trace": [
+      "TRACE root=10 selected=1666 cost=162.991455078125 incumbent=2024.4154854394662 work=524733 outcome=0"
+    ],
+    "work": [
+      "WORK kind=0 value=45417",
+      "WORK kind=1 value=267394",
+      "WORK kind=2 value=4561",
+      "WORK kind=3 value=166320",
+      "WORK kind=4 value=24313",
+      "WORK kind=5 value=16728"
+    ]
+  },
+  "old_history_control/budget": {
+    "returncode": 0,
+    "trace": [
+      "TRACE root=10 selected=48 cost=2024.4154854394662 incumbent=2024.4154854394662 work=300000 outcome=2"
+    ],
+    "work": [
+      "WORK kind=0 value=33039",
+      "WORK kind=1 value=122868",
+      "WORK kind=2 value=2592",
+      "WORK kind=3 value=119706",
+      "WORK kind=4 value=13528",
+      "WORK kind=5 value=8267"
+    ]
+  },
+  "old_history_control/pruned_budget": {
+    "returncode": 0,
+    "trace": [
+      "TRACE root=10 selected=48 cost=2024.4154854394662 incumbent=2024.4154854394662 work=300000 outcome=2"
+    ],
+    "work": [
+      "WORK kind=0 value=33039",
+      "WORK kind=1 value=122868",
+      "WORK kind=2 value=2592",
+      "WORK kind=3 value=119706",
+      "WORK kind=4 value=13528",
+      "WORK kind=5 value=8267"
+    ]
+  },
+  "q16/budget": {
+    "returncode": 0,
+    "trace": [
+      "TRACE root=10 selected=48 cost=2024.4154854394662 incumbent=2024.4154854394662 work=300000 outcome=2"
+    ],
+    "work": [
+      "WORK kind=0 value=30676",
+      "WORK kind=1 value=118717",
+      "WORK kind=2 value=2475",
+      "WORK kind=3 value=126900",
+      "WORK kind=4 value=13325",
+      "WORK kind=5 value=7907"
+    ]
+  },
+  "q16/pruned_budget": {
+    "returncode": 0,
+    "trace": [
+      "TRACE root=10 selected=48 cost=2024.4154854394662 incumbent=2024.4154854394662 work=300000 outcome=2"
+    ],
+    "work": [
+      "WORK kind=0 value=30676",
+      "WORK kind=1 value=118731",
+      "WORK kind=2 value=2475",
+      "WORK kind=3 value=126886",
+      "WORK kind=4 value=13325",
+      "WORK kind=5 value=7907"
+    ]
+  }
+}

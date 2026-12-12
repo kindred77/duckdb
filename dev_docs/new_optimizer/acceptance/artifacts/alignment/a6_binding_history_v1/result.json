@@ -1,0 +1,47 @@
+{
+  "scope": "Memo duplicate-expression owners, atomic generated-binding history normalization and shared output-coordinate facts; full goals1\u20136 open",
+  "base_head": "120768c385558c50e81152725a98f23d62840ca6",
+  "work_before": 524976,
+  "work_first": 574822,
+  "work_after": 542005,
+  "net_work_change": 17029,
+  "work_buckets": {
+    "0": 45417,
+    "1": 267394,
+    "2": 4561,
+    "3": 183592,
+    "4": 24313,
+    "5": 16728
+  },
+  "graph_comparisons": {
+    "logical_groups": true,
+    "logical_expressions": true,
+    "local_cost_records": true,
+    "cost_dag": true,
+    "trigger_totals": true,
+    "root_plans": true,
+    "selected": true,
+    "space": true,
+    "referenced_binding_bijection": true
+  },
+  "cost_dag_differences": {
+    "before_only": 0,
+    "after_only": 0
+  },
+  "old_method_control_work": 524733,
+  "bounded_control": "Old/current rule methods both consume300000 and keep incumbent2024.4154854394662 with both pruning modes; original gate still fails",
+  "coordinate_red": "64 columns268 CONTEXT vs upperbound64; generation/rollback/stop controls pass",
+  "history_red": "Retired root re-generates seen child:3 calls vs2 required",
+  "source_count": 20540,
+  "runtime_count": 10,
+  "reference_count": 7,
+  "original_work_preserved": 290,
+  "limits": "Printed Q16 fields for one frozen input, not full property equality, performance timing or independent submitted-tree proof. More work than prior epoch; no Q16 speed claim. Original Q16/DISTINCT/AVG and full priorities1\u20136 remain open. Native SYSTEM sample instability from the prior epoch remains open even when this full run passes.",
+  "red_tests2": "ran tests: 0 passed, 1 failed, 0 skipped in 0s",
+  "red_coordinates": "ran tests: 0 passed, 1 failed, 0 skipped in 0s",
+  "green_tests5": "ran tests: 4 passed, 0 skipped in 1s",
+  "local2": "ran tests: 73 passed, 0 skipped in 7s",
+  "full_cbo": "ran tests: 772 passed, 1 failed, 0 skipped in 169s",
+  "distinct": "ran tests: 22 passed, 1 failed, 0 skipped in 6s",
+  "avg": "ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+}
