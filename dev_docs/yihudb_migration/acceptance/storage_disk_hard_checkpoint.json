@@ -168,5 +168,37 @@
     "Combined pending/disk/memory sustained overload, scale and final composite recovery acceptance remain active",
     "Foreground soft throttling remains deferred",
     "No Linux, sanitizer, power-loss/full CBO or unaffected process-matrix rerun"
-  ]
+  ],
+  "remote_integration": {
+    "remote": "d06fa9d6c88",
+    "merge": "56d211fcf3b998fcceb33a9bbd0b764378d37bd6",
+    "source_equals": "8b53629ef92",
+    "source_hashes_unchanged": true,
+    "scope": [
+      "src/optimizer/cbo/native_rule_fragment.cpp",
+      "src/optimizer/cbo/statistics_provider.cpp",
+      "test/optimizer/cbo/join_output_metadata.test",
+      "test/optimizer/cbo_fragments.cpp",
+      "test/optimizer/cbo_statistics.cpp"
+    ],
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 75.57255190005526
+    },
+    "sql_result": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "test/sql/rocksdb/*"
+      ],
+      "exit_code": 0
+    },
+    "sql_log_sha256": "169bb8a163673d2d27b9038a344e71ebc12bbac9625d565e9b3ebe5edf1ec8ca",
+    "sql_summary": "11 passed,0 skipped,6s"
+  }
 }
