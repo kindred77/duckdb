@@ -1,0 +1,5 @@
+{
+  "production_source_sha256": "c0cf4b5e70f7b5fe54399ab592ab4a6c30865df3f412d11bb11f010f86131d04",
+  "instrumentation_diff_sha256": "b398e7258615d31179474fb35846f1264165c3686faa4133530780dfb8e2b404",
+  "scope": "Current public CostBasedOptimizer wrapper with observational output block only; no copied private MemoSearch/registry/State definitions. Must compile fresh against coherent current headers/runtime after validation terminates."
+}

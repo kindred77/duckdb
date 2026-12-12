@@ -2,6 +2,7 @@
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/cbo/search_engine.hpp"
 #include "duckdb/common/map.hpp"
+#include "duckdb/common/unordered_set.hpp"
 
 #include <algorithm>
 
@@ -19,6 +20,7 @@ struct MemoSearch::State {
 	MemoSearchRegistry lifecycle;
 	vector<bool> enabled;
 	map<pair<LogicalOperatorType, idx_t>, vector<RuleId>> matching_rules;
+	unordered_map<idx_t, idx_t> explored_expressions;
 	unordered_map<idx_t, idx_t> revisions;
 	idx_t next_revision = 0;
 	optional<idx_t> stage;
@@ -36,6 +38,61 @@ struct MemoSearch::State {
 		auto revision = next_revision++;
 		revisions.emplace(memo.GetVersion(), revision);
 		return revision;
+	}
+
+	template <class CALLBACK>
+	bool VisitMatchingRules(GroupExpressionId expression, CALLBACK &&visit) {
+		auto key =
+		    make_pair(memo.GetOperatorSnapshot(expression).GetOperator().type, memo.GetChildGroups(expression).size());
+		const bool cacheable = !budget.HasLocalLimit();
+		if (cacheable) {
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+				return false;
+			}
+			auto found = matching_rules.find(key);
+			if (found != matching_rules.end()) {
+				for (auto rule : found->second) {
+					if (!budget.TryConsumeWork(SearchWork::CONTEXT) || !visit(rule)) {
+						return false;
+					}
+				}
+				return true;
+			}
+		}
+		vector<RuleId> matching;
+		for (idx_t r = 0; r < enabled.size(); r++) {
+			if (!enabled[r]) {
+				continue;
+			}
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+				return false;
+			}
+			auto rule = RuleId(r);
+			if (!rules->RuleMatchesRoot(expression, rule)) {
+				continue;
+			}
+			if (cacheable) {
+				matching.push_back(rule);
+			}
+			if (!visit(rule)) {
+				return false;
+			}
+		}
+		if (cacheable) {
+			matching_rules.emplace(key, std::move(matching));
+		}
+		return true;
+	}
+
+	void CompleteExpression(GroupExpressionId expression) {
+		auto current = lifecycle.GetState(expression);
+		if (current < MemoState::EXPLORED) {
+			if (current == MemoState::UNEXPLORED) {
+				lifecycle.SetState(expression, MemoState::EXPLORING);
+			}
+			lifecycle.SetState(expression, MemoState::EXPLORED);
+		}
+		explored_expressions[expression.index] = memo.GetVersion();
 	}
 
 	class TransformationJob final : public SearchJob {
@@ -75,6 +132,11 @@ struct MemoSearch::State {
 				if (std::find(members.begin(), members.end(), expression) == members.end()) {
 					return SearchJobResult::COMPLETED;
 				}
+				if (transformations_scheduled) {
+					// The group completes late bindings after these initial jobs drain.
+					search.explored_expressions[expression.index] = version;
+					return SearchJobResult::COMPLETED;
+				}
 				version = search.memo.GetVersion();
 				state = Phase::INITIALIZED;
 				children_scheduled = transformations_scheduled = false;
@@ -95,19 +157,6 @@ struct MemoSearch::State {
 			}
 			if (state == Phase::CHILDREN_EXPLORED) {
 				if (!transformations_scheduled) {
-					auto key = make_pair(search.memo.GetOperatorSnapshot(expression).GetOperator().type,
-					                     search.memo.GetChildGroups(expression).size());
-					const bool cacheable = !search.budget.HasLocalLimit();
-					optional_ptr<const vector<RuleId>> cached;
-					if (cacheable) {
-						if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
-							return SearchJobResult::YIELD;
-						}
-						auto found = search.matching_rules.find(key);
-						if (found != search.matching_rules.end()) {
-							cached = found->second;
-						}
-					}
 					auto schedule = [&](RuleId rule) {
 						auto complete = search.rules->CanSkipApplication(expression, rule);
 						if (!complete) {
@@ -121,42 +170,15 @@ struct MemoSearch::State {
 						    make_uniq<TransformationJob>(search, scheduler, expression, rule));
 						return scheduler.AddDependency(GetTaskId(), task);
 					};
-					if (cached) {
-						for (auto rule : *cached) {
-							if (!search.budget.TryConsumeWork(SearchWork::CONTEXT) || !schedule(rule)) {
-								return SearchJobResult::YIELD;
-							}
-						}
-					} else {
-						vector<RuleId> matching;
-						for (idx_t r = 0; r < search.enabled.size(); r++) {
-							if (!search.enabled[r]) {
-								continue;
-							}
-							if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
-								return SearchJobResult::YIELD;
-							}
-							auto rule = RuleId(r);
-							if (!search.rules->RuleMatchesRoot(expression, rule)) {
-								continue;
-							}
-							if (cacheable) {
-								matching.push_back(rule);
-							}
-							if (!schedule(rule)) {
-								return SearchJobResult::YIELD;
-							}
-						}
-						if (cacheable) {
-							search.matching_rules.emplace(key, std::move(matching));
-						}
+					if (!search.VisitMatchingRules(expression, schedule)) {
+						return SearchJobResult::YIELD;
 					}
 					transformations_scheduled = true;
 					return SearchJobResult::YIELD;
 				}
 				state = Phase::SELF_EXPLORED;
 			}
-			search.lifecycle.SetState(expression, MemoState::EXPLORED);
+			search.CompleteExpression(expression);
 			return SearchJobResult::COMPLETED;
 		}
 
@@ -183,13 +205,23 @@ struct MemoSearch::State {
 			}
 			if (version != search.memo.GetVersion()) {
 				version = search.memo.GetVersion();
-				expressions_scheduled = false;
+				expressions_scheduled = children_scheduled = false;
+				next_expression = 0;
+				completed_rules.clear();
 			}
 			if (!expressions_scheduled) {
 				search.lifecycle.SetState(group, MemoState::EXPLORING);
+				late_expressions.clear();
 				for (auto expression : search.memo.GetLogicalGroupExpressions(group)) {
 					if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
 						return SearchJobResult::YIELD;
+					}
+					auto previous = search.explored_expressions.find(expression.index);
+					if (previous != search.explored_expressions.end()) {
+						if (previous->second != version) {
+							late_expressions.push_back(expression);
+						}
+						continue;
 					}
 					auto task = scheduler.ScheduleJob(
 					    {SearchTaskType::EXPLORE_EXPRESSION, expression.index, 0, search.Revision()},
@@ -201,6 +233,45 @@ struct MemoSearch::State {
 				expressions_scheduled = true;
 				return SearchJobResult::YIELD;
 			}
+			if (!children_scheduled && !late_expressions.empty()) {
+				for (auto expression : late_expressions) {
+					for (auto child : search.memo.GetChildGroups(expression)) {
+						if (!search.budget.TryConsumeWork(SearchWork::CONTEXT) ||
+						    !scheduler.AddDependency(GetTaskId(), search.ExploreGroup(scheduler, child))) {
+							return SearchJobResult::YIELD;
+						}
+					}
+				}
+				children_scheduled = true;
+				return SearchJobResult::YIELD;
+			}
+			while (next_expression < late_expressions.size()) {
+				auto expression = late_expressions[next_expression];
+				auto apply = [&](RuleId rule) {
+					if (completed_rules.count(rule.index)) {
+						return true;
+					}
+					auto complete = search.rules->CanSkipApplication(expression, rule);
+					if (!complete) {
+						return false;
+					}
+					if (!*complete) {
+						auto result = search.rules->ApplyRule(expression, rule);
+						scheduler.RecordState(GetTaskId(), static_cast<idx_t>(result));
+						if (result == NativeRuleResult::BUDGET_EXHAUSTED) {
+							return false;
+						}
+					}
+					completed_rules.insert(rule.index);
+					return version == search.memo.GetVersion();
+				};
+				if (!search.VisitMatchingRules(expression, apply)) {
+					return SearchJobResult::YIELD;
+				}
+				search.CompleteExpression(expression);
+				next_expression++;
+				completed_rules.clear();
+			}
 			search.lifecycle.SetState(group, MemoState::EXPLORED);
 			return SearchJobResult::COMPLETED;
 		}
@@ -211,6 +282,10 @@ struct MemoSearch::State {
 		GroupId group;
 		idx_t version = DConstants::INVALID_INDEX;
 		bool expressions_scheduled = false;
+		bool children_scheduled = false;
+		vector<GroupExpressionId> late_expressions;
+		idx_t next_expression = 0;
+		unordered_set<idx_t> completed_rules;
 	};
 
 	class AllExplorationJob final : public SearchJob {
@@ -505,6 +580,7 @@ void MemoSearch::Clear() noexcept {
 	state->lifecycle.Clear();
 	state->revisions.clear();
 	state->matching_rules.clear();
+	state->explored_expressions.clear();
 	if (state->rules) {
 		state->rules->ResetApplications();
 	}

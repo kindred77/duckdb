@@ -1,0 +1,14 @@
+{
+  "goal_scope": "Latest priority items1\u20136 remain active; this is an initial lifecycle completion slice and limited item6 finite-domain oracle.",
+  "original290_preserved": true,
+  "prior_source_epoch_sha256": "44e0661f3564c8a96c367f63af71730fe1f47a8caad86490518ac2336a956221",
+  "runtime_count": 10,
+  "source_count": 20537,
+  "source_manifest_sha256": "ba097a47a08f1b06e7722903aad112d065bfddd58b360dad32923c666d2c899f",
+  "source_reconstruction": "Apply source_delta.json to source manifest sha256 44e0661f3564c8a96c367f63af71730fe1f47a8caad86490518ac2336a956221 from prior filesystem ABI integration epoch.",
+  "source_runtime_stable": true,
+  "source_scope": [
+    "src/optimizer/cbo/memo_search.cpp",
+    "test/optimizer/cbo_rules.cpp"
+  ]
+}
