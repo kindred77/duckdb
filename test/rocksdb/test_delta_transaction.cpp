@@ -10427,3 +10427,48 @@ TEST_CASE("Column fold workspace refusal does not accumulate registered outputs 
 	REQUIRE(old->Read(table, 1, 1, ordinal, 1, VALUE_ONLY).data.GetValue(0, 0).GetValue<string>() ==
 	        string(late_delta ? 1 : 100000, 'a'));
 }
+
+TEST_CASE("Native database identity distinguishes equal catalog namespaces and survives reopening",
+          "[rocks_planning_source_identity]") {
+	using namespace domain_detail;
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &fs = FileSystem::GetFileSystem(*host.instance);
+	const auto first_path = TestCreatePath("planning-source-first");
+	const auto second_path = TestCreatePath("planning-source-second");
+	std::string persistent, session;
+	uint64_t sequence;
+	{
+		auto first = make_shared_ptr<DomainCore>(fs, manager, first_path, 1, StorageOptions {}, NativeDeltaOptions {});
+		auto second =
+		    make_shared_ptr<DomainCore>(fs, manager, second_path, 1, StorageOptions {}, NativeDeltaOptions {});
+		REQUIRE(first->GetRequired({}, Key(KeyDomain::CATALOG, 1)) ==
+		        second->GetRequired({}, Key(KeyDomain::CATALOG, 1)));
+		REQUIRE(first->db->GetDbIdentity(persistent).ok());
+		REQUIRE(first->db->GetDbSessionId(session).ok());
+		REQUIRE_FALSE(persistent.empty());
+		REQUIRE_FALSE(session.empty());
+		std::string other_identity, other_session;
+		REQUIRE(second->db->GetDbIdentity(other_identity).ok());
+		REQUIRE(second->db->GetDbSessionId(other_session).ok());
+		REQUIRE(other_identity != persistent);
+		REQUIRE(other_session != session);
+		const auto before = first->db->GetLatestSequenceNumber();
+		rocksdb::WriteBatch batch;
+		Check(batch.Put(TaggedKey(KeyDomain::CATALOG, 1, 'X', 1), "identity-probe"));
+		Check(first->Write(batch));
+		sequence = first->db->GetLatestSequenceNumber();
+		REQUIRE(sequence == before + 1);
+		std::string after;
+		REQUIRE(first->db->GetDbIdentity(after).ok());
+		REQUIRE(after == persistent);
+	}
+	auto reopened = make_shared_ptr<DomainCore>(fs, manager, first_path, 1, StorageOptions {}, NativeDeltaOptions {});
+	std::string reopened_identity, reopened_session;
+	REQUIRE(reopened->db->GetDbIdentity(reopened_identity).ok());
+	REQUIRE(reopened->db->GetDbSessionId(reopened_session).ok());
+	REQUIRE(reopened_identity == persistent);
+	REQUIRE(reopened_session != session);
+	REQUIRE(reopened->db->GetLatestSequenceNumber() == sequence);
+	REQUIRE(reopened->GetRequired({}, TaggedKey(KeyDomain::CATALOG, 1, 'X', 1)) == "identity-probe");
+}
