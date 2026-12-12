@@ -106,8 +106,9 @@ void CostContext::DeriveStatistics(const Memo &memo, NativeStatisticsProvider &p
 	}
 	if (statistics || baseline_statistics) {
 		for (auto &snapshot : {statistics, baseline_statistics}) {
-			if (snapshot && !snapshot->HasCurrentGroup(memo, budget)) {
-				throw InvalidInputException("stale CBO cost context statistics group");
+			if (snapshot && (!(snapshot->version == key.statistics) || snapshot->group != key.group ||
+			                 !snapshot->HasCurrentGroup(memo, budget))) {
+				throw InvalidInputException("stale or foreign CBO cost context statistics identity");
 			}
 		}
 		if (!statistics || !baseline_statistics) {

@@ -1,0 +1,5 @@
+{
+  "production_registry": "8785aeeb76b9a6532b5556712e2e2f77110d0c46d9eab32ba7f33c1ec8a3430e",
+  "instrumented_registry": "75872a81bc6b69d797c720ee2f5e23631ab81a4bda304c0c22311b72ec26204d",
+  "scope": "Current full registry method definitions, no private MemoSearch/registry State copy. Callback wrappers only read public work counters and print; verify complete graph/cost/work equality against fresh uninstrumented wrapper."
+}

@@ -1,0 +1,22 @@
+{
+  "after.json": "79d94ff2c3e9ece18830ad4696e031c3a833f0cc1aae81fa10710a139c3fa34e",
+  "before.json": "79d94ff2c3e9ece18830ad4696e031c3a833f0cc1aae81fa10710a139c3fa34e",
+  "cbo/tests.log": "98953f0af6cf6bccecd16e6f458b4ed11600cab3e0780f00b27a633b1df3a3bb",
+  "cbo/tests_result.json": "1dc7dc21e4fc8d7c99609dc88144cc201a7b07ae9933dfeb8dadd137f3419095",
+  "cbo/tests_temperatures.jsonl": "ee862a4176abfa0228209970cdd1c87282cc6edac9003d4ec97ae27cf11b2682",
+  "green_build/build.log": "54944fe19c2ff6150efa2f6c338c30bfff2eddf8285d0daec9db2862c287ea8d",
+  "green_build/build_result.json": "49e89a4aa2078815218c877896064794dac45b0bc5c6e53b199bebbbd87ac236",
+  "green_build/build_temperatures.jsonl": "0ef018baa7edcdc5ef06a428977a6d15849cad202d61393a9ee7da14f7b534b7",
+  "green_tests/tests.log": "e0b8ed5068ee70769a5bb7736c9387f332c709af8e7b6f95296f8d42e0c05601",
+  "green_tests/tests_result.json": "95940e94f711b4463dbdac449c16e9e23ca2d8e489b949c75f7ef0c39987afeb",
+  "green_tests/tests_temperatures.jsonl": "d1a6c3708720dfcc78305a5cec3f4d79ef6fc40413fb1aaff653501183687357",
+  "red_build/build.log": "593a0f16cc59704fbfa650e33d9c9554dc71a3d6a6633d07b1451454f8f28b1b",
+  "red_build/build_result.json": "595d4d72f7a0ff7ac15eff7487316b5c1b0de5b274525fb1eb18f096db74170f",
+  "red_build/build_temperatures.jsonl": "3627093ebd07d90d50fcec9c47334567d223bed47c1d2e3a34e5184df530bbcf",
+  "red_sources.json": "3b7e875ea7ed395d50edd64e6493023e8929f406cc900d7ce85cad614810f545",
+  "red_tests/tests.log": "08d43d66e763d732fecfb81bd7519e66ca663e96a45a555aba2abda44fbff44d",
+  "red_tests/tests_result.json": "782be395df0c1b7601fda5008377fa3871e3b161af4f1b7f04ffe2ddec468447",
+  "red_tests/tests_temperatures.jsonl": "1d77f2a27ca7312cddc5043442b5608bdcb5c0672261a92de050e2c8319fc3c8",
+  "result.json": "c57d47eabc81e4f616e43c9e16efc72ec7e93cd00152f4a1b98854255566724a",
+  "source.patch": "81d9fd39542b71fbbaa4c5128d323b1facc392631b81376e37fad4ff67403b52"
+}
