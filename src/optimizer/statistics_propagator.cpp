@@ -30,9 +30,14 @@ namespace duckdb {
 StatisticsPropagator::StatisticsPropagator(Optimizer &optimizer_p, unique_ptr<LogicalOperator> &root_p,
                                            StatisticsPropagationMode mode_p,
                                            std::function<void()> expression_checkpoint_p)
-    : optimizer(optimizer_p), context(optimizer.context), mode(mode_p), root(root_p),
+    : optimizer(optimizer_p), context(optimizer_p.context), mode(mode_p), root(root_p),
       expression_checkpoint(std::move(expression_checkpoint_p)) {
-	root->ResolveOperatorTypes();
+	root_p->ResolveOperatorTypes();
+}
+
+StatisticsPropagator::StatisticsPropagator(ClientContext &context_p, std::function<void()> expression_checkpoint_p)
+    : context(context_p), mode(StatisticsPropagationMode::FULL),
+      expression_checkpoint(std::move(expression_checkpoint_p)) {
 }
 
 unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpressionStatistics(
@@ -42,24 +47,22 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpressionStatistics(
 }
 
 void StatisticsPropagator::PropagateOperatorExpressions(
-    LogicalOperator &node, column_binding_map_t<unique_ptr<BaseStatistics>> column_statistics,
-    unique_ptr<NodeStatistics> child_statistics) {
+    LogicalOperator &node, const vector<ColumnBinding> &bindings, const vector<LogicalType> &types,
+    column_binding_map_t<unique_ptr<BaseStatistics>> column_statistics, unique_ptr<NodeStatistics> child_statistics) {
 	if (node.type != LogicalOperatorType::LOGICAL_WINDOW &&
 	    node.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 		throw NotImplementedException("Local function statistics require an aggregate or Window node");
 	}
-	if (node.children.size() != 1) {
-		throw InvalidInputException("Local function statistics require one child layout");
-	}
-	auto bindings = node.children[0]->GetColumnBindings();
-	auto &types = node.children[0]->types;
 	if (bindings.size() != types.size()) {
 		throw InvalidInputException("Local function statistics have an invalid input layout");
 	}
 	column_binding_map_t<LogicalType> allowed;
 	for (idx_t i = 0; i < bindings.size(); i++) {
 		context.InterruptCheck();
-		allowed.emplace(bindings[i], types[i]);
+		auto inserted = allowed.emplace(bindings[i], types[i]);
+		if (!inserted.second && !inserted.first->second.EqualsIncludingCollation(types[i])) {
+			throw InvalidInputException("Local function statistics have conflicting input binding types");
+		}
 	}
 	for (auto &entry : column_statistics) {
 		context.InterruptCheck();
@@ -183,9 +186,9 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalOper
 	// Children have been propagated; only this operator's output types need refreshing.
 	node_ptr->ResolveOperatorTypesFromChildren();
 	if (mode == StatisticsPropagationMode::FULL &&
-	    !optimizer.OptimizerDisabled(OptimizerType::COMPRESSED_MATERIALIZATION)) {
+	    !optimizer->OptimizerDisabled(OptimizerType::COMPRESSED_MATERIALIZATION)) {
 		// compress data based on statistics for materializing operators
-		CompressedMaterialization compressed_materialization(optimizer, *root, propagation_path, statistics_map);
+		CompressedMaterialization compressed_materialization(*optimizer, **root, propagation_path, statistics_map);
 		compressed_materialization.Compress(node_ptr);
 	}
 
@@ -194,6 +197,9 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalOper
 }
 
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(unique_ptr<LogicalOperator> &node_ptr) {
+	if (!optimizer || !root) {
+		throw InternalException("Tree statistics propagation requires an optimizer and root owner");
+	}
 	auto result = PropagateStatistics(*node_ptr, node_ptr);
 	if (propagation_path.empty() && Settings::Get<DebugVerifyColumnBindingsSetting>(context)) {
 		// Check our bottom-up invariant before the ordinary plan verifier can repair stale types.

@@ -1,5 +1,4 @@
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
-#include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/common/uhugeint.hpp"
@@ -880,8 +879,6 @@ static vector<shared_ptr<BaseStatistics>> DeriveAggregateGroupMetadata(ClientCon
 		budget.RecordMandatoryWork();
 		aggregate.groups.push_back(group->Copy());
 	}
-	node->children.push_back(make_uniq<LogicalEmptyResult>(types, bindings));
-	node->ResolveOperatorTypes();
 	column_binding_map_t<unique_ptr<BaseStatistics>> columns;
 	for (idx_t i = 0; i < bindings.size(); i++) {
 		budget.RecordMandatoryWork();
@@ -894,11 +891,8 @@ static vector<shared_ptr<BaseStatistics>> DeriveAggregateGroupMetadata(ClientCon
 	}
 	auto rows =
 	    input.rows.IsValid() ? make_uniq<NodeStatistics>(input.GetEstimatedRows()) : make_uniq<NodeStatistics>();
-	auto binder = Binder::CreateBinder(context);
-	Optimizer optimizer(*binder, context);
-	StatisticsPropagator propagator(optimizer, node, StatisticsPropagationMode::FULL,
-	                                [&]() { budget.RecordMandatoryWork(); });
-	propagator.PropagateOperatorExpressions(*node, std::move(columns), std::move(rows));
+	StatisticsPropagator propagator(context, [&]() { budget.RecordMandatoryWork(); });
+	propagator.PropagateOperatorExpressions(*node, bindings, types, std::move(columns), std::move(rows));
 	for (idx_t i = 0; i < aggregate.group_stats.size(); i++) {
 		budget.RecordMandatoryWork();
 		auto &metadata = aggregate.group_stats[i];

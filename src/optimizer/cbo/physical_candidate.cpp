@@ -22,7 +22,6 @@
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/execution/aggregate_plan.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
-#include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/execution/window_plan.hpp"
 #include "duckdb/execution/operator/aggregate/physical_window.hpp"
@@ -1252,8 +1251,6 @@ struct NativePhysicalCandidateProvider::State {
 		auto node = snapshot.CopyOperatorWithoutChildren();
 		auto &bindings = snapshot.GetChildOutputBindings()[0];
 		auto &types = snapshot.GetChildOutputTypes()[0];
-		node->children.push_back(make_uniq<LogicalEmptyResult>(types, bindings));
-		node->ResolveOperatorTypes();
 		if (!statistics_enabled) {
 			return node;
 		}
@@ -1280,10 +1277,8 @@ struct NativePhysicalCandidateProvider::State {
 			rows = input.rows.IsValid() ? make_uniq<NodeStatistics>(input.GetEstimatedRows())
 			                            : make_uniq<NodeStatistics>();
 		}
-		auto binder = Binder::CreateBinder(context);
-		Optimizer optimizer(*binder, context);
-		StatisticsPropagator propagator(optimizer, node);
-		propagator.PropagateOperatorExpressions(*node, std::move(columns), std::move(rows));
+		StatisticsPropagator propagator(context, [&]() { work.Step(); });
+		propagator.PropagateOperatorExpressions(*node, bindings, types, std::move(columns), std::move(rows));
 		work.Step();
 		if (GetVersion() != implementation_version || !(statistics.GetVersion() == statistics_version)) {
 			throw InternalException("Stale native aggregate function metadata");
@@ -1452,8 +1447,9 @@ struct NativePhysicalCandidateProvider::State {
 			unique_sets.push_back(std::move(native));
 		}
 		auto child_slots = Slots(child, memo.ResolveGroup(child), work);
-		ColumnBindingResolver resolver;
-		resolver.VisitOperator(*node);
+		ColumnBindingResolver resolver(bindings, snapshot.GetChildOutputTypes()[0]);
+		LogicalOperatorVisitor::EnumerateExpressions(
+		    *node, [&](unique_ptr<Expression> *expr) { resolver.VisitExpression(expr); });
 		work.Step();
 		auto result = CreateNativeWindowPlan(
 		    context, node->Cast<LogicalWindow>(), unique_sets, bindings, input && input->properties.single_source,
