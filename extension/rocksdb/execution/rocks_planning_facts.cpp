@@ -287,6 +287,12 @@ void MeasureRecord(Usage &usage, const PlanningSourceRecord &record) {
 	}
 	usage.Add(record.read_batch_rows.size() * sizeof(uint32_t), record.read_batch_rows.capacity() * sizeof(uint32_t),
 	          record.read_batch_rows.size());
+	if (record.additional_early_columns.size() > MAX_ENTRIES ||
+	    record.additional_early_columns.capacity() > MAX_ALLOCATION / sizeof(uint32_t)) {
+		throw OutOfMemoryException("Planning dependency capacity exceeded");
+	}
+	usage.Add(record.additional_early_columns.size() * sizeof(uint32_t),
+	          record.additional_early_columns.capacity() * sizeof(uint32_t), record.additional_early_columns.size());
 	if (record.columns) {
 		MeasureColumns(usage, *record.columns);
 	}
@@ -343,6 +349,21 @@ void Validate(const PlanningSourceRecord &record, BufferManager &manager) {
 	for (auto rows : record.read_batch_rows) {
 		Require(rows <= previous, "Invalid archived source batch capacity");
 		previous = rows;
+	}
+	Require(record.dependencies_captured || (!record.additional_early_known && record.additional_early_columns.empty()),
+	        "Uncaptured source dependencies contain values");
+	Require(record.additional_early_known || record.additional_early_columns.empty(),
+	        "Unknown source dependencies contain columns");
+	vector<uint32_t> attributes;
+	for (const auto &column : record.table.definition.columns) {
+		attributes.push_back(column.column_id);
+	}
+	std::sort(attributes.begin(), attributes.end());
+	uint32_t previous_column = 0;
+	for (auto column : record.additional_early_columns) {
+		Require(column > previous_column && std::binary_search(attributes.begin(), attributes.end(), column),
+		        "Invalid archived source dependency column");
+		previous_column = column;
 	}
 	Require(record.cardinality_captured || !record.visible_rows, "Uncaptured planning cardinality contains a value");
 	Require(record.columns_captured || !record.columns, "Uncaptured planning columns contain values");
@@ -552,6 +573,47 @@ bool PlanningFactsState::Filtering(idx_t source) const {
 idx_t PlanningFactsState::BatchRows(idx_t source, idx_t columns) const {
 	std::lock_guard<std::mutex> guard(lock);
 	return state->records.at(source).read_batch_rows.at(columns);
+}
+
+void PlanningFactsState::MarkIncomplete() {
+	std::lock_guard<std::mutex> guard(lock);
+	state->complete = false;
+}
+std::optional<vector<uint32_t>> PlanningFactsState::Dependencies(idx_t source, bool known,
+                                                                 const vector<uint32_t> &columns) {
+	std::lock_guard<std::mutex> guard(lock);
+	auto &record = state->records.at(source);
+	if (record.dependencies_captured) {
+		if (known != record.additional_early_known || columns != record.additional_early_columns) {
+			throw InvalidInputException("Archived scan dependency contract differs from prepared query");
+		}
+	} else {
+		if (state->mode == PlanningFactsMode::Archive) {
+			throw InvalidInputException("Missing archived scan dependency request");
+		}
+		try {
+			auto estimate = state->usage;
+			estimate.Add(columns.size() * sizeof(uint32_t), columns.size() * sizeof(uint32_t), columns.size());
+			state->memory.Resize(estimate.allocation);
+			vector<uint32_t> retained(columns);
+			if (retained.capacity() > columns.size()) {
+				estimate.Add(0, (retained.capacity() - columns.size()) * sizeof(uint32_t));
+			}
+			state->memory.Resize(estimate.allocation);
+			record.additional_early_columns = std::move(retained);
+			record.additional_early_known = known;
+			record.dependencies_captured = true;
+			state->usage = estimate;
+		} catch (const std::bad_alloc &) {
+			state->complete = false;
+			return known ? std::optional<vector<uint32_t>>(columns) : std::nullopt;
+		} catch (const OutOfMemoryException &) {
+			state->complete = false;
+			return known ? std::optional<vector<uint32_t>>(columns) : std::nullopt;
+		}
+	}
+	return record.additional_early_known ? std::optional<vector<uint32_t>>(record.additional_early_columns)
+	                                     : std::nullopt;
 }
 
 std::optional<idx_t> PlanningFactsState::Rows(idx_t source, const std::function<std::optional<idx_t>()> &observe) {

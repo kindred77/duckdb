@@ -1,3 +1,4 @@
+#include "../execution/rocks_planning_facts.hpp"
 #include "duckdb/rocksdb/rocks_transaction.hpp"
 #include "duckdb/rocksdb/rocks_transaction_manager.hpp"
 #include "duckdb/rocksdb/rocks_statement.hpp"
@@ -300,6 +301,11 @@ void RegisterRocksStatementPlanning(DBConfig &config) {
 	PlannerExtension planning;
 	planning.pre_bind_function = [](PlannerExtensionInput &input, SQLStatement &statement) {
 		AdmitStatementWrites(input.context, statement);
+	};
+	planning.post_bind_function = [](PlannerExtensionInput &input, BoundStatement &statement) {
+		if (statement.plan) {
+			PrepareRocksPlanningDependencies(input.context, *statement.plan);
+		}
 	};
 	PlannerExtension::Register(config, std::move(planning));
 }

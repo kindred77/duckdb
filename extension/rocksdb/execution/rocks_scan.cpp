@@ -1,6 +1,14 @@
 #include "duckdb/rocksdb/rocks_catalog.hpp"
 #include "rocks_scan_work.hpp"
 #include "rocks_planning_facts.hpp"
+#include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
+#include "duckdb/planner/operator/logical_limit.hpp"
+#include "duckdb/planner/operator/logical_order.hpp"
+#include "duckdb/planner/operator/logical_top_n.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
+#include <map>
+#include <set>
 #include "rocks_scan_predicate.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
@@ -89,6 +97,16 @@ struct CompiledStoragePredicates {
 	vector<ColumnPredicate> values;
 };
 
+struct BoundScanDependencies {
+	BoundScanDependencies(BufferManager &manager, bool known, vector<uint32_t> columns)
+	    : reservation(manager, sizeof(*this) + columns.capacity() * sizeof(uint32_t) + 128), known(known),
+	      columns(std::move(columns)) {
+	}
+	StorageReservation reservation;
+	bool known;
+	vector<uint32_t> columns;
+};
+
 struct BoundScanStatistics {
 	explicit BoundScanStatistics(BufferManager &manager) : reservation(manager, sizeof(*this) + 128) {
 	}
@@ -96,6 +114,8 @@ struct BoundScanStatistics {
 	std::mutex lock;
 	shared_ptr<PlanningFactsState> facts;
 	std::optional<idx_t> facts_source;
+	bool dependencies_prepared = false;
+	shared_ptr<const BoundScanDependencies> dependencies;
 	bool captured = false;
 	std::optional<idx_t> visible_rows;
 	bool columns_captured = false;
@@ -146,6 +166,31 @@ struct RocksScanBind final : public FunctionData {
 	const shared_ptr<const FrozenScanFilters> native_filters;
 };
 
+bool IsRocksPlanningSource(const LogicalGet &get) {
+	if (!get.bind_data || !get.function.get_table_entry) {
+		return false;
+	}
+	auto entry = get.function.get_table_entry(get.bind_data.get());
+	return entry && entry->ParentCatalog().GetCatalogType() == "rocksdb";
+}
+
+void InvalidateRocksPlanningDependencies(LogicalOperator &root, idx_t depth = 0) {
+	if (depth >= 1000) {
+		throw OutOfMemoryException("Rocks dependency invalidation depth exceeded");
+	}
+	if (root.type == LogicalOperatorType::LOGICAL_GET) {
+		auto &get = root.Cast<LogicalGet>();
+		if (IsRocksPlanningSource(get)) {
+			auto &statistics = *get.bind_data->Cast<RocksScanBind>().statistics;
+			statistics.dependencies_prepared = true;
+			statistics.dependencies.reset();
+		}
+	}
+	for (auto &child : root.children) {
+		InvalidateRocksPlanningDependencies(*child, depth + 1);
+	}
+}
+
 bool StagedSourceInputsValid(const LogicalGet &get, const RocksScanBind &binding) {
 	if (!get.parameters.empty() || !get.named_parameters.empty()) {
 		return false;
@@ -179,8 +224,9 @@ struct StagedSourcePlan final : public TableScanPlan {
 	                  sizeof(*this) + 1024 + (get.GetColumnIds().size() + get.returned_types.size()) * 1024),
 	      function(get.function), original(get.bind_data->Copy()), columns(get.GetColumnIds()),
 	      projection(get.projection_ids), types(get.returned_types), batch_rows(batch_rows),
-	      predicate(std::move(predicate)), filters(make_shared_ptr<FrozenScanFilters>(context, get, bytes)),
-	      derived(std::move(derived)) {
+	      dependencies_prepared(get.bind_data->Cast<RocksScanBind>().statistics->dependencies_prepared),
+	      dependencies(get.bind_data->Cast<RocksScanBind>().statistics->dependencies), predicate(std::move(predicate)),
+	      filters(make_shared_ptr<FrozenScanFilters>(context, get, bytes)), derived(std::move(derived)) {
 	}
 
 	void Bind(ClientContext &context, LogicalOperator &op) const override {
@@ -189,7 +235,23 @@ struct StagedSourcePlan final : public TableScanPlan {
 		}
 		auto &get = op.Cast<LogicalGet>();
 		context.InterruptCheck();
-		const auto &binding = original->Cast<RocksScanBind>();
+		if (!get.bind_data || !(function == get.function)) {
+			throw InvalidInputException("Staged Rocks source differs from its frozen plan");
+		}
+		const auto &binding = get.bind_data->Cast<RocksScanBind>();
+		const auto &current_dependencies = binding.statistics->dependencies;
+		if (dependencies_prepared != binding.statistics->dependencies_prepared ||
+		    bool(dependencies) != bool(current_dependencies) ||
+		    (dependencies && (dependencies->known != current_dependencies->known ||
+		                      dependencies->columns != current_dependencies->columns))) {
+			throw InvalidInputException("Staged Rocks source dependency proof differs from its frozen plan");
+		}
+		auto active_facts = PlanningFactsState::Current(context);
+		if (active_facts && active_facts->Mode() != PlanningFactsMode::Live &&
+		    binding.statistics->facts != active_facts) {
+			throw InvalidInputException("Staged source binding bypassed its active planning facts scope");
+		}
+
 		if (!(function == get.function) || !get.bind_data || !original->Equals(*get.bind_data) ||
 		    columns != get.GetColumnIds() || projection != get.projection_ids || types != get.returned_types ||
 		    !StagedSourceInputsValid(get, binding) || get.dynamic_filters ||
@@ -223,6 +285,8 @@ struct StagedSourcePlan final : public TableScanPlan {
 	vector<ProjectionIndex> projection;
 	vector<LogicalType> types;
 	idx_t batch_rows;
+	bool dependencies_prepared;
+	shared_ptr<const BoundScanDependencies> dependencies;
 	shared_ptr<const FrozenScanPredicate> predicate;
 	shared_ptr<const FrozenScanFilters> filters;
 	shared_ptr<const CompiledStoragePredicates> derived;
@@ -256,6 +320,17 @@ shared_ptr<const TableScanPlan> PlanStagedSource(ClientContext &context, const L
 		StorageReservation preparation(BufferManager::GetBufferManager(*context.db),
 		                               (get.GetColumnIds().size() + get.returned_types.size()) * sizeof(uint32_t) * 4 +
 		                                   1024);
+		if (binding.statistics->facts_source && !binding.statistics->dependencies_prepared) {
+			if (binding.statistics->facts->Mode() == PlanningFactsMode::Archive) {
+				throw InvalidInputException("Missing archived scan dependency preparation");
+			}
+			binding.statistics->facts->MarkIncomplete();
+			return nullptr;
+		}
+		if (binding.statistics->dependencies_prepared &&
+		    (!binding.statistics->dependencies || !binding.statistics->dependencies->known)) {
+			return nullptr;
+		}
 		StagedScanWork request;
 		vector<uint32_t> all;
 		for (const auto &column : get.GetColumnIds()) {
@@ -327,6 +402,14 @@ shared_ptr<const TableScanPlan> PlanStagedSource(ClientContext &context, const L
 				}
 			}
 		}
+		if (binding.statistics->dependencies) {
+			for (auto id : binding.statistics->dependencies->columns) {
+				if (std::find(all.begin(), all.end(), id) == all.end()) {
+					return nullptr;
+				}
+				request.early_columns.push_back(id);
+			}
+		}
 		std::sort(all.begin(), all.end());
 		all.erase(std::unique(all.begin(), all.end()), all.end());
 		request.batch_rows =
@@ -352,6 +435,11 @@ shared_ptr<const TableScanPlan> PlanStagedSource(ClientContext &context, const L
 			predicates = &derived->values;
 		} else if (binding.storage_predicates) {
 			predicates = &binding.storage_predicates->values;
+		}
+
+		if (binding.statistics->dependencies && !binding.statistics->dependencies->columns.empty() &&
+		    binding.storage_filtering && predicates && !predicates->empty()) {
+			return nullptr;
 		}
 
 		auto work =
@@ -1380,6 +1468,222 @@ void GetMetrics(TableFunctionGetMetricsInput &input) {
 	input.operator_metrics.SetCounterSnapshot(state.metrics_source, counters);
 }
 } // namespace
+
+void PrepareRocksPlanningDependencies(ClientContext &context, LogicalOperator &root) {
+	auto facts = PlanningFactsState::Current(context);
+	struct Source {
+		LogicalGet *get;
+		bool qualified = false, known = true;
+		vector<uint32_t> columns;
+	};
+	vector<Source> sources;
+	try {
+		StorageReservation scratch(BufferManager::GetBufferManager(*context.db), 4096);
+		idx_t units = 16;
+		auto charge = [&](idx_t amount = 1) {
+			if (amount > 65536 - units) {
+				throw OutOfMemoryException("Rocks query dependency capacity exceeded");
+			}
+			units += amount;
+			scratch.Resize(units * 256);
+			context.InterruptCheck();
+		};
+		std::map<idx_t, LogicalOperator *> producers;
+		std::set<idx_t> visited;
+		vector<pair<LogicalOperator *, idx_t>> pending {{&root, 0}};
+		vector<pair<LogicalOperator *, const Expression *>> orders;
+		while (!pending.empty()) {
+			auto item = pending.back();
+			pending.pop_back();
+			charge();
+			if (item.second >= 1000) {
+				throw OutOfMemoryException("Rocks query dependency depth exceeded");
+			}
+			auto &node = *item.first;
+			if (node.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+				auto &cte = node.Cast<LogicalMaterializedCTE>();
+				producers.emplace(cte.table_index.index, cte.children[0].get());
+				pending.emplace_back(cte.children[1].get(), item.second + 1);
+				continue;
+			}
+			if (node.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+				const auto &ref = node.Cast<LogicalCTERef>();
+				auto found = producers.find(ref.cte_index.index);
+				if (found != producers.end() && visited.insert(ref.cte_index.index).second) {
+					pending.emplace_back(found->second, item.second + 1);
+				}
+			}
+			if (node.type == LogicalOperatorType::LOGICAL_GET) {
+				auto &get = node.Cast<LogicalGet>();
+				if (IsRocksPlanningSource(get)) {
+					if (facts && facts->Mode() != PlanningFactsMode::Live &&
+					    get.bind_data->Cast<RocksScanBind>().statistics->facts != facts) {
+						throw InvalidInputException("Rocks source binding bypassed its active planning facts scope");
+					}
+					get.bind_data->Cast<RocksScanBind>().statistics->dependencies_prepared = true;
+					sources.push_back({&get});
+				}
+			}
+			if (node.type == LogicalOperatorType::LOGICAL_LIMIT &&
+			    node.Cast<LogicalLimit>().limit_val.Type() != LimitNodeType::UNSET && node.children.size() == 1) {
+				auto input = node.children[0].get();
+				while (input->type == LogicalOperatorType::LOGICAL_PROJECTION && input->children.size() == 1) {
+					input = input->children[0].get();
+					charge();
+				}
+				if (input->type == LogicalOperatorType::LOGICAL_ORDER_BY && input->children.size() == 1) {
+					for (const auto &order : input->Cast<LogicalOrder>().orders) {
+						charge();
+						orders.emplace_back(input->children[0].get(), order.expression.get());
+					}
+				}
+			}
+			if (node.type == LogicalOperatorType::LOGICAL_TOP_N && node.children.size() == 1) {
+				for (const auto &order : node.Cast<LogicalTopN>().orders) {
+					charge();
+					orders.emplace_back(node.children[0].get(), order.expression.get());
+				}
+			}
+			for (auto &child : node.children) {
+				pending.emplace_back(child.get(), item.second + 1);
+			}
+		}
+		if (sources.empty()) {
+			return;
+		}
+		auto same_source = [&](LogicalGet &left, LogicalGet &right) {
+			if (!IsRocksPlanningSource(right)) {
+				return false;
+			}
+			const auto &a = left.bind_data->Cast<RocksScanBind>(), &b = right.bind_data->Cast<RocksScanBind>();
+			return a.entry->oid == b.entry->oid && a.entry->Owner().GetOid() == b.entry->Owner().GetOid() &&
+			       a.view == b.view;
+		};
+		if (!orders.empty()) {
+			for (auto &source : sources) {
+				vector<JoinFilterPushdownColumn> probes;
+				for (auto binding : source.get->GetColumnBindings()) {
+					charge();
+					JoinFilterPushdownColumn column;
+					column.probe_column_index = binding;
+					probes.push_back(std::move(column));
+				}
+				vector<PushdownFilterTarget> targets;
+				JoinFilterPushdownOptimizer::GetPushdownFilterTargets(*source.get, probes, targets);
+				source.qualified = !targets.empty();
+			}
+		}
+		for (const auto &order : orders) {
+			vector<pair<LogicalGet *, uint32_t>> resolved;
+			bool known = order.second->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
+			if (known) {
+				vector<JoinFilterPushdownColumn> columns;
+				JoinFilterPushdownColumn column;
+				column.probe_column_index = order.second->Cast<BoundColumnRefExpression>().Binding();
+				columns.push_back(std::move(column));
+				std::function<bool(LogicalOperator &, const vector<JoinFilterPushdownColumn> &, idx_t)> resolve;
+				resolve = [&](LogicalOperator &input, const vector<JoinFilterPushdownColumn> &refs, idx_t depth) {
+					charge(refs.size() + 1);
+					if (depth >= 1000) {
+						return false;
+					}
+					bool complete = true;
+					vector<PushdownFilterTarget> targets;
+					JoinFilterPushdownOptimizer::GetPushdownFilterTargets(input, refs, targets);
+					for (auto &target : targets) {
+						for (const auto &value : target.columns) {
+							if (value.mode != JoinFilterPushdownMode::RECONSTRUCT_EXPRESSION ||
+							    (value.input_expression &&
+							     value.input_expression->GetExpressionClass() != ExpressionClass::BOUND_REF)) {
+								complete = false;
+								continue;
+							}
+							const auto &id = target.get.GetColumnIndex(value.probe_column_index);
+							if (id.HasChildren() || id.GetPrimaryIndex() >= COLUMN_IDENTIFIER_ROW_ID) {
+								complete = false;
+								continue;
+							}
+							resolved.emplace_back(&target.get, uint32_t(id.GetPrimaryIndex() + 1));
+						}
+					}
+					reference_map_t<LogicalCTERef, vector<JoinFilterPushdownColumn>> ctes;
+					JoinFilterPushdownOptimizer::GetCTEFilterTargets(input, refs, ctes);
+					for (auto &entry : ctes) {
+						auto &ref = entry.first.get();
+						auto producer = producers.find(ref.cte_index.index);
+						if (ref.is_recurring || producer == producers.end()) {
+							complete = false;
+							continue;
+						}
+						auto bindings = producer->second->GetColumnBindings();
+						for (auto &value : entry.second) {
+							const auto slot = value.probe_column_index.column_index.GetIndex();
+							if (slot >= bindings.size() ||
+							    (value.input_expression &&
+							     value.input_expression->GetExpressionClass() != ExpressionClass::BOUND_REF)) {
+								complete = false;
+								continue;
+							}
+							vector<JoinFilterPushdownColumn> mapped;
+							auto copy = value.Copy();
+							copy.probe_column_index = bindings[slot];
+							mapped.push_back(std::move(copy));
+							complete = resolve(*producer->second, mapped, depth + 1) && complete;
+						}
+					}
+					return complete;
+				};
+				known = resolve(*order.first, columns, 0) && !resolved.empty();
+			}
+			for (auto &source : sources) {
+				if (!source.qualified) {
+					continue;
+				}
+				bool matched = false;
+				for (const auto &target : resolved) {
+					if (same_source(*source.get, *target.first)) {
+						source.columns.push_back(target.second);
+						matched = true;
+						charge();
+					}
+				}
+				source.known = source.known && known && matched;
+			}
+		}
+		for (auto &source : sources) {
+			auto &binding = source.get->bind_data->Cast<RocksScanBind>();
+			if (!source.known) {
+				source.columns.clear();
+			}
+			std::sort(source.columns.begin(), source.columns.end());
+			source.columns.erase(std::unique(source.columns.begin(), source.columns.end()), source.columns.end());
+			if (binding.statistics->facts_source) {
+				auto retained = binding.statistics->facts->Dependencies(*binding.statistics->facts_source, source.known,
+				                                                        source.columns);
+				source.known = retained.has_value();
+				source.columns = retained ? std::move(*retained) : vector<uint32_t>();
+			}
+			binding.statistics->dependencies = make_shared_ptr<BoundScanDependencies>(
+			    BufferManager::GetBufferManager(*context.db), source.known, std::move(source.columns));
+		}
+	} catch (const std::bad_alloc &) {
+		if (facts && facts->Mode() == PlanningFactsMode::Archive) {
+			throw;
+		}
+		if (facts) {
+			facts->MarkIncomplete();
+		}
+		InvalidateRocksPlanningDependencies(root);
+	} catch (const OutOfMemoryException &) {
+		if (facts && facts->Mode() == PlanningFactsMode::Archive) {
+			throw;
+		}
+		if (facts) {
+			facts->MarkIncomplete();
+		}
+		InvalidateRocksPlanningDependencies(root);
+	}
+}
 
 TableFunction RocksTableEntry::GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data) {
 	return GetScanFunction(context, bind_data, ScanReadMode::Full);
