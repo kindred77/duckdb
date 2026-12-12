@@ -12,4 +12,4 @@
 
 下一优先项的[探索生命周期源码核对](gporca_alignment_a6_exploration_lifecycle_audit.md)已完成：本地参考有显式晚到绑定收尾，当前全局版本重探索与其不同；实现与候选完整性验证仍待完成。必须同时保留 MEMO_VERSION 与动态 Promise 的全局重试语义、别名合并/父依赖传播及陈旧孩子闭包保护。其余全族/规则/入口、穷举/产品/资源和实际成本校准、完整提交树构建及最终整体审查继续按主计划推进。
 
-远程随后更新至 `0e4ba13452d`，已无冲突合并。公共文件系统虚方法和磁盘信息结构发生 ABI 变化，触发382步重建，当前按既定单并发/温控保护执行。**合并后的运行产物与测试尚未验收**，此前结果只对应记录的合并前纪元；重建完成前不运行旧二进制。进度与后续结果见[集成追踪](acceptance/artifacts/alignment/a6_input_coordinates_remote_integration_v1/status.json)。
+远程 `0e4ba13452d` 已无冲突合并，公共文件系统 ABI 变化后的382步单并发重建成功，温控未触发。合并后文件系统72项、定向45项、七份公共SQL默认及五配置全部通过；完整CBO749通过/1个原Q16预算失败/0跳过，191秒。DISTINCT仍为22通过/1个原431断言失败，AVG仍为原38断言失败；失败文件后续语句不冒称覆盖。源码20536项、运行输入10项稳定，原290份工作保持。该纪元不涵盖后来新增的远程存储测试，也不证明本地RocksDB平台门；完整A5/A6仍开放。详见[集成结果与原始日志](acceptance/artifacts/alignment/a6_input_coordinates_remote_integration_v1/status.json)。
