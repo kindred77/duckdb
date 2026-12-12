@@ -1,4 +1,6 @@
 #include "storage_test_helpers.hpp"
+#include "bitmap_merge_test_helpers.hpp"
+#include "../../extension/rocksdb/storage/bitmap_codec.h"
 #include "bound_file_system.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "test_exception_matcher.hpp"
@@ -3650,4 +3652,161 @@ TEST_CASE("Discarded Base process checkpoints preserve original receipt and atom
 		REQUIRE_FALSE(plain.FileExists(plain.JoinPath(directory, locator)));
 		REQUIRE_FALSE(domain.NeedsRecovery());
 	}
+}
+
+TEST_CASE("Automatic Base publication recovers from a real shared WBM stall behind bitmap flush",
+          "[rocks_base_wbm_progress]") {
+	using namespace migration;
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB host(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &fs = FileSystem::GetFileSystem(*host.instance);
+	auto fault = std::make_shared<WalFault>();
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	REQUIRE(native->SetEnvironmentBeforeOpen(Environment(fault).env).ok());
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions storage;
+	storage.rowgroup_max_rows = 1;
+	const auto root = TestCreatePath("base-shared-wbm-progress");
+	auto domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, storage, backend);
+	const auto table = Seed(*domain);
+	for (int64_t key : {0, 1}) {
+		auto insert = domain->Begin();
+		insert->BeginStatement();
+		DataChunk row;
+		Rows(row, manager.GetBufferAllocator(), {{key, key * 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, row, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		if (key == 0) {
+			FlushBase(*domain, table);
+		}
+	}
+	auto old = domain->CaptureSnapshot();
+	const auto location = old->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location;
+	const auto pending = native->pending_node_bytes();
+	REQUIRE(pending > 0);
+	auto observed = std::make_shared<ObservedBitmapMerge>(native);
+	rocksdb::Options options;
+	native->ConfigureDatabase(options);
+	native->ConfigureColumnFamily(options);
+	options.merge_operator = observed;
+	options.create_if_missing = true;
+	std::unique_ptr<rocksdb::DB> bitmap_db;
+	REQUIRE(rocksdb::DB::Open(options, TestCreatePath("base-shared-wbm-bitmap"), &bitmap_db).ok());
+	DeleteBitmap bitmap(7, 65536);
+	const std::array<uint32_t, 2> deleted {1, 3};
+	REQUIRE(bitmap.AddDeleted(deleted).ok());
+	const auto key = codec::DeleteBitmapKey(7);
+	const auto encoded = codec::EncodeDeleteBitmap(bitmap);
+	REQUIRE(bitmap_db->Merge({}, key, encoded).ok());
+	REQUIRE(bitmap_db->Merge({}, key, encoded).ok());
+	REQUIRE(bitmap_db->Put({}, "payload", std::string(1ULL << 20, 'x')).ok());
+	auto lane = native->TryAcquireMerge();
+	REQUIRE(lane);
+	auto wbm = native->write_buffer_manager();
+	const auto original_limit = wbm->buffer_size();
+	std::thread flush;
+	std::atomic<bool> flushed {false};
+	rocksdb::Status flush_result;
+	std::shared_ptr<BaseMaintenance> runtime;
+	std::unique_ptr<BaseMaintenanceRegistration> registration;
+	struct Finish {
+		std::function<void()> release;
+		~Finish() {
+			release();
+		}
+	} finish {[&] {
+		fault->mode.store(FaultMode::NONE);
+		fault->Release();
+		lane.reset();
+		wbm->SetBufferSize(original_limit);
+		if (flush.joinable()) {
+			flush.join();
+		}
+		registration.reset();
+		runtime.reset();
+	}};
+	auto wait = [](const std::function<bool()> &ready) {
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+		while (!ready() && std::chrono::steady_clock::now() < deadline) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		return ready();
+	};
+	observed->entered.store(false);
+	flush = std::thread([&] {
+		flush_result = bitmap_db->Flush(rocksdb::FlushOptions {});
+		flushed.store(true);
+	});
+	const bool bitmap_waiting = wait([&] { return observed->entered.load(); }) && !flushed.load();
+	fault->mode.store(FaultMode::PAUSE_AFTER_DURABLE_SYNC);
+	runtime = std::make_shared<BaseMaintenance>(*host.instance, native);
+	registration = runtime->Register(domain);
+	bool paused = false;
+	{
+		std::unique_lock<std::mutex> guard(fault->pause_mutex);
+		paused = fault->pause_changed.wait_for(guard, std::chrono::seconds(8), [&] { return fault->paused; });
+	}
+	const auto pressured_limit = MaxValue<uint64_t>(1, wbm->memory_usage() / 2);
+	if (paused) {
+		wbm->SetBufferSize(pressured_limit);
+	}
+	fault->mode.store(FaultMode::NONE);
+	fault->Release();
+	const bool stalled = paused && wait([&] { return wbm->IsStallActive(); });
+	bool retained_write = stalled, retained_pending = stalled;
+	for (idx_t observation = 0; observation < 3 && stalled; ++observation) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(25));
+		retained_write = retained_write && wbm->IsStallActive() && native->stats().write_headroom_in_use_bytes > 0;
+		retained_pending = retained_pending && native->pending_node_bytes() == pending && !flushed.load();
+	}
+	const auto held = native->stats().active_merges;
+	lane.reset();
+	const bool progressed = wait([&] { return flushed.load() && native->pending_node_bytes() == 0; });
+	const bool kept_pressure = wbm->buffer_size() == pressured_limit;
+	finish.release();
+	REQUIRE(bitmap_waiting);
+	REQUIRE(paused);
+	REQUIRE(stalled);
+	REQUIRE(retained_write);
+	REQUIRE(retained_pending);
+	REQUIRE(held == 1);
+	REQUIRE(progressed);
+	REQUIRE(kept_pressure);
+	REQUIRE(flush_result.ok());
+	std::string value;
+	REQUIRE(bitmap_db->Get({}, key, &value).ok());
+	const auto decoded = codec::DecodeDeleteBitmap(value, 7, 65536);
+	REQUIRE(decoded.ok());
+	REQUIRE(decoded.value().cardinality() == 2);
+	auto current = domain->CaptureSnapshot();
+	REQUIRE(current->BaseFiles(table, 1, location.row_group_id).size() == 1);
+	REQUIRE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location == location);
+	REQUIRE(current->Read(table, 1, location.row_group_id, location.ordinal, 1, BOTH)
+	            .data.GetValue(1, 0)
+	            .GetValue<int64_t>() == 10);
+	REQUIRE(old->BaseFiles(table, 1, location.row_group_id).empty());
+	REQUIRE(
+	    old->Read(table, 1, location.row_group_id, location.ordinal, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() ==
+	    10);
+	REQUIRE_FALSE(domain->NeedsRecovery());
+	current.reset();
+	old.reset();
+	domain.reset();
+	{
+		StorageDomain reopened(fs, manager, root, 1, storage, backend);
+		auto view = reopened.CaptureSnapshot();
+		REQUIRE(view->GetPendingBaseBytes() == 0);
+		REQUIRE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location == location);
+		REQUIRE(view->Read(table, 1, location.row_group_id, location.ordinal, 1, BOTH)
+		            .data.GetValue(1, 0)
+		            .GetValue<int64_t>() == 10);
+	}
+	REQUIRE(native->stats().active_merges == 0);
+	REQUIRE(native->stats().active_iterators == 0);
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
 }
