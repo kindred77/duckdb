@@ -1,0 +1,59 @@
+{
+  "date": "2026-12-12",
+  "head": "2821c1c79fd2773646e2595c462094c8928bcc15",
+  "status": "Design audit found column-fold physical Base layout conflicts with approved no-cross-file RG invariant; proposed correction awaits user confirmation",
+  "source_sha256": {
+    "extension/rocksdb/storage/storage_data.cpp": "5c2992394a9afbed97fc52de5dcd95b6c5d48b130175596679ae6f97d595c1d0",
+    "test/rocksdb/test_delta_transaction.cpp": "3295d87f17d5ce0b4a6e6c49794a23cb1f19ae1b41fad7984dfcd1bfb1e64717",
+    "extension/rocksdb/storage/base_maintenance.cpp": "eead8c7170eef6c7c9def6eaf56c1ced4b2ced438298ed0181bffba042326570",
+    "dev_docs/yihudb_migration/storage_base_compaction.md": "5bdc25a4a316472852e34ef28d264c35348ffc104c768b55cac925e399fcf51d"
+  },
+  "facts": [
+    "write_fold creates a new one-column physical Base for every touched logical page",
+    "Original PK and untouched-column physical file remains referenced by same RG",
+    "Existing passing tests explicitly require two files after fold; relocation subsequently canonicalizes to one",
+    "Original fold identity is preserved, but approved new RG file invariant is not satisfied"
+  ],
+  "runtime_evidence_reused": "storage_combined_checkpoint.json: relevant existing fold tests were among 390 original passes; production and these test bodies unchanged since that epoch",
+  "tests_or_builds_repeated": false,
+  "production_changed": false,
+  "proposal": "Retain original fold logical identity while physically repacking full RG into one immutable Base; extra untouched-column IO requires user decision",
+  "not_authorized": [
+    "Unconditionally change column fold to new-RG row rewrite",
+    "Allow cross-file RG exception",
+    "Introduce a new RocksDB folded-Base tier or silently expand budgets"
+  ],
+  "healthy_l1_gap": {
+    "facts": [
+      "RunFiles calls only fragmented-file relocation; healthy files have dead_bytes=0 and are skipped",
+      "RunL0 only scans L0",
+      "Independent fold/rewrite tasks create L1 outputs that may be smaller than target; no automatic healthy-L1 aggregation consumer exists"
+    ],
+    "proposal": "At least two same-table/tablet healthy L1 files individually below existing L1 target; aggregate once physical total reaches that target, preserve logical identity and original task budgets; no new age/count trigger",
+    "status": "Await user confirmation; no production change"
+  },
+  "requirement_audit": [
+    {
+      "item": "2 RG defaults",
+      "state": "Implemented and Windows validated; no-repeat default verification",
+      "remaining": "No-cross-file physical invariant still fails in separate fold path"
+    },
+    {
+      "item": "3 automatic Delta/bitmap",
+      "state": "Bounded discovery and original selection implemented, functional/recovery evidence exists",
+      "remaining": "Column fold emits partial-column files; decision required before physical correction"
+    },
+    {
+      "item": "4 memory/pending hard admission",
+      "state": "Implemented with targeted and multi-domain sustained/combined process evidence",
+      "remaining": "Soft foreground delay deferred by user; scale claims retain limits"
+    },
+    {
+      "item": "5 disk/optional file count",
+      "state": "Actual-volume disk admission implemented",
+      "remaining": "Optional file count consumer absent pending count scope; healthy L1 aggregation also absent pending new trigger decision"
+    }
+  ],
+  "new_decisions_requested_once": true,
+  "current_implementation_changes": false
+}

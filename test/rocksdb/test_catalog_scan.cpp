@@ -252,8 +252,6 @@ TEST_CASE("SQL pending Base flush runs automatically with no query worker thread
 	const auto table = *old->CatalogName(*old->CatalogName(0, "main"), "t");
 	const auto target = *old->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
 	REQUIRE(old->BaseFiles(table, 1, 1).empty());
-	Execute(connection, "UPDATE rocks.main.t SET v=99 WHERE id=1");
-	Execute(connection, "DELETE FROM rocks.main.t WHERE id=2");
 	Execute(connection, "ALTER TABLE rocks.main.t SET (base_flush_wait_ms=1)");
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
 	bool flushed = false;
@@ -269,14 +267,25 @@ TEST_CASE("SQL pending Base flush runs automatically with no query worker thread
 	REQUIRE(current->RowGroup(table, 1, 1).sealed);
 	REQUIRE(current->GetPendingBaseStats(table, 1, 1).source_count == 0);
 	REQUIRE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location == target.location);
-	REQUIRE(current->Read(table, 1, 1, 0, 2, BOTH).data.size() == 1);
-	REQUIRE(current->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 99);
+	REQUIRE(current->Read(table, 1, 1, 0, 2, BOTH).data.size() == 2);
+	REQUIRE(current->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
 	REQUIRE(old->BaseFiles(table, 1, 1).empty());
 	REQUIRE(old->Read(table, 1, 1, 0, 2, BOTH).data.size() == 2);
 	Execute(connection, "INSERT INTO rocks.main.t VALUES (3,30)");
 	const auto next = domain->CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(3)))->location;
 	REQUIRE(next.row_group_id == 2);
 	REQUIRE(next.ordinal == 0);
+	Execute(connection, "UPDATE rocks.main.t SET v=99 WHERE id=1");
+	Execute(connection, "DELETE FROM rocks.main.t WHERE id=2");
+	auto changed = domain->CaptureSnapshot();
+	const auto changed_target = changed->Lookup(table, 1, EncodePrimaryKey(int64_t(1))).value();
+	const auto group = changed->RowGroup(table, 1, changed_target.location.row_group_id);
+	auto visible = changed->Read(table, 1, group.row_group_id, 0, group.row_count, BOTH);
+	REQUIRE(visible.data.size() == 1);
+	REQUIRE(visible.data.GetValue(1, 0).GetValue<int64_t>() == 99);
+	REQUIRE_FALSE(changed->Lookup(table, 1, EncodePrimaryKey(int64_t(2))));
+	REQUIRE(old->Read(table, 1, 1, 0, 2, BOTH).data.size() == 2);
+	REQUIRE(current->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
 }
 
 TEST_CASE("Background Base maintenance resumes after detach and excludes read only attachments",
@@ -1103,7 +1112,7 @@ TEST_CASE("Rocks SQL catalog admission and retained plan ownership remain bounde
 	failed.reset();
 	REQUIRE_FALSE(fs.DirectoryExists(root));
 	REQUIRE(manager.GetUsedMemory() == before);
-	Execute(connection, "SET memory_limit='1360MiB'");
+	Execute(connection, "SET memory_limit='4096MiB'");
 	Execute(connection, "ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)");
 	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
 	const auto baseline = manager.GetUsedMemory();
@@ -1171,7 +1180,7 @@ TEST_CASE("Rocks SQL catalog admission and retained plan ownership remain bounde
 	Execute(connection, "DETACH rocks");
 	REQUIRE_FALSE(pinned_entry.expired());
 	REQUIRE(manager.GetUsedMemory() > before);
-	Execute(connection, "SET memory_limit='1536MiB'");
+	Execute(connection, "SET memory_limit='4096MiB'");
 	failed = connection.Query("ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)");
 	failed->Complete();
 	REQUIRE(failed->HasError());

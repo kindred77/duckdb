@@ -1080,6 +1080,31 @@ void VerifyPublicationProcess(FileSystem &fs, BufferManager &manager, const stri
 	const auto transaction = std::stoull(fields[0]), table = std::stoull(fields[1]), record = std::stoull(fields[2]);
 	const auto pending_before = std::stoull(fields[3]), pending_group = std::stoull(fields[4]);
 	const auto output_group = std::stoull(fields[5]);
+	const bool pressure = operation == "pressure";
+	const bool flush = operation == "flush" || pressure;
+	NativeDeltaOptions backend;
+	unique_ptr<StorageDomain> other;
+	TableId other_table = 0;
+	uint64_t other_pending = 0;
+	if (pressure) {
+		const auto extra_lines = StringUtil::Split(ReadWalProcessProof(fs, proof + ".pressure.csv"), '\n');
+		REQUIRE(extra_lines.size() >= 2);
+		const auto extra = StringUtil::Split(extra_lines[1], ',');
+		REQUIRE(extra.size() == 11);
+		other_table = std::stoull(extra[0]);
+		other_pending = std::stoull(extra[2]);
+		migration::NativeResourceOptions limits;
+		limits.pending_node_soft_bytes = 292;
+		limits.pending_node_hard_bytes = 584;
+		limits.pending_node_resume_bytes = 146;
+		backend.native_resources = domain_detail::CreateHostNativeResources(manager, limits);
+		other = make_uniq<StorageDomain>(fs, manager, root + ".other", 2, StorageOptions {}, backend);
+		REQUIRE(other->ResolveCommit(std::stoull(extra[1])).state == CommitState::REJECTED);
+		auto view = other->CaptureSnapshot();
+		REQUIRE(view->GetPendingBaseBytes() == other_pending);
+		REQUIRE(WalProcessValue(*view, other_table, 10) == 100);
+		REQUIRE_FALSE(view->Lookup(other_table, 1, EncodePrimaryKey(int64_t(11))));
+	}
 	const bool reclaim = operation == "reclaim" || operation == "gc";
 	const bool cleanup_installed = reclaim && phase == "after_sync";
 	const bool installed = reclaim || phase == "after_sync";
@@ -1087,7 +1112,7 @@ void VerifyPublicationProcess(FileSystem &fs, BufferManager &manager, const stri
 	idx_t reclaimed = 0;
 	bool orphan_remains = false;
 	{
-		StorageDomain domain(fs, manager, root, 1);
+		StorageDomain domain(fs, manager, root, 1, {}, backend);
 		const auto outcome = domain.ResolveCommit(transaction);
 		REQUIRE(outcome.state == (installed ? CommitState::COMMITTED : CommitState::REJECTED));
 		REQUIRE((outcome.commit_version > 0) == installed);
@@ -1105,7 +1130,7 @@ void VerifyPublicationProcess(FileSystem &fs, BufferManager &manager, const stri
 		if (operation == "mutation") {
 			REQUIRE((pending > pending_before) == installed);
 		} else {
-			REQUIRE(pending == pending_before - (operation == "flush" && installed ? pending_group : 0));
+			REQUIRE(pending == pending_before - (flush && installed ? pending_group : 0));
 		}
 		const auto target = view->Lookup(table, 1, EncodePrimaryKey(int64_t(1))).value();
 		REQUIRE(target.location.row_group_id == ((operation == "rewrite" || reclaim) && installed ? output_group : 1));
@@ -1126,7 +1151,7 @@ void VerifyPublicationProcess(FileSystem &fs, BufferManager &manager, const stri
 			}
 		}
 		std::optional<BaseFileRef> old;
-		if (operation != "flush") {
+		if (!flush) {
 			old = DecodeBaseFileRef(ReadWalProcessProof(fs, proof + ".old.ref"));
 			const auto state = view->GetBaseFileState(*old, 1);
 			REQUIRE(bool(state) == !cleanup_installed);
@@ -1165,6 +1190,53 @@ void VerifyPublicationProcess(FileSystem &fs, BufferManager &manager, const stri
 		REQUIRE_FALSE(orphan_remains);
 		REQUIRE(WalProcessValue(*domain.CaptureSnapshot(), table, 1) == (changed ? 100 : 10));
 		REQUIRE_FALSE(domain.NeedsRecovery());
+		if (pressure) {
+			auto native = backend.native_resources;
+			REQUIRE(native->pending_node_bytes() == pending + other_pending);
+			auto drain = domain.Begin();
+			drain->BeginStatement();
+			CompactionOptions drain_limits;
+			drain_limits.max_groups = 64;
+			drain->StageBaseFlush(table, 1, drain_limits, true);
+			drain->FinishStatement();
+			REQUIRE(Commit(*drain).state == CommitState::COMMITTED);
+			drain.reset();
+			REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes() == 0);
+			REQUIRE(native->pending_node_bytes() == other_pending);
+			auto retry = other->Begin();
+			retry->BeginStatement();
+			DataChunk row;
+			Rows(row, manager.GetBufferAllocator(), {{11, 110}});
+			retry->Stage(other_table, 1, MutationKind::INSERT, row, BOTH);
+			retry->FinishStatement();
+			REQUIRE(Commit(*retry).state == CommitState::COMMITTED);
+			retry.reset();
+			REQUIRE(WalProcessValue(*other->CaptureSnapshot(), other_table, 11) == 110);
+			REQUIRE(other->CaptureSnapshot()->GetPendingBaseBytes() == other_pending * 2);
+			REQUIRE(native->pending_node_bytes() == other_pending * 2);
+			auto current = domain.CaptureSnapshot();
+			REQUIRE(WalProcessValue(*current, table, 1) == 100);
+			REQUIRE(WalProcessValue(*current, table, 3) == 30);
+			REQUIRE_FALSE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(2))));
+			REQUIRE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location.row_group_id == 1);
+			string paths;
+			auto files = current->OpenBaseFileScan();
+			while (const auto file = files->Next()) {
+				REQUIRE(file->references > 0);
+				paths += file->reference.relative_locator + "\n";
+			}
+			WriteWalProcessProof(fs, proof + ".live.paths", paths);
+			WriteWalProcessProof(fs, proof + ".pressure.verified.csv",
+			                     "other_receipt,first_pending,other_pending,node_pending,retry_receipt\nREJECTED,0," +
+			                         std::to_string(other_pending * 2) + "," +
+			                         std::to_string(native->pending_node_bytes()) + ",COMMITTED\n");
+		}
+	}
+	if (pressure) {
+		other.reset();
+		REQUIRE(backend.native_resources->pending_node_bytes() == 0);
+		REQUIRE(backend.native_resources->stats().active_iterators == 0);
+		REQUIRE(backend.native_resources->stats().write_headroom_in_use_bytes == 0);
 	}
 	WriteWalProcessProof(fs, verified,
 	                     string("status,receipt,pending_bytes,reclaimed,orphan_remains\nverified,") +
@@ -1315,6 +1387,225 @@ TEST_CASE("Rocks WAL process checkpoints preserve atomic recovery", "[rocks_wal_
 		REQUIRE(outcome.state == CommitState::COMMITTED);
 		REQUIRE(WalProcessValue(*domain.CaptureSnapshot(), initial.table, 1) == 100);
 		REQUIRE_FALSE(domain.NeedsRecovery());
+	}
+}
+
+TEST_CASE("Cross domain hard wait survives maintenance publication process checkpoints",
+          "[rocks_pressure_process_checkpoint][rocks_wal_fault]") {
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB host(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &fs = FileSystem::GetFileSystem(*host.instance);
+	const auto action = FileSystem::GetEnvVariable("DUCKDB_ROCKS_WAL_PROCESS_ACTION");
+	const auto phase = FileSystem::GetEnvVariable("DUCKDB_ROCKS_WAL_PROCESS_PHASE");
+	const auto root = FileSystem::GetEnvVariable("DUCKDB_ROCKS_WAL_PROCESS_ROOT");
+	const auto proof = FileSystem::GetEnvVariable("DUCKDB_ROCKS_WAL_PROCESS_PROOF");
+	const auto verified = FileSystem::GetEnvVariable("DUCKDB_ROCKS_WAL_PROCESS_VERIFIED");
+	if (!action.empty()) {
+		REQUIRE(FileSystem::GetEnvVariable("DUCKDB_ROCKS_WAL_PROCESS_OPERATION") == "pressure");
+		REQUIRE((phase == "before_append" || phase == "after_sync"));
+		REQUIRE_FALSE(root.empty());
+		REQUIRE_FALSE(proof.empty());
+		if (action == "verify") {
+			REQUIRE_FALSE(verified.empty());
+			VerifyPublicationProcess(fs, manager, root, proof, verified, "pressure", phase);
+			return;
+		}
+		REQUIRE(action == "write");
+	} else {
+		REQUIRE(phase.empty());
+		REQUIRE(root.empty());
+		REQUIRE(proof.empty());
+	}
+	const auto phases = action.empty() ? vector<string> {"before_append", "after_sync"} : vector<string> {phase};
+	for (const auto &point_name : phases) {
+		const auto path = action.empty() ? TestCreatePath("pressure-process-" + point_name) : root;
+		REQUIRE_FALSE(fs.DirectoryExists(path));
+		auto fault = std::make_shared<WalFault>();
+		migration::NativeResourceOptions limits;
+		limits.pending_node_soft_bytes = 292;
+		limits.pending_node_hard_bytes = 584;
+		limits.pending_node_resume_bytes = 146;
+		auto native = domain_detail::CreateHostNativeResources(manager, limits);
+		REQUIRE(native->SetEnvironmentBeforeOpen(Environment(fault).env).ok());
+		NativeDeltaOptions backend;
+		backend.native_resources = native;
+		StorageOptions options;
+		options.rowgroup_max_rows = 2;
+		StorageDomain first(fs, manager, path, 1, options, backend);
+		const auto initial = SeedWalProcess(first, manager, "flush");
+		StorageDomain other(fs, manager, path + ".other", 2, options, backend);
+		const auto other_table = Seed(other);
+		{
+			auto seed = other.Begin();
+			seed->BeginStatement();
+			DataChunk row;
+			Rows(row, manager.GetBufferAllocator(), {{10, 100}});
+			seed->Stage(other_table, 1, MutationKind::INSERT, row, BOTH);
+			seed->FinishStatement();
+			REQUIRE(Commit(*seed).state == CommitState::COMMITTED);
+		}
+		auto old = first.CaptureSnapshot(), other_old = other.CaptureSnapshot();
+		const auto other_pending = other_old->GetPendingBaseBytes();
+		const auto node_before = native->pending_node_bytes();
+		REQUIRE(node_before == initial.pending_before + other_pending);
+		auto growing = other.Begin();
+		growing->BeginStatement();
+		DataChunk row;
+		Rows(row, manager.GetBufferAllocator(), {{11, 110}});
+		growing->Stage(other_table, 1, MutationKind::INSERT, row, BOTH);
+		growing->FinishStatement();
+		auto waiting = growing->PrepareCommit();
+		const auto other_transaction = waiting->TransactionId();
+		const auto attempts = other.Metrics().write_attempts;
+		std::stop_source stop;
+		std::mutex mutex;
+		std::condition_variable changed;
+		idx_t checks = 0;
+		bool done = false;
+		std::exception_ptr waiting_error;
+		std::thread writer([&] {
+			try {
+				growing->Commit(*waiting, stop.get_token(), [&] {
+					std::lock_guard<std::mutex> guard(mutex);
+					++checks;
+					changed.notify_all();
+				});
+			} catch (...) {
+				waiting_error = std::current_exception();
+			}
+			std::lock_guard<std::mutex> guard(mutex);
+			done = true;
+			changed.notify_all();
+		});
+		struct JoinWaiting {
+			std::thread &writer;
+			std::stop_source &stop;
+			~JoinWaiting() {
+				stop.request_stop();
+				if (writer.joinable()) {
+					writer.join();
+				}
+			}
+		} join_waiting {writer, stop};
+		{
+			std::unique_lock<std::mutex> guard(mutex);
+			REQUIRE(changed.wait_for(guard, std::chrono::seconds(3), [&] { return done || checks >= 3; }));
+			REQUIRE_FALSE(done);
+		}
+		REQUIRE(native->PendingNodeStalled());
+		REQUIRE(other.Metrics().write_attempts == attempts);
+		auto candidate = first.Begin();
+		candidate->BeginStatement();
+		candidate->StageBaseFlush(initial.table, 1, RowGroupId(1));
+		candidate->FinishStatement();
+		const auto output = candidate->BaseFiles(initial.table, 1, 1).back();
+		auto prepared = candidate->PrepareCommit();
+		const auto transaction = prepared->TransactionId();
+		const auto point =
+		    point_name == "before_append" ? FaultMode::PAUSE_BEFORE_APPEND : FaultMode::PAUSE_AFTER_DURABLE_SYNC;
+		std::atomic<idx_t> checkpoints {0};
+		fault->checkpoint = [&](FaultMode observed) {
+			if (observed != point) {
+				throw InternalException("Unexpected pressure WAL checkpoint");
+			}
+			++checkpoints;
+			idx_t before, paused_checks;
+			{
+				std::unique_lock<std::mutex> guard(mutex);
+				before = checks;
+				if (!changed.wait_for(guard, std::chrono::seconds(3), [&] { return done || checks >= before + 2; }) ||
+				    done) {
+					throw InternalException("Other domain must retain its hard wait across the WAL pause");
+				}
+				paused_checks = checks;
+			}
+			const auto current_attempts = other.Metrics().write_attempts;
+			const auto held = native->stats().write_headroom_in_use_bytes;
+			if (current_attempts != attempts || native->pending_node_bytes() != node_before || !held ||
+			    WalProcessValue(*old, initial.table, 1) != 100 || WalProcessValue(*other_old, other_table, 10) != 100 ||
+			    old->Lookup(initial.table, 1, EncodePrimaryKey(int64_t(1)))->location.row_group_id != 1 ||
+			    old->Lookup(initial.table, 1, EncodePrimaryKey(int64_t(1)))->location.ordinal != 0 ||
+			    old->GetPendingBaseBytes() != initial.pending_before ||
+			    other_old->Lookup(other_table, 1, EncodePrimaryKey(int64_t(11)))) {
+				throw InternalException(
+				    "Pressure checkpoint lost original snapshots, pending charges or write admission");
+			}
+			if (!action.empty()) {
+				WriteWalProcessProof(fs, proof + ".output.ref", EncodeBaseFileRef(output));
+				WriteWalProcessProof(fs, proof + ".output.path", output.relative_locator);
+				WriteWalProcessProof(
+				    fs, proof + ".pressure.csv",
+				    "other_table,other_transaction,other_pending,node_before,node_paused,checks_before,checks_paused,"
+				    "attempts_before,attempts_paused,write_headroom,old_views_valid\n" +
+				        std::to_string(other_table) + "," + std::to_string(other_transaction) + "," +
+				        std::to_string(other_pending) + "," + std::to_string(node_before) + "," +
+				        std::to_string(native->pending_node_bytes()) + "," + std::to_string(before) + "," +
+				        std::to_string(paused_checks) + "," + std::to_string(attempts) + "," +
+				        std::to_string(current_attempts) + "," + std::to_string(held) + ",1\n");
+				WriteWalProcessProof(fs, proof,
+				                     "transaction_id,table_id,catalog_object,pending_before,pending_group,output_group,"
+				                     "phase,operation\n" +
+				                         std::to_string(transaction) + "," + std::to_string(initial.table) + "," +
+				                         std::to_string(initial.record) + "," + std::to_string(initial.pending_before) +
+				                         "," + std::to_string(initial.pending_group) + ",1," + point_name +
+				                         ",pressure\npaused\n");
+			}
+		};
+		fault->mode = point;
+		if (!action.empty()) {
+			candidate->Commit(*prepared);
+			FAIL("External pressure checkpoint returned without termination");
+		}
+		std::exception_ptr maintenance_error;
+		CommitOutcome outcome {};
+		std::thread maintenance([&] {
+			try {
+				outcome = candidate->Commit(*prepared);
+			} catch (...) {
+				maintenance_error = std::current_exception();
+			}
+		});
+		struct JoinMaintenance {
+			std::thread &thread;
+			std::shared_ptr<WalFault> fault;
+			~JoinMaintenance() {
+				fault->Release();
+				if (thread.joinable()) {
+					thread.join();
+				}
+			}
+		} join_maintenance {maintenance, fault};
+		bool reached;
+		{
+			std::unique_lock<std::mutex> guard(fault->pause_mutex);
+			reached = fault->pause_changed.wait_for(guard, std::chrono::seconds(5), [&] { return fault->paused; });
+		}
+		fault->Release();
+		maintenance.join();
+		fault->mode = FaultMode::NONE;
+		if (maintenance_error) {
+			std::rethrow_exception(maintenance_error);
+		}
+		REQUIRE(reached);
+		REQUIRE(checkpoints == 1);
+		REQUIRE(outcome.state == CommitState::COMMITTED);
+		stop.request_stop();
+		writer.join();
+		REQUIRE(waiting_error);
+		REQUIRE_THROWS_MATCHES(std::rethrow_exception(waiting_error), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("cancelled")));
+		REQUIRE(other.Metrics().write_attempts == attempts);
+		REQUIRE(first.CaptureSnapshot()->GetPendingBaseBytes() == initial.pending_before - initial.pending_group);
+		REQUIRE(native->pending_node_bytes() == node_before - initial.pending_group);
+		REQUIRE(WalProcessValue(*first.CaptureSnapshot(), initial.table, 1) == 100);
+		REQUIRE_FALSE(other.CaptureSnapshot()->Lookup(other_table, 1, EncodePrimaryKey(int64_t(11))));
+		REQUIRE(old->GetPendingBaseBytes() == initial.pending_before);
+		REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+		waiting.reset();
+		growing->Rollback();
 	}
 }
 

@@ -32,7 +32,8 @@ CREATION_PHASES = (
 CREATION_CASES = ["creation_" + phase for phase in CREATION_PHASES]
 REGISTERED_CREATION_PHASES = {"after_registration_sync", "before_payload", "after_payload"}
 DISCARD_CASES = ["discard_before_append", "discard_after_sync"]
-CHECKPOINT_CASES = WAL_CASES + BASE_CASES + GC_CASES + CREATION_CASES + DISCARD_CASES
+PRESSURE_CASES = ["pressure_before_append", "pressure_after_sync"]
+CHECKPOINT_CASES = WAL_CASES + BASE_CASES + GC_CASES + CREATION_CASES + DISCARD_CASES + PRESSURE_CASES
 
 
 def sql_string(value):
@@ -334,6 +335,8 @@ def checkpoint_query(args, state_database, operation):
         selector = (
             "cpp:yihudb_rocks_tests:Discarded Base process checkpoints preserve original receipt and atomic disposition"
         )
+    elif operation == "pressure":
+        selector = "cpp:yihudb_rocks_tests:Cross domain hard wait survives maintenance publication process checkpoints"
     else:
         selector = "cpp:yihudb_rocks_tests:Rocks WAL process checkpoints preserve atomic recovery"
     query = (
@@ -355,9 +358,11 @@ def run_checkpoint_case(args, name):
         operation, phase = "creation", name.removeprefix("creation_")
     elif name in DISCARD_CASES:
         operation, phase = "discard", name.removeprefix("discard_")
+    elif name in PRESSURE_CASES:
+        operation, phase = "pressure", name.removeprefix("pressure_")
     else:
         operation, phase = name.removeprefix("wal_").split("_", 1)
-    root, proof, verified = directory / "catalog", directory / "checkpoint.csv", directory / "verified.csv"
+    root, proof, verified = (directory / "catalog", directory / "checkpoint.csv", directory / "verified.csv")
     environment = {
         "DUCKDB_TEST_BUILD_DIRECTORY": str(args.duckdb.parent),
         "DUCKDB_ROCKS_WAL_PROCESS_ACTION": "write",
@@ -373,8 +378,26 @@ def run_checkpoint_case(args, name):
         fields = list(csv.DictReader(text.splitlines()[:2]))
         if len(fields) != 1 or fields[0]["phase"] != phase or fields[0]["operation"] != operation:
             raise AssertionError("The writer reached a different process checkpoint")
-        writer.kill_live()
         result = {"writer": writer.record, "checkpoint": fields[0], "probes": []}
+        if operation == "pressure":
+            with Path(str(proof) + ".pressure.csv").open(newline="", encoding="utf-8") as source:
+                pressure = list(csv.DictReader(source))
+            if len(pressure) != 1:
+                raise AssertionError("Pressure checkpoint needs one shared resource observation")
+            observed = {key: int(value) for key, value in pressure[0].items()}
+            if (
+                observed["node_before"] != observed["node_paused"]
+                or observed["node_paused"] != int(fields[0]["pending_before"]) + observed["other_pending"]
+                or observed["checks_paused"] < observed["checks_before"] + 2
+                or observed["attempts_paused"] != observed["attempts_before"]
+                or observed["write_headroom"] <= 0
+                or observed["old_views_valid"] != 1
+            ):
+                raise AssertionError(f"Pressure checkpoint lost pending ownership or foreground wait: {observed!r}")
+            result["pressure_before_kill"] = observed
+            if base_files(Path(str(root) + ".other")):
+                raise AssertionError("Other domain must retain committed pending without Base")
+        writer.kill_live()
         if operation == "base":
             result["base_before_verification"] = base_files(root)
             if len(result["base_before_verification"]) != 1:
@@ -444,7 +467,7 @@ def run_checkpoint_case(args, name):
             selected = (
                 ".old.path"
                 if operation == "mutation" or (operation == "rewrite" and phase == "before_append")
-                else ".output.path" if operation in ("reclaim", "rewrite") or phase == "after_sync" else None
+                else (".output.path" if operation in ("reclaim", "rewrite") or phase == "after_sync" else None)
             )
             result["expected_live_files"] = {}
             if selected:
@@ -465,6 +488,30 @@ def run_checkpoint_case(args, name):
     expected = "COMMITTED" if phase == "after_sync" or operation in ("reclaim", "gc") else "REJECTED"
     if len(rows) != 1 or rows[0]["status"] != "verified" or rows[0]["receipt"] != expected:
         raise AssertionError(f"Unexpected recovered receipt: {rows!r}")
+    if operation == "pressure":
+        with Path(str(proof) + ".pressure.verified.csv").open(newline="", encoding="utf-8") as source:
+            recovered = list(csv.DictReader(source))
+        expected_pending = result["pressure_before_kill"]["other_pending"] * 2
+        expected_pressure = {
+            "other_receipt": "REJECTED",
+            "first_pending": "0",
+            "other_pending": str(expected_pending),
+            "node_pending": str(expected_pending),
+            "retry_receipt": "COMMITTED",
+        }
+        if recovered != [expected_pressure]:
+            raise AssertionError(f"Cross-domain recovery or write progress failed: {recovered!r}")
+        current = base_files(root)
+        retained = result["expected_live_files"]
+        if any(current.get(path) != checksum for path, checksum in retained.items()):
+            raise AssertionError("Pressure recovery changed a committed immutable Base")
+        paths = [str(Path(path)) for path in Path(str(proof) + ".live.paths").read_text(encoding="utf-8").splitlines()]
+        if len(paths) != len(set(paths)) or set(paths) != set(current):
+            raise AssertionError("Pressure recovery files differ from verified live references")
+        if base_files(Path(str(root) + ".other")):
+            raise AssertionError("Successful retry must remain in original pending atomic domain")
+        result["pressure_recovered"] = recovered[0]
+        result["expected_live_files"] = current
     if base_files(root) != result["expected_live_files"]:
         raise AssertionError("Recovery lost or changed retained Base bytes, or failed to collect proven unused Base")
     unknown_output = operation == "creation" and phase not in REGISTERED_CREATION_PHASES
