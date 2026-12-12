@@ -1,0 +1,100 @@
+{
+  "date": "2026-12-12",
+  "base_commit": "d1a1751ab16e126d8d09271d4c142a3644a63abf",
+  "status": "P0 streaming snapshot RG cache lifecycle fixed and current non-slow storage combination verified; overall migration active",
+  "red": {
+    "run": "scan_many_groups_red_trace",
+    "exit_code": 1,
+    "completed_old_right_scan_rows": 1684,
+    "expected_rows": 4096,
+    "error": "Storage resource budget exceeded",
+    "seconds": 9
+  },
+  "fix": {
+    "cache": "Original SnapshotCore RG/Bases entries released on cursor group completion, failure and destruction; per-RG actual charged bytes ledger under original metadata_gate",
+    "accounting": "New ledger node conservatively covered by384byte fixed entry charge instead of256; same4MiB metadata reservation, no new pool or global eviction",
+    "ownership": "RowGroup and Bases return copies; active cursor workspace and output owners retained; original Native snapshot unchanged",
+    "commit_fence": "Cache miss falls back to RowGroupKey existence in same original Native snapshot; existing table/group/manifest checks and UNKNOWN kept",
+    "preserved": "tablet/RG/ordinal/PK/Delta/bitmap, durable formats, original maintenance write budget denial and all resource caps"
+  },
+  "verification": [
+    {
+      "run": "scan_cache_green",
+      "passed": 4,
+      "skipped": 0,
+      "seconds": 41,
+      "scope": "4096RG dual old cursors/retained strings/new values; original L1 write budget refusal; two profiling controls"
+    },
+    {
+      "run": "scan_cache_sql",
+      "passed": 3,
+      "skipped": 0,
+      "seconds": 62,
+      "scope": "4096RG direct scan plus old/current Stats; SQL aggregate/long reader/concurrent DML/private overlay/rollback; original L1 budget refusal"
+    },
+    {
+      "run": "scan_cache_fence",
+      "passed": 1,
+      "skipped": 0,
+      "seconds": 1,
+      "sections": [
+        "completed scan no competitor commits",
+        "completed scan then retirement rejects",
+        "closed scan then retirement rejects",
+        "cancelled scan then retirement rejects"
+      ],
+      "rejection": "rowgroup was retired; retained original values stay valid"
+    },
+    {
+      "run": "scan_cache_final_run",
+      "passed": 407,
+      "skipped": 0,
+      "seconds": 383,
+      "cpp": 396,
+      "sql": 11,
+      "excluded_hidden": [
+        "Base layout comparison measures packing fold rewrite and partial-file retention",
+        "GiB Base packing retains long snapshots and rewrites only one shared RG",
+        "Rewrite batch geometry exposes logical page and cursor work without changing node defaults",
+        "SQL layout cost compares complete queries DML and long snapshot maintenance",
+        "Two domains sustain multi tablet writes through combined pressure and shared background admission"
+      ],
+      "frozen_inputs": 164,
+      "hashes_unchanged": true,
+      "predeclared_in": "storage_base_implementation_plan.md: 当前P0组合验证预声明"
+    }
+  ],
+  "setup_failure": {
+    "run": "scan_cache_final",
+    "tests_executed": 0,
+    "reason": "Discovery included hidden cases; assertion stopped selector generation, runner refused missing selection. Filtered by actual slow markers, then froze explicit396CPP list. Original failed setup log retained; not a product failure"
+  },
+  "build": {
+    "run": "scan_cache_fence_build",
+    "exit_code": 0,
+    "seconds": 26.37714109988883,
+    "closure": [
+      "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+      "--build",
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+      "--target",
+      "duckdb",
+      "shell",
+      "test_loadable_extension",
+      "rocksdb_loadable_extension",
+      "yihudb_rocks_tests_loadable_extension",
+      "yihudb_program_tests_loadable_extension",
+      "dbclient",
+      "dbserver",
+      "duckdb_local_extension_repo",
+      "-j8"
+    ]
+  },
+  "self_review": "Author checked snapshot ownership, per-entry charge rollback/release, original same-snapshot fences, cancellation and destructor paths; no subagents/worktrees, changed-hunk format dry-run and git diff --check pass",
+  "artifacts": "artifacts/scan_cache_lifecycle/",
+  "remaining": [
+    "continuous foreground updates/deletes with original automatic Delta/bitmap maintenance and bounded tail drain",
+    "actual default8GiB pending capacity/admission",
+    "overall final resource/recovery/scale scope; no TB or other-platform completion claim"
+  ]
+}

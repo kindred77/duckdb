@@ -1026,3 +1026,21 @@ SQL终态与几何终态各154输入冻结；后者仅新增独立诊断，SQL�
 源码核对发现ColumnScanCursor::Advance虽释放当前group_charge/group_metadata，但snapshot.RowGroup仍缓存到SnapshotCore.row_groups/bases，4MiB metadata.used累计；4096RG任务拒绝控制已验证累计缓存边界，但未验证完整列游标是否也因此在大量合法RG时拒绝。先用4096个合法单行RG、分64RG落地复现完整游标，兼测共享旧快照的两个游标、保留输出及并发UPDATE/DELETE后旧/新视图；不要先把疑点写成已修复。
 
 若确认读流式容量缺口，优先沿原快照和原资源owner在游标完成/关闭时释放不再需要的缓存，保持原4MiB/任务/写入预算；禁止全局放宽快照缓存来绕过已确认4096RG写任务拒绝。必须审计并保持PrepareCommit的原fence：当前finished.row_groups通过snapshot.row_groups缓存存在性决定group_fences，不能清缓存后漏校验；需要以同一原Native快照证明原RG存在，并补冲突回归。Bases/RowGroup返回值、文件pin/输出owner、overlay、同快照多游标/旧值及元数据实际计费均需核对。此为现有资源生命周期的实现验证，不新建缓存池、持久格式或改原tablet/RG/ordinal设计；真正超出已确认设计才提未决项。确认并修复必要读容量后，再推进持续前台更新下自动Delta/bitmap债务与实际默认8GiB pending容量，不用小RG/微水位控制冒称默认规模。
+
+## P0流式扫描RG缓存生命周期修复（2026-12-12，当前Windows组合通过）
+
+新回归已精确RED：4096个合法单行VARCHAR RG分64RG落地后，旧共享快照右游标读到1684行即Storage resource budget exceeded；输入数据很小、单RG可读，失败来自4MiB快照缓存累计，不能当成大表正常容量拒绝。复用原SnapshotCore缓存/metadata Reservation，在列游标推进完成组、失败和析构时释放当前RG缓存；按RG记录实际既有计费差额，额外账目节点保守计入同一4MiB预算，不加池、不放宽配额。不对维护任务全局自动逐出缓存，已确认4096RG写任务原预算拒绝继续保留。
+
+原RowGroup/Bases均返回副本，游标group_charge及输出owner继续覆盖持有数据；释放缓存不换Native快照、不改原表/RG/ordinal/PK/Delta/bitmap或持久格式。PrepareCommit的组fence原用缓存存在性推断原RG，增加同一原Native快照的RowGroupKey存在性回退，禁止因缓存已释放而漏校验；保持原表/manifest/组冲突、UNKNOWN及提交原子域。先新RED→GREEN、旧快照双游标/保留字符串、终止/取消/overlay和写冲突定向，再评估必要一次稳定广域。
+
+### 当前P0组合验证预声明（2026-12-12）
+
+新SQL/overlay/统计及预算负控制3项通过、0跳过、62秒；追加真实事务共享原快照的定向用例，覆盖扫描完成、提前关闭和取消后原RG被原rewrite退役，提交均以原`rowgroup was retired`拒绝；无竞争控制提交成功，保留输出仍是旧值，1项四分支通过、0跳过、1秒。源码审查确认缓存返回副本、原metadata_gate保护、原Native快照及PreparedCommit组存在性回退，未新增公开诊断或改提交合同。
+
+本次必要一次广域范围为当前bundle非慢速Rocks C++与11个存储SQL：SnapshotCore为各读入口及事务共享，组fence又影响DML/维护发布，影响超过存储领域10%；双游标、SQL和定向冲突不能覆盖全部取消/所有权/WAL UNKNOWN/预算与维护组合。之前400项纪元早于本次缓存释放和fence改动，不能替代当前生产验证。沿原scan_tests/runner发现当前非慢速集合，不含既有GiB、634秒持续过载、Base布局74秒、SQL布局287秒及几何33秒等隐藏慢例，不重跑CBO整域/旧进程矩阵/Linux/sanitizer。源码/输入/真实产物冻结，单worker、批超时120秒；验证期间不改C++或并行构建/测试。旧长规模证据保留原纪元；本组合只覆盖当前功能，不冒充默认8GiB或持续前台更新下自动债务的容量验收。
+
+### P0当前组合结果与下一步（2026-12-12）
+
+[本次RED、四分支组fence、407项组合及164冻结输入证据](acceptance/storage_scan_cache_lifecycle_checkpoint.json)。完整当前非慢速存储组合396个C+++11个SQL，共407项通过、0跳过、383秒；164个源码/输入/实际产物哈希全部保持。原双游标/SQL/Stats和4096RG写任务预算拒绝控制通过，扫描完成/关闭/取消后退役fence均按原`rowgroup was retired`拒绝，无竞争则正常提交。GetStats原本直接流式读元数据，本轮只补大RG数正控制，没有虚构统计实现修复。作者自审原owner/副本、metadata_gate、异常插入回滚和同原Native快照fence；改动范围格式dry-run及diff检查通过。初次列表生成遇隐藏慢例触发assert而未生成清单，随后的runner0项执行即拒绝缺文件；原配置失败单列保留，按真实slow标记筛除后冻结396CPP清单，不混称产品失败或重复全域。
+
+当前P0读流式容量切片已通过并进入提交；专项继续。下一项优先级为默认RG几何、共享原Native资源下持续前台UPDATE/DELETE与自动Delta/bitmap维护的并发进展和有界尾部清空；再实际默认8GiB pending容量。不把当前非慢速组合、已有微水位或GiB局部证据替代二者，不新增软延迟/第三层/replication，也不重开已确认设计。

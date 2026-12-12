@@ -3758,3 +3758,83 @@ TEST_CASE("SQL layout cost compares complete queries DML and long snapshot maint
 	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
 	REQUIRE(native->pending_node_bytes() == 0);
 }
+
+TEST_CASE("SQL streams thousands of RGs through old snapshots overlays and repeated EOF", "[rocks_sql_many_groups]") {
+	using migration::NativeResources;
+	struct FixtureInfo final : StorageExtensionInfo {
+		explicit FixtureInfo(std::shared_ptr<NativeResources> native) : native(std::move(native)) {
+		}
+		std::weak_ptr<NativeResources> native;
+	};
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB host(nullptr, &config);
+	Connection writer(host), reader(host);
+	Execute(writer,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	auto native = domain_detail::CreateHostNativeResources(BufferManager::GetBufferManager(*host.instance));
+	auto extension = CreateRocksStorageExtension();
+	extension->storage_info = make_shared_ptr<FixtureInfo>(native);
+	extension->attach = [](optional_ptr<StorageExtensionInfo> info, ClientContext &context, AttachedDatabase &attached,
+	                       const string &, AttachInfo &attach, AttachOptions &) -> unique_ptr<Catalog> {
+		NativeDeltaOptions backend;
+		backend.native_resources = static_cast<FixtureInfo &>(*info).native.lock();
+		rocks_storage::StorageOptions options;
+		options.rowgroup_max_rows = 1;
+		auto domain = make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*context.db),
+		                                             BufferManager::GetBufferManager(*context.db), attach.path, 1,
+		                                             options, backend);
+		return make_uniq<RocksCatalog>(attached, std::move(domain), attach.path);
+	};
+	StorageExtension::Register(DBConfig::GetConfig(*host.instance), "rocks_many_groups_test", extension);
+	Execute(writer, "ATTACH " + SQLString::ToString(TestCreatePath("sql-many-groups")) +
+	                    " AS many (TYPE rocks_many_groups_test)");
+	Execute(writer, "CREATE TABLE many.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
+	constexpr idx_t count = 4096;
+	for (idx_t key = 1; key <= count; ++key) {
+		Execute(writer,
+		        "INSERT INTO many.main.t VALUES (" + std::to_string(key) + "," + std::to_string(key * 10) + ")");
+	}
+	writer.BeginTransaction();
+	auto domain = Catalog::GetCatalog(*writer.context, "many").Cast<RocksCatalog>().Domain();
+	writer.Commit();
+	const auto table = domain->CaptureSnapshot()->Tables().at(0);
+	for (RowGroupId first = 1; first <= count; first += 64) {
+		vector<RowGroupId> groups;
+		for (RowGroupId group = first; group < first + 64; ++group) {
+			groups.push_back(group);
+		}
+		auto flush = domain->Begin();
+		flush->BeginStatement();
+		CompactionOptions limits;
+		limits.max_groups = 64;
+		flush->StageBaseFlush(table, 1, groups, limits);
+		flush->FinishStatement();
+		REQUIRE(Commit(*flush).state == CommitState::COMMITTED);
+	}
+	const auto verify = [&](Connection &connection, int64_t rows, int64_t keys, int64_t values) {
+		auto result = RunQuery(connection, "SELECT count(*),sum(id)::BIGINT,sum(value)::BIGINT FROM many.main.t");
+		REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == rows);
+		REQUIRE(result->Collection().GetValue(1, 0).GetValue<int64_t>() == keys);
+		REQUIRE(result->Collection().GetValue(2, 0).GetValue<int64_t>() == values);
+	};
+	constexpr int64_t keys = int64_t(count) * (count + 1) / 2;
+	reader.BeginTransaction();
+	verify(reader, count, keys, keys * 10);
+	Execute(writer, "UPDATE many.main.t SET value=999 WHERE id=1");
+	Execute(writer, "DELETE FROM many.main.t WHERE id=2");
+	verify(reader, count, keys, keys * 10);
+	verify(writer, count - 1, keys - 2, keys * 10 - 30 + 999);
+	Execute(writer, "BEGIN");
+	Execute(writer, "INSERT INTO many.main.t VALUES (4097,40970)");
+	verify(writer, count, keys - 2 + 4097, keys * 10 - 30 + 999 + 40970);
+	Execute(writer, "ROLLBACK");
+	verify(writer, count - 1, keys - 2, keys * 10 - 30 + 999);
+	reader.Commit();
+	verify(reader, count - 1, keys - 2, keys * 10 - 30 + 999);
+	domain.reset();
+	Execute(writer, "DETACH many");
+	REQUIRE(native->stats().active_iterators == 0);
+	REQUIRE(native->stats().active_merges == 0);
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+}

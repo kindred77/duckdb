@@ -1135,7 +1135,7 @@ struct SnapshotCore {
 		try {
 			const auto bytes =
 			    domain->GetRequired(Reads(), RowGroupKey(domain->catalog, table_id, tablet, row_group_id));
-			metadata.Take(Add(256,
+			metadata.Take(Add(384,
 			                  Add(bytes.size() * 2, (bytes.size() / 20) * sizeof(StoragePageEntry) * 6, metadata.bytes),
 			                  metadata.bytes));
 			const auto row_group = DecodeRowGroup(bytes, row_group_id, Head(table_id, tablet).delta_page_rows);
@@ -1179,17 +1179,29 @@ struct SnapshotCore {
 				}
 			}
 			bases.emplace(coordinate, std::move(entries));
-			try {
-				row_groups.emplace(coordinate, row_group);
-			} catch (...) {
-				bases.erase(coordinate);
-				throw;
-			}
+			row_groups.emplace(coordinate, row_group);
+			row_group_charges.emplace(coordinate, metadata.used - before);
 			return row_group;
 		} catch (...) {
+			row_group_charges.erase(coordinate);
+			row_groups.erase(coordinate);
+			bases.erase(coordinate);
 			metadata.used = before;
 			throw;
 		}
+	}
+	void ReleaseRowGroupCache(const RowGroupCoordinate &coordinate) const {
+		std::lock_guard<std::recursive_mutex> guard(metadata_gate);
+		const auto found = row_group_charges.find(coordinate);
+		if (found == row_group_charges.end()) {
+			return;
+		}
+		const auto bytes = found->second;
+		row_groups.erase(coordinate);
+		bases.erase(coordinate);
+		row_group_charges.erase(found);
+		D_ASSERT(bytes <= metadata.used);
+		metadata.used -= bytes;
 	}
 	vector<BaseEntry> Bases(const RowGroupCoordinate &coordinate,
 	                        optional_ptr<Reservation> copy_budget = nullptr) const {
@@ -1215,6 +1227,7 @@ struct SnapshotCore {
 	mutable std::map<TableId, StorageTableInfo> tables;
 	mutable std::map<RowGroupCoordinate, StorageRowGroupInfo> row_groups;
 	mutable std::map<RowGroupCoordinate, vector<BaseEntry>> bases;
+	mutable std::map<RowGroupCoordinate, idx_t> row_group_charges;
 };
 
 struct MetadataChanges {

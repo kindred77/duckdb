@@ -476,8 +476,10 @@
     "state": "representative end-to-end SQL queries/DML/old transaction/reopen comparison and targeted geometry cost diagnosis verified; current default planner only, production unchanged"
   },
   "scan_metadata_audit_next": {
-    "priority": "P0 audit before further scale",
-    "state": "code evidence suggests completed scan groups remain in cumulative4MiB snapshot cache; exact full-cursor RED and original write-fence/owner audit required before edits",
-    "constraints": "keep confirmed writing budget denial; PrepareCommit currently relies on cached original-group existence; do not remove that fence while releasing read cache"
+    "priority": "P0 prerequisite completed",
+    "state": "Exact old right scan fails after1684of4096RG before fix; original cursor cache lifecycle corrected, dual old views/retained outputs/SQL/Stats and retirement-fence guards verified; current407 non-slow cases pass0skip383s",
+    "constraints": "Original4MiB snapshot and write-task budget denial retained; same original Native snapshot used for commit-fence existence fallback",
+    "evidence": "storage_scan_cache_lifecycle_checkpoint.json",
+    "next": "continuous automatic debt under foreground load, then actual default8GiB pending capacity"
   }
 }

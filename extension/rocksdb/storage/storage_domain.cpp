@@ -1576,6 +1576,14 @@ struct ColumnScanCursor::State {
 		workspace = std::make_shared<migration::WorkspaceLimit>(snapshot.state->core->domain->read_workspace,
 		                                                        options.max_workspace_bytes, options.stop_token);
 	}
+	~State() {
+		ReleaseCachedGroup();
+	}
+	void ReleaseCachedGroup() const {
+		if (group) {
+			snapshot.state->core->ReleaseRowGroupCache({table, tablet, group->row_group_id});
+		}
+	}
 	void Check() const {
 		if (failure) {
 			std::rethrow_exception(failure);
@@ -1593,8 +1601,9 @@ struct ColumnScanCursor::State {
 		synopsis_values.Destroy();
 		deleted.reset();
 		group_metadata.reset();
-		group_charge.reset();
+		ReleaseCachedGroup();
 		group.reset();
+		group_charge.reset();
 	}
 	std::optional<RowGroupId> NextGroup() {
 		auto &core = *snapshot.state->core;
@@ -1714,8 +1723,9 @@ struct ColumnScanCursor::State {
 			Check();
 			deleted.reset();
 			group_metadata.reset();
-			group_charge.reset();
+			ReleaseCachedGroup();
 			group.reset();
+			group_charge.reset();
 			auto id = NextGroup();
 			if (!id) {
 				done = true;
@@ -3354,7 +3364,10 @@ PreparedCommit::PreparedCommit(StorageTransaction &transaction) : state(make_uni
 			}
 			for (const auto &entry : core.finished.row_groups) {
 				const auto original = core.snapshot->row_groups.find(entry.first);
-				if (original != core.snapshot->row_groups.end()) {
+				if (original != core.snapshot->row_groups.end() ||
+				    domain.Get(core.snapshot->Reads(),
+				               RowGroupKey(domain.catalog, std::get<0>(entry.first), std::get<1>(entry.first),
+				                           std::get<2>(entry.first)))) {
 					state->group_fences.push_back(entry.first);
 				}
 			}
