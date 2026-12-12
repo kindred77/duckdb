@@ -49,7 +49,7 @@ struct PartitionedExecutionConfig {
 };
 
 struct PartitionedExecutionColumn {
-	explicit PartitionedExecutionColumn(idx_t original_idx_p, Expression &expr,
+	explicit PartitionedExecutionColumn(idx_t original_idx_p, const Expression &expr,
 	                                    OrderType order_type_p = OrderType::ASCENDING)
 	    : original_idx(original_idx_p), column_binding(expr.Cast<BoundColumnRefExpression>().Binding()),
 	      order_type(order_type_p) {
@@ -62,7 +62,7 @@ struct PartitionedExecutionColumn {
 	StorageIndex storage_index;
 };
 
-static bool PartitionedExecutionGetColumns(LogicalOperator &op, vector<PartitionedExecutionColumn> &columns) {
+static bool PartitionedExecutionGetColumns(const LogicalOperator &op, vector<PartitionedExecutionColumn> &columns) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
 		const auto &agg = op.Cast<LogicalAggregate>();
@@ -78,7 +78,7 @@ static bool PartitionedExecutionGetColumns(LogicalOperator &op, vector<Partition
 		return true;
 	}
 	case LogicalOperatorType::LOGICAL_ORDER_BY: {
-		auto &order = op.Cast<LogicalOrder>();
+		const auto &order = op.Cast<LogicalOrder>();
 		for (auto &order_by_node : order.orders) {
 			if (order_by_node.expression->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
 				break; // Have to break on the first non-colref
@@ -125,62 +125,78 @@ bool PartitionedExecution::CanTraceInput(LogicalOperatorType type, idx_t child_c
 	        child_count == 1);
 }
 
-static optional_ptr<LogicalGet> PartitionedExecutionTraceColumns(LogicalOperator &op,
-                                                                 vector<PartitionedExecutionColumn> &columns) {
-	if (op.children.size() != 1) {
-		return nullptr; // Can't handle more than one child (yet)
+static optional_ptr<const LogicalGet>
+PartitionedExecutionTraceColumns(const vector<reference<const LogicalOperator>> &chain,
+                                 vector<PartitionedExecutionColumn> &columns,
+                                 const std::function<ColumnBinding(idx_t, const ColumnBinding &)> &map_child_column,
+                                 const std::function<void()> &checkpoint) {
+	if (chain.size() < 2) {
+		return nullptr;
 	}
-
-	reference<LogicalOperator> child_ref(*op.children[0]);
-	for (;;) {
-		if (!PartitionedExecution::CanTraceInput(child_ref.get().type, child_ref.get().children.size())) {
+	const auto type = chain[0].get().type;
+	for (idx_t input = 1; input < chain.size(); input++) {
+		if (checkpoint) {
+			checkpoint();
+		}
+		const auto &op = chain[input].get();
+		if (!PartitionedExecution::CanTraceInput(op.type, input + 1 < chain.size() ? 1 : 0)) {
 			return nullptr;
 		}
-		if (child_ref.get().type == LogicalOperatorType::LOGICAL_GET) {
+		if (map_child_column) {
+			for (auto &column : columns) {
+				column.column_binding = map_child_column(input - 1, column.column_binding);
+			}
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_GET) {
 			break;
 		}
-		switch (child_ref.get().type) {
-		case LogicalOperatorType::LOGICAL_PROJECTION: {
-			auto &proj = child_ref.get().Cast<LogicalProjection>();
+		if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			const auto &projection = op.Cast<LogicalProjection>();
 			for (auto it = columns.begin(); it != columns.end();) {
-				auto &expr = *proj.expressions[it->column_binding.column_index.GetIndex()];
-				if (expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-					it->column_binding = expr.Cast<BoundColumnRefExpression>().Binding();
+				const auto &expression = *projection.expressions.at(it->column_binding.column_index.GetIndex());
+				if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+					it->column_binding = expression.Cast<BoundColumnRefExpression>().Binding();
 					it++;
 				} else {
-					it = PartitionedExecutionHandleColumnRemoval(op.type, columns, it);
+					it = PartitionedExecutionHandleColumnRemoval(type, columns, it);
 				}
 			}
-			break;
 		}
-		case LogicalOperatorType::LOGICAL_FILTER: {
-			break; // Don't have to update bindings
-		}
-		default:
-			return nullptr; // Unsupported for partition pass-through
-		}
-		child_ref = *child_ref.get().children[0];
 	}
-
-	D_ASSERT(child_ref.get().type == LogicalOperatorType::LOGICAL_GET);
-	auto &get = child_ref.get().Cast<LogicalGet>();
-
+	const auto &last = chain.back().get();
+	if (last.type != LogicalOperatorType::LOGICAL_GET) {
+		return nullptr;
+	}
+	const auto &get = last.Cast<LogicalGet>();
 	if ((!get.function.statistics && !get.function.statistics_extended) || !get.function.get_partition_stats) {
-		return nullptr; // We need these
+		return nullptr;
 	}
-
-	// Get the storage index
 	const auto &column_ids = get.GetColumnIds();
 	for (auto it = columns.begin(); it != columns.end();) {
-		it->column_index = column_ids[it->column_binding.column_index.GetIndex()];
+		it->column_index = column_ids.at(it->column_binding.column_index.GetIndex());
 		if (get.TryGetStorageIndex(it->column_index, it->storage_index)) {
 			it++;
 		} else {
-			it = PartitionedExecutionHandleColumnRemoval(op.type, columns, it); // Did not get a storage index
+			it = PartitionedExecutionHandleColumnRemoval(type, columns, it);
 		}
 	}
-
 	return get;
+}
+
+static vector<reference<const LogicalOperator>> PartitionedExecutionInputChain(const LogicalOperator &op) {
+	vector<reference<const LogicalOperator>> result {op};
+	optional_ptr<const LogicalOperator> current = op;
+	while (current->children.size() == 1) {
+		current = *current->children[0];
+		if (!PartitionedExecution::CanTraceInput(current->type, current->children.size())) {
+			return {};
+		}
+		result.emplace_back(*current);
+		if (current->type == LogicalOperatorType::LOGICAL_GET) {
+			break;
+		}
+	}
+	return result;
 }
 
 static bool PartitionedExecutionCanUseStats(const unique_ptr<BaseStatistics> &stats) {
@@ -231,8 +247,8 @@ static bool PartitionedExecutionMinMaxEqual(const BaseStatistics &stats) {
 	return min == max;
 }
 
-static void PartitionedExecutionHandleGlobalStats(Optimizer &optimizer, LogicalOperator &op, LogicalGet &get,
-                                                  vector<PartitionedExecutionColumn> &columns) {
+static void PartitionedExecutionHandleGlobalStats(Optimizer &optimizer, const LogicalOperator &op,
+                                                  const LogicalGet &get, vector<PartitionedExecutionColumn> &columns) {
 	for (auto it = columns.begin(); it != columns.end();) {
 		unique_ptr<BaseStatistics> stats;
 		if (get.function.statistics_extended) {
@@ -293,7 +309,7 @@ static void PartitionedExecutionAddStatsNodes(const BaseStatistics &stats, const
 }
 
 static vector<vector<PartitionedExecutionStatsNode>>
-PartitionedExecutionCollectStatsNodes(LogicalOperator &op, vector<PartitionedExecutionColumn> &columns,
+PartitionedExecutionCollectStatsNodes(const LogicalOperator &op, vector<PartitionedExecutionColumn> &columns,
                                       const vector<PartitionStatistics> &partition_stats,
                                       const std::function<void()> &checkpoint) {
 	// We impose a maximum number of columns otherwise we could be fetching a massive amount of stats from storage
@@ -367,7 +383,7 @@ struct PartitionedExecutionRange {
 };
 
 static pair<idx_t, vector<PartitionedExecutionRange>>
-PartitionedExecutionComputeRanges(LogicalOperator &op, vector<PartitionedExecutionColumn> &columns,
+PartitionedExecutionComputeRanges(const LogicalOperator &op, vector<PartitionedExecutionColumn> &columns,
                                   const vector<PartitionStatistics> &partition_stats, const idx_t num_threads,
                                   const std::function<void()> &checkpoint) {
 	auto column_stats_nodes = PartitionedExecutionCollectStatsNodes(op, columns, partition_stats, checkpoint);
@@ -603,21 +619,25 @@ struct PartitionedExecutionInfo {
 	vector<PartitionedExecutionRange> ranges;
 };
 
-unique_ptr<PartitionedExecutionInfo> PartitionedExecution::GetSplitInfo(LogicalOperator &op,
-                                                                        const std::function<void()> &checkpoint) {
+static unique_ptr<PartitionedExecutionInfo>
+PartitionedExecutionGetSplitInfo(Optimizer &optimizer, const vector<reference<const LogicalOperator>> &chain,
+                                 idx_t cardinality, idx_t num_threads,
+                                 const std::function<ColumnBinding(idx_t, const ColumnBinding &)> &map_child_column,
+                                 const std::function<void()> &checkpoint) {
 	if (checkpoint) {
 		checkpoint();
 	}
-	if (op.EstimateCardinality(optimizer.context) < PartitionedExecutionConfig::MINIMUM_RESULT_CARDINALITY) {
+	if (chain.empty() || cardinality < PartitionedExecutionConfig::MINIMUM_RESULT_CARDINALITY) {
 		return nullptr;
 	}
 
+	const auto &op = chain[0].get();
 	vector<PartitionedExecutionColumn> columns;
 	if (!PartitionedExecutionGetColumns(op, columns) || columns.empty()) {
 		return nullptr;
 	}
 
-	optional_ptr<LogicalGet> get = PartitionedExecutionTraceColumns(op, columns);
+	auto get = PartitionedExecutionTraceColumns(chain, columns, map_child_column, checkpoint);
 	if (!get || columns.empty()) {
 		return nullptr;
 	}
@@ -653,6 +673,22 @@ unique_ptr<PartitionedExecutionInfo> PartitionedExecution::GetSplitInfo(LogicalO
 	    PartitionedExecutionInfo {std::move(columns), selected.first, std::move(selected.second)});
 }
 
+unique_ptr<PartitionedExecutionInfo> PartitionedExecution::GetSplitInfo(LogicalOperator &op,
+                                                                        const std::function<void()> &checkpoint) {
+	if (checkpoint) {
+		checkpoint();
+	}
+	const auto cardinality = op.EstimateCardinality(optimizer.context);
+	if (cardinality < PartitionedExecutionConfig::MINIMUM_RESULT_CARDINALITY ||
+	    (op.type != LogicalOperatorType::LOGICAL_ORDER_BY &&
+	     op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
+	     op.type != LogicalOperatorType::LOGICAL_WINDOW)) {
+		return nullptr;
+	}
+	return PartitionedExecutionGetSplitInfo(optimizer, PartitionedExecutionInputChain(op), cardinality, num_threads, {},
+	                                        checkpoint);
+}
+
 OrderPartitionInfo PartitionedExecution::GetOrderPartitions(LogicalOperator &op,
                                                             const std::function<void()> &checkpoint) {
 	if (op.type != LogicalOperatorType::LOGICAL_ORDER_BY) {
@@ -661,14 +697,8 @@ OrderPartitionInfo PartitionedExecution::GetOrderPartitions(LogicalOperator &op,
 	return GetRangePartitions(op, checkpoint);
 }
 
-OrderPartitionInfo PartitionedExecution::GetRangePartitions(LogicalOperator &op,
-                                                            const std::function<void()> &checkpoint) {
-	if (op.type != LogicalOperatorType::LOGICAL_ORDER_BY &&
-	    op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
-	    op.type != LogicalOperatorType::LOGICAL_WINDOW) {
-		return {};
-	}
-	auto info = GetSplitInfo(op, checkpoint);
+static OrderPartitionInfo PartitionedExecutionRangeResult(unique_ptr<PartitionedExecutionInfo> info,
+                                                          const std::function<void()> &checkpoint) {
 	if (!info) {
 		return {};
 	}
@@ -703,6 +733,27 @@ OrderPartitionInfo PartitionedExecution::GetRangePartitions(LogicalOperator &op,
 	}
 	result.boundaries = std::move(distinct);
 	return result;
+}
+
+OrderPartitionInfo PartitionedExecution::GetRangePartitions(LogicalOperator &op,
+                                                            const std::function<void()> &checkpoint) {
+	if (op.type != LogicalOperatorType::LOGICAL_ORDER_BY &&
+	    op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
+	    op.type != LogicalOperatorType::LOGICAL_WINDOW) {
+		return {};
+	}
+	return PartitionedExecutionRangeResult(GetSplitInfo(op, checkpoint), checkpoint);
+}
+
+OrderPartitionInfo PartitionedExecution::GetRangePartitions(
+    Optimizer &optimizer, const vector<reference<const LogicalOperator>> &chain, idx_t cardinality,
+    const std::function<ColumnBinding(idx_t, const ColumnBinding &)> &map_child_column,
+    const std::function<void()> &checkpoint) {
+	return PartitionedExecutionRangeResult(
+	    PartitionedExecutionGetSplitInfo(optimizer, chain, cardinality,
+	                                     TaskScheduler::GetScheduler(optimizer.context).NumberOfThreads(),
+	                                     map_child_column, checkpoint),
+	    checkpoint);
 }
 
 void PartitionedExecution::Optimize(unique_ptr<LogicalOperator> &op) {

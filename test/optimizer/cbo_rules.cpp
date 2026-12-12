@@ -23,6 +23,10 @@
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_order.hpp"
+#include "duckdb/optimizer/cbo/statistics_provider.hpp"
+#include "duckdb/optimizer/partitioned_execution.hpp"
+#include "duckdb/function/partition_stats.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 
 #include <type_traits>
@@ -60,6 +64,25 @@ struct RuleBindData : public TableFunctionData {
 	}
 	bool Equals(const FunctionData &other) const override {
 		return copies == other.Cast<RuleBindData>().copies;
+	}
+};
+
+struct PartitionReadObservation {
+	bool armed = false;
+	vector<column_t> columns;
+	idx_t partition_calls = 0;
+};
+
+struct PartitionReadBindData : public TableFunctionData {
+	explicit PartitionReadBindData(shared_ptr<PartitionReadObservation> observation_p)
+	    : observation(std::move(observation_p)) {
+	}
+	shared_ptr<PartitionReadObservation> observation;
+	unique_ptr<FunctionData> Copy() const override {
+		return make_uniq<PartitionReadBindData>(observation);
+	}
+	bool Equals(const FunctionData &other) const override {
+		return observation == other.Cast<PartitionReadBindData>().observation;
 	}
 };
 
@@ -3100,4 +3123,110 @@ TEST_CASE("CBO exploration closure matches serial rule saturation across rule or
 	auto scheduled = close(true);
 	CHECK(serial == expected);
 	CHECK(scheduled == serial);
+}
+
+TEST_CASE("CBO partition metadata reads do not copy bound scalar state", "[cbo][cbo_partition_read_handle]") {
+	const auto aliased = GENERATE(false, true);
+	CAPTURE(aliased);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	auto copies = make_shared_ptr<idx_t>(0);
+	auto input = RuleScan(5, copies);
+	auto &get = input->Cast<LogicalGet>();
+	auto observation = make_shared_ptr<PartitionReadObservation>();
+	get.bind_data = cow_ptr<FunctionData>(make_uniq<PartitionReadBindData>(observation));
+	get.function.stability = FunctionStability::CONSISTENT;
+	get.function.cardinality = [](ClientContext &, const FunctionData *) {
+		return make_uniq<NodeStatistics>(5000000);
+	};
+	get.function.statistics = [](ClientContext &, const FunctionData *data, column_t column) {
+		auto &observation = *data->Cast<PartitionReadBindData>().observation;
+		if (observation.armed) {
+			observation.columns.push_back(column);
+		}
+		auto result = make_uniq<BaseStatistics>(BaseStatistics::CreateUnknown(LogicalType::INTEGER));
+		result->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+		NumericStats::SetMin(*result, Value::INTEGER(0));
+		NumericStats::SetMax(*result, Value::INTEGER(4999999));
+		return result;
+	};
+	get.function.get_partition_stats = [](ClientContext &, GetPartitionStatsInput &input) {
+		auto &observation = *input.bind_data->Cast<PartitionReadBindData>().observation;
+		if (observation.armed) {
+			observation.partition_calls++;
+		}
+		return vector<PartitionStatistics>();
+	};
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT 1+2");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto observe = make_shared_ptr<std::function<void()>>();
+	auto guarded = std::move(planner.plan->expressions[0]);
+	guarded->Cast<BoundFunctionExpression>().BindInfoMutable() = make_uniq<HistoryCopyGuardData>(observe);
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(5), ProjectionIndex(0))));
+	expressions.push_back(std::move(guarded));
+	auto projection = make_uniq<LogicalProjection>(TableIndex(10), std::move(expressions));
+	projection->children.push_back(std::move(input));
+	vector<BoundOrderByNode> orders;
+	orders.emplace_back(
+	    OrderType::ASCENDING, OrderByNullType::NULLS_LAST,
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(10), ProjectionIndex(0))));
+	auto order = make_uniq<LogicalOrder>(std::move(orders));
+	order->children.push_back(std::move(projection));
+	order->ResolveOperatorTypes();
+	unique_ptr<LogicalOperator> tree = std::move(order);
+	tree->SetEstimatedCardinality(5000000);
+	observation->armed = true;
+	PartitionedExecution native(optimizer, tree);
+	CHECK(native.GetRangePartitions(*tree).boundaries.empty());
+	CHECK(observation->columns == vector<column_t> {0});
+	CHECK(observation->partition_calls == 1);
+	observation->armed = false;
+	observation->columns.clear();
+	observation->partition_calls = 0;
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(tree));
+	if (aliased) {
+		auto projection = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root))[0];
+		auto expression = memo.GetRepresentativeExpressionId(projection);
+		auto children = memo.GetChildGroups(expression);
+		auto other = memo.GetOperatorSnapshot(expression).CopyOperatorWithoutChildren();
+		other->Cast<LogicalProjection>().table_index = TableIndex(20);
+		std::swap(other->expressions[0], other->expressions[1]);
+		other->children.push_back(memo.CopyRepresentativePlan(children[0]));
+		other->ResolveOperatorTypes();
+		auto alias = memo.InsertGroupExpression(NativeOperatorSnapshot::CaptureOperator(std::move(other)).snapshot,
+		                                        std::move(children));
+		memo.MergeGroups(alias.group, projection, {1, 0});
+		CHECK_FALSE(memo.HasSameOutputCoordinates(alias.group, projection));
+	}
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	REQUIRE(statistics.GetGroupStatistics(root).GetEstimatedRows() == 5000000);
+	observation->armed = true;
+	idx_t scalar_copies = 0;
+	*observe = [&]() {
+		scalar_copies++;
+	};
+	NativeRuleRegistry registry;
+	RegisterNativePartitionedExecutionRules(registry);
+	NativeRuleSearch search(optimizer, memo, budget, registry, nullopt, statistics);
+	REQUIRE(search.ApplyRule(memo.GetRepresentativeExpressionId(root), RuleId(0)) == NativeRuleResult::COMPLETED);
+	const idx_t bindings = aliased ? 2 : 1;
+	CHECK(search.GetRuleTriggers().size() == bindings);
+	for (auto &trigger : search.GetRuleTriggers()) {
+		CHECK(trigger.legal);
+	}
+	CHECK(observation->columns == vector<column_t>(bindings, 0));
+	CHECK(observation->partition_calls == bindings);
+	CHECK(scalar_copies == 0);
+	CHECK(search.GetCandidateRecords().empty());
+	*observe = {};
+	con.Rollback();
 }

@@ -1,5 +1,5 @@
 #include "duckdb/optimizer/cbo/native_rules.hpp"
-#include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
+#include "duckdb/optimizer/cbo/memo_expression_handle.hpp"
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/partitioned_execution.hpp"
@@ -37,7 +37,8 @@ void RegisterNativePartitionedExecutionRules(NativeRuleRegistry &registry) {
 					return false;
 				}
 				const auto &op = context.memo.GetOperatorSnapshot(node.expression).GetOperator();
-				if (op.HasVolatileExpressions() || op.HasSideEffects() ||
+				if (ClassifyLogicalOperatorLocalRepeatability(op) != LogicalOperatorRepeatability::REPEATABLE ||
+				    op.HasVolatileExpressions() || op.HasSideEffects() ||
 				    (op.type == LogicalOperatorType::LOGICAL_GET &&
 				     op.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE)) {
 					return false;
@@ -63,22 +64,54 @@ void RegisterNativePartitionedExecutionRules(NativeRuleRegistry &registry) {
 				return;
 			}
 			auto &statistics = context.GetStatistics();
-			auto fragment = NativeRuleFragment::CopyBinding(
-			    context.memo, binding, context.budget, context.optimizer.binder, 64, 64, false,
-			    [&](const MemoBinding &node, unique_ptr<LogicalOperator> &logical, const vector<idx_t> &) {
-				    logical->SetEstimatedCardinality(statistics.GetGroupStatistics(node.group).GetEstimatedRows());
-			    });
-			if (!fragment || !LogicalSubtreeIsRepeatable(*fragment->GetPlan())) {
-				return;
-			}
+			const auto version = context.memo.GetVersion();
+			const auto epoch = context.memo.GetLogicalPropertiesEpoch();
 			auto checkpoint = [&]() {
+				if (version != context.memo.GetVersion() || epoch != context.memo.GetLogicalPropertiesEpoch()) {
+					throw InternalException("Memo changed during CBO partition metadata derivation");
+				}
 				if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
 					throw PartitionGenerationExhausted();
 				}
 			};
 			try {
-				PartitionedExecution partition(context.optimizer, fragment->GetPlan());
-				auto partitions = partition.GetRangePartitions(*fragment->GetPlan(), checkpoint);
+				vector<MemoExpressionHandle> handles;
+				vector<reference<const LogicalOperator>> chain;
+				reference<const MemoBinding> current(binding);
+				for (;;) {
+					checkpoint();
+					const auto &node = current.get();
+					auto handle =
+					    MemoExpressionHandle::Attach(context.memo, node.group, node.expression, context.budget);
+					if (!handle) {
+						return;
+					}
+					chain.emplace_back(handle->GetOperator());
+					handles.push_back(std::move(*handle));
+					if (node.children.empty()) {
+						break;
+					}
+					if (node.children.size() != 1) {
+						throw InternalException("Partition binding is not a unary input chain");
+					}
+					current = node.children[0];
+				}
+				auto map_column = [&](idx_t parent, const ColumnBinding &column) {
+					checkpoint();
+					const auto &bindings = handles[parent].GetChildBindings().at(0);
+					for (idx_t slot = 0; slot < bindings.size(); slot++) {
+						checkpoint();
+						if (bindings[slot] == column) {
+							return handles[parent + 1].GetOutputBindings().at(slot);
+						}
+					}
+					throw InternalException("Partition key is outside the selected child layout");
+				};
+				auto partitions = PartitionedExecution::GetRangePartitions(
+				    context.optimizer, chain, statistics.GetGroupStatistics(binding.group).GetEstimatedRows(),
+				    map_column, checkpoint);
+				checkpoint();
+				statistics.GetVersion();
 				if (partitions.boundaries.empty()) {
 					return;
 				}
