@@ -1880,7 +1880,7 @@ TEST_CASE("CBO group requests invalidate logical merges and re-register canonica
 		REQUIRE(engine.GetMemoState(root) == MemoState::OPTIMIZED);
 		REQUIRE(memo.GetOptimizationContextCount(root) == 1);
 		auto other = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
-		REQUIRE(engine.GetMemoState(root) == MemoState::UNEXPLORED);
+		REQUIRE(engine.GetMemoState(root) == MemoState::EXPLORED);
 		REQUIRE(memo.GetOptimizationContextCount(root) == 0);
 		memo.MergeGroups(root, other);
 		REQUIRE(engine.GetMemoState(other) == MemoState::UNEXPLORED);

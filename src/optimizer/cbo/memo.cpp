@@ -179,16 +179,23 @@ MemoSearchRegistry::~MemoSearchRegistry() {
 	Clear();
 }
 
-MemoState MemoSearchRegistry::ReadState(const unordered_map<idx_t, Memo::SearchState> &states) const {
+MemoState MemoSearchRegistry::ReadState(const unordered_map<idx_t, Memo::SearchState> &states, GroupId group,
+                                        bool local) const {
 	auto entry = states.find(session);
-	if (entry == states.end() || entry->second.memo_version != memo.version) {
+	if (entry == states.end() || !(entry->second.properties == memo.GetLogicalPropertiesVersion(group))) {
 		return MemoState::UNEXPLORED;
 	}
-	return entry->second.state;
+	if (entry->second.memo_version == memo.version) {
+		return entry->second.state;
+	}
+	if (local && entry->second.exploration_complete && !entry->second.global_exploration) {
+		return MemoState::EXPLORED;
+	}
+	return MemoState::UNEXPLORED;
 }
 
-void MemoSearchRegistry::WriteState(unordered_map<idx_t, Memo::SearchState> &states, MemoState state) {
-	auto current = ReadState(states);
+void MemoSearchRegistry::WriteState(unordered_map<idx_t, Memo::SearchState> &states, MemoState state, MemoState current,
+                                    GroupPropertyVersion properties) {
 	const bool begin_exploration = state == MemoState::EXPLORING && current <= MemoState::EXPLORING;
 	const bool finish_exploration = state == MemoState::EXPLORED && current == MemoState::EXPLORING;
 	const bool begin_implementation =
@@ -200,21 +207,41 @@ void MemoSearchRegistry::WriteState(unordered_map<idx_t, Memo::SearchState> &sta
 	    !begin_optimization && !finish_optimization) {
 		throw InternalException("Invalid Memo search state transition");
 	}
-	states[session] = {memo.version, state};
+	auto &entry = states[session];
+	entry.memo_version = memo.version;
+	entry.state = state;
+	entry.properties = properties;
+	if (begin_exploration || finish_exploration) {
+		entry.exploration_complete = finish_exploration;
+		entry.global_exploration = true;
+	}
 }
 
 MemoState MemoSearchRegistry::GetState(GroupId group) const {
-	return ReadState(memo.groups[memo.ResolveGroup(group).index]->search_states);
+	group = memo.ResolveGroup(group);
+	return ReadState(memo.groups[group.index]->search_states, group, true);
 }
 
 MemoState MemoSearchRegistry::GetState(GroupExpressionId expression) const {
-	return ReadState(memo.GetExpression(expression).search_states);
+	auto &states = memo.GetExpression(expression).search_states;
+	auto group = memo.GetExpressionGroup(expression);
+	auto state = ReadState(states, group, false);
+	if (state != MemoState::UNEXPLORED) {
+		return state;
+	}
+	auto entry = states.find(session);
+	if (entry != states.end() && entry->second.exploration_complete &&
+	    entry->second.properties == memo.GetLogicalPropertiesVersion(group) && GetState(group) >= MemoState::EXPLORED) {
+		return MemoState::EXPLORED;
+	}
+	return MemoState::UNEXPLORED;
 }
 
 void MemoSearchRegistry::SetState(GroupId group, MemoState state) {
 	group = memo.ResolveGroup(group);
 	registered_groups.insert(group.index);
-	WriteState(memo.groups[group.index]->search_states, state);
+	WriteState(memo.groups[group.index]->search_states, state, GetState(group),
+	           memo.GetLogicalPropertiesVersion(group));
 }
 
 void MemoSearchRegistry::SetState(GroupExpressionId expression, MemoState state) {
@@ -222,7 +249,35 @@ void MemoSearchRegistry::SetState(GroupExpressionId expression, MemoState state)
 		throw InternalException("Cannot explore a physical Memo expression");
 	}
 	registered_expressions.insert(expression.index);
-	WriteState(memo.expressions[expression.index]->search_states, state);
+	WriteState(memo.expressions[expression.index]->search_states, state, GetState(expression),
+	           memo.GetLogicalPropertiesVersion(memo.GetExpressionGroup(expression)));
+}
+
+void MemoSearchRegistry::CompleteExploration(GroupId group, bool global_dependency) {
+	SetState(group, MemoState::EXPLORED);
+	memo.groups[memo.ResolveGroup(group).index]->search_states.at(session).global_exploration = global_dependency;
+}
+
+void MemoSearchRegistry::CompleteExploration(GroupExpressionId expression, bool global_dependency) {
+	SetState(expression, MemoState::EXPLORED);
+	memo.expressions[expression.index]->search_states.at(session).global_exploration = global_dependency;
+}
+
+bool MemoSearchRegistry::HasGlobalExplorationDependency(const unordered_map<idx_t, Memo::SearchState> &states,
+                                                        GroupId group) const {
+	auto entry = states.find(session);
+	return entry == states.end() || !entry->second.exploration_complete ||
+	       !(entry->second.properties == memo.GetLogicalPropertiesVersion(group)) || entry->second.global_exploration;
+}
+
+bool MemoSearchRegistry::HasGlobalExplorationDependency(GroupId group) const {
+	group = memo.ResolveGroup(group);
+	return HasGlobalExplorationDependency(memo.groups[group.index]->search_states, group);
+}
+
+bool MemoSearchRegistry::HasGlobalExplorationDependency(GroupExpressionId expression) const {
+	return HasGlobalExplorationDependency(memo.GetExpression(expression).search_states,
+	                                      memo.GetExpressionGroup(expression));
 }
 
 void MemoSearchRegistry::Clear() noexcept {

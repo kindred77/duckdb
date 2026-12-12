@@ -147,6 +147,7 @@ private:
 	bool BuildFilterPropertiesKey(const MemoBinding &binding, const NativeRuleDefinition &rule, vector<idx_t> &key,
 	                              optional_ptr<ApplicationCheckpoint> checkpoint = nullptr);
 	bool BuildApplicationKey(const ApplicationCheckpoint &checkpoint, vector<idx_t> &key);
+	bool HasGlobalExplorationDependency(RuleId rule) const;
 	optional<bool> CanSkipApplication(GroupExpressionId expression, RuleId rule);
 	optional<bool> CheckApplicationComplete(GroupExpressionId expression, RuleId rule);
 	void ResetApplications() noexcept;

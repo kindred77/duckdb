@@ -293,6 +293,14 @@ bool NativeRuleSearch::RuleMatchesRoot(GroupExpressionId expression, RuleId rule
 	       rule.pattern.CanMatchRoot(type, memo.GetChildGroups(expression).size());
 }
 
+bool NativeRuleSearch::HasGlobalExplorationDependency(RuleId rule_id) const {
+	auto &rule = registry.rules[rule_id.index];
+	return rule.dependency == NativeRuleDependency::MEMO_VERSION ||
+	       rule.dependency == NativeRuleDependency::BINDING_STATISTICS || rule.promise || rule.filter_inputs ||
+	       rule.binding_limit || rule.work_limit || rule.remaining_work_divisor ||
+	       (policy && (policy->binding_limit || policy->work_limit));
+}
+
 optional<bool> NativeRuleSearch::CanSkipApplication(GroupExpressionId expression, RuleId rule_id) {
 	auto &rule = registry.rules[rule_id.index];
 	if (budget.HasLocalLimit() || rule.promise || rule.binding_limit || rule.work_limit ||
