@@ -312,3 +312,13 @@ GetBaseFileFragmentation返回同快照下完整文件的file/live/dead字节、
 [本轮证据](acceptance/storage_original_string_ingress_checkpoint.json)：35项通过、0跳过、8秒，178项冻结保持，实际构建闭包与改动行格式/diff检查通过。新增控制包含合法UTF8多字节边界、ASCII/NUL、空键及1024字节键，经外置Base、Delta更新、bitmap删除、两个RG重写和重开后精确字节一致，旧快照不变；2/512字节非法主键/普通值INSERT及512字节UPDATE均拒绝，无可见PK/数据变化。原任意0..255字符串夹具违背UTF8合同，及单个过大输入批误期望拆成两个RG均属于夹具纠正，不冒称生产RED。
 
 C3生产消费链核对：原translator_duckdb/src没有Lookup/LookupColumns调用，原Tablet::Lookup行适配器消费LookupColumns；不能把新增SQL/CBO PK访问候选列迁移必做。当前共享ResolveRows/LookupRowLocations供实际DML、标量PK、LookupColumnsData及维护重写使用；Snapshot/Transaction的列结果统一输出Native DataChunk和密集probe positions，原分组bitmap、选页/重复/缺失/owner控制保留。该消费对应关系和本轮数据验证完成，不重开新的点查优化器；整体C3/C8逐项审查及C7 OperationId/收据、临时目标/重复PK边界仍按主队列推进。
+
+## C7临时目标与重复目标生命周期（2026-12-13，当前Windows）
+
+原ReadView所属对象校验与Native RowTarget值载体分开核对：现有snapshot/cursor token仍持原owner；RowTarget仅为Native虚拟BLOB rowid传递逻辑表/规范PK及tablet/RG/ordinal的短期适配，不新增持久per-row incarnation/operation。实际写入重新解析PK并核对当前可见坐标；已发布位置不可重绑定，回滚未发布位置允许按原head语义复用，不能为避免复用擅自恢复全局发号。
+
+RocksStatementState在原Native写入准入后持固定输入ReadView，预编译写入要求重绑定，StatementEnd清理reads/admitted；PhysicalRocksWrite复用Native RowIdDeduplicator，生命周期属于每个global sink，存储pending的statement_targets不跨命令沿用。RowTarget是指定域中目标的值，不冒称认证capability，不凭手工构造或跨域拷贝值另造持久身份规则。
+
+[本轮证据](acceptance/storage_private_target_lifetime_checkpoint.json)：新增真实SQL控制同时跑默认优化器/CBO，未提交n=10时编译UPDATE，回滚后新n=100明确复用相同私有坐标，旧预编译执行得到101、后续独立执行102；重复DELETE匹配只计一次，回滚保留原值，下一语句可再次正常删除。旧私有snapshot跨update/commit/delete仍为100，另行不变。三项定向通过、0跳过、4秒，178输入/产物冻结保持、测试bundle/repo及改动行格式通过；无生产代码/新版本字段变更，不把正向退出控制冒充新缺陷RED。
+
+原OperationId/收据另有真实未映射能力，已提请用户确认Native事务范围，见决策清单；不由本次目标生命周期通过推定批准，也不暂停其他独立任务。
