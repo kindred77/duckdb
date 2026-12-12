@@ -54,6 +54,8 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 当前实现验证见[局部函数统计结果](acceptance/artifacts/alignment/a5_native_function_metadata_v1/result.json)：完整 CBO 754 通过/1 个已知 Q16 失败/0 跳过；定向112、10份原生SQL及11份公共 SQL 默认/五配置通过。原 DISTINCT 第431行、AVG 第38行及失败后未执行语句继续开放。此前[文件系统 ABI 集成纪元](acceptance/artifacts/alignment/a6_input_coordinates_remote_integration_v1/status.json)的72项文件系统测试保留原范围，不改写为本次重新执行；当前仍不属于全绿验收。
 
+随后[远程存储并发集成](acceptance/artifacts/alignment/a5_native_function_metadata_remote_integration_v1/result.json)无冲突：本切片输入及10个运行文件未变，六目标预演无构建工作，合并后5项定向通过；上述完整CBO与配置数字保留对应纪元，不改写为合并后重新执行。
+
 既有条件内存排名修复已经恢复主样本共享收益，剩余留出与模式估价归第 3 项，见[CTE 准入](gporca_alignment_a6_cte_admission.md)；AVG 已进入实际定价，剩余工作量描述与校准归第 4 项，见[AVG 审计](gporca_alignment_a5_avg_sum_cost_audit.md)。已修复事项不重新列为待定位问题。全族范围见[源码库存与缺口](gporca_alignment_a5_family_audit.md)。
 
 ### A0：参考与对应表
