@@ -5,6 +5,7 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace duckdb {
 namespace rocks_storage {
@@ -213,9 +214,12 @@ struct ReadDataCache::State {
 		unique_ptr<Vector> decoded;
 		std::map<uint32_t, idx_t> indexes;
 	};
-	explicit State(std::shared_ptr<const void> owner) : owner(std::move(owner)) {
+	explicit State(std::shared_ptr<const void> owner, bool index_rows)
+	    : owner(std::move(owner)), index_rows(index_rows) {
 	}
 	std::shared_ptr<const void> owner;
+	bool index_rows;
+	StorageReadMetrics preflight_metrics;
 	optional_ptr<const SnapshotCore> snapshot;
 	optional_ptr<const MetadataChanges> overlay;
 	TableId table = 0;
@@ -228,7 +232,8 @@ struct ReadDataCache::State {
 	std::map<ObjectId, unique_ptr<StorageBaseReader>> bases;
 	std::map<string, unique_ptr<Delta>> deltas;
 };
-ReadDataCache::ReadDataCache(std::shared_ptr<const void> owner) : state(make_uniq<State>(std::move(owner))) {
+ReadDataCache::ReadDataCache(std::shared_ptr<const void> owner, bool index_rows)
+    : state(make_uniq<State>(std::move(owner), index_rows)) {
 	Require(bool(state->owner), "Prepared read page requires an admitted owner");
 }
 ReadDataCache::~ReadDataCache() = default;
@@ -447,8 +452,10 @@ void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, co
 			owned->encoded.assign(bytes.data(), bytes.size());
 			owned->record.emplace(DecodeDeltaRecord(
 			    key, owned->encoded, {row_group.delta_rows_per_range, row_group.row_count, ordinal}, page_limit));
-			for (idx_t index = 0; index < owned->record->Count(); ++index) {
-				owned->indexes.emplace(owned->record->Position(index).ordinal, index);
+			if (cache->index_rows) {
+				for (idx_t index = 0; index < owned->record->Count(); ++index) {
+					owned->indexes.emplace(owned->record->Position(index).ordinal, index);
+				}
 			}
 			auto &record = *owned;
 			cache->deltas.emplace(encoded_key, std::move(owned));
@@ -1261,6 +1268,60 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 	}
 }
 
+static void BindReadDataCache(ReadDataCache::State &bound, const SnapshotCore &snapshot, const MetadataChanges *overlay,
+                              const StorageTableInfo &table, TabletId tablet, const StorageRowGroupInfo &row_group,
+                              idx_t first, idx_t count, std::span<const uint32_t> columns, bool include_targets) {
+	auto &cache = bound;
+	if (!cache.snapshot) {
+		cache.snapshot = &snapshot;
+		cache.overlay = overlay;
+		cache.table = table.table_id;
+		cache.tablet = tablet;
+		cache.group = row_group.row_group_id;
+		cache.first = first;
+		cache.count = count;
+		cache.columns.assign(columns.begin(), columns.end());
+		cache.targets = include_targets;
+	} else {
+		Require(cache.snapshot.get() == &snapshot && cache.overlay.get() == overlay && cache.table == table.table_id &&
+		            cache.tablet == tablet && cache.group == row_group.row_group_id && cache.first == first &&
+		            cache.count == count && cache.targets == include_targets &&
+		            cache.columns.size() == columns.size() &&
+		            std::equal(columns.begin(), columns.end(), cache.columns.begin()),
+		        "Prepared read page identity changed");
+	}
+	if (!cache.policy) {
+		cache.policy = ReadTabletHead(snapshot, overlay, table.table_id, tablet);
+	}
+}
+void PrepareReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
+                     TabletId tablet, const StorageRowGroupInfo &row_group, idx_t first, idx_t count,
+                     std::span<const uint32_t> columns, bool include_targets, ReadDataCache &prepared,
+                     const std::function<void(idx_t, idx_t)> &charge_delta, optional_ptr<ScanReadMetrics> scan_metrics,
+                     const std::function<void()> &check) {
+	check();
+	auto &cache = *prepared.state;
+	BindReadDataCache(cache, snapshot, overlay, table, tablet, row_group, first, count, columns, include_targets);
+	for (auto column : columns) {
+		if (column == table.definition.primary_key_column) {
+			continue;
+		}
+		for (idx_t range = first / row_group.delta_rows_per_range;
+		     count && range <= (first + count - 1) / row_group.delta_rows_per_range; ++range) {
+			check();
+			VisitRange(
+			    snapshot, overlay, table, tablet, row_group, column, range, KeyDomain::DELTA,
+			    cache.policy->page_max_bytes, cache.preflight_metrics,
+			    [](const DeltaRecordView &, optional_ptr<ReadDataCache::State::Delta>) {},
+			    [&](idx_t bytes) {
+				    charge_delta(bytes, MinValue<idx_t>(row_group.delta_rows_per_range,
+				                                        row_group.row_count - range * row_group.delta_rows_per_range));
+			    },
+			    &cache, scan_metrics);
+		}
+	}
+}
+
 void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
               TabletId tablet, const StorageRowGroupInfo &row_group, idx_t first, idx_t count,
               std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata,
@@ -1272,29 +1333,9 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 	optional_ptr<ReadDataCache::State> cache = prepared ? prepared->state.get() : nullptr;
 	if (cache) {
 		Require(selection_visible && selection && page_admitted, "Prepared read requires resolved page selections");
-		if (!cache->snapshot) {
-			cache->snapshot = &snapshot;
-			cache->overlay = overlay;
-			cache->table = table.table_id;
-			cache->tablet = tablet;
-			cache->group = row_group.row_group_id;
-			cache->first = first;
-			cache->count = count;
-			cache->columns.assign(columns.begin(), columns.end());
-			cache->targets = include_targets;
-		} else {
-			Require(cache->snapshot.get() == &snapshot && cache->overlay.get() == overlay &&
-			            cache->table == table.table_id && cache->tablet == tablet &&
-			            cache->group == row_group.row_group_id && cache->first == first && cache->count == count &&
-			            cache->targets == include_targets && cache->columns.size() == columns.size() &&
-			            std::equal(columns.begin(), columns.end(), cache->columns.begin()),
-			        "Prepared read page identity changed");
-		}
+		BindReadDataCache(*cache, snapshot, overlay, table, tablet, row_group, first, count, columns, include_targets);
 	}
 	const auto &options = snapshot.domain->options;
-	if (cache && !cache->policy) {
-		cache->policy = ReadTabletHead(snapshot, overlay, table.table_id, tablet);
-	}
 	const auto policy = cache ? *cache->policy : ReadTabletHead(snapshot, overlay, table.table_id, tablet);
 	Require(!physical || !include_targets, "Physical maintenance reads cannot request SQL targets");
 	Require(first <= row_group.row_count && count <= row_group.row_count - first &&
@@ -1335,7 +1376,8 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		FlatVector::ValidityMutable(column).SetAllInvalid(slots);
 	}
 	vector<vector<Order>> value_orders(ids.size(), vector<Order>(slots));
-	StorageReadMetrics metrics;
+	StorageReadMetrics metrics =
+	    cache ? std::exchange(cache->preflight_metrics, StorageReadMetrics {}) : StorageReadMetrics {};
 	const RowGroupCoordinate coordinate {table.table_id, tablet, row_group.row_group_id};
 	const auto committed_bases = snapshot.Bases(coordinate);
 	std::span<const BaseEntry> private_bases;
@@ -1481,7 +1523,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			    policy.page_max_bytes, metrics,
 			    [&](const DeltaRecordView &record, optional_ptr<ReadDataCache::State::Delta> retained) {
 				    vector<ColumnScatterPosition> positions;
-				    if (retained) {
+				    if (retained && cache->index_rows) {
 					    for (const auto &probe : selected_order) {
 						    const auto found = retained->indexes.find(probe.first);
 						    if (found != retained->indexes.end()) {

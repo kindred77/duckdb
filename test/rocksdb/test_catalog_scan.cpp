@@ -40,6 +40,8 @@
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/execution_context.hpp"
+#include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/execution/operator/scan/physical_dummy_scan.hpp"
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
@@ -63,6 +65,25 @@ using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
 
 namespace {
+class RocksSourceLocal {
+public:
+	RocksSourceLocal(table_function_init_local_t initialize, ClientContext &context, TableFunctionInitInput &input,
+	                 GlobalTableFunctionState *global)
+	    : thread(context), execution(context, thread, nullptr), state(initialize(execution, input, global)) {
+	}
+	optional_ptr<LocalTableFunctionState> get() {
+		return state.get();
+	}
+	void reset() {
+		state.reset();
+	}
+
+private:
+	ThreadContext thread;
+	ExecutionContext execution;
+	unique_ptr<LocalTableFunctionState> state;
+};
+
 static table_function_get_staged_scan_t staged_plan_delegate = nullptr;
 static table_function_get_staged_filter_t staged_filter_delegate = nullptr;
 static idx_t staged_filter_output_limit = DConstants::INVALID_INDEX;
@@ -949,15 +970,17 @@ TEST_CASE("Rocks native SQL scans Base Delta and execution transaction snapshots
 		auto function = entry->GetScanFunction(*writer.context, bind);
 		TableFunctionInitInput initialize(bind.get(), vector<column_t> {0, 1}, vector<idx_t> {}, nullptr);
 		auto state = function.init_global(*writer.context, initialize);
+		RocksSourceLocal state_local(function.init_local, *writer.context, initialize, state.get());
 		DataChunk output;
 		output.Initialize(allocator, {LogicalType::BIGINT, LogicalType::BIGINT});
-		TableFunctionInput input(bind.get(), nullptr, state.get());
+		TableFunctionInput input(bind.get(), state_local.get(), state.get());
 		function.function(*writer.context, input, output);
 		REQUIRE(output.size() == 3);
 		writer.Interrupt();
 		REQUIRE_THROWS_MATCHES(function.function(*writer.context, input, output), std::exception,
 		                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
 		writer.context->ClearInterrupt();
+		state_local.reset();
 		state.reset();
 		bind.reset();
 		// The manual scan also ends the statement normally ended by ClientContext.
@@ -1399,7 +1422,8 @@ TEST_CASE("Rocks scans preserve requested output order independently of private 
 	TableFunctionInitInput initialize(bind.get(), vector<column_t> {0, 1, 2}, requested, &filters, nullptr,
 	                                  zero_output ? &zero : nullptr);
 	auto state = function.init_global(*connection.context, initialize);
-	TableFunctionInput input(bind.get(), nullptr, state.get());
+	RocksSourceLocal state_local(function.init_local, *connection.context, initialize, state.get());
+	TableFunctionInput input(bind.get(), state_local.get(), state.get());
 	DataChunk output;
 	const auto expected = requested.empty() && !zero_output ? vector<idx_t> {0, 1, 2} : requested;
 	output.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
@@ -1414,6 +1438,7 @@ TEST_CASE("Rocks scans preserve requested output order independently of private 
 			REQUIRE(output.GetValue(column, row).GetValue<int64_t>() == values[expected[column]]);
 		}
 	}
+	state_local.reset();
 	state.reset();
 	bind.reset();
 	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
@@ -1530,7 +1555,8 @@ TEST_CASE("Rocks Full compiles complete original predicates before slicing SQL b
 	}
 	TableFunctionInitInput initialize(bind.get(), vector<column_t> {0, 1}, vector<idx_t> {0}, &filters);
 	auto state = function.init_global(*connection.context, initialize);
-	TableFunctionInput input(bind.get(), nullptr, state.get());
+	RocksSourceLocal state_local(function.init_local, *connection.context, initialize, state.get());
+	TableFunctionInput input(bind.get(), state_local.get(), state.get());
 	DataChunk output;
 	output.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(), {LogicalType::BIGINT}, 3);
 	function.function(*connection.context, input, output);
@@ -1548,6 +1574,7 @@ TEST_CASE("Rocks Full compiles complete original predicates before slicing SQL b
 	output.Reset();
 	function.function(*connection.context, input, output);
 	REQUIRE(output.size() == 0);
+	state_local.reset();
 	state.reset();
 	bind.reset();
 	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
@@ -1671,13 +1698,14 @@ TEST_CASE("Original SQL source metrics preserve EOF failure and disabled observa
 	}
 	TableFunctionInitInput initialize(bind.get(), vector<column_t> {0, 1}, vector<idx_t> {}, &filters);
 	auto state = function.init_global(*connection.context, initialize);
+	RocksSourceLocal state_local(function.init_local, *connection.context, initialize, state.get());
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	DataChunk output;
 	output.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT});
 	const auto baseline = manager.GetUsedMemory();
 	OperatorMetrics observed;
-	TableFunctionInput input(bind.get(), nullptr, state.get());
-	TableFunctionGetMetricsInput measure(*connection.context, bind.get(), nullptr, state.get(), observed);
+	TableFunctionInput input(bind.get(), state_local.get(), state.get());
+	TableFunctionGetMetricsInput measure(*connection.context, bind.get(), state_local.get(), state.get(), observed);
 	function.function(*connection.context, input, output);
 	REQUIRE(output.size() == (mode == 3 ? 0 : 2));
 	if (output.size()) {
@@ -1728,17 +1756,20 @@ TEST_CASE("Original SQL source metrics preserve EOF failure and disabled observa
 	}
 	if (mode == 5) {
 		auto second = function.init_global(*connection.context, initialize);
-		TableFunctionInput second_input(bind.get(), nullptr, second.get());
+		RocksSourceLocal second_local(function.init_local, *connection.context, initialize, second.get());
+		TableFunctionInput second_input(bind.get(), second_local.get(), second.get());
 		do {
 			function.function(*connection.context, second_input, output);
 		} while (output.size());
-		TableFunctionGetMetricsInput second_measure(*connection.context, bind.get(), nullptr, second.get(), observed);
+		TableFunctionGetMetricsInput second_measure(*connection.context, bind.get(), second_local.get(), second.get(),
+		                                            observed);
 		function.get_metrics(second_measure);
 		function.get_metrics(second_measure);
 		function.get_metrics(measure);
 		REQUIRE(RocksCounter(observed.GetExtraInfo(), "rocks_scan.total.returned_rows") == 4);
 		REQUIRE(RocksCounter(observed.GetExtraInfo(), "rocks_scan.native.output_rows") == 4);
 	}
+	state_local.reset();
 	state.reset();
 	bind.reset();
 	output.Destroy();
@@ -1824,7 +1855,8 @@ TEST_CASE("Original storage filtering policy is captured in Native binding copie
 		auto &function = bound_on ? enabled_function : disabled_function;
 		TableFunctionInitInput initialize(binding.get(), vector<column_t> {0, 1}, vector<idx_t> {}, &filters);
 		auto state = function.init_global(*connection.context, initialize);
-		TableFunctionInput input(binding.get(), nullptr, state.get());
+		RocksSourceLocal state_local(function.init_local, *connection.context, initialize, state.get());
+		TableFunctionInput input(binding.get(), state_local.get(), state.get());
 		DataChunk output;
 		output.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
 		                  {LogicalType::BIGINT, LogicalType::BIGINT});
@@ -1835,11 +1867,13 @@ TEST_CASE("Original storage filtering policy is captured in Native binding copie
 		} while (output.size());
 		REQUIRE(count == 2);
 		OperatorMetrics observed;
-		TableFunctionGetMetricsInput measure(*connection.context, binding.get(), nullptr, state.get(), observed);
+		TableFunctionGetMetricsInput measure(*connection.context, binding.get(), state_local.get(), state.get(),
+		                                     observed);
 		function.get_metrics(measure);
 		REQUIRE(RocksCounter(observed.GetExtraInfo(), "rocks_scan.total.returned_rows") == (bound_on ? 2 : 4));
 		REQUIRE((RocksCounter(observed.GetExtraInfo(), "rocks_scan.total.predicate_rows") > 0) == bound_on);
 		REQUIRE(RocksCounter(observed.GetExtraInfo(), "rocks_scan.native.output_rows") == 2);
+		state_local.reset();
 		state.reset();
 		output.Destroy();
 		transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
@@ -1977,7 +2011,8 @@ TEST_CASE("Original compiled scan predicate identity survives runtime hints and 
 		}
 		TableFunctionInitInput initialize(binding.get(), vector<column_t> {1, 0}, vector<idx_t> {1}, &filters);
 		auto state = function.init_global(*connection.context, initialize);
-		TableFunctionInput input(binding.get(), nullptr, state.get());
+		RocksSourceLocal state_local(function.init_local, *connection.context, initialize, state.get());
+		TableFunctionInput input(binding.get(), state_local.get(), state.get());
 		DataChunk output;
 		output.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(), {LogicalType::BIGINT});
 		vector<int64_t> ids;
@@ -1989,11 +2024,13 @@ TEST_CASE("Original compiled scan predicate identity survives runtime hints and 
 		} while (output.size());
 		REQUIRE(ids == vector<int64_t> {5998, 5999});
 		OperatorMetrics observed;
-		TableFunctionGetMetricsInput measure(*connection.context, binding.get(), nullptr, state.get(), observed);
+		TableFunctionGetMetricsInput measure(*connection.context, binding.get(), state_local.get(), state.get(),
+		                                     observed);
 		function.get_metrics(measure);
 		REQUIRE((RocksCounter(observed.GetExtraInfo(), "rocks_scan.total.synopsis_gets") > 0) == !explicit_absence);
 		REQUIRE(RocksCounter(observed.GetExtraInfo(), "rocks_scan.total.returned_rows") ==
 		        (explicit_absence ? 6000 : 2));
+		state_local.reset();
 		state.reset();
 		output.Destroy();
 		transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
@@ -2082,7 +2119,8 @@ TEST_CASE("Original scan binding owns its private read view through later comman
 	auto read = [&](FunctionData &binding) {
 		TableFunctionInitInput initialize(&binding, vector<column_t> {0, 1}, vector<idx_t> {}, nullptr);
 		auto state = function.init_global(*connection.context, initialize);
-		TableFunctionInput input(&binding, nullptr, state.get());
+		RocksSourceLocal state_local(function.init_local, *connection.context, initialize, state.get());
+		TableFunctionInput input(&binding, state_local.get(), state.get());
 		DataChunk output;
 		output.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
 		                  {LogicalType::BIGINT, LogicalType::BIGINT});
@@ -2607,7 +2645,8 @@ TEST_CASE("Original staged SQL source preserves binding selection projection and
 	                                  zero_output ? vector<idx_t> {} : vector<idx_t> {0, 1, 0}, &filters, nullptr,
 	                                  zero_output ? &zero : nullptr);
 	auto state = function.init_global(*connection.context, initialize);
-	TableFunctionInput input(copied.get(), nullptr, state.get());
+	RocksSourceLocal state_local(function.init_local, *connection.context, initialize, state.get());
+	TableFunctionInput input(copied.get(), state_local.get(), state.get());
 	DataChunk output, retained;
 	output.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
 	                  zero_output
@@ -2649,7 +2688,7 @@ TEST_CASE("Original staged SQL source preserves binding selection projection and
 		REQUIRE(ids == (cancel ? vector<int64_t> {1} : vector<int64_t> {1, 4999}));
 	}
 	OperatorMetrics observed;
-	TableFunctionGetMetricsInput measure(*connection.context, copied.get(), nullptr, state.get(), observed);
+	TableFunctionGetMetricsInput measure(*connection.context, copied.get(), state_local.get(), state.get(), observed);
 	function.get_metrics(measure);
 	const auto info = observed.GetExtraInfo();
 	REQUIRE(info.at("rocks_scan.read_mode") == "early_selection_late");
@@ -2660,6 +2699,7 @@ TEST_CASE("Original staged SQL source preserves binding selection projection and
 	REQUIRE(RocksCounter(info, "rocks_scan.native.output_rows") == (cancel ? 1 : 2));
 	REQUIRE(RocksCounter(info, "rocks_scan.native.early_rows_copied") == 0);
 	REQUIRE(RocksCounter(info, "rocks_scan.native.late_rows_copied") == 0);
+	state_local.reset();
 	state.reset();
 	copied.reset();
 	binding.reset();
@@ -2728,7 +2768,8 @@ TEST_CASE("Original staged binding validates mode evaluator and native typed ear
 	TableFunctionInitInput initialize(get.bind_data.get(), vector<column_t> {3, 2, 1, 0}, {3, 1, 2}, &filters);
 	ClientConfig::GetConfig(*connection.context).enable_profiler = profiled;
 	auto state = function.init_global(*connection.context, initialize);
-	TableFunctionInput input(get.bind_data.get(), nullptr, state.get());
+	RocksSourceLocal state_local(function.init_local, *connection.context, initialize, state.get());
+	TableFunctionInput input(get.bind_data.get(), state_local.get(), state.get());
 	DataChunk output;
 	output.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
 	                  {LogicalType::BIGINT, LogicalType::VARCHAR, LogicalType::DOUBLE});
@@ -2738,7 +2779,8 @@ TEST_CASE("Original staged binding validates mode evaluator and native typed ear
 	REQUIRE(output.GetValue(1, 0).GetValue<string>() == "c");
 	REQUIRE(output.GetValue(2, 0).GetValue<double>() == 3.5);
 	OperatorMetrics observed;
-	TableFunctionGetMetricsInput measure(*connection.context, get.bind_data.get(), nullptr, state.get(), observed);
+	TableFunctionGetMetricsInput measure(*connection.context, get.bind_data.get(), state_local.get(), state.get(),
+	                                     observed);
 	function.get_metrics(measure);
 	if (profiled) {
 		REQUIRE(observed.GetExtraInfo().at("rocks_scan.read_mode") == "early_selection_late");
@@ -2746,7 +2788,7 @@ TEST_CASE("Original staged binding validates mode evaluator and native typed ear
 		REQUIRE(observed.GetExtraInfo().empty());
 	}
 	auto copy = get.bind_data->Copy();
-	TableFunctionInput different(copy.get(), nullptr, state.get());
+	TableFunctionInput different(copy.get(), state_local.get(), state.get());
 	REQUIRE_THROWS_MATCHES(function.function(*connection.context, different, output), std::exception,
 	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("initialization lease")));
 	REQUIRE_THROWS_MATCHES(function.function(*connection.context, input, output), std::exception,
@@ -2832,7 +2874,8 @@ TEST_CASE("Native planner exposes original staged scan candidates with immutable
 	ClientConfig::GetConfig(*connection.context).enable_profiler = true;
 	TableFunctionInitInput initialize(get.bind_data.get(), vector<column_t> {0, 1}, {}, &get.table_filters);
 	auto state = function.init_global(*connection.context, initialize);
-	TableFunctionInput input(get.bind_data.get(), nullptr, state.get());
+	RocksSourceLocal state_local(function.init_local, *connection.context, initialize, state.get());
+	TableFunctionInput input(get.bind_data.get(), state_local.get(), state.get());
 	DataChunk output;
 	output.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
 	                  {LogicalType::BIGINT, LogicalType::BIGINT});
@@ -2840,9 +2883,11 @@ TEST_CASE("Native planner exposes original staged scan candidates with immutable
 	REQUIRE(output.size() == 1);
 	REQUIRE(output.GetValue(0, 0).GetValue<int64_t>() == 2);
 	OperatorMetrics measured;
-	TableFunctionGetMetricsInput measure(*connection.context, get.bind_data.get(), nullptr, state.get(), measured);
+	TableFunctionGetMetricsInput measure(*connection.context, get.bind_data.get(), state_local.get(), state.get(),
+	                                     measured);
 	function.get_metrics(measure);
 	REQUIRE(measured.GetExtraInfo().at("rocks_scan.read_mode") == "early_selection_late");
+	state_local.reset();
 	state.reset();
 	frozen.reset();
 	facts.reset();
@@ -2878,7 +2923,8 @@ TEST_CASE("Native planner exposes original staged scan candidates with immutable
 		TableFunctionInitInput start(source.bind_data.get(), source.column_ids, source.projection_ids,
 		                             source.table_filters.get(), nullptr, &source);
 		auto execution = source.function.init_global(*connection.context, start);
-		TableFunctionInput read(source.bind_data.get(), nullptr, execution.get());
+		RocksSourceLocal execution_local(source.function.init_local, *connection.context, start, execution.get());
+		TableFunctionInput read(source.bind_data.get(), execution_local.get(), execution.get());
 		DataChunk result;
 		result.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(), source.GetTypes());
 		source.function.function(*connection.context, read, result);
@@ -2890,8 +2936,8 @@ TEST_CASE("Native planner exposes original staged scan candidates with immutable
 			REQUIRE(result.GetValue(i, 0).GetValue<int64_t>() == (logical_column == 0 ? 2 : 20));
 		}
 		OperatorMetrics observation;
-		TableFunctionGetMetricsInput sample(*connection.context, source.bind_data.get(), nullptr, execution.get(),
-		                                    observation);
+		TableFunctionGetMetricsInput sample(*connection.context, source.bind_data.get(), execution_local.get(),
+		                                    execution.get(), observation);
 		source.function.get_metrics(sample);
 		REQUIRE(observation.GetExtraInfo().at("rocks_scan.read_mode") ==
 		        (discounted ? "early_selection_late" : "full"));
@@ -2963,12 +3009,14 @@ TEST_CASE("Frozen staged source rejects changed invocation arguments and virtual
 	frozen->Bind(*connection.context, get);
 	TableFunctionInitInput initialize(get.bind_data.get(), get.GetColumnIds(), vector<idx_t> {2}, &get.table_filters);
 	auto state = function.init_global(*connection.context, initialize);
-	TableFunctionInput input(get.bind_data.get(), nullptr, state.get());
+	RocksSourceLocal state_local(function.init_local, *connection.context, initialize, state.get());
+	TableFunctionInput input(get.bind_data.get(), state_local.get(), state.get());
 	DataChunk result;
 	result.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(), {LogicalType::BOOLEAN});
 	function.function(*connection.context, input, result);
 	REQUIRE(result.size() == 1);
 	REQUIRE(result.GetValue(0, 0).GetValue<bool>());
+	state_local.reset();
 	state.reset();
 	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
 	connection.Rollback();
@@ -3136,7 +3184,8 @@ TEST_CASE("Native staged Filter preserves the original complete per-column conju
 	ClientConfig::GetConfig(*connection.context).enable_profiler = true;
 	TableFunctionInitInput start(scan.bind_data.get(), vector<column_t> {0, 1}, {}, &scan.table_filters);
 	auto state = function.init_global(*connection.context, start);
-	TableFunctionInput input(scan.bind_data.get(), nullptr, state.get());
+	RocksSourceLocal state_local(function.init_local, *connection.context, start, state.get());
+	TableFunctionInput input(scan.bind_data.get(), state_local.get(), state.get());
 	DataChunk rows;
 	rows.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
 	                {LogicalType::BIGINT, LogicalType::BIGINT});
@@ -3144,9 +3193,11 @@ TEST_CASE("Native staged Filter preserves the original complete per-column conju
 	REQUIRE(rows.size() == 1);
 	REQUIRE(rows.GetValue(0, 0).GetValue<int64_t>() == 2);
 	OperatorMetrics measured;
-	TableFunctionGetMetricsInput measure(*connection.context, scan.bind_data.get(), nullptr, state.get(), measured);
+	TableFunctionGetMetricsInput measure(*connection.context, scan.bind_data.get(), state_local.get(), state.get(),
+	                                     measured);
 	function.get_metrics(measure);
 	REQUIRE(measured.GetExtraInfo().at("rocks_scan.read_mode") == "early_selection_late");
+	state_local.reset();
 	state.reset();
 	program.reset();
 	facts.reset();
@@ -3179,7 +3230,8 @@ TEST_CASE("Native staged Filter preserves the original complete per-column conju
 		TableFunctionInitInput initialize(selected_scan.bind_data.get(), selected_scan.GetColumnIds(), outputs,
 		                                  &selected_scan.table_filters);
 		auto execution = function.init_global(*connection.context, initialize);
-		TableFunctionInput read(selected_scan.bind_data.get(), nullptr, execution.get());
+		RocksSourceLocal execution_local(function.init_local, *connection.context, initialize, execution.get());
+		TableFunctionInput read(selected_scan.bind_data.get(), execution_local.get(), execution.get());
 		DataChunk result;
 		result.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(), selected_filter.types);
 		function.function(*connection.context, read, result);
@@ -3194,8 +3246,8 @@ TEST_CASE("Native staged Filter preserves the original complete per-column conju
 		}
 		if (outputs == vector<idx_t> {2}) {
 			OperatorMetrics metrics;
-			TableFunctionGetMetricsInput measured(*connection.context, selected_scan.bind_data.get(), nullptr,
-			                                      execution.get(), metrics);
+			TableFunctionGetMetricsInput measured(*connection.context, selected_scan.bind_data.get(),
+			                                      execution_local.get(), execution.get(), metrics);
 			function.get_metrics(measured);
 			REQUIRE(metrics.GetExtraInfo().at("rocks_scan.late.base_bytes") == "0");
 			REQUIRE(metrics.GetExtraInfo().at("rocks_scan.late.delta_bytes") == "0");
@@ -3284,7 +3336,9 @@ TEST_CASE("Native staged Filter preserves the original complete per-column conju
 				TableFunctionInitInput initialize(source.bind_data.get(), source.column_ids, source.projection_ids,
 				                                  source.table_filters.get(), nullptr, &source);
 				auto execution = source.function.init_global(*connection.context, initialize);
-				TableFunctionInput read(source.bind_data.get(), nullptr, execution.get());
+				RocksSourceLocal execution_local(source.function.init_local, *connection.context, initialize,
+				                                 execution.get());
+				TableFunctionInput read(source.bind_data.get(), execution_local.get(), execution.get());
 				DataChunk result;
 				result.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
 				                  source.GetTypes());
@@ -3294,8 +3348,8 @@ TEST_CASE("Native staged Filter preserves the original complete per-column conju
 				REQUIRE(result.size() == (empty_selection ? 0 : 1));
 				if (zero_output) {
 					OperatorMetrics metrics;
-					TableFunctionGetMetricsInput measured(*connection.context, source.bind_data.get(), nullptr,
-					                                      execution.get(), metrics);
+					TableFunctionGetMetricsInput measured(*connection.context, source.bind_data.get(),
+					                                      execution_local.get(), execution.get(), metrics);
 					source.function.get_metrics(measured);
 					REQUIRE(metrics.GetExtraInfo().at("rocks_scan.late.base_bytes") == "0");
 					REQUIRE(metrics.GetExtraInfo().at("rocks_scan.late.delta_bytes") == "0");
@@ -4941,4 +4995,72 @@ TEST_CASE("Archived known unknown and absent source requests never invoke suppli
 	REQUIRE(retained_columns->columns[1].minimum->GetValue<int64_t>() == 10);
 	REQUIRE(retained_layouts->front().row_count == 3);
 	REQUIRE_FALSE(retained_layouts->front().base_layout->pages.empty());
+}
+
+TEST_CASE("Rocks source locals claim one execution and reject foreign owners", "[rocks_scan_local_owner]") {
+	for (auto mode : {ScanReadMode::Full, ScanReadMode::EarlySelectionLate}) {
+		DBConfig config;
+		config.SetOptionByName("allow_unsigned_extensions", true);
+		DuckDB db(nullptr, &config);
+		Connection connection(db);
+		Execute(connection,
+		        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+		Execute(connection,
+		        "ATTACH " + SQLString::ToString(TestCreatePath("rocks-local-owner-" + std::to_string(uint8_t(mode)))) +
+		            " AS rocks (TYPE rocksdb)");
+		Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value VARCHAR)");
+		Execute(connection, "INSERT INTO rocks.main.t VALUES (1,'one'),(2,'two'),(3,NULL)");
+		connection.BeginTransaction();
+		auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+		auto &transaction = catalog.TransactionFor(*connection.context);
+		auto &storage = transaction.Storage();
+		const auto schema = *storage.CatalogName(0, "main");
+		auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), *storage.CatalogName(schema, "t"));
+		unique_ptr<FunctionData> bind;
+		auto function = entry->GetScanFunction(*connection.context, bind, mode);
+		REQUIRE(function.init_local);
+		TableFilterSet filters;
+		filters.PushFilter(ProjectionIndex(0), ExpressionFilter::CreateComparisonFilter(
+		                                           ExpressionType::COMPARE_GREATERTHAN, Value::BIGINT(1)));
+		TableFunctionInitInput initialize(bind.get(), vector<column_t> {0, 1}, vector<idx_t> {}, &filters);
+		auto global = function.init_global(*connection.context, initialize);
+		REQUIRE(global->MaxThreads() == 1);
+		ThreadContext thread(*connection.context);
+		ExecutionContext execution(*connection.context, thread, nullptr);
+		auto copy = bind->Copy();
+		TableFunctionInitInput foreign(copy.get(), vector<column_t> {0, 1}, vector<idx_t> {}, &filters);
+		REQUIRE_THROWS(function.init_local(execution, foreign, global.get()));
+		REQUIRE_THROWS(function.init_local(execution, initialize, nullptr));
+		auto local = function.init_local(execution, initialize, global.get());
+		REQUIRE(local);
+		REQUIRE_THROWS(function.init_local(execution, initialize, global.get()));
+		auto other = function.init_global(*connection.context, initialize);
+		DataChunk output;
+		output.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
+		                  {LogicalType::BIGINT, LogicalType::VARCHAR});
+		TableFunctionInput missing(bind.get(), nullptr, global.get());
+		REQUIRE_THROWS(function.function(*connection.context, missing, output));
+		TableFunctionInput wrong_owner(bind.get(), local.get(), other.get());
+		REQUIRE_THROWS(function.function(*connection.context, wrong_owner, output));
+		TableFunctionInput input(bind.get(), local.get(), global.get());
+		function.function(*connection.context, input, output);
+		REQUIRE(output.size() == 2);
+		REQUIRE(output.GetValue(0, 0).GetValue<int64_t>() == 2);
+		REQUIRE(output.GetValue(1, 0).GetValue<string>() == "two");
+		REQUIRE(output.GetValue(1, 1).IsNull());
+		DataChunk retained;
+		retained.InitializeEmpty(output.GetTypes());
+		retained.Reference(output);
+		function.function(*connection.context, input, output);
+		REQUIRE(output.size() == 0);
+		TableFunctionInput wrong_bind(copy.get(), local.get(), global.get());
+		REQUIRE_THROWS(function.function(*connection.context, wrong_bind, output));
+		REQUIRE_THROWS(function.function(*connection.context, input, output));
+		local.reset();
+		global.reset();
+		other.reset();
+		transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
+		connection.Rollback();
+		REQUIRE(retained.GetValue(1, 0).GetValue<string>() == "two");
+	}
 }

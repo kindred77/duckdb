@@ -102,8 +102,8 @@ manifest generation键集中构造为该rowset的ManifestKey后接字节`G`，�
 按writing-plans/executing-plans在当前分支实施，不用子代理/新worktree。原spec为冻结column_page_tablet.h/.cpp的ColumnScanRange、PrepareFullPageTask和CreateScanTaskWorkspace；workspace_limit.h既有预付容量是共同权威，范围先于预留、预留先于实际并行消费者，不能仅加MaxThreads就声称迁完。
 
 - [x] 当前Windows范围前置完成，见下方证据；单页预留/共享workspace/实际任务消费仍需完成。原要求：storage_domain.hpp声明原四字段ColumnScanRange及OpenColumnScan范围重载；storage_domain.cpp在既有Native/private RG游标限定(after,through]和每组[first,past)页，不改默认全域接口/身份/格式。test_scan_cursor写编译RED，随后真实两RG/四页、Base+Delta+bitmap、旧/private视图、空/反向范围、投影/targets与原默认相邻GREEN。
-- [ ] 单页任务：同一cursor恢复PrepareFullPageTask；未读单Full页才可准备，先观察/保留原页工作集，按同一工作区预留完整输出切片峰值；不足返回未预留且仍可串行/重试，空/剪枝0，不提前消费第一批。原Next/staged互斥、取消/失败粘住及输出owner额度覆盖不变。
-- [ ] 子工作区：复用CreateReadWorkspace及WorkspaceLimit::CreateWithCapacity恢复原同runtime父作用域验证、任务一次预付/不重复计费、超限/取消拒绝与保留输出生命周期；不建立新池或等待自己持有的配额。
+- [x] 当前Windows接口切片完成，见下方证据。单页任务：同一cursor恢复PrepareFullPageTask；未读单Full页才可准备，先观察/保留原页工作集，按同一工作区预留完整输出切片峰值；不足返回未预留且仍可串行/重试，空/剪枝0，不提前消费第一批。原Next/staged互斥、取消/失败粘住及输出owner额度覆盖不变。
+- [x] 当前Windows接口切片完成，见下方证据。子工作区：复用CreateReadWorkspace及WorkspaceLimit::CreateWithCapacity恢复原同runtime父作用域验证、任务一次预付/不重复计费、超限/取消拒绝与保留输出生命周期；不建立新池或等待自己持有的配额。
 - [ ] 实际消费：在上述能力与定向边界稳定后接既有Native TaskScheduler/表函数任务状态，保持普通候选/成本及快照/metrics/取消合同；只有实际有界并行和串行保底证据匹配时关闭原C6任务，不以接口测试冒充SQL接线。每切片实际依赖闭包、定向/必要相邻和显式commit/push，不机械全域/规模复跑。
 
 ### C6范围前置检查点（2026-12-13）
@@ -113,3 +113,41 @@ manifest generation键集中构造为该rowset的ManifestKey后接字节`G`，�
 最终十项通过、0跳过、2秒，181项输入/产物冻结保持，公共头实际host/扩展/program依赖闭包及改动行格式/diff检查通过。真实两组四页拼接等于完整扫描，Delta/bitmap/旧快照、canonical targets、空/反向/越界范围、空范围predicate校验、范围内staged token/ReadSelected、整组pruning和private owner跨rollback均通过。首次实现脚本匹配旧缩进而未安装API，后续纠正后再构建；不冒称运行期缺陷。此前一项GREEN与最终十项重叠，分纪元保留。
 
 下一步直接恢复未读单Full页PrepareFullPageTask及既有父workspace预付合同：原Prepare先通过AdmitReadPage保留Base/Delta预检与页工作集，不先解码用户输出；未预留仍能普通Next/重试，空/剪枝为0，所有输出切片保留容量。Native已有ReadPageWorkspaceBound/ReadData及compaction页Delta预检可复用核对，不能用读取并消费第一批替代准备。范围能力只是此原任务前置，不关闭C6/S6/S7，不声称SQL已并行。
+
+### C6单Full页准备及任务工作区检查点（2026-12-13）
+
+[原任务接口证据](acceptance/storage_original_scan_task_checkpoint.json)：恢复未读单页PrepareFullPageTask和同runtime的CreateScanTaskWorkspace。准备保留原页及编码Delta工作集，不解码用户值、不消费首批；峰值包含全部输出切片。整峰值不足返回未预留，保留串行读取或释放占用后重试；空/剪枝任务为0。复用原WorkspaceLimit预付能力和ReadDataCache/Delta读取，Full准备不建立稀疏ordinal映射，指标只计一次。取消/失败粘住，关闭cursor不提前释放仍由输出持有的额度。
+
+公共头实际host/扩展/program闭包构建成功；最终28项通过、0跳过、9秒，181项冻结及改动行格式/diff检查通过。包含长字符串、1024字节PK、私有Delta owner跨rollback、外部占用重试、串行回退、任务子作用域单次计费及取消后输出保留。前面1/2项控制与最终组合重叠，分别保存不相加。预算结论为既有workspace合同，不宣称RSS或所有独立host元数据都由任务预付。
+
+下一项是实际Native任务消费者：核对现有有界RG枚举、SnapshotCore缓存并发及共享预算，再接表函数global/local状态和原生调度。仍不能只修改MaxThreads，不能引入新线程池、无界任务表或等待自身输出额度；接口通过不关闭C6/S6/S7。
+
+### C6实际消费者的原方案映射（2026-12-13，只读核对）
+
+已按冻结原HEAD核对原并行扫描spec/plan，见[映射证据](acceptance/storage_original_scan_consumer_audit.json)。原任务接口没有生产调用方，原专项也明确尚未完成真实source并行；其既定方案是先single-local，再接有界任务。当前迁移不能越过该阶段，也不能将旧未完成项描述为已完成迁移。
+
+下一切片严格沿原方案：global保留配置/唯一领取权，local真正拥有cursor、TableFilterState及ExpressionExecutor，完整范围只由一个local移动领取，MaxThreads保持1；绑定对象身份和global/local归属校验，拒绝缺失、重复或跨global混用。现有直接回调测试迁入init_local，删除null-local旧用法，不增加兼容回落。Full/staged、指标累计、EOF/失败和保留输出共同验证。之后才接真实多worker。
+
+原任务枚举明确复用GetStats的BaseScanLayout及max_groups/max_input_bytes/after_group_id，不请求Delta布局或值载荷。当前GetStats已有共享workspace和private overlay支持，应直接复用；维护枚举器只支持committed，不能用于SQL私有视图。SnapshotCore元数据方法已有递归锁，但锁存在不等于并行资源验收；实际生命周期/缓存重复加载和额度进展仍随消费者验证。公共OperatorMetrics已有数值source/snapshot原语，不另建指标合并通路。
+
+### C6 single-local已接线（2026-12-13，当前Windows）
+
+[执行与验证证据](acceptance/storage_original_scan_local_checkpoint.json)：global只保留唯一待领取执行计划和绑定身份；init_local移动领取同一计划后，local拥有cursor、TableFilterState、ExpressionExecutor、失败状态及指标source。过滤状态和执行器在local初始化，原已重映射的表达式/谓词RHS不额外复制。借用的过滤模板由Native PhysicalTableScan静态/动态filter owner保活，初始化后释放该临时引用。锁保护一次领取，绑定内容相同的另一FunctionData也不能领取；缺失local、重复领取及跨global混用拒绝。原调用绑定不匹配后的粘住失败语义保持。
+
+17处既有直接初始化调用已迁入init_local，删除旧null-local用法；公共指标仍用现有数值快照，不新增归并通路。编译及宿主/扩展/program实际闭包通过，新注册入口真实RED→GREEN；最终28项通过、0跳过、61秒，181项冻结保持。MaxThreads仍1，未接实际并行任务。
+
+补验发现MySQL节点策略旧断言仍要求小批INSERT同步生成Base，已按确认的pending/WAL方案和现有SQL控制同步：事务内INSERT成功/rollback，跨会话读到节点设置，节点reset后表覆盖仍保留。生产写入逻辑未改。真实MySQL wire Rocks DML/默认-CBO/事务、该节点策略及base_node_policy SQL三项通过、0跳过、1秒；最终182项冻结和改动行格式/diff保持。28项命令中的不存在mysql.test模式没有选择任何MySQL用例，不计覆盖。
+
+下一步保持原任务枚举/准入方案：GetStats只取有界BaseScanLayout，不提前读取Delta载荷；global分发有界页任务，local独占状态，资源不足仍可单worker推进，取消/EOF/失败须唤醒及排空。真实多worker、staged动态峰值和进展/性能验收仍未完成，C6/S6/S7继续活跃。
+
+### 页任务接线前的原拒绝协议校正（2026-12-13，当前Windows已验证）
+
+冻结原column_prepared_page_cases.h明确要求：staged token遭PrepareFullPageTask拒绝后仍可ReadSelected；column_page_tablet.cpp在GuardReadCall内直接返回InvalidArgument，不调用Stop。当前Prepare把资格拒绝放在统一Fail捕获内，清掉pending/缓冲并粘住错误，已偏离原协议。先扩展现有rocks_scan_task_prepare：已开始ordinary及非单页拒绝后可继续读取，staged逐批拒绝后原token/晚列和无重复读指标有效；观察RED后仅将调用资格校验移出破坏性失败路径，保留实际读取/资源/取消的失败处理。随后定向及相关普通/staged/SQL回归，不重复整域或规模测试。真实并行消费仍独立活跃。
+
+本校正同时补原Task3已完成但迁移尚缺的并发控制：共享GetStats Base页布局枚举同RG三页，在同一scan额度预付后交给现有Native TaskScheduler三个实际worker读取；预检不解码/不重复Get、范围并集与canonical target、销毁原view后完成、已完成输出继续持有额度和取消后最终归零。只扩展既有test_scan_cursor，不新增生产线程/队列/预算或审计共享整数；这不是SQL并行接线验收。
+
+[本轮证据](acceptance/storage_original_scan_prepare_refusal_checkpoint.json)：资格拒绝导致后续Next粘住的真实RED后，仅将Prepare资格校验移出破坏性失败捕获，既有终止错误优先和实际读取/取消失败处理保持。非单页、已开始ordinary拒绝后可继续；staged每批拒绝后原token/晚列有效，拒绝不增加Get或Base解码。原staged-only反例未单独执行，不冒称独立RED。
+
+同RG三页经共享GetStats Base布局枚举及同一4MiB额度预付，Native REGULAR池三个worker同时进入有界门，随后各自完整读取。预检后提交id4更新及id6删除，最新视图五行；销毁原view后旧任务仍返回六行旧值、既有Delta和canonical group/ordinal，读取不增加Delta Get。任务结束及父取消后额度仍随保留输出，最后释放归零。无新生产线程池、队列或审计共享整数。
+
+最终17项通过、0跳过、8秒；187项输入/产物冻结及改动行格式/diff保持。公开/内部API不变，实际host/扩展/program闭包构建通过，后续只重编新增控制。测试曾误用不存在DELETE_ROWS枚举，修正为既有DELETE后编译通过，不计运行缺陷。原1/2项控制与最终17项重叠，不相加。SQL source仍MaxThreads1，真实有界任务队列/阻塞唤醒及并行SQL尚未接线，C6/S6/S7保持活跃。

@@ -1083,6 +1083,31 @@ StorageSnapshot::CreateReadWorkspace(const ReadRequestOptions &options) const {
 	                                                   options.stop_token);
 }
 
+std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission> StorageSnapshot::CreateScanTaskWorkspace(
+    const ReadRequestOptions &options,
+    const std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission> &scan_workspace,
+    uint64_t peak_workspace_bytes) const {
+	auto scope = std::dynamic_pointer_cast<migration::WorkspaceLimit>(scan_workspace);
+	Require(scope && scope->hasParent(state->core->domain->read_workspace) && peak_workspace_bytes &&
+	            options.max_workspace_bytes,
+	        "Invalid scan task parent or peak");
+	if (options.stop_token.stop_requested() || scope->cancelled()) {
+		throw InterruptException("Scan task workspace cancelled");
+	}
+	if (peak_workspace_bytes > options.max_workspace_bytes ||
+	    peak_workspace_bytes > scope->maximumWorkspaceMemoryBytes()) {
+		throw OutOfMemoryException("Scan task peak exceeds capacity");
+	}
+	auto task = migration::WorkspaceLimit::CreateWithCapacity(scope, peak_workspace_bytes, options.stop_token);
+	if (!task.isOk()) {
+		if (task.status().error() == migration::storage_common::StorageError::kCancelled) {
+			throw InterruptException("Scan task workspace cancelled");
+		}
+		throw OutOfMemoryException("Scan task workspace is occupied: %s", task.status().message());
+	}
+	return std::move(task).value();
+}
+
 void StorageDomain::Analyze(TableId table_id, TabletId tablet, const AnalyzeOptions &limits) {
 	Require(limits.max_workspace_bytes && limits.batch_rows, "Invalid column analysis limits");
 	auto &domain = *state->core;
@@ -1541,6 +1566,10 @@ struct ColumnScanCursor::State {
 		idx_t first, count, offset = 0;
 		uint32_t ordinal;
 	};
+	struct PreparedPage {
+		CursorCharge charge;
+		unique_ptr<ReadDataCache> sources;
+	};
 	struct LatePage {
 		CursorCharge charge;
 		unique_ptr<ReadDataCache> sources;
@@ -1591,10 +1620,19 @@ struct ColumnScanCursor::State {
 		ScanPageToken token;
 		idx_t first, count;
 	};
-	State(const StorageSnapshot &snapshot, TableId table, TabletId tablet, const ReadRequestOptions &options)
+	State(const StorageSnapshot &snapshot, TableId table, TabletId tablet, const ReadRequestOptions &options,
+	      const std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission> &shared_workspace)
 	    : snapshot(snapshot), table(table), tablet(tablet), options(options) {
-		workspace = std::make_shared<migration::WorkspaceLimit>(snapshot.state->core->domain->read_workspace,
-		                                                        options.max_workspace_bytes, options.stop_token);
+		std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission> parent =
+		    snapshot.state->core->domain->read_workspace;
+		if (shared_workspace) {
+			auto scope = std::dynamic_pointer_cast<migration::WorkspaceLimit>(shared_workspace);
+			Require(scope && (scope->hasParent(parent) || scope->hasPrepaidScanParent(parent)),
+			        "Shared scan authority belongs to another runtime");
+			parent = std::move(scope);
+		}
+		workspace =
+		    std::make_shared<migration::WorkspaceLimit>(parent, options.max_workspace_bytes, options.stop_token);
 	}
 	~State() {
 		ReleaseCachedGroup();
@@ -1608,13 +1646,14 @@ struct ColumnScanCursor::State {
 		if (failure) {
 			std::rethrow_exception(failure);
 		}
-		if (options.stop_token.stop_requested()) {
+		if (workspace->cancelled()) {
 			throw InterruptException("Storage scan cancelled");
 		}
 	}
 	void Fail() {
 		failure = std::current_exception();
 		pending.reset();
+		prepared_page.reset();
 		late_page.reset();
 		page.reset();
 		page_ordinals_charge.reset();
@@ -1937,11 +1976,13 @@ struct ColumnScanCursor::State {
 		if (occupied > maximum) {
 			throw OutOfMemoryException("Storage scan workspace exceeds current capacity");
 		}
+		const bool prepared = full_page && prepared_page.has_value();
 		const bool reuse = !full_page && late_page.has_value();
 		const auto available = reuse ? maximum : maximum - occupied;
 		auto work = ReadPageWorkspaceBound(schema, source, begin, columns, targets,
-		                                   selection ? selection->size() : count, 1, available);
-		auto charge = reuse ? late_page->charge : ReserveCursor(workspace, work);
+		                                   selection ? selection->size() : count, 1, prepared ? UINT64_MAX : available);
+		auto charge = prepared ? prepared_page->charge : reuse ? late_page->charge : ReserveCursor(workspace, work);
+		Require(work <= charge->bytes(), "Prepared page exceeds its admitted work");
 		std::optional<LatePage> preparation;
 		optional_ptr<LatePage> access;
 		if (!full_page) {
@@ -1973,7 +2014,10 @@ struct ColumnScanCursor::State {
 		};
 		ReadData(core, snapshot.state->overlay.get(), schema, tablet, source, begin, count, columns, targets, result,
 		         metadata, false, selection, delta, selection.has_value(), true,
-		         access ? access->sources.get() : nullptr, Metrics());
+		         prepared ? prepared_page->sources.get()
+		         : access ? access->sources.get()
+		                  : nullptr,
+		         Metrics());
 		idx_t keep = Add(65536, (result.data.size() + 1) * MaxValue<idx_t>(columns.size(), 1) * 256,
 		                 options.max_workspace_bytes);
 		for (auto &column : result.data.data) {
@@ -1986,6 +2030,9 @@ struct ColumnScanCursor::State {
 			           options.max_workspace_bytes);
 		}
 		Require(keep <= charge->bytes(), "Scan retained output exceeds admitted page");
+		if (prepared) {
+			prepared_page->sources.reset();
+		}
 		if (preparation && page && page->offset < page->batch.data.size()) {
 			const auto extra_rows = count - selection->size();
 			const auto width = MaxValue<idx_t>(columns.size() + idx_t(targets), 1) * 256;
@@ -2020,7 +2067,7 @@ struct ColumnScanCursor::State {
 		return result;
 	}
 	std::optional<StorageReadBatch> Step(const vector<uint32_t> &columns, bool targets,
-	                                     optional_ptr<vector<uint32_t>> ordinals) {
+	                                     optional_ptr<vector<uint32_t>> ordinals, bool prepare_only = false) {
 		for (;;) {
 			Check();
 			if (page && page->offset == page->batch.data.size()) {
@@ -2042,20 +2089,48 @@ struct ColumnScanCursor::State {
 					first = group->row_count;
 					continue;
 				}
-				if (auto *m = Metrics()) {
-					++m->pages_considered;
-					m->candidate_rows += entry->row_count;
-				}
-				if (!MayRead(entry->page_ordinal)) {
+				if (!prepared_page) {
 					if (auto *m = Metrics()) {
-						++m->pages_skipped;
-						m->rows_pruned += entry->row_count;
+						++m->pages_considered;
+						m->candidate_rows += entry->row_count;
 					}
-					first += entry->row_count;
-					continue;
+					if (!MayRead(entry->page_ordinal)) {
+						if (auto *m = Metrics()) {
+							++m->pages_skipped;
+							m->rows_pruned += entry->row_count;
+						}
+						first += entry->row_count;
+						continue;
+					}
+					if (auto *m = Metrics()) {
+						m->candidate_rows_after_pruning += entry->row_count;
+					}
+					if (prepare_only) {
+						const auto schema = snapshot.Table(table);
+						const auto work = ReadPageWorkspaceBound(
+						    schema, *group, first, read_columns, targets, entry->row_count, 1,
+						    workspace->maximumWorkspaceMemoryBytes() - workspace->workspaceMemoryBytes());
+						PreparedPage prepared;
+						prepared.charge = ReserveCursor(workspace, work);
+						prepared.sources = make_uniq<ReadDataCache>(prepared.charge, false);
+						PrepareReadData(
+						    *snapshot.state->core, snapshot.state->overlay.get(), schema, tablet, *group, first,
+						    entry->row_count, read_columns, targets, *prepared.sources,
+						    [&](idx_t bytes, idx_t rows) {
+							    Check();
+							    const auto growth = Add(rows * 512, bytes * 20, options.max_workspace_bytes);
+							    const auto grown = prepared.charge->tryGrow(growth, workspace->context());
+							    if (!grown.isOk()) {
+								    throw OutOfMemoryException("Task Delta preflight exceeds workspace: %s",
+								                               grown.message());
+							    }
+						    },
+						    Metrics(), [&] { Check(); });
+						prepared_page = std::move(prepared);
+					}
 				}
-				if (auto *m = Metrics()) {
-					m->candidate_rows_after_pruning += entry->row_count;
+				if (prepare_only) {
+					return std::nullopt;
 				}
 				auto loaded = make_uniq<Page>();
 				loaded->first = entry->first_row_ordinal;
@@ -2073,6 +2148,7 @@ struct ColumnScanCursor::State {
 				                                               ? std::span<const uint32_t> {}
 				                                               : std::span<const uint32_t>(loaded->ordinals);
 				loaded->batch = Read(*group, loaded->first, loaded->count, read_columns, targets, selected, true);
+				prepared_page.reset();
 				if (read_columns.empty() && !targets) {
 					loaded->batch.data.SetChildCardinality(loaded->ordinals.size());
 				}
@@ -2172,6 +2248,8 @@ struct ColumnScanCursor::State {
 	std::optional<migration::DeleteBitmap> deleted;
 	unique_ptr<Page> page;
 	std::optional<LatePage> late_page;
+	std::optional<PreparedPage> prepared_page;
+	std::optional<idx_t> reserved_task_peak;
 	vector<uint32_t> output_columns, early_columns, projection, read_columns;
 	vector<PredicateBinding> predicates;
 	vector<uint32_t> predicate_columns;
@@ -2188,7 +2266,7 @@ struct ColumnScanCursor::State {
 	ScanPageToken token;
 	Mode mode = Mode::UNSET;
 	std::exception_ptr failure;
-	bool include_targets = false, done = false;
+	bool include_targets = false, done = false, read_started = false;
 };
 
 ColumnScanCursor::ColumnScanCursor(unique_ptr<State> state) : state(std::move(state)) {
@@ -2206,12 +2284,85 @@ std::optional<StorageReadBatch> ColumnScanCursor::Next() {
 		s.Check();
 		Require(s.mode != State::Mode::STAGED, "Cannot mix ordinary and staged scan APIs");
 		s.mode = State::Mode::ORDINARY;
+		s.read_started = true;
 		return s.Step(s.output_columns, s.include_targets, nullptr);
 	} catch (...) {
 		s.Fail();
 		throw;
 	}
 }
+ColumnScanTaskPreparation ColumnScanCursor::PrepareFullPageTask() {
+	auto &s = *state;
+	if (s.failure) {
+		std::rethrow_exception(s.failure);
+	}
+	const auto &range = s.range;
+	Require(range.after_group_id != UINT32_MAX && range.through_group_id == range.after_group_id + 1 &&
+	            range.first_page_ordinal != UINT32_MAX &&
+	            range.past_last_page_ordinal == range.first_page_ordinal + 1 && !s.read_started &&
+	            s.mode != State::Mode::STAGED,
+	        "Task preparation requires an unread single Full page");
+	try {
+		s.Check();
+		if (s.reserved_task_peak) {
+			return {*s.reserved_task_peak, true};
+		}
+		s.mode = State::Mode::ORDINARY;
+		s.Step(s.output_columns, s.include_targets, nullptr, true);
+		if (s.done) {
+			return {0, true};
+		}
+		Require(s.prepared_page && s.group, "Task preflight did not retain its page");
+		const auto &pages = s.group->pages;
+		const auto page = std::find_if(pages.begin(), pages.end(), [&](const StoragePageEntry &p) {
+			return p.column_id == 0 && p.first_row_ordinal == s.first;
+		});
+		Require(page != pages.end(), "Task page directory missing");
+		const auto table = s.snapshot.Table(s.table);
+		const auto &options = s.snapshot.state->core->domain->options;
+		const auto width = ReadMetadataBytesPerRow(options, table.definition, s.output_columns, s.include_targets);
+		const auto key_bytes = table.definition.columns.front().type == LogicalType::BIGINT ? 8ULL : 1024ULL;
+		const auto row_width = s.include_targets ? width + sizeof(string) + key_bytes : width;
+		const auto capacity = MinValue<idx_t>(s.batch_rows, options.max_metadata_bytes / row_width);
+		if (!capacity) {
+			return {UINT64_MAX, false};
+		}
+		const auto rows = uint64_t(page->row_count), batches = (rows + capacity - 1) / capacity;
+		const auto projected =
+		    s.output_columns.size() - idx_t(std::find(s.output_columns.begin(), s.output_columns.end(),
+		                                              table.definition.primary_key_column) != s.output_columns.end());
+		migration::storage_common::WorkspaceMemoryReservationBuilder bound(s.workspace, false);
+		bound.addBytes(s.workspace->workspaceMemoryBytes());
+		bound.addItems(rows + 1, sizeof(uint32_t) * 2);
+		bound.addItems(batches, 65536);
+		bound.addItems(rows + batches, (projected + 1) * 16);
+		if (s.include_targets) {
+			bound.addItems(rows, row_width);
+		}
+		if (!bound.addBytes(0).isOk()) {
+			return {UINT64_MAX, false};
+		}
+		const auto peak = bound.estimatedBytes();
+		if (peak > s.workspace->maximumWorkspaceMemoryBytes()) {
+			return {peak, false};
+		}
+		const auto status = s.workspace->tryReserveCapacity(peak);
+		if (!status.isOk()) {
+			s.Check();
+			if (status.error() == migration::storage_common::StorageError::kNoSpace ||
+			    status.error() == migration::storage_common::StorageError::kBackpressure) {
+				return {peak, false};
+			}
+			throw InvalidInputException("Invalid task capacity conversion: %s", status.message());
+		}
+		s.reserved_task_peak = peak;
+		return {peak, true};
+	} catch (...) {
+		s.Fail();
+		throw;
+	}
+}
+
 std::optional<ScanCandidateBatch> ColumnScanCursor::NextCandidates() {
 	auto &s = *state;
 	try {
@@ -2363,9 +2514,10 @@ unique_ptr<ColumnScanCursor> StorageSnapshot::OpenColumnScan(TableId table, Tabl
                                                              bool include_targets) const {
 	return OpenColumnScan(table, tablet, plan, options, {}, include_targets);
 }
-unique_ptr<ColumnScanCursor> StorageSnapshot::OpenColumnScan(TableId table, TabletId tablet, const ScanReadPlan &plan,
-                                                             const ReadRequestOptions &options,
-                                                             const ColumnScanRange &range, bool include_targets) const {
+unique_ptr<ColumnScanCursor> StorageSnapshot::OpenColumnScan(
+    TableId table, TabletId tablet, const ScanReadPlan &plan, const ReadRequestOptions &options,
+    const ColumnScanRange &range, bool include_targets,
+    const std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission> &shared_workspace) const {
 	if (options.stop_token.stop_requested()) {
 		throw InterruptException("Storage scan cancelled");
 	}
@@ -2393,7 +2545,7 @@ unique_ptr<ColumnScanCursor> StorageSnapshot::OpenColumnScan(TableId table, Tabl
 		ValidateScanPredicate(schema.definition, predicate);
 	}
 	auto cursor = unique_ptr<ColumnScanCursor>(
-	    new ColumnScanCursor(make_uniq<ColumnScanCursor::State>(*this, table, tablet, options)));
+	    new ColumnScanCursor(make_uniq<ColumnScanCursor::State>(*this, table, tablet, options, shared_workspace)));
 	auto &s = *cursor->state;
 	s.control = ReserveCursor(s.workspace, 65536);
 	const auto limit = options.max_workspace_bytes;

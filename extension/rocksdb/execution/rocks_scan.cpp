@@ -11,6 +11,7 @@
 #include <set>
 #include "rocks_scan_predicate.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/execution/execution_context.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "../storage/storage_reservation.hpp"
 #include "duckdb/function/table_function.hpp"
@@ -858,13 +859,15 @@ OperatorMetrics::CounterSnapshot CursorCounters(const ScanReadMetrics &metrics) 
 	return counters;
 }
 
-struct RocksScanState final : public GlobalTableFunctionState {
+struct RocksScanState final : public LocalTableFunctionState {
 	struct ProjectionColumn {
 		column_t column_id;
 		idx_t storage_index;
 	};
 	explicit RocksScanState(shared_ptr<StorageSnapshot> storage) : storage(std::move(storage)) {
 	}
+	optional_ptr<const GlobalTableFunctionState> owner;
+	optional_ptr<TableFilterSet> pending_filters;
 	shared_ptr<StorageSnapshot> storage;
 	vector<TabletId> tablets;
 	unique_ptr<ColumnScanCursor> cursor;
@@ -899,6 +902,26 @@ struct RocksScanState final : public GlobalTableFunctionState {
 		cursor.reset();
 	}
 };
+
+struct RocksScanGlobalState final : public GlobalTableFunctionState {
+	explicit RocksScanGlobalState(unique_ptr<RocksScanState> pending)
+	    : binding_identity(pending->binding_identity), pending(std::move(pending)) {
+	}
+	std::mutex gate;
+	optional_ptr<const FunctionData> binding_identity;
+	unique_ptr<RocksScanState> pending;
+};
+
+RocksScanState &ScanLocal(optional_ptr<LocalTableFunctionState> local, optional_ptr<GlobalTableFunctionState> global) {
+	if (!local || !global) {
+		throw InvalidInputException("Rocks scan requires its initialized local and global states");
+	}
+	auto &state = local->Cast<RocksScanState>();
+	if (state.owner.get() != global.get()) {
+		throw InvalidInputException("Rocks scan local belongs to another global execution");
+	}
+	return state;
+}
 
 template <class RESOLVE, class APPEND>
 bool AppendStoragePredicates(const Expression &expression, const RESOLVE &resolve, const APPEND &append) {
@@ -1137,6 +1160,7 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 		}
 	}
 	auto native_filters = bind.native_filters ? bind.native_filters->filters.get() : input.filters.get();
+	state->pending_filters = native_filters;
 	if (native_filters) {
 		vector<ColumnPredicate> predicates;
 		bool complete =
@@ -1146,7 +1170,7 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 			if (index >= state->projection.size()) {
 				throw InternalException("Rocks scan filter column is out of range");
 			}
-			state->filters.emplace_back(index, TableFilterState::Initialize(context, filter.Filter()));
+			state->filters.emplace_back(index, nullptr);
 			if (!complete) {
 				continue;
 			}
@@ -1237,7 +1261,6 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 				    }
 				    node = make_uniq<BoundReferenceExpression>(reference.GetReturnType(), index);
 			    });
-			state->evaluator = make_uniq<ExpressionExecutor>(context, *state->native_predicate);
 		}
 		for (auto index : state->output_projection) {
 			const auto &column = state->projection[index];
@@ -1262,6 +1285,34 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 	}
 	if (!state->batch_rows) {
 		throw OutOfMemoryException("Rocks scan has no row capacity");
+	}
+	return make_uniq<RocksScanGlobalState>(std::move(state));
+}
+
+unique_ptr<LocalTableFunctionState> InitializeScanLocal(ExecutionContext &context, TableFunctionInitInput &input,
+                                                        GlobalTableFunctionState *global_state) {
+	if (!global_state) {
+		throw InvalidInputException("Rocks scan local requires its global execution");
+	}
+	auto &global = global_state->Cast<RocksScanGlobalState>();
+	std::lock_guard<std::mutex> guard(global.gate);
+	if (input.bind_data.get() != global.binding_identity.get()) {
+		throw InvalidInputException("Rocks scan binding differs from its initialization lease");
+	}
+	if (!global.pending) {
+		throw InvalidInputException("Rocks scan execution has already been claimed by a local");
+	}
+	auto state = std::move(global.pending);
+	state->owner = global_state;
+	idx_t index = 0;
+	if (state->pending_filters) {
+		for (const auto &filter : state->pending_filters->ColumnFilters()) {
+			state->filters[index++].second = TableFilterState::Initialize(context.client, filter.Filter());
+		}
+	}
+	state->pending_filters = nullptr;
+	if (state->native_predicate) {
+		state->evaluator = make_uniq<ExpressionExecutor>(context.client, *state->native_predicate);
 	}
 	return std::move(state);
 }
@@ -1303,7 +1354,7 @@ idx_t SelectNativeRows(RocksScanState &state, DataChunk &scanned, SelectionVecto
 
 void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
 	const auto &bind = input.bind_data->Cast<RocksScanBind>();
-	auto &state = input.global_state->Cast<RocksScanState>();
+	auto &state = ScanLocal(input.local_state, input.global_state);
 	if (input.bind_data.get() != state.binding_identity.get()) {
 		throw InvalidInputException("Rocks scan binding differs from its initialization lease");
 	}
@@ -1422,7 +1473,7 @@ void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &
 	output.SetChildCardinality(0);
 }
 void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
-	auto &state = input.global_state->Cast<RocksScanState>();
+	auto &state = ScanLocal(input.local_state, input.global_state);
 	if (state.failed) {
 		throw InvalidInputException("Rocks scan cannot resume after failure");
 	}
@@ -1436,10 +1487,10 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 }
 
 void GetMetrics(TableFunctionGetMetricsInput &input) {
-	if (!input.global_state) {
+	if (!input.local_state) {
 		return;
 	}
-	auto &state = input.global_state->Cast<RocksScanState>();
+	auto &state = ScanLocal(input.local_state, input.global_state);
 	if (!state.completed_metrics && (!state.cursor || !state.cursor->metrics())) {
 		return;
 	}
@@ -1710,7 +1761,7 @@ TableFunction RocksTableEntry::GetScanFunction(ClientContext &context, unique_pt
 	}
 	bind_data = make_uniq<RocksScanBind>(shared_from_this(), std::move(view), storage_filtering, std::move(statistics),
 	                                     nullptr, mode);
-	TableFunction function("rocks_scan", {}, Scan, nullptr, InitializeScan);
+	TableFunction function("rocks_scan", {}, Scan, nullptr, InitializeScan, InitializeScanLocal);
 	function.projection_pushdown = true;
 	function.supports_bind_data_copy = true;
 	function.get_table_entry = [](optional_ptr<const FunctionData> data) -> optional_ptr<TableCatalogEntry> {

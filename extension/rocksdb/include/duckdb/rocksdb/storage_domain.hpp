@@ -220,6 +220,10 @@ struct ColumnScanRange {
 	uint32_t first_page_ordinal = 0;
 	uint32_t past_last_page_ordinal = UINT32_MAX;
 };
+struct ColumnScanTaskPreparation {
+	uint64_t required_workspace_bytes = 0;
+	bool reserved = false;
+};
 struct ScanReadPlan {
 	vector<uint32_t> output_columns;
 	vector<uint32_t> early_columns;
@@ -245,6 +249,7 @@ class ColumnScanCursor {
 public:
 	~ColumnScanCursor();
 	std::optional<StorageReadBatch> Next();
+	ColumnScanTaskPreparation PrepareFullPageTask();
 	std::optional<ScanCandidateBatch> NextCandidates();
 	StorageReadBatch ReadSelected(const ScanPageToken &, std::span<const uint32_t> selection);
 	const vector<uint32_t> &projection() const;
@@ -407,6 +412,10 @@ public:
 	TabletMetadata TabletHead(TableId table, TabletId tablet) const;
 	std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission>
 	CreateReadWorkspace(const ReadRequestOptions &options = {}) const;
+	std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission>
+	CreateScanTaskWorkspace(const ReadRequestOptions &options,
+	                        const std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission> &scan_workspace,
+	                        uint64_t peak_workspace_bytes) const;
 	TabletStats
 	GetStats(TableId table, TabletId tablet, const StatsOptions &options = {},
 	         const std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission> &shared_workspace = {}) const;
@@ -435,9 +444,10 @@ public:
 	unique_ptr<ColumnScanCursor> OpenColumnScan(TableId table, TabletId tablet, const ScanReadPlan &plan = {},
 	                                            const ReadRequestOptions &options = {},
 	                                            bool include_targets = false) const;
-	unique_ptr<ColumnScanCursor> OpenColumnScan(TableId table, TabletId tablet, const ScanReadPlan &plan,
-	                                            const ReadRequestOptions &options, const ColumnScanRange &range,
-	                                            bool include_targets = false) const;
+	unique_ptr<ColumnScanCursor> OpenColumnScan(
+	    TableId table, TabletId tablet, const ScanReadPlan &plan, const ReadRequestOptions &options,
+	    const ColumnScanRange &range, bool include_targets = false,
+	    const std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission> &shared_workspace = {}) const;
 
 private:
 	friend class StorageTransaction;
