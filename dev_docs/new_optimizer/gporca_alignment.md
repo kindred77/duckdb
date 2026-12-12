@@ -1,6 +1,6 @@
 # GPORCA 核心框架对齐与优先级
 
-- 更新：2026-12-12。
+- 更新：2026-12-13。
 - 状态：**A0–A4、A5.1–A5.5 已验收**。早期核心和独立 review 见 [A4 审计](gporca_alignment_a4_audit.md)及[修复](gporca_alignment_a4_review.md)，阶段策略见 [A5.5 逐项审计](gporca_alignment_a5_5_audit.md)。历史[量词 MARK 集成纪元](gporca_alignment_a5_4_quantified_mark.md)完整 CBO **624/624、0 跳过**，只证明对应纪元覆盖范围。A5.4 已按逐项审计关闭，全产品族迁移和 A6 尚未完成，整体顺序仍为 A5 → A6 → A7。
 - 用户方向：GPORCA 的设计和实现已经过长期生产考验；尽量对齐其职责、状态机、所有权及调用流程，沿用 DuckDB 风格和原生能力，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](migration_map.md)、[历史实施方案](implementation_plan.md)、[S5/S6 产品待办](s5_s6_execution_plan.md)。

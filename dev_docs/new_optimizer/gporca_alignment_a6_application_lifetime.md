@@ -29,3 +29,5 @@ Q16完整诊断542005→536947，减少5058 CONTEXT，其余五类工作不变�
 原DISTINCT仍22通过/第431行失败，AVG仍第38行失败，失败后未执行语句不计覆盖。预算、成本权重、计划断言和默认开关未改变。最终[结果与原始记录](acceptance/artifacts/alignment/a6_application_lifetime_v1/result.json)同时保留首轮热中止及修正前的测试构造记录。
 
 最终验证前后20540项源码、10项运行输入和7项参考保持一致，原290份工作保持。格式检查及64项证据清单哈希核对通过；混合工作区不代替完整独立提交树验收。
+
+远程存储更新的[集成验证](acceptance/artifacts/alignment/a6_application_lifetime_remote_integration_v1/result.json)无冲突：33项路径中3项RocksDB源码变化，CBO源码、10项运行输入、7项参考及原290份工作保持；六目标预演无构建工作，合并后5项定向通过。完整775/1与原DISTINCT/AVG保留前述验证纪元，不改写为合并后重跑。
