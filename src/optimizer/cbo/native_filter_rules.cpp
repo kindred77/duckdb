@@ -12,6 +12,8 @@
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/main/settings.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 
 namespace duckdb {
 namespace {
@@ -60,6 +62,321 @@ bool IsRegionLegal(const MemoBinding &binding, NativeRuleContext &context) {
 	}
 	return true;
 }
+
+struct ColumnLifetimeWorkStopped {};
+
+struct ColumnLifetimeProjection {
+	vector<vector<ProjectionIndex>> maps;
+	bool project_none = false;
+};
+
+struct ColumnLifetimeLayout {
+	explicit ColumnLifetimeLayout(const MemoBinding &binding) : binding(binding) {
+	}
+
+	const MemoBinding &binding;
+	optional_ptr<const LogicalOperator> op;
+	vector<ColumnLifetimeLayout> children;
+	optional_ptr<const vector<ColumnBinding>> original_outputs;
+	optional<vector<ColumnBinding>> projected_outputs;
+	//! Empty positions denote identity in the requested group's layout.
+	vector<idx_t> positions;
+	bool matches_group_layout = false;
+	column_binding_map_t<ColumnBinding> replacements;
+	ColumnLifetimeProjection projection;
+
+	const vector<ColumnBinding> &Outputs() const {
+		return projected_outputs ? *projected_outputs : *original_outputs;
+	}
+
+	idx_t Position(idx_t slot) const {
+		return positions.empty() ? slot : positions[slot];
+	}
+
+	void RefreshOutputs() {
+		switch (op->type) {
+		case LogicalOperatorType::LOGICAL_FILTER:
+			projected_outputs = projection.project_none
+			                        ? vector<ColumnBinding>()
+			                        : LogicalOperator::MapBindings(children[0].Outputs(), projection.maps[0]);
+			break;
+		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+			projected_outputs = op->Cast<LogicalComparisonJoin>().GetColumnBindings(
+			    children[0].Outputs(), children[1].Outputs(), projection.maps[0], projection.maps[1]);
+			break;
+		case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+			projected_outputs = children[0].Outputs();
+			projected_outputs->insert(projected_outputs->end(), children[1].Outputs().begin(),
+			                          children[1].Outputs().end());
+			break;
+		default:
+			break;
+		}
+	}
+};
+
+class ColumnLifetimeBindingAnalysis {
+public:
+	explicit ColumnLifetimeBindingAnalysis(NativeRuleContext &context) : context(context) {
+	}
+
+	bool Analyze(const MemoBinding &binding) {
+		try {
+			idx_t nodes = 0;
+			auto layout = ReadLayout(binding, 0, nodes);
+			column_binding_set_t required;
+			Visit(layout, required);
+			return !changes.empty();
+		} catch (const ColumnLifetimeWorkStopped &) {
+			return false;
+		}
+	}
+
+	bool Apply(const MemoBinding &binding, LogicalOperator &op) {
+		if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+			return false;
+		}
+		if (op.children.size() != binding.children.size()) {
+			throw InternalException("Native column lifetime materialized a different binding");
+		}
+		for (idx_t i = 0; i < binding.children.size(); i++) {
+			if (!Apply(binding.children[i], *op.children[i])) {
+				return false;
+			}
+		}
+		auto found = changes.find(binding);
+		if (found == changes.end()) {
+			return true;
+		}
+		auto &change = found->second;
+		if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
+			op.Cast<LogicalFilter>().project_none = change.project_none;
+		}
+		for (idx_t i = 0; i < change.maps.size(); i++) {
+			*LogicalOperatorVisitor::GetProjectionMap(op, i) = std::move(change.maps[i]);
+		}
+		return true;
+	}
+
+private:
+	NativeRuleContext &context;
+	reference_map_t<const MemoBinding, ColumnLifetimeProjection> changes;
+
+	void Step() {
+		if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+			throw ColumnLifetimeWorkStopped();
+		}
+	}
+
+	ColumnLifetimeLayout ReadLayout(const MemoBinding &binding, idx_t depth, idx_t &nodes) {
+		Step();
+		if (depth >= 64 || ++nodes > 64) {
+			throw InvalidInputException("Native rule fragment node limit or depth limit exceeded");
+		}
+		ColumnLifetimeLayout layout(binding);
+		if (!binding.expression.IsValid()) {
+			layout.original_outputs = context.memo.GetOriginalOutputBindings(binding.group);
+			layout.matches_group_layout = true;
+			return layout;
+		}
+		if (context.memo.GetPartitionedSource(binding.expression).IsValid()) {
+			throw ColumnLifetimeWorkStopped();
+		}
+		auto &snapshot = context.memo.GetOperatorSnapshot(binding.expression);
+		layout.op = snapshot.GetOperator();
+		layout.original_outputs = snapshot.GetOutputBindings();
+		for (auto &child : binding.children) {
+			layout.children.push_back(ReadLayout(child, depth + 1, nodes));
+		}
+
+		auto type = layout.op->type;
+		if (type == LogicalOperatorType::LOGICAL_FILTER) {
+			auto &filter = layout.op->Cast<LogicalFilter>();
+			layout.projection.project_none = filter.project_none;
+			layout.projection.maps = {filter.projection_map};
+		} else if (type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			auto &join = layout.op->Cast<LogicalComparisonJoin>();
+			layout.projection.maps = {join.left_projection_map, join.right_projection_map};
+		}
+		bool map_inputs = false;
+		for (auto &child : layout.children) {
+			if (!child.matches_group_layout) {
+				map_inputs = true;
+				break;
+			}
+		}
+		bool unchanged_inputs = true;
+		if (map_inputs) {
+			for (idx_t i = 0; i < layout.children.size(); i++) {
+				auto &child = layout.children[i];
+				auto &original = snapshot.GetChildOutputBindings()[i];
+				for (idx_t slot = 0; slot < original.size(); slot++) {
+					Step();
+					auto target = child.Outputs()[child.Position(slot)];
+					unchanged_inputs = unchanged_inputs && original[slot] == target;
+					auto inserted = layout.replacements.emplace(original[slot], target);
+					if (!inserted.second && inserted.first->second != target) {
+						throw InternalException("Ambiguous native column lifetime binding");
+					}
+				}
+				if (child.positions.empty() || layout.projection.maps.empty() || layout.projection.project_none) {
+					continue;
+				}
+				auto &map = layout.projection.maps[i];
+				if (!map.empty()) {
+					for (auto &entry : map) {
+						Step();
+						entry = ProjectionIndex(child.positions.at(entry.GetIndex()));
+					}
+				} else {
+					for (auto position : child.positions) {
+						Step();
+						map.emplace_back(position);
+					}
+				}
+			}
+			layout.RefreshOutputs();
+		}
+		const auto &original_outputs = snapshot.GetOutputBindings();
+		vector<idx_t> owner_positions;
+		const bool forwards = type == LogicalOperatorType::LOGICAL_FILTER ||
+		                      type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+		                      type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
+		if ((forwards && !unchanged_inputs) ||
+		    (layout.projected_outputs && *layout.projected_outputs != original_outputs)) {
+			column_binding_map_t<vector<idx_t>> positions;
+			for (idx_t i = 0; i < layout.Outputs().size(); i++) {
+				Step();
+				positions[layout.Outputs()[i]].push_back(i);
+			}
+			column_binding_map_t<idx_t> used;
+			for (auto original : original_outputs) {
+				Step();
+				auto found = layout.replacements.find(original);
+				if (forwards && found != layout.replacements.end()) {
+					original = found->second;
+				}
+				auto &occurrences = positions[original];
+				const auto offset = used[original]++;
+				if (offset >= occurrences.size()) {
+					throw InternalException("Native column lifetime lost an output binding");
+				}
+				owner_positions.push_back(occurrences[offset]);
+			}
+		}
+		auto owner = context.memo.GetExpressionGroup(binding.expression);
+		if (binding.group == owner) {
+			layout.positions = std::move(owner_positions);
+			// A snapshot's output layout is the original layout of its owner.
+			layout.matches_group_layout = !layout.projected_outputs;
+		} else {
+			auto alias = context.memo.GetGroupSlotMapping(binding.group, owner, [&] { Step(); });
+			for (auto slot : alias) {
+				layout.positions.push_back(owner_positions.empty() ? slot : owner_positions[slot]);
+			}
+		}
+		bool identity = true;
+		for (idx_t i = 0; i < layout.positions.size(); i++) {
+			if (layout.positions[i] != i) {
+				identity = false;
+				break;
+			}
+		}
+		if (identity) {
+			layout.positions.clear();
+		}
+		return layout;
+	}
+
+	void CollectReferences(const ColumnLifetimeLayout &layout, column_binding_set_t &required) {
+		LogicalOperatorVisitor::EnumerateExpressions(*layout.op, [&](const unique_ptr<Expression> *expression) {
+			Step();
+			vector<reference<const Expression>> pending {**expression};
+			while (!pending.empty()) {
+				auto &value = pending.back().get();
+				pending.pop_back();
+				if (value.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+					auto &column = value.Cast<BoundColumnRefExpression>();
+					auto found = layout.replacements.find(column.Binding());
+					required.insert(!column.Depth() && found != layout.replacements.end() ? found->second
+					                                                                      : column.Binding());
+				} else if (value.GetExpressionClass() == ExpressionClass::BOUND_REF) {
+					throw InternalException("BoundReferenceExpression should not be used here yet!");
+				}
+				ExpressionIterator::EnumerateChildren(value, [&](const Expression &child) {
+					Step();
+					pending.emplace_back(child);
+				});
+			}
+		});
+	}
+
+	bool Visit(ColumnLifetimeLayout &layout, column_binding_set_t &required) {
+		if (!layout.op) {
+			return false;
+		}
+		Step();
+		auto type = layout.op->type;
+		if (type == LogicalOperatorType::LOGICAL_GET) {
+			column_binding_set_t scan_references;
+			CollectReferences(layout, scan_references);
+			return false;
+		}
+		if (type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+		    !ColumnLifetimeAnalyzer::CanProjectJoin(layout.op->Cast<LogicalComparisonJoin>(),
+		                                            context.optimizer.context)) {
+			return false;
+		}
+		if (layout.projection.maps.empty()) {
+			CollectReferences(layout, required);
+			bool changed = false;
+			for (auto &child : layout.children) {
+				changed = Visit(child, required) || changed;
+			}
+			if (changed) {
+				layout.RefreshOutputs();
+			}
+			return changed;
+		}
+
+		auto &projection = layout.projection;
+		auto original_maps = projection.maps;
+		const auto original_none = projection.project_none;
+		auto checkpoint = [&]() {
+			Step();
+		};
+		vector<column_binding_set_t> unused(layout.children.size());
+		if (!projection.project_none) {
+			for (idx_t i = 0; i < layout.children.size(); i++) {
+				ColumnLifetimeAnalyzer::ExtractUnusedColumnBindings(layout.children[i].Outputs(), required, unused[i],
+				                                                    checkpoint);
+			}
+			if (type == LogicalOperatorType::LOGICAL_FILTER && !layout.children[0].Outputs().empty() &&
+			    unused[0].size() == layout.children[0].Outputs().size()) {
+				projection.project_none = true;
+			}
+		}
+		CollectReferences(layout, required);
+		bool child_changed = false;
+		for (idx_t i = 0; i < layout.children.size(); i++) {
+			child_changed = Visit(layout.children[i], required) || child_changed;
+			if (projection.project_none) {
+				projection.maps[i].clear();
+			} else {
+				ColumnLifetimeAnalyzer::GenerateProjectionMap(layout.children[i].Outputs(), unused[i],
+				                                              projection.maps[i], checkpoint);
+			}
+		}
+		const bool changed = projection.maps != original_maps || projection.project_none != original_none;
+		if (changed || child_changed) {
+			layout.RefreshOutputs();
+		}
+		if (changed) {
+			changes.emplace(layout.binding, std::move(projection));
+		}
+		return changed || child_changed;
+	}
+};
 } // namespace
 
 void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
@@ -351,43 +668,53 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 		return IsRegionLegal(binding, context);
 	};
 	columns.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		const bool verify = Settings::Get<DebugVerificationProjectionSetting>(context.optimizer.context);
+		ColumnLifetimeBindingAnalysis analysis(context);
+		if (!verify && !analysis.Analyze(binding)) {
+			return;
+		}
 		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
 		                                                64, 64, true);
 		if (!fragment) {
 			return;
 		}
-		vector<pair<reference<LogicalFilter>, bool>> filters;
-		vector<pair<reference<vector<ProjectionIndex>>, vector<ProjectionIndex>>> maps;
-		vector<reference<LogicalOperator>> pending {*fragment->GetPlan()};
-		while (!pending.empty()) {
-			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+		if (verify) {
+			// Projection verification inserts synthetic nodes and rebinds their callers.
+			vector<pair<reference<LogicalFilter>, bool>> filters;
+			vector<pair<reference<vector<ProjectionIndex>>, vector<ProjectionIndex>>> maps;
+			vector<reference<LogicalOperator>> pending {*fragment->GetPlan()};
+			while (!pending.empty()) {
+				if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+					return;
+				}
+				auto &op = pending.back().get();
+				pending.pop_back();
+				if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
+					auto &filter = op.Cast<LogicalFilter>();
+					filters.emplace_back(filter, filter.project_none);
+				}
+				for (idx_t i = 0; i < op.children.size(); i++) {
+					auto projection = LogicalOperatorVisitor::GetProjectionMap(op, i);
+					if (projection) {
+						maps.emplace_back(*projection, *projection);
+					}
+					pending.emplace_back(*op.children[i]);
+				}
+			}
+			ColumnLifetimeAnalyzer analyzer(context.optimizer, *fragment->GetPlan(), true, true);
+			analyzer.VisitOperator(*fragment->GetPlan());
+			context.budget.CheckInterrupt();
+			bool changed = false;
+			for (auto &filter : filters) {
+				changed = changed || filter.first.get().project_none != filter.second;
+			}
+			for (auto &map : maps) {
+				changed = changed || map.first.get() != map.second;
+			}
+			if (!changed) {
 				return;
 			}
-			auto &op = pending.back().get();
-			pending.pop_back();
-			if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
-				auto &filter = op.Cast<LogicalFilter>();
-				filters.emplace_back(filter, filter.project_none);
-			}
-			for (idx_t i = 0; i < op.children.size(); i++) {
-				auto projection = LogicalOperatorVisitor::GetProjectionMap(op, i);
-				if (projection) {
-					maps.emplace_back(*projection, *projection);
-				}
-				pending.emplace_back(*op.children[i]);
-			}
-		}
-		ColumnLifetimeAnalyzer analyzer(context.optimizer, *fragment->GetPlan(), true, true);
-		analyzer.VisitOperator(*fragment->GetPlan());
-		context.budget.CheckInterrupt();
-		bool changed = false;
-		for (auto &filter : filters) {
-			changed = changed || filter.first.get().project_none != filter.second;
-		}
-		for (auto &map : maps) {
-			changed = changed || map.first.get() != map.second;
-		}
-		if (!changed) {
+		} else if (!analysis.Apply(binding, *fragment->GetPlan())) {
 			return;
 		}
 		fragment->GetPlan()->ResolveOperatorTypes();

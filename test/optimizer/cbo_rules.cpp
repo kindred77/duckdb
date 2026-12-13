@@ -2403,6 +2403,90 @@ TEST_CASE("CBO completed applications are checked before transformation jobs are
 	con.Rollback();
 }
 
+TEST_CASE("CBO column lifetime copies expressions only for changed candidates",
+          "[cbo][cbo_rules][cbo_column_lifetime]") {
+	const bool trims = GENERATE(false, true);
+	CAPTURE(trims);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE lifetime_input(k INTEGER, v INTEGER)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(trims ? "SELECT k+1 FROM lifetime_input WHERE v>0"
+	                        : "SELECT k+1,v FROM lifetime_input WHERE v>0");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	auto observe = make_shared_ptr<std::function<void()>>();
+	planner.plan->expressions[0]->Cast<BoundFunctionExpression>().BindInfoMutable() =
+	    make_uniq<HistoryCopyGuardData>(observe);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto input = memo.GetRepresentativeExpressionId(root);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeFilterRules(registry);
+	REQUIRE(registry.GetRuleCount() == 2);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	idx_t copies = 0;
+	*observe = [&] {
+		copies++;
+	};
+	REQUIRE(search.ApplyRule(input, RuleId(1)) == NativeRuleResult::COMPLETED);
+	*observe = {};
+	auto expressions = memo.GetLogicalGroupExpressions(root);
+	if (!trims) {
+		CHECK(expressions == vector<GroupExpressionId> {input});
+		CHECK(copies == 0);
+	} else {
+		REQUIRE(expressions.size() == 2);
+		CHECK(copies > 0);
+		for (auto expression : expressions) {
+			if (expression == input) {
+				continue;
+			}
+			auto plan = memo.CopyRepresentativePlan(expression);
+			REQUIRE(plan->children.size() == 1);
+			auto &filter = plan->children[0]->Cast<LogicalFilter>();
+			auto &value = plan->expressions[0]->Cast<BoundFunctionExpression>();
+			const auto key = value.GetChildren()[0]->Cast<BoundColumnRefExpression>().Binding();
+			CHECK(filter.GetColumnBindings() == vector<ColumnBinding> {key});
+		}
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO column lifetime budgets scans of borrowed input layouts", "[cbo][cbo_rules][cbo_column_lifetime]") {
+	const idx_t width = GENERATE(2, 1024);
+	CAPTURE(width);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	auto bindings = LogicalOperator::GenerateColumnBindings(TableIndex(1), width);
+	vector<unique_ptr<Expression>> values;
+	values.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, bindings[0]));
+	auto projection = make_uniq<LogicalProjection>(TableIndex(2), std::move(values));
+	auto filter = make_uniq<LogicalFilter>();
+	filter->projection_map = {ProjectionIndex(0)};
+	filter->children.push_back(
+	    make_uniq<LogicalEmptyResult>(vector<LogicalType>(width, LogicalType::INTEGER), std::move(bindings)));
+	projection->children.push_back(std::move(filter));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(projection));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	NativeRuleRegistry registry;
+	RegisterNativeFilterRules(registry);
+	REQUIRE(registry.GetRuleCount() == 2);
+	SearchBudget budget(*con.context, 128);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto expected = width == 2 ? NativeRuleResult::COMPLETED : NativeRuleResult::BUDGET_EXHAUSTED;
+	CHECK(search.ApplyRule(expression, RuleId(1)) == expected);
+	CHECK(memo.GetLogicalGroupExpressions(root) == vector<GroupExpressionId> {expression});
+}
+
 TEST_CASE("CBO column lifetime dispatch excludes non-consumer roots while exploring their children",
           "[cbo][cbo_rules][cbo_dispatch_precheck]") {
 	DuckDB db(nullptr);
