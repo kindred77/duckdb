@@ -56,6 +56,7 @@ public:
 	vector<ColumnBinding> GetColumnBindings(const vector<ColumnBinding> &left, const vector<ColumnBinding> &right,
 	                                        const vector<ProjectionIndex> &left_map,
 	                                        const vector<ProjectionIndex> &right_map) const;
+	vector<LogicalType> GetOutputTypes(const vector<LogicalType> &left, const vector<LogicalType> &right) const;
 	vector<TableIndex> GetTableIndex() const override;
 	string GetName() const override;
 

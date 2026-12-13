@@ -24,6 +24,11 @@ public:
 	NativeOperatorSnapshot(NativeOperatorSnapshot &&) = delete;
 	NativeOperatorSnapshot &operator=(NativeOperatorSnapshot &&) = delete;
 	static CapturedNativeOperator CaptureOperator(unique_ptr<LogicalOperator> node);
+	//! Freeze a detached column-lifetime candidate using its already derived layouts.
+	static unique_ptr<NativeOperatorSnapshot>
+	CaptureColumnLifetimeOperator(unique_ptr<LogicalOperator> node, vector<ColumnBinding> bindings,
+	                              vector<vector<ColumnBinding>> child_bindings,
+	                              vector<vector<LogicalType>> child_types);
 	static void ValidateSupportedOperator(const LogicalOperator &node);
 	unique_ptr<LogicalOperator> CopyOperatorWithoutChildren() const;
 	const LogicalOperator &GetOperator() const;
