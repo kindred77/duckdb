@@ -2995,6 +2995,9 @@ TEST_CASE("CBO filter dependency reads only scale with the opaque binding leaves
 			NativeRuleDefinition rule;
 			rule.name = "observe_binding_walk_context_work";
 			rule.dependency = dependency;
+			if (dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES) {
+				rule.filter_input_parent_type = LogicalOperatorType::LOGICAL_FILTER;
+			}
 			rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT,
 			                                                  {left_pattern, MemoPattern::CreateGroupPattern()});
 			rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
@@ -3064,9 +3067,13 @@ TEST_CASE("CBO declared filter fact inputs invalidate matched expression complet
 	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER,
 	                                       {MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
 	                                                                           {MemoPattern::CreateGroupPattern()})});
-	rule.filter_inputs = [input](const MemoBinding &, const Memo &) {
-		return vector<GroupId> {input};
-	};
+	if (external) {
+		rule.filter_inputs = [input](const MemoBinding &, const Memo &) {
+			return vector<GroupId> {input};
+		};
+	} else {
+		rule.filter_input_parent_type = LogicalOperatorType::LOGICAL_FILTER;
+	}
 	rule.legal = [&](const MemoBinding &, NativeRuleContext &context) {
 		calls++;
 		proofs += context.filter_properties->IsFilterImplied(input, *predicate);
@@ -3080,6 +3087,16 @@ TEST_CASE("CBO declared filter fact inputs invalidate matched expression complet
 	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
 	CHECK(calls == 1);
 	CHECK(proofs == 0);
+	REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
+	CHECK(search.GetMemoSearch().GetState(root) == MemoState::EXPLORED);
+	memo.InsertLogicalPlan(RuleConstant(91, 117));
+	CHECK((search.GetMemoSearch().GetState(root) == MemoState::EXPLORED) == !external);
+	const auto before = budget.GetConsumedWork(SearchWork::CONTEXT);
+	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+	if (!external) {
+		CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - before == 1);
+	}
+	CHECK(calls == 1);
 	const auto source_properties = memo.GetLogicalPropertiesVersion(root);
 	auto other = memo.InsertLogicalPlan(RuleConstant(2, external ? 17 : 42));
 	auto alternative = make_uniq<LogicalFilter>();
@@ -3092,11 +3109,19 @@ TEST_CASE("CBO declared filter fact inputs invalidate matched expression complet
 	memo.InsertEquivalentExpression(input, NativeOperatorSnapshot::CaptureOperator(std::move(alternative)).snapshot,
 	                                {other}, {0});
 	CHECK((source_properties == memo.GetLogicalPropertiesVersion(root)) == external);
+	CHECK(search.GetMemoSearch().GetState(root) == MemoState::UNEXPLORED);
 	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
 	CHECK(calls == 2);
 	CHECK(proofs == 1);
 	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
 	CHECK(calls == 2);
+	REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
+	CHECK(search.GetMemoSearch().GetState(root) == MemoState::EXPLORED);
+	search.GetMemoSearch().Prepare(17);
+	CHECK(search.GetMemoSearch().GetState(root) == MemoState::UNEXPLORED);
+	const auto before_stage = budget.GetConsumedWork(SearchWork::MATCH);
+	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+	CHECK(budget.GetConsumedWork(SearchWork::MATCH) > before_stage);
 	con.Rollback();
 }
 
@@ -4221,6 +4246,56 @@ TEST_CASE("CBO all-group exploration revisits stale groups after a late insertio
 	}
 }
 
+TEST_CASE("CBO parent exploration reuses completed child groups before scheduling",
+          "[cbo][cbo_rules][cbo_exploration_jobs][cbo_child_continuation]") {
+	const auto mode = GENERATE(0, 1, 2);
+	CAPTURE(mode);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+	filter->children.push_back(RuleConstant(1, 42));
+	filter->ResolveOperatorTypes();
+	auto root = memo.InsertLogicalPlan(std::move(filter));
+	auto head = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(head)[0];
+	NativeRuleDefinition rule;
+	rule.name = "observe_exploration_child_reuse";
+	rule.dependency = mode == 1 ? NativeRuleDependency::MEMO_VERSION : NativeRuleDependency::BINDING_LAYOUTS;
+	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                  {MemoPattern::CreateGroupPattern()});
+	idx_t calls = 0;
+	rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
+		calls++;
+		return false;
+	};
+	rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+	};
+	NativeRuleRegistry registry;
+	registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.Explore(child) == SchedulerResult::COMPLETED);
+	REQUIRE(calls == 1);
+	memo.InsertLogicalPlan(RuleConstant(91, 117));
+	auto &jobs = search.GetMemoSearch();
+	REQUIRE((jobs.GetState(child) == MemoState::EXPLORED) == (mode != 1));
+	SearchBudget::WorkScope local(budget, mode == 2 ? optional<idx_t>(50000) : nullopt);
+	vector<SearchEvent> events;
+	SearchScheduler scheduler(budget, 100000, &events);
+	jobs.ScheduleExploration(scheduler, root);
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	CHECK(jobs.GetState(root) == MemoState::EXPLORED);
+	const auto child_jobs = std::count_if(events.begin(), events.end(), [&](const SearchEvent &event) {
+		return event.type == SearchEventType::CREATED && event.key.type == SearchTaskType::EXPLORE_GROUP &&
+		       event.key.object == child.index;
+	});
+	CHECK(child_jobs == (mode == 0 ? 0 : 1));
+	CHECK(calls == (mode == 1 ? 2 : 1));
+}
+
 TEST_CASE("CBO expression exploration retains current children before queuing transforms",
           "[cbo][cbo_rules][cbo_exploration_jobs][cbo_child_continuation]") {
 	const auto scenario = GENERATE(0, 1, 2, 3, 4);
@@ -4375,6 +4450,7 @@ TEST_CASE("CBO queued local transforms survive an unrelated Memo insertion",
 		}
 		REQUIRE(memo.GetRevision() != revision);
 		REQUIRE((memo.GetLogicalPropertiesVersion(root) == properties) == !changed_child);
+		REQUIRE((jobs.GetState(memo.GetChildGroups(expression)[0]) == MemoState::EXPLORED) == !changed_child);
 		inserted = true;
 	};
 	scheduler.ScheduleJob({SearchTaskType::MAIN, 0, 0, 0},
@@ -4395,7 +4471,7 @@ TEST_CASE("CBO queued local transforms survive an unrelated Memo insertion",
 		return event.type == SearchEventType::CREATED && event.key.type == SearchTaskType::EXPLORE_GROUP &&
 		       event.key.object == child.index;
 	});
-	CHECK(child_jobs == (scenario == 0 ? 1 : 2));
+	CHECK(child_jobs == (changed_child ? 2 : 1));
 	con.Rollback();
 }
 
@@ -4464,6 +4540,7 @@ TEST_CASE("CBO group close retains completed initial members after unrelated ins
 			        REQUIRE(memo.InsertLogicalPlan(RuleConstant(50, 99)) != root);
 		        }
 		        REQUIRE((memo.GetLogicalPropertiesVersion(root) == properties) == !changed_child);
+		        REQUIRE((jobs.GetState(child) == MemoState::EXPLORED) == !changed_child);
 		        inserted = true;
 	        }));
 	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
@@ -4474,6 +4551,6 @@ TEST_CASE("CBO group close retains completed initial members after unrelated ins
 		child_jobs += event.type == SearchEventType::CREATED && event.key.type == SearchTaskType::EXPLORE_GROUP &&
 		              event.key.object == child.index;
 	}
-	CHECK(child_jobs == ((global || changed_child) ? 2 : 1));
+	CHECK(child_jobs == (changed_child ? 2 : 1));
 	CHECK(calls == ((global || changed_child) ? 2 : 1));
 }

@@ -69,8 +69,12 @@ RuleId NativeRuleRegistry::RegisterRule(NativeRuleDefinition rule) {
 	if (!rule.legal || !rule.generate) {
 		throw InvalidInputException("Native rule requires legality and generation callbacks");
 	}
-	if (rule.filter_inputs && rule.dependency != NativeRuleDependency::BINDING_FILTER_PROPERTIES) {
+	if ((rule.filter_inputs || rule.filter_input_parent_type) &&
+	    rule.dependency != NativeRuleDependency::BINDING_FILTER_PROPERTIES) {
 		throw InvalidInputException("Filter fact inputs require filter property dependencies");
+	}
+	if (rule.filter_inputs && rule.filter_input_parent_type) {
+		throw InvalidInputException("Filter fact inputs require either a parent type or a callback");
 	}
 	if (rule.remaining_work_divisor && *rule.remaining_work_divisor < 2) {
 		throw InvalidInputException("Native rule work share requires a divisor of at least two");
@@ -293,17 +297,27 @@ bool NativeRuleSearch::BuildFilterPropertiesKey(const MemoBinding &binding, cons
 			return false;
 		}
 	}
-	if (rule.filter_inputs) {
+	if (rule.filter_inputs || rule.filter_input_parent_type) {
 		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 			return false;
 		}
-		auto inputs = rule.filter_inputs(binding, memo);
-		key.push_back(inputs.size());
-		for (auto input : inputs) {
-			if (!append_input(input)) {
-				return false;
+		auto append_inputs = [&](const vector<GroupId> &inputs) {
+			key.push_back(inputs.size());
+			for (auto input : inputs) {
+				if (!append_input(input)) {
+					return false;
+				}
 			}
+			return true;
+		};
+		if (rule.filter_inputs) {
+			return append_inputs(rule.filter_inputs(binding, memo));
 		}
+		if (binding.expression.IsValid() &&
+		    memo.GetOperatorSnapshot(binding.expression).GetOperator().type == *rule.filter_input_parent_type) {
+			return append_inputs(memo.GetChildGroups(binding.expression));
+		}
+		key.push_back(0);
 	}
 	return true;
 }
@@ -655,7 +669,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 				if (!BuildApplicationKey(checkpoint, checkpoint.key)) {
 					return NativeRuleResult::BUDGET_EXHAUSTED;
 				}
-				// Matcher and opaque filter reads follow logical children, whose changes invalidate the owner.
+				// Matcher and subtree filter reads follow logical children, whose changes invalidate the owner.
 				if (!rule.filter_inputs && checkpoint.statistics.empty()) {
 					checkpoint.checked_properties =
 					    memo.GetLogicalPropertiesVersion(memo.GetExpressionGroup(expression));
