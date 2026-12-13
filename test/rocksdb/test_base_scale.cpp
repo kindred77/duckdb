@@ -1,3 +1,4 @@
+#include "base_test_file_system.hpp"
 #include "storage_test_helpers.hpp"
 #include "bound_file_system.hpp"
 #include "duckdb/rocksdb/native_delta_options.hpp"
@@ -430,24 +431,6 @@ TEST_CASE("GiB Base packing retains long snapshots and rewrites only one shared 
 }
 
 namespace {
-class LayoutWorkFileSystem final : public LocalFileSystem {
-public:
-	void Read(FileHandle &handle, void *buffer, int64_t bytes, idx_t offset) override {
-		LocalFileSystem::Read(handle, buffer, bytes, offset);
-		if (StringUtil::Replace(handle.GetPath(), "\\", "/").find("/base/") != string::npos) {
-			read_bytes += uint64_t(bytes);
-			++reads;
-		}
-	}
-	void Write(FileHandle &handle, void *buffer, int64_t bytes, idx_t offset) override {
-		LocalFileSystem::Write(handle, buffer, bytes, offset);
-		if (StringUtil::Replace(handle.GetPath(), "\\", "/").find("/base/") != string::npos) {
-			write_bytes += uint64_t(bytes);
-			++writes;
-		}
-	}
-	uint64_t read_bytes = 0, write_bytes = 0, reads = 0, writes = 0;
-};
 string LayoutValue(idx_t key) {
 	auto value = std::to_string(key);
 	value.resize(64, 'x');
@@ -511,7 +494,7 @@ TEST_CASE("Base layout comparison measures packing fold rewrite and partial-file
 	DuckDB host(nullptr, &config);
 	auto &manager = BufferManager::GetBufferManager(*host.instance);
 	auto &host_fs = FileSystem::GetFileSystem(*host.instance);
-	LayoutWorkFileSystem local;
+	test_support::BaseWorkFileSystem local;
 	BoundFileSystem fs(local, host.instance->GetContext());
 	auto authority = std::make_shared<domain_detail::HostNativeAdmission>(manager);
 	auto created = migration::NativeResources::Create(authority);
@@ -709,7 +692,7 @@ TEST_CASE("Rewrite batch geometry exposes logical page and cursor work without c
 	config.SetOptionByName("async_threads", Value::BIGINT(0));
 	DuckDB host(nullptr, &config);
 	auto &manager = BufferManager::GetBufferManager(*host.instance);
-	LayoutWorkFileSystem local;
+	test_support::BaseWorkFileSystem local;
 	BoundFileSystem fs(local, host.instance->GetContext());
 	auto native = domain_detail::CreateHostNativeResources(manager);
 	NativeDeltaOptions backend;

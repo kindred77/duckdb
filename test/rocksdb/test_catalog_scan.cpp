@@ -1,3 +1,5 @@
+#include "rocksdb/rate_limiter.h"
+#include "base_test_file_system.hpp"
 #include "../../extension/rocksdb/execution/rocks_planning_facts.hpp"
 #include "duckdb/planner/operator/logical_top_n.hpp"
 #include "storage_test_helpers.hpp"
@@ -5079,11 +5081,22 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	const auto tuning_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_BASELINE");
 	REQUIRE((tuning_mode.empty() || tuning_mode == "1" || tuning_mode == "default"));
 	const bool tuning = !tuning_mode.empty();
+	const bool operations_only = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_OPERATIONS_ONLY").empty();
+	REQUIRE((!operations_only || tuning));
+	const bool io_diagnostic = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_IO_DIAGNOSTIC").empty();
+	REQUIRE((!io_diagnostic || tuning));
+	optional_ptr<test_support::BaseWorkFileSystem> observed;
 	const auto native_path = tuning ? TestCreatePath("pipeline-native.duckdb") : string();
 	DBConfig config;
 	config.SetOptionByName("allow_unsigned_extensions", true);
 	config.SetOptionByName("threads", Value::BIGINT(1));
 	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	if (io_diagnostic) {
+		auto local = make_uniq<test_support::BaseWorkFileSystem>();
+		local->collect_timing = true;
+		observed = local.get();
+		config.file_system = make_uniq<VirtualFileSystem>(std::move(local));
+	}
 	DuckDB host(tuning ? native_path.c_str() : nullptr, &config);
 	Connection writer(host), old_reader(host);
 	Execute(writer,
@@ -5109,11 +5122,33 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	                    " AS pipeline (TYPE rocks_pipeline_test)");
 	Execute(writer, "CREATE TABLE pipeline.main.t(id BIGINT PRIMARY KEY, value VARCHAR)");
 	Execute(writer, "CREATE TABLE oracle(id BIGINT PRIMARY KEY, value VARCHAR)");
-	for (auto table : {string("pipeline.main.t"), string("oracle")}) {
+	using OperationSample = std::tuple<string, string, idx_t, idx_t, int64_t>;
+	vector<OperationSample> operations;
+	const vector<string> targets {"pipeline.main.t", "oracle"};
+	const auto insert_rows = [&](idx_t path, idx_t first, idx_t count, const string &kind, idx_t sample) {
+		const auto sql = "INSERT INTO " + targets[path] +
+		                 " SELECT i,CASE WHEN i%19=0 THEN NULL ELSE rpad(i::VARCHAR,64,'x') END FROM range(" +
+		                 std::to_string(first) + "," + std::to_string(first + count) + ") t(i)";
+		const auto begin = std::chrono::steady_clock::now();
+		Execute(writer, sql);
+		const auto duration =
+		    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - begin).count();
+		if (operations_only) {
+			operations.emplace_back(kind, path ? "native_sql" : "rocks_sql", sample, count, duration);
+		}
+	};
+	if (operations_only) {
 		for (idx_t first = 0; first < rows; first += batch_rows) {
-			Execute(writer, "INSERT INTO " + table +
-			                    " SELECT i,CASE WHEN i%19=0 THEN NULL ELSE rpad(i::VARCHAR,64,'x') END FROM range(" +
-			                    std::to_string(first) + "," + std::to_string(first + batch_rows) + ") t(i)");
+			const idx_t leading = (first / batch_rows) % 2;
+			for (auto path : {leading, 1 - leading}) {
+				insert_rows(path, first, batch_rows, "bulk_insert", first / batch_rows);
+			}
+		}
+	} else {
+		for (idx_t path = 0; path < targets.size(); ++path) {
+			for (idx_t first = 0; first < rows; first += batch_rows) {
+				insert_rows(path, first, batch_rows, "bulk_insert", first / batch_rows);
+			}
 		}
 	}
 	writer.BeginTransaction();
@@ -5128,6 +5163,155 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	if (tuning) {
 		Execute(writer, "CHECKPOINT");
 	}
+	if (operations_only) {
+		idx_t first = rows;
+		for (idx_t count : {1, 64}) {
+			for (idx_t sample = 0; sample < 64; ++sample) {
+				const idx_t leading = sample % 2;
+				for (auto path : {leading, 1 - leading}) {
+					insert_rows(path, first, count, "small_sync_insert_" + std::to_string(count), sample);
+				}
+				first += count;
+			}
+		}
+		auto expected = RunQuery(writer, "SELECT id,value FROM oracle ORDER BY id");
+		auto actual = RunQuery(writer, "SELECT id,value FROM pipeline.main.t ORDER BY id");
+		string error;
+		REQUIRE(ColumnDataCollection::ResultEquals(actual->Collection(), expected->Collection(), error, true));
+		REQUIRE(actual->RowCount() == first);
+		const vector<string> probes {
+		    "SELECT id,value FROM SOURCE WHERE id=17", "SELECT id,value FROM SOURCE WHERE id=-1",
+		    "SELECT p.i,t.id,t.value FROM (SELECT i,CASE WHEN i%4=0 THEN -1 ELSE i%17 END AS k "
+		    "FROM range(128) p(i)) p LEFT JOIN SOURCE t ON t.id=p.k ORDER BY p.i"};
+		string operation_plans;
+		for (idx_t query = 0; query < probes.size(); ++query) {
+			unique_ptr<QueryResult> oracle;
+			for (idx_t pass = 0; pass < 10; ++pass) {
+				const idx_t path = pass < 2 ? 1 - pass : vector<idx_t> {0, 1, 1, 0, 1, 0, 0, 1}[pass - 2];
+				auto sql = probes[query];
+				sql.replace(sql.find("SOURCE"), 6, targets[path]);
+				const auto begin = std::chrono::steady_clock::now();
+				auto result = RunQuery(writer, sql);
+				const auto duration =
+				    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - begin)
+				        .count();
+				if (!pass) {
+					oracle = std::move(result);
+				} else {
+					REQUIRE(
+					    ColumnDataCollection::ResultEquals(result->Collection(), oracle->Collection(), error, true));
+				}
+				if (pass >= 2) {
+					operations.emplace_back("pk_sql_" + std::to_string(query), path ? "native_sql" : "rocks_sql",
+					                        pass - 2, query == 2 ? 128 : 1, duration);
+				}
+			}
+			for (idx_t path = 0; path < targets.size(); ++path) {
+				auto sql = probes[query];
+				sql.replace(sql.find("SOURCE"), 6, targets[path]);
+				auto explain = RunQuery(writer, "EXPLAIN " + sql);
+				operation_plans += "query=" + std::to_string(query) + ",path=" + std::to_string(path) + "\n";
+				for (idx_t row = 0; row < explain->RowCount(); ++row) {
+					operation_plans += explain->Collection().GetValue(1, row).ToString() + "\n";
+				}
+			}
+		}
+		auto snapshot = domain->CaptureSnapshot();
+		vector<uint32_t> lookup_projection;
+		for (const auto &column : snapshot->Table(table).definition.columns) {
+			if (column.column_id != snapshot->Table(table).definition.primary_key_column) {
+				lookup_projection.push_back(column.column_id);
+			}
+		}
+		for (idx_t count : {1, 128}) {
+			Vector keys(LogicalType::BIGINT, count);
+			{
+				auto values = FlatVector::Writer<int64_t>(keys, count);
+				for (idx_t row = 0; row < count; ++row) {
+					values.WriteValue(count == 1 ? 17 : row % 4 == 0 ? -1 : int64_t(row % 17));
+				}
+			}
+			for (idx_t sample = 0; sample < 5; ++sample) {
+				const auto begin = std::chrono::steady_clock::now();
+				auto result = snapshot->LookupColumns(table, 1, keys, lookup_projection);
+				const auto duration =
+				    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - begin)
+				        .count();
+				REQUIRE(result.positions.size() == (count == 1 ? 1 : count - (count + 3) / 4));
+				for (idx_t row = 0; row < result.positions.size(); ++row) {
+					const auto input = result.positions[row];
+					REQUIRE((count == 1 || input % 4 != 0));
+					const auto key = count == 1 ? int64_t(17) : int64_t(input % 17);
+					REQUIRE(result.batch.GetValue(0, row).GetValue<int64_t>() == key);
+					if (!key) {
+						REQUIRE(result.batch.GetValue(1, row).IsNull());
+					} else {
+						auto value = std::to_string(key);
+						value.resize(64, 'x');
+						REQUIRE(result.batch.GetValue(1, row).GetValue<string>() == value);
+					}
+				}
+				if (sample) {
+					operations.emplace_back("pk_gather_" + std::to_string(count), "rocks_api", sample - 1, count,
+					                        duration);
+				}
+			}
+		}
+		const auto proof_path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
+		REQUIRE_FALSE(proof_path.empty());
+		auto proof = fs.OpenFile(proof_path + ".operations.csv",
+		                         FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		string text = "operation,path,sample,input_rows,duration_us\n";
+		for (const auto &entry : operations) {
+			text += std::get<0>(entry) + "," + std::get<1>(entry) + "," + std::to_string(std::get<2>(entry)) + "," +
+			        std::to_string(std::get<3>(entry)) + "," + std::to_string(std::get<4>(entry)) + "\n";
+		}
+		fs.Write(*proof, text.data(), text.size(), 0);
+		proof->Sync();
+		auto plan_file = fs.OpenFile(proof_path + ".operations.plans.txt",
+		                             FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		fs.Write(*plan_file, operation_plans.data(), operation_plans.size(), 0);
+		plan_file->Sync();
+		uint64_t base_files = 0, live_bytes = 0, retired_bytes = 0;
+		{
+			auto files = snapshot->OpenBaseFileScan();
+			while (auto file = files->Next()) {
+				++base_files;
+				(file->references ? live_bytes : retired_bytes) += file->reference.file_size;
+			}
+		}
+		const auto stats = native->stats();
+		const auto pending_bytes = snapshot->GetPendingBaseBytes();
+		REQUIRE(pending_bytes > 0);
+		string state = "metric,value\n";
+		for (const auto &entry : vector<std::pair<string, uint64_t>> {
+		         {"rows_per_backend", first},
+		         {"bulk_insert_rows", rows},
+		         {"base_worker_enabled", 0},
+		         {"bulk_pending_bytes_after_flush", 0},
+		         {"pending_base_bytes_after_small_commits", pending_bytes},
+		         {"base_files", base_files},
+		         {"live_base_bytes", live_bytes},
+		         {"retired_base_bytes", retired_bytes},
+		         {"native_reserved_bytes", stats.reserved_bytes},
+		         {"native_cache_usage_bytes", stats.cache_usage_bytes},
+		         {"native_memtable_usage_bytes", stats.memtable_usage_bytes},
+		         {"native_write_headroom_peak_bytes", stats.write_headroom_peak_bytes},
+		         {"native_write_headroom_limit_bytes", stats.write_headroom_limit_bytes},
+		         {"native_write_gate_refusals", stats.write_gate_refusals},
+		         {"native_write_buffer_refusals", stats.write_buffer_refusals},
+		         {"host_reserved_memory_bytes", manager.GetUsedMemory()},
+		         {"native_io_limit_bytes_per_second", uint64_t(native->rate_limiter()->GetBytesPerSecond())}}) {
+			state += entry.first + "," + std::to_string(entry.second) + "\n";
+		}
+		auto state_file = fs.OpenFile(proof_path + ".operations.state.csv",
+		                              FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		fs.Write(*state_file, state.data(), state.size(), 0);
+		state_file->Sync();
+		REQUIRE(native->stats().active_iterators == 0);
+		REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+		return;
+	}
 	REQUIRE_FALSE(
 	    RunQuery(writer, "SELECT current_setting('debug_enable_cbo')")->Collection().GetValue(0, 0).GetValue<bool>());
 	const auto proof_path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
@@ -5136,7 +5320,8 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		proof = fs.OpenFile(proof_path + ".pipeline.csv",
 		                    FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
 		string header = "phase,path,query,sample,duration_us,rows,base_bytes,delta_bytes,base_pages,delta_pages,"
-		                "live_file_bytes,retired_file_bytes,write_attempts\n";
+		                "live_file_bytes,retired_file_bytes,write_attempts,base_file_opens,base_file_reads,base_file_"
+		                "read_bytes,base_file_read_ns\n";
 		fs.Write(*proof, header.data(), header.size(), 0);
 		if (tuning) {
 			plans = fs.OpenFile(proof_path + ".pipeline.plans.txt",
@@ -5156,7 +5341,14 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			            std::to_string(metrics.base_bytes) + "," + std::to_string(metrics.delta_bytes) + "," +
 			            std::to_string(metrics.base_pages_decoded) + "," + std::to_string(metrics.delta_pages_decoded) +
 			            "," + std::to_string(live_bytes) + "," + std::to_string(retired_bytes) + "," +
-			            std::to_string(domain->Metrics().write_attempts) + "\n";
+			            std::to_string(domain->Metrics().write_attempts);
+			for (auto value : {observed && path.find("work") != string::npos ? observed->opens : uint64_t(0),
+			                   observed && path.find("work") != string::npos ? observed->reads : uint64_t(0),
+			                   observed && path.find("work") != string::npos ? observed->read_bytes : uint64_t(0),
+			                   observed && path.find("work") != string::npos ? observed->read_ns : uint64_t(0)}) {
+				line += "," + std::to_string(value);
+			}
+			line += "\n";
 			fs.Write(*proof, line.data(), line.size(), idx_t(proof->GetFileSize()));
 			proof->Sync();
 		}
@@ -5215,6 +5407,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		ScanReadPlan plan;
 		plan.collect_metrics = true;
 		ColumnDataCollection supplied(manager, preloaded->Collection().Types());
+		if (observed) {
+			observed->ResetReadWork();
+		}
 		auto checked_cursor = snapshot->OpenColumnScan(table, 1, plan);
 		while (auto batch = checked_cursor->Next()) {
 			supplied.Append(batch->data);
@@ -5225,6 +5420,24 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			plan.collect_metrics = false;
 		}
 		checked_cursor.reset();
+		if (observed) {
+			auto limiter = native->rate_limiter();
+			const auto original_rate = limiter->GetBytesPerSecond();
+			try {
+				for (const bool high : {false, true, true, false}) {
+					limiter->SetBytesPerSecond(high ? (int64_t(8) << 30) : original_rate);
+					int64_t duration;
+					observed->ResetReadWork();
+					auto result = run(0, 0, preloaded->Collection(), duration);
+					report(phase, high ? "rate_probe_high" : "rate_probe_default", 0, 0, duration, result->RowCount(),
+					       {});
+				}
+			} catch (...) {
+				limiter->SetBytesPerSecond(original_rate);
+				throw;
+			}
+			limiter->SetBytesPerSecond(original_rate);
+		}
 		for (idx_t sample = 0; sample < 5; ++sample) {
 			const auto start = std::chrono::steady_clock::now();
 			auto cursor = snapshot->OpenColumnScan(table, 1, plan);
@@ -5259,6 +5472,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			}
 			if (tuning) {
 				Execute(writer, "SET enable_profiling='no_output'");
+				if (observed) {
+					observed->ResetReadWork();
+				}
 				auto result = run(0, query, preloaded->Collection(), ignored);
 				const auto info = RocksProfile(writer);
 				REQUIRE_FALSE(info.empty());

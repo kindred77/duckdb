@@ -957,3 +957,45 @@ TEST_CASE("One wide new RG fits the unchanged Base directory budget", "[rocks_rg
 	projected.ReadRange(1024, 1, result);
 	REQUIRE(result.GetValue(0, 0).GetValue<int64_t>() == 63000000);
 }
+
+TEST_CASE("Shared Base layouts keep read limits metrics and decoded pages caller local", "[rocks_base_layout_state]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-layout-reader-state");
+	fs.CreateDirectory(root);
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+	{
+		auto values = FlatVector::Writer<int64_t>(input.data[0], 3);
+		values.WriteValue(11);
+		values.WriteNull();
+		values.WriteValue(33);
+	}
+	const vector<BaseColumnSpec> columns {{1, LogicalType::BIGINT}};
+	BaseSegmentWriter writer(fs, manager, root, {1, 1, 1, 1, 1}, columns);
+	writer.Append(input);
+	auto prepared = writer.Finish();
+	BaseFileOptions options;
+	options.max_read_rows = 1;
+	BaseSegmentReader source(fs, manager, root, prepared.Reference(), {1, 3}, columns, options);
+	auto layout = source.Layout();
+	BaseSegmentReader small(layout, 1), large(layout, 3);
+	REQUIRE_THROWS(BaseSegmentReader(layout, 0));
+	REQUIRE_THROWS(BaseSegmentReader(layout, idx_t(UINT32_MAX) + 1));
+	DataChunk data;
+	REQUIRE_THROWS(small.ReadRange(0, 3, data));
+	small.ReadRange(0, 1, data);
+	REQUIRE(data.GetValue(0, 0).GetValue<int64_t>() == 11);
+	large.ReadRange(0, 3, data);
+	REQUIRE(data.GetValue(0, 0).GetValue<int64_t>() == 11);
+	REQUIRE(data.GetValue(0, 1).IsNull());
+	REQUIRE(data.GetValue(0, 2).GetValue<int64_t>() == 33);
+	REQUIRE(source.Metrics().pages_decoded == 0);
+	REQUIRE(small.Metrics().rows_returned == 1);
+	REQUIRE(large.Metrics().rows_returned == 3);
+	REQUIRE(small.Metrics().pages_decoded == 1);
+	REQUIRE(large.Metrics().pages_decoded == 1);
+	REQUIRE(small.Metrics().metadata_bytes == 0);
+	REQUIRE(large.Metrics().metadata_bytes == 0);
+}

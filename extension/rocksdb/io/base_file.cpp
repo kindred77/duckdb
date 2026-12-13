@@ -19,6 +19,7 @@ namespace rocks_storage {
 namespace {
 using Hash = std::array<uint8_t, 32>;
 constexpr idx_t WRITER_CONTROL_BYTES = 1024;
+constexpr idx_t READER_STATE_BYTES = 512;
 constexpr idx_t WRITER_GROUP_BYTES = 128;
 constexpr idx_t WRITER_COLUMN_BYTES = 256;
 constexpr idx_t WRITER_DIRECTORY_BYTES = 1024;
@@ -843,6 +844,11 @@ idx_t ScopeMetadataBytes(const BaseFileMetadata &metadata) {
 	Require(metadata.budget.bytes < metadata.options.max_metadata_bytes, "Base metadata leaves no scope workspace");
 	return metadata.options.max_metadata_bytes - metadata.budget.bytes;
 }
+idx_t LayoutMetadataBytes(const BaseFileMetadata &metadata) {
+	const auto bytes = ScopeMetadataBytes(metadata);
+	Require(bytes >= READER_STATE_BYTES, "Base metadata leaves no reader state workspace");
+	return bytes - READER_STATE_BYTES;
+}
 } // namespace
 
 BaseFileFragmentation
@@ -934,18 +940,18 @@ BaseFileRowGroupCursor::Inspect(uint32_t max_groups, uint64_t max_input_bytes,
 	}
 }
 
-struct BaseSegmentReader::State {
-	State(std::shared_ptr<const BaseFileMetadata> file_metadata, BaseReadScope scope, vector<BaseColumnSpec> projection,
-	      bool include_file_work = false)
+struct BaseSegmentLayout {
+	BaseSegmentLayout(std::shared_ptr<const BaseFileMetadata> file_metadata, BaseReadScope scope,
+	                  vector<BaseColumnSpec> projection, bool include_file_work = false)
 	    : metadata(CheckMetadata(std::move(file_metadata))), fs(this->metadata->fs), manager(this->metadata->manager),
 	      allocator(manager.GetBufferAllocator()), reference(this->metadata->reference), scope(scope),
 	      projection(std::move(projection)), options(this->metadata->options),
-	      budget(manager, ScopeMetadataBytes(*this->metadata)) {
+	      budget(manager, LayoutMetadataBytes(*this->metadata)) {
 		Require(this->projection.size() <= budget.bytes / 256, "Base projection exceeds its metadata budget");
 		CheckColumns(this->projection, true);
 		EncodeRowLocation({1, scope.row_group_id, 0});
 		const auto row_end = Add(scope.first_row, scope.row_count, UINT64_MAX - 1);
-		budget.Take(Add(1024, this->projection.size() * 256));
+		budget.Take(Add(512, this->projection.size() * 256));
 		if (include_file_work) {
 			metrics.metadata_bytes = this->metadata->metadata_bytes;
 		}
@@ -1010,8 +1016,50 @@ struct BaseSegmentReader::State {
 		for (idx_t i = 1; i < page_ranges.size(); ++i) {
 			Require(page_ranges[i].first >= page_ranges[i - 1].second, "Overlapping Base projected pages");
 		}
+		budget.Resize(budget.used);
 	}
 
+	string ReadMetadata(idx_t offset, idx_t length) {
+		Require(offset <= reference.file_size && length <= reference.file_size - offset &&
+		            length <= options.max_metadata_bytes / 4,
+		        "Base metadata range exceeds its budget");
+		string bytes(length, '\0');
+		if (length) {
+			ReadBase(fs, *metadata->file, bytes.data(), length, offset, options);
+		}
+		metrics.metadata_bytes = Add(metrics.metadata_bytes, length);
+		directory_bytes = Add(directory_bytes, length, reference.file_size);
+		return bytes;
+	}
+
+	std::shared_ptr<const BaseFileMetadata> metadata;
+	FileSystem &fs;
+	BufferManager &manager;
+	Allocator &allocator;
+	const BaseFileRef &reference;
+	BaseReadScope scope;
+	vector<BaseColumnSpec> projection;
+	const BaseFileOptions &options;
+	MetadataBudget budget;
+	vector<vector<Page>> columns;
+	idx_t directory_bytes = 0;
+	BaseReadMetrics metrics;
+};
+
+struct BaseSegmentReader::State {
+	explicit State(std::shared_ptr<const BaseSegmentLayout> prepared, bool include_layout_work = false,
+	               idx_t read_rows = 0)
+	    : layout(CheckLayout(std::move(prepared))), metadata(layout->metadata), fs(layout->fs),
+	      manager(layout->manager), allocator(layout->allocator), reference(layout->reference), scope(layout->scope),
+	      projection(layout->projection), options(layout->options), columns(layout->columns),
+	      max_read_rows(read_rows ? read_rows : options.max_read_rows), budget(manager, READER_STATE_BYTES),
+	      metrics(include_layout_work ? layout->metrics : BaseReadMetrics {}) {
+		budget.Take(sizeof(*this));
+	}
+	static std::shared_ptr<const BaseSegmentLayout> CheckLayout(std::shared_ptr<const BaseSegmentLayout> layout) {
+		Require(bool(layout), "Base reader requires an authenticated layout");
+		return layout;
+	}
 	Vector ReadPage(const Page &page, const LogicalType &type, BaseReadMetrics &sample,
 	                optional_ptr<ScanReadMetrics> scan_metrics) {
 		if (retained_owner) {
@@ -1046,30 +1094,18 @@ struct BaseSegmentReader::State {
 		return decoded;
 	}
 
-	string ReadMetadata(idx_t offset, idx_t length) {
-		Require(offset <= reference.file_size && length <= reference.file_size - offset &&
-		            length <= options.max_metadata_bytes / 4,
-		        "Base metadata range exceeds its budget");
-		string bytes(length, '\0');
-		if (length) {
-			ReadBase(fs, *metadata->file, bytes.data(), length, offset, options);
-		}
-		metrics.metadata_bytes = Add(metrics.metadata_bytes, length);
-		directory_bytes = Add(directory_bytes, length, reference.file_size);
-		return bytes;
-	}
-
-	std::shared_ptr<const BaseFileMetadata> metadata;
+	std::shared_ptr<const BaseSegmentLayout> layout;
+	const std::shared_ptr<const BaseFileMetadata> &metadata;
 	FileSystem &fs;
 	BufferManager &manager;
 	Allocator &allocator;
 	const BaseFileRef &reference;
 	BaseReadScope scope;
-	vector<BaseColumnSpec> projection;
+	const vector<BaseColumnSpec> &projection;
 	const BaseFileOptions &options;
+	const vector<vector<Page>> &columns;
+	idx_t max_read_rows;
 	MetadataBudget budget;
-	vector<vector<Page>> columns;
-	idx_t directory_bytes = 0;
 	BaseReadMetrics metrics;
 	std::shared_ptr<const void> retained_owner;
 	std::map<idx_t, Vector> decoded_pages;
@@ -1078,16 +1114,29 @@ struct BaseSegmentReader::State {
 BaseSegmentReader::BaseSegmentReader(FileSystem &fs, BufferManager &manager, string root, BaseFileRef reference,
                                      BaseReadScope scope, vector<BaseColumnSpec> projection, BaseFileOptions options)
     : state(make_uniq<State>(
-          std::make_shared<BaseFileMetadata>(fs, manager, std::move(root), std::move(reference), options), scope,
-          std::move(projection), true)) {
+          std::make_shared<BaseSegmentLayout>(
+              std::make_shared<BaseFileMetadata>(fs, manager, std::move(root), std::move(reference), options), scope,
+              std::move(projection), true),
+          true)) {
 }
 BaseSegmentReader::BaseSegmentReader(std::shared_ptr<const BaseFileMetadata> metadata, BaseReadScope scope,
                                      vector<BaseColumnSpec> projection)
-    : state(make_uniq<State>(std::move(metadata), scope, std::move(projection))) {
+    : state(make_uniq<State>(std::make_shared<BaseSegmentLayout>(std::move(metadata), scope, std::move(projection)),
+                             true)) {
+}
+BaseSegmentReader::BaseSegmentReader(std::shared_ptr<const BaseSegmentLayout> layout, idx_t max_read_rows)
+    : state(make_uniq<State>(std::move(layout), false, max_read_rows)) {
+	Require(max_read_rows > 0 && max_read_rows <= UINT32_MAX, "Invalid Base read row limit");
+}
+std::shared_ptr<const BaseSegmentLayout> BaseSegmentReader::Layout() const {
+	return state->layout;
 }
 BaseSegmentReader::~BaseSegmentReader() = default;
 std::shared_ptr<const BaseFileMetadata> BaseSegmentReader::Metadata() const {
 	return state->metadata;
+}
+idx_t BaseSegmentReader::LayoutMemoryBytes() const {
+	return Add(state->metadata->budget.bytes, state->layout->budget.bytes);
 }
 void BaseSegmentReader::RetainDecodedPages(std::shared_ptr<const void> owner) {
 	Require(owner && !state->retained_owner, "Base source cache requires a single admitted owner");
@@ -1098,8 +1147,7 @@ void BaseSegmentReader::ReadRange(idx_t first, idx_t count, DataChunk &output,
                                   optional_ptr<ScanReadMetrics> scan_metrics) {
 	auto &s = *state;
 	const auto row_end = Add(s.scope.first_row, s.scope.row_count, UINT64_MAX - 1);
-	Require(first >= s.scope.first_row && first <= row_end && count <= row_end - first &&
-	            count <= s.options.max_read_rows,
+	Require(first >= s.scope.first_row && first <= row_end && count <= row_end - first && count <= s.max_read_rows,
 	        "Base read range exceeds row coverage or batch budget");
 	vector<LogicalType> types;
 	for (const auto &spec : s.projection) {
@@ -1137,7 +1185,7 @@ void BaseSegmentReader::ReadRange(idx_t first, idx_t count, DataChunk &output,
 void BaseSegmentReader::ReadSelected(std::span<const uint32_t> rows, DataChunk &output,
                                      optional_ptr<ScanReadMetrics> scan_metrics) {
 	auto &s = *state;
-	Require(rows.size() <= s.options.max_read_rows, "Base selection exceeds its row budget");
+	Require(rows.size() <= s.max_read_rows, "Base selection exceeds its row budget");
 	const auto end = Add(s.scope.first_row, s.scope.row_count);
 	for (auto row : rows) {
 		Require(row >= s.scope.first_row && row < end, "Base selected row is outside coverage");
@@ -1212,7 +1260,7 @@ idx_t BaseSegmentReader::RowCount() const {
 }
 idx_t BaseSegmentReader::EncodedScopeBytes() const {
 	const auto &s = *state;
-	auto bytes = Add(s.metadata->metadata_bytes, s.directory_bytes, s.reference.file_size);
+	auto bytes = Add(s.metadata->metadata_bytes, s.layout->directory_bytes, s.reference.file_size);
 	for (const auto &column : s.columns) {
 		for (const auto &page : column) {
 			bytes = Add(bytes, page.stored_length, s.reference.file_size);

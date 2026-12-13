@@ -1,0 +1,74 @@
+{
+  "scope": "T2 snapshot-scoped immutable Base read-layout reuse, Windows MSVC Release only",
+  "overall_goal_status": "active: P0/P1/P2 remain incomplete",
+  "base_head": "46645e6ea953b8fd1e7381c69a4f8fb79f94a224",
+  "gates": [
+    {
+      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\layout_core_green_02",
+      "passed_tests": 3,
+      "result_sha256": "824a52ba59ac716d7466c0584c82a381b27e6a31f1fd0380ed0149887e5ebdfc",
+      "inputs_sha256": "3c2a4b39a07e8a6da4a6022eb9f31cf223235f3560af6b085a1d0da8115c3a92",
+      "runner_log_sha256": "72486c775956463f39b5d1303038fce7c156c491721b7b52be255b2c568f6e6f"
+    },
+    {
+      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\layout_adjacent_green_01",
+      "passed_tests": 43,
+      "result_sha256": "93146f48fbc1efaf8ca7e41a8555e2d7c3cd7a2c86a0b6a121b2b1d22ea9082f",
+      "inputs_sha256": "3c2a4b39a07e8a6da4a6022eb9f31cf223235f3560af6b085a1d0da8115c3a92",
+      "runner_log_sha256": "f6bdd7ae7bd8aec8b9ce5b5059b09129f884168c5d07145bc58528b967a0a8d9"
+    },
+    {
+      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\pipeline_layout_diagnostic_03",
+      "passed_tests": 1,
+      "result_sha256": "cb5a9935c81dc85bb6864d71cc0080a870ee092b6496400573f7980df03ae90c",
+      "inputs_sha256": "3f02c79cd352cf93649f8d7668fcfb3cf77fb561ec67c9e0665a697ea9701137",
+      "runner_log_sha256": "90b074ad1868847b43608ed2d075cc3ed169f826e2877cb37be021cac8bb048e"
+    },
+    {
+      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\current_hdd_layout_default_02",
+      "passed_tests": 1,
+      "result_sha256": "64182cc4e56d17d643505d511799ef105d1d14d577e0258b9b9f2e1e60675ffd",
+      "inputs_sha256": "5a4a35930c893caebf21c30eb3d976c7a3f0265164a93497acebe0acbd6e3355",
+      "runner_log_sha256": "714ac21c2e8dce25249484bd50008514f1f50a1547eb92e1a571b6f7fc92fba9"
+    },
+    {
+      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\operations_layout_04",
+      "passed_tests": 1,
+      "result_sha256": "ccbfa5e160684ae901ffec868922171d55a02755fd678bda1bf429e728f4180f",
+      "inputs_sha256": "a947efdde0df1a46eb3662722fc4d099c8e4f80f867563bd32e451aaf90189b1",
+      "runner_log_sha256": "64825a80b94ada4db709ae935c50f8016d157456af9f0355a58d42d72d4923f8"
+    },
+    {
+      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\operations_layout_05",
+      "passed_tests": 1,
+      "result_sha256": "cfb670de994bb321d1a9351b097be162fc690ec3578492b6f158e3482ef7e957",
+      "inputs_sha256": "a947efdde0df1a46eb3662722fc4d099c8e4f80f867563bd32e451aaf90189b1",
+      "runner_log_sha256": "64825a80b94ada4db709ae935c50f8016d157456af9f0355a58d42d72d4923f8"
+    },
+    {
+      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\operations_layout_06",
+      "passed_tests": 1,
+      "result_sha256": "ca293c94174f83bc8b9eccedf11c1c56fd3c523d9becf5ea67a877a32c77d2af",
+      "inputs_sha256": "a947efdde0df1a46eb3662722fc4d099c8e4f80f867563bd32e451aaf90189b1",
+      "runner_log_sha256": "64825a80b94ada4db709ae935c50f8016d157456af9f0355a58d42d72d4923f8"
+    }
+  ],
+  "expected_negative_runs": [
+    {
+      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\metadata_reuse_red_01",
+      "reason": "second same-file read reopened the file: 1 != 0",
+      "runner_log_sha256": "749107f31bee82a53128598703333badf0e5b7f45236831404cda277dd81d218"
+    },
+    {
+      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\layout_reuse_red_01",
+      "reason": "root-only cache still read column directories: 4 reads != 2 payload reads",
+      "runner_log_sha256": "1dbe42da023a6ee211db3139b41e67ee3e50b615e5d05bb44dcfa81c09478d74"
+    }
+  ],
+  "production_sources": {
+    "extension/rocksdb/io/base_file.cpp": "725ade3908dcef65a7e47489840e563aed676ebd7b9817a3dde695fee080ee42",
+    "extension/rocksdb/storage/storage_data.cpp": "8a265b751449f5b4c367ae1a97cfc99832ca6912f7497a0284fcdefc2afcd6a4",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "8f13f7cfa2beed53ed1dcfd919f0c3494e5974248fa833269f4b56c5b72b42f8",
+    "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp": "d0d8d672ed85f63c4d09b6db867ed04c9dfaba717b8c6b3c7db8faf2a5d880fd"
+  }
+}

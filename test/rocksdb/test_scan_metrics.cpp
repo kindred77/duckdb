@@ -1,3 +1,5 @@
+#include "base_test_file_system.hpp"
+#include "bound_file_system.hpp"
 #include "storage_test_helpers.hpp"
 #include "duckdb/main/profiler/profiling_node.hpp"
 #include "test_exception_matcher.hpp"
@@ -357,4 +359,100 @@ void CheckOriginalCounterSnapshots() {
 TEST_CASE("Original profiler counter snapshots do not duplicate repeated or stale observations",
           "[rocks_profile_counter_snapshots]") {
 	CheckOriginalCounterSnapshots();
+}
+
+TEST_CASE("Snapshot reads reuse authenticated Base file metadata with bounded replacement",
+          "[rocks_base_metadata_reuse]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	BaseWorkFileSystem local;
+	BoundFileSystem fs(local, db.instance->GetContext());
+	StorageDomain domain(fs, manager, TestCreatePath("base-file-metadata-reuse"), 1);
+	const auto first = Seed(domain), second = Seed(domain);
+	for (const auto table : {first, second}) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk rows;
+		Rows(rows, manager.GetBufferAllocator(), {{1, 10}, {2, std::nullopt}, {3, 30}});
+		insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		FlushBase(domain, table);
+	}
+	auto view = domain.CaptureSnapshot();
+	view->RowGroup(first, 1);
+	view->RowGroup(second, 1);
+	const auto read = [&](TableId table) {
+		local.ResetReadWork();
+		auto batch = view->Read(table, 1, 1, 0, 3, BOTH);
+		REQUIRE(batch.data.GetValue(0, 2).GetValue<int64_t>() == 3);
+		REQUIRE(batch.data.GetValue(1, 0).GetValue<int64_t>() == 10);
+		REQUIRE(batch.data.GetValue(1, 1).IsNull());
+		REQUIRE(batch.data.GetValue(1, 2).GetValue<int64_t>() == 30);
+		return local.read_bytes;
+	};
+	const auto initial = read(first);
+	REQUIRE(local.opens == 1);
+	const auto reused = read(first);
+	REQUIRE(local.opens == 0);
+	REQUIRE(reused < initial);
+	REQUIRE(local.reads == 2);
+	read(second);
+	REQUIRE(local.opens == 1);
+	read(first);
+	REQUIRE(local.opens == 1);
+	REQUIRE(read(first) == reused);
+	REQUIRE(local.opens == 0);
+}
+
+TEST_CASE("Base metadata reuse preserves reads when the snapshot cannot admit the cache",
+          "[rocks_base_metadata_reuse_budget]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	BaseWorkFileSystem local;
+	BoundFileSystem fs(local, db.instance->GetContext());
+	StorageOptions options;
+	options.max_metadata_bytes = 8192;
+	StorageDomain domain(fs, manager, TestCreatePath("base-metadata-cache-fallback"), 1, options);
+	const auto table = Seed(domain);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk rows;
+		rows.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT}, 32);
+		{
+			auto keys = FlatVector::Writer<int64_t>(rows.data[0], 32);
+			auto values = FlatVector::Writer<int64_t>(rows.data[1], 32);
+			for (int64_t row = 0; row < 32; ++row) {
+				keys.WriteValue(row);
+				values.WriteValue(row * 10);
+			}
+		}
+		insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	{
+		auto flush = domain.Begin();
+		flush->BeginStatement();
+		CompactionOptions limits;
+		limits.rewrite_batch_rows = 1;
+		REQUIRE(flush->StageBaseFlush(table, 1, 1, limits).rows == 32);
+		flush->FinishStatement();
+		REQUIRE(Commit(*flush).state == CommitState::COMMITTED);
+	}
+	auto snapshot = domain.CaptureSnapshot();
+	snapshot->RowGroup(table, 1);
+	uint64_t previous = 0;
+	for (idx_t pass = 0; pass < 3; ++pass) {
+		local.ResetReadWork();
+		auto result = snapshot->Read(table, 1, 1, 0, 1, BOTH);
+		REQUIRE(result.data.GetValue(0, 0).GetValue<int64_t>() == 0);
+		REQUIRE(result.data.GetValue(1, 0).GetValue<int64_t>() == 0);
+		REQUIRE(local.opens == 1);
+		if (pass) {
+			REQUIRE(local.read_bytes == previous);
+		}
+		previous = local.read_bytes;
+	}
 }

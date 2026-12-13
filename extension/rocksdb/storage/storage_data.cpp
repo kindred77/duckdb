@@ -30,8 +30,21 @@ public:
 	      options(std::move(options)) {
 		Require(entry.pending || !entry.pending_data, "External Base cannot own private pending pages");
 		if (!entry.pending) {
-			file = make_uniq<BaseSegmentReader>(snapshot.domain->fs, snapshot.domain->manager, snapshot.domain->root,
-			                                    entry.reference, entry.scope, this->projection, this->options);
+			const bool committed =
+			    entry.commit_version && entry.commit_version <= snapshot.descriptor.commit_version && !entry.prepared;
+			auto layout = committed ? snapshot.BaseLayout(entry.reference, entry.scope, this->projection, this->options)
+			                        : nullptr;
+			if (layout) {
+				file = make_uniq<BaseSegmentReader>(std::move(layout), this->options.max_read_rows);
+			} else {
+				file =
+				    make_uniq<BaseSegmentReader>(snapshot.domain->fs, snapshot.domain->manager, snapshot.domain->root,
+				                                 entry.reference, entry.scope, this->projection, this->options);
+				if (committed) {
+					snapshot.RememberBaseLayout(entry.reference, entry.scope, this->projection, this->options,
+					                            file->Layout(), file->LayoutMemoryBytes());
+				}
+			}
 		} else {
 			// Pending records retain the original envelope; file page limits cover only its values.
 			this->options.max_page_bytes = Add(this->options.max_page_bytes, 64, UINT64_MAX);

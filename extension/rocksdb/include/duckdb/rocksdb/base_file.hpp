@@ -109,6 +109,7 @@ bool ValidateUnpublishedBaseFile(FileSystem &fs, BufferManager &manager, const s
 
 struct ScanReadMetrics;
 struct BaseFileMetadata;
+struct BaseSegmentLayout;
 
 class BaseFileRowGroupCursor {
 public:
@@ -135,6 +136,10 @@ public:
 	                  vector<BaseColumnSpec> projection);
 	~BaseSegmentReader();
 	std::shared_ptr<const BaseFileMetadata> Metadata() const;
+	// Share authenticated directories, keeping mutable read state and limits local.
+	BaseSegmentReader(std::shared_ptr<const BaseSegmentLayout> layout, idx_t max_read_rows);
+	std::shared_ptr<const BaseSegmentLayout> Layout() const;
+	idx_t LayoutMemoryBytes() const;
 	void ReadRange(idx_t first_row, idx_t count, DataChunk &output,
 	               optional_ptr<ScanReadMetrics> scan_metrics = nullptr);
 	void ReadSelected(std::span<const uint32_t> row_ordinals, DataChunk &output,

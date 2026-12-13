@@ -1177,6 +1177,7 @@ struct SnapshotCore {
 		}
 	}
 	~SnapshotCore() {
+		ReleaseBaseLayout();
 		if (snapshot) {
 			std::lock_guard<std::mutex> guard(domain->gate);
 			domain->db->ReleaseSnapshot(snapshot);
@@ -1187,6 +1188,68 @@ struct SnapshotCore {
 		auto result = migration::ForegroundReadOptions();
 		result.snapshot = snapshot;
 		return result;
+	}
+	struct CachedBaseLayout {
+		BaseFileRef reference;
+		BaseReadScope scope;
+		vector<BaseColumnSpec> projection;
+		idx_t max_page_bytes, max_metadata_bytes, charge;
+		std::shared_ptr<rocksdb::RateLimiter> limiter;
+		std::shared_ptr<const BaseSegmentLayout> layout;
+	};
+	void ReleaseBaseLayout() const {
+		if (base_layout) {
+			D_ASSERT(base_layout->charge <= metadata.used);
+			metadata.used -= base_layout->charge;
+			base_layout.reset();
+		}
+	}
+	std::shared_ptr<const BaseSegmentLayout> BaseLayout(const BaseFileRef &reference, const BaseReadScope &scope,
+	                                                    const vector<BaseColumnSpec> &projection,
+	                                                    const BaseFileOptions &options) const {
+		std::lock_guard<std::recursive_mutex> guard(metadata_gate);
+		bool same_projection = base_layout && projection.size() == base_layout->projection.size();
+		for (idx_t column = 0; same_projection && column < projection.size(); ++column) {
+			same_projection = projection[column].column_id == base_layout->projection[column].column_id &&
+			                  projection[column].type == base_layout->projection[column].type;
+		}
+		if (same_projection && base_layout->reference == reference &&
+		    base_layout->scope.row_group_id == scope.row_group_id && base_layout->scope.first_row == scope.first_row &&
+		    base_layout->scope.row_count == scope.row_count && base_layout->max_page_bytes == options.max_page_bytes &&
+		    base_layout->max_metadata_bytes == options.max_metadata_bytes &&
+		    base_layout->limiter == options.rate_limiter) {
+			return base_layout->layout;
+		}
+		ReleaseBaseLayout();
+		return {};
+	}
+	void RememberBaseLayout(const BaseFileRef &reference, const BaseReadScope &scope,
+	                        const vector<BaseColumnSpec> &projection, const BaseFileOptions &options,
+	                        std::shared_ptr<const BaseSegmentLayout> source, idx_t bytes) const {
+		std::lock_guard<std::recursive_mutex> guard(metadata_gate);
+		ReleaseBaseLayout();
+		// Reuse snapshot metadata capacity; cache admission must not reject a legal read.
+		if (bytes > metadata.bytes || metadata.bytes - bytes < 512 ||
+		    projection.size() > (metadata.bytes - bytes - 512) / 256) {
+			return;
+		}
+		const auto fixed = bytes + 512 + projection.size() * 256;
+		if (reference.relative_locator.size() > (metadata.bytes - fixed) / 2) {
+			return;
+		}
+		const auto charge = fixed + reference.relative_locator.size() * 2;
+		if (charge > metadata.bytes - metadata.used) {
+			return;
+		}
+		metadata.Take(charge);
+		try {
+			base_layout.emplace(CachedBaseLayout {reference, scope, projection, options.max_page_bytes,
+			                                      options.max_metadata_bytes, charge, options.rate_limiter,
+			                                      std::move(source)});
+		} catch (...) {
+			metadata.used -= charge;
+			throw;
+		}
 	}
 	TabletMetadata Head(TableId table, TabletId tablet) const {
 		rocksdb::PinnableSlice value;
@@ -1214,6 +1277,9 @@ struct SnapshotCore {
 		return result;
 	}
 	void TakeMetadata(idx_t bytes) const {
+		if (bytes <= metadata.bytes && bytes > metadata.bytes - metadata.used) {
+			ReleaseBaseLayout();
+		}
 		while (bytes <= metadata.bytes && bytes > metadata.bytes - metadata.used && !row_group_charges.empty()) {
 			ReleaseRowGroupCache(row_group_charges.begin()->first);
 		}
@@ -1355,6 +1421,7 @@ struct SnapshotCore {
 	mutable std::map<RowGroupCoordinate, StorageRowGroupInfo> row_groups;
 	mutable std::map<RowGroupCoordinate, vector<BaseEntry>> bases;
 	mutable std::map<RowGroupCoordinate, idx_t> row_group_charges;
+	mutable std::optional<CachedBaseLayout> base_layout;
 };
 
 struct MetadataChanges {
@@ -1728,8 +1795,7 @@ BaseFlushStats StageSelectedBaseFlushData(TransactionCore &transaction, TableId 
                                           unique_ptr<PendingBaseCursor> cursor, const CompactionOptions &options,
                                           bool include_active, bool only_due);
 BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table, TabletId tablet,
-	                              std::span<const RowGroupId> row_groups,
-                                  const CompactionOptions &options);
+                                  std::span<const RowGroupId> row_groups, const CompactionOptions &options);
 
 BaseFlushStats StageBaseRelocationData(TransactionCore &transaction, TableId table, TabletId tablet,
                                        std::span<const RowGroupId> row_groups, const CompactionOptions &options);
