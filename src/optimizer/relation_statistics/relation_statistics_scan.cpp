@@ -686,13 +686,15 @@ static void ApplyDirectFilterDomains(RelationStats &stats, const Expression &exp
 //! An upper bound on the rows that a scan of a DuckDB table returns: the rows of the row groups whose zonemaps
 //! can satisfy every table filter of the scan. A row group that cannot be skipped counts whole.
 //! Returns an invalid index if the bound is not below the estimate that the scan already has.
-static optional_idx ZonemapFilterBound(LogicalGet &get, ClientContext &context, CardinalityValue estimate) {
+static optional_idx ZonemapFilterBound(const ScanStatisticsInput &input, ClientContext &context,
+                                       CardinalityValue estimate) {
 	//! The work per plan is limited to the row groups of a table of this many row groups (2 billion rows at the
 	//! default row group size). A larger table keeps its estimate: checking only some of its row groups would not
 	//! give a bound, as the row groups that are not checked can hold all of the matching rows
 	static constexpr idx_t ZONEMAP_MAX_ROW_GROUPS = 16384;
 
-	auto table = get.GetTable();
+	auto &get = input.scan;
+	auto table = input.table;
 	if (!table || !table->IsDuckTable() || !get.function.get_partition_stats) {
 		return optional_idx();
 	}
@@ -713,8 +715,8 @@ static optional_idx ZonemapFilterBound(LogicalGet &get, ClientContext &context, 
 		return optional_idx();
 	}
 
-	GetPartitionStatsInput input(get.function, get.bind_data.get());
-	auto partitions = get.function.get_partition_stats(context, input);
+	GetPartitionStatsInput request(get.function, input.bind_data.get());
+	auto partitions = get.function.get_partition_stats(context, request);
 	if (partitions.empty() || partitions.size() > ZONEMAP_MAX_ROW_GROUPS) {
 		return optional_idx();
 	}
@@ -749,16 +751,18 @@ static optional_idx ZonemapFilterBound(LogicalGet &get, ClientContext &context, 
 	return optional_idx(matching_rows);
 }
 
-unique_ptr<BaseStatistics> RelationStatisticsHelper::GetColumnStatistics(LogicalGet &get, ClientContext &context,
+unique_ptr<BaseStatistics> RelationStatisticsHelper::GetColumnStatistics(const ScanStatisticsInput &input,
+                                                                         ClientContext &context,
                                                                          const ColumnIndex &column_id) {
-	if (!get.bind_data || (!get.function.statistics && !get.function.statistics_extended)) {
+	auto &function = input.scan.function;
+	if (!input.bind_data || (!function.statistics && !function.statistics_extended)) {
 		return nullptr;
 	}
-	if (get.function.statistics_extended) {
-		TableFunctionGetStatisticsInput input(get.bind_data.get(), column_id);
-		return get.function.statistics_extended(context, input);
+	if (function.statistics_extended) {
+		TableFunctionGetStatisticsInput request(input.bind_data.get(), column_id);
+		return function.statistics_extended(context, request);
 	}
-	return get.function.statistics(context, get.bind_data.get(), column_id.GetPrimaryIndex());
+	return function.statistics(context, input.bind_data.get(), column_id.GetPrimaryIndex());
 }
 
 RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientContext &context) {
@@ -774,7 +778,16 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientContext &context,
                                                         const NodeStatistics &source_stats,
                                                         optional_idx filtered_cardinality) {
+	auto bindings = get.GetColumnBindings();
+	return ExtractGetStats({get, bindings, get.bind_data.get(), get.GetTable()}, context, source_stats,
+	                       filtered_cardinality);
+}
+
+RelationStats RelationStatisticsHelper::ExtractGetStats(const ScanStatisticsInput &input, ClientContext &context,
+                                                        const NodeStatistics &source_stats,
+                                                        optional_idx filtered_cardinality) {
 	D_ASSERT(source_stats.has_estimated_cardinality);
+	auto &get = input.scan;
 	auto base_table_cardinality = source_stats.estimated_cardinality;
 	RelationStats result;
 	result.cardinality = base_table_cardinality;
@@ -782,7 +795,7 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 		result.max_cardinality = optional_idx(source_stats.max_cardinality);
 	}
 	result.row_retention = result.IsEmpty() ? 0 : 1;
-	result.table_name = get.GetTable() ? get.GetTable()->name : Identifier(get.GetName());
+	result.table_name = input.table ? input.table->name : Identifier(get.GetName());
 
 	// Include hidden filter columns, and acquire each scanned column's provider statistics once.
 	vector<BaseStatistics> scan_statistics;
@@ -790,7 +803,7 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 		ColumnBinding binding(get.table_index, ProjectionIndex(i));
 		ColumnIndex fallback_column(get.GetAnyColumn());
 		auto column_id = get.GetColumnIds().empty() ? fallback_column : get.GetColumnIndex(binding);
-		auto column_statistics = GetColumnStatistics(get, context, column_id);
+		auto column_statistics = GetColumnStatistics(input, context, column_id);
 		auto total_domain = column_statistics ? GetDistinctCountFromStats(*column_statistics, base_table_cardinality)
 		                                      : DistinctCount(0, DistinctCountSource::CARDINALITY);
 		if (total_domain.distinct_count == 0) {
@@ -836,7 +849,7 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 		}
 		// an estimate of at most one row cannot be improved
 		if (current_estimate > 1) {
-			auto zonemap_bound = ZonemapFilterBound(get, context, current_estimate);
+			auto zonemap_bound = ZonemapFilterBound(input, context, current_estimate);
 			if (zonemap_bound.IsValid()) {
 				estimate.Combine({zonemap_bound.GetIndex(), true, zonemap_bound.GetIndex() == 0});
 			}
@@ -856,7 +869,7 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 		                         scan_statistics[entry.GetIndex().GetIndex()]);
 	}
 	vector<RelationColumnStats> output_columns;
-	for (auto binding : get.GetColumnBindings()) {
+	for (auto binding : input.output_bindings) {
 		if (binding.table_index == get.table_index) {
 			auto &column = result.columns[binding.column_index.GetIndex()];
 			if (!column.value_bounds) {

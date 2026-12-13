@@ -34,6 +34,7 @@
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
@@ -62,11 +63,13 @@ struct RegistrationCopyGuardData : public FunctionData {
 
 struct StatisticsBindData : TableFunctionData {
 	idx_t rows = 12;
+	mutable idx_t callback_invocations = 0;
 	shared_ptr<idx_t> metadata_calls = make_shared_ptr<idx_t>(0);
 	std::function<void()> on_metadata;
 	unique_ptr<FunctionData> Copy() const override {
 		auto copy = make_uniq<StatisticsBindData>();
 		copy->rows = rows;
+		copy->callback_invocations = callback_invocations;
 		copy->metadata_calls = metadata_calls;
 		copy->on_metadata = on_metadata;
 		return std::move(copy);
@@ -636,6 +639,52 @@ TEST_CASE("CBO scan snapshots preserve absent and mismatched source statistics",
 	CHECK_FALSE(result.columns[0].statistics);
 	CHECK_FALSE(result.relation.columns[0].base_stats);
 	CHECK(*calls == 1);
+	con.Rollback();
+}
+
+TEST_CASE("CBO leaf scan statistics borrow filters and isolate callback state",
+          "[cbo][cbo_statistics][cbo_scan_stats]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto scan = StatisticsScan(make_shared_ptr<idx_t>(0), false);
+	scan->function.cardinality = [](ClientContext &, const FunctionData *data) {
+		auto &bind = data->Cast<StatisticsBindData>();
+		bind.callback_invocations++;
+		return make_uniq<NodeStatistics>(bind.rows);
+	};
+	scan->function.statistics = [](ClientContext &, const FunctionData *data, column_t column) {
+		CHECK(column == 0);
+		CHECK(data->Cast<StatisticsBindData>().callback_invocations == 1);
+		return make_uniq<BaseStatistics>(NumericStats::CreateUnknown(LogicalType::INTEGER));
+	};
+	auto observer = make_shared_ptr<std::function<void()>>();
+	ScalarFunction function("observe_scan_filter_copy", {LogicalType::INTEGER}, LogicalType::BOOLEAN,
+	                        [](DataChunk &input, ExpressionState &, Vector &result) {
+		                        result.Reference(Value::BOOLEAN(true), count_t(input.size()));
+	                        });
+	vector<unique_ptr<Expression>> arguments;
+	arguments.push_back(make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0));
+	auto filter =
+	    make_uniq<BoundFunctionExpression>(BoundScalarFunction(function), std::move(arguments),
+	                                       cow_ptr<FunctionData>(make_uniq<RegistrationCopyGuardData>(observer)));
+	scan->table_filters.PushFilter(ProjectionIndex(0), make_uniq<ExpressionFilter>(std::move(filter)));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(scan));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto &frozen = memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalGet>();
+	idx_t copies = 0;
+	*observer = [&] {
+		copies++;
+	};
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto result = provider.GetGroupStatistics(root);
+	REQUIRE(result.rows.IsValid());
+	REQUIRE(result.columns[0].statistics);
+	CHECK(frozen.bind_data->Cast<StatisticsBindData>().callback_invocations == 0);
+	CHECK(copies == 0);
+	*observer = nullptr;
 	con.Rollback();
 }
 

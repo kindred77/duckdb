@@ -20,6 +20,7 @@ namespace duckdb {
 
 class ClientContext;
 class Expression;
+struct FunctionData;
 class LogicalAggregate;
 class LogicalColumnDataGet;
 class LogicalComparisonJoin;
@@ -54,6 +55,14 @@ struct TupleDomainRestrictionEstimate {
 	double groups;
 };
 
+struct ScanStatisticsInput {
+	const LogicalGet &scan;
+	const vector<ColumnBinding> &output_bindings;
+	//! The caller owns the binding data used by statistics callbacks.
+	optional_ptr<const FunctionData> bind_data;
+	optional_ptr<TableCatalogEntry> table;
+};
+
 class RelationStatisticsHelper {
 public:
 	static constexpr double DEFAULT_SELECTIVITY = 0.2;
@@ -63,6 +72,9 @@ public:
 	static RelationStats ExtractGetStats(LogicalGet &get, ClientContext &context, idx_t source_cardinality,
 	                                     optional_idx filtered_cardinality = optional_idx());
 	static RelationStats ExtractGetStats(LogicalGet &get, ClientContext &context, const NodeStatistics &source_stats,
+	                                     optional_idx filtered_cardinality = optional_idx());
+	static RelationStats ExtractGetStats(const ScanStatisticsInput &input, ClientContext &context,
+	                                     const NodeStatistics &source_stats,
 	                                     optional_idx filtered_cardinality = optional_idx());
 	static RelationStats ExtractDelimGetStats(LogicalDelimGet &delim_get, ClientContext &context);
 	static RelationStats ExtractDummyScanStats(LogicalDummyScan &dummy_scan, ClientContext &context);
@@ -185,7 +197,7 @@ private:
 	static optional<RelationStats>
 	ExtractValidatedOperatorStats(LogicalOperator &op, ClientContext &context,
 	                              const vector<reference<const RelationStats>> &child_stats, GET_BINDINGS get_bindings);
-	static unique_ptr<BaseStatistics> GetColumnStatistics(LogicalGet &get, ClientContext &context,
+	static unique_ptr<BaseStatistics> GetColumnStatistics(const ScanStatisticsInput &input, ClientContext &context,
 	                                                      const ColumnIndex &column_id);
 };
 

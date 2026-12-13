@@ -1490,12 +1490,21 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		return result;
 	}
 	auto scope_index = outer ? IndexOuterStatistics(memo, GetVersion(), *outer, budget) : NativeScopeIndex();
-	auto node = snapshot.CopyOperatorWithoutChildren();
+	const auto &groups = memo.GetChildGroups(expression);
+	const auto &frozen = snapshot.GetOperator();
+	const bool borrow_scan = frozen.type == LogicalOperatorType::LOGICAL_GET && groups.empty() &&
+	                         frozen.expressions.empty() && !frozen.Cast<LogicalGet>().GetColumnIds().empty();
+	auto node = borrow_scan ? nullptr : snapshot.CopyOperatorWithoutChildren();
+	const auto &shape = node ? *node : frozen;
+	unique_ptr<FunctionData> scan_bind;
+	if (borrow_scan && shape.Cast<LogicalGet>().bind_data) {
+		// Callbacks can hold mutable state even when their input is const.
+		scan_bind = shape.Cast<LogicalGet>().bind_data->Copy();
+	}
 	vector<NativeStatisticsView> children = selected ? *selected : vector<NativeStatisticsView>();
 	vector<reference<const RelationStats>> child_stats;
 	vector<vector<optional<TableColumnOrigin>>> child_origins;
 	bool known_rows = true;
-	const auto &groups = memo.GetChildGroups(expression);
 	for (idx_t i = 0; i < groups.size(); i++) {
 		auto group = groups[i];
 		if (!selected) {
@@ -1528,11 +1537,13 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		// Only node-local helpers below inspect these layouts; they never estimate the carriers.
 		node->children.push_back(make_uniq<LogicalEmptyResult>(snapshot.GetChildOutputTypes()[i], bindings));
 	}
-	node->ResolveOperatorTypes();
+	if (node) {
+		node->ResolveOperatorTypes();
+	}
 	column_binding_set_t parameters;
 	LogicalFilter scoped_join;
-	bool bound_outer;
-	if (node->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+	bool bound_outer = false;
+	if (shape.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 		auto input = PrepareOuterJoinStatistics(node->Cast<LogicalComparisonJoin>(), children, context, memo, budget,
 		                                        scoped_join.expressions);
 		if (input) {
@@ -1551,7 +1562,7 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 	}
 	if (!scoped_join.expressions.empty()) {
 		bound_outer = BindOuterStatistics(scoped_join, children, outer, scope_index, memo, budget, parameters);
-	} else {
+	} else if (node) {
 		bound_outer = BindOuterStatistics(*node, children, outer, scope_index, memo, budget, parameters);
 	}
 	NativeStatisticsView result;
@@ -1579,15 +1590,17 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 	}
 	vector<shared_ptr<BaseStatistics>> group_metadata;
 	optional<RelationStats> relation;
-	if (node->type == LogicalOperatorType::LOGICAL_GET && !children.empty()) {
+	optional_ptr<TableCatalogEntry> scan_table;
+	if (shape.type == LogicalOperatorType::LOGICAL_GET && !children.empty()) {
 		relation = RelationStatisticsHelper::ExtractOperatorStats(*node, context, child_stats);
 		result.source = known_rows ? StatisticsSource::NATIVE_ESTIMATE : StatisticsSource::UNKNOWN;
-	} else if (node->type == LogicalOperatorType::LOGICAL_GET) {
-		auto &get = node->Cast<LogicalGet>();
+	} else if (shape.type == LogicalOperatorType::LOGICAL_GET) {
+		const auto &get = shape.Cast<LogicalGet>();
+		optional_ptr<const FunctionData> bind_data = borrow_scan ? scan_bind.get() : get.bind_data.get();
 		NodeStatistics source_stats(1);
-		if (get.function.cardinality && get.bind_data) {
+		if (get.function.cardinality && bind_data) {
 			budget.RecordMandatoryWork();
-			auto source = get.function.cardinality(context, get.bind_data.get());
+			auto source = get.function.cardinality(context, bind_data.get());
 			if (source) {
 				if (source->has_estimated_cardinality) {
 					source_stats.estimated_cardinality = source->estimated_cardinality;
@@ -1600,15 +1613,24 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 			}
 		}
 		known_rows = result.rows.IsValid();
-		relation = RelationStatisticsHelper::ExtractGetStats(get, context, source_stats, partition_rows);
+		if (borrow_scan) {
+			if (get.function.get_table_entry) {
+				scan_table = get.function.get_table_entry(bind_data.get());
+			}
+			ScanStatisticsInput input {get, snapshot.GetOutputBindings(), bind_data, scan_table};
+			relation = RelationStatisticsHelper::ExtractGetStats(input, context, source_stats, partition_rows);
+		} else {
+			relation = RelationStatisticsHelper::ExtractGetStats(node->Cast<LogicalGet>(), context, source_stats,
+			                                                     partition_rows);
+		}
 		result.source = known_rows ? StatisticsSource::NATIVE_SOURCE : StatisticsSource::UNKNOWN;
-	} else if (node->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+	} else if (shape.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 		group_metadata = DeriveAggregateGroupMetadata(context, node->Cast<LogicalAggregate>(), children[0], budget);
 		// Structural refinements need real children. Derive from supplied column domains only.
 		node->children.clear();
 		relation =
 		    RelationStatisticsHelper::ExtractAggregationStats(node->Cast<LogicalAggregate>(), child_stats[0], context);
-	} else if (bound_outer && (node->type == LogicalOperatorType::LOGICAL_FILTER || !scoped_join.expressions.empty())) {
+	} else if (bound_outer && (shape.type == LogicalOperatorType::LOGICAL_FILTER || !scoped_join.expressions.empty())) {
 		vector<optional_ptr<const BaseStatistics>> metadata;
 		for (auto &column : children[0].columns) {
 			budget.RecordMandatoryWork();
@@ -1620,14 +1642,14 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 	} else if (bound_outer) {
 		relation =
 		    RelationStatisticsHelper::ExtractOperatorStats(*node, context, child_stats, snapshot.GetOutputBindings());
-	} else if (node->type == LogicalOperatorType::LOGICAL_FILTER && partition_rows.IsValid()) {
+	} else if (shape.type == LogicalOperatorType::LOGICAL_FILTER && partition_rows.IsValid()) {
 		relation =
 		    RelationStatisticsHelper::ExtractFilterStats(node->Cast<LogicalFilter>(), child_stats[0], partition_rows);
-	} else if (node->type == LogicalOperatorType::LOGICAL_UNION || node->type == LogicalOperatorType::LOGICAL_EXCEPT ||
-	           node->type == LogicalOperatorType::LOGICAL_INTERSECT) {
+	} else if (shape.type == LogicalOperatorType::LOGICAL_UNION || shape.type == LogicalOperatorType::LOGICAL_EXCEPT ||
+	           shape.type == LogicalOperatorType::LOGICAL_INTERSECT) {
 		relation = RelationStatisticsHelper::ExtractSetOperationStats(node->Cast<LogicalSetOperation>(), child_stats,
 		                                                              child_origins);
-	} else if (node->type == LogicalOperatorType::LOGICAL_TOP_N) {
+	} else if (shape.type == LogicalOperatorType::LOGICAL_TOP_N) {
 		auto &topn = node->Cast<LogicalTopN>();
 		LogicalLimit limit(BoundLimitNode::ConstantValue(topn.limit), BoundLimitNode::ConstantValue(topn.offset));
 		limit.children = std::move(node->children);
@@ -1636,7 +1658,7 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		relation = RelationStatisticsHelper::ExtractOperatorStats(*node, context, child_stats);
 	}
 	if (!relation) {
-		throw NotImplementedException("No local native statistics service for %s", node->GetName());
+		throw NotImplementedException("No local native statistics service for %s", shape.GetName());
 	}
 	result.relation = std::move(*relation);
 	for (idx_t i = 0; i < group_metadata.size(); i++) {
@@ -1650,8 +1672,8 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 			result.relation.columns[i].list_stats = group_metadata[i];
 		}
 	}
-	if (partition && node->type != LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
-		if (node->type != LogicalOperatorType::LOGICAL_FILTER && node->type != LogicalOperatorType::LOGICAL_GET) {
+	if (partition && shape.type != LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
+		if (shape.type != LogicalOperatorType::LOGICAL_FILTER && shape.type != LogicalOperatorType::LOGICAL_GET) {
 			RelationStatisticsHelper::ApplyCardinality(result.relation, partition_rows.GetIndex());
 		}
 		known_rows = partition_rows_known;
@@ -1665,10 +1687,16 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		}
 	}
 	vector<optional<TableColumnOrigin>> origins;
-	if (node->type == LogicalOperatorType::LOGICAL_GET && !partition && children.empty()) {
+	if (shape.type == LogicalOperatorType::LOGICAL_GET && !partition && children.empty()) {
 		budget.RecordMandatoryWork();
-		origins = ColumnOriginHelper::GetTableColumnOrigins(*node);
-	} else if (node->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		if (borrow_scan) {
+			for (idx_t slot = 0; slot < snapshot.GetOutputBindings().size(); slot++) {
+				origins.push_back(ColumnOriginHelper::GetScanColumnOrigin(shape.Cast<LogicalGet>(), scan_table, slot));
+			}
+		} else {
+			origins = ColumnOriginHelper::GetTableColumnOrigins(*node);
+		}
+	} else if (shape.type == LogicalOperatorType::LOGICAL_PROJECTION) {
 		origins.resize(result.relation.columns.size());
 	}
 	for (idx_t i = 0; i < result.relation.columns.size(); i++) {
@@ -1681,23 +1709,23 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 			column.distinct_count = domain.distinct_count.GetIndex();
 		}
 		optional<ColumnBinding> input_binding;
-		const bool own_scan_column = node->type == LogicalOperatorType::LOGICAL_GET &&
-		                             relation_column.binding.table_index == node->Cast<LogicalGet>().table_index;
-		if (node->type == LogicalOperatorType::LOGICAL_PROJECTION &&
+		const bool own_scan_column = shape.type == LogicalOperatorType::LOGICAL_GET &&
+		                             relation_column.binding.table_index == shape.Cast<LogicalGet>().table_index;
+		if (shape.type == LogicalOperatorType::LOGICAL_PROJECTION &&
 		    node->expressions[i]->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
 			column.statistics = make_shared_ptr<BaseStatistics>(
 			    BaseStatistics::FromConstant(node->expressions[i]->Cast<BoundConstantExpression>().GetValue()));
 		} else if (i < group_metadata.size()) {
 			column.statistics = group_metadata[i];
-		} else if ((own_scan_column || node->type == LogicalOperatorType::LOGICAL_PROJECTION ||
-		            node->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) &&
+		} else if ((own_scan_column || shape.type == LogicalOperatorType::LOGICAL_PROJECTION ||
+		            shape.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) &&
 		           relation_column.base_stats &&
 		           relation_column.base_stats->GetType().EqualsIncludingCollation(column.type)) {
 			column.statistics = make_shared_ptr<BaseStatistics>(relation_column.base_stats->Copy());
 		}
-		if (node->type == LogicalOperatorType::LOGICAL_GET && !own_scan_column) {
+		if (shape.type == LogicalOperatorType::LOGICAL_GET && !own_scan_column) {
 			input_binding = relation_column.binding;
-		} else if (node->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		} else if (shape.type == LogicalOperatorType::LOGICAL_PROJECTION) {
 			auto &expression = *node->expressions[i];
 			if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 				auto &ref = expression.Cast<BoundColumnRefExpression>();
@@ -1705,16 +1733,16 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 					input_binding = ref.Binding();
 				}
 			}
-		} else if (node->type == LogicalOperatorType::LOGICAL_FILTER ||
-		           node->type == LogicalOperatorType::LOGICAL_ORDER_BY ||
-		           node->type == LogicalOperatorType::LOGICAL_TOP_N ||
-		           node->type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER ||
-		           node->type == LogicalOperatorType::LOGICAL_UNNEST ||
-		           node->type == LogicalOperatorType::LOGICAL_WINDOW ||
-		           node->type == LogicalOperatorType::LOGICAL_LIMIT ||
-		           node->type == LogicalOperatorType::LOGICAL_SAMPLE ||
-		           node->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ||
-		           (node->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+		} else if (shape.type == LogicalOperatorType::LOGICAL_FILTER ||
+		           shape.type == LogicalOperatorType::LOGICAL_ORDER_BY ||
+		           shape.type == LogicalOperatorType::LOGICAL_TOP_N ||
+		           shape.type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER ||
+		           shape.type == LogicalOperatorType::LOGICAL_UNNEST ||
+		           shape.type == LogicalOperatorType::LOGICAL_WINDOW ||
+		           shape.type == LogicalOperatorType::LOGICAL_LIMIT ||
+		           shape.type == LogicalOperatorType::LOGICAL_SAMPLE ||
+		           shape.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ||
+		           (shape.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
 		            node->Cast<LogicalComparisonJoin>().join_type == JoinType::INNER)) {
 			input_binding = result.relation.columns[i].binding;
 		}
@@ -1728,7 +1756,7 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 				auto &source = child.columns[slot.GetIndex()];
 				if (column.type.EqualsIncludingCollation(source.type)) {
 					column.statistics = source.statistics;
-					if (node->type == LogicalOperatorType::LOGICAL_PROJECTION &&
+					if (shape.type == LogicalOperatorType::LOGICAL_PROJECTION &&
 					    slot.GetIndex() < child_origins[child_index].size()) {
 						origins[i] = child_origins[child_index][slot.GetIndex()];
 					}

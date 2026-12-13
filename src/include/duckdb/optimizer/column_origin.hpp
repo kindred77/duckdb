@@ -8,6 +8,7 @@
 namespace duckdb {
 
 class Expression;
+class LogicalGet;
 
 struct TableColumnOrigin {
 	reference<TableCatalogEntry> table;
@@ -17,6 +18,8 @@ struct TableColumnOrigin {
 struct ColumnOriginHelper {
 	static optional_idx GetDirectReferenceIndex(const Expression &expression, LogicalOperator &input);
 	static optional_idx GetInvertibleReferenceIndex(const Expression &expression, LogicalOperator &input);
+	static optional<TableColumnOrigin> GetScanColumnOrigin(const LogicalGet &get, optional_ptr<TableCatalogEntry> table,
+	                                                       idx_t output_idx, bool allow_filtered = false);
 
 	static optional<TableColumnOrigin> GetTableColumnOrigin(LogicalOperator &op, idx_t output_idx,
 	                                                        bool allow_filtered = false);
