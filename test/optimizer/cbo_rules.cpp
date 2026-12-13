@@ -3732,3 +3732,70 @@ TEST_CASE("CBO exploration distinguishes equal Memo versions after candidate rol
 	CHECK(memo.GetOptimizationContextCount(root) == 1);
 	con.Rollback();
 }
+
+TEST_CASE("CBO queued exploration expires with a rolled back group",
+          "[cbo][cbo_rules][cbo_exploration_jobs][cbo_queued_group_rollback]") {
+	const bool reuse_slot = GENERATE(false, true);
+	CAPTURE(reuse_slot);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto target = memo.InsertLogicalPlan(RuleConstant(10, 42));
+	auto input = memo.GetChildGroups(memo.GetRepresentativeExpressionId(target))[0];
+	NativeRuleRegistry registry;
+	idx_t calls = 0;
+	NativeRuleDefinition rule;
+	rule.name = "queued_group_rollback";
+	rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                  {MemoPattern::CreateGroupPattern()});
+	rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
+		calls++;
+		return false;
+	};
+	rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+	};
+	registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto &jobs = search.GetMemoSearch();
+	jobs.Prepare();
+	SearchScheduler scheduler(budget);
+	NativeCandidatePlan candidate;
+	auto child = candidate.AddExpression(RuleConstantSnapshot(20, 7), {NativeCandidateInput::ExistingGroup(input)});
+	auto parent = RuleConstant(21, 42);
+	parent->children[0] = RuleConstant(20, 7);
+	parent->ResolveOperatorTypes();
+	candidate.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(parent)).snapshot,
+	                        {NativeCandidateInput::NewExpression(child)});
+	auto provisional = GroupId(memo.GetGroupCount());
+	idx_t provisional_identity = DConstants::INVALID_INDEX;
+	idx_t permits = 0;
+	REQUIRE_FALSE(memo.InsertEquivalentPlan(target, std::move(candidate), {}, [&]() {
+		if (++permits == 1) {
+			return true;
+		}
+		REQUIRE(provisional.index < memo.GetGroupCount());
+		provisional_identity = memo.GetLogicalMembersVersion(provisional).group_identity;
+		jobs.ScheduleExploration(scheduler, provisional);
+		return false;
+	}));
+	REQUIRE(permits == 2);
+	REQUIRE(provisional.index == memo.GetGroupCount());
+	if (reuse_slot) {
+		auto replacement = memo.InsertLogicalPlan(RuleConstant(30, 9));
+		REQUIRE(replacement == provisional);
+		REQUIRE(memo.GetLogicalMembersVersion(replacement).group_identity != provisional_identity);
+	}
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	CHECK(calls == 0);
+	if (reuse_slot) {
+		CHECK(jobs.GetState(provisional) == MemoState::UNEXPLORED);
+		jobs.ScheduleExploration(scheduler, provisional);
+		REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+		CHECK(calls == 1);
+		CHECK(jobs.GetState(provisional) == MemoState::EXPLORED);
+	}
+}
