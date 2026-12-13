@@ -129,5 +129,49 @@
     "Native actual source rows measured; Native physical IO not measured",
     "process samples include setup/both backends/oracle; not per-backend isolated resources"
   ],
-  "next": "P0 default frontend threads and actual source thread observation, then multi-client minimum; no T6 implementation, no PK SQL new candidate, no replication"
+  "next": "P0 default frontend threads and actual source thread observation, then multi-client minimum; no T6 implementation, no PK SQL new candidate, no replication",
+  "post_merge_integration": {
+    "merge": "944a8bd989b1cdac3a2ed353404339b40b403431",
+    "incoming": "76be2d7dc106dcf8dc386ef53b660dd15962daa9",
+    "incoming_integration": "e9ee7453e79",
+    "build": "storage_tuning_approved_subtree_merge_build_20261214a",
+    "build_result": {
+      "exit_code": 0,
+      "elapsed_seconds": 49.227349899942055
+    },
+    "check": {
+      "exit_code": 0,
+      "elapsed_seconds": 15.141980100190267,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "images": {
+        "463868": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "7428": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "462420": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "459048": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "464304": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "461820": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "448800": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "452356": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "463044": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "463264": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "460968": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe"
+      },
+      "observation_errors": [
+        {
+          "pid": 448800,
+          "seconds": 11.208863600157201,
+          "error": "[WinError 5] 拒绝访问。"
+        }
+      ],
+      "sample_count": 20,
+      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\approved_subtree_merge_green_01",
+      "tests_passed": 11
+    },
+    "six_module_archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\approved_subtree_mainline_modules_20261214a",
+    "source_only_accepted": true,
+    "narrow_not_rerun": "incoming changes only CBO rule completion review; prior CBO-disabled narrow remains tied to C519 identity; targeted CBO and stats/Base integration covers merge",
+    "incoming_core_cpp_case_not_built": true
+  }
 }
