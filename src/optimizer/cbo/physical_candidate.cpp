@@ -1478,6 +1478,10 @@ struct NativePhysicalCandidateProvider::State {
 		                                                         environment.topology.workers_per_host)));
 		const auto output_groups = ungrouped ? 1.0 : cost.output.local_rows;
 		state_work.finalize_states = MinValue(std::numeric_limits<double>::max(), output_groups * functions);
+		if (!ungrouped && !partitioned) {
+			// Hash and perfect hash finalize each chunk as it is scanned.
+			state_work.startup_finalize_states = MinValue(output_groups, double(STANDARD_VECTOR_SIZE)) * functions;
+		}
 		if (ungrouped) {
 			// Each participating sink or DISTINCT replay task combines its local state.
 			state_work.combine_states = double(drivers) * functions;
@@ -1487,6 +1491,9 @@ struct NativePhysicalCandidateProvider::State {
 			                                        double(cost.allocated_groups) * (double(drivers) + 1) * functions);
 			const auto occupied_local_slots = MinValue(input_rows, output_groups * double(drivers));
 			state_work.combine_states = MinValue(std::numeric_limits<double>::max(), occupied_local_slots * functions);
+		} else if (!partitioned) {
+			// Each output group needs an initial state. Local duplicates can create additional states.
+			state_work.initialize_states = MinValue(std::numeric_limits<double>::max(), output_groups * functions);
 		}
 		const auto update_rows = MinValue(std::numeric_limits<double>::max(), input_rows * grouping_sets);
 
@@ -1820,9 +1827,13 @@ struct NativePhysicalCandidateProvider::State {
 			cost.output = CostRelation::FromSingleHostStatistics(*result.statistics->current);
 			const auto groups = owner.statistics->GetCardinalityForCost().GetDouble();
 			const auto rows = cost.inputs[0].local_rows;
-			const auto fraction = groups > 0 ? MinValue(1.0, double(program->limit) / groups) : 1.0;
+			auto rows_to_limit = rows;
+			if (!dense.output.has_unknown_rows && double(program->limit) < groups) {
+				// Invert the uniform occupancy estimate, then account for whole vectors per driver.
+				rows_to_limit = -groups * std::log1p(-double(program->limit) / groups);
+			}
 			cost.consumed_rows = program->limit
-			                         ? MinValue(rows, std::ceil(rows * fraction / double(STANDARD_VECTOR_SIZE)) *
+			                         ? MinValue(rows, std::ceil(rows_to_limit / double(STANDARD_VECTOR_SIZE)) *
 			                                              STANDARD_VECTOR_SIZE * double(native_threads))
 			                         : 0;
 			idx_t expressions = 0;

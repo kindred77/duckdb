@@ -81,6 +81,8 @@ struct CostAggregateStateWork {
 	double state_pointer_writes = 0;
 	double combine_states = 0;
 	double finalize_states = 0;
+	//! Scan-time aggregate finalization before the first output vector.
+	optional<double> startup_finalize_states;
 };
 
 struct CostInput {

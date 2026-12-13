@@ -1376,13 +1376,12 @@ static bool BindOuterStatistics(LogicalOperator &node, vector<NativeStatisticsVi
 	return true;
 }
 
-static vector<shared_ptr<BaseStatistics>> DeriveAggregateGroupMetadata(ClientContext &context,
+static vector<unique_ptr<BaseStatistics>> DeriveAggregateGroupMetadata(ClientContext &context,
                                                                        const LogicalAggregate &source,
                                                                        const NativeStatisticsView &input,
                                                                        SearchBudget &budget) {
-	vector<shared_ptr<BaseStatistics>> result;
 	if (source.groups.empty()) {
-		return result;
+		return {};
 	}
 	if (input.columns.size() != input.relation.columns.size()) {
 		throw InternalException("Native group metadata requires its complete selected input layout");
@@ -1421,12 +1420,11 @@ static vector<shared_ptr<BaseStatistics>> DeriveAggregateGroupMetadata(ClientCon
 		auto &metadata = aggregate.group_stats[i];
 		if (metadata && metadata->GetType().EqualsIncludingCollation(source.groups[i]->GetReturnType())) {
 			metadata->ResetAdditiveStatistics();
-			result.push_back(make_shared_ptr<BaseStatistics>(std::move(*metadata)));
 		} else {
-			result.push_back(nullptr);
+			metadata.reset();
 		}
 	}
-	return result;
+	return std::move(aggregate.group_stats);
 }
 
 NativeStatisticsView
@@ -1625,11 +1623,14 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		}
 		result.source = known_rows ? StatisticsSource::NATIVE_SOURCE : StatisticsSource::UNKNOWN;
 	} else if (shape.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-		group_metadata = DeriveAggregateGroupMetadata(context, node->Cast<LogicalAggregate>(), children[0], budget);
+		auto &aggregate = node->Cast<LogicalAggregate>();
+		aggregate.group_stats = DeriveAggregateGroupMetadata(context, aggregate, children[0], budget);
 		// Structural refinements need real children. Derive from supplied column domains only.
 		node->children.clear();
-		relation =
-		    RelationStatisticsHelper::ExtractAggregationStats(node->Cast<LogicalAggregate>(), child_stats[0], context);
+		relation = RelationStatisticsHelper::ExtractAggregationStats(aggregate, child_stats[0], context);
+		for (auto &metadata : aggregate.group_stats) {
+			group_metadata.push_back(metadata ? make_shared_ptr<BaseStatistics>(std::move(*metadata)) : nullptr);
+		}
 	} else if (bound_outer && (shape.type == LogicalOperatorType::LOGICAL_FILTER || !scoped_join.expressions.empty())) {
 		vector<optional_ptr<const BaseStatistics>> metadata;
 		for (auto &column : children[0].columns) {

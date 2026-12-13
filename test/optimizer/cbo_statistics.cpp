@@ -450,6 +450,36 @@ TEST_CASE("CBO layout-only rules keep their statistics service lazy",
 	CHECK(search.GetRuleTriggers().size() == 1);
 }
 
+TEST_CASE("CBO bounds grouped estimates by the selected key domain", "[cbo][cbo_statistics][cbo_group_key_bound]") {
+	const bool grouping_sets = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto input = StatisticsScan(make_shared_ptr<idx_t>(0), true);
+	input->function.statistics = [](ClientContext &, const FunctionData *, column_t) {
+		auto metadata = NumericStats::CreateUnknown(LogicalType::INTEGER);
+		NumericStats::SetMin(metadata, Value::INTEGER(10));
+		NumericStats::SetMax(metadata, Value::INTEGER(13));
+		metadata.SetDistinctCount(10);
+		return make_uniq<BaseStatistics>(std::move(metadata));
+	};
+	auto aggregate = make_uniq<LogicalAggregate>(TableIndex(2), TableIndex(3), vector<unique_ptr<Expression>> {});
+	aggregate->groups.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, input->GetColumnBindings().front()));
+	if (grouping_sets) {
+		aggregate->grouping_sets = {GroupingSet {ProjectionIndex(0)}, GroupingSet {}};
+	}
+	aggregate->children.push_back(std::move(input));
+	aggregate->ResolveOperatorTypes();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(aggregate));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto result = provider.GetGroupStatistics(root);
+	CHECK(result.GetEstimatedRows() == (grouping_sets ? 6 : 5));
+	con.Rollback();
+}
+
 TEST_CASE("CBO native group statistics retain source derivations across unrelated logical insertions",
           "[cbo][cbo_statistics][cbo_statistics_lifetime]") {
 	DuckDB db(nullptr);

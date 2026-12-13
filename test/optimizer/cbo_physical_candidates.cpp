@@ -7737,8 +7737,7 @@ TEST_CASE("CBO limited distinct prices selected complete input and validates its
 	CHECK(limited->properties.distinct_limit == optional_idx(10));
 	CHECK(limited->input.inputs[0].global_rows == child.statistics->GetCardinalityForCost().GetDouble());
 	CHECK(limited->input.inputs[0].global_rows == 1000000);
-	CHECK(limited->input.consumed_rows > 0);
-	CHECK(limited->input.consumed_rows < limited->input.inputs[0].global_rows);
+	CHECK(limited->input.consumed_rows == STANDARD_VECTOR_SIZE);
 	CHECK_FALSE(limited->input.can_spill);
 	CHECK_FALSE(limited->input.can_spill_while_scanning);
 	REQUIRE(limited->input.aggregate_memory_bytes);
