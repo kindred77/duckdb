@@ -2620,7 +2620,9 @@ TEST_CASE("CBO rule application checkpoints avoid rematching unchanged layout an
 	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
 	CHECK(calls == 1);
 	memo.InsertLogicalPlan(RuleConstant(91, 117));
+	start = budget.GetConsumedWork(SearchWork::CONTEXT);
 	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+	CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - start == 1);
 	CHECK(calls == 1);
 	CHECK(budget.GetConsumedWork(SearchWork::MATCH) == matches);
 }
@@ -3036,6 +3038,7 @@ TEST_CASE("CBO filter dependency reads only scale with the opaque binding leaves
 
 TEST_CASE("CBO declared filter fact inputs invalidate matched expression completion records",
           "[cbo][cbo_rules][cbo_application_dependencies][cbo_filter_join_properties]") {
+	const bool external = GENERATE(false, true);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
@@ -3046,7 +3049,7 @@ TEST_CASE("CBO declared filter fact inputs invalidate matched expression complet
 	filter->children.push_back(RuleConstant(1, 42));
 	auto root = memo.InsertLogicalPlan(std::move(filter));
 	auto head = memo.GetRepresentativeExpressionId(root);
-	auto input = memo.GetChildGroups(head)[0];
+	auto input = external ? memo.InsertLogicalPlan(RuleConstant(71, 17)) : memo.GetChildGroups(head)[0];
 	auto predicate = BoundComparisonExpression::Create(
 	    ExpressionType::COMPARE_GREATERTHANOREQUALTO,
 	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, memo.GetOriginalOutputBindings(input)[0]),
@@ -3061,8 +3064,8 @@ TEST_CASE("CBO declared filter fact inputs invalidate matched expression complet
 	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER,
 	                                       {MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
 	                                                                           {MemoPattern::CreateGroupPattern()})});
-	rule.filter_inputs = [](const MemoBinding &binding, const Memo &memo) {
-		return memo.GetChildGroups(binding.expression);
+	rule.filter_inputs = [input](const MemoBinding &, const Memo &) {
+		return vector<GroupId> {input};
 	};
 	rule.legal = [&](const MemoBinding &, NativeRuleContext &context) {
 		calls++;
@@ -3077,7 +3080,8 @@ TEST_CASE("CBO declared filter fact inputs invalidate matched expression complet
 	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
 	CHECK(calls == 1);
 	CHECK(proofs == 0);
-	auto other = memo.InsertLogicalPlan(RuleConstant(2, 42));
+	const auto source_properties = memo.GetLogicalPropertiesVersion(root);
+	auto other = memo.InsertLogicalPlan(RuleConstant(2, external ? 17 : 42));
 	auto alternative = make_uniq<LogicalFilter>();
 	alternative->expressions.push_back(BoundComparisonExpression::Create(
 	    ExpressionType::COMPARE_GREATERTHANOREQUALTO,
@@ -3087,6 +3091,7 @@ TEST_CASE("CBO declared filter fact inputs invalidate matched expression complet
 	alternative->ResolveOperatorTypes();
 	memo.InsertEquivalentExpression(input, NativeOperatorSnapshot::CaptureOperator(std::move(alternative)).snapshot,
 	                                {other}, {0});
+	CHECK((source_properties == memo.GetLogicalPropertiesVersion(root)) == external);
 	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
 	CHECK(calls == 2);
 	CHECK(proofs == 1);
