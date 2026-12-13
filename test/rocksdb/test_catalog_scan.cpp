@@ -4178,6 +4178,7 @@ TEST_CASE("Default Rocks background maintenance measures durable foreground and 
 				Execute(writer, "SET enable_profiling='no_output'");
 			}
 			int64_t duration = 0;
+			const auto request_start = std::chrono::steady_clock::now();
 			for (idx_t attempt = 0; attempt < 2; ++attempt) {
 				const auto start = std::chrono::steady_clock::now();
 				auto result = writer.Query(text);
@@ -4196,8 +4197,16 @@ TEST_CASE("Default Rocks background maintenance measures durable foreground and 
 				record(phase, rejected ? "sync_rejected" : "sync_error", path ? "native_sql" : "rocks_sql", sample,
 				       count, duration);
 				INFO(error);
-				REQUIRE((diagnostic && phase == "bulk" && path == 0 && attempt == 0 && rejected));
+				const bool retryable = phase == "bulk" && path == 0 && attempt == 0 && rejected &&
+				                       error.find("reason=table write version changed") != string::npos;
+				if (!retryable) {
+					record(phase, "sync_request_total_failed", path ? "native_sql" : "rocks_sql", sample, count,
+					       micros(request_start));
+				}
+				REQUIRE(retryable);
 			}
+			record(phase, "sync_request_total", path ? "native_sql" : "rocks_sql", sample, count,
+			       micros(request_start));
 			record(phase, profile ? "sync_commit_profiled" : "sync_commit", path ? "native_sql" : "rocks_sql", sample,
 			       count, duration);
 			if (profile) {
