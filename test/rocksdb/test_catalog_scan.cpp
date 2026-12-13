@@ -3912,6 +3912,237 @@ TEST_CASE("SQL streams thousands of RGs through old snapshots overlays and repea
 	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
 }
 
+TEST_CASE("Default Rocks background maintenance measures durable foreground and snapshot lifecycle",
+          "[.][rocks_background_cost]") {
+	constexpr idx_t rows = 524288 + 8192, batch_rows = 8192;
+	const auto proof_path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
+	REQUIRE_FALSE(proof_path.empty());
+	const bool diagnostic = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_IO_DIAGNOSTIC").empty();
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB db(TestCreatePath("background-native.duckdb").c_str(), &config);
+	Connection writer(db), old_reader(db);
+	Execute(writer,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	const auto root = TestCreatePath("background-default-rocks");
+	const auto attach = "ATTACH " + SQLString::ToString(root) + " AS bg (TYPE rocksdb)";
+	Execute(writer, attach);
+	Execute(writer, "CREATE TABLE bg.main.t(id BIGINT PRIMARY KEY, value VARCHAR)");
+	Execute(writer, "CREATE TABLE oracle(id BIGINT PRIMARY KEY, value VARCHAR)");
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto proof = fs.OpenFile(proof_path + ".background.csv",
+	                         FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	idx_t offset = 0;
+	auto append = [&](string line) {
+		fs.Write(*proof, line.data(), line.size(), offset);
+		offset += line.size();
+	};
+	append("phase,operation,path,sample,rows,duration_us,value\n");
+	auto plans = fs.OpenFile(proof_path + ".background.plans.txt",
+	                         FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	idx_t plan_offset = 0;
+	auto record = [&](const string &phase, const string &operation, const string &path, idx_t sample, idx_t input,
+	                  int64_t duration, uint64_t value = 0) {
+		append(phase + "," + operation + "," + path + "," + std::to_string(sample) + "," + std::to_string(input) + "," +
+		       std::to_string(duration) + "," + std::to_string(value) + "\n");
+	};
+	auto micros = [](const std::chrono::steady_clock::time_point &start) {
+		return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+	};
+	const vector<string> targets {"bg.main.t", "oracle"};
+	auto change = [&](const string &phase, const string &sql, idx_t count, idx_t sample) {
+		const idx_t leading = sample % 2;
+		for (auto path : {leading, 1 - leading}) {
+			auto text = sql;
+			text.replace(text.find("SOURCE"), 6, targets[path]);
+			const auto start = std::chrono::steady_clock::now();
+			Execute(writer, text);
+			record(phase, "sync_commit", path ? "native_sql" : "rocks_sql", sample, count, micros(start));
+		}
+	};
+	auto equal = [](ColumnDataCollection &actual, ColumnDataCollection &expected) {
+		string error;
+		REQUIRE(ColumnDataCollection::ResultEquals(actual, expected, error, true));
+	};
+	auto get_domain = [&] {
+		writer.BeginTransaction();
+		auto result = Catalog::GetCatalog(*writer.context, "bg").Cast<RocksCatalog>().Domain();
+		writer.Commit();
+		return result;
+	};
+	auto domain = get_domain();
+	TableId table;
+	{
+		auto initial = domain->CaptureSnapshot();
+		table = *initial->CatalogName(*initial->CatalogName(0, "main"), "t");
+		REQUIRE_FALSE(initial->Table(table).definition.base_storage.flush_wait_ms);
+	}
+	REQUIRE(domain->Options().base.compress_pages);
+	record("configuration", "base_worker_enabled", "rocks", 0, 0, 0, 1);
+	const auto defaults = domain->Options().base_storage_source();
+	REQUIRE(defaults.flush_wait_ms == 30000);
+	record("configuration", "base_flush_wait_ms", "rocks", 0, 0, 0, defaults.flush_wait_ms);
+	for (const auto &setting : {"threads", "async_threads", "debug_enable_cbo"}) {
+		auto value = RunQuery(writer, "SELECT current_setting('" + string(setting) + "')");
+		record("configuration", setting, "host", 0, 0, 0, value->Collection().GetValue(0, 0).GetValue<uint64_t>());
+	}
+	auto state = [&](const string &phase) {
+		auto view = domain->CaptureSnapshot();
+		uint64_t live = 0, retired = 0, files = 0;
+		auto cursor = view->OpenBaseFileScan();
+		while (auto file = cursor->Next()) {
+			++files;
+			(file->references ? live : retired) += file->reference.file_size;
+		}
+		record(phase, "pending_bytes", "rocks", 0, 0, 0, view->GetPendingBaseBytes());
+		record(phase, "base_files", "rocks", 0, 0, 0, files);
+		record(phase, "live_base_bytes", "rocks", 0, 0, 0, live);
+		record(phase, "retired_base_bytes", "rocks", 0, 0, 0, retired);
+		record(phase, "groups", "rocks", 0, 0, 0, view->RowGroups(table, 1).size());
+		StatsOptions limits;
+		limits.collect_delta_layout = true;
+		const auto stats = view->GetStats(table, 1, limits);
+		REQUIRE_FALSE(stats.has_more);
+		REQUIRE(stats.delta_layout);
+		record(phase, "delta_chunks", "rocks", 0, 0, 0, stats.delta_layout->chunks.size());
+		record(phase, "host_reserved_bytes", "host", 0, 0, 0,
+		       BufferManager::GetBufferManager(*db.instance).GetUsedMemory());
+		proof->Sync();
+		return retired;
+	};
+	auto wait = [&](const string &phase, const std::function<bool()> &done) {
+		const auto start = std::chrono::steady_clock::now();
+		const auto deadline = start + std::chrono::seconds(120);
+		while (!done() && std::chrono::steady_clock::now() < deadline) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		}
+		record(phase, "wait_for_state", "rocks", 0, 0, micros(start));
+		REQUIRE(done());
+		state(phase);
+	};
+	const vector<string> queries {"SELECT count(*),sum(id),sum(length(value)) FROM SOURCE WHERE id%7<>0",
+	                              "SELECT count(*),coalesce(sum(id),0) FROM SOURCE WHERE value='hot'",
+	                              "SELECT id%128,count(*),sum(length(value)) FROM SOURCE GROUP BY id%128 ORDER BY 1"};
+	auto measure = [&](const string &phase) {
+		state(phase);
+		for (idx_t query = 0; query < queries.size(); ++query) {
+			for (idx_t path = 0; path < targets.size(); ++path) {
+				auto sql = queries[query];
+				sql.replace(sql.find("SOURCE"), 6, targets[path]);
+				auto explain = RunQuery(writer, "EXPLAIN " + sql);
+				string text = phase + ",query=" + std::to_string(query) + ",path=" + std::to_string(path) + "\n";
+				for (idx_t row = 0; row < explain->RowCount(); ++row) {
+					for (idx_t column = 0; column < explain->ColumnCount(); ++column) {
+						text += explain->Collection().GetValue(column, row).ToString() + "\n";
+					}
+				}
+				fs.Write(*plans, text.data(), text.size(), plan_offset);
+				plan_offset += text.size();
+			}
+			auto oracle_sql = queries[query];
+			oracle_sql.replace(oracle_sql.find("SOURCE"), 6, targets[1]);
+			auto expected = RunQuery(writer, oracle_sql);
+			for (idx_t pass = 0; pass < 10; ++pass) {
+				const idx_t path = pass < 2 ? pass : vector<idx_t> {0, 1, 1, 0, 1, 0, 0, 1}[pass - 2];
+				auto sql = queries[query];
+				sql.replace(sql.find("SOURCE"), 6, targets[path]);
+				const auto start = std::chrono::steady_clock::now();
+				auto result = RunQuery(writer, sql);
+				const auto duration = micros(start);
+				equal(result->Collection(), expected->Collection());
+				if (pass >= 2) {
+					record(phase, "query_" + std::to_string(query), path ? "native_sql" : "rocks_sql", pass - 2,
+					       result->RowCount(), duration);
+				}
+			}
+		}
+		if (diagnostic) {
+			for (idx_t query = 0; query < 2; ++query) {
+				auto sql = queries[query];
+				sql.replace(sql.find("SOURCE"), 6, targets[1]);
+				auto expected = RunQuery(writer, sql);
+				sql = queries[query];
+				sql.replace(sql.find("SOURCE"), 6, targets[0]);
+				Execute(writer, "SET enable_profiling='no_output'");
+				auto result = RunQuery(writer, sql);
+				const auto info = RocksProfile(writer);
+				REQUIRE_FALSE(info.empty());
+				equal(result->Collection(), expected->Collection());
+				for (const auto &entry : info) {
+					if (entry.first.rfind("rocks_scan.total.", 0) == 0) {
+						record(phase, entry.first, "rocks_work", query, 0, 0, std::stoull(entry.second));
+					}
+				}
+				Execute(writer, "PRAGMA disable_profiling");
+			}
+			state(phase + "_after_diagnostic");
+		}
+	};
+	for (idx_t first = 0; first < rows; first += batch_rows) {
+		change("bulk",
+		       "INSERT INTO SOURCE SELECT i,CASE WHEN i%19=0 THEN NULL ELSE rpad(i::VARCHAR,64,'x') END "
+		       "FROM range(" +
+		           std::to_string(first) + "," + std::to_string(first + batch_rows) + ") t(i)",
+		       batch_rows, first / batch_rows);
+	}
+	measure("after_bulk");
+	wait("base_landed", [&] { return domain->CaptureSnapshot()->GetPendingBaseBytes() == 0; });
+	measure("base_landed");
+	auto original = RunQuery(writer, "SELECT id,value FROM oracle ORDER BY id");
+	old_reader.BeginTransaction();
+	equal(RunQuery(old_reader, "SELECT id,value FROM bg.main.t ORDER BY id")->Collection(), original->Collection());
+	for (idx_t batch = 0; batch < 4; ++batch) {
+		change("updates",
+		       "UPDATE SOURCE SET value='hot' WHERE id>=" + std::to_string(batch * batch_rows) + " AND id<" +
+		           std::to_string((batch + 1) * batch_rows),
+		       batch_rows, batch);
+	}
+	measure("after_updates");
+	auto deltas_drained = [&] {
+		StatsOptions limits;
+		limits.collect_delta_layout = true;
+		const auto stats = domain->CaptureSnapshot()->GetStats(table, 1, limits);
+		return !stats.has_more && stats.delta_layout && stats.delta_layout->chunks.empty();
+	};
+	wait("fold_drained", deltas_drained);
+	const auto groups = domain->CaptureSnapshot()->RowGroups(table, 1);
+	change("delete", "DELETE FROM SOURCE WHERE id>=100000 AND id<102048", 2048, 0);
+	measure("after_delete");
+	wait("rewrite_published",
+	     [&] { return domain->CaptureSnapshot()->RowGroups(table, 1) != groups && deltas_drained(); });
+	measure("rewrite_published");
+	equal(RunQuery(writer, "SELECT id,value FROM bg.main.t ORDER BY id")->Collection(),
+	      RunQuery(writer, "SELECT id,value FROM oracle ORDER BY id")->Collection());
+	equal(RunQuery(old_reader, "SELECT id,value FROM bg.main.t ORDER BY id")->Collection(), original->Collection());
+	REQUIRE(state("snapshot_held") > 0);
+	old_reader.Commit();
+	wait("snapshot_released_gc", [&] {
+		auto cursor = domain->CaptureSnapshot()->OpenBaseFileScan();
+		while (auto file = cursor->Next()) {
+			if (!file->references) {
+				return false;
+			}
+		}
+		return true;
+	});
+	const auto checkpoint = std::chrono::steady_clock::now();
+	Execute(writer, "CHECKPOINT");
+	record("final", "checkpoint", "native", 0, 0, micros(checkpoint));
+	Execute(writer, "DETACH bg");
+	domain.reset();
+	const auto reopen = std::chrono::steady_clock::now();
+	Execute(writer, attach);
+	record("reopen", "attach", "rocks", 0, 0, micros(reopen));
+	domain = get_domain();
+	equal(RunQuery(writer, "SELECT id,value FROM bg.main.t ORDER BY id")->Collection(),
+	      RunQuery(writer, "SELECT id,value FROM oracle ORDER BY id")->Collection());
+	state("reopen");
+	proof->Sync();
+	plans->Sync();
+}
+
 TEST_CASE("Planning facts capture and archive feed real SQL statistics without live observations",
           "[rocks_planning_facts_sql]") {
 	DBConfig config;
