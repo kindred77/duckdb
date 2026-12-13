@@ -250,7 +250,10 @@ struct MemoSearch::State {
 						search.drained_initial_expressions.insert(identity);
 						return SearchJobResult::COMPLETED;
 					}
-				} else {
+				} else if (children_scheduled && !search.ExploredInputsMatch(expression, properties)) {
+					if (search.budget.IsExhausted()) {
+						return SearchJobResult::YIELD;
+					}
 					state = Phase::INITIALIZED;
 					children_scheduled = false;
 				}
@@ -258,6 +261,7 @@ struct MemoSearch::State {
 			}
 			if (state == Phase::INITIALIZED) {
 				if (!children_scheduled) {
+					properties = search.memo.GetLogicalPropertiesVersion(search.memo.GetExpressionGroup(expression));
 					search.lifecycle.SetState(expression, MemoState::EXPLORING);
 					for (auto child : search.memo.GetChildGroups(expression)) {
 						if (!search.budget.TryConsumeWork(SearchWork::CONTEXT) ||
@@ -272,7 +276,6 @@ struct MemoSearch::State {
 			}
 			if (state == Phase::CHILDREN_EXPLORED) {
 				if (!transformations_scheduled) {
-					properties = search.memo.GetLogicalPropertiesVersion(search.memo.GetExpressionGroup(expression));
 					auto schedule = [&](RuleId rule) {
 						auto complete = search.rules->CanSkipApplication(expression, rule);
 						if (!complete) {
