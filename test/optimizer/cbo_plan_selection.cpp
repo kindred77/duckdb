@@ -2996,8 +2996,8 @@ TEST_CASE("CBO scalar aggregate work distinguishes native state dispatch paths",
 		REQUIRE(recipe.aggregate_program);
 		auto functions = recipe.aggregate_program->Copy();
 		REQUIRE(functions[0]->Cast<BoundAggregateExpression>().Function().HasStateClusterUpdateCallback() == clustered);
-		REQUIRE(selected_aggregate->input.ungrouped_aggregate_work);
-		auto &state_work = *selected_aggregate->input.ungrouped_aggregate_work;
+		REQUIRE(selected_aggregate->input.aggregate_state_work);
+		auto &state_work = *selected_aggregate->input.aggregate_state_work;
 		CHECK(state_work.update_rows == 3);
 		CHECK(state_work.state_pointer_writes == (clustered ? 0 : 3));
 		CHECK(state_work.combine_states == 1);
@@ -3018,4 +3018,55 @@ TEST_CASE("CBO scalar aggregate work distinguishes native state dispatch paths",
 		CHECK(returned->Collection().GetValue(0, 0) == Value::BIGINT(2));
 	}
 	CHECK(cpu_work[0] - cpu_work[1] == 3);
+}
+
+TEST_CASE("CBO grouped aggregate state work follows native grouping sets",
+          "[cbo][cbo_plan_selection][cbo_grouped_state_work]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET perfect_ht_threshold=0; CREATE TABLE cs_group_state(k INTEGER); "
+	                          "INSERT INTO cs_group_state VALUES (1), (2), (3)"));
+	const string sql = "SELECT k, count(*) FROM cs_group_state GROUP BY GROUPING SETS ((k), ())";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	Memo memo;
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.best);
+	auto aggregate = result.best;
+	while (provider.GetRecipe(aggregate->implementation).implementation !=
+	       NativePhysicalImplementation::HASH_AGGREGATE) {
+		REQUIRE(aggregate->children.size() == 1);
+		aggregate = aggregate->children[0];
+	}
+	REQUIRE(aggregate->children.size() == 1);
+	REQUIRE(aggregate->input.inputs[0].local_rows == 3);
+	const auto output_rows = aggregate->input.output.local_rows;
+	REQUIRE(aggregate->input.aggregate_state_work);
+	CHECK(aggregate->input.aggregate_state_work->update_rows == 6);
+	CHECK(aggregate->input.aggregate_state_work->finalize_states == output_rows);
+	auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+	owner.names = planner.names;
+	owner.types = planner.types;
+	owner.properties = planner.properties;
+	con.Commit();
+	auto returned = prepared->Execute();
+	REQUIRE_NO_FAIL(*returned);
+	REQUIRE(returned->Collection().Count() == 4);
+	const auto extra_state_work = aggregate->cost.cpu_work - aggregate->children[0]->cost.cpu_work -
+	                              aggregate->input.extra_cpu_work - aggregate->input.inputs[0].local_rows - output_rows;
+	CHECK(extra_state_work == 6 + output_rows);
 }

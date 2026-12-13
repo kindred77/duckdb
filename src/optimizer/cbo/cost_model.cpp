@@ -175,11 +175,14 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	}
 	ValidateCostNumber(input.fixed_memory_bytes);
 	ValidateCostNumber(input.extra_cpu_work);
-	if (input.ungrouped_aggregate_work) {
-		if (input.operation != CostOperation::HASH_AGGREGATE) {
-			throw InvalidInputException("Invalid CBO ungrouped aggregate state work");
+	if (input.aggregate_state_work) {
+		if (input.operation != CostOperation::HASH_AGGREGATE &&
+		    input.operation != CostOperation::PERFECT_HASH_AGGREGATE &&
+		    input.operation != CostOperation::PARTITIONED_AGGREGATE) {
+			throw InvalidInputException("Invalid CBO aggregate state work");
 		}
-		auto &work = *input.ungrouped_aggregate_work;
+		auto &work = *input.aggregate_state_work;
+		ValidateCostNumber(work.initialize_states);
 		ValidateCostNumber(work.update_rows);
 		ValidateCostNumber(work.state_pointer_writes);
 		ValidateCostNumber(work.combine_states);
@@ -519,9 +522,10 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			cpu = AddCost(cpu, slots);
 		}
 		startup_cpu = AddCost(AddCost(consumed, input.extra_cpu_work), perfect ? slots : 0);
-		if (input.ungrouped_aggregate_work) {
-			auto &work = *input.ungrouped_aggregate_work;
-			const auto state_cpu = AddCost(AddCost(work.update_rows, work.state_pointer_writes),
+		if (input.aggregate_state_work) {
+			auto &work = *input.aggregate_state_work;
+			const auto update_cpu = AddCost(work.update_rows, work.state_pointer_writes);
+			const auto state_cpu = AddCost(AddCost(work.initialize_states, update_cpu),
 			                               AddCost(work.combine_states, work.finalize_states));
 			cpu = AddCost(cpu, state_cpu);
 			startup_cpu = AddCost(startup_cpu, state_cpu);

@@ -1365,6 +1365,12 @@ TEST_CASE("CBO perfect hash recipe freezes native range statistics without chang
 		found = true;
 		REQUIRE(candidate.cost.allocated_groups == 8);
 		REQUIRE(candidate.cost.group_state_bytes > 1);
+		REQUIRE(candidate.cost.aggregate_state_work);
+		auto &state_work = *candidate.cost.aggregate_state_work;
+		CHECK(state_work.initialize_states == 16);
+		CHECK(state_work.update_rows == candidate.cost.inputs[0].local_rows);
+		CHECK(state_work.combine_states == candidate.cost.output.local_rows);
+		CHECK(state_work.finalize_states == candidate.cost.output.local_rows);
 		REQUIRE(recipe.group_statistics.size() == 1);
 		REQUIRE(NumericStats::Min(*recipe.group_statistics[0]) == Value::INTEGER(-2));
 		REQUIRE(NumericStats::Max(*recipe.group_statistics[0]) == Value::INTEGER(1));
