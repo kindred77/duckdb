@@ -3616,3 +3616,119 @@ TEST_CASE("CBO statistics completion rejects replaced definitions with surviving
 	CHECK(values == expected_values);
 	con.Rollback();
 }
+
+TEST_CASE("CBO exploration distinguishes equal Memo versions after candidate rollback",
+          "[cbo][cbo_rules][cbo_revision_identity]") {
+	const bool global = GENERATE(false, true);
+	CAPTURE(global);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto first = memo.InsertLogicalPlan(RuleConstant(55, 7));
+	auto second = memo.InsertLogicalPlan(RuleConstant(66, 9));
+	auto target = memo.InsertLogicalPlan(RuleConstant(99, 42));
+	auto projection = RuleConstant(90, 42);
+	projection->children[0] = make_uniq<LogicalCTERef>(
+	    TableIndex(2), TableIndex(77), vector<LogicalType> {LogicalType::INTEGER}, vector<Identifier> {"k"});
+	auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+	filter->children.push_back(std::move(projection));
+	filter->ResolveOperatorTypes();
+	auto root = memo.InsertLogicalPlan(std::move(filter));
+	auto projected = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root))[0];
+	auto consumer =
+	    memo.GetRepresentativeExpressionId(memo.GetChildGroups(memo.GetRepresentativeExpressionId(projected))[0]);
+	NativeRuleRegistry registry;
+	vector<Value> values;
+	NativeRuleDefinition rule;
+	rule.name = "rollback_revision_identity";
+	rule.dependency = global ? NativeRuleDependency::MEMO_VERSION : NativeRuleDependency::BINDING_STATISTICS;
+	rule.pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {MemoPattern::CreateGroupPattern()});
+	rule.legal = [&](const MemoBinding &, NativeRuleContext &context) {
+		auto source = context.GetStatistics().GetCTEProducerGroup(consumer);
+		auto view = context.GetStatistics().GetGroupStatistics(source);
+		REQUIRE(view.columns[0].statistics);
+		values.push_back(NumericStats::Min(*view.columns[0].statistics));
+		return false;
+	};
+	rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+	};
+	registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto &jobs = search.GetMemoSearch();
+	jobs.Prepare();
+	SearchScheduler scheduler(budget);
+	MemoRequestRegistry requests(memo);
+	shared_ptr<const NativeStatisticsSnapshot> retained;
+	auto candidate = [&](GroupId producer, bool provisional) {
+		NativeCandidatePlan result;
+		auto definition = make_uniq<LogicalMaterializedCTE>(
+		    "revision_owner", TableIndex(77), 1, memo.CopyRepresentativePlan(producer),
+		    memo.CopyRepresentativePlan(root), CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+		definition->ResolveOperatorTypes();
+		auto last = result.AddExpression(
+		    NativeOperatorSnapshot::CaptureOperator(std::move(definition)).snapshot,
+		    {NativeCandidateInput::ExistingGroup(producer), NativeCandidateInput::ExistingGroup(root)});
+		if (provisional) {
+			for (idx_t table : {idx_t(88), idx_t(89)}) {
+				auto parent = RuleConstant(table, 42);
+				parent->children[0] = memo.CopyRepresentativePlan(root);
+				parent->ResolveOperatorTypes();
+				last = result.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(parent)).snapshot,
+				                            {NativeCandidateInput::NewExpression(last)});
+			}
+		}
+		return result;
+	};
+	auto properties = memo.GetLogicalPropertiesVersion(root);
+	auto first_version = memo.GetLogicalPropertiesVersion(first);
+	idx_t permits = 0;
+	auto original_revision = memo.GetRevision();
+	idx_t provisional_version = DConstants::INVALID_INDEX;
+	idx_t provisional_revision = DConstants::INVALID_INDEX;
+	auto permit = [&]() {
+		if (++permits < 3) {
+			return true;
+		}
+		provisional_version = memo.GetVersion();
+		provisional_revision = memo.GetRevision();
+		jobs.ScheduleExploration(scheduler, root);
+		REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+		REQUIRE(values == vector<Value> {Value::INTEGER(7)});
+		NativeStatisticsProvider snapshots(*con.context, memo, budget);
+		retained = snapshots.GetGroupStatisticsSnapshot(root);
+		REQUIRE(retained->HasCurrentGroup(memo, budget));
+		requests.Insert(root, 17, OptimizationContextId(5));
+		REQUIRE(requests.Lookup(root, 17).size() == 1);
+		return false;
+	};
+	CHECK_FALSE(memo.InsertEquivalentPlan(target, candidate(first, true), {}, permit));
+	REQUIRE(permits == 3);
+	REQUIRE(memo.GetRevision() == original_revision);
+	REQUIRE(memo.InsertEquivalentPlan(target, candidate(second, false)));
+	REQUIRE(memo.GetVersion() == provisional_version);
+	REQUIRE(memo.GetRevision() != provisional_revision);
+	REQUIRE(properties == memo.GetLogicalPropertiesVersion(root));
+	REQUIRE(first_version == memo.GetLogicalPropertiesVersion(first));
+	NativeStatisticsProvider fresh(*con.context, memo, budget);
+	REQUIRE(fresh.GetCTEProducerGroup(consumer) == second);
+	CHECK(requests.Lookup(root, 17).empty());
+	CHECK(memo.GetOptimizationContextCount(root) == 0);
+	REQUIRE(retained);
+	CHECK_FALSE(retained->HasCurrentGroup(memo, budget));
+	CHECK(jobs.GetState(root) == MemoState::UNEXPLORED);
+	jobs.ScheduleExploration(scheduler, root);
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	vector<Value> expected {Value::INTEGER(7), Value::INTEGER(9)};
+	CHECK(values == expected);
+	CHECK(jobs.GetState(root) == MemoState::EXPLORED);
+	requests.Insert(root, 17, OptimizationContextId(6));
+	vector<OptimizationContextId> expected_requests {OptimizationContextId(6)};
+	CHECK(requests.Lookup(root, 17) == expected_requests);
+	CHECK(memo.GetOptimizationContextCount(root) == 1);
+	con.Rollback();
+}

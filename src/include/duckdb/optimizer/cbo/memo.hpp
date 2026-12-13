@@ -163,6 +163,8 @@ public:
 	idx_t GetGroupCount() const;
 	idx_t GetExpressionCount() const;
 	idx_t GetVersion() const;
+	//! Identity of the current logical state, restored with a failed mutation.
+	idx_t GetRevision() const;
 	idx_t GetNormalizationVersion() const;
 	const vector<GroupExpressionId> &GetStatisticsSources() const;
 	idx_t GetStatisticsSourcesVersion() const;
@@ -178,6 +180,7 @@ private:
 	friend class MemoSearchRegistry;
 	struct SearchState {
 		idx_t memo_version = DConstants::INVALID_INDEX;
+		idx_t memo_revision = DConstants::INVALID_INDEX;
 		MemoState state = MemoState::UNEXPLORED;
 		GroupPropertyVersion properties {0, 0};
 		bool exploration_complete = false;
@@ -188,6 +191,7 @@ private:
 	};
 	struct RequestTable {
 		idx_t memo_version = 0;
+		idx_t memo_revision = DConstants::INVALID_INDEX;
 		unordered_map<hash_t, vector<OptimizationContextId>> index;
 	};
 	struct Group {
@@ -251,6 +255,7 @@ private:
 	void MergeGroupsWithOutputMapping(GroupId left, GroupId right, vector<idx_t> mapping);
 	bool HasIdentityOutputPath(GroupId group, const std::function<void()> &checkpoint) const;
 	void RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpressionId>> &duplicate_changes);
+	idx_t AdvanceLogicalRevision();
 	void InvalidateLogicalProperties(GroupId group);
 	void RemoveLogicalParents(idx_t first_group);
 	void TruncateStatisticsSources(idx_t first_expression);
@@ -270,6 +275,7 @@ private:
 	idx_t normalization_version = 0;
 	idx_t version = 0;
 	idx_t next_logical_properties_version = 0;
+	idx_t logical_revision = 0;
 	idx_t physical_expression_count = 0;
 	idx_t next_request_session = 0;
 	idx_t next_search_session = 0;

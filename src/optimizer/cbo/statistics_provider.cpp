@@ -51,6 +51,7 @@ struct NativeStatisticsProvider::CachedStatistics {
 	GroupExpressionId expression;
 	GroupId cte_producer;
 	vector<Dependency> dependencies;
+	vector<NativeStatisticsDependency> definitions;
 	mutable idx_t validated_generation = 0;
 	optional<NativeStatisticsView> statistics;
 	//! Borrowed catalog origins stay inside this query-scoped provider.
@@ -424,7 +425,7 @@ void NativeStatisticsProvider::AddDependency(CachedStatistics &entry, GroupId gr
 	budget.RecordMandatoryWork();
 	auto expression = memo.GetRepresentativeExpressionId(group);
 	auto source = cache.at(expression.index);
-	if (auxiliary || !source->dependencies.empty()) {
+	if (auxiliary || !source->dependencies.empty() || !source->definitions.empty()) {
 		entry.dependencies.push_back({group, memo.GetLogicalPropertiesVersion(group), std::move(source), auxiliary});
 	}
 }
@@ -444,6 +445,13 @@ bool NativeStatisticsProvider::IsCurrent(const CachedStatistics &entry, idx_t de
 	if (entry.cte_producer.IsValid()) {
 		auto producer = cte_sources.find(entry.expression.index);
 		if (producer == cte_sources.end() || producer->second.group != entry.cte_producer) {
+			return false;
+		}
+	}
+	for (auto &definition : entry.definitions) {
+		budget.RecordMandatoryWork();
+		if (definition.group.index >= memo.GetGroupCount() ||
+		    !(definition.version == memo.GetLogicalPropertiesVersion(definition.group))) {
 			return false;
 		}
 	}
@@ -474,6 +482,10 @@ vector<NativeStatisticsDependency> NativeStatisticsProvider::CaptureDependencies
 		pending.pop_back();
 		if (!seen.insert(entry.expression.index).second) {
 			continue;
+		}
+		for (auto &definition : entry.definitions) {
+			budget.RecordMandatoryWork();
+			groups.emplace(definition.group.index, definition.version);
 		}
 		for (auto &dependency : entry.dependencies) {
 			budget.RecordMandatoryWork();
@@ -905,6 +917,10 @@ shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetPlanStat
 	auto producer = cte_sources.find(expression.index);
 	if (producer != cte_sources.end()) {
 		add(producer->second.group, memo.GetLogicalPropertiesVersion(producer->second.group));
+		for (auto definition : producer->second.definitions) {
+			auto owner = memo.GetExpressionGroup(definition);
+			add(owner, memo.GetLogicalPropertiesVersion(owner));
+		}
 	}
 	auto partition = memo.GetPartitionEstimate(expression);
 	if (partition) {
@@ -922,6 +938,9 @@ shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetPlanStat
 			pending.pop_back();
 			if (!seen.insert(entry.expression.index).second) {
 				continue;
+			}
+			for (auto &definition : entry.definitions) {
+				add(definition.group, definition.version);
 			}
 			for (auto &dependency : entry.dependencies) {
 				budget.RecordMandatoryWork();
@@ -1440,6 +1459,11 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		CheckCurrent();
 		entry->statistics = FreezeSnapshotView(result, budget);
 		entry->cte_producer = producer;
+		for (auto definition : source->second.definitions) {
+			budget.RecordMandatoryWork();
+			auto owner = memo.GetExpressionGroup(definition);
+			entry->definitions.push_back({owner, memo.GetLogicalPropertiesVersion(owner)});
+		}
 		AddDependency(*entry, producer, true);
 		cache.insert_or_assign(expression.index, std::move(entry));
 		return result;

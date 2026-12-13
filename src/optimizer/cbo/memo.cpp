@@ -269,7 +269,7 @@ MemoState MemoSearchRegistry::ReadState(const unordered_map<idx_t, Memo::SearchS
 	    !DependenciesAreCurrent(entry->second)) {
 		return MemoState::UNEXPLORED;
 	}
-	if (entry->second.memo_version == memo.version) {
+	if (entry->second.memo_version == memo.version && entry->second.memo_revision == memo.GetRevision()) {
 		return entry->second.state;
 	}
 	if (local && entry->second.exploration_complete && !entry->second.global_exploration) {
@@ -314,6 +314,7 @@ void MemoSearchRegistry::WriteState(unordered_map<idx_t, Memo::SearchState> &sta
 	}
 	auto &entry = states[session];
 	entry.memo_version = memo.version;
+	entry.memo_revision = memo.GetRevision();
 	entry.state = state;
 	entry.properties = properties;
 	if (begin_exploration || finish_exploration) {
@@ -453,7 +454,8 @@ MemoRequestRegistry::~MemoRequestRegistry() {
 const vector<OptimizationContextId> &MemoRequestRegistry::Lookup(GroupId group, hash_t hash) const {
 	const auto &sessions = memo.groups[memo.ResolveGroup(group).index]->requests;
 	auto entry = sessions.find(session);
-	if (entry == sessions.end() || entry->second.memo_version != memo.version) {
+	if (entry == sessions.end() || entry->second.memo_version != memo.version ||
+	    entry->second.memo_revision != memo.GetRevision()) {
 		return empty_bucket;
 	}
 	auto bucket = entry->second.index.find(hash);
@@ -479,9 +481,10 @@ void MemoRequestRegistry::Insert(GroupId group, hash_t hash, OptimizationContext
 		}
 	}
 	auto &table = entry->second;
-	if (table.memo_version != memo.version) {
+	if (table.memo_version != memo.version || table.memo_revision != memo.GetRevision()) {
 		table.index.clear();
 		table.memo_version = memo.version;
+		table.memo_revision = memo.GetRevision();
 	}
 	auto &bucket = table.index[hash];
 	if (std::find(bucket.begin(), bucket.end(), request) == bucket.end()) {
@@ -510,7 +513,7 @@ vector<CorrelatedColumn> Memo::GetCorrelatedColumns(GroupId group) const {
 idx_t Memo::GetOptimizationContextCount(GroupId group) const {
 	idx_t count = 0;
 	for (auto &session : groups[ResolveGroup(group).index]->requests) {
-		if (session.second.memo_version == version) {
+		if (session.second.memo_version == version && session.second.memo_revision == GetRevision()) {
 			for (auto &bucket : session.second.index) {
 				count += bucket.second.size();
 			}
@@ -528,6 +531,7 @@ GroupId Memo::InsertLogicalPlan(unique_ptr<LogicalOperator> plan) {
 	auto old_groups = groups.size();
 	auto old_expressions = expressions.size();
 	auto old_version = version;
+	auto old_revision = logical_revision;
 	auto old_index = index;
 	auto old_alias_index = alias_index;
 	try {
@@ -540,6 +544,7 @@ GroupId Memo::InsertLogicalPlan(unique_ptr<LogicalOperator> plan) {
 		index = std::move(old_index);
 		alias_index = std::move(old_alias_index);
 		version = old_version;
+		logical_revision = old_revision;
 		throw;
 	}
 }
@@ -582,6 +587,7 @@ MemoInsertion Memo::InsertEquivalentExpression(GroupId target, unique_ptr<Native
 	auto old_groups = groups.size();
 	auto old_expressions = expressions.size();
 	auto old_version = version;
+	auto old_revision = logical_revision;
 	auto old_index = index;
 	auto old_alias_index = alias_index;
 	try {
@@ -599,6 +605,7 @@ MemoInsertion Memo::InsertEquivalentExpression(GroupId target, unique_ptr<Native
 		index = std::move(old_index);
 		alias_index = std::move(old_alias_index);
 		version = old_version;
+		logical_revision = old_revision;
 		binding_epoch++;
 		throw;
 	}
@@ -761,6 +768,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 	auto old_groups = groups.size();
 	auto old_expressions = expressions.size();
 	auto old_version = version;
+	auto old_revision = logical_revision;
 	auto old_index = index;
 	auto old_alias_index = alias_index;
 	auto restore = [&]() {
@@ -771,6 +779,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 		index = std::move(old_index);
 		alias_index = std::move(old_alias_index);
 		version = old_version;
+		logical_revision = old_revision;
 		binding_epoch++;
 	};
 	try {
@@ -940,7 +949,7 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 				}
 				// Equal normalized expressions share values, while their raw binding names can differ.
 				auto alias = make_uniq<Group>();
-				alias->logical_identity = ++next_logical_properties_version;
+				alias->logical_identity = AdvanceLogicalRevision();
 				alias->logical_properties_version = alias->logical_identity;
 				alias->logical_members_version = alias->logical_identity;
 				alias->parent = owner;
@@ -963,7 +972,7 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 		throw InvalidInputException("Memo group limit exceeded");
 	}
 	auto group = make_uniq<Group>();
-	group->logical_identity = ++next_logical_properties_version;
+	group->logical_identity = AdvanceLogicalRevision();
 	group->logical_properties_version = group->logical_identity;
 	group->logical_members_version = group->logical_identity;
 	group->parent = GroupId(groups.size());
@@ -2008,6 +2017,7 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
 	auto old_index = index;
 	auto old_alias_index = alias_index;
 	auto old_epoch = binding_epoch;
+	auto old_revision = logical_revision;
 	vector<pair<GroupExpressionId, GroupExpressionId>> duplicate_changes;
 	try {
 		MergeGroupsWithOutputMapping(left, right, std::move(mapping));
@@ -2033,6 +2043,7 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
 		alias_index = std::move(old_alias_index);
 		// Invalidate readers that observed a provisional merge.
 		next_logical_properties_version++;
+		logical_revision = old_revision;
 		throw;
 	}
 	version++;
@@ -2056,6 +2067,15 @@ void Memo::TruncateStatisticsSources(idx_t first_expression) {
 	}
 }
 
+idx_t Memo::GetRevision() const {
+	return logical_revision;
+}
+
+idx_t Memo::AdvanceLogicalRevision() {
+	logical_revision = ++next_logical_properties_version;
+	return logical_revision;
+}
+
 idx_t Memo::GetLogicalPropertiesEpoch() const {
 	return next_logical_properties_version;
 }
@@ -2073,7 +2093,7 @@ GroupPropertyVersion Memo::GetLogicalMembersVersion(GroupId group) const {
 void Memo::InvalidateLogicalProperties(GroupId group) {
 	vector<GroupId> pending {group};
 	vector<bool> visited(groups.size(), false);
-	const auto revision = ++next_logical_properties_version;
+	const auto revision = AdvanceLogicalRevision();
 	groups[ResolveGroup(group).index]->logical_members_version = revision;
 	while (!pending.empty()) {
 		auto current = ResolveGroup(pending.back());
