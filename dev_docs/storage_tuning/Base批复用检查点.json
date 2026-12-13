@@ -1177,5 +1177,19 @@
       "command.json": "29fbef43106f7c42c8f350271343ecf71af39160f8cc16dffbc5260a4c190c99",
       "runner.log": "a954774756573836c942c181858151bf847b4a1c939d69bcc375d1f81500d334"
     }
+  },
+  "second_post_sync_integration": {
+    "remote_commit": "f0ddcf0f15d",
+    "merge_head": "f30f9ab9be655a2caa52d2776b8a0e6ead1adad5",
+    "scope": "Memo all-group exploration continuation only; no storage/policy change. Complete loading chain rebuilt, nine focused integration tests passed; performance retains pre-merge identity.",
+    "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\base_chunk_memo_sync_green_02",
+    "passed_tests": 9,
+    "elapsed_seconds": 18.665300500113517,
+    "hashes": {
+      "result.json": "6d64115129f43721ce48de7fbb1e3d7facc746c18af53118bce7f58b144875b6",
+      "inputs.json": "9e92464598bbe2703b066f8c3702f4f87efb19c9e60bc562ef3235018ce86222",
+      "command.json": "7d96a5e85203accc42d03e99d23b2494a329ca53487fde79ce16719635f81235",
+      "runner.log": "724cf9dc7848223717fa67d54ea44c47beb870afd5e02e0c965bcb8dbbc150b7"
+    }
   }
 }
