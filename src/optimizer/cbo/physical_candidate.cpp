@@ -378,7 +378,8 @@ struct NativePhysicalCandidateProvider::State {
 	unordered_map<table_function_get_staged_scan_t, shared_ptr<TableFunctionInfo>> staged_scan_states;
 	unordered_map<table_function_get_staged_filter_t, shared_ptr<TableFunctionInfo>> staged_filter_states;
 	unordered_map<hash_t, vector<ImplementationId>> recipe_index;
-	mutable idx_t observed_memo_version;
+	using MemoVersion = pair<idx_t, idx_t>;
+	mutable MemoVersion observed_memo_version;
 	mutable idx_t provider_version;
 	mutable unordered_map<idx_t, vector<vector<idx_t>>> unique_sets_cache;
 	struct SelectedLayout {
@@ -395,8 +396,12 @@ struct NativePhysicalCandidateProvider::State {
 	bool sample_pushdown_enabled;
 	idx_t native_threads;
 
+	MemoVersion GetMemoVersion() const {
+		return {memo.GetVersion(), memo.GetRevision()};
+	}
+
 	State(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics)
-	    : context(context), memo(memo), statistics(statistics), observed_memo_version(memo.GetVersion()),
+	    : context(context), memo(memo), statistics(statistics), observed_memo_version(GetMemoVersion()),
 	      provider_version(NextNativeProviderVersion()),
 	      default_collation(Settings::Get<DefaultCollationSetting>(context)),
 	      perfect_hash_threshold(Settings::Get<PerfectHtThresholdSetting>(context)),
@@ -429,10 +434,10 @@ struct NativePhysicalCandidateProvider::State {
 		if (sample_pushdown_enabled != !Optimizer::OptimizerDisabled(context, OptimizerType::SAMPLING_PUSHDOWN)) {
 			throw InternalException("Native sampling pushdown policy changed during planning");
 		}
-		if (observed_memo_version != memo.GetVersion()) {
+		if (observed_memo_version != GetMemoVersion()) {
 			unique_sets_cache.clear();
 			selected_layouts.clear();
-			observed_memo_version = memo.GetVersion();
+			observed_memo_version = GetMemoVersion();
 			provider_version = NextNativeProviderVersion();
 		}
 		return provider_version;
@@ -458,7 +463,7 @@ struct NativePhysicalCandidateProvider::State {
 		if (depth >= 1000) {
 			throw InvalidInputException("Native unique-set dependency limit exceeded");
 		}
-		const auto version = memo.GetVersion();
+		const auto version = GetMemoVersion();
 		auto cached = unique_sets_cache.find(expression.index);
 		if (cached == unique_sets_cache.end()) {
 			if (!active.insert(expression.index).second) {
@@ -516,7 +521,7 @@ struct NativePhysicalCandidateProvider::State {
 			std::sort(result.begin(), result.end());
 			result.erase(std::unique(result.begin(), result.end()), result.end());
 			work.Step();
-			if (memo.GetVersion() != version) {
+			if (GetMemoVersion() != version) {
 				throw InternalException("Memo changed during native unique-set derivation");
 			}
 			active.erase(expression.index);
@@ -528,7 +533,7 @@ struct NativePhysicalCandidateProvider::State {
 	vector<vector<idx_t>> UniqueSets(GroupId group, NativeCandidateWork &work, idx_t depth, idx_t &nodes,
 	                                 unordered_set<idx_t> &active) {
 		work.Step();
-		const auto version = memo.GetVersion();
+		const auto version = GetMemoVersion();
 		vector<vector<idx_t>> result;
 		for (auto expression : memo.GetLogicalGroupExpressions(group)) {
 			auto keys = UniqueSetsForExpression(expression, work, depth, nodes, active);
@@ -554,7 +559,7 @@ struct NativePhysicalCandidateProvider::State {
 		std::sort(result.begin(), result.end());
 		result.erase(std::unique(result.begin(), result.end()), result.end());
 		work.Step();
-		if (memo.GetVersion() != version) {
+		if (GetMemoVersion() != version) {
 			throw InternalException("Memo changed during native unique-set remapping");
 		}
 		return result;
@@ -565,7 +570,7 @@ struct NativePhysicalCandidateProvider::State {
 			return;
 		}
 		using Dependency = pair<idx_t, PropertyColumn>;
-		const auto version = memo.GetVersion();
+		const auto version = GetMemoVersion();
 		auto canonical = memo.ResolveGroup(memo.GetExpressionGroup(candidate.expression));
 		auto types = Columns(canonical, work);
 		vector<vector<PropertyColumn>> local(candidate.children.size());
@@ -621,7 +626,7 @@ struct NativePhysicalCandidateProvider::State {
 		candidate.child_request = [this, version, request, types, local, outputs, enforcer = candidate.enforcer](
 		                              idx_t child, const OptimizationContextKey &parent,
 		                              const vector<shared_ptr<const CostContext>> &previous) {
-			if (version != memo.GetVersion() || child >= local.size()) {
+			if (version != GetMemoVersion() || child >= local.size()) {
 				throw InternalException("Stale or invalid native statistics child request");
 			}
 			auto result = request(child, parent, previous);
@@ -678,6 +683,7 @@ struct NativePhysicalCandidateProvider::State {
 		if (recipes.size() >= 100000) {
 			throw InvalidInputException("Native physical recipe limit exceeded");
 		}
+		recipe->memo_revision = memo.GetRevision();
 		recipe->physical_operator =
 		    PhysicalOperatorId(static_cast<idx_t>(recipe->implementation) * 2 + ordered_streaming);
 		recipes.push_back(std::move(recipe));
@@ -712,8 +718,8 @@ struct NativePhysicalCandidateProvider::State {
 				work.Step();
 				auto &recipe = *recipes[id.index];
 				if (recipe.expression == expression && recipe.implementation == implementation &&
-				    recipe.memo_version == memo.GetVersion() && recipe.enforced_order == order &&
-				    recipe.estimated_cardinality == estimated_cardinality) {
+				    recipe.memo_version == memo.GetVersion() && recipe.memo_revision == memo.GetRevision() &&
+				    recipe.enforced_order == order && recipe.estimated_cardinality == estimated_cardinality) {
 					return id;
 				}
 			}
@@ -1664,14 +1670,14 @@ struct NativePhysicalCandidateProvider::State {
 		result.implementation = Register(expression, NativePhysicalImplementation::LIMITED_DISTINCT, {}, 0, work, {},
 		                                 {}, nullptr, nullptr, nullptr, nullptr, program);
 		result.derive_plan_statistics = true;
-		const auto version = memo.GetVersion();
+		const auto version = GetMemoVersion();
 		result.finalize = [this, expression, program, properties, version,
 		                   environment](const CostContext &owner, SearchBudget &budget,
 		                                bool initial) -> optional<FinalizedCandidate> {
 			NativeCandidateWork work {budget, initial};
 			work.Step();
 			GetVersion();
-			if (version != memo.GetVersion() || !owner.statistics || !owner.baseline_statistics ||
+			if (version != GetMemoVersion() || !owner.statistics || !owner.baseline_statistics ||
 			    owner.children.size() != 1 || !owner.children[0] || !owner.children[0]->statistics) {
 				throw InternalException("Limited distinct requires the selected statistics pair");
 			}
@@ -1775,7 +1781,7 @@ struct NativePhysicalCandidateProvider::State {
 
 	optional<SearchCandidate> Window(GroupExpressionId expression, const RequiredProperties &required,
 	                                 const SearchEnvironment &environment, NativeCandidateWork &work) {
-		const auto version = memo.GetVersion();
+		const auto version = GetMemoVersion();
 		auto child = memo.GetChildGroups(expression)[0];
 		auto canonical = memo.ResolveGroup(memo.GetExpressionGroup(expression));
 		auto properties = NativeCandidateProperties(Columns(canonical, work));
@@ -1828,7 +1834,7 @@ struct NativePhysicalCandidateProvider::State {
 			try {
 				work.Step();
 				GetVersion();
-				if (version != memo.GetVersion() || !cost_context.statistics || !cost_context.baseline_statistics ||
+				if (version != GetMemoVersion() || !cost_context.statistics || !cost_context.baseline_statistics ||
 				    selected.size() != 1 || !selected[0] || !selected[0]->statistics ||
 				    !selected[0]->baseline_statistics) {
 					throw InternalException("Stale or incomplete Window statistics");
@@ -1913,7 +1919,8 @@ struct NativePhysicalCandidateProvider::State {
 			throw InvalidInputException("Native sample cardinality description exceeds its limit");
 		}
 		auto &recipe = *recipes.at(input.implementation.index);
-		if (input.key.implementations != provider_version || recipe.memo_version != memo.GetVersion()) {
+		if (input.key.implementations != provider_version || recipe.memo_version != memo.GetVersion() ||
+		    recipe.memo_revision != memo.GetRevision()) {
 			throw InternalException("Stale native sample cardinality selection");
 		}
 		if (input.enforcer) {
@@ -1943,7 +1950,7 @@ struct NativePhysicalCandidateProvider::State {
 		if (!required.single_value_partitions.empty()) {
 			return nullopt;
 		}
-		const auto version = memo.GetVersion();
+		const auto version = GetMemoVersion();
 		auto child = memo.GetChildGroups(expression)[0];
 		auto canonical = memo.ResolveGroup(memo.GetExpressionGroup(expression));
 		auto properties = NativeCandidateProperties(Columns(canonical, work));
@@ -1982,7 +1989,7 @@ struct NativePhysicalCandidateProvider::State {
 			work.Step();
 			candidate.implementation = ImplementationId(recipes.size());
 			StoreRecipe(make_uniq<NativePhysicalCandidateRecipe>(
-			                NativePhysicalCandidateRecipe {expression, implementation, {}, version, estimated}),
+			                NativePhysicalCandidateRecipe {expression, implementation, {}, version.first, estimated}),
 			            ordered_streaming);
 		} else {
 			candidate.implementation = Register(expression, implementation, {}, estimated, work);
@@ -2016,7 +2023,7 @@ struct NativePhysicalCandidateProvider::State {
 			try {
 				work.Step();
 				GetVersion();
-				if (version != memo.GetVersion() || selected.size() != 1 || !selected[0]) {
+				if (version != GetMemoVersion() || selected.size() != 1 || !selected[0]) {
 					throw InternalException("Stale or incomplete SAMPLE candidate");
 				}
 				auto &input = selected[0]->properties;
@@ -2153,7 +2160,7 @@ struct NativePhysicalCandidateProvider::State {
 				                expression,
 				                implementation,
 				                {},
-				                version,
+				                version.first,
 				                pair.current->GetCardinalityForPlan(),
 				                {},
 				                {},
@@ -2477,7 +2484,7 @@ struct NativePhysicalCandidateProvider::State {
 	                      double expression_work, const SearchEnvironment &environment, NativeCandidateWork &work) {
 		work.Step();
 		candidate.derive_plan_statistics = true;
-		const auto version = memo.GetVersion();
+		const auto version = GetMemoVersion();
 		auto base = candidate.implementation;
 		auto cost = candidate.cost;
 		auto derive = candidate.derive;
@@ -2488,7 +2495,7 @@ struct NativePhysicalCandidateProvider::State {
 			try {
 				work.Step();
 				GetVersion();
-				if (version != memo.GetVersion() || !owner.statistics || !owner.baseline_statistics ||
+				if (version != GetMemoVersion() || !owner.statistics || !owner.baseline_statistics ||
 				    owner.children.size() != cost.inputs.size()) {
 					throw InternalException("Stale or incomplete native cost statistics");
 				}
@@ -2757,7 +2764,7 @@ struct NativePhysicalCandidateProvider::State {
 	                                const RequiredProperties &required, const SearchEnvironment &environment,
 	                                NativeCandidateWork &work, bool ordered_streaming = false) {
 		work.Step();
-		const auto version = memo.GetVersion();
+		const auto version = GetMemoVersion();
 		const auto &snapshot = memo.GetOperatorSnapshot(expression);
 		const auto &op = snapshot.GetOperator();
 		const auto &children = memo.GetChildGroups(expression);
@@ -3262,7 +3269,7 @@ struct NativePhysicalCandidateProvider::State {
 		default:
 			throw InternalException("Unregistered native physical cost operation");
 		}
-		if (version != memo.GetVersion()) {
+		if (version != GetMemoVersion()) {
 			throw InternalException("Memo changed during native physical candidate registration");
 		}
 		result.implementation =
@@ -3762,7 +3769,7 @@ const NativePhysicalCandidateRecipe &NativePhysicalCandidateProvider::GetRecipe(
 	state->GetVersion();
 	state->statistics.GetVersion();
 	auto &recipe = *state->recipes[implementation.index];
-	if (recipe.memo_version != state->memo.GetVersion()) {
+	if (recipe.memo_version != state->memo.GetVersion() || recipe.memo_revision != state->memo.GetRevision()) {
 		throw InternalException("Stale native physical recipe");
 	}
 	return recipe;

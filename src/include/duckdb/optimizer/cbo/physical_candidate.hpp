@@ -32,6 +32,7 @@ struct NativePhysicalCandidateRecipe {
 	shared_ptr<const TableScanPlan> scan_program;
 	shared_ptr<const NativeTableInOutInputPlan> table_in_out_program;
 	shared_ptr<const NativeLimitedDistinctPlan> limited_distinct_program;
+	idx_t memo_revision = 0;
 };
 
 //! Query-local fixed native implementations. Registration never constructs a physical operator.

@@ -40,6 +40,7 @@
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/execution/window_plan.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/function/partition_stats.hpp"
@@ -8006,5 +8007,78 @@ TEST_CASE("Native function metadata validates explicit layouts before invoking c
 	CHECK(state->callbacks == 1);
 	CHECK(root->children.empty());
 	con.context->GetContext().GetRegisteredState().Remove("cbo-function-metadata-budget");
+	con.Rollback();
+}
+
+TEST_CASE("CBO native recipes reject rolled back expressions at equal Memo versions",
+          "[cbo][cbo_physical_candidates][cbo_physical_revision_identity]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto constant = [](idx_t table, int32_t value, unique_ptr<LogicalOperator> child) {
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(value)));
+		auto result = make_uniq<LogicalProjection>(TableIndex(table), std::move(expressions));
+		result->children.push_back(std::move(child));
+		result->ResolveOperatorTypes();
+		return result;
+	};
+	auto input = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto stable = memo.InsertLogicalPlan(constant(10, 42, memo.CopyRepresentativePlan(input)));
+	auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+	filter->children.push_back(memo.CopyRepresentativePlan(stable));
+	filter->ResolveOperatorTypes();
+	auto target = memo.InsertLogicalPlan(std::move(filter));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	NativeCandidatePlan provisional;
+	auto first = provisional.AddExpression(
+	    NativeOperatorSnapshot::CaptureOperator(constant(20, 7, memo.CopyRepresentativePlan(input))).snapshot,
+	    {NativeCandidateInput::ExistingGroup(input)});
+	auto second = provisional.AddExpression(
+	    NativeOperatorSnapshot::CaptureOperator(constant(21, 42, constant(20, 7, memo.CopyRepresentativePlan(input))))
+	        .snapshot,
+	    {NativeCandidateInput::NewExpression(first)});
+	provisional.AddExpression(
+	    NativeOperatorSnapshot::CaptureOperator(
+	        constant(22, 42, constant(21, 42, constant(20, 7, memo.CopyRepresentativePlan(input)))))
+	        .snapshot,
+	    {NativeCandidateInput::NewExpression(second)});
+	idx_t permits = 0;
+	idx_t observed_version = DConstants::INVALID_INDEX;
+	idx_t observed_revision = DConstants::INVALID_INDEX;
+	idx_t provider_version = DConstants::INVALID_INDEX;
+	optional<SearchCandidate> retained;
+	GroupExpressionId expression;
+	auto permit = [&]() {
+		if (++permits < 3) {
+			return true;
+		}
+		observed_version = memo.GetVersion();
+		observed_revision = memo.GetRevision();
+		auto group = GroupId(memo.GetGroupCount() - 1);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(group, budget);
+		retained = provider.GetSeedCandidate(group, required, {}, budget);
+		REQUIRE(retained);
+		expression = provider.GetRecipe(retained->implementation).expression;
+		REQUIRE(expression.index < memo.GetExpressionCount());
+		provider_version = provider.GetVersion();
+		return false;
+	};
+	REQUIRE_FALSE(memo.InsertEquivalentPlan(target, std::move(provisional), {}, permit));
+	REQUIRE(permits == 3);
+	NativeCandidatePlan committed;
+	committed.AddExpression(
+	    NativeOperatorSnapshot::CaptureOperator(constant(23, 42, memo.CopyRepresentativePlan(stable))).snapshot,
+	    {NativeCandidateInput::ExistingGroup(stable)});
+	REQUIRE(memo.InsertEquivalentPlan(target, std::move(committed)));
+	REQUIRE(memo.GetVersion() == observed_version);
+	REQUIRE(memo.GetRevision() != observed_revision);
+	REQUIRE(expression.index >= memo.GetExpressionCount());
+	CHECK(provider.GetVersion() != provider_version);
+	CHECK_THROWS_WITH(provider.GetRecipe(retained->implementation), Catch::Contains("Stale"));
 	con.Rollback();
 }
