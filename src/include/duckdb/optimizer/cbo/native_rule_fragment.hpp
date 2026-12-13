@@ -13,13 +13,15 @@ public:
 	using ExtractNodeCallback =
 	    std::function<void(const MemoBinding &, unique_ptr<LogicalOperator> &, const vector<idx_t> &)>;
 	using ExtractLayoutCallback = std::function<void(const LogicalOperator &)>;
+	using CopyNodeObserver = std::function<void(const MemoBinding &, const LogicalOperator &)>;
 	NativeRuleFragment(const NativeRuleFragment &) = delete;
 	NativeRuleFragment &operator=(const NativeRuleFragment &) = delete;
 	NativeRuleFragment(NativeRuleFragment &&) = default;
 	static optional<NativeRuleFragment> CopyBinding(const Memo &memo, const MemoBinding &binding, SearchBudget &budget,
 	                                                Binder &binder, idx_t maximum_nodes = 64, idx_t maximum_depth = 64,
 	                                                bool rewrite_scans = false, ExtractNodeCallback on_copy = {},
-	                                                bool preserve_partition_estimates = false);
+	                                                bool preserve_partition_estimates = false,
+	                                                const CopyNodeObserver &observe_copy = {});
 	//! Extract a complete fixed logical selection as mandatory work after search.
 	static unique_ptr<LogicalOperator> ExtractLogicalPlan(const Memo &memo, GroupId root,
 	                                                      const std::function<GroupExpressionId(GroupId)> &select,
@@ -52,7 +54,8 @@ private:
 	                   bool mandatory = false);
 	void CheckCurrent() const;
 	void ConsumeWork();
-	CopiedNode CopyNode(const MemoBinding &binding, idx_t depth, idx_t &nodes);
+	CopiedNode CopyNode(const MemoBinding &binding, idx_t depth, idx_t &nodes,
+	                    const CopyNodeObserver &observe_copy = {});
 	NativeCandidateInput CaptureNode(unique_ptr<LogicalOperator> node, NativeCandidatePlan &candidate, idx_t depth,
 	                                 idx_t &nodes, unordered_map<TableIndex, vector<LogicalType>> &generated_ctes);
 
@@ -61,6 +64,7 @@ private:
 	SearchBudget &budget;
 	Binder &binder;
 	idx_t version;
+	idx_t revision;
 	idx_t maximum_nodes;
 	idx_t maximum_depth;
 	bool mandatory;

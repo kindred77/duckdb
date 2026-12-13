@@ -141,8 +141,8 @@ bool OwnsFragmentOutputs(LogicalOperatorType type) {
 
 NativeRuleFragment::NativeRuleFragment(const Memo &memo_p, SearchBudget &budget_p, Binder &binder_p,
                                        idx_t maximum_nodes_p, idx_t maximum_depth_p, bool mandatory_p)
-    : memo(memo_p), budget(budget_p), binder(binder_p), version(memo.GetVersion()), maximum_nodes(maximum_nodes_p),
-      maximum_depth(maximum_depth_p), mandatory(mandatory_p) {
+    : memo(memo_p), budget(budget_p), binder(binder_p), version(memo.GetVersion()), revision(memo.GetRevision()),
+      maximum_nodes(maximum_nodes_p), maximum_depth(maximum_depth_p), mandatory(mandatory_p) {
 	if (!maximum_nodes || !maximum_depth || maximum_nodes > 100000 || maximum_depth > 1000) {
 		throw InvalidInputException("Native rule fragment limits are outside supported bounds");
 	}
@@ -150,7 +150,7 @@ NativeRuleFragment::NativeRuleFragment(const Memo &memo_p, SearchBudget &budget_
 
 void NativeRuleFragment::CheckCurrent() const {
 	budget.CheckInterrupt();
-	if (memo.GetVersion() != version) {
+	if (memo.GetVersion() != version || memo.GetRevision() != revision) {
 		throw InternalException("stale native rule fragment");
 	}
 }
@@ -170,7 +170,8 @@ optional<NativeRuleFragment> NativeRuleFragment::CopyBinding(const Memo &memo, c
                                                              SearchBudget &budget, Binder &binder, idx_t maximum_nodes,
                                                              idx_t maximum_depth, bool rewrite_scans,
                                                              ExtractNodeCallback on_copy,
-                                                             bool preserve_partition_estimates) {
+                                                             bool preserve_partition_estimates,
+                                                             const CopyNodeObserver &observe_copy) {
 	NativeRuleFragment result(memo, budget, binder, maximum_nodes, maximum_depth);
 	result.rewrite_scans = rewrite_scans;
 	result.preserve_partition_estimates = preserve_partition_estimates;
@@ -180,7 +181,7 @@ optional<NativeRuleFragment> NativeRuleFragment::CopyBinding(const Memo &memo, c
 	result.on_extract = std::move(on_copy);
 	try {
 		idx_t nodes = 0;
-		auto copied = result.CopyNode(binding, 0, nodes);
+		auto copied = result.CopyNode(binding, 0, nodes, observe_copy);
 		auto actual = copied.plan->GetColumnBindings();
 		result.output_mapping.resize(actual.size());
 		for (idx_t i = 0; i < copied.output_positions.size(); i++) {
@@ -266,7 +267,8 @@ unique_ptr<LogicalOperator> NativeRuleFragment::ExtractLogicalPlan(const Memo &m
 	return std::move(projection);
 }
 
-NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &binding, idx_t depth, idx_t &nodes) {
+NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &binding, idx_t depth, idx_t &nodes,
+                                                            const CopyNodeObserver &observe_copy) {
 	ConsumeWork();
 	if (depth >= maximum_depth || ++nodes > maximum_nodes) {
 		throw InvalidInputException("Native rule fragment node limit or depth limit exceeded");
@@ -359,7 +361,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 				throw InternalException("Native fragment has ambiguous CTE producer identity");
 			}
 		}
-		auto child = CopyNode(binding.children[i], depth + 1, nodes);
+		auto child = CopyNode(binding.children[i], depth + 1, nodes, observe_copy);
 		if (original_cte.IsValid() && i == 1) {
 			cte_instances.erase(original_cte);
 		}
@@ -531,6 +533,10 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 				throw InternalException("Native extraction callback changed output types");
 			}
 		}
+	}
+	if (observe_copy) {
+		observe_copy(binding, *node);
+		CheckCurrent();
 	}
 	if (preserve_partition_estimates) {
 		auto estimate = memo.GetPartitionEstimate(binding.expression);

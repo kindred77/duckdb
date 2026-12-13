@@ -6712,3 +6712,87 @@ TEST_CASE("CBO Memo property reads borrow frozen operators without copying unrel
 	CHECK(copies == 0);
 	con.Rollback();
 }
+
+TEST_CASE("CBO filter rewrite comparison borrows unchanged scalar bindings", "[cbo][cbo_filter_locality]") {
+	const bool rewrite = GENERATE(false, true);
+	CAPTURE(rewrite);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE filter_observation(k INTEGER); "
+	                          "INSERT INTO filter_observation VALUES (1),(8),(9),(NULL)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(string("SELECT k+1 AS value FROM filter_observation") + (rewrite ? " WHERE k>=8" : ""));
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	auto &expression = planner.plan->expressions[0]->Cast<BoundFunctionExpression>();
+	idx_t copies = 0;
+	expression.BindInfoMutable() = make_uniq<PropertyReadCopyObserver>(copies);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto head = memo.GetRepresentativeExpressionId(root);
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleRegistry registry;
+	RegisterNativeFilterRules(registry);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	copies = 0;
+	REQUIRE(rules.ApplyRule(head, RuleId(0)) == NativeRuleResult::COMPLETED);
+	CHECK(copies == (rewrite ? 5 : 1));
+	REQUIRE(rules.GetCandidateRecords().size() == idx_t(rewrite));
+	if (rewrite) {
+		auto candidate = rules.GetCandidateRecords()[0].insertion.expression;
+		auto scan = memo.GetRepresentativeExpressionId(memo.GetChildGroups(candidate)[0]);
+		CHECK(memo.GetOperatorSnapshot(scan).GetOperator().Cast<LogicalGet>().table_filters.HasFilters());
+		auto plan = memo.ExtractLogicalPlan(candidate, *planner.binder, budget);
+		REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+		auto rows = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+		REQUIRE_NO_FAIL(*rows);
+		CHECK(CHECK_COLUMN(rows, 0, {9, 10}));
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO filter rewrite comparison retains remapped scalar coordinates", "[cbo][cbo_filter_locality]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE filter_rebind(k INTEGER, v INTEGER); "
+	                          "INSERT INTO filter_rebind VALUES (1,10),(8,20),(NULL,30)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT p.v+1 FROM (SELECT k,v FROM filter_rebind) p");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	REQUIRE(planner.plan->children[0]->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	auto &expression = planner.plan->expressions[0]->Cast<BoundFunctionExpression>();
+	idx_t copies = 0;
+	expression.BindInfoMutable() = make_uniq<PropertyReadCopyObserver>(copies);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto head = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(head)[0];
+	auto projection = memo.GetRepresentativeExpressionId(child);
+	auto reordered = memo.GetOperatorSnapshot(projection).CopyOperatorWithoutChildren();
+	reordered->Cast<LogicalProjection>().table_index = planner.binder->GenerateTableIndex();
+	std::swap(reordered->expressions[0], reordered->expressions[1]);
+	auto inputs = memo.GetChildGroups(projection);
+	reordered->children.push_back(memo.CopyRepresentativePlan(inputs[0]));
+	reordered->ResolveOperatorTypes();
+	memo.InsertEquivalentExpression(child, NativeOperatorSnapshot::CaptureOperator(std::move(reordered)).snapshot,
+	                                inputs, {1, 0});
+	REQUIRE(memo.GetLogicalGroupExpressions(child).size() == 2);
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleRegistry registry;
+	RegisterNativeFilterRules(registry);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	copies = 0;
+	REQUIRE(rules.ApplyRule(head, RuleId(0)) == NativeRuleResult::COMPLETED);
+	CHECK(std::count_if(rules.GetRuleTriggers().begin(), rules.GetRuleTriggers().end(),
+	                    [](const NativeRuleTrigger &trigger) { return trigger.legal; }) == 2);
+	CHECK(copies == 3);
+	CHECK(rules.GetCandidateRecords().empty());
+	con.Rollback();
+}
