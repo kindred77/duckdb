@@ -175,6 +175,16 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	}
 	ValidateCostNumber(input.fixed_memory_bytes);
 	ValidateCostNumber(input.extra_cpu_work);
+	if (input.ungrouped_aggregate_work) {
+		if (input.operation != CostOperation::HASH_AGGREGATE) {
+			throw InvalidInputException("Invalid CBO ungrouped aggregate state work");
+		}
+		auto &work = *input.ungrouped_aggregate_work;
+		ValidateCostNumber(work.update_rows);
+		ValidateCostNumber(work.state_pointer_writes);
+		ValidateCostNumber(work.combine_states);
+		ValidateCostNumber(work.finalize_states);
+	}
 	ValidateCostNumber(input.consumed_rows);
 	ValidateCostNumber(input.executions);
 	if (input.can_spill_while_scanning && !input.can_spill) {
@@ -509,6 +519,13 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			cpu = AddCost(cpu, slots);
 		}
 		startup_cpu = AddCost(AddCost(consumed, input.extra_cpu_work), perfect ? slots : 0);
+		if (input.ungrouped_aggregate_work) {
+			auto &work = *input.ungrouped_aggregate_work;
+			const auto state_cpu = AddCost(AddCost(work.update_rows, work.state_pointer_writes),
+			                               AddCost(work.combine_states, work.finalize_states));
+			cpu = AddCost(cpu, state_cpu);
+			startup_cpu = AddCost(startup_cpu, state_cpu);
+		}
 		startup_bytes = read_bytes;
 		child_startup = result.child_cost;
 		memory = input.aggregate_memory_bytes ? MaxValue(memory, *input.aggregate_memory_bytes)

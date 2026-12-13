@@ -13,6 +13,8 @@
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/execution/window_plan.hpp"
+#include "duckdb/execution/aggregate_plan.hpp"
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "test_exception_matcher.hpp"
@@ -2945,4 +2947,75 @@ TEST_CASE("CBO aggregate work follows shared native argument projections",
 	}
 	CHECK(expression_work[1] < expression_work[0]);
 	con.Rollback();
+}
+
+TEST_CASE("CBO scalar aggregate work distinguishes native state dispatch paths",
+          "[cbo][cbo_plan_selection][cbo_ungrouped_state_work]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cs_state_work(k INTEGER); "
+	                          "INSERT INTO cs_state_work VALUES (1), (NULL), (3)"));
+	const string sql = "SELECT count(k) FROM cs_state_work";
+	double cpu_work[2];
+	for (const bool clustered : {false, true}) {
+		CAPTURE(clustered);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		con.BeginTransaction();
+		Memo memo;
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto &aggregate_node = *planner.plan->children[0];
+		REQUIRE(aggregate_node.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
+		REQUIRE(aggregate_node.expressions.size() == 1);
+		auto &aggregate = aggregate_node.expressions[0]->Cast<BoundAggregateExpression>();
+		REQUIRE(aggregate.Function().HasStateClusterUpdateCallback());
+		aggregate.FunctionMutable().SetStatisticsCallback(nullptr);
+		if (!clustered) {
+			aggregate.FunctionMutable().SetStateClusterUpdateCallback(nullptr);
+		}
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		SearchBudget budget(*con.context, 10000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		SearchEngine engine(memo, statistics, budget, provider);
+		auto result = engine.Optimize(root, required);
+		REQUIRE(result.best);
+		auto selected_aggregate = result.best;
+		while (provider.GetRecipe(selected_aggregate->implementation).implementation !=
+		       NativePhysicalImplementation::UNGROUPED_AGGREGATE) {
+			REQUIRE(selected_aggregate->children.size() == 1);
+			selected_aggregate = selected_aggregate->children[0];
+		}
+		REQUIRE(selected_aggregate->input.inputs[0].local_rows == 3);
+		auto &recipe = provider.GetRecipe(selected_aggregate->implementation);
+		REQUIRE(recipe.aggregate_program);
+		auto functions = recipe.aggregate_program->Copy();
+		REQUIRE(functions[0]->Cast<BoundAggregateExpression>().Function().HasStateClusterUpdateCallback() == clustered);
+		REQUIRE(selected_aggregate->input.ungrouped_aggregate_work);
+		auto &state_work = *selected_aggregate->input.ungrouped_aggregate_work;
+		CHECK(state_work.update_rows == 3);
+		CHECK(state_work.state_pointer_writes == (clustered ? 0 : 3));
+		CHECK(state_work.combine_states == 1);
+		CHECK(state_work.finalize_states == 1);
+		cpu_work[clustered] = selected_aggregate->cost.cpu_work;
+
+		auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan =
+		    NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+		owner.names = planner.names;
+		owner.types = planner.types;
+		owner.properties = planner.properties;
+		con.Commit();
+		auto returned = prepared->Execute();
+		REQUIRE_NO_FAIL(*returned);
+		REQUIRE(returned->Collection().Count() == 1);
+		CHECK(returned->Collection().GetValue(0, 0) == Value::BIGINT(2));
+	}
+	CHECK(cpu_work[0] - cpu_work[1] == 3);
 }
