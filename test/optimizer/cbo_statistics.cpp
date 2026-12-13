@@ -34,6 +34,7 @@
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/list_stats.hpp"
@@ -550,6 +551,91 @@ TEST_CASE("CBO missing statistics remain unknown with a native fallback estimate
 	REQUIRE(result.GetEstimatedRows() == 1);
 	con.Interrupt();
 	REQUIRE_THROWS_WITH(provider.GetGroupStatistics(root), Catch::Contains("Interrupted!"));
+	con.Rollback();
+}
+
+TEST_CASE("CBO scan snapshots reuse the acquired source column statistics", "[cbo][cbo_statistics][cbo_scan_stats]") {
+	const auto extended = GENERATE(false, true);
+	const auto filtered = GENERATE(false, true);
+	CAPTURE(extended, filtered);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto calls = make_shared_ptr<idx_t>(0);
+	auto scan = StatisticsScan(calls, false, LogicalType::INTEGER, filtered ? 2 : 1);
+	using Callback = unique_ptr<BaseStatistics> (*)(const FunctionData &, column_t);
+	static const Callback acquire = [](const FunctionData &data, column_t column) {
+		auto count = ++*data.Cast<StatisticsBindData>().metadata_calls;
+		auto metadata = NumericStats::CreateUnknown(LogicalType::INTEGER);
+		NumericStats::SetMin(metadata, Value::INTEGER(0));
+		NumericStats::SetMax(metadata, Value::INTEGER(int32_t(10 * (count + column))));
+		return make_uniq<BaseStatistics>(std::move(metadata));
+	};
+	if (extended) {
+		scan->function.statistics_extended = [](ClientContext &, TableFunctionGetStatisticsInput &input) {
+			return acquire(*input.bind_data, input.column_index.GetPrimaryIndex());
+		};
+	} else {
+		scan->function.statistics = [](ClientContext &, const FunctionData *data, column_t column) {
+			return acquire(*data, column);
+		};
+	}
+	if (filtered) {
+		scan->projection_ids = {ProjectionIndex(0)};
+		for (idx_t column = 0; column < 2; column++) {
+			scan->table_filters.PushFilter(
+			    ProjectionIndex(column),
+			    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_LESSTHAN, Value::INTEGER(5)));
+		}
+		scan->ResolveOperatorTypes();
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(scan));
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto result = provider.GetGroupStatistics(root);
+	REQUIRE(result.columns.size() == 1);
+	REQUIRE(result.relation.columns[0].base_stats);
+	REQUIRE(result.relation.columns[0].value_bounds);
+	CHECK(NumericStats::Max(*result.relation.columns[0].base_stats) == Value::INTEGER(10));
+	CHECK(NumericStats::Max(*result.relation.columns[0].value_bounds) == Value::INTEGER(10));
+	REQUIRE(result.columns[0].statistics);
+	CHECK(NumericStats::Max(*result.columns[0].statistics) == Value::INTEGER(10));
+	CHECK(*calls == (filtered ? 2 : 1));
+	con.Rollback();
+}
+
+TEST_CASE("CBO scan snapshots preserve absent and mismatched source statistics",
+          "[cbo][cbo_statistics][cbo_scan_stats]") {
+	const auto mismatched = GENERATE(false, true);
+	CAPTURE(mismatched);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto calls = make_shared_ptr<idx_t>(0);
+	auto scan = StatisticsScan(calls, false);
+	if (mismatched) {
+		scan->function.statistics = [](ClientContext &, const FunctionData *data, column_t) {
+			++*data->Cast<StatisticsBindData>().metadata_calls;
+			return make_uniq<BaseStatistics>(NumericStats::CreateUnknown(LogicalType::BIGINT));
+		};
+	} else {
+		scan->function.statistics = [](ClientContext &, const FunctionData *data,
+		                               column_t) -> unique_ptr<BaseStatistics> {
+			++*data->Cast<StatisticsBindData>().metadata_calls;
+			return nullptr;
+		};
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(scan));
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto result = provider.GetGroupStatistics(root);
+	REQUIRE(result.columns.size() == 1);
+	CHECK(result.columns[0].type == LogicalType::INTEGER);
+	CHECK_FALSE(result.columns[0].statistics);
+	CHECK_FALSE(result.relation.columns[0].base_stats);
+	CHECK(*calls == 1);
 	con.Rollback();
 }
 

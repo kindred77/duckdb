@@ -1675,40 +1675,28 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		budget.RecordMandatoryWork();
 		NativeColumnStatistics column;
 		column.type = snapshot.GetOperator().types[i];
-		auto &domain = result.relation.columns[i].current_domain;
+		auto &relation_column = result.relation.columns[i];
+		auto &domain = relation_column.current_domain;
 		if (domain.source != DistinctCountSource::CARDINALITY) {
 			column.distinct_count = domain.distinct_count.GetIndex();
 		}
 		optional<ColumnBinding> input_binding;
-		if (node->type == LogicalOperatorType::LOGICAL_GET &&
-		    result.relation.columns[i].binding.table_index == node->Cast<LogicalGet>().table_index) {
-			auto &get = node->Cast<LogicalGet>();
-			auto &column_id = get.GetColumnIndex(result.relation.columns[i].binding);
-			unique_ptr<BaseStatistics> metadata;
-			if (get.bind_data && get.function.statistics_extended) {
-				TableFunctionGetStatisticsInput input(get.bind_data.get(), column_id);
-				metadata = get.function.statistics_extended(context, input);
-			} else if (get.bind_data && get.function.statistics) {
-				metadata = get.function.statistics(context, get.bind_data.get(), column_id.GetPrimaryIndex());
-			}
-			if (metadata && metadata->GetType().EqualsIncludingCollation(column.type)) {
-				column.statistics = make_shared_ptr<BaseStatistics>(std::move(*metadata));
-			}
-		} else if (node->type == LogicalOperatorType::LOGICAL_PROJECTION &&
-		           node->expressions[i]->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+		const bool own_scan_column = node->type == LogicalOperatorType::LOGICAL_GET &&
+		                             relation_column.binding.table_index == node->Cast<LogicalGet>().table_index;
+		if (node->type == LogicalOperatorType::LOGICAL_PROJECTION &&
+		    node->expressions[i]->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
 			column.statistics = make_shared_ptr<BaseStatistics>(
 			    BaseStatistics::FromConstant(node->expressions[i]->Cast<BoundConstantExpression>().GetValue()));
 		} else if (i < group_metadata.size()) {
 			column.statistics = group_metadata[i];
-		} else if ((node->type == LogicalOperatorType::LOGICAL_PROJECTION ||
+		} else if ((own_scan_column || node->type == LogicalOperatorType::LOGICAL_PROJECTION ||
 		            node->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) &&
-		           result.relation.columns[i].base_stats &&
-		           result.relation.columns[i].base_stats->GetType().EqualsIncludingCollation(column.type)) {
-			column.statistics = make_shared_ptr<BaseStatistics>(result.relation.columns[i].base_stats->Copy());
+		           relation_column.base_stats &&
+		           relation_column.base_stats->GetType().EqualsIncludingCollation(column.type)) {
+			column.statistics = make_shared_ptr<BaseStatistics>(relation_column.base_stats->Copy());
 		}
-		if (node->type == LogicalOperatorType::LOGICAL_GET &&
-		    result.relation.columns[i].binding.table_index != node->Cast<LogicalGet>().table_index) {
-			input_binding = result.relation.columns[i].binding;
+		if (node->type == LogicalOperatorType::LOGICAL_GET && !own_scan_column) {
+			input_binding = relation_column.binding;
 		} else if (node->type == LogicalOperatorType::LOGICAL_PROJECTION) {
 			auto &expression = *node->expressions[i];
 			if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
