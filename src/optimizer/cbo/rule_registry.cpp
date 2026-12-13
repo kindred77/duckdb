@@ -237,8 +237,11 @@ bool NativeRuleSearch::NormalizeGeneratedBindings() {
 	return true;
 }
 
-bool NativeRuleSearch::BuildBindingKey(const MemoBinding &binding, vector<idx_t> &key,
-                                       optional_ptr<vector<GroupId>> opaque_inputs) {
+bool NativeRuleSearch::BuildBindingKey(const MemoBinding &binding, NativeRuleDependency dependency, vector<idx_t> &key,
+                                       vector<GroupId> &inputs) {
+	const bool reads_statistics = dependency == NativeRuleDependency::BINDING_STATISTICS;
+	const bool reads_filter_properties = dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES;
+	// Visit right children first to collect dependency inputs in their existing read order.
 	vector<reference<const MemoBinding>> pending {binding};
 	while (!pending.empty()) {
 		auto &current = pending.back().get();
@@ -246,39 +249,29 @@ bool NativeRuleSearch::BuildBindingKey(const MemoBinding &binding, vector<idx_t>
 		if (!AppendBindingNode(current.group, current.expression, current.children.size(), key)) {
 			return false;
 		}
-		if (opaque_inputs && !current.expression.IsValid()) {
-			D_ASSERT(current.children.empty());
-			opaque_inputs->push_back(current.group);
+		if (reads_statistics || (reads_filter_properties && !current.expression.IsValid())) {
+			inputs.push_back(current.group);
 		}
-		for (idx_t i = current.children.size(); i > 0; i--) {
-			pending.push_back(current.children[i - 1]);
+		for (auto &child : current.children) {
+			pending.push_back(child);
 		}
 	}
 	return true;
 }
 
-bool NativeRuleSearch::ReadStatisticsDependencies(const MemoBinding &binding, BindingHistory &history,
+bool NativeRuleSearch::ReadStatisticsDependencies(const vector<GroupId> &inputs, BindingHistory &history,
                                                   optional_ptr<ApplicationCheckpoint> checkpoint) {
 	auto &statistics = GetStatistics();
 	statistics.GetVersion();
-	vector<reference<const MemoBinding>> pending {binding};
-	while (!pending.empty()) {
-		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-			return false;
-		}
-		const auto &node = pending.back().get();
-		pending.pop_back();
-		auto dependencies = statistics.GetDependencies(node.group);
+	for (auto input : inputs) {
+		auto dependencies = statistics.GetDependencies(input);
 		if (!dependencies) {
 			return false;
 		}
 		if (checkpoint) {
-			checkpoint->statistics.emplace(node.group.index, dependencies);
+			checkpoint->statistics.emplace(input.index, dependencies);
 		}
 		history.statistics.push_back(std::move(dependencies));
-		for (auto &child : node.children) {
-			pending.push_back(child);
-		}
 	}
 	return true;
 }
@@ -295,9 +288,8 @@ bool NativeRuleSearch::BuildFilterPropertiesKey(const MemoBinding &binding, cons
 		}
 		return filter_properties->AppendDependencyKey(input, key);
 	};
-	// The structural key visits left children first. Preserve the property key's right-to-left leaf order.
-	for (auto input = opaque_inputs.rbegin(); input != opaque_inputs.rend(); ++input) {
-		if (!append_input(*input)) {
+	for (auto input : opaque_inputs) {
+		if (!append_input(input)) {
 			return false;
 		}
 	}
@@ -565,25 +557,22 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	}
 	{
 		SearchBudget::WorkScope work(budget, work_limit);
-		vector<GroupId> opaque_filter_inputs;
-		const auto reads_filter_properties = rule.dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES;
+		vector<GroupId> dependency_inputs;
 		auto apply_binding = [&](const MemoBinding &binding) {
 			BindingHistory binding_key;
 			binding_key.key.push_back(rule_id.index);
 			if (once) {
-				opaque_filter_inputs.clear();
+				dependency_inputs.clear();
 				if (!NormalizeGeneratedBindings() ||
-				    !BuildBindingKey(binding, binding_key.key,
-				                     reads_filter_properties ? optional_ptr<vector<GroupId>>(opaque_filter_inputs)
-				                                             : nullptr)) {
+				    !BuildBindingKey(binding, rule.dependency, binding_key.key, dependency_inputs)) {
 					return false;
 				}
 				if (rule.dependency == NativeRuleDependency::BINDING_STATISTICS &&
-				    !ReadStatisticsDependencies(binding, binding_key, application_reads)) {
+				    !ReadStatisticsDependencies(dependency_inputs, binding_key, application_reads)) {
 					return false;
 				}
-				if (reads_filter_properties && !BuildFilterPropertiesKey(binding, rule, opaque_filter_inputs,
-				                                                         binding_key.key, application_reads)) {
+				if (rule.dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES &&
+				    !BuildFilterPropertiesKey(binding, rule, dependency_inputs, binding_key.key, application_reads)) {
 					return false;
 				}
 				if (generated_bindings.find(binding_key) != generated_bindings.end()) {

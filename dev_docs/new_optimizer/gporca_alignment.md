@@ -120,6 +120,8 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 [结构绑定键复用不透明子组依赖](gporca_alignment_a6_binding_filter_dependencies.md)在构造绑定身份时收集过滤性质的叶子输入。两侧叶子的新增等价表达式均能使已收尾的规则重开。完整诊断减少 2392 个上下文工作单位，九项对照一致。
 
+[统计依赖复用结构绑定遍历](gporca_alignment_a6_binding_statistics_dependencies.md)从同一次绑定遍历收集统计依赖输入，保留原有的子组读取顺序和完成记录。完整诊断少 161 个上下文工作单位，九项对照一致。
+
 [普通 CTE 请求中的自适应与固定物化候选](gporca_alignment_a6_cte_policy_alternatives.md)已分别登记、定价并固定执行两种策略。57 项定向检查通过，完整 CBO 为 814 通过、1 个原预算失败、0 跳过。四种自适应运行形态的固定重放已覆盖缓冲路径，模式分价与实际峰值继续待验。
 
 [分组哈希聚合的首批状态终结成本](gporca_alignment_a6_grouped_aggregate_startup.md)按原生输出向量拆分启动和总终结工作。58 项定向检查通过，完整 CBO 为 815 通过、1 个原预算失败、0 跳过。AVG 固定候选及原根搜索诊断对照一致。

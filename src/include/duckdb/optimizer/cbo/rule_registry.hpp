@@ -173,8 +173,9 @@ private:
 	};
 	bool AppendBindingNode(GroupId group, GroupExpressionId expression, idx_t arity, vector<idx_t> &key);
 	bool NormalizeGeneratedBindings();
-	bool BuildBindingKey(const MemoBinding &binding, vector<idx_t> &key, optional_ptr<vector<GroupId>> opaque_inputs);
-	bool ReadStatisticsDependencies(const MemoBinding &binding, BindingHistory &history,
+	bool BuildBindingKey(const MemoBinding &binding, NativeRuleDependency dependency, vector<idx_t> &key,
+	                     vector<GroupId> &inputs);
+	bool ReadStatisticsDependencies(const vector<GroupId> &inputs, BindingHistory &history,
 	                                optional_ptr<ApplicationCheckpoint> checkpoint = nullptr);
 	bool BuildFilterPropertiesKey(const MemoBinding &binding, const NativeRuleDefinition &rule,
 	                              const vector<GroupId> &opaque_inputs, vector<idx_t> &key,
