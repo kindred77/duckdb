@@ -128,6 +128,8 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 [调度前复用已完成的子组探索](gporca_alignment_a6_explored_child_admission.md)让父任务直接读取仍有效的孩子完成状态。完整诊断减少 8190 个可选工作单位，两种原预算运行已走完物理实现并进入表达式优化。
 
+[冻结算子持有孩子统计列依赖](gporca_alignment_a6_frozen_child_statistics_layout.md)让多个物理候选和优化请求共用标量读取及输出透传的列依赖。完整诊断减少 7092 个生成工作单位，九项对照一致；两种原预算运行均完成 48 个表达式优化任务。
+
 [普通 CTE 请求中的自适应与固定物化候选](gporca_alignment_a6_cte_policy_alternatives.md)已分别登记、定价并固定执行两种策略。57 项定向检查通过，完整 CBO 为 814 通过、1 个原预算失败、0 跳过。四种自适应运行形态的固定重放已覆盖缓冲路径，模式分价与实际峰值继续待验。
 
 [分组哈希聚合的首批状态终结成本](gporca_alignment_a6_grouped_aggregate_startup.md)按原生输出向量拆分启动和总终结工作。58 项定向检查通过，完整 CBO 为 815 通过、1 个原预算失败、0 跳过。AVG 固定候选及原根搜索诊断对照一致。

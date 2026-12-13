@@ -304,6 +304,90 @@ GroupId FindCandidateJoin(const Memo &memo) {
 }
 } // namespace
 
+TEST_CASE("CBO physical requests reuse native child statistics dependencies",
+          "[cbo][cbo_physical_statistics_dependencies]") {
+	const bool alias = GENERATE(false, true);
+	CAPTURE(alias);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE stats_left(k INTEGER, a INTEGER, b INTEGER, c INTEGER); "
+	                          "CREATE TABLE stats_right(k INTEGER, a INTEGER, b INTEGER, c INTEGER);"));
+	con.BeginTransaction();
+	Memo memo;
+	BindCandidateQuery(con, memo, "SELECT * FROM stats_left l JOIN stats_right r ON l.k = r.k");
+	auto group = FindCandidateJoin(memo);
+	auto expression = memo.GetRepresentativeExpressionId(group);
+	const vector<idx_t> mapping {1, 0, 2, 3, 4, 5, 7, 6};
+	if (alias) {
+		const auto &snapshot = memo.GetOperatorSnapshot(expression);
+		auto reordered = snapshot.CopyOperatorWithoutChildren();
+		auto &join = reordered->Cast<LogicalComparisonJoin>();
+		join.left_projection_map = {ProjectionIndex(1), ProjectionIndex(0), ProjectionIndex(2), ProjectionIndex(3)};
+		join.right_projection_map = {ProjectionIndex(0), ProjectionIndex(1), ProjectionIndex(3), ProjectionIndex(2)};
+		for (idx_t child = 0; child < 2; child++) {
+			reordered->children.push_back(make_uniq<LogicalEmptyResult>(snapshot.GetChildOutputTypes()[child],
+			                                                            snapshot.GetChildOutputBindings()[child]));
+		}
+		reordered->ResolveOperatorTypes();
+		auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(reordered));
+		auto target = memo.InsertGroupExpression(std::move(captured.snapshot), memo.GetChildGroups(expression)).group;
+		memo.MergeGroups(target, group, mapping);
+		REQUIRE(memo.ResolveGroup(group) == target);
+		group = target;
+	}
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	auto templates = provider.GetImplementationTemplates(expression, budget);
+	REQUIRE(templates.complete);
+	REQUIRE_FALSE(templates.expressions.empty());
+	auto &entry = templates.expressions.front();
+	auto physical = memo.InsertPhysicalExpression(std::move(entry.physical), std::move(entry.children));
+	REQUIRE(physical);
+	OptimizationContextKey key;
+	key.group = group;
+	key.required.columns = provider.GetOutputColumns(group, budget);
+	REQUIRE(key.required.columns.size() == 8);
+	const auto &columns = key.required.columns;
+	idx_t visited = 0;
+	REQUIRE_THROWS_WITH(memo.GetOperatorSnapshot(expression).GetChildStatisticsColumns([&]() {
+		if (++visited == 2) {
+			throw InvalidInputException("Stop building child statistics dependencies");
+		}
+	}),
+	                    Catch::Contains("Stop building child statistics dependencies"));
+	auto prepare = [&]() {
+		auto batch = provider.PrepareCandidate(physical->expression, key.required, key.environment, budget);
+		REQUIRE(batch.complete);
+		REQUIRE(batch.candidates.size() == 1);
+		return std::move(batch.candidates.front());
+	};
+	const auto cold_start = budget.GetConsumedWork(SearchWork::GENERATE);
+	auto first = prepare();
+	const auto warm_start = budget.GetConsumedWork(SearchWork::GENERATE);
+	auto second = prepare();
+	const auto warm_work = budget.GetConsumedWork(SearchWork::GENERATE) - warm_start;
+	CHECK(warm_work + 8 <= warm_start - cold_start);
+	key.inputs.relational.statistics_columns = {columns[alias ? mapping[1] : 1]};
+	auto left = first.child_request(0, key, {});
+	auto right = first.child_request(1, key, {});
+	REQUIRE(left.inputs);
+	REQUIRE(right.inputs);
+	CHECK(left.inputs->relational.statistics_columns == vector<PropertyColumn> {columns[0], columns[1]});
+	CHECK(right.inputs->relational.statistics_columns == vector<PropertyColumn> {columns[0]});
+	key.inputs.relational.statistics_columns = {columns[alias ? mapping[6] : 6]};
+	left = second.child_request(0, key, {});
+	right = second.child_request(1, key, {});
+	REQUIRE(left.inputs);
+	REQUIRE(right.inputs);
+	CHECK(left.inputs->relational.statistics_columns == vector<PropertyColumn> {columns[0]});
+	CHECK(right.inputs->relational.statistics_columns == vector<PropertyColumn> {columns[0], columns[2]});
+	BindCandidateQuery(con, memo, "SELECT 'unrelated'::VARCHAR");
+	CHECK_THROWS_WITH(second.child_request(0, key, {}),
+	                  Catch::Contains("Stale or invalid native statistics child request"));
+	con.Rollback();
+}
+
 TEST_CASE("CBO output metadata reads only visit owned output columns", "[cbo][cbo_output_layout]") {
 	DuckDB db(nullptr);
 	Connection con(db);
