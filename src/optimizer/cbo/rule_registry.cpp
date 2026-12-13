@@ -127,6 +127,14 @@ idx_t NativeRuleSearch::BindingKeyHash::operator()(const vector<idx_t> &key) con
 	return hash;
 }
 
+idx_t NativeRuleSearch::BindingHistoryHash::operator()(const BindingHistory &history) const {
+	auto hash = BindingKeyHash()(history.key);
+	for (auto &statistics : history.statistics) {
+		hash = CombineHash(hash, statistics->GetIdentity());
+	}
+	return hash;
+}
+
 bool NativeRuleSearch::AppendBindingNode(GroupId group, GroupExpressionId expression, idx_t arity, vector<idx_t> &key) {
 	if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 		return false;
@@ -167,32 +175,35 @@ bool NativeRuleSearch::NormalizeGeneratedBindings() {
 	if (normalized_history_version == version) {
 		return true;
 	}
-	unordered_set<vector<idx_t>, BindingKeyHash> normalized;
+	unordered_set<BindingHistory, BindingHistoryHash> normalized;
 	for (auto &entry : generated_bindings) {
 		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 			return false;
 		}
-		vector<idx_t> key {entry.at(0)};
+		BindingHistory history;
+		history.key.push_back(entry.key.at(0));
+		auto &key = history.key;
+		const auto &values = entry.key;
 		idx_t offset = 1;
 		idx_t pending = 1;
 		bool stale = false;
 		while (pending) {
-			if (offset + 5 > entry.size() || entry[offset + 4] > entry.size() - pending) {
+			if (offset + 5 > values.size() || values[offset + 4] > values.size() - pending) {
 				throw InternalException("Invalid native binding history shape");
 			}
-			GroupId group(entry[offset]);
-			GroupExpressionId expression(entry[offset + 2]);
+			GroupId group(values[offset]);
+			GroupExpressionId expression(values[offset + 2]);
 			if (group.index >= memo.GetGroupCount() ||
-			    memo.GetLogicalMembersVersion(group).group_identity != entry[offset + 1] ||
+			    memo.GetLogicalMembersVersion(group).group_identity != values[offset + 1] ||
 			    (expression.IsValid() &&
 			     (expression.index >= memo.GetExpressionCount() ||
 			      memo.GetLogicalMembersVersion(memo.GetExpressionGroup(expression)).group_identity !=
-			          entry[offset + 3]))) {
+			          values[offset + 3]))) {
 				stale = true;
 				break;
 			}
-			pending = pending - 1 + entry[offset + 4];
-			if (!AppendBindingNode(group, expression, entry[offset + 4], key)) {
+			pending = pending - 1 + values[offset + 4];
+			if (!AppendBindingNode(group, expression, values[offset + 4], key)) {
 				return false;
 			}
 			offset += 5;
@@ -200,13 +211,26 @@ bool NativeRuleSearch::NormalizeGeneratedBindings() {
 		if (stale) {
 			continue;
 		}
-		for (; offset < entry.size(); offset++) {
+		for (; offset < values.size(); offset++) {
 			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 				return false;
 			}
-			key.push_back(entry[offset]);
+			key.push_back(values[offset]);
 		}
-		normalized.insert(std::move(key));
+		for (auto &dependencies : entry.statistics) {
+			auto live = GetStatistics().DependenciesAreLive(*dependencies);
+			if (!live) {
+				return false;
+			}
+			if (!*live) {
+				stale = true;
+				break;
+			}
+			history.statistics.push_back(dependencies);
+		}
+		if (!stale) {
+			normalized.insert(std::move(history));
+		}
 	}
 	generated_bindings.swap(normalized);
 	normalized_history_version = version;
@@ -228,59 +252,23 @@ bool NativeRuleSearch::BuildBindingKey(const MemoBinding &binding, vector<idx_t>
 	return true;
 }
 
-bool NativeRuleSearch::BuildStatisticsKey(const MemoBinding &binding, vector<idx_t> &key) {
+bool NativeRuleSearch::ReadStatisticsDependencies(const MemoBinding &binding, BindingHistory &history) {
 	auto &statistics = GetStatistics();
 	statistics.GetVersion();
-	vector<reference<const MemoBinding>> bindings {binding};
-	vector<GroupId> pending;
-	while (!bindings.empty()) {
-		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-			return false;
-		}
-		auto &node = bindings.back().get();
-		bindings.pop_back();
-		pending.push_back(node.group);
-		for (auto &child : node.children) {
-			bindings.push_back(child);
-		}
-	}
-	unordered_set<idx_t> visited;
+	vector<reference<const MemoBinding>> pending {binding};
 	while (!pending.empty()) {
 		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 			return false;
 		}
-		auto input = pending.back();
+		const auto &node = pending.back().get();
 		pending.pop_back();
-		auto group = memo.ResolveGroup(input);
-		key.push_back(input.index);
-		key.push_back(memo.GetLogicalMembersVersion(input).group_identity);
-		key.push_back(group.index);
-		key.push_back(memo.GetLogicalMembersVersion(group).group_identity);
-		if (!visited.insert(group.index).second) {
-			key.push_back(DConstants::INVALID_INDEX);
-			continue;
+		auto dependencies = statistics.GetDependencies(node.group);
+		if (!dependencies) {
+			return false;
 		}
-		auto expression = memo.GetRepresentativeExpressionId(group);
-		key.push_back(expression.index);
-		key.push_back(memo.GetLogicalMembersVersion(memo.GetExpressionGroup(expression)).group_identity);
-		auto slots = memo.GetOutputSlotMapping(input);
-		key.push_back(slots.size());
-		for (auto slot : slots) {
-			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-				return false;
-			}
-			key.push_back(slot);
-		}
-		auto &children = memo.GetChildGroups(expression);
-		key.push_back(children.size());
-		for (auto child : children) {
+		history.statistics.push_back(std::move(dependencies));
+		for (auto &child : node.children) {
 			pending.push_back(child);
-		}
-		const bool consumer =
-		    memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_CTE_REF;
-		key.push_back(consumer);
-		if (consumer) {
-			pending.push_back(statistics.GetCTEProducerGroup(expression));
 		}
 	}
 	return true;
@@ -501,7 +489,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 		return NativeRuleResult::BINDING_LIMIT;
 	}
 	vector<NativeCandidateEmitter::Candidate> staged;
-	vector<vector<idx_t>> completed_bindings;
+	vector<BindingHistory> completed_bindings;
 	const bool once = rule.dependency == NativeRuleDependency::BINDING_EXPRESSIONS ||
 	                  rule.dependency == NativeRuleDependency::BINDING_REGION ||
 	                  rule.dependency == NativeRuleDependency::BINDING_LAYOUTS ||
@@ -533,17 +521,18 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	{
 		SearchBudget::WorkScope work(budget, work_limit);
 		auto apply_binding = [&](const MemoBinding &binding) {
-			vector<idx_t> binding_key {rule_id.index};
+			BindingHistory binding_key;
+			binding_key.key.push_back(rule_id.index);
 			if (once) {
-				if (!NormalizeGeneratedBindings() || !BuildBindingKey(binding, binding_key)) {
+				if (!NormalizeGeneratedBindings() || !BuildBindingKey(binding, binding_key.key)) {
 					return false;
 				}
 				if (rule.dependency == NativeRuleDependency::BINDING_STATISTICS &&
-				    !BuildStatisticsKey(binding, binding_key)) {
+				    !ReadStatisticsDependencies(binding, binding_key)) {
 					return false;
 				}
 				if (rule.dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES &&
-				    !BuildFilterPropertiesKey(binding, rule, binding_key, application_reads)) {
+				    !BuildFilterPropertiesKey(binding, rule, binding_key.key, application_reads)) {
 					return false;
 				}
 				if (generated_bindings.find(binding_key) != generated_bindings.end()) {
