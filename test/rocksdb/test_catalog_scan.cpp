@@ -5644,7 +5644,11 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		}
 		std::weak_ptr<NativeResources> native;
 	};
-	constexpr idx_t rows = 524288 + 8192, batch_rows = 8192;
+	const auto capacity_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_CAPACITY_STEP");
+	REQUIRE((capacity_mode.empty() || capacity_mode == "1"));
+	const bool capacity_step = !capacity_mode.empty();
+	constexpr idx_t group_rows = 524288, batch_rows = 8192;
+	const idx_t rows = (capacity_step ? 4 : 1) * group_rows + batch_rows;
 	const auto tuning_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_BASELINE");
 	REQUIRE((tuning_mode.empty() || tuning_mode == "1" || tuning_mode == "default"));
 	const bool tuning = !tuning_mode.empty();
@@ -5660,6 +5664,7 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	REQUIRE((!cpu_windows || narrow_projection));
 	const bool concurrent_reads = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_CONCURRENT_READS").empty();
 	REQUIRE((!concurrent_reads || (default_threads && !cpu_windows)));
+	REQUIRE((!capacity_step || (default_threads && !cpu_windows && !concurrent_reads)));
 	optional_ptr<test_support::BaseWorkFileSystem> observed;
 	const auto native_path = tuning ? TestCreatePath("pipeline-native.duckdb") : string();
 	DBConfig config;
@@ -5695,8 +5700,8 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		return make_uniq<RocksCatalog>(attached, std::move(domain), attach.path);
 	};
 	StorageExtension::Register(DBConfig::GetConfig(*host.instance), "rocks_pipeline_test", extension);
-	Execute(writer, "ATTACH " + SQLString::ToString(TestCreatePath("rocks-pipeline-cost")) +
-	                    " AS pipeline (TYPE rocks_pipeline_test)");
+	const auto rocks_path = TestCreatePath("rocks-pipeline-cost");
+	Execute(writer, "ATTACH " + SQLString::ToString(rocks_path) + " AS pipeline (TYPE rocks_pipeline_test)");
 	Execute(writer, "CREATE TABLE pipeline.main.t(id BIGINT PRIMARY KEY, value VARCHAR)");
 	Execute(writer, "CREATE TABLE oracle(id BIGINT PRIMARY KEY, value VARCHAR)");
 	using OperationSample = std::tuple<string, string, idx_t, idx_t, int64_t>;
@@ -5733,9 +5738,24 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	writer.Commit();
 	auto view = domain->CaptureSnapshot();
 	const auto table = *view->CatalogName(*view->CatalogName(0, "main"), "t");
-	REQUIRE(view->RowGroups(table, 1).size() == 2);
+	const auto groups = view->RowGroups(table, 1);
+	REQUIRE(groups.size() == (rows + group_rows - 1) / group_rows);
 	view.reset();
-	FlushBase(*domain, table);
+	if (capacity_step) {
+		for (idx_t first = 0; first < groups.size(); first += 2) {
+			auto flush = domain->Begin();
+			flush->BeginStatement();
+			CompactionOptions limits;
+			limits.max_groups = 2;
+			flush->StageBaseFlush(
+			    table, 1, std::span<const RowGroupId>(groups.data() + first, MinValue<idx_t>(2, groups.size() - first)),
+			    limits);
+			flush->FinishStatement();
+			REQUIRE(test_support::Commit(*flush).state == CommitState::COMMITTED);
+		}
+	} else {
+		FlushBase(*domain, table);
+	}
 	REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes() == 0);
 	if (tuning) {
 		Execute(writer, "CHECKPOINT");
@@ -5893,6 +5913,35 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	REQUIRE_FALSE(
 	    RunQuery(writer, "SELECT current_setting('debug_enable_cbo')")->Collection().GetValue(0, 0).GetValue<bool>());
 	const auto proof_path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
+	if (capacity_step) {
+		REQUIRE_FALSE(proof_path.empty());
+		auto snapshot = domain->CaptureSnapshot();
+		auto files = snapshot->OpenBaseFileScan();
+		idx_t live = 0, shared = 0, references = 0;
+		const auto stats = native->stats();
+		string text = "rows,row_groups,locator,level,references,file_bytes,host_reserved,host_limit,"
+		              "native_reserved,pending_bytes\n";
+		while (auto file = files->Next()) {
+			REQUIRE(file->references > 0);
+			auto physical =
+			    fs.OpenFile(fs.JoinPath(rocks_path, file->reference.relative_locator), FileFlags::FILE_FLAGS_READ);
+			REQUIRE(physical->GetFileSize() == int64_t(file->reference.file_size));
+			++live;
+			shared += file->references > 1;
+			references += file->references;
+			text += std::to_string(rows) + "," + std::to_string(groups.size()) + "," +
+			        file->reference.relative_locator + "," + std::to_string(uint32_t(file->level)) + "," +
+			        std::to_string(file->references) + "," + std::to_string(file->reference.file_size) + "," +
+			        std::to_string(manager.GetUsedMemory()) + "," + std::to_string(manager.GetMaxMemory()) + "," +
+			        std::to_string(stats.reserved_bytes) + "," + std::to_string(snapshot->GetPendingBaseBytes()) + "\n";
+		}
+		REQUIRE(live >= 2);
+		REQUIRE(shared > 0);
+		REQUIRE(references == groups.size());
+		auto output = fs.OpenFile(proof_path + ".capacity.csv",
+		                          FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		fs.Write(*output, text.data(), text.size(), 0);
+	}
 	unique_ptr<FileHandle> proof, plans, source_threads, cpu_proof, concurrent_proof, request_proof;
 	if (!proof_path.empty()) {
 		proof = fs.OpenFile(proof_path + ".pipeline.csv",
