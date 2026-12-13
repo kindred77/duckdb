@@ -1823,6 +1823,55 @@ private:
 	std::optional<string> previous;
 };
 } // namespace
+TEST_CASE("Native filters encode only surviving row targets and preserve rowid predicates",
+          "[rocks_scan_target_materialization]") {
+	RocksSqlPolicyEnvironment policy;
+	policy.Set("0");
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection, "ATTACH " + SQLString::ToString(TestCreatePath("rocks-target-materialization")) +
+	                        " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
+	Execute(connection, "INSERT INTO rocks.main.t SELECT i,CASE WHEN i%19=0 THEN NULL ELSE i*10 END "
+	                    "FROM range(6000) t(i)");
+	Execute(connection, "SET enable_profiling='no_output'");
+	for (bool cbo : {false, true}) {
+		Execute(connection, cbo ? "SET debug_enable_cbo=true" : "SET debug_enable_cbo=false");
+		auto selected = RunQuery(connection, "SELECT rowid,id,value FROM rocks.main.t WHERE id%1000=7 ORDER BY id");
+		REQUIRE(selected->RowCount() == 6);
+		auto info = RocksProfile(connection);
+		REQUIRE(RocksCounter(info, "rocks_scan.native.row_targets_encoded") == 6);
+		for (idx_t row = 0; row < selected->RowCount(); ++row) {
+			const auto id = int64_t(row * 1000 + 7);
+			const auto target = DecodeRowTarget(StringValue::Get(selected->Collection().GetValue(0, row)));
+			REQUIRE(selected->Collection().GetValue(1, row).GetValue<int64_t>() == id);
+			REQUIRE(target.identity.encoded_primary_key == EncodePrimaryKey(id));
+			REQUIRE(target.location.ordinal == uint64_t(id));
+		}
+		auto retained = std::move(selected);
+		auto dependent = RunQuery(connection, "SELECT rowid,id FROM rocks.main.t WHERE octet_length(rowid)>0 "
+		                                      "AND id%1000=7 ORDER BY id");
+		REQUIRE(dependent->RowCount() == 6);
+		for (idx_t row = 0; row < dependent->RowCount(); ++row) {
+			REQUIRE(Value::NotDistinctFrom(dependent->Collection().GetValue(0, row),
+			                               retained->Collection().GetValue(0, row)));
+		}
+		auto empty = RunQuery(connection, "SELECT rowid FROM rocks.main.t WHERE id%1000=999 AND value IS NULL");
+		REQUIRE(empty->RowCount() == 0);
+		info = RocksProfile(connection);
+		REQUIRE(RocksCounter(info, "rocks_scan.native.row_targets_encoded") == 0);
+		auto all = RunQuery(connection, "SELECT rowid FROM rocks.main.t");
+		REQUIRE(all->RowCount() == 6000);
+		info = RocksProfile(connection);
+		REQUIRE(RocksCounter(info, "rocks_scan.native.row_targets_encoded") == 6000);
+		REQUIRE(DecodeRowTarget(StringValue::Get(retained->Collection().GetValue(0, 0))).location.ordinal == 7);
+	}
+}
+
 TEST_CASE("Original storage filtering policy is captured in Native binding copies and equality",
           "[rocks_scan_policy_identity]") {
 	RocksSqlPolicyEnvironment policy;
@@ -3957,9 +4006,68 @@ TEST_CASE("Default Rocks background maintenance measures durable foreground and 
 		for (auto path : {leading, 1 - leading}) {
 			auto text = sql;
 			text.replace(text.find("SOURCE"), 6, targets[path]);
-			const auto start = std::chrono::steady_clock::now();
-			Execute(writer, text);
-			record(phase, "sync_commit", path ? "native_sql" : "rocks_sql", sample, count, micros(start));
+			const bool profile = diagnostic && phase != "bulk";
+			if (profile) {
+				auto explain = RunQuery(writer, "EXPLAIN " + text);
+				string plan = phase + ",sample=" + std::to_string(sample) + ",path=" + std::to_string(path) + "\n";
+				for (idx_t row = 0; row < explain->RowCount(); ++row) {
+					for (idx_t column = 0; column < explain->ColumnCount(); ++column) {
+						plan += explain->Collection().GetValue(column, row).ToString() + "\n";
+					}
+				}
+				fs.Write(*plans, plan.data(), plan.size(), plan_offset);
+				plan_offset += plan.size();
+				Execute(writer, "SET profiling_coverage='ALL'");
+				Execute(writer, "SET enable_profiling='no_output'");
+			}
+			int64_t duration = 0;
+			for (idx_t attempt = 0; attempt < 2; ++attempt) {
+				const auto start = std::chrono::steady_clock::now();
+				auto result = writer.Query(text);
+				result->Complete();
+				duration = micros(start);
+				if (!result->HasError()) {
+					break;
+				}
+				const auto error = result->GetError();
+				const bool rejected = error.find("Storage transaction rejected by conflict validation") != string::npos;
+				record(phase, rejected ? "sync_rejected" : "sync_error", path ? "native_sql" : "rocks_sql", sample,
+				       count, duration);
+				INFO(error);
+				REQUIRE((diagnostic && phase == "bulk" && path == 0 && attempt == 0 && rejected));
+			}
+			record(phase, profile ? "sync_commit_profiled" : "sync_commit", path ? "native_sql" : "rocks_sql", sample,
+			       count, duration);
+			if (profile) {
+				bool saw_write = false, saw_scan = false;
+				for (const auto &node : QueryProfiler::Get(*writer.context).GetTreeMap()) {
+					const auto &metrics = node.second.get().GetOperatorMetrics();
+					const auto &info = metrics.GetExtraInfo();
+					const bool scan = info.find("rocks_scan.read_mode") != info.end();
+					const bool write = metrics.operator_type == PhysicalOperatorType::UPDATE ||
+					                   metrics.operator_type == PhysicalOperatorType::DELETE_OPERATOR;
+					saw_write = saw_write || write;
+					saw_scan = saw_scan || scan;
+					record(phase,
+					       scan    ? "operator_scan"
+					       : write ? "operator_write"
+					               : "operator_" + std::to_string(uint32_t(metrics.operator_type)),
+					       path ? "native_work" : "rocks_work", sample, count, int64_t(metrics.time * 1000000),
+					       metrics.elements_returned);
+					if (scan) {
+						for (const auto &entry : info) {
+							if (entry.first.rfind("rocks_scan.total.", 0) == 0 ||
+							    entry.first.rfind("rocks_scan.native.", 0) == 0) {
+								record(phase, entry.first, "rocks_work", sample, 0, 0, std::stoull(entry.second));
+							}
+						}
+					}
+				}
+				REQUIRE(saw_write);
+				REQUIRE((path || saw_scan));
+				Execute(writer, "PRAGMA disable_profiling");
+				Execute(writer, "SET profiling_coverage='SELECT'");
+			}
 		}
 	};
 	auto equal = [](ColumnDataCollection &actual, ColumnDataCollection &expected) {
