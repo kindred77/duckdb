@@ -37,10 +37,11 @@ struct MemoSearch::State {
 	}
 
 	void RecordDependencies(GroupExpressionId expression, RuleId rule) {
+		auto identity = memo.GetLogicalExpressionIdentity(expression);
 		if (rules->HasGlobalExplorationDependency(rule)) {
-			global_expressions.insert(expression.index);
+			global_expressions.insert(identity);
 		} else if (rules->HasStatisticsExplorationDependency(rule)) {
-			statistics_rules[expression.index].insert(rule.index);
+			statistics_rules[identity].insert(rule.index);
 		}
 	}
 
@@ -111,7 +112,8 @@ struct MemoSearch::State {
 	}
 
 	bool CompleteExpression(GroupExpressionId expression) {
-		bool global = budget.HasLocalLimit() || global_expressions.count(expression.index);
+		auto identity = memo.GetLogicalExpressionIdentity(expression);
+		bool global = budget.HasLocalLimit() || global_expressions.count(identity);
 		map<idx_t, GroupPropertyVersion> dependencies;
 		if (!global) {
 			for (auto child : memo.GetChildGroups(expression)) {
@@ -127,7 +129,7 @@ struct MemoSearch::State {
 				}
 			}
 		}
-		auto statistics = statistics_rules.find(expression.index);
+		auto statistics = statistics_rules.find(identity);
 		if (!global && statistics != statistics_rules.end()) {
 			for (auto rule : statistics->second) {
 				auto complete = rules->AppendExplorationDependencies(expression, RuleId(rule), dependencies);
@@ -150,7 +152,7 @@ struct MemoSearch::State {
 			}
 			lifecycle.CompleteExploration(expression, global, std::move(dependencies));
 		}
-		explored_expressions[expression.index] = CurrentVersion();
+		explored_expressions[identity] = CurrentVersion();
 		return true;
 	}
 
@@ -182,10 +184,10 @@ struct MemoSearch::State {
 	public:
 		TransformationJob(State &search, SearchScheduler &scheduler, GroupExpressionId expression, RuleId rule)
 		    : search(search), scheduler(scheduler), expression(expression), rule(rule),
-		      version(search.CurrentVersion()) {
+		      identity(search.memo.GetLogicalExpressionIdentity(expression)), version(search.CurrentVersion()) {
 		}
 		SearchJobResult Execute() override {
-			if (version != search.CurrentVersion()) {
+			if (version != search.CurrentVersion() || !search.memo.IsCurrentLogicalExpression(expression, identity)) {
 				return SearchJobResult::COMPLETED;
 			}
 			auto result = search.rules->ApplyRule(expression, rule);
@@ -198,26 +200,25 @@ struct MemoSearch::State {
 		SearchScheduler &scheduler;
 		GroupExpressionId expression;
 		RuleId rule;
+		const idx_t identity;
 		const Version version;
 	};
 
 	class ExpressionExplorationJob final : public SearchJob {
 	public:
 		ExpressionExplorationJob(State &search, SearchScheduler &scheduler, GroupExpressionId expression)
-		    : search(search), scheduler(scheduler), expression(expression) {
+		    : search(search), scheduler(scheduler), expression(expression),
+		      identity(search.memo.GetLogicalExpressionIdentity(expression)) {
 		}
 		SearchJobResult Execute() override {
-			if (search.lifecycle.GetState(expression) >= MemoState::EXPLORED) {
+			if (!search.memo.IsCurrentLogicalExpression(expression, identity) ||
+			    search.lifecycle.GetState(expression) >= MemoState::EXPLORED) {
 				return SearchJobResult::COMPLETED;
 			}
 			if (version != search.CurrentVersion()) {
-				auto members = search.memo.GetLogicalGroupExpressions(search.memo.GetExpressionGroup(expression));
-				if (std::find(members.begin(), members.end(), expression) == members.end()) {
-					return SearchJobResult::COMPLETED;
-				}
 				if (transformations_scheduled) {
 					// The group completes late bindings after these initial jobs drain.
-					search.explored_expressions[expression.index] = version;
+					search.explored_expressions[identity] = version;
 					return SearchJobResult::COMPLETED;
 				}
 				version = search.CurrentVersion();
@@ -269,6 +270,7 @@ struct MemoSearch::State {
 		State &search;
 		SearchScheduler &scheduler;
 		GroupExpressionId expression;
+		const idx_t identity;
 		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 		Phase state = Phase::INITIALIZED;
 		bool children_scheduled = false;
@@ -321,7 +323,8 @@ struct MemoSearch::State {
 					if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
 						return SearchJobResult::YIELD;
 					}
-					auto previous = search.explored_expressions.find(expression.index);
+					auto previous =
+					    search.explored_expressions.find(search.memo.GetLogicalExpressionIdentity(expression));
 					if (previous != search.explored_expressions.end()) {
 						if (previous->second != version ||
 						    search.lifecycle.GetState(expression) < MemoState::EXPLORED) {
@@ -426,10 +429,11 @@ struct MemoSearch::State {
 	class ImplementationTransformationJob final : public SearchJob {
 	public:
 		ImplementationTransformationJob(State &search, GroupExpressionId expression)
-		    : search(search), expression(expression), version(search.CurrentVersion()) {
+		    : search(search), expression(expression), identity(search.memo.GetLogicalExpressionIdentity(expression)),
+		      version(search.CurrentVersion()) {
 		}
 		SearchJobResult Execute() override {
-			if (version != search.CurrentVersion()) {
+			if (version != search.CurrentVersion() || !search.memo.IsCurrentLogicalExpression(expression, identity)) {
 				return SearchJobResult::COMPLETED;
 			}
 			if (!batch) {
@@ -469,6 +473,7 @@ struct MemoSearch::State {
 	private:
 		State &search;
 		GroupExpressionId expression;
+		const idx_t identity;
 		optional<ImplementationTemplateBatch> batch;
 		idx_t next = 0;
 		const Version version;
@@ -477,10 +482,12 @@ struct MemoSearch::State {
 	class ExpressionImplementationJob final : public SearchJob {
 	public:
 		ExpressionImplementationJob(State &search, SearchScheduler &scheduler, GroupExpressionId expression)
-		    : search(search), scheduler(scheduler), expression(expression) {
+		    : search(search), scheduler(scheduler), expression(expression),
+		      identity(search.memo.GetLogicalExpressionIdentity(expression)) {
 		}
 		SearchJobResult Execute() override {
-			if (search.lifecycle.GetState(expression) == MemoState::IMPLEMENTED) {
+			if (!search.memo.IsCurrentLogicalExpression(expression, identity) ||
+			    search.lifecycle.GetState(expression) == MemoState::IMPLEMENTED) {
 				return SearchJobResult::COMPLETED;
 			}
 			if (version != search.CurrentVersion()) {
@@ -548,6 +555,7 @@ struct MemoSearch::State {
 		State &search;
 		SearchScheduler &scheduler;
 		GroupExpressionId expression;
+		const idx_t identity;
 		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 		Phase phase = Phase::INITIALIZED;
 		bool children_scheduled = false;

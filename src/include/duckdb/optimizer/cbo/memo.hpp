@@ -144,6 +144,9 @@ public:
 	vector<GroupExpressionId> GetGroupExpressions(GroupId group) const;
 	vector<GroupExpressionId> GetLogicalGroupExpressions(GroupId group) const;
 	bool IsLogicalExpression(GroupExpressionId expression) const;
+	//! Identity of the logical member, preserved across merges and unique across rollback/reuse.
+	idx_t GetLogicalExpressionIdentity(GroupExpressionId expression) const;
+	bool IsCurrentLogicalExpression(GroupExpressionId expression, idx_t identity) const;
 	//! Direct self-dependencies in logical expressions after equivalent group merges.
 	bool ContainsCircularDependencies(GroupExpressionId expression) const;
 	//! First insertion provenance; duplicate emissions never change the retained expression.

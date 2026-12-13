@@ -3736,7 +3736,8 @@ TEST_CASE("CBO exploration distinguishes equal Memo versions after candidate rol
 TEST_CASE("CBO queued exploration expires with a rolled back group",
           "[cbo][cbo_rules][cbo_exploration_jobs][cbo_queued_group_rollback]") {
 	const bool reuse_slot = GENERATE(false, true);
-	CAPTURE(reuse_slot);
+	const bool queue_expression = GENERATE(false, true);
+	CAPTURE(reuse_slot, queue_expression);
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto binder = Binder::CreateBinder(*con.context);
@@ -3762,7 +3763,8 @@ TEST_CASE("CBO queued exploration expires with a rolled back group",
 	NativeRuleSearch search(optimizer, memo, budget, registry);
 	auto &jobs = search.GetMemoSearch();
 	jobs.Prepare();
-	SearchScheduler scheduler(budget);
+	vector<SearchEvent> events;
+	SearchScheduler scheduler(budget, 100000, &events);
 	NativeCandidatePlan candidate;
 	auto child = candidate.AddExpression(RuleConstantSnapshot(20, 7), {NativeCandidateInput::ExistingGroup(input)});
 	auto parent = RuleConstant(21, 42);
@@ -3771,6 +3773,7 @@ TEST_CASE("CBO queued exploration expires with a rolled back group",
 	candidate.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(parent)).snapshot,
 	                        {NativeCandidateInput::NewExpression(child)});
 	auto provisional = GroupId(memo.GetGroupCount());
+	GroupExpressionId provisional_expression;
 	idx_t provisional_identity = DConstants::INVALID_INDEX;
 	idx_t permits = 0;
 	REQUIRE_FALSE(memo.InsertEquivalentPlan(target, std::move(candidate), {}, [&]() {
@@ -3779,7 +3782,21 @@ TEST_CASE("CBO queued exploration expires with a rolled back group",
 		}
 		REQUIRE(provisional.index < memo.GetGroupCount());
 		provisional_identity = memo.GetLogicalMembersVersion(provisional).group_identity;
+		provisional_expression = memo.GetRepresentativeExpressionId(provisional);
 		jobs.ScheduleExploration(scheduler, provisional);
+		if (queue_expression) {
+			SearchBudget::WorkScope scope(budget, 3, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::BUDGET_EXHAUSTED);
+			idx_t created = 0;
+			for (auto &event : events) {
+				if (event.key.type == SearchTaskType::EXPLORE_EXPRESSION) {
+					REQUIRE(event.key.object == provisional_expression.index);
+					REQUIRE(event.type != SearchEventType::STARTED);
+					created += event.type == SearchEventType::CREATED;
+				}
+			}
+			REQUIRE(created == 1);
+		}
 		return false;
 	}));
 	REQUIRE(permits == 2);
@@ -3787,7 +3804,10 @@ TEST_CASE("CBO queued exploration expires with a rolled back group",
 	if (reuse_slot) {
 		auto replacement = memo.InsertLogicalPlan(RuleConstant(30, 9));
 		REQUIRE(replacement == provisional);
+		REQUIRE(memo.GetRepresentativeExpressionId(replacement) == provisional_expression);
 		REQUIRE(memo.GetLogicalMembersVersion(replacement).group_identity != provisional_identity);
+	} else {
+		REQUIRE(memo.GetExpressionCount() == provisional_expression.index);
 	}
 	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
 	CHECK(calls == 0);

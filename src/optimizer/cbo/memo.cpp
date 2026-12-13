@@ -2246,6 +2246,24 @@ bool Memo::IsLogicalExpression(GroupExpressionId expression) const {
 	return bool(GetExpression(expression).snapshot);
 }
 
+idx_t Memo::GetLogicalExpressionIdentity(GroupExpressionId expression) const {
+	auto &entry = GetExpression(expression);
+	if (!entry.snapshot) {
+		throw InternalException("Physical Memo expression has no logical identity");
+	}
+	// Each new logical member starts in a fresh group and retains that owner after merges.
+	return groups[entry.group.index]->logical_identity;
+}
+
+bool Memo::IsCurrentLogicalExpression(GroupExpressionId expression, idx_t identity) const {
+	if (!expression.IsValid() || expression.index >= expressions.size()) {
+		return false;
+	}
+	auto &entry = *expressions[expression.index];
+	return entry.snapshot && groups[entry.group.index]->logical_identity == identity && !entry.duplicate.IsValid() &&
+	       !ContainsCircularDependencies(entry);
+}
+
 bool Memo::ContainsCircularDependencies(const GroupExpression &expression) const {
 	if (!expression.snapshot) {
 		return false;
