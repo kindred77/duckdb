@@ -114,6 +114,8 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 [关系过滤改写读取冻结的比较基准](gporca_alignment_a6_frozen_filter_observation.md)移除了绑定坐标保持时用于改写比对的额外表达式复制，保留列重排对照。82 项定向检查通过，完整 CBO 为 813 通过、1 个原预算失败、0 跳过。根搜索的九项诊断与工作计数一致。
 
+[从冻结绑定判断过滤规则能否产生候选](gporca_alignment_a6_filter_region_promise.md)让可判定无改写机会的绑定在复制原生片段之前结束。复杂扫描回调和不可见子组的谓词仍由原生改写消费。
+
 [普通 CTE 请求中的自适应与固定物化候选](gporca_alignment_a6_cte_policy_alternatives.md)已分别登记、定价并固定执行两种策略。57 项定向检查通过，完整 CBO 为 814 通过、1 个原预算失败、0 跳过。四种自适应运行形态的固定重放已覆盖缓冲路径，模式分价与实际峰值继续待验。
 
 [分组哈希聚合的首批状态终结成本](gporca_alignment_a6_grouped_aggregate_startup.md)按原生输出向量拆分启动和总终结工作。58 项定向检查通过，完整 CBO 为 815 通过、1 个原预算失败、0 跳过。AVG 固定候选及原根搜索诊断对照一致。
