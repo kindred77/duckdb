@@ -1,5 +1,6 @@
 #pragma once
 
+#include "duckdb/optimizer/cbo/properties.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include <functional>
 
@@ -14,6 +15,13 @@ bool NativeScansEqual(const LogicalGet &left, const LogicalGet &right, const std
 struct CapturedNativeOperator {
 	unique_ptr<NativeOperatorSnapshot> snapshot;
 	vector<unique_ptr<LogicalOperator>> children;
+};
+
+//! Scalar reads by child and forwarded columns by original output slot.
+struct NativeChildStatisticsColumns {
+	using Input = pair<idx_t, PropertyColumn>;
+	vector<vector<PropertyColumn>> local;
+	vector<vector<Input>> forwarded;
 };
 
 class NativeOperatorSnapshot {
@@ -35,6 +43,8 @@ public:
 	const vector<ColumnBinding> &GetOutputBindings() const;
 	const vector<vector<ColumnBinding>> &GetChildOutputBindings() const;
 	const vector<vector<LogicalType>> &GetChildOutputTypes() const;
+	shared_ptr<const NativeChildStatisticsColumns>
+	GetChildStatisticsColumns(const std::function<void()> &checkpoint) const;
 	bool RequiresSeparateEvaluation() const;
 
 private:
@@ -42,6 +52,7 @@ private:
 	vector<ColumnBinding> bindings;
 	vector<vector<ColumnBinding>> child_bindings;
 	vector<vector<LogicalType>> child_types;
+	mutable shared_ptr<const NativeChildStatisticsColumns> statistics_columns;
 };
 
 } // namespace duckdb

@@ -1,8 +1,12 @@
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
+#include "duckdb/planner/column_binding_map.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
+#include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
@@ -501,6 +505,61 @@ const vector<vector<ColumnBinding>> &NativeOperatorSnapshot::GetChildOutputBindi
 
 const vector<vector<LogicalType>> &NativeOperatorSnapshot::GetChildOutputTypes() const {
 	return child_types;
+}
+
+shared_ptr<const NativeChildStatisticsColumns>
+NativeOperatorSnapshot::GetChildStatisticsColumns(const std::function<void()> &checkpoint) const {
+	if (statistics_columns) {
+		return statistics_columns;
+	}
+	auto result = make_shared_ptr<NativeChildStatisticsColumns>();
+	result->local.resize(child_bindings.size());
+	result->forwarded.resize(bindings.size());
+	column_binding_map_t<vector<NativeChildStatisticsColumns::Input>> columns;
+	for (idx_t child = 0; child < child_bindings.size(); child++) {
+		for (idx_t slot = 0; slot < child_bindings[child].size(); slot++) {
+			checkpoint();
+			columns[child_bindings[child][slot]].push_back({child, {slot, child_types[child][slot]}});
+		}
+	}
+	vector<reference<const Expression>> pending;
+	LogicalOperatorVisitor::EnumerateExpressions(
+	    GetOperator(), [&](const unique_ptr<Expression> *root) { pending.emplace_back(**root); });
+	while (!pending.empty()) {
+		checkpoint();
+		const auto &expression = pending.back().get();
+		pending.pop_back();
+		if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			const auto &ref = expression.Cast<BoundColumnRefExpression>();
+			auto found = columns.find(ref.Binding());
+			if (!ref.Depth() && found != columns.end()) {
+				for (auto &dependency : found->second) {
+					result->local[dependency.first].push_back(dependency.second);
+				}
+			}
+		}
+		ExpressionIterator::EnumerateChildren(expression,
+		                                      [&](const Expression &child) { pending.emplace_back(child); });
+	}
+	const bool positional = node->type == LogicalOperatorType::LOGICAL_UNION ||
+	                        node->type == LogicalOperatorType::LOGICAL_EXCEPT ||
+	                        node->type == LogicalOperatorType::LOGICAL_INTERSECT;
+	for (idx_t slot = 0; slot < bindings.size(); slot++) {
+		checkpoint();
+		auto &forwarded = result->forwarded[slot];
+		auto found = columns.find(bindings[slot]);
+		if (found != columns.end()) {
+			forwarded = found->second;
+		}
+		if (positional) {
+			for (idx_t child = 0; child < child_types.size(); child++) {
+				checkpoint();
+				forwarded.push_back({child, {slot, child_types[child][slot]}});
+			}
+		}
+	}
+	statistics_columns = std::move(result);
+	return statistics_columns;
 }
 
 bool NativeOperatorSnapshot::RequiresSeparateEvaluation() const {
