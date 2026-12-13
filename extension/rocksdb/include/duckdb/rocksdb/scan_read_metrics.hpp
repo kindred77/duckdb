@@ -79,6 +79,9 @@ struct ScanReadMetrics {
 	std::uint64_t base_payload_auth_ns {0};
 	std::uint64_t base_decode_ns {0};
 	std::uint64_t base_copy_ns {0};
+	// External Base selected reads: per-row directory probes and grouping time (fetch subset).
+	std::uint64_t base_selection_page_probes {0};
+	std::uint64_t base_selection_plan_ns {0};
 	std::uint64_t base_scatter_ns {0};
 	// Completed whole-chunk transfers and completed fallback scatter cells.
 	std::uint64_t base_chunks_reused {0};

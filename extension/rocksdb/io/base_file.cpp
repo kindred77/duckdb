@@ -1200,6 +1200,13 @@ void BaseSegmentReader::ReadSelected(std::span<const uint32_t> rows, DataChunk &
 	for (auto row : rows) {
 		Require(row >= s.scope.first_row && row < end, "Base selected row is outside coverage");
 	}
+	const bool range_bounds = !rows.empty() && idx_t(rows.back()) == idx_t(rows.front()) + rows.size() - 1;
+	if (range_bounds && std::adjacent_find(rows.begin(), rows.end(), [](uint32_t left, uint32_t right) {
+		                    return idx_t(right) != idx_t(left) + 1;
+	                    }) == rows.end()) {
+		ReadRange(rows.front(), rows.size(), output, scan_metrics);
+		return;
+	}
 	MetadataBudget scratch(s.manager, Add(1024, rows.size() * 128, idx_t(INT64_MAX)));
 	vector<LogicalType> types;
 	for (const auto &column : s.projection) {
@@ -1214,13 +1221,19 @@ void BaseSegmentReader::ReadSelected(std::span<const uint32_t> rows, DataChunk &
 	for (idx_t column = 0; column < s.columns.size(); ++column) {
 		const auto &pages = s.columns[column];
 		std::map<idx_t, vector<ColumnScatterPosition>> selected;
-		for (idx_t probe = 0; probe < rows.size(); ++probe) {
-			const auto page =
-			    std::lower_bound(pages.begin(), pages.end(), rows[probe], [](const Page &candidate, idx_t row) {
-				    return candidate.first_row + candidate.row_count <= row;
-			    });
-			Require(page != pages.end() && rows[probe] >= page->first_row, "Base selected row has no page");
-			selected[idx_t(page - pages.begin())].push_back({rows[probe] - page->first_row, probe});
+		{
+			ScanReadTimer plan_time(scan_metrics, &ScanReadMetrics::base_selection_plan_ns);
+			for (idx_t probe = 0; probe < rows.size(); ++probe) {
+				if (scan_metrics) {
+					++scan_metrics->base_selection_page_probes;
+				}
+				const auto page =
+				    std::lower_bound(pages.begin(), pages.end(), rows[probe], [](const Page &candidate, idx_t row) {
+					    return candidate.first_row + candidate.row_count <= row;
+				    });
+				Require(page != pages.end() && rows[probe] >= page->first_row, "Base selected row has no page");
+				selected[idx_t(page - pages.begin())].push_back({rows[probe] - page->first_row, probe});
+			}
 		}
 		for (const auto &entry : selected) {
 			auto decoded = s.ReadPage(pages[entry.first], types[column], metrics, scan_metrics);

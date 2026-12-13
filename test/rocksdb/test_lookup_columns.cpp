@@ -98,6 +98,15 @@ TEST_CASE("Selected Base reads decode each physical page once for duplicate prob
 		REQUIRE(result.GetValue(0, 0).GetValue<int64_t>() == 160);
 	};
 	check(reader);
+	const std::array<uint32_t, 4> matching_bounds[] {{7, 9, 8, 10}, {7, 8, 8, 10}};
+	for (const auto &edge_probes : matching_bounds) {
+		DataChunk result;
+		reader.ReadSelected(edge_probes, result);
+		REQUIRE(result.size() == edge_probes.size());
+		for (idx_t row = 0; row < edge_probes.size(); ++row) {
+			REQUIRE(result.GetValue(0, row).GetValue<int64_t>() == int64_t(edge_probes[row]) * 10);
+		}
+	}
 }
 
 TEST_CASE("Column lookup shares one bitmap decision for all probes in a group", "[rocks_lookup_bitmap_once]") {

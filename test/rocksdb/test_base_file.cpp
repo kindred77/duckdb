@@ -562,7 +562,14 @@ TEST_CASE("Base group transitions preserve failure fences file limits and privat
 	}
 }
 
-TEST_CASE("Base files roundtrip projected ranges across pages and rowgroups with independent outputs", "[rocks_base]") {
+TEST_CASE("Base files roundtrip projected ranges across pages and rowgroups with independent outputs",
+          "[rocks_base][rocks_base_contiguous]") {
+	bool selected = false;
+	SECTION("range") {
+	}
+	SECTION("selected range") {
+		selected = true;
+	}
 	DuckDB db(nullptr);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
@@ -588,7 +595,14 @@ TEST_CASE("Base files roundtrip projected ranges across pages and rowgroups with
 		                         options);
 		REQUIRE(reader.RowCount() == 6);
 		REQUIRE(reader.Metrics().directories_read == 2);
-		reader.ReadRange(1, 4, output);
+		ScanReadMetrics work;
+		if (selected) {
+			const std::array<uint32_t, 4> rows {1, 2, 3, 4};
+			reader.ReadSelected(rows, output, &work);
+			REQUIRE(work.base_selection_page_probes == 0);
+		} else {
+			reader.ReadRange(1, 4, output, &work);
+		}
 		REQUIRE(reader.Metrics().rows_returned == 4);
 		REQUIRE(reader.Metrics().pages_decoded == 6);
 	}

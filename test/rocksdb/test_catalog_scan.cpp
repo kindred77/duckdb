@@ -5768,7 +5768,8 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 					values.WriteValue(count == 1 ? 17 : row % 4 == 0 ? -1 : int64_t(row % 17));
 				}
 			}
-			for (idx_t sample = 0; sample < 5; ++sample) {
+			constexpr idx_t api_warmups = 4, api_samples = 32;
+			for (idx_t sample = 0; sample < api_warmups + api_samples; ++sample) {
 				const auto begin = std::chrono::steady_clock::now();
 				auto result = snapshot->LookupColumns(table, 1, keys, lookup_projection);
 				const auto duration =
@@ -5788,9 +5789,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 						REQUIRE(result.batch.GetValue(1, row).GetValue<string>() == value);
 					}
 				}
-				if (sample) {
-					operations.emplace_back("pk_gather_" + std::to_string(count), "rocks_api", sample - 1, count,
-					                        duration);
+				if (sample >= api_warmups) {
+					operations.emplace_back("pk_gather_" + std::to_string(count), "rocks_api", sample - api_warmups,
+					                        count, duration);
 				}
 			}
 		}
@@ -5867,7 +5868,7 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		    "read_visibility_ns,read_output_ns,read_cleanup_ns,output_cells_copied,read_policy_ns,read_manifest_ns,"
 		    "read_staging_init_"
 		    "ns,read_order_init_ns,read_selection_order_ns,read_base_bind_ns,"
-		    "read_base_fetch_ns\n";
+		    "read_base_fetch_ns,base_selection_page_probes,base_selection_plan_ns\n";
 		fs.Write(*proof, header.data(), header.size(), 0);
 		if (tuning) {
 			plans = fs.OpenFile(proof_path + ".pipeline.plans.txt",
@@ -5922,7 +5923,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			                   metrics.read_order_init_ns,
 			                   metrics.read_selection_order_ns,
 			                   metrics.read_base_bind_ns,
-			                   metrics.read_base_fetch_ns}) {
+			                   metrics.read_base_fetch_ns,
+			                   metrics.base_selection_page_probes,
+			                   metrics.base_selection_plan_ns}) {
 				line += "," + std::to_string(value);
 			}
 			line += "\n";
@@ -6096,6 +6099,8 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 				metrics.read_selection_order_ns = RocksCounter(info, "rocks_scan.total.read_selection_order_ns");
 				metrics.read_base_bind_ns = RocksCounter(info, "rocks_scan.total.read_base_bind_ns");
 				metrics.read_base_fetch_ns = RocksCounter(info, "rocks_scan.total.read_base_fetch_ns");
+				metrics.base_selection_page_probes = RocksCounter(info, "rocks_scan.total.base_selection_page_probes");
+				metrics.base_selection_plan_ns = RocksCounter(info, "rocks_scan.total.base_selection_plan_ns");
 				metrics.base_payload_read_ns = RocksCounter(info, "rocks_scan.total.base_payload_read_ns");
 				metrics.base_payload_auth_ns = RocksCounter(info, "rocks_scan.total.base_payload_auth_ns");
 				metrics.base_decode_ns = RocksCounter(info, "rocks_scan.total.base_decode_ns");
