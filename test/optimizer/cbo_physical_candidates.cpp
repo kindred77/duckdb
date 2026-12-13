@@ -30,6 +30,7 @@
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -480,14 +481,16 @@ TEST_CASE("CBO bag sorting proxy uses native SORT layout work units", "[cbo][cbo
 TEST_CASE("CBO omitted native projections have no execution cost", "[cbo][cbo_projection_omission]") {
 	const auto shape = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3), idx_t(4));
 	const auto aliased = GENERATE(false, true);
+	const auto limited = GENERATE(false, true);
 	const auto quota = GENERATE(idx_t(0), idx_t(100000));
-	CAPTURE(shape, aliased, quota);
+	CAPTURE(shape, aliased, limited, quota);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cp_omission(a INTEGER,b INTEGER); "
 	                          "INSERT INTO cp_omission VALUES (1,10),(2,20),(NULL,30)"));
 	const vector<string> outputs {"a,b", "b,a", "a,a", "42,b", "a+1,b"};
-	const string sql = "SELECT " + outputs[shape] + " FROM (SELECT a,b FROM cp_omission) q";
+	const string sql =
+	    "SELECT " + outputs[shape] + " FROM (SELECT a,b FROM cp_omission" + (limited ? " LIMIT 3" : "") + ") q";
 	auto expected = con.Query(sql);
 	REQUIRE_NO_FAIL(*expected);
 	auto prepared = con.Prepare(sql);
@@ -504,6 +507,11 @@ TEST_CASE("CBO omitted native projections have no execution cost", "[cbo][cbo_pr
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 		if (aliased) {
 			auto input = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root))[0];
+			if (limited) {
+				auto limit = memo.GetRepresentativeExpressionId(input);
+				REQUIRE(memo.GetOperatorSnapshot(limit).GetOperator().type == LogicalOperatorType::LOGICAL_LIMIT);
+				input = memo.GetChildGroups(limit)[0];
+			}
 			auto expression = memo.GetRepresentativeExpressionId(input);
 			const auto &snapshot = memo.GetOperatorSnapshot(expression);
 			REQUIRE(snapshot.GetOperator().type == LogicalOperatorType::LOGICAL_PROJECTION);
@@ -578,6 +586,89 @@ TEST_CASE("CBO omitted native projections have no execution cost", "[cbo][cbo_pr
 		}
 	}
 	config.get_result_collector = nullptr;
+}
+
+namespace {
+class ProjectionLayoutCopyObserver : public FunctionData {
+public:
+	explicit ProjectionLayoutCopyObserver(idx_t &copies) : copies(copies) {
+	}
+
+	unique_ptr<FunctionData> Copy() const override {
+		copies++;
+		return make_uniq<ProjectionLayoutCopyObserver>(copies);
+	}
+	bool Equals(const FunctionData &other) const override {
+		return &other.Cast<ProjectionLayoutCopyObserver>().copies == &copies;
+	}
+
+private:
+	idx_t &copies;
+};
+
+class ProjectionLayoutCandidates : public NativePhysicalCandidateProvider {
+public:
+	ProjectionLayoutCandidates(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics,
+	                           GroupId target, const idx_t &copies)
+	    : NativePhysicalCandidateProvider(context, memo, statistics), target(target), copies(copies) {
+	}
+
+	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
+	                                          const SearchEnvironment &environment, SearchBudget &budget) override {
+		auto candidates = NativePhysicalCandidateProvider::GetSeedCandidates(group, required, environment, budget);
+		if (group == target) {
+			for (auto &candidate : candidates) {
+				auto finalize = std::move(candidate.finalize);
+				candidate.finalize = [this, finalize](const CostContext &owner, SearchBudget &budget, bool initial) {
+					auto before = copies;
+					auto result = finalize(owner, budget, initial);
+					finalization_copies += copies - before;
+					finalizations++;
+					return result;
+				};
+			}
+		}
+		return candidates;
+	}
+
+	idx_t finalizations = 0;
+	idx_t finalization_copies = 0;
+
+private:
+	GroupId target;
+	const idx_t &copies;
+};
+} // namespace
+
+TEST_CASE("CBO selected projection layout does not copy child scalar state", "[cbo][cbo_projection_omission]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cp_layout(k INTEGER); INSERT INTO cp_layout VALUES (1),(2),(NULL)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT a FROM (SELECT k+1 AS a FROM cp_layout) q");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	auto &child = *planner.plan->children[0];
+	REQUIRE(child.type == LogicalOperatorType::LOGICAL_PROJECTION);
+	auto &expression = child.expressions[0]->Cast<BoundFunctionExpression>();
+	idx_t copies = 0;
+	expression.BindInfoMutable() = make_uniq<ProjectionLayoutCopyObserver>(copies);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	ProjectionLayoutCandidates provider(*con.context, memo, statistics, root, copies);
+	SearchEngine engine(memo, statistics, budget, provider, false);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto chosen = engine.CreateIncumbent(root, required);
+	REQUIRE(chosen);
+	CHECK(chosen->input.operation == CostOperation::PASS_THROUGH);
+	REQUIRE(provider.finalizations > 0);
+	CHECK(provider.finalization_copies == 0);
+	con.Rollback();
 }
 
 TEST_CASE("Native projection omission preserves collation and bound output slots", "[cbo][cbo_projection_omission]") {

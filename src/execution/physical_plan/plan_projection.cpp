@@ -7,18 +7,18 @@
 namespace duckdb {
 
 bool CanOmitNativeProjection(const LogicalProjection &projection, const vector<LogicalType> &input_types) {
-	if (input_types.size() != projection.types.size() || projection.expressions.size() != projection.types.size()) {
+	if (projection.expressions.size() != projection.types.size()) {
 		return false;
 	}
-	for (idx_t i = 0; i < input_types.size(); i++) {
-		const auto &expression = *projection.expressions[i];
-		if (expression.GetExpressionType() != ExpressionType::BOUND_REF ||
-		    expression.Cast<BoundReferenceExpression>().Index() != i ||
-		    !projection.types[i].EqualsIncludingCollation(input_types[i])) {
-			return false;
-		}
-	}
-	return true;
+	return CanOmitNativeProjection(projection.types, input_types.size(),
+	                               [&](idx_t i) -> optional_ptr<const LogicalType> {
+		                               const auto &expression = *projection.expressions[i];
+		                               if (expression.GetExpressionType() != ExpressionType::BOUND_REF ||
+		                                   expression.Cast<BoundReferenceExpression>().Index() != i) {
+			                               return nullptr;
+		                               }
+		                               return input_types[i];
+	                               });
 }
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalProjection &op) {
