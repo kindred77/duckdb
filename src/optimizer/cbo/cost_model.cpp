@@ -187,6 +187,12 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		ValidateCostNumber(work.state_pointer_writes);
 		ValidateCostNumber(work.combine_states);
 		ValidateCostNumber(work.finalize_states);
+		if (work.startup_finalize_states) {
+			ValidateCostNumber(*work.startup_finalize_states);
+			if (*work.startup_finalize_states > work.finalize_states) {
+				throw InvalidInputException("CBO aggregate startup exceeds total finalization work");
+			}
+		}
 	}
 	ValidateCostNumber(input.consumed_rows);
 	ValidateCostNumber(input.executions);
@@ -525,10 +531,11 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		if (input.aggregate_state_work) {
 			auto &work = *input.aggregate_state_work;
 			const auto update_cpu = AddCost(work.update_rows, work.state_pointer_writes);
-			const auto state_cpu = AddCost(AddCost(work.initialize_states, update_cpu),
-			                               AddCost(work.combine_states, work.finalize_states));
-			cpu = AddCost(cpu, state_cpu);
-			startup_cpu = AddCost(startup_cpu, state_cpu);
+			const auto init_and_update_cpu = AddCost(work.initialize_states, update_cpu);
+			cpu = AddCost(cpu, AddCost(init_and_update_cpu, AddCost(work.combine_states, work.finalize_states)));
+			const auto startup_finalize = work.startup_finalize_states.value_or(work.finalize_states);
+			startup_cpu =
+			    AddCost(startup_cpu, AddCost(init_and_update_cpu, AddCost(work.combine_states, startup_finalize)));
 		}
 		startup_bytes = read_bytes;
 		child_startup = result.child_cost;

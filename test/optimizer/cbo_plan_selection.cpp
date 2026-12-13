@@ -3163,3 +3163,66 @@ TEST_CASE("CBO grouped aggregate state work follows native grouping sets",
 	                              aggregate->input.extra_cpu_work - aggregate->input.inputs[0].local_rows - output_rows;
 	CHECK(extra_state_work == 6 + output_rows);
 }
+
+TEST_CASE("CBO grouped aggregate startup prices the first finalized output vector",
+          "[cbo][cbo_plan_selection][cbo_grouped_state_work]") {
+	const bool perfect = GENERATE(false, true);
+	CAPTURE(perfect);
+	DuckDB db(nullptr);
+	Connection con(db);
+	const idx_t fixture_rows = 2 * STANDARD_VECTOR_SIZE;
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET perfect_ht_threshold=32; CREATE TABLE cs_group_startup AS "
+	                          "SELECT i::INTEGER AS k FROM range(" +
+	                          to_string(fixture_rows) + ") t(i)"));
+	const string sql = "SELECT k, count(*), sum(k) FROM cs_group_startup GROUP BY k";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	while (planner.plan->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		REQUIRE(planner.plan->children.size() == 1);
+		auto aggregate = std::move(planner.plan->children[0]);
+		planner.plan = std::move(aggregate);
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEngine engine(memo, statistics, budget, provider, false);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.best);
+	const auto operation = perfect ? CostOperation::PERFECT_HASH_AGGREGATE : CostOperation::HASH_AGGREGATE;
+	shared_ptr<const CostContext> aggregate;
+	for (const auto &candidate : engine.GetOptimizationContext(result.best->context).cost_contexts) {
+		if (candidate->input.operation == operation && candidate->IsExecutable() && candidate->cost.feasible) {
+			aggregate = candidate;
+			break;
+		}
+	}
+	REQUIRE(aggregate);
+	const auto &input = aggregate->input;
+	REQUIRE(input.aggregate_state_work);
+	const auto output_rows = input.output.local_rows;
+	REQUIRE(output_rows > STANDARD_VECTOR_SIZE);
+	REQUIRE(input.aggregate_state_work->finalize_states == output_rows * 2);
+	REQUIRE(input.aggregate_state_work->startup_finalize_states);
+	CHECK(*input.aggregate_state_work->startup_finalize_states == 2 * STANDARD_VECTOR_SIZE);
+	const auto remaining_finalize_work = (output_rows - double(STANDARD_VECTOR_SIZE)) * 2;
+	CHECK(aggregate->cost.total - aggregate->cost.startup == Approx(output_rows + remaining_finalize_work));
+	auto selected = NativePlanSelection::Extract(memo, root, *aggregate, provider, budget, *planner.binder);
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+	owner.names = planner.names;
+	owner.types = planner.types;
+	owner.properties = planner.properties;
+	con.Commit();
+	auto returned = prepared->Execute();
+	REQUIRE_NO_FAIL(*returned);
+	CHECK(returned->Collection().Count() == fixture_rows);
+}

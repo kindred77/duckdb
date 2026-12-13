@@ -1478,6 +1478,10 @@ struct NativePhysicalCandidateProvider::State {
 		                                                         environment.topology.workers_per_host)));
 		const auto output_groups = ungrouped ? 1.0 : cost.output.local_rows;
 		state_work.finalize_states = MinValue(std::numeric_limits<double>::max(), output_groups * functions);
+		if (!ungrouped && !partitioned) {
+			// Hash and perfect hash finalize each chunk as it is scanned.
+			state_work.startup_finalize_states = MinValue(output_groups, double(STANDARD_VECTOR_SIZE)) * functions;
+		}
 		if (ungrouped) {
 			// Each participating sink or DISTINCT replay task combines its local state.
 			state_work.combine_states = double(drivers) * functions;
