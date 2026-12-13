@@ -5768,7 +5768,8 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 					values.WriteValue(count == 1 ? 17 : row % 4 == 0 ? -1 : int64_t(row % 17));
 				}
 			}
-			for (idx_t sample = 0; sample < 5; ++sample) {
+			constexpr idx_t api_warmups = 4, api_samples = 32;
+			for (idx_t sample = 0; sample < api_warmups + api_samples; ++sample) {
 				const auto begin = std::chrono::steady_clock::now();
 				auto result = snapshot->LookupColumns(table, 1, keys, lookup_projection);
 				const auto duration =
@@ -5788,9 +5789,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 						REQUIRE(result.batch.GetValue(1, row).GetValue<string>() == value);
 					}
 				}
-				if (sample) {
-					operations.emplace_back("pk_gather_" + std::to_string(count), "rocks_api", sample - 1, count,
-					                        duration);
+				if (sample >= api_warmups) {
+					operations.emplace_back("pk_gather_" + std::to_string(count), "rocks_api", sample - api_warmups,
+					                        count, duration);
 				}
 			}
 		}

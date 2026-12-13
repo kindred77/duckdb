@@ -1197,15 +1197,13 @@ void BaseSegmentReader::ReadSelected(std::span<const uint32_t> rows, DataChunk &
 	auto &s = *state;
 	Require(rows.size() <= s.max_read_rows, "Base selection exceeds its row budget");
 	const auto end = Add(s.scope.first_row, s.scope.row_count);
-	bool contiguous = !rows.empty();
-	for (idx_t probe = 0; probe < rows.size(); ++probe) {
-		const auto row = rows[probe];
+	for (auto row : rows) {
 		Require(row >= s.scope.first_row && row < end, "Base selected row is outside coverage");
-		if (idx_t(row) != idx_t(rows.front()) + probe) {
-			contiguous = false;
-		}
 	}
-	if (contiguous) {
+	const bool range_bounds = !rows.empty() && idx_t(rows.back()) == idx_t(rows.front()) + rows.size() - 1;
+	if (range_bounds && std::adjacent_find(rows.begin(), rows.end(), [](uint32_t left, uint32_t right) {
+		                    return idx_t(right) != idx_t(left) + 1;
+	                    }) == rows.end()) {
 		ReadRange(rows.front(), rows.size(), output, scan_metrics);
 		return;
 	}

@@ -1,5 +1,5 @@
 {
-  "status": "accepted_local_slice_not_overall_alignment",
+  "status": "accepted_final_bounds_variant_after_pk_abba",
   "base_head": "80d2c83950540e08f6ddcbc7f1fee7f083c53fd7",
   "before_archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\base_selected_before_20261214a",
   "after_archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\base_contiguous_after_20261214a",
@@ -178,6 +178,182 @@
         "result.json": "e40e6259d285ee73e6680b595958ef373c468c4c6667f9bfb0046e22a596d69f",
         "runner.log": "fc5dde879ce0bfb529661277a9ad7e769e7abdf15dc1666e511aca30c1b3805b",
         "proof.csv.operations.csv": "85240b799f15b94be1f473bf2c9536114614e9a838e9cbb087af84577308f31c"
+      }
+    },
+    {
+      "exit_code": 0,
+      "elapsed_seconds": 19.18946829997003,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "images": {
+        "3896": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "459824": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "464508": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "463388": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "461996": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "462804": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "459908": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "462516": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "462740": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "462644": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "312336": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "460040": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "122284": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "460112": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "189200": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "371416": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "464688": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "464676": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "463996": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "464132": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "464068": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "13124": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe"
+      },
+      "observation_errors": [],
+      "sample_count": 28,
+      "run": "base_contiguous_bounds_adjacent_green_01",
+      "proof_sha256": {
+        "inputs.json": "8493d8616b5dcb954f3a3e7b7423f5f6316168e6e8aa0f8524001d952d6e2afc",
+        "result.json": "c297e37837a4137cf8d0beb1b012dc106952029457bbfc44fe24e75d68b6eb8a",
+        "runner.log": "6fc3f8d4f1eb9ad22ccaf646a2cc23c9b3b6e3fe739b3e36cf592672f1e5d0c2"
+      }
+    },
+    {
+      "exit_code": 0,
+      "elapsed_seconds": 23.28465719986707,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "images": {
+        "461928": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "464484": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe"
+      },
+      "sample_count": 37,
+      "run": "base_contiguous_operations_control_before_01",
+      "proof_sha256": {
+        "inputs.json": "7258b018c34b59895da1bcce784502b298276a12e8d7cab97766b44ad1056395",
+        "result.json": "d90bf89381f49846a73855fe56eaab4e9681a9cdfd6948e822cd2feb0866812f",
+        "runner.log": "fc5dde879ce0bfb529661277a9ad7e769e7abdf15dc1666e511aca30c1b3805b"
+      }
+    },
+    {
+      "exit_code": 0,
+      "elapsed_seconds": 22.13166179996915,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "images": {
+        "464116": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe"
+      },
+      "sample_count": 34,
+      "run": "base_contiguous_operations_control_after_01",
+      "proof_sha256": {
+        "inputs.json": "8136f57ad56abd091886c9613a565ba98081decb5e7ca75bcea4e7a6029f5c55",
+        "result.json": "7320b3300e9f53c6cd5e4e96d98ef61f792f1966ccdac5ff6be87f9a47c5e3a6",
+        "runner.log": "1a223612da2864ac5b7d6b106103024c3a212dd977cc87b79c9643381429f5eb"
+      }
+    },
+    {
+      "exit_code": 0,
+      "elapsed_seconds": 21.214871000032872,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "images": {
+        "459136": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe"
+      },
+      "sample_count": 34,
+      "run": "base_contiguous_bounds_operations_01",
+      "proof_sha256": {
+        "inputs.json": "2d1ed4599aa1bf8f2fb1417467486992c82a6e7dd174d75ec7bbfa840f335eeb",
+        "result.json": "942c34e19d318f48fdff35d5831a664baf351a4a49511a6338e6ddb171555503",
+        "runner.log": "1a223612da2864ac5b7d6b106103024c3a212dd977cc87b79c9643381429f5eb"
+      }
+    },
+    {
+      "exit_code": 0,
+      "elapsed_seconds": 22.489491099957377,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "images": {
+        "98840": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe"
+      },
+      "sample_count": 35,
+      "run": "base_api_warm_before_01",
+      "proof_sha256": {
+        "inputs.json": "efa6190002cfd651b2783f6dfdc9c59a1deacc52432571424d6fef3ba5909acd",
+        "result.json": "189b31d043d989eadb141ae800709f389a4a4433de5134f387d2db364c023a1e",
+        "runner.log": "fc5dde879ce0bfb529661277a9ad7e769e7abdf15dc1666e511aca30c1b3805b"
+      }
+    },
+    {
+      "exit_code": 0,
+      "elapsed_seconds": 24.199156699934974,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "images": {
+        "463052": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe"
+      },
+      "sample_count": 38,
+      "run": "base_api_warm_after_01",
+      "proof_sha256": {
+        "inputs.json": "1549dad6993fd07ee5e8307a6b05ff56cae96917510e726f5c85639b11dffac1",
+        "result.json": "b2afac1c96874473ca4bf5d026d437b893874303d04ca415d6da3810c9b3ce52",
+        "runner.log": "d7ecb1b38194459dc366b30b3a00b8f2c9d508c1c074b3304647f16165b9fc02"
+      }
+    },
+    {
+      "exit_code": 0,
+      "elapsed_seconds": 21.84051869995892,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "images": {
+        "461464": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe"
+      },
+      "sample_count": 34,
+      "run": "base_api_warm_after_02",
+      "proof_sha256": {
+        "inputs.json": "1549dad6993fd07ee5e8307a6b05ff56cae96917510e726f5c85639b11dffac1",
+        "result.json": "9c76eace6362fefc7df6b37b35de30b7730993a8843314219183a02c0d3776fb",
+        "runner.log": "1a223612da2864ac5b7d6b106103024c3a212dd977cc87b79c9643381429f5eb"
+      }
+    },
+    {
+      "exit_code": 0,
+      "elapsed_seconds": 27.091285800095648,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "images": {
+        "464624": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe"
+      },
+      "sample_count": 44,
+      "run": "base_api_warm_before_02",
+      "proof_sha256": {
+        "inputs.json": "efa6190002cfd651b2783f6dfdc9c59a1deacc52432571424d6fef3ba5909acd",
+        "result.json": "5acf500639c8af2a82f1779290dfd105bf303805697d6589bd87f6469abf7101",
+        "runner.log": "5b2e4f5c59e43b177d0eeb9324b51d502d8e7fdf207b8227f863f4068938aafb"
+      }
+    },
+    {
+      "exit_code": 0,
+      "elapsed_seconds": 22.61957890004851,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "images": {
+        "460900": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe"
+      },
+      "sample_count": 36,
+      "run": "base_contiguous_bounds_after_01",
+      "proof_sha256": {
+        "inputs.json": "c13e2b99a096efe96748fa398fc0dff34daba5450b98f986c7e32d46538c2aa2",
+        "result.json": "802df923f7008f7bafbd4c5545f76e630fe096b8e4f9675e776c3e95a5532c63",
+        "runner.log": "fc5dde879ce0bfb529661277a9ad7e769e7abdf15dc1666e511aca30c1b3805b"
       }
     }
   ],
@@ -672,5 +848,431 @@
         "max_ms": 83.477
       }
     ]
+  },
+  "revalidation": {
+    "first_local_commit": "9b8b6b536fd",
+    "not_pushed": true,
+    "reason": "API128 four-sample controls suggest potential microsecond regression; no acceptance inferred from large scan wins",
+    "first_variant_control_before": "base_contiguous_operations_control_before_01",
+    "first_variant_control_after": "base_contiguous_operations_control_after_01",
+    "endpoint_variant_check": "base_contiguous_bounds_adjacent_green_01",
+    "endpoint_variant_operations": "base_contiguous_bounds_operations_01",
+    "next_contract": "same original fixture, four untimed API warmups and thirty-two API samples per shape; source/binary matched A then B, no new production flag",
+    "resolution": "ABBA process medians A386/376 B393/374 microseconds; aggregate difference2.5us below observed10/19us interprocess variation; no attributable beyond-noise regression established; not an API speedup or tail SLA claim"
+  },
+  "final_variant": {
+    "proof": "original complete range validation; necessary endpoint rejection; adjacent_find sufficiency proof; original gather fallback",
+    "api_warmups": 4,
+    "api_measured_samples_per_process_per_shape": 32,
+    "operations_record_count": 474,
+    "abba": [
+      {
+        "label": "A1",
+        "run": "base_api_warm_before_01",
+        "record_count": 474,
+        "api_samples_us": {
+          "pk_gather_1": [
+            145,
+            146,
+            143,
+            144,
+            144,
+            143,
+            148,
+            145,
+            143,
+            144,
+            143,
+            144,
+            144,
+            143,
+            145,
+            144,
+            143,
+            144,
+            143,
+            143,
+            143,
+            144,
+            145,
+            143,
+            144,
+            143,
+            144,
+            145,
+            143,
+            143,
+            143,
+            143
+          ],
+          "pk_gather_128": [
+            392,
+            394,
+            390,
+            390,
+            388,
+            394,
+            387,
+            389,
+            386,
+            386,
+            386,
+            387,
+            385,
+            385,
+            386,
+            385,
+            384,
+            384,
+            386,
+            385,
+            388,
+            387,
+            393,
+            385,
+            386,
+            384,
+            385,
+            383,
+            385,
+            385,
+            383,
+            383
+          ]
+        },
+        "api_medians_us": {
+          "pk_gather_1": 144.0,
+          "pk_gather_128": 386.0
+        }
+      },
+      {
+        "label": "B1",
+        "run": "base_api_warm_after_01",
+        "record_count": 474,
+        "api_samples_us": {
+          "pk_gather_1": [
+            143,
+            150,
+            142,
+            142,
+            141,
+            142,
+            143,
+            141,
+            145,
+            141,
+            141,
+            140,
+            141,
+            141,
+            141,
+            146,
+            141,
+            141,
+            141,
+            142,
+            141,
+            148,
+            142,
+            141,
+            141,
+            142,
+            141,
+            141,
+            150,
+            144,
+            141,
+            141
+          ],
+          "pk_gather_128": [
+            394,
+            399,
+            393,
+            396,
+            392,
+            400,
+            394,
+            399,
+            395,
+            396,
+            393,
+            394,
+            392,
+            389,
+            400,
+            391,
+            394,
+            390,
+            396,
+            390,
+            397,
+            390,
+            394,
+            391,
+            392,
+            389,
+            394,
+            390,
+            393,
+            390,
+            390,
+            391
+          ]
+        },
+        "api_medians_us": {
+          "pk_gather_1": 141.0,
+          "pk_gather_128": 393.0
+        }
+      },
+      {
+        "label": "B2",
+        "run": "base_api_warm_after_02",
+        "record_count": 474,
+        "api_samples_us": {
+          "pk_gather_1": [
+            144,
+            143,
+            142,
+            142,
+            146,
+            143,
+            142,
+            142,
+            142,
+            142,
+            141,
+            144,
+            142,
+            142,
+            142,
+            142,
+            141,
+            141,
+            145,
+            143,
+            142,
+            142,
+            142,
+            142,
+            141,
+            143,
+            142,
+            142,
+            142,
+            142,
+            142,
+            142
+          ],
+          "pk_gather_128": [
+            380,
+            375,
+            379,
+            373,
+            374,
+            373,
+            372,
+            374,
+            372,
+            380,
+            372,
+            376,
+            373,
+            380,
+            376,
+            374,
+            373,
+            374,
+            386,
+            373,
+            374,
+            372,
+            375,
+            373,
+            390,
+            375,
+            373,
+            373,
+            372,
+            374,
+            371,
+            376
+          ]
+        },
+        "api_medians_us": {
+          "pk_gather_1": 142.0,
+          "pk_gather_128": 374.0
+        }
+      },
+      {
+        "label": "A2",
+        "run": "base_api_warm_before_02",
+        "record_count": 474,
+        "api_samples_us": {
+          "pk_gather_1": [
+            143,
+            143,
+            141,
+            141,
+            141,
+            140,
+            141,
+            141,
+            142,
+            142,
+            141,
+            140,
+            140,
+            141,
+            140,
+            142,
+            141,
+            141,
+            142,
+            140,
+            141,
+            142,
+            142,
+            141,
+            140,
+            140,
+            141,
+            140,
+            141,
+            143,
+            141,
+            141
+          ],
+          "pk_gather_128": [
+            380,
+            379,
+            377,
+            379,
+            377,
+            378,
+            376,
+            377,
+            377,
+            376,
+            377,
+            375,
+            376,
+            374,
+            376,
+            375,
+            373,
+            374,
+            373,
+            375,
+            374,
+            375,
+            375,
+            378,
+            376,
+            376,
+            375,
+            374,
+            377,
+            374,
+            375,
+            373
+          ]
+        },
+        "api_medians_us": {
+          "pk_gather_1": 141.0,
+          "pk_gather_128": 376.0
+        }
+      }
+    ],
+    "process_summary_us": {
+      "original_process_medians": [
+        386.0,
+        376.0
+      ],
+      "final_process_medians": [
+        393.0,
+        374.0
+      ],
+      "original_spread": 10.0,
+      "final_spread": 19.0,
+      "difference_of_process_medians": 2.5
+    },
+    "matched_before_archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\base_api_warm_before_20261214a",
+    "matched_after_archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\base_api_warm_after_20261214a",
+    "accepted_followup_patch": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\base_contiguous_final_stage_01\\accepted.patch",
+    "builds": [
+      "storage_tuning_base_contiguous_bounds_tests_build_20261214a",
+      "storage_tuning_base_api_warm_baseline_build_20261214a",
+      "storage_tuning_base_api_warm_bounds_build_20261214a"
+    ],
+    "narrow": {
+      "run": "base_contiguous_bounds_after_01",
+      "work_rows": [
+        {
+          "query": "0",
+          "base_bytes": "2137088",
+          "base_pages": "520",
+          "read_data_ns": "28480900",
+          "base_copy_ns": "618800",
+          "output_cells_copied": "532480",
+          "read_base_fetch_ns": "18232400",
+          "base_selection_page_probes": "0",
+          "base_selection_plan_ns": "0"
+        },
+        {
+          "query": "1",
+          "base_bytes": "4670196",
+          "base_pages": "520",
+          "read_data_ns": "60031100",
+          "base_copy_ns": "6209900",
+          "output_cells_copied": "532480",
+          "read_base_fetch_ns": "41600900",
+          "base_selection_page_probes": "0",
+          "base_selection_plan_ns": "0"
+        }
+      ],
+      "normal_ms": {
+        "0": {
+          "rocks_sql": [
+            43.984,
+            44.382,
+            44.877,
+            44.384
+          ],
+          "native_sql": [
+            8.874,
+            9.443,
+            17.771,
+            15.765
+          ],
+          "preloaded_compute": [
+            27.335,
+            14.954,
+            38.43,
+            13.223
+          ]
+        },
+        "1": {
+          "rocks_sql": [
+            69.882,
+            71.621,
+            71.548,
+            74.425
+          ],
+          "native_sql": [
+            19.013,
+            30.426,
+            18.972,
+            20.995
+          ],
+          "preloaded_compute": [
+            7.692,
+            7.897,
+            9.587,
+            8.009
+          ]
+        }
+      }
+    },
+    "production_and_edge_sources_same_as_22_checks": true
   }
 }
