@@ -261,11 +261,11 @@ struct MemoSearch::State {
 			}
 			if (state == Phase::INITIALIZED) {
 				if (!children_scheduled) {
+					search.ValidateScope();
 					properties = search.memo.GetLogicalPropertiesVersion(search.memo.GetExpressionGroup(expression));
 					search.lifecycle.SetState(expression, MemoState::EXPLORING);
 					for (auto child : search.memo.GetChildGroups(expression)) {
-						if (!search.budget.TryConsumeWork(SearchWork::CONTEXT) ||
-						    !scheduler.AddDependency(GetTaskId(), search.ExploreGroup(scheduler, child))) {
+						if (!search.RequireExploration(scheduler, GetTaskId(), child)) {
 							return SearchJobResult::YIELD;
 						}
 					}
@@ -397,8 +397,7 @@ struct MemoSearch::State {
 			if (!children_scheduled && !late_expressions.empty()) {
 				for (auto expression : late_expressions) {
 					for (auto child : search.memo.GetChildGroups(expression)) {
-						if (!search.budget.TryConsumeWork(SearchWork::CONTEXT) ||
-						    !scheduler.AddDependency(GetTaskId(), search.ExploreGroup(scheduler, child))) {
+						if (!search.RequireExploration(scheduler, GetTaskId(), child)) {
 							return SearchJobResult::YIELD;
 						}
 					}
@@ -468,20 +467,12 @@ struct MemoSearch::State {
 			} else if (next_group == group_count) {
 				return SearchJobResult::COMPLETED;
 			}
-			const bool reuse_closure = !search.budget.HasLocalLimit();
 			for (; next_group < group_count; next_group++) {
 				auto group = GroupId(next_group);
 				if (search.memo.ResolveGroup(group) != group) {
 					continue;
 				}
-				if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
-					return SearchJobResult::YIELD;
-				}
-				if (reuse_closure && search.lifecycle.GetState(group) >= MemoState::EXPLORED) {
-					continue;
-				}
-				if (search.budget.IsExhausted() ||
-				    !scheduler.AddDependency(GetTaskId(), search.ExploreGroup(scheduler, group))) {
+				if (!search.RequireExploration(scheduler, GetTaskId(), group)) {
 					return SearchJobResult::YIELD;
 				}
 			}
@@ -681,6 +672,16 @@ struct MemoSearch::State {
 		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 		bool expressions_scheduled = false;
 	};
+
+	bool RequireExploration(SearchScheduler &scheduler, SearchTaskId parent, GroupId group) {
+		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+			return false;
+		}
+		if (!budget.HasLocalLimit() && lifecycle.GetState(group) >= MemoState::EXPLORED) {
+			return true;
+		}
+		return !budget.IsExhausted() && scheduler.AddDependency(parent, ExploreGroup(scheduler, group));
+	}
 
 	SearchTaskId ExploreGroup(SearchScheduler &scheduler, GroupId group) {
 		group = memo.ResolveGroup(group);
