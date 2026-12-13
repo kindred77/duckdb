@@ -2,7 +2,32 @@
   "scope": "T2 snapshot-scoped immutable Base read-layout reuse, Windows MSVC Release only",
   "overall_goal_status": "active: P0/P1/P2 remain incomplete",
   "base_head": "46645e6ea953b8fd1e7381c69a4f8fb79f94a224",
-  "gates": [
+  "expected_negative_runs": [
+    {
+      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\metadata_reuse_red_01",
+      "reason": "second same-file read reopened the file: 1 != 0",
+      "runner_log_sha256": "749107f31bee82a53128598703333badf0e5b7f45236831404cda277dd81d218"
+    },
+    {
+      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\layout_reuse_red_01",
+      "reason": "root-only cache still read column directories: 4 reads != 2 payload reads",
+      "runner_log_sha256": "1dbe42da023a6ee211db3139b41e67ee3e50b615e5d05bb44dcfa81c09478d74"
+    }
+  ],
+  "production_sources": {
+    "extension/rocksdb/io/base_file.cpp": "725ade3908dcef65a7e47489840e563aed676ebd7b9817a3dde695fee080ee42",
+    "extension/rocksdb/storage/storage_data.cpp": "8a265b751449f5b4c367ae1a97cfc99832ca6912f7497a0284fcdefc2afcd6a4",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "8f13f7cfa2beed53ed1dcfd919f0c3494e5974248fa833269f4b56c5b72b42f8",
+    "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp": "d0d8d672ed85f63c4d09b6db867ed04c9dfaba717b8c6b3c7db8faf2a5d880fd"
+  },
+  "status": "accepted Windows representative layout-reuse slice; overall P0/P1/P2 goal remains active",
+  "additional_failure": {
+    "run": "F:/db_test_data/storage_tuning_20261213/runs/layout_sync_green_01",
+    "result": "7 passed, 1 failed; original host-memory release assertion exceeded by 3944 bytes",
+    "audit": "failure_audit.json",
+    "root_cause": "layout slot was not evicted by existing RG metadata cleanup"
+  },
+  "historical_reference_gates": [
     {
       "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\layout_core_green_02",
       "passed_tests": 3,
@@ -53,22 +78,67 @@
       "runner_log_sha256": "64825a80b94ada4db709ae935c50f8016d157456af9f0355a58d42d72d4923f8"
     }
   ],
-  "expected_negative_runs": [
+  "gates": [
     {
-      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\metadata_reuse_red_01",
-      "reason": "second same-file read reopened the file: 1 != 0",
-      "runner_log_sha256": "749107f31bee82a53128598703333badf0e5b7f45236831404cda277dd81d218"
+      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\layout_release_complete_green_02",
+      "passed_tests": 2,
+      "result_sha256": "c0e80572790adf2c7b251e543c60cc4d082d26e863da8bb31d3dc4112ee546a1",
+      "inputs_sha256": "fb2da0f933706c41221a54bc9820c615f8aae98695a86fbb369df4f79910068b",
+      "runner_log_sha256": "2452a4c1eb0978f6347990acb1557e1f7b648ade1f3d22979d2094be8c7f8470"
     },
     {
-      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\layout_reuse_red_01",
-      "reason": "root-only cache still read column directories: 4 reads != 2 payload reads",
-      "runner_log_sha256": "1dbe42da023a6ee211db3139b41e67ee3e50b615e5d05bb44dcfa81c09478d74"
+      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\disk_path_complete_green_01",
+      "passed_tests": 4,
+      "result_sha256": "b668474ada567e36daf1da468775a9abc68cff3b23127fa708333956b0f0ef9e",
+      "inputs_sha256": "cb1e54a7aef40a67894ec214290b181140fa99ff56a5b6c5979b7fb9541301b8",
+      "runner_log_sha256": "94129f94669f66df949fa48d2510167a6eab0b3eb86747b53647071d595e8c68"
+    },
+    {
+      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\layout_disk_adjacent_green_03",
+      "passed_tests": 49,
+      "result_sha256": "85883df5d7d1fc5c110bebfbd934ab1ee5860a9bd7fd04e101f05208350f1932",
+      "inputs_sha256": "cb1e54a7aef40a67894ec214290b181140fa99ff56a5b6c5979b7fb9541301b8",
+      "runner_log_sha256": "a17a5594171b4416df787e51c04333e704d0bda273ac56abc304ee074362c8ac"
+    },
+    {
+      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\current_complete_default_03",
+      "passed_tests": 1,
+      "result_sha256": "a1addd12990d95497ba6a6018340ce974463082c5c0995f7dd6943fde69d5681",
+      "inputs_sha256": "10cc0a8eafb29e8468437e4293431be392ce7df60b5db13f05a8add02354b5a8",
+      "runner_log_sha256": "82f31c36fde54a03bedf6d4873dd4ac9375fa8bdad11d86dbe5f34c85671fa0c"
+    },
+    {
+      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\pipeline_complete_diagnostic_04",
+      "passed_tests": 1,
+      "result_sha256": "a95272aa177b5774f6a12408688d7e9678e8cb0fb649d0b05d507a9da0fdc90f",
+      "inputs_sha256": "c7578c3163e242c18a2e331d472b5720d2d70b3472ddf0d7677b2156b46cd2b9",
+      "runner_log_sha256": "9dfc6933cb9057924acb70b8c0c0ed204f5a86693a7cfb2f1ff0c1904e7fcffc"
+    },
+    {
+      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\operations_complete_07",
+      "passed_tests": 1,
+      "result_sha256": "a6be7c816edd75fa2d123d9e2dc7222e602d2c1b29720a00d4c6c330f2be502a",
+      "inputs_sha256": "d5fe147bd6032981523d78cf448c981b26df99474838454ae9e90121e00dc295",
+      "runner_log_sha256": "1a223612da2864ac5b7d6b106103024c3a212dd977cc87b79c9643381429f5eb"
     }
   ],
-  "production_sources": {
-    "extension/rocksdb/io/base_file.cpp": "725ade3908dcef65a7e47489840e563aed676ebd7b9817a3dde695fee080ee42",
-    "extension/rocksdb/storage/storage_data.cpp": "8a265b751449f5b4c367ae1a97cfc99832ca6912f7497a0284fcdefc2afcd6a4",
-    "extension/rocksdb/storage/storage_domain_internal.hpp": "8f13f7cfa2beed53ed1dcfd919f0c3494e5974248fa833269f4b56c5b72b42f8",
-    "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp": "d0d8d672ed85f63c4d09b6db867ed04c9dfaba717b8c6b3c7db8faf2a5d880fd"
-  }
+  "current_sources": {
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "bad6ad330106814b02d1187b5033bfa23cc18979a4ddefe1c46f26b58248f563",
+    "extension/rocksdb/storage/storage_data.cpp": "b7524ac441a76298be66fa41ac1d25707d981e20a511098b75a0ffe78000b0ef",
+    "src/common/base_file_system.cpp": "fa862fb737ea35a3ebc3a84a6ba8cdaff51786b157857d7676c0c23e70ab7990",
+    "src/common/local_file_system.cpp": "8a4a87708654d4d73d014134fa5aad81c010c47755445954d8932ba7dc5db94d",
+    "src/include/duckdb/common/local_file_system.hpp": "599559974b850b1b5c9d4999c89020ad5ef7d1e335723fca449b312bca4f3dbc"
+  },
+  "complete_chain_archive": "F:/db_test_data/storage_tuning_20261213/evidence/complete_chain_current_01",
+  "representative_summary": "一致加载链复核.json",
+  "additional_failures": [
+    {
+      "run": "F:/db_test_data/storage_tuning_20261213/runs/layout_complete_adjacent_green_02",
+      "result": "47 passed, 1 failed; Win32 disk capacity query lacked long-path normalization"
+    },
+    {
+      "run": "F:/db_test_data/storage_tuning_20261213/runs/disk_capacity_atomic_isolation_01",
+      "result": "independently reproduced capacity failure; actual 267-character existing directory works only with extended prefix"
+    }
+  ]
 }

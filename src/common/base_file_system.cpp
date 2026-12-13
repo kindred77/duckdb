@@ -19,6 +19,7 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/common/windows_util.hpp"
+#include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/logging/log_manager.hpp"
 
@@ -263,7 +264,10 @@ optional_idx FileSystem::GetAvailableMemory() {
 
 static optional<NativeDiskSpace> GetNativeDiskSpace(const string &path) {
 	ULARGE_INTEGER available_bytes, total_bytes, free_bytes;
-	const auto unicode_path = WindowsUtil::UTF8ToUnicode(path.c_str());
+	if (path.empty()) {
+		return nullopt;
+	}
+	const auto unicode_path = LocalFileSystem::NormalizeExpandedPathToUnicode(path);
 	if (!GetDiskFreeSpaceExW(unicode_path.c_str(), &available_bytes, &total_bytes, &free_bytes)) {
 		return nullopt;
 	}
@@ -288,7 +292,7 @@ string FileSystem::GetWorkingDirectory() {
 
 static string GetNativeDiskVolume(const string &path) {
 #ifdef _WIN32
-	const auto unicode_path = WindowsUtil::UTF8ToUnicode(path.c_str());
+	const auto unicode_path = LocalFileSystem::NormalizeExpandedPathToUnicode(path);
 	wchar_t mount[MAX_PATH + 1];
 	const wchar_t *mount_path = mount;
 	unique_ptr<wchar_t[]> extended;

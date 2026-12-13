@@ -32,8 +32,9 @@ public:
 		if (!entry.pending) {
 			const bool committed =
 			    entry.commit_version && entry.commit_version <= snapshot.descriptor.commit_version && !entry.prepared;
-			auto layout = committed ? snapshot.BaseLayout(entry.reference, entry.scope, this->projection, this->options)
-			                        : nullptr;
+			auto layout =
+			    committed ? snapshot.BaseLayout(tablet, entry.reference, entry.scope, this->projection, this->options)
+			              : nullptr;
 			if (layout) {
 				file = make_uniq<BaseSegmentReader>(std::move(layout), this->options.max_read_rows);
 			} else {
@@ -41,7 +42,7 @@ public:
 				    make_uniq<BaseSegmentReader>(snapshot.domain->fs, snapshot.domain->manager, snapshot.domain->root,
 				                                 entry.reference, entry.scope, this->projection, this->options);
 				if (committed) {
-					snapshot.RememberBaseLayout(entry.reference, entry.scope, this->projection, this->options,
+					snapshot.RememberBaseLayout(tablet, entry.reference, entry.scope, this->projection, this->options,
 					                            file->Layout(), file->LayoutMemoryBytes());
 				}
 			}

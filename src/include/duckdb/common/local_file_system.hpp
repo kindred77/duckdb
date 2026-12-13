@@ -112,6 +112,11 @@ public:
 	//! systems.
 	static std::string GetLastErrorAsString();
 
+#ifdef _WIN32
+	//! Normalizes an expanded path for Win32 APIs, including long local and UNC paths.
+	static std::wstring NormalizeExpandedPathToUnicode(const string &path);
+#endif
+
 	//! Checks a file is private (checks for 600 on linux/macos, TODO: currently always returns true on windows)
 	static bool IsPrivateFile(const string &path_p);
 

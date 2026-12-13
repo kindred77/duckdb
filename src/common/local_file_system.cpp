@@ -127,7 +127,7 @@ static std::wstring ConvertPathToNormalizedAbsolute(const std::wstring &path) {
 	return std::wstring(buf.data(), written);
 }
 
-static std::wstring NormalizeExpandedPathToUnicode(const string &normalized_path) {
+std::wstring LocalFileSystem::NormalizeExpandedPathToUnicode(const string &normalized_path) {
 	std::wstring unicode_path = ConvertPathToUnicode(normalized_path);
 
 	// We need to get absolute path to check the length. Normalizing it (removing "." and "..",
@@ -156,12 +156,12 @@ static std::wstring NormalizeExpandedPathToUnicode(const string &normalized_path
 }
 
 static std::wstring NormalizePathAndConvertToUnicode(BaseFileSystem &fs, const string &path, Context &context) {
-	return NormalizeExpandedPathToUnicode(FileSystem::ExpandPath(context, path));
+	return LocalFileSystem::NormalizeExpandedPathToUnicode(FileSystem::ExpandPath(context, path));
 }
 
 //! Removes a file whose path is already expanded (no Context needed): used when aborting a write
 static void RemoveExpandedFile(const string &expanded_path) {
-	auto unicode_path = NormalizeExpandedPathToUnicode(expanded_path);
+	auto unicode_path = LocalFileSystem::NormalizeExpandedPathToUnicode(expanded_path);
 	if (!DeleteFileW(unicode_path.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) {
 		auto error = LocalFileSystem::GetLastErrorAsString();
 		throw IOException("Failed to delete file \"%s\": %s", expanded_path, error);

@@ -3394,6 +3394,22 @@ TEST_CASE("Local disk space reports capacity and caller availability for existin
 	REQUIRE_FALSE(GetLocalDiskSpace(missing));
 	REQUIRE_FALSE(FileSystem::GetAvailableDiskSpace(missing).IsValid());
 	REQUIRE_FALSE(GetLocalDiskSpace(string()));
+#ifdef _WIN32
+	auto long_path = nested;
+	while (long_path.size() < 340) {
+		long_path = fs.JoinPath(long_path, string(64, 'x'));
+		fs.CreateDirectory(long_path);
+	}
+	const auto long_info = GetLocalDiskSpace(long_path);
+	REQUIRE(long_info);
+	REQUIRE(long_info->capacity_bytes == info->capacity_bytes);
+	REQUIRE(long_info->volume_id == info->volume_id);
+	REQUIRE(fs.GetDiskSpace(long_path)->volume_id == info->volume_id);
+	REQUIRE(FileSystem::GetAvailableDiskSpace(long_path).IsValid());
+	const auto long_missing = fs.JoinPath(long_path, "missing-directory");
+	REQUIRE_FALSE(GetLocalDiskSpace(long_missing));
+	REQUIRE_FALSE(FileSystem::GetAvailableDiskSpace(long_missing).IsValid());
+#endif
 }
 
 TEST_CASE("Original maintenance aggregates healthy L1 files only at the tablet size target", "[rocks_l1_background]") {

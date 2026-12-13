@@ -456,3 +456,41 @@ TEST_CASE("Base metadata reuse preserves reads when the snapshot cannot admit th
 		previous = local.read_bytes;
 	}
 }
+
+TEST_CASE("Ending a Base scan releases its layout while retained values remain valid", "[rocks_base_layout_release]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("base-layout-release"), 1);
+	const auto table = Seed(domain);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk rows;
+		Rows(rows, manager.GetBufferAllocator(), {{1, 10}, {2, std::nullopt}, {3, 30}});
+		insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	FlushBase(domain, table);
+	auto snapshot = domain.CaptureSnapshot();
+	snapshot->Table(table);
+	snapshot->RowGroup(table, 1);
+	const auto baseline = manager.GetUsedMemory();
+	for (bool exhausted : {false, true}) {
+		ScanReadPlan plan;
+		plan.output_columns = {1, 2};
+		plan.batch_rows = 1;
+		auto cursor = snapshot->OpenColumnScan(table, 1, plan);
+		auto retained = cursor->Next();
+		REQUIRE(retained);
+		if (exhausted) {
+			while (cursor->Next()) {
+			}
+		}
+		cursor.reset();
+		REQUIRE(retained->data.GetValue(0, 0).GetValue<int64_t>() == 1);
+		REQUIRE(retained->data.GetValue(1, 0).GetValue<int64_t>() == 10);
+		retained.reset();
+		REQUIRE(manager.GetUsedMemory() == baseline);
+	}
+}
