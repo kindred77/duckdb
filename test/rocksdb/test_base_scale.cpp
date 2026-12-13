@@ -126,6 +126,9 @@ TEST_CASE("GiB Base packing retains long snapshots and rewrites only one shared 
 		REQUIRE(test_support::Commit(*create).state == CommitState::COMMITTED);
 	}
 	const auto proof = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
+	const bool automatic_l1 = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_AUTO_L1") == "1";
+	uint64_t l1_source_bytes = 0, l1_largest_output = 0;
+	idx_t l1_source_files = 0, l1_output_files = 0;
 	idx_t sampled_memory = manager.GetUsedMemory(), rejected = 0, native_refusals = 0;
 	auto report = [&](const char *phase, idx_t completed, const ScaleFiles &files) {
 		if (proof.empty()) {
@@ -135,13 +138,20 @@ TEST_CASE("GiB Base packing retains long snapshots and rewrites only one shared 
 		const auto elapsed =
 		    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
 		auto text = string("phase,rows,base_files,retired_files,base_bytes,live_base_bytes,pending_bytes,host_"
-		                   "sample_peak,native_host_peak,rejected,native_refusals,elapsed_ms\n") +
-		            phase + "," + std::to_string(completed) + "," + std::to_string(files.files) + "," +
-		            std::to_string(files.retired) + "," + std::to_string(files.bytes) + "," +
-		            std::to_string(files.live_bytes) + "," + std::to_string(native ? native->pending_node_bytes() : 0) +
-		            "," + std::to_string(sampled_memory) + "," + std::to_string(authority->peakWorkspaceMemoryBytes()) +
-		            "," + std::to_string(rejected) + "," + std::to_string(native_refusals) + "," +
-		            std::to_string(elapsed) + "\n";
+		                   "sample_peak,native_host_peak,rejected,native_refusals,elapsed_ms");
+		if (automatic_l1) {
+			text += ",l1_source_files,l1_source_bytes,l1_output_files,l1_largest_output";
+		}
+		text += "\n" + string(phase) + "," + std::to_string(completed) + "," + std::to_string(files.files) + "," +
+		        std::to_string(files.retired) + "," + std::to_string(files.bytes) + "," +
+		        std::to_string(files.live_bytes) + "," + std::to_string(native ? native->pending_node_bytes() : 0) +
+		        "," + std::to_string(sampled_memory) + "," + std::to_string(authority->peakWorkspaceMemoryBytes()) +
+		        "," + std::to_string(rejected) + "," + std::to_string(native_refusals) + "," + std::to_string(elapsed);
+		if (automatic_l1) {
+			text += "," + std::to_string(l1_source_files) + "," + std::to_string(l1_source_bytes) + "," +
+			        std::to_string(l1_output_files) + "," + std::to_string(l1_largest_output);
+		}
+		text += "\n";
 		fs.Write(*output, text.data(), text.size(), 0);
 		output->Sync();
 	};
@@ -212,6 +222,107 @@ TEST_CASE("GiB Base packing retains long snapshots and rewrites only one shared 
 	const auto pinned_input = InspectScaleFiles(*original, fs, root);
 	REQUIRE(pinned_input.live_bytes > 1ULL << 30);
 	report("landed", rows, pinned_input);
+	if (automatic_l1) {
+		REQUIRE(options.base_storage.l1_target_bytes == 1ULL << 30);
+		REQUIRE(options.base_storage.l1_max_bytes == 2ULL << 30);
+		REQUIRE(groups.size() >= 2);
+		const auto middle = groups.size() / 2;
+		std::set<ObjectId> sources;
+		vector<BaseFileRef> source_files;
+		uint64_t source_bytes = 0;
+		for (idx_t part = 0; part < 2; ++part) {
+			auto move = domain->Begin();
+			move->BeginStatement();
+			const auto first = part ? middle : 0;
+			const auto count = part ? groups.size() - middle : middle;
+			CompactionOptions limits;
+			limits.max_groups = uint32_t(count);
+			move->StageBaseRelocation(table, 1, std::span<const RowGroupId>(groups.data() + first, count), limits);
+			move->FinishStatement();
+			REQUIRE(test_support::Commit(*move).state == CommitState::COMMITTED);
+			const auto file = domain->CaptureSnapshot()->BaseFiles(table, 1, groups[first]).at(0);
+			REQUIRE(file.file_size < options.base_storage.l1_target_bytes);
+			REQUIRE(sources.insert(file.object_id).second);
+			source_files.push_back(file);
+			source_bytes += file.file_size;
+		}
+		REQUIRE(source_bytes >= options.base_storage.l1_target_bytes);
+		l1_source_files = sources.size();
+		l1_source_bytes = source_bytes;
+		{
+			auto view = domain->CaptureSnapshot();
+			for (auto group : groups) {
+				const auto files = view->BaseFiles(table, 1, group);
+				REQUIRE(files.size() == 1);
+				REQUIRE(sources.count(files[0].object_id) == 1);
+				const auto state = view->GetBaseFileState(files[0], 1);
+				REQUIRE(state.has_value());
+				REQUIRE(state->level == BaseFileLevel::L1);
+				const auto fragmentation = view->GetBaseFileFragmentation(files[0], 1);
+				REQUIRE(fragmentation.dead_bytes == 0);
+			}
+		}
+		report("l1_pair_ready", rows, InspectScaleFiles(*domain->CaptureSnapshot(), fs, root));
+		runtime = std::make_shared<BaseMaintenance>(*host.instance, native);
+		registration = runtime->Register(domain);
+		bool merged = false;
+		const auto merge_deadline = std::chrono::steady_clock::now() + std::chrono::minutes(3);
+		while (std::chrono::steady_clock::now() < merge_deadline && std::chrono::steady_clock::now() < deadline) {
+			auto view = domain->CaptureSnapshot();
+			std::map<ObjectId, uint64_t> live;
+			for (auto group : groups) {
+				const auto files = view->BaseFiles(table, 1, group);
+				REQUIRE(files.size() == 1);
+				live.emplace(files[0].object_id, files[0].file_size);
+			}
+			bool source_live = false;
+			uint64_t largest = 0;
+			for (const auto &file : live) {
+				source_live = source_live || sources.count(file.first);
+				largest = MaxValue<uint64_t>(largest, file.second);
+				REQUIRE(file.second <= options.base_storage.l1_max_bytes);
+			}
+			if (!source_live && largest >= options.base_storage.l1_target_bytes) {
+				l1_output_files = live.size();
+				l1_largest_output = largest;
+				merged = true;
+				break;
+			}
+			REQUIRE_FALSE(domain->NeedsRecovery());
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		}
+		registration.reset();
+		runtime.reset();
+		REQUIRE(merged);
+		{
+			auto view = domain->CaptureSnapshot();
+			for (const auto &file : source_files) {
+				const auto state = view->GetBaseFileState(file, 1);
+				if (state) {
+					REQUIRE(state->references == 0);
+				} else {
+					REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, file.relative_locator)));
+				}
+			}
+			const std::array<uint32_t, 1> primary_only {1};
+			idx_t expected = 0;
+			for (auto group : groups) {
+				const auto info = view->RowGroup(table, 1, group);
+				REQUIRE(domain_detail::EncodeRowGroup(info) ==
+				        domain_detail::EncodeRowGroup(original->RowGroup(table, 1, group)));
+				for (idx_t first = 0; first < info.row_count; first += 2048) {
+					auto data =
+					    view->Read(table, 1, group, first, MinValue<idx_t>(2048, info.row_count - first), primary_only);
+					for (auto key : data.data.data[0].Values<int64_t>()) {
+						REQUIRE(key.IsValid());
+						REQUIRE(key.GetValue() == int64_t(expected++));
+					}
+				}
+			}
+			REQUIRE(expected == rows);
+		}
+		report("l1_auto_merged", rows, InspectScaleFiles(*domain->CaptureSnapshot(), fs, root));
+	}
 	{
 		auto change = domain->Begin();
 		change->BeginStatement();
@@ -226,7 +337,7 @@ TEST_CASE("GiB Base packing retains long snapshots and rewrites only one shared 
 		change->FinishStatement();
 		REQUIRE(test_support::Commit(*change).state == CommitState::COMMITTED);
 	}
-	{
+	if (!automatic_l1) {
 		auto move = domain->Begin();
 		move->BeginStatement();
 		CompactionOptions limits;

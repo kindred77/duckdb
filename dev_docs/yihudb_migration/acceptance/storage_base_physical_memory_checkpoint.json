@@ -356,5 +356,279 @@
     "host-accounted/native reservation peaks are separate metrics and are not RSS",
     "no true disk exhaustion, power-loss, replication or Linux evidence",
     "no rerun of unaffected full storage, prior process matrix or two-domain overload"
-  ]
+  ],
+  "automatic_l1_default_target": {
+    "date": "2026-12-13",
+    "parent": "b3b3e54c422f17916bf08a5bb6382873682e2f82",
+    "production_changed": false,
+    "gap": "Previous GiB case used explicit StageBaseRelocation; previous healthy automatic L1 controls used small targets. They did not prove automatic publication at the original1GiB target.",
+    "reuse": "Same hidden [.][rocks_base_scale] case, same data generator, same native BaseMaintenance/TaskScheduler/Native owner, same existing Windows memory sampler and runner; optional DUCKDB_ROCKS_BASE_SCALE_AUTO_L1=1. Default explicit branch retained without rerunning it.",
+    "fixture": {
+      "rows": 1572864,
+      "commit_rows": 8192,
+      "commits": 192,
+      "varchar_bytes": 1024,
+      "compression": false,
+      "rg_rows": 524288,
+      "rg_bytes": 134217728,
+      "l1_target_bytes": 1073741824,
+      "l1_max_bytes": 2147483648,
+      "threads": 1,
+      "async_threads": 0,
+      "setup": "Two explicit pure relocations prepare exactly two healthy L1 sources, each <1GiB, total1630138016bytes; then only the original worker creates replacement outputs. No manual relocation in the worker observation window."
+    },
+    "result": {
+      "exit_code": 0,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "runner_seconds": 301,
+      "outer_seconds": 305.71237329998985,
+      "source_files": 2,
+      "source_bytes": 1630138016,
+      "output_files": 2,
+      "largest_output_bytes": 1203500164,
+      "tail_output_bytes": 426637852,
+      "source_to_merged_phase_ms": 27405,
+      "phase_elapsed_note": "Includes worker service and metadata/complete PK-order verification before merged report; not isolated compaction duration. File count2->2, no file-count reduction claim."
+    },
+    "checks": [
+      "Both source files have zero references or are safely removed after worker publication",
+      "Every output <=2GiB, at least one >=1GiB; original RG-at-a-time target sealing allows a tail",
+      "All original RG descriptors byte-identical, every Base PK checked in original ordinal order before mutation",
+      "Full values and key set checked after UPDATE/DELETE, after single-RG rewrite and after reopen",
+      "Old pending/landed snapshots remain valid; one rewritten RG retires without invalidating other RGs in shared file",
+      "Pinned retirement bytes stay until view release; bounded original GC removes all retired files, directory entries/sizes match managed live records",
+      "Final active iterators, pending and original host/native ownership release checks retained from existing case"
+    ],
+    "measurement": {
+      "samples": 516,
+      "sample_interval_seconds": 0.5,
+      "process_images": {
+        "445840": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe"
+      },
+      "peaks_bytes": {
+        "working_set": 207253504,
+        "peak_working_set": 215310336,
+        "private_bytes": 198950912,
+        "peak_pagefile": 210804736
+      },
+      "host_reservation_peak": 1494794756,
+      "note": "Whole-process observed Windows counters, separate from original host reservation, not a product RSS bound or attribution to storage alone."
+    },
+    "phase_proofs": {
+      "landed": {
+        "phase": "landed",
+        "rows": "1572864",
+        "base_files": "15",
+        "retired_files": "11",
+        "base_bytes": "4037139576",
+        "live_base_bytes": "1630138240",
+        "pending_bytes": "0",
+        "host_sample_peak": "1463257686",
+        "native_host_peak": "1494794756",
+        "rejected": "14",
+        "native_refusals": "0",
+        "elapsed_ms": "204649",
+        "l1_source_files": "0",
+        "l1_source_bytes": "0",
+        "l1_output_files": "0",
+        "l1_largest_output": "0"
+      },
+      "l1_pair_ready": {
+        "phase": "l1_pair_ready",
+        "rows": "1572864",
+        "base_files": "17",
+        "retired_files": "15",
+        "base_bytes": "5667277592",
+        "live_base_bytes": "1630138016",
+        "pending_bytes": "0",
+        "host_sample_peak": "1463257686",
+        "native_host_peak": "1494794756",
+        "rejected": "14",
+        "native_refusals": "0",
+        "elapsed_ms": "230438",
+        "l1_source_files": "2",
+        "l1_source_bytes": "1630138016",
+        "l1_output_files": "0",
+        "l1_largest_output": "0"
+      },
+      "l1_auto_merged": {
+        "phase": "l1_auto_merged",
+        "rows": "1572864",
+        "base_files": "19",
+        "retired_files": "17",
+        "base_bytes": "7297415608",
+        "live_base_bytes": "1630138016",
+        "pending_bytes": "0",
+        "host_sample_peak": "1463257686",
+        "native_host_peak": "1494794756",
+        "rejected": "14",
+        "native_refusals": "0",
+        "elapsed_ms": "257843",
+        "l1_source_files": "2",
+        "l1_source_bytes": "1630138016",
+        "l1_output_files": "2",
+        "l1_largest_output": "1203500164"
+      },
+      "relocated": {
+        "phase": "relocated",
+        "rows": "1572864",
+        "base_files": "19",
+        "retired_files": "17",
+        "base_bytes": "7297415608",
+        "live_base_bytes": "1630138016",
+        "pending_bytes": "0",
+        "host_sample_peak": "1463257686",
+        "native_host_peak": "1494794756",
+        "rejected": "14",
+        "native_refusals": "0",
+        "elapsed_ms": "270258",
+        "l1_source_files": "2",
+        "l1_source_bytes": "1630138016",
+        "l1_output_files": "2",
+        "l1_largest_output": "1203500164"
+      },
+      "reclaimed": {
+        "phase": "reclaimed",
+        "rows": "1572864",
+        "base_files": "3",
+        "retired_files": "0",
+        "base_bytes": "1763858314",
+        "live_base_bytes": "1763858314",
+        "pending_bytes": "0",
+        "host_sample_peak": "1463257686",
+        "native_host_peak": "1494794756",
+        "rejected": "14",
+        "native_refusals": "0",
+        "elapsed_ms": "287084",
+        "l1_source_files": "2",
+        "l1_source_bytes": "1630138016",
+        "l1_output_files": "2",
+        "l1_largest_output": "1203500164"
+      },
+      "closed": {
+        "phase": "closed",
+        "rows": "1572864",
+        "base_files": "3",
+        "retired_files": "0",
+        "base_bytes": "1763858314",
+        "live_base_bytes": "1763858314",
+        "pending_bytes": "0",
+        "host_sample_peak": "1463257686",
+        "native_host_peak": "1494794756",
+        "rejected": "14",
+        "native_refusals": "0",
+        "elapsed_ms": "300068",
+        "l1_source_files": "2",
+        "l1_source_bytes": "1630138016",
+        "l1_output_files": "2",
+        "l1_largest_output": "1203500164"
+      }
+    },
+    "freeze": {
+      "entries": 193,
+      "before": ".superpowers\\sdd\\storage_s2_s3\\runs\\l1_default_gib_auto_corrected\\hashes.json",
+      "after": ".superpowers\\sdd\\storage_s2_s3\\runs\\l1_default_gib_auto_corrected\\hashes_after.json",
+      "match": true
+    },
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 18.592195299919695
+    },
+    "runner": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "600",
+        "--fail-require-skip",
+        "[.][rocks_base_scale]"
+      ],
+      "exit_code": 0
+    },
+    "environment": {
+      "DUCKDB_ROCKS_BASE_SCALE_AUTO_L1": "1",
+      "DUCKDB_ROCKS_BASE_SCALE_PROOF": ".superpowers\\sdd\\storage_s2_s3\\runs\\l1_default_gib_auto_corrected\\proof.csv"
+    },
+    "aborted_prefix": {
+      "classification": "ABORTED_FIXTURE_INVALID",
+      "rows": 794624,
+      "elapsed_ms": 82123,
+      "reason": "New fixture incorrectly required only one file for1.5GiB input despite original1GiB target sealing. Existing source proved this mismatch; terminated verified owned PID443056 before automatic phase. Preserved prefix/log/memory; not a product FAIL or passed capacity run.",
+      "reexecution_reason": "Corrected automatic branch must preserve live snapshots through merge/rewrite/GC; old Native snapshots cannot be recreated after process stop. One new complete run was declared before starting; no replay of other long matrices."
+    },
+    "raw_artifact_directory": "dev_docs\\yihudb_migration\\acceptance\\artifacts\\base_scale_physical_memory",
+    "raw_artifacts": {
+      "l1_auto_default_memory.json.gz": {
+        "sha256": "28cc606646c3dd377a265df5346093486561f30c0c6a2b937c1df541bf793fc4",
+        "bytes": 12092
+      },
+      "l1_auto_default_hashes.json.gz": {
+        "sha256": "89baeb256bd3dd5491bcc5981c9ff95e387eb9bdf44b997e4d1ccaf165b437eb",
+        "bytes": 9655
+      },
+      "l1_auto_default_hashes_after.json.gz": {
+        "sha256": "89baeb256bd3dd5491bcc5981c9ff95e387eb9bdf44b997e4d1ccaf165b437eb",
+        "bytes": 9655
+      },
+      "l1_auto_default_proof.csv.gz": {
+        "sha256": "3eec4f4788d3485ca7bc4295780ba58212ae21e467dd8ff8eb9d4dd17f05be6b",
+        "bytes": 203
+      },
+      "l1_auto_default_tests.log.gz": {
+        "sha256": "805498d63a74f73ffb5f58b562f37ef4dbd6028dd64d475f18d8182d25e823cf",
+        "bytes": 204
+      },
+      "l1_auto_default_tests.json.gz": {
+        "sha256": "e074a8f93e1ceea4792718c76d711c7e67a411e5314508121ec849d36d8ebce1",
+        "bytes": 184
+      },
+      "l1_auto_default_test.cpp.gz": {
+        "sha256": "0100ba8e25bdf5b08dc75519eff25565b738a0bd41e36c82faef644406e3a02f",
+        "bytes": 10814
+      },
+      "l1_auto_default_sampler.py.gz": {
+        "sha256": "7b1fc55c25ee5fe5a2dc8bb9b7b6e92caaec0f3937dc776994b286d547222699",
+        "bytes": 2355
+      },
+      "l1_auto_default_build.json.gz": {
+        "sha256": "36e6202c4a35761e006c45a50d95659548043d0cdf2b133cf17c659b27e6d244",
+        "bytes": 74
+      },
+      "l1_auto_default_aborted_invalid.json.gz": {
+        "sha256": "c23452722c02f8982b8afc42c3dbf195182325d2cbe396b6c275e648f1a22908",
+        "bytes": 366
+      },
+      "l1_auto_default_aborted_tests.log.gz": {
+        "sha256": "f01ea8388e592a874d51c9619863331d0eaa780b549be4cb4a66fa84d4abea1e",
+        "bytes": 606
+      },
+      "l1_auto_default_aborted_tests.json.gz": {
+        "sha256": "88c26516c7a9d763a5b6664084a661aa50429ae8aeaf8ac9b91f24af62879a8a",
+        "bytes": 185
+      },
+      "l1_auto_default_aborted_memory.json.gz": {
+        "sha256": "0eecdae45b3e5c548b9abad050a8d8052d52d56661708680992af139c4693f5a",
+        "bytes": 4934
+      },
+      "l1_auto_default_aborted_hashes.json.gz": {
+        "sha256": "9e75f4e5ff8dbf75742342e04c32a3a86a164c330c029cd9684f5c7d9bbb39b4",
+        "bytes": 9653
+      },
+      "l1_auto_default_aborted_proof.csv.gz": {
+        "sha256": "adbe68ea22d8ec083ded13d24982ec0fdcb510e5875c5aa3f9e2f0bd3738d7ad",
+        "bytes": 157
+      }
+    },
+    "limits": [
+      "One controlled1.5GiB case, not TB/billion-row or indefinite soak",
+      "Healthy sources prepared explicitly; publication under test is the original automatic worker",
+      "No default/threshold/format/budget/resource/planner change",
+      "No performance improvement or decrease in file count asserted",
+      "No rerun of old explicit GiB,8GiB pending, overload, process recovery matrix or full suite"
+    ]
+  }
 }

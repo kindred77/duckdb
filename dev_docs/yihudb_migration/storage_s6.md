@@ -1,3 +1,15 @@
+2026-12-13 默认GiB健康L1后台消费者验收通过：复用原1,572,864行/192提交与默认RG、L1目标1GiB/硬限2GiB，显式准备两个健康源后由原worker替换。源合计1,630,138,016字节，输出主文件1,203,500,164字节及尾文件426,637,852字节；源2→输出2，不声称文件数下降。原RG编码/全行Base PK顺序、全值、旧快照、单RG重写、共享文件余下RG、GC与重开均通过。1项通过、0跳过、301秒；193项冻结一致，生产未改。Windows累计峰值工作集215,310,336字节，采样工作集峰值207,253,504字节，与宿主额度另列。见[同一物理内存检查点 automatic_l1_default_target](acceptance/storage_base_physical_memory_checkpoint.json)。
+
+新夹具初次误要求唯一输出，依据原target封口代码在自动阶段前终止专属进程，保留前缀并标ABORTED_FIXTURE_INVALID；修正为允许RG尾文件后按预声明补跑此新增分支一次，未重跑旧显式GiB、8GiB、持续负载或进程矩阵。其余专项与原显式维护接口范围等未决继续，不能把该规模门当TB/无限长期或全专项收口。
+
+2026-12-13 原显式维护入口的迁移边界待确认：冻结 Tablet::ScheduleMaintenance / WaitForMaintenance / StopMaintenance 已实现逐tablet请求合并、当前任务参数固定、完成统计/错误及停止等待；当前 BaseMaintenance 只有自动注册/循环与注销等待，没有对应显式入口。建议复用现有维护owner/Native调度，按表/tablet恢复：Stop只暂停该tablet的Delta/bitmap债务维护，WAL持久攒批落地、文件整理和GC继续；Schedule恢复该tablet并请求一轮；Wait等待当前请求并返回原统计或错误。由于旧单tablet Compact任务与当前综合后台阶段范围不同，已按用户“未决先确认”一次异步提出，不视为已批准，不改生产API/实现。原 OperationId 与未完成并行SQL范围待决保持，不重复询问资源复用/软延迟；独立默认GiB自动聚合验收继续。
+
+2026-12-13 GiB夹具修正及重跑依据：新夹具误要求约1.5GiB全部合为唯一文件，与原目标封口规则不符。已在真实自动阶段之前依据 storage_data.cpp 原writer达到target即finish的代码确认，终止经PID/父子命令验证的专属测试进程，保留794,624行/82.123秒前缀及全部日志/物理内存采样，标ABORTED_FIXTURE_INVALID，不算产品FAIL或规模通过。改为验证全部源文件退役、至少一个输出达到1GiB、每文件≤2GiB且允许RG尾文件；新增报告原源/输出数及最大实际输出字节。原旧快照不能跨进程重建，因此需要按修正夹具新跑这一分支来证明完整快照/退役/GC链，不重跑旧显式分支或其他长矩阵，生产一字未改。
+
+2026-12-13 默认 GiB L1 自动聚合验证预声明：已核对原 GiB scale 用显式 StageBaseRelocation 生成≥1GiB文件，原健康L1后台消费者只在缩小目标与RG数控制中有证据，不能混为默认目标的真实后台发布。复用同一隐藏 scale 测试、原1,572,864行/1024字节VARCHAR/192提交、默认RG与L0/L1限制及shared Native owner，新增测试配置 DUCKDB_ROCKS_BASE_SCALE_AUTO_L1=1：准备两个各自小于默认1GiB目标、合计≥1GiB的健康L1文件，再由原BaseMaintenance消费，原两个源文件退役，输出至少一个达到1GiB目标且所有文件≤2GiB；达到目标后封口，允许完整RG尾文件，原RG/PK/ordinal/全值、长快照、单RG重写、pin/GC/重开控制继续。生产源码、默认值和预算不变。
+
+本次只运行新增自动分支一次，不重跑已证显式GiB分支、8GiB pending、持续写入和进程矩阵；旧证据缺真实默认目标自动消费者，因此值得此范围。沿原8分钟测试内deadline与600秒runner界限，原生Release j8构建后冻结输入/产物，独占build与数据；复用既有scale memory采样器/原runner记录phase及物理进程内存，不自建基准框架。结果只证明默认GiB自动L1闭包及该fixture，不声称TB/无限长期或性能收益；有失败先保留现场，不自动再跑整规模。
+
 2026-12-13 原 concurrent Reclaim 故障顺序纠正完成：上一入口迁移遗漏了“普通写尚未完成时，维护失败不等 writer 即发布故障”的原协议。受控 Native Write 持 domain.gate 时，维护失败需等待写结束的真实 RED 已复现；现在同一恢复权威分别保存写与维护故障位，维护发布不取写锁，后完成写成功仅清自身位，维护位仅 reopen 释放。删除旧 writer 引用及重取锁分支，不新增持久状态/版本/调度/资源权威，原并发写结果与收据语义保持。
 
 完整成功/失败组合及双失败两种完成顺序均已控制；最终默认故障/事务/GC/pending等待/后台关闭相邻48项通过、并发rewrite-all 4项、Pause+noop回退8项分别通过，0跳过，40/2/3秒，193项冻结一致、实际内部头依赖闭包及格式检查通过。前轮“写先结束”证据未被冒充此门，检查点已明确修正旧review结论，见[同一检查点 recovery_fault_order](acceptance/storage_native_reclaim_checkpoint.json)。C5/C6/S6/S7及原待决范围继续，不机械重复全存储/规模/进程矩阵。
