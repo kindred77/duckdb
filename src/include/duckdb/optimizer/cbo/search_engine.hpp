@@ -74,6 +74,7 @@ struct CostContext;
 struct CTEPlanInput {
 	TableIndex cte;
 	shared_ptr<const CostContext> producer;
+	CTEExecutionPolicy execution_policy = CTEExecutionPolicy::ADAPTIVE;
 	bool operator==(const CTEPlanInput &other) const;
 };
 

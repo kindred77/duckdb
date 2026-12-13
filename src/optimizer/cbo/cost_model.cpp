@@ -233,7 +233,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		throw InvalidInputException("CBO perfect hash aggregate needs explicit dense slots");
 	}
 	CostEstimate result;
-	result.memory_check_deferred = input.memory_check_deferred || input.operation == CostOperation::CTE;
+	const bool adaptive_cte = input.operation == CostOperation::CTE && input.cte_policy == CTEExecutionPolicy::ADAPTIVE;
+	result.memory_check_deferred = input.memory_check_deferred || adaptive_cte;
 	result.memory_is_estimate = result.memory_check_deferred;
 	result.global_rows = input.output.global_rows;
 	result.local_rows = input.output.local_rows;
@@ -295,7 +296,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	double child_resident_memory = 0;
 	double child_startup = 0;
 	double conditional_memory = 0;
-	bool has_conditional_memory = input.operation == CostOperation::CTE;
+	bool has_conditional_memory = adaptive_cte;
 	for (auto &child : children) {
 		ValidateCostNumber(child.total);
 		ValidateCostNumber(child.startup);
@@ -573,7 +574,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		break;
 	case CostOperation::CTE:
 		read_bytes = 0;
-		if (lower_bound) {
+		if (lower_bound && adaptive_cte) {
 			// Adaptive fanout can avoid materialization and stop an unconsumed producer early.
 			break;
 		}
@@ -585,9 +586,17 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		if (!children.empty()) {
 			child_startup = AddCost(child_startup, children[0].total - children[0].startup);
 		}
-		conditional_memory = AddCost(conditional_memory, write_bytes);
+		if (adaptive_cte) {
+			conditional_memory = AddCost(conditional_memory, write_bytes);
+			memory_rows_unknown = input.inputs[0].has_unknown_rows;
+		} else if (input.cte_materialization_rows.IsValid()) {
+			const auto bounded_bytes =
+			    MultiplyCost(double(input.cte_materialization_rows.GetIndex()), input.inputs[0].width_bytes);
+			memory = AddCost(memory, bounded_bytes);
+		} else {
+			memory_rows_unknown = true;
+		}
 		variable_memory = variable_memory || input.inputs[0].has_variable_width;
-		memory_rows_unknown = input.inputs[0].has_unknown_rows;
 		break;
 	case CostOperation::MATERIALIZE:
 		cpu = AddCost(cpu, input.inputs[0].local_rows);

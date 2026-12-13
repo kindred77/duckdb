@@ -69,7 +69,7 @@ private:
 	SearchStageId stage;
 	idx_t nodes = 0;
 	reference_set_t<const CostContext> active;
-	unordered_map<TableIndex, shared_ptr<const CostContext>> cte_producers;
+	unordered_map<TableIndex, CTEPlanInput> cte_producers;
 	reference_map_t<const MemoBinding, reference<const CostContext>> selected_nodes;
 	reference_map_t<const MemoBinding, vector<ColumnBinding>> selected_outputs;
 	reference_map_t<const LogicalOperator, NativePhysicalImplementation> implementations;
@@ -163,7 +163,7 @@ private:
 			auto input = std::find_if(plan.key.inputs.cte_plans.begin(), plan.key.inputs.cte_plans.end(),
 			                          [&](const CTEPlanInput &entry) { return entry.cte == id; });
 			if (owner == cte_producers.end() || input == plan.key.inputs.cte_plans.end() ||
-			    owner->second != input->producer) {
+			    !(owner->second == *input)) {
 				throw InternalException("Native CTE query retained a different selected producer");
 			}
 		}
@@ -181,7 +181,7 @@ private:
 				throw InternalException("Missing native selection child");
 			}
 			if (cte.IsValid() && i == 1) {
-				if (!cte_producers.emplace(cte, plan.children[0]).second) {
+				if (!cte_producers.emplace(cte, CTEPlanInput {cte, plan.children[0], plan.input.cte_policy}).second) {
 					throw InternalException("Native selection has ambiguous CTE producers");
 				}
 			}
@@ -300,8 +300,9 @@ private:
 			sample_programs.emplace(*logical, base_recipe.sample_program);
 		}
 		if (base_recipe.implementation == NativePhysicalImplementation::MATERIALIZED_CTE) {
-			if (!base_recipe.cte_parameters) {
-				throw InternalException("Selected CTE has no frozen native parameters");
+			if (!base_recipe.cte_parameters ||
+			    base_recipe.cte_parameters->execution_policy != base.get().input.cte_policy) {
+				throw InternalException("Selected CTE has inconsistent frozen execution policy");
 			}
 			cte_parameters.emplace(*logical, base_recipe.cte_parameters);
 		}

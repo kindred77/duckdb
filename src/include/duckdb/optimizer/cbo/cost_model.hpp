@@ -2,6 +2,7 @@
 
 #include "duckdb/optimizer/cbo/properties.hpp"
 #include "duckdb/common/optional.hpp"
+#include "duckdb/common/enums/cte_execution_policy.hpp"
 #include "duckdb/function/table_scan_work.hpp"
 
 #include <limits>
@@ -108,6 +109,9 @@ struct CostInput {
 	bool variable_state = false;
 	//! Conditional native allocations still require runtime admission, not spill credit.
 	bool memory_check_deferred = false;
+	CTEExecutionPolicy cte_policy = CTEExecutionPolicy::ADAPTIVE;
+	//! Selected producer's semantic row bound for required materialization.
+	optional_idx cte_materialization_rows;
 	double fixed_memory_bytes = 0;
 	double extra_cpu_work = 0;
 	double executions = 1;
