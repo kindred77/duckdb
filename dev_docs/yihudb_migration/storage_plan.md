@@ -149,7 +149,7 @@ Files：既有base_maintenance.hpp/.cpp及既有test_native_resources.cpp/test_w
 
 ### Task 3 — 受影响消费者综合交付
 
-- [ ] 在两接口完成后审查原源码→迁移接口→真实消费者和废弃代码，受影响范围验收；Windows证据不冒充未测平台。并行SQL保留后续明确待办，CBO既有两项失败沿所属专项处理。
+- [x] 在两接口完成后审查原源码→迁移接口→真实消费者和废弃代码，受影响范围验收；Windows证据不冒充未测平台。并行SQL保留后续明确待办，CBO既有两项失败沿所属专项处理。
 
 Task 1接线说明：ExecuteOperation只覆盖当前catalog中的一个StorageTransaction；调用方在进入接口前依据完整逻辑请求计算32字节摘要，不能使用每次执行新发的内部ID或回调执行后的物理WriteBatch作为摘要。本接口检查ID与该请求摘要的绑定，prepare仅使用传入事务完成请求；不增加自动SQL重放、跨catalog原子性或调用方任意外部副作用的保证。Native现有写入始终同步，收据confirmation继续使用同一ForegroundWriteOptions(true)，未新增异步持久化选项。
 
@@ -162,3 +162,5 @@ Task3生命周期差项（2026-12-13，当前Windows修复验证完成）：8KiB
 资源清理点查复用注册owner既有固定控制预留，并在domain.gate内串行，仅持有Native PinnableSlice、不复制整条表定义；不为释放控制状态再申请临时宿主额度。HasTable保持私有，经维护owner调用，不新增外部存储查询接口。
 
 本生命周期差项最终证据：同一显式维护检查点dropped_control_lifetime；12项通过/0跳过/29秒，162输入匹配。整体清单综合核对继续，不将一次差项修复冒充全部迁移完成。
+
+2026-12-13 Task3本轮编号2/3/4/5及其必要原接口的受影响消费者综合核对完成：17条原要求与24源码标记、162当前输入、原始证据逐项复核，见storage_2345_requirements_audit.json的final_requirement_review_20261213。未将本轮结项扩称整个迁移/S6/S7、CBO或用户后置平台/功能完成；历史未勾选总阶段仍按对应范围理解，不据此机械重跑矩阵。
