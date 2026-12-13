@@ -1,3 +1,5 @@
+2026-12-13 显式维护提交1c643016011后远端更新导致首次push被拒；已审查CBO物理配方/回调Memo身份变化2339afc134f，无存储/规范重叠，正常合并88da83641068。存储与测试相对产品提交无差异；实际24步闭包构建成功，CBO unity、host/扩展/测试/program真实重建，92.709秒。只补Native SQL分析/facts消费者、接口装载与scan/dml/predicates SQL共7项通过、0跳过、2秒，162输入一致；不重跑维护/WAL/容量矩阵，不与此前24/11加总。证据见[显式维护检查点 remote_integration](acceptance/storage_explicit_maintenance_checkpoint.json)。原范围不再待确认，整体综合核对继续。
+
 2026-12-13 原显式维护入口当前Windows切片通过：在原BaseMaintenanceRegistration上恢复逐表/tablet的Schedule/Wait/Stop，共用原owner、producer、单任务调度和tablet写隔离；重复请求合并、在途参数固定、原冻结游标及累计统计/类型错误保留。Stop只暂停并等待该tablet债务任务，落地/文件整理/GC继续；两个并发Stop完成前拒绝重新Schedule。真实在途取消被误报为UNKNOWN的RED已纠正，实际UNKNOWN携带transaction_id并保持恢复栅栏。控制状态受原metadata预算与宿主预留约束，注册销毁后归还；没有新增线程池、磁盘格式或阈值。
 
 最终维护/接口C++24项通过、0跳过、78秒；单独补齐Rocks SQL11文件通过、0跳过、10秒，两批源码/运行161项哈希一致，不合并为一批计数。已更正此前SQL选择器误写test/sql/rocks/导致未匹配独立SQL文件的覆盖说明，P0的31/36和本批24保留真实C++计数，P0两项C++包装Native SQL消费门仍有效；不回写原始日志。见[显式维护检查点](acceptance/storage_explicit_maintenance_checkpoint.json)。原OperationId与显式维护边界均已确认并实现，无需再决策；整体迁移最终综合核对继续，并行SQL已确定后置。

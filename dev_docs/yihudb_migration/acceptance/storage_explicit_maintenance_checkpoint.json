@@ -397,5 +397,82 @@
       "gzip_sha256": "96d28ba03363059df5d0b5fb3bc54c6b2584f15573ea94dc93cf46a568a1ad94",
       "gzip_bytes": 8100
     }
+  },
+  "remote_integration": {
+    "product": "1c643016011",
+    "remote": "2339afc134f",
+    "merge": "88da83641068ff3fa492f10d230bfadc34c577cc",
+    "review": "CBO physical_candidate.hpp/.cpp Memo version+revision guarding recipes, provider caches and deferred callbacks; no storage/policy overlap. New CBO tests remain under CBO validation, not counted as locally run because ENABLE_UNITTEST_CPP_TESTS=OFF.",
+    "storage_and_tests_unchanged_from_product": true,
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 92.70942019997165
+    },
+    "actual_closure": "24 steps including CBO unity object, host static/DLL/exe, extensions/test/program relinks; not no-work.",
+    "test": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "90",
+        "--batch-size",
+        "5",
+        "--fail-require-skip",
+        "[rocks_scan_analyzed_statistics]",
+        "[rocks_planning_facts_sql]",
+        "[rocks_operation_noop]",
+        "[rocks_explicit_maintenance_cancel]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/predicates.test"
+      ],
+      "exit_code": 0
+    },
+    "passed": 7,
+    "failed": 0,
+    "skipped": 0,
+    "seconds": 2,
+    "frozen_matching_inputs": 162,
+    "scope": "Native SQL analyzed/facts consumers, two interface load checks and actual scan/dml/predicates SQL; prior24 C++/11 SQL retained in prior exact epoch, no repeated maintenance/WAL/capacity/full matrix.",
+    "artifacts": {
+      "explicit_maintenance_remote_build_native.log": {
+        "path": "artifacts/requirements_reconciliation/explicit_maintenance_remote_build_native.log.gz",
+        "raw_sha256": "d02a835b082ee19c4454ba5741ff20a42c1c22b5bc98ea75e6db37114eef9b4b",
+        "gzip_sha256": "9695e25c499bf541150bb71e036a19b3a46144eb931f1f83651e692960223a33",
+        "gzip_bytes": 1399
+      },
+      "explicit_maintenance_remote_build_result.json": {
+        "path": "artifacts/requirements_reconciliation/explicit_maintenance_remote_build_result.json.gz",
+        "raw_sha256": "e7210521bce03d6fd4a88265e4140869a278b6e14089baae3ce6ca65f1016ac8",
+        "gzip_sha256": "4f43dbb32c924d8c88a18b3d60e5c9f167251ad49377437df7fbcfb6f5a4f4e4",
+        "gzip_bytes": 73
+      },
+      "explicit_maintenance_remote_integration.log": {
+        "path": "artifacts/requirements_reconciliation/explicit_maintenance_remote_integration.log.gz",
+        "raw_sha256": "10aafcb078ed692095428c2300ee6069b0a65cfeed11ccf6a3bda1b86161c709",
+        "gzip_sha256": "46150e3cf9430083977c2f7ee413a6e92c83e38f0abb6cfcc486e0b7aca77b99",
+        "gzip_bytes": 284
+      },
+      "explicit_maintenance_remote_integration.json": {
+        "path": "artifacts/requirements_reconciliation/explicit_maintenance_remote_integration.json.gz",
+        "raw_sha256": "2ff2c89d340b958f83585e43aa87d41ed2b36758219bebc6276532c9e46f9860",
+        "gzip_sha256": "6ef2049a00a131189a21056af1096957d6c6e95e173b6c8f6611b2d70bdc10be",
+        "gzip_bytes": 268
+      },
+      "explicit_maintenance_remote_final_hashes.json": {
+        "path": "artifacts/requirements_reconciliation/explicit_maintenance_remote_final_hashes.json.gz",
+        "raw_sha256": "5dbb6e40a0a36ef8448bc7d9c2c4d5520fd4724587004b6836be06453dd5f894",
+        "gzip_sha256": "a1dd4488eba5ef38f13585acd952528d2c27c76a0d6165e4ea7ec4dd836056cc",
+        "gzip_bytes": 8157
+      },
+      "explicit_maintenance_remote_final_hashes_after.json": {
+        "path": "artifacts/requirements_reconciliation/explicit_maintenance_remote_final_hashes_after.json.gz",
+        "raw_sha256": "5dbb6e40a0a36ef8448bc7d9c2c4d5520fd4724587004b6836be06453dd5f894",
+        "gzip_sha256": "a1dd4488eba5ef38f13585acd952528d2c27c76a0d6165e4ea7ec4dd836056cc",
+        "gzip_bytes": 8157
+      }
+    }
   }
 }

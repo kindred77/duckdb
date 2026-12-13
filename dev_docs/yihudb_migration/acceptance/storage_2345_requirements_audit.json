@@ -1025,5 +1025,10 @@
     "evidence": "storage_explicit_maintenance_checkpoint.json",
     "state": "Actual API and cancellation RED->GREEN;24 C++ and11 standalone SQL separately pass,161 matching frozen inputs. Scope/status questions answered; no new pending user decision."
   },
-  "coverage_correction_20261213": "Earlier operation_receipt_adjacent(31), operation_receipt_final_integrated(36) and explicit_maintenance_final(24) used nonmatching test/sql/rocks/ selector. Counts/logs remain actual C++ coverage; the original explicit Rocks SQL coverage claims are superseded. Current explicit_maintenance_sql_completion uses test/sql/rocksdb/* and covers all11 actual files. P0 final36 did exercise two C++-wrapped Native SQL facts/analyzed-statistics consumers, but not those11 standalone SQL files."
+  "coverage_correction_20261213": "Earlier operation_receipt_adjacent(31), operation_receipt_final_integrated(36) and explicit_maintenance_final(24) used nonmatching test/sql/rocks/ selector. Counts/logs remain actual C++ coverage; the original explicit Rocks SQL coverage claims are superseded. Current explicit_maintenance_sql_completion uses test/sql/rocksdb/* and covers all11 actual files. P0 final36 did exercise two C++-wrapped Native SQL facts/analyzed-statistics consumers, but not those11 standalone SQL files.",
+  "explicit_maintenance_remote_integration": {
+    "evidence": "storage_explicit_maintenance_checkpoint.json#remote_integration",
+    "merge": "88da83641068ff3fa492f10d230bfadc34c577cc",
+    "state": "Storage source unchanged, actual24-step rebuilt closure,7 consumer/interface checks pass/0 skip,162 frozen inputs match. Whole migration final checklist remains active."
+  }
 }
