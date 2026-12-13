@@ -1491,6 +1491,9 @@ struct NativePhysicalCandidateProvider::State {
 			                                        double(cost.allocated_groups) * (double(drivers) + 1) * functions);
 			const auto occupied_local_slots = MinValue(input_rows, output_groups * double(drivers));
 			state_work.combine_states = MinValue(std::numeric_limits<double>::max(), occupied_local_slots * functions);
+		} else if (!partitioned) {
+			// Each output group needs an initial state. Local duplicates can create additional states.
+			state_work.initialize_states = MinValue(std::numeric_limits<double>::max(), output_groups * functions);
 		}
 		const auto update_rows = MinValue(std::numeric_limits<double>::max(), input_rows * grouping_sets);
 

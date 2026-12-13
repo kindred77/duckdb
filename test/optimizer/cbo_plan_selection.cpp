@@ -3148,6 +3148,8 @@ TEST_CASE("CBO grouped aggregate state work follows native grouping sets",
 	const auto output_rows = aggregate->input.output.local_rows;
 	REQUIRE(aggregate->input.aggregate_state_work);
 	CHECK(aggregate->input.aggregate_state_work->update_rows == 6);
+	CHECK(aggregate->input.aggregate_state_work->initialize_states == output_rows);
+	CHECK(aggregate->input.aggregate_state_work->combine_states == 0);
 	CHECK(aggregate->input.aggregate_state_work->finalize_states == output_rows);
 	auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
@@ -3161,7 +3163,7 @@ TEST_CASE("CBO grouped aggregate state work follows native grouping sets",
 	REQUIRE(returned->Collection().Count() == 4);
 	const auto extra_state_work = aggregate->cost.cpu_work - aggregate->children[0]->cost.cpu_work -
 	                              aggregate->input.extra_cpu_work - aggregate->input.inputs[0].local_rows - output_rows;
-	CHECK(extra_state_work == 6 + output_rows);
+	CHECK(extra_state_work == 6 + 2 * output_rows);
 }
 
 TEST_CASE("CBO grouped aggregate startup prices the first finalized output vector",
