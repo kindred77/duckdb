@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
+#include "duckdb/optimizer/cbo/native_filter_properties.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
@@ -522,22 +523,26 @@ static bool SameNativeScanTypes(const vector<LogicalType> &left, const vector<Lo
 	return true;
 }
 
-static bool SameNativeScanFilters(const TableFilterSet &left, const TableFilterSet &right,
-                                  const std::function<void()> &checkpoint) {
+bool NativeScanFiltersEqual(const TableFilterSet &left, const TableFilterSet &right,
+                            const std::function<void()> &checkpoint) {
 	const auto &left_multi = left.GetMultiColumnFilters();
 	const auto &right_multi = right.GetMultiColumnFilters();
 	if (left.ColumnFilterCount() != right.ColumnFilterCount() || left_multi.size() != right_multi.size()) {
 		return false;
 	}
 	for (auto &entry : left.ColumnFilters()) {
-		checkpoint();
+		if (checkpoint) {
+			checkpoint();
+		}
 		auto other = right.TryGetFilterByColumnIndex(entry.GetIndex());
 		if (!other || !entry.Filter().Cast<ExpressionFilter>().Equals(other->Cast<ExpressionFilter>())) {
 			return false;
 		}
 	}
 	for (idx_t i = 0; i < left_multi.size(); i++) {
-		checkpoint();
+		if (checkpoint) {
+			checkpoint();
+		}
 		if (!left_multi[i]->Cast<ExpressionFilter>().Equals(right_multi[i]->Cast<ExpressionFilter>())) {
 			return false;
 		}
@@ -560,7 +565,7 @@ bool NativeScansEqual(const LogicalGet &left, const LogicalGet &right, const std
 	    left.function.parallelism != right.function.parallelism || left.names != right.names || left.bind_info ||
 	    right.bind_info || left.dynamic_filters || right.dynamic_filters ||
 	    left.projection_ids != right.projection_ids || left.GetColumnIds() != right.GetColumnIds() ||
-	    !SameNativeScanFilters(left.table_filters, right.table_filters, checkpoint) ||
+	    !NativeScanFiltersEqual(left.table_filters, right.table_filters, checkpoint) ||
 	    left.parameters.size() != right.parameters.size() ||
 	    left.named_parameters.size() != right.named_parameters.size() ||
 	    left.source_ordinality != right.source_ordinality || left.ordinality_idx != right.ordinality_idx ||

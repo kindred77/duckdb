@@ -61,6 +61,7 @@
 #include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 
 using namespace duckdb;
 
@@ -6807,5 +6808,77 @@ TEST_CASE("CBO filter rewrite comparison retains remapped scalar coordinates", "
 	CHECK(callback_calls == (callback ? 2 : 0));
 	CHECK(copies == (callback ? 3 : 0));
 	CHECK(rules.GetCandidateRecords().empty());
+	con.Rollback();
+}
+
+TEST_CASE("CBO filter rewrite compares scan predicates with their frozen source",
+          "[cbo][cbo_filter_locality][cbo_scan_filter_observation]") {
+	const auto mutation = GENERATE(0, 1, 2);
+	CAPTURE(mutation);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE scan_observation(k INTEGER); "
+	                          "INSERT INTO scan_observation VALUES (1),(8),(9),(NULL)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT k+1 FROM scan_observation");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	auto value = std::move(planner.plan->expressions[0]);
+	auto &function = value->Cast<BoundFunctionExpression>();
+	idx_t copies = 0;
+	function.BindInfoMutable() = make_uniq<PropertyReadCopyObserver>(copies);
+	function.GetChildrenMutable()[0] = make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0);
+	auto scan = std::move(planner.plan->children[0]);
+	auto &get = scan->Cast<LogicalGet>();
+	auto predicate = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHANOREQUALTO, std::move(value),
+	                                                   make_uniq<BoundConstantExpression>(Value::INTEGER(9)));
+	get.table_filters.PushFilter(ProjectionIndex(0), make_uniq<ExpressionFilter>(std::move(predicate)));
+	if (mutation == 1) {
+		get.function.pushdown_complex_filter = [](ClientContext &, LogicalGet &scan, optional_ptr<const FunctionData>,
+		                                          vector<unique_ptr<Expression>> &filters) {
+			REQUIRE(filters.empty());
+			scan.table_filters.PushFilter(
+			    ProjectionIndex(0),
+			    make_uniq<ExpressionFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true))));
+		};
+	} else if (mutation == 2) {
+		get.function.pushdown_complex_filter = [](ClientContext &, LogicalGet &scan, optional_ptr<const FunctionData>,
+		                                          vector<unique_ptr<Expression>> &filters) {
+			REQUIRE(filters.empty());
+			scan.extra_info.total_files = 3;
+			scan.extra_info.filtered_files = 2;
+		};
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(scan));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleRegistry registry;
+	RegisterNativeFilterRules(registry);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	copies = 0;
+	REQUIRE(rules.ApplyRule(source, RuleId(0)) == NativeRuleResult::COMPLETED);
+	REQUIRE(rules.GetCandidateRecords().size() == (mutation ? 1 : 0));
+	if (!mutation) {
+		CHECK(copies == 1);
+	} else {
+		auto candidate = rules.GetCandidateRecords()[0].insertion.expression;
+		const auto &before = memo.GetOperatorSnapshot(source).GetOperator().Cast<LogicalGet>();
+		const auto &after = memo.GetOperatorSnapshot(candidate).GetOperator().Cast<LogicalGet>();
+		const auto &original = before.table_filters.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>();
+		const auto &rewritten = after.table_filters.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>();
+		CHECK(original.Equals(rewritten) == (mutation == 2));
+		CHECK_FALSE(before.extra_info.total_files.IsValid());
+		CHECK(after.extra_info.total_files == (mutation == 2 ? optional_idx(3) : optional_idx()));
+		CHECK(after.extra_info.filtered_files == (mutation == 2 ? optional_idx(2) : optional_idx()));
+		auto plan = memo.ExtractLogicalPlan(candidate, *planner.binder, budget);
+		REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+		auto rows = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+		REQUIRE_NO_FAIL(*rows);
+		CHECK(CHECK_COLUMN(rows, 0, {8, 9}));
+	}
 	con.Rollback();
 }

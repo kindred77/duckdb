@@ -7,6 +7,11 @@ namespace duckdb {
 
 class Optimizer;
 class BoundColumnRefExpression;
+class TableFilterSet;
+
+//! Compare scan filters in their stored positional coordinates.
+bool NativeScanFiltersEqual(const TableFilterSet &left, const TableFilterSet &right,
+                            const std::function<void()> &checkpoint = {});
 
 //! Query-local native facts in the requested group's original output coordinates.
 class NativeFilterProperties {
