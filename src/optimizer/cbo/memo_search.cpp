@@ -275,14 +275,36 @@ struct MemoSearch::State {
 		bool transformations_scheduled = false;
 	};
 
+	struct GroupJobTarget {
+		GroupJobTarget(const Memo &memo, GroupId group)
+		    : group(group), identity(memo.GetLogicalMembersVersion(group).group_identity) {
+		}
+
+		optional<GroupId> Resolve(const Memo &memo) const {
+			if (group.index >= memo.GetGroupCount() ||
+			    memo.GetLogicalMembersVersion(group).group_identity != identity) {
+				return nullopt;
+			}
+			return memo.ResolveGroup(group);
+		}
+
+	private:
+		GroupId group;
+		idx_t identity;
+	};
+
 	class GroupExplorationJob final : public SearchJob {
 	public:
 		GroupExplorationJob(State &search, SearchScheduler &scheduler, GroupId group)
-		    : search(search), scheduler(scheduler), group(group) {
+		    : search(search), scheduler(scheduler), target(search.memo, group) {
 		}
 		SearchJobResult Execute() override {
 			search.ValidateScope();
-			group = search.memo.ResolveGroup(group);
+			auto resolved = target.Resolve(search.memo);
+			if (!resolved) {
+				return SearchJobResult::COMPLETED;
+			}
+			const auto group = *resolved;
 			if (search.lifecycle.GetState(group) >= MemoState::EXPLORED) {
 				return SearchJobResult::COMPLETED;
 			}
@@ -364,7 +386,7 @@ struct MemoSearch::State {
 	private:
 		State &search;
 		SearchScheduler &scheduler;
-		GroupId group;
+		GroupJobTarget target;
 		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 		bool expressions_scheduled = false;
 		bool children_scheduled = false;
@@ -536,10 +558,14 @@ struct MemoSearch::State {
 	class GroupImplementationJob final : public SearchJob {
 	public:
 		GroupImplementationJob(State &search, SearchScheduler &scheduler, GroupId group)
-		    : search(search), scheduler(scheduler), group(group) {
+		    : search(search), scheduler(scheduler), target(search.memo, group) {
 		}
 		SearchJobResult Execute() override {
-			group = search.memo.ResolveGroup(group);
+			auto resolved = target.Resolve(search.memo);
+			if (!resolved) {
+				return SearchJobResult::COMPLETED;
+			}
+			const auto group = *resolved;
 			if (search.lifecycle.GetState(group) >= MemoState::IMPLEMENTED) {
 				return SearchJobResult::COMPLETED;
 			}
@@ -574,7 +600,7 @@ struct MemoSearch::State {
 	private:
 		State &search;
 		SearchScheduler &scheduler;
-		GroupId group;
+		GroupJobTarget target;
 		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 		bool expressions_scheduled = false;
 	};
