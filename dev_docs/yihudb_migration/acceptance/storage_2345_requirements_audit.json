@@ -841,5 +841,101 @@
     "obsolete_storage_identity_search": "Current extension/rocksdb source/header search has no rowset/incarnation/layout_epoch symbols; historical format rejection and documentation evidence retained.",
     "plan_correction": "S6 old instruction not to copy unchanged columns conflicts with approved full-RG single-file physical replacement; corrected to preserve selected Delta absorption while copying unchanged columns and using RG retirement/manifest fences.",
     "not_run": "No build, test, full suite, long benchmark, Linux or sanitizer in this documentation reconciliation."
+  },
+  "current_reconciliation_remote_integration": {
+    "remote": "8eb2ff59f5b",
+    "remote_product": "51ccf0452bf",
+    "local_document_reconciliation": "1af6fab491e",
+    "merge": "654e6ceeefe1bc0cda0c34e79ad86a4836caf29b",
+    "source_changes": [
+      "src/include/duckdb/optimizer/cbo/memo.hpp",
+      "src/include/duckdb/optimizer/cbo/rule_registry.hpp",
+      "src/include/duckdb/optimizer/cbo/statistics_provider.hpp",
+      "src/optimizer/cbo/memo.cpp",
+      "src/optimizer/cbo/memo_search.cpp",
+      "src/optimizer/cbo/rule_registry.cpp",
+      "src/optimizer/cbo/statistics_provider.cpp",
+      "test/optimizer/cbo_rules.cpp"
+    ],
+    "storage_and_policies_unchanged": true,
+    "merge_conflicts": false,
+    "scope": "Statistics/exploration source lifetime changes require the actual host/header closure and Rocks SQL/planning/capture/archive consumers; do not repeat direct Base/pending/resource/GC or scale/process tests.",
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 93.48992449999787
+    },
+    "dependency_evidence": {
+      "log": ".superpowers\\sdd\\storage_s2_s3\\runs\\storage_queue_cbo_stats_build\\native.log",
+      "steps": "Actual CBO unity/main/catalog-scan object compilation, host DLL, CLI, extension/program relinks; not a no-work claim.",
+      "object": "build/yihudb-migration-release/src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.obj",
+      "object_mtime_utc": "2026-12-13T02:18:22.2152578Z",
+      "memo_source_mtime_utc": "2026-12-13T02:17:05.9791230Z"
+    },
+    "validation": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "90",
+        "--batch-size",
+        "5",
+        "--fail-require-skip",
+        "[rocks_scan_staged_identity]",
+        "[rocks_scan_staged_filter]",
+        "[rocks_scan_analyzed_statistics]",
+        "[rocks_planning_facts_sql]",
+        "[rocks_planning_archive_provider_isolation]",
+        "[rocks_planning_early_proof]",
+        "[rocks_planning_early_matrix]",
+        "[rocks_planning_early_binding]",
+        "[rocks_planning_live_source]",
+        "[rocks_planning_source_degradation]",
+        "[rocks_planning_layout_work]",
+        "test/sql/rocksdb/*"
+      ],
+      "exit_code": 0
+    },
+    "passed": 22,
+    "skipped": 0,
+    "seconds": 22,
+    "freeze": {
+      "count": 194,
+      "before": ".superpowers\\sdd\\storage_s2_s3\\runs\\storage_queue_cbo_stats_final\\hashes.json",
+      "after": ".superpowers\\sdd\\storage_s2_s3\\runs\\storage_queue_cbo_stats_final\\hashes_after.json",
+      "equal": true
+    },
+    "remote_open_gates": {
+      "source": "dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_statistics_exploration_completion_v1/result.json",
+      "cases": [
+        "Q16 product search completes within its original work budget and replays its fixed root",
+        "Fixed native SAMPLE roots execute multi row group inputs with two configured threads"
+      ],
+      "state": "Remote records789pass/2fail/0skip. Preserve failures and unresolved cause; this storage22-case pass is neither their resolution nor a whole-branch pass."
+    },
+    "raw_artifacts": {
+      "dev_docs\\yihudb_migration\\acceptance\\artifacts\\requirements_reconciliation\\stats_integration_tests.log.gz": {
+        "sha256": "3687dd957ef8471774d58d7960799cd14df0eb23de62ebc85f9da22816dcb26c",
+        "bytes": 320
+      },
+      "dev_docs\\yihudb_migration\\acceptance\\artifacts\\requirements_reconciliation\\stats_integration_tests.json.gz": {
+        "sha256": "0ff872c21d7e6bd5c37c466a44429f2e6bdb09997c83919349e433e141d3a408",
+        "bytes": 307
+      },
+      "dev_docs\\yihudb_migration\\acceptance\\artifacts\\requirements_reconciliation\\stats_integration_hashes.json.gz": {
+        "sha256": "2b2dd2f73546b0887cd45936db64110162b42c4de2d38e13d588f33e4806f437",
+        "bytes": 9711
+      },
+      "dev_docs\\yihudb_migration\\acceptance\\artifacts\\requirements_reconciliation\\stats_integration_hashes_after.json.gz": {
+        "sha256": "2b2dd2f73546b0887cd45936db64110162b42c4de2d38e13d588f33e4806f437",
+        "bytes": 9711
+      },
+      "dev_docs\\yihudb_migration\\acceptance\\artifacts\\requirements_reconciliation\\stats_integration_build.json.gz": {
+        "sha256": "c12bdcb17b5922e5a24c20e7fed9e81fc2b4261e340599cf87c108ba927fbe8d",
+        "bytes": 71
+      }
+    },
+    "remaining": "Current panel retains original OperationId, explicit maintenance boundary and unfinished parallel SQL scope questions plus overall acceptance. No new storage implementation or user-deferred work."
   }
 }

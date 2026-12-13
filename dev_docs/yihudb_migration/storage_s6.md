@@ -1,3 +1,9 @@
+2026-12-13当前面板核对及远端整合：1af6fab491e集中编号2/3/4/5完成证据与剩余范围，复验7份原始日志及28项源码，保留65通过/1失败与后续修正，不改写全绿；纠正旧fold“不复制未更新列”的冲突指令。随后正常merge654e6ceeefe合入8eb2ff59f5b的CBO统计/探索来源生命周期修改，无存储/规范重叠；实际公共头/host/扩展/program闭包93.49秒构建成功，Rocks规划/归档/早期依赖及全部11 SQL共22通过、0跳过、22秒，194项冻结一致。原GiB/8GiB/资源/进程纪元未重跑；远端Q16/SAMPLE两项未决保留，不冒充全分支通过。见[核对及整合证据](acceptance/storage_2345_requirements_audit.json)。
+
+2026-12-13 远端CBO整合验证预声明：本地文档核对1af6fab491e后正常merge 654e6ceeefe合入origin8eb2ff59f5b（产品51ccf0452bf），涉及Memo/rule_registry/statistics_provider七个源码/公共头及CBO测试，无存储/规范/专项文档交集，存储机制未改。远端既有Q16预算/SAMPLE两项失败保留原记录，不因合入声称全分支通过，也本轮不重跑全CBO或更改这些未决门。
+
+公共头影响所用host/扩展/program实际闭包，先原生Release j8重建并核对真实对象；随后冻结源码/输入/产物，定向Rocks staged identity/filter、分析统计、facts SQL/归档provider隔离、早期依赖三控制、Live/退化/layout work，以及全部11个既有Rocks SQL。新Stats proof影响SQL消费者而不影响直接Base大小/GC/资源API，因此不重复48项API、GiB/8GiB或进程/负载矩阵；旧证据保留原纪元。未确认的原接口范围不施工。
+
 2026-12-13 默认GiB健康L1后台消费者验收通过：复用原1,572,864行/192提交与默认RG、L1目标1GiB/硬限2GiB，显式准备两个健康源后由原worker替换。源合计1,630,138,016字节，输出主文件1,203,500,164字节及尾文件426,637,852字节；源2→输出2，不声称文件数下降。原RG编码/全行Base PK顺序、全值、旧快照、单RG重写、共享文件余下RG、GC与重开均通过。1项通过、0跳过、301秒；193项冻结一致，生产未改。Windows累计峰值工作集215,310,336字节，采样工作集峰值207,253,504字节，与宿主额度另列。见[同一物理内存检查点 automatic_l1_default_target](acceptance/storage_base_physical_memory_checkpoint.json)。
 
 新夹具初次误要求唯一输出，依据原target封口代码在自动阶段前终止专属进程，保留前缀并标ABORTED_FIXTURE_INVALID；修正为允许RG尾文件后按预声明补跑此新增分支一次，未重跑旧显式GiB、8GiB、持续负载或进程矩阵。其余专项与原显式维护接口范围等未决继续，不能把该规模门当TB/无限长期或全专项收口。
