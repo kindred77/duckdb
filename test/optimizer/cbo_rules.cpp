@@ -3990,6 +3990,106 @@ private:
 };
 } // namespace
 
+TEST_CASE("CBO all-group exploration resumes a partially dispatched frontier",
+          "[cbo][cbo_rules][cbo_exploration_jobs][cbo_all_exploration_resume]") {
+	const auto allowance = GENERATE(idx_t(2), idx_t(3));
+	CAPTURE(allowance);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto first = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	auto second = memo.InsertLogicalPlan(RuleConstant(2, 99));
+	const auto revision = memo.GetRevision();
+	vector<GroupId> seen;
+	auto observer = RegistryConstantRule("observe_all_exploration_resume");
+	observer.legal = [&](const MemoBinding &binding, NativeRuleContext &) {
+		seen.push_back(binding.group);
+		return false;
+	};
+	NativeRuleRegistry registry;
+	registry.RegisterRule(std::move(observer));
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto &jobs = search.GetMemoSearch();
+	jobs.Prepare();
+	vector<SearchEvent> events;
+	SearchScheduler scheduler(budget, 100000, &events);
+	jobs.ScheduleAllExploration(scheduler);
+	{
+		SearchBudget::WorkScope scope(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::BUDGET_EXHAUSTED);
+		REQUIRE(scope.IsSearchStopped());
+	}
+	auto group_created = [](const SearchEvent &event) {
+		return event.type == SearchEventType::CREATED && event.key.type == SearchTaskType::EXPLORE_GROUP;
+	};
+	REQUIRE(std::count_if(events.begin(), events.end(), group_created) == 1);
+	REQUIRE(seen.empty());
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	CHECK(memo.GetRevision() == revision);
+	CHECK(jobs.GetState(first) == MemoState::EXPLORED);
+	CHECK(jobs.GetState(second) == MemoState::EXPLORED);
+	CHECK(std::count(seen.begin(), seen.end(), first) == 1);
+	CHECK(std::count(seen.begin(), seen.end(), second) == 1);
+	CHECK(std::count_if(events.begin(), events.end(), group_created) == memo.GetGroupCount());
+}
+
+TEST_CASE("CBO all-group exploration revisits stale groups after a late insertion",
+          "[cbo][cbo_rules][cbo_exploration_jobs][cbo_all_exploration_resume]") {
+	const bool global = GENERATE(false, true);
+	CAPTURE(global);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto first = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	auto second = memo.InsertLogicalPlan(RuleConstant(2, 99));
+	const auto revision = memo.GetRevision();
+	vector<GroupId> seen;
+	auto observer = RegistryConstantRule("observe_all_exploration_late_group");
+	observer.dependency = global ? NativeRuleDependency::MEMO_VERSION : NativeRuleDependency::BINDING_LAYOUTS;
+	observer.legal = [&](const MemoBinding &binding, NativeRuleContext &) {
+		seen.push_back(binding.group);
+		return false;
+	};
+	NativeRuleRegistry registry;
+	registry.RegisterRule(std::move(observer));
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto &jobs = search.GetMemoSearch();
+	jobs.Prepare();
+	vector<SearchEvent> events;
+	SearchScheduler scheduler(budget, 100000, &events);
+	jobs.ScheduleAllExploration(scheduler);
+	optional<GroupId> late;
+	scheduler.ScheduleJob({SearchTaskType::MAIN, 0, 0, 0},
+	                      make_uniq<InterleaveSearchTask>(
+	                          events, SearchEventType::COMPLETED, SearchTaskType::EXPLORE_GROUP, second.index, [&] {
+		                          REQUIRE(jobs.GetState(first) == MemoState::EXPLORED);
+		                          REQUIRE(jobs.GetState(second) == MemoState::EXPLORED);
+		                          late = memo.InsertLogicalPlan(RuleConstant(3, 7));
+		                          REQUIRE(memo.GetRevision() != revision);
+		                          REQUIRE((jobs.GetState(first) < MemoState::EXPLORED) == global);
+	                          }));
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	REQUIRE(late);
+	auto count_jobs = [&](GroupId group) {
+		return std::count_if(events.begin(), events.end(), [&](const SearchEvent &event) {
+			return event.type == SearchEventType::CREATED && event.key.type == SearchTaskType::EXPLORE_GROUP &&
+			       event.key.object == group.index;
+		});
+	};
+	for (auto group : {first, second, *late}) {
+		CHECK(jobs.GetState(group) == MemoState::EXPLORED);
+		const auto expected = global && group != *late ? 2 : 1;
+		CHECK(count_jobs(group) == expected);
+		CHECK(std::count(seen.begin(), seen.end(), group) == expected);
+	}
+}
+
 TEST_CASE("CBO expression exploration retains current children before queuing transforms",
           "[cbo][cbo_rules][cbo_exploration_jobs][cbo_child_continuation]") {
 	const auto scenario = GENERATE(0, 1, 2, 3, 4);
