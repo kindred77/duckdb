@@ -1441,5 +1441,19 @@
     "P1 explain missing complete-predicate pruning for DML without violating binding/frozen predicate contracts",
     "P1 remaining physical read/authentication/batching costs and non-PK/aggregate facts",
     "P2 PK/write/maintenance, default concurrency/capacity and T7 parity remain active; T6 deferred"
-  ]
+  ],
+  "post_sync_integration": {
+    "remote_commit": "b7cb1a92b41",
+    "merge_head": "3f78021ddd96c445562c196bbe3033f8f94cf5d2",
+    "scope": "CBO native rule frozen-expression comparison and fragment lifetime/revision changes; no storage/policy changes. Full loading chain rebuilt, 7 focused SQL/CBO/rowid/private-target tests passed; performance retains original pre-merge source identity.",
+    "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\target_encoding_memo_green_01",
+    "passed_tests": 7,
+    "elapsed_seconds": 42.32605849998072,
+    "hashes": {
+      "result.json": "5698f7eec168000826b8bf93639da7cfca753861930b3d8da133ce3947a389b1",
+      "inputs.json": "64a802f0cb66756acf6eb2204e16592819d7422962e8c479a47816724f38c8aa",
+      "command.json": "292eb58a5d2e55e0eaa0d9ed4cff0637bd5c311af651c2326ba3434b96b2d65c",
+      "runner.log": "08821c5d24ef1e80134cbb16561deab8a4049fc9bc8b7b475d3cbcf92fba3495"
+    }
+  }
 }
