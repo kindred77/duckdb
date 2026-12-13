@@ -1136,6 +1136,9 @@ TEST_CASE("Storage rejects the previous catalog format before opening the native
 	SECTION("previous catalog without durable Base creation ownership") {
 		previous = string("YHC1\0\27\0\0\0\0\0\0\0\1", 14);
 	}
+	SECTION("previous catalog without caller operation receipts") {
+		previous = string("YHC1\0\30\0\0\0\0\0\0\0\1", 14);
+	}
 	const auto root = TestCreatePath("catalog-previous-format-" + std::to_string(previous.size()) + "-" +
 	                                 std::to_string(uint8_t(previous[5])));
 	fs.CreateDirectory(root);
@@ -1687,4 +1690,164 @@ TEST_CASE("Shared snapshots do not accumulate every visited rowgroup in the meta
 		snapshot.metadata.used -= occupied;
 		REQUIRE(snapshot.RowGroup(table, 1, 1).row_count == 1);
 	}
+}
+
+TEST_CASE("Caller operation receipts deduplicate complete Native transactions before execution",
+          "[rocks_operation_receipt]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("whole-transaction-operation");
+	OperationRequest request {string("binary\0operation", 16), {}};
+	request.request_digest[0] = 17;
+	CommitOutcome committed;
+	TableId first = 0, second = 0;
+	uint32_t executions = 0;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		REQUIRE_FALSE(domain.FindReceipt(request.operation_id));
+		committed = domain.ExecuteOperation(request, [&](StorageTransaction &transaction) {
+			++executions;
+			transaction.BeginStatement();
+			first = transaction.CreateTable(Definition());
+			second = transaction.CreateTable(Definition());
+			transaction.FinishStatement();
+			for (auto table : {first, second}) {
+				transaction.BeginStatement();
+				DataChunk input;
+				Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+				transaction.Stage(table, 1, MutationKind::INSERT, input, BOTH);
+				transaction.FinishStatement();
+			}
+		});
+		REQUIRE(committed.state == CommitState::COMMITTED);
+		REQUIRE(executions == 1);
+		const auto receipt = domain.FindReceipt(request.operation_id);
+		REQUIRE(receipt);
+		REQUIRE(receipt->request_digest == request.request_digest);
+		REQUIRE(receipt->sync_requested);
+		REQUIRE(receipt->outcome.transaction_id == committed.transaction_id);
+		REQUIRE(receipt->outcome.commit_version == committed.commit_version);
+		const auto attempts = domain.Metrics().write_attempts;
+		const auto replay = domain.ExecuteOperation(request, [&](StorageTransaction &) { ++executions; });
+		REQUIRE(replay.state == CommitState::COMMITTED);
+		REQUIRE(replay.transaction_id == committed.transaction_id);
+		REQUIRE(replay.commit_version == committed.commit_version);
+		REQUIRE(executions == 1);
+		REQUIRE(domain.Metrics().write_attempts == attempts + 1);
+		REQUIRE(domain.CaptureSnapshot()->Descriptor().commit_version == committed.commit_version);
+		auto conflict = request;
+		++conflict.request_digest[1];
+		REQUIRE_THROWS_MATCHES(
+		    domain.ExecuteOperation(conflict, [&](StorageTransaction &) { ++executions; }), std::exception,
+		    ExceptionMatches(ExceptionType::TRANSACTION, Catch::Matchers::Contains("different request")));
+		REQUIRE(executions == 1);
+		REQUIRE(domain.Metrics().write_attempts == attempts + 1);
+		for (const auto &id : {string(), string(257, 'x')}) {
+			auto invalid = request;
+			invalid.operation_id = id;
+			REQUIRE_THROWS(domain.ExecuteOperation(invalid, [&](StorageTransaction &) { ++executions; }));
+			REQUIRE_THROWS(domain.FindReceipt(id));
+		}
+		REQUIRE(executions == 1);
+		auto abandoned = request;
+		abandoned.operation_id = string(256, 'a');
+		REQUIRE_THROWS(domain.ExecuteOperation(abandoned, [&](StorageTransaction &transaction) {
+			transaction.BeginStatement();
+			transaction.CreateTable(Definition());
+			throw InvalidInputException("abort operation");
+		}));
+		REQUIRE_FALSE(domain.FindReceipt(abandoned.operation_id));
+		REQUIRE(domain.CaptureSnapshot()->Tables().size() == 2);
+		REQUIRE(domain
+		            .ExecuteOperation(abandoned,
+		                              [&](StorageTransaction &transaction) {
+			                              transaction.BeginStatement();
+			                              transaction.SetCatalogRecord(first, string("maximum length operation ID"));
+			                              transaction.FinishStatement();
+		                              })
+		            .state == CommitState::COMMITTED);
+		StorageDomain other(fs, manager, TestCreatePath("operation-other-catalog"), 2);
+		REQUIRE_FALSE(other.FindReceipt(request.operation_id));
+	}
+	StorageDomain reopened(fs, manager, root, 1);
+	const auto replay = reopened.ExecuteOperation(request, [&](StorageTransaction &) { ++executions; });
+	REQUIRE(replay.transaction_id == committed.transaction_id);
+	REQUIRE(replay.commit_version == committed.commit_version);
+	REQUIRE(executions == 1);
+	for (auto table : {first, second}) {
+		auto view = reopened.CaptureSnapshot();
+		REQUIRE(view->RowGroup(table, 1).row_count == 2);
+		REQUIRE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(2))));
+	}
+}
+
+TEST_CASE("Concurrent caller operation requests publish one receipt before stale schema rejection",
+          "[rocks_operation_race]") {
+	const bool conflict = GENERATE(false, true);
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(fs, manager, TestCreatePath(conflict ? "operation-conflict-race" : "operation-replay-race"),
+	                     1);
+	OperationRequest request {"concurrent-operation", {}};
+	std::promise<void> ready, release;
+	auto released = release.get_future().share();
+	auto contender = std::async(std::launch::async, [&] {
+		auto other = request;
+		if (conflict) {
+			other.request_digest[0] = 1;
+		}
+		return domain.ExecuteOperation(other, [&](StorageTransaction &transaction) {
+			transaction.BeginStatement();
+			transaction.CreateTable(Definition());
+			transaction.FinishStatement();
+			ready.set_value();
+			REQUIRE(released.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+		});
+	});
+	const auto waiting = ready.get_future().wait_for(std::chrono::seconds(10));
+	if (waiting != std::future_status::ready) {
+		release.set_value();
+	}
+	REQUIRE(waiting == std::future_status::ready);
+	const auto winner = domain.ExecuteOperation(request, [&](StorageTransaction &transaction) {
+		transaction.BeginStatement();
+		transaction.CreateTable(Definition());
+		transaction.FinishStatement();
+	});
+	release.set_value();
+	REQUIRE(winner.state == CommitState::COMMITTED);
+	if (conflict) {
+		REQUIRE_THROWS_MATCHES(
+		    contender.get(), std::exception,
+		    ExceptionMatches(ExceptionType::TRANSACTION, Catch::Matchers::Contains("different request")));
+	} else {
+		const auto loser = contender.get();
+		REQUIRE(loser.state == CommitState::COMMITTED);
+		REQUIRE(loser.transaction_id == winner.transaction_id);
+		REQUIRE(loser.commit_version == winner.commit_version);
+	}
+	REQUIRE(domain.CaptureSnapshot()->Tables().size() == 1);
+	REQUIRE(domain.CaptureSnapshot()->Descriptor().commit_version == winner.commit_version);
+}
+
+TEST_CASE("A no-op caller request durably consumes its ID without repeating its callback", "[rocks_operation_noop]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(fs, manager, TestCreatePath("operation-noop"), 1);
+	OperationRequest request {"no-matching-rows", {}};
+	uint32_t calls = 0;
+	const auto outcome = domain.ExecuteOperation(request, [&](StorageTransaction &transaction) {
+		++calls;
+		transaction.BeginStatement();
+		transaction.FinishStatement();
+	});
+	REQUIRE(outcome.state == CommitState::COMMITTED);
+	REQUIRE(domain.FindReceipt(request.operation_id)->outcome.transaction_id == outcome.transaction_id);
+	REQUIRE(domain.CaptureSnapshot()->Tables().empty());
+	const auto retry = domain.ExecuteOperation(request, [&](StorageTransaction &) { ++calls; });
+	REQUIRE(retry.transaction_id == outcome.transaction_id);
+	REQUIRE(calls == 1);
 }

@@ -246,6 +246,7 @@ inline idx_t PublicationStampCount(const TransactionCore &core) {
 	Reservation scratch(core.snapshot->domain->manager, 0);
 	const auto limit = core.snapshot->domain->options.max_metadata_bytes / sizeof(PreparedWriteBatch::Stamp);
 	auto count = Add(core.maintenance_guard ? 6 : 5, core.finished.tables.size() * 2, limit);
+	count = Add(count, core.operation_request ? 1 : 0, limit);
 	for (const auto &entry : core.finished.compactions) {
 		if (entry.second.retired) {
 			count = Add(count, core.snapshot->Bases(entry.first, scratch).size(), limit);
@@ -604,6 +605,12 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 	batch.AddStamp(false, 30, PublicationField::COMMIT);
 	batch.PutRecord(TaggedKey(KeyDomain::COMMIT_RECEIPT, domain.catalog, 'R', core.id), Number(1));
 	batch.AddStamp(false, 0, PublicationField::COMMIT);
+	if (core.operation_request) {
+		batch.PutRecord(OperationReceiptKey(domain.catalog, core.operation_request->operation_id),
+		                EncodeOperationReceipt(
+		                    {core.operation_request->request_digest, {CommitState::COMMITTED, core.id, 1}, true}));
+		batch.AddStamp(false, 40, PublicationField::COMMIT);
+	}
 	batch.Freeze();
 }
 

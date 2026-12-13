@@ -1,3 +1,7 @@
+2026-12-13 原OperationId整事务迁移切片通过：已恢复调用方ID/摘要绑定、同catalog唯一、256字节边界、执行前幂等检查、提交gate内竞争复核、同批收据与同步确认。多表多语句、无修改请求、冲突/rollback/二进制ID/重开、并发同ID及首次提交/确认真实WAL前后故障有控制。无修改请求实际RED已纠正；catalog24→25拒绝旧开发目录，不双格式。远端CBO更新审查并快进整合，实际闭包构建成功，最终定向/相邻/SQL消费者36项通过、0跳过、6秒，161输入前后一致；各先前纪元单列不加总。见[收据检查点](acceptance/storage_operation_receipt_checkpoint.json)。下一项为已确认的显式维护入口，无须再确认原范围；并行SQL已确定后置，整体迁移未收口。
+
+2026-12-13 用户已确认此前全部建议，三项不再待确认：OperationId对应整个Native事务、同catalog唯一、最多256字节，保留内部transaction_id；ID/请求摘要/收据与数据同一Rocks原子批，重试先验摘要并同步确认收据、不重放数据，不新增SQL语法。显式Schedule/Wait/Stop按表/tablet复用现有维护owner：Stop只暂停Delta/bitmap债务维护并等待该类在途任务安全退出，持久攒批落地、文件整理和GC继续；Schedule恢复并请求一轮，Wait返回所请求工作的统计/错误，重复请求合并且在途参数固定。原未完成并行SQL另立后续待办，本轮完成原已实现能力迁移及受影响综合验收。下面“未答复/待确认”段落均为定案前历史。执行任务见[实施计划](storage_plan.md#已确认原接口迁移任务2026-12-13)。
+
 2026-12-13 已实现生命周期退出审查完成：对照提交责任/Retain noexcept、pending TryAdmit/Set只增准入与只减返还、rollback/私有owner、GC水位/pin/零引用/身份及目录持久化→Native清理顺序，未发现需新增生产修改的缺陷证据。确认上一60项已包含真实私有rewrite/relocation的WAL前/持久后UNKNOWN与重开控制，未重复测试。此为root源码与既有运行证据审查，遵守不分agent限制，不假称第二独立审查者或全迁移完成，见[审查记录](acceptance/storage_2345_requirements_audit.json#implemented_lifecycle_exit_review)。
 
 独立可执行的实现、默认容量/自动GiB和相应审查已完成当前证据；下一必需接口为原OperationId映射与原显式维护Schedule/Wait/Stop边界，已提出的范围问题连续多轮未答复。按用户“未决先确认、禁止擅自改设计”约束，不擅自选API/持久协议，不再靠重复已证矩阵制造进度。原未完成并行SQL是否额外补完是另一可选范围问题。整体仍有待办，后续接口施工及最终受影响消费者验收依赖确认。
