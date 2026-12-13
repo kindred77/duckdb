@@ -792,6 +792,8 @@ void AccumulateMetrics(ScanReadMetrics &target, const ScanReadMetrics &source) n
 	target.base_payload_auth_ns += source.base_payload_auth_ns;
 	target.base_decode_ns += source.base_decode_ns;
 	target.base_copy_ns += source.base_copy_ns;
+	target.base_selection_page_probes += source.base_selection_page_probes;
+	target.base_selection_plan_ns += source.base_selection_plan_ns;
 	target.base_scatter_ns += source.base_scatter_ns;
 	target.base_chunks_reused += source.base_chunks_reused;
 	target.base_cells_reused += source.base_cells_reused;
@@ -867,6 +869,8 @@ OperatorMetrics::CounterSnapshot CursorCounters(const ScanReadMetrics &metrics) 
 	counters["rocks_scan.total.base_payload_auth_ns"] = metrics.base_payload_auth_ns;
 	counters["rocks_scan.total.base_decode_ns"] = metrics.base_decode_ns;
 	counters["rocks_scan.total.base_copy_ns"] = metrics.base_copy_ns;
+	counters["rocks_scan.total.base_selection_page_probes"] = metrics.base_selection_page_probes;
+	counters["rocks_scan.total.base_selection_plan_ns"] = metrics.base_selection_plan_ns;
 	counters["rocks_scan.total.base_scatter_ns"] = metrics.base_scatter_ns;
 	counters["rocks_scan.total.base_chunks_reused"] = metrics.base_chunks_reused;
 	counters["rocks_scan.total.base_cells_reused"] = metrics.base_cells_reused;

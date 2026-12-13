@@ -1,0 +1,676 @@
+{
+  "status": "accepted_local_slice_not_overall_alignment",
+  "base_head": "80d2c83950540e08f6ddcbc7f1fee7f083c53fd7",
+  "before_archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\base_selected_before_20261214a",
+  "after_archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\base_contiguous_after_20261214a",
+  "accepted_source_patch": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\base_contiguous_stage_01\\accepted.patch",
+  "changed_inputs": {
+    "D:\\mywork\\projects\\cpp\\duckdb\\extension\\rocksdb\\io\\base_file.cpp": {
+      "before": "242a0309189dab5c97e373a7166b17c1daba8efdad2457a5e2a596812e7a5fb4",
+      "after": "235f5b1911b0060d581508d4992031574f775f59bc1518ce34ae2279f0dbc405"
+    },
+    "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\rocksdb\\rocksdb.duckdb_extension": {
+      "before": "b4c2360d2656b9386dda895a6fa10a6ad51e9e28622a549975f68a68b3afcac1",
+      "after": "b237472270da743d14851253adf908092d2bcb55e24aa633b5f592c48215d493"
+    },
+    "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\test\\extension\\yihudb_rocks_tests.duckdb_extension": {
+      "before": "f481203b151bf5d06d40d5cf42b51088a8acecfa5f2a8550c17914af0db16b14",
+      "after": "68b14c56614ea662408bab15a1f10d7fd48ea572605b3a060ca04083bf9f434e"
+    }
+  },
+  "builds": [
+    "storage_tuning_base_selected_profile_build_20261214a",
+    "storage_tuning_base_contiguous_build_20261214b"
+  ],
+  "no_work_build_not_used_as_proof": "storage_tuning_base_contiguous_build_20261214a",
+  "gates": [
+    {
+      "exit_code": 1,
+      "elapsed_seconds": 2.076338999904692,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "images": {
+        "457400": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe"
+      },
+      "observation_errors": [],
+      "sample_count": 1,
+      "run": "base_contiguous_red_01",
+      "expected_exit_code": 1,
+      "proof_sha256": {
+        "inputs.json": "9b107d16c6c47a66c317df3ba60f52e677ce3a11973f02bea0b3db24b953fd81",
+        "result.json": "8bcb74ac5f46ff62ea8b8e3ac436a52cad0e2a1c68f3166d11883c4d1fc73691",
+        "runner.log": "a002dd1603960802ed5d81628a0aeb5a6667f3ddcd5ed85eab708c60796c3b0d"
+      }
+    },
+    {
+      "exit_code": 0,
+      "elapsed_seconds": 2.073440100066364,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "images": {
+        "63872": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe"
+      },
+      "observation_errors": [],
+      "sample_count": 1,
+      "run": "base_contiguous_green_01",
+      "expected_exit_code": 0,
+      "proof_sha256": {
+        "inputs.json": "1230b8d7eea67afd878f967f31cf7247a13874ce023414979b726938605747fd",
+        "result.json": "195cdec9bc691bca31066e0dd3cb5d9d65fd3e1e83ec193a023b41270d0a927f",
+        "runner.log": "633d8013597fdae9d6829696f9cd9f530f09c3a0023a59e057d3e6839e014a6a"
+      }
+    },
+    {
+      "exit_code": 0,
+      "elapsed_seconds": 20.407982100034133,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "images": {
+        "460588": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "463316": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "463660": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "453988": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "462644": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "462112": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "459772": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "462080": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "460404": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "444956": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "732": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "463612": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "459616": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "462704": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "462920": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "459680": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "462492": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "463192": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "464008": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "463808": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "462744": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe"
+      },
+      "observation_errors": [
+        {
+          "pid": 462428,
+          "seconds": 14.825357900001109,
+          "error": "[WinError 5] 拒绝访问。"
+        }
+      ],
+      "sample_count": 28,
+      "run": "base_contiguous_adjacent_green_01",
+      "expected_exit_code": 0,
+      "proof_sha256": {
+        "inputs.json": "1230b8d7eea67afd878f967f31cf7247a13874ce023414979b726938605747fd",
+        "result.json": "4ce8feb4807d8115f5d30f18e287638dfcaf8be5c673ea9298e195f65f2b3ab3",
+        "runner.log": "555647938ca39d597983881dbc5fd9bba2326022bded0e2b3e93fc7e02a949c8"
+      }
+    },
+    {
+      "exit_code": 0,
+      "elapsed_seconds": 24.754867899930105,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "images": {
+        "458600": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe"
+      },
+      "sample_count": 40,
+      "run": "base_selected_before_01",
+      "expected_exit_code": 0,
+      "proof_sha256": {
+        "inputs.json": "d462a23493fc8c9a46804f28f2bf25dc705d8500a6ffae6463a177065f10b1b9",
+        "result.json": "87993be44720e87bde2290254b4f9efb33679d78fe0a9b02c9826abbff63f032",
+        "runner.log": "d7ecb1b38194459dc366b30b3a00b8f2c9d508c1c074b3304647f16165b9fc02"
+      }
+    },
+    {
+      "exit_code": 0,
+      "elapsed_seconds": 23.119360800134018,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "images": {
+        "460664": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe"
+      },
+      "sample_count": 37,
+      "run": "base_contiguous_after_01",
+      "expected_exit_code": 0,
+      "proof_sha256": {
+        "inputs.json": "27799a0b1d15a3356677ad67aa9747437f05fb7300c71da188985b497ce0f594",
+        "result.json": "9bdf560dce98257da3d6d9b87ec4addc98ba199fa87fa3b7b1acead31ed43af2",
+        "runner.log": "64825a80b94ada4db709ae935c50f8016d157456af9f0355a58d42d72d4923f8"
+      }
+    },
+    {
+      "exit_code": 0,
+      "elapsed_seconds": 74.673291800078,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "images": {
+        "461804": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe"
+      },
+      "observation_errors": [],
+      "sample_count": 126,
+      "run": "base_contiguous_background_01",
+      "expected_exit_code": 0,
+      "proof_sha256": {
+        "inputs.json": "1230b8d7eea67afd878f967f31cf7247a13874ce023414979b726938605747fd",
+        "result.json": "bbcbcee8f20e9da81bc215e9e0bd72055d73c643af8785c05ae6df56af066198",
+        "runner.log": "fce775dc8c0a471ac40fabd38175d0c1cac310b9ef2334728d53ef4354fca9ec"
+      }
+    },
+    {
+      "exit_code": 0,
+      "elapsed_seconds": 23.04782129987143,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "images": {
+        "463904": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe"
+      },
+      "sample_count": 36,
+      "run": "base_contiguous_operations_01",
+      "proof_sha256": {
+        "inputs.json": "8136f57ad56abd091886c9613a565ba98081decb5e7ca75bcea4e7a6029f5c55",
+        "result.json": "e40e6259d285ee73e6680b595958ef373c468c4c6667f9bfb0046e22a596d69f",
+        "runner.log": "fc5dde879ce0bfb529661277a9ad7e769e7abdf15dc1666e511aca30c1b3805b",
+        "proof.csv.operations.csv": "85240b799f15b94be1f473bf2c9536114614e9a838e9cbb087af84577308f31c"
+      }
+    }
+  ],
+  "focused_work": [
+    {
+      "run": "base_selected_before_01",
+      "work_rows": [
+        {
+          "query": "0",
+          "base_bytes": "2137088",
+          "base_pages": "520",
+          "read_data_ns": "36906800",
+          "base_copy_ns": "2007200",
+          "output_cells_copied": "532480",
+          "read_base_fetch_ns": "26663000",
+          "base_selection_page_probes": "532480",
+          "base_selection_plan_ns": "7132800"
+        },
+        {
+          "query": "1",
+          "base_bytes": "4670196",
+          "base_pages": "520",
+          "read_data_ns": "68811400",
+          "base_copy_ns": "7504700",
+          "output_cells_copied": "532480",
+          "read_base_fetch_ns": "50165600",
+          "base_selection_page_probes": "532480",
+          "base_selection_plan_ns": "7207400"
+        }
+      ],
+      "normal_ms": {
+        "0": {
+          "rocks_sql": [
+            52.578,
+            55.712,
+            53.042,
+            52.771
+          ],
+          "native_sql": [
+            8.84,
+            9.297,
+            9.592,
+            8.977
+          ],
+          "preloaded_compute": [
+            13.919,
+            14.019,
+            13.041,
+            12.943
+          ]
+        },
+        "1": {
+          "rocks_sql": [
+            83.921,
+            80.364,
+            86.848,
+            79.522
+          ],
+          "native_sql": [
+            29.368,
+            20.687,
+            18.309,
+            18.795
+          ],
+          "preloaded_compute": [
+            12.244,
+            8.918,
+            9.332,
+            7.114
+          ]
+        }
+      }
+    },
+    {
+      "run": "base_contiguous_after_01",
+      "work_rows": [
+        {
+          "query": "0",
+          "base_bytes": "2137088",
+          "base_pages": "520",
+          "read_data_ns": "28048100",
+          "base_copy_ns": "680400",
+          "output_cells_copied": "532480",
+          "read_base_fetch_ns": "17784300",
+          "base_selection_page_probes": "0",
+          "base_selection_plan_ns": "0"
+        },
+        {
+          "query": "1",
+          "base_bytes": "4670196",
+          "base_pages": "520",
+          "read_data_ns": "59104800",
+          "base_copy_ns": "6159400",
+          "output_cells_copied": "532480",
+          "read_base_fetch_ns": "40741500",
+          "base_selection_page_probes": "0",
+          "base_selection_plan_ns": "0"
+        }
+      ],
+      "normal_ms": {
+        "0": {
+          "rocks_sql": [
+            43.67,
+            44.196,
+            44.246,
+            43.522
+          ],
+          "native_sql": [
+            8.988,
+            9.494,
+            11.967,
+            14.127
+          ],
+          "preloaded_compute": [
+            22.061,
+            13.46,
+            16.161,
+            12.998
+          ]
+        },
+        "1": {
+          "rocks_sql": [
+            72.704,
+            70.198,
+            82.144,
+            70.937
+          ],
+          "native_sql": [
+            19.762,
+            48.215,
+            19.228,
+            23.322
+          ],
+          "preloaded_compute": [
+            8.668,
+            8.878,
+            7.91,
+            9.306
+          ]
+        }
+      }
+    }
+  ],
+  "background": {
+    "records": 488,
+    "completed_requests": 140,
+    "accepted_attempts": 140,
+    "rejected_attempts": 0,
+    "totals_cover_attempts": true,
+    "query_groups": [
+      {
+        "phase": "after_bulk",
+        "operation": "query_0",
+        "path": "native_sql",
+        "n": 4,
+        "median_ms": 20.2965
+      },
+      {
+        "phase": "after_bulk",
+        "operation": "query_0",
+        "path": "rocks_sql",
+        "n": 4,
+        "median_ms": 75.8045
+      },
+      {
+        "phase": "after_bulk",
+        "operation": "query_1",
+        "path": "native_sql",
+        "n": 4,
+        "median_ms": 0.489
+      },
+      {
+        "phase": "after_bulk",
+        "operation": "query_1",
+        "path": "rocks_sql",
+        "n": 4,
+        "median_ms": 0.87
+      },
+      {
+        "phase": "after_bulk",
+        "operation": "query_2",
+        "path": "native_sql",
+        "n": 4,
+        "median_ms": 19.538
+      },
+      {
+        "phase": "after_bulk",
+        "operation": "query_2",
+        "path": "rocks_sql",
+        "n": 4,
+        "median_ms": 75.382
+      },
+      {
+        "phase": "after_delete",
+        "operation": "query_0",
+        "path": "native_sql",
+        "n": 4,
+        "median_ms": 18.991
+      },
+      {
+        "phase": "after_delete",
+        "operation": "query_0",
+        "path": "rocks_sql",
+        "n": 4,
+        "median_ms": 91.59700000000001
+      },
+      {
+        "phase": "after_delete",
+        "operation": "query_1",
+        "path": "native_sql",
+        "n": 4,
+        "median_ms": 3.9695
+      },
+      {
+        "phase": "after_delete",
+        "operation": "query_1",
+        "path": "rocks_sql",
+        "n": 4,
+        "median_ms": 6.465
+      },
+      {
+        "phase": "after_delete",
+        "operation": "query_2",
+        "path": "native_sql",
+        "n": 4,
+        "median_ms": 19.4865
+      },
+      {
+        "phase": "after_delete",
+        "operation": "query_2",
+        "path": "rocks_sql",
+        "n": 4,
+        "median_ms": 92.04249999999999
+      },
+      {
+        "phase": "after_updates",
+        "operation": "query_0",
+        "path": "native_sql",
+        "n": 4,
+        "median_ms": 19.093
+      },
+      {
+        "phase": "after_updates",
+        "operation": "query_0",
+        "path": "rocks_sql",
+        "n": 4,
+        "median_ms": 98.8915
+      },
+      {
+        "phase": "after_updates",
+        "operation": "query_1",
+        "path": "native_sql",
+        "n": 4,
+        "median_ms": 4.0405
+      },
+      {
+        "phase": "after_updates",
+        "operation": "query_1",
+        "path": "rocks_sql",
+        "n": 4,
+        "median_ms": 11.0175
+      },
+      {
+        "phase": "after_updates",
+        "operation": "query_2",
+        "path": "native_sql",
+        "n": 4,
+        "median_ms": 19.661
+      },
+      {
+        "phase": "after_updates",
+        "operation": "query_2",
+        "path": "rocks_sql",
+        "n": 4,
+        "median_ms": 98.098
+      },
+      {
+        "phase": "base_landed",
+        "operation": "query_0",
+        "path": "native_sql",
+        "n": 4,
+        "median_ms": 19.6095
+      },
+      {
+        "phase": "base_landed",
+        "operation": "query_0",
+        "path": "rocks_sql",
+        "n": 4,
+        "median_ms": 95.3735
+      },
+      {
+        "phase": "base_landed",
+        "operation": "query_1",
+        "path": "native_sql",
+        "n": 4,
+        "median_ms": 0.496
+      },
+      {
+        "phase": "base_landed",
+        "operation": "query_1",
+        "path": "rocks_sql",
+        "n": 4,
+        "median_ms": 1.0965
+      },
+      {
+        "phase": "base_landed",
+        "operation": "query_2",
+        "path": "native_sql",
+        "n": 4,
+        "median_ms": 19.826999999999998
+      },
+      {
+        "phase": "base_landed",
+        "operation": "query_2",
+        "path": "rocks_sql",
+        "n": 4,
+        "median_ms": 95.56200000000001
+      },
+      {
+        "phase": "rewrite_published",
+        "operation": "query_0",
+        "path": "native_sql",
+        "n": 4,
+        "median_ms": 19.871000000000002
+      },
+      {
+        "phase": "rewrite_published",
+        "operation": "query_0",
+        "path": "rocks_sql",
+        "n": 4,
+        "median_ms": 109.1525
+      },
+      {
+        "phase": "rewrite_published",
+        "operation": "query_1",
+        "path": "native_sql",
+        "n": 4,
+        "median_ms": 4.5025
+      },
+      {
+        "phase": "rewrite_published",
+        "operation": "query_1",
+        "path": "rocks_sql",
+        "n": 4,
+        "median_ms": 8.813500000000001
+      },
+      {
+        "phase": "rewrite_published",
+        "operation": "query_2",
+        "path": "native_sql",
+        "n": 4,
+        "median_ms": 21.097
+      },
+      {
+        "phase": "rewrite_published",
+        "operation": "query_2",
+        "path": "rocks_sql",
+        "n": 4,
+        "median_ms": 108.1555
+      }
+    ],
+    "reopen_state": {
+      "pending_bytes": "0",
+      "base_files": "2",
+      "live_base_bytes": "6710459",
+      "retired_base_bytes": "0",
+      "groups": "2",
+      "delta_chunks": "0",
+      "host_reserved_bytes": "1375865140"
+    }
+  },
+  "limits": [
+    "inclusive wall timings; profiler and normal windows separate",
+    "Native source actual rows only; zero unmeasured IO fields do not describe Native IO",
+    "pending range/schema/validation prototypes unchanged in compiled worktree and excluded from slice staging",
+    "default background registered; frontend threads=1 async_threads=0; no default frontend concurrency or capacity acceptance",
+    "range filter execution boundary awaits user confirmation; no pruning-only mode implemented"
+  ],
+  "operations": {
+    "records": 418,
+    "groups": [
+      {
+        "operation": "bulk_insert",
+        "path": "native_sql",
+        "n": 65,
+        "median_ms": 76.199,
+        "min_ms": 17.377,
+        "max_ms": 317.196
+      },
+      {
+        "operation": "bulk_insert",
+        "path": "rocks_sql",
+        "n": 65,
+        "median_ms": 121.987,
+        "min_ms": 39.595,
+        "max_ms": 233.373
+      },
+      {
+        "operation": "pk_gather_1",
+        "path": "rocks_api",
+        "n": 4,
+        "median_ms": 0.144,
+        "min_ms": 0.142,
+        "max_ms": 0.157
+      },
+      {
+        "operation": "pk_gather_128",
+        "path": "rocks_api",
+        "n": 4,
+        "median_ms": 0.3995,
+        "min_ms": 0.397,
+        "max_ms": 0.409
+      },
+      {
+        "operation": "pk_sql_0",
+        "path": "native_sql",
+        "n": 4,
+        "median_ms": 0.391,
+        "min_ms": 0.366,
+        "max_ms": 0.429
+      },
+      {
+        "operation": "pk_sql_0",
+        "path": "rocks_sql",
+        "n": 4,
+        "median_ms": 3.082,
+        "min_ms": 3.046,
+        "max_ms": 3.152
+      },
+      {
+        "operation": "pk_sql_1",
+        "path": "native_sql",
+        "n": 4,
+        "median_ms": 0.3155,
+        "min_ms": 0.304,
+        "max_ms": 0.318
+      },
+      {
+        "operation": "pk_sql_1",
+        "path": "rocks_sql",
+        "n": 4,
+        "median_ms": 0.9524999999999999,
+        "min_ms": 0.94,
+        "max_ms": 0.957
+      },
+      {
+        "operation": "pk_sql_2",
+        "path": "native_sql",
+        "n": 4,
+        "median_ms": 2.379,
+        "min_ms": 2.006,
+        "max_ms": 2.719
+      },
+      {
+        "operation": "pk_sql_2",
+        "path": "rocks_sql",
+        "n": 4,
+        "median_ms": 91.58699999999999,
+        "min_ms": 90.339,
+        "max_ms": 93.39
+      },
+      {
+        "operation": "small_sync_insert_1",
+        "path": "native_sql",
+        "n": 64,
+        "median_ms": 9.8475,
+        "min_ms": 4.499,
+        "max_ms": 18.326
+      },
+      {
+        "operation": "small_sync_insert_1",
+        "path": "rocks_sql",
+        "n": 64,
+        "median_ms": 9.587,
+        "min_ms": 6.58,
+        "max_ms": 159.688
+      },
+      {
+        "operation": "small_sync_insert_64",
+        "path": "native_sql",
+        "n": 64,
+        "median_ms": 9.798,
+        "min_ms": 5.271,
+        "max_ms": 89.203
+      },
+      {
+        "operation": "small_sync_insert_64",
+        "path": "rocks_sql",
+        "n": 64,
+        "median_ms": 10.089,
+        "min_ms": 6.651,
+        "max_ms": 83.477
+      }
+    ]
+  }
+}
