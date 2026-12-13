@@ -759,5 +759,15 @@
     "test/rocksdb/test_catalog_scan.cpp": "40726fe0221df372fdc24a78e06160b4559709fb2384ca4939303fa896eb7605",
     "test/rocksdb/test_scan_metrics.cpp": "ed6359f6041973a3c35240b25a189c5da10145bb28d6d5682b1fd2c9265daa73"
   },
-  "interpretation": "read_data_ns includes the five disjoint Base subsets and other preparation/visibility/Delta/output work; it excludes planning and cursor work outside ReadData. Phase wall times are not exclusive CPU or physical-device IO. No authentication algorithm or data-copy behavior changed."
+  "interpretation": "read_data_ns includes the five disjoint Base subsets and other preparation/visibility/Delta/output work; it excludes planning and cursor work outside ReadData. Phase wall times are not exclusive CPU or physical-device IO. No authentication algorithm or data-copy behavior changed.",
+  "post_merge_gate": {
+    "head": "e60d0b0ad6e",
+    "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\supply_phase_memo_sync_green_01",
+    "passed_tests": 7,
+    "hashes": {
+      "result.json": "90e3aaacc27b3e4e888bb5ee928fc8278f574bea165d65fd35cc25fce293f193",
+      "inputs.json": "dd090512df9121871985a3ff5922c6a5a341ab04ac6a87455760bc04652ab226",
+      "runner.log": "d22a112e2c0b81ca6202c76cd04cb2aa223a5c0d35830e0e3edc812b6abcc85c"
+    }
+  }
 }
