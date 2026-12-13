@@ -1,3 +1,7 @@
+2026-12-13 原有 Native SST 有界回收入口已迁入：新增独立 `StorageDomain::ReclaimNative`，复用已迁 RocksDB bounded closure 原语；当前 `Reclaim` 继续负责外置 Base GC。范围按既定单 catalog/default CF，未宣称 tablet SST 隔离。原输入/metadata/闭包预算、session/seed 续传、取消、atomic/Pause/concurrent/clean/noop 开关与 UNKNOWN 栅栏均保留，metadata 租约覆盖 plan 生命周期；不新增 SQL、格式、调度器或资源权威。
+
+Windows 原生 Release j8 实际依赖闭包通过；默认含相邻 41 项通过、0 跳过、15 秒。回退组合暴露测试把原默认64闭包误当1的假设，仅修夹具显式限制及默认断言，生产与其余产物未变；修正后 default 7、Pause+noop回退 7、concurrent+rewrite-all 8 项分别通过、0 跳过，193项冻结前后一致，计数有重叠不相加。提交前源码对照 review、格式与差异检查通过。详见[回收入口检查点](acceptance/storage_native_reclaim_checkpoint.json)。该入口切片完成，后台消费者/综合隔离及 C5/C6/S6/S7 继续，不将它冒充整体收口；未重复全库/规模/CBO。
+
 # S6 合并、回收、资源与恢复实施跟踪
 
 ## P0-1定位收敛实施（2026-12-09，当前Windows切片已验证）

@@ -5,6 +5,7 @@
 
 #include "duckdb/rocksdb/base_file.hpp"
 #include "duckdb/rocksdb/compaction.hpp"
+#include "duckdb/rocksdb/native_reclaim.hpp"
 #include "duckdb/rocksdb/delta_store.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/common/exception.hpp"
@@ -569,6 +570,8 @@ public:
 	BaseStoragePolicy BaseStorageDefaults() const;
 	void Flush();
 	idx_t Reclaim(idx_t max_records = 64);
+	// Catalog-wide Native SST closures; independent of external Base file GC.
+	NativeReclaimStats ReclaimNative(const NativeReclaimOptions &options = {});
 
 private:
 	friend class StorageSnapshot;

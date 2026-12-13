@@ -141,6 +141,9 @@ StorageDomain::~StorageDomain() = default;
 idx_t StorageDomain::Reclaim(idx_t max_records) {
 	return ReclaimFiles(state->core, max_records);
 }
+NativeReclaimStats StorageDomain::ReclaimNative(const NativeReclaimOptions &options) {
+	return domain_detail::ReclaimNative(state->core, options);
+}
 const StorageOptions &StorageDomain::Options() const {
 	return state->core->options;
 }

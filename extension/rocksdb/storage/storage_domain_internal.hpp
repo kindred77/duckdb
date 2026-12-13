@@ -1672,6 +1672,8 @@ migration::DeleteBitmap ReadDeleted(const SnapshotCore &snapshot, const Metadata
                                     bool persisted = true, const MetadataChanges *pending = nullptr,
                                     const std::function<void(idx_t)> &charge_input = {});
 
+NativeReclaimStats ReclaimNative(const shared_ptr<DomainCore> &owner, const NativeReclaimOptions &options);
+
 } // namespace domain_detail
 } // namespace rocks_storage
 } // namespace duckdb

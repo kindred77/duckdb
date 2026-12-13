@@ -1,0 +1,228 @@
+{
+  "date": "2026-12-13",
+  "status": "Native SST bounded reclaim entry migrated; overall migration remains active",
+  "baseline": "f4f467dce55424d7c59ddcecbec65e2a697c30fe",
+  "original": {
+    "head": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+    "entry": "storage/src/column_page_tablet.cpp:3549-3908",
+    "policy": "storage/include/yihudb/rocks_storage/reclaim_policy.h"
+  },
+  "scope": [
+    "Independent StorageDomain::ReclaimNative catalog/default-CF SST API; existing Reclaim still external Base GC",
+    "Original 64MiB metadata workspace / 128MiB input / 1 closure defaults; noop rollback restores 64 closures",
+    "Original session/CF/seed horizon continuation; seed advances rather than closure max file",
+    "Host admitted metadata lease remains alive through native plan destruction; no new node budget or thread pool",
+    "Original atomic closure / paused fallback / effective concurrent / clean purpose / noop policy flags retained",
+    "Only safe completed closures may be returned before subsequent preflight pressure or cancellation; submitted or throwing wrapper failure fences owner",
+    "Pause responsibility armed before virtual call; restoration failure supersedes other errors, with root best effort cleanup",
+    "Reopen clears runtime maintenance uncertainty; native snapshots retain visibility; no new logical commit, SQL, persistent format or replication"
+  ],
+  "validation": {
+    "native_reclaim_final_default": {
+      "exit_code": 0,
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "90",
+        "--batch-size",
+        "5",
+        "--fail-require-skip",
+        "[rocks_native_reclaim]",
+        "[rocks_native_reclaim_fault]",
+        "[rocks_reclamation]",
+        "[rocks_snapshot]",
+        "[rocks_native_transaction]",
+        "[rocks_bitmap_runtime_limits]",
+        "[rocks_bitmap_runtime_guards]",
+        "[rocks_bitmap_runtime_wal]"
+      ],
+      "log": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_final_default.log",
+      "environment_overrides": {}
+    },
+    "native_reclaim_final_pause": {
+      "exit_code": 1,
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "90",
+        "--batch-size",
+        "5",
+        "--fail-require-skip",
+        "[rocks_native_reclaim]",
+        "[rocks_native_reclaim_fault]"
+      ],
+      "log": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_final_pause.log",
+      "environment_overrides": {
+        "YIHUDB_ROCKS_ATOMIC_RECLAIM": "0",
+        "YIHUDB_ROCKS_RECLAIM_NOOP_PROBE": "0"
+      }
+    },
+    "native_reclaim_final_concurrent": {
+      "exit_code": 0,
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "90",
+        "--batch-size",
+        "5",
+        "--fail-require-skip",
+        "[rocks_native_reclaim]",
+        "[rocks_native_reclaim_fault]",
+        "[rocks_native_reclaim_concurrent]"
+      ],
+      "log": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_final_concurrent.log",
+      "environment_overrides": {
+        "YIHUDB_ROCKS_CONCURRENT_RECLAIM": "1",
+        "YIHUDB_ROCKS_CLEAN_RECLAIM": "0"
+      }
+    },
+    "native_reclaim_fixture_default": {
+      "exit_code": 0,
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "90",
+        "--batch-size",
+        "5",
+        "--fail-require-skip",
+        "[rocks_native_reclaim]",
+        "[rocks_native_reclaim_fault]"
+      ],
+      "log": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_fixture_default.log",
+      "environment_overrides": {}
+    },
+    "native_reclaim_fixture_pause": {
+      "exit_code": 0,
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "90",
+        "--batch-size",
+        "5",
+        "--fail-require-skip",
+        "[rocks_native_reclaim]",
+        "[rocks_native_reclaim_fault]"
+      ],
+      "log": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_fixture_pause.log",
+      "environment_overrides": {
+        "YIHUDB_ROCKS_ATOMIC_RECLAIM": "0",
+        "YIHUDB_ROCKS_RECLAIM_NOOP_PROBE": "0"
+      }
+    },
+    "native_reclaim_fixture_concurrent": {
+      "exit_code": 0,
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "90",
+        "--batch-size",
+        "5",
+        "--fail-require-skip",
+        "[rocks_native_reclaim]",
+        "[rocks_native_reclaim_fault]",
+        "[rocks_native_reclaim_concurrent]"
+      ],
+      "log": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_fixture_concurrent.log",
+      "environment_overrides": {
+        "YIHUDB_ROCKS_CONCURRENT_RECLAIM": "1",
+        "YIHUDB_ROCKS_CLEAN_RECLAIM": "0"
+      }
+    }
+  },
+  "builds": {
+    "native_reclaim_api_red": {
+      "exit_code": 2,
+      "elapsed_seconds": 6.3755725000519305
+    },
+    "native_reclaim_first_build": {
+      "exit_code": 2,
+      "elapsed_seconds": 161.7037682000082
+    },
+    "native_reclaim_final_build": {
+      "exit_code": 0,
+      "elapsed_seconds": 19.976088600000367
+    },
+    "native_reclaim_fixture_build": {
+      "exit_code": 0,
+      "elapsed_seconds": 18.760955500183627
+    }
+  },
+  "results": {
+    "default_with_neighbors": {
+      "passed": 41,
+      "skipped": 0,
+      "seconds": 15
+    },
+    "fixture_corrected_default": {
+      "passed": 7,
+      "skipped": 0,
+      "seconds": 2
+    },
+    "fixture_corrected_pause_noop_rollback": {
+      "passed": 7,
+      "skipped": 0,
+      "seconds": 2
+    },
+    "fixture_corrected_concurrent_rewrite_all": {
+      "passed": 8,
+      "skipped": 0,
+      "seconds": 3
+    },
+    "counts_overlap": true
+  },
+  "failures_retained": [
+    "API compile RED: missing NativeReclaimOptions / ReclaimNative",
+    "First implementation build: fixture table field and DuckDB exception matcher corrected; not product behavior RED",
+    "Pause+noop rollback test expected one closure despite original rollback default64; observed4/5 is valid, fixture now explicitly sets max_closures1 and asserts original flag-dependent default"
+  ],
+  "freeze": {
+    "before": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_fixture_final\\hashes.json",
+    "after": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_fixture_final\\hashes_after.json",
+    "entries": 193,
+    "matches": true,
+    "prior_41_case_run_after_fixture_diff": [
+      "test/rocksdb/test_domain_metadata.cpp",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension"
+    ],
+    "production_unchanged_after_41": true
+  },
+  "review": [
+    "Compared all original Reclaim stages, budgets, defaults and rollback flags against frozen source",
+    "Verified lock order physical reclamation then domain writer, concurrent fencing reacquires writer after logical write",
+    "Verified metadata lease declaration precedes plan so plan storage dies before lease",
+    "Verified virtual boundary throws override preflight decision and cannot produce partial success",
+    "Verified public include dependency closure via actual MSVC Release j8 builds; formatting and git diff --check clean"
+  ],
+  "production_sha256": {
+    "extension/rocksdb/storage/native_reclaim.cpp": "210b0c7a5ed7c96af311bdf469b40b1fcb209769b2f71869ff222b6e1e4fab3c",
+    "extension/rocksdb/storage/reclaim_policy.h": "df70b05431c50cc2fe69d5e1be0ecc3c0f90aaf3ec0ff8ae5c23eac697829fa9",
+    "extension/rocksdb/include/duckdb/rocksdb/native_reclaim.hpp": "71bf04ebfe04eb16b34bb218bf62633d0199684c5b7e0575b2e8c3bcd1d87f59",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "46694cba8f8cf1333cde031e71c56db4bafa8a4770f9971fad5aaee7717e18dd",
+    "extension/rocksdb/storage/storage_domain.cpp": "b1a8b2b36134a41eac650eae310a66c574698cf7fef1bbd9cda3d03e72d3473a",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "970b0029d7c97b0753545ffe3d8f78009eb4ea4775372eca32c65d9cd5e65d92",
+    "extension/rocksdb/CMakeLists.txt": "67c521dba17c72541a4de0b4107763e690d5b770c6323f887c1f45f493805c24"
+  },
+  "remaining": [
+    "Automatic maintenance consumers and overall C5/C6/S6/S7 acceptance continue",
+    "OperationId request scope and original unfinished parallel SQL remain existing pending entries; no new design implemented for them",
+    "No full suite, scale rerun, Linux, sanitizer or replication in this slice"
+  ]
+}
