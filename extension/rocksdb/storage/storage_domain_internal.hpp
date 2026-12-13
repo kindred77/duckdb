@@ -40,6 +40,12 @@ namespace domain_detail {
 
 class PreparedWriteBatch;
 
+inline void ValidateOperationId(std::string_view id) {
+	if (id.empty() || id.size() > MAX_OPERATION_ID_BYTES) {
+		throw InvalidInputException("Operation ID must contain 1 to 256 bytes");
+	}
+}
+
 class CompactionInputCapacityException : public InvalidInputException {
 public:
 	CompactionInputCapacityException() : InvalidInputException("Compaction input exceeds budget") {
@@ -665,6 +671,24 @@ private:
 	std::atomic<uint8_t> flags {0};
 };
 
+inline string OperationReceiptKey(CatalogId catalog, std::string_view id) {
+	ValidateOperationId(id);
+	auto key = TaggedKey(KeyDomain::COMMIT_RECEIPT, catalog, 'O');
+	key.append(id);
+	return key;
+}
+
+inline string EncodeOperationReceipt(const OperationReceipt &receipt) {
+	ValidateCommitOutcome(receipt.outcome);
+	Require(receipt.outcome.state == CommitState::COMMITTED && receipt.sync_requested,
+	        "Invalid synchronous operation receipt");
+	string value(reinterpret_cast<const char *>(receipt.request_digest.data()), receipt.request_digest.size());
+	UInt(value, receipt.outcome.transaction_id);
+	UInt(value, receipt.outcome.commit_version);
+	value.push_back(1);
+	return value;
+}
+
 struct DomainCore {
 	BaseStoragePolicy BaseStorageDefaults() const {
 		const auto policy = options.base_storage_source ? options.base_storage_source() : options.base_storage;
@@ -692,7 +716,7 @@ struct DomainCore {
 			Require(configured.ok(), "Native environment is frozen");
 		}
 		const auto marker = fs.JoinPath(this->root, "catalog.identity");
-		string identity("YHC1\0\30", 6);
+		string identity("YHC1\0\31", 6);
 		UInt(identity, catalog);
 		const bool existed = fs.DirectoryExists(this->root);
 		bool fresh = false;
@@ -895,6 +919,25 @@ struct DomainCore {
 			}
 		}
 		return wait;
+	}
+	std::optional<OperationReceipt> FindReceipt(std::string_view id) const {
+		ValidateOperationId(id);
+		Require(!recovery, "Storage domain requires recovery before operation receipt lookup");
+		Reservation memory(manager, 1024);
+		const auto value = Get({}, OperationReceiptKey(catalog, id));
+		if (!value) {
+			return std::nullopt;
+		}
+		Require(value->size() == 49 && (*value)[48] == 1, "Invalid operation receipt");
+		OperationReceipt receipt;
+		std::copy_n(reinterpret_cast<const uint8_t *>(value->data()), 32, receipt.request_digest.begin());
+		receipt.outcome = {CommitState::COMMITTED, ReadNumber(std::string_view(*value).substr(32, 8)),
+		                   ReadNumber(std::string_view(*value).substr(40, 8))};
+		receipt.sync_requested = true;
+		ValidateCommitOutcome(receipt.outcome);
+		Require(ResolveCommit(receipt.outcome.transaction_id).commit_version == receipt.outcome.commit_version,
+		        "Operation receipt does not match transaction receipt");
+		return receipt;
 	}
 	CommitOutcome ResolveCommit(uint64_t id) const {
 		Require(id > 0 && id != UINT64_MAX, "Invalid transaction receipt ID");
@@ -1620,6 +1663,7 @@ struct TransactionCore {
 	MetadataChanges pending;
 	MetadataChanges finished;
 	std::map<ObjectId, UnpublishedBase> unpublished_bases;
+	std::optional<OperationRequest> operation_request;
 	uint64_t id = 0;
 	uint32_t next_statement = 0;
 	uint32_t statement_ordinal = 0;

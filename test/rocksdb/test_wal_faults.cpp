@@ -5010,3 +5010,85 @@ TEST_CASE("Runtime bitmap policy and deletes recover from actual WAL uncertainty
 		REQUIRE(reopened.CaptureSnapshot()->TabletHead(table, 1).bitmap_merge_max_operands == 17);
 	}
 }
+
+TEST_CASE("Caller operation data and synchronous receipt confirmation recover without replay",
+          "[rocks_operation_wal]") {
+	const auto mode = GENERATE(FaultMode::BEFORE_APPEND, FaultMode::AFTER_DURABLE_SYNC);
+	const bool confirmation = GENERATE(false, true);
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto fault = std::make_shared<WalFault>();
+	const auto native = Environment(fault);
+	const auto root =
+	    TestCreatePath("operation-wal-" + std::to_string(uint8_t(mode)) + "-" + std::to_string(confirmation));
+	OperationRequest request {"recover-whole-transaction", {}};
+	request.request_digest[0] = 73;
+	TableId first = 0, second = 0;
+	uint32_t calls = 0;
+	bool inject = true;
+	CommitOutcome original, uncertain;
+	auto prepare = [&](StorageTransaction &transaction) {
+		++calls;
+		transaction.BeginStatement();
+		first = transaction.CreateTable(Definition());
+		second = transaction.CreateTable(Definition());
+		transaction.FinishStatement();
+		for (auto table : {first, second}) {
+			transaction.BeginStatement();
+			DataChunk input;
+			Rows(input, manager.GetBufferAllocator(), {{1, 10}});
+			transaction.Stage(table, 1, MutationKind::INSERT, input, BOTH);
+			transaction.FinishStatement();
+		}
+		transaction.TransactionId();
+		if (!confirmation && inject) {
+			fault->mode = mode;
+		}
+	};
+	{
+		StorageDomain domain(fs, manager, root, 1, {}, native);
+		original = domain.ExecuteOperation(request, prepare);
+		if (confirmation) {
+			REQUIRE(original.state == CommitState::COMMITTED);
+			fault->mode = mode;
+			uncertain = domain.ExecuteOperation(request, [&](StorageTransaction &) { ++calls; });
+		} else {
+			uncertain = original;
+		}
+		REQUIRE(uncertain.state == CommitState::UNKNOWN);
+		REQUIRE(domain.NeedsRecovery());
+		REQUIRE(calls == 1);
+		REQUIRE_THROWS(domain.FindReceipt(request.operation_id));
+		REQUIRE_THROWS(domain.ExecuteOperation(request, [&](StorageTransaction &) { ++calls; }));
+		REQUIRE(calls == 1);
+	}
+	fault->mode = FaultMode::NONE;
+	inject = false;
+	StorageDomain reopened(fs, manager, root, 1, {}, native);
+	const bool installed = confirmation || mode == FaultMode::AFTER_DURABLE_SYNC;
+	REQUIRE(bool(reopened.FindReceipt(request.operation_id)) == installed);
+	REQUIRE(reopened.CaptureSnapshot()->Tables().size() == (installed ? 2 : 0));
+	if (installed) {
+		const auto receipt = reopened.FindReceipt(request.operation_id);
+		REQUIRE(receipt->outcome.transaction_id == uncertain.transaction_id);
+		REQUIRE(reopened.ResolveCommit(uncertain.transaction_id).state == CommitState::COMMITTED);
+		const auto replay = reopened.ExecuteOperation(request, [&](StorageTransaction &) { ++calls; });
+		REQUIRE(replay.state == CommitState::COMMITTED);
+		REQUIRE(replay.transaction_id == uncertain.transaction_id);
+		REQUIRE(replay.commit_version == receipt->outcome.commit_version);
+		REQUIRE(calls == 1);
+	} else {
+		REQUIRE(reopened.ResolveCommit(uncertain.transaction_id).state == CommitState::REJECTED);
+		const auto retried = reopened.ExecuteOperation(request, prepare);
+		REQUIRE(retried.state == CommitState::COMMITTED);
+		REQUIRE(retried.transaction_id != uncertain.transaction_id);
+		REQUIRE(calls == 2);
+	}
+	for (auto table : {first, second}) {
+		auto view = reopened.CaptureSnapshot();
+		REQUIRE(view->RowGroup(table, 1).row_count == 1);
+		REQUIRE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(1))));
+	}
+	REQUIRE_FALSE(reopened.NeedsRecovery());
+}

@@ -106,6 +106,20 @@ struct CommitOutcome {
 	CommitVersion commit_version;
 };
 
+constexpr uint32_t MAX_OPERATION_ID_BYTES = 256;
+
+struct OperationRequest {
+	std::string operation_id;
+	// Digest of the complete logical request, computed before transaction execution.
+	std::array<uint8_t, 32> request_digest {};
+};
+
+struct OperationReceipt {
+	std::array<uint8_t, 32> request_digest {};
+	CommitOutcome outcome;
+	bool sync_requested;
+};
+
 // These codecs accept only current canonical encodings. Invalid input throws std::invalid_argument.
 std::string EncodePrimaryKey(int64_t value);
 std::string EncodePrimaryKey(std::string_view value);

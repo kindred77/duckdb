@@ -441,17 +441,17 @@
     {
       "priority": "P0 original migration",
       "item": "Caller OperationId request scope and digest/receipt retry mapping",
-      "state": "Existing user question pending; internal transaction_id/ResolveCommit is not a substitute. No new API/format implemented."
+      "state": "Implemented/verified current Windows slice; see storage_operation_receipt_checkpoint.json. No longer an unresolved scope question."
     },
     {
       "priority": "P1 original migration",
       "item": "Explicit per-tablet ScheduleMaintenance/WaitForMaintenance/StopMaintenance boundary",
-      "state": "Existing user question pending. Automatic worker is implemented; explicit request, completion statistics/error and stopping semantics are not yet equivalent."
+      "state": "User approved explicit per-tablet controls; Stop pauses debt maintenance only, mandatory landing/file consolidation/GC continue. Implementation pending."
     },
     {
       "priority": "scope decision",
       "item": "Whether to complete original unfinished parallel SQL source in this task",
-      "state": "Existing user question pending. Original implemented range/prepaid/single-local/metrics and native worker controls migrated; do not label unfinished original feature a lost capability or claim SQL parallel completion."
+      "state": "User approved deferring original unfinished parallel SQL to a follow-up task; not a blocker to current original-capability migration."
     },
     {
       "priority": "overall acceptance",
@@ -1008,5 +1008,15 @@
     ],
     "optional_scope_question": "Whether to also complete original unfinished parallel SQL; this is additional scope and not an already-implemented lost capability.",
     "limits": "Remaining final affected-path/whole-migration acceptance follows the interface work; existing remote CBO Q16/SAMPLE failures retain their own unresolved records. No new platform/scale/replication authorization inferred."
+  },
+  "approved_interface_scope_20261213": {
+    "status": "Task1 implemented and current Windows verified; Task2 explicit maintenance pending, parallel SQL deferred.",
+    "operation": "Whole Native transaction, catalog unique, original ID/digest/conflict/synchronous receipt semantics in existing Rocks atomic domain; no SQL syntax.",
+    "maintenance": "Per-tablet coalesced Schedule/Wait/Stop; Stop pauses debt maintenance only and joins its in-flight work; other automatic phases continue.",
+    "parallel_sql": "Separate follow-up after existing-capability migration."
+  },
+  "operation_receipt_implementation": {
+    "evidence": "storage_operation_receipt_checkpoint.json",
+    "state": "Current integrated36 pass/0 skip,161 matching frozen inputs; no-op actual RED->GREEN, real original submission/confirmation WAL recovery and concurrency."
   }
 }

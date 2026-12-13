@@ -70,6 +70,35 @@ struct PreparedCommit::State {
 	const char *reason = "";
 	bool consumed = false;
 };
+namespace {
+// Caller holds the existing logical publication gate through lookup and confirmation.
+std::optional<CommitOutcome> ConfirmOperation(DomainCore &domain, const OperationRequest &request) {
+	const auto receipt = domain.FindReceipt(request.operation_id);
+	if (!receipt) {
+		return std::nullopt;
+	}
+	if (receipt->request_digest != request.request_digest) {
+		throw TransactionException("Operation ID is bound to a different request");
+	}
+	Reservation buffer(domain.manager, 0), metadata(domain.manager, 1024);
+	PreparedWriteBatch confirmation(buffer, metadata, 0, domain.options.max_metadata_bytes);
+	confirmation.PutRecord(OperationReceiptKey(domain.catalog, request.operation_id), EncodeOperationReceipt(*receipt));
+	confirmation.Freeze();
+	bool submitted = false;
+	try {
+		const auto status = domain.Write(confirmation, [&] { submitted = true; });
+		if (status.ok()) {
+			return receipt->outcome;
+		}
+	} catch (...) {
+		if (!submitted) {
+			throw;
+		}
+	}
+	return CommitOutcome {CommitState::UNKNOWN, receipt->outcome.transaction_id, 0};
+}
+} // namespace
+
 struct StorageReadBatch::State {
 	unique_ptr<Reservation> metadata;
 	std::shared_ptr<const void> owner;
@@ -163,6 +192,45 @@ CommitOutcome StorageDomain::ResolveCommit(uint64_t id) const {
 	auto &core = *state->core;
 	std::lock_guard<std::mutex> guard(core.gate);
 	return core.ResolveCommit(id);
+}
+std::optional<OperationReceipt> StorageDomain::FindReceipt(std::string_view id) const {
+	auto &core = *state->core;
+	std::lock_guard<std::mutex> guard(core.gate);
+	return core.FindReceipt(id);
+}
+CommitOutcome StorageDomain::ExecuteOperation(const OperationRequest &request,
+                                              const std::function<void(StorageTransaction &)> &prepare,
+                                              std::stop_token stop_token,
+                                              const std::function<void()> &interrupt_check) {
+	ValidateOperationId(request.operation_id);
+	Require(bool(prepare), "Operation transaction preparation is missing");
+	if (stop_token.stop_requested()) {
+		throw InterruptException("Storage operation cancelled");
+	}
+	if (interrupt_check) {
+		interrupt_check();
+	}
+	auto &domain = *state->core;
+	Reservation request_memory(domain.manager, 1024);
+	const auto owned_request = request;
+	{
+		std::lock_guard<std::mutex> guard(domain.gate);
+		if (const auto receipt = ConfirmOperation(domain, owned_request)) {
+			return *receipt;
+		}
+	}
+	auto transaction = Begin();
+	auto &core = *transaction->state->core;
+	core.Charge(1024);
+	core.operation_request = owned_request;
+	try {
+		prepare(*transaction);
+		auto prepared = transaction->PrepareCommit();
+		return transaction->Commit(*prepared, stop_token, interrupt_check);
+	} catch (...) {
+		transaction->Rollback();
+		throw;
+	}
 }
 bool StorageDomain::NeedsRecovery() const {
 	std::lock_guard<std::mutex> guard(state->core->gate);
@@ -2809,7 +2877,8 @@ void StorageTransaction::AbortStatement() {
 }
 bool StorageTransaction::HasWrites() const {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
-	return !state->core->finished.Empty() || !state->core->pending.Empty();
+	return state->core->operation_request.has_value() || !state->core->finished.Empty() ||
+	       !state->core->pending.Empty();
 }
 StorageWriteMetrics StorageTransaction::WriteMetrics() const {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
@@ -3408,6 +3477,13 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 		}
 		guard.lock();
 		Require(!domain.recovery, "Storage domain requires recovery");
+		if (core.operation_request) {
+			if (const auto receipt = ConfirmOperation(domain, *core.operation_request)) {
+				item.consumed = true;
+				core.closed = true;
+				return *receipt;
+			}
+		}
 		bool tablet_wait = false;
 		for (const auto &scope : domain.maintenance_scopes) {
 			if (core.maintenance_guard && core.maintenance_guard->scope == scope) {

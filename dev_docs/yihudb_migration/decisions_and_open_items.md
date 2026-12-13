@@ -1,3 +1,5 @@
+2026-12-13 用户已确认此前全部建议，三项不再待确认：OperationId对应整个Native事务、同catalog唯一、最多256字节，保留内部transaction_id；ID/请求摘要/收据与数据同一Rocks原子批，重试先验摘要并同步确认收据、不重放数据，不新增SQL语法。显式Schedule/Wait/Stop按表/tablet复用现有维护owner：Stop只暂停Delta/bitmap债务维护并等待该类在途任务安全退出，持久攒批落地、文件整理和GC继续；Schedule恢复并请求一轮，Wait返回所请求工作的统计/错误，重复请求合并且在途参数固定。原未完成并行SQL另立后续待办，本轮完成原已实现能力迁移及受影响综合验收。下面“未答复/待确认”段落均为定案前历史。执行任务见[实施计划](storage_plan.md#已确认原接口迁移任务2026-12-13)。
+
 2026-12-13当前待决入口已集中为原OperationId范围、原显式维护Schedule/Wait/Stop边界、是否补完原未完成并行SQL三项，均保留已发出的原问题，不重复询问。下方较早的磁盘/未发布归属/维护准入等待记录按各自后续确认与实现纪元读取，不代表重新待决；当前生产状态与顺序统一见[主跟踪当前面板](主跟踪文档.md)。本次只核对文档/源码/原始证据，没有新生产设计或配置变化。
 
 2026-12-13 原显式维护入口的迁移边界待确认：冻结 Tablet::ScheduleMaintenance / WaitForMaintenance / StopMaintenance 已实现逐tablet请求合并、当前任务参数固定、完成统计/错误及停止等待；当前 BaseMaintenance 只有自动注册/循环与注销等待，没有对应显式入口。建议复用现有维护owner/Native调度，按表/tablet恢复：Stop只暂停该tablet的Delta/bitmap债务维护，WAL持久攒批落地、文件整理和GC继续；Schedule恢复该tablet并请求一轮；Wait等待当前请求并返回原统计或错误。由于旧单tablet Compact任务与当前综合后台阶段范围不同，已按用户“未决先确认”一次异步提出，不视为已批准，不改生产API/实现。原 OperationId 与未完成并行SQL范围待决保持，不重复询问资源复用/软延迟；独立默认GiB自动聚合验收继续。

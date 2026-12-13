@@ -559,6 +559,11 @@ public:
 	// Holds the original tablet writer exclusion before capturing the maintenance snapshot.
 	unique_ptr<StorageTransaction> BeginMaintenance(TableId table, TabletId tablet, std::stop_token stop = {});
 	CommitOutcome ResolveCommit(uint64_t transaction_id) const;
+	std::optional<OperationReceipt> FindReceipt(std::string_view operation_id) const;
+	// prepare executes only for a new request; retries synchronously confirm its receipt.
+	CommitOutcome ExecuteOperation(const OperationRequest &request,
+	                               const std::function<void(StorageTransaction &)> &prepare,
+	                               std::stop_token stop_token = {}, const std::function<void()> &interrupt_check = {});
 	bool NeedsRecovery() const;
 	bool IsFilePinned(ObjectId object) const;
 	StorageDomainMetrics Metrics() const;
