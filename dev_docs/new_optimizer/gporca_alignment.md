@@ -108,6 +108,8 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 [Expression 探索跨无关修订收尾](gporca_alignment_a6_inflight_expression_closure.md)由原 Expression 任务核对局部变换的完成证明并发布状态，避免 Group 再次调度同一个孩子。68 项定向检查通过，完整 CBO 为 808 通过、1 个原预算失败、0 跳过。九项诊断对照一致，可选工作增加 1 个上下文检查单位。
 
+[Expression 在变换排队前复用已探索孩子](gporca_alignment_a6_inflight_child_continuation.md)验证局部和全局父规则均可复用当前子组证明。69 项定向检查通过，完整 CBO 为 809 通过、1 个原预算失败、0 跳过。活跃候选与根计划一致，两处中间记录改用同一上下文中的同价候选。可选工作减少 677。
+
 本表统一本专项剩余待办与优先级；详细修复合同见 [Task 8–10 实施计划](gporca_alignment_a5_a6_plan.md)。序号仅表示执行顺序，不替换 A5/A6/A7 或 Task 编号，也不改动既有 P0–P4 产品门。A0–A4、A5.1–A5.5 的既有验收保留；以下根因修复属于其后续完善，局部通过不关闭 A5/A6。
 
 | 顺序 | 优先级 | 所属 | 剩余事项与关闭条件 |

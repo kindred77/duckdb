@@ -3990,6 +3990,93 @@ private:
 };
 } // namespace
 
+TEST_CASE("CBO expression exploration retains current children before queuing transforms",
+          "[cbo][cbo_rules][cbo_exploration_jobs][cbo_child_continuation]") {
+	const auto scenario = GENERATE(0, 1, 2, 3, 4);
+	const bool global = scenario == 1 || scenario == 3;
+	const bool changed_child = scenario == 2;
+	const bool global_child = scenario == 3;
+	const bool local_limit = scenario == 4;
+	const bool reuse_child = scenario <= 1;
+	CAPTURE(scenario);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto plan = RuleConstant(1, 42);
+	if (changed_child || global_child) {
+		plan->children[0] = RuleConstant(3, 7);
+		plan->ResolveOperatorTypes();
+	}
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(expression)[0];
+	auto properties = memo.GetLogicalPropertiesVersion(root);
+	NativeRuleRegistry registry;
+	idx_t parent_calls = 0;
+	NativeRuleDefinition rule;
+	rule.name = "observe_child_continuation";
+	rule.dependency = global ? NativeRuleDependency::MEMO_VERSION : NativeRuleDependency::BINDING_LAYOUTS;
+	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                  {MemoPattern::CreateGroupPattern()});
+	rule.legal = [&](const MemoBinding &binding, NativeRuleContext &) {
+		parent_calls += binding.expression == expression;
+		return false;
+	};
+	rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+	};
+	registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	SearchBudget::WorkScope stage_scope(budget, local_limit ? optional<idx_t>(50000) : nullopt,
+	                                    SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto &jobs = search.GetMemoSearch();
+	jobs.Prepare();
+	vector<SearchEvent> events;
+	SearchScheduler scheduler(budget, 100000, &events);
+	jobs.ScheduleExploration(scheduler, root);
+	auto parent_transform = [&](const SearchEvent &event) {
+		return event.type == SearchEventType::CREATED && event.key.type == SearchTaskType::TRANSFORM &&
+		       event.key.object == expression.index;
+	};
+	bool inserted = false;
+	scheduler.ScheduleJob({SearchTaskType::MAIN, 0, 0, 0},
+	                      make_uniq<InterleaveSearchTask>(
+	                          events, SearchEventType::COMPLETED, SearchTaskType::EXPLORE_GROUP, child.index, [&] {
+		                          REQUIRE(jobs.GetState(child) == MemoState::EXPLORED);
+		                          REQUIRE(std::none_of(events.begin(), events.end(), parent_transform));
+		                          auto revision = memo.GetRevision();
+		                          if (changed_child) {
+			                          auto alternate = RuleConstant(51, 7);
+			                          alternate->expressions[0] = BoundCastExpression::AddCastToType(
+			                              *con.context, make_uniq<BoundConstantExpression>(Value::BIGINT(7)),
+			                              LogicalType::INTEGER);
+			                          alternate->ResolveOperatorTypes();
+			                          auto member = memo.GetRepresentativeExpressionId(child);
+			                          memo.InsertEquivalentExpression(
+			                              child, NativeOperatorSnapshot::CaptureOperator(std::move(alternate)).snapshot,
+			                              memo.GetChildGroups(member), {0});
+		                          } else {
+			                          REQUIRE(memo.InsertLogicalPlan(RuleConstant(50, 99)) != root);
+		                          }
+		                          REQUIRE(memo.GetRevision() != revision);
+		                          REQUIRE((memo.GetLogicalPropertiesVersion(root) == properties) == !changed_child);
+		                          REQUIRE((jobs.GetState(child) == MemoState::EXPLORED) == reuse_child);
+		                          inserted = true;
+	                          }));
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	REQUIRE(inserted);
+	CHECK(parent_calls == 1);
+	CHECK(jobs.GetState(root) == MemoState::EXPLORED);
+	CHECK(std::count_if(events.begin(), events.end(), parent_transform) == 1);
+	const auto child_jobs = std::count_if(events.begin(), events.end(), [&](const SearchEvent &event) {
+		return event.type == SearchEventType::CREATED && event.key.type == SearchTaskType::EXPLORE_GROUP &&
+		       event.key.object == child.index;
+	});
+	CHECK(child_jobs == (reuse_child ? 1 : 2));
+}
+
 TEST_CASE("CBO queued local transforms survive an unrelated Memo insertion",
           "[cbo][cbo_rules][cbo_exploration_jobs][cbo_transform_dependencies]") {
 	const auto scenario = GENERATE(0, 1, 2, 3, 4);
