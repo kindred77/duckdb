@@ -16,17 +16,11 @@ namespace domain_detail {
 namespace {
 struct NativeReclaimOutcome {
 	DomainCore &domain;
-	std::unique_lock<std::mutex> &writer;
 	bool active = false;
 	bool resume = false;
 
 	void Fence() noexcept {
-		if (writer.owns_lock()) {
-			domain.recovery = true;
-		} else {
-			std::lock_guard<std::mutex> guard(domain.gate);
-			domain.recovery = true;
-		}
+		domain.recovery.FenceMaintenance();
 		domain.pending_changed.notify_all();
 	}
 	bool Finish() noexcept {
@@ -113,7 +107,7 @@ NativeReclaimStats ReclaimNative(const shared_ptr<DomainCore> &owner, const Nati
 			return empty;
 		}
 	}
-	NativeReclaimOutcome outcome {domain, writer};
+	NativeReclaimOutcome outcome {domain};
 	const auto run = [&]() -> NativeReclaimStats {
 		if (!atomic) {
 			outcome.resume = true;

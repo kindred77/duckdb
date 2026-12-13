@@ -4,6 +4,7 @@
 #include "test_exception_matcher.hpp"
 #include "rocksdb/bounded_compaction.h"
 #include "rocksdb/utilities/stackable_db.h"
+#include <future>
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
@@ -45,6 +46,15 @@ namespace {
 struct ReclaimObserver final : rocksdb::StackableDB {
 	explicit ReclaimObserver(std::unique_ptr<rocksdb::DB> db, domain_detail::DomainCore &owner)
 	    : StackableDB(std::move(db)), owner(owner) {
+	}
+	rocksdb::Status Write(const rocksdb::WriteOptions &options, rocksdb::WriteBatch *batch) override {
+		if (before_write) {
+			before_write();
+		}
+		if (fail_write) {
+			return rocksdb::Status::IOError("controlled concurrent native write failure");
+		}
+		return StackableDB::Write(options, batch);
 	}
 	rocksdb::Status CompactFiles(const rocksdb::CompactionOptions &options, rocksdb::ColumnFamilyHandle *cf,
 	                             const std::vector<std::string> &files, int level, int path = -1,
@@ -106,6 +116,8 @@ struct ReclaimObserver final : rocksdb::StackableDB {
 	uint64_t charged = 0, capacity = 0;
 	std::stop_source *stop_after_closure = nullptr;
 	std::function<void()> after_native;
+	std::function<void()> before_write;
+	bool fail_write = false;
 };
 
 shared_ptr<domain_detail::DomainCore> ReclaimFixture(DuckDB &db, const string &name) {
@@ -314,6 +326,109 @@ TEST_CASE("Concurrent Native reclaim retains failure fencing after a logical wri
 	REQUIRE(wrote);
 	REQUIRE(core->recovery);
 	REQUIRE(core->read_workspace->workspaceMemoryBytes() == 0);
+}
+
+TEST_CASE("Concurrent Native maintenance publishes uncertainty without waiting for an in-flight writer",
+          "[rocks_native_reclaim_fault_order]") {
+	if (!migration::ConcurrentReclaimEnabled()) {
+		return;
+	}
+	bool fail_maintenance = false, fail_write = false, writer_first = false;
+	SECTION("both succeed") {
+	}
+	SECTION("write succeeds after maintenance fails") {
+		fail_maintenance = true;
+	}
+	SECTION("write fails after maintenance succeeds") {
+		fail_write = true;
+	}
+	SECTION("both fail with maintenance returning first") {
+		fail_maintenance = fail_write = true;
+	}
+	SECTION("both fail with writer returning first") {
+		fail_maintenance = fail_write = writer_first = true;
+	}
+	DuckDB db(nullptr);
+	auto core = ReclaimFixture(db, "native-reclaim-fault-order-" + std::to_string(fail_maintenance) +
+	                                   std::to_string(fail_write) + std::to_string(writer_first));
+	auto &observer = static_cast<ReclaimObserver &>(*core->db);
+	observer.fail_write = fail_write;
+	std::promise<void> native_ready, write_ready, release_write, write_finished;
+	auto native_entered = native_ready.get_future();
+	auto write_entered = write_ready.get_future().share();
+	auto write_release = release_write.get_future().share();
+	auto write_complete = write_finished.get_future().share();
+	observer.after_native = [&] {
+		native_ready.set_value();
+		if (write_entered.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+			throw IOException("Controlled native writer did not enter");
+		}
+		if (writer_first && write_complete.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+			throw IOException("Controlled native writer did not complete");
+		}
+		if (fail_maintenance) {
+			throw IOException("Controlled native maintenance failure while writer is pending");
+		}
+	};
+	observer.before_write = [&] {
+		write_ready.set_value();
+		if (write_release.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+			throw IOException("Controlled native writer was not released");
+		}
+	};
+	auto maintenance = std::async(std::launch::async, [&]() -> std::exception_ptr {
+		try {
+			domain_detail::ReclaimNative(core, {});
+			return nullptr;
+		} catch (...) {
+			return std::current_exception();
+		}
+	});
+	REQUIRE(native_entered.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+	auto writer = std::async(std::launch::async, [&] {
+		std::lock_guard<std::mutex> guard(core->gate);
+		rocksdb::WriteBatch batch;
+		batch.Put("concurrent-reclaim-write", "committed");
+		const auto result = core->Write(batch).ok();
+		write_finished.set_value();
+		return result;
+	});
+	const auto entered = write_entered.wait_for(std::chrono::seconds(5));
+	if (writer_first) {
+		release_write.set_value();
+	}
+	const auto returned = maintenance.wait_for(std::chrono::seconds(1));
+	if (!writer_first) {
+		release_write.set_value();
+	}
+	const auto wrote = writer.get();
+	const auto failure = maintenance.get();
+	REQUIRE(entered == std::future_status::ready);
+	REQUIRE(returned == std::future_status::ready);
+	REQUIRE(wrote == !fail_write);
+	REQUIRE(bool(failure) == fail_maintenance);
+	REQUIRE(bool(core->recovery) == (fail_write || fail_maintenance));
+	REQUIRE(core->read_workspace->workspaceMemoryBytes() == 0);
+	if (fail_write || fail_maintenance) {
+		REQUIRE_THROWS(domain_detail::ReclaimNative(core, {}));
+	}
+	observer.before_write = {};
+	observer.after_native = {};
+	const auto root = core->root;
+	core.reset();
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto reopened =
+	    make_shared_ptr<domain_detail::DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+	REQUIRE_FALSE(reopened->recovery);
+	std::string value;
+	const auto status = reopened->db->Get(rocksdb::ReadOptions {}, "concurrent-reclaim-write", &value);
+	REQUIRE(status.ok() == !fail_write);
+	if (!fail_write) {
+		REQUIRE(value == "committed");
+	} else {
+		REQUIRE(status.IsNotFound());
+	}
 }
 
 TEST_CASE("Native atomic reclaim returns only completed closures at cancellation boundary", "[rocks_native_reclaim]") {

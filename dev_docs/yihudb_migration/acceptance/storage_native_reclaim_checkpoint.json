@@ -206,7 +206,7 @@
   },
   "review": [
     "Compared all original Reclaim stages, budgets, defaults and rollback flags against frozen source",
-    "Verified lock order physical reclamation then domain writer, concurrent fencing reacquires writer after logical write",
+    "Historical e0f3ad review only validated writer-finished-first. The missing in-flight-writer publication proof was reproduced and corrected by recovery_fault_order below.",
     "Verified metadata lease declaration precedes plan so plan storage dies before lease",
     "Verified virtual boundary throws override preflight decision and cannot produce partial success",
     "Verified public include dependency closure via actual MSVC Release j8 builds; formatting and git diff --check clean"
@@ -329,5 +329,242 @@
     },
     "failure_retained": "Initial fixture reused PK1 in two tablets of one table and was correctly rejected before Reclaim. Changed second-tablet key to21, preserving original uniqueness; both initial failed logs retained. No production defect or design change claimed.",
     "limits": "This integration closes the real-domain Native SST/Base lifecycle control, not whole C5/C6/S6/S7 or all scheduling/load/recovery acceptance. No new full/scale/CBO/Linux/sanitizer runs."
+  },
+  "recovery_fault_order": {
+    "date": "2026-12-13",
+    "baseline": "1ceba3467393ba1727629d2f8051cffcb6f5c684",
+    "original_contract": {
+      "fault_state": "storage/src/column_page_tablet.cpp:1412-1452",
+      "reclaim": "storage/src/column_page_tablet.cpp:3789-3830",
+      "control": "storage/tests/concurrent_reclaim_cases.h:460-510",
+      "meaning": "Independent maintenance fault publishes without logical writer and survives a later successful logical write; overlapping write result remains its own result."
+    },
+    "defect": "The new Native reclaim adapter reacquired domain.gate to publish failure. A writer held that gate through Native Write. Original concurrent failure completion was therefore blocked; scalar recovery could not represent independent maintenance uncertainty against write completion.",
+    "red": "Deterministically hold actual domain.Write inside its existing virtual native DB wrapper, fail physical maintenance, require maintenance completion before releasing writer. Before fix both maintenance-failure sections timed out at the readiness assertion; no process timeout or fixture failure was classified as RED.",
+    "change": [
+      "Existing domain recovery authority now stores atomic write and maintenance bits; all existing boolean checks and write assignments consume it",
+      "Native maintenance publishes only its independent bit without acquiring domain.gate; successful logical write clears only the write bit",
+      "Maintenance uncertainty resets only with a fresh DomainCore on reopen; successful logical write clears its own write bit only. No new persistent state, API, version, lease, scheduler or resource authority.",
+      "Removed the obsolete writer reference and writer-reacquisition branches from NativeReclaimOutcome"
+    ],
+    "control": [
+      "both succeed",
+      "write success after maintenance failure",
+      "write failure after maintenance success",
+      "both fail maintenance first",
+      "both fail writer first",
+      "failure remains after later write completion, subsequent reclaim rejected, admitted workspace released, reopen resets runtime fence and checks actual durable write presence"
+    ],
+    "validation": {
+      "native_reclaim_order_red": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "90",
+          "--batch-size",
+          "5",
+          "--fail-require-skip",
+          "[rocks_native_reclaim_fault_order]"
+        ],
+        "exit_code": 1,
+        "environment_overrides": {
+          "YIHUDB_ROCKS_CONCURRENT_RECLAIM": "1"
+        },
+        "log": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_order_red.log"
+      },
+      "native_reclaim_order_green": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "90",
+          "--batch-size",
+          "5",
+          "--fail-require-skip",
+          "[rocks_native_reclaim_fault_order]",
+          "[rocks_native_reclaim_concurrent]",
+          "[rocks_native_reclaim_domain]"
+        ],
+        "exit_code": 0,
+        "environment_overrides": {
+          "YIHUDB_ROCKS_CONCURRENT_RECLAIM": "1"
+        },
+        "log": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_order_green.log"
+      },
+      "native_reclaim_order_final_default": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "90",
+          "--batch-size",
+          "5",
+          "--fail-require-skip",
+          "[rocks_native_reclaim]",
+          "[rocks_native_reclaim_fault]",
+          "[rocks_native_reclaim_domain]",
+          "[rocks_reclamation]",
+          "[rocks_snapshot]",
+          "[rocks_native_transaction]",
+          "[rocks_bitmap_runtime_limits]",
+          "[rocks_bitmap_runtime_guards]",
+          "[rocks_bitmap_runtime_wal]",
+          "[rocks_compaction_selection_wal]",
+          "[rocks_pending_pressure_hard_wal]",
+          "[rocks_pending_node_wal]",
+          "[rocks_debt_background_unknown]",
+          "[rocks_base_fragment_background_unknown]",
+          "[rocks_base_background_close]"
+        ],
+        "exit_code": 0,
+        "environment_overrides": {},
+        "log": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_order_final_default.log"
+      },
+      "native_reclaim_order_final_concurrent": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "90",
+          "--batch-size",
+          "5",
+          "--fail-require-skip",
+          "[rocks_native_reclaim_fault_order]",
+          "[rocks_native_reclaim_concurrent]",
+          "[rocks_native_reclaim_domain]",
+          "[rocks_native_reclaim_fault]"
+        ],
+        "exit_code": 0,
+        "environment_overrides": {
+          "YIHUDB_ROCKS_CONCURRENT_RECLAIM": "1",
+          "YIHUDB_ROCKS_CLEAN_RECLAIM": "0"
+        },
+        "log": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_order_final_concurrent.log"
+      },
+      "native_reclaim_order_final_pause": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "90",
+          "--batch-size",
+          "5",
+          "--fail-require-skip",
+          "[rocks_native_reclaim]",
+          "[rocks_native_reclaim_fault]",
+          "[rocks_native_reclaim_domain]"
+        ],
+        "exit_code": 0,
+        "environment_overrides": {
+          "YIHUDB_ROCKS_ATOMIC_RECLAIM": "0",
+          "YIHUDB_ROCKS_RECLAIM_NOOP_PROBE": "0"
+        },
+        "log": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_order_final_pause.log"
+      }
+    },
+    "results": [
+      {
+        "mode": "default required fault/transaction/GC/pending/close neighbors",
+        "passed": 48,
+        "skipped": 0,
+        "seconds": 40
+      },
+      {
+        "mode": "concurrent rewrite-all and original fault-order controls",
+        "passed": 4,
+        "skipped": 0,
+        "seconds": 2
+      },
+      {
+        "mode": "paused/noop rollback and real-domain lifecycle",
+        "passed": 8,
+        "skipped": 0,
+        "seconds": 3
+      }
+    ],
+    "counts_overlap": true,
+    "builds": {
+      "native_reclaim_order_red_build": {
+        "exit_code": 0,
+        "elapsed_seconds": 19.42468769988045
+      },
+      "native_reclaim_order_green_build": {
+        "exit_code": 0,
+        "elapsed_seconds": 107.33148290007375
+      },
+      "native_reclaim_order_final_build": {
+        "exit_code": 0,
+        "elapsed_seconds": 19.907115600071847
+      }
+    },
+    "freeze": {
+      "before": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_order_final\\hashes.json",
+      "after": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_order_final\\hashes_after.json",
+      "entries": 193,
+      "match": true
+    },
+    "format": [
+      {
+        "command": [
+          "D:/software/vs2022/2022/Community/VC/Tools/Llvm/bin/clang-format.exe",
+          "--dry-run",
+          "--Werror",
+          "--sort-includes=0",
+          "-style={BasedOnStyle: InheritParentConfig, InsertBraces: true}",
+          "extension/rocksdb/storage/native_reclaim.cpp"
+        ],
+        "exit_code": 0
+      },
+      {
+        "command": [
+          "D:/software/vs2022/2022/Community/VC/Tools/Llvm/bin/clang-format.exe",
+          "--dry-run",
+          "--Werror",
+          "--sort-includes=0",
+          "-style={BasedOnStyle: InheritParentConfig, InsertBraces: true}",
+          "--lines=640:675",
+          "--lines=1063:1072",
+          "extension/rocksdb/storage/storage_domain_internal.hpp"
+        ],
+        "exit_code": 0
+      },
+      {
+        "command": [
+          "D:/software/vs2022/2022/Community/VC/Tools/Llvm/bin/clang-format.exe",
+          "--dry-run",
+          "--Werror",
+          "--sort-includes=0",
+          "-style={BasedOnStyle: InheritParentConfig, InsertBraces: true}",
+          "--lines=1:161",
+          "--lines=325:446",
+          "test/rocksdb/test_domain_metadata.cpp"
+        ],
+        "exit_code": 0
+      }
+    ],
+    "source_sha256": {
+      "extension/rocksdb/storage/storage_domain_internal.hpp": "db313a891c09c707040ab7451399a605d515004e6802e7d007440363e866d640",
+      "extension/rocksdb/storage/native_reclaim.cpp": "3508046b90cce76376fa037efacfc0d53441e03eaacbd954b16618005aa4417a",
+      "test/rocksdb/test_domain_metadata.cpp": "05124c5f8a35c1b4eaf2c2fca8d86e4f93ce044619c7e30f484c52e5057de4b7"
+    },
+    "review": [
+      "All recovery reads and assignments audited: no copies/references to former bool storage, all consume the shared fence",
+      "Atomic bit RMW preserves concurrent maintenance publication across logical clear",
+      "NativeReclaimOutcome retains default writer/physical exclusion, only failure publication no longer reacquires logical writer",
+      "Original overlapping logical write keeps COMMITTED on success and UNKNOWN on its own failure; physical failure independently fences subsequent operations",
+      "Existing Native WAL, waiting wakeups, Base GC and shutdown controls cover conversion call sites; no new whole-domain, long scale or process matrix rerun"
+    ],
+    "remaining": "Overall C5/C6/S6/S7 and existing pending scope entries remain active; this corrects the original concurrent fault protocol only."
   }
 }

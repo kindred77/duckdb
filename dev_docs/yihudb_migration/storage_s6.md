@@ -1,3 +1,9 @@
+2026-12-13 原 concurrent Reclaim 故障顺序纠正完成：上一入口迁移遗漏了“普通写尚未完成时，维护失败不等 writer 即发布故障”的原协议。受控 Native Write 持 domain.gate 时，维护失败需等待写结束的真实 RED 已复现；现在同一恢复权威分别保存写与维护故障位，维护发布不取写锁，后完成写成功仅清自身位，维护位仅 reopen 释放。删除旧 writer 引用及重取锁分支，不新增持久状态/版本/调度/资源权威，原并发写结果与收据语义保持。
+
+完整成功/失败组合及双失败两种完成顺序均已控制；最终默认故障/事务/GC/pending等待/后台关闭相邻48项通过、并发rewrite-all 4项、Pause+noop回退8项分别通过，0跳过，40/2/3秒，193项冻结一致、实际内部头依赖闭包及格式检查通过。前轮“写先结束”证据未被冒充此门，检查点已明确修正旧review结论，见[同一检查点 recovery_fault_order](acceptance/storage_native_reclaim_checkpoint.json)。C5/C6/S6/S7及原待决范围继续，不机械重复全存储/规模/进程矩阵。
+
+2026-12-13 原 concurrent Reclaim 故障顺序差项：冻结原 `concurrent_reclaim_cases.h` 已覆盖写入未完成时维护独立发布 UNKNOWN、写成功不得清维护故障，原 Reclaim 的 Outcome 明确不等待 writer。现 Native Fence 重新锁 domain.gate，前轮仅验证“逻辑写先完成”的顺序，不能证明原协议。先在既有 StackableDB 测试包装器加入受控 Native Write/CompactFiles 交错 RED，随后复用 domain 恢复权威，分开进行中/残留逻辑写与维护故障位，维护位仅 reopen 清除；仍一份恢复栅栏，沿原入口统一判断，不新增持久状态、版本、调度或准入权威。验证成功/失败四种组合、未结束写锁下维护返回、后完成写不清维护位、资源归还及重开；稳定后仅必要故障/事务/GC 邻接，原生 Release j8，禁止运行中修改源码。
+
 2026-12-13 Native SST/真实域联合控制完成：同一 catalog/default CF 实测 Base+pending、PK/Delta/bitmap、旧快照及回滚后的私有视图、跨 tablet/表数据、既有 prepared、receipt；每闭包检查读取/locator/source identity，物理回收不增逻辑序列、不使 prepared 冲突。原 RG rewrite 后再次 SST 回收，旧视图仍可读已退休 Delta/bitmap，旧 Base 在最后视图释放后仅由原 Base GC 删除；重开验证重定位、删除、pending 载荷与隔离表数据。冻结原生产调用链未发现 Reclaim 后台消费方，保持显式入口，不自动增设后台 SST 任务。
 
 仅新增测试与专项证据，生产及其他产物保持上一提交不变；初跑夹具的同表跨 tablet 重复 PK 正确拒绝，修为不同 key 后保留原唯一性。最终 default+原控制 8 项/并发 rewrite-all+逻辑写控制 2 项分别通过、0 跳过、2/1 秒，后者要求实际 SST 闭包数非零，193项冻结一致。见[同一回收检查点 domain_integration](acceptance/storage_native_reclaim_checkpoint.json)。此联合控制完成，不冒充全部调度、负载、恢复或 C5/C6/S6/S7 收口。
