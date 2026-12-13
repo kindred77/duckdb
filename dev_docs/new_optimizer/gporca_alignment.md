@@ -124,6 +124,8 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 [规则完成记录复用所属组版本](gporca_alignment_a6_application_local_revision.md)让只读取当前逻辑子树的应用跳过无关 Memo 变动后的逐组校验。相关子组变化或归并仍按原读集比较，外部统计和显式过滤输入继续使用完整读集。
 
+[原生过滤规则声明直接子组性质依赖](gporca_alignment_a6_filter_child_properties.md)让过滤下推的规则应用和探索完成状态共用局部依赖。Q16 完整诊断减少 46953 个可选工作单位，两种原预算运行的逻辑部分已与完整诊断一致，物理搜索仍未完成。
+
 [普通 CTE 请求中的自适应与固定物化候选](gporca_alignment_a6_cte_policy_alternatives.md)已分别登记、定价并固定执行两种策略。57 项定向检查通过，完整 CBO 为 814 通过、1 个原预算失败、0 跳过。四种自适应运行形态的固定重放已覆盖缓冲路径，模式分价与实际峰值继续待验。
 
 [分组哈希聚合的首批状态终结成本](gporca_alignment_a6_grouped_aggregate_startup.md)按原生输出向量拆分启动和总终结工作。58 项定向检查通过，完整 CBO 为 815 通过、1 个原预算失败、0 跳过。AVG 固定候选及原根搜索诊断对照一致。

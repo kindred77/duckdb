@@ -79,7 +79,9 @@ struct NativeRuleDefinition {
 	optional<idx_t> binding_limit;
 	optional<idx_t> work_limit;
 	optional<idx_t> remaining_work_divisor;
-	//! Additional groups whose logical alternatives supply filter facts for this binding.
+	//! Read filter facts from the direct children of a matching root operator of this type.
+	optional<LogicalOperatorType> filter_input_parent_type;
+	//! Additional filter facts from groups that can be outside the matched subtree.
 	std::function<vector<GroupId>(const MemoBinding &, const Memo &)> filter_inputs;
 	std::function<bool(GroupExpressionId, NativeRuleContext &)> promise;
 	std::function<bool(const MemoBinding &, NativeRuleContext &)> legal;

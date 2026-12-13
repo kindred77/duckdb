@@ -2995,6 +2995,9 @@ TEST_CASE("CBO filter dependency reads only scale with the opaque binding leaves
 			NativeRuleDefinition rule;
 			rule.name = "observe_binding_walk_context_work";
 			rule.dependency = dependency;
+			if (dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES) {
+				rule.filter_input_parent_type = LogicalOperatorType::LOGICAL_FILTER;
+			}
 			rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT,
 			                                                  {left_pattern, MemoPattern::CreateGroupPattern()});
 			rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
@@ -3064,9 +3067,13 @@ TEST_CASE("CBO declared filter fact inputs invalidate matched expression complet
 	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER,
 	                                       {MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
 	                                                                           {MemoPattern::CreateGroupPattern()})});
-	rule.filter_inputs = [input](const MemoBinding &, const Memo &) {
-		return vector<GroupId> {input};
-	};
+	if (external) {
+		rule.filter_inputs = [input](const MemoBinding &, const Memo &) {
+			return vector<GroupId> {input};
+		};
+	} else {
+		rule.filter_input_parent_type = LogicalOperatorType::LOGICAL_FILTER;
+	}
 	rule.legal = [&](const MemoBinding &, NativeRuleContext &context) {
 		calls++;
 		proofs += context.filter_properties->IsFilterImplied(input, *predicate);
@@ -3080,6 +3087,16 @@ TEST_CASE("CBO declared filter fact inputs invalidate matched expression complet
 	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
 	CHECK(calls == 1);
 	CHECK(proofs == 0);
+	REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
+	CHECK(search.GetMemoSearch().GetState(root) == MemoState::EXPLORED);
+	memo.InsertLogicalPlan(RuleConstant(91, 117));
+	CHECK((search.GetMemoSearch().GetState(root) == MemoState::EXPLORED) == !external);
+	const auto before = budget.GetConsumedWork(SearchWork::CONTEXT);
+	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+	if (!external) {
+		CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - before == 1);
+	}
+	CHECK(calls == 1);
 	const auto source_properties = memo.GetLogicalPropertiesVersion(root);
 	auto other = memo.InsertLogicalPlan(RuleConstant(2, external ? 17 : 42));
 	auto alternative = make_uniq<LogicalFilter>();
@@ -3092,11 +3109,19 @@ TEST_CASE("CBO declared filter fact inputs invalidate matched expression complet
 	memo.InsertEquivalentExpression(input, NativeOperatorSnapshot::CaptureOperator(std::move(alternative)).snapshot,
 	                                {other}, {0});
 	CHECK((source_properties == memo.GetLogicalPropertiesVersion(root)) == external);
+	CHECK(search.GetMemoSearch().GetState(root) == MemoState::UNEXPLORED);
 	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
 	CHECK(calls == 2);
 	CHECK(proofs == 1);
 	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
 	CHECK(calls == 2);
+	REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
+	CHECK(search.GetMemoSearch().GetState(root) == MemoState::EXPLORED);
+	search.GetMemoSearch().Prepare(17);
+	CHECK(search.GetMemoSearch().GetState(root) == MemoState::UNEXPLORED);
+	const auto before_stage = budget.GetConsumedWork(SearchWork::MATCH);
+	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+	CHECK(budget.GetConsumedWork(SearchWork::MATCH) > before_stage);
 	con.Rollback();
 }
 

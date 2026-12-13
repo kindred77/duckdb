@@ -496,12 +496,7 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 	rule.dependency = NativeRuleDependency::BINDING_FILTER_PROPERTIES;
 	rule.option = OptimizerType::FILTER_PUSHDOWN;
 	rule.pattern = MemoPattern::CreateFilterLocalPattern();
-	rule.filter_inputs = [](const MemoBinding &binding, const Memo &memo) {
-		if (memo.GetOperatorSnapshot(binding.expression).GetOperator().type == LogicalOperatorType::LOGICAL_FILTER) {
-			return memo.GetChildGroups(binding.expression);
-		}
-		return vector<GroupId> {};
-	};
+	rule.filter_input_parent_type = LogicalOperatorType::LOGICAL_FILTER;
 	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
 		return IsRegionLegal(binding, context, true);
 	};
