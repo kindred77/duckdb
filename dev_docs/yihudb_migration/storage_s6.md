@@ -1,3 +1,5 @@
+2026-12-13 第二次远端更新已正常合入并推送9ccdbea9afec：3fa950fd7ff仅修正Memo排队组任务身份，与存储/测试/规范无重叠。实际20步闭包构建通过；只补本次影响的Native SQL统计/facts及scan/dml/predicates共5项通过、0跳过、2秒，162输入匹配。此前维护24、SQL11及第一次整合7项保留各自源码纪元，不重复/加总，详见[queued_group_remote_integration](acceptance/storage_explicit_maintenance_checkpoint.json)。已批准接口切片实现及推送完成；整体迁移清单综合核对继续。
+
 2026-12-13 显式维护提交1c643016011后远端更新导致首次push被拒；已审查CBO物理配方/回调Memo身份变化2339afc134f，无存储/规范重叠，正常合并88da83641068。存储与测试相对产品提交无差异；实际24步闭包构建成功，CBO unity、host/扩展/测试/program真实重建，92.709秒。只补Native SQL分析/facts消费者、接口装载与scan/dml/predicates SQL共7项通过、0跳过、2秒，162输入一致；不重跑维护/WAL/容量矩阵，不与此前24/11加总。证据见[显式维护检查点 remote_integration](acceptance/storage_explicit_maintenance_checkpoint.json)。原范围不再待确认，整体综合核对继续。
 
 2026-12-13 原显式维护入口当前Windows切片通过：在原BaseMaintenanceRegistration上恢复逐表/tablet的Schedule/Wait/Stop，共用原owner、producer、单任务调度和tablet写隔离；重复请求合并、在途参数固定、原冻结游标及累计统计/类型错误保留。Stop只暂停并等待该tablet债务任务，落地/文件整理/GC继续；两个并发Stop完成前拒绝重新Schedule。真实在途取消被误报为UNKNOWN的RED已纠正，实际UNKNOWN携带transaction_id并保持恢复栅栏。控制状态受原metadata预算与宿主预留约束，注册销毁后归还；没有新增线程池、磁盘格式或阈值。
