@@ -1,0 +1,1 @@
+{"description":"Exercise DISTINCT SQL with the development CBO enabled","on_init":"SET debug_enable_cbo=true; SET debug_cbo_budget=300000;","skip_compiled":"true"}

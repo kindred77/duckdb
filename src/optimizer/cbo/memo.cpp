@@ -346,6 +346,12 @@ MemoState MemoSearchRegistry::GetState(GroupExpressionId expression) const {
 	return MemoState::UNEXPLORED;
 }
 
+bool MemoSearchRegistry::HasCurrentExpressionExploration(GroupExpressionId expression) const {
+	const bool local = !budget || !budget->HasLocalLimit();
+	return ReadState(memo.GetExpression(expression).search_states, memo.GetExpressionGroup(expression), local) >=
+	       MemoState::EXPLORED;
+}
+
 void MemoSearchRegistry::SetState(GroupId group, MemoState state) {
 	group = memo.ResolveGroup(group);
 	registered_groups.insert(group.index);

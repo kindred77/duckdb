@@ -1,0 +1,4 @@
+src/include/duckdb/optimizer/cbo/memo.hpp
+src/optimizer/cbo/memo.cpp
+src/optimizer/cbo/memo_search.cpp
+test/optimizer/cbo_rules.cpp
