@@ -1,3 +1,7 @@
+2026-12-13 已实现生命周期退出审查完成：对照提交责任/Retain noexcept、pending TryAdmit/Set只增准入与只减返还、rollback/私有owner、GC水位/pin/零引用/身份及目录持久化→Native清理顺序，未发现需新增生产修改的缺陷证据。确认上一60项已包含真实私有rewrite/relocation的WAL前/持久后UNKNOWN与重开控制，未重复测试。此为root源码与既有运行证据审查，遵守不分agent限制，不假称第二独立审查者或全迁移完成，见[审查记录](acceptance/storage_2345_requirements_audit.json#implemented_lifecycle_exit_review)。
+
+独立可执行的实现、默认容量/自动GiB和相应审查已完成当前证据；下一必需接口为原OperationId映射与原显式维护Schedule/Wait/Stop边界，已提出的范围问题连续多轮未答复。按用户“未决先确认、禁止擅自改设计”约束，不擅自选API/持久协议，不再靠重复已证矩阵制造进度。原未完成并行SQL是否额外补完是另一可选范围问题。整体仍有待办，后续接口施工及最终受影响消费者验收依赖确认。
+
 2026-12-13 WAL前独立维护故障差项已纠正：真实SST输出失败插入本批容量复核时，原实现本批write_attempts/sequence未增却返回UNKNOWN，pending多保留162字节；Native准入后的压力分支也保留同一准入并在下一轮抛错。现在沿原before_write责任边界记录本批submitted，未提交出口返还推测pending并由原reject返回REJECTED；已进入边界的失败继续UNKNOWN，成功的并发写仍COMMITTED。私有Base保留/安全GC沿原协议。没有新增API、格式、阈值或资源权威。
 
 pending/私有Base×复核/准入后压力四种真实交错RED→GREEN；最终默认相邻及11 SQL共60项通过、并发七项通过，0跳过，49/4秒，197项冻结一致，实际闭包构建及格式检查通过。两处夹具保护错误单独保留，未当产品RED；未重复全域/规模/进程矩阵。见[同一回收检查点 precommit_independent_fault](acceptance/storage_native_reclaim_checkpoint.json)。原接口范围等待原问题答复，整体未收口。

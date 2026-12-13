@@ -941,5 +941,72 @@
   "commit_boundary_followup": {
     "evidence": "storage_native_reclaim_checkpoint.json#precommit_independent_fault",
     "state": "During final review, restored original no-submission rejection against concurrent physical failure and released speculative pending admission; actual4-way RED->GREEN, default60 and concurrent7 controls. Persistent format/defaults and previously verified scale remain unchanged."
+  },
+  "implemented_lifecycle_exit_review": {
+    "date": "2026-12-13",
+    "parent": "ade224e90538d9d9f1560429620bfb4951a6ca15",
+    "production_changed": false,
+    "new_tests_run": false,
+    "review_mode": "Root source and existing-runtime-evidence review, respecting user prohibition on agents/worktrees; not a second independent reviewer or overall migration completion.",
+    "findings": [
+      {
+        "path": "storage_domain_internal.hpp::TrackBaseCreation",
+        "result": "Durable I registration and physical file count use one Native batch before output publication; owner keeps DomainCore and FilePin alive. DomainCore stores weak pins, so this ownership does not add a DomainCore->PreparedFile cycle."
+      },
+      {
+        "path": "storage_domain.cpp::Commit / base_file.cpp::PreparedBaseFile::Retain",
+        "result": "The original before_write boundary publishes fixed-width versions, marks own submission/consumption and retains every new Base before virtual Native Write. Retain is noexcept, so no exception gap loses a file after submission responsibility begins."
+      },
+      {
+        "path": "storage_domain.cpp::PendingAdmission / faulted",
+        "result": "Unsubmitted rejection sets consumed but not submitted; its speculative grant restores even while independent maintenance remains fenced. Submitted non-OK/throw keeps UNKNOWN and its grant. Successful writes commit actual pending and deactivate the grant."
+      },
+      {
+        "path": "native_resources.cpp::PendingAccount::TryAdmit / Set",
+        "result": "TryAdmit never decreases the account for a smaller projected total; Set(before) on unsubmitted cleanup therefore does not increase the account or violate its terminate-on-increase invariant. Set only takes pending_mutex and calls no DomainCore callback."
+      },
+      {
+        "path": "storage_domain.cpp::Rollback / base_file.cpp::PreparedBaseFile::State::~State",
+        "result": "Rollback drops transaction ownership and guard. Unretained owned output closes then attempts removal; retained output is never removed by the private owner. Captured private views retain their own original owners, as existing lifetime and real-domain controls verify."
+      },
+      {
+        "path": "reclamation.hpp::ReclaimRetiredFiles",
+        "result": "Snapshot watermark, pin expiry, zero persistent references and exact identity precede physical removal; directory sync precedes Native queue/reference/count cleanup. Interrupted cleanup leaves its retirement record and replays missing file idempotently. Shared physical reclamation exclusion prevents overlap with explicit Native SST reclaim."
+      },
+      {
+        "path": "test_wal_faults.cpp [rocks_compaction_selection_wal]",
+        "result": "The existing actual WAL test creates real private rewrite/relocation outputs, injects before-append and after-durable-sync errors, requires UNKNOWN/fence, then checks old/new whole state and receipts on reopen. It was included in the immediately preceding60-case pass, so no new repetition needed."
+      }
+    ],
+    "evidence": [
+      "storage_native_reclaim_checkpoint.json#precommit_independent_fault",
+      "storage_native_reclaim_checkpoint.json#recovery_fault_order",
+      "storage_native_reclaim_checkpoint.json#domain_integration",
+      "storage_private_target_lifetime_checkpoint.json",
+      "storage_base_physical_memory_checkpoint.json#automatic_l1_default_target"
+    ],
+    "source_sha256": {
+      "extension/rocksdb/storage/storage_domain.cpp": "d88317c9b384e11a9cfc475b143ca50d70390831148ca768e74af1165533771f",
+      "extension/rocksdb/storage/storage_domain_internal.hpp": "db313a891c09c707040ab7451399a605d515004e6802e7d007440363e866d640",
+      "extension/rocksdb/io/base_file.cpp": "5aa4371423cd62da37c583378e60d8cd860067e65464cd0b3729a53198ab2278",
+      "extension/rocksdb/storage/native_resources.cpp": "baed7bd00f65e47cb26ee9157b638bb2104de719a6b6ea737c7d8aad5f1477ea",
+      "extension/rocksdb/storage/reclamation.hpp": "072dd2882827e5751dc950f7d8154b98d9ddd8c9d0e9f040926a268f0045a4e9",
+      "test/rocksdb/test_wal_faults.cpp": "2e3ba28f7c9005a758fc3365bc0ff2fd2931b1459d45c5537bbe9c62683401ae"
+    },
+    "outcome": "No additional production defect identified by this implemented-lifecycle review. Current required next interfaces remain blocked on existing scope questions; do not manufacture repeat tests or apply an unapproved API/format mapping.",
+    "decision_condition_persistence": {
+      "observed_in_commits": [
+        "97291b734647fe9e3805633a30ff3f3a098da2c5",
+        "9425cf5c2449ab5e59b4f48fb5a4b4890d25d42b",
+        "ade224e90538d9d9f1560429620bfb4951a6ca15"
+      ],
+      "meaning": "Original OperationId and explicit-maintenance mapping questions remained unanswered while independent implementation, scale and review work proceeded. Those turns were progress, not claimed as wholly blocked. With that work now verified, the next required implementation needs the user decisions."
+    },
+    "required_decisions": [
+      "Original caller OperationId scope/digest/retry mapping to Native transactions",
+      "Original explicit per-tablet maintenance request/wait/stop boundary against current automatic phases"
+    ],
+    "optional_scope_question": "Whether to also complete original unfinished parallel SQL; this is additional scope and not an already-implemented lost capability.",
+    "limits": "Remaining final affected-path/whole-migration acceptance follows the interface work; existing remote CBO Q16/SAMPLE failures retain their own unresolved records. No new platform/scale/replication authorization inferred."
   }
 }
