@@ -180,6 +180,20 @@ struct MemoSearch::State {
 		return true;
 	}
 
+	bool ExploredInputsMatch(GroupExpressionId expression, GroupPropertyVersion properties) {
+		if (budget.HasLocalLimit() || !budget.TryConsumeWork(SearchWork::CONTEXT) ||
+		    !(properties == memo.GetLogicalPropertiesVersion(memo.GetExpressionGroup(expression)))) {
+			return false;
+		}
+		ValidateScope();
+		for (auto child : memo.GetChildGroups(expression)) {
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT) || lifecycle.GetState(child) < MemoState::EXPLORED) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	class TransformationJob final : public SearchJob {
 	public:
 		TransformationJob(State &search, SearchScheduler &scheduler, GroupExpressionId expression, RuleId rule)
@@ -199,20 +213,9 @@ struct MemoSearch::State {
 
 	private:
 		bool CanUseCurrentInputs() {
-			if (search.budget.HasLocalLimit() || search.rules->HasGlobalExplorationDependency(rule) ||
-			    search.rules->HasStatisticsExplorationDependency(rule) ||
-			    !search.budget.TryConsumeWork(SearchWork::CONTEXT) ||
-			    !(properties == search.memo.GetLogicalPropertiesVersion(search.memo.GetExpressionGroup(expression)))) {
-				return false;
-			}
-			search.ValidateScope();
-			for (auto child : search.memo.GetChildGroups(expression)) {
-				if (!search.budget.TryConsumeWork(SearchWork::CONTEXT) ||
-				    search.lifecycle.GetState(child) < MemoState::EXPLORED) {
-					return false;
-				}
-			}
-			return true;
+			return !search.rules->HasGlobalExplorationDependency(rule) &&
+			       !search.rules->HasStatisticsExplorationDependency(rule) &&
+			       search.ExploredInputsMatch(expression, properties);
 		}
 
 		State &search;
@@ -235,15 +238,23 @@ struct MemoSearch::State {
 			    search.lifecycle.GetState(expression) >= MemoState::EXPLORED) {
 				return SearchJobResult::COMPLETED;
 			}
-			if (version != search.CurrentVersion()) {
+			const auto current_version = search.CurrentVersion();
+			if (version != current_version) {
 				if (transformations_scheduled) {
-					// The group completes late bindings after these initial jobs drain.
-					search.drained_initial_expressions.insert(identity);
-					return SearchJobResult::COMPLETED;
+					const bool completed = HaveCurrentRuleApplications();
+					if (search.budget.IsExhausted()) {
+						return SearchJobResult::YIELD;
+					}
+					if (!completed || current_version != search.CurrentVersion()) {
+						// The group completes late bindings after these initial jobs drain.
+						search.drained_initial_expressions.insert(identity);
+						return SearchJobResult::COMPLETED;
+					}
+				} else {
+					state = Phase::INITIALIZED;
+					children_scheduled = false;
 				}
-				version = search.CurrentVersion();
-				state = Phase::INITIALIZED;
-				children_scheduled = transformations_scheduled = false;
+				version = current_version;
 			}
 			if (state == Phase::INITIALIZED) {
 				if (!children_scheduled) {
@@ -261,6 +272,7 @@ struct MemoSearch::State {
 			}
 			if (state == Phase::CHILDREN_EXPLORED) {
 				if (!transformations_scheduled) {
+					properties = search.memo.GetLogicalPropertiesVersion(search.memo.GetExpressionGroup(expression));
 					auto schedule = [&](RuleId rule) {
 						auto complete = search.rules->CanSkipApplication(expression, rule);
 						if (!complete) {
@@ -286,12 +298,26 @@ struct MemoSearch::State {
 		}
 
 	private:
+		bool HaveCurrentRuleApplications() {
+			if (search.global_expressions.count(identity) || !search.ExploredInputsMatch(expression, properties)) {
+				return false;
+			}
+			return search.VisitMatchingRules(expression, [&](RuleId rule) {
+				if (search.rules->HasGlobalExplorationDependency(rule)) {
+					return false;
+				}
+				auto complete = search.rules->CanSkipApplication(expression, rule);
+				return complete && *complete;
+			});
+		}
+
 		enum class Phase : uint8_t { INITIALIZED, CHILDREN_EXPLORED, SELF_EXPLORED };
 		State &search;
 		SearchScheduler &scheduler;
 		GroupExpressionId expression;
 		const idx_t identity;
 		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
+		GroupPropertyVersion properties {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 		Phase state = Phase::INITIALIZED;
 		bool children_scheduled = false;
 		bool transformations_scheduled = false;

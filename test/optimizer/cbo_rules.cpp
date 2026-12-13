@@ -3992,12 +3992,15 @@ private:
 
 TEST_CASE("CBO queued local transforms survive an unrelated Memo insertion",
           "[cbo][cbo_rules][cbo_exploration_jobs][cbo_transform_dependencies]") {
-	const auto scenario = GENERATE(0, 1, 2);
+	const auto scenario = GENERATE(0, 1, 2, 3, 4);
 	const bool global = scenario == 1;
 	const bool changed_child = scenario == 2;
-	CAPTURE(global, changed_child);
+	const bool statistics = scenario == 3;
+	const bool capped = scenario == 4;
+	CAPTURE(global, changed_child, statistics, capped);
 	DuckDB db(nullptr);
 	Connection con(db);
+	con.BeginTransaction();
 	auto binder = Binder::CreateBinder(*con.context);
 	Optimizer optimizer(*binder, *con.context);
 	Memo memo;
@@ -4013,7 +4016,12 @@ TEST_CASE("CBO queued local transforms survive an unrelated Memo insertion",
 	idx_t calls = 0;
 	NativeRuleDefinition rule;
 	rule.name = "observe_transform_dependency";
-	rule.dependency = global ? NativeRuleDependency::MEMO_VERSION : NativeRuleDependency::BINDING_LAYOUTS;
+	rule.dependency = statistics ? NativeRuleDependency::BINDING_STATISTICS
+	                  : global   ? NativeRuleDependency::MEMO_VERSION
+	                             : NativeRuleDependency::BINDING_LAYOUTS;
+	if (capped) {
+		rule.work_limit = 1000;
+	}
 	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
 	                                                  {MemoPattern::CreateGroupPattern()});
 	rule.legal = [&](const MemoBinding &binding, NativeRuleContext &) {
@@ -4063,7 +4071,14 @@ TEST_CASE("CBO queued local transforms survive an unrelated Memo insertion",
 		transformed += event.type == SearchEventType::STATE && event.key.type == SearchTaskType::TRANSFORM &&
 		               event.key.object == expression.index;
 	}
-	CHECK(transformed == idx_t(!global && !changed_child));
+	CHECK(transformed == idx_t(scenario == 0));
+	const auto child = memo.ResolveGroup(memo.GetChildGroups(expression)[0]);
+	const auto child_jobs = std::count_if(events.begin(), events.end(), [&](const SearchEvent &event) {
+		return event.type == SearchEventType::CREATED && event.key.type == SearchTaskType::EXPLORE_GROUP &&
+		       event.key.object == child.index;
+	});
+	CHECK(child_jobs == (scenario == 0 ? 1 : 2));
+	con.Rollback();
 }
 
 TEST_CASE("CBO group close retains completed initial members after unrelated insertion",
