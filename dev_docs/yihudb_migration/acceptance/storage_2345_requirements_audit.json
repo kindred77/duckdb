@@ -1563,7 +1563,98 @@
         "gzip_bytes": 197
       }
     },
-    "checkpoint_digest_epoch": "Input hashes identify exact working-tree checkpoint bytes read before closure; Windows checkout uses CRLF while committed Git blobs use LF. Also record each immutable reviewed_head Git-blob SHA256. The self-audit reference pins the prior committed input, not a recursive closing-file hash."
+    "checkpoint_digest_epoch": "Input hashes identify exact working-tree checkpoint bytes read before closure; Windows checkout uses CRLF while committed Git blobs use LF. Also record each immutable reviewed_head Git-blob SHA256. The self-audit reference pins the prior committed input, not a recursive closing-file hash.",
+    "post_review_remote_integration": {
+      "remote": "5044ac9af6d",
+      "merge": "128a1d8e4bb0ef379f9a0b1ec8c96ee9ef415cd6",
+      "review": "Native CTE materialization policy through fixed selection/admission and native scan maximum-cardinality propagation.11 product files reviewed, no Rocks source/test/agent-policy overlap. Remote CBO795-case result retains its Q16 failure and independent scope.",
+      "storage_and_test_source_unchanged": true,
+      "build": {
+        "exit_code": 0,
+        "elapsed_seconds": 105.57127429987304
+      },
+      "build_closure": "26 actual compile/relink steps including changed CBO and physical-plan unity objects plus host/static/DLL/CLI/extensions/tests/program closure.",
+      "consumer_run": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "90",
+          "--batch-size",
+          "5",
+          "--fail-require-skip",
+          "[rocks_scan_analyzed_statistics]",
+          "[rocks_planning_facts_sql]",
+          "[rocks_planning_archive_provider_isolation]",
+          "[rocks_planning_early_matrix]",
+          "[rocks_scan_source_stats_metadata]",
+          "test/sql/rocksdb/scan.test",
+          "test/sql/rocksdb/dml.test",
+          "test/sql/rocksdb/transactions.test",
+          "test/sql/rocksdb/predicates.test"
+        ],
+        "exit_code": 0
+      },
+      "passed": 9,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": 10,
+      "matching_frozen_inputs": 171,
+      "current_runtime_cbo_default": false,
+      "scope": "Affected native statistics/facts/archive-provider-isolation, real CBO materialized-CTE early-dependency matrix and actual scan/dml/transactions/predicates SQL. No repeated capacity/maintenance/crash/full-CBO matrix.",
+      "artifacts": {
+        "cte_build_native.log": {
+          "path": "artifacts/requirements_reconciliation/completion_cte_cte_build_native.log.gz",
+          "raw_sha256": "5cfc1cdd091bfd463389fd49678d46136c78a052b8b2b42695e4cf79c2f8d16f",
+          "gzip_sha256": "92e4e3abac7da43b3f15746fa320195ad1f03835bb6202dc2d8f07a23e5aad66",
+          "gzip_bytes": 1439
+        },
+        "cte_build_result.json": {
+          "path": "artifacts/requirements_reconciliation/completion_cte_cte_build_result.json.gz",
+          "raw_sha256": "57721004f13b3fa77e9a900afa5b9d4e0ed0db4e607dee0c37a0c3407872cd9f",
+          "gzip_sha256": "4de34ea887a29142d7f6ebb254e85a846f3945c90c443a62f085e7ec46ea1edb",
+          "gzip_bytes": 74
+        },
+        "cte_consumer.log": {
+          "path": "artifacts/requirements_reconciliation/completion_cte_cte_consumer.log.gz",
+          "raw_sha256": "647543805b4e072c342abaf665907c656b8bf2ef7d8d08c5c940ecfc669a6baa",
+          "gzip_sha256": "986ee58d23c8e868135746908f1dac561be57a55c5ba95cba60e6c0d10609f04",
+          "gzip_bytes": 309
+        },
+        "cte_consumer.json": {
+          "path": "artifacts/requirements_reconciliation/completion_cte_cte_consumer.json.gz",
+          "raw_sha256": "2c5bbe7233b183f927e0d4ebdfabdeb67a081542519dcfcc8ca3d258e779ee53",
+          "gzip_sha256": "14dafcf46cf2f936c414f541f3e8791535ddf787c9b816c6edb81ae035fc53de",
+          "gzip_bytes": 292
+        },
+        "hashes.json": {
+          "path": "artifacts/requirements_reconciliation/completion_cte_hashes.json.gz",
+          "raw_sha256": "8447c09c47ab1a0eef1b92d270d6001d1efd1149097426e4e4c29e3fdaa01591",
+          "gzip_sha256": "3d546764414ca2b6078575247c8bbaff1b2a5baf80fa5fb578b9326d5d8ef07e",
+          "gzip_bytes": 8608
+        },
+        "hashes_after.json": {
+          "path": "artifacts/requirements_reconciliation/completion_cte_hashes_after.json.gz",
+          "raw_sha256": "8447c09c47ab1a0eef1b92d270d6001d1efd1149097426e4e4c29e3fdaa01591",
+          "gzip_sha256": "3d546764414ca2b6078575247c8bbaff1b2a5baf80fa5fb578b9326d5d8ef07e",
+          "gzip_bytes": 8608
+        },
+        "remote_source_paths.json": {
+          "path": "artifacts/requirements_reconciliation/completion_cte_remote_source_paths.json.gz",
+          "raw_sha256": "c4a3a96527cfc859993f22213edf3ce2c901560b1a143fc191662b1b0237dbb4",
+          "gzip_sha256": "f9de2c697448f9d57e23e50f41d460076a3d42cf170b6b2185df3ff45d7ac766",
+          "gzip_bytes": 204
+        },
+        "runtime_default.json": {
+          "path": "artifacts/requirements_reconciliation/completion_cte_runtime_default.json.gz",
+          "raw_sha256": "b80990a5986ffab1fed280dc9f7807da0a4d13eb2d44b43c09283f5b423d74a7",
+          "gzip_sha256": "58a6dd0ab877b99a4d5296c3b774c74d2e1084aff41bf60a29bc20ff1553527c",
+          "gzip_bytes": 181
+        }
+      }
+    }
   },
   "migration_project_follow_up": [
     {
