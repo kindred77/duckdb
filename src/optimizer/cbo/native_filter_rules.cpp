@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
@@ -480,8 +481,12 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 		return IsRegionLegal(binding, context);
 	};
 	rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		reference_map_t<const LogicalOperator, reference<const LogicalOperator>> frozen_sources;
+		auto observe_copy = [&](const MemoBinding &input, const LogicalOperator &copy) {
+			frozen_sources.emplace(copy, context.memo.GetOperatorSnapshot(input.expression).GetOperator());
+		};
 		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
-		                                                64, 64, true);
+		                                                64, 64, true, {}, false, observe_copy);
 		if (!fragment) {
 			return;
 		}
@@ -511,7 +516,8 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 			optional_ptr<LogicalOperator> node;
 			LogicalOperatorType type;
 			vector<optional_ptr<LogicalOperator>> children;
-			vector<unique_ptr<Expression>> expressions;
+			vector<reference<const Expression>> expressions;
+			vector<unique_ptr<Expression>> remapped_expressions;
 			optional<JoinType> join_type;
 		};
 		vector<OriginalNode> original_nodes;
@@ -531,8 +537,24 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 			for (auto &child : op.children) {
 				original.children.emplace_back(*child);
 			}
-			LogicalOperatorVisitor::EnumerateExpressions(
-			    op, [&](const unique_ptr<Expression> *value) { original.expressions.push_back((*value)->Copy()); });
+			if (!removed_implied) {
+				vector<reference<const Expression>> frozen;
+				auto source = frozen_sources.find(op);
+				if (source != frozen_sources.end()) {
+					LogicalOperatorVisitor::EnumerateExpressions(
+					    source->second.get(),
+					    [&](const unique_ptr<Expression> *value) { frozen.emplace_back(**value); });
+				}
+				LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *value) {
+					const auto index = original.expressions.size();
+					if (index < frozen.size() && frozen[index].get().Equals(**value)) {
+						original.expressions.emplace_back(frozen[index].get());
+					} else {
+						original.remapped_expressions.push_back((*value)->Copy());
+						original.expressions.emplace_back(*original.remapped_expressions.back());
+					}
+				});
+			}
 			if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 				original.join_type = op.Cast<LogicalComparisonJoin>().join_type;
 			}
@@ -675,7 +697,7 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 				idx_t index = 0;
 				LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *value) {
 					changed = changed || index >= original->expressions.size() ||
-					          !original->expressions[index]->Equals(**value);
+					          !original->expressions[index].get().Equals(**value);
 					index++;
 				});
 				changed = changed || index != original->expressions.size();
