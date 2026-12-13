@@ -147,6 +147,7 @@ private:
 	struct ApplicationCheckpoint {
 		map<idx_t, bool> groups;
 		set<idx_t> properties;
+		map<idx_t, shared_ptr<const NativeStatisticsDependencies>> statistics;
 		vector<idx_t> key;
 		idx_t checked_version = DConstants::INVALID_INDEX;
 		idx_t source_identity = DConstants::INVALID_INDEX;
@@ -173,11 +174,16 @@ private:
 	bool AppendBindingNode(GroupId group, GroupExpressionId expression, idx_t arity, vector<idx_t> &key);
 	bool NormalizeGeneratedBindings();
 	bool BuildBindingKey(const MemoBinding &binding, vector<idx_t> &key);
-	bool ReadStatisticsDependencies(const MemoBinding &binding, BindingHistory &history);
+	bool ReadStatisticsDependencies(const MemoBinding &binding, BindingHistory &history,
+	                                optional_ptr<ApplicationCheckpoint> checkpoint = nullptr);
 	bool BuildFilterPropertiesKey(const MemoBinding &binding, const NativeRuleDefinition &rule, vector<idx_t> &key,
 	                              optional_ptr<ApplicationCheckpoint> checkpoint = nullptr);
 	bool BuildApplicationKey(const ApplicationCheckpoint &checkpoint, vector<idx_t> &key);
 	bool HasGlobalExplorationDependency(RuleId rule) const;
+	bool HasStatisticsExplorationDependency(RuleId rule) const;
+	void ValidateExplorationScope();
+	optional<bool> AppendExplorationDependencies(GroupExpressionId expression, RuleId rule,
+	                                             map<idx_t, GroupPropertyVersion> &dependencies);
 	optional<bool> CanSkipApplication(GroupExpressionId expression, RuleId rule);
 	optional<bool> CheckApplicationComplete(GroupExpressionId expression, RuleId rule);
 	void ResetApplications() noexcept;

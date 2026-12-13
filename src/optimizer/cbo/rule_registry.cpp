@@ -252,7 +252,8 @@ bool NativeRuleSearch::BuildBindingKey(const MemoBinding &binding, vector<idx_t>
 	return true;
 }
 
-bool NativeRuleSearch::ReadStatisticsDependencies(const MemoBinding &binding, BindingHistory &history) {
+bool NativeRuleSearch::ReadStatisticsDependencies(const MemoBinding &binding, BindingHistory &history,
+                                                  optional_ptr<ApplicationCheckpoint> checkpoint) {
 	auto &statistics = GetStatistics();
 	statistics.GetVersion();
 	vector<reference<const MemoBinding>> pending {binding};
@@ -265,6 +266,9 @@ bool NativeRuleSearch::ReadStatisticsDependencies(const MemoBinding &binding, Bi
 		auto dependencies = statistics.GetDependencies(node.group);
 		if (!dependencies) {
 			return false;
+		}
+		if (checkpoint) {
+			checkpoint->statistics.emplace(node.group.index, dependencies);
 		}
 		history.statistics.push_back(std::move(dependencies));
 		for (auto &child : node.children) {
@@ -378,6 +382,15 @@ bool NativeRuleSearch::BuildApplicationKey(const ApplicationCheckpoint &checkpoi
 			return false;
 		}
 	}
+	key.push_back(checkpoint.statistics.size());
+	for (auto &input : checkpoint.statistics) {
+		auto proof = GetStatistics().GetDependencies(GroupId(input.first));
+		if (!proof) {
+			return false;
+		}
+		key.push_back(input.first);
+		key.push_back(proof->GetIdentity());
+	}
 	return true;
 }
 
@@ -390,10 +403,34 @@ bool NativeRuleSearch::RuleMatchesRoot(GroupExpressionId expression, RuleId rule
 
 bool NativeRuleSearch::HasGlobalExplorationDependency(RuleId rule_id) const {
 	auto &rule = registry.rules[rule_id.index];
-	return rule.dependency == NativeRuleDependency::MEMO_VERSION ||
-	       rule.dependency == NativeRuleDependency::BINDING_STATISTICS || rule.promise || rule.filter_inputs ||
+	return rule.dependency == NativeRuleDependency::MEMO_VERSION || rule.promise || rule.filter_inputs ||
 	       rule.binding_limit || rule.work_limit || rule.remaining_work_divisor ||
 	       (policy && (policy->binding_limit || policy->work_limit));
+}
+
+bool NativeRuleSearch::HasStatisticsExplorationDependency(RuleId rule) const {
+	return registry.rules[rule.index].dependency == NativeRuleDependency::BINDING_STATISTICS;
+}
+
+void NativeRuleSearch::ValidateExplorationScope() {
+	if (statistics_provider) {
+		statistics_provider->GetVersion();
+	}
+}
+
+optional<bool> NativeRuleSearch::AppendExplorationDependencies(GroupExpressionId expression, RuleId rule,
+                                                               map<idx_t, GroupPropertyVersion> &dependencies) {
+	auto complete = CheckApplicationComplete(expression, rule);
+	if (!complete || !*complete) {
+		return complete;
+	}
+	auto &checkpoint = completed_applications.at(expression.index).at(rule.index);
+	for (auto &input : checkpoint.statistics) {
+		if (!GetStatistics().AppendAuxiliaryDependencies(*input.second, dependencies)) {
+			return nullopt;
+		}
+	}
+	return true;
 }
 
 optional<bool> NativeRuleSearch::CanSkipApplication(GroupExpressionId expression, RuleId rule_id) {
@@ -401,7 +438,8 @@ optional<bool> NativeRuleSearch::CanSkipApplication(GroupExpressionId expression
 	if (budget.HasLocalLimit() || rule.promise || rule.binding_limit || rule.work_limit ||
 	    rule.remaining_work_divisor || (policy && (policy->binding_limit || policy->work_limit)) ||
 	    (rule.dependency != NativeRuleDependency::BINDING_LAYOUTS &&
-	     rule.dependency != NativeRuleDependency::BINDING_FILTER_PROPERTIES)) {
+	     rule.dependency != NativeRuleDependency::BINDING_FILTER_PROPERTIES &&
+	     rule.dependency != NativeRuleDependency::BINDING_STATISTICS)) {
 		return false;
 	}
 	return CheckApplicationComplete(expression, rule_id);
@@ -420,6 +458,9 @@ optional<bool> NativeRuleSearch::CheckApplicationComplete(GroupExpressionId expr
 		return false;
 	}
 	auto &checkpoint = entry->second;
+	if (!checkpoint.statistics.empty()) {
+		GetStatistics().GetVersion();
+	}
 	if (checkpoint.source_identity !=
 	    memo.GetLogicalMembersVersion(memo.GetExpressionGroup(expression)).group_identity) {
 		return false;
@@ -432,6 +473,11 @@ optional<bool> NativeRuleSearch::CheckApplicationComplete(GroupExpressionId expr
 		}
 		for (auto input : checkpoint.properties) {
 			if (input >= memo.GetGroupCount()) {
+				return false;
+			}
+		}
+		for (auto &input : checkpoint.statistics) {
+			if (input.first >= memo.GetGroupCount()) {
 				return false;
 			}
 		}
@@ -509,7 +555,8 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	}
 	NativeRuleResult stop = NativeRuleResult::COMPLETED;
 	const bool record_application = (rule.dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES ||
-	                                 rule.dependency == NativeRuleDependency::BINDING_LAYOUTS) &&
+	                                 rule.dependency == NativeRuleDependency::BINDING_LAYOUTS ||
+	                                 rule.dependency == NativeRuleDependency::BINDING_STATISTICS) &&
 	                                !binding_limit && !work_limit && !budget.HasLocalLimit();
 	ApplicationCheckpoint checkpoint;
 	checkpoint.source_identity = memo.GetLogicalMembersVersion(memo.GetExpressionGroup(expression)).group_identity;
@@ -528,7 +575,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 					return false;
 				}
 				if (rule.dependency == NativeRuleDependency::BINDING_STATISTICS &&
-				    !ReadStatisticsDependencies(binding, binding_key)) {
+				    !ReadStatisticsDependencies(binding, binding_key, application_reads)) {
 					return false;
 				}
 				if (rule.dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES &&

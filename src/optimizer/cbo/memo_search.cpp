@@ -11,7 +11,7 @@ namespace duckdb {
 struct MemoSearch::State {
 	State(Memo &memo, SearchBudget &budget, optional_ptr<NativeRuleSearch> rules,
 	      optional_ptr<PhysicalCandidateProvider> implementations)
-	    : memo(memo), budget(budget), rules(rules), implementations(implementations), lifecycle(memo) {
+	    : memo(memo), budget(budget), rules(rules), implementations(implementations), lifecycle(memo, budget) {
 	}
 	Memo &memo;
 	SearchBudget &budget;
@@ -22,11 +22,26 @@ struct MemoSearch::State {
 	map<pair<LogicalOperatorType, idx_t>, vector<RuleId>> matching_rules;
 	unordered_map<idx_t, idx_t> explored_expressions;
 	unordered_set<idx_t> global_expressions;
+	unordered_map<idx_t, set<idx_t>> statistics_rules;
 	unordered_map<idx_t, idx_t> revisions;
 	idx_t next_revision = 0;
 	optional<idx_t> stage;
 	optional<idx_t> provider_version;
 	idx_t observed_memo_version = DConstants::INVALID_INDEX;
+
+	void ValidateScope() {
+		if (rules) {
+			rules->ValidateExplorationScope();
+		}
+	}
+
+	void RecordDependencies(GroupExpressionId expression, RuleId rule) {
+		if (rules->HasGlobalExplorationDependency(rule)) {
+			global_expressions.insert(expression.index);
+		} else if (rules->HasStatisticsExplorationDependency(rule)) {
+			statistics_rules[expression.index].insert(rule.index);
+		}
+	}
 
 	idx_t Revision() {
 		auto entry = revisions.find(memo.GetVersion());
@@ -56,9 +71,7 @@ struct MemoSearch::State {
 					if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 						return false;
 					}
-					if (rules->HasGlobalExplorationDependency(rule)) {
-						global_expressions.insert(expression.index);
-					}
+					RecordDependencies(expression, rule);
 					if (!visit(rule)) {
 						return false;
 					}
@@ -81,9 +94,7 @@ struct MemoSearch::State {
 			if (cacheable) {
 				matching.push_back(rule);
 			}
-			if (rules->HasGlobalExplorationDependency(rule)) {
-				global_expressions.insert(expression.index);
-			}
+			RecordDependencies(expression, rule);
 			if (!visit(rule)) {
 				return false;
 			}
@@ -96,6 +107,7 @@ struct MemoSearch::State {
 
 	bool CompleteExpression(GroupExpressionId expression) {
 		bool global = budget.HasLocalLimit() || global_expressions.count(expression.index);
+		map<idx_t, GroupPropertyVersion> dependencies;
 		if (!global) {
 			for (auto child : memo.GetChildGroups(expression)) {
 				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
@@ -105,14 +117,33 @@ struct MemoSearch::State {
 					global = true;
 					break;
 				}
+				if (!lifecycle.AppendExplorationDependencies(child, dependencies)) {
+					return false;
+				}
 			}
+		}
+		auto statistics = statistics_rules.find(expression.index);
+		if (!global && statistics != statistics_rules.end()) {
+			for (auto rule : statistics->second) {
+				auto complete = rules->AppendExplorationDependencies(expression, RuleId(rule), dependencies);
+				if (!complete) {
+					return false;
+				}
+				if (!*complete) {
+					global = true;
+					break;
+				}
+			}
+		}
+		if (global) {
+			dependencies.clear();
 		}
 		auto current = lifecycle.GetState(expression);
 		if (current < MemoState::EXPLORED) {
 			if (current == MemoState::UNEXPLORED) {
 				lifecycle.SetState(expression, MemoState::EXPLORING);
 			}
-			lifecycle.CompleteExploration(expression, global);
+			lifecycle.CompleteExploration(expression, global, std::move(dependencies));
 		}
 		explored_expressions[expression.index] = memo.GetVersion();
 		return true;
@@ -120,6 +151,7 @@ struct MemoSearch::State {
 
 	bool CompleteGroup(GroupId group) {
 		bool global = budget.HasLocalLimit();
+		map<idx_t, GroupPropertyVersion> dependencies;
 		if (!global) {
 			for (auto expression : memo.GetLogicalGroupExpressions(group)) {
 				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
@@ -129,9 +161,15 @@ struct MemoSearch::State {
 					global = true;
 					break;
 				}
+				if (!lifecycle.AppendExplorationDependencies(expression, dependencies)) {
+					return false;
+				}
 			}
 		}
-		lifecycle.CompleteExploration(group, global);
+		if (global) {
+			dependencies.clear();
+		}
+		lifecycle.CompleteExploration(group, global, std::move(dependencies));
 		return true;
 	}
 
@@ -238,6 +276,7 @@ struct MemoSearch::State {
 		    : search(search), scheduler(scheduler), group(group) {
 		}
 		SearchJobResult Execute() override {
+			search.ValidateScope();
 			group = search.memo.ResolveGroup(group);
 			if (search.lifecycle.GetState(group) >= MemoState::EXPLORED) {
 				return SearchJobResult::COMPLETED;
@@ -571,6 +610,7 @@ vector<bool> MemoSearch::SelectExplorationRules(const optional<vector<RuleId>> &
 }
 
 void MemoSearch::Prepare(idx_t stage, optional<vector<bool>> exploration_rules) {
+	state->ValidateScope();
 	auto enabled = exploration_rules ? std::move(*exploration_rules) : SelectExplorationRules(nullopt);
 	const auto count = state->rules ? state->rules->GetEnabledExplorationRules().size() : 0;
 	if (enabled.size() != count) {
@@ -591,12 +631,15 @@ bool MemoSearch::HasExplorationRules() const {
 	return std::any_of(state->enabled.begin(), state->enabled.end(), [](bool enabled) { return enabled; });
 }
 MemoState MemoSearch::GetState(GroupId group) const {
+	state->ValidateScope();
 	return state->lifecycle.GetState(group);
 }
 SearchTaskId MemoSearch::ScheduleExploration(SearchScheduler &scheduler, GroupId group) {
+	state->ValidateScope();
 	return state->ExploreGroup(scheduler, group);
 }
 SearchTaskId MemoSearch::ScheduleAllExploration(SearchScheduler &scheduler) {
+	state->ValidateScope();
 	return scheduler.ScheduleJob({SearchTaskType::EXPLORE, 0, 0, state->Revision()},
 	                             make_uniq<State::AllExplorationJob>(*state, scheduler));
 }
@@ -623,6 +666,7 @@ void MemoSearch::Clear() noexcept {
 	state->matching_rules.clear();
 	state->explored_expressions.clear();
 	state->global_expressions.clear();
+	state->statistics_rules.clear();
 	if (state->rules) {
 		state->rules->ResetApplications();
 	}
