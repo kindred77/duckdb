@@ -23,6 +23,7 @@
 #include <atomic>
 #include <memory>
 #include <functional>
+#include <future>
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
@@ -5091,4 +5092,160 @@ TEST_CASE("Caller operation data and synchronous receipt confirmation recover wi
 		REQUIRE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(1))));
 	}
 	REQUIRE_FALSE(reopened.NeedsRecovery());
+}
+
+TEST_CASE("Explicit maintenance coalesces fixed options and joins only its active debt task",
+          "[rocks_explicit_maintenance_race]") {
+	const bool stopping = GENERATE(false, true);
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB host(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto fault = std::make_shared<WalFault>();
+	const auto root = TestCreatePath(stopping ? "explicit-stop-running" : "explicit-coalesced-options");
+	CheckpointLocalFileSystem local(root, fault);
+	BoundFileSystem fs(local, host.instance->GetContext());
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	auto domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, StorageOptions {}, backend);
+	const auto table = Seed(*domain);
+	{
+		auto transaction = domain->Begin();
+		transaction->BeginStatement();
+		DataChunk rows;
+		Rows(rows, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+		transaction->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+		transaction->FinishStatement();
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	}
+	FlushBase(*domain, table);
+	auto runtime = std::make_shared<BaseMaintenance>(*host.instance, native);
+	auto registration = runtime->Register(domain);
+	registration->StopMaintenance(table, 1);
+	{
+		auto transaction = domain->Begin();
+		const auto target = transaction->Lookup(table, 1, EncodePrimaryKey(int64_t(1))).value();
+		transaction->BeginStatement();
+		DataChunk value;
+		value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 1);
+		FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(777);
+		transaction->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+		transaction->FinishStatement();
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	}
+	std::future<void> first_stop, second_stop;
+	struct Finish {
+		std::shared_ptr<WalFault> fault;
+		std::future<void> &first, &second;
+		~Finish() {
+			fault->mode = FaultMode::NONE;
+			fault->Release();
+			if (first.valid()) {
+				first.wait();
+			}
+			if (second.valid()) {
+				second.wait();
+			}
+		}
+	} finish {fault, first_stop, second_stop};
+	local.armed = true;
+	fault->mode = FaultMode::PAUSE_BEFORE_BASE_PAYLOAD_WRITE;
+	registration->ScheduleMaintenance(table, 1);
+	{
+		std::unique_lock<std::mutex> guard(fault->pause_mutex);
+		REQUIRE(fault->pause_changed.wait_for(guard, std::chrono::seconds(8), [&] { return fault->paused; }));
+	}
+	if (stopping) {
+		first_stop = std::async(std::launch::async, [&] { registration->StopMaintenance(table, 1); });
+		second_stop = std::async(std::launch::async, [&] { registration->StopMaintenance(table, 1); });
+		REQUIRE(first_stop.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout);
+		REQUIRE(second_stop.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout);
+		REQUIRE_THROWS(registration->ScheduleMaintenance(table, 1));
+	} else {
+		CompactionOptions tiny;
+		tiny.max_input_bytes = 1;
+		registration->ScheduleMaintenance(table, 1, tiny);
+		registration->ScheduleMaintenance(table, 1, tiny);
+	}
+	fault->mode = FaultMode::NONE;
+	fault->Release();
+	if (stopping) {
+		REQUIRE(first_stop.wait_for(std::chrono::seconds(8)) == std::future_status::ready);
+		first_stop.get();
+		REQUIRE(second_stop.wait_for(std::chrono::seconds(8)) == std::future_status::ready);
+		second_stop.get();
+		REQUIRE_THROWS_MATCHES(registration->WaitForMaintenance(table, 1), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Matchers::Contains("cancel")));
+		REQUIRE_FALSE(domain->NeedsRecovery());
+		registration->ScheduleMaintenance(table, 1);
+	}
+	const auto stats = registration->WaitForMaintenance(table, 1);
+	REQUIRE(stats.column_folds == 1);
+	if (!stopping) {
+		REQUIRE(stats.groups_examined >= 2);
+	}
+	registration->StopMaintenance(table, 1);
+	auto row = domain->CaptureSnapshot()->Read(table, 1, 1, 0, 1, BOTH);
+	REQUIRE(row.metrics.delta_records == 0);
+	REQUIRE(row.data.GetValue(1, 0).GetValue<int64_t>() == 777);
+}
+
+TEST_CASE("Explicit maintenance reports UNKNOWN and remains stoppable until catalog recovery",
+          "[rocks_explicit_maintenance_wal]") {
+	const auto mode = GENERATE(FaultMode::BEFORE_APPEND, FaultMode::AFTER_DURABLE_SYNC);
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &fs = FileSystem::GetFileSystem(*host.instance);
+	auto fault = std::make_shared<WalFault>();
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	REQUIRE(native->SetEnvironmentBeforeOpen(Environment(fault).env).ok());
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	const auto root = TestCreatePath("explicit-unknown-" + std::to_string(uint8_t(mode)));
+	TableId table;
+	{
+		auto domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, StorageOptions {}, backend);
+		table = Seed(*domain);
+		{
+			auto transaction = domain->Begin();
+			transaction->BeginStatement();
+			DataChunk rows;
+			Rows(rows, manager.GetBufferAllocator(), {{1, 10}});
+			transaction->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+			transaction->FinishStatement();
+			REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+		}
+		FlushBase(*domain, table);
+		auto runtime = std::make_shared<BaseMaintenance>(*host.instance, native);
+		auto registration = runtime->Register(domain);
+		registration->StopMaintenance(table, 1);
+		{
+			auto transaction = domain->Begin();
+			const auto target = transaction->Lookup(table, 1, EncodePrimaryKey(int64_t(1))).value();
+			transaction->BeginStatement();
+			DataChunk value;
+			value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 1);
+			FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(777);
+			transaction->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+			transaction->FinishStatement();
+			REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+		}
+		fault->successful_syncs_to_pass = 1;
+		fault->mode = mode;
+		registration->ScheduleMaintenance(table, 1);
+		REQUIRE_THROWS_MATCHES(
+		    registration->WaitForMaintenance(table, 1), std::exception,
+		    ExceptionMatches(ExceptionType::TRANSACTION,
+		                     Catch::Matchers::Contains("UNKNOWN") && Catch::Matchers::Contains("transaction_id=")));
+		REQUIRE(domain->NeedsRecovery());
+		registration->StopMaintenance(table, 1);
+		REQUIRE_THROWS(registration->ScheduleMaintenance(table, 1));
+	}
+	fault->mode = FaultMode::NONE;
+	StorageDomain reopened(fs, manager, root, 1, {}, backend);
+	auto row = reopened.CaptureSnapshot()->Read(table, 1, 1, 0, 1, BOTH);
+	REQUIRE(row.data.GetValue(1, 0).GetValue<int64_t>() == 777);
+	REQUIRE((row.metrics.delta_records == 0) == (mode == FaultMode::AFTER_DURABLE_SYNC));
 }

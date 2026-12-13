@@ -144,7 +144,7 @@
   "remote_integration": "Fast-forward reviewed CBO Memo revision/CTE statistics dependency changes83f5966641a; no storage/policy overlap. Actual28 build steps, host CBO object/static/DLL/exe and storage extension/test/program closure rebuilt,97.652s exit0.",
   "review": "Root review of original mapping, key/record offsets, same-gate race, no-op receipt, submitted confirmation errors, private-output cleanup and fixed bounded ownership; no delegated reviewer per user restriction.",
   "limits": [
-    "Final36-case batch includes four operation cases with generator combinations, original transaction/snapshot/prepare/old-format and Native SQL analyzed/facts consumers plus Rocks SQL; no full CBO/storage/scale/process rerun.",
+    "Final36-case batch covered original transaction/snapshot/prepare/old-format and two C++-wrapped Native SQL analyzed/facts consumers, but the standalone SQL directory selector did not match. Missing11 SQL files passed later in explicit_maintenance_sql_completion on current interface-integrated frozen epoch.",
     "Earlier31-case adjacent pass included a concurrent-mode-only reclaim testcase inactive under default mode; no new actual precommit-fault coverage claimed from that entry.",
     "Earlier run epochs are not added together as one total. First two green epochs were stable execution steps, not retroactively claimed to have before/after hashes. Final integrated epoch has matching161 input hashes.",
     "Existing remote CBO Q16 budget failure and historical SAMPLE issue remain governed by CBO evidence, not closed by storage tests.",
@@ -305,5 +305,6 @@
       "raw_bytes": 19343,
       "gzip_bytes": 8097
     }
-  }
+  },
+  "coverage_correction_20261213": "Earlier operation_receipt_adjacent(31), operation_receipt_final_integrated(36) and explicit_maintenance_final(24) used nonmatching test/sql/rocks/ selector. Counts/logs remain actual C++ coverage; the original explicit Rocks SQL coverage claims are superseded. Current explicit_maintenance_sql_completion uses test/sql/rocksdb/* and covers all11 actual files. P0 final36 did exercise two C++-wrapped Native SQL facts/analyzed-statistics consumers, but not those11 standalone SQL files."
 }

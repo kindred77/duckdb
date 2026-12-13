@@ -25,6 +25,9 @@ private:
 class BaseMaintenanceRegistration final {
 public:
 	~BaseMaintenanceRegistration();
+	void ScheduleMaintenance(TableId table, TabletId tablet, const CompactionOptions &options = {});
+	CompactionStats WaitForMaintenance(TableId table, TabletId tablet);
+	void StopMaintenance(TableId table, TabletId tablet);
 
 private:
 	friend class BaseMaintenance;

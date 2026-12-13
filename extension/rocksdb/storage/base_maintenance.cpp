@@ -4,6 +4,11 @@
 #include "storage_reservation.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/logging/logger.hpp"
+#include "duckdb/common/error_data.hpp"
+#include "duckdb/common/exception/transaction_exception.hpp"
+#include <array>
+#include <map>
+#include <set>
 
 #include <chrono>
 #include <condition_variable>
@@ -13,6 +18,26 @@
 namespace duckdb {
 namespace rocks_storage {
 namespace {
+using MaintenanceScope = std::pair<TableId, TabletId>;
+struct DebtControl {
+	explicit DebtControl(BufferManager &manager) : memory(manager, sizeof(DebtControl) + 1024) {
+	}
+	void Fail(ExceptionType type, const char *message) noexcept {
+		error_type = type;
+		const auto bytes = MinValue<idx_t>(std::strlen(message), error.size() - 1);
+		std::memcpy(error.data(), message, bytes);
+		error[bytes] = 0;
+	}
+	StorageReservation memory;
+	CompactionOptions initial, slice;
+	CompactionStats stats;
+	std::stop_source stop;
+	std::array<char, 1025> error {};
+	ExceptionType error_type = ExceptionType::INVALID;
+	idx_t stop_waiters = 0;
+	bool enabled = true, pending = false, rerun = false;
+};
+
 struct MaintenanceEntry {
 	MaintenanceEntry(BufferManager &manager, shared_ptr<StorageDomain> domain)
 	    : control(manager, 65536), domain(std::move(domain)), read_only(this->domain->Options().read_only) {
@@ -28,6 +53,12 @@ struct MaintenanceEntry {
 	TableId after_l0_table = 0;
 	TabletId after_l0_tablet = 0;
 	string last_error;
+	std::map<MaintenanceScope, std::shared_ptr<DebtControl>> debt_controls;
+	std::set<MaintenanceScope> requests;
+	MaintenanceScope after_request {};
+	std::optional<MaintenanceScope> running_debt;
+	std::stop_source debt_stop;
+	bool explicit_turn = false;
 	bool busy = false;
 	bool file_pressure = false, file_pressure_seen = false, extra_file_pass = false;
 	const bool read_only;
@@ -120,10 +151,170 @@ struct BaseMaintenance::State {
 		       native->PendingNodeStalled() || native->pending_node_bytes() >= native->pending_node_soft_bytes() ||
 		       entry.domain->HasDiskWritePressure();
 	}
+	std::shared_ptr<DebtControl> Control(MaintenanceEntry &entry, MaintenanceScope scope) {
+		const auto found = entry.debt_controls.find(scope);
+		if (found != entry.debt_controls.end()) {
+			return found->second;
+		}
+		const auto bytes = sizeof(DebtControl) + 1024;
+		if (entry.debt_controls.size() >= entry.domain->Options().max_metadata_bytes / bytes) {
+			throw InvalidInputException("Explicit maintenance controls exceed metadata budget");
+		}
+		auto control = std::make_shared<DebtControl>(manager);
+		entry.debt_controls.emplace(scope, control);
+		return control;
+	}
+	void CheckScope(MaintenanceEntry &entry, MaintenanceScope scope) {
+		const auto definition = entry.domain->CaptureSnapshot()->Table(scope.first).definition;
+		if (std::find(definition.tablets.begin(), definition.tablets.end(), scope.second) == definition.tablets.end()) {
+			throw InvalidInputException("Unknown storage tablet for explicit maintenance");
+		}
+	}
+	struct DebtTurn {
+		DebtTurn(State &owner, MaintenanceEntry &entry, MaintenanceScope scope) : owner(owner), entry(entry) {
+			std::lock_guard<std::mutex> guard(owner.mutex);
+			const auto control = entry.debt_controls.find(scope);
+			if (control != entry.debt_controls.end() && (!control->second->enabled || control->second->pending)) {
+				return;
+			}
+			entry.debt_stop = std::stop_source();
+			entry.running_debt = scope;
+			active = true;
+		}
+		~DebtTurn() {
+			if (active) {
+				std::lock_guard<std::mutex> guard(owner.mutex);
+				entry.running_debt.reset();
+				owner.changed.notify_all();
+			}
+		}
+		State &owner;
+		MaintenanceEntry &entry;
+		bool active = false;
+	};
+	std::optional<bool> RunRequested(MaintenanceEntry &entry) {
+		MaintenanceScope scope;
+		std::shared_ptr<DebtControl> control;
+		CompactionOptions limits;
+		CompactionStats total, result;
+		{
+			std::lock_guard<std::mutex> guard(mutex);
+			if (entry.requests.empty()) {
+				return std::nullopt;
+			}
+			auto next_request = entry.requests.upper_bound(entry.after_request);
+			if (next_request == entry.requests.end()) {
+				next_request = entry.requests.begin();
+			}
+			scope = *next_request;
+			entry.after_request = scope;
+			control = entry.debt_controls.at(scope);
+			limits = control->slice;
+			total = control->stats;
+			entry.debt_stop = control->stop;
+			entry.running_debt = scope;
+		}
+		struct Signal {
+			std::stop_source &stop;
+			void operator()() const noexcept {
+				stop.request_stop();
+			}
+		};
+		ExceptionType error_type = ExceptionType::INVALID;
+		std::array<char, 1025> error {};
+		try {
+			std::stop_callback shutdown(entry.stop.get_token(), Signal {control->stop});
+			std::stop_callback external(limits.stop_token, Signal {control->stop});
+			limits.stop_token = control->stop.get_token();
+			if (limits.stop_token.stop_requested()) {
+				throw InterruptException("Explicit maintenance cancelled");
+			}
+			limits.max_groups = 1;
+			auto transaction = entry.domain->BeginMaintenance(scope.first, scope.second, limits.stop_token);
+			transaction->BeginStatement();
+			result = transaction->StageNextCompaction(scope.first, scope.second, limits);
+			CommitOutcome outcome {CommitState::REJECTED, 0, 0};
+			const auto published = Publish(entry, *transaction, scope.first, scope.second, &outcome);
+			if (published && !*published) {
+				if (outcome.state == CommitState::UNKNOWN) {
+					throw TransactionException(
+					    "Explicit maintenance commit UNKNOWN (transaction_id=%llu); reopen and resolve its receipt",
+					    outcome.transaction_id);
+				}
+				if (limits.stop_token.stop_requested()) {
+					throw InterruptException("Explicit maintenance cancelled before publication");
+				}
+				throw TransactionException("Explicit maintenance publication rejected");
+			}
+			for (auto member :
+			     {&CompactionStats::groups_compacted, &CompactionStats::groups_retired, &CompactionStats::column_folds,
+			      &CompactionStats::row_rewrites, &CompactionStats::input_rows, &CompactionStats::output_rows,
+			      &CompactionStats::groups_examined, &CompactionStats::input_bytes}) {
+				if (UINT64_MAX - total.*member < result.*member) {
+					throw OutOfRangeException("Explicit maintenance statistics overflow");
+				}
+				total.*member += result.*member;
+			}
+			total.next_group_id = result.next_group_id;
+			total.through_group_id = result.through_group_id;
+			total.has_more = result.has_more;
+		} catch (const std::exception &ex) {
+			error_type = ExceptionType::IO;
+			try {
+				ErrorData parsed(ex);
+				error_type = parsed.Type();
+				const auto bytes = MinValue<idx_t>(parsed.RawMessage().size(), error.size() - 1);
+				std::memcpy(error.data(), parsed.RawMessage().data(), bytes);
+			} catch (...) {
+				std::memcpy(error.data(), "Explicit maintenance failed", 27);
+			}
+		} catch (...) {
+			error_type = ExceptionType::IO;
+			std::memcpy(error.data(), "Unknown explicit maintenance failure", 36);
+		}
+		std::lock_guard<std::mutex> guard(mutex);
+		entry.running_debt.reset();
+		control->stats = total;
+		if (error_type != ExceptionType::INVALID) {
+			control->Fail(error_type, error.data());
+		} else if (control->stop.stop_requested() && result.has_more) {
+			control->Fail(ExceptionType::INTERRUPT, "Explicit maintenance cancelled");
+		} else if (result.has_more) {
+			control->slice.after_group_id = result.next_group_id;
+			control->slice.through_group_id = result.through_group_id;
+			changed.notify_all();
+			return true;
+		} else if (control->rerun && !control->stop.stop_requested()) {
+			control->rerun = false;
+			control->slice = control->initial;
+			changed.notify_all();
+			return true;
+		}
+		control->pending = false;
+		entry.requests.erase(scope);
+		changed.notify_all();
+		return true;
+	}
 	bool Run(MaintenanceEntry &entry) {
 		if (entry.read_only || entry.stop.stop_requested() || entry.domain->NeedsRecovery()) {
+			std::lock_guard<std::mutex> guard(mutex);
+			for (const auto &scope : entry.requests) {
+				auto &control = *entry.debt_controls.at(scope);
+				control.pending = false;
+				control.Fail(entry.stop.stop_requested() ? ExceptionType::INTERRUPT : ExceptionType::TRANSACTION,
+				             "Explicit maintenance stopped or requires recovery");
+			}
+			entry.requests.clear();
+			changed.notify_all();
 			return false;
 		}
+		if (!entry.explicit_turn) {
+			if (const auto requested = RunRequested(entry)) {
+				entry.explicit_turn = true;
+				return *requested;
+			}
+		}
+		entry.explicit_turn = false;
 		if (entry.file_pressure && !entry.extra_file_pass) {
 			entry.extra_file_pass = true;
 			return RunFiles(entry);
@@ -137,7 +328,7 @@ struct BaseMaintenance::State {
 		                    : RunDebt(entry);
 	}
 	std::optional<bool> Publish(MaintenanceEntry &entry, StorageTransaction &transaction, TableId table,
-	                            TabletId tablet) {
+	                            TabletId tablet, optional_ptr<CommitOutcome> outcome_result = nullptr) {
 		transaction.FinishStatement();
 		if (!transaction.HasWrites()) {
 			transaction.FinishRead();
@@ -145,6 +336,9 @@ struct BaseMaintenance::State {
 		}
 		auto prepared = transaction.PrepareCommit();
 		const auto outcome = transaction.Commit(*prepared);
+		if (outcome_result) {
+			*outcome_result = outcome;
+		}
 		if (outcome.state == CommitState::COMMITTED) {
 			entry.last_error.clear();
 			return true;
@@ -281,16 +475,35 @@ struct BaseMaintenance::State {
 				entry.after_debt->row_group_id = UINT32_MAX - 1;
 				continue;
 			}
+			DebtTurn turn(*this, entry, {candidate->table_id, candidate->tablet_id});
+			if (!turn.active) {
+				continue;
+			}
+			struct Signal {
+				std::stop_source &stop;
+				void operator()() const noexcept {
+					stop.request_stop();
+				}
+			};
+			std::stop_callback shutdown(entry.stop.get_token(), Signal {entry.debt_stop});
+			limits.stop_token = entry.debt_stop.get_token();
 			limits.after_group_id = uint32_t(candidate->row_group_id - 1);
 			limits.through_group_id = uint32_t(candidate->row_group_id);
 			limits.max_input_bytes = remaining;
-			auto transaction =
-			    entry.domain->BeginMaintenance(candidate->table_id, candidate->tablet_id, entry.stop.get_token());
-			transaction->BeginStatement();
-			const auto result = transaction->StageNextCompaction(candidate->table_id, candidate->tablet_id, limits);
-			remaining -= result.input_bytes;
-			if (const auto published = Publish(entry, *transaction, candidate->table_id, candidate->tablet_id)) {
-				return *published;
+			try {
+				auto transaction =
+				    entry.domain->BeginMaintenance(candidate->table_id, candidate->tablet_id, limits.stop_token);
+				transaction->BeginStatement();
+				const auto result = transaction->StageNextCompaction(candidate->table_id, candidate->tablet_id, limits);
+				remaining -= result.input_bytes;
+				if (const auto published = Publish(entry, *transaction, candidate->table_id, candidate->tablet_id)) {
+					return *published;
+				}
+			} catch (...) {
+				if (limits.stop_token.stop_requested() && !entry.domain->NeedsRecovery()) {
+					return true;
+				}
+				throw;
 			}
 		}
 		return !entry.stop.stop_requested();
@@ -472,6 +685,92 @@ std::unique_ptr<BaseMaintenanceRegistration> BaseMaintenance::Register(shared_pt
 	return registration;
 }
 BaseMaintenanceRegistration::BaseMaintenanceRegistration(std::unique_ptr<State> state) : state(std::move(state)) {
+}
+void BaseMaintenanceRegistration::ScheduleMaintenance(TableId table, TabletId tablet,
+                                                      const CompactionOptions &options) {
+	auto &owner = *state->owner->state;
+	auto &entry = *state->entry;
+	if (entry.read_only || !options.max_groups || !options.max_groups_examined || !options.max_input_bytes ||
+	    !options.max_write_batch_bytes || options.max_workspace_bytes <= 65536 || !options.max_output_bytes ||
+	    !options.rewrite_batch_rows ||
+	    (options.mode != CompactionMode::kAutomatic && options.mode != CompactionMode::kRewriteRows)) {
+		throw InvalidInputException("Invalid explicit maintenance limits or read-only domain");
+	}
+	owner.CheckScope(entry, {table, tablet});
+	std::lock_guard<std::mutex> guard(owner.mutex);
+	auto control = owner.Control(entry, {table, tablet});
+	if (control->stop_waiters || entry.stop.stop_requested()) {
+		throw TransactionException("Explicit maintenance is stopping");
+	}
+	if (control->pending) {
+		control->rerun = true;
+		control->enabled = true;
+	} else {
+		std::stop_source fresh;
+		entry.requests.insert({table, tablet});
+		control->stop = std::move(fresh);
+		control->initial = control->slice = options;
+		control->stats = {};
+		control->error_type = ExceptionType::INVALID;
+		control->rerun = false;
+		control->enabled = true;
+		control->pending = true;
+	}
+	owner.wake = true;
+	owner.changed.notify_all();
+}
+CompactionStats BaseMaintenanceRegistration::WaitForMaintenance(TableId table, TabletId tablet) {
+	auto &owner = *state->owner->state;
+	auto &entry = *state->entry;
+	std::unique_lock<std::mutex> guard(owner.mutex);
+	const auto found = entry.debt_controls.find({table, tablet});
+	if (found == entry.debt_controls.end()) {
+		guard.unlock();
+		owner.CheckScope(entry, {table, tablet});
+		return {};
+	}
+	const auto control = found->second;
+	while (control->pending) {
+		guard.unlock();
+		owner.Assist();
+		guard.lock();
+		owner.changed.wait_for(guard, std::chrono::milliseconds(10), [&] { return !control->pending; });
+	}
+	if (control->error_type != ExceptionType::INVALID) {
+		ErrorData(control->error_type, control->error.data()).Throw();
+	}
+	return control->stats;
+}
+void BaseMaintenanceRegistration::StopMaintenance(TableId table, TabletId tablet) {
+	auto &owner = *state->owner->state;
+	auto &entry = *state->entry;
+	std::unique_lock<std::mutex> guard(owner.mutex);
+	const MaintenanceScope scope {table, tablet};
+	if (!entry.debt_controls.count(scope)) {
+		guard.unlock();
+		owner.CheckScope(entry, scope);
+		guard.lock();
+	}
+	const auto control = owner.Control(entry, scope);
+	control->enabled = false;
+	control->rerun = false;
+	++control->stop_waiters;
+	control->stop.request_stop();
+	if (entry.running_debt == scope) {
+		entry.debt_stop.request_stop();
+	} else if (control->pending) {
+		control->pending = false;
+		entry.requests.erase(scope);
+		control->Fail(ExceptionType::INTERRUPT, "Explicit maintenance cancelled before execution");
+	}
+	while (entry.running_debt == scope) {
+		guard.unlock();
+		owner.Assist();
+		guard.lock();
+		owner.changed.wait_for(guard, std::chrono::milliseconds(10), [&] { return entry.running_debt != scope; });
+	}
+	--control->stop_waiters;
+	owner.changed.notify_all();
 }
 BaseMaintenanceRegistration::~BaseMaintenanceRegistration() {
 	state->owner->state->Remove(state->entry);

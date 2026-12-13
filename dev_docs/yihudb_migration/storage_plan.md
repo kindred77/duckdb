@@ -1,6 +1,6 @@
 # Base文件与Delta RocksDB迁移实施计划
 
-2026-12-13退出门核对：编号2/3/4/5的当前Windows实施及控制已具独立证据，完整RG列fold已按用户确认改为单RG单文件并复制未更新列；本计划下方旧笼统checkbox不能用来重复触发已证测试。原facts Capture/Archive/import/replay消费门已核对完成；原OperationId/显式维护边界已获用户确认、并行SQL明确后置；剩余接口实现及最终综合交付均以[主跟踪当前面板](主跟踪文档.md)及[本次逐项核对](acceptance/storage_2345_requirements_audit.json)为准。未关闭整个S6/S7，未测试范围不冒称完成。
+2026-12-13退出门核对：编号2/3/4/5的当前Windows实施及控制已具独立证据，完整RG列fold已按用户确认改为单RG单文件并复制未更新列；本计划下方旧笼统checkbox不能用来重复触发已证测试。原facts Capture/Archive/import/replay消费门已核对完成；原OperationId/显式维护边界已获用户确认、并行SQL明确后置；原接口实现及受影响Windows控制已完成；后续最终综合交付均以[主跟踪当前面板](主跟踪文档.md)及[本次逐项核对](acceptance/storage_2345_requirements_audit.json)为准。未关闭整个S6/S7，未测试范围不冒称完成。
 
 2026-12-13现行执行口径：按主跟踪C1—C8及已确认T0—T9迁移原已实现能力。本文旧阶段计数保留各自源码身份，不能覆盖最新原设计纠正；下方公共身份/Delta/S6接口已同步当前实现。原真实并行SQL source未完成，用户已确认另立后续任务；不将它视为已实现能力缺失，本轮继续原已实现能力迁移及整体S6/S7受影响验收。
 
@@ -103,7 +103,7 @@
 
 **Files:** 当前实现位于`storage/{storage_domain.cpp,storage_data.cpp,base_maintenance.cpp,reclamation.hpp,native_resources.cpp}`及既有Base文件/资源原语；控制在`test/rocksdb/{test_delta_transaction.cpp,test_scan_cursor.cpp,test_wal_faults.cpp,test_native_resources.cpp}`和现有Rocks SQL文件，不新增计划占位模块。
 
-**Interfaces:** 已有`StageCompaction/StageNextCompaction`、`StageBaseFlush/StageDueBaseRelocation/StageBaseRelocation`复用同一`PrepareCommit/Commit`；`Reclaim(max_records)`沿有界退休队列并检查snapshot/file pin/持久归属，不能仅凭路径或缺引用删文件。独立`ReclaimNative(options)`复用原RocksDB有界SST闭包与session/seed续传、取消及恢复栅栏，不代替Base GC；原显式维护请求/等待/停止入口的table/tablet边界已获确认、待实施。保持位置的列fold与分配新RG的行rewrite共用原算法；资源owner向宿主预留一次，子请求不双算。
+**Interfaces:** 已有`StageCompaction/StageNextCompaction`、`StageBaseFlush/StageDueBaseRelocation/StageBaseRelocation`复用同一`PrepareCommit/Commit`；`Reclaim(max_records)`沿有界退休队列并检查snapshot/file pin/持久归属，不能仅凭路径或缺引用删文件。独立`ReclaimNative(options)`复用原RocksDB有界SST闭包与session/seed续传、取消及恢复栅栏，不代替Base GC；原显式维护请求/等待/停止入口已按确认边界实现并完成当前Windows控制。保持位置的列fold与分配新RG的行rewrite共用原算法；资源owner向宿主预留一次，子请求不双算。
 
 - [ ] 写`[rocks_compaction]`：完整RG单文件fold复制未更新列但只吸收选中Delta、并发新Delta保留、源RG退役或manifest变更拒绝旧prepared结果、旧snapshot读到旧值/旧文件仍在、释放后回收、删除与PK重插；Rocks LSM compaction本身不冒称折入Base。
 - [ ] 先RED；固定版本/范围准备Base，在同DB原子发布新manifest及被吸收范围；合并债务统计字节/密度/读merge成本/年龄，策略成本从计数校准，维护线程有配额、背压与shutdown join，不循环忙等。
@@ -111,9 +111,9 @@
 - [ ] 写`[rocks_resources]`：cache/WBM/headroom owner一次预留、scan/txn/maintenance子限额/取消、pinned输出/长快照保留、持续写入超过合并吞吐有界背压且其他会话进展；没有硬保证的native/RSS成本明确记录。
 - [ ] 运行三个tag和long_snapshot SQL/相邻事务，记录D盘当前环境墙钟/资源和恢复范围。显式提交S6，其他平台仍未验收。
 
-### S7：真实向量链路及组合交付（新增并行source范围待确认）
+### S7：真实向量链路及组合交付（新增并行source已确认后置）
 
-**Files:** `execution/rocks_scan.cpp`、既有`test_scan_cursor.cpp/test_catalog_scan.cpp`与Rocks SQL文件及专项acceptance；不将尚不存在的计划文件当已落地消费者。以下真实多worker与唤醒两项仍未完成，其本轮施工范围等待用户确认；原范围/预付/single-local/指标迁移已有独立证据。
+**Files:** `execution/rocks_scan.cpp`、既有`test_scan_cursor.cpp/test_catalog_scan.cpp`与Rocks SQL文件及专项acceptance；不将尚不存在的计划文件当已落地消费者。以下真实多worker与唤醒两项仍未完成，用户已确认另立后续任务；原范围/预付/single-local/指标迁移已有独立证据。
 
 **Interfaces:** 复用原生global/local TableFunction及任务调度，基于S3同snapshot的rowgroup/页范围；多local共享scan预留/单任务峰值租约，指标按source汇总。无自建线程池或进程内指针跨节点计划合同。
 
@@ -142,10 +142,10 @@ Interfaces：OperationRequest携带原operation_id及32字节request_digest；�
 
 Files：既有base_maintenance.hpp/.cpp及既有test_native_resources.cpp/test_wal_faults.cpp，不另建worker/线程池。
 
-- [ ] 先核对原请求合并/在途参数固定/统计错误/停止等待，再写缺API或行为RED。
-- [ ] 按表/tablet恢复ScheduleMaintenance/WaitForMaintenance/StopMaintenance，共用原owner和Native调度。Stop等待该类任务安全退出，禁止持有逻辑writer等待；暂停只影响Delta/bitmap债务维护，落地、文件整理和GC继续。
-- [ ] 验证并发请求合并、Wait完成/失败、Stop正在运行/空闲/重复调用、Schedule恢复、关闭取消join、DROP及UNKNOWN，并证明Stop后落地/GC仍有进展。
-- [ ] 只做受影响维护/资源/SQL控制，复用已证默认容量与GiB证据；记录实际行为、移除被替换路径，审查提交推送。
+- [x] 先核对原请求合并/在途参数固定/统计错误/停止等待，再写缺API或行为RED。
+- [x] 按表/tablet恢复ScheduleMaintenance/WaitForMaintenance/StopMaintenance，共用原owner和Native调度。Stop等待该类任务安全退出，禁止持有逻辑writer等待；暂停只影响Delta/bitmap债务维护，落地、文件整理和GC继续。
+- [x] 验证并发请求合并、Wait完成/失败、Stop正在运行/空闲/重复调用、Schedule恢复、关闭取消join、DROP及UNKNOWN，并证明Stop后落地/GC仍有进展。
+- [x] 只做受影响维护/资源/SQL控制，复用已证默认容量与GiB证据；记录实际行为、移除被替换路径，审查提交推送。
 
 ### Task 3 — 受影响消费者综合交付
 
@@ -154,3 +154,5 @@ Files：既有base_maintenance.hpp/.cpp及既有test_native_resources.cpp/test_w
 Task 1接线说明：ExecuteOperation只覆盖当前catalog中的一个StorageTransaction；调用方在进入接口前依据完整逻辑请求计算32字节摘要，不能使用每次执行新发的内部ID或回调执行后的物理WriteBatch作为摘要。本接口检查ID与该请求摘要的绑定，prepare仅使用传入事务完成请求；不增加自动SQL重放、跨catalog原子性或调用方任意外部副作用的保证。Native现有写入始终同步，收据confirmation继续使用同一ForegroundWriteOptions(true)，未新增异步持久化选项。
 
 Task1当前Windows结果：[收据检查点](acceptance/storage_operation_receipt_checkpoint.json)，最终36项通过/0跳过，161输入匹配。原API缺失及无修改请求真实RED分开保存，未将各阶段计数加总；Task2及最后综合交付继续。
+
+Task2当前Windows结果：[显式维护检查点](acceptance/storage_explicit_maintenance_checkpoint.json)，实际取消RED→GREEN、同ID/同scope并发及真实WAL控制完成；最终C++24/SQL11分别通过，161输入匹配。Task1原目录选择错误已更正并在当前纪元补齐实际11 SQL，不把先前计数改大。Task3整体迁移综合核对继续，已确认范围不再重复提问。

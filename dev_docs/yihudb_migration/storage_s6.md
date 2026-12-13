@@ -1,3 +1,7 @@
+2026-12-13 原显式维护入口当前Windows切片通过：在原BaseMaintenanceRegistration上恢复逐表/tablet的Schedule/Wait/Stop，共用原owner、producer、单任务调度和tablet写隔离；重复请求合并、在途参数固定、原冻结游标及累计统计/类型错误保留。Stop只暂停并等待该tablet债务任务，落地/文件整理/GC继续；两个并发Stop完成前拒绝重新Schedule。真实在途取消被误报为UNKNOWN的RED已纠正，实际UNKNOWN携带transaction_id并保持恢复栅栏。控制状态受原metadata预算与宿主预留约束，注册销毁后归还；没有新增线程池、磁盘格式或阈值。
+
+最终维护/接口C++24项通过、0跳过、78秒；单独补齐Rocks SQL11文件通过、0跳过、10秒，两批源码/运行161项哈希一致，不合并为一批计数。已更正此前SQL选择器误写test/sql/rocks/导致未匹配独立SQL文件的覆盖说明，P0的31/36和本批24保留真实C++计数，P0两项C++包装Native SQL消费门仍有效；不回写原始日志。见[显式维护检查点](acceptance/storage_explicit_maintenance_checkpoint.json)。原OperationId与显式维护边界均已确认并实现，无需再决策；整体迁移最终综合核对继续，并行SQL已确定后置。
+
 2026-12-13 原OperationId整事务迁移切片通过：已恢复调用方ID/摘要绑定、同catalog唯一、256字节边界、执行前幂等检查、提交gate内竞争复核、同批收据与同步确认。多表多语句、无修改请求、冲突/rollback/二进制ID/重开、并发同ID及首次提交/确认真实WAL前后故障有控制。无修改请求实际RED已纠正；catalog24→25拒绝旧开发目录，不双格式。远端CBO更新审查并快进整合，实际闭包构建成功，最终定向/相邻/SQL消费者36项通过、0跳过、6秒，161输入前后一致；各先前纪元单列不加总。见[收据检查点](acceptance/storage_operation_receipt_checkpoint.json)。下一项为已确认的显式维护入口，无须再确认原范围；并行SQL已确定后置，整体迁移未收口。
 
 2026-12-13 用户已确认此前全部建议，三项不再待确认：OperationId对应整个Native事务、同catalog唯一、最多256字节，保留内部transaction_id；ID/请求摘要/收据与数据同一Rocks原子批，重试先验摘要并同步确认收据、不重放数据，不新增SQL语法。显式Schedule/Wait/Stop按表/tablet复用现有维护owner：Stop只暂停Delta/bitmap债务维护并等待该类在途任务安全退出，持久攒批落地、文件整理和GC继续；Schedule恢复并请求一轮，Wait返回所请求工作的统计/错误，重复请求合并且在途参数固定。原未完成并行SQL另立后续待办，本轮完成原已实现能力迁移及受影响综合验收。下面“未答复/待确认”段落均为定案前历史。执行任务见[实施计划](storage_plan.md#已确认原接口迁移任务2026-12-13)。

@@ -1201,6 +1201,7 @@ TEST_CASE("Original background worker absorbs Delta and bitmap debt beyond a bou
 
 TEST_CASE("Node maintenance automatically relocates fragmented Base files and defers GC for old snapshots",
           "[rocks_base_background_fragmentation]") {
+	const bool paused = GENERATE(false, true);
 	DBConfig config;
 	config.SetOptionByName("threads", Value::BIGINT(1));
 	config.SetOptionByName("async_threads", Value::BIGINT(0));
@@ -1213,7 +1214,7 @@ TEST_CASE("Node maintenance automatically relocates fragmented Base files and de
 	StorageOptions options;
 	options.rowgroup_max_rows = 1;
 	options.base_storage.fragmentation_min_bytes = 1;
-	const auto root = TestCreatePath("base-background-fragmentation");
+	const auto root = TestCreatePath("base-background-fragmentation-" + std::to_string(paused));
 	auto domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
 	const auto table = test_support::Seed(*domain);
 	for (int64_t key = 1; key <= 3; ++key) {
@@ -1243,6 +1244,9 @@ TEST_CASE("Node maintenance automatically relocates fragmented Base files and de
 	REQUIRE(fragmented.dead_bytes > source.file_size / 2);
 	auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
 	auto registration = runtime->Register(domain);
+	if (paused) {
+		registration->StopMaintenance(table, 1);
+	}
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
 	bool changed = false;
 	while (std::chrono::steady_clock::now() < deadline) {
@@ -4066,5 +4070,179 @@ TEST_CASE("Base file maintenance separates RG counts and retains original snapsh
 	REQUIRE(live_files() <= (group_count == 4096 ? 64 : 4));
 	REQUIRE(old->BaseFiles(table, 1, 1).at(0) == source);
 	REQUIRE(native->stats().active_merges == 0);
+	REQUIRE(native->stats().active_iterators == 0);
+}
+
+TEST_CASE("Explicit maintenance pause keeps landing and safe Base GC running", "[rocks_explicit_maintenance]") {
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB db(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	const auto root = TestCreatePath("explicit-maintenance-stop-boundary");
+	auto domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+	auto create = domain->Begin();
+	create->BeginStatement();
+	auto definition = test_support::Definition();
+	definition.base_storage.flush_wait_ms = 1;
+	const auto table = create->CreateTable(definition);
+	create->FinishStatement();
+	REQUIRE(test_support::Commit(*create).state == CommitState::COMMITTED);
+	create.reset();
+	auto append = [&](int64_t first) {
+		auto transaction = domain->Begin();
+		transaction->BeginStatement();
+		DataChunk rows;
+		test_support::Rows(rows, manager.GetBufferAllocator(), {{first, first * 10}, {first + 1, (first + 1) * 10}});
+		transaction->Stage(table, 1, MutationKind::INSERT, rows, test_support::BOTH);
+		transaction->FinishStatement();
+		REQUIRE(test_support::Commit(*transaction).state == CommitState::COMMITTED);
+	};
+	append(1);
+	test_support::FlushBase(*domain, table);
+	auto old = domain->CaptureSnapshot();
+	const auto reference = old->BaseFiles(table, 1, 1).front();
+	const auto target = old->Lookup(table, 1, EncodePrimaryKey(int64_t(1))).value();
+	auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
+	auto registration = runtime->Register(domain);
+	registration->StopMaintenance(table, 1);
+	registration->StopMaintenance(table, 1);
+	REQUIRE(registration->WaitForMaintenance(table, 1).groups_compacted == 0);
+	{
+		auto transaction = domain->Begin();
+		transaction->BeginStatement();
+		DataChunk value;
+		value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 1);
+		FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(777);
+		transaction->Stage(table, 1, MutationKind::UPDATE, value, test_support::VALUE_ONLY, {&target, 1});
+		transaction->FinishStatement();
+		REQUIRE(test_support::Commit(*transaction).state == CommitState::COMMITTED);
+	}
+	append(3);
+	const auto landed_by = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	bool landed = false;
+	while (std::chrono::steady_clock::now() < landed_by) {
+		if (!domain->CaptureSnapshot()->BaseFiles(table, 1, 2).empty()) {
+			landed = true;
+			break;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	REQUIRE(landed);
+	REQUIRE(domain->CaptureSnapshot()->Read(table, 1, 1, 0, 1, test_support::BOTH).metrics.delta_records > 0);
+	registration->ScheduleMaintenance(table, 1);
+	const auto stats = registration->WaitForMaintenance(table, 1);
+	REQUIRE(stats.groups_compacted >= 1);
+	REQUIRE(stats.column_folds >= 1);
+	registration->StopMaintenance(table, 1);
+	{
+		auto row = domain->CaptureSnapshot()->Read(table, 1, 1, 0, 1, test_support::BOTH);
+		REQUIRE(row.metrics.delta_records == 0);
+		REQUIRE(row.data.GetValue(1, 0).GetValue<int64_t>() == 777);
+	}
+	const auto old_path = fs.JoinPath(root, reference.relative_locator);
+	REQUIRE(fs.FileExists(old_path));
+	REQUIRE(old->Read(table, 1, 1, 0, 1, test_support::BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
+	old.reset();
+	const auto reclaimed_by = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	while (fs.FileExists(old_path) && std::chrono::steady_clock::now() < reclaimed_by) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	REQUIRE_FALSE(fs.FileExists(old_path));
+	registration.reset();
+	runtime.reset();
+	REQUIRE(native->stats().active_merges == 0);
+	REQUIRE(native->stats().active_iterators == 0);
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+}
+
+TEST_CASE("Explicit maintenance reports cancellation and resumes on the existing owner",
+          "[rocks_explicit_maintenance_cancel]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	auto domain =
+	    make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*db.instance), manager,
+	                                   TestCreatePath("explicit-maintenance-cancel"), 1, StorageOptions {}, backend);
+	const auto table = test_support::Seed(*domain);
+	auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
+	auto registration = runtime->Register(domain);
+	REQUIRE_THROWS(registration->ScheduleMaintenance(table, 2));
+	REQUIRE_THROWS(registration->WaitForMaintenance(table, 2));
+	REQUIRE_THROWS(registration->StopMaintenance(table, 2));
+	CompactionOptions invalid;
+	invalid.max_input_bytes = 0;
+	REQUIRE_THROWS(registration->ScheduleMaintenance(table, 1, invalid));
+	std::stop_source stop;
+	stop.request_stop();
+	CompactionOptions cancelled;
+	cancelled.stop_token = stop.get_token();
+	registration->ScheduleMaintenance(table, 1, cancelled);
+	REQUIRE_THROWS_MATCHES(registration->WaitForMaintenance(table, 1), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Matchers::Contains("cancel")));
+	registration->ScheduleMaintenance(table, 1);
+	REQUIRE(registration->WaitForMaintenance(table, 1).groups_compacted == 0);
+	registration->StopMaintenance(table, 1);
+	{
+		auto drop = domain->Begin();
+		drop->BeginStatement();
+		drop->DropTable(table);
+		drop->FinishStatement();
+		REQUIRE(test_support::Commit(*drop).state == CommitState::COMMITTED);
+	}
+	REQUIRE_THROWS(registration->ScheduleMaintenance(table, 1));
+	registration->StopMaintenance(table, 1);
+}
+
+TEST_CASE("Explicit maintenance control admission is bounded and released with its registration",
+          "[rocks_explicit_maintenance_memory]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.max_metadata_bytes = 8192;
+	auto domain = make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*db.instance), manager,
+	                                             TestCreatePath("explicit-maintenance-memory"), 1, options, backend);
+	auto create = domain->Begin();
+	create->BeginStatement();
+	auto definition = test_support::Definition();
+	definition.tablets = {1, 2, 3, 4, 5, 6, 7};
+	const auto table = create->CreateTable(definition);
+	create->FinishStatement();
+	REQUIRE(test_support::Commit(*create).state == CommitState::COMMITTED);
+	create.reset();
+	const auto baseline = manager.GetUsedMemory();
+	{
+		auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
+		auto registration = runtime->Register(domain);
+		uint32_t admitted = 0;
+		for (auto tablet : definition.tablets) {
+			try {
+				registration->StopMaintenance(table, tablet);
+				++admitted;
+			} catch (const InvalidInputException &) {
+				REQUIRE(registration->WaitForMaintenance(table, tablet).groups_compacted == 0);
+				break;
+			}
+		}
+		REQUIRE(admitted > 0);
+		REQUIRE(admitted < definition.tablets.size());
+		REQUIRE(manager.GetUsedMemory() > baseline);
+	}
+	const auto released_by = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+	while (manager.GetUsedMemory() != baseline && std::chrono::steady_clock::now() < released_by) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
 	REQUIRE(native->stats().active_iterators == 0);
 }
