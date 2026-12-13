@@ -120,6 +120,8 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 [普通哈希聚合的状态初始化成本](gporca_alignment_a6_hash_aggregate_initialize.md)按所选输出组估计基本初始化工作。实际执行的 grouping sets 回归覆盖四组状态，已验证启动及总 CPU 计价所用的初始化工作。多 driver、表周转、导入和分区合并仍待校验。
 
+[普通哈希聚合的原生状态工作实测](gporca_alignment_a6_hash_aggregate_runtime_work.md)固定候选验证了串行、并行和强制导出的回调工作，并复现了周期键布局对基数采样的偏差。局部状态、导入和归并的生产计价仍待接入。
+
 本表统一本专项剩余待办与优先级；详细修复合同见 [Task 8–10 实施计划](gporca_alignment_a5_a6_plan.md)。序号仅表示执行顺序，不替换 A5/A6/A7 或 Task 编号，也不改动既有 P0–P4 产品门。A0–A4、A5.1–A5.5 的既有验收保留；以下根因修复属于其后续完善，局部通过不关闭 A5/A6。
 
 | 顺序 | 优先级 | 所属 | 剩余事项与关闭条件 |
