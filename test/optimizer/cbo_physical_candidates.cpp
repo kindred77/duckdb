@@ -1597,6 +1597,46 @@ TEST_CASE("CBO unique sets use structural native proofs instead of data or NDV",
 	con.Rollback();
 }
 
+TEST_CASE("CBO structural uniqueness reads frozen operator shapes", "[cbo][cbo_unique_sets]") {
+	const auto hides_key = GENERATE(false, true);
+	CAPTURE(hides_key);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE uq_shape(k INTEGER PRIMARY KEY,v INTEGER)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT k,v+1 FROM uq_shape");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	planner.plan->ResolveOperatorTypes();
+	REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	REQUIRE(planner.plan->expressions.size() == 2);
+	auto &value = planner.plan->expressions[1]->Cast<BoundFunctionExpression>();
+	idx_t copies = 0;
+	value.BindInfoMutable() = make_uniq<ProjectionLayoutCopyObserver>(copies);
+	if (hides_key) {
+		auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+		filter->projection_map = {ProjectionIndex(1)};
+		filter->children.push_back(std::move(planner.plan));
+		filter->ResolveOperatorTypes();
+		planner.plan = std::move(filter);
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	copies = 0;
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	auto keys = provider.GetUniqueSets(root, budget);
+	if (hides_key) {
+		REQUIRE(keys.empty());
+	} else {
+		REQUIRE(keys == vector<vector<idx_t>> {{0}});
+	}
+	CHECK(copies == 0);
+	con.Rollback();
+}
+
 TEST_CASE("CBO unique sets remap primed caches after Memo group aliases", "[cbo][cbo_unique_sets]") {
 	const auto nested = GENERATE(false, true);
 	DuckDB db(nullptr);
@@ -1654,17 +1694,21 @@ TEST_CASE("Native local unique sets consume supplied child proofs without subtre
 	RelationProperties native(DistinctnessPropagation::UNARY_OPERATORS);
 	vector<column_binding_set_t> child_keys = native.GetUniqueSets(*projection.children[0]);
 	REQUIRE(child_keys.size() == 1);
-	auto bindings = projection.children[0]->GetColumnBindings();
-	auto types = projection.children[0]->types;
-	projection.children[0] = make_uniq<LogicalEmptyResult>(types, bindings);
-	auto result = RelationProperties::GetOperatorUniqueSets(projection, {child_keys});
+	auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(planner.plan));
+	auto &snapshot = *captured.snapshot;
+	auto &op = snapshot.GetOperator();
+	auto &outputs = snapshot.GetOutputBindings();
+	auto &inputs = snapshot.GetChildOutputBindings();
+	REQUIRE(op.children.empty());
+	auto result = RelationProperties::GetOperatorUniqueSets(op, outputs, inputs, {child_keys});
 	REQUIRE(result.size() == 1);
 	REQUIRE(result[0].size() == 1);
-	REQUIRE(result[0].count(projection.GetColumnBindings()[1]) == 1);
-	REQUIRE(RelationProperties::GetOperatorUniqueSets(projection, {{}}).empty());
-	REQUIRE_THROWS_WITH(RelationProperties::GetOperatorUniqueSets(projection, {}), Catch::Contains("arity"));
+	REQUIRE(result[0].count(outputs[1]) == 1);
+	REQUIRE(RelationProperties::GetOperatorUniqueSets(op, outputs, inputs, {{}}).empty());
+	REQUIRE_THROWS_WITH(RelationProperties::GetOperatorUniqueSets(op, outputs, inputs, {}), Catch::Contains("arity"));
 	column_binding_set_t invalid {ColumnBinding(TableIndex(999), ProjectionIndex(0))};
-	REQUIRE_THROWS_WITH(RelationProperties::GetOperatorUniqueSets(projection, {{invalid}}), Catch::Contains("binding"));
+	REQUIRE_THROWS_WITH(RelationProperties::GetOperatorUniqueSets(op, outputs, inputs, {{invalid}}),
+	                    Catch::Contains("binding"));
 	con.Rollback();
 }
 

@@ -26,6 +26,7 @@ class LogicalCTERef;
 class LogicalGet;
 class LogicalOperator;
 class LogicalProjection;
+class TableCatalogEntry;
 
 struct JoinCondition;
 
@@ -77,8 +78,10 @@ public:
 	bool IsDistinctOn(LogicalOperator &op, const vector<unique_ptr<Expression>> &keys);
 	//! The sets of columns the output of the operator is distinct on (cached)
 	const vector<column_binding_set_t> &GetUniqueSets(LogicalOperator &op);
-	//! Derive one node with supplied structural child proofs, without inspecting child subtrees.
-	static vector<column_binding_set_t> GetOperatorUniqueSets(LogicalOperator &op,
+	//! Derive one operator from frozen layouts and supplied structural child proofs.
+	static vector<column_binding_set_t> GetOperatorUniqueSets(const LogicalOperator &op,
+	                                                          const vector<ColumnBinding> &output_bindings,
+	                                                          const vector<vector<ColumnBinding>> &child_bindings,
 	                                                          const vector<vector<column_binding_set_t>> &children);
 
 	//! Proven alias merges in dependency order (see ColumnAlias).
@@ -93,9 +96,13 @@ public:
 private:
 	bool IsDistinctOnProjectedKeys(LogicalOperator &op, column_binding_set_t keys);
 	vector<column_binding_set_t> ComputeUniqueSets(LogicalOperator &op);
-	static vector<column_binding_set_t> ComputeScanUniqueSets(LogicalGet &get);
-	static vector<column_binding_set_t> ComputeAggregateUniqueSets(LogicalAggregate &aggr);
-	vector<column_binding_set_t> ComputeProjectionUniqueSets(LogicalProjection &projection);
+	static vector<column_binding_set_t> ComputeScanUniqueSets(const LogicalGet &get,
+	                                                          const vector<ColumnBinding> &bindings,
+	                                                          optional_ptr<TableCatalogEntry> table);
+	static vector<column_binding_set_t> ComputeAggregateUniqueSets(const LogicalAggregate &aggr);
+	static vector<column_binding_set_t> ComputeProjectionUniqueSets(const LogicalProjection &projection,
+	                                                                const vector<column_binding_set_t> &child_sets,
+	                                                                optional_ptr<ClientContext> context = nullptr);
 	vector<column_binding_set_t> ComputeCTEUniqueSets(LogicalCTERef &cte_ref);
 	static vector<column_binding_set_t> RemapUniqueSets(const vector<column_binding_set_t> &sets,
 	                                                    const column_binding_map_t<ColumnBinding> &bindings);

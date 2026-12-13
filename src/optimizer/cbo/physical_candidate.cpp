@@ -471,7 +471,6 @@ struct NativePhysicalCandidateProvider::State {
 				throw InvalidInputException("Native unique-set dependency limit exceeded");
 			}
 			auto &snapshot = memo.GetOperatorSnapshot(expression);
-			auto node = snapshot.CopyOperatorWithoutChildren();
 			vector<vector<column_binding_set_t>> child_keys;
 			auto &children = memo.GetChildGroups(expression);
 			for (idx_t i = 0; i < children.size(); i++) {
@@ -490,11 +489,10 @@ struct NativePhysicalCandidateProvider::State {
 					translated.push_back(std::move(columns));
 				}
 				child_keys.push_back(std::move(translated));
-				node->children.push_back(make_uniq<LogicalEmptyResult>(snapshot.GetChildOutputTypes()[i], bindings));
 			}
-			node->ResolveOperatorTypes();
 			work.Step();
-			auto keys = RelationProperties::GetOperatorUniqueSets(*node, child_keys);
+			auto keys = RelationProperties::GetOperatorUniqueSets(snapshot.GetOperator(), snapshot.GetOutputBindings(),
+			                                                      snapshot.GetChildOutputBindings(), child_keys);
 			column_binding_map_t<idx_t> output_slots;
 			auto &bindings = snapshot.GetOutputBindings();
 			for (idx_t i = 0; i < bindings.size(); i++) {

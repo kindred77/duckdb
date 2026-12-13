@@ -221,16 +221,16 @@ const vector<column_binding_set_t> &RelationProperties::GetUniqueSets(LogicalOpe
 	return result;
 }
 
-vector<column_binding_set_t> RelationProperties::ComputeScanUniqueSets(LogicalGet &get) {
+vector<column_binding_set_t> RelationProperties::ComputeScanUniqueSets(const LogicalGet &get,
+                                                                       const vector<ColumnBinding> &bindings,
+                                                                       optional_ptr<TableCatalogEntry> table) {
 	// the PRIMARY KEY / UNIQUE NOT NULL constraints of a scanned table, if all of their columns are scanned
 	vector<column_binding_set_t> result;
-	// Table-in/out functions need not preserve the multiplicity of their input keys.
-	auto table = get.GetTable();
-	if (!table || !table->IsDuckTable() || !get.children.empty() || get.GetColumnIds().empty()) {
+	if (!table || !table->IsDuckTable() || get.GetColumnIds().empty()) {
 		return result;
 	}
 	unordered_map<idx_t, ColumnBinding> column_bindings;
-	for (auto &binding : get.GetColumnBindings()) {
+	for (auto &binding : bindings) {
 		auto &column_index = get.GetColumnIndex(binding);
 		if (!column_index.HasPrimaryIndex() || column_index.HasChildren() || column_index.IsVirtualColumn()) {
 			continue;
@@ -276,7 +276,7 @@ vector<column_binding_set_t> RelationProperties::ComputeScanUniqueSets(LogicalGe
 	return result;
 }
 
-vector<column_binding_set_t> RelationProperties::ComputeAggregateUniqueSets(LogicalAggregate &aggr) {
+vector<column_binding_set_t> RelationProperties::ComputeAggregateUniqueSets(const LogicalAggregate &aggr) {
 	// the groups of the grouping set of an aggregate with a single grouping set
 	//	TODO: use child FDs to simplify groupings.
 	vector<column_binding_set_t> result;
@@ -302,10 +302,12 @@ vector<column_binding_set_t> RelationProperties::ComputeAggregateUniqueSets(Logi
 	return result;
 }
 
-vector<column_binding_set_t> RelationProperties::ComputeProjectionUniqueSets(LogicalProjection &projection) {
+vector<column_binding_set_t>
+RelationProperties::ComputeProjectionUniqueSets(const LogicalProjection &projection,
+                                                const vector<column_binding_set_t> &child_sets,
+                                                optional_ptr<ClientContext> context) {
 	// cache one representative output binding per input binding
 	vector<column_binding_set_t> result;
-	auto &child_sets = GetUniqueSets(*projection.children[0]);
 	if (child_sets.empty()) {
 		return result;
 	}
@@ -369,12 +371,18 @@ vector<column_binding_set_t> RelationProperties::ComputeUniqueSets(LogicalOperat
 		return GetUniqueSets(*op.children[0]);
 	}
 	switch (op.type) {
-	case LogicalOperatorType::LOGICAL_GET:
-		return ComputeScanUniqueSets(op.Cast<LogicalGet>());
+	case LogicalOperatorType::LOGICAL_GET: {
+		auto &get = op.Cast<LogicalGet>();
+		// Table-in/out functions need not preserve the input multiplicity.
+		if (!get.children.empty()) {
+			return {};
+		}
+		return ComputeScanUniqueSets(get, get.GetColumnBindings(), get.GetTable());
+	}
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
 		return ComputeAggregateUniqueSets(op.Cast<LogicalAggregate>());
 	case LogicalOperatorType::LOGICAL_PROJECTION:
-		return ComputeProjectionUniqueSets(op.Cast<LogicalProjection>());
+		return ComputeProjectionUniqueSets(op.Cast<LogicalProjection>(), GetUniqueSets(*op.children[0]), context);
 	case LogicalOperatorType::LOGICAL_CTE_REF:
 		return ComputeCTEUniqueSets(op.Cast<LogicalCTERef>());
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
@@ -405,16 +413,16 @@ vector<column_binding_set_t> RelationProperties::ComputeUniqueSets(LogicalOperat
 }
 
 vector<column_binding_set_t>
-RelationProperties::GetOperatorUniqueSets(LogicalOperator &op, const vector<vector<column_binding_set_t>> &children) {
-	if (children.size() != op.children.size()) {
+RelationProperties::GetOperatorUniqueSets(const LogicalOperator &op, const vector<ColumnBinding> &output_bindings,
+                                          const vector<vector<ColumnBinding>> &child_bindings,
+                                          const vector<vector<column_binding_set_t>> &children) {
+	const bool forwards = ForwardsChildUniqueSets(op.type, DistinctnessPropagation::UNARY_OPERATORS);
+	if (children.size() != child_bindings.size() ||
+	    ((forwards || op.type == LogicalOperatorType::LOGICAL_PROJECTION) && children.size() != 1)) {
 		throw InvalidInputException("Native unique-set child arity mismatch");
 	}
-	RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS);
 	for (idx_t i = 0; i < children.size(); i++) {
-		column_binding_set_t bindings;
-		for (auto &binding : op.children[i]->GetColumnBindings()) {
-			bindings.insert(binding);
-		}
+		column_binding_set_t bindings(child_bindings[i].begin(), child_bindings[i].end());
 		for (auto &key : children[i]) {
 			for (auto &binding : key) {
 				if (!bindings.count(binding)) {
@@ -422,9 +430,35 @@ RelationProperties::GetOperatorUniqueSets(LogicalOperator &op, const vector<vect
 				}
 			}
 		}
-		properties.unique_sets.emplace(*op.children[i], children[i]);
 	}
-	return properties.GetUniqueSets(op);
+	if (forwards) {
+		column_binding_set_t outputs(output_bindings.begin(), output_bindings.end());
+		vector<column_binding_set_t> result;
+		for (auto &key : children[0]) {
+			if (std::all_of(key.begin(), key.end(),
+			                [&](const ColumnBinding &binding) { return outputs.count(binding); })) {
+				result.push_back(key);
+			}
+		}
+		return result;
+	}
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_GET: {
+		auto &get = op.Cast<LogicalGet>();
+		if (!children.empty() || !get.function.get_table_entry) {
+			return {};
+		}
+		// Keep callback state independent of the frozen scan.
+		auto bind_data = get.bind_data ? get.bind_data->Copy() : nullptr;
+		return ComputeScanUniqueSets(get, output_bindings, get.function.get_table_entry(bind_data.get()));
+	}
+	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+		return ComputeAggregateUniqueSets(op.Cast<LogicalAggregate>());
+	case LogicalOperatorType::LOGICAL_PROJECTION:
+		return ComputeProjectionUniqueSets(op.Cast<LogicalProjection>(), children[0]);
+	default:
+		return {};
+	}
 }
 
 } // namespace duckdb
