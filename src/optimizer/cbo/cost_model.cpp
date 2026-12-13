@@ -616,6 +616,9 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			memory = AddCost(memory, bounded_bytes);
 		} else {
 			memory_rows_unknown = true;
+			if (!lower_bound) {
+				memory = AddCost(memory, write_bytes);
+			}
 		}
 		variable_memory = variable_memory || input.inputs[0].has_variable_width;
 		break;
