@@ -2880,6 +2880,99 @@ TEST_CASE("CBO can price and build an explicitly materialized CTE under known-me
 	CHECK(fixed.working_table->Count() == 3);
 }
 
+TEST_CASE("CBO considers both native CTE execution policies with an ordinary memory request",
+          "[cbo][cbo_plan_selection][cbo_cte_fixed_policy]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cs_cte_strategies(k INTEGER); "
+	                          "INSERT INTO cs_cte_strategies VALUES (1), (2), (3)"));
+	const string sql = "WITH q AS MATERIALIZED (SELECT k FROM cs_cte_strategies) SELECT sum(k) FROM q";
+	auto adaptive_statement = con.Prepare(sql);
+	auto materialized_statement = con.Prepare(sql);
+	REQUIRE_FALSE(adaptive_statement->HasError());
+	REQUIRE_FALSE(materialized_statement->HasError());
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, 200000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEngine engine(memo, statistics, budget, provider, false);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(result.best);
+	shared_ptr<const CostContext> adaptive;
+	shared_ptr<const CostContext> materialized;
+	for (const auto &candidate : engine.GetOptimizationContext(result.best->context).cost_contexts) {
+		if (!candidate->IsExecutable() || !candidate->cost.feasible ||
+		    candidate->input.operation != CostOperation::CTE) {
+			continue;
+		}
+		auto &mode = candidate->input.cte_policy == CTEExecutionPolicy::ADAPTIVE ? adaptive : materialized;
+		mode = candidate;
+	}
+	REQUIRE(adaptive);
+	REQUIRE(materialized);
+	CHECK(adaptive->physical_expression != materialized->physical_expression);
+	CHECK(adaptive->children[1]->context != materialized->children[1]->context);
+	CHECK(adaptive->cost.deferred_memory);
+	CHECK_FALSE(materialized->cost.deferred_memory);
+	REQUIRE(materialized->input.cte_materialization_rows.IsValid());
+	REQUIRE(materialized->input.cte_materialization_rows.GetIndex() == 3);
+	auto estimated_input = materialized->input;
+	estimated_input.cte_materialization_rows = optional_idx();
+	const auto &resources = materialized->key.environment.resources;
+	const auto estimated = NativeCostModel().Estimate(
+	    estimated_input, resources, {materialized->children[0]->cost, materialized->children[1]->cost});
+	REQUIRE(estimated.feasible);
+	CHECK(estimated.memory_is_estimate);
+	CHECK(estimated.GetRequiredPeakMemory() == materialized->cost.GetRequiredPeakMemory());
+	vector<optional_ptr<PhysicalCTE>> fixed_roots;
+	for (const auto &candidate : {adaptive, materialized}) {
+		auto parameters = provider.GetRecipe(candidate->implementation).cte_parameters;
+		REQUIRE(parameters);
+		CHECK(parameters->execution_policy == candidate->input.cte_policy);
+		auto selected = NativePlanSelection::Extract(memo, root, *candidate, provider, budget, *planner.binder);
+		auto fixed = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+		REQUIRE(fixed->Root().type == PhysicalOperatorType::CTE);
+		auto &cte = fixed->Root().Cast<PhysicalCTE>();
+		CHECK(bool(cte.exchange) == (candidate == adaptive));
+		fixed_roots.emplace_back(cte);
+		auto &prepared = candidate == adaptive ? *adaptive_statement : *materialized_statement;
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared.GetName()));
+		owner.physical_plan = std::move(fixed);
+		owner.names = planner.names;
+		owner.types = planner.types;
+		owner.properties = planner.properties;
+	}
+	con.Commit();
+	idx_t collections = 0;
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		REQUIRE(collections < fixed_roots.size());
+		REQUIRE(&data.physical_plan->Root() == fixed_roots[collections++].get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (auto prepared :
+	     {reference<PreparedStatement>(*adaptive_statement), reference<PreparedStatement>(*materialized_statement)}) {
+		auto returned = prepared.get().Execute();
+		REQUIRE_NO_FAIL(*returned);
+		CHECK(CHECK_COLUMN(returned, 0, {Value::HUGEINT(6)}));
+	}
+	config.get_result_collector = nullptr;
+	CHECK(collections == 2);
+	auto &fixed_materialized = *fixed_roots[1];
+	CHECK(fixed_materialized.GetExecutionMode() == CTEExecutionMode::MATERIALIZED);
+	REQUIRE(fixed_materialized.working_table);
+	CHECK(fixed_materialized.working_table->Count() == 3);
+}
+
 TEST_CASE("CBO aggregate work follows shared native argument projections",
           "[cbo][cbo_plan_selection][cbo_aggregate_projection_work]") {
 	const auto shape = GENERATE(0, 1, 2);
