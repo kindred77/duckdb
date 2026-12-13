@@ -297,5 +297,14 @@
     "no capacity limit reached; not TB or over-RAM acceptance",
     "four timing samples in one process; no reliable tail SLA",
     "whole-run sampled memory includes setup/oracle/both backends"
-  ]
+  ],
+  "integration": {
+    "head": "4f4486c435c26aadd3d11aa2b3167cf1b8a920fd",
+    "build": "storage_tuning_capacity_merge_build_20261214a",
+    "run": "capacity_merge_green_01",
+    "passed": 13,
+    "skipped": 0,
+    "frozen_unchanged": true,
+    "artifact_manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\capacity_merged_modules_20261214a\\manifest.json"
+  }
 }
