@@ -1584,16 +1584,23 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		result.source = known_rows ? StatisticsSource::NATIVE_ESTIMATE : StatisticsSource::UNKNOWN;
 	} else if (node->type == LogicalOperatorType::LOGICAL_GET) {
 		auto &get = node->Cast<LogicalGet>();
+		NodeStatistics source_stats(1);
 		if (get.function.cardinality && get.bind_data) {
 			budget.RecordMandatoryWork();
 			auto source = get.function.cardinality(context, get.bind_data.get());
-			if (source && source->has_estimated_cardinality) {
-				result.rows = source->estimated_cardinality;
+			if (source) {
+				if (source->has_estimated_cardinality) {
+					source_stats.estimated_cardinality = source->estimated_cardinality;
+					result.rows = source->estimated_cardinality;
+				}
+				if (source->has_max_cardinality) {
+					source_stats.has_max_cardinality = true;
+					source_stats.max_cardinality = source->max_cardinality;
+				}
 			}
 		}
 		known_rows = result.rows.IsValid();
-		relation = RelationStatisticsHelper::ExtractGetStats(get, context, known_rows ? result.rows.GetIndex() : 1,
-		                                                     partition_rows);
+		relation = RelationStatisticsHelper::ExtractGetStats(get, context, source_stats, partition_rows);
 		result.source = known_rows ? StatisticsSource::NATIVE_SOURCE : StatisticsSource::UNKNOWN;
 	} else if (node->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 		group_metadata = DeriveAggregateGroupMetadata(context, node->Cast<LogicalAggregate>(), children[0], budget);

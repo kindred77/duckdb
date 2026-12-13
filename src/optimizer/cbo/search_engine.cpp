@@ -225,7 +225,7 @@ bool CTEStatisticsInput::operator==(const CTEStatisticsInput &other) const {
 }
 
 bool CTEPlanInput::operator==(const CTEPlanInput &other) const {
-	return cte == other.cte && producer == other.producer;
+	return cte == other.cte && producer == other.producer && execution_policy == other.execution_policy;
 }
 
 bool OptimizationInputs::operator==(const OptimizationInputs &other) const {
@@ -294,6 +294,9 @@ hash_t HashContextKey(const OptimizationContextKey &key) {
 	for (auto &input : key.inputs.cte_plans) {
 		hash = MixContextHash(hash, Hash(input.cte.index));
 		hash = MixContextHash(hash, input.producer ? Hash(input.producer->id.index) : 0);
+		if (input.execution_policy != CTEExecutionPolicy::ADAPTIVE) {
+			hash = MixContextHash(hash, Hash(static_cast<uint8_t>(input.execution_policy)));
+		}
 	}
 	for (auto &column : key.required.columns) {
 		hash = MixContextHash(MixContextHash(hash, Hash(column.slot)), column.type.Hash());

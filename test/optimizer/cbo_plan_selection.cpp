@@ -2819,3 +2819,61 @@ TEST_CASE("CBO fixed CTE modes recover after an external interrupt during a wait
 	CHECK(buffers.GetUsedMemory() == baseline);
 }
 #endif
+
+TEST_CASE("CBO can price and build an explicitly materialized CTE under known-memory admission",
+          "[cbo][cbo_plan_selection][cbo_cte_fixed_policy]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cs_cte_fixed(k INTEGER); "
+	                          "INSERT INTO cs_cte_fixed VALUES (1), (2), (3)"));
+	const string sql = "WITH q AS MATERIALIZED (SELECT k FROM cs_cte_fixed) SELECT k FROM q";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	Memo memo;
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, 200000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEngine engine(memo, statistics, budget, provider);
+	SearchEnvironment environment;
+	environment.resources.require_known_memory = true;
+	environment.resources.memory_limit_bytes = 1024 * 1024;
+	const auto result = engine.Optimize(root, required, environment);
+	REQUIRE(result.best);
+	REQUIRE(result.best->input.operation == CostOperation::CTE);
+	CHECK(result.best->input.cte_policy == CTEExecutionPolicy::MATERIALIZE);
+	REQUIRE(result.best->input.cte_materialization_rows.IsValid());
+	CHECK(result.best->input.cte_materialization_rows.GetIndex() == 3);
+	REQUIRE(result.best->properties.native_source_batch_index);
+	CHECK(*result.best->properties.native_source_batch_index);
+	CHECK_FALSE(result.best->cost.deferred_memory);
+	CHECK_FALSE(result.best->cost.memory_check_deferred);
+	CHECK(result.best->cost.GetRequiredPeakMemory() >= 3 * sizeof(int32_t));
+	auto constrained = environment;
+	constrained.resources.memory_limit_bytes = 3 * sizeof(int32_t) - 1;
+	CHECK_FALSE(engine.Optimize(root, required, constrained).best);
+	auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+	owner.names = planner.names;
+	owner.types = planner.types;
+	owner.properties = planner.properties;
+	REQUIRE(owner.physical_plan->Root().type == PhysicalOperatorType::CTE);
+	auto &fixed = owner.physical_plan->Root().Cast<PhysicalCTE>();
+	CHECK(fixed.AllSourcesSupportBatchIndex());
+	CHECK_FALSE(fixed.exchange);
+	con.Commit();
+	auto returned = prepared->Execute();
+	REQUIRE_NO_FAIL(*returned);
+	REQUIRE(returned->Collection().Count() == 3);
+	CHECK(fixed.GetExecutionMode() == CTEExecutionMode::MATERIALIZED);
+	REQUIRE(fixed.working_table);
+	CHECK(fixed.working_table->Count() == 3);
+}

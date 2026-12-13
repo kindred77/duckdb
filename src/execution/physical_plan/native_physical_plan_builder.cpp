@@ -24,16 +24,16 @@
 
 namespace duckdb {
 
-shared_ptr<const NativeCTEParameters> NativeCTEParameters::Freeze(ClientContext &context,
-                                                                  vector<LogicalType> producer_types,
-                                                                  CTEMaterialize materialize,
-                                                                  optional<OrderPreservationType> producer_source_order,
-                                                                  optional<bool> producer_batch_index) {
+shared_ptr<const NativeCTEParameters>
+NativeCTEParameters::Freeze(ClientContext &context, vector<LogicalType> producer_types, CTEMaterialize materialize,
+                            optional<OrderPreservationType> producer_source_order, optional<bool> producer_batch_index,
+                            CTEExecutionPolicy execution_policy) {
 	auto parameters = make_shared_ptr<NativeCTEParameters>();
 	parameters->threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
 	parameters->preserve_insertion_order = Settings::Get<PreserveInsertionOrderSetting>(context);
 	parameters->producer_types = std::move(producer_types);
 	parameters->materialize = materialize;
+	parameters->execution_policy = execution_policy;
 	parameters->producer_source_order = producer_source_order;
 	parameters->producer_batch_index = producer_batch_index;
 	return parameters;

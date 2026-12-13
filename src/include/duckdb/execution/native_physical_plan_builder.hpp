@@ -9,6 +9,7 @@
 
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/enums/cte_materialize.hpp"
+#include "duckdb/common/enums/cte_execution_policy.hpp"
 #include "duckdb/common/enums/order_preservation_type.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/planner/logical_operator.hpp"
@@ -28,19 +29,21 @@ class TableScanPlan;
 class NativeTableInOutInputPlan;
 class LogicalMaterializedCTE;
 
-//! Constructor assumptions; the complete native pipeline graph still selects the fanout mode.
+//! Frozen CTE execution policy and constructor assumptions.
 struct NativeCTEParameters {
 	idx_t threads;
 	bool preserve_insertion_order;
 	vector<LogicalType> producer_types;
 	CTEMaterialize materialize;
+	CTEExecutionPolicy execution_policy;
 	optional<OrderPreservationType> producer_source_order;
 	optional<bool> producer_batch_index;
 
-	static shared_ptr<const NativeCTEParameters> Freeze(ClientContext &context, vector<LogicalType> producer_types,
-	                                                    CTEMaterialize materialize,
-	                                                    optional<OrderPreservationType> producer_source_order = nullopt,
-	                                                    optional<bool> producer_batch_index = nullopt);
+	static shared_ptr<const NativeCTEParameters>
+	Freeze(ClientContext &context, vector<LogicalType> producer_types, CTEMaterialize materialize,
+	       optional<OrderPreservationType> producer_source_order = nullopt,
+	       optional<bool> producer_batch_index = nullopt,
+	       CTEExecutionPolicy execution_policy = CTEExecutionPolicy::ADAPTIVE);
 	void Validate(ClientContext &context, const LogicalMaterializedCTE &op) const;
 	void ValidateProducer(PhysicalOperator &producer) const;
 };

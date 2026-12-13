@@ -2,6 +2,7 @@
 #include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
 #include "duckdb/execution/operator/set/physical_cte.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/native_physical_plan_builder.hpp"
 #include "duckdb/parallel/pipeline_broadcast_exchange.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 
@@ -11,7 +12,10 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalMaterializedCTE &op) 
 	D_ASSERT(op.children.size() == 2);
 
 	auto cte_body_has_side_effects = GetLogicalProperties(*op.children[0]).has_side_effects;
-	auto use_exchange = planning_recursive_cte_depth == 0 && !GetLogicalProperties(op).has_recursive_cte;
+	const auto policy =
+	    selected_builder ? selected_builder->cte_parameters.at(op)->execution_policy : CTEExecutionPolicy::ADAPTIVE;
+	auto use_exchange = policy == CTEExecutionPolicy::ADAPTIVE && planning_recursive_cte_depth == 0 &&
+	                    !GetLogicalProperties(op).has_recursive_cte;
 
 	// Create the working_table that the PhysicalCTE will use for evaluation.
 	auto working_table = make_shared_ptr<ColumnDataCollection>(context, op.children[0]->types);
