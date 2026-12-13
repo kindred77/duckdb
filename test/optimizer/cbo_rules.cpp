@@ -3589,6 +3589,55 @@ TEST_CASE("CBO statistics histories borrow query dependency proofs after unrelat
 	con.Rollback();
 }
 
+TEST_CASE("CBO statistics dependency collection reuses the structural binding walk",
+          "[cbo][cbo_rules][cbo_application_dependencies][cbo_binding_statistics_walk]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(RuleConstant(1, 42), RuleConstant(2, 17)));
+	auto head = memo.GetRepresentativeExpressionId(root);
+	const auto &children = memo.GetChildGroups(head);
+	auto left_expression = memo.GetRepresentativeExpressionId(children[0]);
+	const vector<GroupId> groups {root, children[1], children[0], memo.GetChildGroups(left_expression)[0]};
+	vector<idx_t> work;
+	for (auto dependency : {NativeRuleDependency::BINDING_LAYOUTS, NativeRuleDependency::BINDING_STATISTICS}) {
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		for (auto group : groups) {
+			REQUIRE(statistics.GetDependencies(group));
+		}
+		const auto start = budget.GetConsumedWork(SearchWork::CONTEXT);
+		idx_t calls = 0;
+		NativeRuleDefinition rule;
+		rule.name = "observe_statistics_binding_work";
+		rule.dependency = dependency;
+		rule.pattern = MemoPattern::CreateOperatorPattern(
+		    LogicalOperatorType::LOGICAL_CROSS_PRODUCT,
+		    {MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+		                                        {MemoPattern::CreateGroupPattern()}),
+		     MemoPattern::CreateGroupPattern()});
+		rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
+			calls++;
+			work.push_back(budget.GetConsumedWork(SearchWork::CONTEXT) - start);
+			return false;
+		};
+		rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+		};
+		NativeRuleRegistry registry;
+		auto id = registry.RegisterRule(std::move(rule));
+		NativeRuleSearch search(optimizer, memo, budget, registry, nullopt, statistics);
+		REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+		REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+		CHECK(calls == 1);
+	}
+	REQUIRE(work.size() == 2);
+	CHECK(work[1] == work[0] + groups.size());
+	con.Rollback();
+}
+
 TEST_CASE("CBO statistics dependency proofs keep query scope and exact logical reads",
           "[cbo][cbo_rules][cbo_statistics_dependency_handles]") {
 	DuckDB db(nullptr);
