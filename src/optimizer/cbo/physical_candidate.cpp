@@ -715,35 +715,6 @@ struct NativePhysicalCandidateProvider::State {
 		return id;
 	}
 
-	bool InspectExpressions(const LogicalOperator &op, NativeCandidateWork &work, idx_t &count,
-	                        bool &can_push_order) const {
-		bool supported = true;
-		vector<pair<reference<const Expression>, idx_t>> pending;
-		LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *root) {
-			work.Step();
-			can_push_order = can_push_order && !(*root)->IsVolatile() && !(*root)->CanThrow();
-			pending.emplace_back(**root, 0);
-		});
-		while (!pending.empty()) {
-			work.Step();
-			auto entry = pending.back();
-			pending.pop_back();
-			if (entry.second >= 1000 || ++count > 100000) {
-				throw InvalidInputException("Native physical candidate expression limit exceeded");
-			}
-			auto &expression = entry.first.get();
-			if ((expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
-			     expression.Cast<BoundColumnRefExpression>().Depth()) ||
-			    expression.GetExpressionClass() == ExpressionClass::BOUND_REF ||
-			    expression.GetExpressionClass() == ExpressionClass::BOUND_SUBQUERY) {
-				supported = false;
-			}
-			ExpressionIterator::EnumerateChildren(
-			    expression, [&](const Expression &child) { pending.emplace_back(child, entry.second + 1); });
-		}
-		return supported;
-	}
-
 	optional_idx InputSlot(const column_binding_map_t<idx_t> &inputs, const Expression &key,
 	                       NativeCandidateWork &work) const {
 		work.Step();
@@ -1416,9 +1387,8 @@ struct NativePhysicalCandidateProvider::State {
 				work.budget.CheckInterrupt();
 			}
 		}
-		idx_t prepared_expressions = 0;
-		bool can_push = true;
-		if (!InspectExpressions(aggregate, work, prepared_expressions, can_push) ||
+		const auto scalar = NativeScalarProperties::Derive(aggregate, [&]() { work.Step(); });
+		if (!scalar.supported_bindings ||
 		    !NativePhysicalPlanBuilder::IsSupported(aggregate, implementation,
 		                                            memo.GetChildGroups(expression).size()) ||
 		    (partitioned && !PhysicalPlanGenerator::CanUsePartitionedAggregate(aggregate))) {
@@ -1426,8 +1396,8 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		const auto reused = ReusedAggregateExpressionWork(aggregate, !ungrouped, work);
 		const auto state_expressions = aggregate.expressions.size();
-		D_ASSERT(reused + state_expressions <= prepared_expressions);
-		const auto scalar_expressions = prepared_expressions - reused - state_expressions;
+		D_ASSERT(reused + state_expressions <= scalar.node_count);
+		const auto scalar_expressions = scalar.node_count - reused - state_expressions;
 		cost.extra_cpu_work =
 		    MinValue(std::numeric_limits<double>::max(), double(scalar_expressions) * cost.inputs[0].local_rows);
 		const bool perfect = implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE;
@@ -1803,13 +1773,12 @@ struct NativePhysicalCandidateProvider::State {
 			                         ? MinValue(rows, std::ceil(rows_to_limit / double(STANDARD_VECTOR_SIZE)) *
 			                                              STANDARD_VECTOR_SIZE * double(native_threads))
 			                         : 0;
-			idx_t expressions = 0;
-			bool can_push = true;
-			if (!InspectExpressions(aggregate, work, expressions, can_push)) {
+			const auto scalar = NativeScalarProperties::Derive(aggregate, [&]() { work.Step(); });
+			if (!scalar.supported_bindings) {
 				return nullopt;
 			}
 			cost.extra_cpu_work =
-			    NativeCandidateAdd(0, double(expressions + aggregate.groups.size()) * cost.consumed_rows);
+			    NativeCandidateAdd(0, double(scalar.node_count + aggregate.groups.size()) * cost.consumed_rows);
 			cost.groups = cost.output.local_rows;
 			vector<LogicalType> types;
 			double vectors = 0;
@@ -2260,7 +2229,8 @@ struct NativePhysicalCandidateProvider::State {
 		if (depth >= 1000 || ++nodes > 100000) {
 			throw InvalidInputException("Native CTE requirement graph exceeds its limit");
 		}
-		auto &op = memo.GetOperatorSnapshot(plan.expression).GetOperator();
+		const auto &snapshot = memo.GetOperatorSnapshot(plan.expression);
+		const auto &op = snapshot.GetOperator();
 		if (op.HasLocalSideEffects() || (op.type == LogicalOperatorType::LOGICAL_GET &&
 		                                 op.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE)) {
 			return false;
@@ -2272,9 +2242,8 @@ struct NativePhysicalCandidateProvider::State {
 		     op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY)) {
 			return false;
 		}
-		idx_t expressions = 0;
-		bool consistent = true;
-		if (!InspectExpressions(op, work, expressions, consistent) || !consistent) {
+		const auto &scalar = snapshot.GetScalarProperties([&]() { work.Step(); });
+		if (!scalar.supported_bindings || !scalar.can_push_order) {
 			return false;
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
@@ -2927,9 +2896,10 @@ struct NativePhysicalCandidateProvider::State {
 		const auto &snapshot = memo.GetOperatorSnapshot(expression);
 		const auto &op = snapshot.GetOperator();
 		const auto &children = memo.GetChildGroups(expression);
-		idx_t expression_count = 0;
-		bool can_push_order = true;
-		if (!InspectExpressions(op, work, expression_count, can_push_order) ||
+		const auto &scalar = snapshot.GetScalarProperties([&]() { work.Step(); });
+		auto expression_count = scalar.node_count;
+		const auto can_push_order = scalar.can_push_order;
+		if (!scalar.supported_bindings ||
 		    !NativePhysicalPlanBuilder::IsSupported(op, implementation, children.size())) {
 			return nullopt;
 		}

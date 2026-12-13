@@ -507,6 +507,58 @@ const vector<vector<LogicalType>> &NativeOperatorSnapshot::GetChildOutputTypes()
 	return child_types;
 }
 
+NativeScalarProperties NativeScalarProperties::Derive(const LogicalOperator &op,
+                                                      const std::function<void()> &checkpoint,
+                                                      optional_ptr<vector<ColumnBinding>> used_columns) {
+	NativeScalarProperties result;
+	vector<pair<reference<const Expression>, idx_t>> pending;
+	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *root) {
+		checkpoint();
+		result.can_push_order = result.can_push_order && !(*root)->IsVolatile() && !(*root)->CanThrow();
+		pending.emplace_back(**root, 0);
+	});
+	while (!pending.empty()) {
+		checkpoint();
+		auto entry = pending.back();
+		pending.pop_back();
+		if (entry.second >= 1000 || ++result.node_count > 100000) {
+			throw InvalidInputException("Native physical candidate expression limit exceeded");
+		}
+		const auto &expression = entry.first.get();
+		switch (expression.GetExpressionClass()) {
+		case ExpressionClass::BOUND_COLUMN_REF: {
+			const auto &column = expression.Cast<BoundColumnRefExpression>();
+			if (column.Depth()) {
+				result.supported_bindings = false;
+			} else if (used_columns) {
+				used_columns->push_back(column.Binding());
+			}
+			break;
+		}
+		case ExpressionClass::BOUND_REF:
+		case ExpressionClass::BOUND_SUBQUERY:
+			result.supported_bindings = false;
+			break;
+		default:
+			break;
+		}
+		ExpressionIterator::EnumerateChildren(
+		    expression, [&](const Expression &child) { pending.emplace_back(child, entry.second + 1); });
+	}
+	return result;
+}
+
+const NativeScalarProperties &
+NativeOperatorSnapshot::GetScalarProperties(const std::function<void()> &checkpoint) const {
+	if (!scalar_properties) {
+		vector<ColumnBinding> columns;
+		auto properties = NativeScalarProperties::Derive(GetOperator(), checkpoint, columns);
+		used_columns = std::move(columns);
+		scalar_properties = properties;
+	}
+	return *scalar_properties;
+}
+
 shared_ptr<const NativeChildStatisticsColumns>
 NativeOperatorSnapshot::GetChildStatisticsColumns(const std::function<void()> &checkpoint) const {
 	if (statistics_columns) {
@@ -522,24 +574,15 @@ NativeOperatorSnapshot::GetChildStatisticsColumns(const std::function<void()> &c
 			columns[child_bindings[child][slot]].push_back({child, {slot, child_types[child][slot]}});
 		}
 	}
-	vector<reference<const Expression>> pending;
-	LogicalOperatorVisitor::EnumerateExpressions(
-	    GetOperator(), [&](const unique_ptr<Expression> *root) { pending.emplace_back(**root); });
-	while (!pending.empty()) {
+	GetScalarProperties(checkpoint);
+	for (auto &binding : used_columns) {
 		checkpoint();
-		const auto &expression = pending.back().get();
-		pending.pop_back();
-		if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-			const auto &ref = expression.Cast<BoundColumnRefExpression>();
-			auto found = columns.find(ref.Binding());
-			if (!ref.Depth() && found != columns.end()) {
-				for (auto &dependency : found->second) {
-					result->local[dependency.first].push_back(dependency.second);
-				}
+		auto found = columns.find(binding);
+		if (found != columns.end()) {
+			for (auto &dependency : found->second) {
+				result->local[dependency.first].push_back(dependency.second);
 			}
 		}
-		ExpressionIterator::EnumerateChildren(expression,
-		                                      [&](const Expression &child) { pending.emplace_back(child); });
 	}
 	const bool positional = node->type == LogicalOperatorType::LOGICAL_UNION ||
 	                        node->type == LogicalOperatorType::LOGICAL_EXCEPT ||

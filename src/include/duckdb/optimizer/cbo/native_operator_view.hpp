@@ -24,6 +24,15 @@ struct NativeChildStatisticsColumns {
 	vector<vector<Input>> forwarded;
 };
 
+struct NativeScalarProperties {
+	idx_t node_count = 0;
+	bool supported_bindings = true;
+	bool can_push_order = true;
+
+	static NativeScalarProperties Derive(const LogicalOperator &op, const std::function<void()> &checkpoint,
+	                                     optional_ptr<vector<ColumnBinding>> used_columns = nullptr);
+};
+
 class NativeOperatorSnapshot {
 public:
 	NativeOperatorSnapshot() = default;
@@ -43,6 +52,7 @@ public:
 	const vector<ColumnBinding> &GetOutputBindings() const;
 	const vector<vector<ColumnBinding>> &GetChildOutputBindings() const;
 	const vector<vector<LogicalType>> &GetChildOutputTypes() const;
+	const NativeScalarProperties &GetScalarProperties(const std::function<void()> &checkpoint) const;
 	shared_ptr<const NativeChildStatisticsColumns>
 	GetChildStatisticsColumns(const std::function<void()> &checkpoint) const;
 	bool RequiresSeparateEvaluation() const;
@@ -52,6 +62,8 @@ private:
 	vector<ColumnBinding> bindings;
 	vector<vector<ColumnBinding>> child_bindings;
 	vector<vector<LogicalType>> child_types;
+	mutable optional<NativeScalarProperties> scalar_properties;
+	mutable vector<ColumnBinding> used_columns;
 	mutable shared_ptr<const NativeChildStatisticsColumns> statistics_columns;
 };
 
