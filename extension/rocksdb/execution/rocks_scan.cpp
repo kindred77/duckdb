@@ -767,6 +767,9 @@ void AccumulateMetrics(ScanReadMetrics &target, const ScanReadMetrics &source) n
 	target.delta_bytes += source.delta_bytes;
 	target.base_pages_decoded += source.base_pages_decoded;
 	target.base_rows_decoded += source.base_rows_decoded;
+	target.base_directory_validations += source.base_directory_validations;
+	target.base_directory_entries_examined += source.base_directory_entries_examined;
+	target.base_directory_validation_ns += source.base_directory_validation_ns;
 	target.delta_pages_decoded += source.delta_pages_decoded;
 	target.delta_rows_decoded += source.delta_rows_decoded;
 	target.group_synopsis_checks += source.group_synopsis_checks;
@@ -813,6 +816,9 @@ OperatorMetrics::CounterSnapshot CursorCounters(const ScanReadMetrics &metrics) 
 	counters["rocks_scan.total.delta_bytes"] = metrics.delta_bytes;
 	counters["rocks_scan.total.base_pages_decoded"] = metrics.base_pages_decoded;
 	counters["rocks_scan.total.base_rows_decoded"] = metrics.base_rows_decoded;
+	counters["rocks_scan.total.base_directory_validations"] = metrics.base_directory_validations;
+	counters["rocks_scan.total.base_directory_entries_examined"] = metrics.base_directory_entries_examined;
+	counters["rocks_scan.total.base_directory_validation_ns"] = metrics.base_directory_validation_ns;
 	counters["rocks_scan.total.delta_pages_decoded"] = metrics.delta_pages_decoded;
 	counters["rocks_scan.total.delta_rows_decoded"] = metrics.delta_rows_decoded;
 	counters["rocks_scan.total.groups_considered"] = metrics.groups_considered;

@@ -48,6 +48,10 @@ struct ScanReadMetrics {
 	std::uint64_t delta_pages_decoded {0};
 	std::uint64_t delta_rows_decoded {0};
 	std::uint64_t group_synopsis_checks {0}; // logical Group probes, not columns
+	// Original logical directory validation attempts, including failed/partial work.
+	std::uint64_t base_directory_validations {0};
+	std::uint64_t base_directory_entries_examined {0};
+	std::uint64_t base_directory_validation_ns {0};
 	std::uint64_t page_synopsis_checks {0};
 	std::uint64_t synopsis_gets {0};  // independent meta values, including errors
 	std::uint64_t synopsis_bytes {0}; // successful logical value bytes

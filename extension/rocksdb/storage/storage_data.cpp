@@ -391,7 +391,22 @@ void CheckBaseCoverage(const StorageRowGroupInfo &group, const StorageTableDefin
 
 void CheckBasePageDirectory(const StorageBaseReader &reader, const StorageRowGroupInfo &group,
                             const StorageTableDefinition &schema, const BaseEntry &entry, uint32_t column,
-                            std::span<const BaseEntry> committed, std::span<const BaseEntry> private_bases = {}) {
+                            std::span<const BaseEntry> committed, std::span<const BaseEntry> private_bases = {},
+                            optional_ptr<ScanReadMetrics> metrics = nullptr) {
+	struct ValidationSample {
+		optional_ptr<ScanReadMetrics> metrics;
+		std::chrono::steady_clock::time_point started;
+		~ValidationSample() {
+			if (metrics) {
+				metrics->base_directory_validation_ns +=
+				    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started)
+				        .count();
+			}
+		}
+	} sample {metrics, metrics ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point {}};
+	if (metrics) {
+		++metrics->base_directory_validations;
+	}
 	const auto physical = std::find_if(schema.columns.begin(), schema.columns.end(),
 	                                   [&](const StorageColumn &spec) { return spec.column_id == column; });
 	Require(physical != schema.columns.end(), "Unknown Base column in original page directory");
@@ -401,6 +416,9 @@ void CheckBasePageDirectory(const StorageBaseReader &reader, const StorageRowGro
 	const auto end = Add(entry.scope.first_row, entry.scope.row_count, UINT64_MAX - 1);
 	idx_t next = entry.scope.first_row;
 	for (; cursor != group.pages.end() && cursor->first_row_ordinal < end; ++cursor) {
+		if (metrics) {
+			++metrics->base_directory_entries_examined;
+		}
 		if (cursor->column_id != 0) {
 			continue;
 		}
@@ -1448,11 +1466,12 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			if (validate) {
 				for (auto column : projected_columns) {
 					CheckBasePageDirectory(reader, row_group, table.definition, entry, ids[column], committed_bases,
-					                       private_bases);
+					                       private_bases, scan_metrics);
 				}
 				if (primary_only) {
 					CheckBasePageDirectory(reader, row_group, table.definition, entry,
-					                       table.definition.primary_key_column, committed_bases, private_bases);
+					                       table.definition.primary_key_column, committed_bases, private_bases,
+					                       scan_metrics);
 				}
 			}
 			DataChunk chunk;

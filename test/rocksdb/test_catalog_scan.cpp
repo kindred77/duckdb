@@ -1629,6 +1629,10 @@ TEST_CASE("Rocks SQL profiling reports original cumulative source work after EOF
 			REQUIRE(RocksCounter(info, "rocks_scan.total.candidate_rows") == 6000);
 			REQUIRE(RocksCounter(info, "rocks_scan.total.returned_rows") == 6000);
 			REQUIRE(RocksCounter(info, "rocks_scan.total.base_rows_decoded") == 12000);
+			const auto directory_validations = RocksCounter(info, "rocks_scan.total.base_directory_validations");
+			REQUIRE(directory_validations > 0);
+			REQUIRE(RocksCounter(info, "rocks_scan.total.base_directory_entries_examined") >= directory_validations);
+			REQUIRE(RocksCounter(info, "rocks_scan.total.base_directory_validation_ns") > 0);
 			REQUIRE(RocksCounter(info, "rocks_scan.native.output_rows") == 6000);
 			REQUIRE(RocksCounter(info, "rocks_scan.native.scan_rows_copied") == 0);
 			REQUIRE(info.find("rocks_scan.early.base_gets") == info.end());
@@ -5321,7 +5325,8 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		                    FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
 		string header = "phase,path,query,sample,duration_us,rows,base_bytes,delta_bytes,base_pages,delta_pages,"
 		                "live_file_bytes,retired_file_bytes,write_attempts,base_file_opens,base_file_reads,base_file_"
-		                "read_bytes,base_file_read_ns\n";
+		                "read_bytes,base_file_read_ns,base_directory_validations,base_directory_entries_examined,"
+		                "base_directory_validation_ns\n";
 		fs.Write(*proof, header.data(), header.size(), 0);
 		if (tuning) {
 			plans = fs.OpenFile(proof_path + ".pipeline.plans.txt",
@@ -5346,6 +5351,10 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			                   observed && path.find("work") != string::npos ? observed->reads : uint64_t(0),
 			                   observed && path.find("work") != string::npos ? observed->read_bytes : uint64_t(0),
 			                   observed && path.find("work") != string::npos ? observed->read_ns : uint64_t(0)}) {
+				line += "," + std::to_string(value);
+			}
+			for (auto value : {metrics.base_directory_validations, metrics.base_directory_entries_examined,
+			                   metrics.base_directory_validation_ns}) {
 				line += "," + std::to_string(value);
 			}
 			line += "\n";
@@ -5483,6 +5492,11 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 				metrics.delta_bytes = RocksCounter(info, "rocks_scan.total.delta_bytes");
 				metrics.base_pages_decoded = RocksCounter(info, "rocks_scan.total.base_pages_decoded");
 				metrics.delta_pages_decoded = RocksCounter(info, "rocks_scan.total.delta_pages_decoded");
+				metrics.base_directory_validations = RocksCounter(info, "rocks_scan.total.base_directory_validations");
+				metrics.base_directory_entries_examined =
+				    RocksCounter(info, "rocks_scan.total.base_directory_entries_examined");
+				metrics.base_directory_validation_ns =
+				    RocksCounter(info, "rocks_scan.total.base_directory_validation_ns");
 				validate_equal(result->Collection(), expected->Collection());
 				report(phase, "rocks_work", query, 0, 0, result->RowCount(), metrics);
 				Execute(writer, "PRAGMA disable_profiling");
@@ -5513,6 +5527,12 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 					metrics.delta_bytes = RocksCounter(info, "rocks_scan.total.delta_bytes");
 					metrics.base_pages_decoded = RocksCounter(info, "rocks_scan.total.base_pages_decoded");
 					metrics.delta_pages_decoded = RocksCounter(info, "rocks_scan.total.delta_pages_decoded");
+					metrics.base_directory_validations =
+					    RocksCounter(info, "rocks_scan.total.base_directory_validations");
+					metrics.base_directory_entries_examined =
+					    RocksCounter(info, "rocks_scan.total.base_directory_entries_examined");
+					metrics.base_directory_validation_ns =
+					    RocksCounter(info, "rocks_scan.total.base_directory_validation_ns");
 				}
 				validate_equal(result->Collection(), expected->Collection());
 				report(phase,
