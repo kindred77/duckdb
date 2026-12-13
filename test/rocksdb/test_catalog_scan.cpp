@@ -5622,12 +5622,16 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	REQUIRE((!io_diagnostic || tuning));
 	const bool narrow_projection = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_NARROW_PROJECTION").empty();
 	REQUIRE((!narrow_projection || (tuning && !operations_only && !io_diagnostic)));
+	const bool default_threads = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_DEFAULT_THREADS").empty();
+	REQUIRE((!default_threads || narrow_projection));
 	optional_ptr<test_support::BaseWorkFileSystem> observed;
 	const auto native_path = tuning ? TestCreatePath("pipeline-native.duckdb") : string();
 	DBConfig config;
 	config.SetOptionByName("allow_unsigned_extensions", true);
-	config.SetOptionByName("threads", Value::BIGINT(1));
-	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	if (!default_threads) {
+		config.SetOptionByName("threads", Value::BIGINT(1));
+		config.SetOptionByName("async_threads", Value::BIGINT(0));
+	}
 	if (io_diagnostic) {
 		auto local = make_uniq<test_support::BaseWorkFileSystem>();
 		local->collect_timing = true;
@@ -5853,7 +5857,7 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	REQUIRE_FALSE(
 	    RunQuery(writer, "SELECT current_setting('debug_enable_cbo')")->Collection().GetValue(0, 0).GetValue<bool>());
 	const auto proof_path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
-	unique_ptr<FileHandle> proof, plans;
+	unique_ptr<FileHandle> proof, plans, source_threads;
 	if (!proof_path.empty()) {
 		proof = fs.OpenFile(proof_path + ".pipeline.csv",
 		                    FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
@@ -5875,6 +5879,37 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			                    FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
 		}
 	}
+	if (narrow_projection && !proof_path.empty()) {
+		source_threads = fs.OpenFile(proof_path + ".source_threads.csv",
+		                             FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		string header = "phase,path,query,source_rows,threads,async_threads,status,instances,entered_threads,"
+		                "producing_threads,peak_calls,entered_truncated,producing_truncated,backend_max_threads,"
+		                "capacity,tracking_bytes_sum\n";
+		fs.Write(*source_threads, header.data(), header.size(), 0);
+	}
+	auto settings = RunQuery(writer, "SELECT current_setting('threads'), current_setting('async_threads')");
+	const auto report_source = [&](const string &phase, const string &path, idx_t query, idx_t source_rows,
+	                               const InsertionOrderPreservingMap<string> &info) {
+		if (!source_threads) {
+			return;
+		}
+		REQUIRE(info.at("table_scan.profile.status") == "enabled");
+		REQUIRE(RocksCounter(info, "table_scan.profile.instances") == 1);
+		REQUIRE(RocksCounter(info, "table_scan.profile.entered_threads_truncated") == 0);
+		REQUIRE(RocksCounter(info, "table_scan.profile.producing_threads_truncated") == 0);
+		REQUIRE(RocksCounter(info, "table_scan.profile.producing_threads") > 0);
+		REQUIRE(source_rows == rows);
+		auto line = phase + "," + path + "," + std::to_string(query) + "," + std::to_string(source_rows) + "," +
+		            settings->Collection().GetValue(0, 0).ToString() + "," +
+		            settings->Collection().GetValue(1, 0).ToString() + ",enabled";
+		for (const auto key :
+		     {"instances", "entered_threads", "producing_threads", "peak_calls", "entered_threads_truncated",
+		      "producing_threads_truncated", "backend_max_threads", "capacity", "tracking_bytes_sum"}) {
+			line += "," + info.at(string("table_scan.profile.") + key);
+		}
+		line += "\n";
+		fs.Write(*source_threads, line.data(), line.size(), fs.GetFileSize(*source_threads));
+	};
 	const auto report = [&](const string &phase, const string &path, idx_t query, idx_t sample, int64_t micros,
 	                        idx_t count, const ScanReadMetrics &metrics) {
 		if (proof) {
@@ -6111,6 +6146,7 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 				metrics.base_cells_scattered = RocksCounter(info, "rocks_scan.total.base_cells_scattered");
 				validate_equal(result->Collection(), expected->Collection());
 				report(phase, "rocks_work", query, 0, 0, result->RowCount(), metrics);
+				report_source(phase, "rocks_sql", query, RocksCounter(info, "rocks_scan.native.output_rows"), info);
 				Execute(writer, "PRAGMA disable_profiling");
 				if (narrow_projection) {
 					Execute(writer, "SET enable_profiling='no_output'");
@@ -6121,6 +6157,7 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 						const auto &source = node.second.get().GetOperatorMetrics();
 						if (source.operator_type == PhysicalOperatorType::TABLE_SCAN) {
 							source_rows += source.elements_returned;
+							report_source(phase, "native_sql", query, source.elements_returned, source.GetExtraInfo());
 							++source_count;
 						}
 					}

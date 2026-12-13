@@ -2,6 +2,9 @@
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/common/allocator.hpp"
+#include "duckdb/common/exception.hpp"
+#include "duckdb/main/query_profiler.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -11,8 +14,13 @@
 #include "duckdb/execution/physical_table_scan_enum.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parallel/pipeline.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 
 #include <utility>
+#include <array>
+#include <atomic>
+#include <new>
+#include <type_traits>
 
 namespace duckdb {
 
@@ -31,10 +39,130 @@ PhysicalTableScan::PhysicalTableScan(PhysicalPlan &physical_plan, vector<Logical
       virtual_columns(std::move(virtual_columns_p)) {
 }
 
+class TableScanThreadProfile {
+public:
+	static constexpr idx_t CAPACITY = 64;
+	struct Slot {
+		std::atomic<idx_t> identity {0};
+	};
+	struct Data {
+		std::array<Slot, CAPACITY> threads;
+		std::atomic<uint64_t> produced {0};
+		std::atomic<idx_t> active {0}, peak {0};
+		std::atomic<bool> overflow {false}, produced_overflow {false};
+	};
+	static_assert(sizeof(Data) <= 1024, "Source thread observation exceeds its fixed budget");
+	static_assert(std::is_trivially_destructible<Data>::value, "Profile payload must release without a destructor");
+
+	explicit TableScanThreadProfile(ClientContext &context)
+	    : storage(Allocate(context)), data(*new(storage.get()) Data {}),
+	      source(OperatorMetrics::CreateCounterSource()) {
+	}
+	~TableScanThreadProfile() {
+		D_ASSERT(data.get().active.load(std::memory_order_relaxed) == 0);
+	}
+	optional_idx Enter() {
+		thread_local const idx_t thread = OperatorMetrics::CreateCounterSource();
+		auto &d = data.get();
+		const auto active = d.active.fetch_add(1, std::memory_order_relaxed) + 1;
+		auto peak = d.peak.load(std::memory_order_relaxed);
+		while (peak < active && !d.peak.compare_exchange_weak(peak, active, std::memory_order_relaxed)) {
+		}
+		for (idx_t slot = 0; slot < CAPACITY; ++slot) {
+			auto value = d.threads[slot].identity.load(std::memory_order_relaxed);
+			if (value == thread || (!value && (d.threads[slot].identity.compare_exchange_strong(
+			                                       value, thread, std::memory_order_relaxed) ||
+			                                   value == thread))) {
+				return slot;
+			}
+		}
+		d.overflow.store(true, std::memory_order_relaxed);
+		return optional_idx();
+	}
+	void Produced(optional_idx slot) {
+		if (slot.IsValid()) {
+			data.get().produced.fetch_or(uint64_t(1) << slot.GetIndex(), std::memory_order_release);
+		} else {
+			data.get().produced_overflow.store(true, std::memory_order_release);
+		}
+	}
+	void Leave() {
+		data.get().active.fetch_sub(1, std::memory_order_relaxed);
+	}
+	void Report(OperatorMetrics &metrics) {
+		auto &d = data.get();
+		idx_t entered = 0, produced = 0;
+		const auto mask = d.produced.load(std::memory_order_acquire);
+		for (idx_t slot = 0; slot < CAPACITY; ++slot) {
+			const bool has_data = (mask & (uint64_t(1) << slot)) != 0;
+			entered += d.threads[slot].identity.load(std::memory_order_relaxed) != 0 || has_data;
+			produced += has_data;
+		}
+		const auto data_truncated = d.produced_overflow.load(std::memory_order_acquire);
+		const auto truncated = d.overflow.load(std::memory_order_relaxed) || data_truncated;
+		OperatorMetrics::CounterSnapshot values;
+		values["table_scan.profile.instances"] = 1;
+		values["table_scan.profile.entered_threads"] = entered + idx_t(truncated);
+		values["table_scan.profile.producing_threads"] = produced + idx_t(data_truncated);
+		values["table_scan.profile.entered_threads_truncated"] = truncated;
+		values["table_scan.profile.producing_threads_truncated"] = data_truncated;
+		values["table_scan.profile.peak_calls"] = d.peak.load(std::memory_order_relaxed);
+		values["table_scan.profile.tracking_bytes_sum"] = sizeof(Data);
+		metrics.SetCounterSnapshot(source, values);
+	}
+
+private:
+	static AllocatedData Allocate(ClientContext &context) {
+		auto storage = BufferAllocator::Get(context).Allocate(sizeof(Data));
+		auto &manager = BufferManager::GetBufferManager(context);
+		if (manager.GetUsedMemory() > manager.GetMaxMemory()) {
+			throw OutOfMemoryException("Source thread observation exceeds the host memory budget");
+		}
+		return storage;
+	}
+	AllocatedData storage;
+	reference<Data> data;
+	idx_t source;
+};
+
+class TableScanProfileCall {
+public:
+	explicit TableScanProfileCall(optional_ptr<TableScanThreadProfile> profile_p) : profile(profile_p) {
+		if (profile) {
+			slot = profile->Enter();
+		}
+	}
+	TableScanProfileCall(const TableScanProfileCall &) = delete;
+	TableScanProfileCall &operator=(const TableScanProfileCall &) = delete;
+	~TableScanProfileCall() {
+		if (profile) {
+			profile->Leave();
+		}
+	}
+	SourceResultType Finish(SourceResultType result, const DataChunk &chunk) {
+		if (profile && result != SourceResultType::BLOCKED && chunk.size()) {
+			profile->Produced(slot);
+		}
+		return result;
+	}
+
+private:
+	optional_ptr<TableScanThreadProfile> profile;
+	optional_idx slot;
+};
+
 class TableScanGlobalSourceState : public GlobalSourceState {
 public:
 	TableScanGlobalSourceState(ClientContext &context, const PhysicalTableScan &op) {
 		physical_table_scan_execution_strategy = Settings::Get<DebugPhysicalTableScanExecutionStrategySetting>(context);
+		profile_requested = QueryProfiler::Get(context).IsEnabled();
+		if (profile_requested) {
+			try {
+				thread_profile = make_uniq<TableScanThreadProfile>(context);
+			} catch (const OutOfMemoryException &) {
+				// Optional observation must not prevent the original source from progressing.
+			}
+		}
 
 		if (op.dynamic_filters && op.dynamic_filters->HasFilters()) {
 			table_filters = op.dynamic_filters->GetFinalTableFilters(op, op.table_filters.get());
@@ -65,6 +193,8 @@ public:
 		}
 	}
 
+	unique_ptr<TableScanThreadProfile> thread_profile;
+	bool profile_requested = false;
 	idx_t max_threads = 0;
 	PhysicalTableScanExecutionStrategy physical_table_scan_execution_strategy;
 	//! Combined dynamic table filters - before global_state, which references them during teardown
@@ -168,6 +298,7 @@ SourceResultType PhysicalTableScan::GetDataInternal(ExecutionContext &context, D
 	D_ASSERT(!column_ids.empty());
 	auto &g_state = input.global_state.Cast<TableScanGlobalSourceState>();
 	auto &l_state = input.local_state.Cast<TableScanLocalSourceState>();
+	TableScanProfileCall profile(g_state.thread_profile.get());
 
 	TableFunctionInput data(bind_data.get(), l_state.local_state.get(), g_state.global_state.get());
 	if (input.interrupt_state.CanCallback()) {
@@ -196,11 +327,11 @@ SourceResultType PhysicalTableScan::GetDataInternal(ExecutionContext &context, D
 		if (output_async_result == AsyncResultType::BLOCKED) {
 			if (!data.async_result.HasTasks()) {
 				// the function parked
-				return SourceResultType::BLOCKED;
+				return profile.Finish(SourceResultType::BLOCKED, chunk);
 			}
-			return data.async_result.ScheduleOrExecute(context, input, g_state);
+			return profile.Finish(data.async_result.ScheduleOrExecute(context, input, g_state), chunk);
 		}
-		return AsyncResult::GetSourceResultType(output_async_result, chunk.size());
+		return profile.Finish(AsyncResult::GetSourceResultType(output_async_result, chunk.size()), chunk);
 	}
 
 	if (g_state.in_out_final) {
@@ -209,7 +340,7 @@ SourceResultType PhysicalTableScan::GetDataInternal(ExecutionContext &context, D
 	switch (function.in_out_function(context, data, g_state.input_chunk, chunk)) {
 	case OperatorResultType::BLOCKED: {
 		annotated_lock_guard<annotated_mutex> guard(g_state.lock);
-		return g_state.BlockSource(input.interrupt_state);
+		return profile.Finish(g_state.BlockSource(input.interrupt_state), chunk);
 	}
 	default:
 		// FIXME: Handling for other cases (such as NEED_MORE_INPUT) breaks current functionality and extensions that
@@ -221,7 +352,7 @@ SourceResultType PhysicalTableScan::GetDataInternal(ExecutionContext &context, D
 		function.in_out_function_final(context, data, chunk);
 		g_state.in_out_final = true;
 	}
-	return chunk.size() == 0 ? SourceResultType::FINISHED : SourceResultType::HAVE_MORE_OUTPUT;
+	return profile.Finish(chunk.size() == 0 ? SourceResultType::FINISHED : SourceResultType::HAVE_MORE_OUTPUT, chunk);
 }
 
 ProgressData PhysicalTableScan::GetProgress(ClientContext &context, GlobalSourceState &gstate_p) const {
@@ -411,14 +542,23 @@ TableFunctionParallelism PhysicalTableScan::SourceParallelism() const {
 
 void PhysicalTableScan::GetMetrics(ClientContext &context, GlobalSourceState &gstate_p, LocalSourceState &lstate,
                                    OperatorMetrics &operator_metrics) const {
-	if (!function.get_metrics) {
-		return;
-	}
 	auto &gstate = gstate_p.Cast<TableScanGlobalSourceState>();
-	auto &state = lstate.Cast<TableScanLocalSourceState>();
-	TableFunctionGetMetricsInput input(context, bind_data.get(), state.local_state.get(), gstate.global_state.get(),
-	                                   operator_metrics);
-	function.get_metrics(input);
+	if (function.get_metrics) {
+		auto &state = lstate.Cast<TableScanLocalSourceState>();
+		TableFunctionGetMetricsInput input(context, bind_data.get(), state.local_state.get(), gstate.global_state.get(),
+		                                   operator_metrics);
+		function.get_metrics(input);
+	}
+	if (gstate.profile_requested) {
+		operator_metrics.AddExtraInfo("table_scan.profile.status",
+		                              gstate.thread_profile ? "enabled" : "budget_unavailable");
+		if (gstate.thread_profile) {
+			gstate.thread_profile->Report(operator_metrics);
+			operator_metrics.AddExtraInfo("table_scan.profile.capacity",
+			                              std::to_string(TableScanThreadProfile::CAPACITY));
+			operator_metrics.AddExtraInfo("table_scan.profile.backend_max_threads", std::to_string(gstate.max_threads));
+		}
+	}
 }
 
 } // namespace duckdb
