@@ -362,6 +362,183 @@ TEST_CASE("Native reclaim rejects readonly owners and continuation from an earli
 	REQUIRE_FALSE(reader.NeedsRecovery());
 }
 
+TEST_CASE("Native SST reclamation preserves the complete storage domain through RG retirement and Base GC",
+          "[rocks_native_reclaim_domain]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("native-reclaim-domain");
+	StorageOptions options;
+	options.rowgroup_max_rows = 3;
+	TableId table, other;
+	RowLocation relocated;
+	BaseFileRef original;
+	uint64_t receipt;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		table = Seed(domain, true);
+		other = Seed(domain);
+		{
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk input;
+			Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, 20}, {3, 30}});
+			insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+			DataChunk second;
+			Rows(second, manager.GetBufferAllocator(), {{21, 200}});
+			insert->Stage(table, 2, MutationKind::INSERT, second, BOTH);
+			DataChunk third;
+			Rows(third, manager.GetBufferAllocator(), {{1, 300}});
+			insert->Stage(other, 1, MutationKind::INSERT, third, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		FlushBase(domain, table);
+		domain.Flush();
+		auto old = domain.CaptureSnapshot();
+		original = old->BaseFiles(table, 1, 1).at(0);
+		const auto first = *old->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+		const auto second = *old->Lookup(table, 1, EncodePrimaryKey(int64_t(2)));
+		const auto third = *old->Lookup(table, 1, EncodePrimaryKey(int64_t(3)));
+		const auto update = [&](StorageTransaction &transaction, TableId target_table, TabletId tablet,
+		                        const RowTarget &target, int64_t value) {
+			DataChunk input;
+			input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+			FlatVector::Writer<int64_t>(input.data[0], 1).WriteValue(value);
+			transaction.Stage(target_table, tablet, MutationKind::UPDATE, input, VALUE_ONLY, {&target, 1});
+		};
+		{
+			auto change = domain.Begin();
+			change->BeginStatement();
+			update(*change, table, 1, first, 100);
+			const auto tablet_target = *change->Lookup(table, 2, EncodePrimaryKey(int64_t(21)));
+			const auto other_target = *change->Lookup(other, 1, EncodePrimaryKey(int64_t(1)));
+			update(*change, table, 2, tablet_target, 210);
+			update(*change, other, 1, other_target, 310);
+			DataChunk empty;
+			change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&second, 1});
+			DataChunk pending;
+			Rows(pending, manager.GetBufferAllocator(), {{4, 40}});
+			change->Stage(table, 1, MutationKind::INSERT, pending, BOTH);
+			change->FinishStatement();
+			receipt = change->TransactionId();
+			REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+		}
+		domain.Flush();
+		auto current = domain.CaptureSnapshot();
+		const auto identity = current->GetSourceIdentity();
+		const auto sequence = domain.Metrics().native_sequence;
+		const auto pending_bytes = current->GetPendingBaseBytes();
+		REQUIRE(pending_bytes > 0);
+		auto private_transaction = domain.Begin();
+		private_transaction->BeginStatement();
+		update(*private_transaction, table, 1, first, 999);
+		DataChunk empty;
+		private_transaction->Stage(table, 1, MutationKind::DELETE, empty, {}, {&third, 1});
+		private_transaction->FinishStatement();
+		auto private_view = make_uniq<StorageSnapshot>(*private_transaction);
+		private_transaction->Rollback();
+		private_transaction.reset();
+		const auto verify = [&] {
+			const auto old_rows = old->Read(table, 1, 1, 0, 3, BOTH);
+			REQUIRE(old_rows.data.size() == 3);
+			REQUIRE(old_rows.data.GetValue(1, 0).GetValue<int64_t>() == 10);
+			REQUIRE(old->Lookup(table, 1, EncodePrimaryKey(int64_t(2))).has_value());
+			const auto live_rows = current->Read(table, 1, 1, 0, 3, BOTH);
+			REQUIRE(live_rows.data.size() == 2);
+			REQUIRE(live_rows.data.GetValue(1, 0).GetValue<int64_t>() == 100);
+			REQUIRE(live_rows.data.GetValue(0, 1).GetValue<int64_t>() == 3);
+			REQUIRE(live_rows.metrics.delta_records > 0);
+			REQUIRE_FALSE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(2))).has_value());
+			REQUIRE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location == first.location);
+			REQUIRE(current->GetSourceIdentity() == identity);
+			REQUIRE(current->GetPendingBaseBytes() == pending_bytes);
+			const auto pending_target = *current->Lookup(table, 1, EncodePrimaryKey(int64_t(4)));
+			REQUIRE(
+			    current->Read(table, 1, pending_target.location.row_group_id, pending_target.location.ordinal, 1, BOTH)
+			        .data.GetValue(1, 0)
+			        .GetValue<int64_t>() == 40);
+			const auto private_rows = private_view->Read(table, 1, 1, 0, 3, BOTH);
+			REQUIRE(private_rows.data.size() == 1);
+			REQUIRE(private_rows.data.GetValue(1, 0).GetValue<int64_t>() == 999);
+			for (auto snapshot : {old.get(), current.get(), private_view.get()}) {
+				REQUIRE(snapshot->Read(table, 2, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() ==
+				        (snapshot == old.get() ? 200 : 210));
+				REQUIRE(snapshot->Read(other, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() ==
+				        (snapshot == old.get() ? 300 : 310));
+			}
+			REQUIRE(domain.ResolveCommit(receipt).state == CommitState::COMMITTED);
+			REQUIRE(fs.FileExists(fs.JoinPath(root, original.relative_locator)));
+			REQUIRE_FALSE(domain.NeedsRecovery());
+		};
+		uint64_t closures = 0;
+		const auto reclaim = [&] {
+			NativeReclaimOptions limits;
+			limits.max_closures = 1;
+			for (uint32_t pass = 0; pass < 64; ++pass) {
+				const auto result = domain.ReclaimNative(limits);
+				closures += result.closures_compacted;
+				verify();
+				if (!result.has_more) {
+					return;
+				}
+				limits.continuation = result.continuation;
+			}
+			FAIL("Native SST reclaim did not finish its bounded horizon");
+		};
+		auto prepared_transaction = domain.Begin();
+		prepared_transaction->BeginStatement();
+		prepared_transaction->SetCatalogRecord(9001, "prepared before physical compaction");
+		prepared_transaction->FinishStatement();
+		auto prepared = prepared_transaction->PrepareCommit();
+		reclaim();
+		REQUIRE(domain.Metrics().native_sequence == sequence);
+		REQUIRE(domain.CaptureSnapshot()->GetSourceIdentity() == identity);
+		REQUIRE(prepared_transaction->Commit(*prepared).state == CommitState::COMMITTED);
+		prepared.reset();
+		prepared_transaction.reset();
+		REQUIRE(domain.Reclaim() == 0);
+		{
+			auto rewrite = domain.Begin();
+			rewrite->BeginStatement();
+			CompactionOptions compact;
+			compact.mode = CompactionMode::kRewriteRows;
+			REQUIRE(rewrite->StageCompaction(table, 1, 1, compact).row_rewrites == 1);
+			rewrite->FinishStatement();
+			REQUIRE(Commit(*rewrite).state == CommitState::COMMITTED);
+		}
+		relocated = domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location;
+		REQUIRE(relocated.row_group_id != first.location.row_group_id);
+		domain.Flush();
+		reclaim();
+		REQUIRE(domain.Reclaim() == 0);
+		if (!migration::CleanReclaimEnabled()) {
+			REQUIRE(closures > 0);
+		}
+		old.reset();
+		current.reset();
+		private_view.reset();
+		REQUIRE(domain.Reclaim() >= 1);
+		REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, original.relative_locator)));
+	}
+	StorageDomain reopened(fs, manager, root, 1, options);
+	auto view = reopened.CaptureSnapshot();
+	REQUIRE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location == relocated);
+	REQUIRE_FALSE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(2))).has_value());
+	REQUIRE(view->Read(table, 1, relocated.row_group_id, relocated.ordinal, 1, BOTH)
+	            .data.GetValue(1, 0)
+	            .GetValue<int64_t>() == 100);
+	const auto pending = *view->Lookup(table, 1, EncodePrimaryKey(int64_t(4)));
+	REQUIRE(view->Read(table, 1, pending.location.row_group_id, pending.location.ordinal, 1, BOTH)
+	            .data.GetValue(1, 0)
+	            .GetValue<int64_t>() == 40);
+	REQUIRE(view->Read(table, 2, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 210);
+	REQUIRE(view->Read(other, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 310);
+	REQUIRE(view->GetPendingBaseBytes() > 0);
+	REQUIRE(view->CatalogRecord(9001) == "prepared before physical compaction");
+	REQUIRE(reopened.ResolveCommit(receipt).state == CommitState::COMMITTED);
+}
+
 TEST_CASE("Base storage policy inherits node defaults and publishes table overrides transactionally",
           "[rocks_base_policy]") {
 	DuckDB db(nullptr);

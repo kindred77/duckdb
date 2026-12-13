@@ -1,3 +1,11 @@
+2026-12-13 Native SST/真实域联合控制完成：同一 catalog/default CF 实测 Base+pending、PK/Delta/bitmap、旧快照及回滚后的私有视图、跨 tablet/表数据、既有 prepared、receipt；每闭包检查读取/locator/source identity，物理回收不增逻辑序列、不使 prepared 冲突。原 RG rewrite 后再次 SST 回收，旧视图仍可读已退休 Delta/bitmap，旧 Base 在最后视图释放后仅由原 Base GC 删除；重开验证重定位、删除、pending 载荷与隔离表数据。冻结原生产调用链未发现 Reclaim 后台消费方，保持显式入口，不自动增设后台 SST 任务。
+
+仅新增测试与专项证据，生产及其他产物保持上一提交不变；初跑夹具的同表跨 tablet 重复 PK 正确拒绝，修为不同 key 后保留原唯一性。最终 default+原控制 8 项/并发 rewrite-all+逻辑写控制 2 项分别通过、0 跳过、2/1 秒，后者要求实际 SST 闭包数非零，193项冻结一致。见[同一回收检查点 domain_integration](acceptance/storage_native_reclaim_checkpoint.json)。此联合控制完成，不冒充全部调度、负载、恢复或 C5/C6/S6/S7 收口。
+
+2026-12-13 原 SST 回收真实域隔离验证启动：上一切片已完成独立入口和底层边界，尚未用同一真实 Native 存储域联合证明 Base/持久攒批/PK/Delta/bitmap、旧及私有快照、既有 prepared 和 Base GC。复用当前 Catch bundle 与 StorageDomain/事务/Flush/StageCompaction/Reclaim，不新增生产 hook、调度或 API。核对原 storage/src、execution、program、translator_duckdb 的生产调用，未发现原 Reclaim 后台调用方，不因新入口而自动新增后台 SST 任务。
+
+验证步骤：同表跨 tablet 及另一表写入，外置 Base 与 pending 同时存在；提交 UPDATE/DELETE 与私有回滚视图；显式逐闭包 SST 回收，验证快照和 locator、receipt、逻辑序列/prepared 不变；随后原 RG rewrite 退休，继续 Native 回收并验证旧视图/文件 pin，释放后仅原 Base GC 删除；最后重开检查全部产品状态。默认和原 clean=0 rewrite-all 两种进程配置分开，后者必须实际完成 SST 闭包，避免自动 compaction 已使默认无工作导致假覆盖。仅新增控制和必要邻接，不重跑全库/规模/CBO。
+
 2026-12-13 原有 Native SST 有界回收入口已迁入：新增独立 `StorageDomain::ReclaimNative`，复用已迁 RocksDB bounded closure 原语；当前 `Reclaim` 继续负责外置 Base GC。范围按既定单 catalog/default CF，未宣称 tablet SST 隔离。原输入/metadata/闭包预算、session/seed 续传、取消、atomic/Pause/concurrent/clean/noop 开关与 UNKNOWN 栅栏均保留，metadata 租约覆盖 plan 生命周期；不新增 SQL、格式、调度器或资源权威。
 
 Windows 原生 Release j8 实际依赖闭包通过；默认含相邻 41 项通过、0 跳过、15 秒。回退组合暴露测试把原默认64闭包误当1的假设，仅修夹具显式限制及默认断言，生产与其余产物未变；修正后 default 7、Pause+noop回退 7、concurrent+rewrite-all 8 项分别通过、0 跳过，193项冻结前后一致，计数有重叠不相加。提交前源码对照 review、格式与差异检查通过。详见[回收入口检查点](acceptance/storage_native_reclaim_checkpoint.json)。该入口切片完成，后台消费者/综合隔离及 C5/C6/S6/S7 继续，不将它冒充整体收口；未重复全库/规模/CBO。

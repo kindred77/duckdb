@@ -224,5 +224,110 @@
     "Automatic maintenance consumers and overall C5/C6/S6/S7 acceptance continue",
     "OperationId request scope and original unfinished parallel SQL remain existing pending entries; no new design implemented for them",
     "No full suite, scale rerun, Linux, sanitizer or replication in this slice"
-  ]
+  ],
+  "domain_integration": {
+    "date": "2026-12-13",
+    "baseline": "e0f3ad642a7a6a9d8fc7596cad4d752ded5924ab",
+    "production_unchanged": true,
+    "coverage": [
+      "Real published Base plus durable pending data in the same catalog/default CF",
+      "PK, committed Delta and bitmap, old snapshot and retained private view after rollback",
+      "Same-table second tablet has distinct key21, separate table may reuse key1; original table-wide PK rule retained",
+      "Each bounded SST closure is followed by all-snapshot reads and location/source identity/pending bytes/receipt checks",
+      "Native sequence and source identity unchanged by physical compaction; previously prepared commit succeeds",
+      "Original RG row rewrite retires its Base; Native compaction preserves old snapshots over retired Delta and bitmap versions",
+      "Pinned old Base survives Native compaction and external GC until all views released; original external GC deletes it afterward",
+      "Reopen verifies relocated PK and value100, deleted key2, pending value40, isolated tablet value210, other table value310, catalog record and original receipt",
+      "Clean-reclaim rollback requires a nonzero actual SST closure count; avoids accepting a no-work-only product proof"
+    ],
+    "original_consumer_audit": {
+      "paths": [
+        "storage/src",
+        "execution",
+        "program",
+        "translator_duckdb"
+      ],
+      "source_suffixes": [
+        ".cpp",
+        ".cc",
+        ".hpp",
+        ".h"
+      ],
+      "tests_excluded": true,
+      "result": "Only original entry definition/comments matched Reclaim; original translated production source has no Reclaim/ScheduleMaintenance/WaitForMaintenance caller. No new background Native SST scheduling introduced.",
+      "source_sha256": {
+        "storage/src/column_page_tablet.cpp": "d8ac647caee16c4cc0cb3b2c5edc3db967e9435b074497150f77526232801fb8",
+        "translator_duckdb/src/RocksCatalogSession.h": "e134dbd286824d7b61d568177f195a6946a4d09278f898fe6b73cd33e8addf99",
+        "translator_duckdb/src/RocksTableFunction.h": "2587937f25b280a1964dea95412aa067bce392baef555c9ee0fff1f355d64290"
+      }
+    },
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 18.929345400072634
+    },
+    "validation": {
+      "native_reclaim_domain_final_default": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "90",
+          "--batch-size",
+          "5",
+          "--fail-require-skip",
+          "[rocks_native_reclaim_domain]",
+          "[rocks_native_reclaim]",
+          "[rocks_native_reclaim_fault]"
+        ],
+        "exit_code": 0,
+        "environment_overrides": {},
+        "log": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_domain_final_default.log"
+      },
+      "native_reclaim_domain_final_concurrent": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "90",
+          "--batch-size",
+          "5",
+          "--fail-require-skip",
+          "[rocks_native_reclaim_domain]",
+          "[rocks_native_reclaim_concurrent]"
+        ],
+        "exit_code": 0,
+        "environment_overrides": {
+          "YIHUDB_ROCKS_CLEAN_RECLAIM": "0",
+          "YIHUDB_ROCKS_CONCURRENT_RECLAIM": "1"
+        },
+        "log": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_domain_final_concurrent.log"
+      }
+    },
+    "results": [
+      {
+        "mode": "default plus original Native reclaim controls",
+        "passed": 8,
+        "skipped": 0,
+        "seconds": 2
+      },
+      {
+        "mode": "concurrent rewrite-all plus overlapping logical write control",
+        "passed": 2,
+        "skipped": 0,
+        "seconds": 1
+      }
+    ],
+    "freeze": {
+      "before": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_domain_final\\hashes.json",
+      "after": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_domain_final\\hashes_after.json",
+      "entries": 193,
+      "match": true
+    },
+    "failure_retained": "Initial fixture reused PK1 in two tablets of one table and was correctly rejected before Reclaim. Changed second-tablet key to21, preserving original uniqueness; both initial failed logs retained. No production defect or design change claimed.",
+    "limits": "This integration closes the real-domain Native SST/Base lifecycle control, not whole C5/C6/S6/S7 or all scheduling/load/recovery acceptance. No new full/scale/CBO/Linux/sanitizer runs."
+  }
 }
