@@ -64,6 +64,10 @@ struct ScanReadMetrics {
 	std::uint64_t base_decode_ns {0};
 	std::uint64_t base_copy_ns {0};
 	std::uint64_t base_scatter_ns {0};
+	// Completed whole-chunk transfers and completed fallback scatter cells.
+	std::uint64_t base_chunks_reused {0};
+	std::uint64_t base_cells_reused {0};
+	std::uint64_t base_cells_scattered {0};
 	std::uint64_t page_synopsis_checks {0};
 	std::uint64_t synopsis_gets {0};  // independent meta values, including errors
 	std::uint64_t synopsis_bytes {0}; // successful logical value bytes

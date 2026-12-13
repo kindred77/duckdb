@@ -779,6 +779,9 @@ void AccumulateMetrics(ScanReadMetrics &target, const ScanReadMetrics &source) n
 	target.base_decode_ns += source.base_decode_ns;
 	target.base_copy_ns += source.base_copy_ns;
 	target.base_scatter_ns += source.base_scatter_ns;
+	target.base_chunks_reused += source.base_chunks_reused;
+	target.base_cells_reused += source.base_cells_reused;
+	target.base_cells_scattered += source.base_cells_scattered;
 	target.delta_pages_decoded += source.delta_pages_decoded;
 	target.delta_rows_decoded += source.delta_rows_decoded;
 	target.group_synopsis_checks += source.group_synopsis_checks;
@@ -837,6 +840,9 @@ OperatorMetrics::CounterSnapshot CursorCounters(const ScanReadMetrics &metrics) 
 	counters["rocks_scan.total.base_decode_ns"] = metrics.base_decode_ns;
 	counters["rocks_scan.total.base_copy_ns"] = metrics.base_copy_ns;
 	counters["rocks_scan.total.base_scatter_ns"] = metrics.base_scatter_ns;
+	counters["rocks_scan.total.base_chunks_reused"] = metrics.base_chunks_reused;
+	counters["rocks_scan.total.base_cells_reused"] = metrics.base_cells_reused;
+	counters["rocks_scan.total.base_cells_scattered"] = metrics.base_cells_scattered;
 	counters["rocks_scan.total.delta_pages_decoded"] = metrics.delta_pages_decoded;
 	counters["rocks_scan.total.delta_rows_decoded"] = metrics.delta_rows_decoded;
 	counters["rocks_scan.total.groups_considered"] = metrics.groups_considered;

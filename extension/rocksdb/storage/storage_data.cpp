@@ -1432,6 +1432,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 	if (!cache || cache->bases.empty()) {
 		CheckBaseCoverage(row_group, table.definition, ids, first, count, committed_bases, private_bases);
 	}
+	bool has_base_values = false;
 	auto read_bases = [&](const vector<BaseEntry> &entries) {
 		for (const auto &entry : entries) {
 			const auto begin = MaxValue(first, entry.scope.first_row);
@@ -1513,8 +1514,25 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			metrics.base_decoded_pages += reader.Metrics().pages_decoded - before.pages_decoded;
 			metrics.base_payload_bytes += reader.Metrics().payload_bytes - before.payload_bytes;
 			ScanReadTimer scatter_time(scan_metrics, &ScanReadMetrics::base_scatter_ns);
-			vector<vector<ColumnScatterPosition>> positions(projected_columns.size());
 			const auto order = BaseOrder(entry);
+			const bool complete =
+			    !has_base_values && slots > 0 && (selection || (begin == first && end - first == count)) &&
+			    !projected_columns.empty() && projected_columns.size() == ids.size() && chunk.size() == slots &&
+			    std::all_of(chunk.data.begin(), chunk.data.end(),
+			                [](const Vector &column) { return column.GetVectorType() == VectorType::FLAT_VECTOR; });
+			if (complete) {
+				staging.Move(chunk);
+				for (auto &orders : value_orders) {
+					std::fill(orders.begin(), orders.end(), order);
+				}
+				if (scan_metrics) {
+					++scan_metrics->base_chunks_reused;
+					scan_metrics->base_cells_reused += slots * projected_columns.size();
+				}
+				has_base_values = true;
+				continue;
+			}
+			vector<vector<ColumnScatterPosition>> positions(projected_columns.size());
 			for (idx_t index = 0; index < chunk.size(); ++index) {
 				const auto slot = selection ? base_slots[index] : begin + index - first;
 				for (idx_t projected = 0; projected < projected_columns.size(); ++projected) {
@@ -1528,7 +1546,11 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			for (idx_t projected = 0; projected < projected_columns.size(); ++projected) {
 				ScatterStorageColumn(chunk.data[projected], positions[projected],
 				                     staging.data[projected_columns[projected]]);
+				if (scan_metrics) {
+					scan_metrics->base_cells_scattered += positions[projected].size();
+				}
 			}
+			has_base_values = has_base_values || (!projected_columns.empty() && chunk.size() != 0);
 		}
 	};
 	std::optional<migration::DeleteBitmap> deleted;

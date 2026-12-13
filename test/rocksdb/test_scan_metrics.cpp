@@ -496,6 +496,74 @@ TEST_CASE("Ending a Base scan releases its layout while retained values remain v
 	}
 }
 
+TEST_CASE("Whole Base chunks preserve packed probe order and partial source fallback", "[rocks_base_chunk_reuse]") {
+	using namespace domain_detail;
+	bool flushed = false;
+	SECTION("pending ranges") {
+	}
+	SECTION("published Base") {
+		flushed = true;
+	}
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath(flushed ? "base-chunk-file" : "base-chunk-pending");
+	StorageOptions options;
+	TableId table_id;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		table_id = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk first, second;
+		Rows(first, manager.GetBufferAllocator(), {{1, 10}, {2, std::nullopt}});
+		Rows(second, manager.GetBufferAllocator(), {{3, 30}, {4, 40}});
+		insert->Stage(table_id, 1, MutationKind::INSERT, first, BOTH);
+		insert->Stage(table_id, 1, MutationKind::INSERT, second, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		if (flushed) {
+			FlushBase(domain, table_id);
+		}
+	}
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, options, NativeDeltaOptions {});
+	SnapshotCore snapshot(core);
+	const auto table = snapshot.Table(table_id);
+	const auto group = snapshot.RowGroup(table_id, 1, 1);
+	auto read = [&](std::span<const uint32_t> selection, StorageReadBatch &output, ScanReadMetrics &metrics) {
+		Reservation work(manager, options.max_metadata_bytes);
+		ReadData(snapshot, nullptr, table, 1, group, 0, 4, BOTH, true, output, work, false, selection, {}, false, false,
+		         nullptr, &metrics);
+	};
+	const uint32_t probes[] = {3, 0, 3};
+	StorageReadBatch retained;
+	ScanReadMetrics first_metrics;
+	read(probes, retained, first_metrics);
+	REQUIRE(retained.data.size() == 3);
+	for (idx_t slot = 0; slot < 3; ++slot) {
+		REQUIRE(retained.data.GetValue(0, slot).GetValue<int64_t>() == int64_t(probes[slot] + 1));
+		REQUIRE(retained.data.GetValue(1, slot).GetValue<int64_t>() == int64_t((probes[slot] + 1) * 10));
+		REQUIRE(retained.targets[slot].location.ordinal == probes[slot]);
+	}
+	REQUIRE(first_metrics.base_chunks_reused == (flushed ? 1 : 0));
+	REQUIRE(first_metrics.base_cells_reused == (flushed ? 6 : 0));
+	REQUIRE(first_metrics.base_cells_scattered == (flushed ? 0 : 6));
+	const uint32_t other_probes[] = {1, 2};
+	StorageReadBatch other;
+	ScanReadMetrics second_metrics;
+	read(other_probes, other, second_metrics);
+	REQUIRE(other.data.size() == 2);
+	REQUIRE(other.data.GetValue(0, 0).GetValue<int64_t>() == 2);
+	REQUIRE(other.data.GetValue(1, 0).IsNull());
+	REQUIRE(other.data.GetValue(0, 1).GetValue<int64_t>() == 3);
+	REQUIRE(other.data.GetValue(1, 1).GetValue<int64_t>() == 30);
+	REQUIRE(second_metrics.base_cells_reused == (flushed ? 4 : 0));
+	REQUIRE(second_metrics.base_cells_scattered == (flushed ? 0 : 4));
+	REQUIRE(retained.data.GetValue(1, 0).GetValue<int64_t>() == 40);
+	REQUIRE(retained.data.GetValue(1, 1).GetValue<int64_t>() == 10);
+	REQUIRE(retained.data.GetValue(1, 2).GetValue<int64_t>() == 40);
+}
+
 TEST_CASE("Committed Base scans reuse original directory proofs across logical pages", "[rocks_base_logical_proof]") {
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
@@ -524,6 +592,8 @@ TEST_CASE("Committed Base scans reuse original directory proofs across logical p
 	REQUIRE(first);
 	REQUIRE(first->data.size() == 2);
 	REQUIRE(cursor->metrics()->base_directory_validations == 2);
+	REQUIRE(cursor->metrics()->base_cells_reused == 4);
+	REQUIRE(cursor->metrics()->base_cells_scattered == 0);
 	const auto initial_entries = cursor->metrics()->base_directory_entries_examined;
 	for (auto duration : {cursor->metrics()->read_data_ns, cursor->metrics()->base_payload_read_ns,
 	                      cursor->metrics()->base_payload_auth_ns, cursor->metrics()->base_decode_ns,
@@ -566,6 +636,39 @@ TEST_CASE("Committed Base scans reuse original directory proofs across logical p
 			std::rethrow_exception(error);
 		}
 	}
+	const auto patch_target = *snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+	const auto delete_target = *snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(4)));
+	{
+		auto change = domain.Begin();
+		change->BeginStatement();
+		DataChunk value, empty;
+		value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+		FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(333);
+		change->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&patch_target, 1});
+		change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&delete_target, 1});
+		change->FinishStatement();
+		REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+	}
+	auto current = domain.CaptureSnapshot();
+	auto changed = current->OpenColumnScan(table, 1, plan, {}, true);
+	auto unchanged_page = changed->Next();
+	REQUIRE(unchanged_page);
+	REQUIRE(unchanged_page->data.size() == 2);
+	REQUIRE(unchanged_page->data.GetValue(1, 0).GetValue<int64_t>() == 333);
+	REQUIRE(unchanged_page->data.GetValue(1, 1).IsNull());
+	auto changed_page = changed->Next();
+	REQUIRE(changed_page);
+	REQUIRE(changed_page->data.size() == 1);
+	REQUIRE(changed_page->data.GetValue(0, 0).GetValue<int64_t>() == 3);
+	REQUIRE(changed_page->data.GetValue(1, 0).GetValue<int64_t>() == 30);
+	REQUIRE(changed_page->targets[0].location.ordinal == 2);
+	REQUIRE_FALSE(changed->Next());
+	REQUIRE(changed->metrics()->base_cells_reused == 6);
+	REQUIRE(changed->metrics()->base_cells_scattered == 0);
+	REQUIRE(first->data.GetValue(1, 0).GetValue<int64_t>() == 10);
+	REQUIRE(second->data.GetValue(1, 0).GetValue<int64_t>() == 30);
+	REQUIRE(second->data.GetValue(1, 1).GetValue<int64_t>() == 40);
+	REQUIRE(snapshot->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
 }
 
 TEST_CASE("Original Base proofs preserve directory schema and private overlay validation",

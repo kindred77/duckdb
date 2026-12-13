@@ -1629,6 +1629,9 @@ TEST_CASE("Rocks SQL profiling reports original cumulative source work after EOF
 			REQUIRE(RocksCounter(info, "rocks_scan.total.candidate_rows") == 6000);
 			REQUIRE(RocksCounter(info, "rocks_scan.total.returned_rows") == 6000);
 			REQUIRE(RocksCounter(info, "rocks_scan.total.base_rows_decoded") == 12000);
+			REQUIRE(RocksCounter(info, "rocks_scan.total.base_chunks_reused") > 0);
+			REQUIRE(RocksCounter(info, "rocks_scan.total.base_cells_reused") == 12000);
+			REQUIRE(RocksCounter(info, "rocks_scan.total.base_cells_scattered") == 0);
 			const auto directory_validations = RocksCounter(info, "rocks_scan.total.base_directory_validations");
 			REQUIRE(directory_validations > 0);
 			REQUIRE(RocksCounter(info, "rocks_scan.total.base_directory_entries_examined") >= directory_validations);
@@ -5333,7 +5336,7 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		    "read_bytes,base_file_read_ns,base_directory_validations,base_directory_entries_examined,"
 		    "base_directory_validation_ns,base_directory_proof_checks,base_directory_proof_entries_compared,"
 		    "base_directory_proof_ns,read_data_ns,base_payload_read_ns,base_payload_auth_ns,base_decode_ns,"
-		    "base_copy_ns,base_scatter_ns\n";
+		    "base_copy_ns,base_scatter_ns,base_chunks_reused,base_cells_reused,base_cells_scattered\n";
 		fs.Write(*proof, header.data(), header.size(), 0);
 		if (tuning) {
 			plans = fs.OpenFile(proof_path + ".pipeline.plans.txt",
@@ -5364,7 +5367,8 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			                   metrics.base_directory_validation_ns, metrics.base_directory_proof_checks,
 			                   metrics.base_directory_proof_entries_compared, metrics.base_directory_proof_ns,
 			                   metrics.read_data_ns, metrics.base_payload_read_ns, metrics.base_payload_auth_ns,
-			                   metrics.base_decode_ns, metrics.base_copy_ns, metrics.base_scatter_ns}) {
+			                   metrics.base_decode_ns, metrics.base_copy_ns, metrics.base_scatter_ns,
+			                   metrics.base_chunks_reused, metrics.base_cells_reused, metrics.base_cells_scattered}) {
 				line += "," + std::to_string(value);
 			}
 			line += "\n";
@@ -5518,6 +5522,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 				metrics.base_decode_ns = RocksCounter(info, "rocks_scan.total.base_decode_ns");
 				metrics.base_copy_ns = RocksCounter(info, "rocks_scan.total.base_copy_ns");
 				metrics.base_scatter_ns = RocksCounter(info, "rocks_scan.total.base_scatter_ns");
+				metrics.base_chunks_reused = RocksCounter(info, "rocks_scan.total.base_chunks_reused");
+				metrics.base_cells_reused = RocksCounter(info, "rocks_scan.total.base_cells_reused");
+				metrics.base_cells_scattered = RocksCounter(info, "rocks_scan.total.base_cells_scattered");
 				validate_equal(result->Collection(), expected->Collection());
 				report(phase, "rocks_work", query, 0, 0, result->RowCount(), metrics);
 				Execute(writer, "PRAGMA disable_profiling");
@@ -5565,6 +5572,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 					metrics.base_decode_ns = RocksCounter(info, "rocks_scan.total.base_decode_ns");
 					metrics.base_copy_ns = RocksCounter(info, "rocks_scan.total.base_copy_ns");
 					metrics.base_scatter_ns = RocksCounter(info, "rocks_scan.total.base_scatter_ns");
+					metrics.base_chunks_reused = RocksCounter(info, "rocks_scan.total.base_chunks_reused");
+					metrics.base_cells_reused = RocksCounter(info, "rocks_scan.total.base_cells_reused");
+					metrics.base_cells_scattered = RocksCounter(info, "rocks_scan.total.base_cells_scattered");
 				}
 				validate_equal(result->Collection(), expected->Collection());
 				report(phase,
