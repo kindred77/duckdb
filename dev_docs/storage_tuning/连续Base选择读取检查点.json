@@ -851,7 +851,7 @@
   },
   "revalidation": {
     "first_local_commit": "9b8b6b536fd",
-    "not_pushed": true,
+    "not_pushed": false,
     "reason": "API128 four-sample controls suggest potential microsecond regression; no acceptance inferred from large scan wins",
     "first_variant_control_before": "base_contiguous_operations_control_before_01",
     "first_variant_control_after": "base_contiguous_operations_control_after_01",
@@ -1274,5 +1274,40 @@
       }
     },
     "production_and_edge_sources_same_as_22_checks": true
+  },
+  "post_merge_integration": {
+    "merge": "c1afd3acb42982f0ace0b39899c1d8a37982dfa6",
+    "incoming": "317d5c0bdc1f50d4f5f02595b46c04d70be922b0",
+    "build": "storage_tuning_base_contiguous_stats_merge_build_20261214a",
+    "build_result": {
+      "exit_code": 0,
+      "elapsed_seconds": 48.228682399960235
+    },
+    "check": {
+      "exit_code": 0,
+      "elapsed_seconds": 14.746579499915242,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "images": {
+        "456688": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "464360": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "464144": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "111140": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "455232": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "464560": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "462424": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "462436": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "459188": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "453264": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "461980": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe"
+      },
+      "observation_errors": [],
+      "sample_count": 20,
+      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\base_contiguous_stats_merge_green_01",
+      "tests_passed": 11
+    },
+    "six_module_archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\base_contiguous_stats_merged_modules_20261214a",
+    "scope": "CBO optional fixed point; captured predicates and policy; source stats/unknown/corrupt metadata; Base range and repeated probes. Incoming core C++ case not built with current ENABLE_UNITTEST_CPP_TESTS=OFF. No performance reattribution across merge."
   }
 }
