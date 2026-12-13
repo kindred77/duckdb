@@ -2957,6 +2957,83 @@ TEST_CASE("CBO binding observation preserves the Cartesian cursor across a local
 	CHECK(actual == expected);
 }
 
+TEST_CASE("CBO filter dependency reads only scale with the opaque binding leaves",
+          "[cbo][cbo_rules][cbo_application_dependencies][cbo_binding_filter_walk]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	vector<idx_t> property_work;
+	for (idx_t depth : {idx_t(0), idx_t(8)}) {
+		CAPTURE(depth);
+		Memo memo;
+		auto left = RuleConstant(1, 42);
+		auto left_pattern = MemoPattern::CreateGroupPattern();
+		for (idx_t i = 0; i < depth; i++) {
+			auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+			filter->children.push_back(std::move(left));
+			filter->ResolveOperatorTypes();
+			left = std::move(filter);
+			left_pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {left_pattern});
+		}
+		auto root = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(std::move(left), RuleConstant(2, 17)));
+		auto head = memo.GetRepresentativeExpressionId(root);
+		const auto &children = memo.GetChildGroups(head);
+		auto left_leaf = children[0];
+		const auto right_leaf = children[1];
+		for (idx_t i = 0; i < depth; i++) {
+			left_leaf = memo.GetChildGroups(memo.GetRepresentativeExpressionId(left_leaf))[0];
+		}
+		vector<idx_t> work;
+		for (auto dependency :
+		     {NativeRuleDependency::BINDING_LAYOUTS, NativeRuleDependency::BINDING_FILTER_PROPERTIES}) {
+			SearchBudget budget(*con.context, 100000);
+			idx_t calls = 0;
+			NativeRuleDefinition rule;
+			rule.name = "observe_binding_walk_context_work";
+			rule.dependency = dependency;
+			rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT,
+			                                                  {left_pattern, MemoPattern::CreateGroupPattern()});
+			rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
+				if (!calls++) {
+					work.push_back(budget.GetConsumedWork(SearchWork::CONTEXT));
+				}
+				return false;
+			};
+			rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+			};
+			NativeRuleRegistry registry;
+			auto id = registry.RegisterRule(std::move(rule));
+			NativeRuleSearch search(optimizer, memo, budget, registry);
+			REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+			REQUIRE(calls == 1);
+			if (dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES) {
+				for (auto leaf : {right_leaf, left_leaf}) {
+					const bool right = leaf == right_leaf;
+					auto child = memo.InsertLogicalPlan(RuleConstant(right ? 101 : 102, right ? 17 : 42));
+					auto alternative =
+					    make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+					alternative->children.push_back(memo.CopyRepresentativePlan(child));
+					alternative->ResolveOperatorTypes();
+					memo.InsertEquivalentExpression(
+					    leaf, NativeOperatorSnapshot::CaptureOperator(std::move(alternative)).snapshot, {child}, {0});
+					const auto previous = calls;
+					REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+					CHECK(calls == previous + 1);
+					REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+					CHECK(calls == previous + 1);
+				}
+			}
+		}
+		REQUIRE(work.size() == 2);
+		REQUIRE(work[1] >= work[0]);
+		property_work.push_back(work[1] - work[0]);
+	}
+	CHECK(property_work[0] == property_work[1]);
+	con.Rollback();
+}
+
 TEST_CASE("CBO declared filter fact inputs invalidate matched expression completion records",
           "[cbo][cbo_rules][cbo_application_dependencies][cbo_filter_join_properties]") {
 	DuckDB db(nullptr);
