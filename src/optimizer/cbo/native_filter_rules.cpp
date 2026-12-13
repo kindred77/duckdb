@@ -21,11 +21,15 @@ namespace {
 struct FilterRegionLeaf {
 	optional_ptr<LogicalOperator> node;
 	LogicalOperatorType type;
-	unique_ptr<TableFilterSet> filters;
-	string file_filters;
-	optional_idx total_files;
-	optional_idx filtered_files;
+	optional_ptr<const LogicalGet> scan;
 };
+
+bool SameFilterRegionScan(const LogicalGet &left, const LogicalGet &right) {
+	return NativeScanFiltersEqual(left.table_filters, right.table_filters) &&
+	       left.extra_info.file_filters == right.extra_info.file_filters &&
+	       left.extra_info.total_files == right.extra_info.total_files &&
+	       left.extra_info.filtered_files == right.extra_info.filtered_files;
+}
 
 bool MayChangeFilterRegion(const LogicalOperator &op, bool leaf) {
 	switch (op.type) {
@@ -558,9 +562,9 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 			for (auto &child : op.children) {
 				original.children.emplace_back(*child);
 			}
+			auto source = frozen_sources.find(op);
 			if (!removed_implied) {
 				vector<reference<const Expression>> frozen;
-				auto source = frozen_sources.find(op);
 				if (source != frozen_sources.end()) {
 					LogicalOperatorVisitor::EnumerateExpressions(
 					    source->second.get(),
@@ -590,11 +594,12 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 			leaf.node = op;
 			leaf.type = op.type;
 			if (op.type == LogicalOperatorType::LOGICAL_GET) {
-				auto &get = op.Cast<LogicalGet>();
-				leaf.filters = get.table_filters.Copy();
-				leaf.file_filters = get.extra_info.file_filters;
-				leaf.total_files = get.extra_info.total_files;
-				leaf.filtered_files = get.extra_info.filtered_files;
+				if (source == frozen_sources.end()) {
+					throw InternalException("Missing frozen source for a filter rewrite scan");
+				}
+				// Leaf scan copies retain their source coordinates during rule binding.
+				leaf.scan = source->second.get().Cast<LogicalGet>();
+				D_ASSERT(SameFilterRegionScan(op.Cast<LogicalGet>(), *leaf.scan));
 			}
 			leaves.push_back(std::move(leaf));
 		}
@@ -752,12 +757,8 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 					return;
 				}
 				seen[i] = found = true;
-				if (leaf.filters) {
-					auto &get = op.Cast<LogicalGet>();
-					const bool scan_changed = !get.table_filters.Equals(*leaf.filters) ||
-					                          get.extra_info.file_filters != leaf.file_filters ||
-					                          get.extra_info.total_files != leaf.total_files ||
-					                          get.extra_info.filtered_files != leaf.filtered_files;
+				if (leaf.scan) {
+					const bool scan_changed = !SameFilterRegionScan(op.Cast<LogicalGet>(), *leaf.scan);
 					changed_scan = changed_scan || scan_changed;
 					changed = changed || scan_changed;
 				}
