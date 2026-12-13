@@ -13,6 +13,8 @@
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/execution/window_plan.hpp"
+#include "duckdb/execution/aggregate_plan.hpp"
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "test_exception_matcher.hpp"
@@ -2876,4 +2878,195 @@ TEST_CASE("CBO can price and build an explicitly materialized CTE under known-me
 	CHECK(fixed.GetExecutionMode() == CTEExecutionMode::MATERIALIZED);
 	REQUIRE(fixed.working_table);
 	CHECK(fixed.working_table->Count() == 3);
+}
+
+TEST_CASE("CBO aggregate work follows shared native argument projections",
+          "[cbo][cbo_plan_selection][cbo_aggregate_projection_work]") {
+	const auto shape = GENERATE(0, 1, 2);
+	const bool grouped = shape == 1;
+	const bool inline_filter = shape == 2;
+	CAPTURE(shape);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET perfect_ht_threshold=0; CREATE TABLE cs_aggregate_work(k INTEGER); "
+	                          "INSERT INTO cs_aggregate_work VALUES (1), (2), (3)"));
+	con.BeginTransaction();
+	double expression_work[2];
+	for (auto shared : {false, true}) {
+		CAPTURE(shared);
+		string sql;
+		if (grouped) {
+			sql = shared ? "SELECT k%2, sum(k) FILTER (WHERE k>1), max(k) FILTER (WHERE k>1) "
+			               "FROM cs_aggregate_work GROUP BY 1"
+			             : "SELECT k%2, sum(k) FILTER (WHERE k>1), max(k) FILTER (WHERE k<3) "
+			               "FROM cs_aggregate_work GROUP BY 1";
+		} else if (inline_filter) {
+			sql = shared ? "SELECT sum(k) FILTER (WHERE k>1), max(k) FILTER (WHERE k>1) FROM cs_aggregate_work"
+			             : "SELECT sum(k) FILTER (WHERE k>1), max(k) FILTER (WHERE k<3) FROM cs_aggregate_work";
+		} else {
+			sql = shared ? "SELECT sum(k+1), max(k+1) FROM cs_aggregate_work"
+			             : "SELECT sum(k+1), max(k+2) FROM cs_aggregate_work";
+		}
+		Memo memo;
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		SearchBudget budget(*con.context, 10000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		SearchEngine engine(memo, statistics, budget, provider);
+		auto result = engine.Optimize(root, required);
+		REQUIRE(result.best);
+		auto aggregate = result.best;
+		const auto expected =
+		    grouped ? NativePhysicalImplementation::HASH_AGGREGATE : NativePhysicalImplementation::UNGROUPED_AGGREGATE;
+		while (provider.GetRecipe(aggregate->implementation).implementation != expected) {
+			REQUIRE(aggregate->children.size() == 1);
+			aggregate = aggregate->children[0];
+		}
+		REQUIRE(aggregate->input.inputs[0].local_rows == 3);
+		expression_work[shared] = aggregate->input.extra_cpu_work;
+		auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+		auto fixed = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+		const auto expected_root =
+		    grouped ? PhysicalOperatorType::HASH_GROUP_BY : PhysicalOperatorType::UNGROUPED_AGGREGATE;
+		optional_ptr<const PhysicalOperator> physical = fixed->Root();
+		while (physical->type != expected_root) {
+			REQUIRE(physical->children.size() == 1);
+			physical = physical->children[0].get();
+		}
+		REQUIRE(physical->children.size() == 1);
+		auto &projection = physical->children[0].get();
+		REQUIRE(projection.type == PhysicalOperatorType::PROJECTION);
+		const auto projected_columns = inline_filter ? 1 : (grouped ? 2 : 0) + (shared ? 1 : 2);
+		REQUIRE(projection.GetTypes().size() == idx_t(projected_columns));
+	}
+	CHECK(expression_work[1] < expression_work[0]);
+	con.Rollback();
+}
+
+TEST_CASE("CBO scalar aggregate work distinguishes native state dispatch paths",
+          "[cbo][cbo_plan_selection][cbo_ungrouped_state_work]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cs_state_work(k INTEGER); "
+	                          "INSERT INTO cs_state_work VALUES (1), (NULL), (3)"));
+	const string sql = "SELECT count(k) FROM cs_state_work";
+	double cpu_work[2];
+	for (const bool clustered : {false, true}) {
+		CAPTURE(clustered);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		con.BeginTransaction();
+		Memo memo;
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto &aggregate_node = *planner.plan->children[0];
+		REQUIRE(aggregate_node.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
+		REQUIRE(aggregate_node.expressions.size() == 1);
+		auto &aggregate = aggregate_node.expressions[0]->Cast<BoundAggregateExpression>();
+		REQUIRE(aggregate.Function().HasStateClusterUpdateCallback());
+		aggregate.FunctionMutable().SetStatisticsCallback(nullptr);
+		if (!clustered) {
+			aggregate.FunctionMutable().SetStateClusterUpdateCallback(nullptr);
+		}
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		SearchBudget budget(*con.context, 10000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		SearchEngine engine(memo, statistics, budget, provider);
+		auto result = engine.Optimize(root, required);
+		REQUIRE(result.best);
+		auto selected_aggregate = result.best;
+		while (provider.GetRecipe(selected_aggregate->implementation).implementation !=
+		       NativePhysicalImplementation::UNGROUPED_AGGREGATE) {
+			REQUIRE(selected_aggregate->children.size() == 1);
+			selected_aggregate = selected_aggregate->children[0];
+		}
+		REQUIRE(selected_aggregate->input.inputs[0].local_rows == 3);
+		auto &recipe = provider.GetRecipe(selected_aggregate->implementation);
+		REQUIRE(recipe.aggregate_program);
+		auto functions = recipe.aggregate_program->Copy();
+		REQUIRE(functions[0]->Cast<BoundAggregateExpression>().Function().HasStateClusterUpdateCallback() == clustered);
+		REQUIRE(selected_aggregate->input.aggregate_state_work);
+		auto &state_work = *selected_aggregate->input.aggregate_state_work;
+		CHECK(state_work.update_rows == 3);
+		CHECK(state_work.state_pointer_writes == (clustered ? 0 : 3));
+		CHECK(state_work.combine_states == 1);
+		CHECK(state_work.finalize_states == 1);
+		cpu_work[clustered] = selected_aggregate->cost.cpu_work;
+
+		auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan =
+		    NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+		owner.names = planner.names;
+		owner.types = planner.types;
+		owner.properties = planner.properties;
+		con.Commit();
+		auto returned = prepared->Execute();
+		REQUIRE_NO_FAIL(*returned);
+		REQUIRE(returned->Collection().Count() == 1);
+		CHECK(returned->Collection().GetValue(0, 0) == Value::BIGINT(2));
+	}
+	CHECK(cpu_work[0] - cpu_work[1] == 3);
+}
+
+TEST_CASE("CBO grouped aggregate state work follows native grouping sets",
+          "[cbo][cbo_plan_selection][cbo_grouped_state_work]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET perfect_ht_threshold=0; CREATE TABLE cs_group_state(k INTEGER); "
+	                          "INSERT INTO cs_group_state VALUES (1), (2), (3)"));
+	const string sql = "SELECT k, count(*) FROM cs_group_state GROUP BY GROUPING SETS ((k), ())";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	Memo memo;
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.best);
+	auto aggregate = result.best;
+	while (provider.GetRecipe(aggregate->implementation).implementation !=
+	       NativePhysicalImplementation::HASH_AGGREGATE) {
+		REQUIRE(aggregate->children.size() == 1);
+		aggregate = aggregate->children[0];
+	}
+	REQUIRE(aggregate->children.size() == 1);
+	REQUIRE(aggregate->input.inputs[0].local_rows == 3);
+	const auto output_rows = aggregate->input.output.local_rows;
+	REQUIRE(aggregate->input.aggregate_state_work);
+	CHECK(aggregate->input.aggregate_state_work->update_rows == 6);
+	CHECK(aggregate->input.aggregate_state_work->finalize_states == output_rows);
+	auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+	owner.names = planner.names;
+	owner.types = planner.types;
+	owner.properties = planner.properties;
+	con.Commit();
+	auto returned = prepared->Execute();
+	REQUIRE_NO_FAIL(*returned);
+	REQUIRE(returned->Collection().Count() == 4);
+	const auto extra_state_work = aggregate->cost.cpu_work - aggregate->children[0]->cost.cpu_work -
+	                              aggregate->input.extra_cpu_work - aggregate->input.inputs[0].local_rows - output_rows;
+	CHECK(extra_state_work == 6 + output_rows);
 }

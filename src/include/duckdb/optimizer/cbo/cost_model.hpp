@@ -75,6 +75,14 @@ struct CostWindowInput {
 	bool variable_sort_width = false;
 };
 
+struct CostAggregateStateWork {
+	double initialize_states = 0;
+	double update_rows = 0;
+	double state_pointer_writes = 0;
+	double combine_states = 0;
+	double finalize_states = 0;
+};
+
 struct CostInput {
 	CostOperation operation = CostOperation::SCAN;
 	optional<TableScanWork> scan_work;
@@ -100,6 +108,7 @@ struct CostInput {
 	double group_state_bytes = 0;
 	//! Native aggregate peak, including row blocks and hash slots; also used for internal MARK groups.
 	optional<double> aggregate_memory_bytes;
+	optional<CostAggregateStateWork> aggregate_state_work;
 	optional<double> sample_memory_bytes;
 	optional<double> top_key_memory_bytes;
 	bool sample_blocking = false;

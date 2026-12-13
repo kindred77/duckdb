@@ -1,5 +1,4 @@
 #include "duckdb/execution/projection_plan.hpp"
-#include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
@@ -384,10 +383,9 @@ struct NativePhysicalCandidateProvider::State {
 	mutable unordered_map<idx_t, vector<vector<idx_t>>> unique_sets_cache;
 	struct SelectedLayout {
 		shared_ptr<const CostContext> owner;
-		NativeRuleFragment::InputLayout layout;
+		vector<idx_t> positions;
 	};
 	mutable reference_map_t<const CostContext, unique_ptr<SelectedLayout>> selected_layouts;
-	shared_ptr<Binder> layout_binder;
 	string default_collation;
 	idx_t perfect_hash_threshold;
 	bool enable_optimizer;
@@ -825,6 +823,14 @@ struct NativePhysicalCandidateProvider::State {
 		       double(sizeof(ht_entry_t));
 	}
 
+	static void AddAggregateUpdates(CostAggregateStateWork &work, const BoundAggregateFunction &function, double rows,
+	                                bool single_state_dispatch) {
+		work.update_rows = NativeCandidateAdd(work.update_rows, rows);
+		if (single_state_dispatch && !function.HasStateClusterUpdateCallback()) {
+			work.state_pointer_writes = NativeCandidateAdd(work.state_pointer_writes, rows);
+		}
+	}
+
 	void PrepareAggregateHashState(LogicalAggregate &aggregate, const SearchEnvironment &environment,
 	                               NativeCandidateWork &work, CostInput &cost,
 	                               optional_ptr<const NativeStatisticsView> input_statistics = nullptr,
@@ -989,11 +995,8 @@ struct NativePhysicalCandidateProvider::State {
 							rows = MinValue(rows, groups->GetCardinalityForCost().GetDouble());
 						}
 					}
-					if (ungrouped) {
-						// Scalar updates read the deduplicated table, not the original input.
-						cost.extra_cpu_work =
-						    NativeCandidateAdd(MaxValue(0.0, cost.extra_cpu_work - cost.inputs[0].local_rows), rows);
-					}
+					// Each aggregate replays its input groups after FILTER and deduplication.
+					AddAggregateUpdates(*cost.aggregate_state_work, bound.Function(), rows, ungrouped);
 					auto table = distinct_info->table_map.at(index);
 					CostRelation replay {rows, rows, 0, cost.inputs[0].has_unknown_rows, false};
 					for (auto &type : data.grouped_aggregate_data[table]->group_types) {
@@ -1353,15 +1356,82 @@ struct NativePhysicalCandidateProvider::State {
 		}
 	}
 
+	idx_t ReusedAggregateExpressionWork(const LogicalAggregate &aggregate, bool extract_filters,
+	                                    NativeCandidateWork &work) {
+		AggregateExpressionSlots projection_slots;
+		AggregateExpressionSlots inline_filters;
+		idx_t next_projection = 0;
+		idx_t next_filter = 0;
+		idx_t reused = 0;
+		auto bind_projection = [&](const Expression &expression) {
+			work.Step();
+			if (projection_slots.BindProjection(expression, true, next_projection) == next_projection) {
+				next_projection++;
+				return;
+			}
+			vector<reference<const Expression>> pending {expression};
+			while (!pending.empty()) {
+				work.Step();
+				auto &node = pending.back().get();
+				pending.pop_back();
+				reused++;
+				ExpressionIterator::EnumerateChildren(node,
+				                                      [&](const Expression &child) { pending.emplace_back(child); });
+			}
+		};
+		for (auto &expression : aggregate.expressions) {
+			auto &bound = expression->Cast<BoundAggregateExpression>();
+			if (!bound.IsDistinct()) {
+				for (auto &argument : bound.GetChildren()) {
+					bind_projection(*argument);
+				}
+			}
+			auto &filter = bound.GetFilter();
+			if (!filter) {
+				continue;
+			}
+			if (ProjectAggregateFilter(*filter, extract_filters)) {
+				bind_projection(*filter);
+				continue;
+			}
+			bool reused_filter = false;
+			// DISTINCT sinks apply their filters while building their distinct tables.
+			if (!bound.IsDistinct()) {
+				reused_filter = inline_filters.Bind(*filter, next_filter) != next_filter;
+				if (!reused_filter) {
+					next_filter++;
+				}
+			}
+			vector<reference<const Expression>> pending {*filter};
+			while (!pending.empty()) {
+				auto &node = pending.back().get();
+				pending.pop_back();
+				if (node.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+					bind_projection(node);
+					continue;
+				}
+				work.Step();
+				if (reused_filter) {
+					reused++;
+				}
+				ExpressionIterator::EnumerateChildren(node,
+				                                      [&](const Expression &child) { pending.emplace_back(child); });
+			}
+		}
+		return reused;
+	}
+
 	shared_ptr<const NativeAggregateRecipe>
 	PrepareAggregateCost(GroupExpressionId expression, NativePhysicalImplementation implementation,
 	                     const SearchEnvironment &environment, optional_ptr<const CostContext> selected_input,
 	                     NativeCandidateWork &work, CostInput &cost,
 	                     vector<shared_ptr<const BaseStatistics>> &group_statistics) {
+		const bool ungrouped = implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE;
 		const bool partitioned = implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE;
 		cost.memory_check_deferred = false;
 		cost.fixed_memory_bytes = 0;
 		cost.aggregate_memory_bytes.reset();
+		cost.aggregate_state_work.reset();
 		cost.distinct_inputs.clear();
 		cost.allocated_groups = 0;
 		cost.group_state_bytes = 0;
@@ -1385,13 +1455,39 @@ struct NativePhysicalCandidateProvider::State {
 		    (partitioned && !PhysicalPlanGenerator::CanUsePartitionedAggregate(aggregate))) {
 			return nullptr;
 		}
+		const auto reused = ReusedAggregateExpressionWork(aggregate, !ungrouped, work);
+		const auto state_expressions = aggregate.expressions.size();
+		D_ASSERT(reused + state_expressions <= prepared_expressions);
+		const auto scalar_expressions = prepared_expressions - reused - state_expressions;
 		cost.extra_cpu_work =
-		    MinValue(std::numeric_limits<double>::max(), double(prepared_expressions) * cost.inputs[0].local_rows);
+		    MinValue(std::numeric_limits<double>::max(), double(scalar_expressions) * cost.inputs[0].local_rows);
 		const bool perfect = implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE;
 		if (perfect &&
 		    !PreparePerfectHashAggregate(expression, aggregate, selected_input, work, cost, group_statistics)) {
 			return nullptr;
 		}
+		cost.aggregate_state_work = CostAggregateStateWork();
+		auto &state_work = *cost.aggregate_state_work;
+		const double functions = double(state_expressions);
+		const double grouping_sets = double(MaxValue<idx_t>(1, aggregate.grouping_sets.size()));
+		const double input_rows = cost.inputs[0].local_rows;
+		const auto drivers =
+		    MaxValue<idx_t>(1, MinValue(native_threads, MinValue(environment.resources.max_threads,
+		                                                         environment.topology.workers_per_host)));
+		const auto output_groups = ungrouped ? 1.0 : cost.output.local_rows;
+		state_work.finalize_states = MinValue(std::numeric_limits<double>::max(), output_groups * functions);
+		if (ungrouped) {
+			// Each participating sink or DISTINCT replay task combines its local state.
+			state_work.combine_states = double(drivers) * functions;
+		} else if (perfect) {
+			// Dense tables initialize every slot in the global and each estimated local table.
+			state_work.initialize_states = MinValue(std::numeric_limits<double>::max(),
+			                                        double(cost.allocated_groups) * (double(drivers) + 1) * functions);
+			const auto occupied_local_slots = MinValue(input_rows, output_groups * double(drivers));
+			state_work.combine_states = MinValue(std::numeric_limits<double>::max(), occupied_local_slots * functions);
+		}
+		const auto update_rows = MinValue(std::numeric_limits<double>::max(), input_rows * grouping_sets);
+
 		cost.operation = perfect ? CostOperation::PERFECT_HASH_AGGREGATE
 		                         : (partitioned ? CostOperation::PARTITIONED_AGGREGATE : CostOperation::HASH_AGGREGATE);
 		cost.groups = cost.output.local_rows;
@@ -1409,6 +1505,9 @@ struct NativePhysicalCandidateProvider::State {
 			work.Step();
 			auto &aggregate = item->Cast<BoundAggregateExpression>();
 			has_distinct = has_distinct || aggregate.IsDistinct();
+			if (!aggregate.IsDistinct()) {
+				AddAggregateUpdates(state_work, aggregate.Function(), update_rows, ungrouped || partitioned);
+			}
 			if (!aggregate.Function().HasStateSizeCallback()) {
 				return nullptr;
 			}
@@ -1419,16 +1518,14 @@ struct NativePhysicalCandidateProvider::State {
 			}
 			work.budget.CheckInterrupt();
 		}
-		if (implementation == NativePhysicalImplementation::HASH_AGGREGATE ||
-		    (implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE && has_distinct)) {
+		if (implementation == NativePhysicalImplementation::HASH_AGGREGATE || (ungrouped && has_distinct)) {
 			optional_ptr<const NativeStatisticsView> input;
 			NativeStatisticsView input_statistics;
 			if (has_distinct) {
 				input_statistics = FunctionInputStatistics(expression, work, selected_input);
 				input = input_statistics;
 			}
-			PrepareAggregateHashState(aggregate, environment, work, cost, input,
-			                          implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE);
+			PrepareAggregateHashState(aggregate, environment, work, cost, input, ungrouped);
 		}
 		return make_shared_ptr<const NativeAggregateRecipe>(std::move(aggregate.expressions));
 	}
@@ -2400,41 +2497,106 @@ struct NativePhysicalCandidateProvider::State {
 		}
 	}
 
-	optional<NativeRuleFragment::CopiedNode> CopySelectedLayout(const CostContext &owner, NativeCandidateWork &work,
-	                                                            idx_t depth) {
+	vector<idx_t> SelectedChildPositions(const CostContext &owner, idx_t child_index, NativeCandidateWork &work,
+	                                     idx_t depth) {
 		work.Step();
-		if (depth >= 1000 || owner.children.size() != memo.GetChildGroups(owner.expression).size()) {
+		auto &groups = memo.GetChildGroups(owner.expression);
+		if (owner.children.size() != groups.size() || child_index >= groups.size()) {
 			throw InternalException("Invalid selected native layout graph");
 		}
-		vector<NativeRuleFragment::InputLayout> inputs;
-		const auto &groups = memo.GetChildGroups(owner.expression);
-		for (idx_t i = 0; i < owner.children.size(); i++) {
+		auto &child = owner.children[child_index];
+		if (!child || child->key.group != memo.ResolveGroup(groups[child_index])) {
+			throw InternalException("Selected native layout has a foreign child");
+		}
+		auto &layout = GetSelectedLayout(child, work, depth + 1);
+		auto positions = Slots(groups[child_index], child->key.group, work);
+		for (auto &slot : positions) {
 			work.Step();
-			auto &child = owner.children[i];
-			if (!child || child->key.group != memo.ResolveGroup(groups[i])) {
-				throw InternalException("Selected native layout has a foreign child");
-			}
-			const auto &layout = GetSelectedLayout(child, work, depth + 1);
-			NativeRuleFragment::InputLayout input;
-			input.types = layout.types;
-			for (auto slot : Slots(groups[i], child->key.group, work)) {
-				work.Step();
-				if (slot >= layout.positions.size()) {
-					throw InternalException("Selected native layout lost an output slot");
-				}
-				input.positions.push_back(layout.positions[slot]);
-			}
-			inputs.push_back(std::move(input));
+			slot = layout.at(slot);
 		}
-		if (!layout_binder) {
-			layout_binder = Binder::CreateBinder(context);
-		}
-		return NativeRuleFragment::CopySelectedNode(memo, owner.expression, inputs, work.budget, *layout_binder,
-		                                            work.mandatory);
+		return positions;
 	}
 
-	const NativeRuleFragment::InputLayout &GetSelectedLayout(const shared_ptr<const CostContext> &owner,
-	                                                         NativeCandidateWork &work, idx_t depth) {
+	void MapSelectedOutputPositions(const CostContext &owner, vector<idx_t> &positions, NativeCandidateWork &work,
+	                                idx_t depth) {
+		auto &op = memo.GetOperatorSnapshot(owner.expression).GetOperator();
+		switch (op.type) {
+		case LogicalOperatorType::LOGICAL_LIMIT:
+		case LogicalOperatorType::LOGICAL_TOP_N:
+		case LogicalOperatorType::LOGICAL_TOP_KEY_FILTER:
+		case LogicalOperatorType::LOGICAL_SAMPLE:
+		case LogicalOperatorType::LOGICAL_UNNEST:
+		case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
+		case LogicalOperatorType::LOGICAL_CROSS_PRODUCT: {
+			const idx_t first_child = op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ? 1 : 0;
+			auto first = SelectedChildPositions(owner, first_child, work, depth);
+			vector<idx_t> second;
+			if (op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
+				second = SelectedChildPositions(owner, 1, work, depth);
+			}
+			for (auto &slot : positions) {
+				work.Step();
+				if (slot < first.size()) {
+					slot = first[slot];
+				} else if (!second.empty()) {
+					slot = first.size() + second.at(slot - first.size());
+				}
+			}
+			break;
+		}
+		case LogicalOperatorType::LOGICAL_GET: {
+			auto &projected = op.Cast<LogicalGet>().projected_input;
+			if (projected.empty()) {
+				break;
+			}
+			auto child = SelectedChildPositions(owner, 0, work, depth);
+			unordered_map<idx_t, vector<idx_t>> projected_positions;
+			for (idx_t i = 0; i < projected.size(); i++) {
+				work.Step();
+				projected_positions[projected[i]].push_back(i);
+			}
+			vector<idx_t> remapped;
+			unordered_map<idx_t, idx_t> used;
+			for (auto input : projected) {
+				work.Step();
+				auto actual = child.at(input);
+				auto found = projected_positions.find(actual);
+				auto occurrence = used[actual]++;
+				if (found == projected_positions.end() || occurrence >= found->second.size()) {
+					throw InternalException("Selected native table function lost a projected input binding");
+				}
+				remapped.push_back(found->second[occurrence]);
+			}
+			const auto offset = op.types.size() - projected.size();
+			for (auto &slot : positions) {
+				work.Step();
+				if (slot >= offset) {
+					slot = offset + remapped.at(slot - offset);
+				}
+			}
+			break;
+		}
+		// Extraction rebinds projection maps and restores positional Window/SetOp inputs.
+		case LogicalOperatorType::LOGICAL_FILTER:
+		case LogicalOperatorType::LOGICAL_ORDER_BY:
+		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+		case LogicalOperatorType::LOGICAL_WINDOW:
+		case LogicalOperatorType::LOGICAL_UNION:
+		case LogicalOperatorType::LOGICAL_EXCEPT:
+		case LogicalOperatorType::LOGICAL_INTERSECT:
+		case LogicalOperatorType::LOGICAL_PROJECTION:
+		case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+		case LogicalOperatorType::LOGICAL_CTE_REF:
+		case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
+		case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
+			break;
+		default:
+			throw InternalException("Missing native selected layout for %s", op.GetName());
+		}
+	}
+
+	const vector<idx_t> &GetSelectedLayout(const shared_ptr<const CostContext> &owner, NativeCandidateWork &work,
+	                                       idx_t depth) {
 		work.Step();
 		if (depth >= 1000) {
 			throw InvalidInputException("Selected native layout depth limit exceeded");
@@ -2448,39 +2610,50 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		auto found = selected_layouts.find(*owner);
 		if (found != selected_layouts.end()) {
-			return found->second->layout;
-		}
-		auto copied = CopySelectedLayout(*owner, work, depth);
-		if (!copied) {
-			throw NativeCandidateBudgetExhausted();
+			return found->second->positions;
 		}
 		auto result = make_uniq<SelectedLayout>();
 		result->owner = owner;
-		result->layout.types = copied->plan->types;
-		result->layout.positions = std::move(copied->output_positions);
+		result->positions = Slots(owner->key.group, memo.GetExpressionGroup(owner->expression), work);
+		MapSelectedOutputPositions(*owner, result->positions, work, depth);
 		auto inserted = selected_layouts.emplace(*owner, std::move(result));
-		return inserted.first->second->layout;
+		return inserted.first->second->positions;
 	}
 
 	bool OmitsSelectedProjection(const CostContext &owner, NativeCandidateWork &work) {
-		for (auto &expression : memo.GetOperatorSnapshot(owner.expression).GetOperator().expressions) {
+		auto &snapshot = memo.GetOperatorSnapshot(owner.expression);
+		auto &projection = snapshot.GetOperator().Cast<LogicalProjection>();
+		for (auto &expression : projection.expressions) {
 			work.Step();
 			if (expression->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
 				return false;
 			}
 		}
-		auto copied = CopySelectedLayout(owner, work, 0);
-		if (!copied) {
-			throw NativeCandidateBudgetExhausted();
+		auto &bindings = snapshot.GetChildOutputBindings()[0];
+		auto &types = snapshot.GetChildOutputTypes()[0];
+		if (projection.types.size() != bindings.size()) {
+			return false;
 		}
-		auto &projection = copied->plan->Cast<LogicalProjection>();
-		auto &child = *projection.children[0];
-		ColumnBindingResolver resolver(child.GetColumnBindings(), child.types);
-		for (auto &expression : projection.expressions) {
+		auto positions = SelectedChildPositions(owner, 0, work, 0);
+		column_binding_map_t<idx_t> slots;
+		for (idx_t i = 0; i < bindings.size(); i++) {
 			work.Step();
-			resolver.VisitExpression(&expression);
+			auto inserted = slots.emplace(bindings[i], i);
+			if (!inserted.second && positions.at(inserted.first->second) != positions.at(i)) {
+				throw InternalException("Ambiguous native projection input binding");
+			}
 		}
-		return CanOmitNativeProjection(projection, child.types);
+		return CanOmitNativeProjection(
+		    projection.types, positions.size(), [&](idx_t i) -> optional_ptr<const LogicalType> {
+			    work.Step();
+			    auto &reference = projection.expressions[i]->Cast<BoundColumnRefExpression>();
+			    auto found = slots.find(reference.Binding());
+			    if (reference.Depth() || found == slots.end() || reference.GetReturnType() != types[found->second]) {
+				    throw InternalException("Invalid native projection input binding");
+			    }
+			    return positions.at(found->second) == i ? optional_ptr<const LogicalType>(types[found->second])
+			                                            : nullptr;
+		    });
 	}
 
 	void FinalizePlanCost(SearchCandidate &candidate, NativePhysicalImplementation implementation,
