@@ -43,22 +43,27 @@ optional_idx ColumnOriginHelper::GetInvertibleReferenceIndex(const Expression &e
 	return GetInvertibleReferenceIndex(BoundCastExpression::Child(cast), input);
 }
 
+optional<TableColumnOrigin> ColumnOriginHelper::GetScanColumnOrigin(const LogicalGet &get,
+                                                                    optional_ptr<TableCatalogEntry> table,
+                                                                    idx_t output_idx, bool allow_filtered) {
+	if (!table || !get.children.empty() || !get.scan_partition_indices.empty() ||
+	    (!allow_filtered && (get.extra_info.sample_options || get.table_filters.HasFilters() ||
+	                         (get.dynamic_filters && get.dynamic_filters->HasFilters())))) {
+		return nullopt;
+	}
+	auto column_count = get.projection_ids.empty() ? get.GetColumnIds().size() : get.projection_ids.size();
+	if (output_idx >= column_count) {
+		return nullopt;
+	}
+	auto index = get.projection_ids.empty() ? ProjectionIndex(output_idx) : get.projection_ids[output_idx];
+	return TableColumnOrigin {*table, get.GetColumnIndex(index)};
+}
+
 optional<TableColumnOrigin> ColumnOriginHelper::GetTableColumnOrigin(LogicalOperator &op, idx_t output_idx,
                                                                      bool allow_filtered) {
 	if (op.type == LogicalOperatorType::LOGICAL_GET) {
 		auto &get = op.Cast<LogicalGet>();
-		auto table = get.GetTable();
-		if (!table || !get.children.empty() || !get.scan_partition_indices.empty() ||
-		    (!allow_filtered && (get.extra_info.sample_options || get.table_filters.HasFilters() ||
-		                         (get.dynamic_filters && get.dynamic_filters->HasFilters())))) {
-			return nullopt;
-		}
-		auto column_count = get.projection_ids.empty() ? get.GetColumnIds().size() : get.projection_ids.size();
-		if (output_idx >= column_count) {
-			return nullopt;
-		}
-		auto index = get.projection_ids.empty() ? ProjectionIndex(output_idx) : get.projection_ids[output_idx];
-		return TableColumnOrigin {*table, get.GetColumnIndex(index)};
+		return GetScanColumnOrigin(get, get.GetTable(), output_idx, allow_filtered);
 	}
 	if (output_idx >= op.GetColumnBindings().size()) {
 		return nullopt;
