@@ -5,6 +5,7 @@
 
 #include "duckdb/rocksdb/base_file.hpp"
 #include "duckdb/rocksdb/compaction.hpp"
+#include "duckdb/rocksdb/native_reclaim.hpp"
 #include "duckdb/rocksdb/delta_store.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/common/exception.hpp"
@@ -486,6 +487,7 @@ public:
 	void BeginStatement();
 	TableId CreateTable(const StorageTableDefinition &definition);
 	void SetBaseStoragePolicy(TableId table, const BaseStorageOverrides &overrides);
+	void SetBitmapMergeLimits(TableId table, TabletId tablet, uint32_t max_operands, uint64_t max_bytes);
 	void DropTable(TableId table);
 	void SetCatalogRecord(ObjectId object, std::optional<string> record);
 	void SetCatalogRecordBytes(ObjectId object, std::string_view record);
@@ -568,6 +570,8 @@ public:
 	BaseStoragePolicy BaseStorageDefaults() const;
 	void Flush();
 	idx_t Reclaim(idx_t max_records = 64);
+	// Catalog-wide Native SST closures; independent of external Base file GC.
+	NativeReclaimStats ReclaimNative(const NativeReclaimOptions &options = {});
 
 private:
 	friend class StorageSnapshot;

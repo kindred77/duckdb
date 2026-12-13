@@ -1,3 +1,33 @@
+2026-12-13 默认GiB健康L1后台消费者验收通过：复用原1,572,864行/192提交与默认RG、L1目标1GiB/硬限2GiB，显式准备两个健康源后由原worker替换。源合计1,630,138,016字节，输出主文件1,203,500,164字节及尾文件426,637,852字节；源2→输出2，不声称文件数下降。原RG编码/全行Base PK顺序、全值、旧快照、单RG重写、共享文件余下RG、GC与重开均通过。1项通过、0跳过、301秒；193项冻结一致，生产未改。Windows累计峰值工作集215,310,336字节，采样工作集峰值207,253,504字节，与宿主额度另列。见[同一物理内存检查点 automatic_l1_default_target](acceptance/storage_base_physical_memory_checkpoint.json)。
+
+新夹具初次误要求唯一输出，依据原target封口代码在自动阶段前终止专属进程，保留前缀并标ABORTED_FIXTURE_INVALID；修正为允许RG尾文件后按预声明补跑此新增分支一次，未重跑旧显式GiB、8GiB、持续负载或进程矩阵。其余专项与原显式维护接口范围等未决继续，不能把该规模门当TB/无限长期或全专项收口。
+
+2026-12-13 原显式维护入口的迁移边界待确认：冻结 Tablet::ScheduleMaintenance / WaitForMaintenance / StopMaintenance 已实现逐tablet请求合并、当前任务参数固定、完成统计/错误及停止等待；当前 BaseMaintenance 只有自动注册/循环与注销等待，没有对应显式入口。建议复用现有维护owner/Native调度，按表/tablet恢复：Stop只暂停该tablet的Delta/bitmap债务维护，WAL持久攒批落地、文件整理和GC继续；Schedule恢复该tablet并请求一轮；Wait等待当前请求并返回原统计或错误。由于旧单tablet Compact任务与当前综合后台阶段范围不同，已按用户“未决先确认”一次异步提出，不视为已批准，不改生产API/实现。原 OperationId 与未完成并行SQL范围待决保持，不重复询问资源复用/软延迟；独立默认GiB自动聚合验收继续。
+
+2026-12-13 GiB夹具修正及重跑依据：新夹具误要求约1.5GiB全部合为唯一文件，与原目标封口规则不符。已在真实自动阶段之前依据 storage_data.cpp 原writer达到target即finish的代码确认，终止经PID/父子命令验证的专属测试进程，保留794,624行/82.123秒前缀及全部日志/物理内存采样，标ABORTED_FIXTURE_INVALID，不算产品FAIL或规模通过。改为验证全部源文件退役、至少一个输出达到1GiB、每文件≤2GiB且允许RG尾文件；新增报告原源/输出数及最大实际输出字节。原旧快照不能跨进程重建，因此需要按修正夹具新跑这一分支来证明完整快照/退役/GC链，不重跑旧显式分支或其他长矩阵，生产一字未改。
+
+2026-12-13 默认 GiB L1 自动聚合验证预声明：已核对原 GiB scale 用显式 StageBaseRelocation 生成≥1GiB文件，原健康L1后台消费者只在缩小目标与RG数控制中有证据，不能混为默认目标的真实后台发布。复用同一隐藏 scale 测试、原1,572,864行/1024字节VARCHAR/192提交、默认RG与L0/L1限制及shared Native owner，新增测试配置 DUCKDB_ROCKS_BASE_SCALE_AUTO_L1=1：准备两个各自小于默认1GiB目标、合计≥1GiB的健康L1文件，再由原BaseMaintenance消费，原两个源文件退役，输出至少一个达到1GiB目标且所有文件≤2GiB；达到目标后封口，允许完整RG尾文件，原RG/PK/ordinal/全值、长快照、单RG重写、pin/GC/重开控制继续。生产源码、默认值和预算不变。
+
+本次只运行新增自动分支一次，不重跑已证显式GiB分支、8GiB pending、持续写入和进程矩阵；旧证据缺真实默认目标自动消费者，因此值得此范围。沿原8分钟测试内deadline与600秒runner界限，原生Release j8构建后冻结输入/产物，独占build与数据；复用既有scale memory采样器/原runner记录phase及物理进程内存，不自建基准框架。结果只证明默认GiB自动L1闭包及该fixture，不声称TB/无限长期或性能收益；有失败先保留现场，不自动再跑整规模。
+
+2026-12-13 原 concurrent Reclaim 故障顺序纠正完成：上一入口迁移遗漏了“普通写尚未完成时，维护失败不等 writer 即发布故障”的原协议。受控 Native Write 持 domain.gate 时，维护失败需等待写结束的真实 RED 已复现；现在同一恢复权威分别保存写与维护故障位，维护发布不取写锁，后完成写成功仅清自身位，维护位仅 reopen 释放。删除旧 writer 引用及重取锁分支，不新增持久状态/版本/调度/资源权威，原并发写结果与收据语义保持。
+
+完整成功/失败组合及双失败两种完成顺序均已控制；最终默认故障/事务/GC/pending等待/后台关闭相邻48项通过、并发rewrite-all 4项、Pause+noop回退8项分别通过，0跳过，40/2/3秒，193项冻结一致、实际内部头依赖闭包及格式检查通过。前轮“写先结束”证据未被冒充此门，检查点已明确修正旧review结论，见[同一检查点 recovery_fault_order](acceptance/storage_native_reclaim_checkpoint.json)。C5/C6/S6/S7及原待决范围继续，不机械重复全存储/规模/进程矩阵。
+
+2026-12-13 原 concurrent Reclaim 故障顺序差项：冻结原 `concurrent_reclaim_cases.h` 已覆盖写入未完成时维护独立发布 UNKNOWN、写成功不得清维护故障，原 Reclaim 的 Outcome 明确不等待 writer。现 Native Fence 重新锁 domain.gate，前轮仅验证“逻辑写先完成”的顺序，不能证明原协议。先在既有 StackableDB 测试包装器加入受控 Native Write/CompactFiles 交错 RED，随后复用 domain 恢复权威，分开进行中/残留逻辑写与维护故障位，维护位仅 reopen 清除；仍一份恢复栅栏，沿原入口统一判断，不新增持久状态、版本、调度或准入权威。验证成功/失败四种组合、未结束写锁下维护返回、后完成写不清维护位、资源归还及重开；稳定后仅必要故障/事务/GC 邻接，原生 Release j8，禁止运行中修改源码。
+
+2026-12-13 Native SST/真实域联合控制完成：同一 catalog/default CF 实测 Base+pending、PK/Delta/bitmap、旧快照及回滚后的私有视图、跨 tablet/表数据、既有 prepared、receipt；每闭包检查读取/locator/source identity，物理回收不增逻辑序列、不使 prepared 冲突。原 RG rewrite 后再次 SST 回收，旧视图仍可读已退休 Delta/bitmap，旧 Base 在最后视图释放后仅由原 Base GC 删除；重开验证重定位、删除、pending 载荷与隔离表数据。冻结原生产调用链未发现 Reclaim 后台消费方，保持显式入口，不自动增设后台 SST 任务。
+
+仅新增测试与专项证据，生产及其他产物保持上一提交不变；初跑夹具的同表跨 tablet 重复 PK 正确拒绝，修为不同 key 后保留原唯一性。最终 default+原控制 8 项/并发 rewrite-all+逻辑写控制 2 项分别通过、0 跳过、2/1 秒，后者要求实际 SST 闭包数非零，193项冻结一致。见[同一回收检查点 domain_integration](acceptance/storage_native_reclaim_checkpoint.json)。此联合控制完成，不冒充全部调度、负载、恢复或 C5/C6/S6/S7 收口。
+
+2026-12-13 原 SST 回收真实域隔离验证启动：上一切片已完成独立入口和底层边界，尚未用同一真实 Native 存储域联合证明 Base/持久攒批/PK/Delta/bitmap、旧及私有快照、既有 prepared 和 Base GC。复用当前 Catch bundle 与 StorageDomain/事务/Flush/StageCompaction/Reclaim，不新增生产 hook、调度或 API。核对原 storage/src、execution、program、translator_duckdb 的生产调用，未发现原 Reclaim 后台调用方，不因新入口而自动新增后台 SST 任务。
+
+验证步骤：同表跨 tablet 及另一表写入，外置 Base 与 pending 同时存在；提交 UPDATE/DELETE 与私有回滚视图；显式逐闭包 SST 回收，验证快照和 locator、receipt、逻辑序列/prepared 不变；随后原 RG rewrite 退休，继续 Native 回收并验证旧视图/文件 pin，释放后仅原 Base GC 删除；最后重开检查全部产品状态。默认和原 clean=0 rewrite-all 两种进程配置分开，后者必须实际完成 SST 闭包，避免自动 compaction 已使默认无工作导致假覆盖。仅新增控制和必要邻接，不重跑全库/规模/CBO。
+
+2026-12-13 原有 Native SST 有界回收入口已迁入：新增独立 `StorageDomain::ReclaimNative`，复用已迁 RocksDB bounded closure 原语；当前 `Reclaim` 继续负责外置 Base GC。范围按既定单 catalog/default CF，未宣称 tablet SST 隔离。原输入/metadata/闭包预算、session/seed 续传、取消、atomic/Pause/concurrent/clean/noop 开关与 UNKNOWN 栅栏均保留，metadata 租约覆盖 plan 生命周期；不新增 SQL、格式、调度器或资源权威。
+
+Windows 原生 Release j8 实际依赖闭包通过；默认含相邻 41 项通过、0 跳过、15 秒。回退组合暴露测试把原默认64闭包误当1的假设，仅修夹具显式限制及默认断言，生产与其余产物未变；修正后 default 7、Pause+noop回退 7、concurrent+rewrite-all 8 项分别通过、0 跳过，193项冻结前后一致，计数有重叠不相加。提交前源码对照 review、格式与差异检查通过。详见[回收入口检查点](acceptance/storage_native_reclaim_checkpoint.json)。该入口切片完成，后台消费者/综合隔离及 C5/C6/S6/S7 继续，不将它冒充整体收口；未重复全库/规模/CBO。
+
 # S6 合并、回收、资源与恢复实施跟踪
 
 ## P0-1定位收敛实施（2026-12-09，当前Windows切片已验证）
@@ -163,3 +193,17 @@ manifest generation键集中构造为该rowset的ManifestKey后接字节`G`，�
 pending及外置Base各32单行RG在同一8KiB视图完整Read/Lookup，保留旧输出跨淘汰/更新/视图销毁正确。未来提交manifest在已淘汰旧缓存之后仍被拒绝，额度等于表/实际缓存及显式占用之和，无半成品缓存；归还占用后合法RG可再载入。Native三worker控制另加8KiB跨三RG分支，有界GetStats max_groups1按真实续扫值枚举/释放布局；旧同RG三页分支保留。两种分支均验证冻结旧快照、预检/逻辑Get及输出最终释放。
 
 内部头实际host/扩展/program闭包构建通过（105秒），最终61项通过、0跳过、25秒，187项冻结及改动行格式/diff保持。覆盖元数据、PK/列读、原维护/多RG/选择/GC、prepare退休栅栏、普通/private/staged及真实scan/dml/upsert SQL。原1/2项控制重叠不相加。未测RSS/性能，不宣称改善比例；本轮只纠正原读视图工作集边界，不关闭实际SQL页队列/唤醒或C6/S6/S7。
+
+### C5/C7原运行时bitmap合并阈值入口（2026-12-13，当前Windows已验证）
+
+冻结原Tablet::SetBitmapMergeLimits(max_operands,max_bytes)已实现：writer排他下修改现有head，publication_revision递增并持久安装；0/0会使后续删除物化bitmap，而不是追加merge operand。当前仅创建选项和持久head字段，缺少运行时入口，属于已有能力遗漏，不是原未完成的并行SQL施工。
+
+沿现有Native事务增加SetBitmapMergeLimits(table,tablet,max_operands,max_bytes)：复用Table/Head、TouchTablet、现有表写版本fence与同一Prepare/Commit，方法本身不直写DB，不更新域级创建默认，不新增SQL/格式/资源权威。原单命令映射一个Native statement/commit；配置与同事务删除原子发布，旧快照固定旧head。Table定义保持，仅沿现有写fence避免陈旧head覆盖并发写；单tablet值修改不影响同表其他tablet或其他表。
+
+先缺API编译RED，再验证禁用/重新启用、同事务DELETE原Put/Merge债务、Abort/Rollback、旧快照/私有视图、scope/只读/重开和双向陈旧提交。使用原WAL注入补配置发布前/Sync后UNKNOWN及恢复栅栏。只复用现有头/发布/bitmap机制，原SetBitmapMergeLimits测试作为行为基准，不重开已确认资源复用边界。
+
+[本轮证据](acceptance/storage_bitmap_runtime_limits_checkpoint.json)：缺API编译RED后补原运行时入口，未变更bitmap算法/格式/创建默认。现有Table写fence保证双向陈旧提交被拒绝，TouchTablet按原statement递增revision；单tablet配置和同事务DELETE通过同批发布。原0/0后实际持久debt为0 operands/1 baseline input，旧/私有view、Abort/Rollback、其他table/tablet、重开及重新启用均通过。
+
+真实WAL追加前及持久sync后错误均保留UNKNOWN/recovery；已打开事务的setter也不能越过栅栏。重开收据与head/删除分别一致为旧/新，无部分配置；后续setter可继续。中间三项2通过/1夹具失误为只读BeginStatement在断言外先拒绝，修正夹具后生产不变。最终39项通过、0跳过、12秒，187项冻结、公共头实际68动作依赖闭包（122秒）和改动行格式/diff检查通过；前面2/3项不与最终叠加。
+
+C8同时校正活动storage_plan/implementation_plan/design中仍指向incarnation、rowset/layout epoch、禁止累计Delta及废弃CompactionPlan接口的指令；历史验收计数不改写。extension/rocksdb与test/rocksdb限定源码搜索旧标识无匹配，不等于完整C8已验收。原未完成的真实并行SQL source本轮是否补完已提请确认；未获确认不新增消费者，原API迁移与其他验收继续，不暂停总体目标。

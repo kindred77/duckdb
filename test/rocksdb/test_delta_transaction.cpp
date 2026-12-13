@@ -10519,3 +10519,155 @@ TEST_CASE("Committed source identity retains the exact Native snapshot and exclu
 	StorageDomain reopened(fs, manager, root, 1);
 	REQUIRE(reopened.CaptureSnapshot()->GetSourceIdentity() == after);
 }
+
+TEST_CASE("Original runtime bitmap merge limits persist per tablet and select materialization",
+          "[rocks_bitmap_runtime_limits]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("runtime-bitmap-limits");
+	TableId table, other;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain, true);
+		other = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, 20}, {3, 30}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		auto old = domain.CaptureSnapshot();
+		const auto original = old->TabletHead(table, 1);
+		{
+			auto change = domain.Begin();
+			change->BeginStatement();
+			change->SetBitmapMergeLimits(table, 1, 7, 1000);
+			change->FinishStatement();
+			StorageSnapshot private_view(*change);
+			REQUIRE(private_view.TabletHead(table, 1).bitmap_merge_max_operands == 7);
+			REQUIRE(private_view.TabletHead(table, 1).publication_revision == original.publication_revision + 1);
+			REQUIRE(domain.CaptureSnapshot()->TabletHead(table, 1).bitmap_merge_max_operands == 32);
+			change->Rollback();
+			REQUIRE(private_view.TabletHead(table, 1).bitmap_merge_max_operands == 7);
+		}
+		auto remove = domain.Begin();
+		const auto target = *remove->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+		remove->BeginStatement();
+		DataChunk empty;
+		remove->Stage(table, 1, MutationKind::DELETE, empty, {}, {&target, 1});
+		remove->FinishStatement();
+		REQUIRE(Commit(*remove).state == CommitState::COMMITTED);
+		auto change = domain.Begin();
+		const auto second = *change->Lookup(table, 1, EncodePrimaryKey(int64_t(2)));
+		change->BeginStatement();
+		change->SetBitmapMergeLimits(table, 1, 0, 0);
+		change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&second, 1});
+		change->FinishStatement();
+		REQUIRE(domain.CaptureSnapshot()->TabletHead(table, 1).bitmap_merge_max_operands == 32);
+		REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+		auto current = domain.CaptureSnapshot();
+		REQUIRE(current->TabletHead(table, 1).bitmap_merge_max_operands == 0);
+		REQUIRE(current->TabletHead(table, 1).bitmap_merge_max_bytes == 0);
+		REQUIRE(current->TabletHead(table, 2).bitmap_merge_max_operands == 32);
+		REQUIRE(current->TabletHead(other, 1).bitmap_merge_max_operands == 32);
+		REQUIRE(current->Read(table, 1, 1, 0, 3, BOTH).data.size() == 1);
+		REQUIRE(old->Read(table, 1, 1, 0, 3, BOTH).data.size() == 3);
+		REQUIRE(old->TabletHead(table, 1).bitmap_merge_max_operands == 32);
+		REQUIRE(old->TabletHead(table, 1).publication_revision == original.publication_revision);
+	}
+	{
+		using namespace domain_detail;
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		const auto bytes = core->GetRequired({}, BitmapKey(1, table, 1, 1, true));
+		const auto debt = migration::codec::DecodeMergeDebt(bytes, 1);
+		REQUIRE(debt.ok());
+		REQUIRE(debt.value().operands == 0);
+		REQUIRE(debt.value().chain_inputs == 1);
+	}
+	{
+		StorageOptions options;
+		options.bitmap_merge_max_operands = 99;
+		options.bitmap_merge_max_bytes = 99999;
+		StorageDomain domain(fs, manager, root, 1, options);
+		REQUIRE(domain.CaptureSnapshot()->TabletHead(table, 1).bitmap_merge_max_operands == 0);
+		auto change = domain.Begin();
+		change->BeginStatement();
+		change->SetBitmapMergeLimits(table, 1, 17, 1ULL << 20);
+		change->FinishStatement();
+		REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+		REQUIRE(domain.CaptureSnapshot()->TabletHead(table, 1).bitmap_merge_max_operands == 17);
+		REQUIRE(domain.CaptureSnapshot()->TabletHead(table, 1).bitmap_merge_max_bytes == 1ULL << 20);
+	}
+	{
+		StorageOptions read_only;
+		read_only.read_only = true;
+		StorageDomain domain(fs, manager, root, 1, read_only);
+		auto change = domain.Begin();
+		REQUIRE_THROWS(change->BeginStatement());
+		REQUIRE_THROWS(change->SetBitmapMergeLimits(table, 1, 0, 0));
+		change->Rollback();
+		REQUIRE(domain.CaptureSnapshot()->TabletHead(table, 1).bitmap_merge_max_operands == 17);
+	}
+}
+
+TEST_CASE("Runtime bitmap limit changes use original transaction conflicts and statement rollback",
+          "[rocks_bitmap_runtime_guards]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("bitmap-limit-guards"), 1);
+	const auto table = Seed(domain);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk input;
+	Rows(input, manager.GetBufferAllocator(), {{1, 10}});
+	insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	{
+		auto invalid = domain.Begin();
+		invalid->BeginStatement();
+		REQUIRE_THROWS(invalid->SetBitmapMergeLimits(table, 99, 0, 0));
+		REQUIRE_THROWS(invalid->FinishStatement());
+		invalid->Rollback();
+	}
+	{
+		auto change = domain.Begin();
+		change->BeginStatement();
+		change->SetBitmapMergeLimits(table, 1, 0, 0);
+		change->AbortStatement();
+		change->BeginStatement();
+		change->FinishStatement();
+		REQUIRE(domain.CaptureSnapshot()->TabletHead(table, 1).bitmap_merge_max_operands == 32);
+		change->FinishRead();
+	}
+	for (const bool setter_wins : {false, true}) {
+		auto change = domain.Begin();
+		change->BeginStatement();
+		change->SetBitmapMergeLimits(table, 1, 0, 0);
+		change->FinishStatement();
+		auto setting = change->PrepareCommit();
+		auto update = domain.Begin();
+		const auto target = *update->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+		update->BeginStatement();
+		DataChunk value;
+		value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+		FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(setter_wins ? 30 : 20);
+		update->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+		update->FinishStatement();
+		auto writing = update->PrepareCommit();
+		if (setter_wins) {
+			REQUIRE(change->Commit(*setting).state == CommitState::COMMITTED);
+			REQUIRE(update->Commit(*writing).state == CommitState::REJECTED);
+			update->Rollback();
+		} else {
+			REQUIRE(update->Commit(*writing).state == CommitState::COMMITTED);
+			REQUIRE(change->Commit(*setting).state == CommitState::REJECTED);
+			change->Rollback();
+		}
+		REQUIRE(domain.CaptureSnapshot()->Read(table, 1, 1, 0, 1, VALUE_ONLY).data.GetValue(0, 0).GetValue<int64_t>() ==
+		        20);
+		REQUIRE(domain.CaptureSnapshot()->TabletHead(table, 1).bitmap_merge_max_operands == (setter_wins ? 0 : 32));
+	}
+}

@@ -23,6 +23,7 @@
 #include "rocksdb/write_buffer_manager.h"
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <chrono>
 #include <functional>
@@ -642,6 +643,28 @@ struct NativeLockDeleter {
 	}
 };
 
+class StorageRecoveryFence {
+public:
+	operator bool() const {
+		return flags.load(std::memory_order_acquire) != 0;
+	}
+	void operator=(bool active) {
+		if (active) {
+			flags.fetch_or(WRITE, std::memory_order_release);
+		} else {
+			flags.fetch_and(uint8_t(~WRITE), std::memory_order_release);
+		}
+	}
+	void FenceMaintenance() noexcept {
+		flags.fetch_or(MAINTENANCE, std::memory_order_release);
+	}
+
+private:
+	static constexpr uint8_t WRITE = 1;
+	static constexpr uint8_t MAINTENANCE = 2;
+	std::atomic<uint8_t> flags {0};
+};
+
 struct DomainCore {
 	BaseStoragePolicy BaseStorageDefaults() const {
 		const auto policy = options.base_storage_source ? options.base_storage_source() : options.base_storage;
@@ -1040,7 +1063,7 @@ struct DomainCore {
 	ObjectId next_unpublished_object = 0;
 	bool reclaim_unpublished_first = false;
 	TableId next_dropped_table = 0;
-	bool recovery = false;
+	StorageRecoveryFence recovery;
 	uint64_t write_attempts = 0;
 	uint64_t transaction_high = 0;
 	uint64_t object_high = 0;
@@ -1671,6 +1694,8 @@ migration::DeleteBitmap ReadDeleted(const SnapshotCore &snapshot, const Metadata
                                     TabletId tablet, const StorageRowGroupInfo &group, Reservation &retained,
                                     bool persisted = true, const MetadataChanges *pending = nullptr,
                                     const std::function<void(idx_t)> &charge_input = {});
+
+NativeReclaimStats ReclaimNative(const shared_ptr<DomainCore> &owner, const NativeReclaimOptions &options);
 
 } // namespace domain_detail
 } // namespace rocks_storage

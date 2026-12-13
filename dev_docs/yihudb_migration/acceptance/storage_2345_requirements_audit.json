@@ -543,5 +543,9 @@
     "evidence": "storage_analyzed_publication_checkpoint.json",
     "scope": "Explicit original API publication/owner/admission/WAL and Native consumer wiring; source production unchanged",
     "remaining": "Complete original planning-facts archive/replay, not a new SQL command"
+  },
+  "default_gib_automatic_l1_checkpoint": {
+    "evidence": "storage_base_physical_memory_checkpoint.json#automatic_l1_default_target",
+    "state": "Original default1GiB target /2GiB hard bound now validated through actual automatic worker, all-row ordinal order, long snapshots, single-RG rewrite, GC/reopen and process memory observation; one new variant, not repeated old scale. Source2->output2, largest1203500164bytes and tail426637852bytes; no file-count or performance-gain claim."
   }
 }

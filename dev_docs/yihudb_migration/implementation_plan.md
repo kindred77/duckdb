@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans for Native execution, or superpowers:subagent-driven-development only if the user selects it. Steps use checkbox (`- [x]`) syntax for tracking.
 
-**Goal:** 迁移并重构规范、MySQL程序与依赖、Base文件/Delta RocksDB后端，实现当前DuckDB原生SQL、DataChunk和同catalog事务闭环。
+**Goal:** 迁移规范、MySQL程序与依赖，沿原存储设计完成已确认的Base文件/Delta RocksDB承载及DuckDB原生SQL、DataChunk和同catalog事务闭环；存储迁移不授权另行重构原设计。
 
 **Architecture:** 每attached Rocks catalog一个Delta DB，提交关键状态共原子域；Base文件先持久化再发布manifest。当前不实现FE，保留职责/ID/版本扩展边界。原生DuckDB存储和另一CBO主线保持。
 

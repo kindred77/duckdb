@@ -1,9 +1,658 @@
 #include "storage_test_helpers.hpp"
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
+#include "../../extension/rocksdb/storage/reclaim_policy.h"
+#include "test_exception_matcher.hpp"
+#include "rocksdb/bounded_compaction.h"
+#include "rocksdb/utilities/stackable_db.h"
+#include <future>
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
+
+TEST_CASE("Native SST reclaim retains its original bounded entry separately from Base GC", "[rocks_native_reclaim]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(fs, manager, TestCreatePath("native-reclaim-api"), 1, {});
+	const auto table = Seed(domain);
+	domain.Flush();
+	NativeReclaimOptions options;
+	REQUIRE(options.max_closures == (migration::ReclaimNoopProbeEnabled() ? 1 : 64));
+	options.max_closures = 1;
+	const auto result = domain.ReclaimNative(options);
+	REQUIRE(result.closures_compacted <= 1);
+	REQUIRE(result.input_bytes <= options.max_input_bytes);
+	REQUIRE(domain.CaptureSnapshot()->Table(table).table_id == table);
+	options.max_input_bytes = 0;
+	REQUIRE_THROWS(domain.ReclaimNative(options));
+	options.max_input_bytes = 128ULL << 20;
+	std::stop_source stop;
+	stop.request_stop();
+	options.stop_token = stop.get_token();
+	REQUIRE_THROWS_MATCHES(domain.ReclaimNative(options), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Matchers::Contains("cancelled")));
+	options = {};
+	options.start_column_family = 1;
+	REQUIRE(domain.ReclaimNative(options).column_families_examined == 0);
+	options.start_column_family = 2;
+	REQUIRE_THROWS(domain.ReclaimNative(options));
+	options = {};
+	options.max_column_families = 0;
+	REQUIRE_THROWS(domain.ReclaimNative(options));
+}
+
+namespace {
+struct ReclaimObserver final : rocksdb::StackableDB {
+	explicit ReclaimObserver(std::unique_ptr<rocksdb::DB> db, domain_detail::DomainCore &owner)
+	    : StackableDB(std::move(db)), owner(owner) {
+	}
+	rocksdb::Status Write(const rocksdb::WriteOptions &options, rocksdb::WriteBatch *batch) override {
+		if (before_write) {
+			before_write();
+		}
+		if (fail_write) {
+			return rocksdb::Status::IOError("controlled concurrent native write failure");
+		}
+		return StackableDB::Write(options, batch);
+	}
+	rocksdb::Status CompactFiles(const rocksdb::CompactionOptions &options, rocksdb::ColumnFamilyHandle *cf,
+	                             const std::vector<std::string> &files, int level, int path = -1,
+	                             std::vector<std::string> *outputs = nullptr,
+	                             rocksdb::CompactionJobInfo *info = nullptr) override {
+		++calls;
+		charged = owner.read_workspace->workspaceMemoryBytes();
+		if (options.bounded_request) {
+			capacity = options.bounded_request->metadata_capacity_bytes;
+		}
+		if (fault == 1) {
+			return rocksdb::Status::IOError("before native entry");
+		}
+		if (fault == 2) {
+			throw std::bad_alloc();
+		}
+		if (fault == 5 || fault == 6) {
+			if (options.bounded_request) {
+				options.bounded_request->decision = rocksdb::BoundedCompactionDecision::preflight_only;
+			}
+			if (fault == 6) {
+				throw OutOfMemoryException("throwing wrapper after preflight");
+			}
+			return rocksdb::Status::MemoryLimit("safe preflight denial");
+		}
+		auto status = StackableDB::CompactFiles(options, cf, files, level, path, outputs, info);
+		if (fault == 3) {
+			return rocksdb::Status::IOError("after native success");
+		}
+		if (fault == 4) {
+			throw InterruptException("throwing wrapper after native success");
+		}
+		if (stop_after_closure && status.ok()) {
+			stop_after_closure->request_stop();
+		}
+		if (after_native) {
+			after_native();
+		}
+		return status;
+	}
+	rocksdb::Status PauseBackgroundWork() override {
+		++pauses;
+		auto status = StackableDB::PauseBackgroundWork();
+		if (fault == 7) {
+			return rocksdb::Status::IOError("after pause");
+		}
+		if (fault == 8) {
+			throw std::bad_alloc();
+		}
+		return status;
+	}
+	rocksdb::Status ContinueBackgroundWork() override {
+		++resumes;
+		auto status = StackableDB::ContinueBackgroundWork();
+		return fault == 9 ? rocksdb::Status::IOError("after resume") : status;
+	}
+	domain_detail::DomainCore &owner;
+	uint32_t fault = 0, calls = 0, pauses = 0, resumes = 0;
+	uint64_t charged = 0, capacity = 0;
+	std::stop_source *stop_after_closure = nullptr;
+	std::function<void()> after_native;
+	std::function<void()> before_write;
+	bool fail_write = false;
+};
+
+shared_ptr<domain_detail::DomainCore> ReclaimFixture(DuckDB &db, const string &name) {
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto core = make_shared_ptr<domain_detail::DomainCore>(fs, manager, TestCreatePath(name), 1, StorageOptions {},
+	                                                       NativeDeltaOptions {});
+	REQUIRE(core->db->SetOptions({{"disable_auto_compactions", "true"}}).ok());
+	for (uint32_t version = 0; version < 4; ++version) {
+		REQUIRE(core->db->Put(rocksdb::WriteOptions {}, "native-reclaim-fixture", std::to_string(version)).ok());
+		rocksdb::FlushOptions flush;
+		flush.wait = true;
+		REQUIRE(core->db->Flush(flush).ok());
+	}
+	core->db = std::make_unique<ReclaimObserver>(std::move(core->db), *core);
+	return core;
+}
+} // namespace
+
+TEST_CASE("Native reclaim bounds real SST closures and pins snapshot versions", "[rocks_native_reclaim]") {
+	DuckDB db(nullptr);
+	auto core = ReclaimFixture(db, "native-reclaim-closure");
+	auto &observer = static_cast<ReclaimObserver &>(*core->db);
+	const auto old = core->db->GetSnapshot();
+	REQUIRE(core->db->Put(rocksdb::WriteOptions {}, "native-reclaim-fixture", "current").ok());
+	rocksdb::FlushOptions flush;
+	flush.wait = true;
+	REQUIRE(core->db->Flush(flush).ok());
+	NativeReclaimOptions options;
+	options.max_closures = 1;
+	auto result = domain_detail::ReclaimNative(core, options);
+	REQUIRE(result.closures_compacted == 1);
+	REQUIRE(result.input_bytes > 0);
+	REQUIRE(result.input_bytes <= options.max_input_bytes);
+	REQUIRE(result.has_more);
+	REQUIRE(result.continuation.has_value());
+	REQUIRE(result.continuation->initial_max_file_number >= result.continuation->last_seed_file_number);
+	REQUIRE(result.continuation->last_seed_file_number > 0);
+	REQUIRE(observer.charged > 0);
+	if (migration::AtomicReclaimEnabled()) {
+		REQUIRE(observer.capacity > 0);
+		REQUIRE(observer.pauses == 0);
+	} else {
+		REQUIRE(observer.pauses == 1);
+		REQUIRE(observer.resumes == 1);
+	}
+	REQUIRE(core->read_workspace->workspaceMemoryBytes() == 0);
+	rocksdb::ReadOptions reads;
+	reads.snapshot = old;
+	std::string value;
+	REQUIRE(core->db->Get(reads, "native-reclaim-fixture", &value).ok());
+	REQUIRE(value == "3");
+	REQUIRE(core->db->Get(rocksdb::ReadOptions {}, "native-reclaim-fixture", &value).ok());
+	REQUIRE(value == "current");
+	core->db->ReleaseSnapshot(old);
+	options.continuation = result.continuation;
+	for (uint32_t pass = 0; result.has_more && pass < 16; ++pass) {
+		result = domain_detail::ReclaimNative(core, options);
+		options.continuation = result.continuation;
+	}
+	REQUIRE_FALSE(result.has_more);
+	REQUIRE_FALSE(core->recovery);
+	REQUIRE(core->read_workspace->workspaceMemoryBytes() == 0);
+	options.continuation = NativeReclaimCursor {"wrong-session", 0, 0, 0};
+	REQUIRE_THROWS(domain_detail::ReclaimNative(core, options));
+	std::string session;
+	REQUIRE(core->db->GetDbSessionId(session).ok());
+	options.continuation = NativeReclaimCursor {session, 1, 0, 0};
+	REQUIRE_THROWS(domain_detail::ReclaimNative(core, options));
+	options.continuation = NativeReclaimCursor {session, 0, 1, 2};
+	REQUIRE_THROWS(domain_detail::ReclaimNative(core, options));
+	REQUIRE_FALSE(core->recovery);
+}
+
+TEST_CASE("Native reclaim preflight failures retain writer usability and workspace credit", "[rocks_native_reclaim]") {
+	DuckDB db(nullptr);
+	auto core = ReclaimFixture(db, "native-reclaim-bounds");
+	auto &observer = static_cast<ReclaimObserver &>(*core->db);
+	NativeReclaimOptions options;
+	SECTION("input budget cannot split a closure") {
+		options.max_input_bytes = 1;
+	}
+	SECTION("workspace is admitted before native submission") {
+		options.max_workspace_bytes = 1;
+	}
+	SECTION("cancellation before native submission") {
+		std::stop_source stop;
+		stop.request_stop();
+		options.stop_token = stop.get_token();
+	}
+	SECTION("ordinary explicitly safe preflight status") {
+		if (!migration::AtomicReclaimEnabled()) {
+			return;
+		}
+		observer.fault = 5;
+	}
+	REQUIRE_THROWS(domain_detail::ReclaimNative(core, options));
+	REQUIRE_FALSE(core->recovery);
+	REQUIRE(core->read_workspace->workspaceMemoryBytes() == 0);
+	observer.fault = 0;
+	options = {};
+	options.max_closures = 1;
+	REQUIRE(domain_detail::ReclaimNative(core, options).closures_compacted == 1);
+}
+
+TEST_CASE("Native reclaim fences failed or throwing virtual submission and scheduler restoration",
+          "[rocks_native_reclaim_fault]") {
+	uint32_t fault = 0;
+	SECTION("before submission status") {
+		fault = 1;
+	}
+	SECTION("before submission exception") {
+		fault = 2;
+	}
+	SECTION("after submission status") {
+		fault = 3;
+	}
+	SECTION("after submission exception") {
+		fault = 4;
+	}
+	SECTION("exception despite preflight decision") {
+		fault = 6;
+	}
+	SECTION("pause failed after mutation") {
+		fault = 7;
+	}
+	SECTION("pause threw after mutation") {
+		fault = 8;
+	}
+	SECTION("resume failed after restoration") {
+		fault = 9;
+	}
+	const bool atomic = migration::AtomicReclaimEnabled();
+	if ((atomic && fault >= 7) || (!atomic && fault == 6)) {
+		return;
+	}
+	DuckDB db(nullptr);
+	auto core = ReclaimFixture(db, "native-reclaim-fault-" + std::to_string(fault));
+	auto &observer = static_cast<ReclaimObserver &>(*core->db);
+	observer.fault = fault;
+	REQUIRE_THROWS_MATCHES(domain_detail::ReclaimNative(core, {}), std::exception,
+	                       ExceptionMatches(ExceptionType::IO, Catch::Matchers::Contains("outcome unknown")));
+	REQUIRE(core->recovery);
+	REQUIRE(core->read_workspace->workspaceMemoryBytes() == 0);
+	REQUIRE_THROWS(domain_detail::ReclaimNative(core, {}));
+	if (!atomic) {
+		REQUIRE(observer.resumes == 1);
+	}
+	std::string value;
+	REQUIRE(core->db->Get(rocksdb::ReadOptions {}, "native-reclaim-fixture", &value).ok());
+	REQUIRE(value == "3");
+	const auto root = core->root;
+	core.reset();
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto reopened =
+	    make_shared_ptr<domain_detail::DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+	REQUIRE_FALSE(reopened->recovery);
+	REQUIRE(reopened->db->Get(rocksdb::ReadOptions {}, "native-reclaim-fixture", &value).ok());
+	REQUIRE(value == "3");
+}
+
+TEST_CASE("Native reclaim no-op observation neither flushes nor changes logical sequence", "[rocks_native_reclaim]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto core = make_shared_ptr<domain_detail::DomainCore>(fs, manager, TestCreatePath("native-reclaim-noop"), 1,
+	                                                       StorageOptions {}, NativeDeltaOptions {});
+	core->db = std::make_unique<ReclaimObserver>(std::move(core->db), *core);
+	auto &observer = static_cast<ReclaimObserver &>(*core->db);
+	const auto sequence = core->db->GetLatestSequenceNumber();
+	std::vector<rocksdb::LiveFileMetaData> before, after;
+	core->db->GetLiveFilesMetaData(&before);
+	const auto result = domain_detail::ReclaimNative(core, {});
+	core->db->GetLiveFilesMetaData(&after);
+	REQUIRE(result.closures_compacted == 0);
+	REQUIRE(result.column_families_examined == 1);
+	REQUIRE_FALSE(result.has_more);
+	REQUIRE(after.size() == before.size());
+	REQUIRE(core->db->GetLatestSequenceNumber() == sequence);
+	if (migration::ReclaimNoopProbeEnabled()) {
+		REQUIRE(observer.calls == 0);
+		REQUIRE(observer.pauses == 0);
+	}
+	REQUIRE(core->read_workspace->workspaceMemoryBytes() == 0);
+}
+
+TEST_CASE("Concurrent Native reclaim retains failure fencing after a logical write",
+          "[rocks_native_reclaim_concurrent]") {
+	if (!migration::ConcurrentReclaimEnabled()) {
+		return;
+	}
+	DuckDB db(nullptr);
+	auto core = ReclaimFixture(db, "native-reclaim-concurrent");
+	auto &observer = static_cast<ReclaimObserver &>(*core->db);
+	bool wrote = false;
+	observer.after_native = [&] {
+		std::lock_guard<std::mutex> guard(core->gate);
+		rocksdb::WriteBatch batch;
+		batch.Put("concurrent-reclaim-write", "committed");
+		REQUIRE(core->Write(batch).ok());
+		wrote = true;
+		throw IOException("wrapper failure after overlapping logical write");
+	};
+	REQUIRE_THROWS(domain_detail::ReclaimNative(core, {}));
+	REQUIRE(wrote);
+	REQUIRE(core->recovery);
+	REQUIRE(core->read_workspace->workspaceMemoryBytes() == 0);
+}
+
+TEST_CASE("Concurrent Native maintenance publishes uncertainty without waiting for an in-flight writer",
+          "[rocks_native_reclaim_fault_order]") {
+	if (!migration::ConcurrentReclaimEnabled()) {
+		return;
+	}
+	bool fail_maintenance = false, fail_write = false, writer_first = false;
+	SECTION("both succeed") {
+	}
+	SECTION("write succeeds after maintenance fails") {
+		fail_maintenance = true;
+	}
+	SECTION("write fails after maintenance succeeds") {
+		fail_write = true;
+	}
+	SECTION("both fail with maintenance returning first") {
+		fail_maintenance = fail_write = true;
+	}
+	SECTION("both fail with writer returning first") {
+		fail_maintenance = fail_write = writer_first = true;
+	}
+	DuckDB db(nullptr);
+	auto core = ReclaimFixture(db, "native-reclaim-fault-order-" + std::to_string(fail_maintenance) +
+	                                   std::to_string(fail_write) + std::to_string(writer_first));
+	auto &observer = static_cast<ReclaimObserver &>(*core->db);
+	observer.fail_write = fail_write;
+	std::promise<void> native_ready, write_ready, release_write, write_finished;
+	auto native_entered = native_ready.get_future();
+	auto write_entered = write_ready.get_future().share();
+	auto write_release = release_write.get_future().share();
+	auto write_complete = write_finished.get_future().share();
+	observer.after_native = [&] {
+		native_ready.set_value();
+		if (write_entered.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+			throw IOException("Controlled native writer did not enter");
+		}
+		if (writer_first && write_complete.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+			throw IOException("Controlled native writer did not complete");
+		}
+		if (fail_maintenance) {
+			throw IOException("Controlled native maintenance failure while writer is pending");
+		}
+	};
+	observer.before_write = [&] {
+		write_ready.set_value();
+		if (write_release.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+			throw IOException("Controlled native writer was not released");
+		}
+	};
+	auto maintenance = std::async(std::launch::async, [&]() -> std::exception_ptr {
+		try {
+			domain_detail::ReclaimNative(core, {});
+			return nullptr;
+		} catch (...) {
+			return std::current_exception();
+		}
+	});
+	REQUIRE(native_entered.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+	auto writer = std::async(std::launch::async, [&] {
+		std::lock_guard<std::mutex> guard(core->gate);
+		rocksdb::WriteBatch batch;
+		batch.Put("concurrent-reclaim-write", "committed");
+		const auto result = core->Write(batch).ok();
+		write_finished.set_value();
+		return result;
+	});
+	const auto entered = write_entered.wait_for(std::chrono::seconds(5));
+	if (writer_first) {
+		release_write.set_value();
+	}
+	const auto returned = maintenance.wait_for(std::chrono::seconds(1));
+	if (!writer_first) {
+		release_write.set_value();
+	}
+	const auto wrote = writer.get();
+	const auto failure = maintenance.get();
+	REQUIRE(entered == std::future_status::ready);
+	REQUIRE(returned == std::future_status::ready);
+	REQUIRE(wrote == !fail_write);
+	REQUIRE(bool(failure) == fail_maintenance);
+	REQUIRE(bool(core->recovery) == (fail_write || fail_maintenance));
+	REQUIRE(core->read_workspace->workspaceMemoryBytes() == 0);
+	if (fail_write || fail_maintenance) {
+		REQUIRE_THROWS(domain_detail::ReclaimNative(core, {}));
+	}
+	observer.before_write = {};
+	observer.after_native = {};
+	const auto root = core->root;
+	core.reset();
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto reopened =
+	    make_shared_ptr<domain_detail::DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+	REQUIRE_FALSE(reopened->recovery);
+	std::string value;
+	const auto status = reopened->db->Get(rocksdb::ReadOptions {}, "concurrent-reclaim-write", &value);
+	REQUIRE(status.ok() == !fail_write);
+	if (!fail_write) {
+		REQUIRE(value == "committed");
+	} else {
+		REQUIRE(status.IsNotFound());
+	}
+}
+
+TEST_CASE("Native atomic reclaim returns only completed closures at cancellation boundary", "[rocks_native_reclaim]") {
+	if (!migration::AtomicReclaimEnabled()) {
+		return;
+	}
+	DuckDB db(nullptr);
+	auto core = ReclaimFixture(db, "native-reclaim-partial");
+	auto &observer = static_cast<ReclaimObserver &>(*core->db);
+	std::stop_source stop;
+	observer.stop_after_closure = &stop;
+	NativeReclaimOptions options;
+	options.max_closures = 4;
+	options.stop_token = stop.get_token();
+	const auto result = domain_detail::ReclaimNative(core, options);
+	REQUIRE(result.closures_compacted == 1);
+	REQUIRE(result.has_more);
+	REQUIRE(result.continuation.has_value());
+	REQUIRE_FALSE(core->recovery);
+	REQUIRE(core->read_workspace->workspaceMemoryBytes() == 0);
+}
+
+TEST_CASE("Native reclaim rejects readonly owners and continuation from an earlier DB session",
+          "[rocks_native_reclaim]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("native-reclaim-reopen");
+	NativeReclaimOptions options;
+	{
+		auto core =
+		    make_shared_ptr<domain_detail::DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		std::string session;
+		REQUIRE(core->db->GetDbSessionId(session).ok());
+		options.continuation = NativeReclaimCursor {session, 0, 0, 0};
+	}
+	{
+		StorageDomain reopened(fs, manager, root, 1, {});
+		REQUIRE_THROWS(reopened.ReclaimNative(options));
+		REQUIRE_FALSE(reopened.NeedsRecovery());
+	}
+	StorageOptions readonly;
+	readonly.read_only = true;
+	StorageDomain reader(fs, manager, root, 1, readonly);
+	REQUIRE_THROWS(reader.ReclaimNative());
+	REQUIRE_FALSE(reader.NeedsRecovery());
+}
+
+TEST_CASE("Native SST reclamation preserves the complete storage domain through RG retirement and Base GC",
+          "[rocks_native_reclaim_domain]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("native-reclaim-domain");
+	StorageOptions options;
+	options.rowgroup_max_rows = 3;
+	TableId table, other;
+	RowLocation relocated;
+	BaseFileRef original;
+	uint64_t receipt;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		table = Seed(domain, true);
+		other = Seed(domain);
+		{
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk input;
+			Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, 20}, {3, 30}});
+			insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+			DataChunk second;
+			Rows(second, manager.GetBufferAllocator(), {{21, 200}});
+			insert->Stage(table, 2, MutationKind::INSERT, second, BOTH);
+			DataChunk third;
+			Rows(third, manager.GetBufferAllocator(), {{1, 300}});
+			insert->Stage(other, 1, MutationKind::INSERT, third, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		FlushBase(domain, table);
+		domain.Flush();
+		auto old = domain.CaptureSnapshot();
+		original = old->BaseFiles(table, 1, 1).at(0);
+		const auto first = *old->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+		const auto second = *old->Lookup(table, 1, EncodePrimaryKey(int64_t(2)));
+		const auto third = *old->Lookup(table, 1, EncodePrimaryKey(int64_t(3)));
+		const auto update = [&](StorageTransaction &transaction, TableId target_table, TabletId tablet,
+		                        const RowTarget &target, int64_t value) {
+			DataChunk input;
+			input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+			FlatVector::Writer<int64_t>(input.data[0], 1).WriteValue(value);
+			transaction.Stage(target_table, tablet, MutationKind::UPDATE, input, VALUE_ONLY, {&target, 1});
+		};
+		{
+			auto change = domain.Begin();
+			change->BeginStatement();
+			update(*change, table, 1, first, 100);
+			const auto tablet_target = *change->Lookup(table, 2, EncodePrimaryKey(int64_t(21)));
+			const auto other_target = *change->Lookup(other, 1, EncodePrimaryKey(int64_t(1)));
+			update(*change, table, 2, tablet_target, 210);
+			update(*change, other, 1, other_target, 310);
+			DataChunk empty;
+			change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&second, 1});
+			DataChunk pending;
+			Rows(pending, manager.GetBufferAllocator(), {{4, 40}});
+			change->Stage(table, 1, MutationKind::INSERT, pending, BOTH);
+			change->FinishStatement();
+			receipt = change->TransactionId();
+			REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+		}
+		domain.Flush();
+		auto current = domain.CaptureSnapshot();
+		const auto identity = current->GetSourceIdentity();
+		const auto sequence = domain.Metrics().native_sequence;
+		const auto pending_bytes = current->GetPendingBaseBytes();
+		REQUIRE(pending_bytes > 0);
+		auto private_transaction = domain.Begin();
+		private_transaction->BeginStatement();
+		update(*private_transaction, table, 1, first, 999);
+		DataChunk empty;
+		private_transaction->Stage(table, 1, MutationKind::DELETE, empty, {}, {&third, 1});
+		private_transaction->FinishStatement();
+		auto private_view = make_uniq<StorageSnapshot>(*private_transaction);
+		private_transaction->Rollback();
+		private_transaction.reset();
+		const auto verify = [&] {
+			const auto old_rows = old->Read(table, 1, 1, 0, 3, BOTH);
+			REQUIRE(old_rows.data.size() == 3);
+			REQUIRE(old_rows.data.GetValue(1, 0).GetValue<int64_t>() == 10);
+			REQUIRE(old->Lookup(table, 1, EncodePrimaryKey(int64_t(2))).has_value());
+			const auto live_rows = current->Read(table, 1, 1, 0, 3, BOTH);
+			REQUIRE(live_rows.data.size() == 2);
+			REQUIRE(live_rows.data.GetValue(1, 0).GetValue<int64_t>() == 100);
+			REQUIRE(live_rows.data.GetValue(0, 1).GetValue<int64_t>() == 3);
+			REQUIRE(live_rows.metrics.delta_records > 0);
+			REQUIRE_FALSE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(2))).has_value());
+			REQUIRE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location == first.location);
+			REQUIRE(current->GetSourceIdentity() == identity);
+			REQUIRE(current->GetPendingBaseBytes() == pending_bytes);
+			const auto pending_target = *current->Lookup(table, 1, EncodePrimaryKey(int64_t(4)));
+			REQUIRE(
+			    current->Read(table, 1, pending_target.location.row_group_id, pending_target.location.ordinal, 1, BOTH)
+			        .data.GetValue(1, 0)
+			        .GetValue<int64_t>() == 40);
+			const auto private_rows = private_view->Read(table, 1, 1, 0, 3, BOTH);
+			REQUIRE(private_rows.data.size() == 1);
+			REQUIRE(private_rows.data.GetValue(1, 0).GetValue<int64_t>() == 999);
+			for (auto snapshot : {old.get(), current.get(), private_view.get()}) {
+				REQUIRE(snapshot->Read(table, 2, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() ==
+				        (snapshot == old.get() ? 200 : 210));
+				REQUIRE(snapshot->Read(other, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() ==
+				        (snapshot == old.get() ? 300 : 310));
+			}
+			REQUIRE(domain.ResolveCommit(receipt).state == CommitState::COMMITTED);
+			REQUIRE(fs.FileExists(fs.JoinPath(root, original.relative_locator)));
+			REQUIRE_FALSE(domain.NeedsRecovery());
+		};
+		uint64_t closures = 0;
+		const auto reclaim = [&] {
+			NativeReclaimOptions limits;
+			limits.max_closures = 1;
+			for (uint32_t pass = 0; pass < 64; ++pass) {
+				const auto result = domain.ReclaimNative(limits);
+				closures += result.closures_compacted;
+				verify();
+				if (!result.has_more) {
+					return;
+				}
+				limits.continuation = result.continuation;
+			}
+			FAIL("Native SST reclaim did not finish its bounded horizon");
+		};
+		auto prepared_transaction = domain.Begin();
+		prepared_transaction->BeginStatement();
+		prepared_transaction->SetCatalogRecord(9001, "prepared before physical compaction");
+		prepared_transaction->FinishStatement();
+		auto prepared = prepared_transaction->PrepareCommit();
+		reclaim();
+		REQUIRE(domain.Metrics().native_sequence == sequence);
+		REQUIRE(domain.CaptureSnapshot()->GetSourceIdentity() == identity);
+		REQUIRE(prepared_transaction->Commit(*prepared).state == CommitState::COMMITTED);
+		prepared.reset();
+		prepared_transaction.reset();
+		REQUIRE(domain.Reclaim() == 0);
+		{
+			auto rewrite = domain.Begin();
+			rewrite->BeginStatement();
+			CompactionOptions compact;
+			compact.mode = CompactionMode::kRewriteRows;
+			REQUIRE(rewrite->StageCompaction(table, 1, 1, compact).row_rewrites == 1);
+			rewrite->FinishStatement();
+			REQUIRE(Commit(*rewrite).state == CommitState::COMMITTED);
+		}
+		relocated = domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location;
+		REQUIRE(relocated.row_group_id != first.location.row_group_id);
+		domain.Flush();
+		reclaim();
+		REQUIRE(domain.Reclaim() == 0);
+		if (!migration::CleanReclaimEnabled()) {
+			REQUIRE(closures > 0);
+		}
+		old.reset();
+		current.reset();
+		private_view.reset();
+		REQUIRE(domain.Reclaim() >= 1);
+		REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, original.relative_locator)));
+	}
+	StorageDomain reopened(fs, manager, root, 1, options);
+	auto view = reopened.CaptureSnapshot();
+	REQUIRE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location == relocated);
+	REQUIRE_FALSE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(2))).has_value());
+	REQUIRE(view->Read(table, 1, relocated.row_group_id, relocated.ordinal, 1, BOTH)
+	            .data.GetValue(1, 0)
+	            .GetValue<int64_t>() == 100);
+	const auto pending = *view->Lookup(table, 1, EncodePrimaryKey(int64_t(4)));
+	REQUIRE(view->Read(table, 1, pending.location.row_group_id, pending.location.ordinal, 1, BOTH)
+	            .data.GetValue(1, 0)
+	            .GetValue<int64_t>() == 40);
+	REQUIRE(view->Read(table, 2, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 210);
+	REQUIRE(view->Read(other, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 310);
+	REQUIRE(view->GetPendingBaseBytes() > 0);
+	REQUIRE(view->CatalogRecord(9001) == "prepared before physical compaction");
+	REQUIRE(reopened.ResolveCommit(receipt).state == CommitState::COMMITTED);
+}
 
 TEST_CASE("Base storage policy inherits node defaults and publishes table overrides transactionally",
           "[rocks_base_policy]") {

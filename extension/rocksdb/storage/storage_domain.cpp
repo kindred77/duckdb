@@ -141,6 +141,9 @@ StorageDomain::~StorageDomain() = default;
 idx_t StorageDomain::Reclaim(idx_t max_records) {
 	return ReclaimFiles(state->core, max_records);
 }
+NativeReclaimStats StorageDomain::ReclaimNative(const NativeReclaimOptions &options) {
+	return domain_detail::ReclaimNative(state->core, options);
+}
 const StorageOptions &StorageDomain::Options() const {
 	return state->core->options;
 }
@@ -2684,6 +2687,31 @@ void StorageTransaction::SetBaseStoragePolicy(TableId table_id, const BaseStorag
 		        Add(table.definition.columns.size() * 6, table.definition.tablets.size() * 8, limit), limit);
 		core.Charge(TableMetadataCost(bytes, table.definition.columns.size(), table.definition.tablets.size(), limit));
 		table.definition.base_storage = overrides;
+		core.pending.tables.insert_or_assign(table_id, std::move(table));
+	} catch (...) {
+		core.Invalidate();
+		throw;
+	}
+}
+
+void StorageTransaction::SetBitmapMergeLimits(TableId table_id, TabletId tablet, uint32_t max_operands,
+                                              uint64_t max_bytes) {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
+	auto &core = *state->core;
+	core.CheckMutation();
+	try {
+		auto table = core.Table(table_id, true);
+		const auto &definition = table.definition;
+		Require(std::find(definition.tablets.begin(), definition.tablets.end(), tablet) != definition.tablets.end(),
+		        "Unknown bitmap policy tablet");
+		const auto limit = core.snapshot->domain->options.max_metadata_bytes;
+		const auto bytes = Add(Add(42, BaseOverrideBytes(definition.base_storage), limit),
+		                       Add(definition.columns.size() * 6, definition.tablets.size() * 8, limit), limit);
+		core.Charge(TableMetadataCost(bytes, definition.columns.size(), definition.tablets.size(), limit));
+		core.TouchTablet(table_id, tablet);
+		auto &head = core.pending.tablet_heads.at({table_id, tablet});
+		head.bitmap_merge_max_operands = max_operands;
+		head.bitmap_merge_max_bytes = max_bytes;
 		core.pending.tables.insert_or_assign(table_id, std::move(table));
 	} catch (...) {
 		core.Invalidate();

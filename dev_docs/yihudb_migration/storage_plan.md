@@ -1,5 +1,7 @@
 # Base文件与Delta RocksDB迁移实施计划
 
+2026-12-13现行执行口径：按主跟踪C1—C8及已确认T0—T9迁移原已实现能力。本文旧阶段计数保留各自源码身份，不能覆盖最新原设计纠正；下方公共身份/Delta/S6接口已同步当前实现。原真实并行SQL source未完成，本轮是否补完已提请用户确认；未确认前不把它视为已实现能力缺失或自行新增施工，仍保留该待决项及整体S6/S7验收。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans or the user-selected superpowers:subagent-driven-development. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 在当前DuckDB原生SQL/执行器下实现Base不可变文件、Delta RocksDB、同catalog事务和有界维护。
@@ -20,7 +22,7 @@
 
 - Base先写成而DB提交失败/UNKNOWN：S2/S3/S6验证引用、孤儿回收与恢复，不靠“写失败”等于未提交。
 - 元数据读取与Delta snapshot不一致：S3/S4固定同一native snapshot/manifest，跨表验证。
-- 布局变化/PK删除再插入：S1/S3/S5验证稳定行身份与incarnation，不把旧row ordinal当永恒rowid。
+- 布局变化/PK删除再插入：S1/S3/S5验证已发布group/ordinal不可重绑、删除重插分配新位置及旧目标拒绝；回滚未发布分配沿原head恢复。
 - 长快照/维护/新Delta交错：S6验证已吸收范围、GC安全和并发写不被删除。
 - 物化输出、缓存/租约提前释放、持续写入超过维护吞吐：S2/S6/S7验证真实DataChunk、资源上限和进展。
 
@@ -28,7 +30,7 @@
 
 仓内`extension/rocksdb`根CMake及入口`rocksdb_extension.cpp`，适配头位于`include/duckdb/rocksdb/`，实现按`catalog/`、`transaction/`、`storage/`、`io/`和`execution/`分组。迁入的codec/Delta/bitmap/maintenance内部代码可在`storage/`继续拆分，不迁旧bench/tests或全部storage_common。
 
-新SQL适配类命名RocksCatalog/RocksSchemaEntry/RocksTableEntry/RocksTransactionManager/RocksTransaction；在duckdb命名空间内遵循现有继承合同。内部值类型放`duckdb::rocks_storage`，不跨接口暴露rocksdb::DB指针。公共值类型先在S1定稿：CatalogId/TableId/TabletId、SchemaVersion/ManifestVersion/CommitVersion（uint64）、RowIdentity（编码PK+行生命周期）、BaseFileRef（逻辑ID、相对定位、长度/校验/格式）、SnapshotDescriptor（manifest/commit/schema版本）。
+新SQL适配类命名RocksCatalog/RocksSchemaEntry/RocksTableEntry/RocksTransactionManager/RocksTransaction；在duckdb命名空间内遵循现有继承合同。内部值类型放`duckdb::rocks_storage`，不跨接口暴露rocksdb::DB指针。公共值类型先在S1定稿：CatalogId/TableId/TabletId、SchemaVersion/ManifestVersion/CommitVersion（uint64）、RowIdentity（临时目标的catalog/table/编码PK；持久索引仅group/ordinal）、BaseFileRef（逻辑ID、相对定位、长度/校验/格式）、SnapshotDescriptor（manifest/commit/schema版本）。
 
 ### S1：复用审计、文件/Delta合同与依赖闭包
 
@@ -37,8 +39,8 @@
 **Interfaces:** `RowIdentity`可编码/解码且不等于物理地址；`SnapshotDescriptor`不含指针；`BaseFileRef`携带完整性/格式信息；`CommitOutcome {COMMITTED, REJECTED, UNKNOWN, transaction_id, commit_version}`。后续任务只依赖这些值合同，不私自增加全局registry。
 
 - [x] 在合同文档逐项审计旧storage/src、storage_common与DuckDB的FileSystem/列段编码/压缩/allocator/buffer、CRoaring、lz4、crypto；说明直接复用/扩展/不能复用的证据。比较旧codec封装、原生列段可拆部分和Parquet读写，选择支持独立读/投影/校验及列段替换的Base容器；首个新容器版本固定为1，不读旧开发格式。
-- [x] 明确Delta记录粒度和扫描索引：按实际事务列批写小增量，禁止旧累计整块读改写；按table/tablet/rowset/列范围索引避免逐行点查。定义逻辑PK与行生命周期、layout epoch及重定位；普通更新/删除/重插/compact所有消费方共享同一编码。审计后把确切字段/顺序/约束写入storage_contracts，不带TBD进入S2/S3。
-- [x] 先在原生bundle写`[rocks_contracts]`：同PK新生命周期不同身份、不同table/tablet无键冲突、反向/溢出/未知版本拒绝、SnapshotDescriptor编码往返不含本地地址；记录行为RED再实现公共codec。
+- [x] 按原设计纠正Delta：固定4096行范围累计列页，跨提交保留未修改行；按table/tablet/rowgroup/列序号/chunk定位，复用原编码与真实合并主体。删除每行operation、独立rowset/layout epoch和生命周期列；发布后位置保持不变，改变位置由重写生成新group并原子更新PK。当前Windows证据见[固定累计页](acceptance/storage_original_fixed_delta_checkpoint.json)及主跟踪C2/C7。
+- [x] 原生合同验证命名空间、紧凑group/ordinal定位、临时SQL目标、反向/溢出/未知版本拒绝及SnapshotDescriptor编码不含本地地址；删除重插的新位置/旧目标与回滚未发布位置复用见C7生命周期证据，不恢复独立incarnation字段。
 - [x] 提取RocksDB实际编译源、cmake/build必需输入及完整许可，保留原dd25101f来源和修改清单，无.git/示例/旧产物；统一CRT/RTTI和LZ4，禁全局FORCE污染其他扩展。必要依赖单独明确，不读取E盘库/头作为产品依赖。
 - [x] 构建rocksdb扩展及`yihudb_rocks_tests_loadable_extension`，运行`[rocks_contracts]`并检查开关OFF的原生配置不需新依赖；显式提交S1。此时未承诺ATTACH/SQL可用，不能把扩展加载smoke当存储完成。
 
@@ -97,9 +99,9 @@
 
 - [x] P0-1当前Windows定位收敛切片：恢复tablet/rowgroup/ordinal，复用持久发号并实现多group追加/封存，统一codec及读写/维护/回收/恢复消费者，删除旧rowset/epoch类型和可变布局API；显式格式升级/打开前拒绝旧目录。多group同ordinal、PK重插、不复用、旧prepared/快照/UNKNOWN及真实SQL跨组验证通过，见[检查点](acceptance/storage_rowgroups_checkpoint.json)。位置重排/split未实现，不冒称验收；S6其余项目保持未勾选。
 
-**Files:** `storage/{compaction.cpp,reclamation.cpp,native_resources.cpp}`、`io/file_lifecycle.cpp`及必要迁入预算原语；`test/rocksdb/{test_compaction.cpp,test_recovery.cpp,test_resource_limits.cpp}`、`test/sql/rocksdb/long_snapshot.test`。
+**Files:** 当前实现位于`storage/{storage_domain.cpp,storage_data.cpp,base_maintenance.cpp,reclamation.hpp,native_resources.cpp}`及既有Base文件/资源原语；控制在`test/rocksdb/{test_delta_transaction.cpp,test_scan_cursor.cpp,test_wal_faults.cpp,test_native_resources.cpp}`和现有Rocks SQL文件，不新增计划占位模块。
 
-**Interfaces:** `CompactionPlan {input_manifest, covered_mutations, layout_version, column_ranges}`；`PrepareCompaction(plan)->PreparedCommit`复用S2/S3同一发布接口，不另造后台提交协议；`Reclaim(safe_snapshot_horizon)`只回收已无恢复/活跃引用的对象。资源owner向宿主BufferManager预留一次，子请求不双算。
+**Interfaces:** 已有`StageCompaction/StageNextCompaction`、`StageBaseFlush/StageDueBaseRelocation/StageBaseRelocation`复用同一`PrepareCommit/Commit`；`Reclaim(max_records)`沿有界退休队列并检查snapshot/file pin/持久归属，不能仅凭路径或缺引用删文件。保持位置的列fold与分配新RG的行rewrite共用原算法；资源owner向宿主预留一次，子请求不双算。
 
 - [ ] 写`[rocks_compaction]`：只改一列不重写无关列、并发新Delta保留、layout变化拒绝旧prepared结果、旧snapshot读到旧值/旧文件仍在、释放后回收、删除与PK重插；Rocks LSM compaction本身不冒称折入Base。
 - [ ] 先RED；固定版本/范围准备Base，在同DB原子发布新manifest及被吸收范围；合并债务统计字节/密度/读merge成本/年龄，策略成本从计数校准，维护线程有配额、背压与shutdown join，不循环忙等。
@@ -107,9 +109,9 @@
 - [ ] 写`[rocks_resources]`：cache/WBM/headroom owner一次预留、scan/txn/maintenance子限额/取消、pinned输出/长快照保留、持续写入超过合并吞吐有界背压且其他会话进展；没有硬保证的native/RSS成本明确记录。
 - [ ] 运行三个tag和long_snapshot SQL/相邻事务，记录D盘当前环境墙钟/资源和恢复范围。显式提交S6，其他平台仍未验收。
 
-### S7：真实向量链路、并行及组合交付
+### S7：真实向量链路及组合交付（新增并行source范围待确认）
 
-**Files:** `execution/rocks_scan.cpp`任务范围/预算与指标接线；`test/rocksdb/test_parallel_scan.cpp`、`test/sql/rocksdb/vectorized_workloads.test`；`dev_docs/yihudb_migration/acceptance/`当前证据/报告。
+**Files:** `execution/rocks_scan.cpp`、既有`test_scan_cursor.cpp/test_catalog_scan.cpp`与Rocks SQL文件及专项acceptance；不将尚不存在的计划文件当已落地消费者。以下真实多worker与唤醒两项仍未完成，其本轮施工范围等待用户确认；原范围/预付/single-local/指标迁移已有独立证据。
 
 **Interfaces:** 复用原生global/local TableFunction及任务调度，基于S3同snapshot的rowgroup/页范围；多local共享scan预留/单任务峰值租约，指标按source汇总。无自建线程池或进程内指针跨节点计划合同。
 
