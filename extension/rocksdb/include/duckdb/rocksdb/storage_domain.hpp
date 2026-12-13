@@ -579,6 +579,8 @@ public:
 	NativeReclaimStats ReclaimNative(const NativeReclaimOptions &options = {});
 
 private:
+	friend class BaseMaintenance;
+	bool HasTable(TableId table) const;
 	friend class StorageSnapshot;
 	friend class StorageTransaction;
 	friend class PreparedCommit;

@@ -1030,5 +1030,9 @@
     "evidence": "storage_explicit_maintenance_checkpoint.json#remote_integration",
     "merge": "88da83641068ff3fa492f10d230bfadc34c577cc",
     "state": "Storage source unchanged, actual24-step rebuilt closure,7 consumer/interface checks pass/0 skip,162 frozen inputs match. Whole migration final checklist remains active."
+  },
+  "dropped_maintenance_control_review": {
+    "evidence": "storage_explicit_maintenance_checkpoint.json#dropped_control_lifetime",
+    "state": "Final review found and corrected real catalog-lifetime accumulation of dropped-table maintenance control state; original-tablet lifetime restoration,8KiB actualRED->GREEN, final12 pass0skip29s/162 frozen matching. Overall migration final checklist remains active."
   }
 }

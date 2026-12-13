@@ -213,8 +213,8 @@
   },
   "limits": [
     "Current Windows MSVC Release j8 checks only; user-deferred Linux/sanitizer/replication/L3/published append/soft delay and unfinished parallel SQL remain deferred.",
-    "Current explicit scope state remains until its registration ends, within existing metadata/host admission. Capacity exhaustion rejects new controls instead of dropping prior pause/results.",
-    "Existing CBO Q16 budget and historical SAMPLE records remain under CBO ownership; these storage controls do not close global CBO acceptance."
+    "Existing CBO Q16 budget and historical SAMPLE records remain under CBO ownership; these storage controls do not close global CBO acceptance.",
+    "Idle dropped-table control retention is corrected by dropped_control_lifetime; live-table last-result/pause state remains bounded by existing metadata admission, shared waiters retain accounting to release."
   ],
   "artifacts": {
     "explicit_maintenance_api_red_build_native.log": {
@@ -546,6 +546,182 @@
         "raw_sha256": "83a8b1781742a645fb50f4d915792cb7083d666f6d0f80294b916eb955d3ccef",
         "gzip_sha256": "03eaeae2194767083586add3837613f9a7eeb2cea7f379b18a16ef538261ddec",
         "gzip_bytes": 8156
+      }
+    }
+  },
+  "dropped_control_lifetime": {
+    "date": "2026-12-13",
+    "baseline": "40cc4deddc8",
+    "original": "Original Tablet::~Tablet calls StopMaintenance; its owned implementation/maintenance state retires with the tablet. Catalog-lifetime registration must not accumulate idle dropped-table states until detach.",
+    "actual_red": "8192-byte metadata budget, one live anchor and create/stop/drop churn: third temporary table(iteration2) cannot admit a controller after8seconds. Dropped controls permanently occupy the admission count.",
+    "implementation": [
+      "Existing RunFiles stage resumes an ordered cursor over at most64 control states, matching its original bounded work quantum; no new worker, threshold, metadata record or budget increase.",
+      "Only exact current Native TABLE_METADATA absence permits retiring a control. Private domain.gate-serialized HasTable uses a PinnableSlice and existing maintenance-owner fixed scratch; it copies no definition and does not add a public query API. Lookup errors or preexisting recovery fence do not become absence.",
+      "Queued/pending, running, or Stop-waited controls are retained. Recheck exact shared owner and all activity fields under the owner mutex before map erasure. Concurrent Wait owners retain their reservation to last release.",
+      "Live table controls, pause and statistics remain. Stop against an already absent table returns without creating another retired control; valid-table invalid-tablet requests still reject.",
+      "No Base/Delta/bitmap/snapshot/ordinal state is modified by controller retirement. External Base GC still performs its separate original reference/pin/horizon/identity proof."
+    ],
+    "runs": {
+      "maintenance_drop_control_red_build": {
+        "exit_code": 0,
+        "elapsed_seconds": 24.02897799992934
+      },
+      "maintenance_drop_control_green_build": {
+        "exit_code": 2,
+        "elapsed_seconds": 18.92403530003503
+      },
+      "maintenance_drop_control_fixed_build": {
+        "exit_code": 0,
+        "elapsed_seconds": 114.78570730006322
+      },
+      "maintenance_drop_control_actual_red": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "90",
+          "--fail-require-skip",
+          "[rocks_explicit_maintenance_drop_lifetime]"
+        ],
+        "exit_code": 1
+      },
+      "maintenance_drop_control_green": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "90",
+          "--fail-require-skip",
+          "[rocks_explicit_maintenance_drop_lifetime]"
+        ],
+        "exit_code": 0
+      },
+      "maintenance_drop_control_final": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "90",
+          "--batch-size",
+          "5",
+          "--fail-require-skip",
+          "[rocks_explicit_maintenance_drop_lifetime]",
+          "[rocks_explicit_maintenance]",
+          "[rocks_explicit_maintenance_cancel]",
+          "[rocks_explicit_maintenance_memory]",
+          "[rocks_explicit_maintenance_race]",
+          "[rocks_explicit_maintenance_wal]",
+          "[rocks_base_background_fragmentation]",
+          "[rocks_maintenance_scope_lifecycle]",
+          "[rocks_maintenance_scope_cancel]",
+          "test/sql/rocksdb/ddl.test",
+          "test/sql/rocksdb/transactions.test",
+          "test/sql/rocksdb/scan.test"
+        ],
+        "exit_code": 0
+      }
+    },
+    "final": {
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": 29,
+      "matching_frozen_inputs": 162,
+      "scope": "New8-cycle lifetime control, all existing explicit controls incl live7-tablet budget refusal, two Stop and fixed-option race, actual WAL UNKNOWN, fragment relocation+GC baseline/paused variants, original scope ownership/cancel, actual DDL/transactions/scan SQL. No broad/scale/process rerun."
+    },
+    "build_note": "First implementation build exposed private HasTable access from registration; routed through existing maintenance owner. This construction error is not product RED. Corrected actual dependency closure39 steps,114.786s exit0.",
+    "remote": "Reviewed and fast-forwarded e20dfcd95b7: CBO CTE-mode evidence/docs only, no production/test/policy overlap; no duplicate build or CBO run.",
+    "root_review": "Checked namespace and stable published table IDs, no Root mutex held over Native point lookup, no additional host admission needed to retire state, same-owner revalidation, shared waiter lifetime and recovery rejection. This is root review under no-agent restriction, not a second independent review.",
+    "artifacts": {
+      "maintenance_drop_control_red_build_native.log": {
+        "path": "artifacts/requirements_reconciliation/maintenance_drop_control_red_build_native.log.gz",
+        "raw_sha256": "5d69a499d5fff6e7903c7fcd53e6389d12f031874bea3a9cfe5c547863d86e53",
+        "gzip_sha256": "f7d3d559e254c41113ce258c2e7a11585c55b6b17f4e75f0e9da43b5722c7b6a",
+        "gzip_bytes": 1118
+      },
+      "maintenance_drop_control_red_build_result.json": {
+        "path": "artifacts/requirements_reconciliation/maintenance_drop_control_red_build_result.json.gz",
+        "raw_sha256": "dabe63e7e7076e57144f64a2f5e6e16ea0db072053234fde0fe3d53cb78ba8f0",
+        "gzip_sha256": "cf6f02e8acc2fca43d661cb4474de4c3bd6aa808916d989949d9b84d6a48e1e9",
+        "gzip_bytes": 71
+      },
+      "maintenance_drop_control_green_build_native.log": {
+        "path": "artifacts/requirements_reconciliation/maintenance_drop_control_green_build_native.log.gz",
+        "raw_sha256": "5be6809142a9b624991b2f51a67551e8a4f5f8c09a267a7488ea8eef90162497",
+        "gzip_sha256": "d71ba96cfa65c638559708022fbe13f2de3ca99198fdb6cf98e80a12528c6836",
+        "gzip_bytes": 2250
+      },
+      "maintenance_drop_control_green_build_result.json": {
+        "path": "artifacts/requirements_reconciliation/maintenance_drop_control_green_build_result.json.gz",
+        "raw_sha256": "24e6bcc02325da90dbb5e95dd74cf0ee8e23d96a87e6ca49e49fed25aa40c30e",
+        "gzip_sha256": "fae66c7e8753923eed51c4d8835942de4469c7455b47775aaf0009b71cde8304",
+        "gzip_bytes": 71
+      },
+      "maintenance_drop_control_fixed_build_native.log": {
+        "path": "artifacts/requirements_reconciliation/maintenance_drop_control_fixed_build_native.log.gz",
+        "raw_sha256": "8ab2dd0cb78558023fcd1a00a56076c62bffc62963ab6e8a759c516440e90858",
+        "gzip_sha256": "e64b1ff50b0a0279cfc499171febe331b1e560735167ac024e8f1bd14ae3a83c",
+        "gzip_bytes": 2306
+      },
+      "maintenance_drop_control_fixed_build_result.json": {
+        "path": "artifacts/requirements_reconciliation/maintenance_drop_control_fixed_build_result.json.gz",
+        "raw_sha256": "974333012ec1715742830591771c9fcc3f8e39c8d249a05e5be93d0b2151b5c7",
+        "gzip_sha256": "f88538c219a2ac865899727c0340280a0f2afee9987beefe19253a511f1c640f",
+        "gzip_bytes": 74
+      },
+      "maintenance_drop_control_actual_red.log": {
+        "path": "artifacts/requirements_reconciliation/maintenance_drop_control_actual_red.log.gz",
+        "raw_sha256": "cca8f285441a65a22607da5915f7c3de717812daa61792a18728c10bdf44cf64",
+        "gzip_sha256": "13be0e1451680083f81e3c1c7ff034e7ccbc86b71b602421930fd1a040488526",
+        "gzip_bytes": 920
+      },
+      "maintenance_drop_control_actual_red.json": {
+        "path": "artifacts/requirements_reconciliation/maintenance_drop_control_actual_red.json.gz",
+        "raw_sha256": "5c01635fd49268a14e4841d16d9cd719a6ebe6de92736dfc2e2f8374b9b2085a",
+        "gzip_sha256": "c0bc348e75d51a5c18633f8840f9b734ac33d72215abd556da66b6f951c500d7",
+        "gzip_bytes": 197
+      },
+      "maintenance_drop_control_green.log": {
+        "path": "artifacts/requirements_reconciliation/maintenance_drop_control_green.log.gz",
+        "raw_sha256": "98fd176356c830bef1df7d050576bdf07bab8a980a5602141dd2762aa84519dd",
+        "gzip_sha256": "b2698404f9674e49732c08eea7f088a75b1c18353250dafe3c0ebffa76dddedd",
+        "gzip_bytes": 215
+      },
+      "maintenance_drop_control_green.json": {
+        "path": "artifacts/requirements_reconciliation/maintenance_drop_control_green.json.gz",
+        "raw_sha256": "6806673e4356a8f0058be983f57df5e78f1a5b35ff7fd4f4b1a59fb5f76c1ca4",
+        "gzip_sha256": "7893a87de7f24321d66a3b1916eeaf0c953923475c83ab81bdf89c869a850c6c",
+        "gzip_bytes": 197
+      },
+      "maintenance_drop_control_final.log": {
+        "path": "artifacts/requirements_reconciliation/maintenance_drop_control_final.log.gz",
+        "raw_sha256": "de859218883b054eb460c1ab949e91bd239b2c0e980069e7a4ed7c7fe11643bd",
+        "gzip_sha256": "6ec4387fe73998ef4052d23bc49925bbe465166ef3ec7c596fb4537e4991cc58",
+        "gzip_bytes": 312
+      },
+      "maintenance_drop_control_final.json": {
+        "path": "artifacts/requirements_reconciliation/maintenance_drop_control_final.json.gz",
+        "raw_sha256": "256afc9039705811a2f2b538e17bcc54ab0510a82c242c5c7a17240cb13f5709",
+        "gzip_sha256": "b8316f6383d8ef1d5e9f083f7cf4e118814202f7ad2211c6504b9a371826012e",
+        "gzip_bytes": 294
+      },
+      "maintenance_drop_control_final_hashes.json": {
+        "path": "artifacts/requirements_reconciliation/maintenance_drop_control_final_hashes.json.gz",
+        "raw_sha256": "baa08e38c41aea62fcaef637236afcea1f26d65926ca905dd1486182dc505adc",
+        "gzip_sha256": "a05b1ce97f43aca18019c23cadbac39932b68aa8296275cb575801ed434451c4",
+        "gzip_bytes": 8151
+      },
+      "maintenance_drop_control_final_hashes_after.json": {
+        "path": "artifacts/requirements_reconciliation/maintenance_drop_control_final_hashes_after.json.gz",
+        "raw_sha256": "baa08e38c41aea62fcaef637236afcea1f26d65926ca905dd1486182dc505adc",
+        "gzip_sha256": "a05b1ce97f43aca18019c23cadbac39932b68aa8296275cb575801ed434451c4",
+        "gzip_bytes": 8151
       }
     }
   }

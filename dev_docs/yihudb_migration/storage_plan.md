@@ -156,3 +156,9 @@ Task 1接线说明：ExecuteOperation只覆盖当前catalog中的一个StorageTr
 Task1当前Windows结果：[收据检查点](acceptance/storage_operation_receipt_checkpoint.json)，最终36项通过/0跳过，161输入匹配。原API缺失及无修改请求真实RED分开保存，未将各阶段计数加总；Task2及最后综合交付继续。
 
 Task2当前Windows结果：[显式维护检查点](acceptance/storage_explicit_maintenance_checkpoint.json)，实际取消RED→GREEN、同ID/同scope并发及真实WAL控制完成；最终C++24/SQL11分别通过，161输入匹配。Task1原目录选择错误已更正并在当前纪元补齐实际11 SQL，不把先前计数改大。Task3整体迁移综合核对继续，已确认范围不再重复提问。
+
+Task3生命周期差项（2026-12-13，当前Windows修复验证完成）：8KiB控制元数据下保留一个活跃table，连续create/Stop/DROP第三个临时table无法准入，8秒内旧控制不释放，实际RED。恢复原tablet退役时维护状态释放：沿现RunFiles阶段以原64项量级有界续扫空闲控制；仅Native精确TABLE_METADATA缺失可证明表已退役，错误/恢复栅栏不作缺失。队列中/在途/Stop等待者不清理，重查同一owner再移除，外部Wait持有的shared owner继续计费。表已不存在时Stop幂等返回，不重建已退休控制；活跃表的非法tablet仍拒绝。仅私有HasTable点查用于资源生命周期，不新增公共SQL、持久字段、worker或额度。先真实RED再同scope/取消/UNKNOWN/GC相邻验证，不重跑规模矩阵。
+
+资源清理点查复用注册owner既有固定控制预留，并在domain.gate内串行，仅持有Native PinnableSlice、不复制整条表定义；不为释放控制状态再申请临时宿主额度。HasTable保持私有，经维护owner调用，不新增外部存储查询接口。
+
+本生命周期差项最终证据：同一显式维护检查点dropped_control_lifetime；12项通过/0跳过/29秒，162输入匹配。整体清单综合核对继续，不将一次差项修复冒充全部迁移完成。
