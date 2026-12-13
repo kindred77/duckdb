@@ -18,7 +18,9 @@ def read(path):
                                 r"^TRIGGER rule=(\d+) expression=(\d+) version=\d+ legal=(\d+) candidates=(\d+)$", log, re.M))
     return triggers, counts, mandatory, by_expression
 
-old, new = (read(work / name) for name in ("diagnostic_baseline.log.gz", "diagnostic_closure/tests.log.gz"))
+baseline = work.parents[1] / "a6_group_key_domain_cap_v1" / "q16" / "diagnostic_closure" / "tests.log.gz"
+old = read(baseline)
+new = read(work / "diagnostic_closure" / "tests.log.gz")
 changes = [{"rule": rule, "legal": legal, "candidates": candidates, "before": old[0][rule, legal, candidates],
             "after": new[0][rule, legal, candidates]}
            for rule, legal, candidates in sorted(old[0].keys() | new[0].keys())
