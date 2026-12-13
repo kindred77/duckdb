@@ -440,5 +440,40 @@
     "first after numeric wall outliers retained; repeat necessary for noise",
     "not concurrency or capacity or default-background acceptance",
     "P0 P1 P2 remain active; filter boundary awaits user confirmation"
-  ]
+  ],
+  "post_merge_integration": {
+    "merge_commit": "262c41ea835ff76322ed0e6d7ba6e4405e7fc337",
+    "incoming": "ceeb03919bdba57bdd3c4dd7db6ce9b415cb566c",
+    "build": "storage_tuning_ordered_selection_cbo_merge_build_20261214a",
+    "build_result": {
+      "exit_code": 0,
+      "elapsed_seconds": 48.48108759988099
+    },
+    "check": {
+      "exit_code": 0,
+      "elapsed_seconds": 6.8909090999513865,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "images": {
+        "460368": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "460304": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "462664": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "463364": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "462136": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "370848": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "460660": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe"
+      },
+      "observation_errors": [],
+      "sample_count": 7,
+      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\ordered_selection_cbo_merge_green_01",
+      "test_count": 7
+    },
+    "evidence_sha256": {
+      "inputs.json": "6e10e0dd4eff48449d3d26cb73c5876cdfe769fdeba94e48c6e3cf89d50321be",
+      "result.json": "694697a14b4f75b747e7c4ddc10b533e56798d2790486ef46c619d74a709ffc3",
+      "runner.log": "c6294e71a11a186cf6426b186fd9eacbc88a714aa3f75463a9ac84422da04fa0"
+    },
+    "scope": "native optional fixed point, compiled scan predicates/default+CBO, binding policy capture/rebind, SQL ReadData metrics; no full matrix rerun; incoming core C++ test unavailable with ENABLE_UNITTEST_CPP_TESTS=OFF"
+  }
 }
