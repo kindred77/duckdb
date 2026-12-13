@@ -773,6 +773,12 @@ void AccumulateMetrics(ScanReadMetrics &target, const ScanReadMetrics &source) n
 	target.base_directory_proof_checks += source.base_directory_proof_checks;
 	target.base_directory_proof_entries_compared += source.base_directory_proof_entries_compared;
 	target.base_directory_proof_ns += source.base_directory_proof_ns;
+	target.read_data_ns += source.read_data_ns;
+	target.base_payload_read_ns += source.base_payload_read_ns;
+	target.base_payload_auth_ns += source.base_payload_auth_ns;
+	target.base_decode_ns += source.base_decode_ns;
+	target.base_copy_ns += source.base_copy_ns;
+	target.base_scatter_ns += source.base_scatter_ns;
 	target.delta_pages_decoded += source.delta_pages_decoded;
 	target.delta_rows_decoded += source.delta_rows_decoded;
 	target.group_synopsis_checks += source.group_synopsis_checks;
@@ -825,6 +831,12 @@ OperatorMetrics::CounterSnapshot CursorCounters(const ScanReadMetrics &metrics) 
 	counters["rocks_scan.total.base_directory_proof_checks"] = metrics.base_directory_proof_checks;
 	counters["rocks_scan.total.base_directory_proof_entries_compared"] = metrics.base_directory_proof_entries_compared;
 	counters["rocks_scan.total.base_directory_proof_ns"] = metrics.base_directory_proof_ns;
+	counters["rocks_scan.total.read_data_ns"] = metrics.read_data_ns;
+	counters["rocks_scan.total.base_payload_read_ns"] = metrics.base_payload_read_ns;
+	counters["rocks_scan.total.base_payload_auth_ns"] = metrics.base_payload_auth_ns;
+	counters["rocks_scan.total.base_decode_ns"] = metrics.base_decode_ns;
+	counters["rocks_scan.total.base_copy_ns"] = metrics.base_copy_ns;
+	counters["rocks_scan.total.base_scatter_ns"] = metrics.base_scatter_ns;
 	counters["rocks_scan.total.delta_pages_decoded"] = metrics.delta_pages_decoded;
 	counters["rocks_scan.total.delta_rows_decoded"] = metrics.delta_rows_decoded;
 	counters["rocks_scan.total.groups_considered"] = metrics.groups_considered;

@@ -1,4 +1,6 @@
 #pragma once
+#include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/common/profiler.hpp"
 #include <cstdint>
 #include <optional>
 
@@ -55,6 +57,13 @@ struct ScanReadMetrics {
 	std::uint64_t base_directory_proof_checks {0};
 	std::uint64_t base_directory_proof_entries_compared {0};
 	std::uint64_t base_directory_proof_ns {0};
+	// Inclusive ReadData time; the Base phases below are disjoint subsets.
+	std::uint64_t read_data_ns {0};
+	std::uint64_t base_payload_read_ns {0};
+	std::uint64_t base_payload_auth_ns {0};
+	std::uint64_t base_decode_ns {0};
+	std::uint64_t base_copy_ns {0};
+	std::uint64_t base_scatter_ns {0};
 	std::uint64_t page_synopsis_checks {0};
 	std::uint64_t synopsis_gets {0};  // independent meta values, including errors
 	std::uint64_t synopsis_bytes {0}; // successful logical value bytes
@@ -63,6 +72,28 @@ struct ScanReadMetrics {
 	std::uint64_t pages_skipped {0};                // incremental, excludes skipped groups' pages
 	std::uint64_t rows_pruned {0};                  // disjoint directory rows from both levels
 	std::uint64_t candidate_rows_after_pruning {0}; // physical rows in admitted pages
+};
+
+class ScanReadTimer {
+public:
+	ScanReadTimer(optional_ptr<ScanReadMetrics> metrics, std::uint64_t ScanReadMetrics::*counter)
+	    : target(metrics ? &((*metrics).*counter) : nullptr) {
+		if (target) {
+			profiler.emplace();
+			profiler->Start();
+		}
+	}
+	ScanReadTimer(const ScanReadTimer &) = delete;
+	ScanReadTimer &operator=(const ScanReadTimer &) = delete;
+	~ScanReadTimer() {
+		if (profiler) {
+			*target += profiler->ElapsedNanos();
+		}
+	}
+
+private:
+	optional_ptr<std::uint64_t> target;
+	std::optional<Profiler> profiler;
 };
 } // namespace rocks_storage
 } // namespace duckdb

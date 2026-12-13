@@ -525,6 +525,11 @@ TEST_CASE("Committed Base scans reuse original directory proofs across logical p
 	REQUIRE(first->data.size() == 2);
 	REQUIRE(cursor->metrics()->base_directory_validations == 2);
 	const auto initial_entries = cursor->metrics()->base_directory_entries_examined;
+	for (auto duration : {cursor->metrics()->read_data_ns, cursor->metrics()->base_payload_read_ns,
+	                      cursor->metrics()->base_payload_auth_ns, cursor->metrics()->base_decode_ns,
+	                      cursor->metrics()->base_copy_ns, cursor->metrics()->base_scatter_ns}) {
+		REQUIRE(duration > 0);
+	}
 	auto second = cursor->Next();
 	REQUIRE(second);
 	REQUIRE(second->data.size() == 2);

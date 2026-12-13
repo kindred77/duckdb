@@ -1633,6 +1633,10 @@ TEST_CASE("Rocks SQL profiling reports original cumulative source work after EOF
 			REQUIRE(directory_validations > 0);
 			REQUIRE(RocksCounter(info, "rocks_scan.total.base_directory_entries_examined") >= directory_validations);
 			REQUIRE(RocksCounter(info, "rocks_scan.total.base_directory_validation_ns") > 0);
+			for (auto phase : {"rocks_scan.total.read_data_ns", "rocks_scan.total.base_decode_ns",
+			                   "rocks_scan.total.base_copy_ns", "rocks_scan.total.base_scatter_ns"}) {
+				REQUIRE(RocksCounter(info, phase) > 0);
+			}
 			REQUIRE(RocksCounter(info, "rocks_scan.native.output_rows") == 6000);
 			REQUIRE(RocksCounter(info, "rocks_scan.native.scan_rows_copied") == 0);
 			REQUIRE(info.find("rocks_scan.early.base_gets") == info.end());
@@ -5328,7 +5332,8 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		    "live_file_bytes,retired_file_bytes,write_attempts,base_file_opens,base_file_reads,base_file_"
 		    "read_bytes,base_file_read_ns,base_directory_validations,base_directory_entries_examined,"
 		    "base_directory_validation_ns,base_directory_proof_checks,base_directory_proof_entries_compared,"
-		    "base_directory_proof_ns\n";
+		    "base_directory_proof_ns,read_data_ns,base_payload_read_ns,base_payload_auth_ns,base_decode_ns,"
+		    "base_copy_ns,base_scatter_ns\n";
 		fs.Write(*proof, header.data(), header.size(), 0);
 		if (tuning) {
 			plans = fs.OpenFile(proof_path + ".pipeline.plans.txt",
@@ -5357,7 +5362,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			}
 			for (auto value : {metrics.base_directory_validations, metrics.base_directory_entries_examined,
 			                   metrics.base_directory_validation_ns, metrics.base_directory_proof_checks,
-			                   metrics.base_directory_proof_entries_compared, metrics.base_directory_proof_ns}) {
+			                   metrics.base_directory_proof_entries_compared, metrics.base_directory_proof_ns,
+			                   metrics.read_data_ns, metrics.base_payload_read_ns, metrics.base_payload_auth_ns,
+			                   metrics.base_decode_ns, metrics.base_copy_ns, metrics.base_scatter_ns}) {
 				line += "," + std::to_string(value);
 			}
 			line += "\n";
@@ -5505,6 +5512,12 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 				metrics.base_directory_proof_entries_compared =
 				    RocksCounter(info, "rocks_scan.total.base_directory_proof_entries_compared");
 				metrics.base_directory_proof_ns = RocksCounter(info, "rocks_scan.total.base_directory_proof_ns");
+				metrics.read_data_ns = RocksCounter(info, "rocks_scan.total.read_data_ns");
+				metrics.base_payload_read_ns = RocksCounter(info, "rocks_scan.total.base_payload_read_ns");
+				metrics.base_payload_auth_ns = RocksCounter(info, "rocks_scan.total.base_payload_auth_ns");
+				metrics.base_decode_ns = RocksCounter(info, "rocks_scan.total.base_decode_ns");
+				metrics.base_copy_ns = RocksCounter(info, "rocks_scan.total.base_copy_ns");
+				metrics.base_scatter_ns = RocksCounter(info, "rocks_scan.total.base_scatter_ns");
 				validate_equal(result->Collection(), expected->Collection());
 				report(phase, "rocks_work", query, 0, 0, result->RowCount(), metrics);
 				Execute(writer, "PRAGMA disable_profiling");
@@ -5546,6 +5559,12 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 					metrics.base_directory_proof_entries_compared =
 					    RocksCounter(info, "rocks_scan.total.base_directory_proof_entries_compared");
 					metrics.base_directory_proof_ns = RocksCounter(info, "rocks_scan.total.base_directory_proof_ns");
+					metrics.read_data_ns = RocksCounter(info, "rocks_scan.total.read_data_ns");
+					metrics.base_payload_read_ns = RocksCounter(info, "rocks_scan.total.base_payload_read_ns");
+					metrics.base_payload_auth_ns = RocksCounter(info, "rocks_scan.total.base_payload_auth_ns");
+					metrics.base_decode_ns = RocksCounter(info, "rocks_scan.total.base_decode_ns");
+					metrics.base_copy_ns = RocksCounter(info, "rocks_scan.total.base_copy_ns");
+					metrics.base_scatter_ns = RocksCounter(info, "rocks_scan.total.base_scatter_ns");
 				}
 				validate_equal(result->Collection(), expected->Collection());
 				report(phase,

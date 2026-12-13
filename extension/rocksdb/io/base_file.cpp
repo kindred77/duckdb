@@ -1072,16 +1072,25 @@ struct BaseSegmentReader::State {
 			++scan_metrics->base_gets;
 		}
 		auto payload = allocator.Allocate(page.stored_length);
-		ReadBase(fs, *metadata->file, payload.get(), page.stored_length, page.offset, options);
+		{
+			ScanReadTimer sample(scan_metrics, &ScanReadMetrics::base_payload_read_ns);
+			ReadBase(fs, *metadata->file, payload.get(), page.stored_length, page.offset, options);
+		}
 		if (scan_metrics) {
 			scan_metrics->base_bytes += page.stored_length;
 		}
 		auto bytes = std::string_view(reinterpret_cast<const char *>(payload.get()), page.stored_length);
-		Require(Digest(bytes) == page.digest, "Base page checksum mismatch");
+		{
+			ScanReadTimer sample(scan_metrics, &ScanReadMetrics::base_payload_auth_ns);
+			Require(Digest(bytes) == page.digest, "Base page checksum mismatch");
+		}
 		Vector decoded(type, nullptr);
-		DecodeColumnPage({StoragePhysicalType(type), page.row_count, page.encoding, page.compression, page.null_count,
-		                  page.decoded_length, bytes},
-		                 allocator, decoded, options.max_page_bytes);
+		{
+			ScanReadTimer sample(scan_metrics, &ScanReadMetrics::base_decode_ns);
+			DecodeColumnPage({StoragePhysicalType(type), page.row_count, page.encoding, page.compression,
+			                  page.null_count, page.decoded_length, bytes},
+			                 allocator, decoded, options.max_page_bytes);
+		}
 		if (scan_metrics) {
 			++scan_metrics->base_pages_decoded;
 			scan_metrics->base_rows_decoded += page.row_count;
@@ -1169,6 +1178,7 @@ void BaseSegmentReader::ReadRange(idx_t first, idx_t count, DataChunk &output,
 				continue;
 			}
 			auto decoded = s.ReadPage(page, types[col], metrics, scan_metrics);
+			ScanReadTimer copy_time(scan_metrics, &ScanReadMetrics::base_copy_ns);
 			Vector slice(decoded, begin - page.first_row, end - page.first_row);
 			staging.data[col].Append(slice, end - begin);
 		}
@@ -1214,6 +1224,7 @@ void BaseSegmentReader::ReadSelected(std::span<const uint32_t> rows, DataChunk &
 		}
 		for (const auto &entry : selected) {
 			auto decoded = s.ReadPage(pages[entry.first], types[column], metrics, scan_metrics);
+			ScanReadTimer copy_time(scan_metrics, &ScanReadMetrics::base_copy_ns);
 			ScatterStorageColumn(decoded, entry.second, staging.data[column]);
 		}
 	}

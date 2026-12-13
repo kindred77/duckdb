@@ -144,21 +144,29 @@ private:
 			if (scan) {
 				++scan->base_gets;
 			}
-			const auto status =
-			    snapshot.domain->db->Get(snapshot.Reads(), snapshot.domain->db->DefaultColumnFamily(), key, &value);
+			const auto status = [&] {
+				ScanReadTimer sample(scan, &ScanReadMetrics::base_payload_read_ns);
+				return snapshot.domain->db->Get(snapshot.Reads(), snapshot.domain->db->DefaultColumnFamily(), key,
+				                                &value);
+			}();
 			Require(!status.IsNotFound(), "Committed pending Base page is missing");
 			CheckRead(status);
 			encoded.Resize(value.IsPinned() ? 0 : value.GetSelf()->capacity() + 1);
 			bytes = value.ToStringView();
 		}
 		Require(bytes.size() == page.bytes, "Pending Base page length differs from its directory");
-		const auto view =
-		    ReadOriginalColumnPage(bytes, uint32_t(entry.scope.row_group_id), page.column_ordinal, page.page_ordinal,
-		                           uint32_t(entry.scope.row_count), options.max_page_bytes);
+		const auto view = [&] {
+			ScanReadTimer sample(scan, &ScanReadMetrics::base_payload_auth_ns);
+			return ReadOriginalColumnPage(bytes, uint32_t(entry.scope.row_group_id), page.column_ordinal,
+			                              page.page_ordinal, uint32_t(entry.scope.row_count), options.max_page_bytes);
+		}();
 		Require(StorageLogicalType(view.physical_type) == column.type,
 		        "Pending Base type differs from physical schema");
 		Vector values(column.type, nullptr);
-		DecodeColumnPage(view, snapshot.domain->manager.GetBufferAllocator(), values, options.max_page_bytes);
+		{
+			ScanReadTimer sample(scan, &ScanReadMetrics::base_decode_ns);
+			DecodeColumnPage(view, snapshot.domain->manager.GetBufferAllocator(), values, options.max_page_bytes);
+		}
 		if (!entry.pending_data) {
 			sample.payload_bytes = Add(sample.payload_bytes, page.bytes, UINT64_MAX);
 		}
@@ -200,6 +208,7 @@ private:
 				continue;
 			}
 			auto values = Decode(projection[column], sample, scan);
+			ScanReadTimer copy_time(scan, &ScanReadMetrics::base_copy_ns);
 			if (selected.empty()) {
 				Vector slice(values, first - entry.scope.first_row, first - entry.scope.first_row + count);
 				staging.data[column].Append(slice, count);
@@ -403,17 +412,7 @@ void CheckBasePageDirectory(const StorageBaseReader &reader, const StorageRowGro
                             const StorageTableDefinition &schema, const BaseEntry &entry, uint32_t column,
                             std::span<const BaseEntry> committed, std::span<const BaseEntry> private_bases = {},
                             optional_ptr<ScanReadMetrics> metrics = nullptr) {
-	struct ValidationSample {
-		optional_ptr<ScanReadMetrics> metrics;
-		std::chrono::steady_clock::time_point started;
-		~ValidationSample() {
-			if (metrics) {
-				metrics->base_directory_validation_ns +=
-				    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started)
-				        .count();
-			}
-		}
-	} sample {metrics, metrics ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point {}};
+	ScanReadTimer sample(metrics, &ScanReadMetrics::base_directory_validation_ns);
 	if (metrics) {
 		++metrics->base_directory_validations;
 	}
@@ -1370,6 +1369,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
               bool physical, std::optional<std::span<const uint32_t>> selection,
               const std::function<void(idx_t, idx_t)> &charge_delta, bool selection_visible, bool page_admitted,
               optional_ptr<ReadDataCache> prepared, optional_ptr<ScanReadMetrics> scan_metrics, bool base_only) {
+	ScanReadTimer read_time(scan_metrics, &ScanReadMetrics::read_data_ns);
 	Require(!base_only || (physical && !include_targets && !selection && !prepared),
 	        "Raw Base reads require physical unselected maintenance");
 	optional_ptr<ReadDataCache::State> cache = prepared ? prepared->state.get() : nullptr;
@@ -1512,6 +1512,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			++metrics.base_ranges;
 			metrics.base_decoded_pages += reader.Metrics().pages_decoded - before.pages_decoded;
 			metrics.base_payload_bytes += reader.Metrics().payload_bytes - before.payload_bytes;
+			ScanReadTimer scatter_time(scan_metrics, &ScanReadMetrics::base_scatter_ns);
 			vector<vector<ColumnScatterPosition>> positions(projected_columns.size());
 			const auto order = BaseOrder(entry);
 			for (idx_t index = 0; index < chunk.size(); ++index) {

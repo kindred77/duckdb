@@ -1265,17 +1265,7 @@ struct SnapshotCore {
 	}
 	bool MatchesOriginalDirectoryInput(const StorageTableInfo &table, TabletId tablet, const StorageRowGroupInfo &group,
 	                                   optional_ptr<ScanReadMetrics> metrics) const {
-		struct Sample {
-			optional_ptr<ScanReadMetrics> metrics;
-			std::chrono::steady_clock::time_point started;
-			~Sample() {
-				if (metrics) {
-					metrics->base_directory_proof_ns +=
-					    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started)
-					        .count();
-				}
-			}
-		} sample {metrics, metrics ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point {}};
+		ScanReadTimer sample(metrics, &ScanReadMetrics::base_directory_proof_ns);
 		if (metrics) {
 			++metrics->base_directory_proof_checks;
 		}
