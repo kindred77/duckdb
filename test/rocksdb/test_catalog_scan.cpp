@@ -69,11 +69,41 @@
 #include <chrono>
 #include <stdexcept>
 
+#ifdef _WIN32
+#include "duckdb/common/windows.hpp"
+#include "duckdb/common/windows_undefs.hpp"
+#else
+#include <sys/resource.h>
+#endif
+
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
 
 namespace {
+// Process CPU is distinct from cumulative operator wall time and includes background threads.
+std::pair<uint64_t, uint64_t> ProcessCPUTimeNs() {
+#ifdef _WIN32
+	FILETIME created, exited, kernel, user;
+	if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) {
+		throw IOException("Cannot read process CPU times");
+	}
+	const auto nanos = [](const FILETIME &value) {
+		return ((uint64_t(value.dwHighDateTime) << 32) | value.dwLowDateTime) * uint64_t(100);
+	};
+	return {nanos(kernel), nanos(user)};
+#else
+	struct rusage usage;
+	if (getrusage(RUSAGE_SELF, &usage) != 0) {
+		throw IOException("Cannot read process CPU times");
+	}
+	const auto nanos = [](const timeval &value) {
+		return uint64_t(value.tv_sec) * uint64_t(1000000000) + uint64_t(value.tv_usec) * uint64_t(1000);
+	};
+	return {nanos(usage.ru_stime), nanos(usage.ru_utime)};
+#endif
+}
+
 class RocksSourceLocal {
 public:
 	RocksSourceLocal(table_function_init_local_t initialize, ClientContext &context, TableFunctionInitInput &input,
@@ -5624,6 +5654,8 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	REQUIRE((!narrow_projection || (tuning && !operations_only && !io_diagnostic)));
 	const bool default_threads = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_DEFAULT_THREADS").empty();
 	REQUIRE((!default_threads || narrow_projection));
+	const bool cpu_windows = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_CPU_WINDOWS").empty();
+	REQUIRE((!cpu_windows || narrow_projection));
 	optional_ptr<test_support::BaseWorkFileSystem> observed;
 	const auto native_path = tuning ? TestCreatePath("pipeline-native.duckdb") : string();
 	DBConfig config;
@@ -5857,7 +5889,7 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	REQUIRE_FALSE(
 	    RunQuery(writer, "SELECT current_setting('debug_enable_cbo')")->Collection().GetValue(0, 0).GetValue<bool>());
 	const auto proof_path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
-	unique_ptr<FileHandle> proof, plans, source_threads;
+	unique_ptr<FileHandle> proof, plans, source_threads, cpu_proof;
 	if (!proof_path.empty()) {
 		proof = fs.OpenFile(proof_path + ".pipeline.csv",
 		                    FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
@@ -5886,6 +5918,14 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		                "producing_threads,peak_calls,entered_truncated,producing_truncated,backend_max_threads,"
 		                "capacity,tracking_bytes_sum\n";
 		fs.Write(*source_threads, header.data(), header.size(), 0);
+	}
+	if (cpu_windows) {
+		REQUIRE_FALSE(proof_path.empty());
+		cpu_proof = fs.OpenFile(proof_path + ".cpu_windows.csv",
+		                        FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		string header = "phase,path,query,window,completed_queries,rows_per_query,threads,async_threads,"
+		                "wall_ns,kernel_cpu_ns,user_cpu_ns,process_cpu_ns\n";
+		fs.Write(*cpu_proof, header.data(), header.size(), 0);
 	}
 	auto settings = RunQuery(writer, "SELECT current_setting('threads'), current_setting('async_threads')");
 	const auto report_source = [&](const string &phase, const string &path, idx_t query, idx_t source_rows,
@@ -5997,7 +6037,7 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		INFO(error);
 		REQUIRE(equal);
 	};
-	const auto run = [&](idx_t path, idx_t query, ColumnDataCollection &preloaded, int64_t &micros) {
+	const auto prepare_query = [&](idx_t path, idx_t query, ColumnDataCollection &preloaded) {
 		auto sql = queries[query];
 		sql.replace(sql.find("SOURCE"), 6, path == 0 ? "pipeline.main.t" : "oracle");
 		Parser parser(*writer.context);
@@ -6008,8 +6048,12 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			parser.statements[0]->Cast<SelectStatement>().node->Cast<SelectNode>().from_table->alias =
 			    Identifier("oracle");
 		}
+		return std::move(parser.statements[0]);
+	};
+	const auto run = [&](idx_t path, idx_t query, ColumnDataCollection &preloaded, int64_t &micros) {
+		auto statement = prepare_query(path, query, preloaded);
 		const auto start = std::chrono::steady_clock::now();
-		auto result = writer.Query(std::move(parser.statements[0]));
+		auto result = writer.Query(std::move(statement));
 		result->Complete();
 		micros =
 		    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
@@ -6220,6 +6264,53 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 				       : path == 1 ? "native_sql"
 				                   : "preloaded_compute",
 				       query, samples[path]++, micros, result->RowCount(), metrics);
+			}
+			if (cpu_windows) {
+				REQUIRE_FALSE(QueryProfiler::Get(*writer.context).IsEnabled());
+				constexpr idx_t batch_count = 64;
+				idx_t window = 0;
+				for (idx_t path : {0, 1, 2, 2, 1, 0}) {
+					vector<unique_ptr<SQLStatement>> statements;
+					vector<unique_ptr<QueryResult>> results;
+					statements.reserve(batch_count);
+					results.reserve(batch_count);
+					for (idx_t item = 0; item < batch_count; ++item) {
+						statements.push_back(prepare_query(path, query, preloaded->Collection()));
+					}
+					const auto cpu_before = ProcessCPUTimeNs();
+					const auto begin = std::chrono::steady_clock::now();
+					for (auto &statement : statements) {
+						auto result = writer.Query(std::move(statement));
+						result->Complete();
+						results.push_back(std::move(result));
+					}
+					const auto wall =
+					    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - begin)
+					        .count();
+					const auto cpu_after = ProcessCPUTimeNs();
+					REQUIRE(cpu_after.first >= cpu_before.first);
+					REQUIRE(cpu_after.second >= cpu_before.second);
+					const auto kernel = cpu_after.first - cpu_before.first;
+					const auto user = cpu_after.second - cpu_before.second;
+					REQUIRE(kernel + user > 0);
+					REQUIRE(wall > 0);
+					REQUIRE(results.size() == batch_count);
+					for (const auto &result : results) {
+						REQUIRE_FALSE(result->HasError());
+						validate_equal(result->Collection(), expected->Collection());
+					}
+					auto line = phase + "," +
+					            (path == 0   ? "rocks_sql"
+					             : path == 1 ? "native_sql"
+					                         : "preloaded_compute") +
+					            "," + std::to_string(query) + "," + std::to_string(window++) + "," +
+					            std::to_string(batch_count) + "," + std::to_string(rows) + "," +
+					            settings->Collection().GetValue(0, 0).ToString() + "," +
+					            settings->Collection().GetValue(1, 0).ToString() + "," + std::to_string(wall) + "," +
+					            std::to_string(kernel) + "," + std::to_string(user) + "," +
+					            std::to_string(kernel + user) + "\n";
+					fs.Write(*cpu_proof, line.data(), line.size(), fs.GetFileSize(*cpu_proof));
+				}
 			}
 		}
 	};
