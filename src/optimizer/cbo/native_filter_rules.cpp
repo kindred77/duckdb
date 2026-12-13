@@ -27,9 +27,26 @@ struct FilterRegionLeaf {
 	optional_idx filtered_files;
 };
 
-bool IsRegionLegal(const MemoBinding &binding, NativeRuleContext &context) {
+bool MayChangeFilterRegion(const LogicalOperator &op, bool leaf) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_PROJECTION:
+	case LogicalOperatorType::LOGICAL_ORDER_BY:
+	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
+		return false;
+	case LogicalOperatorType::LOGICAL_GET: {
+		const auto &get = op.Cast<LogicalGet>();
+		// A complex callback can change the scan even with an empty incoming predicate list.
+		return !leaf || get.function.pushdown_complex_filter || get.table_filters.HasFilters();
+	}
+	default:
+		return true;
+	}
+}
+
+bool IsRegionLegal(const MemoBinding &binding, NativeRuleContext &context, bool require_filter_rewrite = false) {
 	vector<pair<reference<const MemoBinding>, idx_t>> pending {{binding, 0}};
 	idx_t nodes = 0;
+	bool may_rewrite = !require_filter_rewrite;
 	while (!pending.empty()) {
 		if (!context.budget.TryConsumeWork(SearchWork::GENERATE) || ++nodes > 64) {
 			return false;
@@ -39,13 +56,16 @@ bool IsRegionLegal(const MemoBinding &binding, NativeRuleContext &context) {
 		if (entry.second >= 48) {
 			return false;
 		}
-		if (!entry.first.get().expression.IsValid()) {
-			if (context.filter_properties && !context.filter_properties->IsRewriteSafe(entry.first.get().group)) {
+		const auto &node = entry.first.get();
+		if (!node.expression.IsValid()) {
+			if (context.filter_properties && !context.filter_properties->IsRewriteSafe(node.group)) {
 				return false;
 			}
+			// Opaque children may supply predicates through Memo properties.
+			may_rewrite = true;
 			continue;
 		}
-		auto &op = context.memo.GetOperatorSnapshot(entry.first.get().expression).GetOperator();
+		auto &op = context.memo.GetOperatorSnapshot(node.expression).GetOperator();
 		if (op.HasVolatileExpressions() || op.HasSideEffects()) {
 			return false;
 		}
@@ -57,11 +77,12 @@ bool IsRegionLegal(const MemoBinding &binding, NativeRuleContext &context) {
 		if (parameters) {
 			return false;
 		}
-		for (auto &child : entry.first.get().children) {
+		may_rewrite = may_rewrite || MayChangeFilterRegion(op, node.children.empty());
+		for (auto &child : node.children) {
 			pending.emplace_back(child, entry.second + 1);
 		}
 	}
-	return true;
+	return may_rewrite;
 }
 
 struct ColumnLifetimeWorkStopped {};
@@ -478,7 +499,7 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 		return vector<GroupId> {};
 	};
 	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
-		return IsRegionLegal(binding, context);
+		return IsRegionLegal(binding, context, true);
 	};
 	rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 		reference_map_t<const LogicalOperator, reference<const LogicalOperator>> frozen_sources;

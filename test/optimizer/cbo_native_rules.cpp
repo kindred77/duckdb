@@ -6739,7 +6739,7 @@ TEST_CASE("CBO filter rewrite comparison borrows unchanged scalar bindings", "[c
 	NativeRuleSearch rules(optimizer, memo, budget, registry);
 	copies = 0;
 	REQUIRE(rules.ApplyRule(head, RuleId(0)) == NativeRuleResult::COMPLETED);
-	CHECK(copies == (rewrite ? 5 : 1));
+	CHECK(copies == (rewrite ? 5 : 0));
 	REQUIRE(rules.GetCandidateRecords().size() == idx_t(rewrite));
 	if (rewrite) {
 		auto candidate = rules.GetCandidateRecords()[0].insertion.expression;
@@ -6755,6 +6755,9 @@ TEST_CASE("CBO filter rewrite comparison borrows unchanged scalar bindings", "[c
 }
 
 TEST_CASE("CBO filter rewrite comparison retains remapped scalar coordinates", "[cbo][cbo_filter_locality]") {
+	const bool callback = GENERATE(false, true);
+	CAPTURE(callback);
+	static std::atomic<idx_t> callback_calls {0};
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE filter_rebind(k INTEGER, v INTEGER); "
@@ -6766,6 +6769,14 @@ TEST_CASE("CBO filter rewrite comparison retains remapped scalar coordinates", "
 	planner.CreatePlan(std::move(parser.statements[0]));
 	REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
 	REQUIRE(planner.plan->children[0]->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	if (callback) {
+		auto &get = planner.plan->children[0]->children[0]->Cast<LogicalGet>();
+		get.function.pushdown_complex_filter = [](ClientContext &, LogicalGet &, optional_ptr<const FunctionData>,
+		                                          vector<unique_ptr<Expression>> &filters) {
+			++callback_calls;
+			CHECK(filters.empty());
+		};
+	}
 	auto &expression = planner.plan->expressions[0]->Cast<BoundFunctionExpression>();
 	idx_t copies = 0;
 	expression.BindInfoMutable() = make_uniq<PropertyReadCopyObserver>(copies);
@@ -6789,10 +6800,12 @@ TEST_CASE("CBO filter rewrite comparison retains remapped scalar coordinates", "
 	RegisterNativeFilterRules(registry);
 	NativeRuleSearch rules(optimizer, memo, budget, registry);
 	copies = 0;
+	callback_calls = 0;
 	REQUIRE(rules.ApplyRule(head, RuleId(0)) == NativeRuleResult::COMPLETED);
 	CHECK(std::count_if(rules.GetRuleTriggers().begin(), rules.GetRuleTriggers().end(),
-	                    [](const NativeRuleTrigger &trigger) { return trigger.legal; }) == 2);
-	CHECK(copies == 3);
+	                    [](const NativeRuleTrigger &trigger) { return trigger.legal; }) == (callback ? 2 : 0));
+	CHECK(callback_calls == (callback ? 2 : 0));
+	CHECK(copies == (callback ? 3 : 0));
 	CHECK(rules.GetCandidateRecords().empty());
 	con.Rollback();
 }
