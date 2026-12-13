@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb/rocksdb/storage_contracts.hpp"
+#include "duckdb/common/helper.hpp"
 
 #include <stdexcept>
 #include <string>
@@ -21,6 +22,18 @@ inline void StorageWidth(size_t width) {
 template <StorageByteOrder ORDER>
 uint64_t LoadStorageUInt(const uint8_t *data, size_t width) {
 	StorageWidth(width);
+	switch (width) {
+	case 1:
+		return data[0];
+	case 2:
+		return ORDER == StorageByteOrder::LITTLE ? duckdb::LoadLE<uint16_t>(data) : BSwapIfLE(Load<uint16_t>(data));
+	case 4:
+		return ORDER == StorageByteOrder::LITTLE ? duckdb::LoadLE<uint32_t>(data) : BSwapIfLE(Load<uint32_t>(data));
+	case 8:
+		return ORDER == StorageByteOrder::LITTLE ? duckdb::LoadLE<uint64_t>(data) : BSwapIfLE(Load<uint64_t>(data));
+	default:
+		break;
+	}
 	uint64_t value = 0;
 	for (size_t i = 0; i < width; ++i) {
 		const auto shift = ORDER == StorageByteOrder::BIG ? width - i - 1 : i;

@@ -233,6 +233,35 @@ TEST_CASE("Original Delta records reject malformed envelopes and positions",
 
 TEST_CASE("Storage bounded byte primitives preserve endian goldens and reject invalid widths without consuming input",
           "[rocks_contracts]") {
+	const uint8_t golden[] = {0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0};
+	for (idx_t offset = 0; offset < 8; ++offset) {
+		for (idx_t width = 1; width <= 8; ++width) {
+			CAPTURE(offset, width);
+			std::string unaligned(offset, '\x7f');
+			unaligned.append(reinterpret_cast<const char *>(golden), width);
+			const auto input = reinterpret_cast<const uint8_t *>(unaligned.data()) + offset;
+			uint64_t big = 0, little = 0;
+			for (idx_t byte = 0; byte < width; ++byte) {
+				big = (big << 8) | golden[byte];
+				little |= uint64_t(golden[byte]) << (byte * 8);
+			}
+			REQUIRE(LoadStorageUInt<StorageByteOrder::BIG>(input, width) == big);
+			REQUIRE(LoadStorageUInt<StorageByteOrder::LITTLE>(input, width) == little);
+			std::string encoded;
+			AppendStorageUInt<StorageByteOrder::BIG>(encoded, big, width);
+			REQUIRE(encoded == unaligned.substr(offset));
+			encoded.clear();
+			AppendStorageUInt<StorageByteOrder::LITTLE>(encoded, little, width);
+			REQUIRE(encoded == unaligned.substr(offset));
+			if (width < 8) {
+				const auto before = encoded;
+				REQUIRE_THROWS_AS(
+				    AppendStorageUInt<StorageByteOrder::LITTLE>(encoded, uint64_t(1) << (width * 8), width),
+				    std::invalid_argument);
+				REQUIRE(encoded == before);
+			}
+		}
+	}
 	const uint8_t bytes[] = {0x12, 0x34, 0x56, 0x78};
 	REQUIRE(LoadStorageUInt<StorageByteOrder::BIG>(bytes, 4) == 0x12345678);
 	REQUIRE(LoadStorageUInt<StorageByteOrder::LITTLE>(bytes, 4) == 0x78563412);
