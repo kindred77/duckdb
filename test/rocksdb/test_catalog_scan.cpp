@@ -5606,6 +5606,8 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	REQUIRE((!operations_only || tuning));
 	const bool io_diagnostic = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_IO_DIAGNOSTIC").empty();
 	REQUIRE((!io_diagnostic || tuning));
+	const bool narrow_projection = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_NARROW_PROJECTION").empty();
+	REQUIRE((!narrow_projection || (tuning && !operations_only && !io_diagnostic)));
 	optional_ptr<test_support::BaseWorkFileSystem> observed;
 	const auto native_path = tuning ? TestCreatePath("pipeline-native.duckdb") : string();
 	DBConfig config;
@@ -5901,7 +5903,15 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		     "SELECT count(DISTINCT value),sum(id) FILTER (WHERE value IS NOT NULL) FROM SOURCE"});
 	}
 
+	if (narrow_projection) {
+		queries = {"SELECT sum(id*2+id%7),sum(id%17) FROM SOURCE",
+		           "SELECT sum(length(value)),sum(ascii(value)) FROM SOURCE"};
+	}
 	const auto validate_equal = [](const ColumnDataCollection &left, const ColumnDataCollection &right) {
+		REQUIRE(left.Types().size() == right.Types().size());
+		for (idx_t column = 0; column < left.Types().size(); ++column) {
+			REQUIRE(left.Types()[column].EqualsIncludingCollation(right.Types()[column]));
+		}
 		string error;
 		const auto equal = ColumnDataCollection::ResultEquals(left, right, error, true);
 		INFO(error);
@@ -5933,6 +5943,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	               original->Collection());
 	const auto measure = [&](const string &phase) {
 		CAPTURE(phase);
+		if (narrow_projection && phase != "clean") {
+			return;
+		}
 		auto preloaded = RunQuery(writer, "SELECT id,value FROM oracle ORDER BY id");
 		validate_equal(RunQuery(writer, "SELECT id,value FROM pipeline.main.t ORDER BY id")->Collection(),
 		               preloaded->Collection());
@@ -6038,6 +6051,23 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 				validate_equal(result->Collection(), expected->Collection());
 				report(phase, "rocks_work", query, 0, 0, result->RowCount(), metrics);
 				Execute(writer, "PRAGMA disable_profiling");
+				if (narrow_projection) {
+					Execute(writer, "SET enable_profiling='no_output'");
+					auto native_result = run(1, query, preloaded->Collection(), ignored);
+					validate_equal(native_result->Collection(), expected->Collection());
+					idx_t source_rows = 0, source_count = 0;
+					for (const auto &node : QueryProfiler::Get(*writer.context).GetTreeMap()) {
+						const auto &source = node.second.get().GetOperatorMetrics();
+						if (source.operator_type == PhysicalOperatorType::TABLE_SCAN) {
+							source_rows += source.elements_returned;
+							++source_count;
+						}
+					}
+					REQUIRE(source_count == 1);
+					REQUIRE(source_rows == rows);
+					report(phase, "native_source_work", query, 0, 0, source_rows, ScanReadMetrics());
+					Execute(writer, "PRAGMA disable_profiling");
+				}
 				if (plans) {
 					for (idx_t path : {0, 1}) {
 						auto sql = queries[query];
@@ -6097,6 +6127,14 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	};
 	Execute(writer, tuning ? "PRAGMA disable_profiling" : "SET enable_profiling='no_output'");
 	measure("clean");
+	if (narrow_projection) {
+		validate_equal(RunQuery(old_reader, "SELECT id,value FROM pipeline.main.t ORDER BY id")->Collection(),
+		               original->Collection());
+		old_reader.Commit();
+		REQUIRE(native->stats().active_iterators == 0);
+		REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+		return;
+	}
 	for (auto target : {string("pipeline.main.t"), string("oracle")}) {
 		Execute(writer, "UPDATE " + target + " SET value='sparse' WHERE id%4096=0");
 	}
