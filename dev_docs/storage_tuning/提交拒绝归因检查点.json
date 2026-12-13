@@ -71,5 +71,20 @@
     "Natural-load reason distribution/rejected count/total retry cost in P0 baseline and concurrency contracts",
     "P1 full-predicate DML pruning, T3 authentication/batching, T4 non-PK/aggregate facts",
     "P2 PK/write/maintenance and capacity/default concurrency; T6 deferred; T7 parity open"
-  ]
+  ],
+  "post_sync_integration": {
+    "remote_head": "647492a3abb",
+    "remote_change": "d1b7fd22c1e adaptive versus fixed native CTE search policy/cost only; no storage or policy changes",
+    "merge_head": "8984934275399bfb6d8123a65c2bc1ebc7a20ee9",
+    "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\conflict_reason_cte_green_01",
+    "passed_tests": 8,
+    "elapsed_seconds": 21.56512110005133,
+    "scope": "Complete loading chain rebuilt, focused SQL rejection/Native UNKNOWN/ROWID and CTE binding tests passed; no mechanical full-suite or performance rerun",
+    "hashes": {
+      "result.json": "baac6f97e422ddd7a13dfd4a76f6af795c4758274a3ac9a5e2ad8094c07cd7c9",
+      "inputs.json": "7baafb36d8c02869b5fc5d9e28c0067f60406834c1ee5b7133cdc108dfbfccdb",
+      "command.json": "8bf5977df48f2bf01e3e47e9649d74e97ede0ba6b37713b9a517e11b0266aac5",
+      "runner.log": "c8d29f497ff8cfbc39e571e4008ae6087a41db0a4b2cbd55eb6088160bf4f23d"
+    }
+  }
 }
