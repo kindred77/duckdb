@@ -1416,12 +1416,19 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 	metadata.Take(slots * bytes_per_row);
 	if (selection) {
 		ScanReadTimer selection_time(scan_metrics, &ScanReadMetrics::read_selection_order_ns);
+		selected_order.reserve(slots);
+		bool ordered = true;
 		for (idx_t slot = 0; slot < slots; ++slot) {
 			const auto row = ordinal_at(slot);
 			Require(row >= first && row - first < count, "Selected row is outside its original page");
+			if (slot && selected_order.back().first > row) {
+				ordered = false;
+			}
 			selected_order.emplace_back(uint32_t(row), slot);
 		}
-		std::sort(selected_order.begin(), selected_order.end());
+		if (!ordered) {
+			std::sort(selected_order.begin(), selected_order.end());
+		}
 	}
 	DataChunk staging;
 	{
