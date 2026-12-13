@@ -104,6 +104,7 @@ private:
 	vector<idx_t> key;
 	vector<pair<GroupId, idx_t>> groups;
 	vector<pair<GroupExpressionId, idx_t>> expressions;
+	vector<GroupId> auxiliary;
 	mutable idx_t checked_epoch = DConstants::INVALID_INDEX;
 	mutable bool alive = true;
 };
@@ -135,13 +136,20 @@ public:
 	bool HasConstantOrderPrefix(const Memo &expected_memo, GroupExpressionId expression, idx_t count);
 
 private:
+	friend class NativeRuleSearch;
+	bool AppendAuxiliaryDependencies(const NativeStatisticsDependencies &proof,
+	                                 map<idx_t, GroupPropertyVersion> &dependencies);
+	struct CTESource {
+		GroupId group;
+		vector<GroupExpressionId> definitions;
+	};
 	struct CachedStatistics;
 	struct DependencyEntry {
 		shared_ptr<const NativeStatisticsDependencies> dependencies;
 		GroupPropertyVersion root_version;
 		idx_t checked_epoch;
 		vector<NativeStatisticsDependency> auxiliary;
-		vector<pair<GroupExpressionId, GroupId>> consumers;
+		vector<pair<GroupExpressionId, CTESource>> consumers;
 	};
 	bool IsCurrent(const CachedStatistics &entry, idx_t depth);
 	shared_ptr<CachedStatistics> BeginStatistics(GroupExpressionId expression);
@@ -174,7 +182,7 @@ private:
 	idx_t sources_version = DConstants::INVALID_INDEX;
 	vector<ProducerOwner> producer_owners;
 	vector<CatalogVersion> catalogs;
-	unordered_map<idx_t, GroupId> cte_producers;
+	unordered_map<idx_t, CTESource> cte_sources;
 	idx_t next_dependency_identity = 0;
 	unordered_map<idx_t, DependencyEntry> dependency_cache;
 	unordered_map<hash_t, vector<shared_ptr<const NativeStatisticsDependencies>>> dependency_index;

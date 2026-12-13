@@ -4,11 +4,14 @@
 #include "duckdb/common/optional.hpp"
 #include <functional>
 #include "duckdb/common/unordered_map.hpp"
+#include "duckdb/common/map.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/optimizer/cbo/properties.hpp"
 
 namespace duckdb {
+
+class SearchBudget;
 
 struct GroupId : public TypedIndex<GroupId> {
 	using TypedIndex::TypedIndex;
@@ -179,6 +182,9 @@ private:
 		GroupPropertyVersion properties {0, 0};
 		bool exploration_complete = false;
 		bool global_exploration = true;
+		map<idx_t, GroupPropertyVersion> exploration_dependencies;
+		mutable idx_t dependencies_epoch = DConstants::INVALID_INDEX;
+		mutable bool dependencies_current = false;
 	};
 	struct RequestTable {
 		idx_t memo_version = 0;
@@ -272,7 +278,7 @@ private:
 
 class MemoSearchRegistry {
 public:
-	explicit MemoSearchRegistry(Memo &memo);
+	explicit MemoSearchRegistry(Memo &memo, optional_ptr<SearchBudget> budget = nullptr);
 	~MemoSearchRegistry();
 	MemoSearchRegistry(const MemoSearchRegistry &) = delete;
 	MemoSearchRegistry &operator=(const MemoSearchRegistry &) = delete;
@@ -280,18 +286,26 @@ public:
 	MemoState GetState(GroupExpressionId expression) const;
 	void SetState(GroupId group, MemoState state);
 	void SetState(GroupExpressionId expression, MemoState state);
-	void CompleteExploration(GroupId group, bool global_dependency);
-	void CompleteExploration(GroupExpressionId expression, bool global_dependency);
+	void CompleteExploration(GroupId group, bool global_dependency, map<idx_t, GroupPropertyVersion> dependencies = {});
+	void CompleteExploration(GroupExpressionId expression, bool global_dependency,
+	                         map<idx_t, GroupPropertyVersion> dependencies = {});
+	bool AppendExplorationDependencies(GroupId group, map<idx_t, GroupPropertyVersion> &dependencies) const;
+	bool AppendExplorationDependencies(GroupExpressionId expression,
+	                                   map<idx_t, GroupPropertyVersion> &dependencies) const;
 	bool HasGlobalExplorationDependency(GroupId group) const;
 	bool HasGlobalExplorationDependency(GroupExpressionId expression) const;
 	void Clear() noexcept;
 
 private:
 	MemoState ReadState(const unordered_map<idx_t, Memo::SearchState> &states, GroupId group, bool local) const;
+	bool DependenciesAreCurrent(const Memo::SearchState &state) const;
+	bool AppendExplorationDependencies(const unordered_map<idx_t, Memo::SearchState> &states, GroupId group,
+	                                   map<idx_t, GroupPropertyVersion> &dependencies) const;
 	bool HasGlobalExplorationDependency(const unordered_map<idx_t, Memo::SearchState> &states, GroupId group) const;
 	void WriteState(unordered_map<idx_t, Memo::SearchState> &states, MemoState state, MemoState current,
 	                GroupPropertyVersion properties);
 	Memo &memo;
+	mutable optional_ptr<SearchBudget> budget;
 	idx_t session;
 	unordered_set<idx_t> registered_groups;
 	unordered_set<idx_t> registered_expressions;

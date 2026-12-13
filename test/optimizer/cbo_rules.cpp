@@ -3401,3 +3401,218 @@ TEST_CASE("CBO statistics dependency proofs keep query scope and exact logical r
 	con.Rollback();
 	CHECK_THROWS_WITH(statistics.GetDependencies(root), Catch::Contains("stale CBO statistics"));
 }
+
+TEST_CASE("CBO statistics exploration completion survives unrelated logical changes",
+          "[cbo][cbo_rules][cbo_statistics_exploration_completion]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	unique_ptr<LogicalOperator> plan = RuleConstant(1, 42);
+	for (idx_t i = 0; i < 8; i++) {
+		auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+		filter->children.push_back(std::move(plan));
+		filter->ResolveOperatorTypes();
+		plan = std::move(filter);
+	}
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	NativeRuleRegistry registry;
+	idx_t calls = 0;
+	NativeRuleDefinition rule;
+	rule.name = "statistics_completion_dependencies";
+	rule.dependency = NativeRuleDependency::BINDING_STATISTICS;
+	rule.pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {MemoPattern::CreateGroupPattern()});
+	rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
+		calls++;
+		return false;
+	};
+	rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+	};
+	registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto &jobs = search.GetMemoSearch();
+	jobs.Prepare();
+	SearchScheduler scheduler(budget);
+	jobs.ScheduleExploration(scheduler, root);
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	REQUIRE(calls == 8);
+	auto properties = memo.GetLogicalPropertiesVersion(root);
+	memo.InsertLogicalPlan(RuleConstant(99, 7));
+	REQUIRE(properties == memo.GetLogicalPropertiesVersion(root));
+	CHECK(jobs.GetState(root) == MemoState::EXPLORED);
+	auto before = budget.GetConsumedWork(SearchWork::CONTEXT);
+	jobs.ScheduleExploration(scheduler, root);
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - before <= 8);
+	CHECK(calls == 8);
+	con.Rollback();
+	CHECK_THROWS_WITH(jobs.ScheduleExploration(scheduler, root), Catch::Contains("stale CBO statistics"));
+}
+
+TEST_CASE("CBO statistics exploration completion tracks implicit CTE producers through parents",
+          "[cbo][cbo_rules][cbo_statistics_exploration_completion]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto peer = memo.InsertLogicalPlan(RuleConstant(66, 7));
+	auto query = RuleConstant(3, 1);
+	query->children[0] = make_uniq<LogicalCTERef>(TableIndex(2), TableIndex(77),
+	                                              vector<LogicalType> {LogicalType::INTEGER}, vector<Identifier> {"k"});
+	for (idx_t i = 0; i < 2; i++) {
+		auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+		filter->children.push_back(std::move(query));
+		query = std::move(filter);
+	}
+	auto definition = make_uniq<LogicalMaterializedCTE>("completion_cte", TableIndex(77), 1, RuleConstant(55, 7),
+	                                                    std::move(query), CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+	definition->ResolveOperatorTypes();
+	auto root = memo.InsertLogicalPlan(std::move(definition));
+	auto children = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root));
+	auto producer = children[0];
+	auto parent = children[1];
+	NativeRuleRegistry registry;
+	idx_t calls = 0;
+	NativeRuleDefinition rule;
+	rule.name = "implicit_statistics_completion_dependencies";
+	rule.dependency = NativeRuleDependency::BINDING_STATISTICS;
+	rule.pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {MemoPattern::CreateGroupPattern()});
+	rule.legal = [&](const MemoBinding &binding, NativeRuleContext &context) {
+		calls++;
+		auto view = context.GetStatistics().GetGroupStatistics(binding.group);
+		REQUIRE(view.columns[0].statistics);
+		CHECK(NumericStats::Min(*view.columns[0].statistics) == Value::INTEGER(1));
+		return false;
+	};
+	rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+	};
+	registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto &jobs = search.GetMemoSearch();
+	jobs.Prepare();
+	SearchScheduler scheduler(budget);
+	jobs.ScheduleExploration(scheduler, parent);
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	REQUIRE(calls == 2);
+	auto properties = memo.GetLogicalPropertiesVersion(parent);
+	memo.InsertLogicalPlan(RuleConstant(99, 9));
+	{
+		SearchBudget::WorkScope scope(budget, 0);
+		CHECK_THROWS_AS(jobs.GetState(parent), SearchBudget::WorkLimitReached);
+	}
+	CHECK(jobs.GetState(parent) == MemoState::EXPLORED);
+	jobs.ScheduleExploration(scheduler, parent);
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	CHECK(calls == 2);
+	memo.MergeGroups(peer, producer, {0});
+	REQUIRE(properties == memo.GetLogicalPropertiesVersion(parent));
+	REQUIRE(memo.ResolveGroup(producer) != producer);
+	CHECK(jobs.GetState(parent) == MemoState::UNEXPLORED);
+	jobs.ScheduleExploration(scheduler, parent);
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	CHECK(calls == 4);
+	CHECK(jobs.GetState(parent) == MemoState::EXPLORED);
+	con.Rollback();
+}
+
+TEST_CASE("CBO statistics completion rejects replaced definitions with surviving producers",
+          "[cbo][cbo_rules][cbo_statistics_definition_completion]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto first = memo.InsertLogicalPlan(RuleConstant(55, 7));
+	auto second = memo.InsertLogicalPlan(RuleConstant(66, 9));
+	REQUIRE(first != second);
+	auto target = memo.InsertLogicalPlan(RuleConstant(99, 42));
+	auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+	filter->children.push_back(make_uniq<LogicalCTERef>(
+	    TableIndex(2), TableIndex(77), vector<LogicalType> {LogicalType::INTEGER}, vector<Identifier> {"k"}));
+	filter->ResolveOperatorTypes();
+	auto root = memo.InsertLogicalPlan(std::move(filter));
+	auto consumer =
+	    memo.GetRepresentativeExpressionId(memo.GetChildGroups(memo.GetRepresentativeExpressionId(root))[0]);
+	NativeRuleRegistry registry;
+	idx_t calls = 0;
+	vector<GroupId> observed;
+	vector<Value> values;
+	NativeRuleDefinition rule;
+	rule.name = "definition_owner_completion";
+	rule.dependency = NativeRuleDependency::BINDING_STATISTICS;
+	rule.pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {MemoPattern::CreateGroupPattern()});
+	rule.legal = [&](const MemoBinding &, NativeRuleContext &context) {
+		calls++;
+		auto source = context.GetStatistics().GetCTEProducerGroup(consumer);
+		observed.push_back(source);
+		auto view = context.GetStatistics().GetGroupStatistics(source);
+		REQUIRE(view.columns[0].statistics);
+		values.push_back(NumericStats::Min(*view.columns[0].statistics));
+		return false;
+	};
+	rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+	};
+	registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto &jobs = search.GetMemoSearch();
+	jobs.Prepare();
+	SearchScheduler scheduler(budget);
+	auto candidate = [&](GroupId producer) {
+		NativeCandidatePlan result;
+		auto definition = make_uniq<LogicalMaterializedCTE>(
+		    "definition_owner", TableIndex(77), 1, memo.CopyRepresentativePlan(producer),
+		    memo.CopyRepresentativePlan(root), CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+		definition->ResolveOperatorTypes();
+		auto cte = result.AddExpression(
+		    NativeOperatorSnapshot::CaptureOperator(std::move(definition)).snapshot,
+		    {NativeCandidateInput::ExistingGroup(producer), NativeCandidateInput::ExistingGroup(root)});
+		auto parent = RuleConstant(88, 42);
+		parent->children[0] = memo.CopyRepresentativePlan(root);
+		parent->ResolveOperatorTypes();
+		result.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(parent)).snapshot,
+		                     {NativeCandidateInput::NewExpression(cte)});
+		return result;
+	};
+	auto properties = memo.GetLogicalPropertiesVersion(root);
+	auto first_version = memo.GetLogicalPropertiesVersion(first);
+	idx_t permits = 0;
+	auto permit = [&]() {
+		if (++permits < 2) {
+			return true;
+		}
+		jobs.ScheduleExploration(scheduler, root);
+		REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+		REQUIRE(calls == 1);
+		return false;
+	};
+	CHECK_FALSE(memo.InsertEquivalentPlan(target, candidate(first), {}, permit));
+	REQUIRE(permits == 2);
+	REQUIRE(memo.InsertEquivalentPlan(target, candidate(second)));
+	REQUIRE(properties == memo.GetLogicalPropertiesVersion(root));
+	REQUIRE(first_version == memo.GetLogicalPropertiesVersion(first));
+	NativeStatisticsProvider fresh(*con.context, memo, budget);
+	REQUIRE(fresh.GetCTEProducerGroup(consumer) == second);
+	auto current = fresh.GetGroupStatistics(second);
+	REQUIRE(current.columns[0].statistics);
+	REQUIRE(NumericStats::Min(*current.columns[0].statistics) == Value::INTEGER(9));
+	CHECK(jobs.GetState(root) == MemoState::UNEXPLORED);
+	jobs.ScheduleExploration(scheduler, root);
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	CHECK(calls == 2);
+	vector<GroupId> expected {first, second};
+	CHECK(observed == expected);
+	vector<Value> expected_values {Value::INTEGER(7), Value::INTEGER(9)};
+	CHECK(values == expected_values);
+	con.Rollback();
+}
