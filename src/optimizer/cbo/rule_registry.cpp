@@ -451,11 +451,14 @@ optional<bool> NativeRuleSearch::CheckApplicationComplete(GroupExpressionId expr
 	if (!checkpoint.statistics.empty()) {
 		GetStatistics().GetVersion();
 	}
-	if (checkpoint.source_identity !=
-	    memo.GetLogicalMembersVersion(memo.GetExpressionGroup(expression)).group_identity) {
+	const auto source = memo.GetLogicalPropertiesVersion(memo.GetExpressionGroup(expression));
+	if (checkpoint.source_identity != source.group_identity) {
 		return false;
 	}
-	if (checkpoint.checked_version != memo.GetLogicalPropertiesEpoch()) {
+	const auto epoch = memo.GetLogicalPropertiesEpoch();
+	const bool needs_review = checkpoint.checked_properties ? !(*checkpoint.checked_properties == source)
+	                                                        : checkpoint.checked_version != epoch;
+	if (needs_review) {
 		for (auto &input : checkpoint.groups) {
 			if (input.first >= memo.GetGroupCount()) {
 				return false;
@@ -476,7 +479,11 @@ optional<bool> NativeRuleSearch::CheckApplicationComplete(GroupExpressionId expr
 			return nullopt;
 		}
 		checkpoint.complete = key == checkpoint.key;
-		checkpoint.checked_version = memo.GetLogicalPropertiesEpoch();
+		if (checkpoint.checked_properties) {
+			checkpoint.checked_properties = source;
+		} else {
+			checkpoint.checked_version = epoch;
+		}
 	}
 	return checkpoint.complete;
 }
@@ -647,6 +654,12 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 			if (record_application && result == MemoMatchResult::COMPLETED && !limited) {
 				if (!BuildApplicationKey(checkpoint, checkpoint.key)) {
 					return NativeRuleResult::BUDGET_EXHAUSTED;
+				}
+				// Matcher and opaque filter reads follow logical children, whose changes invalidate the owner.
+				if (!rule.filter_inputs && checkpoint.statistics.empty()) {
+					checkpoint.checked_properties =
+					    memo.GetLogicalPropertiesVersion(memo.GetExpressionGroup(expression));
+					checkpoint.complete = true;
 				}
 				complete_application = true;
 			}

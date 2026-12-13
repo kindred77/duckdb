@@ -149,6 +149,7 @@ private:
 		set<idx_t> properties;
 		map<idx_t, shared_ptr<const NativeStatisticsDependencies>> statistics;
 		vector<idx_t> key;
+		optional<GroupPropertyVersion> checked_properties;
 		idx_t checked_version = DConstants::INVALID_INDEX;
 		idx_t source_identity = DConstants::INVALID_INDEX;
 		bool complete = false;
