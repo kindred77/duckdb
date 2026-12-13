@@ -184,10 +184,12 @@ struct MemoSearch::State {
 	public:
 		TransformationJob(State &search, SearchScheduler &scheduler, GroupExpressionId expression, RuleId rule)
 		    : search(search), scheduler(scheduler), expression(expression), rule(rule),
-		      identity(search.memo.GetLogicalExpressionIdentity(expression)), version(search.CurrentVersion()) {
+		      identity(search.memo.GetLogicalExpressionIdentity(expression)), version(search.CurrentVersion()),
+		      properties(search.memo.GetLogicalPropertiesVersion(search.memo.GetExpressionGroup(expression))) {
 		}
 		SearchJobResult Execute() override {
-			if (version != search.CurrentVersion() || !search.memo.IsCurrentLogicalExpression(expression, identity)) {
+			if (!search.memo.IsCurrentLogicalExpression(expression, identity) ||
+			    (version != search.CurrentVersion() && !CanUseCurrentInputs())) {
 				return SearchJobResult::COMPLETED;
 			}
 			auto result = search.rules->ApplyRule(expression, rule);
@@ -196,12 +198,30 @@ struct MemoSearch::State {
 		}
 
 	private:
+		bool CanUseCurrentInputs() {
+			if (search.budget.HasLocalLimit() || search.rules->HasGlobalExplorationDependency(rule) ||
+			    search.rules->HasStatisticsExplorationDependency(rule) ||
+			    !search.budget.TryConsumeWork(SearchWork::CONTEXT) ||
+			    !(properties == search.memo.GetLogicalPropertiesVersion(search.memo.GetExpressionGroup(expression)))) {
+				return false;
+			}
+			search.ValidateScope();
+			for (auto child : search.memo.GetChildGroups(expression)) {
+				if (!search.budget.TryConsumeWork(SearchWork::CONTEXT) ||
+				    search.lifecycle.GetState(child) < MemoState::EXPLORED) {
+					return false;
+				}
+			}
+			return true;
+		}
+
 		State &search;
 		SearchScheduler &scheduler;
 		GroupExpressionId expression;
 		RuleId rule;
 		const idx_t identity;
 		const Version version;
+		const GroupPropertyVersion properties;
 	};
 
 	class ExpressionExplorationJob final : public SearchJob {
