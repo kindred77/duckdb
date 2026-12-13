@@ -1,3 +1,5 @@
+2026-12-13当前待决入口已集中为原OperationId范围、原显式维护Schedule/Wait/Stop边界、是否补完原未完成并行SQL三项，均保留已发出的原问题，不重复询问。下方较早的磁盘/未发布归属/维护准入等待记录按各自后续确认与实现纪元读取，不代表重新待决；当前生产状态与顺序统一见[主跟踪当前面板](主跟踪文档.md)。本次只核对文档/源码/原始证据，没有新生产设计或配置变化。
+
 2026-12-13 原显式维护入口的迁移边界待确认：冻结 Tablet::ScheduleMaintenance / WaitForMaintenance / StopMaintenance 已实现逐tablet请求合并、当前任务参数固定、完成统计/错误及停止等待；当前 BaseMaintenance 只有自动注册/循环与注销等待，没有对应显式入口。建议复用现有维护owner/Native调度，按表/tablet恢复：Stop只暂停该tablet的Delta/bitmap债务维护，WAL持久攒批落地、文件整理和GC继续；Schedule恢复该tablet并请求一轮；Wait等待当前请求并返回原统计或错误。由于旧单tablet Compact任务与当前综合后台阶段范围不同，已按用户“未决先确认”一次异步提出，不视为已批准，不改生产API/实现。原 OperationId 与未完成并行SQL范围待决保持，不重复询问资源复用/软延迟；独立默认GiB自动聚合验收继续。
 
 2026-12-13新增范围待确认：冻结原项目的真实并行SQL source仍未完成，不能将其误报为已完成功能的迁移遗漏。原页范围/任务预付/共享workspace及single-local已有生产能力，当前已迁并保留Native实际任务控制。此前待办混入原未完成的页任务队列/阻塞唤醒施工，现已一次异步询问本轮是否补完；未回复不视为批准，未删除该待决项，也不据此关闭C6/S6/S7。其他已有能力迁移、原runtime bitmap阈值入口和整体消费者审计继续。原依据见[冻结源码映射](acceptance/storage_original_scan_consumer_audit.json)。

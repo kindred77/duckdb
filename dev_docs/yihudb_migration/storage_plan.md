@@ -1,5 +1,7 @@
 # Base文件与Delta RocksDB迁移实施计划
 
+2026-12-13退出门核对：编号2/3/4/5的当前Windows实施及控制已具独立证据，完整RG列fold已按用户确认改为单RG单文件并复制未更新列；本计划下方旧笼统checkbox不能用来重复触发已证测试。原facts Capture/Archive/import/replay消费门已核对完成；剩余原OperationId、显式维护入口与未完成并行SQL的范围、最终综合交付均以[主跟踪当前面板](主跟踪文档.md)及[本次逐项核对](acceptance/storage_2345_requirements_audit.json)为准。未关闭整个S6/S7，未测试范围不冒称完成。
+
 2026-12-13现行执行口径：按主跟踪C1—C8及已确认T0—T9迁移原已实现能力。本文旧阶段计数保留各自源码身份，不能覆盖最新原设计纠正；下方公共身份/Delta/S6接口已同步当前实现。原真实并行SQL source未完成，本轮是否补完已提请用户确认；未确认前不把它视为已实现能力缺失或自行新增施工，仍保留该待决项及整体S6/S7验收。
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans or the user-selected superpowers:subagent-driven-development. Steps use checkbox (`- [ ]`) syntax for tracking.
@@ -101,9 +103,9 @@
 
 **Files:** 当前实现位于`storage/{storage_domain.cpp,storage_data.cpp,base_maintenance.cpp,reclamation.hpp,native_resources.cpp}`及既有Base文件/资源原语；控制在`test/rocksdb/{test_delta_transaction.cpp,test_scan_cursor.cpp,test_wal_faults.cpp,test_native_resources.cpp}`和现有Rocks SQL文件，不新增计划占位模块。
 
-**Interfaces:** 已有`StageCompaction/StageNextCompaction`、`StageBaseFlush/StageDueBaseRelocation/StageBaseRelocation`复用同一`PrepareCommit/Commit`；`Reclaim(max_records)`沿有界退休队列并检查snapshot/file pin/持久归属，不能仅凭路径或缺引用删文件。保持位置的列fold与分配新RG的行rewrite共用原算法；资源owner向宿主预留一次，子请求不双算。
+**Interfaces:** 已有`StageCompaction/StageNextCompaction`、`StageBaseFlush/StageDueBaseRelocation/StageBaseRelocation`复用同一`PrepareCommit/Commit`；`Reclaim(max_records)`沿有界退休队列并检查snapshot/file pin/持久归属，不能仅凭路径或缺引用删文件。独立`ReclaimNative(options)`复用原RocksDB有界SST闭包与session/seed续传、取消及恢复栅栏，不代替Base GC；原显式维护请求/等待/停止入口的table/tablet边界仍待确认。保持位置的列fold与分配新RG的行rewrite共用原算法；资源owner向宿主预留一次，子请求不双算。
 
-- [ ] 写`[rocks_compaction]`：只改一列不重写无关列、并发新Delta保留、layout变化拒绝旧prepared结果、旧snapshot读到旧值/旧文件仍在、释放后回收、删除与PK重插；Rocks LSM compaction本身不冒称折入Base。
+- [ ] 写`[rocks_compaction]`：完整RG单文件fold复制未更新列但只吸收选中Delta、并发新Delta保留、源RG退役或manifest变更拒绝旧prepared结果、旧snapshot读到旧值/旧文件仍在、释放后回收、删除与PK重插；Rocks LSM compaction本身不冒称折入Base。
 - [ ] 先RED；固定版本/范围准备Base，在同DB原子发布新manifest及被吸收范围；合并债务统计字节/密度/读merge成本/年龄，策略成本从计数校准，维护线程有配额、背压与shutdown join，不循环忙等。
 - [ ] 用现有debug filesystem/test bundle fault点测试文件durability前/后、DB提交前/后、内存catalog发布前/后、UNKNOWN和重开；清楚区分错误注入与真实进程崩溃证据，必要子进程fixture在当前C++测试内实现，不搬旧脚本。有效引用文件缺失应fail-closed，孤儿只清理确认未引用对象。
 - [ ] 写`[rocks_resources]`：cache/WBM/headroom owner一次预留、scan/txn/maintenance子限额/取消、pinned输出/长快照保留、持续写入超过合并吞吐有界背压且其他会话进展；没有硬保证的native/RSS成本明确记录。
