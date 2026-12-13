@@ -148,5 +148,13 @@
     "result_sha256": "4d601dd0ea8cdacc26b29b4d673be754030ac1b590e6a3c2524cbc7fc4f62b30",
     "inputs_sha256": "dea9fa618e00f1b59fd32d7b34bd26e5390f5539f541fe4879f54414c123ae78",
     "runner_log_sha256": "f268a771249d265773ffe872cb13ef217b37409e239a4dbabc709267ae19f8d1"
+  },
+  "post_merge_candidate_gate": {
+    "head": "f74ba06a662",
+    "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\memo_candidate_sync_green_02",
+    "passed_tests": 6,
+    "result_sha256": "b2d3a3686f468b2a198a70d02e2a96d031c66692f50d53b656899672ca84f012",
+    "inputs_sha256": "72852ef1309493fea69ddf69fa429591d9d9e3ce54ff534ba2fe8ca47444e595",
+    "runner_log_sha256": "a76739baac3b2cb3644ec442c03f2b6fb1aabe7975909a1ef5015bc665fc52d4"
   }
 }
