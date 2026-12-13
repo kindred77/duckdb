@@ -55,7 +55,7 @@ struct MaintenanceEntry {
 	string last_error;
 	std::map<MaintenanceScope, std::shared_ptr<DebtControl>> debt_controls;
 	std::set<MaintenanceScope> requests;
-	MaintenanceScope after_request {};
+	MaintenanceScope after_request {}, after_control {};
 	std::optional<MaintenanceScope> running_debt;
 	std::stop_source debt_stop;
 	bool explicit_turn = false;
@@ -354,7 +354,40 @@ struct BaseMaintenance::State {
 		Report(entry, message.c_str());
 		return false;
 	}
+	bool TableExists(MaintenanceEntry &entry, TableId table) {
+		return entry.domain->HasTable(table);
+	}
+	void RetireDroppedControls(MaintenanceEntry &entry) {
+		for (idx_t examined = 0; examined < 64; ++examined) {
+			MaintenanceScope scope;
+			std::shared_ptr<DebtControl> control;
+			{
+				std::lock_guard<std::mutex> guard(mutex);
+				const auto next_control = entry.debt_controls.upper_bound(entry.after_control);
+				if (next_control == entry.debt_controls.end()) {
+					entry.after_control = {};
+					return;
+				}
+				scope = next_control->first;
+				entry.after_control = scope;
+				control = next_control->second;
+				if (control->pending || control->stop_waiters || entry.running_debt == scope) {
+					continue;
+				}
+			}
+			if (TableExists(entry, scope.first)) {
+				continue;
+			}
+			std::lock_guard<std::mutex> guard(mutex);
+			const auto found = entry.debt_controls.find(scope);
+			if (found != entry.debt_controls.end() && found->second == control && !control->pending &&
+			    !control->stop_waiters && entry.running_debt != scope) {
+				entry.debt_controls.erase(found);
+			}
+		}
+	}
 	bool RunFiles(MaintenanceEntry &entry) {
+		RetireDroppedControls(entry);
 		entry.domain->Reclaim(1);
 		CompactionOptions limits;
 		const auto policy = domain_detail::ReadNodeBaseConfiguration(DBConfig::GetConfig(db));
@@ -748,6 +781,9 @@ void BaseMaintenanceRegistration::StopMaintenance(TableId table, TabletId tablet
 	const MaintenanceScope scope {table, tablet};
 	if (!entry.debt_controls.count(scope)) {
 		guard.unlock();
+		if (!owner.TableExists(entry, table)) {
+			return;
+		}
 		owner.CheckScope(entry, scope);
 		guard.lock();
 	}

@@ -176,6 +176,22 @@ NativeReclaimStats StorageDomain::ReclaimNative(const NativeReclaimOptions &opti
 const StorageOptions &StorageDomain::Options() const {
 	return state->core->options;
 }
+bool StorageDomain::HasTable(TableId table) const {
+	auto &core = *state->core;
+	std::lock_guard<std::mutex> guard(core.gate);
+	Require(table > 0 && table != UINT64_MAX, "Invalid storage table ID");
+	Require(!core.recovery, "Storage domain requires recovery before table lookup");
+	// The registered maintenance owner covers this fixed point-lookup scratch.
+	rocksdb::PinnableSlice value;
+	const auto status =
+	    core.db->Get({}, core.db->DefaultColumnFamily(), Key(KeyDomain::TABLE_METADATA, core.catalog, table), &value);
+	if (status.IsNotFound()) {
+		return false;
+	}
+	CheckRead(status);
+	Require(value.size() <= core.options.max_metadata_bytes, "Storage table metadata exceeds budget");
+	return true;
+}
 BaseStoragePolicy StorageDomain::BaseStorageDefaults() const {
 	return state->core->BaseStorageDefaults();
 }

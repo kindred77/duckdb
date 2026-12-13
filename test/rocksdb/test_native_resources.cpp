@@ -4246,3 +4246,54 @@ TEST_CASE("Explicit maintenance control admission is bounded and released with i
 	REQUIRE(manager.GetUsedMemory() == baseline);
 	REQUIRE(native->stats().active_iterators == 0);
 }
+
+TEST_CASE("Dropped tablets release explicit maintenance controls while the catalog stays registered",
+          "[rocks_explicit_maintenance_drop_lifetime]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.max_metadata_bytes = 8192;
+	auto domain =
+	    make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*db.instance), manager,
+	                                   TestCreatePath("maintenance-drop-control-lifetime"), 1, options, backend);
+	const auto anchor = test_support::Seed(*domain);
+	auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
+	auto registration = runtime->Register(domain);
+	registration->StopMaintenance(anchor, 1);
+	for (uint32_t iteration = 0; iteration < 8; ++iteration) {
+		const auto table = test_support::Seed(*domain);
+		bool admitted = false;
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+		while (std::chrono::steady_clock::now() < deadline) {
+			try {
+				registration->StopMaintenance(table, 1);
+				admitted = true;
+				break;
+			} catch (const InvalidInputException &ex) {
+				if (string(ex.what()).find("Explicit maintenance controls exceed metadata budget") == string::npos) {
+					throw;
+				}
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		}
+		INFO("iteration=" << iteration);
+		REQUIRE(admitted);
+		auto drop = domain->Begin();
+		drop->BeginStatement();
+		drop->DropTable(table);
+		drop->FinishStatement();
+		REQUIRE(test_support::Commit(*drop).state == CommitState::COMMITTED);
+		drop.reset();
+		registration->StopMaintenance(table, 1);
+	}
+	REQUIRE(domain->CaptureSnapshot()->Tables() == vector<TableId> {anchor});
+	registration->ScheduleMaintenance(anchor, 1);
+	REQUIRE(registration->WaitForMaintenance(anchor, 1).groups_compacted == 0);
+	registration->StopMaintenance(anchor, 1);
+	registration.reset();
+	runtime.reset();
+	REQUIRE(native->stats().active_iterators == 0);
+}
