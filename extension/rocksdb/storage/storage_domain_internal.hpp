@@ -1147,6 +1147,12 @@ struct SnapshotCore {
 		CheckRead(iterator->status());
 		return result;
 	}
+	void TakeMetadata(idx_t bytes) const {
+		while (bytes <= metadata.bytes && bytes > metadata.bytes - metadata.used && !row_group_charges.empty()) {
+			ReleaseRowGroupCache(row_group_charges.begin()->first);
+		}
+		metadata.Take(bytes);
+	}
 	StorageTableInfo Table(TableId id) const {
 		std::lock_guard<std::recursive_mutex> guard(metadata_gate);
 		auto found = tables.find(id);
@@ -1154,10 +1160,10 @@ struct SnapshotCore {
 			return found->second;
 		}
 		const auto bytes = domain->GetRequired(Reads(), Key(KeyDomain::TABLE_METADATA, domain->catalog, id));
-		const auto before = metadata.used;
+		// LogicalType and container ownership are larger than the compact disk record.
+		const auto charged = TableMetadataCost(bytes, metadata.bytes);
+		TakeMetadata(charged);
 		try {
-			// LogicalType and container ownership are larger than the compact disk record.
-			metadata.Take(TableMetadataCost(bytes, metadata.bytes));
 			auto table = DecodeTable(bytes);
 			Require(table.table_id == id && table.write_version <= descriptor.commit_version &&
 			            table.schema_version <= descriptor.schema_version,
@@ -1166,7 +1172,8 @@ struct SnapshotCore {
 			tables.emplace(id, std::move(table));
 			return result;
 		} catch (...) {
-			metadata.used = before;
+			tables.erase(id);
+			metadata.used -= charged;
 			throw;
 		}
 	}
@@ -1182,13 +1189,16 @@ struct SnapshotCore {
 		if (found != row_groups.end()) {
 			return found->second;
 		}
-		const auto before = metadata.used;
+		idx_t charged = 0;
+		auto take = [&](idx_t bytes) {
+			TakeMetadata(bytes);
+			charged += bytes;
+		};
 		try {
 			const auto bytes =
 			    domain->GetRequired(Reads(), RowGroupKey(domain->catalog, table_id, tablet, row_group_id));
-			metadata.Take(Add(384,
-			                  Add(bytes.size() * 2, (bytes.size() / 20) * sizeof(StoragePageEntry) * 6, metadata.bytes),
-			                  metadata.bytes));
+			take(Add(384, Add(bytes.size() * 2, (bytes.size() / 20) * sizeof(StoragePageEntry) * 6, metadata.bytes),
+			         metadata.bytes));
 			const auto row_group = DecodeRowGroup(bytes, row_group_id, Head(table_id, tablet).delta_page_rows);
 			const auto valid = migration::codec::ValidateGroup(table.definition.columns.size(), row_group);
 			Require(valid.ok(), valid.ok() ? "" : valid.error().message.c_str());
@@ -1197,7 +1207,7 @@ struct SnapshotCore {
 			vector<BaseEntry> entries;
 			if (manifest) {
 				Require(manifest->size() <= metadata.bytes / 9, "Storage manifest metadata exceeds budget");
-				metadata.Take(manifest->size() * 9);
+				take(manifest->size() * 9);
 				entries = DecodeManifest(*manifest);
 				for (auto &entry : entries) {
 					for (auto id : entry.columns) {
@@ -1231,13 +1241,13 @@ struct SnapshotCore {
 			}
 			bases.emplace(coordinate, std::move(entries));
 			row_groups.emplace(coordinate, row_group);
-			row_group_charges.emplace(coordinate, metadata.used - before);
+			row_group_charges.emplace(coordinate, charged);
 			return row_group;
 		} catch (...) {
 			row_group_charges.erase(coordinate);
 			row_groups.erase(coordinate);
 			bases.erase(coordinate);
-			metadata.used = before;
+			metadata.used -= charged;
 			throw;
 		}
 	}

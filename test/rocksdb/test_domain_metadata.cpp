@@ -750,3 +750,94 @@ TEST_CASE("Concurrent rowgroup appends fence old preparations", "[rocks_metadata
 	REQUIRE(old->Commit(*prepared).state == CommitState::REJECTED);
 	REQUIRE(domain.CaptureSnapshot()->RowGroup(table, 1).row_count == 1);
 }
+
+TEST_CASE("Shared snapshots do not accumulate every visited rowgroup in the metadata budget",
+          "[rocks_metadata_cache]") {
+	for (const bool published : {false, true}) {
+		DuckDB db(nullptr);
+		auto &fs = FileSystem::GetFileSystem(*db.instance);
+		auto &manager = BufferManager::GetBufferManager(*db.instance);
+		const auto root = TestCreatePath(published ? "snapshot-rg-cache-base" : "snapshot-rg-cache-pending");
+		TableId table;
+		{
+			StorageOptions options;
+			options.rowgroup_max_rows = 1;
+			StorageDomain domain(fs, manager, root, 1, options);
+			table = Seed(domain);
+			for (int64_t id = 1; id <= 32; ++id) {
+				auto insert = domain.Begin();
+				insert->BeginStatement();
+				DataChunk row;
+				Rows(row, manager.GetBufferAllocator(), {{id, id * 10}});
+				insert->Stage(table, 1, MutationKind::INSERT, row, BOTH);
+				insert->FinishStatement();
+				REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+			}
+			if (published) {
+				FlushBase(domain, table);
+			}
+		}
+		StorageOptions limits;
+		limits.max_metadata_bytes = 8192;
+		{
+			StorageDomain domain(fs, manager, root, 1, limits);
+			auto view = domain.CaptureSnapshot();
+			auto retained = view->Read(table, 1, 1, 0, 1, BOTH, true);
+			for (int64_t id = 1; id <= 32; ++id) {
+				INFO("published=" << published << " id=" << id);
+				auto batch = view->Read(table, 1, RowGroupId(id), 0, 1, BOTH, true);
+				REQUIRE(batch.data.GetValue(0, 0).GetValue<int64_t>() == id);
+				REQUIRE(batch.data.GetValue(1, 0).GetValue<int64_t>() == id * 10);
+				REQUIRE(batch.targets[0].location.row_group_id == uint64_t(id));
+				const auto target = view->Lookup(table, 1, EncodePrimaryKey(id));
+				REQUIRE(target);
+				REQUIRE(target->location == batch.targets[0].location);
+			}
+			{
+				auto update = domain.Begin();
+				const auto target = *update->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+				update->BeginStatement();
+				DataChunk value;
+				value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+				FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(999);
+				update->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+				update->FinishStatement();
+				REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+			}
+			REQUIRE(view->Read(table, 1, 1, 0, 1, VALUE_ONLY).data.GetValue(0, 0).GetValue<int64_t>() == 10);
+			REQUIRE(
+			    domain.CaptureSnapshot()->Read(table, 1, 1, 0, 1, VALUE_ONLY).data.GetValue(0, 0).GetValue<int64_t>() ==
+			    999);
+			view.reset();
+			REQUIRE(retained.data.GetValue(1, 0).GetValue<int64_t>() == 10);
+			REQUIRE(retained.targets[0].location.row_group_id == 1);
+		}
+		using namespace domain_detail;
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, limits, NativeDeltaOptions {});
+		const auto key = ManifestKey(1, table, 1, 32);
+		auto entries = DecodeManifest(core->GetRequired(rocksdb::ReadOptions {}, key));
+		entries[0].commit_version = UINT64_MAX;
+		REQUIRE(core->db->Put(rocksdb::WriteOptions {}, key, EncodeManifest(entries)).ok());
+		SnapshotCore snapshot(core);
+		snapshot.Table(table);
+		const auto table_bytes = snapshot.metadata.used;
+		for (RowGroupId id = 1; id < 32; ++id) {
+			REQUIRE(snapshot.RowGroup(table, 1, id).row_count == 1);
+		}
+		const auto cached = snapshot.row_group_charges.size();
+		REQUIRE(cached > 0);
+		const auto occupied = snapshot.metadata.bytes - snapshot.metadata.used;
+		snapshot.metadata.Take(occupied);
+		REQUIRE_THROWS(snapshot.RowGroup(table, 1, 32));
+		REQUIRE(snapshot.row_group_charges.size() < cached);
+		idx_t expected = table_bytes + occupied;
+		for (const auto &entry : snapshot.row_group_charges) {
+			expected += entry.second;
+		}
+		REQUIRE(snapshot.metadata.used == expected);
+		REQUIRE(snapshot.row_groups.count({table, 1, 32}) == 0);
+		REQUIRE(snapshot.bases.count({table, 1, 32}) == 0);
+		snapshot.metadata.used -= occupied;
+		REQUIRE(snapshot.RowGroup(table, 1, 1).row_count == 1);
+	}
+}
