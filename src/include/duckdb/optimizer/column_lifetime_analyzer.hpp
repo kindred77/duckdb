@@ -16,6 +16,8 @@ namespace duckdb {
 
 class Optimizer;
 class BoundColumnRefExpression;
+class ClientContext;
+class LogicalComparisonJoin;
 
 //! The ColumnLifetimeAnalyzer optimizer traverses the logical operator tree and ensures that columns are removed from
 //! the plan when no longer required
@@ -31,6 +33,11 @@ public:
 
 public:
 	static void ExtractColumnBindings(const Expression &expr, vector<ColumnBinding> &bindings);
+	static void ExtractUnusedColumnBindings(const vector<ColumnBinding> &bindings, const column_binding_set_t &required,
+	                                        column_binding_set_t &unused, const std::function<void()> &checkpoint = {});
+	static void GenerateProjectionMap(const vector<ColumnBinding> &bindings, const column_binding_set_t &unused,
+	                                  vector<ProjectionIndex> &map, const std::function<void()> &checkpoint = {});
+	static bool CanProjectJoin(const LogicalComparisonJoin &join, ClientContext &context);
 
 protected:
 	unique_ptr<Expression> VisitReplace(BoundColumnRefExpression &expr, unique_ptr<Expression> *expr_ptr) override;
@@ -47,11 +54,7 @@ private:
 	column_binding_set_t column_references;
 
 private:
-	void VisitOperatorInternal(LogicalOperator &op);
 	void StandardVisitOperator(LogicalOperator &op);
-	void ExtractUnusedColumnBindings(const vector<ColumnBinding> &bindings, column_binding_set_t &unused_bindings);
-	static void GenerateProjectionMap(vector<ColumnBinding> bindings, column_binding_set_t &unused_bindings,
-	                                  vector<ProjectionIndex> &map);
 	void Verify(LogicalOperator &op);
 	void AddVerificationProjection(unique_ptr<LogicalOperator> &child, vector<ProjectionIndex> &projection_map);
 };

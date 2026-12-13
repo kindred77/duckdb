@@ -16,24 +16,37 @@
 
 namespace duckdb {
 
+//! Bound the work between budget and interruption checks during a layout scan.
+static constexpr idx_t COLUMN_LIFETIME_CHECKPOINT_INTERVAL = 16;
+
 void ColumnLifetimeAnalyzer::ExtractUnusedColumnBindings(const vector<ColumnBinding> &bindings,
-                                                         column_binding_set_t &unused_bindings) {
+                                                         const column_binding_set_t &required,
+                                                         column_binding_set_t &unused_bindings,
+                                                         const std::function<void()> &checkpoint) {
 	for (idx_t i = 0; i < bindings.size(); i++) {
-		if (column_references.find(bindings[i]) == column_references.end()) {
-			unused_bindings.insert(bindings[i]);
+		if (checkpoint && i % COLUMN_LIFETIME_CHECKPOINT_INTERVAL == 0) {
+			checkpoint();
+		}
+		auto &binding = bindings[i];
+		if (!required.count(binding)) {
+			unused_bindings.insert(binding);
 		}
 	}
 }
 
-void ColumnLifetimeAnalyzer::GenerateProjectionMap(vector<ColumnBinding> bindings,
-                                                   column_binding_set_t &unused_bindings,
-                                                   vector<ProjectionIndex> &projection_map) {
+void ColumnLifetimeAnalyzer::GenerateProjectionMap(const vector<ColumnBinding> &bindings,
+                                                   const column_binding_set_t &unused_bindings,
+                                                   vector<ProjectionIndex> &projection_map,
+                                                   const std::function<void()> &checkpoint) {
 	projection_map.clear();
 	if (unused_bindings.empty()) {
 		return;
 	}
 	// now iterate over the result bindings of the child
 	for (idx_t i = 0; i < bindings.size(); i++) {
+		if (checkpoint && i % COLUMN_LIFETIME_CHECKPOINT_INTERVAL == 0) {
+			checkpoint();
+		}
 		// if this binding does not belong to the unused bindings, add it to the projection map
 		if (unused_bindings.find(bindings[i]) == unused_bindings.end()) {
 			projection_map.emplace_back(i);
@@ -42,6 +55,11 @@ void ColumnLifetimeAnalyzer::GenerateProjectionMap(vector<ColumnBinding> binding
 	if (projection_map.size() == bindings.size()) {
 		projection_map.clear();
 	}
+}
+
+bool ColumnLifetimeAnalyzer::CanProjectJoin(const LogicalComparisonJoin &join, ClientContext &context) {
+	idx_t has_range = 0;
+	return join.HasEquality(has_range) && !Settings::Get<PreferRangeJoinsSetting>(context);
 }
 
 void ColumnLifetimeAnalyzer::StandardVisitOperator(LogicalOperator &op) {
@@ -90,16 +108,14 @@ void ColumnLifetimeAnalyzer::VisitOperator(LogicalOperator &op) {
 		}
 
 		// FIXME: for now, we only push into the projection map for equality (hash) joins
-		idx_t has_range = 0;
-		bool prefer_range_joins = Settings::Get<PreferRangeJoinsSetting>(optimizer.context);
-		if (!comp_join.HasEquality(has_range) || prefer_range_joins) {
+		if (!CanProjectJoin(comp_join, optimizer.context)) {
 			return;
 		}
 
 		column_binding_set_t lhs_unused;
 		column_binding_set_t rhs_unused;
-		ExtractUnusedColumnBindings(op.children[0]->GetColumnBindings(), lhs_unused);
-		ExtractUnusedColumnBindings(op.children[1]->GetColumnBindings(), rhs_unused);
+		ExtractUnusedColumnBindings(op.children[0]->GetColumnBindings(), column_references, lhs_unused);
+		ExtractUnusedColumnBindings(op.children[1]->GetColumnBindings(), column_references, rhs_unused);
 
 		StandardVisitOperator(op);
 
@@ -143,7 +159,7 @@ void ColumnLifetimeAnalyzer::VisitOperator(LogicalOperator &op) {
 		}
 
 		column_binding_set_t unused_bindings;
-		ExtractUnusedColumnBindings(op.children[0]->GetColumnBindings(), unused_bindings);
+		ExtractUnusedColumnBindings(op.children[0]->GetColumnBindings(), column_references, unused_bindings);
 
 		StandardVisitOperator(op);
 
@@ -159,7 +175,7 @@ void ColumnLifetimeAnalyzer::VisitOperator(LogicalOperator &op) {
 		// filter, figure out which columns are not needed after the filter
 		column_binding_set_t unused_bindings;
 		const auto original_bindings = op.children[0]->GetColumnBindings();
-		ExtractUnusedColumnBindings(original_bindings, unused_bindings);
+		ExtractUnusedColumnBindings(original_bindings, column_references, unused_bindings);
 		const bool empty_output = allow_empty_filter_output && !original_bindings.empty() &&
 		                          unused_bindings.size() == original_bindings.size();
 
