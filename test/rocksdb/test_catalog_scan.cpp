@@ -68,12 +68,44 @@
 #include <thread>
 #include <chrono>
 #include <stdexcept>
+#include <condition_variable>
+#include <mutex>
+
+#ifdef _WIN32
+#include "duckdb/common/windows.hpp"
+#include "duckdb/common/windows_undefs.hpp"
+#else
+#include <sys/resource.h>
+#endif
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
 
 namespace {
+// Process CPU is distinct from cumulative operator wall time and includes background threads.
+std::pair<uint64_t, uint64_t> ProcessCPUTimeNs() {
+#ifdef _WIN32
+	FILETIME created, exited, kernel, user;
+	if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) {
+		throw IOException("Cannot read process CPU times");
+	}
+	const auto nanos = [](const FILETIME &value) {
+		return ((uint64_t(value.dwHighDateTime) << 32) | value.dwLowDateTime) * uint64_t(100);
+	};
+	return {nanos(kernel), nanos(user)};
+#else
+	struct rusage usage;
+	if (getrusage(RUSAGE_SELF, &usage) != 0) {
+		throw IOException("Cannot read process CPU times");
+	}
+	const auto nanos = [](const timeval &value) {
+		return uint64_t(value.tv_sec) * uint64_t(1000000000) + uint64_t(value.tv_usec) * uint64_t(1000);
+	};
+	return {nanos(usage.ru_stime), nanos(usage.ru_utime)};
+#endif
+}
+
 class RocksSourceLocal {
 public:
 	RocksSourceLocal(table_function_init_local_t initialize, ClientContext &context, TableFunctionInitInput &input,
@@ -5624,6 +5656,10 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	REQUIRE((!narrow_projection || (tuning && !operations_only && !io_diagnostic)));
 	const bool default_threads = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_DEFAULT_THREADS").empty();
 	REQUIRE((!default_threads || narrow_projection));
+	const bool cpu_windows = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_CPU_WINDOWS").empty();
+	REQUIRE((!cpu_windows || narrow_projection));
+	const bool concurrent_reads = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_CONCURRENT_READS").empty();
+	REQUIRE((!concurrent_reads || (default_threads && !cpu_windows)));
 	optional_ptr<test_support::BaseWorkFileSystem> observed;
 	const auto native_path = tuning ? TestCreatePath("pipeline-native.duckdb") : string();
 	DBConfig config;
@@ -5857,7 +5893,7 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	REQUIRE_FALSE(
 	    RunQuery(writer, "SELECT current_setting('debug_enable_cbo')")->Collection().GetValue(0, 0).GetValue<bool>());
 	const auto proof_path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
-	unique_ptr<FileHandle> proof, plans, source_threads;
+	unique_ptr<FileHandle> proof, plans, source_threads, cpu_proof, concurrent_proof, request_proof;
 	if (!proof_path.empty()) {
 		proof = fs.OpenFile(proof_path + ".pipeline.csv",
 		                    FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
@@ -5886,6 +5922,27 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		                "producing_threads,peak_calls,entered_truncated,producing_truncated,backend_max_threads,"
 		                "capacity,tracking_bytes_sum\n";
 		fs.Write(*source_threads, header.data(), header.size(), 0);
+	}
+	if (cpu_windows) {
+		REQUIRE_FALSE(proof_path.empty());
+		cpu_proof = fs.OpenFile(proof_path + ".cpu_windows.csv",
+		                        FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		string header = "phase,path,query,window,completed_queries,rows_per_query,threads,async_threads,"
+		                "wall_ns,kernel_cpu_ns,user_cpu_ns,process_cpu_ns\n";
+		fs.Write(*cpu_proof, header.data(), header.size(), 0);
+	}
+	if (concurrent_reads) {
+		REQUIRE_FALSE(proof_path.empty());
+		concurrent_proof = fs.OpenFile(proof_path + ".concurrent_windows.csv",
+		                               FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		request_proof = fs.OpenFile(proof_path + ".concurrent_requests.csv",
+		                            FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		string header = "phase,path,query,clients,window,completed_queries,peak_inflight,threads,async_threads,"
+		                "wall_ns,kernel_cpu_ns,user_cpu_ns,process_cpu_ns,host_reserved_before,host_reserved_after,"
+		                "host_memory_limit,native_reserved,native_cache_usage,native_memtable_usage,active_iterators\n";
+		fs.Write(*concurrent_proof, header.data(), header.size(), 0);
+		header = "phase,path,query,clients,window,client,request,begin_ns,end_ns,duration_ns,rows_per_query\n";
+		fs.Write(*request_proof, header.data(), header.size(), 0);
 	}
 	auto settings = RunQuery(writer, "SELECT current_setting('threads'), current_setting('async_threads')");
 	const auto report_source = [&](const string &phase, const string &path, idx_t query, idx_t source_rows,
@@ -5997,7 +6054,7 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		INFO(error);
 		REQUIRE(equal);
 	};
-	const auto run = [&](idx_t path, idx_t query, ColumnDataCollection &preloaded, int64_t &micros) {
+	const auto prepare_query = [&](idx_t path, idx_t query, ColumnDataCollection &preloaded) {
 		auto sql = queries[query];
 		sql.replace(sql.find("SOURCE"), 6, path == 0 ? "pipeline.main.t" : "oracle");
 		Parser parser(*writer.context);
@@ -6008,14 +6065,163 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			parser.statements[0]->Cast<SelectStatement>().node->Cast<SelectNode>().from_table->alias =
 			    Identifier("oracle");
 		}
+		return std::move(parser.statements[0]);
+	};
+	const auto run = [&](idx_t path, idx_t query, ColumnDataCollection &preloaded, int64_t &micros) {
+		auto statement = prepare_query(path, query, preloaded);
 		const auto start = std::chrono::steady_clock::now();
-		auto result = writer.Query(std::move(parser.statements[0]));
+		auto result = writer.Query(std::move(statement));
 		result->Complete();
 		micros =
 		    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
 		INFO((result->HasError() ? result->GetError() : string()));
 		REQUIRE_FALSE(result->HasError());
 		return result;
+	};
+	const auto measure_concurrent = [&](const string &phase, idx_t query, ColumnDataCollection &preloaded,
+	                                    const ColumnDataCollection &expected) {
+		if (!concurrent_reads) {
+			return;
+		}
+		struct ClientRun {
+			unique_ptr<Connection> connection;
+			vector<unique_ptr<SQLStatement>> statements;
+			vector<unique_ptr<QueryResult>> results;
+			vector<std::pair<int64_t, int64_t>> intervals;
+			std::exception_ptr error;
+		};
+		constexpr idx_t requests_per_client = 8;
+		for (idx_t client_count : {1, 2, 4}) {
+			idx_t window = 0;
+			for (idx_t path : {0, 1, 1, 0}) {
+				const string backend = path == 0 ? "rocks_sql" : "native_sql";
+				vector<unique_ptr<ClientRun>> clients;
+				for (idx_t index = 0; index < client_count; ++index) {
+					auto client = make_uniq<ClientRun>();
+					client->connection = make_uniq<Connection>(host);
+					Execute(*client->connection, "PRAGMA disable_profiling");
+					auto effective = RunQuery(*client->connection,
+					                          "SELECT current_setting('threads'), current_setting('async_threads'), "
+					                          "current_setting('debug_enable_cbo')");
+					REQUIRE(effective->Collection().GetValue(0, 0) == settings->Collection().GetValue(0, 0));
+					REQUIRE(effective->Collection().GetValue(1, 0) == settings->Collection().GetValue(1, 0));
+					REQUIRE_FALSE(effective->Collection().GetValue(2, 0).GetValue<bool>());
+					REQUIRE_FALSE(QueryProfiler::Get(*client->connection->context).IsEnabled());
+					auto warmup = client->connection->Query(prepare_query(path, query, preloaded));
+					warmup->Complete();
+					REQUIRE_FALSE(warmup->HasError());
+					validate_equal(warmup->Collection(), expected);
+					client->statements.reserve(requests_per_client);
+					client->results.reserve(requests_per_client);
+					client->intervals.reserve(requests_per_client);
+					for (idx_t request = 0; request < requests_per_client; ++request) {
+						client->statements.push_back(prepare_query(path, query, preloaded));
+					}
+					clients.push_back(std::move(client));
+				}
+				std::mutex gate;
+				std::condition_variable ready;
+				idx_t arrived = 0;
+				bool go = false;
+				vector<std::jthread> workers;
+				workers.reserve(client_count);
+				for (auto &client : clients) {
+					workers.emplace_back([&, &state = *client] {
+						try {
+							{
+								std::unique_lock<std::mutex> lock(gate);
+								++arrived;
+								ready.notify_all();
+								if (!ready.wait_for(lock, std::chrono::seconds(5), [&] { return go; })) {
+									throw std::runtime_error("Concurrent reader start gate timed out");
+								}
+							}
+							for (auto &statement : state.statements) {
+								const auto begin = std::chrono::steady_clock::now();
+								auto result = state.connection->Query(std::move(statement));
+								result->Complete();
+								const auto end = std::chrono::steady_clock::now();
+								state.intervals.emplace_back(
+								    std::chrono::duration_cast<std::chrono::nanoseconds>(begin.time_since_epoch())
+								        .count(),
+								    std::chrono::duration_cast<std::chrono::nanoseconds>(end.time_since_epoch())
+								        .count());
+								state.results.push_back(std::move(result));
+							}
+						} catch (...) {
+							state.error = std::current_exception();
+						}
+					});
+				}
+				std::unique_lock<std::mutex> lock(gate);
+				const auto all_ready =
+				    ready.wait_for(lock, std::chrono::seconds(5), [&] { return arrived == client_count; });
+				const auto reserved_before = manager.GetUsedMemory();
+				const auto cpu_before = ProcessCPUTimeNs();
+				const auto begin = std::chrono::steady_clock::now();
+				go = true;
+				lock.unlock();
+				ready.notify_all();
+				for (auto &worker : workers) {
+					worker.join();
+				}
+				const auto wall =
+				    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - begin)
+				        .count();
+				const auto cpu_after = ProcessCPUTimeNs();
+				const auto reserved_after = manager.GetUsedMemory();
+				const auto stats = native->stats();
+				REQUIRE(all_ready);
+				REQUIRE(cpu_after.first >= cpu_before.first);
+				REQUIRE(cpu_after.second >= cpu_before.second);
+				REQUIRE(stats.active_iterators == 0);
+				vector<std::pair<int64_t, int64_t>> events;
+				string requests;
+				const auto prefix = phase + "," + backend + "," + std::to_string(query) + "," +
+				                    std::to_string(client_count) + "," + std::to_string(window++);
+				for (idx_t index = 0; index < clients.size(); ++index) {
+					const auto &client = *clients[index];
+					if (client.error) {
+						std::rethrow_exception(client.error);
+					}
+					REQUIRE(client.results.size() == requests_per_client);
+					for (idx_t request = 0; request < requests_per_client; ++request) {
+						const auto &result = client.results[request];
+						REQUIRE_FALSE(result->HasError());
+						validate_equal(result->Collection(), expected);
+						const auto interval = client.intervals[request];
+						REQUIRE(interval.second > interval.first);
+						events.emplace_back(interval.first, 1);
+						events.emplace_back(interval.second, -1);
+						requests += prefix + "," + std::to_string(index) + "," + std::to_string(request) + "," +
+						            std::to_string(interval.first) + "," + std::to_string(interval.second) + "," +
+						            std::to_string(interval.second - interval.first) + "," + std::to_string(rows) +
+						            "\n";
+					}
+				}
+				std::sort(events.begin(), events.end());
+				int64_t active = 0, peak = 0;
+				for (const auto &event : events) {
+					active += event.second;
+					peak = MaxValue(peak, active);
+				}
+				REQUIRE(active == 0);
+				REQUIRE(peak <= int64_t(client_count));
+				REQUIRE((client_count == 1 ? peak == 1 : peak > 1));
+				const auto kernel = cpu_after.first - cpu_before.first;
+				const auto user = cpu_after.second - cpu_before.second;
+				auto line = prefix + "," + std::to_string(client_count * requests_per_client) + "," +
+				            std::to_string(peak) + "," + settings->Collection().GetValue(0, 0).ToString() + "," +
+				            settings->Collection().GetValue(1, 0).ToString() + "," + std::to_string(wall) + "," +
+				            std::to_string(kernel) + "," + std::to_string(user) + "," + std::to_string(kernel + user) +
+				            "," + std::to_string(reserved_before) + "," + std::to_string(reserved_after) + "," +
+				            std::to_string(manager.GetMaxMemory()) + "," + std::to_string(stats.reserved_bytes) + "," +
+				            std::to_string(stats.cache_usage_bytes) + "," + std::to_string(stats.memtable_usage_bytes) +
+				            "," + std::to_string(stats.active_iterators) + "\n";
+				fs.Write(*request_proof, requests.data(), requests.size(), fs.GetFileSize(*request_proof));
+				fs.Write(*concurrent_proof, line.data(), line.size(), fs.GetFileSize(*concurrent_proof));
+			}
+		}
 	};
 	old_reader.BeginTransaction();
 	auto original = RunQuery(old_reader, "SELECT id,value FROM oracle ORDER BY id");
@@ -6221,6 +6427,54 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 				                   : "preloaded_compute",
 				       query, samples[path]++, micros, result->RowCount(), metrics);
 			}
+			if (cpu_windows) {
+				REQUIRE_FALSE(QueryProfiler::Get(*writer.context).IsEnabled());
+				constexpr idx_t batch_count = 64;
+				idx_t window = 0;
+				for (idx_t path : {0, 1, 2, 2, 1, 0}) {
+					vector<unique_ptr<SQLStatement>> statements;
+					vector<unique_ptr<QueryResult>> results;
+					statements.reserve(batch_count);
+					results.reserve(batch_count);
+					for (idx_t item = 0; item < batch_count; ++item) {
+						statements.push_back(prepare_query(path, query, preloaded->Collection()));
+					}
+					const auto cpu_before = ProcessCPUTimeNs();
+					const auto begin = std::chrono::steady_clock::now();
+					for (auto &statement : statements) {
+						auto result = writer.Query(std::move(statement));
+						result->Complete();
+						results.push_back(std::move(result));
+					}
+					const auto wall =
+					    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - begin)
+					        .count();
+					const auto cpu_after = ProcessCPUTimeNs();
+					REQUIRE(cpu_after.first >= cpu_before.first);
+					REQUIRE(cpu_after.second >= cpu_before.second);
+					const auto kernel = cpu_after.first - cpu_before.first;
+					const auto user = cpu_after.second - cpu_before.second;
+					REQUIRE(kernel + user > 0);
+					REQUIRE(wall > 0);
+					REQUIRE(results.size() == batch_count);
+					for (const auto &result : results) {
+						REQUIRE_FALSE(result->HasError());
+						validate_equal(result->Collection(), expected->Collection());
+					}
+					auto line = phase + "," +
+					            (path == 0   ? "rocks_sql"
+					             : path == 1 ? "native_sql"
+					                         : "preloaded_compute") +
+					            "," + std::to_string(query) + "," + std::to_string(window++) + "," +
+					            std::to_string(batch_count) + "," + std::to_string(rows) + "," +
+					            settings->Collection().GetValue(0, 0).ToString() + "," +
+					            settings->Collection().GetValue(1, 0).ToString() + "," + std::to_string(wall) + "," +
+					            std::to_string(kernel) + "," + std::to_string(user) + "," +
+					            std::to_string(kernel + user) + "\n";
+					fs.Write(*cpu_proof, line.data(), line.size(), fs.GetFileSize(*cpu_proof));
+				}
+			}
+			measure_concurrent(phase, query, preloaded->Collection(), expected->Collection());
 		}
 	};
 	Execute(writer, tuning ? "PRAGMA disable_profiling" : "SET enable_profiling='no_output'");
