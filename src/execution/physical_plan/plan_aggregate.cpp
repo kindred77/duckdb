@@ -10,7 +10,7 @@
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/parser/expression_map.hpp"
+#include "duckdb/execution/aggregate_plan.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -345,21 +345,13 @@ PhysicalOperator &PhysicalPlanGenerator::ExtractAggregateExpressions(PhysicalOpe
 	}
 	// children and filters that several aggregates share are projected (and later evaluated) once
 	// distinct aggregates keep their own columns: their distinct hash tables are keyed on them
-	expression_map_t<idx_t> shared_columns;
+	AggregateProjectionBindings bindings;
 	auto extract = [&](unique_ptr<Expression> &expr, bool share) {
 		auto type = expr->GetReturnType();
-		share = share && !expr->IsVolatile();
-		auto entry = share ? shared_columns.find(*expr) : shared_columns.end();
-		idx_t index;
-		if (entry != shared_columns.end()) {
-			index = entry->second;
-		} else {
-			index = expressions.size();
+		const auto index = bindings.Bind(*expr, share, expressions.size());
+		if (index == expressions.size()) {
 			types.push_back(type);
 			expressions.push_back(std::move(expr));
-			if (share) {
-				shared_columns.emplace(*expressions[index], index);
-			}
 		}
 		expr = make_uniq<BoundReferenceExpression>(type, index);
 	};
@@ -371,7 +363,7 @@ PhysicalOperator &PhysicalPlanGenerator::ExtractAggregateExpressions(PhysicalOpe
 		if (bound_aggr.GetFilter()) {
 			auto &filter = bound_aggr.GetFilterMutable();
 			// volatile filters stay in the projection: evaluated per aggregate, and in order for nextval
-			if (extract_filters || filter->IsVolatile()) {
+			if (ProjectAggregateFilter(*filter, extract_filters)) {
 				extract(filter, true);
 			} else {
 				// the filter stays with the aggregate: only the columns it reads are projected

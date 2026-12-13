@@ -2877,3 +2877,66 @@ TEST_CASE("CBO can price and build an explicitly materialized CTE under known-me
 	REQUIRE(fixed.working_table);
 	CHECK(fixed.working_table->Count() == 3);
 }
+
+TEST_CASE("CBO aggregate work follows shared native argument projections",
+          "[cbo][cbo_plan_selection][cbo_aggregate_projection_work]") {
+	const bool grouped = GENERATE(false, true);
+	CAPTURE(grouped);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET perfect_ht_threshold=0; CREATE TABLE cs_aggregate_work(k INTEGER); "
+	                          "INSERT INTO cs_aggregate_work VALUES (1), (2), (3)"));
+	con.BeginTransaction();
+	double expression_work[2];
+	for (auto shared : {false, true}) {
+		CAPTURE(shared);
+		string sql;
+		if (grouped) {
+			sql = shared ? "SELECT k%2, sum(k) FILTER (WHERE k>1), max(k) FILTER (WHERE k>1) "
+			               "FROM cs_aggregate_work GROUP BY 1"
+			             : "SELECT k%2, sum(k) FILTER (WHERE k>1), max(k) FILTER (WHERE k<3) "
+			               "FROM cs_aggregate_work GROUP BY 1";
+		} else {
+			sql = shared ? "SELECT sum(k+1), max(k+1) FROM cs_aggregate_work"
+			             : "SELECT sum(k+1), max(k+2) FROM cs_aggregate_work";
+		}
+		Memo memo;
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		SearchBudget budget(*con.context, 10000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		SearchEngine engine(memo, statistics, budget, provider);
+		auto result = engine.Optimize(root, required);
+		REQUIRE(result.best);
+		auto aggregate = result.best;
+		const auto expected =
+		    grouped ? NativePhysicalImplementation::HASH_AGGREGATE : NativePhysicalImplementation::UNGROUPED_AGGREGATE;
+		while (provider.GetRecipe(aggregate->implementation).implementation != expected) {
+			REQUIRE(aggregate->children.size() == 1);
+			aggregate = aggregate->children[0];
+		}
+		REQUIRE(aggregate->input.inputs[0].local_rows == 3);
+		expression_work[shared] = aggregate->input.extra_cpu_work;
+		auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+		auto fixed = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+		const auto expected_root =
+		    grouped ? PhysicalOperatorType::HASH_GROUP_BY : PhysicalOperatorType::UNGROUPED_AGGREGATE;
+		optional_ptr<const PhysicalOperator> physical = fixed->Root();
+		while (physical->type != expected_root) {
+			REQUIRE(physical->children.size() == 1);
+			physical = physical->children[0].get();
+		}
+		REQUIRE(physical->children.size() == 1);
+		auto &projection = physical->children[0].get();
+		REQUIRE(projection.type == PhysicalOperatorType::PROJECTION);
+		REQUIRE(projection.GetTypes().size() == idx_t((grouped ? 2 : 0) + (shared ? 1 : 2)));
+	}
+	CHECK(expression_work[1] < expression_work[0]);
+	con.Rollback();
+}

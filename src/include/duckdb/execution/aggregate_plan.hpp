@@ -1,8 +1,27 @@
 #pragma once
 
+#include "duckdb/parser/expression_map.hpp"
 #include "duckdb/planner/expression.hpp"
 
 namespace duckdb {
+
+//! Assigns a slot to each projected aggregate input occurrence.
+class AggregateProjectionBindings {
+public:
+	idx_t Bind(const Expression &expression, bool share, idx_t next_slot) {
+		if (!share || expression.IsVolatile()) {
+			return next_slot;
+		}
+		return columns.try_emplace(expression, next_slot).first->second;
+	}
+
+private:
+	expression_map_t<idx_t> columns;
+};
+
+inline bool ProjectAggregateFilter(const Expression &filter, bool extract_filters) {
+	return extract_filters || filter.IsVolatile();
+}
 
 //! Owns prepared aggregate function metadata without mutable execution state.
 class NativeAggregateRecipe {

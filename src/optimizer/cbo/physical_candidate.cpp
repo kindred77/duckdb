@@ -1353,6 +1353,46 @@ struct NativePhysicalCandidateProvider::State {
 		}
 	}
 
+	idx_t ReusedAggregateProjectionWork(const LogicalAggregate &aggregate, bool extract_filters,
+	                                    NativeCandidateWork &work) {
+		AggregateProjectionBindings bindings;
+		idx_t next_slot = 0;
+		idx_t reused = 0;
+		auto bind = [&](const Expression &expression, bool share) {
+			work.Step();
+			if (bindings.Bind(expression, share, next_slot) == next_slot) {
+				next_slot++;
+				return;
+			}
+			vector<reference<const Expression>> pending {expression};
+			while (!pending.empty()) {
+				work.Step();
+				auto &node = pending.back().get();
+				pending.pop_back();
+				reused++;
+				ExpressionIterator::EnumerateChildren(node,
+				                                      [&](const Expression &child) { pending.emplace_back(child); });
+			}
+		};
+		for (auto &expression : aggregate.expressions) {
+			auto &bound = expression->Cast<BoundAggregateExpression>();
+			for (auto &argument : bound.GetChildren()) {
+				bind(*argument, !bound.IsDistinct());
+			}
+			auto &filter = bound.GetFilter();
+			if (!filter) {
+				continue;
+			}
+			if (ProjectAggregateFilter(*filter, extract_filters)) {
+				bind(*filter, true);
+			} else {
+				ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+				    *filter, [&](const BoundColumnRefExpression &column) { bind(column, true); });
+			}
+		}
+		return reused;
+	}
+
 	shared_ptr<const NativeAggregateRecipe>
 	PrepareAggregateCost(GroupExpressionId expression, NativePhysicalImplementation implementation,
 	                     const SearchEnvironment &environment, optional_ptr<const CostContext> selected_input,
@@ -1385,8 +1425,11 @@ struct NativePhysicalCandidateProvider::State {
 		    (partitioned && !PhysicalPlanGenerator::CanUsePartitionedAggregate(aggregate))) {
 			return nullptr;
 		}
-		cost.extra_cpu_work =
-		    MinValue(std::numeric_limits<double>::max(), double(prepared_expressions) * cost.inputs[0].local_rows);
+		const auto reused = ReusedAggregateProjectionWork(
+		    aggregate, implementation != NativePhysicalImplementation::UNGROUPED_AGGREGATE, work);
+		D_ASSERT(reused <= prepared_expressions);
+		cost.extra_cpu_work = MinValue(std::numeric_limits<double>::max(),
+		                               double(prepared_expressions - reused) * cost.inputs[0].local_rows);
 		const bool perfect = implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE;
 		if (perfect &&
 		    !PreparePerfectHashAggregate(expression, aggregate, selected_input, work, cost, group_statistics)) {
