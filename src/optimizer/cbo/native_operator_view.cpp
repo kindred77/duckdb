@@ -223,6 +223,62 @@ CapturedNativeOperator NativeOperatorSnapshot::CaptureOperator(unique_ptr<Logica
 	return result;
 }
 
+unique_ptr<NativeOperatorSnapshot>
+NativeOperatorSnapshot::CaptureColumnLifetimeOperator(unique_ptr<LogicalOperator> node, vector<ColumnBinding> bindings,
+                                                      vector<vector<ColumnBinding>> child_bindings,
+                                                      vector<vector<LogicalType>> child_types) {
+	if (!node || !node->children.empty() || child_bindings.size() != child_types.size()) {
+		throw InternalException("Invalid detached column lifetime candidate");
+	}
+	ValidateSupportedOperator(*node);
+	for (idx_t i = 0; i < child_types.size(); i++) {
+		if (child_types[i].size() != child_bindings[i].size()) {
+			throw InternalException("Column lifetime candidate has incomplete child types");
+		}
+	}
+	switch (node->type) {
+	case LogicalOperatorType::LOGICAL_PROJECTION:
+	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+		if (child_types.size() != 1) {
+			throw InternalException("Column lifetime candidate requires a unary input");
+		}
+		// Rebinding inputs preserves the types of the scalar expressions.
+		break;
+	case LogicalOperatorType::LOGICAL_FILTER: {
+		auto &filter = node->Cast<LogicalFilter>();
+		if (child_types.size() != 1 || (filter.project_none && !filter.projection_map.empty())) {
+			throw InternalException("Invalid column lifetime Filter layout");
+		}
+		node->types = filter.project_none ? vector<LogicalType>()
+		                                  : LogicalOperator::MapTypes(child_types[0], filter.projection_map);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+		if (child_types.size() != 2) {
+			throw InternalException("Column lifetime candidate requires two join inputs");
+		}
+		if (node->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			node->types = node->Cast<LogicalComparisonJoin>().GetOutputTypes(child_types[0], child_types[1]);
+		} else {
+			node->types = child_types[0];
+			node->types.insert(node->types.end(), child_types[1].begin(), child_types[1].end());
+		}
+		break;
+	default:
+		throw InternalException("Unsupported detached column lifetime candidate");
+	}
+	if (node->types.size() != bindings.size()) {
+		throw InternalException("Column lifetime candidate output arity changed");
+	}
+	auto result = make_uniq<NativeOperatorSnapshot>();
+	result->node = std::move(node);
+	result->bindings = std::move(bindings);
+	result->child_bindings = std::move(child_bindings);
+	result->child_types = std::move(child_types);
+	return result;
+}
+
 static BoundLimitNode CopyLimitNode(const BoundLimitNode &source) {
 	switch (source.Type()) {
 	case LimitNodeType::UNSET:

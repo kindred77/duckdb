@@ -68,23 +68,25 @@ string LogicalJoin::GetName() const {
 }
 
 void LogicalJoin::ResolveTypes() {
-	types = MapTypes(children[0]->types, left_projection_map);
+	types = GetOutputTypes(children[0]->types, children[1]->types);
+}
+
+vector<LogicalType> LogicalJoin::GetOutputTypes(const vector<LogicalType> &left,
+                                                const vector<LogicalType> &right) const {
+	if (join_type == JoinType::RIGHT_SEMI || join_type == JoinType::RIGHT_ANTI) {
+		return MapTypes(right, right_projection_map);
+	}
+	auto result = MapTypes(left, left_projection_map);
 	if (join_type == JoinType::SEMI || join_type == JoinType::ANTI) {
-		// for SEMI and ANTI join we only project the left hand side
-		return;
+		return result;
 	}
 	if (join_type == JoinType::MARK) {
-		// for MARK join we project the left hand side, plus a BOOLEAN column indicating the MARK
-		types.emplace_back(LogicalType::BOOLEAN);
-		return;
+		result.emplace_back(LogicalType::BOOLEAN);
+		return result;
 	}
-	// for any other join we project both sides
-	auto right_types = MapTypes(children[1]->types, right_projection_map);
-	if (join_type == JoinType::RIGHT_SEMI || join_type == JoinType::RIGHT_ANTI) {
-		types = right_types;
-		return;
-	}
-	types.insert(types.end(), right_types.begin(), right_types.end());
+	auto right_types = MapTypes(right, right_projection_map);
+	result.insert(result.end(), right_types.begin(), right_types.end());
+	return result;
 }
 
 void LogicalJoin::GetTableReferences(LogicalOperator &op, unordered_set<TableIndex> &bindings) {

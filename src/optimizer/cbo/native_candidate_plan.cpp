@@ -428,6 +428,13 @@ void NativeCandidatePlan::SetPartitionEstimate(CandidateExpressionId expression,
 	expressions[expression.index].partition_estimate = estimate;
 }
 
+void NativeCandidatePlan::InheritRootPartitionEstimate(const Memo &memo, GroupExpressionId source) {
+	auto estimate = memo.GetPartitionEstimate(source);
+	if (estimate) {
+		SetPartitionEstimate(CandidateExpressionId(expressions.size() - 1), *estimate, memo);
+	}
+}
+
 NativeCandidateInput NativeCandidateInput::ExistingGroup(GroupId group) {
 	return {group, CandidateExpressionId()};
 }

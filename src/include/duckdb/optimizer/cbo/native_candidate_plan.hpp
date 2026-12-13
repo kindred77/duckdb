@@ -50,6 +50,7 @@ public:
 	                                                         vector<idx_t> &output_mapping);
 	CandidateExpressionId AddExpression(unique_ptr<NativeOperatorSnapshot> snapshot,
 	                                    vector<NativeCandidateInput> children);
+	void InheritRootPartitionEstimate(const Memo &memo, GroupExpressionId source);
 	//! A registered scan rewrite preserves the source evaluation occurrence, not its row set.
 	CandidateExpressionId AddScanExpression(unique_ptr<NativeOperatorSnapshot> snapshot, GroupExpressionId source);
 	//! Native contradiction pruning retains the lineage of the eliminated scan.

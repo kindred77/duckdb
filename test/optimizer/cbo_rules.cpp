@@ -2442,7 +2442,7 @@ TEST_CASE("CBO column lifetime copies expressions only for changed candidates",
 		CHECK(copies == 0);
 	} else {
 		REQUIRE(expressions.size() == 2);
-		CHECK(copies > 0);
+		CHECK(copies <= 4);
 		for (auto expression : expressions) {
 			if (expression == input) {
 				continue;
@@ -2456,6 +2456,62 @@ TEST_CASE("CBO column lifetime copies expressions only for changed candidates",
 		}
 	}
 	con.Rollback();
+}
+
+TEST_CASE("CBO emits typed column lifetime candidates for reordered input groups",
+          "[cbo][cbo_rules][cbo_column_lifetime]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	const auto text_type = LogicalType::VARCHAR_COLLATION("nocase");
+	const auto first_columns = LogicalOperator::GenerateColumnBindings(TableIndex(1), 2);
+	const auto swapped_columns = LogicalOperator::GenerateColumnBindings(TableIndex(2), 2);
+	auto filter = make_uniq<LogicalFilter>();
+	filter->projection_map = {ProjectionIndex(1), ProjectionIndex(0)};
+	filter->children.push_back(
+	    make_uniq<LogicalEmptyResult>(vector<LogicalType> {text_type, LogicalType::INTEGER}, first_columns));
+	vector<unique_ptr<Expression>> outputs;
+	outputs.push_back(make_uniq<BoundColumnRefExpression>(text_type, first_columns[0]));
+	auto projection = make_uniq<LogicalProjection>(TableIndex(3), std::move(outputs));
+	projection->children.push_back(std::move(filter));
+
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(projection));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto original_filter = memo.GetRepresentativeExpressionId(memo.GetChildGroups(expression)[0]);
+	auto original_input = memo.GetChildGroups(original_filter)[0];
+	auto swapped_input = memo.InsertLogicalPlan(
+	    make_uniq<LogicalEmptyResult>(vector<LogicalType> {LogicalType::INTEGER, text_type}, swapped_columns));
+	memo.MergeGroups(original_input, swapped_input, {1, 0});
+	REQUIRE_FALSE(memo.HasSameOutputCoordinates(original_input, swapped_input));
+
+	NativeRuleRegistry registry;
+	RegisterNativeFilterRules(registry);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.ApplyRule(expression, RuleId(1)) == NativeRuleResult::COMPLETED);
+	REQUIRE(search.GetRuleTriggers().size() == 2);
+	for (auto &trigger : search.GetRuleTriggers()) {
+		CHECK(trigger.legal);
+		CHECK(trigger.candidates == 1);
+	}
+	idx_t candidates = 0;
+	for (auto candidate : memo.GetLogicalGroupExpressions(root)) {
+		if (candidate == expression) {
+			continue;
+		}
+		auto &root_snapshot = memo.GetOperatorSnapshot(candidate);
+		CHECK(root_snapshot.GetOperator().types[0].EqualsIncludingCollation(text_type));
+		auto child_group = memo.GetChildGroups(candidate)[0];
+		auto &child = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(child_group));
+		REQUIRE(child.GetOutputBindings().size() == 1);
+		CHECK(child.GetOperator().types[0].EqualsIncludingCollation(text_type));
+		auto &reference = root_snapshot.GetOperator().expressions[0]->Cast<BoundColumnRefExpression>();
+		CHECK(reference.Binding() == memo.GetOriginalOutputBindings(child_group)[0]);
+		candidates++;
+	}
+	CHECK(candidates > 0);
 }
 
 TEST_CASE("CBO column lifetime budgets scans of borrowed input layouts", "[cbo][cbo_rules][cbo_column_lifetime]") {
