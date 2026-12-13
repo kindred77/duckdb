@@ -33,3 +33,6 @@ clean非PK范围107.100ms、低NDV分组128.353ms；rewrite后分别110.120/131.
 ## 后续与回退
 
 移除 ReadData 的完整批转移分支及对应 has_base_values 记录即可回到原散写，不改磁盘格式。下一步继续分解 ReadData 其余准备/可见性/Delta/最终输出成本，并推进 T4 非PK条件与聚合可信事实对照；认证算法/格式不擅改。P0 默认后台维护/变更/并发/容量、T5 PK SQL与API差距、维护生命周期和T7正式对齐继续活跃；T6真正并行SQL source仍延期。
+
+
+共享分支同步：审查并正常合入7ff6fe05931（Memo已探索子组复用，未改存储或规范），合并0c6f23c5fd5；完整加载链重建exit0，F盘base_chunk_memo_sync_green_01的9项SQL/统计/Base集成检查通过、冻结一致。性能原始产物仍对应19deebac1ee加本切片，未将合并后小集成门冒充新性能基线。切片提交ab7c9eddf40；总体目标继续active。
