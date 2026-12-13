@@ -937,5 +937,9 @@
       }
     },
     "remaining": "Current panel retains original OperationId, explicit maintenance boundary and unfinished parallel SQL scope questions plus overall acceptance. No new storage implementation or user-deferred work."
+  },
+  "commit_boundary_followup": {
+    "evidence": "storage_native_reclaim_checkpoint.json#precommit_independent_fault",
+    "state": "During final review, restored original no-submission rejection against concurrent physical failure and released speculative pending admission; actual4-way RED->GREEN, default60 and concurrent7 controls. Persistent format/defaults and previously verified scale remain unchanged."
   }
 }

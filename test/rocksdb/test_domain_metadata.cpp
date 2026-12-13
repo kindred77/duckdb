@@ -4,6 +4,9 @@
 #include "test_exception_matcher.hpp"
 #include "rocksdb/bounded_compaction.h"
 #include "rocksdb/utilities/stackable_db.h"
+#include "rocksdb/file_system.h"
+#include "bound_file_system.hpp"
+#include "duckdb/common/local_file_system.hpp"
 #include <future>
 
 using namespace duckdb;
@@ -43,6 +46,56 @@ TEST_CASE("Native SST reclaim retains its original bounded entry separately from
 }
 
 namespace {
+class ReclaimSstFailure final : public rocksdb::FileSystemWrapper {
+public:
+	ReclaimSstFailure()
+	    : FileSystemWrapper(rocksdb::Env::Default()->GetFileSystem()), allowed(release.get_future().share()) {
+	}
+	const char *Name() const override {
+		return "ReclaimSstFailure";
+	}
+	rocksdb::IOStatus NewWritableFile(const std::string &path, const rocksdb::FileOptions &options,
+	                                  std::unique_ptr<rocksdb::FSWritableFile> *file,
+	                                  rocksdb::IODebugContext *debug) override {
+		if (StringUtil::EndsWith(path, ".sst") && armed.exchange(false)) {
+			entered.set_value();
+			if (allowed.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
+				return rocksdb::IOStatus::IOError("Controlled SST failure was not released");
+			}
+			++failures;
+			return rocksdb::IOStatus::IOError("Controlled submitted SST output failure");
+		}
+		return target()->NewWritableFile(path, options, file, debug);
+	}
+	void Release() {
+		if (!released.exchange(true)) {
+			release.set_value();
+		}
+	}
+	std::atomic<bool> armed {false}, released {false};
+	std::atomic<uint32_t> failures {0};
+	std::promise<void> entered, release;
+	std::shared_future<void> allowed;
+};
+
+class CommitDiskCallback final : public LocalFileSystem {
+public:
+	optional<DiskSpaceInfo> GetDiskSpace(Context &context, const string &path) override {
+		if (on_query && --queries_until_callback == 0) {
+			auto callback = std::exchange(on_query, {});
+			callback();
+		}
+		auto result = LocalFileSystem::GetDiskSpace(context, path);
+		if (force_pressure && result) {
+			result->available_bytes = MinValue<uint64_t>(result->available_bytes, result->capacity_bytes / 20);
+		}
+		return result;
+	}
+	std::function<void()> on_query;
+	uint32_t queries_until_callback = 1;
+	bool force_pressure = false;
+};
+
 struct ReclaimObserver final : rocksdb::StackableDB {
 	explicit ReclaimObserver(std::unique_ptr<rocksdb::DB> db, domain_detail::DomainCore &owner)
 	    : StackableDB(std::move(db)), owner(owner) {
@@ -475,6 +528,151 @@ TEST_CASE("Native reclaim rejects readonly owners and continuation from an earli
 	StorageDomain reader(fs, manager, root, 1, readonly);
 	REQUIRE_THROWS(reader.ReclaimNative());
 	REQUIRE_FALSE(reader.NeedsRecovery());
+}
+
+TEST_CASE("A maintenance fault before this batch submits rejects without retaining its pending grant",
+          "[rocks_native_reclaim_precommit]") {
+	if (!migration::ConcurrentReclaimEnabled() || migration::CleanReclaimEnabled()) {
+		return;
+	}
+	const auto direct_base = GENERATE(false, true);
+	const auto publication_pressure = GENERATE(false, true);
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	CommitDiskCallback disk;
+	BoundFileSystem fs(disk, db.instance->GetContext());
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	auto failure_fs = std::make_shared<ReclaimSstFailure>();
+	std::shared_ptr<rocksdb::Env> environment = rocksdb::NewCompositeEnv(failure_fs);
+	REQUIRE(native->SetEnvironmentBeforeOpen(environment).ok());
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.rowgroup_max_bytes = 256ULL << 20;
+	const auto root = TestCreatePath("native-reclaim-precommit-" + std::to_string(direct_base) +
+	                                 std::to_string(publication_pressure));
+	TableId table;
+	uint64_t transaction_id;
+	vector<BaseFileRef> private_files;
+	{
+		StorageDomain domain(fs, manager, root, 1, options, backend);
+		{
+			auto seed = domain.Begin();
+			seed->BeginStatement();
+			table = seed->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::VARCHAR, false}}, 1, {1}});
+			DataChunk input;
+			input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR}, 1);
+			FlatVector::Writer<int64_t>(input.data[0], 1).WriteValue(1);
+			FlatVector::Writer<string_t>(input.data[1], 1).WriteValue(string_t("seed"));
+			seed->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+			seed->FinishStatement();
+			REQUIRE(Commit(*seed).state == CommitState::COMMITTED);
+		}
+		FlushBase(domain, table);
+		domain.Flush();
+		const auto original = domain.CaptureSnapshot()->BaseFiles(table, 1, 1).at(0);
+		auto change = domain.Begin();
+		change->BeginStatement();
+		{
+			const idx_t count = direct_base ? 129 : 1;
+			const string value(direct_base ? 1ULL << 20 : 16, 'v');
+			for (idx_t first = 0; first < count; first += 3) {
+				const auto batch_rows = MinValue<idx_t>(3, count - first);
+				DataChunk input;
+				input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR}, batch_rows);
+				{
+					auto keys = FlatVector::Writer<int64_t>(input.data[0], batch_rows);
+					auto values = FlatVector::Writer<string_t>(input.data[1], batch_rows);
+					for (idx_t row = 0; row < batch_rows; ++row) {
+						keys.WriteValue(int64_t(first + row + 2));
+						values.WriteValue(string_t(value));
+					}
+				}
+				change->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+			}
+		}
+		change->FinishStatement();
+		{
+			StorageSnapshot staged(*change);
+			for (auto group : staged.RowGroups(table, 1)) {
+				for (const auto &file : staged.BaseFiles(table, 1, group)) {
+					if (file.object_id != original.object_id) {
+						private_files.push_back(file);
+					}
+				}
+			}
+		}
+		REQUIRE(private_files.empty() != direct_base);
+		transaction_id = change->TransactionId();
+		auto prepared = change->PrepareCommit();
+		const auto before = domain.Metrics();
+		const auto pending_before = native->pending_node_bytes();
+		auto entered = failure_fs->entered.get_future();
+		failure_fs->armed = true;
+		auto physical = std::async(std::launch::async, [&]() -> std::exception_ptr {
+			try {
+				domain.ReclaimNative();
+				return nullptr;
+			} catch (...) {
+				return std::current_exception();
+			}
+		});
+		struct Release {
+			ReclaimSstFailure &fs;
+			~Release() {
+				fs.Release();
+			}
+		} release {*failure_fs};
+		REQUIRE(entered.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+		std::exception_ptr physical_error;
+		bool queried = false;
+		disk.queries_until_callback = publication_pressure ? 2 : 1;
+		disk.on_query = [&] {
+			queried = true;
+			disk.force_pressure = publication_pressure;
+			failure_fs->Release();
+			if (physical.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+				throw IOException("Maintenance fault publication waited for this preflight writer");
+			}
+			physical_error = physical.get();
+		};
+		std::optional<CommitOutcome> result;
+		std::exception_ptr preflight_error;
+		try {
+			result = change->Commit(*prepared);
+		} catch (...) {
+			preflight_error = std::current_exception();
+		}
+		disk.force_pressure = false;
+		const auto after = domain.Metrics();
+		CAPTURE(direct_base, publication_pressure, bool(preflight_error), result ? int(result->state) : -1,
+		        before.write_attempts, after.write_attempts, native->pending_node_bytes(), pending_before);
+		REQUIRE(queried);
+		REQUIRE(physical_error);
+		REQUIRE(failure_fs->failures == 1);
+		REQUIRE(domain.NeedsRecovery());
+		REQUIRE(after.write_attempts == before.write_attempts);
+		REQUIRE(after.native_sequence == before.native_sequence);
+		REQUIRE_FALSE(preflight_error);
+		REQUIRE(result->state == CommitState::REJECTED);
+		REQUIRE(native->pending_node_bytes() == pending_before);
+		change->Rollback();
+		prepared.reset();
+		change.reset();
+	}
+	StorageDomain reopened(fs, manager, root, 1, options, backend);
+	REQUIRE_FALSE(reopened.NeedsRecovery());
+	REQUIRE(reopened.ResolveCommit(transaction_id).state == CommitState::REJECTED);
+	REQUIRE(reopened.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1))).has_value());
+	REQUIRE_FALSE(reopened.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(2))).has_value());
+	REQUIRE(reopened.CaptureSnapshot()->GetPendingBaseBytes() == 0);
+	for (uint32_t pass = 0; pass < 4; ++pass) {
+		reopened.Reclaim();
+	}
+	for (const auto &file : private_files) {
+		REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, file.relative_locator)));
+	}
+	REQUIRE(native->pending_node_bytes() == 0);
 }
 
 TEST_CASE("Native SST reclamation preserves the complete storage domain through RG retirement and Base GC",

@@ -566,5 +566,281 @@
       "Existing Native WAL, waiting wakeups, Base GC and shutdown controls cover conversion call sites; no new whole-domain, long scale or process matrix rerun"
     ],
     "remaining": "Overall C5/C6/S6/S7 and existing pending scope entries remain active; this corrects the original concurrent fault protocol only."
+  },
+  "precommit_independent_fault": {
+    "date": "2026-12-13",
+    "parent": "9425cf5c2449ab5e59b4f48fb5a4b4890d25d42b",
+    "original_contract": "Tablet::Install checks the existing fault before its own Native admission/ArmWriteFault; independent physical uncertainty does not imply an unattempted logical batch was submitted.",
+    "defect": "After the Commit loop recovery check, SST failure during disk preflight could set the independent maintenance fence. Domain.Write entry then refused before this batch crossed its boundary, but catch returned UNKNOWN and pending grant destructor retained the speculative node total. Existing pressure retry also kept the grant and threw only on the following loop.",
+    "actual_red": {
+      "pending": {
+        "write_attempts_before": 6,
+        "write_attempts_after": 6,
+        "native_sequence_unchanged": true,
+        "outcome": "UNKNOWN",
+        "pending_before": 0,
+        "pending_after": 162
+      },
+      "private_base": {
+        "write_attempts_before": 7,
+        "write_attempts_after": 7,
+        "native_sequence_unchanged": true,
+        "outcome": "UNKNOWN"
+      },
+      "publication_pressure": "Both paths threw a later preflight exception despite no submission; pending path retained162bytes. Four generator combinations failed at their expected protocol assertions."
+    },
+    "change": [
+      "PendingAdmission records whether this batch reached the existing before_write responsibility boundary",
+      "Its speculative grant restores on all unsubmitted exits even while another maintenance operation fenced the domain",
+      "Known pre-submission failure returns REJECTED and consumes/closes the prepared attempt through the existing reject helper",
+      "Submitted failure still returns UNKNOWN and retains its grant/private output proof conservatively; known successful overlapping write stays COMMITTED",
+      "No public API, persistent format, defaults, thresholds, lease, recovery authority or resource hierarchy changes"
+    ],
+    "control": {
+      "case": "[rocks_native_reclaim_precommit]",
+      "mechanism": "Actual Native SST NewWritableFile IO error, released during the real bound filesystem disk query, with a real StorageTransaction/PreparedCommit. No production hook.",
+      "combinations": [
+        "pending / outer disk preflight",
+        "pending / after Native admission plus resource pressure",
+        "private Base / outer disk preflight",
+        "private Base / after Native admission plus resource pressure"
+      ],
+      "private_fixture": "129MiB logical user value data across3-row appends so each original logical page stays below4MiB; existing256MiB private payload limit. New-table RG byte limit256MiB is test configuration only; production defaults unchanged.",
+      "assertions": [
+        "Actual physical error and recovery fence remain",
+        "Own native write_attempts and sequence unchanged",
+        "REJECTED, pending total restored to prior0",
+        "Rollback/owner teardown and original bounded GC/reopen remove private outputs safely",
+        "Reopen resolves aborted transaction as REJECTED, original PK remains and new PK absent, no persisted pending payload"
+      ]
+    },
+    "validation": {
+      "native_reclaim_precommit_red": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "90",
+          "--batch-size",
+          "5",
+          "--fail-require-skip",
+          "[rocks_native_reclaim_precommit]"
+        ],
+        "exit_code": 1,
+        "environment_overrides": {
+          "YIHUDB_ROCKS_CONCURRENT_RECLAIM": "1",
+          "YIHUDB_ROCKS_CLEAN_RECLAIM": "0"
+        },
+        "log": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_precommit_red.log"
+      },
+      "native_reclaim_precommit_actual_red": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "90",
+          "--batch-size",
+          "5",
+          "--fail-require-skip",
+          "[rocks_native_reclaim_precommit]"
+        ],
+        "exit_code": 1,
+        "environment_overrides": {
+          "YIHUDB_ROCKS_CONCURRENT_RECLAIM": "1",
+          "YIHUDB_ROCKS_CLEAN_RECLAIM": "0"
+        },
+        "log": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_precommit_actual_red.log"
+      },
+      "native_reclaim_precommit_extended_red": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "90",
+          "--batch-size",
+          "5",
+          "--fail-require-skip",
+          "[rocks_native_reclaim_precommit]"
+        ],
+        "exit_code": 1,
+        "environment_overrides": {
+          "YIHUDB_ROCKS_CONCURRENT_RECLAIM": "1",
+          "YIHUDB_ROCKS_CLEAN_RECLAIM": "0"
+        },
+        "log": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_precommit_extended_red.log"
+      },
+      "native_reclaim_precommit_green": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "90",
+          "--batch-size",
+          "5",
+          "--fail-require-skip",
+          "[rocks_native_reclaim_precommit]",
+          "[rocks_native_reclaim_fault_order]",
+          "[rocks_native_reclaim_concurrent]",
+          "[rocks_native_reclaim_domain]"
+        ],
+        "exit_code": 0,
+        "environment_overrides": {
+          "YIHUDB_ROCKS_CONCURRENT_RECLAIM": "1",
+          "YIHUDB_ROCKS_CLEAN_RECLAIM": "0"
+        },
+        "log": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_precommit_green.log"
+      },
+      "native_reclaim_precommit_final_default": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "90",
+          "--batch-size",
+          "5",
+          "--fail-require-skip",
+          "[rocks_native_reclaim]",
+          "[rocks_native_reclaim_fault]",
+          "[rocks_native_reclaim_domain]",
+          "[rocks_reclamation]",
+          "[rocks_snapshot]",
+          "[rocks_native_transaction]",
+          "[rocks_bitmap_runtime_limits]",
+          "[rocks_bitmap_runtime_guards]",
+          "[rocks_bitmap_runtime_wal]",
+          "[rocks_compaction_selection_wal]",
+          "[rocks_pending_pressure_hard_wal]",
+          "[rocks_pending_node_wal]",
+          "[rocks_debt_background_unknown]",
+          "[rocks_base_fragment_background_unknown]",
+          "[rocks_base_background_close]",
+          "[rocks_memory_publication_race]",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 0,
+        "environment_overrides": {},
+        "log": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_precommit_final_default.log"
+      },
+      "native_reclaim_precommit_final_concurrent": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "90",
+          "--batch-size",
+          "5",
+          "--fail-require-skip",
+          "[rocks_native_reclaim_precommit]",
+          "[rocks_native_reclaim_fault_order]",
+          "[rocks_native_reclaim_concurrent]",
+          "[rocks_native_reclaim_domain]",
+          "[rocks_native_reclaim_fault]",
+          "[rocks_memory_publication_race]",
+          "[rocks_pending_node_wal]"
+        ],
+        "exit_code": 0,
+        "environment_overrides": {
+          "YIHUDB_ROCKS_CONCURRENT_RECLAIM": "1",
+          "YIHUDB_ROCKS_CLEAN_RECLAIM": "0"
+        },
+        "log": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_precommit_final_concurrent.log"
+      }
+    },
+    "results": [
+      {
+        "mode": "default required neighboring gates plus11Rocks SQL",
+        "passed": 60,
+        "skipped": 0,
+        "seconds": 49
+      },
+      {
+        "mode": "concurrent rewrite-all precommit/fault-order/domain/pressure/WAL controls",
+        "passed": 7,
+        "skipped": 0,
+        "seconds": 4
+      }
+    ],
+    "counts_overlap": true,
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 24.335258099948987
+    },
+    "freeze": {
+      "entries": 197,
+      "before": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_precommit_final\\hashes.json",
+      "after": ".superpowers\\sdd\\storage_s2_s3\\runs\\native_reclaim_precommit_final\\hashes_after.json",
+      "matches": true
+    },
+    "fixture_failures_retained": [
+      "First fixture called TransactionId after PrepareCommit and correctly hit the closed/prepared guard; moved ID capture earlier",
+      "First private fixture placed129MiB in one original4MiB logical page and correctly failed its page budget; used original3-row appends, no page budget increase. Only the subsequent four-case protocol failure is the complete RED."
+    ],
+    "review": [
+      "Submission marker is at the exact existing item.consumed/before_write boundary, so virtual Write faults cannot become false REJECTED",
+      "Grant ownership is independent of global recovery: rejecting an attempt sets consumed but never submitted",
+      "Both ordinary exception and pressure-retry catch paths use the same existing reject/unknown classification",
+      "Speculative negative or positive pending changes restore through existing Set(before), as previous nonfaulted preflight exits did",
+      "Private file retention remains tied to actual original submission; existing ownership/GC protocol unchanged",
+      "Affected actual WAL UNKNOWN, node pressure, cancellation/close, compaction/GC, manager and SQL consumers passed; no full/scale/process matrix rerun"
+    ],
+    "source_sha256": {
+      "extension/rocksdb/storage/storage_domain.cpp": "d88317c9b384e11a9cfc475b143ca50d70390831148ca768e74af1165533771f",
+      "test/rocksdb/test_domain_metadata.cpp": "542bddf0cecde4e5f6d710c536bd900b4a117f474e032b7e005c76d2d1382dc0"
+    },
+    "raw_artifacts": {
+      "dev_docs\\yihudb_migration\\acceptance\\artifacts\\requirements_reconciliation\\precommit_fence_red.log.gz": {
+        "sha256": "1683f4e8597402bbfa70c27e189b5a1ab2ac1a5559b987cc5d8645f4cf666d0f",
+        "bytes": 1123
+      },
+      "dev_docs\\yihudb_migration\\acceptance\\artifacts\\requirements_reconciliation\\precommit_fence_red.json.gz": {
+        "sha256": "00739cdc7819c9f3f6a5f0166ed7f46c93d93417b06bfeb4ba56152692ebfbea",
+        "bytes": 198
+      },
+      "dev_docs\\yihudb_migration\\acceptance\\artifacts\\requirements_reconciliation\\precommit_fence_default.log.gz": {
+        "sha256": "3b3bac1296b20b1fe0164e134cb89e7353d1a33a206a58c3dd1686e9f46009ec",
+        "bytes": 361
+      },
+      "dev_docs\\yihudb_migration\\acceptance\\artifacts\\requirements_reconciliation\\precommit_fence_default.json.gz": {
+        "sha256": "1cbcbd6d0bcb1a3607cfb7ae02c27824df646c1e5cd906edf4b4e3cab8458e74",
+        "bytes": 345
+      },
+      "dev_docs\\yihudb_migration\\acceptance\\artifacts\\requirements_reconciliation\\precommit_fence_concurrent.log.gz": {
+        "sha256": "2ccc9f43217b6ef130c881c37ccf94166e8d5f6d0d58afc6d0a9e9d3b16787e8",
+        "bytes": 270
+      },
+      "dev_docs\\yihudb_migration\\acceptance\\artifacts\\requirements_reconciliation\\precommit_fence_concurrent.json.gz": {
+        "sha256": "98f5cf9f54796c89db528652563d2422bdc6bb8b76125f6b92e6986c1d3d68e7",
+        "bytes": 255
+      },
+      "dev_docs\\yihudb_migration\\acceptance\\artifacts\\requirements_reconciliation\\precommit_fence_hashes.json.gz": {
+        "sha256": "c6517a02bc2e88ec5eedde6c184c717fbe455e30140a9fc24b8f4ecbfed3235d",
+        "bytes": 9862
+      },
+      "dev_docs\\yihudb_migration\\acceptance\\artifacts\\requirements_reconciliation\\precommit_fence_hashes_after.json.gz": {
+        "sha256": "c6517a02bc2e88ec5eedde6c184c717fbe455e30140a9fc24b8f4ecbfed3235d",
+        "bytes": 9862
+      },
+      "dev_docs\\yihudb_migration\\acceptance\\artifacts\\requirements_reconciliation\\precommit_fence_production.patch.gz": {
+        "sha256": "b6cb9b76c8cc28bea53f65fa222a24af6552177b9b8092024954aee664fa10dd",
+        "bytes": 746
+      },
+      "dev_docs\\yihudb_migration\\acceptance\\artifacts\\requirements_reconciliation\\precommit_fence_test.cpp.gz": {
+        "sha256": "493ab4eb1937b5b3eac642f09c8271c92a9e2be6cdb2071bf4437673f5d443d8",
+        "bytes": 13723
+      }
+    },
+    "remaining": "Existing OperationId, explicit maintenance and unfinished parallel SQL scope questions plus overall migration acceptance remain active."
   }
 }

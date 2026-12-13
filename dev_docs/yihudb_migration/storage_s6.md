@@ -1,3 +1,9 @@
+2026-12-13 WAL前独立维护故障差项已纠正：真实SST输出失败插入本批容量复核时，原实现本批write_attempts/sequence未增却返回UNKNOWN，pending多保留162字节；Native准入后的压力分支也保留同一准入并在下一轮抛错。现在沿原before_write责任边界记录本批submitted，未提交出口返还推测pending并由原reject返回REJECTED；已进入边界的失败继续UNKNOWN，成功的并发写仍COMMITTED。私有Base保留/安全GC沿原协议。没有新增API、格式、阈值或资源权威。
+
+pending/私有Base×复核/准入后压力四种真实交错RED→GREEN；最终默认相邻及11 SQL共60项通过、并发七项通过，0跳过，49/4秒，197项冻结一致，实际闭包构建及格式检查通过。两处夹具保护错误单独保留，未当产品RED；未重复全域/规模/进程矩阵。见[同一回收检查点 precommit_independent_fault](acceptance/storage_native_reclaim_checkpoint.json)。原接口范围等待原问题答复，整体未收口。
+
+2026-12-13 WAL前独立维护故障分类审查启动：原Install在提交前发现已有维护故障时明确“未尝试”，当前Commit的catch仅判断整个domain.recovery，可能在自己的before_write尚未执行时将另一维护故障算为本批UNKNOWN，并因同一全域判断保留未提交pending准入。先用真实Native SST输出失败和既有文件系统容量复核接缝受控交错，分别覆盖pending及私有Base（测试RG字节配置仅为使原大小批分界可达，不改生产默认）；证明本批write_attempts/sequence不变、恢复仍fenced、结果非UNKNOWN、pending额度返还、私有文件沿原安全回收/重开。复用Native Env/FileSystem、原事务和Catch，不加生产测试hook/新协议；待真实RED后沿既有本批提交责任标志区分，不改变已进入提交边界的UNKNOWN/收据语义。仅必要定向及WAL/准入/回收邻接，不重跑规模/全域。
+
 2026-12-13当前面板核对及远端整合：1af6fab491e集中编号2/3/4/5完成证据与剩余范围，复验7份原始日志及28项源码，保留65通过/1失败与后续修正，不改写全绿；纠正旧fold“不复制未更新列”的冲突指令。随后正常merge654e6ceeefe合入8eb2ff59f5b的CBO统计/探索来源生命周期修改，无存储/规范重叠；实际公共头/host/扩展/program闭包93.49秒构建成功，Rocks规划/归档/早期依赖及全部11 SQL共22通过、0跳过、22秒，194项冻结一致。原GiB/8GiB/资源/进程纪元未重跑；远端Q16/SAMPLE两项未决保留，不冒充全分支通过。见[核对及整合证据](acceptance/storage_2345_requirements_audit.json)。
 
 2026-12-13 远端CBO整合验证预声明：本地文档核对1af6fab491e后正常merge 654e6ceeefe合入origin8eb2ff59f5b（产品51ccf0452bf），涉及Memo/rule_registry/statistics_provider七个源码/公共头及CBO测试，无存储/规范/专项文档交集，存储机制未改。远端既有Q16预算/SAMPLE两项失败保留原记录，不因合入声称全分支通过，也本轮不重跑全CBO或更改这些未决门。
