@@ -439,14 +439,24 @@
   "resolved_this_turn": "separate WBM probe and automatic lane tests did not prove joint worker chain; added combined actual Base worker/native bitmap flush/WBM stall control",
   "remaining": [
     {
-      "priority": "original facts migration",
-      "item": "Restore original complete Capture/Archive/import/archive-only replay and finish C3/C7 consumer reconciliation",
-      "state": "Explicit Analyze API and existing Native statistics consumer verified; original translator has no SQL ANALYZE production entry, so adding SQL is not a migration completion gate"
+      "priority": "P0 original migration",
+      "item": "Caller OperationId request scope and digest/receipt retry mapping",
+      "state": "Existing user question pending; internal transaction_id/ResolveCommit is not a substitute. No new API/format implemented."
     },
     {
-      "priority": "scope limitation",
-      "item": "TB/billion-row and indefinite soak/other-platform evidence",
-      "state": "Not run or claimed; keep user-deferred Linux/sanitizer/distributed/replication constraints. Do not repeat validated controls without new cause."
+      "priority": "P1 original migration",
+      "item": "Explicit per-tablet ScheduleMaintenance/WaitForMaintenance/StopMaintenance boundary",
+      "state": "Existing user question pending. Automatic worker is implemented; explicit request, completion statistics/error and stopping semantics are not yet equivalent."
+    },
+    {
+      "priority": "scope decision",
+      "item": "Whether to complete original unfinished parallel SQL source in this task",
+      "state": "Existing user question pending. Original implemented range/prepaid/single-local/metrics and native worker controls migrated; do not label unfinished original feature a lost capability or claim SQL parallel completion."
+    },
+    {
+      "priority": "overall acceptance",
+      "item": "Final whole-migration review and required affected-path integration after remaining interface decisions/implementation",
+      "state": "Still active. Preserve verified epochs and failures; no automatic rerun of full/scale/process matrices. TB/billion-row/indefinite soak and user-deferred platforms/features remain unverified scope limits, not evidence already delivered."
     }
   ],
   "deferred_by_user": [
@@ -547,5 +557,456 @@
   "default_gib_automatic_l1_checkpoint": {
     "evidence": "storage_base_physical_memory_checkpoint.json#automatic_l1_default_target",
     "state": "Original default1GiB target /2GiB hard bound now validated through actual automatic worker, all-row ordinal order, long snapshots, single-RG rewrite, GC/reopen and process memory observation; one new variant, not repeated old scale. Source2->output2, largest1203500164bytes and tail426637852bytes; no file-count or performance-gain claim."
+  },
+  "remaining_before_current_reconciliation": [
+    {
+      "priority": "original facts migration",
+      "item": "Restore original complete Capture/Archive/import/archive-only replay and finish C3/C7 consumer reconciliation",
+      "state": "Explicit Analyze API and existing Native statistics consumer verified; original translator has no SQL ANALYZE production entry, so adding SQL is not a migration completion gate"
+    },
+    {
+      "priority": "scope limitation",
+      "item": "TB/billion-row and indefinite soak/other-platform evidence",
+      "state": "Not run or claimed; keep user-deferred Linux/sanitizer/distributed/replication constraints. Do not repeat validated controls without new cause."
+    }
+  ],
+  "current_reconciliation_20261213": {
+    "parent": "97291b734647fe9e3805633a30ff3f3a098da2c5",
+    "production_changed": false,
+    "assessment": "Numbered2/3/4/5 production mechanisms and specified Windows controls are implemented and evidenced; whole migration remains unachieved because original request/explicit-maintenance interfaces require scope decisions and remaining overall acceptance is open.",
+    "contracts": {
+      "2": {
+        "state": "Implemented / Windows functional, capacity, persistence and whole-RG layout controls verified",
+        "evidence": [
+          "storage_rg_creation_defaults_checkpoint.json",
+          "storage_fold_single_file_checkpoint.json",
+          "storage_fold_capacity_retry_checkpoint.json",
+          "storage_pending_default_capacity_checkpoint.json",
+          "storage_base_physical_memory_checkpoint.json#automatic_l1_default_target"
+        ]
+      },
+      "3": {
+        "state": "Automatic bounded original fold/rewrite, isolation, frozen scope, continuation and UNKNOWN verified; explicit manual API mapping remains separately pending",
+        "evidence": [
+          "storage_debt_background_checkpoint.json",
+          "storage_debt_continuous_checkpoint.json",
+          "storage_base_wbm_progress_checkpoint.json",
+          "storage_native_reclaim_checkpoint.json#recovery_fault_order"
+        ]
+      },
+      "4": {
+        "state": "Tablet/node pending hard/resume, combined70/90/50 memory gates, cancellation, self-wait refusal, pre-WAL recheck, sustained overload and actual default8GiB evidence verified. Foreground soft delay deferred by user.",
+        "evidence": [
+          "storage_memory_hard_checkpoint.json",
+          "storage_multidomain_overload_epochs_checkpoint.json",
+          "storage_pending_default_capacity_checkpoint.json",
+          "storage_pressure_process_checkpoint.json",
+          "storage_native_reclaim_checkpoint.json#recovery_fault_order"
+        ]
+      },
+      "5": {
+        "state": "Actual-volume20/10/25, query failure refusal, optional per-tablet physical file80/100/60 and I/live/retired accounting, maintenance progress and default GiB auto L1 lifecycle verified; file max default0 retained.",
+        "evidence": [
+          "storage_disk_hard_checkpoint.json",
+          "storage_base_file_count_checkpoint.json",
+          "storage_file_disk_memory_checkpoint.json",
+          "storage_l1_group_budget_checkpoint.json",
+          "storage_base_physical_memory_checkpoint.json#automatic_l1_default_target"
+        ]
+      }
+    },
+    "historical_primary_logs_reverified": [
+      {
+        "checkpoint": "storage_rg_creation_defaults_checkpoint.json",
+        "run": "rg_defaults_green_20261212a",
+        "exit_code": 0,
+        "summary": "ran tests: 28 passed, 0 skipped in 16s",
+        "raw_log_sha256": "7bc623fa40384be72c8a3c062178eb8c8939189bf86fbfca1aa882563969197f"
+      },
+      {
+        "checkpoint": "storage_debt_background_checkpoint.json",
+        "run": "debt_background_final_20261212a",
+        "exit_code": 0,
+        "summary": "ran tests: 27 passed, 0 skipped in 89s",
+        "raw_log_sha256": "3967ec44e9b6e364990c8106e0e0373825815ef16c32b5498cd6a5f81e43d2e6"
+      },
+      {
+        "checkpoint": "storage_memory_hard_checkpoint.json",
+        "run": "memory_hard_controls_20261212a",
+        "exit_code": 0,
+        "summary": "ran tests: 5 passed, 0 skipped in 1s",
+        "raw_log_sha256": "49261d0462d7c61e09a6d20fccd36133bffcdee11cf45182b6db04395bc5535a"
+      },
+      {
+        "checkpoint": "storage_memory_hard_checkpoint.json",
+        "run": "memory_hard_adj_20261212a",
+        "exit_code": 0,
+        "summary": "ran tests: 58 passed, 0 skipped in 25s",
+        "raw_log_sha256": "9c0dd16c367f37c15d513f40651b83501762a0444a19e742243aa7f1d857cde2"
+      },
+      {
+        "checkpoint": "storage_disk_hard_checkpoint.json",
+        "run": "disk_hard_controls_20261212a",
+        "exit_code": 0,
+        "summary": "ran tests: 9 passed, 0 skipped in 3s",
+        "raw_log_sha256": "9a148d34483dc99e7623bdb5c0653907e7d4829c9d9dabe5dc9122c9bce566b3"
+      },
+      {
+        "checkpoint": "storage_disk_hard_checkpoint.json",
+        "run": "disk_hard_adj_20261212a",
+        "exit_code": 1,
+        "summary": "ran tests: 65 passed, 1 failed, 0 skipped in 26s",
+        "raw_log_sha256": "cefc88e1eea6568558ded6bbc1a327bb0c5cfa5f6c534721a42b245b737f27b1"
+      },
+      {
+        "checkpoint": "storage_disk_hard_checkpoint.json",
+        "run": "disk_hard_prepare_green_20261212a",
+        "exit_code": 0,
+        "summary": "ran tests: 3 passed, 0 skipped in 0s",
+        "raw_log_sha256": "00127239ef41fa12af04e85dfdf526d9749aa2b3d7bedacea143ce5e3b191c1d"
+      }
+    ],
+    "historical_failure_not_overwritten": "disk_hard_adj_20261212a remains exit1/65pass1fail; original corrected preparation3pass checkpoint retained separately. No summed all-green report.",
+    "original_facts_consumer_closure": "storage_planning_consumer_exit_checkpoint.json proves original Capture/Archive/import/replay consumers, replacing the earlier remaining list claim that archive is not migrated. Its own limits remain; not a whole-migration completion.",
+    "current_source_checks": [
+      {
+        "path": "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp",
+        "marker": "rowgroup_max_rows = 524288",
+        "line": 59,
+        "sha256": "46694cba8f8cf1333cde031e71c56db4bafa8a4770f9971fad5aaee7717e18dd"
+      },
+      {
+        "path": "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp",
+        "marker": "rowgroup_max_bytes = 128ULL * 1024 * 1024",
+        "line": 60,
+        "sha256": "46694cba8f8cf1333cde031e71c56db4bafa8a4770f9971fad5aaee7717e18dd"
+      },
+      {
+        "path": "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp",
+        "marker": "delta_rows_per_range = 4096",
+        "line": 58,
+        "sha256": "46694cba8f8cf1333cde031e71c56db4bafa8a4770f9971fad5aaee7717e18dd"
+      },
+      {
+        "path": "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp",
+        "marker": "ReclaimNative(",
+        "line": 574,
+        "sha256": "46694cba8f8cf1333cde031e71c56db4bafa8a4770f9971fad5aaee7717e18dd"
+      },
+      {
+        "path": "extension/rocksdb/storage/tablet_metadata.hpp",
+        "marker": "head.group_max_rows = GetLE32",
+        "line": 37,
+        "sha256": "c084de93999c287c0e4ec0e8c3aa46fe6deaddde1e19a6a918a9e4b1c5f4cc25"
+      },
+      {
+        "path": "extension/rocksdb/storage/tablet_metadata.hpp",
+        "marker": "head.group_max_bytes = GetLE64",
+        "line": 38,
+        "sha256": "c084de93999c287c0e4ec0e8c3aa46fe6deaddde1e19a6a918a9e4b1c5f4cc25"
+      },
+      {
+        "path": "extension/rocksdb/storage/base_maintenance.cpp",
+        "marker": "bool RunDebt(",
+        "line": 254,
+        "sha256": "6bd87b7a85dc53e30e5688b1a2570cd9f7f0afd26889eaaea8da969e2ebade27"
+      },
+      {
+        "path": "extension/rocksdb/storage/base_maintenance.cpp",
+        "marker": "limits.max_groups_examined = 1",
+        "line": 257,
+        "sha256": "6bd87b7a85dc53e30e5688b1a2570cd9f7f0afd26889eaaea8da969e2ebade27"
+      },
+      {
+        "path": "extension/rocksdb/storage/base_maintenance.cpp",
+        "marker": "entry.debt_through_group =",
+        "line": 268,
+        "sha256": "6bd87b7a85dc53e30e5688b1a2570cd9f7f0afd26889eaaea8da969e2ebade27"
+      },
+      {
+        "path": "extension/rocksdb/storage/base_maintenance.cpp",
+        "marker": "StageNextCompaction(",
+        "line": 290,
+        "sha256": "6bd87b7a85dc53e30e5688b1a2570cd9f7f0afd26889eaaea8da969e2ebade27"
+      },
+      {
+        "path": "extension/rocksdb/storage/base_maintenance.cpp",
+        "marker": "BeginMaintenance(",
+        "line": 196,
+        "sha256": "6bd87b7a85dc53e30e5688b1a2570cd9f7f0afd26889eaaea8da969e2ebade27"
+      },
+      {
+        "path": "extension/rocksdb/storage/base_maintenance.cpp",
+        "marker": "policy.maintenance_max_file_groups",
+        "line": 168,
+        "sha256": "6bd87b7a85dc53e30e5688b1a2570cd9f7f0afd26889eaaea8da969e2ebade27"
+      },
+      {
+        "path": "extension/rocksdb/storage/native_resource_options.h",
+        "marker": "pending_tablet_hard_bytes = 1ULL << 30",
+        "line": 17,
+        "sha256": "b8e521e8c32a64bb7fc0655c74fb8c9e5c160e32bd4a14e22599442bde680b9b"
+      },
+      {
+        "path": "extension/rocksdb/storage/native_resource_options.h",
+        "marker": "pending_node_hard_bytes = 8ULL << 30",
+        "line": 20,
+        "sha256": "b8e521e8c32a64bb7fc0655c74fb8c9e5c160e32bd4a14e22599442bde680b9b"
+      },
+      {
+        "path": "extension/rocksdb/storage/native_resource_options.h",
+        "marker": "memory_soft_percent = 70",
+        "line": 22,
+        "sha256": "b8e521e8c32a64bb7fc0655c74fb8c9e5c160e32bd4a14e22599442bde680b9b"
+      },
+      {
+        "path": "extension/rocksdb/storage/native_resource_options.h",
+        "marker": "memory_hard_percent = 90",
+        "line": 23,
+        "sha256": "b8e521e8c32a64bb7fc0655c74fb8c9e5c160e32bd4a14e22599442bde680b9b"
+      },
+      {
+        "path": "extension/rocksdb/storage/native_resource_options.h",
+        "marker": "memory_resume_percent = 50",
+        "line": 24,
+        "sha256": "b8e521e8c32a64bb7fc0655c74fb8c9e5c160e32bd4a14e22599442bde680b9b"
+      },
+      {
+        "path": "extension/rocksdb/storage/native_resource_options.h",
+        "marker": "disk_soft_free_percent = 20",
+        "line": 25,
+        "sha256": "b8e521e8c32a64bb7fc0655c74fb8c9e5c160e32bd4a14e22599442bde680b9b"
+      },
+      {
+        "path": "extension/rocksdb/storage/native_resource_options.h",
+        "marker": "disk_hard_free_percent = 10",
+        "line": 26,
+        "sha256": "b8e521e8c32a64bb7fc0655c74fb8c9e5c160e32bd4a14e22599442bde680b9b"
+      },
+      {
+        "path": "extension/rocksdb/storage/native_resource_options.h",
+        "marker": "disk_resume_free_percent = 25",
+        "line": 27,
+        "sha256": "b8e521e8c32a64bb7fc0655c74fb8c9e5c160e32bd4a14e22599442bde680b9b"
+      },
+      {
+        "path": "extension/rocksdb/storage/storage_domain.cpp",
+        "marker": "const bool pending_wait = domain.PendingWriteMustWait",
+        "line": 3494,
+        "sha256": "b1a8b2b36134a41eac650eae310a66c574698cf7fef1bbd9cda3d03e72d3473a"
+      },
+      {
+        "path": "extension/rocksdb/storage/storage_domain.cpp",
+        "marker": "domain.native_resources->MemoryWriteMustWait",
+        "line": 3496,
+        "sha256": "b1a8b2b36134a41eac650eae310a66c574698cf7fef1bbd9cda3d03e72d3473a"
+      },
+      {
+        "path": "extension/rocksdb/storage/storage_domain.cpp",
+        "marker": "const bool disk_wait = !maintenance && domain.DiskWriteMustWait()",
+        "line": 3498,
+        "sha256": "b1a8b2b36134a41eac650eae310a66c574698cf7fef1bbd9cda3d03e72d3473a"
+      },
+      {
+        "path": "extension/rocksdb/storage/prepared_batch.hpp",
+        "marker": "PENDING_TABLE_BYTES",
+        "line": 10,
+        "sha256": "2475e0548afff6a186055798d80cf1fbd6a2a9c2fef91456e70619adc273e4a0"
+      },
+      {
+        "path": "extension/rocksdb/storage/storage_domain_internal.hpp",
+        "marker": "class StorageRecoveryFence",
+        "line": 646,
+        "sha256": "db313a891c09c707040ab7451399a605d515004e6802e7d007440363e866d640"
+      },
+      {
+        "path": "extension/rocksdb/storage/storage_domain_internal.hpp",
+        "marker": "flags.fetch_and(uint8_t(~WRITE)",
+        "line": 655,
+        "sha256": "db313a891c09c707040ab7451399a605d515004e6802e7d007440363e866d640"
+      },
+      {
+        "path": "extension/rocksdb/storage/storage_domain_internal.hpp",
+        "marker": "void FenceMaintenance() noexcept",
+        "line": 658,
+        "sha256": "db313a891c09c707040ab7451399a605d515004e6802e7d007440363e866d640"
+      },
+      {
+        "path": "extension/rocksdb/storage/native_reclaim.cpp",
+        "marker": "domain.recovery.FenceMaintenance()",
+        "line": 23,
+        "sha256": "3508046b90cce76376fa037efacfc0d53441e03eaacbd954b16618005aa4417a"
+      }
+    ],
+    "obsolete_storage_identity_search": "Current extension/rocksdb source/header search has no rowset/incarnation/layout_epoch symbols; historical format rejection and documentation evidence retained.",
+    "plan_correction": "S6 old instruction not to copy unchanged columns conflicts with approved full-RG single-file physical replacement; corrected to preserve selected Delta absorption while copying unchanged columns and using RG retirement/manifest fences.",
+    "not_run": "No build, test, full suite, long benchmark, Linux or sanitizer in this documentation reconciliation."
+  },
+  "current_reconciliation_remote_integration": {
+    "remote": "8eb2ff59f5b",
+    "remote_product": "51ccf0452bf",
+    "local_document_reconciliation": "1af6fab491e",
+    "merge": "654e6ceeefe1bc0cda0c34e79ad86a4836caf29b",
+    "source_changes": [
+      "src/include/duckdb/optimizer/cbo/memo.hpp",
+      "src/include/duckdb/optimizer/cbo/rule_registry.hpp",
+      "src/include/duckdb/optimizer/cbo/statistics_provider.hpp",
+      "src/optimizer/cbo/memo.cpp",
+      "src/optimizer/cbo/memo_search.cpp",
+      "src/optimizer/cbo/rule_registry.cpp",
+      "src/optimizer/cbo/statistics_provider.cpp",
+      "test/optimizer/cbo_rules.cpp"
+    ],
+    "storage_and_policies_unchanged": true,
+    "merge_conflicts": false,
+    "scope": "Statistics/exploration source lifetime changes require the actual host/header closure and Rocks SQL/planning/capture/archive consumers; do not repeat direct Base/pending/resource/GC or scale/process tests.",
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 93.48992449999787
+    },
+    "dependency_evidence": {
+      "log": ".superpowers\\sdd\\storage_s2_s3\\runs\\storage_queue_cbo_stats_build\\native.log",
+      "steps": "Actual CBO unity/main/catalog-scan object compilation, host DLL, CLI, extension/program relinks; not a no-work claim.",
+      "object": "build/yihudb-migration-release/src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.obj",
+      "object_mtime_utc": "2026-12-13T02:18:22.2152578Z",
+      "memo_source_mtime_utc": "2026-12-13T02:17:05.9791230Z"
+    },
+    "validation": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "90",
+        "--batch-size",
+        "5",
+        "--fail-require-skip",
+        "[rocks_scan_staged_identity]",
+        "[rocks_scan_staged_filter]",
+        "[rocks_scan_analyzed_statistics]",
+        "[rocks_planning_facts_sql]",
+        "[rocks_planning_archive_provider_isolation]",
+        "[rocks_planning_early_proof]",
+        "[rocks_planning_early_matrix]",
+        "[rocks_planning_early_binding]",
+        "[rocks_planning_live_source]",
+        "[rocks_planning_source_degradation]",
+        "[rocks_planning_layout_work]",
+        "test/sql/rocksdb/*"
+      ],
+      "exit_code": 0
+    },
+    "passed": 22,
+    "skipped": 0,
+    "seconds": 22,
+    "freeze": {
+      "count": 194,
+      "before": ".superpowers\\sdd\\storage_s2_s3\\runs\\storage_queue_cbo_stats_final\\hashes.json",
+      "after": ".superpowers\\sdd\\storage_s2_s3\\runs\\storage_queue_cbo_stats_final\\hashes_after.json",
+      "equal": true
+    },
+    "remote_open_gates": {
+      "source": "dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_statistics_exploration_completion_v1/result.json",
+      "cases": [
+        "Q16 product search completes within its original work budget and replays its fixed root",
+        "Fixed native SAMPLE roots execute multi row group inputs with two configured threads"
+      ],
+      "state": "Remote records789pass/2fail/0skip. Preserve failures and unresolved cause; this storage22-case pass is neither their resolution nor a whole-branch pass."
+    },
+    "raw_artifacts": {
+      "dev_docs\\yihudb_migration\\acceptance\\artifacts\\requirements_reconciliation\\stats_integration_tests.log.gz": {
+        "sha256": "3687dd957ef8471774d58d7960799cd14df0eb23de62ebc85f9da22816dcb26c",
+        "bytes": 320
+      },
+      "dev_docs\\yihudb_migration\\acceptance\\artifacts\\requirements_reconciliation\\stats_integration_tests.json.gz": {
+        "sha256": "0ff872c21d7e6bd5c37c466a44429f2e6bdb09997c83919349e433e141d3a408",
+        "bytes": 307
+      },
+      "dev_docs\\yihudb_migration\\acceptance\\artifacts\\requirements_reconciliation\\stats_integration_hashes.json.gz": {
+        "sha256": "2b2dd2f73546b0887cd45936db64110162b42c4de2d38e13d588f33e4806f437",
+        "bytes": 9711
+      },
+      "dev_docs\\yihudb_migration\\acceptance\\artifacts\\requirements_reconciliation\\stats_integration_hashes_after.json.gz": {
+        "sha256": "2b2dd2f73546b0887cd45936db64110162b42c4de2d38e13d588f33e4806f437",
+        "bytes": 9711
+      },
+      "dev_docs\\yihudb_migration\\acceptance\\artifacts\\requirements_reconciliation\\stats_integration_build.json.gz": {
+        "sha256": "c12bdcb17b5922e5a24c20e7fed9e81fc2b4261e340599cf87c108ba927fbe8d",
+        "bytes": 71
+      }
+    },
+    "remaining": "Current panel retains original OperationId, explicit maintenance boundary and unfinished parallel SQL scope questions plus overall acceptance. No new storage implementation or user-deferred work."
+  },
+  "commit_boundary_followup": {
+    "evidence": "storage_native_reclaim_checkpoint.json#precommit_independent_fault",
+    "state": "During final review, restored original no-submission rejection against concurrent physical failure and released speculative pending admission; actual4-way RED->GREEN, default60 and concurrent7 controls. Persistent format/defaults and previously verified scale remain unchanged."
+  },
+  "implemented_lifecycle_exit_review": {
+    "date": "2026-12-13",
+    "parent": "ade224e90538d9d9f1560429620bfb4951a6ca15",
+    "production_changed": false,
+    "new_tests_run": false,
+    "review_mode": "Root source and existing-runtime-evidence review, respecting user prohibition on agents/worktrees; not a second independent reviewer or overall migration completion.",
+    "findings": [
+      {
+        "path": "storage_domain_internal.hpp::TrackBaseCreation",
+        "result": "Durable I registration and physical file count use one Native batch before output publication; owner keeps DomainCore and FilePin alive. DomainCore stores weak pins, so this ownership does not add a DomainCore->PreparedFile cycle."
+      },
+      {
+        "path": "storage_domain.cpp::Commit / base_file.cpp::PreparedBaseFile::Retain",
+        "result": "The original before_write boundary publishes fixed-width versions, marks own submission/consumption and retains every new Base before virtual Native Write. Retain is noexcept, so no exception gap loses a file after submission responsibility begins."
+      },
+      {
+        "path": "storage_domain.cpp::PendingAdmission / faulted",
+        "result": "Unsubmitted rejection sets consumed but not submitted; its speculative grant restores even while independent maintenance remains fenced. Submitted non-OK/throw keeps UNKNOWN and its grant. Successful writes commit actual pending and deactivate the grant."
+      },
+      {
+        "path": "native_resources.cpp::PendingAccount::TryAdmit / Set",
+        "result": "TryAdmit never decreases the account for a smaller projected total; Set(before) on unsubmitted cleanup therefore does not increase the account or violate its terminate-on-increase invariant. Set only takes pending_mutex and calls no DomainCore callback."
+      },
+      {
+        "path": "storage_domain.cpp::Rollback / base_file.cpp::PreparedBaseFile::State::~State",
+        "result": "Rollback drops transaction ownership and guard. Unretained owned output closes then attempts removal; retained output is never removed by the private owner. Captured private views retain their own original owners, as existing lifetime and real-domain controls verify."
+      },
+      {
+        "path": "reclamation.hpp::ReclaimRetiredFiles",
+        "result": "Snapshot watermark, pin expiry, zero persistent references and exact identity precede physical removal; directory sync precedes Native queue/reference/count cleanup. Interrupted cleanup leaves its retirement record and replays missing file idempotently. Shared physical reclamation exclusion prevents overlap with explicit Native SST reclaim."
+      },
+      {
+        "path": "test_wal_faults.cpp [rocks_compaction_selection_wal]",
+        "result": "The existing actual WAL test creates real private rewrite/relocation outputs, injects before-append and after-durable-sync errors, requires UNKNOWN/fence, then checks old/new whole state and receipts on reopen. It was included in the immediately preceding60-case pass, so no new repetition needed."
+      }
+    ],
+    "evidence": [
+      "storage_native_reclaim_checkpoint.json#precommit_independent_fault",
+      "storage_native_reclaim_checkpoint.json#recovery_fault_order",
+      "storage_native_reclaim_checkpoint.json#domain_integration",
+      "storage_private_target_lifetime_checkpoint.json",
+      "storage_base_physical_memory_checkpoint.json#automatic_l1_default_target"
+    ],
+    "source_sha256": {
+      "extension/rocksdb/storage/storage_domain.cpp": "d88317c9b384e11a9cfc475b143ca50d70390831148ca768e74af1165533771f",
+      "extension/rocksdb/storage/storage_domain_internal.hpp": "db313a891c09c707040ab7451399a605d515004e6802e7d007440363e866d640",
+      "extension/rocksdb/io/base_file.cpp": "5aa4371423cd62da37c583378e60d8cd860067e65464cd0b3729a53198ab2278",
+      "extension/rocksdb/storage/native_resources.cpp": "baed7bd00f65e47cb26ee9157b638bb2104de719a6b6ea737c7d8aad5f1477ea",
+      "extension/rocksdb/storage/reclamation.hpp": "072dd2882827e5751dc950f7d8154b98d9ddd8c9d0e9f040926a268f0045a4e9",
+      "test/rocksdb/test_wal_faults.cpp": "2e3ba28f7c9005a758fc3365bc0ff2fd2931b1459d45c5537bbe9c62683401ae"
+    },
+    "outcome": "No additional production defect identified by this implemented-lifecycle review. Current required next interfaces remain blocked on existing scope questions; do not manufacture repeat tests or apply an unapproved API/format mapping.",
+    "decision_condition_persistence": {
+      "observed_in_commits": [
+        "97291b734647fe9e3805633a30ff3f3a098da2c5",
+        "9425cf5c2449ab5e59b4f48fb5a4b4890d25d42b",
+        "ade224e90538d9d9f1560429620bfb4951a6ca15"
+      ],
+      "meaning": "Original OperationId and explicit-maintenance mapping questions remained unanswered while independent implementation, scale and review work proceeded. Those turns were progress, not claimed as wholly blocked. With that work now verified, the next required implementation needs the user decisions."
+    },
+    "required_decisions": [
+      "Original caller OperationId scope/digest/retry mapping to Native transactions",
+      "Original explicit per-tablet maintenance request/wait/stop boundary against current automatic phases"
+    ],
+    "optional_scope_question": "Whether to also complete original unfinished parallel SQL; this is additional scope and not an already-implemented lost capability.",
+    "limits": "Remaining final affected-path/whole-migration acceptance follows the interface work; existing remote CBO Q16/SAMPLE failures retain their own unresolved records. No new platform/scale/replication authorization inferred."
   }
 }

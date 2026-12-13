@@ -1,3 +1,19 @@
+2026-12-13 已实现生命周期退出审查完成：对照提交责任/Retain noexcept、pending TryAdmit/Set只增准入与只减返还、rollback/私有owner、GC水位/pin/零引用/身份及目录持久化→Native清理顺序，未发现需新增生产修改的缺陷证据。确认上一60项已包含真实私有rewrite/relocation的WAL前/持久后UNKNOWN与重开控制，未重复测试。此为root源码与既有运行证据审查，遵守不分agent限制，不假称第二独立审查者或全迁移完成，见[审查记录](acceptance/storage_2345_requirements_audit.json#implemented_lifecycle_exit_review)。
+
+独立可执行的实现、默认容量/自动GiB和相应审查已完成当前证据；下一必需接口为原OperationId映射与原显式维护Schedule/Wait/Stop边界，已提出的范围问题连续多轮未答复。按用户“未决先确认、禁止擅自改设计”约束，不擅自选API/持久协议，不再靠重复已证矩阵制造进度。原未完成并行SQL是否额外补完是另一可选范围问题。整体仍有待办，后续接口施工及最终受影响消费者验收依赖确认。
+
+2026-12-13 WAL前独立维护故障差项已纠正：真实SST输出失败插入本批容量复核时，原实现本批write_attempts/sequence未增却返回UNKNOWN，pending多保留162字节；Native准入后的压力分支也保留同一准入并在下一轮抛错。现在沿原before_write责任边界记录本批submitted，未提交出口返还推测pending并由原reject返回REJECTED；已进入边界的失败继续UNKNOWN，成功的并发写仍COMMITTED。私有Base保留/安全GC沿原协议。没有新增API、格式、阈值或资源权威。
+
+pending/私有Base×复核/准入后压力四种真实交错RED→GREEN；最终默认相邻及11 SQL共60项通过、并发七项通过，0跳过，49/4秒，197项冻结一致，实际闭包构建及格式检查通过。两处夹具保护错误单独保留，未当产品RED；未重复全域/规模/进程矩阵。见[同一回收检查点 precommit_independent_fault](acceptance/storage_native_reclaim_checkpoint.json)。原接口范围等待原问题答复，整体未收口。
+
+2026-12-13 WAL前独立维护故障分类审查启动：原Install在提交前发现已有维护故障时明确“未尝试”，当前Commit的catch仅判断整个domain.recovery，可能在自己的before_write尚未执行时将另一维护故障算为本批UNKNOWN，并因同一全域判断保留未提交pending准入。先用真实Native SST输出失败和既有文件系统容量复核接缝受控交错，分别覆盖pending及私有Base（测试RG字节配置仅为使原大小批分界可达，不改生产默认）；证明本批write_attempts/sequence不变、恢复仍fenced、结果非UNKNOWN、pending额度返还、私有文件沿原安全回收/重开。复用Native Env/FileSystem、原事务和Catch，不加生产测试hook/新协议；待真实RED后沿既有本批提交责任标志区分，不改变已进入提交边界的UNKNOWN/收据语义。仅必要定向及WAL/准入/回收邻接，不重跑规模/全域。
+
+2026-12-13当前面板核对及远端整合：1af6fab491e集中编号2/3/4/5完成证据与剩余范围，复验7份原始日志及28项源码，保留65通过/1失败与后续修正，不改写全绿；纠正旧fold“不复制未更新列”的冲突指令。随后正常merge654e6ceeefe合入8eb2ff59f5b的CBO统计/探索来源生命周期修改，无存储/规范重叠；实际公共头/host/扩展/program闭包93.49秒构建成功，Rocks规划/归档/早期依赖及全部11 SQL共22通过、0跳过、22秒，194项冻结一致。原GiB/8GiB/资源/进程纪元未重跑；远端Q16/SAMPLE两项未决保留，不冒充全分支通过。见[核对及整合证据](acceptance/storage_2345_requirements_audit.json)。
+
+2026-12-13 远端CBO整合验证预声明：本地文档核对1af6fab491e后正常merge 654e6ceeefe合入origin8eb2ff59f5b（产品51ccf0452bf），涉及Memo/rule_registry/statistics_provider七个源码/公共头及CBO测试，无存储/规范/专项文档交集，存储机制未改。远端既有Q16预算/SAMPLE两项失败保留原记录，不因合入声称全分支通过，也本轮不重跑全CBO或更改这些未决门。
+
+公共头影响所用host/扩展/program实际闭包，先原生Release j8重建并核对真实对象；随后冻结源码/输入/产物，定向Rocks staged identity/filter、分析统计、facts SQL/归档provider隔离、早期依赖三控制、Live/退化/layout work，以及全部11个既有Rocks SQL。新Stats proof影响SQL消费者而不影响直接Base大小/GC/资源API，因此不重复48项API、GiB/8GiB或进程/负载矩阵；旧证据保留原纪元。未确认的原接口范围不施工。
+
 2026-12-13 默认GiB健康L1后台消费者验收通过：复用原1,572,864行/192提交与默认RG、L1目标1GiB/硬限2GiB，显式准备两个健康源后由原worker替换。源合计1,630,138,016字节，输出主文件1,203,500,164字节及尾文件426,637,852字节；源2→输出2，不声称文件数下降。原RG编码/全行Base PK顺序、全值、旧快照、单RG重写、共享文件余下RG、GC与重开均通过。1项通过、0跳过、301秒；193项冻结一致，生产未改。Windows累计峰值工作集215,310,336字节，采样工作集峰值207,253,504字节，与宿主额度另列。见[同一物理内存检查点 automatic_l1_default_target](acceptance/storage_base_physical_memory_checkpoint.json)。
 
 新夹具初次误要求唯一输出，依据原target封口代码在自动阶段前终止专属进程，保留前缀并标ABORTED_FIXTURE_INVALID；修正为允许RG尾文件后按预声明补跑此新增分支一次，未重跑旧显式GiB、8GiB、持续负载或进程矩阵。其余专项与原显式维护接口范围等未决继续，不能把该规模门当TB/无限长期或全专项收口。

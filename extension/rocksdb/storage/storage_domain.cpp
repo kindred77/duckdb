@@ -3508,8 +3508,9 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 				DomainCore &domain;
 				uint64_t before;
 				bool active;
+				bool submitted = false;
 				~PendingAdmission() {
-					if (active && !domain.recovery) {
+					if (active && (!submitted || !domain.recovery)) {
 						domain.pending_account->Set(before);
 					}
 				}
@@ -3526,6 +3527,11 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 				item.reason = "native WAL commit outcome is unknown";
 				return CommitOutcome {CommitState::UNKNOWN, core.id, 0};
 			};
+			const auto faulted = [&] {
+				return pending_admission.submitted
+				           ? unknown()
+				           : reject("storage domain requires recovery before native WAL submission");
+			};
 			try {
 				const auto status = domain.Write(
 				    *item.batch,
@@ -3537,6 +3543,7 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 					    }
 					    item.batch->PublishVersions(descriptor, domain.env->NowMicros() / 1000, pending_bytes,
 					                                pending_table_bytes);
+					    pending_admission.submitted = true;
 					    item.consumed = true;
 					    core.closed = true;
 					    for (auto &entry : core.finished.bases) {
@@ -3555,10 +3562,13 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 					return unknown();
 				}
 			} catch (const ResourcePublicationPressure &) {
+				if (domain.recovery) {
+					return faulted();
+				}
 				retry_pressure = true;
 			} catch (...) {
 				if (domain.recovery) {
-					return unknown();
+					return faulted();
 				}
 				throw;
 			}
