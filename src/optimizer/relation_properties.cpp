@@ -415,29 +415,33 @@ vector<column_binding_set_t> RelationProperties::ComputeUniqueSets(LogicalOperat
 vector<column_binding_set_t>
 RelationProperties::GetOperatorUniqueSets(const LogicalOperator &op, const vector<ColumnBinding> &output_bindings,
                                           const vector<vector<ColumnBinding>> &child_bindings,
-                                          const vector<vector<column_binding_set_t>> &children) {
+                                          const std::function<vector<column_binding_set_t>(idx_t)> &get_child_keys) {
 	const bool forwards = ForwardsChildUniqueSets(op.type, DistinctnessPropagation::UNARY_OPERATORS);
-	if (children.size() != child_bindings.size() ||
-	    ((forwards || op.type == LogicalOperatorType::LOGICAL_PROJECTION) && children.size() != 1)) {
-		throw InvalidInputException("Native unique-set child arity mismatch");
-	}
-	for (idx_t i = 0; i < children.size(); i++) {
-		column_binding_set_t bindings(child_bindings[i].begin(), child_bindings[i].end());
-		for (auto &key : children[i]) {
+	if (forwards || op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		if (child_bindings.size() != 1) {
+			throw InvalidInputException("Native unique-set child arity mismatch");
+		}
+		auto keys = get_child_keys(0);
+		if (keys.empty()) {
+			return keys;
+		}
+		column_binding_set_t bindings(child_bindings[0].begin(), child_bindings[0].end());
+		for (auto &key : keys) {
 			for (auto &binding : key) {
 				if (!bindings.count(binding)) {
 					throw InvalidInputException("Native unique-set child binding is outside its output layout");
 				}
 			}
 		}
-	}
-	if (forwards) {
+		if (!forwards) {
+			return ComputeProjectionUniqueSets(op.Cast<LogicalProjection>(), keys);
+		}
 		column_binding_set_t outputs(output_bindings.begin(), output_bindings.end());
 		vector<column_binding_set_t> result;
-		for (auto &key : children[0]) {
+		for (auto &key : keys) {
 			if (std::all_of(key.begin(), key.end(),
 			                [&](const ColumnBinding &binding) { return outputs.count(binding); })) {
-				result.push_back(key);
+				result.push_back(std::move(key));
 			}
 		}
 		return result;
@@ -445,7 +449,7 @@ RelationProperties::GetOperatorUniqueSets(const LogicalOperator &op, const vecto
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_GET: {
 		auto &get = op.Cast<LogicalGet>();
-		if (!children.empty() || !get.function.get_table_entry) {
+		if (!child_bindings.empty() || !get.function.get_table_entry) {
 			return {};
 		}
 		// Keep callback state independent of the frozen scan.
@@ -454,8 +458,6 @@ RelationProperties::GetOperatorUniqueSets(const LogicalOperator &op, const vecto
 	}
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
 		return ComputeAggregateUniqueSets(op.Cast<LogicalAggregate>());
-	case LogicalOperatorType::LOGICAL_PROJECTION:
-		return ComputeProjectionUniqueSets(op.Cast<LogicalProjection>(), children[0]);
 	default:
 		return {};
 	}

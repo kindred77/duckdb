@@ -1637,6 +1637,55 @@ TEST_CASE("CBO structural uniqueness reads frozen operator shapes", "[cbo][cbo_u
 	con.Rollback();
 }
 
+TEST_CASE("CBO structural uniqueness reads only required child proofs", "[cbo][cbo_unique_sets]") {
+	const auto grouped = GENERATE(false, true);
+	CAPTURE(grouped);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE uq_demand(k INTEGER PRIMARY KEY,v INTEGER)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(grouped ? "SELECT k,count(*) FROM uq_demand GROUP BY k" : "SELECT k FROM uq_demand");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto scan = optional_ptr<LogicalOperator>(planner.plan.get());
+	while (scan->type != LogicalOperatorType::LOGICAL_GET) {
+		REQUIRE(scan->children.size() == 1);
+		scan = scan->children[0].get();
+	}
+	auto &get = scan->Cast<LogicalGet>();
+	auto table = get.GetTable();
+	REQUIRE(table);
+	struct ObservedTable : TableFunctionData {
+		ObservedTable(TableCatalogEntry &table, idx_t &reads) : table(table), reads(reads) {
+		}
+		unique_ptr<FunctionData> Copy() const override {
+			return make_uniq<ObservedTable>(table.get(), reads.get());
+		}
+		bool Equals(const FunctionData &other) const override {
+			return RefersToSameObject(table.get(), other.Cast<ObservedTable>().table.get());
+		}
+		reference<TableCatalogEntry> table;
+		reference<idx_t> reads;
+	};
+	idx_t reads = 0;
+	get.bind_data = cow_ptr<FunctionData>(make_uniq<ObservedTable>(*table, reads));
+	get.function.get_table_entry = [](optional_ptr<const FunctionData> data) -> optional_ptr<TableCatalogEntry> {
+		auto &observed = data->Cast<ObservedTable>();
+		observed.reads.get()++;
+		return observed.table.get();
+	};
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	reads = 0;
+	REQUIRE(provider.GetUniqueSets(root, budget) == vector<vector<idx_t>> {{0}});
+	CHECK(reads == (grouped ? 0 : 1));
+	con.Rollback();
+}
+
 TEST_CASE("CBO unique sets remap primed caches after Memo group aliases", "[cbo][cbo_unique_sets]") {
 	const auto nested = GENERATE(false, true);
 	DuckDB db(nullptr);
@@ -1700,14 +1749,22 @@ TEST_CASE("Native local unique sets consume supplied child proofs without subtre
 	auto &outputs = snapshot.GetOutputBindings();
 	auto &inputs = snapshot.GetChildOutputBindings();
 	REQUIRE(op.children.empty());
-	auto result = RelationProperties::GetOperatorUniqueSets(op, outputs, inputs, {child_keys});
+	auto read_keys = [&](idx_t child) {
+		REQUIRE(child == 0);
+		return child_keys;
+	};
+	auto result = RelationProperties::GetOperatorUniqueSets(op, outputs, inputs, read_keys);
 	REQUIRE(result.size() == 1);
 	REQUIRE(result[0].size() == 1);
 	REQUIRE(result[0].count(outputs[1]) == 1);
-	REQUIRE(RelationProperties::GetOperatorUniqueSets(op, outputs, inputs, {{}}).empty());
-	REQUIRE_THROWS_WITH(RelationProperties::GetOperatorUniqueSets(op, outputs, inputs, {}), Catch::Contains("arity"));
+	REQUIRE(RelationProperties::GetOperatorUniqueSets(op, outputs, inputs, [](idx_t) {
+		        return vector<column_binding_set_t>();
+	        }).empty());
+	REQUIRE_THROWS_WITH(RelationProperties::GetOperatorUniqueSets(op, outputs, {}, read_keys),
+	                    Catch::Contains("arity"));
 	column_binding_set_t invalid {ColumnBinding(TableIndex(999), ProjectionIndex(0))};
-	REQUIRE_THROWS_WITH(RelationProperties::GetOperatorUniqueSets(op, outputs, inputs, {{invalid}}),
+	REQUIRE_THROWS_WITH(RelationProperties::GetOperatorUniqueSets(
+	                        op, outputs, inputs, [&](idx_t) { return vector<column_binding_set_t> {invalid}; }),
 	                    Catch::Contains("binding"));
 	con.Rollback();
 }

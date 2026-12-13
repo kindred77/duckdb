@@ -15,6 +15,7 @@
 #include "duckdb/common/vector.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/subquery/column_binding_layout.hpp"
+#include <functional>
 
 namespace duckdb {
 
@@ -78,11 +79,11 @@ public:
 	bool IsDistinctOn(LogicalOperator &op, const vector<unique_ptr<Expression>> &keys);
 	//! The sets of columns the output of the operator is distinct on (cached)
 	const vector<column_binding_set_t> &GetUniqueSets(LogicalOperator &op);
-	//! Derive one operator from frozen layouts and supplied structural child proofs.
-	static vector<column_binding_set_t> GetOperatorUniqueSets(const LogicalOperator &op,
-	                                                          const vector<ColumnBinding> &output_bindings,
-	                                                          const vector<vector<ColumnBinding>> &child_bindings,
-	                                                          const vector<vector<column_binding_set_t>> &children);
+	//! Derive one operator from frozen layouts, requesting structural child proofs as needed.
+	static vector<column_binding_set_t>
+	GetOperatorUniqueSets(const LogicalOperator &op, const vector<ColumnBinding> &output_bindings,
+	                      const vector<vector<ColumnBinding>> &child_bindings,
+	                      const std::function<vector<column_binding_set_t>(idx_t)> &get_child_keys);
 
 	//! Proven alias merges in dependency order (see ColumnAlias).
 	//! Work is batched and independent of key inference; separate CTE references remain separate row streams.
