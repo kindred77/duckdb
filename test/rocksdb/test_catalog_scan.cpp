@@ -5076,11 +5076,15 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		std::weak_ptr<NativeResources> native;
 	};
 	constexpr idx_t rows = 524288 + 8192, batch_rows = 8192;
+	const auto tuning_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_BASELINE");
+	REQUIRE((tuning_mode.empty() || tuning_mode == "1" || tuning_mode == "default"));
+	const bool tuning = !tuning_mode.empty();
+	const auto native_path = tuning ? TestCreatePath("pipeline-native.duckdb") : string();
 	DBConfig config;
 	config.SetOptionByName("allow_unsigned_extensions", true);
 	config.SetOptionByName("threads", Value::BIGINT(1));
 	config.SetOptionByName("async_threads", Value::BIGINT(0));
-	DuckDB host(nullptr, &config);
+	DuckDB host(tuning ? native_path.c_str() : nullptr, &config);
 	Connection writer(host), old_reader(host);
 	Execute(writer,
 	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
@@ -5094,7 +5098,7 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		NativeDeltaOptions backend;
 		backend.native_resources = static_cast<FixtureInfo &>(*info).native.lock();
 		rocks_storage::StorageOptions options;
-		options.base.compress_pages = false;
+		options.base.compress_pages = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_BASELINE") == "default";
 		auto domain = make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*context.db),
 		                                             BufferManager::GetBufferManager(*context.db), attach.path, 1,
 		                                             options, backend);
@@ -5121,16 +5125,23 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	view.reset();
 	FlushBase(*domain, table);
 	REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes() == 0);
+	if (tuning) {
+		Execute(writer, "CHECKPOINT");
+	}
 	REQUIRE_FALSE(
 	    RunQuery(writer, "SELECT current_setting('debug_enable_cbo')")->Collection().GetValue(0, 0).GetValue<bool>());
 	const auto proof_path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
-	unique_ptr<FileHandle> proof;
+	unique_ptr<FileHandle> proof, plans;
 	if (!proof_path.empty()) {
 		proof = fs.OpenFile(proof_path + ".pipeline.csv",
 		                    FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
 		string header = "phase,path,query,sample,duration_us,rows,base_bytes,delta_bytes,base_pages,delta_pages,"
 		                "live_file_bytes,retired_file_bytes,write_attempts\n";
 		fs.Write(*proof, header.data(), header.size(), 0);
+		if (tuning) {
+			plans = fs.OpenFile(proof_path + ".pipeline.plans.txt",
+			                    FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		}
 	}
 	const auto report = [&](const string &phase, const string &path, idx_t query, idx_t sample, int64_t micros,
 	                        idx_t count, const ScanReadMetrics &metrics) {
@@ -5150,9 +5161,21 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			proof->Sync();
 		}
 	};
-	const vector<string> queries {
+	vector<string> queries {
 	    "SELECT count(*),sum(id),sum(length(value)),sum((id%97)*length(value)) FROM SOURCE WHERE id%7<>0",
 	    "SELECT count(*),coalesce(sum(id),0),coalesce(sum(length(value)),0) FROM SOURCE WHERE value='hot'"};
+	if (tuning) {
+		queries.insert(
+		    queries.end(),
+		    {"SELECT count(*),sum(id),sum(length(value)) FROM SOURCE WHERE value>='100' AND value<'200'",
+		     "SELECT count(*),sum(id),sum(length(value)) FROM SOURCE "
+		     "WHERE value IS NULL OR (value LIKE '1%' AND length(value)>8)",
+		     "SELECT count(value),sum(id),avg(id::DOUBLE),min(value),max(value) FROM SOURCE",
+		     "SELECT coalesce(substr(value,1,1),'NULL') AS k,count(*),sum(id) FROM SOURCE GROUP BY k ORDER BY k",
+		     "SELECT id%65536 AS k,count(*),sum(id),min(value) FROM SOURCE GROUP BY k ORDER BY k",
+		     "SELECT count(DISTINCT value),sum(id) FILTER (WHERE value IS NOT NULL) FROM SOURCE"});
+	}
+
 	const auto validate_equal = [](const ColumnDataCollection &left, const ColumnDataCollection &right) {
 		string error;
 		const auto equal = ColumnDataCollection::ResultEquals(left, right, error, true);
@@ -5197,6 +5220,10 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			supplied.Append(batch->data);
 		}
 		validate_equal(supplied, preloaded->Collection());
+		if (tuning) {
+			report(phase, "supply_work", 0, 0, 0, supplied.Count(), *checked_cursor->metrics());
+			plan.collect_metrics = false;
+		}
 		checked_cursor.reset();
 		for (idx_t sample = 0; sample < 5; ++sample) {
 			const auto start = std::chrono::steady_clock::now();
@@ -5209,7 +5236,7 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 					sum += entry.GetValue();
 				}
 			}
-			const auto metrics = *cursor->metrics();
+			const auto metrics = cursor->metrics() ? *cursor->metrics() : ScanReadMetrics();
 			cursor.reset();
 			const auto micros =
 			    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
@@ -5230,12 +5257,40 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 				validate_equal(run(path, query, preloaded->Collection(), ignored)->Collection(),
 				               expected->Collection());
 			}
+			if (tuning) {
+				Execute(writer, "SET enable_profiling='no_output'");
+				auto result = run(0, query, preloaded->Collection(), ignored);
+				const auto info = RocksProfile(writer);
+				REQUIRE_FALSE(info.empty());
+				ScanReadMetrics metrics;
+				metrics.base_bytes = RocksCounter(info, "rocks_scan.total.base_bytes");
+				metrics.delta_bytes = RocksCounter(info, "rocks_scan.total.delta_bytes");
+				metrics.base_pages_decoded = RocksCounter(info, "rocks_scan.total.base_pages_decoded");
+				metrics.delta_pages_decoded = RocksCounter(info, "rocks_scan.total.delta_pages_decoded");
+				validate_equal(result->Collection(), expected->Collection());
+				report(phase, "rocks_work", query, 0, 0, result->RowCount(), metrics);
+				Execute(writer, "PRAGMA disable_profiling");
+				if (plans) {
+					for (idx_t path : {0, 1}) {
+						auto sql = queries[query];
+						sql.replace(sql.find("SOURCE"), 6, path == 0 ? "pipeline.main.t" : "oracle");
+						auto explain = RunQuery(writer, "EXPLAIN " + sql);
+						auto text = phase + ",query=" + std::to_string(query) + ",path=" + std::to_string(path) + "\n";
+						for (idx_t row = 0; row < explain->RowCount(); ++row) {
+							for (idx_t column = 0; column < explain->ColumnCount(); ++column) {
+								text += explain->Collection().GetValue(column, row).ToString() + "\n";
+							}
+						}
+						fs.Write(*plans, text.data(), text.size(), idx_t(plans->GetFileSize()));
+					}
+				}
+			}
 			std::array<idx_t, 3> samples {0, 0, 0};
 			for (idx_t path : {0, 1, 2, 2, 1, 0, 1, 2, 0, 0, 2, 1}) {
 				int64_t micros;
 				auto result = run(path, query, preloaded->Collection(), micros);
 				ScanReadMetrics metrics;
-				if (path == 0) {
+				if (path == 0 && !tuning) {
 					const auto info = RocksProfile(writer);
 					REQUIRE_FALSE(info.empty());
 					metrics.base_bytes = RocksCounter(info, "rocks_scan.total.base_bytes");
@@ -5252,7 +5307,7 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			}
 		}
 	};
-	Execute(writer, "SET enable_profiling='no_output'");
+	Execute(writer, tuning ? "PRAGMA disable_profiling" : "SET enable_profiling='no_output'");
 	measure("clean");
 	for (auto target : {string("pipeline.main.t"), string("oracle")}) {
 		Execute(writer, "UPDATE " + target + " SET value='sparse' WHERE id%4096=0");
