@@ -293,6 +293,8 @@ public:
 	MemoSearchRegistry &operator=(const MemoSearchRegistry &) = delete;
 	MemoState GetState(GroupId group) const;
 	MemoState GetState(GroupExpressionId expression) const;
+	//! A member's own closure may be current before its group has published closure.
+	bool HasCurrentExpressionExploration(GroupExpressionId expression) const;
 	void SetState(GroupId group, MemoState state);
 	void SetState(GroupExpressionId expression, MemoState state);
 	void CompleteExploration(GroupId group, bool global_dependency, map<idx_t, GroupPropertyVersion> dependencies = {});

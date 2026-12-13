@@ -3961,18 +3961,18 @@ TEST_CASE("CBO queued exploration expires with a rolled back group",
 }
 
 namespace {
-class InterleaveQueuedTransform : public SearchJob {
+class InterleaveSearchTask : public SearchJob {
 public:
-	InterleaveQueuedTransform(const vector<SearchEvent> &events, GroupExpressionId expression,
-	                          std::function<void()> interleave)
-	    : events(events), expression(expression), interleave(std::move(interleave)) {
+	InterleaveSearchTask(const vector<SearchEvent> &events, SearchEventType event_type, SearchTaskType task_type,
+	                     idx_t object, std::function<void()> interleave)
+	    : events(events), event_type(event_type), task_type(task_type), object(object),
+	      interleave(std::move(interleave)) {
 	}
 
 	SearchJobResult Execute() override {
 		while (next_event < events.size()) {
 			auto &event = events[next_event++];
-			if (event.type == SearchEventType::CREATED && event.key.type == SearchTaskType::TRANSFORM &&
-			    event.key.object == expression.index) {
+			if (event.type == event_type && event.key.type == task_type && event.key.object == object) {
 				interleave();
 				return SearchJobResult::COMPLETED;
 			}
@@ -3982,7 +3982,9 @@ public:
 
 private:
 	const vector<SearchEvent> &events;
-	GroupExpressionId expression;
+	SearchEventType event_type;
+	SearchTaskType task_type;
+	idx_t object;
 	std::function<void()> interleave;
 	idx_t next_event = 0;
 };
@@ -4050,7 +4052,8 @@ TEST_CASE("CBO queued local transforms survive an unrelated Memo insertion",
 		inserted = true;
 	};
 	scheduler.ScheduleJob({SearchTaskType::MAIN, 0, 0, 0},
-	                      make_uniq<InterleaveQueuedTransform>(events, expression, interleave));
+	                      make_uniq<InterleaveSearchTask>(events, SearchEventType::CREATED, SearchTaskType::TRANSFORM,
+	                                                      expression.index, interleave));
 	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
 	REQUIRE(inserted);
 	CHECK(calls == 1);
@@ -4061,4 +4064,83 @@ TEST_CASE("CBO queued local transforms survive an unrelated Memo insertion",
 		               event.key.object == expression.index;
 	}
 	CHECK(transformed == idx_t(!global && !changed_child));
+}
+
+TEST_CASE("CBO group close retains completed initial members after unrelated insertion",
+          "[cbo][cbo_rules][cbo_exploration_jobs][cbo_group_continuation]") {
+	const auto scenario = GENERATE(0, 1, 2);
+	const bool global = scenario == 1;
+	const bool changed_child = scenario == 2;
+	CAPTURE(global, changed_child);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto plan = RuleConstant(1, 42);
+	if (changed_child) {
+		plan->children[0] = RuleConstant(3, 7);
+		plan->ResolveOperatorTypes();
+	}
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(expression)[0];
+	auto properties = memo.GetLogicalPropertiesVersion(root);
+	NativeRuleRegistry registry;
+	NativeRuleDefinition rule;
+	rule.name = "observe_group_continuation";
+	rule.dependency = global ? NativeRuleDependency::MEMO_VERSION : NativeRuleDependency::BINDING_LAYOUTS;
+	auto child_pattern = MemoPattern::CreateGroupPattern();
+	if (changed_child) {
+		child_pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+		                                                   {MemoPattern::CreateGroupPattern()});
+	}
+	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION, {child_pattern});
+	idx_t calls = 0;
+	rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
+		calls++;
+		return false;
+	};
+	rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+	};
+	registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto &jobs = search.GetMemoSearch();
+	jobs.Prepare();
+	vector<SearchEvent> events;
+	SearchScheduler scheduler(budget, 100000, &events);
+	jobs.ScheduleExploration(scheduler, root);
+	bool inserted = false;
+	scheduler.ScheduleJob(
+	    {SearchTaskType::MAIN, 0, 0, 0},
+	    make_uniq<InterleaveSearchTask>(
+	        events, SearchEventType::COMPLETED, SearchTaskType::EXPLORE_EXPRESSION, expression.index, [&] {
+		        REQUIRE(jobs.GetState(root) == MemoState::EXPLORING);
+		        REQUIRE(calls == 1);
+		        if (changed_child) {
+			        auto alternate = RuleConstant(51, 7);
+			        alternate->expressions[0] = BoundCastExpression::AddCastToType(
+			            *con.context, make_uniq<BoundConstantExpression>(Value::BIGINT(7)), LogicalType::INTEGER);
+			        alternate->ResolveOperatorTypes();
+			        auto member = memo.GetRepresentativeExpressionId(child);
+			        memo.InsertEquivalentExpression(
+			            child, NativeOperatorSnapshot::CaptureOperator(std::move(alternate)).snapshot,
+			            memo.GetChildGroups(member), {0});
+		        } else {
+			        REQUIRE(memo.InsertLogicalPlan(RuleConstant(50, 99)) != root);
+		        }
+		        REQUIRE((memo.GetLogicalPropertiesVersion(root) == properties) == !changed_child);
+		        inserted = true;
+	        }));
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	REQUIRE(inserted);
+	CHECK(jobs.GetState(root) == MemoState::EXPLORED);
+	idx_t child_jobs = 0;
+	for (auto &event : events) {
+		child_jobs += event.type == SearchEventType::CREATED && event.key.type == SearchTaskType::EXPLORE_GROUP &&
+		              event.key.object == child.index;
+	}
+	CHECK(child_jobs == ((global || changed_child) ? 2 : 1));
+	CHECK(calls == ((global || changed_child) ? 2 : 1));
 }

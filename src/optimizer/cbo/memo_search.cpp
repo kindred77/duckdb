@@ -21,7 +21,7 @@ struct MemoSearch::State {
 	MemoSearchRegistry lifecycle;
 	vector<bool> enabled;
 	map<pair<LogicalOperatorType, idx_t>, vector<RuleId>> matching_rules;
-	unordered_map<idx_t, Version> explored_expressions;
+	unordered_set<idx_t> drained_initial_expressions;
 	unordered_set<idx_t> global_expressions;
 	unordered_map<idx_t, set<idx_t>> statistics_rules;
 	map<Version, idx_t> revisions;
@@ -152,15 +152,15 @@ struct MemoSearch::State {
 			}
 			lifecycle.CompleteExploration(expression, global, std::move(dependencies));
 		}
-		explored_expressions[identity] = CurrentVersion();
+		drained_initial_expressions.insert(identity);
 		return true;
 	}
 
-	bool CompleteGroup(GroupId group) {
+	bool CompleteGroup(GroupId group, const vector<GroupExpressionId> &members) {
 		bool global = budget.HasLocalLimit();
 		map<idx_t, GroupPropertyVersion> dependencies;
 		if (!global) {
-			for (auto expression : memo.GetLogicalGroupExpressions(group)) {
+			for (auto expression : members) {
 				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 					return false;
 				}
@@ -238,7 +238,7 @@ struct MemoSearch::State {
 			if (version != search.CurrentVersion()) {
 				if (transformations_scheduled) {
 					// The group completes late bindings after these initial jobs drain.
-					search.explored_expressions[identity] = version;
+					search.drained_initial_expressions.insert(identity);
 					return SearchJobResult::COMPLETED;
 				}
 				version = search.CurrentVersion();
@@ -338,16 +338,19 @@ struct MemoSearch::State {
 			}
 			if (!expressions_scheduled) {
 				search.lifecycle.SetState(group, MemoState::EXPLORING);
+				const auto properties = search.memo.GetLogicalPropertiesVersion(group);
+				if (!member_properties || !(*member_properties == properties)) {
+					members = search.memo.GetLogicalGroupExpressions(group);
+					member_properties = properties;
+				}
 				late_expressions.clear();
-				for (auto expression : search.memo.GetLogicalGroupExpressions(group)) {
+				for (auto expression : members) {
 					if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
 						return SearchJobResult::YIELD;
 					}
-					auto previous =
-					    search.explored_expressions.find(search.memo.GetLogicalExpressionIdentity(expression));
-					if (previous != search.explored_expressions.end()) {
-						if (previous->second != version ||
-						    search.lifecycle.GetState(expression) < MemoState::EXPLORED) {
+					auto identity = search.memo.GetLogicalExpressionIdentity(expression);
+					if (search.drained_initial_expressions.count(identity)) {
+						if (!search.lifecycle.HasCurrentExpressionExploration(expression)) {
 							late_expressions.push_back(expression);
 						}
 						continue;
@@ -403,7 +406,9 @@ struct MemoSearch::State {
 				next_expression++;
 				completed_rules.clear();
 			}
-			return search.CompleteGroup(group) ? SearchJobResult::COMPLETED : SearchJobResult::YIELD;
+			return version == search.CurrentVersion() && search.CompleteGroup(group, members)
+			           ? SearchJobResult::COMPLETED
+			           : SearchJobResult::YIELD;
 		}
 
 	private:
@@ -413,6 +418,8 @@ struct MemoSearch::State {
 		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 		bool expressions_scheduled = false;
 		bool children_scheduled = false;
+		optional<GroupPropertyVersion> member_properties;
+		vector<GroupExpressionId> members;
 		vector<GroupExpressionId> late_expressions;
 		idx_t next_expression = 0;
 		unordered_set<idx_t> completed_rules;
@@ -727,7 +734,7 @@ void MemoSearch::Clear() noexcept {
 	state->lifecycle.Clear();
 	state->revisions.clear();
 	state->matching_rules.clear();
-	state->explored_expressions.clear();
+	state->drained_initial_expressions.clear();
 	state->global_expressions.clear();
 	state->statistics_rules.clear();
 	if (state->rules) {
