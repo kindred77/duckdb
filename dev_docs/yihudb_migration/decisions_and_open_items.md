@@ -1,3 +1,5 @@
+2026-12-13新增范围待确认：冻结原项目的真实并行SQL source仍未完成，不能将其误报为已完成功能的迁移遗漏。原页范围/任务预付/共享workspace及single-local已有生产能力，当前已迁并保留Native实际任务控制。此前待办混入原未完成的页任务队列/阻塞唤醒施工，现已一次异步询问本轮是否补完；未回复不视为批准，未删除该待决项，也不据此关闭C6/S6/S7。其他已有能力迁移、原runtime bitmap阈值入口和整体消费者审计继续。原依据见[冻结源码映射](acceptance/storage_original_scan_consumer_audit.json)。
+
 2026-12-13新增待确认：原OperationId映射范围。原Tablet接受调用方OperationId（最多256字节），用请求摘要判同请求幂等/不同请求冲突，同步重试仅确认收据不重放行；当前Native只有内部发号的transaction_id/ResolveCommit及UNKNOWN恢复，没有调用方请求ID API。建议将可选OperationId映射整个Native事务，在同一catalog内唯一；保留内部transaction_id，同原子批持久化ID/摘要/收据，不新增SQL语法，恢复原同步确认和UNKNOWN栅栏。原单tablet写命令到多语句/多表原子事务的范围是待决项，已异步提问，未回复不视为批准；不改相关API/格式/实现。此项来源于用户“迁移而非重构、未决先确认”的明确约束，不重开资源复用/软减速等已决边界。临时目标/重复PK及其他独立任务继续，证据见[本轮审计](acceptance/storage_private_target_lifetime_checkpoint.json)。
 
 # 已定口径与剩余决策

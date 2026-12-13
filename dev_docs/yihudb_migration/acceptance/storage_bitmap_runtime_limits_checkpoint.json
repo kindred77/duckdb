@@ -1,0 +1,147 @@
+{
+  "date": "2026-12-13",
+  "parent": "d187262134cb54c4f3f3061b2629b39f0fc1e866",
+  "scope": "Restore implemented original Tablet::SetBitmapMergeLimits via existing Native transaction domain; clean contradictory active-plan instructions",
+  "original_source_sha256": {
+    "storage/src/column_page_tablet.cpp": "d8ac647caee16c4cc0cb3b2c5edc3db967e9435b074497150f77526232801fb8",
+    "storage/tests/column_page_maintenance_test.cpp": "b2a4c2b5b599864ec224c1bc0a15d3a488193d8588b4d6d6c128ea3f499fcc90"
+  },
+  "original_contract": "Writer exclusion updates existing head bitmap operand/byte limits, increments publication revision, installs durably;0/0 disables new merge operands so next delete materializes baseline; old read view and reopened policy remain stable.",
+  "red": {
+    "exit_code": 2,
+    "elapsed_seconds": 7.939468799857423
+  },
+  "red_observation": "Calls fail to compile because Native StorageTransaction lacks SetBitmapMergeLimits; existing persistent fields and creation defaults alone do not migrate runtime setter capability.",
+  "builds": {
+    "bitmap_runtime_green_build": {
+      "exit_code": 0,
+      "elapsed_seconds": 122.13668489991687
+    },
+    "bitmap_runtime_wal_build": {
+      "exit_code": 0,
+      "elapsed_seconds": 47.94141949992627
+    },
+    "bitmap_runtime_readonly_fixture_build": {
+      "exit_code": 0,
+      "elapsed_seconds": 35.863912399858236
+    }
+  },
+  "implementation": [
+    "New StorageTransaction::SetBitmapMergeLimits(table,tablet,max_operands,max_bytes) reuses Table/Head/TouchTablet and original existing fields, with same table metadata accounting and conflict fence as ordinary Native writes",
+    "No direct DB write, new SQL, node-pool/config framework, format or creation-default change; original single command maps to one Native statement/commit",
+    "Config and DELETE publish through same existing Prepare/Commit; existing BuildPreparedBatch selects Put/Merge from final persisted/private head policy",
+    "Scope checks reject unrelated tablet; ordinary statement/rollback/read-only/UNKNOWN lifecycle reused; Table definition unchanged and existing write-version fence prevents stale head overwrite"
+  ],
+  "initial_controls": {
+    "command": [
+      "E:/software/msys64/ucrt64/bin/python.exe",
+      "build/yihudb-migration-release/test/unittest.py",
+      "--workers",
+      "1",
+      "--batch-timeout",
+      "90",
+      "--batch-size",
+      "2",
+      "--fail-require-skip",
+      "[rocks_bitmap_runtime_limits]",
+      "[rocks_bitmap_runtime_guards]"
+    ],
+    "exit_code": 0
+  },
+  "wal_intermediate": {
+    "command": [
+      "E:/software/msys64/ucrt64/bin/python.exe",
+      "build/yihudb-migration-release/test/unittest.py",
+      "--workers",
+      "1",
+      "--batch-timeout",
+      "90",
+      "--batch-size",
+      "3",
+      "--fail-require-skip",
+      "[rocks_bitmap_runtime_limits]",
+      "[rocks_bitmap_runtime_guards]",
+      "[rocks_bitmap_runtime_wal]"
+    ],
+    "exit_code": 1
+  },
+  "construction": "Intermediate3-case run had2 passed/1 fixture failure: read-only BeginStatement rejected before the setter assertion. Corrected the fixture to assert the existing earlier guard; production unchanged.",
+  "final": {
+    "command": [
+      "E:/software/msys64/ucrt64/bin/python.exe",
+      "build/yihudb-migration-release/test/unittest.py",
+      "--workers",
+      "1",
+      "--batch-timeout",
+      "90",
+      "--batch-size",
+      "5",
+      "--fail-require-skip",
+      "[rocks_bitmap_runtime_limits]",
+      "[rocks_bitmap_runtime_guards]",
+      "[rocks_bitmap_runtime_wal]",
+      "[rocks_delete_bitmap_consumer]",
+      "[rocks_tablet_head]",
+      "[rocks_tablet_head_active]",
+      "[rocks_tablet_head_codec]",
+      "[rocks_tablet_head_revision]",
+      "[rocks_tablet_head_capacity]",
+      "[rocks_tablet_head_reopen]",
+      "[rocks_original_tablet_policy]",
+      "[rocks_prepare]",
+      "[rocks_primary_batch]",
+      "[rocks_maintenance_abort]",
+      "[rocks_original_maintenance]",
+      "[rocks_scan_commit_fence]",
+      "[rocks_scan_staged_source]",
+      "[rocks_mysql]",
+      "test/sql/rocksdb/scan.test",
+      "test/sql/rocksdb/dml.test",
+      "test/sql/rocksdb/upsert.test",
+      "test/sql/rocksdb/transactions.test"
+    ],
+    "exit_code": 0
+  },
+  "result": {
+    "passed": 39,
+    "skipped": 0,
+    "seconds": 12,
+    "freeze_count": 187,
+    "freeze_unchanged": true,
+    "manifest_sha256": "8f4600a9bf3d4c28c4e09e8d3f07b591e9fc55e7d8fe64ac67b3689289b79553",
+    "changed_hunks_format_passed": true
+  },
+  "coverage": [
+    "Private head and publication revision, rollback frozen private view, old/public head before commit",
+    "0/0 and same-transaction DELETE atomically publish; raw persisted debt has0 operands/1 baseline input, verifying actual materialization",
+    "Other tablet and table policies preserved; reopening creation defaults99 does not replace persisted0; re-enable17/1MiB and read-only write guard",
+    "AbortStatement, invalid scope invalidates statement, both directions of setter/data stale commit rejection",
+    "Real WAL failure before append and after durable sync: UNKNOWN and recovery fence including already-open setter transaction; old snapshot stable; reopened receipt and head/delete agree old/new; later setter works",
+    "Original bitmap consumer, tablet head codec/counters/revisions/reopen, Prepare, PK MultiGet, maintenance/abort, retirement fence, staged source and actual MySQL plus scan/dml/upsert/transactions SQL"
+  ],
+  "cleanup": {
+    "production_and_test_identifier_search_exit": 1,
+    "patterns": "RowsetId|LayoutEpoch|ReconfigureEmptyRowset|incarnation|ROW_LIFECYCLE",
+    "matches": 0,
+    "active_plan_corrections": [
+      "Remove instructions to introduce incarnation/rowset/layout epoch or prohibit original cumulative Delta",
+      "Use current StageCompaction/StageNextCompaction/Base flush/relocation/Reclaim APIs instead of abandoned CompactionPlan/layout_version placeholders",
+      "Distinguish published group non-reuse from original rollback of unpublished allocation",
+      "Record original unfinished parallel SQL source scope as pending user decision; no unconfirmed new source implementation"
+    ],
+    "developer_policy_files_changed": false
+  },
+  "limitations": [
+    "Windows MSVC Release; no full-domain/scale/recovery-process or performance rerun",
+    "Actual WAL injection plus reopen is not a new hardware-power-loss/process-kill claim",
+    "Earlier2-case and intermediate3-case runs overlap final39 and are not summed",
+    "Original caller OperationId transaction scope and completion of originally unfinished parallel SQL source remain pending user decisions; other migration work continues",
+    "No C5/C6/C7/C8 or S6/S7 whole-stage completion claim"
+  ],
+  "source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "d85fcd2d099bd569b76ad60c039613f1242dd8df56ca68f366e50a728f896a08",
+    "extension/rocksdb/storage/storage_domain.cpp": "4eda9def74dbf9af576a327c2b7163968ab87f846e1ab92f56fca6431c7aa90d",
+    "test/rocksdb/test_delta_transaction.cpp": "bd34431b2aee298e703d9e90e51e7e0cd42ff8c5f084cd1a08cdbcbcf7fb92a2",
+    "test/rocksdb/test_wal_faults.cpp": "2e3ba28f7c9005a758fc3365bc0ff2fd2931b1459d45c5537bbe9c62683401ae"
+  }
+}

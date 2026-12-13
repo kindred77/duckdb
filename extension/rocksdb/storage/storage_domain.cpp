@@ -2691,6 +2691,31 @@ void StorageTransaction::SetBaseStoragePolicy(TableId table_id, const BaseStorag
 	}
 }
 
+void StorageTransaction::SetBitmapMergeLimits(TableId table_id, TabletId tablet, uint32_t max_operands,
+                                              uint64_t max_bytes) {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
+	auto &core = *state->core;
+	core.CheckMutation();
+	try {
+		auto table = core.Table(table_id, true);
+		const auto &definition = table.definition;
+		Require(std::find(definition.tablets.begin(), definition.tablets.end(), tablet) != definition.tablets.end(),
+		        "Unknown bitmap policy tablet");
+		const auto limit = core.snapshot->domain->options.max_metadata_bytes;
+		const auto bytes = Add(Add(42, BaseOverrideBytes(definition.base_storage), limit),
+		                       Add(definition.columns.size() * 6, definition.tablets.size() * 8, limit), limit);
+		core.Charge(TableMetadataCost(bytes, definition.columns.size(), definition.tablets.size(), limit));
+		core.TouchTablet(table_id, tablet);
+		auto &head = core.pending.tablet_heads.at({table_id, tablet});
+		head.bitmap_merge_max_operands = max_operands;
+		head.bitmap_merge_max_bytes = max_bytes;
+		core.pending.tables.insert_or_assign(table_id, std::move(table));
+	} catch (...) {
+		core.Invalidate();
+		throw;
+	}
+}
+
 void StorageTransaction::DropTable(TableId table) {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;

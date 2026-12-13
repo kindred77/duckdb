@@ -163,3 +163,17 @@ manifest generation键集中构造为该rowset的ManifestKey后接字节`G`，�
 pending及外置Base各32单行RG在同一8KiB视图完整Read/Lookup，保留旧输出跨淘汰/更新/视图销毁正确。未来提交manifest在已淘汰旧缓存之后仍被拒绝，额度等于表/实际缓存及显式占用之和，无半成品缓存；归还占用后合法RG可再载入。Native三worker控制另加8KiB跨三RG分支，有界GetStats max_groups1按真实续扫值枚举/释放布局；旧同RG三页分支保留。两种分支均验证冻结旧快照、预检/逻辑Get及输出最终释放。
 
 内部头实际host/扩展/program闭包构建通过（105秒），最终61项通过、0跳过、25秒，187项冻结及改动行格式/diff保持。覆盖元数据、PK/列读、原维护/多RG/选择/GC、prepare退休栅栏、普通/private/staged及真实scan/dml/upsert SQL。原1/2项控制重叠不相加。未测RSS/性能，不宣称改善比例；本轮只纠正原读视图工作集边界，不关闭实际SQL页队列/唤醒或C6/S6/S7。
+
+### C5/C7原运行时bitmap合并阈值入口（2026-12-13，当前Windows已验证）
+
+冻结原Tablet::SetBitmapMergeLimits(max_operands,max_bytes)已实现：writer排他下修改现有head，publication_revision递增并持久安装；0/0会使后续删除物化bitmap，而不是追加merge operand。当前仅创建选项和持久head字段，缺少运行时入口，属于已有能力遗漏，不是原未完成的并行SQL施工。
+
+沿现有Native事务增加SetBitmapMergeLimits(table,tablet,max_operands,max_bytes)：复用Table/Head、TouchTablet、现有表写版本fence与同一Prepare/Commit，方法本身不直写DB，不更新域级创建默认，不新增SQL/格式/资源权威。原单命令映射一个Native statement/commit；配置与同事务删除原子发布，旧快照固定旧head。Table定义保持，仅沿现有写fence避免陈旧head覆盖并发写；单tablet值修改不影响同表其他tablet或其他表。
+
+先缺API编译RED，再验证禁用/重新启用、同事务DELETE原Put/Merge债务、Abort/Rollback、旧快照/私有视图、scope/只读/重开和双向陈旧提交。使用原WAL注入补配置发布前/Sync后UNKNOWN及恢复栅栏。只复用现有头/发布/bitmap机制，原SetBitmapMergeLimits测试作为行为基准，不重开已确认资源复用边界。
+
+[本轮证据](acceptance/storage_bitmap_runtime_limits_checkpoint.json)：缺API编译RED后补原运行时入口，未变更bitmap算法/格式/创建默认。现有Table写fence保证双向陈旧提交被拒绝，TouchTablet按原statement递增revision；单tablet配置和同事务DELETE通过同批发布。原0/0后实际持久debt为0 operands/1 baseline input，旧/私有view、Abort/Rollback、其他table/tablet、重开及重新启用均通过。
+
+真实WAL追加前及持久sync后错误均保留UNKNOWN/recovery；已打开事务的setter也不能越过栅栏。重开收据与head/删除分别一致为旧/新，无部分配置；后续setter可继续。中间三项2通过/1夹具失误为只读BeginStatement在断言外先拒绝，修正夹具后生产不变。最终39项通过、0跳过、12秒，187项冻结、公共头实际68动作依赖闭包（122秒）和改动行格式/diff检查通过；前面2/3项不与最终叠加。
+
+C8同时校正活动storage_plan/implementation_plan/design中仍指向incarnation、rowset/layout epoch、禁止累计Delta及废弃CompactionPlan接口的指令；历史验收计数不改写。extension/rocksdb与test/rocksdb限定源码搜索旧标识无匹配，不等于完整C8已验收。原未完成的真实并行SQL source本轮是否补完已提请确认；未获确认不新增消费者，原API迁移与其他验收继续，不暂停总体目标。

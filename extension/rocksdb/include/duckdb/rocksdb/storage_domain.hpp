@@ -486,6 +486,7 @@ public:
 	void BeginStatement();
 	TableId CreateTable(const StorageTableDefinition &definition);
 	void SetBaseStoragePolicy(TableId table, const BaseStorageOverrides &overrides);
+	void SetBitmapMergeLimits(TableId table, TabletId tablet, uint32_t max_operands, uint64_t max_bytes);
 	void DropTable(TableId table);
 	void SetCatalogRecord(ObjectId object, std::optional<string> record);
 	void SetCatalogRecordBytes(ObjectId object, std::string_view record);

@@ -4947,3 +4947,66 @@ TEST_CASE("Explicit analysis preserves fresh statistics on original Native admis
 	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
 	REQUIRE(original->columns[1].maximum->GetValue<int64_t>() == 20);
 }
+
+TEST_CASE("Runtime bitmap policy and deletes recover from actual WAL uncertainty atomically",
+          "[rocks_bitmap_runtime_wal]") {
+	for (const auto mode : {FaultMode::BEFORE_APPEND, FaultMode::AFTER_DURABLE_SYNC}) {
+		DuckDB db(nullptr);
+		auto &fs = FileSystem::GetFileSystem(*db.instance);
+		auto &manager = BufferManager::GetBufferManager(*db.instance);
+		auto fault = std::make_shared<WalFault>();
+		const auto native = Environment(fault);
+		const auto root =
+		    TestCreatePath(mode == FaultMode::BEFORE_APPEND ? "bitmap-policy-wal-before" : "bitmap-policy-wal-after");
+		TableId table;
+		CommitOutcome uncertain;
+		{
+			StorageDomain domain(fs, manager, root, 1, {}, native);
+			table = Seed(domain, true);
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk data;
+			Rows(data, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+			insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+			auto old = domain.CaptureSnapshot();
+			auto change = domain.Begin();
+			const auto target = *change->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+			change->BeginStatement();
+			change->SetBitmapMergeLimits(table, 1, 0, 0);
+			DataChunk empty;
+			change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&target, 1});
+			change->FinishStatement();
+			auto prepared = change->PrepareCommit();
+			auto blocked = domain.Begin();
+			blocked->BeginStatement();
+			fault->mode = mode;
+			uncertain = change->Commit(*prepared);
+			REQUIRE(uncertain.state == CommitState::UNKNOWN);
+			REQUIRE(domain.NeedsRecovery());
+			REQUIRE_THROWS(blocked->SetBitmapMergeLimits(table, 1, 9, 9000));
+			blocked->Rollback();
+			REQUIRE_THROWS(domain.Begin());
+			REQUIRE(old->TabletHead(table, 1).bitmap_merge_max_operands == 32);
+			REQUIRE(old->Read(table, 1, 1, 0, 2, BOTH).data.size() == 2);
+		}
+		fault->mode = FaultMode::NONE;
+		StorageDomain reopened(fs, manager, root, 1, {}, native);
+		const auto outcome = reopened.ResolveCommit(uncertain.transaction_id);
+		const bool committed = mode == FaultMode::AFTER_DURABLE_SYNC;
+		REQUIRE(outcome.state == (committed ? CommitState::COMMITTED : CommitState::REJECTED));
+		REQUIRE((committed ? fault->durable_sync_errors.load() : fault->blocked_appends.load()) > 0);
+		auto current = reopened.CaptureSnapshot();
+		REQUIRE(current->TabletHead(table, 1).bitmap_merge_max_operands == (committed ? 0 : 32));
+		REQUIRE(current->TabletHead(table, 1).bitmap_merge_max_bytes == (committed ? 0 : 65536));
+		REQUIRE(current->TabletHead(table, 2).bitmap_merge_max_operands == 32);
+		REQUIRE(current->Read(table, 1, 1, 0, 2, BOTH).data.size() == (committed ? 1 : 2));
+		auto next = reopened.Begin();
+		next->BeginStatement();
+		next->SetBitmapMergeLimits(table, 1, 17, 4096);
+		next->FinishStatement();
+		REQUIRE(Commit(*next).state == CommitState::COMMITTED);
+		REQUIRE(reopened.CaptureSnapshot()->TabletHead(table, 1).bitmap_merge_max_operands == 17);
+	}
+}
