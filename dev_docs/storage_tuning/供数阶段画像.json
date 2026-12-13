@@ -769,5 +769,15 @@
       "inputs.json": "dd090512df9121871985a3ff5922c6a5a341ab04ac6a87455760bc04652ab226",
       "runner.log": "d22a112e2c0b81ca6202c76cd04cb2aa223a5c0d35830e0e3edc812b6abcc85c"
     }
+  },
+  "post_merge_rule_proof_gate": {
+    "head": "184a27c8bbc",
+    "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\supply_phase_memo_sync_green_02",
+    "passed_tests": 7,
+    "hashes": {
+      "result.json": "c895d7cad83a7f0710db80debc23ae4cf9f5f6d5b56cb2a50c74668f385344bd",
+      "inputs.json": "99b09b98a07f79ae631775ebe34dfcf54ab6b5434484bd43aa209d1b4f51ff1d",
+      "runner.log": "d22a112e2c0b81ca6202c76cd04cb2aa223a5c0d35830e0e3edc812b6abcc85c"
+    }
   }
 }
