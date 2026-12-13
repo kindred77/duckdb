@@ -59,6 +59,22 @@ struct ScanReadMetrics {
 	std::uint64_t base_directory_proof_ns {0};
 	// Inclusive ReadData time; the Base phases below are disjoint subsets.
 	std::uint64_t read_data_ns {0};
+	// Disjoint ReadData phases; Base payload timings below are subsets of read_base_ns.
+	std::uint64_t read_prepare_ns {0};
+	std::uint64_t read_base_ns {0};
+	std::uint64_t read_delta_ns {0};
+	std::uint64_t read_visibility_ns {0};
+	std::uint64_t read_output_ns {0};
+	std::uint64_t read_cleanup_ns {0};
+	std::uint64_t output_cells_copied {0};
+	// Manifest/coverage is a prepare subset; bind/fetch are Base subsets.
+	std::uint64_t read_manifest_ns {0};
+	std::uint64_t read_policy_ns {0};
+	std::uint64_t read_staging_init_ns {0};
+	std::uint64_t read_order_init_ns {0};
+	std::uint64_t read_selection_order_ns {0};
+	std::uint64_t read_base_bind_ns {0};
+	std::uint64_t read_base_fetch_ns {0};
 	std::uint64_t base_payload_read_ns {0};
 	std::uint64_t base_payload_auth_ns {0};
 	std::uint64_t base_decode_ns {0};

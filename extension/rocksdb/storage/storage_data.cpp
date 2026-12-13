@@ -1370,6 +1370,14 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
               const std::function<void(idx_t, idx_t)> &charge_delta, bool selection_visible, bool page_admitted,
               optional_ptr<ReadDataCache> prepared, optional_ptr<ScanReadMetrics> scan_metrics, bool base_only) {
 	ScanReadTimer read_time(scan_metrics, &ScanReadMetrics::read_data_ns);
+	std::optional<ScanReadTimer> phase;
+	auto start_phase = [&](uint64_t ScanReadMetrics::*counter) {
+		phase.reset();
+		if (scan_metrics) {
+			phase.emplace(scan_metrics, counter);
+		}
+	};
+	start_phase(&ScanReadMetrics::read_prepare_ns);
 	Require(!base_only || (physical && !include_targets && !selection && !prepared),
 	        "Raw Base reads require physical unselected maintenance");
 	optional_ptr<ReadDataCache::State> cache = prepared ? prepared->state.get() : nullptr;
@@ -1378,7 +1386,10 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		BindReadDataCache(*cache, snapshot, overlay, table, tablet, row_group, first, count, columns, include_targets);
 	}
 	const auto &options = snapshot.domain->options;
-	const auto policy = cache ? *cache->policy : ReadTabletHead(snapshot, overlay, table.table_id, tablet);
+	const auto policy = [&] {
+		ScanReadTimer policy_time(scan_metrics, &ScanReadMetrics::read_policy_ns);
+		return cache ? *cache->policy : ReadTabletHead(snapshot, overlay, table.table_id, tablet);
+	}();
 	Require(!physical || !include_targets, "Physical maintenance reads cannot request SQL targets");
 	Require(first <= row_group.row_count && count <= row_group.row_count - first &&
 	            (selection || page_admitted || count <= options.base.max_read_rows),
@@ -1404,6 +1415,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 	Require(slots <= metadata.bytes / bytes_per_row, "Storage read metadata exceeds budget");
 	metadata.Take(slots * bytes_per_row);
 	if (selection) {
+		ScanReadTimer selection_time(scan_metrics, &ScanReadMetrics::read_selection_order_ns);
 		for (idx_t slot = 0; slot < slots; ++slot) {
 			const auto row = ordinal_at(slot);
 			Require(row >= first && row - first < count, "Selected row is outside its original page");
@@ -1412,16 +1424,25 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		std::sort(selected_order.begin(), selected_order.end());
 	}
 	DataChunk staging;
-	staging.Initialize(snapshot.domain->manager.GetBufferAllocator(), types, MaxValue<idx_t>(slots, 1));
-	for (auto &column : staging.data) {
-		FlatVector::SetSize(column, slots);
-		FlatVector::ValidityMutable(column).SetAllInvalid(slots);
+	{
+		ScanReadTimer staging_time(scan_metrics, &ScanReadMetrics::read_staging_init_ns);
+		staging.Initialize(snapshot.domain->manager.GetBufferAllocator(), types, MaxValue<idx_t>(slots, 1));
+		for (auto &column : staging.data) {
+			FlatVector::SetSize(column, slots);
+			FlatVector::ValidityMutable(column).SetAllInvalid(slots);
+		}
 	}
-	vector<vector<Order>> value_orders(ids.size(), vector<Order>(slots));
+	auto value_orders = [&] {
+		ScanReadTimer order_time(scan_metrics, &ScanReadMetrics::read_order_init_ns);
+		return vector<vector<Order>>(ids.size(), vector<Order>(slots));
+	}();
 	StorageReadMetrics metrics =
 	    cache ? std::exchange(cache->preflight_metrics, StorageReadMetrics {}) : StorageReadMetrics {};
 	const RowGroupCoordinate coordinate {table.table_id, tablet, row_group.row_group_id};
-	const auto committed_bases = snapshot.Bases(coordinate);
+	const auto committed_bases = [&] {
+		ScanReadTimer manifest_time(scan_metrics, &ScanReadMetrics::read_manifest_ns);
+		return snapshot.Bases(coordinate);
+	}();
 	std::span<const BaseEntry> private_bases;
 	if (overlay) {
 		const auto found = overlay->bases.find(coordinate);
@@ -1430,6 +1451,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		}
 	}
 	if (!cache || cache->bases.empty()) {
+		ScanReadTimer coverage_time(scan_metrics, &ScanReadMetrics::read_manifest_ns);
 		CheckBaseCoverage(row_group, table.definition, ids, first, count, committed_bases, private_bases);
 	}
 	bool has_base_values = false;
@@ -1439,6 +1461,10 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			const auto end = MinValue(first + count, entry.scope.first_row + entry.scope.row_count);
 			if (begin >= end) {
 				continue;
+			}
+			std::optional<ScanReadTimer> bind_time;
+			if (scan_metrics) {
+				bind_time.emplace(scan_metrics, &ScanReadMetrics::read_base_bind_ns);
 			}
 			vector<BaseColumnSpec> projection;
 			vector<idx_t> projected_columns;
@@ -1491,6 +1517,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 					reader.RememberOriginalDirectoryProof(table, row_group, scan_metrics);
 				}
 			}
+			bind_time.reset();
 			DataChunk chunk;
 			vector<uint32_t> base_rows;
 			vector<idx_t> base_slots;
@@ -1504,6 +1531,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				}
 			}
 			if (!projected_columns.empty()) {
+				ScanReadTimer fetch_time(scan_metrics, &ScanReadMetrics::read_base_fetch_ns);
 				if (selection) {
 					reader.ReadSelected(base_rows, chunk, scan_metrics);
 				} else {
@@ -1554,9 +1582,11 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		}
 	};
 	std::optional<migration::DeleteBitmap> deleted;
+	start_phase(&ScanReadMetrics::read_visibility_ns);
 	if (!selection_visible && !base_only) {
 		deleted.emplace(ReadDeleted(snapshot, overlay, table.table_id, tablet, row_group, metadata));
 	}
+	start_phase(&ScanReadMetrics::read_base_ns);
 	read_bases(committed_bases);
 	if (overlay) {
 		auto bases = overlay->bases.find(coordinate);
@@ -1564,6 +1594,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			read_bases(bases->second);
 		}
 	}
+	start_phase(&ScanReadMetrics::read_delta_ns);
 	for (idx_t range = first / row_group.delta_rows_per_range;
 	     !base_only && count && range <= (first + count - 1) / row_group.delta_rows_per_range; ++range) {
 		for (idx_t column = 0; column < ids.size(); ++column) {
@@ -1637,6 +1668,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			    cache, scan_metrics);
 		}
 	}
+	start_phase(&ScanReadMetrics::read_visibility_ns);
 	vector<uint32_t> visible_rows;
 	vector<uint8_t> visible_probes;
 	if (base_only) {
@@ -1692,6 +1724,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			                          {tablet, row_group.row_group_id, ordinal_at(slot)}});
 		}
 	}
+	start_phase(&ScanReadMetrics::read_output_ns);
 	types.resize(columns.size());
 	output.data.Initialize(snapshot.domain->manager.GetBufferAllocator(), types, MaxValue<idx_t>(selected, 1));
 	for (idx_t column = 0; column < columns.size(); ++column) {
@@ -1700,6 +1733,10 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		FlatVector::SetSize(destination, selected);
 	}
 	output.data.SetChildCardinality(selected);
+	if (scan_metrics) {
+		scan_metrics->output_cells_copied += selected * columns.size();
+	}
+	start_phase(&ScanReadMetrics::read_cleanup_ns);
 	output.metrics = metrics;
 }
 

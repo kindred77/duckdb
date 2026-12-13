@@ -1636,6 +1636,20 @@ TEST_CASE("Rocks SQL profiling reports original cumulative source work after EOF
 			REQUIRE(RocksCounter(info, "rocks_scan.total.base_chunks_reused") > 0);
 			REQUIRE(RocksCounter(info, "rocks_scan.total.base_cells_reused") == 12000);
 			REQUIRE(RocksCounter(info, "rocks_scan.total.base_cells_scattered") == 0);
+			uint64_t phase_total = 0;
+			for (auto phase : {"rocks_scan.total.read_prepare_ns", "rocks_scan.total.read_base_ns",
+			                   "rocks_scan.total.read_delta_ns", "rocks_scan.total.read_visibility_ns",
+			                   "rocks_scan.total.read_output_ns", "rocks_scan.total.read_cleanup_ns"}) {
+				phase_total += RocksCounter(info, phase);
+			}
+			REQUIRE(phase_total > 0);
+			REQUIRE(phase_total <= RocksCounter(info, "rocks_scan.total.read_data_ns"));
+			REQUIRE(RocksCounter(info, "rocks_scan.total.output_cells_copied") == 12000);
+			REQUIRE(RocksCounter(info, "rocks_scan.total.read_manifest_ns") <=
+			        RocksCounter(info, "rocks_scan.total.read_prepare_ns"));
+			REQUIRE(RocksCounter(info, "rocks_scan.total.read_base_bind_ns") +
+			            RocksCounter(info, "rocks_scan.total.read_base_fetch_ns") <=
+			        RocksCounter(info, "rocks_scan.total.read_base_ns"));
 			const auto directory_validations = RocksCounter(info, "rocks_scan.total.base_directory_validations");
 			REQUIRE(directory_validations > 0);
 			REQUIRE(RocksCounter(info, "rocks_scan.total.base_directory_entries_examined") >= directory_validations);
@@ -5848,7 +5862,12 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		    "read_bytes,base_file_read_ns,base_directory_validations,base_directory_entries_examined,"
 		    "base_directory_validation_ns,base_directory_proof_checks,base_directory_proof_entries_compared,"
 		    "base_directory_proof_ns,read_data_ns,base_payload_read_ns,base_payload_auth_ns,base_decode_ns,"
-		    "base_copy_ns,base_scatter_ns,base_chunks_reused,base_cells_reused,base_cells_scattered\n";
+		    "base_copy_ns,base_scatter_ns,base_chunks_reused,base_cells_reused,base_cells_scattered,"
+		    "read_prepare_ns,read_base_ns,read_delta_ns,"
+		    "read_visibility_ns,read_output_ns,read_cleanup_ns,output_cells_copied,read_policy_ns,read_manifest_ns,"
+		    "read_staging_init_"
+		    "ns,read_order_init_ns,read_selection_order_ns,read_base_bind_ns,"
+		    "read_base_fetch_ns\n";
 		fs.Write(*proof, header.data(), header.size(), 0);
 		if (tuning) {
 			plans = fs.OpenFile(proof_path + ".pipeline.plans.txt",
@@ -5875,12 +5894,35 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			                   observed && path.find("work") != string::npos ? observed->read_ns : uint64_t(0)}) {
 				line += "," + std::to_string(value);
 			}
-			for (auto value : {metrics.base_directory_validations, metrics.base_directory_entries_examined,
-			                   metrics.base_directory_validation_ns, metrics.base_directory_proof_checks,
-			                   metrics.base_directory_proof_entries_compared, metrics.base_directory_proof_ns,
-			                   metrics.read_data_ns, metrics.base_payload_read_ns, metrics.base_payload_auth_ns,
-			                   metrics.base_decode_ns, metrics.base_copy_ns, metrics.base_scatter_ns,
-			                   metrics.base_chunks_reused, metrics.base_cells_reused, metrics.base_cells_scattered}) {
+			for (auto value : {metrics.base_directory_validations,
+			                   metrics.base_directory_entries_examined,
+			                   metrics.base_directory_validation_ns,
+			                   metrics.base_directory_proof_checks,
+			                   metrics.base_directory_proof_entries_compared,
+			                   metrics.base_directory_proof_ns,
+			                   metrics.read_data_ns,
+			                   metrics.base_payload_read_ns,
+			                   metrics.base_payload_auth_ns,
+			                   metrics.base_decode_ns,
+			                   metrics.base_copy_ns,
+			                   metrics.base_scatter_ns,
+			                   metrics.base_chunks_reused,
+			                   metrics.base_cells_reused,
+			                   metrics.base_cells_scattered,
+			                   metrics.read_prepare_ns,
+			                   metrics.read_base_ns,
+			                   metrics.read_delta_ns,
+			                   metrics.read_visibility_ns,
+			                   metrics.read_output_ns,
+			                   metrics.read_cleanup_ns,
+			                   metrics.output_cells_copied,
+			                   metrics.read_policy_ns,
+			                   metrics.read_manifest_ns,
+			                   metrics.read_staging_init_ns,
+			                   metrics.read_order_init_ns,
+			                   metrics.read_selection_order_ns,
+			                   metrics.read_base_bind_ns,
+			                   metrics.read_base_fetch_ns}) {
 				line += "," + std::to_string(value);
 			}
 			line += "\n";
@@ -6040,6 +6082,20 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 				    RocksCounter(info, "rocks_scan.total.base_directory_proof_entries_compared");
 				metrics.base_directory_proof_ns = RocksCounter(info, "rocks_scan.total.base_directory_proof_ns");
 				metrics.read_data_ns = RocksCounter(info, "rocks_scan.total.read_data_ns");
+				metrics.read_prepare_ns = RocksCounter(info, "rocks_scan.total.read_prepare_ns");
+				metrics.read_base_ns = RocksCounter(info, "rocks_scan.total.read_base_ns");
+				metrics.read_delta_ns = RocksCounter(info, "rocks_scan.total.read_delta_ns");
+				metrics.read_visibility_ns = RocksCounter(info, "rocks_scan.total.read_visibility_ns");
+				metrics.read_output_ns = RocksCounter(info, "rocks_scan.total.read_output_ns");
+				metrics.read_cleanup_ns = RocksCounter(info, "rocks_scan.total.read_cleanup_ns");
+				metrics.output_cells_copied = RocksCounter(info, "rocks_scan.total.output_cells_copied");
+				metrics.read_policy_ns = RocksCounter(info, "rocks_scan.total.read_policy_ns");
+				metrics.read_manifest_ns = RocksCounter(info, "rocks_scan.total.read_manifest_ns");
+				metrics.read_staging_init_ns = RocksCounter(info, "rocks_scan.total.read_staging_init_ns");
+				metrics.read_order_init_ns = RocksCounter(info, "rocks_scan.total.read_order_init_ns");
+				metrics.read_selection_order_ns = RocksCounter(info, "rocks_scan.total.read_selection_order_ns");
+				metrics.read_base_bind_ns = RocksCounter(info, "rocks_scan.total.read_base_bind_ns");
+				metrics.read_base_fetch_ns = RocksCounter(info, "rocks_scan.total.read_base_fetch_ns");
 				metrics.base_payload_read_ns = RocksCounter(info, "rocks_scan.total.base_payload_read_ns");
 				metrics.base_payload_auth_ns = RocksCounter(info, "rocks_scan.total.base_payload_auth_ns");
 				metrics.base_decode_ns = RocksCounter(info, "rocks_scan.total.base_decode_ns");
