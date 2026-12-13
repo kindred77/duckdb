@@ -1,3 +1,5 @@
+2026-12-13 P0/P1当前Windows补证与八门核对完成：最终变值热点夹具1通过/82秒/140样本/401输入冻结；正常整合排队CBO变换后4步闭包35.29秒，受影响11消费者通过10秒。性能基线及未归因的rewrite全扫描成本如实保留，未改生产设计、默认值或预算；旧长测/容量/恢复纪元不重复。当前范围见[退出门核对](acceptance/storage_migration_exit_review.md)与[检查点](acceptance/storage_pipeline_exit_checkpoint.json)，不扩称并行SQL、全平台或CBO结项。
+
 2026-12-13 本轮收口记录已合入共享分支：审查并正常整合5044ac9af6d的CTE固定物化/扫描行数上界变更，合并128a1d8e4bb，Rocks源码/测试及规范无变化。实际26步闭包构建通过，105.571秒；只补统计/facts/归档隔离、真实CBO物化CTE依赖及四个SQL文件共9项通过、0跳过、10秒，171输入匹配，当前原生程序仍确认CBO默认false。编号2/3/4/5最终结论保持，不重跑容量/维护/恢复矩阵；CBO原Q16预算失败及其其他后续仍独立。详见[最终逐项核对 post_review_remote_integration](acceptance/storage_2345_requirements_audit.json)。
 
 2026-12-13 本轮编号2/3/4/5实施及其受影响综合核对完成。按原编号合同及已确认原接口任务，17条要求逐项映射当前生产路径、原始运行/故障/规模证据和已定后置边界；24处原源码要求标记匹配，当前162项源码/运行产物仍与上次成功冻结记录相同。原65通过/1失败与后续3项纠正控制分别保留，default8GiB失败夹具前缀+原数据续验、default1GiB输出尾文件及SQL130条观测均不改写/加总。当前原生程序也确认debug_enable_cbo=false，规模对照覆盖实际默认，已有功能控制分别执行false/true；不为错误的“默认已开启”假设新增规模运行。详见[最终逐项核对 final_requirement_review_20261213](acceptance/storage_2345_requirements_audit.json)。

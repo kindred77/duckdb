@@ -14,13 +14,23 @@
 
 **Spec:** [design.md](design.md)§5—8/10、[用户已定口径](decisions_and_open_items.md)、[总体计划](implementation_plan.md)。
 
-## 当前剩余执行任务（2026-12-13）
+## 当前执行任务及完成状态（2026-12-13）
 
-1. 优先补S7现有验收要求的原生后端对照与供数/预置计算/连续链路分解；先审计既有控制，只补缺失窗口。storage_sql_layout_cost_checkpoint的两侧都是Rocks布局，不能当作原生后端基线。
-2. 再按design.md第10节汇总整个迁移的八类退出门；原已完成证据直接引用，新增窗口独立记录，既有失败不改写或合并计数。作者自行核对，遵守用户不使用代理的要求，不宣称独立审查。
+1. 已完成当前Windows补证，见acceptance/storage_pipeline_exit_checkpoint.json：S7现有验收要求的原生后端对照与供数/预置计算/连续链路分解；先审计既有控制，只补缺失窗口。storage_sql_layout_cost_checkpoint的两侧都是Rocks布局，不能当作原生后端基线。
+2. 已按design.md第10节汇总整个迁移的八类退出门；原已完成证据直接引用，新增窗口独立记录，既有失败不改写或合并计数。作者自行核对，遵守用户不使用代理的要求，不宣称独立审查。
 3. CBO预算/SAMPLE等归独立优化器专项；真正并行SQL及已明确的平台/复制/软延迟等保持后置。编号2/3/4/5必需待办仍为零。
 
 执行细则：本轮先核对既有test_catalog_scan.cpp、test_scan_cursor.cpp及SQL测试中的生成数据、RunQuery/Execute、profile和全值oracle，复用当前Catch/runner，不搬旧工具、不新建性能框架。性能窗口开始前固定数据、维护状态、源码/二进制和计时边界；记录准备与查询窗口，供数计数不冒充全引擎I/O，宿主预留不冒充RSS。没有实际对照前不勾选下方S7性能项，不为文档排序重跑已证矩阵。
+
+### P0/P1本轮验收步骤
+
+- [x] 在test/rocksdb/test_catalog_scan.cpp新增隐藏验收用例[rocks_pipeline_cost]，登记现有bundle。沿用自定义Rocks attach以冻结自动维护窗口，显式FlushBase/fold/rewrite使用生产事务。数据532,480行（默认RG跨界），BIGINT PK及64字节VARCHAR；线程1，默认优化器计时，CBO额外做功能对照。
+- [x] Rocks与原生内存表由相同range表达式独立生成；clean/sparse/dense/hot/delete/维护阶段逐行全值对比，原SQL事务持旧快照跨改写。直接cursor供数和SQL三路径（Rocks、原生表、预载ColumnDataRef）分别计时并校验，准备/预载/oracle不计入窗口。
+- [x] 每阶段预热后平衡路径顺序；记录完整样本、cursor逻辑工作和当前进程资源（独立于宿主预留），不由墙钟差相减推断算子时间，不宣称原生内存表等于磁盘冷态。先发现精确selector再运行；只有该测试、必要扫描/SQL消费者及实际依赖闭包，不跑全领域。
+- [x] 逐门汇总design.md第10节八类退出条件，检查证据源身份与边界；既有失败和后置项单列。验收自身无生产代码可作RED；若发现产品缺陷则另存真实RED→GREEN，不用故意错误oracle制造RED。
+- [x] 格式化、差异/证据核对、当前分支显式提交push；只在P0/P1全部必要要求有证据后关闭本目标。未测平台/真正并行SQL/CBO独立问题不扩成新设计。
+
+本轮结果：最终性能1通过/82秒/140观测与整合后消费者11通过/10秒分别计数，401冻结输入；八类退出门、现状性能差距及后置范围见[当前Windows退出门核对](acceptance/storage_migration_exit_review.md)。本轮验收任务完成，下面旧S6/S7 checkbox保留原范围，不能据此重复已证矩阵；真实并行和未测范围继续后置。
 
 ## Global Constraints
 

@@ -50,6 +50,9 @@
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
+#include "duckdb/parser/tableref/column_data_ref.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/statement/select_statement.hpp"
 
 #include <map>
 #include <limits>
@@ -5063,4 +5066,240 @@ TEST_CASE("Rocks source locals claim one execution and reject foreign owners", "
 		connection.Rollback();
 		REQUIRE(retained.GetValue(1, 0).GetValue<string>() == "two");
 	}
+}
+
+TEST_CASE("Rocks pipeline separates supply preloaded computation and native storage SQL", "[.][rocks_pipeline_cost]") {
+	using migration::NativeResources;
+	struct FixtureInfo final : StorageExtensionInfo {
+		explicit FixtureInfo(std::shared_ptr<NativeResources> native) : native(std::move(native)) {
+		}
+		std::weak_ptr<NativeResources> native;
+	};
+	constexpr idx_t rows = 524288 + 8192, batch_rows = 8192;
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB host(nullptr, &config);
+	Connection writer(host), old_reader(host);
+	Execute(writer,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &fs = FileSystem::GetFileSystem(*host.instance);
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	auto extension = CreateRocksStorageExtension();
+	extension->storage_info = make_shared_ptr<FixtureInfo>(native);
+	extension->attach = [](optional_ptr<StorageExtensionInfo> info, ClientContext &context, AttachedDatabase &attached,
+	                       const string &, AttachInfo &attach, AttachOptions &) -> unique_ptr<Catalog> {
+		NativeDeltaOptions backend;
+		backend.native_resources = static_cast<FixtureInfo &>(*info).native.lock();
+		rocks_storage::StorageOptions options;
+		options.base.compress_pages = false;
+		auto domain = make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*context.db),
+		                                             BufferManager::GetBufferManager(*context.db), attach.path, 1,
+		                                             options, backend);
+		return make_uniq<RocksCatalog>(attached, std::move(domain), attach.path);
+	};
+	StorageExtension::Register(DBConfig::GetConfig(*host.instance), "rocks_pipeline_test", extension);
+	Execute(writer, "ATTACH " + SQLString::ToString(TestCreatePath("rocks-pipeline-cost")) +
+	                    " AS pipeline (TYPE rocks_pipeline_test)");
+	Execute(writer, "CREATE TABLE pipeline.main.t(id BIGINT PRIMARY KEY, value VARCHAR)");
+	Execute(writer, "CREATE TABLE oracle(id BIGINT PRIMARY KEY, value VARCHAR)");
+	for (auto table : {string("pipeline.main.t"), string("oracle")}) {
+		for (idx_t first = 0; first < rows; first += batch_rows) {
+			Execute(writer, "INSERT INTO " + table +
+			                    " SELECT i,CASE WHEN i%19=0 THEN NULL ELSE rpad(i::VARCHAR,64,'x') END FROM range(" +
+			                    std::to_string(first) + "," + std::to_string(first + batch_rows) + ") t(i)");
+		}
+	}
+	writer.BeginTransaction();
+	auto domain = Catalog::GetCatalog(*writer.context, Identifier("pipeline")).Cast<RocksCatalog>().Domain();
+	writer.Commit();
+	auto view = domain->CaptureSnapshot();
+	const auto table = *view->CatalogName(*view->CatalogName(0, "main"), "t");
+	REQUIRE(view->RowGroups(table, 1).size() == 2);
+	view.reset();
+	FlushBase(*domain, table);
+	REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes() == 0);
+	REQUIRE_FALSE(
+	    RunQuery(writer, "SELECT current_setting('debug_enable_cbo')")->Collection().GetValue(0, 0).GetValue<bool>());
+	const auto proof_path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
+	unique_ptr<FileHandle> proof;
+	if (!proof_path.empty()) {
+		proof = fs.OpenFile(proof_path + ".pipeline.csv",
+		                    FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		string header = "phase,path,query,sample,duration_us,rows,base_bytes,delta_bytes,base_pages,delta_pages,"
+		                "live_file_bytes,retired_file_bytes,write_attempts\n";
+		fs.Write(*proof, header.data(), header.size(), 0);
+	}
+	const auto report = [&](const string &phase, const string &path, idx_t query, idx_t sample, int64_t micros,
+	                        idx_t count, const ScanReadMetrics &metrics) {
+		if (proof) {
+			uint64_t live_bytes = 0, retired_bytes = 0;
+			auto files = domain->CaptureSnapshot()->OpenBaseFileScan();
+			while (auto file = files->Next()) {
+				(file->references ? live_bytes : retired_bytes) += file->reference.file_size;
+			}
+			auto line = phase + "," + path + "," + std::to_string(query) + "," + std::to_string(sample) + "," +
+			            std::to_string(micros) + "," + std::to_string(count) + "," +
+			            std::to_string(metrics.base_bytes) + "," + std::to_string(metrics.delta_bytes) + "," +
+			            std::to_string(metrics.base_pages_decoded) + "," + std::to_string(metrics.delta_pages_decoded) +
+			            "," + std::to_string(live_bytes) + "," + std::to_string(retired_bytes) + "," +
+			            std::to_string(domain->Metrics().write_attempts) + "\n";
+			fs.Write(*proof, line.data(), line.size(), idx_t(proof->GetFileSize()));
+			proof->Sync();
+		}
+	};
+	const vector<string> queries {
+	    "SELECT count(*),sum(id),sum(length(value)),sum((id%97)*length(value)) FROM SOURCE WHERE id%7<>0",
+	    "SELECT count(*),coalesce(sum(id),0),coalesce(sum(length(value)),0) FROM SOURCE WHERE value='hot'"};
+	const auto validate_equal = [](const ColumnDataCollection &left, const ColumnDataCollection &right) {
+		string error;
+		const auto equal = ColumnDataCollection::ResultEquals(left, right, error, true);
+		INFO(error);
+		REQUIRE(equal);
+	};
+	const auto run = [&](idx_t path, idx_t query, ColumnDataCollection &preloaded, int64_t &micros) {
+		auto sql = queries[query];
+		sql.replace(sql.find("SOURCE"), 6, path == 0 ? "pipeline.main.t" : "oracle");
+		Parser parser(*writer.context);
+		parser.ParseQuery(sql);
+		if (path == 2) {
+			parser.statements[0]->Cast<SelectStatement>().node->Cast<SelectNode>().from_table =
+			    make_uniq<ColumnDataRef>(preloaded, vector<Identifier> {Identifier("id"), Identifier("value")});
+			parser.statements[0]->Cast<SelectStatement>().node->Cast<SelectNode>().from_table->alias =
+			    Identifier("oracle");
+		}
+		const auto start = std::chrono::steady_clock::now();
+		auto result = writer.Query(std::move(parser.statements[0]));
+		result->Complete();
+		micros =
+		    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+		INFO((result->HasError() ? result->GetError() : string()));
+		REQUIRE_FALSE(result->HasError());
+		return result;
+	};
+	old_reader.BeginTransaction();
+	auto original = RunQuery(old_reader, "SELECT id,value FROM oracle ORDER BY id");
+	validate_equal(RunQuery(old_reader, "SELECT id,value FROM pipeline.main.t ORDER BY id")->Collection(),
+	               original->Collection());
+	const auto measure = [&](const string &phase) {
+		CAPTURE(phase);
+		auto preloaded = RunQuery(writer, "SELECT id,value FROM oracle ORDER BY id");
+		validate_equal(RunQuery(writer, "SELECT id,value FROM pipeline.main.t ORDER BY id")->Collection(),
+		               preloaded->Collection());
+		auto snapshot = domain->CaptureSnapshot();
+		ScanReadPlan plan;
+		plan.collect_metrics = true;
+		ColumnDataCollection supplied(manager, preloaded->Collection().Types());
+		auto checked_cursor = snapshot->OpenColumnScan(table, 1, plan);
+		while (auto batch = checked_cursor->Next()) {
+			supplied.Append(batch->data);
+		}
+		validate_equal(supplied, preloaded->Collection());
+		checked_cursor.reset();
+		for (idx_t sample = 0; sample < 5; ++sample) {
+			const auto start = std::chrono::steady_clock::now();
+			auto cursor = snapshot->OpenColumnScan(table, 1, plan);
+			idx_t count = 0;
+			int64_t sum = 0;
+			while (auto batch = cursor->Next()) {
+				count += batch->data.size();
+				for (auto entry : batch->data.data[0].Values<int64_t>()) {
+					sum += entry.GetValue();
+				}
+			}
+			const auto metrics = *cursor->metrics();
+			cursor.reset();
+			const auto micros =
+			    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+			REQUIRE(count == preloaded->RowCount());
+			REQUIRE(sum == RunQuery(writer, "SELECT sum(id)::BIGINT FROM oracle")
+			                   ->Collection()
+			                   .GetValue(0, 0)
+			                   .GetValue<int64_t>());
+			if (sample) {
+				report(phase, "supply", 0, sample - 1, micros, count, metrics);
+			}
+		}
+		for (idx_t query = 0; query < queries.size(); ++query) {
+			CAPTURE(query);
+			int64_t ignored;
+			auto expected = run(1, query, preloaded->Collection(), ignored);
+			for (idx_t path = 0; path < 3; ++path) {
+				validate_equal(run(path, query, preloaded->Collection(), ignored)->Collection(),
+				               expected->Collection());
+			}
+			std::array<idx_t, 3> samples {0, 0, 0};
+			for (idx_t path : {0, 1, 2, 2, 1, 0, 1, 2, 0, 0, 2, 1}) {
+				int64_t micros;
+				auto result = run(path, query, preloaded->Collection(), micros);
+				ScanReadMetrics metrics;
+				if (path == 0) {
+					const auto info = RocksProfile(writer);
+					REQUIRE_FALSE(info.empty());
+					metrics.base_bytes = RocksCounter(info, "rocks_scan.total.base_bytes");
+					metrics.delta_bytes = RocksCounter(info, "rocks_scan.total.delta_bytes");
+					metrics.base_pages_decoded = RocksCounter(info, "rocks_scan.total.base_pages_decoded");
+					metrics.delta_pages_decoded = RocksCounter(info, "rocks_scan.total.delta_pages_decoded");
+				}
+				validate_equal(result->Collection(), expected->Collection());
+				report(phase,
+				       path == 0   ? "rocks_sql"
+				       : path == 1 ? "native_sql"
+				                   : "preloaded_compute",
+				       query, samples[path]++, micros, result->RowCount(), metrics);
+			}
+		}
+	};
+	Execute(writer, "SET enable_profiling='no_output'");
+	measure("clean");
+	for (auto target : {string("pipeline.main.t"), string("oracle")}) {
+		Execute(writer, "UPDATE " + target + " SET value='sparse' WHERE id%4096=0");
+	}
+	measure("sparse");
+	for (idx_t first = 0; first < rows; first += batch_rows) {
+		for (auto target : {string("pipeline.main.t"), string("oracle")}) {
+			Execute(writer, "UPDATE " + target + " SET value='dense' WHERE id%2=0 AND id>=" + std::to_string(first) +
+			                    " AND id<" + std::to_string(first + batch_rows));
+		}
+	}
+	measure("dense");
+	for (idx_t round = 0; round < 4; ++round) {
+		const auto before = domain->Metrics().write_attempts;
+		const auto value = round == 3 ? string("hot") : "hot" + std::to_string(round);
+		for (auto target : {string("pipeline.main.t"), string("oracle")}) {
+			Execute(writer, "UPDATE " + target + " SET value=" + SQLString::ToString(value) + " WHERE id<8192");
+		}
+		REQUIRE(domain->Metrics().write_attempts > before);
+	}
+	for (auto target : {string("pipeline.main.t"), string("oracle")}) {
+		Execute(writer, "DELETE FROM " + target + " WHERE id%4096=1");
+	}
+	measure("hot_deleted");
+	for (auto group : domain->CaptureSnapshot()->RowGroups(table, 1)) {
+		auto rewrite = domain->Begin();
+		rewrite->BeginStatement();
+		rewrite->StageCompaction(table, 1, group, CompactionOptions {CompactionMode::kRewriteRows});
+		rewrite->FinishStatement();
+		REQUIRE(Commit(*rewrite).state == CommitState::COMMITTED);
+	}
+	measure("rewritten");
+	validate_equal(RunQuery(old_reader, "SELECT id,value FROM pipeline.main.t ORDER BY id")->Collection(),
+	               original->Collection());
+	old_reader.Commit();
+	for (idx_t step = 0; step < 8; ++step) {
+		domain->Reclaim(64);
+	}
+	Execute(writer, "SET debug_enable_cbo=true");
+	for (const auto &sql : queries) {
+		auto rocks = sql, native_sql = sql;
+		rocks.replace(rocks.find("SOURCE"), 6, "pipeline.main.t");
+		native_sql.replace(native_sql.find("SOURCE"), 6, "oracle");
+		validate_equal(RunQuery(writer, rocks)->Collection(), RunQuery(writer, native_sql)->Collection());
+	}
+	Execute(writer, "SET debug_enable_cbo=false");
+	REQUIRE(native->stats().active_iterators == 0);
+	REQUIRE(native->stats().active_merges == 0);
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
 }
