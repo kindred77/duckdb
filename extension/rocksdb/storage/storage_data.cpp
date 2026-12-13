@@ -66,6 +66,16 @@ public:
 	const BaseReadMetrics &Metrics() const {
 		return file ? file->Metrics() : metrics;
 	}
+	bool HasOriginalDirectoryProof(const StorageTableInfo &table, const StorageRowGroupInfo &group,
+	                               optional_ptr<ScanReadMetrics> scan) const {
+		return file && snapshot.HasOriginalDirectoryProof(tablet, entry, *file->Layout(), table, group, scan);
+	}
+	void RememberOriginalDirectoryProof(const StorageTableInfo &table, const StorageRowGroupInfo &group,
+	                                    optional_ptr<ScanReadMetrics> scan) const {
+		if (file) {
+			snapshot.RememberOriginalDirectoryProof(tablet, entry, *file->Layout(), table, group, scan);
+		}
+	}
 	idx_t EncodedScopeBytes() const {
 		if (file) {
 			return file->EncodedScopeBytes();
@@ -1463,6 +1473,9 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			}
 			auto &reader = *source;
 			const auto before = reader.Metrics();
+			if (validate && !overlay && reader.HasOriginalDirectoryProof(table, row_group, scan_metrics)) {
+				validate = false;
+			}
 			if (validate) {
 				for (auto column : projected_columns) {
 					CheckBasePageDirectory(reader, row_group, table.definition, entry, ids[column], committed_bases,
@@ -1472,6 +1485,9 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 					CheckBasePageDirectory(reader, row_group, table.definition, entry,
 					                       table.definition.primary_key_column, committed_bases, private_bases,
 					                       scan_metrics);
+				}
+				if (!overlay && (!projected_columns.empty() || primary_only)) {
+					reader.RememberOriginalDirectoryProof(table, row_group, scan_metrics);
 				}
 			}
 			DataChunk chunk;

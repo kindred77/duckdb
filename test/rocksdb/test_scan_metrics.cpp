@@ -4,6 +4,7 @@
 #include "duckdb/main/profiler/profiling_node.hpp"
 #include "test_exception_matcher.hpp"
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
+#include <thread>
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
@@ -492,5 +493,197 @@ TEST_CASE("Ending a Base scan releases its layout while retained values remain v
 		REQUIRE(retained->data.GetValue(1, 0).GetValue<int64_t>() == 10);
 		retained.reset();
 		REQUIRE(manager.GetUsedMemory() == baseline);
+	}
+}
+
+TEST_CASE("Committed Base scans reuse original directory proofs across logical pages", "[rocks_base_logical_proof]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("base-logical-proof"), 1);
+	const auto table = Seed(domain);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk first, second;
+		Rows(first, manager.GetBufferAllocator(), {{1, 10}, {2, std::nullopt}});
+		Rows(second, manager.GetBufferAllocator(), {{3, 30}, {4, 40}});
+		insert->Stage(table, 1, MutationKind::INSERT, first, BOTH);
+		insert->Stage(table, 1, MutationKind::INSERT, second, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	FlushBase(domain, table);
+	auto snapshot = domain.CaptureSnapshot();
+	REQUIRE(snapshot->RowGroup(table, 1).page_set_count == 2);
+	ScanReadPlan plan;
+	plan.output_columns = {1, 2};
+	plan.batch_rows = 2;
+	plan.collect_metrics = true;
+	auto cursor = snapshot->OpenColumnScan(table, 1, plan);
+	auto first = cursor->Next();
+	REQUIRE(first);
+	REQUIRE(first->data.size() == 2);
+	REQUIRE(cursor->metrics()->base_directory_validations == 2);
+	const auto initial_entries = cursor->metrics()->base_directory_entries_examined;
+	auto second = cursor->Next();
+	REQUIRE(second);
+	REQUIRE(second->data.size() == 2);
+	REQUIRE(second->data.GetValue(0, 0).GetValue<int64_t>() == 3);
+	REQUIRE(second->data.GetValue(1, 1).GetValue<int64_t>() == 40);
+	REQUIRE(first->data.GetValue(0, 0).GetValue<int64_t>() == 1);
+	REQUIRE(first->data.GetValue(1, 1).IsNull());
+	REQUIRE(cursor->metrics()->base_directory_validations == 2);
+	REQUIRE(cursor->metrics()->base_directory_entries_examined == initial_entries);
+	REQUIRE(cursor->metrics()->base_directory_proof_entries_compared > 0);
+	REQUIRE_FALSE(cursor->Next());
+	auto reopened = snapshot->OpenColumnScan(table, 1, plan);
+	REQUIRE(reopened->Next());
+	REQUIRE(reopened->metrics()->base_directory_validations == 2);
+	std::array<std::exception_ptr, 2> errors;
+	auto read = [&](idx_t worker) {
+		try {
+			for (idx_t pass = 0; pass < 8; ++pass) {
+				auto batch = snapshot->Read(table, 1, 1, 0, 2, BOTH);
+				if (batch.data.size() != 2 || batch.data.GetValue(0, 0).GetValue<int64_t>() != 1 ||
+				    !batch.data.GetValue(1, 1).IsNull()) {
+					throw InternalException("Concurrent proof reuse changed committed values");
+				}
+			}
+		} catch (...) {
+			errors[worker] = std::current_exception();
+		}
+	};
+	std::thread first_reader(read, 0), second_reader(read, 1);
+	first_reader.join();
+	second_reader.join();
+	for (const auto &error : errors) {
+		if (error) {
+			std::rethrow_exception(error);
+		}
+	}
+}
+
+TEST_CASE("Original Base proofs preserve directory schema and private overlay validation",
+          "[rocks_base_logical_proof]") {
+	using namespace domain_detail;
+	uint32_t mode = 0;
+	SECTION("changed directory after a valid proof") {
+	}
+	SECTION("changed physical schema order") {
+		mode = 1;
+	}
+	SECTION("private overlays always validate") {
+		mode = 2;
+	}
+	SECTION("a failed column cannot publish a partial proof") {
+		mode = 3;
+	}
+	SECTION("a proof hit still authenticates payload") {
+		mode = 4;
+	}
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("logical-proof-boundaries-" + std::to_string(mode));
+	StorageOptions options;
+	TableId table_id;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		table_id = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk rows;
+		Rows(rows, manager.GetBufferAllocator(), {{1, 10}, {2, std::nullopt}});
+		insert->Stage(table_id, 1, MutationKind::INSERT, rows, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		FlushBase(domain, table_id);
+	}
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, options, NativeDeltaOptions {});
+	if (mode == 3) {
+		const auto key = RowGroupKey(1, table_id, 1, 1);
+		auto group =
+		    DecodeRowGroup(core->GetRequired(migration::ForegroundReadOptions(), key), 1, options.delta_rows_per_range);
+		++group.pages[1].page_bytes;
+		++group.bytes;
+		Check(core->db->Put(migration::ForegroundWriteOptions(true), key, EncodeRowGroup(group)));
+	}
+	SnapshotCore snapshot(core);
+	auto table = snapshot.Table(table_id);
+	auto group = snapshot.RowGroup(table_id, 1, 1);
+	StorageReadBatch output;
+	auto read = [&](const MetadataChanges *overlay, ScanReadMetrics &metrics) {
+		Reservation work(manager, options.max_metadata_bytes);
+		ReadData(snapshot, overlay, table, 1, group, 0, 2, BOTH, false, output, work, false, std::nullopt, {}, false,
+		         false, nullptr, &metrics);
+	};
+	if (mode == 3) {
+		for (idx_t attempt = 0; attempt < 2; ++attempt) {
+			ScanReadMetrics metrics;
+			REQUIRE_THROWS(read(nullptr, metrics));
+			REQUIRE(metrics.base_directory_validations == 2);
+			REQUIRE(output.data.size() == 0);
+		}
+		return;
+	}
+	ScanReadMetrics initial;
+	read(nullptr, initial);
+	REQUIRE(initial.base_directory_validations == 2);
+	REQUIRE(output.data.GetValue(0, 0).GetValue<int64_t>() == 1);
+	REQUIRE(output.data.GetValue(1, 1).IsNull());
+	if (mode == 4) {
+		const auto sources = snapshot.Bases({table_id, 1, 1});
+		REQUIRE(sources.size() == 1);
+		const auto &reference = sources[0].reference;
+		{
+			auto file = fs.OpenFile(fs.JoinPath(root, reference.relative_locator),
+			                        FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_WRITE);
+			auto read_offset = [&](idx_t offset) {
+				char bytes[8];
+				fs.Read(*file, bytes, 8, offset);
+				return migration::codec::GetLE64(bytes);
+			};
+			const auto footer = read_offset(reference.file_size - 32);
+			const auto directory = read_offset(footer + 16 + 24);
+			const auto payload = read_offset(directory + 32);
+			uint8_t byte;
+			fs.Read(*file, &byte, 1, payload);
+			byte ^= 0x80;
+			fs.Write(*file, &byte, 1, payload);
+			file->Sync();
+		}
+		for (idx_t attempt = 0; attempt < 2; ++attempt) {
+			ScanReadMetrics metrics;
+			REQUIRE_THROWS(read(nullptr, metrics));
+			REQUIRE(metrics.base_directory_validations == 0);
+			REQUIRE(metrics.base_directory_proof_checks > 0);
+			REQUIRE(output.data.GetValue(0, 0).GetValue<int64_t>() == 1);
+			REQUIRE(output.data.GetValue(1, 1).IsNull());
+		}
+		return;
+	}
+	if (mode == 2) {
+		MetadataChanges overlay;
+		for (idx_t attempt = 0; attempt < 2; ++attempt) {
+			ScanReadMetrics metrics;
+			read(&overlay, metrics);
+			REQUIRE(metrics.base_directory_validations == 2);
+		}
+		ScanReadMetrics committed;
+		read(nullptr, committed);
+		REQUIRE(committed.base_directory_validations == 0);
+		return;
+	}
+	if (mode == 1) {
+		std::swap(table.definition.columns[0], table.definition.columns[1]);
+	} else {
+		++group.pages[1].page_bytes;
+	}
+	for (idx_t attempt = 0; attempt < 2; ++attempt) {
+		ScanReadMetrics metrics;
+		REQUIRE_THROWS(read(nullptr, metrics));
+		REQUIRE(metrics.base_directory_validations > 0);
+		REQUIRE(output.data.GetValue(0, 0).GetValue<int64_t>() == 1);
+		REQUIRE(output.data.GetValue(1, 1).IsNull());
 	}
 }

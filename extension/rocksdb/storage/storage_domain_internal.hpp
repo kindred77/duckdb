@@ -1197,7 +1197,9 @@ struct SnapshotCore {
 		idx_t max_page_bytes, max_metadata_bytes, charge;
 		std::shared_ptr<rocksdb::RateLimiter> limiter;
 		std::shared_ptr<const BaseSegmentLayout> layout;
+		std::optional<std::tuple<CommitVersion, uint32_t, uint32_t>> original_directory_order;
 	};
+	static_assert(sizeof(CachedBaseLayout) <= 512, "Base layout slot exceeds its fixed metadata charge");
 	void ReleaseBaseLayout() const {
 		if (base_layout) {
 			D_ASSERT(base_layout->charge <= metadata.used);
@@ -1247,10 +1249,93 @@ struct SnapshotCore {
 		try {
 			base_layout.emplace(CachedBaseLayout {reference, tablet, scope, projection, options.max_page_bytes,
 			                                      options.max_metadata_bytes, charge, options.rate_limiter,
-			                                      std::move(source)});
+			                                      std::move(source), std::nullopt});
 		} catch (...) {
 			metadata.used -= charge;
 			throw;
+		}
+	}
+	bool MatchesBaseLayout(TabletId tablet, const BaseEntry &entry, const BaseSegmentLayout &layout) const {
+		return base_layout && base_layout->layout.get() == &layout && base_layout->tablet == tablet &&
+		       base_layout->reference == entry.reference &&
+		       base_layout->scope.row_group_id == entry.scope.row_group_id &&
+		       base_layout->scope.first_row == entry.scope.first_row &&
+		       base_layout->scope.row_count == entry.scope.row_count && !entry.pending && !entry.prepared &&
+		       entry.commit_version && entry.commit_version <= descriptor.commit_version;
+	}
+	bool MatchesOriginalDirectoryInput(const StorageTableInfo &table, TabletId tablet, const StorageRowGroupInfo &group,
+	                                   optional_ptr<ScanReadMetrics> metrics) const {
+		struct Sample {
+			optional_ptr<ScanReadMetrics> metrics;
+			std::chrono::steady_clock::time_point started;
+			~Sample() {
+				if (metrics) {
+					metrics->base_directory_proof_ns +=
+					    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started)
+					        .count();
+				}
+			}
+		} sample {metrics, metrics ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point {}};
+		if (metrics) {
+			++metrics->base_directory_proof_checks;
+		}
+		const auto schema = tables.find(table.table_id);
+		const auto original = row_groups.find({table.table_id, tablet, group.row_group_id});
+		if (schema == tables.end() || original == row_groups.end()) {
+			return false;
+		}
+		const auto &definition = schema->second.definition;
+		if (schema->second.schema_version != table.schema_version ||
+		    schema->second.write_version != table.write_version ||
+		    definition.primary_key_column != table.definition.primary_key_column ||
+		    definition.tablets != table.definition.tablets ||
+		    definition.columns.size() != table.definition.columns.size()) {
+			return false;
+		}
+		for (idx_t column = 0; column < definition.columns.size(); ++column) {
+			const auto &left = definition.columns[column], &right = table.definition.columns[column];
+			if (left.column_id != right.column_id || left.nullable != right.nullable ||
+			    !left.type.EqualsIncludingCollation(right.type)) {
+				return false;
+			}
+		}
+		const auto &source = original->second;
+		if (source.row_count != group.row_count || source.delta_rows_per_range != group.delta_rows_per_range ||
+		    source.sealed != group.sealed || source.bytes != group.bytes ||
+		    source.page_set_count != group.page_set_count || source.pages.size() != group.pages.size()) {
+			return false;
+		}
+		for (idx_t page = 0; page < source.pages.size(); ++page) {
+			if (metrics) {
+				++metrics->base_directory_proof_entries_compared;
+			}
+			const auto &left = source.pages[page], &right = group.pages[page];
+			if (left.column_id != right.column_id || left.page_ordinal != right.page_ordinal ||
+			    left.first_row_ordinal != right.first_row_ordinal || left.row_count != right.row_count ||
+			    left.page_bytes != right.page_bytes) {
+				return false;
+			}
+		}
+		return true;
+	}
+	bool HasOriginalDirectoryProof(TabletId tablet, const BaseEntry &entry, const BaseSegmentLayout &layout,
+	                               const StorageTableInfo &table, const StorageRowGroupInfo &group,
+	                               optional_ptr<ScanReadMetrics> metrics) const {
+		std::lock_guard<std::recursive_mutex> guard(metadata_gate);
+		return table.table_id == entry.Table() && group.row_group_id == entry.scope.row_group_id &&
+		       MatchesBaseLayout(tablet, entry, layout) && base_layout->original_directory_order &&
+		       *base_layout->original_directory_order ==
+		           std::make_tuple(entry.commit_version, entry.statement_ordinal, entry.piece_ordinal) &&
+		       MatchesOriginalDirectoryInput(table, tablet, group, metrics);
+	}
+	void RememberOriginalDirectoryProof(TabletId tablet, const BaseEntry &entry, const BaseSegmentLayout &layout,
+	                                    const StorageTableInfo &table, const StorageRowGroupInfo &group,
+	                                    optional_ptr<ScanReadMetrics> metrics) const {
+		std::lock_guard<std::recursive_mutex> guard(metadata_gate);
+		if (table.table_id == entry.Table() && group.row_group_id == entry.scope.row_group_id &&
+		    MatchesBaseLayout(tablet, entry, layout) && MatchesOriginalDirectoryInput(table, tablet, group, metrics)) {
+			base_layout->original_directory_order =
+			    std::make_tuple(entry.commit_version, entry.statement_ordinal, entry.piece_ordinal);
 		}
 	}
 	TabletMetadata Head(TableId table, TabletId tablet) const {

@@ -5323,10 +5323,12 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	if (!proof_path.empty()) {
 		proof = fs.OpenFile(proof_path + ".pipeline.csv",
 		                    FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
-		string header = "phase,path,query,sample,duration_us,rows,base_bytes,delta_bytes,base_pages,delta_pages,"
-		                "live_file_bytes,retired_file_bytes,write_attempts,base_file_opens,base_file_reads,base_file_"
-		                "read_bytes,base_file_read_ns,base_directory_validations,base_directory_entries_examined,"
-		                "base_directory_validation_ns\n";
+		string header =
+		    "phase,path,query,sample,duration_us,rows,base_bytes,delta_bytes,base_pages,delta_pages,"
+		    "live_file_bytes,retired_file_bytes,write_attempts,base_file_opens,base_file_reads,base_file_"
+		    "read_bytes,base_file_read_ns,base_directory_validations,base_directory_entries_examined,"
+		    "base_directory_validation_ns,base_directory_proof_checks,base_directory_proof_entries_compared,"
+		    "base_directory_proof_ns\n";
 		fs.Write(*proof, header.data(), header.size(), 0);
 		if (tuning) {
 			plans = fs.OpenFile(proof_path + ".pipeline.plans.txt",
@@ -5354,7 +5356,8 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 				line += "," + std::to_string(value);
 			}
 			for (auto value : {metrics.base_directory_validations, metrics.base_directory_entries_examined,
-			                   metrics.base_directory_validation_ns}) {
+			                   metrics.base_directory_validation_ns, metrics.base_directory_proof_checks,
+			                   metrics.base_directory_proof_entries_compared, metrics.base_directory_proof_ns}) {
 				line += "," + std::to_string(value);
 			}
 			line += "\n";
@@ -5497,6 +5500,11 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 				    RocksCounter(info, "rocks_scan.total.base_directory_entries_examined");
 				metrics.base_directory_validation_ns =
 				    RocksCounter(info, "rocks_scan.total.base_directory_validation_ns");
+				metrics.base_directory_proof_checks =
+				    RocksCounter(info, "rocks_scan.total.base_directory_proof_checks");
+				metrics.base_directory_proof_entries_compared =
+				    RocksCounter(info, "rocks_scan.total.base_directory_proof_entries_compared");
+				metrics.base_directory_proof_ns = RocksCounter(info, "rocks_scan.total.base_directory_proof_ns");
 				validate_equal(result->Collection(), expected->Collection());
 				report(phase, "rocks_work", query, 0, 0, result->RowCount(), metrics);
 				Execute(writer, "PRAGMA disable_profiling");
@@ -5533,6 +5541,11 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 					    RocksCounter(info, "rocks_scan.total.base_directory_entries_examined");
 					metrics.base_directory_validation_ns =
 					    RocksCounter(info, "rocks_scan.total.base_directory_validation_ns");
+					metrics.base_directory_proof_checks =
+					    RocksCounter(info, "rocks_scan.total.base_directory_proof_checks");
+					metrics.base_directory_proof_entries_compared =
+					    RocksCounter(info, "rocks_scan.total.base_directory_proof_entries_compared");
+					metrics.base_directory_proof_ns = RocksCounter(info, "rocks_scan.total.base_directory_proof_ns");
 				}
 				validate_equal(result->Collection(), expected->Collection());
 				report(phase,
