@@ -474,5 +474,79 @@
         "gzip_bytes": 8157
       }
     }
+  },
+  "queued_group_remote_integration": {
+    "remote": "3fa950fd7ff",
+    "merge": "9ccdbea9afec6a1953dd99f38da2eecbf84f102b",
+    "review": "Memo queued exploration/implementation jobs retain original group_identity and exit invalid stale slots; no Rocks source/test/policy changes. Remote12 target/85 adjacent evidence retained under CBO; not counted as local CBO tests.",
+    "storage_and_tests_unchanged_from_product": true,
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 77.6955530999694
+    },
+    "closure": "20 actual rebuild/relink steps including CBO unity and host/extensions/test/program.",
+    "tests": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "90",
+        "--batch-size",
+        "5",
+        "--fail-require-skip",
+        "[rocks_scan_analyzed_statistics]",
+        "[rocks_planning_facts_sql]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/predicates.test"
+      ],
+      "exit_code": 0
+    },
+    "passed": 5,
+    "failed": 0,
+    "skipped": 0,
+    "seconds": 2,
+    "frozen_matching_inputs": 162,
+    "limits": "Only affected Native SQL consumers rerun for new planning source; earlier interface, maintenance, WAL, SQL11 and capacity epochs retained separately. Final whole-migration checklist still active.",
+    "artifacts": {
+      "explicit_maintenance_group_job_build_native.log": {
+        "path": "artifacts/requirements_reconciliation/explicit_maintenance_group_job_build_native.log.gz",
+        "raw_sha256": "e78ba0899ba83b34147e666390b00cce7360a0203fbf6948bd44a38089bccfff",
+        "gzip_sha256": "5350eaa15257ebd76b1baef9d7544997c253b95a3810e131db2592f8523a469a",
+        "gzip_bytes": 383
+      },
+      "explicit_maintenance_group_job_build_result.json": {
+        "path": "artifacts/requirements_reconciliation/explicit_maintenance_group_job_build_result.json.gz",
+        "raw_sha256": "5c77b384ecce544a6ea4e4d75ecdeb4ca3948a8e89284428f8669de6d7172110",
+        "gzip_sha256": "c147bf40902d1a487ddedb170910e8aa780ac424e923aa2f17a0631f8a361c95",
+        "gzip_bytes": 72
+      },
+      "explicit_maintenance_group_job_integration.log": {
+        "path": "artifacts/requirements_reconciliation/explicit_maintenance_group_job_integration.log.gz",
+        "raw_sha256": "d60c7ed54d36b5df13da25a6dec41c72aaef720131664162bee1b9c35e4ddc23",
+        "gzip_sha256": "ee6a063beab4cac9d90dd39733ffa6d6f467d96d8669198f78e1a4c1efa8c0db",
+        "gzip_bytes": 256
+      },
+      "explicit_maintenance_group_job_integration.json": {
+        "path": "artifacts/requirements_reconciliation/explicit_maintenance_group_job_integration.json.gz",
+        "raw_sha256": "1c2cd53c66adb1bfe1666364ed228d812b5fdd04348955c0149ba2fe37c0ba15",
+        "gzip_sha256": "869e86b01d3d0021d98c8d12b81ceb57829c9e88eae9db698c7b8a5a4aeb7da2",
+        "gzip_bytes": 242
+      },
+      "explicit_maintenance_group_job_final_hashes.json": {
+        "path": "artifacts/requirements_reconciliation/explicit_maintenance_group_job_final_hashes.json.gz",
+        "raw_sha256": "83a8b1781742a645fb50f4d915792cb7083d666f6d0f80294b916eb955d3ccef",
+        "gzip_sha256": "03eaeae2194767083586add3837613f9a7eeb2cea7f379b18a16ef538261ddec",
+        "gzip_bytes": 8156
+      },
+      "explicit_maintenance_group_job_final_hashes_after.json": {
+        "path": "artifacts/requirements_reconciliation/explicit_maintenance_group_job_final_hashes_after.json.gz",
+        "raw_sha256": "83a8b1781742a645fb50f4d915792cb7083d666f6d0f80294b916eb955d3ccef",
+        "gzip_sha256": "03eaeae2194767083586add3837613f9a7eeb2cea7f379b18a16ef538261ddec",
+        "gzip_bytes": 8156
+      }
+    }
   }
 }
