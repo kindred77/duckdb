@@ -459,16 +459,28 @@ struct MemoSearch::State {
 		AllExplorationJob(State &search, SearchScheduler &scheduler) : search(search), scheduler(scheduler) {
 		}
 		SearchJobResult Execute() override {
-			if (version == search.CurrentVersion()) {
+			search.ValidateScope();
+			const auto current_version = search.CurrentVersion();
+			const auto group_count = search.memo.GetGroupCount();
+			if (version != current_version) {
+				version = current_version;
+				next_group = 0;
+			} else if (next_group == group_count) {
 				return SearchJobResult::COMPLETED;
 			}
-			version = search.CurrentVersion();
-			for (idx_t g = 0; g < search.memo.GetGroupCount(); g++) {
-				auto group = GroupId(g);
+			const bool reuse_closure = !search.budget.HasLocalLimit();
+			for (; next_group < group_count; next_group++) {
+				auto group = GroupId(next_group);
 				if (search.memo.ResolveGroup(group) != group) {
 					continue;
 				}
-				if (!search.budget.TryConsumeWork(SearchWork::CONTEXT) ||
+				if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
+					return SearchJobResult::YIELD;
+				}
+				if (reuse_closure && search.lifecycle.GetState(group) >= MemoState::EXPLORED) {
+					continue;
+				}
+				if (search.budget.IsExhausted() ||
 				    !scheduler.AddDependency(GetTaskId(), search.ExploreGroup(scheduler, group))) {
 					return SearchJobResult::YIELD;
 				}
@@ -480,6 +492,7 @@ struct MemoSearch::State {
 		State &search;
 		SearchScheduler &scheduler;
 		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
+		idx_t next_group = 0;
 	};
 
 	class ImplementationTransformationJob final : public SearchJob {
