@@ -14,6 +14,14 @@
 
 **Spec:** [design.md](design.md)§5—8/10、[用户已定口径](decisions_and_open_items.md)、[总体计划](implementation_plan.md)。
 
+## 当前剩余执行任务（2026-12-13）
+
+1. 优先补S7现有验收要求的原生后端对照与供数/预置计算/连续链路分解；先审计既有控制，只补缺失窗口。storage_sql_layout_cost_checkpoint的两侧都是Rocks布局，不能当作原生后端基线。
+2. 再按design.md第10节汇总整个迁移的八类退出门；原已完成证据直接引用，新增窗口独立记录，既有失败不改写或合并计数。作者自行核对，遵守用户不使用代理的要求，不宣称独立审查。
+3. CBO预算/SAMPLE等归独立优化器专项；真正并行SQL及已明确的平台/复制/软延迟等保持后置。编号2/3/4/5必需待办仍为零。
+
+执行细则：本轮先核对既有test_catalog_scan.cpp、test_scan_cursor.cpp及SQL测试中的生成数据、RunQuery/Execute、profile和全值oracle，复用当前Catch/runner，不搬旧工具、不新建性能框架。性能窗口开始前固定数据、维护状态、源码/二进制和计时边界；记录准备与查询窗口，供数计数不冒充全引擎I/O，宿主预留不冒充RSS。没有实际对照前不勾选下方S7性能项，不为文档排序重跑已证矩阵。
+
 ## Global Constraints
 
 继承总体计划全部约束：Base仅文件、Delta仅RocksDB无封存文件、同catalog本机原子域、SI+读己之写/默认持久、无FE施工、无旧数据/测试工具迁移、首批四类型/两种显式单列PK、保留原生存储与CBO主线。每个新机制先审计DuckDB/旧存储已有能力；不新增第N套allocator/FileSystem/表达式/测试框架。
