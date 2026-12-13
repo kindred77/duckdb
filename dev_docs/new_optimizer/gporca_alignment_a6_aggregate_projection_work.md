@@ -11,3 +11,5 @@
 完整 CBO 的 796 项经独立核对后分成八批，795 通过、1 个原 Q16 预算失败、0 跳过，无热中止。九项 Q16 候选图与成本对照一致。共享判定增加可选生成工作 154、必需工作 16，当前为 492415 和 308534。原 300000 预算两种剪枝仍耗尽，DISTINCT 为 22 通过及第 431 行失败，AVG 保留第 38 行失败。失败后未执行的语句不计为覆盖。SAMPLE 和 TopKey 本轮通过，历史问题继续跟踪。[原始验证结果](acceptance/artifacts/alignment/a6_aggregate_projection_work_v1/result.json)
 
 验证前后 20547 项源码、10 个运行文件、16 份参考一致，原有 290 项内容保留。本项完成投影共享估价的修复，完整第 4 项和第 1–6 项继续开放。
+
+实现提交 `567926c2626` 正常合入 `a7e575509f3` 的 24 项存储文档更新。合并后源码、运行文件及参考身份相同，六目标预检无需重建。[集成核对](acceptance/artifacts/alignment/a6_aggregate_projection_work_remote_integration_v1/result.json)
