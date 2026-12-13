@@ -5,14 +5,15 @@
 
 namespace duckdb {
 
-//! Assigns a slot to each projected aggregate input occurrence.
-class AggregateProjectionBindings {
+//! Assigns stable slots within one aggregate projection or filter set.
+class AggregateExpressionSlots {
 public:
-	idx_t Bind(const Expression &expression, bool share, idx_t next_slot) {
-		if (!share || expression.IsVolatile()) {
-			return next_slot;
-		}
+	idx_t Bind(const Expression &expression, idx_t next_slot) {
 		return columns.try_emplace(expression, next_slot).first->second;
+	}
+
+	idx_t BindProjection(const Expression &expression, bool share, idx_t next_slot) {
+		return share && !expression.IsVolatile() ? Bind(expression, next_slot) : next_slot;
 	}
 
 private:

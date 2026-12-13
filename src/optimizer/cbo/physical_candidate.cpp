@@ -1353,15 +1353,17 @@ struct NativePhysicalCandidateProvider::State {
 		}
 	}
 
-	idx_t ReusedAggregateProjectionWork(const LogicalAggregate &aggregate, bool extract_filters,
+	idx_t ReusedAggregateExpressionWork(const LogicalAggregate &aggregate, bool extract_filters,
 	                                    NativeCandidateWork &work) {
-		AggregateProjectionBindings bindings;
-		idx_t next_slot = 0;
+		AggregateExpressionSlots projection_slots;
+		AggregateExpressionSlots inline_filters;
+		idx_t next_projection = 0;
+		idx_t next_filter = 0;
 		idx_t reused = 0;
-		auto bind = [&](const Expression &expression, bool share) {
+		auto bind_projection = [&](const Expression &expression) {
 			work.Step();
-			if (bindings.Bind(expression, share, next_slot) == next_slot) {
-				next_slot++;
+			if (projection_slots.BindProjection(expression, true, next_projection) == next_projection) {
+				next_projection++;
 				return;
 			}
 			vector<reference<const Expression>> pending {expression};
@@ -1376,18 +1378,41 @@ struct NativePhysicalCandidateProvider::State {
 		};
 		for (auto &expression : aggregate.expressions) {
 			auto &bound = expression->Cast<BoundAggregateExpression>();
-			for (auto &argument : bound.GetChildren()) {
-				bind(*argument, !bound.IsDistinct());
+			if (!bound.IsDistinct()) {
+				for (auto &argument : bound.GetChildren()) {
+					bind_projection(*argument);
+				}
 			}
 			auto &filter = bound.GetFilter();
 			if (!filter) {
 				continue;
 			}
 			if (ProjectAggregateFilter(*filter, extract_filters)) {
-				bind(*filter, true);
-			} else {
-				ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
-				    *filter, [&](const BoundColumnRefExpression &column) { bind(column, true); });
+				bind_projection(*filter);
+				continue;
+			}
+			bool reused_filter = false;
+			// DISTINCT sinks apply their filters while building their distinct tables.
+			if (!bound.IsDistinct()) {
+				reused_filter = inline_filters.Bind(*filter, next_filter) != next_filter;
+				if (!reused_filter) {
+					next_filter++;
+				}
+			}
+			vector<reference<const Expression>> pending {*filter};
+			while (!pending.empty()) {
+				auto &node = pending.back().get();
+				pending.pop_back();
+				if (node.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+					bind_projection(node);
+					continue;
+				}
+				work.Step();
+				if (reused_filter) {
+					reused++;
+				}
+				ExpressionIterator::EnumerateChildren(node,
+				                                      [&](const Expression &child) { pending.emplace_back(child); });
 			}
 		}
 		return reused;
@@ -1425,7 +1450,7 @@ struct NativePhysicalCandidateProvider::State {
 		    (partitioned && !PhysicalPlanGenerator::CanUsePartitionedAggregate(aggregate))) {
 			return nullptr;
 		}
-		const auto reused = ReusedAggregateProjectionWork(
+		const auto reused = ReusedAggregateExpressionWork(
 		    aggregate, implementation != NativePhysicalImplementation::UNGROUPED_AGGREGATE, work);
 		D_ASSERT(reused <= prepared_expressions);
 		cost.extra_cpu_work = MinValue(std::numeric_limits<double>::max(),

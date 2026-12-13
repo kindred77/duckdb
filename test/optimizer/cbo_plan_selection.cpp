@@ -2880,8 +2880,10 @@ TEST_CASE("CBO can price and build an explicitly materialized CTE under known-me
 
 TEST_CASE("CBO aggregate work follows shared native argument projections",
           "[cbo][cbo_plan_selection][cbo_aggregate_projection_work]") {
-	const bool grouped = GENERATE(false, true);
-	CAPTURE(grouped);
+	const auto shape = GENERATE(0, 1, 2);
+	const bool grouped = shape == 1;
+	const bool inline_filter = shape == 2;
+	CAPTURE(shape);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET perfect_ht_threshold=0; CREATE TABLE cs_aggregate_work(k INTEGER); "
@@ -2896,6 +2898,9 @@ TEST_CASE("CBO aggregate work follows shared native argument projections",
 			               "FROM cs_aggregate_work GROUP BY 1"
 			             : "SELECT k%2, sum(k) FILTER (WHERE k>1), max(k) FILTER (WHERE k<3) "
 			               "FROM cs_aggregate_work GROUP BY 1";
+		} else if (inline_filter) {
+			sql = shared ? "SELECT sum(k) FILTER (WHERE k>1), max(k) FILTER (WHERE k>1) FROM cs_aggregate_work"
+			             : "SELECT sum(k) FILTER (WHERE k>1), max(k) FILTER (WHERE k<3) FROM cs_aggregate_work";
 		} else {
 			sql = shared ? "SELECT sum(k+1), max(k+1) FROM cs_aggregate_work"
 			             : "SELECT sum(k+1), max(k+2) FROM cs_aggregate_work";
@@ -2935,7 +2940,8 @@ TEST_CASE("CBO aggregate work follows shared native argument projections",
 		REQUIRE(physical->children.size() == 1);
 		auto &projection = physical->children[0].get();
 		REQUIRE(projection.type == PhysicalOperatorType::PROJECTION);
-		REQUIRE(projection.GetTypes().size() == idx_t((grouped ? 2 : 0) + (shared ? 1 : 2)));
+		const auto projected_columns = inline_filter ? 1 : (grouped ? 2 : 0) + (shared ? 1 : 2);
+		REQUIRE(projection.GetTypes().size() == idx_t(projected_columns));
 	}
 	CHECK(expression_work[1] < expression_work[0]);
 	con.Rollback();

@@ -345,10 +345,10 @@ PhysicalOperator &PhysicalPlanGenerator::ExtractAggregateExpressions(PhysicalOpe
 	}
 	// children and filters that several aggregates share are projected (and later evaluated) once
 	// distinct aggregates keep their own columns: their distinct hash tables are keyed on them
-	AggregateProjectionBindings bindings;
+	AggregateExpressionSlots bindings;
 	auto extract = [&](unique_ptr<Expression> &expr, bool share) {
 		auto type = expr->GetReturnType();
-		const auto index = bindings.Bind(*expr, share, expressions.size());
+		const auto index = bindings.BindProjection(*expr, share, expressions.size());
 		if (index == expressions.size()) {
 			types.push_back(type);
 			expressions.push_back(std::move(expr));

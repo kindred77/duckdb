@@ -1,7 +1,7 @@
 #include "duckdb/execution/operator/aggregate/aggregate_object.hpp"
 
 #include "duckdb/common/algorithm.hpp"
-#include "duckdb/parser/expression_map.hpp"
+#include "duckdb/execution/aggregate_plan.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 
@@ -83,20 +83,19 @@ void AggregateFilterDataSet::Initialize(ClientContext &context, const vector<Agg
 	filtered_payload = make_uniq<DataChunk>();
 	filtered_payload->InitializeEmpty(payload_types);
 	aggregate_filter_idx.resize(aggregates.size(), DConstants::INVALID_INDEX);
-	expression_map_t<idx_t> filter_indexes;
+	AggregateExpressionSlots filter_slots;
 	idx_t payload_idx = 0;
 	for (idx_t aggr_idx = 0; aggr_idx < aggregates.size(); aggr_idx++) {
 		auto &aggr = aggregates[aggr_idx];
 		if (aggr.filter) {
 			// aggregates with an identical filter share the filter data
-			auto entry = filter_indexes.find(*aggr.filter);
-			if (entry == filter_indexes.end()) {
-				entry = filter_indexes.emplace(*aggr.filter, filter_data.size()).first;
+			const auto slot = filter_slots.Bind(*aggr.filter, filter_data.size());
+			if (slot == filter_data.size()) {
 				filter_data.push_back(make_uniq<AggregateFilterData>(context, *aggr.filter, *filtered_payload));
 			}
-			aggregate_filter_idx[aggr_idx] = entry->second;
+			aggregate_filter_idx[aggr_idx] = slot;
 			if (!aggr.IsDistinct()) {
-				auto &data = *filter_data[entry->second];
+				auto &data = *filter_data[slot];
 				data.aggregates.push_back(aggr_idx);
 				for (idx_t i = 0; i < aggr.child_count; i++) {
 					data.sliced_columns.push_back(payload_idx + i);
