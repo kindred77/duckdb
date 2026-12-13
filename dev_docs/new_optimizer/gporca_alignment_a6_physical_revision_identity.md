@@ -15,3 +15,5 @@
 沿用专项硬件约束：重负载串行、j1/两CPU，测试worker1/maxthreads2/retry0；先降温30秒并确认实际低于65°C，连续两次5秒采样达到89°C终止自有进程树。
 
 静态核对另见StagedFilter和TopKey包装器在委托底层终结器前读取子计划；完整回调前置生命周期保护仍需实际调用反例与统一审计，不由本项两个配方RED代替。其余生命周期、原生性质接口、CTE模式、工作量模型、全族迁移和第6项覆盖继续按统一清单推进。
+
+实现提交`d98823cf964`，正常合入远程`f40870d6ee5`形成`49c18e5f128`。[集成核对](acceptance/artifacts/alignment/a6_physical_revision_identity_remote_integration_v1/result.json)确认仅七项Rocks源码变化，本切片三项源码、10运行文件及12参考不变，原有290项内容保留，六目标无需重建；保留上述冻结验证，不将其记为独立提交树验证。
