@@ -1,0 +1,77 @@
+{
+  "overall_status": "active",
+  "slice_status": "background request cost recording accepted; distribution and retry cost coverage remain open",
+  "commit": "cd86b005f56",
+  "actual_measurement_source": "b4d2df3c46c plus pending range/metrics/schema work and this fixture change; the accepted scope is only the fixture cost protocol",
+  "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\request_totals_stage_01",
+  "delivery": {
+    "build/yihudb-migration-release/duckdb.exe": {
+      "sha256": "65d56d078ab2087a96546bc407bb2ef385cbe10814cdf340e42a04ffb0a339b2",
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\range_pruning_pending_20261214a\\build\\yihudb-migration-release\\duckdb.exe"
+    },
+    "build/yihudb-migration-release/src/duckdb.dll": {
+      "sha256": "0bf5aa0e192c0b6522fd1a65964dd0b79c642e3c6fec0fd8eefe31cb0b5d2475",
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\range_pruning_pending_20261214a\\build\\yihudb-migration-release\\src\\duckdb.dll"
+    },
+    "build/yihudb-migration-release/extension/test/test.duckdb_extension": {
+      "sha256": "ee2f75437561e3b118683b96863bc5554dd3a8db2d5a55fb6086ee88c20448c5",
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\range_pruning_pending_20261214a\\build\\yihudb-migration-release\\extension\\test\\test.duckdb_extension"
+    },
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": {
+      "sha256": "5d4513853cf1cfac8e86e10b9002b2df73ab2146eeb61dc5d3dfb8b9f56ac76b",
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\range_pruning_pending_20261214a\\build\\yihudb-migration-release\\extension\\rocksdb\\rocksdb.duckdb_extension"
+    },
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": {
+      "sha256": "b5a726f296638c450f2fc8e0e4574223dcb02c6a0f72ff73c6da2461a921cfd3",
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\request_totals_stage_01\\build\\yihudb-migration-release\\test\\extension\\yihudb_rocks_tests.duckdb_extension"
+    },
+    "build/yihudb-migration-release/test/extension/yihudb_program_tests.duckdb_extension": {
+      "sha256": "dd548294b039807c223dc177822a8a109ad281719b9bc4de83c4edc62d4b4c32",
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\range_pruning_pending_20261214a\\build\\yihudb-migration-release\\test\\extension\\yihudb_program_tests.duckdb_extension"
+    }
+  },
+  "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\request_totals_background_01",
+  "exit_code": 0,
+  "frozen_unchanged": true,
+  "elapsed_seconds": 78.14987349999137,
+  "max_working_set_bytes": 602013696,
+  "summary": {
+    "request_count": 140,
+    "attempt_count": 140,
+    "accepted": 140,
+    "rejected": 0,
+    "failed_requests": 0,
+    "inclusive_totals_verified": true,
+    "csv_records": 488,
+    "per_backend": {
+      "rocks_sql": {
+        "requests": 70,
+        "total_request_us": 9283807,
+        "attempt_us": 9282571,
+        "committed_bulk_rows": 532480
+      },
+      "native_sql": {
+        "requests": 70,
+        "total_request_us": 5781191,
+        "attempt_us": 5780371,
+        "committed_bulk_rows": 532480
+      }
+    },
+    "files_sha256": {
+      "command.json": "f789015197f43094b898f083b32d60ccbcda0419faba311ee51040b77f7a7a2f",
+      "inputs.json": "1d3d82e8338f9f7f27e84add06444811284039f29f896f6f1f746840ccc8ae0f",
+      "proof.csv.background.csv": "fd9a4f99c3128bc1916336a1c6d61c2cd75ed27fe5cdb1110c5c7ddf6b779bed",
+      "proof.csv.background.errors.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "proof.csv.background.plans.txt": "259e6cd9f65980fb0f0dbe3e9fe544a225e76aa5a0d41da66e43947b81400b8e",
+      "result.json": "4e8c4459ee775a4c9929f040125d2e529627d88fd253675b899089dc18df703a",
+      "runner.log": "31ac0db0d6a14df6e88eaf08864768d2fad373eb0929b1f4fbf7f8aade16b270"
+    }
+  },
+  "contract_gate": "F:\\db_test_data\\storage_tuning_20261213\\runs\\request_totals_conflict_contract_01",
+  "limits": [
+    "Zero rejects/retries in this run; no runtime coverage claim for total_failed.",
+    "Inclusive request time includes fixture error capture and log sync.",
+    "Mixed workload totals are not homogeneous request latency or backend-exclusive CPU.",
+    "Pending range changes are not accepted and no pruning-only execution mode has been implemented."
+  ]
+}
