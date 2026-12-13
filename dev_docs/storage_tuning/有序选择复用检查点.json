@@ -475,5 +475,41 @@
       "runner.log": "c6294e71a11a186cf6426b186fd9eacbc88a714aa3f75463a9ac84422da04fa0"
     },
     "scope": "native optional fixed point, compiled scan predicates/default+CBO, binding policy capture/rebind, SQL ReadData metrics; no full matrix rerun; incoming core C++ test unavailable with ENABLE_UNITTEST_CPP_TESTS=OFF"
+  },
+  "second_post_merge_integration": {
+    "merge_commit": "fdb54e8e3d71110cb5f40452cc6b46c4ee17feae",
+    "incoming": "c9ee26d6b41f5f3f5ef7229df9a5b84a76fe6d0e",
+    "build": "storage_tuning_ordered_selection_memo_merge_build_20261214a",
+    "build_result": {
+      "exit_code": 0,
+      "elapsed_seconds": 58.027085799956694
+    },
+    "check": {
+      "exit_code": 0,
+      "elapsed_seconds": 6.764411699958146,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "images": {
+        "459708": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "462384": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "463896": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "464244": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "459512": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "459928": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "464488": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe",
+        "461080": "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe"
+      },
+      "observation_errors": [],
+      "sample_count": 8,
+      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\ordered_selection_memo_merge_green_01",
+      "test_count": 7
+    },
+    "modules_archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\ordered_selection_merged_modules_20261214a",
+    "evidence_sha256": {
+      "inputs.json": "26f15c37638c09d043fdd3f3d5a11c467e6d68eae99978dffa14e88409cfd0cb",
+      "result.json": "339b8185dd8728ecdf630a15bbe5fbe1312263a0d645e317b8f99a6e5a29de6a",
+      "runner.log": "c6294e71a11a186cf6426b186fd9eacbc88a714aa3f75463a9ac84422da04fa0"
+    }
   }
 }
