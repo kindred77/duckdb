@@ -392,6 +392,22 @@ void TableFilterSet::PushFilter(ProjectionIndex col_idx, unique_ptr<TableFilter>
 	} else {
 		// there is already a filter: AND it together
 		auto &existing = ExpressionFilter::GetExpressionFilter(*entry->second, "TableFilterSet::PushFilter");
+		if (ExpressionFilter::IsRootNonSelectivityOptionalFilter(new_filter)) {
+			vector<reference<const Expression>> pending {*existing.expr};
+			while (!pending.empty()) {
+				const auto &expression = pending.back().get();
+				pending.pop_back();
+				if (expression.Equals(*new_filter.expr)) {
+					return;
+				}
+				if (expression.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION &&
+				    expression.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+					for (const auto &child : expression.Cast<BoundConjunctionExpression>().GetChildren()) {
+						pending.emplace_back(*child);
+					}
+				}
+			}
+		}
 		auto and_expr = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND, std::move(existing.expr),
 		                                                      std::move(new_filter.expr));
 		filters[col_idx] = make_uniq<ExpressionFilter>(std::move(and_expr));

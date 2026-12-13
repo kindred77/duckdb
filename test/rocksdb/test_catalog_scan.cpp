@@ -39,6 +39,8 @@
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
 #include "duckdb/planner/expression/bound_parameter_data.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/filter/table_filter_functions.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -1872,6 +1874,71 @@ TEST_CASE("Native filters encode only surviving row targets and preserve rowid p
 		REQUIRE(RocksCounter(info, "rocks_scan.native.row_targets_encoded") == 6000);
 		REQUIRE(DecodeRowTarget(StringValue::Get(retained->Collection().GetValue(0, 0))).location.ordinal == 7);
 	}
+}
+
+TEST_CASE("CBO residual range disjunctions reach a scan-filter fixed point", "[cbo][cbo_scan_filter_fixedpoint]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE bounded_native(id BIGINT PRIMARY KEY,n DOUBLE,b BOOLEAN,s VARCHAR); "
+	                          "INSERT INTO bounded_native VALUES (1,-1,false,'a'),(2,-0.0,true,'b'),"
+	                          "(3,0.0,NULL,''),(4,1,true,'z'),(5,'-Infinity'::DOUBLE,false,'a'||chr(0)),"
+	                          "(6,'Infinity'::DOUBLE,true,'z'||chr(0)),(7,'NaN'::DOUBLE,false,NULL),(8,NULL,NULL,'m'); "
+	                          "SET max_execution_time=5000"));
+	for (const auto &condition : {"n NOT BETWEEN -1::DOUBLE AND 1::DOUBLE", "n < -1::DOUBLE OR n > 1::DOUBLE"}) {
+		const auto sql = "SELECT * FROM bounded_native WHERE " + string(condition) + " ORDER BY id";
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		auto expected = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		con.BeginTransaction();
+		shared_ptr<Binder> binder;
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		binder = planner.binder;
+		auto logical = std::move(planner.plan);
+		CostBasedOptimizerOptions options;
+		options.optional_work_limit = 5000;
+		CostBasedOptimizer optimizer(*binder, *con.context, options);
+		auto selected = optimizer.OptimizeLogicalForInspection(std::move(logical));
+		REQUIRE(selected);
+		REQUIRE(optimizer.GetInfo().outcome == SearchOutcome::COMPLETED);
+		con.Rollback();
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+		auto actual = con.Query(sql);
+		REQUIRE_NO_FAIL(*actual);
+		string error;
+		REQUIRE(ColumnDataCollection::ResultEquals(actual->Collection(), expected->Collection(), error, true));
+	}
+}
+
+TEST_CASE("Repeated pruning hints preserve mandatory siblings and disjunction boundaries",
+          "[scan_optional_hint_idempotence]") {
+	auto hint = [](int64_t bound) {
+		auto comparison =
+		    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHAN, Value::BIGINT(bound));
+		return make_uniq<ExpressionFilter>(
+		    CreateOptionalFilterExpression(std::move(comparison->expr), LogicalType::BIGINT));
+	};
+	TableFilterSet filters;
+	filters.PushFilter(ProjectionIndex(0), hint(7));
+	auto original = filters.Copy();
+	filters.PushFilter(ProjectionIndex(0), hint(7));
+	REQUIRE(filters.Equals(*original));
+	filters.PushFilter(ProjectionIndex(0),
+	                   ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_LESSTHAN, Value::BIGINT(20)));
+	auto guarded = filters.Copy();
+	filters.PushFilter(ProjectionIndex(0), hint(7));
+	REQUIRE(filters.Equals(*guarded));
+	filters.PushFilter(ProjectionIndex(0), hint(8));
+	REQUIRE_FALSE(filters.Equals(*guarded));
+	TableFilterSet disjunction;
+	auto either = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_OR, std::move(hint(7)->expr),
+	                                                    std::move(hint(8)->expr));
+	disjunction.PushFilter(ProjectionIndex(0), make_uniq<ExpressionFilter>(std::move(either)));
+	auto before = disjunction.Copy();
+	disjunction.PushFilter(ProjectionIndex(0), hint(7));
+	REQUIRE_FALSE(disjunction.Equals(*before));
 }
 
 TEST_CASE("Original storage filtering policy is captured in Native binding copies and equality",
