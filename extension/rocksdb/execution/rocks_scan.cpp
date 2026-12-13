@@ -915,13 +915,14 @@ struct RocksScanState final : public LocalTableFunctionState {
 	vector<idx_t> final_projection;
 	ScanReadMode read_mode = ScanReadMode::Full;
 	optional_ptr<const FunctionData> binding_identity;
-	bool include_targets = false;
+	bool include_targets = false, defer_target_encoding = false;
 	idx_t tablet = 0;
 	idx_t batch_rows = 0;
 	bool profiled = false, failed = false;
 	std::optional<ScanReadMetrics> completed_metrics;
 	idx_t metrics_source = 0;
 	uint64_t native_filter_input_rows = 0, native_selected_rows = 0, native_output_rows = 0;
+	uint64_t row_targets_encoded = 0;
 	void CloseCursor() noexcept {
 		if (cursor && cursor->metrics()) {
 			if (!completed_metrics) {
@@ -1306,6 +1307,12 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 			}
 		}
 	}
+	state->defer_target_encoding = state->include_targets && !state->filters.empty() && !state->native_predicate;
+	for (const auto &filter : state->filters) {
+		if (state->projection[filter.first].column_id == COLUMN_IDENTIFIER_ROW_ID) {
+			state->defer_target_encoding = false;
+		}
+	}
 	const auto &options = catalog.Domain()->Options();
 	state->batch_rows = MinValue<idx_t>(STANDARD_VECTOR_SIZE,
 	                                    StorageReadRowCapacity(options, storage->Table(bind.entry->oid).definition,
@@ -1380,6 +1387,39 @@ idx_t SelectNativeRows(RocksScanState &state, DataChunk &scanned, SelectionVecto
 		state.native_selected_rows += remaining;
 	}
 	return remaining;
+}
+
+void EncodeTargets(ClientContext &context, RocksScanState &state, const StorageReadBatch &batch, Vector &column,
+                   idx_t count, optional_ptr<const SelectionVector> selection = nullptr) {
+	if (batch.targets.size() != batch.data.size()) {
+		throw InvalidInputException("Rocks row targets differ from their captured batch");
+	}
+	idx_t largest = 0;
+	for (idx_t index = 0; index < count; ++index) {
+		const auto slot = selection ? selection->get_index(index) : index;
+		largest =
+		    MaxValue<idx_t>(largest, ROW_TARGET_FIXED_BYTES + batch.targets[slot].identity.encoded_primary_key.size());
+	}
+	StorageReservation scratch(BufferManager::GetBufferManager(*context.db), largest * 2 + 256);
+	if (selection) {
+		auto writer = FlatVector::ScatterWriter<string_t>(column);
+		for (idx_t index = 0; index < count; ++index) {
+			const auto slot = selection->get_index(index);
+			const auto encoded = EncodeRowTarget(batch.targets[slot]);
+			writer[slot] = string_t(encoded);
+			if (state.profiled) {
+				++state.row_targets_encoded;
+			}
+		}
+	} else {
+		auto writer = FlatVector::Writer<string_t>(column, count);
+		for (const auto &target : batch.targets) {
+			writer.WriteValue(EncodeRowTarget(target));
+			if (state.profiled) {
+				++state.row_targets_encoded;
+			}
+		}
+	}
 }
 
 void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
@@ -1466,15 +1506,13 @@ void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &
 			if (column.column_id == COLUMN_IDENTIFIER_EMPTY) {
 				scanned.data[index].Reference(Value::BOOLEAN(true), count_t(batch.data.size()));
 			} else if (column.column_id == COLUMN_IDENTIFIER_ROW_ID) {
-				idx_t largest = 0;
-				for (const auto &target : batch.targets) {
-					largest =
-					    MaxValue<idx_t>(largest, ROW_TARGET_FIXED_BYTES + target.identity.encoded_primary_key.size());
-				}
-				StorageReservation scratch(BufferManager::GetBufferManager(*context.db), largest * 2 + 256);
-				auto writer = FlatVector::Writer<string_t>(scanned.data[index], batch.data.size());
-				for (const auto &target : batch.targets) {
-					writer.WriteValue(EncodeRowTarget(target));
+				if (state.defer_target_encoding) {
+					auto writer = FlatVector::Writer<string_t>(scanned.data[index], batch.data.size());
+					for (idx_t row = 0; row < batch.data.size(); ++row) {
+						writer.WriteValue(string_t("", 0));
+					}
+				} else {
+					EncodeTargets(context, state, batch, scanned.data[index], batch.data.size());
 				}
 			} else {
 				scanned.data[index].Reference(batch.data.data[column.storage_index]);
@@ -1486,6 +1524,13 @@ void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &
 		const auto remaining = SelectNativeRows(state, scanned, selection);
 		if (remaining == 0) {
 			continue;
+		}
+		if (state.defer_target_encoding) {
+			for (idx_t index = 0; index < state.projection.size(); ++index) {
+				if (state.projection[index].column_id == COLUMN_IDENTIFIER_ROW_ID) {
+					EncodeTargets(context, state, batch, scanned.data[index], remaining, &selection);
+				}
+			}
 		}
 		if (remaining != scanned.size()) {
 			scanned.Slice(selection, remaining);
@@ -1535,6 +1580,7 @@ void GetMetrics(TableFunctionGetMetricsInput &input) {
 	counters["rocks_scan.native.filter_input_rows"] = state.native_filter_input_rows;
 	counters["rocks_scan.native.selected_rows"] = state.native_selected_rows;
 	counters["rocks_scan.native.output_rows"] = state.native_output_rows;
+	counters["rocks_scan.native.row_targets_encoded"] = state.row_targets_encoded;
 	if (state.read_mode == ScanReadMode::EarlySelectionLate) {
 		counters["rocks_scan.native.early_rows_copied"] = 0;
 		counters["rocks_scan.native.late_rows_copied"] = 0;
