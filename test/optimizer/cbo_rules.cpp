@@ -3330,3 +3330,74 @@ TEST_CASE("CBO statistics histories distinguish rolled-back implicit CTE produce
 	CHECK(observed_values == expected_values);
 	con.Rollback();
 }
+
+TEST_CASE("CBO statistics histories borrow query dependency proofs after unrelated changes",
+          "[cbo][cbo_rules][cbo_statistics_dependency_handles]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto plan = RuleConstant(1, 42);
+	for (idx_t table = 2; table <= 16; table++) {
+		auto parent = RuleConstant(table, 42);
+		parent->children[0] = std::move(plan);
+		parent->ResolveOperatorTypes();
+		plan = std::move(parent);
+	}
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	idx_t calls = 0;
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("query_dependency_proof");
+	rule.dependency = NativeRuleDependency::BINDING_STATISTICS;
+	rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
+		calls++;
+		return false;
+	};
+	auto id = registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+	for (idx_t step = 0; step < 2; step++) {
+		if (step) {
+			memo.InsertLogicalPlan(RuleConstant(100, 99));
+		}
+		auto before = budget.GetConsumedWork(SearchWork::CONTEXT);
+		REQUIRE(search.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+		CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - before <= 12);
+		CHECK(calls == 1);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO statistics dependency proofs keep query scope and exact logical reads",
+          "[cbo][cbo_rules][cbo_statistics_dependency_handles]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	{
+		SearchBudget::WorkScope scope(budget, 1);
+		CHECK_THROWS_AS(statistics.GetDependencies(root), SearchBudget::WorkLimitReached);
+	}
+	auto first = statistics.GetDependencies(root);
+	REQUIRE(first);
+	CHECK(statistics.GetDependencies(root) == first);
+	auto alternative = RuleConstant(100, 42);
+	alternative->expressions[0] = BoundCastExpression::AddCastToType(
+	    *con.context, make_uniq<BoundConstantExpression>(Value::BIGINT(42)), LogicalType::INTEGER);
+	alternative->ResolveOperatorTypes();
+	memo.InsertEquivalentExpression(root, NativeOperatorSnapshot::CaptureOperator(std::move(alternative)).snapshot,
+	                                memo.GetChildGroups(memo.GetRepresentativeExpressionId(root)));
+	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 2);
+	CHECK(statistics.GetDependencies(root) == first);
+	NativeStatisticsProvider peer(*con.context, memo, budget);
+	CHECK_THROWS_WITH(peer.DependenciesAreLive(*first), Catch::Contains("Foreign CBO statistics dependency proof"));
+	con.Rollback();
+	CHECK_THROWS_WITH(statistics.GetDependencies(root), Catch::Contains("stale CBO statistics"));
+}

@@ -89,6 +89,25 @@ struct NativeCTEStatistics {
 	shared_ptr<const NativeStatisticsSnapshot> statistics;
 };
 
+//! Query-owned identities and coordinates read by a statistics-dependent transformation.
+class NativeStatisticsDependencies {
+public:
+	idx_t GetIdentity() const {
+		return identity;
+	}
+
+private:
+	friend class NativeStatisticsProvider;
+	idx_t session = DConstants::INVALID_INDEX;
+	idx_t identity = DConstants::INVALID_INDEX;
+	hash_t hash = 0;
+	vector<idx_t> key;
+	vector<pair<GroupId, idx_t>> groups;
+	vector<pair<GroupExpressionId, idx_t>> expressions;
+	mutable idx_t checked_epoch = DConstants::INVALID_INDEX;
+	mutable bool alive = true;
+};
+
 //! Synchronous query-scoped estimates. No cross-query cache or mutable Memo payload access.
 class NativeStatisticsProvider {
 public:
@@ -97,6 +116,8 @@ public:
 	NativeStatisticsProvider(const NativeStatisticsProvider &) = delete;
 	NativeStatisticsProvider &operator=(const NativeStatisticsProvider &) = delete;
 	StatisticsVersion GetVersion();
+	shared_ptr<const NativeStatisticsDependencies> GetDependencies(GroupId group);
+	optional<bool> DependenciesAreLive(const NativeStatisticsDependencies &dependencies);
 	void ValidateSession(const ClientContext &context, const Memo &memo, const SearchBudget &budget) const;
 	shared_ptr<const NativeStatisticsSnapshot> CreateSnapshot(GroupId group, const NativeStatisticsView &view,
 	                                                          SearchBudget &snapshot_budget);
@@ -115,6 +136,13 @@ public:
 
 private:
 	struct CachedStatistics;
+	struct DependencyEntry {
+		shared_ptr<const NativeStatisticsDependencies> dependencies;
+		GroupPropertyVersion root_version;
+		idx_t checked_epoch;
+		vector<NativeStatisticsDependency> auxiliary;
+		vector<pair<GroupExpressionId, GroupId>> consumers;
+	};
 	bool IsCurrent(const CachedStatistics &entry, idx_t depth);
 	shared_ptr<CachedStatistics> BeginStatistics(GroupExpressionId expression);
 	void AddDependency(CachedStatistics &entry, GroupId group, bool auxiliary = false);
@@ -147,6 +175,9 @@ private:
 	vector<ProducerOwner> producer_owners;
 	vector<CatalogVersion> catalogs;
 	unordered_map<idx_t, GroupId> cte_producers;
+	idx_t next_dependency_identity = 0;
+	unordered_map<idx_t, DependencyEntry> dependency_cache;
+	unordered_map<hash_t, vector<shared_ptr<const NativeStatisticsDependencies>>> dependency_index;
 	unordered_map<idx_t, shared_ptr<const CachedStatistics>> cache;
 	unordered_map<idx_t, shared_ptr<const NativeStatisticsSnapshot>> group_statistics;
 };
