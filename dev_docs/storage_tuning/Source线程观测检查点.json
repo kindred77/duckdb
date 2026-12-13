@@ -159,5 +159,14 @@
       ],
       "pipeline_records": 33
     }
+  },
+  "integration": {
+    "head": "667163438430a8be5c524a0a0b94fc8d7d00b94c",
+    "build": "storage_tuning_source_threads_merge_build_20261214a",
+    "run": "source_threads_merge_green_01",
+    "passed": 13,
+    "skipped": 0,
+    "frozen_unchanged": true,
+    "modules": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\source_threads_merged_modules_20261214a\\manifest.json"
   }
 }
