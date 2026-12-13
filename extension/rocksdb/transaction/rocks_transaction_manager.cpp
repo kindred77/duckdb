@@ -47,10 +47,6 @@ ErrorData RocksTransactionManager::CommitTransaction(ClientContext &context, Tra
 		}
 		auto prepared = storage.PrepareCommit();
 		const auto id = std::to_string(prepared->TransactionId());
-		ErrorData rejected(ExceptionType::TRANSACTION,
-		                   "Storage transaction rejected by conflict validation (transaction_id=" + id + ")");
-		rejected.SetExtraInfo("transaction_id", id);
-		rejected.SetExtraInfo("commit_state", "REJECTED");
 		ErrorData unknown(ExceptionType::IO, "Storage commit outcome is UNKNOWN (transaction_id=" + id +
 		                                         "); reopen the catalog and resolve its receipt before retrying");
 		unknown.SetExtraInfo("transaction_id", id);
@@ -71,6 +67,13 @@ ErrorData RocksTransactionManager::CommitTransaction(ClientContext &context, Tra
 		}
 		if (outcome.state == CommitState::REJECTED) {
 			storage.Rollback();
+			const string reason = prepared->RejectionReason();
+			ErrorData rejected(ExceptionType::TRANSACTION,
+			                   "Storage transaction rejected by conflict validation (transaction_id=" + id +
+			                       "); reason=" + reason);
+			rejected.SetExtraInfo("transaction_id", id);
+			rejected.SetExtraInfo("commit_state", "REJECTED");
+			rejected.SetExtraInfo("conflict_reason", reason);
 			return rejected;
 		}
 		return unknown;

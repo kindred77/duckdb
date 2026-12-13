@@ -12,6 +12,8 @@
 #include "duckdb/storage/storage_extension.hpp"
 #include "../../extension/rocksdb/storage/base_maintenance.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/client_context_state.hpp"
+#include "duckdb/main/context.hpp"
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/query_profiler.hpp"
@@ -3961,6 +3963,91 @@ TEST_CASE("SQL streams thousands of RGs through old snapshots overlays and repea
 	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
 }
 
+TEST_CASE("SQL reports the original maintenance fence and rejected appends remain unpublished",
+          "[rocks_commit_conflict_reason]") {
+	struct CommitObserver final : ClientContextState {
+		void TransactionRollback(MetaTransaction &, ClientContext &, optional_ptr<ErrorData> error) override {
+			if (error) {
+				observed = *error;
+			}
+		}
+		ErrorData observed;
+	};
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection writer(db), reader(db);
+	Execute(writer,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	auto extension = CreateRocksStorageExtension();
+	extension->attach = [](optional_ptr<StorageExtensionInfo>, ClientContext &context, AttachedDatabase &attached,
+	                       const string &, AttachInfo &info, AttachOptions &) -> unique_ptr<Catalog> {
+		rocks_storage::StorageOptions options;
+		options.rowgroup_max_rows = 2;
+		auto domain =
+		    make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*context.db),
+		                                   BufferManager::GetBufferManager(*context.db), info.path, 1, options);
+		return make_uniq<RocksCatalog>(attached, std::move(domain), info.path);
+	};
+	StorageExtension::Register(DBConfig::GetConfig(*db.instance), "rocks_conflict_test", extension);
+	Execute(writer, "ATTACH " + SQLString::ToString(TestCreatePath("sql-maintenance-conflict-reason")) +
+	                    " AS rocks (TYPE rocks_conflict_test)");
+	Execute(writer, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
+	Execute(writer, "INSERT INTO rocks.main.t VALUES (1,10),(2,20)");
+	writer.BeginTransaction();
+	auto domain = Catalog::GetCatalog(*writer.context, "rocks").Cast<RocksCatalog>().Domain();
+	auto old = domain->CaptureSnapshot();
+	const auto table = *old->CatalogName(*old->CatalogName(0, "main"), "t");
+	Execute(writer, "INSERT INTO rocks.main.t VALUES (3,30)");
+	const auto transaction_id = Catalog::GetCatalog(*writer.context, "rocks")
+	                                .Cast<RocksCatalog>()
+	                                .TransactionFor(*writer.context)
+	                                .Storage()
+	                                .TransactionId();
+	auto observer = writer.context->GetContext().GetRegisteredState().GetOrCreate<CommitObserver>("rocks_commit_probe");
+	REQUIRE(RunQuery(writer, "SELECT count(*) FROM rocks.main.t")->Collection().GetValue(0, 0).GetValue<int64_t>() ==
+	        3);
+	REQUIRE(RunQuery(reader, "SELECT count(*) FROM rocks.main.t")->Collection().GetValue(0, 0).GetValue<int64_t>() ==
+	        2);
+	auto maintenance = domain->BeginMaintenance(table, 1);
+	maintenance->BeginStatement();
+	REQUIRE(maintenance->StageBaseFlush(table, 1, 1).rows == 2);
+	maintenance->FinishStatement();
+	REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
+	const auto attempts = domain->Metrics().write_attempts;
+	auto rejected = writer.Query("COMMIT");
+	rejected->Complete();
+	REQUIRE(rejected->HasError());
+	INFO(rejected->GetError());
+	REQUIRE(rejected->GetError().find("Storage transaction rejected by conflict validation") != string::npos);
+	REQUIRE(rejected->GetError().find("reason=table write version changed") != string::npos);
+	REQUIRE(rejected->GetError().find("(transaction_id=" + std::to_string(transaction_id) + ")") != string::npos);
+	REQUIRE(observer->observed.HasError());
+	REQUIRE(observer->observed.ExtraInfo().at("transaction_id") == std::to_string(transaction_id));
+	REQUIRE(observer->observed.ExtraInfo().at("commit_state") == "REJECTED");
+	REQUIRE(observer->observed.ExtraInfo().at("conflict_reason") == "table write version changed");
+	REQUIRE(domain->Metrics().write_attempts == attempts);
+	auto current = domain->CaptureSnapshot();
+	REQUIRE(current->RowGroups(table, 1).size() == 1);
+	REQUIRE_FALSE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(3))));
+	const auto base = current->BaseFiles(table, 1, 1).at(0);
+	REQUIRE(old->BaseFiles(table, 1, 1).empty());
+	REQUIRE(old->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 1).GetValue<int64_t>() == 20);
+	Execute(writer, "INSERT INTO rocks.main.t VALUES (3,30)");
+	current = domain->CaptureSnapshot();
+	REQUIRE(current->RowGroups(table, 1).size() == 2);
+	REQUIRE(current->BaseFiles(table, 1, 1).at(0) == base);
+	const auto target = current->Lookup(table, 1, EncodePrimaryKey(int64_t(3)));
+	REQUIRE(target);
+	REQUIRE(target->location.row_group_id != 1);
+	REQUIRE(target->location.ordinal == 0);
+	REQUIRE_FALSE(old->Lookup(table, 1, EncodePrimaryKey(int64_t(3))));
+	auto result = RunQuery(reader, "SELECT count(*),sum(id),sum(value) FROM rocks.main.t");
+	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 3);
+	REQUIRE(result->Collection().GetValue(1, 0).GetValue<int64_t>() == 6);
+	REQUIRE(result->Collection().GetValue(2, 0).GetValue<int64_t>() == 60);
+}
+
 TEST_CASE("Default Rocks background maintenance measures durable foreground and snapshot lifecycle",
           "[.][rocks_background_cost]") {
 	constexpr idx_t rows = 524288 + 8192, batch_rows = 8192;
@@ -3992,6 +4079,9 @@ TEST_CASE("Default Rocks background maintenance measures durable foreground and 
 	auto plans = fs.OpenFile(proof_path + ".background.plans.txt",
 	                         FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
 	idx_t plan_offset = 0;
+	auto errors = fs.OpenFile(proof_path + ".background.errors.txt",
+	                          FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	idx_t error_offset = 0;
 	auto record = [&](const string &phase, const string &operation, const string &path, idx_t sample, idx_t input,
 	                  int64_t duration, uint64_t value = 0) {
 		append(phase + "," + operation + "," + path + "," + std::to_string(sample) + "," + std::to_string(input) + "," +
@@ -4030,6 +4120,11 @@ TEST_CASE("Default Rocks background maintenance measures durable foreground and 
 					break;
 				}
 				const auto error = result->GetError();
+				string detail = phase + ",sample=" + std::to_string(sample) + ",path=" + std::to_string(path) +
+				                ",attempt=" + std::to_string(attempt) + "\n" + error + "\n";
+				fs.Write(*errors, detail.data(), detail.size(), error_offset);
+				error_offset += detail.size();
+				errors->Sync();
 				const bool rejected = error.find("Storage transaction rejected by conflict validation") != string::npos;
 				record(phase, rejected ? "sync_rejected" : "sync_error", path ? "native_sql" : "rocks_sql", sample,
 				       count, duration);
