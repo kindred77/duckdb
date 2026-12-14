@@ -98,23 +98,14 @@ static vector<ColumnBinding> SnapshotBindings(const NativeStatisticsView &statis
 	return result;
 }
 
-static vector<NativeColumnStatistics> FreezeSnapshotColumns(const NativeStatisticsView &statistics,
-                                                            SearchBudget &budget) {
-	vector<NativeColumnStatistics> result;
-	for (auto &column : statistics.columns) {
-		budget.RecordMandatoryWork();
-		auto frozen = column;
-		if (column.statistics) {
-			frozen.statistics = make_shared_ptr<const BaseStatistics>(column.statistics->Copy());
-		}
-		result.push_back(std::move(frozen));
-	}
-	return result;
-}
-
 static NativeStatisticsView FreezeSnapshotView(const NativeStatisticsView &statistics, SearchBudget &budget) {
 	auto result = statistics;
-	result.columns = FreezeSnapshotColumns(statistics, budget);
+	for (auto &column : result.columns) {
+		budget.RecordMandatoryWork();
+		if (column.statistics) {
+			column.statistics = make_shared_ptr<const BaseStatistics>(column.statistics->Copy());
+		}
+	}
 	for (auto &column : result.relation.columns) {
 		budget.RecordMandatoryWork();
 		if (column.list_stats) {
@@ -174,8 +165,7 @@ NativeStatisticsSnapshot::NativeStatisticsSnapshot(StatisticsVersion version, Gr
       rows(statistics.rows), estimated_rows(statistics.GetEstimatedRows()),
       cardinality(statistics.relation.cardinality), max_cardinality(statistics.relation.max_cardinality),
       width_bytes(statistics.width_bytes), has_variable_width(statistics.has_variable_width),
-      bindings(SnapshotBindings(statistics, budget)), columns(statistics.columns),
-      column_metadata(SnapshotMetadata(columns, budget)) {
+      bindings(SnapshotBindings(statistics, budget)), column_metadata(SnapshotMetadata(statistics.columns, budget)) {
 }
 
 NativeStatisticsView NativeStatisticsSnapshot::CopyStatistics(SearchBudget &budget) const {
@@ -223,12 +213,14 @@ static bool SnapshotRelationEqual(const RelationStats &left, const RelationStats
 }
 
 bool NativeStatisticsSnapshot::operator==(const NativeStatisticsSnapshot &other) const {
+	const auto &columns = GetColumns();
+	const auto &other_columns = other.GetColumns();
 	if (!(version == other.version) || group != other.group || !(group_version == other.group_version) ||
 	    source != other.source || !SnapshotIndexEqual(rows, other.rows) || estimated_rows != other.estimated_rows ||
 	    !cardinality.HasSameRepresentation(other.cardinality) ||
 	    !SnapshotIndexEqual(max_cardinality, other.max_cardinality) || width_bytes != other.width_bytes ||
 	    has_variable_width != other.has_variable_width || bindings != other.bindings ||
-	    columns.size() != other.columns.size() || column_metadata != other.column_metadata ||
+	    columns.size() != other_columns.size() || column_metadata != other.column_metadata ||
 	    relation_metadata != other.relation_metadata ||
 	    statistics.grouping_set_rows.size() != other.statistics.grouping_set_rows.size() ||
 	    !SnapshotRelationEqual(statistics.relation, other.statistics.relation)) {
@@ -249,8 +241,8 @@ bool NativeStatisticsSnapshot::operator==(const NativeStatisticsSnapshot &other)
 		}
 	}
 	for (idx_t i = 0; i < columns.size(); i++) {
-		if (!columns[i].type.EqualsIncludingCollation(other.columns[i].type) ||
-		    !SnapshotIndexEqual(columns[i].distinct_count, other.columns[i].distinct_count)) {
+		if (!columns[i].type.EqualsIncludingCollation(other_columns[i].type) ||
+		    !SnapshotIndexEqual(columns[i].distinct_count, other_columns[i].distinct_count)) {
 			return false;
 		}
 	}
@@ -886,14 +878,14 @@ static unordered_map<TableIndex, idx_t> IndexCTEStatistics(const Memo &memo, Sta
 		auto &types = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(group)).GetOperator().types;
 		auto mapping = memo.GetGroupSlotMapping(snapshot->group, group, [&]() { budget.RecordMandatoryWork(); });
 		if (snapshot->bindings != memo.GetOriginalOutputBindings(snapshot->group) ||
-		    snapshot->columns.size() != mapping.size() || !std::isfinite(snapshot->width_bytes) ||
+		    snapshot->GetColumns().size() != mapping.size() || !std::isfinite(snapshot->width_bytes) ||
 		    snapshot->width_bytes < 0 ||
 		    (snapshot->rows.IsValid() && snapshot->rows.GetIndex() != snapshot->estimated_rows)) {
 			throw InvalidInputException("Invalid native CTE statistics layout");
 		}
 		for (idx_t j = 0; j < mapping.size(); j++) {
 			budget.RecordMandatoryWork();
-			auto &column = snapshot->columns[j];
+			auto &column = snapshot->GetColumns()[j];
 			if (!column.type.EqualsIncludingCollation(types[mapping[j]]) ||
 			    (column.statistics && !column.statistics->GetType().EqualsIncludingCollation(column.type))) {
 				throw InvalidInputException("Native CTE statistics change a producer column type");
@@ -1061,26 +1053,26 @@ NativeStatisticsView NativeStatisticsProvider::GetPlanStatistics(
 		if (!child->HasCurrentGroup(memo, budget)) {
 			throw InvalidInputException("stale CBO statistics child group");
 		}
-		auto source = child->CopyStatistics(budget);
 		const auto &bindings = memo.GetOriginalOutputBindings(child->group);
 		const auto &types = snapshot.GetChildOutputTypes()[i];
+		const auto &columns = child->GetColumns();
 		auto mapping = memo.GetSlotMapping(groups[i], child->group, [&]() { budget.RecordMandatoryWork(); });
-		if (!source.relation.MatchesBindings(bindings) || source.columns.size() != bindings.size() ||
-		    mapping.GetColumnCount() != types.size() || source.columns.size() != types.size() ||
-		    !std::isfinite(source.width_bytes) || source.width_bytes < 0 ||
-		    (source.rows.IsValid() && source.rows.GetIndex() != source.GetEstimatedRows())) {
+		if (child->bindings != bindings || columns.size() != bindings.size() ||
+		    mapping.GetColumnCount() != types.size() || columns.size() != types.size() ||
+		    !std::isfinite(child->width_bytes) || child->width_bytes < 0 ||
+		    (child->rows.IsValid() && child->rows.GetIndex() != child->estimated_rows)) {
 			throw InvalidInputException("CBO plan statistics have an invalid child layout or estimate");
 		}
 		for (idx_t slot = 0; slot < mapping.GetColumnCount(); slot++) {
 			budget.RecordMandatoryWork();
-			const auto &column = source.columns[mapping.GetTarget(slot)];
+			const auto &column = columns[mapping.GetTarget(slot)];
 			if (!column.type.EqualsIncludingCollation(types[slot]) ||
 			    (column.statistics && !column.statistics->GetType().EqualsIncludingCollation(column.type))) {
 				throw InvalidInputException("CBO plan statistics change a selected child type");
 			}
 		}
-		auto input =
-		    NativeStatisticsView::Remap(std::move(source), mapping, snapshot.GetChildOutputBindings()[i], budget);
+		auto input = NativeStatisticsView::Remap(child->CopyStatistics(budget), mapping,
+		                                         snapshot.GetChildOutputBindings()[i], budget);
 		inputs.push_back(std::move(input));
 	}
 	if (inputs.empty()) {
@@ -1165,14 +1157,14 @@ static NativeScopeIndex IndexOuterStatistics(const Memo &memo, StatisticsVersion
 		auto &types = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(group)).GetOperator().types;
 		auto mapping = memo.GetGroupSlotMapping(snapshot->group, group, [&]() { budget.RecordMandatoryWork(); });
 		if (snapshot->bindings != memo.GetOriginalOutputBindings(snapshot->group) ||
-		    snapshot->columns.size() != mapping.size() || !std::isfinite(snapshot->width_bytes) ||
+		    snapshot->GetColumns().size() != mapping.size() || !std::isfinite(snapshot->width_bytes) ||
 		    snapshot->width_bytes < 0 ||
 		    (snapshot->rows.IsValid() && snapshot->rows.GetIndex() != snapshot->estimated_rows)) {
 			throw InvalidInputException("Invalid native outer statistics layout");
 		}
 		for (idx_t j = 0; j < mapping.size(); j++) {
 			budget.RecordMandatoryWork();
-			auto &column = snapshot->columns[j];
+			auto &column = snapshot->GetColumns()[j];
 			if (!column.type.EqualsIncludingCollation(types[mapping[j]]) ||
 			    (column.statistics && !column.statistics->GetType().EqualsIncludingCollation(column.type))) {
 				throw InvalidInputException("Native outer statistics change a column type");

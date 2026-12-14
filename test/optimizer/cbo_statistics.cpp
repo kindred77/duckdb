@@ -563,8 +563,8 @@ TEST_CASE("CBO native statistics reject frozen frames from rolled-back groups af
 	REQUIRE(reused.index == groups);
 	REQUIRE(saved->version == provider.GetVersion());
 	auto fresh = provider.GetGroupStatisticsSnapshot(reused);
-	REQUIRE(fresh->columns[0].statistics);
-	CHECK(NumericStats::Min(*fresh->columns[0].statistics) == Value::INTEGER(9));
+	REQUIRE(fresh->GetColumns()[0].statistics);
+	CHECK(NumericStats::Min(*fresh->GetColumns()[0].statistics) == Value::INTEGER(9));
 	auto input = provider.GetGroupStatisticsSnapshot(source);
 	CHECK_THROWS_WITH(provider.GetPlanStatistics(expression, {input}, {{saved, 1}}), Catch::Contains("stale"));
 	con.Rollback();
@@ -1125,12 +1125,16 @@ TEST_CASE("CBO complete statistics snapshots isolate every native metadata role"
 		auto exported = frozen.CopyStatistics(budget);
 		NumericStats::SetMin(*exported.relation.columns[0].base_stats, Value::INTEGER(7));
 		NumericStats::SetMin(ListStats::GetChildStats(*exported.relation.columns[0].list_stats), Value::INTEGER(7));
+		exported.columns[0].distinct_count = 7;
+		CHECK(frozen.GetColumns()[0].distinct_count == optional_idx(10));
 	}
 	auto copy = frozen.CopyStatistics(budget);
 	REQUIRE(NumericStats::Min(*copy.relation.columns[0].base_stats) == Value::INTEGER(42));
 	REQUIRE(NumericStats::Min(*copy.relation.columns[0].value_bounds) == Value::INTEGER(42));
 	REQUIRE(NumericStats::Min(ListStats::GetChildStats(*copy.relation.columns[0].list_stats)) == Value::INTEGER(42));
 	REQUIRE(NumericStats::Min(*copy.columns[0].statistics) == Value::INTEGER(42));
+	REQUIRE(NumericStats::Min(*frozen.GetColumns()[0].statistics) == Value::INTEGER(42));
+	CHECK(copy.columns[0].statistics != frozen.GetColumns()[0].statistics);
 	REQUIRE(copy.relation.cardinality.HasSameRepresentation(view.relation.cardinality));
 	REQUIRE(copy.relation.row_retention.HasSameRepresentation(view.relation.row_retention));
 	REQUIRE(copy.relation.max_cardinality.GetIndex() == 100);
@@ -1341,7 +1345,7 @@ TEST_CASE("CBO selected statistics follow merged child slot permutations", "[cbo
 	REQUIRE(NumericStats::Min(*result.columns[0].statistics) == Value::INTEGER(7));
 	REQUIRE(result.relation.columns[0].binding == memo.GetOperatorSnapshot(expression).GetOutputBindings()[0]);
 	REQUIRE(child->bindings == memo.GetOriginalOutputBindings(swapped));
-	REQUIRE(NumericStats::Min(*child->columns[0].statistics) == Value::INTEGER(9));
+	REQUIRE(NumericStats::Min(*child->GetColumns()[0].statistics) == Value::INTEGER(9));
 	con.Rollback();
 }
 
@@ -1381,7 +1385,7 @@ TEST_CASE("CBO native cost contexts own complete current and baseline statistics
 		REQUIRE(cost->baseline_statistics->bindings == cost->statistics->bindings);
 		auto native = cost->statistics->CopyStatistics(budget);
 		REQUIRE(native.relation.GetCardinalityForCost().GetDouble() == cost->cost.global_rows);
-		REQUIRE(native.relation.columns.size() == cost->statistics->columns.size());
+		REQUIRE(native.relation.columns.size() == cost->statistics->GetColumns().size());
 		for (auto &child : cost->children) {
 			pending.push_back(child);
 		}
@@ -1808,8 +1812,8 @@ TEST_CASE("CBO child statistics columns cross merged groups in raw child coordin
 	const auto &needed = result.best->children[0]->key.inputs.relational.statistics_columns;
 	REQUIRE(needed.size() == 1);
 	REQUIRE(needed[0].slot == 1);
-	REQUIRE(result.best->statistics->columns[0].statistics);
-	REQUIRE(NumericStats::Min(*result.best->statistics->columns[0].statistics) == Value::INTEGER(7));
+	REQUIRE(result.best->statistics->GetColumns()[0].statistics);
+	REQUIRE(NumericStats::Min(*result.best->statistics->GetColumns()[0].statistics) == Value::INTEGER(7));
 	con.Rollback();
 }
 
@@ -1937,12 +1941,12 @@ TEST_CASE("CBO scoped projection statistics distinguish local and outer binding 
 	CHECK_NOTHROW(result = provider.GetPlanStatisticsSnapshot(expression, root, {input}, outer));
 	if (result) {
 		CHECK(result->estimated_rows == 12);
-		REQUIRE(result->columns.size() == 4);
-		CHECK_FALSE(result->columns[0].statistics);
+		REQUIRE(result->GetColumns().size() == 4);
+		CHECK_FALSE(result->GetColumns()[0].statistics);
 		for (idx_t i = 1; i < 4; i++) {
-			REQUIRE(result->columns[i].statistics);
-			CHECK(NumericStats::Min(*result->columns[i].statistics) == Value::INTEGER(i == 2 ? 201 : 101));
-			CHECK(result->columns[i].distinct_count == optional_idx(1));
+			REQUIRE(result->GetColumns()[i].statistics);
+			CHECK(NumericStats::Min(*result->GetColumns()[i].statistics) == Value::INTEGER(i == 2 ? 201 : 101));
+			CHECK(result->GetColumns()[i].distinct_count == optional_idx(1));
 		}
 		CHECK(result->bindings == memo.GetOriginalOutputBindings(root));
 		auto projected = result->CopyStatistics(budget);
@@ -1958,9 +1962,9 @@ TEST_CASE("CBO scoped projection statistics distinguish local and outer binding 
 		}
 		CHECK(first->CopyStatistics(budget).relation.columns[0].GetSupportedSemiAntiDomainSize() ==
 		      optional<CardinalityValue>(CardinalityValue(1)));
-		CHECK_FALSE(input->columns[0].statistics);
-		CHECK(NumericStats::Min(*first->columns[0].statistics) == Value::INTEGER(101));
-		CHECK(NumericStats::Min(*second->columns[0].statistics) == Value::INTEGER(201));
+		CHECK_FALSE(input->GetColumns()[0].statistics);
+		CHECK(NumericStats::Min(*first->GetColumns()[0].statistics) == Value::INTEGER(101));
+		CHECK(NumericStats::Min(*second->GetColumns()[0].statistics) == Value::INTEGER(201));
 	}
 	auto population = input->CopyStatistics(budget);
 	RelationStatisticsHelper::ApplyCardinality(population.relation, 3);
@@ -1989,11 +1993,11 @@ TEST_CASE("CBO scoped projection statistics distinguish local and outer binding 
 	CHECK(varied->estimated_rows == 12);
 	CHECK(per_invocation.relation.columns[1].total_domain.distinct_count == 3);
 	CHECK(per_invocation.relation.columns[1].current_domain.distinct_count == 1);
-	CHECK(varied->columns[1].distinct_count == optional_idx(1));
-	REQUIRE(varied->columns[1].statistics);
-	CHECK(NumericStats::Min(*varied->columns[1].statistics) == Value::INTEGER(101));
-	CHECK(NumericStats::Max(*varied->columns[1].statistics) == Value::INTEGER(103));
-	CHECK(frame->columns[0].distinct_count == optional_idx(3));
+	CHECK(varied->GetColumns()[1].distinct_count == optional_idx(1));
+	REQUIRE(varied->GetColumns()[1].statistics);
+	CHECK(NumericStats::Min(*varied->GetColumns()[1].statistics) == Value::INTEGER(101));
+	CHECK(NumericStats::Max(*varied->GetColumns()[1].statistics) == Value::INTEGER(103));
+	CHECK(frame->GetColumns()[0].distinct_count == optional_idx(3));
 
 	auto reject = [&](const vector<NativeStatisticsScope> &scopes) {
 		REQUIRE_THROWS_MATCHES(provider.GetPlanStatisticsSnapshot(expression, root, {input}, scopes), std::exception,
@@ -2010,7 +2014,7 @@ TEST_CASE("CBO scoped projection statistics distinguish local and outer binding 
 	invalid_type.columns[0].type = LogicalType::VARCHAR;
 	reject({{provider.CreateSnapshot(child, invalid_type, budget), 1}, {second, 2}});
 	auto canonical = provider.GetGroupStatisticsSnapshot(root);
-	CHECK_FALSE(canonical->columns[1].statistics);
+	CHECK_FALSE(canonical->GetColumns()[1].statistics);
 	reject({});
 	auto repeated = provider.GetPlanStatisticsSnapshot(expression, root, {input}, outer);
 	REQUIRE(result);
@@ -2067,8 +2071,8 @@ TEST_CASE("CBO scoped projection keeps local rows and scales native outer list m
 		auto result = provider.GetPlanStatisticsSnapshot(expression, root, {input}, {{scope, 1}});
 		CHECK(result->estimated_rows == 24);
 		CHECK(result->max_cardinality == input->max_cardinality);
-		REQUIRE(result->columns[0].statistics);
-		CHECK(ListStats::TotalListLength(*result->columns[0].statistics) == optional_idx(length * 24));
+		REQUIRE(result->GetColumns()[0].statistics);
+		CHECK(ListStats::TotalListLength(*result->GetColumns()[0].statistics) == optional_idx(length * 24));
 		auto output = result->CopyStatistics(budget);
 		auto &projected = output.relation.columns[0];
 		REQUIRE(projected.list_stats);
@@ -2077,10 +2081,10 @@ TEST_CASE("CBO scoped projection keeps local rows and scales native outer list m
 		CHECK(ListStats::TotalListLength(*projected.list_stats) == optional_idx(length * 24));
 		CHECK(ListStats::TotalListLength(*projected.base_stats) == optional_idx(length * 24));
 		CHECK(ListStats::TotalListLength(*projected.value_bounds) == optional_idx(length * 24));
-		CHECK(ListStats::MinListLength(*result->columns[0].statistics) == optional_idx(length));
-		CHECK(ListStats::MaxListLength(*result->columns[0].statistics) == optional_idx(length));
-		CHECK(ListStats::TotalListLength(*scope->columns[0].statistics) == optional_idx(length * 12));
-		CHECK_FALSE(input->columns[0].statistics);
+		CHECK(ListStats::MinListLength(*result->GetColumns()[0].statistics) == optional_idx(length));
+		CHECK(ListStats::MaxListLength(*result->GetColumns()[0].statistics) == optional_idx(length));
+		CHECK(ListStats::TotalListLength(*scope->GetColumns()[0].statistics) == optional_idx(length * 12));
+		CHECK_FALSE(input->GetColumns()[0].statistics);
 	}
 	con.Rollback();
 }
@@ -2141,12 +2145,12 @@ TEST_CASE("CBO scoped Filter statistics consume parameter bounds and preserve lo
 		if (result) {
 			CHECK(result->estimated_rows == (value == 1 ? 3 : 0));
 			CHECK(result->bindings == input->bindings);
-			REQUIRE(result->columns.size() == 1);
+			REQUIRE(result->GetColumns().size() == 1);
 			if (value == 1) {
 				auto output = result->CopyStatistics(budget);
 				CHECK(output.relation.columns[0].current_domain.distinct_count == 1);
 				CHECK(output.relation.columns[0].semi_anti_join_domain_evidence.GetDomainBound() == optional_idx(1));
-				CHECK(result->columns[0].distinct_count == optional_idx(1));
+				CHECK(result->GetColumns()[0].distinct_count == optional_idx(1));
 			} else {
 				CHECK(result->max_cardinality == optional_idx(0));
 			}
@@ -2180,7 +2184,7 @@ TEST_CASE("CBO scoped Filter statistics consume parameter bounds and preserve lo
 	auto null_result = provider.GetPlanStatisticsSnapshot(expression, root, {null_rows}, {{null_scope, 1}});
 	CHECK(null_result->estimated_rows == (comparison == ExpressionType::COMPARE_NOT_DISTINCT_FROM ? 12 : 0));
 	CHECK(input->estimated_rows == 12);
-	CHECK(NumericStats::Max(*input->columns[0].statistics) == Value::INTEGER(3));
+	CHECK(NumericStats::Max(*input->GetColumns()[0].statistics) == Value::INTEGER(3));
 	con.Rollback();
 }
 
@@ -2229,9 +2233,9 @@ TEST_CASE("CBO scoped Filter derives local conditions before parameter condition
 	// Local IN retains six rows; its updated x domain makes the parameter equality estimate ceil(6/3.5).
 	CHECK(result->estimated_rows == 2);
 	CHECK(result->bindings == input->bindings);
-	REQUIRE(result->columns.size() == 2);
-	CHECK(result->columns[0].distinct_count == optional_idx(1));
-	CHECK(result->columns[1].distinct_count == optional_idx(2));
+	REQUIRE(result->GetColumns().size() == 2);
+	CHECK(result->GetColumns()[0].distinct_count == optional_idx(1));
+	CHECK(result->GetColumns()[1].distinct_count == optional_idx(2));
 	CHECK(input->estimated_rows == 12);
 	con.Rollback();
 }
@@ -2308,17 +2312,17 @@ TEST_CASE("CBO scoped INNER Join statistics condition selected children without 
 		if (result) {
 			CHECK(result->estimated_rows == (value == 9 ? 0 : local_condition ? 3 : parameter_right ? 12 : 15));
 			CHECK(result->bindings == memo.GetOriginalOutputBindings(root));
-			REQUIRE(result->columns.size() == (projected ? 2 : 3));
+			REQUIRE(result->GetColumns().size() == (projected ? 2 : 3));
 			CHECK(result->bindings[0] == ColumnBinding(TableIndex(1), ProjectionIndex(projected ? 1 : 0)));
 			if (value == 9) {
 				CHECK(result->max_cardinality == optional_idx(0));
 			} else {
 				if (parameter_right || !projected) {
-					CHECK(result->columns[parameter_right ? result->columns.size() - 1 : 0].distinct_count ==
+					CHECK(result->GetColumns()[parameter_right ? result->GetColumns().size() - 1 : 0].distinct_count ==
 					      optional_idx(1));
 				}
-				REQUIRE(result->columns.back().statistics);
-				CHECK(NumericStats::Max(*result->columns.back().statistics) == Value::INTEGER(4));
+				REQUIRE(result->GetColumns().back().statistics);
+				CHECK(NumericStats::Max(*result->GetColumns().back().statistics) == Value::INTEGER(4));
 			}
 		}
 	}
@@ -2333,10 +2337,10 @@ TEST_CASE("CBO scoped INNER Join statistics condition selected children without 
 	CHECK(children[0]->estimated_rows == 12);
 	CHECK(children[1]->estimated_rows == 5);
 	for (idx_t i = 0; i < children.size(); i++) {
-		REQUIRE(children[i]->columns[0].statistics);
-		CHECK(NumericStats::Min(*children[i]->columns[0].statistics) == Value::INTEGER(0));
-		CHECK(NumericStats::Max(*children[i]->columns[0].statistics) == Value::INTEGER(i == 0 ? 3 : 4));
-		CHECK(children[i]->columns[0].distinct_count == optional_idx(i == 0 ? 4 : 5));
+		REQUIRE(children[i]->GetColumns()[0].statistics);
+		CHECK(NumericStats::Min(*children[i]->GetColumns()[0].statistics) == Value::INTEGER(0));
+		CHECK(NumericStats::Max(*children[i]->GetColumns()[0].statistics) == Value::INTEGER(i == 0 ? 3 : 4));
+		CHECK(children[i]->GetColumns()[0].distinct_count == optional_idx(i == 0 ? 4 : 5));
 	}
 	con.Rollback();
 }
@@ -2706,10 +2710,10 @@ TEST_CASE("CBO CTE consumers rebind complete producer populations and costing st
 			CHECK(result->rows.IsValid() == !unknown_rows);
 			CHECK(result->max_cardinality == optional_idx(12));
 			CHECK(result->bindings == memo.GetOriginalOutputBindings(alias));
-			REQUIRE(result->columns.size() == 1);
-			CHECK(result->columns[0].distinct_count == optional_idx(3));
-			REQUIRE(result->columns[0].statistics);
-			CHECK(NumericStats::Max(*result->columns[0].statistics) == Value::INTEGER(2));
+			REQUIRE(result->GetColumns().size() == 1);
+			CHECK(result->GetColumns()[0].distinct_count == optional_idx(3));
+			REQUIRE(result->GetColumns()[0].statistics);
+			CHECK(NumericStats::Max(*result->GetColumns()[0].statistics) == Value::INTEGER(2));
 			auto view = result->CopyStatistics(budget);
 			CHECK(view.relation.columns[0].total_domain.distinct_count == 12);
 			CHECK(view.relation.columns[0].current_domain.distinct_count == 3);
@@ -2748,8 +2752,8 @@ TEST_CASE("CBO CTE consumers rebind complete producer populations and costing st
 		CHECK(cost.statistics->estimated_rows == 3);
 		CHECK(cost.baseline_statistics->estimated_rows == 12);
 		CHECK(cost.statistics->rows.IsValid() == !unknown_rows);
-		CHECK(cost.statistics->columns[0].distinct_count == optional_idx(3));
-		CHECK(cost.baseline_statistics->columns[0].distinct_count == optional_idx(12));
+		CHECK(cost.statistics->GetColumns()[0].distinct_count == optional_idx(3));
+		CHECK(cost.baseline_statistics->GetColumns()[0].distinct_count == optional_idx(12));
 		CHECK(cost.OwnsStatistics());
 	}
 	auto empty =
@@ -2818,21 +2822,21 @@ TEST_CASE("CBO CTE population inputs preserve producer slot permutations",
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider provider(*con.context, memo, budget);
 	auto input = provider.GetGroupStatisticsSnapshot(alias);
-	REQUIRE(input->columns.size() == 2);
-	REQUIRE(input->columns[0].statistics);
-	REQUIRE(input->columns[1].statistics);
-	CHECK(NumericStats::Min(*input->columns[0].statistics) == Value::INTEGER(9));
-	CHECK(NumericStats::Min(*input->columns[1].statistics) == Value::INTEGER(7));
+	REQUIRE(input->GetColumns().size() == 2);
+	REQUIRE(input->GetColumns()[0].statistics);
+	REQUIRE(input->GetColumns()[1].statistics);
+	CHECK(NumericStats::Min(*input->GetColumns()[0].statistics) == Value::INTEGER(9));
+	CHECK(NumericStats::Min(*input->GetColumns()[1].statistics) == Value::INTEGER(7));
 	auto result = provider.GetPlanStatisticsSnapshot(memo.GetRepresentativeExpressionId(children[1]), children[1], {},
 	                                                 {}, {{TableIndex(77), input}});
-	REQUIRE(result->columns.size() == 2);
-	REQUIRE(result->columns[0].statistics);
-	REQUIRE(result->columns[1].statistics);
-	CHECK(NumericStats::Min(*result->columns[0].statistics) == Value::INTEGER(7));
-	CHECK(NumericStats::Min(*result->columns[1].statistics) == Value::INTEGER(9));
+	REQUIRE(result->GetColumns().size() == 2);
+	REQUIRE(result->GetColumns()[0].statistics);
+	REQUIRE(result->GetColumns()[1].statistics);
+	CHECK(NumericStats::Min(*result->GetColumns()[0].statistics) == Value::INTEGER(7));
+	CHECK(NumericStats::Min(*result->GetColumns()[1].statistics) == Value::INTEGER(9));
 	CHECK(result->bindings == vector<ColumnBinding> {ColumnBinding(TableIndex(2), ProjectionIndex(0)),
 	                                                 ColumnBinding(TableIndex(2), ProjectionIndex(1))});
-	CHECK(NumericStats::Min(*input->columns[0].statistics) == Value::INTEGER(9));
+	CHECK(NumericStats::Min(*input->GetColumns()[0].statistics) == Value::INTEGER(9));
 	con.Rollback();
 }
 
@@ -2922,20 +2926,20 @@ TEST_CASE("CBO scoped Aggregate groups use one outer value and keep selected sta
 		CHECK(reference->estimated_rows == baseline_groups + idx_t(grouping_sets));
 		CHECK(selected->bindings == memo.GetOriginalOutputBindings(root));
 		CHECK(reference->bindings == selected->bindings);
-		REQUIRE(selected->columns[0].statistics);
-		REQUIRE(reference->columns[0].statistics);
-		CHECK(selected->columns[0].statistics->CanHaveNull() == (null_parameter || grouping_sets));
-		CHECK(reference->columns[0].statistics->CanHaveNull() == grouping_sets);
+		REQUIRE(selected->GetColumns()[0].statistics);
+		REQUIRE(reference->GetColumns()[0].statistics);
+		CHECK(selected->GetColumns()[0].statistics->CanHaveNull() == (null_parameter || grouping_sets));
+		CHECK(reference->GetColumns()[0].statistics->CanHaveNull() == grouping_sets);
 		if (!null_parameter) {
-			CHECK(NumericStats::Max(*selected->columns[0].statistics) == Value::INTEGER(49));
+			CHECK(NumericStats::Max(*selected->GetColumns()[0].statistics) == Value::INTEGER(49));
 		}
-		CHECK(NumericStats::Max(*reference->columns[0].statistics) == Value::INTEGER(49));
+		CHECK(NumericStats::Max(*reference->GetColumns()[0].statistics) == Value::INTEGER(49));
 		if (local_group) {
-			REQUIRE(selected->columns[1].statistics);
-			REQUIRE(reference->columns[1].statistics);
-			CHECK(selected->columns[1].statistics->CanHaveNull() == grouping_sets);
-			CHECK(NumericStats::Max(*selected->columns[1].statistics) == Value::INTEGER(3));
-			CHECK(NumericStats::Max(*reference->columns[1].statistics) == Value::INTEGER(3));
+			REQUIRE(selected->GetColumns()[1].statistics);
+			REQUIRE(reference->GetColumns()[1].statistics);
+			CHECK(selected->GetColumns()[1].statistics->CanHaveNull() == grouping_sets);
+			CHECK(NumericStats::Max(*selected->GetColumns()[1].statistics) == Value::INTEGER(3));
+			CHECK(NumericStats::Max(*reference->GetColumns()[1].statistics) == Value::INTEGER(3));
 		}
 
 		CHECK(*cost.statistics == *selected);
@@ -2967,8 +2971,8 @@ TEST_CASE("CBO scoped Aggregate groups use one outer value and keep selected sta
 	}
 	CHECK(current->estimated_rows == (empty_current ? 0 : 6));
 	CHECK(baseline->estimated_rows == 12);
-	CHECK(outer_current->columns[0].distinct_count == optional_idx(null_parameter ? 0 : 7));
-	CHECK(outer_baseline->columns[0].distinct_count == optional_idx(20));
+	CHECK(outer_current->GetColumns()[0].distinct_count == optional_idx(null_parameter ? 0 : 7));
+	CHECK(outer_baseline->GetColumns()[0].distinct_count == optional_idx(20));
 	CHECK(memo.GetOperatorSnapshot(expression)
 	          .GetOperator()
 	          .Cast<LogicalAggregate>()
@@ -3029,8 +3033,8 @@ TEST_CASE("CBO scoped ungrouped selector preserves one result row and parameter 
 		CHECK(view.relation.columns[0].current_domain.distinct_count == (empty_current || null_parameter ? 0 : 1));
 		CHECK(base.relation.columns[0].current_domain.distinct_count == 1);
 	}
-	CHECK(outer_current->columns[0].distinct_count == optional_idx(null_parameter ? 0 : 7));
-	CHECK(outer_baseline->columns[0].distinct_count == optional_idx(20));
+	CHECK(outer_current->GetColumns()[0].distinct_count == optional_idx(null_parameter ? 0 : 7));
+	CHECK(outer_baseline->GetColumns()[0].distinct_count == optional_idx(20));
 	CHECK(budget.GetConsumedWork() == 0);
 	con.Rollback();
 }
@@ -3095,7 +3099,7 @@ TEST_CASE("CBO scoped semi and anti joins bind parameters on the preserved side 
 		CHECK(reference->estimated_rows == (anti ? 96 : 24));
 		CHECK(selected->bindings == memo.GetOriginalOutputBindings(root));
 		CHECK(selected->bindings == current[preserved]->bindings);
-		CHECK(selected->columns.size() == 1);
+		CHECK(selected->GetColumns().size() == 1);
 		CHECK(*cost.statistics == *selected);
 		CHECK(*cost.baseline_statistics == *reference);
 		CHECK(cost.OwnsStatistics());
@@ -3109,8 +3113,8 @@ TEST_CASE("CBO scoped semi and anti joins bind parameters on the preserved side 
 	CHECK(current[preserved]->estimated_rows == 60);
 	CHECK(current[rhs]->estimated_rows == (empty_rhs ? 0 : 10));
 	CHECK(outer_current->estimated_rows == 100);
-	CHECK(outer_current->columns[0].distinct_count == optional_idx(7));
-	CHECK(outer_baseline->columns[0].distinct_count == optional_idx(20));
+	CHECK(outer_current->GetColumns()[0].distinct_count == optional_idx(7));
+	CHECK(outer_baseline->GetColumns()[0].distinct_count == optional_idx(20));
 	CHECK(budget.GetConsumedWork() == 0);
 	con.Rollback();
 }
@@ -3169,7 +3173,7 @@ TEST_CASE("CBO scoped outer mark and single joins preserve native bounds and nul
 		CHECK(reference->estimated_rows == 7);
 		CHECK(selected->GetCardinalityForPlan() == (hard_empty ? 0 : estimate));
 		CHECK(selected->bindings == memo.GetOriginalOutputBindings(root));
-		CHECK(selected->columns.size() == 2);
+		CHECK(selected->GetColumns().size() == 2);
 		CHECK(*cost.statistics == *selected);
 		CHECK(*cost.baseline_statistics == *reference);
 		CHECK(cost.OwnsStatistics());
@@ -3188,18 +3192,19 @@ TEST_CASE("CBO scoped outer mark and single joins preserve native bounds and nul
 			for (idx_t i = 0; i < native.columns.size(); i++) {
 				auto metadata = native.relation.columns[i].base_stats;
 				if (metadata) {
-					REQUIRE(snapshot->columns[i].statistics);
-					CHECK(snapshot->columns[i].statistics->CanHaveNull() == metadata->CanHaveNull());
-					CHECK(snapshot->columns[i].statistics->GetType() == metadata->GetType());
+					REQUIRE(snapshot->GetColumns()[i].statistics);
+					CHECK(snapshot->GetColumns()[i].statistics->CanHaveNull() == metadata->CanHaveNull());
+					CHECK(snapshot->GetColumns()[i].statistics->GetType() == metadata->GetType());
 				} else {
-					CHECK((!snapshot->columns[i].statistics || snapshot->columns[i].statistics->CanHaveNull()));
+					CHECK(
+					    (!snapshot->GetColumns()[i].statistics || snapshot->GetColumns()[i].statistics->CanHaveNull()));
 				}
 			}
 		}
 		if (type == JoinType::MARK) {
-			CHECK(selected->columns[1].type == LogicalType::BOOLEAN);
+			CHECK(selected->GetColumns()[1].type == LogicalType::BOOLEAN);
 		} else {
-			CHECK(selected->columns[1].type == LogicalType::INTEGER);
+			CHECK(selected->GetColumns()[1].type == LogicalType::INTEGER);
 		}
 	}
 	CHECK_THROWS_MATCHES(
@@ -3208,8 +3213,8 @@ TEST_CASE("CBO scoped outer mark and single joins preserve native bounds and nul
 	CHECK(current[0]->estimated_rows == (empty_left ? 0 : 3));
 	CHECK(current[1]->estimated_rows == (empty_right ? 0 : 9));
 	CHECK(outer_current->estimated_rows == 100);
-	CHECK(outer_current->columns[0].distinct_count == optional_idx(7));
-	CHECK(outer_baseline->columns[0].distinct_count == optional_idx(20));
+	CHECK(outer_current->GetColumns()[0].distinct_count == optional_idx(7));
+	CHECK(outer_baseline->GetColumns()[0].distinct_count == optional_idx(20));
 	CHECK(budget.GetConsumedWork() == 0);
 	con.Rollback();
 }
@@ -3268,7 +3273,7 @@ TEST_CASE("CBO comparison join sidecars consume native output null extension and
 	CHECK(inherited == (type == JoinType::OUTER ? 0 : (type == JoinType::INNER ? 4 : 2)));
 	auto cached = provider.GetGroupStatisticsSnapshot(root);
 	for (idx_t i = 0; i < view.columns.size(); i++) {
-		CHECK(bool(cached->columns[i].statistics) == bool(view.columns[i].statistics));
+		CHECK(bool(cached->GetColumns()[i].statistics) == bool(view.columns[i].statistics));
 	}
 	CHECK(memo.GetVersion() == version);
 	CHECK(budget.GetConsumedWork() == 0);

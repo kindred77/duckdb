@@ -71,7 +71,7 @@ void CostContext::RefineStatistics(const PlanStatistics &pair, SearchBudget &bud
 		}
 		if (!(view->version == key.statistics) || view->group != key.group ||
 		    !(view->group_version == group_statistics->group_version) || view->bindings != group_statistics->bindings ||
-		    view->columns.size() != group_statistics->columns.size() || !std::isfinite(view->width_bytes) ||
+		    view->GetColumns().size() != group_statistics->GetColumns().size() || !std::isfinite(view->width_bytes) ||
 		    view->width_bytes < 0) {
 			throw InvalidInputException("CBO physical statistics change their request identity or layout");
 		}
@@ -86,9 +86,9 @@ void CostContext::RefineStatistics(const PlanStatistics &pair, SearchBudget &bud
 				throw InvalidInputException("CBO physical statistics change their derivation dependencies");
 			}
 		}
-		for (idx_t i = 0; i < view->columns.size(); i++) {
+		for (idx_t i = 0; i < view->GetColumns().size(); i++) {
 			budget.RecordMandatoryWork();
-			if (!view->columns[i].type.EqualsIncludingCollation(group_statistics->columns[i].type)) {
+			if (!view->GetColumns()[i].type.EqualsIncludingCollation(group_statistics->GetColumns()[i].type)) {
 				throw InvalidInputException("CBO physical statistics change their output type");
 			}
 		}
@@ -510,14 +510,14 @@ struct SearchEngine::State {
 		const auto &bindings = memo.GetOriginalOutputBindings(snapshot->group);
 		const auto &types = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(canonical)).GetOperator().types;
 		auto mapping = memo.GetGroupSlotMapping(snapshot->group, canonical, [&]() { budget.RecordMandatoryWork(); });
-		if (snapshot->bindings != bindings || snapshot->columns.size() != bindings.size() ||
+		if (snapshot->bindings != bindings || snapshot->GetColumns().size() != bindings.size() ||
 		    !std::isfinite(snapshot->width_bytes) || snapshot->width_bytes < 0 ||
 		    (snapshot->rows.IsValid() && snapshot->rows.GetIndex() != snapshot->estimated_rows)) {
 			throw InvalidInputException("CBO statistics snapshot has an invalid output layout or estimate");
 		}
 		for (idx_t i = 0; i < mapping.size(); i++) {
 			budget.RecordMandatoryWork();
-			auto &column = snapshot->columns[i];
+			auto &column = snapshot->GetColumns()[i];
 			if (!column.type.EqualsIncludingCollation(types[mapping[i]]) ||
 			    (column.statistics && !column.statistics->GetType().EqualsIncludingCollation(column.type))) {
 				throw InvalidInputException("CBO statistics snapshot changes its native column type");
@@ -611,8 +611,9 @@ struct SearchEngine::State {
 					}
 					for (idx_t i = 0; i < input.selected->bindings.size(); i++) {
 						budget.RecordMandatoryWork();
-						matched = matched || (input.selected->bindings[i] == column.binding &&
-						                      input.selected->columns[i].type.EqualsIncludingCollation(column.type));
+						matched =
+						    matched || (input.selected->bindings[i] == column.binding &&
+						                input.selected->GetColumns()[i].type.EqualsIncludingCollation(column.type));
 					}
 				}
 				if (!available || !matched) {
