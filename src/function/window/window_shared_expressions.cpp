@@ -1,5 +1,7 @@
 #include "duckdb/function/window/window_shared_expressions.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/window/window_boundaries_state.hpp"
+#include "duckdb/planner/expression/bound_window_expression.hpp"
 
 namespace duckdb {
 
@@ -21,6 +23,24 @@ column_t WindowSharedExpressions::RegisterExpr(const unique_ptr<Expression> &exp
 	shared.columns[*pexpr].emplace_back(result);
 
 	return result;
+}
+
+vector<column_t> WindowSharedExpressions::RegisterArguments(const vector<unique_ptr<Expression>> &arguments,
+                                                            Shared &shared) {
+	vector<column_t> slots;
+	slots.reserve(arguments.size());
+	for (const auto &argument : arguments) {
+		slots.push_back(RegisterExpr(argument, shared));
+	}
+	return slots;
+}
+
+WindowSharedExpressions::FrameSlots WindowSharedExpressions::RegisterFrame(const BoundWindowExpression &window) {
+	auto range = DConstants::INVALID_INDEX;
+	if (WindowBoundariesState::HasPrecedingRange(window) || WindowBoundariesState::HasFollowingRange(window)) {
+		range = RegisterCollection(window.OrderBy()[0].expression, false);
+	}
+	return {range, RegisterEvaluate(window.StartExpr()), RegisterEvaluate(window.EndExpr())};
 }
 
 vector<optional_ptr<const Expression>> WindowSharedExpressions::GetSortedExpressions(Shared &shared) {

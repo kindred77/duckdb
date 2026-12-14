@@ -52,36 +52,93 @@ static BoundWindowExpression &SimplifyWindowedAggregate(BoundWindowExpression &w
 	return wexpr;
 }
 
-WindowAggregateExecutor::WindowAggregateExecutor(BoundWindowExpression &wexpr, ClientContext &client,
-                                                 WindowSharedExpressions &shared)
-    : WindowExecutor(SimplifyWindowedAggregate(wexpr, client), shared),
-      mode(Settings::Get<DebugWindowModeSetting>(client)) {
+enum class WindowAggregateStrategy { NAIVE, DISTINCT, CONSTANT, CUSTOM, SEGMENT_TREE };
+
+static optional<WindowAggregateStrategy>
+SelectWindowAggregateStrategy(const BoundWindowExpression &wexpr, ClientContext &client, WindowAggregationMode mode) {
 	// Force naive for SEPARATE mode or for (currently!) unsupported functionality
 	if (!Settings::Get<EnableOptimizerSetting>(client) || mode == WindowAggregationMode::SEPARATE) {
 		if (!WindowNaiveAggregator::CanAggregate(wexpr)) {
-			throw InvalidInputException("Cannot use non-aggregate window function with naive window executor!");
+			return nullopt;
 		}
-		aggregator = make_uniq<WindowNaiveAggregator>(*this, shared, client);
+		return WindowAggregateStrategy::NAIVE;
 	} else if (WindowDistinctAggregator::CanAggregate(wexpr)) {
 		// build a merge sort tree
 		// see https://dl.acm.org/doi/pdf/10.1145/3514221.3526184
-		aggregator = make_uniq<WindowDistinctAggregator>(wexpr, shared, client);
+		return WindowAggregateStrategy::DISTINCT;
 	} else if (WindowConstantAggregator::CanAggregate(wexpr)) {
-		aggregator = make_uniq<WindowConstantAggregator>(wexpr, shared, client);
+		return WindowAggregateStrategy::CONSTANT;
 	} else if (WindowCustomAggregator::CanAggregate(wexpr, mode)) {
-		aggregator = make_uniq<WindowCustomAggregator>(wexpr, shared);
+		return WindowAggregateStrategy::CUSTOM;
 	} else if (WindowSegmentTree::CanAggregate(wexpr)) {
 		// build a segment tree for frame-adhering aggregates
 		// see http://www.vldb.org/pvldb/vol8/p1058-leis.pdf
-		aggregator = make_uniq<WindowSegmentTree>(wexpr, shared);
+		return WindowAggregateStrategy::SEGMENT_TREE;
 	} else if (WindowNaiveAggregator::CanAggregate(wexpr)) {
 		// No accelerator can handle this combination, so fall back to naïve.
-		aggregator = make_uniq<WindowNaiveAggregator>(*this, shared, client);
+		return WindowAggregateStrategy::NAIVE;
 	} else {
 		// This shouldn't happen, if we get here, the binder messed up
 		// Non-aggregate window functions that can't be handled by the WindowCustomAggregator due to e.g. a ORDER BY
 		// clause should have been caught in the binder.
+		return nullopt;
+	}
+}
+
+bool WindowAggregateExecutor::DescribeArgumentSharing(const BoundWindowExpression &expression, ClientContext &client,
+                                                      WindowSharedExpressions &shared) {
+	auto copy = expression.Distinct() || !expression.ArgOrders().empty() ? expression.Copy() : nullptr;
+	const auto &normalized = copy ? SimplifyWindowedAggregate(copy->Cast<BoundWindowExpression>(), client) : expression;
+	const auto strategy =
+	    SelectWindowAggregateStrategy(normalized, client, Settings::Get<DebugWindowModeSetting>(client));
+	if (!strategy) {
+		return false;
+	}
+	if (*strategy == WindowAggregateStrategy::CONSTANT &&
+	    (!normalized.ArgOrders().empty() ||
+	     (!normalized.OrderBy().empty() &&
+	      normalized.AggregateFunction()->GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT))) {
+		// The constant executor binds explicit or implicit argument orders before registering its sink expressions.
+		return false;
+	}
+	auto &slots = *strategy == WindowAggregateStrategy::CONSTANT ? shared.sink_shared : shared.coll_shared;
+	WindowSharedExpressions::RegisterArguments(expression.GetChildren(), slots);
+	if (*strategy == WindowAggregateStrategy::NAIVE && !normalized.ArgOrders().empty()) {
+		// Simplification either retains or removes the complete argument order list.
+		for (const auto &order : expression.ArgOrders()) {
+			shared.RegisterCollection(order.expression, false);
+		}
+	}
+	return true;
+}
+
+WindowAggregateExecutor::WindowAggregateExecutor(BoundWindowExpression &wexpr, ClientContext &client,
+                                                 WindowSharedExpressions &shared)
+    : WindowExecutor(SimplifyWindowedAggregate(wexpr, client), shared),
+      mode(Settings::Get<DebugWindowModeSetting>(client)) {
+	const auto strategy = SelectWindowAggregateStrategy(wexpr, client, mode);
+	if (!strategy) {
+		if (!Settings::Get<EnableOptimizerSetting>(client) || mode == WindowAggregationMode::SEPARATE) {
+			throw InvalidInputException("Cannot use non-aggregate window function with naive window executor!");
+		}
 		throw InternalException("Could not create a window aggregator with the given parameters!");
+	}
+	switch (*strategy) {
+	case WindowAggregateStrategy::NAIVE:
+		aggregator = make_uniq<WindowNaiveAggregator>(*this, shared, client);
+		break;
+	case WindowAggregateStrategy::DISTINCT:
+		aggregator = make_uniq<WindowDistinctAggregator>(wexpr, shared, client);
+		break;
+	case WindowAggregateStrategy::CONSTANT:
+		aggregator = make_uniq<WindowConstantAggregator>(wexpr, shared, client);
+		break;
+	case WindowAggregateStrategy::CUSTOM:
+		aggregator = make_uniq<WindowCustomAggregator>(wexpr, shared);
+		break;
+	case WindowAggregateStrategy::SEGMENT_TREE:
+		aggregator = make_uniq<WindowSegmentTree>(wexpr, shared);
+		break;
 	}
 
 	// Compute the FILTER with the other eval columns.
