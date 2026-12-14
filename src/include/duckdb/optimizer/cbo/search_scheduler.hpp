@@ -155,7 +155,10 @@ public:
 	SearchScheduler(SearchScheduler &&) = delete;
 	SearchScheduler &operator=(SearchScheduler &&) = delete;
 	//! Own the action until completion; retain only its identity for subsequent waiters.
-	SearchTaskId ScheduleJob(SearchTaskKey key, unique_ptr<SearchJob> job);
+	SearchTaskId ScheduleJob(SearchTaskKey key, unique_ptr<SearchJob> job,
+	                         optional<SearchTaskKey> pending_key = nullopt);
+	//! Stop sharing a pending job when its original dependencies change.
+	void ReleasePendingJob(SearchTaskId task);
 	//! False means dependency validation exhausted the budget without registering the edge.
 	bool AddDependency(SearchTaskId parent, SearchTaskId dependency);
 	SchedulerResult ExecuteTasks();
@@ -180,6 +183,7 @@ private:
 	bool running = false;
 	vector<unique_ptr<Task>> tasks;
 	unordered_map<SearchTaskKey, SearchTaskId, SearchTaskKeyHash> task_index;
+	unordered_map<SearchTaskKey, SearchTaskId, SearchTaskKeyHash> pending_job_index;
 	deque<SearchTaskId> ready;
 };
 

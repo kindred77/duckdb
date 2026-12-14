@@ -26,6 +26,7 @@ struct MemoSearch::State {
 	unordered_map<idx_t, set<idx_t>> statistics_rules;
 	map<Version, idx_t> revisions;
 	idx_t next_revision = 0;
+	idx_t exploration_scope = 0;
 	optional<idx_t> stage;
 	optional<idx_t> provider_version;
 	Version observed_memo_version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
@@ -362,8 +363,9 @@ struct MemoSearch::State {
 
 	class GroupExplorationJob final : public SearchJob {
 	public:
-		GroupExplorationJob(State &search, SearchScheduler &scheduler, GroupId group)
-		    : search(search), scheduler(scheduler), target(search.memo, group) {
+		GroupExplorationJob(State &search, SearchScheduler &scheduler, GroupId group,
+		                    GroupPropertyVersion queued_properties)
+		    : search(search), scheduler(scheduler), target(search.memo, group), queued_properties(queued_properties) {
 		}
 		SearchJobResult Execute() override {
 			search.ValidateScope();
@@ -377,12 +379,15 @@ struct MemoSearch::State {
 			}
 			const auto current_version = search.CurrentVersion();
 			if (version != current_version) {
+				const auto properties = search.memo.GetLogicalPropertiesVersion(group);
+				if (!(queued_properties == properties)) {
+					scheduler.ReleasePendingJob(GetTaskId());
+				}
 				if (expressions_scheduled && next_expression == late_expressions.size() && member_properties &&
-				    *member_properties == search.memo.GetLogicalPropertiesVersion(group) &&
-				    search.CompleteGroup(group, members, true)) {
+				    *member_properties == properties && search.CompleteGroup(group, members, true)) {
 					return SearchJobResult::COMPLETED;
 				}
-				const bool resume_late_bindings = CanResumeLateBindings(group);
+				const bool resume_late_bindings = CanResumeLateBindings(properties);
 				if (search.budget.IsExhausted()) {
 					return SearchJobResult::YIELD;
 				}
@@ -471,10 +476,9 @@ struct MemoSearch::State {
 		}
 
 	private:
-		bool CanResumeLateBindings(GroupId group) {
-			if (!children_scheduled || next_expression == late_expressions.size() || !member_properties ||
-			    !(*member_properties == search.memo.GetLogicalPropertiesVersion(group)) ||
-			    search.budget.HasLocalLimit()) {
+		bool CanResumeLateBindings(GroupPropertyVersion properties) {
+			if (!expressions_scheduled || next_expression == late_expressions.size() || !member_properties ||
+			    !(*member_properties == properties) || search.budget.HasLocalLimit()) {
 				return false;
 			}
 			auto pending = next_expression;
@@ -484,7 +488,7 @@ struct MemoSearch::State {
 				}
 				if (pending < late_expressions.size() && expression == late_expressions[pending]) {
 					// The group's version covers membership, including expressions owned by merged groups.
-					if (!search.HasExploredChildren(expression)) {
+					if (children_scheduled && !search.HasExploredChildren(expression)) {
 						return false;
 					}
 					pending++;
@@ -498,6 +502,7 @@ struct MemoSearch::State {
 		State &search;
 		SearchScheduler &scheduler;
 		GroupJobTarget target;
+		const GroupPropertyVersion queued_properties;
 		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 		bool expressions_scheduled = false;
 		bool children_scheduled = false;
@@ -740,8 +745,15 @@ struct MemoSearch::State {
 
 	SearchTaskId ExploreGroup(SearchScheduler &scheduler, GroupId group) {
 		group = memo.ResolveGroup(group);
+		const auto properties = memo.GetLogicalPropertiesVersion(group);
+		optional<SearchTaskKey> pending_key;
+		if (!budget.HasLocalLimit()) {
+			// A pending job can be shared while its reachable group dependencies remain unchanged.
+			pending_key = SearchTaskKey {SearchTaskType::EXPLORE_GROUP, properties.group_identity, exploration_scope,
+			                             properties.revision};
+		}
 		return scheduler.ScheduleJob({SearchTaskType::EXPLORE_GROUP, group.index, 0, Revision()},
-		                             make_uniq<GroupExplorationJob>(*this, scheduler, group));
+		                             make_uniq<GroupExplorationJob>(*this, scheduler, group, properties), pending_key);
 	}
 	SearchTaskId ImplementGroup(SearchScheduler &scheduler, GroupId group) {
 		if (!implementations) {
@@ -833,6 +845,7 @@ void MemoSearch::CompleteOptimization(GroupId group) {
 }
 void MemoSearch::Clear() noexcept {
 	state->lifecycle.Clear();
+	state->exploration_scope = state->next_revision;
 	state->revisions.clear();
 	state->matching_rules.clear();
 	state->drained_initial_expressions.clear();
