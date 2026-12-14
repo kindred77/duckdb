@@ -6483,10 +6483,10 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		std::weak_ptr<NativeResources> native;
 	};
 	const auto capacity_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_CAPACITY_STEP");
-	REQUIRE((capacity_mode.empty() || capacity_mode == "1"));
+	REQUIRE((capacity_mode.empty() || capacity_mode == "1" || capacity_mode == "large"));
 	const bool capacity_step = !capacity_mode.empty();
 	constexpr idx_t group_rows = 524288, batch_rows = 8192;
-	const idx_t rows = (capacity_step ? 4 : 1) * group_rows + batch_rows;
+	const idx_t rows = (capacity_mode == "large" ? 16 : capacity_step ? 4 : 1) * group_rows + batch_rows;
 	const auto tuning_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_BASELINE");
 	REQUIRE((tuning_mode.empty() || tuning_mode == "1" || tuning_mode == "default"));
 	const bool tuning = !tuning_mode.empty();

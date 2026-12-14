@@ -306,5 +306,41 @@
     "skipped": 0,
     "frozen_unchanged": true,
     "artifact_manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\capacity_merged_modules_20261214a\\manifest.json"
+  },
+  "second_step": {
+    "status": "passed_representative_capacity_not_product_capacity_limit",
+    "build": "capacity_large_build_01",
+    "small_gate": "capacity_large_narrow_green_01",
+    "run": "capacity_large_default_01",
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\capacity_large_20261214a",
+    "summary_sha256": "256311585213f050af2d6e6900c190af858087ba1d5e8bf2a02075c4d4722c7d",
+    "rows": 8396800,
+    "row_groups": 17,
+    "files": 9,
+    "file_bytes": 108757889,
+    "normal_medians_ms": {
+      "0": {
+        "rocks_sql": 606.1715,
+        "native_sql": 14.281,
+        "preloaded_compute": 19.771
+      },
+      "1": {
+        "rocks_sql": 806.7265,
+        "native_sql": 196.878,
+        "preloaded_compute": 49.037000000000006
+      }
+    },
+    "working_set_peak": 5330604032,
+    "private_peak": 5661835264,
+    "frozen": true,
+    "memory_cap_hit": false,
+    "source_rows_each": 8396800,
+    "production_sources_changed": false,
+    "old_first_step_remeasured_same_binary": false,
+    "remaining": [
+      "multi-tablet SQL fixture then performance",
+      "larger/high entropy/beyond RAM",
+      "default mixed DML/maintenance and long stability"
+    ]
   }
 }
