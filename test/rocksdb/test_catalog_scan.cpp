@@ -7796,15 +7796,34 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 }
 
 TEST_CASE("SQL scans native catalog tablets across persistence and old snapshots", "[rocks_sql_multitablet]") {
+	const auto tuning = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_MULTITABLET");
+	REQUIRE((tuning.empty() || tuning == "smoke" || tuning == "default"));
+	const idx_t extra_rows = tuning.empty() ? 0 : tuning == "smoke" ? 128 : 524288 + 8192 - 2;
+	const idx_t total_rows = 4 + 2 * extra_rows;
 	DBConfig config;
 	config.SetOptionByName("allow_unsigned_extensions", true);
-	DuckDB db(nullptr, &config);
+	const auto native_path = tuning.empty() ? string() : TestCreatePath("multitablet-native.duckdb");
+	DuckDB db(tuning.empty() ? nullptr : native_path.c_str(), &config);
 	Connection writer(db);
 	auto old_reader = make_uniq<Connection>(db);
 	Execute(writer,
 	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	if (!tuning.empty()) {
+		auto extension = CreateRocksStorageExtension();
+		extension->attach = [](optional_ptr<StorageExtensionInfo>, ClientContext &context, AttachedDatabase &attached,
+		                       const string &, AttachInfo &attach, AttachOptions &) -> unique_ptr<Catalog> {
+			rocks_storage::StorageOptions options;
+			options.base.compress_pages = true;
+			auto domain = make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*context.db),
+			                                             BufferManager::GetBufferManager(*context.db), attach.path, 1,
+			                                             options, NativeDeltaOptions {});
+			return make_uniq<RocksCatalog>(attached, std::move(domain), attach.path);
+		};
+		StorageExtension::Register(DBConfig::GetConfig(*db.instance), "rocks_multitablet_test", extension);
+	}
 	const auto root = TestCreatePath("sql-multitablet");
-	const auto attach = "ATTACH " + SQLString::ToString(root) + " AS multi (TYPE rocksdb)";
+	const auto attach = "ATTACH " + SQLString::ToString(root) + " AS multi (TYPE " +
+	                    string(tuning.empty() ? "rocksdb" : "rocks_multitablet_test") + ")";
 	Execute(writer, attach);
 	Execute(writer, "CREATE TABLE multi.main.t(id BIGINT PRIMARY KEY,value VARCHAR)");
 	Execute(writer, "CREATE TABLE oracle(id BIGINT PRIMARY KEY,value VARCHAR)");
@@ -7879,6 +7898,29 @@ TEST_CASE("SQL scans native catalog tablets across persistence and old snapshots
 	for (TabletId tablet : {TabletId(1), TabletId(2)}) {
 		REQUIRE(domain->CaptureSnapshot()->RowGroups(table, tablet) == vector<RowGroupId> {1});
 	}
+	if (!tuning.empty()) {
+		for (TabletId tablet : {TabletId(1), TabletId(2)}) {
+			for (idx_t offset = 0; offset < extra_rows; offset += 8192) {
+				const auto first = 1000 + (tablet - 1) * extra_rows + offset;
+				const auto count = MinValue<idx_t>(8192, extra_rows - offset);
+				const auto select = "SELECT i,CASE WHEN i%19=0 THEN NULL ELSE rpad(i::VARCHAR,64,'x') END FROM range(" +
+				                    std::to_string(first) + "," + std::to_string(first + count) + ") r(i)";
+				auto input = RunQuery(writer, select);
+				auto insert = domain->Begin();
+				insert->BeginStatement();
+				while (auto chunk = input->Fetch()) {
+					insert->Stage(table, tablet, MutationKind::INSERT, *chunk, test_support::BOTH);
+				}
+				insert->FinishStatement();
+				REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+				Execute(writer, "INSERT INTO oracle " + select);
+			}
+		}
+		Execute(writer, "CHECKPOINT");
+		for (TabletId tablet : {TabletId(1), TabletId(2)}) {
+			REQUIRE(domain->CaptureSnapshot()->RowGroups(table, tablet).size() == (tuning == "default" ? 2 : 1));
+		}
+	}
 	verify(writer);
 	old_reader->BeginTransaction();
 	verify(*old_reader);
@@ -7888,6 +7930,135 @@ TEST_CASE("SQL scans native catalog tablets across persistence and old snapshots
 	REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes() == 0);
 	verify(writer);
 	verify(*old_reader);
+	const auto proof_path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
+	unique_ptr<FileHandle> timing, profiling, plans, geometry, configuration;
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto append = [&](FileHandle &file, string text) {
+		fs.Write(file, text.data(), text.size(), file.GetFileSize());
+	};
+	if (!tuning.empty()) {
+		REQUIRE_FALSE(proof_path.empty());
+		auto open = [&](const string &suffix, const string &header) {
+			auto file =
+			    fs.OpenFile(proof_path + suffix, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+			append(*file, header);
+			return file;
+		};
+		timing = open(".multitablet.timing.csv", "phase,path,query,sample,duration_ns,result_rows\n");
+		profiling = open(".multitablet.profile.csv", "phase,path,query,node,operator_type,metric,value\n");
+		plans = open(".multitablet.plans.txt", "");
+		geometry = open(".multitablet.geometry.csv", "tablet,row_group,object_id,file_bytes\n");
+		configuration = open(".multitablet.config.csv", "setting,value\n");
+		for (const auto &setting : {"threads", "async_threads", "debug_enable_cbo", "memory_limit"}) {
+			auto value = RunQuery(writer, "SELECT current_setting('" + string(setting) + "')");
+			append(*configuration, string(setting) + "," + value->Collection().GetValue(0, 0).ToString() + "\n");
+		}
+		append(*configuration, "rows," + std::to_string(total_rows) + "\nbase_worker_enabled,0\nbase_compress,1\n");
+		auto view = domain->CaptureSnapshot();
+		std::map<ObjectId, TabletId> owners;
+		for (TabletId tablet : {TabletId(1), TabletId(2)}) {
+			for (auto group : view->RowGroups(table, tablet)) {
+				const auto files = view->BaseFiles(table, tablet, group);
+				REQUIRE(files.size() == 1);
+				const auto &file = files.front();
+				const auto found = owners.emplace(file.object_id, tablet);
+				REQUIRE(found.first->second == tablet);
+				auto physical = fs.OpenFile(fs.JoinPath(root, file.relative_locator), FileFlags::FILE_FLAGS_READ);
+				REQUIRE(physical->GetFileSize() == int64_t(file.file_size));
+				append(*geometry, std::to_string(tablet) + "," + std::to_string(group) + "," +
+				                      std::to_string(file.object_id) + "," + std::to_string(file.file_size) + "\n");
+			}
+		}
+		REQUIRE(owners.size() == 2);
+	}
+	auto measure = [&](const string &phase, idx_t expected_rows) {
+		if (tuning.empty()) {
+			return;
+		}
+		const vector<string> queries {
+		    "SELECT count(*),sum(id),sum(length(value)) FROM SOURCE",
+		    "SELECT count(*),sum(id),sum(length(value)) FROM SOURCE WHERE value>='100' AND value<'200'",
+		    "SELECT count(*),sum(id),sum(length(value)) FROM SOURCE WHERE value IS NULL OR (value LIKE '3%' AND "
+		    "length(value)>8)",
+		    "SELECT coalesce(substr(value,1,1),'NULL') k,count(*),sum(id) FROM SOURCE GROUP BY k ORDER BY k"};
+		auto verify_result = [&](auto &actual, auto &expected) {
+			REQUIRE(actual.ColumnCount() == expected.ColumnCount());
+			for (idx_t column = 0; column < actual.ColumnCount(); ++column) {
+				REQUIRE(actual.GetTypes()[column].EqualsIncludingCollation(expected.GetTypes()[column]));
+			}
+			string error;
+			REQUIRE(ColumnDataCollection::ResultEquals(actual.Collection(), expected.Collection(), error, true));
+		};
+		for (idx_t query = 0; query < queries.size(); ++query) {
+			vector<string> sql;
+			for (const string &target : {string("multi.main.t"), string("oracle")}) {
+				auto text = queries[query];
+				text.replace(text.find("SOURCE"), 6, target);
+				sql.push_back(std::move(text));
+			}
+			auto expected = RunQuery(writer, sql[1]);
+			for (const auto &text : sql) {
+				auto warm = RunQuery(writer, text);
+				verify_result(*warm, *expected);
+			}
+			idx_t samples[2] {0, 0};
+			for (const idx_t path : {0, 1, 1, 0, 1, 0, 0, 1}) {
+				const auto begin = std::chrono::steady_clock::now();
+				auto result = RunQuery(writer, sql[path]);
+				const auto ns =
+				    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - begin)
+				        .count();
+				verify_result(*result, *expected);
+				append(*timing, phase + "," + (path ? "native" : "rocks") + "," + std::to_string(query) + "," +
+				                    std::to_string(samples[path]++) + "," + std::to_string(ns) + "," +
+				                    std::to_string(result->RowCount()) + "\n");
+			}
+			for (idx_t path = 0; path < 2; ++path) {
+				Execute(writer, "SET enable_profiling='no_output'");
+				auto result = RunQuery(writer, sql[path]);
+				verify_result(*result, *expected);
+				idx_t node_id = 0, source_count = 0, source_rows = 0;
+				for (const auto &node : QueryProfiler::Get(*writer.context).GetTreeMap()) {
+					const auto &metrics = node.second.get().GetOperatorMetrics();
+					const auto prefix = phase + "," + (path ? "native" : "rocks") + "," + std::to_string(query) + "," +
+					                    std::to_string(node_id++) + "," +
+					                    std::to_string(uint32_t(metrics.operator_type)) + ",";
+					append(*profiling,
+					       prefix + "operator_time_ns," + std::to_string(uint64_t(metrics.time * 1000000000)) + "\n");
+					append(*profiling, prefix + "operator_rows," + std::to_string(metrics.elements_returned) + "\n");
+					append(*profiling, prefix + "operator_rows_scanned," + std::to_string(metrics.rows_scanned) + "\n");
+					if (metrics.operator_type == PhysicalOperatorType::TABLE_SCAN) {
+						++source_count;
+						source_rows += metrics.elements_returned;
+					}
+					for (const auto &entry : metrics.GetExtraInfo()) {
+						if (entry.first.find("rocks_scan.total.") == 0 ||
+						    entry.first == "table_scan.profile.producing_threads" ||
+						    entry.first == "table_scan.profile.peak_calls") {
+							append(*profiling, prefix + entry.first + "," + entry.second + "\n");
+						}
+					}
+				}
+				REQUIRE(source_count == 1);
+				if (query == 0 || query == 3) {
+					REQUIRE(source_rows == expected_rows);
+				} else {
+					REQUIRE(source_rows <= expected_rows);
+				}
+				Execute(writer, "PRAGMA disable_profiling");
+				auto explain = RunQuery(writer, "EXPLAIN " + sql[path]);
+				string text = phase + ",query=" + std::to_string(query) + ",path=" + std::to_string(path) + "\n";
+				for (idx_t row = 0; row < explain->RowCount(); ++row) {
+					text += explain->Collection().GetValue(1, row).ToString() + "\n";
+				}
+				append(*plans, text);
+			}
+		}
+		timing->Sync();
+		profiling->Sync();
+		plans->Sync();
+	};
+	measure("clean", total_rows);
 	{
 		auto rejected = writer.Query("UPDATE multi.main.t SET id=CASE WHEN id=3 THEN NULL ELSE id+100 END "
 		                             "WHERE id IN (1,3)");
@@ -7918,6 +8089,7 @@ TEST_CASE("SQL scans native catalog tablets across persistence and old snapshots
 	Execute(writer, "COMMIT");
 	verify(writer);
 	verify(*old_reader);
+	measure("changed", total_rows - 2);
 	old_reader->Rollback();
 	old_reader.reset();
 	verify(writer);
