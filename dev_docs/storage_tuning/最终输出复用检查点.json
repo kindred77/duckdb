@@ -723,5 +723,14 @@
     "default background lifecycle frontend remains threads1 async0",
     "concurrent mode is clean read-only; not mixed default frontend writes/maintenance",
     "larger capacity, distributed and remaining P0/P1/P2 gates remain active"
-  ]
+  ],
+  "integration": {
+    "head": "8e09df3082b38c549e682d89b922ee943dba7daa",
+    "build": "storage_tuning_read_output_merge_build_20261214a",
+    "run": "read_output_merge_green_01",
+    "passed": 14,
+    "skipped": 0,
+    "frozen_unchanged": true,
+    "artifact_manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\read_output_merged_modules_20261214a\\manifest.json"
+  }
 }
