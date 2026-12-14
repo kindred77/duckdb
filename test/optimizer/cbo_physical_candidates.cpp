@@ -33,6 +33,7 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
+#include "duckdb/planner/logical_plan_verifier.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/main/query_profiler.hpp"
@@ -3728,6 +3729,24 @@ TEST_CASE("Native SAMPLE candidates freeze all methods and execute the actual se
 									pending.push_back(child);
 							}
 							REQUIRE(samples == 1);
+							auto direct = NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider,
+							                                                       budget, *planner.binder);
+							idx_t selected_samples = 0;
+							vector<duckdb::reference<const NativeSelectedPhysicalNode>> selected_nodes {*direct};
+							while (!selected_nodes.empty()) {
+								const auto &node = selected_nodes.back().get();
+								selected_nodes.pop_back();
+								if (node.implementation == NativePhysicalImplementation::SAMPLE) {
+									selected_samples++;
+									const auto &program = std::get<shared_ptr<const NativeSampleRecipe>>(node.program);
+									REQUIRE(program);
+									CHECK(program->Copy().options->seed.IsValid() == seeded);
+								}
+								for (const auto &child : node.children) {
+									selected_nodes.emplace_back(*child);
+								}
+							}
+							CHECK(selected_samples == 1);
 							auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget,
 							                                             *planner.binder);
 							if (!seeded)
@@ -7875,6 +7894,17 @@ TEST_CASE("CBO table-in-out selected input statistics and pruning use the actual
 			REQUIRE(model.Estimate(cost->input, resources, {child.cost}).rejection == CostRejection::UNKNOWN_MEMORY);
 			auto fixed = NativePlanSelection::Extract(memo, root, *cost, provider, budget, *planner.binder);
 			REQUIRE(fixed.logical->types == vector<LogicalType> {LogicalType::INTEGER});
+			auto direct =
+			    NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *planner.binder);
+			CHECK(direct->implementation == NativePhysicalImplementation::TABLE_IN_OUT);
+			const auto &program = std::get<shared_ptr<const NativeTableInOutInputPlan>>(direct->program);
+			CHECK(program == provider.GetRecipe(cost->implementation).table_in_out_program);
+			REQUIRE(direct->children.size() == 1);
+			CHECK(direct->children[0]->source_cost_context == child.id.index);
+			auto logical =
+			    NativePlanSelection::ConsumeLogicalTree(std::move(direct), [&]() { budget.RecordMandatoryWork(); });
+			CHECK_FALSE(LogicalPlanVerifier::VerifyResolvedBindings(*logical).HasError());
+			CHECK(logical->types == fixed.logical->types);
 			auto capabilities = provider.GetSourceCapabilities(*cost, budget);
 			auto physical_selection =
 			    NativePlanSelection::Extract(memo, root, *cost, provider, budget, *planner.binder);
@@ -8021,6 +8051,25 @@ TEST_CASE("CBO limited distinct prices selected complete input and validates its
 	CHECK(price.total == Approx(limited->cost.total));
 	resources.require_known_memory = true;
 	CHECK(model.Estimate(limited->input, resources, {child.cost}).rejection == CostRejection::UNKNOWN_MEMORY);
+	auto direct =
+	    NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget, *planner.binder);
+	CHECK(direct->implementation == NativePhysicalImplementation::STREAMING_LIMIT);
+	vector<reference<const NativeSelectedPhysicalNode>> nodes {*direct};
+	idx_t distinct_nodes = 0;
+	while (!nodes.empty()) {
+		const auto &node = nodes.back().get();
+		nodes.pop_back();
+		if (node.implementation == NativePhysicalImplementation::LIMITED_DISTINCT) {
+			distinct_nodes++;
+			CHECK(node.source_cost_context == limited->id.index);
+			CHECK(std::get<shared_ptr<const NativeLimitedDistinctPlan>>(node.program) ==
+			      provider.GetRecipe(limited->implementation).limited_distinct_program);
+		}
+		for (const auto &child_node : node.children) {
+			nodes.emplace_back(*child_node);
+		}
+	}
+	CHECK(distinct_nodes == 1);
 	auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
 	artifact.logical->Cast<LogicalLimit>().limit_val = BoundLimitNode::ConstantValue(100001);
 	REQUIRE_THROWS_MATCHES(NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes),
