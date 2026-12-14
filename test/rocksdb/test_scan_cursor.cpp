@@ -1849,3 +1849,78 @@ TEST_CASE("Native scheduled prepared pages share snapshot budget and retain comp
 		REQUIRE(scope->workspaceMemoryBytes() == 0);
 	}
 }
+
+TEST_CASE("Complete read outputs retain strings after subsequent batches and keep hidden targets private",
+          "[rocks_read_output_owner]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &allocator = manager.GetBufferAllocator();
+	auto domain = make_uniq<StorageDomain>(FileSystem::GetFileSystem(*db.instance), manager,
+	                                       TestCreatePath("read-output-owner"), 1);
+	auto insert = domain->Begin();
+	insert->BeginStatement();
+	const auto table =
+	    insert->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::VARCHAR, true}}, 1, {1}});
+	const string first_value(4100, 'a'), last_value(4200, 'z');
+	DataChunk input;
+	input.Initialize(allocator, {LogicalType::BIGINT, LogicalType::VARCHAR}, 4);
+	{
+		auto keys = FlatVector::Writer<int64_t>(input.data[0], 4);
+		for (int64_t key = 1; key <= 4; ++key) {
+			keys.WriteValue(key);
+		}
+		auto values = FlatVector::Writer<string_t>(input.data[1], 4);
+		values.WriteValue(string_t(first_value));
+		values.WriteNull();
+		values.WriteValue(string_t("", 0));
+		values.WriteValue(string_t(last_value));
+	}
+	insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	insert.reset();
+	input.Destroy();
+	FlushBase(*domain, table);
+	auto view = domain->CaptureSnapshot();
+	ScanReadPlan plan;
+	plan.output_columns = {2};
+	plan.batch_rows = 2;
+	plan.collect_metrics = true;
+	auto cursor = view->OpenColumnScan(table, 1, plan);
+	auto first = cursor->Next();
+	REQUIRE(first);
+	REQUIRE(first->data.size() == 2);
+	REQUIRE(first->data.GetValue(0, 0).GetValue<string>() == first_value);
+	REQUIRE(first->data.GetValue(0, 1).IsNull());
+	DataChunk retained;
+	retained.InitializeEmpty(first->data.GetTypes());
+	retained.Reference(first->data);
+	first.reset();
+	auto next = cursor->Next();
+	REQUIRE(next);
+	REQUIRE(next->data.GetValue(0, 0).GetValue<string>().empty());
+	REQUIRE(next->data.GetValue(0, 1).GetValue<string>() == last_value);
+	next.reset();
+	REQUIRE_FALSE(cursor->Next());
+	const auto copied = cursor->metrics()->output_cells_copied;
+	cursor.reset();
+	auto targets = view->OpenColumnScan(table, 1, plan, {}, true);
+	idx_t count = 0;
+	while (auto batch = targets->Next()) {
+		REQUIRE(batch->data.ColumnCount() == 1);
+		REQUIRE(batch->data.data[0].GetType() == LogicalType::VARCHAR);
+		REQUIRE(batch->targets.size() == batch->data.size());
+		for (const auto &target : batch->targets) {
+			REQUIRE(DecodeBigIntPrimaryKey(target.identity.encoded_primary_key) == int64_t(++count));
+		}
+	}
+	REQUIRE(count == 4);
+	REQUIRE(targets->metrics()->output_cells_copied == 4);
+	targets.reset();
+	view.reset();
+	domain.reset();
+	REQUIRE(retained.GetValue(0, 0).GetValue<string>() == first_value);
+	REQUIRE(retained.GetValue(0, 1).IsNull());
+	REQUIRE(copied == 0);
+	retained.Destroy();
+}

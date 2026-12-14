@@ -1676,7 +1676,7 @@ TEST_CASE("Rocks SQL profiling reports original cumulative source work after EOF
 			}
 			REQUIRE(phase_total > 0);
 			REQUIRE(phase_total <= RocksCounter(info, "rocks_scan.total.read_data_ns"));
-			REQUIRE(RocksCounter(info, "rocks_scan.total.output_cells_copied") == 12000);
+			REQUIRE(RocksCounter(info, "rocks_scan.total.output_cells_copied") == 0);
 			REQUIRE(RocksCounter(info, "rocks_scan.total.read_manifest_ns") <=
 			        RocksCounter(info, "rocks_scan.total.read_prepare_ns"));
 			REQUIRE(RocksCounter(info, "rocks_scan.total.read_base_bind_ns") +
