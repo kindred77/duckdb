@@ -1086,7 +1086,7 @@ struct NativePhysicalCandidateProvider::State {
 		}
 
 		const NativeColumnStatistics &GetColumn(idx_t slot) const {
-			return selected ? selected->columns[mapping->GetTarget(slot)] : representative_columns[slot];
+			return selected ? selected->GetColumns()[mapping->GetTarget(slot)] : representative_columns[slot];
 		}
 
 		const optional_idx rows;
@@ -1115,7 +1115,7 @@ struct NativePhysicalCandidateProvider::State {
 		const auto &selected = SelectedFunctionInput(child, *selected_input);
 		auto mapping = Slots(child, selected.group, work);
 		const auto &bindings = memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[0];
-		if (selected.columns.size() != mapping.GetColumnCount() || selected.bindings.size() != bindings.size() ||
+		if (selected.GetColumns().size() != mapping.GetColumnCount() || selected.bindings.size() != bindings.size() ||
 		    mapping.GetColumnCount() != bindings.size()) {
 			throw InvalidInputException("CBO plan statistics have an invalid output layout");
 		}

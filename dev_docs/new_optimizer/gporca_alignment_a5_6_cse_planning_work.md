@@ -101,6 +101,16 @@ Memo 的组统计推导、选中计划快照、CTE 和表函数输入复用紧�
 
 [客户端 ABBA](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/statistics_remap_client.json)的 276 次查询全部通过结果和列类型校验，扫描量、缓冲峰值和临时空间与上一版的对应侧一致。六组均无超门限墙钟回退，长串聚合和 Unicode 留出的墙钟中位数分别为 33.376 → 21.663 ms 和 127.746 → 65.830 ms，达到各自改善门限。五组开启规则后的规划增量为 0.533–0.702 ms，仍超过各自门限。选中统计快照的导出复制及其开销留在 E3 继续验收。测量采样峰值 66°C。
 
+## 统计快照共用列数组
+
+`NativeStatisticsSnapshot` 只保存冻结视图中的列数组。定价、统计对的类型检查和选中子计划布局校验通过只读访问器读取这一数组。冻结和导出先复制视图，再在目标数组中逐列复制统计对象。关系列的 `base_stats`、`list_stats`、`value_bounds` 也独立复制，保留外部修改隔离。选中子计划先按冻结快照验证绑定、类型、collation 和行数，再为原生推导导出可改写的统计视图。
+
+单并发重建受公共头文件布局变化影响的 24 个目标，148 项定向及相邻测试全部通过，零跳过，采样峰值 73°C。测试覆盖源元数据和导出副本的修改隔离、快照身份、CTE 和外部引用、选中计划的类型与列坐标、上下文定价和阶段实现。四组查询的 48 行原生诊断与[前版计数](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/statistics_remap_work.tsv)逐字节一致。
+
+[分配探针](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/snapshot_columns_probe.cpp)分别测量 1、17、65 列快照的构造和导出，用有统计和无统计两种输入计数当前线程的 C++ `operator new` 调用与申请字节。65 列两种输入的构造均少 9 次分配及 12,800 字节，导出均少 8 次分配及 10,200 字节。探针沿用下方编译命令，源码换为 `snapshot_columns_probe.cpp`。[原始分配计数](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/snapshot_columns_allocations.tsv)
+
+[客户端 ABBA](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/snapshot_columns_client.json)的 276 次查询全部通过结果和列类型校验。扫描、缓冲峰值和临时空间与前版对应侧一致，六组均无超门限墙钟回退。长串聚合和 Unicode 留出仍达到墙钟改善门限。五组开启规则后的规划增量为 0.513–0.716 ms，仍超过门限。测量采样峰值 67°C。E3 继续核对选中输入的导出和下游推导开销。
+
 ## 重放和原始记录
 
 按本机温控要求用单个编译进程，编译与运行串行。以下在仓库根目录重放。输出列 `production` 后依次为可选工作、必需工作、逻辑候选、登记组、表达式、优化上下文、剪枝数及成本。行 `incumbent` 后是六类可选工作和必需工作。行 `isolated` 先记录规则候选、登记组、表达式、优化上下文、剪枝数和成本，再记录相同的预算列。诊断覆盖四个查询、CSE 开关及剪枝开关，两个规划入口各执行 16 次。
