@@ -772,6 +772,26 @@
       "60 second windows are not long stability or tail SLA",
       "retired files observed while old snapshot held; eventual GC not verified",
       "no per-statement CPU or IO attribution yet"
-    ]
+    ],
+    "latest_integration": {
+      "remote": "6c5757a597d",
+      "head": "b2e3fda7fdeadf3c94c60dcafa15b75126ca977f",
+      "build": "mutation_cost_cse_merge_build_01",
+      "actual_build_steps": 14,
+      "run": "mutation_cost_cse_merge_green_01",
+      "tests": 18,
+      "seconds": 22,
+      "rocks1_smoke": "mutation_cost_merge_rocks1_01",
+      "native1_smoke": "mutation_cost_merge_native1_01",
+      "smoke_seconds_each": 4,
+      "narrow": "mutation_cost_merge_narrow_01",
+      "narrow_seconds": 24,
+      "narrow_records": 33,
+      "source_records": 4,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\mutation_cost_merged_20261214a",
+      "formal_test_source_unchanged": true,
+      "formal_rerun": false,
+      "core_cpp_tests_enabled": false
+    }
   }
 }
