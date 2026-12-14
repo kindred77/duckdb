@@ -472,7 +472,7 @@ struct MemoSearch::State {
 
 	private:
 		bool CanResumeLateBindings(GroupId group) {
-			if (!children_scheduled || next_expression == late_expressions.size() || !member_properties ||
+			if (!expressions_scheduled || next_expression == late_expressions.size() || !member_properties ||
 			    !(*member_properties == search.memo.GetLogicalPropertiesVersion(group)) ||
 			    search.budget.HasLocalLimit()) {
 				return false;
@@ -484,7 +484,7 @@ struct MemoSearch::State {
 				}
 				if (pending < late_expressions.size() && expression == late_expressions[pending]) {
 					// The group's version covers membership, including expressions owned by merged groups.
-					if (!search.HasExploredChildren(expression)) {
+					if (children_scheduled && !search.HasExploredChildren(expression)) {
 						return false;
 					}
 					pending++;

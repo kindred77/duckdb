@@ -4658,13 +4658,14 @@ TEST_CASE("CBO group close retains completed initial members after unrelated ins
 	CHECK(calls == ((global || changed_child) ? 2 : 1));
 }
 
-TEST_CASE("CBO late binding work resumes after unrelated insertion during its child barrier",
+TEST_CASE("CBO late binding work resumes across unrelated insertions around its child barrier",
           "[cbo][cbo_rules][cbo_exploration_jobs][cbo_exploration_closure][cbo_late_binding_resume]") {
-	const auto scenario = GENERATE(0, 1, 2, 3);
+	const auto scenario = GENERATE(0, 1, 2, 3, 4);
 	const bool changed_child = scenario == 1;
 	const bool global_child = scenario == 2;
 	const bool aliased_root = scenario == 3;
-	CAPTURE(changed_child, global_child, aliased_root);
+	const bool before_child_barrier = scenario == 4;
+	CAPTURE(changed_child, global_child, aliased_root, before_child_barrier);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
@@ -4741,24 +4742,26 @@ TEST_CASE("CBO late binding work resumes after unrelated insertion during its ch
 	SearchScheduler scheduler(budget, 100000, &events);
 	jobs.ScheduleExploration(scheduler, root);
 	bool inserted = false;
-	scheduler.ScheduleJob({SearchTaskType::MAIN, 0, 0, 0},
-	                      make_uniq<InterleaveSearchTask>(
-	                          events, SearchEventType::COMPLETED, SearchTaskType::EXPLORE_GROUP, child.index, [&] {
-		                          REQUIRE(bindings == members);
-		                          REQUIRE(jobs.GetState(child) == MemoState::EXPLORED);
-		                          global_calls_at_insertion = global_calls;
-		                          const auto properties = memo.GetLogicalPropertiesVersion(root);
-		                          if (changed_child) {
-			                          add_child_member(52, Value::SMALLINT(7));
-			                          REQUIRE(memo.GetLogicalGroupExpressions(child).size() == 3);
-		                          } else {
-			                          REQUIRE(memo.InsertLogicalPlan(RuleConstant(50, 99)) != root);
-		                          }
-		                          REQUIRE((memo.GetLogicalPropertiesVersion(root) == properties) == !changed_child);
-		                          REQUIRE((jobs.GetState(child) == MemoState::EXPLORED) ==
-		                                  (!changed_child && !global_child));
-		                          inserted = true;
-	                          }));
+	const auto event = before_child_barrier ? SearchEventType::YIELDED : SearchEventType::COMPLETED;
+	const auto observed_group = before_child_barrier ? root : child;
+	scheduler.ScheduleJob(
+	    {SearchTaskType::MAIN, 0, 0, 0},
+	    make_uniq<InterleaveSearchTask>(events, event, SearchTaskType::EXPLORE_GROUP, observed_group.index, [&] {
+		    REQUIRE(bindings == members);
+		    REQUIRE((jobs.GetState(child) == MemoState::EXPLORED) == !before_child_barrier);
+		    global_calls_at_insertion = global_calls;
+		    const auto properties = memo.GetLogicalPropertiesVersion(root);
+		    if (changed_child) {
+			    add_child_member(52, Value::SMALLINT(7));
+			    REQUIRE(memo.GetLogicalGroupExpressions(child).size() == 3);
+		    } else {
+			    REQUIRE(memo.InsertLogicalPlan(RuleConstant(50, 99)) != root);
+		    }
+		    REQUIRE((memo.GetLogicalPropertiesVersion(root) == properties) == !changed_child);
+		    REQUIRE((jobs.GetState(child) == MemoState::EXPLORED) ==
+		            (!before_child_barrier && !changed_child && !global_child));
+		    inserted = true;
+	    }));
 	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
 	REQUIRE(inserted);
 	CHECK(jobs.GetState(root) == MemoState::EXPLORED);
