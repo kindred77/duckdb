@@ -180,28 +180,20 @@ struct CSEReplacementState {
 	unordered_set<const_reference<Expression>, CSEExpressionHash, CSEExpressionEquality> counted_filters;
 };
 
-//! Whether child is the filter of an aggregate whose root stays with the aggregate
-static bool IsKeptFilterRoot(const CSEReplacementState &state, const Expression &parent, const Expression &child) {
-	if (!state.keep_aggregate_filters || parent.GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE) {
-		return false;
-	}
-	if (parent.Cast<BoundAggregateExpression>().GetFilter().get() != &child) {
-		return false;
-	}
-	// the planner moves volatile filters into the projection, one per aggregate: their sub-expressions are shared
-	return !child.IsVolatile();
+static bool IsInlineAggregateFilter(const CSEReplacementState &state, const Expression &parent,
+                                    const Expression &child) {
+	return state.keep_aggregate_filters && parent.GetExpressionClass() == ExpressionClass::BOUND_AGGREGATE &&
+	       parent.Cast<BoundAggregateExpression>().GetFilter().get() == &child;
 }
 
-void CountExpressions(const Expression &expr, CSEReplacementState &state) {
+void CountExpressions(const Expression &expr, CSEReplacementState &state, bool nonvolatile_ancestor = false,
+                      bool inline_filter = false) {
 	if (state.analysis) {
 		if (!state.analysis->valid) {
 			return;
 		}
-		// The native volatility checks can recursively visit this subtree.
-		ChargeExpressionTree(expr, state.analysis->checkpoint);
+		state.analysis->checkpoint();
 	}
-	const bool kept_filter_root = state.at_kept_filter_root;
-	state.at_kept_filter_root = false;
 	// we only consider expressions with children for CSE elimination
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::BOUND_COLUMN_REF:
@@ -213,6 +205,14 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state) {
 	default:
 		break;
 	}
+	if (state.analysis && !nonvolatile_ancestor) {
+		// The native volatility check visits descendants unless an ancestor already established the result.
+		ExpressionIterator::EnumerateChildren(
+		    expr, [&](const Expression &child) { ChargeExpressionTree(child, state.analysis->checkpoint); });
+	}
+	const bool nonvolatile = nonvolatile_ancestor || !expr.IsVolatile();
+	// The planner evaluates volatile filters in separate projection slots.
+	const bool kept_filter_root = inline_filter && nonvolatile;
 	if (kept_filter_root) {
 		const bool first_filter = state.analysis
 		                              ? state.analysis->FirstInlineFilter(expr, state.expression_count.key_eq())
@@ -221,7 +221,7 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state) {
 			return;
 		}
 	}
-	if (expr.GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE && !expr.IsVolatile() && !state.inside_try &&
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE && nonvolatile && !state.inside_try &&
 	    !kept_filter_root) {
 		// The first occurrence must be unconditional.
 		auto node =
@@ -239,7 +239,7 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state) {
 		if (state.analysis) {
 			state.analysis->path.push_back(child_index++);
 		}
-		CountExpressions(child, state);
+		CountExpressions(child, state, nonvolatile, IsInlineAggregateFilter(state, expr, child));
 		if (state.analysis) {
 			state.analysis->path.pop_back();
 		}
@@ -270,11 +270,7 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state) {
 		break;
 	}
 	default:
-		// recursively count the children
-		ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
-			state.at_kept_filter_root = IsKeptFilterRoot(state, expr, child);
-			count_child(child);
-		});
+		ExpressionIterator::EnumerateChildren(expr, count_child);
 		break;
 	}
 }
@@ -330,7 +326,7 @@ void PerformCSEReplacement(unique_ptr<Expression> &expr_ptr, CSEReplacementState
 		state.inside_try = true;
 	}
 	ExpressionIterator::EnumerateChildren(expr, [&](unique_ptr<Expression> &child) {
-		state.at_kept_filter_root = IsKeptFilterRoot(state, expr, *child);
+		state.at_kept_filter_root = IsInlineAggregateFilter(state, expr, *child) && !child->IsVolatile();
 		PerformCSEReplacement(child, state);
 	});
 	state.inside_try = save_inside_try;

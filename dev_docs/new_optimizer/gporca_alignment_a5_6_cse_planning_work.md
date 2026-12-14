@@ -73,6 +73,16 @@
 
 [客户端 ABBA](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/scalar_analysis_client.json)的 276 次查询均通过值和列类型校验，扫描、峰值缓冲以及临时空间与索引改造后的对应侧一致。六组均无超门限墙钟回退，长串聚合和 Unicode 留出仍分别达到 45% 和 49% 的规则内墙钟收益。五组规划增量仍为 0.534–0.726 ms，超过 0.5 ms 门限。E3 继续定位候选准备和物理搜索开销。
 
+## 复用父表达式的易变性结论
+
+原生 `IsVolatile()` 返回 false 时已判定其枚举子表达式为非易变。CSE 计数阶段把这个结论传递给后代，否则逐个检查孩子。聚合 FILTER 仍依据自身的易变性决定是否按已登记的内联位置复用。RBO 替换阶段可能正在改写表达式，继续按当时的表达式检查。原有深度、不可见 lambda、短路和错误捕获保护保持有效。
+
+[探针](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/volatile_walk_probe.cpp)增加易变父表达式下的可共享子树及重复聚合 FILTER。七组对照的类别、出现位置和节点数相同。嵌套、短路、混合易变及聚合 FILTER 的预算检查分别从 149、67、67、98 降为 137、65、63、86。简单重复、无重复和易变／可抛错三个对照的检查数一致。[改造前](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/volatile_walk_before.tsv) · [改造后](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/volatile_walk_after.tsv)
+
+[原生规划计数](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/volatile_walk_native_work.tsv)显示两种剪枝模式的候选数及选中成本一致。开启剪枝时，嵌套聚合与无重复聚合的可选工作分别从 2,114 和 1,276 降为 2,101 和 1,266。单并发重建 6 个目标并通过 148 项定向及相邻测试，零跳过，采样峰值 68°C。探针可沿用下方的编译命令，源码换为 `volatile_walk_probe.cpp`。
+
+[客户端 ABBA](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/volatile_walk_client.json)的 276 次采样全部通过结果和类型校验，扫描、缓冲峰值和临时空间与前一版本对应侧一致。六组没有超门限墙钟回退。嵌套聚合和 Unicode 留出的墙钟中位数分别为 31.627 → 24.149 ms 和 136.805 → 70.558 ms，超过各自改善门限。五组启用规则后的规划增量仍为 0.537–0.739 ms。剩余开销继续在 E3 验收。
+
 ## 重放和原始记录
 
 按本机温控要求用单个编译进程，编译与运行串行。以下在仓库根目录重放。输出列 `production` 后依次为可选工作、必需工作、逻辑候选、登记组、表达式、优化上下文、剪枝数及成本。行 `incumbent` 后是六类可选工作和必需工作。行 `isolated` 先记录规则候选、登记组、表达式、优化上下文、剪枝数和成本，再记录相同的预算列。诊断覆盖四个查询、CSE 开关及剪枝开关，两个规划入口各执行 16 次。
