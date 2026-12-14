@@ -42,3 +42,9 @@ A/B源、六模块/cache和两driver分别归档rg_manifest_get_before_20261215a
 整run采样WS峰值A525.43–552.14MiB、B535.74–590.75MiB，区间重叠，B1高值及所有样本保留；含准备/oracle/两后端，不作单查询或产品内存上界。原Node/事务/metadata/native budgets均未改变，没有新缓存容量。完整40组SQL medians、work_control、summary及精确身份位于F盘after归档，仓库[检查点](RG元数据读取复用检查点.json)保留小摘要。无需机械重复ABBA；后续源码机制/矛盾/发布覆盖再补对应范围。
 
 剩余：P1逐页范围访问、Base认证/解码和持续DML的计划/工作量成本；P0长期稳定/有界容量、P2 PK/写入维护继续。原T4职责待确认及T6延期不变，不改变格式、原模型或提交保护。
+
+
+推送前审查并正常合并4a8d7fc7514（含3f48765c2c5）：Window参数及frame公共槽登记下沉、执行器聚合策略保持原次序，CBO复用原生argument/filter/frame/partition求值位置计价；有公共Window头及运行时变动，无存储设计变化，E3产品共享选择仍未开启。需六目标真实重建，除原25项存储门外，定向补CSE及Window常量/naive/distinct/排序重绑/异常标量/filter/负range/退化frame/分区参数/流式/排序collation，不能只用原读小门代替；核心C++门关闭，不算远端固定候选测试为本机执行。正常五状态查询不含Window且CBO=false，四run精确重放证据保持原模块身份，不机械重跑ABBA。合并后另补双tablet变更smoke和narrow33核实当前供数。
+
+
+合并后rg_manifest_get_window_merge_build_01六目标实际10步通过（Window/physical plan/CBO和各模块重链），window_merge_green_01为39项59秒/0skip/冻结通过；双tablet变更smoke5秒、narrow22秒/33记录/4源记录及字段/冻结通过。本切片内部头/测试与ABBA的B逐字一致，最新核心及六模块/cache/driver另归档rg_manifest_get_merged_20261215a；四轮正式成绩保持原冻结身份，核心C++候选门关闭，未重复ABBA或423秒P0门。整体P0/P1/P2继续active。

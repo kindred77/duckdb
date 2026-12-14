@@ -307,5 +307,25 @@
         }
       }
     }
-  ]
+  ],
+  "latest_integration": {
+    "remote": "4a8d7fc7514",
+    "head": "de8aff8cd7bd8f9f043bb87c883efe9bb5a6de82",
+    "build": "rg_manifest_get_window_merge_build_01",
+    "actual_build_steps": 10,
+    "run": "rg_manifest_get_window_merge_green_01",
+    "tests": 39,
+    "seconds": 59,
+    "skipped": 0,
+    "mutation_smoke": "rg_manifest_get_window_merge_smoke_01",
+    "smoke_seconds": 5,
+    "narrow": "rg_manifest_get_window_merge_narrow_01",
+    "narrow_seconds": 22,
+    "narrow_records": 33,
+    "source_records": 4,
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\rg_manifest_get_merged_20261215a",
+    "own_header_and_test_unchanged": true,
+    "formal_ABBA_rerun": false,
+    "core_cpp_tests_enabled": false
+  }
 }
