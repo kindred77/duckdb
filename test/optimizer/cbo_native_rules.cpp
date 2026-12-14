@@ -1032,7 +1032,7 @@ struct LegacyWindowSharingProbe : WindowFunctionInfo {
 
 TEST_CASE("CBO Window string work follows sort, frame, FILTER and function slots",
           "[cbo][cbo_native_rules][cbo_a5_window_cost]") {
-	const idx_t profile = GENERATE(0, 1, 2, 3, 4, 5, 6, 7);
+	const idx_t profile = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8);
 	CAPTURE(profile);
 	const bool streaming = profile == 1;
 	const bool hoisted = profile == 2;
@@ -1041,6 +1041,8 @@ TEST_CASE("CBO Window string work follows sort, frame, FILTER and function slots
 	const bool legacy = profile == 7;
 	const bool value_arguments = profile == 5 || legacy;
 	const bool evaluate_arguments = profile == 6;
+	const bool top_n = profile == 8;
+	const idx_t row_limit = 3;
 	const idx_t input_rows = 65;
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -1085,12 +1087,13 @@ TEST_CASE("CBO Window string work follows sort, frame, FILTER and function slots
 		outputs = "first_value(" + argument + ")" + frame + ",last_value(" + argument + ")" + frame;
 	} else if (evaluate_arguments) {
 		outputs = "lead(i,1," + argument + ")" + frame + ",lag(i,1," + argument + ")" + frame;
-	} else if (hoisted) {
+	} else if (hoisted || top_n) {
 		outputs = "row_number()" + frame;
 	} else {
 		outputs = "count(i)" + filter + frame + ",max(i)" + filter + frame;
 	}
-	const auto query = "SELECT i," + outputs + " FROM window_string_work";
+	const auto query = "SELECT i," + outputs + " AS rn FROM window_string_work" +
+	                   (top_n ? " QUALIFY rn <= " + to_string(row_limit) + "::BIGINT" : "");
 
 	vector<CostOperation> baseline_operations;
 	vector<double> baseline_work;
@@ -1108,6 +1111,10 @@ TEST_CASE("CBO Window string work follows sort, frame, FILTER and function slots
 		parser.ParseQuery(query);
 		Planner planner(*con.context);
 		planner.CreatePlan(std::move(parser.statements[0]));
+		if (top_n) {
+			Optimizer optimizer(*planner.binder, *con.context);
+			planner.plan = optimizer.Optimize(std::move(planner.plan));
+		}
 		Memo memo;
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 		SearchBudget budget(*con.context, 100000);
@@ -1131,6 +1138,14 @@ TEST_CASE("CBO Window string work follows sort, frame, FILTER and function slots
 		REQUIRE(program.groups[0].mode == (streaming ? NativeWindowMode::STREAMING : NativeWindowMode::BLOCKING));
 		CHECK(program.hoisted.size() == idx_t(hoisted));
 		const auto &stages = window->input.window_stages;
+		if (top_n) {
+			REQUIRE(program.partition_limit == optional_idx(row_limit));
+			REQUIRE(stages.size() >= 2);
+			REQUIRE(stages[0].operation == CostOperation::TOP_N);
+			CHECK(stages[0].retained_rows == double(row_limit));
+			CHECK(stages[0].inputs[0].local_rows == double(input_rows));
+			CHECK(stages[0].output.local_rows == double(row_limit));
+		}
 		if (hashed) {
 			REQUIRE(stages.size() >= 3);
 			CHECK(stages[0].operation == CostOperation::MATERIALIZE);
@@ -1152,6 +1167,8 @@ TEST_CASE("CBO Window string work follows sort, frame, FILTER and function slots
 					scans = i == 0 ? 1 : i == 1 ? (range_frame ? 3 : 2) : 0;
 				} else if (!legacy && (value_arguments || evaluate_arguments)) {
 					scans = i == 1 ? (value_arguments ? 1 : 2) : 0;
+				} else if (top_n) {
+					scans = i == 0 ? 1 : 0;
 				} else if (!legacy) {
 					scans = !streaming && !hoisted ? (i < 2 ? 1 : 0) : (i == 0 ? (streaming ? 2 : 1) : 0);
 				}
@@ -1187,8 +1204,8 @@ TEST_CASE("CBO Window string work follows sort, frame, FILTER and function slots
 			CHECK(legacy_probe->registrations == 1);
 		}
 		const auto &rows = collector.sink_state->Cast<AggregateCandidateRows>().rows;
-		REQUIRE(rows.size() == input_rows);
-		const auto scans_per_row = hoisted || value_arguments ? 1 : range_frame ? 4 : hashed ? 3 : 2;
+		REQUIRE(rows.size() == (top_n ? row_limit : input_rows));
+		const auto scans_per_row = hoisted || value_arguments || top_n ? 1 : range_frame ? 4 : hashed ? 3 : 2;
 		CHECK(*scanned_rows == input_rows * scans_per_row);
 		for (const auto &row : rows) {
 			const auto key = row[0].GetValue<int64_t>();
@@ -1202,7 +1219,7 @@ TEST_CASE("CBO Window string work follows sort, frame, FILTER and function slots
 			} else {
 				const auto frame_rows = range_frame ? MinValue<int64_t>(2, key + 1) : hashed ? key / 2 + 1 : key + 1;
 				CHECK(row[1] == Value::BIGINT(frame_rows));
-				if (!hoisted) {
+				if (!hoisted && !top_n) {
 					CHECK(row[2] == row[0]);
 				}
 			}

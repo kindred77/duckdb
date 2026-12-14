@@ -5,6 +5,9 @@
 #include "cbo_test_helpers.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
+#include "duckdb/storage/statistics/string_stats.hpp"
+#include "duckdb/function/scalar/string_functions.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/storage/statistics/list_stats.hpp"
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/execution/executor.hpp"
@@ -2083,18 +2086,31 @@ TEST_CASE("CBO equivalent expressions retain valid native unique-set evidence", 
 namespace {
 struct WindowPartitionSourceFunction {
 	struct Data : TableFunctionData {
+		explicit Data(idx_t string_width) : string_width(string_width) {
+		}
 		unique_ptr<FunctionData> Copy() const override {
-			return make_uniq<Data>();
+			return make_uniq<Data>(string_width);
 		}
 		bool Equals(const FunctionData &other) const override {
-			return true;
+			return string_width == other.Cast<Data>().string_width;
 		}
+		idx_t string_width;
 	};
-	static unique_ptr<FunctionData> Bind(ClientContext &, TableFunctionBindInput &, vector<LogicalType> &types,
+	static unique_ptr<FunctionData> Bind(ClientContext &, TableFunctionBindInput &input, vector<LogicalType> &types,
 	                                     vector<Identifier> &names) {
 		types = {LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::BIGINT};
 		names = {"x", "y", "z"};
-		return make_uniq<Data>();
+		const auto width = input.named_parameters.find("string_width");
+		if (width == input.named_parameters.end()) {
+			return make_uniq<Data>(0);
+		}
+		const auto string_width = width->second.GetValue<idx_t>();
+		if (string_width < 4 || string_width > 260) {
+			throw InvalidInputException("Expected a test string width between 4 and 260");
+		}
+		types.emplace_back(LogicalType::VARCHAR);
+		names.emplace_back("s");
+		return make_uniq<Data>(string_width);
 	}
 	struct ScanState : GlobalTableFunctionState {
 		vector<column_t> columns;
@@ -2103,14 +2119,35 @@ struct WindowPartitionSourceFunction {
 	static int64_t ValueAt(column_t column, idx_t batch, idx_t row) {
 		return int64_t(column == 0 ? batch % 2 : column == 1 ? batch : batch * 3 + row);
 	}
+	static string StringAt(idx_t width, idx_t batch, idx_t row) {
+		const auto suffix = to_string(ValueAt(2, batch, row));
+		return string(width - 4, 'A') + string(4 - suffix.size(), '0') + suffix;
+	}
+	static unique_ptr<BaseStatistics> Statistics(ClientContext &, const FunctionData *binding, column_t column) {
+		if (column != 3) {
+			return nullptr;
+		}
+		auto result = StringStats::CreateEmpty(LogicalType::VARCHAR);
+		const auto width = binding->Cast<Data>().string_width;
+		for (idx_t batch = 0; batch < 4; batch++) {
+			for (idx_t row = 0; row < 3; row++) {
+				const auto text = StringAt(width, batch, row);
+				StringStats::MergeInConstant(result, string_t(text));
+			}
+		}
+		return result.ToUnique();
+	}
 	static unique_ptr<GlobalTableFunctionState> Init(ClientContext &, TableFunctionInitInput &input) {
 		auto result = make_uniq<ScanState>();
 		result->columns = input.column_ids;
 		return std::move(result);
 	}
-	static unique_ptr<GlobalTableFunctionState> InitAllColumns(ClientContext &, TableFunctionInitInput &) {
+	static unique_ptr<GlobalTableFunctionState> InitAllColumns(ClientContext &, TableFunctionInitInput &input) {
 		auto result = make_uniq<ScanState>();
 		result->columns = {0, 1, 2};
+		if (input.bind_data->Cast<Data>().string_width) {
+			result->columns.push_back(3);
+		}
 		return std::move(result);
 	}
 	static void Scan(ClientContext &, TableFunctionInput &input, DataChunk &output) {
@@ -2120,6 +2157,14 @@ struct WindowPartitionSourceFunction {
 			return;
 		}
 		for (idx_t column = 0; column < state.columns.size(); column++) {
+			if (state.columns[column] == 3) {
+				const auto width = input.bind_data->Cast<Data>().string_width;
+				auto writer = FlatVector::Writer<string_t>(output.data[column], 3);
+				for (idx_t row = 0; row < 3; row++) {
+					writer.WriteValue(string_t(StringAt(width, state.batch, row)));
+				}
+				continue;
+			}
 			auto writer = FlatVector::Writer<int64_t>(output.data[column], 3);
 			for (idx_t row = 0; row < 3; row++) {
 				writer.WriteValue(ValueAt(state.columns[column], state.batch, row));
@@ -2153,6 +2198,9 @@ struct WindowPartitionSourceFunction {
 		function.order_preservation_type = order;
 		function.projection_pushdown = pushdown;
 		function.supports_bind_data_copy = copy_bind_data;
+		function.GetSignature().WithTypedKwargs(
+		    "options", [](TypedKwargs &options) { options.Add("string_width", LogicalType::UBIGINT); });
+		function.statistics = Statistics;
 		function.get_partition_info = Info;
 		function.init_global = pushdown ? Init : InitAllColumns;
 		function.get_partition_data = batch ? PartitionData : nullptr;
@@ -2774,6 +2822,98 @@ TEST_CASE("CBO fixed Window recipes preserve widest partition proofs with real s
 		CHECK(tuples(*actual) == expected_tuples);
 	}
 	config.get_result_collector = nullptr;
+}
+
+TEST_CASE("CBO source-partitioned Window prices the native sort key on each input row",
+          "[cbo][cbo_window_partition_fixed]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	WindowPartitionSourceFunction::Register(con, true);
+
+	idx_t scanned = 0;
+	auto probe = LowerFun::GetFunction();
+	const auto convert = probe.GetFunctionCallback();
+	probe.SetName("partition_window_lower");
+	probe.SetStatisticsCallback(nullptr);
+	probe.SetFunctionCallback([&scanned, convert](DataChunk &args, ExpressionState &state, Vector &result) {
+		scanned += args.size();
+		convert(args, state, result);
+	});
+	CreateScalarFunctionInfo probe_info(std::move(probe));
+	con.context->RegisterFunction(probe_info);
+
+	double short_work = 0;
+	for (const auto width : {4, 260}) {
+		CAPTURE(width);
+		const auto sql =
+		    "SELECT z,row_number() OVER w,rank() OVER w FROM window_part_pp(string_width=" + to_string(width) +
+		    ") WINDOW w AS (PARTITION BY y ORDER BY partition_window_lower(s))";
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		con.BeginTransaction();
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Memo memo;
+		const auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		SearchEngine engine(memo, statistics, budget, provider);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		auto result = engine.Optimize(root, required);
+		REQUIRE(result.best);
+		auto window = result.best;
+		while (window->input.operation != CostOperation::WINDOW) {
+			REQUIRE(window->children.size() == 1);
+			window = window->children[0];
+		}
+		const auto &recipe = provider.GetParameters(*window).GetProgram<NativeWindowRecipe>();
+		REQUIRE(recipe);
+		const auto program = recipe->Copy();
+		REQUIRE(program.groups.size() == 1);
+		REQUIRE(program.groups[0].mode == NativeWindowMode::PARTITIONED);
+		REQUIRE(window->input.window_stages[0].operation == CostOperation::SORT);
+		const auto work = window->input.window_stages[0].extra_cpu_work;
+		if (width == 4) {
+			short_work = work;
+		} else {
+			CHECK(work - short_work == 12 * 256 / sizeof(uint64_t));
+		}
+
+		auto selected =
+		    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected));
+		owner.properties.always_require_rebind = false;
+		auto &physical_root = owner.physical_plan->Root();
+		con.Commit();
+
+		auto &config = ClientConfig::GetConfig(*con.context);
+		config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+			REQUIRE(&data.physical_plan->Root() == &physical_root);
+			return PhysicalResultCollector::GetResultCollector(context, data);
+		};
+		scanned = 0;
+		auto actual = prepared->Execute();
+		config.get_result_collector = nullptr;
+		REQUIRE_NO_FAIL(*actual);
+		REQUIRE(actual->Collection().Count() == 12);
+		CHECK(scanned == 12);
+		unordered_set<int64_t> keys;
+		for (idx_t row = 0; row < 12; row++) {
+			const auto key = actual->Collection().GetValue(0, row).GetValue<int64_t>();
+			REQUIRE(key >= 0);
+			REQUIRE(key < 12);
+			CHECK(keys.insert(key).second);
+			const auto rank = Value::BIGINT(key % 3 + 1);
+			CHECK(actual->Collection().GetValue(1, row) == rank);
+			CHECK(actual->Collection().GetValue(2, row) == rank);
+		}
+	}
 }
 
 TEST_CASE("Native aggregate metadata uses supplied opaque child bounds and writes back function changes",
