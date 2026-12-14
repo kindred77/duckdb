@@ -3,6 +3,7 @@
 #include "rocksdb/perf_level.h"
 #include "rocksdb/iostats_context.h"
 #include "base_test_file_system.hpp"
+#include "test_crypto_provider.hpp"
 #include "../../extension/rocksdb/execution/rocks_planning_facts.hpp"
 #include "duckdb/planner/operator/logical_top_n.hpp"
 #include "storage_test_helpers.hpp"
@@ -5942,6 +5943,10 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	const bool analyzed_columns = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_ANALYZED_COLUMNS").empty();
 	REQUIRE((!analyzed_columns ||
 	         (narrow_projection && !default_threads && !target_projection && !cpu_windows && !predicate_validation)));
+	const auto sha256_provider = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_SHA256_PROVIDER");
+	REQUIRE((sha256_provider.empty() || sha256_provider == "cng_copy"));
+	REQUIRE((sha256_provider.empty() || (narrow_projection && !default_threads && !target_projection && !cpu_windows &&
+	                                     !predicate_validation && !analyzed_columns)));
 	optional_ptr<test_support::BaseWorkFileSystem> observed;
 	const auto native_path = tuning ? TestCreatePath("pipeline-native.duckdb") : string();
 	DBConfig config;
@@ -5956,7 +5961,21 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		observed = local.get();
 		config.file_system = make_uniq<VirtualFileSystem>(std::move(local));
 	}
+	shared_ptr<test_support::SHA256ProbeCounters> hash_counters;
+	shared_ptr<EncryptionUtil> configured_hash;
+	if (!sha256_provider.empty()) {
+#ifdef _WIN32
+		hash_counters = make_shared_ptr<test_support::SHA256ProbeCounters>();
+		configured_hash = test_support::CreateWindowsSHA256Probe(hash_counters);
+#else
+		throw InvalidInputException("The system SHA256 diagnostic requires Windows");
+#endif
+	}
 	DuckDB host(tuning ? native_path.c_str() : nullptr, &config);
+	if (configured_hash) {
+		DBConfig::GetConfig(*host.instance).encryption_util = std::move(configured_hash);
+		REQUIRE(DBConfig::GetConfig(*host.instance).encryption_util->SupportsHash(CryptoHashFunction::SHA256));
+	}
 	Connection writer(host), old_reader(host);
 	Execute(writer,
 	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
@@ -6961,6 +6980,15 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		output->Sync();
 	} else {
 		measure("clean");
+	}
+	if (hash_counters) {
+		auto output = fs.OpenFile(proof_path + ".sha256_provider.csv",
+		                          FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		auto text = string("provider,scope,calls,bytes,copy_chunk_bytes,object_stack_bytes\n") + sha256_provider +
+		            ",through_measure," + std::to_string(hash_counters->calls.load()) + "," +
+		            std::to_string(hash_counters->bytes.load()) + ",4096,4096\n";
+		fs.Write(*output, text.data(), text.size(), 0);
+		output->Sync();
 	}
 	if (predicate_validation) {
 		auto expected =

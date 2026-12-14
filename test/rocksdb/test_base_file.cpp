@@ -5,13 +5,36 @@
 #include "duckdb/rocksdb/base_file.hpp"
 #include "duckdb/rocksdb/base_codec.hpp"
 #include "mbedtls_wrapper.hpp"
+#include "duckdb/main/config.hpp"
 #include "test_helpers.hpp"
 #include "test_exception_matcher.hpp"
 
 #include <thread>
+#include <atomic>
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
+
+namespace {
+class ObservedSHA256Provider : public duckdb_mbedtls::MbedTlsWrapper::AESStateMBEDTLSFactory {
+public:
+	bool SupportsHash(CryptoHashFunction function) const override {
+		return function == CryptoHashFunction::SHA256 ? supported.load()
+		                                              : AESStateMBEDTLSFactory::SupportsHash(function);
+	}
+	void Hash(CryptoHashFunction function, const_data_ptr_t input, idx_t length, data_ptr_t output) const override {
+		if (function == CryptoHashFunction::SHA256) {
+			++calls;
+			if (fail.load()) {
+				throw InvalidInputException("Injected native SHA256 provider failure");
+			}
+		}
+		AESStateMBEDTLSFactory::Hash(function, input, length, output);
+	}
+	std::atomic<bool> supported {false}, fail {false};
+	mutable std::atomic<idx_t> calls {0};
+};
+} // namespace
 
 TEST_CASE("Base writer sizing includes active directories and final root metadata", "[rocks_base_size]") {
 	DuckDB db(nullptr);
@@ -1012,4 +1035,88 @@ TEST_CASE("Shared Base layouts keep read limits metrics and decoded pages caller
 	REQUIRE(large.Metrics().pages_decoded == 1);
 	REQUIRE(small.Metrics().metadata_bytes == 0);
 	REQUIRE(large.Metrics().metadata_bytes == 0);
+}
+
+TEST_CASE("Base authentication uses configured native SHA256 without changing files or failure boundaries",
+          "[rocks_base][rocks_base_crypto]") {
+	auto provider = make_shared_ptr<ObservedSHA256Provider>();
+	DBConfig config;
+	DuckDB db(nullptr, &config);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &settings = DBConfig::GetConfig(*db.instance);
+	settings.encryption_util = provider;
+	REQUIRE(settings.encryption_util.get() == provider.get());
+	const auto root = TestCreatePath("base-native-sha256");
+	fs.CreateDirectory(root);
+	const auto legacy_root = fs.JoinPath(root, "legacy"), configured_root = fs.JoinPath(root, "configured");
+	fs.CreateDirectory(legacy_root);
+	fs.CreateDirectory(configured_root);
+	DataChunk input;
+	FillChunk(input, manager.GetBufferAllocator());
+	BaseFileOptions options;
+	auto write = [&](const string &directory) {
+		BaseSegmentWriter writer(fs, manager, directory, {1, 2, 9801, 1, 7}, Columns(), options);
+		writer.Append(input);
+		return writer.Finish();
+	};
+	auto bytes = [&](const string &directory, const BaseFileRef &reference) {
+		auto file = fs.OpenFile(fs.JoinPath(directory, reference.relative_locator), FileFlags::FILE_FLAGS_READ);
+		string result(reference.file_size, '\0');
+		fs.Read(*file, result.data(), result.size(), 0);
+		return result;
+	};
+	auto check = [&](DataChunk &output) {
+		REQUIRE(output.size() == input.size());
+		REQUIRE(output.ColumnCount() == input.ColumnCount());
+		for (idx_t column = 0; column < input.ColumnCount(); ++column) {
+			for (idx_t row = 0; row < input.size(); ++row) {
+				REQUIRE(Value::NotDistinctFrom(output.GetValue(column, row), input.GetValue(column, row)));
+			}
+		}
+	};
+	auto legacy = write(legacy_root);
+	REQUIRE(provider->calls.load() == 0);
+	provider->supported = true;
+	auto configured = write(configured_root);
+	REQUIRE(provider->calls.load() > 0);
+	REQUIRE(bytes(legacy_root, legacy.Reference()) == bytes(configured_root, configured.Reference()));
+	REQUIRE(legacy.Reference().footer_sha256 == configured.Reference().footer_sha256);
+	DataChunk output;
+	BaseSegmentReader reader(fs, manager, legacy_root, legacy.Reference(), {7, 3}, Columns(), options);
+	const auto before_payload = provider->calls.load();
+	ScanReadMetrics work;
+	reader.ReadRange(0, 3, output, &work);
+	check(output);
+	REQUIRE(provider->calls.load() - before_payload == work.base_gets);
+	REQUIRE(work.base_gets > 0);
+	provider->supported = false;
+	const auto before_fallback = provider->calls.load();
+	BaseSegmentReader fallback(fs, manager, configured_root, configured.Reference(), {7, 3}, Columns(), options);
+	fallback.ReadRange(0, 3, output);
+	check(output);
+	REQUIRE(provider->calls.load() == before_fallback);
+	provider->supported = true;
+	settings.SetOptionByName("debug_force_mbedtls_unsafe", Value::BOOLEAN(true));
+	const auto before_forced = provider->calls.load();
+	BaseSegmentReader forced(fs, manager, configured_root, configured.Reference(), {7, 3}, Columns(), options);
+	forced.ReadRange(0, 3, output);
+	check(output);
+	REQUIRE(provider->calls.load() == before_forced);
+	settings.SetOptionByName("debug_force_mbedtls_unsafe", Value::BOOLEAN(false));
+	provider->fail = true;
+	REQUIRE_THROWS(reader.ReadRange(0, 3, output));
+	check(output);
+	REQUIRE_THROWS(BaseSegmentReader(reader.Metadata(), {7, 3}, Columns()));
+	REQUIRE_THROWS(BaseSegmentReader(fs, manager, configured_root, configured.Reference(), {7, 3}, Columns(), options));
+	const auto image = bytes(configured_root, configured.Reference());
+	REQUIRE_THROWS(ValidateUnpublishedBaseFile(fs, manager, configured_root, configured.Reference(),
+	                                           std::string_view(image).substr(0, 64), options));
+	{
+		BaseSegmentWriter failed(fs, manager, configured_root, {1, 2, 9802, 1, 7}, Columns(), options);
+		REQUIRE_THROWS(failed.Append(input));
+		REQUIRE_THROWS(failed.Finish());
+	}
+	REQUIRE_FALSE(fs.FileExists(fs.JoinPath(configured_root, BaseObjectLocator(9802))));
+	REQUIRE(bytes(configured_root, configured.Reference()) == image);
 }

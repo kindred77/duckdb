@@ -6,11 +6,281 @@
 #include "rocksdb/db.h"
 #include "rocksdb/file_system.h"
 #include "rocksdb/write_batch.h"
+#include "test_crypto_provider.hpp"
 
 #include <algorithm>
 #include <memory>
 
+#ifdef _WIN32
+#include "duckdb/common/dl.hpp"
+#include "mbedtls_wrapper.hpp"
+#include <bcrypt.h>
+#include <array>
+#include <chrono>
+#endif
+
 using namespace duckdb::rocks_storage;
+
+#ifdef _WIN32
+namespace {
+class WindowsSha256Probe {
+public:
+	explicit WindowsSha256Probe(bool reusable) : reusable(reusable) {
+		try {
+			std::array<wchar_t, MAX_PATH> directory {};
+			const auto length = GetSystemDirectoryW(directory.data(), UINT(directory.size()));
+			if (!length || length >= directory.size()) {
+				throw duckdb::InvalidInputException("Cannot locate the Windows crypto library");
+			}
+			auto path = duckdb::WindowsUtil::UnicodeToUTF8(directory.data()) + "\\bcrypt.dll";
+			module = duckdb::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+			if (!module) {
+				throw duckdb::InvalidInputException("Cannot load the Windows crypto library");
+			}
+			open = Symbol<decltype(open)>("BCryptOpenAlgorithmProvider");
+			close = Symbol<decltype(close)>("BCryptCloseAlgorithmProvider");
+			property = Symbol<decltype(property)>("BCryptGetProperty");
+			create = Symbol<decltype(create)>("BCryptCreateHash");
+			destroy = Symbol<decltype(destroy)>("BCryptDestroyHash");
+			update = Symbol<decltype(update)>("BCryptHashData");
+			finish = Symbol<decltype(finish)>("BCryptFinishHash");
+			Check(open(&algorithm, BCRYPT_SHA256_ALGORITHM, MS_PRIMITIVE_PROVIDER, 0));
+			ULONG bytes = 0, actual = 0;
+			Check(
+			    property(algorithm, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&bytes), sizeof(bytes), &actual, 0));
+			if (actual != sizeof(bytes) || !bytes || bytes > 65536) {
+				throw duckdb::InvalidInputException("Unexpected Windows SHA256 object size");
+			}
+			object.resize(bytes);
+			Check(property(algorithm, BCRYPT_HASH_LENGTH, reinterpret_cast<PUCHAR>(&bytes), sizeof(bytes), &actual, 0));
+			if (actual != sizeof(bytes) || bytes != 32) {
+				throw duckdb::InvalidInputException("Unexpected Windows SHA256 digest size");
+			}
+			if (reusable) {
+				Check(create(algorithm, &hash, object.data(), ULONG(object.size()), nullptr, 0,
+				             BCRYPT_HASH_REUSABLE_FLAG));
+			}
+		} catch (...) {
+			Release();
+			throw;
+		}
+	}
+	~WindowsSha256Probe() {
+		Release();
+	}
+	WindowsSha256Probe(const WindowsSha256Probe &) = delete;
+	WindowsSha256Probe &operator=(const WindowsSha256Probe &) = delete;
+
+	void Hash(duckdb::data_ptr_t input, duckdb::idx_t size, std::array<uint8_t, 32> &digest) {
+		if (size > UINT32_MAX) {
+			throw duckdb::InvalidInputException("Crypto probe input exceeds its byte limit");
+		}
+		if (!reusable) {
+			Check(create(algorithm, &hash, object.data(), ULONG(object.size()), nullptr, 0, 0));
+		}
+		Check(update(hash, input, ULONG(size), 0));
+		Check(finish(hash, digest.data(), ULONG(digest.size()), 0));
+		if (!reusable) {
+			Check(destroy(hash));
+			hash = nullptr;
+		}
+	}
+	duckdb::idx_t ObjectBytes() const {
+		return object.size();
+	}
+	void HashIndependent(duckdb::const_data_ptr_t input, duckdb::idx_t size, duckdb::data_ptr_t output) const {
+		alignas(uint64_t) std::array<UCHAR, 4096> state;
+		std::array<UCHAR, 4096> source;
+		if (object.size() > state.size()) {
+			throw duckdb::InvalidInputException("Windows SHA256 object exceeds the probe stack limit");
+		}
+		BCRYPT_HASH_HANDLE local = nullptr;
+		try {
+			Check(create(algorithm, &local, state.data(), ULONG(state.size()), nullptr, 0, 0));
+			while (size) {
+				const auto count = duckdb::MinValue<duckdb::idx_t>(size, source.size());
+				memcpy(source.data(), input, count);
+				Check(update(local, source.data(), ULONG(count), 0));
+				input += count;
+				size -= count;
+			}
+			Check(finish(local, output, 32, 0));
+			const auto status = destroy(local);
+			local = nullptr;
+			Check(status);
+		} catch (...) {
+			if (local) {
+				destroy(local);
+			}
+			throw;
+		}
+	}
+
+private:
+	template <class T>
+	T Symbol(const char *name) {
+		auto symbol = duckdb::dlsym(module, name);
+		if (!symbol) {
+			throw duckdb::InvalidInputException("Missing Windows crypto function: %s", name);
+		}
+		return reinterpret_cast<T>(symbol);
+	}
+	static void Check(NTSTATUS status) {
+		if (status < 0) {
+			throw duckdb::InvalidInputException("Windows SHA256 diagnostic failed: %d", status);
+		}
+	}
+	void Release() {
+		if (hash && destroy) {
+			destroy(hash);
+		}
+		if (algorithm && close) {
+			close(algorithm, 0);
+		}
+		if (module) {
+			duckdb::dlclose(module);
+		}
+	}
+
+	void *module = nullptr;
+	BCRYPT_ALG_HANDLE algorithm = nullptr;
+	BCRYPT_HASH_HANDLE hash = nullptr;
+	decltype(&BCryptOpenAlgorithmProvider) open = nullptr;
+	decltype(&BCryptCloseAlgorithmProvider) close = nullptr;
+	decltype(&BCryptGetProperty) property = nullptr;
+	decltype(&BCryptCreateHash) create = nullptr;
+	decltype(&BCryptDestroyHash) destroy = nullptr;
+	decltype(&BCryptHashData) update = nullptr;
+	decltype(&BCryptFinishHash) finish = nullptr;
+	std::vector<UCHAR> object;
+	bool reusable;
+};
+} // namespace
+
+namespace duckdb::rocks_storage::test_support {
+class WindowsSHA256TestProvider final : public duckdb_mbedtls::MbedTlsWrapper::AESStateMBEDTLSFactory {
+public:
+	explicit WindowsSHA256TestProvider(shared_ptr<SHA256ProbeCounters> counters)
+	    : probe(false), counters(std::move(counters)) {
+	}
+	void Hash(CryptoHashFunction function, const_data_ptr_t input, idx_t size, data_ptr_t output) const override {
+		if (function != CryptoHashFunction::SHA256) {
+			AESStateMBEDTLSFactory::Hash(function, input, size, output);
+			return;
+		}
+		probe.HashIndependent(input, size, output);
+		++counters->calls;
+		counters->bytes += size;
+	}
+	unique_ptr<CryptoHashState> CreateHashState(CryptoHashFunction function) const override {
+		return function == CryptoHashFunction::SHA256 ? EncryptionUtil::CreateHashState(function)
+		                                              : AESStateMBEDTLSFactory::CreateHashState(function);
+	}
+
+private:
+	WindowsSha256Probe probe;
+	shared_ptr<SHA256ProbeCounters> counters;
+};
+shared_ptr<EncryptionUtil> CreateWindowsSHA256Probe(shared_ptr<SHA256ProbeCounters> counters) {
+	return make_shared_ptr<WindowsSHA256TestProvider>(std::move(counters));
+}
+} // namespace duckdb::rocks_storage::test_support
+
+TEST_CASE("Windows SHA256 native components preserve digests and measure per-page authentication cost",
+          "[.][rocks_sha256_kernel]") {
+	using namespace duckdb;
+	DuckDB db(nullptr);
+	WindowsSha256Probe fresh(false), reusable(true);
+	auto digest = [&](idx_t backend, data_ptr_t input, idx_t size, std::array<uint8_t, 32> &output) {
+		if (backend == 0) {
+			duckdb_mbedtls::MbedTlsWrapper::ComputeSha256Hash(reinterpret_cast<const char *>(input), size,
+			                                                  reinterpret_cast<char *>(output.data()));
+		} else if (backend == 1) {
+			fresh.Hash(input, size, output);
+		} else if (backend == 2) {
+			reusable.Hash(input, size, output);
+		} else {
+			fresh.HashIndependent(input, size, output.data());
+		}
+	};
+	for (idx_t size : {0, 1, 55, 56, 63, 64, 65, 127, 128, 129, 4096, 16384, 65536, 1048576}) {
+		std::vector<uint8_t> input(size + 8);
+		for (idx_t index = 0; index < input.size(); ++index) {
+			input[index] = uint8_t(index * 131 + 17);
+		}
+		const auto original = input;
+		for (idx_t offset = 0; offset < 8; ++offset) {
+			std::array<uint8_t, 32> expected, actual;
+			digest(0, input.data() + offset, size, expected);
+			for (idx_t backend : {1, 2, 3}) {
+				digest(backend, input.data() + offset, size, actual);
+				REQUIRE(actual == expected);
+				REQUIRE(input == original);
+			}
+		}
+	}
+	for (auto value : {string(), string("abc")}) {
+		std::array<uint8_t, 32> expected, actual;
+		std::array<char, 64> hex;
+		digest(0, reinterpret_cast<data_ptr_t>(&value[0]), value.size(), expected);
+		for (idx_t backend : {1, 2, 3}) {
+			digest(backend, reinterpret_cast<data_ptr_t>(&value[0]), value.size(), actual);
+			REQUIRE(actual == expected);
+		}
+		duckdb_mbedtls::MbedTlsWrapper::ToBase16(reinterpret_cast<char *>(expected.data()), hex.data(),
+		                                         expected.size());
+		REQUIRE(string(hex.data(), hex.size()) ==
+		        (value.empty() ? "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+		                       : "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+	}
+	const auto path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
+	REQUIRE_FALSE(path.empty());
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto output =
+	    fs.OpenFile(path + ".sha256_kernel.csv", FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	string header = "bytes,calls,window,backend,wall_ns,guard,object_bytes\n";
+	fs.Write(*output, header.data(), header.size(), 0);
+	const std::array<idx_t, 8> schedule {0, 1, 2, 3, 3, 2, 1, 0};
+	const std::array<const char *, 4> names {"mbedtls", "cng_fresh", "cng_reusable", "cng_copy"};
+	for (idx_t bytes : {4096, 16384, 65536}) {
+		std::vector<uint8_t> input(bytes);
+		for (idx_t index = 0; index < bytes; ++index) {
+			input[index] = uint8_t(index * 131 + 17);
+		}
+		std::array<uint8_t, 32> expected, actual;
+		digest(0, input.data(), bytes, expected);
+		for (idx_t warmup = 0; warmup < 128; ++warmup) {
+			for (idx_t backend : {0, 1, 2, 3}) {
+				digest(backend, input.data(), bytes, actual);
+				REQUIRE(actual == expected);
+			}
+		}
+		const auto calls = (16ULL << 20) / bytes;
+		uint64_t expected_guard = 0;
+		for (idx_t call = 0; call < calls; ++call) {
+			expected_guard += expected[call % expected.size()];
+		}
+		for (idx_t window = 0; window < 24; ++window) {
+			const auto backend = schedule[window % schedule.size()];
+			uint64_t guard = 0;
+			const auto begin = std::chrono::steady_clock::now();
+			for (idx_t call = 0; call < calls; ++call) {
+				digest(backend, input.data(), bytes, actual);
+				guard += actual[call % actual.size()];
+			}
+			const auto wall =
+			    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - begin).count();
+			REQUIRE(actual == expected);
+			REQUIRE(guard == expected_guard);
+			auto line = std::to_string(bytes) + "," + std::to_string(calls) + "," + std::to_string(window) + "," +
+			            names[backend] + "," + std::to_string(wall) + "," + std::to_string(guard) + "," +
+			            std::to_string(backend ? fresh.ObjectBytes() : 0) + "\n";
+			fs.Write(*output, line.data(), line.size(), fs.GetFileSize(*output));
+		}
+	}
+	output->Sync();
+}
+#endif
 
 #ifdef _WIN32
 TEST_CASE("Rocks Windows filesystem supports long UTF8 paths across creation flush and reopen",

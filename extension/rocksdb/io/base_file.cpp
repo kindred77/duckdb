@@ -2,6 +2,9 @@
 #include "duckdb/rocksdb/base_file.hpp"
 #include "duckdb/rocksdb/base_codec.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/main/config.hpp"
+#include "duckdb/main/database.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/rocksdb/storage_encoding.hpp"
 #include "mbedtls_wrapper.hpp"
 #include "../storage/storage_reservation.hpp"
@@ -57,11 +60,31 @@ void ReadBase(FileSystem &fs, FileHandle &file, void *data, idx_t bytes, idx_t o
 	}
 }
 
-Hash Digest(std::string_view bytes) {
+shared_ptr<EncryptionUtil> ConfiguredHashProvider(BufferManager &manager) {
+	auto &config = DBConfig::GetConfig(manager.GetDatabase());
+	auto provider = config.encryption_util;
+	if (provider && !Settings::Get<ForceMbedtlsUnsafeSetting>(config) &&
+	    provider->SupportsHash(CryptoHashFunction::SHA256)) {
+		return provider;
+	}
+	return nullptr;
+}
+
+Hash Digest(std::string_view bytes, optional_ptr<const EncryptionUtil> provider) {
 	Hash result;
-	duckdb_mbedtls::MbedTlsWrapper::ComputeSha256Hash(bytes.data(), bytes.size(),
-	                                                  reinterpret_cast<char *>(result.data()));
+	if (provider) {
+		provider->Hash(CryptoHashFunction::SHA256, reinterpret_cast<const_data_ptr_t>(bytes.data()), bytes.size(),
+		               result.data());
+	} else {
+		duckdb_mbedtls::MbedTlsWrapper::ComputeSha256Hash(bytes.data(), bytes.size(),
+		                                                  reinterpret_cast<char *>(result.data()));
+	}
 	return result;
+}
+
+Hash Digest(std::string_view bytes, BufferManager &manager) {
+	auto provider = ConfiguredHashProvider(manager);
+	return Digest(bytes, provider.get());
 }
 
 void UInt(string &data, uint64_t value, idx_t width) {
@@ -287,7 +310,7 @@ struct BaseSegmentWriter::State {
 	State(FileSystem &fs, BufferManager &manager, string root, BaseFileLayout layout, vector<BaseColumnSpec> columns,
 	      BaseFileOptions options, BaseFileLevel level)
 	    : fs(fs), allocator(manager.GetBufferAllocator()), root(std::move(root)), layout(layout),
-	      columns(std::move(columns)), options(CheckOptions(options)),
+	      columns(std::move(columns)), options(CheckOptions(options)), hash_provider(ConfiguredHashProvider(manager)),
 	      budget(manager, this->options.max_metadata_bytes) {
 		Require(level == BaseFileLevel::L0 || level == BaseFileLevel::L1, "Invalid Base file level");
 		Require(this->columns.size() <= this->options.max_metadata_bytes / WRITER_COLUMN_BYTES,
@@ -369,7 +392,7 @@ struct BaseSegmentWriter::State {
 			Require(bytes.capacity() <= encoded * 2, "Unexpected Base directory encoding capacity");
 			directory.offset = position;
 			directory.length = bytes.size();
-			directory.digest = Digest(bytes);
+			directory.digest = Digest(bytes, hash_provider.get());
 			directory.page_count = uint32_t(directory.pages.size());
 			Write(bytes);
 			const auto released = directory.pages.capacity() * sizeof(Page);
@@ -387,6 +410,7 @@ struct BaseSegmentWriter::State {
 	BaseFileLayout layout;
 	vector<BaseColumnSpec> columns;
 	BaseFileOptions options;
+	shared_ptr<EncryptionUtil> hash_provider;
 	MetadataBudget budget;
 	unique_ptr<PreparedBaseFile::State> owner;
 	vector<ColumnDirectory> directories;
@@ -501,7 +525,7 @@ void BaseSegmentWriter::Append(const DataChunk &input) {
 				auto view = encoded.View();
 				directory.pages.push_back({s.layout.first_row + s.row_count + offset, uint32_t(count), encoded.encoding,
 				                           encoded.compression, s.position, encoded.byte_count, encoded.decoded_length,
-				                           encoded.null_count, Digest(view.bytes)});
+				                           encoded.null_count, Digest(view.bytes, s.hash_provider.get())});
 				s.Write(encoded.bytes.get(), encoded.byte_count);
 				offset += count;
 			}
@@ -557,7 +581,7 @@ PreparedBaseFile BaseSegmentWriter::Finish() {
 		trailer.append("YHBFEND1", 8);
 		s.Write(trailer);
 		s.owner->reference.file_size = s.position;
-		s.owner->reference.footer_sha256 = Digest(root);
+		s.owner->reference.footer_sha256 = Digest(root, s.hash_provider.get());
 		EncodeBaseFileRef(s.owner->reference);
 		s.fs.FileSync(*s.owner->file);
 		s.fs.DirectorySync(s.base_directory);
@@ -608,7 +632,7 @@ struct BaseFileMetadata {
 		Range(root_offset, root_length, end);
 		Require(root_length >= 16 && root_offset + root_length == end, "Invalid Base footer range");
 		auto root_bytes = ReadMetadata(root_offset, root_length);
-		Require(Digest(root_bytes) == this->reference.footer_sha256, "Base footer checksum mismatch");
+		Require(Digest(root_bytes, manager) == this->reference.footer_sha256, "Base footer checksum mismatch");
 		Cursor cursor(root_bytes);
 		cursor.Header("YHBDIR01");
 		const auto count = cursor.UInt(4);
@@ -679,15 +703,15 @@ struct BaseFileMetadata {
 
 namespace {
 template <class READ, class VISIT>
-void VisitColumnDirectory(const BaseFileMetadata::Entry &entry, const BaseFileOptions &options, READ &&read,
+void VisitColumnDirectory(const BaseFileMetadata::Entry &entry, const BaseFileMetadata &metadata, READ &&read,
                           VISIT &&visit) {
 	auto bytes = read(entry.offset, entry.length);
-	Require(Digest(bytes) == entry.digest, "Base column directory checksum mismatch");
+	Require(Digest(bytes, metadata.manager) == entry.digest, "Base column directory checksum mismatch");
 	Cursor directory(bytes);
 	directory.Header("YHBCOL01");
 	Require(directory.UInt(4) == entry.pages, "Base column directory page count mismatch");
 	for (idx_t page = 0; page < entry.pages; ++page) {
-		visit(ReadPageMetadata(directory, entry.physical_type, options));
+		visit(ReadPageMetadata(directory, entry.physical_type, metadata.options));
 	}
 	directory.End();
 }
@@ -742,7 +766,7 @@ bool ValidateUnpublishedBaseFile(FileSystem &fs, BufferManager &manager, const s
 		string bytes(length, '\0');
 		ReadBase(fs, *file, bytes.data(), bytes.size(), offset, options);
 		completed.file_size = idx_t(size);
-		completed.footer_sha256 = Digest(bytes);
+		completed.footer_sha256 = Digest(bytes, manager);
 	}
 	// The creation record authenticates ownership, not a checksum of an unfinished footer.
 	BaseFileMetadata metadata(fs, manager, root, completed, options);
@@ -752,7 +776,7 @@ bool ValidateUnpublishedBaseFile(FileSystem &fs, BufferManager &manager, const s
 		idx_t next_row = 0;
 		bool first_page = true;
 		VisitColumnDirectory(
-		    entry, options, [&](idx_t offset, idx_t length) { return metadata.ReadMetadata(offset, length); },
+		    entry, metadata, [&](idx_t offset, idx_t length) { return metadata.ReadMetadata(offset, length); },
 		    [&](const Page &page) {
 			    Require(first_page || next_row == page.first_row, "Invalid Base footprint row coverage");
 			    next_row = Add(page.first_row, page.row_count, UINT64_MAX - 1);
@@ -895,7 +919,7 @@ BaseFileRowGroupCursor::Inspect(uint32_t max_groups, uint64_t max_input_bytes,
 			idx_t next_row = 0;
 			bool first_page = true;
 			VisitColumnDirectory(
-			    entry, metadata.options,
+			    entry, metadata,
 			    [&](idx_t offset, idx_t length) {
 				    stop();
 				    result.input_bytes = Add(result.input_bytes, length, max_input_bytes);
@@ -986,7 +1010,7 @@ struct BaseSegmentLayout {
 				}
 				total_pages = Add(total_pages, entry.pages, budget.bytes / sizeof(std::pair<idx_t, idx_t>));
 				VisitColumnDirectory(
-				    entry, options, [&](idx_t offset, idx_t length) { return ReadMetadata(offset, length); },
+				    entry, *metadata, [&](idx_t offset, idx_t length) { return ReadMetadata(offset, length); },
 				    [&](const Page &page) {
 					    Require(page.first_row >= scope.first_row && page.first_row <= row_end &&
 					                page.row_count <= row_end - page.first_row,
@@ -1052,8 +1076,8 @@ struct BaseSegmentReader::State {
 	    : layout(CheckLayout(std::move(prepared))), metadata(layout->metadata), fs(layout->fs),
 	      manager(layout->manager), allocator(layout->allocator), reference(layout->reference), scope(layout->scope),
 	      projection(layout->projection), options(layout->options), columns(layout->columns),
-	      max_read_rows(read_rows ? read_rows : options.max_read_rows), budget(manager, READER_STATE_BYTES),
-	      metrics(include_layout_work ? layout->metrics : BaseReadMetrics {}) {
+	      hash_provider(ConfiguredHashProvider(manager)), max_read_rows(read_rows ? read_rows : options.max_read_rows),
+	      budget(manager, READER_STATE_BYTES), metrics(include_layout_work ? layout->metrics : BaseReadMetrics {}) {
 		budget.Take(sizeof(*this));
 	}
 	static std::shared_ptr<const BaseSegmentLayout> CheckLayout(std::shared_ptr<const BaseSegmentLayout> layout) {
@@ -1082,7 +1106,7 @@ struct BaseSegmentReader::State {
 		auto bytes = std::string_view(reinterpret_cast<const char *>(payload.get()), page.stored_length);
 		{
 			ScanReadTimer sample(scan_metrics, &ScanReadMetrics::base_payload_auth_ns);
-			Require(Digest(bytes) == page.digest, "Base page checksum mismatch");
+			Require(Digest(bytes, hash_provider.get()) == page.digest, "Base page checksum mismatch");
 		}
 		Vector decoded(type, nullptr);
 		{
@@ -1113,6 +1137,7 @@ struct BaseSegmentReader::State {
 	const vector<BaseColumnSpec> &projection;
 	const BaseFileOptions &options;
 	const vector<vector<Page>> &columns;
+	shared_ptr<EncryptionUtil> hash_provider;
 	idx_t max_read_rows;
 	MetadataBudget budget;
 	BaseReadMetrics metrics;
