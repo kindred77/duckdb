@@ -1285,5 +1285,244 @@
       "formal_180s_repeated": false,
       "core_cpp_tests_enabled": false
     }
+  },
+  "native_reclaim_real_table": {
+    "status": "real_table_bounded_Native_reclaim_baseline_verified_not_SQL_concurrency_or_long_stability",
+    "production_change": false,
+    "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\native_reclaim_outcomes_default_01",
+    "seconds": 17,
+    "driver_seconds": 18.869305500062183,
+    "frozen_unchanged": true,
+    "csv_schema_valid": true,
+    "rows": 65536,
+    "update_rounds": 6,
+    "current_rows": 61440,
+    "deleted_rows": 4096,
+    "api_batch_rows": 2048,
+    "max_closures_per_call": 1,
+    "max_input_bytes": 134217728,
+    "max_workspace_bytes": 67108864,
+    "calls": [
+      {
+        "phase": "held",
+        "pass": "0",
+        "status": "accepted",
+        "input_bytes": "1113258",
+        "closures": "1",
+        "has_more": "1",
+        "clean_skipped": "0",
+        "duration_ns": "109664100",
+        "sequence": "71964"
+      },
+      {
+        "phase": "held",
+        "pass": "1",
+        "status": "accepted",
+        "input_bytes": "889487",
+        "closures": "1",
+        "has_more": "1",
+        "clean_skipped": "0",
+        "duration_ns": "112257600",
+        "sequence": "71964"
+      },
+      {
+        "phase": "held",
+        "pass": "2",
+        "status": "accepted",
+        "input_bytes": "0",
+        "closures": "0",
+        "has_more": "0",
+        "clean_skipped": "0",
+        "duration_ns": "7000",
+        "sequence": "71964"
+      },
+      {
+        "phase": "released",
+        "pass": "0",
+        "status": "accepted",
+        "input_bytes": "885826",
+        "closures": "1",
+        "has_more": "1",
+        "clean_skipped": "0",
+        "duration_ns": "121361200",
+        "sequence": "71964"
+      },
+      {
+        "phase": "released",
+        "pass": "1",
+        "status": "accepted",
+        "input_bytes": "0",
+        "closures": "0",
+        "has_more": "0",
+        "clean_skipped": "0",
+        "duration_ns": "3800",
+        "sequence": "71964"
+      }
+    ],
+    "states": [
+      {
+        "phase": "seeded",
+        "rows": "65536",
+        "sequence": "66108",
+        "sst_files": "2",
+        "sst_bytes": "992101",
+        "wal_bytes": "0",
+        "base_files": "1",
+        "base_bytes": "536941",
+        "host_reserved": "1363150020",
+        "native_reserved": "1358954496"
+      },
+      {
+        "phase": "changed",
+        "rows": "61440",
+        "sequence": "71964",
+        "sst_files": "2",
+        "sst_bytes": "1153511",
+        "wal_bytes": "0",
+        "base_files": "1",
+        "base_bytes": "536941",
+        "host_reserved": "1363150020",
+        "native_reserved": "1358954496"
+      },
+      {
+        "phase": "held_after",
+        "rows": "61440",
+        "sequence": "71964",
+        "sst_files": "1",
+        "sst_bytes": "885826",
+        "wal_bytes": "0",
+        "base_files": "1",
+        "base_bytes": "536941",
+        "host_reserved": "1363150020",
+        "native_reserved": "1358954496"
+      },
+      {
+        "phase": "released_after",
+        "rows": "61440",
+        "sequence": "71964",
+        "sst_files": "1",
+        "sst_bytes": "816014",
+        "wal_bytes": "0",
+        "base_files": "1",
+        "base_bytes": "536941",
+        "host_reserved": "1358955716",
+        "native_reserved": "1358954496"
+      },
+      {
+        "phase": "reopened",
+        "rows": "61440",
+        "sequence": "71964",
+        "sst_files": "1",
+        "sst_bytes": "816014",
+        "wal_bytes": "0",
+        "base_files": "1",
+        "base_bytes": "536941",
+        "host_reserved": "1358954496",
+        "native_reserved": "1358954496"
+      }
+    ],
+    "total_closures": 3,
+    "input_bytes_sum": 2888571,
+    "max_working_set_bytes": 121499648,
+    "max_private_bytes": 94470144,
+    "samples": 27,
+    "smoke": {
+      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\native_reclaim_outcomes_smoke_01",
+      "seconds": 2,
+      "rows": 1024,
+      "calls": [
+        {
+          "phase": "held",
+          "pass": "0",
+          "status": "denied",
+          "input_bytes": "0",
+          "closures": "0",
+          "has_more": "",
+          "clean_skipped": "",
+          "duration_ns": "275300",
+          "sequence": "1188"
+        },
+        {
+          "phase": "released",
+          "pass": "0",
+          "status": "accepted",
+          "input_bytes": "17812",
+          "closures": "1",
+          "has_more": "1",
+          "clean_skipped": "0",
+          "duration_ns": "36255000",
+          "sequence": "1188"
+        },
+        {
+          "phase": "released",
+          "pass": "1",
+          "status": "accepted",
+          "input_bytes": "0",
+          "closures": "0",
+          "has_more": "0",
+          "clean_skipped": "0",
+          "duration_ns": "3700",
+          "sequence": "1188"
+        }
+      ],
+      "same_frozen_input_map": true
+    },
+    "adjacent": {
+      "run": "native_reclaim_table_adjacent_01",
+      "tests": 15,
+      "seconds": 26,
+      "skipped": 0
+    },
+    "failed_runs_preserved": [
+      "native_reclaim_table_smoke_01: concurrent LSM preflight Aborted mapped to OutOfMemory",
+      "native_reclaim_quiescent_smoke_01: test shared environment configuration rejected before data"
+    ],
+    "abandoned_observer_deleted": true,
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\native_reclaim_real_table_20261215a",
+    "limits": [
+      "Public API controlled workload, not SQL/native-DuckDB CHECKPOINT equivalent.",
+      "Normal LSM enabled; held smoke preflight denial ends that phase without retry, released is a new snapshot-state phase.",
+      "Denied has_more and clean_skipped remain unmeasured empty fields; unknown/error fences are never retried.",
+      "Released phase must finish accepted and total actual closure work must be positive; no-op/all-denied is not sufficient.",
+      "SST directory bytes are point observations with automatic LSM overlap; cumulative input is not net space or physical IO.",
+      "No default Base maintenance worker; one immutable Base file remains unchanged; Native resources returned on DB close.",
+      "No concurrent foreground write progress, crash recovery, hours/days or large-native-SST closure proof.",
+      "Whole retired rowgroup Delta/bitmap key-range reclamation after Base rewrite is not covered; prioritized as the next existing-API validation."
+    ],
+    "latest_integration": {
+      "remote": "0bcbf8c04f4",
+      "head": "1222387587806c86d1b8a06d8288cf6bc44a0822",
+      "build": "native_reclaim_cse_merge_build_01",
+      "steps": 8,
+      "build_seconds": 55.22392660006881,
+      "gate": "native_reclaim_cse_merge_green_01",
+      "tests": 22,
+      "seconds": 32,
+      "skipped": 0,
+      "narrow": "native_reclaim_cse_merge_narrow_01",
+      "narrow_seconds": 21,
+      "narrow_records": 33,
+      "source_records": 4,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\native_reclaim_real_table_merged_20261215a",
+      "fixture_unchanged": true,
+      "formal_API_case_rerun": false,
+      "core_cpp_tests_enabled": false
+    },
+    "projection_integration": {
+      "remote": "a1131daaf44",
+      "head": "ce1cfcbe5a9a9418fe1f81a18ac58192c994a789",
+      "build": "native_reclaim_projection_merge_build_01",
+      "steps": 8,
+      "build_seconds": 51.74076700001024,
+      "gate": "native_reclaim_projection_merge_green_01",
+      "tests": 9,
+      "seconds": 9,
+      "skipped": 0,
+      "frozen": true,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\native_reclaim_real_table_projection_merged_20261215a",
+      "fixture_unchanged": true,
+      "formal_API_case_rerun": false,
+      "core_cpp_tests_enabled": false
+    }
   }
 }
