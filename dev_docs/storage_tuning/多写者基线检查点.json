@@ -1246,6 +1246,27 @@
       "Rejects retained with no retries; read/write sample budgets remain 4096 and were not exhausted.",
       "Old snapshot protects Base files and values; default Base GC, final complete values and reopen verified. Native LSM reclaim not verified by Base GC.",
       "180 seconds is a longer bounded sample, not hours/days or crash recovery validation."
-    ]
+    ],
+    "latest_integration": {
+      "remote": "f1adfece70a",
+      "head": "75b145bf668a58827a82431bfddd8d2c6cec9b42",
+      "build": "mutation_stability_memo_merge_build_01",
+      "actual_steps": 13,
+      "build_seconds": 74.02551419986412,
+      "gate": "mutation_stability_memo_merge_green_01",
+      "tests": 16,
+      "seconds": 18,
+      "skipped": 0,
+      "control": "mutation_stability_memo_merge_control_01",
+      "control_seconds": 5,
+      "narrow": "mutation_stability_memo_merge_narrow_01",
+      "narrow_seconds": 21,
+      "narrow_records": 33,
+      "source_records": 4,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\mutation_stability_merged_20261215a",
+      "fixture_source_unchanged": true,
+      "formal_180s_rerun": false,
+      "core_cpp_tests_enabled": false
+    }
   }
 }
