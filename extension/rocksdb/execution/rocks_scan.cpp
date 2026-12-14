@@ -806,6 +806,12 @@ void AccumulateMetrics(ScanReadMetrics &target, const ScanReadMetrics &source) n
 	target.read_base_ns += source.read_base_ns;
 	target.read_delta_ns += source.read_delta_ns;
 	target.read_visibility_ns += source.read_visibility_ns;
+	target.read_targets_ns += source.read_targets_ns;
+	target.read_target_capacity_ns += source.read_target_capacity_ns;
+	target.read_target_keys_ns += source.read_target_keys_ns;
+	target.read_target_build_ns += source.read_target_build_ns;
+	target.target_keys_encoded += source.target_keys_encoded;
+	target.targets_constructed += source.targets_constructed;
 	target.read_output_ns += source.read_output_ns;
 	target.read_cleanup_ns += source.read_cleanup_ns;
 	target.output_cells_copied += source.output_cells_copied;
@@ -900,6 +906,12 @@ OperatorMetrics::CounterSnapshot CursorCounters(const ScanReadMetrics &metrics) 
 	counters["rocks_scan.total.read_base_ns"] = metrics.read_base_ns;
 	counters["rocks_scan.total.read_delta_ns"] = metrics.read_delta_ns;
 	counters["rocks_scan.total.read_visibility_ns"] = metrics.read_visibility_ns;
+	counters["rocks_scan.total.read_targets_ns"] = metrics.read_targets_ns;
+	counters["rocks_scan.total.read_target_capacity_ns"] = metrics.read_target_capacity_ns;
+	counters["rocks_scan.total.read_target_keys_ns"] = metrics.read_target_keys_ns;
+	counters["rocks_scan.total.read_target_build_ns"] = metrics.read_target_build_ns;
+	counters["rocks_scan.total.target_keys_encoded"] = metrics.target_keys_encoded;
+	counters["rocks_scan.total.targets_constructed"] = metrics.targets_constructed;
 	counters["rocks_scan.total.read_output_ns"] = metrics.read_output_ns;
 	counters["rocks_scan.total.read_cleanup_ns"] = metrics.read_cleanup_ns;
 	counters["rocks_scan.total.output_cells_copied"] = metrics.output_cells_copied;
