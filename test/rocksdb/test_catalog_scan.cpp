@@ -68,6 +68,7 @@
 #include <limits>
 #include <cstdlib>
 #include <cstdio>
+#include <array>
 #include <atomic>
 #include <thread>
 #include <chrono>
@@ -4745,6 +4746,524 @@ TEST_CASE("Default Rocks background maintenance measures durable foreground and 
 	state("reopen");
 	proof->Sync();
 	plans->Sync();
+}
+
+TEST_CASE("Sustained small commits measure independent writers with default maintenance",
+          "[.][rocks_multiwriter_cost]") {
+	constexpr idx_t batch_rows = 64, max_requests = 4096;
+	const bool smoke = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITERS_SMOKE").empty();
+	const idx_t seed_rows = smoke ? 8192 : 524288 + 8192;
+	const auto seconds = smoke ? 2 : 60;
+	const auto selected_case = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_CASE");
+	REQUIRE((selected_case.empty() || selected_case == "rocks_1" || selected_case == "rocks_2" ||
+	         selected_case == "native_1" || selected_case == "native_2"));
+	const auto proof_path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
+	REQUIRE_FALSE(proof_path.empty());
+	DBConfig observer_config;
+	observer_config.SetOptionByName("threads", Value::BIGINT(1));
+	observer_config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB observer(nullptr, &observer_config);
+	auto &fs = FileSystem::GetFileSystem(*observer.instance);
+	auto open = [&](const string &suffix, const string &header) {
+		auto file =
+		    fs.OpenFile(proof_path + suffix, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		auto text = header;
+		fs.Write(*file, text.data(), text.size(), 0);
+		return file;
+	};
+	auto writes = open(".multiwriter.writes.csv", "case,client,request,begin_us,end_us,status,rows\n");
+	auto reads = open(".multiwriter.reads.csv", "case,stream,request,begin_us,end_us,rows,batches,sum_id\n");
+	auto states = open(".multiwriter.state.csv", "case,phase,elapsed_us,pending_bytes,files,live_bytes,retired_bytes,"
+	                                             "host_reserved_bytes,native_reserved_bytes,write_attempts\n");
+	auto config_file = open(".multiwriter.config.csv", "case,setting,value\n");
+	auto prepare = open(".multiwriter.prepare.csv", "case,batch,attempt,operation,status,duration_us\n");
+	auto errors = open(".multiwriter.errors.txt", "");
+	auto plans = open(".multiwriter.plans.txt", "");
+	auto append = [&](FileHandle &file, string text) {
+		fs.Write(file, text.data(), text.size(), idx_t(file.GetFileSize()));
+	};
+	auto pattern = [](const string &id) {
+		return "CASE WHEN " + id + "%19=0 THEN NULL ELSE rpad(" + id + "::VARCHAR,64,'x') END";
+	};
+	auto known_rejection = [](QueryResult &result) {
+		const auto &extra = result.GetErrorObject().ExtraInfo();
+		const auto commit = extra.find("commit_state");
+		return commit != extra.end()
+		           ? commit->second == "REJECTED"
+		           : result.GetError().find("Storage transaction rejected by conflict validation") != string::npos;
+	};
+	for (const idx_t clients : {idx_t(1), idx_t(2)}) {
+		for (idx_t path = 0; path < 2; ++path) {
+			const bool rocks = clients == 1 ? path == 0 : path == 1;
+			const string label = string(rocks ? "rocks" : "native") + "_" + std::to_string(clients);
+			if (!selected_case.empty() && selected_case != label) {
+				continue;
+			}
+			const auto database_path = TestCreatePath("multiwriter-" + label + ".duckdb");
+			const auto root = TestCreatePath("multiwriter-" + label + "-rocks");
+			const string target = rocks ? "mw.main.t" : "t";
+			const auto attach = "ATTACH " + SQLString::ToString(root) + " AS mw (TYPE rocksdb)";
+			vector<uint32_t> committed;
+			auto verify = [&](Connection &connection) {
+				Execute(connection, "CREATE OR REPLACE TEMP TABLE mw_receipts(bucket BIGINT)");
+				REQUIRE_FALSE(committed.empty());
+				string insert = "INSERT INTO mw_receipts VALUES ";
+				for (idx_t i = 0; i < committed.size(); ++i) {
+					insert += (i ? ",(" : "(") + std::to_string(committed[i]) + ")";
+				}
+				Execute(connection, insert);
+				const auto expected_sql = "WITH ids AS (SELECT i AS id FROM range(" + std::to_string(seed_rows) +
+				                          ") r(i) UNION ALL SELECT " + std::to_string(seed_rows) + "+bucket*" +
+				                          std::to_string(batch_rows) + "+i FROM mw_receipts,range(" +
+				                          std::to_string(batch_rows) + ") r(i)) SELECT id," + pattern("id") +
+				                          " AS value FROM ids ORDER BY id";
+				auto expected = RunQuery(connection, expected_sql);
+				auto actual = RunQuery(connection, "SELECT id,value FROM " + target + " ORDER BY id");
+				string error;
+				REQUIRE(ColumnDataCollection::ResultEquals(actual->Collection(), expected->Collection(), error, true));
+			};
+			{
+				DBConfig config;
+				config.SetOptionByName("allow_unsigned_extensions", true);
+				DuckDB db(database_path.c_str(), &config);
+				Connection coordinator(db), old_reader(db);
+				if (rocks) {
+					Execute(coordinator, "LOAD " + SQLString::ToString(TestBuildDirectory() +
+					                                                   "/extension/rocksdb/rocksdb.duckdb_extension"));
+					Execute(coordinator, attach);
+				}
+				Execute(coordinator, "CREATE TABLE " + target + "(id BIGINT PRIMARY KEY,value VARCHAR)");
+				shared_ptr<StorageDomain> domain;
+				if (rocks) {
+					coordinator.BeginTransaction();
+					domain = Catalog::GetCatalog(*coordinator.context, "mw").Cast<RocksCatalog>().Domain();
+					coordinator.Commit();
+					REQUIRE(domain->Options().base_storage_source().flush_wait_ms == 30000);
+					REQUIRE(domain->Options().base.compress_pages);
+				}
+				for (const auto &setting : {"threads", "async_threads", "debug_enable_cbo", "memory_limit"}) {
+					auto value = RunQuery(coordinator, "SELECT current_setting('" + string(setting) + "')");
+					append(*config_file,
+					       label + "," + setting + "," + value->Collection().GetValue(0, 0).ToString() + "\n");
+				}
+				append(*config_file, label + ",seconds," + std::to_string(seconds) + "\n" + label + ",batch_rows,64\n" +
+				                         label + ",think_ms,20\n" + label + ",seed_rows," + std::to_string(seed_rows) +
+				                         "\n");
+				if (domain) {
+					const auto &options = domain->Options();
+					const auto policy = domain->BaseStorageDefaults();
+					const migration::NativeResourceOptions native;
+					const std::pair<const char *, uint64_t> values[] = {
+					    {"flush_wait_ms", policy.flush_wait_ms},
+					    {"l0_target_bytes", policy.l0_target_bytes},
+					    {"l1_target_bytes", policy.l1_target_bytes},
+					    {"base_compress", options.base.compress_pages},
+					    {"base_page_rows", options.base.page_rows},
+					    {"rg_max_rows", options.rowgroup_max_rows},
+					    {"delta_rows_per_range", options.delta_rows_per_range},
+					    {"max_transaction_bytes", options.max_transaction_bytes},
+					    {"native_default_cache_bytes", native.cache_bytes},
+					    {"native_default_wbm_bytes", native.write_buffer_bytes},
+					    {"native_default_io_bytes_per_second", native.io_bytes_per_second},
+					    {"native_default_merge_lanes", native.merge_lanes}};
+					for (const auto &entry : values) {
+						append(*config_file, label + "," + entry.first + "," + std::to_string(entry.second) + "\n");
+					}
+				}
+				auto wait_landed = [&] {
+					const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+					while (domain->CaptureSnapshot()->GetPendingBaseBytes() &&
+					       std::chrono::steady_clock::now() < deadline) {
+						std::this_thread::sleep_for(std::chrono::milliseconds(100));
+					}
+					REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes() == 0);
+				};
+				for (idx_t first = 0; first < seed_rows; first += 8192) {
+					const auto sql = "INSERT INTO " + target + " SELECT i," + pattern("i") + " FROM range(" +
+					                 std::to_string(first) + "," + std::to_string(first + 8192) + ") r(i)";
+					bool complete = false;
+					for (idx_t attempt = 0; attempt < 2; ++attempt) {
+						const auto begin = std::chrono::steady_clock::now();
+						auto result = coordinator.Query(sql);
+						result->Complete();
+						const auto duration = std::chrono::duration_cast<std::chrono::microseconds>(
+						                          std::chrono::steady_clock::now() - begin)
+						                          .count();
+						const bool rejected = result->HasError() && rocks && known_rejection(*result);
+						append(*prepare, label + "," + std::to_string(first / 8192) + "," + std::to_string(attempt) +
+						                     ",seed_insert," + (result->HasError() ? (rejected ? "2" : "3") : "1") +
+						                     "," + std::to_string(duration) + "\n");
+						if (!result->HasError()) {
+							complete = true;
+							break;
+						}
+						const auto error = result->GetError();
+						append(*errors, label + ",phase=seed,batch=" + std::to_string(first / 8192) +
+						                    ",attempt=" + std::to_string(attempt) + "\n" + error + "\n");
+						prepare->Sync();
+						errors->Sync();
+						INFO(error);
+						REQUIRE((rejected && attempt == 0 &&
+						         error.find("reason=table write version changed") != string::npos));
+						const auto wait_start = std::chrono::steady_clock::now();
+						wait_landed();
+						const auto waited = std::chrono::duration_cast<std::chrono::microseconds>(
+						                        std::chrono::steady_clock::now() - wait_start)
+						                        .count();
+						append(*prepare, label + "," + std::to_string(first / 8192) + "," + std::to_string(attempt) +
+						                     ",wait_landed,1," + std::to_string(waited) + "\n");
+					}
+					REQUIRE(complete);
+				}
+
+				if (rocks && !smoke) {
+					wait_landed();
+				} else if (!rocks) {
+					Execute(coordinator, "CHECKPOINT");
+				}
+				old_reader.BeginTransaction();
+				REQUIRE(RunQuery(old_reader, "SELECT count(*) FROM " + target)
+				            ->Collection()
+				            .GetValue(0, 0)
+				            .GetValue<int64_t>() == int64_t(seed_rows));
+				struct WriteSample {
+					int64_t begin, end;
+					uint8_t state;
+					string error;
+				};
+				struct Writer {
+					unique_ptr<Connection> connection;
+					std::array<std::atomic<uint8_t>, max_requests> ack {};
+					vector<WriteSample> samples;
+					std::exception_ptr error;
+				};
+				struct ReadSample {
+					int64_t begin, end, rows, batches, sum;
+				};
+				struct Reader {
+					unique_ptr<Connection> connection;
+					vector<ReadSample> samples;
+					std::exception_ptr error;
+				};
+				vector<unique_ptr<Writer>> writers;
+				vector<unique_ptr<Reader>> readers;
+				for (idx_t client = 0; client < clients; ++client) {
+					auto stream = make_uniq<Writer>();
+					stream->connection = make_uniq<Connection>(db);
+					Execute(*stream->connection, "SET max_execution_time=10000");
+					stream->samples.reserve(max_requests);
+					writers.push_back(std::move(stream));
+				}
+				vector<string> queries;
+				for (idx_t stream = 0; stream < 2; ++stream) {
+					auto reader = make_uniq<Reader>();
+					reader->connection = make_uniq<Connection>(db);
+					Execute(*reader->connection, "SET max_execution_time=10000");
+					reader->samples.reserve(max_requests);
+					const string sql = "SELECT CASE WHEN id<" + std::to_string(seed_rows) + " THEN -1 ELSE (id-" +
+					                   std::to_string(seed_rows) +
+					                   ")//64 END::BIGINT AS bucket,count(*)::BIGINT,sum(id)::BIGINT,count(*) FILTER "
+					                   "(WHERE value IS DISTINCT FROM " +
+					                   pattern("id") + ")::BIGINT FROM " + target +
+					                   (stream ? " WHERE value LIKE '%7x%'" : "") + " GROUP BY bucket ORDER BY bucket";
+					auto plan = RunQuery(coordinator, "EXPLAIN " + sql);
+					string text = label + ",stream=" + std::to_string(stream) + "\n";
+					for (idx_t row = 0; row < plan->RowCount(); ++row) {
+						text += plan->Collection().GetValue(1, row).ToString() + "\n";
+					}
+					append(*plans, text);
+					RunQuery(*reader->connection, sql);
+					queries.push_back(sql);
+					readers.push_back(std::move(reader));
+				}
+				std::array<int64_t, 2> seed_counts {}, seed_sums {};
+				for (idx_t id = 0; id < seed_rows; ++id) {
+					++seed_counts[0];
+					seed_sums[0] += int64_t(id);
+					if (id % 10 == 7 && id % 19 != 0) {
+						++seed_counts[1];
+						seed_sums[1] += int64_t(id);
+					}
+				}
+				std::atomic<bool> go {false}, fatal {false};
+				std::atomic<idx_t> ready {0};
+				std::chrono::steady_clock::time_point epoch;
+				auto elapsed = [&] {
+					return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() -
+					                                                             epoch)
+					    .count();
+				};
+				vector<std::jthread> workers;
+				for (idx_t client = 0; client < clients; ++client) {
+					workers.emplace_back([&, client](std::stop_token stop) {
+						auto &stream = *writers[client];
+						ready.fetch_add(1);
+						while (!go.load() && !stop.stop_requested()) {
+							std::this_thread::yield();
+						}
+						try {
+							while (!stop.stop_requested() && !fatal.load() && elapsed() < int64_t(seconds) * 1000000) {
+								const auto request = stream.samples.size();
+								if (request == max_requests) {
+									throw InvalidInputException("Multiwriter request budget exhausted");
+								}
+								const auto first = seed_rows + (client * max_requests + request) * batch_rows;
+								const auto sql = "INSERT INTO " + target + " SELECT i," + pattern("i") +
+								                 " FROM range(" + std::to_string(first) + "," +
+								                 std::to_string(first + batch_rows) + ") r(i)";
+								const auto begin = elapsed();
+								auto result = stream.connection->Query(sql);
+								result->Complete();
+								const auto end = elapsed();
+								uint8_t state = 1;
+								string error;
+								if (result->HasError()) {
+									error = result->GetError();
+									const bool rejected = rocks && known_rejection(*result);
+									state = rejected ? 2 : 3;
+								} else if (result->ColumnCount() != 1 || result->RowCount() != 1 ||
+								           result->Collection().GetValue(0, 0).GetValue<int64_t>() !=
+								               int64_t(batch_rows)) {
+									throw InvalidInputException("Multiwriter insert ACK changed its count");
+								}
+								stream.samples.push_back({begin, end, state, std::move(error)});
+								stream.ack[request].store(state);
+								if (state == 3) {
+									throw InvalidInputException(stream.samples.back().error);
+								}
+								std::this_thread::sleep_for(std::chrono::milliseconds(20));
+							}
+						} catch (...) {
+							stream.error = std::current_exception();
+							fatal.store(true);
+						}
+					});
+				}
+				for (idx_t stream_id = 0; stream_id < readers.size(); ++stream_id) {
+					workers.emplace_back([&, stream_id](std::stop_token stop) {
+						auto &stream = *readers[stream_id];
+						ready.fetch_add(1);
+						while (!go.load() && !stop.stop_requested()) {
+							std::this_thread::yield();
+						}
+						try {
+							while (!stop.stop_requested() && !fatal.load() && elapsed() < int64_t(seconds) * 1000000) {
+								if (stream.samples.size() == max_requests) {
+									throw InvalidInputException("Multiwriter reader budget exhausted");
+								}
+								std::array<std::array<uint8_t, max_requests>, 2> required {}, seen {};
+								for (idx_t client = 0; client < clients; ++client) {
+									for (idx_t request = 0; request < max_requests; ++request) {
+										required[client][request] = writers[client]->ack[request].load() == 1;
+									}
+								}
+								const auto begin = elapsed();
+								auto result = stream.connection->Query(queries[stream_id]);
+								result->Complete();
+								const auto end = elapsed();
+								if (result->HasError()) {
+									throw InvalidInputException(result->GetError());
+								}
+								if (result->ColumnCount() != 4 || result->RowCount() == 0) {
+									throw InvalidInputException("Multiwriter read changed its result layout");
+								}
+								for (const auto &type : result->GetTypes()) {
+									if (type != LogicalType::BIGINT) {
+										throw InvalidInputException("Multiwriter read changed its result types");
+									}
+								}
+								int64_t total = 0, sum = 0, previous = -2;
+								for (idx_t row = 0; row < result->RowCount(); ++row) {
+									const auto bucket = result->Collection().GetValue(0, row).GetValue<int64_t>();
+									if ((row == 0 && bucket != -1) || bucket <= previous || bucket < -1 ||
+									    bucket >= int64_t(clients * max_requests)) {
+										throw InvalidInputException("Multiwriter read returned an invalid batch");
+									}
+									previous = bucket;
+									const idx_t first = bucket < 0 ? 0 : seed_rows + idx_t(bucket) * batch_rows;
+									const idx_t count = bucket < 0 ? seed_rows : batch_rows;
+									int64_t expected_count = bucket < 0 ? seed_counts[stream_id] : 0;
+									int64_t expected_sum = bucket < 0 ? seed_sums[stream_id] : 0;
+									for (idx_t id = first; bucket >= 0 && id < first + count; ++id) {
+										if (!stream_id || (id % 10 == 7 && id % 19 != 0)) {
+											++expected_count;
+											expected_sum += int64_t(id);
+										}
+									}
+									if (result->Collection().GetValue(1, row).GetValue<int64_t>() != expected_count ||
+									    result->Collection().GetValue(2, row).GetValue<int64_t>() != expected_sum ||
+									    result->Collection().GetValue(3, row).GetValue<int64_t>() != 0) {
+										throw InvalidInputException(
+										    "Multiwriter read observed a partial batch or invalid value");
+									}
+									if (bucket >= 0) {
+										const auto client = idx_t(bucket) / max_requests,
+										           request = idx_t(bucket) % max_requests;
+										if (writers[client]->ack[request].load() == 2) {
+											throw InvalidInputException("Multiwriter read observed a rejected batch");
+										}
+										seen[client][request] = 1;
+									}
+									total += expected_count;
+									sum += expected_sum;
+								}
+								for (idx_t client = 0; client < clients; ++client) {
+									for (idx_t request = 0; request < max_requests; ++request) {
+										if (required[client][request] && !seen[client][request]) {
+											throw InvalidInputException(
+											    "Multiwriter read lost a previously confirmed batch");
+										}
+									}
+								}
+								stream.samples.push_back({begin, end, total, int64_t(result->RowCount()), sum});
+								std::this_thread::sleep_for(std::chrono::milliseconds(50));
+							}
+						} catch (...) {
+							stream.error = std::current_exception();
+							fatal.store(true);
+						}
+					});
+				}
+				uint64_t initial_files = 0;
+				bool saw_pending = false, saw_publication = false;
+				auto state = [&](const string &phase) {
+					uint64_t pending = 0, files = 0, live = 0, retired = 0;
+					if (domain) {
+						auto view = domain->CaptureSnapshot();
+						pending = view->GetPendingBaseBytes();
+						auto cursor = view->OpenBaseFileScan();
+						while (auto file = cursor->Next()) {
+							++files;
+							(file->references ? live : retired) += file->reference.file_size;
+						}
+					}
+					append(*states, label + "," + phase + "," + std::to_string(go.load() ? elapsed() : 0) + "," +
+					                    std::to_string(pending) + "," + std::to_string(files) + "," +
+					                    std::to_string(live) + "," + std::to_string(retired) + "," +
+					                    std::to_string(BufferManager::GetBufferManager(*db.instance).GetUsedMemory()) +
+					                    "," + std::to_string(domain ? domain->Metrics().native_reserved_bytes : 0) +
+					                    "," + std::to_string(domain ? domain->Metrics().write_attempts : 0) + "\n");
+					if (phase == "running") {
+						saw_pending = saw_pending || pending != 0;
+						saw_publication = saw_publication || files > initial_files;
+					}
+					return files;
+				};
+				initial_files = state("ready");
+				while (ready.load() != clients + readers.size()) {
+					std::this_thread::yield();
+				}
+				epoch = std::chrono::steady_clock::now();
+				go.store(true);
+				while (!fatal.load() && elapsed() < int64_t(seconds) * 1000000) {
+					state("running");
+					std::this_thread::sleep_for(std::chrono::seconds(1));
+				}
+				for (auto &worker : workers) {
+					worker.request_stop();
+				}
+				for (auto &worker : workers) {
+					worker.join();
+				}
+				state("stopped");
+				vector<idx_t> successful(clients, 0);
+				auto save_error = [&](std::exception_ptr error, const string &source) {
+					if (!error) {
+						return;
+					}
+					try {
+						std::rethrow_exception(error);
+					} catch (const std::exception &ex) {
+						append(*errors, label + "," + source + "\n" + ex.what() + "\n");
+					} catch (...) {
+						append(*errors, label + "," + source + ",untyped exception\n");
+					}
+				};
+				for (idx_t client = 0; client < clients; ++client) {
+					const auto &stream = *writers[client];
+
+					for (idx_t request = 0; request < stream.samples.size(); ++request) {
+						const auto &sample = stream.samples[request];
+						append(*writes, label + "," + std::to_string(client) + "," + std::to_string(request) + "," +
+						                    std::to_string(sample.begin) + "," + std::to_string(sample.end) + "," +
+						                    std::to_string(sample.state) + ",64\n");
+						if (sample.state == 1) {
+							committed.push_back(uint32_t(client * max_requests + request));
+							++successful[client];
+						}
+						if (!sample.error.empty()) {
+							append(*errors, label + ",client=" + std::to_string(client) +
+							                    ",request=" + std::to_string(request) + "\n" + sample.error + "\n");
+						}
+					}
+					save_error(stream.error, "writer=" + std::to_string(client));
+				}
+				for (idx_t stream_id = 0; stream_id < readers.size(); ++stream_id) {
+					const auto &stream = *readers[stream_id];
+					save_error(stream.error, "reader=" + std::to_string(stream_id));
+					for (idx_t request = 0; request < stream.samples.size(); ++request) {
+						const auto &sample = stream.samples[request];
+						append(*reads, label + "," + std::to_string(stream_id) + "," + std::to_string(request) + "," +
+						                   std::to_string(sample.begin) + "," + std::to_string(sample.end) + "," +
+						                   std::to_string(sample.rows) + "," + std::to_string(sample.batches) + "," +
+						                   std::to_string(sample.sum) + "\n");
+					}
+				}
+				writes->Sync();
+				reads->Sync();
+				errors->Sync();
+				for (const auto &stream : writers) {
+					if (stream->error) {
+						std::rethrow_exception(stream->error);
+					}
+				}
+				for (const auto &stream : readers) {
+					if (stream->error) {
+						std::rethrow_exception(stream->error);
+					}
+					REQUIRE_FALSE(stream->samples.empty());
+				}
+				for (auto count : successful) {
+					REQUIRE(count > 0);
+				}
+				workers.clear();
+				writers.clear();
+				readers.clear();
+				if (rocks && !smoke) {
+					REQUIRE(saw_pending);
+					REQUIRE(saw_publication);
+					wait_landed();
+					state("drained");
+				}
+				verify(coordinator);
+				auto old = RunQuery(old_reader, "SELECT id,value FROM " + target + " ORDER BY id");
+				auto original = RunQuery(coordinator, "SELECT i," + pattern("i") + " FROM range(" +
+				                                          std::to_string(seed_rows) + ") r(i) ORDER BY i");
+				string error;
+				REQUIRE(ColumnDataCollection::ResultEquals(old->Collection(), original->Collection(), error, true));
+				old.reset();
+				original.reset();
+				old_reader.Commit();
+				if (rocks) {
+					Execute(coordinator, "DETACH mw");
+					domain.reset();
+					Execute(coordinator, attach);
+					verify(coordinator);
+				} else {
+					Execute(coordinator, "CHECKPOINT");
+				}
+			}
+			if (!rocks) {
+				DuckDB reopened(database_path.c_str());
+				Connection connection(reopened);
+				verify(connection);
+			}
+			prepare->Sync();
+			states->Sync();
+			config_file->Sync();
+			plans->Sync();
+		}
+	}
 }
 
 TEST_CASE("Planning facts capture and archive feed real SQL statistics without live observations",
