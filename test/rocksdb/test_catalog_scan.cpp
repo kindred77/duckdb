@@ -4802,16 +4802,21 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	const bool mutations = !mutation_mode.empty();
 	const auto tablet_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_TABLETS");
 	const auto gc_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_GC");
+	const auto stability_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_STABILITY");
 	REQUIRE((tablet_mode.empty() || tablet_mode == "2"));
 	REQUIRE((gc_mode.empty() || gc_mode == "1"));
+	REQUIRE((stability_mode.empty() || stability_mode == "1"));
+	const bool stability = !stability_mode.empty();
 	const bool multiple_tablets = !tablet_mode.empty(), check_gc = !gc_mode.empty();
 	REQUIRE((mutations || (!multiple_tablets && !check_gc)));
+	REQUIRE((!stability || (mutations && multiple_tablets && check_gc && !smoke && !profile)));
 	const idx_t request_stride = mutations && smoke ? 256 : max_requests;
 	const idx_t seed_rows = smoke ? (mutations ? 32768 : 8192) : 524288 + 8192;
-	const auto seconds = smoke ? 2 : 60;
+	const auto seconds = smoke ? 2 : stability ? 180 : 60;
 	const auto selected_case = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_CASE");
 	REQUIRE((selected_case.empty() || selected_case == "rocks_1" || selected_case == "rocks_2" ||
 	         selected_case == "native_1" || selected_case == "native_2"));
+	REQUIRE((!stability || selected_case == "rocks_2"));
 	const auto proof_path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
 	REQUIRE_FALSE(proof_path.empty());
 	DBConfig observer_config;
