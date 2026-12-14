@@ -6,6 +6,8 @@
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 
+#include <array>
+
 namespace duckdb {
 
 DistinctStatistics::DistinctStatistics() : log(make_uniq<HyperLogLog>()), sample_count(0), total_count(0) {
@@ -19,15 +21,20 @@ unique_ptr<DistinctStatistics> DistinctStatistics::Copy() const {
 	return make_uniq<DistinctStatistics>(log->Copy(), sample_count, total_count);
 }
 
-static SelectionVector CreateSampleSelection(idx_t sample_count) {
-	SelectionVector result(sample_count);
+using SampleSelections = std::array<SelectionVector, 32>;
+
+static SampleSelections CreateSampleSelections(idx_t sample_count) {
+	SampleSelections selections;
 	RandomEngine random(0);
-	for (idx_t i = 0; i < sample_count; i++) {
-		const auto begin = i * STANDARD_VECTOR_SIZE / sample_count;
-		const auto end = (i + 1) * STANDARD_VECTOR_SIZE / sample_count;
-		result.set_index(i, begin + random.NextRandomInteger64() % (end - begin));
+	for (auto &selection : selections) {
+		selection = SelectionVector(sample_count);
+		for (idx_t i = 0; i < sample_count; i++) {
+			const auto begin = i * STANDARD_VECTOR_SIZE / sample_count;
+			const auto end = (i + 1) * STANDARD_VECTOR_SIZE / sample_count;
+			selection.set_index(i, begin + random.NextRandomInteger64() % (end - begin));
+		}
 	}
-	return result;
+	return selections;
 }
 
 template <class T>
@@ -108,7 +115,16 @@ void DistinctStatistics::Merge(const DistinctStatistics &other) {
 }
 
 void DistinctStatistics::UpdateSample(const Vector &new_data, idx_t count, Vector &hashes) {
+	const auto row_offset = total_count.fetch_add(count);
+	UpdateSampleInternal(new_data, count, hashes, row_offset);
+}
+
+void DistinctStatistics::UpdateSample(const Vector &new_data, idx_t count, Vector &hashes, idx_t row_offset) {
 	total_count += count;
+	UpdateSampleInternal(new_data, count, hashes, row_offset);
+}
+
+void DistinctStatistics::UpdateSampleInternal(const Vector &new_data, idx_t count, Vector &hashes, idx_t row_offset) {
 	const auto original_count = count;
 	const auto sample_rate = new_data.GetType().IsIntegral() ? INTEGRAL_SAMPLE_RATE : BASE_SAMPLE_RATE;
 	// Sample up to 'sample_rate' of STANDARD_VECTOR_SIZE of this vector (at least 1)
@@ -121,11 +137,13 @@ void DistinctStatistics::UpdateSample(const Vector &new_data, idx_t count, Vecto
 		return;
 	}
 
-	static NoDestructor<SelectionVector> integral_sample(CreateSampleSelection(
+	static NoDestructor<SampleSelections> integral_samples(CreateSampleSelections(
 	    MaxValue<idx_t>(LossyNumericCast<idx_t>(INTEGRAL_SAMPLE_RATE * STANDARD_VECTOR_SIZE), 1)));
-	static NoDestructor<SelectionVector> other_sample(
-	    CreateSampleSelection(MaxValue<idx_t>(LossyNumericCast<idx_t>(BASE_SAMPLE_RATE * STANDARD_VECTOR_SIZE), 1)));
-	auto &sample_selection = new_data.GetType().IsIntegral() ? *integral_sample : *other_sample;
+	static NoDestructor<SampleSelections> other_samples(
+	    CreateSampleSelections(MaxValue<idx_t>(LossyNumericCast<idx_t>(BASE_SAMPLE_RATE * STANDARD_VECTOR_SIZE), 1)));
+	auto &selections = new_data.GetType().IsIntegral() ? *integral_samples : *other_samples;
+	// Mix the vector index so periodic keys do not repeatedly see the same sample.
+	auto &sample_selection = selections[Hash(uint64_t(row_offset / STANDARD_VECTOR_SIZE)) % selections.size()];
 	if (TryUpdateSampleValues(*log, new_data, sample_selection, count)) {
 		sample_count += count;
 		return;
