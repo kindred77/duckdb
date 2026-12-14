@@ -35,6 +35,8 @@ struct NativeSelectedPhysicalNode {
 	bool single_source;
 	bool layout = false;
 	bool warn_unordered_offset = false;
+	//! Derived from the complete native subtree before execution construction consumes expressions.
+	bool repeatable = false;
 	//! Query-local provenance for diagnostics.
 	idx_t source_stage;
 	idx_t source_cost_context;
@@ -65,6 +67,11 @@ public:
 	static unique_ptr<NativeSelectedPhysicalNode> WithLogicalView(unique_ptr<NativeSelectedPhysicalNode> root,
 	                                                              const std::function<void(LogicalOperator &)> &inspect,
 	                                                              const std::function<void()> &checkpoint);
+	//! Prepare an assembled subtree while its selected root is still owned.
+	static unique_ptr<NativeSelectedPhysicalNode>
+	WithLogicalView(unique_ptr<NativeSelectedPhysicalNode> root,
+	                const std::function<void(NativeSelectedPhysicalNode &, LogicalOperator &)> &inspect,
+	                const std::function<void()> &checkpoint);
 	static NativeSelectedPlan Extract(const Memo &memo, GroupId root, const CostContext &selected,
 	                                  const NativePhysicalCandidateProvider &provider, SearchBudget &budget,
 	                                  Binder &binder);

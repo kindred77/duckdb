@@ -1,4 +1,5 @@
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/execution/native_physical_plan_builder.hpp"
 
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
@@ -82,7 +83,7 @@ unique_ptr<PhysicalPlan> PhysicalPlanGenerator::Plan(unique_ptr<LogicalOperator>
 	return std::move(physical_plan);
 }
 
-PhysicalOperator &PhysicalPlanGenerator::ResolveAndPlan(LogicalOperator &op) {
+void ResolveNativePlanBindings(ClientContext &context, LogicalOperator &op) {
 	auto &profiler = QueryProfiler::Get(context);
 
 	// Resolve the types of each operator.
@@ -97,6 +98,11 @@ PhysicalOperator &PhysicalPlanGenerator::ResolveAndPlan(LogicalOperator &op) {
 		ColumnBindingResolver resolver;
 		resolver.VisitOperator(op);
 	}
+}
+
+PhysicalOperator &PhysicalPlanGenerator::ResolveAndPlan(LogicalOperator &op) {
+	ResolveNativePlanBindings(context, op);
+	auto &profiler = QueryProfiler::Get(context);
 
 	// Create the main physical plan.
 	{
@@ -109,22 +115,26 @@ PhysicalOperator &PhysicalPlanGenerator::ResolveAndPlan(LogicalOperator &op) {
 }
 
 unique_ptr<PhysicalPlan> PhysicalPlanGenerator::PlanInternal(LogicalOperator &op) {
-	if (!physical_plan) {
-		physical_plan = make_uniq<PhysicalPlan>(Allocator::Get(context));
-	}
+	ArenaRef();
 	op.estimated_cardinality = op.EstimateCardinality(context);
-	physical_plan->SetRoot(CreatePlan(op));
-	physical_plan->Root().estimated_cardinality = op.estimated_cardinality;
+	auto &root = CreatePlan(op);
+	return FinishNativePlan(context, std::move(physical_plan), root, op.estimated_cardinality);
+}
+
+unique_ptr<PhysicalPlan> FinishNativePlan(ClientContext &context, unique_ptr<PhysicalPlan> plan, PhysicalOperator &root,
+                                          idx_t cardinality) {
+	plan->SetRoot(root);
+	plan->Root().estimated_cardinality = cardinality;
 
 	auto debug_verify_vector = Settings::Get<DebugVerifyVectorSetting>(context);
 	if (debug_verify_vector != DebugVectorVerification::NONE) {
 		if (debug_verify_vector != DebugVectorVerification::DICTIONARY_EXPRESSION &&
 		    debug_verify_vector != DebugVectorVerification::VARIANT_VECTOR &&
 		    debug_verify_vector != DebugVectorVerification::SHREDDED_VECTOR) {
-			physical_plan->SetRoot(Make<PhysicalVerifyVector>(physical_plan->Root(), debug_verify_vector));
+			plan->SetRoot(plan->Make<PhysicalVerifyVector>(plan->Root(), debug_verify_vector));
 		}
 	}
-	return std::move(physical_plan);
+	return plan;
 }
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalOperator &op) {

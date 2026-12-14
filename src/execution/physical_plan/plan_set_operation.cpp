@@ -1,4 +1,5 @@
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/native_plan_helpers.hpp"
 
 #include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
 #include "duckdb/execution/operator/aggregate/physical_window.hpp"
@@ -110,6 +111,12 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalSetOperation &op) {
 	for (auto &child : op.children) {
 		children.push_back(CreatePlanRecursive(*child));
 	}
+	return BuildNativeSetOperation(context, *this, op, children);
+}
+
+PhysicalOperator &BuildNativeSetOperation(ClientContext &context, PhysicalPlanGenerator &generator,
+                                          LogicalSetOperation &op,
+                                          const ArenaLinkedList<reference<PhysicalOperator>> &children) {
 	for (auto &child : children) {
 		if (child.get().GetTypes() != children[0].get().GetTypes()) {
 			throw InvalidInputException("Type mismatch for SET OPERATION");
@@ -120,15 +127,15 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalSetOperation &op) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_UNION:
 		// UNION
-		result = Make<PhysicalUnion>(op.types, std::move(children), op.estimated_cardinality, op.allow_out_of_order);
+		result = generator.Make<PhysicalUnion>(op.types, children, op.estimated_cardinality, op.allow_out_of_order);
 		break;
 	case LogicalOperatorType::LOGICAL_EXCEPT:
 	case LogicalOperatorType::LOGICAL_INTERSECT: {
 		if (children.size() != 2) {
 			throw InternalException("EXCEPT / INTERSECT must have exactly two children");
 		}
-		auto &left = children[0];
-		auto &right = children[1];
+		auto left = children[0];
+		auto right = children[1];
 		auto types = GetComparisonTypes(context, op, left.get().GetTypes(), right.get().GetTypes());
 		D_ASSERT(op.correlated_column_count <= types.size());
 		vector<JoinCondition> conditions;
@@ -144,14 +151,14 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalSetOperation &op) {
 			window_types.push_back(LogicalType::BIGINT);
 
 			auto select_list = CreatePartitionedRowNumExpression(context, types, op.correlated_column_count);
-			auto &left_window =
-			    Make<PhysicalWindow>(context, window_types, std::move(select_list), left.get().estimated_cardinality);
+			auto &left_window = generator.Make<PhysicalWindow>(context, window_types, std::move(select_list),
+			                                                   left.get().estimated_cardinality);
 			left_window.children.push_back(left);
 			left = left_window;
 
 			select_list = CreatePartitionedRowNumExpression(context, types, op.correlated_column_count);
-			auto &right_window =
-			    Make<PhysicalWindow>(context, window_types, std::move(select_list), right.get().estimated_cardinality);
+			auto &right_window = generator.Make<PhysicalWindow>(context, window_types, std::move(select_list),
+			                                                    right.get().estimated_cardinality);
 			right_window.children.push_back(right);
 			right = right_window;
 
@@ -165,7 +172,8 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalSetOperation &op) {
 		// INTERSECT is SEMI join
 
 		JoinType join_type = op.type == LogicalOperatorType::LOGICAL_EXCEPT ? JoinType::ANTI : JoinType::SEMI;
-		result = Make<PhysicalHashJoin>(op, left, right, std::move(conditions), join_type, op.estimated_cardinality);
+		result = generator.Make<PhysicalHashJoin>(op, left, right, std::move(conditions), join_type,
+		                                          op.estimated_cardinality);
 
 		// For EXCEPT ALL / INTERSECT ALL we need to remove the row number column again
 		if (op.setop_all) {
@@ -177,7 +185,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalSetOperation &op) {
 			for (idx_t i = 0; i < types.size(); i++) {
 				select_list.push_back(make_uniq<BoundReferenceExpression>(types[i], i));
 			}
-			auto &proj = Make<PhysicalProjection>(types, std::move(select_list), op.estimated_cardinality);
+			auto &proj = generator.Make<PhysicalProjection>(types, std::move(select_list), op.estimated_cardinality);
 			proj.children.push_back(*result);
 			result = proj;
 		}
@@ -194,8 +202,8 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalSetOperation &op) {
 		for (idx_t i = 0; i < types.size(); i++) {
 			groups.push_back(make_uniq<BoundReferenceExpression>(types[i], i));
 		}
-		auto &group_by = Make<PhysicalHashAggregate>(context, op.types, std::move(aggregates), std::move(groups),
-		                                             result->estimated_cardinality);
+		auto &group_by = generator.Make<PhysicalHashAggregate>(context, op.types, std::move(aggregates),
+		                                                       std::move(groups), result->estimated_cardinality);
 		group_by.children.push_back(*result);
 		result = group_by;
 	}

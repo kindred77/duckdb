@@ -1,6 +1,7 @@
 #include "duckdb/execution/operator/filter/physical_filter.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/optimizer/matcher/expression_matcher.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -13,7 +14,11 @@ namespace duckdb {
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalFilter &op) {
 	D_ASSERT(op.children.size() == 1);
-	reference<PhysicalOperator> plan = CreatePlanRecursive(*op.children[0]);
+	return BuildNativeFilter(*this, op, CreatePlanRecursive(*op.children[0]));
+}
+
+PhysicalOperator &BuildNativeFilter(PhysicalPlanGenerator &generator, LogicalFilter &op, PhysicalOperator &child) {
+	reference<PhysicalOperator> plan = child;
 	for (idx_t i = 0; i < op.expressions.size(); i++) {
 		if (ExpressionFilter::IsOptionalExpression(*op.expressions[i])) {
 			op.expressions.erase_at(i--);
@@ -21,7 +26,8 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalFilter &op) {
 	}
 	if (!op.expressions.empty()) {
 		// create a filter if there is anything to filter
-		auto &filter = Make<PhysicalFilter>(plan.get().GetTypes(), std::move(op.expressions), op.estimated_cardinality);
+		auto &filter =
+		    generator.Make<PhysicalFilter>(plan.get().GetTypes(), std::move(op.expressions), op.estimated_cardinality);
 		filter.children.push_back(plan);
 		plan = filter;
 	}
@@ -31,7 +37,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalFilter &op) {
 		for (idx_t i = 0; i < op.projection_map.size(); i++) {
 			select_list.push_back(make_uniq<BoundReferenceExpression>(op.types[i], op.projection_map[i]));
 		}
-		auto &proj = Make<PhysicalProjection>(op.types, std::move(select_list), op.estimated_cardinality);
+		auto &proj = generator.Make<PhysicalProjection>(op.types, std::move(select_list), op.estimated_cardinality);
 		proj.children.push_back(plan);
 		plan = proj;
 	}

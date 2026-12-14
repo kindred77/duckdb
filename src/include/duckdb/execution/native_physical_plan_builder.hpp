@@ -16,6 +16,7 @@
 
 namespace duckdb {
 class NativeLimitedDistinctPlan;
+struct NativeSelectedPhysicalNode;
 class ClientContext;
 class LogicalDependencyList;
 class PhysicalOperator;
@@ -28,6 +29,8 @@ class NativeTopKeyRecipe;
 class TableScanPlan;
 class NativeTableInOutInputPlan;
 class LogicalMaterializedCTE;
+class LogicalComparisonJoin;
+class LogicalAggregate;
 
 //! Frozen CTE execution policy and constructor assumptions.
 struct NativeCTEParameters {
@@ -108,6 +111,8 @@ public:
 	static unique_ptr<PhysicalPlan> Plan(ClientContext &context, unique_ptr<LogicalOperator> logical,
 	                                     const vector<NativePhysicalPlanRecipe> &recipes,
 	                                     optional_ptr<LogicalDependencyList> dependencies = nullptr);
+	static unique_ptr<PhysicalPlan> Plan(ClientContext &context, unique_ptr<NativeSelectedPhysicalNode> selected,
+	                                     optional_ptr<LogicalDependencyList> dependencies = nullptr);
 
 private:
 	reference_map_t<LogicalOperator, NativePhysicalImplementation> implementations;
@@ -123,6 +128,16 @@ private:
 
 private:
 	void Validate(ClientContext &context, LogicalOperator &logical, const vector<NativePhysicalPlanRecipe> &recipes);
+	static PhysicalOperator &CreateSelectedPlan(PhysicalPlanGenerator &generator, NativeSelectedPhysicalNode &node);
+	static PhysicalOperator &CreateSelectedPlanInternal(PhysicalPlanGenerator &generator,
+	                                                    NativeSelectedPhysicalNode &node);
+	static PhysicalOperator &BuildSelectedJoin(PhysicalPlanGenerator &generator, LogicalComparisonJoin &join,
+	                                           NativePhysicalImplementation implementation, PhysicalOperator &left,
+	                                           PhysicalOperator &right);
+	static PhysicalOperator &BuildSelectedAggregate(PhysicalPlanGenerator &generator, LogicalAggregate &aggregate,
+	                                                NativePhysicalImplementation implementation,
+	                                                PhysicalOperator &child,
+	                                                optional_ptr<const NativeLimitedDistinctPlan> limited = nullptr);
 	PhysicalOperator &CreatePlan(PhysicalPlanGenerator &generator, LogicalOperator &op) const;
 	PhysicalOperator &CreatePlanInternal(PhysicalPlanGenerator &generator, LogicalOperator &op) const;
 };

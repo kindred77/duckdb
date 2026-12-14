@@ -5,8 +5,12 @@
 #include "duckdb/optimizer/group_by_top_key.hpp"
 #include "duckdb/execution/sample_plan.hpp"
 #include "duckdb/execution/native_physical_plan_builder.hpp"
+#include "duckdb/optimizer/cbo/native_plan_selection.hpp"
+#include "duckdb/planner/logical_operator_repeatability.hpp"
+#include "duckdb/main/query_profiler.hpp"
 #include "duckdb/execution/window_plan.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
 #include "duckdb/execution/operator/aggregate/physical_perfecthash_aggregate.hpp"
 #include "duckdb/execution/operator/aggregate/physical_partitioned_aggregate.hpp"
@@ -357,6 +361,116 @@ static void ValidateNativeCTEScopes(ClientContext &context, LogicalOperator &log
 	}
 }
 
+namespace {
+PhysicalOperator &BuildSelectedStreamingLimit(ClientContext &context, PhysicalPlanGenerator &generator,
+                                              LogicalLimit &limit, PhysicalOperator &child) {
+	PhysicalPlanGenerator::ValidateLimitOffsetOrder(context, limit, child);
+	auto &result = generator.Make<PhysicalStreamingLimit>(
+	    limit.types, std::move(limit.limit_val), std::move(limit.offset_val), limit.estimated_cardinality, false);
+	result.children.emplace_back(child);
+	return result;
+}
+
+bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &node, LogicalOperator &logical,
+                           optional_idx distinct_permission = {}, bool allow_projection = false) {
+	context.InterruptCheck();
+	if (auto rejection = NativeImplementationRejection(logical, node.implementation, node.children.size())) {
+		throw NotImplementedException("%s", rejection);
+	}
+	switch (node.implementation) {
+	case NativePhysicalImplementation::LIMITED_DISTINCT: {
+		const auto program = std::get_if<shared_ptr<const NativeLimitedDistinctPlan>>(&node.program);
+		if (!program || !*program) {
+			throw InternalException("Missing frozen native limited distinct plan");
+		}
+		if (!distinct_permission.IsValid() || distinct_permission.GetIndex() > (*program)->limit) {
+			throw InternalException("Limited distinct lost its consuming LIMIT permission");
+		}
+		(*program)->Validate(logical.Cast<LogicalAggregate>());
+		break;
+	}
+	case NativePhysicalImplementation::TABLE_SCAN: {
+		const auto scan = std::get_if<shared_ptr<const TableScanPlan>>(&node.program);
+		if ((scan && *scan) || (!scan && !std::holds_alternative<std::monostate>(node.program))) {
+			throw InternalException("Unexpected frozen program on a normal native scan");
+		}
+		break;
+	}
+	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
+		if (logical.type != LogicalOperatorType::LOGICAL_CHUNK_GET) {
+			throw NotImplementedException("Direct physical construction does not support CTE references yet");
+		}
+		DUCKDB_EXPLICIT_FALLTHROUGH;
+	case NativePhysicalImplementation::DUMMY_SCAN:
+	case NativePhysicalImplementation::EMPTY_RESULT:
+	case NativePhysicalImplementation::HASH_JOIN:
+	case NativePhysicalImplementation::NESTED_LOOP_JOIN:
+	case NativePhysicalImplementation::HASH_AGGREGATE:
+	case NativePhysicalImplementation::UNGROUPED_AGGREGATE:
+	case NativePhysicalImplementation::FILTER:
+	case NativePhysicalImplementation::PROJECTION:
+	case NativePhysicalImplementation::ORDER:
+	case NativePhysicalImplementation::UNNEST:
+	case NativePhysicalImplementation::CROSS_PRODUCT:
+	case NativePhysicalImplementation::STREAMING_LIMIT:
+		if (!std::holds_alternative<std::monostate>(node.program)) {
+			throw InternalException("Unexpected frozen program on the selected implementation");
+		}
+		break;
+	case NativePhysicalImplementation::UNION_ALL:
+	case NativePhysicalImplementation::UNION_DISTINCT:
+	case NativePhysicalImplementation::EXCEPT_ALL:
+	case NativePhysicalImplementation::EXCEPT_DISTINCT:
+	case NativePhysicalImplementation::INTERSECT_ALL:
+	case NativePhysicalImplementation::INTERSECT_DISTINCT:
+		if (!std::holds_alternative<std::monostate>(node.program)) {
+			throw InternalException("Unexpected frozen program on a selected set operation");
+		}
+		for (auto &child : logical.children) {
+			if (child->types != logical.children[0]->types) {
+				throw InvalidInputException("Type mismatch for SET OPERATION");
+			}
+		}
+		break;
+	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
+		if (!std::holds_alternative<std::monostate>(node.program) ||
+		    !PhysicalPlanGenerator::CanUsePartitionedAggregate(logical.Cast<LogicalAggregate>())) {
+			throw InternalException("Selected native partitioned aggregate has an invalid static layout");
+		}
+		break;
+	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE: {
+		vector<idx_t> bits;
+		if (!std::holds_alternative<std::monostate>(node.program) ||
+		    !PhysicalPlanGenerator::CanUsePerfectHashAggregate(context, logical.Cast<LogicalAggregate>(), bits)) {
+			throw InternalException("Selected native perfect hash aggregate has an invalid static layout");
+		}
+		break;
+	}
+	default:
+		throw NotImplementedException("Selected implementation has no direct physical construction yet");
+	}
+	if (logical.children.size() != node.children.size()) {
+		throw InternalException("Selected physical layout changed during preflight");
+	}
+	bool has_side_effects = logical.HasLocalSideEffects();
+	for (idx_t slot = 0; slot < node.children.size(); slot++) {
+		optional_idx child_permission;
+		bool child_projection = false;
+		if (!slot && node.implementation == NativePhysicalImplementation::STREAMING_LIMIT) {
+			child_permission = NativeLimitedDistinctPlan::GetLimit(logical.Cast<LogicalLimit>());
+			child_projection = child_permission.IsValid();
+		} else if (!slot && node.implementation == NativePhysicalImplementation::PROJECTION && allow_projection) {
+			child_permission = distinct_permission;
+		}
+		has_side_effects |= PreflightSelectedNode(context, *node.children[slot], *logical.children[slot],
+		                                          child_permission, child_projection);
+	}
+	node.repeatable = !has_side_effects &&
+	                  ClassifyLogicalOperatorLocalRepeatability(logical) == LogicalOperatorRepeatability::REPEATABLE;
+	return has_side_effects;
+}
+} // namespace
+
 void NativePhysicalPlanBuilder::Validate(ClientContext &context, LogicalOperator &logical,
                                          const vector<NativePhysicalPlanRecipe> &recipes) {
 	if (recipes.empty() || recipes.size() > 100000) {
@@ -537,6 +651,184 @@ unique_ptr<PhysicalPlan> NativePhysicalPlanBuilder::Plan(ClientContext &context,
 	return result;
 }
 
+unique_ptr<PhysicalPlan> NativePhysicalPlanBuilder::Plan(ClientContext &context,
+                                                         unique_ptr<NativeSelectedPhysicalNode> selected,
+                                                         optional_ptr<LogicalDependencyList> dependencies) {
+	PhysicalPlanGenerator generator(context);
+	selected = NativePlanSelection::WithLogicalView(
+	    std::move(selected),
+	    [&](NativeSelectedPhysicalNode &root, LogicalOperator &logical) {
+		    PreflightSelectedNode(context, root, logical);
+		    ResolveNativePlanBindings(context, logical);
+		    logical.estimated_cardinality = logical.EstimateCardinality(context);
+	    },
+	    [&]() { context.InterruptCheck(); });
+	unique_ptr<PhysicalPlan> result;
+	{
+		auto timer = QueryProfiler::Get(context).StartTimer<MetricPhysicalPlannerCreatePlan>();
+		generator.ArenaRef();
+		auto &root = CreateSelectedPlan(generator, *selected);
+		result = FinishNativePlan(context, std::move(generator.physical_plan), root,
+		                          selected->local_operator->estimated_cardinality);
+	}
+	result->Root().Verify();
+	if (dependencies) {
+		for (const auto &dependency : generator.dependencies.Set()) {
+			dependencies->AddDependency(dependency);
+		}
+	}
+	return result;
+}
+
+PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlan(PhysicalPlanGenerator &generator,
+                                                                NativeSelectedPhysicalNode &node) {
+	generator.context.InterruptCheck();
+	auto &physical = CreateSelectedPlanInternal(generator, node);
+	if (!node.repeatable) {
+		generator.non_repeatable_operators.insert(physical);
+	}
+	if (node.single_source && physical.GetSources().size() != 1) {
+		throw InternalException("Selected native single source proof does not match the constructed graph");
+	}
+	return physical;
+}
+
+PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(PhysicalPlanGenerator &generator,
+                                                                        NativeSelectedPhysicalNode &node) {
+	auto &local = *node.local_operator;
+	auto child = [&](idx_t slot) -> PhysicalOperator & {
+		return CreateSelectedPlan(generator, *node.children[slot]);
+	};
+	switch (node.implementation) {
+	case NativePhysicalImplementation::TABLE_SCAN:
+		return generator.CreatePlan(local.Cast<LogicalGet>());
+	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
+		return generator.CreatePlan(local.Cast<LogicalColumnDataGet>());
+	case NativePhysicalImplementation::DUMMY_SCAN:
+		return generator.CreatePlan(local.Cast<LogicalDummyScan>());
+	case NativePhysicalImplementation::EMPTY_RESULT:
+		return generator.CreatePlan(local.Cast<LogicalEmptyResult>());
+	case NativePhysicalImplementation::FILTER:
+		return BuildNativeFilter(generator, local.Cast<LogicalFilter>(), child(0));
+	case NativePhysicalImplementation::PROJECTION:
+		return BuildNativeProjection(generator, local.Cast<LogicalProjection>(), child(0));
+	case NativePhysicalImplementation::ORDER:
+		return BuildNativeOrder(generator, local.Cast<LogicalOrder>(), child(0));
+	case NativePhysicalImplementation::UNNEST:
+		return BuildNativeUnnest(generator, local.Cast<LogicalUnnest>(), child(0));
+	case NativePhysicalImplementation::CROSS_PRODUCT: {
+		auto &left = child(0);
+		auto &right = child(1);
+		return BuildNativeCrossProduct(generator, local.Cast<LogicalCrossProduct>(), left, right);
+	}
+	case NativePhysicalImplementation::HASH_JOIN:
+	case NativePhysicalImplementation::NESTED_LOOP_JOIN: {
+		auto &left = child(0);
+		auto &right = child(1);
+		return BuildSelectedJoin(generator, local.Cast<LogicalComparisonJoin>(), node.implementation, left, right);
+	}
+	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
+	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
+	case NativePhysicalImplementation::HASH_AGGREGATE:
+	case NativePhysicalImplementation::UNGROUPED_AGGREGATE:
+		return BuildSelectedAggregate(generator, local.Cast<LogicalAggregate>(), node.implementation, child(0));
+	case NativePhysicalImplementation::LIMITED_DISTINCT:
+		return BuildSelectedAggregate(generator, local.Cast<LogicalAggregate>(), node.implementation, child(0),
+		                              std::get<shared_ptr<const NativeLimitedDistinctPlan>>(node.program));
+	case NativePhysicalImplementation::UNION_ALL:
+	case NativePhysicalImplementation::UNION_DISTINCT:
+	case NativePhysicalImplementation::EXCEPT_ALL:
+	case NativePhysicalImplementation::EXCEPT_DISTINCT:
+	case NativePhysicalImplementation::INTERSECT_ALL:
+	case NativePhysicalImplementation::INTERSECT_DISTINCT: {
+		ArenaLinkedList<reference<PhysicalOperator>> children(generator.ArenaRef());
+		for (idx_t slot = 0; slot < node.children.size(); slot++) {
+			children.push_back(child(slot));
+		}
+		return BuildNativeSetOperation(generator.context, generator, local.Cast<LogicalSetOperation>(), children);
+	}
+	case NativePhysicalImplementation::STREAMING_LIMIT:
+		return BuildSelectedStreamingLimit(generator.context, generator, local.Cast<LogicalLimit>(), child(0));
+	default:
+		throw InternalException("Native selection changed after physical preflight");
+	}
+}
+
+PhysicalOperator &NativePhysicalPlanBuilder::BuildSelectedJoin(PhysicalPlanGenerator &generator,
+                                                               LogicalComparisonJoin &join,
+                                                               NativePhysicalImplementation implementation,
+                                                               PhysicalOperator &left, PhysicalOperator &right) {
+	if (implementation == NativePhysicalImplementation::HASH_JOIN) {
+		return generator.Make<PhysicalHashJoin>(join, left, right, std::move(join.conditions), join.join_type,
+		                                        join.left_projection_map, join.right_projection_map,
+		                                        std::move(join.mark_types), join.estimated_cardinality,
+		                                        std::move(join.filter_pushdown));
+	}
+	auto pruned = generator.ExtractPrunedJoinProjection(join, left, right, join.join_type != JoinType::MARK, true);
+	auto &result = generator.Make<PhysicalNestedLoopJoin>(generator.context, join, left, right,
+	                                                      std::move(join.conditions), join.join_type,
+	                                                      join.estimated_cardinality, std::move(join.filter_pushdown));
+	return generator.RestorePrunedJoinProjection(join, result, std::move(pruned));
+}
+
+PhysicalOperator &
+NativePhysicalPlanBuilder::BuildSelectedAggregate(PhysicalPlanGenerator &generator, LogicalAggregate &aggregate,
+                                                  NativePhysicalImplementation implementation, PhysicalOperator &child,
+                                                  optional_ptr<const NativeLimitedDistinctPlan> limited) {
+	const bool ungrouped = implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE;
+	auto &input = generator.ExtractAggregateExpressions(child, aggregate.expressions, aggregate.groups,
+	                                                    aggregate.grouping_sets, !ungrouped);
+	if (implementation == NativePhysicalImplementation::LIMITED_DISTINCT) {
+		if (!limited) {
+			throw InternalException("Missing frozen native limited distinct plan");
+		}
+		const auto &program = *limited;
+		program.Validate(aggregate);
+		auto &result = generator.Make<PhysicalLimitedDistinct>(aggregate.types, std::move(aggregate.groups),
+		                                                       std::move(aggregate.expressions), program.limit,
+		                                                       aggregate.estimated_cardinality);
+		result.children.emplace_back(input);
+		return result;
+	}
+	if (ungrouped) {
+		auto &result =
+		    generator.Make<PhysicalUngroupedAggregate>(aggregate.types, std::move(aggregate.expressions),
+		                                               aggregate.estimated_cardinality, aggregate.distinct_validity);
+		result.children.emplace_back(input);
+		return result;
+	}
+	if (implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE) {
+		vector<column_t> partition_columns;
+		if (!PhysicalPlanGenerator::CanUsePartitionedAggregate(aggregate) ||
+		    !PhysicalPlanGenerator::HasSingleValuePartitions(generator.context, aggregate.groups, input,
+		                                                     partition_columns)) {
+			throw InternalException("Selected native partitioned aggregate recipe is no longer legal");
+		}
+		auto &result = generator.Make<PhysicalPartitionedAggregate>(
+		    generator.context, aggregate.types, std::move(aggregate.expressions), std::move(aggregate.groups),
+		    std::move(partition_columns), aggregate.estimated_cardinality);
+		result.children.emplace_back(input);
+		return result;
+	}
+	if (implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) {
+		vector<idx_t> required_bits;
+		if (!PhysicalPlanGenerator::CanUsePerfectHashAggregate(generator.context, aggregate, required_bits)) {
+			throw InternalException("Selected native perfect hash recipe is no longer legal");
+		}
+		auto &result = generator.Make<PhysicalPerfectHashAggregate>(
+		    generator.context, aggregate.types, std::move(aggregate.expressions), std::move(aggregate.groups),
+		    aggregate.group_stats, std::move(required_bits), aggregate.estimated_cardinality);
+		result.children.emplace_back(input);
+		return result;
+	}
+	auto &result = generator.Make<PhysicalHashAggregate>(
+	    generator.context, aggregate.types, std::move(aggregate.expressions), std::move(aggregate.groups),
+	    std::move(aggregate.grouping_sets), std::move(aggregate.grouping_functions), aggregate.estimated_cardinality,
+	    TupleDataValidityType::CAN_HAVE_NULL_VALUES, aggregate.distinct_validity);
+	result.children.emplace_back(input);
+	return result;
+}
+
 PhysicalOperator &NativePhysicalPlanBuilder::CreatePlan(PhysicalPlanGenerator &generator, LogicalOperator &op) const {
 	auto &result = CreatePlanInternal(generator, op);
 	if (single_sources.count(op)) {
@@ -667,85 +959,23 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreatePlanInternal(PhysicalPlanGene
 	}
 	case NativePhysicalImplementation::HASH_JOIN:
 	case NativePhysicalImplementation::NESTED_LOOP_JOIN: {
-		auto &join = op.Cast<LogicalComparisonJoin>();
 		auto &left = generator.CreatePlan(*op.children[0]);
 		auto &right = generator.CreatePlan(*op.children[1]);
-		if (entry->second == NativePhysicalImplementation::HASH_JOIN) {
-			return generator.Make<PhysicalHashJoin>(join, left, right, std::move(join.conditions), join.join_type,
-			                                        join.left_projection_map, join.right_projection_map,
-			                                        std::move(join.mark_types), join.estimated_cardinality,
-			                                        std::move(join.filter_pushdown));
-		}
-		auto pruned = generator.ExtractPrunedJoinProjection(join, left, right, join.join_type != JoinType::MARK, true);
-		auto &result = generator.Make<PhysicalNestedLoopJoin>(
-		    generator.context, join, left, right, std::move(join.conditions), join.join_type,
-		    join.estimated_cardinality, std::move(join.filter_pushdown));
-		return generator.RestorePrunedJoinProjection(join, result, std::move(pruned));
+		return BuildSelectedJoin(generator, op.Cast<LogicalComparisonJoin>(), entry->second, left, right);
 	}
 	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
 	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
-	case NativePhysicalImplementation::LIMITED_DISTINCT:
 	case NativePhysicalImplementation::HASH_AGGREGATE:
-	case NativePhysicalImplementation::UNGROUPED_AGGREGATE: {
-		auto &aggregate = op.Cast<LogicalAggregate>();
-		auto &child = generator.CreatePlan(*op.children[0]);
-		const bool ungrouped = entry->second == NativePhysicalImplementation::UNGROUPED_AGGREGATE;
-		auto &input = generator.ExtractAggregateExpressions(child, aggregate.expressions, aggregate.groups,
-		                                                    aggregate.grouping_sets, !ungrouped);
-		if (entry->second == NativePhysicalImplementation::LIMITED_DISTINCT) {
-			auto &program = *limited_distinct_programs.at(op);
-			program.Validate(aggregate);
-			auto &result = generator.Make<PhysicalLimitedDistinct>(op.types, std::move(aggregate.groups),
-			                                                       std::move(aggregate.expressions), program.limit,
-			                                                       op.estimated_cardinality);
-			result.children.emplace_back(input);
-			return result;
-		}
-		if (ungrouped) {
-			auto &result = generator.Make<PhysicalUngroupedAggregate>(
-			    op.types, std::move(aggregate.expressions), op.estimated_cardinality, aggregate.distinct_validity);
-			result.children.emplace_back(input);
-			return result;
-		}
-		if (entry->second == NativePhysicalImplementation::PARTITIONED_AGGREGATE) {
-			vector<column_t> partition_columns;
-			if (!PhysicalPlanGenerator::CanUsePartitionedAggregate(aggregate) ||
-			    !PhysicalPlanGenerator::HasSingleValuePartitions(generator.context, aggregate.groups, input,
-			                                                     partition_columns)) {
-				throw InternalException("Selected native partitioned aggregate recipe is no longer legal");
-			}
-			auto &result = generator.Make<PhysicalPartitionedAggregate>(
-			    generator.context, op.types, std::move(aggregate.expressions), std::move(aggregate.groups),
-			    std::move(partition_columns), op.estimated_cardinality);
-			result.children.emplace_back(input);
-			return result;
-		}
-		if (entry->second == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) {
-			vector<idx_t> required_bits;
-			if (!PhysicalPlanGenerator::CanUsePerfectHashAggregate(generator.context, aggregate, required_bits)) {
-				throw InternalException("Selected native perfect hash recipe is no longer legal");
-			}
-			auto &result = generator.Make<PhysicalPerfectHashAggregate>(
-			    generator.context, op.types, std::move(aggregate.expressions), std::move(aggregate.groups),
-			    aggregate.group_stats, std::move(required_bits), op.estimated_cardinality);
-			result.children.emplace_back(input);
-			return result;
-		}
-		auto &result = generator.Make<PhysicalHashAggregate>(
-		    generator.context, op.types, std::move(aggregate.expressions), std::move(aggregate.groups),
-		    std::move(aggregate.grouping_sets), std::move(aggregate.grouping_functions), op.estimated_cardinality,
-		    TupleDataValidityType::CAN_HAVE_NULL_VALUES, aggregate.distinct_validity);
-		result.children.emplace_back(input);
-		return result;
-	}
+	case NativePhysicalImplementation::UNGROUPED_AGGREGATE:
+		return BuildSelectedAggregate(generator, op.Cast<LogicalAggregate>(), entry->second,
+		                              generator.CreatePlan(*op.children[0]));
+	case NativePhysicalImplementation::LIMITED_DISTINCT:
+		return BuildSelectedAggregate(generator, op.Cast<LogicalAggregate>(), entry->second,
+		                              generator.CreatePlan(*op.children[0]), limited_distinct_programs.at(op));
 	case NativePhysicalImplementation::STREAMING_LIMIT: {
 		auto &limit = op.Cast<LogicalLimit>();
 		auto &child = generator.CreatePlan(*op.children[0]);
-		PhysicalPlanGenerator::ValidateLimitOffsetOrder(generator.context, limit, child);
-		auto &result = generator.Make<PhysicalStreamingLimit>(
-		    op.types, std::move(limit.limit_val), std::move(limit.offset_val), op.estimated_cardinality, false);
-		result.children.emplace_back(child);
-		return result;
+		return BuildSelectedStreamingLimit(generator.context, generator, limit, child);
 	}
 	default:
 		throw InternalException("Unknown selected native physical implementation");
