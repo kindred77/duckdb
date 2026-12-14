@@ -388,6 +388,27 @@
       "visibility phase contains full RowTarget construction, not bitmap-only cost",
       "COMMIT actual gate/admission/IO breakdown remains unmeasured",
       "no changes to maintenance wait/rejection policy or original storage model"
-    ]
+    ],
+    "latest_integration": {
+      "remote": "cfdb2768df4",
+      "head": "f73f16f0f86ed4ca6849da31080f733483527909",
+      "build": "mutation_profile_window_merge_build_01",
+      "actual_build_steps": 12,
+      "run": "mutation_profile_window_merge_green_01",
+      "tests": 27,
+      "seconds": 24,
+      "skipped": 0,
+      "profile_smoke": "mutation_profile_window_merge_smoke_01",
+      "disabled_control": "mutation_profile_window_merge_disabled_01",
+      "smoke_seconds_each": 4,
+      "narrow": "mutation_profile_window_merge_narrow_01",
+      "narrow_seconds": 23,
+      "narrow_records": 33,
+      "source_records": 4,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\mutation_profile_merged_20261215a",
+      "corrected_fixture_unchanged": true,
+      "two_formal_diagnostics_rerun": false,
+      "core_cpp_tests_enabled": false
+    }
   }
 }
