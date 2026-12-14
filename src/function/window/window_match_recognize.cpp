@@ -279,11 +279,11 @@ void WindowMatchRecognizeExecutor::GetBounds(WindowBoundsSet &required, const Bo
 	// matching spans a whole partition rather than a frame, so no frame boundaries are needed
 }
 
-void WindowMatchRecognizeExecutor::GetSharing(WindowExecutor &executor, WindowSharedExpressions &shared) {
-	auto &config = executor.wexpr.BindInfo()->Cast<MatchRecognizeFunctionData>();
+void WindowMatchRecognizeExecutor::GetSharing(WindowExpressionLayout &layout, WindowSharedExpressions &shared) {
+	auto &config = layout.wexpr.BindInfo()->Cast<MatchRecognizeFunctionData>();
 	// the conditions are evaluated per chunk as the rows arrive
-	for (auto &child : executor.wexpr.GetChildren()) {
-		executor.child_idx.emplace_back(shared.RegisterSink(child));
+	for (auto &child : layout.wexpr.GetChildren()) {
+		layout.child_idx.emplace_back(shared.RegisterSink(child));
 	}
 	// a condition settled per candidate row reads arbitrary rows, so the group has to stay
 	auto per_row = !config.navigations.empty();
@@ -291,8 +291,8 @@ void WindowMatchRecognizeExecutor::GetSharing(WindowExecutor &executor, WindowSh
 		per_row = per_row || scoped;
 	}
 	if (per_row) {
-		for (auto &child : executor.wexpr.GetChildren()) {
-			executor.aux_idx.emplace_back(shared.RegisterCollection(child, false));
+		for (auto &child : layout.wexpr.GetChildren()) {
+			layout.aux_idx.emplace_back(shared.RegisterCollection(child, false));
 		}
 	}
 }
@@ -1157,10 +1157,10 @@ WindowFunction MatchRecognizeFun::GetFunction() {
 	// called with the columns the conditions read; everything else arrives as bind data
 	WindowFunction fun(Name, {LogicalType::ANY}, WindowMatchRecognizeExecutor::ResultType(),
 	                   ExpressionType::WINDOW_FUNCTION, WindowMatchRecognizeExecutor::Bind,
-	                   WindowMatchRecognizeExecutor::GetBounds, WindowMatchRecognizeExecutor::GetSharing,
-	                   WindowMatchRecognizeExecutor::GetGlobal, WindowMatchRecognizeExecutor::GetLocal,
-	                   WindowMatchRecognizeExecutor::Sink, WindowMatchRecognizeExecutor::Finalize,
-	                   WindowMatchRecognizeExecutor::GetData);
+	                   WindowMatchRecognizeExecutor::GetBounds, nullptr, WindowMatchRecognizeExecutor::GetGlobal,
+	                   WindowMatchRecognizeExecutor::GetLocal, WindowMatchRecognizeExecutor::Sink,
+	                   WindowMatchRecognizeExecutor::Finalize, WindowMatchRecognizeExecutor::GetData);
+	WindowExpressionLayout::SetCallback(fun, WindowMatchRecognizeExecutor::GetSharing);
 	auto &signature = fun.GetSignature();
 	signature = FunctionSignature(vector<FunctionParameter>(), WindowMatchRecognizeExecutor::ResultType());
 	signature.AddParameter(Identifier("columns"), LogicalType::ANY);

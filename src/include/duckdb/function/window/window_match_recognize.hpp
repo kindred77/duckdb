@@ -19,7 +19,7 @@ struct WindowMatchRecognizeExecutor {
 	                      const BoundWindowFunction &function);
 	static unique_ptr<FunctionData> Deserialize(Deserializer &deserializer, BoundWindowFunction &function);
 	static void GetBounds(WindowBoundsSet &required, const BoundWindowExpression &wexpr);
-	static void GetSharing(WindowExecutor &executor, WindowSharedExpressions &shared);
+	static void GetSharing(WindowExpressionLayout &layout, WindowSharedExpressions &shared);
 	static unique_ptr<GlobalSinkState> GetGlobal(ClientContext &client, const WindowExecutor &executor,
 	                                             const idx_t payload_count, const ValidityMask &partition_mask,
 	                                             const ValidityMask &order_mask);

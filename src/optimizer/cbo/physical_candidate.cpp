@@ -1,6 +1,7 @@
 #include "duckdb/execution/projection_plan.hpp"
 #include "duckdb/function/scalar/string_cost.hpp"
 #include "duckdb/function/window/window_aggregate_function.hpp"
+#include "duckdb/function/window/window_executor.hpp"
 #include "duckdb/function/window/window_shared_expressions.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
@@ -1911,12 +1912,25 @@ struct NativePhysicalCandidateProvider::State {
 					}
 					price_string_scans(packed);
 				}
-				if (description.kind == SortStrategyKind::FULL || description.kind == SortStrategyKind::HASHED) {
-					auto &sorted = stage(CostOperation::SORT, current);
-					sorted.sort_key_bytes = double(description.key_width);
-					sorted.sort_payload_bytes = double(description.payload_width);
-					sorted.variable_state = description.variable_sort;
-					sorted.can_spill = true;
+				const bool top_n = description.kind == SortStrategyKind::TOP_N;
+				if (top_n || description.kind == SortStrategyKind::FULL ||
+				    description.kind == SortStrategyKind::HASHED) {
+					const auto retained_rows = double(description.retained_rows);
+					auto sorted_output = current;
+					if (top_n && !description.partitioned) {
+						sorted_output.global_rows = MinValue(sorted_output.global_rows, retained_rows);
+						sorted_output.local_rows = MinValue(sorted_output.local_rows, retained_rows);
+					}
+					auto &sorted = stage(top_n ? CostOperation::TOP_N : CostOperation::SORT, sorted_output);
+					if (top_n) {
+						sorted.retained_rows = retained_rows;
+						sorted.variable_state = true;
+					} else {
+						sorted.sort_key_bytes = double(description.key_width);
+						sorted.sort_payload_bytes = double(description.payload_width);
+						sorted.variable_state = description.variable_sort;
+						sorted.can_spill = true;
+					}
 					priced_shared_order = true;
 					if (description.kind == SortStrategyKind::HASHED) {
 						// The sorter materializes its partition and order keys separately from the hash keys.
@@ -1928,10 +1942,6 @@ struct NativePhysicalCandidateProvider::State {
 						price_expression(sorted, *key.expression);
 					}
 					price_string_scans(sorted);
-				} else if (description.kind == SortStrategyKind::TOP_N) {
-					auto &topn = stage(CostOperation::TOP_N, current);
-					topn.retained_rows = double(description.retained_rows);
-					topn.variable_state = true;
 				} else {
 					auto &materialized = stage(CostOperation::MATERIALIZE, current);
 					materialized.can_spill = true;
@@ -1961,12 +1971,20 @@ struct NativePhysicalCandidateProvider::State {
 					}
 				}
 				if (group.mode != NativeWindowMode::STREAMING) {
-					shared.RegisterFrame(window);
+					const auto frame = shared.RegisterFrame(window);
 					if (window.StartExpr()) {
 						scalar_work -= WindowExpressionWork(*window.StartExpr(), work);
 					}
 					if (window.EndExpr()) {
 						scalar_work -= WindowExpressionWork(*window.EndExpr(), work);
+					}
+					if (window.WindowFunction() && WindowExpressionLayout::Describe(window, frame.range, shared)) {
+						for (const auto &argument : window.GetChildren()) {
+							scalar_work -= WindowExpressionWork(*argument, work);
+						}
+						for (const auto &order : window.ArgOrders()) {
+							scalar_work -= WindowExpressionWork(*order.expression, work);
+						}
 					}
 				}
 				if (window.GetExpressionType() == ExpressionType::WINDOW_AGGREGATE) {
