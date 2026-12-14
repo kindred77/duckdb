@@ -1614,6 +1614,8 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 	Memo memo;
 	const auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 	const auto original = memo.GetRepresentativeExpressionId(root);
+	const auto groups_before = memo.GetGroupCount();
+	const auto properties_before = memo.GetLogicalPropertiesVersion(root);
 	Optimizer optimizer(*planner.binder, *con.context);
 	NativeRuleRegistry registry;
 	RegisterNativeCommonSubExpressionRules(registry);
@@ -1622,6 +1624,9 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 	REQUIRE(rules.ApplyRule(original, RuleId(0)) == NativeRuleResult::COMPLETED);
 	REQUIRE(rules.GetCandidateRecords().size() == 1);
 	const auto shared = rules.GetCandidateRecords()[0].insertion.expression;
+	CHECK(memo.GetExpressionGroup(shared) == root);
+	CHECK(memo.GetGroupCount() == groups_before + 1);
+	CHECK_FALSE(memo.GetLogicalPropertiesVersion(root) == properties_before);
 
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);

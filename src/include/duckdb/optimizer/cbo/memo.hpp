@@ -242,6 +242,7 @@ private:
 		unique_ptr<NativeOperatorSnapshot> snapshot;
 		unique_ptr<const PhysicalExpressionDescriptor> physical;
 		vector<GroupId> children;
+		idx_t logical_identity = 0;
 		idx_t occurrence = 0;
 		GroupExpressionId partitioned_cover_source;
 		GroupExpressionId top_key_cover_source;
@@ -257,7 +258,11 @@ private:
 	                                            bool row_number_output = false,
 	                                            GroupExpressionId top_key_cover_source = GroupExpressionId(),
 	                                            idx_t top_key_cover_occurrence = 0,
-	                                            optional<ExpressionOrigin> origin = nullopt);
+	                                            optional<ExpressionOrigin> origin = nullopt,
+	                                            GroupId insertion_target = GroupId());
+	GroupId GetDirectInsertionTarget(GroupId target, const NativeOperatorSnapshot &snapshot,
+	                                 const vector<idx_t> &output_mapping) const;
+	MemoInsertion InsertNewGroupMember(GroupId group, unique_ptr<GroupExpression> expression, hash_t hash);
 	unique_ptr<LogicalOperator> CopyOperatorWithRemappedInputs(const GroupExpression &expression) const;
 	hash_t HashGroupExpression(const GroupExpression &expression) const;
 	bool GroupExpressionsEqual(const GroupExpression &left, const GroupExpression &right) const;
@@ -280,8 +285,9 @@ private:
 	void InvalidateLogicalProperties(GroupId group);
 	void RemoveLogicalParents(idx_t first_group);
 	void TruncateStatisticsSources(idx_t first_expression);
-	vector<idx_t> CollectEvaluationOccurrences(GroupId group, idx_t depth) const;
-	vector<reference<const Expression>> CollectCorrelatedReferences(GroupId group) const;
+	vector<idx_t> CollectEvaluationOccurrences(const GroupExpression &root) const;
+	vector<reference<const Expression>> CollectCorrelatedReferences(const GroupExpression &root) const;
+	void ValidateEquivalentEvaluation(const GroupExpression &left, const GroupExpression &right) const;
 
 private:
 	vector<unique_ptr<Group>> groups;

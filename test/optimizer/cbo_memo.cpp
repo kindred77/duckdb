@@ -666,6 +666,75 @@ unique_ptr<LogicalOperator> MemoConstant(idx_t table, int32_t value) {
 }
 } // namespace
 
+TEST_CASE("Memo registers fresh equivalent roots directly in the target group",
+          "[cbo][cbo_target_group_insertion][cbo_group_property_lifetime]") {
+	const bool plan_candidate = GENERATE(false, true);
+	Memo memo;
+	auto original = MemoConstant(1, 7);
+	const auto target = memo.InsertLogicalPlan(MemoConstant(1, 7));
+	auto project = [](TableIndex table, unique_ptr<LogicalOperator> child) {
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, child->GetColumnBindings()[0]));
+		auto node = make_uniq<LogicalProjection>(table, std::move(expressions));
+		node->children.push_back(std::move(child));
+		node->ResolveOperatorTypes();
+		return node;
+	};
+	const auto ancestor = memo.InsertLogicalPlan(project(TableIndex(3), std::move(original)));
+	const auto unrelated = memo.InsertLogicalPlan(MemoConstant(4, 99));
+	const auto target_before = memo.GetLogicalMembersVersion(target);
+	const auto ancestor_before = memo.GetLogicalPropertiesVersion(ancestor);
+	const auto unrelated_before = memo.GetLogicalPropertiesVersion(unrelated);
+	const auto dummy = memo.GetChildGroups(memo.GetRepresentativeExpressionId(target))[0];
+	auto make_candidate = [&]() {
+		NativeCandidatePlan candidate;
+		auto child = candidate.AddExpression(NativeOperatorSnapshot::CaptureOperator(MemoConstant(2, 7)).snapshot,
+		                                     {NativeCandidateInput::ExistingGroup(dummy)});
+		auto root = project(TableIndex(1), MemoConstant(2, 7));
+		candidate.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(root)).snapshot,
+		                        {NativeCandidateInput::NewExpression(child)});
+		return candidate;
+	};
+	auto group_count = memo.GetGroupCount();
+	const auto expression_count = memo.GetExpressionCount();
+	const auto version = memo.GetVersion();
+	GroupExpressionId inserted;
+	if (plan_candidate) {
+		idx_t attempts = 0;
+		CHECK_FALSE(memo.InsertEquivalentPlan(target, make_candidate(), {}, [&]() { return ++attempts < 2; }));
+		CHECK(memo.GetVersion() == version);
+		CHECK(memo.GetGroupCount() == group_count);
+		CHECK(memo.GetExpressionCount() == expression_count);
+		CHECK(memo.GetLogicalMembersVersion(target) == target_before);
+		CHECK(memo.GetLogicalPropertiesVersion(ancestor) == ancestor_before);
+		auto result = memo.InsertEquivalentPlan(target, make_candidate());
+		REQUIRE(result);
+		inserted = result->expression;
+		group_count++;
+	} else {
+		const auto child = memo.InsertLogicalPlan(MemoConstant(2, 7));
+		auto root = project(TableIndex(1), MemoConstant(2, 7));
+		inserted = memo.InsertEquivalentExpression(
+		                   target, NativeOperatorSnapshot::CaptureOperator(std::move(root)).snapshot, {child})
+		               .expression;
+		group_count++;
+	}
+	CHECK(memo.GetExpressionGroup(inserted) == target);
+	const auto inserted_identity = memo.GetLogicalExpressionIdentity(inserted);
+	const auto original_identity = memo.GetLogicalExpressionIdentity(memo.GetRepresentativeExpressionId(target));
+	CHECK(inserted_identity != original_identity);
+	CHECK(memo.IsCurrentLogicalExpression(inserted, inserted_identity));
+	CHECK_FALSE(memo.IsCurrentLogicalExpression(inserted, original_identity));
+	CHECK(memo.GetGroupCount() == group_count);
+	CHECK_FALSE(memo.GetLogicalMembersVersion(target) == target_before);
+	CHECK_FALSE(memo.GetLogicalPropertiesVersion(ancestor) == ancestor_before);
+	CHECK(memo.GetLogicalPropertiesVersion(unrelated) == unrelated_before);
+	auto duplicate = memo.InsertEquivalentPlan(target, make_candidate());
+	REQUIRE(duplicate);
+	CHECK(duplicate->expression == inserted);
+	CHECK(memo.GetGroupCount() == group_count);
+}
+
 TEST_CASE("CBO Memo deduplicates native semantics independently of estimates", "[cbo]") {
 	Memo memo;
 	auto first = MemoConstant(1, 42);

@@ -626,7 +626,8 @@ shared_ptr<const NativeStatisticsDependencies> NativeStatisticsProvider::GetDepe
 		}
 		auto expression = input.expression.IsValid() ? input.expression : memo.GetRepresentativeExpressionId(canonical);
 		auto owner = memo.GetExpressionGroup(expression);
-		auto identity = capture_group(owner);
+		capture_group(owner);
+		auto identity = memo.GetLogicalExpressionIdentity(expression);
 		result->key.push_back(expression.index);
 		result->key.push_back(identity);
 		result->expressions.emplace_back(expression, identity);
@@ -656,7 +657,8 @@ shared_ptr<const NativeStatisticsDependencies> NativeStatisticsProvider::GetDepe
 				}
 				auto owner = memo.GetExpressionGroup(definition);
 				auto canonical_owner = memo.ResolveGroup(owner);
-				auto identity = capture_group(owner);
+				capture_group(owner);
+				auto identity = memo.GetLogicalExpressionIdentity(definition);
 				result->key.push_back(definition.index);
 				result->key.push_back(owner.index);
 				result->key.push_back(identity);
@@ -730,9 +732,8 @@ optional<bool> NativeStatisticsProvider::DependenciesAreLive(const NativeStatist
 			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 				return nullopt;
 			}
-			if (expression.first.index >= memo.GetExpressionCount() ||
-			    memo.GetLogicalMembersVersion(memo.GetExpressionGroup(expression.first)).group_identity !=
-			        expression.second) {
+			if (expression.first.index >= memo.GetExpressionCount() || !memo.IsLogicalExpression(expression.first) ||
+			    memo.GetLogicalExpressionIdentity(expression.first) != expression.second) {
 				alive = false;
 				break;
 			}
