@@ -1699,9 +1699,15 @@ TEST_CASE("CBO incomplete cost statistics cannot pass execution or extraction ad
 		broken.statistics = nullptr;
 		REQUIRE_FALSE(broken.IsExecutable());
 	}
-	if (!broken.statistics || !broken.baseline_statistics) {
-		REQUIRE_THROWS(NativePlanSelection::Extract(memo, root, broken, provider, budget, *planner.binder));
-	}
+	REQUIRE_THROWS(NativePlanSelection::Extract(memo, root, broken, provider, budget, *planner.binder));
+	REQUIRE_THROWS_WITH(NativePlanSelection::ExtractPhysicalTree(memo, root, broken, provider, budget),
+	                    Catch::Contains("Infeasible native selection"));
+	auto foreign = *result.best;
+	REQUIRE(foreign.children.size() == 1);
+	REQUIRE(foreign.children[0]->statistics->group != foreign.key.group);
+	foreign.statistics = foreign.children[0]->statistics;
+	REQUIRE_THROWS_WITH(NativePlanSelection::ExtractPhysicalTree(memo, root, foreign, provider, budget),
+	                    Catch::Contains("statistics do not match their context"));
 	con.Rollback();
 }
 

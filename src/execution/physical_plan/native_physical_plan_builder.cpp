@@ -363,7 +363,8 @@ void NativePhysicalPlanBuilder::Validate(ClientContext &context, LogicalOperator
 		throw InternalException("Invalid native physical recipe count");
 	}
 	vector<NativeTopKeyPair> pairs;
-	if (!GroupByTopKey::DescribeExistingPairs(logical, pairs, [&]() { context.InterruptCheck(); })) {
+	if (!GroupByTopKey::DescribeExistingPairs(
+	        logical, pairs, [&]() { context.InterruptCheck(); }, false)) {
 		throw InternalException("Native physical graph contains an unpaired TopKey filter");
 	}
 	for (auto &recipe : recipes) {

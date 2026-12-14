@@ -7,6 +7,7 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
+#include "duckdb/planner/logical_plan_verifier.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/optimizer/projection_pullup.hpp"
@@ -459,15 +460,18 @@ TEST_CASE("CBO set operation extraction restores each child's output coordinates
 	auto left_index = binder->GenerateTableIndex();
 	auto right_index = binder->GenerateTableIndex();
 	LogicalOperatorType type = LogicalOperatorType::LOGICAL_UNION;
+	auto implementation = NativePhysicalImplementation::UNION_ALL;
 	vector<string> expected {"7,9", "9,7"};
 	SECTION("UNION ALL") {
 	}
 	SECTION("EXCEPT ALL") {
 		type = LogicalOperatorType::LOGICAL_EXCEPT;
+		implementation = NativePhysicalImplementation::EXCEPT_ALL;
 		expected = {"7,9"};
 	}
 	SECTION("INTERSECT ALL") {
 		type = LogicalOperatorType::LOGICAL_INTERSECT;
+		implementation = NativePhysicalImplementation::INTERSECT_ALL;
 		expected.clear();
 	}
 	Memo memo;
@@ -503,6 +507,16 @@ TEST_CASE("CBO set operation extraction restores each child's output coordinates
 	auto best = engine.CreateIncumbent(root, required);
 	REQUIRE(best);
 	auto native = NativePlanSelection::Extract(memo, root, *best, provider, fixed_budget, *binder);
+	auto direct = NativePlanSelection::ExtractPhysicalTree(memo, root, *best, provider, fixed_budget, *binder);
+	CHECK(direct->implementation == implementation);
+	REQUIRE(direct->children.size() == 2);
+	for (auto &child : direct->children) {
+		CHECK(child->output_positions == vector<idx_t> {0, 1});
+	}
+	auto exported =
+	    NativePlanSelection::ConsumeLogicalTree(std::move(direct), [&]() { fixed_budget.RecordMandatoryWork(); });
+	CHECK_FALSE(LogicalPlanVerifier::VerifyResolvedBindings(*exported).HasError());
+	CHECK(exported->types == native.logical->types);
 	auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(native.logical), native.recipes);
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
 	owner.physical_plan = std::move(physical);
