@@ -1240,5 +1240,214 @@
     "path": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\base_page_output_statement_merged_20261214a",
     "manifest_sha256": "0cad98438da61f8b5948a615569a16866a6189390ef5d76282bb5dbe44e8af01",
     "head": "6213ef29715eaa6b50714833af58980c0c787539"
+  },
+  "string_arena_rejected": {
+    "decision": {
+      "status": "not_accepted",
+      "reason": "reproducible API supply wall regression despite fewer cold heap allocations",
+      "before_api_ms": [
+        55.28,
+        55.632
+      ],
+      "normal_candidate_api_ms": [
+        56.65,
+        57.2345
+      ],
+      "candidate_recheck_run": "string_arena_bounded_recheck_01",
+      "second_candidate_run": "string_arena_bounded_after_02",
+      "second_run_common_slowdown_retained": true,
+      "before_decode_ms": [
+        12.6507,
+        12.8189
+      ],
+      "candidate_recheck_decode_ms": 13.764,
+      "recheck_auth_ms": 22.0602,
+      "before_auth_ms": 21.9883,
+      "resource_benefit": "fresh long/mixed page 7/6 backing allocations to at most 1; verified independent of wall",
+      "scope": "reject suffix preflight/batch backing implementation, retain allocation/copy reduction direction",
+      "restored_source": [
+        "extension/rocksdb/storage/base_codec.cpp",
+        "test/rocksdb/test_scan_predicates.cpp"
+      ]
+    },
+    "final_abba": {
+      "runs": {
+        "string_arena_before_01": {
+          "exit_code": 0,
+          "frozen": true,
+          "schema": true,
+          "records": 33,
+          "working_set_peak_bytes": 489963520,
+          "medians_ms": {
+            "rocks_sql_0": 38.4305,
+            "rocks_sql_1": 49.3405,
+            "native_sql_0": 9.0505,
+            "native_sql_1": 18.786,
+            "supply_0": 55.28,
+            "preloaded_compute_0": 12.925,
+            "preloaded_compute_1": 7.887
+          },
+          "work_timings_ms": [
+            {
+              "read_data_ns": 53.1309,
+              "base_decode_ns": 12.6507,
+              "base_payload_auth_ns": 22.0004
+            }
+          ]
+        },
+        "string_arena_bounded_after_01": {
+          "exit_code": 0,
+          "frozen": true,
+          "schema": true,
+          "records": 33,
+          "working_set_peak_bytes": 499273728,
+          "medians_ms": {
+            "rocks_sql_0": 38.1755,
+            "rocks_sql_1": 49.1075,
+            "native_sql_0": 8.9245,
+            "native_sql_1": 18.639,
+            "supply_0": 56.65,
+            "preloaded_compute_0": 12.9285,
+            "preloaded_compute_1": 7.917
+          },
+          "work_timings_ms": [
+            {
+              "read_data_ns": 64.8412,
+              "base_decode_ns": 16.4235,
+              "base_payload_auth_ns": 24.1232
+            }
+          ]
+        },
+        "string_arena_bounded_after_02": {
+          "exit_code": 0,
+          "frozen": true,
+          "schema": true,
+          "records": 33,
+          "working_set_peak_bytes": 488902656,
+          "medians_ms": {
+            "rocks_sql_0": 45.7445,
+            "rocks_sql_1": 58.244,
+            "native_sql_0": 10.3,
+            "native_sql_1": 21.5185,
+            "supply_0": 66.635,
+            "preloaded_compute_0": 14.782,
+            "preloaded_compute_1": 8.215
+          },
+          "work_timings_ms": [
+            {
+              "read_data_ns": 54.8164,
+              "base_decode_ns": 13.6338,
+              "base_payload_auth_ns": 22.0329
+            }
+          ]
+        },
+        "string_arena_before_03": {
+          "exit_code": 0,
+          "frozen": true,
+          "schema": true,
+          "records": 33,
+          "working_set_peak_bytes": 491003904,
+          "medians_ms": {
+            "rocks_sql_0": 38.432,
+            "rocks_sql_1": 49.0775,
+            "native_sql_0": 9.0985,
+            "native_sql_1": 19.2835,
+            "supply_0": 55.632,
+            "preloaded_compute_0": 12.8525,
+            "preloaded_compute_1": 8.055
+          },
+          "work_timings_ms": [
+            {
+              "read_data_ns": 53.7018,
+              "base_decode_ns": 12.8189,
+              "base_payload_auth_ns": 21.9883
+            }
+          ]
+        }
+      },
+      "exact_A_replay": true,
+      "exact_B_replay": true,
+      "non_time_work_equal": true,
+      "work_records": 5,
+      "restored": "bounded B source/all six modules/cache verified SHA256"
+    },
+    "recheck": {
+      "same_B_inputs": true,
+      "frozen": true,
+      "schema": true,
+      "medians_ms": {
+        "rocks_sql_0": 38.2435,
+        "rocks_sql_1": 49.4125,
+        "native_sql_0": 8.886,
+        "native_sql_1": 18.4105,
+        "supply_0": 57.2345,
+        "preloaded_compute_0": 12.9855,
+        "preloaded_compute_1": 7.889
+      }
+    },
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\string_arena_bounded_20261215a",
+    "resources_green": {
+      "run": "string_arena_bounded_green_01",
+      "tests": 17,
+      "seconds": 11
+    },
+    "core_cpp_tests_enabled": false,
+    "restoration": {
+      "head": "fdf7a0d579b139fc3feed8f854dcdc561f434340",
+      "remote": "097ecd0f433/e59bbc75d74",
+      "build": "string_arena_restore_merge_build_01",
+      "steps": 19,
+      "build_seconds": 77.44910389999859,
+      "restored_cpp_objects_recompiled": true,
+      "gate": "string_arena_restore_merge_green_01",
+      "tests": 22,
+      "seconds": 17,
+      "skipped": 0,
+      "frozen": true,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\string_arena_restored_20261215a",
+      "original_two_sources_sha_equal": true,
+      "core_cpp_tests_enabled": false
+    },
+    "cte_integration": {
+      "remote": "1f6944a0f0b",
+      "head": "87b27241829c09060a145b1f2a13b002e6675bc2",
+      "build": "string_arena_cte_merge_build_01",
+      "steps": 13,
+      "build_seconds": 73.65308229997754,
+      "gate": "string_arena_cte_merge_green_01",
+      "tests": 9,
+      "seconds": 9,
+      "skipped": 0,
+      "frozen": true,
+      "cte_sql": "string_arena_cte_sql_01",
+      "cte_sql_result": {
+        "exit_code": 0,
+        "elapsed_seconds": 0.07824970013462007,
+        "frozen_unchanged": true,
+        "rows": [
+          [
+            "9",
+            "18"
+          ],
+          [
+            "0",
+            "0"
+          ]
+        ],
+        "expected": [
+          [
+            "9",
+            "18"
+          ],
+          [
+            "0",
+            "0"
+          ]
+        ]
+      },
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\string_arena_restored_cte_20261215a",
+      "restored_sources_unchanged": true,
+      "core_cpp_tests_enabled": false
+    }
   }
 }

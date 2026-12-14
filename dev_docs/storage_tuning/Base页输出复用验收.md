@@ -59,3 +59,34 @@ ac7efba68f4独立提交后正常合并远端b94855513d5。公共CBO头/实现和
 
 
 再次正常合并远端64e82d12fb9的CBO语句检查/SelectPlan模板后完整加载链通过，base_page_output_statement_merge_01同组26项再次通过（37秒、0skip、冻结一致），不累计为新增26个不同测试。最新模块/源/配置另存base_page_output_statement_merged_20261214a，旧b948集成和性能原身份保留，Base/codec生产源码不变，整体目标active。
+
+## 字符串页批量申请候选：未接受（2026-12-15）
+
+复用原StringHeap/Writer的候选在遇到首长串时预检剩余offset/NULL，求长串总量后一次申请私有backing并复制；全inline/NULL保持单遍、不借用最终输出的输入所有权，无格式/模型/预算变更。原生allocator观察器先预物化值数组，隔离长串区增长，修正red_02确认4096行全长/混合页分别7/6次分配；候选降至最多1次（压缩另1次解压）。UTF8/NUL、short/NULL前缀、append、输入改写/临时chunk销毁后的值与分配归零均通过。
+
+资源反例一：无guard候选对16781312B长串聚合申请出32MiB单块，超出原普通16MiB块边界；large_red_01真实FAIL。修正为payload≤原ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY才可批量申请，大页沿原逐串单遍。资源反例二：已有约2MiB数据留在4MiB块时，整批追加9MiB忽略余量，累计20MiB而原增长只需12MiB；append_red_01真实FAIL。最终只对空arena批量申请，已有/复用arena保持原路径。bounded_build_03六目标实际9步/20.882秒通过，bounded_green_01为17项11秒、0skip/冻结通过，包含两个资源门与原codec/Delta/Base输出/可见性/多tablet相邻。此为候选正确性/资源门，不能单独作为性能接受。
+
+前一无guard ABBA完整保留于string_arena_after_20261215a，不能冒充最终guard版本；最终有界版本另做A1/B1/B2/A2及一次矛盾复核，均33记录/65字段/4源、结果/类型/旧视图及冻结通过，A/A2和B/B2/复核输入精确相同，五条非时间work逐项相同。最终源/六模块/cache/driver及summary/decision在F盘string_arena_bounded_20261215a。
+
+| 正常中位ms | A1 | B1 | B2 | A2 | 同B复核 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 数值SQL控制 | 38.4305 | 38.1755 | 45.7445 | 38.4320 | 38.2435 |
+| Native数值 | 9.0505 | 8.9245 | 10.3000 | 9.0985 | 8.8860 |
+| 文本SQL | 49.3405 | 49.1075 | 58.2440 | 49.0775 | 49.4125 |
+| Native文本 | 18.7860 | 18.6390 | 21.5185 | 19.2835 | 18.4105 |
+| API供数 | 55.2800 | 56.6500 | 66.6350 | 55.6320 | 57.2345 |
+| 预载数值控制 | 12.9250 | 12.9285 | 14.7820 | 12.8525 | 12.9855 |
+
+B2计算控制共同慢化保留、不删除或改标INVALID；补一次同源/同模块复核后，API仍稳定慢约1.0–2.0ms、约2–3%，不能只拿SQL中位重叠或分配次数下降接受。独立复核ReadData54.5112ms、decode13.764ms、auth22.0602ms；旧A2为53.7018/12.8189/21.9883ms，prepare/visibility基本同档，支持解码新增遍历有可归因成本。该实现拒绝落地，未宣称CPU/端到端收益；早期B SQL小幅改善也不代表最终接受。
+
+当前base_codec.cpp和test_scan_predicates.cpp已逐SHA恢复原接受版本，移除未接受生产代码及其特定性能断言；候选源/测试/二进制与所有失败保存在F盘before/red/large_allocation_red/append_allocation_red/bounded归档。源使用新mtime触发真实重建以消除候选对象残留，回退验证待记录。接受的HashBuffer等旧切片保持。分配/复制减少方向仍活跃：原型失败只否定“额外suffix遍历换批量backing”这条实现，下一优先检索现有owned buffer/向量owner接口，评估把已解压内存安全交给结果，或其他无需额外offset遍历的机制；先证明生命周期、预算与故障边界，不擅改格式/逻辑设计。
+
+回退构建前审查097ecd0f433/e59bbc75d74：CBO区分throwing规则局部限额与阶段预算，已完成探索闭包按原局部证明复用，无规则阶段保留原登记；throwing限额/全局依赖继续重新验证。正常合并后一次重建六目标，同时重编已恢复base_codec和test_scan_predicates以去除候选对象；定向覆盖原codec/Delta/输出/可见性、多tablet及CBO实际源/固定点/规划事实/early-staged。不重复被拒原型ABBA或旧长窗口；核心C++门关闭，不冒称195项远端单测本机已执行。
+
+回退及合并验证已完成：restore_merge_build_01实际19步/77.449秒，日志确认恢复后的base_codec.cpp/test_scan_predicates.cpp均真实重编，不留下候选对象；restore_merge_green_01为22项17秒/0skip/冻结通过。两个源码逐SHA等于候选前接受版本，最新源/六模块/cache/两driver与调度公共头归档string_arena_restored_20261215a；本轮只提交评估和回退证据，未把候选留在生产代码或普通测试。
+
+下一所有权检索已确认原Vector::AddAuxiliaryData/AuxiliaryDataHolder和VectorBufferHolder可承载已有owner；StringVector::AddHeapReference只保存另一向量的auxiliary set，并不自动保留其普通原始data buffer，因此不能直接借它宣称已解压buffer已获所有权。后续先验证压缩串页首次长串时的已有AllocatedData接管、GetAllocationSize/硬预算、失败路径、Reset/append/保留输出及取消边界，尤其避免scratch复用时累积历史owner；当前仅登记接口事实与评估任务，未新增holder或改存储模型。
+
+再次推送前共享分支新增1f6944a0f0b，已审查CTE物化内存估计：从原BufferManager读取首块分配尺寸，非空固定物化纳入required，adaptive只计conditional，空输入保持0，执行器/存储未改。正常合并后重建六目标的cost_model公共头依赖，补CBO source/规划事实/early-staged和小型固定/空CTE SQL；回退源码保持原SHA，前次22项codec/SQL门不机械重复。原恢复归档及拒绝候选成绩保持各自身份，不宣称核心CTE单测本机已运行。
+
+CTE后续合并验证：cte_merge_build_01六目标实际13步/73.653秒通过；cte_merge_green_01为9项9秒/0skip/冻结通过，原恢复codec源码两文件SHA不变。cte_sql_01显式debug_enable_cbo=true、max_execution_time=5000，固定物化三行两引用得到9/18、空物化得到0/0，输入身份引用前述gate并核验未变；此为接线/结果门，不证明262144B准入边界。最新源/六模块/cache/driver和cost_model头归档string_arena_restored_cte_20261215a；不重复原型性能或原22项codec门。
