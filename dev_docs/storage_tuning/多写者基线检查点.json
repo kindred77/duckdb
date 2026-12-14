@@ -793,5 +793,229 @@
       "formal_rerun": false,
       "core_cpp_tests_enabled": false
     }
+  },
+  "multitablet_mutations_and_base_gc": {
+    "status": "four_cases_and_default_base_file_gc_verified_overall_active",
+    "run": "mutation_tablets_default_01",
+    "parent_head": "31918991e54c90288bd64f47dfc77e5e6e53f2ba",
+    "production_change": false,
+    "test_seconds": 423,
+    "driver_seconds": 424.85569839994423,
+    "build": "mutation_tablets_build_01",
+    "smoke": "mutation_tablets_smoke_01",
+    "catalog_gate": "mutation_tablets_catalog_green_01",
+    "append_control": "mutation_tablets_append_control_01",
+    "seed_rows": 532480,
+    "tablets": 2,
+    "initial_RG_ids_each": [
+      1
+    ],
+    "initial_geometry": [
+      {
+        "case": "rocks_1",
+        "tablet": "1",
+        "row_group": "1",
+        "object_id": "264",
+        "file_bytes": "3444655"
+      },
+      {
+        "case": "rocks_1",
+        "tablet": "2",
+        "row_group": "1",
+        "object_id": "265",
+        "file_bytes": "3445323"
+      },
+      {
+        "case": "rocks_2",
+        "tablet": "1",
+        "row_group": "1",
+        "object_id": "264",
+        "file_bytes": "3444655"
+      },
+      {
+        "case": "rocks_2",
+        "tablet": "2",
+        "row_group": "1",
+        "object_id": "265",
+        "file_bytes": "3445323"
+      }
+    ],
+    "API_preparation_only": true,
+    "write_records": 3201,
+    "read_records": 3904,
+    "state_records": 334,
+    "gc_records": 32,
+    "geometry_records": 4,
+    "preparation_records": 260,
+    "sample_count": 700,
+    "working_set_peak_mib": 611.3828125,
+    "private_peak_mib": 617.78125,
+    "rejection_reasons": {
+      "rowgroup was retired": 24,
+      "table write version changed": 182
+    },
+    "cases": {
+      "rocks_1": {
+        "attempts": 210,
+        "ACK": 202,
+        "REJECTED": 8,
+        "UNKNOWN": 0,
+        "ack_clients": {
+          "0": 202
+        },
+        "ack_p50_ms": 163.439,
+        "ack_p99_nearest_rank_ms": 311.934,
+        "reads": {
+          "0": {
+            "requests": 220,
+            "p50_ms": 206.804,
+            "p99_nearest_rank_ms": 474.003,
+            "gap_minus_50ms_think_p50_ms": 1.9480000000000004
+          },
+          "1": {
+            "requests": 371,
+            "p50_ms": 100.158,
+            "p99_nearest_rank_ms": 388.074,
+            "gap_minus_50ms_think_p50_ms": 2.130499999999998
+          }
+        },
+        "gc": {
+          "tracked_files": 8,
+          "retired_bytes_at_release": 27478198,
+          "retired_bytes_final": 0,
+          "wait_seconds": 40.277006,
+          "final_files": 2,
+          "physical_pairs_verified": true,
+          "manual_reclaim_called": false
+        },
+        "host_reserved_peak": 1853038623,
+        "rejection_reasons": {
+          "rowgroup was retired": 8
+        }
+      },
+      "native_1": {
+        "attempts": 931,
+        "ACK": 931,
+        "REJECTED": 0,
+        "UNKNOWN": 0,
+        "ack_clients": {
+          "0": 931
+        },
+        "ack_p50_ms": 44.687,
+        "ack_p99_nearest_rank_ms": 67.564,
+        "reads": {
+          "0": {
+            "requests": 587,
+            "p50_ms": 49.626,
+            "p99_nearest_rank_ms": 74.764,
+            "gap_minus_50ms_think_p50_ms": 1.9879999999999995
+          },
+          "1": {
+            "requests": 808,
+            "p50_ms": 20.9925,
+            "p99_nearest_rank_ms": 38.566,
+            "gap_minus_50ms_think_p50_ms": 2.137999999999998
+          }
+        }
+      },
+      "native_2": {
+        "attempts": 1670,
+        "ACK": 1670,
+        "REJECTED": 0,
+        "UNKNOWN": 0,
+        "ack_clients": {
+          "0": 835,
+          "1": 835
+        },
+        "ack_p50_ms": 55.479,
+        "ack_p99_nearest_rank_ms": 72.749,
+        "reads": {
+          "0": {
+            "requests": 591,
+            "p50_ms": 48.428,
+            "p99_nearest_rank_ms": 78.142,
+            "gap_minus_50ms_think_p50_ms": 2.021000000000001
+          },
+          "1": {
+            "requests": 809,
+            "p50_ms": 20.852,
+            "p99_nearest_rank_ms": 41.82,
+            "gap_minus_50ms_think_p50_ms": 2.1209999999999987
+          }
+        }
+      },
+      "rocks_2": {
+        "attempts": 390,
+        "ACK": 192,
+        "REJECTED": 198,
+        "UNKNOWN": 0,
+        "ack_clients": {
+          "0": 163,
+          "1": 29
+        },
+        "ack_p50_ms": 180.7955,
+        "ack_p99_nearest_rank_ms": 309.148,
+        "reads": {
+          "0": {
+            "requests": 209,
+            "p50_ms": 219.222,
+            "p99_nearest_rank_ms": 405.496,
+            "gap_minus_50ms_think_p50_ms": 2.0500000000000007
+          },
+          "1": {
+            "requests": 309,
+            "p50_ms": 110.827,
+            "p99_nearest_rank_ms": 413.161,
+            "gap_minus_50ms_think_p50_ms": 2.596
+          }
+        },
+        "gc": {
+          "tracked_files": 8,
+          "retired_bytes_at_release": 27483340,
+          "retired_bytes_final": 0,
+          "wait_seconds": 40.03633,
+          "final_files": 2,
+          "physical_pairs_verified": true,
+          "manual_reclaim_called": false
+        },
+        "host_reserved_peak": 1904809022,
+        "rejection_reasons": {
+          "table write version changed": 182,
+          "rowgroup was retired": 16
+        }
+      }
+    },
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\mutation_tablets_20261215a",
+    "scope": [
+      "default Base worker, budgets, compression and foreground threads, CBO=false",
+      "64 targets per transaction span both tablets, 32 UPDATE and 32 DELETE",
+      "no retries or conflict changes",
+      "full ACK oracle, old snapshot, after-GC oracle and reopen passed",
+      "Base file GC only: not proof of SST/native range GC, crash recovery or long stability",
+      "snapshot release bound is a test observation limit, not a new product deadline",
+      "native has same logical rows but no tablet abstraction; reader state differs as ACK rates differ",
+      "normal request samples include SQL validation projections; not an isolated storage speed ratio",
+      "all physical measurements retain their frozen identities, not an optimization A/B"
+    ],
+    "latest_integration": {
+      "remote": "68d382ec27b",
+      "head": "14e1e26ea6ff5fa990a38ad7af32ec1572763b96",
+      "build": "mutation_tablets_merge_build_01",
+      "actual_build_steps": 14,
+      "run": "mutation_tablets_merge_green_01",
+      "tests": 21,
+      "seconds": 23,
+      "skipped": 0,
+      "smoke": "mutation_tablets_merge_smoke_01",
+      "smoke_seconds": 4,
+      "narrow": "mutation_tablets_merge_narrow_01",
+      "narrow_seconds": 22,
+      "narrow_records": 33,
+      "source_records": 4,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\mutation_tablets_merged_20261215a",
+      "formal_fixture_unchanged": true,
+      "formal_rerun": false,
+      "core_cpp_tests_enabled": false
+    }
   }
 }
