@@ -411,5 +411,12 @@
     "formal_windows_rerun": false,
     "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\multiwriter_r4_20261214a",
     "manifest_sha256": "5a755311b27194d8ffafa3dcfb81b559a07fcd1e16f74da95abe6d8903d50844"
+  },
+  "documentation_sync": {
+    "remote": "93ae99668f0",
+    "head": "7374643caba1df319309a06175ef16428cadb627",
+    "only_documentation": true,
+    "source_modules_config_match_r5_archive": true,
+    "rebuild_or_test_rerun": false
   }
 }
