@@ -1271,6 +1271,20 @@ vector<PartitionStatistics> TableScanGetPartitionStats(ClientContext &context, G
 	return storage.GetPartitionStats(context);
 }
 
+optional<vector<PartitionStatistics>> TableScanGetPartitionStatsBounded(ClientContext &context,
+                                                                        GetPartitionStatsInput &input,
+                                                                        idx_t max_partitions,
+                                                                        const std::function<void()> &checkpoint) {
+	auto &bind_data = input.bind_data->Cast<TableScanBindData>();
+	auto &storage = bind_data.table.Cast<DuckTableEntry>().GetStorage();
+	return storage.GetPartitionStats(context, max_partitions, [&]() {
+		context.InterruptCheck();
+		if (checkpoint) {
+			checkpoint();
+		}
+	});
+}
+
 optional_ptr<TableCatalogEntry> TableScanGetTableEntry(optional_ptr<const FunctionData> bind_data_p) {
 	auto &bind_data = bind_data_p->Cast<TableScanBindData>();
 	return &bind_data.table;
@@ -1445,6 +1459,7 @@ TableFunction TableScanFunction::GetFunction() {
 	scan_function.table_scan_progress = TableScanProgress;
 	scan_function.get_partition_data = TableScanGetPartitionData;
 	scan_function.get_partition_stats = TableScanGetPartitionStats;
+	scan_function.get_partition_stats_bounded = TableScanGetPartitionStatsBounded;
 	scan_function.get_table_entry = TableScanGetTableEntry;
 	scan_function.projection_pushdown = true;
 	scan_function.filter_pushdown = true;

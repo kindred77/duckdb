@@ -288,6 +288,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [聚合投影的列引用和定长常量按批计价](gporca_alignment_a6_aggregate_projection_work.md#列引用和定长常量按批计价)，复用原生槽位规则，保留 FILTER 和 DISTINCT 的按行工作。
 - [x] [分区聚合的基础状态初始化与合并计价](gporca_alignment_a6_grouped_aggregate_state_work.md#分区聚合的初始化与合并工作)，按输出组估计补齐每组首份局部状态和全局状态的工作。
 - [x] [普通哈希聚合的外部归并计价](gporca_alignment_a6_hash_aggregate_runtime_work.md#外部归并的键查找与状态工作)，分开估价归并键查找、重复状态合并与显式导出后的初始化。
+- [x] [原生扫描的有界分区统计](gporca_alignment_a6_hash_aggregate_runtime_work.md#原生扫描的有界分区统计)，提供常驻归并估价需要的扫描统计入口。
 
 - [ ] 参考本地 `AggregateExtraCost`、`AggregateUpdateWork` 和聚合阶段工作描述，从选中物理参数分别描述参数/FILTER 求值、raw update、combine、finalize、DISTINCT 去重及输出投影；保留已完成的去重表/内部读取/状态内存修复。
 - [ ] 用函数能力、类型与执行机制建立通用工作量参数，减少按表达式节点数乘行数的粗代理；参数在 DuckDB 固定候选上校准，不直接搬 GPDB 系数，不针对 SQL 或原计划断言强选方案。

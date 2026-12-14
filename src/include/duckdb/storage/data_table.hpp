@@ -320,6 +320,8 @@ public:
 
 	//! Returns a list of the partition stats
 	vector<PartitionStatistics> GetPartitionStats(ClientContext &context);
+	optional<vector<PartitionStatistics>> GetPartitionStats(ClientContext &context, idx_t max_partitions,
+	                                                        const std::function<void()> &checkpoint);
 
 private:
 	optional_idx NextParallelScanInternal(ClientContext &context, ParallelTableScanState &state,
