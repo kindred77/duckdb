@@ -383,6 +383,21 @@
     "archive_manifest_sha256": "13306664aa2407987480819f2ca067592e1d9aee8a1744b0e079e27454dd2be5"
   },
   "latest_integration": {
+    "head": "8523f135559e5733bf52be584226079a4ae16048",
+    "remote_merged": "3c8aa8c5cd3",
+    "build": "multiwriter_r5_build_01",
+    "run": "multiwriter_r5_green_01",
+    "tests": 33,
+    "seconds": 45,
+    "skip": 0,
+    "frozen_unchanged": true,
+    "csv_schema_valid": true,
+    "measurement_body_unchanged": true,
+    "formal_windows_rerun": false,
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\multiwriter_r5_20261214a",
+    "manifest_sha256": "7ffd52c86572e60e66a40646c0563e8e1f76c3522ca066cf9e8332368c033cd3"
+  },
+  "r4_integration": {
     "head": "b1c8a83a007564def647ce97b2560d6244436a17",
     "remote_merged": "1a3a653f1d6",
     "build": "multiwriter_r4_build_01",
