@@ -3004,8 +3004,24 @@ struct NativePhysicalCandidateProvider::State {
 		}
 	}
 
-	vector<idx_t> SelectedChildPositions(const CostContext &owner, idx_t child_index, NativeCandidateWork &work,
-	                                     idx_t depth) {
+	struct SelectedInputLayout {
+		const vector<idx_t> &positions;
+		MemoSlotMapping mapping;
+
+		idx_t GetColumnCount() const {
+			return mapping.GetColumnCount();
+		}
+
+		idx_t GetPosition(idx_t slot) const {
+			if (slot >= GetColumnCount()) {
+				throw InternalException("Selected native input slot is outside its layout");
+			}
+			return positions.at(mapping.GetTarget(slot));
+		}
+	};
+
+	SelectedInputLayout GetSelectedChildLayout(const CostContext &owner, idx_t child_index, NativeCandidateWork &work,
+	                                           idx_t depth) {
 		work.Step();
 		auto &groups = memo.GetChildGroups(owner.expression);
 		if (owner.children.size() != groups.size() || child_index >= groups.size()) {
@@ -3017,12 +3033,10 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		auto &layout = GetSelectedLayout(child, work, depth + 1);
 		auto mapping = Slots(groups[child_index], child->key.group, work);
-		vector<idx_t> positions(mapping.GetColumnCount());
-		for (idx_t slot = 0; slot < positions.size(); slot++) {
-			work.Step();
-			positions[slot] = layout.at(mapping.GetTarget(slot));
+		if (layout.size() != mapping.GetColumnCount()) {
+			throw InternalException("Selected native child layout arity changed");
 		}
-		return positions;
+		return {layout, std::move(mapping)};
 	}
 
 	void MapSelectedOutputPositions(const CostContext &owner, vector<idx_t> &positions, NativeCandidateWork &work,
@@ -3037,17 +3051,18 @@ struct NativePhysicalCandidateProvider::State {
 		case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		case LogicalOperatorType::LOGICAL_CROSS_PRODUCT: {
 			const idx_t first_child = op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ? 1 : 0;
-			auto first = SelectedChildPositions(owner, first_child, work, depth);
-			vector<idx_t> second;
+			auto first = GetSelectedChildLayout(owner, first_child, work, depth);
+			const auto first_count = first.GetColumnCount();
+			optional<SelectedInputLayout> second;
 			if (op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
-				second = SelectedChildPositions(owner, 1, work, depth);
+				second.emplace(GetSelectedChildLayout(owner, 1, work, depth));
 			}
 			for (auto &slot : positions) {
 				work.Step();
-				if (slot < first.size()) {
-					slot = first[slot];
-				} else if (!second.empty()) {
-					slot = first.size() + second.at(slot - first.size());
+				if (slot < first_count) {
+					slot = first.GetPosition(slot);
+				} else if (second && second->GetColumnCount()) {
+					slot = first_count + second->GetPosition(slot - first_count);
 				}
 			}
 			break;
@@ -3057,7 +3072,7 @@ struct NativePhysicalCandidateProvider::State {
 			if (projected.empty()) {
 				break;
 			}
-			auto child = SelectedChildPositions(owner, 0, work, depth);
+			auto child = GetSelectedChildLayout(owner, 0, work, depth);
 			unordered_map<idx_t, vector<idx_t>> projected_positions;
 			for (idx_t i = 0; i < projected.size(); i++) {
 				work.Step();
@@ -3067,7 +3082,7 @@ struct NativePhysicalCandidateProvider::State {
 			unordered_map<idx_t, idx_t> used;
 			for (auto input : projected) {
 				work.Step();
-				auto actual = child.at(input);
+				auto actual = child.GetPosition(input);
 				auto found = projected_positions.find(actual);
 				auto occurrence = used[actual]++;
 				if (found == projected_positions.end() || occurrence >= found->second.size()) {
@@ -3141,25 +3156,25 @@ struct NativePhysicalCandidateProvider::State {
 		if (projection.types.size() != bindings.size()) {
 			return false;
 		}
-		auto positions = SelectedChildPositions(owner, 0, work, 0);
+		auto layout = GetSelectedChildLayout(owner, 0, work, 0);
 		column_binding_map_t<idx_t> slots;
 		for (idx_t i = 0; i < bindings.size(); i++) {
 			work.Step();
 			auto inserted = slots.emplace(bindings[i], i);
-			if (!inserted.second && positions.at(inserted.first->second) != positions.at(i)) {
+			if (!inserted.second && layout.GetPosition(inserted.first->second) != layout.GetPosition(i)) {
 				throw InternalException("Ambiguous native projection input binding");
 			}
 		}
 		return CanOmitNativeProjection(
-		    projection.types, positions.size(), [&](idx_t i) -> optional_ptr<const LogicalType> {
+		    projection.types, layout.GetColumnCount(), [&](idx_t i) -> optional_ptr<const LogicalType> {
 			    work.Step();
 			    auto &reference = projection.expressions[i]->Cast<BoundColumnRefExpression>();
 			    auto found = slots.find(reference.Binding());
 			    if (reference.Depth() || found == slots.end() || reference.GetReturnType() != types[found->second]) {
 				    throw InternalException("Invalid native projection input binding");
 			    }
-			    return positions.at(found->second) == i ? optional_ptr<const LogicalType>(types[found->second])
-			                                            : nullptr;
+			    return layout.GetPosition(found->second) == i ? optional_ptr<const LogicalType>(types[found->second])
+			                                                  : nullptr;
 		    });
 	}
 
