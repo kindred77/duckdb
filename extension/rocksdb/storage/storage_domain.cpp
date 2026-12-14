@@ -1707,9 +1707,20 @@ struct ColumnScanCursor::State {
 		ScanPageToken token;
 		idx_t first, count;
 	};
+	static const StorageTableInfo &BindTableSchema(const StorageSnapshot &snapshot, TableId table) {
+		if (snapshot.state->overlay) {
+			const auto found = snapshot.state->overlay->tables.find(table);
+			if (found != snapshot.state->overlay->tables.end()) {
+				Require(found->second.has_value(), "Storage table was dropped");
+				return *found->second;
+			}
+		}
+		return snapshot.state->core->TableReference(table);
+	}
 	State(const StorageSnapshot &snapshot, TableId table, TabletId tablet, const ReadRequestOptions &options,
 	      const std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission> &shared_workspace)
-	    : snapshot(snapshot), table(table), tablet(tablet), options(options) {
+	    : snapshot(snapshot), table(table), tablet(tablet), options(options),
+	      table_schema(BindTableSchema(snapshot, table)) {
 		std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission> parent =
 		    snapshot.state->core->domain->read_workspace;
 		if (shared_workspace) {
@@ -1822,7 +1833,7 @@ struct ColumnScanCursor::State {
 			page_entry = &*found;
 		}
 		bool counted = false;
-		const auto schema = snapshot.Table(table);
+		const auto &schema = table_schema.get();
 		for (idx_t index = 0; index < predicate_columns.size(); ++index) {
 			Check();
 			if (!whole_group && !page_probe_needed[index]) {
@@ -2057,7 +2068,7 @@ struct ColumnScanCursor::State {
 	                      bool full_page = false) {
 		Check();
 		auto &core = *snapshot.state->core;
-		const auto schema = snapshot.Table(table);
+		const auto &schema = table_schema.get();
 		const auto maximum = workspace->maximumWorkspaceMemoryBytes();
 		const auto occupied = workspace->workspaceMemoryBytes();
 		if (occupied > maximum) {
@@ -2193,7 +2204,7 @@ struct ColumnScanCursor::State {
 						m->candidate_rows_after_pruning += entry->row_count;
 					}
 					if (prepare_only) {
-						const auto schema = snapshot.Table(table);
+						const auto &schema = table_schema.get();
 						const auto work = ReadPageWorkspaceBound(
 						    schema, *group, first, read_columns, targets, entry->row_count, 1,
 						    workspace->maximumWorkspaceMemoryBytes() - workspace->workspaceMemoryBytes());
@@ -2254,7 +2265,7 @@ struct ColumnScanCursor::State {
 				}
 			}
 			const auto &domain_options = snapshot.state->core->domain->options;
-			const auto schema = snapshot.Table(table);
+			const auto &schema = table_schema.get();
 			const auto width = ReadMetadataBytesPerRow(domain_options, schema.definition, columns, targets) +
 			                   (ordinals ? sizeof(uint32_t) * 2 : 0);
 			const auto capacity = domain_options.max_metadata_bytes / width;
@@ -2329,6 +2340,7 @@ struct ColumnScanCursor::State {
 	TableId table;
 	TabletId tablet;
 	ReadRequestOptions options;
+	reference<const StorageTableInfo> table_schema;
 	std::shared_ptr<migration::WorkspaceLimit> workspace;
 	CursorCharge control, group_charge, page_ordinals_charge;
 	unique_ptr<Reservation> group_metadata;
@@ -3147,8 +3159,8 @@ BaseFlushStats StorageTransaction::StageBaseFlush(TableId table, TabletId tablet
 	return StageBaseFlush(table, tablet, std::span<const RowGroupId>(&row_group, 1), options);
 }
 BaseFlushStats StorageTransaction::StageBaseFlush(TableId table, TabletId tablet,
-	                                              std::span<const RowGroupId> row_groups,
-	                                              const CompactionOptions &options) {
+                                                  std::span<const RowGroupId> row_groups,
+                                                  const CompactionOptions &options) {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
 	try {

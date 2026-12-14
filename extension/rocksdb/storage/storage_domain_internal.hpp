@@ -1363,6 +1363,9 @@ struct SnapshotCore {
 		metadata.Take(bytes);
 	}
 	StorageTableInfo Table(TableId id) const {
+		return TableReference(id);
+	}
+	const StorageTableInfo &TableReference(TableId id) const {
 		std::lock_guard<std::recursive_mutex> guard(metadata_gate);
 		auto found = tables.find(id);
 		if (found != tables.end()) {
@@ -1377,9 +1380,7 @@ struct SnapshotCore {
 			Require(table.table_id == id && table.write_version <= descriptor.commit_version &&
 			            table.schema_version <= descriptor.schema_version,
 			        "Storage table is inconsistent with the snapshot");
-			auto result = table;
-			tables.emplace(id, std::move(table));
-			return result;
+			return tables.emplace(id, std::move(table)).first->second;
 		} catch (...) {
 			tables.erase(id);
 			metadata.used -= charged;
