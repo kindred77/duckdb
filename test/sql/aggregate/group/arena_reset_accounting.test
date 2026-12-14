@@ -1,0 +1,43 @@
+# name: test/sql/aggregate/group/arena_reset_accounting.test
+# description: Recursive hash aggregates retain accurate arena reservations while reusing state
+# group: [group]
+
+statement ok
+SET threads=1;
+
+statement ok
+SET perfect_ht_threshold=0;
+
+statement ok
+SET memory_limit='32MB';
+
+statement ok
+SET temp_directory='';
+
+statement ok
+SET max_temp_directory_size='0B';
+
+statement ok
+SET max_execution_time=5000;
+
+# Each iteration reuses the hash aggregate and its retained arena block.
+query IIII
+WITH RECURSIVE r(n,v) AS (
+    SELECT 0, repeat('x',65536)
+    UNION ALL
+    SELECT n+1, min(v || n::VARCHAR) FROM r WHERE n<8 GROUP BY n
+)
+SELECT count(*), min(length(v)), max(length(v)), sum(length(v)) FROM r;
+----
+9	65536	65544	589860
+
+# A retained block still occupies memory after the aggregate stops storing strings.
+query III
+WITH RECURSIVE r(n,v) AS (
+    SELECT 0, repeat('x',65536)
+    UNION ALL
+    SELECT n+1, min(CASE WHEN n=0 THEN v END) FROM r WHERE n<8 GROUP BY n
+)
+SELECT count(*), count(v), sum(length(v)) FROM r;
+----
+9	2	131072

@@ -11,6 +11,7 @@
 #include <cstring>
 #include <chrono>
 #include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/storage/arena_allocator.hpp"
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
@@ -1462,11 +1463,63 @@ TEST_CASE("Compressed strings reuse existing arena capacity instead of retaining
 		DecodeColumnPageInto(plain.View(), allocator, scratch, {}, limit);
 		DecodeColumnPageInto(compressed.View(), allocator, scratch, {}, limit);
 		CHECK(counts.live == fixed + arena_bytes());
+		CHECK(StringVector::GetStringAllocator(scratch.data[0]).AllocationSize() == arena_bytes());
+		CHECK(scratch.data[0].GetAllocationSize() >= counts.live);
 		AppendColumnPageInto(compressed.View(), allocator, scratch, {}, limit);
 		CHECK(counts.live == fixed + arena_bytes());
+		CHECK(StringVector::GetStringAllocator(scratch.data[0]).AllocationSize() == arena_bytes());
+		CHECK(scratch.data[0].GetAllocationSize() >= counts.live);
 		for (idx_t row = 0; row < count * 2; ++row) {
 			REQUIRE(Value::NotDistinctFrom(input.GetValue(row % count), scratch.GetValue(0, row)));
 		}
+	}
+	CHECK(counts.live == 0);
+}
+
+TEST_CASE("Arena accounting preserves live retained blocks across reset reuse rewind and move",
+          "[rocks_arena_accounting]") {
+	SynopsisAllocationCounts counts;
+	{
+		Allocator allocator(SynopsisAllocate, SynopsisFree, SynopsisReallocate,
+		                    make_uniq<SynopsisAllocatorData>(counts));
+		ArenaAllocator arena(allocator, 1024);
+		arena.Reset();
+		CHECK(arena.AllocationSize() == counts.live);
+		arena.Allocate(1);
+		arena.Allocate(4096);
+		REQUIRE(arena.GetHead()->next);
+		CHECK(arena.AllocationSize() == counts.live);
+		arena.Reset();
+		REQUIRE(counts.live > 0);
+		CHECK(arena.SizeInBytes() == 0);
+		CHECK(arena.AllocationSize() == counts.live);
+		const auto calls = counts.calls;
+		arena.Allocate(17);
+		CHECK(counts.calls == calls);
+		CHECK(arena.AllocationSize() == counts.live);
+		const auto position = arena.GetPosition();
+		arena.Allocate(8192);
+		CHECK(arena.AllocationSize() == counts.live);
+		arena.Rewind(position);
+		CHECK(arena.SizeInBytes() == 17);
+		CHECK(arena.AllocationSize() == counts.live);
+		arena.Reset();
+		arena.Reset();
+		CHECK(arena.SizeInBytes() == 0);
+		CHECK(arena.AllocationSize() == counts.live);
+		ArenaAllocator recipient(allocator);
+		arena.Move(recipient);
+		CHECK(arena.AllocationSize() == 0);
+		CHECK(arena.IsEmpty());
+		CHECK(recipient.AllocationSize() == counts.live);
+		recipient.FreeAll();
+		CHECK(recipient.AllocationSize() == 0);
+		CHECK(counts.live == 0);
+		arena.Allocate(1);
+		CHECK(arena.AllocationSize() == counts.live);
+		arena.Destroy();
+		CHECK(arena.AllocationSize() == 0);
+		CHECK(counts.live == 0);
 	}
 	CHECK(counts.live == 0);
 }
