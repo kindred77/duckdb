@@ -1452,7 +1452,7 @@
   },
   "owned_strings": {
     "date": "2026-12-15",
-    "status": "accepted_local_slice_pending_remote_integration",
+    "status": "accepted_local_slice",
     "baseline_head": "b86cdae6b71",
     "evidence": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\owned_strings_accepted_candidate_20261215a",
     "normal": {
@@ -1740,6 +1740,29 @@
       "build/yihudb-migration-release/CMakeCache.txt": "a77ba3118228e956f8504594585486573c8d94addf23dba1bae65795a576e189",
       "driver/run_current_baseline.py": "8683ca694ccb01cda4dad41353c1e2a8aa31435c34d6a5301bce1c9794ba8535",
       "driver/run_storage_check.py": "97d431b9b178524f0c9931f41b36283ebf2dc2dbb9f5600591806583ae80cbf9"
-    }
+    },
+    "integration": {
+      "build": {
+        "exit_code": 0,
+        "elapsed_seconds": 199.3924455998931
+      },
+      "gate": {
+        "exit_code": 0,
+        "elapsed_seconds": 12.265079400036484,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "sql": {
+        "exit_code": 0,
+        "elapsed_seconds": 1.0573607999831438,
+        "frozen_unchanged": true,
+        "expected_matches": true,
+        "scope": "CBO fixed/empty materialization, Hive grouping and scalar/DISTINCT result wiring; not core allocator or costing unit-test proof"
+      },
+      "head": "a938c7d2f8ef3df4afff8ebf4b0281239ff375b3",
+      "core_cpp_tests_enabled": false,
+      "evidence": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\owned_strings_merged_20261215a"
+    },
+    "allocator_call_scope": "Observed payload allocator calls only: 1 decompression + 6 string backing -> 1 decompression. Auxiliary holder/control allocations are not counted by this observer; bounded metadata allowance unchanged."
   }
 }
