@@ -1486,7 +1486,27 @@
       "Released phase must finish accepted and total actual closure work must be positive; no-op/all-denied is not sufficient.",
       "SST directory bytes are point observations with automatic LSM overlap; cumulative input is not net space or physical IO.",
       "No default Base maintenance worker; one immutable Base file remains unchanged; Native resources returned on DB close.",
-      "No concurrent foreground write progress, crash recovery, hours/days or large-native-SST closure proof."
-    ]
+      "No concurrent foreground write progress, crash recovery, hours/days or large-native-SST closure proof.",
+      "Whole retired rowgroup Delta/bitmap key-range reclamation after Base rewrite is not covered; prioritized as the next existing-API validation."
+    ],
+    "latest_integration": {
+      "remote": "0bcbf8c04f4",
+      "head": "1222387587806c86d1b8a06d8288cf6bc44a0822",
+      "build": "native_reclaim_cse_merge_build_01",
+      "steps": 8,
+      "build_seconds": 55.22392660006881,
+      "gate": "native_reclaim_cse_merge_green_01",
+      "tests": 22,
+      "seconds": 32,
+      "skipped": 0,
+      "narrow": "native_reclaim_cse_merge_narrow_01",
+      "narrow_seconds": 21,
+      "narrow_records": 33,
+      "source_records": 4,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\native_reclaim_real_table_merged_20261215a",
+      "fixture_unchanged": true,
+      "formal_API_case_rerun": false,
+      "core_cpp_tests_enabled": false
+    }
   }
 }
