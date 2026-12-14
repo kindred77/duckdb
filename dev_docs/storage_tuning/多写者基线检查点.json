@@ -1017,5 +1017,235 @@
       "formal_rerun": false,
       "core_cpp_tests_enabled": false
     }
+  },
+  "extended_mutation_stability": {
+    "status": "180s_window_verified_not_long_stability_or_fairness_SLO",
+    "production_change": false,
+    "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\mutation_stability_01",
+    "build": "mutation_stability_build_01",
+    "actual_build_steps": 4,
+    "build_seconds": 44.09986689989455,
+    "control": {
+      "run": "mutation_stability_control_01",
+      "seconds": 5,
+      "schema_and_frozen": true
+    },
+    "formal_seconds": 321,
+    "driver_seconds": 322.5033754000906,
+    "pressure_seconds": 180,
+    "batch_timeout_seconds": 600,
+    "attempts": 1328,
+    "committed": 646,
+    "rejected": 682,
+    "rejection_fraction": 0.5135542168674698,
+    "reasons": {
+      "table write version changed": 636,
+      "rowgroup was retired": 46
+    },
+    "clients": [
+      {
+        "client": 0,
+        "attempts": 668,
+        "committed": 359,
+        "rejected": 309,
+        "max_no_ack_interval_us_including_edges": 6273558,
+        "ack_p50_ms": 143.041
+      },
+      {
+        "client": 1,
+        "attempts": 660,
+        "committed": 287,
+        "rejected": 373,
+        "max_no_ack_interval_us_including_edges": 8468052,
+        "ack_p50_ms": 143.545
+      }
+    ],
+    "windows": [
+      {
+        "client": 0,
+        "kind": "pressure",
+        "begin_us": 0,
+        "end_us": 30000000,
+        "attempts": 109,
+        "committed": 49,
+        "rejected": 60,
+        "other": 0
+      },
+      {
+        "client": 0,
+        "kind": "pressure",
+        "begin_us": 30000000,
+        "end_us": 60000000,
+        "attempts": 107,
+        "committed": 69,
+        "rejected": 38,
+        "other": 0
+      },
+      {
+        "client": 0,
+        "kind": "pressure",
+        "begin_us": 60000000,
+        "end_us": 90000000,
+        "attempts": 113,
+        "committed": 65,
+        "rejected": 48,
+        "other": 0
+      },
+      {
+        "client": 0,
+        "kind": "pressure",
+        "begin_us": 90000000,
+        "end_us": 120000000,
+        "attempts": 118,
+        "committed": 55,
+        "rejected": 63,
+        "other": 0
+      },
+      {
+        "client": 0,
+        "kind": "pressure",
+        "begin_us": 120000000,
+        "end_us": 150000000,
+        "attempts": 119,
+        "committed": 71,
+        "rejected": 48,
+        "other": 0
+      },
+      {
+        "client": 0,
+        "kind": "pressure",
+        "begin_us": 150000000,
+        "end_us": 180000000,
+        "attempts": 101,
+        "committed": 50,
+        "rejected": 51,
+        "other": 0
+      },
+      {
+        "client": 0,
+        "kind": "tail",
+        "begin_us": 180000000,
+        "end_us": 180341133,
+        "attempts": 1,
+        "committed": 0,
+        "rejected": 1,
+        "other": 0
+      },
+      {
+        "client": 1,
+        "kind": "pressure",
+        "begin_us": 0,
+        "end_us": 30000000,
+        "attempts": 108,
+        "committed": 56,
+        "rejected": 52,
+        "other": 0
+      },
+      {
+        "client": 1,
+        "kind": "pressure",
+        "begin_us": 30000000,
+        "end_us": 60000000,
+        "attempts": 107,
+        "committed": 34,
+        "rejected": 73,
+        "other": 0
+      },
+      {
+        "client": 1,
+        "kind": "pressure",
+        "begin_us": 60000000,
+        "end_us": 90000000,
+        "attempts": 112,
+        "committed": 45,
+        "rejected": 67,
+        "other": 0
+      },
+      {
+        "client": 1,
+        "kind": "pressure",
+        "begin_us": 90000000,
+        "end_us": 120000000,
+        "attempts": 117,
+        "committed": 59,
+        "rejected": 58,
+        "other": 0
+      },
+      {
+        "client": 1,
+        "kind": "pressure",
+        "begin_us": 120000000,
+        "end_us": 150000000,
+        "attempts": 116,
+        "committed": 45,
+        "rejected": 71,
+        "other": 0
+      },
+      {
+        "client": 1,
+        "kind": "pressure",
+        "begin_us": 150000000,
+        "end_us": 180000000,
+        "attempts": 99,
+        "committed": 48,
+        "rejected": 51,
+        "other": 0
+      },
+      {
+        "client": 1,
+        "kind": "tail",
+        "begin_us": 180000000,
+        "end_us": 180341133,
+        "attempts": 1,
+        "committed": 0,
+        "rejected": 1,
+        "other": 0
+      }
+    ],
+    "reads": 1781,
+    "reads_by_stream": {
+      "0": 669,
+      "1": 1112
+    },
+    "state_records": 283,
+    "drain_us": 180341133,
+    "old_released": {
+      "case": "rocks_2",
+      "phase": "old_released",
+      "elapsed_us": "182393800",
+      "pending_bytes": "0",
+      "files": "25",
+      "live_bytes": "6642863",
+      "retired_bytes": "78020371",
+      "host_reserved_bytes": "1359353028",
+      "native_reserved_bytes": "1358954496",
+      "write_attempts": "769"
+    },
+    "gc_drained": {
+      "case": "rocks_2",
+      "phase": "gc_drained",
+      "elapsed_us": "281480972",
+      "pending_bytes": "0",
+      "files": "2",
+      "live_bytes": "6634845",
+      "retired_bytes": "0",
+      "host_reserved_bytes": "1359353028",
+      "native_reserved_bytes": "1358954496",
+      "write_attempts": "795"
+    },
+    "gc_seconds_after_release": 99.087172,
+    "protected_removed_file_pairs": 23,
+    "old_retired_bytes": 78020371,
+    "max_working_set_bytes": 664272896,
+    "max_private_bytes": 692625408,
+    "samples": 539,
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\mutation_stability_20261215a",
+    "limits": [
+      "One Rocks2 case, no same-state Native 180s comparator; no performance-fix claim.",
+      "Every complete 30s bucket has ACKs for each client, but maximum no-ACK intervals are 6.27/8.47s; this does not define or prove fairness SLO.",
+      "Rejects retained with no retries; read/write sample budgets remain 4096 and were not exhausted.",
+      "Old snapshot protects Base files and values; default Base GC, final complete values and reopen verified. Native LSM reclaim not verified by Base GC.",
+      "180 seconds is a longer bounded sample, not hours/days or crash recovery validation."
+    ]
   }
 }
