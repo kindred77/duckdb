@@ -1660,6 +1660,80 @@ TEST_CASE("CBO perfect hash recipe freezes native range statistics without chang
 	con.Rollback();
 }
 
+TEST_CASE("CBO perfect aggregate range preparation reuses the propagated group key",
+          "[cbo][cbo_perfect_aggregate][cbo_dense_range_reuse]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const idx_t width = 64;
+	string sql = "CREATE TABLE dense_range AS SELECT (i % 4 - 2)::INTEGER AS k";
+	for (idx_t column = 1; column < width; column++) {
+		sql += ", i::INTEGER AS v" + to_string(column);
+	}
+	REQUIRE_NO_FAIL(con.Query(sql + " FROM range(32) t(i)"));
+	con.BeginTransaction();
+	auto measure = [&](idx_t key_slot) {
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT k,count(*) FROM dense_range GROUP BY k");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		while (planner.plan->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			REQUIRE(planner.plan->children.size() == 1);
+			auto child = std::move(planner.plan->children[0]);
+			planner.plan = std::move(child);
+		}
+		auto &aggregate = planner.plan->Cast<LogicalAggregate>();
+		REQUIRE(aggregate.groups.size() == 1);
+		auto &scan = aggregate.children[0]->Cast<LogicalGet>();
+		REQUIRE(scan.GetColumnIds().size() == 1);
+		for (idx_t column = 1; column < width; column++) {
+			scan.AddColumnId(column);
+		}
+		auto &ids = scan.GetMutableColumnIds();
+		std::swap(ids[0], ids[key_slot]);
+		aggregate.groups[0] = aggregate.groups[0]->Cast<BoundColumnRefExpression>().WithBinding(
+		    ColumnBinding(scan.table_index, ProjectionIndex(key_slot)));
+		planner.plan->ResolveOperatorTypes();
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		auto expression = memo.GetRepresentativeExpressionId(root);
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		const auto perfect =
+		    PhysicalOperatorId(static_cast<idx_t>(NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) * 2);
+		auto templates = provider.GetImplementationTemplates(expression, budget);
+		REQUIRE(templates.complete);
+		auto entry = std::find_if(templates.expressions.begin(), templates.expressions.end(),
+		                          [&](const auto &item) { return item.physical.implementation == perfect; });
+		REQUIRE(entry != templates.expressions.end());
+		auto physical = memo.InsertPhysicalExpression(std::move(entry->physical), std::move(entry->children));
+		REQUIRE(physical);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		auto prepare = [&]() {
+			const auto before = budget.GetConsumedWork(SearchWork::GENERATE);
+			auto batch = provider.PrepareCandidate(physical->expression, required, {}, budget);
+			REQUIRE(batch.complete);
+			REQUIRE(batch.candidates.size() == 1);
+			auto &candidate = batch.candidates[0];
+			const auto &recipe = provider.GetRecipe(candidate.implementation);
+			REQUIRE(recipe.implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE);
+			REQUIRE(recipe.group_statistics.size() == 1);
+			CHECK(NumericStats::Min(*recipe.group_statistics[0]) == Value::INTEGER(-2));
+			CHECK(NumericStats::Max(*recipe.group_statistics[0]) == Value::INTEGER(1));
+			return budget.GetConsumedWork(SearchWork::GENERATE) - before;
+		};
+		prepare();
+		return prepare();
+	};
+	const auto first = measure(0);
+	const auto last = measure(width - 1);
+	CHECK(last == first);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='statistics_propagation'"));
+	measure(width - 1);
+	con.Rollback();
+}
+
 TEST_CASE("CBO native join source proofs account for build side propagation", "[cbo][cbo_single_source]") {
 	DuckDB db(nullptr);
 	Connection con(db);
