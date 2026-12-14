@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/optimizer/cbo/memo_search.hpp"
+#include "duckdb/optimizer/cse_optimizer.hpp"
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
@@ -130,6 +131,41 @@ NativeRuleDefinition RegistryConstantRule(string name, idx_t table = 2) {
 	return rule;
 }
 } // namespace
+
+TEST_CASE("Common expression extraction preserves collation identity", "[cbo][cbo_cse_collation]") {
+	const bool same_collation = GENERATE(false, true);
+	const bool nested = GENERATE(false, true);
+	CAPTURE(same_collation, nested);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cse_text(s VARCHAR)"));
+	con.BeginTransaction();
+	string lhs = "upper(s) COLLATE NOCASE";
+	string rhs = same_collation ? lhs : "upper(s) COLLATE NFC";
+	if (nested) {
+		lhs = "length(" + lhs + ")";
+		rhs = "length(" + rhs + ")";
+	}
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT " + lhs + " AS a, " + rhs + " AS b FROM cse_text");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	REQUIRE(planner.plan->children[0]->type == LogicalOperatorType::LOGICAL_GET);
+	REQUIRE(planner.plan->expressions[0]->Equals(*planner.plan->expressions[1]));
+	CommonSubExpressionOptimizer optimizer(*planner.binder);
+	optimizer.VisitOperator(*planner.plan);
+	if (same_collation) {
+		REQUIRE(planner.plan->children[0]->type == LogicalOperatorType::LOGICAL_PROJECTION);
+		CHECK(planner.plan->children[0]->expressions.size() == 1);
+		const auto &left = planner.plan->expressions[0]->Cast<BoundColumnRefExpression>();
+		const auto &right = planner.plan->expressions[1]->Cast<BoundColumnRefExpression>();
+		CHECK(left.Binding() == right.Binding());
+	} else {
+		CHECK(planner.plan->children[0]->type == LogicalOperatorType::LOGICAL_GET);
+	}
+	con.Rollback();
+}
 
 TEST_CASE("CBO native matcher enumerates the child alternative product", "[cbo][cbo_rules]") {
 	DuckDB db(nullptr);
