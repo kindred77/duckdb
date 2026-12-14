@@ -111,6 +111,28 @@ std::pair<uint64_t, uint64_t> ProcessCPUTimeNs() {
 #endif
 }
 
+uint64_t ThreadCPUTimeNs() {
+#ifdef _WIN32
+	FILETIME created, exited, kernel, user;
+	if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) {
+		throw IOException("Cannot read thread CPU times");
+	}
+	const auto ticks = [](const FILETIME &value) {
+		return (uint64_t(value.dwHighDateTime) << 32) | value.dwLowDateTime;
+	};
+	return (ticks(kernel) + ticks(user)) * uint64_t(100);
+#elif defined(RUSAGE_THREAD)
+	struct rusage usage;
+	if (getrusage(RUSAGE_THREAD, &usage) != 0) {
+		throw IOException("Cannot read thread CPU times");
+	}
+	return uint64_t(usage.ru_stime.tv_sec + usage.ru_utime.tv_sec) * uint64_t(1000000000) +
+	       uint64_t(usage.ru_stime.tv_usec + usage.ru_utime.tv_usec) * uint64_t(1000);
+#else
+	throw NotImplementedException("Thread CPU diagnostics are unavailable on this platform");
+#endif
+}
+
 class RocksSourceLocal {
 public:
 	RocksSourceLocal(table_function_init_local_t initialize, ClientContext &context, TableFunctionInitInput &input,
@@ -4778,7 +4800,6 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	const auto mutation_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_MUTATIONS");
 	REQUIRE((mutation_mode.empty() || mutation_mode == "1"));
 	const bool mutations = !mutation_mode.empty();
-	REQUIRE_FALSE((mutations && profile));
 	const auto tablet_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_TABLETS");
 	const auto gc_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_GC");
 	REQUIRE((tablet_mode.empty() || tablet_mode == "2"));
@@ -4813,12 +4834,38 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	auto prepare = open(".multiwriter.prepare.csv", "case,batch,attempt,operation,status,duration_us\n");
 	auto diagnostic =
 	    open(".multiwriter.profile.csv", "case,stream,request,begin_us,end_us,node,operator_type,metric,value\n");
+	auto statement_file = open(".multiwriter.statements.csv",
+	                           "case,client,request,operation,begin_us,end_us,status,thread_cpu_ns,process_cpu_ns\n");
+	auto mutation_profile = open(".multiwriter.mutation_profile.csv",
+	                             "case,client,request,operation,begin_us,end_us,node,operator_type,metric,value\n");
 	auto geometry = open(".multiwriter.geometry.csv", "case,tablet,row_group,object_id,file_bytes\n");
 	auto gc = open(".multiwriter.gc.csv", "case,phase,elapsed_us,object_id,relative_locator,physical_exists\n");
 	auto errors = open(".multiwriter.errors.txt", "");
 	auto plans = open(".multiwriter.plans.txt", "");
 	auto append = [&](FileHandle &file, string text) {
 		fs.Write(file, text.data(), text.size(), idx_t(file.GetFileSize()));
+	};
+	auto capture_profile = [](Connection &connection, const string &prefix, const string &sql) {
+		auto &profiler = QueryProfiler::Get(*connection.context);
+		REQUIRE(profiler.GetQuerySQL() == sql);
+		string captured;
+		idx_t node_id = 0;
+		for (const auto &node : profiler.GetTreeMap()) {
+			const auto &metrics = node.second.get().GetOperatorMetrics();
+			const auto node_prefix =
+			    prefix + std::to_string(node_id++) + "," + std::to_string(uint32_t(metrics.operator_type)) + ",";
+			captured += node_prefix + "operator_time_ns," + std::to_string(uint64_t(metrics.time * 1000000000)) + "\n";
+			captured += node_prefix + "operator_rows," + std::to_string(metrics.elements_returned) + "\n";
+			captured += node_prefix + "operator_rows_scanned," + std::to_string(metrics.rows_scanned) + "\n";
+			for (const auto &entry : metrics.GetExtraInfo()) {
+				if (entry.first.find("rocks_scan.total.") == 0 ||
+				    entry.first == "table_scan.profile.producing_threads" ||
+				    entry.first == "table_scan.profile.peak_calls") {
+					captured += node_prefix + entry.first + "," + entry.second + "\n";
+				}
+			}
+		}
+		return captured;
 	};
 	auto pattern = [](const string &id) {
 		return "CASE WHEN " + id + "%19=0 THEN NULL ELSE rpad(" + id + "::VARCHAR,64,'x') END";
@@ -5038,11 +5085,20 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 					uint8_t state;
 					string error;
 				};
+				struct StatementSample {
+					idx_t request;
+					string operation;
+					int64_t begin, end;
+					uint8_t status;
+					std::array<uint64_t, 2> counters;
+				};
 				struct Writer {
 					unique_ptr<Connection> connection;
 					std::array<std::atomic<uint8_t>, max_requests> ack {};
 					std::atomic<idx_t> issued {0};
 					vector<WriteSample> samples;
+					vector<StatementSample> statements;
+					vector<string> profiles;
 					std::exception_ptr error;
 				};
 				struct ReadSample {
@@ -5061,6 +5117,11 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 					stream->connection = make_uniq<Connection>(db);
 					Execute(*stream->connection, "SET max_execution_time=10000");
 					stream->samples.reserve(max_requests);
+					if (profile && mutations) {
+						Execute(*stream->connection, "SET enable_profiling='no_output'");
+						stream->statements.reserve(4 * request_stride);
+						stream->profiles.reserve(2 * ((request_stride + 31) / 32));
+					}
 					writers.push_back(std::move(stream));
 				}
 				vector<string> queries;
@@ -5118,6 +5179,38 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 				for (idx_t client = 0; client < clients; ++client) {
 					workers.emplace_back([&, client](std::stop_token stop) {
 						auto &stream = *writers[client];
+						auto run_statement = [&](const string &operation, const string &text) {
+							const bool collect = profile && mutations;
+							const auto thread_before = collect ? ThreadCPUTimeNs() : 0;
+							const auto cpu_before = collect ? ProcessCPUTimeNs() : std::pair<uint64_t, uint64_t> {};
+							const auto begin = collect ? elapsed() : 0;
+							auto result = stream.connection->Query(text);
+							result->Complete();
+							if (collect) {
+								const auto end = elapsed();
+								const auto thread_after = ThreadCPUTimeNs();
+								const auto cpu_after = ProcessCPUTimeNs();
+								const auto request = stream.samples.size();
+								const uint8_t status =
+								    result->HasError() ? (rocks && known_rejection(*result) ? 2 : 3) : 1;
+								stream.statements.push_back(
+								    {request,
+								     operation,
+								     begin,
+								     end,
+								     status,
+								     {thread_after - thread_before,
+								      cpu_after.first + cpu_after.second - cpu_before.first - cpu_before.second}});
+								if (!result->HasError() && request % 32 == 0 &&
+								    (operation == "UPDATE" || operation == "DELETE")) {
+									const auto prefix = label + "," + std::to_string(client) + "," +
+									                    std::to_string(request) + "," + operation + "," +
+									                    std::to_string(begin) + "," + std::to_string(end) + ",";
+									stream.profiles.push_back(capture_profile(*stream.connection, prefix, text));
+								}
+							}
+							return result;
+						};
 						ready.fetch_add(1);
 						while (!go.load() && !stop.stop_requested()) {
 							std::this_thread::yield();
@@ -5135,8 +5228,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 								                 std::to_string(first + batch_rows) + ") r(i)";
 								const auto begin = elapsed();
 								stream.issued.store(request + 1);
-								auto result = stream.connection->Query(mutations ? "BEGIN" : sql);
-								result->Complete();
+								auto result = run_statement(mutations ? "BEGIN" : "INSERT", mutations ? "BEGIN" : sql);
 								if (mutations && !result->HasError()) {
 									const auto low = std::to_string(first), middle = std::to_string(first + 32),
 									           high = std::to_string(first + batch_rows);
@@ -5146,10 +5238,13 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 									          "rpad(id::VARCHAR,64,'y') END WHERE id>=" +
 									          low + " AND id<" + middle,
 									      "DELETE FROM " + target + " WHERE id>=" + middle + " AND id<" + high}) {
-										result = stream.connection->Query(change);
-										result->Complete();
+										result = run_statement(
+										    change.compare(0, 6, "UPDATE") == 0 ? "UPDATE" : "DELETE", change);
 										if (result->HasError()) {
-											Execute(*stream.connection, "ROLLBACK");
+											auto rollback = run_statement("ROLLBACK", "ROLLBACK");
+											if (rollback->HasError()) {
+												throw InvalidInputException(rollback->GetError());
+											}
 											break;
 										}
 										if (result->ColumnCount() != 1 || result->RowCount() != 1 ||
@@ -5158,8 +5253,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 										}
 									}
 									if (!result->HasError()) {
-										result = stream.connection->Query("COMMIT");
-										result->Complete();
+										result = run_statement("COMMIT", "COMMIT");
 									}
 								}
 								const auto end = elapsed();
@@ -5211,6 +5305,13 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 								const auto end = elapsed();
 								if (result->HasError()) {
 									throw InvalidInputException(result->GetError());
+								}
+								if (profile && stream.samples.size() % 32 == 0) {
+									const auto prefix = label + "," + std::to_string(stream_id) + "," +
+									                    std::to_string(stream.samples.size()) + "," +
+									                    std::to_string(begin) + "," + std::to_string(end) + ",";
+									stream.profiles.push_back(
+									    capture_profile(*stream.connection, prefix, queries[stream_id]));
 								}
 								auto result_rows = result->Collection().GetRows();
 								if (mutations) {
@@ -5325,29 +5426,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 										}
 									}
 								}
-								if (profile && stream.samples.size() % 32 == 0) {
-									string captured;
-									idx_t node_id = 0;
-									for (const auto &node :
-									     QueryProfiler::Get(*stream.connection->context).GetTreeMap()) {
-										const auto &metrics = node.second.get().GetOperatorMetrics();
-										const auto prefix = label + "," + std::to_string(stream_id) + "," +
-										                    std::to_string(stream.samples.size()) + "," +
-										                    std::to_string(begin) + "," + std::to_string(end) + "," +
-										                    std::to_string(node_id++) + "," +
-										                    std::to_string(uint32_t(metrics.operator_type)) + ",";
-										captured += prefix + "operator_time_ns," +
-										            std::to_string(uint64_t(metrics.time * 1000000000)) + "\n";
-										captured += prefix + "operator_rows," +
-										            std::to_string(metrics.elements_returned) + "\n";
-										for (const auto &entry : metrics.GetExtraInfo()) {
-											if (entry.first.find("rocks_scan.total.") == 0) {
-												captured += prefix + entry.first + "," + entry.second + "\n";
-											}
-										}
-									}
-									stream.profiles.push_back(std::move(captured));
-								}
+
 								stream.samples.push_back({begin, end, total, int64_t(result->RowCount()), sum});
 								std::this_thread::sleep_for(std::chrono::milliseconds(50));
 							}
@@ -5430,6 +5509,18 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 							                    ",request=" + std::to_string(request) + "\n" + sample.error + "\n");
 						}
 					}
+					for (const auto &step : stream.statements) {
+						string row = label + "," + std::to_string(client) + "," + std::to_string(step.request) + "," +
+						             step.operation + "," + std::to_string(step.begin) + "," +
+						             std::to_string(step.end) + "," + std::to_string(step.status);
+						for (const auto value : step.counters) {
+							row += "," + std::to_string(value);
+						}
+						append(*statement_file, row + "\n");
+					}
+					for (const auto &captured : stream.profiles) {
+						append(*mutation_profile, captured);
+					}
 					save_error(stream.error, "writer=" + std::to_string(client));
 				}
 				for (idx_t stream_id = 0; stream_id < readers.size(); ++stream_id) {
@@ -5449,6 +5540,8 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 				writes->Sync();
 				reads->Sync();
 				diagnostic->Sync();
+				statement_file->Sync();
+				mutation_profile->Sync();
 				errors->Sync();
 				for (const auto &stream : writers) {
 					if (stream->error) {
