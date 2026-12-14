@@ -167,9 +167,7 @@ bool NativeRuleSearch::AppendBindingNode(GroupId group, GroupExpressionId expres
 	key.push_back(group.index);
 	key.push_back(memo.GetLogicalMembersVersion(group).group_identity);
 	key.push_back(expression.index);
-	key.push_back(expression.IsValid()
-	                  ? memo.GetLogicalMembersVersion(memo.GetExpressionGroup(expression)).group_identity
-	                  : DConstants::INVALID_INDEX);
+	key.push_back(expression.IsValid() ? memo.GetLogicalExpressionIdentity(expression) : DConstants::INVALID_INDEX);
 	key.push_back(arity);
 	return true;
 }
@@ -200,9 +198,8 @@ bool NativeRuleSearch::NormalizeGeneratedBindings() {
 			if (group.index >= memo.GetGroupCount() ||
 			    memo.GetLogicalMembersVersion(group).group_identity != values[offset + 1] ||
 			    (expression.IsValid() &&
-			     (expression.index >= memo.GetExpressionCount() ||
-			      memo.GetLogicalMembersVersion(memo.GetExpressionGroup(expression)).group_identity !=
-			          values[offset + 3]))) {
+			     (expression.index >= memo.GetExpressionCount() || !memo.IsLogicalExpression(expression) ||
+			      memo.GetLogicalExpressionIdentity(expression) != values[offset + 3]))) {
 				stale = true;
 				break;
 			}
@@ -375,7 +372,7 @@ bool NativeRuleSearch::BuildApplicationKey(const ApplicationCheckpoint &checkpoi
 						return false;
 					}
 					signature.push_back(member.index);
-					signature.push_back(memo.GetLogicalMembersVersion(memo.GetExpressionGroup(member)).group_identity);
+					signature.push_back(memo.GetLogicalExpressionIdentity(member));
 				}
 			}
 			auto existing = group_dependency_keys.find(signature);
@@ -477,7 +474,7 @@ optional<bool> NativeRuleSearch::CheckApplicationComplete(GroupExpressionId expr
 		GetStatistics().GetVersion();
 	}
 	const auto source = memo.GetLogicalPropertiesVersion(memo.GetExpressionGroup(expression));
-	if (checkpoint.source_identity != source.group_identity) {
+	if (checkpoint.source_identity != memo.GetLogicalExpressionIdentity(expression)) {
 		return false;
 	}
 	const auto epoch = memo.GetLogicalPropertiesEpoch();
@@ -585,7 +582,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	                                 rule.dependency == NativeRuleDependency::BINDING_STATISTICS) &&
 	                                !binding_limit && !work_limit && !budget.HasLocalLimit();
 	ApplicationCheckpoint checkpoint;
-	checkpoint.source_identity = memo.GetLogicalMembersVersion(memo.GetExpressionGroup(expression)).group_identity;
+	checkpoint.source_identity = memo.GetLogicalExpressionIdentity(expression);
 	bool complete_application = false;
 	optional_ptr<ApplicationCheckpoint> application_reads;
 	if (record_application) {
