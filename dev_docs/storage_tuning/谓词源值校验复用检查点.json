@@ -241,5 +241,22 @@
     "API materialization timings are not SQL or Native speed ratios",
     "single A/B process pair, no stable wall-clock speed claim",
     "BETWEEN/pruning-only boundary remains pending; stash not restored"
-  ]
+  ],
+  "integration": {
+    "core_commit": "78d66297341",
+    "remote_merge": "2589fd3db1c",
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\predicate_validation_merged_modules_20261214a",
+    "runs": [
+      "F:\\db_test_data\\storage_tuning_20261213\\runs\\predicate_validation_merge_green_01",
+      "F:\\db_test_data\\storage_tuning_20261213\\runs\\predicate_validation_distinct_green_01"
+    ],
+    "executed_tests": 17,
+    "skipped": 0,
+    "discovery_only": "F:\\db_test_data\\storage_tuning_20261213\\runs\\predicate_validation_distinct_list_01",
+    "sql_git_sha256": "60a019b1fe3bd3af668c6aa0bc9646ff294b1dbd3efd770fd02e6740aa59ace7",
+    "sql_working_sha256": "0171a6f2c2981e85a70deacd5e04b9d50ee9b97f5d5b9745ca8fd47cd1bda98a",
+    "sql_git_equivalence": "equal after CRLF/LF normalization; actual checked-out bytes archived",
+    "performance_identity": "0db4b7391d5 slice, not backfilled to merged statistics version",
+    "note": "combined command selected only 16 cpp tests; SQL absolute-path identity discovered and separately executed"
+  }
 }
