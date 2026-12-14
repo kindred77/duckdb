@@ -48,6 +48,7 @@ optional<NativeCandidatePlan> NativeCandidatePlan::CreateTopKeyRewrite(const Mem
 		reference<const MemoBinding> current = binding;
 		bool root = true;
 		idx_t nodes = 0;
+		GroupId input;
 		for (;;) {
 			step();
 			auto &node = current.get();
@@ -72,8 +73,10 @@ optional<NativeCandidatePlan> NativeCandidatePlan::CreateTopKeyRewrite(const Mem
 				if (node.children[0].expression.IsValid() || !node.children[0].children.empty()) {
 					return nullopt;
 				}
-				auto input = memo.GetRepresentativeExpressionId(children[0]);
-				if (memo.GetOperatorSnapshot(input).GetOperator().type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER) {
+				input = children[0];
+				auto representative = memo.GetRepresentativeExpressionId(input);
+				if (memo.GetOperatorSnapshot(representative).GetOperator().type ==
+				    LogicalOperatorType::LOGICAL_TOP_KEY_FILTER) {
 					return nullopt;
 				}
 				break;
@@ -86,24 +89,13 @@ optional<NativeCandidatePlan> NativeCandidatePlan::CreateTopKeyRewrite(const Mem
 		if (!fragment) {
 			return nullopt;
 		}
-		auto replay = NativeRuleFragment::CopyBinding(memo, binding, budget, binder, 100000, 1000);
-		if (!replay) {
-			return nullopt;
-		}
 		const auto projection_index = binder.GenerateTableIndex();
 		if (!GroupByTopKey::TryRewriteRoot(fragment->GetPlan(), projection_index, step)) {
 			return nullopt;
 		}
-		if (!GroupByTopKey::TryRewriteRoot(replay->GetPlan(), projection_index, step)) {
-			throw InternalException("Native TopKey rewrite replay changed legality");
-		}
 		auto mapping = fragment->GetOutputMapping();
-		if (mapping != replay->GetOutputMapping()) {
-			throw InternalException("Native TopKey rewrite replay changed output mapping");
-		}
 		auto candidate = fragment->CreateCandidatePlan();
-		auto expected = replay->CreateCandidatePlan();
-		if (!candidate || !expected) {
+		if (!candidate) {
 			return nullopt;
 		}
 		CandidateExpressionId pruner;
@@ -119,13 +111,10 @@ optional<NativeCandidatePlan> NativeCandidatePlan::CreateTopKeyRewrite(const Mem
 		if (!pruner.IsValid()) {
 			throw InternalException("Native TopKey root rewrite did not create a pruner");
 		}
-		candidate->top_key_source = binding.expression;
-		candidate->top_key_target = binding.group;
-		candidate->top_key_root = CandidateExpressionId(candidate->expressions.size() - 1);
-		candidate->top_key_pruner = pruner;
-		candidate->top_key_memo = memo;
-		candidate->top_key_mapping = mapping;
-		candidate->top_key_replay = make_uniq<NativeCandidatePlan>(std::move(*expected));
+		candidate->top_key = make_uniq<TopKeyCertificate>(
+		    TopKeyCertificate {memo, binding.expression, memo.GetLogicalExpressionIdentity(binding.expression),
+		                       binding.group, memo.GetLogicalMembersVersion(binding.group).group_identity, input,
+		                       memo.GetLogicalMembersVersion(input).group_identity, pruner, mapping});
 		output_mapping = std::move(mapping);
 		return candidate;
 	} catch (const TopKeyGenerationExhausted &) {
@@ -417,6 +406,7 @@ NativeCandidatePlan NativeCandidatePlan::CreatePartitionedRange(
 
 void NativeCandidatePlan::SetPartitionEstimate(CandidateExpressionId expression, NativePartitionEstimate estimate,
                                                const Memo &memo) {
+	CheckUnsealed();
 	if (expression.index >= expressions.size() || estimate.lower_rows > estimate.upper_rows ||
 	    estimate.upper_rows > estimate.total_rows) {
 		throw InvalidInputException("Native partition estimate has invalid bounds");
@@ -445,6 +435,7 @@ NativeCandidateInput NativeCandidateInput::NewExpression(CandidateExpressionId e
 
 CandidateExpressionId NativeCandidatePlan::AddExpression(unique_ptr<NativeOperatorSnapshot> snapshot,
                                                          vector<NativeCandidateInput> children) {
+	CheckUnsealed();
 	if (!snapshot || snapshot->GetChildOutputBindings().size() != children.size()) {
 		throw InternalException("Native candidate expression has no snapshot or incompatible arity");
 	}
@@ -487,6 +478,21 @@ CandidateExpressionId NativeCandidatePlan::AddEmptyScanExpression(unique_ptr<Nat
 }
 
 const NativeOperatorSnapshot &NativeCandidatePlan::GetRootSnapshot() const {
+	CheckUnsealed();
+	return RootSnapshot();
+}
+
+const vector<ColumnBinding> &NativeCandidatePlan::GetRootOutputBindings() const {
+	return RootSnapshot().GetOutputBindings();
+}
+
+void NativeCandidatePlan::CheckUnsealed() const {
+	if (top_key) {
+		throw InvalidInputException("Cannot modify or expose operator expressions in a sealed TopKey candidate");
+	}
+}
+
+const NativeOperatorSnapshot &NativeCandidatePlan::RootSnapshot() const {
 	if (expressions.empty()) {
 		throw InvalidInputException("Native candidate plan has no root expression");
 	}

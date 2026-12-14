@@ -36,6 +36,8 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 当前用户目标是推进完成本表第 1–6 项，未决机制参考 GPORCA；第 7–9 项保留为专项后续事项。[Group 探索收尾](gporca_alignment_a6_group_exploration_completion.md)、[原生局部函数统计](gporca_alignment_a5_native_function_metadata.md)及[组级逻辑性质依赖](gporca_alignment_a6_group_property_lifetime.md)首切片已实现：晚到绑定由Group收尾，函数统计消费显式元数据，过滤性质按组依赖版本失效并区分回滚后的别名实例。有限候选域已有串行收敛对照；完整第1–6项仍开放，继续按下表推进。
 
+[TopKey 候选只执行一次原生改写](gporca_alignment_a6_top_key_single_capture.md)移除第二份片段、改写和候选捕获。聚合参数绑定数据复制 4→2，141 项定向及相邻检查通过，Q16 原预算门仍开放。
+
 [从 Memo 读取物理候选的列坐标](gporca_alignment_a6_memo_slot_mapping.md)已验证恒等坐标无需构造数组，实际换序继续读取归并路径。完整 Q16 减少 8255 个可选生成工作单位，九项对照一致，原预算门仍开放。
 
 [从选中孩子读取函数列统计](gporca_alignment_a6_selected_function_columns.md)已在函数元数据准备和完美哈希范围判定中读取选定孩子的冻结列统计。完整 Q16 减少 5418 个可选生成工作单位和 17245 个必需工作单位，九项对照一致。

@@ -663,9 +663,9 @@ optional<MemoInsertion> NativeCandidateSink::InsertPlanCandidate(RuleId rule, Gr
 	if (!rule.IsValid() || memo.ResolveGroup(memo.GetExpressionGroup(source)) != memo.ResolveGroup(target)) {
 		throw InternalException("Native plan candidate requires a rule and source in the target group");
 	}
-	auto &root = candidate.GetRootSnapshot();
+	auto &root_bindings = candidate.GetRootOutputBindings();
 	if (output_mapping.empty()) {
-		for (idx_t i = 0; i < root.GetOutputBindings().size(); i++) {
+		for (idx_t i = 0; i < root_bindings.size(); i++) {
 			output_mapping.push_back(i);
 		}
 	}

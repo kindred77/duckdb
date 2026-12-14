@@ -41,7 +41,7 @@ bool NativeCandidateEmitter::EmitCandidate(unique_ptr<NativeOperatorSnapshot> sn
 }
 
 bool NativeCandidateEmitter::EmitPlanCandidate(NativeCandidatePlan plan, vector<idx_t> output_mapping) {
-	plan.GetRootSnapshot();
+	plan.GetRootOutputBindings();
 	if (!source.IsValid()) {
 		throw InternalException("Native plan candidate requires a source expression");
 	}

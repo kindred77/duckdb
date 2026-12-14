@@ -665,7 +665,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
                                                    optional<ExpressionOrigin> origin) {
 	ResolveGroup(target);
 	ValidateExpressionOrigin(target, origin);
-	candidate.GetRootSnapshot();
+	candidate.GetRootOutputBindings();
 	const bool row_number = candidate.row_number_window.IsValid();
 	if (row_number) {
 		if (candidate.row_number_memo != optional_ptr<const Memo>(*this) ||
@@ -703,67 +703,20 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 		}
 	}
 
-	const bool top_key = candidate.top_key_source.IsValid();
+	const auto &top_key = candidate.top_key;
 	if (top_key) {
-		if (candidate.top_key_memo != optional_ptr<const Memo>(*this) || !candidate.top_key_replay ||
-		    candidate.top_key_source.index >= expressions.size() || candidate.top_key_target != target ||
-		    ResolveGroup(GetExpressionGroup(candidate.top_key_source)) != ResolveGroup(target) ||
-		    candidate.top_key_root.index != candidate.expressions.size() - 1 || !candidate.top_key_pruner.IsValid() ||
-		    candidate.top_key_pruner.index >= candidate.top_key_root.index ||
-		    candidate.top_key_mapping != output_mapping ||
-		    candidate.expressions.size() != candidate.top_key_replay->expressions.size()) {
+		if (&top_key->memo.get() != this || top_key->target != target ||
+		    GetLogicalMembersVersion(target).group_identity != top_key->target_identity ||
+		    !IsCurrentLogicalExpression(top_key->source, top_key->source_identity) ||
+		    ResolveGroup(GetExpressionGroup(top_key->source)) != ResolveGroup(target) ||
+		    top_key->input.index >= groups.size() ||
+		    GetLogicalMembersVersion(top_key->input).group_identity != top_key->input_identity ||
+		    !top_key->pruner.IsValid() || top_key->pruner.index >= candidate.expressions.size() - 1 ||
+		    candidate.expressions[top_key->pruner.index].snapshot->GetOperator().type !=
+		        LogicalOperatorType::LOGICAL_TOP_KEY_FILTER ||
+		    top_key->mapping != output_mapping || row_number || candidate.partitioned_cover_source.IsValid()) {
 			throw InvalidInputException(
-			    "Native TopKey certificate has a different Memo, source, target, root or mapping");
-		}
-		auto same_types = [&](const vector<LogicalType> &a, const vector<LogicalType> &b) {
-			if (a.size() != b.size()) {
-				return false;
-			}
-			for (idx_t i = 0; i < a.size(); i++) {
-				if (check_interrupt) {
-					check_interrupt();
-				}
-				if (!a[i].EqualsIncludingCollation(b[i])) {
-					return false;
-				}
-			}
-			return true;
-		};
-		idx_t pruners = 0;
-		for (idx_t i = 0; i < candidate.expressions.size(); i++) {
-			if (check_interrupt) {
-				check_interrupt();
-			}
-			auto &actual = candidate.expressions[i];
-			auto &expected = candidate.top_key_replay->expressions[i];
-			auto &a = *actual.snapshot;
-			auto &b = *expected.snapshot;
-			if (!OperatorParametersEqual(a.GetOperator(), b.GetOperator()) ||
-			    !same_types(a.GetOperator().types, b.GetOperator().types) ||
-			    a.GetOutputBindings() != b.GetOutputBindings() ||
-			    a.GetChildOutputBindings() != b.GetChildOutputBindings() ||
-			    a.GetChildOutputTypes().size() != b.GetChildOutputTypes().size() ||
-			    actual.children.size() != expected.children.size() || actual.scan_source != expected.scan_source ||
-			    bool(actual.partition_estimate) != bool(expected.partition_estimate) ||
-			    (actual.partition_estimate && !(*actual.partition_estimate == *expected.partition_estimate))) {
-				throw InvalidInputException("Native TopKey certificate differs from its owned native replay");
-			}
-			for (idx_t child = 0; child < actual.children.size(); child++) {
-				if (!same_types(a.GetChildOutputTypes()[child], b.GetChildOutputTypes()[child]) ||
-				    actual.children[child].group != expected.children[child].group ||
-				    actual.children[child].expression != expected.children[child].expression) {
-					throw InvalidInputException("Native TopKey certificate changed an input boundary");
-				}
-			}
-			if (a.GetOperator().type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER) {
-				pruners++;
-				if (candidate.top_key_pruner.index != i) {
-					throw InvalidInputException("Native TopKey certificate changed its pruner occurrence");
-				}
-			}
-		}
-		if (pruners != 1 || row_number || candidate.partitioned_cover_source.IsValid()) {
-			throw InvalidInputException("Native TopKey certificate has incompatible occurrence proofs");
+			    "Native TopKey certificate has a different Memo, source, target, input, pruner or mapping");
 		}
 	}
 
@@ -858,10 +811,9 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			                            : GroupExpressionId();
 			GroupExpressionId top_key_source;
 			idx_t top_key_occurrence = 0;
-			if (top_key && inserted.size() == candidate.top_key_root.index) {
-				top_key_source = candidate.top_key_source;
-				top_key_occurrence =
-				    expressions[inserted_expressions[candidate.top_key_pruner.index].index]->occurrence;
+			if (top_key && inserted.size() + 1 == candidate.expressions.size()) {
+				top_key_source = top_key->source;
+				top_key_occurrence = expressions[inserted_expressions[top_key->pruner.index].index]->occurrence;
 			}
 			if (origin) {
 				origin->intermediate = inserted.size() + 1 != candidate.expressions.size();
