@@ -18,6 +18,9 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_column_data_get.hpp"
+#include "duckdb/planner/operator/logical_explain.hpp"
+#include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/planner/operator/logical_top_n.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
@@ -25,6 +28,8 @@
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/profiler_extension.hpp"
+#include "duckdb/common/tree_renderer.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
@@ -41,6 +46,7 @@
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 
 #include <limits>
+#include <tuple>
 
 using namespace duckdb;
 
@@ -354,7 +360,90 @@ TEST_CASE("CBO unified aggregate winners execute and reuse without the search se
 	}
 }
 
+TEST_CASE("CBO direct inspection preserves native statement wrappers and early results",
+          "[cbo][cbo_optimizer][cbo_direct_statement]") {
+	const auto mode =
+	    GENERATE(std::make_tuple("EXPLAIN SELECT 17 AS answer", false, LogicalOperatorType::LOGICAL_EXPLAIN),
+	             std::make_tuple("EXPLAIN SELECT 17 AS answer", true, LogicalOperatorType::LOGICAL_CHUNK_GET),
+	             std::make_tuple("EXPLAIN (FORMAT cbo_single_plan) SELECT 17 AS answer", true,
+	                             LogicalOperatorType::LOGICAL_EXPLAIN),
+	             std::make_tuple("EXPLAIN (SQL) SELECT 17 AS answer", false, LogicalOperatorType::LOGICAL_CHUNK_GET),
+	             std::make_tuple("EXPLAIN ANALYZE SELECT 17 AS answer", false, LogicalOperatorType::LOGICAL_EXPLAIN),
+	             std::make_tuple("PREPARE r2_inspection_plan AS SELECT 17 AS answer", false,
+	                             LogicalOperatorType::LOGICAL_PREPARE));
+	CAPTURE(std::get<0>(mode), std::get<1>(mode));
+	DuckDB db(nullptr);
+	Connection con(db);
+	class SinglePlanRenderer : public TreeRenderer {
+	public:
+		void ToStreamInternal(RenderTree &, BaseTreeRenderer &) override {
+		}
+		bool RendersSinglePlan() override {
+			return true;
+		}
+	};
+	auto renderer = make_shared_ptr<ProfilerExtension>();
+	renderer->create_renderer = [](ClientContext &) -> unique_ptr<TreeRenderer> {
+		return make_uniq<SinglePlanRenderer>();
+	};
+	ProfilerExtension::Register(DBConfig::GetConfig(*con.context), "cbo_single_plan", std::move(renderer));
+	if (std::get<1>(mode)) {
+		REQUIRE_NO_FAIL(con.Query("SET explain_output='optimized_only'"));
+	}
+	con.BeginTransaction();
+	CostBasedOptimizerOptions options;
+	options.optional_work_limit = 0;
+	shared_ptr<Binder> old_binder;
+	auto old_input = BindOptimizerQuery(con, std::get<0>(mode), old_binder);
+	CostBasedOptimizer legacy(*old_binder, *con.context, options);
+	auto expected = legacy.OptimizeLogicalForInspection(std::move(old_input));
+	shared_ptr<Binder> new_binder;
+	auto new_input = BindOptimizerQuery(con, std::get<0>(mode), new_binder);
+	CostBasedOptimizer direct(*new_binder, *con.context, options);
+	auto selection = direct.OptimizePhysicalSelectionForTesting(std::move(new_input));
+	REQUIRE(selection.root);
+	const auto type = std::get<2>(mode);
+	if (type == LogicalOperatorType::LOGICAL_CHUNK_GET) {
+		CHECK(selection.root->implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN);
+		CHECK(selection.root->children.empty());
+	} else {
+		CHECK(selection.root->implementation == (type == LogicalOperatorType::LOGICAL_PREPARE
+		                                             ? NativePhysicalImplementation::PREPARE
+		                                             : NativePhysicalImplementation::EXPLAIN));
+		REQUIRE(selection.root->children.size() == 1);
+	}
+	auto actual =
+	    NativePlanSelection::ConsumeLogicalTree(std::move(selection.root), [&]() { con.context->InterruptCheck(); });
+	REQUIRE(actual->type == std::get<2>(mode));
+	REQUIRE(actual->type == expected->type);
+	CHECK(actual->types == expected->types);
+	CHECK(direct.GetInfo().implementations == legacy.GetInfo().implementations);
+	CHECK(direct.GetInfo().selected_cost == legacy.GetInfo().selected_cost);
+	CHECK(direct.GetInfo().optional_work == 0);
+	CHECK_FALSE(direct.GetInfo().physical_built);
+	if (actual->type == LogicalOperatorType::LOGICAL_CHUNK_GET) {
+		REQUIRE(actual->children.empty());
+		const auto &actual_data = *actual->Cast<LogicalColumnDataGet>().collection;
+		const auto &expected_data = *expected->Cast<LogicalColumnDataGet>().collection;
+		REQUIRE(actual_data.Count() == 1);
+		REQUIRE(expected_data.Count() == actual_data.Count());
+		auto actual_rows = actual_data.GetRows();
+		auto expected_rows = expected_data.GetRows();
+		for (idx_t column = 0; column < actual->types.size(); column++) {
+			CHECK(actual_rows.GetValue(column, 0).ToString() == expected_rows.GetValue(column, 0).ToString());
+		}
+	} else {
+		REQUIRE(actual->children.size() == 1);
+		CHECK(actual->children[0]->types == expected->children[0]->types);
+		if (actual->type == LogicalOperatorType::LOGICAL_EXPLAIN) {
+			CHECK(actual->Cast<LogicalExplain>().logical_plan_opt == expected->Cast<LogicalExplain>().logical_plan_opt);
+		}
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO unified logical inspection does not instantiate final native operators", "[cbo][cbo_optimizer]") {
+	const auto direct = GENERATE(false, true);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE co_dependency(k INTEGER)"));
@@ -367,7 +456,8 @@ TEST_CASE("CBO unified logical inspection does not instantiate final native oper
 	CostBasedOptimizerOptions options;
 	options.optional_work_limit = 0;
 	CostBasedOptimizer optimizer(*binder, *con.context, options);
-	auto inspection = optimizer.OptimizeLogicalForInspection(std::move(logical));
+	auto inspection = direct ? optimizer.OptimizeDirectLogicalForInspection(std::move(logical))
+	                         : optimizer.OptimizeLogicalForInspection(std::move(logical));
 	REQUIRE(inspection);
 	REQUIRE(inspection->types == vector<LogicalType> {LogicalType::INTEGER});
 	REQUIRE(optimizer.GetInfo().search_finished);

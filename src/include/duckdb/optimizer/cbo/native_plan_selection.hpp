@@ -43,6 +43,12 @@ struct NativeSelectedPhysicalNode {
 	bool enforcer;
 };
 
+//! An owned statement selection and any warnings to emit on an early result.
+struct NativePhysicalSelection {
+	unique_ptr<NativeSelectedPhysicalNode> root;
+	idx_t unordered_offset_warnings = 0;
+};
+
 //! Materializes one fixed selection for logical inspection or native physical construction.
 class NativePlanSelection {
 public:

@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/group_by_top_key.hpp"
+#include <type_traits>
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -123,6 +124,32 @@ bool CanOptimizeStatement(ClientContext &context, const LogicalOperator &plan, i
 		return plan.children.size() == 1 && CanOptimizeStatement(context, *plan.children[0], depth + 1);
 	}
 	return CostBasedOptimizer::CanOptimize(context, plan, depth);
+}
+
+unique_ptr<NativeSelectedPhysicalNode> MakePhysicalStatementNode(unique_ptr<LogicalOperator> logical,
+                                                                 NativePhysicalImplementation implementation,
+                                                                 idx_t stage, double selected_cost) {
+	auto wrapper = make_uniq<NativeSelectedPhysicalNode>();
+	wrapper->implementation = implementation;
+	wrapper->source_stage = stage;
+	wrapper->source_cost_context = DConstants::INVALID_INDEX;
+	wrapper->selected_cost = selected_cost;
+	wrapper->enforcer = false;
+	wrapper->single_source = implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN;
+	logical->children.clear();
+	logical->ResolveOperatorTypesFromChildren();
+	wrapper->output_types = logical->types;
+	wrapper->output_bindings = logical->GetColumnBindings();
+	wrapper->bound_outputs = wrapper->output_bindings;
+	if (wrapper->output_types.size() != wrapper->output_bindings.size()) {
+		throw InternalException("Native statement changed its output layout");
+	}
+	for (idx_t slot = 0; slot < wrapper->output_types.size(); slot++) {
+		wrapper->output_positions.push_back(slot);
+	}
+	wrapper->estimated_cardinality = logical->estimated_cardinality;
+	wrapper->local_operator = std::move(logical);
+	return wrapper;
 }
 
 double NativePlanningMilliseconds(std::chrono::steady_clock::time_point start) {
@@ -296,7 +323,7 @@ NativeSelectedPlan CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOperato
 		throw NotImplementedException("CBO statement is outside the registered native capability domain");
 	}
 	if (plan->type != LogicalOperatorType::LOGICAL_EXPLAIN && plan->type != LogicalOperatorType::LOGICAL_PREPARE) {
-		return SelectPlan(std::move(plan));
+		return SelectPlan<NativeSelectedPlan>(std::move(plan));
 	}
 	auto child = std::move(plan->children[0]);
 	auto selected = SelectStatement(std::move(child), depth + 1);
@@ -304,7 +331,7 @@ NativeSelectedPlan CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOperato
 	if (plan->type == LogicalOperatorType::LOGICAL_EXPLAIN) {
 		auto &explain = plan->Cast<LogicalExplain>();
 		if (explain.explain_type == ExplainType::EXPLAIN_SQL) {
-			EmitSelectedWarnings(selected);
+			EmitSelectedWarnings(selected.unordered_offset_warnings);
 			selected.logical = explain.CreateSQLResult(context, binder.GenerateTableIndex());
 			selected.recipes = {{{}, NativePhysicalImplementation::COLUMN_DATA_SCAN}};
 			return selected;
@@ -313,7 +340,7 @@ NativeSelectedPlan CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOperato
 		auto renderer = TreeRenderer::CreateRenderer(context, explain.format);
 		if (explain.explain_type == ExplainType::EXPLAIN_STANDARD && (!renderer || !renderer->RendersSinglePlan()) &&
 		    Settings::Get<ExplainOutputSetting>(context) == ExplainOutputType::OPTIMIZED_ONLY) {
-			EmitSelectedWarnings(selected);
+			EmitSelectedWarnings(selected.unordered_offset_warnings);
 			selected.logical = LogicalExplain::CreateResult(context, binder.GenerateTableIndex(),
 			                                                {{"logical_opt", explain.logical_plan_opt}});
 			selected.recipes = {{{}, NativePhysicalImplementation::COLUMN_DATA_SCAN}};
@@ -333,12 +360,61 @@ NativeSelectedPlan CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOperato
 	return selected;
 }
 
-void CostBasedOptimizer::EmitSelectedWarnings(NativeSelectedPlan &selected) {
-	for (idx_t i = 0; i < selected.unordered_offset_warnings; i++) {
+NativePhysicalSelection CostBasedOptimizer::SelectPhysicalStatement(unique_ptr<LogicalOperator> plan, idx_t depth) {
+	CheckCurrent();
+	if (!plan || depth >= 1000 || !CanOptimizeStatement(context, *plan, depth)) {
+		throw NotImplementedException("CBO statement is outside the registered native capability domain");
+	}
+	const auto type = plan->type;
+	if (type != LogicalOperatorType::LOGICAL_EXPLAIN && type != LogicalOperatorType::LOGICAL_PREPARE) {
+		return SelectPlan<NativePhysicalSelection>(std::move(plan));
+	}
+	auto selected = SelectPhysicalStatement(std::move(plan->children[0]), depth + 1);
+	const auto stage = selected.root->source_stage;
+	const auto cost = selected.root->selected_cost;
+	auto checkpoint = [&]() {
+		CheckCurrent();
+	};
+	auto implementation = NativePhysicalImplementation::PREPARE;
+	if (type == LogicalOperatorType::LOGICAL_EXPLAIN) {
+		auto &explain = plan->Cast<LogicalExplain>();
+		if (explain.explain_type == ExplainType::EXPLAIN_SQL) {
+			EmitSelectedWarnings(selected.unordered_offset_warnings);
+			plan->children[0] = NativePlanSelection::ConsumeLogicalTree(std::move(selected.root), checkpoint);
+			auto result = explain.CreateSQLResult(context, binder.GenerateTableIndex());
+			selected.root = MakePhysicalStatementNode(std::move(result), NativePhysicalImplementation::COLUMN_DATA_SCAN,
+			                                          stage, cost);
+			return selected;
+		}
+		selected.root = NativePlanSelection::WithLogicalView(
+		    std::move(selected.root),
+		    [&](LogicalOperator &logical) { explain.logical_plan_opt = logical.ToString(context, explain.format); },
+		    checkpoint);
+		auto renderer = TreeRenderer::CreateRenderer(context, explain.format);
+		if (explain.explain_type == ExplainType::EXPLAIN_STANDARD && (!renderer || !renderer->RendersSinglePlan()) &&
+		    Settings::Get<ExplainOutputSetting>(context) == ExplainOutputType::OPTIMIZED_ONLY) {
+			EmitSelectedWarnings(selected.unordered_offset_warnings);
+			auto result = LogicalExplain::CreateResult(context, binder.GenerateTableIndex(),
+			                                           {{"logical_opt", explain.logical_plan_opt}});
+			selected.root = MakePhysicalStatementNode(std::move(result), NativePhysicalImplementation::COLUMN_DATA_SCAN,
+			                                          stage, cost);
+			return selected;
+		}
+		implementation = NativePhysicalImplementation::EXPLAIN;
+	}
+	auto wrapper = MakePhysicalStatementNode(std::move(plan), implementation, stage, cost);
+	wrapper->children.push_back(std::move(selected.root));
+	selected.root = std::move(wrapper);
+	CheckCurrent();
+	return selected;
+}
+
+void CostBasedOptimizer::EmitSelectedWarnings(idx_t &unordered_offset_warnings) {
+	for (idx_t i = 0; i < unordered_offset_warnings; i++) {
 		CheckCurrent();
 		LogicalLimit::WarnUnorderedOffset(context);
 	}
-	selected.unordered_offset_warnings = 0;
+	unordered_offset_warnings = 0;
 	CheckCurrent();
 }
 
@@ -352,7 +428,8 @@ void CostBasedOptimizer::CheckCurrent() const {
 	}
 }
 
-NativeSelectedPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> plan) {
+template <class Selection>
+Selection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> plan) {
 	const auto start = std::chrono::steady_clock::now();
 	if (!plan) {
 		throw InternalException("CBO optimizer requires a native logical plan");
@@ -488,15 +565,44 @@ NativeSelectedPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pl
 			selected.emplace_back(*child);
 		}
 	}
-	auto artifact = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, binder);
-	LogicalPlanVerifier::Verify(context, *artifact.logical);
-	CheckCurrent();
-	for (auto &recipe : artifact.recipes) {
-		info.implementations.push_back(recipe.implementation);
+	auto finish = [&]() {
+		CheckCurrent();
+		info.mandatory_work = budget.GetMandatoryWorkCount();
+		info.planning_time_ms = NativePlanningMilliseconds(start);
+	};
+	if constexpr (std::is_same<Selection, NativeSelectedPlan>::value) {
+		auto artifact = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, binder);
+		LogicalPlanVerifier::Verify(context, *artifact.logical);
+		for (auto &recipe : artifact.recipes) {
+			info.implementations.push_back(recipe.implementation);
+		}
+		finish();
+		return artifact;
+	} else {
+		auto checkpoint = [&]() {
+			budget.RecordMandatoryWork();
+		};
+		NativePhysicalSelection artifact;
+		artifact.root = NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, binder);
+		if (Settings::Get<DebugVerifyColumnBindingsSetting>(context)) {
+			artifact.root = NativePlanSelection::WithLogicalView(
+			    std::move(artifact.root), [&](LogicalOperator &op) { LogicalPlanVerifier::Verify(context, op); },
+			    checkpoint);
+		}
+		vector<reference<const NativeSelectedPhysicalNode>> pending {*artifact.root};
+		while (!pending.empty()) {
+			checkpoint();
+			const auto &node = pending.back().get();
+			pending.pop_back();
+			info.implementations.push_back(node.implementation);
+			artifact.unordered_offset_warnings += node.warn_unordered_offset ? 1 : 0;
+			for (auto child = node.children.rbegin(); child != node.children.rend(); ++child) {
+				pending.emplace_back(**child);
+			}
+		}
+		finish();
+		return artifact;
 	}
-	info.mandatory_work = budget.GetMandatoryWorkCount();
-	info.planning_time_ms = NativePlanningMilliseconds(start);
-	return artifact;
 }
 
 unique_ptr<PhysicalPlan> CostBasedOptimizer::Optimize(unique_ptr<LogicalOperator> plan) {
@@ -519,6 +625,25 @@ unique_ptr<LogicalOperator> CostBasedOptimizer::OptimizeLogicalForInspection(uni
 	CheckCurrent();
 	return std::move(selected.logical);
 }
+NativePhysicalSelection CostBasedOptimizer::OptimizePhysicalSelectionForTesting(unique_ptr<LogicalOperator> plan) {
+	NativeCBORun run(running, failed);
+	info = CostBasedOptimizerInfo();
+	validate_configuration = {};
+	auto selected = SelectPhysicalStatement(std::move(plan), 0);
+	CheckCurrent();
+	return selected;
+}
+
+unique_ptr<LogicalOperator> CostBasedOptimizer::OptimizeDirectLogicalForInspection(unique_ptr<LogicalOperator> plan) {
+	NativeCBORun run(running, failed);
+	info = CostBasedOptimizerInfo();
+	validate_configuration = {};
+	auto selected = SelectPhysicalStatement(std::move(plan), 0);
+	auto logical = NativePlanSelection::ConsumeLogicalTree(std::move(selected.root), [&]() { CheckCurrent(); });
+	CheckCurrent();
+	return logical;
+}
+
 const CostBasedOptimizerInfo &CostBasedOptimizer::GetInfo() const {
 	return info;
 }
