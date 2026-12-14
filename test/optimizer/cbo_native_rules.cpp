@@ -1,4 +1,5 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
@@ -229,6 +230,79 @@ TEST_CASE("CBO common expression candidates share evaluation and keep the origin
 			                               baseline->Collection().GetValue(col, row)));
 		}
 	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO common expression candidates preserve reordered child and root layouts",
+          "[cbo][cbo_native_rules][cbo_cse_candidate]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cse_alias(a BIGINT, b VARCHAR, c BIGINT); "
+	                          "INSERT INTO cse_alias VALUES (7, 'one', 70), (NULL, 'two', 90)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT sign(a) AS x, b AS label, sign(a) AS y, c AS other FROM (SELECT a,b,c FROM cse_alias) s");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	const auto original_root = memo.InsertLogicalPlan(std::move(planner.plan));
+	const auto original = memo.GetRepresentativeExpressionId(original_root);
+	const auto original_child = memo.GetChildGroups(original).at(0);
+	const auto child = memo.GetRepresentativeExpressionId(original_child);
+
+	const auto permute = [&](GroupExpressionId expression, const vector<idx_t> &slots) {
+		const auto &inputs = memo.GetChildGroups(expression);
+		REQUIRE(inputs.size() == 1);
+		auto projection = memo.GetOperatorSnapshot(expression).CopyOperatorWithoutChildren();
+		auto &op = projection->Cast<LogicalProjection>();
+		op.table_index = planner.binder->GenerateTableIndex();
+		auto old_expressions = std::move(op.expressions);
+		for (const auto slot : slots) {
+			op.expressions.push_back(std::move(old_expressions.at(slot)));
+		}
+		op.children.push_back(memo.CopyRepresentativePlan(inputs[0]));
+		op.ResolveOperatorTypes();
+		auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(projection));
+		return memo.InsertGroupExpression(std::move(captured.snapshot), inputs).group;
+	};
+	const auto root = permute(original, {1, 3, 0, 2});
+	const auto reordered_child = permute(child, {2, 0, 1});
+	memo.MergeGroups(root, original_root, {2, 0, 3, 1});
+	memo.MergeGroups(reordered_child, original_child, {1, 2, 0});
+	REQUIRE(memo.ResolveGroup(original_root) == root);
+	REQUIRE(memo.ResolveGroup(original_child) == reordered_child);
+
+	Optimizer optimizer(*planner.binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeCommonSubExpressionRules(registry);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.ApplyRule(original, RuleId(0)) == NativeRuleResult::COMPLETED);
+	REQUIRE(search.GetCandidateRecords().size() == 1);
+	const auto shared = search.GetCandidateRecords()[0].insertion.expression;
+	const auto extract = [&](GroupExpressionId expression) {
+		return NativeRuleFragment::ExtractLogicalPlan(
+		    memo, root, [&](GroupId group) { return group == root ? expression : GroupExpressionId(); }, budget,
+		    *planner.binder);
+	};
+	auto independent_plan = extract(original);
+	auto shared_plan = extract(shared);
+	REQUIRE(search.ApplyRule(shared, RuleId(0)) == NativeRuleResult::COMPLETED);
+	CHECK(search.GetCandidateRecords().size() == 1);
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	const auto check = [&](unique_ptr<LogicalOperator> plan) {
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->RowCount() == 2);
+		CHECK(result->GetTypes() == vector<LogicalType> {LogicalType::VARCHAR, LogicalType::BIGINT,
+		                                                 LogicalType::TINYINT, LogicalType::TINYINT});
+		CHECK(CHECK_COLUMN(result, 0, {"one", "two"}));
+		CHECK(CHECK_COLUMN(result, 1, {70, 90}));
+		CHECK(CHECK_COLUMN(result, 2, {1, Value()}));
+		CHECK(CHECK_COLUMN(result, 3, {1, Value()}));
+	};
+	check(std::move(independent_plan));
+	check(std::move(shared_plan));
 	con.Rollback();
 }
 
@@ -880,6 +954,8 @@ string AggregateWidthQuery(idx_t width) {
 struct AggregateCandidateRows : GlobalSinkState {
 	mutex lock;
 	vector<vector<Value>> rows;
+	idx_t peak_output_buffer_bytes = 0;
+	idx_t peak_output_buffers = 0;
 };
 
 class AggregateCandidateExecutor final : public Executor {
@@ -893,8 +969,8 @@ public:
 
 class AggregateCandidateCollector final : public PhysicalResultCollector {
 public:
-	explicit AggregateCandidateCollector(PreparedStatementData &data)
-	    : PhysicalResultCollector(*data.physical_plan, data) {
+	explicit AggregateCandidateCollector(PreparedStatementData &data, idx_t observe_output_columns = 0)
+	    : PhysicalResultCollector(*data.physical_plan, data), observe_output_columns(observe_output_columns) {
 	}
 	unique_ptr<GlobalSinkState> GetGlobalSinkState(ClientContext &) const override {
 		return make_uniq<AggregateCandidateRows>();
@@ -902,6 +978,19 @@ public:
 	SinkResultType Sink(ExecutionContext &, DataChunk &chunk, OperatorSinkInput &input) const override {
 		auto &state = input.global_state.Cast<AggregateCandidateRows>();
 		lock_guard<mutex> guard(state.lock);
+		if (observe_output_columns) {
+			reference_set_t<const VectorBuffer> buffers;
+			idx_t bytes = 0;
+			for (idx_t col = 0; col < observe_output_columns; col++) {
+				const auto &vector = chunk.data.at(col);
+				const auto &buffer = vector.GetBufferRef();
+				if (buffer && buffers.insert(*buffer).second) {
+					bytes += vector.GetAllocationSize();
+				}
+			}
+			state.peak_output_buffer_bytes = MaxValue(state.peak_output_buffer_bytes, bytes);
+			state.peak_output_buffers = MaxValue<idx_t>(state.peak_output_buffers, buffers.size());
+		}
 		for (idx_t row = 0; row < chunk.size(); row++) {
 			vector<Value> values;
 			for (idx_t col = 0; col < chunk.ColumnCount(); col++) {
@@ -914,8 +1003,145 @@ public:
 	unique_ptr<QueryResult> GetResult(GlobalSinkState &) const override {
 		throw InternalException("Fixed aggregate candidate tests inspect typed sink rows directly");
 	}
+
+private:
+	const idx_t observe_output_columns;
 };
 } // namespace
+
+TEST_CASE("CBO fixed common expression candidates price and execute the same input",
+          "[cbo][cbo_native_rules][cbo_cse_candidate]") {
+	const bool strings = GENERATE(false, true);
+	const idx_t input_rows = GENERATE(1, 4097);
+	CAPTURE(strings, input_rows);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cse_cost AS "
+	                          "SELECT i AS a, repeat('AbCd',64) || i::VARCHAR AS s FROM range(" +
+	                          to_string(input_rows) + ") r(i)"));
+	con.BeginTransaction();
+	const string expression = strings ? "lower(s)" : "sign(a)";
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT " + expression + " AS x," + expression + " AS y,a FROM cse_cost");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	const auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	const auto original = memo.GetRepresentativeExpressionId(root);
+	Optimizer optimizer(*planner.binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeCommonSubExpressionRules(registry);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	REQUIRE(rules.ApplyRule(original, RuleId(0)) == NativeRuleResult::COMPLETED);
+	REQUIRE(rules.GetCandidateRecords().size() == 1);
+	const auto shared = rules.GetCandidateRecords()[0].insertion.expression;
+
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEngine engine(memo, statistics, budget, provider, false);
+	const auto selection = engine.Optimize(root, required);
+	REQUIRE(selection.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(selection.best);
+	const auto &context = engine.GetOptimizationContext(selection.best->context);
+	optional_ptr<const CostContext> independent;
+	optional_ptr<const CostContext> candidate;
+	for (const auto &cost : context.cost_contexts) {
+		if (!cost->IsExecutable()) {
+			continue;
+		}
+		if (cost->expression == original) {
+			independent = cost.get();
+		} else if (cost->expression == shared) {
+			candidate = cost.get();
+		}
+	}
+	REQUIRE(independent);
+	REQUIRE(candidate);
+	REQUIRE(independent->input.operation == CostOperation::PROJECTION);
+	REQUIRE(candidate->input.operation == CostOperation::VECTOR_PROJECTION);
+	REQUIRE(independent->children.size() == 1);
+	REQUIRE(candidate->children.size() == 1);
+	const auto &compute = *candidate->children[0];
+	REQUIRE(compute.input.operation == CostOperation::PROJECTION);
+	REQUIRE(compute.children.size() == 1);
+	CHECK(compute.children[0]->id == independent->children[0]->id);
+	CHECK(compute.input.output.local_rows == independent->input.output.local_rows);
+	const auto rows_costed = compute.input.output.local_rows;
+	REQUIRE(rows_costed == double(input_rows));
+	const auto batches = std::ceil(rows_costed / double(STANDARD_VECTOR_SIZE));
+	CHECK(independent->input.extra_cpu_work == 4 * rows_costed + batches);
+	CHECK(compute.input.extra_cpu_work == 2 * rows_costed + batches);
+	CHECK(candidate->input.extra_cpu_work == 3 * batches);
+	CHECK(selection.best->expression == (input_rows == 1 ? original : shared));
+	SearchEngine pruned(memo, statistics, budget, provider);
+	const auto pruned_selection = pruned.Optimize(root, required);
+	REQUIRE(pruned_selection.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(pruned_selection.best);
+	CHECK(pruned_selection.best->expression == selection.best->expression);
+	CHECK(pruned_selection.best->cost.total == selection.best->cost.total);
+
+	idx_t independent_bytes = 0;
+	for (const auto cost : {independent, candidate}) {
+		CAPTURE(cost.get() == candidate.get(), cost->cost.total, cost->cost.cpu_work, cost->cost.read_bytes,
+		        cost->cost.peak_memory_bytes, cost->input.extra_cpu_work, cost->id == selection.best->id);
+		CHECK(std::isfinite(cost->cost.total));
+		CHECK(selection.best->cost.total <= cost->cost.total);
+		auto fixed = NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *planner.binder);
+		PreparedStatementData data(StatementType::SELECT_STATEMENT);
+		data.types = fixed->output_types;
+		data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
+		AggregateCandidateCollector collector(data, input_rows > 1 ? 2 : 0);
+		AggregateCandidateExecutor executor(*con.context);
+		executor.Initialize(collector);
+		auto start = std::chrono::steady_clock::now();
+		for (;;) {
+			const auto state = executor.ExecuteTask();
+			if (IsTerminal(state)) {
+				REQUIRE(state == QueryResultState::FINISHED);
+				break;
+			}
+			REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+			if (state == QueryResultState::BLOCKED || state == QueryResultState::NO_TASKS_AVAILABLE) {
+				executor.WaitForTask();
+			}
+		}
+		executor.CancelTasks();
+		const auto &state = collector.sink_state->Cast<AggregateCandidateRows>();
+		const auto &rows = state.rows;
+		REQUIRE(rows.size() == input_rows);
+		if (input_rows == 1) {
+			CHECK(state.peak_output_buffers == 0);
+		} else if (cost.get() == independent.get()) {
+			CHECK(state.peak_output_buffers == 2);
+			independent_bytes = state.peak_output_buffer_bytes;
+		} else {
+			CHECK(state.peak_output_buffers == 1);
+			const LogicalType type = strings ? LogicalType::VARCHAR : LogicalType::TINYINT;
+			const auto vector_bytes = GetTypeIdSize(type.InternalType()) * STANDARD_VECTOR_SIZE;
+			if (strings) {
+				CHECK(state.peak_output_buffer_bytes > vector_bytes);
+			} else {
+				CHECK(state.peak_output_buffer_bytes == vector_bytes);
+			}
+			CHECK(independent_bytes == 2 * state.peak_output_buffer_bytes);
+		}
+		string prefix;
+		for (idx_t i = 0; i < 64; i++) {
+			prefix += "abcd";
+		}
+		for (idx_t i = 0; i < rows.size(); i++) {
+			const auto expected = strings ? Value(prefix + std::to_string(i)) : Value::TINYINT(i > 0);
+			REQUIRE(rows[i].size() == 3);
+			REQUIRE(rows[i][0] == expected);
+			REQUIRE(rows[i][1] == expected);
+			REQUIRE(rows[i][2] == Value::BIGINT(NumericCast<int64_t>(i)));
+		}
+	}
+	con.Rollback();
+}
 
 TEST_CASE("CBO registers native aggregate function and distinct stage alternatives",
           "[cbo][cbo_native_rules][cbo_a58_aggregate_alternatives]") {

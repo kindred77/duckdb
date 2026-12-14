@@ -85,6 +85,11 @@ double NativeCandidateAdd(double left, double right) {
 	return MinValue(std::numeric_limits<double>::max(), left + right);
 }
 
+double EstimateProjectionExpressionWork(double rows, double expressions, double vector_expressions) {
+	const auto batches = std::ceil(rows / double(STANDARD_VECTOR_SIZE));
+	return NativeCandidateAdd((expressions - vector_expressions) * rows, vector_expressions * batches);
+}
+
 idx_t NativeCandidateEstimatedRows(double rows) {
 	if (!std::isfinite(rows) || rows < 0) {
 		throw InternalException("Invalid selected native row estimate");
@@ -2741,16 +2746,17 @@ struct NativePhysicalCandidateProvider::State {
 	}
 
 	void FinalizePlanCost(SearchCandidate &candidate, NativePhysicalImplementation implementation,
-	                      double expression_work, const SearchEnvironment &environment, NativeCandidateWork &work) {
+	                      double expression_work, const SearchEnvironment &environment, NativeCandidateWork &work,
+	                      idx_t projection_vector_expressions = 0) {
 		work.Step();
 		candidate.derive_plan_statistics = true;
 		const auto version = GetMemoVersion();
 		auto base = candidate.native_parameters;
 		auto cost = candidate.cost;
 		auto derive = candidate.derive;
-		candidate.finalize = [this, version, base, cost, derive, implementation, environment,
-		                      expression_work](const CostContext &owner, SearchBudget &budget,
-		                                       bool initial) -> optional<FinalizedCandidate> {
+		candidate.finalize = [this, version, base, cost, derive, implementation, environment, expression_work,
+		                      projection_vector_expressions](const CostContext &owner, SearchBudget &budget,
+		                                                     bool initial) -> optional<FinalizedCandidate> {
 			NativeCandidateWork work {budget, initial};
 			try {
 				work.Step();
@@ -2788,17 +2794,19 @@ struct NativePhysicalCandidateProvider::State {
 					DeriveCTEProperties(owner, result.properties, work);
 				}
 				auto units = result.cost.inputs.empty() ? rows : result.cost.inputs[0].local_rows;
-				if (result.cost.operation == CostOperation::VECTOR_PROJECTION) {
-					units = std::ceil(rows / double(STANDARD_VECTOR_SIZE));
-				} else if (implementation == NativePhysicalImplementation::HASH_JOIN ||
-				           implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN) {
+				if (implementation == NativePhysicalImplementation::HASH_JOIN ||
+				    implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN) {
 					units = NativeCandidateAdd(result.cost.inputs[0].local_rows, result.cost.inputs[1].local_rows);
 				}
 				result.cost.extra_cpu_work = MinValue(std::numeric_limits<double>::max(), expression_work * units);
-				if (implementation == NativePhysicalImplementation::PROJECTION &&
-				    OmitsSelectedProjection(owner, work)) {
-					result.cost.operation = CostOperation::PASS_THROUGH;
-					result.cost.extra_cpu_work = 0;
+				if (implementation == NativePhysicalImplementation::PROJECTION) {
+					if (OmitsSelectedProjection(owner, work)) {
+						result.cost.operation = CostOperation::PASS_THROUGH;
+						result.cost.extra_cpu_work = 0;
+					} else {
+						result.cost.extra_cpu_work = EstimateProjectionExpressionWork(
+						    units, expression_work, double(projection_vector_expressions));
+					}
 				}
 				const auto &recipe = ValidateParameters(base, base->id);
 				vector<BoundOrderByNode> keys;
@@ -3042,6 +3050,7 @@ struct NativePhysicalCandidateProvider::State {
 		const auto &children = memo.GetChildGroups(expression);
 		const auto &scalar = snapshot.GetScalarProperties([&]() { work.Step(); });
 		auto expression_count = scalar.node_count;
+		idx_t projection_vector_expressions = 0;
 		const auto can_push_order = scalar.can_push_order;
 		if (!scalar.supported_bindings ||
 		    !NativePhysicalPlanBuilder::IsSupported(op, implementation, children.size())) {
@@ -3454,19 +3463,19 @@ struct NativePhysicalCandidateProvider::State {
 			result.cost.operation = CostOperation::FILTER;
 			break;
 		case NativePhysicalImplementation::PROJECTION: {
-			result.cost.operation = CostOperation::PROJECTION;
-			bool vector_only = true;
 			for (auto &expression : op.expressions) {
 				work.Step();
-				vector_only = vector_only && (expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF ||
-				                              (expression->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
-				                               TypeIsConstantSize(expression->GetReturnType().InternalType())));
+				if (expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF ||
+				    (expression->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+				     TypeIsConstantSize(expression->GetReturnType().InternalType()))) {
+					projection_vector_expressions++;
+				}
 			}
-			if (vector_only) {
-				result.cost.operation = CostOperation::VECTOR_PROJECTION;
-				result.cost.extra_cpu_work = double(expression_count) *
-				                             std::ceil(result.cost.inputs[0].local_rows / double(STANDARD_VECTOR_SIZE));
-			}
+			result.cost.operation = projection_vector_expressions == op.expressions.size()
+			                            ? CostOperation::VECTOR_PROJECTION
+			                            : CostOperation::PROJECTION;
+			result.cost.extra_cpu_work = EstimateProjectionExpressionWork(
+			    result.cost.inputs[0].local_rows, double(expression_count), double(projection_vector_expressions));
 			break;
 		}
 		case NativePhysicalImplementation::UNNEST:
@@ -3588,7 +3597,7 @@ struct NativePhysicalCandidateProvider::State {
 			                     implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN
 			                 ? double(op.Cast<LogicalComparisonJoin>().conditions.size())
 			                 : double(expression_count);
-			FinalizePlanCost(result, implementation, units, environment, work);
+			FinalizePlanCost(result, implementation, units, environment, work, projection_vector_expressions);
 		}
 		if (implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
 			FinalizeTopKeyStateCapacity(result, op.Cast<LogicalTopKeyFilter>(), work);
