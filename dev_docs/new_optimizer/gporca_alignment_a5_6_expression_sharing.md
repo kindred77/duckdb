@@ -112,6 +112,7 @@ SELECT a, sum(b) FROM t GROUP BY a;
 - [ ] 在 `test/optimizer/cbo_physical_candidates.cpp`、`cbo_physical_builder.cpp` 固定同一输入的独立和共享候选，验证计算、槽读取、投影、临时列峰值及工作量分项。完整聚合实参、FILTER 和 Window 已共享的部分只扣一次，DISTINCT 保留独立键要求。测轻量算术、昂贵字符串、宽结果、极小输入及低内存反例。
 - [x] [全新等价根直接登记到目标组](gporca_alignment_a5_6_cse_planning_work.md)。复用 Memo 的坐标、求值出现及相关域检查，保留归并、闭包和回滚保护。211 项定向及相邻测试通过，短串和单行长串对照减少登记组和搜索工作。
 - [x] [移除插入成功路径的整份索引复制](gporca_alignment_a5_6_cse_planning_work.md#插入索引的回滚边界)。按新增 ID 回滚，实际归并保留自己的恢复边界。213 项定向及相邻测试和客户端复测通过。
+- [x] [共用标量类别的计数和出现位置登记](gporca_alignment_a5_6_cse_planning_work.md#标量出现位置登记)。保持首次无条件位置、类型及错误域，减少嵌套、短路及无重复对照的预算检查。
 - [ ] 继续核对短串候选落选及单行长串候选胜出时的候选准备与 Memo 搜索工作。削减工作后用原生客户端 ABBA 和 Unicode 留出保持验收边界，同时验证紧内存下共享可胜出、独立计划仍可执行及两种剪枝模式的候选覆盖。
 - [ ] 继续核对 `optimizer/cbo/physical_candidate.cpp` 的 `ReusedAggregateExpressionWork` 及 `cost_model.cpp` 的剩余适用域，复用 `AggregateExpressionSlots` 和现有物理参数，与 Task 8 第 4 项共用计价。保留固定候选中的昂贵、便宜、超内存共享落选及原始可执行路径对照。
 

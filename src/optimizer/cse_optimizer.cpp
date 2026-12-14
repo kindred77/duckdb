@@ -1,5 +1,7 @@
 #include "duckdb/optimizer/cse_optimizer.hpp"
-#include "duckdb/common/reference_map.hpp"
+#include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/unordered_map.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/execution/aggregate_plan.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -75,14 +77,15 @@ struct CSEExpressionEquality {
 	}
 };
 
-//! The CSENode contains information about a common subexpression; how many times it occurs, and the column index in the
-//! underlying projection
 struct CSENode {
-	idx_t count;
+	idx_t count = 0;
 	ProjectionIndex column_index;
+	optional_idx analysis_index;
+};
 
-	CSENode() : count(1), column_index() {
-	}
+struct CSEOccurrencePaths {
+	vector<idx_t> first;
+	vector<vector<idx_t>> repeated;
 };
 
 bool SameFilterEvaluationTree(const Expression &left, const Expression &right, const CSEExpressionEquality &equals) {
@@ -107,6 +110,19 @@ struct CSEAnalysisState {
 	    : checkpoint(checkpoint), result(result) {
 	}
 
+	void RecordOccurrence(CSENode &node) {
+		if (!node.analysis_index.IsValid()) {
+			node.analysis_index = occurrences.size();
+			occurrences.push_back({path, {}});
+			return;
+		}
+		auto &entry = occurrences[node.analysis_index.GetIndex()];
+		if (entry.repeated.empty()) {
+			entry.repeated.push_back(std::move(entry.first));
+		}
+		entry.repeated.push_back(path);
+	}
+
 	bool FirstInlineFilter(const Expression &expression, const CSEExpressionEquality &equals) {
 		const auto slot = inline_filters.Bind(expression, inline_origins.size());
 		if (slot == inline_origins.size()) {
@@ -127,7 +143,7 @@ struct CSEAnalysisState {
 	const std::function<void()> &checkpoint;
 	CommonSubExpressionAnalysis &result;
 	vector<idx_t> path;
-	reference_map_t<const Expression, vector<vector<idx_t>>> occurrences;
+	vector<CSEOccurrencePaths> occurrences;
 	AggregateExpressionSlots inline_filters;
 	vector<pair<reference<const Expression>, vector<idx_t>>> inline_origins;
 	bool valid = true;
@@ -207,22 +223,13 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state) {
 	}
 	if (expr.GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE && !expr.IsVolatile() && !state.inside_try &&
 	    !kept_filter_root) {
-		// we can't move aggregates to a projection, so we only consider the children of the aggregate
-		auto node = state.expression_count.find(expr);
-		if (node == state.expression_count.end()) {
-			// first time we encounter this expression, insert this node with [count = 1]
-			// but only if it is not an interior argument of a short circuit sensitive expression.
-			if (!state.short_circuited) {
-				state.expression_count.emplace(expr, CSENode());
-				if (state.analysis) {
-					state.analysis->occurrences[expr].push_back(state.analysis->path);
-				}
-			}
-		} else {
-			// we encountered this expression before, increment the occurrence count
+		// The first occurrence must be unconditional.
+		auto node =
+		    state.short_circuited ? state.expression_count.find(expr) : state.expression_count.try_emplace(expr).first;
+		if (node != state.expression_count.end()) {
 			node->second.count++;
 			if (state.analysis) {
-				state.analysis->occurrences.at(node->first.get()).push_back(state.analysis->path);
+				state.analysis->RecordOccurrence(node->second);
 			}
 		}
 	}
@@ -294,8 +301,10 @@ void PerformCSEReplacement(unique_ptr<Expression> &expr_ptr, CSEReplacementState
 		return;
 	}
 	// check if this child is eligible for CSE elimination
-	if (!state.inside_try && !kept_filter_root && state.expression_count.find(expr) != state.expression_count.end()) {
-		auto &node = state.expression_count[expr];
+	auto found =
+	    state.inside_try || kept_filter_root ? state.expression_count.end() : state.expression_count.find(expr);
+	if (found != state.expression_count.end()) {
+		auto &node = found->second;
 		if (node.count > 1 && !BoundCaseOperandExpression::HasFreeReference(expr)) {
 			// this expression occurs more than once! push it into the projection
 			// check if it has already been pushed into the projection
@@ -419,28 +428,32 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 	if (!visible) {
 		return nullopt;
 	}
-	column_binding_set_t inputs;
-	for (const auto &binding : input_bindings) {
-		checkpoint();
-		inputs.insert(binding);
-	}
 	CSEAnalysisState analysis(checkpoint, result);
 	CSEReplacementState state(analysis);
 	CountOperatorExpressions(op, state);
 	if (!analysis.valid) {
 		return nullopt;
 	}
+	optional<column_binding_set_t> inputs;
 	for (const auto &entry : state.expression_count) {
 		checkpoint();
 		if (entry.second.count <= 1) {
 			continue;
 		}
+		if (!inputs) {
+			inputs.emplace();
+			for (const auto &binding : input_bindings) {
+				checkpoint();
+				inputs->insert(binding);
+			}
+		}
 		const auto &expr = entry.first.get();
 		column_binding_set_t used;
 		vector<ColumnBinding> ordered;
 		idx_t node_count = 0;
-		if (CollectShareableInputs(expr, inputs, used, ordered, node_count, checkpoint) && !expr.CanThrow()) {
-			result.expressions.push_back({std::move(analysis.occurrences.at(expr)), node_count, std::move(ordered)});
+		if (CollectShareableInputs(expr, *inputs, used, ordered, node_count, checkpoint) && !expr.CanThrow()) {
+			auto &paths = analysis.occurrences[entry.second.analysis_index.GetIndex()].repeated;
+			result.expressions.push_back({std::move(paths), node_count, std::move(ordered)});
 		}
 	}
 	std::sort(result.expressions.begin(), result.expressions.end(),
