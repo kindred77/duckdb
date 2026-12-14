@@ -140,6 +140,7 @@ idx_t SearchTaskKeyHash::operator()(const SearchTaskKey &key) const {
 
 struct SearchScheduler::Task {
 	SearchTaskKey key;
+	optional<SearchTaskKey> pending_key;
 	bool waiting = false;
 	unique_ptr<SearchJob> job;
 	vector<SearchTaskId> dependencies;
@@ -179,7 +180,8 @@ void SearchScheduler::EnqueueReadyTask(SearchTaskId id) {
 	}
 }
 
-SearchTaskId SearchScheduler::ScheduleJob(SearchTaskKey key, unique_ptr<SearchJob> job) {
+SearchTaskId SearchScheduler::ScheduleJob(SearchTaskKey key, unique_ptr<SearchJob> job,
+                                          optional<SearchTaskKey> pending_key) {
 	budget.CheckInterrupt();
 	if (failed) {
 		throw InternalException("Cannot extend a failed CBO scheduler");
@@ -187,6 +189,12 @@ SearchTaskId SearchScheduler::ScheduleJob(SearchTaskKey key, unique_ptr<SearchJo
 	auto existing = task_index.find(key);
 	if (existing != task_index.end()) {
 		return existing->second;
+	}
+	if (pending_key) {
+		auto pending = pending_job_index.find(*pending_key);
+		if (pending != pending_job_index.end()) {
+			return pending->second;
+		}
 	}
 	if (!job) {
 		throw InternalException("CBO task has no job");
@@ -196,14 +204,26 @@ SearchTaskId SearchScheduler::ScheduleJob(SearchTaskKey key, unique_ptr<SearchJo
 	}
 	auto task = make_uniq<Task>();
 	task->key = key;
+	task->pending_key = pending_key;
 	task->job = std::move(job);
 	auto id = SearchTaskId(tasks.size());
 	task->job->task = id;
 	tasks.push_back(std::move(task));
 	task_index.emplace(key, id);
+	if (pending_key) {
+		pending_job_index.emplace(*pending_key, id);
+	}
 	RecordEvent(SearchEventType::CREATED, id);
 	EnqueueReadyTask(id);
 	return id;
+}
+
+void SearchScheduler::ReleasePendingJob(SearchTaskId id) {
+	auto &task = GetTask(id);
+	if (task.pending_key) {
+		pending_job_index.erase(*task.pending_key);
+		task.pending_key.reset();
+	}
 }
 
 SearchScheduler::DependencyCheck SearchScheduler::CheckDependencyCycle(SearchTaskId from, SearchTaskId target) {
@@ -294,6 +314,7 @@ SchedulerResult SearchScheduler::ExecuteTasks() {
 					throw InternalException("CBO task completed with unresolved dependencies");
 				}
 				task.complete = true;
+				ReleasePendingJob(id);
 				RecordEvent(SearchEventType::COMPLETED, id);
 				task.job.reset();
 				completed++;
