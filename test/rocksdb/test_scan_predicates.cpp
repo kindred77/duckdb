@@ -1141,3 +1141,53 @@ TEST_CASE("Original NULL bitmap normalization uses only bitmap workspace", "[roc
 	}
 	REQUIRE(counts.live == 0);
 }
+
+TEST_CASE("Repeated predicate columns validate one immutable source batch once", "[rocks_predicate_validation_once]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("predicate-validate-once"),
+	                     1);
+	auto create = domain.Begin();
+	create->BeginStatement();
+	const auto table =
+	    create->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::VARCHAR, true}}, 1, {1}});
+	create->FinishStatement();
+	REQUIRE(Commit(*create).state == CommitState::COMMITTED);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk rows;
+	rows.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR});
+	{
+		auto keys = FlatVector::Writer<int64_t>(rows.data[0], 4);
+		auto values = FlatVector::Writer<string_t>(rows.data[1], 4);
+		for (idx_t i = 0; i < 4; ++i) {
+			keys.WriteValue(int64_t(i + 1));
+			if (i == 1) {
+				values.WriteNull();
+			} else {
+				values.WriteValue(string_t(i == 0 ? "a" : i == 2 ? "b" : "z"));
+			}
+		}
+	}
+	insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	auto snapshot = domain.CaptureSnapshot();
+	ScanReadPlan plan;
+	plan.collect_metrics = true;
+	plan.output_columns = {1, 2};
+	plan.predicates = {{2, PredicateOperator::IS_NOT_NULL, std::nullopt},
+	                   {1, PredicateOperator::GREATER, Value::BIGINT(0)},
+	                   {2, PredicateOperator::GREATER_OR_EQUAL, Value("a")},
+	                   {2, PredicateOperator::LESS_OR_EQUAL, Value("z")}};
+	auto cursor = snapshot->OpenColumnScan(table, 1, plan);
+	auto output = cursor->Next();
+	REQUIRE(output);
+	REQUIRE(output->data.size() == 3);
+	REQUIRE(output->data.GetValue(0, 0).GetValue<int64_t>() == 1);
+	REQUIRE(output->data.GetValue(0, 1).GetValue<int64_t>() == 3);
+	REQUIRE(output->data.GetValue(0, 2).GetValue<int64_t>() == 4);
+	REQUIRE(output->data.GetValue(1, 2).GetValue<string>() == "z");
+	REQUIRE_FALSE(cursor->Next());
+	REQUIRE(cursor->metrics()->predicate_source_utf8_checks == 3);
+}

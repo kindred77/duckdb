@@ -32,7 +32,10 @@ struct ScanReadMetrics {
 	std::uint64_t predicate_rows {0};        // rows entering the first AND conjunct
 	std::uint64_t predicate_evaluations {0}; // row predicate evaluations (native vector kernels)
 	std::uint64_t predicate_null_checks {0}; // checked NULL tests under a value-range proof
-	std::uint64_t matched_rows {0};          // successful precise filtering, before slicing
+	// Visible source-value validation attempts, distinct from predicate evaluation.
+	std::uint64_t predicate_source_utf8_checks {0};
+	std::uint64_t predicate_source_null_checks {0};
+	std::uint64_t matched_rows {0}; // successful precise filtering, before slicing
 	std::uint64_t returned_rows {0};
 	std::uint64_t output_batches {0};
 	// Logical source attempts include repeated requests and

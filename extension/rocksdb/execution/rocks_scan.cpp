@@ -758,6 +758,8 @@ void AccumulateMetrics(ScanReadMetrics &target, const ScanReadMetrics &source) n
 	target.predicate_rows += source.predicate_rows;
 	target.predicate_evaluations += source.predicate_evaluations;
 	target.predicate_null_checks += source.predicate_null_checks;
+	target.predicate_source_utf8_checks += source.predicate_source_utf8_checks;
+	target.predicate_source_null_checks += source.predicate_source_null_checks;
 	target.matched_rows += source.matched_rows;
 	target.returned_rows += source.returned_rows;
 	target.output_batches += source.output_batches;
@@ -884,6 +886,8 @@ OperatorMetrics::CounterSnapshot CursorCounters(const ScanReadMetrics &metrics) 
 	counters["rocks_scan.total.predicate_rows"] = metrics.predicate_rows;
 	counters["rocks_scan.total.predicate_evaluations"] = metrics.predicate_evaluations;
 	counters["rocks_scan.total.predicate_null_checks"] = metrics.predicate_null_checks;
+	counters["rocks_scan.total.predicate_source_utf8_checks"] = metrics.predicate_source_utf8_checks;
+	counters["rocks_scan.total.predicate_source_null_checks"] = metrics.predicate_source_null_checks;
 	counters["rocks_scan.total.matched_rows"] = metrics.matched_rows;
 	counters["rocks_scan.total.returned_rows"] = metrics.returned_rows;
 	counters["rocks_scan.total.output_batches"] = metrics.output_batches;

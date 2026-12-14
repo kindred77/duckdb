@@ -5881,6 +5881,8 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	const bool maintenance_profile = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_MAINTENANCE_PROFILE").empty();
 	REQUIRE((!maintenance_profile || (tuning && !operations_only && !io_diagnostic && !narrow_projection &&
 	                                  !capacity_step && !target_projection)));
+	const bool predicate_validation = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_PREDICATE_VALIDATION").empty();
+	REQUIRE((!predicate_validation || (narrow_projection && !default_threads && !target_projection)));
 	optional_ptr<test_support::BaseWorkFileSystem> observed;
 	const auto native_path = tuning ? TestCreatePath("pipeline-native.duckdb") : string();
 	DBConfig config;
@@ -6859,6 +6861,50 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	};
 	Execute(writer, tuning ? "PRAGMA disable_profiling" : "SET enable_profiling='no_output'");
 	measure("clean");
+	if (predicate_validation) {
+		auto expected =
+		    RunQuery(writer, "SELECT id,value FROM oracle WHERE value>='0' AND value<=repeat('z',80) ORDER BY id");
+		auto output = fs.OpenFile(proof_path + ".predicate_validation.csv",
+		                          FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		string header = "kind,sample,duration_us,rows,utf8_checks,null_checks\n";
+		fs.Write(*output, header.data(), header.size(), 0);
+		for (idx_t sample = 0; sample < 11; ++sample) {
+			const bool profile = sample == 10;
+			ScanReadPlan plan;
+			plan.output_columns = {1, 2};
+			plan.collect_metrics = profile;
+			plan.predicates = {{2, PredicateOperator::GREATER_OR_EQUAL, Value("0")},
+			                   {2, PredicateOperator::LESS_OR_EQUAL, Value(string(80, 'z'))}};
+			ColumnDataCollection actual(manager, expected->Collection().Types());
+			const auto begin = std::chrono::steady_clock::now();
+			auto snapshot = domain->CaptureSnapshot();
+			auto cursor = snapshot->OpenColumnScan(table, 1, plan);
+			while (auto batch = cursor->Next()) {
+				actual.Append(batch->data);
+			}
+			const auto metrics = profile ? *cursor->metrics() : ScanReadMetrics {};
+			cursor.reset();
+			snapshot.reset();
+			const auto duration =
+			    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - begin).count();
+			validate_equal(actual, expected->Collection());
+			if (sample < 2) {
+				continue;
+			}
+			string line =
+			    string(profile ? "work,0,0,"
+			                   : "normal," + std::to_string(sample - 2) + "," + std::to_string(duration) + ",") +
+			    std::to_string(actual.Count()) + ",";
+			if (profile) {
+				line += std::to_string(metrics.predicate_source_utf8_checks) + "," +
+				        std::to_string(metrics.predicate_source_null_checks);
+			} else {
+				line += ",";
+			}
+			line += "\n";
+			fs.Write(*output, line.data(), line.size(), fs.GetFileSize(*output));
+		}
+	}
 	if (narrow_projection) {
 		validate_equal(RunQuery(old_reader, "SELECT id,value FROM pipeline.main.t ORDER BY id")->Collection(),
 		               original->Collection());

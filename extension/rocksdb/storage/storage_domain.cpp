@@ -1666,6 +1666,7 @@ struct ColumnScanCursor::State {
 		StorageColumn column;
 		ColumnPredicate predicate;
 		bool non_null_match = false;
+		bool validate_source = true;
 	};
 	enum class Mode { UNSET, ORDINARY, STAGED };
 	std::optional<ScanReadMetrics> metrics_state;
@@ -1961,21 +1962,27 @@ struct ColumnScanCursor::State {
 			const auto index =
 			    std::find(read_columns.begin(), read_columns.end(), predicate.column_id) - read_columns.begin();
 			auto &column = batch.data.data[index];
-			if (!binding.column.nullable) {
+			if (binding.validate_source && !binding.column.nullable) {
 				auto validity = column.Validity();
 				if (validity.CanHaveNull()) {
 					for (idx_t row = 0; row < remaining; ++row) {
 						Check();
+						if (auto *m = Metrics()) {
+							++m->predicate_source_null_checks;
+						}
 						Require(validity.IsValid(selected.get_index(row)), "NULL in nonnullable scan predicate column");
 					}
 				}
 			}
-			if (column.GetType().id() == LogicalTypeId::VARCHAR) {
+			if (binding.validate_source && column.GetType().id() == LogicalTypeId::VARCHAR) {
 				auto values = column.Values<string_t>();
 				for (idx_t row = 0; row < remaining; ++row) {
 					Check();
 					auto value = values[selected.get_index(row)];
 					if (value.IsValid()) {
+						if (auto *m = Metrics()) {
+							++m->predicate_source_utf8_checks;
+						}
 						const auto text = value.GetValue();
 						Require(Utf8Proc::IsValid(text.GetData(), text.GetSize()),
 						        "Scan predicate column has invalid UTF8 text");
@@ -2675,7 +2682,10 @@ unique_ptr<ColumnScanCursor> StorageSnapshot::OpenColumnScan(
 		const auto column =
 		    std::find_if(schema.definition.columns.begin(), schema.definition.columns.end(),
 		                 [&](const StorageColumn &column) { return column.column_id == predicate.column_id; });
-		s.predicates.push_back({*column, predicate});
+		const bool validate_source = std::none_of(s.predicates.begin(), s.predicates.end(), [&](const auto &binding) {
+			return binding.predicate.column_id == predicate.column_id;
+		});
+		s.predicates.push_back({*column, predicate, false, validate_source});
 	}
 	s.allow_pruning = plan.allow_pruning;
 	if (s.allow_pruning && !s.predicates.empty()) {
