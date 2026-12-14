@@ -8,6 +8,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
@@ -58,12 +60,20 @@ void CheckPredicateCursor(StorageDomain &domain, TableId table, uint32_t mode) {
 	auto cursor = view->OpenColumnScan(table, 1, plan, {}, mode == 3);
 	vector<idx_t> sizes;
 	vector<int64_t> ids;
+	DataChunk retained;
+	auto retain_first = [&](DataChunk &data) {
+		if (!retained.ColumnCount() && data.ColumnCount()) {
+			retained.InitializeEmpty(data.GetTypes());
+			retained.Reference(data);
+		}
+	};
 	if (mode == 2) {
 		while (auto candidate = cursor->NextCandidates()) {
 			REQUIRE(candidate->early.data.ColumnCount() == 0);
 			REQUIRE(candidate->token.page_ordinal == 1);
 			sizes.push_back(candidate->early.data.size());
 			auto selected = cursor->ReadSelected(candidate->token, candidate->row_ordinals);
+			retain_first(selected.data);
 			for (idx_t row = 0; row < selected.data.size(); ++row) {
 				ids.push_back(selected.data.GetValue(0, row).GetValue<int64_t>());
 			}
@@ -71,6 +81,7 @@ void CheckPredicateCursor(StorageDomain &domain, TableId table, uint32_t mode) {
 	} else {
 		while (auto batch = cursor->Next()) {
 			sizes.push_back(batch->data.size());
+			retain_first(batch->data);
 			REQUIRE(batch->data.ColumnCount() == (mode == 1 ? 0 : 1));
 			for (idx_t row = 0; mode != 1 && row < batch->data.size(); ++row) {
 				const auto id = batch->data.GetValue(0, row).GetValue<int64_t>();
@@ -85,6 +96,12 @@ void CheckPredicateCursor(StorageDomain &domain, TableId table, uint32_t mode) {
 	REQUIRE(sizes == vector<idx_t>({3, 3, 2}));
 	if (mode != 1) {
 		REQUIRE(ids == vector<int64_t>({18, 21, 22, 23, 24, 26, 27, 28}));
+		cursor.reset();
+		view.reset();
+		REQUIRE(retained.size() == 3);
+		REQUIRE(retained.GetValue(0, 0).GetValue<int64_t>() == 18);
+		REQUIRE(retained.GetValue(0, 1).GetValue<int64_t>() == 21);
+		REQUIRE(retained.GetValue(0, 2).GetValue<int64_t>() == 22);
 	}
 }
 
@@ -1190,4 +1207,77 @@ TEST_CASE("Repeated predicate columns validate one immutable source batch once",
 	REQUIRE(output->data.GetValue(1, 2).GetValue<string>() == "z");
 	REQUIRE_FALSE(cursor->Next());
 	REQUIRE(cursor->metrics()->predicate_source_utf8_checks == 3);
+}
+
+TEST_CASE("Predicate identity representations compare native first-kernel cost", "[.][rocks_predicate_identity_cost]") {
+	constexpr idx_t rows = 2048, calls = 4096;
+	DuckDB db(nullptr);
+	Vector source(LogicalType::VARCHAR);
+	idx_t expected = 0;
+	{
+		auto writer = FlatVector::Writer<string_t>(source, rows);
+		for (idx_t row = 0; row < rows; ++row) {
+			if (row % 19 == 0) {
+				writer.WriteNull();
+			} else {
+				auto value = std::to_string(row);
+				value.append(64 - value.size(), 'x');
+				writer.WriteValue(string_t(value));
+				++expected;
+			}
+		}
+	}
+	Vector constant(LogicalType::VARCHAR);
+	constant.Reference(Value("0"), count_t(rows));
+	SelectionVector last;
+	auto compare = [&](bool explicit_identity) {
+		SelectionVector selected;
+		if (explicit_identity) {
+			selected.Initialize(rows);
+			for (idx_t row = 0; row < rows; ++row) {
+				selected.set_index(row, row);
+			}
+		}
+		auto input = Vector::Ref(source);
+		input.Slice(selected, rows);
+		SelectionVector next(rows);
+		const auto count = VectorOperations::GreaterThanEquals(input, constant, selected.IsSet() ? &selected : nullptr,
+		                                                       rows, &next, nullptr);
+		last.Initialize(next);
+		return count;
+	};
+	for (idx_t warmup = 0; warmup < 128; ++warmup) {
+		REQUIRE(compare(false) == expected);
+		REQUIRE(compare(true) == expected);
+	}
+	const auto path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
+	REQUIRE_FALSE(path.empty());
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto output = fs.OpenFile(path + ".predicate_identity_kernel.csv",
+	                          FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	string header = "window,style,calls,input_rows,returned_rows,wall_ns\n";
+	fs.Write(*output, header.data(), header.size(), 0);
+	for (idx_t window = 0; window < 16; ++window) {
+		const bool explicit_identity = window % 4 == 0 || window % 4 == 3;
+		idx_t total = 0;
+		const auto begin = std::chrono::steady_clock::now();
+		for (idx_t call = 0; call < calls; ++call) {
+			total += compare(explicit_identity);
+		}
+		const auto elapsed =
+		    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - begin).count();
+		REQUIRE(total == calls * expected);
+		idx_t index = 0;
+		for (idx_t row = 0; row < rows; ++row) {
+			if (row % 19) {
+				REQUIRE(last.get_index(index++) == row);
+			}
+		}
+		REQUIRE(index == expected);
+		auto line = std::to_string(window) + "," + (explicit_identity ? "explicit" : "implicit") + "," +
+		            std::to_string(calls) + "," + std::to_string(rows) + "," + std::to_string(total) + "," +
+		            std::to_string(elapsed) + "\n";
+		fs.Write(*output, line.data(), line.size(), fs.GetFileSize(*output));
+	}
+	output->Sync();
 }

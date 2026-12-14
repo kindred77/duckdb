@@ -6866,7 +6866,7 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		    RunQuery(writer, "SELECT id,value FROM oracle WHERE value>='0' AND value<=repeat('z',80) ORDER BY id");
 		auto output = fs.OpenFile(proof_path + ".predicate_validation.csv",
 		                          FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
-		string header = "kind,sample,duration_us,rows,utf8_checks,null_checks\n";
+		string header = "kind,sample,duration_us,rows,utf8_checks,null_checks,pages_considered,predicate_evaluations\n";
 		fs.Write(*output, header.data(), header.size(), 0);
 		for (idx_t sample = 0; sample < 11; ++sample) {
 			const bool profile = sample == 10;
@@ -6897,9 +6897,10 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			    std::to_string(actual.Count()) + ",";
 			if (profile) {
 				line += std::to_string(metrics.predicate_source_utf8_checks) + "," +
-				        std::to_string(metrics.predicate_source_null_checks);
+				        std::to_string(metrics.predicate_source_null_checks) + "," +
+				        std::to_string(metrics.pages_considered) + "," + std::to_string(metrics.predicate_evaluations);
 			} else {
-				line += ",";
+				line += ",,,";
 			}
 			line += "\n";
 			fs.Write(*output, line.data(), line.size(), fs.GetFileSize(*output));

@@ -1951,10 +1951,7 @@ struct ColumnScanCursor::State {
 		if (auto *m = Metrics()) {
 			m->predicate_rows += rows;
 		}
-		SelectionVector selected(rows);
-		for (idx_t row = 0; row < rows; ++row) {
-			selected.set_index(row, row);
-		}
+		SelectionVector selected;
 		idx_t remaining = rows;
 		for (const auto &binding : predicates) {
 			const auto &predicate = binding.predicate;
@@ -2004,20 +2001,24 @@ struct ColumnScanCursor::State {
 				constant.Reference(*predicate.value, count_t(remaining));
 				switch (predicate.operation) {
 				case PredicateOperator::EQUAL:
-					remaining = VectorOperations::Equals(input, constant, &selected, remaining, &next, nullptr);
+					remaining = VectorOperations::Equals(input, constant, selected.IsSet() ? &selected : nullptr,
+					                                     remaining, &next, nullptr);
 					break;
 				case PredicateOperator::LESS:
-					remaining = VectorOperations::LessThan(input, constant, &selected, remaining, &next, nullptr);
+					remaining = VectorOperations::LessThan(input, constant, selected.IsSet() ? &selected : nullptr,
+					                                       remaining, &next, nullptr);
 					break;
 				case PredicateOperator::LESS_OR_EQUAL:
-					remaining = VectorOperations::LessThanEquals(input, constant, &selected, remaining, &next, nullptr);
+					remaining = VectorOperations::LessThanEquals(
+					    input, constant, selected.IsSet() ? &selected : nullptr, remaining, &next, nullptr);
 					break;
 				case PredicateOperator::GREATER:
-					remaining = VectorOperations::GreaterThan(input, constant, &selected, remaining, &next, nullptr);
+					remaining = VectorOperations::GreaterThan(input, constant, selected.IsSet() ? &selected : nullptr,
+					                                          remaining, &next, nullptr);
 					break;
 				case PredicateOperator::GREATER_OR_EQUAL:
-					remaining =
-					    VectorOperations::GreaterThanEquals(input, constant, &selected, remaining, &next, nullptr);
+					remaining = VectorOperations::GreaterThanEquals(
+					    input, constant, selected.IsSet() ? &selected : nullptr, remaining, &next, nullptr);
 					break;
 				default:
 					throw InternalException("Unvalidated scan comparison");
@@ -2031,7 +2032,8 @@ struct ColumnScanCursor::State {
 				}
 				Vector yes(LogicalType::BOOLEAN);
 				yes.Reference(Value::BOOLEAN(true), count_t(remaining));
-				remaining = VectorOperations::Equals(mask, yes, &selected, remaining, &next, nullptr);
+				remaining = VectorOperations::Equals(mask, yes, selected.IsSet() ? &selected : nullptr, remaining,
+				                                     &next, nullptr);
 			}
 			selected.Initialize(next);
 			if (!remaining) {
