@@ -654,5 +654,179 @@
       "formal_performance_rerun": false,
       "core_cpp_tests_enabled": false
     }
+  },
+  "windowed_capacity": {
+    "status": "bounded_validation_and_2M_capacity_verified_not_capacity_limit",
+    "production_change": false,
+    "build": "capacity_windowed_build_02",
+    "build_seconds": 46.707562499912456,
+    "actual_build_steps": 4,
+    "failed_build_preserved": "capacity_windowed_build_01: test FileSystem mutable write argument and Catch INFO ternary errors, corrected",
+    "formal_run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\capacity_windowed_default_01",
+    "formal_seconds": 90,
+    "driver_seconds": 92.19947630004026,
+    "frozen_unchanged": true,
+    "pipeline_schema_valid": true,
+    "windowed_schema_valid": true,
+    "rows": 2105344,
+    "row_groups": 5,
+    "files": 3,
+    "file_bytes": 27260038,
+    "validation": [
+      {
+        "phase": "old_before",
+        "rows": "2105344",
+        "windows": "33",
+        "peak_window_rows": "65536",
+        "window_limit": "65536",
+        "preloaded_compute": "0"
+      },
+      {
+        "phase": "current",
+        "rows": "2105344",
+        "windows": "33",
+        "peak_window_rows": "65536",
+        "window_limit": "65536",
+        "preloaded_compute": "0"
+      },
+      {
+        "phase": "supply",
+        "rows": "2105344",
+        "windows": "33",
+        "peak_window_rows": "65536",
+        "window_limit": "65536",
+        "preloaded_compute": "0"
+      },
+      {
+        "phase": "old_after",
+        "rows": "2105344",
+        "windows": "33",
+        "peak_window_rows": "65536",
+        "window_limit": "65536",
+        "preloaded_compute": "0"
+      }
+    ],
+    "pipeline_records": 25,
+    "pipeline_fields": 65,
+    "source_records": [
+      {
+        "phase": "clean",
+        "path": "rocks_sql",
+        "query": "0",
+        "source_rows": "2105344",
+        "threads": "16",
+        "async_threads": "64",
+        "status": "enabled",
+        "instances": "1",
+        "entered_threads": "1",
+        "producing_threads": "1",
+        "peak_calls": "1",
+        "entered_truncated": "0",
+        "producing_truncated": "0",
+        "backend_max_threads": "1",
+        "capacity": "64",
+        "tracking_bytes_sum": "544"
+      },
+      {
+        "phase": "clean",
+        "path": "native_sql",
+        "query": "0",
+        "source_rows": "2105344",
+        "threads": "16",
+        "async_threads": "64",
+        "status": "enabled",
+        "instances": "1",
+        "entered_threads": "16",
+        "producing_threads": "16",
+        "peak_calls": "7",
+        "entered_truncated": "0",
+        "producing_truncated": "0",
+        "backend_max_threads": "19",
+        "capacity": "64",
+        "tracking_bytes_sum": "544"
+      },
+      {
+        "phase": "clean",
+        "path": "rocks_sql",
+        "query": "1",
+        "source_rows": "2105344",
+        "threads": "16",
+        "async_threads": "64",
+        "status": "enabled",
+        "instances": "1",
+        "entered_threads": "1",
+        "producing_threads": "1",
+        "peak_calls": "1",
+        "entered_truncated": "0",
+        "producing_truncated": "0",
+        "backend_max_threads": "1",
+        "capacity": "64",
+        "tracking_bytes_sum": "544"
+      },
+      {
+        "phase": "clean",
+        "path": "native_sql",
+        "query": "1",
+        "source_rows": "2105344",
+        "threads": "16",
+        "async_threads": "64",
+        "status": "enabled",
+        "instances": "1",
+        "entered_threads": "16",
+        "producing_threads": "16",
+        "peak_calls": "16",
+        "entered_truncated": "0",
+        "producing_truncated": "0",
+        "backend_max_threads": "19",
+        "capacity": "64",
+        "tracking_bytes_sum": "544"
+      }
+    ],
+    "plans": 4,
+    "normal_medians_ms": {
+      "supply:0": 220.4555,
+      "rocks_sql:0": 146.1935,
+      "native_sql:0": 5.5895,
+      "rocks_sql:1": 188.728,
+      "native_sql:1": 57.341
+    },
+    "max_working_set_bytes": 637222912,
+    "max_private_bytes": 633548800,
+    "formal_archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\capacity_windowed_20261215a",
+    "typed_archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\capacity_windowed_typed_20261215a",
+    "typed_guard": {
+      "build": "capacity_windowed_types_build_01",
+      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\capacity_windowed_types_smoke_01",
+      "seconds": 21,
+      "formal_2M_rerun": false,
+      "reason": "Additional per-input chunk count/collation type assertions; no workload or production change. Formal identity stays original."
+    },
+    "ordinary_control": {
+      "run": "capacity_windowed_plain_01",
+      "seconds": 22,
+      "records": 33
+    },
+    "smoke": {
+      "run": "capacity_windowed_smoke_01",
+      "seconds": 22,
+      "rows": 532480,
+      "groups": 2,
+      "files": 1,
+      "windows_each": 9
+    },
+    "limits": [
+      "No preloaded compute benchmark in bounded mode; no speedup claim versus old 33-record modes.",
+      "65536 bounds the validation collection, not native sorting, source queues or total engine/process memory.",
+      "Process peaks include preparation, both backends, Native sorting and value checks.",
+      "Automatic Base worker remains disabled; manual Base flush, clean single tablet and compressible values.",
+      "17RG bounded validation, higher entropy, beyond RAM and sustained stability remain open."
+    ],
+    "latest_integration": {
+      "remote": "10cc27bd259",
+      "only_new_optimizer_documents_and_measurement_artifacts": true,
+      "source_six_modules_and_cache_unchanged_verified": true,
+      "build_or_test_repeated": false,
+      "reason": "No compiled source or dependency changed; frozen formal and typed-smoke identities remain valid."
+    }
   }
 }

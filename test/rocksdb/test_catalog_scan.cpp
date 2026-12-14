@@ -6814,10 +6814,16 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		std::weak_ptr<NativeResources> native;
 	};
 	const auto capacity_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_CAPACITY_STEP");
-	REQUIRE((capacity_mode.empty() || capacity_mode == "1" || capacity_mode == "large"));
+	REQUIRE((capacity_mode.empty() || capacity_mode == "1" || capacity_mode == "large" || capacity_mode == "smoke"));
 	const bool capacity_step = !capacity_mode.empty();
+	const bool windowed_capacity = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WINDOWED_CAPACITY").empty();
+	REQUIRE((!windowed_capacity || capacity_step));
 	constexpr idx_t group_rows = 524288, batch_rows = 8192;
-	const idx_t rows = (capacity_mode == "large" ? 16 : capacity_step ? 4 : 1) * group_rows + batch_rows;
+	const idx_t rows = (capacity_mode == "large"                    ? 16
+	                    : capacity_step && capacity_mode != "smoke" ? 4
+	                                                                : 1) *
+	                       group_rows +
+	                   batch_rows;
 	const auto tuning_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_BASELINE");
 	REQUIRE((tuning_mode.empty() || tuning_mode == "1" || tuning_mode == "default"));
 	const bool tuning = !tuning_mode.empty();
@@ -6826,6 +6832,7 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	const bool io_diagnostic = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_IO_DIAGNOSTIC").empty();
 	REQUIRE((!io_diagnostic || tuning));
 	const bool narrow_projection = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_NARROW_PROJECTION").empty();
+	REQUIRE((!windowed_capacity || narrow_projection));
 	REQUIRE((!narrow_projection || (tuning && !operations_only && !io_diagnostic)));
 	const bool default_threads = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_DEFAULT_THREADS").empty();
 	REQUIRE((!default_threads || narrow_projection));
@@ -7141,7 +7148,7 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			        std::to_string(manager.GetUsedMemory()) + "," + std::to_string(manager.GetMaxMemory()) + "," +
 			        std::to_string(stats.reserved_bytes) + "," + std::to_string(snapshot->GetPendingBaseBytes()) + "\n";
 		}
-		REQUIRE(live >= 2);
+		REQUIRE(live == (groups.size() + 1) / 2);
 		REQUIRE(shared > 0);
 		REQUIRE(references == groups.size());
 		auto output = fs.OpenFile(proof_path + ".capacity.csv",
@@ -7340,6 +7347,74 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		const auto equal = ColumnDataCollection::ResultEquals(left, right, error, true);
 		INFO(error);
 		REQUIRE(equal);
+	};
+	unique_ptr<Connection> window_oracle;
+	unique_ptr<FileHandle> window_proof;
+	if (windowed_capacity) {
+		window_oracle = make_uniq<Connection>(host);
+		window_oracle->BeginTransaction();
+		REQUIRE(
+		    RunQuery(*window_oracle, "SELECT count(*) FROM oracle")->Collection().GetValue(0, 0).GetValue<int64_t>() ==
+		    int64_t(rows));
+		window_proof = fs.OpenFile(proof_path + ".validation_windows.csv",
+		                           FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		string header = "phase,rows,windows,peak_window_rows,window_limit,preloaded_compute\n";
+		fs.Write(*window_proof, header.data(), header.size(), 0);
+	}
+	const auto check_windowed = [&](const string &label, auto &&produce) {
+		constexpr idx_t window_limit = 65536;
+		ColumnDataCollection window(manager, {LogicalType::BIGINT, LogicalType::VARCHAR});
+		idx_t checked = 0, windows = 0, peak = 0;
+		auto compare = [&] {
+			if (!window.Count()) {
+				return;
+			}
+			REQUIRE(window.Count() <= window_limit);
+			REQUIRE(checked <= rows);
+			REQUIRE(window.Count() <= rows - checked);
+			auto expected =
+			    RunQuery(*window_oracle, "SELECT id,value FROM oracle WHERE id>=" + std::to_string(checked) +
+			                                 " AND id<" + std::to_string(checked + window.Count()) + " ORDER BY id");
+			validate_equal(window, expected->Collection());
+			checked += window.Count();
+			++windows;
+			window.Reset();
+		};
+		auto consume = [&](DataChunk &chunk) {
+			REQUIRE(chunk.ColumnCount() == window.Types().size());
+			for (idx_t column = 0; column < chunk.ColumnCount(); ++column) {
+				REQUIRE(chunk.data[column].GetType().EqualsIncludingCollation(window.Types()[column]));
+			}
+			for (idx_t offset = 0; offset < chunk.size();) {
+				const auto count = MinValue<idx_t>(chunk.size() - offset, window_limit - window.Count());
+				DataChunk piece;
+				piece.InitializeEmpty(chunk.GetTypes());
+				piece.Slice(chunk, offset, offset + count);
+				window.Append(piece);
+				peak = MaxValue<idx_t>(peak, window.Count());
+				offset += count;
+				if (window.Count() == window_limit) {
+					compare();
+				}
+			}
+		};
+		produce(consume);
+		compare();
+		REQUIRE(checked == rows);
+		REQUIRE(window.Count() == 0);
+		auto line = label + "," + std::to_string(checked) + "," + std::to_string(windows) + "," +
+		            std::to_string(peak) + "," + std::to_string(window_limit) + ",0\n";
+		fs.Write(*window_proof, line.data(), line.size(), fs.GetFileSize(*window_proof));
+	};
+	const auto check_windowed_sql = [&](Connection &reader, const string &label) {
+		check_windowed(label, [&](auto &consume) {
+			QueryResultStream<> stream(reader.Submit("SELECT id,value FROM pipeline.main.t ORDER BY id"));
+			while (auto chunk = stream.Fetch()) {
+				consume(*chunk);
+			}
+			INFO((stream.HasError() ? stream.GetError() : string()));
+			REQUIRE_FALSE(stream.HasError());
+		});
 	};
 	const auto prepare_query = [&](idx_t path, idx_t query, ColumnDataCollection &preloaded) {
 		auto sql = queries[query];
@@ -7566,9 +7641,14 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		}
 	};
 	old_reader.BeginTransaction();
-	auto original = RunQuery(old_reader, "SELECT id,value FROM oracle ORDER BY id");
-	validate_equal(RunQuery(old_reader, "SELECT id,value FROM pipeline.main.t ORDER BY id")->Collection(),
-	               original->Collection());
+	unique_ptr<QueryResult> original;
+	if (windowed_capacity) {
+		check_windowed_sql(old_reader, "old_before");
+	} else {
+		original = RunQuery(old_reader, "SELECT id,value FROM oracle ORDER BY id");
+		validate_equal(RunQuery(old_reader, "SELECT id,value FROM pipeline.main.t ORDER BY id")->Collection(),
+		               original->Collection());
+	}
 	const auto measure = [&](const string &phase) {
 		CAPTURE(phase);
 		if (maintenance_profile) {
@@ -7579,9 +7659,14 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		if (narrow_projection && phase != "clean" && !analyzed_columns) {
 			return;
 		}
-		auto preloaded = RunQuery(writer, "SELECT id,value FROM oracle ORDER BY id");
-		validate_equal(RunQuery(writer, "SELECT id,value FROM pipeline.main.t ORDER BY id")->Collection(),
-		               preloaded->Collection());
+		auto preloaded = RunQuery(writer, windowed_capacity ? "SELECT id,value FROM oracle WHERE false"
+		                                                    : "SELECT id,value FROM oracle ORDER BY id");
+		if (windowed_capacity) {
+			check_windowed_sql(writer, "current");
+		} else {
+			validate_equal(RunQuery(writer, "SELECT id,value FROM pipeline.main.t ORDER BY id")->Collection(),
+			               preloaded->Collection());
+		}
 		auto snapshot = domain->CaptureSnapshot();
 		ScanReadPlan plan;
 		plan.collect_metrics = true;
@@ -7590,12 +7675,21 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			observed->ResetReadWork();
 		}
 		auto checked_cursor = snapshot->OpenColumnScan(table, 1, plan);
-		while (auto batch = checked_cursor->Next()) {
-			supplied.Append(batch->data);
+		if (windowed_capacity) {
+			check_windowed("supply", [&](auto &consume) {
+				while (auto batch = checked_cursor->Next()) {
+					consume(batch->data);
+				}
+			});
+		} else {
+			while (auto batch = checked_cursor->Next()) {
+				supplied.Append(batch->data);
+			}
+			validate_equal(supplied, preloaded->Collection());
 		}
-		validate_equal(supplied, preloaded->Collection());
 		if (tuning) {
-			report(phase, "supply_work", 0, 0, 0, supplied.Count(), *checked_cursor->metrics());
+			report(phase, "supply_work", 0, 0, 0, windowed_capacity ? rows : supplied.Count(),
+			       *checked_cursor->metrics());
 			plan.collect_metrics = false;
 		}
 		checked_cursor.reset();
@@ -7632,7 +7726,7 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			cursor.reset();
 			const auto micros =
 			    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
-			REQUIRE(count == preloaded->RowCount());
+			REQUIRE(count == (windowed_capacity ? rows : preloaded->RowCount()));
 			REQUIRE(sum == RunQuery(writer, "SELECT sum(id)::BIGINT FROM oracle")
 			                   ->Collection()
 			                   .GetValue(0, 0)
@@ -7646,6 +7740,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			int64_t ignored;
 			auto expected = run(1, query, preloaded->Collection(), ignored);
 			for (idx_t path = 0; path < 3; ++path) {
+				if (windowed_capacity && path == 2) {
+					continue;
+				}
 				validate_equal(run(path, query, preloaded->Collection(), ignored)->Collection(),
 				               expected->Collection());
 			}
@@ -7759,6 +7856,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			}
 			std::array<idx_t, 3> samples {0, 0, 0};
 			for (idx_t path : {0, 1, 2, 2, 1, 0, 1, 2, 0, 0, 2, 1}) {
+				if (windowed_capacity && path == 2) {
+					continue;
+				}
 				int64_t micros;
 				auto result = run(path, query, preloaded->Collection(), micros);
 				ScanReadMetrics metrics;
@@ -8013,8 +8113,13 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		}
 	}
 	if (narrow_projection) {
-		validate_equal(RunQuery(old_reader, "SELECT id,value FROM pipeline.main.t ORDER BY id")->Collection(),
-		               original->Collection());
+		if (windowed_capacity) {
+			check_windowed_sql(old_reader, "old_after");
+			window_oracle->Commit();
+		} else {
+			validate_equal(RunQuery(old_reader, "SELECT id,value FROM pipeline.main.t ORDER BY id")->Collection(),
+			               original->Collection());
+		}
 		old_reader.Commit();
 		REQUIRE(native->stats().active_iterators == 0);
 		REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
