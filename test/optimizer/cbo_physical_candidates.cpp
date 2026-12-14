@@ -457,6 +457,72 @@ TEST_CASE("CBO output metadata reads only visit owned output columns", "[cbo][cb
 	}
 }
 
+TEST_CASE("CBO native requests check only required output slots",
+          "[cbo][cbo_output_layout][cbo_request_output_slots]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	const idx_t width = 64;
+	const auto collated = LogicalType::VARCHAR_COLLATION("nocase");
+	vector<LogicalType> types(width, LogicalType::INTEGER);
+	types.back() = collated;
+	auto columns = LogicalOperator::GenerateColumnBindings(TableIndex(1), width);
+	auto group = memo.InsertLogicalPlan(make_uniq<LogicalEmptyResult>(types, std::move(columns)));
+	auto expression = memo.GetRepresentativeExpressionId(group);
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	auto templates = provider.GetImplementationTemplates(expression, budget);
+	REQUIRE(templates.complete);
+	REQUIRE(templates.expressions.size() == 1);
+	auto &entry = templates.expressions.front();
+	auto physical = memo.InsertPhysicalExpression(std::move(entry.physical), std::move(entry.children));
+	REQUIRE(physical);
+
+	RequiredProperties narrow;
+	narrow.columns = {{width - 1, collated}};
+	auto reject = [&](const RequiredProperties &required) {
+		SearchBudget::WorkScope limit(budget, 2, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		const auto before = budget.GetConsumedWork(SearchWork::GENERATE);
+		auto batch = provider.PrepareCandidate(physical->expression, required, {}, budget);
+		CHECK(batch.complete);
+		CHECK(batch.candidates.empty());
+		CHECK(budget.GetConsumedWork(SearchWork::GENERATE) - before <= 1);
+	};
+	auto missing = narrow;
+	missing.columns[0].slot = width;
+	reject(missing);
+	auto wrong_type = narrow;
+	wrong_type.columns[0].type = LogicalType::INTEGER;
+	reject(wrong_type);
+	auto wrong_collation = narrow;
+	wrong_collation.columns[0].type = LogicalType::VARCHAR;
+	reject(wrong_collation);
+	auto distribution = narrow;
+	distribution.distribution.type = DistributionType::REPLICATED;
+	distribution.distribution.placements = {0};
+	reject(distribution);
+
+	auto prepare = [&](const RequiredProperties &required) {
+		const auto before = budget.GetConsumedWork(SearchWork::GENERATE);
+		auto batch = provider.PrepareCandidate(physical->expression, required, {}, budget);
+		REQUIRE(batch.complete);
+		REQUIRE(batch.candidates.size() == 1);
+		auto output = batch.candidates.front().derive(required, {}).columns;
+		CHECK(output.size() == width);
+		CHECK(output.back() == narrow.columns[0]);
+		return budget.GetConsumedWork(SearchWork::GENERATE) - before;
+	};
+	RequiredProperties full;
+	full.columns = provider.GetOutputColumns(group, budget);
+	prepare(full);
+	const auto wide_work = prepare(full);
+	const auto narrow_work = prepare(narrow);
+	CHECK(narrow_work + width - 1 <= wide_work);
+	con.Rollback();
+}
+
 TEST_CASE("CBO bag candidates include mandatory Window grouping materialization", "[cbo][cbo_bag_window_cost]") {
 	const auto intersect = GENERATE(false, true);
 	const auto variable = GENERATE(false, true);

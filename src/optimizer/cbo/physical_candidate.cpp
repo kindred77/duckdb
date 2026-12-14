@@ -3975,25 +3975,22 @@ struct NativePhysicalCandidateProvider::State {
 
 	bool SupportsRequest(GroupId group, const RequiredProperties &required, const SearchEnvironment &environment,
 	                     NativeCandidateWork &work) const {
-		environment.topology.Validate();
 		required.Validate(environment.topology);
-		if (environment.topology.hosts != 1 || required.rewindability.rescan || required.rewindability.replay ||
-		    required.rewindability.mark_restore) {
+		work.budget.CheckInterrupt();
+		const auto properties = NativeCandidateProperties({});
+		if (environment.topology.hosts != 1 || !properties.rewindability.Satisfies(required.rewindability) ||
+		    !properties.distribution.Satisfies(required.distribution)) {
 			return false;
 		}
-		auto properties = NativeCandidateProperties(Columns(group, work));
-		auto structural = required;
-		structural.order = OrderSpec();
-		structural.single_value_partitions.clear();
-		structural.single_source = false;
-		structural.sample_scan_input = false;
-		structural.filter_scan_input = false;
-		structural.source_batch_index = false;
-		structural.preserve_source_order = false;
-		structural.native_source_order = nullopt;
-		structural.native_source_batch_index = nullopt;
-		structural.native_single_source = nullopt;
-		return properties.Satisfies(structural, environment.topology);
+		const auto layout = memo.GetOutputLayout(group, [&] { work.Step(); });
+		for (const auto &column : required.columns) {
+			work.Step();
+			if (column.slot >= layout.GetColumnCount() ||
+			    !column.type.EqualsIncludingCollation(layout.GetType(column.slot))) {
+				return false;
+			}
+		}
+		return true;
 	}
 };
 
