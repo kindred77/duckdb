@@ -528,15 +528,11 @@ NativeScalarProperties NativeScalarProperties::Derive(const LogicalOperator &op,
 		const auto &expression = entry.first.get();
 		switch (expression.GetExpressionClass()) {
 		case ExpressionClass::BOUND_FUNCTION: {
-			if (op.type != LogicalOperatorType::LOGICAL_PROJECTION) {
-				break;
-			}
-			const auto &function = expression.Cast<BoundFunctionExpression>();
-			const auto &arguments = function.GetChildren();
-			if (arguments.size() == 1 && arguments[0]->GetReturnType().id() == LogicalTypeId::VARCHAR &&
-			    arguments[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
-			    function.Function().GetProperties().GetBooleanProperty(STRING_SCAN_COST_PROPERTY)) {
-				result.string_scan_inputs.push_back(arguments[0]->Cast<BoundColumnRefExpression>().Binding());
+			if (op.type == LogicalOperatorType::LOGICAL_PROJECTION ||
+			    op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+				if (auto input = GetStringScanInput(expression)) {
+					result.string_scan_inputs.push_back(input->Binding());
+				}
 			}
 			break;
 		}
@@ -568,7 +564,7 @@ NativeOperatorSnapshot::GetScalarProperties(const std::function<void()> &checkpo
 		vector<ColumnBinding> columns;
 		auto properties = NativeScalarProperties::Derive(GetOperator(), checkpoint, columns);
 		used_columns = std::move(columns);
-		scalar_properties = properties;
+		scalar_properties = std::move(properties);
 	}
 	return *scalar_properties;
 }

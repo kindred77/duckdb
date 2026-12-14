@@ -85,6 +85,8 @@ SELECT a, sum(b) FROM t GROUP BY a;
 - 原生 `ExpressionHeuristics` 已为过滤求值顺序和 `ProjectionPlacementOptimizer` 提供标量成本分类。后续复用其类型、运算和转换分类，以固定候选的批次数及实际字节量校准相对权重。过滤排序的未知函数权重服务于排序，CBO 的缺省工作量需用便宜和昂贵对照共同覆盖。
 - 原生函数属性登记输入字节相关的工作，首批是 `lower` 和 `upper`。冻结投影只记录每次求值对应的直接输入列绑定。初估用组统计，固定计价按列映射读取已选孩子的 `StringStats`。长度取已知最短和最长的中点，只有最长时用最长，每 8 字节增加一个相对工作单位。长度未知以及输入为尚无长度证明的计算表达式时沿用标量节点计价。此项用于工作量比较，字符串堆和临时向量的资源准入另按所有权和生命周期验收。
 - 单行对照固定 4 字节和 260 字节输入。为独立投影中的两次转换计入字节工作后，其额外工作量分别为 6 和 70。短串 `lower` 保留独立计划，长串 `lower` 和 `upper` 选择共享计划。4,097 行也按长短输入分别取价。全部对照比较实际结果和两种剪枝模式。
+- 聚合沿用投影的字节工作量公式，从选定子计划按原始输入列坐标读取长度统计。原生 `AggregateExpressionSlots` 判定为已共享的参数及 FILTER，同步扣除重复标量节点和字节工作。无分组聚合的普通 FILTER 可共享，DISTINCT FILTER 在各自的去重输入中求值。分组聚合在投影槽复用相同 FILTER，DISTINCT 参数保留独立键位。
+- 固定聚合用 65 行对照 4 字节和 260 字节输入，覆盖共享完整参数、普通与分组 FILTER、普通与 DISTINCT 的混合 FILTER、独立 DISTINCT 键、同一计算分别出现在参数和 FILTER。`lower` 的实际转换回调在一份和两份求值路径上分别处理 65 和 130 个值，长串比短串分别增加 2,080 和 4,160 个相对工作单位。全部对照核对了执行结果。
 
 - [ ] 在 `test/optimizer/cbo_physical_candidates.cpp`、`cbo_physical_builder.cpp` 固定同一输入的独立和共享候选，验证计算、槽读取、投影、临时列峰值及工作量分项。完整聚合实参、FILTER 和 Window 已共享的部分只扣一次，DISTINCT 保留独立键要求。测轻量算术、昂贵字符串、宽结果、极小输入及低内存反例。
 - [ ] 扩展 `optimizer/cbo/physical_candidate.cpp` 的 `ReusedAggregateExpressionWork` 及 `cost_model.cpp`，复用 `AggregateExpressionSlots` 和现有物理参数。与 Task 8 第 4 项共用计价。用固定候选重放证明昂贵重复计算可获益，便宜或超内存的共享可落选。原始路径、禁用和零预算均能独立执行，选择与合法成本排序一致，再接通正常 CBO 入口。

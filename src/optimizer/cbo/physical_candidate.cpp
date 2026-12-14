@@ -1,4 +1,5 @@
 #include "duckdb/execution/projection_plan.hpp"
+#include "duckdb/function/scalar/string_cost.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
@@ -1116,8 +1117,8 @@ struct NativePhysicalCandidateProvider::State {
 		                                   work.budget);
 	}
 
-	double ProjectionStringWork(GroupExpressionId expression, double rows, const vector<idx_t> &slots,
-	                            NativeCandidateWork &work, optional_ptr<const CostContext> selected_input = nullptr) {
+	double StringScanWork(GroupExpressionId expression, double rows, const vector<idx_t> &slots,
+	                      NativeCandidateWork &work, optional_ptr<const CostContext> selected_input = nullptr) {
 		if (slots.empty() || rows == 0) {
 			return 0;
 		}
@@ -1448,13 +1449,25 @@ struct NativePhysicalCandidateProvider::State {
 		}
 	}
 
-	idx_t ReusedAggregateExpressionWork(const LogicalAggregate &aggregate, bool extract_filters,
-	                                    NativeCandidateWork &work) {
+	struct ReusedAggregateScalarWork {
+		idx_t nodes = 0;
+		column_binding_map_t<idx_t> string_scans;
+
+		void Add(const Expression &node) {
+			nodes++;
+			if (auto input = GetStringScanInput(node)) {
+				string_scans[input->Binding()]++;
+			}
+		}
+	};
+
+	ReusedAggregateScalarWork ReusedAggregateExpressionWork(const LogicalAggregate &aggregate, bool extract_filters,
+	                                                        NativeCandidateWork &work) {
 		AggregateExpressionSlots projection_slots;
 		AggregateExpressionSlots inline_filters;
 		idx_t next_projection = 0;
 		idx_t next_filter = 0;
-		idx_t reused = 0;
+		ReusedAggregateScalarWork reused;
 		auto bind_projection = [&](const Expression &expression) {
 			work.Step();
 			if (projection_slots.BindProjection(expression, true, next_projection) == next_projection) {
@@ -1466,7 +1479,7 @@ struct NativePhysicalCandidateProvider::State {
 				work.Step();
 				auto &node = pending.back().get();
 				pending.pop_back();
-				reused++;
+				reused.Add(node);
 				ExpressionIterator::EnumerateChildren(node,
 				                                      [&](const Expression &child) { pending.emplace_back(child); });
 			}
@@ -1504,7 +1517,7 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				work.Step();
 				if (reused_filter) {
-					reused++;
+					reused.Add(node);
 				}
 				ExpressionIterator::EnumerateChildren(node,
 				                                      [&](const Expression &child) { pending.emplace_back(child); });
@@ -1546,12 +1559,32 @@ struct NativePhysicalCandidateProvider::State {
 		    (partitioned && !PhysicalPlanGenerator::CanUsePartitionedAggregate(aggregate))) {
 			return nullptr;
 		}
-		const auto reused = ReusedAggregateExpressionWork(aggregate, !ungrouped, work);
+		auto reused = ReusedAggregateExpressionWork(aggregate, !ungrouped, work);
 		const auto state_expressions = aggregate.expressions.size();
-		D_ASSERT(reused + state_expressions <= scalar.node_count);
-		const auto scalar_expressions = scalar.node_count - reused - state_expressions;
-		cost.extra_cpu_work =
-		    MinValue(std::numeric_limits<double>::max(), double(scalar_expressions) * cost.inputs[0].local_rows);
+		D_ASSERT(reused.nodes + state_expressions <= scalar.node_count);
+		const auto scalar_expressions = scalar.node_count - reused.nodes - state_expressions;
+		const auto &input_bindings = memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[0];
+		const double input_rows = cost.inputs[0].local_rows;
+		cost.extra_cpu_work = MinValue(std::numeric_limits<double>::max(), double(scalar_expressions) * input_rows);
+		if (!scalar.string_scan_inputs.empty()) {
+			column_binding_map_t<idx_t> input_slots;
+			for (idx_t slot = 0; slot < input_bindings.size(); slot++) {
+				work.Step();
+				input_slots.emplace(input_bindings[slot], slot);
+			}
+			vector<idx_t> string_scan_slots;
+			for (const auto &binding : scalar.string_scan_inputs) {
+				work.Step();
+				auto shared = reused.string_scans.find(binding);
+				if (shared != reused.string_scans.end() && shared->second) {
+					shared->second--;
+				} else {
+					string_scan_slots.push_back(input_slots.at(binding));
+				}
+			}
+			cost.extra_cpu_work = NativeCandidateAdd(
+			    cost.extra_cpu_work, StringScanWork(expression, input_rows, string_scan_slots, work, selected_input));
+		}
 		const bool perfect = implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE;
 		if (perfect &&
 		    !PreparePerfectHashAggregate(expression, aggregate, selected_input, work, cost, group_statistics)) {
@@ -1561,7 +1594,6 @@ struct NativePhysicalCandidateProvider::State {
 		auto &state_work = *cost.aggregate_state_work;
 		const double functions = double(state_expressions);
 		const double grouping_sets = double(MaxValue<idx_t>(1, aggregate.grouping_sets.size()));
-		const double input_rows = cost.inputs[0].local_rows;
 		const auto drivers =
 		    MaxValue<idx_t>(1, MinValue(native_threads, MinValue(environment.resources.max_threads,
 		                                                         environment.topology.workers_per_host)));
@@ -1617,7 +1649,6 @@ struct NativePhysicalCandidateProvider::State {
 			return *input_statistics;
 		};
 		unordered_map<idx_t, RelationStats> distinct_filters;
-		const auto &input_bindings = memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[0];
 		for (idx_t index = 0; index < aggregate.expressions.size(); index++) {
 			work.Step();
 			auto &bound = aggregate.expressions[index]->Cast<BoundAggregateExpression>();
@@ -2829,11 +2860,10 @@ struct NativePhysicalCandidateProvider::State {
 						result.cost.operation = CostOperation::PASS_THROUGH;
 						result.cost.extra_cpu_work = 0;
 					} else {
-						result.cost.extra_cpu_work =
-						    NativeCandidateAdd(EstimateProjectionExpressionWork(units, expression_work,
-						                                                        double(projection_vector_expressions)),
-						                       ProjectionStringWork(owner.expression, units, projection_string_slots,
-						                                            work, *owner.children[0]));
+						result.cost.extra_cpu_work = NativeCandidateAdd(
+						    EstimateProjectionExpressionWork(units, expression_work,
+						                                     double(projection_vector_expressions)),
+						    StringScanWork(owner.expression, units, projection_string_slots, work, *owner.children[0]));
 					}
 				}
 				const auto &recipe = ValidateParameters(base, base->id);
@@ -3513,7 +3543,7 @@ struct NativePhysicalCandidateProvider::State {
 			const auto rows = result.cost.inputs[0].local_rows;
 			result.cost.extra_cpu_work = NativeCandidateAdd(
 			    EstimateProjectionExpressionWork(rows, double(expression_count), double(projection_vector_expressions)),
-			    ProjectionStringWork(expression, rows, projection_string_slots, work));
+			    StringScanWork(expression, rows, projection_string_slots, work));
 			break;
 		}
 		case NativePhysicalImplementation::UNNEST:
