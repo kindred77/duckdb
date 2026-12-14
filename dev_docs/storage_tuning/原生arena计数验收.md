@@ -25,3 +25,5 @@ arena_count_operations_01的474条PK/写入记录、全值/类型/旧视图/重�
 输入/二进制/cache及原始证据：F:/db_test_data/storage_tuning_20261213/evidence/arena_count_before_20261215a、arena_count_red_20261215a、arena_count_after_20261215a。新旧全量模块保持各自身份，小摘要见[检查点](原生arena计数检查点.json)。
 
 共享远端新增9b1beb7cad8/74ef5088fbc：已审查external hash aggregate成本的merge key、重复状态combine/init、强制导入工作及DebugForceExternal规划捕获；只涉及CBO成本和公共CostAggregateStateWork头。正常合并后六目标真实重建公共头闭包，补原生source/统计/early-staged、arena门及小型强制external分组SQL；不重复本次资源RED、原22项或旧性能矩阵。合并验证待记录。
+
+合并门完成：arena_count_merge_build_01六目标实际75.057秒/13步通过；merge_green_01为12项/10秒/0skip/冻结通过，显式SQL文件也在输入清单。merge_sql_01开启debug_enable_cbo/force_external、单线程、64MB总内存/32MB算子/128MB临时盘上限，在F盘执行10000行：字符串min分17组得到646字节/后缀和136，list分组得到17组/10000行/49995000总和，stdout精确匹配且输入未变。此为实际接线/结果门，不宣称测得spill字节或core成本单测执行。核心C++仍OFF。最新源/六模块/cache/三driver及公共头归档arena_count_merged_20261215a，三个本切片源码SHA与合并前B一致；不把合并前控制秒数当新公共头后的成绩。
