@@ -10,6 +10,10 @@ namespace duckdb {
 
 struct MemoSearch::State {
 	using Version = pair<idx_t, idx_t>;
+	struct MatchingRules {
+		vector<RuleId> rules;
+		idx_t next_rule = 0;
+	};
 	State(Memo &memo, SearchBudget &budget, optional_ptr<NativeRuleSearch> rules,
 	      optional_ptr<PhysicalCandidateProvider> implementations)
 	    : memo(memo), budget(budget), rules(rules), implementations(implementations), lifecycle(memo, budget) {
@@ -21,7 +25,7 @@ struct MemoSearch::State {
 	MemoSearchRegistry lifecycle;
 	vector<bool> enabled;
 	bool has_exploration_rules = false;
-	map<pair<LogicalOperatorType, idx_t>, vector<RuleId>> matching_rules;
+	map<pair<LogicalOperatorType, idx_t>, MatchingRules> matching_rules;
 	unordered_set<idx_t> drained_initial_expressions;
 	unordered_set<idx_t> global_expressions;
 	unordered_map<idx_t, set<idx_t>> statistics_rules;
@@ -70,49 +74,41 @@ struct MemoSearch::State {
 
 	template <class CALLBACK>
 	bool VisitMatchingRules(GroupExpressionId expression, CALLBACK &&visit) {
+		const bool cacheable = CanReuseExploration();
+		if (cacheable && !budget.TryConsumeWork(SearchWork::CONTEXT)) {
+			return false;
+		}
 		auto key =
 		    make_pair(memo.GetOperatorSnapshot(expression).GetOperator().type, memo.GetChildGroups(expression).size());
-		const bool cacheable = CanReuseExploration();
-		if (cacheable) {
-			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-				return false;
-			}
-			auto found = matching_rules.find(key);
-			if (found != matching_rules.end()) {
-				for (auto rule : found->second) {
-					if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-						return false;
-					}
-					RecordDependencies(expression, rule);
-					if (!visit(rule)) {
-						return false;
-					}
-				}
-				return true;
-			}
-		}
-		vector<RuleId> matching;
-		for (idx_t r = 0; r < enabled.size(); r++) {
-			if (!enabled[r]) {
-				continue;
-			}
-			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-				return false;
-			}
-			auto rule = RuleId(r);
-			if (!rules->RuleMatchesRoot(expression, rule)) {
-				continue;
-			}
-			if (cacheable) {
-				matching.push_back(rule);
-			}
+		MatchingRules uncached;
+		auto &matching = cacheable ? matching_rules[key] : uncached;
+		auto apply = [&](RuleId rule) {
 			RecordDependencies(expression, rule);
-			if (!visit(rule)) {
+			return visit(rule);
+		};
+		for (auto rule : matching.rules) {
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT) || !apply(rule)) {
 				return false;
 			}
 		}
-		if (cacheable) {
-			matching_rules.emplace(key, std::move(matching));
+		while (matching.next_rule < enabled.size()) {
+			auto rule = RuleId(matching.next_rule);
+			if (!enabled[rule.index]) {
+				matching.next_rule++;
+				continue;
+			}
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+				return false;
+			}
+			const auto applies = rules->RuleMatchesRoot(expression, rule);
+			if (applies && cacheable) {
+				matching.rules.push_back(rule);
+			}
+			// Keep root matching progress even if the expression's visitor stops.
+			matching.next_rule++;
+			if (applies && !apply(rule)) {
+				return false;
+			}
 		}
 		return true;
 	}

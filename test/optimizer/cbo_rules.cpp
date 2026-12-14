@@ -1929,6 +1929,53 @@ TEST_CASE("CBO exploration reuses immutable root dispatch while respecting local
 	CHECK(calls == 4);
 }
 
+TEST_CASE("CBO root rule dispatch resumes across stage work stops",
+          "[cbo][cbo_exploration_jobs][cbo_root_rule_dispatch]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	NativeRuleRegistry registry;
+	for (idx_t i = 0; i < 80; i++) {
+		auto rule = RegistryConstantRule("inapplicable_root_" + to_string(i));
+		rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER,
+		                                                  {MemoPattern::CreateGroupPattern()});
+		registry.RegisterRule(std::move(rule));
+	}
+	idx_t calls = 0;
+	auto active = RegistryConstantRule("applicable_root");
+	active.legal = [&](const MemoBinding &, NativeRuleContext &) {
+		calls++;
+		return false;
+	};
+	registry.RegisterRule(std::move(active));
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto &jobs = search.GetMemoSearch();
+	jobs.Prepare();
+	SearchScheduler scheduler(budget);
+	jobs.ScheduleExploration(scheduler, root);
+	const idx_t slice = 48;
+	auto result = SchedulerResult::BUDGET_EXHAUSTED;
+	idx_t stops = 0;
+	for (idx_t i = 0; i < 8 && result != SchedulerResult::COMPLETED; i++) {
+		SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		const auto before = budget.GetConsumedWork();
+		result = scheduler.ExecuteTasks();
+		CHECK(budget.GetConsumedWork() - before <= slice);
+		if (result == SchedulerResult::BUDGET_EXHAUSTED) {
+			REQUIRE(scope.IsSearchStopped());
+			stops++;
+		}
+	}
+	CHECK(stops > 0);
+	REQUIRE(result == SchedulerResult::COMPLETED);
+	CHECK(jobs.GetState(root) == MemoState::EXPLORED);
+	CHECK(calls == 1);
+}
+
 TEST_CASE("CBO rooted exploration excludes unrelated Memo groups", "[cbo][cbo_exploration_jobs]") {
 	DuckDB db(nullptr);
 	Connection con(db);
