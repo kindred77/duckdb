@@ -436,6 +436,18 @@
     },
     "normal_baselines_replaced": false,
     "next": "separate manifest copy versus coverage work; optimize under original snapshot, coverage and budget contract",
-    "summary_sha256": "259ebdcc7c64e89a6f8470be63dc1d65fecd2de12738dd73c0883e8d5bf948b7"
+    "summary_sha256": "259ebdcc7c64e89a6f8470be63dc1d65fecd2de12738dd73c0883e8d5bf948b7",
+    "latest_integration": {
+      "remote": "040d2fb4163",
+      "head": "9bbe2a5b323a5343c0151492e53a61affe364b47",
+      "build": "multiwriter_profile_merge_build_01",
+      "check": "multiwriter_profile_merge_green_01",
+      "tests": 17,
+      "seconds": 29,
+      "skipped": 0,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\multiwriter_profile_merged_20261214a",
+      "core_cpp_tests_enabled": false,
+      "formal_performance_rerun": false
+    }
   }
 }
