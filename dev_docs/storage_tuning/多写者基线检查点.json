@@ -1507,6 +1507,22 @@
       "fixture_unchanged": true,
       "formal_API_case_rerun": false,
       "core_cpp_tests_enabled": false
+    },
+    "projection_integration": {
+      "remote": "a1131daaf44",
+      "head": "ce1cfcbe5a9a9418fe1f81a18ac58192c994a789",
+      "build": "native_reclaim_projection_merge_build_01",
+      "steps": 8,
+      "build_seconds": 51.74076700001024,
+      "gate": "native_reclaim_projection_merge_green_01",
+      "tests": 9,
+      "seconds": 9,
+      "skipped": 0,
+      "frozen": true,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\native_reclaim_real_table_projection_merged_20261215a",
+      "fixture_unchanged": true,
+      "formal_API_case_rerun": false,
+      "core_cpp_tests_enabled": false
     }
   }
 }
