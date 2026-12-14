@@ -214,6 +214,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 ### 1. 最高优先：探索生命周期与晚到绑定闭包
 
+- [x] [初始表达式探索复用已完成的孩子闭包](gporca_alignment_a6_expression_child_barrier.md)：所属组新增成员时初始表达式任务执行 4→3，受影响孩子仍等待探索，45 项定向及相邻检查通过。
+
 - [x] [晚到绑定跨无关 Memo 修订继续收尾](gporca_alignment_a6_late_binding_barrier_resume.md)：局部交错的根任务执行 5→3，受影响孩子与全局依赖仍重验，44 项定向及相邻检查通过。
 
 - [x] [统计历史的隐式来源实例](gporca_alignment_a6_statistics_history_identity.md)：失败返回/异常回滚后，CTE producer数字ID复用不能复用旧完成历史；补齐原始组、规范组及代表所属组birth。真实RED只读到7→GREEN重新读取9；包含新控制的110项通过，786项完整CBO为785通过/原Q16失败、0跳过。Q16图/成本保持，实际上下文工作增加1818；全局统计探索保护及完整依赖证明继续待办。

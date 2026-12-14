@@ -4783,3 +4783,96 @@ TEST_CASE("CBO late binding work resumes after unrelated insertion during its ch
 		CHECK(global_calls == global_calls_at_insertion + 2);
 	}
 }
+
+TEST_CASE("CBO expression dispatch reuses explored children across owner membership changes",
+          "[cbo][cbo_rules][cbo_exploration_jobs][cbo_expression_child_barrier]") {
+	const bool changed_child = GENERATE(false, true);
+	const bool global_rule = GENERATE(false, true);
+	CAPTURE(changed_child, global_rule);
+
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto plan = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+	plan->children.push_back(RuleConstant(3, 7));
+	plan->ResolveOperatorTypes();
+	const auto root = memo.InsertLogicalPlan(std::move(plan));
+	const auto expression = memo.GetRepresentativeExpressionId(root);
+	const auto child = memo.GetChildGroups(expression)[0];
+
+	bool inserted = false;
+	idx_t original_bindings = 0;
+	idx_t alternate_bindings = 0;
+	NativeRuleRegistry registry;
+	NativeRuleDefinition rule;
+	rule.name = "observe_expression_child_barrier";
+	rule.dependency = global_rule ? NativeRuleDependency::MEMO_VERSION : NativeRuleDependency::BINDING_LAYOUTS;
+	const auto child_pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                              {MemoPattern::CreateGroupPattern()});
+	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {child_pattern});
+	rule.legal = [&](const MemoBinding &binding, NativeRuleContext &) {
+		REQUIRE(inserted);
+		if (binding.expression == expression) {
+			original_bindings++;
+		} else {
+			alternate_bindings++;
+		}
+		return false;
+	};
+	rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+	};
+	registry.RegisterRule(std::move(rule));
+
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto &jobs = search.GetMemoSearch();
+	jobs.Prepare();
+	vector<SearchEvent> events;
+	SearchScheduler scheduler(budget, 100000, &events);
+	jobs.ScheduleExploration(scheduler, root);
+	auto interleave = [&] {
+		REQUIRE(jobs.GetState(child) == MemoState::EXPLORED);
+		const auto source = changed_child ? child : root;
+		const auto source_expression = memo.GetRepresentativeExpressionId(source);
+		const auto owner_before = memo.GetLogicalPropertiesVersion(root);
+		unique_ptr<LogicalOperator> alternate;
+		if (changed_child) {
+			alternate = RuleConstant(50, 7);
+			alternate->children.clear();
+			alternate->expressions[0] = BoundCastExpression::AddCastToType(
+			    *con.context, make_uniq<BoundConstantExpression>(Value::BIGINT(7)), LogicalType::INTEGER);
+		} else {
+			alternate = make_uniq<LogicalFilter>(BoundCastExpression::AddCastToType(
+			    *con.context, make_uniq<BoundConstantExpression>(Value::INTEGER(1)), LogicalType::BOOLEAN));
+		}
+		alternate->children.push_back(memo.CopyRepresentativePlan(memo.GetChildGroups(source_expression)[0]));
+		alternate->ResolveOperatorTypes();
+		memo.InsertEquivalentExpression(source, NativeOperatorSnapshot::CaptureOperator(std::move(alternate)).snapshot,
+		                                memo.GetChildGroups(source_expression), {0});
+		REQUIRE(memo.GetLogicalGroupExpressions(source).size() == 2);
+		REQUIRE_FALSE(memo.GetLogicalPropertiesVersion(root) == owner_before);
+		REQUIRE((jobs.GetState(child) == MemoState::EXPLORED) == !changed_child);
+		inserted = true;
+	};
+	scheduler.ScheduleJob({SearchTaskType::MAIN, 0, 0, 0},
+	                      make_uniq<InterleaveSearchTask>(events, SearchEventType::COMPLETED,
+	                                                      SearchTaskType::EXPLORE_GROUP, child.index, interleave));
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	REQUIRE(inserted);
+	CHECK(jobs.GetState(root) == MemoState::EXPLORED);
+	CHECK(original_bindings == (changed_child ? 2 : 1));
+	CHECK(alternate_bindings == (changed_child ? 0 : 1));
+	const auto expression_starts = std::count_if(events.begin(), events.end(), [&](const SearchEvent &event) {
+		return event.type == SearchEventType::STARTED && event.key.type == SearchTaskType::EXPLORE_EXPRESSION &&
+		       event.key.object == expression.index;
+	});
+	const auto child_jobs = std::count_if(events.begin(), events.end(), [&](const SearchEvent &event) {
+		return event.type == SearchEventType::CREATED && event.key.type == SearchTaskType::EXPLORE_GROUP &&
+		       event.key.object == child.index;
+	});
+	CHECK(expression_starts == (changed_child ? 4 : 3));
+	CHECK(child_jobs == (changed_child ? 2 : 1));
+}

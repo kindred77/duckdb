@@ -38,6 +38,8 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 [晚到绑定跨无关 Memo 修订继续收尾](gporca_alignment_a6_late_binding_barrier_resume.md)在当前 Group Job 保留经验证的待处理成员和孩子闭包。局部交错的根任务执行 5→3。
 
+[初始表达式探索复用已完成的孩子闭包](gporca_alignment_a6_expression_child_barrier.md)在所属组新增成员时保留已经验证的孩子闭包，初始表达式任务执行 4→3。
+
 [ROW_NUMBER 扫描候选只构造一次](gporca_alignment_a6_row_number_single_capture.md)移除了插入阶段的重做，并拒绝同类型列的错误置换。146 项定向及相邻检查通过。
 
 [TopKey 候选只执行一次原生改写](gporca_alignment_a6_top_key_single_capture.md)移除第二份片段、改写和候选捕获。聚合参数绑定数据复制 4→2，141 项定向及相邻检查通过，Q16 原预算门仍开放。

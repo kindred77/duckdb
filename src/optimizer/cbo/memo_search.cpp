@@ -264,7 +264,8 @@ struct MemoSearch::State {
 						search.drained_initial_expressions.insert(identity);
 						return SearchJobResult::COMPLETED;
 					}
-				} else if (children_scheduled && !search.ExploredInputsMatch(expression, properties)) {
+				} else if (children_scheduled &&
+				           (search.budget.HasLocalLimit() || !search.HasExploredChildren(expression))) {
 					if (search.budget.IsExhausted()) {
 						return SearchJobResult::YIELD;
 					}
@@ -276,7 +277,6 @@ struct MemoSearch::State {
 			if (state == Phase::INITIALIZED) {
 				if (!children_scheduled) {
 					search.ValidateScope();
-					properties = search.memo.GetLogicalPropertiesVersion(search.memo.GetExpressionGroup(expression));
 					search.lifecycle.SetState(expression, MemoState::EXPLORING);
 					for (auto child : search.memo.GetChildGroups(expression)) {
 						if (!search.RequireExploration(scheduler, GetTaskId(), child)) {
@@ -290,6 +290,8 @@ struct MemoSearch::State {
 			}
 			if (state == Phase::CHILDREN_EXPLORED) {
 				if (!transformations_scheduled) {
+					// Rule applications belong to the owner seen at dispatch, after the children have drained.
+					properties = search.memo.GetLogicalPropertiesVersion(search.memo.GetExpressionGroup(expression));
 					auto schedule = [&](RuleId rule) {
 						auto complete = search.rules->CanSkipApplication(expression, rule);
 						if (!complete) {
