@@ -140,10 +140,11 @@ private:
 			return;
 		}
 		auto finalize = std::move(candidate.finalize);
+		auto native_parameters = candidate.native_parameters;
 		auto cost = candidate.cost;
 		auto derive = candidate.derive;
 		auto implementation = candidate.implementation;
-		candidate.finalize = [this, finalize, cost, derive,
+		candidate.finalize = [this, finalize, cost, derive, native_parameters,
 		                      implementation](const CostContext &cost_context, SearchBudget &budget,
 		                                      bool initial) -> optional<FinalizedCandidate> {
 			const auto &context_key = cost_context.key;
@@ -155,6 +156,7 @@ private:
 			} else {
 				FinalizedCandidate value;
 				value.implementation = implementation;
+				value.native_parameters = native_parameters;
 				vector<reference<const DerivedProperties>> properties;
 				for (auto &child : selected) {
 					properties.push_back(child->properties);
@@ -181,7 +183,7 @@ private:
 				REQUIRE(result->cost.output.global_rows == global_rows);
 				REQUIRE(result->cost.output.local_rows == local_rows);
 				REQUIRE(result->cost.output.has_unknown_rows == unknown);
-				const auto &recipe = GetRecipe(result->implementation);
+				const auto &recipe = GetParameters(*result);
 				REQUIRE(recipe.estimated_cardinality == idx_t(global_rows));
 				inspected_enforcers += !recipe.enforced_order.keys.empty();
 				inspected_scalar += result->cost.operation == CostOperation::PROJECTION;
@@ -1138,7 +1140,7 @@ TEST_CASE("CBO searches and executes native partitioned aggregation from Hive fi
 					auto batch = CollectCandidatesForTest(provider, memo, group, required, {}, budget);
 					bool partitioned = false;
 					for (auto &candidate : batch.candidates) {
-						auto implementation = provider.GetRecipe(candidate.implementation).implementation;
+						auto implementation = provider.GetParameters(candidate).implementation;
 						if (implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE) {
 							partitioned = true;
 							INFO("partitioned input=" << candidate.cost.inputs[0].local_rows
@@ -2924,7 +2926,7 @@ TEST_CASE("CBO native filters extract comma joins without losing source occurren
 			while (!pending.empty()) {
 				auto current = pending.back();
 				pending.pop_back();
-				auto &recipe = provider.GetRecipe(current->implementation);
+				auto &recipe = provider.GetParameters(*current);
 				if (recipe.implementation == NativePhysicalImplementation::WINDOW) {
 					REQUIRE(current->children.size() == 1);
 					REQUIRE(current->cost.global_rows == current->children[0]->cost.global_rows);
@@ -3244,7 +3246,7 @@ TEST_CASE("CBO UNION ALL preserves selected raw sums and native cost boundaries"
 			REQUIRE(finalized->cost.output.global_rows == entry.sum);
 			REQUIRE(finalized->cost.output.local_rows == entry.sum);
 			REQUIRE(finalized->cost.output.has_unknown_rows == (entry.left_unknown || entry.right_unknown));
-			REQUIRE(controls.GetRecipe(finalized->implementation).estimated_cardinality == entry.hint);
+			REQUIRE(controls.GetParameters(*finalized).estimated_cardinality == entry.hint);
 		}
 		for (auto invalid : {-1.0, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
 			auto left = make_shared_ptr<CostContext>(*result.best->children[0]);

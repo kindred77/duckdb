@@ -148,7 +148,7 @@ private:
 	vector<SearchCandidate> Expand(vector<SearchCandidate> candidates) {
 		vector<SearchCandidate> result;
 		for (auto &candidate : candidates) {
-			if (GetRecipe(candidate.implementation).implementation != NativePhysicalImplementation::TABLE_SCAN) {
+			if (GetParameters(candidate).implementation != NativePhysicalImplementation::TABLE_SCAN) {
 				result.push_back(std::move(candidate));
 				continue;
 			}
@@ -275,7 +275,7 @@ TEST_CASE("CBO native search places physical expressions in the owning Memo grou
 	REQUIRE(result.best->physical_expression.IsValid());
 	auto &physical = memo.GetPhysicalExpression(result.best->physical_expression);
 	REQUIRE(physical.origin == result.best->expression);
-	REQUIRE(physical.implementation == provider.GetRecipe(result.best->implementation).physical_operator);
+	REQUIRE(physical.implementation == provider.GetParameters(*result.best).physical_operator);
 	REQUIRE(memo.GetChildGroups(result.best->physical_expression).empty());
 	REQUIRE(memo.GetVersion() == version);
 	REQUIRE(statistics.GetVersion() == statistics_version);
@@ -549,7 +549,7 @@ TEST_CASE("CBO bag candidates include mandatory Window grouping materialization"
 	REQUIRE(batch.complete);
 	REQUIRE(batch.candidates.size() == 1);
 	auto &candidate = batch.candidates[0];
-	REQUIRE(provider.GetRecipe(candidate.implementation).implementation ==
+	REQUIRE(provider.GetParameters(candidate).implementation ==
 	        (intersect ? NativePhysicalImplementation::INTERSECT_ALL : NativePhysicalImplementation::EXCEPT_ALL));
 	REQUIRE(candidate.cost.inputs.size() == 2);
 	auto &snapshot = memo.GetOperatorSnapshot(candidate.expression);
@@ -611,7 +611,7 @@ TEST_CASE("CBO bag sorting proxy uses native SORT layout work units", "[cbo][cbo
 	REQUIRE(batch.complete);
 	REQUIRE(batch.candidates.size() == 1);
 	auto &candidate = batch.candidates[0];
-	REQUIRE(provider.GetRecipe(candidate.implementation).implementation ==
+	REQUIRE(provider.GetParameters(candidate).implementation ==
 	        (intersect ? NativePhysicalImplementation::INTERSECT_ALL : NativePhysicalImplementation::EXCEPT_ALL));
 	REQUIRE(candidate.cost.inputs.size() == 2);
 	auto &snapshot = memo.GetOperatorSnapshot(candidate.expression);
@@ -907,7 +907,7 @@ TEST_CASE("CBO projection costs distinguish vector metadata from computed values
 		REQUIRE(memo.GetOperatorSnapshot(candidate.expression).GetOperator().expressions.back()->GetExpressionClass() ==
 		        ExpressionClass::BOUND_CONSTANT);
 	}
-	REQUIRE(provider.GetRecipe(candidate.implementation).implementation == NativePhysicalImplementation::PROJECTION);
+	REQUIRE(provider.GetParameters(candidate).implementation == NativePhysicalImplementation::PROJECTION);
 	REQUIRE(candidate.cost.inputs.size() == 1);
 	REQUIRE(candidate.cost.inputs[0].local_rows == double(rows));
 	CostEstimate child;
@@ -958,7 +958,7 @@ TEST_CASE("CBO native candidate legality agrees with fixed construction",
 		bool nested = false;
 		for (auto &candidate : candidates.candidates) {
 			REQUIRE(candidate.executable);
-			const auto &recipe = provider.GetRecipe(candidate.implementation);
+			const auto &recipe = provider.GetParameters(candidate);
 			hash = hash || recipe.implementation == NativePhysicalImplementation::HASH_JOIN;
 			nested = nested || recipe.implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN;
 			REQUIRE(recipe.expression == candidate.expression);
@@ -1011,7 +1011,7 @@ public:
 private:
 	vector<SearchCandidate> Observe(vector<SearchCandidate> candidates, bool initial) {
 		for (auto &candidate : candidates) {
-			auto kind = GetRecipe(candidate.implementation).implementation;
+			auto kind = GetParameters(candidate).implementation;
 			if (kind != NativePhysicalImplementation::HASH_JOIN &&
 			    kind != NativePhysicalImplementation::NESTED_LOOP_JOIN) {
 				continue;
@@ -1098,7 +1098,7 @@ TEST_CASE("CBO native seed is registered before optional quota and survives zero
 	REQUIRE(seed);
 	REQUIRE(seed->cost.feasible);
 	REQUIRE(budget.GetConsumedWork() == 0);
-	REQUIRE(provider.GetRecipe(seed->implementation).implementation == NativePhysicalImplementation::STREAMING_LIMIT);
+	REQUIRE(provider.GetParameters(*seed).implementation == NativePhysicalImplementation::STREAMING_LIMIT);
 	auto result = engine.Optimize(group, required);
 	REQUIRE(result.outcome == SearchOutcome::BUDGET_WITH_PLAN);
 	REQUIRE(result.best);
@@ -1130,7 +1130,7 @@ TEST_CASE("CBO native sort recipes enforce order without claiming rewind or remo
 	REQUIRE(result.best);
 	REQUIRE(result.best->properties.Satisfies(required, LocalTopology()));
 	REQUIRE(result.best->enforcer);
-	const auto &recipe = provider.GetRecipe(result.best->implementation);
+	const auto &recipe = provider.GetParameters(*result.best);
 	REQUIRE(recipe.enforced_order == required.order);
 	REQUIRE(recipe.implementation == NativePhysicalImplementation::ORDER);
 	REQUIRE_FALSE(result.best->properties.rewindability.replay);
@@ -1242,7 +1242,7 @@ TEST_CASE("CBO native join cost selection changes with source cardinality", "[cb
 		auto result = engine.Optimize(group, required);
 		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
 		REQUIRE(result.best);
-		REQUIRE(provider.GetRecipe(result.best->implementation).implementation ==
+		REQUIRE(provider.GetParameters(*result.best).implementation ==
 		        (table == "cp_one" ? NativePhysicalImplementation::NESTED_LOOP_JOIN
 		                           : NativePhysicalImplementation::HASH_JOIN));
 		REQUIRE(result.best->cost.build_rows == (table == "cp_one" ? 1 : 32));
@@ -1290,12 +1290,12 @@ TEST_CASE("CBO native recipe identity is immutable and rejects stale Memo versio
 	auto next = provider.GetSeedCandidate(group, required, {}, budget);
 	REQUIRE(next);
 	REQUIRE(seed->implementation == next->implementation);
-	const auto &recipe = provider.GetRecipe(seed->implementation);
+	const auto &recipe = provider.GetParameters(*seed);
 	auto version = provider.GetVersion();
 	auto memo_version = memo.GetVersion();
 	BindCandidateQuery(con, memo, "SELECT 'another' x");
 	REQUIRE(provider.GetVersion() != version);
-	REQUIRE_THROWS_WITH(provider.GetRecipe(seed->implementation), Catch::Contains("Stale"));
+	REQUIRE_THROWS_WITH(provider.GetParameters(*seed), Catch::Contains("Stale"));
 	auto current = provider.GetSeedCandidate(group, required, {}, budget);
 	REQUIRE(current);
 	REQUIRE(current->implementation != seed->implementation);
@@ -1341,7 +1341,7 @@ TEST_CASE("CBO native ordered child requests map projection output slots", "[cbo
 	auto batch = CollectCandidatesForTest(provider, memo, root, required, {}, budget);
 	bool tested = false;
 	for (auto &candidate : batch.candidates) {
-		if (provider.GetRecipe(candidate.implementation).implementation != NativePhysicalImplementation::PROJECTION) {
+		if (provider.GetParameters(candidate).implementation != NativePhysicalImplementation::PROJECTION) {
 			continue;
 		}
 		auto child_request = candidate.child_request(0, OptimizationContextKey {GroupId(), required},
@@ -1397,7 +1397,7 @@ TEST_CASE("CBO native ordered seed uses an already registered logical order", "[
 	auto plan = engine.CreateIncumbent(group, required);
 	REQUIRE(plan);
 	REQUIRE_FALSE(plan->enforcer);
-	REQUIRE(provider.GetRecipe(plan->implementation).enforced_order.keys.empty());
+	REQUIRE(provider.GetParameters(*plan).enforced_order.keys.empty());
 	REQUIRE(plan->properties.order.Satisfies(required.order));
 	con.Rollback();
 }
@@ -1441,7 +1441,7 @@ TEST_CASE("CBO native recipes expire with their query statistics", "[cbo][cbo_ph
 	auto seed = provider.GetSeedCandidate(group, required, {}, budget);
 	REQUIRE(seed);
 	con.Rollback();
-	REQUIRE_THROWS_WITH(provider.GetRecipe(seed->implementation), Catch::Contains("stale CBO statistics"));
+	REQUIRE_THROWS_WITH(provider.GetParameters(*seed), Catch::Contains("stale CBO statistics"));
 }
 
 TEST_CASE("CBO native aggregate profiles size declared state without constructing operators",
@@ -1475,13 +1475,13 @@ TEST_CASE("CBO native aggregate profiles size declared state without constructin
 		required.columns = provider.GetOutputColumns(group, budget);
 		auto seed = provider.GetSeedCandidate(group, required, {}, budget);
 		REQUIRE(seed);
-		REQUIRE(provider.GetRecipe(seed->implementation).implementation ==
+		REQUIRE(provider.GetParameters(*seed).implementation ==
 		        (grouped ? NativePhysicalImplementation::HASH_AGGREGATE
 		                 : NativePhysicalImplementation::UNGROUPED_AGGREGATE));
 		REQUIRE(seed->cost.operation == CostOperation::HASH_AGGREGATE);
 		REQUIRE(seed->cost.groups >= 1);
 		if (grouped) {
-			auto expressions = provider.GetRecipe(seed->implementation).aggregate_program->Copy();
+			auto expressions = provider.GetParameters(*seed).AggregateProgram().expressions->Copy();
 			vector<BoundAggregateExpression *> bindings;
 			for (auto &expr : expressions) {
 				bindings.push_back(&expr->Cast<BoundAggregateExpression>());
@@ -1535,7 +1535,7 @@ TEST_CASE("CBO hash aggregate costs use native tuple and source memory facts", "
 	required.columns = provider.GetOutputColumns(group, budget);
 	auto seed = provider.GetSeedCandidate(group, required, {}, budget);
 	REQUIRE(seed);
-	REQUIRE(provider.GetRecipe(seed->implementation).implementation == NativePhysicalImplementation::HASH_AGGREGATE);
+	REQUIRE(provider.GetParameters(*seed).implementation == NativePhysicalImplementation::HASH_AGGREGATE);
 	REQUIRE(seed->cost.group_state_bytes == 24);
 	REQUIRE(seed->cost.fixed_memory_bytes > 0);
 	REQUIRE(seed->cost.can_spill);
@@ -1639,7 +1639,7 @@ TEST_CASE("CBO perfect hash recipe freezes native range statistics without chang
 	REQUIRE(candidates.complete);
 	bool found = false;
 	for (auto &candidate : candidates.candidates) {
-		const auto &recipe = provider.GetRecipe(candidate.implementation);
+		const auto &recipe = provider.GetParameters(candidate);
 		if (recipe.implementation != NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) {
 			continue;
 		}
@@ -1652,9 +1652,9 @@ TEST_CASE("CBO perfect hash recipe freezes native range statistics without chang
 		CHECK(state_work.update_rows == candidate.cost.inputs[0].local_rows);
 		CHECK(state_work.combine_states == candidate.cost.output.local_rows);
 		CHECK(state_work.finalize_states == candidate.cost.output.local_rows);
-		REQUIRE(recipe.group_statistics.size() == 1);
-		REQUIRE(NumericStats::Min(*recipe.group_statistics[0]) == Value::INTEGER(-2));
-		REQUIRE(NumericStats::Max(*recipe.group_statistics[0]) == Value::INTEGER(1));
+		REQUIRE(recipe.AggregateProgram().group_statistics.size() == 1);
+		REQUIRE(NumericStats::Min(*recipe.AggregateProgram().group_statistics[0]) == Value::INTEGER(-2));
+		REQUIRE(NumericStats::Max(*recipe.AggregateProgram().group_statistics[0]) == Value::INTEGER(1));
 	}
 	REQUIRE(found);
 	REQUIRE(aggregate.group_stats.empty());
@@ -1719,11 +1719,11 @@ TEST_CASE("CBO perfect aggregate range preparation reuses the propagated group k
 			REQUIRE(batch.complete);
 			REQUIRE(batch.candidates.size() == 1);
 			auto &candidate = batch.candidates[0];
-			const auto &recipe = provider.GetRecipe(candidate.implementation);
+			const auto &recipe = provider.GetParameters(candidate);
 			REQUIRE(recipe.implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE);
-			REQUIRE(recipe.group_statistics.size() == 1);
-			CHECK(NumericStats::Min(*recipe.group_statistics[0]) == Value::INTEGER(-2));
-			CHECK(NumericStats::Max(*recipe.group_statistics[0]) == Value::INTEGER(1));
+			REQUIRE(recipe.AggregateProgram().group_statistics.size() == 1);
+			CHECK(NumericStats::Min(*recipe.AggregateProgram().group_statistics[0]) == Value::INTEGER(-2));
+			CHECK(NumericStats::Max(*recipe.AggregateProgram().group_statistics[0]) == Value::INTEGER(1));
 			return budget.GetConsumedWork(SearchWork::GENERATE) - before;
 		};
 		prepare();
@@ -1782,7 +1782,7 @@ TEST_CASE("CBO native join source proofs account for build side propagation", "[
 		REQUIRE(batch.candidates.size() == 2);
 		const bool probe_only = join.probe_only;
 		for (auto &candidate : batch.candidates) {
-			auto implementation = provider.GetRecipe(candidate.implementation).implementation;
+			auto implementation = provider.GetParameters(candidate).implementation;
 			for (bool single_probe : {false, true}) {
 				DerivedProperties probe;
 				probe.single_source = single_probe;
@@ -1798,8 +1798,7 @@ TEST_CASE("CBO native join source proofs account for build side propagation", "[
 		REQUIRE(constrained.complete);
 		REQUIRE(constrained.candidates.size() == (probe_only ? 1 : 0));
 		for (auto &candidate : constrained.candidates) {
-			REQUIRE(provider.GetRecipe(candidate.implementation).implementation ==
-			        NativePhysicalImplementation::NESTED_LOOP_JOIN);
+			REQUIRE(provider.GetParameters(candidate).implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN);
 			REQUIRE(candidate
 			            .child_request(0, OptimizationContextKey {GroupId(), required},
 			                           vector<shared_ptr<const CostContext>>(candidate.children.size()))
@@ -2439,8 +2438,8 @@ TEST_CASE("Partitioned aggregate eligibility follows prepared native function me
 	REQUIRE(candidates.complete);
 	idx_t descriptors = 0;
 	for (const auto &candidate : candidates.candidates) {
-		descriptors += provider.GetRecipe(candidate.implementation).implementation ==
-		               NativePhysicalImplementation::PARTITIONED_AGGREGATE;
+		descriptors +=
+		    provider.GetParameters(candidate).implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE;
 	}
 	CHECK(descriptors == 1);
 	SearchEngine engine(memo, statistics, budget, provider);
@@ -2450,9 +2449,8 @@ TEST_CASE("Partitioned aggregate eligibility follows prepared native function me
 	REQUIRE(context.key.group == root);
 	shared_ptr<const CostContext> partitioned;
 	for (const auto &record : context.cost_contexts) {
-		if (provider.GetRecipe(record->implementation).implementation ==
-		        NativePhysicalImplementation::PARTITIONED_AGGREGATE &&
-		    record->IsExecutable()) {
+		if (record->IsExecutable() &&
+		    provider.GetParameters(*record).implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE) {
 			partitioned = record;
 		}
 	}
@@ -2461,9 +2459,9 @@ TEST_CASE("Partitioned aggregate eligibility follows prepared native function me
 	if (partitioned) {
 		CHECK(selected.best->cost.total <= partitioned->cost.total);
 	}
-	const auto &recipe = provider.GetRecipe(chosen->implementation);
-	REQUIRE(recipe.aggregate_program);
-	auto program = recipe.aggregate_program->Copy();
+	const auto &recipe = provider.GetParameters(*chosen);
+	REQUIRE(recipe.AggregateProgram().expressions);
+	auto program = recipe.AggregateProgram().expressions->Copy();
 	REQUIRE(program.size() == 1);
 	const auto &function = program[0]->Cast<BoundAggregateExpression>().Function();
 	CHECK(function.GetName() == Identifier(known_nonnull ? "count_star" : "count"));
@@ -2544,9 +2542,9 @@ TEST_CASE("Native aggregate recipes prepare ordered wrappers before eligibility 
 		if (!record->IsExecutable()) {
 			continue;
 		}
-		const auto &recipe = provider.GetRecipe(record->implementation);
-		REQUIRE(recipe.aggregate_program);
-		auto program = recipe.aggregate_program->Copy();
+		const auto &recipe = provider.GetParameters(*record);
+		REQUIRE(recipe.AggregateProgram().expressions);
+		auto program = recipe.AggregateProgram().expressions->Copy();
 		REQUIRE(program.size() == 1);
 		const auto &expression = program[0]->Cast<BoundAggregateExpression>();
 		CHECK_FALSE(expression.GetOrderBys());
@@ -2719,10 +2717,10 @@ TEST_CASE("CBO fixed Window recipes preserve widest partition proofs with real s
 		while (!pending.empty()) {
 			auto selected = pending.back();
 			pending.pop_back();
-			auto &recipe = provider.GetRecipe(selected->implementation);
+			auto &recipe = provider.GetParameters(*selected);
 			if (recipe.implementation == NativePhysicalImplementation::WINDOW) {
-				REQUIRE(recipe.window_program);
-				auto program = recipe.window_program->Copy();
+				REQUIRE(recipe.GetProgram<NativeWindowRecipe>());
+				auto program = recipe.GetProgram<NativeWindowRecipe>()->Copy();
 				for (auto &group : program.groups) {
 					if (group.mode == NativeWindowMode::PARTITIONED) {
 						partitioned++;
@@ -2874,7 +2872,7 @@ TEST_CASE("CBO ordered aggregates freeze their actual wrapper state", "[cbo][cbo
 	required.columns = provider.GetOutputColumns(group, budget);
 	auto seed = provider.GetSeedCandidate(group, required, {}, budget);
 	REQUIRE(seed);
-	auto expressions = provider.GetRecipe(seed->implementation).aggregate_program->Copy();
+	auto expressions = provider.GetParameters(*seed).AggregateProgram().expressions->Copy();
 	auto logical = memo.GetOperatorSnapshot(aggregate_expression).CopyOperatorWithoutChildren();
 	auto &aggregate = logical->Cast<LogicalAggregate>();
 	vector<BoundAggregateExpression *> bindings;
@@ -2975,7 +2973,7 @@ TEST_CASE("Selected native source metadata matches physical source order and bat
 				while (!pending.empty()) {
 					auto selected = pending.back();
 					pending.pop_back();
-					auto &recipe = provider.GetRecipe(selected->implementation);
+					auto &recipe = provider.GetParameters(*selected);
 					implementations.insert(static_cast<uint8_t>(recipe.implementation));
 					auto version = memo.GetVersion();
 					auto before = budget.GetConsumedWork();
@@ -3697,11 +3695,11 @@ TEST_CASE("Native SAMPLE candidates freeze all methods and execute the actual se
 							while (!pending.empty()) {
 								auto node = pending.back();
 								pending.pop_back();
-								auto &recipe = provider.GetRecipe(node->implementation);
+								auto &recipe = provider.GetParameters(*node);
 								if (recipe.implementation == NativePhysicalImplementation::SAMPLE) {
 									samples++;
-									REQUIRE(recipe.sample_program);
-									auto program = recipe.sample_program->Copy();
+									REQUIRE(recipe.GetProgram<NativeSampleRecipe>());
+									auto program = recipe.GetProgram<NativeSampleRecipe>()->Copy();
 									REQUIRE(program.options);
 									REQUIRE(program.options->seed.IsValid() == seeded);
 									const auto fraction = entry.percentage ? double(size) / 100.0
@@ -3719,8 +3717,7 @@ TEST_CASE("Native SAMPLE candidates freeze all methods and execute the actual se
 									REQUIRE(node->cost.global_rows == Approx(expected_global));
 									REQUIRE(node->cost.local_rows == Approx(expected_local));
 									if (entry.method == "system" && !entry.percentage) {
-										auto card =
-										    provider.GetRecipe(node->children[0]->implementation).estimated_cardinality;
+										auto card = provider.GetParameters(*node->children[0]).estimated_cardinality;
 										REQUIRE(program.options->sample_rate ==
 										        (card ? double(size) / double(card) : 1.0));
 									}
@@ -3922,11 +3919,11 @@ TEST_CASE("Native SAMPLE selected source modes execute fixed roots at zero and n
 				while (!pending.empty()) {
 					auto node = pending.back();
 					pending.pop_back();
-					auto &recipe = provider.GetRecipe(node->implementation);
-					if (recipe.sample_program) {
+					auto &recipe = provider.GetParameters(*node);
+					if (recipe.GetProgram<NativeSampleRecipe>()) {
 						samples++;
-						REQUIRE(recipe.sample_program);
-						REQUIRE(recipe.sample_program->Copy().limit_mode == entry.mode);
+						REQUIRE(recipe.GetProgram<NativeSampleRecipe>());
+						REQUIRE(recipe.GetProgram<NativeSampleRecipe>()->Copy().limit_mode == entry.mode);
 						if (entry.require_single) {
 							REQUIRE(node->properties.single_source);
 							REQUIRE_FALSE(node->children[0]->properties.single_source);
@@ -4127,12 +4124,13 @@ TEST_CASE("Native SYSTEM scan recipes preserve fixed execution and sampling poli
 									while (!sample_pending.empty()) {
 										auto node = sample_pending.back();
 										sample_pending.pop_back();
-										auto &recipe = provider.GetRecipe(node->implementation);
-										if (recipe.sample_program) {
+										auto &recipe = provider.GetParameters(*node);
+										if (recipe.GetProgram<NativeSampleRecipe>()) {
 											sample_recipes++;
 											REQUIRE(node->children.size() == 1);
-											selected_input_rows = recipe.sample_program->Copy().input_cardinality;
-											auto program = recipe.sample_program->Copy();
+											selected_input_rows =
+											    recipe.GetProgram<NativeSampleRecipe>()->Copy().input_cardinality;
+											auto program = recipe.GetProgram<NativeSampleRecipe>()->Copy();
 											REQUIRE(program.scan_pushdown == (!disabled && !filtered));
 											if (!percentage) {
 												REQUIRE(program.options->sample_rate ==
@@ -4299,8 +4297,7 @@ TEST_CASE("Native sample scan input requests retain only eligible leaves and dis
 		auto chosen = engine.Optimize(scan, leaf);
 		REQUIRE(chosen.best);
 		REQUIRE(chosen.best->properties.sample_scan_input);
-		REQUIRE(provider.GetRecipe(chosen.best->implementation).implementation ==
-		        NativePhysicalImplementation::TABLE_SCAN);
+		REQUIRE(provider.GetParameters(*chosen.best).implementation == NativePhysicalImplementation::TABLE_SCAN);
 		RequiredProperties projected;
 		projected.columns = provider.GetOutputColumns(root, budget);
 		auto ordinary = engine.Optimize(root, projected);
@@ -4351,11 +4348,11 @@ TEST_CASE("Native SYSTEM row sampling does not reinterpret cost selectivity as i
 			while (!pending.empty()) {
 				auto node = pending.back();
 				pending.pop_back();
-				auto &recipe = provider.GetRecipe(node->implementation);
-				if (recipe.sample_program) {
+				auto &recipe = provider.GetParameters(*node);
+				if (recipe.GetProgram<NativeSampleRecipe>()) {
 					samples++;
-					REQUIRE(provider.GetRecipe(node->children[0]->implementation).estimated_cardinality < 10000);
-					REQUIRE(recipe.sample_program->Copy().options->sample_rate == 0.02);
+					REQUIRE(provider.GetParameters(*node->children[0]).estimated_cardinality < 10000);
+					REQUIRE(recipe.GetProgram<NativeSampleRecipe>()->Copy().options->sample_rate == 0.02);
 					const auto expected_global = node->children[0]->cost.global_rows * 0.02;
 					const auto expected_local = node->children[0]->cost.local_rows * 0.02;
 					REQUIRE(node->cost.global_rows == Approx(expected_global));
@@ -5356,15 +5353,15 @@ TEST_CASE("SYSTEM row sampling can stream the same batch capable input under a s
 				while (!pending.empty()) {
 					auto node = pending.back();
 					pending.pop_back();
-					auto &recipe = provider.GetRecipe(node->implementation);
-					if (recipe.sample_program) {
+					auto &recipe = provider.GetParameters(*node);
+					if (recipe.GetProgram<NativeSampleRecipe>()) {
 						samples++;
-						auto program = recipe.sample_program->Copy();
+						auto program = recipe.GetProgram<NativeSampleRecipe>()->Copy();
 						REQUIRE(program.limit_mode == NativeSampleLimitMode::STREAMING_ORDERED);
 						REQUIRE(node->children[0]->properties.native_source_batch_index);
 						REQUIRE(*node->children[0]->properties.native_source_batch_index);
 						REQUIRE(node->children[0]->key.environment.resources.max_threads == 1);
-						REQUIRE(provider.GetRecipe(node->children[0]->implementation).implementation ==
+						REQUIRE(provider.GetParameters(*node->children[0]).implementation ==
 						        NativePhysicalImplementation::TABLE_SCAN);
 						RequiredProperties batch_required;
 						batch_required.columns = provider.GetOutputColumns(node->key.group, budget);
@@ -5373,8 +5370,9 @@ TEST_CASE("SYSTEM row sampling can stream the same batch capable input under a s
 						roomy.resources.memory_limit_bytes = 64 * 1024 * 1024;
 						auto batch = engine.Optimize(node->key.group, batch_required, roomy);
 						REQUIRE(batch.best);
-						REQUIRE(provider.GetRecipe(batch.best->implementation).sample_program->Copy().limit_mode ==
-						        NativeSampleLimitMode::BATCH);
+						REQUIRE(
+						    provider.GetParameters(*batch.best).GetProgram<NativeSampleRecipe>()->Copy().limit_mode ==
+						    NativeSampleLimitMode::BATCH);
 						REQUIRE(*batch.best->children[0]->properties.native_source_batch_index);
 					}
 					for (auto &child : node->children) {
@@ -5802,9 +5800,9 @@ TEST_CASE("Fused SYSTEM sampling costs the workers used by the built in scan", "
 							while (!pending.empty()) {
 								auto node = pending.back();
 								pending.pop_back();
-								if (provider.GetRecipe(node->implementation).sample_program) {
+								if (provider.GetParameters(*node).GetProgram<NativeSampleRecipe>()) {
 									samples++;
-									REQUIRE(provider.GetRecipe(node->implementation).implementation ==
+									REQUIRE(provider.GetParameters(*node).implementation ==
 									        NativePhysicalImplementation::SAMPLE_SCAN);
 									cost_threads = node->cost.threads;
 								}
@@ -5973,7 +5971,7 @@ TEST_CASE("Native SAMPLE recipes retain native cardinality without changing samp
 	while (!pending.empty()) {
 		auto plan = pending.back();
 		pending.pop_back();
-		const auto &recipe = provider.GetRecipe(plan->implementation);
+		const auto &recipe = provider.GetParameters(*plan);
 		if (recipe.implementation == NativePhysicalImplementation::SAMPLE ||
 		    recipe.implementation == NativePhysicalImplementation::SAMPLE_SCAN) {
 			const bool outer = shape >= 4 && samples == 0;
@@ -5981,7 +5979,7 @@ TEST_CASE("Native SAMPLE recipes retain native cardinality without changing samp
 			scans += recipe.implementation == NativePhysicalImplementation::SAMPLE_SCAN;
 			REQUIRE(plan->statistics);
 			REQUIRE(plan->baseline_statistics);
-			REQUIRE(recipe.sample_program);
+			REQUIRE(recipe.GetProgram<NativeSampleRecipe>());
 			const double rows = outer ? (shape == 4 ? 1.25 : 1.0) : 2.5;
 			const idx_t plan_rows = outer ? 1 : 2;
 			CHECK(plan->statistics->GetCardinalityForCost().GetDouble() == rows);
@@ -5989,7 +5987,7 @@ TEST_CASE("Native SAMPLE recipes retain native cardinality without changing samp
 			CHECK(plan->input.output.global_rows == rows);
 			CHECK(plan->statistics->GetCardinalityForPlan() == plan_rows);
 			CHECK(recipe.estimated_cardinality == plan_rows);
-			auto program = recipe.sample_program->Copy();
+			auto program = recipe.GetProgram<NativeSampleRecipe>()->Copy();
 			CHECK(program.input_cardinality == (outer ? 2 : 5));
 			if (outer && shape == 5) {
 				CHECK(program.row_limit == 1);
@@ -6332,7 +6330,7 @@ TEST_CASE("Native generic finalizers retain selected statistics across supported
 	if (shape >= 8) {
 		chosen.reset();
 		for (const auto &record : engine.GetOptimizationContext(OptimizationContextId(0)).cost_contexts) {
-			if (record->IsExecutable() && provider.GetRecipe(record->implementation).implementation == kinds[shape]) {
+			if (record->IsExecutable() && provider.GetParameters(*record).implementation == kinds[shape]) {
 				chosen = record;
 			}
 		}
@@ -6344,7 +6342,7 @@ TEST_CASE("Native generic finalizers retain selected statistics across supported
 	while (!pending.empty()) {
 		auto plan = pending.back();
 		pending.pop_back();
-		const auto &recipe = provider.GetRecipe(plan->implementation);
+		const auto &recipe = provider.GetParameters(*plan);
 		const bool projection = recipe.implementation == NativePhysicalImplementation::PROJECTION;
 		const bool expected_projection =
 		    !projection || plan->input.operation == (shape == 5   ? CostOperation::PROJECTION
@@ -6478,7 +6476,7 @@ TEST_CASE("Native unary costs retain fractional selected plan statistics", "[cbo
 	while (!pending.empty()) {
 		auto plan = std::move(pending.back());
 		pending.pop_back();
-		auto &recipe = provider.GetRecipe(plan->implementation);
+		auto &recipe = provider.GetParameters(*plan);
 		if (recipe.implementation == implementation) {
 			checked++;
 			REQUIRE(plan->children.size() == 1);
@@ -6575,7 +6573,7 @@ TEST_CASE("Native UNNEST consumes source list totals through selected statistics
 	while (!pending.empty()) {
 		auto plan = pending.back();
 		pending.pop_back();
-		const auto &recipe = provider.GetRecipe(plan->implementation);
+		const auto &recipe = provider.GetParameters(*plan);
 		if (recipe.implementation == NativePhysicalImplementation::UNNEST) {
 			checked++;
 			REQUIRE(plan->children.size() == 1);
@@ -6696,7 +6694,7 @@ TEST_CASE("Native Window costs and recipes consume the selected statistics pair"
 	while (!pending.empty()) {
 		auto plan = pending.back();
 		pending.pop_back();
-		const auto &recipe = provider.GetRecipe(plan->implementation);
+		const auto &recipe = provider.GetParameters(*plan);
 		if (recipe.implementation == NativePhysicalImplementation::WINDOW) {
 			checked++;
 			REQUIRE(plan->children.size() == 1);
@@ -6739,7 +6737,7 @@ TEST_CASE("Native Window costs and recipes consume the selected statistics pair"
 					CHECK(rows == 2);
 				}
 			}
-			CHECK(provider.GetRecipe(finalized->implementation).estimated_cardinality == 2);
+			CHECK(provider.GetParameters(*finalized).estimated_cardinality == 2);
 			for (idx_t missing = 0; missing < 4; missing++) {
 				owner = *plan;
 				child = make_shared_ptr<CostContext>(*plan->children[0]);
@@ -6843,7 +6841,7 @@ TEST_CASE("Native aggregate costs consume fractional selected inputs", "[cbo][cb
 	while (!pending.empty()) {
 		auto plan = pending.back();
 		pending.pop_back();
-		auto &recipe = provider.GetRecipe(plan->implementation);
+		auto &recipe = provider.GetParameters(*plan);
 		if (recipe.implementation == NativePhysicalImplementation::HASH_AGGREGATE ||
 		    recipe.implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE) {
 			checked++;
@@ -6856,8 +6854,8 @@ TEST_CASE("Native aggregate costs consume fractional selected inputs", "[cbo][cb
 			CHECK(plan->input.output.local_rows == rows);
 			CHECK(plan->input.groups == rows);
 			CHECK(recipe.estimated_cardinality == plan->statistics->GetCardinalityForPlan());
-			REQUIRE(recipe.aggregate_program);
-			CHECK(recipe.aggregate_program->Copy().size() == 1);
+			REQUIRE(recipe.AggregateProgram().expressions);
+			CHECK(recipe.AggregateProgram().expressions->Copy().size() == 1);
 			if (shape) {
 				REQUIRE(plan->input.aggregate_memory_bytes);
 				CHECK(plan->input.group_state_bytes > 0);
@@ -6935,13 +6933,13 @@ TEST_CASE("Native aggregate recipes retain selected column metadata at equal car
 	REQUIRE(selected.best);
 	idx_t checked = 0;
 	for (auto &candidate : candidates.candidates) {
-		auto kind = provider.GetRecipe(candidate.implementation).implementation;
+		auto kind = provider.GetParameters(candidate).implementation;
 		if (kind != NativePhysicalImplementation::HASH_AGGREGATE &&
 		    kind != NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) {
 			continue;
 		}
 		REQUIRE(candidate.finalize);
-		vector<ImplementationId> recipes;
+		vector<shared_ptr<const NativeCandidateParameters>> retained_parameters;
 		for (auto nullable : {false, true}) {
 			auto child = make_shared_ptr<CostContext>(*selected.best->children[0]);
 			auto view = child->statistics->CopyStatistics(budget);
@@ -6962,22 +6960,27 @@ TEST_CASE("Native aggregate recipes retain selected column metadata at equal car
 			    statistics.GetPlanStatisticsSnapshot(expression, group, {child->baseline_statistics});
 			auto finalized = candidate.finalize(owner, budget, true);
 			REQUIRE(finalized);
-			recipes.push_back(finalized->implementation);
-			auto &recipe = provider.GetRecipe(finalized->implementation);
-			REQUIRE(recipe.aggregate_program);
-			auto program = recipe.aggregate_program->Copy();
+			retained_parameters.push_back(finalized->native_parameters);
+			auto &recipe = provider.GetParameters(*finalized);
+			REQUIRE(recipe.AggregateProgram().expressions);
+			auto program = recipe.AggregateProgram().expressions->Copy();
 			REQUIRE(program.size() == 1);
 			auto &aggregate = program[0]->Cast<BoundAggregateExpression>();
 			CHECK(aggregate.Function().GetName() == Identifier(nullable ? "count" : "count_star"));
 			CHECK(aggregate.GetChildren().size() == (nullable ? 1 : 0));
 			if (kind == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) {
-				REQUIRE(recipe.group_statistics.size() == 1);
-				CHECK(NumericStats::Min(*recipe.group_statistics[0]) == Value::INTEGER(nullable ? 32 : 0));
-				CHECK(NumericStats::Max(*recipe.group_statistics[0]) == Value::INTEGER(nullable ? 39 : 7));
+				REQUIRE(recipe.AggregateProgram().group_statistics.size() == 1);
+				CHECK(NumericStats::Min(*recipe.AggregateProgram().group_statistics[0]) ==
+				      Value::INTEGER(nullable ? 32 : 0));
+				CHECK(NumericStats::Max(*recipe.AggregateProgram().group_statistics[0]) ==
+				      Value::INTEGER(nullable ? 39 : 7));
 			}
 		}
-		CHECK(recipes[0] != recipes[1]);
-		auto first = provider.GetRecipe(recipes[0]).aggregate_program->Copy();
+		CHECK(retained_parameters[0]->id != retained_parameters[1]->id);
+		auto first = retained_parameters[0]->AggregateProgram().expressions->Copy();
+		weak_ptr<const NativeCandidateParameters> released = retained_parameters[1];
+		retained_parameters.clear();
+		CHECK(released.expired());
 		CHECK(first[0]->Cast<BoundAggregateExpression>().Function().GetName() == Identifier("count_star"));
 		checked++;
 	}
@@ -7047,7 +7050,7 @@ TEST_CASE("Native set operation costs consume selected fractional inputs", "[cbo
 	while (!pending.empty()) {
 		auto plan = pending.back();
 		pending.pop_back();
-		auto &recipe = provider.GetRecipe(plan->implementation);
+		auto &recipe = provider.GetParameters(*plan);
 		auto type = memo.GetOperatorSnapshot(recipe.expression).GetOperator().type;
 		if (type == LogicalOperatorType::LOGICAL_UNION || type == LogicalOperatorType::LOGICAL_EXCEPT ||
 		    type == LogicalOperatorType::LOGICAL_INTERSECT) {
@@ -7151,8 +7154,7 @@ TEST_CASE("Native perfect aggregate eligibility follows selected child statistic
 	auto result = engine.Optimize(root, required, environment);
 	REQUIRE(result.best);
 	CHECK(result.outcome == (limit ? SearchOutcome::COMPLETED : SearchOutcome::BUDGET_WITH_PLAN));
-	CHECK(provider.GetRecipe(result.best->implementation).implementation ==
-	      NativePhysicalImplementation::PERFECT_HASH_AGGREGATE);
+	CHECK(provider.GetParameters(*result.best).implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE);
 	CHECK_FALSE(result.best->cost.memory_check_deferred);
 	CHECK(result.best->children[0]->statistics->GetCardinalityForCost().GetDouble() == 8);
 	CHECK(result.best->children[0]->baseline_statistics->GetCardinalityForCost().GetDouble() == 10000);
@@ -7170,7 +7172,7 @@ TEST_CASE("Native perfect aggregate eligibility follows selected child statistic
 	idx_t perfect = 0;
 	idx_t valid_perfect = 0;
 	for (auto &candidate : choices) {
-		auto implementation = provider.GetRecipe(candidate.implementation).implementation;
+		auto implementation = provider.GetParameters(candidate).implementation;
 		if (implementation != NativePhysicalImplementation::HASH_AGGREGATE &&
 		    implementation != NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) {
 			continue;
@@ -7405,10 +7407,10 @@ TEST_CASE("Native aggregate unknown statistics retain nullable functions and str
 	CHECK(result.best->cost.memory_is_estimate);
 	CHECK(result.best->input.inputs[0].has_unknown_rows);
 	CHECK_FALSE(result.best->children[0]->statistics->rows.IsValid());
-	const auto &recipe = provider.GetRecipe(result.best->implementation);
+	const auto &recipe = provider.GetParameters(*result.best);
 	CHECK(recipe.implementation == NativePhysicalImplementation::HASH_AGGREGATE);
-	REQUIRE(recipe.aggregate_program);
-	auto program = recipe.aggregate_program->Copy();
+	REQUIRE(recipe.AggregateProgram().expressions);
+	auto program = recipe.AggregateProgram().expressions->Copy();
 	REQUIRE(program.size() == 1);
 	CHECK(program[0]->Cast<BoundAggregateExpression>().GetChildren().size() == 1);
 	auto selected =
@@ -7713,7 +7715,7 @@ private:
 
 	vector<SearchCandidate> Observe(vector<SearchCandidate> candidates) {
 		for (auto &candidate : candidates) {
-			auto kind = GetRecipe(candidate.implementation).implementation;
+			auto kind = GetParameters(candidate).implementation;
 			if (candidate.expression == build && kind == NativePhysicalImplementation::TABLE_SCAN) {
 				auto finalize = candidate.finalize;
 				candidate.finalize = [this, finalize](const CostContext &owner, SearchBudget &budget, bool initial) {
@@ -7896,7 +7898,7 @@ TEST_CASE("CBO table-in-out selected input statistics and pruning use the actual
 			    NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *planner.binder);
 			CHECK(direct->implementation == NativePhysicalImplementation::TABLE_IN_OUT);
 			const auto &program = std::get<shared_ptr<const NativeTableInOutInputPlan>>(direct->program);
-			CHECK(program == provider.GetRecipe(cost->implementation).table_in_out_program);
+			CHECK(program == provider.GetParameters(*cost).GetProgram<NativeTableInOutInputPlan>());
 			REQUIRE(direct->children.size() == 1);
 			CHECK(direct->children[0]->source_cost_context == child.id.index);
 			auto logical =
@@ -8070,7 +8072,7 @@ TEST_CASE("CBO limited distinct prices selected complete input and validates its
 			distinct_nodes++;
 			CHECK(node.source_cost_context == limited->id.index);
 			CHECK(std::get<shared_ptr<const NativeLimitedDistinctPlan>>(node.program) ==
-			      provider.GetRecipe(limited->implementation).limited_distinct_program);
+			      provider.GetParameters(*limited).GetProgram<NativeLimitedDistinctPlan>());
 		}
 		for (const auto &child_node : node.children) {
 			nodes.emplace_back(*child_node);
@@ -8164,7 +8166,7 @@ TEST_CASE("Ungrouped DISTINCT costs include its native deduplication work and st
 			if (limit) {
 				REQUIRE(result.outcome == SearchOutcome::COMPLETED);
 			}
-			CHECK(provider.GetRecipe(result.best->implementation).implementation ==
+			CHECK(provider.GetParameters(*result.best).implementation ==
 			      NativePhysicalImplementation::UNGROUPED_AGGREGATE);
 			CHECK(result.best->input.inputs[0].has_unknown_rows == unknown);
 			if (!unknown) {
@@ -8265,8 +8267,7 @@ TEST_CASE("Grouped DISTINCT costs include its native deduplication work and stat
 			if (limit) {
 				REQUIRE(result.outcome == SearchOutcome::COMPLETED);
 			}
-			CHECK(provider.GetRecipe(result.best->implementation).implementation ==
-			      NativePhysicalImplementation::HASH_AGGREGATE);
+			CHECK(provider.GetParameters(*result.best).implementation == NativePhysicalImplementation::HASH_AGGREGATE);
 			CHECK(result.best->input.inputs[0].has_unknown_rows == unknown);
 			if (!unknown) {
 				CHECK(result.best->input.inputs[0].local_rows == rows);
@@ -8618,7 +8619,7 @@ TEST_CASE("CBO native recipes reject rolled back expressions at equal Memo versi
 		required.columns = provider.GetOutputColumns(group, budget);
 		retained = provider.GetSeedCandidate(group, required, {}, budget);
 		REQUIRE(retained);
-		expression = provider.GetRecipe(retained->implementation).expression;
+		expression = provider.GetParameters(*retained).expression;
 		REQUIRE(expression.index < memo.GetExpressionCount());
 		provider_version = provider.GetVersion();
 		return false;
@@ -8634,6 +8635,6 @@ TEST_CASE("CBO native recipes reject rolled back expressions at equal Memo versi
 	REQUIRE(memo.GetRevision() != observed_revision);
 	REQUIRE(expression.index >= memo.GetExpressionCount());
 	CHECK(provider.GetVersion() != provider_version);
-	CHECK_THROWS_WITH(provider.GetRecipe(retained->implementation), Catch::Contains("Stale"));
+	CHECK_THROWS_WITH(provider.GetParameters(*retained), Catch::Contains("Stale"));
 	con.Rollback();
 }

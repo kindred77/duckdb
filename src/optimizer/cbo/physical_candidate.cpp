@@ -369,17 +369,38 @@ vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator
 		return {};
 	}
 }
+template <class Selection>
+static void BindNativeParameters(Selection &selection, shared_ptr<const NativeCandidateParameters> parameters) {
+	selection.implementation = parameters->id;
+	selection.native_parameters = std::move(parameters);
+}
+
+NativeCandidateProgram AggregateOrSourceProgram(vector<shared_ptr<const BaseStatistics>> group_statistics,
+                                                shared_ptr<const NativeAggregateRecipe> aggregate,
+                                                shared_ptr<const TableScanPlan> scan,
+                                                shared_ptr<const NativeTableInOutInputPlan> table_in_out) {
+	if (aggregate || !group_statistics.empty()) {
+		return NativeAggregateCandidateProgram {std::move(group_statistics), std::move(aggregate)};
+	}
+	if (scan) {
+		return scan;
+	}
+	if (table_in_out) {
+		return table_in_out;
+	}
+	return std::monostate();
+}
 } // namespace
 
 struct NativePhysicalCandidateProvider::State {
 	ClientContext &context;
 	const Memo &memo;
 	NativeStatisticsProvider &statistics;
-	vector<unique_ptr<const NativePhysicalCandidateRecipe>> recipes;
+	idx_t registered_implementations = 0;
 	unordered_map<table_function_get_scan_work_t, shared_ptr<TableFunctionInfo>> scan_work_states;
 	unordered_map<table_function_get_staged_scan_t, shared_ptr<TableFunctionInfo>> staged_scan_states;
 	unordered_map<table_function_get_staged_filter_t, shared_ptr<TableFunctionInfo>> staged_filter_states;
-	unordered_map<hash_t, vector<ImplementationId>> recipe_index;
+	unordered_map<hash_t, vector<shared_ptr<const NativeCandidateParameters>>> reusable_parameters;
 	using MemoVersion = pair<idx_t, idx_t>;
 	mutable MemoVersion observed_memo_version;
 	mutable idx_t provider_version;
@@ -639,25 +660,28 @@ struct NativePhysicalCandidateProvider::State {
 		return NativeImplementations(op, filter_source, memo.GetChildGroups(expression).size());
 	}
 
-	void StoreRecipe(unique_ptr<NativePhysicalCandidateRecipe> recipe, bool alternate = false) {
-		if (recipes.size() >= 100000) {
-			throw InvalidInputException("Native physical recipe limit exceeded");
+	shared_ptr<const NativeCandidateParameters>
+	FreezeCandidateParameters(GroupExpressionId expression, NativePhysicalImplementation implementation,
+	                          const OrderSpec &order, idx_t estimated_cardinality, NativeCandidateProgram program,
+	                          bool alternate) {
+		if (registered_implementations >= 100000) {
+			throw InvalidInputException("Native physical implementation limit exceeded");
 		}
-		recipe->memo_revision = memo.GetRevision();
-		recipe->physical_operator = PhysicalOperatorId(static_cast<idx_t>(recipe->implementation) * 2 + alternate);
-		recipes.push_back(std::move(recipe));
+		const auto version = GetMemoVersion();
+		const auto registration_version = observed_memo_version == version ? provider_version : GetVersion();
+		auto parameters = make_shared_ptr<const NativeCandidateParameters>(NativeCandidateParameters {
+		    ImplementationId(registered_implementations), expression, implementation,
+		    EncodeNativePhysicalOperator(implementation, alternate), order, estimated_cardinality, registration_version,
+		    version.first, version.second, std::move(program)});
+		registered_implementations++;
+		return parameters;
 	}
 
-	ImplementationId Register(GroupExpressionId expression, NativePhysicalImplementation implementation,
-	                          const OrderSpec &order, idx_t estimated_cardinality, NativeCandidateWork &work,
-	                          vector<BoundOrderByNode> enforced_keys = {},
-	                          vector<shared_ptr<const BaseStatistics>> group_statistics = {},
-	                          shared_ptr<const NativeAggregateRecipe> aggregate_program = nullptr,
-	                          shared_ptr<const NativeCTEParameters> cte_parameters = nullptr,
-	                          shared_ptr<const TableScanPlan> scan_program = nullptr,
-	                          shared_ptr<const NativeTableInOutInputPlan> table_in_out_program = nullptr,
-	                          shared_ptr<const NativeLimitedDistinctPlan> limited_distinct_program = nullptr,
-	                          bool alternate = false) {
+	shared_ptr<const NativeCandidateParameters> Register(GroupExpressionId expression,
+	                                                     NativePhysicalImplementation implementation,
+	                                                     const OrderSpec &order, idx_t estimated_cardinality,
+	                                                     NativeCandidateWork &work, NativeCandidateProgram program = {},
+	                                                     bool alternate = false) {
 		auto hash = CombineHash(Hash(expression.index), Hash(memo.GetVersion()));
 		hash = CombineHash(hash, Hash(estimated_cardinality));
 		hash = CombineHash(hash, Hash(static_cast<uint8_t>(implementation)));
@@ -672,45 +696,51 @@ struct NativePhysicalCandidateProvider::State {
 			hash = CombineHash(hash, Hash(key.collation.c_str(), key.collation.size()));
 		}
 		hash = CombineHash(hash, Hash(static_cast<uint8_t>(order.keys.empty() ? PropertyScope::LOCAL : order.scope)));
-		// Selected metadata can differ even at equal cardinality.
-		const bool reusable = !aggregate_program && group_statistics.empty() && !cte_parameters && !scan_program &&
-		                      !table_in_out_program && !limited_distinct_program;
-		auto found = recipe_index.find(hash);
-		if (reusable && found != recipe_index.end()) {
-			for (auto id : found->second) {
+		// Reuse identities for parameter-free operators and normalized sort keys.
+		const bool reusable = std::holds_alternative<std::monostate>(program) ||
+		                      std::holds_alternative<vector<BoundOrderByNode>>(program);
+		auto found = reusable_parameters.find(hash);
+		if (reusable && found != reusable_parameters.end()) {
+			for (const auto &existing : found->second) {
 				work.Step();
-				auto &recipe = *recipes[id.index];
-				if (recipe.expression == expression && recipe.implementation == implementation &&
-				    recipe.physical_operator.index % 2 == idx_t(alternate) &&
-				    recipe.memo_version == memo.GetVersion() && recipe.memo_revision == memo.GetRevision() &&
-				    recipe.enforced_order == order && recipe.estimated_cardinality == estimated_cardinality) {
-					return id;
+				if (existing->expression == expression && existing->implementation == implementation &&
+				    IsAlternateNativePhysicalOperator(existing->physical_operator) == alternate &&
+				    existing->memo_version == memo.GetVersion() && existing->memo_revision == memo.GetRevision() &&
+				    existing->enforced_order == order && existing->estimated_cardinality == estimated_cardinality) {
+					return existing;
 				}
 			}
 		}
 		work.Step();
-		auto id = ImplementationId(recipes.size());
-		StoreRecipe(make_uniq<NativePhysicalCandidateRecipe>(
-		                NativePhysicalCandidateRecipe {expression,
-		                                               implementation,
-		                                               order,
-		                                               memo.GetVersion(),
-		                                               estimated_cardinality,
-		                                               std::move(enforced_keys),
-		                                               std::move(group_statistics),
-		                                               {},
-		                                               std::move(aggregate_program),
-		                                               {},
-		                                               {},
-		                                               std::move(cte_parameters),
-		                                               std::move(scan_program),
-		                                               std::move(table_in_out_program),
-		                                               std::move(limited_distinct_program)}),
-		            alternate);
+		auto parameters = FreezeCandidateParameters(expression, implementation, order, estimated_cardinality,
+		                                            std::move(program), alternate);
 		if (reusable) {
-			recipe_index[hash].push_back(id);
+			reusable_parameters[hash].push_back(parameters);
 		}
-		return id;
+		return parameters;
+	}
+
+	const NativeCandidateParameters &ValidateParameters(const shared_ptr<const NativeCandidateParameters> &parameters,
+	                                                    ImplementationId implementation) const {
+		if (!implementation.IsValid() || !parameters || parameters->id != implementation) {
+			throw InternalException("Missing or mismatched native implementation parameters");
+		}
+		const auto version = GetVersion();
+		statistics.GetVersion();
+		if (parameters->provider_version != version || parameters->memo_version != memo.GetVersion() ||
+		    parameters->memo_revision != memo.GetRevision()) {
+			throw InternalException("Stale native implementation parameters");
+		}
+		return *parameters;
+	}
+
+	const NativeCandidateParameters &Parameters(const CostContext &selected) const {
+		const auto &parameters = ValidateParameters(selected.native_parameters, selected.implementation);
+		if (selected.key.implementations != parameters.provider_version ||
+		    selected.expression != parameters.expression) {
+			throw InternalException("Native selection belongs to different implementation parameters");
+		}
+		return parameters;
 	}
 
 	optional_idx InputSlot(const column_binding_map_t<idx_t> &inputs, const Expression &key,
@@ -1818,8 +1848,7 @@ struct NativePhysicalCandidateProvider::State {
 		SearchCandidate result;
 		result.expression = expression;
 		result.children = {child};
-		result.physical_operator =
-		    PhysicalOperatorId(static_cast<idx_t>(NativePhysicalImplementation::LIMITED_DISTINCT) * 2);
+		result.physical_operator = EncodeNativePhysicalOperator(NativePhysicalImplementation::LIMITED_DISTINCT);
 		RequiredProperties input;
 		input.columns = Columns(memo.ResolveGroup(child), work);
 		result.child_request = [input](idx_t index, const OptimizationContextKey &,
@@ -1836,8 +1865,8 @@ struct NativePhysicalCandidateProvider::State {
 		result.cost.inputs = {CostRelation::FromStatistics(statistics.GetGroupStatistics(child), 0)};
 		result.cost.inputs[0].local_rows = result.cost.inputs[0].global_rows;
 		result.cost.topology = environment.topology;
-		result.implementation = Register(expression, NativePhysicalImplementation::LIMITED_DISTINCT, {}, 0, work, {},
-		                                 {}, nullptr, nullptr, nullptr, nullptr, program);
+		BindNativeParameters(
+		    result, Register(expression, NativePhysicalImplementation::LIMITED_DISTINCT, {}, 0, work, program));
 		result.derive_plan_statistics = true;
 		const auto version = GetMemoVersion();
 		result.finalize = [this, expression, program, properties, version,
@@ -1941,9 +1970,8 @@ struct NativePhysicalCandidateProvider::State {
 			cost.variable_state = !layout.AllConstant();
 			cost.can_spill = false;
 			cost.can_spill_while_scanning = false;
-			result.implementation = Register(expression, NativePhysicalImplementation::LIMITED_DISTINCT, {},
-			                                 result.statistics->current->GetCardinalityForPlan(), work, {}, {}, nullptr,
-			                                 nullptr, nullptr, nullptr, program);
+			BindNativeParameters(result, Register(expression, NativePhysicalImplementation::LIMITED_DISTINCT, {},
+			                                      result.statistics->current->GetCardinalityForPlan(), work, program));
 			return result;
 		};
 		PrepareStatisticsRequests(result, work);
@@ -1979,11 +2007,12 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		SearchCandidate candidate;
 		candidate.derive_plan_statistics = true;
-		candidate.physical_operator = PhysicalOperatorId(static_cast<idx_t>(NativePhysicalImplementation::WINDOW) * 2);
+		candidate.physical_operator = EncodeNativePhysicalOperator(NativePhysicalImplementation::WINDOW);
 		candidate.expression = expression;
 		candidate.children = {child};
-		candidate.implementation = Register(expression, NativePhysicalImplementation::WINDOW, {},
-		                                    statistics.GetExpressionStatistics(expression).GetEstimatedRows(), work);
+		BindNativeParameters(candidate,
+		                     Register(expression, NativePhysicalImplementation::WINDOW, {},
+		                              statistics.GetExpressionStatistics(expression).GetEstimatedRows(), work));
 		candidate.child_request = [request](idx_t index, const OptimizationContextKey &,
 		                                    const vector<shared_ptr<const CostContext>> &) {
 			if (index) {
@@ -2064,16 +2093,9 @@ struct NativePhysicalCandidateProvider::State {
 				result.cost = WindowCost(expression, program, *selected[0], environment, work);
 				auto rows = cost_context.statistics->GetCardinalityForPlan();
 				work.Step();
-				result.implementation = ImplementationId(recipes.size());
-				StoreRecipe(make_uniq<NativePhysicalCandidateRecipe>(
-				    NativePhysicalCandidateRecipe {expression,
-				                                   NativePhysicalImplementation::WINDOW,
-				                                   {},
-				                                   memo.GetVersion(),
-				                                   rows,
-				                                   {},
-				                                   {},
-				                                   make_shared_ptr<const NativeWindowRecipe>(std::move(program))}));
+				BindNativeParameters(result, FreezeCandidateParameters(
+				                                 expression, NativePhysicalImplementation::WINDOW, {}, rows,
+				                                 make_shared_ptr<const NativeWindowRecipe>(std::move(program)), false));
 				return result;
 			} catch (const NativeCandidateBudgetExhausted &) {
 				return nullopt;
@@ -2090,11 +2112,7 @@ struct NativePhysicalCandidateProvider::State {
 		if (depth >= 1000 || ++nodes > 100000) {
 			throw InvalidInputException("Native sample cardinality description exceeds its limit");
 		}
-		auto &recipe = *recipes.at(input.implementation.index);
-		if (input.key.implementations != provider_version || recipe.memo_version != memo.GetVersion() ||
-		    recipe.memo_revision != memo.GetRevision()) {
-			throw InternalException("Stale native sample cardinality selection");
-		}
+		const auto &recipe = Parameters(input);
 		if (input.enforcer) {
 			if (input.children.size() != 1 || !input.children[0] ||
 			    recipe.implementation != NativePhysicalImplementation::ORDER) {
@@ -2153,18 +2171,16 @@ struct NativePhysicalCandidateProvider::State {
 			request.order.scope = required.order.scope;
 		}
 		SearchCandidate candidate;
-		candidate.physical_operator = PhysicalOperatorId(static_cast<idx_t>(implementation) * 2 + ordered_streaming);
+		candidate.physical_operator = EncodeNativePhysicalOperator(implementation, ordered_streaming);
 		candidate.expression = expression;
 		candidate.children = {child};
 		auto estimated = statistics.GetExpressionStatistics(expression).GetEstimatedRows();
 		if (ordered_streaming) {
 			work.Step();
-			candidate.implementation = ImplementationId(recipes.size());
-			StoreRecipe(make_uniq<NativePhysicalCandidateRecipe>(
-			                NativePhysicalCandidateRecipe {expression, implementation, {}, version.first, estimated}),
-			            ordered_streaming);
+			BindNativeParameters(
+			    candidate, FreezeCandidateParameters(expression, implementation, {}, estimated, {}, ordered_streaming));
 		} else {
-			candidate.implementation = Register(expression, implementation, {}, estimated, work);
+			BindNativeParameters(candidate, Register(expression, implementation, {}, estimated, work));
 		}
 		const bool serial_input =
 		    ordered_streaming || (!pushed && options.method == SampleMethod::SYSTEM_SAMPLE && !options.is_percentage);
@@ -2199,9 +2215,8 @@ struct NativePhysicalCandidateProvider::State {
 					throw InternalException("Stale or incomplete SAMPLE candidate");
 				}
 				auto &input = selected[0]->properties;
-				if (pushed &&
-				    (!input.sample_scan_input || recipes.at(selected[0]->implementation.index)->implementation !=
-				                                     NativePhysicalImplementation::TABLE_SCAN)) {
+				if (pushed && (!input.sample_scan_input ||
+				               Parameters(*selected[0]).implementation != NativePhysicalImplementation::TABLE_SCAN)) {
 					throw InternalException("Native sampling scan selection lost its eligible leaf");
 				}
 				if (!input.native_source_order || !input.native_source_batch_index) {
@@ -2329,19 +2344,10 @@ struct NativePhysicalCandidateProvider::State {
 					                                         local_rows * (1 + std::log2(MaxValue(2.0, local_rows))));
 				}
 				work.Step();
-				result.implementation = ImplementationId(recipes.size());
-				StoreRecipe(make_uniq<NativePhysicalCandidateRecipe>(NativePhysicalCandidateRecipe {
-				                expression,
-				                implementation,
-				                {},
-				                version.first,
-				                pair.current->GetCardinalityForPlan(),
-				                {},
-				                {},
-				                {},
-				                {},
-				                make_shared_ptr<const NativeSampleRecipe>(std::move(program))}),
-				            ordered_streaming);
+				BindNativeParameters(result, FreezeCandidateParameters(
+				                                 expression, implementation, {}, pair.current->GetCardinalityForPlan(),
+				                                 make_shared_ptr<const NativeSampleRecipe>(std::move(program)),
+				                                 ordered_streaming));
 				return result;
 			} catch (const NativeCandidateBudgetExhausted &) {
 				return nullopt;
@@ -2739,7 +2745,7 @@ struct NativePhysicalCandidateProvider::State {
 		work.Step();
 		candidate.derive_plan_statistics = true;
 		const auto version = GetMemoVersion();
-		auto base = candidate.implementation;
+		auto base = candidate.native_parameters;
 		auto cost = candidate.cost;
 		auto derive = candidate.derive;
 		candidate.finalize = [this, version, base, cost, derive, implementation, environment,
@@ -2794,11 +2800,13 @@ struct NativePhysicalCandidateProvider::State {
 					result.cost.operation = CostOperation::PASS_THROUGH;
 					result.cost.extra_cpu_work = 0;
 				}
-				const auto &recipe = *recipes[base.index];
+				const auto &recipe = ValidateParameters(base, base->id);
 				vector<BoundOrderByNode> keys;
-				for (auto &key : recipe.enforced_keys) {
-					work.Step();
-					keys.push_back(key.Copy());
+				if (const auto enforced = std::get_if<vector<BoundOrderByNode>>(&recipe.program)) {
+					for (const auto &key : *enforced) {
+						work.Step();
+						keys.push_back(key.Copy());
+					}
 				}
 				vector<shared_ptr<const BaseStatistics>> group_statistics;
 				shared_ptr<const NativeAggregateRecipe> aggregate_program;
@@ -2848,11 +2856,18 @@ struct NativePhysicalCandidateProvider::State {
 				default:
 					break;
 				}
-				result.implementation = Register(
-				    recipe.expression, implementation, recipe.enforced_order, owner.statistics->GetCardinalityForPlan(),
-				    work, std::move(keys), std::move(group_statistics), std::move(aggregate_program),
-				    std::move(cte_parameters), recipe.scan_program, recipe.table_in_out_program, nullptr,
-				    recipe.physical_operator.index % 2 != 0);
+				auto program = AggregateOrSourceProgram(std::move(group_statistics), std::move(aggregate_program),
+				                                        recipe.GetProgram<TableScanPlan>(),
+				                                        recipe.GetProgram<NativeTableInOutInputPlan>());
+				if (cte_parameters) {
+					program = std::move(cte_parameters);
+				} else if (!keys.empty()) {
+					program = std::move(keys);
+				}
+				BindNativeParameters(result,
+				                     Register(recipe.expression, implementation, recipe.enforced_order,
+				                              owner.statistics->GetCardinalityForPlan(), work, std::move(program),
+				                              IsAlternateNativePhysicalOperator(recipe.physical_operator)));
 				return result;
 			} catch (const NativeCandidateBudgetExhausted &) {
 				return nullopt;
@@ -2933,7 +2948,7 @@ struct NativePhysicalCandidateProvider::State {
 					return nullopt;
 				}
 				const auto &child = *owner.children[0];
-				const auto &recipe = *recipes[child.implementation.index];
+				const auto &recipe = Parameters(child);
 				if (recipe.implementation != NativePhysicalImplementation::TABLE_SCAN ||
 				    child.input.operation != CostOperation::SCAN) {
 					return nullopt;
@@ -3007,9 +3022,9 @@ struct NativePhysicalCandidateProvider::State {
 				result->cost.operation = CostOperation::FILTER_SCAN;
 				result->cost.scan_work = program->work;
 				result->cost.extra_cpu_work = child.input.extra_cpu_work;
-				result->implementation = Register(expression, NativePhysicalImplementation::STAGED_FILTER, {},
-				                                  owner.statistics->GetCardinalityForPlan(), work, {}, {}, nullptr,
-				                                  nullptr, std::move(program));
+				BindNativeParameters(*result,
+				                     Register(expression, NativePhysicalImplementation::STAGED_FILTER, {},
+				                              owner.statistics->GetCardinalityForPlan(), work, std::move(program)));
 				return result;
 			} catch (const NativeCandidateBudgetExhausted &) {
 				return nullopt;
@@ -3095,7 +3110,7 @@ struct NativePhysicalCandidateProvider::State {
 		vector<shared_ptr<const BaseStatistics>> group_statistics;
 		shared_ptr<const NativeAggregateRecipe> aggregate_program;
 		SearchCandidate result;
-		result.physical_operator = PhysicalOperatorId(static_cast<idx_t>(implementation) * 2 + materialize_cte);
+		result.physical_operator = EncodeNativePhysicalOperator(implementation, materialize_cte);
 		result.expression = expression;
 		result.children = children;
 		if (cte) {
@@ -3537,9 +3552,10 @@ struct NativePhysicalCandidateProvider::State {
 		if (version != GetMemoVersion()) {
 			throw InternalException("Memo changed during native physical candidate registration");
 		}
-		result.implementation = Register(expression, implementation, {}, view.GetEstimatedRows(), work, {},
-		                                 std::move(group_statistics), std::move(aggregate_program), nullptr,
-		                                 scan_program, table_in_out_program, nullptr, materialize_cte);
+		auto program = AggregateOrSourceProgram(std::move(group_statistics), std::move(aggregate_program), scan_program,
+		                                        table_in_out_program);
+		BindNativeParameters(result, Register(expression, implementation, {}, view.GetEstimatedRows(), work,
+		                                      std::move(program), materialize_cte));
 		if (implementation == NativePhysicalImplementation::MATERIALIZED_CTE ||
 		    implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN ||
 		    implementation == NativePhysicalImplementation::TABLE_SCAN ||
@@ -3960,7 +3976,7 @@ struct NativePhysicalCandidateProvider::State {
 			return nullopt;
 		}
 		SearchCandidate result;
-		result.physical_operator = PhysicalOperatorId(static_cast<idx_t>(NativePhysicalImplementation::ORDER) * 2);
+		result.physical_operator = EncodeNativePhysicalOperator(NativePhysicalImplementation::ORDER);
 		result.expression = memo.GetRepresentativeExpressionId(group);
 		result.children = {group};
 		result.enforcer = true;
@@ -3989,8 +4005,8 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		PrepareSortCost(enforced_keys, columns, std::move(bindings), {}, work, result.cost);
 		result.cost.topology = environment.topology;
-		result.implementation = Register(result.expression, NativePhysicalImplementation::ORDER, required.order,
-		                                 view.GetEstimatedRows(), work, std::move(enforced_keys));
+		BindNativeParameters(result, Register(result.expression, NativePhysicalImplementation::ORDER, required.order,
+		                                      view.GetEstimatedRows(), work, std::move(enforced_keys)));
 		FinalizePlanCost(result, NativePhysicalImplementation::ORDER, collation_functions, environment, work);
 		PrepareStatisticsRequests(result, work);
 		result.executable = true;
@@ -4029,7 +4045,7 @@ idx_t NativePhysicalCandidateProvider::GetVersion() const {
 }
 OptimizationLevel NativePhysicalCandidateProvider::GetOptimizationLevel(GroupExpressionId expression,
                                                                         PhysicalOperatorId implementation) const {
-	auto kind = static_cast<NativePhysicalImplementation>(implementation.index / 2);
+	auto kind = DecodeNativePhysicalOperator(implementation);
 	if (kind == NativePhysicalImplementation::HASH_JOIN || kind == NativePhysicalImplementation::HASH_AGGREGATE ||
 	    kind == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) {
 		return OptimizationLevel::HIGH;
@@ -4043,18 +4059,24 @@ vector<PropertyColumn> NativePhysicalCandidateProvider::GetOutputColumns(GroupId
 	NativeCandidateWork work {budget, true};
 	return state->Columns(state->memo.ResolveGroup(group), work);
 }
-const NativePhysicalCandidateRecipe &NativePhysicalCandidateProvider::GetRecipe(ImplementationId implementation) const {
-	if (!implementation.IsValid() || implementation.index >= state->recipes.size()) {
-		throw InternalException("Unknown native physical recipe ID");
+const NativeCandidateParameters &
+NativePhysicalCandidateProvider::GetParameters(const SearchCandidate &candidate) const {
+	const auto &parameters = state->ValidateParameters(candidate.native_parameters, candidate.implementation);
+	if (parameters.expression != candidate.expression || parameters.physical_operator != candidate.physical_operator) {
+		throw InternalException("Native candidate belongs to different implementation parameters");
 	}
-	state->GetVersion();
-	state->statistics.GetVersion();
-	auto &recipe = *state->recipes[implementation.index];
-	if (recipe.memo_version != state->memo.GetVersion() || recipe.memo_revision != state->memo.GetRevision()) {
-		throw InternalException("Stale native physical recipe");
-	}
-	return recipe;
+	return parameters;
 }
+
+const NativeCandidateParameters &
+NativePhysicalCandidateProvider::GetParameters(const FinalizedCandidate &candidate) const {
+	return state->ValidateParameters(candidate.native_parameters, candidate.implementation);
+}
+
+const NativeCandidateParameters &NativePhysicalCandidateProvider::GetParameters(const CostContext &selected) const {
+	return state->Parameters(selected);
+}
+
 optional<SearchCandidate> NativePhysicalCandidateProvider::GetSeedCandidate(GroupId group,
                                                                             const RequiredProperties &required,
                                                                             const SearchEnvironment &environment,
@@ -4093,7 +4115,7 @@ vector<SearchCandidate> NativePhysicalCandidateProvider::GetSeedCandidates(Group
 	if (!first) {
 		return result;
 	}
-	const auto first_kind = GetRecipe(first->implementation).implementation;
+	const auto first_kind = GetParameters(*first).implementation;
 	const auto first_expression = state->memo.GetRepresentativeExpressionId(state->memo.ResolveGroup(group));
 	if (state->memo.GetOperatorSnapshot(first_expression).GetOperator().type == LogicalOperatorType::LOGICAL_CTE_REF) {
 		result.push_back(std::move(*first));
@@ -4155,7 +4177,7 @@ ImplementationTemplateBatch NativePhysicalCandidateProvider::GetImplementationTe
 				work.Step();
 				PhysicalExpressionDescriptor physical;
 				physical.origin = expression;
-				physical.implementation = PhysicalOperatorId(static_cast<idx_t>(implementation) * 2 + variant);
+				physical.implementation = EncodeNativePhysicalOperator(implementation, variant);
 				physical.implementation_version = version;
 				physical.optimization_level = GetOptimizationLevel(expression, physical.implementation);
 				result.expressions.push_back({std::move(physical), state->memo.GetChildGroups(expression)});
@@ -4179,7 +4201,7 @@ SearchCandidateBatch NativePhysicalCandidateProvider::PrepareCandidate(GroupExpr
 			throw InternalException("Invalid native implementation template");
 		}
 		auto expression = physical.origin;
-		auto implementation = static_cast<NativePhysicalImplementation>(physical.implementation.index / 2);
+		auto implementation = DecodeNativePhysicalOperator(physical.implementation);
 		auto group = state->memo.ResolveGroup(state->memo.GetExpressionGroup(expression));
 		if (!state->SupportsRequest(group, required, environment, work)) {
 			return result;
@@ -4196,7 +4218,7 @@ SearchCandidateBatch NativePhysicalCandidateProvider::PrepareCandidate(GroupExpr
 				throw InternalException("Foreign native implementation template");
 			}
 			candidate = state->Build(expression, implementation, required, environment, work,
-			                         physical.implementation.index % 2 != 0);
+			                         IsAlternateNativePhysicalOperator(physical.implementation));
 		}
 		if (candidate) {
 			if (candidate->enforcer != physical.enforcer || candidate->physical_operator != physical.implementation ||
@@ -4267,7 +4289,7 @@ NativePhysicalSourceCapabilities NativePhysicalCandidateProvider::GetSourceCapab
 		    !(selected.key.statistics == statistics_version)) {
 			throw InternalException("Stale native source selection");
 		}
-		auto &recipe = GetRecipe(selected.implementation);
+		auto &recipe = GetParameters(selected);
 		const auto expected_children =
 		    selected.enforcer ? idx_t(1) : state->memo.GetChildGroups(recipe.expression).size();
 		if (selected.children.size() != expected_children || selected.expression != recipe.expression) {
@@ -4294,12 +4316,12 @@ NativePhysicalSourceCapabilities NativePhysicalCandidateProvider::GetSourceCapab
 			}
 			return state->CTESourceCapabilities(describe(*cte->producer, depth + 1), cte->execution_policy);
 		}
-		if (recipe.window_program) {
-			auto program = recipe.window_program->Copy();
+		if (auto window = recipe.GetProgram<NativeWindowRecipe>()) {
+			auto program = window->Copy();
 			return DescribeNativeSourceCapabilities(op, recipe.implementation, children, program, work);
 		}
-		if (recipe.sample_program) {
-			auto program = recipe.sample_program->Copy();
+		if (auto sample = recipe.GetProgram<NativeSampleRecipe>()) {
+			auto program = sample->Copy();
 			return DescribeNativeSourceCapabilities(op, recipe.implementation, children, nullptr, work, program);
 		}
 		return DescribeNativeSourceCapabilities(op, recipe.implementation, children);

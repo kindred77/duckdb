@@ -101,7 +101,7 @@ TEST_CASE("CBO full native selection constructs the actual searched join winner"
 		auto result = engine.Optimize(root, required);
 		REQUIRE(result.best);
 		const auto &join = SelectedJoin(memo, *result.best);
-		auto implementation = provider.GetRecipe(join.implementation).implementation;
+		auto implementation = provider.GetParameters(join).implementation;
 		auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget);
 		if (&join != result.best.get()) {
 			REQUIRE(tree->children.size() == 1);
@@ -516,6 +516,15 @@ TEST_CASE("CBO native selection rejects malformed or stale graphs and preserves 
 	pruned.pruned = true;
 	REQUIRE_THROWS_WITH(NativePlanSelection::ExtractPhysicalTree(memo, root, pruned, provider, budget, *binder),
 	                    Catch::Contains("Infeasible native selection"));
+	auto missing_parameters = *best;
+	missing_parameters.native_parameters.reset();
+	REQUIRE_THROWS_WITH(NativePlanSelection::ExtractPhysicalTree(memo, root, missing_parameters, provider, budget),
+	                    Catch::Contains("Missing or mismatched native implementation parameters"));
+	REQUIRE_FALSE(best->children.empty());
+	auto foreign_parameters = *best;
+	foreign_parameters.native_parameters = best->children[0]->native_parameters;
+	REQUIRE_THROWS_WITH(NativePlanSelection::ExtractPhysicalTree(memo, root, foreign_parameters, provider, budget),
+	                    Catch::Contains("Missing or mismatched native implementation parameters"));
 	auto malformed = *best;
 	malformed.children.clear();
 	REQUIRE_THROWS_WITH(NativePlanSelection::ExtractPhysicalTree(memo, root, malformed, provider, budget, *binder),
@@ -862,7 +871,7 @@ TEST_CASE("CBO single source requests search legal joins and reject forged const
 	REQUIRE(single.best);
 	REQUIRE_FALSE(first.best->key == single.best->key);
 	REQUIRE(single.best->properties.single_source);
-	REQUIRE(provider.GetRecipe(SelectedJoin(memo, *single.best).implementation).implementation ==
+	REQUIRE(provider.GetParameters(SelectedJoin(memo, *single.best)).implementation ==
 	        NativePhysicalImplementation::NESTED_LOOP_JOIN);
 	auto selected = NativePlanSelection::ExtractPhysicalTree(memo, root, *single.best, provider, budget, *binder);
 	auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected));
@@ -962,17 +971,17 @@ TEST_CASE("CBO fixed Window selections execute native modes after provider lifet
 			while (!pending.empty()) {
 				auto node = pending.back();
 				pending.pop_back();
-				auto &recipe = provider.GetRecipe(node->implementation);
+				auto &recipe = provider.GetParameters(*node);
 				if (recipe.implementation == NativePhysicalImplementation::WINDOW) {
 					programs++;
-					REQUIRE(recipe.window_program);
-					auto first = recipe.window_program->Copy();
-					auto second = recipe.window_program->Copy();
+					REQUIRE(recipe.GetProgram<NativeWindowRecipe>());
+					auto first = recipe.GetProgram<NativeWindowRecipe>()->Copy();
+					auto second = recipe.GetProgram<NativeWindowRecipe>()->Copy();
 					REQUIRE(first.projection[0].get() != second.projection[0].get());
 					first.projection[0].reset();
 					first.groups.clear();
-					REQUIRE(recipe.window_program->Copy().projection[0]);
-					REQUIRE(recipe.window_program->Copy().groups.size() == second.groups.size());
+					REQUIRE(recipe.GetProgram<NativeWindowRecipe>()->Copy().projection[0]);
+					REQUIRE(recipe.GetProgram<NativeWindowRecipe>()->Copy().groups.size() == second.groups.size());
 				}
 				for (auto &child : node->children) {
 					pending.push_back(child);
@@ -1315,7 +1324,7 @@ TEST_CASE("CBO native first path executes fixed scan filter project join and sor
 				REQUIRE(plan->baseline_statistics->version == plan->key.statistics);
 				REQUIRE(plan->statistics->group == plan->key.group);
 				REQUIRE(plan->baseline_statistics->group == plan->key.group);
-				REQUIRE(provider.GetRecipe(plan->implementation).expression == plan->expression);
+				REQUIRE(provider.GetParameters(*plan).expression == plan->expression);
 				for (auto &child : plan->children) {
 					pending.push_back(child);
 				}
@@ -1720,7 +1729,7 @@ TEST_CASE("CBO CTE physical input contexts distinguish equal populations with di
 	auto already_ordered = engine.Optimize(consumer->key.group, ordered_consumer, {}, SearchStageId(0), inputs);
 	REQUIRE(already_ordered.best);
 	CHECK_FALSE(already_ordered.best->enforcer);
-	CHECK(provider.GetRecipe(already_ordered.best->implementation).implementation ==
+	CHECK(provider.GetParameters(*already_ordered.best).implementation ==
 	      NativePhysicalImplementation::COLUMN_DATA_SCAN);
 	auto missing = inputs;
 	missing.cte_plans.clear();
@@ -1822,8 +1831,7 @@ TEST_CASE("CBO shared CTE consumers keep incompatible property requests independ
 			CHECK(ordered.best->key.inputs.cte_plans[0].producer == producer.best);
 			selected.push_back(ordered.best);
 			auto scan = i ? ordered.best->children[0] : ordered.best;
-			REQUIRE(provider.GetRecipe(scan->implementation).implementation ==
-			        NativePhysicalImplementation::COLUMN_DATA_SCAN);
+			REQUIRE(provider.GetParameters(*scan).implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN);
 			REQUIRE(scan->properties.order.keys.size() == 1);
 			CHECK(scan->properties.order.keys[0].slot == 0);
 			CHECK(scan->properties.order.keys[0].direction == OrderType::ASCENDING);
@@ -2072,8 +2080,7 @@ TEST_CASE("CBO CTE reoptimization maps consumer order and waits for a complete p
 			CHECK(refined->children[1]->context != baseline->children[1]->context);
 			if (!multiple) {
 				std::function<idx_t(const CostContext &)> sorts = [&](const CostContext &plan) {
-					idx_t count =
-					    provider.GetRecipe(plan.implementation).implementation == NativePhysicalImplementation::ORDER;
+					idx_t count = provider.GetParameters(plan).implementation == NativePhysicalImplementation::ORDER;
 					for (auto &child : plan.children) {
 						count += sorts(*child);
 					}
@@ -2306,7 +2313,7 @@ TEST_CASE("CBO fixed CTE graphs preserve all native adaptive fanout modes across
 		SearchEngine engine(memo, statistics, budget, provider);
 		auto result = engine.Optimize(root, required);
 		REQUIRE(result.best);
-		auto parameters = provider.GetRecipe(result.best->implementation).cte_parameters;
+		auto parameters = provider.GetParameters(*result.best).GetProgram<NativeCTEParameters>();
 		REQUIRE(parameters);
 		CHECK(parameters->threads == 2);
 		CHECK(parameters->producer_types == vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER});
@@ -3251,7 +3258,7 @@ TEST_CASE("CBO considers both native CTE execution policies with an ordinary mem
 	CHECK(estimated.GetRequiredPeakMemory() == materialized->cost.GetRequiredPeakMemory());
 	vector<optional_ptr<PhysicalCTE>> fixed_roots;
 	for (const auto &candidate : {adaptive, materialized}) {
-		auto parameters = provider.GetRecipe(candidate->implementation).cte_parameters;
+		auto parameters = provider.GetParameters(*candidate).GetProgram<NativeCTEParameters>();
 		REQUIRE(parameters);
 		CHECK(parameters->execution_policy == candidate->input.cte_policy);
 		auto selected =
@@ -3334,7 +3341,7 @@ TEST_CASE("CBO aggregate work follows shared native argument projections",
 		auto aggregate = result.best;
 		const auto expected =
 		    grouped ? NativePhysicalImplementation::HASH_AGGREGATE : NativePhysicalImplementation::UNGROUPED_AGGREGATE;
-		while (provider.GetRecipe(aggregate->implementation).implementation != expected) {
+		while (provider.GetParameters(*aggregate).implementation != expected) {
 			REQUIRE(aggregate->children.size() == 1);
 			aggregate = aggregate->children[0];
 		}
@@ -3397,15 +3404,15 @@ TEST_CASE("CBO scalar aggregate work distinguishes native state dispatch paths",
 		auto result = engine.Optimize(root, required);
 		REQUIRE(result.best);
 		auto selected_aggregate = result.best;
-		while (provider.GetRecipe(selected_aggregate->implementation).implementation !=
+		while (provider.GetParameters(*selected_aggregate).implementation !=
 		       NativePhysicalImplementation::UNGROUPED_AGGREGATE) {
 			REQUIRE(selected_aggregate->children.size() == 1);
 			selected_aggregate = selected_aggregate->children[0];
 		}
 		REQUIRE(selected_aggregate->input.inputs[0].local_rows == 3);
-		auto &recipe = provider.GetRecipe(selected_aggregate->implementation);
-		REQUIRE(recipe.aggregate_program);
-		auto functions = recipe.aggregate_program->Copy();
+		auto &recipe = provider.GetParameters(*selected_aggregate);
+		REQUIRE(recipe.AggregateProgram().expressions);
+		auto functions = recipe.AggregateProgram().expressions->Copy();
 		REQUIRE(functions[0]->Cast<BoundAggregateExpression>().Function().HasStateClusterUpdateCallback() == clustered);
 		REQUIRE(selected_aggregate->input.aggregate_state_work);
 		auto &state_work = *selected_aggregate->input.aggregate_state_work;
@@ -3456,8 +3463,7 @@ TEST_CASE("CBO grouped aggregate state work follows native grouping sets",
 	auto result = engine.Optimize(root, required);
 	REQUIRE(result.best);
 	auto aggregate = result.best;
-	while (provider.GetRecipe(aggregate->implementation).implementation !=
-	       NativePhysicalImplementation::HASH_AGGREGATE) {
+	while (provider.GetParameters(*aggregate).implementation != NativePhysicalImplementation::HASH_AGGREGATE) {
 		REQUIRE(aggregate->children.size() == 1);
 		aggregate = aggregate->children[0];
 	}
@@ -3519,8 +3525,7 @@ TEST_CASE("CBO hash table memory uses each grouping set's own cardinality",
 		auto result = engine.Optimize(root, required);
 		REQUIRE(result.best);
 		auto aggregate = result.best;
-		while (provider.GetRecipe(aggregate->implementation).implementation !=
-		       NativePhysicalImplementation::HASH_AGGREGATE) {
+		while (provider.GetParameters(*aggregate).implementation != NativePhysicalImplementation::HASH_AGGREGATE) {
 			REQUIRE(aggregate->children.size() == 1);
 			aggregate = aggregate->children[0];
 		}
