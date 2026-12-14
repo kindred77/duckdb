@@ -3365,13 +3365,16 @@ TEST_CASE("CBO fixed ordered CTE reports the blocks retained across source batch
 TEST_CASE("CBO aggregate work follows shared native argument projections",
           "[cbo][cbo_plan_selection][cbo_aggregate_projection_work]") {
 	const auto shape = GENERATE(0, 1, 2);
+	const idx_t rows = GENERATE(idx_t(3), 2 * idx_t(STANDARD_VECTOR_SIZE) + 1);
+	const auto batches = (rows + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE;
 	const bool grouped = shape == 1;
 	const bool inline_filter = shape == 2;
-	CAPTURE(shape);
+	CAPTURE(shape, rows);
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET perfect_ht_threshold=0; CREATE TABLE cs_aggregate_work(k INTEGER); "
-	                          "INSERT INTO cs_aggregate_work VALUES (1), (2), (3)"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET perfect_ht_threshold=0; CREATE TABLE cs_aggregate_work AS "
+	                          "SELECT k::INTEGER k FROM range(1, " +
+	                          to_string(rows + 1) + ") t(k)"));
 	con.BeginTransaction();
 	double expression_work[2];
 	for (auto shared : {false, true}) {
@@ -3383,8 +3386,8 @@ TEST_CASE("CBO aggregate work follows shared native argument projections",
 			             : "SELECT k%2, sum(k) FILTER (WHERE k>1), max(k) FILTER (WHERE k<3) "
 			               "FROM cs_aggregate_work GROUP BY 1";
 		} else if (inline_filter) {
-			sql = shared ? "SELECT sum(k) FILTER (WHERE k>1), max(k) FILTER (WHERE k>1) FROM cs_aggregate_work"
-			             : "SELECT sum(k) FILTER (WHERE k>1), max(k) FILTER (WHERE k<3) FROM cs_aggregate_work";
+			sql = shared ? "SELECT sum(k) FILTER (WHERE k>1), max(k) FILTER (WHERE k>1), sum(1) FROM cs_aggregate_work"
+			             : "SELECT sum(k) FILTER (WHERE k>1), max(k) FILTER (WHERE k<3), sum(1) FROM cs_aggregate_work";
 		} else {
 			sql = shared ? "SELECT sum(k+1), max(k+1) FROM cs_aggregate_work"
 			             : "SELECT sum(k+1), max(k+2) FROM cs_aggregate_work";
@@ -3410,8 +3413,17 @@ TEST_CASE("CBO aggregate work follows shared native argument projections",
 			REQUIRE(aggregate->children.size() == 1);
 			aggregate = aggregate->children[0];
 		}
-		REQUIRE(aggregate->input.inputs[0].local_rows == 3);
+		REQUIRE(aggregate->input.inputs[0].local_rows == rows);
 		expression_work[shared] = aggregate->input.extra_cpu_work;
+		if (grouped) {
+			// A computed grouping key, one or two projected filters, and the hash key visits.
+			CHECK(expression_work[shared] == (shared ? 8 : 12) * rows + batches);
+		} else if (inline_filter) {
+			// Project the column and constant once per batch. Inline comparisons still process rows.
+			CHECK(expression_work[shared] == (shared ? 3 : 6) * rows + 2 * batches);
+		} else {
+			CHECK(expression_work[shared] == (shared ? 3 : 6) * rows);
+		}
 		auto selected =
 		    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
 		auto fixed = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected));
@@ -3425,7 +3437,7 @@ TEST_CASE("CBO aggregate work follows shared native argument projections",
 		REQUIRE(physical->children.size() == 1);
 		auto &projection = physical->children[0].get();
 		REQUIRE(projection.type == PhysicalOperatorType::PROJECTION);
-		const auto projected_columns = inline_filter ? 1 : (grouped ? 2 : 0) + (shared ? 1 : 2);
+		const auto projected_columns = inline_filter ? 2 : (grouped ? 2 : 0) + (shared ? 1 : 2);
 		REQUIRE(projection.GetTypes().size() == idx_t(projected_columns));
 	}
 	CHECK(expression_work[1] < expression_work[0]);
