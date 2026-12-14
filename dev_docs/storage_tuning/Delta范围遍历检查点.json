@@ -420,5 +420,16 @@
   "archive_manifest_sha256": "5caa8a6cb75320b52b825e469522b5bae55fd7d96813474f407869e1d42ff206",
   "source_and_modules_restored_to": "B",
   "same_variant_input_manifests_equal": true,
-  "scope_limit": "Windows MSVC热态单前台/手工Base代表；不等于产品默认容量稳定性/逐路径对齐"
+  "scope_limit": "Windows MSVC热态单前台/手工Base代表；不等于产品默认容量稳定性/逐路径对齐",
+  "integration": {
+    "head": "00d6184caabdcae19e1eea8e6432e856c233b479",
+    "remote_merged": "94a2aa90b3e",
+    "run": "delta_range_walk_merge_green_01",
+    "tests": 36,
+    "seconds": 43,
+    "frozen_unchanged": true,
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\delta_range_walk_merged_20261214a",
+    "manifest_sha256": "dd6c4a3583c03ff2e78a21ca40e29b98d8b94e7aef7322fa12bacd9ab47dbb00",
+    "performance_rerun": false
+  }
 }
