@@ -2752,5 +2752,27 @@
     "five-state current baseline contains all earlier accepted changes; not single-change attribution",
     "manual Base worker, warm single foreground, default Base compression; not default concurrency/cold/over-RAM",
     "no format, checksum algorithm, filtering boundary, ordering, visibility, ownership or resource-default change"
-  ]
+  ],
+  "slice_commit": "b740f3b4486",
+  "integration": {
+    "head": "7a6cb47f27575cc6f695adbaf0d32336e8afb62d",
+    "tests_passed": 22,
+    "tests_skipped": 0,
+    "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\validity_count_merge_green_01",
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\validity_count_merged_modules_20261214a",
+    "manifest": {
+      "duckdb.exe": "dfc16641027904a9ba21b5b13f2d9db36940ad94eab60310726192a46c69a733",
+      "src/duckdb.dll": "6289bee05df6722a2457163f59b62dab0d8fe738ebc8b2539dadd4809f23ab98",
+      "extension/test/test.duckdb_extension": "e8afbca51f00ddb99a4db9ae7f8a2a0046f5557de4db07d832498c642c56ecf0",
+      "extension/rocksdb/rocksdb.duckdb_extension": "086e8f4099d0b337fa8601bc9753ffd38ee1b0ce7ae61d6840826adeefda76ed",
+      "test/extension/yihudb_rocks_tests.duckdb_extension": "258aefb6cd86bf3781899106ba7386a825b177503b46418000a55d9796336fca",
+      "test/extension/yihudb_program_tests.duckdb_extension": "230c399f5c4bafd8252c88da580ef00da6d5c798b4e3f2ad8d2e40ae76c59f9b",
+      "CMakeCache.txt": "a77ba3118228e956f8504594585486573c8d94addf23dba1bae65795a576e189",
+      "head": "7a6cb47f27575cc6f695adbaf0d32336e8afb62d",
+      "run/command.json": "ba052973a3aebd5cd8a5bb4454a462ed1897a1fc1671ae574127f7bf82aa3f8e",
+      "run/inputs.json": "8aeadee58e36fc7f7bc7a16e3ba4cc86b602f1237f730a1919fc5958e8c78ab2",
+      "run/result.json": "7a681a29bfd7205634be3eb2c8c93ed73d8dc51a67baa759066b141048372b53",
+      "run/runner.log": "7ade878f3678938f20ce8803904c18a2fad33c6a96adc3957a60cee4a5c0a65b"
+    }
+  }
 }
