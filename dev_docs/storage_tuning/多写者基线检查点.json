@@ -539,5 +539,259 @@
       "path": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\manifest_read_range_after_20261214a\\work_control.json",
       "sha256": "43573954e650c97dbc38efcd767ab570c51a41eeabcca6f93d847b8af70a9cfd"
     }
+  },
+  "sustained_mutations": {
+    "status": "four_formal_cases_verified_single_run_overall_active",
+    "run": "mutation_cost_oracle_default_01",
+    "parent_head": "9dd9cc5cdfac3d7837cd851eda86f58a99df0ced",
+    "production_change": false,
+    "test_seconds": 350,
+    "build": "mutation_cost_oracle_build_01",
+    "build_failure_preserved": "mutation_cost_build_01",
+    "smoke_before_oracle": "mutation_cost_smoke_01",
+    "append_before_oracle": "mutation_append_control_01",
+    "preliminary_sparse_reader_formal": "mutation_cost_default_01",
+    "smoke_failure": "mutation_cost_oracle_smoke_01",
+    "smoke_failure_reason": "Rocks2 client0 27 REJECTED, client1 27 ACK; original per-writer progress gate preserved",
+    "append_control": "mutation_oracle_append_control_01",
+    "write_records": 3099,
+    "read_records": 3874,
+    "state_records": 250,
+    "prepare_records": 260,
+    "config_records": 68,
+    "sample_count": 573,
+    "working_set_peak_mib": 586.1796875,
+    "private_peak_mib": 593.8203125,
+    "cases": {
+      "rocks_1": {
+        "attempts": 184,
+        "ACK": 178,
+        "REJECTED": 6,
+        "UNKNOWN": 0,
+        "ack_clients": {
+          "0": 178
+        },
+        "ack_p50_ms": 199.2505,
+        "ack_p99_nearest_rank_ms": 333.357,
+        "reads": {
+          "0": {
+            "requests": 219,
+            "p50_ms": 203.365,
+            "p99_nearest_rank_ms": 775.992,
+            "inter_request_gap_minus_think_p50_ms": 1.9245000000000019,
+            "first_rows": 532480,
+            "last_rows": 526848
+          },
+          "1": {
+            "requests": 342,
+            "p50_ms": 107.3665,
+            "p99_nearest_rank_ms": 681.637,
+            "inter_request_gap_minus_think_p50_ms": 2.1510000000000034,
+            "first_rows": 50445,
+            "last_rows": 49377
+          }
+        },
+        "states": [
+          {
+            "case": "rocks_1",
+            "phase": "ready",
+            "elapsed_us": "0",
+            "pending_bytes": "0",
+            "files": "2",
+            "live_bytes": "6892132",
+            "retired_bytes": "0",
+            "host_reserved_bytes": "1367475412",
+            "native_reserved_bytes": "1358954496",
+            "write_attempts": "74"
+          },
+          {
+            "case": "rocks_1",
+            "phase": "stopped",
+            "elapsed_us": "60979150",
+            "pending_bytes": "0",
+            "files": "8",
+            "live_bytes": "6827511",
+            "retired_bytes": "40571789",
+            "host_reserved_bytes": "1367475412",
+            "native_reserved_bytes": "1358954496",
+            "write_attempts": "264"
+          },
+          {
+            "case": "rocks_1",
+            "phase": "drained",
+            "elapsed_us": "61029372",
+            "pending_bytes": "0",
+            "files": "8",
+            "live_bytes": "6827511",
+            "retired_bytes": "40571789",
+            "host_reserved_bytes": "1367475412",
+            "native_reserved_bytes": "1358954496",
+            "write_attempts": "264"
+          }
+        ],
+        "host_reserved_peak": 2300339982
+      },
+      "native_1": {
+        "attempts": 929,
+        "ACK": 929,
+        "REJECTED": 0,
+        "UNKNOWN": 0,
+        "ack_clients": {
+          "0": 929
+        },
+        "ack_p50_ms": 41.316,
+        "ack_p99_nearest_rank_ms": 60.791,
+        "reads": {
+          "0": {
+            "requests": 590,
+            "p50_ms": 48.269999999999996,
+            "p99_nearest_rank_ms": 75.384,
+            "inter_request_gap_minus_think_p50_ms": 1.945999999999998,
+            "first_rows": 532480,
+            "last_rows": 502816
+          },
+          "1": {
+            "requests": 811,
+            "p50_ms": 20.944,
+            "p99_nearest_rank_ms": 38.53,
+            "inter_request_gap_minus_think_p50_ms": 2.1149999999999984,
+            "first_rows": 50445,
+            "last_rows": 44824
+          }
+        }
+      },
+      "native_2": {
+        "attempts": 1639,
+        "ACK": 1639,
+        "REJECTED": 0,
+        "UNKNOWN": 0,
+        "ack_clients": {
+          "0": 820,
+          "1": 819
+        },
+        "ack_p50_ms": 56.744,
+        "ack_p99_nearest_rank_ms": 92.924,
+        "reads": {
+          "0": {
+            "requests": 605,
+            "p50_ms": 46.29,
+            "p99_nearest_rank_ms": 71.903,
+            "inter_request_gap_minus_think_p50_ms": 2.0109999999999992,
+            "first_rows": 532480,
+            "last_rows": 480160
+          },
+          "1": {
+            "requests": 818,
+            "p50_ms": 20.258000000000003,
+            "p99_nearest_rank_ms": 37.692,
+            "inter_request_gap_minus_think_p50_ms": 2.0730000000000004,
+            "first_rows": 50445,
+            "last_rows": 40526
+          }
+        }
+      },
+      "rocks_2": {
+        "attempts": 347,
+        "ACK": 170,
+        "REJECTED": 177,
+        "UNKNOWN": 0,
+        "ack_clients": {
+          "0": 105,
+          "1": 65
+        },
+        "ack_p50_ms": 211.5655,
+        "ack_p99_nearest_rank_ms": 310.064,
+        "reads": {
+          "0": {
+            "requests": 204,
+            "p50_ms": 213.454,
+            "p99_nearest_rank_ms": 714.184,
+            "inter_request_gap_minus_think_p50_ms": 2.0450000000000017,
+            "first_rows": 532480,
+            "last_rows": 527072
+          },
+          "1": {
+            "requests": 285,
+            "p50_ms": 120.498,
+            "p99_nearest_rank_ms": 746.103,
+            "inter_request_gap_minus_think_p50_ms": 2.600999999999999,
+            "first_rows": 50445,
+            "last_rows": 49421
+          }
+        },
+        "states": [
+          {
+            "case": "rocks_2",
+            "phase": "ready",
+            "elapsed_us": "0",
+            "pending_bytes": "0",
+            "files": "2",
+            "live_bytes": "6892132",
+            "retired_bytes": "0",
+            "host_reserved_bytes": "1367475412",
+            "native_reserved_bytes": "1358954496",
+            "write_attempts": "74"
+          },
+          {
+            "case": "rocks_2",
+            "phase": "stopped",
+            "elapsed_us": "60853320",
+            "pending_bytes": "0",
+            "files": "8",
+            "live_bytes": "6831041",
+            "retired_bytes": "40580292",
+            "host_reserved_bytes": "1367475412",
+            "native_reserved_bytes": "1358954496",
+            "write_attempts": "256"
+          },
+          {
+            "case": "rocks_2",
+            "phase": "drained",
+            "elapsed_us": "60893920",
+            "pending_bytes": "0",
+            "files": "8",
+            "live_bytes": "6831041",
+            "retired_bytes": "40580292",
+            "host_reserved_bytes": "1367475412",
+            "native_reserved_bytes": "1358954496",
+            "write_attempts": "256"
+          }
+        ],
+        "host_reserved_peak": 2330081269
+      }
+    },
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\mutation_cost_20261214a",
+    "scope": [
+      "single tablet",
+      "default worker/compression/foreground threads and budgets",
+      "existing Base data, 32 UPDATE plus 32 DELETE in one transaction",
+      "two reader streams include validation projections",
+      "no retry or relaxed conflict fencing",
+      "old snapshot and full ACK oracle and reopen passed",
+      "read state diverges with different ACK rates; no equal-state scan speed ratio",
+      "60 second windows are not long stability or tail SLA",
+      "retired files observed while old snapshot held; eventual GC not verified",
+      "no per-statement CPU or IO attribution yet"
+    ],
+    "latest_integration": {
+      "remote": "6c5757a597d",
+      "head": "b2e3fda7fdeadf3c94c60dcafa15b75126ca977f",
+      "build": "mutation_cost_cse_merge_build_01",
+      "actual_build_steps": 14,
+      "run": "mutation_cost_cse_merge_green_01",
+      "tests": 18,
+      "seconds": 22,
+      "rocks1_smoke": "mutation_cost_merge_rocks1_01",
+      "native1_smoke": "mutation_cost_merge_native1_01",
+      "smoke_seconds_each": 4,
+      "narrow": "mutation_cost_merge_narrow_01",
+      "narrow_seconds": 24,
+      "narrow_records": 33,
+      "source_records": 4,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\mutation_cost_merged_20261214a",
+      "formal_test_source_unchanged": true,
+      "formal_rerun": false,
+      "core_cpp_tests_enabled": false
+    }
   }
 }
