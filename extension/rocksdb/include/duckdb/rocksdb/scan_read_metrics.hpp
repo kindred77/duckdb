@@ -72,6 +72,10 @@ struct ScanReadMetrics {
 	std::uint64_t output_cells_copied {0};
 	// Manifest/coverage is a prepare subset; bind/fetch are Base subsets.
 	std::uint64_t read_manifest_ns {0};
+	// Manifest fetch includes snapshot lookup/locking and the returned value copy.
+	std::uint64_t read_manifest_fetch_ns {0}, read_coverage_ns {0};
+	std::uint64_t base_manifest_entries_copied {0};
+	std::uint64_t base_coverage_pages_examined {0}, base_coverage_entries_examined {0};
 	std::uint64_t read_policy_ns {0};
 	std::uint64_t read_staging_init_ns {0};
 	std::uint64_t read_order_init_ns {0};

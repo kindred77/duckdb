@@ -387,8 +387,13 @@ bool BaseCoversRows(const BaseEntry &entry, idx_t first, idx_t count) {
 
 void CheckBaseCoverage(const StorageRowGroupInfo &group, const StorageTableDefinition &schema,
                        std::span<const uint32_t> columns, idx_t first, idx_t count,
-                       std::span<const BaseEntry> committed, std::span<const BaseEntry> private_bases = {}) {
+                       std::span<const BaseEntry> committed, std::span<const BaseEntry> private_bases = {},
+                       optional_ptr<ScanReadMetrics> metrics = nullptr) {
+	ScanReadTimer coverage_time(metrics, &ScanReadMetrics::read_coverage_ns);
 	for (const auto &page : group.pages) {
+		if (metrics) {
+			++metrics->base_coverage_pages_examined;
+		}
 		if (page.first_row_ordinal >= first + count || uint64_t(page.first_row_ordinal) + page.row_count <= first) {
 			continue;
 		}
@@ -400,6 +405,9 @@ void CheckBaseCoverage(const StorageRowGroupInfo &group, const StorageTableDefin
 		bool present = false;
 		for (const auto entries : {committed, private_bases}) {
 			present = present || std::any_of(entries.begin(), entries.end(), [&](const BaseEntry &entry) {
+				          if (metrics) {
+					          ++metrics->base_coverage_entries_examined;
+				          }
 				          return BaseCoversRows(entry, page.first_row_ordinal, page.row_count) &&
 				                 std::binary_search(entry.columns.begin(), entry.columns.end(), column);
 			          });
@@ -1458,7 +1466,12 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 	const RowGroupCoordinate coordinate {table.table_id, tablet, row_group.row_group_id};
 	const auto committed_bases = [&] {
 		ScanReadTimer manifest_time(scan_metrics, &ScanReadMetrics::read_manifest_ns);
-		return snapshot.Bases(coordinate);
+		ScanReadTimer fetch_time(scan_metrics, &ScanReadMetrics::read_manifest_fetch_ns);
+		auto entries = snapshot.Bases(coordinate);
+		if (scan_metrics) {
+			scan_metrics->base_manifest_entries_copied += entries.size();
+		}
+		return entries;
 	}();
 	std::span<const BaseEntry> private_bases;
 	if (overlay) {
@@ -1469,7 +1482,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 	}
 	if (!cache || cache->bases.empty()) {
 		ScanReadTimer coverage_time(scan_metrics, &ScanReadMetrics::read_manifest_ns);
-		CheckBaseCoverage(row_group, table.definition, ids, first, count, committed_bases, private_bases);
+		CheckBaseCoverage(row_group, table.definition, ids, first, count, committed_bases, private_bases, scan_metrics);
 	}
 	bool has_base_values = false;
 	auto read_bases = [&](const vector<BaseEntry> &entries) {

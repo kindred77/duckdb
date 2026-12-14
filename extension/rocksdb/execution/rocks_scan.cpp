@@ -810,6 +810,11 @@ void AccumulateMetrics(ScanReadMetrics &target, const ScanReadMetrics &source) n
 	target.read_cleanup_ns += source.read_cleanup_ns;
 	target.output_cells_copied += source.output_cells_copied;
 	target.read_manifest_ns += source.read_manifest_ns;
+	target.read_manifest_fetch_ns += source.read_manifest_fetch_ns;
+	target.read_coverage_ns += source.read_coverage_ns;
+	target.base_manifest_entries_copied += source.base_manifest_entries_copied;
+	target.base_coverage_pages_examined += source.base_coverage_pages_examined;
+	target.base_coverage_entries_examined += source.base_coverage_entries_examined;
 	target.read_policy_ns += source.read_policy_ns;
 	target.read_staging_init_ns += source.read_staging_init_ns;
 	target.read_order_init_ns += source.read_order_init_ns;
@@ -899,6 +904,11 @@ OperatorMetrics::CounterSnapshot CursorCounters(const ScanReadMetrics &metrics) 
 	counters["rocks_scan.total.read_cleanup_ns"] = metrics.read_cleanup_ns;
 	counters["rocks_scan.total.output_cells_copied"] = metrics.output_cells_copied;
 	counters["rocks_scan.total.read_manifest_ns"] = metrics.read_manifest_ns;
+	counters["rocks_scan.total.read_manifest_fetch_ns"] = metrics.read_manifest_fetch_ns;
+	counters["rocks_scan.total.read_coverage_ns"] = metrics.read_coverage_ns;
+	counters["rocks_scan.total.base_manifest_entries_copied"] = metrics.base_manifest_entries_copied;
+	counters["rocks_scan.total.base_coverage_pages_examined"] = metrics.base_coverage_pages_examined;
+	counters["rocks_scan.total.base_coverage_entries_examined"] = metrics.base_coverage_entries_examined;
 	counters["rocks_scan.total.read_policy_ns"] = metrics.read_policy_ns;
 	counters["rocks_scan.total.read_staging_init_ns"] = metrics.read_staging_init_ns;
 	counters["rocks_scan.total.read_order_init_ns"] = metrics.read_order_init_ns;

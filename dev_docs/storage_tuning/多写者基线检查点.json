@@ -449,5 +449,22 @@
       "core_cpp_tests_enabled": false,
       "formal_performance_rerun": false
     }
+  },
+  "manifest_breakdown": {
+    "status": "measured_next_reduce_owned_metadata_copies",
+    "build": "manifest_coverage_metrics_build_01",
+    "targeted_run": "manifest_coverage_metrics_green_01",
+    "targeted_tests": 9,
+    "diagnostic_run": "manifest_coverage_metrics_rocks2_01",
+    "profile_samples": 18,
+    "narrow_run": "manifest_coverage_metrics_narrow_01",
+    "narrow_records": 33,
+    "csv_fields": 65,
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\manifest_coverage_metrics_20261214a",
+    "summary_sha256": "aa908e6f1ab5616e837e028aee1dd5fcfb8250ae7d9de1e486d1fc8f98cd6195",
+    "normal_baselines_replaced": false,
+    "production_read_algorithm_changed": false,
+    "metrics_size_increase_bytes": 40,
+    "remaining": "Reduce repeated existing RG/manifest value copies safely; coverage traversal is secondary for this measured scenario"
   }
 }
