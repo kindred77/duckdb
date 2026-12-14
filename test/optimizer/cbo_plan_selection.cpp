@@ -3161,7 +3161,9 @@ TEST_CASE("CBO initial plans can build a CTE with required native batch indexes"
 	SearchEngine engine(memo, statistics, budget, provider);
 	SearchEnvironment environment;
 	environment.resources.require_known_memory = known_memory;
-	environment.resources.memory_limit_bytes = 1024 * 1024;
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	const auto block_bytes = buffers.GetBlockAllocSize();
+	environment.resources.memory_limit_bytes = block_bytes;
 	const auto result = engine.Optimize(root, required, environment);
 	REQUIRE(result.best);
 	CHECK(budget.GetConsumedWork() == 0);
@@ -3173,10 +3175,10 @@ TEST_CASE("CBO initial plans can build a CTE with required native batch indexes"
 	CHECK(*result.best->properties.native_source_batch_index);
 	CHECK_FALSE(result.best->cost.deferred_memory);
 	CHECK_FALSE(result.best->cost.memory_check_deferred);
-	CHECK(result.best->cost.GetRequiredPeakMemory() >= 3 * sizeof(int32_t));
+	CHECK(result.best->cost.GetRequiredPeakMemory() == block_bytes);
 	auto constrained = environment;
 	constrained.resources.require_known_memory = true;
-	constrained.resources.memory_limit_bytes = 3 * sizeof(int32_t) - 1;
+	constrained.resources.memory_limit_bytes = block_bytes - 1;
 	CHECK_FALSE(engine.Optimize(root, required, constrained).best);
 	auto selected =
 	    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
@@ -3196,6 +3198,7 @@ TEST_CASE("CBO initial plans can build a CTE with required native batch indexes"
 	CHECK(fixed.GetExecutionMode() == CTEExecutionMode::MATERIALIZED);
 	REQUIRE(fixed.working_table);
 	CHECK(fixed.working_table->Count() == 3);
+	CHECK(fixed.working_table->AllocationSize() == buffers.GetBlockSize());
 }
 
 TEST_CASE("CBO considers both native CTE execution policies with an ordinary memory request",
@@ -3244,7 +3247,9 @@ TEST_CASE("CBO considers both native CTE execution policies with an ordinary mem
 	REQUIRE(materialized);
 	CHECK(adaptive->physical_expression != materialized->physical_expression);
 	CHECK(adaptive->children[1]->context != materialized->children[1]->context);
-	CHECK(adaptive->cost.deferred_memory);
+	REQUIRE(adaptive->cost.deferred_memory);
+	const auto block_bytes = BufferManager::GetBufferManager(*con.context).GetBlockAllocSize();
+	CHECK(adaptive->cost.deferred_memory->conditional_peak_bytes == block_bytes);
 	CHECK_FALSE(materialized->cost.deferred_memory);
 	REQUIRE(materialized->input.cte_materialization_rows.IsValid());
 	REQUIRE(materialized->input.cte_materialization_rows.GetIndex() == 3);

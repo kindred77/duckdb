@@ -606,7 +606,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			write_bytes = MultiplyCost(input.output.local_rows, input.output.width_bytes);
 		}
 		break;
-	case CostOperation::CTE:
+	case CostOperation::CTE: {
 		read_bytes = 0;
 		if (lower_bound && adaptive_cte) {
 			// Adaptive fanout can avoid materialization and stop an unconsumed producer early.
@@ -620,21 +620,25 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		if (!children.empty()) {
 			child_startup = AddCost(child_startup, children[0].total - children[0].startup);
 		}
+		const auto block = double(input.cte_materialization_block_bytes);
+		const auto estimated_bytes = input.inputs[0].local_rows > 0 ? MaxValue(write_bytes, block) : 0;
 		if (adaptive_cte) {
-			conditional_memory = AddCost(conditional_memory, write_bytes);
+			conditional_memory = AddCost(conditional_memory, estimated_bytes);
 			memory_rows_unknown = input.inputs[0].has_unknown_rows;
 		} else if (input.cte_materialization_rows.IsValid()) {
-			const auto bounded_bytes =
-			    MultiplyCost(double(input.cte_materialization_rows.GetIndex()), input.inputs[0].width_bytes);
-			memory = AddCost(memory, bounded_bytes);
+			const auto rows = input.cte_materialization_rows.GetIndex();
+			if (rows > 0) {
+				memory = AddCost(memory, MaxValue(MultiplyCost(double(rows), input.inputs[0].width_bytes), block));
+			}
 		} else {
 			memory_rows_unknown = true;
 			if (!lower_bound) {
-				memory = AddCost(memory, write_bytes);
+				memory = AddCost(memory, estimated_bytes);
 			}
 		}
 		variable_memory = variable_memory || input.inputs[0].has_variable_width;
 		break;
+	}
 	case CostOperation::MATERIALIZE:
 		cpu = AddCost(cpu, input.inputs[0].local_rows);
 		startup_cpu = cpu;
