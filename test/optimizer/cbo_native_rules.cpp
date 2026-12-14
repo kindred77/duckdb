@@ -3,6 +3,8 @@
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/function/scalar/string_functions.hpp"
+#include "duckdb/function/scalar/string_cost.hpp"
+#include "utf8proc_wrapper.hpp"
 #include "duckdb/function/window/value_functions.hpp"
 #include "duckdb/function/window/window_executor.hpp"
 #include "duckdb/function/window/window_shared_expressions.hpp"
@@ -1711,18 +1713,47 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 	con.Rollback();
 }
 
+TEST_CASE("CBO case conversion width covers every native Unicode mapping", "[cbo][cbo_cse_candidate]") {
+	idx_t max_width[5] = {};
+	for (int32_t cp = 0x80; cp <= 0x10FFFF; cp++) {
+		if (cp >= 0xD800 && cp <= 0xDFFF) {
+			continue;
+		}
+		const auto width = Utf8Proc::CodepointLength(cp);
+		const auto mapped_width = MaxValue(Utf8Proc::CodepointLength(Utf8Proc::CodepointToLower(cp)),
+		                                   Utf8Proc::CodepointLength(Utf8Proc::CodepointToUpper(cp)));
+		max_width[width] = MaxValue(max_width[width], idx_t(mapped_width));
+	}
+	for (const uint32_t width : {2, 3, 4}) {
+		CAPTURE(width);
+		CHECK(max_width[width] <= MaxCaseConvertedStringLength(width, true));
+	}
+	CHECK(MaxCaseConvertedStringLength(1034, false) == 1034);
+	CHECK(MaxCaseConvertedStringLength(1000, true) == 1500);
+	CHECK(MaxCaseConvertedStringLength(NumericLimits<uint32_t>::Maximum(), true) == string_t::MAX_STRING_SIZE);
+}
+
 TEST_CASE("CBO fixed common expression candidates admit and release wide projection buffers",
           "[cbo][cbo_native_rules][cbo_cse_candidate]") {
+	const auto profile = GENERATE(0, 1, 2);
+	const auto unicode = profile != 0;
+	const idx_t repetitions = unicode ? 495 : 256;
+	const string input_prefix = profile == 0 ? "AbCd" : profile == 1 ? "Ⱥ" : "ȿ";
+	const string output_prefix = profile == 0 ? "abcd" : profile == 1 ? "ⱥ" : "Ȿ";
+	const string function = profile == 2 ? "upper" : "lower";
+	CAPTURE(profile);
 	DuckDB db(nullptr);
 	Connection con(db);
 	const idx_t input_rows = 2 * STANDARD_VECTOR_SIZE + 1;
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET memory_limit='64MB'; SET temp_directory=''; "
-	                          "CREATE TABLE cse_memory AS SELECT i AS id, repeat('AbCd',256) || "
+	                          "CREATE TABLE cse_memory AS SELECT i AS id, repeat('" +
+	                          input_prefix + "'," + to_string(repetitions) +
+	                          ") || "
 	                          "lpad(i::VARCHAR,10,'0') AS s FROM range(" +
 	                          to_string(input_rows) + ") r(i)"));
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	parser.ParseQuery("SELECT lower(s) AS x, lower(s) AS y, id FROM cse_memory");
+	parser.ParseQuery("SELECT " + function + "(s) AS x, " + function + "(s) AS y, id FROM cse_memory");
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	Memo memo;
@@ -1771,9 +1802,10 @@ TEST_CASE("CBO fixed common expression candidates admit and release wide project
 	const auto original_limit = buffers.GetMaxMemory();
 	const auto baseline = buffers.GetUsedMemory();
 	string prefix;
-	for (idx_t i = 0; i < 256; i++) {
-		prefix += "abcd";
+	for (idx_t i = 0; i < repetitions; i++) {
+		prefix += output_prefix;
 	}
+	CHECK(prefix.size() + 10 == (unicode ? 1495 : 1034));
 	const auto execute = [&](PreparedStatementData &data, idx_t expected_buffers) {
 		AggregateCandidateCollector collector(data, 2);
 		AggregateCandidateExecutor executor(*con.context);

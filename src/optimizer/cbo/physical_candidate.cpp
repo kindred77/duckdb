@@ -1178,12 +1178,13 @@ struct NativePhysicalCandidateProvider::State {
 			work.Step();
 			const auto &stats = input.GetColumn(slot).statistics;
 			if (!stats || stats->GetStatsType() != StatisticsType::STRING_STATS ||
-			    !StringStats::HasMaxStringLength(*stats) || StringStats::CanContainUnicode(*stats)) {
+			    !StringStats::HasMaxStringLength(*stats)) {
 				continue;
 			}
-			batch_bytes = NativeCandidateAdd(
-			    batch_bytes, double(sizeof(string_t) * STANDARD_VECTOR_SIZE) +
-			                     EstimateStringArenaBytes(batch_rows, StringStats::MaxStringLength(*stats)));
+			const auto output_width = MaxCaseConvertedStringLength(StringStats::MaxStringLength(*stats),
+			                                                       StringStats::CanContainUnicode(*stats));
+			batch_bytes = NativeCandidateAdd(batch_bytes, double(sizeof(string_t) * STANDARD_VECTOR_SIZE) +
+			                                                  EstimateStringArenaBytes(batch_rows, output_width));
 		}
 		if (batch_bytes) {
 			const auto workers = MinValue(
@@ -3740,7 +3741,7 @@ struct NativePhysicalCandidateProvider::State {
 					const auto input = GetStringScanInput(*expression);
 					if (input &&
 					    expression->Cast<BoundFunctionExpression>().Function().GetProperties().GetBooleanProperty(
-					        ASCII_STRING_MATERIALIZATION_PROPERTY)) {
+					        CASE_CONVERSION_MATERIALIZATION_PROPERTY)) {
 						projection_strings.materializations.push_back(
 						    to_input_slots.GetTarget(input_slots.at(input->Binding())));
 					}
