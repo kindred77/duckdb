@@ -864,7 +864,8 @@ TEST_CASE("Delta subrange traversal preserves value offsets and repeated selecte
 	SnapshotCore snapshot(core);
 	const auto table = snapshot.Table(table_id);
 	const auto group = snapshot.RowGroup(table_id, 1, 1);
-	auto check = [&](idx_t first, idx_t count, std::optional<std::span<const uint32_t>> selection = std::nullopt) {
+	auto check = [&](idx_t first, idx_t count, std::optional<std::span<const uint32_t>> selection = std::nullopt,
+	                 bool bound_search = false) {
 		StorageReadBatch output;
 		Reservation metadata(manager, 4ULL << 20);
 		ScanReadMetrics metrics;
@@ -886,6 +887,9 @@ TEST_CASE("Delta subrange traversal preserves value offsets and repeated selecte
 			expected += updated(row);
 		}
 		REQUIRE(metrics.delta_position_ordinals_examined == expected);
+		if (bound_search) {
+			REQUIRE(metrics.delta_selection_comparisons <= 2 * selection->size() + 4);
+		}
 	};
 	check(3, 2);
 	check(5, 1);
@@ -893,4 +897,16 @@ TEST_CASE("Delta subrange traversal preserves value offsets and repeated selecte
 	const std::array<uint32_t, 4> selection {8, 7, 8, 9};
 	check(7, 3, selection);
 	check(11, 1);
+	const std::array<uint32_t, 12> all {11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0};
+	check(0, 12, all, true);
+	const std::array<uint32_t, 1> single {11};
+	check(0, 12, single);
+	const std::array<uint32_t, 5> gaps {11, 0, 11, 4, 6};
+	check(0, 12, gaps);
+	const std::array<uint32_t, 0> empty {};
+	check(0, 12, empty);
+	for (uint32_t first = 0; first < 12; ++first) {
+		const std::array<uint32_t, 4> edges {11, first, first, 11};
+		check(first, 12 - first, edges);
+	}
 }

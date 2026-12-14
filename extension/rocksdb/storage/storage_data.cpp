@@ -1663,6 +1663,30 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 					    } else {
 						    const auto &ordinals = record.Positions();
 						    auto position = ordinals.begin();
+						    auto next_selected = selected_order.begin();
+						    auto selection_less = [&](const std::pair<uint32_t, idx_t> &probe, uint32_t value) {
+							    if (scan_metrics) {
+								    ++scan_metrics->delta_selection_comparisons;
+							    }
+							    return probe.first < value;
+						    };
+						    auto find_selected = [&](uint32_t value) {
+							    auto begin = next_selected;
+							    const auto end = selected_order.end();
+							    if (begin == end || !selection_less(*begin, value)) {
+								    return begin;
+							    }
+							    idx_t step = 1;
+							    for (;;) {
+								    const auto remaining = idx_t(end - begin);
+								    const auto probe = begin + MinValue(step, remaining);
+								    if (probe == end || !selection_less(*probe, value)) {
+									    return std::lower_bound(begin + 1, probe, value, selection_less);
+								    }
+								    begin = probe;
+								    step = MinValue<idx_t>(step * 2, idx_t(end - begin));
+							    }
+						    };
 						    if (count && position.move_equalorlarger(uint32_t(first))) {
 							    idx_t index = ordinals.rank(*position) - 1;
 							    const auto end = ordinals.rank(uint32_t(first + count - 1));
@@ -1672,12 +1696,12 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 									    ++scan_metrics->delta_position_ordinals_examined;
 								    }
 								    if (selection) {
-									    auto found = std::lower_bound(selected_order.begin(), selected_order.end(),
-									                                  std::pair<uint32_t, idx_t> {ordinal, 0});
+									    auto found = find_selected(ordinal);
 									    for (; found != selected_order.end() && found->first == ordinal; ++found) {
 										    positions.push_back({index, found->second});
 										    orders[found->second] = Order {UINT64_MAX - 1, 0, 0};
 									    }
+									    next_selected = found;
 								    } else {
 									    const auto slot = ordinal - first;
 									    positions.push_back({index, slot});

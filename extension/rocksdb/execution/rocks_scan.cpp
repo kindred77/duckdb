@@ -828,6 +828,7 @@ void AccumulateMetrics(ScanReadMetrics &target, const ScanReadMetrics &source) n
 	target.delta_scatter_ns += source.delta_scatter_ns;
 	target.delta_position_ordinals_examined += source.delta_position_ordinals_examined;
 	target.delta_position_selects += source.delta_position_selects;
+	target.delta_selection_comparisons += source.delta_selection_comparisons;
 	target.base_page_cells_copied += source.base_page_cells_copied;
 	target.base_page_cells_reused += source.base_page_cells_reused;
 	target.base_page_cells_decoded_direct += source.base_page_cells_decoded_direct;
@@ -916,6 +917,7 @@ OperatorMetrics::CounterSnapshot CursorCounters(const ScanReadMetrics &metrics) 
 	counters["rocks_scan.total.delta_scatter_ns"] = metrics.delta_scatter_ns;
 	counters["rocks_scan.total.delta_position_ordinals_examined"] = metrics.delta_position_ordinals_examined;
 	counters["rocks_scan.total.delta_position_selects"] = metrics.delta_position_selects;
+	counters["rocks_scan.total.delta_selection_comparisons"] = metrics.delta_selection_comparisons;
 	counters["rocks_scan.total.base_page_cells_copied"] = metrics.base_page_cells_copied;
 	counters["rocks_scan.total.base_page_cells_reused"] = metrics.base_page_cells_reused;
 	counters["rocks_scan.total.base_page_cells_decoded_direct"] = metrics.base_page_cells_decoded_direct;
