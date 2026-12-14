@@ -43,7 +43,7 @@ rg -n 'ImplementationId|physical_expression|\.finalize|GetSourceCapabilities' sr
 
 **主要文件**为 `src/optimizer/cbo/native_plan_selection.cpp` 及对应头、`test/optimizer/cbo_plan_selection.cpp`。必要时为 builder 可见的轻量节点定义独立头，避免包含环。
 
-R1–R3 保持现有 NativeSelectedPlan 给旧入口使用，新入口以独立根节点所有权和诊断返回。R4 将新结果定名为 NativeSelectedPlan 并删除旧结构。禁止给同一结果同时填充 logical、recipes 和物理根。公共节点定义只依赖轻量原生参数，builder 头可前置声明结果类型，含不完整类型的拥有者在完整定义可见处析构。不要让 search_engine.hpp 包含 builder 或让 builder 反向包含 provider。
+R1–R3 保持现有 NativeSelectedPlan 给旧入口使用，新入口以独立根节点所有权和诊断返回。R4 保留持有物理根和诊断的 NativePhysicalSelection 并删除旧 NativeSelectedPlan。禁止给同一结果同时填充 logical、recipes 和物理根。公共节点定义只依赖轻量原生参数，builder 头可前置声明结果类型，含不完整类型的拥有者在完整定义可见处析构。不要让 search_engine.hpp 包含 builder 或让 builder 反向包含 provider。
 
 1. 复用 NativePlanSelection 手续和 CheckPlan 校验，新增仅测试进入的物理抽取入口。暂用受检的 provider.GetRecipe 读取**最终**参数。局部记录仅在抽取栈内引用搜索对象。禁止先执行旧 Extract 再 zip logical 与 recipes 拼树。
 2. 先通 DummyScan / Get → Filter → Projection，随后加入两个孩子的固定 Join、同组 ORDER、共享 child 两次出现。给出最小树的结构和反例。示意流程如下，伪代码中的 Own 只取需要的值和经审计可共享的不可变数据。
@@ -84,7 +84,7 @@ Extract(raw_group, selected, scope):
 
 ## R3　物理节点驱动的直接构造
 
-**主要文件**为 `src/execution/physical_plan/native_physical_plan_builder.cpp`、`src/execution/physical_plan_generator.cpp`、对应头和 `src/execution/physical_plan/plan_*.cpp`。沿用 NativePhysicalPlanBuilder 作为原生构造边界。建议新增一次性消费重载 `Plan(context, NativeSelectedPlan, dependencies)`，先供测试。此阶段不要直接替换产品入口。
+**主要文件**为 `src/execution/physical_plan/native_physical_plan_builder.cpp`、`src/execution/physical_plan_generator.cpp`、对应头和 `src/execution/physical_plan/plan_*.cpp`。沿用 NativePhysicalPlanBuilder 作为原生构造边界。新增一次性消费物理根的 `Plan(context, root, dependencies)`，先供测试。此阶段不要直接替换产品入口。
 
 ### R3.1　完整预检与生命周期
 
