@@ -1,6 +1,6 @@
 # A5.6 重复与等价表达式、公共子计划共享实施方案
 
-2026-12-14 提案已纳入 A5 Task 8，E1–E8 均待实施。优先级只看[主清单](gporca_alignment.md#当前剩余事项的统一执行顺序)，与[Task 8](gporca_alignment_a5_a6_plan.md#task-8--a5根因修复全族规则入口迁移与退出)共用进度。实施按 `superpowers:executing-plans` 在当前分支逐项执行，每项单独验证、提交、推送。
+2026-12-14 提案已纳入 A5 Task 8，E1 实施中，E2–E8 待实施。优先级只看[主清单](gporca_alignment.md#当前剩余事项的统一执行顺序)，与[Task 8](gporca_alignment_a5_a6_plan.md#task-8--a5根因修复全族规则入口迁移与退出)共用进度。实施按 `superpowers:executing-plans` 在当前分支逐项执行，每项单独验证、提交、推送。
 
 **目标**　在一个绑定语句内，减少可证明多余的向量计算、扫描和聚合。A5 拥有识别、候选、定价、固定构造、执行、测量和旧代码退出。A6 消费这些证据做全局验收。默认切换、跨语句结果缓存、任意代数恒等证明和新建分布式执行器不在这里实施。
 
@@ -50,7 +50,11 @@ SELECT a, sum(b) FROM t GROUP BY a;
 
 ### E1　标量身份和求值安全
 
-- [ ] 在 `test/optimizer/cbo_memo.cpp`、`cbo_rules.cpp` 验证同域绑定副本相等，换槽、同名异表、不同 bind data、collation、参数作用域、相关深度及哈希碰撞均不能误合并。对 `random()`、`nextval`、不被求值的错误分支、TRY、CASE、AND/OR、lambda、聚合 FILTER 分别验证求值次数或错误行为。
+原生 CSE 已补齐 `COALESCE` 的短路边界。重复的后续参数只从仍需计算的行读取。旧版在本应返回 7 的行上提前转换了 `'bad'`，导致 SQL 报错。回归对照保留两组结果 `(7,7)`、`(12,13)`，并确认首个参数必须求值时仍传播转换错误。CBO 开关两侧的独立 SQL 对照结果一致。原生 CSE、探索闭包和晚到绑定共 22 项定向通过，零失败和跳过。E1 的身份、只读分析和预算验收继续开放。
+
+原生 CSE 的身份匹配在原有表达式哈希和相等判断基础上校验各节点的完整类型。一般类型相等会忽略排序规则，旧版因此为带 `NOCASE` 与 `NFC` 的表达式分配同一计算槽。这也发生在外层返回类型相同、只有子树排序规则不同时。新用例验证这两类保留各自计算，同排序规则的对应查询仍共享一个槽。保留的聚合过滤条件也使用同一比较规则。计数遍历现已读取只读算子和标量节点，候选构造前的预算、依赖和坐标合同仍待接入。Linux RelWithDebInfo 重建 8 个目标，执行 CSE、Memo 布局、规则和原生候选相关的 142 项定向测试，零失败和跳过。
+
+- [ ] 在 `test/optimizer/cbo_memo.cpp`、`cbo_rules.cpp` 验证同域绑定副本相等，换槽、同名异表、不同 bind data、collation、参数作用域、相关深度及哈希碰撞均不能误合并。对 `random()`、`nextval`、不被求值的错误分支、TRY、CASE、COALESCE、AND/OR、lambda、聚合 FILTER 分别验证求值次数或错误行为。
 - [ ] 在 `optimizer/cse_optimizer.cpp` 及其头文件提取可复用的单算子分析，消费 `const LogicalOperator &`、输入布局和 checkpoint，返回按原表达式出现位置组织的等价类、依赖、可用域与引用次数。由 `optimizer/cbo/native_operator_view.cpp` 提供绑定与性质。保留原生 visitor，禁止缓存悬空表达式地址。以反例零错误共享、只读分析不改变输入、重复分析结果一致关闭。
 
 ### E2　同算子投影与聚合参数 CSE
