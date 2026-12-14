@@ -1,0 +1,422 @@
+{
+  "status": "four_cases_verified_across_two_formal_runs_overall_active",
+  "parent_head": "b579a9ed6c0",
+  "production_change": false,
+  "runs": [
+    {
+      "run": "multiwriter_smoke_01",
+      "exit_code": 0,
+      "elapsed_seconds": 13.57799409981817,
+      "frozen_unchanged": true,
+      "csv_schema_valid": null,
+      "memory_cap_hit": false,
+      "observation_errors": 0,
+      "sampled_peak_working_set_bytes": 174170112,
+      "observed_os_peak_working_set_bytes": 175161344,
+      "input_manifest_sha256": "aa2c91ed2d7de18d20150f06050495e5064917c101a80c6d7403afcc34d19074"
+    },
+    {
+      "run": "multiwriter_smoke_02",
+      "exit_code": 0,
+      "elapsed_seconds": 14.054229400120676,
+      "frozen_unchanged": true,
+      "csv_schema_valid": true,
+      "memory_cap_hit": false,
+      "observation_errors": 0,
+      "sampled_peak_working_set_bytes": 173170688,
+      "observed_os_peak_working_set_bytes": 176521216,
+      "input_manifest_sha256": "3f6c7a117f487c7d6c7feb94263f6e3c4880c3d9b71ebe78d8a36fa7ad99a5d7"
+    },
+    {
+      "run": "multiwriter_rocks2_smoke_01",
+      "exit_code": 0,
+      "elapsed_seconds": 5.06189369992353,
+      "frozen_unchanged": true,
+      "csv_schema_valid": true,
+      "memory_cap_hit": false,
+      "observation_errors": 0,
+      "sampled_peak_working_set_bytes": 147533824,
+      "observed_os_peak_working_set_bytes": 148934656,
+      "input_manifest_sha256": "d93a5d72457b5415e187e519e73fd7192cf3b8860dcf03ca503d63475b73cb0d"
+    },
+    {
+      "run": "multiwriter_default_01",
+      "exit_code": 1,
+      "elapsed_seconds": 259.193869800074,
+      "frozen_unchanged": true,
+      "csv_schema_valid": true,
+      "memory_cap_hit": false,
+      "observation_errors": 0,
+      "sampled_peak_working_set_bytes": 603295744,
+      "observed_os_peak_working_set_bytes": 603299840,
+      "input_manifest_sha256": "3f6c7a117f487c7d6c7feb94263f6e3c4880c3d9b71ebe78d8a36fa7ad99a5d7"
+    },
+    {
+      "run": "multiwriter_default_rocks2_01",
+      "exit_code": 0,
+      "elapsed_seconds": 116.6502710999921,
+      "frozen_unchanged": true,
+      "csv_schema_valid": true,
+      "memory_cap_hit": false,
+      "observation_errors": 0,
+      "sampled_peak_working_set_bytes": 557096960,
+      "observed_os_peak_working_set_bytes": 557101056,
+      "input_manifest_sha256": "d93a5d72457b5415e187e519e73fd7192cf3b8860dcf03ca503d63475b73cb0d"
+    }
+  ],
+  "cases": [
+    {
+      "run": "multiwriter_default_01",
+      "case": "native_1",
+      "attempts": 1032,
+      "committed": 1032,
+      "rejected": 0,
+      "rejection_percent": 0.0,
+      "accepted_rows": 66048,
+      "final_rows": 598528,
+      "commits_per_target_second": 17.2,
+      "last_write_end_s": 60.01117,
+      "write_success": {
+        "n": 1032,
+        "p50_ms": 35.7685,
+        "p95_ms": 48.09,
+        "p99_ms": 53.558,
+        "max_ms": 78.702
+      },
+      "write_rejection": null,
+      "per_client": [
+        {
+          "client": 0,
+          "counts": {
+            "1": 1032
+          }
+        }
+      ],
+      "reads": [
+        {
+          "stream": 0,
+          "n": 670,
+          "p50_ms": 29.8535,
+          "p95_ms": 40.137,
+          "p99_ms": 43.613,
+          "max_ms": 48.964
+        },
+        {
+          "stream": 1,
+          "n": 767,
+          "p50_ms": 17.714,
+          "p95_ms": 27.248,
+          "p99_ms": 30.577,
+          "max_ms": 41.777
+        }
+      ]
+    },
+    {
+      "run": "multiwriter_default_01",
+      "case": "native_2",
+      "attempts": 1735,
+      "committed": 1735,
+      "rejected": 0,
+      "rejection_percent": 0.0,
+      "accepted_rows": 111040,
+      "final_rows": 643520,
+      "commits_per_target_second": 28.916666666666668,
+      "last_write_end_s": 60.045214,
+      "write_success": {
+        "n": 1735,
+        "p50_ms": 46.273,
+        "p95_ms": 57.635,
+        "p99_ms": 74.16,
+        "max_ms": 136.58
+      },
+      "write_rejection": null,
+      "per_client": [
+        {
+          "client": 0,
+          "counts": {
+            "1": 867
+          }
+        },
+        {
+          "client": 1,
+          "counts": {
+            "1": 868
+          }
+        }
+      ],
+      "reads": [
+        {
+          "stream": 0,
+          "n": 590,
+          "p50_ms": 30.3685,
+          "p95_ms": 40.831,
+          "p99_ms": 46.555,
+          "max_ms": 54.246
+        },
+        {
+          "stream": 1,
+          "n": 659,
+          "p50_ms": 18.693,
+          "p95_ms": 29.423,
+          "p99_ms": 35.095,
+          "max_ms": 43.437
+        }
+      ]
+    },
+    {
+      "run": "multiwriter_default_01",
+      "case": "rocks_1",
+      "attempts": 905,
+      "committed": 904,
+      "rejected": 1,
+      "rejection_percent": 0.11049723756906077,
+      "accepted_rows": 57856,
+      "final_rows": 590336,
+      "commits_per_target_second": 15.066666666666666,
+      "last_write_end_s": 60.027312,
+      "write_success": {
+        "n": 904,
+        "p50_ms": 46.075,
+        "p95_ms": 58.241,
+        "p99_ms": 76.738,
+        "max_ms": 159.669
+      },
+      "write_rejection": {
+        "n": 1,
+        "p50_ms": 186.652,
+        "p95_ms": 186.652,
+        "p99_ms": 186.652,
+        "max_ms": 186.652
+      },
+      "per_client": [
+        {
+          "client": 0,
+          "counts": {
+            "1": 904,
+            "2": 1
+          }
+        }
+      ],
+      "reads": [
+        {
+          "stream": 0,
+          "n": 250,
+          "p50_ms": 184.6215,
+          "p95_ms": 241.846,
+          "p99_ms": 303.056,
+          "max_ms": 347.691
+        },
+        {
+          "stream": 1,
+          "n": 306,
+          "p50_ms": 139.2135,
+          "p95_ms": 192.636,
+          "p99_ms": 215.933,
+          "max_ms": 308.863
+        }
+      ],
+      "background": {
+        "ready_files": 2,
+        "first_publication_observed_s": 32.363437,
+        "peak_pending_bytes": 2283120,
+        "drain_after_stopped_s": 2.47846,
+        "native_reserved_bytes": 1358954496,
+        "max_host_reserved_bytes": 1517442043,
+        "read_intervals": [
+          {
+            "stream": 0,
+            "window": "before_publication",
+            "n": 93,
+            "p50_ms": 151.273
+          },
+          {
+            "stream": 0,
+            "window": "after_publication",
+            "n": 75,
+            "p50_ms": 200.411
+          },
+          {
+            "stream": 1,
+            "window": "before_publication",
+            "n": 107,
+            "p50_ms": 135.926
+          },
+          {
+            "stream": 1,
+            "window": "after_publication",
+            "n": 94,
+            "p50_ms": 143.5725
+          }
+        ]
+      }
+    },
+    {
+      "run": "multiwriter_default_rocks2_01",
+      "case": "rocks_2",
+      "attempts": 1614,
+      "committed": 1247,
+      "rejected": 367,
+      "rejection_percent": 22.738537794299877,
+      "accepted_rows": 79808,
+      "final_rows": 612288,
+      "commits_per_target_second": 20.783333333333335,
+      "last_write_end_s": 60.056597,
+      "write_success": {
+        "n": 1247,
+        "p50_ms": 47.777,
+        "p95_ms": 110.384,
+        "p99_ms": 158.005,
+        "max_ms": 264.019
+      },
+      "write_rejection": {
+        "n": 367,
+        "p50_ms": 36.482,
+        "p95_ms": 51.326,
+        "p99_ms": 109.609,
+        "max_ms": 283.337
+      },
+      "per_client": [
+        {
+          "client": 0,
+          "counts": {
+            "2": 303,
+            "1": 504
+          }
+        },
+        {
+          "client": 1,
+          "counts": {
+            "1": 743,
+            "2": 64
+          }
+        }
+      ],
+      "reads": [
+        {
+          "stream": 0,
+          "n": 223,
+          "p50_ms": 204.17,
+          "p95_ms": 312.131,
+          "p99_ms": 370.401,
+          "max_ms": 388.217
+        },
+        {
+          "stream": 1,
+          "n": 263,
+          "p50_ms": 164.422,
+          "p95_ms": 250.632,
+          "p99_ms": 295.618,
+          "max_ms": 370.36
+        }
+      ],
+      "background": {
+        "ready_files": 2,
+        "first_publication_observed_s": 32.749329,
+        "peak_pending_bytes": 3199324,
+        "drain_after_stopped_s": 3.77452,
+        "native_reserved_bytes": 1358954496,
+        "max_host_reserved_bytes": 1522703595,
+        "read_intervals": [
+          {
+            "stream": 0,
+            "window": "before_publication",
+            "n": 81,
+            "p50_ms": 188.338
+          },
+          {
+            "stream": 0,
+            "window": "after_publication",
+            "n": 67,
+            "p50_ms": 218.42
+          },
+          {
+            "stream": 1,
+            "window": "before_publication",
+            "n": 95,
+            "p50_ms": 149.68
+          },
+          {
+            "stream": 1,
+            "window": "after_publication",
+            "n": 80,
+            "p50_ms": 176.18
+          }
+        ]
+      }
+    }
+  ],
+  "initial_formal_failure": "rocks_2 seed last batch REJECTED; first three cases completed all checks; original run remains FAIL",
+  "resume_scope": "rocks_2 only; 60 seconds, same production/support modules; seed-only known rejection recovery added, not hit in resumed formal run",
+  "independent_csv_checks": [
+    "sequences_contiguous",
+    "single_stream_non_overlapping",
+    "requests_start_before_60_seconds",
+    "insert_only_read_count_and_sum_monotonic",
+    "complete_batch_sizes",
+    "full_read_visible_batch_count_between_completed_ACK_and_started_success_bounds"
+  ],
+  "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\multiwriter_complete_20261214a",
+  "archive_manifest_sha256": "6fa1eb5646f147d6fe6da3a886d8e3b6eeb8af8042cbe2528193001f0e21b3b0",
+  "scope_limits": [
+    "single table and tablet",
+    "INSERT only",
+    "closed-loop clients with 20ms think time",
+    "two validating read streams",
+    "not open-loop capacity or long-run fairness",
+    "no replication/crash/UNKNOWN injection/full PK point validation",
+    "first input list did not freeze CMakeCache; first archived cache and SQL runtime config retained, resume freezes CMake/cache"
+  ],
+  "integration": {
+    "head": "7fcf30c98236749cf180bf960449e61d593c644f",
+    "remote_merged": "4e672006b25",
+    "build": "multiwriter_merge_build_01",
+    "run": "multiwriter_merge_green_01",
+    "tests": 9,
+    "seconds": 15,
+    "skip": 0,
+    "csv_schema_valid": true,
+    "frozen_unchanged": true,
+    "measurement_body_text_sha256": "2b580276a01b98021bffa5c8c699060818b98f80203b970de5b3b584870bea7c",
+    "measurement_body_unchanged": true,
+    "formal_windows_rerun": false,
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\multiwriter_merged_20261214a",
+    "archive_manifest_sha256": "13306664aa2407987480819f2ca067592e1d9aee8a1744b0e079e27454dd2be5"
+  },
+  "latest_integration": {
+    "head": "8523f135559e5733bf52be584226079a4ae16048",
+    "remote_merged": "3c8aa8c5cd3",
+    "build": "multiwriter_r5_build_01",
+    "run": "multiwriter_r5_green_01",
+    "tests": 33,
+    "seconds": 45,
+    "skip": 0,
+    "frozen_unchanged": true,
+    "csv_schema_valid": true,
+    "measurement_body_unchanged": true,
+    "formal_windows_rerun": false,
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\multiwriter_r5_20261214a",
+    "manifest_sha256": "7ffd52c86572e60e66a40646c0563e8e1f76c3522ca066cf9e8332368c033cd3"
+  },
+  "r4_integration": {
+    "head": "b1c8a83a007564def647ce97b2560d6244436a17",
+    "remote_merged": "1a3a653f1d6",
+    "build": "multiwriter_r4_build_01",
+    "run": "multiwriter_r4_green_01",
+    "tests": 33,
+    "seconds": 45,
+    "skip": 0,
+    "frozen_unchanged": true,
+    "csv_schema_valid": true,
+    "measurement_body_unchanged": true,
+    "formal_windows_rerun": false,
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\multiwriter_r4_20261214a",
+    "manifest_sha256": "5a755311b27194d8ffafa3dcfb81b559a07fcd1e16f74da95abe6d8903d50844"
+  },
+  "documentation_sync": {
+    "remote": "93ae99668f0",
+    "head": "7374643caba1df319309a06175ef16428cadb627",
+    "only_documentation": true,
+    "source_modules_config_match_r5_archive": true,
+    "rebuild_or_test_rerun": false
+  }
+}
