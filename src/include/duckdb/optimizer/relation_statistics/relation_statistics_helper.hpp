@@ -97,7 +97,8 @@ public:
 	                         const vector<vector<optional<TableColumnOrigin>>> &child_origins);
 	static optional<RelationStats>
 	ExtractAggregationStats(LogicalAggregate &aggregate, const RelationStats &child_stats, ClientContext &context,
-	                        optional_ptr<vector<CardinalityValue>> grouping_set_rows = nullptr);
+	                        optional_ptr<vector<CardinalityValue>> grouping_set_rows = nullptr,
+	                        const vector<bool> &group_key_nullable = {});
 	//! Reuse the caller snapshot for aggregate input refinements.
 	static optional<RelationStats> ExtractAggregationStats(LogicalAggregate &aggregate,
 	                                                       const RelationStats &child_stats,

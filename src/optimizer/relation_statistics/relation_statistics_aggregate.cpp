@@ -80,7 +80,7 @@ static optional_ptr<const RelationColumnStats> GetSelectedValueStats(const Expre
 //! Bound each grouping set with the propagated key ranges. One unknown key leaves this estimate unchanged.
 template <class GROUP_INDEXES>
 static CardinalityValue CapGroupingEstimate(const LogicalAggregate &aggregate, const GROUP_INDEXES &groups,
-                                            CardinalityValue estimate) {
+                                            CardinalityValue estimate, const vector<bool> &group_key_nullable = {}) {
 	if (aggregate.group_stats.size() != aggregate.groups.size()) {
 		return estimate;
 	}
@@ -94,16 +94,19 @@ static CardinalityValue CapGroupingEstimate(const LogicalAggregate &aggregate, c
 		if (!range.IsValid()) {
 			return estimate;
 		}
-		auto key_bound = CardinalityValue(range.GetIndex()) + CardinalityValue(stats->CanHaveNull() ? 1 : 0);
+		const auto nullable = group_key_nullable.empty() ? stats->CanHaveNull() : group_key_nullable[group.GetIndex()];
+		auto key_bound = CardinalityValue(range.GetIndex()) + CardinalityValue(nullable ? 1 : 0);
 		bound *= key_bound;
 	}
 	return MinValue(estimate, bound);
 }
 
-static optional<RelationStats>
-ExtractAggregationStatsInternal(LogicalAggregate &aggregate, const RelationStats &child_stats,
-                                RelationStatsExtractor &extractor,
-                                optional_ptr<vector<CardinalityValue>> grouping_set_rows) {
+static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate &aggregate,
+                                                               const RelationStats &child_stats,
+                                                               RelationStatsExtractor &extractor,
+                                                               optional_ptr<vector<CardinalityValue>> grouping_set_rows,
+                                                               const vector<bool> &group_key_nullable) {
+	D_ASSERT(group_key_nullable.empty() || group_key_nullable.size() == aggregate.groups.size());
 	RelationColumnStatsLookup child_columns(child_stats);
 	RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, extractor.GetContext(),
 	                              &extractor.GetCTEScope());
@@ -153,7 +156,7 @@ ExtractAggregationStatsInternal(LogicalAggregate &aggregate, const RelationStats
 				    aggregate.children.size() == 1 && properties.IsDistinctOn(*aggregate.children[0], set_keys)
 				        ? child_stats.cardinality
 				        : RelationStatisticsHelper::EstimateDistinctCardinality(set_counts, child_stats.cardinality);
-				rows = CapGroupingEstimate(aggregate, grouping_set, estimate);
+				rows = CapGroupingEstimate(aggregate, grouping_set, estimate, group_key_nullable);
 			}
 			grouping_sets_cardinality += rows;
 			if (grouping_set_rows) {
@@ -363,18 +366,17 @@ ExtractAggregationStatsInternal(LogicalAggregate &aggregate, const RelationStats
 	return result;
 }
 
-optional<RelationStats>
-RelationStatisticsHelper::ExtractAggregationStats(LogicalAggregate &aggregate, const RelationStats &child_stats,
-                                                  ClientContext &context,
-                                                  optional_ptr<vector<CardinalityValue>> grouping_set_rows) {
+optional<RelationStats> RelationStatisticsHelper::ExtractAggregationStats(
+    LogicalAggregate &aggregate, const RelationStats &child_stats, ClientContext &context,
+    optional_ptr<vector<CardinalityValue>> grouping_set_rows, const vector<bool> &group_key_nullable) {
 	RelationStatsExtractor extractor(context);
-	return ExtractAggregationStatsInternal(aggregate, child_stats, extractor, grouping_set_rows);
+	return ExtractAggregationStatsInternal(aggregate, child_stats, extractor, grouping_set_rows, group_key_nullable);
 }
 
 optional<RelationStats> RelationStatisticsHelper::ExtractAggregationStats(LogicalAggregate &aggregate,
                                                                           const RelationStats &child_stats,
                                                                           RelationStatsExtractor &extractor) {
-	return ExtractAggregationStatsInternal(aggregate, child_stats, extractor, nullptr);
+	return ExtractAggregationStatsInternal(aggregate, child_stats, extractor, nullptr, {});
 }
 
 } // namespace duckdb

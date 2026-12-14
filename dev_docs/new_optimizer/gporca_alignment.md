@@ -44,7 +44,7 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 [周期键的采样偏差修复](gporca_alignment_a6_distinct_sample_phases.md)让分层采样位置随追加行变化，降低普通哈希聚合上游组数低估，5 项定向及相邻检查通过。局部状态量、归并扫描和重复状态的 combine 计价仍待校准。
 
-[普通哈希聚合按 grouping set 估算容量](gporca_alignment_a6_hash_grouping_sets_memory.md)复用所选计划对各 set 的冻结组数，避免每张表重复使用全算子的总组数。17 项定向及相邻检查通过。源键真实 NULL 与输出补齐 NULL 的估计口径继续待校准。
+[普通哈希聚合按 grouping set 估算容量](gporca_alignment_a6_hash_grouping_sets_memory.md)复用所选计划对各 set 的冻结组数，避免每张表重复使用全算子的总组数。17 项定向及相邻检查通过。组数估计已接入源键可空性，覆盖实际含 NULL、重复和空集合，17 项定向及相邻检查通过。
 
 [统计来源登记前置修复](gporca_alignment_a6_statistics_registration.md)已分离CTE登记与派生缓存，并保证登记失败后持续拒绝；其余统计生命周期根因与第1–6项继续开放。
 
@@ -152,7 +152,7 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 [普通哈希聚合的状态初始化成本](gporca_alignment_a6_hash_aggregate_initialize.md)按所选输出组估计基本初始化工作。实际执行的 grouping sets 回归覆盖四组状态，已验证启动及总 CPU 计价所用的初始化工作。多 driver、表周转、导入和分区合并仍待校验。
 
-[普通哈希聚合的原生状态工作实测](gporca_alignment_a6_hash_aggregate_runtime_work.md)固定候选验证了串行、并行和强制导出的回调工作，并复现了周期键布局对基数采样的偏差。局部状态、导入和归并的生产计价仍待接入。
+[普通哈希聚合的原生状态工作实测](gporca_alignment_a6_hash_aggregate_runtime_work.md)固定候选验证了串行、并行和强制导出的回调工作，并复现了周期键布局对基数采样的偏差。后续固定候选对照确认了常规 row group 与向量级调度影响重复状态合并。局部状态、导入和归并的生产计价仍待接入。
 
 [所选分组键范围约束基数估计](gporca_alignment_a6_group_key_domain_cap.md)将原生键范围用于各 grouping set 的基数估计。固定聚簇输入从 4631 收紧到真实的 4096 组。提前停止的均匀输入估计及有序偏斜反例已测量，采样低估和偏斜校准继续开放。
 

@@ -48,7 +48,8 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpressionStatistics(
 
 void StatisticsPropagator::PropagateOperatorExpressions(
     LogicalOperator &node, const vector<ColumnBinding> &bindings, const vector<LogicalType> &types,
-    column_binding_map_t<unique_ptr<BaseStatistics>> column_statistics, unique_ptr<NodeStatistics> child_statistics) {
+    column_binding_map_t<unique_ptr<BaseStatistics>> column_statistics, unique_ptr<NodeStatistics> child_statistics,
+    optional_ptr<vector<bool>> group_key_nullable) {
 	if (node.type != LogicalOperatorType::LOGICAL_WINDOW &&
 	    node.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 		throw NotImplementedException("Local function statistics require an aggregate or Window node");
@@ -77,7 +78,7 @@ void StatisticsPropagator::PropagateOperatorExpressions(
 	if (node.type == LogicalOperatorType::LOGICAL_WINDOW) {
 		PropagateWindowExpressions(node.Cast<LogicalWindow>());
 	} else {
-		PropagateAggregateGroups(node.Cast<LogicalAggregate>());
+		PropagateAggregateGroups(node.Cast<LogicalAggregate>(), group_key_nullable);
 		for (auto &expression : node.expressions) {
 			context.InterruptCheck();
 			PropagateExpression(expression);

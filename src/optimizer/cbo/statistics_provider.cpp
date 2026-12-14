@@ -1390,10 +1390,9 @@ static bool BindOuterStatistics(LogicalOperator &node, vector<NativeStatisticsVi
 	return true;
 }
 
-static vector<unique_ptr<BaseStatistics>> DeriveAggregateGroupMetadata(ClientContext &context,
-                                                                       const LogicalAggregate &source,
-                                                                       const NativeStatisticsView &input,
-                                                                       SearchBudget &budget) {
+static vector<unique_ptr<BaseStatistics>>
+DeriveAggregateGroupMetadata(ClientContext &context, const LogicalAggregate &source, const NativeStatisticsView &input,
+                             SearchBudget &budget, vector<bool> &group_key_nullable) {
 	if (source.groups.empty()) {
 		return {};
 	}
@@ -1428,7 +1427,8 @@ static vector<unique_ptr<BaseStatistics>> DeriveAggregateGroupMetadata(ClientCon
 	auto rows =
 	    input.rows.IsValid() ? make_uniq<NodeStatistics>(input.GetEstimatedRows()) : make_uniq<NodeStatistics>();
 	StatisticsPropagator propagator(context, [&]() { budget.RecordMandatoryWork(); });
-	propagator.PropagateOperatorExpressions(*node, bindings, types, std::move(columns), std::move(rows));
+	propagator.PropagateOperatorExpressions(*node, bindings, types, std::move(columns), std::move(rows),
+	                                        source.grouping_sets.size() > 1 ? &group_key_nullable : nullptr);
 	for (idx_t i = 0; i < aggregate.group_stats.size(); i++) {
 		budget.RecordMandatoryWork();
 		auto &metadata = aggregate.group_stats[i];
@@ -1638,11 +1638,13 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		result.source = known_rows ? StatisticsSource::NATIVE_SOURCE : StatisticsSource::UNKNOWN;
 	} else if (shape.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 		auto &aggregate = node->Cast<LogicalAggregate>();
-		aggregate.group_stats = DeriveAggregateGroupMetadata(context, aggregate, children[0], budget);
+		vector<bool> group_key_nullable;
+		aggregate.group_stats =
+		    DeriveAggregateGroupMetadata(context, aggregate, children[0], budget, group_key_nullable);
 		// Structural refinements need real children. Derive from supplied column domains only.
 		node->children.clear();
 		relation = RelationStatisticsHelper::ExtractAggregationStats(aggregate, child_stats[0], context,
-		                                                             &result.grouping_set_rows);
+		                                                             &result.grouping_set_rows, group_key_nullable);
 		for (auto &metadata : aggregate.group_stats) {
 			group_metadata.push_back(metadata ? make_shared_ptr<BaseStatistics>(std::move(*metadata)) : nullptr);
 		}

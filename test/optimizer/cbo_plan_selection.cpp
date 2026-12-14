@@ -3178,11 +3178,16 @@ TEST_CASE("CBO grouped aggregate state work follows native grouping sets",
 
 TEST_CASE("CBO hash table memory uses each grouping set's own cardinality",
           "[cbo][cbo_plan_selection][cbo_grouped_state_work]") {
+	const auto nullable = GENERATE(false, true);
+	CAPTURE(nullable);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET perfect_ht_threshold=0; "
 	                          "CREATE TABLE cs_sets AS SELECT (i % 131072)::INTEGER AS k, "
 	                          "(i % 65536)::INTEGER AS v FROM range(524288) r(i)"));
+	if (nullable) {
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO cs_sets VALUES (NULL, 0)"));
+	}
 	con.BeginTransaction();
 	auto estimate = [&](const string &sets) {
 		Parser parser(*con.context);
@@ -3216,7 +3221,9 @@ TEST_CASE("CBO hash table memory uses each grouping set's own cardinality",
 	CHECK(duplicates.first == 2 * k.first);
 	CHECK(duplicates.second == 2 * k.second);
 	const auto mixed = estimate("(v), (k)");
+	CHECK(mixed.first == v.first + k.first);
 	CHECK(mixed.second == v.second + k.second);
+	CHECK(estimate("(k), ()").first == k.first + 1);
 	con.Commit();
 }
 
