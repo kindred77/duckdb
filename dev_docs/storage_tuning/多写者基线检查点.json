@@ -1524,5 +1524,192 @@
       "formal_API_case_rerun": false,
       "core_cpp_tests_enabled": false
     }
+  },
+  "native_reclaim_retired_rg": {
+    "run": "native_reclaim_retirement_default_01",
+    "smoke": "native_reclaim_retirement_smoke_02",
+    "live_control": "native_reclaim_retirement_live_control_01",
+    "adjacent": "native_reclaim_retirement_adjacent_01",
+    "adjacent_tests": 16,
+    "adjacent_seconds": 27,
+    "rows": 65536,
+    "rounds": 6,
+    "deleted_rows": 4096,
+    "current_rows": 61440,
+    "test_seconds": 18,
+    "driver_seconds": 20.42465089983307,
+    "frozen": true,
+    "csv_schema_valid": true,
+    "sample_count": 28,
+    "memory_cap_hit": false,
+    "working_set_peak_bytes": 125669376,
+    "private_peak_bytes": 100028416,
+    "calls": [
+      {
+        "phase": "held",
+        "pass": "0",
+        "status": "accepted",
+        "input_bytes": "1113249",
+        "closures": "1",
+        "has_more": "1",
+        "clean_skipped": "0",
+        "duration_ns": "89009900",
+        "sequence": "133560"
+      },
+      {
+        "phase": "held",
+        "pass": "1",
+        "status": "accepted",
+        "input_bytes": "889488",
+        "closures": "1",
+        "has_more": "1",
+        "clean_skipped": "0",
+        "duration_ns": "113041100",
+        "sequence": "133560"
+      },
+      {
+        "phase": "held",
+        "pass": "2",
+        "status": "accepted",
+        "input_bytes": "1557008",
+        "closures": "1",
+        "has_more": "1",
+        "clean_skipped": "0",
+        "duration_ns": "197203600",
+        "sequence": "133560"
+      },
+      {
+        "phase": "held",
+        "pass": "3",
+        "status": "accepted",
+        "input_bytes": "0",
+        "closures": "0",
+        "has_more": "0",
+        "clean_skipped": "0",
+        "duration_ns": "4200",
+        "sequence": "133560"
+      },
+      {
+        "phase": "released",
+        "pass": "0",
+        "status": "accepted",
+        "input_bytes": "1317214",
+        "closures": "1",
+        "has_more": "1",
+        "clean_skipped": "0",
+        "duration_ns": "87283500",
+        "sequence": "133560"
+      },
+      {
+        "phase": "released",
+        "pass": "1",
+        "status": "accepted",
+        "input_bytes": "0",
+        "closures": "0",
+        "has_more": "0",
+        "clean_skipped": "0",
+        "duration_ns": "13700",
+        "sequence": "133560"
+      }
+    ],
+    "states": [
+      {
+        "phase": "seeded",
+        "rows": "65536",
+        "sequence": "66108",
+        "sst_files": "2",
+        "sst_bytes": "992132",
+        "wal_bytes": "0",
+        "base_files": "1",
+        "base_bytes": "536941",
+        "host_reserved": "1363150020",
+        "native_reserved": "1358954496"
+      },
+      {
+        "phase": "changed",
+        "rows": "61440",
+        "sequence": "71964",
+        "sst_files": "2",
+        "sst_bytes": "1153502",
+        "wal_bytes": "0",
+        "base_files": "1",
+        "base_bytes": "536941",
+        "host_reserved": "1363150020",
+        "native_reserved": "1358954496"
+      },
+      {
+        "phase": "rewritten",
+        "rows": "61440",
+        "sequence": "133560",
+        "sst_files": "3",
+        "sst_bytes": "1824680",
+        "wal_bytes": "0",
+        "base_files": "2",
+        "base_bytes": "1044606",
+        "host_reserved": "1371538628",
+        "native_reserved": "1358954496"
+      },
+      {
+        "phase": "held_after",
+        "rows": "61440",
+        "sequence": "133560",
+        "sst_files": "1",
+        "sst_bytes": "1317214",
+        "wal_bytes": "0",
+        "base_files": "2",
+        "base_bytes": "1044606",
+        "host_reserved": "1367360172",
+        "native_reserved": "1358954496"
+      },
+      {
+        "phase": "released_after",
+        "rows": "61440",
+        "sequence": "133560",
+        "sst_files": "1",
+        "sst_bytes": "549532",
+        "wal_bytes": "0",
+        "base_files": "2",
+        "base_bytes": "1044606",
+        "host_reserved": "1358955716",
+        "native_reserved": "1358954496"
+      },
+      {
+        "phase": "reopened",
+        "rows": "61440",
+        "sequence": "133560",
+        "sst_files": "1",
+        "sst_bytes": "549532",
+        "wal_bytes": "0",
+        "base_files": "2",
+        "base_bytes": "1044606",
+        "host_reserved": "1358954496",
+        "native_reserved": "1358954496"
+      }
+    ],
+    "audit": [
+      {
+        "old_group": "1",
+        "new_group": "2",
+        "old_delta_keys": "0",
+        "old_bitmap_key": "0",
+        "old_bitmap_debt_key": "0",
+        "old_base_exists": "1"
+      }
+    ],
+    "smoke_inputs_equal": true,
+    "core_cpp_tests_enabled": false,
+    "limits": [
+      "pure StorageDomain API; no default SQL concurrency",
+      "logical old-key absence, not byte-level SST erasure proof",
+      "automatic LSM active; directory delta not attributed wholly to explicit reclaim",
+      "two Base files retained; no Base GC or production design change"
+    ],
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\native_reclaim_retirement_20261215a",
+    "build": {
+      "run": "native_reclaim_retirement_build_03",
+      "steps": 4,
+      "exit_code": 0,
+      "elapsed_seconds": 22.08302340004593
+    }
   }
 }
