@@ -534,5 +534,27 @@
     "final diagnostic addition changes test bundle only relative to timed B",
     "exact A replay complete and B source/modules restored before diagnostic build",
     "no source validation, comparison, order, target/ordinal, output-capacity or resource-default change"
-  ]
+  ],
+  "integration": {
+    "head": "0ec20f1522d2570546e4e2cf2c9814924b73e1d7",
+    "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\predicate_identity_merge_green_01",
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\predicate_selection_merged_modules_20261214a",
+    "tests_passed": 20,
+    "tests_skipped": 0,
+    "frozen_unchanged": true,
+    "manifest": {
+      "duckdb.exe": "a94cecaad50d405e0e90cb4c7b742d315685c4bf99282be44dff6260a50d5e91",
+      "src/duckdb.dll": "e991452260a6ac698bb2db6180a4c20548dce4ce22fa495b65f8637f7353b714",
+      "extension/test/test.duckdb_extension": "22faffaa35ebf1ff5e2c2960b667da4e9aa7add7bc4a9ef78c4798c98f0a6f29",
+      "extension/rocksdb/rocksdb.duckdb_extension": "4784626647ec786e9fda60286c98cbb6e453fd4f2fee9b8d5b2dd4f7e6af632a",
+      "test/extension/yihudb_rocks_tests.duckdb_extension": "778db9c627f876e6f16a7718fd37f09d57823e8b528aedc6155a7a3d30dc5753",
+      "test/extension/yihudb_program_tests.duckdb_extension": "085cde2fe6451049a192568b33afce822dc456f8c5b964fb887ea623abcf6abd",
+      "CMakeCache.txt": "a77ba3118228e956f8504594585486573c8d94addf23dba1bae65795a576e189",
+      "head": "0ec20f1522d2570546e4e2cf2c9814924b73e1d7",
+      "run/command.json": "3e5d93a94e6eb1e28deb9623f86a2e1d44920387167e73b7dcdff8b962e32363",
+      "run/inputs.json": "dd869879aee56b546cc1b9f73ffc06e38e9f74fe2db4e3e3979094def92c3c50",
+      "run/result.json": "e5ea8be4a9f98fb2097fd9d8dc7673270b1ba4a0e9ba5ebb2cd13afc732b7e1b",
+      "run/runner.log": "8157a802b4acc4d3ebab52dd3d3b11898d2c59f8672d83d2ac42304eb7e92fb7"
+    }
+  }
 }
