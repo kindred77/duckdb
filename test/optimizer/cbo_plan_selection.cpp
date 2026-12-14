@@ -3517,11 +3517,15 @@ TEST_CASE("CBO scalar aggregate work distinguishes native state dispatch paths",
 
 TEST_CASE("CBO grouped aggregate state work follows native grouping sets",
           "[cbo][cbo_plan_selection][cbo_grouped_state_work]") {
+	const bool force_export = GENERATE(false, true);
+	CAPTURE(force_export);
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET perfect_ht_threshold=0; CREATE TABLE cs_group_state(k INTEGER); "
-	                          "INSERT INTO cs_group_state VALUES (1), (2), (3)"));
-	const string sql = "SELECT k, count(*) FROM cs_group_state GROUP BY GROUPING SETS ((k), ())";
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET perfect_ht_threshold=0; CREATE TABLE cs_group_state AS "
+	                          "SELECT i::INTEGER AS k, repeat(chr(65 + i::INTEGER), 32) AS payload "
+	                          "FROM range(1, 4) AS t(i)"));
+	REQUIRE_NO_FAIL(con.Query(force_export ? "SET debug_force_external=true" : "SET debug_force_external=false"));
+	const string sql = "SELECT k, count(*), min(payload) FROM cs_group_state GROUP BY GROUPING SETS ((k), ())";
 	auto prepared = con.Prepare(sql);
 	REQUIRE_FALSE(prepared->HasError());
 	con.BeginTransaction();
@@ -3547,11 +3551,13 @@ TEST_CASE("CBO grouped aggregate state work follows native grouping sets",
 	REQUIRE(aggregate->children.size() == 1);
 	REQUIRE(aggregate->input.inputs[0].local_rows == 3);
 	const auto output_rows = aggregate->input.output.local_rows;
+	const auto imported_rows = force_export ? output_rows : 0;
 	REQUIRE(aggregate->input.aggregate_state_work);
-	CHECK(aggregate->input.aggregate_state_work->update_rows == 6);
-	CHECK(aggregate->input.aggregate_state_work->initialize_states == output_rows);
+	CHECK(aggregate->input.aggregate_state_work->update_rows == 12);
+	CHECK(aggregate->input.aggregate_state_work->initialize_states == 2 * (output_rows + imported_rows));
+	CHECK(aggregate->input.aggregate_state_work->merge_key_work == imported_rows);
 	CHECK(aggregate->input.aggregate_state_work->combine_states == 0);
-	CHECK(aggregate->input.aggregate_state_work->finalize_states == output_rows);
+	CHECK(aggregate->input.aggregate_state_work->finalize_states == 2 * output_rows);
 	auto selected =
 	    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
@@ -3565,7 +3571,7 @@ TEST_CASE("CBO grouped aggregate state work follows native grouping sets",
 	REQUIRE(returned->Collection().Count() == 4);
 	const auto extra_state_work = aggregate->cost.cpu_work - aggregate->children[0]->cost.cpu_work -
 	                              aggregate->input.extra_cpu_work - aggregate->input.inputs[0].local_rows - output_rows;
-	CHECK(extra_state_work == 6 + 2 * output_rows);
+	CHECK(extra_state_work == 12 + 4 * output_rows + 3 * imported_rows);
 }
 
 TEST_CASE("CBO hash table memory uses each grouping set's own cardinality",
@@ -3585,8 +3591,9 @@ TEST_CASE("CBO hash table memory uses each grouping set's own cardinality",
 		double groups;
 		double memory;
 		double cpu;
+		double merge_key_work;
 	};
-	auto estimate = [&](const string &sets) {
+	auto estimate = [&](const string &sets, double memory_limit = std::numeric_limits<double>::max()) {
 		Parser parser(*con.context);
 		parser.ParseQuery("SELECT count(*) FROM cs_sets GROUP BY GROUPING SETS (" + sets + ")");
 		Planner planner(*con.context);
@@ -3599,7 +3606,9 @@ TEST_CASE("CBO hash table memory uses each grouping set's own cardinality",
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
 		SearchEngine engine(memo, statistics, budget, provider);
-		auto result = engine.Optimize(root, required);
+		SearchEnvironment environment;
+		environment.resources.memory_limit_bytes = memory_limit;
+		auto result = engine.Optimize(root, required, environment);
 		REQUIRE(result.best);
 		auto aggregate = result.best;
 		while (provider.GetParameters(*aggregate).implementation != NativePhysicalImplementation::HASH_AGGREGATE) {
@@ -3607,13 +3616,17 @@ TEST_CASE("CBO hash table memory uses each grouping set's own cardinality",
 			aggregate = aggregate->children[0];
 		}
 		REQUIRE(aggregate->input.aggregate_memory_bytes);
+		REQUIRE(aggregate->input.aggregate_state_work);
 		return Estimate {aggregate->input.output.local_rows, *aggregate->input.aggregate_memory_bytes,
-		                 aggregate->input.extra_cpu_work};
+		                 aggregate->input.extra_cpu_work, aggregate->input.aggregate_state_work->merge_key_work};
 	};
 	const auto k = estimate("(k)");
 	const auto v = estimate("(v)");
 	REQUIRE(k.groups > v.groups);
 	REQUIRE(k.memory > v.memory);
+	CHECK(k.merge_key_work == 0);
+	const auto under_pressure = estimate("(k)", k.memory * 0.9);
+	CHECK(under_pressure.merge_key_work >= k.groups);
 	const auto duplicates = estimate("(k), (k)");
 	CHECK(duplicates.groups == 2 * k.groups);
 	CHECK(duplicates.memory == 2 * k.memory);
