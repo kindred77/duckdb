@@ -569,6 +569,28 @@ idx_t Memo::GetOptimizationContextCount(GroupId group) const {
 	return count;
 }
 
+template <typename Index, typename IsAppended>
+static void DiscardIndexAppends(Index &index, IsAppended is_appended) {
+	for (auto it = index.begin(); it != index.end();) {
+		auto &entries = it->second;
+		entries.erase(std::remove_if(entries.begin(), entries.end(), is_appended), entries.end());
+		if (entries.empty()) {
+			it = index.erase(it);
+		} else {
+			++it;
+		}
+	}
+}
+
+static void RollbackLogicalIndexAppends(unordered_map<hash_t, vector<GroupExpressionId>> &index,
+                                        unordered_map<hash_t, vector<pair<GroupId, GroupId>>> &alias_index,
+                                        idx_t first_expression, idx_t first_group) {
+	// Insertions append entries. Group merging rolls back its own index changes before unwinding here.
+	DiscardIndexAppends(index, [&](GroupExpressionId expression) { return expression.index >= first_expression; });
+	DiscardIndexAppends(alias_index,
+	                    [&](const pair<GroupId, GroupId> &alias) { return alias.second.index >= first_group; });
+}
+
 GroupId Memo::InsertLogicalPlan(unique_ptr<LogicalOperator> plan) {
 	if (!plan) {
 		throw InternalException("Null Memo input");
@@ -579,8 +601,6 @@ GroupId Memo::InsertLogicalPlan(unique_ptr<LogicalOperator> plan) {
 	auto old_expressions = expressions.size();
 	auto old_version = version;
 	auto old_revision = logical_revision;
-	auto old_index = index;
-	auto old_alias_index = alias_index;
 	try {
 		return ResolveGroup(InsertLogicalPlanInternal(std::move(plan), 0));
 	} catch (...) {
@@ -588,8 +608,7 @@ GroupId Memo::InsertLogicalPlan(unique_ptr<LogicalOperator> plan) {
 		groups.resize(old_groups);
 		TruncateStatisticsSources(old_expressions);
 		expressions.resize(old_expressions);
-		index = std::move(old_index);
-		alias_index = std::move(old_alias_index);
+		RollbackLogicalIndexAppends(index, alias_index, old_expressions, old_groups);
 		version = old_version;
 		logical_revision = old_revision;
 		throw;
@@ -652,8 +671,6 @@ MemoInsertion Memo::InsertEquivalentExpression(GroupId target, unique_ptr<Native
 	auto old_expressions = expressions.size();
 	auto old_version = version;
 	auto old_revision = logical_revision;
-	auto old_index = index;
-	auto old_alias_index = alias_index;
 	try {
 		auto result = InsertGroupExpressionInternal(std::move(snapshot), std::move(children), GroupExpressionId(),
 		                                            GroupExpressionId(), nullopt, false, GroupExpressionId(), 0, origin,
@@ -668,8 +685,7 @@ MemoInsertion Memo::InsertEquivalentExpression(GroupId target, unique_ptr<Native
 		groups.resize(old_groups);
 		TruncateStatisticsSources(old_expressions);
 		expressions.resize(old_expressions);
-		index = std::move(old_index);
-		alias_index = std::move(old_alias_index);
+		RollbackLogicalIndexAppends(index, alias_index, old_expressions, old_groups);
 		version = old_version;
 		logical_revision = old_revision;
 		binding_epoch++;
@@ -780,15 +796,12 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 	auto old_expressions = expressions.size();
 	auto old_version = version;
 	auto old_revision = logical_revision;
-	auto old_index = index;
-	auto old_alias_index = alias_index;
 	auto restore = [&]() {
 		RemoveLogicalParents(old_groups);
 		groups.resize(old_groups);
 		TruncateStatisticsSources(old_expressions);
 		expressions.resize(old_expressions);
-		index = std::move(old_index);
-		alias_index = std::move(old_alias_index);
+		RollbackLogicalIndexAppends(index, alias_index, old_expressions, old_groups);
 		version = old_version;
 		logical_revision = old_revision;
 		binding_epoch++;
@@ -2103,8 +2116,10 @@ void Memo::RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpression
 }
 
 void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
-	ResolveGroup(left);
-	ResolveGroup(right);
+	if (ResolveGroup(left) == ResolveGroup(right)) {
+		MergeGroupsWithOutputMapping(left, right, std::move(mapping));
+		return;
+	}
 	vector<GroupId> parents;
 	vector<vector<idx_t>> slots;
 	vector<bool> identities;
