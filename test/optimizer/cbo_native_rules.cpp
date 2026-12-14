@@ -1190,6 +1190,23 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 	CHECK(pruned_selection.best->expression == selection.best->expression);
 	CHECK(pruned_selection.best->cost.total == selection.best->cost.total);
 
+	if (strings && input_rows == 1 && repeats == 0) {
+		// A single short value makes independent evaluation cheaper in the absence of memory pressure.
+		REQUIRE(selection.best->expression == original);
+		REQUIRE(independent->cost.deferred_memory);
+		REQUIRE(candidate->cost.deferred_memory);
+		REQUIRE(candidate->cost.total > independent->cost.total);
+		REQUIRE(independent->cost.peak_memory_bytes > candidate->cost.peak_memory_bytes);
+		SearchEnvironment memory_bound;
+		memory_bound.resources.memory_limit_bytes =
+		    (independent->cost.peak_memory_bytes + candidate->cost.peak_memory_bytes) / 2;
+		const auto constrained = pruned.Optimize(root, required, memory_bound);
+		REQUIRE(constrained.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(constrained.best);
+		CHECK(constrained.best->expression == shared);
+		CHECK(constrained.best->cost.peak_memory_bytes <= memory_bound.resources.memory_limit_bytes);
+	}
+
 	idx_t independent_bytes = 0;
 	for (const auto cost : {independent, candidate}) {
 		CAPTURE(cost.get() == candidate.get(), cost->cost.total, cost->cost.cpu_work, cost->cost.read_bytes,
@@ -1367,6 +1384,31 @@ TEST_CASE("CBO fixed common expression candidates admit and release wide project
 	buffers.SetMemoryLimit(original_limit);
 	CHECK(execute(*independent_plan, 2) == independent_peak);
 	REQUIRE(buffers.GetUsedMemory() == baseline);
+
+	REQUIRE(independent->cost.deferred_memory);
+	REQUIRE(selection.best->cost.deferred_memory);
+	CHECK(independent->cost.deferred_memory->conditional_peak_bytes == double(independent_peak.second));
+	CHECK(selection.best->cost.deferred_memory->conditional_peak_bytes == double(shared_peak.second));
+	CHECK(independent->cost.GetRequiredPeakMemory() == selection.best->cost.GetRequiredPeakMemory());
+	CHECK(selection.best->cost.spill_bytes == 0);
+	SearchEnvironment limited;
+	limited.resources.memory_limit_bytes = double(tight_limit - baseline);
+	for (const bool pruning : {false, true}) {
+		CAPTURE(pruning);
+		SearchEngine bounded(memo, statistics, budget, provider, pruning);
+		const auto result = bounded.Optimize(root, required, limited);
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(result.best);
+		CHECK(result.best->expression == shared);
+		CHECK(result.best->cost.peak_memory_bytes < limited.resources.memory_limit_bytes);
+		const auto &alternatives = bounded.GetOptimizationContext(result.best->context).cost_contexts;
+		const auto over_limit = std::find_if(alternatives.begin(), alternatives.end(), [&](const auto &cost) {
+			return cost->expression == original && cost->IsExecutable();
+		});
+		REQUIRE(over_limit != alternatives.end());
+		CHECK((*over_limit)->cost.peak_memory_bytes > limited.resources.memory_limit_bytes);
+		CHECK((*over_limit)->cost.GetRequiredPeakMemory() <= limited.resources.memory_limit_bytes);
+	}
 	con.Rollback();
 }
 

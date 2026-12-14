@@ -19,6 +19,7 @@
 #include "duckdb/execution/ht_entry.hpp"
 #include "duckdb/execution/operator/aggregate/distinct_aggregate_data.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/storage/arena_allocator.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/execution/aggregate_plan.hpp"
@@ -90,6 +91,21 @@ double NativeCandidateAdd(double left, double right) {
 double EstimateProjectionExpressionWork(double rows, double expressions, double vector_expressions) {
 	const auto batches = std::ceil(rows / double(STANDARD_VECTOR_SIZE));
 	return NativeCandidateAdd((expressions - vector_expressions) * rows, vector_expressions * batches);
+}
+
+double EstimateStringArenaBytes(idx_t rows, idx_t width) {
+	if (width <= string_t::INLINE_LENGTH) {
+		return 0;
+	}
+	auto capacity = MaxValue<idx_t>(NextPowerOfTwo(width), 2 * ArenaAllocator::ARENA_ALLOCATOR_INITIAL_CAPACITY);
+	const auto plateau = MaxValue(capacity, ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
+	double bytes = 0;
+	// Model a batch of uniformly sized strings using the native arena's block growth.
+	for (; rows && capacity < plateau; capacity *= 2) {
+		bytes += double(capacity);
+		rows -= MinValue(rows, capacity / width);
+	}
+	return NativeCandidateAdd(bytes, std::ceil(double(rows) / double(plateau / width)) * double(plateau));
 }
 
 idx_t NativeCandidateEstimatedRows(double rows) {
@@ -1117,12 +1133,8 @@ struct NativePhysicalCandidateProvider::State {
 		                                   work.budget);
 	}
 
-	double StringScanWork(GroupExpressionId expression, double rows, const vector<idx_t> &slots,
-	                      NativeCandidateWork &work, optional_ptr<const CostContext> selected_input = nullptr) {
-		if (slots.empty() || rows == 0) {
-			return 0;
-		}
-		const auto input = GetFunctionInputColumns(expression, work, selected_input);
+	double StringScanWork(const FunctionInputColumns &input, double rows, const vector<idx_t> &slots,
+	                      NativeCandidateWork &work) {
 		double bytes_per_row = 0;
 		for (const auto slot : slots) {
 			work.Step();
@@ -1138,6 +1150,43 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		// Use the same word-sized work unit as native key comparisons.
 		return NativeCandidateAdd(0, rows * (bytes_per_row / sizeof(uint64_t)));
+	}
+
+	struct ProjectionStringInputs {
+		vector<idx_t> scans;
+		vector<idx_t> materializations;
+	};
+
+	void PrepareProjectionWork(CostInput &cost, GroupExpressionId expression, double expression_work,
+	                           idx_t vector_expressions, const ProjectionStringInputs &strings,
+	                           const SearchEnvironment &environment, NativeCandidateWork &work,
+	                           optional_ptr<const CostContext> selected_input = nullptr) {
+		const auto rows = cost.inputs[0].local_rows;
+		cost.extra_cpu_work = EstimateProjectionExpressionWork(rows, expression_work, double(vector_expressions));
+		cost.projection_memory_bytes.reset();
+		if (strings.scans.empty() || rows == 0) {
+			return;
+		}
+		const auto input = GetFunctionInputColumns(expression, work, selected_input);
+		cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work, StringScanWork(input, rows, strings.scans, work));
+		const auto batch_rows = idx_t(std::ceil(MinValue(rows, double(STANDARD_VECTOR_SIZE))));
+		double batch_bytes = 0;
+		for (const auto slot : strings.materializations) {
+			work.Step();
+			const auto &stats = input.GetColumn(slot).statistics;
+			if (!stats || stats->GetStatsType() != StatisticsType::STRING_STATS ||
+			    !StringStats::HasMaxStringLength(*stats) || StringStats::CanContainUnicode(*stats)) {
+				continue;
+			}
+			batch_bytes = NativeCandidateAdd(
+			    batch_bytes, double(sizeof(string_t) * STANDARD_VECTOR_SIZE) +
+			                     EstimateStringArenaBytes(batch_rows, StringStats::MaxStringLength(*stats)));
+		}
+		if (batch_bytes) {
+			const auto workers = MinValue(
+			    native_threads, MinValue(environment.resources.max_threads, environment.topology.workers_per_host));
+			cost.projection_memory_bytes = NativeCandidateAdd(0, batch_bytes * double(workers));
+		}
 	}
 
 	bool PrepareCorrelatedMarkCost(GroupExpressionId expression, const CostContext &build, NativeCandidateWork &work,
@@ -1582,8 +1631,11 @@ struct NativePhysicalCandidateProvider::State {
 					string_scan_slots.push_back(input_slots.at(binding));
 				}
 			}
-			cost.extra_cpu_work = NativeCandidateAdd(
-			    cost.extra_cpu_work, StringScanWork(expression, input_rows, string_scan_slots, work, selected_input));
+			if (!string_scan_slots.empty()) {
+				const auto input = GetFunctionInputColumns(expression, work, selected_input);
+				cost.extra_cpu_work =
+				    NativeCandidateAdd(cost.extra_cpu_work, StringScanWork(input, input_rows, string_scan_slots, work));
+			}
 		}
 		const bool perfect = implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE;
 		if (perfect &&
@@ -2802,17 +2854,17 @@ struct NativePhysicalCandidateProvider::State {
 
 	void FinalizePlanCost(SearchCandidate &candidate, NativePhysicalImplementation implementation,
 	                      double expression_work, const SearchEnvironment &environment, NativeCandidateWork &work,
-	                      idx_t projection_vector_expressions = 0, vector<idx_t> projection_string_slots = {}) {
+	                      idx_t projection_vector_expressions = 0, ProjectionStringInputs projection_strings = {}) {
 		work.Step();
 		candidate.derive_plan_statistics = true;
 		const auto version = GetMemoVersion();
 		auto base = candidate.native_parameters;
 		auto cost = candidate.cost;
 		auto derive = candidate.derive;
-		candidate.finalize =
-		    [this, version, base, cost, derive, implementation, environment, expression_work,
-		     projection_vector_expressions, projection_string_slots = std::move(projection_string_slots)](
-		        const CostContext &owner, SearchBudget &budget, bool initial) -> optional<FinalizedCandidate> {
+		candidate.finalize = [this, version, base, cost, derive, implementation, environment, expression_work,
+		                      projection_vector_expressions, projection_strings = std::move(projection_strings)](
+		                         const CostContext &owner, SearchBudget &budget,
+		                         bool initial) -> optional<FinalizedCandidate> {
 			NativeCandidateWork work {budget, initial};
 			try {
 				work.Step();
@@ -2859,11 +2911,11 @@ struct NativePhysicalCandidateProvider::State {
 					if (OmitsSelectedProjection(owner, work)) {
 						result.cost.operation = CostOperation::PASS_THROUGH;
 						result.cost.extra_cpu_work = 0;
+						result.cost.projection_memory_bytes.reset();
 					} else {
-						result.cost.extra_cpu_work = NativeCandidateAdd(
-						    EstimateProjectionExpressionWork(units, expression_work,
-						                                     double(projection_vector_expressions)),
-						    StringScanWork(owner.expression, units, projection_string_slots, work, *owner.children[0]));
+						PrepareProjectionWork(result.cost, owner.expression, expression_work,
+						                      projection_vector_expressions, projection_strings, environment, work,
+						                      *owner.children[0]);
 					}
 				}
 				const auto &recipe = ValidateParameters(base, base->id);
@@ -3109,7 +3161,7 @@ struct NativePhysicalCandidateProvider::State {
 		const auto &scalar = snapshot.GetScalarProperties([&]() { work.Step(); });
 		auto expression_count = scalar.node_count;
 		idx_t projection_vector_expressions = 0;
-		vector<idx_t> projection_string_slots;
+		ProjectionStringInputs projection_strings;
 		const auto can_push_order = scalar.can_push_order;
 		if (!scalar.supported_bindings ||
 		    !NativePhysicalPlanBuilder::IsSupported(op, implementation, children.size())) {
@@ -3537,13 +3589,21 @@ struct NativePhysicalCandidateProvider::State {
 				const auto to_input_slots = Slots(memo.ResolveGroup(children[0]), children[0], work);
 				for (const auto &binding : scalar.string_scan_inputs) {
 					work.Step();
-					projection_string_slots.push_back(to_input_slots.GetTarget(input_slots.at(binding)));
+					projection_strings.scans.push_back(to_input_slots.GetTarget(input_slots.at(binding)));
+				}
+				for (const auto &expression : op.expressions) {
+					work.Step();
+					const auto input = GetStringScanInput(*expression);
+					if (input &&
+					    expression->Cast<BoundFunctionExpression>().Function().GetProperties().GetBooleanProperty(
+					        ASCII_STRING_MATERIALIZATION_PROPERTY)) {
+						projection_strings.materializations.push_back(
+						    to_input_slots.GetTarget(input_slots.at(input->Binding())));
+					}
 				}
 			}
-			const auto rows = result.cost.inputs[0].local_rows;
-			result.cost.extra_cpu_work = NativeCandidateAdd(
-			    EstimateProjectionExpressionWork(rows, double(expression_count), double(projection_vector_expressions)),
-			    StringScanWork(expression, rows, projection_string_slots, work));
+			PrepareProjectionWork(result.cost, expression, double(expression_count), projection_vector_expressions,
+			                      projection_strings, environment, work);
 			break;
 		}
 		case NativePhysicalImplementation::UNNEST:
@@ -3666,7 +3726,7 @@ struct NativePhysicalCandidateProvider::State {
 			                 ? double(op.Cast<LogicalComparisonJoin>().conditions.size())
 			                 : double(expression_count);
 			FinalizePlanCost(result, implementation, units, environment, work, projection_vector_expressions,
-			                 std::move(projection_string_slots));
+			                 std::move(projection_strings));
 		}
 		if (implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
 			FinalizeTopKeyStateCapacity(result, op.Cast<LogicalTopKeyFilter>(), work);
