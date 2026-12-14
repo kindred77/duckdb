@@ -386,6 +386,18 @@ TEST_CASE("CBO blocking startup includes completed child work and data movement"
 	auto result = model.Estimate(aggregate, resources, {child});
 	REQUIRE(result.startup >= child.total);
 	REQUIRE(result.startup <= result.total);
+	aggregate.aggregate_state_work = CostAggregateStateWork();
+	auto &work = *aggregate.aggregate_state_work;
+	work.merge_key_work = 4;
+	work.combine_states = 1;
+	work.import_states = 3;
+	work.finalize_states = 3;
+	work.startup_merge_work = 3;
+	work.startup_finalize_states = 1;
+	result = model.Estimate(aggregate, resources, {child});
+	CHECK(result.total - result.startup == Approx(10));
+	work.startup_merge_work = 9;
+	REQUIRE_THROWS_WITH(model.Estimate(aggregate, resources, {child}), Catch::Contains("startup exceeds total merge"));
 }
 
 TEST_CASE("CBO unary cost profiles preserve lower bounds and child feasibility", "[cbo][cbo_cost_search]") {

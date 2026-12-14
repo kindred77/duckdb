@@ -969,8 +969,12 @@ struct NativePhysicalCandidateProvider::State {
 		cost.can_spill_while_scanning = true;
 		cost.memory_check_deferred = false;
 		double empty_state_bytes = scalar_state_bytes;
-		auto describe = [&](const TupleDataLayout &layout, double groups, bool distinct, bool emits_on_empty) {
+		auto describe = [&](const TupleDataLayout &layout, double groups, bool distinct, bool emits_on_empty,
+		                    bool first_output) {
 			work.Step();
+			if (first_output) {
+				cost.aggregate_state_work->startup_merge_work = 0;
+			}
 			const auto width = layout.GetRowWidth();
 			if (width > block_size) {
 				throw InternalException("Native aggregate row exceeds its reservation block");
@@ -1027,13 +1031,24 @@ struct NativePhysicalCandidateProvider::State {
 				const auto merge_rows =
 				    resident_copies ? MinValue(materialized, groups * *resident_copies) : materialized;
 				const auto duplicates = (merge_rows - groups) * functions;
+				const auto key_work = NativeCandidateAdd(0, merge_rows * double(layout.ColumnCount() - 1));
+				const auto imports = force_export ? NativeCandidateAdd(0, materialized * functions) : 0;
 				// Only repeated keys combine states. A new key moves the source row into the result table.
-				state_work.merge_key_work =
-				    NativeCandidateAdd(state_work.merge_key_work, merge_rows * double(layout.ColumnCount() - 1));
+				state_work.merge_key_work = NativeCandidateAdd(state_work.merge_key_work, key_work);
 				state_work.combine_states = NativeCandidateAdd(state_work.combine_states, duplicates);
-				const auto imports = force_export ? materialized * functions : 0;
-				state_work.initialize_states =
-				    NativeCandidateAdd(state_work.initialize_states, NativeCandidateAdd(duplicates, imports));
+				state_work.initialize_states = NativeCandidateAdd(state_work.initialize_states, duplicates);
+				state_work.import_states = NativeCandidateAdd(state_work.import_states, imports);
+				if (first_output) {
+					// Source workers finish one partition before scanning it. Use the initial radix layout
+					// for startup, as reservation changes may add further partitions during the sink.
+					const auto initial_bits = memory.InitialSinkRadixBits(threads);
+					const auto partitions = MinValue(double(uint64_t(1) << initial_bits), MaxValue(1.0, groups));
+					const auto merge_work = NativeCandidateAdd(NativeCandidateAdd(key_work, duplicates), imports);
+					state_work.startup_merge_work = merge_work / partitions;
+					const auto first_finalize = groups / partitions * functions;
+					state_work.startup_finalize_states = MinValue(
+					    state_work.startup_finalize_states.value_or(state_work.finalize_states), first_finalize);
+				}
 			}
 			const auto source_bits = peak > budget ? memory.ExternalRadixBits(0, false) : sink_bits;
 			const auto partitions = double(uint64_t(1) << source_bits);
@@ -1093,6 +1108,8 @@ struct NativePhysicalCandidateProvider::State {
 		work.budget.CheckInterrupt();
 		const auto skip_regular_sink =
 		    CanSkipRegularHashAggregateSink(!bindings.empty(), has_non_distinct, has_filters);
+		// Parallel sources may reach a later grouping set while the first set's partitions are being merged.
+		bool awaiting_first_output = !has_distinct && (threads == 1 || grouping_sets.size() == 1);
 		auto add_group_key_work = [&](const GroupingSet &set, double rows) {
 			// The synthetic key for the empty grouping set is constant within each chunk.
 			const auto key_work = set.empty() ? std::ceil(rows / STANDARD_VECTOR_SIZE) : double(set.size()) * rows;
@@ -1116,7 +1133,9 @@ struct NativePhysicalCandidateProvider::State {
 				cost.can_spill_while_scanning = false;
 			} else {
 				const auto groups = grouping_set_rows.empty() ? cost.groups : grouping_set_rows[set_index].GetDouble();
-				describe(*layout, set.empty() ? 1 : groups, false, set.empty());
+				const auto first_output = awaiting_first_output && (set.empty() || groups > 0);
+				awaiting_first_output = awaiting_first_output && !first_output;
+				describe(*layout, set.empty() ? 1 : groups, false, set.empty(), first_output);
 				if (!skip_regular_sink) {
 					add_group_key_work(set, cost.inputs[0].local_rows);
 				}
@@ -1192,7 +1211,7 @@ struct NativePhysicalCandidateProvider::State {
 				for (auto &table : data.radix_tables) {
 					work.Step();
 					if (table) {
-						describe(table->GetLayout(), cost.inputs[0].local_rows, true, false);
+						describe(table->GetLayout(), cost.inputs[0].local_rows, true, false, false);
 					}
 				}
 			}

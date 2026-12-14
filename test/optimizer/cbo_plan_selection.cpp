@@ -3518,14 +3518,16 @@ TEST_CASE("CBO scalar aggregate work distinguishes native state dispatch paths",
 TEST_CASE("CBO grouped aggregate state work follows native grouping sets",
           "[cbo][cbo_plan_selection][cbo_grouped_state_work]") {
 	const bool force_export = GENERATE(false, true);
-	CAPTURE(force_export);
+	const bool total_first = GENERATE(false, true);
+	CAPTURE(force_export, total_first);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET perfect_ht_threshold=0; CREATE TABLE cs_group_state AS "
 	                          "SELECT i::INTEGER AS k, repeat(chr(65 + i::INTEGER), 32) AS payload "
 	                          "FROM range(1, 4) AS t(i)"));
 	REQUIRE_NO_FAIL(con.Query(force_export ? "SET debug_force_external=true" : "SET debug_force_external=false"));
-	const string sql = "SELECT k, count(*), min(payload) FROM cs_group_state GROUP BY GROUPING SETS ((k), ())";
+	const string sql = string("SELECT k, count(*), min(payload) FROM cs_group_state GROUP BY GROUPING SETS ") +
+	                   (total_first ? "((), (k))" : "((k), ())");
 	auto prepared = con.Prepare(sql);
 	REQUIRE_FALSE(prepared->HasError());
 	con.BeginTransaction();
@@ -3554,7 +3556,8 @@ TEST_CASE("CBO grouped aggregate state work follows native grouping sets",
 	const auto imported_rows = force_export ? output_rows : 0;
 	REQUIRE(aggregate->input.aggregate_state_work);
 	CHECK(aggregate->input.aggregate_state_work->update_rows == 12);
-	CHECK(aggregate->input.aggregate_state_work->initialize_states == 2 * (output_rows + imported_rows));
+	CHECK(aggregate->input.aggregate_state_work->initialize_states == 2 * output_rows);
+	CHECK(aggregate->input.aggregate_state_work->import_states == 2 * imported_rows);
 	CHECK(aggregate->input.aggregate_state_work->merge_key_work == imported_rows);
 	CHECK(aggregate->input.aggregate_state_work->combine_states == 0);
 	CHECK(aggregate->input.aggregate_state_work->finalize_states == 2 * output_rows);
@@ -3572,6 +3575,9 @@ TEST_CASE("CBO grouped aggregate state work follows native grouping sets",
 	const auto extra_state_work = aggregate->cost.cpu_work - aggregate->children[0]->cost.cpu_work -
 	                              aggregate->input.extra_cpu_work - aggregate->input.inputs[0].local_rows - output_rows;
 	CHECK(extra_state_work == 12 + 4 * output_rows + 3 * imported_rows);
+	const auto first_groups = total_first ? 1 : output_rows - 1;
+	const auto remaining_work = (output_rows - first_groups) * (force_export ? 5 : 2);
+	CHECK(aggregate->cost.total - aggregate->cost.startup == Approx(output_rows + remaining_work));
 }
 
 TEST_CASE("CBO resident hash aggregate costs selected scan key overlap",
@@ -3622,6 +3628,11 @@ TEST_CASE("CBO resident hash aggregate costs selected scan key overlap",
 	CHECK(state.merge_key_work == (scan_ranges ? groups * copies : 0));
 	CHECK(state.combine_states == groups * (copies - 1));
 	CHECK(state.initialize_states == groups * copies);
+	if (scan_ranges) {
+		const auto merge_work = state.merge_key_work + state.combine_states;
+		const auto first_output = MinValue(groups / 2, double(STANDARD_VECTOR_SIZE));
+		CHECK(aggregate->cost.total - aggregate->cost.startup == Approx(2 * groups - first_output + merge_work / 2));
+	}
 
 	auto selected =
 	    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);

@@ -20,6 +20,10 @@ double MultiplyCost(double left, double right) {
 	return MinValue(std::numeric_limits<double>::max(), left * right);
 }
 
+double AggregateMergeWork(const CostAggregateStateWork &work) {
+	return AddCost(AddCost(work.merge_key_work, work.combine_states), work.import_states);
+}
+
 void ValidateRelation(const CostRelation &relation, const LocalTopology &topology) {
 	ValidateCostNumber(relation.global_rows);
 	ValidateCostNumber(relation.local_rows);
@@ -193,7 +197,14 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		ValidateCostNumber(work.state_pointer_writes);
 		ValidateCostNumber(work.merge_key_work);
 		ValidateCostNumber(work.combine_states);
+		ValidateCostNumber(work.import_states);
 		ValidateCostNumber(work.finalize_states);
+		if (work.startup_merge_work) {
+			ValidateCostNumber(*work.startup_merge_work);
+			if (*work.startup_merge_work > AggregateMergeWork(work)) {
+				throw InvalidInputException("CBO aggregate startup exceeds total merge work");
+			}
+		}
 		if (work.startup_finalize_states) {
 			ValidateCostNumber(*work.startup_finalize_states);
 			if (*work.startup_finalize_states > work.finalize_states) {
@@ -539,10 +550,11 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			auto &work = *input.aggregate_state_work;
 			const auto update_cpu = AddCost(work.update_rows, work.state_pointer_writes);
 			const auto init_and_update_cpu = AddCost(work.initialize_states, update_cpu);
-			const auto merge_cpu = AddCost(work.merge_key_work, work.combine_states);
+			const auto merge_cpu = AggregateMergeWork(work);
 			cpu = AddCost(cpu, AddCost(init_and_update_cpu, AddCost(merge_cpu, work.finalize_states)));
+			const auto startup_merge = work.startup_merge_work.value_or(merge_cpu);
 			const auto startup_finalize = work.startup_finalize_states.value_or(work.finalize_states);
-			startup_cpu = AddCost(startup_cpu, AddCost(init_and_update_cpu, AddCost(merge_cpu, startup_finalize)));
+			startup_cpu = AddCost(startup_cpu, AddCost(init_and_update_cpu, AddCost(startup_merge, startup_finalize)));
 		}
 		startup_bytes = read_bytes;
 		child_startup = result.child_cost;
