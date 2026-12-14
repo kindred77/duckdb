@@ -34,6 +34,8 @@ public:
 	unique_ptr<DistinctStatistics> Copy() const;
 
 	void UpdateSample(const Vector &new_data, idx_t count, Vector &hashes);
+	//! Use the caller's append position when the sampling state only lives for one append.
+	void UpdateSample(const Vector &new_data, idx_t count, Vector &hashes, idx_t row_offset);
 	void Update(const Vector &new_data, idx_t count, Vector &hashes);
 
 	string ToString() const;
@@ -46,6 +48,7 @@ public:
 
 private:
 	void UpdateInternal(const Vector &update, idx_t count, Vector &hashes);
+	void UpdateSampleInternal(const Vector &new_data, idx_t count, Vector &hashes, idx_t row_offset);
 
 private:
 	//! For distinct statistics we sample the input to speed up insertions

@@ -44,12 +44,15 @@ void ColumnStatistics::SetDistinct(unique_ptr<DistinctStatistics> distinct) {
 	this->distinct_stats = std::move(distinct);
 }
 
-void ColumnStatistics::UpdateDistinctStatistics(const Vector &v, idx_t count, Vector &hashes) {
+void ColumnStatistics::UpdateDistinctStatistics(const Vector &v, idx_t count, Vector &hashes, optional_idx row_offset) {
 	if (!distinct_stats) {
 		return;
 	}
-	// we use a sample to update the distinct statistics for performance reasons
-	distinct_stats->UpdateSample(v, count, hashes);
+	if (row_offset.IsValid()) {
+		distinct_stats->UpdateSample(v, count, hashes, row_offset.GetIndex());
+	} else {
+		distinct_stats->UpdateSample(v, count, hashes);
+	}
 }
 
 shared_ptr<ColumnStatistics> ColumnStatistics::Copy() const {

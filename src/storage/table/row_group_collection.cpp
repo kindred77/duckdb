@@ -808,13 +808,14 @@ optional_idx RowGroupCollection::Append(DataChunk &chunk, TableAppendState &stat
 		RowGroup::InitializeNextAppend(*last_row_group, state.row_group_append_state);
 		state.row_group_start = next_start;
 	}
+	const auto row_offset = NumericCast<idx_t>(state.current_row);
 	state.current_row += row_t(total_append_count);
 
 	auto local_stats_lock = state.stats.GetLock();
 
 	for (idx_t col_idx = 0; col_idx < types.size(); col_idx++) {
 		auto &column_stats = state.stats.GetStats(*local_stats_lock, col_idx);
-		column_stats.UpdateDistinctStatistics(chunk.data[col_idx], chunk.size(), state.hashes);
+		column_stats.UpdateDistinctStatistics(chunk.data[col_idx], chunk.size(), state.hashes, row_offset);
 	}
 
 	return flushed_row_group_idx;

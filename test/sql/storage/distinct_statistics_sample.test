@@ -134,3 +134,16 @@ SELECT count(*) FROM (
 0
 
 endloop
+
+# Vector-aligned key periods must not repeatedly expose the same subset of keys.
+statement ok
+CREATE TABLE periodic AS
+SELECT (i % 4096)::BIGINT AS k, (i % 4096)::VARCHAR AS s
+FROM range(655360) r(i);
+
+query II
+SELECT (stats(k)).approx_unique BETWEEN 3000 AND 6100,
+       (stats(s)).approx_unique BETWEEN 3000 AND 6100
+FROM periodic LIMIT 1;
+----
+1	1

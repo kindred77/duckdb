@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/statistics/distinct_statistics.hpp"
 
@@ -24,7 +25,8 @@ public:
 
 	void Merge(ColumnStatistics &other);
 
-	void UpdateDistinctStatistics(const Vector &v, idx_t count, Vector &hashes);
+	void UpdateDistinctStatistics(const Vector &v, idx_t count, Vector &hashes,
+	                              optional_idx row_offset = optional_idx());
 
 	BaseStatistics &Statistics();
 
