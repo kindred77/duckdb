@@ -1732,17 +1732,21 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		}
 	}
 	start_phase(&ScanReadMetrics::read_output_ns);
-	types.resize(columns.size());
-	output.data.Initialize(snapshot.domain->manager.GetBufferAllocator(), types, MaxValue<idx_t>(selected, 1));
-	for (idx_t column = 0; column < columns.size(); ++column) {
-		auto &destination = output.data.data[column];
-		VectorOperations::Copy(staging.data[column], destination, active, selected, 0, 0);
-		FlatVector::SetSize(destination, selected);
+	if (selected == slots && ids.size() == columns.size()) {
+		output.data.Move(staging);
+	} else {
+		types.resize(columns.size());
+		output.data.Initialize(snapshot.domain->manager.GetBufferAllocator(), types, MaxValue<idx_t>(selected, 1));
+		for (idx_t column = 0; column < columns.size(); ++column) {
+			auto &destination = output.data.data[column];
+			VectorOperations::Copy(staging.data[column], destination, active, selected, 0, 0);
+			FlatVector::SetSize(destination, selected);
+		}
+		if (scan_metrics) {
+			scan_metrics->output_cells_copied += selected * columns.size();
+		}
 	}
 	output.data.SetChildCardinality(selected);
-	if (scan_metrics) {
-		scan_metrics->output_cells_copied += selected * columns.size();
-	}
 	start_phase(&ScanReadMetrics::read_cleanup_ns);
 	output.metrics = metrics;
 }
