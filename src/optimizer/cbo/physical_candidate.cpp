@@ -21,6 +21,8 @@
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/execution/aggregate_plan.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/execution/window_plan.hpp"
 #include "duckdb/execution/operator/aggregate/physical_window.hpp"
@@ -50,6 +52,7 @@
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/planner/operator/logical_top_n.hpp"
 

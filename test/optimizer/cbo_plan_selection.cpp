@@ -913,6 +913,8 @@ TEST_CASE("CBO single source requests search legal joins and reject forged const
 
 TEST_CASE("CBO fixed Window selections execute native modes after provider lifetime", "[cbo][cbo_window_fixed]") {
 	const auto optional_work = GENERATE(idx_t(0), idx_t(200000));
+	const auto construct_direct = GENERATE(false, true);
+	CAPTURE(construct_direct);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(
@@ -993,10 +995,16 @@ TEST_CASE("CBO fixed Window selections execute native modes after provider lifet
 			REQUIRE_THROWS_WITH(
 			    NativePhysicalPlanBuilder::Plan(*con.context, std::move(missing.logical), missing.recipes),
 			    Catch::Contains("Missing frozen"));
-			auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *binder);
 			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-			owner.physical_plan =
-			    NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+			if (construct_direct) {
+				auto tree =
+				    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *binder);
+				owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(tree));
+			} else {
+				auto native = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *binder);
+				owner.physical_plan =
+				    NativePhysicalPlanBuilder::Plan(*con.context, std::move(native.logical), native.recipes);
+			}
 			owner.properties.always_require_rebind = false;
 			selected_root = owner.physical_plan->Root();
 			CHECK(SelectedPhysicalCount(*selected_root, PhysicalOperatorType::WINDOW) == blocking_count);
@@ -3633,6 +3641,8 @@ TEST_CASE("CBO grouped aggregate startup prices the first finalized output vecto
 	const bool has_total = total_first || layout == Layout::TOTAL_LAST;
 	const string grouping = total_first ? "GROUPING SETS ((), (k))" : (has_total ? "GROUPING SETS ((k), ())" : "k");
 	CAPTURE(perfect, grouping);
+	const auto construct_direct = GENERATE(false, true);
+	CAPTURE(construct_direct);
 	DuckDB db(nullptr);
 	Connection con(db);
 	const idx_t fixture_rows = 2 * STANDARD_VECTOR_SIZE;
@@ -3681,9 +3691,14 @@ TEST_CASE("CBO grouped aggregate startup prices the first finalized output vecto
 	CHECK(*input.aggregate_state_work->startup_finalize_states == 2 * startup_rows);
 	const auto remaining_finalize_work = (output_rows - double(startup_rows)) * 2;
 	CHECK(aggregate->cost.total - aggregate->cost.startup == Approx(output_rows + remaining_finalize_work));
-	auto selected = NativePlanSelection::Extract(memo, root, *aggregate, provider, budget, *planner.binder);
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+	if (construct_direct) {
+		auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *aggregate, provider, budget, *planner.binder);
+		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(tree));
+	} else {
+		auto native = NativePlanSelection::Extract(memo, root, *aggregate, provider, budget, *planner.binder);
+		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(native.logical), native.recipes);
+	}
 	owner.names = planner.names;
 	owner.types = planner.types;
 	owner.properties = planner.properties;

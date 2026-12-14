@@ -1,4 +1,5 @@
 #include "duckdb/execution/window_plan.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/execution/operator/aggregate/physical_streaming_window.hpp"
 #include "duckdb/execution/operator/aggregate/physical_window.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"

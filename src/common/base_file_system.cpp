@@ -295,7 +295,7 @@ static string GetNativeDiskVolume(const string &path) {
 	const auto unicode_path = LocalFileSystem::NormalizeExpandedPathToUnicode(path);
 	wchar_t mount[MAX_PATH + 1];
 	const wchar_t *mount_path = mount;
-	unique_ptr<wchar_t[]> extended;
+	unsafe_unique_array<wchar_t> extended;
 	if (!GetVolumePathNameW(unicode_path.c_str(), mount, MAX_PATH + 1)) {
 		extended = make_unsafe_uniq_array<wchar_t>(32768);
 		if (!GetVolumePathNameW(unicode_path.c_str(), extended.get(), 32768)) {
