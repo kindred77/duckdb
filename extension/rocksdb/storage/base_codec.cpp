@@ -106,13 +106,14 @@ uint32_t EncodeValues<string_t>(const Vector &input, idx_t offset, idx_t count, 
 }
 
 template <class T>
-void DecodeValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t count, idx_t size, Vector &result) {
+void DecodeValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t count, idx_t size, Vector &result,
+                  idx_t offset) {
 	const auto validity_size = ValidityBytes(count);
 	if (size < validity_size || (size - validity_size) / sizeof(T) != count ||
 	    (size - validity_size) % sizeof(T) != 0) {
 		throw InvalidInputException("Invalid fixed-width column page length");
 	}
-	auto writer = FlatVector::Writer<T>(result, count);
+	auto writer = FlatVector::Writer<T>(result, count, offset);
 	for (idx_t i = 0; i < count; ++i) {
 		auto bits = LoadLE(data + validity_size + i * sizeof(T), sizeof(T));
 		if (!Valid(validity, i)) {
@@ -134,7 +135,8 @@ void DecodeValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t count,
 }
 
 template <>
-void DecodeValues<string_t>(const_data_ptr_t data, const_data_ptr_t validity, idx_t count, idx_t size, Vector &result) {
+void DecodeValues<string_t>(const_data_ptr_t data, const_data_ptr_t validity, idx_t count, idx_t size, Vector &result,
+                            idx_t offset) {
 	const auto validity_size = ValidityBytes(count);
 	if (size < validity_size || count + 1 > (size - validity_size) / sizeof(uint32_t)) {
 		throw InvalidInputException("Invalid string column offsets length");
@@ -145,7 +147,7 @@ void DecodeValues<string_t>(const_data_ptr_t data, const_data_ptr_t validity, id
 	if (LoadLE(offsets, 4) != 0 || LoadLE(offsets + count * 4, 4) != payload_size) {
 		throw InvalidInputException("Invalid string column offset endpoints");
 	}
-	auto writer = FlatVector::Writer<string_t>(result, count);
+	auto writer = FlatVector::Writer<string_t>(result, count, offset);
 	idx_t previous = 0;
 	for (idx_t i = 0; i < count; ++i) {
 		const auto next = LoadLE(offsets + (i + 1) * 4, 4);
@@ -186,7 +188,7 @@ struct ColumnCodec {
 	uint16_t encoding;
 	idx_t (*measure)(const Vector &, idx_t, idx_t, idx_t);
 	uint32_t (*encode)(const Vector &, idx_t, idx_t, data_ptr_t);
-	void (*decode)(const_data_ptr_t, const_data_ptr_t, idx_t, idx_t, Vector &);
+	void (*decode)(const_data_ptr_t, const_data_ptr_t, idx_t, idx_t, Vector &, idx_t);
 	void (*scatter)(const Vector &, std::span<const ColumnScatterPosition>, Vector &);
 };
 
@@ -287,7 +289,7 @@ EncodedColumnPage EncodeColumnPage(const Vector &input, idx_t offset, idx_t coun
 	return result;
 }
 static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &allocator, DataChunk &staging,
-                                   std::span<uint8_t> scratch_bytes, idx_t limit) {
+                                   std::span<uint8_t> scratch_bytes, idx_t limit, bool append = false) {
 	const auto &codec = Codec(page.physical_type);
 	CheckLimit(page.decoded_length, limit);
 	CheckLimit(page.bytes.size(), limit);
@@ -350,8 +352,22 @@ static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &alloca
 		throw InvalidInputException("Invalid column page validity or NULL count");
 	}
 	const auto type = LogicalType(codec.logical_type);
-	if (staging.ColumnCount() != 1 || staging.data[0].GetType() != type ||
-	    staging.GetCapacity() < MaxValue<idx_t>(page.row_count, 1)) {
+	idx_t offset = 0;
+	if (append) {
+		if (staging.ColumnCount() != 1 || staging.data[0].GetType() != type ||
+		    staging.data[0].GetVectorType() != VectorType::FLAT_VECTOR || !staging.data[0].GetBufferRef()) {
+			throw InvalidInputException("Column page append requires private flat workspace of the same type");
+		}
+		offset = staging.size();
+		const auto capacity = staging.GetCapacity();
+		if (offset > capacity || page.row_count > capacity - offset) {
+			throw InvalidInputException("Column page append exceeds workspace capacity");
+		}
+		staging.data[0].CheckCapacity(offset + page.row_count);
+		ValidityMask all_valid(nullptr, page.row_count);
+		FlatVector::ValidityMutable(staging.data[0]).SliceInPlace(all_valid, offset, 0, page.row_count);
+	} else if (staging.ColumnCount() != 1 || staging.data[0].GetType() != type ||
+	           staging.GetCapacity() < MaxValue<idx_t>(page.row_count, 1)) {
 		staging.Destroy();
 		staging.Initialize(allocator, {type}, MaxValue<idx_t>(page.row_count, 1));
 	} else if (type.id() == LogicalTypeId::VARCHAR) {
@@ -362,8 +378,8 @@ static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &alloca
 	} else {
 		staging.Reset();
 	}
-	codec.decode(data, validity, page.row_count, page.decoded_length, staging.data[0]);
-	staging.CheckCardinality(page.row_count);
+	codec.decode(data, validity, page.row_count, page.decoded_length, staging.data[0], offset);
+	staging.CheckCardinality(offset + page.row_count);
 }
 void DecodeColumnPage(const ColumnPageView &page, Allocator &allocator, Vector &output, idx_t limit) {
 	DataChunk staging;
@@ -373,6 +389,11 @@ void DecodeColumnPage(const ColumnPageView &page, Allocator &allocator, Vector &
 void DecodeColumnPageInto(const ColumnPageView &page, Allocator &allocator, DataChunk &scratch,
                           std::span<uint8_t> scratch_bytes, idx_t limit) {
 	DecodeColumnPageBuffer(page, allocator, scratch, scratch_bytes, limit);
+}
+
+void AppendColumnPageInto(const ColumnPageView &page, Allocator &allocator, DataChunk &target,
+                          std::span<uint8_t> scratch_bytes, idx_t limit) {
+	DecodeColumnPageBuffer(page, allocator, target, scratch_bytes, limit, true);
 }
 
 } // namespace rocks_storage

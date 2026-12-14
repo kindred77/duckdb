@@ -1498,7 +1498,10 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				validate = !cached;
 				if (!cached) {
 					cached = make_uniq<StorageBaseReader>(snapshot, tablet, entry, std::move(projection), base_options);
-					cached->RetainDecodedPages(cache->owner);
+					// Full-page preflight is consumed once; selected-row readers reuse immutable decoded pages.
+					if (cache->index_rows) {
+						cached->RetainDecodedPages(cache->owner);
+					}
 				}
 				source = cached.get();
 			} else {

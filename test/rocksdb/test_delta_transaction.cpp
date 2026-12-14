@@ -6308,71 +6308,68 @@ TEST_CASE("Storage rejects oversized primary preparation before encoding or targ
 
 TEST_CASE("Storage hot Delta reads bound overwrite decoding including private overlays and NULL",
           "[rocks_transaction][rocks_hot_delta]") {
-		DuckDB db(nullptr);
-		auto &manager = BufferManager::GetBufferManager(*db.instance);
-		auto &allocator = manager.GetBufferAllocator();
-		StorageOptions options;
-	    StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("hot-delta"), 1, options);
-	    TableId table;
-		{
-			auto transaction = domain.Begin();
-			transaction->BeginStatement();
-			table =
-			    transaction->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::VARCHAR, true}}, 1, {1}});
-			transaction->FinishStatement();
-			transaction->BeginStatement();
-			DataChunk input;
-			input.Initialize(allocator, {LogicalType::BIGINT, LogicalType::VARCHAR});
-			FlatVector::Writer<int64_t>(input.data[0], 1).WriteValue(1);
-			FlatVector::Writer<string_t>(input.data[1], 1).WriteValue(string_t(string(65536, 'a')));
-			transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH);
-			transaction->FinishStatement();
-			REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
-		}
-		auto old = domain.CaptureSnapshot();
-		const auto target = old->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
-		REQUIRE(target.has_value());
-		auto update = [&](StorageTransaction &transaction, std::optional<string> value) {
-			transaction.BeginStatement();
-			DataChunk input;
-			input.Initialize(allocator, {LogicalType::VARCHAR});
-			{
-				auto writer = FlatVector::Writer<string_t>(input.data[0], 1);
-				if (value) {
-					writer.WriteValue(string_t(*value));
-				} else {
-					writer.WriteNull();
-				}
-			}
-			transaction.Stage(table, 1, MutationKind::UPDATE, input, VALUE_ONLY,
-			                  std::span<const RowTarget>(&*target, 1));
-			transaction.FinishStatement();
-		};
-		for (idx_t version = 0; version < 8; ++version) {
-			auto transaction = domain.Begin();
-			update(*transaction, string(65536, char('b' + version)));
-			REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
-		}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &allocator = manager.GetBufferAllocator();
+	StorageOptions options;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("hot-delta"), 1, options);
+	TableId table;
+	{
 		auto transaction = domain.Begin();
-		auto check = [&](StorageReadBatch result, std::optional<string> value, idx_t pages = 1) {
-			REQUIRE(result.data.size() == 1);
+		transaction->BeginStatement();
+		table = transaction->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::VARCHAR, true}}, 1, {1}});
+		transaction->FinishStatement();
+		transaction->BeginStatement();
+		DataChunk input;
+		input.Initialize(allocator, {LogicalType::BIGINT, LogicalType::VARCHAR});
+		FlatVector::Writer<int64_t>(input.data[0], 1).WriteValue(1);
+		FlatVector::Writer<string_t>(input.data[1], 1).WriteValue(string_t(string(65536, 'a')));
+		transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		transaction->FinishStatement();
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	}
+	auto old = domain.CaptureSnapshot();
+	const auto target = old->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+	REQUIRE(target.has_value());
+	auto update = [&](StorageTransaction &transaction, std::optional<string> value) {
+		transaction.BeginStatement();
+		DataChunk input;
+		input.Initialize(allocator, {LogicalType::VARCHAR});
+		{
+			auto writer = FlatVector::Writer<string_t>(input.data[0], 1);
 			if (value) {
-				REQUIRE(result.data.GetValue(0, 0).GetValue<string>() == *value);
+				writer.WriteValue(string_t(*value));
 			} else {
-				REQUIRE(result.data.GetValue(0, 0).IsNull());
+				writer.WriteNull();
 			}
-			REQUIRE(result.metrics.delta_decoded_pages == pages);
-			REQUIRE(result.metrics.delta_scattered_values == pages);
-			REQUIRE(result.metrics.delta_decoded_bytes <= 131072 * pages);
-
-		};
-	    check(transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY), string(65536, 'i'), 1);
-	    update(*transaction, string(65536, 'z'));
-	    check(transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY), string(65536, 'z'), 1);
-	    update(*transaction, std::nullopt);
-	    check(transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY), std::nullopt, 1);
-	    check(old->Read(table, 1, 1, 0, 1, VALUE_ONLY), string(65536, 'a'), 0);
-		transaction->Rollback();
+		}
+		transaction.Stage(table, 1, MutationKind::UPDATE, input, VALUE_ONLY, std::span<const RowTarget>(&*target, 1));
+		transaction.FinishStatement();
+	};
+	for (idx_t version = 0; version < 8; ++version) {
+		auto transaction = domain.Begin();
+		update(*transaction, string(65536, char('b' + version)));
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	}
+	auto transaction = domain.Begin();
+	auto check = [&](StorageReadBatch result, std::optional<string> value, idx_t pages = 1) {
+		REQUIRE(result.data.size() == 1);
+		if (value) {
+			REQUIRE(result.data.GetValue(0, 0).GetValue<string>() == *value);
+		} else {
+			REQUIRE(result.data.GetValue(0, 0).IsNull());
+		}
+		REQUIRE(result.metrics.delta_decoded_pages == pages);
+		REQUIRE(result.metrics.delta_scattered_values == pages);
+		REQUIRE(result.metrics.delta_decoded_bytes <= 131072 * pages);
+	};
+	check(transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY), string(65536, 'i'), 1);
+	update(*transaction, string(65536, 'z'));
+	check(transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY), string(65536, 'z'), 1);
+	update(*transaction, std::nullopt);
+	check(transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY), std::nullopt, 1);
+	check(old->Read(table, 1, 1, 0, 1, VALUE_ONLY), string(65536, 'a'), 0);
+	transaction->Rollback();
 }
 
 TEST_CASE("Cumulative Delta pages preserve partial overrides and NULL values",
@@ -10670,4 +10667,64 @@ TEST_CASE("Runtime bitmap limit changes use original transaction conflicts and s
 		        20);
 		REQUIRE(domain.CaptureSnapshot()->TabletHead(table, 1).bitmap_merge_max_operands == (setter_wins ? 0 : 32));
 	}
+}
+
+TEST_CASE("Prepared full page reads consume single-use Base values without a second payload copy",
+          "[rocks_base_preflight_output]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.base.page_rows = 64;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("base-preflight-output"), 1,
+	                     options);
+	const auto table = Seed(domain);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT}, 4096);
+		{
+			auto keys = FlatVector::Writer<int64_t>(input.data[0], 4096);
+			auto values = FlatVector::Writer<int64_t>(input.data[1], 4096);
+			for (idx_t row = 0; row < 4096; ++row) {
+				keys.WriteValue(int64_t(row + 1));
+				if (row % 17 == 0) {
+					values.WriteNull();
+				} else {
+					values.WriteValue(int64_t(row * 10));
+				}
+			}
+		}
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	FlushBase(domain, table);
+	auto snapshot = domain.CaptureSnapshot();
+	const auto group = snapshot->RowGroup(table, 1, 1);
+	const auto first = std::find_if(group.pages.begin(), group.pages.end(),
+	                                [](const StoragePageEntry &page) { return page.column_id == 0; });
+	REQUIRE(first != group.pages.end());
+	ScanReadPlan plan;
+	plan.output_columns = {1, 2};
+	plan.batch_rows = 127;
+	plan.collect_metrics = true;
+	ColumnScanRange range {0, 1, first->page_ordinal, first->page_ordinal + 1};
+	auto cursor = snapshot->OpenColumnScan(table, 1, plan, {}, range);
+	REQUIRE(cursor->PrepareFullPageTask().reserved);
+	idx_t seen = 0;
+	while (auto batch = cursor->Next()) {
+		for (idx_t row = 0; row < batch->data.size(); ++row, ++seen) {
+			REQUIRE(batch->data.GetValue(0, row).GetValue<int64_t>() == int64_t(seen + 1));
+			if (seen % 17 == 0) {
+				REQUIRE(batch->data.GetValue(1, row).IsNull());
+			} else {
+				REQUIRE(batch->data.GetValue(1, row).GetValue<int64_t>() == int64_t(seen * 10));
+			}
+		}
+	}
+	REQUIRE(seen == first->row_count);
+	const auto &work = *cursor->metrics();
+	REQUIRE(work.base_page_cells_copied == 0);
+	REQUIRE(work.base_page_cells_decoded_direct + work.base_page_cells_reused == seen * 2);
 }

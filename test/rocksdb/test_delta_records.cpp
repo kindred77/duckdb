@@ -411,3 +411,28 @@ TEST_CASE("Original Delta metadata inspection borrows bounded chunks without eva
 	auto full_chunk = EncodeDeltaRecord(key, first, input, {8, 10, 1}, allocator, RECORD_LIMIT);
 	REQUIRE(InspectColumnDeltaEnvelope(key, full_chunk.View(), {8, 10, 1}, 2).end_row == 8);
 }
+
+TEST_CASE("Shared page decoder appends without resetting NULL prefixes or retaining dirty suffix bits",
+          "[rocks_page_append]") {
+	DuckDB db(nullptr);
+	auto &allocator = BufferAllocator::Get(*db.instance);
+	Vector values(LogicalType::BIGINT);
+	{
+		auto writer = FlatVector::Writer<int64_t>(values, 3);
+		writer.WriteValue(11);
+		writer.WriteNull();
+		writer.WriteValue(33);
+	}
+	auto encoded = EncodeColumnPage(values, 0, 3, allocator, RECORD_LIMIT, false);
+	DataChunk target;
+	target.Initialize(allocator, {LogicalType::BIGINT}, 6);
+	FlatVector::ValidityMutable(target.data[0]).SetInvalid(3);
+	AppendColumnPageInto(encoded.View(), allocator, target, {}, RECORD_LIMIT);
+	AppendColumnPageInto(encoded.View(), allocator, target, {}, RECORD_LIMIT);
+	REQUIRE(target.size() == 6);
+	for (idx_t row = 0; row < 6; ++row) {
+		REQUIRE(Value::NotDistinctFrom(target.GetValue(0, row), values.GetValue(row % 3)));
+	}
+	REQUIRE_THROWS(AppendColumnPageInto(encoded.View(), allocator, target, {}, RECORD_LIMIT));
+	REQUIRE(target.GetValue(0, 3).GetValue<int64_t>() == 11);
+}

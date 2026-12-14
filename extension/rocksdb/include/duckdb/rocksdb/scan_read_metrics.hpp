@@ -82,6 +82,8 @@ struct ScanReadMetrics {
 	std::uint64_t base_payload_auth_ns {0};
 	std::uint64_t base_decode_ns {0};
 	std::uint64_t base_copy_ns {0};
+	// Decoded physical page cells transferred or copied into Base read output.
+	std::uint64_t base_page_cells_copied {0}, base_page_cells_reused {0}, base_page_cells_decoded_direct {0};
 	// External Base selected reads: per-row directory probes and grouping time (fetch subset).
 	std::uint64_t base_selection_page_probes {0};
 	std::uint64_t base_selection_plan_ns {0};

@@ -1194,3 +1194,93 @@ TEST_CASE("Hash utilities select configured and forced capabilities with indepen
 	result = connection.Query("SELECT sha256('abc')");
 	REQUIRE(CHECK_COLUMN(result, 0, {Value("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")}));
 }
+
+TEST_CASE("Complete Base physical pages avoid a second payload copy while preserving output ownership",
+          "[rocks_base_page_output]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-page-owned-output");
+	fs.CreateDirectory(root);
+	BaseFileOptions options;
+	bool multiple_pages = false;
+	SECTION("one physical page per column") {
+	}
+	SECTION("many physical pages with unaligned NULL bitmap offsets") {
+		multiple_pages = true;
+	}
+	options.page_rows = multiple_pages ? 65 : 4096;
+	options.max_read_rows = 4096;
+	const vector<BaseColumnSpec> columns {{1, LogicalType::BIGINT}, {2, LogicalType::VARCHAR}};
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR}, 4096);
+	{
+		auto numbers = FlatVector::Writer<int64_t>(input.data[0], 4096);
+		auto strings = FlatVector::Writer<string_t>(input.data[1], 4096);
+		for (idx_t row = 0; row < 4096; ++row) {
+			if (row % 17 == 0) {
+				numbers.WriteNull();
+				strings.WriteNull();
+			} else {
+				numbers.WriteValue(int64_t(row));
+				strings.WriteValue(string_t(string(80, char('a' + row % 20))));
+			}
+		}
+	}
+	BaseSegmentWriter writer(fs, manager, root, {1, 2, 9901, 1, 7}, columns, options);
+	writer.Append(input);
+	auto file = writer.Finish();
+	DataChunk retained;
+	{
+		BaseSegmentReader reader(fs, manager, root, file.Reference(), {7, 4096}, columns, options);
+		ScanReadMetrics work;
+		reader.ReadRange(0, 4096, retained, &work);
+		REQUIRE(retained.GetCapacity() >= 4096);
+		for (idx_t row = 0; row < 4096; ++row) {
+			for (idx_t column = 0; column < 2; ++column) {
+				REQUIRE(Value::NotDistinctFrom(retained.GetValue(column, row), input.GetValue(column, row)));
+			}
+		}
+		DataChunk subsequent;
+		ScanReadMetrics partial;
+		reader.ReadRange(3, 7, subsequent, &partial);
+		REQUIRE(subsequent.size() == 7);
+		REQUIRE(partial.base_page_cells_copied == 14);
+		REQUIRE(partial.base_page_cells_reused == 0);
+		REQUIRE(retained.GetValue(0, 1).GetValue<int64_t>() == 1);
+		REQUIRE(work.base_page_cells_copied == 0);
+		REQUIRE(work.base_page_cells_reused == (multiple_pages ? 0 : 8192));
+		REQUIRE(work.base_page_cells_decoded_direct == (multiple_pages ? 8192 : 0));
+	}
+	input.Reset();
+	REQUIRE(retained.GetValue(1, 1).GetValue<string>() == string(80, 'b'));
+	retained.Reset();
+	REQUIRE(retained.GetCapacity() >= 4096);
+}
+
+TEST_CASE("Base page transfer keeps shared decoded pages independent from mutable caller output",
+          "[rocks_base_page_output_cache]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-page-output-cache");
+	fs.CreateDirectory(root);
+	DataChunk input;
+	FillChunk(input, manager.GetBufferAllocator());
+	BaseFileOptions options;
+	options.page_rows = 2;
+	BaseSegmentWriter writer(fs, manager, root, {1, 2, 9902, 1, 7}, Columns(), options);
+	writer.Append(input);
+	auto file = writer.Finish();
+	BaseSegmentReader reader(fs, manager, root, file.Reference(), {7, 3}, Columns(), options);
+	reader.RetainDecodedPages(std::make_shared<int>(1));
+	DataChunk first, second;
+	ScanReadMetrics work;
+	reader.ReadRange(0, 2, first, &work);
+	const auto original = first.GetValue(0, 0);
+	first.SetValue(0, 0, Value::BIGINT(999));
+	reader.ReadRange(0, 2, second, &work);
+	REQUIRE(Value::NotDistinctFrom(second.GetValue(0, 0), original));
+	REQUIRE(work.base_page_cells_reused == 0);
+	REQUIRE(work.base_page_cells_copied == 2 * 2 * input.ColumnCount());
+}
