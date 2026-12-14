@@ -185,7 +185,7 @@ struct WindowValueExecutor {
 	//! Blocking APIs
 	static unique_ptr<FunctionData> Bind(BindWindowFunctionInput &input);
 	static void GetBounds(WindowBoundsSet &required, const BoundWindowExpression &wexpr);
-	static void GetSharing(WindowExecutor &executor, WindowSharedExpressions &shared);
+	static void GetSharing(WindowExpressionLayout &layout, WindowSharedExpressions &shared);
 
 	static unique_ptr<GlobalSinkState> GetGlobal(ClientContext &client, const WindowExecutor &executor,
 	                                             const idx_t payload_count, const ValidityMask &partition_mask,
@@ -216,12 +216,12 @@ void WindowValueExecutor::GetBounds(WindowBoundsSet &required, const BoundWindow
 	required.insert(FRAME_END);
 }
 
-void WindowValueExecutor::GetSharing(WindowExecutor &executor, WindowSharedExpressions &shared) {
+void WindowValueExecutor::GetSharing(WindowExpressionLayout &layout, WindowSharedExpressions &shared) {
 	//	The children have to be handled separately because only the first one is global
-	const auto &wexpr = executor.wexpr;
+	const auto &wexpr = layout.wexpr;
 	D_ASSERT(!wexpr.GetChildren().empty());
 
-	auto &child_idx = executor.child_idx;
+	auto &child_idx = layout.child_idx;
 	child_idx.emplace_back(shared.RegisterCollection(wexpr.GetChildren()[0], wexpr.IgnoreNulls()));
 
 	if (wexpr.GetChildren().size() > 1) {
@@ -230,7 +230,7 @@ void WindowValueExecutor::GetSharing(WindowExecutor &executor, WindowSharedExpre
 	if (wexpr.GetChildren().size() > 2) {
 		child_idx.emplace_back(shared.RegisterEvaluate(wexpr.GetChildren()[2]));
 	}
-	auto &arg_order_idx = executor.arg_order_idx;
+	auto &arg_order_idx = layout.arg_order_idx;
 	for (const auto &order : wexpr.ArgOrders()) {
 		arg_order_idx.emplace_back(shared.RegisterSink(order.expression));
 	}
@@ -582,15 +582,15 @@ unique_ptr<FunctionData> WindowLeadLagExecutor::Bind(BindWindowFunctionInput &in
 static WindowFunction GetLeadLagFunction(const char *name, const ExpressionType &type) {
 	const auto bind = WindowLeadLagExecutor::Bind;
 	const auto bounds = WindowLeadLagLocalState::GetBounds;
-	const auto sharing = WindowLeadLagExecutor::GetSharing;
 	const auto global = WindowLeadLagExecutor::GetGlobal;
 	const auto local = WindowLeadLagExecutor::GetLocal;
 	const auto sink = WindowLeadLagLocalState::Sinker;
 	const auto finalize = WindowLeadLagLocalState::Finalizer;
 	const auto evaluate = WindowLeadLagExecutor::GetData;
 
-	WindowFunction func(name, {}, LogicalType::ANY, type, bind, bounds, sharing, global, local, sink, finalize,
+	WindowFunction func(name, {}, LogicalType::ANY, type, bind, bounds, nullptr, global, local, sink, finalize,
 	                    evaluate);
+	WindowExpressionLayout::SetCallback(func, WindowLeadLagExecutor::GetSharing);
 	auto &sig = func.GetSignature();
 
 	// Type of the default value is not actually T, as it is force-cast to the return type - not unified.
@@ -930,10 +930,10 @@ void WindowFirstValueExecutor::StreamData(ExecutionContext &context, DataChunk &
 
 WindowFunction FirstValueFun::GetFunction() {
 	WindowFunction fun(Name, {}, LogicalType::ANY, ExpressionType::WINDOW_FIRST_VALUE, WindowFirstValueExecutor::Bind,
-	                   WindowFirstValueExecutor::GetBounds, WindowFirstValueExecutor::GetSharing,
-	                   WindowFirstValueExecutor::GetGlobal, WindowFirstValueExecutor::GetLocal,
-	                   WindowValueLocalState::Sinker, WindowValueLocalState::Finalizer,
-	                   WindowFirstValueExecutor::GetData);
+	                   WindowFirstValueExecutor::GetBounds, nullptr, WindowFirstValueExecutor::GetGlobal,
+	                   WindowFirstValueExecutor::GetLocal, WindowValueLocalState::Sinker,
+	                   WindowValueLocalState::Finalizer, WindowFirstValueExecutor::GetData);
+	WindowExpressionLayout::SetCallback(fun, WindowFirstValueExecutor::GetSharing);
 	fun.GetSignature().AddParameter("expr", LogicalTypeId::ANY);
 	fun.SetCanStreamCallback(WindowFirstValueExecutor::CanStream);
 	fun.SetStreamingStateCallback(WindowFirstValueExecutor::GetStreamingState);
@@ -1055,10 +1055,10 @@ void WindowLastValueExecutor::StreamData(ExecutionContext &context, DataChunk &i
 
 WindowFunction LastValueFun::GetFunction() {
 	WindowFunction fun(Name, {}, LogicalType::ANY, ExpressionType::WINDOW_LAST_VALUE, WindowLastValueExecutor::Bind,
-	                   WindowLastValueExecutor::GetBounds, WindowLastValueExecutor::GetSharing,
-	                   WindowLastValueExecutor::GetGlobal, WindowLastValueExecutor::GetLocal,
-	                   WindowValueLocalState::Sinker, WindowValueLocalState::Finalizer,
-	                   WindowLastValueExecutor::GetData);
+	                   WindowLastValueExecutor::GetBounds, nullptr, WindowLastValueExecutor::GetGlobal,
+	                   WindowLastValueExecutor::GetLocal, WindowValueLocalState::Sinker,
+	                   WindowValueLocalState::Finalizer, WindowLastValueExecutor::GetData);
+	WindowExpressionLayout::SetCallback(fun, WindowLastValueExecutor::GetSharing);
 	fun.GetSignature().AddParameter("expr", LogicalTypeId::ANY);
 	fun.SetCanStreamCallback(WindowLastValueExecutor::CanStream);
 	fun.SetStreamingStateCallback(WindowLastValueExecutor::GetStreamingState);
@@ -1235,10 +1235,10 @@ void WindowNthValueStreamingState::StreamData(ExecutionContext &context, DataChu
 
 WindowFunction NthValueFun::GetFunction() {
 	WindowFunction fun(Name, {}, LogicalType::ANY, ExpressionType::WINDOW_NTH_VALUE, WindowNthValueExecutor::Bind,
-	                   WindowNthValueExecutor::GetBounds, WindowNthValueExecutor::GetSharing,
-	                   WindowNthValueExecutor::GetGlobal, WindowNthValueExecutor::GetLocal,
-	                   WindowValueLocalState::Sinker, WindowValueLocalState::Finalizer,
-	                   WindowNthValueExecutor::GetData);
+	                   WindowNthValueExecutor::GetBounds, nullptr, WindowNthValueExecutor::GetGlobal,
+	                   WindowNthValueExecutor::GetLocal, WindowValueLocalState::Sinker,
+	                   WindowValueLocalState::Finalizer, WindowNthValueExecutor::GetData);
+	WindowExpressionLayout::SetCallback(fun, WindowNthValueExecutor::GetSharing);
 	fun.GetSignature().AddParameter("expr", LogicalTypeId::ANY).AddParameter("n", LogicalType::BIGINT);
 	fun.SetCanStreamCallback(WindowNthValueExecutor::CanStream);
 	fun.SetStreamingStateCallback(WindowNthValueExecutor::GetStreamingState);
@@ -1316,7 +1316,7 @@ void WindowNthValueExecutor::GetData(ExecutionContext &context, DataChunk &eval_
 //===--------------------------------------------------------------------===//
 struct WindowFillExecutor : public WindowValueExecutor {
 	static unique_ptr<FunctionData> Bind(BindWindowFunctionInput &input);
-	static void GetSharing(WindowExecutor &executor, WindowSharedExpressions &shared);
+	static void GetSharing(WindowExpressionLayout &layout, WindowSharedExpressions &shared);
 
 	static unique_ptr<GlobalSinkState> GetGlobal(ClientContext &client, const WindowExecutor &executor,
 	                                             const idx_t payload_count, const ValidityMask &partition_mask,
@@ -1772,18 +1772,18 @@ unique_ptr<FunctionData> WindowFillExecutor::Bind(BindWindowFunctionInput &input
 	return nullptr;
 }
 
-void WindowFillExecutor::GetSharing(WindowExecutor &executor, WindowSharedExpressions &shared) {
-	const auto &wexpr = executor.wexpr;
+void WindowFillExecutor::GetSharing(WindowExpressionLayout &layout, WindowSharedExpressions &shared) {
+	const auto &wexpr = layout.wexpr;
 	D_ASSERT(!wexpr.GetChildren().empty());
 
 	//! Never ignore nulls (that's the point!)
-	auto &child_idx = executor.child_idx;
+	auto &child_idx = layout.child_idx;
 	child_idx.emplace_back(shared.RegisterCollection(wexpr.GetChildren()[0], false));
 
 	//	If the argument order is prefix of the partition ordering,
 	//	then we can just use the partition ordering.
 	auto &arg_orders = wexpr.ArgOrders();
-	auto &arg_order_idx = executor.arg_order_idx;
+	auto &arg_order_idx = layout.arg_order_idx;
 	if (BoundWindowExpression::GetSharedOrders(wexpr.OrderBy(), arg_orders) != arg_orders.size()) {
 		for (const auto &order : wexpr.ArgOrders()) {
 			arg_order_idx.emplace_back(shared.RegisterSink(order.expression));
@@ -1793,17 +1793,17 @@ void WindowFillExecutor::GetSharing(WindowExecutor &executor, WindowSharedExpres
 	//	We need the sort values for interpolation, so either use the range or the secondary ordering expression
 	if (arg_order_idx.empty()) {
 		//	We use the range ordering, even if it has not been defined
-		if (executor.range_idx == DConstants::INVALID_INDEX) {
+		if (layout.range_idx == DConstants::INVALID_INDEX) {
 			// the first ordering - also when it is shared with an argument ordering that is a prefix of the orderings
 			D_ASSERT(!wexpr.OrderBy().empty());
 			//	We don't need the validity mask because we have also requested the valid range for the ordering.
-			executor.range_idx = shared.RegisterCollection(wexpr.OrderBy()[0].expression, false);
+			layout.range_idx = shared.RegisterCollection(wexpr.OrderBy()[0].expression, false);
 		}
-		executor.aux_idx.emplace_back(executor.range_idx);
+		layout.aux_idx.emplace_back(layout.range_idx);
 	} else {
 		//	For secondary sorts, we need the entire collection so we can interpolate using the values
 		D_ASSERT(arg_order_idx.size() == 1);
-		executor.aux_idx.emplace_back(shared.RegisterCollection(wexpr.ArgOrders()[0].expression, false));
+		layout.aux_idx.emplace_back(shared.RegisterCollection(wexpr.ArgOrders()[0].expression, false));
 	}
 }
 
@@ -1870,9 +1870,10 @@ void WindowFillLocalState::Finalizer(ExecutionContext &context, CollectionPtr co
 
 WindowFunction FillFun::GetFunction() {
 	WindowFunction fun(Name, {}, LogicalType::ANY, ExpressionType::WINDOW_FILL, WindowFillExecutor::Bind,
-	                   WindowFillLocalState::GetBounds, WindowFillExecutor::GetSharing, WindowFillExecutor::GetGlobal,
+	                   WindowFillLocalState::GetBounds, nullptr, WindowFillExecutor::GetGlobal,
 	                   WindowFillExecutor::GetLocal, WindowFillLocalState::Sinker, WindowFillLocalState::Finalizer,
 	                   WindowFillExecutor::GetData);
+	WindowExpressionLayout::SetCallback(fun, WindowFillExecutor::GetSharing);
 	fun.GetSignature().AddParameter("expr", LogicalTypeId::ANY);
 
 	//! Never ignore nulls (that's the point!)

@@ -124,7 +124,7 @@ public:
 //===--------------------------------------------------------------------===//
 struct WindowPeerExecutor : public WindowExecutor {
 	//! Blocking APIs
-	static void GetSharing(WindowExecutor &executor, WindowSharedExpressions &shared);
+	static void GetSharing(WindowExpressionLayout &layout, WindowSharedExpressions &shared);
 
 	static unique_ptr<GlobalSinkState> GetGlobal(ClientContext &client, const WindowExecutor &executor,
 	                                             const idx_t payload_count, const ValidityMask &partition_mask,
@@ -140,9 +140,9 @@ struct WindowPeerExecutor : public WindowExecutor {
 	}
 };
 
-void WindowPeerExecutor::GetSharing(WindowExecutor &executor, WindowSharedExpressions &shared) {
-	const auto &wexpr = executor.wexpr;
-	auto &arg_order_idx = executor.arg_order_idx;
+void WindowPeerExecutor::GetSharing(WindowExpressionLayout &layout, WindowSharedExpressions &shared) {
+	const auto &wexpr = layout.wexpr;
+	auto &arg_order_idx = layout.arg_order_idx;
 	for (const auto &order : wexpr.ArgOrders()) {
 		arg_order_idx.emplace_back(shared.RegisterSink(order.expression));
 	}
@@ -193,9 +193,10 @@ void WindowRankExecutor::GetBounds(WindowBoundsSet &required, const BoundWindowE
 
 WindowFunction RankFun::GetFunction() {
 	WindowFunction fun(Name, {}, LogicalType::BIGINT, ExpressionType::WINDOW_RANK, nullptr,
-	                   WindowRankExecutor::GetBounds, WindowRankExecutor::GetSharing, WindowRankExecutor::GetGlobal,
+	                   WindowRankExecutor::GetBounds, nullptr, WindowRankExecutor::GetGlobal,
 	                   WindowRankExecutor::GetLocal, WindowRankLocalState::Sinker, WindowRankLocalState::Finalizer,
 	                   WindowRankExecutor::GetData);
+	WindowExpressionLayout::SetCallback(fun, WindowRankExecutor::GetSharing);
 	fun.SetIsRanking(true);
 	fun.SetCanStreamCallback(WindowRankExecutor::CanStream);
 	fun.SetStreamingStateCallback(WindowRankExecutor::GetStreamingState);
@@ -397,10 +398,10 @@ void WindowPercentRankExecutor::GetBounds(WindowBoundsSet &required, const Bound
 }
 WindowFunction PercentRankFun::GetFunction() {
 	WindowFunction fun(Name, {}, LogicalType::DOUBLE, ExpressionType::WINDOW_PERCENT_RANK, nullptr,
-	                   WindowPercentRankExecutor::GetBounds, WindowPercentRankExecutor::GetSharing,
-	                   WindowPercentRankExecutor::GetGlobal, WindowPercentRankExecutor::GetLocal,
-	                   WindowPercentRankLocalState::Sinker, WindowPercentRankLocalState::Finalizer,
-	                   WindowPercentRankExecutor::GetData);
+	                   WindowPercentRankExecutor::GetBounds, nullptr, WindowPercentRankExecutor::GetGlobal,
+	                   WindowPercentRankExecutor::GetLocal, WindowPercentRankLocalState::Sinker,
+	                   WindowPercentRankLocalState::Finalizer, WindowPercentRankExecutor::GetData);
+	WindowExpressionLayout::SetCallback(fun, WindowPercentRankExecutor::GetSharing);
 	fun.SetIsRanking(true);
 	fun.SetCanStreamCallback(WindowPercentRankExecutor::CanStream);
 	fun.SetStreamingStateCallback(WindowPercentRankExecutor::GetStreamingState);
@@ -497,10 +498,11 @@ void WindowCumeDistExecutor::GetBounds(WindowBoundsSet &required, const BoundWin
 	}
 }
 WindowFunction CumeDistFun::GetFunction() {
-	WindowFunction fun(
-	    Name, {}, LogicalType::DOUBLE, ExpressionType::WINDOW_CUME_DIST, nullptr, WindowCumeDistExecutor::GetBounds,
-	    WindowCumeDistExecutor::GetSharing, WindowCumeDistExecutor::GetGlobal, WindowCumeDistExecutor::GetLocal,
-	    WindowCumeDistLocalState::Sinker, WindowCumeDistLocalState::Finalizer, WindowCumeDistExecutor::GetData);
+	WindowFunction fun(Name, {}, LogicalType::DOUBLE, ExpressionType::WINDOW_CUME_DIST, nullptr,
+	                   WindowCumeDistExecutor::GetBounds, nullptr, WindowCumeDistExecutor::GetGlobal,
+	                   WindowCumeDistExecutor::GetLocal, WindowCumeDistLocalState::Sinker,
+	                   WindowCumeDistLocalState::Finalizer, WindowCumeDistExecutor::GetData);
+	WindowExpressionLayout::SetCallback(fun, WindowCumeDistExecutor::GetSharing);
 	fun.SetIsRanking(true);
 	//	Not streamable?
 	return fun;

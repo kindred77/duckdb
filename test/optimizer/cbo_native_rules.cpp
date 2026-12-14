@@ -3,6 +3,9 @@
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/function/scalar/string_functions.hpp"
+#include "duckdb/function/window/value_functions.hpp"
+#include "duckdb/function/window/window_executor.hpp"
+#include "duckdb/function/window/window_shared_expressions.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "cbo_table_in_out_helpers.hpp"
@@ -42,6 +45,7 @@
 #include "duckdb/function/aggregate_state.hpp"
 #include "duckdb/parser/parsed_data/create_aggregate_function_info.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/parser/parsed_data/create_window_function_info.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include <atomic>
@@ -67,6 +71,7 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/bound_window_expression.hpp"
 
 using namespace duckdb;
 
@@ -1013,16 +1018,29 @@ public:
 private:
 	const idx_t observe_output_columns;
 };
+struct LegacyWindowSharingProbe : WindowFunctionInfo {
+	static void Register(WindowExecutor &executor, WindowSharedExpressions &shared) {
+		const auto &window = executor.wexpr;
+		auto &probe = window.WindowFunction()->GetExtraFunctionInfo().Cast<LegacyWindowSharingProbe>();
+		++probe.registrations;
+		executor.child_idx.emplace_back(shared.RegisterCollection(window.GetChildren()[0], window.IgnoreNulls()));
+	}
+
+	idx_t registrations = 0;
+};
 } // namespace
 
-TEST_CASE("CBO Window string work follows sort, frame and FILTER evaluation",
+TEST_CASE("CBO Window string work follows sort, frame, FILTER and function slots",
           "[cbo][cbo_native_rules][cbo_a5_window_cost]") {
-	const idx_t profile = GENERATE(0, 1, 2, 3, 4);
+	const idx_t profile = GENERATE(0, 1, 2, 3, 4, 5, 6, 7);
 	CAPTURE(profile);
 	const bool streaming = profile == 1;
 	const bool hoisted = profile == 2;
 	const bool range_frame = profile == 3;
 	const bool hashed = profile == 4;
+	const bool legacy = profile == 7;
+	const bool value_arguments = profile == 5 || legacy;
+	const bool evaluate_arguments = profile == 6;
 	const idx_t input_rows = 65;
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -1041,22 +1059,46 @@ TEST_CASE("CBO Window string work follows sort, frame and FILTER evaluation",
 	});
 	CreateScalarFunctionInfo probe_info(std::move(probe));
 	con.context->RegisterFunction(probe_info);
+	shared_ptr<LegacyWindowSharingProbe> legacy_probe;
+	if (legacy) {
+		legacy_probe = make_shared_ptr<LegacyWindowSharingProbe>();
+		auto function = FirstValueFun::GetFunction();
+		function.SetName("window_cost_legacy_first");
+		function.SetSharingCallback(LegacyWindowSharingProbe::Register);
+		function.SetExtraFunctionInfo(legacy_probe);
+		CreateWindowFunctionInfo info(std::move(function));
+		con.context->RegisterFunction(info);
+	}
 	const string filter = range_frame || hashed ? "" : " FILTER (WHERE window_cost_lower(s) <> 'never')";
 	const auto frame = string(" OVER (") + (hashed ? "PARTITION BY window_cost_lower(p) " : "") +
-	                   (streaming     ? ""
-	                    : range_frame ? "ORDER BY right(window_cost_lower(s),4)::BIGINT "
-	                                  : "ORDER BY window_cost_lower(s) ") +
+	                   (streaming                               ? ""
+	                    : range_frame                           ? "ORDER BY right(window_cost_lower(s),4)::BIGINT "
+	                    : value_arguments || evaluate_arguments ? "ORDER BY i "
+	                                                            : "ORDER BY window_cost_lower(s) ") +
 	                   (range_frame ? "RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)"
 	                                : "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)");
-	const auto query =
-	    "SELECT i," +
-	    (hoisted ? string("row_number()" + frame) : "count(i)" + filter + frame + ",max(i)" + filter + frame) +
-	    " FROM window_string_work";
+	const string argument = "length(window_cost_lower(s))";
+	string outputs;
+	if (legacy) {
+		outputs = "window_cost_legacy_first(" + argument + ")" + frame + ",max(i)" + frame;
+	} else if (value_arguments) {
+		outputs = "first_value(" + argument + ")" + frame + ",last_value(" + argument + ")" + frame;
+	} else if (evaluate_arguments) {
+		outputs = "lead(i,1," + argument + ")" + frame + ",lag(i,1," + argument + ")" + frame;
+	} else if (hoisted) {
+		outputs = "row_number()" + frame;
+	} else {
+		outputs = "count(i)" + filter + frame + ",max(i)" + filter + frame;
+	}
+	const auto query = "SELECT i," + outputs + " FROM window_string_work";
 
 	vector<CostOperation> baseline_operations;
 	vector<double> baseline_work;
 	for (const idx_t repeats : {0, 64}) {
 		CAPTURE(repeats);
+		if (legacy) {
+			legacy_probe->registrations = 0;
+		}
 		const auto padding = "repeat('AbCd'," + to_string(repeats) + ")";
 		REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE TABLE window_string_work AS SELECT i, " + padding +
 		                          " || lpad(i::VARCHAR,4,'0') AS s, " + padding +
@@ -1108,7 +1150,9 @@ TEST_CASE("CBO Window string work follows sort, frame and FILTER evaluation",
 				double scans = 0;
 				if (hashed || range_frame) {
 					scans = i == 0 ? 1 : i == 1 ? (range_frame ? 3 : 2) : 0;
-				} else {
+				} else if (!legacy && (value_arguments || evaluate_arguments)) {
+					scans = i == 1 ? (value_arguments ? 1 : 2) : 0;
+				} else if (!legacy) {
 					scans = !streaming && !hoisted ? (i < 2 ? 1 : 0) : (i == 0 ? (streaming ? 2 : 1) : 0);
 				}
 				CHECK(stage.extra_cpu_work - baseline_work[i] == scans * byte_work);
@@ -1122,6 +1166,9 @@ TEST_CASE("CBO Window string work follows sort, frame and FILTER evaluation",
 		AggregateCandidateCollector collector(data);
 		AggregateCandidateExecutor executor(*con.context);
 		*scanned_rows = 0;
+		if (legacy) {
+			CHECK(legacy_probe->registrations == 0);
+		}
 		executor.Initialize(collector);
 		const auto start = std::chrono::steady_clock::now();
 		for (;;) {
@@ -1136,16 +1183,28 @@ TEST_CASE("CBO Window string work follows sort, frame and FILTER evaluation",
 			}
 		}
 		executor.CancelTasks();
+		if (legacy) {
+			CHECK(legacy_probe->registrations == 1);
+		}
 		const auto &rows = collector.sink_state->Cast<AggregateCandidateRows>().rows;
 		REQUIRE(rows.size() == input_rows);
-		const auto scans_per_row = hoisted ? 1 : range_frame ? 4 : hashed ? 3 : 2;
+		const auto scans_per_row = hoisted || value_arguments ? 1 : range_frame ? 4 : hashed ? 3 : 2;
 		CHECK(*scanned_rows == input_rows * scans_per_row);
 		for (const auto &row : rows) {
 			const auto key = row[0].GetValue<int64_t>();
-			const auto frame_rows = range_frame ? MinValue<int64_t>(2, key + 1) : hashed ? key / 2 + 1 : key + 1;
-			CHECK(row[1] == Value::BIGINT(frame_rows));
-			if (!hoisted) {
-				CHECK(row[2] == row[0]);
+			const auto width = int64_t((repeats + 1) * 4);
+			if (value_arguments) {
+				CHECK(row[1] == Value::BIGINT(width));
+				CHECK(row[2] == (legacy ? row[0] : Value::BIGINT(width)));
+			} else if (evaluate_arguments) {
+				CHECK(row[1] == Value::BIGINT(key + 1 == int64_t(input_rows) ? width : key + 1));
+				CHECK(row[2] == Value::BIGINT(key == 0 ? width : key - 1));
+			} else {
+				const auto frame_rows = range_frame ? MinValue<int64_t>(2, key + 1) : hashed ? key / 2 + 1 : key + 1;
+				CHECK(row[1] == Value::BIGINT(frame_rows));
+				if (!hoisted) {
+					CHECK(row[2] == row[0]);
+				}
 			}
 		}
 		con.Rollback();

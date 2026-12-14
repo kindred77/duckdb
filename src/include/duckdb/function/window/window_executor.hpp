@@ -15,10 +15,26 @@
 namespace duckdb {
 
 class WindowCollection;
+class WindowFunction;
 
 struct WindowSharedExpressions;
 
 class WindowExecutor;
+
+//! The slots a window function reads from the shared expression registry.
+struct WindowExpressionLayout {
+	using callback_t = void (*)(WindowExpressionLayout &layout, WindowSharedExpressions &shared);
+
+	//! Register a callback that only describes expression slots, for both planning and execution.
+	static void SetCallback(WindowFunction &function, callback_t callback);
+	static bool Describe(const BoundWindowExpression &window, column_t range_idx, WindowSharedExpressions &shared);
+
+	const BoundWindowExpression &wexpr;
+	column_t range_idx;
+	vector<column_t> child_idx;
+	vector<column_t> arg_order_idx;
+	vector<column_t> aux_idx;
+};
 
 class WindowExecutorGlobalState : public GlobalSinkState {
 public:

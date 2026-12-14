@@ -1,6 +1,7 @@
 #include "duckdb/execution/projection_plan.hpp"
 #include "duckdb/function/scalar/string_cost.hpp"
 #include "duckdb/function/window/window_aggregate_function.hpp"
+#include "duckdb/function/window/window_executor.hpp"
 #include "duckdb/function/window/window_shared_expressions.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
@@ -1961,12 +1962,20 @@ struct NativePhysicalCandidateProvider::State {
 					}
 				}
 				if (group.mode != NativeWindowMode::STREAMING) {
-					shared.RegisterFrame(window);
+					const auto frame = shared.RegisterFrame(window);
 					if (window.StartExpr()) {
 						scalar_work -= WindowExpressionWork(*window.StartExpr(), work);
 					}
 					if (window.EndExpr()) {
 						scalar_work -= WindowExpressionWork(*window.EndExpr(), work);
+					}
+					if (window.WindowFunction() && WindowExpressionLayout::Describe(window, frame.range, shared)) {
+						for (const auto &argument : window.GetChildren()) {
+							scalar_work -= WindowExpressionWork(*argument, work);
+						}
+						for (const auto &order : window.ArgOrders()) {
+							scalar_work -= WindowExpressionWork(*order.expression, work);
+						}
 					}
 				}
 				if (window.GetExpressionType() == ExpressionType::WINDOW_AGGREGATE) {

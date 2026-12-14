@@ -106,7 +106,7 @@ public:
 struct WindowRowNumberExecutor {
 	//! Blocking APIs
 	static void GetBounds(WindowBoundsSet &required, const BoundWindowExpression &wexpr);
-	static void GetSharing(WindowExecutor &executor, WindowSharedExpressions &shared);
+	static void GetSharing(WindowExpressionLayout &layout, WindowSharedExpressions &shared);
 
 	static unique_ptr<GlobalSinkState> GetGlobal(ClientContext &client, const WindowExecutor &executor,
 	                                             const idx_t payload_count, const ValidityMask &partition_mask,
@@ -131,10 +131,11 @@ struct WindowRowNumberExecutor {
 };
 
 WindowFunction RowNumberFun::GetFunction() {
-	WindowFunction fun(
-	    Name, {}, LogicalType::BIGINT, ExpressionType::WINDOW_ROW_NUMBER, nullptr, WindowRowNumberExecutor::GetBounds,
-	    WindowRowNumberExecutor::GetSharing, WindowRowNumberExecutor::GetGlobal, WindowRowNumberExecutor::GetLocal,
-	    WindowRowNumberLocalState::Sinker, WindowRowNumberLocalState::Finalizer, WindowRowNumberExecutor::GetData);
+	WindowFunction fun(Name, {}, LogicalType::BIGINT, ExpressionType::WINDOW_ROW_NUMBER, nullptr,
+	                   WindowRowNumberExecutor::GetBounds, nullptr, WindowRowNumberExecutor::GetGlobal,
+	                   WindowRowNumberExecutor::GetLocal, WindowRowNumberLocalState::Sinker,
+	                   WindowRowNumberLocalState::Finalizer, WindowRowNumberExecutor::GetData);
+	WindowExpressionLayout::SetCallback(fun, WindowRowNumberExecutor::GetSharing);
 	fun.SetIsRanking(true);
 	fun.SetCanStreamCallback(WindowRowNumberExecutor::CanStream);
 	fun.SetStreamingStateCallback(WindowRowNumberExecutor::GetStreamingState);
@@ -153,15 +154,15 @@ void WindowRowNumberExecutor::GetBounds(WindowBoundsSet &required, const BoundWi
 	}
 }
 
-void WindowRowNumberExecutor::GetSharing(WindowExecutor &executor, WindowSharedExpressions &shared) {
-	const auto &wexpr = executor.wexpr;
+void WindowRowNumberExecutor::GetSharing(WindowExpressionLayout &layout, WindowSharedExpressions &shared) {
+	const auto &wexpr = layout.wexpr;
 
-	auto &child_idx = executor.child_idx;
+	auto &child_idx = layout.child_idx;
 	for (auto &child : wexpr.GetChildren()) {
 		child_idx.emplace_back(shared.RegisterEvaluate(child));
 	}
 
-	auto &arg_order_idx = executor.arg_order_idx;
+	auto &arg_order_idx = layout.arg_order_idx;
 	for (const auto &order : wexpr.ArgOrders()) {
 		arg_order_idx.emplace_back(shared.RegisterSink(order.expression));
 	}
@@ -230,9 +231,10 @@ public:
 
 WindowFunction NtileFun::GetFunction() {
 	WindowFunction fun(Name, {}, LogicalType::BIGINT, ExpressionType::WINDOW_NTILE, nullptr,
-	                   WindowNtileExecutor::GetBounds, WindowNtileExecutor::GetSharing, WindowNtileExecutor::GetGlobal,
+	                   WindowNtileExecutor::GetBounds, nullptr, WindowNtileExecutor::GetGlobal,
 	                   WindowNtileExecutor::GetLocal, WindowNtileLocalState::Sinker, WindowNtileLocalState::Finalizer,
 	                   WindowNtileExecutor::GetData);
+	WindowExpressionLayout::SetCallback(fun, WindowNtileExecutor::GetSharing);
 	fun.SetIsRanking(true);
 	fun.GetSignature().AddParameter("num_buckets", LogicalType::BIGINT);
 	fun.SetFallible(); // non-positive bucket counts are rejected at runtime

@@ -133,6 +133,12 @@ There are three types of expression that can be registered:
 * **Collection** expressions are passed to the `Sink` APIs as the `coll_chunk` or the `Finalize` APIs as the collection argument.
 * **Evaluate** expressions are passed to the `GetData` APIs as the `eval_chunk` argument.
 
+Native functions can register a slot layout with `WindowExpressionLayout::SetCallback`.
+This callback reads the bound expression and assigns slots through the same registry during costing and execution.
+Keep state construction and expression evaluation in the execution callbacks.
+The layout registration owns the function's extra metadata entry.
+Functions using `window_sharing_function_t` directly register their slots when the executor is created.
+
 ### State Construction
 
 Window functions sometimes require construction of large data structures for evaluation.
