@@ -345,5 +345,14 @@
     "candidate_rows is group-level 524288, not actual copied cells; existing page pruning limits old final copies to 10240",
     "Rocks encoded rowid differs from native rowid; target path compares same Rocks SQL before/after only",
     "larger capacity/default mixed writes/maintenance and remaining P0/P1/P2 active"
-  ]
+  ],
+  "integration": {
+    "head": "e837b6f693efe28676d28fafc598e5f4ef6b3014",
+    "build": "storage_tuning_hidden_projection_merge_build_20261214a",
+    "run": "hidden_projection_merge_green_01",
+    "passed": 15,
+    "skipped": 0,
+    "frozen_unchanged": true,
+    "artifact_manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\hidden_projection_merged_modules_20261214a\\manifest.json"
+  }
 }
