@@ -923,6 +923,27 @@
       "Working-set samples include preparation, oracle and both backends; no RSS reduction claimed.",
       "Full pre-filter target count is unchanged; staged RowID eligibility/cost/capacity work remains open.",
       "Old keys/build timing names retired in current code; preflight/encode_build represent fused boundaries."
-    ]
+    ],
+    "latest_integration": {
+      "remote": "d521a3e210d",
+      "head": "6b2f26893b3ca5d3f4008f0112474d726ee14ed2",
+      "build": "target_build_cse_merge_build_01",
+      "actual_steps": 8,
+      "build_seconds": 54.26078799995594,
+      "gate": "target_build_cse_merge_green_01",
+      "tests": 13,
+      "seconds": 17,
+      "skipped": 0,
+      "smoke": "target_build_cse_merge_smoke_01",
+      "smoke_seconds": 4,
+      "narrow": "target_build_cse_merge_narrow_01",
+      "narrow_seconds": 22,
+      "narrow_records": 33,
+      "source_records": 4,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\target_build_merged_20261215a",
+      "core_cpp_tests_enabled": false,
+      "original_ABBA_rerun": false,
+      "CBO_common_subexpressions_registered": true
+    }
   }
 }
