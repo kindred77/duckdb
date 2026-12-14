@@ -7794,3 +7794,135 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	REQUIRE(native->stats().active_merges == 0);
 	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
 }
+
+TEST_CASE("SQL scans native catalog tablets across persistence and old snapshots", "[rocks_sql_multitablet]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection writer(db);
+	auto old_reader = make_uniq<Connection>(db);
+	Execute(writer,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	const auto root = TestCreatePath("sql-multitablet");
+	const auto attach = "ATTACH " + SQLString::ToString(root) + " AS multi (TYPE rocksdb)";
+	Execute(writer, attach);
+	Execute(writer, "CREATE TABLE multi.main.t(id BIGINT PRIMARY KEY,value VARCHAR)");
+	Execute(writer, "CREATE TABLE oracle(id BIGINT PRIMARY KEY,value VARCHAR)");
+	Execute(writer, "INSERT INTO oracle VALUES (1,rpad('alpha',64,'x')),(2,NULL),"
+	                "(3,rpad('alpha',64,'x')),(4,rpad('zeta',64,'x'))");
+	const string alpha = "alpha" + string(59, 'x'), zeta = "zeta" + string(60, 'x');
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	shared_ptr<StorageDomain> domain;
+	TableId table;
+	{
+		writer.BeginTransaction();
+		auto &catalog = Catalog::GetCatalog(*writer.context, "multi").Cast<RocksCatalog>();
+		domain = catalog.Domain();
+		auto &native = catalog.TransactionFor(*writer.context);
+		native.SetReadWrite();
+		auto &storage = native.Storage();
+		const auto schema = storage.CatalogName(0, "main");
+		REQUIRE(schema);
+		const auto original = storage.CatalogName(*schema, "t");
+		REQUIRE(original);
+		const auto record = storage.CatalogRecord(*original);
+		REQUIRE(record);
+		auto definition = storage.Table(*original).definition;
+		definition.tablets = {1, 2};
+		storage.BeginStatement();
+		storage.DropTable(*original);
+		storage.SetCatalogName(*schema, "t", std::nullopt);
+		storage.SetCatalogRecord(*original, std::nullopt);
+		table = storage.CreateTable(definition);
+		storage.SetCatalogRecordBytes(table, *record);
+		storage.SetCatalogName(*schema, "t", table);
+		for (TabletId tablet : {TabletId(1), TabletId(2)}) {
+			DataChunk rows;
+			rows.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR});
+			{
+				auto keys = FlatVector::Writer<int64_t>(rows.data[0], 2);
+				keys.WriteValue(int64_t(tablet * 2 - 1));
+				keys.WriteValue(int64_t(tablet * 2));
+			}
+			{
+				auto values = FlatVector::Writer<string_t>(rows.data[1], 2);
+				values.WriteValue(string_t(alpha.data(), uint32_t(alpha.size())));
+				if (tablet == 1) {
+					values.WriteNull();
+				} else {
+					values.WriteValue(string_t(zeta.data(), uint32_t(zeta.size())));
+				}
+			}
+			storage.Stage(table, tablet, MutationKind::INSERT, rows, test_support::BOTH);
+		}
+		storage.FinishStatement();
+		writer.Commit();
+	}
+	auto verify = [&](Connection &connection) {
+		for (const auto &query : {"SELECT id,value FROM SOURCE ORDER BY id",
+		                          "SELECT value,count(*),sum(id) FROM SOURCE GROUP BY value ORDER BY value NULLS FIRST",
+		                          "SELECT id,value FROM SOURCE WHERE value IS NULL OR value LIKE 'alpha%' ORDER BY id",
+		                          "SELECT id,value FROM SOURCE WHERE value LIKE '3%' ORDER BY id"}) {
+			string expected_sql(query), actual_sql(query);
+			expected_sql.replace(expected_sql.find("SOURCE"), 6, "oracle");
+			actual_sql.replace(actual_sql.find("SOURCE"), 6, "multi.main.t");
+			auto expected = RunQuery(connection, expected_sql);
+			auto actual = RunQuery(connection, actual_sql);
+			REQUIRE(actual->ColumnCount() == expected->ColumnCount());
+			for (idx_t column = 0; column < actual->ColumnCount(); ++column) {
+				REQUIRE(actual->GetTypes()[column].EqualsIncludingCollation(expected->GetTypes()[column]));
+			}
+			string error;
+			REQUIRE(ColumnDataCollection::ResultEquals(actual->Collection(), expected->Collection(), error, true));
+		}
+	};
+	for (TabletId tablet : {TabletId(1), TabletId(2)}) {
+		REQUIRE(domain->CaptureSnapshot()->RowGroups(table, tablet) == vector<RowGroupId> {1});
+	}
+	verify(writer);
+	old_reader->BeginTransaction();
+	verify(*old_reader);
+	for (TabletId tablet : {TabletId(1), TabletId(2)}) {
+		test_support::FlushBase(*domain, table, tablet);
+	}
+	REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes() == 0);
+	verify(writer);
+	verify(*old_reader);
+	{
+		auto rejected = writer.Query("UPDATE multi.main.t SET id=CASE WHEN id=3 THEN NULL ELSE id+100 END "
+		                             "WHERE id IN (1,3)");
+		rejected->Complete();
+		REQUIRE(rejected->HasError());
+		INFO(rejected->GetError());
+		REQUIRE(StringUtil::Lower(rejected->GetError()).find("null") != string::npos);
+	}
+	verify(writer);
+	verify(*old_reader);
+	REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes() == 0);
+	Execute(writer, "BEGIN");
+	Execute(writer, "UPDATE multi.main.t SET value=rpad('hot',64,'x') WHERE id=3");
+	{
+		auto own = RunQuery(writer, "SELECT value FROM multi.main.t WHERE id=3");
+		REQUIRE(own->RowCount() == 1);
+		REQUIRE(own->Collection().GetValue(0, 0).GetValue<string>() == "hot" + string(61, 'x'));
+	}
+	Execute(writer, "UPDATE multi.main.t SET value=rpad(id::VARCHAR,64,'y') WHERE id IN (1,3)");
+	Execute(writer, "UPDATE multi.main.t SET id=id+10 WHERE id IN (2,4)");
+	Execute(writer, "DELETE FROM multi.main.t WHERE id IN (1,14)");
+	Execute(writer, "COMMIT");
+	Execute(writer, "BEGIN");
+	Execute(writer, "UPDATE oracle SET value=rpad('hot',64,'x') WHERE id=3");
+	Execute(writer, "UPDATE oracle SET value=rpad(id::VARCHAR,64,'y') WHERE id IN (1,3)");
+	Execute(writer, "UPDATE oracle SET id=id+10 WHERE id IN (2,4)");
+	Execute(writer, "DELETE FROM oracle WHERE id IN (1,14)");
+	Execute(writer, "COMMIT");
+	verify(writer);
+	verify(*old_reader);
+	old_reader->Rollback();
+	old_reader.reset();
+	verify(writer);
+	domain.reset();
+	Execute(writer, "DETACH multi");
+	Execute(writer, attach);
+	verify(writer);
+}
