@@ -448,6 +448,7 @@ struct NativePhysicalCandidateProvider::State {
 	bool statistics_enabled;
 	bool preserve_insertion_order;
 	bool sample_pushdown_enabled;
+	bool force_external;
 	idx_t native_threads;
 
 	MemoVersion GetMemoVersion() const {
@@ -463,6 +464,7 @@ struct NativePhysicalCandidateProvider::State {
 	      statistics_enabled(!Optimizer::OptimizerDisabled(context, OptimizerType::STATISTICS_PROPAGATION)),
 	      preserve_insertion_order(Settings::Get<PreserveInsertionOrderSetting>(context)),
 	      sample_pushdown_enabled(!Optimizer::OptimizerDisabled(context, OptimizerType::SAMPLING_PUSHDOWN)),
+	      force_external(Settings::Get<DebugForceExternalSetting>(context)),
 	      native_threads(TaskScheduler::GetScheduler(context).NumberOfThreads()) {
 	}
 
@@ -487,6 +489,9 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		if (sample_pushdown_enabled != !Optimizer::OptimizerDisabled(context, OptimizerType::SAMPLING_PUSHDOWN)) {
 			throw InternalException("Native sampling pushdown policy changed during planning");
+		}
+		if (force_external != Settings::Get<DebugForceExternalSetting>(context)) {
+			throw InternalException("Native external execution policy changed during planning");
 		}
 		if (observed_memo_version != GetMemoVersion()) {
 			unique_sets_cache.clear();
@@ -844,12 +849,14 @@ struct NativePhysicalCandidateProvider::State {
 		vector<BoundAggregateExpression *> bindings;
 		bool has_filters = false;
 		bool has_non_distinct = false;
+		bool has_distinct = false;
 		for (auto &expr : aggregate.expressions) {
 			work.Step();
 			auto &bound = expr->Cast<BoundAggregateExpression>();
 			bindings.push_back(&bound);
 			has_filters = has_filters || bool(bound.GetFilter());
 			has_non_distinct = has_non_distinct || !bound.IsDistinct();
+			has_distinct = has_distinct || bound.IsDistinct();
 		}
 		const auto scalar_state_bytes = ungrouped ? cost.group_state_bytes : 0;
 		cost.group_state_bytes = scalar_state_bytes;
@@ -902,6 +909,20 @@ struct NativePhysicalCandidateProvider::State {
 			                               MaxValue(AggregateHashBytes(materialized),
 			                                        double(threads) * double(sink_capacity) * sizeof(ht_entry_t)));
 			peak = MaxValue(peak, double(memory.RequiredSinkReservation(demand)));
+			const bool force_export = force_external && state.export_plan;
+			const bool external_rows = peak > budget && state.kind != AggregateStateMemoryKind::UNKNOWN;
+			if (!ungrouped && !has_distinct && (force_export || external_rows)) {
+				auto &state_work = *cost.aggregate_state_work;
+				const auto functions = double(layout.GetAggregates().size());
+				const auto duplicates = (materialized - groups) * functions;
+				// Only repeated keys combine states. A new key moves the source row into the result table.
+				state_work.merge_key_work =
+				    NativeCandidateAdd(state_work.merge_key_work, materialized * double(layout.ColumnCount() - 1));
+				state_work.combine_states = NativeCandidateAdd(state_work.combine_states, duplicates);
+				const auto imports = force_export ? materialized * functions : 0;
+				state_work.initialize_states =
+				    NativeCandidateAdd(state_work.initialize_states, NativeCandidateAdd(duplicates, imports));
+			}
 			const auto source_bits = peak > budget ? memory.ExternalRadixBits(0, false) : sink_bits;
 			const auto partitions = double(uint64_t(1) << source_bits);
 			const auto partition_rows = std::ceil(materialized / partitions);

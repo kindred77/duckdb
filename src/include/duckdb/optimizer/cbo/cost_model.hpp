@@ -79,6 +79,8 @@ struct CostAggregateStateWork {
 	double initialize_states = 0;
 	double update_rows = 0;
 	double state_pointer_writes = 0;
+	//! Hash table key work on partial rows, including rows that supply the first state for a key.
+	double merge_key_work = 0;
 	double combine_states = 0;
 	double finalize_states = 0;
 	//! Scan-time aggregate finalization before the first output vector.
