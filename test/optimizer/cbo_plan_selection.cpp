@@ -3304,15 +3304,20 @@ TEST_CASE("CBO aggregate FILTER costs separate full input from state updates and
 
 TEST_CASE("CBO grouped aggregate startup prices the first finalized output vector",
           "[cbo][cbo_plan_selection][cbo_grouped_state_work]") {
-	const bool perfect = GENERATE(false, true);
-	CAPTURE(perfect);
+	enum class Layout : uint8_t { HASH, PERFECT_HASH, TOTAL_FIRST, TOTAL_LAST };
+	const auto layout = GENERATE(Layout::HASH, Layout::PERFECT_HASH, Layout::TOTAL_FIRST, Layout::TOTAL_LAST);
+	const bool perfect = layout == Layout::PERFECT_HASH;
+	const bool total_first = layout == Layout::TOTAL_FIRST;
+	const bool has_total = total_first || layout == Layout::TOTAL_LAST;
+	const string grouping = total_first ? "GROUPING SETS ((), (k))" : (has_total ? "GROUPING SETS ((k), ())" : "k");
+	CAPTURE(perfect, grouping);
 	DuckDB db(nullptr);
 	Connection con(db);
 	const idx_t fixture_rows = 2 * STANDARD_VECTOR_SIZE;
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET perfect_ht_threshold=32; CREATE TABLE cs_group_startup AS "
 	                          "SELECT i::INTEGER AS k FROM range(" +
 	                          to_string(fixture_rows) + ") t(i)"));
-	const string sql = "SELECT k, count(*), sum(k) FROM cs_group_startup GROUP BY k";
+	const string sql = "SELECT k, count(*), sum(k) FROM cs_group_startup GROUP BY " + grouping;
 	auto prepared = con.Prepare(sql);
 	REQUIRE_FALSE(prepared->HasError());
 	con.BeginTransaction();
@@ -3350,8 +3355,9 @@ TEST_CASE("CBO grouped aggregate startup prices the first finalized output vecto
 	REQUIRE(output_rows > STANDARD_VECTOR_SIZE);
 	REQUIRE(input.aggregate_state_work->finalize_states == output_rows * 2);
 	REQUIRE(input.aggregate_state_work->startup_finalize_states);
-	CHECK(*input.aggregate_state_work->startup_finalize_states == 2 * STANDARD_VECTOR_SIZE);
-	const auto remaining_finalize_work = (output_rows - double(STANDARD_VECTOR_SIZE)) * 2;
+	const auto startup_rows = total_first ? 1 : STANDARD_VECTOR_SIZE;
+	CHECK(*input.aggregate_state_work->startup_finalize_states == 2 * startup_rows);
+	const auto remaining_finalize_work = (output_rows - double(startup_rows)) * 2;
 	CHECK(aggregate->cost.total - aggregate->cost.startup == Approx(output_rows + remaining_finalize_work));
 	auto selected = NativePlanSelection::Extract(memo, root, *aggregate, provider, budget, *planner.binder);
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
@@ -3362,5 +3368,6 @@ TEST_CASE("CBO grouped aggregate startup prices the first finalized output vecto
 	con.Commit();
 	auto returned = prepared->Execute();
 	REQUIRE_NO_FAIL(*returned);
-	CHECK(returned->Collection().Count() == fixture_rows);
+	REQUIRE(returned->Collection().Count() == fixture_rows + idx_t(has_total));
+	CHECK(returned->Collection().GetValue(0, 0).IsNull() == total_first);
 }
