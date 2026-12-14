@@ -1,5 +1,6 @@
 #include "catch.hpp"
 #include "duckdb.hpp"
+#include "duckdb/common/types/batched_data_collection.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/types/column/column_data_collection_segment.hpp"
 #include "duckdb/common/types/column/column_data_consumer.hpp"
@@ -31,6 +32,45 @@ static void AppendConstantChunk(ColumnDataCollection &collection, ColumnDataAppe
 	chunk.data[0].Reference(value, count_t(count));
 	chunk.CheckCardinality(count);
 	collection.Append(state, chunk);
+}
+
+TEST_CASE("Combined ordered batches count each column data allocator once", "[column_data_compact][batch_memory]") {
+	const bool two_workers = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	auto column_memory = [&] {
+		return buffers.GetMemoryUsageInfo()[idx_t(MemoryTag::COLUMN_DATA)].size;
+	};
+	const auto baseline = column_memory();
+	const vector<LogicalType> types {LogicalType::INTEGER};
+	BatchedDataCollection first(*con.context, types, ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR);
+	BatchedDataCollection second(*con.context, types, ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR);
+	DataChunk chunk;
+	chunk.Initialize(Allocator::DefaultAllocator(), types);
+	for (idx_t batch = 0; batch < 3; batch++) {
+		{
+			auto writer = FlatVector::Writer<int32_t>(chunk.data[0], 2);
+			writer.WriteValue(int32_t(batch * 2));
+			writer.WriteValue(int32_t(batch * 2 + 1));
+		}
+		chunk.CheckCardinality(2);
+		auto &worker = two_workers && batch == 1 ? second : first;
+		worker.Append(chunk, batch);
+	}
+	first.Merge(second);
+	auto combined = first.FetchCollection();
+	REQUIRE(combined->Count() == 6);
+	REQUIRE(combined->GetSegments().size() == 3);
+	const auto blocks = two_workers ? 2 : 1;
+	REQUIRE(column_memory() - baseline == blocks * buffers.GetBlockAllocSize());
+	CHECK(combined->AllocationSize() == blocks * buffers.GetBlockSize());
+	const auto vector_bytes =
+	    ColumnDataCollectionSegment::GetDataSize(sizeof(int32_t)) + ValidityMask::STANDARD_MASK_SIZE;
+	CHECK(combined->SizeInBytes() == 3 * vector_bytes);
+	for (idx_t row = 0; row < combined->Count(); row++) {
+		CHECK(combined->GetValue(0, row) == Value::INTEGER(int32_t(row)));
+	}
 }
 
 TEST_CASE("Constant vectors keep their representation through a ColumnDataCollection", "[column_data_compact]") {

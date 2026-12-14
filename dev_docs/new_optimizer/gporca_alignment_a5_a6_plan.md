@@ -277,6 +277,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 ### 3. 高优先：CTE/共享输入模式贯穿定价、准入与构造
 
 - [x] [物化 CTE 的首块预留](gporca_alignment_a6_cte_admission.md#物化-cte-的首块预留)。固定物化和自适应模式把同一 BufferManager 的块分配分别计入必需和条件内存，空生产者保留零预留。
+- [x] [有序物化的留存块计量](gporca_alignment_a6_cte_admission.md#有序物化的留存块计量)。按唯一分配器计量三个扫描批次，在固定根回放中用缓冲池实际留存校验。
 - [ ] 参考 `CPhysicalCTEProducer::FMaterialize` 与 `CCostModelGPDB::CostCTEProducer` 的明确物理模式职责，在 DuckDB 中表达流式共享、缓冲、物化和重复执行的适用条件、重扫要求、执行次数、读写量及资源生命周期。
 - [ ] 候选、要求/派生属性、成本输入、资源准入和最终固定构造消费同一模式合同；自适应执行分清必需/条件内存与对应成本，不统一按完整物化估价，也不绕过硬内存约束。
 - [ ] 复用[条件内存排名修复](gporca_alignment_a6_cte_admission.md)，不重新定位已修复的比较错误；用留出样本、消费者阻塞/取消/重扫及实际峰值关闭剩余模式与资源估价缺口。单次执行成功不等于峰值边界证明，A5.4 已验收的基础 CTE 流程保持关闭。

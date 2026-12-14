@@ -3,6 +3,7 @@
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/thread.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/parallel/pipeline_broadcast_exchange.hpp"
@@ -2510,7 +2511,8 @@ unique_ptr<QueryResult> CTELifecycleExpected(Connection &con, CTEExecutionMode m
 }
 
 CTELifecyclePlan PrepareFixedCTEPlan(Connection &con, const string &sql, idx_t quota, bool unknown_source = false,
-                                     bool verify_client_input = false) {
+                                     bool verify_client_input = false,
+                                     optional<CTEExecutionPolicy> execution_policy = nullopt) {
 	CTELifecyclePlan result;
 	result.prepared = con.Prepare(sql);
 	REQUIRE_FALSE(result.prepared->HasError());
@@ -2532,9 +2534,19 @@ CTELifecyclePlan PrepareFixedCTEPlan(Connection &con, const string &sql, idx_t q
 		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
-		SearchEngine engine(memo, statistics, budget, provider);
+		SearchEngine engine(memo, statistics, budget, provider, !execution_policy);
 		auto selected = engine.Optimize(root, required);
 		REQUIRE(selected.best);
+		if (execution_policy) {
+			const auto &candidates = engine.GetOptimizationContext(selected.best->context).cost_contexts;
+			auto found = std::find_if(candidates.begin(), candidates.end(), [&](const auto &candidate) {
+				return candidate->IsExecutable() && candidate->cost.feasible &&
+				       candidate->input.operation == CostOperation::CTE &&
+				       candidate->input.cte_policy == *execution_policy;
+			});
+			REQUIRE(found != candidates.end());
+			selected.best = *found;
+		}
 		if (unknown_source) {
 			CHECK(selected.best->cost.statistics_unknown);
 			CHECK(selected.best->cost.memory_is_estimate);
@@ -3300,6 +3312,54 @@ TEST_CASE("CBO considers both native CTE execution policies with an ordinary mem
 	CHECK(fixed_materialized.GetExecutionMode() == CTEExecutionMode::MATERIALIZED);
 	REQUIRE(fixed_materialized.working_table);
 	CHECK(fixed_materialized.working_table->Count() == 3);
+}
+
+TEST_CASE("CBO fixed ordered CTE reports the blocks retained across source batches",
+          "[cbo][cbo_plan_selection][cbo_cte_fixed_policy][batch_memory]") {
+	const auto threads = GENERATE(1, 2);
+	CAPTURE(threads);
+	const auto path = TestCreatePath("cbo_cte_batched_storage.duckdb");
+	TestDeleteFile(path);
+	{
+		DuckDB db(nullptr);
+		Connection con(db);
+		const auto rows = 3 * STANDARD_VECTOR_SIZE;
+		REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads) + "; ATTACH '" +
+		                          StringUtil::Replace(path, "'", "''") + "' AS cte_batches (ROW_GROUP_SIZE " +
+		                          to_string(STANDARD_VECTOR_SIZE) + "); CREATE TABLE cte_batches.numbers AS " +
+		                          "SELECT i::INTEGER k FROM range(" + to_string(rows) +
+		                          ") t(i); CHECKPOINT cte_batches"));
+		const string sql = "WITH q AS MATERIALIZED (SELECT k FROM cte_batches.numbers) SELECT k FROM q";
+		auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::MATERIALIZE);
+		auto &cte = plan.root->Cast<PhysicalCTE>();
+		REQUIRE_FALSE(cte.exchange);
+		REQUIRE(cte.use_batch_index == (threads > 1));
+		auto &buffers = BufferManager::GetBufferManager(*con.context);
+		auto column_memory = [&] {
+			return buffers.GetMemoryUsageInfo()[idx_t(MemoryTag::COLUMN_DATA)].size;
+		};
+		const auto baseline = column_memory();
+		{
+			auto result = plan.prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			vector<Value> expected;
+			expected.reserve(rows);
+			for (idx_t row = 0; row < rows; row++) {
+				expected.emplace_back(Value::INTEGER(int32_t(row)));
+			}
+			CHECK(CHECK_COLUMN(result, 0, expected));
+		}
+		REQUIRE(cte.GetExecutionMode() == CTEExecutionMode::MATERIALIZED);
+		REQUIRE(cte.working_table->Count() == rows);
+		REQUIRE(cte.working_table->GetSegments().size() == (threads > 1 ? 3 : 1));
+		const auto held = column_memory() - baseline;
+		REQUIRE(held > 0);
+		REQUIRE(held % buffers.GetBlockAllocSize() == 0);
+		const auto blocks = held / buffers.GetBlockAllocSize();
+		CHECK(blocks <= idx_t(threads));
+		CHECK(cte.working_table->AllocationSize() == blocks * buffers.GetBlockSize());
+	}
+	TestDeleteFile(path);
 }
 
 TEST_CASE("CBO aggregate work follows shared native argument projections",
