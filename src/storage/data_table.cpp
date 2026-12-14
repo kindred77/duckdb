@@ -311,6 +311,29 @@ vector<PartitionStatistics> DataTable::GetPartitionStats(ClientContext &context)
 	return result;
 }
 
+optional<vector<PartitionStatistics>> DataTable::GetPartitionStats(ClientContext &context, idx_t max_partitions,
+                                                                   const std::function<void()> &checkpoint) {
+	const auto committed_count = row_groups->GetRowGroupCountWithoutLoading();
+	if (committed_count > max_partitions) {
+		return nullopt;
+	}
+	auto &transaction = DuckTransaction::Get(context, db);
+	auto &local_storage = LocalStorage::Get(transaction);
+	auto local = local_storage.GetPartitionStats(*this, transaction, max_partitions - committed_count, checkpoint);
+	if (!local) {
+		return nullopt;
+	}
+	auto committed = row_groups->GetPartitionStats(transaction, max_partitions - local->size(), checkpoint);
+	if (!committed) {
+		return nullopt;
+	}
+	committed->reserve(committed->size() + local->size());
+	for (auto &partition : *local) {
+		committed->push_back(std::move(partition));
+	}
+	return committed;
+}
+
 idx_t DataTable::MaxThreads(ClientContext &context) const {
 	idx_t row_group_size = GetRowGroupSize();
 	idx_t parallel_scan_vector_count = row_group_size / STANDARD_VECTOR_SIZE;

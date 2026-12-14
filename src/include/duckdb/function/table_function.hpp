@@ -23,6 +23,7 @@
 #include "duckdb/common/enums/order_preservation_type.hpp"
 #include "duckdb/common/enums/pipeline_execution_order.hpp"
 #include "duckdb/common/enums/statement_type.hpp"
+#include <functional>
 
 namespace duckdb {
 enum class TablePartitionInfo : uint8_t;
@@ -428,6 +429,11 @@ typedef TablePartitionInfo (*table_function_get_partition_info_t)(ClientContext 
 typedef vector<PartitionStatistics> (*table_function_get_partition_stats_t)(ClientContext &context,
                                                                             GetPartitionStatsInput &input);
 
+//! Return complete partition metadata within the limit, or unknown; never a truncated prefix.
+typedef optional<vector<PartitionStatistics>> (*table_function_get_partition_stats_bounded_t)(
+    ClientContext &context, GetPartitionStatsInput &input, idx_t max_partitions,
+    const std::function<void()> &checkpoint);
+
 //! Called while binding: the bind data is not shared yet and may be modified
 typedef virtual_column_map_t (*table_function_get_virtual_columns_t)(ClientContext &context,
                                                                      optional_ptr<FunctionData> bind_data);
@@ -568,6 +574,8 @@ public:
 	table_function_get_partition_info_t get_partition_info;
 	//! (Optional) get a list of all the partition stats of the table
 	table_function_get_partition_stats_t get_partition_stats;
+	//! (Optional) metadata enumeration with a record limit and cooperative interruption.
+	table_function_get_partition_stats_bounded_t get_partition_stats_bounded = nullptr;
 	//! (Optional) returns a list of virtual columns emitted by the table function
 	table_function_get_virtual_columns_t get_virtual_columns;
 	//! (Optional) returns a list of row id columns

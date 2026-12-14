@@ -16,6 +16,7 @@
 #include "duckdb/common/enums/column_segment_info_scan_type.hpp"
 #include "duckdb/common/enums/index_removal_type.hpp"
 #include "duckdb/common/enums/row_group_append_mode.hpp"
+#include <functional>
 
 namespace duckdb {
 
@@ -199,6 +200,8 @@ public:
 	void CommitDropTable();
 
 	vector<PartitionStatistics> GetPartitionStats(TransactionData transaction) const;
+	optional<vector<PartitionStatistics>> GetPartitionStats(TransactionData transaction, idx_t max_partitions,
+	                                                        const std::function<void()> &checkpoint) const;
 	vector<ColumnSegmentInfo>
 	GetColumnSegmentInfo(Context &context,
 	                     const ColumnSegmentInfoScanOptions &options = ColumnSegmentInfoScanOptions {}) const;

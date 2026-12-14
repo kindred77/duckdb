@@ -129,13 +129,15 @@ bool BaseTableFunction::operator==(const BaseTableFunction &rhs) const {
 	       projection_expression_pushdown == rhs.projection_expression_pushdown &&
 	       get_multi_file_reader == rhs.get_multi_file_reader && supports_pushdown_type == rhs.supports_pushdown_type &&
 	       stability == rhs.stability && get_partition_info == rhs.get_partition_info &&
-	       get_partition_stats == rhs.get_partition_stats && get_virtual_columns == rhs.get_virtual_columns &&
-	       get_row_id_columns == rhs.get_row_id_columns && serialize == rhs.serialize &&
-	       deserialize == rhs.deserialize && verify_serialization == rhs.verify_serialization &&
-	       projection_pushdown == rhs.projection_pushdown && supports_bind_data_copy == rhs.supports_bind_data_copy &&
-	       filter_pushdown == rhs.filter_pushdown && filter_prune == rhs.filter_prune &&
-	       sampling_pushdown == rhs.sampling_pushdown && late_materialization == rhs.late_materialization &&
-	       return_type == rhs.return_type && global_initialization == rhs.global_initialization;
+	       get_partition_stats == rhs.get_partition_stats &&
+	       get_partition_stats_bounded == rhs.get_partition_stats_bounded &&
+	       get_virtual_columns == rhs.get_virtual_columns && get_row_id_columns == rhs.get_row_id_columns &&
+	       serialize == rhs.serialize && deserialize == rhs.deserialize &&
+	       verify_serialization == rhs.verify_serialization && projection_pushdown == rhs.projection_pushdown &&
+	       supports_bind_data_copy == rhs.supports_bind_data_copy && filter_pushdown == rhs.filter_pushdown &&
+	       filter_prune == rhs.filter_prune && sampling_pushdown == rhs.sampling_pushdown &&
+	       late_materialization == rhs.late_materialization && return_type == rhs.return_type &&
+	       global_initialization == rhs.global_initialization;
 }
 
 bool TableFunction::operator==(const TableFunction &rhs) const {

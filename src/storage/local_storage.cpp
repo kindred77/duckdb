@@ -845,6 +845,38 @@ vector<PartitionStatistics> LocalStorage::GetPartitionStats(DataTable &table, Tr
 	return storage->GetCollection().GetPartitionStats(transaction);
 }
 
+optional<vector<PartitionStatistics>> LocalStorage::GetPartitionStats(DataTable &table, TransactionData transaction,
+                                                                      idx_t max_partitions,
+                                                                      const std::function<void()> &checkpoint) const {
+	auto storage = table_manager.GetStorage(table);
+	if (!storage) {
+		return vector<PartitionStatistics>();
+	}
+	auto flush_key = storage->LockShared();
+	auto result = storage->GetCollection().GetPartitionStats(transaction, max_partitions, checkpoint);
+	if (!result || result->empty()) {
+		return result;
+	}
+
+	// The accessors can lazily read metadata from the collection after enumeration.
+	struct PartitionLease {
+		shared_ptr<LocalTableStorage> storage;
+		unique_ptr<StorageLockKey> flush_key;
+		vector<shared_ptr<PartitionRowGroup>> accessors;
+	};
+	auto lease = make_shared_ptr<PartitionLease>();
+	lease->storage = std::move(storage);
+	lease->flush_key = std::move(flush_key);
+	lease->accessors.reserve(result->size());
+	for (auto &partition : *result) {
+		if (partition.partition_row_group) {
+			lease->accessors.push_back(std::move(partition.partition_row_group));
+			partition.partition_row_group = shared_ptr<PartitionRowGroup>(lease, lease->accessors.back().get());
+		}
+	}
+	return result;
+}
+
 void LocalStorage::DropTable(DataTable &table) {
 	auto storage = table_manager.GetStorage(table);
 	if (!storage) {

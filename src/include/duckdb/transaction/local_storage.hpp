@@ -15,6 +15,7 @@
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/common/reference_map.hpp"
+#include <functional>
 
 namespace duckdb {
 class AttachedDatabase;
@@ -246,6 +247,9 @@ public:
 
 	idx_t AddedRows(DataTable &table);
 	vector<PartitionStatistics> GetPartitionStats(DataTable &table, TransactionData transaction) const;
+	optional<vector<PartitionStatistics>> GetPartitionStats(DataTable &table, TransactionData transaction,
+	                                                        idx_t max_partitions,
+	                                                        const std::function<void()> &checkpoint) const;
 
 	void AddColumn(ClientContext &context, DataTable &old_dt, DataTable &new_dt, ColumnDefinition &new_column,
 	               ExpressionExecutor &default_executor);

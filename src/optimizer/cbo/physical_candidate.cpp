@@ -24,10 +24,15 @@
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/function/table/table_scan.hpp"
+#include "duckdb/storage/data_table.hpp"
 #include "duckdb/execution/aggregate_plan.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/partition_statistics_snapshot.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/execution/window_plan.hpp"
@@ -449,6 +454,7 @@ struct NativePhysicalCandidateProvider::State {
 	bool preserve_insertion_order;
 	bool sample_pushdown_enabled;
 	bool force_external;
+	bool verify_parallelism;
 	idx_t native_threads;
 
 	MemoVersion GetMemoVersion() const {
@@ -465,11 +471,13 @@ struct NativePhysicalCandidateProvider::State {
 	      preserve_insertion_order(Settings::Get<PreserveInsertionOrderSetting>(context)),
 	      sample_pushdown_enabled(!Optimizer::OptimizerDisabled(context, OptimizerType::SAMPLING_PUSHDOWN)),
 	      force_external(Settings::Get<DebugForceExternalSetting>(context)),
+	      verify_parallelism(ClientConfig::GetConfig(context).verify_parallelism),
 	      native_threads(TaskScheduler::GetScheduler(context).NumberOfThreads()) {
 	}
 
 	idx_t GetVersion() const {
-		if (TaskScheduler::GetScheduler(context).NumberOfThreads() != native_threads) {
+		if (TaskScheduler::GetScheduler(context).NumberOfThreads() != native_threads ||
+		    ClientConfig::GetConfig(context).verify_parallelism != verify_parallelism) {
 			throw InternalException("Native thread policy changed during planning");
 		}
 		if (Settings::Get<PreserveInsertionOrderSetting>(context) != preserve_insertion_order) {
@@ -836,11 +844,106 @@ struct NativePhysicalCandidateProvider::State {
 		}
 	}
 
+	idx_t NativeRowGroupWorkers(const LogicalGet &get) const {
+		if (native_threads == 1 || verify_parallelism || !statistics_enabled ||
+		    !get.function.get_partition_stats_bounded || !TableScanFunction::SupportsBindDataCopy(get.function)) {
+			return 1;
+		}
+		const auto &bind = get.bind_data->Cast<TableScanBindData>();
+		if (bind.is_index_scan || bind.is_create_index || bind.order_options || bind.partitions_to_scan) {
+			return 1;
+		}
+		return MinValue(native_threads, bind.table.Cast<DuckTableEntry>().GetStorage().MaxThreads(context));
+	}
+
+	optional<double> EstimateSinkStateCopies(GroupExpressionId expression, const Expression &key,
+	                                         const CostContext &input, NativeCandidateWork &work) {
+		const auto &source = input.properties.partition_source;
+		const auto &type = key.GetReturnType();
+		if (!source.source.IsValid() || key.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+		    !type.IsIntegral() || type.InternalType() == PhysicalType::INT128 ||
+		    type.InternalType() == PhysicalType::UINT128 || input.input.output.has_unknown_rows) {
+			return {};
+		}
+		const auto &ref = key.Cast<BoundColumnRefExpression>();
+		const auto &bindings = memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[0];
+		auto binding = std::find(bindings.begin(), bindings.end(), ref.Binding());
+		if (ref.Depth() || binding == bindings.end()) {
+			return {};
+		}
+		const auto child = memo.GetChildGroups(expression)[0];
+		const auto slot = Slots(child, input.key.group, work).GetTarget(idx_t(binding - bindings.begin()));
+		const auto position = source.columns[slot];
+		if (!position.IsValid()) {
+			return {};
+		}
+		auto &get =
+		    memo.GetOperatorSnapshot(GroupExpressionId(source.source.GetIndex())).GetOperator().Cast<LogicalGet>();
+		const auto workers = NativeRowGroupWorkers(get);
+		if (workers < 2) {
+			return {};
+		}
+		const auto column =
+		    get.projection_ids.empty() ? ProjectionIndex(position.GetIndex()) : get.projection_ids[position.GetIndex()];
+		static constexpr idx_t MAX_ROW_GROUPS = 64;
+		auto ranges =
+		    CaptureSourcePartitionColumnStatistics(context, get, column, MAX_ROW_GROUPS, [&]() { work.Step(); });
+		if (!ranges) {
+			return {};
+		}
+		struct Endpoint {
+			hugeint_t key;
+			int32_t delta;
+		};
+		vector<Endpoint> endpoints;
+		double rows = 0;
+		for (auto &range : *ranges) {
+			work.Step();
+			if (!range.count) {
+				continue;
+			}
+			const auto &stats = range.statistics;
+			if (range.count_type != CountType::COUNT_EXACT || !range.min_max_exact || !stats || stats->CanHaveNull() ||
+			    !NumericStats::HasMinMax(*stats)) {
+				return {};
+			}
+			const auto lower = NumericStats::Min(*stats).GetValue<hugeint_t>();
+			const auto upper = NumericStats::Max(*stats).GetValue<hugeint_t>();
+			endpoints.push_back({lower, 1});
+			endpoints.push_back({upper + 1, -1});
+			rows += double(range.count);
+		}
+		if (endpoints.size() <= 2 || rows != input.input.output.local_rows) {
+			return {};
+		}
+		std::sort(endpoints.begin(), endpoints.end(), [&](const Endpoint &left, const Endpoint &right) {
+			work.Step();
+			return left.key < right.key;
+		});
+		// Weight each key interval by the number of workers that could see it.
+		double covered = 0;
+		double copies = 0;
+		int32_t active = 0;
+		auto previous = endpoints.front().key;
+		for (const auto &point : endpoints) {
+			work.Step();
+			if (active > 0) {
+				const auto width = Hugeint::Cast<double>(point.key - previous);
+				covered += width;
+				copies += width * double(MinValue(idx_t(active), workers));
+			}
+			previous = point.key;
+			active += point.delta;
+		}
+		return covered > 0 ? optional<double>(copies / covered) : nullopt;
+	}
+
 	void PrepareAggregateHashState(LogicalAggregate &aggregate, const SearchEnvironment &environment,
 	                               NativeCandidateWork &work, CostInput &cost,
 	                               const vector<CardinalityValue> &grouping_set_rows,
 	                               optional_ptr<const NativeStatisticsView> input_statistics,
-	                               const unordered_map<idx_t, RelationStats> &distinct_filters, bool ungrouped) {
+	                               const unordered_map<idx_t, RelationStats> &distinct_filters, bool ungrouped,
+	                               GroupExpressionId expression, optional_ptr<const CostContext> selected_input) {
 		auto &buffer_manager = BufferManager::GetBufferManager(context);
 		const auto threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
 		const auto block_size = buffer_manager.GetBlockAllocSize();
@@ -866,8 +969,12 @@ struct NativePhysicalCandidateProvider::State {
 		cost.can_spill_while_scanning = true;
 		cost.memory_check_deferred = false;
 		double empty_state_bytes = scalar_state_bytes;
-		auto describe = [&](const TupleDataLayout &layout, double groups, bool distinct, bool emits_on_empty) {
+		auto describe = [&](const TupleDataLayout &layout, double groups, bool distinct, bool emits_on_empty,
+		                    bool first_output) {
 			work.Step();
+			if (first_output) {
+				cost.aggregate_state_work->startup_merge_work = 0;
+			}
 			const auto width = layout.GetRowWidth();
 			if (width > block_size) {
 				throw InternalException("Native aggregate row exceeds its reservation block");
@@ -911,17 +1018,37 @@ struct NativePhysicalCandidateProvider::State {
 			peak = MaxValue(peak, double(memory.RequiredSinkReservation(demand)));
 			const bool force_export = force_external && state.export_plan;
 			const bool external_rows = peak > budget && state.kind != AggregateStateMemoryKind::UNKNOWN;
-			if (!ungrouped && !has_distinct && (force_export || external_rows)) {
+			optional<double> sink_copies;
+			// Export at the end of a worker's sink moves the partial rows it has already formed.
+			// Under pressure the sink can abandon its table repeatedly, adding copies within a worker.
+			if (!ungrouped && !has_distinct && !external_rows && selected_input && aggregate.groups.size() == 1 &&
+			    !emits_on_empty && (aggregate.grouping_sets.empty() || aggregate.grouping_sets.size() == 1) &&
+			    groups + STANDARD_VECTOR_SIZE < double(GroupedAggregateHashTable::ResizeThreshold(sink_capacity))) {
+				sink_copies = EstimateSinkStateCopies(expression, *aggregate.groups[0], *selected_input, work);
+			}
+			if (!ungrouped && !has_distinct && (force_export || external_rows || sink_copies)) {
 				auto &state_work = *cost.aggregate_state_work;
 				const auto functions = double(layout.GetAggregates().size());
-				const auto duplicates = (materialized - groups) * functions;
+				const auto merge_rows = sink_copies ? MinValue(materialized, groups * *sink_copies) : materialized;
+				const auto duplicates = (merge_rows - groups) * functions;
+				const auto key_work = NativeCandidateAdd(0, merge_rows * double(layout.ColumnCount() - 1));
+				const auto imports = force_export ? NativeCandidateAdd(0, merge_rows * functions) : 0;
 				// Only repeated keys combine states. A new key moves the source row into the result table.
-				state_work.merge_key_work =
-				    NativeCandidateAdd(state_work.merge_key_work, materialized * double(layout.ColumnCount() - 1));
+				state_work.merge_key_work = NativeCandidateAdd(state_work.merge_key_work, key_work);
 				state_work.combine_states = NativeCandidateAdd(state_work.combine_states, duplicates);
-				const auto imports = force_export ? materialized * functions : 0;
-				state_work.initialize_states =
-				    NativeCandidateAdd(state_work.initialize_states, NativeCandidateAdd(duplicates, imports));
+				state_work.initialize_states = NativeCandidateAdd(state_work.initialize_states, duplicates);
+				state_work.import_states = NativeCandidateAdd(state_work.import_states, imports);
+				if (first_output) {
+					// Source workers finish one partition before scanning it. Use the initial radix layout
+					// for startup, as reservation changes may add further partitions during the sink.
+					const auto initial_bits = memory.InitialSinkRadixBits(threads);
+					const auto partitions = MinValue(double(uint64_t(1) << initial_bits), MaxValue(1.0, groups));
+					const auto merge_work = NativeCandidateAdd(NativeCandidateAdd(key_work, duplicates), imports);
+					state_work.startup_merge_work = merge_work / partitions;
+					const auto first_finalize = groups / partitions * functions;
+					state_work.startup_finalize_states = MinValue(
+					    state_work.startup_finalize_states.value_or(state_work.finalize_states), first_finalize);
+				}
 			}
 			const auto source_bits = peak > budget ? memory.ExternalRadixBits(0, false) : sink_bits;
 			const auto partitions = double(uint64_t(1) << source_bits);
@@ -981,6 +1108,8 @@ struct NativePhysicalCandidateProvider::State {
 		work.budget.CheckInterrupt();
 		const auto skip_regular_sink =
 		    CanSkipRegularHashAggregateSink(!bindings.empty(), has_non_distinct, has_filters);
+		// Parallel sources may reach a later grouping set while the first set's partitions are being merged.
+		bool awaiting_first_output = !has_distinct && (threads == 1 || grouping_sets.size() == 1);
 		auto add_group_key_work = [&](const GroupingSet &set, double rows) {
 			// The synthetic key for the empty grouping set is constant within each chunk.
 			const auto key_work = set.empty() ? std::ceil(rows / STANDARD_VECTOR_SIZE) : double(set.size()) * rows;
@@ -1004,7 +1133,9 @@ struct NativePhysicalCandidateProvider::State {
 				cost.can_spill_while_scanning = false;
 			} else {
 				const auto groups = grouping_set_rows.empty() ? cost.groups : grouping_set_rows[set_index].GetDouble();
-				describe(*layout, set.empty() ? 1 : groups, false, set.empty());
+				const auto first_output = awaiting_first_output && (set.empty() || groups > 0);
+				awaiting_first_output = awaiting_first_output && !first_output;
+				describe(*layout, set.empty() ? 1 : groups, false, set.empty(), first_output);
 				if (!skip_regular_sink) {
 					add_group_key_work(set, cost.inputs[0].local_rows);
 				}
@@ -1080,7 +1211,7 @@ struct NativePhysicalCandidateProvider::State {
 				for (auto &table : data.radix_tables) {
 					work.Step();
 					if (table) {
-						describe(table->GetLayout(), cost.inputs[0].local_rows, true, false);
+						describe(table->GetLayout(), cost.inputs[0].local_rows, true, false, false);
 					}
 				}
 			}
@@ -1784,7 +1915,7 @@ struct NativePhysicalCandidateProvider::State {
 				input = get_input_statistics();
 			}
 			PrepareAggregateHashState(aggregate, environment, work, cost, grouping_set_rows, input, distinct_filters,
-			                          ungrouped);
+			                          ungrouped, expression, selected_input);
 		}
 		return make_shared_ptr<const NativeAggregateRecipe>(std::move(aggregate.expressions));
 	}
@@ -2873,8 +3004,24 @@ struct NativePhysicalCandidateProvider::State {
 		}
 	}
 
-	vector<idx_t> SelectedChildPositions(const CostContext &owner, idx_t child_index, NativeCandidateWork &work,
-	                                     idx_t depth) {
+	struct SelectedInputLayout {
+		const vector<idx_t> &positions;
+		MemoSlotMapping mapping;
+
+		idx_t GetColumnCount() const {
+			return mapping.GetColumnCount();
+		}
+
+		idx_t GetPosition(idx_t slot) const {
+			if (slot >= GetColumnCount()) {
+				throw InternalException("Selected native input slot is outside its layout");
+			}
+			return positions.at(mapping.GetTarget(slot));
+		}
+	};
+
+	SelectedInputLayout GetSelectedChildLayout(const CostContext &owner, idx_t child_index, NativeCandidateWork &work,
+	                                           idx_t depth) {
 		work.Step();
 		auto &groups = memo.GetChildGroups(owner.expression);
 		if (owner.children.size() != groups.size() || child_index >= groups.size()) {
@@ -2886,12 +3033,10 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		auto &layout = GetSelectedLayout(child, work, depth + 1);
 		auto mapping = Slots(groups[child_index], child->key.group, work);
-		vector<idx_t> positions(mapping.GetColumnCount());
-		for (idx_t slot = 0; slot < positions.size(); slot++) {
-			work.Step();
-			positions[slot] = layout.at(mapping.GetTarget(slot));
+		if (layout.size() != mapping.GetColumnCount()) {
+			throw InternalException("Selected native child layout arity changed");
 		}
-		return positions;
+		return {layout, std::move(mapping)};
 	}
 
 	void MapSelectedOutputPositions(const CostContext &owner, vector<idx_t> &positions, NativeCandidateWork &work,
@@ -2906,17 +3051,18 @@ struct NativePhysicalCandidateProvider::State {
 		case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		case LogicalOperatorType::LOGICAL_CROSS_PRODUCT: {
 			const idx_t first_child = op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ? 1 : 0;
-			auto first = SelectedChildPositions(owner, first_child, work, depth);
-			vector<idx_t> second;
+			auto first = GetSelectedChildLayout(owner, first_child, work, depth);
+			const auto first_count = first.GetColumnCount();
+			optional<SelectedInputLayout> second;
 			if (op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
-				second = SelectedChildPositions(owner, 1, work, depth);
+				second.emplace(GetSelectedChildLayout(owner, 1, work, depth));
 			}
 			for (auto &slot : positions) {
 				work.Step();
-				if (slot < first.size()) {
-					slot = first[slot];
-				} else if (!second.empty()) {
-					slot = first.size() + second.at(slot - first.size());
+				if (slot < first_count) {
+					slot = first.GetPosition(slot);
+				} else if (second && second->GetColumnCount()) {
+					slot = first_count + second->GetPosition(slot - first_count);
 				}
 			}
 			break;
@@ -2926,7 +3072,7 @@ struct NativePhysicalCandidateProvider::State {
 			if (projected.empty()) {
 				break;
 			}
-			auto child = SelectedChildPositions(owner, 0, work, depth);
+			auto child = GetSelectedChildLayout(owner, 0, work, depth);
 			unordered_map<idx_t, vector<idx_t>> projected_positions;
 			for (idx_t i = 0; i < projected.size(); i++) {
 				work.Step();
@@ -2936,7 +3082,7 @@ struct NativePhysicalCandidateProvider::State {
 			unordered_map<idx_t, idx_t> used;
 			for (auto input : projected) {
 				work.Step();
-				auto actual = child.at(input);
+				auto actual = child.GetPosition(input);
 				auto found = projected_positions.find(actual);
 				auto occurrence = used[actual]++;
 				if (found == projected_positions.end() || occurrence >= found->second.size()) {
@@ -3010,25 +3156,25 @@ struct NativePhysicalCandidateProvider::State {
 		if (projection.types.size() != bindings.size()) {
 			return false;
 		}
-		auto positions = SelectedChildPositions(owner, 0, work, 0);
+		auto layout = GetSelectedChildLayout(owner, 0, work, 0);
 		column_binding_map_t<idx_t> slots;
 		for (idx_t i = 0; i < bindings.size(); i++) {
 			work.Step();
 			auto inserted = slots.emplace(bindings[i], i);
-			if (!inserted.second && positions.at(inserted.first->second) != positions.at(i)) {
+			if (!inserted.second && layout.GetPosition(inserted.first->second) != layout.GetPosition(i)) {
 				throw InternalException("Ambiguous native projection input binding");
 			}
 		}
 		return CanOmitNativeProjection(
-		    projection.types, positions.size(), [&](idx_t i) -> optional_ptr<const LogicalType> {
+		    projection.types, layout.GetColumnCount(), [&](idx_t i) -> optional_ptr<const LogicalType> {
 			    work.Step();
 			    auto &reference = projection.expressions[i]->Cast<BoundColumnRefExpression>();
 			    auto found = slots.find(reference.Binding());
 			    if (reference.Depth() || found == slots.end() || reference.GetReturnType() != types[found->second]) {
 				    throw InternalException("Invalid native projection input binding");
 			    }
-			    return positions.at(found->second) == i ? optional_ptr<const LogicalType>(types[found->second])
-			                                            : nullptr;
+			    return layout.GetPosition(found->second) == i ? optional_ptr<const LogicalType>(types[found->second])
+			                                                  : nullptr;
 		    });
 	}
 
@@ -3428,7 +3574,9 @@ struct NativePhysicalCandidateProvider::State {
 		properties.sample_scan_input =
 		    implementation == NativePhysicalImplementation::TABLE_SCAN && IsNativeSampleScanInput(op);
 		if ((implementation == NativePhysicalImplementation::TABLE_SCAN || staged_scan) &&
-		    op.Cast<LogicalGet>().function.get_partition_info) {
+		    (op.Cast<LogicalGet>().function.get_partition_info ||
+		     (implementation == NativePhysicalImplementation::TABLE_SCAN &&
+		      NativeRowGroupWorkers(op.Cast<LogicalGet>()) > 1))) {
 			properties.partition_source.source = optional_idx(expression.index);
 			properties.partition_source.columns.resize(properties.columns.size());
 			for (idx_t i = 0; i < output_slots.GetColumnCount(); i++) {

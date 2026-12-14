@@ -813,8 +813,10 @@ public:
 				auto finalize = std::move(candidate.finalize);
 				candidate.finalize = [this, finalize](const CostContext &owner, SearchBudget &budget, bool initial) {
 					auto before = copies;
+					const auto before_work = budget.GetMandatoryWorkCount();
 					auto result = finalize(owner, budget, initial);
 					finalization_copies += copies - before;
+					finalization_work += budget.GetMandatoryWorkCount() - before_work;
 					finalizations++;
 					return result;
 				};
@@ -825,6 +827,7 @@ public:
 
 	idx_t finalizations = 0;
 	idx_t finalization_copies = 0;
+	idx_t finalization_work = 0;
 
 private:
 	GroupId target;
@@ -833,12 +836,18 @@ private:
 } // namespace
 
 TEST_CASE("CBO selected projection layout does not copy child scalar state", "[cbo][cbo_projection_omission]") {
+	const auto columns = GENERATE(idx_t(1), idx_t(64));
+	CAPTURE(columns);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cp_layout(k INTEGER); INSERT INTO cp_layout VALUES (1),(2),(NULL)"));
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	parser.ParseQuery("SELECT a FROM (SELECT k+1 AS a FROM cp_layout) q");
+	string sql = "SELECT * FROM (SELECT k+1 AS a";
+	for (idx_t i = 1; i < columns; i++) {
+		sql += ", k AS c" + to_string(i);
+	}
+	parser.ParseQuery(sql + " FROM cp_layout) q");
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
@@ -860,6 +869,7 @@ TEST_CASE("CBO selected projection layout does not copy child scalar state", "[c
 	CHECK(chosen->input.operation == CostOperation::PASS_THROUGH);
 	REQUIRE(provider.finalizations > 0);
 	CHECK(provider.finalization_copies == 0);
+	CHECK(provider.finalization_work <= provider.finalizations * (3 * columns + 16));
 	con.Rollback();
 }
 

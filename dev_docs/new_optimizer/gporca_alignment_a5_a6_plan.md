@@ -266,6 +266,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [来源登记索引及发布边界](gporca_alignment_a6_source_registry.md)：实际来源由Memo插入/回滚维护，CTE producer别名按实例检查；归并恢复通知临时读者，登记回调修改Memo时拒绝发布。4项新控制、93项相邻通过，780项分批结果779通过/1个原Q16失败。必需工作受控对照减少12252；每绑定统计键和下述完整职责仍开放。
 
 - [x] [组输出布局读取切片](gporca_alignment_a6_output_layout.md)：Memo统一提供当前代表类型/collation、原始绑定和别名排列，原生准备及性质句柄已迁移；实际复制和映射仍计费。20项定向、37项原生相邻通过，Q16诊断535805→524976、九项打印图/成本对照保持。完整CBO769通过/2失败，原Q16及历史SYSTEM SAMPLE不一致保留；仅关闭两处逻辑布局迁移，不关闭以下完整职责。
+- [x] [固定子布局按槽位读取](gporca_alignment_a6_projection_omission_cost.md#固定子布局按槽位读取)，物理候选复用选中孩子的布局及 Memo 别名映射，去除逐候选的中间位置数组。
 
 - [x] [只读保证谓词接口切片](gporca_alignment_a6_memo_property_handle.md)：Memo表达式句柄借用冻结算子及组/孩子布局，与原生树共享保证谓词算法；删除已替代的ExpressionFragment树与缓存。冷读取复制1→0，性质14项、原生37项通过，完整CBO768通过/1个原Q16失败；不关闭以下完整接口职责。
 
@@ -288,6 +289,10 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [聚合投影的列引用和定长常量按批计价](gporca_alignment_a6_aggregate_projection_work.md#列引用和定长常量按批计价)，复用原生槽位规则，保留 FILTER 和 DISTINCT 的按行工作。
 - [x] [分区聚合的基础状态初始化与合并计价](gporca_alignment_a6_grouped_aggregate_state_work.md#分区聚合的初始化与合并工作)，按输出组估计补齐每组首份局部状态和全局状态的工作。
 - [x] [普通哈希聚合的外部归并计价](gporca_alignment_a6_hash_aggregate_runtime_work.md#外部归并的键查找与状态工作)，分开估价归并键查找、重复状态合并与显式导出后的初始化。
+- [x] [原生扫描的有界分区统计](gporca_alignment_a6_hash_aggregate_runtime_work.md#原生扫描的有界分区统计)，提供常驻归并估价需要的扫描统计入口。
+- [x] [常驻归并消费所选扫描的分区范围](gporca_alignment_a6_hash_aggregate_runtime_work.md#常驻归并的局部状态行数)，为单整数键拆分键查找和重复状态工作。
+- [x] [普通哈希聚合的首批归并成本](gporca_alignment_a6_hash_aggregate_runtime_work.md#首批输出前的归并工作)，单独计入首个产出分区的键查找、状态导入、合并和结果终结。
+- [x] [显式状态导出复用所选扫描的分区范围](gporca_alignment_a6_hash_aggregate_runtime_work.md#显式状态导出的局部状态行数)，用同一局部状态行数估计导入、键查找和重复状态合并。
 
 - [ ] 参考本地 `AggregateExtraCost`、`AggregateUpdateWork` 和聚合阶段工作描述，从选中物理参数分别描述参数/FILTER 求值、raw update、combine、finalize、DISTINCT 去重及输出投影；保留已完成的去重表/内部读取/状态内存修复。
 - [ ] 用函数能力、类型与执行机制建立通用工作量参数，减少按表达式节点数乘行数的粗代理；参数在 DuckDB 固定候选上校准，不直接搬 GPDB 系数，不针对 SQL 或原计划断言强选方案。

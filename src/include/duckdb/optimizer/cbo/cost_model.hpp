@@ -82,7 +82,11 @@ struct CostAggregateStateWork {
 	//! Hash table key work on partial rows, including rows that supply the first state for a key.
 	double merge_key_work = 0;
 	double combine_states = 0;
+	//! State initialization while importing exported partial rows.
+	double import_states = 0;
 	double finalize_states = 0;
+	//! Lookup, import and combine work needed by the first producing partition.
+	optional<double> startup_merge_work;
 	//! Scan-time aggregate finalization before the first output vector.
 	optional<double> startup_finalize_states;
 };

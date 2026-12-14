@@ -3518,14 +3518,16 @@ TEST_CASE("CBO scalar aggregate work distinguishes native state dispatch paths",
 TEST_CASE("CBO grouped aggregate state work follows native grouping sets",
           "[cbo][cbo_plan_selection][cbo_grouped_state_work]") {
 	const bool force_export = GENERATE(false, true);
-	CAPTURE(force_export);
+	const bool total_first = GENERATE(false, true);
+	CAPTURE(force_export, total_first);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET perfect_ht_threshold=0; CREATE TABLE cs_group_state AS "
 	                          "SELECT i::INTEGER AS k, repeat(chr(65 + i::INTEGER), 32) AS payload "
 	                          "FROM range(1, 4) AS t(i)"));
 	REQUIRE_NO_FAIL(con.Query(force_export ? "SET debug_force_external=true" : "SET debug_force_external=false"));
-	const string sql = "SELECT k, count(*), min(payload) FROM cs_group_state GROUP BY GROUPING SETS ((k), ())";
+	const string sql = string("SELECT k, count(*), min(payload) FROM cs_group_state GROUP BY GROUPING SETS ") +
+	                   (total_first ? "((), (k))" : "((k), ())");
 	auto prepared = con.Prepare(sql);
 	REQUIRE_FALSE(prepared->HasError());
 	con.BeginTransaction();
@@ -3554,7 +3556,8 @@ TEST_CASE("CBO grouped aggregate state work follows native grouping sets",
 	const auto imported_rows = force_export ? output_rows : 0;
 	REQUIRE(aggregate->input.aggregate_state_work);
 	CHECK(aggregate->input.aggregate_state_work->update_rows == 12);
-	CHECK(aggregate->input.aggregate_state_work->initialize_states == 2 * (output_rows + imported_rows));
+	CHECK(aggregate->input.aggregate_state_work->initialize_states == 2 * output_rows);
+	CHECK(aggregate->input.aggregate_state_work->import_states == 2 * imported_rows);
 	CHECK(aggregate->input.aggregate_state_work->merge_key_work == imported_rows);
 	CHECK(aggregate->input.aggregate_state_work->combine_states == 0);
 	CHECK(aggregate->input.aggregate_state_work->finalize_states == 2 * output_rows);
@@ -3572,6 +3575,84 @@ TEST_CASE("CBO grouped aggregate state work follows native grouping sets",
 	const auto extra_state_work = aggregate->cost.cpu_work - aggregate->children[0]->cost.cpu_work -
 	                              aggregate->input.extra_cpu_work - aggregate->input.inputs[0].local_rows - output_rows;
 	CHECK(extra_state_work == 12 + 4 * output_rows + 3 * imported_rows);
+	const auto first_groups = total_first ? 1 : output_rows - 1;
+	const auto remaining_work = (output_rows - first_groups) * (force_export ? 5 : 2);
+	CHECK(aggregate->cost.total - aggregate->cost.startup == Approx(output_rows + remaining_work));
+}
+
+TEST_CASE("CBO hash aggregate costs selected scan key overlap", "[cbo][cbo_plan_selection][cbo_hash_merge_overlap]") {
+	enum class Layout : uint8_t { CLUSTERED, INTERLEAVED, VECTOR_SCHEDULE, UPDATED_KEY };
+	const auto layout = GENERATE(Layout::CLUSTERED, Layout::INTERLEAVED, Layout::VECTOR_SCHEDULE, Layout::UPDATED_KEY);
+	const auto force_export = GENERATE(false, true);
+	CAPTURE(idx_t(layout), force_export);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2; SET perfect_ht_threshold=0; SET memory_limit='112MB'"));
+	REQUIRE_NO_FAIL(con.Query(force_export ? "SET debug_force_external=true" : "SET debug_force_external=false"));
+	if (layout == Layout::VECTOR_SCHEDULE) {
+		REQUIRE_NO_FAIL(con.Query("PRAGMA verify_parallelism"));
+	}
+	const string key = layout == Layout::INTERLEAVED ? "i % 4096" : "i // 160";
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cs_merge AS SELECT i AS unused, " + key +
+	                          " AS k, repeat('x', 32) AS payload FROM range(655360) t(i)"));
+	if (layout == Layout::UPDATED_KEY) {
+		REQUIRE_NO_FAIL(con.Query("UPDATE cs_merge SET k = 1 - k WHERE unused IN (0, 160)"));
+	}
+	const string sql = "SELECT a, count(*), min(payload) FROM (SELECT k AS a, payload FROM cs_merge) s GROUP BY a";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	const auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.best);
+	auto aggregate = result.best;
+	while (provider.GetParameters(*aggregate).implementation != NativePhysicalImplementation::HASH_AGGREGATE) {
+		REQUIRE(aggregate->children.size() == 1);
+		aggregate = aggregate->children[0];
+	}
+	REQUIRE(aggregate->input.aggregate_state_work);
+	const auto &state = *aggregate->input.aggregate_state_work;
+	const auto groups = aggregate->input.output.local_rows;
+	REQUIRE(groups > 0);
+	const bool scan_ranges = layout == Layout::INTERLEAVED || layout == Layout::CLUSTERED;
+	const auto copies = layout == Layout::INTERLEAVED || (force_export && !scan_ranges) ? 2 : 1;
+	CHECK(state.merge_key_work == (scan_ranges || force_export ? groups * copies : 0));
+	CHECK(state.combine_states == 2 * groups * (copies - 1));
+	CHECK(state.initialize_states == 2 * groups * copies);
+	CHECK(state.import_states == (force_export ? 2 * groups * copies : 0));
+	if (scan_ranges || force_export) {
+		const auto merge_work = state.merge_key_work + state.combine_states + state.import_states;
+		const auto first_output = MinValue(groups / 2, double(STANDARD_VECTOR_SIZE));
+		CHECK(aggregate->cost.total - aggregate->cost.startup ==
+		      Approx(3 * groups - 2 * first_output + merge_work / 2));
+	}
+
+	auto selected =
+	    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected));
+	owner.names = planner.names;
+	owner.types = planner.types;
+	owner.properties = planner.properties;
+	con.Commit();
+	auto returned = prepared->Execute();
+	REQUIRE_NO_FAIL(*returned);
+	REQUIRE(returned->Collection().Count() == 4096);
+	for (idx_t row = 0; row < returned->Collection().Count(); row++) {
+		REQUIRE(returned->Collection().GetValue(1, row) == Value::BIGINT(160));
+		REQUIRE(returned->Collection().GetValue(2, row) == Value(string(32, 'x')));
+	}
 }
 
 TEST_CASE("CBO hash table memory uses each grouping set's own cardinality",
