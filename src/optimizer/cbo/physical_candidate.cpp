@@ -768,8 +768,8 @@ struct NativePhysicalCandidateProvider::State {
 
 	void PrepareAggregateHashState(LogicalAggregate &aggregate, const SearchEnvironment &environment,
 	                               NativeCandidateWork &work, CostInput &cost,
-	                               optional_ptr<const NativeStatisticsView> input_statistics = nullptr,
-	                               bool ungrouped = false) {
+	                               optional_ptr<const NativeStatisticsView> input_statistics,
+	                               const unordered_map<idx_t, RelationStats> &distinct_filters, bool ungrouped) {
 		auto &buffer_manager = BufferManager::GetBufferManager(context);
 		const auto threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
 		const auto block_size = buffer_manager.GetBlockAllocSize();
@@ -911,8 +911,14 @@ struct NativePhysicalCandidateProvider::State {
 				for (auto index : distinct_info->indices) {
 					work.Step();
 					const auto &bound = aggregate.expressions[index]->Cast<BoundAggregateExpression>();
+					auto filtered = distinct_filters.find(index);
+					const bool conditioned = filtered != distinct_filters.end();
 					auto rows = cost.inputs[0].local_rows;
-					if (input_statistics) {
+					if (conditioned) {
+						rows = MinValue(rows, filtered->second.GetCardinalityForCost().GetDouble());
+					}
+					const auto qualifying_rows = rows;
+					if (input_statistics && (!conditioned || rows > 0)) {
 						LogicalAggregate grouping(TableIndex(0), TableIndex(1), vector<unique_ptr<Expression>> {});
 						for (auto group : set) {
 							work.Step();
@@ -923,7 +929,7 @@ struct NativePhysicalCandidateProvider::State {
 							grouping.groups.push_back(child->Copy());
 						}
 						auto groups = RelationStatisticsHelper::ExtractAggregationStats(
-						    grouping, input_statistics->relation, context);
+						    grouping, conditioned ? filtered->second : input_statistics->relation, context);
 						work.budget.CheckInterrupt();
 						GetVersion();
 						if (groups) {
@@ -949,13 +955,15 @@ struct NativePhysicalCandidateProvider::State {
 					CostInput grouping_cost;
 					grouping_cost.operation = CostOperation::HASH_AGGREGATE;
 					grouping_cost.topology = cost.topology;
-					grouping_cost.inputs = {cost.inputs[0]};
+					auto dedup_input = cost.inputs[0];
+					dedup_input.global_rows = MinValue(dedup_input.global_rows, qualifying_rows);
+					dedup_input.local_rows = qualifying_rows;
+					grouping_cost.inputs = {dedup_input};
 					grouping_cost.output = {rows, rows, double(layout.GetRowWidth()), cost.inputs[0].has_unknown_rows,
 					                        !layout.AllConstant()};
 					grouping_cost.groups = rows;
 					grouping_cost.group_state_bytes = double(layout.GetRowWidth());
-					grouping_cost.extra_cpu_work =
-					    NativeCandidateAdd(0, 2.0 * double(keys) * cost.inputs[0].local_rows);
+					grouping_cost.extra_cpu_work = NativeCandidateAdd(0, 2.0 * double(keys) * qualifying_rows);
 					auto estimate = NativeCostModel().GetLowerBound(grouping_cost, CostResources());
 					if (!estimate.feasible) {
 						throw InternalException("Native distinct table is infeasible without resource limits");
@@ -1472,7 +1480,6 @@ struct NativePhysicalCandidateProvider::State {
 			// Each output group needs an initial state. Local duplicates can create additional states.
 			state_work.initialize_states = MinValue(std::numeric_limits<double>::max(), output_groups * functions);
 		}
-		const auto update_rows = MinValue(std::numeric_limits<double>::max(), input_rows * grouping_sets);
 
 		cost.operation = perfect ? CostOperation::PERFECT_HASH_AGGREGATE
 		                         : (partitioned ? CostOperation::PARTITIONED_AGGREGATE : CostOperation::HASH_AGGREGATE);
@@ -1487,31 +1494,53 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		cost.variable_state = true;
 		bool has_distinct = false;
-		for (auto &item : aggregate.expressions) {
-			work.Step();
-			auto &aggregate = item->Cast<BoundAggregateExpression>();
-			has_distinct = has_distinct || aggregate.IsDistinct();
-			if (!aggregate.IsDistinct()) {
-				AddAggregateUpdates(state_work, aggregate.Function(), update_rows, ungrouped || partitioned);
+		optional<NativeStatisticsView> input_statistics;
+		auto get_input_statistics = [&]() -> const NativeStatisticsView & {
+			if (!input_statistics) {
+				input_statistics = FunctionInputRelation(expression, work, selected_input, 0);
 			}
-			if (!aggregate.Function().HasStateSizeCallback()) {
+			return *input_statistics;
+		};
+		unordered_map<idx_t, RelationStats> distinct_filters;
+		const auto &input_bindings = memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[0];
+		for (idx_t index = 0; index < aggregate.expressions.size(); index++) {
+			work.Step();
+			auto &bound = aggregate.expressions[index]->Cast<BoundAggregateExpression>();
+			optional<RelationStats> filtered;
+			const auto &filter = bound.GetFilter();
+			if (filter && input_rows > 0 && !cost.inputs[0].has_unknown_rows && !filter->IsVolatile() &&
+			    !filter->CanThrow() && !filter->HasParameter()) {
+				work.Step();
+				filtered = RelationStatisticsHelper::TryConditionFilterStats(context, get_input_statistics().relation,
+				                                                             *filter, input_bindings);
+			}
+			if (bound.IsDistinct()) {
+				has_distinct = true;
+				if (filtered) {
+					distinct_filters.emplace(index, std::move(*filtered));
+				}
+			} else {
+				const auto rows =
+				    filtered ? MinValue(input_rows, filtered->GetCardinalityForCost().GetDouble()) : input_rows;
+				const auto updates = MinValue(std::numeric_limits<double>::max(), rows * grouping_sets);
+				AddAggregateUpdates(state_work, bound.Function(), updates, ungrouped || partitioned);
+			}
+			if (!bound.Function().HasStateSizeCallback()) {
 				return nullptr;
 			}
-			AggregateStateInput input(aggregate.Function(), aggregate.BindInfo().get());
+			AggregateStateInput input(bound.Function(), bound.BindInfo().get());
 			if (!perfect) {
-				cost.group_state_bytes = NativeCandidateAdd(cost.group_state_bytes,
-				                                            double(aggregate.Function().GetStateSizeCallback()(input)));
+				cost.group_state_bytes =
+				    NativeCandidateAdd(cost.group_state_bytes, double(bound.Function().GetStateSizeCallback()(input)));
 			}
 			work.budget.CheckInterrupt();
 		}
 		if (implementation == NativePhysicalImplementation::HASH_AGGREGATE || (ungrouped && has_distinct)) {
 			optional_ptr<const NativeStatisticsView> input;
-			NativeStatisticsView input_statistics;
 			if (has_distinct) {
-				input_statistics = FunctionInputRelation(expression, work, selected_input, 0);
-				input = input_statistics;
+				input = get_input_statistics();
 			}
-			PrepareAggregateHashState(aggregate, environment, work, cost, input, ungrouped);
+			PrepareAggregateHashState(aggregate, environment, work, cost, input, distinct_filters, ungrouped);
 		}
 		return make_shared_ptr<const NativeAggregateRecipe>(std::move(aggregate.expressions));
 	}
