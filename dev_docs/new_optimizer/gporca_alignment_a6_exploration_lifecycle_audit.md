@@ -24,7 +24,7 @@
 另有两项必须区分的语义差异：
 
 - 当前 `TransformationJob` 会丢弃旧版本任务，这与孩子闭包保护有关，不能仅为减少工作删除版本检查。
-- 当前阶段切换清除 completed applications，但保留 generated bindings；生产 `NativeRulePolicy` 在查询内冻结。仅凭参考历史含 stage，尚不能判定跨阶段保留成功生成记录有错；需要验证阶段策略和候选保留合同，再决定记录生命周期。
+- 阶段切换原先仅清除 completed applications，两个阶段会共享 generated bindings 的查找结果。[阶段绑定历史修复](gporca_alignment_a6_stage_binding_history.md)已复现第二阶段跳过绑定回调，并让历史按阶段判等，同阶段继续复用。
 
 ## 后续实现必须保留的控制
 

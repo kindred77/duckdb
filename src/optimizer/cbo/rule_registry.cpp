@@ -132,7 +132,7 @@ idx_t NativeRuleSearch::BindingKeyHash::operator()(const vector<idx_t> &key) con
 }
 
 idx_t NativeRuleSearch::BindingHistoryHash::operator()(const BindingHistory &history) const {
-	auto hash = BindingKeyHash()(history.key);
+	auto hash = CombineHash(BindingKeyHash()(history.key), history.stage);
 	for (auto &statistics : history.statistics) {
 		hash = CombineHash(hash, statistics->GetIdentity());
 	}
@@ -184,7 +184,7 @@ bool NativeRuleSearch::NormalizeGeneratedBindings() {
 		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 			return false;
 		}
-		BindingHistory history;
+		BindingHistory history(entry.stage);
 		history.key.push_back(entry.key.at(0));
 		auto &key = history.key;
 		const auto &values = entry.key;
@@ -503,6 +503,10 @@ optional<bool> NativeRuleSearch::CheckApplicationComplete(GroupExpressionId expr
 }
 
 NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleId rule_id) {
+	return ApplyRule(expression, rule_id, jobs->GetExplorationStage());
+}
+
+NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleId rule_id, idx_t stage) {
 	if (applying) {
 		throw InternalException("Cannot reenter native rule application");
 	}
@@ -580,7 +584,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 		SearchBudget::WorkScope work(budget, work_limit);
 		vector<GroupId> dependency_inputs;
 		auto apply_binding = [&](const MemoBinding &binding) {
-			BindingHistory binding_key;
+			BindingHistory binding_key(stage);
 			binding_key.key.push_back(rule_id.index);
 			if (once) {
 				dependency_inputs.clear();
