@@ -367,7 +367,7 @@ TEST_CASE("CBO physical requests reuse native child statistics dependencies",
 	const auto warm_start = budget.GetConsumedWork(SearchWork::GENERATE);
 	auto second = prepare();
 	const auto warm_work = budget.GetConsumedWork(SearchWork::GENERATE) - warm_start;
-	CHECK(warm_work + 8 <= warm_start - cold_start);
+	CHECK(warm_work + 21 <= warm_start - cold_start);
 	key.inputs.relational.statistics_columns = {columns[alias ? mapping[1] : 1]};
 	auto left = first.child_request(0, key, {});
 	auto right = first.child_request(1, key, {});
@@ -385,6 +385,40 @@ TEST_CASE("CBO physical requests reuse native child statistics dependencies",
 	BindCandidateQuery(con, memo, "SELECT 'unrelated'::VARCHAR");
 	CHECK_THROWS_WITH(second.child_request(0, key, {}),
 	                  Catch::Contains("Stale or invalid native statistics child request"));
+	con.Rollback();
+}
+
+TEST_CASE("CBO frozen scalar properties retain binding and evaluation constraints", "[cbo][cbo_scalar_properties]") {
+	const idx_t mode = GENERATE(0, 1, 2);
+	CAPTURE(mode);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE scalar_input(v VARCHAR)"));
+	con.BeginTransaction();
+	Memo memo;
+	const vector<string> expressions {"v", "v::INTEGER", "random()"};
+	auto root = BindCandidateQuery(con, memo, "SELECT " + expressions[mode] + " FROM scalar_input");
+	const auto &snapshot = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(root));
+	idx_t visits = 0;
+	REQUIRE_THROWS_WITH(snapshot.GetScalarProperties([&]() {
+		if (++visits == 2) {
+			throw InvalidInputException("Stop deriving scalar properties");
+		}
+	}),
+	                    Catch::Contains("Stop deriving scalar properties"));
+	visits = 0;
+	const auto &properties = snapshot.GetScalarProperties([&]() { visits++; });
+	CHECK(properties.node_count == (mode == 1 ? 2 : 1));
+	CHECK(visits == properties.node_count + 1);
+	CHECK(properties.supported_bindings);
+	CHECK(properties.can_push_order == (mode == 0));
+	CHECK(&snapshot.GetScalarProperties([&]() { FAIL("Repeated frozen scalar derivation"); }) == &properties);
+
+	vector<unique_ptr<Expression>> columns;
+	const ColumnBinding binding(TableIndex(90), ProjectionIndex(0));
+	columns.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, binding, 1));
+	LogicalProjection correlated(TableIndex(91), std::move(columns));
+	CHECK_FALSE(NativeScalarProperties::Derive(correlated, []() {}).supported_bindings);
 	con.Rollback();
 }
 
