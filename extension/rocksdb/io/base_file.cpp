@@ -1097,7 +1097,9 @@ struct BaseSegmentReader::State {
 		auto bytes = std::string_view(reinterpret_cast<const char *>(payload.get()), page.stored_length);
 		{
 			ScanReadTimer sample(scan_metrics, &ScanReadMetrics::base_payload_auth_ns);
-			Require(Digest(bytes, *hash_provider) == page.digest, "Base page checksum mismatch");
+			Hash digest;
+			hash_provider->HashBuffer(CryptoHashFunction::SHA256, payload.get(), page.stored_length, digest.data());
+			Require(digest == page.digest, "Base page checksum mismatch");
 		}
 		{
 			ScanReadTimer sample(scan_metrics, &ScanReadMetrics::base_decode_ns);

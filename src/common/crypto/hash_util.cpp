@@ -28,6 +28,10 @@ public:
 		    actual != sizeof(bytes) || bytes != CryptoHash::GetDigestSize(CryptoHashFunction::SHA256)) {
 			return;
 		}
+		const auto module = GetModuleHandleW(L"bcrypt.dll");
+		if (module) {
+			hash_buffer = reinterpret_cast<HashBufferFunction>(GetProcAddress(module, "BCryptHash"));
+		}
 		available = true;
 	}
 
@@ -45,6 +49,17 @@ public:
 			return;
 		}
 		HashSystem(input, input_len, output);
+	}
+
+	void HashBuffer(CryptoHashFunction function, data_ptr_t input, idx_t input_len, data_ptr_t output) const override {
+		if (!hash_buffer || input_len < 64 || input_len > ULONG_MAX || !SupportsHash(function)) {
+			Hash(function, input, input_len, output);
+			return;
+		}
+		std::array<uint8_t, 32> digest;
+		Check(hash_buffer(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, input, ULONG(input_len), digest.data(),
+		                  ULONG(digest.size())));
+		memcpy(output, digest.data(), digest.size());
 	}
 
 	unique_ptr<CryptoHashState> CreateHashState(CryptoHashFunction function) const override {
@@ -72,6 +87,8 @@ public:
 	}
 
 private:
+	using HashBufferFunction = NTSTATUS(WINAPI *)(BCRYPT_ALG_HANDLE, PUCHAR, ULONG, PUCHAR, ULONG, PUCHAR, ULONG);
+	HashBufferFunction hash_buffer = nullptr;
 	static constexpr idx_t WORKSPACE_BYTES = 4096;
 	struct Workspace {
 		~Workspace() {

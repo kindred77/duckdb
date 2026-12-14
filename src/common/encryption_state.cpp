@@ -72,6 +72,11 @@ void EncryptionUtil::Hash(CryptoHashFunction, const_data_ptr_t, idx_t, data_ptr_
 	throw NotImplementedException("EncryptionUtil does not implement hashing");
 }
 
+void EncryptionUtil::HashBuffer(CryptoHashFunction function, data_ptr_t input, idx_t input_len,
+                                data_ptr_t output) const {
+	Hash(function, input, input_len, output);
+}
+
 void EncryptionUtil::HashHex(CryptoHashFunction function, const_data_ptr_t input, idx_t input_len, char *output) const {
 	auto digest_size = CryptoHash::GetDigestSize(function);
 	data_t digest[CryptoHash::MAX_DIGEST_SIZE];
