@@ -99,7 +99,17 @@ TEST_CASE("Delta portable positions preserve absolute rowgroup ordinals", "[rock
 	REQUIRE(decoded.value().contains(positions[0].ordinal));
 	REQUIRE(decoded.value().contains(positions[1].ordinal));
 	REQUIRE_FALSE(decoded.value().contains(0));
-	REQUIRE(DecodeDeltaRecord(key, encoded.View(), range, RECORD_LIMIT).Position(0) == positions[0]);
+	const auto record = DecodeDeltaRecord(key, encoded.View(), range, RECORD_LIMIT);
+	REQUIRE(record.Position(0) == positions[0]);
+	auto position = record.Positions().begin();
+	REQUIRE(position.move_equalorlarger(positions[0].ordinal));
+	REQUIRE(*position == positions[0].ordinal);
+	REQUIRE(record.Positions().rank(*position) == 1);
+	++position;
+	REQUIRE(*position == positions[1].ordinal);
+	REQUIRE(record.Positions().rank(*position) == 2);
+	++position;
+	REQUIRE(position == record.Positions().end());
 	positions[0].ordinal = uint32_t(key.row_range * range.rows_per_range - 1);
 	REQUIRE_THROWS(EncodeDeltaRecord(key, positions, input, range, allocator, RECORD_LIMIT));
 }

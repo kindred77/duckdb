@@ -6275,7 +6275,8 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		    "ns,read_order_init_ns,read_selection_order_ns,read_base_bind_ns,"
 		    "read_base_fetch_ns,base_selection_page_probes,base_selection_plan_ns,base_page_cells_copied,base_page_"
 		    "cells_reused,base_page_cells_decoded_direct,delta_get_ns,delta_record_decode_ns,delta_index_build_ns,"
-		    "delta_positions_ns,delta_value_decode_ns,delta_scatter_ns\n";
+		    "delta_positions_ns,delta_value_decode_ns,delta_scatter_ns,delta_position_ordinals_examined,delta_position_"
+		    "selects\n";
 		fs.Write(*proof, header.data(), header.size(), 0);
 		if (tuning) {
 			plans = fs.OpenFile(proof_path + ".pipeline.plans.txt",
@@ -6404,7 +6405,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			                   metrics.delta_index_build_ns,
 			                   metrics.delta_positions_ns,
 			                   metrics.delta_value_decode_ns,
-			                   metrics.delta_scatter_ns}) {
+			                   metrics.delta_scatter_ns,
+			                   metrics.delta_position_ordinals_examined,
+			                   metrics.delta_position_selects}) {
 				line += "," + std::to_string(value);
 			}
 			line += "\n";
@@ -6799,6 +6802,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 				metrics.delta_positions_ns = RocksCounter(info, "rocks_scan.total.delta_positions_ns");
 				metrics.delta_value_decode_ns = RocksCounter(info, "rocks_scan.total.delta_value_decode_ns");
 				metrics.delta_scatter_ns = RocksCounter(info, "rocks_scan.total.delta_scatter_ns");
+				metrics.delta_position_ordinals_examined =
+				    RocksCounter(info, "rocks_scan.total.delta_position_ordinals_examined");
+				metrics.delta_position_selects = RocksCounter(info, "rocks_scan.total.delta_position_selects");
 				metrics.base_page_cells_copied = RocksCounter(info, "rocks_scan.total.base_page_cells_copied");
 				metrics.base_page_cells_reused = RocksCounter(info, "rocks_scan.total.base_page_cells_reused");
 				metrics.base_page_cells_decoded_direct =
@@ -6878,6 +6884,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 					metrics.delta_positions_ns = RocksCounter(info, "rocks_scan.total.delta_positions_ns");
 					metrics.delta_value_decode_ns = RocksCounter(info, "rocks_scan.total.delta_value_decode_ns");
 					metrics.delta_scatter_ns = RocksCounter(info, "rocks_scan.total.delta_scatter_ns");
+					metrics.delta_position_ordinals_examined =
+					    RocksCounter(info, "rocks_scan.total.delta_position_ordinals_examined");
+					metrics.delta_position_selects = RocksCounter(info, "rocks_scan.total.delta_position_selects");
 					metrics.base_page_cells_copied = RocksCounter(info, "rocks_scan.total.base_page_cells_copied");
 					metrics.base_page_cells_reused = RocksCounter(info, "rocks_scan.total.base_page_cells_reused");
 					metrics.base_page_cells_decoded_direct =

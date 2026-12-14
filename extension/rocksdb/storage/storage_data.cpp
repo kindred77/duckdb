@@ -1661,22 +1661,28 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 							    }
 						    }
 					    } else {
-						    for (idx_t index = 0; index < record.Count(); ++index) {
-							    const auto ordinal = record.Position(index).ordinal;
-							    if (ordinal < first || ordinal - first >= count) {
-								    continue;
-							    }
-							    if (selection) {
-								    auto found = std::lower_bound(selected_order.begin(), selected_order.end(),
-								                                  std::pair<uint32_t, idx_t> {ordinal, 0});
-								    for (; found != selected_order.end() && found->first == ordinal; ++found) {
-									    positions.push_back({index, found->second});
-									    orders[found->second] = Order {UINT64_MAX - 1, 0, 0};
+						    const auto &ordinals = record.Positions();
+						    auto position = ordinals.begin();
+						    if (count && position.move_equalorlarger(uint32_t(first))) {
+							    idx_t index = ordinals.rank(*position) - 1;
+							    const auto end = ordinals.rank(uint32_t(first + count - 1));
+							    for (; index < end; ++position, ++index) {
+								    const auto ordinal = *position;
+								    if (scan_metrics) {
+									    ++scan_metrics->delta_position_ordinals_examined;
 								    }
-							    } else {
-								    const auto slot = ordinal - first;
-								    positions.push_back({index, slot});
-								    orders[slot] = Order {UINT64_MAX - 1, 0, 0};
+								    if (selection) {
+									    auto found = std::lower_bound(selected_order.begin(), selected_order.end(),
+									                                  std::pair<uint32_t, idx_t> {ordinal, 0});
+									    for (; found != selected_order.end() && found->first == ordinal; ++found) {
+										    positions.push_back({index, found->second});
+										    orders[found->second] = Order {UINT64_MAX - 1, 0, 0};
+									    }
+								    } else {
+									    const auto slot = ordinal - first;
+									    positions.push_back({index, slot});
+									    orders[slot] = Order {UINT64_MAX - 1, 0, 0};
+								    }
 							    }
 						    }
 					    }

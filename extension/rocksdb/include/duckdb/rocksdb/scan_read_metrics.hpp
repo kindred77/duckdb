@@ -89,6 +89,9 @@ struct ScanReadMetrics {
 	std::uint64_t delta_positions_ns {0};
 	std::uint64_t delta_value_decode_ns {0};
 	std::uint64_t delta_scatter_ns {0};
+	// ReadData ordinal traversal only; cached index construction is excluded.
+	std::uint64_t delta_position_ordinals_examined {0};
+	std::uint64_t delta_position_selects {0};
 	// Decoded physical page cells transferred or copied into Base read output.
 	std::uint64_t base_page_cells_copied {0}, base_page_cells_reused {0}, base_page_cells_decoded_direct {0};
 	// External Base selected reads: per-row directory probes and grouping time (fetch subset).

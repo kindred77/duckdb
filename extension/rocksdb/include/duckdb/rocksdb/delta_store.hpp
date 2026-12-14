@@ -45,6 +45,7 @@ class DeltaRecordView {
 public:
 	uint32_t Count() const;
 	DeltaPosition Position(idx_t index) const;
+	const roaring::Roaring &Positions() const;
 	const ColumnPageView &Values() const;
 
 private:

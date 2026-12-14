@@ -119,6 +119,9 @@ DeltaPosition DeltaRecordView::Position(idx_t index) const {
 	Require(positions.select(uint32_t(index), &ordinal), "Delta position index out of bounds");
 	return {ordinal};
 }
+const roaring::Roaring &DeltaRecordView::Positions() const {
+	return positions;
+}
 const ColumnPageView &DeltaRecordView::Values() const {
 	return values;
 }
