@@ -723,5 +723,227 @@
       "The current profile is diagnostic and is not a normal wall-time speedup claim.",
       "Long stability, client fairness, Native LSM reclamation and bounded larger capacity remain open."
     ]
+  },
+  "fused_target_construction": {
+    "status": "local_mechanism_accepted_not_overall_alignment",
+    "scope": "fused validated primary encoding and original RowTarget construction with one final reserve",
+    "build": "target_build_fused_build_01",
+    "build_seconds": 143.25167130003683,
+    "final_ninja_steps": 73,
+    "gate": {
+      "run": "target_build_fused_green_01",
+      "tests": 16,
+      "seconds": 26,
+      "skipped": 0
+    },
+    "before_archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\target_build_before_20261215a",
+    "after_archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\target_build_after_20261215a",
+    "abba": [
+      {
+        "run": "target_build_before_01",
+        "target_samples_us": [
+          4530,
+          4528,
+          4507,
+          4503,
+          4486,
+          4489,
+          4481,
+          4498
+        ],
+        "target_median_us": 4500.5,
+        "controls_median_us": {
+          "supply:0": 57065.5,
+          "rocks_sql:0": 38346.5,
+          "native_sql:0": 9102.5,
+          "preloaded_compute:0": 13219.5,
+          "rocks_sql:1": 48660.0,
+          "native_sql:1": 18639.0,
+          "preloaded_compute:1": 7823.0
+        },
+        "max_working_set": 487997440,
+        "pipeline_rows": 33,
+        "pipeline_fields": 65,
+        "target_work": [
+          {
+            "kind": "work",
+            "sample": "0",
+            "duration_us": "0",
+            "returned_rows": "1",
+            "candidate_rows": "524288",
+            "output_cells_copied": "0"
+          }
+        ],
+        "test_seconds": 22
+      },
+      {
+        "run": "target_build_after_01",
+        "target_samples_us": [
+          7801,
+          7774,
+          7775,
+          7802,
+          7763,
+          7765,
+          7770,
+          7965
+        ],
+        "target_median_us": 7774.5,
+        "controls_median_us": {
+          "supply:0": 101191.0,
+          "rocks_sql:0": 69321.0,
+          "native_sql:0": 15978.0,
+          "preloaded_compute:0": 22632.0,
+          "rocks_sql:1": 87087.5,
+          "native_sql:1": 32730.0,
+          "preloaded_compute:1": 13222.5
+        },
+        "max_working_set": 489959424,
+        "pipeline_rows": 33,
+        "pipeline_fields": 65,
+        "target_work": [
+          {
+            "kind": "work",
+            "sample": "0",
+            "duration_us": "0",
+            "returned_rows": "1",
+            "candidate_rows": "524288",
+            "output_cells_copied": "0"
+          }
+        ],
+        "test_seconds": 25
+      },
+      {
+        "run": "target_build_after_02",
+        "target_samples_us": [
+          4240,
+          4265,
+          4289,
+          4262,
+          4305,
+          4291,
+          4466,
+          4570
+        ],
+        "target_median_us": 4290.0,
+        "controls_median_us": {
+          "supply:0": 56690.5,
+          "rocks_sql:0": 38854.0,
+          "native_sql:0": 8886.0,
+          "preloaded_compute:0": 12869.5,
+          "rocks_sql:1": 50027.5,
+          "native_sql:1": 19636.5,
+          "preloaded_compute:1": 7727.5
+        },
+        "max_working_set": 539541504,
+        "pipeline_rows": 33,
+        "pipeline_fields": 65,
+        "target_work": [
+          {
+            "kind": "work",
+            "sample": "0",
+            "duration_us": "0",
+            "returned_rows": "1",
+            "candidate_rows": "524288",
+            "output_cells_copied": "0"
+          }
+        ],
+        "test_seconds": 22
+      },
+      {
+        "run": "target_build_before_02",
+        "target_samples_us": [
+          4735,
+          4562,
+          5029,
+          4774,
+          4548,
+          4865,
+          4822,
+          4557
+        ],
+        "target_median_us": 4754.5,
+        "controls_median_us": {
+          "supply:0": 55502.0,
+          "rocks_sql:0": 38024.0,
+          "native_sql:0": 8920.5,
+          "preloaded_compute:0": 12826.5,
+          "rocks_sql:1": 48124.5,
+          "native_sql:1": 18377.5,
+          "preloaded_compute:1": 7231.0
+        },
+        "max_working_set": 489922560,
+        "pipeline_rows": 33,
+        "pipeline_fields": 65,
+        "target_work": [
+          {
+            "kind": "work",
+            "sample": "0",
+            "duration_us": "0",
+            "returned_rows": "1",
+            "candidate_rows": "524288",
+            "output_cells_copied": "0"
+          }
+        ],
+        "test_seconds": 26
+      }
+    ],
+    "five_non_time_work_rows_identical": true,
+    "exact_A_A2_B_B2_replay": true,
+    "B_restored_verified": true,
+    "smoke": {
+      "run": "target_build_fused_smoke_01",
+      "seconds": 5,
+      "first_statement_samples": [
+        {
+          "operation": "UPDATE",
+          "read_targets_ns": 2092200,
+          "read_target_capacity_ns": 190200,
+          "read_target_preflight_ns": 337800,
+          "read_target_encode_build_ns": 1534200,
+          "targets_constructed": 32768,
+          "target_keys_encoded": 32768
+        },
+        {
+          "operation": "DELETE",
+          "read_targets_ns": 1700000,
+          "read_target_capacity_ns": 164300,
+          "read_target_preflight_ns": 97900,
+          "read_target_encode_build_ns": 1415900,
+          "targets_constructed": 32768,
+          "target_keys_encoded": 32768
+        }
+      ],
+      "before_smoke": "target_cost_split_smoke_01",
+      "before_smoke_exact_A_inputs": true
+    },
+    "removed_work": "Per ReadData target batch: temporary vector<string> with selected string slots, its metadata accounting traversal, and repeated final target vector growth. Original validation traversals and logical budget charges remain.",
+    "limits": [
+      "B1 shared compute slowdown retained, no stable end-to-end speedup claimed.",
+      "Working-set samples include preparation, oracle and both backends; no RSS reduction claimed.",
+      "Full pre-filter target count is unchanged; staged RowID eligibility/cost/capacity work remains open.",
+      "Old keys/build timing names retired in current code; preflight/encode_build represent fused boundaries."
+    ],
+    "latest_integration": {
+      "remote": "d521a3e210d",
+      "head": "6b2f26893b3ca5d3f4008f0112474d726ee14ed2",
+      "build": "target_build_cse_merge_build_01",
+      "actual_steps": 8,
+      "build_seconds": 54.26078799995594,
+      "gate": "target_build_cse_merge_green_01",
+      "tests": 13,
+      "seconds": 17,
+      "skipped": 0,
+      "smoke": "target_build_cse_merge_smoke_01",
+      "smoke_seconds": 4,
+      "narrow": "target_build_cse_merge_narrow_01",
+      "narrow_seconds": 22,
+      "narrow_records": 33,
+      "source_records": 4,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\target_build_merged_20261215a",
+      "core_cpp_tests_enabled": false,
+      "original_ABBA_rerun": false,
+      "CBO_common_subexpressions_registered": true
+    }
   }
 }

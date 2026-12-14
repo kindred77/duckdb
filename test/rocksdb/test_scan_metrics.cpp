@@ -314,10 +314,10 @@ TEST_CASE("Scan metrics separate directory visibility AND work and zero-column o
 	REQUIRE(target_metrics->returned_rows == 1);
 	REQUIRE(target_metrics->read_targets_ns > 0);
 	REQUIRE(target_metrics->read_target_capacity_ns > 0);
-	REQUIRE(target_metrics->read_target_keys_ns > 0);
-	REQUIRE(target_metrics->read_target_build_ns > 0);
-	REQUIRE(target_metrics->read_target_capacity_ns + target_metrics->read_target_keys_ns +
-	            target_metrics->read_target_build_ns <=
+	REQUIRE(target_metrics->read_target_preflight_ns > 0);
+	REQUIRE(target_metrics->read_target_encode_build_ns > 0);
+	REQUIRE(target_metrics->read_target_capacity_ns + target_metrics->read_target_preflight_ns +
+	            target_metrics->read_target_encode_build_ns <=
 	        target_metrics->read_targets_ns);
 	REQUIRE(target_metrics->read_targets_ns <= target_metrics->read_visibility_ns);
 	plan.predicates.clear();
