@@ -466,5 +466,43 @@
     "production_read_algorithm_changed": false,
     "metrics_size_increase_bytes": 40,
     "remaining": "Reduce repeated existing RG/manifest value copies safely; coverage traversal is secondary for this measured scenario"
+  },
+  "manifest_read_range": {
+    "status": "accepted_bounded_owned_copy_slice_not_overall_alignment",
+    "builds": [
+      "manifest_read_range_red_build_01",
+      "manifest_read_range_green_build_01"
+    ],
+    "red": "manifest_read_range_red_01",
+    "red_actual_expected": [
+      16,
+      1
+    ],
+    "green": "manifest_read_range_green_01",
+    "tests": 17,
+    "seconds": 39,
+    "representative_abba": [
+      "manifest_read_range_before_01",
+      "manifest_read_range_after_01",
+      "manifest_read_range_after_02",
+      "manifest_read_range_before_02"
+    ],
+    "records_each": 545,
+    "plans_each": 80,
+    "a_a2_b_b2_source_modules_exact": true,
+    "b_restored": true,
+    "mixed_diagnostic": "manifest_read_range_rocks2_01",
+    "mixed_b_samples": 15,
+    "mixed_all_b_copies_equal_output_batches": true,
+    "archive_before": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\manifest_read_range_before_20261214a",
+    "archive_after": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\manifest_read_range_after_20261214a",
+    "summary_sha256": "566f26cb2474fdb062669c3ecef1bb49d1874fa94a365e229bdf6a047b79a928",
+    "remaining": [
+      "linear manifest lookup passes still repeat per page",
+      "repeated original RG lookup",
+      "P0 larger scale multi-tablet DML and long stability",
+      "P2 PK write maintenance"
+    ],
+    "no_fixed_sql_speedup_claim": true
   }
 }

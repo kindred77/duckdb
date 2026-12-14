@@ -1464,15 +1464,6 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 	StorageReadMetrics metrics =
 	    cache ? std::exchange(cache->preflight_metrics, StorageReadMetrics {}) : StorageReadMetrics {};
 	const RowGroupCoordinate coordinate {table.table_id, tablet, row_group.row_group_id};
-	const auto committed_bases = [&] {
-		ScanReadTimer manifest_time(scan_metrics, &ScanReadMetrics::read_manifest_ns);
-		ScanReadTimer fetch_time(scan_metrics, &ScanReadMetrics::read_manifest_fetch_ns);
-		auto entries = snapshot.Bases(coordinate);
-		if (scan_metrics) {
-			scan_metrics->base_manifest_entries_copied += entries.size();
-		}
-		return entries;
-	}();
 	std::span<const BaseEntry> private_bases;
 	if (overlay) {
 		const auto found = overlay->bases.find(coordinate);
@@ -1480,6 +1471,16 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			private_bases = found->second;
 		}
 	}
+	const auto committed_bases = [&] {
+		ScanReadTimer manifest_time(scan_metrics, &ScanReadMetrics::read_manifest_ns);
+		ScanReadTimer fetch_time(scan_metrics, &ScanReadMetrics::read_manifest_fetch_ns);
+		auto entries =
+		    snapshot.Bases(coordinate, nullptr, BaseReadScope {row_group.row_group_id, count, first}, private_bases);
+		if (scan_metrics) {
+			scan_metrics->base_manifest_entries_copied += entries.size();
+		}
+		return entries;
+	}();
 	if (!cache || cache->bases.empty()) {
 		ScanReadTimer coverage_time(scan_metrics, &ScanReadMetrics::read_manifest_ns);
 		CheckBaseCoverage(row_group, table.definition, ids, first, count, committed_bases, private_bases, scan_metrics);

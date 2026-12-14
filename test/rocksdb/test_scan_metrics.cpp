@@ -910,3 +910,78 @@ TEST_CASE("Delta subrange traversal preserves value offsets and repeated selecte
 		check(first, 12 - first, edges);
 	}
 }
+
+TEST_CASE("Small pending batches keep owned manifest copies proportional to the read range",
+          "[rocks_manifest_read_range]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("manifest-read-range");
+	StorageOptions options;
+	options.base.page_rows = 2;
+	TableId table_id;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		table_id = Seed(domain);
+		for (int64_t first = 0; first < 32; first += 2) {
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk rows;
+			auto value = [](int64_t id) -> std::optional<int64_t> {
+				return id % 5 ? std::optional<int64_t>(id * 10) : std::nullopt;
+			};
+			Rows(rows, manager.GetBufferAllocator(), {{first, value(first)}, {first + 1, value(first + 1)}});
+			insert->Stage(table_id, 1, MutationKind::INSERT, rows, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+	}
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, options, NativeDeltaOptions {});
+	SnapshotCore snapshot(core);
+	const auto table = snapshot.Table(table_id);
+	const auto group = snapshot.RowGroup(table_id, 1, 1);
+	REQUIRE(group.row_count == 32);
+	REQUIRE(snapshot.Bases({table_id, 1, 1}).size() == 16);
+	for (const auto range : {std::pair<idx_t, idx_t> {0, 1}, {3, 1}, {15, 1}, {31, 1}, {1, 4}, {0, 32}, {16, 0}}) {
+		const auto first = range.first, count = range.second;
+		StorageReadBatch output;
+		Reservation work(manager, options.max_metadata_bytes);
+		ScanReadMetrics metrics;
+		ReadData(snapshot, nullptr, table, 1, group, first, count, BOTH, false, output, work, false, std::nullopt, {},
+		         false, false, nullptr, &metrics);
+		REQUIRE(output.data.size() == count);
+		for (idx_t offset = 0; offset < count; ++offset) {
+			const auto id = int64_t(first + offset);
+			REQUIRE(output.data.GetValue(0, offset).GetValue<int64_t>() == id);
+			const auto value = output.data.GetValue(1, offset);
+			if (id % 5) {
+				REQUIRE(value.GetValue<int64_t>() == id * 10);
+			} else {
+				REQUIRE(value.IsNull());
+			}
+		}
+		const auto entries = count ? (first + count - 1) / 2 - first / 2 + 1 : 0;
+		REQUIRE(metrics.base_manifest_entries_copied == entries);
+	}
+	const RowGroupCoordinate coordinate {table_id, 1, 1};
+	auto &cached = snapshot.bases.at(coordinate);
+	const auto original = cached.front().scope;
+	// A wide source must retain far-edge superseders for its whole-directory validation.
+	cached.front().scope.row_count = group.row_count;
+	REQUIRE(snapshot.Bases(coordinate, nullptr, BaseReadScope {1, 1, 0}).size() == 16);
+	REQUIRE(snapshot.Bases(coordinate, nullptr, BaseReadScope {1, 1, 31}).size() == 16);
+	cached.front().scope = original;
+	BaseEntry private_source = cached.front();
+	private_source.scope.row_count = group.row_count;
+	REQUIRE(snapshot.Bases(coordinate, nullptr, BaseReadScope {1, 1, 0}, {&private_source, 1}).size() == 16);
+	auto owned = snapshot.Bases(coordinate, nullptr, BaseReadScope {1, 1, 0});
+	REQUIRE(owned.size() == 1);
+	snapshot.ReleaseRowGroupCache(coordinate);
+	REQUIRE(owned.front().pending->pages.size() == 2);
+	owned.front().columns.front() = 99;
+	const auto reloaded = snapshot.Bases(coordinate);
+	REQUIRE(reloaded.size() == 16);
+	REQUIRE(reloaded.front().columns.front() == 1);
+	REQUIRE_THROWS(snapshot.Bases(coordinate, nullptr, BaseReadScope {2, 1, 0}));
+}
