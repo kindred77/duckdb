@@ -4758,7 +4758,12 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	constexpr idx_t batch_rows = 64, max_requests = 4096;
 	const bool smoke = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITERS_SMOKE").empty();
 	const bool profile = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_PROFILE").empty();
-	const idx_t seed_rows = smoke ? 8192 : 524288 + 8192;
+	const auto mutation_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_MUTATIONS");
+	REQUIRE((mutation_mode.empty() || mutation_mode == "1"));
+	const bool mutations = !mutation_mode.empty();
+	REQUIRE_FALSE((mutations && profile));
+	const idx_t request_stride = mutations && smoke ? 256 : max_requests;
+	const idx_t seed_rows = smoke ? (mutations ? 32768 : 8192) : 524288 + 8192;
 	const auto seconds = smoke ? 2 : 60;
 	const auto selected_case = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_CASE");
 	REQUIRE((selected_case.empty() || selected_case == "rocks_1" || selected_case == "rocks_2" ||
@@ -4820,11 +4825,18 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 					insert += (i ? ",(" : "(") + std::to_string(committed[i]) + ")";
 				}
 				Execute(connection, insert);
-				const auto expected_sql = "WITH ids AS (SELECT i AS id FROM range(" + std::to_string(seed_rows) +
-				                          ") r(i) UNION ALL SELECT " + std::to_string(seed_rows) + "+bucket*" +
-				                          std::to_string(batch_rows) + "+i FROM mw_receipts,range(" +
-				                          std::to_string(batch_rows) + ") r(i)) SELECT id," + pattern("id") +
-				                          " AS value FROM ids ORDER BY id";
+				auto expected_sql = "WITH ids AS (SELECT i AS id FROM range(" + std::to_string(seed_rows) +
+				                    ") r(i) UNION ALL SELECT " + std::to_string(seed_rows) + "+bucket*" +
+				                    std::to_string(batch_rows) + "+i FROM mw_receipts,range(" +
+				                    std::to_string(batch_rows) + ") r(i)) SELECT id," + pattern("id") +
+				                    " AS value FROM ids ORDER BY id";
+				if (mutations) {
+					expected_sql = "SELECT i,CASE WHEN bucket IS NULL THEN " + pattern("i") +
+					               " ELSE CASE WHEN i%19=0 THEN NULL ELSE rpad(i::VARCHAR,64,'y') END END FROM range(" +
+					               std::to_string(seed_rows) +
+					               ") r(i) LEFT JOIN mw_receipts ON bucket=i//64 "
+					               "WHERE bucket IS NULL OR i%64<32 ORDER BY i";
+				}
 				auto expected = RunQuery(connection, expected_sql);
 				auto actual = RunQuery(connection, "SELECT id,value FROM " + target + " ORDER BY id");
 				string error;
@@ -4854,7 +4866,9 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 					append(*config_file,
 					       label + "," + setting + "," + value->Collection().GetValue(0, 0).ToString() + "\n");
 				}
-				append(*config_file, label + ",profile," + std::to_string(profile) + "\n" + label + ",seconds," +
+				append(*config_file, label + ",mutations," + std::to_string(mutations) + "\n" + label +
+				                         ",request_stride," + std::to_string(request_stride) + "\n" + label +
+				                         ",profile," + std::to_string(profile) + "\n" + label + ",seconds," +
 				                         std::to_string(seconds) + "\n" + label + ",batch_rows,64\n" + label +
 				                         ",think_ms,20\n" + label + ",seed_rows," + std::to_string(seed_rows) + "\n");
 				if (domain) {
@@ -4942,6 +4956,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 				struct Writer {
 					unique_ptr<Connection> connection;
 					std::array<std::atomic<uint8_t>, max_requests> ack {};
+					std::atomic<idx_t> issued {0};
 					vector<WriteSample> samples;
 					std::exception_ptr error;
 				};
@@ -4973,12 +4988,20 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 						Execute(*reader->connection, "SET enable_profiling='no_output'");
 						reader->profiles.reserve((max_requests + 31) / 32);
 					}
-					const string sql = "SELECT CASE WHEN id<" + std::to_string(seed_rows) + " THEN -1 ELSE (id-" +
-					                   std::to_string(seed_rows) +
-					                   ")//64 END::BIGINT AS bucket,count(*)::BIGINT,sum(id)::BIGINT,count(*) FILTER "
-					                   "(WHERE value IS DISTINCT FROM " +
-					                   pattern("id") + ")::BIGINT FROM " + target +
-					                   (stream ? " WHERE value LIKE '%7x%'" : "") + " GROUP BY bucket ORDER BY bucket";
+					string sql = "SELECT CASE WHEN id<" + std::to_string(seed_rows) + " THEN -1 ELSE (id-" +
+					             std::to_string(seed_rows) +
+					             ")//64 END::BIGINT AS bucket,count(*)::BIGINT,sum(id)::BIGINT,count(*) FILTER "
+					             "(WHERE value IS DISTINCT FROM " +
+					             pattern("id") + ")::BIGINT FROM " + target +
+					             (stream ? " WHERE value LIKE '%7x%'" : "") + " GROUP BY bucket ORDER BY bucket";
+					if (mutations) {
+						sql = "SELECT (id//64)::BIGINT bucket,count(*)::BIGINT,sum(id)::BIGINT,"
+						      "count(*) FILTER (WHERE value IS DISTINCT FROM " +
+						      pattern("id") +
+						      ")::BIGINT,count(*) FILTER (WHERE value IS DISTINCT FROM CASE WHEN id%19=0 THEN NULL "
+						      "ELSE rpad(id::VARCHAR,64,'y') END)::BIGINT FROM " +
+						      target + (stream ? " WHERE value LIKE '%7x%'" : "") + " GROUP BY bucket ORDER BY bucket";
+					}
 					auto plan = RunQuery(coordinator, "EXPLAIN " + sql);
 					string text = label + ",stream=" + std::to_string(stream) + "\n";
 					for (idx_t row = 0; row < plan->RowCount(); ++row) {
@@ -5017,16 +5040,43 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 						try {
 							while (!stop.stop_requested() && !fatal.load() && elapsed() < int64_t(seconds) * 1000000) {
 								const auto request = stream.samples.size();
-								if (request == max_requests) {
+								if (request == request_stride) {
 									throw InvalidInputException("Multiwriter request budget exhausted");
 								}
-								const auto first = seed_rows + (client * max_requests + request) * batch_rows;
+								const auto first =
+								    (mutations ? 0 : seed_rows) + (client * request_stride + request) * batch_rows;
 								const auto sql = "INSERT INTO " + target + " SELECT i," + pattern("i") +
 								                 " FROM range(" + std::to_string(first) + "," +
 								                 std::to_string(first + batch_rows) + ") r(i)";
 								const auto begin = elapsed();
-								auto result = stream.connection->Query(sql);
+								stream.issued.store(request + 1);
+								auto result = stream.connection->Query(mutations ? "BEGIN" : sql);
 								result->Complete();
+								if (mutations && !result->HasError()) {
+									const auto low = std::to_string(first), middle = std::to_string(first + 32),
+									           high = std::to_string(first + batch_rows);
+									for (const string &change :
+									     {"UPDATE " + target +
+									          " SET value=CASE WHEN id%19=0 THEN NULL ELSE "
+									          "rpad(id::VARCHAR,64,'y') END WHERE id>=" +
+									          low + " AND id<" + middle,
+									      "DELETE FROM " + target + " WHERE id>=" + middle + " AND id<" + high}) {
+										result = stream.connection->Query(change);
+										result->Complete();
+										if (result->HasError()) {
+											Execute(*stream.connection, "ROLLBACK");
+											break;
+										}
+										if (result->ColumnCount() != 1 || result->RowCount() != 1 ||
+										    result->Collection().GetValue(0, 0).GetValue<int64_t>() != 32) {
+											throw InvalidInputException("Mutation statement changed its target count");
+										}
+									}
+									if (!result->HasError()) {
+										result = stream.connection->Query("COMMIT");
+										result->Complete();
+									}
+								}
 								const auto end = elapsed();
 								uint8_t state = 1;
 								string error;
@@ -5034,9 +5084,9 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 									error = result->GetError();
 									const bool rejected = rocks && known_rejection(*result);
 									state = rejected ? 2 : 3;
-								} else if (result->ColumnCount() != 1 || result->RowCount() != 1 ||
-								           result->Collection().GetValue(0, 0).GetValue<int64_t>() !=
-								               int64_t(batch_rows)) {
+								} else if (!mutations && (result->ColumnCount() != 1 || result->RowCount() != 1 ||
+								                          result->Collection().GetValue(0, 0).GetValue<int64_t>() !=
+								                              int64_t(batch_rows))) {
 									throw InvalidInputException("Multiwriter insert ACK changed its count");
 								}
 								stream.samples.push_back({begin, end, state, std::move(error)});
@@ -5077,6 +5127,68 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 								if (result->HasError()) {
 									throw InvalidInputException(result->GetError());
 								}
+								auto result_rows = result->Collection().GetRows();
+								if (mutations) {
+									if (result->ColumnCount() != 5) {
+										throw InvalidInputException("Mutation read changed layout");
+									}
+									for (const auto &type : result->GetTypes()) {
+										if (type != LogicalType::BIGINT) {
+											throw InvalidInputException("Mutation read changed types");
+										}
+									}
+									vector<uint8_t> visible(seed_rows / batch_rows, 0);
+									int64_t total = 0, sum = 0, previous = -1;
+									for (idx_t row = 0; row < result->RowCount(); ++row) {
+										const auto bucket = result_rows.GetValue(0, row).GetValue<int64_t>();
+										if (bucket <= previous || bucket < 0 || idx_t(bucket) >= visible.size()) {
+											throw InvalidInputException("Mutation read returned an invalid bucket");
+										}
+										previous = bucket;
+										const auto count = result_rows.GetValue(1, row).GetValue<int64_t>();
+										const bool changed = !stream_id && count == 32;
+										int64_t expected_count = 0, expected_sum = 0;
+										const idx_t first = idx_t(bucket) * batch_rows;
+										for (idx_t id = first; id < first + (changed ? 32 : batch_rows); ++id) {
+											if (!stream_id || (id % 10 == 7 && id % 19 != 0)) {
+												++expected_count;
+												expected_sum += int64_t(id);
+											}
+										}
+										if (count != expected_count ||
+										    result_rows.GetValue(2, row).GetValue<int64_t>() != expected_sum ||
+										    result_rows.GetValue(changed ? 4 : 3, row).GetValue<int64_t>() != 0) {
+											throw InvalidInputException(
+											    "Mutation read observed a partial transaction or invalid value");
+										}
+										visible[idx_t(bucket)] = changed ? 2 : 1;
+										total += expected_count;
+										sum += expected_sum;
+									}
+									for (idx_t bucket = 0; bucket < visible.size(); ++bucket) {
+										const bool changed = stream_id ? visible[bucket] == 0 : visible[bucket] == 2;
+										if (!stream_id && !visible[bucket]) {
+											throw InvalidInputException("Mutation read lost an entire bucket");
+										}
+										const idx_t client = bucket / request_stride, request = bucket % request_stride;
+										if (client >= clients) {
+											if (changed) {
+												throw InvalidInputException(
+												    "Mutation read changed an untouched bucket");
+											}
+											continue;
+										}
+										const auto state = writers[client]->ack[request].load();
+										if ((changed && (state == 2 || writers[client]->issued.load() <= request)) ||
+										    (!changed && required[client][request])) {
+											throw InvalidInputException(
+											    "Mutation read disagrees with transaction receipts");
+										}
+									}
+									stream.samples.push_back({begin, end, total, int64_t(result->RowCount()), sum});
+									std::this_thread::sleep_for(std::chrono::milliseconds(50));
+									continue;
+								}
 								if (result->ColumnCount() != 4 || result->RowCount() == 0) {
 									throw InvalidInputException("Multiwriter read changed its result layout");
 								}
@@ -5087,7 +5199,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 								}
 								int64_t total = 0, sum = 0, previous = -2;
 								for (idx_t row = 0; row < result->RowCount(); ++row) {
-									const auto bucket = result->Collection().GetValue(0, row).GetValue<int64_t>();
+									const auto bucket = result_rows.GetValue(0, row).GetValue<int64_t>();
 									if ((row == 0 && bucket != -1) || bucket <= previous || bucket < -1 ||
 									    bucket >= int64_t(clients * max_requests)) {
 										throw InvalidInputException("Multiwriter read returned an invalid batch");
@@ -5103,9 +5215,9 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 											expected_sum += int64_t(id);
 										}
 									}
-									if (result->Collection().GetValue(1, row).GetValue<int64_t>() != expected_count ||
-									    result->Collection().GetValue(2, row).GetValue<int64_t>() != expected_sum ||
-									    result->Collection().GetValue(3, row).GetValue<int64_t>() != 0) {
+									if (result_rows.GetValue(1, row).GetValue<int64_t>() != expected_count ||
+									    result_rows.GetValue(2, row).GetValue<int64_t>() != expected_sum ||
+									    result_rows.GetValue(3, row).GetValue<int64_t>() != 0) {
 										throw InvalidInputException(
 										    "Multiwriter read observed a partial batch or invalid value");
 									}
@@ -5224,7 +5336,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 						                    std::to_string(sample.begin) + "," + std::to_string(sample.end) + "," +
 						                    std::to_string(sample.state) + ",64\n");
 						if (sample.state == 1) {
-							committed.push_back(uint32_t(client * max_requests + request));
+							committed.push_back(uint32_t(client * request_stride + request));
 							++successful[client];
 						}
 						if (!sample.error.empty()) {
@@ -5270,8 +5382,10 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 				writers.clear();
 				readers.clear();
 				if (rocks && !smoke) {
-					REQUIRE(saw_pending);
-					REQUIRE(saw_publication);
+					if (!mutations) {
+						REQUIRE(saw_pending);
+						REQUIRE(saw_publication);
+					}
 					wait_landed();
 					state("drained");
 				}
