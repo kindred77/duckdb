@@ -29,6 +29,10 @@
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/execution/column_binding_resolver.hpp"
 #include "duckdb/planner/logical_plan_verifier.hpp"
+#include "duckdb/function/scalar/string_functions.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/main/result_format.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 
 using namespace duckdb;
 
@@ -77,6 +81,24 @@ idx_t ClientPhysicalCount(const PhysicalOperator &op, PhysicalOperatorType type)
 	}
 	return count;
 }
+
+void RegisterClientLowerProbe(Connection &con, idx_t &scanned, optional_ptr<idx_t> peak = nullptr) {
+	auto function = LowerFun::GetFunction();
+	auto convert = function.GetFunctionCallback();
+	function.SetName("cc_cse_lower");
+	function.SetStatisticsCallback(nullptr);
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	function.SetFunctionCallback(
+	    [&scanned, &buffers, convert, peak](DataChunk &args, ExpressionState &state, Vector &result) mutable {
+		    scanned += args.size();
+		    convert(args, state, result);
+		    if (peak) {
+			    *peak = MaxValue(*peak, buffers.GetUsedMemory());
+		    }
+	    });
+	CreateScalarFunctionInfo info(std::move(function));
+	con.context->RegisterFunction(info);
+}
 } // namespace
 
 TEST_CASE("CBO development setting selects the actual client compiler before legacy RBO", "[cbo][cbo_client]") {
@@ -104,6 +126,173 @@ TEST_CASE("CBO development setting selects the actual client compiler before leg
 	REQUIRE_NO_FAIL(con.Query("SELECT a.k,b.k FROM cc_one a JOIN cc_one b ON a.k=b.k"));
 	REQUIRE(hash == 1);
 	REQUIRE(nested == 0);
+	config.get_result_collector = nullptr;
+}
+
+TEST_CASE("CBO client costs common expressions and keeps the independent entry paths",
+          "[cbo][cbo_client][cbo_cse_client]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	idx_t scanned = 0;
+	RegisterClientLowerProbe(con, scanned);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cc_cse AS SELECT 0::BIGINT id, 'AbCd' s; "
+	                          "SET debug_enable_cbo=true"));
+
+	idx_t projections = 0;
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		projections = ClientPhysicalCount(data.physical_plan->Root(), PhysicalOperatorType::PROJECTION);
+		scanned = 0;
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	auto prepared = con.Prepare("SELECT cc_cse_lower(s) x, cc_cse_lower(s) y, id FROM cc_cse");
+	REQUIRE_FALSE(prepared->HasError());
+	REQUIRE(prepared->GetStatementProperties().always_require_rebind);
+	REQUIRE(scanned == 0);
+	const auto execute = [&](idx_t rows, const string &prefix, optional_idx expected_scans) {
+		scanned = 0;
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->ColumnCount() == 3);
+		CHECK(result->ColumnName(0) == "x");
+		CHECK(result->ColumnName(1) == "y");
+		CHECK(result->ColumnName(2) == "id");
+		CHECK(result->GetTypes() ==
+		      vector<LogicalType> {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::BIGINT});
+		REQUIRE(result->Collection().Count() == rows);
+		for (idx_t row = 0; row < rows; row++) {
+			const auto suffix = to_string(row);
+			const Value value(rows == 1 ? "abcd" : prefix + string(4 - suffix.size(), '0') + suffix);
+			CHECK(result->Collection().GetValue(0, row) == value);
+			CHECK(result->Collection().GetValue(1, row) == value);
+			CHECK(result->Collection().GetValue(2, row) == Value::BIGINT(int64_t(row)));
+		}
+		if (expected_scans.IsValid()) {
+			CHECK(scanned == expected_scans.GetIndex());
+			CHECK(projections == (expected_scans.GetIndex() == rows ? 2 : 1));
+		}
+	};
+	execute(1, "", 2);
+
+	const idx_t rows = 65;
+	string prefix;
+	for (idx_t i = 0; i < 64; i++) {
+		prefix += "abcd";
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE TABLE cc_cse AS SELECT i id, "
+	                          "repeat('AbCd',64) || lpad(i::VARCHAR,4,'0') s FROM range(65) r(i)"));
+	execute(rows, prefix, rows);
+
+	scanned = 0;
+	auto aggregate = con.Query("SELECT sum(length(cc_cse_lower(s))) x, max(length(cc_cse_lower(s)) + 1) y FROM cc_cse");
+	REQUIRE_NO_FAIL(*aggregate);
+	REQUIRE(aggregate->Collection().Count() == 1);
+	CHECK(aggregate->Collection().GetValue(0, 0) == Value::HUGEINT(16900));
+	CHECK(aggregate->Collection().GetValue(1, 0) == Value::BIGINT(261));
+	CHECK(scanned == rows);
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cc_cse_guard(a INTEGER,b VARCHAR); "
+	                          "INSERT INTO cc_cse_guard VALUES (7,'bad'),(NULL,'11'); "
+	                          "CREATE SEQUENCE cc_cse_seq"));
+	auto guarded = con.Query("SELECT coalesce(a,b::INTEGER+1),coalesce(a,b::INTEGER+2) "
+	                         "FROM cc_cse_guard ORDER BY a NULLS LAST");
+	REQUIRE_NO_FAIL(*guarded);
+	REQUIRE(guarded->Collection().Count() == 2);
+	CHECK(guarded->Collection().GetValue(0, 0) == Value::INTEGER(7));
+	CHECK(guarded->Collection().GetValue(1, 0) == Value::INTEGER(7));
+	CHECK(guarded->Collection().GetValue(0, 1) == Value::INTEGER(12));
+	CHECK(guarded->Collection().GetValue(1, 1) == Value::INTEGER(13));
+	auto error = con.Query("SELECT coalesce(b::INTEGER,a+1),coalesce(b::INTEGER,a+2) FROM cc_cse_guard");
+	REQUIRE(error->HasError());
+	CHECK(error->GetErrorType() == ExceptionType::CONVERSION);
+
+	const string filter = " FILTER (WHERE cc_cse_lower(s) <> 'never' AND nextval('cc_cse_seq') > 0)";
+	auto volatile_aggregate = con.Query("SELECT count(*)" + filter + ",sum(id)" + filter + " FROM cc_cse");
+	REQUIRE_NO_FAIL(*volatile_aggregate);
+	REQUIRE(volatile_aggregate->Collection().Count() == 1);
+	CHECK(volatile_aggregate->Collection().GetValue(0, 0) == Value::BIGINT(65));
+	CHECK(volatile_aggregate->Collection().GetValue(1, 0) == Value::HUGEINT(2080));
+	auto sequence = con.Query("SELECT currval('cc_cse_seq')");
+	REQUIRE_NO_FAIL(*sequence);
+	CHECK(sequence->Collection().GetValue(0, 0) == Value::BIGINT(130));
+
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='common_subexpressions'"));
+	execute(rows, prefix, 2 * rows);
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers; SET debug_cbo_budget=0"));
+	execute(rows, prefix, 2 * rows);
+	REQUIRE_NO_FAIL(con.Query("RESET debug_cbo_budget; SET debug_enable_cbo=false"));
+	execute(rows, prefix, optional_idx());
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET enable_optimizer=false"));
+	execute(rows, prefix, 2 * rows);
+	config.get_result_collector = nullptr;
+}
+
+TEST_CASE("CBO client shares wide projection buffers at a tight execution limit", "[cbo][cbo_client][cbo_cse_client]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	idx_t scanned = 0;
+	idx_t peak = 0;
+	RegisterClientLowerProbe(con, scanned, &peak);
+	const auto rows = 2 * STANDARD_VECTOR_SIZE + 1;
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET temp_directory=''; SET memory_limit='64MB'; "
+	                          "CREATE TABLE cc_cse_wide AS SELECT i id, repeat('AbCd',256) || "
+	                          "lpad(i::VARCHAR,10,'0') s FROM range(" +
+	                          to_string(rows) +
+	                          ") r(i); "
+	                          "SET debug_enable_cbo=true"));
+	const string sql = "SELECT cc_cse_lower(s) x, cc_cse_lower(s) y, id FROM cc_cse_wide";
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		scanned = 0;
+		peak = 0;
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='common_subexpressions'"));
+	{
+		auto independent = con.Query(sql, ChunkFormat::InMemory());
+		REQUIRE_NO_FAIL(*independent);
+		REQUIRE(independent->Collection().Count() == rows);
+		CHECK(scanned == 2 * rows);
+	}
+	const auto independent_peak = peak;
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
+	{
+		auto shared = con.Query(sql, ChunkFormat::InMemory());
+		REQUIRE_NO_FAIL(*shared);
+		REQUIRE(shared->Collection().Count() == rows);
+		CHECK(scanned == rows);
+	}
+	const auto shared_peak = peak;
+	CAPTURE(shared_peak, independent_peak);
+	REQUIRE(independent_peak > shared_peak);
+	const auto tight_limit = shared_peak + (independent_peak - shared_peak) / 2;
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit='" + to_string(tight_limit) + "B'"));
+	auto actual = con.Query(sql, ChunkFormat::InMemory());
+	REQUIRE_NO_FAIL(*actual);
+	REQUIRE(actual->Collection().Count() == rows);
+	string prefix;
+	for (idx_t i = 0; i < 256; i++) {
+		prefix += "abcd";
+	}
+	for (idx_t row = 0; row < rows; row++) {
+		const auto suffix = to_string(row);
+		const Value value(prefix + string(10 - suffix.size(), '0') + suffix);
+		CHECK(actual->Collection().GetValue(0, row) == value);
+		CHECK(actual->Collection().GetValue(1, row) == value);
+		CHECK(actual->Collection().GetValue(2, row) == Value::BIGINT(int64_t(row)));
+	}
+	CHECK(scanned == rows);
+	actual.reset();
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='common_subexpressions'"));
+	auto independent = con.Query(sql, ChunkFormat::InMemory());
+	REQUIRE(independent->HasError());
+	CHECK(independent->GetErrorType() == ExceptionType::OUT_OF_MEMORY);
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
+	scanned = 0;
+	auto recovered = con.Query(sql, ChunkFormat::InMemory());
+	REQUIRE_NO_FAIL(*recovered);
+	CHECK(recovered->Collection().Count() == rows);
+	CHECK(scanned == rows);
 	config.get_result_collector = nullptr;
 }
 
