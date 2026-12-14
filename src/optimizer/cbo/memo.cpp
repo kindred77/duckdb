@@ -401,7 +401,7 @@ MemoState MemoSearchRegistry::GetState(GroupExpressionId expression) const {
 }
 
 bool MemoSearchRegistry::HasCurrentExpressionExploration(GroupExpressionId expression) const {
-	const bool local = !budget || !budget->HasLocalLimit();
+	const bool local = !budget || !budget->HasThrowingWorkLimit();
 	return ReadState(memo.GetExpression(expression).search_states, memo.GetExpressionGroup(expression), local) >=
 	       MemoState::EXPLORED;
 }

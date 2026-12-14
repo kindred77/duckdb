@@ -3597,7 +3597,8 @@ TEST_CASE("CBO exploration closure matches serial rule saturation across rule or
           "[cbo][cbo_exploration_jobs][cbo_exploration_closure][cbo_closure_oracle]") {
 	const idx_t permutation = GENERATE(0, 1, 2, 3, 4, 5);
 	const bool rooted = GENERATE(false, true);
-	CAPTURE(permutation, rooted);
+	const bool stage_limited = GENERATE(false, true);
+	CAPTURE(permutation, rooted, stage_limited);
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto binder = Binder::CreateBinder(*con.context);
@@ -3618,7 +3619,10 @@ TEST_CASE("CBO exploration closure matches serial rule saturation across rule or
 		SearchBudget budget(*con.context, 100000);
 		NativeRuleSearch search(optimizer, memo, budget, registry);
 		if (scheduled) {
+			SearchBudget::WorkScope stage(budget, stage_limited ? optional<idx_t>(10000) : nullopt,
+			                              SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 			REQUIRE(search.Explore(rooted ? optional<GroupId>(root) : nullopt) == SchedulerResult::COMPLETED);
+			CHECK_FALSE(stage.IsSearchStopped());
 		} else {
 			idx_t iterations = 0;
 			idx_t before;
@@ -4667,7 +4671,7 @@ TEST_CASE("CBO expression exploration retains current children before queuing tr
 	const bool changed_child = scenario == 2;
 	const bool global_child = scenario == 3;
 	const bool local_limit = scenario == 4;
-	const bool reuse_child = scenario <= 1;
+	const bool reuse_child = !changed_child && !global_child;
 	CAPTURE(scenario);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -4930,11 +4934,13 @@ TEST_CASE("CBO group close retains completed initial members after unrelated ins
 TEST_CASE("CBO late binding work resumes across unrelated insertions around its child barrier",
           "[cbo][cbo_rules][cbo_exploration_jobs][cbo_exploration_closure][cbo_late_binding_resume]") {
 	const auto scenario = GENERATE(0, 1, 2, 3, 4);
+	const bool stage_limited = GENERATE(false, true);
 	const bool changed_child = scenario == 1;
 	const bool global_child = scenario == 2;
 	const bool aliased_root = scenario == 3;
 	const bool before_child_barrier = scenario == 4;
-	CAPTURE(changed_child, global_child, aliased_root, before_child_barrier);
+	const bool stop_after_insertion = stage_limited && scenario == 0;
+	CAPTURE(changed_child, global_child, aliased_root, before_child_barrier, stage_limited, stop_after_insertion);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
@@ -5013,6 +5019,7 @@ TEST_CASE("CBO late binding work resumes across unrelated insertions around its 
 	bool inserted = false;
 	const auto event = before_child_barrier ? SearchEventType::YIELDED : SearchEventType::COMPLETED;
 	const auto observed_group = before_child_barrier ? root : child;
+	const optional<idx_t> stage_limit = stage_limited ? optional<idx_t>(10000) : nullopt;
 	scheduler.ScheduleJob(
 	    {SearchTaskType::MAIN, 0, 0, 0},
 	    make_uniq<InterleaveSearchTask>(events, event, SearchTaskType::EXPLORE_GROUP, observed_group.index, [&] {
@@ -5030,8 +5037,31 @@ TEST_CASE("CBO late binding work resumes across unrelated insertions around its 
 		    REQUIRE((jobs.GetState(child) == MemoState::EXPLORED) ==
 		            (!before_child_barrier && !changed_child && !global_child));
 		    inserted = true;
+		    if (stop_after_insertion) {
+			    while (budget.GetRemainingWork()) {
+				    REQUIRE(budget.TryConsumeWork(SearchWork::CONTEXT));
+			    }
+		    }
 	    }));
-	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	{
+		SearchBudget::WorkScope stage(budget, stage_limit, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		const auto before = budget.GetConsumedWork();
+		const auto result = scheduler.ExecuteTasks();
+		if (stop_after_insertion) {
+			REQUIRE(result == SchedulerResult::BUDGET_EXHAUSTED);
+			REQUIRE(stage.IsSearchStopped());
+			CHECK(budget.GetConsumedWork() - before == *stage_limit);
+			CHECK(bindings == members);
+		} else {
+			REQUIRE(result == SchedulerResult::COMPLETED);
+			CHECK_FALSE(stage.IsSearchStopped());
+		}
+	}
+	if (stop_after_insertion) {
+		SearchBudget::WorkScope stage(budget, stage_limit, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+		CHECK_FALSE(stage.IsSearchStopped());
+	}
 	REQUIRE(inserted);
 	CHECK(jobs.GetState(root) == MemoState::EXPLORED);
 	CHECK(bindings == members * (changed_child ? 3 : 2));
