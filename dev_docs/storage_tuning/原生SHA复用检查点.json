@@ -233,6 +233,20 @@
         "rocks_work:0": 10.0445,
         "rocks_work:1": 21.3845
       }
+    },
+    "sha256_route_merge_green_01": {
+      "exit_code": 0,
+      "elapsed_seconds": 27.56642059981823,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "observation_errors": [],
+      "passed": 17
     }
+  },
+  "merged_archive": {
+    "path": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\sha256_route_merged_modules_20261214a",
+    "manifest_sha256": "d1801e49eb74d947791b4a2794509c2394432fa9f10a692c038666e35ce50dc7",
+    "head": "e9eb0a23509273eb980a609ad1dd56fc84b5c644"
   }
 }
