@@ -171,6 +171,10 @@ idx_t MemoSlotMapping::GetColumnCount() const {
 	return column_count;
 }
 
+bool MemoSlotMapping::IsIdentity() const {
+	return slots.empty();
+}
+
 idx_t MemoSlotMapping::GetTarget(idx_t source) const {
 	D_ASSERT(source < column_count);
 	return slots.empty() ? source : slots[source];
@@ -199,7 +203,16 @@ MemoSlotMapping Memo::GetSlotMapping(GroupId from, GroupId to, const std::functi
 	if (HasIdentityOutputPath(from, checkpoint) && HasIdentityOutputPath(to, checkpoint)) {
 		return MemoSlotMapping(groups[from.index]->types.size());
 	}
-	return MemoSlotMapping(GetGroupSlotMapping(from, to, checkpoint));
+	auto slots = GetGroupSlotMapping(from, to, checkpoint);
+	for (idx_t i = 0; i < slots.size(); i++) {
+		if (checkpoint) {
+			checkpoint();
+		}
+		if (slots[i] != i) {
+			return MemoSlotMapping(std::move(slots));
+		}
+	}
+	return MemoSlotMapping(slots.size());
 }
 
 GroupExpressionId Memo::GetRepresentativeExpressionId(GroupId group) const {

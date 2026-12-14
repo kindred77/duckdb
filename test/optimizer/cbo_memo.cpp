@@ -93,6 +93,8 @@ TEST_CASE("Memo coordinate facts preserve nonidentity edges and composed identit
 	memo.MergeGroups(third, second, {1, 0, 2});
 	CHECK(memo.HasSameOutputCoordinates(first, third));
 	CHECK_FALSE(memo.HasSameOutputCoordinates(second, third));
+	CHECK(memo.GetSlotMapping(first, third).IsIdentity());
+	CHECK_FALSE(memo.GetSlotMapping(second, third).IsIdentity());
 	auto fourth = memo.InsertLogicalPlan(input(4, false));
 	memo.MergeGroups(third, fourth);
 	idx_t checkpoints = 0;

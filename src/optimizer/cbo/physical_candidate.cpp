@@ -1130,7 +1130,7 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		const auto &selected = SelectedFunctionInput(child, *selected_input);
 		auto input = selected.CopyStatistics(work.budget);
-		auto mapping = memo.GetGroupSlotMapping(child, selected.group, [&]() { work.Step(); });
+		auto mapping = Slots(child, selected.group, work);
 		return NativeStatisticsView::Remap(std::move(input), mapping,
 		                                   memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[child_index],
 		                                   work.budget);

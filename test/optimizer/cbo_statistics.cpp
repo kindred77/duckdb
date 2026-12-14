@@ -1027,6 +1027,69 @@ TEST_CASE("CBO window statistics retain input bounds across group aliases", "[cb
 	con.Rollback();
 }
 
+TEST_CASE("CBO statistics remapping preserves same-slot storage and permutes key coordinates",
+          "[cbo][cbo_statistics_remapping]") {
+	const bool swapped = GENERATE(false, true);
+	const bool memo_layout = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsView view;
+	view.source = StatisticsSource::NATIVE_ESTIMATE;
+	view.rows = 12;
+	view.relation.cardinality = 12;
+	view.relation.max_cardinality = 40;
+	view.relation.unique_keys = {{0}, {0, 1}};
+	const auto nocase = LogicalType::VARCHAR_COLLATION("nocase");
+	view.columns = {{LogicalType::INTEGER, optional_idx(7), nullptr}, {nocase, optional_idx(11), nullptr}};
+	view.relation.columns.emplace_back(ColumnBinding(TableIndex(1), ProjectionIndex(0)),
+	                                   DistinctCount(7, DistinctCountSource::EXACT), "k");
+	view.relation.columns.emplace_back(ColumnBinding(TableIndex(1), ProjectionIndex(1)),
+	                                   DistinctCount(11, DistinctCountSource::EXACT), "v");
+	const vector<ColumnBinding> aliases {ColumnBinding(TableIndex(2), ProjectionIndex(0)),
+	                                     ColumnBinding(TableIndex(2), ProjectionIndex(1))};
+	const vector<idx_t> mapping = swapped ? vector<idx_t> {1, 0} : vector<idx_t> {0, 1};
+	const vector<ColumnBinding> source_bindings {view.relation.columns[0].binding, view.relation.columns[1].binding};
+	auto remap = [&](NativeStatisticsView source) {
+		if (!memo_layout) {
+			return NativeStatisticsView::Remap(std::move(source), mapping, aliases, budget);
+		}
+		Memo memo;
+		const vector<LogicalType> source_types {LogicalType::INTEGER, nocase};
+		vector<LogicalType> target_types {source_types[mapping[0]], source_types[mapping[1]]};
+		auto input = memo.InsertLogicalPlan(make_uniq<LogicalEmptyResult>(source_types, source_bindings));
+		auto output = memo.InsertLogicalPlan(make_uniq<LogicalEmptyResult>(std::move(target_types), aliases));
+		REQUIRE(input != output);
+		memo.MergeGroups(input, output, mapping);
+		auto slots = memo.GetSlotMapping(output, input);
+		CHECK(slots.IsIdentity() == !swapped);
+		return NativeStatisticsView::Remap(std::move(source), slots, aliases, budget);
+	};
+	const auto before_columns = reinterpret_cast<uintptr_t>(view.columns.data());
+	const auto before_relation_columns = reinterpret_cast<uintptr_t>(view.relation.columns.data());
+	auto result = remap(std::move(view));
+	if (!swapped) {
+		CHECK(reinterpret_cast<uintptr_t>(result.columns.data()) == before_columns);
+		CHECK(reinterpret_cast<uintptr_t>(result.relation.columns.data()) == before_relation_columns);
+	}
+	CHECK(result.relation.MatchesBindings(aliases));
+	CHECK(result.rows == optional_idx(12));
+	CHECK(result.relation.max_cardinality == optional_idx(40));
+	CHECK(result.columns[swapped ? 1 : 0].type == LogicalType::INTEGER);
+	CHECK(result.columns[swapped ? 0 : 1].type.EqualsIncludingCollation(nocase));
+	CHECK(result.columns[swapped ? 0 : 1].distinct_count == optional_idx(11));
+	CHECK(result.relation.columns[swapped ? 0 : 1].name == Identifier("v"));
+	CHECK(result.relation.unique_keys ==
+	      (swapped ? vector<vector<idx_t>> {{1}, {1, 0}} : vector<vector<idx_t>> {{0}, {0, 1}}));
+	if (!memo_layout) {
+		const vector<idx_t> duplicate_slots {0, 0};
+		CHECK_THROWS_WITH(NativeStatisticsView::Remap(result, duplicate_slots, aliases, budget),
+		                  Catch::Contains("invalid output layout"));
+	}
+	result.relation.unique_keys = {{2}};
+	CHECK_THROWS_WITH(remap(std::move(result)), Catch::Contains("invalid selected child key"));
+}
+
 TEST_CASE("CBO complete statistics snapshots isolate every native metadata role", "[cbo][cbo_complete_statistics]") {
 	DuckDB db(nullptr);
 	Connection con(db);

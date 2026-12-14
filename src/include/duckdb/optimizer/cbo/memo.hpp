@@ -90,6 +90,7 @@ public:
 	idx_t GetColumnCount() const;
 	idx_t GetTarget(idx_t source) const;
 	optional_idx FindSource(idx_t target) const;
+	bool IsIdentity() const;
 
 private:
 	friend class Memo;

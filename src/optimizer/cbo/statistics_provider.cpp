@@ -789,35 +789,67 @@ NativeStatisticsView NativeStatisticsProvider::GetGroupStatistics(GroupId group)
 	return DeriveGroup(group, 0);
 }
 
-NativeStatisticsView NativeStatisticsView::Remap(NativeStatisticsView source, const vector<idx_t> &mapping,
-                                                 const vector<ColumnBinding> &bindings, SearchBudget &budget) {
-	if (source.columns.size() != mapping.size() || source.relation.columns.size() != mapping.size() ||
-	    bindings.size() != mapping.size()) {
+template <typename SourceSlot>
+static NativeStatisticsView RemapNativeStatistics(NativeStatisticsView source, const vector<ColumnBinding> &bindings,
+                                                  idx_t count, bool identity, SourceSlot slot, SearchBudget &budget) {
+	if (source.columns.size() != count || source.relation.columns.size() != count || bindings.size() != count) {
 		throw InvalidInputException("CBO plan statistics have an invalid output layout");
 	}
-	auto columns = std::move(source.columns);
-	auto relations = std::move(source.relation.columns);
-	source.columns.clear();
-	source.relation.columns.clear();
-	vector<idx_t> inverse(mapping.size());
-	for (idx_t i = 0; i < mapping.size(); i++) {
-		budget.RecordMandatoryWork();
-		source.columns.push_back(columns[mapping[i]]);
-		auto column = relations[mapping[i]];
-		column.binding = bindings[i];
-		source.relation.columns.push_back(std::move(column));
-		inverse[mapping[i]] = i;
+	vector<idx_t> inverse;
+	if (identity) {
+		for (idx_t i = 0; i < count; i++) {
+			budget.RecordMandatoryWork();
+			source.relation.columns[i].binding = bindings[i];
+		}
+	} else {
+		auto columns = std::move(source.columns);
+		auto relations = std::move(source.relation.columns);
+		source.columns.clear();
+		source.relation.columns.clear();
+		source.columns.reserve(count);
+		source.relation.columns.reserve(count);
+		inverse.resize(count, DConstants::INVALID_INDEX);
+		for (idx_t i = 0; i < count; i++) {
+			budget.RecordMandatoryWork();
+			const auto input = slot(i);
+			if (input >= count || inverse[input] != DConstants::INVALID_INDEX) {
+				throw InvalidInputException("CBO plan statistics have an invalid output layout");
+			}
+			inverse[input] = i;
+			source.columns.push_back(std::move(columns[input]));
+			relations[input].binding = bindings[i];
+			source.relation.columns.push_back(std::move(relations[input]));
+		}
 	}
 	for (auto &key : source.relation.unique_keys) {
 		for (auto &position : key) {
 			budget.RecordMandatoryWork();
-			if (position >= inverse.size()) {
+			if (position >= count) {
 				throw InvalidInputException("CBO plan statistics have an invalid selected child key");
 			}
-			position = inverse[position];
+			if (!identity) {
+				position = inverse[position];
+			}
 		}
 	}
 	return source;
+}
+
+NativeStatisticsView NativeStatisticsView::Remap(NativeStatisticsView source, const MemoSlotMapping &mapping,
+                                                 const vector<ColumnBinding> &bindings, SearchBudget &budget) {
+	return RemapNativeStatistics(
+	    std::move(source), bindings, mapping.GetColumnCount(), mapping.IsIdentity(),
+	    [&](idx_t i) { return mapping.GetTarget(i); }, budget);
+}
+
+NativeStatisticsView NativeStatisticsView::Remap(NativeStatisticsView source, const vector<idx_t> &mapping,
+                                                 const vector<ColumnBinding> &bindings, SearchBudget &budget) {
+	idx_t i = 0;
+	while (i < mapping.size() && mapping[i] == i) {
+		i++;
+	}
+	return RemapNativeStatistics(
+	    std::move(source), bindings, mapping.size(), i == mapping.size(), [&](idx_t i) { return mapping[i]; }, budget);
 }
 
 shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetGroupStatisticsSnapshot(GroupId group) {
@@ -897,7 +929,7 @@ shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetPlanStat
     const vector<NativeStatisticsScope> &outer, const vector<NativeCTEStatistics> &ctes) {
 	auto view = GetPlanStatistics(expression, children, outer, ctes);
 	auto mapping =
-	    memo.GetGroupSlotMapping(group, memo.GetExpressionGroup(expression), [&]() { budget.RecordMandatoryWork(); });
+	    memo.GetSlotMapping(group, memo.GetExpressionGroup(expression), [&]() { budget.RecordMandatoryWork(); });
 	view = NativeStatisticsView::Remap(std::move(view), mapping, memo.GetOriginalOutputBindings(group), budget);
 	const auto current = GetVersion();
 	unordered_map<idx_t, GroupPropertyVersion> dependencies;
@@ -1009,7 +1041,7 @@ NativeStatisticsView NativeStatisticsProvider::GetPlanStatistics(
 		if (memo.ResolveGroup(input->group) != memo.ResolveGroup(producer)) {
 			throw InvalidInputException("Native CTE statistics belong to a different producer");
 		}
-		auto mapping = memo.GetGroupSlotMapping(producer, input->group, [&]() { budget.RecordMandatoryWork(); });
+		auto mapping = memo.GetSlotMapping(producer, input->group, [&]() { budget.RecordMandatoryWork(); });
 		auto view = NativeStatisticsView::Remap(input->CopyStatistics(budget), mapping,
 		                                        memo.GetOriginalOutputBindings(producer), budget);
 		auto node = snapshot.CopyOperatorWithoutChildren();
@@ -1032,16 +1064,16 @@ NativeStatisticsView NativeStatisticsProvider::GetPlanStatistics(
 		auto source = child->CopyStatistics(budget);
 		const auto &bindings = memo.GetOriginalOutputBindings(child->group);
 		const auto &types = snapshot.GetChildOutputTypes()[i];
-		auto mapping = memo.GetGroupSlotMapping(groups[i], child->group, [&]() { budget.RecordMandatoryWork(); });
+		auto mapping = memo.GetSlotMapping(groups[i], child->group, [&]() { budget.RecordMandatoryWork(); });
 		if (!source.relation.MatchesBindings(bindings) || source.columns.size() != bindings.size() ||
-		    mapping.size() != types.size() || source.columns.size() != types.size() ||
+		    mapping.GetColumnCount() != types.size() || source.columns.size() != types.size() ||
 		    !std::isfinite(source.width_bytes) || source.width_bytes < 0 ||
 		    (source.rows.IsValid() && source.rows.GetIndex() != source.GetEstimatedRows())) {
 			throw InvalidInputException("CBO plan statistics have an invalid child layout or estimate");
 		}
-		for (idx_t slot = 0; slot < mapping.size(); slot++) {
+		for (idx_t slot = 0; slot < mapping.GetColumnCount(); slot++) {
 			budget.RecordMandatoryWork();
-			const auto &column = source.columns[mapping[slot]];
+			const auto &column = source.columns[mapping.GetTarget(slot)];
 			if (!column.type.EqualsIncludingCollation(types[slot]) ||
 			    (column.statistics && !column.statistics->GetType().EqualsIncludingCollation(column.type))) {
 				throw InvalidInputException("CBO plan statistics change a selected child type");
@@ -1109,7 +1141,7 @@ NativeStatisticsView NativeStatisticsProvider::DeriveGroup(GroupId group, idx_t 
 	auto expression = memo.GetRepresentativeExpressionId(group);
 	auto result = DeriveExpression(expression, depth);
 	auto mapping =
-	    memo.GetGroupSlotMapping(group, memo.GetExpressionGroup(expression), [&]() { budget.RecordMandatoryWork(); });
+	    memo.GetSlotMapping(group, memo.GetExpressionGroup(expression), [&]() { budget.RecordMandatoryWork(); });
 	return NativeStatisticsView::Remap(std::move(result), mapping, memo.GetOriginalOutputBindings(group), budget);
 }
 
@@ -1530,11 +1562,11 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 			auto representative = memo.GetRepresentativeExpressionId(group);
 			auto entry = cache.at(representative.index);
 			if (!entry->origins.empty()) {
-				auto mapping = memo.GetGroupSlotMapping(group, memo.GetExpressionGroup(representative),
-				                                        [&]() { budget.RecordMandatoryWork(); });
-				for (auto position : mapping) {
+				auto mapping = memo.GetSlotMapping(group, memo.GetExpressionGroup(representative),
+				                                   [&]() { budget.RecordMandatoryWork(); });
+				for (idx_t position = 0; position < mapping.GetColumnCount(); position++) {
 					budget.RecordMandatoryWork();
-					origins.push_back(entry->origins[position]);
+					origins.push_back(entry->origins[mapping.GetTarget(position)]);
 				}
 			}
 		}
