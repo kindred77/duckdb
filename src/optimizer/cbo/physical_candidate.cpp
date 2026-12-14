@@ -1165,8 +1165,10 @@ struct NativePhysicalCandidateProvider::State {
 	                                 optional_ptr<const CostContext> selected_input, NativeCandidateWork &work,
 	                                 CostInput &cost, vector<shared_ptr<const BaseStatistics>> &group_statistics) {
 		aggregate.group_stats.resize(aggregate.groups.size());
-		auto child_columns = GetFunctionInputColumns(expression, work, selected_input);
-		const auto &bindings = memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[0];
+		const auto &snapshot = memo.GetOperatorSnapshot(expression);
+		const auto &source = snapshot.GetOperator().Cast<LogicalAggregate>();
+		const auto &bindings = snapshot.GetChildOutputBindings()[0];
+		optional<FunctionInputColumns> child_columns;
 		for (idx_t group_idx = 0; group_idx < aggregate.groups.size(); group_idx++) {
 			work.Step();
 			auto &key = *aggregate.groups[group_idx];
@@ -1174,12 +1176,23 @@ struct NativePhysicalCandidateProvider::State {
 				continue;
 			}
 			auto binding = key.Cast<BoundColumnRefExpression>().Binding();
+			const bool preserves_range =
+			    source.grouping_sets.empty() ||
+			    (source.grouping_sets.size() == 1 && source.grouping_sets[0].count(ProjectionIndex(group_idx)));
+			// Propagation has already copied the input statistics for an unchanged direct key.
+			if (statistics_enabled && preserves_range && binding.table_index != source.group_index &&
+			    group_idx < source.groups.size() && key.Equals(*source.groups[group_idx])) {
+				continue;
+			}
+			if (!child_columns) {
+				child_columns.emplace(GetFunctionInputColumns(expression, work, selected_input));
+			}
 			for (idx_t slot = 0; slot < bindings.size(); slot++) {
 				work.Step();
 				if (bindings[slot] != binding) {
 					continue;
 				}
-				const auto &column = child_columns.GetColumn(slot);
+				const auto &column = child_columns->GetColumn(slot);
 				if (column.statistics && column.type == key.GetReturnType()) {
 					aggregate.group_stats[group_idx] = make_uniq<BaseStatistics>(column.statistics->Copy());
 					break;
@@ -3975,25 +3988,22 @@ struct NativePhysicalCandidateProvider::State {
 
 	bool SupportsRequest(GroupId group, const RequiredProperties &required, const SearchEnvironment &environment,
 	                     NativeCandidateWork &work) const {
-		environment.topology.Validate();
 		required.Validate(environment.topology);
-		if (environment.topology.hosts != 1 || required.rewindability.rescan || required.rewindability.replay ||
-		    required.rewindability.mark_restore) {
+		work.budget.CheckInterrupt();
+		const auto properties = NativeCandidateProperties({});
+		if (environment.topology.hosts != 1 || !properties.rewindability.Satisfies(required.rewindability) ||
+		    !properties.distribution.Satisfies(required.distribution)) {
 			return false;
 		}
-		auto properties = NativeCandidateProperties(Columns(group, work));
-		auto structural = required;
-		structural.order = OrderSpec();
-		structural.single_value_partitions.clear();
-		structural.single_source = false;
-		structural.sample_scan_input = false;
-		structural.filter_scan_input = false;
-		structural.source_batch_index = false;
-		structural.preserve_source_order = false;
-		structural.native_source_order = nullopt;
-		structural.native_source_batch_index = nullopt;
-		structural.native_single_source = nullopt;
-		return properties.Satisfies(structural, environment.topology);
+		const auto layout = memo.GetOutputLayout(group, [&] { work.Step(); });
+		for (const auto &column : required.columns) {
+			work.Step();
+			if (column.slot >= layout.GetColumnCount() ||
+			    !column.type.EqualsIncludingCollation(layout.GetType(column.slot))) {
+				return false;
+			}
+		}
+		return true;
 	}
 };
 

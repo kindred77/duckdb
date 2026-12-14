@@ -226,11 +226,20 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [应用依赖生命周期切片](gporca_alignment_a6_application_lifetime.md)：Memo区分局部成员与传递性质版本，应用签名按实际依赖复用，完成记录及绑定历史区分回滚实例；76项定向/相邻通过，完整CBO775通过/1个原Q16失败。Q16完整诊断542005→536947、九项打印图/成本对照保持；统计键、来源扫描、完整探索闭包与原预算仍开放。
 - [x] [已排空 Group 跨无关修订收尾](gporca_alignment_a6_group_exploration_drain_completion.md)在原 Group 任务上核对成员局部完成证明，根任务执行 3→2，全局规则与可达孩子变化重验继续生效。87 项定向检查通过，Q16 九项诊断对照一致，原预算门继续开放。
 - [x] [探索绑定历史按阶段隔离](gporca_alignment_a6_stage_binding_history.md)：第二阶段重新检查实际绑定，历史归并和同阶段恢复保留完成记录。95 项定向及相邻检查通过，Q16 九项诊断对照一致，原预算门仍开放。
+- [x] [归并后的输入根算子类型](gporca_alignment_a6_opaque_region_root_type.md)：保留历史观察，归并换类型时补齐绑定与候选，同类型继续复用。86 项定向及相邻检查通过；完整别名范围和原预算门继续开放。
 - [ ] 对齐 `CJobGroupExploration`、`CJobGroupExpressionExploration`、`CEngine::FinalizeExploration/CompleteExplorationBindings`：区分初始 Job 和晚到绑定收尾，按新增成员、归并和性质依赖补齐探索；使无关 Memo 插入不再重建已完成孩子探索链。
 - [ ] 在已有展开绑定代表链基础上，继续核对非恒等/opaque别名、阶段历史及完整探索闭包；保留动态 Promise/MEMO_VERSION 重试、有根可达范围、孩子闭包、失活表达式退出、局部停止/取消/恢复及实现/统计版本保护。不能仅删除全局版本检查或改事件名字来通过测试。
 - [ ] 保留已有生命周期RED→GREEN切片，继续完成晚到孩子成员、归并及小空间闭包对照；核对完整候选/成本图和原 Q16 300000 预算两种剪枝模式。分派缓存、完成检查点的局部收益不代替本项关闭。见[源码核对](gporca_alignment_a6_exploration_lifecycle_audit.md)。
 
 ### 2. 最高优先：减轻原生适配层，统一 Memo 表达式/性质读取
+
+当前[物理候选工作归因](gporca_alignment_a6_q16_physical_work_attribution.md)以完整诊断和两种原预算截断区分探索适配、物理准备与定价收尾的工作。第 2 项优先推进已量化的物理布局和固定子成本输入，继续保留过滤与列生命周期的证据和门。
+
+- [x] [物理候选按请求槽位校验](gporca_alignment_a6_native_request_output_slots.md)：只读请求列及原生分布、重扫能力，64 列场景单列请求至少少 63 个生成单位，69 项定向及相邻检查通过。
+
+- [x] [ROW_NUMBER 扫描候选只构造一次](gporca_alignment_a6_row_number_single_capture.md)：封存原生候选，核对窗口与扫描实例和目标槽映射；拒绝错误同类型置换，保留合法别名。146 项定向及相邻检查通过。
+
+- [x] [TopKey 候选只执行一次原生改写](gporca_alignment_a6_top_key_single_capture.md)：工厂封存唯一候选，Memo 核验来源、输入、输出映射和剪枝器。聚合参数绑定数据复制 4→2，141 项定向及相邻检查通过。
 
 - [x] [范围分区只读输入](gporca_alignment_a6_partition_read_handle.md)：共享原生范围算法与Memo表达式句柄读取，去掉元数据准备的绑定树复制；真实复制RED1→0，普通/换序别名与回调控制通过。69项定向、原生快速4项/慢1项通过，冻结785项完整CBO为783通过/原Q16及历史SYSTEM SAMPLE两项失败、0跳过。Q16九项图/成本对照及工作数保持，原门、其余适配与完整第1–6项继续开放。
 
@@ -254,6 +263,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [ ] 复用[条件内存排名修复](gporca_alignment_a6_cte_admission.md)，不重新定位已修复的比较错误；用留出样本、消费者阻塞/取消/重扫及实际峰值关闭剩余模式与资源估价缺口。单次执行成功不等于峰值边界证明，A5.4 已验收的基础 CTE 流程保持关闭。
 
 ### 4. 高优先：聚合/标量执行工作量模型
+
+- [x] [完美哈希聚合复用已传播的分组键范围](gporca_alignment_a6_aggregate_dense_range_reuse.md)：稳定直接键消费已传播的当前或选中子统计，关闭传播或存在分组集合修饰时保留原始范围路径，45 项定向及相邻检查通过。
 
 - [ ] 参考本地 `AggregateExtraCost`、`AggregateUpdateWork` 和聚合阶段工作描述，从冻结的 DuckDB 配方分别描述参数/FILTER 求值、raw update、combine、finalize、DISTINCT 去重及输出投影；保留已完成的去重表/内部读取/状态内存修复。
 - [ ] 用函数能力、类型与执行机制建立通用工作量参数，减少按表达式节点数乘行数的粗代理；参数在 DuckDB 固定候选上校准，不直接搬 GPDB 系数，不针对 SQL 或原计划断言强选方案。

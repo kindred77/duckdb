@@ -56,6 +56,7 @@ public:
 	//! Native contradiction pruning retains the lineage of the eliminated scan.
 	CandidateExpressionId AddEmptyScanExpression(unique_ptr<NativeOperatorSnapshot> snapshot, GroupExpressionId source);
 	const NativeOperatorSnapshot &GetRootSnapshot() const;
+	const vector<ColumnBinding> &GetRootOutputBindings() const;
 	idx_t GetExpressionCount() const;
 
 private:
@@ -67,6 +68,8 @@ private:
 	                                                  LogicalOperatorType expected_type);
 	friend class Memo;
 	friend class NativeRuleFragment;
+	void CheckUnsealed() const;
+	const NativeOperatorSnapshot &RootSnapshot() const;
 	void SetPartitionEstimate(CandidateExpressionId expression, NativePartitionEstimate estimate, const Memo &memo);
 	struct CandidateExpression {
 		unique_ptr<NativeOperatorSnapshot> snapshot;
@@ -74,17 +77,27 @@ private:
 		GroupExpressionId scan_source;
 		optional<NativePartitionEstimate> partition_estimate;
 	};
+	struct TopKeyCertificate {
+		reference<const Memo> memo;
+		GroupExpressionId source;
+		idx_t source_identity;
+		GroupId target;
+		idx_t target_identity;
+		GroupId input;
+		idx_t input_identity;
+		CandidateExpressionId pruner;
+		vector<idx_t> mapping;
+	};
+	struct RowNumberCertificate {
+		reference<const Memo> memo;
+		GroupExpressionId window;
+		idx_t window_identity;
+		GroupExpressionId scan;
+		idx_t scan_identity;
+	};
 	vector<CandidateExpression> expressions;
-	GroupExpressionId top_key_source;
-	GroupId top_key_target;
-	CandidateExpressionId top_key_root;
-	CandidateExpressionId top_key_pruner;
-	optional_ptr<const Memo> top_key_memo;
-	vector<idx_t> top_key_mapping;
-	unique_ptr<NativeCandidatePlan> top_key_replay;
-	GroupExpressionId row_number_window;
-	GroupExpressionId row_number_get;
-	optional_ptr<const Memo> row_number_memo;
+	unique_ptr<TopKeyCertificate> top_key;
+	unique_ptr<RowNumberCertificate> row_number;
 	GroupExpressionId partitioned_cover_source;
 	CandidateExpressionId partitioned_cover_root;
 	optional_ptr<const Memo> partitioned_cover_memo;

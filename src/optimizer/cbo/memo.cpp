@@ -665,105 +665,49 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
                                                    optional<ExpressionOrigin> origin) {
 	ResolveGroup(target);
 	ValidateExpressionOrigin(target, origin);
-	candidate.GetRootSnapshot();
-	const bool row_number = candidate.row_number_window.IsValid();
+	candidate.GetRootOutputBindings();
+	const auto &row_number = candidate.row_number;
 	if (row_number) {
-		if (candidate.row_number_memo != optional_ptr<const Memo>(*this) ||
-		    candidate.row_number_window.index >= expressions.size() || !candidate.row_number_get.IsValid() ||
-		    candidate.row_number_get.index >= expressions.size() ||
-		    ResolveGroup(GetExpressionGroup(candidate.row_number_window)) != ResolveGroup(target) ||
-		    candidate.expressions.size() != 2 || candidate.expressions[0].scan_source != candidate.row_number_get ||
+		if (&row_number->memo.get() != this ||
+		    !IsCurrentLogicalExpression(row_number->window, row_number->window_identity) ||
+		    !IsCurrentLogicalExpression(row_number->scan, row_number->scan_identity) ||
+		    ResolveGroup(GetExpressionGroup(row_number->window)) != ResolveGroup(target) ||
+		    ResolveGroup(GetChildGroups(row_number->window)[0]) != ResolveGroup(GetExpressionGroup(row_number->scan)) ||
+		    candidate.expressions.size() != 2 || candidate.expressions[0].scan_source != row_number->scan ||
+		    candidate.expressions[0].snapshot->GetOperator().type != LogicalOperatorType::LOGICAL_GET ||
 		    !candidate.expressions[0].children.empty() || candidate.expressions[1].children.size() != 1 ||
 		    candidate.expressions[1].children[0].expression != CandidateExpressionId(0) ||
-		    candidate.GetRootSnapshot().GetOperator().type != LogicalOperatorType::LOGICAL_PROJECTION) {
+		    candidate.RootSnapshot().GetOperator().type != LogicalOperatorType::LOGICAL_PROJECTION) {
 			throw InvalidInputException("Native row-number candidate has a different Memo, source, target or root");
 		}
-		const auto &root = candidate.GetRootSnapshot();
-		auto replay = NativeCandidatePlan::CreateRowNumberScan(
-		    *this, candidate.row_number_window, candidate.row_number_get,
-		    root.GetOperator().Cast<LogicalProjection>().table_index, check_interrupt);
-		if (!replay || !OperatorParametersEqual(root.GetOperator(), replay->GetRootSnapshot().GetOperator()) ||
-		    root.GetOutputBindings() != replay->GetRootSnapshot().GetOutputBindings() ||
-		    root.GetChildOutputBindings() != replay->GetRootSnapshot().GetChildOutputBindings() ||
-		    root.GetChildOutputTypes() != replay->GetRootSnapshot().GetChildOutputTypes()) {
-			throw InvalidInputException("Native row-number candidate differs from the native rewrite");
+		auto expected = GetSlotMapping(GetExpressionGroup(row_number->window), target, check_interrupt);
+		if (!output_mapping.empty() && output_mapping.size() != expected.GetColumnCount()) {
+			throw InvalidInputException("Native row-number candidate has an incompatible output mapping");
 		}
-		const auto &actual = *candidate.expressions[0].snapshot;
-		const auto &expected = *replay->expressions[0].snapshot;
-		if (actual.GetOperator().type != LogicalOperatorType::LOGICAL_GET ||
-		    actual.GetOutputBindings() != expected.GetOutputBindings() ||
-		    actual.GetOperator().types != expected.GetOperator().types) {
-			throw InvalidInputException("Native row-number scan differs from the native output layout");
-		}
-		const auto &scan = actual.GetOperator().Cast<LogicalGet>();
-		const auto &native = expected.GetOperator().Cast<LogicalGet>();
-		if (scan.GetColumnIds() != native.GetColumnIds() || scan.projection_ids != native.projection_ids ||
-		    scan.table_filters.HasFilters() || scan.GetTable() != native.GetTable()) {
-			throw InvalidInputException("Native row-number scan differs from the native invocation");
-		}
-	}
-
-	const bool top_key = candidate.top_key_source.IsValid();
-	if (top_key) {
-		if (candidate.top_key_memo != optional_ptr<const Memo>(*this) || !candidate.top_key_replay ||
-		    candidate.top_key_source.index >= expressions.size() || candidate.top_key_target != target ||
-		    ResolveGroup(GetExpressionGroup(candidate.top_key_source)) != ResolveGroup(target) ||
-		    candidate.top_key_root.index != candidate.expressions.size() - 1 || !candidate.top_key_pruner.IsValid() ||
-		    candidate.top_key_pruner.index >= candidate.top_key_root.index ||
-		    candidate.top_key_mapping != output_mapping ||
-		    candidate.expressions.size() != candidate.top_key_replay->expressions.size()) {
-			throw InvalidInputException(
-			    "Native TopKey certificate has a different Memo, source, target, root or mapping");
-		}
-		auto same_types = [&](const vector<LogicalType> &a, const vector<LogicalType> &b) {
-			if (a.size() != b.size()) {
-				return false;
-			}
-			for (idx_t i = 0; i < a.size(); i++) {
-				if (check_interrupt) {
-					check_interrupt();
-				}
-				if (!a[i].EqualsIncludingCollation(b[i])) {
-					return false;
-				}
-			}
-			return true;
-		};
-		idx_t pruners = 0;
-		for (idx_t i = 0; i < candidate.expressions.size(); i++) {
+		for (idx_t i = 0; i < expected.GetColumnCount(); i++) {
 			if (check_interrupt) {
 				check_interrupt();
 			}
-			auto &actual = candidate.expressions[i];
-			auto &expected = candidate.top_key_replay->expressions[i];
-			auto &a = *actual.snapshot;
-			auto &b = *expected.snapshot;
-			if (!OperatorParametersEqual(a.GetOperator(), b.GetOperator()) ||
-			    !same_types(a.GetOperator().types, b.GetOperator().types) ||
-			    a.GetOutputBindings() != b.GetOutputBindings() ||
-			    a.GetChildOutputBindings() != b.GetChildOutputBindings() ||
-			    a.GetChildOutputTypes().size() != b.GetChildOutputTypes().size() ||
-			    actual.children.size() != expected.children.size() || actual.scan_source != expected.scan_source ||
-			    bool(actual.partition_estimate) != bool(expected.partition_estimate) ||
-			    (actual.partition_estimate && !(*actual.partition_estimate == *expected.partition_estimate))) {
-				throw InvalidInputException("Native TopKey certificate differs from its owned native replay");
-			}
-			for (idx_t child = 0; child < actual.children.size(); child++) {
-				if (!same_types(a.GetChildOutputTypes()[child], b.GetChildOutputTypes()[child]) ||
-				    actual.children[child].group != expected.children[child].group ||
-				    actual.children[child].expression != expected.children[child].expression) {
-					throw InvalidInputException("Native TopKey certificate changed an input boundary");
-				}
-			}
-			if (a.GetOperator().type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER) {
-				pruners++;
-				if (candidate.top_key_pruner.index != i) {
-					throw InvalidInputException("Native TopKey certificate changed its pruner occurrence");
-				}
+			if (expected.GetTarget(i) != (output_mapping.empty() ? i : output_mapping[i])) {
+				throw InvalidInputException("Native row-number candidate has an incompatible output mapping");
 			}
 		}
-		if (pruners != 1 || row_number || candidate.partitioned_cover_source.IsValid()) {
-			throw InvalidInputException("Native TopKey certificate has incompatible occurrence proofs");
+	}
+
+	const auto &top_key = candidate.top_key;
+	if (top_key) {
+		if (&top_key->memo.get() != this || top_key->target != target ||
+		    GetLogicalMembersVersion(target).group_identity != top_key->target_identity ||
+		    !IsCurrentLogicalExpression(top_key->source, top_key->source_identity) ||
+		    ResolveGroup(GetExpressionGroup(top_key->source)) != ResolveGroup(target) ||
+		    top_key->input.index >= groups.size() ||
+		    GetLogicalMembersVersion(top_key->input).group_identity != top_key->input_identity ||
+		    !top_key->pruner.IsValid() || top_key->pruner.index >= candidate.expressions.size() - 1 ||
+		    candidate.expressions[top_key->pruner.index].snapshot->GetOperator().type !=
+		        LogicalOperatorType::LOGICAL_TOP_KEY_FILTER ||
+		    top_key->mapping != output_mapping || row_number || candidate.partitioned_cover_source.IsValid()) {
+			throw InvalidInputException(
+			    "Native TopKey certificate has a different Memo, source, target, input, pruner or mapping");
 		}
 	}
 
@@ -858,10 +802,9 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			                            : GroupExpressionId();
 			GroupExpressionId top_key_source;
 			idx_t top_key_occurrence = 0;
-			if (top_key && inserted.size() == candidate.top_key_root.index) {
-				top_key_source = candidate.top_key_source;
-				top_key_occurrence =
-				    expressions[inserted_expressions[candidate.top_key_pruner.index].index]->occurrence;
+			if (top_key && inserted.size() + 1 == candidate.expressions.size()) {
+				top_key_source = top_key->source;
+				top_key_occurrence = expressions[inserted_expressions[top_key->pruner.index].index]->occurrence;
 			}
 			if (origin) {
 				origin->intermediate = inserted.size() + 1 != candidate.expressions.size();

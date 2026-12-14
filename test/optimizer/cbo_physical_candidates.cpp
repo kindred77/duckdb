@@ -457,6 +457,72 @@ TEST_CASE("CBO output metadata reads only visit owned output columns", "[cbo][cb
 	}
 }
 
+TEST_CASE("CBO native requests check only required output slots",
+          "[cbo][cbo_output_layout][cbo_request_output_slots]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	const idx_t width = 64;
+	const auto collated = LogicalType::VARCHAR_COLLATION("nocase");
+	vector<LogicalType> types(width, LogicalType::INTEGER);
+	types.back() = collated;
+	auto columns = LogicalOperator::GenerateColumnBindings(TableIndex(1), width);
+	auto group = memo.InsertLogicalPlan(make_uniq<LogicalEmptyResult>(types, std::move(columns)));
+	auto expression = memo.GetRepresentativeExpressionId(group);
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	auto templates = provider.GetImplementationTemplates(expression, budget);
+	REQUIRE(templates.complete);
+	REQUIRE(templates.expressions.size() == 1);
+	auto &entry = templates.expressions.front();
+	auto physical = memo.InsertPhysicalExpression(std::move(entry.physical), std::move(entry.children));
+	REQUIRE(physical);
+
+	RequiredProperties narrow;
+	narrow.columns = {{width - 1, collated}};
+	auto reject = [&](const RequiredProperties &required) {
+		SearchBudget::WorkScope limit(budget, 2, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		const auto before = budget.GetConsumedWork(SearchWork::GENERATE);
+		auto batch = provider.PrepareCandidate(physical->expression, required, {}, budget);
+		CHECK(batch.complete);
+		CHECK(batch.candidates.empty());
+		CHECK(budget.GetConsumedWork(SearchWork::GENERATE) - before <= 1);
+	};
+	auto missing = narrow;
+	missing.columns[0].slot = width;
+	reject(missing);
+	auto wrong_type = narrow;
+	wrong_type.columns[0].type = LogicalType::INTEGER;
+	reject(wrong_type);
+	auto wrong_collation = narrow;
+	wrong_collation.columns[0].type = LogicalType::VARCHAR;
+	reject(wrong_collation);
+	auto distribution = narrow;
+	distribution.distribution.type = DistributionType::REPLICATED;
+	distribution.distribution.placements = {0};
+	reject(distribution);
+
+	auto prepare = [&](const RequiredProperties &required) {
+		const auto before = budget.GetConsumedWork(SearchWork::GENERATE);
+		auto batch = provider.PrepareCandidate(physical->expression, required, {}, budget);
+		REQUIRE(batch.complete);
+		REQUIRE(batch.candidates.size() == 1);
+		auto output = batch.candidates.front().derive(required, {}).columns;
+		CHECK(output.size() == width);
+		CHECK(output.back() == narrow.columns[0]);
+		return budget.GetConsumedWork(SearchWork::GENERATE) - before;
+	};
+	RequiredProperties full;
+	full.columns = provider.GetOutputColumns(group, budget);
+	prepare(full);
+	const auto wide_work = prepare(full);
+	const auto narrow_work = prepare(narrow);
+	CHECK(narrow_work + width - 1 <= wide_work);
+	con.Rollback();
+}
+
 TEST_CASE("CBO bag candidates include mandatory Window grouping materialization", "[cbo][cbo_bag_window_cost]") {
 	const auto intersect = GENERATE(false, true);
 	const auto variable = GENERATE(false, true);
@@ -1591,6 +1657,80 @@ TEST_CASE("CBO perfect hash recipe freezes native range statistics without chang
 	REQUIRE(aggregate.group_stats.empty());
 	Settings::Set<PerfectHtThresholdSetting>(*con.context, SetScope::LOCAL, Value::INTEGER(1));
 	REQUIRE_THROWS_WITH(provider.GetVersion(), Catch::Contains("perfect hash threshold changed"));
+	con.Rollback();
+}
+
+TEST_CASE("CBO perfect aggregate range preparation reuses the propagated group key",
+          "[cbo][cbo_perfect_aggregate][cbo_dense_range_reuse]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const idx_t width = 64;
+	string sql = "CREATE TABLE dense_range AS SELECT (i % 4 - 2)::INTEGER AS k";
+	for (idx_t column = 1; column < width; column++) {
+		sql += ", i::INTEGER AS v" + to_string(column);
+	}
+	REQUIRE_NO_FAIL(con.Query(sql + " FROM range(32) t(i)"));
+	con.BeginTransaction();
+	auto measure = [&](idx_t key_slot) {
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT k,count(*) FROM dense_range GROUP BY k");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		while (planner.plan->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			REQUIRE(planner.plan->children.size() == 1);
+			auto child = std::move(planner.plan->children[0]);
+			planner.plan = std::move(child);
+		}
+		auto &aggregate = planner.plan->Cast<LogicalAggregate>();
+		REQUIRE(aggregate.groups.size() == 1);
+		auto &scan = aggregate.children[0]->Cast<LogicalGet>();
+		REQUIRE(scan.GetColumnIds().size() == 1);
+		for (idx_t column = 1; column < width; column++) {
+			scan.AddColumnId(column);
+		}
+		auto &ids = scan.GetMutableColumnIds();
+		std::swap(ids[0], ids[key_slot]);
+		aggregate.groups[0] = aggregate.groups[0]->Cast<BoundColumnRefExpression>().WithBinding(
+		    ColumnBinding(scan.table_index, ProjectionIndex(key_slot)));
+		planner.plan->ResolveOperatorTypes();
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		auto expression = memo.GetRepresentativeExpressionId(root);
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		const auto perfect =
+		    PhysicalOperatorId(static_cast<idx_t>(NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) * 2);
+		auto templates = provider.GetImplementationTemplates(expression, budget);
+		REQUIRE(templates.complete);
+		auto entry = std::find_if(templates.expressions.begin(), templates.expressions.end(),
+		                          [&](const auto &item) { return item.physical.implementation == perfect; });
+		REQUIRE(entry != templates.expressions.end());
+		auto physical = memo.InsertPhysicalExpression(std::move(entry->physical), std::move(entry->children));
+		REQUIRE(physical);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		auto prepare = [&]() {
+			const auto before = budget.GetConsumedWork(SearchWork::GENERATE);
+			auto batch = provider.PrepareCandidate(physical->expression, required, {}, budget);
+			REQUIRE(batch.complete);
+			REQUIRE(batch.candidates.size() == 1);
+			auto &candidate = batch.candidates[0];
+			const auto &recipe = provider.GetRecipe(candidate.implementation);
+			REQUIRE(recipe.implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE);
+			REQUIRE(recipe.group_statistics.size() == 1);
+			CHECK(NumericStats::Min(*recipe.group_statistics[0]) == Value::INTEGER(-2));
+			CHECK(NumericStats::Max(*recipe.group_statistics[0]) == Value::INTEGER(1));
+			return budget.GetConsumedWork(SearchWork::GENERATE) - before;
+		};
+		prepare();
+		return prepare();
+	};
+	const auto first = measure(0);
+	const auto last = measure(width - 1);
+	CHECK(last == first);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='statistics_propagation'"));
+	measure(width - 1);
 	con.Rollback();
 }
 

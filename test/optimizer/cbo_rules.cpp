@@ -2083,6 +2083,87 @@ TEST_CASE("CBO statistics-dependent generation ignores unrelated inserts and fol
 	con.Rollback();
 }
 
+TEST_CASE("CBO region binding history follows changes to an opaque input operator type",
+          "[cbo][cbo_rules][cbo_exploration_closure][cbo_region_binding_history]") {
+	const bool changes_type = GENERATE(false, true);
+	CAPTURE(changes_type);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto filter = [](unique_ptr<LogicalOperator> child) {
+		auto result = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+		result->children.push_back(std::move(child));
+		result->ResolveOperatorTypes();
+		return result;
+	};
+	auto projection = memo.InsertLogicalPlan(RuleConstant(1, 7));
+	auto input = memo.InsertLogicalPlan(filter(memo.CopyRepresentativePlan(projection)));
+	auto parent = [&](idx_t table, GroupId child) {
+		auto plan = RuleConstant(table, 42);
+		plan->children[0] = memo.CopyRepresentativePlan(child);
+		return memo.InsertLogicalPlan(std::move(plan));
+	};
+	auto root = parent(3, input);
+	auto head = memo.GetRepresentativeExpressionId(root);
+	REQUIRE(memo.GetChildGroups(head) == vector<GroupId> {input});
+	auto donor = projection;
+	if (!changes_type) {
+		donor = memo.InsertLogicalPlan(filter(RuleConstant(2, 7)));
+	}
+	REQUIRE(donor != input);
+
+	// This merge will also retire a duplicate expression and trigger history normalization.
+	parent(4, input);
+	parent(4, donor);
+	vector<LogicalOperatorType> seen;
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("opaque_input_root_type");
+	rule.dependency = NativeRuleDependency::BINDING_REGION;
+	rule.legal = [&](const MemoBinding &binding, NativeRuleContext &context) {
+		if (binding.expression != head) {
+			return false;
+		}
+		REQUIRE(binding.children.size() == 1);
+		REQUIRE_FALSE(binding.children[0].expression.IsValid());
+		auto representative = context.memo.GetRepresentativeExpressionId(binding.children[0].group);
+		seen.push_back(context.memo.GetOperatorSnapshot(representative).GetOperator().type);
+		return seen.back() == LogicalOperatorType::LOGICAL_PROJECTION;
+	};
+	rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		auto input = binding.children[0].group;
+		auto candidate = RuleConstant(99, 42);
+		candidate->children[0] = context.memo.CopyRepresentativePlan(input);
+		candidate->ResolveOperatorTypes();
+		REQUIRE(emit.EmitCandidate(NativeOperatorSnapshot::CaptureOperator(std::move(candidate)).snapshot, {input}));
+	};
+	registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
+	vector<LogicalOperatorType> expected {LogicalOperatorType::LOGICAL_FILTER};
+	REQUIRE(seen == expected);
+	memo.InsertLogicalPlan(RuleConstant(90, 117));
+	REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
+	CHECK(seen == expected);
+
+	const auto normalization = memo.GetNormalizationVersion();
+	memo.MergeGroups(donor, input);
+	REQUIRE(memo.GetNormalizationVersion() > normalization);
+	REQUIRE(memo.GetChildGroups(head) == vector<GroupId> {input});
+	REQUIRE(memo.ResolveGroup(input) == donor);
+	if (changes_type) {
+		expected.push_back(LogicalOperatorType::LOGICAL_PROJECTION);
+	}
+	REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
+	CHECK(seen == expected);
+	REQUIRE(search.GetMemoSearch().GetState(root) == MemoState::EXPLORED);
+	CHECK(memo.GetLogicalGroupExpressions(root).size() == (changes_type ? 2 : 1));
+	REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
+	CHECK(seen == expected);
+}
+
 TEST_CASE("Completed empty rule bindings survive unrelated changes while partial generation retries",
           "[cbo][cbo_empty_rule_completion]") {
 	const auto dependency = GENERATE(NativeRuleDependency::MEMO_VERSION, NativeRuleDependency::BINDING_EXPRESSIONS,

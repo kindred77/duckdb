@@ -36,6 +36,10 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 当前用户目标是推进完成本表第 1–6 项，未决机制参考 GPORCA；第 7–9 项保留为专项后续事项。[Group 探索收尾](gporca_alignment_a6_group_exploration_completion.md)、[原生局部函数统计](gporca_alignment_a5_native_function_metadata.md)及[组级逻辑性质依赖](gporca_alignment_a6_group_property_lifetime.md)首切片已实现：晚到绑定由Group收尾，函数统计消费显式元数据，过滤性质按组依赖版本失效并区分回滚后的别名实例。有限候选域已有串行收敛对照；完整第1–6项仍开放，继续按下表推进。
 
+[ROW_NUMBER 扫描候选只构造一次](gporca_alignment_a6_row_number_single_capture.md)移除了插入阶段的重做，并拒绝同类型列的错误置换。146 项定向及相邻检查通过。
+
+[TopKey 候选只执行一次原生改写](gporca_alignment_a6_top_key_single_capture.md)移除第二份片段、改写和候选捕获。聚合参数绑定数据复制 4→2，141 项定向及相邻检查通过，Q16 原预算门仍开放。
+
 [从 Memo 读取物理候选的列坐标](gporca_alignment_a6_memo_slot_mapping.md)已验证恒等坐标无需构造数组，实际换序继续读取归并路径。完整 Q16 减少 8255 个可选生成工作单位，九项对照一致，原预算门仍开放。
 
 [从选中孩子读取函数列统计](gporca_alignment_a6_selected_function_columns.md)已在函数元数据准备和完美哈希范围判定中读取选定孩子的冻结列统计。完整 Q16 减少 5418 个可选生成工作单位和 17245 个必需工作单位，九项对照一致。
@@ -53,6 +57,12 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 [统计生命周期切片](gporca_alignment_a6_statistics_lifetime.md)进一步接通组依赖失效、回滚实例身份和固定选择的实际来源证明；47项定向通过。该切片尚未处理来源登记全Memo扫描，后续见下方来源索引切片；完整第1–6项仍开放。
 
 [CostContext复用身份切片](gporca_alignment_a6_reused_statistics_identity.md)已拒绝12组错配帧，并保留合法重复复用；48项定向通过，完整CBO765通过/1个原Q16失败，完整第1–6项仍开放。
+
+[物理候选按请求槽位校验](gporca_alignment_a6_native_request_output_slots.md)借用 Memo 输出布局，保留类型、collation 及完整候选输出。69 项定向及相邻检查通过。
+
+[完美哈希聚合复用已传播的分组键范围](gporca_alignment_a6_aggregate_dense_range_reuse.md)消除了稳定直接键的重复统计读取。Q16 完整搜索可选工作 366651→361453，九项对照一致。
+
+[当前 Q16 物理候选工作归因](gporca_alignment_a6_q16_physical_work_attribution.md)核实两种预算截断都已登记 728 个逻辑候选，物理准备和可选收尾解释约 5.2 万单位差额。优先减少这两处重复的布局读取及成本准备。
 
 [当前Q16工作归因](gporca_alignment_a6_q16_current_work.md)记录完整诊断533539工作及与前基线相同的打印候选/成本DAG；原300000门仍开放。回调外生成与上下文类工作占主要部分，继续第1/2项职责和流程改造，不以几个静态预检查代替。
 
@@ -123,6 +133,8 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 [Group 在成员探索排空后跨无关修订收尾](gporca_alignment_a6_group_exploration_drain_completion.md)将无关插入场景的根 Group 任务从 3 次降为 2 次。87 项定向检查通过，Q16 九项完整搜索诊断对照一致；可选工作增加 13，原 300000 门在两种剪枝模式下仍失败。
 
 [探索绑定历史按阶段隔离](gporca_alignment_a6_stage_binding_history.md)让初始变换与晚到绑定都按实际阶段读写历史。95 项定向及相邻检查通过，Q16 九项诊断对照一致，原预算门仍开放。
+
+[归并后的输入根算子类型](gporca_alignment_a6_opaque_region_root_type.md)使 `BINDING_REGION` 在实际类型变化时补齐绑定和候选，同类型仍复用。86 项定向及相邻检查通过，Q16 九项诊断对照一致，原预算门仍开放。
 
 [Expression 在变换排队前复用已探索孩子](gporca_alignment_a6_inflight_child_continuation.md)验证局部和全局父规则均可复用当前子组证明。69 项定向检查通过，完整 CBO 为 809 通过、1 个原预算失败、0 跳过。活跃候选与根计划一致，两处中间记录改用同一上下文中的同价候选。可选工作减少 677。
 

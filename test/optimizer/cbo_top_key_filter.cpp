@@ -16,6 +16,7 @@
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/common/random_engine.hpp"
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
@@ -26,6 +27,7 @@
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
@@ -2388,7 +2390,134 @@ MemoBinding FindTopKeyRuleBinding(const Memo &memo, SearchBudget &budget,
 	REQUIRE(bindings.size() == 1);
 	return bindings[0];
 }
+
+struct TopKeyCopyCountData : public FunctionData {
+	explicit TopKeyCopyCountData(shared_ptr<idx_t> copies) : copies(std::move(copies)) {
+	}
+	unique_ptr<FunctionData> Copy() const override {
+		(*copies)++;
+		return make_uniq<TopKeyCopyCountData>(copies);
+	}
+	bool Equals(const FunctionData &other) const override {
+		return copies == other.Cast<TopKeyCopyCountData>().copies;
+	}
+	shared_ptr<idx_t> copies;
+};
 } // namespace
+
+TEST_CASE("Native TopKey captures its aggregate payload in one rewrite",
+          "[cbo][cbo_top_key_rule][cbo_top_key_capture]") {
+	const bool merge_input = GENERATE(false, true);
+	CAPTURE(merge_input);
+	DuckDB db(nullptr);
+	Connection con(db);
+	InitializeTopKeyInput(con);
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	auto plan = BindRuleTopN(con, binder, "SELECT k,sum(abs(k)) FROM cbo_top_key_source GROUP BY k ORDER BY k LIMIT 3");
+	reference<LogicalOperator> current = *plan;
+	while (current.get().type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		REQUIRE(current.get().children.size() == 1);
+		current = *current.get().children[0];
+	}
+	REQUIRE(current.get().expressions.size() == 1);
+	auto &aggregate = current.get().expressions[0]->Cast<BoundAggregateExpression>();
+	auto &arguments = aggregate.GetChildrenMutable();
+	REQUIRE(arguments.size() == 1);
+	auto copies = make_shared_ptr<idx_t>(0);
+	arguments[0]->Cast<BoundFunctionExpression>().BindInfoMutable() = make_uniq<TopKeyCopyCountData>(copies);
+	if (merge_input) {
+		auto filter = make_uniq<LogicalFilter>();
+		filter->children.push_back(std::move(current.get().children[0]));
+		filter->ResolveOperatorTypes();
+		current.get().children[0] = std::move(filter);
+	}
+	Memo memo;
+	memo.InsertLogicalPlan(std::move(plan));
+	SearchBudget budget(*con.context, 100000);
+	auto binding = FindTopKeyRuleBinding(memo, budget);
+	const auto before = budget.GetConsumedWork(SearchWork::GENERATE);
+	*copies = 0;
+	vector<idx_t> mapping;
+	auto candidate = NativeCandidatePlan::CreateTopKeyRewrite(memo, binding, budget, *binder, mapping);
+	REQUIRE(candidate);
+	INFO("generate work " << budget.GetConsumedWork(SearchWork::GENERATE) - before);
+	CHECK(*copies == 2);
+	CHECK(budget.GetConsumedWork(SearchWork::GENERATE) - before < 50);
+	if (merge_input) {
+		reference<const MemoBinding> aggregate_binding = binding;
+		while (memo.GetOperatorSnapshot(aggregate_binding.get().expression).GetOperator().type !=
+		       LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			aggregate_binding = aggregate_binding.get().children.at(0);
+		}
+		auto input = aggregate_binding.get().children.at(0).group;
+		auto representative = memo.GetRepresentativeExpressionId(input);
+		auto scan = memo.GetChildGroups(representative).at(0);
+		REQUIRE(input != scan);
+		memo.MergeGroups(scan, input);
+		REQUIRE(memo.ResolveGroup(input) == scan);
+	}
+	REQUIRE(memo.InsertEquivalentPlan(binding.group, std::move(*candidate), mapping));
+	CHECK(memo.GetLogicalGroupExpressions(binding.group).size() == 2);
+	con.Rollback();
+}
+
+TEST_CASE("Native TopKey rejects a candidate from a rolled back source",
+          "[cbo][cbo_top_key_rule][cbo_top_key_capture]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	InitializeTopKeyInput(con);
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	Memo memo;
+	memo.InsertLogicalPlan(BindRuleTopN(con, binder, TOP_KEY_SQL));
+	SearchBudget budget(*con.context, 100000);
+	auto binding = FindTopKeyRuleBinding(memo, budget);
+	auto child = memo.GetChildGroups(binding.expression).at(0);
+	auto top = [&](idx_t limit) {
+		auto node = memo.GetOperatorSnapshot(binding.expression).CopyOperatorWithoutChildren();
+		node->Cast<LogicalTopN>().limit = limit;
+		node->children.push_back(memo.CopyRepresentativePlan(child));
+		node->ResolveOperatorTypes();
+		return NativeOperatorSnapshot::CaptureOperator(std::move(node)).snapshot;
+	};
+	NativeCandidatePlan provisional;
+	auto top_node = provisional.AddExpression(top(4), {NativeCandidateInput::ExistingGroup(child)});
+	auto filter = make_uniq<LogicalFilter>();
+	filter->children.push_back(memo.CopyRepresentativePlan(binding.group));
+	filter->ResolveOperatorTypes();
+	provisional.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(filter)).snapshot,
+	                          {NativeCandidateInput::NewExpression(top_node)});
+	const auto reused_group = GroupId(memo.GetGroupCount());
+	const auto reused_expression = GroupExpressionId(memo.GetExpressionCount());
+	optional<NativeCandidatePlan> stale;
+	vector<idx_t> mapping;
+	idx_t permits = 0;
+	CHECK_FALSE(memo.InsertEquivalentPlan(binding.group, std::move(provisional), {}, [&] {
+		if (++permits == 1) {
+			return true;
+		}
+		REQUIRE(memo.GetRepresentativeExpressionId(reused_group) == reused_expression);
+		auto pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_TOP_N,
+		                                                  {MemoPattern::CreateProjectionAggregatePattern()});
+		NativeBindingCursor cursor(memo, reused_expression, std::move(pattern), budget);
+		MemoBinding temporary;
+		REQUIRE(cursor.Next(temporary) == MemoBindingResult::MATCHED);
+		stale = NativeCandidatePlan::CreateTopKeyRewrite(memo, temporary, budget, *binder, mapping);
+		REQUIRE(stale);
+		return false;
+	}));
+	REQUIRE(permits == 2);
+	auto replacement = memo.InsertGroupExpression(top(5), {child});
+	REQUIRE(replacement.group == reused_group);
+	REQUIRE(replacement.expression == reused_expression);
+	auto version = memo.GetVersion();
+	REQUIRE_THROWS_MATCHES(memo.InsertEquivalentPlan(replacement.group, std::move(*stale), mapping), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("TopKey certificate")));
+	CHECK(memo.GetVersion() == version);
+	CHECK(memo.GetLogicalGroupExpressions(replacement.group) == vector<GroupExpressionId> {replacement.expression});
+	con.Rollback();
+}
 
 TEST_CASE("TopKey root equivalence cannot be asserted by an unsigned native rewrite",
           "[cbo][cbo_top_key_state][cbo_top_key_rule]") {
@@ -2448,18 +2577,20 @@ TEST_CASE("TopKey root certificates reject changed targets mappings and roots at
 				                       std::exception,
 				                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("TopKey")));
 			} else if (variant == 1) {
-				const auto &snapshot = candidate->GetRootSnapshot();
+				REQUIRE_THROWS_MATCHES(
+				    candidate->GetRootSnapshot(), std::exception,
+				    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("sealed TopKey")));
+				const auto &snapshot = memo.GetOperatorSnapshot(binding.expression);
 				auto changed = snapshot.CopyOperatorWithoutChildren();
 				for (idx_t i = 0; i < snapshot.GetChildOutputBindings().size(); i++) {
 					changed->children.push_back(make_uniq<LogicalEmptyResult>(snapshot.GetChildOutputTypes()[i],
 					                                                          snapshot.GetChildOutputBindings()[i]));
 				}
 				auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(changed));
-				candidate->AddExpression(std::move(captured.snapshot),
-				                         {NativeCandidateInput::ExistingGroup(binding.group)});
-				REQUIRE_THROWS_MATCHES(memo.InsertEquivalentPlan(binding.group, std::move(*candidate), mapping),
-				                       std::exception,
-				                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("TopKey")));
+				REQUIRE_THROWS_MATCHES(
+				    candidate->AddExpression(std::move(captured.snapshot),
+				                             {NativeCandidateInput::ExistingGroup(binding.group)}),
+				    std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("sealed TopKey")));
 			} else if (variant == 2) {
 				shared_ptr<Binder> foreign_binder;
 				auto foreign_plan = BindRuleTopN(con, foreign_binder, TOP_KEY_SQL);
