@@ -118,39 +118,49 @@ private:
 	TableIndex original;
 };
 
-NativeSelectedProgram CopySelectedProgram(const NativePhysicalCandidateRecipe &recipe) {
-	switch (recipe.implementation) {
+NativeSelectedProgram CopySelectedProgram(const NativeCandidateParameters &parameters) {
+	switch (parameters.implementation) {
 	case NativePhysicalImplementation::TABLE_SCAN:
-		return recipe.scan_program;
+		return parameters.GetProgram<TableScanPlan>();
 	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
-	case NativePhysicalImplementation::STAGED_FILTER:
-		if (!recipe.scan_program) {
+	case NativePhysicalImplementation::STAGED_FILTER: {
+		auto program = parameters.GetProgram<TableScanPlan>();
+		if (!program) {
 			throw InternalException("Missing frozen staged source program");
 		}
-		return recipe.scan_program;
+		return program;
+	}
 	case NativePhysicalImplementation::MATERIALIZED_CTE:
-		return recipe.cte_parameters;
-	case NativePhysicalImplementation::WINDOW:
-		if (!recipe.window_program) {
+		return parameters.GetProgram<NativeCTEParameters>();
+	case NativePhysicalImplementation::WINDOW: {
+		auto program = parameters.GetProgram<NativeWindowRecipe>();
+		if (!program) {
 			throw InternalException("Selected Window has no frozen native program");
 		}
-		return recipe.window_program;
+		return program;
+	}
 	case NativePhysicalImplementation::SAMPLE:
-	case NativePhysicalImplementation::SAMPLE_SCAN:
-		if (!recipe.sample_program) {
+	case NativePhysicalImplementation::SAMPLE_SCAN: {
+		auto program = parameters.GetProgram<NativeSampleRecipe>();
+		if (!program) {
 			throw InternalException("Selected SAMPLE has no frozen native program");
 		}
-		return recipe.sample_program;
-	case NativePhysicalImplementation::TABLE_IN_OUT:
-		if (!recipe.table_in_out_program) {
+		return program;
+	}
+	case NativePhysicalImplementation::TABLE_IN_OUT: {
+		auto program = parameters.GetProgram<NativeTableInOutInputPlan>();
+		if (!program) {
 			throw InternalException("Missing frozen native table-in-out program");
 		}
-		return recipe.table_in_out_program;
-	case NativePhysicalImplementation::LIMITED_DISTINCT:
-		if (!recipe.limited_distinct_program) {
+		return program;
+	}
+	case NativePhysicalImplementation::LIMITED_DISTINCT: {
+		auto program = parameters.GetProgram<NativeLimitedDistinctPlan>();
+		if (!program) {
 			throw InternalException("Missing frozen native LimitedDistinct program");
 		}
-		return recipe.limited_distinct_program;
+		return program;
+	}
 	default:
 		return std::monostate();
 	}
@@ -161,13 +171,14 @@ bool UsesSetInputPositions(LogicalOperatorType type) {
 	       type == LogicalOperatorType::LOGICAL_INTERSECT;
 }
 
-void InstallAggregateProgram(LogicalOperator &logical, const NativePhysicalCandidateRecipe &recipe,
+void InstallAggregateProgram(LogicalOperator &logical, const NativeCandidateParameters &recipe,
                              const column_binding_map_t<ColumnBinding> &replacements, SearchBudget &budget) {
-	if (recipe.aggregate_program) {
+	const auto program = std::get_if<NativeAggregateCandidateProgram>(&recipe.program);
+	if (program && program->expressions) {
 		if (logical.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 			throw InternalException("Selected aggregate metadata has a different operator layout");
 		}
-		auto expressions = recipe.aggregate_program->Copy();
+		auto expressions = program->expressions->Copy();
 		if (expressions.size() != logical.expressions.size()) {
 			throw InternalException("Selected aggregate metadata has a different expression count");
 		}
@@ -190,11 +201,11 @@ void InstallAggregateProgram(LogicalOperator &logical, const NativePhysicalCandi
 	}
 	if (recipe.implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) {
 		auto &aggregate = logical.Cast<LogicalAggregate>();
-		if (aggregate.groups.size() != recipe.group_statistics.size()) {
+		if (!program || aggregate.groups.size() != program->group_statistics.size()) {
 			throw InternalException("Selected perfect hash group statistics mismatch");
 		}
 		aggregate.group_stats.clear();
-		for (auto &stats : recipe.group_statistics) {
+		for (auto &stats : program->group_statistics) {
 			budget.RecordMandatoryWork();
 			aggregate.group_stats.push_back(make_uniq<BaseStatistics>(stats->Copy()));
 		}
@@ -251,7 +262,7 @@ private:
 		}
 	}
 
-	const NativePhysicalCandidateRecipe &CheckPlan(GroupId raw_group, const CostContext &plan) {
+	const NativeCandidateParameters &CheckPlan(GroupId raw_group, const CostContext &plan) {
 		budget.RecordMandatoryWork();
 		CheckCurrent();
 		if (plan.key.group != memo.ResolveGroup(raw_group) || plan.key.implementations != provider_version ||
@@ -272,11 +283,11 @@ private:
 				throw InternalException("Native selection statistics do not match their context");
 			}
 		}
-		auto &recipe = provider.GetRecipe(plan.implementation);
+		auto &recipe = provider.GetParameters(plan);
 		if (recipe.expression != plan.expression ||
 		    memo.ResolveGroup(memo.GetExpressionGroup(plan.expression)) != plan.key.group ||
 		    plan.enforcer != !recipe.enforced_order.keys.empty()) {
-			throw InternalException("Native selection does not match its registered recipe");
+			throw InternalException("Native selection does not match its frozen implementation parameters");
 		}
 		auto &physical = memo.GetPhysicalExpression(plan.physical_expression);
 		if (physical.origin != plan.expression || physical.implementation != recipe.physical_operator ||
@@ -316,7 +327,11 @@ private:
 		result->enforcer = plan.enforcer;
 		result->single_source = plan.properties.single_source;
 		if (plan.enforcer) {
-			for (const auto &key : recipe.enforced_keys) {
+			const auto keys = std::get_if<vector<BoundOrderByNode>>(&recipe.program);
+			if (!keys || keys->size() != recipe.enforced_order.keys.size()) {
+				throw InternalException("Selected native ORDER lost its normalized keys");
+			}
+			for (const auto &key : *keys) {
 				budget.RecordMandatoryWork();
 				result->enforced_keys.push_back(key.Copy());
 			}
@@ -506,7 +521,7 @@ private:
 	}
 
 	void BindSelectedLayout(NativeSelectedPhysicalNode &node, GroupExpressionId expression, GroupId raw_group,
-	                        const NativePhysicalCandidateRecipe &recipe, Binder &binder) {
+	                        const NativeCandidateParameters &recipe, Binder &binder) {
 		const auto &snapshot = memo.GetOperatorSnapshot(expression);
 		auto &logical = *node.local_operator;
 		const bool set_positions = UsesSetInputPositions(logical.type);

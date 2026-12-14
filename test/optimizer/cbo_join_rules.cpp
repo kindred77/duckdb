@@ -529,7 +529,11 @@ TEST_CASE("CBO native implementation jobs remain available with exploration loca
 	set<NativePhysicalImplementation> priced;
 	for (auto &cost : engine.GetOptimizationContext(result.best->context).cost_contexts) {
 		if (!cost->enforcer) {
-			priced.insert(provider.GetRecipe(cost->implementation).implementation);
+			const auto &physical = memo.GetPhysicalExpression(cost->physical_expression);
+			priced.insert(DecodeNativePhysicalOperator(physical.implementation));
+			if (!cost->IsExecutable()) {
+				CHECK_FALSE(cost->native_parameters);
+			}
 		}
 	}
 	CHECK(priced.count(NativePhysicalImplementation::HASH_JOIN) == 1);

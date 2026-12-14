@@ -6,6 +6,8 @@
 #include "duckdb/execution/native_physical_plan_builder.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
 
+#include <variant>
+
 namespace duckdb {
 class NativeLimitedDistinctPlan;
 class NativeAggregateRecipe;
@@ -16,23 +18,51 @@ struct NativePhysicalSourceCapabilities {
 	bool supports_batch_index = false;
 };
 
-struct NativePhysicalCandidateRecipe {
+struct NativeAggregateCandidateProgram {
+	vector<shared_ptr<const BaseStatistics>> group_statistics;
+	shared_ptr<const NativeAggregateRecipe> expressions;
+};
+
+using NativeCandidateProgram =
+    std::variant<std::monostate, vector<BoundOrderByNode>, NativeAggregateCandidateProgram,
+                 shared_ptr<const NativeWindowRecipe>, shared_ptr<const NativeSampleRecipe>,
+                 shared_ptr<const NativeCTEParameters>, shared_ptr<const TableScanPlan>,
+                 shared_ptr<const NativeTableInOutInputPlan>, shared_ptr<const NativeLimitedDistinctPlan>>;
+
+inline PhysicalOperatorId EncodeNativePhysicalOperator(NativePhysicalImplementation implementation,
+                                                       bool alternate = false) {
+	return PhysicalOperatorId(static_cast<idx_t>(implementation) * 2 + alternate);
+}
+
+inline NativePhysicalImplementation DecodeNativePhysicalOperator(PhysicalOperatorId implementation) {
+	return static_cast<NativePhysicalImplementation>(implementation.index / 2);
+}
+
+inline bool IsAlternateNativePhysicalOperator(PhysicalOperatorId implementation) {
+	return implementation.index % 2 != 0;
+}
+
+struct NativeCandidateParameters {
+	ImplementationId id;
 	GroupExpressionId expression;
 	NativePhysicalImplementation implementation;
-	OrderSpec enforced_order;
-	idx_t memo_version;
-	idx_t estimated_cardinality;
-	vector<BoundOrderByNode> enforced_keys;
-	vector<shared_ptr<const BaseStatistics>> group_statistics;
-	shared_ptr<const NativeWindowRecipe> window_program;
-	shared_ptr<const NativeAggregateRecipe> aggregate_program;
-	shared_ptr<const NativeSampleRecipe> sample_program;
 	PhysicalOperatorId physical_operator;
-	shared_ptr<const NativeCTEParameters> cte_parameters;
-	shared_ptr<const TableScanPlan> scan_program;
-	shared_ptr<const NativeTableInOutInputPlan> table_in_out_program;
-	shared_ptr<const NativeLimitedDistinctPlan> limited_distinct_program;
-	idx_t memo_revision = 0;
+	OrderSpec enforced_order;
+	idx_t estimated_cardinality;
+	idx_t provider_version;
+	idx_t memo_version;
+	idx_t memo_revision;
+	NativeCandidateProgram program;
+
+	const NativeAggregateCandidateProgram &AggregateProgram() const {
+		return std::get<NativeAggregateCandidateProgram>(program);
+	}
+
+	template <class Program>
+	shared_ptr<const Program> GetProgram() const {
+		const auto program_ptr = std::get_if<shared_ptr<const Program>>(&program);
+		return program_ptr ? *program_ptr : nullptr;
+	}
 };
 
 //! Query-local fixed native implementations. Registration never constructs a physical operator.
@@ -50,8 +80,10 @@ public:
 	optional<vector<column_t>> GetSingleValuePartitionColumns(const CostContext &input, const vector<idx_t> &columns,
 	                                                          SearchBudget &budget);
 
-	const NativePhysicalCandidateRecipe &GetRecipe(ImplementationId implementation) const;
-	//! Native source facts of the selected recipe graph, without constructing operators or execution state.
+	const NativeCandidateParameters &GetParameters(const SearchCandidate &candidate) const;
+	const NativeCandidateParameters &GetParameters(const FinalizedCandidate &candidate) const;
+	const NativeCandidateParameters &GetParameters(const CostContext &selected) const;
+	//! Native source facts of the selected graph, without constructing operators or execution state.
 	NativePhysicalSourceCapabilities GetSourceCapabilities(const CostContext &input, SearchBudget &budget,
 	                                                       bool initial = true) const;
 	optional<SearchCandidate> GetSeedCandidate(GroupId group, const RequiredProperties &required,

@@ -1408,7 +1408,7 @@ TEST_CASE("TopKey costs consume complete selected statistics without changing so
 	while (!pending.empty()) {
 		auto plan = pending.back();
 		pending.pop_back();
-		const auto &recipe = provider.GetRecipe(plan->implementation);
+		const auto &recipe = provider.GetParameters(*plan);
 		if (recipe.implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
 			checked++;
 			REQUIRE(plan->statistics);
@@ -1435,7 +1435,7 @@ TEST_CASE("TopKey costs consume complete selected statistics without changing so
 			CHECK(finalized->cost.inputs[0].local_rows == rows);
 			CHECK(finalized->cost.output.global_rows == rows);
 			CHECK(finalized->cost.output.local_rows == rows);
-			CHECK(provider.GetRecipe(finalized->implementation).estimated_cardinality == plan_rows);
+			CHECK(provider.GetParameters(*finalized).estimated_cardinality == plan_rows);
 			REQUIRE(finalized->cost.top_key_memory_bytes);
 			CHECK(*finalized->cost.top_key_memory_bytes == *plan->input.top_key_memory_bytes);
 			for (idx_t missing = 0; missing < 4; missing++) {
@@ -1521,8 +1521,7 @@ TEST_CASE("TopKey memory admission includes separate selected input source pipel
 		while (!pending.empty()) {
 			auto plan = pending.back();
 			pending.pop_back();
-			if (provider.GetRecipe(plan->implementation).implementation ==
-			    NativePhysicalImplementation::TOP_KEY_FILTER) {
+			if (provider.GetParameters(*plan).implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
 				REQUIRE_FALSE(peak);
 				peak = plan->cost.peak_memory_bytes;
 			}
@@ -1676,8 +1675,7 @@ void CheckTopKeyMatrix(Connection &con, Connection &oracle, const string &sql, i
 			while (!pending.empty()) {
 				auto node = pending.back();
 				pending.pop_back();
-				if (provider.GetRecipe(node->implementation).implementation ==
-				    NativePhysicalImplementation::TOP_KEY_FILTER) {
+				if (provider.GetParameters(*node).implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
 					REQUIRE_FALSE(key);
 					key = node;
 				}

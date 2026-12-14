@@ -70,6 +70,7 @@ struct CTEStatisticsInput {
 };
 
 struct CostContext;
+struct NativeCandidateParameters;
 
 struct CTEPlanInput {
 	TableIndex cte;
@@ -125,6 +126,7 @@ struct CostContext {
 	vector<shared_ptr<const CostContext>> children;
 	//! Session-local identity for bounded comparisons of shared selection graphs.
 	CostContextId id;
+	shared_ptr<const NativeCandidateParameters> native_parameters;
 	void DeriveStatistics(const Memo &memo, NativeStatisticsProvider &provider, SearchBudget &budget);
 	bool OwnsStatistics() const;
 	void RefineStatistics(const PlanStatistics &statistics, SearchBudget &budget);
@@ -161,6 +163,7 @@ struct FinalizedCandidate {
 	DerivedProperties properties;
 	CostInput cost;
 	optional<PlanStatistics> statistics;
+	shared_ptr<const NativeCandidateParameters> native_parameters;
 };
 
 struct SearchCandidate {
@@ -170,14 +173,14 @@ struct SearchCandidate {
 	PhysicalOperatorId physical_operator;
 	GroupExpressionId expression;
 	GroupExpressionId physical_expression;
-	//! The provider validates a fixed construction recipe before marking this true.
+	//! The provider validates a fixed native implementation before marking this true.
 	bool executable = false;
 	bool enforcer = false;
 	vector<GroupId> children;
 	//! Physical child slots in optimization order; empty means increasing slot order.
 	vector<idx_t> child_optimization_order;
 	CostInput cost;
-	//! Freeze the selected child-dependent recipe before validating properties or comparing costs.
+	//! Freeze child-dependent implementation parameters before validating properties or comparing costs.
 	std::function<optional<FinalizedCandidate>(const CostContext &, SearchBudget &, bool)> finalize;
 	//! Selected children occupy physical slots; children not yet selected are null.
 	std::function<ChildOptimizationRequest(idx_t, const OptimizationContextKey &,
@@ -185,6 +188,8 @@ struct SearchCandidate {
 	    child_request;
 	std::function<DerivedProperties(const RequiredProperties &, const vector<reference<const DerivedProperties>> &)>
 	    derive;
+	//! Immutable parameters provided by the native implementation provider.
+	shared_ptr<const NativeCandidateParameters> native_parameters;
 	vector<idx_t> GetChildOptimizationOrder() const;
 };
 
