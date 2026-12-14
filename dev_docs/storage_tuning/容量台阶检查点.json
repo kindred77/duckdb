@@ -381,6 +381,22 @@
       1
     ],
     "no_new_storage_design": true,
-    "core_cpp_tests_enabled": false
+    "core_cpp_tests_enabled": false,
+    "latest_integration": {
+      "remote": "e132042f0d5",
+      "head": "63ac3e632e1726e54227e6a66b0a37a99425991f",
+      "build": "sql_multitablet_cse_merge_build_01",
+      "run": "sql_multitablet_cse_merge_green_01",
+      "tests": 29,
+      "seconds": 46,
+      "skipped": 0,
+      "narrow": "sql_multitablet_cse_merge_narrow_01",
+      "narrow_records": 33,
+      "narrow_source_records": 4,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\sql_multitablet_cse_merged_20261214a",
+      "dml_and_fixture_unchanged": true,
+      "large_capacity_rerun": false,
+      "core_cpp_tests_enabled": false
+    }
   }
 }
