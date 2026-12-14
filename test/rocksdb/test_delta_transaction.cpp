@@ -6308,68 +6308,71 @@ TEST_CASE("Storage rejects oversized primary preparation before encoding or targ
 
 TEST_CASE("Storage hot Delta reads bound overwrite decoding including private overlays and NULL",
           "[rocks_transaction][rocks_hot_delta]") {
-	DuckDB db(nullptr);
-	auto &manager = BufferManager::GetBufferManager(*db.instance);
-	auto &allocator = manager.GetBufferAllocator();
-	StorageOptions options;
-	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("hot-delta"), 1, options);
-	TableId table;
-	{
-		auto transaction = domain.Begin();
-		transaction->BeginStatement();
-		table = transaction->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::VARCHAR, true}}, 1, {1}});
-		transaction->FinishStatement();
-		transaction->BeginStatement();
-		DataChunk input;
-		input.Initialize(allocator, {LogicalType::BIGINT, LogicalType::VARCHAR});
-		FlatVector::Writer<int64_t>(input.data[0], 1).WriteValue(1);
-		FlatVector::Writer<string_t>(input.data[1], 1).WriteValue(string_t(string(65536, 'a')));
-		transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH);
-		transaction->FinishStatement();
-		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
-	}
-	auto old = domain.CaptureSnapshot();
-	const auto target = old->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
-	REQUIRE(target.has_value());
-	auto update = [&](StorageTransaction &transaction, std::optional<string> value) {
-		transaction.BeginStatement();
-		DataChunk input;
-		input.Initialize(allocator, {LogicalType::VARCHAR});
+		DuckDB db(nullptr);
+		auto &manager = BufferManager::GetBufferManager(*db.instance);
+		auto &allocator = manager.GetBufferAllocator();
+		StorageOptions options;
+	    StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("hot-delta"), 1, options);
+	    TableId table;
 		{
-			auto writer = FlatVector::Writer<string_t>(input.data[0], 1);
-			if (value) {
-				writer.WriteValue(string_t(*value));
-			} else {
-				writer.WriteNull();
+			auto transaction = domain.Begin();
+			transaction->BeginStatement();
+			table =
+			    transaction->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::VARCHAR, true}}, 1, {1}});
+			transaction->FinishStatement();
+			transaction->BeginStatement();
+			DataChunk input;
+			input.Initialize(allocator, {LogicalType::BIGINT, LogicalType::VARCHAR});
+			FlatVector::Writer<int64_t>(input.data[0], 1).WriteValue(1);
+			FlatVector::Writer<string_t>(input.data[1], 1).WriteValue(string_t(string(65536, 'a')));
+			transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+			transaction->FinishStatement();
+			REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+		}
+		auto old = domain.CaptureSnapshot();
+		const auto target = old->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+		REQUIRE(target.has_value());
+		auto update = [&](StorageTransaction &transaction, std::optional<string> value) {
+			transaction.BeginStatement();
+			DataChunk input;
+			input.Initialize(allocator, {LogicalType::VARCHAR});
+			{
+				auto writer = FlatVector::Writer<string_t>(input.data[0], 1);
+				if (value) {
+					writer.WriteValue(string_t(*value));
+				} else {
+					writer.WriteNull();
+				}
 			}
+			transaction.Stage(table, 1, MutationKind::UPDATE, input, VALUE_ONLY,
+			                  std::span<const RowTarget>(&*target, 1));
+			transaction.FinishStatement();
+		};
+		for (idx_t version = 0; version < 8; ++version) {
+			auto transaction = domain.Begin();
+			update(*transaction, string(65536, char('b' + version)));
+			REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
 		}
-		transaction.Stage(table, 1, MutationKind::UPDATE, input, VALUE_ONLY, std::span<const RowTarget>(&*target, 1));
-		transaction.FinishStatement();
-	};
-	for (idx_t version = 0; version < 8; ++version) {
 		auto transaction = domain.Begin();
-		update(*transaction, string(65536, char('b' + version)));
-		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
-	}
-	auto transaction = domain.Begin();
-	auto check = [&](StorageReadBatch result, std::optional<string> value, idx_t pages = 1) {
-		REQUIRE(result.data.size() == 1);
-		if (value) {
-			REQUIRE(result.data.GetValue(0, 0).GetValue<string>() == *value);
-		} else {
-			REQUIRE(result.data.GetValue(0, 0).IsNull());
-		}
-		REQUIRE(result.metrics.delta_decoded_pages == pages);
-		REQUIRE(result.metrics.delta_scattered_values == pages);
-		REQUIRE(result.metrics.delta_decoded_bytes <= 131072 * pages);
-	};
-	check(transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY), string(65536, 'i'), 1);
-	update(*transaction, string(65536, 'z'));
-	check(transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY), string(65536, 'z'), 1);
-	update(*transaction, std::nullopt);
-	check(transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY), std::nullopt, 1);
-	check(old->Read(table, 1, 1, 0, 1, VALUE_ONLY), string(65536, 'a'), 0);
-	transaction->Rollback();
+		auto check = [&](StorageReadBatch result, std::optional<string> value, idx_t pages = 1) {
+			REQUIRE(result.data.size() == 1);
+			if (value) {
+				REQUIRE(result.data.GetValue(0, 0).GetValue<string>() == *value);
+			} else {
+				REQUIRE(result.data.GetValue(0, 0).IsNull());
+			}
+			REQUIRE(result.metrics.delta_decoded_pages == pages);
+			REQUIRE(result.metrics.delta_scattered_values == pages);
+			REQUIRE(result.metrics.delta_decoded_bytes <= 131072 * pages);
+
+		};
+	    check(transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY), string(65536, 'i'), 1);
+	    update(*transaction, string(65536, 'z'));
+	    check(transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY), string(65536, 'z'), 1);
+	    update(*transaction, std::nullopt);
+	    check(transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY), std::nullopt, 1);
+	    check(old->Read(table, 1, 1, 0, 1, VALUE_ONLY), string(65536, 'a'), 0);
+		transaction->Rollback();
 }
 
 TEST_CASE("Cumulative Delta pages preserve partial overrides and NULL values",

@@ -53,3 +53,6 @@ clean非PK文本范围59.444/Native7.283ms、低NDV分组78.723/34.886ms，仍�
 v1只有单物理页转移，35项功能虽过，真实查询仍全部复制，未验收。它促成当前多页直接解码与单次预备缓存修正。v2早期before/after报表漏了direct标题，保留为CSV_SCHEMA_DEFECT参考，不当正式三计数基线；修正后重取上述正式ABBA，并让原F driver校验列数/缺失字段，不覆盖旧raw。
 
 下一步细分dense Delta约20–28ms中的取值、原格式解码、ordinal定位与散写；不能把整个阶段归给未经测量的Roaring.select。其余供数准备、字符串、非PK/聚合与DML扫描继续按绝对用户成本排序。P0持续负载/容量及P2 PK/写入维护保持活跃，T4过滤职责待确认、T6延期不变。
+
+
+ac7efba68f4独立提交后正常合并远端b94855513d5。公共CBO头/实现和完整加载链重建通过；恢复formatter附带重排的旧hot Delta测试后再建bundle，base_page_output_merge_green_01实际26项/37秒通过（0skip、冻结一致），含新preflight/codec/owner、源/统计/归档/行目标、private与5项聚合集合/统计SQL。最终源/六模块/配置另存base_page_output_merged_modules_20261214a，生产/codec/benchmark相关源逐SHA仍与计时B一致；后加用例和CBO集成身份分开，不回填原ABBA或545记录，也不把未启用核心C++测试算通过。

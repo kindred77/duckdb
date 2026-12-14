@@ -1185,6 +1185,28 @@
       },
       "expected_failure": false,
       "sampled_peak_process_rss_mib": 98.05859375
+    },
+    "base_page_output_merge_green_01": {
+      "exit_code": 0,
+      "elapsed_seconds": 38.571880700066686,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "observation_errors": [
+        {
+          "pid": 460720,
+          "seconds": 32.51272390014492,
+          "error": "[WinError 5] 拒绝访问。"
+        }
+      ],
+      "passed": 26,
+      "evidence_sha256": {
+        "command.json": "f1d6ef960eee14fff4e5057cd05e2fd646441eda992c4f767aa1fb41e2b47e39",
+        "inputs.json": "bf2284e939a285fc19be593f7615c40a2f2db5230b05910bdd01c7c4a5ff627d",
+        "process.json": "2ea82ca203566731e3eb1cc5791a4adbf746ea557279dbb3e9143f9d4858028b",
+        "result.json": "0d0b914b1d2e008b1bd476c283a2053c3c55b9a9f3ae680b62329af9370cf18e",
+        "runner.log": "7af399110bf21f00ded0b7c09bd1f892cc4176bbadfa5a38077ed5fc6b26bc92"
+      }
     }
   },
   "unaccepted_history": {
@@ -1199,5 +1221,10 @@
   "after_archive": {
     "path": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\base_page_output_after_valid_20261214a",
     "manifest_sha256": "a5406f9311055406e3e57c7f459d81f7956f07abf2eb027bd50527ce44f884c9"
+  },
+  "merged_archive": {
+    "path": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\base_page_output_merged_modules_20261214a",
+    "manifest_sha256": "029adda39169884453f011967e09f504ab7601394ee8ef2a8ce76e44880526a5",
+    "head": "b1d9f2bfdea5f796e81e7d13ef825054c09b923c"
   }
 }
