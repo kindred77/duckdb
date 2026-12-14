@@ -1904,9 +1904,14 @@ TEST_CASE("Complete read outputs retain strings after subsequent batches and kee
 	REQUIRE_FALSE(cursor->Next());
 	const auto copied = cursor->metrics()->output_cells_copied;
 	cursor.reset();
+	DataChunk target_retained;
 	auto targets = view->OpenColumnScan(table, 1, plan, {}, true);
 	idx_t count = 0;
 	while (auto batch = targets->Next()) {
+		if (count == 0) {
+			target_retained.InitializeEmpty(batch->data.GetTypes());
+			target_retained.Reference(batch->data);
+		}
 		REQUIRE(batch->data.ColumnCount() == 1);
 		REQUIRE(batch->data.data[0].GetType() == LogicalType::VARCHAR);
 		REQUIRE(batch->targets.size() == batch->data.size());
@@ -1915,12 +1920,15 @@ TEST_CASE("Complete read outputs retain strings after subsequent batches and kee
 		}
 	}
 	REQUIRE(count == 4);
-	REQUIRE(targets->metrics()->output_cells_copied == 4);
+	REQUIRE(targets->metrics()->output_cells_copied == 0);
 	targets.reset();
 	view.reset();
 	domain.reset();
 	REQUIRE(retained.GetValue(0, 0).GetValue<string>() == first_value);
 	REQUIRE(retained.GetValue(0, 1).IsNull());
+	REQUIRE(target_retained.GetValue(0, 0).GetValue<string>() == first_value);
+	REQUIRE(target_retained.GetValue(0, 1).IsNull());
+	target_retained.Destroy();
 	REQUIRE(copied == 0);
 	retained.Destroy();
 }

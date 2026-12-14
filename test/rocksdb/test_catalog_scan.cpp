@@ -1918,6 +1918,17 @@ TEST_CASE("Native filters encode only surviving row targets and preserve rowid p
 		REQUIRE(all->RowCount() == 6000);
 		info = RocksProfile(connection);
 		REQUIRE(RocksCounter(info, "rocks_scan.native.row_targets_encoded") == 6000);
+		auto hidden =
+		    RunQuery(connection, "SELECT rowid,value FROM rocks.main.t WHERE value>=70 AND value<100 ORDER BY value");
+		REQUIRE(hidden->RowCount() == 3);
+		for (idx_t row = 0; row < hidden->RowCount(); ++row) {
+			const auto target = DecodeRowTarget(StringValue::Get(hidden->Collection().GetValue(0, row)));
+			REQUIRE(target.identity.encoded_primary_key == EncodePrimaryKey(int64_t(7 + row)));
+			REQUIRE(target.location.ordinal == 7 + row);
+			REQUIRE(hidden->Collection().GetValue(1, row).GetValue<int64_t>() == int64_t(70 + row * 10));
+		}
+		info = RocksProfile(connection);
+		REQUIRE(RocksCounter(info, "rocks_scan.total.output_cells_copied") == 0);
 		REQUIRE(DecodeRowTarget(StringValue::Get(retained->Collection().GetValue(0, 0))).location.ordinal == 7);
 	}
 }
@@ -5665,6 +5676,8 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	const bool concurrent_reads = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_CONCURRENT_READS").empty();
 	REQUIRE((!concurrent_reads || (default_threads && !cpu_windows)));
 	REQUIRE((!capacity_step || (default_threads && !cpu_windows && !concurrent_reads)));
+	const bool target_projection = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_TARGET_PROJECTION").empty();
+	REQUIRE((!target_projection || (narrow_projection && !capacity_step && !cpu_windows && !concurrent_reads)));
 	optional_ptr<test_support::BaseWorkFileSystem> observed;
 	const auto native_path = tuning ? TestCreatePath("pipeline-native.duckdb") : string();
 	DBConfig config;
@@ -6524,6 +6537,50 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 				}
 			}
 			measure_concurrent(phase, query, preloaded->Collection(), expected->Collection());
+		}
+		if (target_projection) {
+			auto expected = RunQuery(writer, "SELECT value FROM oracle WHERE id=17");
+			REQUIRE(expected->RowCount() == 1);
+			const auto target = domain->CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(17)));
+			REQUIRE(target);
+			auto output = fs.OpenFile(proof_path + ".target_projection.csv",
+			                          FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+			string header = "kind,sample,duration_us,returned_rows,candidate_rows,output_cells_copied\n";
+			fs.Write(*output, header.data(), header.size(), 0);
+			for (idx_t sample = 0; sample < 11; ++sample) {
+				const bool profile = sample == 10;
+				if (profile) {
+					Execute(writer, "SET enable_profiling='no_output'");
+				}
+				Parser parser(*writer.context);
+				parser.ParseQuery("SELECT rowid,value FROM pipeline.main.t WHERE value=rpad('17',64,'x')");
+				const auto begin = std::chrono::steady_clock::now();
+				auto result = writer.Query(std::move(parser.statements[0]));
+				result->Complete();
+				const auto duration =
+				    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - begin)
+				        .count();
+				REQUIRE_FALSE(result->HasError());
+				REQUIRE(result->RowCount() == 1);
+				REQUIRE(result->Collection().Types()[0] == LogicalType::BLOB);
+				REQUIRE(result->Collection().Types()[1].EqualsIncludingCollation(expected->Collection().Types()[0]));
+				REQUIRE(
+				    Value::NotDistinctFrom(result->Collection().GetValue(1, 0), expected->Collection().GetValue(0, 0)));
+				REQUIRE(DecodeRowTarget(StringValue::Get(result->Collection().GetValue(0, 0))) == *target);
+				if (sample < 2) {
+					continue;
+				}
+				string line;
+				if (profile) {
+					const auto info = RocksProfile(writer);
+					line = "work,0,0,1," + std::to_string(RocksCounter(info, "rocks_scan.total.candidate_rows")) + "," +
+					       std::to_string(RocksCounter(info, "rocks_scan.total.output_cells_copied")) + "\n";
+					Execute(writer, "PRAGMA disable_profiling");
+				} else {
+					line = "normal," + std::to_string(sample - 2) + "," + std::to_string(duration) + ",1,,\n";
+				}
+				fs.Write(*output, line.data(), line.size(), fs.GetFileSize(*output));
+			}
 		}
 	};
 	Execute(writer, tuning ? "PRAGMA disable_profiling" : "SET enable_profiling='no_output'");

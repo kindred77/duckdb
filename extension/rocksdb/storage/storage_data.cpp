@@ -1732,7 +1732,13 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		}
 	}
 	start_phase(&ScanReadMetrics::read_output_ns);
-	if (selected == slots && ids.size() == columns.size()) {
+	if (columns.empty()) {
+		output.data.InitializeEmpty({});
+	} else if (selected == slots) {
+		if (ids.size() != columns.size()) {
+			DataChunk hidden;
+			staging.Split(hidden, columns.size());
+		}
 		output.data.Move(staging);
 	} else {
 		types.resize(columns.size());
