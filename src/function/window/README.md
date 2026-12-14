@@ -135,6 +135,8 @@ There are three types of expression that can be registered:
 
 Native functions can register a slot layout with `WindowExpressionLayout::SetCallback`.
 This callback reads the bound expression and assigns slots through the same registry during costing and execution.
+An optional streaming description estimates the number of input values evaluated for each argument.
+It uses the bound expression and row estimate, without creating streaming state or running user expressions.
 Keep state construction and expression evaluation in the execution callbacks.
 The layout registration owns the function's extra metadata entry.
 Functions using `window_sharing_function_t` directly register their slots when the executor is created.

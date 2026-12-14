@@ -1840,16 +1840,17 @@ struct NativePhysicalCandidateProvider::State {
 				}
 			}
 		};
-		const auto price_string_scans = [&](CostInput &stage, double evaluations = 1) {
+		const auto price_string_scans = [&](CostInput &stage, optional<double> scan_rows = nullopt) {
 			if (string_scan_slots.empty()) {
 				return;
 			}
 			if (!input_columns) {
 				input_columns.emplace(GetFunctionInputColumns(expression, work, selected_input));
 			}
-			stage.extra_cpu_work = NativeCandidateAdd(
-			    stage.extra_cpu_work,
-			    StringScanWork(*input_columns, stage.inputs[0].local_rows * evaluations, string_scan_slots, work));
+			const auto rows =
+			    MinValue(scan_rows.value_or(stage.inputs[0].local_rows), std::numeric_limits<double>::max());
+			stage.extra_cpu_work =
+			    NativeCandidateAdd(stage.extra_cpu_work, StringScanWork(*input_columns, rows, string_scan_slots, work));
 			string_scan_slots.clear();
 		};
 		auto relation = [&](const vector<LogicalType> &schema) {
@@ -1970,7 +1971,23 @@ struct NativePhysicalCandidateProvider::State {
 						scalar_work -= WindowExpressionWork(*key.expression, work);
 					}
 				}
-				if (group.mode != NativeWindowMode::STREAMING) {
+				if (group.mode == NativeWindowMode::STREAMING) {
+					if (window.WindowFunction()) {
+						const auto rows = functions.inputs[0].local_rows;
+						const auto arguments = WindowExpressionLayout::DescribeStreaming(context, window, rows);
+						if (arguments) {
+							for (idx_t i = 0; i < arguments->size(); i++) {
+								const auto argument_rows = (*arguments)[i];
+								const auto nodes =
+								    WindowExpressionWork(*window.GetChildren()[i], work, collect_string_scan);
+								scalar_work -= nodes;
+								functions.extra_cpu_work =
+								    NativeCandidateAdd(functions.extra_cpu_work, double(nodes) * argument_rows);
+								price_string_scans(functions, argument_rows);
+							}
+						}
+					}
+				} else {
 					const auto frame = shared.RegisterFrame(window);
 					if (window.StartExpr()) {
 						scalar_work -= WindowExpressionWork(*window.StartExpr(), work);
@@ -1995,6 +2012,7 @@ struct NativePhysicalCandidateProvider::State {
 						if (window.Filter()) {
 							WindowExpressionWork(*window.Filter(), work, collect_string_scan);
 						}
+						price_string_scans(functions);
 					} else {
 						if (WindowAggregateExecutor::DescribeArgumentSharing(window, context, shared)) {
 							for (const auto &argument : window.GetChildren()) {
@@ -2028,7 +2046,7 @@ struct NativePhysicalCandidateProvider::State {
 				for (const auto &item : WindowSharedExpressions::GetSortedExpressions(slots)) {
 					price_expression(functions, *item, evaluations);
 				}
-				price_string_scans(functions, evaluations);
+				price_string_scans(functions, functions.inputs[0].local_rows * evaluations);
 			};
 			price_shared_slots(shared.sink_shared);
 			price_shared_slots(shared.coll_shared);

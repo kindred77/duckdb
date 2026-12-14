@@ -1,7 +1,10 @@
 #include "duckdb/common/bignum.hpp"
 #include "duckdb/common/types/decimal_helper.hpp"
 #include "duckdb/common/types/string_heap.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/window/window_executor.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include <cmath>
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/operator/interpolate.hpp"
@@ -143,6 +146,10 @@ void WindowValueLocalState::Finalizer(ExecutionContext &context, CollectionPtr c
 //===--------------------------------------------------------------------===//
 class WindowValueStreamingState : public WindowExecutorStreamingState {
 public:
+	static double EstimateFirstBatchRows(double rows) {
+		return MinValue(rows, double(STANDARD_VECTOR_SIZE));
+	}
+
 	static Value GetFirstValue(ClientContext &client, DataChunk &input, const BoundWindowExpression &wexpr) {
 		// Just execute the expression once
 		ExpressionExecutor executor(client);
@@ -354,6 +361,21 @@ void WindowLeadLagLocalState::Finalizer(ExecutionContext &context, CollectionPtr
 	}
 }
 
+static bool IsStreamingIndexLiteral(ClientContext &client, const Expression &expression) {
+	if (expression.GetReturnType() != LogicalType::BIGINT) {
+		return false;
+	}
+	if (expression.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+		return true;
+	}
+	if (!BoundCastExpression::IsCast(expression)) {
+		return false;
+	}
+	const auto &child = BoundCastExpression::Child(expression.Cast<BoundFunctionExpression>());
+	return child.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT && child.GetReturnType().IsIntegral() &&
+	       !CastFunctionSet::Get(client).CanOverrideDefaultCast(child.GetReturnType(), expression.GetReturnType());
+}
+
 //===--------------------------------------------------------------------===//
 // WindowLeadLagStreamingState
 //===--------------------------------------------------------------------===//
@@ -537,6 +559,29 @@ public:
 	                    idx_t row_idx, OperatorSinkInput &sink);
 
 	//! Streaming APIs
+	static bool DescribeStreaming(ClientContext &client, const BoundWindowExpression &wexpr, double rows,
+	                              vector<double> &argument_rows) {
+		if (wexpr.GetChildren().size() > 1 && !IsStreamingIndexLiteral(client, *wexpr.GetChildren()[1])) {
+			return false;
+		}
+		int64_t offset;
+		if (!WindowLeadLagStreamingState::ComputeOffset(client, wexpr, offset) ||
+		    offset <= -int64_t(STANDARD_VECTOR_SIZE)) {
+			return false;
+		}
+		if (offset >= 0) {
+			argument_rows[0] = rows;
+		} else if (rows <= double(STANDARD_VECTOR_SIZE)) {
+			argument_rows[0] = rows > double(-offset) ? rows : 0;
+		} else {
+			// LEAD evaluates the following input batch as well as the current output batch.
+			// Estimate the overlap at standard vector size when source batch boundaries are unknown.
+			const auto additional_batches = std::ceil(rows / double(STANDARD_VECTOR_SIZE)) - 1;
+			argument_rows[0] = rows + additional_batches * double(STANDARD_VECTOR_SIZE);
+		}
+		return true;
+	}
+
 	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, idx_t max_delta) {
 		// We can stream LEAD/LAG if the arguments are constant and the delta is less than a block behind
 		if (!wexpr.IgnoreNulls()) {
@@ -590,7 +635,8 @@ static WindowFunction GetLeadLagFunction(const char *name, const ExpressionType 
 
 	WindowFunction func(name, {}, LogicalType::ANY, type, bind, bounds, nullptr, global, local, sink, finalize,
 	                    evaluate);
-	WindowExpressionLayout::SetCallback(func, WindowLeadLagExecutor::GetSharing);
+	WindowExpressionLayout::SetCallback(func, WindowLeadLagExecutor::GetSharing,
+	                                    WindowLeadLagExecutor::DescribeStreaming);
 	auto &sig = func.GetSignature();
 
 	// Type of the default value is not actually T, as it is force-cast to the return type - not unified.
@@ -868,6 +914,15 @@ struct WindowFirstValueExecutor : public WindowValueExecutor {
 	                    idx_t row_idx, OperatorSinkInput &sink);
 
 	//! Streaming APIs
+	static bool DescribeStreaming(ClientContext &, const BoundWindowExpression &wexpr, double rows,
+	                              vector<double> &argument_rows) {
+		argument_rows[0] = WindowValueStreamingState::EstimateFirstBatchRows(rows);
+		if (wexpr.IgnoreNulls()) {
+			argument_rows[0] += rows;
+		}
+		return true;
+	}
+
 	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, idx_t max_delta) {
 		if (!ArgumentIsStreamable(wexpr)) {
 			return false;
@@ -933,7 +988,8 @@ WindowFunction FirstValueFun::GetFunction() {
 	                   WindowFirstValueExecutor::GetBounds, nullptr, WindowFirstValueExecutor::GetGlobal,
 	                   WindowFirstValueExecutor::GetLocal, WindowValueLocalState::Sinker,
 	                   WindowValueLocalState::Finalizer, WindowFirstValueExecutor::GetData);
-	WindowExpressionLayout::SetCallback(fun, WindowFirstValueExecutor::GetSharing);
+	WindowExpressionLayout::SetCallback(fun, WindowFirstValueExecutor::GetSharing,
+	                                    WindowFirstValueExecutor::DescribeStreaming);
 	fun.GetSignature().AddParameter("expr", LogicalTypeId::ANY);
 	fun.SetCanStreamCallback(WindowFirstValueExecutor::CanStream);
 	fun.SetStreamingStateCallback(WindowFirstValueExecutor::GetStreamingState);
@@ -1000,6 +1056,12 @@ struct WindowLastValueExecutor : public WindowValueExecutor {
 	                    idx_t row_idx, OperatorSinkInput &sink);
 
 	//! Streaming APIs
+	static bool DescribeStreaming(ClientContext &, const BoundWindowExpression &, double rows,
+	                              vector<double> &argument_rows) {
+		argument_rows[0] = WindowValueStreamingState::EstimateFirstBatchRows(rows) + rows;
+		return true;
+	}
+
 	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, idx_t max_delta) {
 		if (!ArgumentIsStreamable(wexpr)) {
 			return false;
@@ -1058,7 +1120,8 @@ WindowFunction LastValueFun::GetFunction() {
 	                   WindowLastValueExecutor::GetBounds, nullptr, WindowLastValueExecutor::GetGlobal,
 	                   WindowLastValueExecutor::GetLocal, WindowValueLocalState::Sinker,
 	                   WindowValueLocalState::Finalizer, WindowLastValueExecutor::GetData);
-	WindowExpressionLayout::SetCallback(fun, WindowLastValueExecutor::GetSharing);
+	WindowExpressionLayout::SetCallback(fun, WindowLastValueExecutor::GetSharing,
+	                                    WindowLastValueExecutor::DescribeStreaming);
 	fun.GetSignature().AddParameter("expr", LogicalTypeId::ANY);
 	fun.SetCanStreamCallback(WindowLastValueExecutor::CanStream);
 	fun.SetStreamingStateCallback(WindowLastValueExecutor::GetStreamingState);
@@ -1166,6 +1229,25 @@ struct WindowNthValueExecutor : public WindowValueExecutor {
 	                    idx_t row_idx, OperatorSinkInput &sink);
 
 	//! Streaming APIs
+	static bool DescribeStreaming(ClientContext &client, const BoundWindowExpression &wexpr, double rows,
+	                              vector<double> &argument_rows) {
+		if (!IsStreamingIndexLiteral(client, *wexpr.GetChildren()[1])) {
+			return false;
+		}
+		idx_t nth_index;
+		if (!WindowNthValueStreamingState::ComputeNthIndex(client, wexpr, nth_index)) {
+			return false;
+		}
+		argument_rows[0] = WindowValueStreamingState::EstimateFirstBatchRows(rows);
+		if (nth_index && wexpr.IgnoreNulls()) {
+			argument_rows[0] += rows;
+		} else if (nth_index && double(nth_index) <= rows) {
+			const auto batch_start = ((nth_index - 1) / STANDARD_VECTOR_SIZE) * STANDARD_VECTOR_SIZE;
+			argument_rows[0] += WindowValueStreamingState::EstimateFirstBatchRows(rows - double(batch_start));
+		}
+		return true;
+	}
+
 	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, idx_t max_delta) {
 		if (!ArgumentIsStreamable(wexpr)) {
 			return false;
@@ -1238,7 +1320,8 @@ WindowFunction NthValueFun::GetFunction() {
 	                   WindowNthValueExecutor::GetBounds, nullptr, WindowNthValueExecutor::GetGlobal,
 	                   WindowNthValueExecutor::GetLocal, WindowValueLocalState::Sinker,
 	                   WindowValueLocalState::Finalizer, WindowNthValueExecutor::GetData);
-	WindowExpressionLayout::SetCallback(fun, WindowNthValueExecutor::GetSharing);
+	WindowExpressionLayout::SetCallback(fun, WindowNthValueExecutor::GetSharing,
+	                                    WindowNthValueExecutor::DescribeStreaming);
 	fun.GetSignature().AddParameter("expr", LogicalTypeId::ANY).AddParameter("n", LogicalType::BIGINT);
 	fun.SetCanStreamCallback(WindowNthValueExecutor::CanStream);
 	fun.SetStreamingStateCallback(WindowNthValueExecutor::GetStreamingState);
