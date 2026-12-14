@@ -1929,8 +1929,12 @@ TEST_CASE("CBO exploration reuses immutable root dispatch while respecting local
 	CHECK(calls == 4);
 }
 
-TEST_CASE("CBO root rule dispatch resumes across stage work stops",
+TEST_CASE("CBO exploration rule dispatch resumes across stage work stops",
           "[cbo][cbo_exploration_jobs][cbo_root_rule_dispatch]") {
+	const auto scenario = GENERATE(0, 1, 2);
+	const bool all_match = scenario != 0;
+	const bool change_revision = scenario == 2;
+	CAPTURE(scenario);
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto binder = Binder::CreateBinder(*con.context);
@@ -1938,42 +1942,57 @@ TEST_CASE("CBO root rule dispatch resumes across stage work stops",
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
 	NativeRuleRegistry registry;
-	for (idx_t i = 0; i < 80; i++) {
-		auto rule = RegistryConstantRule("inapplicable_root_" + to_string(i));
-		rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER,
-		                                                  {MemoPattern::CreateGroupPattern()});
+	vector<idx_t> calls;
+	vector<idx_t> expected;
+	for (idx_t i = 0; i <= 80; i++) {
+		auto rule = RegistryConstantRule("bounded_dispatch_" + to_string(i));
+		if (all_match || i == 80) {
+			expected.push_back(i);
+			rule.legal = [&, i](const MemoBinding &, NativeRuleContext &) {
+				calls.push_back(i);
+				return false;
+			};
+		} else {
+			rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER,
+			                                                  {MemoPattern::CreateGroupPattern()});
+		}
 		registry.RegisterRule(std::move(rule));
 	}
-	idx_t calls = 0;
-	auto active = RegistryConstantRule("applicable_root");
-	active.legal = [&](const MemoBinding &, NativeRuleContext &) {
-		calls++;
-		return false;
-	};
-	registry.RegisterRule(std::move(active));
 	SearchBudget budget(*con.context, 10000);
 	NativeRuleSearch search(optimizer, memo, budget, registry);
 	auto &jobs = search.GetMemoSearch();
 	jobs.Prepare();
-	SearchScheduler scheduler(budget);
+	vector<SearchEvent> events;
+	SearchScheduler scheduler(budget, 100000, &events);
 	jobs.ScheduleExploration(scheduler, root);
 	const idx_t slice = 48;
 	auto result = SchedulerResult::BUDGET_EXHAUSTED;
 	idx_t stops = 0;
-	for (idx_t i = 0; i < 8 && result != SchedulerResult::COMPLETED; i++) {
-		SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-		const auto before = budget.GetConsumedWork();
-		result = scheduler.ExecuteTasks();
-		CHECK(budget.GetConsumedWork() - before <= slice);
-		if (result == SchedulerResult::BUDGET_EXHAUSTED) {
-			REQUIRE(scope.IsSearchStopped());
-			stops++;
+	bool inserted = false;
+	for (idx_t i = 0; i < 32 && result != SchedulerResult::COMPLETED; i++) {
+		{
+			SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			const auto before = budget.GetConsumedWork();
+			result = scheduler.ExecuteTasks();
+			CHECK(budget.GetConsumedWork() - before <= slice);
+			if (result == SchedulerResult::BUDGET_EXHAUSTED) {
+				REQUIRE(scope.IsSearchStopped());
+				stops++;
+			}
+		}
+		if (change_revision && !inserted && std::any_of(events.begin(), events.end(), [](const SearchEvent &event) {
+			    return event.key.type == SearchTaskType::TRANSFORM && event.type == SearchEventType::CREATED;
+		    })) {
+			REQUIRE(calls.empty());
+			REQUIRE(memo.InsertLogicalPlan(RuleConstant(2, 99)) != root);
+			inserted = true;
 		}
 	}
 	CHECK(stops > 0);
+	CHECK(inserted == change_revision);
 	REQUIRE(result == SchedulerResult::COMPLETED);
 	CHECK(jobs.GetState(root) == MemoState::EXPLORED);
-	CHECK(calls == 1);
+	CHECK(calls == expected);
 }
 
 TEST_CASE("CBO rooted exploration excludes unrelated Memo groups", "[cbo][cbo_exploration_jobs]") {

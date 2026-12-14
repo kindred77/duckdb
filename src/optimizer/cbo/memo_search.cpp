@@ -73,21 +73,31 @@ struct MemoSearch::State {
 	}
 
 	template <class CALLBACK>
-	bool VisitMatchingRules(GroupExpressionId expression, CALLBACK &&visit) {
+	bool VisitMatchingRules(GroupExpressionId expression, CALLBACK &&visit, optional_ptr<idx_t> next_visit = nullptr) {
 		const bool cacheable = CanReuseExploration();
 		if (cacheable && !budget.TryConsumeWork(SearchWork::CONTEXT)) {
 			return false;
 		}
 		auto key =
 		    make_pair(memo.GetOperatorSnapshot(expression).GetOperator().type, memo.GetChildGroups(expression).size());
+		const auto first_rule = next_visit ? *next_visit : 0;
 		MatchingRules uncached;
+		uncached.next_rule = first_rule;
 		auto &matching = cacheable ? matching_rules[key] : uncached;
 		auto apply = [&](RuleId rule) {
 			RecordDependencies(expression, rule);
-			return visit(rule);
+			if (!visit(rule)) {
+				return false;
+			}
+			if (next_visit) {
+				*next_visit = rule.index + 1;
+			}
+			return true;
 		};
-		for (auto rule : matching.rules) {
-			if (!budget.TryConsumeWork(SearchWork::CONTEXT) || !apply(rule)) {
+		auto first = std::lower_bound(matching.rules.begin(), matching.rules.end(), first_rule,
+		                              [](RuleId rule, idx_t index) { return rule.index < index; });
+		for (auto rule = first; rule != matching.rules.end(); ++rule) {
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT) || !apply(*rule)) {
 				return false;
 			}
 		}
@@ -106,7 +116,7 @@ struct MemoSearch::State {
 			}
 			// Keep root matching progress even if the expression's visitor stops.
 			matching.next_rule++;
-			if (applies && !apply(rule)) {
+			if (applies && rule.index >= first_rule && !apply(rule)) {
 				return false;
 			}
 		}
@@ -274,6 +284,7 @@ struct MemoSearch::State {
 					state = Phase::INITIALIZED;
 					children_scheduled = false;
 				}
+				next_rule = 0;
 				version = current_version;
 			}
 			if (state == Phase::INITIALIZED) {
@@ -307,7 +318,7 @@ struct MemoSearch::State {
 						    make_uniq<TransformationJob>(search, scheduler, expression, rule));
 						return scheduler.AddDependency(GetTaskId(), task);
 					};
-					if (!search.VisitMatchingRules(expression, schedule)) {
+					if (!search.VisitMatchingRules(expression, schedule, next_rule)) {
 						return SearchJobResult::YIELD;
 					}
 					transformations_scheduled = true;
@@ -340,6 +351,7 @@ struct MemoSearch::State {
 		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 		GroupPropertyVersion properties {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 		Phase state = Phase::INITIALIZED;
+		idx_t next_rule = 0;
 		bool children_scheduled = false;
 		bool transformations_scheduled = false;
 	};
@@ -400,7 +412,7 @@ struct MemoSearch::State {
 					next_expression = 0;
 				}
 				// A partially visited rule list must consult application history in the new revision.
-				completed_rules.clear();
+				next_rule = 0;
 			}
 			if (!expressions_scheduled) {
 				search.lifecycle.SetState(group, MemoState::EXPLORING);
@@ -445,9 +457,6 @@ struct MemoSearch::State {
 			while (next_expression < late_expressions.size()) {
 				auto expression = late_expressions[next_expression];
 				auto apply = [&](RuleId rule) {
-					if (completed_rules.count(rule.index)) {
-						return true;
-					}
 					auto complete = search.rules->CanSkipApplication(expression, rule);
 					if (!complete) {
 						return false;
@@ -459,17 +468,16 @@ struct MemoSearch::State {
 							return false;
 						}
 					}
-					completed_rules.insert(rule.index);
 					return version == search.CurrentVersion();
 				};
-				if (!search.VisitMatchingRules(expression, apply)) {
+				if (!search.VisitMatchingRules(expression, apply, next_rule)) {
 					return SearchJobResult::YIELD;
 				}
 				if (!search.CompleteExpression(expression)) {
 					return SearchJobResult::YIELD;
 				}
 				next_expression++;
-				completed_rules.clear();
+				next_rule = 0;
 			}
 			return version == search.CurrentVersion() && search.CompleteGroup(group, members)
 			           ? SearchJobResult::COMPLETED
@@ -511,7 +519,7 @@ struct MemoSearch::State {
 		vector<GroupExpressionId> members;
 		vector<GroupExpressionId> late_expressions;
 		idx_t next_expression = 0;
-		unordered_set<idx_t> completed_rules;
+		idx_t next_rule = 0;
 	};
 
 	class AllExplorationJob final : public SearchJob {
