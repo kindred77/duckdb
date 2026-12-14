@@ -17,9 +17,9 @@ namespace duckdb {
 class Binder;
 
 struct CommonSubExpression {
-	//! Root expression index followed by child indices in visitor order.
-	vector<idx_t> path;
-	idx_t references;
+	//! Root expression index followed by child indices in visitor order. The first occurrence is unconditional.
+	vector<vector<idx_t>> occurrences;
+	idx_t node_count;
 	vector<ColumnBinding> input_bindings;
 };
 

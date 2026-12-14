@@ -87,7 +87,7 @@ struct CSENode {
 struct CSEAnalysisState {
 	const std::function<void()> &checkpoint;
 	vector<idx_t> path;
-	reference_map_t<const Expression, vector<idx_t>> origins;
+	reference_map_t<const Expression, vector<vector<idx_t>>> occurrences;
 };
 
 //! The CSEReplacementState
@@ -164,12 +164,15 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state) {
 			if (!state.short_circuited) {
 				state.expression_count.emplace(expr, CSENode());
 				if (state.analysis) {
-					state.analysis->origins.emplace(expr, state.analysis->path);
+					state.analysis->occurrences[expr].push_back(state.analysis->path);
 				}
 			}
 		} else {
 			// we encountered this expression before, increment the occurrence count
 			node->second.count++;
+			if (state.analysis) {
+				state.analysis->occurrences.at(node->first.get()).push_back(state.analysis->path);
+			}
 		}
 	}
 
@@ -304,9 +307,10 @@ bool HasVisibleExpressionTree(const Expression &expr, idx_t remaining_depth, con
 }
 
 bool CollectShareableInputs(const Expression &expr, const column_binding_set_t &input_bindings,
-                            column_binding_set_t &used, vector<ColumnBinding> &ordered,
+                            column_binding_set_t &used, vector<ColumnBinding> &ordered, idx_t &node_count,
                             const std::function<void()> &checkpoint) {
 	checkpoint();
+	node_count++;
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::BOUND_COLUMN_REF: {
 		const auto &column = expr.Cast<BoundColumnRefExpression>();
@@ -337,7 +341,7 @@ bool CollectShareableInputs(const Expression &expr, const column_binding_set_t &
 	bool shareable = true;
 	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
 		if (shareable) {
-			shareable = CollectShareableInputs(child, input_bindings, used, ordered, checkpoint);
+			shareable = CollectShareableInputs(child, input_bindings, used, ordered, node_count, checkpoint);
 		}
 	});
 	return shareable;
@@ -380,13 +384,14 @@ optional<vector<CommonSubExpression>> CommonSubExpressionOptimizer::Analyze(cons
 		const auto &expr = entry.first.get();
 		column_binding_set_t used;
 		vector<ColumnBinding> ordered;
-		if (CollectShareableInputs(expr, inputs, used, ordered, checkpoint) && !expr.CanThrow()) {
-			result.push_back({std::move(analysis.origins.at(expr)), entry.second.count, std::move(ordered)});
+		idx_t node_count = 0;
+		if (CollectShareableInputs(expr, inputs, used, ordered, node_count, checkpoint) && !expr.CanThrow()) {
+			result.push_back({std::move(analysis.occurrences.at(expr)), node_count, std::move(ordered)});
 		}
 	}
 	std::sort(result.begin(), result.end(), [&](const CommonSubExpression &lhs, const CommonSubExpression &rhs) {
 		checkpoint();
-		return lhs.path < rhs.path;
+		return lhs.occurrences.front() < rhs.occurrences.front();
 	});
 	return result;
 }

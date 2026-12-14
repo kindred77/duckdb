@@ -209,12 +209,13 @@ TEST_CASE("Memo common expression analysis owns positions and respects search st
 	REQUIRE(first->size() == 1);
 	REQUIRE(second->size() == 1);
 	const auto &entry = first->at(0);
-	CHECK(entry.path == vector<idx_t> {0, 0});
-	CHECK(entry.references == 2);
+	CHECK(entry.occurrences ==
+	      (aggregate ? vector<vector<idx_t>> {{0, 0}, {1, 0}} : vector<vector<idx_t>> {{0, 0}, {1}}));
+	CHECK(entry.node_count == 2);
 	REQUIRE(handle->GetChildBindings().size() == 1);
 	CHECK(entry.input_bindings == vector<ColumnBinding> {handle->GetChildBindings()[0][0]});
-	CHECK(second->at(0).path == entry.path);
-	CHECK(second->at(0).references == entry.references);
+	CHECK(second->at(0).occurrences == entry.occurrences);
+	CHECK(second->at(0).node_count == entry.node_count);
 	CHECK(second->at(0).input_bindings == entry.input_bindings);
 	CHECK(memo.GetVersion() == revision);
 	CHECK(handle->GetOperator().ToString() == before);
