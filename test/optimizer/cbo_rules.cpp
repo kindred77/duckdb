@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/optimizer/cbo/memo_search.hpp"
+#include "duckdb/optimizer/cbo/memo_expression_handle.hpp"
 #include "duckdb/optimizer/cse_optimizer.hpp"
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
@@ -164,6 +165,59 @@ TEST_CASE("Common expression extraction preserves collation identity", "[cbo][cb
 	} else {
 		CHECK(planner.plan->children[0]->type == LogicalOperatorType::LOGICAL_GET);
 	}
+	con.Rollback();
+}
+
+TEST_CASE("Memo common expression analysis owns positions and respects search stops", "[cbo][cbo_cse_analysis]") {
+	const bool aggregate = GENERATE(false, true);
+	CAPTURE(aggregate);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cse_inputs(s VARCHAR, t VARCHAR)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(aggregate ? "SELECT count(lower(s)), max(lower(s)), count(lower(t)) FROM cse_inputs"
+	                            : "SELECT length(lower(s)), lower(s), lower(t), upper(t) COLLATE NOCASE, "
+	                              "upper(t) COLLATE NFC, random(), random(), coalesce(s, t::INTEGER::VARCHAR), "
+	                              "coalesce(s, t::INTEGER::VARCHAR || 'x'), t::INTEGER, t::INTEGER FROM cse_inputs");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto group = memo.InsertLogicalPlan(std::move(planner.plan));
+	if (aggregate) {
+		group = memo.GetChildGroups(memo.GetLogicalGroupExpressions(group).at(0)).at(0);
+	}
+	const auto expression = memo.GetLogicalGroupExpressions(group).at(0);
+	SearchBudget budget(*con.context, 10000);
+	auto handle = MemoExpressionHandle::Attach(memo, group, expression, budget);
+	REQUIRE(handle);
+	REQUIRE(handle->GetOperator().type == (aggregate ? LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY
+	                                                 : LogicalOperatorType::LOGICAL_PROJECTION));
+	CHECK_FALSE(CommonSubExpressionOptimizer::Analyze(handle->GetOperator(), handle->GetChildBindings()[0], 1, [] {}));
+	const auto revision = memo.GetVersion();
+	auto before = handle->GetOperator().ToString();
+	{
+		SearchBudget::WorkScope stop(budget, 4, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		CHECK_FALSE(handle->AnalyzeCommonSubExpressions());
+		CHECK(stop.IsSearchStopped());
+	}
+	REQUIRE_FALSE(budget.IsExhausted());
+	auto first = handle->AnalyzeCommonSubExpressions();
+	auto second = handle->AnalyzeCommonSubExpressions();
+	REQUIRE(first);
+	REQUIRE(second);
+	REQUIRE(first->size() == 1);
+	REQUIRE(second->size() == 1);
+	const auto &entry = first->at(0);
+	CHECK(entry.path == vector<idx_t> {0, 0});
+	CHECK(entry.references == 2);
+	REQUIRE(handle->GetChildBindings().size() == 1);
+	CHECK(entry.input_bindings == vector<ColumnBinding> {handle->GetChildBindings()[0][0]});
+	CHECK(second->at(0).path == entry.path);
+	CHECK(second->at(0).references == entry.references);
+	CHECK(second->at(0).input_bindings == entry.input_bindings);
+	CHECK(memo.GetVersion() == revision);
+	CHECK(handle->GetOperator().ToString() == before);
 	con.Rollback();
 }
 
