@@ -945,5 +945,925 @@
       "original_ABBA_rerun": false,
       "CBO_common_subexpressions_registered": true
     }
+  },
+  "fixed_pk_preflight": {
+    "date": "2026-12-15",
+    "status": "accepted_work_reduction_pending_remote_integration",
+    "base_head": "0ab29c470de",
+    "source_scope": "PrimaryKeyBytes fixed width + actual non-null proof; full-slot capacity math; full identity Slice omission",
+    "evidence": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\pk_preflight_final_20261215a",
+    "runs": {
+      "pk_preflight_contract_01": {
+        "exit_code": 1,
+        "csv_schema_valid": null,
+        "elapsed_seconds": 4.691622799960896,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "pk_preflight_contract_02": {
+        "exit_code": 1,
+        "csv_schema_valid": null,
+        "elapsed_seconds": 3.9006650999654084,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "pk_preflight_contract_debug_01": {
+        "exit_code": 1,
+        "csv_schema_valid": null,
+        "elapsed_seconds": 3.918092700187117,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "pk_preflight_contract_03": {
+        "exit_code": 0,
+        "csv_schema_valid": null,
+        "elapsed_seconds": 4.940686300164089,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "pk_preflight_fast_green_01": {
+        "exit_code": 0,
+        "csv_schema_valid": null,
+        "elapsed_seconds": 26.951592599973083,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "pk_preflight_before_smoke_01": {
+        "exit_code": 0,
+        "csv_schema_valid": true,
+        "elapsed_seconds": 6.199941399972886,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "pk_preflight_after_smoke_01": {
+        "exit_code": 0,
+        "csv_schema_valid": true,
+        "elapsed_seconds": 6.117188800126314,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "pk_preflight_operations_01": {
+        "exit_code": 0,
+        "elapsed_seconds": 22.044076499994844,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "pk_preflight_final_b_green_01": {
+        "exit_code": 0,
+        "csv_schema_valid": null,
+        "elapsed_seconds": 12.67639569984749,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      }
+    },
+    "profiles": {
+      "pk_preflight_before_smoke_01": {
+        "UPDATE": {
+          "rocks_scan.total.read_targets_ns": 1839200,
+          "rocks_scan.total.read_target_capacity_ns": 196900,
+          "rocks_scan.total.read_target_preflight_ns": 93800,
+          "rocks_scan.total.read_target_encode_build_ns": 1525400,
+          "rocks_scan.total.target_keys_encoded": 32768,
+          "rocks_scan.total.targets_constructed": 32768
+        },
+        "DELETE": {
+          "rocks_scan.total.read_targets_ns": 1697200,
+          "rocks_scan.total.read_target_capacity_ns": 190200,
+          "rocks_scan.total.read_target_preflight_ns": 97400,
+          "rocks_scan.total.read_target_encode_build_ns": 1399900,
+          "rocks_scan.total.target_keys_encoded": 32768,
+          "rocks_scan.total.targets_constructed": 32768
+        }
+      },
+      "pk_preflight_after_smoke_01": {
+        "UPDATE": {
+          "rocks_scan.total.read_targets_ns": 1493400,
+          "rocks_scan.total.read_target_capacity_ns": 4300,
+          "rocks_scan.total.read_target_preflight_ns": 2100,
+          "rocks_scan.total.read_target_encode_build_ns": 1473500,
+          "rocks_scan.total.target_keys_encoded": 32768,
+          "rocks_scan.total.targets_constructed": 32768
+        },
+        "DELETE": {
+          "rocks_scan.total.read_targets_ns": 1320200,
+          "rocks_scan.total.read_target_capacity_ns": 2800,
+          "rocks_scan.total.read_target_preflight_ns": 1400,
+          "rocks_scan.total.read_target_encode_build_ns": 1312500,
+          "rocks_scan.total.target_keys_encoded": 32768,
+          "rocks_scan.total.targets_constructed": 32768
+        }
+      }
+    },
+    "profile_98_non_time_work_entries_equal": true,
+    "initial_control": {
+      "runs": {
+        "pk_preflight_before_01": {
+          "values": {
+            "target_projection": {
+              "median_ms": 4.2795000000000005,
+              "samples_ms": [
+                4.33,
+                4.283,
+                4.28,
+                4.258,
+                4.279,
+                4.279,
+                4.274,
+                4.285
+              ]
+            },
+            "rocks_sql_0": {
+              "median_ms": 38.373999999999995,
+              "samples_ms": [
+                38.003,
+                38.349,
+                39.129,
+                38.399
+              ]
+            },
+            "native_sql_0": {
+              "median_ms": 9.030999999999999,
+              "samples_ms": [
+                8.869,
+                9.167,
+                9.02,
+                9.042
+              ]
+            },
+            "rocks_sql_1": {
+              "median_ms": 44.828,
+              "samples_ms": [
+                45.062,
+                44.594,
+                44.38,
+                45.737
+              ]
+            },
+            "native_sql_1": {
+              "median_ms": 18.582500000000003,
+              "samples_ms": [
+                18.431,
+                18.314,
+                18.734,
+                18.818
+              ]
+            },
+            "supply_0": {
+              "median_ms": 52.9685,
+              "samples_ms": [
+                52.522,
+                53.569,
+                53.095,
+                52.842
+              ]
+            },
+            "preloaded_compute_0": {
+              "median_ms": 12.9785,
+              "samples_ms": [
+                12.822,
+                13.22,
+                12.785,
+                13.135
+              ]
+            }
+          },
+          "peak_working_set_mib": 480.41015625,
+          "elapsed_seconds": 25.384564000181854
+        },
+        "pk_preflight_after_01": {
+          "values": {
+            "target_projection": {
+              "median_ms": 4.0809999999999995,
+              "samples_ms": [
+                4.078,
+                4.084,
+                4.085,
+                4.089,
+                4.087,
+                4.068,
+                4.065,
+                4.074
+              ]
+            },
+            "rocks_sql_0": {
+              "median_ms": 53.762,
+              "samples_ms": [
+                68.204,
+                39.32,
+                38.739,
+                71.606
+              ]
+            },
+            "native_sql_0": {
+              "median_ms": 9.125,
+              "samples_ms": [
+                15.948,
+                9.032,
+                9.055,
+                9.195
+              ]
+            },
+            "rocks_sql_1": {
+              "median_ms": 45.5015,
+              "samples_ms": [
+                45.245,
+                45.489,
+                45.514,
+                45.616
+              ]
+            },
+            "native_sql_1": {
+              "median_ms": 18.3825,
+              "samples_ms": [
+                18.358,
+                19.119,
+                18.352,
+                18.407
+              ]
+            },
+            "supply_0": {
+              "median_ms": 53.181,
+              "samples_ms": [
+                52.696,
+                53.603,
+                53.902,
+                52.759
+              ]
+            },
+            "preloaded_compute_0": {
+              "median_ms": 13.184000000000001,
+              "samples_ms": [
+                12.793,
+                13.266,
+                13.102,
+                13.373
+              ]
+            }
+          },
+          "peak_working_set_mib": 517.40234375,
+          "elapsed_seconds": 29.747639699839056
+        },
+        "pk_preflight_after_02": {
+          "values": {
+            "target_projection": {
+              "median_ms": 4.1705,
+              "samples_ms": [
+                4.285,
+                4.206,
+                4.164,
+                4.177,
+                4.19,
+                4.125,
+                4.117,
+                4.13
+              ]
+            },
+            "rocks_sql_0": {
+              "median_ms": 45.079499999999996,
+              "samples_ms": [
+                45.777,
+                45.0,
+                45.159,
+                44.902
+              ]
+            },
+            "native_sql_0": {
+              "median_ms": 10.305,
+              "samples_ms": [
+                10.854,
+                10.256,
+                10.354,
+                9.016
+              ]
+            },
+            "rocks_sql_1": {
+              "median_ms": 54.810500000000005,
+              "samples_ms": [
+                55.351,
+                54.634,
+                54.55,
+                54.987
+              ]
+            },
+            "native_sql_1": {
+              "median_ms": 21.856499999999997,
+              "samples_ms": [
+                22.554,
+                21.851,
+                21.862,
+                19.798
+              ]
+            },
+            "supply_0": {
+              "median_ms": 62.5005,
+              "samples_ms": [
+                62.817,
+                62.531,
+                62.47,
+                62.176
+              ]
+            },
+            "preloaded_compute_0": {
+              "median_ms": 14.0485,
+              "samples_ms": [
+                15.036,
+                13.34,
+                12.919,
+                14.757
+              ]
+            }
+          },
+          "peak_working_set_mib": 482.98828125,
+          "elapsed_seconds": 23.358433699933812
+        },
+        "pk_preflight_before_02": {
+          "values": {
+            "target_projection": {
+              "median_ms": 4.2295,
+              "samples_ms": [
+                4.249,
+                4.223,
+                4.24,
+                4.215,
+                4.236,
+                4.21,
+                4.201,
+                4.327
+              ]
+            },
+            "rocks_sql_0": {
+              "median_ms": 38.8695,
+              "samples_ms": [
+                39.027,
+                38.967,
+                38.772,
+                38.643
+              ]
+            },
+            "native_sql_0": {
+              "median_ms": 9.103,
+              "samples_ms": [
+                9.182,
+                9.208,
+                9.024,
+                9.005
+              ]
+            },
+            "rocks_sql_1": {
+              "median_ms": 45.1545,
+              "samples_ms": [
+                45.894,
+                45.548,
+                44.761,
+                44.581
+              ]
+            },
+            "native_sql_1": {
+              "median_ms": 19.05,
+              "samples_ms": [
+                19.736,
+                21.056,
+                18.104,
+                18.364
+              ]
+            },
+            "supply_0": {
+              "median_ms": 52.981,
+              "samples_ms": [
+                53.042,
+                52.92,
+                53.801,
+                52.634
+              ]
+            },
+            "preloaded_compute_0": {
+              "median_ms": 12.895,
+              "samples_ms": [
+                13.001,
+                13.223,
+                12.789,
+                12.708
+              ]
+            }
+          },
+          "peak_working_set_mib": 466.5703125,
+          "elapsed_seconds": 24.06598009984009
+        }
+      },
+      "five_non_time_work_rows_equal": true,
+      "target_work_equal": true,
+      "a_exact_replay": true,
+      "b_exact_replay": true,
+      "scope": "target projection selects 1 row after synopsis pruning; not full DML acceleration proof",
+      "noise": "B1 numeric Rocks outliers and B2 shared computation slowdown retained; no fixed end-to-end gain claimed",
+      "same_b_recheck": {
+        "name": "pk_preflight_recheck_01",
+        "values": {
+          "rocks_sql_0": {
+            "median_ms": 45.742999999999995,
+            "samples_ms": [
+              45.939,
+              45.547,
+              45.989,
+              45.357
+            ]
+          },
+          "native_sql_0": {
+            "median_ms": 10.45,
+            "samples_ms": [
+              10.332,
+              10.556,
+              10.344,
+              10.823
+            ]
+          },
+          "rocks_sql_1": {
+            "median_ms": 54.717,
+            "samples_ms": [
+              45.932,
+              55.188,
+              54.791,
+              54.643
+            ]
+          },
+          "native_sql_1": {
+            "median_ms": 21.7635,
+            "samples_ms": [
+              19.042,
+              21.735,
+              22.295,
+              21.792
+            ]
+          },
+          "supply_0": {
+            "median_ms": 60.5385,
+            "samples_ms": [
+              61.509,
+              59.568,
+              54.435,
+              62.167
+            ]
+          },
+          "preloaded_compute_0": {
+            "median_ms": 14.765,
+            "samples_ms": [
+              14.716,
+              14.754,
+              14.776,
+              14.787
+            ]
+          },
+          "target_projection": {
+            "median_ms": 5.657,
+            "samples_ms": [
+              5.668,
+              5.657,
+              5.645,
+              5.642,
+              5.652,
+              5.735,
+              5.737,
+              5.657
+            ]
+          }
+        },
+        "same_full_inputs_as_b1": true
+      },
+      "same_a_recheck": {
+        "name": "pk_preflight_before_recheck_01",
+        "target_ms": 4.0745000000000005,
+        "same_full_inputs_as_a1": true,
+        "five_non_time_work_rows_equal": true,
+        "status": {
+          "exit_code": 0,
+          "pipeline_schema_valid": true,
+          "elapsed_seconds": 23.854527999879792,
+          "frozen_unchanged": true
+        }
+      }
+    },
+    "paired_control": {
+      "runs": {
+        "pk_preflight_paired_a_01": {
+          "target_ms": 4.341,
+          "control_ms": 3.7315,
+          "paired_delta_ms": 0.604,
+          "pairs_us": [
+            [
+              4360,
+              3691
+            ],
+            [
+              4347,
+              3791
+            ],
+            [
+              4315,
+              3692
+            ],
+            [
+              4299,
+              3726
+            ],
+            [
+              4345,
+              3737
+            ],
+            [
+              4348,
+              3748
+            ],
+            [
+              4337,
+              3653
+            ],
+            [
+              4310,
+              3742
+            ]
+          ],
+          "other_values": {
+            "rocks_sql_0": {
+              "median_ms": 38.202,
+              "samples_ms": [
+                37.666,
+                38.098,
+                38.381,
+                38.306
+              ]
+            },
+            "native_sql_0": {
+              "median_ms": 8.8895,
+              "samples_ms": [
+                8.88,
+                8.797,
+                9.086,
+                8.899
+              ]
+            },
+            "rocks_sql_1": {
+              "median_ms": 44.8535,
+              "samples_ms": [
+                45.014,
+                44.37,
+                44.693,
+                45.907
+              ]
+            },
+            "native_sql_1": {
+              "median_ms": 18.544,
+              "samples_ms": [
+                18.581,
+                18.507,
+                18.678,
+                18.49
+              ]
+            },
+            "supply_0": {
+              "median_ms": 53.563500000000005,
+              "samples_ms": [
+                51.971,
+                53.749,
+                53.378,
+                53.93
+              ]
+            },
+            "preloaded_compute_0": {
+              "median_ms": 12.8595,
+              "samples_ms": [
+                12.762,
+                12.776,
+                13.015,
+                12.943
+              ]
+            }
+          },
+          "peak_working_set_mib": 466.1640625,
+          "elapsed_seconds": 34.713333199964836
+        },
+        "pk_preflight_paired_b_01": {
+          "target_ms": 4.286,
+          "control_ms": 3.486,
+          "paired_delta_ms": 0.8,
+          "pairs_us": [
+            [
+              4276,
+              3477
+            ],
+            [
+              4295,
+              3483
+            ],
+            [
+              4280,
+              3499
+            ],
+            [
+              4285,
+              3504
+            ],
+            [
+              4273,
+              3472
+            ],
+            [
+              4305,
+              3483
+            ],
+            [
+              4383,
+              3542
+            ],
+            [
+              4287,
+              3489
+            ]
+          ],
+          "other_values": {
+            "rocks_sql_0": {
+              "median_ms": 38.533,
+              "samples_ms": [
+                38.349,
+                38.525,
+                38.818,
+                38.541
+              ]
+            },
+            "native_sql_0": {
+              "median_ms": 8.921,
+              "samples_ms": [
+                8.85,
+                8.933,
+                15.97,
+                8.909
+              ]
+            },
+            "rocks_sql_1": {
+              "median_ms": 45.239,
+              "samples_ms": [
+                45.596,
+                46.032,
+                44.882,
+                44.788
+              ]
+            },
+            "native_sql_1": {
+              "median_ms": 20.3315,
+              "samples_ms": [
+                19.383,
+                21.28,
+                18.389,
+                35.72
+              ]
+            },
+            "supply_0": {
+              "median_ms": 52.357,
+              "samples_ms": [
+                52.369,
+                52.294,
+                52.406,
+                52.345
+              ]
+            },
+            "preloaded_compute_0": {
+              "median_ms": 13.0815,
+              "samples_ms": [
+                13.1,
+                13.121,
+                13.063,
+                12.987
+              ]
+            }
+          },
+          "peak_working_set_mib": 482.328125,
+          "elapsed_seconds": 24.89059569989331
+        },
+        "pk_preflight_paired_b_02": {
+          "target_ms": 4.786,
+          "control_ms": 4.324,
+          "paired_delta_ms": 0.51,
+          "pairs_us": [
+            [
+              4924,
+              4350
+            ],
+            [
+              4519,
+              3728
+            ],
+            [
+              4898,
+              4423
+            ],
+            [
+              4729,
+              4676
+            ],
+            [
+              4843,
+              4298
+            ],
+            [
+              5020,
+              4899
+            ],
+            [
+              4290,
+              3866
+            ],
+            [
+              4682,
+              3719
+            ]
+          ],
+          "other_values": {
+            "rocks_sql_0": {
+              "median_ms": 38.510000000000005,
+              "samples_ms": [
+                38.173,
+                40.234,
+                38.423,
+                38.597
+              ]
+            },
+            "native_sql_0": {
+              "median_ms": 8.8555,
+              "samples_ms": [
+                8.876,
+                8.835,
+                8.985,
+                8.834
+              ]
+            },
+            "rocks_sql_1": {
+              "median_ms": 44.9595,
+              "samples_ms": [
+                45.037,
+                44.882,
+                44.828,
+                45.673
+              ]
+            },
+            "native_sql_1": {
+              "median_ms": 18.419,
+              "samples_ms": [
+                18.45,
+                18.388,
+                18.296,
+                22.759
+              ]
+            },
+            "supply_0": {
+              "median_ms": 52.3135,
+              "samples_ms": [
+                52.407,
+                52.071,
+                52.22,
+                52.694
+              ]
+            },
+            "preloaded_compute_0": {
+              "median_ms": 12.8525,
+              "samples_ms": [
+                12.806,
+                12.756,
+                13.043,
+                12.899
+              ]
+            }
+          },
+          "peak_working_set_mib": 479.71484375,
+          "elapsed_seconds": 22.375991999870166
+        },
+        "pk_preflight_paired_a_02": {
+          "target_ms": 5.7595,
+          "control_ms": 4.767,
+          "paired_delta_ms": 1.0015,
+          "pairs_us": [
+            [
+              5811,
+              4775
+            ],
+            [
+              5741,
+              4776
+            ],
+            [
+              5754,
+              4757
+            ],
+            [
+              5785,
+              4777
+            ],
+            [
+              5732,
+              4713
+            ],
+            [
+              5777,
+              4845
+            ],
+            [
+              5765,
+              4759
+            ],
+            [
+              5731,
+              4736
+            ]
+          ],
+          "other_values": {
+            "rocks_sql_0": {
+              "median_ms": 46.338499999999996,
+              "samples_ms": [
+                46.868,
+                46.124,
+                46.553,
+                46.051
+              ]
+            },
+            "native_sql_0": {
+              "median_ms": 10.352,
+              "samples_ms": [
+                10.442,
+                10.431,
+                8.813,
+                10.273
+              ]
+            },
+            "rocks_sql_1": {
+              "median_ms": 54.677,
+              "samples_ms": [
+                58.347,
+                54.765,
+                54.589,
+                54.471
+              ]
+            },
+            "native_sql_1": {
+              "median_ms": 21.7225,
+              "samples_ms": [
+                24.973,
+                21.642,
+                21.482,
+                21.803
+              ]
+            },
+            "supply_0": {
+              "median_ms": 61.8555,
+              "samples_ms": [
+                61.744,
+                61.739,
+                62.34,
+                61.967
+              ]
+            },
+            "preloaded_compute_0": {
+              "median_ms": 15.031,
+              "samples_ms": [
+                15.121,
+                14.941,
+                15.428,
+                13.045
+              ]
+            }
+          },
+          "peak_working_set_mib": 467.61328125,
+          "elapsed_seconds": 24.59677639999427
+        }
+      },
+      "five_non_time_work_rows_equal": true,
+      "target_work_equal": true,
+      "a_exact_replay": true,
+      "b_exact_replay": true,
+      "protocol": "Same fixture on A/B; 8 adjacent target/no-rowid pairs with alternating order and 1 target work sample; single row after pruning, not full DML latency proof",
+      "decision": "Accept real fixed-width preflight work reduction with correctness/resources gates. A itself reproduces slow target/control state. No stable end-to-end gain or RSS reduction claimed."
+    },
+    "final_build": {
+      "exit_code": 0,
+      "elapsed_seconds": 26.184741799952462
+    },
+    "final_manifest": {
+      "extension/rocksdb/storage/storage_data.cpp": "b0a1b88912e03a190684d5c550a2333d4c66c2a93f99ad02e82a32616e48d9c2",
+      "extension/rocksdb/storage/storage_contracts.cpp": "576ee52d3feaf0a7202533c0776f323c11e36422b05a260369c162bba8da6e8b",
+      "test/rocksdb/test_scan_metrics.cpp": "952743c10f6b1c870f87445baa0e7709aba1b8084e60e42c1b697af55d7fec7b",
+      "test/rocksdb/test_lookup_columns.cpp": "fd163a5accb807873a59a8477806da29032ecfb070f646323ce4e4cf56c03ac1",
+      "build/yihudb-migration-release/duckdb.exe": "b2671c625e81a9abc4668c3cdadf7c36e0a10ba834801e3ace4830ef428e23a5",
+      "build/yihudb-migration-release/src/duckdb.dll": "dedb15103aeb8eddc6b27b15f38c34343eadeaff7fb5902d4c957680cc42d0cc",
+      "build/yihudb-migration-release/extension/test/test.duckdb_extension": "01f9981156f7ad7e7e51be45e35b3ba24e051b80a5632ea290a452b08085d8e8",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "d39d20a3b8a127cc28662fe5102cd15ecd66698d1ce7f6fd2caf9e118b07b505",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "b67c5100be666ecc9c28bcca4ad75313d4aaadc0a460d3e72131ece6e106c83e",
+      "build/yihudb-migration-release/test/extension/yihudb_program_tests.duckdb_extension": "96dbe71914c7038c4c4fe43bfa519058fb6a9bc5cb44e2cdcb5b6690d9baa92e",
+      "build/yihudb-migration-release/CMakeCache.txt": "a77ba3118228e956f8504594585486573c8d94addf23dba1bae65795a576e189",
+      "driver/run_current_baseline.py": "8683ca694ccb01cda4dad41353c1e2a8aa31435c34d6a5301bce1c9794ba8535",
+      "driver/run_storage_check.py": "f5ba4764d90022c92217f1d2a206604ff30b51c439d4f6b6dd62b551c55f49f7",
+      "driver/run_operations_baseline.py": "15b0f40babd327700badb4f789544d43533d82689fde7af23f41b2a46d52af13",
+      "test/rocksdb/test_catalog_scan.cpp": "0a5d2d74672715525eabb0a841cc53df1fd30b0e8ee5b43d9d7fbc17b2a4e478"
+    },
+    "core_cpp_tests_enabled": false,
+    "fixture_failures": "contract_01/02 omitted 216B of persistent bitmap metadata and initially used PK column instead of value column in LookupColumns. Not product RED. Temporary failure-only diagnostics archived under pk_preflight_debug_20261215a and removed. contract_03 passed before optimization.",
+    "source_model": "No format, table/tablet/RG/ordinal, PK/Delta/bitmap, transaction, sync/UNKNOWN, filtering or budgets change",
+    "integration_pending": "Bounded native partition statistics, hash aggregate merge/startup/import cost, selected child layout refs (074c68e3d65..0c542ef4581)"
   }
 }

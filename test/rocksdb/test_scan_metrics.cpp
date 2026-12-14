@@ -1021,3 +1021,117 @@ TEST_CASE("Small pending batches keep owned manifest copies proportional to the 
 	REQUIRE_THROWS(snapshot.Bases(coordinate, nullptr, BaseReadScope {2, 1, 0}));
 	REQUIRE(snapshot.Bases({table_id, 1, 999}).empty());
 }
+
+TEST_CASE("Fixed primary target budgets preserve physical prefixes and packed probe identities",
+          "[rocks_pk_preflight]") {
+	using namespace domain_detail;
+	bool sparse = false;
+	SECTION("all visible") {
+	}
+	SECTION("sparse deletes") {
+		sparse = true;
+	}
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath(sparse ? "pk-prefix-sparse" : "pk-prefix-full");
+	StorageOptions options;
+	TableId table_id;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		table_id = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT}, 16);
+		{
+			auto keys = FlatVector::Writer<int64_t>(input.data[0], 16);
+			auto values = FlatVector::Writer<int64_t>(input.data[1], 16);
+			for (idx_t row = 0; row < 16; ++row) {
+				keys.WriteValue(int64_t(row));
+				if (row == 7) {
+					values.WriteNull();
+				} else {
+					values.WriteValue(int64_t(row * 10));
+				}
+			}
+		}
+		insert->Stage(table_id, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		FlushBase(domain, table_id);
+		if (sparse) {
+			auto remove = domain.Begin();
+			vector<RowTarget> targets;
+			for (int64_t key = 0; key < 16; ++key) {
+				if (key != 0 && key != 3 && key != 7 && key != 15) {
+					targets.push_back(*remove->Lookup(table_id, 1, EncodePrimaryKey(key)));
+				}
+			}
+			remove->BeginStatement();
+			DataChunk empty;
+			remove->Stage(table_id, 1, MutationKind::DELETE, empty, {}, targets);
+			remove->FinishStatement();
+			REQUIRE(Commit(*remove).state == CommitState::COMMITTED);
+		}
+	}
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, options, NativeDeltaOptions {});
+	SnapshotCore snapshot(core);
+	const auto table = snapshot.Table(table_id);
+	const auto group = snapshot.RowGroup(table_id, 1, 1);
+	REQUIRE(group.row_count == 16);
+	const auto fixed = ReadMetadataBytesPerRow(options, table.definition, BOTH, true);
+	const auto payload = sizeof(string) + EncodedPrimaryKeySize(int64_t(0));
+	idx_t metadata_used = 0;
+	auto read = [&](idx_t count, idx_t limit, std::optional<std::span<const uint32_t>> selection = std::nullopt) {
+		StorageReadBatch output;
+		Reservation work(manager, limit);
+		try {
+			ReadData(snapshot, nullptr, table, 1, group, 0, count, BOTH, true, output, work, false, selection);
+		} catch (const StorageReadCapacityException &) {
+			throw;
+		} catch (const std::exception &error) {
+			FAIL("count=" << count << " limit=" << limit << " selected=" << bool(selection)
+			              << " error=" << error.what());
+		}
+		metadata_used = work.used;
+		return output;
+	};
+	auto check = [&](const StorageReadBatch &batch, const vector<uint32_t> &ordinals) {
+		REQUIRE(batch.data.size() == ordinals.size());
+		REQUIRE(batch.targets.size() == ordinals.size());
+		for (idx_t row = 0; row < ordinals.size(); ++row) {
+			REQUIRE(batch.data.GetValue(0, row).GetValue<int64_t>() == int64_t(ordinals[row]));
+			REQUIRE(batch.targets[row].identity.encoded_primary_key == EncodePrimaryKey(int64_t(ordinals[row])));
+			REQUIRE(batch.targets[row].location.ordinal == ordinals[row]);
+		}
+	};
+	vector<uint32_t> visible;
+	for (uint32_t row = 0; row < 16; ++row) {
+		if (!sparse || row == 0 || row == 3 || row == 7 || row == 15) {
+			visible.push_back(row);
+		}
+	}
+	check(read(16, options.max_metadata_bytes), visible);
+	const auto extra = metadata_used - 16 * fixed - visible.size() * payload;
+	const auto exact = metadata_used;
+	const auto tight = 16 * fixed + 8 * payload + extra;
+	check(read(16, exact), visible);
+	if (sparse) {
+		check(read(16, tight), visible);
+	} else {
+		idx_t prefix = 0;
+		try {
+			auto output = read(16, tight);
+			FAIL("expected a capacity prefix");
+		} catch (const StorageReadCapacityException &error) {
+			prefix = error.rows;
+		}
+		REQUIRE(prefix == tight / (fixed + payload));
+		visible.resize(prefix);
+		check(read(prefix, tight), visible);
+	}
+	const uint32_t probes[] = {15, 0, 15, 3, 7};
+	check(read(16, exact, std::span<const uint32_t>(probes)), {15, 0, 15, 3, 7});
+	REQUIRE(read(0, exact).targets.empty());
+}

@@ -307,6 +307,14 @@ idx_t PrimaryKeyBytes(const Vector &input, idx_t limit, idx_t key_limit) {
 	Require(input.size() <= limit / sizeof(string), "Primary key vector exceeds its byte budget");
 	idx_t bytes = input.size() * sizeof(string);
 	auto values = input.Values<T>();
+	if constexpr (std::is_same<T, int64_t>::value) {
+		if (input.size() && !values.CanHaveNull()) {
+			const auto size = PrimaryKeySize(int64_t(0));
+			Require(size <= key_limit, "Primary target exceeds the metadata read budget");
+			Require(size > 0 && input.size() <= (limit - bytes) / size, "Storage resource budget exceeded");
+			return bytes + input.size() * size;
+		}
+	}
 	for (auto entry : values) {
 		Require(entry.IsValid(), "Storage primary key cannot be NULL");
 		const auto size = PrimaryKeySize(entry.GetValue());
@@ -320,6 +328,20 @@ template <class T>
 void CheckTargetCapacity(const Vector &primary, const SelectionVector &active, idx_t count, idx_t bytes_per_row,
                          idx_t limit) {
 	auto values = primary.Values<T>();
+	if constexpr (std::is_same<T, int64_t>::value) {
+		if (count && primary.size() == count && !values.CanHaveNull()) {
+			// A complete selection contains every physical slot in order.
+			const auto size = PrimaryKeySize(int64_t(0));
+			Require(size <= limit && sizeof(string) <= limit - size, "Primary target exceeds the metadata read budget");
+			const auto payload = sizeof(string) + size;
+			Require(bytes_per_row <= limit - payload, "Primary target exceeds the metadata read budget");
+			const auto prefix = limit / (bytes_per_row + payload);
+			if (prefix < count) {
+				throw StorageReadCapacityException(prefix);
+			}
+			return;
+		}
+	}
 	idx_t used = 0;
 	idx_t selected = 0;
 	for (idx_t slot = 0; slot < count; ++slot) {
@@ -1783,7 +1805,9 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		ScanReadTimer target_time(scan_metrics, &ScanReadMetrics::read_targets_ns);
 		const auto pk_index = std::find(ids.begin(), ids.end(), table.definition.primary_key_column) - ids.begin();
 		auto primary = Vector::Ref(staging.data[pk_index]);
-		primary.Slice(active, selected);
+		if (selected != slots) {
+			primary.Slice(active, selected);
+		}
 		// Determine a safe physical prefix before allocating any encoded keys.
 		// The caller may retry that prefix against the same immutable snapshot.
 		{
