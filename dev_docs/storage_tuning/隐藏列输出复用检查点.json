@@ -354,5 +354,14 @@
     "skipped": 0,
     "frozen_unchanged": true,
     "artifact_manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\hidden_projection_merged_modules_20261214a\\manifest.json"
+  },
+  "slot_integration": {
+    "head": "aaad4c19357f5e684affb7ead3674bf28dd2b4b1",
+    "build": "storage_tuning_hidden_projection_slot_merge_build_20261214a",
+    "run": "hidden_projection_slot_merge_green_01",
+    "passed": 16,
+    "skipped": 0,
+    "frozen_unchanged": true,
+    "artifact_manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\hidden_projection_slot_merged_modules_20261214a\\manifest.json"
   }
 }
