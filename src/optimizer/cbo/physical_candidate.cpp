@@ -3473,6 +3473,7 @@ struct NativePhysicalCandidateProvider::State {
 		optional<bool> single_source;
 		optional_idx no_batch_child;
 		optional<NativePhysicalSourceCapabilities> cte_producer = nullopt;
+		bool materialized_cte = false;
 	};
 
 	vector<SourceRequestVariant> SourceVariants(GroupExpressionId expression,
@@ -3496,6 +3497,15 @@ struct NativePhysicalCandidateProvider::State {
 						variant.cte_producer = NativePhysicalSourceCapabilities {order, batch};
 						result.push_back(std::move(variant));
 					}
+				}
+			}
+			if (!environment.resources.require_known_memory) {
+				const auto adaptive_count = result.size();
+				for (idx_t index = 0; index < adaptive_count; index++) {
+					work.Step();
+					auto variant = result[index];
+					variant.materialized_cte = true;
+					result.push_back(std::move(variant));
 				}
 			}
 			return result;
@@ -3648,20 +3658,29 @@ struct NativePhysicalCandidateProvider::State {
 		for (auto expression : memo.GetLogicalGroupExpressions(group)) {
 			work.Step();
 			for (auto implementation : Implementations(expression, work)) {
-				idx_t optimization_request = 1;
+				idx_t optimization_requests[] = {1, 1};
 				auto candidate = Build(expression, implementation, required, environment, work);
 				if (!candidate) {
 					continue;
 				}
-				for (auto variant : SourceVariants(expression, implementation, required, environment, work)) {
+				optional<SearchCandidate> materialized_cte;
+				if (implementation == NativePhysicalImplementation::MATERIALIZED_CTE &&
+				    !environment.resources.require_known_memory) {
+					materialized_cte = Build(expression, implementation, required, environment, work, true);
+				}
+				for (const auto &variant : SourceVariants(expression, implementation, required, environment, work)) {
+					const auto &base = variant.materialized_cte ? materialized_cte : candidate;
+					if (!base) {
+						continue;
+					}
 					const bool negative_batch =
 					    required.native_source_batch_index && !*required.native_source_batch_index;
 					auto branches = negative_batch && variant.routing == SourceRequestRouting::ALL
-					                    ? candidate->children.size()
+					                    ? base->children.size()
 					                    : idx_t(1);
 					for (idx_t branch = 0; branch < branches; branch++) {
 						work.Step();
-						auto size = MaxValue<idx_t>(candidate->children.size(), 1);
+						auto size = MaxValue<idx_t>(base->children.size(), 1);
 						if (size > 100000 - descriptors) {
 							throw InvalidInputException("Native source request alternatives exceed their limit");
 						}
@@ -3672,7 +3691,7 @@ struct NativePhysicalCandidateProvider::State {
 							selection.no_batch_child =
 							    optional_idx(variant.routing == SourceRequestRouting::ALL ? branch : 0);
 						}
-						auto choice = *candidate;
+						auto choice = *base;
 						if (variant.routing == SourceRequestRouting::SAMPLE_ORDERED) {
 							auto streaming = Build(expression, implementation, required, environment, work, true);
 							if (!streaming) {
@@ -3751,7 +3770,7 @@ struct NativePhysicalCandidateProvider::State {
 							}
 							return result;
 						};
-						choice.optimization_request = optimization_request++;
+						choice.optimization_request = optimization_requests[variant.materialized_cte]++;
 						result.push_back(std::move(choice));
 					}
 				}
@@ -3959,6 +3978,8 @@ vector<SearchCandidate> NativePhysicalCandidateProvider::GetSeedCandidates(Group
 		}
 		return result;
 	}
+	const bool adaptive_cte = first_kind == NativePhysicalImplementation::MATERIALIZED_CTE &&
+	                          first->cost.cte_policy == CTEExecutionPolicy::ADAPTIVE;
 	const bool needs_alternatives =
 	    first->cost.memory_check_deferred || first_kind == NativePhysicalImplementation::LIMITED_DISTINCT ||
 	    first_kind == NativePhysicalImplementation::SAMPLE_SCAN || first_kind == NativePhysicalImplementation::SAMPLE;
@@ -3978,10 +3999,12 @@ vector<SearchCandidate> NativePhysicalCandidateProvider::GetSeedCandidates(Group
 				result.push_back(std::move(*streaming));
 			}
 		}
-		if (implementation == first_kind) {
+		const bool materialized_cte = implementation == first_kind && adaptive_cte;
+		if (implementation == first_kind && !materialized_cte) {
 			continue;
 		}
-		auto candidate = state->Build(expression, implementation, required, environment, work);
+		auto candidate = state->Build(expression, implementation, required, environment, work,
+		                              materialized_cte ? optional<bool>(true) : nullopt);
 		if (candidate && (required.order.keys.empty() ||
 		                  candidate->derive(required, {}).Satisfies(required, environment.topology))) {
 			result.push_back(std::move(*candidate));

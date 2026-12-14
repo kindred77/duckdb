@@ -136,6 +136,8 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 [外层 Pipeline 对自适应 CTE 模式的影响](gporca_alignment_a6_cte_outer_pipeline.md)已用同一固定根重放直接转发、缓冲、直接转发。三次结果一致，工作表均为零行。该对照确定了自适应分价所需的外层消费能力输入。
 
+[CTE 初始计划覆盖固定物化策略](gporca_alignment_a6_cte_seed_policy.md)已验证普通请求可在零可选预算下得到支持批次索引的固定物化计划。46 项定向检查通过，完整 CBO 为 822 通过、1 个原 Q16 预算失败、0 跳过。
+
 [分组哈希聚合的首批状态终结成本](gporca_alignment_a6_grouped_aggregate_startup.md)按原生输出向量拆分启动和总终结工作。58 项定向检查通过，完整 CBO 为 815 通过、1 个原预算失败、0 跳过。AVG 固定候选及原根搜索诊断对照一致。
 
 [普通哈希聚合的状态初始化成本](gporca_alignment_a6_hash_aggregate_initialize.md)按所选输出组估计基本初始化工作。实际执行的 grouping sets 回归覆盖四组状态，已验证启动及总 CPU 计价所用的初始化工作。多 driver、表周转、导入和分区合并仍待校验。

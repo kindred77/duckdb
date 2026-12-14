@@ -2822,8 +2822,10 @@ TEST_CASE("CBO fixed CTE modes recover after an external interrupt during a wait
 }
 #endif
 
-TEST_CASE("CBO can price and build an explicitly materialized CTE under known-memory admission",
+TEST_CASE("CBO initial plans can build a CTE with required native batch indexes",
           "[cbo][cbo_plan_selection][cbo_cte_fixed_policy]") {
+	const auto known_memory = GENERATE(false, true);
+	CAPTURE(known_memory);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cs_cte_fixed(k INTEGER); "
@@ -2838,17 +2840,19 @@ TEST_CASE("CBO can price and build an explicitly materialized CTE under known-me
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
-	SearchBudget budget(*con.context, 200000);
+	SearchBudget budget(*con.context, 0);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
+	required.native_source_batch_index = true;
 	SearchEngine engine(memo, statistics, budget, provider);
 	SearchEnvironment environment;
-	environment.resources.require_known_memory = true;
+	environment.resources.require_known_memory = known_memory;
 	environment.resources.memory_limit_bytes = 1024 * 1024;
 	const auto result = engine.Optimize(root, required, environment);
 	REQUIRE(result.best);
+	CHECK(budget.GetConsumedWork() == 0);
 	REQUIRE(result.best->input.operation == CostOperation::CTE);
 	CHECK(result.best->input.cte_policy == CTEExecutionPolicy::MATERIALIZE);
 	REQUIRE(result.best->input.cte_materialization_rows.IsValid());
@@ -2859,6 +2863,7 @@ TEST_CASE("CBO can price and build an explicitly materialized CTE under known-me
 	CHECK_FALSE(result.best->cost.memory_check_deferred);
 	CHECK(result.best->cost.GetRequiredPeakMemory() >= 3 * sizeof(int32_t));
 	auto constrained = environment;
+	constrained.resources.require_known_memory = true;
 	constrained.resources.memory_limit_bytes = 3 * sizeof(int32_t) - 1;
 	CHECK_FALSE(engine.Optimize(root, required, constrained).best);
 	auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
@@ -2903,6 +2908,11 @@ TEST_CASE("CBO considers both native CTE execution policies with an ordinary mem
 	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
+	const auto seeds = provider.GetSeedCandidates(root, required, {}, budget);
+	REQUIRE(seeds.size() == 2);
+	CHECK(seeds[0].cost.cte_policy == CTEExecutionPolicy::ADAPTIVE);
+	CHECK(seeds[1].cost.cte_policy == CTEExecutionPolicy::MATERIALIZE);
+	CHECK(seeds[0].physical_operator != seeds[1].physical_operator);
 	SearchEngine engine(memo, statistics, budget, provider, false);
 	auto result = engine.Optimize(root, required);
 	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
