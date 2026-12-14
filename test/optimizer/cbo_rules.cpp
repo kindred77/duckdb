@@ -2600,7 +2600,7 @@ TEST_CASE("CBO column lifetime reuses unchanged expanded siblings",
 	*observe = {};
 	CAPTURE(generation_copies, registration_copies);
 	CHECK(generation_copies == 0);
-	CHECK(registration_copies <= 4);
+	CHECK(registration_copies < 4);
 	// Only the left filter, cross product and root projection need to be submitted.
 	CHECK(budget.GetConsumedWork(SearchWork::INSERT) == 3);
 	const auto members = memo.GetLogicalGroupExpressions(root);
