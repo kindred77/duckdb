@@ -152,7 +152,7 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 [普通哈希聚合的状态初始化成本](gporca_alignment_a6_hash_aggregate_initialize.md)按所选输出组估计基本初始化工作。实际执行的 grouping sets 回归覆盖四组状态，已验证启动及总 CPU 计价所用的初始化工作。多 driver、表周转、导入和分区合并仍待校验。
 
-[普通哈希聚合的原生状态工作实测](gporca_alignment_a6_hash_aggregate_runtime_work.md)固定候选验证了串行、并行和强制导出的回调工作，并复现了周期键布局对基数采样的偏差。后续固定候选对照确认了常规 row group 与向量级调度影响重复状态合并。局部状态、导入和归并的生产计价仍待接入。
+[普通哈希聚合的原生状态工作实测](gporca_alignment_a6_hash_aggregate_runtime_work.md)固定候选验证了串行、并行和强制导出的回调工作，并复现了周期键布局对基数采样的偏差。固定候选分别实测了原生与导入状态行的归并键查找及重复状态回调，确认了常规 row group 与向量级调度的差异。局部状态、导入和归并的生产计价仍待接入。
 
 [所选分组键范围约束基数估计](gporca_alignment_a6_group_key_domain_cap.md)将原生键范围用于各 grouping set 的基数估计。固定聚簇输入从 4631 收紧到真实的 4096 组。提前停止的均匀输入估计及有序偏斜反例已测量，采样低估和偏斜校准继续开放。
 
