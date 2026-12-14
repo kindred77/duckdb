@@ -4180,6 +4180,8 @@ TEST_CASE("Default Rocks background maintenance measures durable foreground and 
 	const bool diagnostic = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_IO_DIAGNOSTIC").empty();
 	const bool overlap = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_BACKGROUND_OVERLAP").empty();
 	REQUIRE((!overlap || !diagnostic));
+	const bool overlap_probe = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_BACKGROUND_PROBE").empty();
+	REQUIRE((!overlap_probe || overlap));
 	DBConfig config;
 	config.SetOptionByName("allow_unsigned_extensions", true);
 	if (!overlap) {
@@ -4431,6 +4433,7 @@ TEST_CASE("Default Rocks background maintenance measures durable foreground and 
 
 	struct ReadSample {
 		int64_t begin, end, count, sum;
+		uint64_t process_cpu_ns = 0, scan_ns = 0, read_ns = 0, payload_ns = 0, auth_ns = 0;
 	};
 	struct ReadStream {
 		unique_ptr<Connection> connection;
@@ -4439,11 +4442,45 @@ TEST_CASE("Default Rocks background maintenance measures durable foreground and 
 	};
 	vector<unique_ptr<ReadStream>> readers;
 	vector<std::jthread> read_workers;
+	struct GateSample {
+		int64_t begin, end;
+		uint64_t process_cpu_ns;
+	};
+	vector<GateSample> gate_samples;
+	std::exception_ptr gate_error;
+	std::jthread gate_worker;
+	if (overlap_probe) {
+		gate_samples.reserve(10000);
+		gate_worker = std::jthread([&](std::stop_token stop) {
+			try {
+				while (!stop.stop_requested()) {
+					if (gate_samples.size() == 10000 || micros(epoch) >= 180000000) {
+						throw InvalidInputException("Background gate probe exceeded its bounded window");
+					}
+					const auto cpu = ProcessCPUTimeNs();
+					const auto begin = micros(epoch);
+					const auto recovery = domain->NeedsRecovery();
+					const auto end = micros(epoch);
+					const auto after = ProcessCPUTimeNs();
+					gate_samples.push_back({begin, end, after.first + after.second - cpu.first - cpu.second});
+					if (recovery) {
+						throw InvalidInputException("Background gate probe observed recovery required");
+					}
+					std::this_thread::sleep_for(std::chrono::milliseconds(10));
+				}
+			} catch (...) {
+				gate_error = std::current_exception();
+			}
+		});
+	}
 	if (overlap) {
 		for (idx_t stream = 0; stream < 2; ++stream) {
 			auto reader = make_uniq<ReadStream>();
 			reader->connection = make_uniq<Connection>(db);
 			reader->samples.reserve(4096);
+			if (overlap_probe) {
+				Execute(*reader->connection, "SET enable_profiling='no_output'");
+			}
 			readers.push_back(std::move(reader));
 		}
 		for (idx_t stream = 0; stream < readers.size(); ++stream) {
@@ -4456,6 +4493,7 @@ TEST_CASE("Default Rocks background maintenance measures durable foreground and 
 						if (reader.samples.size() == 4096 || micros(epoch) >= 180000000) {
 							throw InvalidInputException("Background overlap reader exceeded its bounded window");
 						}
+						const auto cpu = overlap_probe ? ProcessCPUTimeNs() : std::pair<uint64_t, uint64_t> {};
 						const auto begin = micros(epoch);
 						auto result = reader.connection->Query(sql);
 						result->Complete();
@@ -4479,7 +4517,29 @@ TEST_CASE("Default Rocks background maintenance measures durable foreground and 
 							throw InvalidInputException(
 							    "Background overlap reader observed an invalid committed snapshot");
 						}
-						reader.samples.push_back({begin, end, count, sum});
+						ReadSample sample {begin, end, count, sum};
+						if (overlap_probe) {
+							const auto after = ProcessCPUTimeNs();
+							sample.process_cpu_ns = after.first + after.second - cpu.first - cpu.second;
+							for (const auto &node : QueryProfiler::Get(*reader.connection->context).GetTreeMap()) {
+								const auto &metrics = node.second.get().GetOperatorMetrics();
+								const auto &info = metrics.GetExtraInfo();
+								if (info.find("rocks_scan.read_mode") == info.end()) {
+									continue;
+								}
+								sample.scan_ns += uint64_t(metrics.time * 1000000000);
+								const auto add = [&](const char *key, uint64_t &value) {
+									const auto entry = info.find(key);
+									if (entry != info.end()) {
+										value += std::stoull(entry->second);
+									}
+								};
+								add("rocks_scan.total.read_data_ns", sample.read_ns);
+								add("rocks_scan.total.base_payload_read_ns", sample.payload_ns);
+								add("rocks_scan.total.base_payload_auth_ns", sample.auth_ns);
+							}
+						}
+						reader.samples.push_back(sample);
 						std::this_thread::sleep_for(std::chrono::milliseconds(50));
 					}
 				} catch (...) {
@@ -4542,9 +4602,32 @@ TEST_CASE("Default Rocks background maintenance measures durable foreground and 
 		for (auto &worker : read_workers) {
 			worker.join();
 		}
+		if (overlap_probe) {
+			gate_worker.request_stop();
+			gate_worker.join();
+			auto gate = fs.OpenFile(proof_path + ".background.gate.csv",
+			                        FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+			string text = "begin_us,end_us,process_cpu_ns\n";
+			for (const auto &sample : gate_samples) {
+				text += std::to_string(sample.begin) + "," + std::to_string(sample.end) + "," +
+				        std::to_string(sample.process_cpu_ns) + "\n";
+			}
+			fs.Write(*gate, text.data(), text.size(), 0);
+			gate->Sync();
+			if (gate_error) {
+				std::rethrow_exception(gate_error);
+			}
+			REQUIRE_FALSE(gate_samples.empty());
+		}
 		auto reads = fs.OpenFile(proof_path + ".background.reads.csv",
 		                         FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
 		string text = "stream,request,begin_us,end_us,count,sum_id\n";
+		unique_ptr<FileHandle> detail;
+		string details = "stream,request,process_cpu_ns,scan_ns,read_ns,payload_ns,auth_ns\n";
+		if (overlap_probe) {
+			detail = fs.OpenFile(proof_path + ".background.read_detail.csv",
+			                     FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		}
 		for (idx_t stream = 0; stream < readers.size(); ++stream) {
 			const auto &reader = *readers[stream];
 			for (idx_t request = 0; request < reader.samples.size(); ++request) {
@@ -4552,7 +4635,17 @@ TEST_CASE("Default Rocks background maintenance measures durable foreground and 
 				text += std::to_string(stream) + "," + std::to_string(request) + "," + std::to_string(sample.begin) +
 				        "," + std::to_string(sample.end) + "," + std::to_string(sample.count) + "," +
 				        std::to_string(sample.sum) + "\n";
+				if (overlap_probe) {
+					details += std::to_string(stream) + "," + std::to_string(request) + "," +
+					           std::to_string(sample.process_cpu_ns) + "," + std::to_string(sample.scan_ns) + "," +
+					           std::to_string(sample.read_ns) + "," + std::to_string(sample.payload_ns) + "," +
+					           std::to_string(sample.auth_ns) + "\n";
+				}
 			}
+		}
+		if (detail) {
+			fs.Write(*detail, details.data(), details.size(), 0);
+			detail->Sync();
 		}
 		fs.Write(*reads, text.data(), text.size(), 0);
 		reads->Sync();
