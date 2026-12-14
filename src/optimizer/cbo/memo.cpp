@@ -161,6 +161,47 @@ vector<idx_t> Memo::GetGroupSlotMapping(GroupId from, GroupId to, const std::fun
 	return source;
 }
 
+MemoSlotMapping::MemoSlotMapping(idx_t column_count_p) : column_count(column_count_p) {
+}
+
+MemoSlotMapping::MemoSlotMapping(vector<idx_t> slots_p) : column_count(slots_p.size()), slots(std::move(slots_p)) {
+}
+
+idx_t MemoSlotMapping::GetColumnCount() const {
+	return column_count;
+}
+
+idx_t MemoSlotMapping::GetTarget(idx_t source) const {
+	D_ASSERT(source < column_count);
+	return slots.empty() ? source : slots[source];
+}
+
+optional_idx MemoSlotMapping::FindSource(idx_t target) const {
+	if (target >= column_count) {
+		return optional_idx();
+	}
+	if (slots.empty()) {
+		return optional_idx(target);
+	}
+	auto found = std::find(slots.begin(), slots.end(), target);
+	D_ASSERT(found != slots.end());
+	return optional_idx(idx_t(found - slots.begin()));
+}
+
+MemoSlotMapping Memo::GetSlotMapping(GroupId from, GroupId to, const std::function<void()> &checkpoint) const {
+	const auto root = ResolveGroup(from);
+	if (from == to) {
+		return MemoSlotMapping(groups[from.index]->types.size());
+	}
+	if (root != ResolveGroup(to)) {
+		throw InternalException("Cannot map outputs between unrelated Memo groups");
+	}
+	if (HasIdentityOutputPath(from, checkpoint) && HasIdentityOutputPath(to, checkpoint)) {
+		return MemoSlotMapping(groups[from.index]->types.size());
+	}
+	return MemoSlotMapping(GetGroupSlotMapping(from, to, checkpoint));
+}
+
 GroupExpressionId Memo::GetRepresentativeExpressionId(GroupId group) const {
 	group = ResolveGroup(group);
 	auto id = groups[group.index]->representative;
