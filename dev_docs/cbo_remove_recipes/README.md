@@ -1,6 +1,6 @@
 # CBO 直接抽取物理计划，移除 Recipes
 
-2026-12-14 · `cbo_20261204` · **R3 已通过，进入 R4**。本页是专项唯一进度入口。已核对受支持能力、独立对照和既有失败，执行顺序见[主清单](../new_optimizer/gporca_alignment.md#当前剩余事项的统一执行顺序)。
+2026-12-14 · `cbo_20261204` · **R4 已通过，进入 R5**。本页是专项唯一进度入口。已核对受支持能力、独立对照和既有失败，执行顺序见[主清单](../new_optimizer/gporca_alignment.md#当前剩余事项的统一执行顺序)。
 
 ## 评审结论建议
 
@@ -13,7 +13,7 @@ DuckDB LogicalOperator → 既有规则与 Memo → Implementation 产生物理 
                                              ↓
                       Search / Enforce / Cost → result.best
                                              ↓
-                   NativePlanSelection → NativeSelectedPlan（物理节点树）
+                   NativePlanSelection → NativeSelectedPhysicalNode（物理节点树）
                                              ├─ 按需导出逻辑视图，供检查和解释
                                              └─ NativePhysicalPlanBuilder
                                                     ↓
@@ -49,8 +49,8 @@ DuckDB LogicalOperator → 既有规则与 Memo → Implementation 产生物理 
 | R1 | 胜者物理树和选中子图校验，测试内验证 | 已通过 |
 | R2 | 物理节点主导的布局、绑定、检查与语句包装 | 已通过 |
 | R3 | 直接构造器与全算子覆盖，完成切换前对照 | 已通过 |
-| R4 | 原子切换产品入口，删除路径回放与反查表 | 进行中 |
-| R5 | 搜索参数随候选和成本上下文传递，删除候选配方表 | 待开始 |
+| R4 | 原子切换产品入口，删除路径回放与反查表 | 已通过 |
+| R5 | 搜索参数随候选和成本上下文传递，删除候选配方表 | 进行中 |
 | R6 | 核对职责、回归、性能与遗留，提交验收报告 | 待开始 |
 
 - [设计合同与源码映射](architecture.md)定义各层唯一职责、生命周期和 GPORCA 对齐点。
@@ -74,6 +74,8 @@ R3 首批基于 `911ba536c13` 通过 80 项 Linux 定向回归，零跳过。直
 R3 第二批基于 `94a2aa90b3e` 通过 121 项 Linux 定向回归，零跳过。验证了 Window、采样、TopN/TopKey 动态过滤、Table In/Out 实际行结果、CTE 生产者生命周期，以及 EXPLAIN/PREPARE 的原生构造。已接入 staged 扫描和融合 Filter 的直接构造，实测仍需启用 RocksDB 的目标构建。R3 完成原生覆盖对照后才进入 R4。
 
 R3 在 `3d7f8bebb07` 的 RocksDB-enabled Linux RelWithDebInfo 构建上收口。50 项 CBO 定向对照通过，覆盖六种集合运算、固定窗口与聚合变体、SYSTEM 扫描采样、LimitedDistinct 及 TopKey 的执行和复用。两项 RocksDB 用例在独立库中对照现有构造与直接构造，验证了实际 staged 扫描、融合 Filter、完整谓词和零列输出。修正测试库路径冲突后，两项均通过，零跳过。测试驱动、CBO bundle 与 RocksDB 扩展采用同一构建。这个检查点保留产品切换前的对照，R4 将统一入口并移除路径回放。
+
+R4 在切换前检查点 `4e672006b25` 上统一执行、语句与逻辑检查入口，删除双输出结果、路径回放、地址反查和 `selected_builder`。保留非 CBO 规划器与独立规则片段抽取。启用 RocksDB 的 Linux RelWithDebInfo 通过 255 项定向回归，零跳过，覆盖真实客户端开关和准入、EXPLAIN、PREPARE、CTE、回调、列布局，以及两项产品入口 staged 用例。源码与六个运行产物的指纹已复核。R5 继续移除仍在使用的候选参数索引，量化对照留给 R6。
 
 ## 取证范围
 

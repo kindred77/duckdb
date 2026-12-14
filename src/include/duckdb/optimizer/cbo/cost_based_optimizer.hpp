@@ -59,16 +59,13 @@ public:
 	static bool ShouldOptimize(ClientContext &context, const LogicalOperator &plan);
 	unique_ptr<PhysicalPlan> Optimize(unique_ptr<LogicalOperator> plan);
 	unique_ptr<LogicalOperator> OptimizeLogicalForInspection(unique_ptr<LogicalOperator> plan);
-	//! Exercises the physical tree before the normal optimizer entry is switched to it.
+	//! Returns the selected nodes for optimizer tests before constructing executable operators.
 	NativePhysicalSelection OptimizePhysicalSelectionForTesting(unique_ptr<LogicalOperator> plan);
-	unique_ptr<LogicalOperator> OptimizeDirectLogicalForInspection(unique_ptr<LogicalOperator> plan);
 	const CostBasedOptimizerInfo &GetInfo() const;
 
 private:
-	template <class Selection>
-	Selection SelectPlan(unique_ptr<LogicalOperator> plan);
-	NativePhysicalSelection SelectPhysicalStatement(unique_ptr<LogicalOperator> plan, idx_t depth);
-	NativeSelectedPlan SelectStatement(unique_ptr<LogicalOperator> plan, idx_t depth);
+	NativePhysicalSelection SelectPlan(unique_ptr<LogicalOperator> plan);
+	NativePhysicalSelection SelectStatement(unique_ptr<LogicalOperator> plan, idx_t depth);
 	void CheckCurrent() const;
 	void EmitSelectedWarnings(idx_t &unordered_offset_warnings);
 

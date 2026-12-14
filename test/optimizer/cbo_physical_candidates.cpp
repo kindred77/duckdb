@@ -722,8 +722,9 @@ TEST_CASE("CBO omitted native projections have no execution cost", "[cbo][cbo_pr
 		auto chosen = aliased ? engine.CreateIncumbent(root, required) : engine.Optimize(root, required).best;
 		REQUIRE(chosen);
 		REQUIRE(chosen->children.size() == 1);
-		auto artifact = NativePlanSelection::Extract(memo, root, *chosen, provider, budget, *planner.binder);
-		auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+		auto artifact =
+		    NativePlanSelection::ExtractPhysicalTree(memo, root, *chosen, provider, budget, *planner.binder);
+		auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 		idx_t projections = 0;
 		vector<reference<const PhysicalOperator>> nodes {physical->Root()};
 		while (!nodes.empty()) {
@@ -1148,8 +1149,9 @@ TEST_CASE("CBO native sort recipes enforce order without claiming rewind or remo
 	auto missing = required;
 	missing.order.keys[0].slot = required.columns.size();
 	REQUIRE_FALSE(provider.GetSeedCandidate(group, missing, {}, budget));
-	auto artifact = NativePlanSelection::Extract(memo, group, *result.best, provider, budget, *planner.binder);
-	auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+	auto artifact =
+	    NativePlanSelection::ExtractPhysicalTree(memo, group, *result.best, provider, budget, *planner.binder);
+	auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 	REQUIRE(result.best->properties.native_source_order ==
 	        PhysicalPlanGenerator::OrderPreservationRecursive(physical->Root()));
 	REQUIRE(result.best->properties.native_source_batch_index == physical->Root().AllSourcesSupportBatchIndex());
@@ -2223,8 +2225,9 @@ TEST_CASE("Native sort enforcers replace source proofs with constructed operator
 	REQUIRE_FALSE(sorted.best->properties.rewindability.rescan);
 	REQUIRE_FALSE(sorted.best->properties.rewindability.replay);
 	REQUIRE_FALSE(sorted.best->properties.rewindability.mark_restore);
-	auto artifact = NativePlanSelection::Extract(memo, group, *sorted.best, provider, budget, *planner.binder);
-	auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+	auto artifact =
+	    NativePlanSelection::ExtractPhysicalTree(memo, group, *sorted.best, provider, budget, *planner.binder);
+	auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 	REQUIRE(sorted.best->properties.native_source_order ==
 	        PhysicalPlanGenerator::OrderPreservationRecursive(physical->Root()));
 	REQUIRE(sorted.best->properties.native_source_batch_index == physical->Root().AllSourcesSupportBatchIndex());
@@ -2297,8 +2300,9 @@ TEST_CASE("CTE native source requests retain a producer implementation that sati
 		REQUIRE(result.best);
 		REQUIRE(result.best->properties.native_source_order == standalone_order);
 		REQUIRE(result.best->properties.native_source_batch_index == standalone_batch);
-		auto artifact = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
-		auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+		auto artifact =
+		    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
+		auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 		REQUIRE(PhysicalPlanGenerator::OrderPreservationRecursive(physical->Root()) == standalone_order);
 		REQUIRE(physical->Root().AllSourcesSupportBatchIndex() == standalone_batch);
 		REQUIRE(budget.GetConsumedWork() == 0);
@@ -2325,8 +2329,9 @@ TEST_CASE("CTE native source requests retain a producer implementation that sati
 		REQUIRE(result.best->properties.native_source_order == order);
 		REQUIRE(result.best->properties.native_source_batch_index == batch);
 		REQUIRE(result.best->properties.order.keys.empty());
-		auto artifact = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
-		auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+		auto artifact =
+		    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
+		auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 		REQUIRE(PhysicalPlanGenerator::OrderPreservationRecursive(physical->Root()) == order);
 		REQUIRE(physical->Root().AllSourcesSupportBatchIndex() == batch);
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
@@ -2466,9 +2471,9 @@ TEST_CASE("Partitioned aggregate eligibility follows prepared native function me
 	if (!limit) {
 		CHECK(budget.GetConsumedWork() == 0);
 	}
-	auto artifact = NativePlanSelection::Extract(memo, root, *chosen, provider, budget, *planner.binder);
+	auto artifact = NativePlanSelection::ExtractPhysicalTree(memo, root, *chosen, provider, budget, *planner.binder);
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 	owner.properties.always_require_rebind = false;
 	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
 	con.Commit();
@@ -2502,8 +2507,6 @@ TEST_CASE("Native aggregate recipes prepare ordered wrappers before eligibility 
 	const auto pushdown = GENERATE(false, true);
 	const auto limit = GENERATE(idx_t(0), idx_t(100000));
 	CAPTURE(shape, pushdown, limit);
-	const auto construct_direct = GENERATE(false, true);
-	CAPTURE(construct_direct);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=false"));
@@ -2563,13 +2566,8 @@ TEST_CASE("Native aggregate recipes prepare ordered wrappers before eligibility 
 		CHECK(budget.GetConsumedWork() == 0);
 	}
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-	if (construct_direct) {
-		auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *chosen, provider, budget, *planner.binder);
-		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(tree));
-	} else {
-		auto native = NativePlanSelection::Extract(memo, root, *chosen, provider, budget, *planner.binder);
-		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(native.logical), native.recipes);
-	}
+	auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *chosen, provider, budget, *planner.binder);
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(tree));
 	owner.properties.always_require_rebind = false;
 	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
 	con.Commit();
@@ -2742,10 +2740,10 @@ TEST_CASE("CBO fixed Window recipes preserve widest partition proofs with real s
 		}
 		CHECK(partitioned == 1);
 		CHECK(blocking == 2);
-		auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+		auto selected =
+		    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-		owner.physical_plan =
-		    NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected));
 		owner.properties.always_require_rebind = false;
 		physical_root = owner.physical_plan->Root();
 		if (!optional_work) {
@@ -2988,10 +2986,9 @@ TEST_CASE("Selected native source metadata matches physical source order and bat
 					REQUIRE(memo.GetVersion() == version);
 					REQUIRE(budget.GetConsumedWork() == before);
 					auto group = memo.GetExpressionGroup(selected->expression);
-					auto artifact =
-					    NativePlanSelection::Extract(memo, group, *selected, provider, budget, *planner.binder);
-					auto physical =
-					    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+					auto artifact = NativePlanSelection::ExtractPhysicalTree(memo, group, *selected, provider, budget,
+					                                                         *planner.binder);
+					auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 					REQUIRE(caps.source_order == PhysicalPlanGenerator::OrderPreservationRecursive(physical->Root()));
 					REQUIRE(caps.supports_batch_index == physical->Root().AllSourcesSupportBatchIndex());
 					REQUIRE(selected->properties.native_source_order);
@@ -3195,10 +3192,9 @@ TEST_CASE("Native source requests retain more expensive capable children at zero
 			impossible.preserve_source_order = true;
 			REQUIRE_FALSE(engine.Optimize(root, impossible).best);
 			for (idx_t i = 0; i < selected.size(); i++) {
-				auto artifact = NativePlanSelection::Extract(memo, i == 2 ? no_batch : root, *selected[i], provider,
-				                                             budget, *planner.binder);
-				auto physical =
-				    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+				auto artifact = NativePlanSelection::ExtractPhysicalTree(memo, i == 2 ? no_batch : root, *selected[i],
+				                                                         provider, budget, *planner.binder);
+				auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 				REQUIRE(physical->Root().AllSourcesSupportBatchIndex() == (i == 1));
 				if (i) {
 					REQUIRE(PhysicalPlanGenerator::PreserveInsertionOrder(*con.context, physical->Root()));
@@ -3303,9 +3299,9 @@ TEST_CASE("Native source order requests respect the first non-insertion child", 
 			required.preserve_source_order = entry.order != OrderPreservationType::NO_ORDER;
 			auto result = engine.Optimize(root, required);
 			REQUIRE(result.best);
-			auto artifact = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
-			auto physical =
-			    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+			auto artifact =
+			    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
+			auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 			REQUIRE(PhysicalPlanGenerator::OrderPreservationRecursive(physical->Root()) == entry.order);
 			REQUIRE(physical->Root().AllSourcesSupportBatchIndex() == entry.batch);
 			required.source_batch_index = true;
@@ -3463,10 +3459,9 @@ TEST_CASE("Native exact source requests retain single and batch alternatives wit
 			REQUIRE_FALSE(engine.Optimize(root, impossible).best);
 			vector<shared_ptr<const CostContext>> selected {cheap.best, ordered.best, non_batch.best};
 			for (idx_t i = 0; i < selected.size(); i++) {
-				auto artifact =
-				    NativePlanSelection::Extract(memo, root, *selected[i], provider, budget, *planner.binder);
-				auto physical =
-				    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+				auto artifact = NativePlanSelection::ExtractPhysicalTree(memo, root, *selected[i], provider, budget,
+				                                                         *planner.binder);
+				auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 				REQUIRE(physical->Root().AllSourcesSupportBatchIndex() == (i == 1));
 				REQUIRE((physical->Root().GetSources().size() == 1) == (i != 0));
 				REQUIRE(selected[i]->properties.native_source_batch_index);
@@ -3493,10 +3488,9 @@ TEST_CASE("Native exact source requests retain single and batch alternatives wit
 				mixed_required.native_single_source = false;
 				auto mixed_result = mixed_engine.Optimize(mixed, mixed_required);
 				REQUIRE(mixed_result.best);
-				auto artifact = NativePlanSelection::Extract(memo, mixed, *mixed_result.best, mixed_provider,
-				                                             mixed_budget, *planner.binder);
-				auto physical =
-				    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+				auto artifact = NativePlanSelection::ExtractPhysicalTree(memo, mixed, *mixed_result.best,
+				                                                         mixed_provider, mixed_budget, *planner.binder);
+				auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 				REQUIRE_FALSE(physical->Root().AllSourcesSupportBatchIndex());
 				REQUIRE(physical->Root().GetSources().size() > 1);
 				if (!limit) {
@@ -3582,10 +3576,9 @@ TEST_CASE("Native Window source requests retain the more expensive multiple-sour
 			multi.columns = provider.GetOutputColumns(multi_group, budget);
 			auto multi_result = engine.Optimize(multi_group, multi);
 			REQUIRE(multi_result.best);
-			auto multi_artifact =
-			    NativePlanSelection::Extract(memo, multi_group, *multi_result.best, provider, budget, *planner.binder);
-			auto multi_physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(multi_artifact.logical),
-			                                                      multi_artifact.recipes);
+			auto multi_artifact = NativePlanSelection::ExtractPhysicalTree(memo, multi_group, *multi_result.best,
+			                                                               provider, budget, *planner.binder);
+			auto multi_physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(multi_artifact));
 			REQUIRE(multi_physical->Root().GetSources().size() > 1);
 			RequiredProperties any;
 			any.columns = provider.GetOutputColumns(root, budget);
@@ -3600,9 +3593,9 @@ TEST_CASE("Native Window source requests retain the more expensive multiple-sour
 			REQUIRE(result.best->cost.total > cheap.best->cost.total);
 			REQUIRE(result.best->children[0]->properties.native_single_source);
 			REQUIRE_FALSE(*result.best->children[0]->properties.native_single_source);
-			auto artifact = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
-			auto physical =
-			    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+			auto artifact =
+			    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
+			auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 			REQUIRE(physical->Root().GetSources().size() == 1);
 			REQUIRE(physical->Root().AllSourcesSupportBatchIndex());
 			REQUIRE(PhysicalPlanGenerator::OrderPreservationRecursive(physical->Root()) ==
@@ -3754,14 +3747,13 @@ TEST_CASE("Native SAMPLE candidates freeze all methods and execute the actual se
 								}
 							}
 							CHECK(selected_samples == 1);
-							auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget,
-							                                             *planner.binder);
+							auto artifact = NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best,
+							                                                         provider, budget, *planner.binder);
 							if (!seeded)
 								expected.NextSeed32();
 							auto &owner =
 							    *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-							owner.physical_plan = NativePhysicalPlanBuilder::Plan(
-							    *con.context, std::move(artifact.logical), artifact.recipes);
+							owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 							REQUIRE(RandomEngine::Get(*con.context).NextRandomInteger64() ==
 							        expected.NextRandomInteger64());
 							owner.properties.always_require_rebind = false;
@@ -3947,11 +3939,10 @@ TEST_CASE("Native SAMPLE selected source modes execute fixed roots at zero and n
 					}
 				}
 				REQUIRE(samples == 1);
-				auto artifact =
-				    NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
+				auto artifact = NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget,
+				                                                         *planner.binder);
 				auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-				owner.physical_plan =
-				    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+				owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 				owner.properties.always_require_rebind = false;
 				fixed_root = owner.physical_plan->Root();
 				if (!limit) {
@@ -4008,10 +3999,9 @@ TEST_CASE("Native SAMPLE partition provenance matches its actual source boundary
 				auto selected = engine.Optimize(root, required);
 				REQUIRE(selected.best);
 				auto logical_columns = provider.GetSingleValuePartitionColumns(*selected.best, {0}, budget);
-				auto artifact =
-				    NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
-				auto physical =
-				    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+				auto artifact = NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget,
+				                                                         *planner.binder);
+				auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 				vector<unique_ptr<Expression>> keys;
 				keys.push_back(make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0));
 				vector<column_t> native_columns;
@@ -4158,12 +4148,12 @@ TEST_CASE("Native SYSTEM scan recipes preserve fixed execution and sampling poli
 									REQUIRE(sample_recipes == 1);
 									REQUIRE(RandomEngine::Get(*con.context).NextRandomInteger64() ==
 									        expected.NextRandomInteger64());
-									auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider,
-									                                             budget, *planner.binder);
+									auto artifact = NativePlanSelection::ExtractPhysicalTree(
+									    memo, root, *selected.best, provider, budget, *planner.binder);
 									auto &owner = *ClientData::Get(*con.context)
 									                   .prepared_statements.at(Identifier(prepared->GetName()));
-									owner.physical_plan = NativePhysicalPlanBuilder::Plan(
-									    *con.context, std::move(artifact.logical), artifact.recipes);
+									owner.physical_plan =
+									    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 									if (!seeded) {
 										expected.NextSeed32();
 									}
@@ -4382,10 +4372,10 @@ TEST_CASE("Native SYSTEM row sampling does not reinterpret cost selectivity as i
 				}
 			}
 			REQUIRE(samples == 1);
-			auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
+			auto artifact =
+			    NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget, *planner.binder);
 			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-			owner.physical_plan =
-			    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+			owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 			owner.properties.always_require_rebind = false;
 			fixed_root = owner.physical_plan->Root();
 			if (!limit) {
@@ -4481,11 +4471,10 @@ TEST_CASE("Native sampling scan preserves unsupported readers and already sample
 				auto chosen = engine.Optimize(root, required);
 				REQUIRE(chosen.best);
 				REQUIRE(RandomEngine::Get(*con.context).NextRandomInteger64() == expected.NextRandomInteger64());
-				auto artifact =
-				    NativePlanSelection::Extract(memo, root, *chosen.best, provider, budget, *planner.binder);
+				auto artifact = NativePlanSelection::ExtractPhysicalTree(memo, root, *chosen.best, provider, budget,
+				                                                         *planner.binder);
 				auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-				owner.physical_plan =
-				    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+				owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 				owner.properties.always_require_rebind = false;
 				fixed_root = owner.physical_plan->Root();
 				REQUIRE(RandomEngine::Get(*con.context).NextRandomInteger64() == expected.NextRandomInteger64());
@@ -4604,8 +4593,6 @@ TEST_CASE("Native table scan sampling initialization clears previous sampling co
 
 TEST_CASE("Fixed native sample roots scan mixed transaction storage and survive rollback",
           "[cbo][cbo_sample_state_lifecycle]") {
-	const auto construct_direct = GENERATE(false, true);
-	CAPTURE(construct_direct);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(
@@ -4639,16 +4626,9 @@ TEST_CASE("Fixed native sample roots scan mixed transaction storage and survive 
 				auto selected = engine.Optimize(root, required);
 				REQUIRE(selected.best);
 				auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-				if (construct_direct) {
-					auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget,
-					                                                     *planner.binder);
-					owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(tree));
-				} else {
-					auto native =
-					    NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
-					owner.physical_plan =
-					    NativePhysicalPlanBuilder::Plan(*con.context, std::move(native.logical), native.recipes);
-				}
+				auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget,
+				                                                     *planner.binder);
+				owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(tree));
 				owner.properties.always_require_rebind = false;
 				fixed_root = owner.physical_plan->Root();
 				auto &native =
@@ -4768,12 +4748,11 @@ TEST_CASE("Fixed native SAMPLE roots execute multi row group inputs with two con
 					required.columns = provider.GetOutputColumns(root, budget);
 					auto selected = engine.Optimize(root, required);
 					REQUIRE(selected.best);
-					auto artifact =
-					    NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
+					auto artifact = NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider,
+					                                                         budget, *planner.binder);
 					auto &owner =
 					    *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-					owner.physical_plan =
-					    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+					owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 					owner.properties.always_require_rebind = false;
 					fixed_root = owner.physical_plan->Root();
 					Parser native_parser(*con.context);
@@ -4883,11 +4862,10 @@ TEST_CASE("Fixed SAMPLE roots recover after execution interruption and conversio
 				required.columns = provider.GetOutputColumns(root, budget);
 				auto selected = engine.Optimize(root, required);
 				REQUIRE(selected.best);
-				auto artifact =
-				    NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
+				auto artifact = NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget,
+				                                                         *planner.binder);
 				auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-				owner.physical_plan =
-				    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+				owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 				owner.properties.always_require_rebind = false;
 				fixed_root = owner.physical_plan->Root();
 				if (!limit) {
@@ -5069,10 +5047,9 @@ TEST_CASE("Fixed SAMPLE roots release their source after mid consumption cancell
 						required.columns = provider.GetOutputColumns(root, budget);
 						auto selected = engine.Optimize(root, required);
 						REQUIRE(selected.best);
-						auto artifact =
-						    NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
-						owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical),
-						                                                      artifact.recipes);
+						auto artifact = NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider,
+						                                                         budget, *planner.binder);
+						owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 						if (!limit) {
 							REQUIRE(budget.GetConsumedWork() == 0);
 						}
@@ -5234,10 +5211,9 @@ TEST_CASE("Fixed SYSTEM scan samples cancel after observable native scan progres
 							environment.topology.workers_per_host = mode.threads;
 							auto selected = engine.Optimize(root, required, environment);
 							REQUIRE(selected.best);
-							auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget,
-							                                             *planner.binder);
-							owner.physical_plan = NativePhysicalPlanBuilder::Plan(
-							    *con.context, std::move(artifact.logical), artifact.recipes);
+							auto artifact = NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best,
+							                                                         provider, budget, *planner.binder);
+							owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 							if (!limit) {
 								REQUIRE(budget.GetConsumedWork() == 0);
 							}
@@ -5406,11 +5382,10 @@ TEST_CASE("SYSTEM row sampling can stream the same batch capable input under a s
 					}
 				}
 				REQUIRE(samples == 1);
-				auto artifact =
-				    NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
+				auto artifact = NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget,
+				                                                         *planner.binder);
 				auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-				owner.physical_plan =
-				    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+				owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 				owner.properties.always_require_rebind = false;
 				fixed_root = owner.physical_plan->Root();
 				Parser native_parser(*con.context);
@@ -5617,10 +5592,9 @@ TEST_CASE("Fixed SAMPLE execution uses real workers and preserves mandatory seri
 						required.columns = provider.GetOutputColumns(root, budget);
 						auto selected = engine.Optimize(root, required);
 						REQUIRE(selected.best);
-						auto artifact =
-						    NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
-						owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical),
-						                                                      artifact.recipes);
+						auto artifact = NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider,
+						                                                         budget, *planner.binder);
+						owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 						if (!limit) {
 							REQUIRE(budget.GetConsumedWork() == 0);
 						}
@@ -5839,10 +5813,9 @@ TEST_CASE("Fused SYSTEM sampling costs the workers used by the built in scan", "
 								}
 							}
 							REQUIRE(samples == 1);
-							auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget,
-							                                             *planner.binder);
-							owner.physical_plan = NativePhysicalPlanBuilder::Plan(
-							    *con.context, std::move(artifact.logical), artifact.recipes);
+							auto artifact = NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best,
+							                                                         provider, budget, *planner.binder);
+							owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 							if (!limit) {
 								REQUIRE(budget.GetConsumedWork() == 0);
 							}
@@ -6032,9 +6005,10 @@ TEST_CASE("Native SAMPLE recipes retain native cardinality without changing samp
 	if (!limit) {
 		CHECK(budget.GetConsumedWork() == 0);
 	}
-	auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
+	auto artifact =
+	    NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget, *planner.binder);
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 	owner.properties.always_require_rebind = false;
 	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
 	Parser native_parser(*con.context);
@@ -6424,9 +6398,9 @@ TEST_CASE("Native generic finalizers retain selected statistics across supported
 	if (!limit) {
 		CHECK(budget.GetConsumedWork() == 0);
 	}
-	auto artifact = NativePlanSelection::Extract(memo, root, *chosen, provider, budget, *planner.binder);
+	auto artifact = NativePlanSelection::ExtractPhysicalTree(memo, root, *chosen, provider, budget, *planner.binder);
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 	owner.properties.always_require_rebind = false;
 	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
 	con.Commit();
@@ -6640,9 +6614,10 @@ TEST_CASE("Native UNNEST consumes source list totals through selected statistics
 	if (!limit) {
 		CHECK(budget.GetConsumedWork() == 0);
 	}
-	auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
+	auto artifact =
+	    NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget, *planner.binder);
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 	owner.properties.always_require_rebind = false;
 	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
 	con.Commit();
@@ -6789,9 +6764,10 @@ TEST_CASE("Native Window costs and recipes consume the selected statistics pair"
 	if (!limit) {
 		CHECK(budget.GetConsumedWork() == 0);
 	}
-	auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+	auto selected =
+	    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected));
 	owner.properties.always_require_rebind = false;
 	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
 	con.Commit();
@@ -6895,9 +6871,10 @@ TEST_CASE("Native aggregate costs consume fractional selected inputs", "[cbo][cb
 	if (!limit) {
 		CHECK(budget.GetConsumedWork() == 0);
 	}
-	auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+	auto selected =
+	    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected));
 	owner.properties.always_require_rebind = false;
 	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
 	con.Commit();
@@ -7113,9 +7090,10 @@ TEST_CASE("Native set operation costs consume selected fractional inputs", "[cbo
 	if (!limit) {
 		CHECK(budget.GetConsumedWork() == 0);
 	}
-	auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+	auto selected =
+	    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected));
 	owner.properties.always_require_rebind = false;
 	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
 	con.Commit();
@@ -7230,9 +7208,10 @@ TEST_CASE("Native perfect aggregate eligibility follows selected child statistic
 	CHECK_FALSE(deferred);
 	CHECK(result.best->cost.total == exhaustive);
 	CHECK(result.best->cost.peak_memory_bytes <= environment.resources.memory_limit_bytes);
-	auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+	auto selected =
+	    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected));
 	owner.properties.always_require_rebind = false;
 	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
 	con.Commit();
@@ -7352,9 +7331,10 @@ TEST_CASE("Native set operation search matches the selected statistics cross pro
 	if (!limit) {
 		CHECK(budget.GetConsumedWork() == 0);
 	}
-	auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+	auto selected =
+	    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected));
 	owner.properties.always_require_rebind = false;
 	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
 	con.Commit();
@@ -7431,9 +7411,10 @@ TEST_CASE("Native aggregate unknown statistics retain nullable functions and str
 	auto program = recipe.aggregate_program->Copy();
 	REQUIRE(program.size() == 1);
 	CHECK(program[0]->Cast<BoundAggregateExpression>().GetChildren().size() == 1);
-	auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+	auto selected =
+	    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected));
 	owner.properties.always_require_rebind = false;
 	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
 	con.Commit();
@@ -7576,9 +7557,10 @@ TEST_CASE("Native set operations preserve unknown statistics and nullable result
 			CHECK(result.best->input.window_inputs[i].grouping.has_unknown_rows);
 		}
 	}
-	auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+	auto selected =
+	    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected));
 	owner.properties.always_require_rebind = false;
 	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
 	con.Commit();
@@ -7641,10 +7623,10 @@ TEST_CASE("Native fixed hash aggregation spills and reuses its selected plan", "
 			auto result = engine.Optimize(root, required, environment);
 			REQUIRE(result.best);
 			CHECK(budget.GetConsumedWork() == 0);
-			auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+			auto selected =
+			    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
 			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-			owner.physical_plan =
-			    NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+			owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected));
 			owner.properties.always_require_rebind = false;
 		}
 		con.Commit();
@@ -7882,7 +7864,7 @@ TEST_CASE("CBO table-in-out selected input statistics and pruning use the actual
 			REQUIRE(selected.best->cost.total == Approx(reference_cost));
 		}
 		idx_t roots = 0;
-		vector<NativeSelectedPlan> fixed_plans;
+		vector<unique_ptr<LogicalOperator>> logical_plans;
 		vector<unique_ptr<PhysicalPlan>> direct_plans;
 		for (auto &cost : engine.GetOptimizationContext(selected.best->context).cost_contexts) {
 			if (!cost->IsExecutable()) {
@@ -7908,8 +7890,8 @@ TEST_CASE("CBO table-in-out selected input statistics and pruning use the actual
 			REQUIRE(expected.total == Approx(cost->cost.total));
 			resources.require_known_memory = true;
 			REQUIRE(model.Estimate(cost->input, resources, {child.cost}).rejection == CostRejection::UNKNOWN_MEMORY);
-			auto fixed = NativePlanSelection::Extract(memo, root, *cost, provider, budget, *planner.binder);
-			REQUIRE(fixed.logical->types == vector<LogicalType> {LogicalType::INTEGER});
+			auto fixed = NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *planner.binder);
+			REQUIRE(fixed->output_types == vector<LogicalType> {LogicalType::INTEGER});
 			auto direct =
 			    NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *planner.binder);
 			CHECK(direct->implementation == NativePhysicalImplementation::TABLE_IN_OUT);
@@ -7920,23 +7902,13 @@ TEST_CASE("CBO table-in-out selected input statistics and pruning use the actual
 			auto logical =
 			    NativePlanSelection::ConsumeLogicalTree(std::move(direct), [&]() { budget.RecordMandatoryWork(); });
 			CHECK_FALSE(LogicalPlanVerifier::VerifyResolvedBindings(*logical).HasError());
-			CHECK(logical->types == fixed.logical->types);
+			CHECK(logical->types == fixed->output_types);
 			auto capabilities = provider.GetSourceCapabilities(*cost, budget);
-			auto physical_selection =
-			    NativePlanSelection::Extract(memo, root, *cost, provider, budget, *planner.binder);
-			auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(physical_selection.logical),
-			                                                physical_selection.recipes);
+			auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
 			REQUIRE(capabilities.source_order == PhysicalPlanGenerator::OrderPreservationRecursive(physical->Root()));
 			REQUIRE(capabilities.supports_batch_index == physical->Root().AllSourcesSupportBatchIndex());
-			auto direct_selected =
-			    NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *planner.binder);
-			auto direct_physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(direct_selected));
-			CHECK(direct_physical->Root().GetTypes() == physical->Root().GetTypes());
-			CHECK(PhysicalPlanGenerator::OrderPreservationRecursive(direct_physical->Root()) ==
-			      capabilities.source_order);
-			CHECK(direct_physical->Root().AllSourcesSupportBatchIndex() == capabilities.supports_batch_index);
-			direct_plans.push_back(std::move(direct_physical));
-			fixed_plans.push_back(std::move(fixed));
+			logical_plans.push_back(std::move(logical));
+			direct_plans.push_back(std::move(physical));
 		}
 		REQUIRE(roots > 0);
 		SearchEnvironment strict;
@@ -7961,7 +7933,7 @@ TEST_CASE("CBO table-in-out selected input statistics and pruning use the actual
 		REQUIRE_FALSE(prepared->HasError());
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
 		for (idx_t index = 0; index < direct_plans.size(); index++) {
-			auto expected = con.Query(make_uniq<LogicalPlanStatement>(std::move(fixed_plans[index].logical)));
+			auto expected = con.Query(make_uniq<LogicalPlanStatement>(std::move(logical_plans[index])));
 			check_rows(*expected);
 			owner.physical_plan = std::move(direct_plans[index]);
 			owner.properties.always_require_rebind = false;
@@ -8008,8 +7980,9 @@ TEST_CASE("CBO bound table-in-out sources retain native capabilities and defer c
 	REQUIRE(selected.best);
 	REQUIRE(selected.best->input.operation == CostOperation::SCAN);
 	auto capabilities = provider.GetSourceCapabilities(*selected.best, budget);
-	auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
-	auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+	auto artifact =
+	    NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget, *planner.binder);
+	auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 	REQUIRE(capabilities.source_order == PhysicalPlanGenerator::OrderPreservationRecursive(physical->Root()));
 	REQUIRE(capabilities.supports_batch_index == physical->Root().AllSourcesSupportBatchIndex());
 	SearchEnvironment strict;
@@ -8132,10 +8105,10 @@ TEST_CASE("CBO limited distinct prices selected complete input and validates its
 		REQUIRE(value < 100);
 		REQUIRE(values.insert(value).second);
 	}
-	auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
-	artifact.logical->Cast<LogicalLimit>().limit_val = BoundLimitNode::ConstantValue(100001);
-	REQUIRE_THROWS_MATCHES(NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes),
-	                       std::exception,
+	auto artifact =
+	    NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget, *planner.binder);
+	artifact->local_operator->Cast<LogicalLimit>().limit_val = BoundLimitNode::ConstantValue(100001);
+	REQUIRE_THROWS_MATCHES(NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact)), std::exception,
 	                       ExceptionMatches(ExceptionType::INTERNAL,
 	                                        Catch::Contains("Limited distinct lost its consuming LIMIT permission")));
 	con.Rollback();
@@ -8201,10 +8174,10 @@ TEST_CASE("Ungrouped DISTINCT costs include its native deduplication work and st
 				CHECK(result.best->cost.memory_is_estimate);
 			}
 			costs.push_back(result.best->input);
-			auto fixed = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+			auto fixed =
+			    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
 			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-			owner.physical_plan =
-			    NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+			owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
 			owner.properties.always_require_rebind = false;
 		}
 		con.Commit();
@@ -8304,10 +8277,10 @@ TEST_CASE("Grouped DISTINCT costs include its native deduplication work and stat
 			costs.push_back(result.best->input);
 			REQUIRE(result.best->children.size() == 1);
 			local_reads.push_back(result.best->cost.read_bytes - result.best->children[0]->cost.read_bytes);
-			auto fixed = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+			auto fixed =
+			    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
 			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-			owner.physical_plan =
-			    NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+			owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
 			owner.properties.always_require_rebind = false;
 		}
 		con.Commit();
@@ -8414,9 +8387,10 @@ TEST_CASE("Native DISTINCT replay inputs follow filtered mixed grouped and neste
 			CHECK(inputs[i].local_rows <= selected.best->input.inputs[0].local_rows);
 			CHECK(inputs[i].has_variable_width);
 		}
-		auto fixed = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
+		auto fixed =
+		    NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget, *planner.binder);
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
 		owner.properties.always_require_rebind = false;
 	}
 	con.Commit();

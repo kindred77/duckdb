@@ -3951,10 +3951,10 @@ TEST_CASE("CBO stage work limits preserve native plans and keep one query budget
 			CHECK(transformed);
 		}
 		CHECK(result.best->key.statistics == statistics.GetVersion());
-		auto selection = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+		auto selection =
+		    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-		owner.physical_plan =
-		    NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection.logical), selection.recipes);
+		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection));
 		owner.names = planner.names;
 		owner.types = planner.types;
 		owner.properties = planner.properties;

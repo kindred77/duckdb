@@ -506,7 +506,7 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 			frozen_sources.emplace(copy, context.memo.GetOperatorSnapshot(input.expression).GetOperator());
 		};
 		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
-		                                                64, 64, true, {}, false, observe_copy);
+		                                                64, 64, true, false, observe_copy);
 		if (!fragment) {
 			return;
 		}

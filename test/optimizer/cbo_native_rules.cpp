@@ -922,10 +922,10 @@ TEST_CASE("CBO registers native aggregate function and distinct stage alternativ
 			REQUIRE(selected.best->cost.total <= cost->cost.total);
 			costed_original |= cost->expression == original;
 			costed_alternative |= cost->expression != original;
-			auto fixed = NativePlanSelection::Extract(memo, root, *cost, provider, budget, *planner.binder);
+			auto fixed = NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *planner.binder);
 			PreparedStatementData data(StatementType::SELECT_STATEMENT);
-			data.types = fixed.logical->types;
-			data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+			data.types = fixed->output_types;
+			data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
 			AggregateCandidateCollector collector(data);
 			AggregateCandidateExecutor executor(*con.context);
 			for (idx_t repeat = 0; repeat < 2; repeat++) {
@@ -1932,6 +1932,14 @@ idx_t CommonAggregateCalls(const LogicalOperator &root, const string &name) {
 	}
 	return result;
 }
+
+idx_t CommonAggregateCalls(const NativeSelectedPhysicalNode &node, const string &name) {
+	auto calls = CommonAggregateCalls(*node.local_operator, name);
+	for (const auto &child : node.children) {
+		calls += CommonAggregateCalls(*child, name);
+	}
+	return calls;
+}
 } // namespace
 
 TEST_CASE("CBO native common aggregate alternatives share generated helper states without changing result slots",
@@ -2016,15 +2024,15 @@ TEST_CASE("CBO native common aggregate alternatives share generated helper state
 		REQUIRE(cost->baseline_statistics);
 		REQUIRE(std::isfinite(cost->cost.total));
 		REQUIRE(selected.best->cost.total <= cost->cost.total);
-		auto fixed = NativePlanSelection::Extract(memo, root, *cost, provider, budget, *input.binder);
-		if (CommonAggregateCalls(*fixed.logical, "avg") || CommonAggregateCalls(*fixed.logical, "count") != 1 ||
-		    CommonAggregateCalls(*fixed.logical, "sum") != 1) {
+		auto fixed = NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *input.binder);
+		if (CommonAggregateCalls(*fixed, "avg") || CommonAggregateCalls(*fixed, "count") != 1 ||
+		    CommonAggregateCalls(*fixed, "sum") != 1) {
 			continue;
 		}
 		shared_costed = true;
 		PreparedStatementData data(StatementType::SELECT_STATEMENT);
-		data.types = fixed.logical->types;
-		data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+		data.types = fixed->output_types;
+		data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
 		vector<const_reference<PhysicalOperator>> pending {data.physical_plan->Root()};
 		while (!pending.empty()) {
 			auto &node = pending.back().get();
@@ -2498,10 +2506,10 @@ TEST_CASE("CBO grouped AVG SUM profitability has actual shared candidates costs 
 		REQUIRE(cost->baseline_statistics);
 		REQUIRE(std::isfinite(cost->cost.total));
 		REQUIRE(selected.best->cost.total <= cost->cost.total);
-		auto fixed = NativePlanSelection::Extract(memo, root, *cost, provider, budget, *planner.binder);
-		auto avgs = CommonAggregateCalls(*fixed.logical, "avg");
-		auto sums = CommonAggregateCalls(*fixed.logical, "sum");
-		auto counts = CommonAggregateCalls(*fixed.logical, "count");
+		auto fixed = NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *planner.binder);
+		auto avgs = CommonAggregateCalls(*fixed, "avg");
+		auto sums = CommonAggregateCalls(*fixed, "sum");
+		auto counts = CommonAggregateCalls(*fixed, "count");
 		shared_costed |= !avgs && sums == 1 && counts == 1;
 		original_costed |= avgs == 1 && sums == 1;
 		if (report.is_open()) {
@@ -2532,8 +2540,8 @@ TEST_CASE("CBO grouped AVG SUM profitability has actual shared candidates costs 
 			report << "]}";
 		}
 		PreparedStatementData data(StatementType::SELECT_STATEMENT);
-		data.types = fixed.logical->types;
-		data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+		data.types = fixed->output_types;
+		data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
 		AggregateCandidateCollector collector(data);
 		AggregateCandidateExecutor executor(*con.context);
 		for (idx_t repeat = 0; repeat < 2; repeat++) {
@@ -2662,14 +2670,14 @@ TEST_CASE("CBO nonnull COUNT statistics normalization enables native common stat
 		REQUIRE(cost->baseline_statistics);
 		REQUIRE(std::isfinite(cost->cost.total));
 		REQUIRE(selected.best->cost.total <= cost->cost.total);
-		auto fixed = NativePlanSelection::Extract(memo, root, *cost, provider, budget, *planner.binder);
-		if (CommonAggregateCalls(*fixed.logical, "count_star") != 1 || CommonAggregateCalls(*fixed.logical, "count")) {
+		auto fixed = NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *planner.binder);
+		if (CommonAggregateCalls(*fixed, "count_star") != 1 || CommonAggregateCalls(*fixed, "count")) {
 			continue;
 		}
 		shared_costed = true;
 		PreparedStatementData data(StatementType::SELECT_STATEMENT);
-		data.types = fixed.logical->types;
-		data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+		data.types = fixed->output_types;
+		data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
 		vector<const_reference<PhysicalOperator>> pending {data.physical_plan->Root()};
 		bool native_state = false;
 		while (!pending.empty()) {
@@ -2835,10 +2843,10 @@ TEST_CASE("CBO COUNT statistics alternatives preserve nullable distinct filtered
 			if (!cost->IsExecutable()) {
 				continue;
 			}
-			auto fixed = NativePlanSelection::Extract(memo, root, *cost, provider, budget, *planner.binder);
-			shared |= CommonAggregateCalls(*fixed.logical, "count_star") == 1 &&
-			          !CommonAggregateCalls(*fixed.logical, "count");
-			candidates.push_back(std::move(fixed.logical));
+			auto fixed = NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *planner.binder);
+			shared |= CommonAggregateCalls(*fixed, "count_star") == 1 && !CommonAggregateCalls(*fixed, "count");
+			candidates.push_back(
+			    NativePlanSelection::ConsumeLogicalTree(std::move(fixed), [&]() { budget.RecordMandatoryWork(); }));
 		}
 		REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
 		for (auto &candidate : candidates) {
@@ -3039,15 +3047,15 @@ TEST_CASE("CBO native unused aggregate alternatives remove unreferenced list hel
 		REQUIRE(cost->baseline_statistics);
 		REQUIRE(std::isfinite(cost->cost.total));
 		REQUIRE(selected.best->cost.total <= cost->cost.total);
-		auto fixed = NativePlanSelection::Extract(memo, root, *cost, provider, budget, *input.binder);
-		if (CommonAggregateCalls(*fixed.logical, "list") != 1 || CommonAggregateCalls(*fixed.logical, "count") ||
-		    CommonAggregateCalls(*fixed.logical, "count_star")) {
+		auto fixed = NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *input.binder);
+		if (CommonAggregateCalls(*fixed, "list") != 1 || CommonAggregateCalls(*fixed, "count") ||
+		    CommonAggregateCalls(*fixed, "count_star")) {
 			continue;
 		}
 		pruned_costed = true;
 		PreparedStatementData data(StatementType::SELECT_STATEMENT);
-		data.types = fixed.logical->types;
-		data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+		data.types = fixed->output_types;
+		data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
 		bool native_state = false;
 		vector<const_reference<PhysicalOperator>> pending {data.physical_plan->Root()};
 		while (!pending.empty()) {
@@ -3213,13 +3221,14 @@ TEST_CASE("CBO unused aggregate native limits stop atomically and resume the sam
 			if (!cost->IsExecutable()) {
 				continue;
 			}
-			auto fixed = NativePlanSelection::Extract(memo, root, *cost, provider, budget, *input.binder);
-			if (CommonAggregateCalls(*fixed.logical, "count") || CommonAggregateCalls(*fixed.logical, "list") != 64) {
+			auto fixed = NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *input.binder);
+			if (CommonAggregateCalls(*fixed, "count") || CommonAggregateCalls(*fixed, "list") != 64) {
 				continue;
 			}
 			found = true;
 			REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
-			auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(fixed.logical)));
+			auto actual = con.Query(make_uniq<LogicalPlanStatement>(
+			    NativePlanSelection::ConsumeLogicalTree(std::move(fixed), [&]() { budget.RecordMandatoryWork(); })));
 			REQUIRE_NO_FAIL(*actual);
 			REQUIRE(actual->RowCount() == 1);
 			REQUIRE(actual->ColumnCount() == 64);
@@ -3383,11 +3392,11 @@ TEST_CASE("CBO unused aggregate alternatives preserve grouped empty filtered typ
 			if (!cost->IsExecutable()) {
 				continue;
 			}
-			auto fixed = NativePlanSelection::Extract(memo, root, *cost, provider, budget, *input.binder);
-			if (!CommonAggregateCalls(*fixed.logical, "count") &&
-			    CommonAggregateCalls(*fixed.logical, "list") == profile.lists &&
-			    CommonAggregateCalls(*fixed.logical, "count_star") == profile.count_stars) {
-				candidates.push_back(std::move(fixed.logical));
+			auto fixed = NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *input.binder);
+			if (!CommonAggregateCalls(*fixed, "count") && CommonAggregateCalls(*fixed, "list") == profile.lists &&
+			    CommonAggregateCalls(*fixed, "count_star") == profile.count_stars) {
+				candidates.push_back(
+				    NativePlanSelection::ConsumeLogicalTree(std::move(fixed), [&]() { budget.RecordMandatoryWork(); }));
 			}
 		}
 		REQUIRE_FALSE(candidates.empty());
@@ -3453,15 +3462,15 @@ TEST_CASE("CBO unused aggregate states preserve volatile input evaluation throug
 		if (!cost->IsExecutable()) {
 			continue;
 		}
-		auto fixed = NativePlanSelection::Extract(memo, root, *cost, provider, budget, *input.binder);
-		if (CommonAggregateCalls(*fixed.logical, "count") || CommonAggregateCalls(*fixed.logical, "count_star") ||
-		    CommonAggregateCalls(*fixed.logical, "list") != 1) {
+		auto fixed = NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *input.binder);
+		if (CommonAggregateCalls(*fixed, "count") || CommonAggregateCalls(*fixed, "count_star") ||
+		    CommonAggregateCalls(*fixed, "list") != 1) {
 			continue;
 		}
 		executed = true;
 		PreparedStatementData data(StatementType::SELECT_STATEMENT);
-		data.types = fixed.logical->types;
-		data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+		data.types = fixed->output_types;
+		data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
 		AggregateCandidateCollector collector(data);
 		AggregateCandidateExecutor executor(*con.context);
 		for (idx_t repeat = 0; repeat < 2; repeat++) {
@@ -3580,17 +3589,17 @@ TEST_CASE("CBO full registry propagates aggregate consumers across HAVING before
 		REQUIRE(cost->baseline_statistics);
 		REQUIRE(std::isfinite(cost->cost.total));
 		REQUIRE(selected.best->cost.total <= cost->cost.total);
-		auto fixed = NativePlanSelection::Extract(memo, root, *cost, provider, budget, *input.binder);
-		auto avgs = CommonAggregateCalls(*fixed.logical, "avg");
-		auto sums = CommonAggregateCalls(*fixed.logical, "sum");
-		auto counts = CommonAggregateCalls(*fixed.logical, "count");
-		auto stars = CommonAggregateCalls(*fixed.logical, "count_star");
+		auto fixed = NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *input.binder);
+		auto avgs = CommonAggregateCalls(*fixed, "avg");
+		auto sums = CommonAggregateCalls(*fixed, "sum");
+		auto counts = CommonAggregateCalls(*fixed, "count");
+		auto stars = CommonAggregateCalls(*fixed, "count_star");
 		logical_pruned |= !avgs && !sums && !counts && stars == 1;
 		audit += " avg=" + std::to_string(avgs) + " sum=" + std::to_string(sums) + " count=" + std::to_string(counts) +
 		         " star=" + std::to_string(stars);
 		PreparedStatementData data(StatementType::SELECT_STATEMENT);
-		data.types = fixed.logical->types;
-		data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+		data.types = fixed->output_types;
+		data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
 		vector<const_reference<PhysicalOperator>> pending {data.physical_plan->Root()};
 		bool saw_aggregate = false;
 		bool count_only = true;
@@ -3825,12 +3834,12 @@ TEST_CASE("CBO aggregate consumers preserve nullable HAVING counts sums and nest
 			}
 			REQUIRE(cost->statistics);
 			REQUIRE(cost->baseline_statistics);
-			auto fixed = NativePlanSelection::Extract(memo, root, *cost, provider, budget, *input.binder);
-			if (!CommonAggregateCalls(*fixed.logical, "avg") &&
-			    CommonAggregateCalls(*fixed.logical, "count") == profile.counts &&
-			    CommonAggregateCalls(*fixed.logical, "sum") == profile.sums &&
-			    CommonAggregateCalls(*fixed.logical, "count_star") == profile.stars) {
-				candidates.push_back(std::move(fixed.logical));
+			auto fixed = NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *input.binder);
+			if (!CommonAggregateCalls(*fixed, "avg") && CommonAggregateCalls(*fixed, "count") == profile.counts &&
+			    CommonAggregateCalls(*fixed, "sum") == profile.sums &&
+			    CommonAggregateCalls(*fixed, "count_star") == profile.stars) {
+				candidates.push_back(
+				    NativePlanSelection::ConsumeLogicalTree(std::move(fixed), [&]() { budget.RecordMandatoryWork(); }));
 			}
 		}
 		REQUIRE_FALSE(candidates.empty());
@@ -4001,15 +4010,25 @@ TEST_CASE("CBO unused aggregate consumers prune projection slots without removin
 		}
 		REQUIRE(std::isfinite(cost->cost.total));
 		REQUIRE(selected.best->cost.total <= cost->cost.total);
-		auto fixed = NativePlanSelection::Extract(memo, root, *cost, provider, budget, *input.binder);
-		auto candidate_shape = shape(*fixed.logical);
-		if (candidate_shape.first == native_shape.first && candidate_shape.second <= native_shape.second) {
-			auto logical = fixed.logical->Copy(*con.context);
-			logical->ResolveOperatorTypes();
-			pruned.push_back(std::move(logical));
+		auto fixed = NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *input.binder);
+		bool selected_pruned_layout = false;
+		fixed = NativePlanSelection::WithLogicalView(
+		    std::move(fixed),
+		    [&](LogicalOperator &logical) {
+			    const auto candidate_shape = shape(logical);
+			    selected_pruned_layout =
+			        candidate_shape.first == native_shape.first && candidate_shape.second <= native_shape.second;
+			    if (selected_pruned_layout) {
+				    auto copy = logical.Copy(*con.context);
+				    copy->ResolveOperatorTypes();
+				    pruned.push_back(std::move(copy));
+			    }
+		    },
+		    [&]() { budget.RecordMandatoryWork(); });
+		if (selected_pruned_layout) {
 			PreparedStatementData data(StatementType::SELECT_STATEMENT);
-			data.types = fixed.logical->types;
-			data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+			data.types = fixed->output_types;
+			data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
 			idx_t slots = 0;
 			vector<const_reference<PhysicalOperator>> pending {data.physical_plan->Root()};
 			while (!pending.empty()) {
@@ -4342,11 +4361,11 @@ TEST_CASE("CBO intrinsic volatile aggregates retain both actual states in every 
 		REQUIRE(cost->baseline_statistics);
 		REQUIRE(std::isfinite(cost->cost.total));
 		REQUIRE(selected.best->cost.total <= cost->cost.total);
-		auto fixed = NativePlanSelection::Extract(memo, root, *cost, provider, budget, *input.binder);
-		REQUIRE(CommonAggregateCalls(*fixed.logical, "cbo_intrinsic_volatile_count") == 2);
+		auto fixed = NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *input.binder);
+		REQUIRE(CommonAggregateCalls(*fixed, "cbo_intrinsic_volatile_count") == 2);
 		PreparedStatementData data(StatementType::SELECT_STATEMENT);
-		data.types = fixed.logical->types;
-		data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+		data.types = fixed->output_types;
+		data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
 		idx_t states = 0;
 		vector<const_reference<PhysicalOperator>> pending {data.physical_plan->Root()};
 		while (!pending.empty()) {
@@ -4792,10 +4811,11 @@ TEST_CASE("CBO frozen table-in-out input casts reject a changed selected schema"
 	required.columns = provider.GetOutputColumns(root, budget);
 	auto selected = engine.Optimize(root, required);
 	REQUIRE(selected.best);
-	auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
-	artifact.logical->Cast<LogicalGet>().input_table_types[0] = LogicalType::VARCHAR;
+	auto artifact =
+	    NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget, *planner.binder);
+	artifact->local_operator->Cast<LogicalGet>().input_table_types[0] = LogicalType::VARCHAR;
 	REQUIRE_THROWS_MATCHES(
-	    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes), std::exception,
+	    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact)), std::exception,
 	    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Stale native table-in-out input projection")));
 	con.Rollback();
 }
@@ -5045,14 +5065,15 @@ TEST_CASE("CBO distinct filter and shared-input rewrites have priced fixed nativ
 			if (!cost->IsExecutable()) {
 				continue;
 			}
-			auto fixed = NativePlanSelection::Extract(memo, root, *cost, provider, budget, *planner.binder);
+			auto fixed = NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *planner.binder);
 			idx_t distinct = 0;
 			idx_t filters = 0;
 			idx_t ctes = 0;
-			vector<const_reference<LogicalOperator>> operators {*fixed.logical};
+			vector<const_reference<NativeSelectedPhysicalNode>> operators {*fixed};
 			while (!operators.empty()) {
-				auto &node = operators.back().get();
+				const auto &physical = operators.back().get();
 				operators.pop_back();
+				const auto &node = *physical.local_operator;
 				filters += node.type == LogicalOperatorType::LOGICAL_FILTER;
 				if (node.type == LogicalOperatorType::LOGICAL_GET) {
 					filters += node.Cast<LogicalGet>().table_filters.HasFilters();
@@ -5063,7 +5084,7 @@ TEST_CASE("CBO distinct filter and shared-input rewrites have priced fixed nativ
 						distinct += expr->Cast<BoundAggregateExpression>().IsDistinct();
 					}
 				}
-				for (auto &child : node.children) {
+				for (auto &child : physical.children) {
 					operators.push_back(*child);
 				}
 			}
@@ -5099,8 +5120,8 @@ TEST_CASE("CBO distinct filter and shared-input rewrites have priced fixed nativ
 				report << "]}";
 			}
 			PreparedStatementData data(StatementType::SELECT_STATEMENT);
-			data.types = fixed.logical->types;
-			data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+			data.types = fixed->output_types;
+			data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
 			AggregateCandidateCollector collector(data);
 			AggregateCandidateExecutor executor(*con.context);
 			for (idx_t repeat = 0; repeat < 2; repeat++) {
@@ -5275,13 +5296,17 @@ TEST_CASE("CBO group output metadata preserves bounded compression search and ag
 			       << " inserted=" << record.insertion.expression.index << " new=" << record.invalidates_all << "\n"
 			       << memo.GetOperatorSnapshot(record.insertion.expression).GetOperator().ToString() << "\n";
 		}
-		auto fixed = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
-		report << "SELECTED\n" << fixed.logical->ToString() << "\n";
+		auto fixed =
+		    NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget, *planner.binder);
+		auto logical =
+		    NativePlanSelection::ConsumeLogicalTree(std::move(fixed), [&]() { budget.RecordMandatoryWork(); });
+		report << "SELECTED\n" << logical->ToString() << "\n";
 	}
-	auto fixed = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
+	auto fixed =
+	    NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget, *planner.binder);
 	PreparedStatementData data(StatementType::SELECT_STATEMENT);
-	data.types = fixed.logical->types;
-	data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+	data.types = fixed->output_types;
+	data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
 	AggregateCandidateCollector collector(data);
 	AggregateCandidateExecutor executor(*con.context);
 	for (idx_t repeat = 0; repeat < 2; repeat++) {
@@ -5469,10 +5494,11 @@ TEST_CASE("CBO compression and TopKey retain certified evaluation occurrences",
 	if (nested) {
 		REQUIRE(inner_key);
 	}
-	auto fixed = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
+	auto fixed =
+	    NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget, *planner.binder);
 	PreparedStatementData data(StatementType::SELECT_STATEMENT);
-	data.types = fixed.logical->types;
-	data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+	data.types = fixed->output_types;
+	data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
 	AggregateCandidateCollector collector(data);
 	AggregateCandidateExecutor executor(*con.context);
 	for (idx_t repeat = 0; repeat < 2; repeat++) {
@@ -5792,9 +5818,9 @@ TEST_CASE("Local column trimming preserves a volatile input below a comma filter
 			if (cost->expression != candidate.insertion.expression || !cost->IsExecutable()) {
 				continue;
 			}
-			auto fixed = NativePlanSelection::Extract(memo, root, *cost, provider, budget, *planner.binder);
-			data.types = fixed.logical->types;
-			data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+			auto fixed = NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *planner.binder);
+			data.types = fixed->output_types;
+			data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
 			found = true;
 			break;
 		}
@@ -6245,9 +6271,9 @@ TEST_CASE("A locally inferred filter candidate replays its fixed native physical
 			if (cost->expression != candidate || !cost->IsExecutable()) {
 				continue;
 			}
-			auto fixed = NativePlanSelection::Extract(memo, root, *cost, provider, budget, *planner.binder);
-			data.types = fixed.logical->types;
-			data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+			auto fixed = NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *planner.binder);
+			data.types = fixed->output_types;
+			data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
 			found = true;
 			break;
 		}
