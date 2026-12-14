@@ -113,6 +113,10 @@ public:
 
 	DUCKDB_API virtual void Hash(CryptoHashFunction function, const_data_ptr_t input, idx_t input_len,
 	                             data_ptr_t output) const;
+	//! Hash a caller-owned writable buffer without modifying its contents.
+	DUCKDB_API virtual void HashBuffer(CryptoHashFunction function, data_ptr_t input, idx_t input_len,
+	                                   data_ptr_t output) const;
+
 	DUCKDB_API virtual void HashHex(CryptoHashFunction function, const_data_ptr_t input, idx_t input_len,
 	                                char *output) const;
 	DUCKDB_API virtual unique_ptr<CryptoHashState> CreateHashState(CryptoHashFunction function) const;

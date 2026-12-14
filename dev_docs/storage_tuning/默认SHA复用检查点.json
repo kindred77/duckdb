@@ -557,5 +557,179 @@
     "path": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\default_sha_merged_modules_20261214a",
     "manifest_sha256": "239febf0f775a14b9da49d0bbf49c52fbfb487fcad36704c850a4071ba43a75a",
     "head": "43710a045c916be3c3383a6d817a2e5b7f2d4f1f"
+  },
+  "owned_buffer": {
+    "before_archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\hash_buffer_before_20261215a",
+    "red_archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\hash_buffer_red_20261215a",
+    "after_archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\hash_buffer_after_20261215a",
+    "api_build": {
+      "run": "hash_buffer_api_build_02",
+      "steps": 87,
+      "exit_code": 0,
+      "elapsed_seconds": 160.69092740002088
+    },
+    "payload_build": {
+      "run": "hash_buffer_base_build_01",
+      "steps": 6,
+      "exit_code": 0,
+      "elapsed_seconds": 19.182472999906167
+    },
+    "red": {
+      "run": "hash_buffer_red_01",
+      "expected_failed": 1,
+      "passed": 1,
+      "observation": "0 buffer calls for 4 payload hashes"
+    },
+    "green": {
+      "run": "hash_buffer_green_01",
+      "tests": 15,
+      "seconds": 11
+    },
+    "owners": {
+      "run": "hash_buffer_owner_green_01",
+      "tests": 6,
+      "seconds": 3
+    },
+    "retired_smoke": {
+      "run": "hash_buffer_retirement_smoke_01",
+      "seconds": 3
+    },
+    "mutation_control": {
+      "run": "hash_buffer_mutation_control_01",
+      "seconds": 5
+    },
+    "import_audit": {
+      "strong_BCryptHash_import": false,
+      "runtime_BCryptHash_symbol": true
+    },
+    "abba": {
+      "runs": {
+        "next_supply_profile_01": {
+          "exit_code": 0,
+          "frozen": true,
+          "schema": true,
+          "rows": 33,
+          "working_set_peak_bytes": 504225792,
+          "medians_ms": {
+            "rocks_sql_0": 38.4745,
+            "rocks_sql_1": 48.423,
+            "native_sql_0": 9.051,
+            "native_sql_1": 18.4575,
+            "supply_0": 56.7275,
+            "preloaded_compute_0": 12.7595,
+            "preloaded_compute_1": 7.424
+          },
+          "work_timings_ms": [
+            {
+              "read_data_ns": 96.2161,
+              "base_payload_auth_ns": 39.699,
+              "base_decode_ns": 22.9162,
+              "read_visibility_ns": 3.7671
+            }
+          ]
+        },
+        "hash_buffer_after_01": {
+          "exit_code": 0,
+          "frozen": true,
+          "schema": true,
+          "rows": 33,
+          "working_set_peak_bytes": 491732992,
+          "medians_ms": {
+            "rocks_sql_0": 37.7865,
+            "rocks_sql_1": 48.0965,
+            "native_sql_0": 8.9675,
+            "native_sql_1": 18.2475,
+            "supply_0": 55.1285,
+            "preloaded_compute_0": 12.7835,
+            "preloaded_compute_1": 8.099
+          },
+          "work_timings_ms": [
+            {
+              "read_data_ns": 53.3966,
+              "base_payload_auth_ns": 21.9633,
+              "base_decode_ns": 12.5917,
+              "read_visibility_ns": 2.091
+            }
+          ]
+        },
+        "hash_buffer_after_02": {
+          "exit_code": 0,
+          "frozen": true,
+          "schema": true,
+          "rows": 33,
+          "working_set_peak_bytes": 503369728,
+          "medians_ms": {
+            "rocks_sql_0": 37.877,
+            "rocks_sql_1": 48.0825,
+            "native_sql_0": 9.046,
+            "native_sql_1": 18.5855,
+            "supply_0": 55.072,
+            "preloaded_compute_0": 13.1115,
+            "preloaded_compute_1": 8.019
+          },
+          "work_timings_ms": [
+            {
+              "read_data_ns": 52.9262,
+              "base_payload_auth_ns": 21.9997,
+              "base_decode_ns": 12.5769,
+              "read_visibility_ns": 2.0898
+            }
+          ]
+        },
+        "hash_buffer_before_replay_02": {
+          "exit_code": 0,
+          "frozen": true,
+          "schema": true,
+          "rows": 33,
+          "working_set_peak_bytes": 507465728,
+          "medians_ms": {
+            "rocks_sql_0": 38.266,
+            "rocks_sql_1": 48.397,
+            "native_sql_0": 8.9255,
+            "native_sql_1": 18.168,
+            "supply_0": 55.7445,
+            "preloaded_compute_0": 12.83,
+            "preloaded_compute_1": 7.8975
+          },
+          "work_timings_ms": [
+            {
+              "read_data_ns": 53.0447,
+              "base_payload_auth_ns": 22.2944,
+              "base_decode_ns": 12.6042,
+              "read_visibility_ns": 2.0794
+            }
+          ]
+        }
+      },
+      "exact_A_replay": true,
+      "exact_B_replay": true,
+      "non_time_work_equal": true,
+      "work_records": 5,
+      "restored": "B source/all six modules/cache verified SHA256"
+    },
+    "scope": [
+      "current Windows runtime tested; no older Windows/non-Windows runtime acceptance",
+      "same SHA256 and complete payload authentication; no witness cache",
+      "small normal wall difference, no fixed speedup claim; first A diagnostic whole-phase slow retained",
+      "no storage model/format/resource policy changes"
+    ],
+    "core_cpp_tests_enabled": false,
+    "integration": {
+      "head": "fd3c2e0ed7237bd664684676b18a42593be4da3f",
+      "remote": "8d9adfe6372/11cba619607",
+      "build": "hash_buffer_merge_build_01",
+      "steps": 13,
+      "build_seconds": 74.18231030018069,
+      "gate": "hash_buffer_merge_green_01",
+      "tests": 12,
+      "seconds": 10,
+      "skipped": 0,
+      "frozen": true,
+      "hash_source_unchanged": true,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\hash_buffer_merged_20261215a",
+      "strong_BCryptHash_import": false,
+      "ABBA_rerun": false,
+      "core_cpp_tests_enabled": false
+    }
   }
 }
