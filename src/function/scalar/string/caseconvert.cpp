@@ -1,5 +1,6 @@
 #include "duckdb/function/scalar/string_functions.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
+#include "duckdb/function/scalar/string_cost.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -183,6 +184,7 @@ ScalarFunction LowerFun::GetFunction() {
 	ScalarFunction fun("lower", {}, LogicalType::VARCHAR, CaseConvertFunction<false>, nullptr,
 	                   CaseConvertPropagateStats<false>);
 	fun.GetSignature().AddParameter("string", LogicalType::VARCHAR);
+	fun.GetProperties().SetProperty(STRING_SCAN_COST_PROPERTY, Value::BOOLEAN(true));
 	return fun;
 }
 
@@ -190,6 +192,7 @@ ScalarFunction UpperFun::GetFunction() {
 	ScalarFunction fun("upper", {}, LogicalType::VARCHAR, CaseConvertFunction<true>, nullptr,
 	                   CaseConvertPropagateStats<true>);
 	fun.GetSignature().AddParameter("string", LogicalType::VARCHAR);
+	fun.GetProperties().SetProperty(STRING_SCAN_COST_PROPERTY, Value::BOOLEAN(true));
 	return fun;
 }
 
