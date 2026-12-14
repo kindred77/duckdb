@@ -1,4 +1,5 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/function/scalar/string_functions.hpp"
@@ -957,6 +958,7 @@ struct AggregateCandidateRows : GlobalSinkState {
 	vector<vector<Value>> rows;
 	idx_t peak_output_buffer_bytes = 0;
 	idx_t peak_output_buffers = 0;
+	idx_t peak_pool_bytes = 0;
 };
 
 class AggregateCandidateExecutor final : public Executor {
@@ -976,7 +978,7 @@ public:
 	unique_ptr<GlobalSinkState> GetGlobalSinkState(ClientContext &) const override {
 		return make_uniq<AggregateCandidateRows>();
 	}
-	SinkResultType Sink(ExecutionContext &, DataChunk &chunk, OperatorSinkInput &input) const override {
+	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const override {
 		auto &state = input.global_state.Cast<AggregateCandidateRows>();
 		lock_guard<mutex> guard(state.lock);
 		if (observe_output_columns) {
@@ -991,6 +993,8 @@ public:
 			}
 			state.peak_output_buffer_bytes = MaxValue(state.peak_output_buffer_bytes, bytes);
 			state.peak_output_buffers = MaxValue<idx_t>(state.peak_output_buffers, buffers.size());
+			auto &buffer_manager = BufferManager::GetBufferManager(context.client);
+			state.peak_pool_bytes = MaxValue(state.peak_pool_bytes, buffer_manager.GetUsedMemory());
 		}
 		for (idx_t row = 0; row < chunk.size(); row++) {
 			vector<Value> values;
@@ -1245,6 +1249,124 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 			REQUIRE(rows[i][2] == Value::BIGINT(NumericCast<int64_t>(i)));
 		}
 	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO fixed common expression candidates admit and release wide projection buffers",
+          "[cbo][cbo_native_rules][cbo_cse_candidate]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const idx_t input_rows = 2 * STANDARD_VECTOR_SIZE + 1;
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET memory_limit='64MB'; SET temp_directory=''; "
+	                          "CREATE TABLE cse_memory AS SELECT i AS id, repeat('AbCd',256) || "
+	                          "lpad(i::VARCHAR,10,'0') AS s FROM range(" +
+	                          to_string(input_rows) + ") r(i)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT lower(s) AS x, lower(s) AS y, id FROM cse_memory");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	const auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	const auto original = memo.GetRepresentativeExpressionId(root);
+	Optimizer optimizer(*planner.binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeCommonSubExpressionRules(registry);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	REQUIRE(rules.ApplyRule(original, RuleId(0)) == NativeRuleResult::COMPLETED);
+	REQUIRE(rules.GetCandidateRecords().size() == 1);
+	const auto shared = rules.GetCandidateRecords()[0].insertion.expression;
+
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEngine engine(memo, statistics, budget, provider, false);
+	const auto selection = engine.Optimize(root, required);
+	REQUIRE(selection.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(selection.best);
+	REQUIRE(selection.best->expression == shared);
+	optional_ptr<const CostContext> independent;
+	for (const auto &cost : engine.GetOptimizationContext(selection.best->context).cost_contexts) {
+		if (cost->IsExecutable() && cost->expression == original) {
+			independent = *cost;
+			break;
+		}
+	}
+	REQUIRE(independent);
+	REQUIRE(independent->children.size() == 1);
+	REQUIRE(selection.best->children.size() == 1);
+	REQUIRE(selection.best->children[0]->children.size() == 1);
+	CHECK(selection.best->children[0]->children[0]->id == independent->children[0]->id);
+	const auto build = [&](const CostContext &cost) {
+		auto fixed = NativePlanSelection::ExtractPhysicalTree(memo, root, cost, provider, budget, *planner.binder);
+		auto data = make_uniq<PreparedStatementData>(StatementType::SELECT_STATEMENT);
+		data->types = fixed->output_types;
+		data->physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
+		return data;
+	};
+	auto independent_plan = build(*independent);
+	auto shared_plan = build(*selection.best);
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	const auto original_limit = buffers.GetMaxMemory();
+	const auto baseline = buffers.GetUsedMemory();
+	string prefix;
+	for (idx_t i = 0; i < 256; i++) {
+		prefix += "abcd";
+	}
+	const auto execute = [&](PreparedStatementData &data, idx_t expected_buffers) {
+		AggregateCandidateCollector collector(data, 2);
+		AggregateCandidateExecutor executor(*con.context);
+		executor.Initialize(collector);
+		const auto start = std::chrono::steady_clock::now();
+		for (;;) {
+			const auto state = executor.ExecuteTask();
+			if (IsTerminal(state)) {
+				REQUIRE(state == QueryResultState::FINISHED);
+				break;
+			}
+			REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+			if (state == QueryResultState::BLOCKED || state == QueryResultState::NO_TASKS_AVAILABLE) {
+				executor.WaitForTask();
+			}
+		}
+		executor.CancelTasks();
+		const auto &result = collector.sink_state->Cast<AggregateCandidateRows>();
+		REQUIRE(result.rows.size() == input_rows);
+		CHECK(result.peak_output_buffers == expected_buffers);
+		for (idx_t row = 0; row < input_rows; row++) {
+			const auto suffix = to_string(row);
+			const Value expected(prefix + string(10 - suffix.size(), '0') + suffix);
+			CHECK(result.rows[row][0] == expected);
+			CHECK(result.rows[row][1] == expected);
+			CHECK(result.rows[row][2] == Value::BIGINT(NumericCast<int64_t>(row)));
+		}
+		return make_pair(result.peak_pool_bytes, result.peak_output_buffer_bytes);
+	};
+
+	const auto independent_peak = execute(*independent_plan, 2);
+	REQUIRE(buffers.GetUsedMemory() == baseline);
+	const auto shared_peak = execute(*shared_plan, 1);
+	REQUIRE(buffers.GetUsedMemory() == baseline);
+	CAPTURE(baseline, independent_peak.first, independent_peak.second, shared_peak.first, shared_peak.second);
+	CHECK(independent_peak.second == 2 * shared_peak.second);
+	REQUIRE(independent_peak.first > shared_peak.first);
+	REQUIRE(shared_peak.first > baseline);
+
+	const auto tight_limit = shared_peak.first + (independent_peak.first - shared_peak.first) / 2;
+	CAPTURE(tight_limit);
+	buffers.SetMemoryLimit(tight_limit);
+	REQUIRE_THROWS_MATCHES(execute(*independent_plan, 2), std::exception,
+	                       ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("allocate")));
+	REQUIRE(buffers.GetUsedMemory() == baseline);
+	// Direct executor calls bypass client query cleanup after failure.
+	con.context->ClearInterrupt();
+	CHECK(execute(*shared_plan, 1) == shared_peak);
+	REQUIRE(buffers.GetUsedMemory() == baseline);
+	buffers.SetMemoryLimit(original_limit);
+	CHECK(execute(*independent_plan, 2) == independent_peak);
+	REQUIRE(buffers.GetUsedMemory() == baseline);
 	con.Rollback();
 }
 
