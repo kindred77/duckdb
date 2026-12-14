@@ -24,6 +24,7 @@ struct WindowSharedExpressions {
 
 	//! Register a shared expression in a shared set
 	static column_t RegisterExpr(const unique_ptr<Expression> &expr, Shared &shared);
+	static vector<column_t> RegisterArguments(const vector<unique_ptr<Expression>> &arguments, Shared &shared);
 
 	//! Register a shared collection expression
 	column_t RegisterCollection(const unique_ptr<Expression> &expr, bool build_validity) {

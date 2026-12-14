@@ -18,6 +18,10 @@ class WindowAggregateExecutor : public WindowExecutor {
 public:
 	WindowAggregateExecutor(BoundWindowExpression &wexpr, ClientContext &client, WindowSharedExpressions &shared);
 
+	//! Register the fixed argument layout without constructing execution state or rebinding a sorted aggregate.
+	static bool DescribeArgumentSharing(const BoundWindowExpression &expression, ClientContext &client,
+	                                    WindowSharedExpressions &shared);
+
 	void Sink(ExecutionContext &context, DataChunk &sink_chunk, DataChunk &coll_chunk, const idx_t input_idx,
 	          OperatorSinkInput &sink) const override;
 	void Finalize(ExecutionContext &context, CollectionPtr collection, OperatorSinkInput &sink) const override;

@@ -173,9 +173,7 @@ WindowConstantAggregator::WindowConstantAggregator(BoundWindowExpression &wexpr,
                                                    ClientContext &context)
     : WindowAggregator(RebindAggregate(context, wexpr)) {
 	// We only need these values for Sink
-	for (auto &child : wexpr.GetChildren()) {
-		child_idx.emplace_back(shared.RegisterSink(child));
-	}
+	child_idx = WindowSharedExpressions::RegisterArguments(wexpr.GetChildren(), shared.sink_shared);
 }
 
 unique_ptr<GlobalSinkState> WindowConstantAggregator::GetGlobalState(ClientContext &context, idx_t group_count,

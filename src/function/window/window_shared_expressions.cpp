@@ -23,6 +23,16 @@ column_t WindowSharedExpressions::RegisterExpr(const unique_ptr<Expression> &exp
 	return result;
 }
 
+vector<column_t> WindowSharedExpressions::RegisterArguments(const vector<unique_ptr<Expression>> &arguments,
+                                                            Shared &shared) {
+	vector<column_t> slots;
+	slots.reserve(arguments.size());
+	for (const auto &argument : arguments) {
+		slots.push_back(RegisterExpr(argument, shared));
+	}
+	return slots;
+}
+
 vector<optional_ptr<const Expression>> WindowSharedExpressions::GetSortedExpressions(Shared &shared) {
 	vector<optional_ptr<const Expression>> sorted(shared.size);
 	for (auto &col : shared.columns) {

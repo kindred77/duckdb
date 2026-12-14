@@ -1133,6 +1133,115 @@ TEST_CASE("CBO Window string work follows shared sort and FILTER evaluation",
 	}
 }
 
+TEST_CASE("CBO Window aggregate arguments price native sink and collection slots",
+          "[cbo][cbo_native_rules][cbo_a5_window_cost]") {
+	const idx_t profile = GENERATE(0, 1, 2, 3);
+	CAPTURE(profile);
+	const bool streaming = profile == 2;
+	const bool same_filter = profile == 3;
+	const idx_t input_rows = 65;
+	const idx_t expected_evaluations = (profile == 0 || same_filter) ? 1 : 2;
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto scanned_rows = make_shared_ptr<idx_t>(0);
+	auto probe = LowerFun::GetFunction();
+	auto convert = probe.GetFunctionCallback();
+	probe.SetName("window_argument_lower");
+	probe.SetStatisticsCallback(nullptr);
+	probe.SetFunctionCallback([scanned_rows, convert](DataChunk &args, ExpressionState &state, Vector &result) {
+		*scanned_rows += args.size();
+		convert(args, state, result);
+	});
+	CreateScalarFunctionInfo probe_info(std::move(probe));
+	con.context->RegisterFunction(probe_info);
+	const auto running =
+	    string(" OVER (") + (streaming ? "" : "ORDER BY i ") + "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)";
+	const string full = " OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)";
+	const string value = "length(window_argument_lower(s))";
+	const string predicate = "window_argument_lower(s) <> 'never'";
+	const string filter = " FILTER (WHERE " + predicate + ")";
+	const auto query =
+	    same_filter ? "SELECT i,count(" + predicate + ")" + filter + full + ",max(" + predicate + ")" + filter + full
+	                : "SELECT i,min(" + value + ")" + running + ",max(" + value + ")" + (profile == 1 ? full : running);
+
+	double short_work = 0;
+	for (const idx_t repeats : {0, 64}) {
+		CAPTURE(repeats);
+		REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE TABLE window_argument_cost AS SELECT i, repeat('AbCd'," +
+		                          to_string(repeats) + ") || lpad(i::VARCHAR,4,'0') AS s FROM range(65) r(i)"));
+		con.BeginTransaction();
+		Parser parser(*con.context);
+		parser.ParseQuery(query + " FROM window_argument_cost");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		SearchEngine engine(memo, statistics, budget, provider);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		auto result = engine.Optimize(root, required);
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(result.best);
+		auto window = result.best;
+		while (window->input.operation != CostOperation::WINDOW) {
+			REQUIRE(window->children.size() == 1);
+			window = window->children[0];
+		}
+		const auto &recipe = provider.GetParameters(*window).GetProgram<NativeWindowRecipe>();
+		REQUIRE(recipe);
+		const auto program = recipe->Copy();
+		REQUIRE(program.groups.size() == 1);
+		REQUIRE(program.groups[0].mode == (streaming ? NativeWindowMode::STREAMING : NativeWindowMode::BLOCKING));
+		const auto &stages = window->input.window_stages;
+		REQUIRE(stages.size() >= 2);
+		REQUIRE(stages[stages.size() - 2].operation == CostOperation::PROJECTION);
+		const auto scalar_work = stages[stages.size() - 2].extra_cpu_work;
+		if (!repeats) {
+			short_work = scalar_work;
+		} else {
+			CHECK(scalar_work - short_work ==
+			      double(input_rows * expected_evaluations * repeats * 4) / sizeof(uint64_t));
+		}
+
+		auto fixed =
+		    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
+		PreparedStatementData data(StatementType::SELECT_STATEMENT);
+		data.types = fixed->output_types;
+		data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
+		AggregateCandidateCollector collector(data);
+		AggregateCandidateExecutor executor(*con.context);
+		*scanned_rows = 0;
+		executor.Initialize(collector);
+		const auto start = std::chrono::steady_clock::now();
+		for (;;) {
+			const auto state = executor.ExecuteTask();
+			if (IsTerminal(state)) {
+				REQUIRE(state == QueryResultState::FINISHED);
+				break;
+			}
+			REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+			if (state == QueryResultState::BLOCKED || state == QueryResultState::NO_TASKS_AVAILABLE) {
+				executor.WaitForTask();
+			}
+		}
+		executor.CancelTasks();
+		const auto &rows = collector.sink_state->Cast<AggregateCandidateRows>().rows;
+		REQUIRE(rows.size() == input_rows);
+		CHECK(*scanned_rows == input_rows * expected_evaluations);
+		const auto length = Value::BIGINT(NumericCast<int64_t>(repeats * 4 + 4));
+		for (const auto &row : rows) {
+			REQUIRE(row.size() == 3);
+			CHECK(row[1] == (same_filter ? Value::BIGINT(input_rows) : length));
+			CHECK(row[2] == (same_filter ? Value::BOOLEAN(true) : length));
+		}
+		con.Rollback();
+	}
+}
+
 TEST_CASE("CBO aggregate string work follows native argument and filter slots",
           "[cbo][cbo_native_rules][cbo_cse_candidate]") {
 	const idx_t profile = GENERATE(0, 1, 2, 3, 4, 5);

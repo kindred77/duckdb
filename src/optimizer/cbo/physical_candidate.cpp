@@ -1,5 +1,6 @@
 #include "duckdb/execution/projection_plan.hpp"
 #include "duckdb/function/scalar/string_cost.hpp"
+#include "duckdb/function/window/window_aggregate_function.hpp"
 #include "duckdb/function/window/window_shared_expressions.hpp"
 #include "duckdb/function/window/window_boundaries_state.hpp"
 #include "duckdb/common/reference_map.hpp"
@@ -1945,7 +1946,7 @@ struct NativePhysicalCandidateProvider::State {
 				    functions.fixed_memory_bytes,
 				    2 * double(PhysicalStreamingWindow::GetMaxBufferSize() + STANDARD_VECTOR_SIZE) * input_width);
 			}
-			WindowSharedExpressions::Shared filters;
+			WindowSharedExpressions shared;
 			for (auto &expression : group.expressions) {
 				auto &window = expression->Cast<BoundWindowExpression>();
 				auto scalar_work = WindowExpressionWork(*expression, work);
@@ -1954,14 +1955,25 @@ struct NativePhysicalCandidateProvider::State {
 						scalar_work -= WindowExpressionWork(*key.expression, work);
 					}
 				}
-				if (window.GetExpressionType() == ExpressionType::WINDOW_AGGREGATE && window.Filter()) {
+				if (window.GetExpressionType() == ExpressionType::WINDOW_AGGREGATE) {
 					if (group.mode == NativeWindowMode::STREAMING) {
-						WindowExpressionWork(*window.Filter(), work, collect_string_scan);
-					} else {
-						const auto next = filters.size;
-						if (WindowSharedExpressions::RegisterExpr(window.Filter(), filters) == next) {
+						for (const auto &argument : window.GetChildren()) {
+							WindowExpressionWork(*argument, work, collect_string_scan);
+						}
+						if (window.Filter()) {
 							WindowExpressionWork(*window.Filter(), work, collect_string_scan);
-						} else {
+						}
+					} else {
+						if (WindowAggregateExecutor::DescribeArgumentSharing(window, context, shared)) {
+							for (const auto &argument : window.GetChildren()) {
+								scalar_work -= WindowExpressionWork(*argument, work);
+							}
+							for (const auto &order : window.ArgOrders()) {
+								scalar_work -= WindowExpressionWork(*order.expression, work);
+							}
+						}
+						if (window.Filter()) {
+							shared.RegisterSink(window.Filter());
 							scalar_work -= WindowExpressionWork(*window.Filter(), work);
 						}
 					}
@@ -1980,6 +1992,15 @@ struct NativePhysicalCandidateProvider::State {
 				functions.fixed_memory_bytes =
 				    NativeCandidateAdd(functions.fixed_memory_bytes, state_rows * state_width);
 			}
+			const auto price_shared_slots = [&](WindowSharedExpressions::Shared &slots) {
+				for (const auto &item : WindowSharedExpressions::GetSortedExpressions(slots)) {
+					functions.extra_cpu_work = NativeCandidateAdd(
+					    functions.extra_cpu_work,
+					    double(WindowExpressionWork(*item, work, collect_string_scan)) * current.local_rows);
+				}
+			};
+			price_shared_slots(shared.sink_shared);
+			price_shared_slots(shared.coll_shared);
 			price_string_scans(functions);
 			types = group.types;
 		}
