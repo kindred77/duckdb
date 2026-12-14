@@ -107,13 +107,14 @@ SELECT a, sum(b) FROM t GROUP BY a;
 - 默认 CBO 规则表注册已有 Projection 和 Aggregate 共享规则，由现有 `COMMON_SUBEXPRESSIONS` 开关控制，CBO 启用设置沿用现状。真实客户端对照在收集器建立后计数。单行短串保留两次独立求值。同一 PREPARE 在替换表后重绑，65 行长串的投影和嵌套聚合由 130 次降至 65 次，结果及列元数据一致。禁用规则、零预算和禁用优化器均执行独立方案，旧 RBO 路径也核对了结果。
 - 真实客户端在独立和共享计划的实测用量之间设置执行上限。共享计划完整返回，禁用规则后独立计划报内存不足，恢复规则后同一 SQL 可完整执行。客户端同时核对 `COALESCE` 后续参数的短路、首参数的转换错误和两个 volatile FILTER 的 130 次序列调用。
 - [客户端 ABBA 和 Unicode 留出](gporca_alignment_a5_6_cse_client_measurement.md)已覆盖原生物化查询，保留实际物理图、扫描计数、缓冲峰值和两侧结果。规划预警继续在 E3 处理。
-- [规划工作分项和登记路径核对](gporca_alignment_a5_6_cse_planning_work.md)确认短串候选落选仍新增 550 个可选工作单位。现行 Memo 为全新候选根临时建组并立即合并，GPORCA 将新根直接登记到目标组。
+- [规划工作分项和登记路径核对](gporca_alignment_a5_6_cse_planning_work.md)在目标组直接登记改造前复现短串候选落选仍新增 550 个可选工作单位，定位了候选根临时建组并立即归并的开销。
 
 - [ ] 在 `test/optimizer/cbo_physical_candidates.cpp`、`cbo_physical_builder.cpp` 固定同一输入的独立和共享候选，验证计算、槽读取、投影、临时列峰值及工作量分项。完整聚合实参、FILTER 和 Window 已共享的部分只扣一次，DISTINCT 保留独立键要求。测轻量算术、昂贵字符串、宽结果、极小输入及低内存反例。
 - [x] [全新等价根直接登记到目标组](gporca_alignment_a5_6_cse_planning_work.md)。复用 Memo 的坐标、求值出现及相关域检查，保留归并、闭包和回滚保护。211 项定向及相邻测试通过，短串和单行长串对照减少登记组和搜索工作。
 - [x] [移除插入成功路径的整份索引复制](gporca_alignment_a5_6_cse_planning_work.md#插入索引的回滚边界)。按新增 ID 回滚，实际归并保留自己的恢复边界。213 项定向及相邻测试和客户端复测通过。
 - [x] [共用标量类别的计数和出现位置登记](gporca_alignment_a5_6_cse_planning_work.md#标量出现位置登记)。保持首次无条件位置、类型及错误域，减少嵌套、短路及无重复对照的预算检查。
 - [x] [复用原生非易变子树结论](gporca_alignment_a5_6_cse_planning_work.md#复用父表达式的易变性结论)。计数时跳过已由父表达式证明的易变性遍历，混合及 FILTER 对照保持原出现位置。
+- [x] [共用投影初估的子组统计和列引用分类](gporca_alignment_a5_6_cse_planning_work.md#复用投影候选的统计和表达式分类)。最终定价仍检查选定子计划的统计与物理输出，短串和长串对照均减少必需工作。
 - [ ] 继续核对短串候选落选及单行长串候选胜出时的候选准备与 Memo 搜索工作。削减工作后用原生客户端 ABBA 和 Unicode 留出保持验收边界，同时验证紧内存下共享可胜出、独立计划仍可执行及两种剪枝模式的候选覆盖。
 - [ ] 继续核对 `optimizer/cbo/physical_candidate.cpp` 的 `ReusedAggregateExpressionWork` 及 `cost_model.cpp` 的剩余适用域，复用 `AggregateExpressionSlots` 和现有物理参数，与 Task 8 第 4 项共用计价。保留固定候选中的昂贵、便宜、超内存共享落选及原始可执行路径对照。
 
