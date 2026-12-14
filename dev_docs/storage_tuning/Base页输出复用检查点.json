@@ -1407,6 +1407,47 @@
       "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\string_arena_restored_20261215a",
       "original_two_sources_sha_equal": true,
       "core_cpp_tests_enabled": false
+    },
+    "cte_integration": {
+      "remote": "1f6944a0f0b",
+      "head": "87b27241829c09060a145b1f2a13b002e6675bc2",
+      "build": "string_arena_cte_merge_build_01",
+      "steps": 13,
+      "build_seconds": 73.65308229997754,
+      "gate": "string_arena_cte_merge_green_01",
+      "tests": 9,
+      "seconds": 9,
+      "skipped": 0,
+      "frozen": true,
+      "cte_sql": "string_arena_cte_sql_01",
+      "cte_sql_result": {
+        "exit_code": 0,
+        "elapsed_seconds": 0.07824970013462007,
+        "frozen_unchanged": true,
+        "rows": [
+          [
+            "9",
+            "18"
+          ],
+          [
+            "0",
+            "0"
+          ]
+        ],
+        "expected": [
+          [
+            "9",
+            "18"
+          ],
+          [
+            "0",
+            "0"
+          ]
+        ]
+      },
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\string_arena_restored_cte_20261215a",
+      "restored_sources_unchanged": true,
+      "core_cpp_tests_enabled": false
     }
   }
 }
