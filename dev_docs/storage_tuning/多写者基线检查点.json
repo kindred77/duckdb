@@ -503,6 +503,20 @@
       "P0 larger scale multi-tablet DML and long stability",
       "P2 PK write maintenance"
     ],
-    "no_fixed_sql_speedup_claim": true
+    "no_fixed_sql_speedup_claim": true,
+    "latest_integration": {
+      "remote": "396d389a614",
+      "head": "1a844749acc4deabb2f42a5c1feea76020f18203",
+      "build": "manifest_read_range_merge_build_01",
+      "run": "manifest_read_range_merge_green_01",
+      "tests": 21,
+      "seconds": 36,
+      "skipped": 0,
+      "frozen": true,
+      "scope_sources_fixtures_identical_to_b": true,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\manifest_read_range_merged_20261214a",
+      "formal_performance_rerun": false,
+      "core_cpp_tests_enabled": false
+    }
   }
 }
