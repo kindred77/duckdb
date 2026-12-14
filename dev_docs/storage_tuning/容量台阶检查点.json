@@ -820,6 +820,13 @@
       "Process peaks include preparation, both backends, Native sorting and value checks.",
       "Automatic Base worker remains disabled; manual Base flush, clean single tablet and compressible values.",
       "17RG bounded validation, higher entropy, beyond RAM and sustained stability remain open."
-    ]
+    ],
+    "latest_integration": {
+      "remote": "10cc27bd259",
+      "only_new_optimizer_documents_and_measurement_artifacts": true,
+      "source_six_modules_and_cache_unchanged_verified": true,
+      "build_or_test_repeated": false,
+      "reason": "No compiled source or dependency changed; frozen formal and typed-smoke identities remain valid."
+    }
   }
 }
