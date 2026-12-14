@@ -1449,5 +1449,320 @@
       "restored_sources_unchanged": true,
       "core_cpp_tests_enabled": false
     }
+  },
+  "owned_strings": {
+    "date": "2026-12-15",
+    "status": "accepted_local_slice",
+    "baseline_head": "b86cdae6b71",
+    "evidence": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\owned_strings_accepted_candidate_20261215a",
+    "normal": {
+      "scope": "single-thread narrow clean; four samples per SQL shape; all values/types/frozen/schema gates passed",
+      "runs": {
+        "owned_strings_before_narrow_01": {
+          "values": {
+            "rocks_sql_0": {
+              "median_ms": 38.1775,
+              "min_ms": 38.046,
+              "max_ms": 39.516
+            },
+            "native_sql_0": {
+              "median_ms": 9.150500000000001,
+              "min_ms": 9.061,
+              "max_ms": 9.406
+            },
+            "rocks_sql_1": {
+              "median_ms": 48.602999999999994,
+              "min_ms": 48.447,
+              "max_ms": 51.017
+            },
+            "native_sql_1": {
+              "median_ms": 19.371000000000002,
+              "min_ms": 17.892,
+              "max_ms": 21.373
+            },
+            "supply_0": {
+              "median_ms": 55.793,
+              "min_ms": 55.627,
+              "max_ms": 56.034
+            },
+            "preloaded_compute_0": {
+              "median_ms": 12.921,
+              "min_ms": 12.767,
+              "max_ms": 23.781
+            }
+          },
+          "peak_working_set_mib": 467.53515625,
+          "elapsed_seconds": 23.43918740004301
+        },
+        "owned_strings_accepted_narrow_01": {
+          "values": {
+            "rocks_sql_0": {
+              "median_ms": 38.669,
+              "min_ms": 37.795,
+              "max_ms": 69.297
+            },
+            "native_sql_0": {
+              "median_ms": 8.9865,
+              "min_ms": 8.908,
+              "max_ms": 9.251
+            },
+            "rocks_sql_1": {
+              "median_ms": 45.0165,
+              "min_ms": 44.856,
+              "max_ms": 45.105
+            },
+            "native_sql_1": {
+              "median_ms": 18.6025,
+              "min_ms": 17.972,
+              "max_ms": 19.053
+            },
+            "supply_0": {
+              "median_ms": 53.7685,
+              "min_ms": 52.513,
+              "max_ms": 54.546
+            },
+            "preloaded_compute_0": {
+              "median_ms": 12.9375,
+              "min_ms": 12.791,
+              "max_ms": 13.231
+            }
+          },
+          "peak_working_set_mib": 468.2265625,
+          "elapsed_seconds": 34.25254920008592
+        },
+        "owned_strings_accepted_narrow_02": {
+          "values": {
+            "rocks_sql_0": {
+              "median_ms": 38.3455,
+              "min_ms": 37.42,
+              "max_ms": 39.024
+            },
+            "native_sql_0": {
+              "median_ms": 9.1195,
+              "min_ms": 8.975,
+              "max_ms": 9.261
+            },
+            "rocks_sql_1": {
+              "median_ms": 44.7575,
+              "min_ms": 44.651,
+              "max_ms": 44.835
+            },
+            "native_sql_1": {
+              "median_ms": 18.8065,
+              "min_ms": 18.689,
+              "max_ms": 19.375
+            },
+            "supply_0": {
+              "median_ms": 51.790499999999994,
+              "min_ms": 51.59,
+              "max_ms": 52.234
+            },
+            "preloaded_compute_0": {
+              "median_ms": 13.0,
+              "min_ms": 12.891,
+              "max_ms": 13.412
+            }
+          },
+          "peak_working_set_mib": 467.0234375,
+          "elapsed_seconds": 23.630614399909973
+        },
+        "owned_strings_before_narrow_02": {
+          "values": {
+            "rocks_sql_0": {
+              "median_ms": 45.6425,
+              "min_ms": 44.984,
+              "max_ms": 46.372
+            },
+            "native_sql_0": {
+              "median_ms": 10.4095,
+              "min_ms": 10.312,
+              "max_ms": 10.476
+            },
+            "rocks_sql_1": {
+              "median_ms": 58.870000000000005,
+              "min_ms": 58.177,
+              "max_ms": 59.781
+            },
+            "native_sql_1": {
+              "median_ms": 22.244500000000002,
+              "min_ms": 21.68,
+              "max_ms": 22.768
+            },
+            "supply_0": {
+              "median_ms": 65.84100000000001,
+              "min_ms": 56.163,
+              "max_ms": 65.934
+            },
+            "preloaded_compute_0": {
+              "median_ms": 14.8645,
+              "min_ms": 14.688,
+              "max_ms": 15.024
+            }
+          },
+          "peak_working_set_mib": 517.69921875,
+          "elapsed_seconds": 24.589628799818456
+        }
+      },
+      "five_non_time_work_rows_equal": true,
+      "a_exact_replay": true,
+      "b_exact_replay": true,
+      "a_recheck": {
+        "name": "owned_strings_before_recheck_01",
+        "values": {
+          "rocks_sql_0": {
+            "median_ms": 55.201,
+            "min_ms": 39.24,
+            "max_ms": 72.897
+          },
+          "native_sql_0": {
+            "median_ms": 9.365,
+            "min_ms": 9.287,
+            "max_ms": 9.544
+          },
+          "rocks_sql_1": {
+            "median_ms": 49.971000000000004,
+            "min_ms": 48.782,
+            "max_ms": 52.232
+          },
+          "native_sql_1": {
+            "median_ms": 20.6725,
+            "min_ms": 19.311,
+            "max_ms": 22.355
+          },
+          "supply_0": {
+            "median_ms": 55.8655,
+            "min_ms": 55.773,
+            "max_ms": 55.937
+          },
+          "preloaded_compute_0": {
+            "median_ms": 12.971,
+            "min_ms": 12.929,
+            "max_ms": 13.813
+          }
+        },
+        "same_full_inputs_as_a1": true,
+        "elapsed_seconds": 24.659593399846926,
+        "five_non_time_work_rows_equal": true
+      },
+      "decision": "ACCEPT localized owned-decode reuse. A2 common compute slowdown and B1 numeric outlier retained; no fixed overall gain. No source/model/format/atomic/resource limit changes.",
+      "peak_working_set_claim": "No RSS reduction claimed. Four-run sampled peak working set: 467.023-517.699 MiB; A recheck 480.281 MiB. Whole-run preparation/oracle/LSM included."
+    },
+    "runs": {
+      "owned_strings_before_01": {
+        "exit_code": 1,
+        "pipeline_schema_valid": true,
+        "elapsed_seconds": 63.36650570016354,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "owned_strings_red_01": {
+        "exit_code": 1,
+        "csv_schema_valid": null,
+        "elapsed_seconds": 2.1063421999569982,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "owned_strings_green_01": {
+        "exit_code": 0,
+        "csv_schema_valid": null,
+        "elapsed_seconds": 13.390962400007993,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "owned_strings_owner_green_01": {
+        "exit_code": 0,
+        "csv_schema_valid": null,
+        "elapsed_seconds": 12.664830599911511,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "owned_strings_final_green_01": {
+        "exit_code": 0,
+        "csv_schema_valid": null,
+        "elapsed_seconds": 12.671124999877065,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "owned_strings_arena_green_01": {
+        "exit_code": 1,
+        "csv_schema_valid": null,
+        "elapsed_seconds": 12.808698599925265,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "owned_strings_resource_green_01": {
+        "exit_code": 0,
+        "csv_schema_valid": null,
+        "elapsed_seconds": 12.696284100180492,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "owned_strings_base_lifetime_01": {
+        "exit_code": 0,
+        "csv_schema_valid": null,
+        "elapsed_seconds": 8.102751299971715,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "owned_strings_operations_01": {
+        "exit_code": 0,
+        "elapsed_seconds": 21.84091729996726,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      }
+    },
+    "guards": [
+      "compressed VARCHAR only",
+      "same allocator",
+      "empty native arena only",
+      "full validation unchanged",
+      "inline/NULL frees decompressed memory",
+      "private scratch resets owners; append retains prefixes",
+      "independent heap refs retain owner",
+      "no RTTI or automatic COW assumption"
+    ],
+    "resource_followup": "ArenaAllocator::Reset keeps head but sets allocated_size=0; observed 8192-byte underreport; no core arena change in this slice",
+    "intermediate_runs": [
+      "owned_strings_after_narrow_01",
+      "owned_strings_final_narrow_01",
+      "owned_strings_bounded_narrow_01"
+    ],
+    "stopped_run": "owned_strings_before_01/operator_stop.json",
+    "manifest": {
+      "extension/rocksdb/storage/base_codec.cpp": "2133c6affb882b6ec4ce1931c0064a494b4267c59ab8f504d07d87935002290b",
+      "test/rocksdb/test_scan_predicates.cpp": "c1349e6410e74e7458b7005d13a599b6a8d481b9e602d8ca8010272f3161f5a3",
+      "build/yihudb-migration-release/duckdb.exe": "6b068263565d2739e5a269ed8d9dbd3116827952fa65d41795429bdd60532f0c",
+      "build/yihudb-migration-release/src/duckdb.dll": "ebcff5b4714db9a6dbaa6a2ef2d90d314ac263968a57d898713fca5219738528",
+      "build/yihudb-migration-release/extension/test/test.duckdb_extension": "70e895f9a9790de8f5cc98d393ec4fc8bbff095933512cfceda9f3d5b55e09a4",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "9fd44a0b83fa960eb20f4944aac0d150b1cef0877b939921b0e329846370b9a2",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "90baa35c958bdc2c1b6447b1891ae976dc67c066765e63c1fb5f3a163744c84c",
+      "build/yihudb-migration-release/test/extension/yihudb_program_tests.duckdb_extension": "d3063728a85211bcbaefdfc3080dd237c7a640c61837d25f5a6f5b9ec08961cf",
+      "build/yihudb-migration-release/CMakeCache.txt": "a77ba3118228e956f8504594585486573c8d94addf23dba1bae65795a576e189",
+      "driver/run_current_baseline.py": "8683ca694ccb01cda4dad41353c1e2a8aa31435c34d6a5301bce1c9794ba8535",
+      "driver/run_storage_check.py": "97d431b9b178524f0c9931f41b36283ebf2dc2dbb9f5600591806583ae80cbf9"
+    },
+    "integration": {
+      "build": {
+        "exit_code": 0,
+        "elapsed_seconds": 199.3924455998931
+      },
+      "gate": {
+        "exit_code": 0,
+        "elapsed_seconds": 12.265079400036484,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "sql": {
+        "exit_code": 0,
+        "elapsed_seconds": 1.0573607999831438,
+        "frozen_unchanged": true,
+        "expected_matches": true,
+        "scope": "CBO fixed/empty materialization, Hive grouping and scalar/DISTINCT result wiring; not core allocator or costing unit-test proof"
+      },
+      "head": "a938c7d2f8ef3df4afff8ebf4b0281239ff375b3",
+      "core_cpp_tests_enabled": false,
+      "evidence": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\owned_strings_merged_20261215a"
+    },
+    "allocator_call_scope": "Observed payload allocator calls only: 1 decompression + 6 string backing -> 1 decompression. Auxiliary holder/control allocations are not counted by this observer; bounded metadata allowance unchanged."
   }
 }

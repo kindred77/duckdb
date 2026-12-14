@@ -15,6 +15,15 @@ namespace duckdb {
 namespace rocks_storage {
 
 namespace {
+struct DecodedColumnBuffer final : AuxiliaryDataHolder {
+	explicit DecodedColumnBuffer(AllocatedData data) : data(std::move(data)) {
+	}
+	idx_t GetAllocationSize() const override {
+		return data.GetSize();
+	}
+	AllocatedData data;
+};
+
 idx_t ValidityBytes(idx_t count) {
 	return count / 8 + (count % 8 != 0);
 }
@@ -107,7 +116,7 @@ uint32_t EncodeValues<string_t>(const Vector &input, idx_t offset, idx_t count, 
 
 template <class T>
 void DecodeValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t count, idx_t size, Vector &result,
-                  idx_t offset) {
+                  idx_t offset, optional_ptr<AllocatedData>) {
 	const auto validity_size = ValidityBytes(count);
 	if (size < validity_size || (size - validity_size) / sizeof(T) != count ||
 	    (size - validity_size) % sizeof(T) != 0) {
@@ -136,7 +145,7 @@ void DecodeValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t count,
 
 template <>
 void DecodeValues<string_t>(const_data_ptr_t data, const_data_ptr_t validity, idx_t count, idx_t size, Vector &result,
-                            idx_t offset) {
+                            idx_t offset, optional_ptr<AllocatedData> decoded) {
 	const auto validity_size = ValidityBytes(count);
 	if (size < validity_size || count + 1 > (size - validity_size) / sizeof(uint32_t)) {
 		throw InvalidInputException("Invalid string column offsets length");
@@ -148,6 +157,7 @@ void DecodeValues<string_t>(const_data_ptr_t data, const_data_ptr_t validity, id
 		throw InvalidInputException("Invalid string column offset endpoints");
 	}
 	auto writer = FlatVector::Writer<string_t>(result, count, offset);
+	bool owns_payload = false;
 	idx_t previous = 0;
 	for (idx_t i = 0; i < count; ++i) {
 		const auto next = LoadLE(offsets + (i + 1) * 4, 4);
@@ -155,7 +165,19 @@ void DecodeValues<string_t>(const_data_ptr_t data, const_data_ptr_t validity, id
 			throw InvalidInputException("Invalid string column offset range");
 		}
 		if (Valid(validity, i)) {
-			writer.WriteValue(string_t(reinterpret_cast<const char *>(payload + previous), uint32_t(next - previous)));
+			auto value = string_t(reinterpret_cast<const char *>(payload + previous), uint32_t(next - previous));
+			if (decoded && !value.IsInlined()) {
+				if (StringVector::GetStringAllocator(result).IsEmpty()) {
+					result.AddAuxiliaryData(make_uniq<DecodedColumnBuffer>(std::move(*decoded)));
+					owns_payload = true;
+				}
+				decoded = nullptr;
+			}
+			if (owns_payload) {
+				writer.WriteStringRef(value);
+			} else {
+				writer.WriteValue(value);
+			}
 		} else {
 			if (next != previous) {
 				throw InvalidInputException("Nonempty payload for a NULL string");
@@ -188,7 +210,7 @@ struct ColumnCodec {
 	uint16_t encoding;
 	idx_t (*measure)(const Vector &, idx_t, idx_t, idx_t);
 	uint32_t (*encode)(const Vector &, idx_t, idx_t, data_ptr_t);
-	void (*decode)(const_data_ptr_t, const_data_ptr_t, idx_t, idx_t, Vector &, idx_t);
+	void (*decode)(const_data_ptr_t, const_data_ptr_t, idx_t, idx_t, Vector &, idx_t, optional_ptr<AllocatedData>);
 	void (*scatter)(const Vector &, std::span<const ColumnScatterPosition>, Vector &);
 };
 
@@ -371,14 +393,25 @@ static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &alloca
 		staging.Destroy();
 		staging.Initialize(allocator, {type}, MaxValue<idx_t>(page.row_count, 1));
 	} else if (type.id() == LogicalTypeId::VARCHAR) {
-		// Keep the private string arena capacity across scratch reuse.
-		StringVector::GetStringAllocator(staging.data[0]).Reset();
+		auto &buffer = StringVector::GetStringBuffer(staging.data[0]);
+		auto &arena = buffer.GetStringAllocator();
+		const auto &auxiliary = buffer.GetAuxiliaryData();
+		if (auxiliary && auxiliary->data.size() > 1) {
+			// Drop page owners and inherited heap references without retaining scratch history.
+			buffer.ClearAuxiliaryData();
+		} else {
+			arena.Reset();
+		}
 		FlatVector::ValidityMutable(staging.data[0]).SetAllValid(staging.GetCapacity());
 		staging.SetChildCardinality(0);
 	} else {
 		staging.Reset();
 	}
-	codec.decode(data, validity, page.row_count, page.decoded_length, staging.data[0], offset);
+	optional_ptr<AllocatedData> owned;
+	if (page.compression == 1 && decoded.GetAllocator().get() == staging.data[0].Buffer().GetAllocator().get()) {
+		owned = &decoded;
+	}
+	codec.decode(data, validity, page.row_count, page.decoded_length, staging.data[0], offset, owned);
 	staging.CheckCardinality(offset + page.row_count);
 }
 void DecodeColumnPage(const ColumnPageView &page, Allocator &allocator, Vector &output, idx_t limit) {
