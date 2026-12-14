@@ -67,9 +67,9 @@ struct ScanReadMetrics {
 	std::uint64_t read_base_ns {0};
 	std::uint64_t read_delta_ns {0};
 	std::uint64_t read_visibility_ns {0};
-	// Target construction is a visibility subset; capacity/key/build timings are disjoint subsets of it.
+	// Target construction is a visibility subset; capacity/preflight/encode-build timings are disjoint subsets of it.
 	std::uint64_t read_targets_ns {0};
-	std::uint64_t read_target_capacity_ns {0}, read_target_keys_ns {0}, read_target_build_ns {0};
+	std::uint64_t read_target_capacity_ns {0}, read_target_preflight_ns {0}, read_target_encode_build_ns {0};
 	std::uint64_t target_keys_encoded {0}, targets_constructed {0};
 	std::uint64_t read_output_ns {0};
 	std::uint64_t read_cleanup_ns {0};

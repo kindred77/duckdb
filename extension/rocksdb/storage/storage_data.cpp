@@ -345,11 +345,9 @@ idx_t PrimaryKeyBytes(const Vector &input, idx_t limit, idx_t key_limit) {
 	Require(input.GetType() == LogicalType::VARCHAR, "Unsupported storage primary key type");
 	return PrimaryKeyBytes<string_t>(input, limit, key_limit);
 }
-template <class T>
-vector<string> PrimaryKeys(const Vector &input, idx_t limit, optional_ptr<StorageWriteMetrics> metrics = nullptr) {
-	PrimaryKeyBytes<T>(input, limit, limit);
-	vector<string> result;
-	result.reserve(input.size());
+template <class T, class CONSUMER>
+void EncodeValidatedPrimaryKeys(const Vector &input, CONSUMER &&consume,
+                                optional_ptr<StorageWriteMetrics> metrics = nullptr) {
 	auto values = input.Values<T>();
 	for (auto entry : values) {
 		string encoded;
@@ -362,8 +360,15 @@ vector<string> PrimaryKeys(const Vector &input, idx_t limit, optional_ptr<Storag
 		if (metrics) {
 			metrics->primary_key_encoded_bytes += encoded.size();
 		}
-		result.push_back(std::move(encoded));
+		consume(std::move(encoded));
 	}
+}
+template <class T>
+vector<string> PrimaryKeys(const Vector &input, idx_t limit, optional_ptr<StorageWriteMetrics> metrics = nullptr) {
+	PrimaryKeyBytes<T>(input, limit, limit);
+	vector<string> result;
+	result.reserve(input.size());
+	EncodeValidatedPrimaryKeys<T>(input, [&](string &&key) { result.push_back(std::move(key)); }, metrics);
 	return result;
 }
 vector<string> PrimaryKeys(const Vector &input, idx_t limit, optional_ptr<StorageWriteMetrics> metrics = nullptr) {
@@ -1789,25 +1794,29 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				CheckTargetCapacity<string_t>(primary, active, slots, bytes_per_row, metadata.bytes);
 			}
 		}
-		vector<string> keys;
 		{
-			ScanReadTimer key_time(scan_metrics, &ScanReadMetrics::read_target_keys_ns);
-			keys = PrimaryKeys(primary, metadata.bytes - metadata.used);
-			if (scan_metrics) {
-				scan_metrics->target_keys_encoded += keys.size();
-			}
-			for (const auto &key : keys) {
-				metadata.Take(Add(key.size(), sizeof(string), metadata.bytes));
-			}
+			ScanReadTimer preflight_time(scan_metrics, &ScanReadMetrics::read_target_preflight_ns);
+			PrimaryKeyBytes(primary, metadata.bytes - metadata.used, metadata.bytes - metadata.used);
 		}
-		ScanReadTimer build_time(scan_metrics, &ScanReadMetrics::read_target_build_ns);
-		for (idx_t index = 0; index < selected; ++index) {
-			const auto slot = active.get_index(index);
-			output.targets.push_back({{snapshot.domain->catalog, table.table_id, std::move(keys[index])},
+		ScanReadTimer build_time(scan_metrics, &ScanReadMetrics::read_target_encode_build_ns);
+		output.targets.reserve(output.targets.size() + selected);
+		idx_t index = 0;
+		auto append = [&](string &&key) {
+			metadata.Take(Add(key.size(), sizeof(string), metadata.bytes));
+			if (scan_metrics) {
+				scan_metrics->target_keys_encoded++;
+			}
+			const auto slot = active.get_index(index++);
+			output.targets.push_back({{snapshot.domain->catalog, table.table_id, std::move(key)},
 			                          {tablet, row_group.row_group_id, ordinal_at(slot)}});
 			if (scan_metrics) {
 				scan_metrics->targets_constructed++;
 			}
+		};
+		if (primary.GetType() == LogicalType::BIGINT) {
+			EncodeValidatedPrimaryKeys<int64_t>(primary, append);
+		} else {
+			EncodeValidatedPrimaryKeys<string_t>(primary, append);
 		}
 	}
 	start_phase(&ScanReadMetrics::read_output_ns);
