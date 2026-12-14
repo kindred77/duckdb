@@ -780,6 +780,7 @@ TEST_CASE("CBO adaptive CTE lower bounds do not require optional producer materi
 	cte.inputs = {CostRows(8, 16), CostRows(1, 8)};
 	cte.output = CostRows(1, 8);
 	cte.memory_check_deferred = true;
+	cte.cte_materialization_block_bytes = 256;
 	CostResources resources;
 	resources.memory_limit_bytes = 64;
 	auto lower = model.GetLowerBound(cte, resources);
@@ -790,6 +791,17 @@ TEST_CASE("CBO adaptive CTE lower bounds do not require optional producer materi
 	CHECK(lower.startup == 0);
 	CHECK(lower.peak_memory_bytes == 0);
 	CHECK(lower.total == 0);
+
+	cte.inputs[0] = CostRows(0, 16);
+	cte.cte_materialization_rows = 0;
+	for (auto policy : {CTEExecutionPolicy::ADAPTIVE, CTEExecutionPolicy::MATERIALIZE}) {
+		cte.cte_policy = policy;
+		cte.memory_check_deferred = policy == CTEExecutionPolicy::ADAPTIVE;
+		const auto empty = model.Estimate(cte, resources, {CostEstimate(), CostEstimate()});
+		REQUIRE(empty.feasible);
+		CHECK(empty.peak_memory_bytes == 0);
+		CHECK(empty.write_bytes == 0);
+	}
 }
 
 TEST_CASE("CBO adaptive CTE materialization estimates do not become parent resident floors",
@@ -800,14 +812,15 @@ TEST_CASE("CBO adaptive CTE materialization estimates do not become parent resid
 	cte.inputs = {CostRows(8, 16), CostRows(1, 8)};
 	cte.output = CostRows(1, 8);
 	cte.memory_check_deferred = true;
+	cte.cte_materialization_block_bytes = 256;
 	CostResources resources;
 	resources.memory_limit_bytes = 64;
 	auto result = model.Estimate(cte, resources, {CostEstimate(), CostEstimate()});
 	REQUIRE(result.feasible);
-	CHECK(result.peak_memory_bytes == 128);
+	CHECK(result.peak_memory_bytes == 256);
 	REQUIRE(result.deferred_memory);
 	CHECK(result.deferred_memory->required_peak_bytes == 0);
-	CHECK(result.deferred_memory->conditional_peak_bytes == 128);
+	CHECK(result.deferred_memory->conditional_peak_bytes == 256);
 	CHECK(result.memory_check_deferred);
 	CHECK(result.memory_is_estimate);
 	CHECK(result.reclaimable_memory_bytes == 0);
@@ -819,10 +832,10 @@ TEST_CASE("CBO adaptive CTE materialization estimates do not become parent resid
 	parent.fixed_memory_bytes = 16;
 	auto combined = model.Estimate(parent, resources, {result});
 	REQUIRE(combined.feasible);
-	CHECK(combined.peak_memory_bytes == 144);
+	CHECK(combined.peak_memory_bytes == 272);
 	REQUIRE(combined.deferred_memory);
 	CHECK(combined.deferred_memory->required_peak_bytes == 16);
-	CHECK(combined.deferred_memory->conditional_peak_bytes == 128);
+	CHECK(combined.deferred_memory->conditional_peak_bytes == 256);
 	CHECK(combined.memory_check_deferred);
 	CHECK(combined.reclaimable_memory_bytes == 0);
 	CHECK(combined.spill_bytes == 0);
