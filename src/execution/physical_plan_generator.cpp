@@ -83,21 +83,18 @@ unique_ptr<PhysicalPlan> PhysicalPlanGenerator::Plan(unique_ptr<LogicalOperator>
 	return std::move(physical_plan);
 }
 
-void ResolveNativePlanBindings(ClientContext &context, LogicalOperator &op) {
-	auto &profiler = QueryProfiler::Get(context);
+void ResolveNativePlanColumns(ClientContext &context, LogicalOperator &op) {
+	auto timer = QueryProfiler::Get(context).StartTimer<MetricPhysicalPlannerColumnBinding>();
+	ColumnBindingResolver resolver;
+	resolver.VisitOperator(op);
+}
 
-	// Resolve the types of each operator.
+void ResolveNativePlanBindings(ClientContext &context, LogicalOperator &op) {
 	{
-		auto timer = profiler.StartTimer<MetricPhysicalPlannerResolveTypes>();
+		auto timer = QueryProfiler::Get(context).StartTimer<MetricPhysicalPlannerResolveTypes>();
 		op.ResolveOperatorTypes();
 	}
-
-	// Resolve the column references.
-	{
-		auto timer = profiler.StartTimer<MetricPhysicalPlannerColumnBinding>();
-		ColumnBindingResolver resolver;
-		resolver.VisitOperator(op);
-	}
+	ResolveNativePlanColumns(context, op);
 }
 
 PhysicalOperator &PhysicalPlanGenerator::ResolveAndPlan(LogicalOperator &op) {
@@ -121,19 +118,20 @@ unique_ptr<PhysicalPlan> PhysicalPlanGenerator::PlanInternal(LogicalOperator &op
 	return FinishNativePlan(context, std::move(physical_plan), root, op.estimated_cardinality);
 }
 
+PhysicalOperator &PrepareNativePlanRoot(ClientContext &context, PhysicalPlan &plan, PhysicalOperator &root,
+                                        idx_t cardinality) {
+	root.estimated_cardinality = cardinality;
+	auto verify = Settings::Get<DebugVerifyVectorSetting>(context);
+	if (verify != DebugVectorVerification::NONE && verify != DebugVectorVerification::DICTIONARY_EXPRESSION &&
+	    verify != DebugVectorVerification::VARIANT_VECTOR && verify != DebugVectorVerification::SHREDDED_VECTOR) {
+		return plan.Make<PhysicalVerifyVector>(root, verify);
+	}
+	return root;
+}
+
 unique_ptr<PhysicalPlan> FinishNativePlan(ClientContext &context, unique_ptr<PhysicalPlan> plan, PhysicalOperator &root,
                                           idx_t cardinality) {
-	plan->SetRoot(root);
-	plan->Root().estimated_cardinality = cardinality;
-
-	auto debug_verify_vector = Settings::Get<DebugVerifyVectorSetting>(context);
-	if (debug_verify_vector != DebugVectorVerification::NONE) {
-		if (debug_verify_vector != DebugVectorVerification::DICTIONARY_EXPRESSION &&
-		    debug_verify_vector != DebugVectorVerification::VARIANT_VECTOR &&
-		    debug_verify_vector != DebugVectorVerification::SHREDDED_VECTOR) {
-			plan->SetRoot(plan->Make<PhysicalVerifyVector>(plan->Root(), debug_verify_vector));
-		}
-	}
+	plan->SetRoot(PrepareNativePlanRoot(context, *plan, root, cardinality));
 	return plan;
 }
 

@@ -4,6 +4,7 @@
 #include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -47,7 +48,14 @@ static unique_ptr<TableFilterSet> MoveTableFilters(LogicalGet &get) {
 PhysicalOperator &
 PhysicalPlanGenerator::CreateTableInOutPlan(LogicalGet &op, optional_ptr<const NativeTableInOutInputPlan> input_plan) {
 	auto column_ids = op.GetColumnIds();
-	reference<PhysicalOperator> child = ResolveAndPlan(*op.children[0]);
+	auto &child = ResolveAndPlan(*op.children[0]);
+	return BuildNativeTableInOut(context, *this, op, child, std::move(column_ids), input_plan);
+}
+
+PhysicalOperator &BuildNativeTableInOut(ClientContext &context, PhysicalPlanGenerator &generator, LogicalGet &op,
+                                        PhysicalOperator &input, vector<ColumnIndex> column_ids,
+                                        optional_ptr<const NativeTableInOutInputPlan> input_plan) {
+	reference<PhysicalOperator> child = input;
 	auto &child_types = child.get().types;
 
 	shared_ptr<const NativeTableInOutInputPlan> prepared;
@@ -57,8 +65,8 @@ PhysicalPlanGenerator::CreateTableInOutPlan(LogicalGet &op, optional_ptr<const N
 	}
 	input_plan->Validate(child_types, op.input_table_types);
 	if (!input_plan->expressions.empty()) {
-		auto &projection = Make<PhysicalProjection>(input_plan->types, input_plan->CopyExpressions(),
-		                                            child.get().estimated_cardinality);
+		auto &projection = generator.Make<PhysicalProjection>(input_plan->types, input_plan->CopyExpressions(),
+		                                                      child.get().estimated_cardinality);
 		projection.children.push_back(child);
 		child = projection;
 	}
@@ -98,9 +106,9 @@ PhysicalPlanGenerator::CreateTableInOutPlan(LogicalGet &op, optional_ptr<const N
 		                              "input that is correlated with an outer query",
 		                              op.function.GetName());
 	}
-	auto &table_in_out = Make<PhysicalTableInOutFunction>(op.types, op.function, std::move(op.bind_data), column_ids,
-	                                                      std::move(projection_indices), std::move(table_filters),
-	                                                      op.estimated_cardinality, std::move(op.projected_input));
+	auto &table_in_out = generator.Make<PhysicalTableInOutFunction>(
+	    op.types, op.function, std::move(op.bind_data), column_ids, std::move(projection_indices),
+	    std::move(table_filters), op.estimated_cardinality, std::move(op.projected_input));
 	table_in_out.children.push_back(child);
 	auto &cast_table_in_out = table_in_out.Cast<PhysicalTableInOutFunction>();
 	cast_table_in_out.ordinality_idx = ordinality_idx;

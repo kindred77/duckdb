@@ -283,6 +283,15 @@ TEST_CASE("CBO paired top key plans own fresh producer and receiver state", "[cb
 			}
 			CHECK(bound_top);
 			CHECK(bound_key);
+			auto direct_physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(direct));
+			auto &direct_filter = FindPhysicalTopKey(direct_physical->Root());
+			auto &direct_upper = FindPhysicalTopN(direct_physical->Root());
+			REQUIRE(direct_filter.dynamic_filter);
+			REQUIRE(direct_upper.dynamic_filter);
+			CHECK(direct_filter.dynamic_filter != direct_upper.dynamic_filter);
+			CHECK(HasPhysicalTopKeyReceiver(direct_physical->Root(), direct_filter.dynamic_filter));
+			CHECK(HasPhysicalTopKeyReceiver(direct_physical->Root(), direct_upper.dynamic_filter));
+			CHECK_FALSE(HasPhysicalTopKeyReceiver(direct_physical->Root(), original));
 			auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *binder);
 			auto physical =
 			    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);

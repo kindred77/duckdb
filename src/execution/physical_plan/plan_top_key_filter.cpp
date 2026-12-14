@@ -36,9 +36,10 @@ bool NativeTopKeyRecipe::HasDynamicFilter() const {
 	return bool(dynamic_program);
 }
 
-void NativeTopKeyRecipe::ValidateSignature(const LogicalTopKeyFilter &logical, bool bound) const {
-	if (logical.children.size() != 1 || (!bound && logical.children[0]->types != input_types) ||
-	    logical.types != output_types || logical.limit != limit || logical.orders.size() != orders.size()) {
+void NativeTopKeyRecipe::ValidateSignature(const LogicalTopKeyFilter &logical, const vector<LogicalType> &actual_input,
+                                           bool bound) const {
+	if (actual_input != input_types || logical.types != output_types || logical.limit != limit ||
+	    logical.orders.size() != orders.size()) {
 		throw InternalException("Frozen TopKey parameters or schema changed");
 	}
 	for (idx_t i = 0; i < orders.size(); i++) {
@@ -54,7 +55,10 @@ void NativeTopKeyRecipe::ValidateSignature(const LogicalTopKeyFilter &logical, b
 
 void NativeTopKeyRecipe::Bind(ClientContext &context, LogicalTopKeyFilter &logical) const {
 	scope.Validate(context, logical);
-	ValidateSignature(logical, false);
+	if (logical.children.size() != 1) {
+		throw InternalException("Frozen TopKey has invalid input arity");
+	}
+	ValidateSignature(logical, logical.children[0]->types, false);
 	if (logical.dynamic_filter) {
 		throw InternalException("Frozen TopKey already owns a producer");
 	}
@@ -65,7 +69,10 @@ void NativeTopKeyRecipe::Bind(ClientContext &context, LogicalTopKeyFilter &logic
 
 void NativeTopKeyRecipe::Validate(ClientContext &context, const LogicalTopKeyFilter &logical) const {
 	scope.Validate(context, logical);
-	ValidateSignature(logical, false);
+	if (logical.children.size() != 1) {
+		throw InternalException("Frozen TopKey has invalid input arity");
+	}
+	ValidateSignature(logical, logical.children[0]->types, false);
 
 	if (bool(logical.dynamic_filter) != bool(dynamic_program)) {
 		throw InternalException("Frozen TopKey producer mode changed");
@@ -91,10 +98,10 @@ PhysicalOperator &BuildNativeTopKeyFilter(ClientContext &context, PhysicalPlanGe
 PhysicalOperator &NativeTopKeyRecipe::Build(ClientContext &context, PhysicalPlanGenerator &generator,
                                             LogicalTopKeyFilter &logical, PhysicalOperator &child) const {
 	scope.ValidateContext(context);
-	ValidateSignature(logical, true);
-	if (child.types != input_types) {
-		throw InternalException("Frozen TopKey physical input schema changed");
+	if (!logical.children.empty() && logical.children.size() != 1) {
+		throw InternalException("Frozen TopKey has invalid input arity");
 	}
+	ValidateSignature(logical, child.types, true);
 	if (bool(logical.dynamic_filter) != bool(dynamic_program)) {
 		throw InternalException("Frozen TopKey construction mode changed");
 	}

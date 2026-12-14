@@ -9,6 +9,9 @@
 #include "test_exception_matcher.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/native_physical_plan_builder.hpp"
+#include "duckdb/execution/operator/helper/physical_prepare.hpp"
+#include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -437,6 +440,44 @@ TEST_CASE("CBO direct inspection preserves native statement wrappers and early r
 		CHECK(actual->children[0]->types == expected->children[0]->types);
 		if (actual->type == LogicalOperatorType::LOGICAL_EXPLAIN) {
 			CHECK(actual->Cast<LogicalExplain>().logical_plan_opt == expected->Cast<LogicalExplain>().logical_plan_opt);
+		}
+	}
+
+	shared_ptr<Binder> legacy_physical_binder;
+	auto legacy_physical_input = BindOptimizerQuery(con, std::get<0>(mode), legacy_physical_binder);
+	CostBasedOptimizer legacy_builder(*legacy_physical_binder, *con.context, options);
+	auto expected_physical = legacy_builder.Optimize(std::move(legacy_physical_input));
+	shared_ptr<Binder> direct_physical_binder;
+	auto direct_physical_input = BindOptimizerQuery(con, std::get<0>(mode), direct_physical_binder);
+	CostBasedOptimizer direct_builder(*direct_physical_binder, *con.context, options);
+	auto direct_physical = direct_builder.OptimizePhysicalSelectionForTesting(std::move(direct_physical_input));
+	auto actual_physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(direct_physical.root));
+	auto &expected_root = expected_physical->Root();
+	auto &actual_root = actual_physical->Root();
+	REQUIRE(actual_root.type == expected_root.type);
+	CHECK(actual_root.types == expected_root.types);
+	if (actual_root.type == PhysicalOperatorType::PREPARE) {
+		auto &cached = actual_root.Cast<PhysicalPrepare>().prepared;
+		auto &expected_cached = expected_root.Cast<PhysicalPrepare>().prepared;
+		REQUIRE(cached->physical_plan);
+		REQUIRE(expected_cached->physical_plan);
+		CHECK(cached->types == expected_cached->types);
+		CHECK(cached->physical_plan->Root().type == expected_cached->physical_plan->Root().type);
+	} else if (actual_root.type == PhysicalOperatorType::EXPLAIN_ANALYZE) {
+		REQUIRE(actual_root.children.size() == 1);
+		REQUIRE(expected_root.children.size() == 1);
+		CHECK(actual_root.children[0].get().type == expected_root.children[0].get().type);
+	} else {
+		REQUIRE(actual_root.type == PhysicalOperatorType::COLUMN_DATA_SCAN);
+		auto &actual_result = *actual_root.Cast<PhysicalColumnDataScan>().collection;
+		auto &expected_result = *expected_root.Cast<PhysicalColumnDataScan>().collection;
+		REQUIRE(actual_result.Count() > 0);
+		REQUIRE(actual_result.Count() == expected_result.Count());
+		auto actual_rows = actual_result.GetRows();
+		auto expected_rows = expected_result.GetRows();
+		for (idx_t row = 0; row < actual_result.Count(); row++) {
+			CHECK(actual_rows.GetValue(0, row) == expected_rows.GetValue(0, row));
+			CHECK(actual_rows.GetValue(1, row) == expected_rows.GetValue(1, row));
 		}
 	}
 	con.Rollback();

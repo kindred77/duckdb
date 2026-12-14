@@ -1383,7 +1383,8 @@ TEST_CASE("CBO native CTE search passes the selected producer pair to both consu
           "[cbo][cbo_plan_selection][cbo_a54_cte_search]") {
 	const auto quota = GENERATE(0, 200000);
 	const auto side_effects = GENERATE(false, true);
-	CAPTURE(quota, side_effects);
+	const auto direct = GENERATE(false, true);
+	CAPTURE(quota, side_effects, direct);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cs_cte(k INTEGER,v INTEGER); "
@@ -1490,10 +1491,16 @@ TEST_CASE("CBO native CTE search passes the selected producer pair to both consu
 		SearchEnvironment constrained;
 		constrained.resources.memory_limit_bytes = 0;
 		CHECK_FALSE(engine.Optimize(root, required, constrained).best);
-		auto selected = NativePlanSelection::Extract(memo, root, cte, provider, budget, *planner.binder);
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-		owner.physical_plan =
-		    NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+		if (direct) {
+			owner.physical_plan = NativePhysicalPlanBuilder::Plan(
+			    *con.context,
+			    NativePlanSelection::ExtractPhysicalTree(memo, root, cte, provider, budget, *planner.binder));
+		} else {
+			auto selected = NativePlanSelection::Extract(memo, root, cte, provider, budget, *planner.binder);
+			owner.physical_plan =
+			    NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+		}
 		owner.names = planner.names;
 		owner.types = planner.types;
 		owner.properties = planner.properties;
