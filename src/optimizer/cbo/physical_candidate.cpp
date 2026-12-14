@@ -856,8 +856,8 @@ struct NativePhysicalCandidateProvider::State {
 		return MinValue(native_threads, bind.table.Cast<DuckTableEntry>().GetStorage().MaxThreads(context));
 	}
 
-	optional<double> EstimateResidentStateCopies(GroupExpressionId expression, const Expression &key,
-	                                             const CostContext &input, NativeCandidateWork &work) {
+	optional<double> EstimateSinkStateCopies(GroupExpressionId expression, const Expression &key,
+	                                         const CostContext &input, NativeCandidateWork &work) {
 		const auto &source = input.properties.partition_source;
 		const auto &type = key.GetReturnType();
 		if (!source.source.IsValid() || key.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
@@ -1018,21 +1018,21 @@ struct NativePhysicalCandidateProvider::State {
 			peak = MaxValue(peak, double(memory.RequiredSinkReservation(demand)));
 			const bool force_export = force_external && state.export_plan;
 			const bool external_rows = peak > budget && state.kind != AggregateStateMemoryKind::UNKNOWN;
-			optional<double> resident_copies;
-			if (!ungrouped && !has_distinct && !force_export && !external_rows && selected_input &&
-			    aggregate.groups.size() == 1 && !emits_on_empty &&
-			    (aggregate.grouping_sets.empty() || aggregate.grouping_sets.size() == 1) &&
+			optional<double> sink_copies;
+			// Export at the end of a worker's sink moves the partial rows it has already formed.
+			// Under pressure the sink can abandon its table repeatedly, adding copies within a worker.
+			if (!ungrouped && !has_distinct && !external_rows && selected_input && aggregate.groups.size() == 1 &&
+			    !emits_on_empty && (aggregate.grouping_sets.empty() || aggregate.grouping_sets.size() == 1) &&
 			    groups + STANDARD_VECTOR_SIZE < double(GroupedAggregateHashTable::ResizeThreshold(sink_capacity))) {
-				resident_copies = EstimateResidentStateCopies(expression, *aggregate.groups[0], *selected_input, work);
+				sink_copies = EstimateSinkStateCopies(expression, *aggregate.groups[0], *selected_input, work);
 			}
-			if (!ungrouped && !has_distinct && (force_export || external_rows || resident_copies)) {
+			if (!ungrouped && !has_distinct && (force_export || external_rows || sink_copies)) {
 				auto &state_work = *cost.aggregate_state_work;
 				const auto functions = double(layout.GetAggregates().size());
-				const auto merge_rows =
-				    resident_copies ? MinValue(materialized, groups * *resident_copies) : materialized;
+				const auto merge_rows = sink_copies ? MinValue(materialized, groups * *sink_copies) : materialized;
 				const auto duplicates = (merge_rows - groups) * functions;
 				const auto key_work = NativeCandidateAdd(0, merge_rows * double(layout.ColumnCount() - 1));
-				const auto imports = force_export ? NativeCandidateAdd(0, materialized * functions) : 0;
+				const auto imports = force_export ? NativeCandidateAdd(0, merge_rows * functions) : 0;
 				// Only repeated keys combine states. A new key moves the source row into the result table.
 				state_work.merge_key_work = NativeCandidateAdd(state_work.merge_key_work, key_work);
 				state_work.combine_states = NativeCandidateAdd(state_work.combine_states, duplicates);

@@ -3580,23 +3580,25 @@ TEST_CASE("CBO grouped aggregate state work follows native grouping sets",
 	CHECK(aggregate->cost.total - aggregate->cost.startup == Approx(output_rows + remaining_work));
 }
 
-TEST_CASE("CBO resident hash aggregate costs selected scan key overlap",
-          "[cbo][cbo_plan_selection][cbo_hash_merge_overlap]") {
+TEST_CASE("CBO hash aggregate costs selected scan key overlap", "[cbo][cbo_plan_selection][cbo_hash_merge_overlap]") {
 	enum class Layout : uint8_t { CLUSTERED, INTERLEAVED, VECTOR_SCHEDULE, UPDATED_KEY };
 	const auto layout = GENERATE(Layout::CLUSTERED, Layout::INTERLEAVED, Layout::VECTOR_SCHEDULE, Layout::UPDATED_KEY);
-	CAPTURE(idx_t(layout));
+	const auto force_export = GENERATE(false, true);
+	CAPTURE(idx_t(layout), force_export);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=2; SET perfect_ht_threshold=0; SET memory_limit='112MB'"));
+	REQUIRE_NO_FAIL(con.Query(force_export ? "SET debug_force_external=true" : "SET debug_force_external=false"));
 	if (layout == Layout::VECTOR_SCHEDULE) {
 		REQUIRE_NO_FAIL(con.Query("PRAGMA verify_parallelism"));
 	}
 	const string key = layout == Layout::INTERLEAVED ? "i % 4096" : "i // 160";
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cs_merge AS SELECT i AS unused, " + key + " AS k FROM range(655360) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cs_merge AS SELECT i AS unused, " + key +
+	                          " AS k, repeat('x', 32) AS payload FROM range(655360) t(i)"));
 	if (layout == Layout::UPDATED_KEY) {
 		REQUIRE_NO_FAIL(con.Query("UPDATE cs_merge SET k = 1 - k WHERE unused IN (0, 160)"));
 	}
-	const string sql = "SELECT a, count(*) FROM (SELECT k AS a FROM cs_merge) s GROUP BY a";
+	const string sql = "SELECT a, count(*), min(payload) FROM (SELECT k AS a, payload FROM cs_merge) s GROUP BY a";
 	auto prepared = con.Prepare(sql);
 	REQUIRE_FALSE(prepared->HasError());
 	con.BeginTransaction();
@@ -3623,15 +3625,17 @@ TEST_CASE("CBO resident hash aggregate costs selected scan key overlap",
 	const auto &state = *aggregate->input.aggregate_state_work;
 	const auto groups = aggregate->input.output.local_rows;
 	REQUIRE(groups > 0);
-	const auto copies = layout == Layout::INTERLEAVED ? 2 : 1;
 	const bool scan_ranges = layout == Layout::INTERLEAVED || layout == Layout::CLUSTERED;
-	CHECK(state.merge_key_work == (scan_ranges ? groups * copies : 0));
-	CHECK(state.combine_states == groups * (copies - 1));
-	CHECK(state.initialize_states == groups * copies);
-	if (scan_ranges) {
-		const auto merge_work = state.merge_key_work + state.combine_states;
+	const auto copies = layout == Layout::INTERLEAVED || (force_export && !scan_ranges) ? 2 : 1;
+	CHECK(state.merge_key_work == (scan_ranges || force_export ? groups * copies : 0));
+	CHECK(state.combine_states == 2 * groups * (copies - 1));
+	CHECK(state.initialize_states == 2 * groups * copies);
+	CHECK(state.import_states == (force_export ? 2 * groups * copies : 0));
+	if (scan_ranges || force_export) {
+		const auto merge_work = state.merge_key_work + state.combine_states + state.import_states;
 		const auto first_output = MinValue(groups / 2, double(STANDARD_VECTOR_SIZE));
-		CHECK(aggregate->cost.total - aggregate->cost.startup == Approx(2 * groups - first_output + merge_work / 2));
+		CHECK(aggregate->cost.total - aggregate->cost.startup ==
+		      Approx(3 * groups - 2 * first_output + merge_work / 2));
 	}
 
 	auto selected =
@@ -3647,6 +3651,7 @@ TEST_CASE("CBO resident hash aggregate costs selected scan key overlap",
 	REQUIRE(returned->Collection().Count() == 4096);
 	for (idx_t row = 0; row < returned->Collection().Count(); row++) {
 		REQUIRE(returned->Collection().GetValue(1, row) == Value::BIGINT(160));
+		REQUIRE(returned->Collection().GetValue(2, row) == Value(string(32, 'x')));
 	}
 }
 

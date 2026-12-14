@@ -291,6 +291,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [原生扫描的有界分区统计](gporca_alignment_a6_hash_aggregate_runtime_work.md#原生扫描的有界分区统计)，提供常驻归并估价需要的扫描统计入口。
 - [x] [常驻归并消费所选扫描的分区范围](gporca_alignment_a6_hash_aggregate_runtime_work.md#常驻归并的局部状态行数)，为单整数键拆分键查找和重复状态工作。
 - [x] [普通哈希聚合的首批归并成本](gporca_alignment_a6_hash_aggregate_runtime_work.md#首批输出前的归并工作)，单独计入首个产出分区的键查找、状态导入、合并和结果终结。
+- [x] [显式状态导出复用所选扫描的分区范围](gporca_alignment_a6_hash_aggregate_runtime_work.md#显式状态导出的局部状态行数)，用同一局部状态行数估计导入、键查找和重复状态合并。
 
 - [ ] 参考本地 `AggregateExtraCost`、`AggregateUpdateWork` 和聚合阶段工作描述，从选中物理参数分别描述参数/FILTER 求值、raw update、combine、finalize、DISTINCT 去重及输出投影；保留已完成的去重表/内部读取/状态内存修复。
 - [ ] 用函数能力、类型与执行机制建立通用工作量参数，减少按表达式节点数乘行数的粗代理；参数在 DuckDB 固定候选上校准，不直接搬 GPDB 系数，不针对 SQL 或原计划断言强选方案。
