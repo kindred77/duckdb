@@ -1,5 +1,6 @@
 #pragma once
 
+#include "duckdb/common/types/string_type.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 
@@ -7,8 +8,14 @@ namespace duckdb {
 
 //! A unary scalar function whose work grows with the bytes of its VARCHAR input.
 constexpr const char *STRING_SCAN_COST_PROPERTY = "duckdb.cost.string_scan";
-//! Ascii input is materialized into an owned VARCHAR result of the same byte length.
-constexpr const char *ASCII_STRING_MATERIALIZATION_PROPERTY = "duckdb.cost.ascii_string_materialization";
+//! The function materializes an owned VARCHAR using native simple case conversion.
+constexpr const char *CASE_CONVERSION_MATERIALIZATION_PROPERTY = "duckdb.cost.case_conversion_materialization";
+
+inline idx_t MaxCaseConvertedStringLength(uint32_t input_bytes, bool contains_unicode) {
+	// ASCII maps byte-for-byte. The bundled case mappings expand UTF-8 by at most three bytes per two.
+	const auto extra_bytes = contains_unicode ? input_bytes / 2 : 0;
+	return MinValue(idx_t(input_bytes) + extra_bytes, string_t::MAX_STRING_SIZE);
+}
 
 inline optional_ptr<const Expression> GetStringScanArgument(const Expression &expression) {
 	if (expression.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
