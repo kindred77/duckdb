@@ -1727,5 +1727,225 @@
       "formal_API_case_rerun": false,
       "core_cpp_tests_enabled": false
     }
+  },
+  "native_sql_overlap": {
+    "run": "native_sql_overlap_rocks2_01",
+    "test_seconds": 146,
+    "driver_seconds": 147.09303320012987,
+    "frozen": true,
+    "csv_schema_valid": true,
+    "same_inputs_control_smoke_adjacent": true,
+    "seed_rows": 532480,
+    "pressure_seconds": 60,
+    "clients": {
+      "0": {
+        "attempts": 230,
+        "ack": 101,
+        "rejected": 129,
+        "ack_p50_ms": 145.107,
+        "max_no_ack_gap_ms": 5185.95,
+        "buckets_30s": [
+          {
+            "2": 66,
+            "1": 49
+          },
+          {
+            "1": 51,
+            "2": 63
+          }
+        ],
+        "tail": {
+          "1": 1
+        }
+      },
+      "1": {
+        "attempts": 231,
+        "ack": 123,
+        "rejected": 108,
+        "ack_p50_ms": 143.61,
+        "max_no_ack_gap_ms": 4095.474,
+        "buckets_30s": [
+          {
+            "1": 64,
+            "2": 53
+          },
+          {
+            "2": 55,
+            "1": 59
+          }
+        ],
+        "tail": {}
+      }
+    },
+    "statuses": {
+      "2": 237,
+      "1": 224
+    },
+    "rejection_reasons": {
+      "table write version changed": 221,
+      "rowgroup was retired": 16
+    },
+    "reads": 554,
+    "native_calls": [
+      {
+        "case": "rocks_2",
+        "phase": "running",
+        "pass": "0",
+        "begin_us": "1001241",
+        "end_us": "1491632",
+        "status": "accepted",
+        "input_bytes": "12973998",
+        "closures": "1",
+        "has_more": "1",
+        "clean_skipped": "0",
+        "sequence_before": "535381",
+        "sequence_after": "535381"
+      },
+      {
+        "case": "rocks_2",
+        "phase": "running",
+        "pass": "1",
+        "begin_us": "2506889",
+        "end_us": "2857787",
+        "status": "accepted",
+        "input_bytes": "13097793",
+        "closures": "1",
+        "has_more": "1",
+        "clean_skipped": "0",
+        "sequence_before": "535430",
+        "sequence_after": "535430"
+      },
+      {
+        "case": "rocks_2",
+        "phase": "running",
+        "pass": "2",
+        "begin_us": "3867630",
+        "end_us": "3867634",
+        "status": "accepted",
+        "input_bytes": "0",
+        "closures": "0",
+        "has_more": "0",
+        "clean_skipped": "0",
+        "sequence_before": "802155",
+        "sequence_after": "802155"
+      },
+      {
+        "case": "rocks_2",
+        "phase": "released",
+        "pass": "0",
+        "begin_us": "104748505",
+        "end_us": "105161179",
+        "status": "accepted",
+        "input_bytes": "7445059",
+        "closures": "1",
+        "has_more": "1",
+        "clean_skipped": "0",
+        "sequence_before": "3193781",
+        "sequence_after": "3193781"
+      },
+      {
+        "case": "rocks_2",
+        "phase": "released",
+        "pass": "1",
+        "begin_us": "105170392",
+        "end_us": "105546789",
+        "status": "accepted",
+        "input_bytes": "7422510",
+        "closures": "1",
+        "has_more": "1",
+        "clean_skipped": "0",
+        "sequence_before": "3193781",
+        "sequence_after": "3193781"
+      },
+      {
+        "case": "rocks_2",
+        "phase": "released",
+        "pass": "2",
+        "begin_us": "105556499",
+        "end_us": "105556505",
+        "status": "accepted",
+        "input_bytes": "0",
+        "closures": "0",
+        "has_more": "0",
+        "clean_skipped": "0",
+        "sequence_before": "3193781",
+        "sequence_after": "3193781"
+      }
+    ],
+    "native_running_ack_overlap": [
+      {
+        "pass": 0,
+        "ack_intervals": 1,
+        "clients": [
+          "0"
+        ]
+      },
+      {
+        "pass": 1,
+        "ack_intervals": 0,
+        "clients": []
+      }
+    ],
+    "native_total_input_bytes": 40939360,
+    "native_total_closures": 4,
+    "protected_base_files": 8,
+    "gc_seconds": 41.217407,
+    "gc_final_state": {
+      "case": "rocks_2",
+      "phase": "gc_drained",
+      "elapsed_us": "103698715",
+      "pending_bytes": "0",
+      "files": "2",
+      "live_bytes": "6802125",
+      "retired_bytes": "0",
+      "host_reserved_bytes": "1359090884",
+      "native_reserved_bytes": "1358954496",
+      "write_attempts": "330"
+    },
+    "old_released_state": {
+      "case": "rocks_2",
+      "phase": "old_released",
+      "elapsed_us": "62481308",
+      "pending_bytes": "0",
+      "files": "10",
+      "live_bytes": "6816958",
+      "retired_bytes": "27474008",
+      "host_reserved_bytes": "1549932780",
+      "native_reserved_bytes": "1358954496",
+      "write_attempts": "316"
+    },
+    "sample_count": 239,
+    "working_set_peak_bytes": 631898112,
+    "private_peak_bytes": 645992448,
+    "memory_cap_hit": false,
+    "core_cpp_tests_enabled": false,
+    "scope": [
+      "controlled explicit Native API; default SQL/Base/LSM settings",
+      "seed Native Flush only in preparation",
+      "one finite running Native horizon; no production scheduler or repeated service",
+      "request intervals overlap, not proof of internal physical/write parallelism",
+      "bounded sixty-second progress, not long-term fairness or stable latency improvement"
+    ],
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\native_sql_overlap_20261215a",
+    "build": {
+      "run": "native_sql_overlap_build_01",
+      "steps": 4,
+      "exit_code": 0,
+      "elapsed_seconds": 45.762001800118014
+    },
+    "smoke": {
+      "run": "native_sql_overlap_smoke_01",
+      "seconds": 5,
+      "rows": 32768
+    },
+    "control": {
+      "run": "native_sql_overlap_control_01",
+      "seconds": 4
+    },
+    "adjacent": {
+      "run": "native_sql_overlap_adjacent_01",
+      "tests": 6,
+      "seconds": 10
+    }
   }
 }
