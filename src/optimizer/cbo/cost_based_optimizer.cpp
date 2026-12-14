@@ -427,6 +427,7 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	RegisterNativeFilterRules(registry);
 	RegisterNativeCompressionRules(registry);
 	RegisterNativePartitionedExecutionRules(registry);
+	RegisterNativeCommonSubExpressionRules(registry);
 	auto stages = options.stages ? *options.stages
 	                             : vector<SearchStage> {{SearchStageId(0), vector<RuleId> {},
 	                                                     MinValue<idx_t>(4096, options.optional_work_limit / 8)},
