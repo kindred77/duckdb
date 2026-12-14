@@ -2506,6 +2506,15 @@ TEST_CASE("Partitioned aggregate eligibility follows prepared native function me
 	auto chosen = partitioned ? partitioned : selected.best;
 	if (partitioned) {
 		CHECK(selected.best->cost.total <= partitioned->cost.total);
+		const auto &input = partitioned->input;
+		REQUIRE(input.aggregate_state_work);
+		const auto &state_work = *input.aggregate_state_work;
+		const auto groups = input.output.local_rows;
+		REQUIRE(groups > 0);
+		CHECK(state_work.initialize_states == 2 * groups);
+		CHECK(state_work.combine_states == groups);
+		CHECK(state_work.finalize_states == groups);
+		CHECK(partitioned->cost.total - partitioned->cost.startup == Approx(groups));
 	}
 	const auto &recipe = provider.GetParameters(*chosen);
 	REQUIRE(recipe.AggregateProgram().expressions);
