@@ -61,6 +61,7 @@
 #include "duckdb/main/prepared_statement_data.hpp"
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <fstream>
 #include <iomanip>
 #include "duckdb/common/file_system.hpp"
@@ -967,6 +968,9 @@ struct AggregateCandidateRows : GlobalSinkState {
 	idx_t peak_output_buffer_bytes = 0;
 	idx_t peak_output_buffers = 0;
 	idx_t peak_pool_bytes = 0;
+	std::condition_variable overlapping;
+	reference_set_t<const VectorBuffer> waiting_buffers;
+	idx_t overlapping_output_bytes = 0;
 };
 
 class AggregateCandidateExecutor final : public Executor {
@@ -980,15 +984,20 @@ public:
 
 class AggregateCandidateCollector final : public PhysicalResultCollector {
 public:
-	explicit AggregateCandidateCollector(PreparedStatementData &data, idx_t observe_output_columns = 0)
-	    : PhysicalResultCollector(*data.physical_plan, data), observe_output_columns(observe_output_columns) {
+	explicit AggregateCandidateCollector(PreparedStatementData &data, idx_t observe_output_columns = 0,
+	                                     bool observe_overlap = false, bool interrupt_on_overlap = false)
+	    : PhysicalResultCollector(*data.physical_plan, data), observe_output_columns(observe_output_columns),
+	      observe_overlap(observe_overlap), interrupt_on_overlap(interrupt_on_overlap) {
+	}
+	bool ParallelSink() const override {
+		return observe_overlap;
 	}
 	unique_ptr<GlobalSinkState> GetGlobalSinkState(ClientContext &) const override {
 		return make_uniq<AggregateCandidateRows>();
 	}
 	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const override {
 		auto &state = input.global_state.Cast<AggregateCandidateRows>();
-		lock_guard<mutex> guard(state.lock);
+		unique_lock<mutex> guard(state.lock);
 		if (observe_output_columns) {
 			reference_set_t<const VectorBuffer> buffers;
 			idx_t bytes = 0;
@@ -1003,6 +1012,31 @@ public:
 			state.peak_output_buffers = MaxValue<idx_t>(state.peak_output_buffers, buffers.size());
 			auto &buffer_manager = BufferManager::GetBufferManager(context.client);
 			state.peak_pool_bytes = MaxValue(state.peak_pool_bytes, buffer_manager.GetUsedMemory());
+			if (observe_overlap && !state.overlapping_output_bytes) {
+				if (state.waiting_buffers.empty()) {
+					state.waiting_buffers = std::move(buffers);
+					const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+					while (!state.overlapping_output_bytes && !context.client.IsInterrupted()) {
+						if (std::chrono::steady_clock::now() >= deadline) {
+							throw InternalException("Timed out waiting for two live projection buffers");
+						}
+						state.overlapping.wait_for(guard, std::chrono::milliseconds(20));
+					}
+					state.waiting_buffers.clear();
+				} else {
+					for (const auto &buffer : state.waiting_buffers) {
+						buffers.insert(buffer.get());
+					}
+					for (const auto &buffer : buffers) {
+						state.overlapping_output_bytes += buffer.get().GetAllocationSize();
+					}
+					if (interrupt_on_overlap) {
+						context.client.Interrupt();
+					}
+					state.overlapping.notify_all();
+				}
+				context.client.InterruptCheck();
+			}
 		}
 		for (idx_t row = 0; row < chunk.size(); row++) {
 			vector<Value> values;
@@ -1019,6 +1053,8 @@ public:
 
 private:
 	const idx_t observe_output_columns;
+	const bool observe_overlap;
+	const bool interrupt_on_overlap;
 };
 struct LegacyWindowSharingProbe : WindowFunctionInfo {
 	static void Register(WindowExecutor &executor, WindowSharedExpressions &shared) {
@@ -1735,11 +1771,17 @@ TEST_CASE("CBO case conversion width covers every native Unicode mapping", "[cbo
 
 TEST_CASE("CBO fixed common expression candidates admit and release wide projection buffers",
           "[cbo][cbo_native_rules][cbo_cse_candidate]") {
+#ifndef DUCKDB_NO_THREADS
+	const auto profile = GENERATE(0, 1, 2, 3);
+#else
 	const auto profile = GENERATE(0, 1, 2);
+#endif
+	const bool parallel = profile == 3;
+	const idx_t workers = parallel ? 2 : 1;
 	const auto unicode = profile != 0;
 	const idx_t repetitions = unicode ? 495 : 256;
-	const string input_prefix = profile == 0 ? "AbCd" : profile == 1 ? "Ⱥ" : "ȿ";
-	const string output_prefix = profile == 0 ? "abcd" : profile == 1 ? "ⱥ" : "Ȿ";
+	const string input_prefix = profile == 0 ? "AbCd" : profile == 2 ? "ȿ" : "Ⱥ";
+	const string output_prefix = profile == 0 ? "abcd" : profile == 2 ? "Ȿ" : "ⱥ";
 	const string function = profile == 2 ? "upper" : "lower";
 	CAPTURE(profile);
 	DuckDB db(nullptr);
@@ -1751,6 +1793,10 @@ TEST_CASE("CBO fixed common expression candidates admit and release wide project
 	                          ") || "
 	                          "lpad(i::VARCHAR,10,'0') AS s FROM range(" +
 	                          to_string(input_rows) + ") r(i)"));
+	if (parallel) {
+		REQUIRE_NO_FAIL(con.Query("SET threads=2; SET preserve_insertion_order=false"));
+		ClientConfig::GetConfig(*con.context).verify_parallelism = true;
+	}
 	con.BeginTransaction();
 	Parser parser(*con.context);
 	parser.ParseQuery("SELECT " + function + "(s) AS x, " + function + "(s) AS y, id FROM cse_memory");
@@ -1772,8 +1818,11 @@ TEST_CASE("CBO fixed common expression candidates admit and release wide project
 	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEnvironment environment;
+	environment.topology.workers_per_host = workers;
+	environment.resources.max_threads = workers;
 	SearchEngine engine(memo, statistics, budget, provider, false);
-	const auto selection = engine.Optimize(root, required);
+	const auto selection = engine.Optimize(root, required, environment);
 	REQUIRE(selection.outcome == SearchOutcome::COMPLETED);
 	REQUIRE(selection.best);
 	REQUIRE(selection.best->expression == shared);
@@ -1806,34 +1855,59 @@ TEST_CASE("CBO fixed common expression candidates admit and release wide project
 		prefix += output_prefix;
 	}
 	CHECK(prefix.size() + 10 == (unicode ? 1495 : 1034));
-	const auto execute = [&](PreparedStatementData &data, idx_t expected_buffers) {
-		AggregateCandidateCollector collector(data, 2);
+	const auto execute = [&](PreparedStatementData &data, idx_t expected_buffers, bool interrupt = false) {
+		AggregateCandidateCollector collector(data, 2, parallel, interrupt);
 		AggregateCandidateExecutor executor(*con.context);
 		executor.Initialize(collector);
-		const auto start = std::chrono::steady_clock::now();
-		for (;;) {
-			const auto state = executor.ExecuteTask();
-			if (IsTerminal(state)) {
-				REQUIRE(state == QueryResultState::FINISHED);
-				break;
+		const auto run = [&] {
+			const auto start = std::chrono::steady_clock::now();
+			for (;;) {
+				const auto state = executor.ExecuteTask();
+				if (IsTerminal(state)) {
+					REQUIRE(state == QueryResultState::FINISHED);
+					break;
+				}
+				REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+				if (state == QueryResultState::BLOCKED || state == QueryResultState::NO_TASKS_AVAILABLE) {
+					executor.WaitForTask();
+				}
 			}
-			REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
-			if (state == QueryResultState::BLOCKED || state == QueryResultState::NO_TASKS_AVAILABLE) {
-				executor.WaitForTask();
-			}
+		};
+		if (interrupt) {
+			REQUIRE_THROWS_MATCHES(run(), std::exception,
+			                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupt")));
+		} else {
+			run();
 		}
 		executor.CancelTasks();
 		const auto &result = collector.sink_state->Cast<AggregateCandidateRows>();
+		const auto output_bytes = parallel ? result.overlapping_output_bytes : result.peak_output_buffer_bytes;
+		REQUIRE(output_bytes > 0);
+		if (parallel) {
+			CHECK(output_bytes == 2 * result.peak_output_buffer_bytes);
+		}
+		if (interrupt) {
+			CHECK(result.rows.empty());
+			return make_pair(result.peak_pool_bytes, output_bytes);
+		}
 		REQUIRE(result.rows.size() == input_rows);
 		CHECK(result.peak_output_buffers == expected_buffers);
+		vector<bool> seen(input_rows, false);
 		for (idx_t row = 0; row < input_rows; row++) {
-			const auto suffix = to_string(row);
+			const auto id = result.rows[row][2].GetValue<int64_t>();
+			REQUIRE(id >= 0);
+			REQUIRE(idx_t(id) < input_rows);
+			if (!parallel) {
+				CHECK(idx_t(id) == row);
+			}
+			CHECK_FALSE(seen[idx_t(id)]);
+			seen[idx_t(id)] = true;
+			const auto suffix = to_string(id);
 			const Value expected(prefix + string(10 - suffix.size(), '0') + suffix);
 			CHECK(result.rows[row][0] == expected);
 			CHECK(result.rows[row][1] == expected);
-			CHECK(result.rows[row][2] == Value::BIGINT(NumericCast<int64_t>(row)));
 		}
-		return make_pair(result.peak_pool_bytes, result.peak_output_buffer_bytes);
+		return make_pair(result.peak_pool_bytes, output_bytes);
 	};
 
 	const auto independent_peak = execute(*independent_plan, 2);
@@ -1844,6 +1918,11 @@ TEST_CASE("CBO fixed common expression candidates admit and release wide project
 	CHECK(independent_peak.second == 2 * shared_peak.second);
 	REQUIRE(independent_peak.first > shared_peak.first);
 	REQUIRE(shared_peak.first > baseline);
+	if (parallel) {
+		CHECK(execute(*shared_plan, 1, true).second == shared_peak.second);
+		REQUIRE(buffers.GetUsedMemory() == baseline);
+		con.context->ClearInterrupt();
+	}
 
 	const auto tight_limit = shared_peak.first + (independent_peak.first - shared_peak.first) / 2;
 	CAPTURE(tight_limit);
@@ -1853,10 +1932,18 @@ TEST_CASE("CBO fixed common expression candidates admit and release wide project
 	REQUIRE(buffers.GetUsedMemory() == baseline);
 	// Direct executor calls bypass client query cleanup after failure.
 	con.context->ClearInterrupt();
-	CHECK(execute(*shared_plan, 1) == shared_peak);
+	const auto shared_retry = execute(*shared_plan, 1);
+	CHECK(shared_retry.second == shared_peak.second);
+	if (!parallel) {
+		CHECK(shared_retry.first == shared_peak.first);
+	}
 	REQUIRE(buffers.GetUsedMemory() == baseline);
 	buffers.SetMemoryLimit(original_limit);
-	CHECK(execute(*independent_plan, 2) == independent_peak);
+	const auto independent_retry = execute(*independent_plan, 2);
+	CHECK(independent_retry.second == independent_peak.second);
+	if (!parallel) {
+		CHECK(independent_retry.first == independent_peak.first);
+	}
 	REQUIRE(buffers.GetUsedMemory() == baseline);
 
 	REQUIRE(independent->cost.deferred_memory);
@@ -1865,7 +1952,7 @@ TEST_CASE("CBO fixed common expression candidates admit and release wide project
 	CHECK(selection.best->cost.deferred_memory->conditional_peak_bytes == double(shared_peak.second));
 	CHECK(independent->cost.GetRequiredPeakMemory() == selection.best->cost.GetRequiredPeakMemory());
 	CHECK(selection.best->cost.spill_bytes == 0);
-	SearchEnvironment limited;
+	SearchEnvironment limited = environment;
 	limited.resources.memory_limit_bytes = double(tight_limit - baseline);
 	for (const bool pruning : {false, true}) {
 		CAPTURE(pruning);
