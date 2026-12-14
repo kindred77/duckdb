@@ -4751,6 +4751,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
           "[.][rocks_multiwriter_cost]") {
 	constexpr idx_t batch_rows = 64, max_requests = 4096;
 	const bool smoke = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITERS_SMOKE").empty();
+	const bool profile = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_PROFILE").empty();
 	const idx_t seed_rows = smoke ? 8192 : 524288 + 8192;
 	const auto seconds = smoke ? 2 : 60;
 	const auto selected_case = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_CASE");
@@ -4776,6 +4777,8 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	                                             "host_reserved_bytes,native_reserved_bytes,write_attempts\n");
 	auto config_file = open(".multiwriter.config.csv", "case,setting,value\n");
 	auto prepare = open(".multiwriter.prepare.csv", "case,batch,attempt,operation,status,duration_us\n");
+	auto diagnostic =
+	    open(".multiwriter.profile.csv", "case,stream,request,begin_us,end_us,node,operator_type,metric,value\n");
 	auto errors = open(".multiwriter.errors.txt", "");
 	auto plans = open(".multiwriter.plans.txt", "");
 	auto append = [&](FileHandle &file, string text) {
@@ -4845,9 +4848,9 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 					append(*config_file,
 					       label + "," + setting + "," + value->Collection().GetValue(0, 0).ToString() + "\n");
 				}
-				append(*config_file, label + ",seconds," + std::to_string(seconds) + "\n" + label + ",batch_rows,64\n" +
-				                         label + ",think_ms,20\n" + label + ",seed_rows," + std::to_string(seed_rows) +
-				                         "\n");
+				append(*config_file, label + ",profile," + std::to_string(profile) + "\n" + label + ",seconds," +
+				                         std::to_string(seconds) + "\n" + label + ",batch_rows,64\n" + label +
+				                         ",think_ms,20\n" + label + ",seed_rows," + std::to_string(seed_rows) + "\n");
 				if (domain) {
 					const auto &options = domain->Options();
 					const auto policy = domain->BaseStorageDefaults();
@@ -4942,6 +4945,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 				struct Reader {
 					unique_ptr<Connection> connection;
 					vector<ReadSample> samples;
+					vector<string> profiles;
 					std::exception_ptr error;
 				};
 				vector<unique_ptr<Writer>> writers;
@@ -4959,6 +4963,10 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 					reader->connection = make_uniq<Connection>(db);
 					Execute(*reader->connection, "SET max_execution_time=10000");
 					reader->samples.reserve(max_requests);
+					if (profile) {
+						Execute(*reader->connection, "SET enable_profiling='no_output'");
+						reader->profiles.reserve((max_requests + 31) / 32);
+					}
 					const string sql = "SELECT CASE WHEN id<" + std::to_string(seed_rows) + " THEN -1 ELSE (id-" +
 					                   std::to_string(seed_rows) +
 					                   ")//64 END::BIGINT AS bucket,count(*)::BIGINT,sum(id)::BIGINT,count(*) FILTER "
@@ -5114,6 +5122,29 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 										}
 									}
 								}
+								if (profile && stream.samples.size() % 32 == 0) {
+									string captured;
+									idx_t node_id = 0;
+									for (const auto &node :
+									     QueryProfiler::Get(*stream.connection->context).GetTreeMap()) {
+										const auto &metrics = node.second.get().GetOperatorMetrics();
+										const auto prefix = label + "," + std::to_string(stream_id) + "," +
+										                    std::to_string(stream.samples.size()) + "," +
+										                    std::to_string(begin) + "," + std::to_string(end) + "," +
+										                    std::to_string(node_id++) + "," +
+										                    std::to_string(uint32_t(metrics.operator_type)) + ",";
+										captured += prefix + "operator_time_ns," +
+										            std::to_string(uint64_t(metrics.time * 1000000000)) + "\n";
+										captured += prefix + "operator_rows," +
+										            std::to_string(metrics.elements_returned) + "\n";
+										for (const auto &entry : metrics.GetExtraInfo()) {
+											if (entry.first.find("rocks_scan.total.") == 0) {
+												captured += prefix + entry.first + "," + entry.second + "\n";
+											}
+										}
+									}
+									stream.profiles.push_back(std::move(captured));
+								}
 								stream.samples.push_back({begin, end, total, int64_t(result->RowCount()), sum});
 								std::this_thread::sleep_for(std::chrono::milliseconds(50));
 							}
@@ -5200,6 +5231,9 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 				for (idx_t stream_id = 0; stream_id < readers.size(); ++stream_id) {
 					const auto &stream = *readers[stream_id];
 					save_error(stream.error, "reader=" + std::to_string(stream_id));
+					for (const auto &captured : stream.profiles) {
+						append(*diagnostic, captured);
+					}
 					for (idx_t request = 0; request < stream.samples.size(); ++request) {
 						const auto &sample = stream.samples[request];
 						append(*reads, label + "," + std::to_string(stream_id) + "," + std::to_string(request) + "," +
@@ -5210,6 +5244,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 				}
 				writes->Sync();
 				reads->Sync();
+				diagnostic->Sync();
 				errors->Sync();
 				for (const auto &stream : writers) {
 					if (stream->error) {

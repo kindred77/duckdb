@@ -418,5 +418,24 @@
     "only_documentation": true,
     "source_modules_config_match_r5_archive": true,
     "rebuild_or_test_rerun": false
+  },
+  "mixed_read_diagnostic": {
+    "status": "measured_not_production_optimization",
+    "runs": [
+      "multiwriter_profile_smoke_01",
+      "multiwriter_profile_off_smoke_01",
+      "multiwriter_profile_rocks2_01",
+      "multiwriter_profile_native2_01"
+    ],
+    "build": "multiwriter_profile_build_01",
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\multiwriter_profile_20261214a",
+    "source_modules_driver_identical_between_formal_runs": true,
+    "profiled_queries": {
+      "rocks_2": 17,
+      "native_2": 40
+    },
+    "normal_baselines_replaced": false,
+    "next": "separate manifest copy versus coverage work; optimize under original snapshot, coverage and budget contract",
+    "summary_sha256": "259ebdcc7c64e89a6f8470be63dc1d65fecd2de12738dd73c0883e8d5bf948b7"
   }
 }
