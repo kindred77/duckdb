@@ -115,6 +115,7 @@ SELECT a, sum(b) FROM t GROUP BY a;
 - [x] [共用标量类别的计数和出现位置登记](gporca_alignment_a5_6_cse_planning_work.md#标量出现位置登记)。保持首次无条件位置、类型及错误域，减少嵌套、短路及无重复对照的预算检查。
 - [x] [复用原生非易变子树结论](gporca_alignment_a5_6_cse_planning_work.md#复用父表达式的易变性结论)。计数时跳过已由父表达式证明的易变性遍历，混合及 FILTER 对照保持原出现位置。
 - [x] [共用投影初估的子组统计和列引用分类](gporca_alignment_a5_6_cse_planning_work.md#复用投影候选的统计和表达式分类)。最终定价仍检查选定子计划的统计与物理输出，短串和长串对照均减少必需工作。
+- [x] [统计视图复用紧凑列映射](gporca_alignment_a5_6_cse_planning_work.md#统计视图复用紧凑列映射)。同序别名复用列数组，换序同步移动列统计及唯一键。
 - [ ] 继续核对短串候选落选及单行长串候选胜出时的候选准备与 Memo 搜索工作。削减工作后用原生客户端 ABBA 和 Unicode 留出保持验收边界，同时验证紧内存下共享可胜出、独立计划仍可执行及两种剪枝模式的候选覆盖。
 - [ ] 继续核对 `optimizer/cbo/physical_candidate.cpp` 的 `ReusedAggregateExpressionWork` 及 `cost_model.cpp` 的剩余适用域，复用 `AggregateExpressionSlots` 和现有物理参数，与 Task 8 第 4 项共用计价。保留固定候选中的昂贵、便宜、超内存共享落选及原始可执行路径对照。
 
