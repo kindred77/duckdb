@@ -430,6 +430,20 @@
       "corrected_fixture_unchanged": true,
       "two_formal_diagnostics_rerun": false,
       "core_cpp_tests_enabled": false
+    },
+    "third_integration": {
+      "remote": "d6716ec1205",
+      "build": "mutation_profile_case_merge_build_01",
+      "actual_build_steps": 9,
+      "run": "mutation_profile_case_merge_green_01",
+      "tests": 8,
+      "seconds": 16,
+      "skipped": 0,
+      "frozen_unchanged": true,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\mutation_profile_case_merged_20261215a",
+      "corrected_fixture_unchanged": true,
+      "long_diagnostics_rerun": false,
+      "core_cpp_tests_enabled": false
     }
   }
 }
