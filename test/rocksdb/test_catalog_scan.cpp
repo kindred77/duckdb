@@ -5883,6 +5883,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	                                  !capacity_step && !target_projection)));
 	const bool predicate_validation = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_PREDICATE_VALIDATION").empty();
 	REQUIRE((!predicate_validation || (narrow_projection && !default_threads && !target_projection)));
+	const bool analyzed_columns = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_ANALYZED_COLUMNS").empty();
+	REQUIRE((!analyzed_columns ||
+	         (narrow_projection && !default_threads && !target_projection && !cpu_windows && !predicate_validation)));
 	optional_ptr<test_support::BaseWorkFileSystem> observed;
 	const auto native_path = tuning ? TestCreatePath("pipeline-native.duckdb") : string();
 	DBConfig config;
@@ -6567,7 +6570,7 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			               RunQuery(writer, "SELECT id,value FROM oracle ORDER BY id")->Collection());
 			return;
 		}
-		if (narrow_projection && phase != "clean") {
+		if (narrow_projection && phase != "clean" && !analyzed_columns) {
 			return;
 		}
 		auto preloaded = RunQuery(writer, "SELECT id,value FROM oracle ORDER BY id");
@@ -6860,7 +6863,49 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		}
 	};
 	Execute(writer, tuning ? "PRAGMA disable_profiling" : "SET enable_profiling='no_output'");
-	measure("clean");
+	if (analyzed_columns) {
+		REQUIRE_FALSE(proof_path.empty());
+		auto output = fs.OpenFile(proof_path + ".analyzed_columns.csv",
+		                          FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		string header = "phase,estimated_rows,has_max_rows,max_rows,has_bounds,minimum,maximum,analyze_ns\n";
+		fs.Write(*output, header.data(), header.size(), 0);
+		auto observe = [&](const string &phase, uint64_t analyze_ns) {
+			writer.BeginTransaction();
+			auto &catalog = Catalog::GetCatalog(*writer.context, "pipeline").Cast<RocksCatalog>();
+			auto &transaction = catalog.TransactionFor(*writer.context);
+			auto &storage = transaction.Storage();
+			const auto schema = *storage.CatalogName(0, "main");
+			auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), table);
+			unique_ptr<FunctionData> binding;
+			auto function = entry->GetScanFunction(*writer.context, binding);
+			auto cardinality = function.cardinality(*writer.context, binding.get());
+			auto statistics = function.statistics(*writer.context, binding.get(), 0);
+			REQUIRE(cardinality);
+			REQUIRE(cardinality->has_estimated_cardinality);
+			REQUIRE(cardinality->estimated_cardinality == rows);
+			const bool bounds = statistics && NumericStats::HasMinMax(*statistics);
+			auto line = phase + "," + std::to_string(cardinality->estimated_cardinality) + "," +
+			            std::to_string(cardinality->has_max_cardinality) + "," +
+			            (cardinality->has_max_cardinality ? std::to_string(cardinality->max_cardinality) : "") + "," +
+			            std::to_string(bounds) + "," + (bounds ? NumericStats::Min(*statistics).ToString() : "") + "," +
+			            (bounds ? NumericStats::Max(*statistics).ToString() : "") + "," + std::to_string(analyze_ns) +
+			            "\n";
+			fs.Write(*output, line.data(), line.size(), fs.GetFileSize(*output));
+			writer.Rollback();
+			return bounds;
+		};
+		REQUIRE_FALSE(observe("without_analyzed_columns", 0));
+		measure("without_analyzed_columns");
+		const auto begin = std::chrono::steady_clock::now();
+		domain->Analyze(table, 1);
+		const auto elapsed =
+		    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - begin).count();
+		REQUIRE(observe("with_analyzed_columns", elapsed));
+		measure("with_analyzed_columns");
+		output->Sync();
+	} else {
+		measure("clean");
+	}
 	if (predicate_validation) {
 		auto expected =
 		    RunQuery(writer, "SELECT id,value FROM oracle WHERE value>='0' AND value<=repeat('z',80) ORDER BY id");
