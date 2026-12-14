@@ -195,6 +195,10 @@ struct MemoSearch::State {
 		    !(properties == memo.GetLogicalPropertiesVersion(memo.GetExpressionGroup(expression)))) {
 			return false;
 		}
+		return HasExploredChildren(expression);
+	}
+
+	bool HasExploredChildren(GroupExpressionId expression) {
 		ValidateScope();
 		for (auto child : memo.GetChildGroups(expression)) {
 			if (!budget.TryConsumeWork(SearchWork::CONTEXT) || lifecycle.GetState(child) < MemoState::EXPLORED) {
@@ -376,12 +380,18 @@ struct MemoSearch::State {
 				    search.CompleteGroup(group, members, true)) {
 					return SearchJobResult::COMPLETED;
 				}
+				const bool resume_late_bindings = CanResumeLateBindings(group);
 				if (search.budget.IsExhausted()) {
 					return SearchJobResult::YIELD;
 				}
 				version = current_version;
-				expressions_scheduled = children_scheduled = false;
-				next_expression = 0;
+				if (resume_late_bindings) {
+					search.lifecycle.SetState(group, MemoState::EXPLORING);
+				} else {
+					expressions_scheduled = children_scheduled = false;
+					next_expression = 0;
+				}
+				// A partially visited rule list must consult application history in the new revision.
 				completed_rules.clear();
 			}
 			if (!expressions_scheduled) {
@@ -459,6 +469,30 @@ struct MemoSearch::State {
 		}
 
 	private:
+		bool CanResumeLateBindings(GroupId group) {
+			if (!children_scheduled || next_expression == late_expressions.size() || !member_properties ||
+			    !(*member_properties == search.memo.GetLogicalPropertiesVersion(group)) ||
+			    search.budget.HasLocalLimit()) {
+				return false;
+			}
+			auto pending = next_expression;
+			for (auto expression : members) {
+				if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
+					return false;
+				}
+				if (pending < late_expressions.size() && expression == late_expressions[pending]) {
+					// The group's version covers membership, including expressions owned by merged groups.
+					if (!search.HasExploredChildren(expression)) {
+						return false;
+					}
+					pending++;
+				} else if (!search.lifecycle.HasCurrentExpressionExploration(expression)) {
+					return false;
+				}
+			}
+			return pending == late_expressions.size();
+		}
+
 		State &search;
 		SearchScheduler &scheduler;
 		GroupJobTarget target;
