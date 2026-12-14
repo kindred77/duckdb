@@ -5675,6 +5675,8 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	REQUIRE((!cpu_windows || narrow_projection));
 	const bool concurrent_reads = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_CONCURRENT_READS").empty();
 	REQUIRE((!concurrent_reads || (default_threads && !cpu_windows)));
+	const bool concurrent_io = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_CONCURRENT_IO").empty();
+	REQUIRE((!concurrent_io || concurrent_reads));
 	REQUIRE((!capacity_step || (default_threads && !cpu_windows && !concurrent_reads)));
 	const bool target_projection = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_TARGET_PROJECTION").empty();
 	REQUIRE((!target_projection || (narrow_projection && !capacity_step && !cpu_windows && !concurrent_reads)));
@@ -5955,7 +5957,7 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		                          FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
 		fs.Write(*output, text.data(), text.size(), 0);
 	}
-	unique_ptr<FileHandle> proof, plans, source_threads, cpu_proof, concurrent_proof, request_proof;
+	unique_ptr<FileHandle> proof, plans, source_threads, cpu_proof, concurrent_proof, request_proof, io_proof, io_state;
 	if (!proof_path.empty()) {
 		proof = fs.OpenFile(proof_path + ".pipeline.csv",
 		                    FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
@@ -6005,6 +6007,17 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		fs.Write(*concurrent_proof, header.data(), header.size(), 0);
 		header = "phase,path,query,clients,window,client,request,begin_ns,end_ns,duration_ns,rows_per_query\n";
 		fs.Write(*request_proof, header.data(), header.size(), 0);
+	}
+	if (concurrent_io) {
+		io_proof = fs.OpenFile(proof_path + ".concurrent_io.csv",
+		                       FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		io_state = fs.OpenFile(proof_path + ".concurrent_io_state.csv",
+		                       FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		string header =
+		    "phase,path,query,clients,window,rate_bytes_per_second,settle_tokens,limited_bytes,limited_requests\n";
+		fs.Write(*io_proof, header.data(), header.size(), 0);
+		header = "query,original_rate,restored_rate\n";
+		fs.Write(*io_state, header.data(), header.size(), 0);
 	}
 	auto settings = RunQuery(writer, "SELECT current_setting('threads'), current_setting('async_threads')");
 	const auto report_source = [&](const string &phase, const string &path, idx_t query, idx_t source_rows,
@@ -6152,10 +6165,47 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			vector<std::pair<int64_t, int64_t>> intervals;
 			std::exception_ptr error;
 		};
+		auto limiter = native->rate_limiter();
+		const auto original_rate = limiter->GetBytesPerSecond();
+		struct RestoreRate {
+			std::shared_ptr<rocksdb::RateLimiter> limiter;
+			int64_t rate;
+			bool enabled;
+			~RestoreRate() {
+				if (enabled) {
+					limiter->SetBytesPerSecond(rate);
+				}
+			}
+		} restore {limiter, original_rate, concurrent_io};
+		if (concurrent_io) {
+			REQUIRE(original_rate == int64_t(128) << 20);
+		}
+		const auto client_counts = concurrent_io ? vector<idx_t> {4} : vector<idx_t> {1, 2, 4};
+		const auto paths =
+		    concurrent_io ? vector<idx_t> {0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0} : vector<idx_t> {0, 1, 1, 0};
 		constexpr idx_t requests_per_client = 8;
-		for (idx_t client_count : {1, 2, 4}) {
+		for (idx_t client_count : client_counts) {
 			idx_t window = 0;
-			for (idx_t path : {0, 1, 1, 0}) {
+			for (idx_t path : paths) {
+				const auto round = window / 4;
+				const auto rate = concurrent_io && (round == 1 || round == 2) ? int64_t(8) << 30 : original_rate;
+				idx_t settle_tokens = 0;
+				if (concurrent_io && limiter->GetBytesPerSecond() != rate) {
+					const auto previous_burst = limiter->GetSingleBurstBytes();
+					REQUIRE(previous_burst > 0);
+					limiter->SetBytesPerSecond(rate);
+					idx_t remaining = idx_t(previous_burst);
+					while (remaining) {
+						const auto burst = limiter->GetSingleBurstBytes();
+						REQUIRE(burst > 0);
+						const auto request = MinValue(remaining, idx_t(burst));
+						const auto granted = limiter->RequestToken(request, 0, rocksdb::Env::IO_USER, nullptr,
+						                                           rocksdb::RateLimiter::OpType::kRead);
+						REQUIRE((granted > 0 && granted <= request));
+						remaining -= granted;
+						settle_tokens += granted;
+					}
+				}
 				const string backend = path == 0 ? "rocks_sql" : "native_sql";
 				vector<unique_ptr<ClientRun>> clients;
 				for (idx_t index = 0; index < client_count; ++index) {
@@ -6219,6 +6269,7 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 				const auto all_ready =
 				    ready.wait_for(lock, std::chrono::seconds(5), [&] { return arrived == client_count; });
 				const auto reserved_before = manager.GetUsedMemory();
+				const auto io_before = native->stats();
 				const auto cpu_before = ProcessCPUTimeNs();
 				const auto begin = std::chrono::steady_clock::now();
 				go = true;
@@ -6282,7 +6333,24 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 				            "," + std::to_string(stats.active_iterators) + "\n";
 				fs.Write(*request_proof, requests.data(), requests.size(), fs.GetFileSize(*request_proof));
 				fs.Write(*concurrent_proof, line.data(), line.size(), fs.GetFileSize(*concurrent_proof));
+				if (concurrent_io) {
+					REQUIRE(limiter->GetBytesPerSecond() == rate);
+					REQUIRE(stats.rate_limited_bytes >= io_before.rate_limited_bytes);
+					REQUIRE(stats.rate_limited_requests >= io_before.rate_limited_requests);
+					line = prefix + "," + std::to_string(rate) + "," + std::to_string(settle_tokens) + "," +
+					       std::to_string(stats.rate_limited_bytes - io_before.rate_limited_bytes) + "," +
+					       std::to_string(stats.rate_limited_requests - io_before.rate_limited_requests) + "\n";
+					fs.Write(*io_proof, line.data(), line.size(), fs.GetFileSize(*io_proof));
+				}
 			}
+		}
+		if (concurrent_io) {
+			limiter->SetBytesPerSecond(original_rate);
+			REQUIRE(limiter->GetBytesPerSecond() == original_rate);
+			restore.enabled = false;
+			auto line = std::to_string(query) + "," + std::to_string(original_rate) + "," +
+			            std::to_string(limiter->GetBytesPerSecond()) + "\n";
+			fs.Write(*io_state, line.data(), line.size(), fs.GetFileSize(*io_state));
 		}
 	};
 	old_reader.BeginTransaction();
