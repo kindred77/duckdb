@@ -8097,7 +8097,11 @@ TEST_CASE("Grouped DISTINCT costs include its native deduplication work and stat
 	        costs[0].group_state_bytes, costs[1].group_state_bytes);
 	CHECK(bool(costs[1].aggregate_memory_bytes));
 	if (rows || unknown) {
-		CHECK(costs[1].extra_cpu_work > costs[0].extra_cpu_work);
+		REQUIRE(costs[1].distinct_inputs.size() == 1);
+		const auto input_rows = costs[1].inputs[0].local_rows;
+		const auto replay_rows = costs[1].distinct_inputs[0].local_rows;
+		// Two scalar columns, two distinct hash keys, and one grouping key per replay row.
+		CHECK(costs[1].extra_cpu_work == Approx(7 * input_rows + 2 * replay_rows));
 		CHECK(costs[1].fixed_memory_bytes > costs[0].fixed_memory_bytes);
 	} else {
 		CHECK(costs[1].extra_cpu_work == 0);

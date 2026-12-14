@@ -42,6 +42,8 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 [聚合 FILTER 的状态更新与 DISTINCT 重放估价](gporca_alignment_a6_aggregate_filter_work.md)已按所选输入统计分离谓词求值、通过行更新和去重重放，8 项定向及相邻检查通过。
 
+[普通哈希主表的键工作](gporca_alignment_a6_hash_grouping_key_work.md)按各分组集合的原始行和 DISTINCT 回灌行分别计价，并与执行共用普通 sink 的跳过判定。18 项定向及相邻检查通过，原计划门仍开放。
+
 [周期键的采样偏差修复](gporca_alignment_a6_distinct_sample_phases.md)让分层采样位置随追加行变化，降低普通哈希聚合上游组数低估，5 项定向及相邻检查通过。局部状态量、归并扫描和重复状态的 combine 计价仍待校准。
 
 [普通哈希聚合按 grouping set 估算容量](gporca_alignment_a6_hash_grouping_sets_memory.md)复用所选计划对各 set 的冻结组数，避免每张表重复使用全算子的总组数。17 项定向及相邻检查通过。组数估计已接入源键可空性，覆盖实际含 NULL、重复和空集合，17 项定向及相邻检查通过。

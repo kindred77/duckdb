@@ -3189,6 +3189,11 @@ TEST_CASE("CBO hash table memory uses each grouping set's own cardinality",
 		REQUIRE_NO_FAIL(con.Query("INSERT INTO cs_sets VALUES (NULL, 0)"));
 	}
 	con.BeginTransaction();
+	struct Estimate {
+		double groups;
+		double memory;
+		double cpu;
+	};
 	auto estimate = [&](const string &sets) {
 		Parser parser(*con.context);
 		parser.ParseQuery("SELECT count(*) FROM cs_sets GROUP BY GROUPING SETS (" + sets + ")");
@@ -3211,19 +3216,24 @@ TEST_CASE("CBO hash table memory uses each grouping set's own cardinality",
 			aggregate = aggregate->children[0];
 		}
 		REQUIRE(aggregate->input.aggregate_memory_bytes);
-		return make_pair(aggregate->input.output.local_rows, *aggregate->input.aggregate_memory_bytes);
+		return Estimate {aggregate->input.output.local_rows, *aggregate->input.aggregate_memory_bytes,
+		                 aggregate->input.extra_cpu_work};
 	};
 	const auto k = estimate("(k)");
 	const auto v = estimate("(v)");
-	REQUIRE(k.first > v.first);
-	REQUIRE(k.second > v.second);
+	REQUIRE(k.groups > v.groups);
+	REQUIRE(k.memory > v.memory);
 	const auto duplicates = estimate("(k), (k)");
-	CHECK(duplicates.first == 2 * k.first);
-	CHECK(duplicates.second == 2 * k.second);
+	CHECK(duplicates.groups == 2 * k.groups);
+	CHECK(duplicates.memory == 2 * k.memory);
+	const auto input_rows = 524288 + idx_t(nullable);
+	CHECK(duplicates.cpu == k.cpu + input_rows);
 	const auto mixed = estimate("(v), (k)");
-	CHECK(mixed.first == v.first + k.first);
-	CHECK(mixed.second == v.second + k.second);
-	CHECK(estimate("(k), ()").first == k.first + 1);
+	CHECK(mixed.groups == v.groups + k.groups);
+	CHECK(mixed.memory == v.memory + k.memory);
+	const auto with_total = estimate("(k), ()");
+	CHECK(with_total.groups == k.groups + 1);
+	CHECK(with_total.cpu == k.cpu + std::ceil(double(input_rows) / STANDARD_VECTOR_SIZE));
 	con.Commit();
 }
 
