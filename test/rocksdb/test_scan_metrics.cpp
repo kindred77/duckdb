@@ -298,6 +298,28 @@ TEST_CASE("Scan metrics separate directory visibility AND work and zero-column o
 	REQUIRE(m->output_batches == 1);
 	REQUIRE(m->base_pages_decoded == 4);
 	REQUIRE(m->base_rows_decoded == 8);
+	REQUIRE(m->target_keys_encoded == 0);
+	REQUIRE(m->targets_constructed == 0);
+	REQUIRE(m->read_targets_ns == 0);
+	auto targets = view->OpenColumnScan(table, 1, plan, {}, true);
+	auto target_result = targets->Next();
+	REQUIRE(target_result);
+	REQUIRE(target_result->data.size() == 1);
+	REQUIRE(target_result->targets.size() == 1);
+	REQUIRE(target_result->targets[0].location.ordinal == 2);
+	REQUIRE_FALSE(targets->Next());
+	const auto *target_metrics = targets->metrics();
+	REQUIRE(target_metrics->target_keys_encoded == 3);
+	REQUIRE(target_metrics->targets_constructed == 3);
+	REQUIRE(target_metrics->returned_rows == 1);
+	REQUIRE(target_metrics->read_targets_ns > 0);
+	REQUIRE(target_metrics->read_target_capacity_ns > 0);
+	REQUIRE(target_metrics->read_target_keys_ns > 0);
+	REQUIRE(target_metrics->read_target_build_ns > 0);
+	REQUIRE(target_metrics->read_target_capacity_ns + target_metrics->read_target_keys_ns +
+	            target_metrics->read_target_build_ns <=
+	        target_metrics->read_targets_ns);
+	REQUIRE(target_metrics->read_targets_ns <= target_metrics->read_visibility_ns);
 	plan.predicates.clear();
 	auto zero = view->OpenColumnScan(table, 1, plan);
 	idx_t count = 0;

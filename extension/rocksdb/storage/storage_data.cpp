@@ -1775,24 +1775,39 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		}
 	}
 	if (include_targets) {
+		ScanReadTimer target_time(scan_metrics, &ScanReadMetrics::read_targets_ns);
 		const auto pk_index = std::find(ids.begin(), ids.end(), table.definition.primary_key_column) - ids.begin();
 		auto primary = Vector::Ref(staging.data[pk_index]);
 		primary.Slice(active, selected);
 		// Determine a safe physical prefix before allocating any encoded keys.
 		// The caller may retry that prefix against the same immutable snapshot.
-		if (primary.GetType() == LogicalType::BIGINT) {
-			CheckTargetCapacity<int64_t>(primary, active, slots, bytes_per_row, metadata.bytes);
-		} else {
-			CheckTargetCapacity<string_t>(primary, active, slots, bytes_per_row, metadata.bytes);
+		{
+			ScanReadTimer capacity_time(scan_metrics, &ScanReadMetrics::read_target_capacity_ns);
+			if (primary.GetType() == LogicalType::BIGINT) {
+				CheckTargetCapacity<int64_t>(primary, active, slots, bytes_per_row, metadata.bytes);
+			} else {
+				CheckTargetCapacity<string_t>(primary, active, slots, bytes_per_row, metadata.bytes);
+			}
 		}
-		auto keys = PrimaryKeys(primary, metadata.bytes - metadata.used);
-		for (const auto &key : keys) {
-			metadata.Take(Add(key.size(), sizeof(string), metadata.bytes));
+		vector<string> keys;
+		{
+			ScanReadTimer key_time(scan_metrics, &ScanReadMetrics::read_target_keys_ns);
+			keys = PrimaryKeys(primary, metadata.bytes - metadata.used);
+			if (scan_metrics) {
+				scan_metrics->target_keys_encoded += keys.size();
+			}
+			for (const auto &key : keys) {
+				metadata.Take(Add(key.size(), sizeof(string), metadata.bytes));
+			}
 		}
+		ScanReadTimer build_time(scan_metrics, &ScanReadMetrics::read_target_build_ns);
 		for (idx_t index = 0; index < selected; ++index) {
 			const auto slot = active.get_index(index);
 			output.targets.push_back({{snapshot.domain->catalog, table.table_id, std::move(keys[index])},
 			                          {tablet, row_group.row_group_id, ordinal_at(slot)}});
+			if (scan_metrics) {
+				scan_metrics->targets_constructed++;
+			}
 		}
 	}
 	start_phase(&ScanReadMetrics::read_output_ns);
