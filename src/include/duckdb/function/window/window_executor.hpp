@@ -24,10 +24,14 @@ class WindowExecutor;
 //! The slots a window function reads from the shared expression registry.
 struct WindowExpressionLayout {
 	using callback_t = void (*)(WindowExpressionLayout &layout, WindowSharedExpressions &shared);
+	using streaming_callback_t = bool (*)(ClientContext &client, const BoundWindowExpression &window, double rows,
+	                                      vector<double> &argument_rows);
 
 	//! Register a callback that only describes expression slots, for both planning and execution.
-	static void SetCallback(WindowFunction &function, callback_t callback);
+	static void SetCallback(WindowFunction &function, callback_t callback, streaming_callback_t streaming = nullptr);
 	static bool Describe(const BoundWindowExpression &window, column_t range_idx, WindowSharedExpressions &shared);
+	static optional<vector<double>> DescribeStreaming(ClientContext &client, const BoundWindowExpression &window,
+	                                                  double rows);
 
 	const BoundWindowExpression &wexpr;
 	column_t range_idx;

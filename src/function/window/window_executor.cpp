@@ -9,7 +9,9 @@ namespace duckdb {
 namespace {
 
 struct WindowExpressionLayoutInfo final : WindowFunctionInfo {
-	explicit WindowExpressionLayoutInfo(WindowExpressionLayout::callback_t callback) : callback(callback) {
+	WindowExpressionLayoutInfo(WindowExpressionLayout::callback_t callback,
+	                           WindowExpressionLayout::streaming_callback_t streaming)
+	    : callback(callback), streaming(streaming) {
 	}
 
 	static void Register(WindowExecutor &executor, WindowSharedExpressions &shared) {
@@ -24,13 +26,15 @@ struct WindowExpressionLayoutInfo final : WindowFunctionInfo {
 	}
 
 	const WindowExpressionLayout::callback_t callback;
+	const WindowExpressionLayout::streaming_callback_t streaming;
 };
 
 } // namespace
 
-void WindowExpressionLayout::SetCallback(WindowFunction &function, callback_t callback) {
+void WindowExpressionLayout::SetCallback(WindowFunction &function, callback_t callback,
+                                         streaming_callback_t streaming) {
 	D_ASSERT(!function.HasExtraFunctionInfo() && !function.HasSharingCallback());
-	function.SetExtraFunctionInfo<WindowExpressionLayoutInfo>(callback);
+	function.SetExtraFunctionInfo<WindowExpressionLayoutInfo>(callback, streaming);
 	function.SetSharingCallback(WindowExpressionLayoutInfo::Register);
 }
 
@@ -48,6 +52,23 @@ bool WindowExpressionLayout::Describe(const BoundWindowExpression &window, colum
 	WindowExpressionLayout layout {window, range_idx, {}, {}, {}};
 	info.callback(layout, shared);
 	return true;
+}
+
+optional<vector<double>> WindowExpressionLayout::DescribeStreaming(ClientContext &client,
+                                                                   const BoundWindowExpression &window, double rows) {
+	const auto &function = *window.WindowFunction();
+	if (function.GetSharingCallback() != WindowExpressionLayoutInfo::Register) {
+		return nullopt;
+	}
+	const auto &info = function.GetExtraFunctionInfo().Cast<WindowExpressionLayoutInfo>();
+	if (!info.streaming) {
+		return nullopt;
+	}
+	vector<double> argument_rows(window.GetChildren().size(), MinValue(1.0, rows));
+	if (!info.streaming(client, window, rows, argument_rows)) {
+		return nullopt;
+	}
+	return argument_rows;
 }
 
 //===--------------------------------------------------------------------===//
