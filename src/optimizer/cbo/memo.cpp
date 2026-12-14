@@ -1277,7 +1277,32 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 		hash = CombineHash(hash, ResolveGroup(child).index);
 	}
 	if (!expression.occurrence) {
-		auto normalized = CopyOperatorWithRemappedInputs(expression);
+		const auto &captured = expression.snapshot->GetOperator();
+		unique_ptr<LogicalOperator> remapped;
+		optional_ptr<const LogicalOperator> normalized;
+		// The filter hash uses the predicates but does not read the projection map.
+		if (captured.type == LogicalOperatorType::LOGICAL_FILTER && expression.children.size() == 1 &&
+		    captured.Cast<LogicalFilter>().projection_map.empty()) {
+			auto child = expression.children[0];
+			auto bindings = GetOutputBindings(child);
+			auto slots = GetOutputSlotMapping(child);
+			auto &original = expression.snapshot->GetChildOutputBindings()[0];
+			D_ASSERT(original.size() == slots.size());
+			bool unchanged = true;
+			for (idx_t i = 0; i < original.size(); i++) {
+				if (original[i] != bindings[slots[i]]) {
+					unchanged = false;
+					break;
+				}
+			}
+			if (unchanged) {
+				normalized = captured;
+			}
+		}
+		if (!normalized) {
+			remapped = CopyOperatorWithRemappedInputs(expression);
+			normalized = remapped.get();
+		}
 		if (normalized->type == LogicalOperatorType::LOGICAL_PROJECTION) {
 			hash = CombineHash(hash, normalized->Cast<LogicalProjection>().table_index.index);
 		} else if (normalized->type == LogicalOperatorType::LOGICAL_DUMMY_SCAN) {
