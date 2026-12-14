@@ -4803,6 +4803,9 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	const auto tablet_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_TABLETS");
 	const auto gc_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_GC");
 	const auto stability_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_STABILITY");
+	const auto reclaim_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_NATIVE_RECLAIM");
+	REQUIRE((reclaim_mode.empty() || reclaim_mode == "1"));
+	const bool native_reclaim = !reclaim_mode.empty();
 	REQUIRE((tablet_mode.empty() || tablet_mode == "2"));
 	REQUIRE((gc_mode.empty() || gc_mode == "1"));
 	REQUIRE((stability_mode.empty() || stability_mode == "1"));
@@ -4817,6 +4820,8 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	REQUIRE((selected_case.empty() || selected_case == "rocks_1" || selected_case == "rocks_2" ||
 	         selected_case == "native_1" || selected_case == "native_2"));
 	REQUIRE((!stability || selected_case == "rocks_2"));
+	REQUIRE((!native_reclaim || (mutations && multiple_tablets && check_gc && !profile && !stability &&
+	                             (selected_case == "rocks_1" || selected_case == "rocks_2"))));
 	const auto proof_path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
 	REQUIRE_FALSE(proof_path.empty());
 	DBConfig observer_config;
@@ -4847,6 +4852,10 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	auto gc = open(".multiwriter.gc.csv", "case,phase,elapsed_us,object_id,relative_locator,physical_exists\n");
 	auto errors = open(".multiwriter.errors.txt", "");
 	auto plans = open(".multiwriter.plans.txt", "");
+	auto native_file = native_reclaim ? open(".multiwriter.native_reclaim.csv",
+	                                         "case,phase,pass,begin_us,end_us,status,input_bytes,closures,has_more,"
+	                                         "clean_skipped,sequence_before,sequence_after\n")
+	                                  : nullptr;
 	auto append = [&](FileHandle &file, string text) {
 		fs.Write(file, text.data(), text.size(), idx_t(file.GetFileSize()));
 	};
@@ -5080,6 +5089,10 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 					}
 					geometry->Sync();
 				}
+				if (native_reclaim) {
+					domain->Flush();
+					append(*config_file, label + ",native_reclaim,1\n" + label + ",native_seed_flush,1\n");
+				}
 				old_reader.BeginTransaction();
 				REQUIRE(RunQuery(old_reader, "SELECT count(*) FROM " + target)
 				            ->Collection()
@@ -5179,6 +5192,53 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 					return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() -
 					                                                             epoch)
 					    .count();
+				};
+				struct NativeSample {
+					int64_t begin, end;
+					uint32_t closures;
+					bool denied, has_more;
+				};
+				vector<NativeSample> native_samples;
+				native_samples.reserve(native_reclaim ? 128 : 0);
+				uint32_t running_pass = 0;
+				bool running_finished = false;
+				NativeReclaimOptions running_options;
+				running_options.max_closures = 1;
+				auto reclaim_step = [&](const string &phase, idx_t pass, NativeReclaimOptions &options) {
+					REQUIRE(pass < 64);
+					const auto before = domain->Metrics().native_sequence;
+					const auto begin = elapsed();
+					NativeReclaimStats result;
+					bool denied = false;
+					int64_t end = begin;
+					try {
+						result = domain->ReclaimNative(options);
+						end = elapsed();
+					} catch (const OutOfMemoryException &error) {
+						end = elapsed();
+						denied = true;
+						REQUIRE_FALSE(domain->NeedsRecovery());
+						append(*errors, label + ",native_phase=" + phase + ",pass=" + std::to_string(pass) + "\n" +
+						                    error.what() + "\n");
+						errors->Sync();
+					}
+					REQUIRE(result.closures_compacted <= 1);
+					REQUIRE(result.input_bytes <= options.max_input_bytes);
+					native_samples.push_back({begin, end, result.closures_compacted, denied, result.has_more});
+					append(*native_file,
+					       label + "," + phase + "," + std::to_string(pass) + "," + std::to_string(begin) + "," +
+					           std::to_string(end) + (denied ? ",denied," : ",accepted,") +
+					           std::to_string(result.input_bytes) + "," + std::to_string(result.closures_compacted) +
+					           "," + (denied ? "" : std::to_string(result.has_more)) + "," +
+					           (denied ? "" : std::to_string(result.clean_seed_candidates_skipped)) + "," +
+					           std::to_string(before) + "," + std::to_string(domain->Metrics().native_sequence) + "\n");
+					native_file->Sync();
+					if (denied || !result.has_more) {
+						return true;
+					}
+					REQUIRE(result.continuation);
+					options.continuation = result.continuation;
+					return false;
 				};
 				vector<std::jthread> workers;
 				for (idx_t client = 0; client < clients; ++client) {
@@ -5475,6 +5535,9 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 				go.store(true);
 				while (!fatal.load() && elapsed() < int64_t(seconds) * 1000000) {
 					state("running");
+					if (native_reclaim && !running_finished && elapsed() >= 1000000) {
+						running_finished = reclaim_step("running", running_pass++, running_options);
+					}
 					std::this_thread::sleep_for(std::chrono::seconds(1));
 				}
 				for (auto &worker : workers) {
@@ -5562,6 +5625,23 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 				for (auto count : successful) {
 					REQUIRE(count > 0);
 				}
+				if (native_reclaim) {
+					bool overlap = false;
+					for (const auto &sample : native_samples) {
+						if (!sample.closures) {
+							continue;
+						}
+						for (const auto &stream : writers) {
+							for (const auto &write : stream->samples) {
+								overlap = overlap ||
+								          (write.state == 1 && write.begin < sample.end && write.end > sample.begin);
+							}
+						}
+					}
+					append(*config_file, label + ",native_ack_overlap," + (overlap ? "1\n" : "0\n"));
+					config_file->Sync();
+					REQUIRE(overlap);
+				}
 				workers.clear();
 				writers.clear();
 				readers.clear();
@@ -5619,6 +5699,23 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 					gc->Sync();
 					states->Sync();
 					verify(coordinator);
+				}
+				if (native_reclaim) {
+					const auto running_count = native_samples.size();
+					NativeReclaimOptions limits;
+					limits.max_closures = 1;
+					bool complete = false;
+					for (idx_t pass = 0; pass < 64; ++pass) {
+						if (reclaim_step("released", pass, limits)) {
+							complete = !native_samples.back().denied && !native_samples.back().has_more;
+							break;
+						}
+					}
+					verify(coordinator);
+					REQUIRE(complete);
+					REQUIRE(running_count > 0);
+					REQUIRE(std::any_of(native_samples.begin(), native_samples.begin() + running_count,
+					                    [](const NativeSample &sample) { return sample.closures > 0; }));
 				}
 				if (rocks) {
 					Execute(coordinator, "DETACH mw");
