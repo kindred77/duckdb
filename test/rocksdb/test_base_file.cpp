@@ -6,6 +6,8 @@
 #include "duckdb/rocksdb/base_codec.hpp"
 #include "mbedtls_wrapper.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/database.hpp"
+#include <array>
 #include "test_helpers.hpp"
 #include "test_exception_matcher.hpp"
 
@@ -1119,4 +1121,76 @@ TEST_CASE("Base authentication uses configured native SHA256 without changing fi
 	}
 	REQUIRE_FALSE(fs.FileExists(fs.JoinPath(configured_root, BaseObjectLocator(9802))));
 	REQUIRE(bytes(configured_root, configured.Reference()) == image);
+}
+
+TEST_CASE("Hash utilities select configured and forced capabilities with independent caller states",
+          "[rocks_hash_util]") {
+	DuckDB db(nullptr);
+	auto provider = make_shared_ptr<ObservedSHA256Provider>();
+	auto &config = DBConfig::GetConfig(*db.instance);
+	config.encryption_util = provider;
+	provider->supported = true;
+	REQUIRE(db.instance->GetHashUtil(CryptoHashFunction::SHA256).get() == provider.get());
+	config.SetOptionByName("debug_force_mbedtls_unsafe", Value::BOOLEAN(true));
+	REQUIRE(db.instance->GetHashUtil(CryptoHashFunction::SHA256).get() != provider.get());
+	config.SetOptionByName("debug_force_mbedtls_unsafe", Value::BOOLEAN(false));
+	provider->supported = false;
+	REQUIRE(db.instance->GetHashUtil(CryptoHashFunction::SHA256).get() != provider.get());
+	config.encryption_util.reset();
+	auto selected = db.instance->GetHashUtil(CryptoHashFunction::SHA256);
+	auto portable = db.instance->GetMbedTLSUtil(true);
+	for (idx_t size : {0, 1, 55, 56, 63, 64, 65, 127, 128, 129, 4095, 4096, 4097, 16384, 65536, 1048576}) {
+		vector<uint8_t> input(size + 8);
+		for (idx_t index = 0; index < input.size(); ++index) {
+			input[index] = uint8_t(index * 131 + 17);
+		}
+		const auto original = input;
+		for (idx_t offset = 0; offset < 8; ++offset) {
+			std::array<uint8_t, 32> expected, actual;
+			portable->Hash(CryptoHashFunction::SHA256, input.data() + offset, size, expected.data());
+			selected->Hash(CryptoHashFunction::SHA256, input.data() + offset, size, actual.data());
+			REQUIRE(actual == expected);
+			auto state = selected->CreateHashState(CryptoHashFunction::SHA256);
+			state->Hash(input.data() + offset, size, actual.data());
+			REQUIRE(actual == expected);
+			state->Hash(input.data() + offset, size, actual.data());
+			REQUIRE(actual == expected);
+			REQUIRE(input == original);
+		}
+	}
+	std::atomic<bool> correct {true};
+	vector<std::thread> workers;
+	for (idx_t worker = 0; worker < 4; ++worker) {
+		workers.emplace_back([&, worker] {
+			try {
+				vector<uint8_t> input(65536, uint8_t(worker));
+				std::array<uint8_t, 32> expected, actual;
+				portable->Hash(CryptoHashFunction::SHA256, input.data(), input.size(), expected.data());
+				auto state = selected->CreateHashState(CryptoHashFunction::SHA256);
+				for (idx_t call = 0; call < 64; ++call) {
+					selected->Hash(CryptoHashFunction::SHA256, input.data(), input.size(), actual.data());
+					if (actual != expected) {
+						correct = false;
+					}
+					state->Hash(input.data(), input.size(), actual.data());
+					if (actual != expected) {
+						correct = false;
+					}
+				}
+			} catch (...) {
+				correct = false;
+			}
+		});
+	}
+	for (auto &worker : workers) {
+		worker.join();
+	}
+	REQUIRE(correct.load());
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("SET autoinstall_known_extensions=false; SET autoload_known_extensions=false"));
+	auto result = connection.Query("SELECT sha256('abc')");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")}));
+	REQUIRE_NO_FAIL(connection.Query("SET debug_force_mbedtls_unsafe=true"));
+	result = connection.Query("SELECT sha256('abc')");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")}));
 }

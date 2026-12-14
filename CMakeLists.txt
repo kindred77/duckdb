@@ -10,10 +10,7 @@ find_package(Threads REQUIRED)
 
 set(DUCKDB_SYSTEM_LIBS ${CMAKE_DL_LIBS})
 if(MSVC OR MINGW)
-  list(APPEND DUCKDB_SYSTEM_LIBS ws2_32 rstrtmgr)
-endif()
-if(MSVC)
-  list(APPEND DUCKDB_SYSTEM_LIBS bcrypt)
+  list(APPEND DUCKDB_SYSTEM_LIBS ws2_32 rstrtmgr bcrypt)
 endif()
 
 # Consume optional vcpkg-related cache variables passed by CI/Makefile to avoid

@@ -19,6 +19,7 @@
 #include "duckdb_static_extension.h"
 
 namespace duckdb {
+enum class CryptoHashFunction : uint8_t;
 class LocalDatabaseFileSystem;
 class ExtensionLoader;
 
@@ -103,6 +104,7 @@ public:
 
 	DUCKDB_API shared_ptr<EncryptionUtil> GetEncryptionUtil(bool read_only = false);
 	shared_ptr<EncryptionUtil> GetMbedTLSUtil(bool force_mbedtls) const;
+	DUCKDB_API shared_ptr<EncryptionUtil> GetHashUtil(CryptoHashFunction function) const;
 
 	shared_ptr<AttachedDatabase> CreateAttachedDatabase(ClientContext &context, AttachInfo &info,
 	                                                    AttachOptions &options);
