@@ -466,5 +466,78 @@
     "production_read_algorithm_changed": false,
     "metrics_size_increase_bytes": 40,
     "remaining": "Reduce repeated existing RG/manifest value copies safely; coverage traversal is secondary for this measured scenario"
+  },
+  "manifest_read_range": {
+    "status": "accepted_bounded_owned_copy_slice_not_overall_alignment",
+    "builds": [
+      "manifest_read_range_red_build_01",
+      "manifest_read_range_green_build_01"
+    ],
+    "red": "manifest_read_range_red_01",
+    "red_actual_expected": [
+      16,
+      1
+    ],
+    "green": "manifest_read_range_green_01",
+    "tests": 17,
+    "seconds": 39,
+    "representative_abba": [
+      "manifest_read_range_before_01",
+      "manifest_read_range_after_01",
+      "manifest_read_range_after_02",
+      "manifest_read_range_before_02"
+    ],
+    "records_each": 545,
+    "plans_each": 80,
+    "a_a2_b_b2_source_modules_exact": true,
+    "b_restored": true,
+    "mixed_diagnostic": "manifest_read_range_rocks2_01",
+    "mixed_b_samples": 15,
+    "mixed_all_b_copies_equal_output_batches": true,
+    "archive_before": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\manifest_read_range_before_20261214a",
+    "archive_after": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\manifest_read_range_after_20261214a",
+    "summary_sha256": "566f26cb2474fdb062669c3ecef1bb49d1874fa94a365e229bdf6a047b79a928",
+    "remaining": [
+      "linear manifest lookup passes still repeat per page",
+      "repeated original RG lookup",
+      "P0 larger scale multi-tablet DML and long stability",
+      "P2 PK write maintenance"
+    ],
+    "no_fixed_sql_speedup_claim": true,
+    "latest_integration": {
+      "remote": "3e6bc0cdd01",
+      "head": "bf08f522ffa9deb4b5e8fea7b13ff58506c322e1",
+      "build": "manifest_read_range_memo_build_01",
+      "run": "manifest_read_range_memo_green_01",
+      "tests": 21,
+      "seconds": 38,
+      "skipped": 0,
+      "frozen": true,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\manifest_read_range_memo_merged_20261214a",
+      "formal_performance_rerun": false,
+      "core_cpp_tests_enabled": false
+    },
+    "integration_history": [
+      {
+        "remote": "396d389a614",
+        "head": "1a844749acc4deabb2f42a5c1feea76020f18203",
+        "build": "manifest_read_range_merge_build_01",
+        "run": "manifest_read_range_merge_green_01",
+        "tests": 21,
+        "seconds": 36,
+        "skipped": 0,
+        "frozen": true,
+        "scope_sources_fixtures_identical_to_b": true,
+        "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\manifest_read_range_merged_20261214a",
+        "formal_performance_rerun": false,
+        "core_cpp_tests_enabled": false
+      }
+    ],
+    "a2_b2_work_control": {
+      "records": 45,
+      "all_non_timer_work_fields_identical": true,
+      "path": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\manifest_read_range_after_20261214a\\work_control.json",
+      "sha256": "43573954e650c97dbc38efcd767ab570c51a41eeabcca6f93d847b8af70a9cfd"
+    }
   }
 }
