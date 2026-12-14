@@ -365,5 +365,21 @@
     "not open-loop capacity or long-run fairness",
     "no replication/crash/UNKNOWN injection/full PK point validation",
     "first input list did not freeze CMakeCache; first archived cache and SQL runtime config retained, resume freezes CMake/cache"
-  ]
+  ],
+  "integration": {
+    "head": "7fcf30c98236749cf180bf960449e61d593c644f",
+    "remote_merged": "4e672006b25",
+    "build": "multiwriter_merge_build_01",
+    "run": "multiwriter_merge_green_01",
+    "tests": 9,
+    "seconds": 15,
+    "skip": 0,
+    "csv_schema_valid": true,
+    "frozen_unchanged": true,
+    "measurement_body_text_sha256": "2b580276a01b98021bffa5c8c699060818b98f80203b970de5b3b584870bea7c",
+    "measurement_body_unchanged": true,
+    "formal_windows_rerun": false,
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\multiwriter_merged_20261214a",
+    "archive_manifest_sha256": "13306664aa2407987480819f2ca067592e1d9aee8a1744b0e079e27454dd2be5"
+  }
 }
