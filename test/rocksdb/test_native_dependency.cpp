@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb.hpp"
+#include "duckdb/main/database.hpp"
 #include "duckdb/rocksdb/storage_contracts.hpp"
 #include "rocksdb/convenience.h"
 #include "rocksdb/db.h"
@@ -88,7 +89,8 @@ public:
 	duckdb::idx_t ObjectBytes() const {
 		return object.size();
 	}
-	void HashIndependent(duckdb::const_data_ptr_t input, duckdb::idx_t size, duckdb::data_ptr_t output) const {
+	void HashIndependent(duckdb::const_data_ptr_t input, duckdb::idx_t size, duckdb::data_ptr_t output,
+	                     bool pseudo = false) const {
 		alignas(uint64_t) std::array<UCHAR, 4096> state;
 		std::array<UCHAR, 4096> source;
 		if (object.size() > state.size()) {
@@ -96,7 +98,8 @@ public:
 		}
 		BCRYPT_HASH_HANDLE local = nullptr;
 		try {
-			Check(create(algorithm, &local, state.data(), ULONG(state.size()), nullptr, 0, 0));
+			Check(create(pseudo ? BCRYPT_SHA256_ALG_HANDLE : algorithm, &local, state.data(), ULONG(state.size()),
+			             nullptr, 0, 0));
 			while (size) {
 				const auto count = duckdb::MinValue<duckdb::idx_t>(size, source.size());
 				memcpy(source.data(), input, count);
@@ -191,6 +194,10 @@ TEST_CASE("Windows SHA256 native components preserve digests and measure per-pag
 	using namespace duckdb;
 	DuckDB db(nullptr);
 	WindowsSha256Probe fresh(false), reusable(true);
+	auto selected = db.instance->GetHashUtil(CryptoHashFunction::SHA256);
+	auto portable = db.instance->GetMbedTLSUtil(true);
+	auto portable_state = portable->CreateHashState(CryptoHashFunction::SHA256);
+	auto selected_state = selected->CreateHashState(CryptoHashFunction::SHA256);
 	auto digest = [&](idx_t backend, data_ptr_t input, idx_t size, std::array<uint8_t, 32> &output) {
 		if (backend == 0) {
 			duckdb_mbedtls::MbedTlsWrapper::ComputeSha256Hash(reinterpret_cast<const char *>(input), size,
@@ -199,8 +206,14 @@ TEST_CASE("Windows SHA256 native components preserve digests and measure per-pag
 			fresh.Hash(input, size, output);
 		} else if (backend == 2) {
 			reusable.Hash(input, size, output);
+		} else if (backend < 5) {
+			fresh.HashIndependent(input, size, output.data(), backend == 4);
+		} else if (backend == 5) {
+			selected->Hash(CryptoHashFunction::SHA256, input, size, output.data());
+		} else if (backend == 6) {
+			portable_state->Hash(input, size, output.data());
 		} else {
-			fresh.HashIndependent(input, size, output.data());
+			selected_state->Hash(input, size, output.data());
 		}
 	};
 	for (idx_t size : {0, 1, 55, 56, 63, 64, 65, 127, 128, 129, 4096, 16384, 65536, 1048576}) {
@@ -212,7 +225,7 @@ TEST_CASE("Windows SHA256 native components preserve digests and measure per-pag
 		for (idx_t offset = 0; offset < 8; ++offset) {
 			std::array<uint8_t, 32> expected, actual;
 			digest(0, input.data() + offset, size, expected);
-			for (idx_t backend : {1, 2, 3}) {
+			for (idx_t backend : {1, 2, 3, 4, 5, 6, 7}) {
 				digest(backend, input.data() + offset, size, actual);
 				REQUIRE(actual == expected);
 				REQUIRE(input == original);
@@ -223,7 +236,7 @@ TEST_CASE("Windows SHA256 native components preserve digests and measure per-pag
 		std::array<uint8_t, 32> expected, actual;
 		std::array<char, 64> hex;
 		digest(0, reinterpret_cast<data_ptr_t>(&value[0]), value.size(), expected);
-		for (idx_t backend : {1, 2, 3}) {
+		for (idx_t backend : {1, 2, 3, 4, 5, 6, 7}) {
 			digest(backend, reinterpret_cast<data_ptr_t>(&value[0]), value.size(), actual);
 			REQUIRE(actual == expected);
 		}
@@ -240,9 +253,10 @@ TEST_CASE("Windows SHA256 native components preserve digests and measure per-pag
 	    fs.OpenFile(path + ".sha256_kernel.csv", FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
 	string header = "bytes,calls,window,backend,wall_ns,guard,object_bytes\n";
 	fs.Write(*output, header.data(), header.size(), 0);
-	const std::array<idx_t, 8> schedule {0, 1, 2, 3, 3, 2, 1, 0};
-	const std::array<const char *, 4> names {"mbedtls", "cng_fresh", "cng_reusable", "cng_copy"};
-	for (idx_t bytes : {4096, 16384, 65536}) {
+	const std::array<idx_t, 16> schedule {0, 1, 2, 3, 4, 5, 6, 7, 7, 6, 5, 4, 3, 2, 1, 0};
+	const std::array<const char *, 8> names {"mbedtls",    "cng_fresh", "cng_reusable",   "cng_copy",
+	                                         "cng_pseudo", "selected",  "portable_state", "selected_state"};
+	for (idx_t bytes : {1, 32, 64, 128, 256, 512, 1024, 4096, 16384, 65536}) {
 		std::vector<uint8_t> input(bytes);
 		for (idx_t index = 0; index < bytes; ++index) {
 			input[index] = uint8_t(index * 131 + 17);
@@ -250,17 +264,17 @@ TEST_CASE("Windows SHA256 native components preserve digests and measure per-pag
 		std::array<uint8_t, 32> expected, actual;
 		digest(0, input.data(), bytes, expected);
 		for (idx_t warmup = 0; warmup < 128; ++warmup) {
-			for (idx_t backend : {0, 1, 2, 3}) {
+			for (idx_t backend : {0, 1, 2, 3, 4, 5, 6, 7}) {
 				digest(backend, input.data(), bytes, actual);
 				REQUIRE(actual == expected);
 			}
 		}
-		const auto calls = (16ULL << 20) / bytes;
+		const auto calls = MinValue<idx_t>(16384, (16ULL << 20) / bytes);
 		uint64_t expected_guard = 0;
 		for (idx_t call = 0; call < calls; ++call) {
 			expected_guard += expected[call % expected.size()];
 		}
-		for (idx_t window = 0; window < 24; ++window) {
+		for (idx_t window = 0; window < 32; ++window) {
 			const auto backend = schedule[window % schedule.size()];
 			uint64_t guard = 0;
 			const auto begin = std::chrono::steady_clock::now();
@@ -274,7 +288,10 @@ TEST_CASE("Windows SHA256 native components preserve digests and measure per-pag
 			REQUIRE(guard == expected_guard);
 			auto line = std::to_string(bytes) + "," + std::to_string(calls) + "," + std::to_string(window) + "," +
 			            names[backend] + "," + std::to_string(wall) + "," + std::to_string(guard) + "," +
-			            std::to_string(backend ? fresh.ObjectBytes() : 0) + "\n";
+			            (backend == 0 || backend == 6 ? string("0")
+			             : backend < 5                ? std::to_string(fresh.ObjectBytes())
+			                                          : string()) +
+			            "\n";
 			fs.Write(*output, line.data(), line.size(), fs.GetFileSize(*output));
 		}
 	}

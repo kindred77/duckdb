@@ -5943,6 +5943,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	const bool analyzed_columns = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_ANALYZED_COLUMNS").empty();
 	REQUIRE((!analyzed_columns ||
 	         (narrow_projection && !default_threads && !target_projection && !cpu_windows && !predicate_validation)));
+	const bool force_mbedtls = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_FORCE_MBEDTLS").empty();
+	REQUIRE((!force_mbedtls || (narrow_projection && !default_threads && !target_projection && !cpu_windows &&
+	                            !predicate_validation && !analyzed_columns)));
 	const auto sha256_provider = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_SHA256_PROVIDER");
 	REQUIRE((sha256_provider.empty() || sha256_provider == "cng_copy"));
 	REQUIRE((sha256_provider.empty() || (narrow_projection && !default_threads && !target_projection && !cpu_windows &&
@@ -5972,6 +5975,10 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 #endif
 	}
 	DuckDB host(tuning ? native_path.c_str() : nullptr, &config);
+	if (force_mbedtls) {
+		REQUIRE(sha256_provider.empty());
+		DBConfig::GetConfig(*host.instance).SetOptionByName("debug_force_mbedtls_unsafe", Value::BOOLEAN(true));
+	}
 	if (configured_hash) {
 		DBConfig::GetConfig(*host.instance).encryption_util = std::move(configured_hash);
 		REQUIRE(DBConfig::GetConfig(*host.instance).encryption_util->SupportsHash(CryptoHashFunction::SHA256));
