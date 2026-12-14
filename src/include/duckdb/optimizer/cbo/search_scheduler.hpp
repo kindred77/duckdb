@@ -37,6 +37,8 @@ public:
 	idx_t GetMandatoryWorkCount() const;
 	bool IsExhausted() const;
 	bool HasLocalLimit() const;
+	//! A throwing limit can finish a rule with an incomplete set of bindings.
+	bool HasThrowingWorkLimit() const;
 
 private:
 	ClientContext &context;

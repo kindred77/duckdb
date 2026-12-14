@@ -106,6 +106,15 @@ bool SearchBudget::HasLocalLimit() const {
 	return false;
 }
 
+bool SearchBudget::HasThrowingWorkLimit() const {
+	for (auto scope = work_scope; scope; scope = scope->previous) {
+		if (scope->mode == WorkScope::LimitMode::THROW && scope->limit) {
+			return true;
+		}
+	}
+	return false;
+}
+
 idx_t SearchBudget::GetConsumedWork(SearchWork kind) const {
 	if (kind >= SearchWork::COUNT) {
 		throw InternalException("Invalid CBO search work kind");

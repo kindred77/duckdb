@@ -20,6 +20,7 @@ struct MemoSearch::State {
 	optional_ptr<PhysicalCandidateProvider> implementations;
 	MemoSearchRegistry lifecycle;
 	vector<bool> enabled;
+	bool has_exploration_rules = false;
 	map<pair<LogicalOperatorType, idx_t>, vector<RuleId>> matching_rules;
 	unordered_set<idx_t> drained_initial_expressions;
 	unordered_set<idx_t> global_expressions;
@@ -30,6 +31,10 @@ struct MemoSearch::State {
 	optional<idx_t> stage;
 	optional<idx_t> provider_version;
 	Version observed_memo_version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
+
+	bool CanReuseExploration() const {
+		return !budget.HasThrowingWorkLimit() && (has_exploration_rules || !budget.HasLocalLimit());
+	}
 
 	void ValidateScope() {
 		if (rules) {
@@ -67,7 +72,7 @@ struct MemoSearch::State {
 	bool VisitMatchingRules(GroupExpressionId expression, CALLBACK &&visit) {
 		auto key =
 		    make_pair(memo.GetOperatorSnapshot(expression).GetOperator().type, memo.GetChildGroups(expression).size());
-		const bool cacheable = !budget.HasLocalLimit();
+		const bool cacheable = CanReuseExploration();
 		if (cacheable) {
 			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 				return false;
@@ -114,7 +119,7 @@ struct MemoSearch::State {
 
 	bool CompleteExpression(GroupExpressionId expression) {
 		auto identity = memo.GetLogicalExpressionIdentity(expression);
-		bool global = budget.HasLocalLimit() || global_expressions.count(identity);
+		bool global = !CanReuseExploration() || global_expressions.count(identity);
 		map<idx_t, GroupPropertyVersion> dependencies;
 		if (!global) {
 			for (auto child : memo.GetChildGroups(expression)) {
@@ -158,7 +163,7 @@ struct MemoSearch::State {
 	}
 
 	bool CompleteGroup(GroupId group, const vector<GroupExpressionId> &members, bool require_local_proofs = false) {
-		bool global = budget.HasLocalLimit();
+		bool global = !CanReuseExploration();
 		if (global && require_local_proofs) {
 			return false;
 		}
@@ -192,7 +197,7 @@ struct MemoSearch::State {
 	}
 
 	bool ExploredInputsMatch(GroupExpressionId expression, GroupPropertyVersion properties) {
-		if (budget.HasLocalLimit() || !budget.TryConsumeWork(SearchWork::CONTEXT) ||
+		if (!CanReuseExploration() || !budget.TryConsumeWork(SearchWork::CONTEXT) ||
 		    !(properties == memo.GetLogicalPropertiesVersion(memo.GetExpressionGroup(expression)))) {
 			return false;
 		}
@@ -266,7 +271,7 @@ struct MemoSearch::State {
 						return SearchJobResult::COMPLETED;
 					}
 				} else if (children_scheduled &&
-				           (search.budget.HasLocalLimit() || !search.HasExploredChildren(expression))) {
+				           (!search.CanReuseExploration() || !search.HasExploredChildren(expression))) {
 					if (search.budget.IsExhausted()) {
 						return SearchJobResult::YIELD;
 					}
@@ -478,7 +483,7 @@ struct MemoSearch::State {
 	private:
 		bool CanResumeLateBindings(GroupPropertyVersion properties) {
 			if (!expressions_scheduled || next_expression == late_expressions.size() || !member_properties ||
-			    !(*member_properties == properties) || search.budget.HasLocalLimit()) {
+			    !(*member_properties == properties) || !search.CanReuseExploration()) {
 				return false;
 			}
 			auto pending = next_expression;
@@ -737,7 +742,7 @@ struct MemoSearch::State {
 		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 			return false;
 		}
-		if (!budget.HasLocalLimit() && lifecycle.GetState(group) >= MemoState::EXPLORED) {
+		if (CanReuseExploration() && lifecycle.GetState(group) >= MemoState::EXPLORED) {
 			return true;
 		}
 		return !budget.IsExhausted() && scheduler.AddDependency(parent, ExploreGroup(scheduler, group));
@@ -747,7 +752,7 @@ struct MemoSearch::State {
 		group = memo.ResolveGroup(group);
 		const auto properties = memo.GetLogicalPropertiesVersion(group);
 		optional<SearchTaskKey> pending_key;
-		if (!budget.HasLocalLimit()) {
+		if (CanReuseExploration()) {
 			// A pending job can be shared while its reachable group dependencies remain unchanged.
 			pending_key = SearchTaskKey {SearchTaskType::EXPLORE_GROUP, properties.group_identity, exploration_scope,
 			                             properties.revision};
@@ -802,13 +807,14 @@ void MemoSearch::Prepare(idx_t stage, optional<vector<bool>> exploration_rules) 
 	if (state->enabled != enabled || state->stage != optional<idx_t>(stage) || semantics_changed) {
 		Clear();
 	}
+	state->has_exploration_rules = std::any_of(enabled.begin(), enabled.end(), [](bool active) { return active; });
 	state->enabled = std::move(enabled);
 	state->stage = stage;
 	state->provider_version = version;
 	state->observed_memo_version = state->CurrentVersion();
 }
 bool MemoSearch::HasExplorationRules() const {
-	return std::any_of(state->enabled.begin(), state->enabled.end(), [](bool enabled) { return enabled; });
+	return state->has_exploration_rules;
 }
 idx_t MemoSearch::GetExplorationStage() const {
 	return state->stage.value_or(0);
