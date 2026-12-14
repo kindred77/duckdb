@@ -38,6 +38,7 @@
 #include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/function/aggregate_state.hpp"
 #include "duckdb/parser/parsed_data/create_aggregate_function_info.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include <atomic>
@@ -95,6 +96,141 @@ void NativeAggregateTables(Connection &con) {
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO native_dim VALUES (1),(1),(2),(NULL)"));
 }
 } // namespace
+
+TEST_CASE("CBO common expression candidates share evaluation and keep the original plan",
+          "[cbo][cbo_native_rules][cbo_cse_candidate]") {
+	const idx_t profile = GENERATE(0, 1, 2, 3, 4, 5, 6);
+	CAPTURE(profile);
+	const bool aggregate = profile >= 2;
+	const bool filtered = profile >= 3;
+	const bool no_values = profile == 4 || profile == 5;
+	const bool distinct = profile == 6;
+	auto calls = make_shared_ptr<idx_t>(0);
+	auto filter_calls = make_shared_ptr<idx_t>(0);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cse_candidates(v BIGINT)"));
+	if (!no_values) {
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO cse_candidates SELECT i FROM range(4097) r(i)"));
+	} else if (profile == 5) {
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO cse_candidates VALUES (NULL)"));
+	}
+	ScalarFunction probe("cse_probe", {LogicalType::BIGINT}, LogicalType::BIGINT,
+	                     [calls](DataChunk &args, ExpressionState &, Vector &result) {
+		                     *calls += args.size();
+		                     result.Reference(args.data[0]);
+	                     });
+	CreateScalarFunctionInfo info(std::move(probe));
+	con.context->RegisterFunction(info);
+	ScalarFunction filter_probe("cse_filter_probe", {LogicalType::BOOLEAN}, LogicalType::BOOLEAN,
+	                            [filter_calls](DataChunk &args, ExpressionState &, Vector &result) {
+		                            *filter_calls += args.size();
+		                            result.Reference(args.data[0]);
+	                            });
+	CreateScalarFunctionInfo filter_info(std::move(filter_probe));
+	con.context->RegisterFunction(filter_info);
+	const vector<string> sql {
+	    "SELECT cse_probe(v) AS a, cse_probe(v) AS b, v FROM cse_candidates",
+	    "SELECT cse_probe(cse_probe(v)) AS a, cse_probe(cse_probe(v)) AS b, v FROM cse_candidates",
+	    "SELECT sum(cse_probe(v)), max(abs(cse_probe(v))) FROM cse_candidates"};
+	const string filter = " FILTER (WHERE cse_filter_probe(cse_probe(v) >= 2048))";
+	const auto filtered_sql = "SELECT sum(cse_probe(v))" + filter + "," + (distinct ? "count(DISTINCT v)" : "max(v)") +
+	                          filter + " FROM cse_candidates";
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(filtered ? filtered_sql : sql.at(profile));
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto plan = std::move(planner.plan);
+	if (aggregate) {
+		REQUIRE(plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
+		REQUIRE(plan->children.size() == 1);
+		auto child = std::move(plan->children[0]);
+		plan = std::move(child);
+	}
+	REQUIRE(plan->type == (aggregate ? LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY
+	                                 : LogicalOperatorType::LOGICAL_PROJECTION));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto original = memo.GetLogicalGroupExpressions(root).at(0);
+	Optimizer optimizer(*planner.binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeCommonSubExpressionRules(registry);
+	const auto rule_id = RuleId(aggregate ? 1 : 0);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	const auto revision = memo.GetVersion();
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='common_subexpressions'"));
+	REQUIRE(search.ApplyRule(original, rule_id) == NativeRuleResult::COMPLETED);
+	CHECK(search.GetCandidateRecords().empty());
+	CHECK(memo.GetVersion() == revision);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers=''"));
+	REQUIRE(search.ApplyRule(original, rule_id) == NativeRuleResult::COMPLETED);
+	REQUIRE(search.GetCandidateRecords().size() == 1);
+	const auto selected = search.GetCandidateRecords()[0].insertion.expression;
+	CHECK(selected != original);
+	CHECK(memo.GetLogicalGroupExpressions(root).size() == 2);
+	REQUIRE(search.ApplyRule(original, rule_id) == NativeRuleResult::COMPLETED);
+	REQUIRE(search.ApplyRule(selected, rule_id) == NativeRuleResult::COMPLETED);
+	REQUIRE(search.GetCandidateRecords().size() == 1);
+
+	const auto extract = [&](GroupExpressionId expression) {
+		return memo.ExtractLogicalPlan(expression, *planner.binder, budget);
+	};
+	auto independent_plan = extract(original);
+	auto shared_plan = extract(selected);
+	REQUIRE(shared_plan->children.size() == 1);
+	REQUIRE(shared_plan->children[0]->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	CHECK(shared_plan->children[0]->expressions.size() == (aggregate && !filtered ? 1 : 2));
+	if (filtered) {
+		const auto &first = shared_plan->expressions[0]->Cast<BoundAggregateExpression>().GetFilter();
+		const auto &second = shared_plan->expressions[1]->Cast<BoundAggregateExpression>().GetFilter();
+		REQUIRE(first);
+		REQUIRE(second);
+		CHECK(first->Equals(*second));
+	}
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	*calls = 0;
+	auto baseline = con.Query(make_uniq<LogicalPlanStatement>(std::move(independent_plan)));
+	REQUIRE_NO_FAIL(*baseline);
+	const idx_t per_value = profile == 1 ? 2 : 1;
+	if (profile < 4) {
+		CHECK(*calls == 4097 * per_value * 2);
+		CHECK(*filter_calls == (filtered ? 4097 : 0));
+	}
+	const auto baseline_filter_calls = *filter_calls;
+	const auto baseline_calls = *calls;
+	*calls = 0;
+	*filter_calls = 0;
+	auto candidate = con.Query(make_uniq<LogicalPlanStatement>(std::move(shared_plan)));
+	REQUIRE_NO_FAIL(*candidate);
+	CHECK(*filter_calls == baseline_filter_calls);
+	if (distinct) {
+		CHECK(*calls < baseline_calls);
+	}
+	if (profile < 4) {
+		CHECK(*calls == 4097 * per_value);
+	}
+	REQUIRE(candidate->RowCount() == (aggregate ? 1 : 4097));
+	REQUIRE(candidate->RowCount() == baseline->RowCount());
+	REQUIRE(candidate->ColumnCount() == baseline->ColumnCount());
+	CHECK(candidate->GetTypes() == baseline->GetTypes());
+	CHECK(candidate->GetNames() == baseline->GetNames());
+	if (no_values) {
+		CHECK(candidate->Collection().GetValue(0, 0).IsNull());
+		CHECK(candidate->Collection().GetValue(1, 0).IsNull());
+	} else if (filtered) {
+		CHECK(candidate->Collection().GetValue(0, 0) == Value::HUGEINT(6294528));
+		CHECK(candidate->Collection().GetValue(1, 0) == Value::BIGINT(distinct ? 2049 : 4096));
+	}
+	for (idx_t row = 0; row < candidate->RowCount(); row++) {
+		for (idx_t col = 0; col < candidate->ColumnCount(); col++) {
+			REQUIRE(Value::NotDistinctFrom(candidate->Collection().GetValue(col, row),
+			                               baseline->Collection().GetValue(col, row)));
+		}
+	}
+	con.Rollback();
+}
 
 TEST_CASE("CBO registered aggregate alternatives converge and execute with original scans", "[cbo][cbo_native_rules]") {
 	DuckDB db(nullptr);

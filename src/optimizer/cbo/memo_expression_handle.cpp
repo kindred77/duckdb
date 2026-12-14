@@ -87,6 +87,27 @@ GroupId MemoExpressionHandle::GetChildGroup(idx_t child) const {
 	return memo.GetChildGroups(expression).at(child);
 }
 
+optional<CommonSubExpressionAnalysis> MemoExpressionHandle::AnalyzeCommonSubExpressions() const {
+	const auto &op = GetOperator();
+	const auto &inputs = GetChildBindings();
+	if (inputs.size() != 1) {
+		return CommonSubExpressionAnalysis();
+	}
+	struct Incomplete {};
+	const auto checkpoint = [&]() {
+		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+			throw Incomplete();
+		}
+	};
+	try {
+		auto result = CommonSubExpressionOptimizer::Analyze(op, inputs[0], memo.GetMaximumDepth(), checkpoint);
+		CheckCurrent();
+		return result;
+	} catch (const Incomplete &) {
+		return nullopt;
+	}
+}
+
 unique_ptr<Expression> MemoExpressionHandle::MapChildColumn(idx_t child, const BoundColumnRefExpression &column,
                                                             bool exact_collation) const {
 	CheckCurrent();

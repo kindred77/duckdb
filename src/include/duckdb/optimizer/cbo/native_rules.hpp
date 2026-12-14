@@ -6,6 +6,7 @@ namespace duckdb {
 
 void RegisterNativeRowNumberRules(NativeRuleRegistry &registry);
 void RegisterNativeAggregateRules(NativeRuleRegistry &registry);
+void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry);
 void RegisterNativeSetOperationRules(NativeRuleRegistry &registry);
 void RegisterNativeJoinRules(NativeRuleRegistry &registry);
 void RegisterNativeTopNRules(NativeRuleRegistry &registry);
