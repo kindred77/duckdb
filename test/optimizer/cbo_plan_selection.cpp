@@ -76,6 +76,7 @@ TEST_CASE("CBO full native selection constructs the actual searched join winner"
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cs_one(k INTEGER); INSERT INTO cs_one VALUES(1); "
 	                          "CREATE TABLE cs_many(k INTEGER); INSERT INTO cs_many SELECT i FROM range(32) t(i)"));
 	con.BeginTransaction();
+	bool extracted_non_best_child = false;
 	for (auto table : {string("cs_one"), string("cs_many")}) {
 		Memo memo;
 		shared_ptr<Binder> binder;
@@ -89,7 +90,29 @@ TEST_CASE("CBO full native selection constructs the actual searched join winner"
 		SearchEngine engine(memo, statistics, budget, provider);
 		auto result = engine.Optimize(root, required);
 		REQUIRE(result.best);
-		auto implementation = provider.GetRecipe(SelectedJoin(memo, *result.best).implementation).implementation;
+		const auto &join = SelectedJoin(memo, *result.best);
+		auto implementation = provider.GetRecipe(join.implementation).implementation;
+		auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget);
+		if (&join != result.best.get()) {
+			REQUIRE(tree->children.size() == 1);
+		}
+		const auto &selected_node = &join == result.best.get() ? *tree : *tree->children[0];
+		CHECK(selected_node.implementation == implementation);
+		CHECK(selected_node.selected_cost == join.cost.total);
+		REQUIRE(selected_node.local_operator);
+		CHECK(selected_node.local_operator->children.empty());
+		const auto &child_groups = memo.GetChildGroups(join.physical_expression);
+		REQUIRE(child_groups.size() == 2);
+		REQUIRE(selected_node.children.size() == 2);
+		CHECK(selected_node.children[0]->output_bindings != selected_node.children[1]->output_bindings);
+		for (idx_t slot = 0; slot < child_groups.size(); slot++) {
+			const auto &child = *selected_node.children[slot];
+			const auto &expected = memo.GetPhysicalExpression(join.children[slot]->physical_expression);
+			CHECK(child.output_bindings == memo.GetOriginalOutputBindings(child_groups[slot]));
+			CHECK(child.source_cost_context == join.children[slot]->id.index);
+			CHECK(child.selected_cost == join.children[slot]->cost.total);
+			CHECK(child.physical_operator == expected.implementation);
+		}
 		auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *binder);
 		REQUIRE(selected.logical);
 		REQUIRE(selected.logical->types == vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER});
@@ -97,11 +120,176 @@ TEST_CASE("CBO full native selection constructs the actual searched join winner"
 		auto expected = implementation == NativePhysicalImplementation::HASH_JOIN
 		                    ? PhysicalOperatorType::HASH_JOIN
 		                    : PhysicalOperatorType::NESTED_LOOP_JOIN;
+		const auto &root_context = engine.GetOptimizationContext(result.best->context);
+		for (const auto &parent : root_context.cost_contexts) {
+			if (!parent->IsExecutable() || parent->children.size() != 1 || parent->enforcer) {
+				continue;
+			}
+			const auto &child = parent->children[0];
+			const auto &child_context = engine.GetOptimizationContext(child->context);
+			if (child_context.best == child) {
+				continue;
+			}
+			REQUIRE(child_context.best);
+			auto alternative = NativePlanSelection::ExtractPhysicalTree(memo, root, *parent, provider, budget);
+			REQUIRE(alternative->children.size() == 1);
+			const auto &physical_child = memo.GetPhysicalExpression(child->physical_expression);
+			CHECK(alternative->children[0]->physical_operator == physical_child.implementation);
+			CHECK(alternative->children[0]->source_cost_context == child->id.index);
+			CHECK(alternative->children[0]->source_cost_context != child_context.best->id.index);
+			CHECK(alternative->children[0]->selected_cost == child->cost.total);
+			extracted_non_best_child = true;
+		}
 		REQUIRE(SelectedPhysicalCount(physical->Root(), expected) == 1);
 		REQUIRE(SelectedPhysicalCount(physical->Root(), expected == PhysicalOperatorType::HASH_JOIN
 		                                                    ? PhysicalOperatorType::NESTED_LOOP_JOIN
 		                                                    : PhysicalOperatorType::HASH_JOIN) == 0);
 	}
+	CHECK(extracted_non_best_child);
+	con.Rollback();
+}
+
+TEST_CASE("CBO direct physical extraction preserves the projection and filter above a native scan",
+          "[cbo][cbo_plan_selection][cbo_direct_physical_selection]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cs_filtered(k INTEGER); INSERT INTO cs_filtered VALUES (-1), (2)"));
+	con.BeginTransaction();
+	Memo memo;
+	shared_ptr<Binder> binder;
+	const auto root = BindSelectedQuery(con, memo, "SELECT k + 1 FROM cs_filtered WHERE k > 0", binder);
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto best = engine.CreateIncumbent(root, required);
+	REQUIRE(best);
+	auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *best, provider, budget);
+	CHECK(tree->implementation == NativePhysicalImplementation::PROJECTION);
+	REQUIRE(tree->children.size() == 1);
+	const auto &filter = *tree->children[0];
+	CHECK(filter.implementation == NativePhysicalImplementation::FILTER);
+	REQUIRE(filter.local_operator);
+	CHECK(filter.local_operator->expressions.size() == 1);
+	CHECK(filter.local_operator->children.empty());
+	REQUIRE(filter.children.size() == 1);
+	const auto &scan = *filter.children[0];
+	CHECK(scan.implementation == NativePhysicalImplementation::TABLE_SCAN);
+	CHECK(scan.children.empty());
+	REQUIRE(scan.local_operator);
+	CHECK(scan.local_operator->Cast<LogicalGet>().bind_data);
+	CHECK(budget.GetConsumedWork() == 0);
+	con.Rollback();
+}
+
+TEST_CASE("CBO direct physical extraction expands a shared CostContext for each use",
+          "[cbo][cbo_plan_selection][cbo_direct_physical_selection]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	shared_ptr<Binder> binder;
+	const auto root =
+	    BindSelectedQuery(con, memo, "SELECT a.k,b.k FROM (SELECT 1 k) a CROSS JOIN (SELECT 1 k) b", binder);
+	auto cross = memo.GetRepresentativeExpressionId(root);
+	if (memo.GetOperatorSnapshot(cross).GetOperator().type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		const auto &inputs = memo.GetChildGroups(cross);
+		REQUIRE(inputs.size() == 1);
+		cross = memo.GetRepresentativeExpressionId(inputs[0]);
+	}
+	REQUIRE(memo.GetOperatorSnapshot(cross).GetOperator().type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT);
+	const auto groups = memo.GetChildGroups(cross);
+	REQUIRE(groups.size() == 2);
+	memo.MergeGroups(groups[0], groups[1], {0});
+	REQUIRE(memo.ResolveGroup(groups[0]) == memo.ResolveGroup(groups[1]));
+	REQUIRE(memo.GetOriginalOutputBindings(groups[0]) != memo.GetOriginalOutputBindings(groups[1]));
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto best = engine.CreateIncumbent(root, required);
+	REQUIRE(best);
+	const auto &selected = best->expression == cross ? *best : *best->children.at(0);
+	REQUIRE(selected.expression == cross);
+	REQUIRE(selected.children.size() == 2);
+	REQUIRE(selected.children[0] == selected.children[1]);
+	auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *best, provider, budget);
+	const auto &node = best->expression == cross ? *tree : *tree->children.at(0);
+	CHECK(node.implementation == NativePhysicalImplementation::CROSS_PRODUCT);
+	REQUIRE(node.children.size() == 2);
+	REQUIRE(node.children[0].get() != node.children[1].get());
+	CHECK(node.children[0]->source_cost_context == selected.children[0]->id.index);
+	CHECK(node.children[1]->source_cost_context == selected.children[1]->id.index);
+	CHECK(node.children[0]->output_bindings == memo.GetOriginalOutputBindings(groups[0]));
+	CHECK(node.children[1]->output_bindings == memo.GetOriginalOutputBindings(groups[1]));
+	con.Rollback();
+}
+
+TEST_CASE("CBO direct physical extraction owns the selected zero-budget enforcer and child",
+          "[cbo][cbo_plan_selection][cbo_direct_physical_selection]") {
+	const auto maximum_depth = GENERATE(idx_t(2), idx_t(3));
+	CAPTURE(maximum_depth);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	unique_ptr<NativeSelectedPhysicalNode> tree;
+	{
+		Memo memo(maximum_depth);
+		shared_ptr<Binder> binder;
+		auto root = BindSelectedQuery(con, memo, "SELECT 42 x", binder);
+		SearchBudget budget(*con.context, 0);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		required.order.keys = {{0, OrderType::DESCENDING, OrderByNullType::NULLS_FIRST, ""}};
+		required.order.scope = PropertyScope::GLOBAL;
+		SearchEngine engine(memo, statistics, budget, provider);
+		auto best = engine.CreateIncumbent(root, required);
+		REQUIRE(best);
+		REQUIRE(best->children.size() == 1);
+		if (maximum_depth == 2) {
+			REQUIRE_THROWS_WITH(NativePlanSelection::ExtractPhysicalTree(memo, root, *best, provider, budget),
+			                    Catch::Contains("extraction limit exceeded"));
+			return;
+		}
+		tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *best, provider, budget);
+		const auto &selected_child = memo.GetPhysicalExpression(best->children[0]->physical_expression);
+		REQUIRE(tree->children.size() == 1);
+		CHECK(tree->children[0]->physical_operator == selected_child.implementation);
+		CHECK(budget.GetConsumedWork() == 0);
+		auto pruned = *best;
+		pruned.pruned = true;
+		pruned.children.clear();
+		REQUIRE_THROWS_WITH(NativePlanSelection::ExtractPhysicalTree(memo, root, pruned, provider, budget),
+		                    Catch::Contains("Infeasible native selection"));
+		auto missing_child = *best;
+		missing_child.children[0].reset();
+		REQUIRE_THROWS_WITH(NativePlanSelection::ExtractPhysicalTree(memo, root, missing_child, provider, budget),
+		                    Catch::Contains("Missing native selection child"));
+		auto other_stage = make_shared_ptr<CostContext>(*best->children[0]);
+		other_stage->key.stage = SearchStageId(best->key.stage.index + 1);
+		auto mixed_stage = *best;
+		mixed_stage.children[0] = std::move(other_stage);
+		REQUIRE_THROWS_WITH(NativePlanSelection::ExtractPhysicalTree(memo, root, mixed_stage, provider, budget),
+		                    Catch::Contains("mixes search stages"));
+		auto cyclic = make_shared_ptr<CostContext>(*best);
+		cyclic->children[0] = cyclic;
+		CHECK_THROWS_WITH(NativePlanSelection::ExtractPhysicalTree(memo, root, *cyclic, provider, budget),
+		                  Catch::Contains("Cyclic native selection"));
+		cyclic->children[0].reset();
+	}
+	CHECK(tree->implementation == NativePhysicalImplementation::ORDER);
+	CHECK(tree->enforcer);
+	CHECK_FALSE(tree->local_operator);
+	REQUIRE(tree->enforced_keys.size() == 1);
+	CHECK(tree->output_types == vector<LogicalType> {LogicalType::INTEGER});
+	REQUIRE(tree->children[0]->local_operator);
+	CHECK(tree->children[0]->local_operator->children.empty());
 	con.Rollback();
 }
 
@@ -149,6 +337,8 @@ TEST_CASE("CBO extraction rejects a selection registered by another native provi
 	auto best = first_engine.CreateIncumbent(root, required);
 	REQUIRE(best);
 	REQUIRE(other_engine.CreateIncumbent(root, required));
+	REQUIRE_THROWS_WITH(NativePlanSelection::ExtractPhysicalTree(memo, root, *best, other, budget),
+	                    Catch::Contains("provider"));
 	REQUIRE_THROWS_WITH(NativePlanSelection::Extract(memo, root, *best, other, budget, *binder),
 	                    Catch::Contains("provider"));
 	con.Rollback();
@@ -173,6 +363,13 @@ TEST_CASE("CBO selected enforcer and root layout respect typed group aliases", "
 	SearchEngine engine(memo, statistics, budget, provider);
 	auto best = engine.CreateIncumbent(root, required);
 	REQUIRE(best);
+	auto tree = NativePlanSelection::ExtractPhysicalTree(memo, alias, *best, provider, budget);
+	REQUIRE(tree->enforcer);
+	REQUIRE(tree->children.size() == 1);
+	CHECK(tree->output_types == vector<LogicalType> {LogicalType::VARCHAR, LogicalType::INTEGER});
+	CHECK(tree->output_bindings == memo.GetOriginalOutputBindings(alias));
+	CHECK(tree->children[0]->output_bindings == tree->output_bindings);
+	CHECK(tree->children[0]->output_types == tree->output_types);
 	auto selected = NativePlanSelection::Extract(memo, alias, *best, provider, budget, *binder);
 	REQUIRE(selected.logical->type == LogicalOperatorType::LOGICAL_PROJECTION);
 	REQUIRE(selected.logical->types == vector<LogicalType> {LogicalType::VARCHAR, LogicalType::INTEGER});
@@ -238,6 +435,8 @@ TEST_CASE("CBO native selection rejects malformed or stale graphs and preserves 
 	REQUIRE(best);
 	auto uncosted = *best;
 	uncosted.state = CostContextState::UNCOSTED;
+	REQUIRE_THROWS_WITH(NativePlanSelection::ExtractPhysicalTree(memo, root, uncosted, provider, budget),
+	                    Catch::Contains("Infeasible native selection"));
 	REQUIRE_THROWS_WITH(NativePlanSelection::Extract(memo, root, uncosted, provider, budget, *binder),
 	                    Catch::Contains("Infeasible native selection"));
 	auto pruned = *best;
@@ -249,9 +448,13 @@ TEST_CASE("CBO native selection rejects malformed or stale graphs and preserves 
 	REQUIRE_THROWS_WITH(NativePlanSelection::Extract(memo, root, malformed, provider, budget, *binder),
 	                    Catch::Contains("child arity"));
 	BindSelectedQuery(con, memo, "SELECT 99 x", binder);
+	REQUIRE_THROWS_WITH(NativePlanSelection::ExtractPhysicalTree(memo, root, *best, provider, budget),
+	                    Catch::Contains("provider"));
 	REQUIRE_THROWS_WITH(NativePlanSelection::Extract(memo, root, *best, provider, budget, *binder),
 	                    Catch::Contains("provider"));
 	con.Interrupt();
+	REQUIRE_THROWS_WITH(NativePlanSelection::ExtractPhysicalTree(memo, root, *best, provider, budget),
+	                    Catch::Contains("Interrupted!"));
 	REQUIRE_THROWS_WITH(NativePlanSelection::Extract(memo, root, *best, provider, budget, *binder),
 	                    Catch::Contains("Interrupted!"));
 	con.Rollback();

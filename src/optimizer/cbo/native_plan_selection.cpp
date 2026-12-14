@@ -24,7 +24,9 @@ class NativeSelectionExtractor {
 public:
 	NativeSelectionExtractor(const Memo &memo, const NativePhysicalCandidateProvider &provider, SearchBudget &budget)
 	    : memo(memo), provider(provider), budget(budget), memo_version(memo.GetVersion()),
-	      provider_version(provider.GetVersion()), statistics_version(provider.GetStatisticsVersion()) {
+	      provider_version(provider.GetVersion()), statistics_version(provider.GetStatisticsVersion()),
+	      selection_depth_limit(MinValue<idx_t>(1000, memo.GetMaximumDepth())),
+	      selection_node_limit(MinValue<idx_t>(100000, memo.GetMaximumNodes())) {
 	}
 
 	NativeSelectedPlan Extract(GroupId root, const CostContext &selected, Binder &binder) {
@@ -59,6 +61,14 @@ public:
 		return result;
 	}
 
+	unique_ptr<NativeSelectedPhysicalNode> ExtractPhysicalTree(GroupId root, const CostContext &selected) {
+		stage = selected.key.stage;
+		if (!stage.IsValid()) {
+			throw InternalException("Native selection has an invalid search stage");
+		}
+		return ExtractPhysicalNode(root, selected, 0);
+	}
+
 private:
 	const Memo &memo;
 	const NativePhysicalCandidateProvider &provider;
@@ -66,6 +76,8 @@ private:
 	idx_t memo_version;
 	idx_t provider_version;
 	StatisticsVersion statistics_version;
+	const idx_t selection_depth_limit;
+	const idx_t selection_node_limit;
 	SearchStageId stage;
 	idx_t nodes = 0;
 	reference_set_t<const CostContext> active;
@@ -135,6 +147,66 @@ private:
 			throw InternalException("Native selection has different physical Memo children");
 		}
 		return recipe;
+	}
+
+	unique_ptr<NativeSelectedPhysicalNode> ExtractPhysicalNode(GroupId raw_group, const CostContext &plan,
+	                                                           idx_t depth) {
+		const auto &recipe = CheckPlan(raw_group, plan);
+		if (depth >= selection_depth_limit || ++nodes > selection_node_limit) {
+			throw InvalidInputException("Native selection extraction limit exceeded");
+		}
+		if (!active.insert(plan).second) {
+			throw InternalException("Cyclic native selection");
+		}
+		auto result = make_uniq<NativeSelectedPhysicalNode>();
+		result->implementation = recipe.implementation;
+		result->physical_operator = recipe.physical_operator;
+		result->source_stage = plan.key.stage.index;
+		result->source_cost_context = plan.id.index;
+		result->estimated_cardinality = recipe.estimated_cardinality;
+		result->selected_cost = plan.cost.total;
+		result->enforcer = plan.enforcer;
+		if (plan.enforcer) {
+			for (const auto &key : recipe.enforced_keys) {
+				budget.RecordMandatoryWork();
+				result->enforced_keys.push_back(key.Copy());
+			}
+		} else {
+			switch (recipe.implementation) {
+			case NativePhysicalImplementation::DUMMY_SCAN:
+			case NativePhysicalImplementation::TABLE_SCAN:
+			case NativePhysicalImplementation::FILTER:
+			case NativePhysicalImplementation::PROJECTION:
+			case NativePhysicalImplementation::HASH_JOIN:
+			case NativePhysicalImplementation::NESTED_LOOP_JOIN:
+			case NativePhysicalImplementation::CROSS_PRODUCT:
+				break;
+			default:
+				throw NotImplementedException("Native implementation has no direct physical extraction yet");
+			}
+			result->local_operator = memo.GetOperatorSnapshot(plan.expression).CopyOperatorWithoutChildren();
+			result->scan_program = recipe.scan_program;
+		}
+		const auto &groups = memo.GetChildGroups(plan.physical_expression);
+		if (groups.size() != plan.children.size()) {
+			throw InternalException("Native physical selection child arity does not match its expression");
+		}
+		for (idx_t i = 0; i < groups.size(); i++) {
+			if (!plan.children[i]) {
+				throw InternalException("Missing native selection child");
+			}
+			result->children.push_back(
+			    ExtractPhysicalNode(plan.enforcer ? raw_group : groups[i], *plan.children[i], depth + 1));
+		}
+		const auto output = memo.GetOutputLayout(raw_group, [&] { budget.RecordMandatoryWork(); });
+		for (idx_t slot = 0; slot < output.GetColumnCount(); slot++) {
+			budget.RecordMandatoryWork();
+			result->output_bindings.push_back(output.GetBinding(slot));
+			result->output_types.push_back(output.GetType(slot));
+		}
+		active.erase(plan);
+		CheckCurrent();
+		return result;
 	}
 
 	MemoBinding Bind(GroupId raw_group, const CostContext &plan, idx_t depth) {
@@ -472,6 +544,13 @@ private:
 	}
 };
 } // namespace
+
+unique_ptr<NativeSelectedPhysicalNode>
+NativePlanSelection::ExtractPhysicalTree(const Memo &memo, GroupId root, const CostContext &selected,
+                                         const NativePhysicalCandidateProvider &provider, SearchBudget &budget) {
+	NativeSelectionExtractor extractor(memo, provider, budget);
+	return extractor.ExtractPhysicalTree(root, selected);
+}
 
 NativeSelectedPlan NativePlanSelection::Extract(const Memo &memo, GroupId root, const CostContext &selected,
                                                 const NativePhysicalCandidateProvider &provider, SearchBudget &budget,

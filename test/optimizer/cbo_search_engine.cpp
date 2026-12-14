@@ -1143,7 +1143,14 @@ TEST_CASE("CBO finalization freezes each actual child choice including zero budg
 	REQUIRE(result.best->implementation == ImplementationId(limit ? 41 : 40));
 	REQUIRE(result.best->cost.total == (limit ? 7 : 102));
 	REQUIRE(result.best->cost.child_cost == (limit ? 6 : 2));
-	REQUIRE(result.best->children[0]->implementation == ImplementationId(limit ? 2 : 1));
+	const auto &selected = result.best->children[0];
+	REQUIRE(selected->implementation == ImplementationId(limit ? 2 : 1));
+	if (limit) {
+		const auto &child_context = engine.GetOptimizationContext(selected->context);
+		REQUIRE(child_context.best);
+		CHECK(child_context.best != selected);
+		CHECK(child_context.best->implementation == ImplementationId(1));
+	}
 	if (!limit) {
 		REQUIRE(budget.GetConsumedWork() == 0);
 	}
@@ -2641,7 +2648,17 @@ TEST_CASE("CBO root task identity survives context ID reuse across native stages
 	if (late) {
 		REQUIRE_FALSE(first->key.statistics == statistics.GetVersion());
 		REQUIRE(selected.best == stages[1].result.best);
+		REQUIRE_THROWS_WITH(NativePlanSelection::ExtractPhysicalTree(memo, root, *first, provider, budget),
+		                    Catch::Contains("provider"));
+	} else {
+		auto earlier = NativePlanSelection::ExtractPhysicalTree(memo, root, *first, provider, budget);
+		CHECK(earlier->source_stage == stages[0].stage.index);
+		CHECK(earlier->source_cost_context == first->id.index);
+		CHECK(earlier->implementation == NativePhysicalImplementation::CROSS_PRODUCT);
 	}
+	auto winner = NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget);
+	CHECK(winner->source_stage == selected.best->key.stage.index);
+	CHECK(winner->source_cost_context == selected.best->id.index);
 	for (const auto &stage_result : stages) {
 		auto stage = stage_result.stage.index;
 		const auto &result = stage_result.result;
