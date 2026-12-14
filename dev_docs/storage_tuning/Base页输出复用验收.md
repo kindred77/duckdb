@@ -90,3 +90,24 @@ B2计算控制共同慢化保留、不删除或改标INVALID；补一次同源/�
 再次推送前共享分支新增1f6944a0f0b，已审查CTE物化内存估计：从原BufferManager读取首块分配尺寸，非空固定物化纳入required，adaptive只计conditional，空输入保持0，执行器/存储未改。正常合并后重建六目标的cost_model公共头依赖，补CBO source/规划事实/early-staged和小型固定/空CTE SQL；回退源码保持原SHA，前次22项codec/SQL门不机械重复。原恢复归档及拒绝候选成绩保持各自身份，不宣称核心CTE单测本机已运行。
 
 CTE后续合并验证：cte_merge_build_01六目标实际13步/73.653秒通过；cte_merge_green_01为9项9秒/0skip/冻结通过，原恢复codec源码两文件SHA不变。cte_sql_01显式debug_enable_cbo=true、max_execution_time=5000，固定物化三行两引用得到9/18、空物化得到0/0，输入身份引用前述gate并核验未变；此为接线/结果门，不证明262144B准入边界。最新源/六模块/cache/driver和cost_model头归档string_arena_restored_cte_20261215a；不重复原型性能或原22项codec门。
+
+
+## 压缩字符串解压区所有权复用（2026-12-15）
+接受当前格式内的局部切片：保留逐项offset/NULL和LZ4完整检查，首次长串时仅在解压区与结果allocator相同、原生arena没有分配块的情况下，把AllocatedData移交AuxiliaryDataHolder，再用原生WriteStringRef。全inline/NULL不保留解压区；原始页、不同allocator、已有arena容量均沿用复制。不借用输入文件payload，不增加offset预检/格式/缓存/配额，也不改变table/tablet/RG/ordinal、Delta/bitmap、原子提交及UNKNOWN。
+非append私有scratch先取得其直接原生heap，额外auxiliary存在时清除owner/继承引用；单一heap保持原Reset。append保留前缀owner。该机制没有RTTI或自动COW假设；原私有scratch须在复用前复制值的合同不变。独立输出通过AddHeapReference持有旧auxiliary set，在scratch再次解码/释放及输入覆盖后仍有效。owner通过GetAllocationSize报告完整decoded bytes，底层仍由原BufferAllocator计费一次。
+资源边界：长串之外额外保留的offset、bitmap及inline内容最多16.125B/行+4B终止offset，在原读取256B/行保守预留内，非新增限额。原arena已有块时复制回退，避免复用容量和完整解压区双重驻留；append的owner数受原目标行容量/页面数量约束。whole-run WS不声称下降。
+成本RED owned_strings_red_01（冻结、1项FAIL）确认冷全长页7次分配（1解压+6 heap）不能满足1次；最终只保留解压分配，移除第二份长串payload复制。全短/NULL、混合UTF8/NUL、八次重用、追加、独立输出重用/释放、allocator不同、晚期offset/NULL错误不发布半批/释放owner均覆盖。最终owned_strings_resource_green_01为19项/11秒/0skip，owned_strings_base_lifetime_01为9项/5秒，operations_01为474条PK/写入记录；所有冻结及停止线通过。
+新资源检查首版owned_strings_arena_green_01是18通过/1失败，原记录保留：ArenaAllocator::Reset保留8KiB块却把allocated_size清零，AllocationSize低报，真实live32768与预计24576相差8192。改用已有真实分配观察器与当前块链总容量交叉核验后通过；未修改原生arena生产代码。这是新增P1资源计数待办，需核对所有消费者后独立RED→GREEN；不能用低报值作优化资源证据。该首次失败后的bounded_narrow_01只作其对应身份的中间结果，未充最终验收。
+最终正常证据：A1/B1/B2/A2四run各33记录/65字段/4源记录；全值/类型/schema/冻结通过，五条非时间工作记录完全一致；A/A2及B/B2完整inputs映射逐字一致。最终六模块/cache/两源码/driver归档owned_strings_accepted_candidate_20261215a，原A归档owned_strings_before_20261215a。
+| 中位数ms | A1 | B1 | B2 | A2 | A同模块补测 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rocks数值 | 38.1775 | 38.6690 | 38.3455 | 45.6425 | 55.2010 |
+| Native数值 | 9.1505 | 8.9865 | 9.1195 | 10.4095 | 9.3650 |
+| Rocks文本 | 48.6030 | 45.0165 | 44.7575 | 58.8700 | 49.9710 |
+| Native文本 | 19.3710 | 18.6025 | 18.8065 | 22.2445 | 20.6725 |
+| API供数（两列） | 55.7930 | 53.7685 | 51.7905 | 65.8410 | 55.8655 |
+| 预载数值 | 12.9210 | 12.9375 | 13.0000 | 14.8645 | 12.9710 |
+
+A2原生/预载与Rocks共同慢化，不删除或改标INVALID；独立A补测完整身份与A1一致，供数回到55.8655ms、文本49.9710ms，支持正常B供数51.7905–53.7685ms/文本44.7575–45.0165ms的局部收益。B1数值有69.297ms离群，旧A补测也有72.897ms离群，均保留；不宣称数值固定收益或把A2整体慢化归给该实现。正常A1/A补测的供数与B区间分离，资源/实际工作量证明和相邻控制支持接受，不给固定整体倍率。四run整程WS峰值467.023–517.699MiB，补测480.281MiB，含准备/oracle/LSM，不能当查询RSS收益。
+owned_strings_before_01因漏传narrow启动八查询五状态，确认runner491372/duckdb492232后主动停止；operator_stop.json和原非零结果保留，不作基线。早期after/final/bounded与全部编译/资源失败保持独立身份；最终源恢复B并逐SHA核验，不留下旧A二进制或未接受的批量backing原型。
+共享远端新增faaf16e0ead、ed6e5cc00e2、6552d13e727：分别按allocator身份去重ColumnDataCollection共享分配、按批估算原生聚合投影、用有限完整Hive文件列表NDV估算partitioned聚合状态。已审查生产diff；不同于本次发现的ArenaAllocator Reset低报，后者未修。正常合并后实际重建六目标公共头闭包，补CBO实际source/统计/early-staged及小型物化/分组SQL；此前ABBA保留原b86cdae6b71+本切片身份，不冒充合并后性能，核心C++开关OFF不宣称相关core单测执行。合并验证待记。
