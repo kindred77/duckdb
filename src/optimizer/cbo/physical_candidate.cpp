@@ -24,10 +24,15 @@
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/function/table/table_scan.hpp"
+#include "duckdb/storage/data_table.hpp"
 #include "duckdb/execution/aggregate_plan.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/partition_statistics_snapshot.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/execution/window_plan.hpp"
@@ -449,6 +454,7 @@ struct NativePhysicalCandidateProvider::State {
 	bool preserve_insertion_order;
 	bool sample_pushdown_enabled;
 	bool force_external;
+	bool verify_parallelism;
 	idx_t native_threads;
 
 	MemoVersion GetMemoVersion() const {
@@ -465,11 +471,13 @@ struct NativePhysicalCandidateProvider::State {
 	      preserve_insertion_order(Settings::Get<PreserveInsertionOrderSetting>(context)),
 	      sample_pushdown_enabled(!Optimizer::OptimizerDisabled(context, OptimizerType::SAMPLING_PUSHDOWN)),
 	      force_external(Settings::Get<DebugForceExternalSetting>(context)),
+	      verify_parallelism(ClientConfig::GetConfig(context).verify_parallelism),
 	      native_threads(TaskScheduler::GetScheduler(context).NumberOfThreads()) {
 	}
 
 	idx_t GetVersion() const {
-		if (TaskScheduler::GetScheduler(context).NumberOfThreads() != native_threads) {
+		if (TaskScheduler::GetScheduler(context).NumberOfThreads() != native_threads ||
+		    ClientConfig::GetConfig(context).verify_parallelism != verify_parallelism) {
 			throw InternalException("Native thread policy changed during planning");
 		}
 		if (Settings::Get<PreserveInsertionOrderSetting>(context) != preserve_insertion_order) {
@@ -836,11 +844,106 @@ struct NativePhysicalCandidateProvider::State {
 		}
 	}
 
+	idx_t NativeRowGroupWorkers(const LogicalGet &get) const {
+		if (native_threads == 1 || verify_parallelism || !statistics_enabled ||
+		    !get.function.get_partition_stats_bounded || !TableScanFunction::SupportsBindDataCopy(get.function)) {
+			return 1;
+		}
+		const auto &bind = get.bind_data->Cast<TableScanBindData>();
+		if (bind.is_index_scan || bind.is_create_index || bind.order_options || bind.partitions_to_scan) {
+			return 1;
+		}
+		return MinValue(native_threads, bind.table.Cast<DuckTableEntry>().GetStorage().MaxThreads(context));
+	}
+
+	optional<double> EstimateResidentStateCopies(GroupExpressionId expression, const Expression &key,
+	                                             const CostContext &input, NativeCandidateWork &work) {
+		const auto &source = input.properties.partition_source;
+		const auto &type = key.GetReturnType();
+		if (!source.source.IsValid() || key.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+		    !type.IsIntegral() || type.InternalType() == PhysicalType::INT128 ||
+		    type.InternalType() == PhysicalType::UINT128 || input.input.output.has_unknown_rows) {
+			return {};
+		}
+		const auto &ref = key.Cast<BoundColumnRefExpression>();
+		const auto &bindings = memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[0];
+		auto binding = std::find(bindings.begin(), bindings.end(), ref.Binding());
+		if (ref.Depth() || binding == bindings.end()) {
+			return {};
+		}
+		const auto child = memo.GetChildGroups(expression)[0];
+		const auto slot = Slots(child, input.key.group, work).GetTarget(idx_t(binding - bindings.begin()));
+		const auto position = source.columns[slot];
+		if (!position.IsValid()) {
+			return {};
+		}
+		auto &get =
+		    memo.GetOperatorSnapshot(GroupExpressionId(source.source.GetIndex())).GetOperator().Cast<LogicalGet>();
+		const auto workers = NativeRowGroupWorkers(get);
+		if (workers < 2) {
+			return {};
+		}
+		const auto column =
+		    get.projection_ids.empty() ? ProjectionIndex(position.GetIndex()) : get.projection_ids[position.GetIndex()];
+		static constexpr idx_t MAX_ROW_GROUPS = 64;
+		auto ranges =
+		    CaptureSourcePartitionColumnStatistics(context, get, column, MAX_ROW_GROUPS, [&]() { work.Step(); });
+		if (!ranges) {
+			return {};
+		}
+		struct Endpoint {
+			hugeint_t key;
+			int32_t delta;
+		};
+		vector<Endpoint> endpoints;
+		double rows = 0;
+		for (auto &range : *ranges) {
+			work.Step();
+			if (!range.count) {
+				continue;
+			}
+			const auto &stats = range.statistics;
+			if (range.count_type != CountType::COUNT_EXACT || !range.min_max_exact || !stats || stats->CanHaveNull() ||
+			    !NumericStats::HasMinMax(*stats)) {
+				return {};
+			}
+			const auto lower = NumericStats::Min(*stats).GetValue<hugeint_t>();
+			const auto upper = NumericStats::Max(*stats).GetValue<hugeint_t>();
+			endpoints.push_back({lower, 1});
+			endpoints.push_back({upper + 1, -1});
+			rows += double(range.count);
+		}
+		if (endpoints.size() <= 2 || rows != input.input.output.local_rows) {
+			return {};
+		}
+		std::sort(endpoints.begin(), endpoints.end(), [&](const Endpoint &left, const Endpoint &right) {
+			work.Step();
+			return left.key < right.key;
+		});
+		// Weight each key interval by the number of workers that could see it.
+		double covered = 0;
+		double copies = 0;
+		int32_t active = 0;
+		auto previous = endpoints.front().key;
+		for (const auto &point : endpoints) {
+			work.Step();
+			if (active > 0) {
+				const auto width = Hugeint::Cast<double>(point.key - previous);
+				covered += width;
+				copies += width * double(MinValue(idx_t(active), workers));
+			}
+			previous = point.key;
+			active += point.delta;
+		}
+		return covered > 0 ? optional<double>(copies / covered) : nullopt;
+	}
+
 	void PrepareAggregateHashState(LogicalAggregate &aggregate, const SearchEnvironment &environment,
 	                               NativeCandidateWork &work, CostInput &cost,
 	                               const vector<CardinalityValue> &grouping_set_rows,
 	                               optional_ptr<const NativeStatisticsView> input_statistics,
-	                               const unordered_map<idx_t, RelationStats> &distinct_filters, bool ungrouped) {
+	                               const unordered_map<idx_t, RelationStats> &distinct_filters, bool ungrouped,
+	                               GroupExpressionId expression, optional_ptr<const CostContext> selected_input) {
 		auto &buffer_manager = BufferManager::GetBufferManager(context);
 		const auto threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
 		const auto block_size = buffer_manager.GetBlockAllocSize();
@@ -911,13 +1014,22 @@ struct NativePhysicalCandidateProvider::State {
 			peak = MaxValue(peak, double(memory.RequiredSinkReservation(demand)));
 			const bool force_export = force_external && state.export_plan;
 			const bool external_rows = peak > budget && state.kind != AggregateStateMemoryKind::UNKNOWN;
-			if (!ungrouped && !has_distinct && (force_export || external_rows)) {
+			optional<double> resident_copies;
+			if (!ungrouped && !has_distinct && !force_export && !external_rows && selected_input &&
+			    aggregate.groups.size() == 1 && !emits_on_empty &&
+			    (aggregate.grouping_sets.empty() || aggregate.grouping_sets.size() == 1) &&
+			    groups + STANDARD_VECTOR_SIZE < double(GroupedAggregateHashTable::ResizeThreshold(sink_capacity))) {
+				resident_copies = EstimateResidentStateCopies(expression, *aggregate.groups[0], *selected_input, work);
+			}
+			if (!ungrouped && !has_distinct && (force_export || external_rows || resident_copies)) {
 				auto &state_work = *cost.aggregate_state_work;
 				const auto functions = double(layout.GetAggregates().size());
-				const auto duplicates = (materialized - groups) * functions;
+				const auto merge_rows =
+				    resident_copies ? MinValue(materialized, groups * *resident_copies) : materialized;
+				const auto duplicates = (merge_rows - groups) * functions;
 				// Only repeated keys combine states. A new key moves the source row into the result table.
 				state_work.merge_key_work =
-				    NativeCandidateAdd(state_work.merge_key_work, materialized * double(layout.ColumnCount() - 1));
+				    NativeCandidateAdd(state_work.merge_key_work, merge_rows * double(layout.ColumnCount() - 1));
 				state_work.combine_states = NativeCandidateAdd(state_work.combine_states, duplicates);
 				const auto imports = force_export ? materialized * functions : 0;
 				state_work.initialize_states =
@@ -1784,7 +1896,7 @@ struct NativePhysicalCandidateProvider::State {
 				input = get_input_statistics();
 			}
 			PrepareAggregateHashState(aggregate, environment, work, cost, grouping_set_rows, input, distinct_filters,
-			                          ungrouped);
+			                          ungrouped, expression, selected_input);
 		}
 		return make_shared_ptr<const NativeAggregateRecipe>(std::move(aggregate.expressions));
 	}
@@ -3428,7 +3540,9 @@ struct NativePhysicalCandidateProvider::State {
 		properties.sample_scan_input =
 		    implementation == NativePhysicalImplementation::TABLE_SCAN && IsNativeSampleScanInput(op);
 		if ((implementation == NativePhysicalImplementation::TABLE_SCAN || staged_scan) &&
-		    op.Cast<LogicalGet>().function.get_partition_info) {
+		    (op.Cast<LogicalGet>().function.get_partition_info ||
+		     (implementation == NativePhysicalImplementation::TABLE_SCAN &&
+		      NativeRowGroupWorkers(op.Cast<LogicalGet>()) > 1))) {
 			properties.partition_source.source = optional_idx(expression.index);
 			properties.partition_source.columns.resize(properties.columns.size());
 			for (idx_t i = 0; i < output_slots.GetColumnCount(); i++) {

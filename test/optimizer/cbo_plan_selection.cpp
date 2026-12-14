@@ -3574,6 +3574,71 @@ TEST_CASE("CBO grouped aggregate state work follows native grouping sets",
 	CHECK(extra_state_work == 12 + 4 * output_rows + 3 * imported_rows);
 }
 
+TEST_CASE("CBO resident hash aggregate costs selected scan key overlap",
+          "[cbo][cbo_plan_selection][cbo_hash_merge_overlap]") {
+	enum class Layout : uint8_t { CLUSTERED, INTERLEAVED, VECTOR_SCHEDULE, UPDATED_KEY };
+	const auto layout = GENERATE(Layout::CLUSTERED, Layout::INTERLEAVED, Layout::VECTOR_SCHEDULE, Layout::UPDATED_KEY);
+	CAPTURE(idx_t(layout));
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2; SET perfect_ht_threshold=0; SET memory_limit='112MB'"));
+	if (layout == Layout::VECTOR_SCHEDULE) {
+		REQUIRE_NO_FAIL(con.Query("PRAGMA verify_parallelism"));
+	}
+	const string key = layout == Layout::INTERLEAVED ? "i % 4096" : "i // 160";
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cs_merge AS SELECT i AS unused, " + key + " AS k FROM range(655360) t(i)"));
+	if (layout == Layout::UPDATED_KEY) {
+		REQUIRE_NO_FAIL(con.Query("UPDATE cs_merge SET k = 1 - k WHERE unused IN (0, 160)"));
+	}
+	const string sql = "SELECT a, count(*) FROM (SELECT k AS a FROM cs_merge) s GROUP BY a";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	const auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.best);
+	auto aggregate = result.best;
+	while (provider.GetParameters(*aggregate).implementation != NativePhysicalImplementation::HASH_AGGREGATE) {
+		REQUIRE(aggregate->children.size() == 1);
+		aggregate = aggregate->children[0];
+	}
+	REQUIRE(aggregate->input.aggregate_state_work);
+	const auto &state = *aggregate->input.aggregate_state_work;
+	const auto groups = aggregate->input.output.local_rows;
+	REQUIRE(groups > 0);
+	const auto copies = layout == Layout::INTERLEAVED ? 2 : 1;
+	const bool scan_ranges = layout == Layout::INTERLEAVED || layout == Layout::CLUSTERED;
+	CHECK(state.merge_key_work == (scan_ranges ? groups * copies : 0));
+	CHECK(state.combine_states == groups * (copies - 1));
+	CHECK(state.initialize_states == groups * copies);
+
+	auto selected =
+	    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected));
+	owner.names = planner.names;
+	owner.types = planner.types;
+	owner.properties = planner.properties;
+	con.Commit();
+	auto returned = prepared->Execute();
+	REQUIRE_NO_FAIL(*returned);
+	REQUIRE(returned->Collection().Count() == 4096);
+	for (idx_t row = 0; row < returned->Collection().Count(); row++) {
+		REQUIRE(returned->Collection().GetValue(1, row) == Value::BIGINT(160));
+	}
+}
+
 TEST_CASE("CBO hash table memory uses each grouping set's own cardinality",
           "[cbo][cbo_plan_selection][cbo_grouped_state_work]") {
 	const auto nullable = GENERATE(false, true);
