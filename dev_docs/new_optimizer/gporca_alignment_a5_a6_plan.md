@@ -233,6 +233,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 ### 2. 最高优先：减轻原生适配层，统一 Memo 表达式/性质读取
 
+- [x] [聚合和 Window 按 Memo 列依赖准备函数统计](gporca_alignment_a6_local_stat_columns.md)只为表达式读到的槽取得统计副本。64 列场景消除 63 个未用列带来的额外生成单位，48 项定向及相邻检查通过。
+
 当前[物理候选工作归因](gporca_alignment_a6_q16_physical_work_attribution.md)以完整诊断和两种原预算截断区分探索适配、物理准备与定价收尾的工作。第 2 项优先推进已量化的物理布局和固定子成本输入，继续保留过滤与列生命周期的证据和门。
 
 - [x] [物理候选按请求槽位校验](gporca_alignment_a6_native_request_output_slots.md)：只读请求列及原生分布、重扫能力，64 列场景单列请求至少少 63 个生成单位，69 项定向及相邻检查通过。

@@ -62,6 +62,8 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 [完美哈希聚合复用已传播的分组键范围](gporca_alignment_a6_aggregate_dense_range_reuse.md)消除了稳定直接键的重复统计读取。Q16 完整搜索可选工作 366651→361453，九项对照一致。
 
+[聚合和 Window 按 Memo 列依赖准备函数统计](gporca_alignment_a6_local_stat_columns.md)复用子统计请求的读取槽。Q16 完整搜索可选工作 361453→361090，九项对照一致。
+
 [当前 Q16 物理候选工作归因](gporca_alignment_a6_q16_physical_work_attribution.md)核实两种预算截断都已登记 728 个逻辑候选，物理准备和可选收尾解释约 5.2 万单位差额。优先减少这两处重复的布局读取及成本准备。
 
 [当前Q16工作归因](gporca_alignment_a6_q16_current_work.md)记录完整诊断533539工作及与前基线相同的打印候选/成本DAG；原300000门仍开放。回调外生成与上下文类工作占主要部分，继续第1/2项职责和流程改造，不以几个静态预检查代替。

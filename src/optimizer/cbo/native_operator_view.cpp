@@ -567,19 +567,31 @@ NativeOperatorSnapshot::GetChildStatisticsColumns(const std::function<void()> &c
 	auto result = make_shared_ptr<NativeChildStatisticsColumns>();
 	result->local.resize(child_bindings.size());
 	result->forwarded.resize(bindings.size());
-	column_binding_map_t<vector<NativeChildStatisticsColumns::Input>> columns;
+	struct ChildColumns {
+		vector<NativeChildStatisticsColumns::Input> slots;
+		bool referenced = false;
+	};
+	column_binding_map_t<ChildColumns> columns;
+	const bool propagates_functions = node->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
+	                                  node->type == LogicalOperatorType::LOGICAL_WINDOW;
 	for (idx_t child = 0; child < child_bindings.size(); child++) {
 		for (idx_t slot = 0; slot < child_bindings[child].size(); slot++) {
 			checkpoint();
-			columns[child_bindings[child][slot]].push_back({child, {slot, child_types[child][slot]}});
+			auto &slots = columns[child_bindings[child][slot]].slots;
+			auto &type = child_types[child][slot];
+			if (propagates_functions && !slots.empty() && !slots.front().second.type.EqualsIncludingCollation(type)) {
+				throw InvalidInputException("Local function statistics have conflicting input binding types");
+			}
+			slots.push_back({child, {slot, type}});
 		}
 	}
 	GetScalarProperties(checkpoint);
 	for (auto &binding : used_columns) {
 		checkpoint();
 		auto found = columns.find(binding);
-		if (found != columns.end()) {
-			for (auto &dependency : found->second) {
+		if (found != columns.end() && !found->second.referenced) {
+			found->second.referenced = true;
+			for (auto &dependency : found->second.slots) {
 				result->local[dependency.first].push_back(dependency.second);
 			}
 		}
@@ -592,7 +604,7 @@ NativeOperatorSnapshot::GetChildStatisticsColumns(const std::function<void()> &c
 		auto &forwarded = result->forwarded[slot];
 		auto found = columns.find(bindings[slot]);
 		if (found != columns.end()) {
-			forwarded = found->second;
+			forwarded = found->second.slots;
 		}
 		if (positional) {
 			for (idx_t child = 0; child < child_types.size(); child++) {

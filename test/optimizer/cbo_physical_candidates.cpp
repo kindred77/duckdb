@@ -1661,7 +1661,7 @@ TEST_CASE("CBO perfect hash recipe freezes native range statistics without chang
 }
 
 TEST_CASE("CBO perfect aggregate range preparation reuses the propagated group key",
-          "[cbo][cbo_perfect_aggregate][cbo_dense_range_reuse]") {
+          "[cbo][cbo_perfect_aggregate][cbo_dense_range_reuse][cbo_local_stat_columns]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	const idx_t width = 64;
@@ -1671,7 +1671,7 @@ TEST_CASE("CBO perfect aggregate range preparation reuses the propagated group k
 	}
 	REQUIRE_NO_FAIL(con.Query(sql + " FROM range(32) t(i)"));
 	con.BeginTransaction();
-	auto measure = [&](idx_t key_slot) {
+	auto measure = [&](idx_t input_width, idx_t key_slot) {
 		Parser parser(*con.context);
 		parser.ParseQuery("SELECT k,count(*) FROM dense_range GROUP BY k");
 		Planner planner(*con.context);
@@ -1685,7 +1685,7 @@ TEST_CASE("CBO perfect aggregate range preparation reuses the propagated group k
 		REQUIRE(aggregate.groups.size() == 1);
 		auto &scan = aggregate.children[0]->Cast<LogicalGet>();
 		REQUIRE(scan.GetColumnIds().size() == 1);
-		for (idx_t column = 1; column < width; column++) {
+		for (idx_t column = 1; column < input_width; column++) {
 			scan.AddColumnId(column);
 		}
 		auto &ids = scan.GetMutableColumnIds();
@@ -1726,11 +1726,15 @@ TEST_CASE("CBO perfect aggregate range preparation reuses the propagated group k
 		prepare();
 		return prepare();
 	};
-	const auto first = measure(0);
-	const auto last = measure(width - 1);
+	const auto narrow = measure(1, 0);
+	const auto first = measure(width, 0);
+	const auto last = measure(width, width - 1);
 	CHECK(last == first);
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='statistics_propagation'"));
-	measure(width - 1);
+	const auto narrow_without_propagation = measure(1, 0);
+	const auto wide_without_propagation = measure(width, 0);
+	CHECK(first + narrow_without_propagation == narrow + wide_without_propagation);
+	measure(width, width - 1);
 	con.Rollback();
 }
 
