@@ -7028,7 +7028,11 @@ TEST_CASE("Native perfect aggregate eligibility follows selected child statistic
 			owner.derive_plan_statistics = true;
 			owner.children = {child};
 			owner.DeriveStatistics(memo, statistics, control_budget);
-			auto finalized = candidate.finalize(owner, control_budget, true);
+			const auto mandatory_before = control_budget.GetMandatoryWorkCount();
+			auto finalized = candidate.finalize(owner, control_budget, false);
+			if (implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) {
+				CHECK(control_budget.GetMandatoryWorkCount() == mandatory_before);
+			}
 			if (!finalized) {
 				CHECK(implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE);
 				CHECK(child->statistics->GetCardinalityForCost().GetDouble() == 128);

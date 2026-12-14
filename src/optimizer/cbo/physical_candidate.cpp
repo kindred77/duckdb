@@ -980,20 +980,69 @@ struct NativePhysicalCandidateProvider::State {
 		}
 	}
 
-	NativeStatisticsView FunctionInputStatistics(GroupExpressionId expression, NativeCandidateWork &work,
-	                                             optional_ptr<const CostContext> selected_input,
-	                                             idx_t child_index = 0) {
+	class FunctionInputColumns {
+	public:
+		explicit FunctionInputColumns(NativeStatisticsView representative)
+		    : rows(representative.rows.IsValid() ? optional_idx(representative.GetEstimatedRows()) : optional_idx()),
+		      representative_columns(std::move(representative.columns)) {
+		}
+
+		FunctionInputColumns(const NativeStatisticsSnapshot &stats, MemoSlotMapping mapping_p, bool unknown_rows)
+		    : rows(!unknown_rows && stats.rows.IsValid() ? optional_idx(stats.GetCardinalityForPlan())
+		                                                 : optional_idx()),
+		      selected(stats), mapping(std::move(mapping_p)) {
+		}
+
+		idx_t GetColumnCount() const {
+			return selected ? mapping->GetColumnCount() : representative_columns.size();
+		}
+
+		const NativeColumnStatistics &GetColumn(idx_t slot) const {
+			return selected ? selected->columns[mapping->GetTarget(slot)] : representative_columns[slot];
+		}
+
+		const optional_idx rows;
+
+	private:
+		vector<NativeColumnStatistics> representative_columns;
+		optional_ptr<const NativeStatisticsSnapshot> selected;
+		optional<MemoSlotMapping> mapping;
+	};
+
+	const NativeStatisticsSnapshot &SelectedFunctionInput(GroupId child, const CostContext &selected) {
+		if (!selected.statistics || !selected.baseline_statistics ||
+		    !(selected.statistics->version == statistics.GetVersion()) ||
+		    memo.ResolveGroup(selected.statistics->group) != memo.ResolveGroup(child)) {
+			throw InternalException("Native function metadata requires current selected child statistics");
+		}
+		return *selected.statistics;
+	}
+
+	FunctionInputColumns GetFunctionInputColumns(GroupExpressionId expression, NativeCandidateWork &work,
+	                                             optional_ptr<const CostContext> selected_input) {
+		const auto child = memo.GetChildGroups(expression)[0];
+		if (!selected_input) {
+			return FunctionInputColumns(statistics.GetGroupStatistics(child));
+		}
+		const auto &selected = SelectedFunctionInput(child, *selected_input);
+		auto mapping = Slots(child, selected.group, work);
+		const auto &bindings = memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[0];
+		if (selected.columns.size() != mapping.GetColumnCount() || selected.bindings.size() != bindings.size() ||
+		    mapping.GetColumnCount() != bindings.size()) {
+			throw InvalidInputException("CBO plan statistics have an invalid output layout");
+		}
+		return FunctionInputColumns(selected, std::move(mapping), selected_input->cost.statistics_unknown);
+	}
+
+	NativeStatisticsView FunctionInputRelation(GroupExpressionId expression, NativeCandidateWork &work,
+	                                           optional_ptr<const CostContext> selected_input, idx_t child_index) {
 		const auto child = memo.GetChildGroups(expression)[child_index];
 		if (!selected_input) {
 			return statistics.GetGroupStatistics(child);
 		}
-		if (!selected_input->statistics || !selected_input->baseline_statistics ||
-		    !(selected_input->statistics->version == statistics.GetVersion()) ||
-		    memo.ResolveGroup(selected_input->statistics->group) != memo.ResolveGroup(child)) {
-			throw InternalException("Native function metadata requires current selected child statistics");
-		}
-		auto input = selected_input->statistics->CopyStatistics(work.budget);
-		auto mapping = memo.GetGroupSlotMapping(child, selected_input->statistics->group, [&]() { work.Step(); });
+		const auto &selected = SelectedFunctionInput(child, *selected_input);
+		auto input = selected.CopyStatistics(work.budget);
+		auto mapping = memo.GetGroupSlotMapping(child, selected.group, [&]() { work.Step(); });
 		return NativeStatisticsView::Remap(std::move(input), mapping,
 		                                   memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[child_index],
 		                                   work.budget);
@@ -1006,7 +1055,7 @@ struct NativePhysicalCandidateProvider::State {
 		    join.mark_types.size() + 1 != join.conditions.size()) {
 			return true;
 		}
-		auto input = FunctionInputStatistics(expression, work, build, 1);
+		auto input = FunctionInputRelation(expression, work, build, 1);
 		LogicalAggregate grouping(TableIndex(0), TableIndex(1), vector<unique_ptr<Expression>> {});
 		for (idx_t i = 0; i < join.mark_types.size(); i++) {
 			work.Step();
@@ -1087,7 +1136,7 @@ struct NativePhysicalCandidateProvider::State {
 	                                 optional_ptr<const CostContext> selected_input, NativeCandidateWork &work,
 	                                 CostInput &cost, vector<shared_ptr<const BaseStatistics>> &group_statistics) {
 		aggregate.group_stats.resize(aggregate.groups.size());
-		auto child_view = FunctionInputStatistics(expression, work, selected_input);
+		auto child_columns = GetFunctionInputColumns(expression, work, selected_input);
 		const auto &bindings = memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[0];
 		for (idx_t group_idx = 0; group_idx < aggregate.groups.size(); group_idx++) {
 			work.Step();
@@ -1098,10 +1147,12 @@ struct NativePhysicalCandidateProvider::State {
 			auto binding = key.Cast<BoundColumnRefExpression>().Binding();
 			for (idx_t slot = 0; slot < bindings.size(); slot++) {
 				work.Step();
-				if (bindings[slot] == binding && child_view.columns[slot].statistics &&
-				    child_view.columns[slot].type == key.GetReturnType()) {
-					aggregate.group_stats[group_idx] =
-					    make_uniq<BaseStatistics>(child_view.columns[slot].statistics->Copy());
+				if (bindings[slot] != binding) {
+					continue;
+				}
+				const auto &column = child_columns.GetColumn(slot);
+				if (column.statistics && column.type == key.GetReturnType()) {
+					aggregate.group_stats[group_idx] = make_uniq<BaseStatistics>(column.statistics->Copy());
 					break;
 				}
 			}
@@ -1196,29 +1247,23 @@ struct NativePhysicalCandidateProvider::State {
 		if (!statistics_enabled) {
 			return node;
 		}
-		auto input = FunctionInputStatistics(expression, work, selected_input);
-		if (input.columns.size() != bindings.size()) {
+		auto input = GetFunctionInputColumns(expression, work, selected_input);
+		if (input.GetColumnCount() != bindings.size()) {
 			throw InternalException("Native function metadata has a different input column count");
 		}
 		column_binding_map_t<unique_ptr<BaseStatistics>> columns;
 		for (idx_t i = 0; i < bindings.size(); i++) {
 			work.Step();
-			if (!types[i].EqualsIncludingCollation(input.columns[i].type)) {
+			const auto &column = input.GetColumn(i);
+			if (!types[i].EqualsIncludingCollation(column.type)) {
 				throw InternalException("Native function metadata has a different input type");
 			}
-			if (input.columns[i].statistics) {
-				columns.emplace(bindings[i], make_uniq<BaseStatistics>(input.columns[i].statistics->Copy()));
+			if (column.statistics) {
+				columns.emplace(bindings[i], make_uniq<BaseStatistics>(column.statistics->Copy()));
 			}
 		}
-		unique_ptr<NodeStatistics> rows;
-		if (selected_input) {
-			rows = selected_input->cost.statistics_unknown || !input.rows.IsValid()
-			           ? make_uniq<NodeStatistics>()
-			           : make_uniq<NodeStatistics>(selected_input->statistics->GetCardinalityForPlan());
-		} else {
-			rows = input.rows.IsValid() ? make_uniq<NodeStatistics>(input.GetEstimatedRows())
-			                            : make_uniq<NodeStatistics>();
-		}
+		auto rows =
+		    input.rows.IsValid() ? make_uniq<NodeStatistics>(input.rows.GetIndex()) : make_uniq<NodeStatistics>();
 		StatisticsPropagator propagator(context, [&]() { work.Step(); });
 		propagator.PropagateOperatorExpressions(*node, bindings, types, std::move(columns), std::move(rows));
 		work.Step();
@@ -1463,7 +1508,7 @@ struct NativePhysicalCandidateProvider::State {
 			optional_ptr<const NativeStatisticsView> input;
 			NativeStatisticsView input_statistics;
 			if (has_distinct) {
-				input_statistics = FunctionInputStatistics(expression, work, selected_input);
+				input_statistics = FunctionInputRelation(expression, work, selected_input, 0);
 				input = input_statistics;
 			}
 			PrepareAggregateHashState(aggregate, environment, work, cost, input, ungrouped);
