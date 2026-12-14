@@ -3,6 +3,7 @@
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
 
 #include <functional>
+#include <variant>
 
 namespace duckdb {
 class Binder;
@@ -13,21 +14,27 @@ struct NativeSelectedPlan {
 	idx_t unordered_offset_warnings = 0;
 };
 
-//! Owned physical node before native column binding.
+using NativeSelectedProgram =
+    std::variant<std::monostate, shared_ptr<const TableScanPlan>, shared_ptr<const NativeCTEParameters>,
+                 shared_ptr<const NativeWindowRecipe>, shared_ptr<const NativeSampleRecipe>,
+                 shared_ptr<const NativeTableInOutInputPlan>, shared_ptr<const NativeLimitedDistinctPlan>,
+                 shared_ptr<const NativeTopNRecipe>, shared_ptr<const NativeTopKeyRecipe>>;
+
+//! Owned physical node with resolved native bindings when extracted with a binder.
 struct NativeSelectedPhysicalNode {
 	NativePhysicalImplementation implementation;
 	PhysicalOperatorId physical_operator;
 	unique_ptr<LogicalOperator> local_operator;
 	vector<unique_ptr<NativeSelectedPhysicalNode>> children;
 	vector<BoundOrderByNode> enforced_keys;
-	shared_ptr<const TableScanPlan> scan_program;
-	shared_ptr<const NativeCTEParameters> cte_parameters;
+	NativeSelectedProgram program;
 	vector<ColumnBinding> output_bindings;
 	vector<LogicalType> output_types;
 	vector<ColumnBinding> bound_outputs;
 	vector<idx_t> output_positions;
 	bool single_source;
 	bool layout = false;
+	bool warn_unordered_offset = false;
 	//! Query-local provenance for diagnostics.
 	idx_t source_stage;
 	idx_t source_cost_context;

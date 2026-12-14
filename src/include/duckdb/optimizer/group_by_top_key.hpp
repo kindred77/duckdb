@@ -15,10 +15,12 @@
 namespace duckdb {
 
 class LogicalAggregate;
+class LogicalTopKeyFilter;
 class Optimizer;
 class Binder;
 
 struct NativeTopKeyPair {
+	optional_ptr<const LogicalTopKeyFilter> filter;
 	vector<idx_t> filter_path;
 	//! Selectivity and key-type preference only; scan placement still requires validation.
 	bool dynamic_filter_candidate = false;
@@ -59,7 +61,7 @@ public:
 	unique_ptr<LogicalOperator> Optimize(unique_ptr<LogicalOperator> op);
 	//! Describes closed pairs without mutating the graph or creating runtime filter state.
 	static bool DescribeExistingPairs(const LogicalOperator &root, vector<NativeTopKeyPair> &pairs,
-	                                  const std::function<void()> &checkpoint = {});
+	                                  const std::function<void()> &checkpoint = {}, bool include_paths = true);
 	//! Rewrites one owned TopN root without allocating or binding execution-time filters.
 	static bool TryRewriteTopNRoot(LogicalOperator &root, Binder &binder, const std::function<void()> &checkpoint = {});
 	//! Replays materialization in the exact output coordinates of an owned rewrite program.

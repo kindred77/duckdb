@@ -1182,7 +1182,12 @@ TEST_CASE("CBO fixed aggregate metadata survives provider lifetime under zero bu
 			SearchEngine engine(memo, statistics, budget, provider);
 			auto result = engine.Optimize(root, required);
 			REQUIRE(result.best);
+			auto direct = NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *binder);
+			auto logical =
+			    NativePlanSelection::ConsumeLogicalTree(std::move(direct), [&]() { budget.RecordMandatoryWork(); });
+			CHECK_FALSE(LogicalPlanVerifier::VerifyResolvedBindings(*logical).HasError());
 			auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *binder);
+			CHECK(logical->types == selected.logical->types);
 			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
 			owner.physical_plan =
 			    NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
@@ -1455,8 +1460,9 @@ TEST_CASE("CBO native CTE search passes the selected producer pair to both consu
 		CHECK(cte.properties.order.keys.size() == 3);
 		auto extracted = NativePlanSelection::ExtractPhysicalTree(memo, root, cte, provider, budget, *planner.binder);
 		REQUIRE(extracted->implementation == NativePhysicalImplementation::MATERIALIZED_CTE);
-		REQUIRE(extracted->cte_parameters);
-		CHECK(extracted->cte_parameters->execution_policy == cte.input.cte_policy);
+		const auto program = std::get<shared_ptr<const NativeCTEParameters>>(extracted->program);
+		REQUIRE(program);
+		CHECK(program->execution_policy == cte.input.cte_policy);
 		auto checkpoint = [&]() {
 			budget.RecordMandatoryWork();
 		};

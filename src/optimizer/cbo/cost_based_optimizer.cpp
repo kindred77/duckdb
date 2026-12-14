@@ -143,7 +143,8 @@ bool CostBasedOptimizer::CanOptimize(ClientContext &context, const LogicalOperat
 		return false;
 	}
 	vector<NativeTopKeyPair> pairs;
-	if (!GroupByTopKey::DescribeExistingPairs(plan, pairs, [&]() { context.InterruptCheck(); })) {
+	if (!GroupByTopKey::DescribeExistingPairs(
+	        plan, pairs, [&]() { context.InterruptCheck(); }, false)) {
 		return false;
 	}
 	struct CapabilityNode {
