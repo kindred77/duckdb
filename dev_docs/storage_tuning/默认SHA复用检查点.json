@@ -524,6 +524,22 @@
         "result.json": "3db04ffa4dddd728ebf6a461c5056bd4d2e3e2be80cb36beb10ff9ba4ed0b88e",
         "runner.log": "9d75a92244b0e1592929f51d21734dac4c71b6435197c3b69e839b72c7e749c7"
       }
+    },
+    "default_sha_merge_green_01": {
+      "exit_code": 0,
+      "elapsed_seconds": 29.096668800106272,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "observation_errors": [],
+      "passed": 21,
+      "evidence_sha256": {
+        "command.json": "f68c380692c38011a114e67cdd84fe0cbf7e415b8cfffeb8633ef5ef5db350c1",
+        "inputs.json": "1360c85143e886d579f3ee9571c7af850b75478428cb7b2e121f03874f1b8c67",
+        "process.json": "093dd9329fe5c5bfc0bbf4a5d3a25f14faa5be06d20c71f3d97189f96b3cd065",
+        "result.json": "7161f85a2c80b8baffd8ae23d29b2d65346c23c3820547b78e277d909634963c",
+        "runner.log": "c2c6186a055041db98cb2e5262fdfcbb85860e86ab27cffb5bea52f4587c7c2b"
+      }
     }
   },
   "candidate_archive": {
@@ -536,5 +552,10 @@
     "hash_system_frame_bytes": 8368,
     "sql_wrapper_object_bytes": 24,
     "allocator_and_called_function_costs_excluded": true
+  },
+  "merged_archive": {
+    "path": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\default_sha_merged_modules_20261214a",
+    "manifest_sha256": "239febf0f775a14b9da49d0bbf49c52fbfb487fcad36704c850a4071ba43a75a",
+    "head": "43710a045c916be3c3383a6d817a2e5b7f2d4f1f"
   }
 }

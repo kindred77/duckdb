@@ -47,3 +47,6 @@ B2原生/preloaded控制共同慢化，完整认证诊断却保持下降，原�
 本机默认认证热点已有局部改善；其他平台/旧OS/更广并发能力仍活跃。继续按实际用户成本推进其余解码、字符串、供数/准备及非PK条件、聚合事实和DML扫描，P0持续写入竞争/容量及P2 PK/写入维护不关闭。T4过滤职责待确认、T6并行source延期不变。原始产物保留，逐关键路径对齐尚未达成。
 
 参考：[Microsoft算法pseudo handle支持](https://learn.microsoft.com/en-us/windows/win32/seccng/cng-algorithm-pseudo-handles)、[CreateHash caller-owned对象与错误契约](https://learn.microsoft.com/en-us/windows/win32/api/bcrypt/nf-bcrypt-bcryptcreatehash)。
+
+
+a6e58adec7e独立提交后正常合并远端725e2ba3617，完整加载链8步通过；default_sha_merge_green_01实际21项/27秒通过，0skip、冻结一致，覆盖纯哈希/Base、统计/源/行目标与CBO接线及三种哈希SQL、5项聚合集合/统计SQL。最终源码/六模块/配置另存default_sha_merged_modules_20261214a；生产Hash、Base和pipeline测试体逐SHA仍与计时候选一致，诊断对象列修正单列，CBO新模块身份不回填原ABBA/545记录。
