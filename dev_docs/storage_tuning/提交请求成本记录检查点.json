@@ -409,6 +409,27 @@
       "corrected_fixture_unchanged": true,
       "two_formal_diagnostics_rerun": false,
       "core_cpp_tests_enabled": false
+    },
+    "second_integration": {
+      "remote": "da620864807",
+      "head": "18e4db8823e12a886c9cebca4d70a37f3031b0d9",
+      "build": "mutation_profile_stream_merge_build_01",
+      "actual_build_steps": 11,
+      "run": "mutation_profile_stream_merge_green_01",
+      "tests": 11,
+      "seconds": 16,
+      "skipped": 0,
+      "profile_smoke": "mutation_profile_stream_merge_smoke_01",
+      "smoke_seconds": 4,
+      "statement_columns": 9,
+      "narrow": "mutation_profile_stream_merge_narrow_01",
+      "narrow_seconds": 22,
+      "narrow_records": 33,
+      "source_records": 4,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\mutation_profile_stream_merged_20261215a",
+      "corrected_fixture_unchanged": true,
+      "two_formal_diagnostics_rerun": false,
+      "core_cpp_tests_enabled": false
     }
   }
 }
