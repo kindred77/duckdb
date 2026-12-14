@@ -69,12 +69,15 @@ SELECT a, sum(b) FROM t GROUP BY a;
 
 在 4,097 行的重复 FILTER 对照中，过滤掩码处理的行数保持 4,097，公共标量处理行数由 8,194 降至 4,097。普通聚合与 DISTINCT 聚合同时使用同一 FILTER 时也保留了原有掩码处理次数，且减少公共标量处理。空输入与全 NULL 的两套固定逻辑计划均返回预期 NULL，重应用没有新增候选。Linux RelWithDebInfo 定向和相邻测试 143 通过，零失败和跳过。
 
-别名换序及固定物理候选的成本对照仍开放。
+别名对照分别置换输入组的三个槽及输出组的四个槽，再从归并前的投影登记候选。独立和共享计划均按归并后的输出顺序返回相同类型和列值，覆盖同类型输入交换、异类型槽、NULL 及重复输出。再次应用共享规则不增加候选。
 
 - [ ] 在 `test/optimizer/cbo_native_rules.cpp` 和上述 SQL 中复现前两例。用返回输入值的确定性测试函数替换 lower，按向量长度累加处理数，排除准备期调用。输入 4,097 个不同的非 NULL 平坦向量值时每个共享表达式处理 4,097 个值，原始独立方案处理 8,194 个。另测空输入、NULL、多批次、嵌套重复、别名换序及重复输出。
 - [ ] 从 E1 结果在 `optimizer/cbo/native_rules.cpp` 注册局部规则，复用 `NativeCandidatePlan`、现有组和列重绑，生成分层 Projection 及上层引用，保留聚合 FILTER、DISTINCT、分组键和输出语义。按 `COMMON_SUBEXPRESSIONS` 开关控制。限同一 Projection 或 Aggregate 的合法求值域。能独立抽取并执行两种候选、父子重复无冗余辅助列、二次应用零新增后交 E3，未通过 E3 前不打开产品选择。
 
 ### E3　共享成本与实际计算一致
+
+- 从同一 Memo 和固定扫描选择提取独立投影、计算投影加向量引用两种物理计划。对 4,097 行的 `sign(BIGINT)` 和长字符串 `lower(VARCHAR)` 验证两种计划逐行返回相同的类型和值。当前成本分项可区分按行计算和按批引用，共享计算层的标量节点工作量为独立投影的一半。现有投影计价对标量节点使用统一权重，尚未按字符串处理字节量校准，也未纳入计算向量与字符串堆的峰值。保留轻量、宽结果、低内存、独立与共享双向选中等验收。
+- 校准时从固定子选择的 `NativeStatisticsSnapshot` 读取输入，核对 `StringStats` 长度统计的来源和覆盖。长度估算供工作量比较，资源准入使用已证上界或运行时准入。沿用 `CostInput` 的内存重叠合同，以实际批次内的计算向量和堆所有权核对峰值。透传和重复引用按同一份数据所有权计量，同时保留各自的引用操作开销。
 
 - [ ] 在 `test/optimizer/cbo_physical_candidates.cpp`、`cbo_physical_builder.cpp` 固定同一输入的独立和共享候选，验证计算、槽读取、投影、临时列峰值及工作量分项。完整聚合实参、FILTER 和 Window 已共享的部分只扣一次，DISTINCT 保留独立键要求。测轻量算术、昂贵字符串、宽结果、极小输入及低内存反例。
 - [ ] 扩展 `optimizer/cbo/physical_candidate.cpp` 的 `ReusedAggregateExpressionWork` 及 `cost_model.cpp`，复用 `AggregateExpressionSlots` 和现有物理参数。与 Task 8 第 4 项共用计价。用固定候选重放证明昂贵重复计算可获益，便宜或超内存的共享可落选。原始路径、禁用和零预算均能独立执行，选择与合法成本排序一致，再接通正常 CBO 入口。
