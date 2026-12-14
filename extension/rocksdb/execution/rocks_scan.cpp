@@ -627,6 +627,35 @@ shared_ptr<const TableScanPlan> GetStagedFilter(ClientContext &context, const Lo
 	return nullptr;
 }
 
+void CaptureColumnStatistics(ClientContext &context, const RocksScanBind &binding) {
+	auto &captured = *binding.statistics;
+	if (!captured.columns_captured) {
+		const auto table = binding.view->Table(binding.entry->oid);
+		if (table.definition.tablets.size() == 1) {
+			const auto count = table.definition.columns.size();
+			if (count > ReadRequestOptions().max_workspace_bytes / sizeof(uint32_t)) {
+				throw OutOfMemoryException("Analyzed column mapping exceeds binding capacity");
+			}
+			captured.reservation.Resize(sizeof(captured) + 128 + count * sizeof(uint32_t));
+			captured.column_ids.resize(count);
+			for (idx_t i = 0; i < count; ++i) {
+				captured.column_ids[i] = table.definition.columns[i].column_id;
+			}
+		}
+		auto observe = [&]() -> std::optional<AnalyzedStatistics> {
+			if (table.definition.tablets.size() != 1) {
+				return std::nullopt;
+			}
+			return binding.view->GetColumnStatistics(binding.entry->oid, table.definition.tablets[0]);
+		};
+		captured.columns = captured.facts_source
+		                       ? captured.facts->Columns(*captured.facts_source, observe, captured.facts)
+		                       : observe();
+		context.InterruptCheck();
+		captured.columns_captured = true;
+	}
+}
+
 unique_ptr<NodeStatistics> GetCardinality(ClientContext &context, const FunctionData *data) {
 	if (!data) {
 		return nullptr;
@@ -682,8 +711,29 @@ unique_ptr<NodeStatistics> GetCardinality(ClientContext &context, const Function
 		    captured.facts_source ? captured.facts->Rows(*captured.facts_source, observe) : observe();
 		captured.captured = true;
 	}
-	// Complete metadata is an estimate for planning, never an aggregate answer.
-	return captured.visible_rows ? make_uniq<NodeStatistics>(*captured.visible_rows) : nullptr;
+	if (!captured.visible_rows) {
+		return nullptr;
+	}
+	auto result = make_uniq<NodeStatistics>(*captured.visible_rows);
+	try {
+		CaptureColumnStatistics(context, binding);
+	} catch (const std::bad_alloc &) {
+		context.InterruptCheck();
+	} catch (const std::exception &error) {
+		context.InterruptCheck();
+		if (ErrorData(error).Type() != ExceptionType::OUT_OF_MEMORY) {
+			throw;
+		}
+	}
+	if (captured.columns) {
+		// A complete analysis is bound to this source snapshot, unlike a cardinality estimate.
+		if (captured.columns->row_count != *captured.visible_rows) {
+			throw InvalidInputException("Analyzed row count differs from the frozen source cardinality");
+		}
+		result->has_max_cardinality = true;
+		result->max_cardinality = captured.columns->row_count;
+	}
+	return result;
 }
 
 unique_ptr<BaseStatistics> GetColumnStatistics(ClientContext &context, const FunctionData *data, column_t column) {
@@ -694,31 +744,7 @@ unique_ptr<BaseStatistics> GetColumnStatistics(ClientContext &context, const Fun
 	const auto &binding = data->Cast<RocksScanBind>();
 	auto &captured = *binding.statistics;
 	std::lock_guard<std::mutex> guard(captured.lock);
-	if (!captured.columns_captured) {
-		const auto table = binding.view->Table(binding.entry->oid);
-		if (table.definition.tablets.size() == 1) {
-			const auto count = table.definition.columns.size();
-			if (count > ReadRequestOptions().max_workspace_bytes / sizeof(uint32_t)) {
-				throw OutOfMemoryException("Analyzed column mapping exceeds binding capacity");
-			}
-			captured.reservation.Resize(sizeof(captured) + 128 + count * sizeof(uint32_t));
-			captured.column_ids.resize(count);
-			for (idx_t i = 0; i < count; ++i) {
-				captured.column_ids[i] = table.definition.columns[i].column_id;
-			}
-		}
-		auto observe = [&]() -> std::optional<AnalyzedStatistics> {
-			if (table.definition.tablets.size() != 1) {
-				return std::nullopt;
-			}
-			return binding.view->GetColumnStatistics(binding.entry->oid, table.definition.tablets[0]);
-		};
-		captured.columns = captured.facts_source
-		                       ? captured.facts->Columns(*captured.facts_source, observe, captured.facts)
-		                       : observe();
-		context.InterruptCheck();
-		captured.columns_captured = true;
-	}
+	CaptureColumnStatistics(context, binding);
 	if (!captured.columns) {
 		return nullptr;
 	}

@@ -3594,6 +3594,10 @@ TEST_CASE("Native column statistics consume original analyzed facts in SQL colum
 	unique_ptr<FunctionData> binding;
 	auto function = entry->GetScanFunction(*connection.context, binding);
 	REQUIRE(function.statistics);
+	auto cardinality = function.cardinality(*connection.context, binding.get());
+	REQUIRE(cardinality);
+	REQUIRE(cardinality->has_max_cardinality);
+	REQUIRE(cardinality->max_cardinality == 3);
 	auto number = function.statistics(*connection.context, binding.get(), 0);
 	REQUIRE(number);
 	REQUIRE(number->GetDistinctCount() == 1);
@@ -3620,6 +3624,7 @@ TEST_CASE("Native column statistics consume original analyzed facts in SQL colum
 	REQUIRE_FALSE(function.statistics(*connection.context, binding.get(), COLUMN_IDENTIFIER_EMPTY));
 	auto copy = binding->Copy();
 	REQUIRE(function.statistics(*connection.context, copy.get(), 0)->GetDistinctCount() == 1);
+	REQUIRE(function.cardinality(*connection.context, copy.get())->max_cardinality == 3);
 	connection.Rollback();
 	for (const auto cbo : {false, true}) {
 		Execute(connection, cbo ? "SET debug_enable_cbo=true" : "SET debug_enable_cbo=false");
@@ -3629,13 +3634,26 @@ TEST_CASE("Native column statistics consume original analyzed facts in SQL colum
 		REQUIRE(selected->RowCount() == 2);
 		REQUIRE(selected->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
 		REQUIRE(selected->Collection().GetValue(0, 1).GetValue<int64_t>() == 2);
+		auto sum = RunQuery(connection, "SELECT sum(value) FROM rocks.main.t");
+		REQUIRE(sum->Collection().GetValue(0, 0).ToString() == "20");
+		if (!cbo) {
+			auto explain = RunQuery(connection, "EXPLAIN SELECT sum(value) FROM rocks.main.t");
+			REQUIRE(explain->Collection().GetValue(1, 0).ToString().find("sum_no_overflow") != string::npos);
+		}
 	}
+	connection.BeginTransaction();
+	Execute(connection, "UPDATE rocks.main.t SET value=12 WHERE id=1");
+	unique_ptr<FunctionData> private_binding;
+	entry->GetScanFunction(*connection.context, private_binding);
+	REQUIRE_FALSE(function.cardinality(*connection.context, private_binding.get())->has_max_cardinality);
+	connection.Rollback();
 	Execute(connection, "UPDATE rocks.main.t SET value=99 WHERE id=1");
 	REQUIRE(NumericStats::Max(*function.statistics(*connection.context, copy.get(), 0)).GetValue<int64_t>() == 10);
 	connection.BeginTransaction();
 	unique_ptr<FunctionData> latest;
 	entry->GetScanFunction(*connection.context, latest);
 	REQUIRE_FALSE(function.statistics(*connection.context, latest.get(), 0));
+	REQUIRE_FALSE(function.cardinality(*connection.context, latest.get())->has_max_cardinality);
 	connection.Rollback();
 	Execute(connection, "SET enable_profiling='no_output'");
 	for (const auto cbo : {false, true}) {
@@ -3643,6 +3661,21 @@ TEST_CASE("Native column statistics consume original analyzed facts in SQL colum
 		auto result = RunQuery(connection, "SELECT id,value FROM rocks.main.t WHERE value>50 ORDER BY id");
 		REQUIRE(result->RowCount() == 1);
 		REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
+	}
+	Execute(connection, "CREATE TABLE rocks.main.large_values(id BIGINT PRIMARY KEY,value BIGINT)");
+	Execute(connection, "INSERT INTO rocks.main.large_values VALUES (1,9223372036854775807),(2,9223372036854775807)");
+	connection.BeginTransaction();
+	const auto overflow_table =
+	    *catalog.TransactionFor(*connection.context).Storage().CatalogName(schema, "large_values");
+	connection.Rollback();
+	catalog.Domain()->Analyze(overflow_table, 1);
+	for (const auto cbo : {false, true}) {
+		Execute(connection, cbo ? "SET debug_enable_cbo=true" : "SET debug_enable_cbo=false");
+		auto sum = RunQuery(connection, "SELECT sum(value) FROM rocks.main.large_values");
+		REQUIRE(sum->Collection().GetValue(0, 0).ToString() == "18446744073709551614");
+		REQUIRE(RocksCounter(RocksProfile(connection), "rocks_scan.total.candidate_rows") == 2);
+		auto explain = RunQuery(connection, "EXPLAIN SELECT sum(value) FROM rocks.main.large_values");
+		REQUIRE(explain->Collection().GetValue(1, 0).ToString().find("sum_no_overflow") == string::npos);
 	}
 }
 
