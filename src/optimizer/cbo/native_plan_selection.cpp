@@ -990,6 +990,18 @@ NativePlanSelection::WithLogicalView(unique_ptr<NativeSelectedPhysicalNode> root
 	return RunNativeLogicalView(std::move(root), inspect, checkpoint);
 }
 
+unique_ptr<NativeSelectedPhysicalNode> NativePlanSelection::WithLogicalView(
+    unique_ptr<NativeSelectedPhysicalNode> root,
+    const std::function<void(NativeSelectedPhysicalNode &, LogicalOperator &)> &inspect,
+    const std::function<void()> &checkpoint) {
+	if (!root) {
+		throw InternalException("Native selected logical view has no root");
+	}
+	auto &selected = *root;
+	return RunNativeLogicalView(
+	    std::move(root), [&](LogicalOperator &op) { inspect(selected, op); }, checkpoint);
+}
+
 NativeSelectedPlan NativePlanSelection::Extract(const Memo &memo, GroupId root, const CostContext &selected,
                                                 const NativePhysicalCandidateProvider &provider, SearchBudget &budget,
                                                 Binder &binder) {

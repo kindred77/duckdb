@@ -4,6 +4,7 @@
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/optimizer/cbo/memo.hpp"
+#include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/cbo/search_scheduler.hpp"
 #include "duckdb/planner/planner.hpp"
@@ -23,6 +24,8 @@
 using namespace duckdb;
 
 namespace {
+thread_local idx_t direct_preflight_dependency_calls = 0;
+
 unique_ptr<LogicalOperator> BindPhysicalQuery(Connection &con, const string &sql) {
 	Parser parser(*con.context);
 	parser.ParseQuery(sql);
@@ -278,6 +281,89 @@ TEST_CASE("CBO native builder validates all recipes before dependency callbacks"
 	REQUIRE_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(logical), recipes),
 	                    Catch::Contains("Interrupted!"));
 	con.Rollback();
+}
+
+TEST_CASE("CBO direct native preflight rejects a later child before any dependency callback",
+          "[cbo][cbo_physical_builder][cbo_direct_physical_builder]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE r3_left(k INTEGER); CREATE TABLE r3_right(k INTEGER)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT l.k,r.k FROM r3_left l CROSS JOIN r3_right r");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto cross = FindLogicalType(*planner.plan, LogicalOperatorType::LOGICAL_CROSS_PRODUCT);
+	REQUIRE(cross);
+	REQUIRE(cross->children[0]->type == LogicalOperatorType::LOGICAL_GET);
+	direct_preflight_dependency_calls = 0;
+	cross->children[0]->Cast<LogicalGet>().function.dependency = [](LogicalDependencyList &, const FunctionData *) {
+		direct_preflight_dependency_calls++;
+	};
+	CostBasedOptimizerOptions options;
+	options.optional_work_limit = 0;
+	CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+	auto selected = optimizer.OptimizePhysicalSelectionForTesting(std::move(planner.plan));
+	auto &join = selected.root->implementation == NativePhysicalImplementation::CROSS_PRODUCT
+	                 ? *selected.root
+	                 : *selected.root->children.at(0);
+	REQUIRE(join.implementation == NativePhysicalImplementation::CROSS_PRODUCT);
+	REQUIRE(join.children.size() == 2);
+	REQUIRE(join.children[1]->implementation == NativePhysicalImplementation::TABLE_SCAN);
+	join.children[1]->implementation = NativePhysicalImplementation::DUMMY_SCAN;
+	REQUIRE_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.root)),
+	                    Catch::Contains("does not match logical operator"));
+	CHECK(direct_preflight_dependency_calls == 0);
+	con.Rollback();
+}
+
+TEST_CASE("CBO direct physical builder executes ordinary selected plans",
+          "[cbo][cbo_physical_builder][cbo_direct_physical_builder]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const auto sql =
+	    GENERATE("SELECT 42::BIGINT k", "SELECT i+1 k FROM range(6) t(i) WHERE i>1 ORDER BY i",
+	             "SELECT i k FROM range(6) t(i) LIMIT 3", "SELECT unnest([1,2,3])::BIGINT k",
+	             "SELECT a.i k FROM range(6) a(i) JOIN range(6) b(i) ON a.i=b.i ORDER BY k",
+	             "SELECT sum(i) k FROM range(6) t(i)", "SELECT 7::BIGINT k UNION ALL SELECT 9::BIGINT ORDER BY k");
+	CAPTURE(sql);
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	optional_ptr<PhysicalOperator> root;
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizerOptions options;
+		options.optional_work_limit = 0;
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		auto selected = optimizer.OptimizePhysicalSelectionForTesting(std::move(planner.plan));
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.root));
+		owner.properties.always_require_rebind = false;
+		root = owner.physical_plan->Root();
+	}
+	con.Commit();
+	auto &config = ClientConfig::GetConfig(*con.context);
+	idx_t collections = 0;
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		REQUIRE(&data.physical_plan->Root() == root.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	auto actual = prepared->Execute();
+	REQUIRE_NO_FAIL(*actual);
+	CHECK(actual->GetTypes() == expected->GetTypes());
+	REQUIRE(actual->Collection().Count() == expected->Collection().Count());
+	for (idx_t row = 0; row < actual->Collection().Count(); row++) {
+		CHECK(actual->Collection().GetValue(0, row) == expected->Collection().GetValue(0, row));
+	}
+	config.get_result_collector = nullptr;
+	CHECK(collections == 1);
 }
 
 TEST_CASE("CBO native builder retains the native debug vector wrapper", "[cbo][cbo_physical_builder]") {

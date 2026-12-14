@@ -1,6 +1,7 @@
 #include "duckdb/execution/projection_plan.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 
@@ -23,8 +24,11 @@ bool CanOmitNativeProjection(const LogicalProjection &projection, const vector<L
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalProjection &op) {
 	D_ASSERT(op.children.size() == 1);
-	auto &plan = CreatePlanRecursive(*op.children[0]);
+	return BuildNativeProjection(*this, op, CreatePlanRecursive(*op.children[0]));
+}
 
+PhysicalOperator &BuildNativeProjection(PhysicalPlanGenerator &generator, LogicalProjection &op,
+                                        PhysicalOperator &plan) {
 #ifdef DEBUG
 	for (auto &expr : op.expressions) {
 		D_ASSERT(!expr->IsWindow());
@@ -35,7 +39,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalProjection &op) {
 		return plan;
 	}
 
-	auto &proj = Make<PhysicalProjection>(op.types, std::move(op.expressions), op.estimated_cardinality);
+	auto &proj = generator.Make<PhysicalProjection>(op.types, std::move(op.expressions), op.estimated_cardinality);
 	proj.children.push_back(plan);
 	return proj;
 }
