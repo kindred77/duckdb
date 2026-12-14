@@ -4178,10 +4178,14 @@ TEST_CASE("Default Rocks background maintenance measures durable foreground and 
 	const auto proof_path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
 	REQUIRE_FALSE(proof_path.empty());
 	const bool diagnostic = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_IO_DIAGNOSTIC").empty();
+	const bool overlap = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_BACKGROUND_OVERLAP").empty();
+	REQUIRE((!overlap || !diagnostic));
 	DBConfig config;
 	config.SetOptionByName("allow_unsigned_extensions", true);
-	config.SetOptionByName("threads", Value::BIGINT(1));
-	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	if (!overlap) {
+		config.SetOptionByName("threads", Value::BIGINT(1));
+		config.SetOptionByName("async_threads", Value::BIGINT(0));
+	}
 	DuckDB db(TestCreatePath("background-native.duckdb").c_str(), &config);
 	Connection writer(db), old_reader(db);
 	Execute(writer,
@@ -4211,6 +4215,7 @@ TEST_CASE("Default Rocks background maintenance measures durable foreground and 
 		append(phase + "," + operation + "," + path + "," + std::to_string(sample) + "," + std::to_string(input) + "," +
 		       std::to_string(duration) + "," + std::to_string(value) + "\n");
 	};
+	const auto epoch = std::chrono::steady_clock::now();
 	auto micros = [](const std::chrono::steady_clock::time_point &start) {
 		return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
 	};
@@ -4261,6 +4266,10 @@ TEST_CASE("Default Rocks background maintenance measures durable foreground and 
 					       micros(request_start));
 				}
 				REQUIRE(retryable);
+			}
+			if (overlap) {
+				record(phase, "observation_elapsed_us", path ? "native_sql" : "rocks_sql", sample, count,
+				       micros(epoch));
 			}
 			record(phase, "sync_request_total", path ? "native_sql" : "rocks_sql", sample, count,
 			       micros(request_start));
@@ -4325,6 +4334,9 @@ TEST_CASE("Default Rocks background maintenance measures durable foreground and 
 		record("configuration", setting, "host", 0, 0, 0, value->Collection().GetValue(0, 0).GetValue<uint64_t>());
 	}
 	auto state = [&](const string &phase) {
+		if (overlap) {
+			record(phase, "observation_elapsed_us", "rocks", 0, 0, micros(epoch));
+		}
 		auto view = domain->CaptureSnapshot();
 		uint64_t live = 0, retired = 0, files = 0;
 		auto cursor = view->OpenBaseFileScan();
@@ -4416,6 +4428,66 @@ TEST_CASE("Default Rocks background maintenance measures durable foreground and 
 			state(phase + "_after_diagnostic");
 		}
 	};
+
+	struct ReadSample {
+		int64_t begin, end, count, sum;
+	};
+	struct ReadStream {
+		unique_ptr<Connection> connection;
+		vector<ReadSample> samples;
+		std::exception_ptr error;
+	};
+	vector<unique_ptr<ReadStream>> readers;
+	vector<std::jthread> read_workers;
+	if (overlap) {
+		for (idx_t stream = 0; stream < 2; ++stream) {
+			auto reader = make_uniq<ReadStream>();
+			reader->connection = make_uniq<Connection>(db);
+			reader->samples.reserve(4096);
+			readers.push_back(std::move(reader));
+		}
+		for (idx_t stream = 0; stream < readers.size(); ++stream) {
+			read_workers.emplace_back([&, stream](std::stop_token stop) {
+				auto &reader = *readers[stream];
+				try {
+					const string sql = "SELECT count(*),coalesce(sum(id),0)::BIGINT FROM bg.main.t" +
+					                   string(stream ? " WHERE value='hot'" : "");
+					while (!stop.stop_requested()) {
+						if (reader.samples.size() == 4096 || micros(epoch) >= 180000000) {
+							throw InvalidInputException("Background overlap reader exceeded its bounded window");
+						}
+						const auto begin = micros(epoch);
+						auto result = reader.connection->Query(sql);
+						result->Complete();
+						const auto end = micros(epoch);
+						if (result->HasError()) {
+							throw InvalidInputException(result->GetError());
+						}
+						if (result->RowCount() != 1 || result->ColumnCount() != 2 ||
+						    result->GetTypes()[0] != LogicalType::BIGINT ||
+						    result->GetTypes()[1] != LogicalType::BIGINT) {
+							throw InvalidInputException("Background overlap aggregate changed its result layout");
+						}
+						const auto count = result->Collection().GetValue(0, 0).GetValue<int64_t>();
+						const auto sum = result->Collection().GetValue(1, 0).GetValue<int64_t>();
+						const bool deleted = !stream && count == int64_t(rows - 2048);
+						const auto prefix = deleted ? int64_t(rows) : count;
+						const auto expected =
+						    prefix * (prefix - 1) / 2 - (deleted ? int64_t(2048) * (100000 + 102047) / 2 : 0);
+						const auto maximum = stream ? int64_t(4 * batch_rows) : int64_t(rows);
+						if (count < 0 || count > maximum || (!deleted && count % batch_rows) || sum != expected) {
+							throw InvalidInputException(
+							    "Background overlap reader observed an invalid committed snapshot");
+						}
+						reader.samples.push_back({begin, end, count, sum});
+						std::this_thread::sleep_for(std::chrono::milliseconds(50));
+					}
+				} catch (...) {
+					reader.error = std::current_exception();
+				}
+			});
+		}
+	}
 	for (idx_t first = 0; first < rows; first += batch_rows) {
 		change("bulk",
 		       "INSERT INTO SOURCE SELECT i,CASE WHEN i%19=0 THEN NULL ELSE rpad(i::VARCHAR,64,'x') END "
@@ -4463,6 +4535,36 @@ TEST_CASE("Default Rocks background maintenance measures durable foreground and 
 		}
 		return true;
 	});
+	if (overlap) {
+		for (auto &worker : read_workers) {
+			worker.request_stop();
+		}
+		for (auto &worker : read_workers) {
+			worker.join();
+		}
+		auto reads = fs.OpenFile(proof_path + ".background.reads.csv",
+		                         FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		string text = "stream,request,begin_us,end_us,count,sum_id\n";
+		for (idx_t stream = 0; stream < readers.size(); ++stream) {
+			const auto &reader = *readers[stream];
+			for (idx_t request = 0; request < reader.samples.size(); ++request) {
+				const auto &sample = reader.samples[request];
+				text += std::to_string(stream) + "," + std::to_string(request) + "," + std::to_string(sample.begin) +
+				        "," + std::to_string(sample.end) + "," + std::to_string(sample.count) + "," +
+				        std::to_string(sample.sum) + "\n";
+			}
+		}
+		fs.Write(*reads, text.data(), text.size(), 0);
+		reads->Sync();
+		for (const auto &reader : readers) {
+			if (reader->error) {
+				std::rethrow_exception(reader->error);
+			}
+			REQUIRE_FALSE(reader->samples.empty());
+		}
+		read_workers.clear();
+		readers.clear();
+	}
 	const auto checkpoint = std::chrono::steady_clock::now();
 	Execute(writer, "CHECKPOINT");
 	record("final", "checkpoint", "native", 0, 0, micros(checkpoint));
