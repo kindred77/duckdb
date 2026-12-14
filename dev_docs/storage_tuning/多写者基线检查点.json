@@ -1267,6 +1267,23 @@
       "fixture_source_unchanged": true,
       "formal_180s_rerun": false,
       "core_cpp_tests_enabled": false
+    },
+    "index_rollback_integration": {
+      "remote": "90559b732db",
+      "head": "a8069bd48ff73f6071a32aa2d881eb101882a32f",
+      "build": "mutation_stability_index_merge_build_01",
+      "actual_steps": 8,
+      "build_seconds": 52.09061830001883,
+      "gate": "mutation_stability_index_merge_green_01",
+      "tests": 12,
+      "seconds": 15,
+      "skipped": 0,
+      "frozen_unchanged": true,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\mutation_stability_index_merged_20261215a",
+      "fixture_unchanged": true,
+      "default_short_or_narrow_repeated": false,
+      "formal_180s_repeated": false,
+      "core_cpp_tests_enabled": false
     }
   }
 }
