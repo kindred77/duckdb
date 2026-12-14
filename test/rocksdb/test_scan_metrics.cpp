@@ -4,6 +4,8 @@
 #include "duckdb/main/profiler/profiling_node.hpp"
 #include "test_exception_matcher.hpp"
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
+#include "rocksdb/perf_context.h"
+#include "rocksdb/perf_level.h"
 #include <thread>
 
 using namespace duckdb;
@@ -942,7 +944,16 @@ TEST_CASE("Small pending batches keep owned manifest copies proportional to the 
 	const auto table = snapshot.Table(table_id);
 	const auto group = snapshot.RowGroup(table_id, 1, 1);
 	REQUIRE(group.row_count == 32);
+	struct RestorePerfLevel {
+		rocksdb::PerfLevel previous = rocksdb::GetPerfLevel();
+		~RestorePerfLevel() {
+			rocksdb::SetPerfLevel(previous);
+		}
+	} restore_perf;
+	rocksdb::SetPerfLevel(rocksdb::kEnableCount);
+	rocksdb::get_perf_context()->Reset();
 	REQUIRE(snapshot.Bases({table_id, 1, 1}).size() == 16);
+	CHECK(rocksdb::get_perf_context()->get_read_bytes == 0);
 	for (const auto range : {std::pair<idx_t, idx_t> {0, 1}, {3, 1}, {15, 1}, {31, 1}, {1, 4}, {0, 32}, {16, 0}}) {
 		const auto first = range.first, count = range.second;
 		StorageReadBatch output;
@@ -980,8 +991,11 @@ TEST_CASE("Small pending batches keep owned manifest copies proportional to the 
 	snapshot.ReleaseRowGroupCache(coordinate);
 	REQUIRE(owned.front().pending->pages.size() == 2);
 	owned.front().columns.front() = 99;
+	rocksdb::get_perf_context()->Reset();
 	const auto reloaded = snapshot.Bases(coordinate);
+	CHECK(rocksdb::get_perf_context()->get_read_bytes > 0);
 	REQUIRE(reloaded.size() == 16);
 	REQUIRE(reloaded.front().columns.front() == 1);
 	REQUIRE_THROWS(snapshot.Bases(coordinate, nullptr, BaseReadScope {2, 1, 0}));
+	REQUIRE(snapshot.Bases({table_id, 1, 999}).empty());
 }
