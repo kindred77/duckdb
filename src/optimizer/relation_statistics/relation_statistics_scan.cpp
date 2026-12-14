@@ -11,8 +11,10 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/value_map.hpp"
+#include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/function/table/table_scan.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -951,6 +953,44 @@ RelationStats RelationStatisticsHelper::ConditionFilterStats(const RelationStats
                                                              const vector<ColumnBinding> &bindings,
                                                              optional_idx filtered_cardinality) {
 	return ConditionFilterStatsInternal(child_stats, expressions, bindings, filtered_cardinality);
+}
+
+optional<RelationStats> RelationStatisticsHelper::TryConditionFilterStats(ClientContext &context,
+                                                                          const RelationStats &input,
+                                                                          const Expression &expression,
+                                                                          const vector<ColumnBinding> &bindings) {
+	RelationColumnStatsLookup columns(input);
+	auto estimate = EstimateFilterRows(input.cardinality, expression, columns, bindings);
+	unique_ptr<Expression> normalized;
+	if (!estimate.supported && !estimate.proven_empty) {
+		// Keep the execution predicate intact while exposing typed SQL literals to the estimator.
+		normalized = ExpressionIterator::PreorderReplace(
+		    expression.Copy(), [&](const Expression &node) -> unique_ptr<Expression> {
+			    if (!BoundCastExpression::IsCast(node)) {
+				    return nullptr;
+			    }
+			    const auto &cast = node.Cast<BoundFunctionExpression>();
+			    if (!BoundCastExpression::HasValidBindData(cast) ||
+			        BoundCastExpression::Child(cast).GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+			        cast.Function().GetStability() != FunctionStability::CONSISTENT || cast.CanThrow()) {
+				    return nullptr;
+			    }
+			    Value literal;
+			    if (!ExpressionExecutor::TryEvaluateScalar(context, cast, literal)) {
+				    return nullptr;
+			    }
+			    return make_uniq<BoundConstantExpression>(std::move(literal));
+		    });
+		context.InterruptCheck();
+		estimate = EstimateFilterRows(input.cardinality, *normalized, columns, bindings);
+		if (!estimate.supported && !estimate.proven_empty) {
+			return nullopt;
+		}
+	}
+	auto result = input;
+	ApplyFilterEstimate(result, estimate);
+	ApplyDirectFilterDomains(result, normalized ? *normalized : expression);
+	return result;
 }
 
 RelationStats RelationStatisticsHelper::ExtractDelimGetStats(LogicalDelimGet &delim_get, ClientContext &context) {

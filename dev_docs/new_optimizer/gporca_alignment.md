@@ -40,6 +40,8 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 [从选中孩子读取函数列统计](gporca_alignment_a6_selected_function_columns.md)已在函数元数据准备和完美哈希范围判定中读取选定孩子的冻结列统计。完整 Q16 减少 5418 个可选生成工作单位和 17245 个必需工作单位，九项对照一致。
 
+[聚合 FILTER 的状态更新与 DISTINCT 重放估价](gporca_alignment_a6_aggregate_filter_work.md)已按所选输入统计分离谓词求值、通过行更新和去重重放，8 项定向及相邻检查通过。
+
 [统计来源登记前置修复](gporca_alignment_a6_statistics_registration.md)已分离CTE登记与派生缓存，并保证登记失败后持续拒绝；其余统计生命周期根因与第1–6项继续开放。
 
 [统计生命周期切片](gporca_alignment_a6_statistics_lifetime.md)进一步接通组依赖失效、回滚实例身份和固定选择的实际来源证明；47项定向通过。该切片尚未处理来源登记全Memo扫描，后续见下方来源索引切片；完整第1–6项仍开放。

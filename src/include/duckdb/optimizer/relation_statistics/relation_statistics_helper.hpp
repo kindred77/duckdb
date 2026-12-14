@@ -126,6 +126,10 @@ public:
 	                                          const vector<reference<const Expression>> &expressions,
 	                                          const vector<ColumnBinding> &bindings,
 	                                          optional_idx filtered_cardinality = optional_idx());
+	//! Condition one predicate when the stats estimator recognizes it.
+	static optional<RelationStats> TryConditionFilterStats(ClientContext &context, const RelationStats &input,
+	                                                       const Expression &expression,
+	                                                       const vector<ColumnBinding> &bindings);
 	static optional<RelationStats> ExtractSampleStats(const RelationStats &child, const vector<ColumnBinding> &bindings,
 	                                                  const SampleOptions &options,
 	                                                  optional<double> physical_rate = {});
