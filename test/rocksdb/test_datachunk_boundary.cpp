@@ -180,3 +180,69 @@ TEST_CASE("Storage column buffers and retained outputs remain charged until rele
 	DecodeColumnPage(page.View(), allocator, result, PAGE_LIMIT);
 	REQUIRE(result.size() == 0);
 }
+
+TEST_CASE("Column validity counts preserve word boundaries unaligned inputs and both bitmap conventions",
+          "[rocks_chunk][rocks_chunk_validity_count]") {
+	DuckDB db(nullptr);
+	auto &allocator = BufferAllocator::Get(*db.instance);
+	for (idx_t count : {0, 1, 7, 8, 9, 63, 64, 65, 511, 512, 513, 2049}) {
+		for (idx_t pattern = 0; pattern < 3; ++pattern) {
+			auto valid = [&](idx_t row) {
+				return pattern == 0 || (pattern == 2 && row % 3 != 1);
+			};
+			Vector source(LogicalType::BIGINT, MaxValue<idx_t>(count, 1));
+			{
+				auto writer = FlatVector::Writer<int64_t>(source, count);
+				for (idx_t row = 0; row < count; ++row) {
+					if (valid(row)) {
+						writer.WriteValue(int64_t(row) - 1024);
+					} else {
+						writer.WriteNull();
+					}
+				}
+			}
+			auto encoded = EncodeColumnPage(source, 0, count, allocator, PAGE_LIMIT, false);
+			const auto bitmap_bytes = (count + 7) / 8;
+			for (bool null_bitmap : {false, true}) {
+				string bytes(encoded.View().bytes);
+				if (null_bitmap) {
+					for (idx_t index = 0; index < bitmap_bytes; ++index) {
+						bytes[index] = char(~uint8_t(bytes[index]));
+					}
+					if (count % 8) {
+						bytes[bitmap_bytes - 1] &= char((1U << (count % 8)) - 1);
+					}
+				}
+				for (idx_t offset = 0; offset < 8; ++offset) {
+					auto unaligned = string(offset, 'x') + bytes;
+					auto page = encoded.View();
+					page.bytes = std::string_view(unaligned).substr(offset);
+					page.null_bitmap = null_bitmap;
+					for (bool counted : {true, false}) {
+						page.null_count = counted ? std::optional<uint32_t>(encoded.null_count) : std::nullopt;
+						Vector output(LogicalType::BIGINT);
+						DecodeColumnPage(page, allocator, output, PAGE_LIMIT);
+						REQUIRE(output.size() == count);
+						auto values = output.Values<int64_t>();
+						for (idx_t row = 0; row < count; ++row) {
+							REQUIRE(values[row].IsValid() == valid(row));
+							if (valid(row)) {
+								REQUIRE(values[row].GetValue() == int64_t(row) - 1024);
+							}
+						}
+					}
+					Vector previous(Value::BIGINT(99), count_t(1));
+					page.null_count = encoded.null_count ? encoded.null_count - 1 : 1;
+					REQUIRE_THROWS(DecodeColumnPage(page, allocator, previous, PAGE_LIMIT));
+					REQUIRE(previous.Values<int64_t>()[0].GetValue() == 99);
+					if (count % 8) {
+						page.null_count.reset();
+						unaligned[offset + bitmap_bytes - 1] |= char(0x80);
+						REQUIRE_THROWS(DecodeColumnPage(page, allocator, previous, PAGE_LIMIT));
+						REQUIRE(previous.Values<int64_t>()[0].GetValue() == 99);
+					}
+				}
+			}
+		}
+	}
+}

@@ -333,13 +333,20 @@ static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &alloca
 		}
 		validity = normalized;
 	}
-	uint32_t nulls = 0;
-	for (idx_t i = 0; i < page.row_count; ++i) {
-		nulls += !Valid(validity, i);
-	}
 	const auto tail_bits = page.row_count % 8;
-	if ((page.null_count && nulls != *page.null_count) ||
-	    (tail_bits != 0 && (validity[ValidityBytes(page.row_count) - 1] >> tail_bits) != 0)) {
+	const auto validity_bytes = ValidityBytes(page.row_count);
+	if (tail_bits != 0 && (validity[validity_bytes - 1] >> tail_bits) != 0) {
+		throw InvalidInputException("Invalid column page validity or NULL count");
+	}
+	idx_t valid = 0;
+	idx_t index = 0;
+	for (; validity_bytes - index >= sizeof(uint64_t); index += sizeof(uint64_t)) {
+		valid += std::popcount(Load<uint64_t>(validity + index));
+	}
+	for (; index < validity_bytes; ++index) {
+		valid += std::popcount(validity[index]);
+	}
+	if (page.null_count && page.row_count - valid != *page.null_count) {
 		throw InvalidInputException("Invalid column page validity or NULL count");
 	}
 	const auto type = LogicalType(codec.logical_type);
