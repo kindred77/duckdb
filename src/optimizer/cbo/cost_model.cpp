@@ -153,6 +153,12 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			throw InvalidInputException("Invalid native TopKey memory cost");
 		}
 	}
+	if (input.projection_memory_bytes) {
+		ValidateCostNumber(*input.projection_memory_bytes);
+		if (input.operation != CostOperation::PROJECTION) {
+			throw InvalidInputException("Projection memory requires a computed native projection");
+		}
+	}
 	if (input.operation == CostOperation::TOP_KEY_FILTER &&
 	    (!input.top_key_memory_bytes || !input.retained_rows || !input.sort_key_bytes || input.can_spill ||
 	     input.can_spill_while_scanning)) {
@@ -253,7 +259,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	}
 	CostEstimate result;
 	const bool adaptive_cte = input.operation == CostOperation::CTE && input.cte_policy == CTEExecutionPolicy::ADAPTIVE;
-	result.memory_check_deferred = input.memory_check_deferred || adaptive_cte;
+	result.memory_check_deferred = input.memory_check_deferred || adaptive_cte || input.projection_memory_bytes;
 	result.memory_is_estimate = result.memory_check_deferred;
 	result.global_rows = input.output.global_rows;
 	result.local_rows = input.output.local_rows;
@@ -314,8 +320,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	double child_memory = 0;
 	double child_resident_memory = 0;
 	double child_startup = 0;
-	double conditional_memory = 0;
-	bool has_conditional_memory = adaptive_cte;
+	double conditional_memory = input.projection_memory_bytes.value_or(0);
+	bool has_conditional_memory = adaptive_cte || input.projection_memory_bytes;
 	for (auto &child : children) {
 		ValidateCostNumber(child.total);
 		ValidateCostNumber(child.startup);

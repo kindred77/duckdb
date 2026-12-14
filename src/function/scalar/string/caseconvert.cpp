@@ -185,6 +185,7 @@ ScalarFunction LowerFun::GetFunction() {
 	                   CaseConvertPropagateStats<false>);
 	fun.GetSignature().AddParameter("string", LogicalType::VARCHAR);
 	fun.GetProperties().SetProperty(STRING_SCAN_COST_PROPERTY, Value::BOOLEAN(true));
+	fun.GetProperties().SetProperty(ASCII_STRING_MATERIALIZATION_PROPERTY, Value::BOOLEAN(true));
 	return fun;
 }
 
@@ -193,6 +194,7 @@ ScalarFunction UpperFun::GetFunction() {
 	                   CaseConvertPropagateStats<true>);
 	fun.GetSignature().AddParameter("string", LogicalType::VARCHAR);
 	fun.GetProperties().SetProperty(STRING_SCAN_COST_PROPERTY, Value::BOOLEAN(true));
+	fun.GetProperties().SetProperty(ASCII_STRING_MATERIALIZATION_PROPERTY, Value::BOOLEAN(true));
 	return fun;
 }
 

@@ -113,6 +113,8 @@ struct CostInput {
 	optional<CostAggregateStateWork> aggregate_state_work;
 	optional<double> sample_memory_bytes;
 	optional<double> top_key_memory_bytes;
+	//! Estimated resident projection buffers whose actual allocations are admitted at execution.
+	optional<double> projection_memory_bytes;
 	bool sample_blocking = false;
 	//! Native packed sort layouts; zero key width uses the relation-width estimate.
 	double sort_key_bytes = 0;
