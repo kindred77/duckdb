@@ -82,6 +82,13 @@ struct ScanReadMetrics {
 	std::uint64_t base_payload_auth_ns {0};
 	std::uint64_t base_decode_ns {0};
 	std::uint64_t base_copy_ns {0};
+	// Delta fetch/record/index include preflight; positions/value/scatter are ReadData subsets.
+	std::uint64_t delta_get_ns {0};
+	std::uint64_t delta_record_decode_ns {0};
+	std::uint64_t delta_index_build_ns {0};
+	std::uint64_t delta_positions_ns {0};
+	std::uint64_t delta_value_decode_ns {0};
+	std::uint64_t delta_scatter_ns {0};
 	// Decoded physical page cells transferred or copied into Base read output.
 	std::uint64_t base_page_cells_copied {0}, base_page_cells_reused {0}, base_page_cells_decoded_direct {0};
 	// External Base selected reads: per-row directory probes and grouping time (fetch subset).

@@ -820,6 +820,12 @@ void AccumulateMetrics(ScanReadMetrics &target, const ScanReadMetrics &source) n
 	target.base_payload_auth_ns += source.base_payload_auth_ns;
 	target.base_decode_ns += source.base_decode_ns;
 	target.base_copy_ns += source.base_copy_ns;
+	target.delta_get_ns += source.delta_get_ns;
+	target.delta_record_decode_ns += source.delta_record_decode_ns;
+	target.delta_index_build_ns += source.delta_index_build_ns;
+	target.delta_positions_ns += source.delta_positions_ns;
+	target.delta_value_decode_ns += source.delta_value_decode_ns;
+	target.delta_scatter_ns += source.delta_scatter_ns;
 	target.base_page_cells_copied += source.base_page_cells_copied;
 	target.base_page_cells_reused += source.base_page_cells_reused;
 	target.base_page_cells_decoded_direct += source.base_page_cells_decoded_direct;
@@ -900,6 +906,12 @@ OperatorMetrics::CounterSnapshot CursorCounters(const ScanReadMetrics &metrics) 
 	counters["rocks_scan.total.base_payload_auth_ns"] = metrics.base_payload_auth_ns;
 	counters["rocks_scan.total.base_decode_ns"] = metrics.base_decode_ns;
 	counters["rocks_scan.total.base_copy_ns"] = metrics.base_copy_ns;
+	counters["rocks_scan.total.delta_get_ns"] = metrics.delta_get_ns;
+	counters["rocks_scan.total.delta_record_decode_ns"] = metrics.delta_record_decode_ns;
+	counters["rocks_scan.total.delta_index_build_ns"] = metrics.delta_index_build_ns;
+	counters["rocks_scan.total.delta_positions_ns"] = metrics.delta_positions_ns;
+	counters["rocks_scan.total.delta_value_decode_ns"] = metrics.delta_value_decode_ns;
+	counters["rocks_scan.total.delta_scatter_ns"] = metrics.delta_scatter_ns;
 	counters["rocks_scan.total.base_page_cells_copied"] = metrics.base_page_cells_copied;
 	counters["rocks_scan.total.base_page_cells_reused"] = metrics.base_page_cells_reused;
 	counters["rocks_scan.total.base_page_cells_decoded_direct"] = metrics.base_page_cells_decoded_direct;
