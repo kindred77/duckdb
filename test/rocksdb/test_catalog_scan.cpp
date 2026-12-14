@@ -1,4 +1,7 @@
 #include "rocksdb/rate_limiter.h"
+#include "rocksdb/perf_context.h"
+#include "rocksdb/perf_level.h"
+#include "rocksdb/iostats_context.h"
 #include "base_test_file_system.hpp"
 #include "../../extension/rocksdb/execution/rocks_planning_facts.hpp"
 #include "duckdb/planner/operator/logical_top_n.hpp"
@@ -5875,6 +5878,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	REQUIRE((!capacity_step || (default_threads && !cpu_windows && !concurrent_reads)));
 	const bool target_projection = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_TARGET_PROJECTION").empty();
 	REQUIRE((!target_projection || (narrow_projection && !capacity_step && !cpu_windows && !concurrent_reads)));
+	const bool maintenance_profile = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_MAINTENANCE_PROFILE").empty();
+	REQUIRE((!maintenance_profile || (tuning && !operations_only && !io_diagnostic && !narrow_projection &&
+	                                  !capacity_step && !target_projection)));
 	optional_ptr<test_support::BaseWorkFileSystem> observed;
 	const auto native_path = tuning ? TestCreatePath("pipeline-native.duckdb") : string();
 	DBConfig config;
@@ -6554,6 +6560,11 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	               original->Collection());
 	const auto measure = [&](const string &phase) {
 		CAPTURE(phase);
+		if (maintenance_profile) {
+			validate_equal(RunQuery(writer, "SELECT id,value FROM pipeline.main.t ORDER BY id")->Collection(),
+			               RunQuery(writer, "SELECT id,value FROM oracle ORDER BY id")->Collection());
+			return;
+		}
 		if (narrow_projection && phase != "clean") {
 			return;
 		}
@@ -6879,12 +6890,68 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		Execute(writer, "DELETE FROM " + target + " WHERE id%4096=1");
 	}
 	measure("hot_deleted");
+	unique_ptr<FileHandle> maintenance;
+	if (maintenance_profile) {
+		REQUIRE_FALSE(proof_path.empty());
+		maintenance = fs.OpenFile(proof_path + ".maintenance.csv",
+		                          FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		string header = "group,input_rows,output_rows,stage_ns,prepare_ns,commit_ns,process_cpu_ns,wal_ns,memtable_ns,"
+		                "delay_ns,scheduling_ns,pre_post_ns,write_thread_wait_ns,db_mutex_ns,db_condition_ns,"
+		                "io_write_ns,io_fsync_ns,io_bytes_written,limited_bytes,limited_requests\n";
+		fs.Write(*maintenance, header.data(), header.size(), 0);
+	}
 	for (auto group : domain->CaptureSnapshot()->RowGroups(table, 1)) {
 		auto rewrite = domain->Begin();
 		rewrite->BeginStatement();
-		rewrite->StageCompaction(table, 1, group, CompactionOptions {CompactionMode::kRewriteRows});
+		const auto stage_start = std::chrono::steady_clock::now();
+		const auto compact =
+		    rewrite->StageCompaction(table, 1, group, CompactionOptions {CompactionMode::kRewriteRows});
 		rewrite->FinishStatement();
-		REQUIRE(Commit(*rewrite).state == CommitState::COMMITTED);
+		const auto stage_end = std::chrono::steady_clock::now();
+		if (maintenance_profile) {
+			auto prepared = rewrite->PrepareCommit();
+			const auto prepare_end = std::chrono::steady_clock::now();
+			struct RestorePerf {
+				rocksdb::PerfLevel level;
+				~RestorePerf() {
+					rocksdb::SetPerfLevel(level);
+				}
+			} restore {rocksdb::GetPerfLevel()};
+			rocksdb::SetPerfLevel(rocksdb::kEnableTime);
+			rocksdb::get_perf_context()->Reset();
+			rocksdb::get_iostats_context()->Reset();
+			const auto before = native->stats();
+			const auto cpu = ProcessCPUTimeNs();
+			const auto begin = std::chrono::steady_clock::now();
+			const auto outcome = rewrite->Commit(*prepared);
+			const auto end = std::chrono::steady_clock::now();
+			const auto cpu_after = ProcessCPUTimeNs();
+			const auto after = native->stats();
+			const auto &perf = *rocksdb::get_perf_context();
+			const auto &io = *rocksdb::get_iostats_context();
+			const auto ns = [](const auto &first, const auto &last) {
+				return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(last - first).count());
+			};
+			string line = std::to_string(group) + "," + std::to_string(compact.input_rows) + "," +
+			              std::to_string(compact.output_rows);
+			for (const auto value :
+			     {ns(stage_start, stage_end), ns(stage_end, prepare_end), ns(begin, end),
+			      cpu_after.first + cpu_after.second - cpu.first - cpu.second, perf.write_wal_time,
+			      perf.write_memtable_time, perf.write_delay_time, perf.write_scheduling_flushes_compactions_time,
+			      perf.write_pre_and_post_process_time, perf.write_thread_wait_nanos, perf.db_mutex_lock_nanos,
+			      perf.db_condition_wait_nanos, io.write_nanos, io.fsync_nanos, io.bytes_written,
+			      after.rate_limited_bytes - before.rate_limited_bytes,
+			      after.rate_limited_requests - before.rate_limited_requests}) {
+				line += "," + std::to_string(value);
+			}
+			line += "\n";
+			fs.Write(*maintenance, line.data(), line.size(), fs.GetFileSize(*maintenance));
+			maintenance->Sync();
+			ValidateCommitOutcome(outcome);
+			REQUIRE(outcome.state == CommitState::COMMITTED);
+		} else {
+			REQUIRE(Commit(*rewrite).state == CommitState::COMMITTED);
+		}
 	}
 	measure("rewritten");
 	validate_equal(RunQuery(old_reader, "SELECT id,value FROM pipeline.main.t ORDER BY id")->Collection(),
