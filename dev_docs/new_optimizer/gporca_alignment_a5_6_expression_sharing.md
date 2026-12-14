@@ -50,7 +50,9 @@ SELECT a, sum(b) FROM t GROUP BY a;
 
 ### E1　标量身份和求值安全
 
-- [ ] 在 `test/optimizer/cbo_memo.cpp`、`cbo_rules.cpp` 验证同域绑定副本相等，换槽、同名异表、不同 bind data、collation、参数作用域、相关深度及哈希碰撞均不能误合并。对 `random()`、`nextval`、不被求值的错误分支、TRY、CASE、AND/OR、lambda、聚合 FILTER 分别验证求值次数或错误行为。
+原生 CSE 已补齐 `COALESCE` 的短路边界。重复的后续参数只从仍需计算的行读取。旧版在本应返回 7 的行上提前转换了 `'bad'`，导致 SQL 报错。回归对照保留两组结果 `(7,7)`、`(12,13)`，并确认首个参数必须求值时仍传播转换错误。CBO 开关两侧的独立 SQL 对照结果一致。原生 CSE、探索闭包和晚到绑定共 22 项定向通过，零失败和跳过。E1 的身份、只读分析和预算验收继续开放。
+
+- [ ] 在 `test/optimizer/cbo_memo.cpp`、`cbo_rules.cpp` 验证同域绑定副本相等，换槽、同名异表、不同 bind data、collation、参数作用域、相关深度及哈希碰撞均不能误合并。对 `random()`、`nextval`、不被求值的错误分支、TRY、CASE、COALESCE、AND/OR、lambda、聚合 FILTER 分别验证求值次数或错误行为。
 - [ ] 在 `optimizer/cse_optimizer.cpp` 及其头文件提取可复用的单算子分析，消费 `const LogicalOperator &`、输入布局和 checkpoint，返回按原表达式出现位置组织的等价类、依赖、可用域与引用次数。由 `optimizer/cbo/native_operator_view.cpp` 提供绑定与性质。保留原生 visitor，禁止缓存悬空表达式地址。以反例零错误共享、只读分析不改变输入、重复分析结果一致关闭。
 
 ### E2　同算子投影与聚合参数 CSE

@@ -102,11 +102,10 @@ void CommonSubExpressionOptimizer::CountExpressions(Expression &expr, CSEReplace
 		}
 	}
 
-	// If we have a function that uses short circuiting, then we can only extract CSEs from the leftmost
-	// side of the argument tree (child_no == 0)
-	switch (expr.GetExpressionClass()) {
-	case ExpressionClass::BOUND_CONJUNCTION:
-	case ExpressionClass::BOUND_CASE: {
+	// Only the first child is guaranteed to run in a short-circuiting expression.
+	const auto expression_class = expr.GetExpressionClass();
+	if (expression_class == ExpressionClass::BOUND_CONJUNCTION || expression_class == ExpressionClass::BOUND_CASE ||
+	    expr.GetExpressionType() == ExpressionType::OPERATOR_COALESCE) {
 		// Save the short circuit reference
 		const auto save_short_circuit = state.short_circuited;
 		ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) {
@@ -114,8 +113,9 @@ void CommonSubExpressionOptimizer::CountExpressions(Expression &expr, CSEReplace
 			state.short_circuited = true;
 		});
 		state.short_circuited = save_short_circuit;
-		break;
+		return;
 	}
+	switch (expression_class) {
 	case ExpressionClass::BOUND_OPERATOR: {
 		const auto save_inside_try = state.inside_try;
 		const auto expression_type = expr.GetExpressionType();
