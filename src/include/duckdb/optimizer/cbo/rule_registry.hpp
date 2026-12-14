@@ -165,10 +165,13 @@ private:
 		idx_t operator()(const vector<idx_t> &key) const;
 	};
 	struct BindingHistory {
+		explicit BindingHistory(idx_t stage) : stage(stage) {
+		}
+		idx_t stage;
 		vector<idx_t> key;
 		vector<shared_ptr<const NativeStatisticsDependencies>> statistics;
 		bool operator==(const BindingHistory &other) const {
-			return key == other.key && statistics == other.statistics;
+			return stage == other.stage && key == other.key && statistics == other.statistics;
 		}
 	};
 	struct BindingHistoryHash {
@@ -191,6 +194,7 @@ private:
 	                                             map<idx_t, GroupPropertyVersion> &dependencies);
 	optional<bool> CanSkipApplication(GroupExpressionId expression, RuleId rule);
 	optional<bool> CheckApplicationComplete(GroupExpressionId expression, RuleId rule);
+	NativeRuleResult ApplyRule(GroupExpressionId expression, RuleId rule, idx_t stage);
 	void ResetApplications() noexcept;
 
 	bool IsRuleEnabled(const NativeRuleDefinition &rule) const;

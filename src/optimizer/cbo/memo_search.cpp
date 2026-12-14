@@ -216,7 +216,7 @@ struct MemoSearch::State {
 			    (version != search.CurrentVersion() && !CanUseCurrentInputs())) {
 				return SearchJobResult::COMPLETED;
 			}
-			auto result = search.rules->ApplyRule(expression, rule);
+			auto result = search.rules->ApplyRule(expression, rule, search.stage.value_or(0));
 			scheduler.RecordState(GetTaskId(), static_cast<idx_t>(result));
 			return result == NativeRuleResult::BUDGET_EXHAUSTED ? SearchJobResult::YIELD : SearchJobResult::COMPLETED;
 		}
@@ -435,7 +435,7 @@ struct MemoSearch::State {
 						return false;
 					}
 					if (!*complete) {
-						auto result = search.rules->ApplyRule(expression, rule);
+						auto result = search.rules->ApplyRule(expression, rule, search.stage.value_or(0));
 						scheduler.RecordState(GetTaskId(), static_cast<idx_t>(result));
 						if (result == NativeRuleResult::BUDGET_EXHAUSTED) {
 							return false;
@@ -761,6 +761,9 @@ void MemoSearch::Prepare(idx_t stage, optional<vector<bool>> exploration_rules) 
 }
 bool MemoSearch::HasExplorationRules() const {
 	return std::any_of(state->enabled.begin(), state->enabled.end(), [](bool enabled) { return enabled; });
+}
+idx_t MemoSearch::GetExplorationStage() const {
+	return state->stage.value_or(0);
 }
 MemoState MemoSearch::GetState(GroupId group) const {
 	state->ValidateScope();

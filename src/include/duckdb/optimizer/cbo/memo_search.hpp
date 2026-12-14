@@ -26,6 +26,9 @@ public:
 	void Clear() noexcept;
 
 private:
+	friend class NativeRuleSearch;
+	idx_t GetExplorationStage() const;
+
 	struct State;
 	unique_ptr<State> state;
 };

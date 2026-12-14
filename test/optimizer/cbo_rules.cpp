@@ -2399,7 +2399,9 @@ TEST_CASE("CBO completed applications are checked before transformation jobs are
 	}
 	jobs.Prepare(99);
 	CHECK(run().jobs == 1);
-	CHECK(calls == 2);
+	CHECK(calls == 4);
+	CHECK(run().jobs == 0);
+	CHECK(calls == 4);
 	con.Rollback();
 }
 
@@ -3126,7 +3128,7 @@ TEST_CASE("CBO declared filter fact inputs invalidate matched expression complet
 }
 
 TEST_CASE("CBO late binding closure preserves explored child jobs while retrying global rules",
-          "[cbo][cbo_exploration_jobs][cbo_exploration_closure]") {
+          "[cbo][cbo_exploration_jobs][cbo_exploration_closure][cbo_stage_binding_history]") {
 	const auto dependency = GENERATE(NativeRuleDependency::BINDING_LAYOUTS, NativeRuleDependency::MEMO_VERSION);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -3205,7 +3207,7 @@ TEST_CASE("CBO late binding closure preserves explored child jobs while retrying
 	SearchScheduler next_stage(budget, 100000, &next_events, 1);
 	jobs.ScheduleExploration(next_stage, root);
 	REQUIRE(next_stage.ExecuteTasks() == SchedulerResult::COMPLETED);
-	CHECK(calls == (dependency == NativeRuleDependency::MEMO_VERSION ? 3 : 1));
+	CHECK(calls == (dependency == NativeRuleDependency::MEMO_VERSION ? 3 : 2));
 	CHECK(child_promises == 3);
 	CHECK(child_calls == 2);
 	bool child_explored_again = false;
@@ -3215,6 +3217,18 @@ TEST_CASE("CBO late binding closure preserves explored child jobs while retrying
 		                        event.key.object == child_expression.index;
 	}
 	CHECK(child_explored_again);
+	const auto stage_calls = calls;
+	jobs.Prepare(1);
+	SearchScheduler same_stage(budget, 100000, nullptr, 1);
+	jobs.ScheduleExploration(same_stage, root);
+	REQUIRE(same_stage.ExecuteTasks() == SchedulerResult::COMPLETED);
+	CHECK(calls == stage_calls);
+
+	jobs.Prepare(0);
+	SearchScheduler first_stage(budget);
+	jobs.ScheduleExploration(first_stage, root);
+	REQUIRE(first_stage.ExecuteTasks() == SchedulerResult::COMPLETED);
+	CHECK(calls == stage_calls + (dependency == NativeRuleDependency::MEMO_VERSION ? 1 : 0));
 }
 
 TEST_CASE("CBO unchanged local exploration closures survive unrelated Memo insertions",

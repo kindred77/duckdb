@@ -225,6 +225,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [展开绑定的归并历史与共享坐标事实](gporca_alignment_a6_binding_history.md)：保留重复代表链并原子规范化历史，坐标恒等事实由Memo维护，多级链、部分归并后异常、停止重试及1/64列控制通过；73项相邻、完整CBO772通过/1个原Q16失败。Q16诊断542005、打印图/成本保持，仍比前纪元多17029工作。仅关闭此切片，以下完整生命周期与非恒等/opaque/阶段范围继续开放。
 - [x] [应用依赖生命周期切片](gporca_alignment_a6_application_lifetime.md)：Memo区分局部成员与传递性质版本，应用签名按实际依赖复用，完成记录及绑定历史区分回滚实例；76项定向/相邻通过，完整CBO775通过/1个原Q16失败。Q16完整诊断542005→536947、九项打印图/成本对照保持；统计键、来源扫描、完整探索闭包与原预算仍开放。
 - [x] [已排空 Group 跨无关修订收尾](gporca_alignment_a6_group_exploration_drain_completion.md)在原 Group 任务上核对成员局部完成证明，根任务执行 3→2，全局规则与可达孩子变化重验继续生效。87 项定向检查通过，Q16 九项诊断对照一致，原预算门继续开放。
+- [x] [探索绑定历史按阶段隔离](gporca_alignment_a6_stage_binding_history.md)：第二阶段重新检查实际绑定，历史归并和同阶段恢复保留完成记录。95 项定向及相邻检查通过，Q16 九项诊断对照一致，原预算门仍开放。
 - [ ] 对齐 `CJobGroupExploration`、`CJobGroupExpressionExploration`、`CEngine::FinalizeExploration/CompleteExplorationBindings`：区分初始 Job 和晚到绑定收尾，按新增成员、归并和性质依赖补齐探索；使无关 Memo 插入不再重建已完成孩子探索链。
 - [ ] 在已有展开绑定代表链基础上，继续核对非恒等/opaque别名、阶段历史及完整探索闭包；保留动态 Promise/MEMO_VERSION 重试、有根可达范围、孩子闭包、失活表达式退出、局部停止/取消/恢复及实现/统计版本保护。不能仅删除全局版本检查或改事件名字来通过测试。
 - [ ] 保留已有生命周期RED→GREEN切片，继续完成晚到孩子成员、归并及小空间闭包对照；核对完整候选/成本图和原 Q16 300000 预算两种剪枝模式。分派缓存、完成检查点的局部收益不代替本项关闭。见[源码核对](gporca_alignment_a6_exploration_lifecycle_audit.md)。
