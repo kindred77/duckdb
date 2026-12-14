@@ -200,6 +200,8 @@ bool HasPhysicalTopKeyReceiver(PhysicalOperator &root, const shared_ptr<DynamicF
 } // namespace
 
 TEST_CASE("CBO paired top key plans own fresh producer and receiver state", "[cbo][cbo_top_key_state]") {
+	const auto execute_direct = GENERATE(false, true);
+	CAPTURE(execute_direct);
 	DuckDB db(nullptr);
 	Connection con(db);
 	InitializeTopKeyInput(con);
@@ -292,9 +294,13 @@ TEST_CASE("CBO paired top key plans own fresh producer and receiver state", "[cb
 			CHECK(HasPhysicalTopKeyReceiver(direct_physical->Root(), direct_filter.dynamic_filter));
 			CHECK(HasPhysicalTopKeyReceiver(direct_physical->Root(), direct_upper.dynamic_filter));
 			CHECK_FALSE(HasPhysicalTopKeyReceiver(direct_physical->Root(), original));
-			auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *binder);
-			auto physical =
-			    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+			unique_ptr<PhysicalPlan> physical;
+			if (execute_direct) {
+				physical = std::move(direct_physical);
+			} else {
+				auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *binder);
+				physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+			}
 			auto &filter = FindPhysicalTopKey(physical->Root());
 			REQUIRE(filter.dynamic_filter);
 			REQUIRE(filter.dynamic_filter.get() != original.get());

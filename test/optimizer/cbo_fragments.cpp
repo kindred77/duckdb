@@ -453,16 +453,35 @@ TEST_CASE("CBO repeated multirow groups preserve independent cross product colum
 }
 
 TEST_CASE("CBO set operation extraction restores each child's output coordinates", "[cbo][cbo_setop_layout]") {
+	const auto construct_direct = GENERATE(false, true);
+	CAPTURE(construct_direct);
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto binder = Binder::CreateBinder(*con.context);
 	binder->GenerateTableIndex();
 	auto left_index = binder->GenerateTableIndex();
 	auto right_index = binder->GenerateTableIndex();
+	bool all = true;
 	LogicalOperatorType type = LogicalOperatorType::LOGICAL_UNION;
 	auto implementation = NativePhysicalImplementation::UNION_ALL;
 	vector<string> expected {"7,9", "9,7"};
 	SECTION("UNION ALL") {
+	}
+	SECTION("UNION DISTINCT") {
+		all = false;
+		implementation = NativePhysicalImplementation::UNION_DISTINCT;
+	}
+	SECTION("EXCEPT DISTINCT") {
+		all = false;
+		type = LogicalOperatorType::LOGICAL_EXCEPT;
+		implementation = NativePhysicalImplementation::EXCEPT_DISTINCT;
+		expected = {"7,9"};
+	}
+	SECTION("INTERSECT DISTINCT") {
+		all = false;
+		type = LogicalOperatorType::LOGICAL_INTERSECT;
+		implementation = NativePhysicalImplementation::INTERSECT_DISTINCT;
+		expected.clear();
 	}
 	SECTION("EXCEPT ALL") {
 		type = LogicalOperatorType::LOGICAL_EXCEPT;
@@ -479,7 +498,7 @@ TEST_CASE("CBO set operation extraction restores each child's output coordinates
 	auto right = memo.InsertLogicalPlan(FragmentConstants(right_index.index, true));
 	memo.MergeGroups(left, right, {1, 0});
 	auto logical = make_uniq<LogicalSetOperation>(binder->GenerateTableIndex(), 2, FragmentConstants(left_index.index),
-	                                              FragmentConstants(right_index.index, true), type, true);
+	                                              FragmentConstants(right_index.index, true), type, all);
 	logical->ResolveOperatorTypes();
 	auto root = memo.InsertLogicalPlan(std::move(logical));
 	SearchBudget budget(*con.context, 10000);
@@ -513,11 +532,16 @@ TEST_CASE("CBO set operation extraction restores each child's output coordinates
 	for (auto &child : direct->children) {
 		CHECK(child->output_positions == vector<idx_t> {0, 1});
 	}
-	auto exported =
-	    NativePlanSelection::ConsumeLogicalTree(std::move(direct), [&]() { fixed_budget.RecordMandatoryWork(); });
-	CHECK_FALSE(LogicalPlanVerifier::VerifyResolvedBindings(*exported).HasError());
-	CHECK(exported->types == native.logical->types);
-	auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(native.logical), native.recipes);
+	direct = NativePlanSelection::WithLogicalView(
+	    std::move(direct),
+	    [&](LogicalOperator &exported) {
+		    CHECK_FALSE(LogicalPlanVerifier::VerifyResolvedBindings(exported).HasError());
+		    CHECK(exported.types == native.logical->types);
+	    },
+	    [&]() { fixed_budget.RecordMandatoryWork(); });
+	auto physical = construct_direct
+	                    ? NativePhysicalPlanBuilder::Plan(*con.context, std::move(direct))
+	                    : NativePhysicalPlanBuilder::Plan(*con.context, std::move(native.logical), native.recipes);
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
 	owner.physical_plan = std::move(physical);
 	owner.properties.always_require_rebind = false;

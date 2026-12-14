@@ -2502,6 +2502,8 @@ TEST_CASE("Native aggregate recipes prepare ordered wrappers before eligibility 
 	const auto pushdown = GENERATE(false, true);
 	const auto limit = GENERATE(idx_t(0), idx_t(100000));
 	CAPTURE(shape, pushdown, limit);
+	const auto construct_direct = GENERATE(false, true);
+	CAPTURE(construct_direct);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=false"));
@@ -2560,9 +2562,14 @@ TEST_CASE("Native aggregate recipes prepare ordered wrappers before eligibility 
 	if (!limit) {
 		CHECK(budget.GetConsumedWork() == 0);
 	}
-	auto artifact = NativePlanSelection::Extract(memo, root, *chosen, provider, budget, *planner.binder);
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+	if (construct_direct) {
+		auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *chosen, provider, budget, *planner.binder);
+		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(tree));
+	} else {
+		auto native = NativePlanSelection::Extract(memo, root, *chosen, provider, budget, *planner.binder);
+		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(native.logical), native.recipes);
+	}
 	owner.properties.always_require_rebind = false;
 	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
 	con.Commit();
@@ -4597,6 +4604,8 @@ TEST_CASE("Native table scan sampling initialization clears previous sampling co
 
 TEST_CASE("Fixed native sample roots scan mixed transaction storage and survive rollback",
           "[cbo][cbo_sample_state_lifecycle]") {
+	const auto construct_direct = GENERATE(false, true);
+	CAPTURE(construct_direct);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(
@@ -4629,11 +4638,17 @@ TEST_CASE("Fixed native sample roots scan mixed transaction storage and survive 
 				required.columns = provider.GetOutputColumns(root, budget);
 				auto selected = engine.Optimize(root, required);
 				REQUIRE(selected.best);
-				auto artifact =
-				    NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
 				auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-				owner.physical_plan =
-				    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+				if (construct_direct) {
+					auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget,
+					                                                     *planner.binder);
+					owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(tree));
+				} else {
+					auto native =
+					    NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
+					owner.physical_plan =
+					    NativePhysicalPlanBuilder::Plan(*con.context, std::move(native.logical), native.recipes);
+				}
 				owner.properties.always_require_rebind = false;
 				fixed_root = owner.physical_plan->Root();
 				auto &native =
@@ -8089,6 +8104,34 @@ TEST_CASE("CBO limited distinct prices selected complete input and validates its
 		}
 	}
 	CHECK(distinct_nodes == 1);
+	auto executable = NativePhysicalPlanBuilder::Plan(*con.context, std::move(direct));
+	REQUIRE(executable->Root().type == PhysicalOperatorType::STREAMING_LIMIT);
+	idx_t native_distinct = 0;
+	vector<const_reference<PhysicalOperator>> physical_nodes {executable->Root()};
+	while (!physical_nodes.empty()) {
+		const auto &physical = physical_nodes.back().get();
+		physical_nodes.pop_back();
+		native_distinct += physical.type == PhysicalOperatorType::LIMITED_DISTINCT;
+		for (auto child_node : physical.GetChildren()) {
+			physical_nodes.push_back(child_node);
+		}
+	}
+	REQUIRE(native_distinct == 1);
+	auto prepared = con.Prepare("SELECT 0::BIGINT v");
+	REQUIRE_FALSE(prepared->HasError());
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = std::move(executable);
+	owner.properties.always_require_rebind = false;
+	auto actual = prepared->Execute();
+	REQUIRE_NO_FAIL(*actual);
+	REQUIRE(actual->RowCount() == 10);
+	unordered_set<int64_t> values;
+	for (idx_t row = 0; row < actual->RowCount(); row++) {
+		const auto value = actual->Collection().GetValue(0, row).GetValue<int64_t>();
+		REQUIRE(value >= 0);
+		REQUIRE(value < 100);
+		REQUIRE(values.insert(value).second);
+	}
 	auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
 	artifact.logical->Cast<LogicalLimit>().limit_val = BoundLimitNode::ConstantValue(100001);
 	REQUIRE_THROWS_MATCHES(NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes),
