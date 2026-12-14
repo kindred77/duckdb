@@ -768,6 +768,7 @@ struct NativePhysicalCandidateProvider::State {
 
 	void PrepareAggregateHashState(LogicalAggregate &aggregate, const SearchEnvironment &environment,
 	                               NativeCandidateWork &work, CostInput &cost,
+	                               const vector<CardinalityValue> &grouping_set_rows,
 	                               optional_ptr<const NativeStatisticsView> input_statistics,
 	                               const unordered_map<idx_t, RelationStats> &distinct_filters, bool ungrouped) {
 		auto &buffer_manager = BufferManager::GetBufferManager(context);
@@ -852,6 +853,7 @@ struct NativePhysicalCandidateProvider::State {
 			}
 			grouping_sets.push_back(std::move(all));
 		}
+		D_ASSERT(grouping_set_rows.empty() || grouping_set_rows.size() == grouping_sets.size());
 		vector<unique_ptr<Expression>> distinct_expressions;
 		vector<unique_ptr<Expression>> shared_filters;
 		idx_t next_reference = 0;
@@ -887,8 +889,9 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		auto distinct_info = DistinctAggregateCollectionInfo::Create(distinct_expressions);
 		work.budget.CheckInterrupt();
-		for (auto &set : grouping_sets) {
+		for (idx_t set_index = 0; set_index < grouping_sets.size(); set_index++) {
 			work.Step();
+			auto &set = grouping_sets[set_index];
 			vector<LogicalType> types;
 			for (auto index : set) {
 				work.Step();
@@ -903,7 +906,8 @@ struct NativePhysicalCandidateProvider::State {
 				cost.can_spill = cost.can_spill && state.kind == AggregateStateMemoryKind::FIXED;
 				cost.can_spill_while_scanning = false;
 			} else {
-				describe(*layout, set.empty() ? 1 : cost.groups, false, set.empty());
+				const auto groups = grouping_set_rows.empty() ? cost.groups : grouping_set_rows[set_index].GetDouble();
+				describe(*layout, set.empty() ? 1 : groups, false, set.empty());
 			}
 			if (distinct_info) {
 				DistinctAggregateData data(*distinct_info, set, &aggregate.groups, aggregate.distinct_validity);
@@ -1412,7 +1416,7 @@ struct NativePhysicalCandidateProvider::State {
 	shared_ptr<const NativeAggregateRecipe>
 	PrepareAggregateCost(GroupExpressionId expression, NativePhysicalImplementation implementation,
 	                     const SearchEnvironment &environment, optional_ptr<const CostContext> selected_input,
-	                     NativeCandidateWork &work, CostInput &cost,
+	                     const vector<CardinalityValue> &grouping_set_rows, NativeCandidateWork &work, CostInput &cost,
 	                     vector<shared_ptr<const BaseStatistics>> &group_statistics) {
 		const bool ungrouped = implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE;
 		const bool partitioned = implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE;
@@ -1540,7 +1544,8 @@ struct NativePhysicalCandidateProvider::State {
 			if (has_distinct) {
 				input = get_input_statistics();
 			}
-			PrepareAggregateHashState(aggregate, environment, work, cost, input, distinct_filters, ungrouped);
+			PrepareAggregateHashState(aggregate, environment, work, cost, grouping_set_rows, input, distinct_filters,
+			                          ungrouped);
 		}
 		return make_shared_ptr<const NativeAggregateRecipe>(std::move(aggregate.expressions));
 	}
@@ -2209,6 +2214,7 @@ struct NativePhysicalCandidateProvider::State {
 				                             const shared_ptr<const NativeStatisticsSnapshot> &output) {
 					work.Step();
 					auto view = NativeStatisticsView::Remap(source->CopyStatistics(budget), mapping, bindings, budget);
+					view.grouping_set_rows.clear();
 					auto relation =
 					    RelationStatisticsHelper::ExtractSampleStats(view.relation, bindings, options, physical_rate);
 					if (!relation) {
@@ -2772,7 +2778,8 @@ struct NativePhysicalCandidateProvider::State {
 				    implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE ||
 				    implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE) {
 					aggregate_program = PrepareAggregateCost(recipe.expression, implementation, environment,
-					                                         *owner.children[0], work, result.cost, group_statistics);
+					                                         *owner.children[0], owner.statistics->GetGroupingSetRows(),
+					                                         work, result.cost, group_statistics);
 					if (!aggregate_program) {
 						return nullopt;
 					}
@@ -3413,8 +3420,8 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::LIMITED_DISTINCT:
 		case NativePhysicalImplementation::HASH_AGGREGATE:
 		case NativePhysicalImplementation::UNGROUPED_AGGREGATE: {
-			aggregate_program = PrepareAggregateCost(expression, implementation, environment, nullptr, work,
-			                                         result.cost, group_statistics);
+			aggregate_program = PrepareAggregateCost(expression, implementation, environment, nullptr,
+			                                         view.grouping_set_rows, work, result.cost, group_statistics);
 			if (!aggregate_program) {
 				// Selected function and range metadata can differ from the group representative.
 				result.cost.memory_check_deferred = true;

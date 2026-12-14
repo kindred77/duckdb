@@ -44,6 +44,8 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 [周期键的采样偏差修复](gporca_alignment_a6_distinct_sample_phases.md)让分层采样位置随追加行变化，降低普通哈希聚合上游组数低估，5 项定向及相邻检查通过。局部状态量、归并扫描和重复状态的 combine 计价仍待校准。
 
+[普通哈希聚合按 grouping set 估算容量](gporca_alignment_a6_hash_grouping_sets_memory.md)复用所选计划对各 set 的冻结组数，避免每张表重复使用全算子的总组数。17 项定向及相邻检查通过。源键真实 NULL 与输出补齐 NULL 的估计口径继续待校准。
+
 [统计来源登记前置修复](gporca_alignment_a6_statistics_registration.md)已分离CTE登记与派生缓存，并保证登记失败后持续拒绝；其余统计生命周期根因与第1–6项继续开放。
 
 [统计生命周期切片](gporca_alignment_a6_statistics_lifetime.md)进一步接通组依赖失效、回滚实例身份和固定选择的实际来源证明；47项定向通过。该切片尚未处理来源登记全Memo扫描，后续见下方来源索引切片；完整第1–6项仍开放。

@@ -3176,6 +3176,50 @@ TEST_CASE("CBO grouped aggregate state work follows native grouping sets",
 	CHECK(extra_state_work == 6 + 2 * output_rows);
 }
 
+TEST_CASE("CBO hash table memory uses each grouping set's own cardinality",
+          "[cbo][cbo_plan_selection][cbo_grouped_state_work]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET perfect_ht_threshold=0; "
+	                          "CREATE TABLE cs_sets AS SELECT (i % 131072)::INTEGER AS k, "
+	                          "(i % 65536)::INTEGER AS v FROM range(524288) r(i)"));
+	con.BeginTransaction();
+	auto estimate = [&](const string &sets) {
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT count(*) FROM cs_sets GROUP BY GROUPING SETS (" + sets + ")");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		SearchEngine engine(memo, statistics, budget, provider);
+		auto result = engine.Optimize(root, required);
+		REQUIRE(result.best);
+		auto aggregate = result.best;
+		while (provider.GetRecipe(aggregate->implementation).implementation !=
+		       NativePhysicalImplementation::HASH_AGGREGATE) {
+			REQUIRE(aggregate->children.size() == 1);
+			aggregate = aggregate->children[0];
+		}
+		REQUIRE(aggregate->input.aggregate_memory_bytes);
+		return make_pair(aggregate->input.output.local_rows, *aggregate->input.aggregate_memory_bytes);
+	};
+	const auto k = estimate("(k)");
+	const auto v = estimate("(v)");
+	REQUIRE(k.first > v.first);
+	REQUIRE(k.second > v.second);
+	const auto duplicates = estimate("(k), (k)");
+	CHECK(duplicates.first == 2 * k.first);
+	CHECK(duplicates.second == 2 * k.second);
+	const auto mixed = estimate("(v), (k)");
+	CHECK(mixed.second == v.second + k.second);
+	con.Commit();
+}
+
 TEST_CASE("CBO aggregate FILTER costs separate full input from state updates and DISTINCT replay",
           "[cbo][cbo_plan_selection][cbo_aggregate_filter_work]") {
 	const bool grouped = GENERATE(false, true);

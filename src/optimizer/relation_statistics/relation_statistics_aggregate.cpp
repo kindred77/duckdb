@@ -100,14 +100,16 @@ static CardinalityValue CapGroupingEstimate(const LogicalAggregate &aggregate, c
 	return MinValue(estimate, bound);
 }
 
-static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate &aggregate,
-                                                               const RelationStats &child_stats,
-                                                               RelationStatsExtractor &extractor) {
+static optional<RelationStats>
+ExtractAggregationStatsInternal(LogicalAggregate &aggregate, const RelationStats &child_stats,
+                                RelationStatsExtractor &extractor,
+                                optional_ptr<vector<CardinalityValue>> grouping_set_rows) {
 	RelationColumnStatsLookup child_columns(child_stats);
 	RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, extractor.GetContext(),
 	                              &extractor.GetCTEScope());
 	vector<DistinctCount> cardinality_counts;
 	const auto has_multiple_grouping_sets = aggregate.grouping_sets.size() > 1;
+	vector<CardinalityValue> set_rows;
 	CardinalityValue grouping_sets_cardinality(0);
 	auto add_group = [&](const Expression &group, vector<DistinctCount> &counts) {
 		if (group.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
@@ -145,14 +147,17 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 			}
 		}
 		if (has_multiple_grouping_sets) {
-			if (grouping_set.empty()) {
-				grouping_sets_cardinality += CardinalityValue(1);
-			} else {
+			CardinalityValue rows(1);
+			if (!grouping_set.empty()) {
 				const auto estimate =
 				    aggregate.children.size() == 1 && properties.IsDistinctOn(*aggregate.children[0], set_keys)
 				        ? child_stats.cardinality
 				        : RelationStatisticsHelper::EstimateDistinctCardinality(set_counts, child_stats.cardinality);
-				grouping_sets_cardinality += CapGroupingEstimate(aggregate, grouping_set, estimate);
+				rows = CapGroupingEstimate(aggregate, grouping_set, estimate);
+			}
+			grouping_sets_cardinality += rows;
+			if (grouping_set_rows) {
+				set_rows.push_back(grouping_set.empty() ? rows : MinValue(rows, child_stats.GetCardinality()));
 			}
 		} else {
 			cardinality_counts = std::move(set_counts);
@@ -352,20 +357,24 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 	}
 	result.CapCurrentDomainsToCardinality();
 	result.Verify(bindings);
+	if (grouping_set_rows) {
+		*grouping_set_rows = std::move(set_rows);
+	}
 	return result;
 }
 
-optional<RelationStats> RelationStatisticsHelper::ExtractAggregationStats(LogicalAggregate &aggregate,
-                                                                          const RelationStats &child_stats,
-                                                                          ClientContext &context) {
+optional<RelationStats>
+RelationStatisticsHelper::ExtractAggregationStats(LogicalAggregate &aggregate, const RelationStats &child_stats,
+                                                  ClientContext &context,
+                                                  optional_ptr<vector<CardinalityValue>> grouping_set_rows) {
 	RelationStatsExtractor extractor(context);
-	return ExtractAggregationStatsInternal(aggregate, child_stats, extractor);
+	return ExtractAggregationStatsInternal(aggregate, child_stats, extractor, grouping_set_rows);
 }
 
 optional<RelationStats> RelationStatisticsHelper::ExtractAggregationStats(LogicalAggregate &aggregate,
                                                                           const RelationStats &child_stats,
                                                                           RelationStatsExtractor &extractor) {
-	return ExtractAggregationStatsInternal(aggregate, child_stats, extractor);
+	return ExtractAggregationStatsInternal(aggregate, child_stats, extractor, nullptr);
 }
 
 } // namespace duckdb

@@ -95,8 +95,9 @@ public:
 	static optional<RelationStats>
 	ExtractSetOperationStats(LogicalSetOperation &setop, const vector<reference<const RelationStats>> &child_stats,
 	                         const vector<vector<optional<TableColumnOrigin>>> &child_origins);
-	static optional<RelationStats> ExtractAggregationStats(LogicalAggregate &aggregate,
-	                                                       const RelationStats &child_stats, ClientContext &context);
+	static optional<RelationStats>
+	ExtractAggregationStats(LogicalAggregate &aggregate, const RelationStats &child_stats, ClientContext &context,
+	                        optional_ptr<vector<CardinalityValue>> grouping_set_rows = nullptr);
 	//! Reuse the caller snapshot for aggregate input refinements.
 	static optional<RelationStats> ExtractAggregationStats(LogicalAggregate &aggregate,
 	                                                       const RelationStats &child_stats,

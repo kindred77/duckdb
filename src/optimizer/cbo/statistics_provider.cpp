@@ -183,6 +183,10 @@ NativeStatisticsView NativeStatisticsSnapshot::CopyStatistics(SearchBudget &budg
 	return FreezeSnapshotView(statistics, budget);
 }
 
+const vector<CardinalityValue> &NativeStatisticsSnapshot::GetGroupingSetRows() const {
+	return statistics.grouping_set_rows;
+}
+
 CardinalityValue NativeStatisticsSnapshot::GetCardinalityForCost() const {
 	return statistics.relation.GetCardinalityForCost();
 }
@@ -226,8 +230,14 @@ bool NativeStatisticsSnapshot::operator==(const NativeStatisticsSnapshot &other)
 	    has_variable_width != other.has_variable_width || bindings != other.bindings ||
 	    columns.size() != other.columns.size() || column_metadata != other.column_metadata ||
 	    relation_metadata != other.relation_metadata ||
+	    statistics.grouping_set_rows.size() != other.statistics.grouping_set_rows.size() ||
 	    !SnapshotRelationEqual(statistics.relation, other.statistics.relation)) {
 		return false;
+	}
+	for (idx_t i = 0; i < statistics.grouping_set_rows.size(); i++) {
+		if (!statistics.grouping_set_rows[i].HasSameRepresentation(other.statistics.grouping_set_rows[i])) {
+			return false;
+		}
 	}
 	if (dependencies.size() != other.dependencies.size()) {
 		return false;
@@ -257,6 +267,9 @@ hash_t NativeStatisticsSnapshot::HashValue() const {
 		hash = CombineHash(hash, Hash(dependency.version.revision));
 	}
 	hash = CombineHash(hash, Hash(estimated_rows));
+	for (auto &rows : statistics.grouping_set_rows) {
+		hash = CombineHash(hash, Hash(rows.GetIndex()));
+	}
 	for (auto &metadata : column_metadata) {
 		hash = CombineHash(hash, Hash(metadata.c_str(), metadata.size()));
 	}
@@ -874,6 +887,7 @@ static NativeStatisticsView RebindCTEStatistics(NativeStatisticsView producer, L
 		throw InvalidInputException("Native CTE statistics cannot rebind the producer output");
 	}
 	producer.relation = std::move(*relation);
+	producer.grouping_set_rows.clear();
 	return producer;
 }
 
@@ -1627,7 +1641,8 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		aggregate.group_stats = DeriveAggregateGroupMetadata(context, aggregate, children[0], budget);
 		// Structural refinements need real children. Derive from supplied column domains only.
 		node->children.clear();
-		relation = RelationStatisticsHelper::ExtractAggregationStats(aggregate, child_stats[0], context);
+		relation = RelationStatisticsHelper::ExtractAggregationStats(aggregate, child_stats[0], context,
+		                                                             &result.grouping_set_rows);
 		for (auto &metadata : aggregate.group_stats) {
 			group_metadata.push_back(metadata ? make_shared_ptr<BaseStatistics>(std::move(*metadata)) : nullptr);
 		}
@@ -1676,6 +1691,7 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 	if (partition && shape.type != LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
 		if (shape.type != LogicalOperatorType::LOGICAL_FILTER && shape.type != LogicalOperatorType::LOGICAL_GET) {
 			RelationStatisticsHelper::ApplyCardinality(result.relation, partition_rows.GetIndex());
+			result.grouping_set_rows.clear();
 		}
 		known_rows = partition_rows_known;
 		result.rows = optional_idx();
