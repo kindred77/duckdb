@@ -190,10 +190,9 @@ optional<NativeCandidatePlan> NativeCandidatePlan::CreateRowNumberScan(const Mem
 	NativeCandidatePlan result;
 	auto source = result.AddScanExpression(std::move(scan.snapshot), get);
 	result.AddExpression(std::move(captured.snapshot), {NativeCandidateInput::NewExpression(source)});
-	result.row_number_window = window;
-	result.row_number_get = get;
-	result.row_number_memo = memo;
 	step();
+	result.row_number = make_uniq<RowNumberCertificate>(RowNumberCertificate {
+	    memo, window, memo.GetLogicalExpressionIdentity(window), get, memo.GetLogicalExpressionIdentity(get)});
 	return result;
 }
 
@@ -487,8 +486,9 @@ const vector<ColumnBinding> &NativeCandidatePlan::GetRootOutputBindings() const 
 }
 
 void NativeCandidatePlan::CheckUnsealed() const {
-	if (top_key) {
-		throw InvalidInputException("Cannot modify or expose operator expressions in a sealed TopKey candidate");
+	if (top_key || row_number) {
+		throw InvalidInputException("Cannot modify or expose operator expressions in a sealed %s candidate",
+		                            top_key ? "TopKey" : "row-number");
 	}
 }
 

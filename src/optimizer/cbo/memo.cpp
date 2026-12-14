@@ -666,40 +666,31 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 	ResolveGroup(target);
 	ValidateExpressionOrigin(target, origin);
 	candidate.GetRootOutputBindings();
-	const bool row_number = candidate.row_number_window.IsValid();
+	const auto &row_number = candidate.row_number;
 	if (row_number) {
-		if (candidate.row_number_memo != optional_ptr<const Memo>(*this) ||
-		    candidate.row_number_window.index >= expressions.size() || !candidate.row_number_get.IsValid() ||
-		    candidate.row_number_get.index >= expressions.size() ||
-		    ResolveGroup(GetExpressionGroup(candidate.row_number_window)) != ResolveGroup(target) ||
-		    candidate.expressions.size() != 2 || candidate.expressions[0].scan_source != candidate.row_number_get ||
+		if (&row_number->memo.get() != this ||
+		    !IsCurrentLogicalExpression(row_number->window, row_number->window_identity) ||
+		    !IsCurrentLogicalExpression(row_number->scan, row_number->scan_identity) ||
+		    ResolveGroup(GetExpressionGroup(row_number->window)) != ResolveGroup(target) ||
+		    ResolveGroup(GetChildGroups(row_number->window)[0]) != ResolveGroup(GetExpressionGroup(row_number->scan)) ||
+		    candidate.expressions.size() != 2 || candidate.expressions[0].scan_source != row_number->scan ||
+		    candidate.expressions[0].snapshot->GetOperator().type != LogicalOperatorType::LOGICAL_GET ||
 		    !candidate.expressions[0].children.empty() || candidate.expressions[1].children.size() != 1 ||
 		    candidate.expressions[1].children[0].expression != CandidateExpressionId(0) ||
-		    candidate.GetRootSnapshot().GetOperator().type != LogicalOperatorType::LOGICAL_PROJECTION) {
+		    candidate.RootSnapshot().GetOperator().type != LogicalOperatorType::LOGICAL_PROJECTION) {
 			throw InvalidInputException("Native row-number candidate has a different Memo, source, target or root");
 		}
-		const auto &root = candidate.GetRootSnapshot();
-		auto replay = NativeCandidatePlan::CreateRowNumberScan(
-		    *this, candidate.row_number_window, candidate.row_number_get,
-		    root.GetOperator().Cast<LogicalProjection>().table_index, check_interrupt);
-		if (!replay || !OperatorParametersEqual(root.GetOperator(), replay->GetRootSnapshot().GetOperator()) ||
-		    root.GetOutputBindings() != replay->GetRootSnapshot().GetOutputBindings() ||
-		    root.GetChildOutputBindings() != replay->GetRootSnapshot().GetChildOutputBindings() ||
-		    root.GetChildOutputTypes() != replay->GetRootSnapshot().GetChildOutputTypes()) {
-			throw InvalidInputException("Native row-number candidate differs from the native rewrite");
+		auto expected = GetSlotMapping(GetExpressionGroup(row_number->window), target, check_interrupt);
+		if (!output_mapping.empty() && output_mapping.size() != expected.GetColumnCount()) {
+			throw InvalidInputException("Native row-number candidate has an incompatible output mapping");
 		}
-		const auto &actual = *candidate.expressions[0].snapshot;
-		const auto &expected = *replay->expressions[0].snapshot;
-		if (actual.GetOperator().type != LogicalOperatorType::LOGICAL_GET ||
-		    actual.GetOutputBindings() != expected.GetOutputBindings() ||
-		    actual.GetOperator().types != expected.GetOperator().types) {
-			throw InvalidInputException("Native row-number scan differs from the native output layout");
-		}
-		const auto &scan = actual.GetOperator().Cast<LogicalGet>();
-		const auto &native = expected.GetOperator().Cast<LogicalGet>();
-		if (scan.GetColumnIds() != native.GetColumnIds() || scan.projection_ids != native.projection_ids ||
-		    scan.table_filters.HasFilters() || scan.GetTable() != native.GetTable()) {
-			throw InvalidInputException("Native row-number scan differs from the native invocation");
+		for (idx_t i = 0; i < expected.GetColumnCount(); i++) {
+			if (check_interrupt) {
+				check_interrupt();
+			}
+			if (expected.GetTarget(i) != (output_mapping.empty() ? i : output_mapping[i])) {
+				throw InvalidInputException("Native row-number candidate has an incompatible output mapping");
+			}
 		}
 	}
 

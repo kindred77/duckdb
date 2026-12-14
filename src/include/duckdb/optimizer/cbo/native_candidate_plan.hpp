@@ -88,11 +88,16 @@ private:
 		CandidateExpressionId pruner;
 		vector<idx_t> mapping;
 	};
+	struct RowNumberCertificate {
+		reference<const Memo> memo;
+		GroupExpressionId window;
+		idx_t window_identity;
+		GroupExpressionId scan;
+		idx_t scan_identity;
+	};
 	vector<CandidateExpression> expressions;
 	unique_ptr<TopKeyCertificate> top_key;
-	GroupExpressionId row_number_window;
-	GroupExpressionId row_number_get;
-	optional_ptr<const Memo> row_number_memo;
+	unique_ptr<RowNumberCertificate> row_number;
 	GroupExpressionId partitioned_cover_source;
 	CandidateExpressionId partitioned_cover_root;
 	optional_ptr<const Memo> partitioned_cover_memo;

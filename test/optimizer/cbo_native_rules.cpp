@@ -323,7 +323,7 @@ TEST_CASE("CBO native row-number scan proof preserves values and rejects ordinar
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query(
-	    "CREATE TABLE rn_proof(i INTEGER,s VARCHAR); INSERT INTO rn_proof VALUES (5,'x'),(NULL,'y'),(8,NULL)"));
+	    "CREATE TABLE rn_proof(i BIGINT,s VARCHAR); INSERT INTO rn_proof VALUES (5,'x'),(NULL,'y'),(8,NULL)"));
 	con.BeginTransaction();
 	Parser parser(*con.context);
 	parser.ParseQuery("SELECT s,i,row_number() OVER () FROM rn_proof");
@@ -347,8 +347,19 @@ TEST_CASE("CBO native row-number scan proof preserves values and rejects ordinar
 		    NativeCandidatePlan::CreateRowNumberScan(memo, window, get, planner.binder->GenerateTableIndex());
 		REQUIRE(candidate);
 		REQUIRE(candidate->GetExpressionCount() == 2);
-		auto result = memo.InsertEquivalentPlan(root, std::move(*candidate));
+		idx_t checks = 0;
+		idx_t before_insert = 0;
+		auto result = memo.InsertEquivalentPlan(
+		    root, std::move(*candidate), {},
+		    [&]() {
+			    if (!before_insert) {
+				    before_insert = checks;
+			    }
+			    return true;
+		    },
+		    [&]() { checks++; });
 		REQUIRE(result);
+		CHECK(before_insert <= 6);
 		SearchBudget budget(*con.context, 0);
 		auto selected = memo.ExtractLogicalPlan(result->expression, *planner.binder, budget);
 		REQUIRE(selected->type == LogicalOperatorType::LOGICAL_PROJECTION);
@@ -357,10 +368,25 @@ TEST_CASE("CBO native row-number scan proof preserves values and rejects ordinar
 		auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(selected)));
 		REQUIRE_NO_FAIL(*actual);
 		const auto &source_types = memo.GetOperatorSnapshot(window).GetOperator().types;
-		const idx_t integers = source_types[0] == LogicalType::INTEGER ? 0 : 1;
+		const idx_t integers = source_types[0] == LogicalType::BIGINT ? 0 : 1;
 		REQUIRE(CHECK_COLUMN(actual, integers, {5, Value(), 8}));
 		REQUIRE(CHECK_COLUMN(actual, 1 - integers, {"x", "y", Value()}));
 		REQUIRE(CHECK_COLUMN(actual, 2, {1, 2, 3}));
+	}
+	SECTION("an output mapping cannot exchange two BIGINT columns") {
+		auto candidate =
+		    NativeCandidatePlan::CreateRowNumberScan(memo, window, get, planner.binder->GenerateTableIndex());
+		REQUIRE(candidate);
+		const auto &types = memo.GetOperatorSnapshot(window).GetOperator().types;
+		REQUIRE(types.size() == 3);
+		const idx_t integer = types[0] == LogicalType::BIGINT ? 0 : 1;
+		REQUIRE(types[integer] == types[2]);
+		vector<idx_t> mapping {0, 1, 2};
+		std::swap(mapping[integer], mapping[2]);
+		CHECK_THROWS_WITH(memo.InsertEquivalentPlan(root, std::move(*candidate), std::move(mapping)),
+		                  Catch::Contains("output mapping"));
+		CHECK(memo.GetVersion() == version);
+		CHECK(memo.GetExpressionCount() == expression_count);
 	}
 	SECTION("partial insertion rolls back source occurrence and layout changes") {
 		auto candidate =
@@ -383,16 +409,61 @@ TEST_CASE("CBO native row-number scan proof preserves values and rejects ordinar
 		                    Catch::Contains("different Memo"));
 		REQUIRE(other.GetVersion() == other_version);
 	}
-	SECTION("a changed root expression invalidates the native proof") {
+	SECTION("the proof cannot be reused after a provisional window is rolled back") {
+		auto scan_group = memo.GetChildGroups(window)[0];
+		auto make_window = [&](TableIndex index) {
+			auto node = memo.GetOperatorSnapshot(window).CopyOperatorWithoutChildren();
+			node->Cast<LogicalWindow>().window_index = index;
+			node->children.push_back(memo.CopyRepresentativePlan(scan_group));
+			node->ResolveOperatorTypes();
+			return node;
+		};
+		auto temporary_index = planner.binder->GenerateTableIndex();
+		auto temporary_group = GroupId(memo.GetGroupCount());
+		auto temporary_expression = GroupExpressionId(memo.GetExpressionCount());
+		NativeCandidatePlan provisional;
+		auto node =
+		    provisional.AddExpression(NativeOperatorSnapshot::CaptureOperator(make_window(temporary_index)).snapshot,
+		                              {NativeCandidateInput::ExistingGroup(scan_group)});
+		auto filter = make_uniq<LogicalFilter>();
+		filter->children.push_back(make_window(temporary_index));
+		filter->ResolveOperatorTypes();
+		provisional.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(filter)).snapshot,
+		                          {NativeCandidateInput::NewExpression(node)});
+		optional<NativeCandidatePlan> stale;
+		idx_t inserts = 0;
+		REQUIRE_FALSE(memo.InsertEquivalentPlan(root, std::move(provisional), {}, [&]() {
+			if (++inserts == 1) {
+				return true;
+			}
+			REQUIRE(memo.GetRepresentativeExpressionId(temporary_group) == temporary_expression);
+			stale = NativeCandidatePlan::CreateRowNumberScan(memo, temporary_expression, get,
+			                                                 planner.binder->GenerateTableIndex());
+			REQUIRE(stale);
+			return false;
+		}));
+		REQUIRE(inserts == 2);
+		REQUIRE(memo.GetVersion() == version);
+		auto replacement = memo.InsertGroupExpression(
+		    NativeOperatorSnapshot::CaptureOperator(make_window(planner.binder->GenerateTableIndex())).snapshot,
+		    {scan_group});
+		REQUIRE(replacement.group == temporary_group);
+		REQUIRE(replacement.expression == temporary_expression);
+		auto replacement_version = memo.GetVersion();
+		REQUIRE_THROWS_WITH(memo.InsertEquivalentPlan(replacement.group, std::move(*stale)),
+		                    Catch::Contains("different Memo, source, target or root"));
+		CHECK(memo.GetVersion() == replacement_version);
+		CHECK(memo.GetLogicalGroupExpressions(replacement.group) == vector<GroupExpressionId> {replacement.expression});
+	}
+	SECTION("a sealed candidate does not expose a mutable root expression") {
 		auto candidate =
 		    NativeCandidatePlan::CreateRowNumberScan(memo, window, get, planner.binder->GenerateTableIndex());
 		REQUIRE(candidate);
-		candidate->GetRootSnapshot().GetOperator().expressions.back()->SetReturnType(LogicalType::VARCHAR);
-		REQUIRE_THROWS_WITH(memo.InsertEquivalentPlan(root, std::move(*candidate)), Catch::Contains("native rewrite"));
+		REQUIRE_THROWS_WITH(candidate->GetRootSnapshot(), Catch::Contains("sealed row-number"));
 		REQUIRE(memo.GetVersion() == version);
 		REQUIRE(memo.GetExpressionCount() == expression_count);
 	}
-	SECTION("interrupting proof replay leaves the Memo unchanged") {
+	SECTION("interrupting proof validation leaves the Memo unchanged") {
 		auto candidate =
 		    NativeCandidatePlan::CreateRowNumberScan(memo, window, get, planner.binder->GenerateTableIndex());
 		REQUIRE(candidate);
@@ -524,6 +595,8 @@ TEST_CASE("CBO row-number scan proofs preserve projected and aliased output coor
 	auto window = memo.GetRepresentativeExpressionId(root);
 	auto scan_group = memo.GetChildGroups(window)[0];
 	auto get = memo.GetRepresentativeExpressionId(scan_group);
+	auto candidate = NativeCandidatePlan::CreateRowNumberScan(memo, window, get, planner.binder->GenerateTableIndex());
+	REQUIRE(candidate);
 	vector<idx_t> mapping;
 	if (alias) {
 		auto sibling = memo.GetOperatorSnapshot(window).CopyOperatorWithoutChildren();
@@ -544,10 +617,8 @@ TEST_CASE("CBO row-number scan proofs preserve projected and aliased output coor
 		auto permuted = memo.InsertGroupExpression(std::move(captured.snapshot), {other.group});
 		memo.MergeGroups(permuted.group, root, {1, 0, 2});
 		root = permuted.group;
-		mapping = memo.GetGroupSlotMapping(root, memo.GetExpressionGroup(window));
+		mapping = memo.GetGroupSlotMapping(memo.GetExpressionGroup(window), root);
 	}
-	auto candidate = NativeCandidatePlan::CreateRowNumberScan(memo, window, get, planner.binder->GenerateTableIndex());
-	REQUIRE(candidate);
 	auto inserted = memo.InsertEquivalentPlan(root, std::move(*candidate), std::move(mapping));
 	REQUIRE(inserted);
 	SearchBudget budget(*con.context, 0);

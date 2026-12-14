@@ -233,6 +233,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 ### 2. 最高优先：减轻原生适配层，统一 Memo 表达式/性质读取
 
+- [x] [ROW_NUMBER 扫描候选只构造一次](gporca_alignment_a6_row_number_single_capture.md)：封存原生候选，核对窗口与扫描实例和目标槽映射；拒绝错误同类型置换，保留合法别名。146 项定向及相邻检查通过。
+
 - [x] [TopKey 候选只执行一次原生改写](gporca_alignment_a6_top_key_single_capture.md)：工厂封存唯一候选，Memo 核验来源、输入、输出映射和剪枝器。聚合参数绑定数据复制 4→2，141 项定向及相邻检查通过。
 
 - [x] [范围分区只读输入](gporca_alignment_a6_partition_read_handle.md)：共享原生范围算法与Memo表达式句柄读取，去掉元数据准备的绑定树复制；真实复制RED1→0，普通/换序别名与回调控制通过。69项定向、原生快速4项/慢1项通过，冻结785项完整CBO为783通过/原Q16及历史SYSTEM SAMPLE两项失败、0跳过。Q16九项图/成本对照及工作数保持，原门、其余适配与完整第1–6项继续开放。
