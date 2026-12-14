@@ -363,17 +363,17 @@ TEST_CASE("CBO unified aggregate winners execute and reuse without the search se
 	}
 }
 
-TEST_CASE("CBO direct inspection preserves native statement wrappers and early results",
+TEST_CASE("CBO statement entry preserves native wrappers and early results",
           "[cbo][cbo_optimizer][cbo_direct_statement]") {
-	const auto mode =
-	    GENERATE(std::make_tuple("EXPLAIN SELECT 17 AS answer", false, LogicalOperatorType::LOGICAL_EXPLAIN),
-	             std::make_tuple("EXPLAIN SELECT 17 AS answer", true, LogicalOperatorType::LOGICAL_CHUNK_GET),
-	             std::make_tuple("EXPLAIN (FORMAT cbo_single_plan) SELECT 17 AS answer", true,
-	                             LogicalOperatorType::LOGICAL_EXPLAIN),
-	             std::make_tuple("EXPLAIN (SQL) SELECT 17 AS answer", false, LogicalOperatorType::LOGICAL_CHUNK_GET),
-	             std::make_tuple("EXPLAIN ANALYZE SELECT 17 AS answer", false, LogicalOperatorType::LOGICAL_EXPLAIN),
-	             std::make_tuple("PREPARE r2_inspection_plan AS SELECT 17 AS answer", false,
-	                             LogicalOperatorType::LOGICAL_PREPARE));
+	const auto mode = GENERATE(
+	    std::make_tuple("EXPLAIN SELECT 17 AS answer", false, LogicalOperatorType::LOGICAL_EXPLAIN, "physical_plan"),
+	    std::make_tuple("EXPLAIN SELECT 17 AS answer", true, LogicalOperatorType::LOGICAL_CHUNK_GET, "logical_opt"),
+	    std::make_tuple("EXPLAIN (FORMAT cbo_single_plan) SELECT 17 AS answer", true,
+	                    LogicalOperatorType::LOGICAL_EXPLAIN, "physical_plan"),
+	    std::make_tuple("EXPLAIN (SQL) SELECT 17 AS answer", false, LogicalOperatorType::LOGICAL_CHUNK_GET, "sql"),
+	    std::make_tuple("EXPLAIN ANALYZE SELECT 17 AS answer", false, LogicalOperatorType::LOGICAL_EXPLAIN, ""),
+	    std::make_tuple("PREPARE r2_inspection_plan AS SELECT 17 AS answer", false,
+	                    LogicalOperatorType::LOGICAL_PREPARE, ""));
 	CAPTURE(std::get<0>(mode), std::get<1>(mode));
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -396,95 +396,67 @@ TEST_CASE("CBO direct inspection preserves native statement wrappers and early r
 	con.BeginTransaction();
 	CostBasedOptimizerOptions options;
 	options.optional_work_limit = 0;
-	shared_ptr<Binder> old_binder;
-	auto old_input = BindOptimizerQuery(con, std::get<0>(mode), old_binder);
-	CostBasedOptimizer legacy(*old_binder, *con.context, options);
-	auto expected = legacy.OptimizeLogicalForInspection(std::move(old_input));
-	shared_ptr<Binder> new_binder;
-	auto new_input = BindOptimizerQuery(con, std::get<0>(mode), new_binder);
-	CostBasedOptimizer direct(*new_binder, *con.context, options);
-	auto selection = direct.OptimizePhysicalSelectionForTesting(std::move(new_input));
-	REQUIRE(selection.root);
-	const auto type = std::get<2>(mode);
-	if (type == LogicalOperatorType::LOGICAL_CHUNK_GET) {
-		CHECK(selection.root->implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN);
-		CHECK(selection.root->children.empty());
+	const auto sql = std::get<0>(mode);
+	const auto logical_type = std::get<2>(mode);
+	const string expected_key = std::get<3>(mode);
+	shared_ptr<Binder> inspect_binder;
+	auto inspect_input = BindOptimizerQuery(con, sql, inspect_binder);
+	CostBasedOptimizer inspect(*inspect_binder, *con.context, options);
+	auto logical = inspect.OptimizeLogicalForInspection(std::move(inspect_input));
+	REQUIRE(logical->type == logical_type);
+	CHECK(inspect.GetInfo().optional_work == 0);
+	CHECK_FALSE(inspect.GetInfo().physical_built);
+	if (logical_type == LogicalOperatorType::LOGICAL_CHUNK_GET) {
+		REQUIRE(logical->children.empty());
+		const auto &data = *logical->Cast<LogicalColumnDataGet>().collection;
+		REQUIRE(data.Count() == 1);
+		auto rows = data.GetRows();
+		CHECK(rows.GetValue(0, 0) == Value(expected_key));
+		CHECK_FALSE(rows.GetValue(1, 0).ToString().empty());
 	} else {
-		CHECK(selection.root->implementation == (type == LogicalOperatorType::LOGICAL_PREPARE
-		                                             ? NativePhysicalImplementation::PREPARE
-		                                             : NativePhysicalImplementation::EXPLAIN));
-		REQUIRE(selection.root->children.size() == 1);
-	}
-	auto actual =
-	    NativePlanSelection::ConsumeLogicalTree(std::move(selection.root), [&]() { con.context->InterruptCheck(); });
-	REQUIRE(actual->type == std::get<2>(mode));
-	REQUIRE(actual->type == expected->type);
-	CHECK(actual->types == expected->types);
-	CHECK(direct.GetInfo().implementations == legacy.GetInfo().implementations);
-	CHECK(direct.GetInfo().selected_cost == legacy.GetInfo().selected_cost);
-	CHECK(direct.GetInfo().optional_work == 0);
-	CHECK_FALSE(direct.GetInfo().physical_built);
-	if (actual->type == LogicalOperatorType::LOGICAL_CHUNK_GET) {
-		REQUIRE(actual->children.empty());
-		const auto &actual_data = *actual->Cast<LogicalColumnDataGet>().collection;
-		const auto &expected_data = *expected->Cast<LogicalColumnDataGet>().collection;
-		REQUIRE(actual_data.Count() == 1);
-		REQUIRE(expected_data.Count() == actual_data.Count());
-		auto actual_rows = actual_data.GetRows();
-		auto expected_rows = expected_data.GetRows();
-		for (idx_t column = 0; column < actual->types.size(); column++) {
-			CHECK(actual_rows.GetValue(column, 0).ToString() == expected_rows.GetValue(column, 0).ToString());
-		}
-	} else {
-		REQUIRE(actual->children.size() == 1);
-		CHECK(actual->children[0]->types == expected->children[0]->types);
-		if (actual->type == LogicalOperatorType::LOGICAL_EXPLAIN) {
-			CHECK(actual->Cast<LogicalExplain>().logical_plan_opt == expected->Cast<LogicalExplain>().logical_plan_opt);
+		REQUIRE(logical->children.size() == 1);
+		CHECK(logical->children[0]->types == vector<LogicalType> {LogicalType::INTEGER});
+		if (logical_type == LogicalOperatorType::LOGICAL_EXPLAIN && !std::get<1>(mode)) {
+			CHECK_FALSE(logical->Cast<LogicalExplain>().logical_plan_opt.empty());
 		}
 	}
 
-	shared_ptr<Binder> legacy_physical_binder;
-	auto legacy_physical_input = BindOptimizerQuery(con, std::get<0>(mode), legacy_physical_binder);
-	CostBasedOptimizer legacy_builder(*legacy_physical_binder, *con.context, options);
-	auto expected_physical = legacy_builder.Optimize(std::move(legacy_physical_input));
-	shared_ptr<Binder> direct_physical_binder;
-	auto direct_physical_input = BindOptimizerQuery(con, std::get<0>(mode), direct_physical_binder);
-	CostBasedOptimizer direct_builder(*direct_physical_binder, *con.context, options);
-	auto direct_physical = direct_builder.OptimizePhysicalSelectionForTesting(std::move(direct_physical_input));
-	auto actual_physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(direct_physical.root));
-	auto &expected_root = expected_physical->Root();
-	auto &actual_root = actual_physical->Root();
-	REQUIRE(actual_root.type == expected_root.type);
-	CHECK(actual_root.types == expected_root.types);
-	if (actual_root.type == PhysicalOperatorType::PREPARE) {
-		auto &cached = actual_root.Cast<PhysicalPrepare>().prepared;
-		auto &expected_cached = expected_root.Cast<PhysicalPrepare>().prepared;
+	shared_ptr<Binder> build_binder;
+	auto build_input = BindOptimizerQuery(con, sql, build_binder);
+	CostBasedOptimizer builder(*build_binder, *con.context, options);
+	auto physical = builder.Optimize(std::move(build_input));
+	CHECK(builder.GetInfo().physical_built);
+	CHECK(builder.GetInfo().implementations == inspect.GetInfo().implementations);
+	CHECK(builder.GetInfo().selected_cost == inspect.GetInfo().selected_cost);
+	auto &root = physical->Root();
+	CHECK(root.types == logical->types);
+	if (logical_type == LogicalOperatorType::LOGICAL_PREPARE) {
+		REQUIRE(root.type == PhysicalOperatorType::PREPARE);
+		auto &cached = root.Cast<PhysicalPrepare>().prepared;
 		REQUIRE(cached->physical_plan);
-		REQUIRE(expected_cached->physical_plan);
-		CHECK(cached->types == expected_cached->types);
-		CHECK(cached->physical_plan->Root().type == expected_cached->physical_plan->Root().type);
-	} else if (actual_root.type == PhysicalOperatorType::EXPLAIN_ANALYZE) {
-		REQUIRE(actual_root.children.size() == 1);
-		REQUIRE(expected_root.children.size() == 1);
-		CHECK(actual_root.children[0].get().type == expected_root.children[0].get().type);
+		CHECK(cached->types == vector<LogicalType> {LogicalType::INTEGER});
+		CHECK(cached->physical_plan->Root().type == PhysicalOperatorType::PROJECTION);
+	} else if (expected_key.empty()) {
+		REQUIRE(root.type == PhysicalOperatorType::EXPLAIN_ANALYZE);
+		REQUIRE(root.children.size() == 1);
+		CHECK(root.children[0].get().type == PhysicalOperatorType::PROJECTION);
 	} else {
-		REQUIRE(actual_root.type == PhysicalOperatorType::COLUMN_DATA_SCAN);
-		auto &actual_result = *actual_root.Cast<PhysicalColumnDataScan>().collection;
-		auto &expected_result = *expected_root.Cast<PhysicalColumnDataScan>().collection;
-		REQUIRE(actual_result.Count() > 0);
-		REQUIRE(actual_result.Count() == expected_result.Count());
-		auto actual_rows = actual_result.GetRows();
-		auto expected_rows = expected_result.GetRows();
-		for (idx_t row = 0; row < actual_result.Count(); row++) {
-			CHECK(actual_rows.GetValue(0, row) == expected_rows.GetValue(0, row));
-			CHECK(actual_rows.GetValue(1, row) == expected_rows.GetValue(1, row));
+		REQUIRE(root.type == PhysicalOperatorType::COLUMN_DATA_SCAN);
+		auto &data = *root.Cast<PhysicalColumnDataScan>().collection;
+		REQUIRE(data.Count() == 1);
+		auto rows = data.GetRows();
+		CHECK(rows.GetValue(0, 0) == Value(expected_key));
+		if (logical_type == LogicalOperatorType::LOGICAL_CHUNK_GET) {
+			const auto &logical_data = *logical->Cast<LogicalColumnDataGet>().collection;
+			CHECK(rows.GetValue(1, 0) == logical_data.GetRows().GetValue(1, 0));
+		} else if (!std::get<1>(mode)) {
+			CHECK_FALSE(rows.GetValue(1, 0).ToString().empty());
 		}
 	}
 	con.Rollback();
 }
 
 TEST_CASE("CBO unified logical inspection does not instantiate final native operators", "[cbo][cbo_optimizer]") {
-	const auto direct = GENERATE(false, true);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE co_dependency(k INTEGER)"));
@@ -497,8 +469,7 @@ TEST_CASE("CBO unified logical inspection does not instantiate final native oper
 	CostBasedOptimizerOptions options;
 	options.optional_work_limit = 0;
 	CostBasedOptimizer optimizer(*binder, *con.context, options);
-	auto inspection = direct ? optimizer.OptimizeDirectLogicalForInspection(std::move(logical))
-	                         : optimizer.OptimizeLogicalForInspection(std::move(logical));
+	auto inspection = optimizer.OptimizeLogicalForInspection(std::move(logical));
 	REQUIRE(inspection);
 	REQUIRE(inspection->types == vector<LogicalType> {LogicalType::INTEGER});
 	REQUIRE(optimizer.GetInfo().search_finished);
@@ -3795,11 +3766,10 @@ TEST_CASE("Complete native product search competes with its costed conditional C
 			}
 		}
 		REQUIRE(minimum);
-		auto fixed = NativePlanSelection::Extract(memo, root, *minimum, provider, budget, *binder);
+		auto fixed = NativePlanSelection::ExtractPhysicalTree(memo, root, *minimum, provider, budget, *binder);
 		auto &reference_owner =
 		    *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared[0]->GetName()));
-		reference_owner.physical_plan =
-		    NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+		reference_owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
 		reference_owner.properties.always_require_rebind = false;
 		shared_ptr<Binder> product_binder;
 		auto product_plan = BindOptimizerQuery(con, sql, product_binder);

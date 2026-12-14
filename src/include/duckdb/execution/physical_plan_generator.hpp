@@ -85,7 +85,6 @@ class PhysicalPlanGenerator {
 
 public:
 	explicit PhysicalPlanGenerator(ClientContext &context);
-	PhysicalPlanGenerator(ClientContext &context, const NativePhysicalPlanBuilder &builder);
 	~PhysicalPlanGenerator();
 
 	LogicalDependencyList dependencies;
@@ -230,7 +229,6 @@ private:
 	class LogicalPlanProperties;
 
 	ClientContext &context;
-	optional_ptr<const NativePhysicalPlanBuilder> selected_builder;
 	unique_ptr<PhysicalPlan> physical_plan;
 	reference_set_t<const PhysicalOperator> non_repeatable_operators;
 	//! Properties of the logical input before conversion consumes its expressions.

@@ -88,46 +88,14 @@ enum class NativePhysicalImplementation : uint8_t {
 	LIMITED_DISTINCT,
 };
 
-struct NativePhysicalPlanRecipe {
-	vector<idx_t> path;
-	NativePhysicalImplementation implementation;
-	bool single_source = false;
-	shared_ptr<const NativeWindowRecipe> window_program;
-	shared_ptr<const NativeSampleRecipe> sample_program;
-	shared_ptr<const NativeTopNRecipe> top_n_program;
-	shared_ptr<const NativeTopKeyRecipe> top_key_program;
-	shared_ptr<const NativeCTEParameters> cte_parameters;
-	shared_ptr<const TableScanPlan> scan_program;
-	shared_ptr<const NativeTableInOutInputPlan> table_in_out_program;
-	shared_ptr<const NativeLimitedDistinctPlan> limited_distinct_program;
-};
-
 //! Constructs an already selected graph using the native planner's arena and lifecycle.
 class NativePhysicalPlanBuilder {
-	friend class PhysicalPlanGenerator;
-
 public:
 	static bool IsSupported(const LogicalOperator &op, NativePhysicalImplementation implementation, idx_t child_count);
-	static unique_ptr<PhysicalPlan> Plan(ClientContext &context, unique_ptr<LogicalOperator> logical,
-	                                     const vector<NativePhysicalPlanRecipe> &recipes,
-	                                     optional_ptr<LogicalDependencyList> dependencies = nullptr);
 	static unique_ptr<PhysicalPlan> Plan(ClientContext &context, unique_ptr<NativeSelectedPhysicalNode> selected,
 	                                     optional_ptr<LogicalDependencyList> dependencies = nullptr);
 
 private:
-	reference_map_t<LogicalOperator, NativePhysicalImplementation> implementations;
-	reference_set_t<LogicalOperator> single_sources;
-	reference_map_t<LogicalOperator, shared_ptr<const NativeWindowRecipe>> window_programs;
-	reference_map_t<LogicalOperator, shared_ptr<const NativeSampleRecipe>> sample_programs;
-	reference_map_t<LogicalOperator, shared_ptr<const NativeTopNRecipe>> top_n_programs;
-	reference_map_t<LogicalOperator, shared_ptr<const NativeTopKeyRecipe>> top_key_programs;
-	reference_map_t<LogicalOperator, shared_ptr<const NativeCTEParameters>> cte_parameters;
-	reference_map_t<LogicalOperator, shared_ptr<const TableScanPlan>> scan_programs;
-	reference_map_t<LogicalOperator, shared_ptr<const NativeTableInOutInputPlan>> table_in_out_programs;
-	reference_map_t<LogicalOperator, shared_ptr<const NativeLimitedDistinctPlan>> limited_distinct_programs;
-
-private:
-	void Validate(ClientContext &context, LogicalOperator &logical, const vector<NativePhysicalPlanRecipe> &recipes);
 	static PhysicalOperator &CreateSelectedPlan(PhysicalPlanGenerator &generator, NativeSelectedPhysicalNode &node);
 	static PhysicalOperator &CreateSelectedPlanInternal(PhysicalPlanGenerator &generator,
 	                                                    NativeSelectedPhysicalNode &node);
@@ -140,7 +108,5 @@ private:
 	                                                NativePhysicalImplementation implementation,
 	                                                PhysicalOperator &child,
 	                                                optional_ptr<const NativeLimitedDistinctPlan> limited = nullptr);
-	PhysicalOperator &CreatePlan(PhysicalPlanGenerator &generator, LogicalOperator &op) const;
-	PhysicalOperator &CreatePlanInternal(PhysicalPlanGenerator &generator, LogicalOperator &op) const;
 };
 } // namespace duckdb

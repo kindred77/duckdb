@@ -1699,7 +1699,6 @@ TEST_CASE("CBO incomplete cost statistics cannot pass execution or extraction ad
 		broken.statistics = nullptr;
 		REQUIRE_FALSE(broken.IsExecutable());
 	}
-	REQUIRE_THROWS(NativePlanSelection::Extract(memo, root, broken, provider, budget, *planner.binder));
 	REQUIRE_THROWS_WITH(NativePlanSelection::ExtractPhysicalTree(memo, root, broken, provider, budget),
 	                    Catch::Contains("Infeasible native selection"));
 	auto foreign = *result.best;

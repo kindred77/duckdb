@@ -29,7 +29,6 @@
 #include "duckdb/rocksdb/rocks_statement.hpp"
 #include "duckdb/rocksdb/planning_facts.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
-#include "duckdb/execution/native_physical_plan_builder.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/function/table_scan_work.hpp"
 #include "duckdb/optimizer/cbo/cost_model.hpp"
@@ -3009,9 +3008,7 @@ TEST_CASE("Original staged binding validates mode evaluator and native typed ear
 
 TEST_CASE("Native planner exposes original staged scan candidates with immutable execution plans",
           "[rocks_scan_staged_plan]") {
-	const auto direct = GENERATE(false, true);
-	CAPTURE(direct);
-	const auto path = TestCreatePath(direct ? "rocks-staged-plan-direct" : "rocks-staged-plan-legacy");
+	const auto path = TestCreatePath("rocks-staged-plan");
 	RocksSqlPolicyEnvironment policy;
 	policy.Set("0");
 	DBConfig config;
@@ -3124,11 +3121,8 @@ TEST_CASE("Native planner exposes original staged scan candidates with immutable
 		CostBasedOptimizerOptions options;
 		options.optional_work_limit = 100000;
 		CostBasedOptimizer optimizer(*planner.binder, *connection.context, options);
-		auto physical = direct ? NativePhysicalPlanBuilder::Plan(
-		                             *connection.context,
-		                             optimizer.OptimizePhysicalSelectionForTesting(std::move(planner.plan)).root)
-		                       : optimizer.Optimize(std::move(planner.plan));
-		REQUIRE(optimizer.GetInfo().physical_built == !direct);
+		auto physical = optimizer.Optimize(std::move(planner.plan));
+		REQUIRE(optimizer.GetInfo().physical_built);
 		const auto &implementations = optimizer.GetInfo().implementations;
 		REQUIRE((std::find(implementations.begin(), implementations.end(),
 		                   NativePhysicalImplementation::STAGED_TABLE_SCAN) != implementations.end()) == discounted);
@@ -3285,17 +3279,13 @@ TEST_CASE("Zero-output Filter preserves its explicit layout through capture and 
 
 TEST_CASE("Native staged Filter preserves the original complete per-column conjunction contract",
           "[rocks_scan_staged_filter]") {
-	const auto direct = GENERATE(false, true);
-	CAPTURE(direct);
 	bool pruning = false;
 	SECTION("storage pruning disabled") {
 	}
 	SECTION("storage pruning captured") {
 		pruning = true;
 	}
-	const auto path =
-	    TestCreatePath(string(direct ? "rocks-staged-filter-direct-" : "rocks-staged-filter-legacy-") +
-	                   std::to_string(pruning));
+	const auto path = TestCreatePath("rocks-staged-filter-" + std::to_string(pruning));
 	RocksSqlPolicyEnvironment policy;
 	policy.Set(pruning ? "1" : "0");
 	DBConfig config;
@@ -3521,10 +3511,7 @@ TEST_CASE("Native staged Filter preserves the original complete per-column conju
 			CostBasedOptimizerOptions options;
 			options.optional_work_limit = 100000;
 			CostBasedOptimizer optimizer(*planner.binder, *connection.context, options);
-			auto physical = direct ? NativePhysicalPlanBuilder::Plan(
-			                             *connection.context,
-			                             optimizer.OptimizePhysicalSelectionForTesting(std::move(planner.plan)).root)
-			                       : optimizer.Optimize(std::move(planner.plan));
+			auto physical = optimizer.Optimize(std::move(planner.plan));
 			const auto &implementations = optimizer.GetInfo().implementations;
 			const bool pruned_empty = sql == "SELECT count(*) FROM rocks.main.t WHERE value>100" ||
 			                          sql == "SELECT 77 FROM rocks.main.t WHERE value>100";

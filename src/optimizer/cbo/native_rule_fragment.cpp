@@ -169,7 +169,6 @@ void NativeRuleFragment::ConsumeWork() {
 optional<NativeRuleFragment> NativeRuleFragment::CopyBinding(const Memo &memo, const MemoBinding &binding,
                                                              SearchBudget &budget, Binder &binder, idx_t maximum_nodes,
                                                              idx_t maximum_depth, bool rewrite_scans,
-                                                             ExtractNodeCallback on_copy,
                                                              bool preserve_partition_estimates,
                                                              const CopyNodeObserver &observe_copy) {
 	NativeRuleFragment result(memo, budget, binder, maximum_nodes, maximum_depth);
@@ -178,7 +177,6 @@ optional<NativeRuleFragment> NativeRuleFragment::CopyBinding(const Memo &memo, c
 	if (binding.expression.IsValid()) {
 		result.root_partition_estimate = memo.GetPartitionEstimate(binding.expression);
 	}
-	result.on_extract = std::move(on_copy);
 	try {
 		idx_t nodes = 0;
 		auto copied = result.CopyNode(binding, 0, nodes, observe_copy);
@@ -236,13 +234,9 @@ NativeRuleFragment::ExtractLogicalPlan(const Memo &memo, GroupId root,
 }
 
 unique_ptr<LogicalOperator> NativeRuleFragment::ExtractLogicalPlan(const Memo &memo, const MemoBinding &binding,
-                                                                   SearchBudget &budget, Binder &binder,
-                                                                   ExtractNodeCallback on_extract,
-                                                                   ExtractLayoutCallback on_layout) {
+                                                                   SearchBudget &budget, Binder &binder) {
 	NativeRuleFragment extractor(memo, budget, binder, MinValue<idx_t>(100000, memo.GetMaximumNodes()),
 	                             MinValue<idx_t>(1000, memo.GetMaximumDepth()), true);
-	extractor.on_extract = std::move(on_extract);
-	extractor.on_layout = std::move(on_layout);
 	idx_t nodes = 0;
 	auto result = extractor.CopyNode(binding, 0, nodes);
 	bool identity = true;
@@ -573,10 +567,6 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 			projection->has_estimated_cardinality = child.plan->has_estimated_cardinality;
 			projection->children.push_back(std::move(child.plan));
 			projection->ResolveOperatorTypes();
-			if (on_layout) {
-				on_layout(*projection);
-				CheckCurrent();
-			}
 			child.plan = std::move(projection);
 			actual = child.plan->GetColumnBindings();
 			for (idx_t slot = 0; slot < child.output_positions.size(); slot++) {
@@ -627,21 +617,6 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		boundaries.push_back({*node, owner, node->type, actual, node->types, false,
 		                      rewrite_scans && node->type == LogicalOperatorType::LOGICAL_GET ? binding.expression
 		                                                                                      : GroupExpressionId()});
-	}
-	if (on_extract) {
-		auto bindings_before = node->GetColumnBindings();
-		auto types_before = node->types;
-		on_extract(binding, node, positions);
-		CheckCurrent();
-		if (!node || node->GetColumnBindings() != bindings_before || node->types.size() != types_before.size()) {
-			throw InternalException("Native extraction callback changed output layout");
-		}
-		for (idx_t i = 0; i < types_before.size(); i++) {
-			ConsumeWork();
-			if (!node->types[i].EqualsIncludingCollation(types_before[i])) {
-				throw InternalException("Native extraction callback changed output types");
-			}
-		}
 	}
 	if (observe_copy) {
 		observe_copy(binding, *node);

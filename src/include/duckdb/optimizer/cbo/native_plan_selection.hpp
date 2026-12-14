@@ -8,12 +8,6 @@
 namespace duckdb {
 class Binder;
 
-struct NativeSelectedPlan {
-	unique_ptr<LogicalOperator> logical;
-	vector<NativePhysicalPlanRecipe> recipes;
-	idx_t unordered_offset_warnings = 0;
-};
-
 using NativeSelectedProgram =
     std::variant<std::monostate, shared_ptr<const TableScanPlan>, shared_ptr<const NativeCTEParameters>,
                  shared_ptr<const NativeWindowRecipe>, shared_ptr<const NativeSampleRecipe>,
@@ -74,8 +68,5 @@ public:
 	WithLogicalView(unique_ptr<NativeSelectedPhysicalNode> root,
 	                const std::function<void(NativeSelectedPhysicalNode &, LogicalOperator &)> &inspect,
 	                const std::function<void()> &checkpoint);
-	static NativeSelectedPlan Extract(const Memo &memo, GroupId root, const CostContext &selected,
-	                                  const NativePhysicalCandidateProvider &provider, SearchBudget &budget,
-	                                  Binder &binder);
 };
 } // namespace duckdb
