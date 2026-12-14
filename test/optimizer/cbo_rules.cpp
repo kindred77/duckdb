@@ -13,6 +13,7 @@
 #include "duckdb/optimizer/remove_redundant_order.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
@@ -2537,6 +2538,99 @@ TEST_CASE("CBO column lifetime copies expressions only for changed candidates",
 			const auto key = value.GetChildren()[0]->Cast<BoundColumnRefExpression>().Binding();
 			CHECK(filter.GetColumnBindings() == vector<ColumnBinding> {key});
 		}
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO column lifetime reuses unchanged expanded siblings",
+          "[cbo][cbo_rules][cbo_column_lifetime][cbo_column_lifetime_subtree]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE reuse_left(k INTEGER, v INTEGER); "
+	                          "CREATE TABLE reuse_right(k INTEGER, v INTEGER); "
+	                          "INSERT INTO reuse_left VALUES (2, 4), (3, 0), (5, NULL); "
+	                          "INSERT INTO reuse_right VALUES (11, 12), (21, 22)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT l.k, l.v, r.k, r.v, r.v+1 FROM reuse_left l CROSS JOIN reuse_right r");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto plan = std::move(planner.plan);
+	REQUIRE(plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	REQUIRE(plan->children[0]->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT);
+	auto &inputs = plan->children[0]->children;
+	REQUIRE(inputs.size() == 2);
+	auto left_predicate_input = plan->expressions[1]->Copy();
+	plan->expressions.erase_at(1);
+	auto right_value = std::move(plan->expressions.back());
+	plan->expressions.pop_back();
+	auto observe = make_shared_ptr<std::function<void()>>();
+	right_value->Cast<BoundFunctionExpression>().BindInfoMutable() = make_uniq<HistoryCopyGuardData>(observe);
+	auto add_filter = [](unique_ptr<LogicalOperator> input, unique_ptr<Expression> probe) {
+		auto filter = make_uniq<LogicalFilter>(BoundComparisonExpression::Create(
+		    ExpressionType::COMPARE_GREATERTHAN, std::move(probe), make_uniq<BoundConstantExpression>(Value(0))));
+		filter->children.push_back(std::move(input));
+		return filter;
+	};
+	inputs[0] = add_filter(std::move(inputs[0]), std::move(left_predicate_input));
+	inputs[1] = add_filter(std::move(inputs[1]), std::move(right_value));
+	plan->ResolveOperatorTypes();
+
+	Memo memo;
+	const auto root = memo.InsertLogicalPlan(std::move(plan));
+	const auto input = memo.GetRepresentativeExpressionId(root);
+	const auto original_join = memo.GetRepresentativeExpressionId(memo.GetChildGroups(input)[0]);
+	const auto right = memo.GetChildGroups(original_join)[1];
+	Optimizer optimizer(*planner.binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeFilterRules(registry);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	idx_t generation_copies = 0;
+	idx_t registration_copies = 0;
+	*observe = [&] {
+		// Memo registration also copies expressions when rebuilding the normalized index.
+		if (budget.GetConsumedWork(SearchWork::INSERT)) {
+			registration_copies++;
+		} else {
+			generation_copies++;
+		}
+	};
+	REQUIRE(search.ApplyRule(input, RuleId(1)) == NativeRuleResult::COMPLETED);
+	*observe = {};
+	CAPTURE(generation_copies, registration_copies);
+	CHECK(generation_copies == 0);
+	CHECK(registration_copies <= 4);
+	// Only the left filter, cross product and root projection need to be submitted.
+	CHECK(budget.GetConsumedWork(SearchWork::INSERT) == 3);
+	const auto members = memo.GetLogicalGroupExpressions(root);
+	REQUIRE(members.size() == 2);
+	for (auto member : members) {
+		if (member == input) {
+			continue;
+		}
+		const auto join_group = memo.GetChildGroups(member)[0];
+		const auto join = memo.GetRepresentativeExpressionId(join_group);
+		CHECK(memo.ResolveGroup(memo.GetChildGroups(join)[1]) == memo.ResolveGroup(right));
+		const auto left_group = memo.GetChildGroups(join)[0];
+		const auto left = memo.GetRepresentativeExpressionId(left_group);
+		CHECK(memo.GetOperatorSnapshot(left).GetOperator().Cast<LogicalFilter>().projection_map ==
+		      vector<ProjectionIndex> {ProjectionIndex(0)});
+		auto extracted = memo.CopyRepresentativePlan(member);
+		CHECK(extracted->types ==
+		      vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER});
+		REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(extracted)));
+		REQUIRE_NO_FAIL(*result);
+		auto &rows = result->Collection();
+		REQUIRE(rows.Count() == 2);
+		vector<string> actual;
+		for (idx_t row = 0; row < rows.Count(); row++) {
+			actual.push_back(rows.GetValue(0, row).ToString() + "," + rows.GetValue(1, row).ToString() + "," +
+			                 rows.GetValue(2, row).ToString());
+		}
+		std::sort(actual.begin(), actual.end());
+		CHECK(actual == vector<string> {"2,11,12", "2,21,22"});
 	}
 	con.Rollback();
 }

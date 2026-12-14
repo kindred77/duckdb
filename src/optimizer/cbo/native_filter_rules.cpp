@@ -121,6 +121,8 @@ struct ColumnLifetimeLayout {
 	}
 
 	void RefreshOutputs() {
+		// A changed descendant needs a new candidate path even if this node keeps the same output columns.
+		matches_group_layout = false;
 		switch (op->type) {
 		case LogicalOperatorType::LOGICAL_FILTER:
 			projected_outputs = projection.project_none
@@ -233,7 +235,7 @@ private:
 				verify_type(slot, child.op->types[owner_slot]);
 			}
 			optional_ptr<const vector<LogicalType>> output_types = child.op->types;
-			if (child.children.empty()) {
+			if (child.children.empty() || child.matches_group_layout) {
 				inputs.push_back(
 				    NativeCandidateInput::ExistingGroup(context.memo.GetExpressionGroup(child.binding.expression)));
 			} else {
