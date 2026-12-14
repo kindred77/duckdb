@@ -1391,6 +1391,22 @@
       "tests": 17,
       "seconds": 11
     },
-    "core_cpp_tests_enabled": false
+    "core_cpp_tests_enabled": false,
+    "restoration": {
+      "head": "fdf7a0d579b139fc3feed8f854dcdc561f434340",
+      "remote": "097ecd0f433/e59bbc75d74",
+      "build": "string_arena_restore_merge_build_01",
+      "steps": 19,
+      "build_seconds": 77.44910389999859,
+      "restored_cpp_objects_recompiled": true,
+      "gate": "string_arena_restore_merge_green_01",
+      "tests": 22,
+      "seconds": 17,
+      "skipped": 0,
+      "frozen": true,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\string_arena_restored_20261215a",
+      "original_two_sources_sha_equal": true,
+      "core_cpp_tests_enabled": false
+    }
   }
 }
