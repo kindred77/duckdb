@@ -1143,6 +1143,7 @@ TEST_CASE("CBO searches and executes native partitioned aggregation from Hive fi
 						auto implementation = provider.GetParameters(candidate).implementation;
 						if (implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE) {
 							partitioned = true;
+							CHECK(candidate.cost.output.local_rows == 2);
 							INFO("partitioned input=" << candidate.cost.inputs[0].local_rows
 							                          << " output=" << candidate.cost.output.local_rows
 							                          << " extra=" << candidate.cost.extra_cpu_work);

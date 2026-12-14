@@ -1214,7 +1214,9 @@ public:
 		// file describe the overridden column and can even have a different type, so they cannot be used here
 		for (auto &hive_partitioning_index : bind_data.reader_bind.hive_partitioning_indexes) {
 			if (hive_partitioning_index.index == primary_index) {
-				return nullptr;
+				return column_index.IsPushdownExtract()
+				           ? nullptr
+				           : bind_data.GetHivePartitionStatistics(context, hive_partitioning_index);
 			}
 		}
 

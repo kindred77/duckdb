@@ -8,6 +8,7 @@
 #include "duckdb/common/types/column/column_data_collection.hpp"
 
 #include "duckdb/common/printer.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -160,20 +161,38 @@ Allocator &ColumnDataCollection::GetAllocator() const {
 	return allocator->GetAllocator();
 }
 
-idx_t ColumnDataCollection::SizeInBytes() const {
-	idx_t total_size = shared_child_accounting ? shared_child_accounting->UsedSize() : 0;
-	for (const auto &segment : segments) {
-		total_size += segment->SizeInBytes();
+static idx_t SumSegmentStorage(const vector<unique_ptr<ColumnDataCollectionSegment>> &segments, bool allocated) {
+	auto segment_size = [&](const ColumnDataCollectionSegment &segment) {
+		return allocated ? segment.AllocationSize() : segment.SizeInBytes();
+	};
+	if (segments.empty()) {
+		return 0;
 	}
-	return total_size;
+	if (segments.size() == 1) {
+		return segment_size(*segments[0]);
+	}
+	// Batched collections can move multiple segments backed by one allocator into the same result.
+	reference_set_t<const ColumnDataAllocator> allocators;
+	idx_t bytes = 0;
+	for (const auto &segment : segments) {
+		if (allocators.insert(*segment->allocator).second) {
+			bytes += segment_size(*segment);
+		} else {
+			const auto heap_bytes = allocated ? segment->heap->AllocationSize() : segment->heap->SizeInBytes();
+			bytes += heap_bytes + segment->constant_metadata_size;
+		}
+	}
+	return bytes;
+}
+
+idx_t ColumnDataCollection::SizeInBytes() const {
+	const auto shared_bytes = shared_child_accounting ? shared_child_accounting->UsedSize() : 0;
+	return shared_bytes + SumSegmentStorage(segments, false);
 }
 
 idx_t ColumnDataCollection::AllocationSize() const {
-	idx_t total_size = shared_child_accounting ? shared_child_accounting->AllocationSize() : 0;
-	for (const auto &segment : segments) {
-		total_size += segment->AllocationSize();
-	}
-	return total_size;
+	const auto shared_bytes = shared_child_accounting ? shared_child_accounting->AllocationSize() : 0;
+	return shared_bytes + SumSegmentStorage(segments, true);
 }
 
 void ColumnDataCollection::EnableSharedListChildren() {

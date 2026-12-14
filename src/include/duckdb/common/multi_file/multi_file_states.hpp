@@ -107,6 +107,8 @@ struct MultiFileBindData : public TableFunctionData {
 
 	//! Whether an output column is supplied by a filename, row-number or Hive partition role.
 	DUCKDB_API bool IsGeneratedColumn(idx_t column_idx) const;
+	DUCKDB_API unique_ptr<BaseStatistics> GetHivePartitionStatistics(ClientContext &context,
+	                                                                 const HivePartitioningIndex &partition) const;
 	//! Match a physical column to an output column without a generated override or conversion (including collations).
 	DUCKDB_API bool MatchesPhysicalColumn(idx_t column_idx, const Identifier &physical_name,
 	                                      const LogicalType &physical_type) const;

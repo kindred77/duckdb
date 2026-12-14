@@ -2506,6 +2506,15 @@ TEST_CASE("Partitioned aggregate eligibility follows prepared native function me
 	auto chosen = partitioned ? partitioned : selected.best;
 	if (partitioned) {
 		CHECK(selected.best->cost.total <= partitioned->cost.total);
+		const auto &input = partitioned->input;
+		REQUIRE(input.aggregate_state_work);
+		const auto &state_work = *input.aggregate_state_work;
+		const auto groups = input.output.local_rows;
+		REQUIRE(groups > 0);
+		CHECK(state_work.initialize_states == 2 * groups);
+		CHECK(state_work.combine_states == groups);
+		CHECK(state_work.finalize_states == groups);
+		CHECK(partitioned->cost.total - partitioned->cost.startup == Approx(groups));
 	}
 	const auto &recipe = provider.GetParameters(*chosen);
 	REQUIRE(recipe.AggregateProgram().expressions);
@@ -8469,8 +8478,9 @@ TEST_CASE("Grouped DISTINCT costs include its native deduplication work and stat
 		REQUIRE(costs[1].distinct_inputs.size() == 1);
 		const auto input_rows = costs[1].inputs[0].local_rows;
 		const auto replay_rows = costs[1].distinct_inputs[0].local_rows;
-		// Two scalar columns, two distinct hash keys, and one grouping key per replay row.
-		CHECK(costs[1].extra_cpu_work == Approx(7 * input_rows + 2 * replay_rows));
+		// Project the grouping and DISTINCT columns per batch. Hash and replay still consume rows.
+		const auto batches = std::ceil(input_rows / STANDARD_VECTOR_SIZE);
+		CHECK(costs[1].extra_cpu_work == Approx(2 * batches + 5 * input_rows + 2 * replay_rows));
 		CHECK(costs[1].fixed_memory_bytes > costs[0].fixed_memory_bytes);
 	} else {
 		CHECK(costs[1].extra_cpu_work == 0);

@@ -8,6 +8,7 @@
 #include "duckdb/common/hive_partitioning.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/types/value.hpp"
+#include "duckdb/common/types/value_map.hpp"
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file_list.hpp"
@@ -845,6 +846,39 @@ static bool TryResolvePreOpenConstant(column_t column_id, const string &file_pat
 	}
 	out_constant = file_options.GetHivePartitionValue(entry->second, hp->value, context);
 	return true;
+}
+
+unique_ptr<BaseStatistics> MultiFileBindData::GetHivePartitionStatistics(ClientContext &context,
+                                                                         const HivePartitioningIndex &partition) const {
+	// Estimate from a small, complete file list without expanding a glob or opening any files.
+	static constexpr idx_t MAX_STATISTICS_FILES = 64;
+	const auto files = file_list->GetFileCount();
+	if (files.type != FileExpansionType::ALL_FILES_EXPANDED || files.count > MAX_STATISTICS_FILES) {
+		return nullptr;
+	}
+	value_set_t values;
+	for (const auto &file : file_list->Files()) {
+		context.InterruptCheck();
+		const auto partitions = HivePartitioning::Parse(file.path);
+		const auto entry = partitions.find(partition.value);
+		if (entry == partitions.end()) {
+			return nullptr;
+		}
+		try {
+			auto value = file_options.GetHivePartitionValue(entry->second, partition.value, context);
+			if (!value.IsNull()) {
+				values.insert(std::move(value));
+			}
+		} catch (const InvalidInputException &) {
+			return nullptr;
+		}
+	}
+	if (values.empty()) {
+		return nullptr;
+	}
+	auto result = BaseStatistics::CreateUnknown(types[partition.index]);
+	result.SetDistinctCount(values.size());
+	return result.ToUnique();
 }
 
 void MultiFileReader::FinalizeBind(MultiFileReaderData &reader_data, const MultiFileOptions &file_options,

@@ -277,6 +277,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 ### 3. 高优先：CTE/共享输入模式贯穿定价、准入与构造
 
 - [x] [物化 CTE 的首块预留](gporca_alignment_a6_cte_admission.md#物化-cte-的首块预留)。固定物化和自适应模式把同一 BufferManager 的块分配分别计入必需和条件内存，空生产者保留零预留。
+- [x] [有序物化的留存块计量](gporca_alignment_a6_cte_admission.md#有序物化的留存块计量)。按唯一分配器计量三个扫描批次，在固定根回放中用缓冲池实际留存校验。
 - [ ] 参考 `CPhysicalCTEProducer::FMaterialize` 与 `CCostModelGPDB::CostCTEProducer` 的明确物理模式职责，在 DuckDB 中表达流式共享、缓冲、物化和重复执行的适用条件、重扫要求、执行次数、读写量及资源生命周期。
 - [ ] 候选、要求/派生属性、成本输入、资源准入和最终固定构造消费同一模式合同；自适应执行分清必需/条件内存与对应成本，不统一按完整物化估价，也不绕过硬内存约束。
 - [ ] 复用[条件内存排名修复](gporca_alignment_a6_cte_admission.md)，不重新定位已修复的比较错误；用留出样本、消费者阻塞/取消/重扫及实际峰值关闭剩余模式与资源估价缺口。单次执行成功不等于峰值边界证明，A5.4 已验收的基础 CTE 流程保持关闭。
@@ -284,6 +285,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 ### 4. 高优先：聚合/标量执行工作量模型
 
 - [x] [完美哈希聚合复用已传播的分组键范围](gporca_alignment_a6_aggregate_dense_range_reuse.md)：稳定直接键消费已传播的当前或选中子统计，关闭传播或存在分组集合修饰时保留原始范围路径，45 项定向及相邻检查通过。
+- [x] [聚合投影的列引用和定长常量按批计价](gporca_alignment_a6_aggregate_projection_work.md#列引用和定长常量按批计价)，复用原生槽位规则，保留 FILTER 和 DISTINCT 的按行工作。
+- [x] [分区聚合的基础状态初始化与合并计价](gporca_alignment_a6_grouped_aggregate_state_work.md#分区聚合的初始化与合并工作)，按输出组估计补齐每组首份局部状态和全局状态的工作。
 
 - [ ] 参考本地 `AggregateExtraCost`、`AggregateUpdateWork` 和聚合阶段工作描述，从选中物理参数分别描述参数/FILTER 求值、raw update、combine、finalize、DISTINCT 去重及输出投影；保留已完成的去重表/内部读取/状态内存修复。
 - [ ] 用函数能力、类型与执行机制建立通用工作量参数，减少按表达式节点数乘行数的粗代理；参数在 DuckDB 固定候选上校准，不直接搬 GPDB 系数，不针对 SQL 或原计划断言强选方案。

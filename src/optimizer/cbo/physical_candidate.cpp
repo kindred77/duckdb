@@ -96,6 +96,12 @@ double EstimateProjectionExpressionWork(double rows, double expressions, double 
 	return NativeCandidateAdd((expressions - vector_expressions) * rows, vector_expressions * batches);
 }
 
+bool IsBatchProjection(const Expression &expression) {
+	return expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF ||
+	       (expression.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+	        TypeIsConstantSize(expression.GetReturnType().InternalType()));
+}
+
 double EstimateStringArenaBytes(idx_t rows, idx_t width) {
 	if (width <= string_t::INLINE_LENGTH) {
 		return 0;
@@ -1509,6 +1515,7 @@ struct NativePhysicalCandidateProvider::State {
 
 	struct ReusedAggregateScalarWork {
 		idx_t nodes = 0;
+		idx_t vector_expressions = 0;
 		column_binding_map_t<idx_t> string_scans;
 
 		void Add(const Expression &node) {
@@ -1526,10 +1533,11 @@ struct NativePhysicalCandidateProvider::State {
 		idx_t next_projection = 0;
 		idx_t next_filter = 0;
 		ReusedAggregateScalarWork reused;
-		auto bind_projection = [&](const Expression &expression) {
+		auto bind_projection = [&](const Expression &expression, bool share) {
 			work.Step();
-			if (projection_slots.BindProjection(expression, true, next_projection) == next_projection) {
+			if (projection_slots.BindProjection(expression, share, next_projection) == next_projection) {
 				next_projection++;
+				reused.vector_expressions += IsBatchProjection(expression);
 				return;
 			}
 			vector<reference<const Expression>> pending {expression};
@@ -1542,19 +1550,20 @@ struct NativePhysicalCandidateProvider::State {
 				                                      [&](const Expression &child) { pending.emplace_back(child); });
 			}
 		};
+		for (auto &group : aggregate.groups) {
+			bind_projection(*group, false);
+		}
 		for (auto &expression : aggregate.expressions) {
 			auto &bound = expression->Cast<BoundAggregateExpression>();
-			if (!bound.IsDistinct()) {
-				for (auto &argument : bound.GetChildren()) {
-					bind_projection(*argument);
-				}
+			for (auto &argument : bound.GetChildren()) {
+				bind_projection(*argument, !bound.IsDistinct());
 			}
 			auto &filter = bound.GetFilter();
 			if (!filter) {
 				continue;
 			}
 			if (ProjectAggregateFilter(*filter, extract_filters)) {
-				bind_projection(*filter);
+				bind_projection(*filter, true);
 				continue;
 			}
 			bool reused_filter = false;
@@ -1570,7 +1579,7 @@ struct NativePhysicalCandidateProvider::State {
 				auto &node = pending.back().get();
 				pending.pop_back();
 				if (node.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-					bind_projection(node);
+					bind_projection(node, true);
 					continue;
 				}
 				work.Step();
@@ -1621,9 +1630,11 @@ struct NativePhysicalCandidateProvider::State {
 		const auto state_expressions = aggregate.expressions.size();
 		D_ASSERT(reused.nodes + state_expressions <= scalar.node_count);
 		const auto scalar_expressions = scalar.node_count - reused.nodes - state_expressions;
+		D_ASSERT(reused.vector_expressions <= scalar_expressions);
 		const auto &input_bindings = memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[0];
 		const double input_rows = cost.inputs[0].local_rows;
-		cost.extra_cpu_work = MinValue(std::numeric_limits<double>::max(), double(scalar_expressions) * input_rows);
+		cost.extra_cpu_work =
+		    EstimateProjectionExpressionWork(input_rows, double(scalar_expressions), double(reused.vector_expressions));
 		if (!scalar.string_scan_inputs.empty()) {
 			column_binding_map_t<idx_t> input_slots;
 			for (idx_t slot = 0; slot < input_bindings.size(); slot++) {
@@ -1684,7 +1695,11 @@ struct NativePhysicalCandidateProvider::State {
 			                                        double(cost.allocated_groups) * (double(drivers) + 1) * functions);
 			const auto occupied_local_slots = MinValue(input_rows, output_groups * double(drivers));
 			state_work.combine_states = MinValue(std::numeric_limits<double>::max(), occupied_local_slots * functions);
-		} else if (!partitioned) {
+		} else if (partitioned) {
+			// Each output group has a global state and at least one local state to combine.
+			state_work.combine_states = state_work.finalize_states;
+			state_work.initialize_states = NativeCandidateAdd(state_work.finalize_states, state_work.combine_states);
+		} else {
 			// Each output group needs an initial state. Local duplicates can create additional states.
 			state_work.initialize_states = MinValue(std::numeric_limits<double>::max(), output_groups * functions);
 		}
@@ -3727,10 +3742,7 @@ struct NativePhysicalCandidateProvider::State {
 				work.Step();
 				auto reference = expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
 				projection.column_references_only = projection.column_references_only && reference;
-				if (reference || (expression->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
-				                  TypeIsConstantSize(expression->GetReturnType().InternalType()))) {
-					projection.vector_expressions++;
-				}
+				projection.vector_expressions += IsBatchProjection(*expression);
 			}
 			result.cost.operation = projection.vector_expressions == op.expressions.size()
 			                            ? CostOperation::VECTOR_PROJECTION
