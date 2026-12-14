@@ -56,3 +56,6 @@ v1只有单物理页转移，35项功能虽过，真实查询仍全部复制，�
 
 
 ac7efba68f4独立提交后正常合并远端b94855513d5。公共CBO头/实现和完整加载链重建通过；恢复formatter附带重排的旧hot Delta测试后再建bundle，base_page_output_merge_green_01实际26项/37秒通过（0skip、冻结一致），含新preflight/codec/owner、源/统计/归档/行目标、private与5项聚合集合/统计SQL。最终源/六模块/配置另存base_page_output_merged_modules_20261214a，生产/codec/benchmark相关源逐SHA仍与计时B一致；后加用例和CBO集成身份分开，不回填原ABBA或545记录，也不把未启用核心C++测试算通过。
+
+
+再次正常合并远端64e82d12fb9的CBO语句检查/SelectPlan模板后完整加载链通过，base_page_output_statement_merge_01同组26项再次通过（37秒、0skip、冻结一致），不累计为新增26个不同测试。最新模块/源/配置另存base_page_output_statement_merged_20261214a，旧b948集成和性能原身份保留，Base/codec生产源码不变，整体目标active。

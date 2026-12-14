@@ -1207,6 +1207,15 @@
         "result.json": "0d0b914b1d2e008b1bd476c283a2053c3c55b9a9f3ae680b62329af9370cf18e",
         "runner.log": "7af399110bf21f00ded0b7c09bd1f892cc4176bbadfa5a38077ed5fc6b26bc92"
       }
+    },
+    "base_page_output_statement_merge_01": {
+      "exit_code": 0,
+      "elapsed_seconds": 38.996813900070265,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "observation_errors": [],
+      "passed": 26
     }
   },
   "unaccepted_history": {
@@ -1226,5 +1235,10 @@
     "path": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\base_page_output_merged_modules_20261214a",
     "manifest_sha256": "029adda39169884453f011967e09f504ab7601394ee8ef2a8ce76e44880526a5",
     "head": "b1d9f2bfdea5f796e81e7d13ef825054c09b923c"
+  },
+  "statement_merge_archive": {
+    "path": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\base_page_output_statement_merged_20261214a",
+    "manifest_sha256": "0cad98438da61f8b5948a615569a16866a6189390ef5d76282bb5dbe44e8af01",
+    "head": "6213ef29715eaa6b50714833af58980c0c787539"
   }
 }
