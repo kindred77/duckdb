@@ -996,6 +996,26 @@
       "native has same logical rows but no tablet abstraction; reader state differs as ACK rates differ",
       "normal request samples include SQL validation projections; not an isolated storage speed ratio",
       "all physical measurements retain their frozen identities, not an optimization A/B"
-    ]
+    ],
+    "latest_integration": {
+      "remote": "68d382ec27b",
+      "head": "14e1e26ea6ff5fa990a38ad7af32ec1572763b96",
+      "build": "mutation_tablets_merge_build_01",
+      "actual_build_steps": 14,
+      "run": "mutation_tablets_merge_green_01",
+      "tests": 21,
+      "seconds": 23,
+      "skipped": 0,
+      "smoke": "mutation_tablets_merge_smoke_01",
+      "smoke_seconds": 4,
+      "narrow": "mutation_tablets_merge_narrow_01",
+      "narrow_seconds": 22,
+      "narrow_records": 33,
+      "source_records": 4,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\mutation_tablets_merged_20261215a",
+      "formal_fixture_unchanged": true,
+      "formal_rerun": false,
+      "core_cpp_tests_enabled": false
+    }
   }
 }
