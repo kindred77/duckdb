@@ -36,6 +36,10 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 当前用户目标是推进完成本表第 1–6 项，未决机制参考 GPORCA；第 7–9 项保留为专项后续事项。[Group 探索收尾](gporca_alignment_a6_group_exploration_completion.md)、[原生局部函数统计](gporca_alignment_a5_native_function_metadata.md)及[组级逻辑性质依赖](gporca_alignment_a6_group_property_lifetime.md)首切片已实现：晚到绑定由Group收尾，函数统计消费显式元数据，过滤性质按组依赖版本失效并区分回滚后的别名实例。有限候选域已有串行收敛对照；完整第1–6项仍开放，继续按下表推进。
 
+[晚到绑定跨无关 Memo 修订继续收尾](gporca_alignment_a6_late_binding_barrier_resume.md)在当前 Group Job 保留经验证的待处理成员和孩子闭包。局部交错的根任务执行 5→3。
+
+[初始表达式探索复用已完成的孩子闭包](gporca_alignment_a6_expression_child_barrier.md)在所属组新增成员时保留已经验证的孩子闭包，初始表达式任务执行 4→3。
+
 [ROW_NUMBER 扫描候选只构造一次](gporca_alignment_a6_row_number_single_capture.md)移除了插入阶段的重做，并拒绝同类型列的错误置换。146 项定向及相邻检查通过。
 
 [TopKey 候选只执行一次原生改写](gporca_alignment_a6_top_key_single_capture.md)移除第二份片段、改写和候选捕获。聚合参数绑定数据复制 4→2，141 项定向及相邻检查通过，Q16 原预算门仍开放。
@@ -61,6 +65,8 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 [物理候选按请求槽位校验](gporca_alignment_a6_native_request_output_slots.md)借用 Memo 输出布局，保留类型、collation 及完整候选输出。69 项定向及相邻检查通过。
 
 [完美哈希聚合复用已传播的分组键范围](gporca_alignment_a6_aggregate_dense_range_reuse.md)消除了稳定直接键的重复统计读取。Q16 完整搜索可选工作 366651→361453，九项对照一致。
+
+[聚合和 Window 按 Memo 列依赖准备函数统计](gporca_alignment_a6_local_stat_columns.md)复用子统计请求的读取槽。Q16 完整搜索可选工作 361453→361090，九项对照一致。
 
 [当前 Q16 物理候选工作归因](gporca_alignment_a6_q16_physical_work_attribution.md)核实两种预算截断都已登记 728 个逻辑候选，物理准备和可选收尾解释约 5.2 万单位差额。优先减少这两处重复的布局读取及成本准备。
 

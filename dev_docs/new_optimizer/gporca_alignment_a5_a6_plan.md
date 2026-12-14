@@ -214,6 +214,10 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 ### 1. 最高优先：探索生命周期与晚到绑定闭包
 
+- [x] [初始表达式探索复用已完成的孩子闭包](gporca_alignment_a6_expression_child_barrier.md)：所属组新增成员时初始表达式任务执行 4→3，受影响孩子仍等待探索，45 项定向及相邻检查通过。
+
+- [x] [晚到绑定跨无关 Memo 修订继续收尾](gporca_alignment_a6_late_binding_barrier_resume.md)：局部交错的根任务执行 5→3，受影响孩子与全局依赖仍重验，44 项定向及相邻检查通过。
+
 - [x] [统计历史的隐式来源实例](gporca_alignment_a6_statistics_history_identity.md)：失败返回/异常回滚后，CTE producer数字ID复用不能复用旧完成历史；补齐原始组、规范组及代表所属组birth。真实RED只读到7→GREEN重新读取9；包含新控制的110项通过，786项完整CBO为785通过/原Q16失败、0跳过。Q16图/成本保持，实际上下文工作增加1818；全局统计探索保护及完整依赖证明继续待办。
 - [x] [查询级统计依赖证明与类型化历史](gporca_alignment_a6_statistics_dependency_handles.md)：查询服务持有精确图身份、回滚实例存活及隐式来源依赖，历史持有引用；移除规则层每绑定统计DFS。新增2项、相邻112项通过，完整788项为787通过/原Q16失败、0跳过。Q16九项图/成本保持，可选工作538765→498772、必需297563→300207；原300000两种剪枝、DISTINCT431及AVG38仍失败。全局探索保护保留，完整第1/2项仍开放。
 - [x] [统计探索完成的来源依赖](gporca_alignment_a6_statistics_exploration_completion.md)：完整应用及Memo会话持有辅助来源、父子/成员闭包和查询作用域证明；CTE定义替换不能因旧producer仍存活而复用旧闭包。新控制3、相邻133通过，完整791项789通过/原Q16和历史SYSTEM SAMPLE失败、0跳过。Q16九项图/成本保持，可选减少6511、必需增加8311；原预算、DISTINCT431及AVG38未关闭。其余探索/归并/回滚/阶段与完整第1/2项继续审计。
@@ -232,6 +236,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [ ] 保留已有生命周期RED→GREEN切片，继续完成晚到孩子成员、归并及小空间闭包对照；核对完整候选/成本图和原 Q16 300000 预算两种剪枝模式。分派缓存、完成检查点的局部收益不代替本项关闭。见[源码核对](gporca_alignment_a6_exploration_lifecycle_audit.md)。
 
 ### 2. 最高优先：减轻原生适配层，统一 Memo 表达式/性质读取
+
+- [x] [聚合和 Window 按 Memo 列依赖准备函数统计](gporca_alignment_a6_local_stat_columns.md)只为表达式读到的槽取得统计副本。64 列场景消除 63 个未用列带来的额外生成单位，48 项定向及相邻检查通过。
 
 当前[物理候选工作归因](gporca_alignment_a6_q16_physical_work_attribution.md)以完整诊断和两种原预算截断区分探索适配、物理准备与定价收尾的工作。第 2 项优先推进已量化的物理布局和固定子成本输入，继续保留过滤与列生命周期的证据和门。
 

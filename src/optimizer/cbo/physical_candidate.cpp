@@ -1284,24 +1284,32 @@ struct NativePhysicalCandidateProvider::State {
 			throw InternalException("Native function metadata requires one child layout");
 		}
 		auto node = snapshot.CopyOperatorWithoutChildren();
-		auto &bindings = snapshot.GetChildOutputBindings()[0];
-		auto &types = snapshot.GetChildOutputTypes()[0];
 		if (!statistics_enabled) {
 			return node;
 		}
+		const auto &input_bindings = snapshot.GetChildOutputBindings()[0];
 		auto input = GetFunctionInputColumns(expression, work, selected_input);
-		if (input.GetColumnCount() != bindings.size()) {
+		if (input.GetColumnCount() != input_bindings.size()) {
 			throw InternalException("Native function metadata has a different input column count");
 		}
+		auto dependencies = snapshot.GetChildStatisticsColumns([&]() { work.Step(); });
+		vector<ColumnBinding> bindings;
+		vector<LogicalType> types;
 		column_binding_map_t<unique_ptr<BaseStatistics>> columns;
-		for (idx_t i = 0; i < bindings.size(); i++) {
+		const auto &read_slots = dependencies->local[0];
+		bindings.reserve(read_slots.size());
+		types.reserve(read_slots.size());
+		for (const auto &dependency : read_slots) {
 			work.Step();
-			const auto &column = input.GetColumn(i);
-			if (!types[i].EqualsIncludingCollation(column.type)) {
+			const auto &column = input.GetColumn(dependency.slot);
+			if (!dependency.type.EqualsIncludingCollation(column.type)) {
 				throw InternalException("Native function metadata has a different input type");
 			}
-			if (column.statistics) {
-				columns.emplace(bindings[i], make_uniq<BaseStatistics>(column.statistics->Copy()));
+			const auto binding = input_bindings[dependency.slot];
+			bindings.push_back(binding);
+			types.push_back(dependency.type);
+			if (column.statistics && columns.find(binding) == columns.end()) {
+				columns.emplace(binding, column.statistics->ToUnique());
 			}
 		}
 		auto rows =
