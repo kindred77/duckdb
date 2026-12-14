@@ -1710,6 +1710,22 @@
       "steps": 4,
       "exit_code": 0,
       "elapsed_seconds": 22.08302340004593
+    },
+    "integration": {
+      "head": "4e58121bdf7158e4803358722bcea7215d462c17",
+      "remote": "605c3dec3e9/e9d2ebbcb0e",
+      "build": "native_reclaim_retirement_merge_build_01",
+      "steps": 13,
+      "build_seconds": 75.26767330011353,
+      "gate": "native_reclaim_retirement_merge_green_01",
+      "tests": 9,
+      "seconds": 8,
+      "skipped": 0,
+      "frozen": true,
+      "fixture_unchanged": true,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\native_reclaim_retirement_merged_20261215a",
+      "formal_API_case_rerun": false,
+      "core_cpp_tests_enabled": false
     }
   }
 }
