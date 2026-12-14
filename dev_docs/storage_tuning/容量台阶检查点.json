@@ -637,6 +637,22 @@
       "four in-process normal samples are not tail SLA or optimization gain",
       "only four anchor rows mutated, not sustained DML",
       "full value/high-NDV oracle retained; not beyond RAM capacity"
-    ]
+    ],
+    "latest_integration": {
+      "remote": "6edf3a053ad",
+      "head": "ad075c02d7bcf872f1e15af156f93810b86ffd3a",
+      "build": "multitablet_cost_merge_build_01",
+      "actual_build_steps": 8,
+      "run": "multitablet_cost_merge_green_01",
+      "tests": 5,
+      "seconds": 7,
+      "skipped": 0,
+      "narrow": "multitablet_cost_merge_narrow_01",
+      "narrow_seconds": 23,
+      "narrow_records": 33,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\multitablet_cost_merged_20261214a",
+      "formal_performance_rerun": false,
+      "core_cpp_tests_enabled": false
+    }
   }
 }
