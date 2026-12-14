@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
+#include "duckdb/execution/aggregate_plan.hpp"
 
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/common/atomic.hpp"
@@ -96,18 +97,8 @@ static vector<LogicalType> CreateGroupChunkTypes(vector<unique_ptr<Expression>> 
 }
 
 bool PhysicalHashAggregate::CanSkipRegularSink() const {
-	if (!filter_columns.empty()) {
-		// If we have filters, we can't skip the regular sink, because we might lose groups otherwise.
-		return false;
-	}
-	if (grouped_aggregate_data.aggregates.empty()) {
-		// When there are no aggregates, we have to add to the main ht right away
-		return false;
-	}
-	if (!non_distinct_filter.empty()) {
-		return false;
-	}
-	return true;
+	return CanSkipRegularHashAggregateSink(!grouped_aggregate_data.aggregates.empty(), !non_distinct_filter.empty(),
+	                                       !filter_columns.empty());
 }
 
 PhysicalHashAggregate::PhysicalHashAggregate(PhysicalPlan &physical_plan, ClientContext &context,

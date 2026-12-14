@@ -777,10 +777,14 @@ struct NativePhysicalCandidateProvider::State {
 		const auto operator_limit = buffer_manager.GetOperatorMemoryLimit();
 		const auto budget = MinValue(environment.resources.memory_limit_bytes, double(buffer_manager.GetMaxMemory()));
 		vector<BoundAggregateExpression *> bindings;
+		bool has_filters = false;
+		bool has_non_distinct = false;
 		for (auto &expr : aggregate.expressions) {
 			work.Step();
 			auto &bound = expr->Cast<BoundAggregateExpression>();
 			bindings.push_back(&bound);
+			has_filters = has_filters || bool(bound.GetFilter());
+			has_non_distinct = has_non_distinct || !bound.IsDistinct();
 		}
 		const auto scalar_state_bytes = ungrouped ? cost.group_state_bytes : 0;
 		cost.group_state_bytes = scalar_state_bytes;
@@ -889,6 +893,13 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		auto distinct_info = DistinctAggregateCollectionInfo::Create(distinct_expressions);
 		work.budget.CheckInterrupt();
+		const auto skip_regular_sink =
+		    CanSkipRegularHashAggregateSink(!bindings.empty(), has_non_distinct, has_filters);
+		auto add_group_key_work = [&](const GroupingSet &set, double rows) {
+			// The synthetic key for the empty grouping set is constant within each chunk.
+			const auto key_work = set.empty() ? std::ceil(rows / STANDARD_VECTOR_SIZE) : double(set.size()) * rows;
+			cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work, key_work);
+		};
 		for (idx_t set_index = 0; set_index < grouping_sets.size(); set_index++) {
 			work.Step();
 			auto &set = grouping_sets[set_index];
@@ -908,6 +919,9 @@ struct NativePhysicalCandidateProvider::State {
 			} else {
 				const auto groups = grouping_set_rows.empty() ? cost.groups : grouping_set_rows[set_index].GetDouble();
 				describe(*layout, set.empty() ? 1 : groups, false, set.empty());
+				if (!skip_regular_sink) {
+					add_group_key_work(set, cost.inputs[0].local_rows);
+				}
 			}
 			if (distinct_info) {
 				DistinctAggregateData data(*distinct_info, set, &aggregate.groups, aggregate.distinct_validity);
@@ -942,6 +956,9 @@ struct NativePhysicalCandidateProvider::State {
 					}
 					// Each aggregate replays its input groups after FILTER and deduplication.
 					AddAggregateUpdates(*cost.aggregate_state_work, bound.Function(), rows, ungrouped);
+					if (!ungrouped) {
+						add_group_key_work(set, rows);
+					}
 					auto table = distinct_info->table_map.at(index);
 					CostRelation replay {rows, rows, 0, cost.inputs[0].has_unknown_rows, false};
 					for (auto &type : data.grouped_aggregate_data[table]->group_types) {
@@ -1501,11 +1518,11 @@ struct NativePhysicalCandidateProvider::State {
 		cost.groups = cost.output.local_rows;
 		if (!perfect) {
 			cost.group_state_bytes = NativeCandidateAdd(64, cost.output.width_bytes);
-			cost.extra_cpu_work = NativeCandidateAdd(
-			    cost.extra_cpu_work,
-			    double(aggregate.groups.size()) *
-			        (partitioned ? std::ceil(cost.inputs[0].local_rows / double(STANDARD_VECTOR_SIZE))
-			                     : cost.inputs[0].local_rows));
+		}
+		if (partitioned) {
+			cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work,
+			                                         double(aggregate.groups.size()) *
+			                                             std::ceil(cost.inputs[0].local_rows / STANDARD_VECTOR_SIZE));
 		}
 		cost.variable_state = true;
 		bool has_distinct = false;

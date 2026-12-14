@@ -24,6 +24,11 @@ inline bool ProjectAggregateFilter(const Expression &filter, bool extract_filter
 	return extract_filters || filter.IsVolatile();
 }
 
+inline bool CanSkipRegularHashAggregateSink(bool has_aggregates, bool has_non_distinct, bool has_filters) {
+	// A filter can discard the only occurrence of a group from the DISTINCT tables.
+	return has_aggregates && !has_non_distinct && !has_filters;
+}
+
 //! Owns prepared aggregate function metadata without mutable execution state.
 class NativeAggregateRecipe {
 public:
