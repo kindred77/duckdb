@@ -306,5 +306,97 @@
     "skipped": 0,
     "frozen_unchanged": true,
     "artifact_manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\capacity_merged_modules_20261214a\\manifest.json"
+  },
+  "second_step": {
+    "status": "passed_representative_capacity_not_product_capacity_limit",
+    "build": "capacity_large_build_01",
+    "small_gate": "capacity_large_narrow_green_01",
+    "run": "capacity_large_default_01",
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\capacity_large_20261214a",
+    "summary_sha256": "256311585213f050af2d6e6900c190af858087ba1d5e8bf2a02075c4d4722c7d",
+    "rows": 8396800,
+    "row_groups": 17,
+    "files": 9,
+    "file_bytes": 108757889,
+    "normal_medians_ms": {
+      "0": {
+        "rocks_sql": 606.1715,
+        "native_sql": 14.281,
+        "preloaded_compute": 19.771
+      },
+      "1": {
+        "rocks_sql": 806.7265,
+        "native_sql": 196.878,
+        "preloaded_compute": 49.037000000000006
+      }
+    },
+    "working_set_peak": 5330604032,
+    "private_peak": 5661835264,
+    "frozen": true,
+    "memory_cap_hit": false,
+    "source_rows_each": 8396800,
+    "production_sources_changed": false,
+    "old_first_step_remeasured_same_binary": false,
+    "remaining": [
+      "multi-tablet SQL fixture then performance",
+      "larger/high entropy/beyond RAM",
+      "default mixed DML/maintenance and long stability"
+    ]
+  },
+  "sql_multitablet": {
+    "red": "sql_multitablet_sql_green_01",
+    "red_error": "UPDATE tablet2 rejected as stale because sink hardcoded tablet1",
+    "fixture_failure_separate": "sql_multitablet_green_01 duplicate catalog name",
+    "api_preliminary": "sql_multitablet_green_02",
+    "final_sql_green": "sql_multitablet_target_green_01",
+    "adjacent": "sql_multitablet_target_adjacent_01",
+    "adjacent_tests": 23,
+    "adjacent_seconds": 54,
+    "operations_control": "sql_multitablet_target_operations_01",
+    "operations_records": 474,
+    "operations_state_records": 17,
+    "operations_seconds": 19,
+    "operations_scope": "INSERT and PK controls, not DML timing coverage",
+    "pre_fix_cse_adjacent": "sql_multitablet_adjacent_01",
+    "pre_fix_cse_tests": 16,
+    "pre_fix_cse_narrow": "sql_multitablet_cse_narrow_01",
+    "capacity_fixture_body_identical": true,
+    "production_change": "SQL UPDATE/DELETE and replacement INSERT use decoded target tablet; original Stage stale checks and atomic domain unchanged",
+    "remaining": [
+      "multi-tablet performance",
+      "default sustained multi-tablet writes and longer stability",
+      "bounded oracle before larger/beyond RAM capacity",
+      "P1/P2 remaining optimizations"
+    ],
+    "before_archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\sql_multitablet_target_before_20261214a",
+    "after_archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\sql_multitablet_target_after_20261214a",
+    "summary_sha256": "e67b1abdcabcd6ab8dc700bde87982a71496e3d5465b39bac68f525c7c689403",
+    "final_sql_rows_initial": 4,
+    "final_sql_rows_after_changes": 2,
+    "tablets": [
+      1,
+      2
+    ],
+    "rowgroup_ids_initial_each": [
+      1
+    ],
+    "no_new_storage_design": true,
+    "core_cpp_tests_enabled": false,
+    "latest_integration": {
+      "remote": "e132042f0d5",
+      "head": "63ac3e632e1726e54227e6a66b0a37a99425991f",
+      "build": "sql_multitablet_cse_merge_build_01",
+      "run": "sql_multitablet_cse_merge_green_01",
+      "tests": 29,
+      "seconds": 46,
+      "skipped": 0,
+      "narrow": "sql_multitablet_cse_merge_narrow_01",
+      "narrow_records": 33,
+      "narrow_source_records": 4,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\sql_multitablet_cse_merged_20261214a",
+      "dml_and_fixture_unchanged": true,
+      "large_capacity_rerun": false,
+      "core_cpp_tests_enabled": false
+    }
   }
 }

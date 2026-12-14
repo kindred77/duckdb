@@ -2,6 +2,7 @@
 #include "duckdb/rocksdb/rocks_statement.hpp"
 #include "../storage/storage_reservation.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/types/vector_buffer.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
@@ -139,9 +140,45 @@ public:
 			}
 			values.CheckCardinality(count);
 		}
+		auto stage = [&](MutationKind operation, const DataChunk &data, std::span<const uint32_t> current_columns) {
+			const std::span<const RowTarget> all_targets(targets);
+			for (idx_t first = 0; first < count;) {
+				const auto tablet = targets[first].location.tablet_id;
+				auto end = first + 1;
+				while (end < count && targets[end].location.tablet_id == tablet) {
+					++end;
+				}
+				auto current_targets = [&](idx_t past_last) {
+					return operation == MutationKind::INSERT ? std::span<const RowTarget>()
+					                                         : all_targets.subspan(first, past_last - first);
+				};
+				if (operation == MutationKind::DELETE || (first == 0 && end == count)) {
+					storage.Stage(table->oid, tablet, operation, data, current_columns, current_targets(end));
+				} else {
+					const auto control =
+					    data.ColumnCount() * (sizeof(Vector) + sizeof(LogicalType) + 4 * sizeof(VectorBuffer));
+					const auto per_row = data.ColumnCount() * sizeof(sel_t);
+					const auto available = scratch.bytes - scratch.used;
+					if (!per_row || control > available || per_row > available - control) {
+						throw InvalidInputException("Storage resource budget exceeded");
+					}
+					end = first + MinValue(end - first, (available - control) / per_row);
+					const auto before = scratch.used;
+					scratch.Take(control + (end - first) * per_row);
+					{
+						DataChunk part;
+						part.InitializeEmpty(data.GetTypes());
+						part.Slice(data, first, end);
+						storage.Stage(table->oid, tablet, operation, part, current_columns, current_targets(end));
+					}
+					scratch.used = before;
+				}
+				first = end;
+			}
+		};
 		if (replace) {
 			DataChunk empty;
-			storage.Stage(table->oid, 1, MutationKind::DELETE, empty, {}, targets);
+			stage(MutationKind::DELETE, empty, {});
 			DataChunk reordered;
 			vector<LogicalType> types;
 			vector<uint32_t> all_columns;
@@ -154,9 +191,9 @@ public:
 				reordered.data[columns[index] - 1].Reference(values.data[index]);
 			}
 			reordered.CheckCardinality(count);
-			storage.Stage(table->oid, 1, MutationKind::INSERT, reordered, all_columns);
+			stage(MutationKind::INSERT, reordered, all_columns);
 		} else {
-			storage.Stage(table->oid, 1, kind, values, columns, targets);
+			stage(kind, values, columns);
 		}
 		global.count += count;
 		return SinkResultType::NEED_MORE_INPUT;
