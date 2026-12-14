@@ -234,6 +234,12 @@ TEST_CASE("CBO paired top key plans own fresh producer and receiver state", "[cb
 		}
 		REQUIRE(described->type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER);
 		REQUIRE(described->Cast<LogicalTopKeyFilter>().dynamic_filter.get() == original.get());
+		REQUIRE(pairs[0].filter.get() == &native_filter);
+		REQUIRE(GroupByTopKey::DescribeExistingPairs(*logical, pairs, {}, false));
+		REQUIRE(pairs.size() == 1);
+		CHECK(pairs[0].filter.get() == &native_filter);
+		CHECK(pairs[0].filter_path.empty());
+		CHECK(pairs[0].dynamic_filter_candidate);
 		REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *logical));
 		Memo memo;
 		auto root = memo.InsertLogicalPlan(std::move(logical));
@@ -250,6 +256,42 @@ TEST_CASE("CBO paired top key plans own fresh producer and receiver state", "[cb
 			environment.topology.workers_per_host = 1;
 			auto selected = engine.Optimize(root, required, environment);
 			REQUIRE(selected.best);
+			auto direct =
+			    NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget, *binder);
+			bool bound_top = false;
+			bool bound_key = false;
+			vector<reference<const NativeSelectedPhysicalNode>> pending {*direct};
+			while (!pending.empty()) {
+				const auto &node = pending.back().get();
+				pending.pop_back();
+				if (node.implementation == NativePhysicalImplementation::TOP_N) {
+					REQUIRE(std::get<shared_ptr<const NativeTopNRecipe>>(node.program));
+					const auto &top = node.local_operator->Cast<LogicalTopN>();
+					REQUIRE(top.dynamic_filter);
+					CHECK(top.dynamic_filter.get() != original_upper.get());
+					bound_top = true;
+				} else if (node.implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
+					REQUIRE(std::get<shared_ptr<const NativeTopKeyRecipe>>(node.program));
+					const auto &filter = node.local_operator->Cast<LogicalTopKeyFilter>();
+					REQUIRE(filter.dynamic_filter);
+					CHECK(filter.dynamic_filter.get() != original.get());
+					bound_key = true;
+				}
+				for (auto &child : node.children) {
+					pending.emplace_back(*child);
+				}
+			}
+			CHECK(bound_top);
+			CHECK(bound_key);
+			auto direct_physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(direct));
+			auto &direct_filter = FindPhysicalTopKey(direct_physical->Root());
+			auto &direct_upper = FindPhysicalTopN(direct_physical->Root());
+			REQUIRE(direct_filter.dynamic_filter);
+			REQUIRE(direct_upper.dynamic_filter);
+			CHECK(direct_filter.dynamic_filter != direct_upper.dynamic_filter);
+			CHECK(HasPhysicalTopKeyReceiver(direct_physical->Root(), direct_filter.dynamic_filter));
+			CHECK(HasPhysicalTopKeyReceiver(direct_physical->Root(), direct_upper.dynamic_filter));
+			CHECK_FALSE(HasPhysicalTopKeyReceiver(direct_physical->Root(), original));
 			auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *binder);
 			auto physical =
 			    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);

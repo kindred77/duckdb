@@ -27,7 +27,8 @@ public:
 	                        PhysicalOperator &child) const;
 
 private:
-	void ValidateSignature(const LogicalTopKeyFilter &logical, bool bound) const;
+	void ValidateSignature(const LogicalTopKeyFilter &logical, const vector<LogicalType> &actual_input,
+	                       bool bound) const;
 
 	NativeFrozenPlanScope scope;
 	vector<BoundOrderByNode> orders;

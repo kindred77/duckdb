@@ -99,7 +99,17 @@ TEST_CASE("Delta portable positions preserve absolute rowgroup ordinals", "[rock
 	REQUIRE(decoded.value().contains(positions[0].ordinal));
 	REQUIRE(decoded.value().contains(positions[1].ordinal));
 	REQUIRE_FALSE(decoded.value().contains(0));
-	REQUIRE(DecodeDeltaRecord(key, encoded.View(), range, RECORD_LIMIT).Position(0) == positions[0]);
+	const auto record = DecodeDeltaRecord(key, encoded.View(), range, RECORD_LIMIT);
+	REQUIRE(record.Position(0) == positions[0]);
+	auto position = record.Positions().begin();
+	REQUIRE(position.move_equalorlarger(positions[0].ordinal));
+	REQUIRE(*position == positions[0].ordinal);
+	REQUIRE(record.Positions().rank(*position) == 1);
+	++position;
+	REQUIRE(*position == positions[1].ordinal);
+	REQUIRE(record.Positions().rank(*position) == 2);
+	++position;
+	REQUIRE(position == record.Positions().end());
 	positions[0].ordinal = uint32_t(key.row_range * range.rows_per_range - 1);
 	REQUIRE_THROWS(EncodeDeltaRecord(key, positions, input, range, allocator, RECORD_LIMIT));
 }
@@ -410,4 +420,29 @@ TEST_CASE("Original Delta metadata inspection borrows bounded chunks without eva
 	const std::array<DeltaPosition, 1> first {{{0}}};
 	auto full_chunk = EncodeDeltaRecord(key, first, input, {8, 10, 1}, allocator, RECORD_LIMIT);
 	REQUIRE(InspectColumnDeltaEnvelope(key, full_chunk.View(), {8, 10, 1}, 2).end_row == 8);
+}
+
+TEST_CASE("Shared page decoder appends without resetting NULL prefixes or retaining dirty suffix bits",
+          "[rocks_page_append]") {
+	DuckDB db(nullptr);
+	auto &allocator = BufferAllocator::Get(*db.instance);
+	Vector values(LogicalType::BIGINT);
+	{
+		auto writer = FlatVector::Writer<int64_t>(values, 3);
+		writer.WriteValue(11);
+		writer.WriteNull();
+		writer.WriteValue(33);
+	}
+	auto encoded = EncodeColumnPage(values, 0, 3, allocator, RECORD_LIMIT, false);
+	DataChunk target;
+	target.Initialize(allocator, {LogicalType::BIGINT}, 6);
+	FlatVector::ValidityMutable(target.data[0]).SetInvalid(3);
+	AppendColumnPageInto(encoded.View(), allocator, target, {}, RECORD_LIMIT);
+	AppendColumnPageInto(encoded.View(), allocator, target, {}, RECORD_LIMIT);
+	REQUIRE(target.size() == 6);
+	for (idx_t row = 0; row < 6; ++row) {
+		REQUIRE(Value::NotDistinctFrom(target.GetValue(0, row), values.GetValue(row % 3)));
+	}
+	REQUIRE_THROWS(AppendColumnPageInto(encoded.View(), allocator, target, {}, RECORD_LIMIT));
+	REQUIRE(target.GetValue(0, 3).GetValue<int64_t>() == 11);
 }

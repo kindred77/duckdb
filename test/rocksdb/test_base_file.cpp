@@ -6,6 +6,8 @@
 #include "duckdb/rocksdb/base_codec.hpp"
 #include "mbedtls_wrapper.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/database.hpp"
+#include <array>
 #include "test_helpers.hpp"
 #include "test_exception_matcher.hpp"
 
@@ -1119,4 +1121,166 @@ TEST_CASE("Base authentication uses configured native SHA256 without changing fi
 	}
 	REQUIRE_FALSE(fs.FileExists(fs.JoinPath(configured_root, BaseObjectLocator(9802))));
 	REQUIRE(bytes(configured_root, configured.Reference()) == image);
+}
+
+TEST_CASE("Hash utilities select configured and forced capabilities with independent caller states",
+          "[rocks_hash_util]") {
+	DuckDB db(nullptr);
+	auto provider = make_shared_ptr<ObservedSHA256Provider>();
+	auto &config = DBConfig::GetConfig(*db.instance);
+	config.encryption_util = provider;
+	provider->supported = true;
+	REQUIRE(db.instance->GetHashUtil(CryptoHashFunction::SHA256).get() == provider.get());
+	config.SetOptionByName("debug_force_mbedtls_unsafe", Value::BOOLEAN(true));
+	REQUIRE(db.instance->GetHashUtil(CryptoHashFunction::SHA256).get() != provider.get());
+	config.SetOptionByName("debug_force_mbedtls_unsafe", Value::BOOLEAN(false));
+	provider->supported = false;
+	REQUIRE(db.instance->GetHashUtil(CryptoHashFunction::SHA256).get() != provider.get());
+	config.encryption_util.reset();
+	auto selected = db.instance->GetHashUtil(CryptoHashFunction::SHA256);
+	auto portable = db.instance->GetMbedTLSUtil(true);
+	for (idx_t size : {0, 1, 55, 56, 63, 64, 65, 127, 128, 129, 4095, 4096, 4097, 16384, 65536, 1048576}) {
+		vector<uint8_t> input(size + 8);
+		for (idx_t index = 0; index < input.size(); ++index) {
+			input[index] = uint8_t(index * 131 + 17);
+		}
+		const auto original = input;
+		for (idx_t offset = 0; offset < 8; ++offset) {
+			std::array<uint8_t, 32> expected, actual;
+			portable->Hash(CryptoHashFunction::SHA256, input.data() + offset, size, expected.data());
+			selected->Hash(CryptoHashFunction::SHA256, input.data() + offset, size, actual.data());
+			REQUIRE(actual == expected);
+			auto state = selected->CreateHashState(CryptoHashFunction::SHA256);
+			state->Hash(input.data() + offset, size, actual.data());
+			REQUIRE(actual == expected);
+			state->Hash(input.data() + offset, size, actual.data());
+			REQUIRE(actual == expected);
+			REQUIRE(input == original);
+		}
+	}
+	std::atomic<bool> correct {true};
+	vector<std::thread> workers;
+	for (idx_t worker = 0; worker < 4; ++worker) {
+		workers.emplace_back([&, worker] {
+			try {
+				vector<uint8_t> input(65536, uint8_t(worker));
+				std::array<uint8_t, 32> expected, actual;
+				portable->Hash(CryptoHashFunction::SHA256, input.data(), input.size(), expected.data());
+				auto state = selected->CreateHashState(CryptoHashFunction::SHA256);
+				for (idx_t call = 0; call < 64; ++call) {
+					selected->Hash(CryptoHashFunction::SHA256, input.data(), input.size(), actual.data());
+					if (actual != expected) {
+						correct = false;
+					}
+					state->Hash(input.data(), input.size(), actual.data());
+					if (actual != expected) {
+						correct = false;
+					}
+				}
+			} catch (...) {
+				correct = false;
+			}
+		});
+	}
+	for (auto &worker : workers) {
+		worker.join();
+	}
+	REQUIRE(correct.load());
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("SET autoinstall_known_extensions=false; SET autoload_known_extensions=false"));
+	auto result = connection.Query("SELECT sha256('abc')");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")}));
+	REQUIRE_NO_FAIL(connection.Query("SET debug_force_mbedtls_unsafe=true"));
+	result = connection.Query("SELECT sha256('abc')");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")}));
+}
+
+TEST_CASE("Complete Base physical pages avoid a second payload copy while preserving output ownership",
+          "[rocks_base_page_output]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-page-owned-output");
+	fs.CreateDirectory(root);
+	BaseFileOptions options;
+	bool multiple_pages = false;
+	SECTION("one physical page per column") {
+	}
+	SECTION("many physical pages with unaligned NULL bitmap offsets") {
+		multiple_pages = true;
+	}
+	options.page_rows = multiple_pages ? 65 : 4096;
+	options.max_read_rows = 4096;
+	const vector<BaseColumnSpec> columns {{1, LogicalType::BIGINT}, {2, LogicalType::VARCHAR}};
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR}, 4096);
+	{
+		auto numbers = FlatVector::Writer<int64_t>(input.data[0], 4096);
+		auto strings = FlatVector::Writer<string_t>(input.data[1], 4096);
+		for (idx_t row = 0; row < 4096; ++row) {
+			if (row % 17 == 0) {
+				numbers.WriteNull();
+				strings.WriteNull();
+			} else {
+				numbers.WriteValue(int64_t(row));
+				strings.WriteValue(string_t(string(80, char('a' + row % 20))));
+			}
+		}
+	}
+	BaseSegmentWriter writer(fs, manager, root, {1, 2, 9901, 1, 7}, columns, options);
+	writer.Append(input);
+	auto file = writer.Finish();
+	DataChunk retained;
+	{
+		BaseSegmentReader reader(fs, manager, root, file.Reference(), {7, 4096}, columns, options);
+		ScanReadMetrics work;
+		reader.ReadRange(0, 4096, retained, &work);
+		REQUIRE(retained.GetCapacity() >= 4096);
+		for (idx_t row = 0; row < 4096; ++row) {
+			for (idx_t column = 0; column < 2; ++column) {
+				REQUIRE(Value::NotDistinctFrom(retained.GetValue(column, row), input.GetValue(column, row)));
+			}
+		}
+		DataChunk subsequent;
+		ScanReadMetrics partial;
+		reader.ReadRange(3, 7, subsequent, &partial);
+		REQUIRE(subsequent.size() == 7);
+		REQUIRE(partial.base_page_cells_copied == 14);
+		REQUIRE(partial.base_page_cells_reused == 0);
+		REQUIRE(retained.GetValue(0, 1).GetValue<int64_t>() == 1);
+		REQUIRE(work.base_page_cells_copied == 0);
+		REQUIRE(work.base_page_cells_reused == (multiple_pages ? 0 : 8192));
+		REQUIRE(work.base_page_cells_decoded_direct == (multiple_pages ? 8192 : 0));
+	}
+	input.Reset();
+	REQUIRE(retained.GetValue(1, 1).GetValue<string>() == string(80, 'b'));
+	retained.Reset();
+	REQUIRE(retained.GetCapacity() >= 4096);
+}
+
+TEST_CASE("Base page transfer keeps shared decoded pages independent from mutable caller output",
+          "[rocks_base_page_output_cache]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-page-output-cache");
+	fs.CreateDirectory(root);
+	DataChunk input;
+	FillChunk(input, manager.GetBufferAllocator());
+	BaseFileOptions options;
+	options.page_rows = 2;
+	BaseSegmentWriter writer(fs, manager, root, {1, 2, 9902, 1, 7}, Columns(), options);
+	writer.Append(input);
+	auto file = writer.Finish();
+	BaseSegmentReader reader(fs, manager, root, file.Reference(), {7, 3}, Columns(), options);
+	reader.RetainDecodedPages(std::make_shared<int>(1));
+	DataChunk first, second;
+	ScanReadMetrics work;
+	reader.ReadRange(0, 2, first, &work);
+	const auto original = first.GetValue(0, 0);
+	first.SetValue(0, 0, Value::BIGINT(999));
+	reader.ReadRange(0, 2, second, &work);
+	REQUIRE(Value::NotDistinctFrom(second.GetValue(0, 0), original));
+	REQUIRE(work.base_page_cells_reused == 0);
+	REQUIRE(work.base_page_cells_copied == 2 * 2 * input.ColumnCount());
 }

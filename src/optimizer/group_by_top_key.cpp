@@ -542,46 +542,58 @@ unique_ptr<Expression> ExpandTopKeyInput(const Expression &expression, const Log
 } // namespace
 
 bool GroupByTopKey::DescribeExistingPairs(const LogicalOperator &root, vector<NativeTopKeyPair> &pairs,
-                                          const std::function<void()> &checkpoint) {
+                                          const std::function<void()> &checkpoint, bool include_paths) {
 	pairs.clear();
 	struct Pending {
 		reference<const LogicalOperator> node;
-		vector<idx_t> path;
+		idx_t remaining_children;
 	};
-	vector<Pending> pending {{root, {}}};
+	vector<Pending> pending {{root, root.children.size()}};
+	vector<idx_t> path;
 	vector<reference<const LogicalOperator>> topns;
 	reference_map_t<const LogicalOperator, vector<idx_t>> filters;
 	idx_t nodes = 0;
 	while (!pending.empty()) {
-		if (checkpoint) {
-			checkpoint();
-		}
-		auto entry = std::move(pending.back());
-		pending.pop_back();
+		auto &entry = pending.back();
 		auto &node = entry.node.get();
-		if (++nodes > 100000 || entry.path.size() >= 1000) {
-			return false;
-		}
-		if ((node.type == LogicalOperatorType::LOGICAL_TOP_N ||
-		     node.type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER ||
-		     node.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
-		     node.type == LogicalOperatorType::LOGICAL_PROJECTION) &&
-		    node.children.size() != 1) {
-			return false;
-		}
-		if (node.type == LogicalOperatorType::LOGICAL_TOP_N) {
-			topns.push_back(node);
-		} else if (node.type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER) {
-			filters.emplace(node, entry.path);
-		}
-		for (idx_t i = 0; i < node.children.size(); i++) {
-			if (!node.children[i]) {
+		if (entry.remaining_children == node.children.size()) {
+			if (checkpoint) {
+				checkpoint();
+			}
+			if (++nodes > 100000 || pending.size() > 1000) {
 				return false;
 			}
-			auto path = entry.path;
-			path.push_back(i);
-			pending.push_back({*node.children[i], std::move(path)});
+			if ((node.type == LogicalOperatorType::LOGICAL_TOP_N ||
+			     node.type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER ||
+			     node.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
+			     node.type == LogicalOperatorType::LOGICAL_PROJECTION) &&
+			    node.children.size() != 1) {
+				return false;
+			}
+			if (node.type == LogicalOperatorType::LOGICAL_TOP_N) {
+				topns.push_back(node);
+			} else if (node.type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER) {
+				filters.emplace(node, path);
+			}
+			for (auto &child : node.children) {
+				if (!child) {
+					return false;
+				}
+			}
 		}
+		if (!entry.remaining_children) {
+			pending.pop_back();
+			if (!path.empty()) {
+				path.pop_back();
+			}
+			continue;
+		}
+		auto slot = --entry.remaining_children;
+		if (include_paths) {
+			path.push_back(slot);
+		}
+		auto &child = *node.children[slot];
+		pending.push_back({child, child.children.size()});
 	}
 	vector<NativeTopKeyPair> described;
 	reference_set_t<const LogicalOperator> closed;
@@ -622,7 +634,10 @@ bool GroupByTopKey::DescribeExistingPairs(const LogicalOperator &root, vector<Na
 		}
 		if (same && closed.insert(filter).second) {
 			NativeTopKeyPair pair;
-			pair.filter_path = filters.at(filter);
+			pair.filter = filter;
+			if (include_paths) {
+				pair.filter_path = std::move(filters.at(filter));
+			}
 			pair.dynamic_filter_candidate = CanAttemptDynamicTopKeyFilter(aggregate, filter.orders[0], filter.limit);
 			described.push_back(std::move(pair));
 		}

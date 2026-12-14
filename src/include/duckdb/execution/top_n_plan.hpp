@@ -26,7 +26,7 @@ public:
 	                        PhysicalOperator &child) const;
 
 private:
-	void ValidateSignature(const LogicalTopN &logical, bool bound) const;
+	void ValidateSignature(const LogicalTopN &logical, const vector<LogicalType> &actual_input, bool bound) const;
 
 	NativeFrozenPlanScope scope;
 	vector<BoundOrderByNode> orders;

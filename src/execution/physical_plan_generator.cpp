@@ -1,4 +1,5 @@
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/execution/native_physical_plan_builder.hpp"
 
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
@@ -82,21 +83,23 @@ unique_ptr<PhysicalPlan> PhysicalPlanGenerator::Plan(unique_ptr<LogicalOperator>
 	return std::move(physical_plan);
 }
 
-PhysicalOperator &PhysicalPlanGenerator::ResolveAndPlan(LogicalOperator &op) {
-	auto &profiler = QueryProfiler::Get(context);
+void ResolveNativePlanColumns(ClientContext &context, LogicalOperator &op) {
+	auto timer = QueryProfiler::Get(context).StartTimer<MetricPhysicalPlannerColumnBinding>();
+	ColumnBindingResolver resolver;
+	resolver.VisitOperator(op);
+}
 
-	// Resolve the types of each operator.
+void ResolveNativePlanBindings(ClientContext &context, LogicalOperator &op) {
 	{
-		auto timer = profiler.StartTimer<MetricPhysicalPlannerResolveTypes>();
+		auto timer = QueryProfiler::Get(context).StartTimer<MetricPhysicalPlannerResolveTypes>();
 		op.ResolveOperatorTypes();
 	}
+	ResolveNativePlanColumns(context, op);
+}
 
-	// Resolve the column references.
-	{
-		auto timer = profiler.StartTimer<MetricPhysicalPlannerColumnBinding>();
-		ColumnBindingResolver resolver;
-		resolver.VisitOperator(op);
-	}
+PhysicalOperator &PhysicalPlanGenerator::ResolveAndPlan(LogicalOperator &op) {
+	ResolveNativePlanBindings(context, op);
+	auto &profiler = QueryProfiler::Get(context);
 
 	// Create the main physical plan.
 	{
@@ -109,22 +112,27 @@ PhysicalOperator &PhysicalPlanGenerator::ResolveAndPlan(LogicalOperator &op) {
 }
 
 unique_ptr<PhysicalPlan> PhysicalPlanGenerator::PlanInternal(LogicalOperator &op) {
-	if (!physical_plan) {
-		physical_plan = make_uniq<PhysicalPlan>(Allocator::Get(context));
-	}
+	ArenaRef();
 	op.estimated_cardinality = op.EstimateCardinality(context);
-	physical_plan->SetRoot(CreatePlan(op));
-	physical_plan->Root().estimated_cardinality = op.estimated_cardinality;
+	auto &root = CreatePlan(op);
+	return FinishNativePlan(context, std::move(physical_plan), root, op.estimated_cardinality);
+}
 
-	auto debug_verify_vector = Settings::Get<DebugVerifyVectorSetting>(context);
-	if (debug_verify_vector != DebugVectorVerification::NONE) {
-		if (debug_verify_vector != DebugVectorVerification::DICTIONARY_EXPRESSION &&
-		    debug_verify_vector != DebugVectorVerification::VARIANT_VECTOR &&
-		    debug_verify_vector != DebugVectorVerification::SHREDDED_VECTOR) {
-			physical_plan->SetRoot(Make<PhysicalVerifyVector>(physical_plan->Root(), debug_verify_vector));
-		}
+PhysicalOperator &PrepareNativePlanRoot(ClientContext &context, PhysicalPlan &plan, PhysicalOperator &root,
+                                        idx_t cardinality) {
+	root.estimated_cardinality = cardinality;
+	auto verify = Settings::Get<DebugVerifyVectorSetting>(context);
+	if (verify != DebugVectorVerification::NONE && verify != DebugVectorVerification::DICTIONARY_EXPRESSION &&
+	    verify != DebugVectorVerification::VARIANT_VECTOR && verify != DebugVectorVerification::SHREDDED_VECTOR) {
+		return plan.Make<PhysicalVerifyVector>(root, verify);
 	}
-	return std::move(physical_plan);
+	return root;
+}
+
+unique_ptr<PhysicalPlan> FinishNativePlan(ClientContext &context, unique_ptr<PhysicalPlan> plan, PhysicalOperator &root,
+                                          idx_t cardinality) {
+	plan->SetRoot(PrepareNativePlanRoot(context, *plan, root, cardinality));
+	return plan;
 }
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalOperator &op) {

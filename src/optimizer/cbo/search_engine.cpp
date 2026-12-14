@@ -1058,6 +1058,9 @@ struct SearchEngine::State {
 					feasible = false;
 					break;
 				}
+				if (child_plan->context != *child) {
+					throw InternalException("CBO seed child belongs to a different optimization context");
+				}
 				children[i] = std::move(child_plan);
 			}
 			if (feasible) {
@@ -1152,7 +1155,11 @@ struct SearchEngine::State {
 						choices.back().position++;
 						continue;
 					}
-					children[child_index] = child.frontier[choice.position];
+					const auto &child_plan = child.frontier[choice.position];
+					if (!child_plan || child_plan->context != choice.context) {
+						throw InternalException("CBO frontier child belongs to a different optimization context");
+					}
+					children[child_index] = child_plan;
 					depth++;
 				}
 			}

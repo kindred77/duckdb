@@ -255,16 +255,196 @@ unique_ptr<LogicalOperator> NativeRuleFragment::ExtractLogicalPlan(const Memo &m
 	if (++nodes > extractor.maximum_nodes) {
 		throw InvalidInputException("Native rule fragment layout node limit exceeded");
 	}
-	auto bindings = result.plan->GetColumnBindings();
-	vector<unique_ptr<Expression>> expressions;
-	for (auto position : result.output_positions) {
-		extractor.ConsumeWork();
-		expressions.push_back(make_uniq<BoundColumnRefExpression>(result.plan->types[position], bindings[position]));
-	}
-	auto projection = make_uniq<LogicalProjection>(binder.GenerateTableIndex(), std::move(expressions));
+	auto projection = CreateLayoutProjection(binder, result.plan->types, result.plan->GetColumnBindings(),
+	                                         result.output_positions, [&]() { extractor.ConsumeWork(); });
 	projection->children.push_back(std::move(result.plan));
 	projection->ResolveOperatorTypes();
 	return std::move(projection);
+}
+
+unique_ptr<LogicalProjection> NativeRuleFragment::CreateLayoutProjection(Binder &binder,
+                                                                         const vector<LogicalType> &types,
+                                                                         const vector<ColumnBinding> &bindings,
+                                                                         const vector<idx_t> &positions,
+                                                                         const std::function<void()> &checkpoint) {
+	if (types.size() != bindings.size()) {
+		throw InternalException("Native layout projection has different binding and type counts");
+	}
+	vector<unique_ptr<Expression>> expressions;
+	for (auto position : positions) {
+		checkpoint();
+		if (position >= bindings.size()) {
+			throw InternalException("Native layout projection has an invalid input position");
+		}
+		expressions.push_back(make_uniq<BoundColumnRefExpression>(types[position], bindings[position]));
+	}
+	return make_uniq<LogicalProjection>(binder.GenerateTableIndex(), std::move(expressions));
+}
+
+vector<idx_t> NativeRuleFragment::ResolveOutputPositions(
+    const vector<ColumnBinding> &original, const vector<ColumnBinding> &actual, bool may_preserve_bindings,
+    const std::function<ColumnBinding(ColumnBinding)> &remap_binding, const std::function<void()> &checkpoint) {
+	vector<idx_t> positions;
+	if (may_preserve_bindings && actual.size() == original.size()) {
+		bool identity = true;
+		for (idx_t i = 0; i < actual.size(); i++) {
+			checkpoint();
+			if (actual[i] != original[i]) {
+				identity = false;
+				break;
+			}
+			positions.push_back(i);
+		}
+		if (identity) {
+			return positions;
+		}
+		positions.clear();
+	}
+	column_binding_map_t<vector<idx_t>> actual_positions;
+	for (idx_t i = 0; i < actual.size(); i++) {
+		checkpoint();
+		actual_positions[actual[i]].push_back(i);
+	}
+	column_binding_map_t<idx_t> used;
+	for (auto binding : original) {
+		checkpoint();
+		auto remapped = remap_binding(binding);
+		auto occurrence = actual_positions.find(remapped);
+		auto offset = used[remapped]++;
+		if (occurrence == actual_positions.end() || offset >= occurrence->second.size()) {
+			throw InternalException("Native fragment lost an output binding");
+		}
+		positions.push_back(occurrence->second[offset]);
+	}
+	return positions;
+}
+
+unordered_map<TableIndex, TableIndex>
+NativeRuleFragment::RebindLocalOperator(LogicalOperator &node, optional_ptr<Binder> binder,
+                                        const column_binding_map_t<ColumnBinding> &replacements, bool unchanged_inputs,
+                                        const std::function<void()> &checkpoint) {
+	auto instances = binder ? RebindFragmentInstance(node, *binder) : unordered_map<TableIndex, TableIndex>();
+	if (unchanged_inputs && instances.empty()) {
+		return instances;
+	}
+	LogicalOperatorVisitor::EnumerateExpressions(node, [&](optional_ptr<unique_ptr<Expression>> expression) {
+		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+		    *expression, [&](BoundColumnRefExpression &ref, unique_ptr<Expression> &slot) {
+			    checkpoint();
+			    if (ref.Depth()) {
+				    return;
+			    }
+			    auto replacement = replacements.find(ref.Binding());
+			    if (replacement != replacements.end()) {
+				    slot = ref.WithBinding(replacement->second);
+				    return;
+			    }
+			    auto instance = instances.find(ref.Binding().table_index);
+			    if (instance != instances.end()) {
+				    slot = ref.WithBinding(ColumnBinding(instance->second, ref.Binding().column_index));
+			    }
+		    });
+	});
+	return instances;
+}
+
+ColumnBinding NativeRuleFragment::RemapOutputBinding(LogicalOperatorType type, ColumnBinding original,
+                                                     const column_binding_map_t<ColumnBinding> &replacements,
+                                                     const unordered_map<TableIndex, TableIndex> &instance_bindings) {
+	auto instance = instance_bindings.find(original.table_index);
+	if (instance != instance_bindings.end()) {
+		original.table_index = instance->second;
+	} else if (!OwnsFragmentOutputs(type)) {
+		auto found = replacements.find(original);
+		if (found != replacements.end()) {
+			original = found->second;
+		}
+	}
+	return original;
+}
+
+void NativeRuleFragment::RebindProjectionMap(LogicalOperator &node, idx_t input, const vector<idx_t> &positions,
+                                             bool preserves_order) {
+	auto projection = LogicalOperatorVisitor::GetProjectionMap(node, input);
+	if (!projection || (node.type == LogicalOperatorType::LOGICAL_FILTER && node.Cast<LogicalFilter>().project_none)) {
+		return;
+	}
+	if (projection->empty()) {
+		if (!preserves_order) {
+			for (auto position : positions) {
+				projection->emplace_back(position);
+			}
+		}
+		return;
+	}
+	for (auto &position : *projection) {
+		if (position.GetIndex() >= positions.size()) {
+			throw InternalException("Invalid native fragment projection map");
+		}
+		position = ProjectionIndex(positions[position.GetIndex()]);
+	}
+}
+
+vector<ColumnBinding> NativeRuleFragment::ResolveLocalLayout(LogicalOperator &node,
+                                                             const vector<LocalInputLayout> &inputs) {
+	idx_t arity;
+	switch (node.type) {
+	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
+	case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
+	case LogicalOperatorType::LOGICAL_CTE_REF:
+		arity = 0;
+		break;
+	case LogicalOperatorType::LOGICAL_GET:
+		arity = inputs.empty() ? 0 : 1;
+		break;
+	case LogicalOperatorType::LOGICAL_FILTER:
+	case LogicalOperatorType::LOGICAL_PROJECTION:
+	case LogicalOperatorType::LOGICAL_ORDER_BY:
+	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+	case LogicalOperatorType::LOGICAL_LIMIT:
+	case LogicalOperatorType::LOGICAL_SAMPLE:
+	case LogicalOperatorType::LOGICAL_UNNEST:
+	case LogicalOperatorType::LOGICAL_WINDOW:
+	case LogicalOperatorType::LOGICAL_TOP_N:
+	case LogicalOperatorType::LOGICAL_TOP_KEY_FILTER:
+		arity = 1;
+		break;
+	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
+	case LogicalOperatorType::LOGICAL_EXCEPT:
+	case LogicalOperatorType::LOGICAL_INTERSECT:
+		arity = 2;
+		break;
+	case LogicalOperatorType::LOGICAL_UNION:
+		if (inputs.size() < 2) {
+			throw InternalException("Native UNION layout needs at least two inputs");
+		}
+		arity = inputs.size();
+		break;
+	default:
+		throw NotImplementedException("Native operator needs a complete input to resolve its layout");
+	}
+	if (!node.children.empty() || inputs.size() != arity) {
+		throw InternalException("Native local layout has an invalid input count");
+	}
+	try {
+		for (const auto &input : inputs) {
+			if (input.types.size() != input.bindings.size()) {
+				throw InternalException("Native local layout has different binding and type counts");
+			}
+			auto carrier = make_uniq<NativeFragmentInput>(input.types, input.bindings);
+			carrier->ResolveOperatorTypesFromChildren();
+			node.children.push_back(std::move(carrier));
+		}
+		node.ResolveOperatorTypesFromChildren();
+		auto bindings = node.GetColumnBindings();
+		node.children.clear();
+		return bindings;
+	} catch (...) {
+		node.children.clear();
+		throw;
+	}
 }
 
 NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &binding, idx_t depth, idx_t &nodes,
@@ -387,13 +567,8 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 			if (++nodes > maximum_nodes) {
 				throw InvalidInputException("Native rule fragment layout node limit exceeded");
 			}
-			vector<unique_ptr<Expression>> expressions;
-			for (auto position : child.output_positions) {
-				ConsumeWork();
-				expressions.push_back(
-				    make_uniq<BoundColumnRefExpression>(child.plan->types[position], actual[position]));
-			}
-			auto projection = make_uniq<LogicalProjection>(binder.GenerateTableIndex(), std::move(expressions));
+			auto projection = CreateLayoutProjection(binder, child.plan->types, actual, child.output_positions,
+			                                         [&]() { ConsumeWork(); });
 			projection->estimated_cardinality = child.plan->estimated_cardinality;
 			projection->has_estimated_cardinality = child.plan->has_estimated_cardinality;
 			projection->children.push_back(std::move(child.plan));
@@ -425,86 +600,20 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 				}
 			}
 		}
-		auto projection = LogicalOperatorVisitor::GetProjectionMap(*node, i);
-		if (projection &&
-		    !(node->type == LogicalOperatorType::LOGICAL_FILTER && node->Cast<LogicalFilter>().project_none)) {
-			if (projection->empty()) {
-				if (!preserves_order) {
-					for (auto position : child.output_positions) {
-						projection->emplace_back(position);
-					}
-				}
-			} else {
-				for (auto &position : *projection) {
-					if (position.GetIndex() >= child.output_positions.size()) {
-						throw InternalException("Invalid native fragment projection map");
-					}
-					position = ProjectionIndex(child.output_positions[position.GetIndex()]);
-				}
-			}
-		}
+		RebindProjectionMap(*node, i, child.output_positions, preserves_order);
 		node->children.push_back(std::move(child.plan));
 	}
-	auto instance_bindings =
-	    mandatory ? RebindFragmentInstance(*node, binder) : unordered_map<TableIndex, TableIndex>();
-	if (!unchanged_inputs || !instance_bindings.empty()) {
-		LogicalOperatorVisitor::EnumerateExpressions(*node, [&](optional_ptr<unique_ptr<Expression>> expression) {
-			ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
-			    *expression, [&](BoundColumnRefExpression &ref, unique_ptr<Expression> &slot) {
-				    ConsumeWork();
-				    auto found = replacements.find(ref.Binding());
-				    if (!ref.Depth() && found != replacements.end()) {
-					    slot = ref.WithBinding(found->second);
-				    } else if (!ref.Depth()) {
-					    auto instance = instance_bindings.find(ref.Binding().table_index);
-					    if (instance != instance_bindings.end()) {
-						    slot = ref.WithBinding(ColumnBinding(instance->second, ref.Binding().column_index));
-					    }
-				    }
-			    });
-		});
-	}
+	auto instance_bindings = RebindLocalOperator(*node, mandatory ? optional_ptr<Binder>(binder) : nullptr,
+	                                             replacements, unchanged_inputs, [&]() { ConsumeWork(); });
 	node->ResolveOperatorTypes();
 	auto actual = node->GetColumnBindings();
-	vector<idx_t> owner_positions;
-	const auto &original_outputs = snapshot.GetOutputBindings();
-	bool unchanged_outputs = (OwnsFragmentOutputs(node->type) || unchanged_inputs) && instance_bindings.empty() &&
-	                         actual.size() == original_outputs.size();
-	if (unchanged_outputs) {
-		for (idx_t i = 0; i < actual.size(); i++) {
-			ConsumeWork();
-			if (actual[i] != original_outputs[i]) {
-				unchanged_outputs = false;
-				break;
-			}
-			owner_positions.push_back(i);
-		}
-	}
-	if (!unchanged_outputs) {
-		owner_positions.clear();
-		column_binding_map_t<vector<idx_t>> actual_positions;
-		for (idx_t i = 0; i < actual.size(); i++) {
-			ConsumeWork();
-			actual_positions[actual[i]].push_back(i);
-		}
-		column_binding_map_t<idx_t> used;
-		for (auto original : snapshot.GetOutputBindings()) {
-			ConsumeWork();
-			auto found = replacements.find(original);
-			auto instance = instance_bindings.find(original.table_index);
-			if (instance != instance_bindings.end()) {
-				original.table_index = instance->second;
-			} else if (!OwnsFragmentOutputs(node->type) && found != replacements.end()) {
-				original = found->second;
-			}
-			auto positions = actual_positions.find(original);
-			auto offset = used[original]++;
-			if (positions == actual_positions.end() || offset >= positions->second.size()) {
-				throw InternalException("Native fragment lost an output binding");
-			}
-			owner_positions.push_back(positions->second[offset]);
-		}
-	}
+	const bool owns_outputs = OwnsFragmentOutputs(node->type);
+	auto owner_positions = ResolveOutputPositions(
+	    snapshot.GetOutputBindings(), actual, (owns_outputs || unchanged_inputs) && instance_bindings.empty(),
+	    [&](ColumnBinding original) {
+		    return RemapOutputBinding(node->type, original, replacements, instance_bindings);
+	    },
+	    [&]() { ConsumeWork(); });
 	vector<idx_t> positions;
 	if (binding.group == owner) {
 		positions = std::move(owner_positions);

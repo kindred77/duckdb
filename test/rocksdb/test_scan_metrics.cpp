@@ -795,3 +795,118 @@ TEST_CASE("Original Base proofs preserve directory schema and private overlay va
 		REQUIRE(output.data.GetValue(1, 1).IsNull());
 	}
 }
+
+TEST_CASE("Delta subrange traversal preserves value offsets and repeated selected ordinals",
+          "[rocks_delta_range_walk]") {
+	using namespace domain_detail;
+	bool sparse = false;
+	SECTION("dense positions") {
+	}
+	SECTION("sparse positions") {
+		sparse = true;
+	}
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath(sparse ? "delta-walk-sparse" : "delta-walk-dense");
+	StorageOptions options;
+	options.delta_rows_per_range = 8;
+	TableId table_id;
+	const auto updated = [&](idx_t row) {
+		return !sparse || row == 1 || row == 4 || row == 7 || row == 9 || row == 11;
+	};
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		table_id = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk rows;
+		rows.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT});
+		{
+			auto keys = FlatVector::Writer<int64_t>(rows.data[0], 12);
+			auto values = FlatVector::Writer<int64_t>(rows.data[1], 12);
+			for (idx_t row = 0; row < 12; ++row) {
+				keys.WriteValue(int64_t(row));
+				values.WriteValue(int64_t(row * 10));
+			}
+		}
+		insert->Stage(table_id, 1, MutationKind::INSERT, rows, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		FlushBase(domain, table_id);
+		auto change = domain.Begin();
+		vector<RowTarget> targets;
+		vector<uint32_t> ordinals;
+		for (uint32_t row = 0; row < 12; ++row) {
+			if (updated(row)) {
+				targets.push_back(*change->Lookup(table_id, 1, EncodePrimaryKey(int64_t(row))));
+				ordinals.push_back(row);
+			}
+		}
+		change->BeginStatement();
+		DataChunk values;
+		values.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+		{
+			auto writer = FlatVector::Writer<int64_t>(values.data[0], ordinals.size());
+			for (auto row : ordinals) {
+				if (row == 4) {
+					writer.WriteNull();
+				} else {
+					writer.WriteValue(int64_t(100 + row));
+				}
+			}
+		}
+		change->Stage(table_id, 1, MutationKind::UPDATE, values, VALUE_ONLY, targets);
+		change->FinishStatement();
+		REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+	}
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, options, NativeDeltaOptions {});
+	SnapshotCore snapshot(core);
+	const auto table = snapshot.Table(table_id);
+	const auto group = snapshot.RowGroup(table_id, 1, 1);
+	auto check = [&](idx_t first, idx_t count, std::optional<std::span<const uint32_t>> selection = std::nullopt,
+	                 bool bound_search = false) {
+		StorageReadBatch output;
+		Reservation metadata(manager, 4ULL << 20);
+		ScanReadMetrics metrics;
+		ReadData(snapshot, nullptr, table, 1, group, first, count, VALUE_ONLY, false, output, metadata, false,
+		         selection, {}, false, false, nullptr, &metrics);
+		const auto slots = selection ? selection->size() : count;
+		REQUIRE(output.data.size() == slots);
+		for (idx_t slot = 0; slot < slots; ++slot) {
+			const auto row = selection ? (*selection)[slot] : first + slot;
+			const auto value = output.data.GetValue(0, slot);
+			if (updated(row) && row == 4) {
+				REQUIRE(value.IsNull());
+			} else {
+				REQUIRE(value.GetValue<int64_t>() == int64_t(updated(row) ? 100 + row : row * 10));
+			}
+		}
+		idx_t expected = 0;
+		for (idx_t row = first; row < first + count; ++row) {
+			expected += updated(row);
+		}
+		REQUIRE(metrics.delta_position_ordinals_examined == expected);
+		if (bound_search) {
+			REQUIRE(metrics.delta_selection_comparisons <= 2 * selection->size() + 4);
+		}
+	};
+	check(3, 2);
+	check(5, 1);
+	check(7, 3);
+	const std::array<uint32_t, 4> selection {8, 7, 8, 9};
+	check(7, 3, selection);
+	check(11, 1);
+	const std::array<uint32_t, 12> all {11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0};
+	check(0, 12, all, true);
+	const std::array<uint32_t, 1> single {11};
+	check(0, 12, single);
+	const std::array<uint32_t, 5> gaps {11, 0, 11, 4, 6};
+	check(0, 12, gaps);
+	const std::array<uint32_t, 0> empty {};
+	check(0, 12, empty);
+	for (uint32_t first = 0; first < 12; ++first) {
+		const std::array<uint32_t, 4> edges {11, first, first, 11};
+		check(first, 12 - first, edges);
+	}
+}

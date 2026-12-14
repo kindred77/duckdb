@@ -491,9 +491,13 @@ void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, co
 		if (cache) {
 			auto owned = make_uniq<ReadDataCache::State::Delta>();
 			owned->encoded.assign(bytes.data(), bytes.size());
-			owned->record.emplace(DecodeDeltaRecord(
-			    key, owned->encoded, {row_group.delta_rows_per_range, row_group.row_count, ordinal}, page_limit));
+			{
+				ScanReadTimer decode_time(scan_metrics, &ScanReadMetrics::delta_record_decode_ns);
+				owned->record.emplace(DecodeDeltaRecord(
+				    key, owned->encoded, {row_group.delta_rows_per_range, row_group.row_count, ordinal}, page_limit));
+			}
 			if (cache->index_rows) {
+				ScanReadTimer index_time(scan_metrics, &ScanReadMetrics::delta_index_build_ns);
 				for (idx_t index = 0; index < owned->record->Count(); ++index) {
 					owned->indexes.emplace(owned->record->Position(index).ordinal, index);
 				}
@@ -502,8 +506,11 @@ void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, co
 			cache->deltas.emplace(encoded_key, std::move(owned));
 			callback(*record.record, &record);
 		} else {
-			const auto record = DecodeDeltaRecord(
-			    key, bytes, {row_group.delta_rows_per_range, row_group.row_count, ordinal}, page_limit);
+			const auto record = [&]() {
+				ScanReadTimer decode_time(scan_metrics, &ScanReadMetrics::delta_record_decode_ns);
+				return DecodeDeltaRecord(key, bytes, {row_group.delta_rows_per_range, row_group.row_count, ordinal},
+				                         page_limit);
+			}();
 			callback(record, nullptr);
 		}
 	};
@@ -529,8 +536,11 @@ void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, co
 		++scan_metrics->delta_gets;
 	}
 	rocksdb::PinnableSlice value;
-	const auto status =
-	    snapshot.domain->db->Get(snapshot.Reads(), snapshot.domain->db->DefaultColumnFamily(), encoded_key, &value);
+	const auto status = [&]() {
+		ScanReadTimer get_time(scan_metrics, &ScanReadMetrics::delta_get_ns);
+		return snapshot.domain->db->Get(snapshot.Reads(), snapshot.domain->db->DefaultColumnFamily(), encoded_key,
+		                                &value);
+	}();
 	if (status.IsNotFound()) {
 		missing();
 		return;
@@ -1498,7 +1508,10 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				validate = !cached;
 				if (!cached) {
 					cached = make_uniq<StorageBaseReader>(snapshot, tablet, entry, std::move(projection), base_options);
-					cached->RetainDecodedPages(cache->owner);
+					// Full-page preflight is consumed once; selected-row readers reuse immutable decoded pages.
+					if (cache->index_rows) {
+						cached->RetainDecodedPages(cache->owner);
+					}
 				}
 				source = cached.get();
 			} else {
@@ -1614,6 +1627,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				unique_ptr<Vector> transient;
 				auto &decoded = retained ? *retained : transient;
 				if (!decoded) {
+					ScanReadTimer decode_time(scan_metrics, &ScanReadMetrics::delta_value_decode_ns);
 					decoded = make_uniq<Vector>(types[column]);
 					DecodeColumnPage(page, snapshot.domain->manager.GetBufferAllocator(), *decoded,
 					                 policy.page_max_bytes);
@@ -1625,7 +1639,10 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 					++metrics.delta_decoded_pages;
 					metrics.delta_decoded_bytes += page.decoded_length;
 				}
-				ScatterStorageColumn(*decoded, positions, staging.data[column]);
+				{
+					ScanReadTimer scatter_time(scan_metrics, &ScanReadMetrics::delta_scatter_ns);
+					ScatterStorageColumn(*decoded, positions, staging.data[column]);
+				}
 				metrics.delta_scattered_values += positions.size();
 			};
 			VisitRange(
@@ -1633,31 +1650,64 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			    policy.page_max_bytes, metrics,
 			    [&](const DeltaRecordView &record, optional_ptr<ReadDataCache::State::Delta> retained) {
 				    vector<ColumnScatterPosition> positions;
-				    if (retained && cache->index_rows) {
-					    for (const auto &probe : selected_order) {
-						    const auto found = retained->indexes.find(probe.first);
-						    if (found != retained->indexes.end()) {
-							    positions.push_back({found->second, probe.second});
-							    orders[probe.second] = Order {UINT64_MAX - 1, 0, 0};
-						    }
-					    }
-				    } else {
-					    for (idx_t index = 0; index < record.Count(); ++index) {
-						    const auto ordinal = record.Position(index).ordinal;
-						    if (ordinal < first || ordinal - first >= count) {
-							    continue;
-						    }
-						    if (selection) {
-							    auto found = std::lower_bound(selected_order.begin(), selected_order.end(),
-							                                  std::pair<uint32_t, idx_t> {ordinal, 0});
-							    for (; found != selected_order.end() && found->first == ordinal; ++found) {
-								    positions.push_back({index, found->second});
-								    orders[found->second] = Order {UINT64_MAX - 1, 0, 0};
+				    {
+					    ScanReadTimer positions_time(scan_metrics, &ScanReadMetrics::delta_positions_ns);
+					    if (retained && cache->index_rows) {
+						    for (const auto &probe : selected_order) {
+							    const auto found = retained->indexes.find(probe.first);
+							    if (found != retained->indexes.end()) {
+								    positions.push_back({found->second, probe.second});
+								    orders[probe.second] = Order {UINT64_MAX - 1, 0, 0};
 							    }
-						    } else {
-							    const auto slot = ordinal - first;
-							    positions.push_back({index, slot});
-							    orders[slot] = Order {UINT64_MAX - 1, 0, 0};
+						    }
+					    } else {
+						    const auto &ordinals = record.Positions();
+						    auto position = ordinals.begin();
+						    auto next_selected = selected_order.begin();
+						    auto selection_less = [&](const std::pair<uint32_t, idx_t> &probe, uint32_t value) {
+							    if (scan_metrics) {
+								    ++scan_metrics->delta_selection_comparisons;
+							    }
+							    return probe.first < value;
+						    };
+						    auto find_selected = [&](uint32_t value) {
+							    auto begin = next_selected;
+							    const auto end = selected_order.end();
+							    if (begin == end || !selection_less(*begin, value)) {
+								    return begin;
+							    }
+							    idx_t step = 1;
+							    for (;;) {
+								    const auto remaining = idx_t(end - begin);
+								    const auto probe = begin + MinValue(step, remaining);
+								    if (probe == end || !selection_less(*probe, value)) {
+									    return std::lower_bound(begin + 1, probe, value, selection_less);
+								    }
+								    begin = probe;
+								    step = MinValue<idx_t>(step * 2, idx_t(end - begin));
+							    }
+						    };
+						    if (count && position.move_equalorlarger(uint32_t(first))) {
+							    idx_t index = ordinals.rank(*position) - 1;
+							    const auto end = ordinals.rank(uint32_t(first + count - 1));
+							    for (; index < end; ++position, ++index) {
+								    const auto ordinal = *position;
+								    if (scan_metrics) {
+									    ++scan_metrics->delta_position_ordinals_examined;
+								    }
+								    if (selection) {
+									    auto found = find_selected(ordinal);
+									    for (; found != selected_order.end() && found->first == ordinal; ++found) {
+										    positions.push_back({index, found->second});
+										    orders[found->second] = Order {UINT64_MAX - 1, 0, 0};
+									    }
+									    next_selected = found;
+								    } else {
+									    const auto slot = ordinal - first;
+									    positions.push_back({index, slot});
+									    orders[slot] = Order {UINT64_MAX - 1, 0, 0};
+								    }
+							    }
 						    }
 					    }
 				    }

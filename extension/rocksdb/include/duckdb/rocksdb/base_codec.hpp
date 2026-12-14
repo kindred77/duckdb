@@ -53,5 +53,9 @@ void DecodeColumnPage(const ColumnPageView &page, Allocator &allocator, Vector &
 void DecodeColumnPageInto(const ColumnPageView &page, Allocator &allocator, DataChunk &scratch,
                           std::span<uint8_t> scratch_bytes, idx_t max_page_bytes);
 
+// Appends a complete page into admitted private single-column workspace; failure may modify that workspace.
+void AppendColumnPageInto(const ColumnPageView &page, Allocator &allocator, DataChunk &target,
+                          std::span<uint8_t> scratch_bytes, idx_t max_page_bytes);
+
 } // namespace rocks_storage
 } // namespace duckdb

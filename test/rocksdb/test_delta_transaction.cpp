@@ -10671,3 +10671,63 @@ TEST_CASE("Runtime bitmap limit changes use original transaction conflicts and s
 		REQUIRE(domain.CaptureSnapshot()->TabletHead(table, 1).bitmap_merge_max_operands == (setter_wins ? 0 : 32));
 	}
 }
+
+TEST_CASE("Prepared full page reads consume single-use Base values without a second payload copy",
+          "[rocks_base_preflight_output]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.base.page_rows = 64;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("base-preflight-output"), 1,
+	                     options);
+	const auto table = Seed(domain);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT}, 4096);
+		{
+			auto keys = FlatVector::Writer<int64_t>(input.data[0], 4096);
+			auto values = FlatVector::Writer<int64_t>(input.data[1], 4096);
+			for (idx_t row = 0; row < 4096; ++row) {
+				keys.WriteValue(int64_t(row + 1));
+				if (row % 17 == 0) {
+					values.WriteNull();
+				} else {
+					values.WriteValue(int64_t(row * 10));
+				}
+			}
+		}
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	FlushBase(domain, table);
+	auto snapshot = domain.CaptureSnapshot();
+	const auto group = snapshot->RowGroup(table, 1, 1);
+	const auto first = std::find_if(group.pages.begin(), group.pages.end(),
+	                                [](const StoragePageEntry &page) { return page.column_id == 0; });
+	REQUIRE(first != group.pages.end());
+	ScanReadPlan plan;
+	plan.output_columns = {1, 2};
+	plan.batch_rows = 127;
+	plan.collect_metrics = true;
+	ColumnScanRange range {0, 1, first->page_ordinal, first->page_ordinal + 1};
+	auto cursor = snapshot->OpenColumnScan(table, 1, plan, {}, range);
+	REQUIRE(cursor->PrepareFullPageTask().reserved);
+	idx_t seen = 0;
+	while (auto batch = cursor->Next()) {
+		for (idx_t row = 0; row < batch->data.size(); ++row, ++seen) {
+			REQUIRE(batch->data.GetValue(0, row).GetValue<int64_t>() == int64_t(seen + 1));
+			if (seen % 17 == 0) {
+				REQUIRE(batch->data.GetValue(1, row).IsNull());
+			} else {
+				REQUIRE(batch->data.GetValue(1, row).GetValue<int64_t>() == int64_t(seen * 10));
+			}
+		}
+	}
+	REQUIRE(seen == first->row_count);
+	const auto &work = *cursor->metrics();
+	REQUIRE(work.base_page_cells_copied == 0);
+	REQUIRE(work.base_page_cells_decoded_direct + work.base_page_cells_reused == seen * 2);
+}

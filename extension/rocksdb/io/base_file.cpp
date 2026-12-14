@@ -2,11 +2,9 @@
 #include "duckdb/rocksdb/base_file.hpp"
 #include "duckdb/rocksdb/base_codec.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
-#include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/common/encryption_state.hpp"
 #include "duckdb/rocksdb/storage_encoding.hpp"
-#include "mbedtls_wrapper.hpp"
 #include "../storage/storage_reservation.hpp"
 #include "rocksdb/rate_limiter.h"
 
@@ -23,6 +21,7 @@ namespace {
 using Hash = std::array<uint8_t, 32>;
 constexpr idx_t WRITER_CONTROL_BYTES = 1024;
 constexpr idx_t READER_STATE_BYTES = 512;
+constexpr idx_t HASH_PROVIDER_CONTROL_BYTES = 64;
 constexpr idx_t WRITER_GROUP_BYTES = 128;
 constexpr idx_t WRITER_COLUMN_BYTES = 256;
 constexpr idx_t WRITER_DIRECTORY_BYTES = 1024;
@@ -60,31 +59,20 @@ void ReadBase(FileSystem &fs, FileHandle &file, void *data, idx_t bytes, idx_t o
 	}
 }
 
-shared_ptr<EncryptionUtil> ConfiguredHashProvider(BufferManager &manager) {
-	auto &config = DBConfig::GetConfig(manager.GetDatabase());
-	auto provider = config.encryption_util;
-	if (provider && !Settings::Get<ForceMbedtlsUnsafeSetting>(config) &&
-	    provider->SupportsHash(CryptoHashFunction::SHA256)) {
-		return provider;
-	}
-	return nullptr;
+shared_ptr<EncryptionUtil> GetHashProvider(BufferManager &manager) {
+	return manager.GetDatabase().GetHashUtil(CryptoHashFunction::SHA256);
 }
 
-Hash Digest(std::string_view bytes, optional_ptr<const EncryptionUtil> provider) {
+Hash Digest(std::string_view bytes, const EncryptionUtil &provider) {
 	Hash result;
-	if (provider) {
-		provider->Hash(CryptoHashFunction::SHA256, reinterpret_cast<const_data_ptr_t>(bytes.data()), bytes.size(),
-		               result.data());
-	} else {
-		duckdb_mbedtls::MbedTlsWrapper::ComputeSha256Hash(bytes.data(), bytes.size(),
-		                                                  reinterpret_cast<char *>(result.data()));
-	}
+	provider.Hash(CryptoHashFunction::SHA256, reinterpret_cast<const_data_ptr_t>(bytes.data()), bytes.size(),
+	              result.data());
 	return result;
 }
 
 Hash Digest(std::string_view bytes, BufferManager &manager) {
-	auto provider = ConfiguredHashProvider(manager);
-	return Digest(bytes, provider.get());
+	auto provider = GetHashProvider(manager);
+	return Digest(bytes, *provider);
 }
 
 void UInt(string &data, uint64_t value, idx_t width) {
@@ -310,7 +298,7 @@ struct BaseSegmentWriter::State {
 	State(FileSystem &fs, BufferManager &manager, string root, BaseFileLayout layout, vector<BaseColumnSpec> columns,
 	      BaseFileOptions options, BaseFileLevel level)
 	    : fs(fs), allocator(manager.GetBufferAllocator()), root(std::move(root)), layout(layout),
-	      columns(std::move(columns)), options(CheckOptions(options)), hash_provider(ConfiguredHashProvider(manager)),
+	      columns(std::move(columns)), options(CheckOptions(options)), hash_provider(GetHashProvider(manager)),
 	      budget(manager, this->options.max_metadata_bytes) {
 		Require(level == BaseFileLevel::L0 || level == BaseFileLevel::L1, "Invalid Base file level");
 		Require(this->columns.size() <= this->options.max_metadata_bytes / WRITER_COLUMN_BYTES,
@@ -392,7 +380,7 @@ struct BaseSegmentWriter::State {
 			Require(bytes.capacity() <= encoded * 2, "Unexpected Base directory encoding capacity");
 			directory.offset = position;
 			directory.length = bytes.size();
-			directory.digest = Digest(bytes, hash_provider.get());
+			directory.digest = Digest(bytes, *hash_provider);
 			directory.page_count = uint32_t(directory.pages.size());
 			Write(bytes);
 			const auto released = directory.pages.capacity() * sizeof(Page);
@@ -525,7 +513,7 @@ void BaseSegmentWriter::Append(const DataChunk &input) {
 				auto view = encoded.View();
 				directory.pages.push_back({s.layout.first_row + s.row_count + offset, uint32_t(count), encoded.encoding,
 				                           encoded.compression, s.position, encoded.byte_count, encoded.decoded_length,
-				                           encoded.null_count, Digest(view.bytes, s.hash_provider.get())});
+				                           encoded.null_count, Digest(view.bytes, *s.hash_provider)});
 				s.Write(encoded.bytes.get(), encoded.byte_count);
 				offset += count;
 			}
@@ -581,7 +569,7 @@ PreparedBaseFile BaseSegmentWriter::Finish() {
 		trailer.append("YHBFEND1", 8);
 		s.Write(trailer);
 		s.owner->reference.file_size = s.position;
-		s.owner->reference.footer_sha256 = Digest(root, s.hash_provider.get());
+		s.owner->reference.footer_sha256 = Digest(root, *s.hash_provider);
 		EncodeBaseFileRef(s.owner->reference);
 		s.fs.FileSync(*s.owner->file);
 		s.fs.DirectorySync(s.base_directory);
@@ -1076,20 +1064,23 @@ struct BaseSegmentReader::State {
 	    : layout(CheckLayout(std::move(prepared))), metadata(layout->metadata), fs(layout->fs),
 	      manager(layout->manager), allocator(layout->allocator), reference(layout->reference), scope(layout->scope),
 	      projection(layout->projection), options(layout->options), columns(layout->columns),
-	      hash_provider(ConfiguredHashProvider(manager)), max_read_rows(read_rows ? read_rows : options.max_read_rows),
+	      hash_provider(GetHashProvider(manager)), max_read_rows(read_rows ? read_rows : options.max_read_rows),
 	      budget(manager, READER_STATE_BYTES), metrics(include_layout_work ? layout->metrics : BaseReadMetrics {}) {
-		budget.Take(sizeof(*this));
+		budget.Take(sizeof(*this) + HASH_PROVIDER_CONTROL_BYTES);
 	}
 	static std::shared_ptr<const BaseSegmentLayout> CheckLayout(std::shared_ptr<const BaseSegmentLayout> layout) {
 		Require(bool(layout), "Base reader requires an authenticated layout");
 		return layout;
 	}
-	Vector ReadPage(const Page &page, const LogicalType &type, BaseReadMetrics &sample,
-	                optional_ptr<ScanReadMetrics> scan_metrics) {
+	void ReadPage(const Page &page, const LogicalType &type, DataChunk &decoded, BaseReadMetrics &sample,
+	              optional_ptr<ScanReadMetrics> scan_metrics, bool append = false) {
+		Require(!append || !retained_owner, "Shared decoded Base pages cannot append into caller output");
 		if (retained_owner) {
 			const auto found = decoded_pages.find(page.offset);
 			if (found != decoded_pages.end()) {
-				return Vector::Ref(found->second);
+				decoded.InitializeEmpty({type});
+				decoded.data[0].Reference(found->second);
+				return;
 			}
 		}
 		if (scan_metrics) {
@@ -1106,14 +1097,14 @@ struct BaseSegmentReader::State {
 		auto bytes = std::string_view(reinterpret_cast<const char *>(payload.get()), page.stored_length);
 		{
 			ScanReadTimer sample(scan_metrics, &ScanReadMetrics::base_payload_auth_ns);
-			Require(Digest(bytes, hash_provider.get()) == page.digest, "Base page checksum mismatch");
+			Require(Digest(bytes, *hash_provider) == page.digest, "Base page checksum mismatch");
 		}
-		Vector decoded(type, nullptr);
 		{
 			ScanReadTimer sample(scan_metrics, &ScanReadMetrics::base_decode_ns);
-			DecodeColumnPage({StoragePhysicalType(type), page.row_count, page.encoding, page.compression,
-			                  page.null_count, page.decoded_length, bytes},
-			                 allocator, decoded, options.max_page_bytes);
+			const ColumnPageView view {StoragePhysicalType(type), page.row_count,      page.encoding, page.compression,
+			                           page.null_count,           page.decoded_length, bytes};
+			auto decode = append ? AppendColumnPageInto : DecodeColumnPageInto;
+			decode(view, allocator, decoded, {}, options.max_page_bytes);
 		}
 		if (scan_metrics) {
 			++scan_metrics->base_pages_decoded;
@@ -1122,9 +1113,8 @@ struct BaseSegmentReader::State {
 		sample.payload_bytes = Add(sample.payload_bytes, page.stored_length);
 		sample.pages_decoded = Add(sample.pages_decoded, 1);
 		if (retained_owner) {
-			decoded_pages.emplace(page.offset, Vector::Ref(decoded));
+			decoded_pages.emplace(page.offset, Vector::Ref(decoded.data[0]));
 		}
-		return decoded;
 	}
 
 	std::shared_ptr<const BaseSegmentLayout> layout;
@@ -1188,27 +1178,58 @@ void BaseSegmentReader::ReadRange(idx_t first, idx_t count, DataChunk &output,
 		types.push_back(spec.type);
 	}
 	DataChunk staging;
-	staging.Initialize(s.allocator, types, MaxValue<idx_t>(count, 1));
 	auto metrics = s.metrics;
 	for (idx_t col = 0; col < s.columns.size(); ++col) {
 		const auto &pages = s.columns[col];
 		auto cursor = std::lower_bound(pages.begin(), pages.end(), first, [](const Page &page, idx_t row) {
 			return page.first_row + page.row_count <= row;
 		});
-		for (; cursor != pages.end() && cursor->first_row < first + count; ++cursor) {
-			const auto &page = *cursor;
-			const auto begin = MaxValue(first, page.first_row);
-			const auto end = MinValue(first + count, page.first_row + page.row_count);
-			if (begin >= end) {
-				continue;
+		const bool transfer =
+		    !s.retained_owner && cursor != pages.end() && cursor->first_row == first && cursor->row_count == count;
+		DataChunk column;
+		if (transfer) {
+			s.ReadPage(*cursor, types[col], column, metrics, scan_metrics);
+		} else {
+			column.Initialize(s.allocator, {types[col]}, MaxValue<idx_t>(count, 1));
+			for (; cursor != pages.end() && cursor->first_row < first + count; ++cursor) {
+				const auto &page = *cursor;
+				const auto begin = MaxValue(first, page.first_row);
+				const auto end = MinValue(first + count, page.first_row + page.row_count);
+				if (begin >= end) {
+					continue;
+				}
+				if (!s.retained_owner && begin == page.first_row && end - begin == page.row_count) {
+					s.ReadPage(page, types[col], column, metrics, scan_metrics, true);
+					if (scan_metrics) {
+						scan_metrics->base_page_cells_decoded_direct += end - begin;
+					}
+					continue;
+				}
+				DataChunk decoded;
+				s.ReadPage(page, types[col], decoded, metrics, scan_metrics);
+				ScanReadTimer copy_time(scan_metrics, &ScanReadMetrics::base_copy_ns);
+				Vector slice(decoded.data[0], begin - page.first_row, end - page.first_row);
+				column.data[0].Append(slice, end - begin);
+				if (scan_metrics) {
+					scan_metrics->base_page_cells_copied += end - begin;
+				}
 			}
-			auto decoded = s.ReadPage(page, types[col], metrics, scan_metrics);
-			ScanReadTimer copy_time(scan_metrics, &ScanReadMetrics::base_copy_ns);
-			Vector slice(decoded, begin - page.first_row, end - page.first_row);
-			staging.data[col].Append(slice, end - begin);
+		}
+		column.CheckCardinality(count);
+		{
+			ScanReadTimer transfer_time(scan_metrics, &ScanReadMetrics::base_copy_ns);
+			if (col == 0) {
+				staging.Move(column);
+			} else {
+				staging.Fuse(column);
+			}
+		}
+		if (transfer && scan_metrics) {
+			scan_metrics->base_page_cells_reused += count;
 		}
 	}
 	if (types.empty()) {
+		staging.Initialize(s.allocator, types, MaxValue<idx_t>(count, 1));
 		staging.SetChildCardinality(count);
 	}
 	staging.CheckCardinality(count);
@@ -1261,9 +1282,13 @@ void BaseSegmentReader::ReadSelected(std::span<const uint32_t> rows, DataChunk &
 			}
 		}
 		for (const auto &entry : selected) {
-			auto decoded = s.ReadPage(pages[entry.first], types[column], metrics, scan_metrics);
+			DataChunk decoded;
+			s.ReadPage(pages[entry.first], types[column], decoded, metrics, scan_metrics);
 			ScanReadTimer copy_time(scan_metrics, &ScanReadMetrics::base_copy_ns);
-			ScatterStorageColumn(decoded, entry.second, staging.data[column]);
+			ScatterStorageColumn(decoded.data[0], entry.second, staging.data[column]);
+			if (scan_metrics) {
+				scan_metrics->base_page_cells_copied += entry.second.size();
+			}
 		}
 	}
 	staging.SetChildCardinality(rows.size());
