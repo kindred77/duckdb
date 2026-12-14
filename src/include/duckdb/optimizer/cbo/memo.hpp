@@ -84,6 +84,22 @@ class NativeCandidatePlan;
 class Binder;
 class SearchBudget;
 
+//! A mapping between the original column coordinates of two equivalent groups.
+class MemoSlotMapping {
+public:
+	idx_t GetColumnCount() const;
+	idx_t GetTarget(idx_t source) const;
+	optional_idx FindSource(idx_t target) const;
+
+private:
+	friend class Memo;
+	explicit MemoSlotMapping(idx_t column_count);
+	explicit MemoSlotMapping(vector<idx_t> slots);
+
+	idx_t column_count;
+	vector<idx_t> slots;
+};
+
 //! Borrowed logical outputs in the requested group's original coordinates; valid until Memo mutation.
 class MemoOutputLayout {
 public:
@@ -128,6 +144,8 @@ public:
 	                                    const std::function<void()> &checkpoint = {}) const;
 	vector<idx_t> GetOutputSlotMapping(GroupId group) const;
 	vector<idx_t> GetGroupSlotMapping(GroupId from, GroupId to, const std::function<void()> &checkpoint = {}) const;
+	//! Read equivalent-group coordinates without allocating a permutation for identity paths.
+	MemoSlotMapping GetSlotMapping(GroupId from, GroupId to, const std::function<void()> &checkpoint = {}) const;
 	bool HasSameOutputCoordinates(GroupId left, GroupId right, const std::function<void()> &checkpoint = {}) const;
 	vector<ColumnBinding> GetOutputBindings(GroupId group) const;
 	//! Stable coordinates at group creation; does not materialize any logical plan.

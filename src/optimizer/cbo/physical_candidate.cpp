@@ -441,8 +441,8 @@ struct NativePhysicalCandidateProvider::State {
 		return provider_version;
 	}
 
-	vector<idx_t> Slots(GroupId from, GroupId to, NativeCandidateWork &work) const {
-		return memo.GetGroupSlotMapping(from, to, [&]() { work.Step(); });
+	MemoSlotMapping Slots(GroupId from, GroupId to, NativeCandidateWork &work) const {
+		return memo.GetSlotMapping(from, to, [&]() { work.Step(); });
 	}
 
 	vector<PropertyColumn> Columns(GroupId group, NativeCandidateWork &work) const {
@@ -532,20 +532,15 @@ struct NativePhysicalCandidateProvider::State {
 		vector<vector<idx_t>> result;
 		for (auto expression : memo.GetLogicalGroupExpressions(group)) {
 			auto keys = UniqueSetsForExpression(expression, work, depth, nodes, active);
-			auto mapping = Slots(group, memo.GetExpressionGroup(expression), work);
-			vector<idx_t> inverse(mapping.size());
-			for (idx_t i = 0; i < mapping.size(); i++) {
-				work.Step();
-				inverse[mapping[i]] = i;
-			}
+			auto mapping = Slots(memo.GetExpressionGroup(expression), group, work);
 			for (auto &key : keys) {
 				vector<idx_t> slots;
 				for (auto slot : key) {
 					work.Step();
-					if (slot >= inverse.size()) {
+					if (slot >= mapping.GetColumnCount()) {
 						throw InternalException("Native unique-set owner slot is outside its layout");
 					}
-					slots.push_back(inverse[slot]);
+					slots.push_back(mapping.GetTarget(slot));
 				}
 				std::sort(slots.begin(), slots.end());
 				result.push_back(std::move(slots));
@@ -569,7 +564,7 @@ struct NativePhysicalCandidateProvider::State {
 		const auto canonical = memo.ResolveGroup(owner);
 		auto layout = memo.GetOutputLayout(canonical, [&]() { work.Step(); });
 		shared_ptr<const NativeChildStatisticsColumns> dependencies;
-		vector<idx_t> output_slots;
+		optional<MemoSlotMapping> output_slots;
 		if (!candidate.enforcer) {
 			dependencies =
 			    memo.GetOperatorSnapshot(candidate.expression).GetChildStatisticsColumns([&]() { work.Step(); });
@@ -599,7 +594,7 @@ struct NativePhysicalCandidateProvider::State {
 					    throw InvalidInputException("Native statistics request changes an output slot or type");
 				    }
 				    if (dependencies) {
-					    const auto slot = output_slots.empty() ? needed.slot : output_slots[needed.slot];
+					    const auto slot = output_slots ? output_slots->GetTarget(needed.slot) : needed.slot;
 					    for (auto &dependency : dependencies->forwarded[slot]) {
 						    if (dependency.first == child) {
 							    columns.push_back(dependency.second);
@@ -1511,10 +1506,10 @@ struct NativePhysicalCandidateProvider::State {
 					    return false;
 				    }
 				    auto index = partition->Cast<BoundReferenceExpression>().Index();
-				    if (index >= child_slots.size()) {
+				    if (index >= child_slots.GetColumnCount()) {
 					    return false;
 				    }
-				    slots.push_back(child_slots[index]);
+				    slots.push_back(child_slots.GetTarget(index));
 			    }
 			    auto columns = PartitionColumns(*input, slots, work.budget);
 			    if (!columns) {
@@ -1841,11 +1836,11 @@ struct NativePhysicalCandidateProvider::State {
 				request.single_source = required.single_source;
 				for (auto slot : required.single_value_partitions) {
 					work.Step();
-					auto found = std::find(outputs.begin(), outputs.end(), slot);
-					if (found == outputs.end() || idx_t(found - outputs.begin()) >= inputs.size()) {
+					auto position = outputs.FindSource(slot);
+					if (!position.IsValid() || position.GetIndex() >= inputs.GetColumnCount()) {
 						return nullopt;
 					}
-					request.single_value_partitions.push_back(inputs[idx_t(found - outputs.begin())]);
+					request.single_value_partitions.push_back(inputs.GetTarget(position.GetIndex()));
 				}
 			} else if (!required.single_value_partitions.empty()) {
 				return nullopt;
@@ -1913,11 +1908,11 @@ struct NativePhysicalCandidateProvider::State {
 					result.properties.order.scope = input.order.scope;
 					for (auto key : input.order.keys) {
 						work.Step();
-						auto position = std::find(inputs.begin(), inputs.end(), key.slot);
-						if (position == inputs.end()) {
+						auto position = inputs.FindSource(key.slot);
+						if (!position.IsValid()) {
 							break;
 						}
-						key.slot = outputs[idx_t(position - inputs.begin())];
+						key.slot = outputs.GetTarget(position.GetIndex());
 						result.properties.order.keys.push_back(std::move(key));
 					}
 				}
@@ -1925,10 +1920,10 @@ struct NativePhysicalCandidateProvider::State {
 					if (input.partition_source.source.IsValid()) {
 						result.properties.partition_source.source = input.partition_source.source;
 						result.properties.partition_source.columns.resize(properties.columns.size());
-						for (idx_t i = 0; i < inputs.size(); i++) {
+						for (idx_t i = 0; i < inputs.GetColumnCount(); i++) {
 							work.Step();
-							result.properties.partition_source.columns[outputs[i]] =
-							    input.partition_source.columns[inputs[i]];
+							result.properties.partition_source.columns[outputs.GetTarget(i)] =
+							    input.partition_source.columns[inputs.GetTarget(i)];
 						}
 					}
 					if (input.single_value_partitions == request.single_value_partitions) {
@@ -2017,11 +2012,11 @@ struct NativePhysicalCandidateProvider::State {
 		if (!reservoir) {
 			for (auto key : required.order.keys) {
 				work.Step();
-				auto position = std::find(outputs.begin(), outputs.end(), key.slot);
-				if (position == outputs.end()) {
+				auto position = outputs.FindSource(key.slot);
+				if (!position.IsValid()) {
 					return nullopt;
 				}
-				key.slot = inputs[idx_t(position - outputs.begin())];
+				key.slot = inputs.GetTarget(position.GetIndex());
 				request.order.keys.push_back(std::move(key));
 			}
 			request.order.scope = required.order.scope;
@@ -2115,21 +2110,21 @@ struct NativePhysicalCandidateProvider::State {
 					result.properties.order.scope = input.order.scope;
 					for (auto key : input.order.keys) {
 						work.Step();
-						auto position = std::find(inputs.begin(), inputs.end(), key.slot);
-						if (position == inputs.end()) {
+						auto position = inputs.FindSource(key.slot);
+						if (!position.IsValid()) {
 							break;
 						}
-						key.slot = outputs[idx_t(position - inputs.begin())];
+						key.slot = outputs.GetTarget(position.GetIndex());
 						result.properties.order.keys.push_back(std::move(key));
 					}
 				}
 				if (!selected[0]->statistics || !selected[0]->baseline_statistics) {
 					throw InternalException("Native SAMPLE statistics require a complete selected child pair");
 				}
-				vector<idx_t> mapping(outputs.size());
-				for (idx_t i = 0; i < outputs.size(); i++) {
+				vector<idx_t> mapping(outputs.GetColumnCount());
+				for (idx_t i = 0; i < outputs.GetColumnCount(); i++) {
 					work.Step();
-					mapping[outputs[i]] = inputs[i];
+					mapping[outputs.GetTarget(i)] = inputs.GetTarget(i);
 				}
 				const auto &bindings = memo.GetOriginalOutputBindings(context_key.group);
 				optional<double> physical_rate;
@@ -2185,7 +2180,8 @@ struct NativePhysicalCandidateProvider::State {
 				                             : 1;
 				cost.sample_blocking = blocking || program.limit_mode == NativeSampleLimitMode::BATCH;
 				const auto memory = DescribeNativeSampleMemory(
-				    program, cost.inputs[0].local_rows, cost.inputs[0].width_bytes, inputs.size(), native_threads,
+				    program, cost.inputs[0].local_rows, cost.inputs[0].width_bytes, inputs.GetColumnCount(),
+				    native_threads,
 				    view.relation.max_cardinality.IsValid() && view.relation.max_cardinality.GetIndex() == 0);
 				cost.fixed_memory_bytes = memory.initial_bytes;
 				cost.sample_memory_bytes = memory.peak_bytes;
@@ -2275,12 +2271,12 @@ struct NativePhysicalCandidateProvider::State {
 		auto &snapshot = memo.GetOperatorSnapshot(plan.expression);
 		auto &op = snapshot.GetOperator();
 		auto outputs = Slots(memo.GetExpressionGroup(plan.expression), plan.key.group, work);
-		vector<optional_idx> result(outputs.size());
+		vector<optional_idx> result(outputs.GetColumnCount());
 		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 			if (op.Cast<LogicalCTERef>().cte_index == cte) {
-				for (idx_t i = 0; i < outputs.size(); i++) {
+				for (idx_t i = 0; i < outputs.GetColumnCount(); i++) {
 					work.Step();
-					result[outputs[i]] = i;
+					result[outputs.GetTarget(i)] = i;
 				}
 			}
 			return result;
@@ -2296,7 +2292,7 @@ struct NativePhysicalCandidateProvider::State {
 			auto &bindings = snapshot.GetChildOutputBindings()[i];
 			for (idx_t j = 0; j < bindings.size(); j++) {
 				work.Step();
-				auto value = child[slots[j]];
+				auto value = child[slots.GetTarget(j)];
 				auto inserted = columns.emplace(bindings[j], value);
 				auto &previous = inserted.first->second;
 				if (!inserted.second && (previous.IsValid() != value.IsValid() ||
@@ -2305,7 +2301,7 @@ struct NativePhysicalCandidateProvider::State {
 				}
 			}
 		}
-		for (idx_t i = 0; i < outputs.size(); i++) {
+		for (idx_t i = 0; i < outputs.GetColumnCount(); i++) {
 			work.Step();
 			auto binding = snapshot.GetOutputBindings()[i];
 			if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
@@ -2318,7 +2314,7 @@ struct NativePhysicalCandidateProvider::State {
 			}
 			auto found = columns.find(binding);
 			if (found != columns.end()) {
-				result[outputs[i]] = found->second;
+				result[outputs.GetTarget(i)] = found->second;
 			}
 		}
 		return result;
@@ -2348,19 +2344,19 @@ struct NativePhysicalCandidateProvider::State {
 		auto required = producer.key.required;
 		for (auto &column : required.columns) {
 			work.Step();
-			column.slot = remap[column.slot];
+			column.slot = remap.GetTarget(column.slot);
 		}
 		for (auto &key : required.distribution.keys) {
 			work.Step();
-			key = remap[key];
+			key = remap.GetTarget(key);
 		}
 		for (auto &key : required.single_value_partitions) {
 			work.Step();
-			key = remap[key];
+			key = remap.GetTarget(key);
 		}
 		for (auto &key : required.order.keys) {
 			work.Step();
-			key.slot = remap[key.slot];
+			key.slot = remap.GetTarget(key.slot);
 		}
 		auto previous = required;
 		required.order = OrderSpec();
@@ -2371,10 +2367,10 @@ struct NativePhysicalCandidateProvider::State {
 				break;
 			}
 			auto source = columns[key.slot].GetIndex();
-			if (source >= output.size()) {
+			if (source >= output.GetColumnCount()) {
 				throw InternalException("Native CTE order mapping changes producer arity");
 			}
-			key.slot = output[source];
+			key.slot = output.GetTarget(source);
 			required.order.keys.push_back(std::move(key));
 		}
 		return required.order.keys.empty() || required == previous ? nullopt
@@ -2426,23 +2422,18 @@ struct NativePhysicalCandidateProvider::State {
 			return;
 		}
 		auto input = statistics.GetCTEProducerGroup(consumer.expression);
-		auto input_slots = Slots(input, producer.key.group, work);
+		auto input_slots = Slots(producer.key.group, input, work);
 		auto output_slots = Slots(memo.GetExpressionGroup(consumer.expression), consumer.key.group, work);
-		if (input_slots.size() != output_slots.size()) {
+		if (input_slots.GetColumnCount() != output_slots.GetColumnCount()) {
 			throw InvalidInputException("Native CTE physical input changes its producer layout");
-		}
-		vector<idx_t> mapping(input_slots.size());
-		for (idx_t i = 0; i < mapping.size(); i++) {
-			work.Step();
-			mapping[input_slots[i]] = output_slots[i];
 		}
 		properties.order = producer.properties.order;
 		for (auto &key : properties.order.keys) {
 			work.Step();
-			if (key.slot >= mapping.size()) {
+			if (key.slot >= input_slots.GetColumnCount()) {
 				throw InvalidInputException("Native CTE producer order has an invalid output slot");
 			}
-			key.slot = mapping[key.slot];
+			key.slot = output_slots.GetTarget(input_slots.GetTarget(key.slot));
 		}
 	}
 
@@ -2458,10 +2449,11 @@ struct NativePhysicalCandidateProvider::State {
 			throw InternalException("Selected native layout has a foreign child");
 		}
 		auto &layout = GetSelectedLayout(child, work, depth + 1);
-		auto positions = Slots(groups[child_index], child->key.group, work);
-		for (auto &slot : positions) {
+		auto mapping = Slots(groups[child_index], child->key.group, work);
+		vector<idx_t> positions(mapping.GetColumnCount());
+		for (idx_t slot = 0; slot < positions.size(); slot++) {
 			work.Step();
-			slot = layout.at(slot);
+			positions[slot] = layout.at(mapping.GetTarget(slot));
 		}
 		return positions;
 	}
@@ -2563,7 +2555,12 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		auto result = make_uniq<SelectedLayout>();
 		result->owner = owner;
-		result->positions = Slots(owner->key.group, memo.GetExpressionGroup(owner->expression), work);
+		auto mapping = Slots(owner->key.group, memo.GetExpressionGroup(owner->expression), work);
+		result->positions.resize(mapping.GetColumnCount());
+		for (idx_t slot = 0; slot < result->positions.size(); slot++) {
+			work.Step();
+			result->positions[slot] = mapping.GetTarget(slot);
+		}
 		MapSelectedOutputPositions(*owner, result->positions, work, depth);
 		auto inserted = selected_layouts.emplace(*owner, std::move(result));
 		return inserted.first->second->positions;
@@ -2834,14 +2831,13 @@ struct NativePhysicalCandidateProvider::State {
 							    valid = false;
 							    return;
 						    }
-						    const auto slot = parent_slots[idx_t(at - bindings.begin())];
-						    auto source = std::find(child_slots.begin(), child_slots.end(), slot);
-						    if (source == child_slots.end()) {
+						    const auto slot = parent_slots.GetTarget(idx_t(at - bindings.begin()));
+						    auto source = child_slots.FindSource(slot);
+						    if (!source.IsValid()) {
 							    valid = false;
 							    return;
 						    }
-						    const auto input =
-						        scan_bindings[idx_t(source - child_slots.begin())].column_index.GetIndex();
+						    const auto input = scan_bindings[source.GetIndex()].column_index.GetIndex();
 						    node = make_uniq<BoundReferenceExpression>(ref.GetReturnType(), input);
 					    });
 					if (!valid) {
@@ -2856,12 +2852,12 @@ struct NativePhysicalCandidateProvider::State {
 					if (at == bindings.end()) {
 						return nullopt;
 					}
-					const auto slot = parent_slots[idx_t(at - bindings.begin())];
-					auto source = std::find(child_slots.begin(), child_slots.end(), slot);
-					if (source == child_slots.end()) {
+					const auto slot = parent_slots.GetTarget(idx_t(at - bindings.begin()));
+					auto source = child_slots.FindSource(slot);
+					if (!source.IsValid()) {
 						return nullopt;
 					}
-					final_columns.push_back(scan_bindings[idx_t(source - child_slots.begin())].column_index.GetIndex());
+					final_columns.push_back(scan_bindings[source.GetIndex()].column_index.GetIndex());
 				}
 				auto &facts = get.function.get_scan_work ? scan_work_states[get.function.get_scan_work]
 				                                         : staged_filter_states[get.function.get_staged_filter];
@@ -2986,9 +2982,9 @@ struct NativePhysicalCandidateProvider::State {
 		    op.Cast<LogicalGet>().function.get_partition_info) {
 			properties.partition_source.source = optional_idx(expression.index);
 			properties.partition_source.columns.resize(properties.columns.size());
-			for (idx_t i = 0; i < output_slots.size(); i++) {
+			for (idx_t i = 0; i < output_slots.GetColumnCount(); i++) {
 				work.Step();
-				properties.partition_source.columns[output_slots[i]] = optional_idx(i);
+				properties.partition_source.columns[output_slots.GetTarget(i)] = optional_idx(i);
 			}
 		}
 		vector<RequiredProperties> child_requests;
@@ -3037,11 +3033,11 @@ struct NativePhysicalCandidateProvider::State {
 			vector<idx_t> positions;
 			for (auto slot : required.single_value_partitions) {
 				work.Step();
-				auto found = std::find(output_slots.begin(), output_slots.end(), slot);
-				if (found == output_slots.end()) {
+				auto position = output_slots.FindSource(slot);
+				if (!position.IsValid()) {
 					return nullopt;
 				}
-				positions.push_back(idx_t(found - output_slots.begin()));
+				positions.push_back(position.GetIndex());
 			}
 			if (!PhysicalPlanGenerator::HasSingleValuePartitions(context, get, positions)) {
 				return nullopt;
@@ -3057,16 +3053,16 @@ struct NativePhysicalCandidateProvider::State {
 			auto child_slots = Slots(children[source_child], memo.ResolveGroup(children[source_child]), work);
 			for (idx_t i = 0; i < inputs.size(); i++) {
 				work.Step();
-				input_slots.emplace(inputs[i], child_slots[i]);
+				input_slots.emplace(inputs[i], child_slots.GetTarget(i));
 			}
 			for (idx_t i = 0; i < outputs.size(); i++) {
 				work.Step();
 				if (implementation == NativePhysicalImplementation::PROJECTION) {
-					output_to_input[output_slots[i]] = InputSlot(input_slots, *op.expressions[i], work);
+					output_to_input[output_slots.GetTarget(i)] = InputSlot(input_slots, *op.expressions[i], work);
 				} else {
 					auto input = input_slots.find(outputs[i]);
 					if (input != input_slots.end()) {
-						output_to_input[output_slots[i]] = input->second;
+						output_to_input[output_slots.GetTarget(i)] = input->second;
 					}
 				}
 			}
@@ -3136,7 +3132,7 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				const auto &type = key.expression->GetReturnType();
 				properties.order.keys.push_back(
-				    {output_slots[idx_t(found - source_outputs.begin())], key.type, key.null_order,
+				    {output_slots.GetTarget(idx_t(found - source_outputs.begin())), key.type, key.null_order,
 				     type.id() == LogicalTypeId::VARCHAR ? StringType::GetCollation(type) : ""});
 			}
 		}
@@ -3360,12 +3356,12 @@ struct NativePhysicalCandidateProvider::State {
 			vector<ColumnBinding> bindings(raw_bindings.size());
 			for (idx_t i = 0; i < bindings.size(); i++) {
 				work.Step();
-				bindings[child_slots[i]] = raw_bindings[i];
+				bindings[child_slots.GetTarget(i)] = raw_bindings[i];
 			}
 			vector<idx_t> projections;
 			for (auto index : order.projection_map) {
 				work.Step();
-				projections.push_back(child_slots[index]);
+				projections.push_back(child_slots.GetTarget(index));
 			}
 			PrepareSortCost(order.orders, child_requests[0].columns, std::move(bindings), std::move(projections), work,
 			                result.cost);

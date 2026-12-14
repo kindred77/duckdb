@@ -169,12 +169,30 @@ TEST_CASE("CBO self slot mappings avoid traversing the same alias coordinates tw
 		auto slots = memo.GetGroupSlotMapping(group, group, [&]() { work++; });
 		CHECK(slots == vector<idx_t> {0, 1});
 		CHECK(work <= slots.size());
+
+		work = 0;
+		auto direct = memo.GetSlotMapping(group, group, [&]() { work++; });
+		CHECK(direct.GetColumnCount() == 2);
+		CHECK(direct.GetTarget(0) == 0);
+		CHECK(direct.FindSource(1).GetIndex() == 1);
+		CHECK_FALSE(direct.FindSource(2).IsValid());
+		CHECK(work == 0);
 	}
 	CHECK(memo.GetGroupSlotMapping(first, second) == vector<idx_t> {1, 0});
 	CHECK(memo.GetGroupSlotMapping(second, first) == vector<idx_t> {1, 0});
+	auto mapping = memo.GetSlotMapping(first, second);
+	CHECK(mapping.GetColumnCount() == 2);
+	CHECK(mapping.GetTarget(0) == 1);
+	CHECK(mapping.FindSource(0).GetIndex() == 1);
+	CHECK_FALSE(mapping.FindSource(2).IsValid());
+	REQUIRE_THROWS_WITH(memo.GetSlotMapping(first, second, []() { throw InvalidInputException("cancel permutation"); }),
+	                    Catch::Contains("cancel permutation"));
+	CHECK(memo.GetSlotMapping(second, first).GetTarget(1) == 0);
 	auto unrelated = memo.GetChildGroups(memo.GetRepresentativeExpressionId(first))[0];
 	CHECK_THROWS_WITH(memo.GetGroupSlotMapping(first, unrelated), Catch::Contains("unrelated"));
 	CHECK_THROWS_WITH(memo.GetGroupSlotMapping(GroupId(), GroupId()), Catch::Contains("Group ID"));
+	CHECK_THROWS_WITH(memo.GetSlotMapping(first, unrelated), Catch::Contains("unrelated"));
+	CHECK_THROWS_WITH(memo.GetSlotMapping(GroupId(), GroupId()), Catch::Contains("Group ID"));
 	CHECK(memo.GetVersion() == version);
 }
 

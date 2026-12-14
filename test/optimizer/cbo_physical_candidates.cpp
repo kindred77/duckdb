@@ -368,6 +368,9 @@ TEST_CASE("CBO physical requests reuse native child statistics dependencies",
 	auto second = prepare();
 	const auto warm_work = budget.GetConsumedWork(SearchWork::GENERATE) - warm_start;
 	CHECK(warm_work + 21 <= warm_start - cold_start);
+	if (!alias) {
+		CHECK(warm_work <= 37);
+	}
 	key.inputs.relational.statistics_columns = {columns[alias ? mapping[1] : 1]};
 	auto left = first.child_request(0, key, {});
 	auto right = first.child_request(1, key, {});
