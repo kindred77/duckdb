@@ -921,5 +921,47 @@
     "CMakeCache.txt": "a77ba3118228e956f8504594585486573c8d94addf23dba1bae65795a576e189",
     "extension/rocksdb/execution/rocks_scan.cpp": "ea778a8e609cb028202b5f4540d25d8770f20956eca89e14a53b6e17ea48baca",
     "test/rocksdb/test_catalog_scan.cpp": "2cd7513ad0b010ff21b2cd3ba0731fadeca264509b0d34f42d9c78da2dedeebf"
+  },
+  "slice_commit": "98c409b419d",
+  "integration": {
+    "head": "8b2b4093ea40eae4643e44ec5b508563e5f5638b",
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\aggregate_bounds_merged_modules_20261214a",
+    "manifest": {
+      "duckdb.exe": "aa5e3dbbff4319fe7dec89d279739391bd3c3af1a53e197c3eb6d7223f33d91e",
+      "src/duckdb.dll": "0467b350d73fb296aa516c3cab54ded6824372e21b67ad2116540600a3726166",
+      "extension/test/test.duckdb_extension": "9d7449d63a7daa082d4fcb2260ca82320815b555c476e8ba7a41f641e91a3cba",
+      "extension/rocksdb/rocksdb.duckdb_extension": "5050726d08add6755bb41131ff4e45b72cbd0544042d85cb3609100110beeb21",
+      "test/extension/yihudb_rocks_tests.duckdb_extension": "c169d09bfda1e1a1d446388c5c553e500d0e0fc106aa31ca917d6a3862e94d8e",
+      "test/extension/yihudb_program_tests.duckdb_extension": "8fb02a48c53f61252f699ffe179ecdb3b3c9fbc70ae1c0fec705f9f0d2eeef33",
+      "CMakeCache.txt": "a77ba3118228e956f8504594585486573c8d94addf23dba1bae65795a576e189",
+      "extension/rocksdb/execution/rocks_scan.cpp": "ea778a8e609cb028202b5f4540d25d8770f20956eca89e14a53b6e17ea48baca",
+      "test/rocksdb/test_catalog_scan.cpp": "139164f1991233d51a6263b3b6bf4db0c4696a0c3a04beeecb4e76553e265737",
+      "head": "8b2b4093ea40eae4643e44ec5b508563e5f5638b"
+    },
+    "runs": {
+      "aggregate_bounds_merge_green_01": {
+        "test_count": 30,
+        "elapsed_seconds": 36.820145700126886,
+        "raw_hashes": {
+          "command.json": "be3033563a1e40a3746c92647534e1ec70b47c31faf67cc5f4f40f1d4f93faa1",
+          "inputs.json": "192806a9bc5bf53916dd7195005397439d5412f6b254d1867f8d557eb97666a7",
+          "process.json": "cdce83f5a6513547e2f5f50b03a0af2706b04b99c042cf3cb26113305d3e0134",
+          "result.json": "952a7806bfc23cb1c7e2bb821a6897274ae5ea54f0c8f3cb74bb49819da58b87",
+          "runner.log": "dbd9fe229302bf58b1ab06ec3dead78038e30d6ccf202a8a64b6512cfbc49baf"
+        }
+      },
+      "aggregate_bounds_prepared_green_01": {
+        "test_count": 2,
+        "elapsed_seconds": 4.108848900068551,
+        "raw_hashes": {
+          "command.json": "73ab1d4c4dea8605bbc1621e4aa65a088d472207cde36fb9ed7bf3997c0b89ae",
+          "inputs.json": "f8dacd32f90b5bc371a6021bae71aeb3a93794a23f80a504ffe17324a391156e",
+          "process.json": "85167d75fc60c2661cfafc693588de0b4ba6cd7eb65bd0766967dfe99acf4081",
+          "result.json": "722326686e9f6fb170cd6db285af560a49da177b9610d684f66e7fed3d99e93c",
+          "runner.log": "13e2e8fce3d28d4dc61ed0dbcd7b502ebf45bdb10b0e033ff9f5e2c839e8f391"
+        }
+      }
+    },
+    "note": "30 integration tests plus two strengthened rechecks; not 32 distinct tests; prepared rebind and fresh large-value ANALYZE covered; performance benchmark text unchanged"
   }
 }

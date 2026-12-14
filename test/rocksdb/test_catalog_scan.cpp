@@ -3663,12 +3663,35 @@ TEST_CASE("Native column statistics consume original analyzed facts in SQL colum
 		REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
 	}
 	Execute(connection, "CREATE TABLE rocks.main.large_values(id BIGINT PRIMARY KEY,value BIGINT)");
-	Execute(connection, "INSERT INTO rocks.main.large_values VALUES (1,9223372036854775807),(2,9223372036854775807)");
+	Execute(connection, "INSERT INTO rocks.main.large_values VALUES (1,1),(2,2)");
 	connection.BeginTransaction();
 	const auto overflow_table =
 	    *catalog.TransactionFor(*connection.context).Storage().CatalogName(schema, "large_values");
 	connection.Rollback();
 	catalog.Domain()->Analyze(overflow_table, 1);
+	for (const auto cbo : {false, true}) {
+		Execute(connection, cbo ? "SET debug_enable_cbo=true" : "SET debug_enable_cbo=false");
+		const auto name = cbo ? "sum_cbo" : "sum_default";
+		Execute(connection, "PREPARE " + string(name) + " AS SELECT sum(value) FROM rocks.main.large_values");
+		REQUIRE(ClientData::Get(*connection.context).prepared_statements.at(name)->properties.always_require_rebind);
+		REQUIRE(RunQuery(connection, "EXECUTE " + string(name))->Collection().GetValue(0, 0).ToString() == "3");
+	}
+	Execute(connection, "UPDATE rocks.main.large_values SET value=9223372036854775807");
+	for (const auto cbo : {false, true}) {
+		Execute(connection, cbo ? "SET debug_enable_cbo=true" : "SET debug_enable_cbo=false");
+		auto replayed = RunQuery(connection, cbo ? "EXECUTE sum_cbo" : "EXECUTE sum_default");
+		REQUIRE(replayed->Collection().GetValue(0, 0).ToString() == "18446744073709551614");
+	}
+	catalog.Domain()->Analyze(overflow_table, 1);
+	connection.BeginTransaction();
+	auto &large_transaction = catalog.TransactionFor(*connection.context);
+	auto large_entry = catalog.Table(large_transaction, catalog.Schema(large_transaction, schema), overflow_table);
+	unique_ptr<FunctionData> large_binding;
+	auto large_function = large_entry->GetScanFunction(*connection.context, large_binding);
+	auto large_cardinality = large_function.cardinality(*connection.context, large_binding.get());
+	REQUIRE(large_cardinality->has_max_cardinality);
+	REQUIRE(large_cardinality->max_cardinality == 2);
+	connection.Rollback();
 	for (const auto cbo : {false, true}) {
 		Execute(connection, cbo ? "SET debug_enable_cbo=true" : "SET debug_enable_cbo=false");
 		auto sum = RunQuery(connection, "SELECT sum(value) FROM rocks.main.large_values");
