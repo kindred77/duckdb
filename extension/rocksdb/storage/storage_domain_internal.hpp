@@ -1484,12 +1484,12 @@ struct SnapshotCore {
 	                        std::span<const BaseEntry> private_bases = {}) const {
 		std::lock_guard<std::recursive_mutex> guard(metadata_gate);
 		const auto table = std::get<0>(coordinate);
-		// A table created by the caller's private transaction has no committed manifest.
-		if (!domain->Get(Reads(),
-		                 RowGroupKey(domain->catalog, table, std::get<1>(coordinate), std::get<2>(coordinate)))) {
-			return {};
-		}
 		if (row_groups.find(coordinate) == row_groups.end()) {
+			// A table created by the caller's private transaction has no committed manifest.
+			if (!domain->Get(Reads(),
+			                 RowGroupKey(domain->catalog, table, std::get<1>(coordinate), std::get<2>(coordinate)))) {
+				return {};
+			}
 			RowGroup(table, std::get<1>(coordinate), std::get<2>(coordinate));
 		}
 		if (copy_budget) {
