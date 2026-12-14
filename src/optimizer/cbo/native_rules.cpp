@@ -155,6 +155,12 @@ namespace {
 
 struct CommonSubExpressionGenerationStopped {};
 
+void ChargeCommonExpressionCopy(const Expression &expression, const std::function<void()> &checkpoint) {
+	checkpoint();
+	ExpressionIterator::EnumerateChildren(
+	    expression, [&](const Expression &child) { ChargeCommonExpressionCopy(child, checkpoint); });
+}
+
 //! Keep selected occurrence paths disjoint so each shared slot can be evaluated against the original input.
 map<vector<idx_t>, idx_t> SelectSharedOccurrences(vector<CommonSubExpression> &expressions,
                                                   const std::function<void()> &checkpoint) {
@@ -202,8 +208,13 @@ class CommonExpressionProjection {
 public:
 	CommonExpressionProjection(TableIndex index, const vector<ColumnBinding> &bindings,
 	                           const vector<LogicalType> &types, const map<vector<idx_t>, idx_t> &occurrences,
-	                           idx_t class_count, const std::function<void()> &checkpoint)
-	    : index(index), input_types(types), occurrences(occurrences), class_slots(class_count), checkpoint(checkpoint) {
+	                           const CommonSubExpressionAnalysis &analysis, const std::function<void()> &checkpoint)
+	    : index(index), input_types(types), occurrences(occurrences), class_slots(analysis.expressions.size()),
+	      filter_sources(analysis.inline_filter_sources), checkpoint(checkpoint) {
+		for (const auto &filter : filter_sources) {
+			checkpoint();
+			rewritten_filters.emplace(filter.second, nullptr);
+		}
 		for (idx_t i = 0; i < bindings.size(); i++) {
 			checkpoint();
 			auto inserted = input_slots.emplace(bindings[i], i);
@@ -231,6 +242,24 @@ public:
 private:
 	void RewriteExpression(unique_ptr<Expression> &expression) {
 		checkpoint();
+		auto source = filter_sources.find(path);
+		if (source != filter_sources.end()) {
+			auto rewritten = rewritten_filters.at(source->second);
+			if (!rewritten) {
+				throw InternalException("Missing rewritten source for a shared aggregate filter");
+			}
+			ChargeCommonExpressionCopy(*rewritten, checkpoint);
+			expression = rewritten->Copy();
+			return;
+		}
+		RewriteValue(expression);
+		auto filter = rewritten_filters.find(path);
+		if (filter != rewritten_filters.end()) {
+			filter->second = *expression;
+		}
+	}
+
+	void RewriteValue(unique_ptr<Expression> &expression) {
 		auto selected = occurrences.find(path);
 		if (selected != occurrences.end()) {
 			auto &slot = class_slots.at(selected->second);
@@ -269,6 +298,8 @@ private:
 	const vector<LogicalType> &input_types;
 	const map<vector<idx_t>, idx_t> &occurrences;
 	vector<ProjectionIndex> class_slots;
+	const map<vector<idx_t>, vector<idx_t>> &filter_sources;
+	map<vector<idx_t>, optional_ptr<const Expression>> rewritten_filters;
 	const std::function<void()> &checkpoint;
 	column_binding_map_t<idx_t> input_slots;
 	column_binding_map_t<ProjectionIndex> passthrough;
@@ -286,7 +317,7 @@ void GenerateCommonExpressionProjection(const MemoBinding &binding, NativeRuleCo
 		return;
 	}
 	auto analysis = handle->AnalyzeCommonSubExpressions();
-	if (!analysis || analysis->empty() || snapshot.RequiresSeparateEvaluation()) {
+	if (!analysis || analysis->expressions.empty() || snapshot.RequiresSeparateEvaluation()) {
 		return;
 	}
 	const std::function<void()> checkpoint = [&]() {
@@ -295,21 +326,17 @@ void GenerateCommonExpressionProjection(const MemoBinding &binding, NativeRuleCo
 		}
 	};
 	try {
-		auto occurrences = SelectSharedOccurrences(*analysis, checkpoint);
+		auto occurrences = SelectSharedOccurrences(analysis->expressions, checkpoint);
 		if (occurrences.empty()) {
 			return;
 		}
-		std::function<void(const Expression &)> charge_copy = [&](const Expression &expression) {
-			checkpoint();
-			ExpressionIterator::EnumerateChildren(expression, charge_copy);
-		};
-		LogicalOperatorVisitor::EnumerateExpressions(handle->GetOperator(),
-		                                             [&](const unique_ptr<Expression> *expr) { charge_copy(**expr); });
+		LogicalOperatorVisitor::EnumerateExpressions(handle->GetOperator(), [&](const unique_ptr<Expression> *expr) {
+			ChargeCommonExpressionCopy(**expr, checkpoint);
+		});
 		auto parent = snapshot.CopyOperatorWithoutChildren();
 		auto child_index = context.optimizer.binder.GenerateTableIndex();
 		CommonExpressionProjection builder(child_index, handle->GetChildBindings().at(0),
-		                                   snapshot.GetChildOutputTypes().at(0), occurrences, analysis->size(),
-		                                   checkpoint);
+		                                   snapshot.GetChildOutputTypes().at(0), occurrences, *analysis, checkpoint);
 		auto projection = builder.Rewrite(*parent);
 		auto bindings = projection->GetColumnBindings();
 		auto types = projection->types;

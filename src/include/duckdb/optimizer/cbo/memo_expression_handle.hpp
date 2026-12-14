@@ -16,7 +16,7 @@ public:
 	const vector<ColumnBinding> &GetOutputBindings() const;
 	const vector<vector<ColumnBinding>> &GetChildBindings() const;
 	GroupId GetChildGroup(idx_t child) const;
-	optional<vector<CommonSubExpression>> AnalyzeCommonSubExpressions() const;
+	optional<CommonSubExpressionAnalysis> AnalyzeCommonSubExpressions() const;
 	unique_ptr<Expression> MapChildColumn(idx_t child, const BoundColumnRefExpression &column,
 	                                      bool exact_collation = true) const;
 

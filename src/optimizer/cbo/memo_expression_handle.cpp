@@ -87,11 +87,11 @@ GroupId MemoExpressionHandle::GetChildGroup(idx_t child) const {
 	return memo.GetChildGroups(expression).at(child);
 }
 
-optional<vector<CommonSubExpression>> MemoExpressionHandle::AnalyzeCommonSubExpressions() const {
+optional<CommonSubExpressionAnalysis> MemoExpressionHandle::AnalyzeCommonSubExpressions() const {
 	const auto &op = GetOperator();
 	const auto &inputs = GetChildBindings();
 	if (inputs.size() != 1) {
-		return vector<CommonSubExpression>();
+		return CommonSubExpressionAnalysis();
 	}
 	struct Incomplete {};
 	const auto checkpoint = [&]() {

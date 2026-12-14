@@ -10,6 +10,7 @@
 
 #include "duckdb/planner/column_binding.hpp"
 #include "duckdb/optimizer/rule.hpp"
+#include "duckdb/common/map.hpp"
 #include "duckdb/parser/expression_map.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 
@@ -23,6 +24,12 @@ struct CommonSubExpression {
 	vector<ColumnBinding> input_bindings;
 };
 
+struct CommonSubExpressionAnalysis {
+	vector<CommonSubExpression> expressions;
+	//! Repeated inline aggregate FILTER path -> first filter path.
+	map<vector<idx_t>, vector<idx_t>> inline_filter_sources;
+};
+
 //! The CommonSubExpression optimizer traverses the expressions of a LogicalOperator to look for duplicate expressions
 //! if there are any, it pushes a projection under the operator that resolves these expressions
 class CommonSubExpressionOptimizer : public LogicalOperatorVisitor {
@@ -34,7 +41,7 @@ public:
 	void VisitOperator(LogicalOperator &op) override;
 
 	//! Analyze one operator without borrowing expression references in the result.
-	static optional<vector<CommonSubExpression>> Analyze(const LogicalOperator &op,
+	static optional<CommonSubExpressionAnalysis> Analyze(const LogicalOperator &op,
 	                                                     const vector<ColumnBinding> &input_bindings,
 	                                                     idx_t maximum_depth, const std::function<void()> &checkpoint);
 
