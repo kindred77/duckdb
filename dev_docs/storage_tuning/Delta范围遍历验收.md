@@ -44,3 +44,6 @@ ScanReadMetrics新增两项uint64计数共16字节，随既有指标对象，A/B
 
 
 合并远端94a2aa90b3e的R3构造器/公共计划辅助后，00d6184caab完整六目标加载链重建通过，delta_range_walk_merge_green_01共36项/43秒、0skip、冻结一致。追加统计/规划/ANALYZE/PREPARE和分组集、DISTINCT、LIMIT、UNNEST、集合运算SQL门；正式CBO入口仍走旧选中计划接口，本机未执行关闭的核心C++测试。合并后源码/六模块/配置归档delta_range_walk_merged_20261214a，存储与benchmark源码逐SHA与B一致；性能ABBA仍为合并前身份，不挪作合并后秒数。
+
+
+远端再次前进到20150d4bad9，正常合并为e74d60800fb；完整六目标加载链通过，physical_plan unity对象实际依赖共享CBO/辅助头。delta_range_walk_wrappers_green_01为39通过/1 fixture缺失失败（47秒、0skip、冻结一致），原FAIL保留；未到TopN查询即失败，补F盘原仓库fixture并核对前后SHA后，delta_range_walk_topn_fixture_01单项通过（0秒测试/2.8秒驱动，0skip、冻结一致）。因此新增TopN/Prepare/物化CTE/Window四项均有实际通过证据，不声称40项在同一run全绿；39项不重复重跑。最新源码/模块/配置归档delta_range_walk_wrappers_20261214a，存储与benchmark源码仍逐SHA与有效B一致；性能保持原ABBA身份，整体目标继续active。

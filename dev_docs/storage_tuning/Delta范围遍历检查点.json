@@ -431,5 +431,21 @@
     "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\delta_range_walk_merged_20261214a",
     "manifest_sha256": "dd6c4a3583c03ff2e78a21ca40e29b98d8b94e7aef7322fa12bacd9ab47dbb00",
     "performance_rerun": false
+  },
+  "latest_integration": {
+    "head": "e74d60800fbc4060fb12bde823f9918b6862ea31",
+    "remote_merged": "20150d4bad9",
+    "run": "delta_range_walk_wrappers_green_01",
+    "passed": 39,
+    "failed": 1,
+    "failure": "TopN fixture missing before query execution; original FAIL preserved",
+    "followup_run": "delta_range_walk_topn_fixture_01",
+    "followup_passed": 1,
+    "fixture_manifest_sha256": "d4390bc2463fbe74fee6d6fcd24af0354bccf3c59a5a6f30846043c7a66af84a",
+    "frozen_unchanged": true,
+    "physical_plan_dependency_headers_verified": true,
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\delta_range_walk_wrappers_20261214a",
+    "manifest_sha256": "14b3611eff9ccd0f481c2ef439c71a97961f14cfd981770c872984b1b6431ec8",
+    "performance_rerun": false
   }
 }
