@@ -244,6 +244,7 @@ bool NativeRuleSearch::NormalizeGeneratedBindings() {
 bool NativeRuleSearch::BuildBindingKey(const MemoBinding &binding, NativeRuleDependency dependency, vector<idx_t> &key,
                                        vector<GroupId> &inputs) {
 	const bool reads_statistics = dependency == NativeRuleDependency::BINDING_STATISTICS;
+	const bool reads_root_types = dependency == NativeRuleDependency::BINDING_REGION;
 	const bool reads_filter_properties = dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES;
 	// Visit right children first to collect dependency inputs in their existing read order.
 	vector<reference<const MemoBinding>> pending {binding};
@@ -253,11 +254,21 @@ bool NativeRuleSearch::BuildBindingKey(const MemoBinding &binding, NativeRuleDep
 		if (!AppendBindingNode(current.group, current.expression, current.children.size(), key)) {
 			return false;
 		}
-		if (reads_statistics || (reads_filter_properties && !current.expression.IsValid())) {
+		if (reads_statistics || ((reads_filter_properties || reads_root_types) && !current.expression.IsValid())) {
 			inputs.push_back(current.group);
 		}
 		for (auto &child : current.children) {
 			pending.push_back(child);
+		}
+	}
+	if (reads_root_types) {
+		// Keep the observed types after the node shape so merge normalization preserves the original observations.
+		for (auto input : inputs) {
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+				return false;
+			}
+			auto representative = memo.GetRepresentativeExpressionId(input);
+			key.push_back(static_cast<idx_t>(memo.GetOperatorSnapshot(representative).GetOperator().type));
 		}
 	}
 	return true;

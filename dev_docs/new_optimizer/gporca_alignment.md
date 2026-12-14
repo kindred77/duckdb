@@ -124,6 +124,8 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 [探索绑定历史按阶段隔离](gporca_alignment_a6_stage_binding_history.md)让初始变换与晚到绑定都按实际阶段读写历史。95 项定向及相邻检查通过，Q16 九项诊断对照一致，原预算门仍开放。
 
+[归并后的输入根算子类型](gporca_alignment_a6_opaque_region_root_type.md)使 `BINDING_REGION` 在实际类型变化时补齐绑定和候选，同类型仍复用。86 项定向及相邻检查通过，Q16 九项诊断对照一致，原预算门仍开放。
+
 [Expression 在变换排队前复用已探索孩子](gporca_alignment_a6_inflight_child_continuation.md)验证局部和全局父规则均可复用当前子组证明。69 项定向检查通过，完整 CBO 为 809 通过、1 个原预算失败、0 跳过。活跃候选与根计划一致，两处中间记录改用同一上下文中的同价候选。可选工作减少 677。
 
 [全 Memo 探索恢复未完成的组调度](gporca_alignment_a6_all_exploration_resume.md)补齐局部停止后尚未排队的组，晚到时复用仍有效的组证明。71 项定向检查通过，完整 CBO 为 811 通过、1 个原预算失败、0 跳过。根搜索的九项诊断对照与工作量一致。
