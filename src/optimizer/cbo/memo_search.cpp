@@ -156,8 +156,11 @@ struct MemoSearch::State {
 		return true;
 	}
 
-	bool CompleteGroup(GroupId group, const vector<GroupExpressionId> &members) {
+	bool CompleteGroup(GroupId group, const vector<GroupExpressionId> &members, bool require_local_proofs = false) {
 		bool global = budget.HasLocalLimit();
+		if (global && require_local_proofs) {
+			return false;
+		}
 		map<idx_t, GroupPropertyVersion> dependencies;
 		if (!global) {
 			for (auto expression : members) {
@@ -165,6 +168,9 @@ struct MemoSearch::State {
 					return false;
 				}
 				if (lifecycle.HasGlobalExplorationDependency(expression)) {
+					if (require_local_proofs) {
+						return false;
+					}
 					global = true;
 					break;
 				}
@@ -175,6 +181,10 @@ struct MemoSearch::State {
 		}
 		if (global) {
 			dependencies.clear();
+		}
+		if (require_local_proofs) {
+			// Carry a drained group into the current revision only after revalidating its members.
+			lifecycle.SetState(group, MemoState::EXPLORING);
 		}
 		lifecycle.CompleteExploration(group, global, std::move(dependencies));
 		return true;
@@ -359,8 +369,17 @@ struct MemoSearch::State {
 			if (search.lifecycle.GetState(group) >= MemoState::EXPLORED) {
 				return SearchJobResult::COMPLETED;
 			}
-			if (version != search.CurrentVersion()) {
-				version = search.CurrentVersion();
+			const auto current_version = search.CurrentVersion();
+			if (version != current_version) {
+				if (expressions_scheduled && next_expression == late_expressions.size() && member_properties &&
+				    *member_properties == search.memo.GetLogicalPropertiesVersion(group) &&
+				    search.CompleteGroup(group, members, true)) {
+					return SearchJobResult::COMPLETED;
+				}
+				if (search.budget.IsExhausted()) {
+					return SearchJobResult::YIELD;
+				}
+				version = current_version;
 				expressions_scheduled = children_scheduled = false;
 				next_expression = 0;
 				completed_rules.clear();

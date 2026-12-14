@@ -4547,9 +4547,17 @@ TEST_CASE("CBO group close retains completed initial members after unrelated ins
 	REQUIRE(inserted);
 	CHECK(jobs.GetState(root) == MemoState::EXPLORED);
 	idx_t child_jobs = 0;
+	idx_t root_starts = 0;
 	for (auto &event : events) {
+		root_starts += event.type == SearchEventType::STARTED && event.key.type == SearchTaskType::EXPLORE_GROUP &&
+		               event.key.object == root.index;
 		child_jobs += event.type == SearchEventType::CREATED && event.key.type == SearchTaskType::EXPLORE_GROUP &&
 		              event.key.object == child.index;
+	}
+	if (!global && !changed_child) {
+		CHECK(root_starts == 2);
+	} else {
+		CHECK(root_starts > 2);
 	}
 	CHECK(child_jobs == (changed_child ? 2 : 1));
 	CHECK(calls == ((global || changed_child) ? 2 : 1));
