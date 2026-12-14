@@ -106,7 +106,7 @@ uint32_t EncodeValues<string_t>(const Vector &input, idx_t offset, idx_t count, 
 }
 
 template <class T>
-void DecodeValues(const_data_ptr_t data, idx_t count, idx_t size, Vector &result) {
+void DecodeValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t count, idx_t size, Vector &result) {
 	const auto validity_size = ValidityBytes(count);
 	if (size < validity_size || (size - validity_size) / sizeof(T) != count ||
 	    (size - validity_size) % sizeof(T) != 0) {
@@ -115,7 +115,7 @@ void DecodeValues(const_data_ptr_t data, idx_t count, idx_t size, Vector &result
 	auto writer = FlatVector::Writer<T>(result, count);
 	for (idx_t i = 0; i < count; ++i) {
 		auto bits = LoadLE(data + validity_size + i * sizeof(T), sizeof(T));
-		if (!Valid(data, i)) {
+		if (!Valid(validity, i)) {
 			if (bits != 0) {
 				throw InvalidInputException("Nonzero payload for a NULL column value");
 			}
@@ -134,7 +134,7 @@ void DecodeValues(const_data_ptr_t data, idx_t count, idx_t size, Vector &result
 }
 
 template <>
-void DecodeValues<string_t>(const_data_ptr_t data, idx_t count, idx_t size, Vector &result) {
+void DecodeValues<string_t>(const_data_ptr_t data, const_data_ptr_t validity, idx_t count, idx_t size, Vector &result) {
 	const auto validity_size = ValidityBytes(count);
 	if (size < validity_size || count + 1 > (size - validity_size) / sizeof(uint32_t)) {
 		throw InvalidInputException("Invalid string column offsets length");
@@ -152,7 +152,7 @@ void DecodeValues<string_t>(const_data_ptr_t data, idx_t count, idx_t size, Vect
 		if (next < previous || next > payload_size) {
 			throw InvalidInputException("Invalid string column offset range");
 		}
-		if (Valid(data, i)) {
+		if (Valid(validity, i)) {
 			writer.WriteValue(string_t(reinterpret_cast<const char *>(payload + previous), uint32_t(next - previous)));
 		} else {
 			if (next != previous) {
@@ -186,7 +186,7 @@ struct ColumnCodec {
 	uint16_t encoding;
 	idx_t (*measure)(const Vector &, idx_t, idx_t, idx_t);
 	uint32_t (*encode)(const Vector &, idx_t, idx_t, data_ptr_t);
-	void (*decode)(const_data_ptr_t, idx_t, idx_t, Vector &);
+	void (*decode)(const_data_ptr_t, const_data_ptr_t, idx_t, idx_t, Vector &);
 	void (*scatter)(const Vector &, std::span<const ColumnScatterPosition>, Vector &);
 };
 
@@ -311,34 +311,35 @@ static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &alloca
 	} else if (page.bytes.size() != page.decoded_length) {
 		throw InvalidInputException("Invalid plain storage column page length");
 	}
+	auto validity = data;
 	if (page.null_bitmap) {
 		if (page.compression ||
 		    (page.row_count % 8 && (data[ValidityBytes(page.row_count) - 1] >> (page.row_count % 8)))) {
 			throw InvalidInputException("Invalid original column page NULL bitmap");
 		}
 		data_ptr_t normalized;
-		if (scratch_bytes.size() >= MaxValue<idx_t>(page.decoded_length, 1)) {
+		if (scratch_bytes.size() >= MaxValue<idx_t>(ValidityBytes(page.row_count), 1)) {
 			normalized = scratch_bytes.data();
 		} else {
-			decoded = allocator.Allocate(MaxValue<idx_t>(page.decoded_length, 1));
+			decoded = allocator.Allocate(MaxValue<idx_t>(ValidityBytes(page.row_count), 1));
 			normalized = decoded.get();
 		}
-		memcpy(normalized, data, page.decoded_length);
+		memcpy(normalized, data, ValidityBytes(page.row_count));
 		for (idx_t index = 0; index < ValidityBytes(page.row_count); ++index) {
 			normalized[index] = ~normalized[index];
 		}
 		if (page.row_count % 8) {
 			normalized[ValidityBytes(page.row_count) - 1] &= uint8_t((1U << (page.row_count % 8)) - 1);
 		}
-		data = normalized;
+		validity = normalized;
 	}
 	uint32_t nulls = 0;
 	for (idx_t i = 0; i < page.row_count; ++i) {
-		nulls += !Valid(data, i);
+		nulls += !Valid(validity, i);
 	}
 	const auto tail_bits = page.row_count % 8;
 	if ((page.null_count && nulls != *page.null_count) ||
-	    (tail_bits != 0 && (data[ValidityBytes(page.row_count) - 1] >> tail_bits) != 0)) {
+	    (tail_bits != 0 && (validity[ValidityBytes(page.row_count) - 1] >> tail_bits) != 0)) {
 		throw InvalidInputException("Invalid column page validity or NULL count");
 	}
 	const auto type = LogicalType(codec.logical_type);
@@ -354,7 +355,7 @@ static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &alloca
 	} else {
 		staging.Reset();
 	}
-	codec.decode(data, page.row_count, page.decoded_length, staging.data[0]);
+	codec.decode(data, validity, page.row_count, page.decoded_length, staging.data[0]);
 	staging.CheckCardinality(page.row_count);
 }
 void DecodeColumnPage(const ColumnPageView &page, Allocator &allocator, Vector &output, idx_t limit) {

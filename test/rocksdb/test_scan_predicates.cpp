@@ -1093,3 +1093,51 @@ TEST_CASE("Original analyzed statistics survive reopen and report corrupt stale 
 		REQUIRE(reopened.CaptureSnapshot()->GetColumnStatistics(table, 1)->row_count == 2);
 	}
 }
+
+TEST_CASE("Original NULL bitmap normalization uses only bitmap workspace", "[rocks_null_bitmap_workspace]") {
+	SynopsisAllocationCounts counts;
+	{
+		Allocator allocator(SynopsisAllocate, SynopsisFree, SynopsisReallocate,
+		                    make_uniq<SynopsisAllocatorData>(counts));
+		Vector input(LogicalType::BIGINT);
+		{
+			auto writer = FlatVector::Writer<int64_t>(input, 9);
+			for (idx_t i = 0; i < 9; ++i) {
+				if (i == 1 || i == 8) {
+					writer.WriteNull();
+				} else {
+					writer.WriteValue(-int64_t(i) - 1);
+				}
+			}
+		}
+		auto encoded = EncodeColumnPage(input, 0, 9, Allocator::DefaultAllocator(), 1024, false);
+		auto page = encoded.View();
+		string bytes(page.bytes);
+		bytes[0] = char(~uint8_t(bytes[0]));
+		bytes[1] = char(~uint8_t(bytes[1]) & 1);
+		const auto original_bytes = bytes;
+		page.bytes = bytes;
+		page.null_bitmap = true;
+		DataChunk scratch;
+		scratch.Initialize(allocator, {LogicalType::BIGINT}, 16);
+		std::array<uint8_t, 2> bitmap {};
+		DecodeColumnPageInto(page, allocator, scratch, bitmap, 1024);
+		const auto calls = counts.calls;
+		const auto live = counts.live;
+		DecodeColumnPageInto(page, allocator, scratch, bitmap, 1024);
+		auto values = scratch.data[0].Values<int64_t>();
+		for (idx_t i = 0; i < 9; ++i) {
+			REQUIRE(values[i].IsValid() == (i != 1 && i != 8));
+			if (values[i].IsValid()) {
+				REQUIRE(values[i].GetValue() == -int64_t(i) - 1);
+			}
+		}
+		REQUIRE(page.bytes == original_bytes);
+		CHECK(counts.calls == calls);
+		counts.peak = counts.live;
+		DecodeColumnPageInto(page, allocator, scratch, {}, 1024);
+		REQUIRE(counts.live == live);
+		CHECK(counts.peak - live == bitmap.size());
+	}
+	REQUIRE(counts.live == 0);
+}
