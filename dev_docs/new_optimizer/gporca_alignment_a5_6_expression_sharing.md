@@ -90,6 +90,8 @@ SELECT a, sum(b) FROM t GROUP BY a;
 - 单行对照固定 4 字节和 260 字节输入。为独立投影中的两次转换计入字节工作后，其额外工作量分别为 6 和 70。短串 `lower` 保留独立计划，长串 `lower` 和 `upper` 选择共享计划。4,097 行也按长短输入分别取价。全部对照比较实际结果和两种剪枝模式。
 - 聚合沿用投影的字节工作量公式，从选定子计划按原始输入列坐标读取长度统计。原生 `AggregateExpressionSlots` 判定为已共享的参数及 FILTER，同步扣除重复标量节点和字节工作。无分组聚合的普通 FILTER 可共享，DISTINCT FILTER 在各自的去重输入中求值。分组聚合在投影槽复用相同 FILTER，DISTINCT 参数保留独立键位。
 - 固定聚合用 65 行对照 4 字节和 260 字节输入，覆盖共享完整参数、普通与分组 FILTER、普通与 DISTINCT 的混合 FILTER、独立 DISTINCT 键、同一计算分别出现在参数和 FILTER。`lower` 的实际转换回调在一份和两份求值路径上分别处理 65 和 130 个值，长串比短串分别增加 2,080 和 4,160 个相对工作单位。全部对照核对了执行结果。
+- 固定 Window 在 volatile 键投影、无分区且无 RANGE 偏移的完整排序、聚合 FILTER 三处按求值位置计入字符串工作。排序阶段对原生选中的兼容排序定义计价一次，其键数为组内最多。阻塞及分区原生窗口的聚合 FILTER 按组复用 `WindowSharedExpressions` 槽，流式窗口按各函数的 FILTER 执行器计价。用固定子选择的列映射读取长度统计。聚合参数、Window 函数回调的共享登记及其他排序模式仍需逐项对照。
+- 固定执行用 65 行对照 4 字节和 260 字节的字符串。阻塞组中的公共排序键和共享 FILTER 各增加 2,080 个相对工作单位，流式组中的两个独立 FILTER 共增加 4,160，volatile 键的投影增加 2,080。转换回调分别处理 130、130 和 65 个值，所有结果均逐行核对。
 
 - [ ] 在 `test/optimizer/cbo_physical_candidates.cpp`、`cbo_physical_builder.cpp` 固定同一输入的独立和共享候选，验证计算、槽读取、投影、临时列峰值及工作量分项。完整聚合实参、FILTER 和 Window 已共享的部分只扣一次，DISTINCT 保留独立键要求。测轻量算术、昂贵字符串、宽结果、极小输入及低内存反例。
 - [ ] 扩展 `optimizer/cbo/physical_candidate.cpp` 的 `ReusedAggregateExpressionWork` 及 `cost_model.cpp`，复用 `AggregateExpressionSlots` 和现有物理参数。与 Task 8 第 4 项共用计价。用固定候选重放证明昂贵重复计算可获益，便宜或超内存的共享可落选。原始路径、禁用和零预算均能独立执行，选择与合法成本排序一致，再接通正常 CBO 入口。

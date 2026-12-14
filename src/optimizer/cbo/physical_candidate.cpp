@@ -1,5 +1,7 @@
 #include "duckdb/execution/projection_plan.hpp"
 #include "duckdb/function/scalar/string_cost.hpp"
+#include "duckdb/function/window/window_shared_expressions.hpp"
+#include "duckdb/function/window/window_boundaries_state.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
@@ -1795,7 +1797,8 @@ struct NativePhysicalCandidateProvider::State {
 		return result;
 	}
 
-	idx_t WindowExpressionWork(const Expression &root, NativeCandidateWork &work) const {
+	idx_t WindowExpressionWork(const Expression &root, NativeCandidateWork &work,
+	                           const std::function<void(const Expression &)> &visit = {}) const {
 		vector<pair<reference<const Expression>, idx_t>> pending {{root, 0}};
 		idx_t count = 0;
 		while (!pending.empty()) {
@@ -1804,6 +1807,9 @@ struct NativePhysicalCandidateProvider::State {
 			pending.pop_back();
 			if (++count > 100000 || entry.second >= 1000) {
 				throw InvalidInputException("Native Window cost expression limit exceeded");
+			}
+			if (visit) {
+				visit(entry.first.get());
 			}
 			ExpressionIterator::EnumerateChildren(
 			    entry.first.get(), [&](const Expression &child) { pending.emplace_back(child, entry.second + 1); });
@@ -1822,6 +1828,29 @@ struct NativePhysicalCandidateProvider::State {
 		result.topology = environment.topology;
 		auto current = result.inputs[0];
 		auto types = program.child_types;
+		vector<idx_t> string_scan_slots;
+		optional<FunctionInputColumns> input_columns;
+		const auto collect_string_scan = [&](const Expression &node) {
+			const auto input = GetStringScanArgument(node);
+			if (input && input->GetExpressionClass() == ExpressionClass::BOUND_REF) {
+				const auto slot = input->Cast<BoundReferenceExpression>().Index();
+				if (slot < program.child_types.size()) {
+					string_scan_slots.push_back(slot);
+				}
+			}
+		};
+		const auto price_string_scans = [&](CostInput &stage) {
+			if (string_scan_slots.empty()) {
+				return;
+			}
+			if (!input_columns) {
+				input_columns.emplace(GetFunctionInputColumns(expression, work, selected_input));
+			}
+			stage.extra_cpu_work =
+			    NativeCandidateAdd(stage.extra_cpu_work,
+			                       StringScanWork(*input_columns, stage.inputs[0].local_rows, string_scan_slots, work));
+			string_scan_slots.clear();
+		};
 		auto relation = [&](const vector<LogicalType> &schema) {
 			work.Step();
 			TupleDataLayout layout;
@@ -1846,14 +1875,17 @@ struct NativePhysicalCandidateProvider::State {
 			auto &hoist = stage(CostOperation::PROJECTION, relation(program.input_types));
 			for (auto &key : program.hoisted) {
 				hoist.extra_cpu_work = NativeCandidateAdd(
-				    hoist.extra_cpu_work, double(WindowExpressionWork(*key, work)) * current.local_rows);
+				    hoist.extra_cpu_work,
+				    double(WindowExpressionWork(*key, work, collect_string_scan)) * current.local_rows);
 			}
+			price_string_scans(hoist);
 			hoist.fixed_memory_bytes = current.width_bytes * double(STANDARD_VECTOR_SIZE);
 			hoist.variable_state = current.has_variable_width;
 			types = program.input_types;
 		}
 		for (auto &group : program.groups) {
 			work.Step();
+			bool priced_shared_order = false;
 			if (group.mode != NativeWindowMode::STREAMING) {
 				auto description =
 				    PhysicalWindow::DescribeSort(context, group.expressions, types, group.partition_columns,
@@ -1874,6 +1906,27 @@ struct NativePhysicalCandidateProvider::State {
 					sorted.sort_payload_bytes = double(description.payload_width);
 					sorted.variable_state = description.variable_sort;
 					sorted.can_spill = true;
+					if (description.kind == SortStrategyKind::FULL && group.mode == NativeWindowMode::BLOCKING) {
+						const auto &order = group.expressions[PhysicalWindow::GetOrderIndex(group.expressions)]
+						                        ->Cast<BoundWindowExpression>();
+						priced_shared_order = order.Partitions().empty();
+						for (const auto &item : group.expressions) {
+							work.Step();
+							const auto &window = item->Cast<BoundWindowExpression>();
+							priced_shared_order = priced_shared_order &&
+							                      !WindowBoundariesState::HasPrecedingRange(window) &&
+							                      !WindowBoundariesState::HasFollowingRange(window);
+						}
+						if (priced_shared_order) {
+							for (const auto &key : order.OrderBy()) {
+								sorted.extra_cpu_work = NativeCandidateAdd(
+								    sorted.extra_cpu_work,
+								    double(WindowExpressionWork(*key.expression, work, collect_string_scan)) *
+								        current.local_rows);
+							}
+							price_string_scans(sorted);
+						}
+					}
 				} else if (description.kind == SortStrategyKind::TOP_N) {
 					auto &topn = stage(CostOperation::TOP_N, current);
 					topn.retained_rows = double(description.retained_rows);
@@ -1892,10 +1945,29 @@ struct NativePhysicalCandidateProvider::State {
 				    functions.fixed_memory_bytes,
 				    2 * double(PhysicalStreamingWindow::GetMaxBufferSize() + STANDARD_VECTOR_SIZE) * input_width);
 			}
+			WindowSharedExpressions::Shared filters;
 			for (auto &expression : group.expressions) {
-				functions.extra_cpu_work = NativeCandidateAdd(
-				    functions.extra_cpu_work, double(WindowExpressionWork(*expression, work)) * current.local_rows);
 				auto &window = expression->Cast<BoundWindowExpression>();
+				auto scalar_work = WindowExpressionWork(*expression, work);
+				if (priced_shared_order) {
+					for (const auto &key : window.OrderBy()) {
+						scalar_work -= WindowExpressionWork(*key.expression, work);
+					}
+				}
+				if (window.GetExpressionType() == ExpressionType::WINDOW_AGGREGATE && window.Filter()) {
+					if (group.mode == NativeWindowMode::STREAMING) {
+						WindowExpressionWork(*window.Filter(), work, collect_string_scan);
+					} else {
+						const auto next = filters.size;
+						if (WindowSharedExpressions::RegisterExpr(window.Filter(), filters) == next) {
+							WindowExpressionWork(*window.Filter(), work, collect_string_scan);
+						} else {
+							scalar_work -= WindowExpressionWork(*window.Filter(), work);
+						}
+					}
+				}
+				functions.extra_cpu_work =
+				    NativeCandidateAdd(functions.extra_cpu_work, double(scalar_work) * current.local_rows);
 				double state_width = double(sizeof(uint64_t));
 				if (window.AggregateFunction() && window.AggregateFunction()->HasStateSizeCallback()) {
 					AggregateStateInput input(*window.AggregateFunction(), window.BindInfo().get());
@@ -1908,6 +1980,7 @@ struct NativePhysicalCandidateProvider::State {
 				functions.fixed_memory_bytes =
 				    NativeCandidateAdd(functions.fixed_memory_bytes, state_rows * state_width);
 			}
+			price_string_scans(functions);
 			types = group.types;
 		}
 		bool vector_only = true;

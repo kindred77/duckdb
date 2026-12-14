@@ -48,6 +48,7 @@
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
 #include "duckdb/execution/native_physical_plan_builder.hpp"
+#include "duckdb/execution/window_plan.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/execution/executor.hpp"
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
@@ -1013,6 +1014,124 @@ private:
 	const idx_t observe_output_columns;
 };
 } // namespace
+
+TEST_CASE("CBO Window string work follows shared sort and FILTER evaluation",
+          "[cbo][cbo_native_rules][cbo_a5_window_cost]") {
+	const idx_t profile = GENERATE(0, 1, 2);
+	CAPTURE(profile);
+	const bool streaming = profile == 1;
+	const bool hoisted = profile == 2;
+	const idx_t input_rows = 65;
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto scanned_rows = make_shared_ptr<idx_t>(0);
+	auto probe = LowerFun::GetFunction();
+	auto convert = probe.GetFunctionCallback();
+	probe.SetName("window_cost_lower");
+	probe.SetStatisticsCallback(nullptr);
+	if (hoisted) {
+		probe.SetVolatile();
+	}
+	probe.SetFunctionCallback([scanned_rows, convert](DataChunk &args, ExpressionState &state, Vector &result) {
+		*scanned_rows += args.size();
+		convert(args, state, result);
+	});
+	CreateScalarFunctionInfo probe_info(std::move(probe));
+	con.context->RegisterFunction(probe_info);
+	const string filter = " FILTER (WHERE window_cost_lower(s) <> 'never')";
+	const auto frame = string(" OVER (") + (streaming ? "" : "ORDER BY window_cost_lower(s) ") +
+	                   "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)";
+	const auto query =
+	    "SELECT i," +
+	    (hoisted ? string("row_number()" + frame) : "count(i)" + filter + frame + ",max(i)" + filter + frame) +
+	    " FROM window_string_work";
+
+	vector<CostOperation> baseline_operations;
+	vector<double> baseline_work;
+	for (const idx_t repeats : {0, 64}) {
+		CAPTURE(repeats);
+		REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE TABLE window_string_work AS SELECT i, repeat('AbCd'," +
+		                          to_string(repeats) + ") || lpad(i::VARCHAR,4,'0') AS s FROM range(65) r(i)"));
+		con.BeginTransaction();
+		Parser parser(*con.context);
+		parser.ParseQuery(query);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		SearchEngine engine(memo, statistics, budget, provider);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		auto result = engine.Optimize(root, required);
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(result.best);
+		auto window = result.best;
+		while (window->input.operation != CostOperation::WINDOW) {
+			REQUIRE(window->children.size() == 1);
+			window = window->children[0];
+		}
+		const auto &recipe = provider.GetParameters(*window).GetProgram<NativeWindowRecipe>();
+		REQUIRE(recipe);
+		const auto program = recipe->Copy();
+		REQUIRE(program.groups.size() == 1);
+		REQUIRE(program.groups[0].mode == (streaming ? NativeWindowMode::STREAMING : NativeWindowMode::BLOCKING));
+		CHECK(program.hoisted.size() == idx_t(hoisted));
+		const auto &stages = window->input.window_stages;
+		if (!repeats) {
+			for (const auto &stage : stages) {
+				baseline_operations.push_back(stage.operation);
+				baseline_work.push_back(stage.extra_cpu_work);
+			}
+		} else {
+			const auto byte_work = double(input_rows * repeats * 4) / sizeof(uint64_t);
+			REQUIRE(stages.size() == baseline_work.size());
+			for (idx_t i = 0; i < stages.size(); i++) {
+				const auto &stage = stages[i];
+				REQUIRE(stage.operation == baseline_operations[i]);
+				const auto expected =
+				    !streaming && !hoisted ? (i < 2 ? byte_work : 0) : (i == 0 ? (streaming ? 2 : 1) * byte_work : 0);
+				CHECK(stage.extra_cpu_work - baseline_work[i] == expected);
+			}
+		}
+		auto fixed =
+		    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
+		PreparedStatementData data(StatementType::SELECT_STATEMENT);
+		data.types = fixed->output_types;
+		data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
+		AggregateCandidateCollector collector(data);
+		AggregateCandidateExecutor executor(*con.context);
+		*scanned_rows = 0;
+		executor.Initialize(collector);
+		const auto start = std::chrono::steady_clock::now();
+		for (;;) {
+			const auto state = executor.ExecuteTask();
+			if (IsTerminal(state)) {
+				REQUIRE(state == QueryResultState::FINISHED);
+				break;
+			}
+			REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+			if (state == QueryResultState::BLOCKED || state == QueryResultState::NO_TASKS_AVAILABLE) {
+				executor.WaitForTask();
+			}
+		}
+		executor.CancelTasks();
+		const auto &rows = collector.sink_state->Cast<AggregateCandidateRows>().rows;
+		REQUIRE(rows.size() == input_rows);
+		CHECK(*scanned_rows == input_rows * (hoisted ? 1 : 2));
+		for (const auto &row : rows) {
+			const auto key = row[0].GetValue<int64_t>();
+			CHECK(row[1] == Value::BIGINT(key + 1));
+			if (!hoisted) {
+				CHECK(row[2] == row[0]);
+			}
+		}
+		con.Rollback();
+	}
+}
 
 TEST_CASE("CBO aggregate string work follows native argument and filter slots",
           "[cbo][cbo_native_rules][cbo_cse_candidate]") {
