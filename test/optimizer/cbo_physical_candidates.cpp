@@ -7868,6 +7868,7 @@ TEST_CASE("CBO table-in-out selected input statistics and pruning use the actual
 		}
 		idx_t roots = 0;
 		vector<NativeSelectedPlan> fixed_plans;
+		vector<unique_ptr<PhysicalPlan>> direct_plans;
 		for (auto &cost : engine.GetOptimizationContext(selected.best->context).cost_contexts) {
 			if (!cost->IsExecutable()) {
 				continue;
@@ -7912,6 +7913,14 @@ TEST_CASE("CBO table-in-out selected input statistics and pruning use the actual
 			                                                physical_selection.recipes);
 			REQUIRE(capabilities.source_order == PhysicalPlanGenerator::OrderPreservationRecursive(physical->Root()));
 			REQUIRE(capabilities.supports_batch_index == physical->Root().AllSourcesSupportBatchIndex());
+			auto direct_selected =
+			    NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *planner.binder);
+			auto direct_physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(direct_selected));
+			CHECK(direct_physical->Root().GetTypes() == physical->Root().GetTypes());
+			CHECK(PhysicalPlanGenerator::OrderPreservationRecursive(direct_physical->Root()) ==
+			      capabilities.source_order);
+			CHECK(direct_physical->Root().AllSourcesSupportBatchIndex() == capabilities.supports_batch_index);
+			direct_plans.push_back(std::move(direct_physical));
 			fixed_plans.push_back(std::move(fixed));
 		}
 		REQUIRE(roots > 0);
@@ -7919,13 +7928,12 @@ TEST_CASE("CBO table-in-out selected input statistics and pruning use the actual
 		strict.resources.require_known_memory = true;
 		REQUIRE_FALSE(engine.Optimize(root, required, strict).best);
 		REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
-		for (auto &fixed : fixed_plans) {
-			auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(fixed.logical)));
-			REQUIRE_NO_FAIL(*actual);
-			REQUIRE(actual->RowCount() == 4);
+		auto check_rows = [](QueryResult &actual) {
+			REQUIRE_NO_FAIL(actual);
+			REQUIRE(actual.RowCount() == 4);
 			vector<bool> seen(4, false);
 			for (idx_t row = 0; row < 4; row++) {
-				auto value = actual->Collection().GetValue(0, row);
+				auto value = actual.Collection().GetValue(0, row);
 				REQUIRE(value.type() == LogicalType::INTEGER);
 				auto key = value.GetValue<int32_t>();
 				REQUIRE(key >= 0);
@@ -7933,6 +7941,17 @@ TEST_CASE("CBO table-in-out selected input statistics and pruning use the actual
 				REQUIRE_FALSE(seen[NumericCast<idx_t>(key)]);
 				seen[NumericCast<idx_t>(key)] = true;
 			}
+		};
+		auto prepared = con.Prepare("SELECT 0::INTEGER");
+		REQUIRE_FALSE(prepared->HasError());
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		for (idx_t index = 0; index < direct_plans.size(); index++) {
+			auto expected = con.Query(make_uniq<LogicalPlanStatement>(std::move(fixed_plans[index].logical)));
+			check_rows(*expected);
+			owner.physical_plan = std::move(direct_plans[index]);
+			owner.properties.always_require_rebind = false;
+			auto actual = prepared->Execute();
+			check_rows(*actual);
 		}
 		REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=true"));
 		con.Rollback();

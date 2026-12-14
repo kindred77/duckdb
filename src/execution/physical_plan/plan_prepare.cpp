@@ -1,5 +1,6 @@
 #include "duckdb/execution/operator/scan/physical_dummy_scan.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/planner/operator/logical_prepare.hpp"
 #include "duckdb/execution/operator/helper/physical_prepare.hpp"
 
@@ -19,7 +20,11 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalPrepare &op) {
 		}
 		op.prepared->types = op.prepared->physical_plan->Root().types;
 	}
-	return Make<PhysicalPrepare>(op.name, std::move(op.prepared), op.estimated_cardinality);
+	return BuildNativePrepare(*this, op);
+}
+
+PhysicalOperator &BuildNativePrepare(PhysicalPlanGenerator &generator, LogicalPrepare &op) {
+	return generator.Make<PhysicalPrepare>(op.name, std::move(op.prepared), op.estimated_cardinality);
 }
 
 } // namespace duckdb

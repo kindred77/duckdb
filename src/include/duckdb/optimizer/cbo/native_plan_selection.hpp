@@ -37,6 +37,8 @@ struct NativeSelectedPhysicalNode {
 	bool warn_unordered_offset = false;
 	//! Derived from the complete native subtree before execution construction consumes expressions.
 	bool repeatable = false;
+	bool subtree_has_side_effects = false;
+	bool explain_single_plan = false;
 	//! Query-local provenance for diagnostics.
 	idx_t source_stage;
 	idx_t source_cost_context;

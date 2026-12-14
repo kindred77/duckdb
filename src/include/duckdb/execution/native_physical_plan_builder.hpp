@@ -131,6 +131,8 @@ private:
 	static PhysicalOperator &CreateSelectedPlan(PhysicalPlanGenerator &generator, NativeSelectedPhysicalNode &node);
 	static PhysicalOperator &CreateSelectedPlanInternal(PhysicalPlanGenerator &generator,
 	                                                    NativeSelectedPhysicalNode &node);
+	static PhysicalOperator &EmitStagedFilter(PhysicalPlanGenerator &generator, LogicalOperator &filter,
+	                                          LogicalGet &get, const TableScanPlan &program);
 	static PhysicalOperator &BuildSelectedJoin(PhysicalPlanGenerator &generator, LogicalComparisonJoin &join,
 	                                           NativePhysicalImplementation implementation, PhysicalOperator &left,
 	                                           PhysicalOperator &right);

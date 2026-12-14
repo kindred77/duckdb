@@ -31,11 +31,11 @@ bool NativeTopNRecipe::HasDynamicFilter() const {
 	return bool(dynamic_program);
 }
 
-void NativeTopNRecipe::ValidateSignature(const LogicalTopN &logical, bool bound) const {
-	if (logical.children.size() != 1 || (!bound && logical.children[0]->types != input_types) ||
-	    logical.types != output_types || logical.limit != limit || logical.offset != offset ||
-	    logical.unpruned_offset != unpruned_offset || logical.warn_unordered_offset != warn_unordered_offset ||
-	    logical.orders.size() != orders.size()) {
+void NativeTopNRecipe::ValidateSignature(const LogicalTopN &logical, const vector<LogicalType> &actual_input,
+                                         bool bound) const {
+	if (actual_input != input_types || logical.types != output_types || logical.limit != limit ||
+	    logical.offset != offset || logical.unpruned_offset != unpruned_offset ||
+	    logical.warn_unordered_offset != warn_unordered_offset || logical.orders.size() != orders.size()) {
 		throw InternalException("Frozen TopN parameters or schema changed");
 	}
 	for (idx_t i = 0; i < orders.size(); i++) {
@@ -51,7 +51,10 @@ void NativeTopNRecipe::ValidateSignature(const LogicalTopN &logical, bool bound)
 
 void NativeTopNRecipe::Bind(ClientContext &context, LogicalTopN &logical) const {
 	scope.Validate(context, logical);
-	ValidateSignature(logical, false);
+	if (logical.children.size() != 1) {
+		throw InternalException("Frozen TopN has invalid input arity");
+	}
+	ValidateSignature(logical, logical.children[0]->types, false);
 	if (logical.dynamic_filter) {
 		throw InternalException("Frozen TopN already owns a producer");
 	}
@@ -62,7 +65,10 @@ void NativeTopNRecipe::Bind(ClientContext &context, LogicalTopN &logical) const 
 
 void NativeTopNRecipe::Validate(ClientContext &context, LogicalTopN &logical) const {
 	scope.Validate(context, logical);
-	ValidateSignature(logical, false);
+	if (logical.children.size() != 1) {
+		throw InternalException("Frozen TopN has invalid input arity");
+	}
+	ValidateSignature(logical, logical.children[0]->types, false);
 	if (bool(logical.dynamic_filter) != bool(dynamic_program)) {
 		throw InternalException("Frozen TopN producer mode changed");
 	}
@@ -90,8 +96,11 @@ PhysicalOperator &BuildNativeTopN(ClientContext &context, PhysicalPlanGenerator 
 PhysicalOperator &NativeTopNRecipe::Build(ClientContext &context, PhysicalPlanGenerator &generator,
                                           LogicalTopN &logical, PhysicalOperator &child) const {
 	scope.ValidateContext(context);
-	ValidateSignature(logical, true);
-	if (child.types != input_types || bool(logical.dynamic_filter) != bool(dynamic_program)) {
+	if (!logical.children.empty() && logical.children.size() != 1) {
+		throw InternalException("Frozen TopN has invalid input arity");
+	}
+	ValidateSignature(logical, child.types, true);
+	if (bool(logical.dynamic_filter) != bool(dynamic_program)) {
 		throw InternalException("Frozen TopN physical input schema or construction mode changed");
 	}
 	return BuildNativeTopN(context, generator, child, logical.types, std::move(logical.orders), limit, offset,

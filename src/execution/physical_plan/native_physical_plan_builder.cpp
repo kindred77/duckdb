@@ -22,6 +22,7 @@
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/common/unordered_set.hpp"
+#include "duckdb/common/tree_renderer.hpp"
 #include "duckdb/planner/operator/list.hpp"
 
 #include <limits>
@@ -371,13 +372,101 @@ PhysicalOperator &BuildSelectedStreamingLimit(ClientContext &context, PhysicalPl
 	return result;
 }
 
+void ValidateWindowInput(const NativeWindowRecipe &recipe, const LogicalOperator &logical) {
+	auto program = recipe.Copy();
+	if (program.child_types != logical.children[0]->types || program.output_types != logical.types) {
+		throw InternalException("Frozen native Window program has a different input or output schema");
+	}
+}
+
+void ValidateSampleInput(const NativeSampleRecipe &recipe, const LogicalSample &logical,
+                         NativePhysicalImplementation implementation) {
+	auto program = recipe.Copy();
+	if (program.scan_pushdown != (implementation == NativePhysicalImplementation::SAMPLE_SCAN)) {
+		throw InternalException("Native sampling scan recipe has a different implementation");
+	}
+	auto &options = *logical.sample_options;
+	if (!program.options || program.options->method != options.method ||
+	    program.options->sample_size != options.sample_size ||
+	    program.options->is_percentage != options.is_percentage || program.options->seed != options.seed ||
+	    program.options->repeatable != options.repeatable) {
+		throw InternalException("Frozen native SAMPLE program has different options");
+	}
+}
+
+template <class Program>
+const Program &SelectedProgram(const NativeSelectedPhysicalNode &node, const char *error) {
+	const auto program = std::get_if<shared_ptr<const Program>>(&node.program);
+	if (!program || !*program) {
+		throw InternalException("%s", error);
+	}
+	return **program;
+}
+
+const NativeSelectedPhysicalNode &StagedFilterSource(const NativeSelectedPhysicalNode &node) {
+	reference<const NativeSelectedPhysicalNode> source = *node.children[0];
+	while (source.get().implementation == NativePhysicalImplementation::PROJECTION &&
+	       source.get().children.size() == 1) {
+		source = *source.get().children[0];
+	}
+	if (source.get().implementation != NativePhysicalImplementation::TABLE_SCAN) {
+		throw InternalException("Staged Filter lost its selected ordinary scan");
+	}
+	return source.get();
+}
+
+struct SelectedPreflight {
+	vector<reference<LogicalOperator>> independent_inputs;
+	vector<pair<reference<const TableScanPlan>, reference<LogicalOperator>>> staged_sources;
+	bool has_top_key = false;
+	bool has_cte = false;
+	vector<reference<LogicalOperator>> prepared_inputs;
+};
+
 bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &node, LogicalOperator &logical,
-                           optional_idx distinct_permission = {}, bool allow_projection = false) {
+                           SelectedPreflight &preflight, optional_idx distinct_permission = {},
+                           bool allow_projection = false) {
 	context.InterruptCheck();
 	if (auto rejection = NativeImplementationRejection(logical, node.implementation, node.children.size())) {
 		throw NotImplementedException("%s", rejection);
 	}
 	switch (node.implementation) {
+	case NativePhysicalImplementation::WINDOW:
+		ValidateWindowInput(SelectedProgram<NativeWindowRecipe>(node, "Missing frozen native Window program"), logical);
+		break;
+	case NativePhysicalImplementation::SAMPLE:
+	case NativePhysicalImplementation::SAMPLE_SCAN:
+		ValidateSampleInput(SelectedProgram<NativeSampleRecipe>(node, "Missing frozen native SAMPLE program"),
+		                    logical.Cast<LogicalSample>(), node.implementation);
+		break;
+	case NativePhysicalImplementation::TOP_N:
+		SelectedProgram<NativeTopNRecipe>(node, "Missing frozen native TopN program")
+		    .Validate(context, logical.Cast<LogicalTopN>());
+		break;
+	case NativePhysicalImplementation::TOP_KEY_FILTER:
+		SelectedProgram<NativeTopKeyRecipe>(node, "Missing frozen native TopKey program")
+		    .Validate(context, logical.Cast<LogicalTopKeyFilter>());
+		preflight.has_top_key = true;
+		break;
+	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
+	case NativePhysicalImplementation::STAGED_FILTER: {
+		const auto &program = SelectedProgram<TableScanPlan>(node, "Missing frozen staged source program");
+		if (node.implementation == NativePhysicalImplementation::STAGED_FILTER) {
+			if (!program.compact_output || program.final_columns.size() != logical.types.size()) {
+				throw InternalException("Staged Filter has no frozen final source projection");
+			}
+			StagedFilterSource(node);
+		}
+		preflight.staged_sources.emplace_back(program, logical);
+		break;
+	}
+	case NativePhysicalImplementation::TABLE_IN_OUT: {
+		auto &get = logical.Cast<LogicalGet>();
+		SelectedProgram<NativeTableInOutInputPlan>(node, "Missing frozen native table-in-out input projection")
+		    .Validate(get.children[0]->types, get.input_table_types);
+		preflight.independent_inputs.emplace_back(*get.children[0]);
+		break;
+	}
 	case NativePhysicalImplementation::LIMITED_DISTINCT: {
 		const auto program = std::get_if<shared_ptr<const NativeLimitedDistinctPlan>>(&node.program);
 		if (!program || !*program) {
@@ -397,8 +486,12 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		break;
 	}
 	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
-		if (logical.type != LogicalOperatorType::LOGICAL_CHUNK_GET) {
-			throw NotImplementedException("Direct physical construction does not support CTE references yet");
+		if (logical.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			if (!std::holds_alternative<std::monostate>(node.program)) {
+				throw InternalException("Unexpected frozen program on a native CTE consumer");
+			}
+			preflight.has_cte = true;
+			break;
 		}
 		DUCKDB_EXPLICIT_FALLTHROUGH;
 	case NativePhysicalImplementation::DUMMY_SCAN:
@@ -417,6 +510,34 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 			throw InternalException("Unexpected frozen program on the selected implementation");
 		}
 		break;
+	case NativePhysicalImplementation::MATERIALIZED_CTE:
+		SelectedProgram<NativeCTEParameters>(node, "Missing frozen native CTE parameters")
+		    .Validate(context, logical.Cast<LogicalMaterializedCTE>());
+		preflight.has_cte = true;
+		break;
+	case NativePhysicalImplementation::EXPLAIN: {
+		if (!std::holds_alternative<std::monostate>(node.program)) {
+			throw InternalException("Unexpected frozen program on EXPLAIN");
+		}
+		auto &explain = logical.Cast<LogicalExplain>();
+		auto renderer = TreeRenderer::CreateRenderer(context, explain.format);
+		node.explain_single_plan = renderer && renderer->RendersSinglePlan();
+		if (!node.explain_single_plan && explain.explain_type != ExplainType::EXPLAIN_ANALYZE &&
+		    explain.logical_plan_opt.empty()) {
+			explain.logical_plan_opt = explain.children[0]->ToString(context, explain.format);
+		}
+		break;
+	}
+	case NativePhysicalImplementation::PREPARE: {
+		if (!std::holds_alternative<std::monostate>(node.program)) {
+			throw InternalException("Unexpected frozen program on PREPARE");
+		}
+		auto &prepared = *logical.Cast<LogicalPrepare>().prepared;
+		if (prepared.properties.bound_all_parameters && !prepared.properties.always_require_rebind) {
+			preflight.prepared_inputs.emplace_back(*logical.children[0]);
+		}
+		break;
+	}
 	case NativePhysicalImplementation::UNION_ALL:
 	case NativePhysicalImplementation::UNION_DISTINCT:
 	case NativePhysicalImplementation::EXCEPT_ALL:
@@ -462,9 +583,10 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		} else if (!slot && node.implementation == NativePhysicalImplementation::PROJECTION && allow_projection) {
 			child_permission = distinct_permission;
 		}
-		has_side_effects |= PreflightSelectedNode(context, *node.children[slot], *logical.children[slot],
+		has_side_effects |= PreflightSelectedNode(context, *node.children[slot], *logical.children[slot], preflight,
 		                                          child_permission, child_projection);
 	}
+	node.subtree_has_side_effects = has_side_effects;
 	node.repeatable = !has_side_effects &&
 	                  ClassifyLogicalOperatorLocalRepeatability(logical) == LogicalOperatorRepeatability::REPEATABLE;
 	return has_side_effects;
@@ -516,11 +638,7 @@ void NativePhysicalPlanBuilder::Validate(ClientContext &context, LogicalOperator
 			if (!recipe.window_program) {
 				throw InternalException("Missing frozen native Window program");
 			}
-			auto program = recipe.window_program->Copy();
-			if (program.child_types != current.get().children[0]->types ||
-			    program.output_types != current.get().types) {
-				throw InternalException("Frozen native Window program has a different input or output schema");
-			}
+			ValidateWindowInput(*recipe.window_program, current.get());
 			window_programs.emplace(current, recipe.window_program);
 		} else if (recipe.window_program) {
 			throw InternalException("Unexpected frozen Window program on another implementation");
@@ -530,17 +648,7 @@ void NativePhysicalPlanBuilder::Validate(ClientContext &context, LogicalOperator
 			if (!recipe.sample_program) {
 				throw InternalException("Missing frozen native SAMPLE program");
 			}
-			auto program = recipe.sample_program->Copy();
-			if (program.scan_pushdown != (recipe.implementation == NativePhysicalImplementation::SAMPLE_SCAN)) {
-				throw InternalException("Native sampling scan recipe has a different implementation");
-			}
-			auto &options = *current.get().Cast<LogicalSample>().sample_options;
-			if (!program.options || program.options->method != options.method ||
-			    program.options->sample_size != options.sample_size ||
-			    program.options->is_percentage != options.is_percentage || program.options->seed != options.seed ||
-			    program.options->repeatable != options.repeatable) {
-				throw InternalException("Frozen native SAMPLE program has different options");
-			}
+			ValidateSampleInput(*recipe.sample_program, current.get().Cast<LogicalSample>(), recipe.implementation);
 			sample_programs.emplace(current, recipe.sample_program);
 		} else if (recipe.sample_program) {
 			throw InternalException("Unexpected frozen SAMPLE program on another implementation");
@@ -658,8 +766,32 @@ unique_ptr<PhysicalPlan> NativePhysicalPlanBuilder::Plan(ClientContext &context,
 	selected = NativePlanSelection::WithLogicalView(
 	    std::move(selected),
 	    [&](NativeSelectedPhysicalNode &root, LogicalOperator &logical) {
-		    PreflightSelectedNode(context, root, logical);
+		    SelectedPreflight preflight;
+		    PreflightSelectedNode(context, root, logical, preflight);
+		    if (preflight.has_cte) {
+			    ValidateNativeCTEScopes(context, logical);
+		    }
+		    if (preflight.has_top_key) {
+			    vector<NativeTopKeyPair> pairs;
+			    if (!GroupByTopKey::DescribeExistingPairs(
+			            logical, pairs, [&]() { context.InterruptCheck(); }, false)) {
+				    throw InternalException("Native physical graph contains an unpaired TopKey filter");
+			    }
+		    }
+		    for (auto &staged : preflight.staged_sources) {
+			    context.InterruptCheck();
+			    staged.first.get().Bind(context, staged.second.get());
+		    }
 		    ResolveNativePlanBindings(context, logical);
+		    for (auto &input : preflight.independent_inputs) {
+			    context.InterruptCheck();
+			    ResolveNativePlanColumns(context, input.get());
+			    input.get().estimated_cardinality = input.get().EstimateCardinality(context);
+		    }
+		    for (auto &input : preflight.prepared_inputs) {
+			    context.InterruptCheck();
+			    input.get().estimated_cardinality = input.get().EstimateCardinality(context);
+		    }
 		    logical.estimated_cardinality = logical.EstimateCardinality(context);
 	    },
 	    [&]() { context.InterruptCheck(); });
@@ -700,10 +832,77 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		return CreateSelectedPlan(generator, *node.children[slot]);
 	};
 	switch (node.implementation) {
+	case NativePhysicalImplementation::WINDOW: {
+		const auto &program = std::get<shared_ptr<const NativeWindowRecipe>>(node.program);
+		auto &input = child(0);
+		return BuildNativeWindowPlan(generator.context, generator, input, program->Copy(), local.estimated_cardinality);
+	}
+	case NativePhysicalImplementation::SAMPLE:
+	case NativePhysicalImplementation::SAMPLE_SCAN: {
+		const auto &program = std::get<shared_ptr<const NativeSampleRecipe>>(node.program);
+		auto &input = child(0);
+		return BuildNativeSamplePlan(generator.context, generator, input, program->Copy(), local.estimated_cardinality);
+	}
+	case NativePhysicalImplementation::TOP_N:
+		return std::get<shared_ptr<const NativeTopNRecipe>>(node.program)
+		    ->Build(generator.context, generator, local.Cast<LogicalTopN>(), child(0));
+	case NativePhysicalImplementation::TOP_KEY_FILTER:
+		return std::get<shared_ptr<const NativeTopKeyRecipe>>(node.program)
+		    ->Build(generator.context, generator, local.Cast<LogicalTopKeyFilter>(), child(0));
+	case NativePhysicalImplementation::TABLE_IN_OUT: {
+		auto &get = local.Cast<LogicalGet>();
+		auto column_ids = get.GetColumnIds();
+		auto &input = child(0);
+		auto &finished = PrepareNativePlanRoot(generator.context, *generator.physical_plan, input,
+		                                       node.children[0]->local_operator->estimated_cardinality);
+		return BuildNativeTableInOut(generator.context, generator, get, finished, std::move(column_ids),
+		                             std::get<shared_ptr<const NativeTableInOutInputPlan>>(node.program));
+	}
+	case NativePhysicalImplementation::STAGED_FILTER: {
+		const auto &source = StagedFilterSource(node);
+		return EmitStagedFilter(generator, local, source.local_operator->Cast<LogicalGet>(),
+		                        *std::get<shared_ptr<const TableScanPlan>>(node.program));
+	}
+	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
 	case NativePhysicalImplementation::TABLE_SCAN:
 		return generator.CreatePlan(local.Cast<LogicalGet>());
 	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
+		if (local.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			auto &ref = local.Cast<LogicalCTERef>();
+			if (!generator.materialized_ctes.count(ref.cte_index)) {
+				throw InternalException("Selected native CTE consumer lost its materialized producer");
+			}
+			return generator.CreatePlan(ref);
+		}
 		return generator.CreatePlan(local.Cast<LogicalColumnDataGet>());
+	case NativePhysicalImplementation::MATERIALIZED_CTE: {
+		const auto &program = *std::get<shared_ptr<const NativeCTEParameters>>(node.program);
+		auto &result = BuildNativeMaterializedCTE(generator.context, generator, local.Cast<LogicalMaterializedCTE>(),
+		                                          program.producer_types, node.children[0]->subtree_has_side_effects,
+		                                          program.execution_policy == CTEExecutionPolicy::ADAPTIVE, child);
+		program.ValidateProducer(result.children[0]);
+		return result;
+	}
+	case NativePhysicalImplementation::EXPLAIN: {
+		auto &explain = local.Cast<LogicalExplain>();
+		return BuildNativeExplain(generator.context, generator, explain, child(0), node.explain_single_plan,
+		                          std::move(explain.logical_plan_opt));
+	}
+	case NativePhysicalImplementation::PREPARE: {
+		auto &prepare = local.Cast<LogicalPrepare>();
+		auto &parameters = prepare.prepared->properties;
+		if (parameters.bound_all_parameters && !parameters.always_require_rebind) {
+			auto &input = *node.children[0];
+			PhysicalPlanGenerator inner(generator.context);
+			inner.ArenaRef();
+			auto &plan = CreateSelectedPlan(inner, input);
+			prepare.prepared->physical_plan = FinishNativePlan(generator.context, std::move(inner.physical_plan), plan,
+			                                                   input.local_operator->estimated_cardinality);
+			prepare.prepared->physical_plan->Root().Verify();
+			prepare.prepared->types = prepare.prepared->physical_plan->Root().types;
+		}
+		return BuildNativePrepare(generator, prepare);
+	}
 	case NativePhysicalImplementation::DUMMY_SCAN:
 		return generator.CreatePlan(local.Cast<LogicalDummyScan>());
 	case NativePhysicalImplementation::EMPTY_RESULT:
@@ -752,6 +951,29 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	default:
 		throw InternalException("Native selection changed after physical preflight");
 	}
+}
+
+PhysicalOperator &NativePhysicalPlanBuilder::EmitStagedFilter(PhysicalPlanGenerator &generator, LogicalOperator &filter,
+                                                              LogicalGet &get, const TableScanPlan &program) {
+	if (!get.function.projection_pushdown) {
+		throw InternalException("Staged source requires native projection support");
+	}
+	// Binding resolution is complete; emit the validated compact source in the Filter's output layout.
+	get.projection_ids.clear();
+	for (auto index : program.final_columns) {
+		get.projection_ids.emplace_back(index);
+	}
+	get.types = filter.types;
+	get.estimated_cardinality = filter.estimated_cardinality;
+	auto &scan = generator.CreatePlan(get);
+	if (filter.types.empty()) {
+		if (scan.type != PhysicalOperatorType::TABLE_SCAN) {
+			throw InternalException("Zero-output staged Filter requires a direct native source");
+		}
+		// Native Get's empty projection means identity; the selected Filter explicitly emits no columns.
+		scan.types.clear();
+	}
+	return scan;
 }
 
 PhysicalOperator &NativePhysicalPlanBuilder::BuildSelectedJoin(PhysicalPlanGenerator &generator,
@@ -894,25 +1116,7 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreatePlanInternal(PhysicalPlanGene
 			throw InternalException("Staged Filter lost its validated scan");
 		}
 		auto &get = source->Cast<LogicalGet>();
-		if (!get.function.projection_pushdown) {
-			throw InternalException("Staged source requires native projection support");
-		}
-		// Binding resolution is complete; emit the validated compact source in the Filter's output layout.
-		get.projection_ids.clear();
-		for (auto index : program->second->final_columns) {
-			get.projection_ids.emplace_back(index);
-		}
-		get.types = op.types;
-		get.estimated_cardinality = op.estimated_cardinality;
-		auto &scan = generator.CreatePlan(get);
-		if (op.types.empty()) {
-			if (scan.type != PhysicalOperatorType::TABLE_SCAN) {
-				throw InternalException("Zero-output staged Filter requires a direct native source");
-			}
-			// Native Get's empty projection means identity; the selected Filter explicitly emits no columns.
-			scan.types.clear();
-		}
-		return scan;
+		return EmitStagedFilter(generator, op, get, *program->second);
 	}
 	case NativePhysicalImplementation::FILTER:
 		return generator.CreatePlan(op.Cast<LogicalFilter>());
