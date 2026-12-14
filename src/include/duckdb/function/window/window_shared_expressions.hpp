@@ -14,6 +14,7 @@ namespace duckdb {
 
 class ExpressionExecutor;
 class DataChunk;
+class BoundWindowExpression;
 
 //! A shared set of expressions
 struct WindowSharedExpressions {
@@ -22,9 +23,16 @@ struct WindowSharedExpressions {
 		expression_map_t<vector<column_t>> columns;
 	};
 
+	struct FrameSlots {
+		column_t range;
+		column_t start;
+		column_t end;
+	};
+
 	//! Register a shared expression in a shared set
 	static column_t RegisterExpr(const unique_ptr<Expression> &expr, Shared &shared);
 	static vector<column_t> RegisterArguments(const vector<unique_ptr<Expression>> &arguments, Shared &shared);
+	FrameSlots RegisterFrame(const BoundWindowExpression &window);
 
 	//! Register a shared collection expression
 	column_t RegisterCollection(const unique_ptr<Expression> &expr, bool build_validity) {

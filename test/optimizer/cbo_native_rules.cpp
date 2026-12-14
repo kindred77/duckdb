@@ -1015,12 +1015,14 @@ private:
 };
 } // namespace
 
-TEST_CASE("CBO Window string work follows shared sort and FILTER evaluation",
+TEST_CASE("CBO Window string work follows sort, frame and FILTER evaluation",
           "[cbo][cbo_native_rules][cbo_a5_window_cost]") {
-	const idx_t profile = GENERATE(0, 1, 2);
+	const idx_t profile = GENERATE(0, 1, 2, 3, 4);
 	CAPTURE(profile);
 	const bool streaming = profile == 1;
 	const bool hoisted = profile == 2;
+	const bool range_frame = profile == 3;
+	const bool hashed = profile == 4;
 	const idx_t input_rows = 65;
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -1039,9 +1041,13 @@ TEST_CASE("CBO Window string work follows shared sort and FILTER evaluation",
 	});
 	CreateScalarFunctionInfo probe_info(std::move(probe));
 	con.context->RegisterFunction(probe_info);
-	const string filter = " FILTER (WHERE window_cost_lower(s) <> 'never')";
-	const auto frame = string(" OVER (") + (streaming ? "" : "ORDER BY window_cost_lower(s) ") +
-	                   "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)";
+	const string filter = range_frame || hashed ? "" : " FILTER (WHERE window_cost_lower(s) <> 'never')";
+	const auto frame = string(" OVER (") + (hashed ? "PARTITION BY window_cost_lower(p) " : "") +
+	                   (streaming     ? ""
+	                    : range_frame ? "ORDER BY right(window_cost_lower(s),4)::BIGINT "
+	                                  : "ORDER BY window_cost_lower(s) ") +
+	                   (range_frame ? "RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)"
+	                                : "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)");
 	const auto query =
 	    "SELECT i," +
 	    (hoisted ? string("row_number()" + frame) : "count(i)" + filter + frame + ",max(i)" + filter + frame) +
@@ -1051,8 +1057,10 @@ TEST_CASE("CBO Window string work follows shared sort and FILTER evaluation",
 	vector<double> baseline_work;
 	for (const idx_t repeats : {0, 64}) {
 		CAPTURE(repeats);
-		REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE TABLE window_string_work AS SELECT i, repeat('AbCd'," +
-		                          to_string(repeats) + ") || lpad(i::VARCHAR,4,'0') AS s FROM range(65) r(i)"));
+		const auto padding = "repeat('AbCd'," + to_string(repeats) + ")";
+		REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE TABLE window_string_work AS SELECT i, " + padding +
+		                          " || lpad(i::VARCHAR,4,'0') AS s, " + padding +
+		                          " || lpad((i%2)::VARCHAR,4,'0') AS p FROM range(65) r(i)"));
 		con.BeginTransaction();
 		Parser parser(*con.context);
 		parser.ParseQuery(query);
@@ -1081,6 +1089,11 @@ TEST_CASE("CBO Window string work follows shared sort and FILTER evaluation",
 		REQUIRE(program.groups[0].mode == (streaming ? NativeWindowMode::STREAMING : NativeWindowMode::BLOCKING));
 		CHECK(program.hoisted.size() == idx_t(hoisted));
 		const auto &stages = window->input.window_stages;
+		if (hashed) {
+			REQUIRE(stages.size() >= 3);
+			CHECK(stages[0].operation == CostOperation::MATERIALIZE);
+			CHECK(stages[1].operation == CostOperation::SORT);
+		}
 		if (!repeats) {
 			for (const auto &stage : stages) {
 				baseline_operations.push_back(stage.operation);
@@ -1092,9 +1105,13 @@ TEST_CASE("CBO Window string work follows shared sort and FILTER evaluation",
 			for (idx_t i = 0; i < stages.size(); i++) {
 				const auto &stage = stages[i];
 				REQUIRE(stage.operation == baseline_operations[i]);
-				const auto expected =
-				    !streaming && !hoisted ? (i < 2 ? byte_work : 0) : (i == 0 ? (streaming ? 2 : 1) * byte_work : 0);
-				CHECK(stage.extra_cpu_work - baseline_work[i] == expected);
+				double scans = 0;
+				if (hashed || range_frame) {
+					scans = i == 0 ? 1 : i == 1 ? (range_frame ? 3 : 2) : 0;
+				} else {
+					scans = !streaming && !hoisted ? (i < 2 ? 1 : 0) : (i == 0 ? (streaming ? 2 : 1) : 0);
+				}
+				CHECK(stage.extra_cpu_work - baseline_work[i] == scans * byte_work);
 			}
 		}
 		auto fixed =
@@ -1121,10 +1138,12 @@ TEST_CASE("CBO Window string work follows shared sort and FILTER evaluation",
 		executor.CancelTasks();
 		const auto &rows = collector.sink_state->Cast<AggregateCandidateRows>().rows;
 		REQUIRE(rows.size() == input_rows);
-		CHECK(*scanned_rows == input_rows * (hoisted ? 1 : 2));
+		const auto scans_per_row = hoisted ? 1 : range_frame ? 4 : hashed ? 3 : 2;
+		CHECK(*scanned_rows == input_rows * scans_per_row);
 		for (const auto &row : rows) {
 			const auto key = row[0].GetValue<int64_t>();
-			CHECK(row[1] == Value::BIGINT(key + 1));
+			const auto frame_rows = range_frame ? MinValue<int64_t>(2, key + 1) : hashed ? key / 2 + 1 : key + 1;
+			CHECK(row[1] == Value::BIGINT(frame_rows));
 			if (!hoisted) {
 				CHECK(row[2] == row[0]);
 			}

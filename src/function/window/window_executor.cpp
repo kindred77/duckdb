@@ -9,17 +9,14 @@ namespace duckdb {
 //===--------------------------------------------------------------------===//
 // WindowExecutor
 //===--------------------------------------------------------------------===//
-WindowExecutor::WindowExecutor(BoundWindowExpression &wexpr, WindowSharedExpressions &shared)
-    : wexpr(wexpr),
-      range_expr((WindowBoundariesState::HasPrecedingRange(wexpr) || WindowBoundariesState::HasFollowingRange(wexpr))
-                     ? wexpr.OrderBy()[0].expression.get()
-                     : nullptr) {
-	if (range_expr) {
-		range_idx = shared.RegisterCollection(wexpr.OrderBy()[0].expression, false);
+WindowExecutor::WindowExecutor(BoundWindowExpression &wexpr, WindowSharedExpressions &shared) : wexpr(wexpr) {
+	const auto slots = shared.RegisterFrame(wexpr);
+	range_idx = slots.range;
+	if (range_idx != DConstants::INVALID_INDEX) {
+		range_expr = wexpr.OrderBy()[0].expression.get();
 	}
-
-	boundary_start_idx = shared.RegisterEvaluate(wexpr.StartExpr());
-	boundary_end_idx = shared.RegisterEvaluate(wexpr.EndExpr());
+	boundary_start_idx = slots.start;
+	boundary_end_idx = slots.end;
 
 	if (wexpr.WindowFunction()) {
 		if (wexpr.WindowFunction()->HasSharingCallback()) {
