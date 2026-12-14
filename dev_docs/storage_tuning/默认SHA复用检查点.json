@@ -713,6 +713,23 @@
       "small normal wall difference, no fixed speedup claim; first A diagnostic whole-phase slow retained",
       "no storage model/format/resource policy changes"
     ],
-    "core_cpp_tests_enabled": false
+    "core_cpp_tests_enabled": false,
+    "integration": {
+      "head": "fd3c2e0ed7237bd664684676b18a42593be4da3f",
+      "remote": "8d9adfe6372/11cba619607",
+      "build": "hash_buffer_merge_build_01",
+      "steps": 13,
+      "build_seconds": 74.18231030018069,
+      "gate": "hash_buffer_merge_green_01",
+      "tests": 12,
+      "seconds": 10,
+      "skipped": 0,
+      "frozen": true,
+      "hash_source_unchanged": true,
+      "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\hash_buffer_merged_20261215a",
+      "strong_BCryptHash_import": false,
+      "ABBA_rerun": false,
+      "core_cpp_tests_enabled": false
+    }
   }
 }

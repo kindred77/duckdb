@@ -81,3 +81,5 @@ Windows导入审计：BCryptHash当前运行时符号存在，dumpbin确认duckd
 源与全部模块/driver、ABBA/导入审计在F盘hash_buffer_before/red/after_20261215a，仓库检查点owned_buffer保留小摘要。该局部切片不关闭认证/解码/供数、P1全量目标与非PK条件聚合、P0长期混合维护债务或P2；T4未决/T6延期仍保持。
 
 推送前审查8d9adfe6372/11cba619607：CBO冻结统计复用原statistics内列数组，经GetColumns const引用读取，冻结时仍深复制统计/list元数据；选中子输入保留绑定/type/collation验证，验证后再导出可变副本，无storage/crypto变更。公共statistics_provider头改变，正常合并后重建六目标与CBO实际源/规划事实/ANALYZE/early-staged及HashBuffer/HashUtil/crypto小门；不重复已冻结ABBA、旧180秒或完整Base集合，原Hash源不变则正式成绩保留其身份。核心C++门关闭，不能宣称远端新增核心单测已本机执行。
+
+合并后hash_buffer_merge_build_01六目标实际13步/74.182秒通过；merge_green_01为12项10秒/0skip、冻结通过，覆盖CBO实际源/固定点、规划/列事实、ANALYZE、early/staged与多tablet，以及原HashUtil独立state/强制能力、新HashBuffer、Base crypto。自身5个代码文件与正式B逐字相同，最新源/六模块/cache/driver及search_engine.cpp归档hash_buffer_merged_20261215a；新DLL再次确认无BCryptHash强导入，原ABBA保持其身份不重复。P0/P1/P2整体继续active。
