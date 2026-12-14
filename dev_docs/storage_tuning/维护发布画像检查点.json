@@ -90,5 +90,18 @@
     "proof.csv.pipeline.plans.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "result.json": "ba8697c99ab6a4d8d98323660258e70fbffe6bd7f82130def45d75fb98d7456e",
     "runner.log": "27f215650c8e64269b106fe54fe24ca199159f2e3caa783b5800c5a06f352b26"
+  },
+  "integration": {
+    "core_commit": "a7b60f2388a",
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\maintenance_profile_merged_modules_20261214a",
+    "targeted_run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\maintenance_profile_merge_green_01",
+    "targeted_tests": 16,
+    "skipped": 0,
+    "cbo_sql_run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\maintenance_filter_merge_sql_02",
+    "cbo_sql_checks": 6,
+    "failed_sql_harness_run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\maintenance_filter_merge_sql_01",
+    "failed_sql_harness_reason": "CTAS of Rocks read into native catalog violates existing single write catalog contract; corrected harness to read-only comparison, no product change",
+    "core_cpp_cost_tests": "disabled by existing build option, not run",
+    "performance_identity": "1af14733598 source slice; integrated core changed, no backfilled performance claims"
   }
 }
