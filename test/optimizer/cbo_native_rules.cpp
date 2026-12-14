@@ -1011,16 +1011,20 @@ private:
 
 TEST_CASE("CBO fixed common expression candidates price and execute the same input",
           "[cbo][cbo_native_rules][cbo_cse_candidate]") {
-	const bool strings = GENERATE(false, true);
+	const idx_t profile = GENERATE(0, 1, 2, 3);
 	const idx_t input_rows = GENERATE(1, 4097);
-	CAPTURE(strings, input_rows);
+	const bool strings = profile != 0;
+	const bool uppercase = profile == 3;
+	const idx_t repeats = profile >= 2 ? 64 : 0;
+	const auto length = repeats * 4 + 4;
+	CAPTURE(profile, input_rows, length);
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cse_cost AS "
-	                          "SELECT i AS a, repeat('AbCd',64) || i::VARCHAR AS s FROM range(" +
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cse_cost AS SELECT i AS a, repeat('AbCd'," +
+	                          to_string(repeats) + ") || lpad(i::VARCHAR,4,'0') AS s FROM range(" +
 	                          to_string(input_rows) + ") r(i)"));
 	con.BeginTransaction();
-	const string expression = strings ? "lower(s)" : "sign(a)";
+	const string expression = !strings ? "sign(a)" : (uppercase ? "upper(s)" : "lower(s)");
 	Parser parser(*con.context);
 	parser.ParseQuery("SELECT " + expression + " AS x," + expression + " AS y,a FROM cse_cost");
 	Planner planner(*con.context);
@@ -1072,10 +1076,11 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 	const auto rows_costed = compute.input.output.local_rows;
 	REQUIRE(rows_costed == double(input_rows));
 	const auto batches = std::ceil(rows_costed / double(STANDARD_VECTOR_SIZE));
-	CHECK(independent->input.extra_cpu_work == 4 * rows_costed + batches);
-	CHECK(compute.input.extra_cpu_work == 2 * rows_costed + batches);
+	const auto byte_work = strings ? double(length) / sizeof(uint64_t) : 0;
+	CHECK(independent->input.extra_cpu_work == 2 * (2 + byte_work) * rows_costed + batches);
+	CHECK(compute.input.extra_cpu_work == (2 + byte_work) * rows_costed + batches);
 	CHECK(candidate->input.extra_cpu_work == 3 * batches);
-	CHECK(selection.best->expression == (input_rows == 1 ? original : shared));
+	CHECK(selection.best->expression == (input_rows == 1 && repeats == 0 ? original : shared));
 	SearchEngine pruned(memo, statistics, budget, provider);
 	const auto pruned_selection = pruned.Optimize(root, required);
 	REQUIRE(pruned_selection.outcome == SearchOutcome::COMPLETED);
@@ -1121,7 +1126,7 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 			CHECK(state.peak_output_buffers == 1);
 			const LogicalType type = strings ? LogicalType::VARCHAR : LogicalType::TINYINT;
 			const auto vector_bytes = GetTypeIdSize(type.InternalType()) * STANDARD_VECTOR_SIZE;
-			if (strings) {
+			if (strings && length > string_t::INLINE_LENGTH) {
 				CHECK(state.peak_output_buffer_bytes > vector_bytes);
 			} else {
 				CHECK(state.peak_output_buffer_bytes == vector_bytes);
@@ -1129,11 +1134,13 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 			CHECK(independent_bytes == 2 * state.peak_output_buffer_bytes);
 		}
 		string prefix;
-		for (idx_t i = 0; i < 64; i++) {
-			prefix += "abcd";
+		for (idx_t i = 0; i < repeats; i++) {
+			prefix += uppercase ? "ABCD" : "abcd";
 		}
 		for (idx_t i = 0; i < rows.size(); i++) {
-			const auto expected = strings ? Value(prefix + std::to_string(i)) : Value::TINYINT(i > 0);
+			auto suffix = to_string(i);
+			const auto expected =
+			    strings ? Value(prefix + string(4 - suffix.size(), '0') + suffix) : Value::TINYINT(i > 0);
 			REQUIRE(rows[i].size() == 3);
 			REQUIRE(rows[i][0] == expected);
 			REQUIRE(rows[i][1] == expected);

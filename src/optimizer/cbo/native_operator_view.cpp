@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
+#include "duckdb/function/scalar/string_cost.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -526,6 +527,19 @@ NativeScalarProperties NativeScalarProperties::Derive(const LogicalOperator &op,
 		}
 		const auto &expression = entry.first.get();
 		switch (expression.GetExpressionClass()) {
+		case ExpressionClass::BOUND_FUNCTION: {
+			if (op.type != LogicalOperatorType::LOGICAL_PROJECTION) {
+				break;
+			}
+			const auto &function = expression.Cast<BoundFunctionExpression>();
+			const auto &arguments = function.GetChildren();
+			if (arguments.size() == 1 && arguments[0]->GetReturnType().id() == LogicalTypeId::VARCHAR &&
+			    arguments[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+			    function.Function().GetProperties().GetBooleanProperty(STRING_SCAN_COST_PROPERTY)) {
+				result.string_scan_inputs.push_back(arguments[0]->Cast<BoundColumnRefExpression>().Binding());
+			}
+			break;
+		}
 		case ExpressionClass::BOUND_COLUMN_REF: {
 			const auto &column = expression.Cast<BoundColumnRefExpression>();
 			if (column.Depth()) {
