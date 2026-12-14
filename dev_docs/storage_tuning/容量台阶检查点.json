@@ -398,5 +398,245 @@
       "large_capacity_rerun": false,
       "core_cpp_tests_enabled": false
     }
+  },
+  "multitablet_performance": {
+    "run": "multitablet_cost_default_01",
+    "smoke": "multitablet_cost_smoke_01",
+    "plain_gate": "multitablet_cost_plain_green_01",
+    "build": "multitablet_cost_build_02",
+    "build_failure_preserved": "multitablet_cost_build_01",
+    "tests": 1,
+    "test_seconds": 101,
+    "rows_clean": 1064960,
+    "rows_changed": 1064958,
+    "tablets": 2,
+    "RGs": 4,
+    "files": 2,
+    "file_bytes": 13785303,
+    "timing_records": 64,
+    "profile_records": 888,
+    "plans": 16,
+    "external_csv_validation": true,
+    "runner_csv_schema_valid": null,
+    "medians": [
+      {
+        "phase": "clean",
+        "query": 0,
+        "rocks_median_ms": 130.20695,
+        "native_median_ms": 21.9824
+      },
+      {
+        "phase": "clean",
+        "query": 1,
+        "rocks_median_ms": 123.33215,
+        "native_median_ms": 7.65645
+      },
+      {
+        "phase": "clean",
+        "query": 2,
+        "rocks_median_ms": 131.5234,
+        "native_median_ms": 19.09775
+      },
+      {
+        "phase": "clean",
+        "query": 3,
+        "rocks_median_ms": 159.99695,
+        "native_median_ms": 25.63405
+      },
+      {
+        "phase": "changed",
+        "query": 0,
+        "rocks_median_ms": 126.10865,
+        "native_median_ms": 16.82825
+      },
+      {
+        "phase": "changed",
+        "query": 1,
+        "rocks_median_ms": 121.04425,
+        "native_median_ms": 6.44995
+      },
+      {
+        "phase": "changed",
+        "query": 2,
+        "rocks_median_ms": 129.9009,
+        "native_median_ms": 18.2954
+      },
+      {
+        "phase": "changed",
+        "query": 3,
+        "rocks_median_ms": 160.02025,
+        "native_median_ms": 24.3757
+      }
+    ],
+    "sources": [
+      {
+        "phase": "clean",
+        "query": 0,
+        "path": "rocks",
+        "rows": 1064960,
+        "rows_scanned": 0,
+        "threads": 1
+      },
+      {
+        "phase": "clean",
+        "query": 0,
+        "path": "native",
+        "rows": 1064960,
+        "rows_scanned": 1064960,
+        "threads": 10
+      },
+      {
+        "phase": "clean",
+        "query": 1,
+        "path": "rocks",
+        "rows": 167643,
+        "rows_scanned": 0,
+        "threads": 1
+      },
+      {
+        "phase": "clean",
+        "query": 1,
+        "path": "native",
+        "rows": 167643,
+        "rows_scanned": 249854,
+        "threads": 4
+      },
+      {
+        "phase": "clean",
+        "query": 2,
+        "path": "rocks",
+        "rows": 161208,
+        "rows_scanned": 0,
+        "threads": 1
+      },
+      {
+        "phase": "clean",
+        "query": 2,
+        "path": "native",
+        "rows": 161208,
+        "rows_scanned": 1064960,
+        "threads": 10
+      },
+      {
+        "phase": "clean",
+        "query": 3,
+        "path": "rocks",
+        "rows": 1064960,
+        "rows_scanned": 0,
+        "threads": 1
+      },
+      {
+        "phase": "clean",
+        "query": 3,
+        "path": "native",
+        "rows": 1064960,
+        "rows_scanned": 1064960,
+        "threads": 10
+      },
+      {
+        "phase": "changed",
+        "query": 0,
+        "path": "rocks",
+        "rows": 1064958,
+        "rows_scanned": 0,
+        "threads": 1
+      },
+      {
+        "phase": "changed",
+        "query": 0,
+        "path": "native",
+        "rows": 1064958,
+        "rows_scanned": 1064958,
+        "threads": 11
+      },
+      {
+        "phase": "changed",
+        "query": 1,
+        "path": "rocks",
+        "rows": 167643,
+        "rows_scanned": 0,
+        "threads": 1
+      },
+      {
+        "phase": "changed",
+        "query": 1,
+        "path": "native",
+        "rows": 167643,
+        "rows_scanned": 296955,
+        "threads": 4
+      },
+      {
+        "phase": "changed",
+        "query": 2,
+        "path": "rocks",
+        "rows": 161209,
+        "rows_scanned": 0,
+        "threads": 1
+      },
+      {
+        "phase": "changed",
+        "query": 2,
+        "path": "native",
+        "rows": 161209,
+        "rows_scanned": 1064958,
+        "threads": 11
+      },
+      {
+        "phase": "changed",
+        "query": 3,
+        "path": "rocks",
+        "rows": 1064958,
+        "rows_scanned": 0,
+        "threads": 1
+      },
+      {
+        "phase": "changed",
+        "query": 3,
+        "path": "native",
+        "rows": 1064958,
+        "rows_scanned": 1064958,
+        "threads": 11
+      }
+    ],
+    "config": [
+      {
+        "setting": "threads",
+        "value": "16"
+      },
+      {
+        "setting": "async_threads",
+        "value": "64"
+      },
+      {
+        "setting": "debug_enable_cbo",
+        "value": "false"
+      },
+      {
+        "setting": "memory_limit",
+        "value": "25.0 GiB"
+      },
+      {
+        "setting": "rows",
+        "value": "1064960"
+      },
+      {
+        "setting": "base_worker_enabled",
+        "value": "0"
+      },
+      {
+        "setting": "base_compress",
+        "value": "1"
+      }
+    ],
+    "working_set_peak_mib": 1079.21484375,
+    "private_peak_mib": 1152.49609375,
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\multitablet_cost_20261214a",
+    "limits": [
+      "manual Base flush, worker disabled",
+      "API load preparation is not SQL insert throughput",
+      "four in-process normal samples are not tail SLA or optimization gain",
+      "only four anchor rows mutated, not sustained DML",
+      "full value/high-NDV oracle retained; not beyond RAM capacity"
+    ]
   }
 }
