@@ -11,6 +11,7 @@
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -20,6 +21,76 @@
 
 namespace duckdb {
 namespace {
+struct NativeLogicalViewEntry {
+	optional_ptr<const LogicalOperator> logical;
+	LogicalOperatorType type;
+};
+
+unique_ptr<LogicalOperator> TakeLogicalTree(NativeSelectedPhysicalNode &selected, idx_t depth, idx_t &nodes,
+                                            const std::function<void()> &checkpoint,
+                                            optional_ptr<vector<NativeLogicalViewEntry>> entries = nullptr) {
+	checkpoint();
+	if (depth >= 1000 || ++nodes > 100000) {
+		throw InvalidInputException("Native selected logical view limit exceeded");
+	}
+	auto logical = std::move(selected.local_operator);
+	if (!logical || !logical->children.empty()) {
+		throw InternalException("Native selected node has no available local operator");
+	}
+	if (entries) {
+		entries->push_back({*logical, logical->type});
+	}
+	logical->children.reserve(selected.children.size());
+	for (auto &child : selected.children) {
+		if (!child) {
+			throw InternalException("Native selected logical view has a missing child");
+		}
+		logical->children.push_back(TakeLogicalTree(*child, depth + 1, nodes, checkpoint, entries));
+	}
+	return logical;
+}
+
+void RestoreLogicalView(NativeSelectedPhysicalNode &selected, unique_ptr<LogicalOperator> logical,
+                        const vector<NativeLogicalViewEntry> &entries, idx_t &position,
+                        const std::function<void()> &checkpoint) {
+	checkpoint();
+	const auto &entry = entries.at(position++);
+	if (!logical || logical.get() != entry.logical.get() || logical->type != entry.type ||
+	    logical->children.size() != selected.children.size()) {
+		throw InternalException("Native selected logical view changed operator structure");
+	}
+	for (idx_t slot = 0; slot < selected.children.size(); slot++) {
+		RestoreLogicalView(*selected.children[slot], std::move(logical->children[slot]), entries, position, checkpoint);
+	}
+	logical->children.clear();
+	selected.local_operator = std::move(logical);
+}
+
+struct NativeSelectedCTEBinding {
+	CTEPlanInput selection;
+	TableIndex instance;
+};
+
+class NativeSelectedCTEScope {
+public:
+	NativeSelectedCTEScope(unordered_map<TableIndex, NativeSelectedCTEBinding> &bindings, CTEPlanInput producer,
+	                       TableIndex instance)
+	    : bindings(bindings), original(producer.cte) {
+		if (!bindings.emplace(original, NativeSelectedCTEBinding {std::move(producer), instance}).second) {
+			throw InternalException("Native selection has ambiguous CTE producers");
+		}
+	}
+	~NativeSelectedCTEScope() {
+		bindings.erase(original);
+	}
+	NativeSelectedCTEScope(const NativeSelectedCTEScope &) = delete;
+	NativeSelectedCTEScope &operator=(const NativeSelectedCTEScope &) = delete;
+
+private:
+	unordered_map<TableIndex, NativeSelectedCTEBinding> &bindings;
+	TableIndex original;
+};
+
 class NativeSelectionExtractor {
 public:
 	NativeSelectionExtractor(const Memo &memo, const NativePhysicalCandidateProvider &provider, SearchBudget &budget)
@@ -61,12 +132,19 @@ public:
 		return result;
 	}
 
-	unique_ptr<NativeSelectedPhysicalNode> ExtractPhysicalTree(GroupId root, const CostContext &selected) {
+	unique_ptr<NativeSelectedPhysicalNode> ExtractPhysicalTree(GroupId root, const CostContext &selected,
+	                                                           optional_ptr<Binder> binder) {
 		stage = selected.key.stage;
 		if (!stage.IsValid()) {
 			throw InternalException("Native selection has an invalid search stage");
 		}
-		return ExtractPhysicalNode(root, selected, 0);
+		idx_t deepest_node = 0;
+		auto tree = ExtractPhysicalNode(root, selected, 0, deepest_node, binder);
+		if (binder) {
+			tree = RestoreLayout(std::move(tree), *binder, deepest_node);
+		}
+		CheckCurrent();
+		return tree;
 	}
 
 private:
@@ -82,6 +160,7 @@ private:
 	idx_t nodes = 0;
 	reference_set_t<const CostContext> active;
 	unordered_map<TableIndex, CTEPlanInput> cte_producers;
+	unordered_map<TableIndex, NativeSelectedCTEBinding> physical_cte_producers;
 	reference_map_t<const MemoBinding, reference<const CostContext>> selected_nodes;
 	reference_map_t<const MemoBinding, vector<ColumnBinding>> selected_outputs;
 	reference_map_t<const LogicalOperator, NativePhysicalImplementation> implementations;
@@ -149,8 +228,8 @@ private:
 		return recipe;
 	}
 
-	unique_ptr<NativeSelectedPhysicalNode> ExtractPhysicalNode(GroupId raw_group, const CostContext &plan,
-	                                                           idx_t depth) {
+	unique_ptr<NativeSelectedPhysicalNode> ExtractPhysicalNode(GroupId raw_group, const CostContext &plan, idx_t depth,
+	                                                           idx_t &deepest_node, optional_ptr<Binder> binder) {
 		const auto &recipe = CheckPlan(raw_group, plan);
 		if (depth >= selection_depth_limit || ++nodes > selection_node_limit) {
 			throw InvalidInputException("Native selection extraction limit exceeded");
@@ -158,6 +237,7 @@ private:
 		if (!active.insert(plan).second) {
 			throw InternalException("Cyclic native selection");
 		}
+		deepest_node = depth;
 		auto result = make_uniq<NativeSelectedPhysicalNode>();
 		result->implementation = recipe.implementation;
 		result->physical_operator = recipe.physical_operator;
@@ -166,6 +246,7 @@ private:
 		result->estimated_cardinality = recipe.estimated_cardinality;
 		result->selected_cost = plan.cost.total;
 		result->enforcer = plan.enforcer;
+		result->single_source = plan.properties.single_source;
 		if (plan.enforcer) {
 			for (const auto &key : recipe.enforced_keys) {
 				budget.RecordMandatoryWork();
@@ -180,12 +261,40 @@ private:
 			case NativePhysicalImplementation::HASH_JOIN:
 			case NativePhysicalImplementation::NESTED_LOOP_JOIN:
 			case NativePhysicalImplementation::CROSS_PRODUCT:
+			case NativePhysicalImplementation::ORDER:
+			case NativePhysicalImplementation::MATERIALIZED_CTE:
+			case NativePhysicalImplementation::COLUMN_DATA_SCAN:
 				break;
 			default:
 				throw NotImplementedException("Native implementation has no direct physical extraction yet");
 			}
 			result->local_operator = memo.GetOperatorSnapshot(plan.expression).CopyOperatorWithoutChildren();
 			result->scan_program = recipe.scan_program;
+			result->cte_parameters = recipe.cte_parameters;
+			if (recipe.implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN &&
+			    result->local_operator->type != LogicalOperatorType::LOGICAL_CTE_REF) {
+				throw NotImplementedException("Native column data scan has no direct extraction yet");
+			}
+		}
+		TableIndex cte_id;
+		TableIndex cte_instance;
+		if (result->local_operator) {
+			auto &logical = *result->local_operator;
+			if (logical.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+				auto &cte = logical.Cast<LogicalMaterializedCTE>();
+				if (!result->cte_parameters || result->cte_parameters->execution_policy != plan.input.cte_policy) {
+					throw InternalException("Native selection has inconsistent CTE execution policy");
+				}
+				cte_id = cte.table_index;
+				if (!cte_id.IsValid()) {
+					throw InternalException("Native selected CTE has no producer identity");
+				}
+				cte_instance = binder ? binder->GenerateTableIndex() : cte_id;
+				cte.table_index = cte_instance;
+				cte.filter_dependency.reset();
+			} else if (logical.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+				BindSelectedCTEReference(plan, logical.Cast<LogicalCTERef>());
+			}
 		}
 		const auto &groups = memo.GetChildGroups(plan.physical_expression);
 		if (groups.size() != plan.children.size()) {
@@ -195,8 +304,35 @@ private:
 			if (!plan.children[i]) {
 				throw InternalException("Missing native selection child");
 			}
-			result->children.push_back(
-			    ExtractPhysicalNode(plan.enforcer ? raw_group : groups[i], *plan.children[i], depth + 1));
+			idx_t child_depth;
+			auto take_child = [&]() {
+				return ExtractPhysicalNode(plan.enforcer ? raw_group : groups[i], *plan.children[i], depth + 1,
+				                           child_depth, binder);
+			};
+			unique_ptr<NativeSelectedPhysicalNode> child;
+			if (cte_id.IsValid() && i == 1) {
+				NativeSelectedCTEScope scope(physical_cte_producers, {cte_id, plan.children[0], plan.input.cte_policy},
+				                             cte_instance);
+				child = take_child();
+			} else {
+				child = take_child();
+			}
+			if (binder && cte_id.IsValid() && i == 0) {
+				child = RestoreLayout(std::move(child), *binder, child_depth);
+				const auto &types = child->local_operator->types;
+				const auto &frozen = result->cte_parameters->producer_types;
+				if (types.size() != frozen.size()) {
+					throw InternalException("Native selected CTE changed its producer column count");
+				}
+				for (idx_t slot = 0; slot < types.size(); slot++) {
+					budget.RecordMandatoryWork();
+					if (!types[slot].EqualsIncludingCollation(frozen[slot])) {
+						throw InternalException("Native selected CTE changed a producer output type");
+					}
+				}
+			}
+			deepest_node = MaxValue(deepest_node, child_depth);
+			result->children.push_back(std::move(child));
 		}
 		const auto output = memo.GetOutputLayout(raw_group, [&] { budget.RecordMandatoryWork(); });
 		for (idx_t slot = 0; slot < output.GetColumnCount(); slot++) {
@@ -204,9 +340,165 @@ private:
 			result->output_bindings.push_back(output.GetBinding(slot));
 			result->output_types.push_back(output.GetType(slot));
 		}
+		if (binder) {
+			if (plan.enforcer) {
+				BindSelectedOrder(*result, plan.key.group, raw_group, recipe.enforced_order);
+			} else {
+				BindSelectedLayout(*result, plan.expression, raw_group, *binder);
+			}
+			CheckOutputLayout(*result);
+		}
 		active.erase(plan);
 		CheckCurrent();
 		return result;
+	}
+
+	void BindSelectedCTEReference(const CostContext &plan, LogicalCTERef &reference) {
+		auto producer = physical_cte_producers.find(reference.cte_index);
+		if (producer != physical_cte_producers.end()) {
+			for (const auto &input : plan.key.inputs.cte_plans) {
+				budget.RecordMandatoryWork();
+				if (input == producer->second.selection) {
+					reference.cte_index = producer->second.instance;
+					return;
+				}
+			}
+		}
+		throw InternalException("Native CTE query retained a different selected producer");
+	}
+
+	void BindSelectedOrder(NativeSelectedPhysicalNode &node, GroupId canonical, GroupId raw_group,
+	                       const OrderSpec &specification) {
+		if (node.implementation != NativePhysicalImplementation::ORDER ||
+		    specification.keys.size() != node.enforced_keys.size()) {
+			throw InternalException("Native selected order has invalid keys");
+		}
+		const auto &input = *node.children[0];
+		const auto mapping = memo.GetSlotMapping(canonical, raw_group, [&]() { budget.RecordMandatoryWork(); });
+		for (idx_t i = 0; i < node.enforced_keys.size(); i++) {
+			budget.RecordMandatoryWork();
+			auto &key = node.enforced_keys[i];
+			const auto source_slot = specification.keys[i].slot;
+			const auto position = input.output_positions.at(mapping.GetTarget(source_slot));
+			ExpressionIterator::VisitExpressionClassMutable(
+			    key.expression, ExpressionClass::BOUND_COLUMN_REF, [&](unique_ptr<Expression> &expression) {
+				    budget.RecordMandatoryWork();
+				    auto &column = expression->Cast<BoundColumnRefExpression>();
+				    if (column.Depth() ||
+				        column.Binding() != ColumnBinding(TableIndex(0), ProjectionIndex(source_slot))) {
+					    throw InternalException("Invalid normalized native selection sort binding");
+				    }
+				    expression = column.WithBinding(input.bound_outputs.at(position));
+			    });
+		}
+		node.local_operator = make_uniq<LogicalOrder>(std::move(node.enforced_keys));
+		node.bound_outputs = NativeRuleFragment::ResolveLocalLayout(
+		    *node.local_operator, {{input.local_operator->types, input.bound_outputs}});
+		node.output_positions = input.output_positions;
+		node.local_operator->SetEstimatedCardinality(node.estimated_cardinality);
+	}
+
+	void BindSelectedLayout(NativeSelectedPhysicalNode &node, GroupExpressionId expression, GroupId raw_group,
+	                        Binder &binder) {
+		const auto &snapshot = memo.GetOperatorSnapshot(expression);
+		auto &logical = *node.local_operator;
+		column_binding_map_t<ColumnBinding> replacements;
+		vector<NativeRuleFragment::LocalInputLayout> inputs;
+		for (idx_t input = 0; input < node.children.size(); input++) {
+			const auto &child = *node.children[input];
+			const auto &expected = snapshot.GetChildOutputBindings()[input];
+			const auto &expected_types = snapshot.GetChildOutputTypes()[input];
+			if (expected.size() != child.output_positions.size() || expected_types.size() != expected.size()) {
+				throw InternalException("Native selected input has a different number of output columns");
+			}
+			bool preserves_order = true;
+			for (idx_t slot = 0; slot < expected.size(); slot++) {
+				budget.RecordMandatoryWork();
+				auto position = child.output_positions[slot];
+				if (!child.local_operator->types.at(position).EqualsIncludingCollation(expected_types[slot])) {
+					throw InternalException("Native selected input changed its output type");
+				}
+				const auto binding = child.bound_outputs.at(position);
+				const auto inserted = replacements.emplace(expected[slot], binding);
+				if (!inserted.second && inserted.first->second != binding) {
+					throw InternalException("Native selected input has ambiguous column bindings");
+				}
+				preserves_order = preserves_order && position == slot;
+			}
+			NativeRuleFragment::RebindProjectionMap(logical, input, child.output_positions, preserves_order);
+			inputs.push_back({child.local_operator->types, child.bound_outputs});
+		}
+		auto checkpoint = [&]() {
+			budget.RecordMandatoryWork();
+		};
+		const auto instances =
+		    NativeRuleFragment::RebindLocalOperator(logical, binder, replacements, inputs.empty(), checkpoint);
+		node.bound_outputs = NativeRuleFragment::ResolveLocalLayout(logical, inputs);
+		const auto positions = NativeRuleFragment::ResolveOutputPositions(
+		    snapshot.GetOutputBindings(), node.bound_outputs, false,
+		    [&](ColumnBinding original) {
+			    return NativeRuleFragment::RemapOutputBinding(logical.type, original, replacements, instances);
+		    },
+		    checkpoint);
+		const auto owner = memo.GetExpressionGroup(expression);
+		const auto mapping = memo.GetSlotMapping(raw_group, owner, checkpoint);
+		for (idx_t slot = 0; slot < node.output_bindings.size(); slot++) {
+			checkpoint();
+			node.output_positions.push_back(positions.at(mapping.GetTarget(slot)));
+		}
+		logical.SetEstimatedCardinality(node.estimated_cardinality);
+	}
+
+	void CheckOutputLayout(const NativeSelectedPhysicalNode &node) {
+		const auto &types = node.local_operator->types;
+		if (types.size() != node.bound_outputs.size() || node.output_positions.size() != node.output_types.size()) {
+			throw InternalException("Native selected layout has an invalid column count");
+		}
+		for (idx_t slot = 0; slot < node.output_positions.size(); slot++) {
+			budget.RecordMandatoryWork();
+			if (!node.output_types[slot].EqualsIncludingCollation(types.at(node.output_positions[slot]))) {
+				throw InternalException("Native selected layout changed an output type");
+			}
+		}
+	}
+
+	unique_ptr<NativeSelectedPhysicalNode> RestoreLayout(unique_ptr<NativeSelectedPhysicalNode> root, Binder &binder,
+	                                                     idx_t &deepest_node) {
+		bool identity = root->output_positions.size() == root->bound_outputs.size();
+		for (idx_t slot = 0; identity && slot < root->output_positions.size(); slot++) {
+			budget.RecordMandatoryWork();
+			identity = root->output_positions[slot] == slot;
+		}
+		if (identity) {
+			return root;
+		}
+		if (++nodes > selection_node_limit || ++deepest_node >= selection_depth_limit) {
+			throw InvalidInputException("Native selection layout limit exceeded");
+		}
+		auto layout = make_uniq<NativeSelectedPhysicalNode>();
+		layout->implementation = NativePhysicalImplementation::PROJECTION;
+		layout->layout = true;
+		layout->enforcer = false;
+		layout->source_stage = root->source_stage;
+		layout->source_cost_context = DConstants::INVALID_INDEX;
+		layout->estimated_cardinality = root->estimated_cardinality;
+		layout->selected_cost = root->selected_cost;
+		layout->single_source = root->single_source;
+		layout->local_operator =
+		    NativeRuleFragment::CreateLayoutProjection(binder, root->local_operator->types, root->bound_outputs,
+		                                               root->output_positions, [&]() { budget.RecordMandatoryWork(); });
+		layout->bound_outputs = NativeRuleFragment::ResolveLocalLayout(
+		    *layout->local_operator, {{root->local_operator->types, root->bound_outputs}});
+		layout->output_bindings = root->output_bindings;
+		layout->output_types = root->output_types;
+		for (idx_t slot = 0; slot < layout->output_types.size(); slot++) {
+			budget.RecordMandatoryWork();
+			layout->output_positions.push_back(slot);
+		}
+		layout->local_operator->SetEstimatedCardinality(layout->estimated_cardinality);
+		layout->children.push_back(std::move(root));
+		CheckOutputLayout(*layout);
+		return layout;
 	}
 
 	MemoBinding Bind(GroupId raw_group, const CostContext &plan, idx_t depth) {
@@ -547,9 +839,35 @@ private:
 
 unique_ptr<NativeSelectedPhysicalNode>
 NativePlanSelection::ExtractPhysicalTree(const Memo &memo, GroupId root, const CostContext &selected,
-                                         const NativePhysicalCandidateProvider &provider, SearchBudget &budget) {
+                                         const NativePhysicalCandidateProvider &provider, SearchBudget &budget,
+                                         optional_ptr<Binder> binder) {
 	NativeSelectionExtractor extractor(memo, provider, budget);
-	return extractor.ExtractPhysicalTree(root, selected);
+	return extractor.ExtractPhysicalTree(root, selected, binder);
+}
+
+unique_ptr<LogicalOperator> NativePlanSelection::ConsumeLogicalTree(unique_ptr<NativeSelectedPhysicalNode> root,
+                                                                    const std::function<void()> &checkpoint) {
+	if (!root) {
+		throw InternalException("Native selected logical tree has no root");
+	}
+	idx_t nodes = 0;
+	return TakeLogicalTree(*root, 0, nodes, checkpoint);
+}
+
+unique_ptr<NativeSelectedPhysicalNode>
+NativePlanSelection::WithLogicalView(unique_ptr<NativeSelectedPhysicalNode> root,
+                                     const std::function<void(LogicalOperator &)> &inspect,
+                                     const std::function<void()> &checkpoint) {
+	if (!root) {
+		throw InternalException("Native selected logical view has no root");
+	}
+	idx_t nodes = 0;
+	vector<NativeLogicalViewEntry> entries;
+	auto logical = TakeLogicalTree(*root, 0, nodes, checkpoint, entries);
+	inspect(*logical);
+	idx_t position = 0;
+	RestoreLogicalView(*root, std::move(logical), entries, position, checkpoint);
+	return root;
 }
 
 NativeSelectedPlan NativePlanSelection::Extract(const Memo &memo, GroupId root, const CostContext &selected,

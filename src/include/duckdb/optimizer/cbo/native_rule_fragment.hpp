@@ -1,10 +1,12 @@
 #pragma once
 
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
+#include "duckdb/planner/column_binding_map.hpp"
 
 namespace duckdb {
 
 class Binder;
+class LogicalProjection;
 
 //! An owned, bounded match. Leaves are reused unless scan rewrites are explicitly enabled.
 class NativeRuleFragment {
@@ -30,6 +32,31 @@ public:
 	                                                      SearchBudget &budget, Binder &binder,
 	                                                      ExtractNodeCallback on_extract = {},
 	                                                      ExtractLayoutCallback on_layout = {});
+	//! Build a local projection that restores the caller's output slots, including repeated columns.
+	static unique_ptr<LogicalProjection> CreateLayoutProjection(Binder &binder, const vector<LogicalType> &types,
+	                                                            const vector<ColumnBinding> &bindings,
+	                                                            const vector<idx_t> &positions,
+	                                                            const std::function<void()> &checkpoint);
+	//! Match each original output occurrence to a position in the current instance.
+	static vector<idx_t> ResolveOutputPositions(const vector<ColumnBinding> &original,
+	                                            const vector<ColumnBinding> &actual, bool may_preserve_bindings,
+	                                            const std::function<ColumnBinding(ColumnBinding)> &remap_binding,
+	                                            const std::function<void()> &checkpoint);
+	static unordered_map<TableIndex, TableIndex>
+	RebindLocalOperator(LogicalOperator &node, optional_ptr<Binder> binder,
+	                    const column_binding_map_t<ColumnBinding> &replacements, bool unchanged_inputs,
+	                    const std::function<void()> &checkpoint);
+	static ColumnBinding RemapOutputBinding(LogicalOperatorType type, ColumnBinding original,
+	                                        const column_binding_map_t<ColumnBinding> &replacements,
+	                                        const unordered_map<TableIndex, TableIndex> &instance_bindings);
+	static void RebindProjectionMap(LogicalOperator &node, idx_t input, const vector<idx_t> &positions,
+	                                bool preserves_order);
+	struct LocalInputLayout {
+		const vector<LogicalType> &types;
+		const vector<ColumnBinding> &bindings;
+	};
+	//! Resolve a local node that reads only its direct inputs' types and bindings.
+	static vector<ColumnBinding> ResolveLocalLayout(LogicalOperator &node, const vector<LocalInputLayout> &inputs);
 	unique_ptr<LogicalOperator> &GetPlan();
 	optional<GroupId> GetInputGroup(const LogicalOperator &input) const;
 	const vector<ColumnBinding> &GetOutputBindings() const;
