@@ -3176,6 +3176,57 @@ TEST_CASE("CBO grouped aggregate state work follows native grouping sets",
 	CHECK(extra_state_work == 6 + 2 * output_rows);
 }
 
+TEST_CASE("CBO hash table memory uses each grouping set's own cardinality",
+          "[cbo][cbo_plan_selection][cbo_grouped_state_work]") {
+	const auto nullable = GENERATE(false, true);
+	CAPTURE(nullable);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET perfect_ht_threshold=0; "
+	                          "CREATE TABLE cs_sets AS SELECT (i % 131072)::INTEGER AS k, "
+	                          "(i % 65536)::INTEGER AS v FROM range(524288) r(i)"));
+	if (nullable) {
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO cs_sets VALUES (NULL, 0)"));
+	}
+	con.BeginTransaction();
+	auto estimate = [&](const string &sets) {
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT count(*) FROM cs_sets GROUP BY GROUPING SETS (" + sets + ")");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		SearchEngine engine(memo, statistics, budget, provider);
+		auto result = engine.Optimize(root, required);
+		REQUIRE(result.best);
+		auto aggregate = result.best;
+		while (provider.GetRecipe(aggregate->implementation).implementation !=
+		       NativePhysicalImplementation::HASH_AGGREGATE) {
+			REQUIRE(aggregate->children.size() == 1);
+			aggregate = aggregate->children[0];
+		}
+		REQUIRE(aggregate->input.aggregate_memory_bytes);
+		return make_pair(aggregate->input.output.local_rows, *aggregate->input.aggregate_memory_bytes);
+	};
+	const auto k = estimate("(k)");
+	const auto v = estimate("(v)");
+	REQUIRE(k.first > v.first);
+	REQUIRE(k.second > v.second);
+	const auto duplicates = estimate("(k), (k)");
+	CHECK(duplicates.first == 2 * k.first);
+	CHECK(duplicates.second == 2 * k.second);
+	const auto mixed = estimate("(v), (k)");
+	CHECK(mixed.first == v.first + k.first);
+	CHECK(mixed.second == v.second + k.second);
+	CHECK(estimate("(k), ()").first == k.first + 1);
+	con.Commit();
+}
+
 TEST_CASE("CBO aggregate FILTER costs separate full input from state updates and DISTINCT replay",
           "[cbo][cbo_plan_selection][cbo_aggregate_filter_work]") {
 	const bool grouped = GENERATE(false, true);
@@ -3253,15 +3304,20 @@ TEST_CASE("CBO aggregate FILTER costs separate full input from state updates and
 
 TEST_CASE("CBO grouped aggregate startup prices the first finalized output vector",
           "[cbo][cbo_plan_selection][cbo_grouped_state_work]") {
-	const bool perfect = GENERATE(false, true);
-	CAPTURE(perfect);
+	enum class Layout : uint8_t { HASH, PERFECT_HASH, TOTAL_FIRST, TOTAL_LAST };
+	const auto layout = GENERATE(Layout::HASH, Layout::PERFECT_HASH, Layout::TOTAL_FIRST, Layout::TOTAL_LAST);
+	const bool perfect = layout == Layout::PERFECT_HASH;
+	const bool total_first = layout == Layout::TOTAL_FIRST;
+	const bool has_total = total_first || layout == Layout::TOTAL_LAST;
+	const string grouping = total_first ? "GROUPING SETS ((), (k))" : (has_total ? "GROUPING SETS ((k), ())" : "k");
+	CAPTURE(perfect, grouping);
 	DuckDB db(nullptr);
 	Connection con(db);
 	const idx_t fixture_rows = 2 * STANDARD_VECTOR_SIZE;
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET perfect_ht_threshold=32; CREATE TABLE cs_group_startup AS "
 	                          "SELECT i::INTEGER AS k FROM range(" +
 	                          to_string(fixture_rows) + ") t(i)"));
-	const string sql = "SELECT k, count(*), sum(k) FROM cs_group_startup GROUP BY k";
+	const string sql = "SELECT k, count(*), sum(k) FROM cs_group_startup GROUP BY " + grouping;
 	auto prepared = con.Prepare(sql);
 	REQUIRE_FALSE(prepared->HasError());
 	con.BeginTransaction();
@@ -3299,8 +3355,9 @@ TEST_CASE("CBO grouped aggregate startup prices the first finalized output vecto
 	REQUIRE(output_rows > STANDARD_VECTOR_SIZE);
 	REQUIRE(input.aggregate_state_work->finalize_states == output_rows * 2);
 	REQUIRE(input.aggregate_state_work->startup_finalize_states);
-	CHECK(*input.aggregate_state_work->startup_finalize_states == 2 * STANDARD_VECTOR_SIZE);
-	const auto remaining_finalize_work = (output_rows - double(STANDARD_VECTOR_SIZE)) * 2;
+	const auto startup_rows = total_first ? 1 : STANDARD_VECTOR_SIZE;
+	CHECK(*input.aggregate_state_work->startup_finalize_states == 2 * startup_rows);
+	const auto remaining_finalize_work = (output_rows - double(startup_rows)) * 2;
 	CHECK(aggregate->cost.total - aggregate->cost.startup == Approx(output_rows + remaining_finalize_work));
 	auto selected = NativePlanSelection::Extract(memo, root, *aggregate, provider, budget, *planner.binder);
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
@@ -3311,5 +3368,6 @@ TEST_CASE("CBO grouped aggregate startup prices the first finalized output vecto
 	con.Commit();
 	auto returned = prepared->Execute();
 	REQUIRE_NO_FAIL(*returned);
-	CHECK(returned->Collection().Count() == fixture_rows);
+	REQUIRE(returned->Collection().Count() == fixture_rows + idx_t(has_total));
+	CHECK(returned->Collection().GetValue(0, 0).IsNull() == total_first);
 }

@@ -35,6 +35,8 @@ struct NativeStatisticsView {
 	bool has_variable_width = false;
 	RelationStats relation;
 	vector<NativeColumnStatistics> columns;
+	//! Output rows of each native hash table, in the aggregate expression's grouping-set order.
+	vector<CardinalityValue> grouping_set_rows;
 	idx_t GetEstimatedRows() const;
 	static double EstimateTypeWidth(const LogicalType &type, bool &variable, const std::function<void()> &checkpoint,
 	                                idx_t depth = 0);
@@ -74,6 +76,7 @@ public:
 	hash_t HashValue() const;
 	bool HasCurrentGroup(const Memo &memo, SearchBudget &budget) const;
 	NativeStatisticsView CopyStatistics(SearchBudget &budget) const;
+	const vector<CardinalityValue> &GetGroupingSetRows() const;
 	CardinalityValue GetCardinalityForCost() const;
 	idx_t GetCardinalityForPlan() const;
 };
