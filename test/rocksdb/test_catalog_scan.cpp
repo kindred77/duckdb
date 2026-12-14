@@ -198,6 +198,23 @@ void CaptureDirectory(FileSystem &fs, const string &path, std::map<string, strin
 		}
 	}));
 }
+TableId ReplaceEmptyTableTablets(StorageTransaction &storage, const vector<TabletId> &tablets) {
+	const auto schema = storage.CatalogName(0, "main");
+	REQUIRE(schema);
+	const auto original = storage.CatalogName(*schema, "t");
+	REQUIRE(original);
+	const auto record = storage.CatalogRecord(*original);
+	REQUIRE(record);
+	auto definition = storage.Table(*original).definition;
+	definition.tablets = tablets;
+	storage.DropTable(*original);
+	storage.SetCatalogName(*schema, "t", std::nullopt);
+	storage.SetCatalogRecord(*original, std::nullopt);
+	const auto table = storage.CreateTable(definition);
+	storage.SetCatalogRecordBytes(table, *record);
+	storage.SetCatalogName(*schema, "t", table);
+	return table;
+}
 } // namespace
 
 TEST_CASE("Node Base defaults outlive their configuring client and remain coherent across global changes",
@@ -4762,6 +4779,12 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	REQUIRE((mutation_mode.empty() || mutation_mode == "1"));
 	const bool mutations = !mutation_mode.empty();
 	REQUIRE_FALSE((mutations && profile));
+	const auto tablet_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_TABLETS");
+	const auto gc_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_GC");
+	REQUIRE((tablet_mode.empty() || tablet_mode == "2"));
+	REQUIRE((gc_mode.empty() || gc_mode == "1"));
+	const bool multiple_tablets = !tablet_mode.empty(), check_gc = !gc_mode.empty();
+	REQUIRE((mutations || (!multiple_tablets && !check_gc)));
 	const idx_t request_stride = mutations && smoke ? 256 : max_requests;
 	const idx_t seed_rows = smoke ? (mutations ? 32768 : 8192) : 524288 + 8192;
 	const auto seconds = smoke ? 2 : 60;
@@ -4790,6 +4813,8 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	auto prepare = open(".multiwriter.prepare.csv", "case,batch,attempt,operation,status,duration_us\n");
 	auto diagnostic =
 	    open(".multiwriter.profile.csv", "case,stream,request,begin_us,end_us,node,operator_type,metric,value\n");
+	auto geometry = open(".multiwriter.geometry.csv", "case,tablet,row_group,object_id,file_bytes\n");
+	auto gc = open(".multiwriter.gc.csv", "case,phase,elapsed_us,object_id,relative_locator,physical_exists\n");
 	auto errors = open(".multiwriter.errors.txt", "");
 	auto plans = open(".multiwriter.plans.txt", "");
 	auto append = [&](FileHandle &file, string text) {
@@ -4854,9 +4879,19 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 				}
 				Execute(coordinator, "CREATE TABLE " + target + "(id BIGINT PRIMARY KEY,value VARCHAR)");
 				shared_ptr<StorageDomain> domain;
+				TableId table_id = 0;
 				if (rocks) {
 					coordinator.BeginTransaction();
-					domain = Catalog::GetCatalog(*coordinator.context, "mw").Cast<RocksCatalog>().Domain();
+					auto &catalog = Catalog::GetCatalog(*coordinator.context, "mw").Cast<RocksCatalog>();
+					domain = catalog.Domain();
+					if (multiple_tablets) {
+						auto &native = catalog.TransactionFor(*coordinator.context);
+						native.SetReadWrite();
+						auto &storage = native.Storage();
+						storage.BeginStatement();
+						table_id = ReplaceEmptyTableTablets(storage, {1, 2});
+						storage.FinishStatement();
+					}
 					coordinator.Commit();
 					REQUIRE(domain->Options().base_storage_source().flush_wait_ms == 30000);
 					REQUIRE(domain->Options().base.compress_pages);
@@ -4866,6 +4901,8 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 					append(*config_file,
 					       label + "," + setting + "," + value->Collection().GetValue(0, 0).ToString() + "\n");
 				}
+				append(*config_file, label + ",tablets," + std::to_string(multiple_tablets ? 2 : 1) + "\n" + label +
+				                         ",check_gc," + std::to_string(check_gc) + "\n");
 				append(*config_file, label + ",mutations," + std::to_string(mutations) + "\n" + label +
 				                         ",request_stride," + std::to_string(request_stride) + "\n" + label +
 				                         ",profile," + std::to_string(profile) + "\n" + label + ",seconds," +
@@ -4903,6 +4940,33 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 				for (idx_t first = 0; first < seed_rows; first += 8192) {
 					const auto sql = "INSERT INTO " + target + " SELECT i," + pattern("i") + " FROM range(" +
 					                 std::to_string(first) + "," + std::to_string(first + 8192) + ") r(i)";
+					if (rocks && multiple_tablets) {
+						const auto begin = std::chrono::steady_clock::now();
+						auto transaction = domain->Begin();
+						transaction->BeginStatement();
+						for (TabletId tablet : {TabletId(1), TabletId(2)}) {
+							auto input =
+							    RunQuery(coordinator, "SELECT i," + pattern("i") + " FROM range(" +
+							                              std::to_string(first) + "," + std::to_string(first + 8192) +
+							                              ") r(i) WHERE i%2=" + std::to_string(tablet - 1));
+							while (auto chunk = input->Fetch()) {
+								transaction->Stage(table_id, tablet, MutationKind::INSERT, *chunk, test_support::BOTH);
+							}
+						}
+						transaction->FinishStatement();
+						const auto outcome = test_support::Commit(*transaction);
+						const auto duration = std::chrono::duration_cast<std::chrono::microseconds>(
+						                          std::chrono::steady_clock::now() - begin)
+						                          .count();
+						append(*prepare, label + "," + std::to_string(first / 8192) + ",0,seed_api," +
+						                     (outcome.state == CommitState::COMMITTED  ? "1"
+						                      : outcome.state == CommitState::REJECTED ? "2"
+						                                                               : "3") +
+						                     "," + std::to_string(duration) + "\n");
+						prepare->Sync();
+						REQUIRE(outcome.state == CommitState::COMMITTED);
+						continue;
+					}
 					bool complete = false;
 					for (idx_t attempt = 0; attempt < 2; ++attempt) {
 						const auto begin = std::chrono::steady_clock::now();
@@ -4942,6 +5006,27 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 					wait_landed();
 				} else if (!rocks) {
 					Execute(coordinator, "CHECKPOINT");
+				}
+				if (rocks && multiple_tablets) {
+					auto view = domain->CaptureSnapshot();
+					std::map<ObjectId, TabletId> owners;
+					for (TabletId tablet : {TabletId(1), TabletId(2)}) {
+						REQUIRE(view->RowGroups(table_id, tablet) == vector<RowGroupId> {1});
+						if (smoke) {
+							continue;
+						}
+						const auto files = view->BaseFiles(table_id, tablet, 1);
+						REQUIRE(files.size() == 1);
+						const auto &file = files.front();
+						REQUIRE(owners.emplace(file.object_id, tablet).second);
+						auto physical =
+						    fs.OpenFile(fs.JoinPath(root, file.relative_locator), FileFlags::FILE_FLAGS_READ);
+						REQUIRE(physical->GetFileSize() == int64_t(file.file_size));
+						append(*geometry, label + "," + std::to_string(tablet) + ",1," +
+						                      std::to_string(file.object_id) + "," + std::to_string(file.file_size) +
+						                      "\n");
+					}
+					geometry->Sync();
 				}
 				old_reader.BeginTransaction();
 				REQUIRE(RunQuery(old_reader, "SELECT count(*) FROM " + target)
@@ -5272,7 +5357,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 						}
 					});
 				}
-				uint64_t initial_files = 0;
+				uint64_t initial_files = 0, current_retired_bytes = 0;
 				bool saw_pending = false, saw_publication = false;
 				auto state = [&](const string &phase) {
 					uint64_t pending = 0, files = 0, live = 0, retired = 0;
@@ -5285,6 +5370,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 							(file->references ? live : retired) += file->reference.file_size;
 						}
 					}
+					current_retired_bytes = retired;
 					append(*states, label + "," + phase + "," + std::to_string(go.load() ? elapsed() : 0) + "," +
 					                    std::to_string(pending) + "," + std::to_string(files) + "," +
 					                    std::to_string(live) + "," + std::to_string(retired) + "," +
@@ -5397,7 +5483,45 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 				REQUIRE(ColumnDataCollection::ResultEquals(old->Collection(), original->Collection(), error, true));
 				old.reset();
 				original.reset();
+				vector<BaseFileRef> protected_files;
+				if (rocks && check_gc) {
+					auto view = domain->CaptureSnapshot();
+					auto cursor = view->OpenBaseFileScan();
+					while (auto file = cursor->Next()) {
+						if (file->references) {
+							continue;
+						}
+						REQUIRE(protected_files.size() < 256);
+						protected_files.push_back(file->reference);
+						REQUIRE(fs.FileExists(fs.JoinPath(root, file->reference.relative_locator)));
+						append(*gc, label + ",protected," + std::to_string(elapsed()) + "," +
+						                std::to_string(file->reference.object_id) + "," +
+						                file->reference.relative_locator + ",1\n");
+					}
+					if (!smoke) {
+						REQUIRE_FALSE(protected_files.empty());
+					}
+					gc->Sync();
+				}
 				old_reader.Commit();
+				if (rocks && check_gc) {
+					state("old_released");
+					const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+					while (current_retired_bytes && std::chrono::steady_clock::now() < deadline) {
+						std::this_thread::sleep_for(std::chrono::seconds(1));
+						state("gc_wait");
+					}
+					REQUIRE(current_retired_bytes == 0);
+					for (const auto &file : protected_files) {
+						REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, file.relative_locator)));
+						append(*gc, label + ",removed," + std::to_string(elapsed()) + "," +
+						                std::to_string(file.object_id) + "," + file.relative_locator + ",0\n");
+					}
+					state("gc_drained");
+					gc->Sync();
+					states->Sync();
+					verify(coordinator);
+				}
 				if (rocks) {
 					Execute(coordinator, "DETACH mw");
 					domain.reset();
@@ -7954,21 +8078,8 @@ TEST_CASE("SQL scans native catalog tablets across persistence and old snapshots
 		auto &native = catalog.TransactionFor(*writer.context);
 		native.SetReadWrite();
 		auto &storage = native.Storage();
-		const auto schema = storage.CatalogName(0, "main");
-		REQUIRE(schema);
-		const auto original = storage.CatalogName(*schema, "t");
-		REQUIRE(original);
-		const auto record = storage.CatalogRecord(*original);
-		REQUIRE(record);
-		auto definition = storage.Table(*original).definition;
-		definition.tablets = {1, 2};
 		storage.BeginStatement();
-		storage.DropTable(*original);
-		storage.SetCatalogName(*schema, "t", std::nullopt);
-		storage.SetCatalogRecord(*original, std::nullopt);
-		table = storage.CreateTable(definition);
-		storage.SetCatalogRecordBytes(table, *record);
-		storage.SetCatalogName(*schema, "t", table);
+		table = ReplaceEmptyTableTablets(storage, {1, 2});
 		for (TabletId tablet : {TabletId(1), TabletId(2)}) {
 			DataChunk rows;
 			rows.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR});
