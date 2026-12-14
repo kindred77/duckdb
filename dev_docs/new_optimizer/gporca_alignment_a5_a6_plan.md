@@ -1,7 +1,7 @@
 # A5/A6 Implementation Plan
 
 
-> 当前剩余事项与执行顺序统一见[主清单第 3 节](gporca_alignment.md#当前剩余事项的统一执行顺序)：先 Task 8 的探索生命周期和过重适配层，再修 CTE 模式与聚合工作量，继续全族迁移和 Tasks 9–10。原 A5/A6/A7、Task 1–10 编号及完整范围保留。文件系统 ABI 集成重建和验证已完成；原 Q16 预算、DISTINCT/AVG 门仍开放。已有生命周期、性质读取和组输出布局切片；对应验证及仍开放的根因范围以主清单当前记录为准。
+> 当前执行顺序见[主清单第 3 节](gporca_alignment.md#当前剩余事项的统一执行顺序)。下一项是[直接抽取物理计划并移除 Recipes](../cbo_remove_recipes/README.md)，先做 R0 交接与基线。本计划的 A5/A6/A7 及 Task 1–10 编号和验收范围保留。原 Q16 预算、DISTINCT/AVG 门仍在本计划下跟踪。
 
 > **For agentic workers:** Use `superpowers:executing-plans` in the current checkout. Each implementation slice follows RED → GREEN, scoped regression, isolated commit and push. Keep the full A5/A6 objective active until every gate below is proved.
 
@@ -208,9 +208,9 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 ## Task 8 — A5：根因修复、全族/规则/入口迁移与退出
 
-当前用户目标为主清单第 1–6 项，未决机制参考 GPORCA；第 7–9 项继续作为专项后续门保留。已有[Group 探索收尾与初始 Job 排空](gporca_alignment_a6_group_exploration_completion.md)、[原生函数统计显式输入](gporca_alignment_a5_native_function_metadata.md)及[组级逻辑性质依赖](gporca_alignment_a6_group_property_lifetime.md)切片；原 Q16 预算及完整第 1–6 项继续开放。
+本 Task 覆盖原主清单第 1–6 项中的根因修复与迁移，未决机制参考 GPORCA。原第 7–9 项继续作为后续验收。Recipes 专项优先，R2 负责共用布局和重绑原语，R4/R5 负责已支持路径的构造切换与参数所有权迁移。下列原有闭包、原生适配、执行模式、成本模型及全族扩展待办继续保留。已有[Group 探索收尾与初始 Job 排空](gporca_alignment_a6_group_exploration_completion.md)、[原生函数统计显式输入](gporca_alignment_a5_native_function_metadata.md)及[组级逻辑性质依赖](gporca_alignment_a6_group_property_lifetime.md)切片。原 Q16 预算及原第 1–6 项尚待完成。
 
-前四项沿用主清单的顺序，完成依据包括 GPORCA 机制对应及运行证明；已完成的短期优化保留成果，根因继续开放。参考身份以 A0 指纹和后续实际读取记录为准，本地扩展不自动等同于任意上游 GPORCA 版本。
+本 Task 前四项沿用主清单中的相对顺序，完成依据包括 GPORCA 机制对应及运行证明；已完成的短期优化保留成果，根因继续开放。参考身份以 A0 指纹和后续实际读取记录为准，本地扩展不自动等同于任意上游 GPORCA 版本。
 
 ### 1. 最高优先：探索生命周期与晚到绑定闭包
 
