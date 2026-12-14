@@ -1155,26 +1155,31 @@ struct NativePhysicalCandidateProvider::State {
 		return NativeCandidateAdd(0, rows * (bytes_per_row / sizeof(uint64_t)));
 	}
 
-	struct ProjectionStringInputs {
+	struct ProjectionCostInputs {
+		idx_t vector_expressions = 0;
+		bool column_references_only = true;
 		vector<idx_t> scans;
 		vector<idx_t> materializations;
 	};
 
 	void PrepareProjectionWork(CostInput &cost, GroupExpressionId expression, double expression_work,
-	                           idx_t vector_expressions, const ProjectionStringInputs &strings,
-	                           const SearchEnvironment &environment, NativeCandidateWork &work,
-	                           optional_ptr<const CostContext> selected_input = nullptr) {
+	                           const ProjectionCostInputs &projection, const SearchEnvironment &environment,
+	                           NativeCandidateWork &work, optional_ptr<const CostContext> selected_input = nullptr,
+	                           optional<NativeStatisticsView> representative = nullopt) {
 		const auto rows = cost.inputs[0].local_rows;
-		cost.extra_cpu_work = EstimateProjectionExpressionWork(rows, expression_work, double(vector_expressions));
+		cost.extra_cpu_work =
+		    EstimateProjectionExpressionWork(rows, expression_work, double(projection.vector_expressions));
 		cost.projection_memory_bytes.reset();
-		if (strings.scans.empty() || rows == 0) {
+		if (projection.scans.empty() || rows == 0) {
 			return;
 		}
-		const auto input = GetFunctionInputColumns(expression, work, selected_input);
-		cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work, StringScanWork(input, rows, strings.scans, work));
+		const auto input = representative ? FunctionInputColumns(std::move(*representative))
+		                                  : GetFunctionInputColumns(expression, work, selected_input);
+		cost.extra_cpu_work =
+		    NativeCandidateAdd(cost.extra_cpu_work, StringScanWork(input, rows, projection.scans, work));
 		const auto batch_rows = idx_t(std::ceil(MinValue(rows, double(STANDARD_VECTOR_SIZE))));
 		double batch_bytes = 0;
-		for (const auto slot : strings.materializations) {
+		for (const auto slot : projection.materializations) {
 			work.Step();
 			const auto &stats = input.GetColumn(slot).statistics;
 			if (!stats || stats->GetStatsType() != StatisticsType::STRING_STATS ||
@@ -2964,12 +2969,6 @@ struct NativePhysicalCandidateProvider::State {
 	bool OmitsSelectedProjection(const CostContext &owner, NativeCandidateWork &work) {
 		auto &snapshot = memo.GetOperatorSnapshot(owner.expression);
 		auto &projection = snapshot.GetOperator().Cast<LogicalProjection>();
-		for (auto &expression : projection.expressions) {
-			work.Step();
-			if (expression->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-				return false;
-			}
-		}
 		auto &bindings = snapshot.GetChildOutputBindings()[0];
 		auto &types = snapshot.GetChildOutputTypes()[0];
 		if (projection.types.size() != bindings.size()) {
@@ -2999,7 +2998,7 @@ struct NativePhysicalCandidateProvider::State {
 
 	void FinalizePlanCost(SearchCandidate &candidate, NativePhysicalImplementation implementation,
 	                      double expression_work, const SearchEnvironment &environment, NativeCandidateWork &work,
-	                      idx_t projection_vector_expressions = 0, ProjectionStringInputs projection_strings = {}) {
+	                      ProjectionCostInputs projection) {
 		work.Step();
 		candidate.derive_plan_statistics = true;
 		const auto version = GetMemoVersion();
@@ -3007,9 +3006,8 @@ struct NativePhysicalCandidateProvider::State {
 		auto cost = candidate.cost;
 		auto derive = candidate.derive;
 		candidate.finalize = [this, version, base, cost, derive, implementation, environment, expression_work,
-		                      projection_vector_expressions, projection_strings = std::move(projection_strings)](
-		                         const CostContext &owner, SearchBudget &budget,
-		                         bool initial) -> optional<FinalizedCandidate> {
+		                      projection = std::move(projection)](const CostContext &owner, SearchBudget &budget,
+		                                                          bool initial) -> optional<FinalizedCandidate> {
 			NativeCandidateWork work {budget, initial};
 			try {
 				work.Step();
@@ -3053,14 +3051,13 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				result.cost.extra_cpu_work = MinValue(std::numeric_limits<double>::max(), expression_work * units);
 				if (implementation == NativePhysicalImplementation::PROJECTION) {
-					if (OmitsSelectedProjection(owner, work)) {
+					if (projection.column_references_only && OmitsSelectedProjection(owner, work)) {
 						result.cost.operation = CostOperation::PASS_THROUGH;
 						result.cost.extra_cpu_work = 0;
 						result.cost.projection_memory_bytes.reset();
 					} else {
-						PrepareProjectionWork(result.cost, owner.expression, expression_work,
-						                      projection_vector_expressions, projection_strings, environment, work,
-						                      *owner.children[0]);
+						PrepareProjectionWork(result.cost, owner.expression, expression_work, projection, environment,
+						                      work, *owner.children[0]);
 					}
 				}
 				const auto &recipe = ValidateParameters(base, base->id);
@@ -3305,8 +3302,7 @@ struct NativePhysicalCandidateProvider::State {
 		const auto &children = memo.GetChildGroups(expression);
 		const auto &scalar = snapshot.GetScalarProperties([&]() { work.Step(); });
 		auto expression_count = scalar.node_count;
-		idx_t projection_vector_expressions = 0;
-		ProjectionStringInputs projection_strings;
+		ProjectionCostInputs projection;
 		const auto can_push_order = scalar.can_push_order;
 		if (!scalar.supported_bindings ||
 		    !NativePhysicalPlanBuilder::IsSupported(op, implementation, children.size())) {
@@ -3659,11 +3655,15 @@ struct NativePhysicalCandidateProvider::State {
 		auto view = statistics.GetExpressionStatistics(expression);
 		result.cost.output = CostRelation::FromStatistics(view, double(view.GetEstimatedRows()));
 		result.cost.topology = environment.topology;
+		optional<NativeStatisticsView> projection_input;
 		for (auto child : children) {
 			work.Step();
 			auto child_view = statistics.GetGroupStatistics(child);
 			result.cost.inputs.push_back(
 			    CostRelation::FromStatistics(child_view, double(child_view.GetEstimatedRows())));
+			if (implementation == NativePhysicalImplementation::PROJECTION && !scalar.string_scan_inputs.empty()) {
+				projection_input.emplace(std::move(child_view));
+			}
 		}
 		result.cost.extra_cpu_work =
 		    MinValue(std::numeric_limits<double>::max(),
@@ -3721,20 +3721,21 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::PROJECTION: {
 			for (auto &expression : op.expressions) {
 				work.Step();
-				if (expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF ||
-				    (expression->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
-				     TypeIsConstantSize(expression->GetReturnType().InternalType()))) {
-					projection_vector_expressions++;
+				auto reference = expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
+				projection.column_references_only = projection.column_references_only && reference;
+				if (reference || (expression->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+				                  TypeIsConstantSize(expression->GetReturnType().InternalType()))) {
+					projection.vector_expressions++;
 				}
 			}
-			result.cost.operation = projection_vector_expressions == op.expressions.size()
+			result.cost.operation = projection.vector_expressions == op.expressions.size()
 			                            ? CostOperation::VECTOR_PROJECTION
 			                            : CostOperation::PROJECTION;
 			if (!scalar.string_scan_inputs.empty()) {
 				const auto to_input_slots = Slots(memo.ResolveGroup(children[0]), children[0], work);
 				for (const auto &binding : scalar.string_scan_inputs) {
 					work.Step();
-					projection_strings.scans.push_back(to_input_slots.GetTarget(input_slots.at(binding)));
+					projection.scans.push_back(to_input_slots.GetTarget(input_slots.at(binding)));
 				}
 				for (const auto &expression : op.expressions) {
 					work.Step();
@@ -3742,13 +3743,13 @@ struct NativePhysicalCandidateProvider::State {
 					if (input &&
 					    expression->Cast<BoundFunctionExpression>().Function().GetProperties().GetBooleanProperty(
 					        CASE_CONVERSION_MATERIALIZATION_PROPERTY)) {
-						projection_strings.materializations.push_back(
+						projection.materializations.push_back(
 						    to_input_slots.GetTarget(input_slots.at(input->Binding())));
 					}
 				}
 			}
-			PrepareProjectionWork(result.cost, expression, double(expression_count), projection_vector_expressions,
-			                      projection_strings, environment, work);
+			PrepareProjectionWork(result.cost, expression, double(expression_count), projection, environment, work,
+			                      nullptr, std::move(projection_input));
 			break;
 		}
 		case NativePhysicalImplementation::UNNEST:
@@ -3870,8 +3871,7 @@ struct NativePhysicalCandidateProvider::State {
 			                     implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN
 			                 ? double(op.Cast<LogicalComparisonJoin>().conditions.size())
 			                 : double(expression_count);
-			FinalizePlanCost(result, implementation, units, environment, work, projection_vector_expressions,
-			                 std::move(projection_strings));
+			FinalizePlanCost(result, implementation, units, environment, work, std::move(projection));
 		}
 		if (implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
 			FinalizeTopKeyStateCapacity(result, op.Cast<LogicalTopKeyFilter>(), work);
@@ -4290,7 +4290,7 @@ struct NativePhysicalCandidateProvider::State {
 		result.cost.topology = environment.topology;
 		BindNativeParameters(result, Register(result.expression, NativePhysicalImplementation::ORDER, required.order,
 		                                      view.GetEstimatedRows(), work, std::move(enforced_keys)));
-		FinalizePlanCost(result, NativePhysicalImplementation::ORDER, collation_functions, environment, work);
+		FinalizePlanCost(result, NativePhysicalImplementation::ORDER, collation_functions, environment, work, {});
 		PrepareStatisticsRequests(result, work);
 		result.executable = true;
 		return result;
