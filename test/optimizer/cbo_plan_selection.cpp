@@ -2719,9 +2719,10 @@ unique_ptr<QueryResult> CTELifecycleExpected(Connection &con, CTEExecutionMode m
 	return con.Query("SELECT " + sum + " n,i,s FROM " + first_rows + " t ORDER BY i");
 }
 
-CTELifecyclePlan PrepareFixedCTEPlan(Connection &con, const string &sql, idx_t quota, bool unknown_source = false,
-                                     bool verify_client_input = false,
-                                     optional<CTEExecutionPolicy> execution_policy = nullopt) {
+CTELifecyclePlan PrepareFixedSharingPlan(Connection &con, const string &sql, idx_t quota,
+                                         PhysicalOperatorType root_type, bool unknown_source = false,
+                                         bool verify_client_input = false,
+                                         optional<CTEExecutionPolicy> execution_policy = nullopt) {
 	CTELifecyclePlan result;
 	result.prepared = con.Prepare(sql);
 	REQUIRE_FALSE(result.prepared->HasError());
@@ -2793,13 +2794,20 @@ CTELifecyclePlan PrepareFixedCTEPlan(Connection &con, const string &sql, idx_t q
 		owner.types = planner.types;
 		owner.properties = planner.properties;
 		result.root = owner.physical_plan->Root();
-		REQUIRE(result.root->type == PhysicalOperatorType::CTE);
+		REQUIRE(result.root->type == root_type);
 		if (!quota) {
 			CHECK(budget.GetConsumedWork() == 0);
 		}
 	}
 	con.Commit();
 	return result;
+}
+
+CTELifecyclePlan PrepareFixedCTEPlan(Connection &con, const string &sql, idx_t quota, bool unknown_source = false,
+                                     bool verify_client_input = false,
+                                     optional<CTEExecutionPolicy> execution_policy = nullopt) {
+	return PrepareFixedSharingPlan(con, sql, quota, PhysicalOperatorType::CTE, unknown_source, verify_client_input,
+	                               execution_policy);
 }
 
 void CheckCTELifecycleResult(QueryResult &result, QueryResult &expected, PhysicalOperator &root, CTEExecutionMode mode,
@@ -2823,6 +2831,49 @@ void CheckCTELifecycleResult(QueryResult &result, QueryResult &expected, Physica
 	CHECK(cte.working_table->Count() == (mode == CTEExecutionMode::STREAMING_FANOUT ? 0 : rows));
 }
 } // namespace
+
+TEST_CASE("CBO fixed independent and materialized aggregates preserve UNION ALL multiplicity",
+          "[cbo][cbo_plan_selection][cbo_shared_aggregate_replay]") {
+	const bool shared = GENERATE(false, true);
+	CAPTURE(shared);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE share_input AS SELECT i % 4 AS k FROM range(100) t(i)"));
+	const string branch = "SELECT k, count(*) AS n FROM share_input GROUP BY k";
+	const auto sql = shared ? "WITH q AS MATERIALIZED (" + branch + ") SELECT * FROM q UNION ALL SELECT * FROM q"
+	                        : branch + " UNION ALL " + branch;
+	auto plan = shared ? PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::MATERIALIZE)
+	                   : PrepareFixedSharingPlan(con, sql, 200000, PhysicalOperatorType::UNION);
+	const idx_t producers = shared ? 1 : 2;
+	CHECK(SelectedPhysicalCount(*plan.root, PhysicalOperatorType::TABLE_SCAN) == producers);
+	CHECK(SelectedPhysicalCount(*plan.root, PhysicalOperatorType::HASH_GROUP_BY) +
+	          SelectedPhysicalCount(*plan.root, PhysicalOperatorType::PERFECT_HASH_GROUP_BY) ==
+	      producers);
+	CHECK(SelectedPhysicalCount(*plan.root, PhysicalOperatorType::CTE_SCAN) == (shared ? 2 : 0));
+	for (idx_t run = 0; run < 2; run++) {
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 8);
+		REQUIRE(result->GetTypes() == vector<LogicalType> {LogicalType::BIGINT, LogicalType::BIGINT});
+		vector<idx_t> counts(4, 0);
+		for (idx_t row = 0; row < 8; row++) {
+			const auto key = result->Collection().GetValue(0, row).GetValue<int64_t>();
+			REQUIRE(key >= 0);
+			REQUIRE(key < 4);
+			counts[idx_t(key)]++;
+			CHECK(result->Collection().GetValue(1, row) == Value::BIGINT(25));
+		}
+		CHECK(counts == vector<idx_t> {2, 2, 2, 2});
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(plan.prepared->GetName()));
+		REQUIRE(&owner.physical_plan->Root() == plan.root.get());
+		if (shared) {
+			auto &cte = plan.root->Cast<PhysicalCTE>();
+			REQUIRE(cte.working_table);
+			CHECK(cte.working_table->Count() == 4);
+			CHECK(cte.GetExecutionMode() == CTEExecutionMode::MATERIALIZED);
+		}
+	}
+}
 
 TEST_CASE("CBO CTE string storage accounts for descriptors and out-of-line payloads",
           "[cbo][cbo_plan_selection][cbo_cte_fixed_policy][cbo_cte_string_storage]") {
