@@ -121,6 +121,7 @@ class NativeStatisticsProvider {
 public:
 	NativeStatisticsProvider(ClientContext &context, const Memo &memo, SearchBudget &budget,
 	                         idx_t parameter_version = 0);
+	~NativeStatisticsProvider();
 	NativeStatisticsProvider(const NativeStatisticsProvider &) = delete;
 	NativeStatisticsProvider &operator=(const NativeStatisticsProvider &) = delete;
 	StatisticsVersion GetVersion();
@@ -151,6 +152,7 @@ private:
 		vector<GroupExpressionId> definitions;
 	};
 	struct CachedStatistics;
+	struct DependencyBuild;
 	struct DependencyEntry {
 		shared_ptr<const NativeStatisticsDependencies> dependencies;
 		GroupPropertyVersion root_version;
@@ -158,6 +160,7 @@ private:
 		vector<NativeStatisticsDependency> auxiliary;
 		vector<pair<GroupExpressionId, CTESource>> consumers;
 	};
+	bool BuildDependencies(DependencyBuild &build);
 	bool IsCurrent(const CachedStatistics &entry, idx_t depth);
 	shared_ptr<CachedStatistics> BeginStatistics(GroupExpressionId expression);
 	void AddDependency(CachedStatistics &entry, GroupId group, bool auxiliary = false);
@@ -192,6 +195,7 @@ private:
 	unordered_map<idx_t, CTESource> cte_sources;
 	idx_t next_dependency_identity = 0;
 	unordered_map<idx_t, DependencyEntry> dependency_cache;
+	unordered_map<idx_t, unique_ptr<DependencyBuild>> dependency_builds;
 	unordered_map<hash_t, vector<shared_ptr<const NativeStatisticsDependencies>>> dependency_index;
 	unordered_map<idx_t, shared_ptr<const CachedStatistics>> cache;
 	unordered_map<idx_t, shared_ptr<const NativeStatisticsSnapshot>> group_statistics;

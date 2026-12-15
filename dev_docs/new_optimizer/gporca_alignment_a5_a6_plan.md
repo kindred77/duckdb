@@ -252,6 +252,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [候选发布跨额度暂停恢复](gporca_alignment_a6_late_binding_barrier_resume.md#候选发布跨阶段额度暂停恢复)，保留候选队列和插入工作量，多节点候选仍以一次 Memo 事务发布。
 - [x] [单个绑定按输入位置继续读取依赖](gporca_alignment_a6_late_binding_barrier_resume.md#单个绑定按输入位置继续读取依赖)，保留已完成节点和依赖前缀，按原格式完成历史键。
 - [x] [绑定历史跨预算归并](gporca_alignment_a6_late_binding_barrier_resume.md#绑定历史跨预算归并)，在同一 Memo 修订继续重建历史，整表校验完成后发布。
+- [x] [单份过滤依赖证明跨预算恢复](gporca_alignment_a6_late_binding_barrier_resume.md#单份过滤依赖证明跨预算恢复)，交错请求保留各自的成员及孩子读取位置，仅发布完整依赖键。
+- [x] [单份统计依赖证明跨预算构建](gporca_alignment_a6_late_binding_barrier_resume.md#单份统计依赖证明跨预算构建)，分段读取逻辑输入、输出槽和 CTE 定义，保留完整证明发布及来源检查。
 - [ ] 对齐 `CJobGroupExploration`、`CJobGroupExpressionExploration`、`CEngine::FinalizeExploration/CompleteExplorationBindings`：区分初始 Job 和晚到绑定收尾，按新增成员、归并和性质依赖补齐探索；使无关 Memo 插入不再重建已完成孩子探索链。
 - [ ] 在已有展开绑定代表链基础上，继续核对非恒等/opaque别名、阶段历史及完整探索闭包；保留动态 Promise/MEMO_VERSION 重试、有根可达范围、孩子闭包、失活表达式退出、局部停止/取消/恢复及实现/统计版本保护。不能仅删除全局版本检查或改事件名字来通过测试。
 - [ ] 保留已有生命周期RED→GREEN切片，继续完成晚到孩子成员、归并及小空间闭包对照；核对完整候选/成本图和原 Q16 300000 预算两种剪枝模式。分派缓存、完成检查点的局部收益不代替本项关闭。见[源码核对](gporca_alignment_a6_exploration_lifecycle_audit.md)。

@@ -290,6 +290,28 @@ bool NativeStatisticsSnapshot::HasCurrentGroup(const Memo &memo, SearchBudget &b
 	return true;
 }
 
+struct NativeStatisticsProvider::DependencyBuild {
+	struct Input {
+		GroupId group;
+		GroupExpressionId expression;
+	};
+	struct Visit {
+		Input input;
+		GroupId canonical;
+		vector<idx_t> mapping;
+		GroupExpressionId expression;
+		bool consumer = false;
+		idx_t next_slot = 0;
+		idx_t next_definition = 0;
+	};
+	DependencyEntry entry;
+	shared_ptr<NativeStatisticsDependencies> proof;
+	vector<Input> pending;
+	optional<Visit> visit;
+	set<pair<idx_t, idx_t>> visited;
+	unordered_set<idx_t> groups;
+};
+
 NativeStatisticsProvider::NativeStatisticsProvider(ClientContext &context_p, const Memo &memo_p, SearchBudget &budget_p,
                                                    idx_t parameter_version)
     : context(context_p), memo(memo_p), budget(budget_p) {
@@ -301,6 +323,8 @@ NativeStatisticsProvider::NativeStatisticsProvider(ClientContext &context_p, con
 	logical_epoch = memo.GetLogicalPropertiesEpoch();
 	source_generation++;
 }
+
+NativeStatisticsProvider::~NativeStatisticsProvider() = default;
 
 void NativeStatisticsProvider::CaptureSources() {
 	const auto memo_version = memo.GetVersion();
@@ -411,6 +435,7 @@ void NativeStatisticsProvider::CheckCurrent() {
 			CaptureSources();
 		}
 		group_statistics.clear();
+		dependency_builds.clear();
 		version.memo = memo.GetVersion();
 		logical_epoch = memo.GetLogicalPropertiesEpoch();
 		source_generation++;
@@ -535,13 +560,18 @@ StatisticsVersion NativeStatisticsProvider::GetVersion() {
 
 shared_ptr<const NativeStatisticsDependencies> NativeStatisticsProvider::GetDependencies(GroupId root) {
 	CheckCurrent();
-	if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+	unique_ptr<DependencyBuild> saved;
+	auto pending = dependency_builds.find(root.index);
+	if (pending != dependency_builds.end()) {
+		saved = std::move(pending->second);
+		dependency_builds.erase(pending);
+	} else if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 		return nullptr;
 	}
 	const auto epoch = memo.GetLogicalPropertiesEpoch();
 	const auto root_version = memo.GetLogicalPropertiesVersion(root);
 	auto cached = dependency_cache.find(root.index);
-	if (cached != dependency_cache.end() && cached->second.dependencies->alive) {
+	if (!saved && cached != dependency_cache.end() && cached->second.dependencies->alive) {
 		auto &entry = cached->second;
 		bool current = entry.root_version == root_version;
 		if (current && entry.checked_epoch != epoch) {
@@ -573,103 +603,26 @@ shared_ptr<const NativeStatisticsDependencies> NativeStatisticsProvider::GetDepe
 		}
 	}
 	const auto memo_version = memo.GetVersion();
-	auto result = make_shared_ptr<NativeStatisticsDependencies>();
-	result->session = version.session;
-	DependencyEntry entry;
-	entry.root_version = root_version;
-	entry.checked_epoch = epoch;
-	struct Input {
-		GroupId group;
-		GroupExpressionId expression;
-	};
-	vector<Input> pending {{root, GroupExpressionId()}};
-	set<pair<idx_t, idx_t>> visited;
-	unordered_set<idx_t> groups;
-	auto capture_group = [&](GroupId group) {
-		auto identity = memo.GetLogicalMembersVersion(group).group_identity;
-		if (groups.insert(group.index).second) {
-			result->groups.emplace_back(group, identity);
-		}
-		return identity;
-	};
-	while (!pending.empty()) {
-		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-			return nullptr;
-		}
-		auto input = pending.back();
-		pending.pop_back();
-		auto canonical = memo.ResolveGroup(input.group);
-		result->key.push_back(input.expression.index);
-		result->key.push_back(input.group.index);
-		result->key.push_back(capture_group(input.group));
-		result->key.push_back(canonical.index);
-		result->key.push_back(capture_group(canonical));
-		auto mapping = memo.GetOutputSlotMapping(input.group);
-		result->key.push_back(mapping.size());
-		for (auto slot : mapping) {
-			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-				return nullptr;
-			}
-			result->key.push_back(slot);
-		}
-		if (!visited.emplace(canonical.index, input.expression.index).second) {
-			result->key.push_back(DConstants::INVALID_INDEX);
-			continue;
-		}
-		auto expression = input.expression.IsValid() ? input.expression : memo.GetRepresentativeExpressionId(canonical);
-		auto owner = memo.GetExpressionGroup(expression);
-		capture_group(owner);
-		auto identity = memo.GetLogicalExpressionIdentity(expression);
-		result->key.push_back(expression.index);
-		result->key.push_back(identity);
-		result->expressions.emplace_back(expression, identity);
-		const auto &children = memo.GetChildGroups(expression);
-		result->key.push_back(children.size());
-		for (auto child : children) {
-			result->key.push_back(child.index);
-			pending.push_back({child, GroupExpressionId()});
-		}
-		const auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
-		const bool consumer = op.type == LogicalOperatorType::LOGICAL_CTE_REF;
-		result->key.push_back(consumer);
-		if (consumer) {
-			auto found = cte_sources.find(expression.index);
-			if (found == cte_sources.end()) {
-				throw InvalidInputException("Missing native CTE producer definition");
-			}
-			auto producer = found->second.group;
-			entry.consumers.emplace_back(expression, found->second);
-			entry.auxiliary.push_back({producer, memo.GetLogicalPropertiesVersion(producer)});
-			result->auxiliary.push_back(producer);
-			pending.push_back({producer, GroupExpressionId()});
-			result->key.push_back(found->second.definitions.size());
-			for (auto definition : found->second.definitions) {
-				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-					return nullptr;
-				}
-				auto owner = memo.GetExpressionGroup(definition);
-				auto canonical_owner = memo.ResolveGroup(owner);
-				capture_group(owner);
-				auto identity = memo.GetLogicalExpressionIdentity(definition);
-				result->key.push_back(definition.index);
-				result->key.push_back(owner.index);
-				result->key.push_back(identity);
-				result->key.push_back(canonical_owner.index);
-				result->key.push_back(capture_group(canonical_owner));
-				result->expressions.emplace_back(definition, identity);
-				entry.auxiliary.push_back({owner, memo.GetLogicalPropertiesVersion(owner)});
-				result->auxiliary.push_back(owner);
-			}
-		}
-		auto source = memo.GetPartitionedSource(expression);
-		result->key.push_back(source.index);
-		if (source.IsValid()) {
-			auto source_group = memo.GetExpressionGroup(source);
-			entry.auxiliary.push_back({source_group, memo.GetLogicalPropertiesVersion(source_group)});
-			result->auxiliary.push_back(source_group);
-			pending.push_back({source_group, source});
-		}
+	DependencyBuild scratch;
+	if (!saved) {
+		scratch.proof = make_shared_ptr<NativeStatisticsDependencies>();
+		scratch.proof->session = version.session;
+		scratch.entry.root_version = root_version;
+		scratch.entry.checked_epoch = epoch;
+		scratch.pending.push_back({root, GroupExpressionId()});
 	}
+	auto &build = saved ? *saved : scratch;
+	if (!BuildDependencies(build)) {
+		if (budget.HasLocalLimit()) {
+			if (!saved) {
+				saved = make_uniq<DependencyBuild>(std::move(scratch));
+			}
+			dependency_builds.emplace(root.index, std::move(saved));
+		}
+		return nullptr;
+	}
+	auto &result = build.proof;
+	auto &entry = build.entry;
 	CheckCurrent();
 	if (memo.GetVersion() != memo_version || memo.GetLogicalPropertiesEpoch() != epoch) {
 		throw InternalException("Memo changed during statistics dependency capture");
@@ -695,6 +648,113 @@ shared_ptr<const NativeStatisticsDependencies> NativeStatisticsProvider::GetDepe
 	auto proof = entry.dependencies;
 	dependency_cache.insert_or_assign(root.index, std::move(entry));
 	return proof;
+}
+
+bool NativeStatisticsProvider::BuildDependencies(DependencyBuild &build) {
+	auto &result = *build.proof;
+	auto &key = result.key;
+	auto &entry = build.entry;
+	auto capture_group = [&](GroupId group) {
+		auto identity = memo.GetLogicalMembersVersion(group).group_identity;
+		if (build.groups.insert(group.index).second) {
+			result.groups.emplace_back(group, identity);
+		}
+		return identity;
+	};
+	while (build.visit || !build.pending.empty()) {
+		if (!build.visit) {
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+				return false;
+			}
+			const auto input = build.pending.back();
+			build.pending.pop_back();
+			const auto canonical = memo.ResolveGroup(input.group);
+			key.push_back(input.expression.index);
+			key.push_back(input.group.index);
+			key.push_back(capture_group(input.group));
+			key.push_back(canonical.index);
+			key.push_back(capture_group(canonical));
+			auto mapping = memo.GetOutputSlotMapping(input.group);
+			key.push_back(mapping.size());
+			build.visit = DependencyBuild::Visit {input, canonical, std::move(mapping), GroupExpressionId()};
+		}
+		auto &visit = *build.visit;
+		if (!visit.expression.IsValid()) {
+			for (; visit.next_slot < visit.mapping.size(); visit.next_slot++) {
+				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+					return false;
+				}
+				key.push_back(visit.mapping[visit.next_slot]);
+			}
+			if (!build.visited.emplace(visit.canonical.index, visit.input.expression.index).second) {
+				key.push_back(DConstants::INVALID_INDEX);
+				build.visit.reset();
+				continue;
+			}
+			auto expression = visit.input.expression;
+			if (!expression.IsValid()) {
+				expression = memo.GetRepresentativeExpressionId(visit.canonical);
+			}
+			visit.expression = expression;
+			capture_group(memo.GetExpressionGroup(expression));
+			auto identity = memo.GetLogicalExpressionIdentity(expression);
+			key.push_back(expression.index);
+			key.push_back(identity);
+			result.expressions.emplace_back(expression, identity);
+			const auto &children = memo.GetChildGroups(expression);
+			key.push_back(children.size());
+			for (auto child : children) {
+				key.push_back(child.index);
+				build.pending.push_back({child, GroupExpressionId()});
+			}
+			visit.consumer =
+			    memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_CTE_REF;
+			key.push_back(visit.consumer);
+			if (visit.consumer) {
+				auto found = cte_sources.find(expression.index);
+				if (found == cte_sources.end()) {
+					throw InvalidInputException("Missing native CTE producer definition");
+				}
+				auto producer = found->second.group;
+				entry.consumers.emplace_back(expression, found->second);
+				entry.auxiliary.push_back({producer, memo.GetLogicalPropertiesVersion(producer)});
+				result.auxiliary.push_back(producer);
+				build.pending.push_back({producer, GroupExpressionId()});
+				key.push_back(found->second.definitions.size());
+			}
+		}
+		if (visit.consumer) {
+			const auto &definitions = cte_sources.at(visit.expression.index).definitions;
+			for (; visit.next_definition < definitions.size(); visit.next_definition++) {
+				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+					return false;
+				}
+				auto definition = definitions[visit.next_definition];
+				auto owner = memo.GetExpressionGroup(definition);
+				auto canonical_owner = memo.ResolveGroup(owner);
+				capture_group(owner);
+				auto identity = memo.GetLogicalExpressionIdentity(definition);
+				key.push_back(definition.index);
+				key.push_back(owner.index);
+				key.push_back(identity);
+				key.push_back(canonical_owner.index);
+				key.push_back(capture_group(canonical_owner));
+				result.expressions.emplace_back(definition, identity);
+				entry.auxiliary.push_back({owner, memo.GetLogicalPropertiesVersion(owner)});
+				result.auxiliary.push_back(owner);
+			}
+		}
+		auto source = memo.GetPartitionedSource(visit.expression);
+		key.push_back(source.index);
+		if (source.IsValid()) {
+			auto source_group = memo.GetExpressionGroup(source);
+			entry.auxiliary.push_back({source_group, memo.GetLogicalPropertiesVersion(source_group)});
+			result.auxiliary.push_back(source_group);
+			build.pending.push_back({source_group, source});
+		}
+		build.visit.reset();
+	}
+	return true;
 }
 
 optional<bool> NativeStatisticsProvider::DependenciesAreLive(const NativeStatisticsDependencies &dependencies) {

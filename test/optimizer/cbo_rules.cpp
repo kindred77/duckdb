@@ -1682,6 +1682,100 @@ TEST_CASE("CBO rule binding keys resume their input reads", "[cbo][cbo_explorati
 	con.Rollback();
 }
 
+TEST_CASE("CBO filter dependency keys resume two inputs across budget stops",
+          "[cbo][cbo_filter_locality][cbo_filter_dependency_resume]") {
+	const bool deep = GENERATE(false, true);
+	const bool change_input = GENERATE(false, true);
+	const auto slice = GENERATE(idx_t(1), idx_t(12));
+	CAPTURE(deep, change_input, slice);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	const idx_t width = 65;
+	auto make_input = [&](idx_t table, int32_t value) {
+		if (deep) {
+			auto plan = RuleConstant(table, value);
+			for (idx_t i = 1; i < width; i++) {
+				auto parent = RuleConstant(table + i, value);
+				parent->children[0] = std::move(plan);
+				parent->ResolveOperatorTypes();
+				plan = std::move(parent);
+			}
+			return memo.InsertLogicalPlan(std::move(plan));
+		}
+		auto group = memo.InsertLogicalPlan(RuleConstant(table, value));
+		for (idx_t i = 1; i < width; i++) {
+			memo.MergeGroups(group, memo.InsertLogicalPlan(RuleConstant(table + i, value)));
+		}
+		REQUIRE(memo.GetLogicalGroupExpressions(group).size() == width);
+		return group;
+	};
+	const auto first = make_input(1, 7);
+	const auto second = make_input(100, 9);
+	REQUIRE(first != second);
+	SearchBudget budget(*con.context, 16000);
+	NativeFilterProperties properties(optimizer, memo, budget);
+	vector<idx_t> first_key {321};
+	vector<idx_t> second_key {321};
+	auto read_slice = [&](GroupId group, vector<idx_t> &key) {
+		SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		const auto before = budget.GetConsumedWork();
+		const bool complete = properties.AppendDependencyKey(group, key);
+		CHECK(budget.GetConsumedWork() - before <= slice);
+		if (!complete) {
+			REQUIRE(scope.IsSearchStopped());
+			REQUIRE(key == vector<idx_t> {321});
+		}
+		return complete;
+	};
+	bool first_complete = false, second_complete = false;
+	GroupId new_child;
+	for (idx_t attempt = 0; attempt < 512 && (!first_complete || !second_complete); attempt++) {
+		if (!first_complete) {
+			first_complete = read_slice(first, first_key);
+		}
+		if (!second_complete) {
+			second_complete = read_slice(second, second_key);
+		}
+		if (change_input && attempt == 1) {
+			REQUIRE_FALSE(first_complete);
+			new_child = memo.InsertLogicalPlan(RuleConstant(210, 8));
+			auto member = RuleConstant(211, 7);
+			member->children[0] = memo.CopyRepresentativePlan(new_child);
+			member->ResolveOperatorTypes();
+			memo.MergeGroups(first, memo.InsertLogicalPlan(std::move(member)));
+		}
+		if (change_input && (!first_complete || !second_complete)) {
+			memo.InsertLogicalPlan(RuleConstant(1000 + attempt, 99));
+		}
+	}
+	REQUIRE(first_complete);
+	REQUIRE(second_complete);
+	REQUIRE(first_key.size() == 3);
+	REQUIRE(second_key.size() == 3);
+	CHECK(first_key[1] == first.index);
+	CHECK(second_key[1] == second.index);
+	if (change_input) {
+		REQUIRE(new_child.IsValid());
+		const auto before = budget.GetConsumedWork();
+		vector<idx_t> child_key;
+		REQUIRE(properties.AppendDependencyKey(new_child, child_key));
+		CHECK(budget.GetConsumedWork() - before == 1);
+	}
+	vector<idx_t> cached {321};
+	REQUIRE(properties.AppendDependencyKey(first, cached));
+	CHECK(cached == first_key);
+	memo.MergeGroups(first, memo.InsertLogicalPlan(RuleConstant(200, 7)));
+	vector<idx_t> changed {321};
+	REQUIRE(properties.AppendDependencyKey(first, changed));
+	CHECK(changed != first_key);
+	cached = {321};
+	REQUIRE(properties.AppendDependencyKey(second, cached));
+	CHECK(cached == second_key);
+}
+
 TEST_CASE("CBO binding cursor preserves output when its budget is exhausted", "[cbo][cbo_binding_cursor]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -4591,6 +4685,77 @@ TEST_CASE("CBO statistics dependency collection reuses the structural binding wa
 	}
 	REQUIRE(work.size() == 2);
 	CHECK(work[1] == work[0] + groups.size());
+	con.Rollback();
+}
+
+TEST_CASE("CBO statistics dependency proofs resume traversal and output slots",
+          "[cbo][cbo_rules][cbo_statistics_dependency_handles]") {
+	const bool change_revision = GENERATE(false, true);
+	CAPTURE(change_revision);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	const idx_t width = 65;
+	vector<unique_ptr<LogicalOperator>> inputs;
+	for (idx_t i = 0; i < width; i++) {
+		inputs.push_back(RuleConstant(i + 1, NumericCast<int32_t>(i)));
+	}
+	auto union_plan =
+	    make_uniq<LogicalSetOperation>(TableIndex(100), 1, std::move(inputs), LogicalOperatorType::LOGICAL_UNION, true);
+	union_plan->ResolveOperatorTypes();
+	const auto many_inputs = memo.InsertLogicalPlan(std::move(union_plan));
+	auto wide_projection = [&](idx_t table) {
+		auto projection = RuleConstant(table, 42);
+		for (idx_t i = 1; i < width; i++) {
+			projection->expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+		}
+		projection->ResolveOperatorTypes();
+		return memo.InsertLogicalPlan(std::move(projection));
+	};
+	const auto many_slots = wide_projection(101);
+	SearchBudget budget(*con.context, 20000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	auto read = [&](GroupId group) {
+		SearchBudget::WorkScope scope(budget, 7, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		const auto before = budget.GetConsumedWork();
+		auto result = statistics.GetDependencies(group);
+		CHECK(budget.GetConsumedWork() - before <= 7);
+		if (!result) {
+			REQUIRE(scope.IsSearchStopped());
+		}
+		return result;
+	};
+	shared_ptr<const NativeStatisticsDependencies> input_proof;
+	shared_ptr<const NativeStatisticsDependencies> slot_proof;
+	for (idx_t i = 0; i < 128 && (!input_proof || !slot_proof); i++) {
+		if (!input_proof) {
+			input_proof = read(many_inputs);
+		}
+		if (!slot_proof) {
+			slot_proof = read(many_slots);
+		}
+		if (change_revision && i == 0) {
+			REQUIRE_FALSE(input_proof);
+			REQUIRE_FALSE(slot_proof);
+			vector<idx_t> reversed;
+			for (idx_t slot = width; slot > 0; slot--) {
+				reversed.push_back(slot - 1);
+			}
+			const auto replacement = wide_projection(102);
+			memo.MergeGroups(replacement, many_slots, std::move(reversed));
+			REQUIRE(memo.ResolveGroup(many_slots) == replacement);
+			REQUIRE(memo.GetOutputSlotMapping(many_slots).front() == width - 1);
+		}
+	}
+	REQUIRE(input_proof);
+	REQUIRE(slot_proof);
+	CHECK(input_proof != slot_proof);
+	CHECK(statistics.GetDependencies(many_inputs) == input_proof);
+	CHECK(statistics.GetDependencies(many_slots) == slot_proof);
+	const auto owner = memo.ResolveGroup(many_slots);
+	memo.MergeGroups(owner, wide_projection(103));
+	CHECK(statistics.GetDependencies(many_slots) == slot_proof);
 	con.Rollback();
 }
 

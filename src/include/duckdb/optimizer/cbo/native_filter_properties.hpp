@@ -28,12 +28,13 @@ public:
 	                              vector<unique_ptr<Expression>> &result);
 
 private:
+	struct DependencyBuild;
 	struct DependencyKeyHash {
 		idx_t operator()(const vector<idx_t> &key) const;
 	};
 	void Refresh();
 	void CheckGroup(GroupId group);
-	bool BuildDependencyKey(GroupId group);
+	bool BuildDependencyKey(GroupId group, DependencyBuild &build);
 	optional_ptr<MemoExpressionHandle> GetExpressionHandle(GroupId group, GroupExpressionId expression);
 	bool FindInputFilter(GroupId group, const Expression &filter, idx_t depth, bool hint);
 	bool IsRewriteSafe(GroupId group, idx_t depth);
@@ -49,6 +50,7 @@ private:
 	unordered_map<idx_t, unordered_map<idx_t, unique_ptr<MemoExpressionHandle>>> handles;
 	unordered_map<idx_t, idx_t> dependency_ids;
 	unordered_map<vector<idx_t>, idx_t, DependencyKeyHash> dependency_keys;
+	unordered_map<idx_t, unique_ptr<DependencyBuild>> dependency_builds;
 	unordered_map<idx_t, bool> safe;
 	unordered_map<idx_t, unordered_map<idx_t, vector<unique_ptr<Expression>>>> guarantees;
 	unordered_set<idx_t> visiting;

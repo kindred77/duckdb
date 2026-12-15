@@ -15,6 +15,23 @@
 
 namespace duckdb {
 
+struct NativeFilterProperties::DependencyBuild {
+	struct Frame {
+		GroupId input;
+		GroupId canonical;
+		vector<idx_t> key;
+		vector<idx_t> slots;
+		optional<vector<GroupExpressionId>> expressions;
+		vector<GroupId> children;
+		idx_t next_slot = 0;
+		idx_t next_expression = 0;
+		idx_t next_child = 0;
+		bool child_read = false;
+	};
+	vector<Frame> pending;
+	unordered_set<idx_t> visiting;
+};
+
 NativeFilterProperties::NativeFilterProperties(Optimizer &optimizer_p, const Memo &memo_p, SearchBudget &budget_p)
     : optimizer(optimizer_p), memo(memo_p), budget(budget_p) {
 }
@@ -36,6 +53,7 @@ void NativeFilterProperties::CheckGroup(GroupId group) {
 	}
 	handles.erase(group.index);
 	dependency_ids.erase(group.index);
+	dependency_builds.erase(group.index);
 	safe.erase(group.index);
 	guarantees.erase(group.index);
 	property_versions.insert_or_assign(group.index, current);
@@ -52,12 +70,28 @@ idx_t NativeFilterProperties::DependencyKeyHash::operator()(const vector<idx_t> 
 bool NativeFilterProperties::AppendDependencyKey(GroupId group, vector<idx_t> &key) {
 	Refresh();
 	CheckGroup(group);
-	if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+	unique_ptr<DependencyBuild> saved;
+	auto pending = dependency_builds.find(group.index);
+	if (pending != dependency_builds.end()) {
+		saved = std::move(pending->second);
+		dependency_builds.erase(pending);
+	}
+	if (saved) {
+		budget.CheckInterrupt();
+	} else if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 		return false;
 	}
 	auto found = dependency_ids.find(group.index);
 	if (found == dependency_ids.end()) {
-		if (!BuildDependencyKey(group)) {
+		DependencyBuild scratch;
+		auto &build = saved ? *saved : scratch;
+		if (!BuildDependencyKey(group, build)) {
+			if (budget.HasLocalLimit()) {
+				if (!saved) {
+					saved = make_uniq<DependencyBuild>(std::move(scratch));
+				}
+				dependency_builds.emplace(group.index, std::move(saved));
+			}
 			return false;
 		}
 		found = dependency_ids.find(group.index);
@@ -66,45 +100,49 @@ bool NativeFilterProperties::AppendDependencyKey(GroupId group, vector<idx_t> &k
 	return true;
 }
 
-bool NativeFilterProperties::BuildDependencyKey(GroupId group) {
-	struct Frame {
-		GroupId input;
-		GroupId canonical;
-		vector<idx_t> key;
-		vector<GroupId> children;
-		idx_t next_child = 0;
-	};
-	vector<Frame> pending;
-	unordered_set<idx_t> visiting;
+bool NativeFilterProperties::BuildDependencyKey(GroupId group, DependencyBuild &build) {
+	auto &pending = build.pending;
 	auto append = [&](GroupId input) {
 		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 			return false;
 		}
 		CheckGroup(input);
 		auto canonical = memo.ResolveGroup(input);
-		if (!visiting.insert(canonical.index).second) {
+		if (!build.visiting.insert(canonical.index).second) {
 			throw InternalException("Cycle in native filter property dependencies");
 		}
 		const auto properties = memo.GetLogicalPropertiesVersion(input);
-		Frame frame {input, canonical, {input.index, properties.group_identity, canonical.index}, {}};
+		DependencyBuild::Frame frame {input, canonical, {input.index, properties.group_identity, canonical.index},
+		                              {},    nullopt,   {}};
 		if (input == canonical) {
 			frame.key.push_back(DConstants::INVALID_INDEX);
 		} else {
-			auto slots = memo.GetGroupSlotMapping(input, canonical);
-			frame.key.push_back(slots.size());
-			for (auto slot : slots) {
-				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-					return false;
-				}
-				frame.key.push_back(slot);
-			}
+			frame.slots = memo.GetGroupSlotMapping(input, canonical);
+			frame.key.push_back(frame.slots.size());
 		}
-		auto expressions = memo.GetLogicalGroupExpressions(canonical);
-		frame.key.push_back(expressions.size());
-		for (auto expression : expressions) {
+		pending.push_back(std::move(frame));
+		return true;
+	};
+	if (pending.empty() && !append(group)) {
+		return false;
+	}
+	while (!pending.empty()) {
+		auto &frame = pending.back();
+		for (; frame.next_slot < frame.slots.size(); frame.next_slot++) {
 			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 				return false;
 			}
+			frame.key.push_back(frame.slots[frame.next_slot]);
+		}
+		if (!frame.expressions) {
+			frame.expressions = memo.GetLogicalGroupExpressions(frame.canonical);
+			frame.key.push_back(frame.expressions->size());
+		}
+		for (; frame.next_expression < frame.expressions->size(); frame.next_expression++) {
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+				return false;
+			}
+			auto expression = (*frame.expressions)[frame.next_expression];
 			frame.key.push_back(expression.index);
 			auto &children = memo.GetChildGroups(expression);
 			frame.key.push_back(children.size());
@@ -113,29 +151,25 @@ bool NativeFilterProperties::BuildDependencyKey(GroupId group) {
 				frame.children.push_back(child);
 			}
 		}
-		pending.push_back(std::move(frame));
-		return true;
-	};
-	if (!append(group)) {
-		return false;
-	}
-	while (!pending.empty()) {
-		auto &frame = pending.back();
 		if (frame.next_child < frame.children.size()) {
-			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+			if (!frame.child_read && !budget.TryConsumeWork(SearchWork::CONTEXT)) {
 				return false;
 			}
 			auto child = frame.children[frame.next_child];
 			CheckGroup(child);
 			auto found = dependency_ids.find(child.index);
 			if (found == dependency_ids.end()) {
+				frame.child_read = true;
+				const auto parent = pending.size() - 1;
 				if (!append(child)) {
 					return false;
 				}
+				pending[parent].child_read = false;
 				continue;
 			}
 			frame.key.push_back(found->second);
 			frame.next_child++;
+			frame.child_read = false;
 			continue;
 		}
 		auto found = dependency_keys.find(frame.key);
@@ -147,7 +181,7 @@ bool NativeFilterProperties::BuildDependencyKey(GroupId group) {
 			id = found->second;
 		}
 		dependency_ids.emplace(frame.input.index, id);
-		visiting.erase(frame.canonical.index);
+		build.visiting.erase(frame.canonical.index);
 		pending.pop_back();
 	}
 	return true;
