@@ -23,6 +23,7 @@
 #include "test_exception_matcher.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_parameter_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/optimizer/row_number_rewriter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -7330,6 +7331,72 @@ TEST_CASE(
 	NativeFilterProperties volatile_properties(volatile_optimizer, volatile_memo, budget);
 	CHECK_FALSE(volatile_properties.IsRewriteSafe(volatile_root));
 	con.Rollback();
+}
+
+TEST_CASE("CBO filter regions share only completed local safety checks across stages", "[cbo][cbo_filter_locality]") {
+	const auto mode =
+	    GENERATE(SearchBudget::WorkScope::LimitMode::STOP_SEARCH, SearchBudget::WorkScope::LimitMode::THROW);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	string sql = "SELECT 0";
+	for (idx_t i = 1; i < 64; i++) {
+		sql += ", " + to_string(i);
+	}
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Optimizer optimizer(*planner.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto head = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 10000);
+	NativeFilterProperties properties(optimizer, memo, budget);
+	{
+		SearchBudget::WorkScope scope(budget, 16, mode);
+		if (mode == SearchBudget::WorkScope::LimitMode::THROW) {
+			CHECK_THROWS_AS(properties.IsRewriteSafe(root), SearchBudget::WorkLimitReached);
+		} else {
+			CHECK_FALSE(properties.IsRewriteSafe(root));
+			CHECK(scope.IsSearchStopped());
+		}
+	}
+	auto start = budget.GetConsumedWork(SearchWork::GENERATE);
+	REQUIRE(properties.IsRewriteSafe(root));
+	CHECK(budget.GetConsumedWork(SearchWork::GENERATE) - start >= 64);
+	NativeRuleRegistry registry;
+	RegisterNativeFilterRules(registry);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	for (idx_t stage = 0; stage < 2; stage++) {
+		search.GetMemoSearch().Prepare(stage);
+		start = budget.GetConsumedWork(SearchWork::GENERATE);
+		REQUIRE(search.ApplyRule(head, RuleId(0)) == NativeRuleResult::COMPLETED);
+		// The projection and dummy scan still need a region visit in each stage.
+		CHECK(budget.GetConsumedWork(SearchWork::GENERATE) - start == 2);
+		REQUIRE(search.GetRuleTriggers().size() == stage + 1);
+		CHECK_FALSE(search.GetRuleTriggers().back().legal);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO local rewrite safety retains a parameter barrier on repeated reads", "[cbo][cbo_filter_locality]") {
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(1)));
+	expressions.push_back(make_uniq<BoundParameterExpression>(Identifier("p")));
+	auto project = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
+	project->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	project->ResolveOperatorTypes();
+	auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(project));
+	idx_t visits = 0;
+	auto check = [&]() {
+		visits++;
+		return true;
+	};
+	CHECK_FALSE(captured.snapshot->IsLocalRewriteSafe(check));
+	CHECK(visits == 2);
+	CHECK_FALSE(captured.snapshot->IsLocalRewriteSafe(check));
+	CHECK(visits == 2);
 }
 
 TEST_CASE("Local filter closure retains the native full region transformations on small candidate spaces",

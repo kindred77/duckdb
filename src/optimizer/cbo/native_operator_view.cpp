@@ -639,6 +639,24 @@ NativeOperatorSnapshot::GetChildStatisticsColumns(const std::function<void()> &c
 	return statistics_columns;
 }
 
+bool NativeOperatorSnapshot::IsLocalRewriteSafe(const std::function<bool()> &checkpoint) const {
+	if (local_rewrite_safe) {
+		return *local_rewrite_safe;
+	}
+	bool safe = !node->HasLocalSideEffects();
+	bool complete = true;
+	LogicalOperatorVisitor::EnumerateExpressions(GetOperator(), [&](const unique_ptr<Expression> *expression) {
+		if (complete && safe) {
+			complete = checkpoint();
+			safe = complete && !(*expression)->IsVolatile() && !(*expression)->HasParameter();
+		}
+	});
+	if (complete) {
+		local_rewrite_safe = safe;
+	}
+	return safe;
+}
+
 bool NativeOperatorSnapshot::RequiresSeparateEvaluation() const {
 	return node->type == LogicalOperatorType::LOGICAL_GET || node->type == LogicalOperatorType::LOGICAL_SAMPLE ||
 	       node->type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER || node->HasVolatileExpressions() ||

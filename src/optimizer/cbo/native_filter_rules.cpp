@@ -69,18 +69,11 @@ bool IsRegionLegal(const MemoBinding &binding, NativeRuleContext &context, bool 
 			may_rewrite = true;
 			continue;
 		}
-		auto &op = context.memo.GetOperatorSnapshot(node.expression).GetOperator();
-		if (op.HasVolatileExpressions() || op.HasSideEffects()) {
+		auto &snapshot = context.memo.GetOperatorSnapshot(node.expression);
+		if (!snapshot.IsLocalRewriteSafe([&]() { return context.budget.TryConsumeWork(SearchWork::GENERATE); })) {
 			return false;
 		}
-		bool parameters = false;
-		LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expression) {
-			parameters =
-			    parameters || !context.budget.TryConsumeWork(SearchWork::GENERATE) || (*expression)->HasParameter();
-		});
-		if (parameters) {
-			return false;
-		}
+		auto &op = snapshot.GetOperator();
 		may_rewrite = may_rewrite || MayChangeFilterRegion(op, node.children.empty());
 		for (auto &child : node.children) {
 			pending.emplace_back(child, entry.second + 1);

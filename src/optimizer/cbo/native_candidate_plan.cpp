@@ -14,7 +14,6 @@
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
-#include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/logical_operator_repeatability.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
@@ -306,18 +305,17 @@ NativeCandidatePlan NativeCandidatePlan::CreatePartitionedRange(
 		if (depth >= 1000) {
 			throw InvalidInputException("Native partition cover input depth exceeded");
 		}
-		const auto &node = memo.GetOperatorSnapshot(current).GetOperator();
+		const auto &input = memo.GetOperatorSnapshot(current);
+		const auto &node = input.GetOperator();
 		const auto &inputs = memo.GetChildGroups(current);
-		bool unsafe = node.HasVolatileExpressions() || node.HasSideEffects();
-		LogicalOperatorVisitor::EnumerateExpressions(node, [&](const unique_ptr<Expression> *expression) {
-			step();
-			unsafe = unsafe || (*expression)->HasParameter();
-		});
-		if (unsafe) {
+		if (!input.IsLocalRewriteSafe([&]() {
+			    step();
+			    return true;
+		    })) {
 			throw InvalidInputException("Native partition cover cannot repeat parameters or effects");
 		}
 		if (node.type == LogicalOperatorType::LOGICAL_GET) {
-			auto scan = memo.GetOperatorSnapshot(current).CopyOperatorWithoutChildren();
+			auto scan = input.CopyOperatorWithoutChildren();
 			if (!inputs.empty() || node.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE ||
 			    ClassifyLogicalOperatorLocalRepeatability(*scan) != LogicalOperatorRepeatability::REPEATABLE) {
 				throw InvalidInputException("Native partition cover requires a repeatable leaf scan");

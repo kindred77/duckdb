@@ -3,7 +3,6 @@
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
 #include "duckdb/optimizer/compressed_materialization.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
-#include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 
@@ -13,16 +12,8 @@ bool CompressionBindingIsLegal(const MemoBinding &binding, NativeRuleContext &co
 	if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
 		return false;
 	}
-	auto &op = context.memo.GetOperatorSnapshot(binding.expression).GetOperator();
-	if (op.HasVolatileExpressions() || op.HasSideEffects()) {
-		return false;
-	}
-	bool parameters = false;
-	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expression) {
-		parameters =
-		    parameters || !context.budget.TryConsumeWork(SearchWork::GENERATE) || (*expression)->HasParameter();
-	});
-	return !parameters;
+	auto &snapshot = context.memo.GetOperatorSnapshot(binding.expression);
+	return snapshot.IsLocalRewriteSafe([&]() { return context.budget.TryConsumeWork(SearchWork::GENERATE); });
 }
 } // namespace
 

@@ -4,7 +4,6 @@
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/partitioned_execution.hpp"
 #include "duckdb/planner/binder.hpp"
-#include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/logical_operator_repeatability.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -36,19 +35,13 @@ void RegisterNativePartitionedExecutionRules(NativeRuleRegistry &registry) {
 				if (!node.expression.IsValid()) {
 					return false;
 				}
-				const auto &op = context.memo.GetOperatorSnapshot(node.expression).GetOperator();
+				const auto &snapshot = context.memo.GetOperatorSnapshot(node.expression);
+				const auto &op = snapshot.GetOperator();
 				if (ClassifyLogicalOperatorLocalRepeatability(op) != LogicalOperatorRepeatability::REPEATABLE ||
-				    op.HasVolatileExpressions() || op.HasSideEffects() ||
 				    (op.type == LogicalOperatorType::LOGICAL_GET &&
-				     op.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE)) {
-					return false;
-				}
-				bool parameters = false;
-				LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expression) {
-					parameters = parameters || (*expression)->HasParameter() ||
-					             !context.budget.TryConsumeWork(SearchWork::GENERATE);
-				});
-				if (parameters) {
+				     op.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE) ||
+				    !snapshot.IsLocalRewriteSafe(
+				        [&]() { return context.budget.TryConsumeWork(SearchWork::GENERATE); })) {
 					return false;
 				}
 				for (auto &child : node.children) {
