@@ -47,4 +47,6 @@ CLI seed第一档漏-unsigned在LOAD处失败，第二档exit0生成数据但CHE
 
 最后的Touched-line格式调整只涉及空白，合并构建已真实覆盖。两个新公共请求/候选字段及原核心聚合/CTE结构的实际编译闭包均已重建，不以no-work证明ABI。核心成本/搜索C++仍OFF；未宣称远端Linux测试或整体验收。正常CLI计时精度/样本范围不足稳定速度声明，当前可核验收益是访问能力与避免旧逐行存储谓词路径、完整投影及预算正确性；尚不宣称整段解码消失、规划成本消失、默认SQL提速或整体对齐。
 
-正常push遇共享分支继续前移而被fetch-first拒绝；已审查d4dd3326d92的CTE字符串描述符/等长heap计价并合并为ea9e96e1877，未覆盖双方改动。真实六目标9步/53.371秒；4项PK/冻结/事实相邻门8秒、0skip/冻结，既有cte_stats实际37项通过，另用通用sql_replay补CBO/RBO各一项4096行/64字符物化CTE，完整分组值/类型通过。模块及相应collector独立归档string_cte_merged，旧正常计时身份不改；成本数值C++/Linux仍未在本机运行。
+正常push遇共享分支继续前移而被fetch-first拒绝；已审查d4dd3326d92的CTE字符串描述符/等长heap计价并合并为ea9e96e1877，未覆盖双方改动。真实六目标8步/53.371秒；4项PK/冻结/事实相邻门8秒、0skip/冻结，既有cte_stats实际37项通过，另用通用sql_replay补CBO/RBO各一项4096行/64字符物化CTE，完整分组值/类型通过。模块及相应collector独立归档string_cte_merged，旧正常计时身份不改；成本数值C++/Linux仍未在本机运行。
+
+发布前又正常合并60a53891dce的等长字符串heap按整串分块修复，30b0efe9063已成功push。六目标8步/53.033秒真实重建，pk_sql_lookup_cte_boundary_merge_green_01两项PK/冻结门6秒、0skip/冻结通过；pk_sql_lookup_cte_boundary_merge_cli_01为两优化器的64/1000字符物化CTE共4项，含跨块长串的完整min/max、长度总量、行数/ID总量/类型，均通过。最终模块cte_boundary_merged独立归档，既有15/37项门仍保留对应集成身份；无新的性能结论或整体完成声明。

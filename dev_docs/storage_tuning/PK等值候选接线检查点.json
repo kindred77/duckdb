@@ -59,5 +59,19 @@
       "pk_sql_lookup_string_cte_merge_cli_01",
       "pk_sql_lookup_string_cte_regression_cli_01"
     ]
+  },
+  "published_code_merge": "30b0efe9063c27e1b9c2ef0db79b7f60f5bd1d76",
+  "last_boundary_integration": {
+    "build_steps": 8,
+    "build_seconds": 53.03303629998118,
+    "product_tests": 2,
+    "product_seconds": 6,
+    "cli_cases": 4,
+    "frozen": true,
+    "archive": "cte_boundary_merged",
+    "runs": [
+      "pk_sql_lookup_cte_boundary_merge_green_01",
+      "pk_sql_lookup_cte_boundary_merge_cli_01"
+    ]
   }
 }
