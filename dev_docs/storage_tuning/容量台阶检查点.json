@@ -1511,6 +1511,31 @@
         "proposal": "dev_docs/storage_tuning/Base缓存方案.md",
         "dependent_cache_behavior_implemented": false,
         "other_authorized_work_active": true
+      },
+      "publication_integration": {
+        "head": "a02c572dd192adf7dc131ae5f83720d6237b8a40",
+        "remote": "6112282e97f",
+        "reviewed_commits": [
+          "9d1af740729",
+          "8f396182d5d",
+          "c5f622a7103"
+        ],
+        "build": ".superpowers/sdd/storage_s2_s3/runs/base_read_split_publish_merge_build_01",
+        "build_last_progress": [
+          "124",
+          "125"
+        ],
+        "build_elapsed_seconds": 117.81550909997895,
+        "gate": "F:/db_test_data/storage_tuning_20261213/runs/base_read_split_publish_merge_green_01",
+        "passed": 11,
+        "skipped": 0,
+        "test_seconds": 12,
+        "driver_seconds": 14.293642099946737,
+        "frozen_unchanged": true,
+        "core_cpp_tests_enabled": false,
+        "mingw_flags_active_in_msvc": false,
+        "manifest": "F:/db_test_data/storage_tuning_20261213/evidence/base_read_split_publish_merged_20261215a/manifest.json",
+        "manifest_sha256": "2ea7f6413bcc527b2de8b2daa69a063ddbb70d64f928c6a41d2748f3e0d61902"
       }
     }
   }
