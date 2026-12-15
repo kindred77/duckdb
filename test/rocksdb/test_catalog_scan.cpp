@@ -7847,6 +7847,7 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 	const bool write_compare = write_probe_mode == "compare";
 	const bool write_cpu = write_compare || write_probe_mode == "cpu";
 	const bool planning_probe = write_probe_mode == "planning";
+	const bool capacity_probe = write_probe_mode == "capacity";
 	REQUIRE((!write_probe || (mutations && smoke)));
 	const idx_t rows = smoke ? 8192 : 2 * 65536 + 8192;
 	constexpr idx_t text_columns = 16, columns = text_columns + 3, batch_rows = 1024;
@@ -8124,6 +8125,7 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 		auto layouts = open(".wide_mutation_layout.csv",
 		                    "phase,groups,delta_chunks,delta_bytes,visible_rows,pending_bytes,headroom_bytes\n");
 		const auto original_groups = domain->CaptureSnapshot()->RowGroups(table, 1);
+		auto rewrite_groups = original_groups;
 		old_reader.BeginTransaction();
 		oracle.BeginTransaction();
 		check_sql(old_reader, "mut_old_before");
@@ -8176,10 +8178,11 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 			       128);
 		}
 		if (write_probe) {
-			auto prepared_work =
-			    open(".wide_prepared.csv",
-			         "case,affected_rows,mutations,serialized_bytes,buffer_capacity,reserved_bytes,admissible,"
-			         "previous_values_scattered,input_values_scattered\n");
+			const string prepared_header =
+			    "case,affected_rows,mutations,serialized_bytes,buffer_capacity,reserved_bytes,admissible,"
+			    "previous_values_scattered,input_values_scattered\n";
+			auto prepared_work = open(".wide_prepared.csv", prepared_header);
+			std::optional<bool> last_admissible;
 			unique_ptr<FileHandle> cpu_work;
 			unique_ptr<FileHandle> cpu_profile_work;
 			if (write_cpu) {
@@ -8281,6 +8284,7 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 							const auto estimate =
 							    native->EstimateWrite(metrics.serialized_bytes, metrics.mutation_count);
 							if (round == 0 && path == 0) {
+								last_admissible = estimate.ok();
 								append(*prepared_work, name + "," + result->Collection().GetValue(0, 0).ToString() +
 								                           "," + std::to_string(metrics.mutation_count) + "," +
 								                           std::to_string(metrics.serialized_bytes) + "," +
@@ -8317,6 +8321,57 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 			probe("changed_1", assignments, "id=1408");
 			probe("column_128", assignments.substr(0, assignments.find(",v1=")), "id>=1408 AND id<1536");
 			probe("identical_128", assignments, "id>=1024 AND id<1152");
+			if (capacity_probe) {
+				prepared_work = open(".wide_capacity_prepared.csv", prepared_header);
+				probe("before_fold", assignments, "id>=1408 AND id<1536");
+				REQUIRE(last_admissible == false);
+				const auto sql = "UPDATE wide.main.t SET " + assignments + " WHERE id>=1408 AND id<1536";
+				auto rejected = writer.Query(sql);
+				rejected->Complete();
+				REQUIRE(rejected->HasError());
+				REQUIRE(rejected->GetError().find("native write expansion exceeds headroom") != string::npos);
+				auto progress =
+				    open(".wide_capacity_progress.csv", "phase,status,rows,column_folds,row_rewrites,input_bytes\n");
+				append(*progress, "before_fold,REJECTED,0,0,0,0\n");
+				const auto before = domain->CaptureSnapshot();
+				const auto key = EncodePrimaryKey(int64_t(1408));
+				const auto old_target = before->Lookup(table, 1, key);
+				REQUIRE(old_target);
+				auto maintenance = domain->BeginMaintenance(table, 1, {});
+				maintenance->BeginStatement();
+				const auto folded = maintenance->StageNextCompaction(table, 1);
+				maintenance->FinishStatement();
+				REQUIRE(folded.groups_compacted == 1);
+				REQUIRE(folded.column_folds + folded.row_rewrites == 1);
+				REQUIRE(folded.output_rows == rows);
+				REQUIRE(test_support::Commit(*maintenance).state == CommitState::COMMITTED);
+				const auto after = domain->CaptureSnapshot();
+				rewrite_groups = after->RowGroups(table, 1);
+				const auto new_target = after->Lookup(table, 1, key);
+				REQUIRE(new_target);
+				REQUIRE(new_target->identity == old_target->identity);
+				if (folded.column_folds) {
+					REQUIRE(*new_target == *old_target);
+				} else {
+					REQUIRE(new_target->location.row_group_id != old_target->location.row_group_id);
+				}
+				StatsOptions limits;
+				limits.collect_delta_layout = true;
+				const auto stats = after->GetStats(table, 1, limits);
+				REQUIRE(stats.delta_layout);
+				REQUIRE(stats.delta_layout->chunks.empty());
+				append(*progress, "automatic,ACK," + std::to_string(folded.output_rows) + "," +
+				                      std::to_string(folded.column_folds) + "," + std::to_string(folded.row_rewrites) +
+				                      "," + std::to_string(folded.input_bytes) + "\n");
+				probe("after_fold", assignments, "id>=1408 AND id<1536");
+				REQUIRE(last_admissible == true);
+				auto accepted = RunQuery(writer, sql);
+				REQUIRE(accepted->Collection().GetValue(0, 0) == Value::BIGINT(128));
+				auto oracle_sql = sql;
+				oracle_sql.replace(oracle_sql.find("wide.main.t"), 11, "oracle");
+				EqualStorageColumns(accepted->Collection(), RunQuery(writer, oracle_sql)->Collection());
+				append(*progress, "after_fold,ACK,128,0,0,0\n");
+			}
 			const vector<string> statements {
 			    "UPDATE wide.main.t SET " + assignments + " WHERE id>=1024 AND id<1152",
 			    "UPDATE wide.main.t SET v0=left(v0,length(v0)-1)||CASE WHEN right(v0,1)='~' THEN '#' ELSE '~' END "
@@ -8388,6 +8443,11 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 				}
 			}
 			append(*timings, std::move(timing_rows));
+			if (capacity_probe) {
+				auto actual = RunQuery(writer, "SELECT " + projection + " FROM wide.main.t WHERE id=1408");
+				auto expected = RunQuery(writer, "SELECT " + projection + " FROM oracle WHERE id=1408");
+				EqualStorageColumns(actual->Collection(), expected->Collection());
+			}
 			if (planning_probe) {
 				append(*mixed_cpu, std::move(mixed_rows));
 				auto planning = open(".wide_planning_cpu.csv",
@@ -8523,7 +8583,7 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 		check_sql(old_reader, "mut_old_delta");
 		test_support::FlushBase(*domain, table);
 		check_current("mut_landed_current");
-		for (auto group : original_groups) {
+		for (auto group : rewrite_groups) {
 			const auto start = std::chrono::steady_clock::now();
 			auto rewrite = domain->Begin();
 			rewrite->BeginStatement();

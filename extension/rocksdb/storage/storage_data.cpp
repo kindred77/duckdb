@@ -1922,7 +1922,8 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 
 idx_t ReadPageWorkspaceBound(const StorageTableInfo &table, const StorageRowGroupInfo &group, idx_t first,
                              std::span<const uint32_t> columns, bool include_targets, idx_t selected,
-                             idx_t multiplicity, idx_t limit, bool sequential_base_pages) {
+                             idx_t multiplicity, idx_t limit, bool sequential_base_pages,
+                             optional_ptr<idx_t> transient_bytes) {
 	Require(first <= UINT32_MAX, "Read has no original primary page");
 	const auto page = migration::codec::FindGroupPrimaryPage(group, uint32_t(first));
 	Require(page, "Read has no original primary page");
@@ -1969,6 +1970,9 @@ idx_t ReadPageWorkspaceBound(const StorageTableInfo &table, const StorageRowGrou
 		}
 	}
 	bound(scratch_bytes, 12);
+	if (transient_bytes) {
+		*transient_bytes = scratch_bytes * 12;
+	}
 	return work;
 }
 

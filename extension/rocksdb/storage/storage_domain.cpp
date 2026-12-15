@@ -2179,9 +2179,10 @@ struct ColumnScanCursor::State {
 		const bool prepared = full_page && prepared_page.has_value();
 		const bool reuse = !full_page && late_page.has_value();
 		const auto available = reuse ? maximum : maximum - occupied;
+		idx_t base_scratch = 0;
 		auto work =
 		    ReadPageWorkspaceBound(schema, source, begin, columns, targets, selection ? selection->size() : count, 1,
-		                           prepared ? UINT64_MAX : available, full_page && !prepared);
+		                           prepared ? UINT64_MAX : available, full_page && !prepared, &base_scratch);
 		auto charge = prepared ? prepared_page->charge : reuse ? late_page->charge : ReserveCursor(workspace, work);
 		Require(work <= charge->bytes(), "Prepared page exceeds its admitted work");
 		std::optional<LatePage> preparation;
@@ -2202,7 +2203,8 @@ struct ColumnScanCursor::State {
 		result.state->metadata = make_uniq<Reservation>(
 		    core.domain->manager, full_page ? work : MinValue<idx_t>(core.domain->options.max_metadata_bytes, work));
 		auto &metadata = *result.state->metadata;
-		idx_t delta_scratch = 0;
+		// Uncached Base scratch is released before the Delta phase starts.
+		idx_t delta_scratch = base_scratch;
 		auto delta = [&](idx_t bytes, idx_t rows) {
 			Check();
 			auto growth = Add(rows * 512, bytes * 20, options.max_workspace_bytes);
