@@ -127,5 +127,21 @@
     "Base_cache_A_B",
     "T4_filtering_responsibility",
     "T6_parallel_source_deferred"
-  ]
+  ],
+  "implementation_commit": "e03c26502d9",
+  "merge_commit": "7029001711c4848b221d3a751ffbd8d12ef4e700",
+  "integration": {
+    "build_steps": 11,
+    "build_seconds": 67.62157249986194,
+    "product_tests": 7,
+    "product_seconds": 9,
+    "cli_cases": 28,
+    "frozen": true,
+    "core_CPP_cost_tests_run": false,
+    "runs": [
+      "wide_variable_projection_merge_green_01",
+      "wide_variable_projection_merge_cli_01"
+    ],
+    "archive": "projection_merged"
+  }
 }
