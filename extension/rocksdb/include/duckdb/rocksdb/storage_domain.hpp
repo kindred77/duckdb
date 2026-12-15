@@ -163,6 +163,9 @@ private:
 	friend class ColumnScanCursor;
 	struct State;
 	std::shared_ptr<State> state;
+	struct DeferredTargets;
+	unique_ptr<DeferredTargets> deferred_targets;
+	idx_t TargetPrefixBytes(idx_t offset, idx_t &count, idx_t overhead, idx_t limit) const;
 
 public:
 	StorageReadBatch();
@@ -170,6 +173,12 @@ public:
 	StorageReadBatch(StorageReadBatch &&) noexcept;
 	StorageReadBatch &operator=(StorageReadBatch &&) noexcept;
 	void Pin(Vector &vector) const;
+	idx_t TargetCount() const;
+	idx_t EncodedTargetSize(idx_t row) const;
+	string EncodeTarget(idx_t row) const;
+	//! Capture compact PK values only after the complete original target preflight succeeds.
+	void SetValidatedTargets(RowIdentity identity, RowLocation location, Vector primary, vector<uint32_t> ordinals,
+	                         idx_t key_bytes);
 	DataChunk data;
 	vector<RowTarget> targets;
 	StorageReadMetrics metrics;
@@ -233,6 +242,8 @@ struct ScanReadPlan {
 	vector<ColumnPredicate> predicates;
 	bool collect_metrics = false;
 	bool allow_pruning = false;
+	//! Ordinary scans can keep validated compact PK material instead of eager RowTargets.
+	bool defer_row_targets = false;
 };
 struct ScanPageToken {
 	std::array<std::byte, 16> authority {};

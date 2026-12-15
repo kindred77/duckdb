@@ -1413,7 +1413,8 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
               std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata,
               bool physical, std::optional<std::span<const uint32_t>> selection,
               const std::function<void(idx_t, idx_t)> &charge_delta, bool selection_visible, bool page_admitted,
-              optional_ptr<ReadDataCache> prepared, optional_ptr<ScanReadMetrics> scan_metrics, bool base_only) {
+              optional_ptr<ReadDataCache> prepared, optional_ptr<ScanReadMetrics> scan_metrics, bool base_only,
+              bool defer_targets) {
 	ScanReadTimer read_time(scan_metrics, &ScanReadMetrics::read_data_ns);
 	std::optional<ScanReadTimer> phase;
 	auto start_phase = [&](uint64_t ScanReadMetrics::*counter) {
@@ -1436,6 +1437,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		return cache ? *cache->policy : ReadTabletHead(snapshot, overlay, table.table_id, tablet);
 	}();
 	Require(!physical || !include_targets, "Physical maintenance reads cannot request SQL targets");
+	Require(!defer_targets || (include_targets && !physical), "Deferred targets require a logical target read");
 	Require(first <= row_group.row_count && count <= row_group.row_count - first &&
 	            (selection || page_admitted || count <= options.base.max_read_rows),
 	        "Storage read range exceeds its row_group or batch budget");
@@ -1837,29 +1839,48 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				CheckTargetCapacity<string_t>(primary, active, slots, bytes_per_row, metadata.bytes);
 			}
 		}
+		idx_t key_bytes;
 		{
 			ScanReadTimer preflight_time(scan_metrics, &ScanReadMetrics::read_target_preflight_ns);
-			PrimaryKeyBytes(primary, metadata.bytes - metadata.used, metadata.bytes - metadata.used);
+			key_bytes = PrimaryKeyBytes(primary, metadata.bytes - metadata.used, metadata.bytes - metadata.used);
 		}
-		ScanReadTimer build_time(scan_metrics, &ScanReadMetrics::read_target_encode_build_ns);
-		output.targets.reserve(output.targets.size() + selected);
-		idx_t index = 0;
-		auto append = [&](string &&key) {
-			metadata.Take(Add(key.size(), sizeof(string), metadata.bytes));
-			if (scan_metrics) {
-				scan_metrics->target_keys_encoded++;
+		if (defer_targets) {
+			metadata.Take(key_bytes);
+			// Compact hidden PK data so its retained owner cannot keep an uncharged decoded page alive.
+			DataChunk compact;
+			compact.Initialize(snapshot.domain->manager.GetBufferAllocator(), {primary.GetType()},
+			                   MaxValue<idx_t>(selected, 1));
+			VectorOperations::Copy(primary, compact.data[0], selected, 0, 0);
+			FlatVector::SetSize(compact.data[0], selected);
+			vector<uint32_t> ordinals;
+			ordinals.reserve(selected);
+			for (idx_t index = 0; index < selected; ++index) {
+				ordinals.push_back(uint32_t(ordinal_at(active.get_index(index))));
 			}
-			const auto slot = active.get_index(index++);
-			output.targets.push_back({{snapshot.domain->catalog, table.table_id, std::move(key)},
-			                          {tablet, row_group.row_group_id, ordinal_at(slot)}});
-			if (scan_metrics) {
-				scan_metrics->targets_constructed++;
-			}
-		};
-		if (primary.GetType() == LogicalType::BIGINT) {
-			EncodeValidatedPrimaryKeys<int64_t>(primary, append);
+			output.SetValidatedTargets({snapshot.domain->catalog, table.table_id, {}},
+			                           {tablet, row_group.row_group_id, 0}, Vector::Ref(compact.data[0]),
+			                           std::move(ordinals), key_bytes - selected * sizeof(string));
 		} else {
-			EncodeValidatedPrimaryKeys<string_t>(primary, append);
+			ScanReadTimer build_time(scan_metrics, &ScanReadMetrics::read_target_encode_build_ns);
+			output.targets.reserve(output.targets.size() + selected);
+			idx_t index = 0;
+			auto append = [&](string &&key) {
+				metadata.Take(Add(key.size(), sizeof(string), metadata.bytes));
+				if (scan_metrics) {
+					scan_metrics->target_keys_encoded++;
+				}
+				const auto slot = active.get_index(index++);
+				output.targets.push_back({{snapshot.domain->catalog, table.table_id, std::move(key)},
+				                          {tablet, row_group.row_group_id, ordinal_at(slot)}});
+				if (scan_metrics) {
+					scan_metrics->targets_constructed++;
+				}
+			};
+			if (primary.GetType() == LogicalType::BIGINT) {
+				EncodeValidatedPrimaryKeys<int64_t>(primary, append);
+			} else {
+				EncodeValidatedPrimaryKeys<string_t>(primary, append);
+			}
 		}
 	}
 	start_phase(&ScanReadMetrics::read_output_ns);

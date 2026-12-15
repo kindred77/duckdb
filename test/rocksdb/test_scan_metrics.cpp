@@ -1112,6 +1112,7 @@ TEST_CASE("Small pending batches keep owned manifest copies proportional to the 
 TEST_CASE("Fixed primary target budgets preserve physical prefixes and packed probe identities",
           "[rocks_pk_preflight]") {
 	using namespace domain_detail;
+	const bool defer_targets = GENERATE(false, true);
 	bool sparse = false;
 	SECTION("all visible") {
 	}
@@ -1121,7 +1122,8 @@ TEST_CASE("Fixed primary target budgets preserve physical prefixes and packed pr
 	DuckDB db(nullptr);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
-	const auto root = TestCreatePath(sparse ? "pk-prefix-sparse" : "pk-prefix-full");
+	const auto root = TestCreatePath(string(sparse ? "pk-prefix-sparse" : "pk-prefix-full") +
+	                                 (defer_targets ? "-deferred" : "-eager"));
 	StorageOptions options;
 	TableId table_id;
 	{
@@ -1174,7 +1176,8 @@ TEST_CASE("Fixed primary target budgets preserve physical prefixes and packed pr
 		StorageReadBatch output;
 		Reservation work(manager, limit);
 		try {
-			ReadData(snapshot, nullptr, table, 1, group, 0, count, BOTH, true, output, work, false, selection);
+			ReadData(snapshot, nullptr, table, 1, group, 0, count, BOTH, true, output, work, false, selection, {},
+			         false, false, nullptr, nullptr, false, defer_targets);
 		} catch (const StorageReadCapacityException &) {
 			throw;
 		} catch (const std::exception &error) {
@@ -1186,11 +1189,12 @@ TEST_CASE("Fixed primary target budgets preserve physical prefixes and packed pr
 	};
 	auto check = [&](const StorageReadBatch &batch, const vector<uint32_t> &ordinals) {
 		REQUIRE(batch.data.size() == ordinals.size());
-		REQUIRE(batch.targets.size() == ordinals.size());
+		REQUIRE(batch.TargetCount() == ordinals.size());
 		for (idx_t row = 0; row < ordinals.size(); ++row) {
 			REQUIRE(batch.data.GetValue(0, row).GetValue<int64_t>() == int64_t(ordinals[row]));
-			REQUIRE(batch.targets[row].identity.encoded_primary_key == EncodePrimaryKey(int64_t(ordinals[row])));
-			REQUIRE(batch.targets[row].location.ordinal == ordinals[row]);
+			const auto target = DecodeRowTarget(batch.EncodeTarget(row));
+			REQUIRE(target.identity.encoded_primary_key == EncodePrimaryKey(int64_t(ordinals[row])));
+			REQUIRE(target.location.ordinal == ordinals[row]);
 		}
 	};
 	vector<uint32_t> visible;

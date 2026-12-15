@@ -2043,6 +2043,8 @@ TEST_CASE("Native filters encode only surviving row targets and preserve rowid p
 		REQUIRE(selected->RowCount() == 6);
 		auto info = RocksProfile(connection);
 		REQUIRE(RocksCounter(info, "rocks_scan.native.row_targets_encoded") == 6);
+		REQUIRE(RocksCounter(info, "rocks_scan.total.target_keys_encoded") == 0);
+		REQUIRE(RocksCounter(info, "rocks_scan.total.targets_constructed") == 0);
 		for (idx_t row = 0; row < selected->RowCount(); ++row) {
 			const auto id = int64_t(row * 1000 + 7);
 			const auto target = DecodeRowTarget(StringValue::Get(selected->Collection().GetValue(0, row)));

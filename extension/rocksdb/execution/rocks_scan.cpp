@@ -1508,34 +1508,43 @@ idx_t SelectNativeRows(RocksScanState &state, DataChunk &scanned, SelectionVecto
 
 void EncodeTargets(ClientContext &context, RocksScanState &state, const StorageReadBatch &batch, Vector &column,
                    idx_t count, optional_ptr<const SelectionVector> selection = nullptr) {
-	if (batch.targets.size() != batch.data.size()) {
+	if (batch.TargetCount() != batch.data.size()) {
 		throw InvalidInputException("Rocks row targets differ from their captured batch");
 	}
-	idx_t largest = 0;
-	for (idx_t index = 0; index < count; ++index) {
-		const auto slot = selection ? selection->get_index(index) : index;
-		largest =
-		    MaxValue<idx_t>(largest, ROW_TARGET_FIXED_BYTES + batch.targets[slot].identity.encoded_primary_key.size());
-	}
-	StorageReservation scratch(BufferManager::GetBufferManager(*context.db), largest * 2 + 256);
-	if (selection) {
-		auto writer = FlatVector::ScatterWriter<string_t>(column);
+	auto encode = [&](auto size_at, auto encode_at) {
+		idx_t largest = 0;
 		for (idx_t index = 0; index < count; ++index) {
-			const auto slot = selection->get_index(index);
-			const auto encoded = EncodeRowTarget(batch.targets[slot]);
-			writer[slot] = string_t(encoded);
-			if (state.profiled) {
-				++state.row_targets_encoded;
+			const auto slot = selection ? selection->get_index(index) : index;
+			largest = MaxValue<idx_t>(largest, size_at(slot));
+		}
+		StorageReservation scratch(BufferManager::GetBufferManager(*context.db), largest * 2 + 256);
+		if (selection) {
+			auto writer = FlatVector::ScatterWriter<string_t>(column);
+			for (idx_t index = 0; index < count; ++index) {
+				const auto slot = selection->get_index(index);
+				const auto encoded = encode_at(slot);
+				writer[slot] = string_t(encoded);
+				if (state.profiled) {
+					++state.row_targets_encoded;
+				}
+			}
+		} else {
+			auto writer = FlatVector::Writer<string_t>(column, count);
+			for (idx_t row = 0; row < count; ++row) {
+				writer.WriteValue(encode_at(row));
+				if (state.profiled) {
+					++state.row_targets_encoded;
+				}
 			}
 		}
+	};
+	if (batch.targets.empty()) {
+		encode([&](idx_t row) { return batch.EncodedTargetSize(row); },
+		       [&](idx_t row) { return batch.EncodeTarget(row); });
 	} else {
-		auto writer = FlatVector::Writer<string_t>(column, count);
-		for (const auto &target : batch.targets) {
-			writer.WriteValue(EncodeRowTarget(target));
-			if (state.profiled) {
-				++state.row_targets_encoded;
-			}
-		}
+		encode(
+		    [&](idx_t row) { return ROW_TARGET_FIXED_BYTES + batch.targets[row].identity.encoded_primary_key.size(); },
+		    [&](idx_t row) { return EncodeRowTarget(batch.targets[row]); });
 	}
 }
 
@@ -1557,6 +1566,7 @@ void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &
 		if (!state.cursor) {
 			ScanReadPlan plan;
 			plan.collect_metrics = state.profiled;
+			plan.defer_row_targets = state.defer_target_encoding && state.read_mode == ScanReadMode::Full;
 			plan.project_all_when_empty = false;
 			plan.output_columns = state.read_mode == ScanReadMode::Full ? state.columns : state.final_columns;
 			plan.early_columns = state.early_columns;

@@ -507,13 +507,16 @@ TEST_CASE("Native cursor vector references retain their original request lease a
 TEST_CASE("Cursor target batches own complete keys across page advance cancellation and later mutation",
           "[rocks_scan_target_transfer]") {
 	const bool string_primary = GENERATE(false, true);
+	const bool defer_targets = GENERATE(false, true);
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	StorageOptions options;
 	options.rowgroup_max_rows = 11;
-	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
-	                     TestCreatePath(string_primary ? "cursor-string-target-transfer" : "cursor-target-transfer"), 1,
-	                     options);
+	StorageDomain domain(
+	    FileSystem::GetFileSystem(*db.instance), manager,
+	    TestCreatePath(string(string_primary ? "cursor-string-target-transfer" : "cursor-target-transfer") +
+	                   (defer_targets ? "-deferred" : "-eager")),
+	    1, options);
 	auto definition = Definition();
 	if (string_primary) {
 		definition.columns[0].type = LogicalType::VARCHAR;
@@ -565,16 +568,23 @@ TEST_CASE("Cursor target batches own complete keys across page advance cancellat
 	ScanReadPlan plan;
 	plan.output_columns = {2};
 	plan.batch_rows = 3;
+	plan.defer_row_targets = defer_targets;
 	auto validate = [&](const StorageReadBatch &batch) {
 		REQUIRE(batch.data.ColumnCount() == 1);
-		REQUIRE(batch.targets.size() == batch.data.size());
+		REQUIRE(batch.TargetCount() == batch.data.size());
+		REQUIRE(batch.targets.size() == (defer_targets ? 0 : batch.data.size()));
+		REQUIRE_THROWS(batch.EncodeTarget(batch.TargetCount()));
 		for (idx_t row = 0; row < batch.data.size(); ++row) {
 			const auto id = batch.data.GetValue(0, row).GetValue<int64_t>() / 10;
 			const auto encoded = string_primary ? EncodePrimaryKey(key(id)) : EncodePrimaryKey(id);
 			const auto original = snapshot->Lookup(table, 1, encoded);
 			REQUIRE(original);
-			REQUIRE(batch.targets[row] == *original);
-			REQUIRE(DecodeRowTarget(EncodeRowTarget(batch.targets[row])) == *original);
+			const auto encoded_target = batch.EncodeTarget(row);
+			REQUIRE(batch.EncodedTargetSize(row) == encoded_target.size());
+			REQUIRE(DecodeRowTarget(encoded_target) == *original);
+			if (!defer_targets) {
+				REQUIRE(batch.targets[row] == *original);
+			}
 		}
 	};
 	auto cursor = snapshot->OpenColumnScan(table, 1, plan, {}, true);
@@ -599,6 +609,12 @@ TEST_CASE("Cursor target batches own complete keys across page advance cancellat
 		matches += batch->data.size();
 	}
 	REQUIRE(matches == 30);
+	if (defer_targets) {
+		REQUIRE_THROWS(snapshot->OpenColumnScan(table, 1, plan));
+		auto staged = snapshot->OpenColumnScan(table, 1, plan, {}, true);
+		REQUIRE_THROWS(staged->NextCandidates());
+		REQUIRE_THROWS(staged->Next());
+	}
 	std::stop_source stop;
 	ReadRequestOptions request;
 	request.stop_token = stop.get_token();
@@ -610,6 +626,7 @@ TEST_CASE("Cursor target batches own complete keys across page advance cancellat
 	REQUIRE_THROWS(cancelled->Next());
 	cancelled.reset();
 	validate(*retained);
+	const auto retained_target = DecodeRowTarget(held[0].EncodeTarget(0));
 	auto update = domain.Begin();
 	update->BeginStatement();
 	DataChunk changed;
@@ -618,25 +635,25 @@ TEST_CASE("Cursor target batches own complete keys across page advance cancellat
 		auto writer = FlatVector::Writer<int64_t>(changed.data[0], 1);
 		writer.WriteValue(999);
 	}
-	update->Stage(table, 1, MutationKind::UPDATE, changed, VALUE_ONLY, {&held[0].targets[0], 1});
+	update->Stage(table, 1, MutationKind::UPDATE, changed, VALUE_ONLY, {&retained_target, 1});
 	update->FinishStatement();
 	REQUIRE(Commit(*update).state == CommitState::COMMITTED);
 	validate(held[0]);
 	REQUIRE(domain.CaptureSnapshot()
-	            ->Read(table, 1, held[0].targets[0].location.row_group_id, held[0].targets[0].location.ordinal, 1,
-	                   VALUE_ONLY)
+	            ->Read(table, 1, retained_target.location.row_group_id, retained_target.location.ordinal, 1, VALUE_ONLY)
 	            .data.GetValue(0, 0)
 	            .GetValue<int64_t>() == 999);
 }
 
 TEST_CASE("Original cursor retained outputs share a bounded request without self waiting",
           "[rocks_scan_cursor_retention]") {
+	const idx_t target_mode = GENERATE(0, 1, 2);
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	StorageOptions options;
 	options.rowgroup_max_rows = 1;
-	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("cursor-retained-budget"), 1,
-	                     options);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
+	                     TestCreatePath("cursor-retained-budget-" + std::to_string(target_mode)), 1, options);
 	const auto table = Seed(domain);
 	for (int64_t id = 1; id <= 32; ++id) {
 		auto insert = domain.Begin();
@@ -650,7 +667,9 @@ TEST_CASE("Original cursor retained outputs share a bounded request without self
 	auto view = domain.CaptureSnapshot();
 	ReadRequestOptions limits;
 	limits.max_workspace_bytes = 1 << 20;
-	auto cursor = view->OpenColumnScan(table, 1, {}, limits);
+	ScanReadPlan plan;
+	plan.defer_row_targets = target_mode == 2;
+	auto cursor = view->OpenColumnScan(table, 1, plan, limits, target_mode != 0);
 	vector<StorageReadBatch> held;
 	bool rejected = false;
 	try {
@@ -664,13 +683,26 @@ TEST_CASE("Original cursor retained outputs share a bounded request without self
 	REQUIRE_FALSE(held.empty());
 	REQUIRE(held.size() < 32);
 	REQUIRE_THROWS(cursor->Next());
+	if (target_mode) {
+		for (const auto &batch : held) {
+			REQUIRE(batch.TargetCount() == batch.data.size());
+			const auto original =
+			    view->Lookup(table, 1, EncodePrimaryKey(batch.data.GetValue(0, 0).GetValue<int64_t>()));
+			REQUIRE(original);
+			REQUIRE(DecodeRowTarget(batch.EncodeTarget(0)) == *original);
+		}
+	}
 	const auto charged = manager.GetUsedMemory();
 	held.clear();
 	REQUIRE(charged - manager.GetUsedMemory() >= 65536);
-	auto streaming = view->OpenColumnScan(table, 1, {}, limits);
+	auto streaming = view->OpenColumnScan(table, 1, plan, limits, target_mode != 0);
 	idx_t seen = 0;
 	while (auto batch = streaming->Next()) {
 		REQUIRE(batch->data.GetValue(0, 0).GetValue<int64_t>() == int64_t(++seen));
+		if (target_mode) {
+			REQUIRE(DecodeRowTarget(batch->EncodeTarget(0)).identity.encoded_primary_key ==
+			        EncodePrimaryKey(int64_t(seen)));
+		}
 	}
 	REQUIRE(seen == 32);
 
@@ -681,13 +713,17 @@ TEST_CASE("Original cursor retained outputs share a bounded request without self
 	writer->Stage(table, 1, MutationKind::INSERT, appended, BOTH);
 	writer->FinishStatement();
 	auto frozen = make_uniq<StorageSnapshot>(*writer);
-	auto mixed = frozen->OpenColumnScan(table, 1);
+	auto mixed = frozen->OpenColumnScan(table, 1, plan, {}, target_mode != 0);
 	writer->Rollback();
 	writer.reset();
 	frozen.reset();
 	seen = 0;
 	while (auto batch = mixed->Next()) {
 		REQUIRE(batch->data.GetValue(0, 0).GetValue<int64_t>() == int64_t(++seen));
+		if (target_mode) {
+			REQUIRE(DecodeRowTarget(batch->EncodeTarget(0)).identity.encoded_primary_key ==
+			        EncodePrimaryKey(int64_t(seen)));
+		}
 	}
 	REQUIRE(seen == 33);
 }
