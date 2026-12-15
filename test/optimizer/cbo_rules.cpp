@@ -790,6 +790,61 @@ TEST_CASE("CBO rule promise rejects before binding and preserves the query budge
 	}
 }
 
+TEST_CASE("CBO interrupted promises retry the original binding before closing exploration",
+          "[cbo][cbo_rules][cbo_exploration_jobs][cbo_promise_stop]") {
+	const auto mode = GENERATE(0, 1, 2);
+	const bool late = GENERATE(false, true);
+	CAPTURE(mode, late);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	auto original = memo.GetRepresentativeExpressionId(root);
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("interrupted_promise", 3);
+	bool interrupted = false;
+	rule.promise = [&](GroupExpressionId expression, NativeRuleContext &context) {
+		if (expression != original || (late && context.memo.GetLogicalGroupExpressions(root).size() < 2)) {
+			return false;
+		}
+		if (!interrupted) {
+			interrupted = true;
+			while (context.budget.TryConsumeWork(SearchWork::MATCH)) {
+			}
+			return false;
+		}
+		return true;
+	};
+	auto id = registry.RegisterRule(std::move(rule));
+	auto publish = registry.RegisterRule(RegistryConstantRule("preceding_publication", 2));
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	const auto target = mode == 1 ? optional<GroupId>(root) : nullopt;
+	if (!mode && late) {
+		REQUIRE(search.ApplyRule(original, publish) == NativeRuleResult::COMPLETED);
+	}
+	{
+		SearchBudget::WorkScope stage(budget, 1000, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		if (!mode) {
+			CHECK(search.ApplyRule(original, id) == NativeRuleResult::BUDGET_EXHAUSTED);
+		} else {
+			REQUIRE(search.Explore(target) == SchedulerResult::BUDGET_EXHAUSTED);
+		}
+		REQUIRE(interrupted);
+		REQUIRE(stage.IsSearchStopped());
+		CHECK(memo.GetLogicalGroupExpressions(root).size() == (late ? 2 : 1));
+	}
+	if (!mode) {
+		REQUIRE(search.ApplyRule(original, id) == NativeRuleResult::COMPLETED);
+	} else {
+		REQUIRE(search.Explore(target) == SchedulerResult::COMPLETED);
+		CHECK(search.GetMemoSearch().GetState(root) == MemoState::EXPLORED);
+	}
+	CHECK(memo.GetLogicalGroupExpressions(root).size() == (!mode && !late ? 2 : 3));
+}
+
 TEST_CASE("CBO rule promise is reconsidered after late Memo alternatives", "[cbo][cbo_rules][cbo_rule_promise]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -1538,10 +1593,10 @@ TEST_CASE("CBO binding cursor resumes matching and materializing wide and deep b
 }
 
 TEST_CASE("CBO exploration jobs resume a partially matched rule", "[cbo][cbo_exploration_jobs][cbo_rule_resume]") {
-	const auto scenario = GENERATE(0, 1, 2);
+	const auto scenario = GENERATE(0, 1, 2, 3, 4);
 	const bool late = scenario == 1;
 	const bool change_revision = scenario == 2;
-	CAPTURE(late, change_revision);
+	CAPTURE(scenario);
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto binder = Binder::CreateBinder(*con.context);
@@ -1560,6 +1615,18 @@ TEST_CASE("CBO exploration jobs resume a partially matched rule", "[cbo][cbo_exp
 	rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
 	rule.pattern =
 	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT, {projection, projection});
+	bool interrupted = false;
+	if (scenario >= 3) {
+		rule.promise = [&](GroupExpressionId, NativeRuleContext &context) {
+			if (!interrupted && !observed.empty()) {
+				interrupted = true;
+				while (context.budget.TryConsumeWork(SearchWork::MATCH)) {
+				}
+				return scenario == 4;
+			}
+			return true;
+		};
+	}
 	rule.legal = [](const MemoBinding &, NativeRuleContext &) {
 		return true;
 	};
@@ -1625,6 +1692,7 @@ TEST_CASE("CBO exploration jobs resume a partially matched rule", "[cbo][cbo_exp
 		}
 	}
 	REQUIRE(inserted == change_revision);
+	REQUIRE(interrupted == (scenario >= 3));
 	REQUIRE(stopped > 1);
 	REQUIRE(result == SchedulerResult::COMPLETED);
 	CHECK(observed == expected);

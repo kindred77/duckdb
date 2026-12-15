@@ -697,13 +697,21 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 		context.policy = *policy;
 	}
 	budget.CheckInterrupt();
-	if (!RuleMatchesRoot(expression, rule_id) || !RootEligible(expression, rule_id) ||
-	    (rule.promise && !rule.promise(expression, context))) {
+	if (!RuleMatchesRoot(expression, rule_id) || !RootEligible(expression, rule_id)) {
 		budget.CheckInterrupt();
 		return NativeRuleResult::COMPLETED;
 	}
+	const bool promised = !rule.promise || rule.promise(expression, context);
 	if (budget.IsExhausted()) {
+		// A stopped promise must not advance the late-binding rule cursor.
+		if (saved) {
+			*continuation = std::move(saved);
+		}
 		return NativeRuleResult::BUDGET_EXHAUSTED;
+	}
+	if (!promised) {
+		budget.CheckInterrupt();
+		return NativeRuleResult::COMPLETED;
 	}
 	auto binding_limit = rule.binding_limit;
 	if (policy && policy->binding_limit && (!binding_limit || *policy->binding_limit < *binding_limit)) {
