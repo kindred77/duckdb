@@ -7847,7 +7847,8 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 	const bool write_compare = write_probe_mode == "compare";
 	const bool write_cpu = write_compare || write_probe_mode == "cpu";
 	const bool planning_probe = write_probe_mode == "planning";
-	const bool capacity_probe = write_probe_mode == "capacity";
+	const bool background_capacity = write_probe_mode == "capacity_background";
+	const bool capacity_probe = write_probe_mode == "capacity" || background_capacity;
 	REQUIRE((!write_probe || (mutations && smoke)));
 	const idx_t rows = smoke ? 8192 : 2 * 65536 + 8192;
 	constexpr idx_t text_columns = 16, columns = text_columns + 3, batch_rows = 1024;
@@ -8337,20 +8338,63 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 				const auto key = EncodePrimaryKey(int64_t(1408));
 				const auto old_target = before->Lookup(table, 1, key);
 				REQUIRE(old_target);
-				auto maintenance = domain->BeginMaintenance(table, 1, {});
-				maintenance->BeginStatement();
-				const auto folded = maintenance->StageNextCompaction(table, 1);
-				maintenance->FinishStatement();
-				REQUIRE(folded.groups_compacted == 1);
-				REQUIRE(folded.column_folds + folded.row_rewrites == 1);
-				REQUIRE(folded.output_rows == rows);
-				REQUIRE(test_support::Commit(*maintenance).state == CommitState::COMMITTED);
+				CompactionStats folded;
+				if (background_capacity) {
+					auto observation =
+					    open(".wide_background_progress.csv",
+					         "elapsed_us,revision_before,revision_after,rows,delta_chunks,pk_location_preserved\n");
+					const auto revision = before->TabletHead(table, 1).publication_revision;
+					const auto started = std::chrono::steady_clock::now();
+					auto runtime = std::make_shared<BaseMaintenance>(*host.instance, native);
+					auto registration = runtime->Register(domain);
+					const auto deadline = started + std::chrono::seconds(8);
+					bool drained = false;
+					while (std::chrono::steady_clock::now() < deadline) {
+						{
+							const auto view = domain->CaptureSnapshot();
+							StatsOptions limits;
+							limits.collect_delta_layout = true;
+							const auto stats = view->GetStats(table, 1, limits);
+							REQUIRE_FALSE(stats.has_more);
+							REQUIRE(stats.delta_layout);
+							if (stats.delta_layout->chunks.empty()) {
+								const auto target = view->Lookup(table, 1, key);
+								REQUIRE(target);
+								REQUIRE(stats.row_count == rows);
+								const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+								                         std::chrono::steady_clock::now() - started)
+								                         .count();
+								append(*observation,
+								       std::to_string(elapsed) + "," + std::to_string(revision) + "," +
+								           std::to_string(view->TabletHead(table, 1).publication_revision) + "," +
+								           std::to_string(stats.row_count) + ",0," +
+								           (*target == *old_target ? "1" : "0") + "\n");
+								drained = true;
+								break;
+							}
+						}
+						std::this_thread::sleep_for(std::chrono::milliseconds(50));
+					}
+					registration.reset();
+					runtime.reset();
+					REQUIRE(drained);
+					REQUIRE_FALSE(domain->NeedsRecovery());
+				} else {
+					auto maintenance = domain->BeginMaintenance(table, 1, {});
+					maintenance->BeginStatement();
+					folded = maintenance->StageNextCompaction(table, 1);
+					maintenance->FinishStatement();
+					REQUIRE(folded.groups_compacted == 1);
+					REQUIRE(folded.column_folds + folded.row_rewrites == 1);
+					REQUIRE(folded.output_rows == rows);
+					REQUIRE(test_support::Commit(*maintenance).state == CommitState::COMMITTED);
+				}
 				const auto after = domain->CaptureSnapshot();
 				rewrite_groups = after->RowGroups(table, 1);
 				const auto new_target = after->Lookup(table, 1, key);
 				REQUIRE(new_target);
 				REQUIRE(new_target->identity == old_target->identity);
-				if (folded.column_folds) {
+				if (folded.column_folds || background_capacity) {
 					REQUIRE(*new_target == *old_target);
 				} else {
 					REQUIRE(new_target->location.row_group_id != old_target->location.row_group_id);
@@ -8360,7 +8404,8 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 				const auto stats = after->GetStats(table, 1, limits);
 				REQUIRE(stats.delta_layout);
 				REQUIRE(stats.delta_layout->chunks.empty());
-				append(*progress, "automatic,ACK," + std::to_string(folded.output_rows) + "," +
+				append(*progress, string(background_capacity ? "automatic_background,PUBLISHED," : "automatic,ACK,") +
+				                      std::to_string(background_capacity ? rows : folded.output_rows) + "," +
 				                      std::to_string(folded.column_folds) + "," + std::to_string(folded.row_rewrites) +
 				                      "," + std::to_string(folded.input_bytes) + "\n");
 				probe("after_fold", assignments, "id>=1408 AND id<1536");
