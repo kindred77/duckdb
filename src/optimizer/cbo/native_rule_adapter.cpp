@@ -672,6 +672,14 @@ NativeCandidateSink::NativeCandidateSink(Memo &memo_p, SearchBudget &budget_p) :
 optional<MemoInsertion> NativeCandidateSink::InsertCandidate(RuleId rule, GroupExpressionId source, GroupId target,
                                                              unique_ptr<NativeOperatorSnapshot> snapshot,
                                                              vector<GroupId> children, vector<idx_t> output_mapping) {
+	return TryInsertCandidate(rule, source, target, std::move(snapshot), std::move(children),
+	                          std::move(output_mapping));
+}
+
+optional<MemoInsertion> NativeCandidateSink::TryInsertCandidate(RuleId rule, GroupExpressionId source, GroupId target,
+                                                                unique_ptr<NativeOperatorSnapshot> &&snapshot,
+                                                                vector<GroupId> &&children,
+                                                                vector<idx_t> &&output_mapping) {
 	budget.CheckInterrupt();
 	if (!rule.IsValid() || !snapshot) {
 		throw InternalException("Native candidate requires a rule and snapshot");
@@ -706,11 +714,30 @@ optional<MemoInsertion> NativeCandidateSink::InsertCandidate(RuleId rule, GroupE
 optional<MemoInsertion> NativeCandidateSink::InsertPlanCandidate(RuleId rule, GroupExpressionId source, GroupId target,
                                                                  NativeCandidatePlan candidate,
                                                                  vector<idx_t> output_mapping) {
+	return TryInsertPlanCandidate(rule, source, target, std::move(candidate), std::move(output_mapping), nullptr);
+}
+
+optional<MemoInsertion> NativeCandidateSink::TryInsertPlanCandidate(RuleId rule, GroupExpressionId source,
+                                                                    GroupId target, NativeCandidatePlan &&candidate,
+                                                                    vector<idx_t> &&output_mapping,
+                                                                    optional_ptr<idx_t> insert_work) {
 	budget.CheckInterrupt();
 	if (!rule.IsValid() || memo.ResolveGroup(memo.GetExpressionGroup(source)) != memo.ResolveGroup(target)) {
 		throw InternalException("Native plan candidate requires a rule and source in the target group");
 	}
 	auto &root_bindings = candidate.GetRootOutputBindings();
+	std::function<bool()> permit_insert;
+	if (insert_work) {
+		for (; *insert_work < candidate.GetExpressionCount(); ++*insert_work) {
+			if (!budget.TryConsumeWork(SearchWork::INSERT)) {
+				return nullopt;
+			}
+		}
+	} else {
+		permit_insert = [&]() {
+			return budget.TryConsumeWork(SearchWork::INSERT);
+		};
+	}
 	if (output_mapping.empty()) {
 		for (idx_t i = 0; i < root_bindings.size(); i++) {
 			output_mapping.push_back(i);
@@ -724,8 +751,7 @@ optional<MemoInsertion> NativeCandidateSink::InsertPlanCandidate(RuleId rule, Gr
 	records.reserve(records.size() + 1);
 	auto previous_version = memo.GetVersion();
 	auto insertion = memo.InsertEquivalentPlan(
-	    target, std::move(candidate), std::move(output_mapping),
-	    [&]() { return budget.TryConsumeWork(SearchWork::INSERT); }, [&]() { budget.CheckInterrupt(); },
+	    target, std::move(candidate), std::move(output_mapping), permit_insert, [&]() { budget.CheckInterrupt(); },
 	    ExpressionOrigin {rule, source, false});
 	if (!insertion) {
 		return nullopt;

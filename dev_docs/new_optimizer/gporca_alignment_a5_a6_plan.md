@@ -248,7 +248,9 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [派发与执行复用规则应用预检](gporca_alignment_a6_late_binding_barrier_resume.md#派发与执行之间的规则应用预检)，在 Memo 和查询内应用历史版本一致时复用未完成的判定。
 - [x] [任务依赖环检查只遍历仍有可能成环的分支](gporca_alignment_a6_late_binding_barrier_resume.md#任务依赖环检查的遍历边界)，保留每次加边的额度检查，跳过到不了活跃目标的已完成路径。
 - [x] [单个绑定游标按匹配和输出位置恢复](gporca_alignment_a6_late_binding_barrier_resume.md#绑定游标的分段匹配与输出)，预算中断后继续展开宽模式、枚举孩子和构造完整绑定。
-- [x] [同一探索阶段内的规则应用恢复](gporca_alignment_a6_late_binding_barrier_resume.md#调度任务保管未完成的规则应用)，初始及晚到任务保留枚举进度和待发布候选。单个绑定内部的生成与插入阶段仍保留各自的重试边界。
+- [x] [同一探索阶段内的规则应用恢复](gporca_alignment_a6_late_binding_barrier_resume.md#调度任务保管未完成的规则应用)，初始及晚到任务保留枚举进度和待发布候选。单个绑定内部的生成仍以该绑定为重试单位。
+- [x] [候选发布跨额度暂停恢复](gporca_alignment_a6_late_binding_barrier_resume.md#候选发布跨阶段额度暂停恢复)，保留候选队列和插入工作量，多节点候选仍以一次 Memo 事务发布。
+- [x] [单个绑定按输入位置继续读取依赖](gporca_alignment_a6_late_binding_barrier_resume.md#单个绑定按输入位置继续读取依赖)，保留已完成节点和依赖前缀，按原格式完成历史键。
 - [ ] 对齐 `CJobGroupExploration`、`CJobGroupExpressionExploration`、`CEngine::FinalizeExploration/CompleteExplorationBindings`：区分初始 Job 和晚到绑定收尾，按新增成员、归并和性质依赖补齐探索；使无关 Memo 插入不再重建已完成孩子探索链。
 - [ ] 在已有展开绑定代表链基础上，继续核对非恒等/opaque别名、阶段历史及完整探索闭包；保留动态 Promise/MEMO_VERSION 重试、有根可达范围、孩子闭包、失活表达式退出、局部停止/取消/恢复及实现/统计版本保护。不能仅删除全局版本检查或改事件名字来通过测试。
 - [ ] 保留已有生命周期RED→GREEN切片，继续完成晚到孩子成员、归并及小空间闭包对照；核对完整候选/成本图和原 Q16 300000 预算两种剪枝模式。分派缓存、完成检查点的局部收益不代替本项关闭。见[源码核对](gporca_alignment_a6_exploration_lifecycle_audit.md)。

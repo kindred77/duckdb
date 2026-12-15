@@ -247,6 +247,14 @@ struct MemoSearch::State {
 		      properties(search.memo.GetLogicalPropertiesVersion(search.memo.GetExpressionGroup(expression))) {
 		}
 		SearchJobResult Execute() override {
+			if (application) {
+				auto result = search.rules->ResumePublication(application);
+				if (result) {
+					scheduler.RecordState(GetTaskId(), static_cast<idx_t>(*result));
+					return *result == NativeRuleResult::BUDGET_EXHAUSTED ? SearchJobResult::YIELD
+					                                                     : SearchJobResult::COMPLETED;
+				}
+			}
 			if (!search.memo.IsCurrentLogicalExpression(expression, identity) ||
 			    (version != search.CurrentVersion() && !CanUseCurrentInputs())) {
 				return SearchJobResult::COMPLETED;
@@ -408,6 +416,17 @@ struct MemoSearch::State {
 		}
 		SearchJobResult Execute() override {
 			search.ValidateScope();
+			if (application) {
+				const auto rule = application->rule;
+				auto result = search.rules->ResumePublication(application);
+				if (result) {
+					scheduler.RecordState(GetTaskId(), static_cast<idx_t>(*result));
+					if (*result == NativeRuleResult::BUDGET_EXHAUSTED) {
+						return SearchJobResult::YIELD;
+					}
+					next_rule = rule.index + 1;
+				}
+			}
 			auto resolved = target.Resolve(search.memo);
 			if (!resolved) {
 				return SearchJobResult::COMPLETED;

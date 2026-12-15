@@ -1516,6 +1516,172 @@ TEST_CASE("CBO exploration jobs resume a partially matched rule", "[cbo][cbo_exp
 	CHECK(search.GetMemoSearch().GetState(root) == MemoState::EXPLORED);
 }
 
+TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_exploration_jobs][cbo_rule_publish]") {
+	const bool late = GENERATE(false, true);
+	CAPTURE(late);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto input = RuleConstant(2, 7);
+	auto plan = RuleConstant(1, 42);
+	plan->children[0] = std::move(input);
+	plan->ResolveOperatorTypes();
+	const auto root = memo.InsertLogicalPlan(std::move(plan));
+	const auto source = memo.GetRepresentativeExpressionId(root);
+	const auto child = memo.GetChildGroups(source)[0];
+	const auto initial_member = memo.GetRepresentativeExpressionId(child);
+	const idx_t plan_nodes = 64;
+	idx_t generations = 0;
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("resumable_candidate_publication");
+	rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	auto projection = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                     {MemoPattern::CreateGroupPattern()});
+	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION, {projection});
+	rule.legal = [&](const MemoBinding &binding, NativeRuleContext &) {
+		return binding.expression == source && (!late || binding.children[0].expression != initial_member);
+	};
+	rule.generate = [&](const MemoBinding &, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		auto first = RuleConstant(3, 42);
+		first->children[0] = memo.CopyRepresentativePlan(child);
+		first->ResolveOperatorTypes();
+		if (!emit.EmitCandidate(NativeOperatorSnapshot::CaptureOperator(std::move(first)).snapshot, {child})) {
+			return;
+		}
+		NativeCandidatePlan candidate;
+		auto previous = NativeCandidateInput::ExistingGroup(child);
+		for (idx_t i = 0; i < plan_nodes; i++) {
+			auto node = RuleConstant(10 + i, i + 1 == plan_nodes ? 42 : 7);
+			node->children[0] = i ? RuleConstant(9 + i, 7) : memo.CopyRepresentativePlan(child);
+			node->ResolveOperatorTypes();
+			previous = NativeCandidateInput::NewExpression(
+			    candidate.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(node)).snapshot, {previous}));
+		}
+		if (!emit.EmitPlanCandidate(std::move(candidate))) {
+			return;
+		}
+		generations++;
+		while (context.budget.GetRemainingWork() > 10) {
+			REQUIRE(context.budget.TryConsumeWork(SearchWork::GENERATE));
+		}
+	};
+	registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 30000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	if (late) {
+		REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
+		REQUIRE(generations == 0);
+		memo.MergeGroups(child, memo.InsertLogicalPlan(RuleConstant(4, 7)));
+	}
+	const auto start_count = memo.GetExpressionCount();
+	bool observed_prefix = false;
+	auto result = SchedulerResult::BUDGET_EXHAUSTED;
+	for (idx_t i = 0; i < 100 && result != SchedulerResult::COMPLETED; i++) {
+		const idx_t slice = generations == 0 ? 256 : 48;
+		SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		const auto before = budget.GetConsumedWork();
+		result = search.Explore(root);
+		REQUIRE(budget.GetConsumedWork() - before <= slice);
+		if (result == SchedulerResult::BUDGET_EXHAUSTED && search.GetCandidateRecords().size() == 1) {
+			observed_prefix = true;
+			CHECK(memo.GetExpressionCount() == start_count + 1);
+		}
+	}
+	REQUIRE(observed_prefix);
+	REQUIRE(result == SchedulerResult::COMPLETED);
+	CHECK(generations == 1);
+	REQUIRE(search.GetCandidateRecords().size() == 2);
+	CHECK(search.GetCandidateRecords().back().source == source);
+	CHECK(memo.GetExpressionCount() == start_count + 1 + plan_nodes);
+	CHECK(budget.GetConsumedWork(SearchWork::INSERT) == 1 + plan_nodes);
+	CHECK(search.GetMemoSearch().GetState(root) == MemoState::EXPLORED);
+}
+
+TEST_CASE("CBO rule binding keys resume their input reads", "[cbo][cbo_exploration_jobs][cbo_binding_key_resume]") {
+	const auto dependency =
+	    GENERATE(NativeRuleDependency::BINDING_LAYOUTS, NativeRuleDependency::BINDING_REGION,
+	             NativeRuleDependency::BINDING_FILTER_PROPERTIES, NativeRuleDependency::BINDING_STATISTICS);
+	CAPTURE(dependency);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	const idx_t width = 65;
+	vector<unique_ptr<LogicalOperator>> plans;
+	vector<MemoPattern> patterns;
+	for (idx_t i = 0; i < width; i++) {
+		plans.push_back(RuleConstant(i + 1, NumericCast<int32_t>(i)));
+		patterns.push_back(MemoPattern::CreateGroupPattern());
+	}
+	auto plan = make_uniq<LogicalSetOperation>(TableIndex(width + 1), 1, std::move(plans),
+	                                           LogicalOperatorType::LOGICAL_UNION, true);
+	plan->ResolveOperatorTypes();
+	const auto root = memo.InsertLogicalPlan(std::move(plan));
+	const auto expression = memo.GetRepresentativeExpressionId(root);
+	const auto inputs = memo.GetChildGroups(expression);
+
+	NativeRuleDefinition rule;
+	rule.name = "wide_binding_dependencies";
+	rule.dependency = dependency;
+	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_UNION, std::move(patterns));
+	idx_t reads = 0;
+	if (dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES) {
+		rule.filter_inputs = [&](const MemoBinding &, const Memo &) {
+			reads++;
+			return inputs;
+		};
+	}
+	idx_t calls = 0;
+	rule.legal = [&](const MemoBinding &binding, NativeRuleContext &) {
+		REQUIRE(binding.expression == expression);
+		REQUIRE(binding.children.size() == inputs.size());
+		for (idx_t i = 0; i < inputs.size(); i++) {
+			CHECK(binding.children[i].group == inputs[i]);
+		}
+		calls++;
+		return false;
+	};
+	rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+	};
+	NativeRuleRegistry registry;
+	auto rule_id = registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 20000);
+	unique_ptr<NativeStatisticsProvider> statistics;
+	if (dependency == NativeRuleDependency::BINDING_STATISTICS) {
+		// Isolate the per-binding read sequence from constructing one dependency graph.
+		statistics = make_uniq<NativeStatisticsProvider>(*con.context, memo, budget);
+		REQUIRE(statistics->GetDependencies(root));
+		for (auto input : inputs) {
+			REQUIRE(statistics->GetDependencies(input));
+		}
+	}
+	NativeRuleSearch search(optimizer, memo, budget, registry, nullopt, statistics);
+	auto result = SchedulerResult::BUDGET_EXHAUSTED;
+	idx_t stops = 0;
+	for (idx_t i = 0; i < 256 && result == SchedulerResult::BUDGET_EXHAUSTED; i++) {
+		SearchBudget::WorkScope scope(budget, 48, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		const auto before = budget.GetConsumedWork();
+		result = search.Explore(root);
+		CHECK(budget.GetConsumedWork() - before <= 48);
+		if (result == SchedulerResult::BUDGET_EXHAUSTED) {
+			REQUIRE(scope.IsSearchStopped());
+			stops++;
+		}
+	}
+	REQUIRE(stops > 1);
+	REQUIRE(result == SchedulerResult::COMPLETED);
+	CHECK(calls == 1);
+	CHECK(reads == (dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES ? 1 : 0));
+	CHECK(search.GetMemoSearch().GetState(root) == MemoState::EXPLORED);
+	REQUIRE(search.ApplyRule(expression, rule_id) == NativeRuleResult::COMPLETED);
+	CHECK(calls == 1);
+	con.Rollback();
+}
+
 TEST_CASE("CBO binding cursor preserves output when its budget is exhausted", "[cbo][cbo_binding_cursor]") {
 	DuckDB db(nullptr);
 	Connection con(db);
