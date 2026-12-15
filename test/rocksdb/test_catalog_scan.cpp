@@ -199,16 +199,19 @@ void Execute(Connection &connection, const string &sql) {
 }
 
 struct TestNativeStorageInfo final : StorageExtensionInfo {
-	TestNativeStorageInfo(const std::shared_ptr<migration::NativeResources> &native, bool compress)
-	    : native(native), compress(compress) {
+	TestNativeStorageInfo(const std::shared_ptr<migration::NativeResources> &native, bool compress,
+	                      std::shared_ptr<BaseMaintenance> maintenance)
+	    : native(native), compress(compress), maintenance(maintenance) {
 	}
 	std::weak_ptr<migration::NativeResources> native;
 	bool compress;
+	std::weak_ptr<BaseMaintenance> maintenance;
 };
 void RegisterTestNativeStorage(DatabaseInstance &db, const string &name,
-                               const std::shared_ptr<migration::NativeResources> &native, bool compress) {
+                               const std::shared_ptr<migration::NativeResources> &native, bool compress,
+                               std::shared_ptr<BaseMaintenance> maintenance = nullptr) {
 	auto extension = CreateRocksStorageExtension();
-	extension->storage_info = make_shared_ptr<TestNativeStorageInfo>(native, compress);
+	extension->storage_info = make_shared_ptr<TestNativeStorageInfo>(native, compress, std::move(maintenance));
 	extension->attach = [](optional_ptr<StorageExtensionInfo> info, ClientContext &context, AttachedDatabase &attached,
 	                       const string &, AttachInfo &attach, AttachOptions &) -> unique_ptr<Catalog> {
 		auto &settings = static_cast<TestNativeStorageInfo &>(*info);
@@ -219,7 +222,9 @@ void RegisterTestNativeStorage(DatabaseInstance &db, const string &name,
 		auto domain = make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*context.db),
 		                                             BufferManager::GetBufferManager(*context.db), attach.path, 1,
 		                                             options, backend);
-		return make_uniq<RocksCatalog>(attached, std::move(domain), attach.path);
+		auto runtime = settings.maintenance.lock();
+		auto registration = runtime ? runtime->Register(domain) : nullptr;
+		return make_uniq<RocksCatalog>(attached, std::move(domain), attach.path, std::move(registration));
 	};
 	StorageExtension::Register(DBConfig::GetConfig(db), name, extension);
 }
@@ -7848,6 +7853,7 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 	const bool write_cpu = write_compare || write_probe_mode == "cpu";
 	const bool planning_probe = write_probe_mode == "planning";
 	const bool background_capacity = write_probe_mode == "capacity_background";
+	const bool background_live = write_probe_mode == "background_live";
 	const bool capacity_probe = write_probe_mode == "capacity" || background_capacity;
 	REQUIRE((!write_probe || (mutations && smoke)));
 	const idx_t rows = smoke ? 8192 : 2 * 65536 + 8192;
@@ -7862,7 +7868,8 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 	auto &manager = BufferManager::GetBufferManager(*host.instance);
 	auto &fs = FileSystem::GetFileSystem(*host.instance);
 	auto native = domain_detail::CreateHostNativeResources(manager);
-	RegisterTestNativeStorage(*host.instance, "rocks_wide_test", native, true);
+	auto live_runtime = background_live ? std::make_shared<BaseMaintenance>(*host.instance, native) : nullptr;
+	RegisterTestNativeStorage(*host.instance, "rocks_wide_test", native, true, live_runtime);
 	const auto root = TestCreatePath("wide-capacity-rocks");
 	const auto attach = "ATTACH " + SQLString::ToString(root) + " AS wide (TYPE rocks_wide_test)";
 	Execute(writer, attach);
@@ -7934,6 +7941,176 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 	REQUIRE(covered == rows);
 	REQUIRE((smoke ? group_count == 1 : group_count > 1));
 	REQUIRE(domain->Options().max_transaction_bytes == 16ULL << 20);
+	if (background_live) {
+		const auto flush_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(35);
+		while (domain->CaptureSnapshot()->GetPendingBaseBytes() && std::chrono::steady_clock::now() < flush_deadline) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		}
+		REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes() == 0);
+		const auto initial_files = domain->CaptureSnapshot()->BaseFiles(table, 1);
+		REQUIRE_FALSE(initial_files.empty());
+		const auto initial_target = domain->CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(17)));
+		REQUIRE(initial_target);
+		auto windows =
+		    open(".validation_windows.csv", "phase,rows,windows,peak_window_rows,window_limit,preloaded_compute\n");
+		auto compare = [&](Connection &actual, Connection &expected, const string &phase) {
+			CompareStorageWindows(manager, fs, *windows, expected, projection, types, rows, phase, [&](auto &consume) {
+				QueryResultStream<> stream(actual.Submit("SELECT " + projection + " FROM wide.main.t ORDER BY id"));
+				while (auto chunk = stream.Fetch()) {
+					consume(*chunk);
+				}
+				INFO((stream.HasError() ? stream.GetError() : string()));
+				REQUIRE_FALSE(stream.HasError());
+			});
+		};
+		old_reader.BeginTransaction();
+		oracle.BeginTransaction();
+		compare(old_reader, oracle, "live_old_before");
+		struct Request {
+			string sql, status, error;
+			int64_t started_us, duration_us;
+		};
+		vector<Request> requests[2];
+		string failures[2];
+		Connection clients[] {Connection(host), Connection(host)};
+		std::atomic<bool> start {false}, stop {false};
+		const auto begun = std::chrono::steady_clock::now();
+		auto elapsed = [&]() {
+			return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - begun)
+			    .count();
+		};
+		auto work = [&](idx_t client) {
+			try {
+				while (!start.load()) {
+					std::this_thread::yield();
+				}
+				for (idx_t request = 0; request < 128 && !stop.load(); ++request) {
+					string assignments;
+					for (idx_t column = 0; column < text_columns; ++column) {
+						const auto offset = "(id+" + std::to_string(column) + ")";
+						const auto seed = "sha256('live:" + std::to_string(client) + ":" + std::to_string(request) +
+						                  ":" + std::to_string(column) + ":'||id::VARCHAR)";
+						const auto length = column == 0 ? string("CASE WHEN id%8=1 THEN 65536 ELSE 127 END")
+						                                : "list_extract([1,11,12,13,257,4096]," + offset + "%6+1)";
+						assignments += (column ? ",v" : "v") + std::to_string(column) + "=CASE WHEN " + offset +
+						               "%5=0 THEN NULL WHEN " + offset +
+						               "%7=0 THEN '' ELSE chr(20013)||chr(128578)||rpad(" + seed + "," + length + "," +
+						               seed + ") END";
+					}
+					const auto first = client * (rows / 2) + (request % (rows / 2 / 128)) * 128;
+					const auto sql = "UPDATE wide.main.t SET " + assignments + ",d=" + std::to_string(request) +
+					                 ",b=id%2=0 WHERE id>=" + std::to_string(first) + " AND id<" +
+					                 std::to_string(first + 128);
+					const auto before = elapsed();
+					auto result = clients[client].Query(sql);
+					result->Complete();
+					Request record {sql, "ACK", "", before, elapsed() - before};
+					if (result->HasError()) {
+						record.error = result->GetError();
+						const auto &extra = result->GetErrorObject().ExtraInfo();
+						const auto commit = extra.find("commit_state");
+						const bool rejected =
+						    commit != extra.end()
+						        ? commit->second == "REJECTED"
+						        : record.error.find("Storage transaction rejected by conflict validation") !=
+						                  string::npos ||
+						              record.error.find("native write expansion exceeds headroom") != string::npos;
+						record.status = rejected ? "REJECTED" : "UNEXPECTED";
+					} else if (result->RowCount() != 1 || result->Collection().GetValue(0, 0) != Value::BIGINT(128)) {
+						record.status = "UNEXPECTED";
+						record.error = "Incorrect affected row count";
+					}
+					requests[client].push_back(std::move(record));
+					if (requests[client].back().status == "UNEXPECTED") {
+						break;
+					}
+					std::this_thread::sleep_for(std::chrono::milliseconds(20));
+				}
+			} catch (const std::exception &ex) {
+				failures[client] = ex.what();
+			}
+		};
+		std::thread workers[] {std::thread(work, 0), std::thread(work, 1)};
+		start.store(true);
+		string layout_rows, observer_failure;
+		bool published = false;
+		try {
+			for (idx_t sample = 0; sample < 24; ++sample) {
+				const auto view = domain->CaptureSnapshot();
+				StatsOptions limits;
+				limits.collect_delta_layout = true;
+				const auto stats = view->GetStats(table, 1, limits);
+				const auto files = view->BaseFiles(table, 1);
+				const auto target = view->Lookup(table, 1, EncodePrimaryKey(int64_t(17)));
+				if (stats.has_more || !stats.delta_layout || files.empty() || !target || *target != *initial_target) {
+					throw InvalidInputException(
+					    "Incomplete wide background observation or changed primary key location");
+				}
+				uint64_t delta_bytes = 0;
+				for (const auto &chunk : stats.delta_layout->chunks) {
+					delta_bytes += chunk.encoded_bytes;
+				}
+				published = published || files[0].object_id != initial_files[0].object_id;
+				layout_rows +=
+				    std::to_string(elapsed()) + "," + std::to_string(view->TabletHead(table, 1).publication_revision) +
+				    "," + std::to_string(stats.delta_layout->chunks.size()) + "," + std::to_string(delta_bytes) + "," +
+				    std::to_string(view->GetPendingBaseBytes()) + "," + std::to_string(files[0].object_id) + ",1\n";
+				std::this_thread::sleep_for(std::chrono::milliseconds(500));
+			}
+		} catch (const std::exception &ex) {
+			observer_failure = ex.what();
+		}
+		stop.store(true);
+		for (auto &worker : workers) {
+			worker.join();
+		}
+		auto progress = open(".wide_live_requests.csv", "client,request,started_us,duration_us,status,rows\n");
+		auto errors = open(".wide_live_errors.txt", "");
+		auto layouts =
+		    open(".wide_live_layout.csv",
+		         "elapsed_us,revision,delta_chunks,delta_bytes,pending_bytes,base_object,pk_location_preserved\n");
+		append(*layouts, std::move(layout_rows));
+		Connection current_oracle(host);
+		for (idx_t client = 0; client < 2; ++client) {
+			idx_t acknowledged = 0;
+			for (idx_t request = 0; request < requests[client].size(); ++request) {
+				const auto &record = requests[client][request];
+				append(*progress, std::to_string(client) + "," + std::to_string(request) + "," +
+				                      std::to_string(record.started_us) + "," + std::to_string(record.duration_us) +
+				                      "," + record.status + "," + (record.status == "ACK" ? "128\n" : "0\n"));
+				if (!record.error.empty()) {
+					append(*errors, std::to_string(client) + ":" + std::to_string(request) + ":" + record.error + "\n");
+				}
+				INFO(record.error);
+				REQUIRE(record.status != "UNEXPECTED");
+				if (record.status == "ACK") {
+					auto sql = record.sql;
+					sql.replace(sql.find("wide.main.t"), 11, "oracle");
+					Execute(current_oracle, sql);
+					++acknowledged;
+				}
+			}
+			INFO(failures[client]);
+			REQUIRE(failures[client].empty());
+			REQUIRE(acknowledged > 0);
+		}
+		REQUIRE_FALSE(domain->NeedsRecovery());
+		INFO(observer_failure);
+		REQUIRE(observer_failure.empty());
+		REQUIRE(published);
+		compare(writer, current_oracle, "live_current");
+		compare(old_reader, oracle, "live_old_after");
+		old_reader.Commit();
+		oracle.Commit();
+		Execute(writer, "DETACH wide");
+		domain.reset();
+		Execute(writer, attach);
+		writer.BeginTransaction();
+		domain = Catalog::GetCatalog(*writer.context, Identifier("wide")).Cast<RocksCatalog>().Domain();
+		writer.Commit();
+		compare(writer, current_oracle, "live_reopened");
+		return;
+	}
 	test_support::FlushBase(*domain, table);
 	REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes() == 0);
 	{
