@@ -6,7 +6,6 @@
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
-#include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
@@ -220,13 +219,11 @@ bool NativeFilterProperties::IsRewriteSafe(GroupId group, idx_t depth) {
 			result = false;
 			break;
 		}
-		auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
-		bool candidate =
-		    MemoPattern::CreateFilterRegionPattern().CanMatchRoot(op.type, memo.GetChildGroups(expression).size()) &&
-		    !memo.GetPartitionedSource(expression).IsValid() && !op.HasVolatileExpressions() && !op.HasSideEffects();
-		LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *value) {
-			candidate = candidate && budget.TryConsumeWork(SearchWork::GENERATE) && !(*value)->HasParameter();
-		});
+		auto &snapshot = memo.GetOperatorSnapshot(expression);
+		bool candidate = MemoPattern::CreateFilterRegionPattern().CanMatchRoot(
+		                     snapshot.GetOperator().type, memo.GetChildGroups(expression).size()) &&
+		                 !memo.GetPartitionedSource(expression).IsValid() &&
+		                 snapshot.IsLocalRewriteSafe([&]() { return budget.TryConsumeWork(SearchWork::GENERATE); });
 		for (auto child : memo.GetChildGroups(expression)) {
 			candidate = candidate && IsRewriteSafe(child, depth + 1);
 		}

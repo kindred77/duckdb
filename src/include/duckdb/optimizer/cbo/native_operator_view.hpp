@@ -57,6 +57,8 @@ public:
 	const NativeScalarProperties &GetScalarProperties(const std::function<void()> &checkpoint) const;
 	shared_ptr<const NativeChildStatisticsColumns>
 	GetChildStatisticsColumns(const std::function<void()> &checkpoint) const;
+	//! Checks only local expressions and effects. Region and scan repeatability remain caller-owned.
+	bool IsLocalRewriteSafe(const std::function<bool()> &checkpoint) const;
 	bool RequiresSeparateEvaluation() const;
 
 private:
@@ -64,6 +66,7 @@ private:
 	vector<ColumnBinding> bindings;
 	vector<vector<ColumnBinding>> child_bindings;
 	vector<vector<LogicalType>> child_types;
+	mutable optional<bool> local_rewrite_safe;
 	mutable optional<NativeScalarProperties> scalar_properties;
 	mutable vector<ColumnBinding> used_columns;
 	mutable shared_ptr<const NativeChildStatisticsColumns> statistics_columns;

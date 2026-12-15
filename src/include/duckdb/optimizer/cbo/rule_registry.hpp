@@ -83,6 +83,9 @@ struct NativeRuleDefinition {
 	optional<LogicalOperatorType> filter_input_parent_type;
 	//! Additional filter facts from groups that can be outside the matched subtree.
 	std::function<vector<GroupId>(const MemoBinding &, const Memo &)> filter_inputs;
+	//! Depends only on the immutable root snapshot, after type and arity matching.
+	bool (*root_predicate)(const LogicalOperator &) = nullptr;
+	//! Reconsidered when the Memo changes.
 	std::function<bool(GroupExpressionId, NativeRuleContext &)> promise;
 	std::function<bool(const MemoBinding &, NativeRuleContext &)> legal;
 	std::function<void(const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &)> generate;
@@ -145,6 +148,7 @@ public:
 private:
 	friend class MemoSearch;
 	friend struct NativeRuleContext;
+	bool RootEligible(GroupExpressionId expression, RuleId rule) const;
 	NativeStatisticsProvider &GetStatistics();
 	struct GroupDependency {
 		GroupPropertyVersion version;
@@ -167,8 +171,12 @@ private:
 		vector<idx_t> key;
 		optional<GroupDependencyProgress> group;
 	};
+	struct ApplicationGroup {
+		bool members;
+		idx_t signature;
+	};
 	struct ApplicationCheckpoint {
-		map<idx_t, bool> groups;
+		map<idx_t, ApplicationGroup> groups;
 		set<idx_t> properties;
 		map<idx_t, shared_ptr<const NativeStatisticsDependencies>> statistics;
 		vector<idx_t> key;
@@ -264,7 +272,8 @@ private:
 	bool BuildFilterPropertiesKey(const MemoBinding &binding, const NativeRuleDefinition &rule,
 	                              BindingKeyProgress &progress,
 	                              optional_ptr<ApplicationCheckpoint> checkpoint = nullptr);
-	bool AppendApplicationGroup(idx_t input, bool members, ApplicationKeyProgress &progress);
+	optional<idx_t> ReadApplicationGroup(GroupId group, bool members, optional<GroupDependencyProgress> &pending);
+	optional<bool> ReviewApplicationKey(const ApplicationCheckpoint &checkpoint, ApplicationKeyProgress &progress);
 	bool BuildApplicationKey(const ApplicationCheckpoint &checkpoint, ApplicationKeyProgress &progress);
 	bool HasGlobalExplorationDependency(RuleId rule) const;
 	bool HasStatisticsExplorationDependency(RuleId rule) const;

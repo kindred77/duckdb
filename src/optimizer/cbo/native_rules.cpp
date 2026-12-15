@@ -387,8 +387,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	auto scan = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_GET);
 	auto join = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_COMPARISON_JOIN, {scan, scan});
 	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY, {join});
-	rule.promise = [](GroupExpressionId expression, NativeRuleContext &context) {
-		auto &op = context.memo.GetOperatorSnapshot(expression).GetOperator();
+	rule.root_predicate = [](const LogicalOperator &op) {
 		auto &aggregate = op.Cast<LogicalAggregate>();
 		return !aggregate.preserve_input_order && !aggregate.groups.empty() && !aggregate.expressions.empty() &&
 		       !op.HasVolatileExpressions();
@@ -419,8 +418,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	functions.option = OptimizerType::AGGREGATE_FUNCTION_REWRITER;
 	functions.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
 	                                                       {MemoPattern::CreateGroupPattern()});
-	functions.promise = [](GroupExpressionId expression, NativeRuleContext &context) {
-		auto &op = context.memo.GetOperatorSnapshot(expression).GetOperator();
+	functions.root_predicate = [](const LogicalOperator &op) {
 		if (op.HasVolatileExpressions() || op.HasLocalSideEffects()) {
 			return false;
 		}
@@ -461,8 +459,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	distinct.option = OptimizerType::DISTINCT_AGGREGATE_REWRITE;
 	distinct.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
 	                                                      {MemoPattern::CreateGroupPattern()});
-	distinct.promise = [](GroupExpressionId expression, NativeRuleContext &context) {
-		auto &op = context.memo.GetOperatorSnapshot(expression).GetOperator();
+	distinct.root_predicate = [](const LogicalOperator &op) {
 		if (op.HasVolatileExpressions() || op.HasLocalSideEffects()) {
 			return false;
 		}
@@ -549,8 +546,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	statistics.option = OptimizerType::STATISTICS_PROPAGATION;
 	statistics.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
 	                                                        {MemoPattern::CreateAggregateInputPattern()});
-	statistics.promise = [](GroupExpressionId expression, NativeRuleContext &context) {
-		auto &op = context.memo.GetOperatorSnapshot(expression).GetOperator();
+	statistics.root_predicate = [](const LogicalOperator &op) {
 		if (op.HasVolatileExpressions() || op.HasLocalSideEffects()) {
 			return false;
 		}
@@ -659,8 +655,8 @@ void RegisterNativeSetOperationRules(NativeRuleRegistry &registry) {
 		bag.option = OptimizerType::SET_OPERATION_AGGREGATE;
 		bag.pattern = MemoPattern::CreateOperatorPattern(
 		    type, {MemoPattern::CreateGroupPattern(), MemoPattern::CreateGroupPattern()});
-		bag.promise = [](GroupExpressionId expression, NativeRuleContext &context) {
-			return context.memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalSetOperation>().setop_all;
+		bag.root_predicate = [](const LogicalOperator &op) {
+			return op.Cast<LogicalSetOperation>().setop_all;
 		};
 		bag.legal = [](const MemoBinding &, NativeRuleContext &) {
 			return true;

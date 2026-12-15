@@ -15,19 +15,13 @@ void RegisterNativeScanRules(NativeRuleRegistry &registry) {
 	rule.pattern = MemoPattern::CreateOperatorPattern(
 	    LogicalOperatorType::LOGICAL_FILTER, {MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_GET)});
 	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
-		const auto &filter = context.memo.GetOperatorSnapshot(binding.expression).GetOperator().Cast<LogicalFilter>();
+		const auto &snapshot = context.memo.GetOperatorSnapshot(binding.expression);
+		const auto &filter = snapshot.GetOperator().Cast<LogicalFilter>();
 		const auto &get =
 		    context.memo.GetOperatorSnapshot(binding.children[0].expression).GetOperator().Cast<LogicalGet>();
-		if (filter.expressions.empty() || filter.HasProjectionMap() || filter.HasVolatileExpressions() ||
-		    (!get.function.filter_pushdown && !get.function.pushdown_complex_filter)) {
-			return false;
-		}
-		for (auto &expression : filter.expressions) {
-			if (!context.budget.TryConsumeWork(SearchWork::GENERATE) || expression->HasParameter()) {
-				return false;
-			}
-		}
-		return true;
+		return !filter.expressions.empty() && !filter.HasProjectionMap() &&
+		       (get.function.filter_pushdown || get.function.pushdown_complex_filter) &&
+		       snapshot.IsLocalRewriteSafe([&]() { return context.budget.TryConsumeWork(SearchWork::GENERATE); });
 	};
 	rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
