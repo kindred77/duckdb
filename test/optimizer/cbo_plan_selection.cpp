@@ -3449,11 +3449,16 @@ TEST_CASE("CBO aggregate work follows shared native argument projections",
 
 TEST_CASE("CBO scalar aggregate work distinguishes native state dispatch paths",
           "[cbo][cbo_plan_selection][cbo_ungrouped_state_work]") {
+	const bool with_distinct = GENERATE(false, true);
+	CAPTURE(with_distinct);
+	static atomic<idx_t> initialized {0};
+	static aggregate_initialize_t initialize;
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cs_state_work(k INTEGER); "
 	                          "INSERT INTO cs_state_work VALUES (1), (NULL), (3)"));
-	const string sql = "SELECT count(k) FROM cs_state_work";
+	const string sql =
+	    with_distinct ? "SELECT count(k), count(DISTINCT k) FROM cs_state_work" : "SELECT count(k) FROM cs_state_work";
 	double cpu_work[2];
 	for (const bool clustered : {false, true}) {
 		CAPTURE(clustered);
@@ -3467,12 +3472,22 @@ TEST_CASE("CBO scalar aggregate work distinguishes native state dispatch paths",
 		planner.CreatePlan(std::move(parser.statements[0]));
 		auto &aggregate_node = *planner.plan->children[0];
 		REQUIRE(aggregate_node.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
-		REQUIRE(aggregate_node.expressions.size() == 1);
-		auto &aggregate = aggregate_node.expressions[0]->Cast<BoundAggregateExpression>();
-		REQUIRE(aggregate.Function().HasStateClusterUpdateCallback());
-		aggregate.FunctionMutable().SetStatisticsCallback(nullptr);
-		if (!clustered) {
-			aggregate.FunctionMutable().SetStateClusterUpdateCallback(nullptr);
+		const auto functions_count = with_distinct ? idx_t(2) : idx_t(1);
+		REQUIRE(aggregate_node.expressions.size() == functions_count);
+		initialize = aggregate_node.expressions[0]->Cast<BoundAggregateExpression>().Function().GetStateInitCallback();
+		for (auto &expression : aggregate_node.expressions) {
+			auto &aggregate = expression->Cast<BoundAggregateExpression>();
+			REQUIRE(aggregate.Function().GetStateInitCallback() == initialize);
+			REQUIRE(aggregate.Function().HasStateClusterUpdateCallback());
+			aggregate.FunctionMutable().SetStateInitCallback(
+			    [](AggregateStateInput &input, data_ptr_t *states, idx_t count) {
+				    initialized += count;
+				    initialize(input, states, count);
+			    });
+			aggregate.FunctionMutable().SetStatisticsCallback(nullptr);
+			if (!clustered) {
+				aggregate.FunctionMutable().SetStateClusterUpdateCallback(nullptr);
+			}
 		}
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 		SearchBudget budget(*con.context, 10000);
@@ -3496,10 +3511,12 @@ TEST_CASE("CBO scalar aggregate work distinguishes native state dispatch paths",
 		REQUIRE(functions[0]->Cast<BoundAggregateExpression>().Function().HasStateClusterUpdateCallback() == clustered);
 		REQUIRE(selected_aggregate->input.aggregate_state_work);
 		auto &state_work = *selected_aggregate->input.aggregate_state_work;
-		CHECK(state_work.update_rows == 3);
-		CHECK(state_work.state_pointer_writes == (clustered ? 0 : 3));
-		CHECK(state_work.combine_states == 1);
-		CHECK(state_work.finalize_states == 1);
+		if (!with_distinct) {
+			CHECK(state_work.update_rows == 3);
+		}
+		CHECK(state_work.state_pointer_writes == (clustered ? 0 : state_work.update_rows));
+		CHECK(state_work.combine_states == functions_count);
+		CHECK(state_work.finalize_states == functions_count);
 		cpu_work[clustered] = selected_aggregate->cost.cpu_work;
 
 		auto selected =
@@ -3510,12 +3527,19 @@ TEST_CASE("CBO scalar aggregate work distinguishes native state dispatch paths",
 		owner.types = planner.types;
 		owner.properties = planner.properties;
 		con.Commit();
+		initialized = 0;
 		auto returned = prepared->Execute();
 		REQUIRE_NO_FAIL(*returned);
 		REQUIRE(returned->Collection().Count() == 1);
-		CHECK(returned->Collection().GetValue(0, 0) == Value::BIGINT(2));
+		for (idx_t i = 0; i < functions_count; i++) {
+			CHECK(returned->Collection().GetValue(i, 0) == Value::BIGINT(2));
+		}
+		CHECK(initialized == (with_distinct ? 6 : 2));
+		CHECK(state_work.initialize_states == initialized.load());
 	}
-	CHECK(cpu_work[0] - cpu_work[1] == 3);
+	if (!with_distinct) {
+		CHECK(cpu_work[0] - cpu_work[1] == 3);
+	}
 }
 
 TEST_CASE("CBO grouped aggregate state work follows native grouping sets",

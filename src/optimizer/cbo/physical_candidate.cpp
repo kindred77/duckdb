@@ -1837,7 +1837,9 @@ struct NativePhysicalCandidateProvider::State {
 			    MinValue(first_output_groups, double(STANDARD_VECTOR_SIZE)) * functions;
 		}
 		if (ungrouped) {
-			// Each participating sink or DISTINCT replay task combines its local state.
+			// All functions initialize a global state and one state per sink task.
+			state_work.initialize_states = (1.0 + double(drivers)) * functions;
+			// Ordinary states combine at the sink, DISTINCT states during replay.
 			state_work.combine_states = double(drivers) * functions;
 		} else if (perfect) {
 			// Dense tables initialize every slot in the global and each estimated local table.
@@ -1906,6 +1908,11 @@ struct NativePhysicalCandidateProvider::State {
 				    NativeCandidateAdd(cost.group_state_bytes, double(bound.Function().GetStateSizeCallback()(input)));
 			}
 			work.budget.CheckInterrupt();
+		}
+		if (ungrouped && has_distinct) {
+			// Each DISTINCT replay task creates a local state for every function.
+			state_work.initialize_states =
+			    NativeCandidateAdd(state_work.initialize_states, double(drivers) * functions);
 		}
 		if (implementation == NativePhysicalImplementation::HASH_AGGREGATE || (ungrouped && has_distinct)) {
 			optional_ptr<const RelationStats> input;
