@@ -2,13 +2,15 @@
 
 #include "bitmap_codec.h"
 
+#include <string_view>
+
 namespace duckdb::rocks_storage::migration::codec {
 struct RowLocation {
   std::uint32_t group_id = 0;
   std::uint32_t row_ordinal = 0;
 };
 
-inline Result<RowLocation> DecodeRowLocation(const std::string& encoded) {
+inline Result<RowLocation> DecodeRowLocation(std::string_view encoded) {
   if (encoded.size() != 8) {
     return MakeError(ErrorCode::kCorruption,
                      "column-page pk index size mismatch");

@@ -101,6 +101,107 @@ TEST_CASE("Mutation batches restore original native MultiGet across interleaved 
 	}
 }
 
+TEST_CASE("Primary batch locations decode before native values expire in memtables and SSTs",
+          "[rocks_primary_pinned_reads]") {
+	using namespace domain_detail;
+	const bool flushed = GENERATE(false, true);
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath(flushed ? "primary-pins-sst" : "primary-pins-memtable");
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT}, 64);
+		{
+			auto keys = FlatVector::Writer<int64_t>(input.data[0], 64);
+			auto values = FlatVector::Writer<int64_t>(input.data[1], 64);
+			for (int64_t id = 1; id <= 64; ++id) {
+				keys.WriteValue(id);
+				if (id % 13 == 0) {
+					values.WriteNull();
+				} else {
+					values.WriteValue(id * 10);
+				}
+			}
+		}
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+	rocksdb::WriteBatch refresh;
+	for (int64_t id = 1; id <= 64; ++id) {
+		const auto key = EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, 1, table, 1}, EncodePrimaryKey(id));
+		string value;
+		Check(core->db->Get(rocksdb::ReadOptions {}, key, &value));
+		Check(refresh.Put(key, value));
+	}
+	Check(core->db->Write(migration::ForegroundWriteOptions(true), &refresh));
+	uint64_t entries = 0;
+	REQUIRE(core->db->GetIntProperty("rocksdb.num-entries-active-mem-table", &entries));
+	REQUIRE(entries >= 64);
+	if (flushed) {
+		rocksdb::FlushOptions flush;
+		flush.wait = true;
+		Check(core->db->Flush(flush));
+		uint64_t bytes = 0;
+		REQUIRE(core->db->GetIntProperty("rocksdb.total-sst-files-size", &bytes));
+		REQUIRE(bytes > 0);
+	}
+	SnapshotCore snapshot(core);
+	unique_ptr<Reservation> held_charge;
+	ColumnLookupResult held;
+	auto probe_key = [](idx_t probe) {
+		return probe % 5 == 4 ? int64_t(1000 + probe) : int64_t(probe * 7 % 64 + 1);
+	};
+	for (idx_t count : {idx_t(0), idx_t(1), idx_t(4), idx_t(32), idx_t(33), idx_t(64), idx_t(129)}) {
+		CAPTURE(flushed, count);
+		Vector keys(LogicalType::BIGINT, MaxValue<idx_t>(count, 1));
+		{
+			auto writer = FlatVector::Writer<int64_t>(keys, count);
+			for (idx_t probe = 0; probe < count; ++probe) {
+				writer.WriteValue(probe_key(probe));
+			}
+		}
+		ReadRequestOptions limits;
+		auto charge = make_uniq<Reservation>(manager, limits.max_workspace_bytes);
+		ColumnLookupResult result;
+		vector<idx_t> expected;
+		for (idx_t probe = 0; probe < count; ++probe) {
+			if (probe_key(probe) <= 64) {
+				expected.push_back(probe);
+			}
+		}
+		{
+			NativeReadCounts counts;
+			LookupColumnsData(snapshot, nullptr, snapshot.Table(table), 1, keys, VALUE_ONLY, limits, result, *charge);
+			REQUIRE(rocksdb::get_perf_context()->multiget_read_bytes == expected.size() * 8);
+		}
+		REQUIRE(result.positions == expected);
+		REQUIRE(result.batch.size() == expected.size());
+		for (idx_t row = 0; row < expected.size(); ++row) {
+			const auto id = probe_key(expected[row]);
+			REQUIRE(result.batch.GetValue(0, row).GetValue<int64_t>() == id);
+			const auto value = result.batch.GetValue(1, row);
+			REQUIRE(value.IsNull() == (id % 13 == 0));
+			if (!value.IsNull()) {
+				REQUIRE(value.GetValue<int64_t>() == id * 10);
+			}
+		}
+		if (count == 33) {
+			held = std::move(result);
+			held_charge = std::move(charge);
+		}
+	}
+	REQUIRE(held.batch.GetValue(0, 0).GetValue<int64_t>() == 1);
+	REQUIRE(held.batch.GetValue(1, 0).GetValue<int64_t>() == 10);
+}
+
 TEST_CASE("Strict insert checks a complete batch using original MultiGet before publishing", "[rocks_primary_batch]") {
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
