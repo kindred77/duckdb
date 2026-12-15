@@ -216,28 +216,37 @@ private:
 				inputs.push_back(NativeCandidateInput::ExistingGroup(child.binding.group));
 				continue;
 			}
+			const auto &outputs = child.Outputs();
+			const bool reuse = child.children.empty() || child.matches_group_layout;
+			const auto &owner_types = child.op->types;
+			if (owner_types.size() != expected_types.size() || (reuse && outputs.size() != owner_types.size())) {
+				throw InternalException("Native column lifetime input layout arity changed");
+			}
 			for (idx_t slot = 0; slot < expected_types.size(); slot++) {
 				Step();
-				const auto owner_slot = child.owner_slots.empty() ? slot : child.owner_slots[slot];
-				verify_type(slot, child.op->types[owner_slot]);
+				const auto owner_slot = child.owner_slots.empty() ? slot : child.owner_slots.at(slot);
+				verify_type(slot, owner_types.at(owner_slot));
+				if (reuse) {
+					// Validate in the requested layout, but retain the existing group's output order.
+					bindings.push_back(outputs[slot]);
+					types.push_back(owner_types[slot]);
+				}
 			}
-			optional_ptr<const vector<LogicalType>> output_types = child.op->types;
-			if (child.children.empty() || child.matches_group_layout) {
+			if (reuse) {
 				inputs.push_back(
 				    NativeCandidateInput::ExistingGroup(context.memo.GetExpressionGroup(child.binding.expression)));
-			} else {
-				auto built = Build(child, candidate);
-				inputs.push_back(NativeCandidateInput::NewExpression(built.id));
-				output_types = built.types.get();
+				continue;
 			}
-			const auto &outputs = child.Outputs();
-			if (output_types->size() != outputs.size()) {
+			auto built = Build(child, candidate);
+			inputs.push_back(NativeCandidateInput::NewExpression(built.id));
+			const auto &output_types = built.types.get();
+			if (output_types.size() != outputs.size()) {
 				throw InternalException("Native column lifetime input layout arity changed");
 			}
 			for (idx_t slot = 0; slot < outputs.size(); slot++) {
 				Step();
 				bindings.push_back(outputs[slot]);
-				types.push_back((*output_types)[slot]);
+				types.push_back(output_types[slot]);
 			}
 		}
 		auto node = source.CopyOperatorWithoutChildren();
