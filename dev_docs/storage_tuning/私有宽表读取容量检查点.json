@@ -50,5 +50,12 @@
     "artifact": "integrated"
   },
   "core_cpp_tests_enabled": false,
-  "linux_run": false
+  "linux_run": false,
+  "cost_integration": {
+    "head": "9ef334a418dda0290f6b2c7b265e459058357012",
+    "build": "private_wide_read_cost_merge_build_01: 14 steps / 81.478 seconds",
+    "unit": "private_wide_read_cost_merge_green_01: 4 product tests + 1 SQL file / 0 skipped / frozen",
+    "cli": "private_wide_cost_merge_cli_01: 6 passed / frozen",
+    "artifact": "cost_integrated"
+  }
 }
