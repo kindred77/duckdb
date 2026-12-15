@@ -1770,14 +1770,35 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 		REQUIRE(candidate->cost.deferred_memory);
 		REQUIRE(candidate->cost.total > independent->cost.total);
 		REQUIRE(independent->cost.peak_memory_bytes > candidate->cost.peak_memory_bytes);
-		SearchEnvironment memory_bound;
-		memory_bound.resources.memory_limit_bytes =
-		    (independent->cost.peak_memory_bytes + candidate->cost.peak_memory_bytes) / 2;
-		const auto constrained = pruned.Optimize(root, required, memory_bound);
-		REQUIRE(constrained.outcome == SearchOutcome::COMPLETED);
-		REQUIRE(constrained.best);
-		CHECK(constrained.best->expression == shared);
-		CHECK(constrained.best->cost.peak_memory_bytes <= memory_bound.resources.memory_limit_bytes);
+		const auto shared_peak = candidate->cost.peak_memory_bytes;
+		const auto independent_peak = independent->cost.peak_memory_bytes;
+		REQUIRE(shared_peak > independent->cost.GetRequiredPeakMemory());
+		for (const auto limit : {shared_peak - 1, shared_peak, independent_peak - 1, independent_peak}) {
+			CAPTURE(limit, shared_peak, independent_peak);
+			// With both conditional peaks over budget, the cheaper plan remains executable.
+			const auto expected = limit >= shared_peak && limit < independent_peak ? candidate : independent;
+			SearchEnvironment memory_bound;
+			memory_bound.resources.memory_limit_bytes = limit;
+			for (const bool pruning : {false, true}) {
+				CAPTURE(pruning);
+				SearchEngine bounded(memo, statistics, budget, provider, pruning);
+				const auto constrained = bounded.Optimize(root, required, memory_bound);
+				REQUIRE(constrained.outcome == SearchOutcome::COMPLETED);
+				REQUIRE(constrained.best);
+				CHECK(constrained.best->expression == expected->expression);
+				CHECK(constrained.best->cost.total == expected->cost.total);
+				CHECK(constrained.best->cost.peak_memory_bytes == expected->cost.peak_memory_bytes);
+				const auto &alternatives = bounded.GetOptimizationContext(constrained.best->context).cost_contexts;
+				for (const auto alternative : {independent, candidate}) {
+					const auto found = std::find_if(alternatives.begin(), alternatives.end(), [&](const auto &cost) {
+						return cost->expression == alternative->expression && cost->IsExecutable();
+					});
+					REQUIRE(found != alternatives.end());
+					CHECK((*found)->cost.GetRequiredPeakMemory() <= limit);
+					CHECK((*found)->cost.peak_memory_bytes == alternative->cost.peak_memory_bytes);
+				}
+			}
+		}
 	}
 
 	idx_t independent_bytes = 0;
