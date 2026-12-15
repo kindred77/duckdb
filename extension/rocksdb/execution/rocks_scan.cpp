@@ -762,6 +762,11 @@ unique_ptr<BaseStatistics> GetColumnStatistics(ClientContext &context, const Fun
 		if (source.distinct_count) {
 			result.SetDistinctCount(*source.distinct_count);
 		}
+		if (result.GetType().id() == LogicalTypeId::VARCHAR) {
+			// Each string is bounded by the complete column byte total and string_t's length representation.
+			StringStats::SetMaxStringLength(result, NumericCast<uint32_t>(MinValue<uint64_t>(
+			                                            source.value_bytes, NumericLimits<uint32_t>::Maximum())));
+		}
 		if (source.bounds_complete && source.minimum && source.maximum) {
 			if (result.GetType().id() == LogicalTypeId::VARCHAR) {
 				StringStats::SetMin(result, string_t(StringValue::Get(*source.minimum)), StringStatsType::EXACT_STATS);
