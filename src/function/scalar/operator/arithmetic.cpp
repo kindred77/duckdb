@@ -10,6 +10,7 @@
 #include "duckdb/common/bignum.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/operator/add.hpp"
+#include "duckdb/common/operator/integer_average.hpp"
 #include "duckdb/common/operator/interpolate.hpp"
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/common/operator/negate.hpp"
@@ -1720,6 +1721,23 @@ static unique_ptr<FunctionData> BindBignumDivide(BindScalarFunctionInput &input)
 
 static unique_ptr<BaseStatistics> FloatDivideStats(ClientContext &context, FunctionStatisticsInput &input) {
 	return PropagateFloatingStats<DividePropagateStatistics, DivideOperator>(context, input);
+}
+
+static void IntegerAverageFunction(DataChunk &args, ExpressionState &, Vector &result) {
+	BinaryExecutor::Execute<hugeint_t, int64_t, double>(args.data[0], args.data[1], result,
+	                                                    [](hugeint_t sum, int64_t count) -> optional<double> {
+		                                                    if (count <= 0) {
+			                                                    return nullopt;
+		                                                    }
+		                                                    return FinalizeIntegerAverage(sum, count);
+	                                                    });
+}
+
+ScalarFunction InternalIntegerAvgFinalizeFun::GetFunction() {
+	ScalarFunction function(Name, {LogicalType::HUGEINT, LogicalType::BIGINT}, LogicalType::DOUBLE,
+	                        IntegerAverageFunction);
+	function.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	return function;
 }
 
 ScalarFunctionSet OperatorFloatDivideFun::GetFunctions() {

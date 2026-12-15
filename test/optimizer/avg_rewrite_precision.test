@@ -1,0 +1,31 @@
+# name: test/optimizer/avg_rewrite_precision.test
+# description: Sharing an integer sum preserves the precision of standalone AVG
+# group: [optimizer]
+
+foreach type BIGINT HUGEINT
+
+statement ok
+CREATE TABLE signed_inputs AS
+SELECT g, (n*g)::${type} AS x FROM (VALUES (9007199254740992), (1), (0)) v(n)
+CROSS JOIN (VALUES (1),(-1)) t(g)
+UNION ALL SELECT 0, NULL;
+
+statement ok
+CREATE TABLE standalone AS SELECT g, avg(x) AS a FROM signed_inputs GROUP BY g;
+
+query III
+SELECT g, (a IS NOT DISTINCT FROM b)::INTEGER, s FROM standalone
+JOIN (SELECT g, avg(x) AS b, sum(x) AS s FROM signed_inputs GROUP BY g) t USING (g)
+ORDER BY g;
+----
+-1	1	-9007199254740993
+0	1	NULL
+1	1	9007199254740993
+
+statement ok
+DROP TABLE standalone;
+
+statement ok
+DROP TABLE signed_inputs;
+
+endloop

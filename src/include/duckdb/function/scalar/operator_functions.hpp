@@ -125,6 +125,16 @@ struct CastFun {
 	static ScalarFunction GetFunction();
 };
 
+struct InternalIntegerAvgFinalizeFun {
+	static constexpr const char *Name = "__internal_integer_avg_finalize";
+	static constexpr const char *Parameters = "total,count";
+	static constexpr const char *Description = "Finalizes an integer average from a shared HUGEINT sum and count.";
+	static constexpr const char *Example = "";
+	static constexpr const char *Categories = "";
+
+	static ScalarFunction GetFunction();
+};
+
 struct DecimalDivisionFun {
 	static constexpr const char *Name = "decimal_division";
 	static constexpr const char *Parameters = "x,y,scale";
