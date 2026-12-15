@@ -151,7 +151,10 @@ public:
 			// the wide avg divides its exact sum before the result becomes a DOUBLE, SUM / COUNT would overflow it
 			return false;
 		}
-		if (aggr.groups.empty()) {
+		// A new DECIMAL(38) SUM can overflow at finalize even when the average fits.
+		const bool require_existing_sum =
+		    child_type.id() == LogicalTypeId::DECIMAL && child_type.InternalType() == PhysicalType::INT128;
+		if (aggr.groups.empty() && !require_existing_sum) {
 			return true;
 		}
 		if (OptimizerDisabled(OptimizerType::COMMON_AGGREGATE)) {
@@ -163,6 +166,15 @@ public:
 		sum_args.push_back(child.Copy());
 		auto sum = binder.BindAggregateFunction(
 		    GetBuiltinAggregateFunction(optimizer.context, "sum", {child.GetReturnType()}), std::move(sum_args));
+		if (require_existing_sum) {
+			for (auto &other : aggr.expressions) {
+				Checkpoint();
+				if (sum->Equals(*other)) {
+					return true;
+				}
+			}
+			return false;
+		}
 		vector<unique_ptr<Expression>> count_args;
 		count_args.push_back(child.Copy());
 		auto count = binder.BindAggregateFunction(
@@ -221,7 +233,13 @@ public:
 	                                                  unique_ptr<Expression> aggr_ref,
 	                                                  vector<unique_ptr<Expression>> additional_expressions) override {
 		// SMALLINT averages use a narrower accumulator even though SUM also returns HUGEINT.
-		const auto input_type = aggregate.GetChildren()[0]->GetReturnType().id();
+		const auto &type = aggregate.GetChildren()[0]->GetReturnType();
+		const auto input_type = type.id();
+		if (input_type == LogicalTypeId::DECIMAL) {
+			auto small = make_uniq<BoundConstantExpression>(Value::BOOLEAN(type.InternalType() == PhysicalType::INT16));
+			return optimizer.BindScalarFunction(InternalDecimalAvgFinalizeFun::Name, std::move(aggr_ref),
+			                                    std::move(additional_expressions[0]), std::move(small));
+		}
 		if (input_type == LogicalTypeId::INTEGER || input_type == LogicalTypeId::BIGINT ||
 		    input_type == LogicalTypeId::HUGEINT) {
 			return optimizer.BindScalarFunction(InternalIntegerAvgFinalizeFun::Name, std::move(aggr_ref),

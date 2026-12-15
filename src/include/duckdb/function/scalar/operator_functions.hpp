@@ -135,6 +135,16 @@ struct InternalIntegerAvgFinalizeFun {
 	static ScalarFunction GetFunction();
 };
 
+struct InternalDecimalAvgFinalizeFun {
+	static constexpr const char *Name = "__internal_decimal_avg_finalize";
+	static constexpr const char *Parameters = "total,count,small_accumulator";
+	static constexpr const char *Description = "Finalizes a fixed-width decimal average from a shared sum and count.";
+	static constexpr const char *Example = "";
+	static constexpr const char *Categories = "";
+
+	static ScalarFunction GetFunction();
+};
+
 struct DecimalDivisionFun {
 	static constexpr const char *Name = "decimal_division";
 	static constexpr const char *Parameters = "x,y,scale";

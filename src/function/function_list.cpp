@@ -116,6 +116,7 @@ static const StaticFunctionDefinition function[] = {
 	DUCKDB_SCALAR_FUNCTION(InternalCompressStringUsmallintFun),
 	DUCKDB_SCALAR_FUNCTION(InternalCompressStringUtinyintFun),
 	DUCKDB_SCALAR_FUNCTION(InternalCompressedMaterializationCastFun),
+	DUCKDB_SCALAR_FUNCTION(InternalDecimalAvgFinalizeFun),
 	DUCKDB_SCALAR_FUNCTION(InternalDecompressGeometryPointFun),
 	DUCKDB_SCALAR_FUNCTION_SET(InternalDecompressIntegralBigintFun),
 	DUCKDB_SCALAR_FUNCTION_SET(InternalDecompressIntegralHugeintFun),
