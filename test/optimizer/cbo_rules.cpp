@@ -1304,6 +1304,8 @@ TEST_CASE("CBO binding-only rules require complete patterns", "[cbo][cbo_rules]"
 
 TEST_CASE("CBO binding cursor resumes the child Cartesian product across physical insertion",
           "[cbo][cbo_binding_cursor]") {
+	const bool sliced = GENERATE(false, true);
+	CAPTURE(sliced);
 	DuckDB db(nullptr);
 	Connection con(db);
 	Memo memo;
@@ -1326,8 +1328,22 @@ TEST_CASE("CBO binding cursor resumes the child Cartesian product across physica
 	NativeBindingCursor cursor(memo, root, pattern, budget);
 	const vector<pair<GroupExpressionId, GroupExpressionId>> expected {{l1, r1}, {l1, r2}, {l2, r1}, {l2, r2}};
 	MemoBinding binding;
+	auto next = [&]() {
+		if (!sliced) {
+			return cursor.Next(binding);
+		}
+		for (idx_t attempt = 0; attempt < 100; attempt++) {
+			SearchBudget::WorkScope scope(budget, 2, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			auto result = cursor.Next(binding);
+			if (result != MemoBindingResult::BUDGET_EXHAUSTED) {
+				return result;
+			}
+			REQUIRE(scope.IsSearchStopped());
+		}
+		return MemoBindingResult::BUDGET_EXHAUSTED;
+	};
 	for (idx_t i = 0; i < expected.size(); i++) {
-		REQUIRE(cursor.Next(binding) == MemoBindingResult::MATCHED);
+		REQUIRE(next() == MemoBindingResult::MATCHED);
 		REQUIRE(binding.children.size() == 2);
 		REQUIRE(binding.children[0].expression == expected[i].first);
 		REQUIRE(binding.children[1].expression == expected[i].second);
@@ -1338,10 +1354,70 @@ TEST_CASE("CBO binding cursor resumes the child Cartesian product across physica
 			REQUIRE(memo.InsertPhysicalExpression(physical, memo.GetChildGroups(binding.expression)));
 		}
 	}
-	REQUIRE(cursor.Next(binding) == MemoBindingResult::EXHAUSTED);
+	REQUIRE(next() == MemoBindingResult::EXHAUSTED);
 	auto used = budget.GetConsumedWork();
 	REQUIRE(cursor.Next(binding) == MemoBindingResult::EXHAUSTED);
 	REQUIRE(budget.GetConsumedWork() == used);
+}
+
+TEST_CASE("CBO binding cursor resumes matching and materializing wide and deep bindings", "[cbo][cbo_binding_cursor]") {
+	const bool wide = GENERATE(false, true);
+	CAPTURE(wide);
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	const idx_t width = 65;
+	unique_ptr<LogicalOperator> plan;
+	if (wide) {
+		vector<unique_ptr<LogicalOperator>> inputs;
+		for (idx_t i = 0; i < width; i++) {
+			inputs.push_back(RuleConstant(i + 1, NumericCast<int32_t>(i)));
+		}
+		plan = make_uniq<LogicalSetOperation>(TableIndex(width + 1), 1, std::move(inputs),
+		                                      LogicalOperatorType::LOGICAL_UNION, true);
+	} else {
+		plan = RuleConstant(1, 7);
+		for (idx_t i = 0; i < width; i++) {
+			auto filter = make_uniq<LogicalFilter>();
+			filter->children.push_back(std::move(plan));
+			plan = std::move(filter);
+		}
+	}
+	plan->ResolveOperatorTypes();
+	const auto root = memo.InsertLogicalPlan(std::move(plan));
+	SearchBudget budget(*con.context, 10000);
+	NativeBindingCursor cursor(memo, root, MemoPattern::CreateFilterRegionPattern(), budget);
+	MemoBinding binding;
+	binding.group = GroupId(10000);
+	auto result = MemoBindingResult::BUDGET_EXHAUSTED;
+	for (idx_t attempt = 0; attempt < 256 && result == MemoBindingResult::BUDGET_EXHAUSTED; attempt++) {
+		SearchBudget::WorkScope scope(budget, 11, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		result = cursor.Next(binding);
+		if (result == MemoBindingResult::BUDGET_EXHAUSTED) {
+			REQUIRE(scope.IsSearchStopped());
+			REQUIRE(binding.group == GroupId(10000));
+		}
+	}
+	REQUIRE(result == MemoBindingResult::MATCHED);
+	REQUIRE(binding.group == root);
+	if (wide) {
+		REQUIRE(binding.children.size() == width);
+		const auto &inputs = memo.GetChildGroups(binding.expression);
+		REQUIRE(inputs.size() == binding.children.size());
+		for (idx_t i = 0; i < inputs.size(); i++) {
+			CHECK(binding.children[i].group == inputs[i]);
+			CHECK(binding.children[i].expression == memo.GetRepresentativeExpressionId(inputs[i]));
+		}
+	} else {
+		const auto *current = &binding;
+		for (idx_t i = 0; i < width; i++) {
+			REQUIRE(current->children.size() == 1);
+			current = &current->children.front();
+		}
+		CHECK(memo.GetOperatorSnapshot(current->expression).GetOperator().type ==
+		      LogicalOperatorType::LOGICAL_PROJECTION);
+	}
+	REQUIRE(cursor.Next(binding) == MemoBindingResult::EXHAUSTED);
 }
 
 TEST_CASE("CBO binding cursor preserves output when its budget is exhausted", "[cbo][cbo_binding_cursor]") {
