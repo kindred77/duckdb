@@ -28,3 +28,9 @@ debt_wake_multitablet_mixed_01通过：1项/108秒、0跳过，driver110.088秒�
 178条0.5秒目标采样、无观测错误；全轮采样WS峰值615,579,648B、private626,724,864B，未触发8GiB测试停止线。state中的native_reserved固定1,358,954,496B为原资源容量预留，host_reserved也不是RSS，均不与上述进程物理量混同。完整摘要在evidence/debt_progress_wake_20261216a/multitablet_summary.json，原请求/错误/配置/状态和数据留在独立run。
 
 本门补齐当前机制下单机双tablet、双写双读及GC交叠的一个正式组合；不宣称长期公平性或关键路径性能对齐。原无trace600秒FAIL保持，宽表/更广熵与容量、无主键表、缓存/T4/T6边界及P1/P2继续。后续按已存同SQL/PREPARE/Stage CPU证据推进独立P1 DML合并与供数成本，不因每次提交重跑本60秒组合或无新机制时反复扩大P0长窗。
+
+## 共享分支集成
+
+随后审查并合并远端288487f94f7的CBO共享聚合紧凑producer候选：沿原认证保留branch layout与独立候选，直接列投影/重复槽位恢复与原occurrence/类型/版本证明保持，当前资格仍限原生Duck表，不扩Rocks支持域。合并HEAD5dcdf03d222，公共native_candidate_plan.hpp相关CBO对象真实重编，六目标8步/53.673秒构建成功。
+
+multitablet_mixed_shared_checks_01的CBO竞争、PK/冻结PK、staged source、保留输出及原投影映射SQL文件共6项/21秒、0跳过通过；multitablet_mixed_shared_cli_01的24项实际RBO/CBO SQL精确结果通过，含原16项及32列重复输出、4/128分组、相同/重排消费者的8项，每项PREPARE后执行两次。均冻结一致。integrated_image保存模块/36项源身份，不能将它冒充前述after_image的60秒测量身份；存储生产实现本轮未修改，不重跑60秒或原长窗。core C++成本/固定候选测试开关仍OFF，Linux未测，不用CLI语义检查冒充其验收。
