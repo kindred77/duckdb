@@ -320,5 +320,37 @@
     "extension/rocksdb/rocksdb.duckdb_extension": "d6a343c729a80928224d6a6275fea44909a0870fcf6648c0cb3955e39d40de04",
     "test/extension/yihudb_rocks_tests.duckdb_extension": "42f0fd74e6be8489729c71505c0920f0a5521c838fdff76d56dc73114b3bf21c",
     "test/extension/yihudb_program_tests.duckdb_extension": "0859584870fb351da7dfec84c0bc5950830beb9ecbedcb82d02bc8b4d550b720"
+  },
+  "integration": {
+    "storage_commit": "671703b6be0",
+    "remote_commit": "ac5d3745de5",
+    "merge_head": "dd36d4bcd7b3d290177742a1eb011763c0aaa7b4",
+    "build": {
+      "run": "pk_pinned_cte_merge_build_01",
+      "steps": 13,
+      "exit_code": 0,
+      "elapsed_seconds": 74.3303608999122
+    },
+    "product": {
+      "run": "pk_pinned_cte_merge_green_01",
+      "passed": 16,
+      "skipped": 0,
+      "frozen": true
+    },
+    "cli": {
+      "run": "pk_pinned_cte_merge_cli_01",
+      "passed": 37,
+      "frozen": true,
+      "cte_new_cases": 11
+    },
+    "core_cpp_tests_available": false,
+    "images": {
+      "duckdb.exe": "629e03e94badf31457c5cc10b7b2c6169fbd2280974bb20e08a04fdf624be003",
+      "src/duckdb.dll": "2c7ea461fca5f864a9ff3634d57ab4ef5c473451433763ea534146cc51df4093",
+      "extension/test/test.duckdb_extension": "70f1d119e85a2685edce3653f92784a4e58248fce2c0423f9f073753a8b6bf60",
+      "extension/rocksdb/rocksdb.duckdb_extension": "660f13aa53980cb255ff69cbae87aeecb3b48873d0df136d590f1901ee393a53",
+      "test/extension/yihudb_rocks_tests.duckdb_extension": "7d6d0c317c77b8dd5fead7ab5a85171ac08102a05ac56bae3c8ceb6bd94431cb",
+      "test/extension/yihudb_program_tests.duckdb_extension": "d577e7317c718f0eea8d8815162efd6b5023452976321fdbd0e5d3df367b232d"
+    }
   }
 }

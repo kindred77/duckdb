@@ -1,6 +1,6 @@
 # PK 批读直接解码原生固定值
 
-2026-12-15，P1/P2共用PK/变更读取，局部切片验证通过，待共享分支集成。
+2026-12-15，P1/P2共用PK/变更读取，局部切片与共享分支集成验证通过。
 
 已检索LookupRowLocations/ResolveRows、原primary batch及lookup测试、RocksDB db.h的vector包装和单CF MultiGet实现。现有包装已经调用同一底层批取，但随后把每个PinnableSlice复制到vector<string>，再返回给本层DecodeRowLocation；原位置记录固定8字节，解码结果是原标量RowLocation，不需要返回该字符串副本。PinnableSlice也已在本存储其他读取中使用，不新增缓存或原生接口。
 
@@ -29,3 +29,5 @@
 原始F盘runs/pk_pinned_*及构建日志保留；evidence/pk_pinned_20261215a包含旧合同源/模块、最终源/六模块/配置/两driver和summary。before六模块与既有selected_target_20261215a/aggregate_merged逐SHA一致，复用该归档不重复覆盖；[检查点](PK批读固定值解码检查点.json)列全部14组和身份。回退为恢复LookupRowLocations的原vector<string>包装，string_view只读接口可保留；不需要格式转换。
 
 推送前发现共享远端ac5d3745de5的新物化CTE非空统计映射，涉及核心公共头，需审查/合并和相应CTE/聚合/原目标门后单列集成身份；原前后性能身份保持。P0公平性/容量、其他P1供数与资格成本、P2维护及原待确认事项继续开放。
+
+最终集成：671703b6be0为独立存储切片，dd36d4bcd7b合入ac5d3745de5的CTE别名/生产者非空证明及核心公共头。六目标实际13步/74.330秒构建通过；cte_merge_green_01为16项/16秒/0skip、冻结通过，含原PK/pin/批读与两优化器统计/目标/多tablet等实际路径。原F盘CLI runner新增可选cte_stats，17/22/26旧模式保留，追加11个RBO/CBO检查，37项完整结果/类型及冻结通过：直接/可空/LEFT JOIN/计算列/多消费者、全NULL组和关闭统计传播。没有新造测试框架，未将语义门当本地关闭的核心C++候选/预算测试。旧CLI源保留cli_before_cte.py，新源保留cli_cte_stats.py，最终六模块及相关公共头/核心源在merged子目录；存储生产源与独立B逐字相同，不重跑原operations/长窗或重贴原性能成绩。
