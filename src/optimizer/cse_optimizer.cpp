@@ -194,8 +194,9 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 		}
 		state.analysis->checkpoint();
 	}
+	const auto expression_class = expr.GetExpressionClass();
 	// we only consider expressions with children for CSE elimination
-	switch (expr.GetExpressionClass()) {
+	switch (expression_class) {
 	case ExpressionClass::BOUND_COLUMN_REF:
 	case ExpressionClass::BOUND_CONSTANT:
 	case ExpressionClass::BOUND_PARAMETER:
@@ -221,8 +222,10 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 			return;
 		}
 	}
-	if (expr.GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE && nonvolatile && !state.inside_try &&
-	    !kept_filter_root) {
+	// Selection can skip conjunction children that a projection would evaluate eagerly.
+	// Memo analysis already excludes fallible candidates after counting.
+	if (expression_class != ExpressionClass::BOUND_AGGREGATE && nonvolatile && !state.inside_try && !kept_filter_root &&
+	    (state.analysis || expression_class != ExpressionClass::BOUND_CONJUNCTION || !expr.CanThrow())) {
 		// The first occurrence must be unconditional.
 		auto node =
 		    state.short_circuited ? state.expression_count.find(expr) : state.expression_count.try_emplace(expr).first;
@@ -246,7 +249,6 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 	};
 
 	// Only the first child is guaranteed to run in a short-circuiting expression.
-	const auto expression_class = expr.GetExpressionClass();
 	if (expression_class == ExpressionClass::BOUND_CONJUNCTION || expression_class == ExpressionClass::BOUND_CASE ||
 	    expr.GetExpressionType() == ExpressionType::OPERATOR_COALESCE) {
 		// Save the short circuit reference
