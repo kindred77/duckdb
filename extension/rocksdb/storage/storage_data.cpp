@@ -1891,11 +1891,9 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 idx_t ReadPageWorkspaceBound(const StorageTableInfo &table, const StorageRowGroupInfo &group, idx_t first,
                              std::span<const uint32_t> columns, bool include_targets, idx_t selected,
                              idx_t multiplicity, idx_t limit) {
-	const auto page = std::find_if(group.pages.begin(), group.pages.end(), [&](const StoragePageEntry &entry) {
-		return entry.column_id == 0 && first >= entry.first_row_ordinal &&
-		       first - entry.first_row_ordinal < entry.row_count;
-	});
-	Require(page != group.pages.end(), "Read has no original primary page");
+	Require(first <= UINT32_MAX, "Read has no original primary page");
+	const auto page = migration::codec::FindGroupPrimaryPage(group, uint32_t(first));
+	Require(page, "Read has no original primary page");
 	vector<uint32_t> ids(columns.begin(), columns.end());
 	if (include_targets && std::find(ids.begin(), ids.end(), table.definition.primary_key_column) == ids.end()) {
 		ids.push_back(table.definition.primary_key_column);
