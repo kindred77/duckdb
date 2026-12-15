@@ -4081,14 +4081,23 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 	const bool resume_join = GENERATE(false, true);
 	const bool deadline = GENERATE(false, true);
 	const bool prior_stage = GENERATE(false, true);
-	const bool repeat_stop = GENERATE(false, true);
-	CAPTURE(pruning, resume_join, deadline, prior_stage, repeat_stop);
+	enum class FirstStop { NONE, WORK, TIME };
+	const auto first_mode = GENERATE(FirstStop::NONE, FirstStop::WORK, FirstStop::TIME);
+	const bool repeat_stop = first_mode != FirstStop::NONE;
+	const bool first_deadline = first_mode == FirstStop::TIME;
+	const bool triangle = GENERATE(false, true);
+	CAPTURE(pruning, resume_join, deadline, prior_stage, repeat_stop, first_deadline, triangle);
 	const idx_t timeout_ms = 250;
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(k INTEGER, prev INTEGER); "
-	                          "INSERT INTO t VALUES (0,NULL),(1,0),(2,1),(3,2),(4,3)"));
-	const string sql = "SELECT a.k,b.k,c.k FROM t a JOIN t b ON a.k=b.prev JOIN t c ON b.k=c.prev";
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(k INTEGER, prev INTEGER, ancestor INTEGER); "
+	                          "INSERT INTO t VALUES (0,NULL,NULL),(1,0,NULL),(2,1,0),(3,2,1),(4,3,2)"));
+	string sql = "SELECT a.k,b.k,c.k FROM t a JOIN t b ON a.k=b.prev JOIN t c ON b.k=c.prev";
+	if (triangle) {
+		// The extra path (3,4,5) must be rejected by the third edge.
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (5,4,0)"));
+		sql += " AND a.k=c.ancestor";
+	}
 	auto prepared = con.Prepare(sql);
 	REQUIRE_FALSE(prepared->HasError());
 	con.BeginTransaction();
@@ -4118,7 +4127,7 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 			} else {
 				stopped = context.memo.GetVersion();
 			}
-			if (stopped && deadline) {
+			if (stopped ? deadline : first_deadline) {
 				std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms + 10));
 			} else {
 				while (context.budget.TryConsumeWork(SearchWork::MATCH)) {
@@ -4154,7 +4163,11 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 		sequence.push_back({SearchStageId(0), vector<RuleId> {}});
 	}
 	if (repeat_stop) {
-		sequence.push_back({SearchStageId(5), nullopt, limit});
+		SearchStage first {SearchStageId(5), nullopt, limit};
+		if (first_deadline) {
+			first.time_limit_ms = timeout_ms;
+		}
+		sequence.push_back(first);
 	}
 	sequence.push_back(interrupted);
 	sequence.push_back({SearchStageId(20), next});
@@ -4176,19 +4189,22 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 		prior_work = prior.optional_work;
 	}
 	const auto &versions = provider.seed_versions.at(root.index);
-	CHECK(std::count(versions.begin(), versions.end(), initial) == (prior_stage && deadline && !repeat_stop ? 2 : 1));
+	CHECK(std::count(versions.begin(), versions.end(), initial) ==
+	      (prior_stage && (repeat_stop ? first_deadline : deadline) ? 2 : 1));
 	if (repeat_stop) {
 		REQUIRE(first_stop);
 		REQUIRE(*first_stop > initial);
 		REQUIRE(*first_stop < *stopped);
 		const auto &first = stages[stages.size() - 3];
-		REQUIRE(first.result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+		REQUIRE(first.result.outcome ==
+		        (first_deadline ? SearchOutcome::STAGE_TIMEOUT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITH_PLAN));
 		REQUIRE(first.result.best);
 		CHECK(first.result.best->IsExecutable());
 		CHECK(first.result.best->key.stage == SearchStageId(5));
 		CHECK(first.result.best->key.statistics.memo == *first_stop);
 		CHECK(first.result.best != result.best);
-		CHECK(first.optional_work == limit);
+		CHECK(first.optional_work > 0);
+		CHECK((first.optional_work == limit) == !first_deadline);
 		prior_work += first.optional_work;
 		CHECK(std::count(versions.begin(), versions.end(), *first_stop) == (deadline ? 2 : 1));
 	}
@@ -4205,7 +4221,7 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 	CHECK(seed->key.statistics.memo == *stopped);
 	CHECK(resumed.result.outcome == SearchOutcome::COMPLETED);
 	CHECK(resumed.exploration_rules == vector<bool> {resume_join, false});
-	CHECK(result.outcome == expected);
+	CHECK(result.outcome == (first_deadline ? SearchOutcome::STAGE_TIMEOUT_WITH_PLAN : expected));
 	REQUIRE(result.best);
 	CHECK(result.best->IsExecutable());
 	auto &later = resumed.result.best;
@@ -4250,9 +4266,11 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 		REQUIRE(reference_result.best);
 		CHECK(result.best->cost.total == reference_result.best->cost.total);
 
-		// Only ab and bc have a predicate. Both child orders are legal at each of the two joins.
-		const set<string> trees {"((ab)c)", "((ba)c)", "(c(ab))", "(c(ba))",
-		                         "((bc)a)", "((cb)a)", "(a(bc))", "(a(cb))"};
+		// Each connected pair can be joined first in either order.
+		set<string> trees {"((ab)c)", "((ba)c)", "(c(ab))", "(c(ba))", "((bc)a)", "((cb)a)", "(a(bc))", "(a(cb))"};
+		if (triangle) {
+			trees.insert({"((ac)b)", "((ca)b)", "(b(ac))", "(b(ca))"});
+		}
 		CHECK(JoinStageTrees(memo, root) == trees);
 		CHECK(JoinStageTrees(reference_memo, reference_root) == trees);
 	}
