@@ -3270,12 +3270,14 @@ struct NativePhysicalCandidateProvider::State {
 			const auto type = types[slot].InternalType();
 			if (!TypeIsConstantSize(type) && type != PhysicalType::VARCHAR) {
 				block.vector_bytes.clear();
+				block.dedicated_heaps.clear();
 				break;
 			}
 			const auto bytes =
 			    ColumnDataCollectionSegment::GetDataSize(GetTypeIdSize(type)) + ValidityMask::STANDARD_MASK_SIZE;
 			if (bytes > block.payload_bytes) {
 				block.vector_bytes.clear();
+				block.dedicated_heaps.clear();
 				break;
 			}
 			block.vector_bytes.push_back(bytes);
@@ -3292,8 +3294,13 @@ struct NativePhysicalCandidateProvider::State {
 			}
 			const auto length = StringStats::MaxStringLength(*stats);
 			const auto minimum = StringStats::MinStringLength(*stats);
-			if (length <= string_t::INLINE_LENGTH || !minimum.IsValid() || minimum.GetIndex() != length ||
-			    length > block.payload_bytes) {
+			if (length <= string_t::INLINE_LENGTH || !minimum.IsValid() || minimum.GetIndex() != length) {
+				continue;
+			}
+			if (length > block.payload_bytes) {
+				const auto bytes =
+				    BufferManager::GetAllocSize(AlignValue(idx_t(length)) + Storage::DEFAULT_BLOCK_HEADER_SIZE);
+				block.dedicated_heaps.push_back({block.vector_bytes.size() - 1, bytes});
 				continue;
 			}
 			// ColumnDataCopy splits heaps at string boundaries, keeping the same descriptor vector.

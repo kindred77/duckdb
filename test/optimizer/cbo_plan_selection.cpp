@@ -2826,18 +2826,19 @@ void CheckCTELifecycleResult(QueryResult &result, QueryResult &expected, Physica
 
 TEST_CASE("CBO CTE string storage accounts for descriptors and out-of-line payloads",
           "[cbo][cbo_plan_selection][cbo_cte_fixed_policy][cbo_cte_string_storage]") {
-	const auto length = GENERATE(idx_t(string_t::INLINE_LENGTH), idx_t(string_t::INLINE_LENGTH + 1), idx_t(64),
-	                             idx_t(128), idx_t(257), idx_t(512));
-	CAPTURE(length);
+	const auto size = GENERATE(idx_t(string_t::INLINE_LENGTH), idx_t(string_t::INLINE_LENGTH + 1), idx_t(64),
+	                           idx_t(128), idx_t(257), idx_t(512), idx_t(0));
 	DuckDB db(nullptr);
 	Connection con(db);
-	const auto rows = 15 * STANDARD_VECTOR_SIZE;
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	const auto length = size ? size : buffers.GetBlockSize() + 17;
+	const auto rows = size ? 15 * STANDARD_VECTOR_SIZE : 3;
+	CAPTURE(length);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cte_strings AS SELECT lpad(i::VARCHAR, " +
 	                          to_string(length) + ", 'x') k FROM range(" + to_string(rows) + ") t(i)"));
 	const string sql = "WITH q AS MATERIALIZED (SELECT k FROM cte_strings) SELECT k FROM q";
 	auto fixed = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::MATERIALIZE);
 	auto adaptive = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
-	auto &buffers = BufferManager::GetBufferManager(*con.context);
 	auto &cte = fixed.root->Cast<PhysicalCTE>();
 	auto returned = fixed.prepared->Execute();
 	REQUIRE_NO_FAIL(*returned);
@@ -2845,8 +2846,15 @@ TEST_CASE("CBO CTE string storage accounts for descriptors and out-of-line paylo
 	REQUIRE(cte.working_table);
 	REQUIRE(cte.working_table->Count() == rows);
 	const auto bytes = cte.working_table->AllocationSize();
-	REQUIRE(bytes % buffers.GetBlockSize() == 0);
-	const auto reserved = bytes / buffers.GetBlockSize() * buffers.GetBlockAllocSize();
+	idx_t reserved;
+	if (length > buffers.GetBlockSize()) {
+		REQUIRE(bytes == buffers.GetBlockSize() + rows * AlignValue(length));
+		reserved = buffers.GetBlockAllocSize() +
+		           rows * BufferManager::GetAllocSize(AlignValue(length) + Storage::DEFAULT_BLOCK_HEADER_SIZE);
+	} else {
+		REQUIRE(bytes % buffers.GetBlockSize() == 0);
+		reserved = bytes / buffers.GetBlockSize() * buffers.GetBlockAllocSize();
+	}
 	CHECK(fixed.cost.memory_is_estimate);
 	CHECK(fixed.cost.GetRequiredPeakMemory() == reserved);
 	REQUIRE(adaptive.cost.deferred_memory);

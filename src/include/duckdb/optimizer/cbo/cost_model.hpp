@@ -96,10 +96,17 @@ struct CostAggregateStateWork {
 };
 
 struct CostCTEStorageBlock {
+	struct DedicatedHeap {
+		idx_t descriptor_index;
+		idx_t allocation_bytes;
+	};
+
 	idx_t payload_bytes;
 	idx_t allocation_bytes;
 	//! Per-column storage in append order for one flat chunk, including validity masks.
 	vector<idx_t> vector_bytes;
+	//! Oversized strings allocate a separate buffer per row immediately after their descriptor vector.
+	vector<DedicatedHeap> dedicated_heaps = {};
 };
 
 struct CostInput {

@@ -958,6 +958,17 @@ TEST_CASE("CBO flat CTE allocation follows next-fit vector packing across blocks
 			}
 		}
 	}
+	// The trailing four bytes can share a block with the next chunk's first six bytes.
+	cte.cte_materialization_block = CostCTEStorageBlock {10, 32, {6, 5, 4}, {{0, 64}, {1, 96}}};
+	for (idx_t rows : {idx_t(1), idx_t(STANDARD_VECTOR_SIZE), idx_t(2 * STANDARD_VECTOR_SIZE + 1)}) {
+		cte.cte_materialization_rows = rows;
+		const auto chunks = (rows + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE;
+		CHECK(model.GetLowerBound(cte, {}).GetRequiredPeakMemory() == (2 * chunks + 1) * 32 + rows * 160);
+	}
+	for (idx_t invalid : {idx_t(0), idx_t(3)}) {
+		cte.cte_materialization_block->dedicated_heaps.back().descriptor_index = invalid;
+		REQUIRE_THROWS_WITH(model.GetLowerBound(cte, {}), Catch::Contains("Invalid CBO CTE dedicated heap"));
+	}
 	cte.cte_materialization_block = CostCTEStorageBlock {10, 32, {6, 5}};
 	cte.cte_materialization_rows = (idx_t(1) << 32) * STANDARD_VECTOR_SIZE;
 	CHECK(model.GetLowerBound(cte, {}).GetRequiredPeakMemory() == double(idx_t(1) << 38));
