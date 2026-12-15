@@ -3265,8 +3265,9 @@ struct NativePhysicalCandidateProvider::State {
 						producer_types.push_back(type);
 					}
 					if (!producer_types.empty()) {
-						result.cost.cte_materialization_block_bytes =
-						    BufferManager::GetBufferManager(context).GetBlockAllocSize();
+						auto &buffers = BufferManager::GetBufferManager(context);
+						result.cost.cte_materialization_block =
+						    CostCTEStorageBlock {buffers.GetBlockSize(), buffers.GetBlockAllocSize()};
 					}
 					cte_parameters =
 					    NativeCTEParameters::Freeze(context, std::move(producer_types), op.materialize,

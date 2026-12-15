@@ -20,6 +20,15 @@ double MultiplyCost(double left, double right) {
 	return MinValue(std::numeric_limits<double>::max(), left * right);
 }
 
+double CTEMaterializationBytes(double rows, double width, const optional<CostCTEStorageBlock> &block) {
+	const auto bytes = MultiplyCost(rows, width);
+	if (!block || !rows) {
+		return bytes;
+	}
+	const auto blocks = MaxValue(1.0, std::ceil(bytes / double(block->payload_bytes)));
+	return MultiplyCost(blocks, double(block->allocation_bytes));
+}
+
 double AggregateMergeWork(const CostAggregateStateWork &work) {
 	return AddCost(AddCost(work.merge_key_work, work.combine_states), work.import_states);
 }
@@ -148,6 +157,13 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		if ((input.operation != CostOperation::SAMPLE && input.operation != CostOperation::SAMPLE_SCAN) ||
 		    *input.sample_memory_bytes < input.fixed_memory_bytes) {
 			throw InvalidInputException("Invalid native SAMPLE memory cost");
+		}
+	}
+	if (input.cte_materialization_block) {
+		const auto &block = *input.cte_materialization_block;
+		if (input.operation != CostOperation::CTE || !block.payload_bytes ||
+		    block.payload_bytes > block.allocation_bytes) {
+			throw InvalidInputException("Invalid CBO CTE materialization block layout");
 		}
 	}
 	if (input.top_key_memory_bytes) {
@@ -633,16 +649,15 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		if (!children.empty()) {
 			child_startup = AddCost(child_startup, children[0].total - children[0].startup);
 		}
-		const auto block = double(input.cte_materialization_block_bytes);
-		const auto estimated_bytes = input.inputs[0].local_rows > 0 ? MaxValue(write_bytes, block) : 0;
+		const auto &block = input.cte_materialization_block;
+		const auto estimated_bytes =
+		    CTEMaterializationBytes(input.inputs[0].local_rows, input.inputs[0].width_bytes, block);
 		if (adaptive_cte) {
 			conditional_memory = AddCost(conditional_memory, estimated_bytes);
 			memory_rows_unknown = input.inputs[0].has_unknown_rows;
 		} else if (input.cte_materialization_rows.IsValid()) {
 			const auto rows = input.cte_materialization_rows.GetIndex();
-			if (rows > 0) {
-				memory = AddCost(memory, MaxValue(MultiplyCost(double(rows), input.inputs[0].width_bytes), block));
-			}
+			memory = AddCost(memory, CTEMaterializationBytes(double(rows), input.inputs[0].width_bytes, block));
 		} else {
 			memory_rows_unknown = true;
 			if (!lower_bound) {
