@@ -1682,6 +1682,100 @@ TEST_CASE("CBO rule binding keys resume their input reads", "[cbo][cbo_explorati
 	con.Rollback();
 }
 
+TEST_CASE("CBO filter dependency keys resume two inputs across budget stops",
+          "[cbo][cbo_filter_locality][cbo_filter_dependency_resume]") {
+	const bool deep = GENERATE(false, true);
+	const bool change_input = GENERATE(false, true);
+	const auto slice = GENERATE(idx_t(1), idx_t(12));
+	CAPTURE(deep, change_input, slice);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	const idx_t width = 65;
+	auto make_input = [&](idx_t table, int32_t value) {
+		if (deep) {
+			auto plan = RuleConstant(table, value);
+			for (idx_t i = 1; i < width; i++) {
+				auto parent = RuleConstant(table + i, value);
+				parent->children[0] = std::move(plan);
+				parent->ResolveOperatorTypes();
+				plan = std::move(parent);
+			}
+			return memo.InsertLogicalPlan(std::move(plan));
+		}
+		auto group = memo.InsertLogicalPlan(RuleConstant(table, value));
+		for (idx_t i = 1; i < width; i++) {
+			memo.MergeGroups(group, memo.InsertLogicalPlan(RuleConstant(table + i, value)));
+		}
+		REQUIRE(memo.GetLogicalGroupExpressions(group).size() == width);
+		return group;
+	};
+	const auto first = make_input(1, 7);
+	const auto second = make_input(100, 9);
+	REQUIRE(first != second);
+	SearchBudget budget(*con.context, 16000);
+	NativeFilterProperties properties(optimizer, memo, budget);
+	vector<idx_t> first_key {321};
+	vector<idx_t> second_key {321};
+	auto read_slice = [&](GroupId group, vector<idx_t> &key) {
+		SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		const auto before = budget.GetConsumedWork();
+		const bool complete = properties.AppendDependencyKey(group, key);
+		CHECK(budget.GetConsumedWork() - before <= slice);
+		if (!complete) {
+			REQUIRE(scope.IsSearchStopped());
+			REQUIRE(key == vector<idx_t> {321});
+		}
+		return complete;
+	};
+	bool first_complete = false, second_complete = false;
+	GroupId new_child;
+	for (idx_t attempt = 0; attempt < 512 && (!first_complete || !second_complete); attempt++) {
+		if (!first_complete) {
+			first_complete = read_slice(first, first_key);
+		}
+		if (!second_complete) {
+			second_complete = read_slice(second, second_key);
+		}
+		if (change_input && attempt == 1) {
+			REQUIRE_FALSE(first_complete);
+			new_child = memo.InsertLogicalPlan(RuleConstant(210, 8));
+			auto member = RuleConstant(211, 7);
+			member->children[0] = memo.CopyRepresentativePlan(new_child);
+			member->ResolveOperatorTypes();
+			memo.MergeGroups(first, memo.InsertLogicalPlan(std::move(member)));
+		}
+		if (change_input && (!first_complete || !second_complete)) {
+			memo.InsertLogicalPlan(RuleConstant(1000 + attempt, 99));
+		}
+	}
+	REQUIRE(first_complete);
+	REQUIRE(second_complete);
+	REQUIRE(first_key.size() == 3);
+	REQUIRE(second_key.size() == 3);
+	CHECK(first_key[1] == first.index);
+	CHECK(second_key[1] == second.index);
+	if (change_input) {
+		REQUIRE(new_child.IsValid());
+		const auto before = budget.GetConsumedWork();
+		vector<idx_t> child_key;
+		REQUIRE(properties.AppendDependencyKey(new_child, child_key));
+		CHECK(budget.GetConsumedWork() - before == 1);
+	}
+	vector<idx_t> cached {321};
+	REQUIRE(properties.AppendDependencyKey(first, cached));
+	CHECK(cached == first_key);
+	memo.MergeGroups(first, memo.InsertLogicalPlan(RuleConstant(200, 7)));
+	vector<idx_t> changed {321};
+	REQUIRE(properties.AppendDependencyKey(first, changed));
+	CHECK(changed != first_key);
+	cached = {321};
+	REQUIRE(properties.AppendDependencyKey(second, cached));
+	CHECK(cached == second_key);
+}
+
 TEST_CASE("CBO binding cursor preserves output when its budget is exhausted", "[cbo][cbo_binding_cursor]") {
 	DuckDB db(nullptr);
 	Connection con(db);
