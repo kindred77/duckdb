@@ -450,5 +450,22 @@
     "core_cpp_enabled": false,
     "manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\entropy_large_merged_20261215a\\manifest.json",
     "manifest_sha256": "b74f367c4369a5cd374b2303b5a6557ae2d3817e0bb40007248c81b62ae54ba0"
+  },
+  "values_integration": {
+    "head": "e1028cdcd4d4eb04c7d459839c16f26a03de489b",
+    "remote": "30a89ff7493",
+    "build_steps": 35,
+    "build_seconds": 158.1884395,
+    "gate": "entropy_large_values_merge_green_01",
+    "passed": 13,
+    "seconds": 15,
+    "skipped": 0,
+    "frozen_unchanged": true,
+    "values_cli_cases": 9,
+    "cli_original_checker_failure_preserved": true,
+    "cli_reviewed_result": "F:/db_test_data/storage_tuning_20261213/runs/entropy_large_multivalues_cli_01/reviewed_result.json",
+    "core_cpp_enabled": false,
+    "manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\entropy_large_values_merged_20261215a\\manifest.json",
+    "manifest_sha256": "5996bfbb5b45bbbb935d0a0892d8ff253eb407b8305950372f30429b69219522"
   }
 }
