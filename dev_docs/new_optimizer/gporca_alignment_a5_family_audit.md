@@ -76,6 +76,35 @@ Linux RelWithDebInfo 下复现了关系输入准入失败、物理估计覆盖�
 相邻检查通过、0 跳过。固定输入统计验证 Memo 原估计 24 行与所选输入产生的 0 或 10 行独立，
 结构上界分别为 0 或 14 行。实际多批次执行验证 4102 行及各输入行的重复次数。
 
+## 主键查找与固定扫描入口
+
+`1868b560b85` 合入原生查找候选，`ad294c31190` 再接入默认规划入口。
+对照 [存储专项的主键查找验证](../storage_tuning/PK默认规划接线.md) 和以下两条调用链。
+
+- `ClientContext` 的普通路径进入 `PhysicalPlanGenerator::Plan`。仅当叶子 GET 有绑定、
+  过滤和两个来源回调时，`SelectLookupScans` 才比较普通扫描与查找工作量。
+  两个成本均可行且查找总成本严格更小时才绑定查找。普通路径没有增加分阶段扫描选择。
+- CBO 路径进入 `CostBasedOptimizer::Optimize`。原生候选提供器保留普通扫描，
+  在单机上按来源能力增加分阶段扫描和查找。查找方案通过 `TableScanPlan` 交付，
+  `CopySelectedProgram` 拒绝缺失的冻结方案。构造器预检后调用已选方案的 Bind，
+  再直接调用 `CreatePlan(LogicalGet &)`，不经过上述普通 Plan 入口。多主机未开放查找。
+
+### 公共头与入口集成验证
+
+Linux RelWithDebInfo，目标为 shell、duckdb、test_loadable_extension 和 duckdb_tests_loadable_extension。
+`1868b560b85` 的三个核心公共头在 Ninja 依赖库中涉及 426 个对象。当前目标实际重编 392 个，
+与构建前清单逐项一致，核对 C++17、优化参数及对象时间戳。另 34 个对象不在目标命令中，
+包括 RocksDB 及其测试 24 个、扩展示例 8 个、JSON 和工具各 1 个。构建保留
+physical_candidate.cpp 的匿名命名空间捕获及 shell.cpp 的函数属性告警。
+`ad294c31190` 增量重编执行层并重新链接，两次构建后均无待构建步骤。
+
+两个版本各通过同一组 21 项，零跳过。范围为 CSE 候选、分析、身份、排序规则、客户端，
+固定 CTE 策略、投影省略和过滤搜索进度。各自重新编译规划探针，
+[48 条基线](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/nested_occurrences.tsv)
+均逐字节匹配。两批用例重复，不能累计。这里验证了通用入口集成，未运行 RocksDB。
+扩展回调的实际命中、重绑与事务覆盖见存储专项，仍需在 CBO 验证普通、分阶段和查找三者
+同时可用时的候选覆盖、剪枝开关一致性和固定图重放，不能用非查找负载代替。
+
 ## 已核对的具体缺口
 
 | 范围 | 当前源码事实 | 必须完成的后续工作 |
