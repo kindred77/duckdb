@@ -80,6 +80,7 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	LogicalOperatorType expected;
 	switch (implementation) {
 	case NativePhysicalImplementation::TABLE_SCAN:
+	case NativePhysicalImplementation::LOOKUP_TABLE_SCAN:
 	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
 		expected = LogicalOperatorType::LOGICAL_GET;
 		arity = 0;
@@ -456,6 +457,7 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		    .Validate(context, logical.Cast<LogicalTopKeyFilter>());
 		preflight.has_top_key = true;
 		break;
+	case NativePhysicalImplementation::LOOKUP_TABLE_SCAN:
 	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
 	case NativePhysicalImplementation::STAGED_FILTER: {
 		const auto &program = SelectedProgram<TableScanPlan>(node, "Missing frozen staged source program");
@@ -735,6 +737,7 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		return EmitStagedFilter(generator, local, source.local_operator->Cast<LogicalGet>(),
 		                        *std::get<shared_ptr<const TableScanPlan>>(node.program));
 	}
+	case NativePhysicalImplementation::LOOKUP_TABLE_SCAN:
 	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
 	case NativePhysicalImplementation::TABLE_SCAN:
 		return generator.CreatePlan(local.Cast<LogicalGet>());

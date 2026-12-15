@@ -526,6 +526,8 @@ public:
 	table_function_get_scan_work_t get_scan_work = nullptr;
 	//! Optional early-selection/late-read candidate; shares get_scan_work state when both callbacks are present.
 	table_function_get_staged_scan_t get_staged_scan = nullptr;
+	//! Optional original-index lookup candidate; selection belongs to the planner.
+	table_function_get_staged_scan_t get_lookup_scan = nullptr;
 	table_function_get_staged_filter_t get_staged_filter = nullptr;
 	//! (Optional) returns profiling metrics for this table scan operator
 	table_function_get_metrics_t get_metrics;

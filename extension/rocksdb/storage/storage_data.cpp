@@ -1979,7 +1979,7 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 	}
 	retained.Resize(planning);
 	std::set<uint32_t> seen;
-	if (projection.empty()) {
+	if (projection.empty() && options.lookup_all_values_when_projection_empty) {
 		for (idx_t column = 1; column < table.definition.columns.size(); ++column) {
 			result.projection.push_back(table.definition.columns[column].column_id);
 		}
