@@ -1151,6 +1151,7 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 					previous = found->second;
 				}
 			}
+			std::optional<Reservation> encoded;
 			rocksdb::PinnableSlice committed;
 			std::string_view previous_bytes;
 			bool has_previous = bool(previous);
@@ -1168,8 +1169,8 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 			}
 			EncodedDeltaRecord record;
 			if (has_previous) {
-				Reservation encoded(domain.manager,
-				                    previous || committed.IsPinned() ? 0 : committed.GetSelf()->capacity() + 1);
+				encoded.emplace(domain.manager,
+				                previous || committed.IsPinned() ? 0 : committed.GetSelf()->capacity() + 1);
 				auto old = DecodeDeltaRecord(key, previous_bytes, range, policy.page_max_bytes);
 				roaring::Roaring presence;
 				for (idx_t index = 0; index < old.Count(); ++index) {
@@ -1205,6 +1206,10 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 			} else {
 				record = EncodeDeltaRecord(key, positions, selected, range, domain.manager.GetBufferAllocator(),
 				                           policy.page_max_bytes);
+			}
+			if (has_previous && record.View() == previous_bytes) {
+				// Keep the existing record; statement metadata and write fences still advance below.
+				continue;
 			}
 			transaction.Charge(256);
 			transaction.ChargeData(record.byte_count);
