@@ -277,6 +277,37 @@ TEST_CASE("CBO statistics retain unknown NDV and cache immutable source estimate
 	REQUIRE_THROWS_WITH(provider.GetGroupStatistics(root), Catch::Contains("stale CBO statistics"));
 }
 
+TEST_CASE("CBO selected scans reuse group snapshots only without external populations",
+          "[cbo][cbo_statistics][cbo_representative_scan]") {
+	const bool known = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto calls = make_shared_ptr<idx_t>(0);
+	auto root = memo.InsertLogicalPlan(StatisticsScan(calls, known, LogicalType::INTEGER, 64));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto outer = memo.InsertLogicalPlan(StatisticsConstants(9, false));
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto group = provider.GetGroupStatisticsSnapshot(root);
+	auto before = budget.GetMandatoryWorkCount();
+	auto selected = provider.GetPlanStatisticsSnapshot(expression, root, {});
+	CHECK(selected == group);
+	CHECK(budget.GetMandatoryWorkCount() - before < group->bindings.size());
+	auto frame = provider.GetGroupStatisticsSnapshot(outer);
+	auto scoped = provider.GetPlanStatisticsSnapshot(expression, root, {}, {{frame, 1}});
+	REQUIRE(scoped->dependencies.size() == 1);
+	CHECK(scoped->dependencies[0].group == outer);
+	CHECK(group->dependencies.empty());
+	REQUIRE_THROWS_WITH(provider.GetPlanStatisticsSnapshot(expression, root, {frame}),
+	                    Catch::Contains("every selected child"));
+	CHECK(*calls == (known ? 1 : 0));
+	con.Rollback();
+	REQUIRE_THROWS_WITH(provider.GetPlanStatisticsSnapshot(expression, root, {}),
+	                    Catch::Contains("stale CBO statistics"));
+}
+
 TEST_CASE("CBO compression bindings share query-owned source statistics",
           "[cbo][cbo_statistics][cbo_rule_statistics_service]") {
 	const bool expired = GENERATE(false, true);

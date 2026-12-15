@@ -95,6 +95,7 @@ void CostContext::RefineStatistics(const PlanStatistics &pair, SearchBudget &bud
 	}
 	auto current = *pair.current == *group_statistics ? group_statistics : pair.current;
 	auto baseline = *pair.baseline == *group_statistics ? group_statistics : pair.baseline;
+	statistics_refined = true;
 	statistics = std::move(current);
 	baseline_statistics = std::move(baseline);
 }
@@ -515,16 +516,16 @@ struct SearchEngine::State {
 		auto canonical = memo.ResolveGroup(snapshot->group);
 		const auto &bindings = memo.GetOriginalOutputBindings(snapshot->group);
 		const auto &types = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(canonical)).GetOperator().types;
-		auto mapping = memo.GetGroupSlotMapping(snapshot->group, canonical, [&]() { budget.RecordMandatoryWork(); });
+		auto mapping = memo.GetSlotMapping(snapshot->group, canonical, [&]() { budget.RecordMandatoryWork(); });
 		if (snapshot->bindings != bindings || snapshot->GetColumns().size() != bindings.size() ||
 		    !std::isfinite(snapshot->width_bytes) || snapshot->width_bytes < 0 ||
 		    (snapshot->rows.IsValid() && snapshot->rows.GetIndex() != snapshot->estimated_rows)) {
 			throw InvalidInputException("CBO statistics snapshot has an invalid output layout or estimate");
 		}
-		for (idx_t i = 0; i < mapping.size(); i++) {
+		for (idx_t i = 0; i < mapping.GetColumnCount(); i++) {
 			budget.RecordMandatoryWork();
 			auto &column = snapshot->GetColumns()[i];
-			if (!column.type.EqualsIncludingCollation(types[mapping[i]]) ||
+			if (!column.type.EqualsIncludingCollation(types[mapping.GetTarget(i)]) ||
 			    (column.statistics && !column.statistics->GetType().EqualsIncludingCollation(column.type))) {
 				throw InvalidInputException("CBO statistics snapshot changes its native column type");
 			}
@@ -657,15 +658,27 @@ struct SearchEngine::State {
 		}
 		required.Validate(environment.topology);
 		auto canonical = memo.ResolveGroup(group);
-		auto mapping = memo.GetGroupSlotMapping(group, canonical, [&]() { budget.RecordMandatoryWork(); });
+		auto mapping = memo.GetSlotMapping(group, canonical, [&]() { budget.RecordMandatoryWork(); });
 		auto remap = [&](idx_t slot) {
-			if (slot >= mapping.size()) {
+			if (slot >= mapping.GetColumnCount()) {
 				throw InvalidInputException("CBO request refers to an invalid output slot");
 			}
-			return mapping[slot];
+			return mapping.GetTarget(slot);
 		};
+		// Required columns form a set. Keep the order of sort, distribution and partition keys intact.
+		bool ordered = true;
+		idx_t previous = 0;
 		for (auto &column : required.columns) {
+			budget.RecordMandatoryWork();
 			column.slot = remap(column.slot);
+			ordered = ordered && previous <= column.slot;
+			previous = column.slot;
+		}
+		const auto by_slot = [](const PropertyColumn &left, const PropertyColumn &right) {
+			return left.slot < right.slot;
+		};
+		if (!ordered) {
+			std::sort(required.columns.begin(), required.columns.end(), by_slot);
 		}
 		for (auto &order : required.order.keys) {
 			order.slot = remap(order.slot);
@@ -685,8 +698,7 @@ struct SearchEngine::State {
 			}
 		}
 		auto &columns = inputs.relational.statistics_columns;
-		std::sort(columns.begin(), columns.end(),
-		          [](const PropertyColumn &left, const PropertyColumn &right) { return left.slot < right.slot; });
+		std::sort(columns.begin(), columns.end(), by_slot);
 		columns.erase(std::unique(columns.begin(), columns.end()), columns.end());
 		ValidateStatisticsInputs(canonical, required, inputs, stage);
 		return {canonical, std::move(required), *statistics_version, implementation_version, environment,
@@ -884,10 +896,38 @@ struct SearchEngine::State {
 		context.cost_contexts.push_back(record);
 	}
 
+	// A seed belongs to this optimization context. Only its unmodified logical derivation can be reused.
+	void ReuseSeedStatistics(const CostContext &seed, CostContext &plan) {
+		if (!plan.derive_plan_statistics || plan.enforcer || seed.enforcer || seed.statistics_refined ||
+		    !seed.derive_plan_statistics || seed.expression != plan.expression ||
+		    seed.children.size() != plan.children.size()) {
+			return;
+		}
+		D_ASSERT(seed.context == plan.context);
+		for (idx_t i = 0; i < plan.children.size(); i++) {
+			budget.RecordMandatoryWork();
+			auto &prior = *seed.children[i];
+			auto &input = *plan.children[i];
+			if (input.statistics != prior.statistics || input.baseline_statistics != prior.baseline_statistics ||
+			    input.key.group != prior.key.group || input.OwnsStatistics() != prior.OwnsStatistics()) {
+				return;
+			}
+		}
+		if (seed.group_statistics != statistics.GetGroupStatisticsSnapshot(plan.key.group)) {
+			return;
+		}
+		plan.group_statistics = seed.group_statistics;
+		plan.statistics = seed.statistics;
+		plan.baseline_statistics = seed.baseline_statistics;
+	}
+
 	shared_ptr<CostContext> PrepareCost(OptimizationContext &context, OptimizationContextId id,
 	                                    const SearchCandidate &candidate,
 	                                    const vector<shared_ptr<const CostContext>> &children, bool initial = false) {
 		auto plan = BeginCosting(context, id, candidate, children);
+		if (!initial && context.seed_plan) {
+			ReuseSeedStatistics(*context.seed_plan, *plan);
+		}
 		plan->DeriveStatistics(memo, statistics, budget);
 		FinalizedCandidate finalized;
 		if (candidate.finalize) {

@@ -2,6 +2,7 @@
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
 #include "duckdb/common/exception.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace duckdb {
@@ -20,10 +21,64 @@ double MultiplyCost(double left, double right) {
 	return MinValue(std::numeric_limits<double>::max(), left * right);
 }
 
+double CTEFlatBlocks(double rows, const CostCTEStorageBlock &block) {
+	const auto &sizes = block.vector_bytes;
+	const auto chunks = std::ceil(rows / double(STANDARD_VECTOR_SIZE));
+	if (std::all_of(sizes.begin(), sizes.end(), [&](idx_t size) { return size == sizes.front(); })) {
+		return std::ceil(MultiplyCost(chunks, double(sizes.size())) / double(block.payload_bytes / sizes.front()));
+	}
+
+	// ColumnDataAllocator appends whole vectors and only uses the last block's remaining capacity.
+	// A repeated first column starts the same sequence of blocks, regardless of the producer row count.
+	idx_t chunks_per_block = 0;
+	idx_t chunk_bytes = 0;
+	for (auto bytes : sizes) {
+		if (bytes > block.payload_bytes - chunk_bytes) {
+			chunk_bytes = 0;
+			break;
+		}
+		chunk_bytes += bytes;
+	}
+	if (chunk_bytes) {
+		chunks_per_block = block.payload_bytes / chunk_bytes;
+	}
+	vector<idx_t> first_block(sizes.size(), DConstants::INVALID_INDEX);
+	vector<idx_t> completed {0};
+	idx_t column = 0;
+	while (double(completed.back()) < chunks) {
+		auto &start = first_block[column];
+		if (start != DConstants::INVALID_INDEX) {
+			const auto period = completed.back() - completed[start];
+			const auto blocks = completed.size() - 1 - start;
+			const auto remaining = chunks - double(completed[start]);
+			const auto cycles = std::ceil(remaining / double(period)) - 1;
+			const auto tail = std::fmod(remaining, double(period));
+			const auto target = completed[start] + (tail == 0 ? period : idx_t(tail));
+			const auto last = std::lower_bound(completed.begin() + start, completed.end(), target);
+			return AddCost(MultiplyCost(cycles, double(blocks)), double(last - completed.begin()));
+		}
+		start = completed.size() - 1;
+		auto available = block.payload_bytes - chunks_per_block * chunk_bytes;
+		auto count = completed.back() + chunks_per_block;
+		while (available >= sizes[column]) {
+			available -= sizes[column];
+			if (++column == sizes.size()) {
+				column = 0;
+				count++;
+			}
+		}
+		completed.push_back(count);
+	}
+	return double(completed.size() - 1);
+}
+
 double CTEMaterializationBytes(double rows, double width, const optional<CostCTEStorageBlock> &block) {
 	const auto bytes = MultiplyCost(rows, width);
 	if (!block || !rows) {
 		return bytes;
+	}
+	if (!block->vector_bytes.empty()) {
+		return MultiplyCost(CTEFlatBlocks(rows, *block), double(block->allocation_bytes));
 	}
 	const auto blocks = MaxValue(1.0, std::ceil(bytes / double(block->payload_bytes)));
 	return MultiplyCost(blocks, double(block->allocation_bytes));
@@ -166,6 +221,11 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		if (input.operation != CostOperation::CTE || !block.payload_bytes ||
 		    block.payload_bytes > block.allocation_bytes) {
 			throw InvalidInputException("Invalid CBO CTE materialization block layout");
+		}
+		for (auto bytes : block.vector_bytes) {
+			if (!bytes || bytes > block.payload_bytes) {
+				throw InvalidInputException("Invalid CBO CTE vector allocation");
+			}
 		}
 	}
 	if (input.top_key_memory_bytes) {

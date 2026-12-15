@@ -110,6 +110,7 @@ struct PlanStatistics {
 struct CostContext {
 	CostContextState state = CostContextState::UNCOSTED;
 	bool pruned = false;
+	bool statistics_refined = false;
 	bool derive_plan_statistics = false;
 	idx_t optimization_request = 0;
 	CostInput input;
@@ -135,6 +136,7 @@ struct CostContext {
 	}
 
 private:
+	friend class SearchEngine;
 	shared_ptr<const NativeStatisticsSnapshot> group_statistics;
 };
 

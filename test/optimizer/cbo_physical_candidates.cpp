@@ -294,6 +294,20 @@ GroupId BindCandidateQuery(Connection &con, Memo &memo, const string &sql) {
 	return memo.InsertLogicalPlan(std::move(planner.plan));
 }
 
+void ReverseCandidateProjection(Memo &memo, GroupId input) {
+	auto expression = memo.GetRepresentativeExpressionId(input);
+	const auto &snapshot = memo.GetOperatorSnapshot(expression);
+	REQUIRE(snapshot.GetOperator().type == LogicalOperatorType::LOGICAL_PROJECTION);
+	auto reversed = snapshot.CopyOperatorWithoutChildren();
+	std::swap(reversed->expressions[0], reversed->expressions[1]);
+	reversed->children.push_back(
+	    make_uniq<LogicalEmptyResult>(snapshot.GetChildOutputTypes()[0], snapshot.GetChildOutputBindings()[0]));
+	reversed->ResolveOperatorTypes();
+	auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(reversed));
+	auto alias = memo.InsertGroupExpression(std::move(captured.snapshot), memo.GetChildGroups(expression)).group;
+	memo.MergeGroups(alias, input, {1, 0});
+}
+
 GroupId FindCandidateJoin(const Memo &memo) {
 	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
 		if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
@@ -670,16 +684,22 @@ TEST_CASE("CBO bag sorting proxy uses native SORT layout work units", "[cbo][cbo
 }
 
 TEST_CASE("CBO omitted native projections have no execution cost", "[cbo][cbo_projection_omission]") {
-	const auto shape = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3), idx_t(4));
+	const auto shape = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3), idx_t(4), idx_t(5));
 	const auto aliased = GENERATE(false, true);
 	const auto limited = GENERATE(false, true);
 	const auto quota = GENERATE(idx_t(0), idx_t(100000));
 	CAPTURE(shape, aliased, limited, quota);
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cp_omission(a INTEGER,b INTEGER); "
-	                          "INSERT INTO cp_omission VALUES (1,10),(2,20),(NULL,30)"));
-	const vector<string> outputs {"a,b", "b,a", "a,a", "42,b", "a+1,b"};
+	const bool string_projection = shape == 5;
+	if (string_projection) {
+		REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cp_omission(a INTEGER,b VARCHAR); "
+		                          "INSERT INTO cp_omission VALUES (1,'FOO'),(2,'BAR'),(NULL,'BAZ')"));
+	} else {
+		REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cp_omission(a INTEGER,b INTEGER); "
+		                          "INSERT INTO cp_omission VALUES (1,10),(2,20),(NULL,30)"));
+	}
+	const vector<string> outputs {"a,b", "b,a", "a,a", "42,b", "a+1,b", "a,lower(b)"};
 	const string sql =
 	    "SELECT " + outputs[shape] + " FROM (SELECT a,b FROM cp_omission" + (limited ? " LIMIT 3" : "") + ") q";
 	auto expected = con.Query(sql);
@@ -703,18 +723,7 @@ TEST_CASE("CBO omitted native projections have no execution cost", "[cbo][cbo_pr
 				REQUIRE(memo.GetOperatorSnapshot(limit).GetOperator().type == LogicalOperatorType::LOGICAL_LIMIT);
 				input = memo.GetChildGroups(limit)[0];
 			}
-			auto expression = memo.GetRepresentativeExpressionId(input);
-			const auto &snapshot = memo.GetOperatorSnapshot(expression);
-			REQUIRE(snapshot.GetOperator().type == LogicalOperatorType::LOGICAL_PROJECTION);
-			auto reversed = snapshot.CopyOperatorWithoutChildren();
-			std::swap(reversed->expressions[0], reversed->expressions[1]);
-			reversed->children.push_back(
-			    make_uniq<LogicalEmptyResult>(snapshot.GetChildOutputTypes()[0], snapshot.GetChildOutputBindings()[0]));
-			reversed->ResolveOperatorTypes();
-			auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(reversed));
-			auto alias =
-			    memo.InsertGroupExpression(std::move(captured.snapshot), memo.GetChildGroups(expression)).group;
-			memo.MergeGroups(alias, input, {1, 0});
+			ReverseCandidateProjection(memo, input);
 		}
 		SearchBudget budget(*con.context, quota);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
@@ -725,6 +734,10 @@ TEST_CASE("CBO omitted native projections have no execution cost", "[cbo][cbo_pr
 		auto chosen = aliased ? engine.CreateIncumbent(root, required) : engine.Optimize(root, required).best;
 		REQUIRE(chosen);
 		REQUIRE(chosen->children.size() == 1);
+		if (string_projection) {
+			REQUIRE(chosen->input.projection_memory_bytes);
+			CHECK(*chosen->input.projection_memory_bytes == double(sizeof(string_t) * STANDARD_VECTOR_SIZE));
+		}
 		auto artifact =
 		    NativePlanSelection::ExtractPhysicalTree(memo, root, *chosen, provider, budget, *planner.binder);
 		auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
@@ -1339,11 +1352,15 @@ TEST_CASE("CBO native canonical output columns survive typed slot permutations",
 }
 
 TEST_CASE("CBO native ordered child requests map projection output slots", "[cbo][cbo_physical_candidates]") {
+	const auto aliased = GENERATE(false, true);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
 	Memo memo;
 	auto root = BindCandidateQuery(con, memo, "SELECT b,a FROM (SELECT 7 a,11 b) t");
+	if (aliased) {
+		ReverseCandidateProjection(memo, memo.GetChildGroups(memo.GetRepresentativeExpressionId(root))[0]);
+	}
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
@@ -1351,6 +1368,7 @@ TEST_CASE("CBO native ordered child requests map projection output slots", "[cbo
 	required.columns = provider.GetOutputColumns(root, budget);
 	required.order.keys = {{0, OrderType::DESCENDING, OrderByNullType::NULLS_FIRST, ""}};
 	required.order.scope = PropertyScope::GLOBAL;
+	required.single_value_partitions = {0};
 	auto batch = CollectCandidatesForTest(provider, memo, root, required, {}, budget);
 	bool tested = false;
 	for (auto &candidate : batch.candidates) {
@@ -1361,8 +1379,13 @@ TEST_CASE("CBO native ordered child requests map projection output slots", "[cbo
 		                                             vector<shared_ptr<const CostContext>>(candidate.children.size()));
 		REQUIRE(child_request.required.order.keys.size() == 1);
 		REQUIRE(child_request.required.order.keys[0].slot == 1);
+		REQUIRE(child_request.required.single_value_partitions == vector<idx_t> {1});
 		DerivedProperties child;
 		static_cast<PlanProperties &>(child) = child_request.required;
+		if (aliased) {
+			child.order.keys[0].slot = 0;
+			child.single_value_partitions = {0};
+		}
 		child.distribution.type = DistributionType::SINGLE;
 		child.distribution.placements = {0};
 		auto derived = candidate.derive(required, {child});

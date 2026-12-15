@@ -850,7 +850,8 @@ TEST_CASE("CBO budget boundaries preserve valid incumbents without masking infea
 	con.Rollback();
 }
 
-TEST_CASE("CBO context search normalizes aliased output slots before matching order", "[cbo][cbo_search_engine]") {
+TEST_CASE("CBO context search normalizes aliased output slots before matching order",
+          "[cbo][cbo_search_engine][cbo_request_slot_set]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
@@ -889,6 +890,26 @@ TEST_CASE("CBO context search normalizes aliased output slots before matching or
 	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
 	REQUIRE(result.best->implementation == ImplementationId(2));
 	REQUIRE(result.best->key.required.order.keys[0].slot == 1);
+	const auto contexts = engine.GetContextCount();
+	const auto enumerations = provider.enumerations;
+	request.order.keys[0].slot = 1;
+	auto canonical = engine.Optimize(root, request);
+	REQUIRE(canonical.outcome == SearchOutcome::COMPLETED);
+	CHECK(canonical.best == result.best);
+	CHECK(engine.GetContextCount() == contexts);
+	CHECK(provider.enumerations == enumerations);
+
+	std::swap(request.columns[0], request.columns[1]);
+	CHECK(engine.Optimize(root, request).best == result.best);
+	request.order.keys[0].slot = 0;
+	auto different = engine.Optimize(root, request);
+	REQUIRE(different.outcome == SearchOutcome::COMPLETED);
+	CHECK(different.best->implementation == ImplementationId(1));
+	CHECK_FALSE(different.best->context == result.best->context);
+	request.columns.pop_back();
+	auto subset = engine.Optimize(root, request);
+	REQUIRE(subset.outcome == SearchOutcome::COMPLETED);
+	CHECK_FALSE(subset.best->context == different.best->context);
 	con.Rollback();
 }
 
@@ -2057,6 +2078,70 @@ SearchCandidate FrameworkParent(GroupExpressionId expression, idx_t id, vector<G
 	return result;
 }
 } // namespace
+
+TEST_CASE("CBO formal costing reuses only logical seed statistics on identical child inputs",
+          "[cbo][cbo_input_contexts][cbo_seed_pair]") {
+	const bool refine = GENERATE(false, true);
+	const bool pruning = GENERATE(false, true);
+	CAPTURE(refine, pruning);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(FrameworkProjection(1, 42));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(expression)[0];
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	auto leaf = FrameworkLeaf(memo.GetRepresentativeExpressionId(child), 1, 1);
+	auto current = FrameworkStatistics(statistics, child, 10, budget);
+	auto baseline = FrameworkStatistics(statistics, child, 100, budget);
+	leaf.finalize = [=](const CostContext &plan, SearchBudget &, bool) {
+		FinalizedCandidate result;
+		result.implementation = leaf.implementation;
+		result.properties = leaf.derive(plan.key.required, {});
+		result.cost = leaf.cost;
+		result.statistics = PlanStatistics {current, baseline};
+		return optional<FinalizedCandidate>(std::move(result));
+	};
+	auto parent = FrameworkParent(expression, 2, {child});
+	parent.derive_plan_statistics = true;
+	auto physical = FrameworkStatistics(statistics, root, 3, budget);
+	PlanStatistics seed;
+	idx_t visits = 0;
+	parent.finalize = [&, parent](const CostContext &plan, SearchBudget &, bool initial) {
+		FinalizedCandidate result;
+		result.implementation = parent.implementation;
+		result.properties = parent.derive(plan.key.required, {});
+		result.cost = parent.cost;
+		REQUIRE(plan.statistics);
+		REQUIRE(plan.baseline_statistics);
+		CHECK(plan.statistics->estimated_rows == 10);
+		CHECK(plan.baseline_statistics->estimated_rows == 100);
+		if (initial) {
+			seed = {plan.statistics, plan.baseline_statistics};
+			if (refine) {
+				result.statistics = PlanStatistics {physical, physical};
+			}
+		} else {
+			visits++;
+			if (!refine) {
+				CHECK(plan.statistics == seed.current);
+				CHECK(plan.baseline_statistics == seed.baseline);
+			}
+		}
+		return optional<FinalizedCandidate>(std::move(result));
+	};
+	provider.candidates = {leaf, parent};
+	provider.seeds = {1, 2};
+	SearchEngine engine(memo, statistics, budget, provider, pruning);
+	auto result = engine.Optimize(root, FrameworkRequest());
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(seed.current);
+	CHECK(visits > 0);
+	con.Rollback();
+}
 
 TEST_CASE("CBO input snapshots freeze native column metadata", "[cbo][cbo_input_contexts]") {
 	DuckDB db(nullptr);
@@ -3895,21 +3980,86 @@ TEST_CASE("CBO frozen stage rule sets defer native Join exploration while retain
 	con.Rollback();
 }
 
+namespace {
+void CheckStagePlan(Connection &con, PreparedStatement &prepared, PhysicalOperator &fixed,
+                    const std::function<void(QueryResult &)> &check) {
+	auto &config = ClientConfig::GetConfig(*con.context);
+	idx_t collections = 0;
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		CHECK(&data.physical_plan->Root() == &fixed);
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto result = prepared.Execute();
+		REQUIRE_NO_FAIL(*result);
+		CHECK(result->GetTypes() ==
+		      vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER});
+		REQUIRE(result->Collection().Count() == 3);
+		check(*result);
+	}
+	config.get_result_collector = nullptr;
+	CHECK(collections == 2);
+}
+
+set<string> JoinStageTrees(const Memo &memo, GroupId root) {
+	auto projection = memo.GetRepresentativeExpressionId(root);
+	vector<TableIndex> inputs;
+	for (const auto &item : memo.GetOperatorSnapshot(projection).GetOperator().expressions) {
+		inputs.push_back(item->Cast<BoundColumnRefExpression>().Binding().table_index);
+	}
+	REQUIRE(inputs.size() == 3);
+	std::function<set<string>(GroupId, idx_t)> collect = [&](GroupId group, idx_t depth) {
+		REQUIRE(depth <= 2);
+		set<string> shapes;
+		for (auto expression : memo.GetLogicalGroupExpressions(group)) {
+			const auto &snapshot = memo.GetOperatorSnapshot(expression);
+			const auto &children = memo.GetChildGroups(expression);
+			if (children.empty()) {
+				REQUIRE(snapshot.GetOperator().type == LogicalOperatorType::LOGICAL_GET);
+				auto entry = std::find(inputs.begin(), inputs.end(), snapshot.GetOutputBindings().at(0).table_index);
+				REQUIRE(entry != inputs.end());
+				shapes.insert(string(1, "abc"[entry - inputs.begin()]));
+				continue;
+			}
+			REQUIRE(snapshot.GetOperator().type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+			REQUIRE(children.size() == 2);
+			auto left = collect(children[0], depth + 1);
+			auto right = collect(children[1], depth + 1);
+			for (auto &l : left) {
+				for (auto &r : right) {
+					shapes.insert("(" + l + r + ")");
+				}
+			}
+		}
+		return shapes;
+	};
+	return collect(memo.GetChildGroups(projection).at(0), 0);
+}
+} // namespace
+
 TEST_CASE("CBO stage switches preserve published joins after an exploration stop",
           "[cbo][cbo_stage_sequence][cbo_stage_partial_join]") {
 	const bool pruning = GENERATE(false, true);
 	const bool resume_join = GENERATE(false, true);
-	CAPTURE(pruning, resume_join);
+	const bool deadline = GENERATE(false, true);
+	CAPTURE(pruning, resume_join, deadline);
+	const idx_t timeout_ms = 250;
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT i AS k FROM range(3) r(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(k INTEGER, prev INTEGER); "
+	                          "INSERT INTO t VALUES (0,NULL),(1,0),(2,1),(3,2),(4,3)"));
+	const string sql = "SELECT a.k,b.k,c.k FROM t a JOIN t b ON a.k=b.prev JOIN t c ON b.k=c.prev";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	parser.ParseQuery("SELECT a.k,b.k,c.k FROM t a JOIN t b ON a.k=b.k JOIN t c ON b.k=c.k");
+	parser.ParseQuery(sql);
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto uninterrupted = memo.CopyRepresentativePlan(root);
 	Optimizer optimizer(*planner.binder, *con.context);
 	NativeRuleRegistry registry;
 	RegisterNativeJoinRules(registry);
@@ -3924,7 +4074,11 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 			retries++;
 		} else if (context.memo.GetVersion() != initial) {
 			stopped = context.memo.GetVersion();
-			while (context.budget.TryConsumeWork(SearchWork::MATCH)) {
+			if (deadline) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms + 10));
+			} else {
+				while (context.budget.TryConsumeWork(SearchWork::MATCH)) {
+				}
 			}
 		}
 		return false;
@@ -3947,14 +4101,20 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 		next.emplace_back(0);
 	}
 	const idx_t limit = 20000;
-	auto result =
-	    engine.OptimizeStages(root, required, {{SearchStageId(10), nullopt, limit}, {SearchStageId(20), next}});
+	SearchStage first {SearchStageId(10), nullopt, limit};
+	if (deadline) {
+		first.time_limit_ms = timeout_ms;
+	}
+	auto result = engine.OptimizeStages(root, required, {first, {SearchStageId(20), next}});
 	REQUIRE(stopped);
 	CHECK(retries == 0);
 	auto &stages = engine.GetStageResults();
 	REQUIRE(stages.size() == 2);
-	CHECK(stages[0].optional_work == limit);
-	CHECK(stages[0].result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+	const auto expected = deadline ? SearchOutcome::STAGE_TIMEOUT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITH_PLAN;
+	CHECK(stages[0].optional_work > 0);
+	CHECK((stages[0].optional_work == limit) == !deadline);
+	CHECK(stages[0].optional_work + stages[1].optional_work == budget.GetConsumedWork());
+	CHECK(stages[0].result.outcome == expected);
 	auto &seed = stages[0].result.best;
 	REQUIRE(seed);
 	CHECK(seed->IsExecutable());
@@ -3962,7 +4122,7 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 	CHECK(seed->key.statistics.memo == *stopped);
 	CHECK(stages[1].result.outcome == SearchOutcome::COMPLETED);
 	CHECK(stages[1].exploration_rules == vector<bool> {resume_join, false});
-	CHECK(result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+	CHECK(result.outcome == expected);
 	REQUIRE(result.best);
 	CHECK(result.best->IsExecutable());
 	auto &later = stages[1].result.best;
@@ -3991,7 +4151,49 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 		}
 	}
 	CHECK(transformed == resume_join);
-	con.Rollback();
+	if (resume_join) {
+		Memo reference_memo;
+		auto reference_root = reference_memo.InsertLogicalPlan(std::move(uninterrupted));
+		SearchBudget reference_budget(*con.context, 1000000);
+		NativeStatisticsProvider reference_stats(*con.context, reference_memo, reference_budget);
+		NativePhysicalCandidateProvider reference_provider(*con.context, reference_memo, reference_stats);
+		NativeRuleRegistry reference_registry;
+		RegisterNativeJoinRules(reference_registry);
+		NativeRuleSearch reference_rules(optimizer, reference_memo, reference_budget, reference_registry);
+		SearchEngine reference_engine(reference_memo, reference_stats, reference_budget, reference_provider, false,
+		                              100000, &reference_rules);
+		auto reference_result = reference_engine.Optimize(reference_root, required);
+		REQUIRE(reference_result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(reference_result.best);
+		CHECK(result.best->cost.total == reference_result.best->cost.total);
+
+		// Only ab and bc have a predicate. Both child orders are legal at each of the two joins.
+		const set<string> trees {"((ab)c)", "((ba)c)", "(c(ab))", "(c(ba))",
+		                         "((bc)a)", "((cb)a)", "(a(bc))", "(a(cb))"};
+		CHECK(JoinStageTrees(memo, root) == trees);
+		CHECK(JoinStageTrees(reference_memo, reference_root) == trees);
+	}
+	auto selection =
+	    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection));
+	owner.names = planner.names;
+	owner.types = planner.types;
+	owner.properties = planner.properties;
+	auto &fixed = owner.physical_plan->Root();
+	con.Commit();
+	CheckStagePlan(con, *prepared, fixed, [](QueryResult &rows) {
+		set<int32_t> starts;
+		for (idx_t row = 0; row < 3; row++) {
+			const auto first = rows.Collection().GetValue(0, row).GetValue<int32_t>();
+			REQUIRE(first >= 0);
+			REQUIRE(first <= 2);
+			starts.insert(first);
+			CHECK(rows.Collection().GetValue(1, row) == Value::INTEGER(first + 1));
+			CHECK(rows.Collection().GetValue(2, row) == Value::INTEGER(first + 2));
+		}
+		CHECK(starts.size() == 3);
+	});
 }
 
 TEST_CASE("CBO stage rule policies reject invalid IDs and changes to a frozen identity",
@@ -4128,27 +4330,13 @@ TEST_CASE("CBO stage work limits preserve native plans and keep one query budget
 		fixed = owner.physical_plan->Root();
 	}
 	con.Commit();
-	auto &config = ClientConfig::GetConfig(*con.context);
-	idx_t collections = 0;
-	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
-		collections++;
-		CHECK(&data.physical_plan->Root() == fixed.get());
-		return PhysicalResultCollector::GetResultCollector(context, data);
-	};
-	for (idx_t repeat = 0; repeat < 2; repeat++) {
-		auto result = prepared->Execute();
-		REQUIRE_NO_FAIL(*result);
-		CHECK(result->GetTypes() ==
-		      vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER});
-		REQUIRE(result->Collection().Count() == 3);
+	CheckStagePlan(con, *prepared, *fixed, [](QueryResult &rows) {
 		for (idx_t row = 0; row < 3; row++) {
 			for (idx_t col = 0; col < 3; col++) {
-				CHECK(result->Collection().GetValue(col, row) == Value::INTEGER(row < 2 ? 1 : 2));
+				CHECK(rows.Collection().GetValue(col, row) == Value::INTEGER(row < 2 ? 1 : 2));
 			}
 		}
-	}
-	config.get_result_collector = nullptr;
-	CHECK(collections == 2);
+	});
 }
 
 TEST_CASE("CBO a locally stopped stage can search again without resetting the query counter",
