@@ -29,3 +29,9 @@ EncodeColumnPageInto测量一次、检查回调目的缓冲后复用原codec编�
 当前未观察到静态PK固定回退或混合画像中的候选特有扫描慢化，接受实际分配/峰值/清零/复制减少的局部切片；正常混合分布差异保留，不宣称零代价或整体对齐。下一步细分SelectLookupScans中的原get_lookup_scan/get_scan_work等规划供数成本（PhysicalPlanGenerator::Plan在ResolveAndPlan的create_plan计时前调用），沿用原合法候选/成本/版本/预算，不直接跳过它。普通128行Native写入拒绝、P0公平性/更广容量继续开放。
 
 所有短run名称以delta_encode_开头，模块分别control_image/candidate_image；summary.json、mixed_profile_summary.json保留逐进程及正常样本，不改写旧产物。回退为恢复旧拥有式payload编码及复制，无格式迁移。
+
+## 共享集成
+
+独立提交f6fd6b1e7dd；审查并正常合并远端dfcafc27af3/1ebb723a832为acadc43566d。远端仅扩展原CTE字符串堆成本估计：最短内联/最长外置时按端点分布估计外置比例，均值仍验证原scan人口；不改运行时准入。merge_build_01六目标8步52.374秒真实重编/重链；merge_green_01为7项19秒/0skip/冻结，含新编码资源/容量边界、compact owner、CBO源竞争/PK、同值Delta及AVG SQL文件。core C++仍OFF，不冒称远端241项core或Linux验收。
+
+merge_cli_01的生成脚本经PowerShell管道丢失Unicode，中文成问号，预期字节数不匹配，是输入夹具错误；修为SQL chr(20013)，merge_cli_02两个实际CLI用例通过/冻结，覆盖RBO/CBO、12字节内联/258字节外置、带/不带过滤的物化CTE，每个PREPARE执行两次，完整结果字节/字符聚合正确。无新性能计时；集成源/六模块/cache单列integrated_image，原ABBA仍绑定原模块。
