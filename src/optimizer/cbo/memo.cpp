@@ -730,31 +730,60 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 	const auto insertion_target = GetDirectInsertionTarget(target, candidate.RootSnapshot(), output_mapping);
 	const auto &shared = candidate.shared_aggregate;
 	if (shared) {
+		const auto &slots = shared->right_slots;
+		const bool reordered = !slots.empty();
+		const idx_t body_index = reordered ? 3 : 2;
 		if (&shared->memo.get() != this || insertion_target != target || (origin && origin->source != shared->source) ||
 		    !IsCurrentLogicalExpression(shared->source, shared->source_identity) ||
 		    GetExpressionGroup(shared->source) != target || !(GetLogicalPropertiesVersion(target) == shared->version) ||
-		    GetRepresentativeExpressionId(target) != shared->source || candidate.expressions.size() != 4) {
+		    GetRepresentativeExpressionId(target) != shared->source || candidate.expressions.size() != body_index + 2) {
 			throw InvalidInputException("Shared aggregate has a different Memo, source, target or mapping");
 		}
 		auto &branches = GetChildGroups(shared->source);
+		auto &branch_types = GetOperatorSnapshot(shared->source).GetChildOutputTypes();
 		auto &root = candidate.expressions.back();
-		auto &body = candidate.expressions[2];
+		auto &body = candidate.expressions[body_index];
 		auto &cte = root.snapshot->GetOperator().Cast<LogicalMaterializedCTE>();
 		auto &setop = body.snapshot->GetOperator().Cast<LogicalSetOperation>();
 		if (branches.size() != 2 || root.children.size() != 2 || root.children[0].group != branches[0] ||
-		    root.children[1].expression != CandidateExpressionId(2) || body.children.size() != 2 ||
+		    root.children[1].expression != CandidateExpressionId(body_index) || body.children.size() != 2 ||
 		    setop.type != LogicalOperatorType::LOGICAL_UNION || !setop.setop_all ||
-		    cte.materialize != CTEMaterialize::CTE_MATERIALIZE_ALWAYS || cte.column_count != setop.column_count) {
+		    cte.materialize != CTEMaterialize::CTE_MATERIALIZE_ALWAYS || cte.column_count != setop.column_count ||
+		    (reordered && slots.size() != cte.column_count)) {
 			throw InvalidInputException("Shared aggregate has an incompatible producer or consumer plan");
 		}
 		for (idx_t i = 0; i < branches.size(); i++) {
 			auto &ref = candidate.expressions[i].snapshot->GetOperator().Cast<LogicalCTERef>();
-			if (body.children[i].expression != CandidateExpressionId(i) || ref.cte_index != cte.table_index ||
-			    ref.is_recurring || ref.correlated_columns ||
-			    ref.types != GetOperatorSnapshot(shared->source).GetChildOutputTypes()[i] ||
+			const idx_t consumer = i == 1 && reordered ? 2 : i;
+			if (body.children[i].expression != CandidateExpressionId(consumer) || ref.cte_index != cte.table_index ||
+			    ref.is_recurring || ref.correlated_columns || ref.types != branch_types[i] ||
 			    (i && ref.table_index ==
 			              candidate.expressions[0].snapshot->GetOperator().Cast<LogicalCTERef>().table_index)) {
 				throw InvalidInputException("Shared aggregate has an invalid consumer mapping");
+			}
+		}
+		if (reordered) {
+			auto &projection = candidate.expressions[2];
+			auto &op = projection.snapshot->GetOperator().Cast<LogicalProjection>();
+			auto &ref = candidate.expressions[1].snapshot->GetOperator().Cast<LogicalCTERef>();
+			if (projection.children.size() != 1 || projection.children[0].expression != CandidateExpressionId(1) ||
+			    op.expressions.size() != slots.size()) {
+				throw InvalidInputException("Shared aggregate has an invalid consumer projection");
+			}
+			vector<bool> used(slots.size(), false);
+			for (idx_t i = 0; i < slots.size(); i++) {
+				if (check_interrupt) {
+					check_interrupt();
+				}
+				auto slot = slots[i];
+				auto &column = op.expressions[i]->Cast<BoundColumnRefExpression>();
+				if (slot >= slots.size() || used[slot] || column.Depth() ||
+				    column.Binding() != ColumnBinding(ref.table_index, ProjectionIndex(slot)) ||
+				    !column.GetReturnType().EqualsIncludingCollation(ref.chunk_types.at(slot)) ||
+				    !column.GetReturnType().EqualsIncludingCollation(branch_types[1].at(i))) {
+					throw InvalidInputException("Shared aggregate has an invalid consumer slot");
+				}
+				used[slot] = true;
 			}
 		}
 	}

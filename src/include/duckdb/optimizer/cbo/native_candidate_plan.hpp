@@ -84,6 +84,7 @@ private:
 		GroupExpressionId source;
 		idx_t source_identity;
 		GroupPropertyVersion version;
+		vector<idx_t> right_slots;
 	};
 	struct TopKeyCertificate {
 		reference<const Memo> memo;

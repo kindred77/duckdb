@@ -821,7 +821,7 @@ shared_ptr<ClientAdmissionInfo> ObserveClientAdmission(Connection &con, LogicalO
 TEST_CASE("CBO client preserves independent and shared aggregate consumers",
           "[cbo][cbo_client][cbo_shared_aggregate_client]") {
 	const auto quota = GENERATE(0, 300000);
-	const auto mode = GENERATE(0, 1, 2, 3);
+	const auto mode = GENERATE(0, 1, 2, 3, 4);
 	CAPTURE(quota, mode);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -829,10 +829,14 @@ TEST_CASE("CBO client preserves independent and shared aggregate consumers",
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET debug_cbo_budget=" + to_string(quota)));
 	const string branch = "SELECT k, count(*) AS n FROM share_input GROUP BY k";
 	string sql = branch + " UNION ALL ";
-	const bool shared = mode == 1 || mode == 3;
-	if (shared) {
+	const bool explicit_cte = mode == 1 || mode == 3;
+	const bool reordered = mode == 3 || mode == 4;
+	const bool shared = explicit_cte || (mode == 4 && quota);
+	if (explicit_cte) {
 		sql = "WITH q AS MATERIALIZED (" + branch + ") SELECT k,n FROM q UNION ALL ";
 		sql += mode == 1 ? "SELECT k,n FROM q" : "SELECT n,k FROM q";
+	} else if (mode == 4) {
+		sql += "SELECT count(*), k FROM share_input GROUP BY k";
 	} else if (mode == 0) {
 		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='common_subplan'"));
 		sql += branch;
@@ -863,7 +867,7 @@ TEST_CASE("CBO client preserves independent and shared aggregate consumers",
 	}
 	for (int64_t key = 0; key < 4; key++) {
 		expected.emplace_back(key, 25);
-		expected.emplace_back(mode == 3 ? 25 : key, mode == 3 ? key : mode == 2 ? 10 : 25);
+		expected.emplace_back(reordered ? 25 : key, reordered ? key : mode == 2 ? 10 : 25);
 	}
 	std::sort(actual.begin(), actual.end());
 	std::sort(expected.begin(), expected.end());

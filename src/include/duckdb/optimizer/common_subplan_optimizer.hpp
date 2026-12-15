@@ -12,6 +12,7 @@
 
 namespace duckdb {
 
+class Binder;
 class Optimizer;
 class LogicalOperator;
 
@@ -23,8 +24,11 @@ public:
 public:
 	unique_ptr<LogicalOperator> Optimize(unique_ptr<LogicalOperator> op);
 
-	//! Compare both children of a resolved plan copy before costing. A match alone does not authorize sharing.
-	static bool MatchSiblingOutputs(ClientContext &context, unique_ptr<LogicalOperator> &root);
+	//! Map right outputs to left slots on a resolved plan copy. Empty means no type-preserving bijection.
+	static vector<idx_t> MatchSiblingOutputs(ClientContext &context, unique_ptr<LogicalOperator> &root);
+	//! Restore a consumer's output order directly above its CTE reference.
+	static unique_ptr<LogicalOperator> ProjectCTERef(Binder &binder, unique_ptr<LogicalOperator> ref,
+	                                                 const vector<idx_t> &slots);
 
 private:
 	//! The optimizer
