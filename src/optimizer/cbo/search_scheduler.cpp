@@ -236,8 +236,18 @@ void SearchScheduler::ReleasePendingJob(SearchTaskId id) {
 }
 
 SearchScheduler::DependencyCheck SearchScheduler::CheckDependencyCycle(SearchTaskId from, SearchTaskId target) {
+	const bool active_target = !GetTask(target).complete;
+	const auto &source = GetTask(from);
+	if (from == target || source.dependencies.empty() || (active_target && !source.pending)) {
+		if (!budget.TryConsumeWork(SearchWork::DEPENDENCY)) {
+			return DependencyCheck::BUDGET_EXHAUSTED;
+		}
+		return from == target ? DependencyCheck::CYCLE : DependencyCheck::ACYCLIC;
+	}
+
 	vector<SearchTaskId> stack {from};
 	vector<bool> visited(tasks.size(), false);
+	visited[from.index] = true;
 	while (!stack.empty()) {
 		if (!budget.TryConsumeWork(SearchWork::DEPENDENCY)) {
 			return DependencyCheck::BUDGET_EXHAUSTED;
@@ -247,11 +257,16 @@ SearchScheduler::DependencyCheck SearchScheduler::CheckDependencyCycle(SearchTas
 		if (current == target) {
 			return DependencyCheck::CYCLE;
 		}
-		if (visited[current.index]) {
+		const auto &task = GetTask(current);
+		// Completed prerequisites cannot lead to an active target.
+		if (active_target && !task.pending) {
 			continue;
 		}
-		visited[current.index] = true;
-		for (auto dependency : GetTask(current).dependencies) {
+		for (auto dependency : task.dependencies) {
+			if (visited[dependency.index] || (active_target && GetTask(dependency).complete)) {
+				continue;
+			}
+			visited[dependency.index] = true;
 			stack.push_back(dependency);
 		}
 	}

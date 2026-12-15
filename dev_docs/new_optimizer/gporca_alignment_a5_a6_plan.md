@@ -246,6 +246,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [宽输入和多成员组的探索依赖分段派发](gporca_alignment_a6_late_binding_barrier_resume.md#探索依赖的分段派发)，在同一 Memo 修订内保留已派发位置和已收集的晚到成员。
 - [x] [局部探索证明跨预算恢复](gporca_alignment_a6_late_binding_barrier_resume.md#局部探索证明的汇总与验证)，分段汇总孩子与成员依赖，并按逻辑性质版本继续验证已发布的证明。
 - [x] [派发与执行复用规则应用预检](gporca_alignment_a6_late_binding_barrier_resume.md#派发与执行之间的规则应用预检)，在 Memo 和查询内应用历史版本一致时复用未完成的判定。
+- [x] [任务依赖环检查只遍历仍有可能成环的分支](gporca_alignment_a6_late_binding_barrier_resume.md#任务依赖环检查的遍历边界)，保留每次加边的额度检查，跳过到不了活跃目标的已完成路径。
 - [ ] 对齐 `CJobGroupExploration`、`CJobGroupExpressionExploration`、`CEngine::FinalizeExploration/CompleteExplorationBindings`：区分初始 Job 和晚到绑定收尾，按新增成员、归并和性质依赖补齐探索；使无关 Memo 插入不再重建已完成孩子探索链。
 - [ ] 在已有展开绑定代表链基础上，继续核对非恒等/opaque别名、阶段历史及完整探索闭包；保留动态 Promise/MEMO_VERSION 重试、有根可达范围、孩子闭包、失活表达式退出、局部停止/取消/恢复及实现/统计版本保护。不能仅删除全局版本检查或改事件名字来通过测试。
 - [ ] 保留已有生命周期RED→GREEN切片，继续完成晚到孩子成员、归并及小空间闭包对照；核对完整候选/成本图和原 Q16 300000 预算两种剪枝模式。分派缓存、完成检查点的局部收益不代替本项关闭。见[源码核对](gporca_alignment_a6_exploration_lifecycle_audit.md)。
