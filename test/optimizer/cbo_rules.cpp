@@ -4688,6 +4688,77 @@ TEST_CASE("CBO statistics dependency collection reuses the structural binding wa
 	con.Rollback();
 }
 
+TEST_CASE("CBO statistics dependency proofs resume traversal and output slots",
+          "[cbo][cbo_rules][cbo_statistics_dependency_handles]") {
+	const bool change_revision = GENERATE(false, true);
+	CAPTURE(change_revision);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	const idx_t width = 65;
+	vector<unique_ptr<LogicalOperator>> inputs;
+	for (idx_t i = 0; i < width; i++) {
+		inputs.push_back(RuleConstant(i + 1, NumericCast<int32_t>(i)));
+	}
+	auto union_plan =
+	    make_uniq<LogicalSetOperation>(TableIndex(100), 1, std::move(inputs), LogicalOperatorType::LOGICAL_UNION, true);
+	union_plan->ResolveOperatorTypes();
+	const auto many_inputs = memo.InsertLogicalPlan(std::move(union_plan));
+	auto wide_projection = [&](idx_t table) {
+		auto projection = RuleConstant(table, 42);
+		for (idx_t i = 1; i < width; i++) {
+			projection->expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+		}
+		projection->ResolveOperatorTypes();
+		return memo.InsertLogicalPlan(std::move(projection));
+	};
+	const auto many_slots = wide_projection(101);
+	SearchBudget budget(*con.context, 20000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	auto read = [&](GroupId group) {
+		SearchBudget::WorkScope scope(budget, 7, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		const auto before = budget.GetConsumedWork();
+		auto result = statistics.GetDependencies(group);
+		CHECK(budget.GetConsumedWork() - before <= 7);
+		if (!result) {
+			REQUIRE(scope.IsSearchStopped());
+		}
+		return result;
+	};
+	shared_ptr<const NativeStatisticsDependencies> input_proof;
+	shared_ptr<const NativeStatisticsDependencies> slot_proof;
+	for (idx_t i = 0; i < 128 && (!input_proof || !slot_proof); i++) {
+		if (!input_proof) {
+			input_proof = read(many_inputs);
+		}
+		if (!slot_proof) {
+			slot_proof = read(many_slots);
+		}
+		if (change_revision && i == 0) {
+			REQUIRE_FALSE(input_proof);
+			REQUIRE_FALSE(slot_proof);
+			vector<idx_t> reversed;
+			for (idx_t slot = width; slot > 0; slot--) {
+				reversed.push_back(slot - 1);
+			}
+			const auto replacement = wide_projection(102);
+			memo.MergeGroups(replacement, many_slots, std::move(reversed));
+			REQUIRE(memo.ResolveGroup(many_slots) == replacement);
+			REQUIRE(memo.GetOutputSlotMapping(many_slots).front() == width - 1);
+		}
+	}
+	REQUIRE(input_proof);
+	REQUIRE(slot_proof);
+	CHECK(input_proof != slot_proof);
+	CHECK(statistics.GetDependencies(many_inputs) == input_proof);
+	CHECK(statistics.GetDependencies(many_slots) == slot_proof);
+	const auto owner = memo.ResolveGroup(many_slots);
+	memo.MergeGroups(owner, wide_projection(103));
+	CHECK(statistics.GetDependencies(many_slots) == slot_proof);
+	con.Rollback();
+}
+
 TEST_CASE("CBO statistics dependency proofs keep query scope and exact logical reads",
           "[cbo][cbo_rules][cbo_statistics_dependency_handles]") {
 	DuckDB db(nullptr);
