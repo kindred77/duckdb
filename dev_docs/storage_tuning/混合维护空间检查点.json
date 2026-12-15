@@ -1746,5 +1746,30 @@
     "original_failure_backend_source_count": 81,
     "five_production_images_unchanged_since_120s_trace": true,
     "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\native_fairness_timing_late_20261215a"
+  },
+  "timing_cbo_integration": {
+    "merge_head": "5d7d14cb8268029fbbb5faf971475cc36a8c5f1a",
+    "remote_changes": [
+      "88da220a0ab",
+      "131bc78e356",
+      "75c7058bccc"
+    ],
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 75.1464397998061
+    },
+    "focused_run": "native_fairness_timing_cbo_green_01",
+    "focused_passed": 13,
+    "focused_skipped": 0,
+    "focused_frozen": true,
+    "focused_elapsed_seconds": 15.581524000037462,
+    "focused_sampler_errors": 1,
+    "cli_run": "native_fairness_timing_cbo_cli_01",
+    "cli_cases_passed": 22,
+    "cli_frozen": true,
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\native_fairness_timing_cbo_merged_20261215a",
+    "backend_and_timing_fixture_sources_unchanged_from_600s_trace": true,
+    "core_cpp_enabled": false,
+    "original_no_trace_fairness_failure_still_open": true
   }
 }
