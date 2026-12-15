@@ -86,7 +86,11 @@ TEST_CASE("Selected Base reads decode each physical page once for duplicate prob
 	const std::array<uint32_t, 4> probes {16, 7, 16, 10};
 	auto check = [&]<class READER>(READER &source) {
 		DataChunk result;
-		source.ReadSelected(probes, result);
+		ScanReadMetrics metrics;
+		source.ReadSelected(probes, result, &metrics);
+		REQUIRE(metrics.base_io_grant_ns == 0);
+		REQUIRE(metrics.base_payload_file_read_ns > 0);
+		REQUIRE(metrics.base_payload_file_read_ns <= metrics.base_payload_read_ns);
 		REQUIRE(result.size() == 4);
 		REQUIRE(result.GetValue(0, 0).GetValue<int64_t>() == 160);
 		REQUIRE(result.GetValue(0, 1).GetValue<int64_t>() == 70);

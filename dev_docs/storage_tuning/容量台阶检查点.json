@@ -1406,6 +1406,90 @@
       "core_cpp_tests_enabled": false,
       "manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\entropy_capacity_merged_20261215a\\manifest.json",
       "manifest_sha256": "d4c6f21c677f03ba63e80e48851437929128aa14e22b64445cf52c305c67872a"
+    },
+    "payload_read_attribution": {
+      "status": "diagnostic_completed_pending_remote_integration",
+      "base_head": "6e9e25689bf",
+      "manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\base_read_split_20261215a\\manifest.json",
+      "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\base_read_split_entropy_01",
+      "csv_fields": 67,
+      "csv_records": 25,
+      "rows": 532480,
+      "all_child_sums_valid": true,
+      "normal_records_new_counters_zero": true,
+      "work_ms": {
+        "supply_work_0": {
+          "base_payload_read_ns": 9.4814,
+          "base_io_grant_ns": 0.1018,
+          "base_payload_file_read_ns": 9.3004,
+          "base_payload_auth_ns": 114.3902,
+          "base_decode_ns": 9.4017,
+          "read_data_ns": 148.002
+        },
+        "rocks_work_0": {
+          "base_payload_read_ns": 2.4247,
+          "base_io_grant_ns": 0.0592,
+          "base_payload_file_read_ns": 2.3314,
+          "base_payload_auth_ns": 7.068,
+          "base_decode_ns": 4.1902,
+          "read_data_ns": 23.7965
+        },
+        "rocks_work_1": {
+          "base_payload_read_ns": 132.2124,
+          "base_io_grant_ns": 125.0966,
+          "base_payload_file_read_ns": 7.0711,
+          "base_payload_auth_ns": 107.1549,
+          "base_decode_ns": 5.2063,
+          "read_data_ns": 256.4333
+        }
+      },
+      "median_ms": {
+        "rocks_sql_0": 38.1875,
+        "rocks_sql_1": 215.949,
+        "native_sql_0": 3.806,
+        "native_sql_1": 10.3375,
+        "supply_0": 282.076
+      },
+      "runs": {
+        "base_read_split_green_01": {
+          "result": "F:\\db_test_data\\storage_tuning_20261213\\runs\\base_read_split_green_01\\result.json",
+          "sha256": "80d8fc3094e6f1a072b87b927edfe7fa0c34e325126deef57d4c66b846904d06",
+          "elapsed_seconds": 16.15110870008357,
+          "frozen_unchanged": true
+        },
+        "base_read_split_entropy_01": {
+          "result": "F:\\db_test_data\\storage_tuning_20261213\\runs\\base_read_split_entropy_01\\result.json",
+          "sha256": "242d57f36de40ce25f5a35ff22f91eb0e0ad234137ed8de35e83e865c640f7e9",
+          "elapsed_seconds": 29.297283799853176,
+          "frozen_unchanged": true
+        },
+        "base_read_split_no_limiter_01": {
+          "result": "F:\\db_test_data\\storage_tuning_20261213\\runs\\base_read_split_no_limiter_01\\result.json",
+          "sha256": "c167555887f173228ca2eaf7b03d44fbc29b411abae923c132daa6152517c341",
+          "elapsed_seconds": 6.3534612997900695,
+          "frozen_unchanged": true
+        },
+        "base_read_split_build_01": {
+          "result": "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\base_read_split_build_01\\result.json",
+          "exit_code": 0,
+          "elapsed_seconds": 148.97166130016558
+        },
+        "base_read_split_no_limiter_build_01": {
+          "result": "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\base_read_split_no_limiter_build_01\\result.json",
+          "exit_code": 0,
+          "elapsed_seconds": 19.68526910012588
+        }
+      },
+      "cache_audit": {
+        "local_file_cache_default": false,
+        "metadata_validation_snapshot": "at file handle open, not fresh stat per read",
+        "file_cache_debug_checksum_is_base_sha_proof": false,
+        "native_reuse_candidates": [
+          "CachingFileHandle/FileBufferHandleGroup/BufferManager",
+          "ObjectCache eviction and BufferPool reservations"
+        ],
+        "scope": "No cache/policy/default/encoding change; no IO-limit bypass; file-read duration is not pure disk time."
+      }
     }
   }
 }
