@@ -146,20 +146,37 @@ private:
 	friend class MemoSearch;
 	friend struct NativeRuleContext;
 	NativeStatisticsProvider &GetStatistics();
+	struct GroupDependency {
+		GroupPropertyVersion version;
+		idx_t owner_identity;
+		idx_t id;
+	};
+	struct GroupDependencyProgress {
+		GroupDependency dependency;
+		vector<idx_t> signature;
+		vector<idx_t> slots;
+		optional<vector<GroupExpressionId>> members;
+		idx_t next_slot = 0;
+		idx_t next_member = 0;
+	};
+	struct ApplicationKeyProgress {
+		enum class Phase : uint8_t { GROUPS, PROPERTIES, STATISTICS };
+		Phase phase = Phase::GROUPS;
+		idx_t epoch = DConstants::INVALID_INDEX;
+		idx_t next_input = 0;
+		vector<idx_t> key;
+		optional<GroupDependencyProgress> group;
+	};
 	struct ApplicationCheckpoint {
 		map<idx_t, bool> groups;
 		set<idx_t> properties;
 		map<idx_t, shared_ptr<const NativeStatisticsDependencies>> statistics;
 		vector<idx_t> key;
+		unique_ptr<ApplicationKeyProgress> review;
 		optional<GroupPropertyVersion> checked_properties;
 		idx_t checked_version = DConstants::INVALID_INDEX;
 		idx_t source_identity = DConstants::INVALID_INDEX;
 		bool complete = false;
-	};
-	struct GroupDependency {
-		GroupPropertyVersion version;
-		idx_t owner_identity;
-		idx_t id;
 	};
 	struct ExplorationDependencyProgress {
 		optional_idx next_input;
@@ -235,7 +252,8 @@ private:
 	bool BuildFilterPropertiesKey(const MemoBinding &binding, const NativeRuleDefinition &rule,
 	                              BindingKeyProgress &progress,
 	                              optional_ptr<ApplicationCheckpoint> checkpoint = nullptr);
-	bool BuildApplicationKey(const ApplicationCheckpoint &checkpoint, vector<idx_t> &key);
+	bool AppendApplicationGroup(idx_t input, bool members, ApplicationKeyProgress &progress);
+	bool BuildApplicationKey(const ApplicationCheckpoint &checkpoint, ApplicationKeyProgress &progress);
 	bool HasGlobalExplorationDependency(RuleId rule) const;
 	bool HasStatisticsExplorationDependency(RuleId rule) const;
 	void ValidateExplorationScope();
