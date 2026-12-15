@@ -1070,5 +1070,26 @@
         "build/yihudb-migration-release/test/extension/yihudb_program_tests.duckdb_extension"
       ]
     }
+  },
+  "history_integration": {
+    "merge_head": "7bf51a603fd176944581e1a6c81a212123ad829c",
+    "remote_change": "d448bf45a93",
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 75.75619869981892
+    },
+    "focused_run": "native_debt_gc_history_green_01",
+    "focused_tests_passed": 13,
+    "focused_tests_skipped": 0,
+    "focused_elapsed_seconds": 16.081524400040507,
+    "focused_frozen_unchanged": true,
+    "focused_sampler_errors": 0,
+    "cli_run": "native_debt_gc_history_cli_01",
+    "cli_cases_passed": 17,
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\native_debt_gc_history_merged_20261215a",
+    "base_scheduler_source_unchanged": true,
+    "core_cpp_enabled": false,
+    "formal_and_profile_results_remain_original_identity": true,
+    "writer_progress_failure_not_closed": true
   }
 }
