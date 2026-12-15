@@ -2618,7 +2618,8 @@ void CheckCTELifecycleResult(QueryResult &result, QueryResult &expected, Physica
 
 TEST_CASE("CBO CTE string storage accounts for descriptors and out-of-line payloads",
           "[cbo][cbo_plan_selection][cbo_cte_fixed_policy][cbo_cte_string_storage]") {
-	const auto length = GENERATE(idx_t(string_t::INLINE_LENGTH), idx_t(string_t::INLINE_LENGTH + 1), idx_t(64));
+	const auto length = GENERATE(idx_t(string_t::INLINE_LENGTH), idx_t(string_t::INLINE_LENGTH + 1), idx_t(64),
+	                             idx_t(128), idx_t(257), idx_t(512));
 	CAPTURE(length);
 	DuckDB db(nullptr);
 	Connection con(db);

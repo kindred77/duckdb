@@ -3281,10 +3281,20 @@ struct NativePhysicalCandidateProvider::State {
 			}
 			const auto length = StringStats::MaxStringLength(*stats);
 			const auto minimum = StringStats::MinStringLength(*stats);
-			// A uniform out-of-line vector appends its heap immediately after the descriptors.
-			if (length > string_t::INLINE_LENGTH && minimum.IsValid() && minimum.GetIndex() == length &&
-			    length <= block.payload_bytes / STANDARD_VECTOR_SIZE) {
-				block.vector_bytes.push_back(AlignValue(idx_t(length) * STANDARD_VECTOR_SIZE));
+			if (length <= string_t::INLINE_LENGTH || !minimum.IsValid() || minimum.GetIndex() != length ||
+			    length > block.payload_bytes) {
+				continue;
+			}
+			// ColumnDataCopy splits heaps at string boundaries, keeping the same descriptor vector.
+			const auto per_heap = block.payload_bytes / length;
+			idx_t remaining = STANDARD_VECTOR_SIZE;
+			while (remaining) {
+				const auto count = MinValue(remaining, per_heap);
+				block.vector_bytes.push_back(AlignValue(count * length));
+				remaining -= count;
+				if (remaining) {
+					work.Step();
+				}
 			}
 		}
 		return block;
