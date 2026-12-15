@@ -13,4 +13,7 @@ target_link_libraries(dbclient_repl PUBLIC dbclient_core indicators::indicators 
 set_target_properties(dbclient_repl PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_executable(dbclient src/main.cpp)
+if(MINGW)
+  target_link_options(dbclient PRIVATE -municode)
+endif()
 target_link_libraries(dbclient PRIVATE dbclient_repl)
