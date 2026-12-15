@@ -636,9 +636,9 @@ vector<std::optional<PrimaryLocation>> LookupRowLocations(rocksdb::DB &db, rocks
 	for (const auto &key : keys) {
 		key_slices.emplace_back(key);
 	}
-	std::vector<string> values;
-	std::vector<rocksdb::ColumnFamilyHandle *> handles(keys.size(), &pk);
-	const auto statuses = db.MultiGet(reads, handles, key_slices, &values);
+	std::vector<rocksdb::PinnableSlice> values(keys.size());
+	std::vector<rocksdb::Status> statuses(keys.size());
+	db.MultiGet(reads, &pk, keys.size(), key_slices.data(), values.data(), statuses.data(), false);
 	vector<std::optional<PrimaryLocation>> locations;
 	locations.reserve(statuses.size());
 	for (idx_t i = 0; i < statuses.size(); ++i) {
@@ -647,7 +647,7 @@ vector<std::optional<PrimaryLocation>> LookupRowLocations(rocksdb::DB &db, rocks
 			continue;
 		}
 		CheckRead(statuses[i]);
-		auto location = migration::codec::DecodeRowLocation(values[i]);
+		auto location = migration::codec::DecodeRowLocation(std::string_view(values[i].data(), values[i].size()));
 		Require(location.ok(), location.ok() ? "" : location.error().message.c_str());
 		locations.push_back(location.value());
 	}

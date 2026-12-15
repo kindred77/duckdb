@@ -1,0 +1,324 @@
+{
+  "status": "local_slice_verified",
+  "overall_goal_complete": false,
+  "before_head": "27e54a84346d8563c795bb525ce9e18fe95013e1",
+  "before_images_archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\selected_target_20261215a\\aggregate_merged",
+  "stable_wall_time_claim": false,
+  "format_or_model_changed": false,
+  "runs": {
+    "pk_pinned_contract_01": {
+      "elapsed_seconds": 11.22878919984214,
+      "frozen": true,
+      "sample_count": 16,
+      "sampled_process_ws_peak_bytes": 105861120
+    },
+    "pk_pinned_green_01": {
+      "elapsed_seconds": 24.05703129991889,
+      "frozen": true,
+      "sample_count": 36,
+      "sampled_process_ws_peak_bytes": 126636032
+    },
+    "pk_pinned_before_01": {
+      "elapsed_seconds": 21.552640500012785,
+      "frozen": true,
+      "sample_count": 33,
+      "sampled_process_ws_peak_bytes": 454467584,
+      "records": 474,
+      "groups": [
+        {
+          "operation": "bulk_insert",
+          "path": "rocks_sql",
+          "n": 65,
+          "median_us": 111871,
+          "min_us": 39337,
+          "max_us": 210074
+        },
+        {
+          "operation": "bulk_insert",
+          "path": "native_sql",
+          "n": 65,
+          "median_us": 86339,
+          "min_us": 15692,
+          "max_us": 297986
+        },
+        {
+          "operation": "small_sync_insert_1",
+          "path": "rocks_sql",
+          "n": 64,
+          "median_us": 9943.0,
+          "min_us": 5797,
+          "max_us": 72026
+        },
+        {
+          "operation": "small_sync_insert_1",
+          "path": "native_sql",
+          "n": 64,
+          "median_us": 9899.5,
+          "min_us": 4371,
+          "max_us": 12498
+        },
+        {
+          "operation": "small_sync_insert_64",
+          "path": "rocks_sql",
+          "n": 64,
+          "median_us": 11304.0,
+          "min_us": 6772,
+          "max_us": 64185
+        },
+        {
+          "operation": "small_sync_insert_64",
+          "path": "native_sql",
+          "n": 64,
+          "median_us": 9917.5,
+          "min_us": 5183,
+          "max_us": 109970
+        },
+        {
+          "operation": "pk_sql_0",
+          "path": "rocks_sql",
+          "n": 4,
+          "median_us": 2793.0,
+          "min_us": 2774,
+          "max_us": 2832
+        },
+        {
+          "operation": "pk_sql_0",
+          "path": "native_sql",
+          "n": 4,
+          "median_us": 380.5,
+          "min_us": 369,
+          "max_us": 389
+        },
+        {
+          "operation": "pk_sql_1",
+          "path": "rocks_sql",
+          "n": 4,
+          "median_us": 982.0,
+          "min_us": 954,
+          "max_us": 1000
+        },
+        {
+          "operation": "pk_sql_1",
+          "path": "native_sql",
+          "n": 4,
+          "median_us": 321.5,
+          "min_us": 314,
+          "max_us": 339
+        },
+        {
+          "operation": "pk_sql_2",
+          "path": "rocks_sql",
+          "n": 4,
+          "median_us": 56750.5,
+          "min_us": 56356,
+          "max_us": 57177
+        },
+        {
+          "operation": "pk_sql_2",
+          "path": "native_sql",
+          "n": 4,
+          "median_us": 2387.0,
+          "min_us": 2051,
+          "max_us": 2516
+        },
+        {
+          "operation": "pk_gather_1",
+          "path": "rocks_api",
+          "n": 32,
+          "median_us": 115.0,
+          "min_us": 114,
+          "max_us": 116
+        },
+        {
+          "operation": "pk_gather_128",
+          "path": "rocks_api",
+          "n": 32,
+          "median_us": 357.5,
+          "min_us": 356,
+          "max_us": 366
+        }
+      ],
+      "state": {
+        "rows_per_backend": 536640,
+        "bulk_insert_rows": 532480,
+        "base_worker_enabled": 0,
+        "bulk_pending_bytes_after_flush": 0,
+        "pending_base_bytes_after_small_commits": 320192,
+        "base_files": 1,
+        "live_base_bytes": 6892020,
+        "retired_base_bytes": 0,
+        "native_reserved_bytes": 1358954496,
+        "native_cache_usage_bytes": 39108534,
+        "native_memtable_usage_bytes": 3937576,
+        "native_write_headroom_peak_bytes": 53525344,
+        "native_write_headroom_limit_bytes": 134217728,
+        "native_write_gate_refusals": 0,
+        "native_write_buffer_refusals": 0,
+        "host_reserved_memory_bytes": 1378465420,
+        "native_io_limit_bytes_per_second": 134217728
+      }
+    },
+    "pk_pinned_after_01": {
+      "elapsed_seconds": 20.66571020008996,
+      "frozen": true,
+      "sample_count": 32,
+      "sampled_process_ws_peak_bytes": 452300800,
+      "records": 474,
+      "groups": [
+        {
+          "operation": "bulk_insert",
+          "path": "rocks_sql",
+          "n": 65,
+          "median_us": 119072,
+          "min_us": 37773,
+          "max_us": 191815
+        },
+        {
+          "operation": "bulk_insert",
+          "path": "native_sql",
+          "n": 65,
+          "median_us": 75587,
+          "min_us": 15848,
+          "max_us": 314171
+        },
+        {
+          "operation": "small_sync_insert_1",
+          "path": "rocks_sql",
+          "n": 64,
+          "median_us": 9958.5,
+          "min_us": 5790,
+          "max_us": 226633
+        },
+        {
+          "operation": "small_sync_insert_1",
+          "path": "native_sql",
+          "n": 64,
+          "median_us": 9878.0,
+          "min_us": 4324,
+          "max_us": 12489
+        },
+        {
+          "operation": "small_sync_insert_64",
+          "path": "rocks_sql",
+          "n": 64,
+          "median_us": 10128.5,
+          "min_us": 6715,
+          "max_us": 116543
+        },
+        {
+          "operation": "small_sync_insert_64",
+          "path": "native_sql",
+          "n": 64,
+          "median_us": 9915.5,
+          "min_us": 4412,
+          "max_us": 12376
+        },
+        {
+          "operation": "pk_sql_0",
+          "path": "rocks_sql",
+          "n": 4,
+          "median_us": 2849.5,
+          "min_us": 2812,
+          "max_us": 2867
+        },
+        {
+          "operation": "pk_sql_0",
+          "path": "native_sql",
+          "n": 4,
+          "median_us": 384.5,
+          "min_us": 364,
+          "max_us": 411
+        },
+        {
+          "operation": "pk_sql_1",
+          "path": "rocks_sql",
+          "n": 4,
+          "median_us": 965.5,
+          "min_us": 956,
+          "max_us": 971
+        },
+        {
+          "operation": "pk_sql_1",
+          "path": "native_sql",
+          "n": 4,
+          "median_us": 322.0,
+          "min_us": 312,
+          "max_us": 324
+        },
+        {
+          "operation": "pk_sql_2",
+          "path": "rocks_sql",
+          "n": 4,
+          "median_us": 55820.5,
+          "min_us": 55623,
+          "max_us": 56451
+        },
+        {
+          "operation": "pk_sql_2",
+          "path": "native_sql",
+          "n": 4,
+          "median_us": 2331.0,
+          "min_us": 2015,
+          "max_us": 2381
+        },
+        {
+          "operation": "pk_gather_1",
+          "path": "rocks_api",
+          "n": 32,
+          "median_us": 114.0,
+          "min_us": 113,
+          "max_us": 116
+        },
+        {
+          "operation": "pk_gather_128",
+          "path": "rocks_api",
+          "n": 32,
+          "median_us": 331.5,
+          "min_us": 329,
+          "max_us": 345
+        }
+      ],
+      "state": {
+        "rows_per_backend": 536640,
+        "bulk_insert_rows": 532480,
+        "base_worker_enabled": 0,
+        "bulk_pending_bytes_after_flush": 0,
+        "pending_base_bytes_after_small_commits": 320192,
+        "base_files": 1,
+        "live_base_bytes": 6892020,
+        "retired_base_bytes": 0,
+        "native_reserved_bytes": 1358954496,
+        "native_cache_usage_bytes": 38972312,
+        "native_memtable_usage_bytes": 3937568,
+        "native_write_headroom_peak_bytes": 53525344,
+        "native_write_headroom_limit_bytes": 134217728,
+        "native_write_gate_refusals": 0,
+        "native_write_buffer_refusals": 0,
+        "host_reserved_memory_bytes": 1378465420,
+        "native_io_limit_bytes_per_second": 134217728
+      }
+    }
+  },
+  "builds": {
+    "pk_pinned_contract_build_01": {
+      "exit_code": 0,
+      "elapsed_seconds": 18.739170600194484
+    },
+    "pk_pinned_green_build_01": {
+      "exit_code": 2,
+      "elapsed_seconds": 10.82787790009752
+    },
+    "pk_pinned_green_build_02": {
+      "exit_code": 0,
+      "elapsed_seconds": 127.19467739993706
+    }
+  },
+  "images": {
+    "duckdb.exe": "9a9f2a3b9128010aabcd7f3d59c117055f0302d4637e74f96ca9f8732640f117",
+    "src/duckdb.dll": "cf5648c9f57a5e8b3fff16d9234e245ca88bd5539967d10ee38fabd5714ffbb3",
+    "extension/test/test.duckdb_extension": "ace6fb6879a79e0c0def035c338e2dcbd9253aa2f1419fd5523723f9f809872f",
+    "extension/rocksdb/rocksdb.duckdb_extension": "d6a343c729a80928224d6a6275fea44909a0870fcf6648c0cb3955e39d40de04",
+    "test/extension/yihudb_rocks_tests.duckdb_extension": "42f0fd74e6be8489729c71505c0920f0a5521c838fdff76d56dc73114b3bf21c",
+    "test/extension/yihudb_program_tests.duckdb_extension": "0859584870fb351da7dfec84c0bc5950830beb9ecbedcb82d02bc8b4d550b720"
+  }
+}
