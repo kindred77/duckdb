@@ -923,8 +923,34 @@ struct SearchEngine::State {
 		return plan;
 	}
 
+	bool CanPrune(const OptimizationContext &context, const CostContext &plan, const CostEstimate &lower,
+	              const vector<CostEstimate> &child_costs) {
+		// PreferPlan ranks admitted plans first. Only a strictly cheaper, non-deferred plan can prune.
+		if (!context.best || context.best->cost.total >= lower.total || lower.memory_check_deferred ||
+		    lower.reclaimable_memory_bytes) {
+			return false;
+		}
+		for (auto &child : child_costs) {
+			if (child.reclaimable_memory_bytes > 0 || child.memory_check_deferred) {
+				return false;
+			}
+		}
+		for (auto &incumbent : context.frontier) {
+			if (!VisitFrontier(false)) {
+				return false;
+			}
+			auto &cost = incumbent->cost;
+			if (cost.total < lower.total && !cost.reclaimable_memory_bytes && !cost.memory_check_deferred &&
+			    cost.peak_memory_bytes <= lower.peak_memory_bytes &&
+			    (!cost.memory_is_estimate || lower.memory_is_estimate) && incumbent->properties == plan.properties &&
+			    SamePlanStatistics(*incumbent, plan)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	void PriceCost(OptimizationContext &context, shared_ptr<CostContext> plan, bool initial = false) {
-		auto &properties = plan->properties;
 		vector<CostEstimate> child_costs;
 		bool deferred_admission = false;
 		for (auto &child : plan->children) {
@@ -932,26 +958,15 @@ struct SearchEngine::State {
 			deferred_admission = deferred_admission || deferred_admissions.count(child->id.index) != 0;
 		}
 		auto &input = plan->input;
-		if (pruning && !initial) {
+		if (pruning && !initial && !context.frontier.empty()) {
 			auto lower = costs.GetLowerBound(input, context.key.environment.resources);
-			auto reclaimable_children =
-			    std::any_of(child_costs.begin(), child_costs.end(), [](const CostEstimate &child) {
-				    return child.reclaimable_memory_bytes > 0 || child.memory_check_deferred;
-			    });
-			for (auto &incumbent : context.frontier) {
-				if (!VisitFrontier(false)) {
-					return;
-				}
-				if (!reclaimable_children && !incumbent->cost.reclaimable_memory_bytes &&
-				    !incumbent->cost.memory_check_deferred && !lower.memory_check_deferred &&
-				    !lower.reclaimable_memory_bytes && incumbent->properties == properties &&
-				    SamePlanStatistics(*incumbent, *plan) && incumbent->cost.total < lower.total &&
-				    incumbent->cost.peak_memory_bytes <= lower.peak_memory_bytes &&
-				    (!incumbent->cost.memory_is_estimate || lower.memory_is_estimate)) {
-					PublishCost(context, plan, lower, true);
-					pruned++;
-					return;
-				}
+			if (CanPrune(context, *plan, lower, child_costs)) {
+				PublishCost(context, plan, lower, true);
+				pruned++;
+				return;
+			}
+			if (budget.IsExhausted()) {
+				return;
 			}
 		}
 		auto cost = costs.Estimate(input, context.key.environment.resources, child_costs);

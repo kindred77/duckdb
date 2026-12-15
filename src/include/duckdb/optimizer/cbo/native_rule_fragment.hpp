@@ -63,8 +63,17 @@ private:
 	struct CopiedNode {
 		unique_ptr<LogicalOperator> plan;
 		vector<ColumnBinding> output_bindings;
-		vector<idx_t> output_positions;
+		//! No position array means the entire copied output is already in the requested order.
+		optional<vector<idx_t>> output_positions;
+		idx_t OutputCount() const {
+			return output_positions ? output_positions->size() : output_bindings.size();
+		}
+		idx_t OutputPosition(idx_t slot) const {
+			return output_positions ? (*output_positions)[slot] : slot;
+		}
 	};
+	static void RebindProjectionMap(LogicalOperator &node, idx_t input, optional_ptr<const vector<idx_t>> positions,
+	                                idx_t count, bool preserves_order);
 	struct Boundary {
 		GroupId group;
 		LogicalOperatorType type;
