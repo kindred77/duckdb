@@ -4793,6 +4793,120 @@ TEST_CASE("Default Rocks background maintenance measures durable foreground and 
 	plans->Sync();
 }
 
+TEST_CASE("Default Base reclamation records bounded progress after releasing an old snapshot",
+          "[.][rocks_base_gc_cost]") {
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB db(nullptr, &config);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	const auto root = TestCreatePath("default-base-gc-cost");
+	auto domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, rocks_storage::StorageOptions {}, backend);
+	const auto table = test_support::Seed(*domain);
+	{
+		auto insert = domain->Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		test_support::Rows(input, manager.GetBufferAllocator(),
+		                   {{1, 10}, {2, 20}, {3, 30}, {4, 40}, {5, 50}, {6, 60}, {7, 70}, {8, 80}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, test_support::BOTH);
+		insert->FinishStatement();
+		REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+	}
+	test_support::FlushBase(*domain, table);
+	auto old = domain->CaptureSnapshot();
+	auto verify = [&](StorageSnapshot &snapshot, RowGroupId group) {
+		auto values = snapshot.Read(table, 1, group, 0, 8, test_support::BOTH);
+		REQUIRE(values.data.size() == 8);
+		for (idx_t row = 0; row < 8; ++row) {
+			REQUIRE(values.data.GetValue(0, row).GetValue<int64_t>() == int64_t(row + 1));
+			REQUIRE(values.data.GetValue(1, row).GetValue<int64_t>() == int64_t((row + 1) * 10));
+		}
+	};
+	vector<BaseFileRef> retired;
+	RowGroupId group = 1;
+	for (idx_t version = 0; version < 8; ++version) {
+		{
+			auto current = domain->CaptureSnapshot();
+			const auto files = current->BaseFiles(table, 1, group);
+			REQUIRE(files.size() == 1);
+			retired.push_back(files[0]);
+		}
+		auto rewrite = domain->Begin();
+		rewrite->BeginStatement();
+		rewrite->StageCompaction(table, 1, group, CompactionOptions {CompactionMode::kRewriteRows});
+		rewrite->FinishStatement();
+		REQUIRE(rewrite->HasWrites());
+		REQUIRE(test_support::Commit(*rewrite).state == CommitState::COMMITTED);
+		rewrite.reset();
+		const auto groups = domain->CaptureSnapshot()->RowGroups(table, 1);
+		REQUIRE(groups.size() == 1);
+		REQUIRE(groups[0] != group);
+		group = groups[0];
+	}
+	auto worker = std::make_shared<BaseMaintenance>(*db.instance, native);
+	auto registration = worker->Register(domain);
+	std::this_thread::sleep_for(std::chrono::seconds(2));
+	verify(*old, 1);
+	auto remaining = [&] {
+		idx_t count = 0;
+		for (const auto &file : retired) {
+			count += fs.FileExists(fs.JoinPath(root, file.relative_locator));
+		}
+		return count;
+	};
+	REQUIRE(remaining() == retired.size());
+	const auto proof_path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
+	REQUIRE_FALSE(proof_path.empty());
+	auto proof =
+	    fs.OpenFile(proof_path + ".base_gc.csv", FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	string header = "phase,elapsed_us,remaining,host_reserved_bytes,native_reserved_bytes\n";
+	fs.Write(*proof, header.data(), header.size(), 0);
+	const auto epoch = std::chrono::steady_clock::now();
+	auto record = [&](const string &phase, idx_t count) {
+		const auto elapsed =
+		    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - epoch).count();
+		auto row = phase + "," + std::to_string(elapsed) + "," + std::to_string(count) + "," +
+		           std::to_string(manager.GetUsedMemory()) + "," +
+		           std::to_string(domain->Metrics().native_reserved_bytes) + "\n";
+		fs.Write(*proof, row.data(), row.size(), idx_t(proof->GetFileSize()));
+		proof->Sync();
+	};
+	record("held", remaining());
+	old.reset();
+	record("released", remaining());
+	idx_t previous = retired.size();
+	while (remaining() && std::chrono::steady_clock::now() - epoch < std::chrono::seconds(120)) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		const auto count = remaining();
+		if (count != previous) {
+			record("progress", count);
+			previous = count;
+		}
+	}
+	REQUIRE(remaining() == 0);
+	{
+		auto current = domain->CaptureSnapshot();
+		verify(*current, group);
+		const auto files = current->BaseFiles(table, 1, group);
+		REQUIRE(files.size() == 1);
+		REQUIRE(fs.FileExists(fs.JoinPath(root, files[0].relative_locator)));
+	}
+	registration.reset();
+	worker.reset();
+	domain.reset();
+	domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, rocks_storage::StorageOptions {}, backend);
+	{
+		auto reopened = domain->CaptureSnapshot();
+		verify(*reopened, group);
+	}
+	record("reopened", remaining());
+}
+
 TEST_CASE("Sustained small commits measure independent writers with default maintenance",
           "[.][rocks_multiwriter_cost]") {
 	constexpr idx_t batch_rows = 64, max_requests = 4096;

@@ -388,7 +388,7 @@ struct BaseMaintenance::State {
 	}
 	bool RunFiles(MaintenanceEntry &entry) {
 		RetireDroppedControls(entry);
-		entry.domain->Reclaim(1);
+		const auto reclaimed = entry.domain->Reclaim(1);
 		CompactionOptions limits;
 		const auto policy = domain_detail::ReadNodeBaseConfiguration(DBConfig::GetConfig(db));
 		limits.max_groups = policy.maintenance_max_groups;
@@ -406,7 +406,7 @@ struct BaseMaintenance::State {
 				entry.after_file = 0;
 				entry.file_pressure = entry.file_pressure_seen;
 				entry.file_pressure_seen = false;
-				return false;
+				return reclaimed > 0;
 			}
 			entry.after_file = file->reference.object_id;
 			entry.file_pressure_seen =
