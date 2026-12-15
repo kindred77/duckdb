@@ -111,7 +111,7 @@ SELECT a, sum(b) FROM t GROUP BY a;
 - 固定执行验证 65 行和两个标准向量的输入，对照 4 字节和 260 字节字符串。两个标准向量共 4,096 行时，`first_value` 处理 2,048 个值，`nth_value` 和 `lag` 各处理 4,096 个，`last_value` 和 `lead` 各处理 6,144 个。确认长短串成本差与实际转换次数一致，并逐行核对返回值和边界默认值。
 - 默认 CBO 规则表注册已有 Projection 和 Aggregate 共享规则，由现有 `COMMON_SUBEXPRESSIONS` 开关控制，CBO 启用设置沿用现状。真实客户端对照在收集器建立后计数。单行短串保留两次独立求值。同一 PREPARE 在替换表后重绑，65 行长串的投影和嵌套聚合由 130 次降至 65 次，结果及列元数据一致。禁用规则、零预算和禁用优化器均执行独立方案，旧 RBO 路径也核对了结果。
 - 真实客户端在独立和共享计划的实测用量之间设置执行上限。共享计划完整返回，禁用规则后独立计划报内存不足，恢复规则后同一 SQL 可完整执行。客户端同时核对 `COALESCE` 后续参数的短路、首参数的转换错误和两个 volatile FILTER 的 130 次序列调用。
-- [客户端 ABBA 和 Unicode 留出](gporca_alignment_a5_6_cse_client_measurement.md)已覆盖原生物化查询，保留实际物理图、扫描计数、缓冲峰值和两侧结果。规划预警继续在 E3 处理。
+- [客户端 ABBA 和 Unicode 留出](gporca_alignment_a5_6_cse_client_measurement.md)已覆盖原生物化查询，保留实际物理图、扫描计数、缓冲峰值和两侧结果。最新两轮均在规划阈值内，E3 继续跟踪小查询开销。
 - [规划工作分项和登记路径核对](gporca_alignment_a5_6_cse_planning_work.md)在目标组直接登记改造前复现短串候选落选仍新增 550 个可选工作单位，定位了候选根临时建组并立即归并的开销。
 
 - [ ] 在 `test/optimizer/cbo_physical_candidates.cpp`、`cbo_physical_builder.cpp` 固定同一输入的独立和共享候选，验证计算、槽读取、投影、临时列峰值及工作量分项。完整聚合实参、FILTER 和 Window 已共享的部分只扣一次，DISTINCT 保留独立键要求。测轻量算术、昂贵字符串、宽结果、极小输入及低内存反例。
@@ -125,7 +125,7 @@ SELECT a, sum(b) FROM t GROUP BY a;
 - [x] [代表投影和过滤规则调整后的客户端复测](gporca_alignment_a5_6_cse_client_measurement.md#代表投影和过滤规则调整后的客户端复测)。两轮 552 个样本通过，宽投影和单行过滤均未触发规划预警。
 - [x] [只读表达式估计后的客户端复测](gporca_alignment_a5_6_cse_client_measurement.md#只读表达式估计后的客户端复测)。长串聚合和 Unicode 留出两轮仍超线。
 - [x] [后续阶段在刷新根组时生成种子](gporca_alignment_a5_6_cse_planning_work.md#后续阶段在刷新根组时生成种子)。已验证发布后预算耗尽与计时保护。
-- [ ] 复测长串聚合、Unicode 留出、单行过滤和无重复对照的同版 ABBA。
+- [x] [推迟后续阶段种子后的客户端复测](gporca_alignment_a5_6_cse_client_measurement.md#推迟后续阶段种子后的客户端复测)。六组两轮均在规划阈值内。
 - [ ] 继续核对短串候选落选及单行长串候选胜出时的候选准备与 Memo 搜索工作。削减工作后用原生客户端 ABBA 和 Unicode 留出保持验收边界，同时验证紧内存下共享可胜出、独立计划仍可执行及两种剪枝模式的候选覆盖。
 - [ ] 继续核对 `optimizer/cbo/physical_candidate.cpp` 的 `ReusedAggregateExpressionWork` 及 `cost_model.cpp` 的剩余适用域，复用 `AggregateExpressionSlots` 和现有物理参数，与 Task 8 第 4 项共用计价。保留固定候选中的昂贵、便宜、超内存共享落选及原始可执行路径对照。
 
