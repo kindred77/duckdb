@@ -344,6 +344,7 @@ TEST_CASE("CBO pruning matches hand-enumerated framework costs and deterministic
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
 	auto expression = memo.GetRepresentativeExpressionId(root);
+	idx_t unpruned_comparisons = 0;
 	for (auto pruning : {false, true}) {
 		SearchBudget budget(*con.context, 10000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
@@ -358,6 +359,9 @@ TEST_CASE("CBO pruning matches hand-enumerated framework costs and deterministic
 		REQUIRE(result.best->implementation == ImplementationId(1));
 		if (pruning) {
 			REQUIRE(engine.GetPrunedCandidateCount() > 0);
+			REQUIRE(engine.GetFrontierComparisonCount() <= unpruned_comparisons);
+		} else {
+			unpruned_comparisons = engine.GetFrontierComparisonCount();
 		}
 	}
 	con.Rollback();
