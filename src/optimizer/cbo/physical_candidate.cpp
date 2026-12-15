@@ -2369,7 +2369,9 @@ struct NativePhysicalCandidateProvider::State {
 				return make_shared_ptr<const NativeStatisticsSnapshot>(source->version, source->group, view, budget,
 				                                                       source->group_version, source->dependencies);
 			};
-			result.statistics = PlanStatistics {refine(owner.statistics), refine(owner.baseline_statistics)};
+			auto current = refine(owner.statistics);
+			auto baseline = owner.statistics == owner.baseline_statistics ? current : refine(owner.baseline_statistics);
+			result.statistics = PlanStatistics {std::move(current), std::move(baseline)};
 			cost.output = CostRelation::FromSingleHostStatistics(*result.statistics->current);
 			const auto groups = owner.statistics->GetCardinalityForCost().GetDouble();
 			const auto rows = cost.inputs[0].local_rows;
@@ -2762,7 +2764,7 @@ struct NativePhysicalCandidateProvider::State {
 				                   ? pair.baseline
 				                   : derive_statistics(selected[0]->statistics, cost_context.statistics);
 				result.statistics = pair;
-				auto view = selected[0]->statistics->CopyStatistics(budget);
+				const auto max_rows = selected[0]->statistics->max_cardinality;
 				auto &cost = result.cost;
 				cost.operation = pushed ? CostOperation::SAMPLE_SCAN : CostOperation::SAMPLE;
 				cost.topology = environment.topology;
@@ -2782,8 +2784,7 @@ struct NativePhysicalCandidateProvider::State {
 				cost.sample_blocking = blocking || program.limit_mode == NativeSampleLimitMode::BATCH;
 				const auto memory = DescribeNativeSampleMemory(
 				    program, cost.inputs[0].local_rows, cost.inputs[0].width_bytes, inputs.GetColumnCount(),
-				    native_threads,
-				    view.relation.max_cardinality.IsValid() && view.relation.max_cardinality.GetIndex() == 0);
+				    native_threads, max_rows.IsValid() && max_rows.GetIndex() == 0);
 				cost.fixed_memory_bytes = memory.initial_bytes;
 				cost.sample_memory_bytes = memory.peak_bytes;
 				cost.variable_state = true;
