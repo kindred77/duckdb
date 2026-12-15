@@ -4822,8 +4822,9 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	REQUIRE((selected_case.empty() || selected_case == "rocks_1" || selected_case == "rocks_2" ||
 	         selected_case == "native_1" || selected_case == "native_2"));
 	REQUIRE((!stability || selected_case == "rocks_2"));
-	REQUIRE((!native_reclaim || (mutations && multiple_tablets && check_gc && !profile && !stability &&
-	                             (selected_case == "rocks_1" || selected_case == "rocks_2"))));
+	REQUIRE((!native_reclaim ||
+	         (mutations && multiple_tablets && check_gc && !profile && (!stability || continuous_reclaim) &&
+	          (selected_case == "rocks_1" || selected_case == "rocks_2"))));
 	const auto proof_path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
 	REQUIRE_FALSE(proof_path.empty());
 	DBConfig observer_config;
@@ -5204,7 +5205,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 				native_samples.reserve(native_reclaim ? 128 : 0);
 				uint32_t running_pass = 0;
 				idx_t running_horizon = 0;
-				const idx_t horizon_count = continuous_reclaim ? 3 : 1;
+				const idx_t horizon_count = continuous_reclaim ? (stability ? 9 : 3) : 1;
 				NativeReclaimOptions running_options;
 				running_options.max_closures = 1;
 				auto reclaim_step = [&](const string &phase, idx_t pass, NativeReclaimOptions &options, idx_t horizon) {
