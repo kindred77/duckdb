@@ -23,7 +23,7 @@
 
 CTE/consumer 已进入直接工厂，因此旧库存的 17 类、25 实现不可用作当前完整清单。反过来，当前注册数也不能证明某类所有模式、函数、类型、配置或入口已接纳；例如普通比较 Join 的 Hash/NL 不等于 IEJoin/ASOF/位置连接都完成。
 
-## 单行常量 VALUES
+## 常量 VALUES
 
 旧物理规划器会提前计算可折叠的 `LogicalExpressionGet`，生成列数据扫描。CBO 原先在准入时拒绝所有
 `LogicalExpressionGet`，因此即使只有一行整数、字符串和 NULL，整条查询也会交回旧优化器。
@@ -33,13 +33,20 @@ CTE/consumer 已进入直接工厂，因此旧库存的 17 类、25 实现不可
 原生空操作 cast，检查转换的绑定数据，并保留原有表达式大小、深度和中断检查。Memo、估价、搜索和固定
 物理构造消费现有投影与扫描合同。
 
-回归直接查验 CBO 准入，并在零可选搜索预算下用同一缓存 `PREPARE` 两次执行，检查 Projection、
-Dummy Scan、三个输出别名、列序、字面量和 NULL。多行、volatile 表达式、实际类型转换及子查询保持
-原有路径。多行及动态 `EXPRESSION_GET` 的输入重扫、每行求值、顺序和资源验收继续归 Task 8.5。
-转发输入列的 table-in-out finalize 也保持开放，原生执行器的终结回调当前缺少输出与转发输入行的归属合同。
+多行常量经 `LogicalExpressionGet` 进入 Memo 和既有关系统计提取，按照行序保存表达式矩阵和自有输出
+绑定。选定的物理图复用 DuckDB 的可折叠表达式扫描工厂，将结果写入受 Buffer Manager 管理的
+`ColumnDataCollection`。固定图验证单行输入、行宽及表达式类型，原生源属性沿用列数据扫描的插入顺序
+和 batch index。成本模型用实际行数和估计行宽记录准备及扫描工作，缓冲区驻留与溢出由原生 Buffer Manager
+控制，变长值的实际峰值留给运行时。准入还允许执行器直接传播 NULL 的绑定转换，保留 NULL 所在列的类型。
 
-Linux RelWithDebInfo 下，回归先复现准入拒绝及两次缓存执行使用旧物理计划。最终 CBO 客户端、优化器及
-六个相邻 VALUES SQL 文件合计 56 项通过、0 跳过。构建并发为 2，测试单 worker，期间持续记录 CPU 温度。
+回归直接查验准入，并在零可选搜索预算下复用缓存 `PREPARE`，检查单行的别名、列序和 NULL，以及
+多行的未排序输入、重复值、长字符串和混合类型列中的 NULL。volatile 表达式、实际类型转换及子查询保持
+原有路径。动态 `EXPRESSION_GET` 的输入重扫、每行求值和资源验收继续归 Task 8.5。转发输入列的
+table-in-out finalize 也保持开放，原生执行器的终结回调当前缺少输出与转发输入行的归属合同。
+
+Linux RelWithDebInfo 验证先复现多行常量准入失败，接入后跨向量批次的 `VALUES` 行序和成本的准备、
+扫描及驻留估算均通过。客户端、优化器、Memo、成本模型和六份相邻 SQL 合计 83 项通过、0 跳过。
+构建并发为 2，测试单 worker，期间持续监测 CPU 温度。
 
 ## 已核对的具体缺口
 
@@ -49,7 +56,7 @@ Linux RelWithDebInfo 下，回归先复现准入拒绝及两次缓存执行使�
 | 表函数完整路径 | [table-in-out 切片](gporca_alignment_a5_table_in_out.md)已接通真实一元输入及合法常量参数源；定向及相邻 11/11、完整 CBO 684/684，0 跳过。 | 完成 raw Delim/LATERAL owner、完整 projected-input、其他函数/类型/策略、扩展及生命周期/资源边界；opaque/live 保护保留，不能用 fallback 关闭全族。 |
 | Join 的其余实现 | 工厂只有普通 comparison Join 的 HASH/NESTED_LOOP；snapshot 未接 ASOF、ANY、POSITIONAL、非默认 Delim 等节点。 | 对照原生合法算法和共享状态，逐族提供配方、真实子请求/统计、成本资源及固定执行；不能把新增枚举当完成。 |
 | 递归/特殊共享状态 | snapshot 的 CTE_REF 只接非 recurring consumer，递归节点未登记。 | 复用原生 working/recurring 与迭代 owner，明确身份、列布局、依赖和生命周期，保留完整结果与失败恢复门。 |
-| 其他关系节点与动作输入 | [单行常量 VALUES](#单行常量-values)在入组前复用原生投影和单行扫描。原始 CHUNK_GET、PIVOT、SECURE_VIEW、DML/COPY/DDL/扩展节点仍需逐项核对。 | 继续多行及动态 EXPRESSION_GET。分别核对语义必需 lowering、固定语句包装、动作 sink 与需要搜索的关系孩子。 |
+| 其他关系节点与动作输入 | [常量 VALUES](#常量-values)复用原生投影或列数据扫描。原始 CHUNK_GET、PIVOT、SECURE_VIEW、DML/COPY/DDL/扩展节点仍需逐项核对。 | 继续动态 EXPRESSION_GET。分别核对语义必需 lowering、固定语句包装、动作 sink 与需要搜索的关系孩子。 |
 | mandatory aggregate 准备入口 | [已验证的原生准备流程](gporca_alignment_a5_mandatory_entry.md)在完整、参数已绑定的 Planner 中先 lowering，再由只读 Can/Should 检查实际展开图；删除 CBO 中滞后重复调用。 | 当前 histogram/mode/entropy 六组合、真实直接 CBO 与正常公共执行已验证，并保留原生 SQL PREPARE 重绑定；其余族和未知扩展展开图继续逐项准入，不能用 fallback 关闭迁移。 |
 | 规则与后处理 | 当前有九个注册入口；[聚合基础候选及原生输入准备](gporca_alignment_a5_aggregate_alternatives.md)已有运行证据，仍未逐项对应原有全部顶层和表达式规则。 | 逐项核对规则合法性、禁用策略、发生身份、volatile/副作用、列映射以及成本相关准备/后处理，保留原有 S5 清单完整范围。 |
 | 旧接口退出 | [A5.4 审计](gporca_alignment_a5_4_audit.md)确认抽象 EnforceProperties/MATERIALIZE 只有测试调用。 | [已完成旧接口退出](gporca_alignment_a5_4_enforcer_exit.md)，纯属性检查保留，真实 native enforcer 替代模拟器；继续核对其余旧接口与构建引用。 |

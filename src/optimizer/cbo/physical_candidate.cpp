@@ -355,6 +355,7 @@ vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		return {NativePhysicalImplementation::MATERIALIZED_CTE};
 	case LogicalOperatorType::LOGICAL_CTE_REF:
+	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
 		return {NativePhysicalImplementation::COLUMN_DATA_SCAN};
 	case LogicalOperatorType::LOGICAL_GET:
 		if (child_count) {
@@ -3115,6 +3116,7 @@ struct NativePhysicalCandidateProvider::State {
 		case LogicalOperatorType::LOGICAL_PROJECTION:
 		case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
 		case LogicalOperatorType::LOGICAL_CTE_REF:
+		case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
 		case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 		case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
 			break;
@@ -3900,6 +3902,14 @@ struct NativePhysicalCandidateProvider::State {
 			result.cost.memory_check_deferred = true;
 			break;
 		case NativePhysicalImplementation::COLUMN_DATA_SCAN:
+			if (op.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
+				result.cost.operation = CostOperation::FOLDED_VALUES;
+				result.cost.memory_check_deferred = true;
+				result.cost.can_spill = true;
+				result.cost.fixed_memory_bytes = 2 * double(STANDARD_VECTOR_SIZE) * result.cost.output.width_bytes;
+				break;
+			}
+			DUCKDB_EXPLICIT_FALLTHROUGH;
 		case NativePhysicalImplementation::DUMMY_SCAN:
 		case NativePhysicalImplementation::EMPTY_RESULT:
 			result.cost.operation = CostOperation::SCAN;

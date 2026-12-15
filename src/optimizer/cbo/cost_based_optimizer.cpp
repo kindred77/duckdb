@@ -16,6 +16,7 @@
 #include "duckdb/main/settings.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/logical_plan_verifier.hpp"
 #include "duckdb/planner/planner.hpp"
@@ -84,33 +85,45 @@ bool IsSingletonOuterJoin(const LogicalOperator &op) {
 
 bool CanLowerLiteralValues(ClientContext &context, const LogicalExpressionGet &values) {
 	if (values.children.size() != 1 || values.children[0]->type != LogicalOperatorType::LOGICAL_DUMMY_SCAN ||
-	    !values.children[0]->children.empty() || values.expressions.size() != 1 || values.expr_types.empty() ||
-	    values.expressions[0].size() != values.expr_types.size() || values.expr_types.size() > 100000) {
+	    !values.children[0]->children.empty() || values.expressions.empty() || values.expr_types.empty() ||
+	    values.expressions.size() > 100000 / values.expr_types.size()) {
 		return false;
 	}
-	for (idx_t i = 0; i < values.expr_types.size(); i++) {
-		context.InterruptCheck();
-		auto &expression = *values.expressions[0][i];
-		auto &type = values.expr_types[i];
-		if (!expression.GetReturnType().EqualsIncludingCollation(type)) {
+	for (auto &row : values.expressions) {
+		if (row.size() != values.expr_types.size()) {
 			return false;
 		}
-		if (expression.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
-			continue;
-		}
-		// Binding can wrap a literal with a no-op cast when inferring the VALUES column type.
-		if (!BoundCastExpression::IsCast(expression)) {
-			return false;
-		}
-		auto &cast = expression.Cast<BoundFunctionExpression>();
-		if (!BoundCastExpression::HasValidBindData(cast)) {
-			return false;
-		}
-		auto &child = BoundCastExpression::Child(cast);
-		if (child.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
-		    !child.GetReturnType().EqualsIncludingCollation(type) ||
-		    !BoundCastExpression::GetBoundCast(cast).IsNopCast()) {
-			return false;
+		for (idx_t i = 0; i < row.size(); i++) {
+			context.InterruptCheck();
+			auto &expression = *row[i];
+			auto &type = values.expr_types[i];
+			if (!expression.GetReturnType().EqualsIncludingCollation(type)) {
+				return false;
+			}
+			if (expression.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+				continue;
+			}
+			// Binding can wrap a literal with a no-op cast when inferring the VALUES column type.
+			if (!BoundCastExpression::IsCast(expression)) {
+				return false;
+			}
+			auto &cast = expression.Cast<BoundFunctionExpression>();
+			if (!BoundCastExpression::HasValidBindData(cast)) {
+				return false;
+			}
+			auto &child = BoundCastExpression::Child(cast);
+			if (child.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+				return false;
+			}
+			auto &conversion = BoundCastExpression::GetBoundCast(cast);
+			const bool identity = child.GetReturnType().EqualsIncludingCollation(type) && conversion.IsNopCast();
+			const bool propagates_null =
+			    child.Cast<BoundConstantExpression>().GetValue().IsNull() &&
+			    cast.Function().GetNullHandling() == FunctionNullHandling::DEFAULT_NULL_HANDLING &&
+			    !conversion.HasInitLocalState() && cast.IsFoldable();
+			if (!identity && !propagates_null) {
+				return false;
+			}
 		}
 	}
 	return true;
@@ -131,8 +144,9 @@ void LowerNativeInputOperators(unique_ptr<LogicalOperator> &plan, SearchBudget &
 		unique_ptr<LogicalOperator> replacement;
 		if (IsSingletonOuterJoin(*node)) {
 			replacement = make_uniq<LogicalCrossProduct>(std::move(node->children[0]), std::move(node->children[1]));
-		} else if (node->type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
-			// Admission permits only one literal row over a dummy scan, with exactly the projected types.
+		} else if (node->type == LogicalOperatorType::LOGICAL_EXPRESSION_GET &&
+		           node->Cast<LogicalExpressionGet>().expressions.size() == 1) {
+			// A single literal row needs only a projection over the existing dummy scan.
 			auto &values = node->Cast<LogicalExpressionGet>();
 			replacement = make_uniq<LogicalProjection>(values.table_index, std::move(values.expressions[0]));
 			replacement->children = std::move(values.children);
@@ -256,10 +270,14 @@ bool CostBasedOptimizer::CanOptimize(ClientContext &context, const LogicalOperat
 				return false;
 			}
 		}
-		bool supported = literal_values || IsSingletonOuterJoin(op) ||
+		bool supported = IsSingletonOuterJoin(op) ||
 		                 (op.type == LogicalOperatorType::LOGICAL_CTE_REF &&
 		                  NativePhysicalPlanBuilder::IsSupported(op, NativePhysicalImplementation::COLUMN_DATA_SCAN,
 		                                                         op.children.size()));
+		if (literal_values) {
+			supported = NativePhysicalPlanBuilder::IsSupported(op, NativePhysicalImplementation::COLUMN_DATA_SCAN,
+			                                                   op.children.size());
+		}
 		for (auto implementation : {NativePhysicalImplementation::TABLE_SCAN,
 		                            NativePhysicalImplementation::DUMMY_SCAN,
 		                            NativePhysicalImplementation::FILTER,

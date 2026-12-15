@@ -6,6 +6,7 @@
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
+#include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/planner/operator/logical_extension_operator.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -87,6 +88,9 @@ unordered_map<TableIndex, TableIndex> RebindFragmentInstance(LogicalOperator &op
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 		rebind(op.Cast<LogicalProjection>().table_index);
 		break;
+	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
+		rebind(op.Cast<LogicalExpressionGet>().table_index);
+		break;
 	case LogicalOperatorType::LOGICAL_CTE_REF:
 		rebind(op.Cast<LogicalCTERef>().table_index);
 		break;
@@ -131,10 +135,11 @@ unordered_map<TableIndex, TableIndex> RebindFragmentInstance(LogicalOperator &op
 }
 
 bool OwnsFragmentOutputs(LogicalOperatorType type) {
-	return type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_DUMMY_SCAN ||
-	       type == LogicalOperatorType::LOGICAL_UNION || type == LogicalOperatorType::LOGICAL_EXCEPT ||
-	       type == LogicalOperatorType::LOGICAL_INTERSECT || type == LogicalOperatorType::LOGICAL_GET ||
-	       type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || type == LogicalOperatorType::LOGICAL_CTE_REF;
+	return type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_EXPRESSION_GET ||
+	       type == LogicalOperatorType::LOGICAL_DUMMY_SCAN || type == LogicalOperatorType::LOGICAL_UNION ||
+	       type == LogicalOperatorType::LOGICAL_EXCEPT || type == LogicalOperatorType::LOGICAL_INTERSECT ||
+	       type == LogicalOperatorType::LOGICAL_GET || type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
+	       type == LogicalOperatorType::LOGICAL_CTE_REF;
 }
 
 } // namespace
@@ -393,6 +398,7 @@ vector<ColumnBinding> NativeRuleFragment::ResolveLocalLayout(LogicalOperator &no
 		break;
 	case LogicalOperatorType::LOGICAL_FILTER:
 	case LogicalOperatorType::LOGICAL_PROJECTION:
+	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
 	case LogicalOperatorType::LOGICAL_LIMIT:

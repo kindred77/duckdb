@@ -159,9 +159,14 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		expected = LogicalOperatorType::LOGICAL_PREPARE;
 		break;
 	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
-		expected = op.type == LogicalOperatorType::LOGICAL_CTE_REF ? LogicalOperatorType::LOGICAL_CTE_REF
-		                                                           : LogicalOperatorType::LOGICAL_CHUNK_GET;
-		arity = 0;
+		if (op.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
+			expected = LogicalOperatorType::LOGICAL_EXPRESSION_GET;
+			arity = 1;
+		} else {
+			expected = op.type == LogicalOperatorType::LOGICAL_CTE_REF ? LogicalOperatorType::LOGICAL_CTE_REF
+			                                                           : LogicalOperatorType::LOGICAL_CHUNK_GET;
+			arity = 0;
+		}
 		break;
 	case NativePhysicalImplementation::MATERIALIZED_CTE:
 		expected = LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
@@ -486,6 +491,25 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		break;
 	}
 	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
+		if (logical.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
+			auto &values = logical.Cast<LogicalExpressionGet>();
+			if (node.children[0]->implementation != NativePhysicalImplementation::DUMMY_SCAN ||
+			    values.expressions.empty()) {
+				throw InternalException("Native folded VALUES requires a nonempty row list and one dummy input");
+			}
+			for (auto &row : values.expressions) {
+				if (row.size() != values.expr_types.size()) {
+					throw InternalException("Native folded VALUES row has a different width");
+				}
+				for (idx_t i = 0; i < row.size(); i++) {
+					context.InterruptCheck();
+					if (!row[i]->IsFoldable() ||
+					    !row[i]->GetReturnType().EqualsIncludingCollation(values.expr_types[i])) {
+						throw InternalException("Native folded VALUES expression has incompatible semantics or type");
+					}
+				}
+			}
+		}
 		if (logical.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 			if (!std::holds_alternative<std::monostate>(node.program)) {
 				throw InternalException("Unexpected frozen program on a native CTE consumer");
@@ -708,6 +732,9 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	case NativePhysicalImplementation::TABLE_SCAN:
 		return generator.CreatePlan(local.Cast<LogicalGet>());
 	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
+		if (local.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
+			return generator.CreatePlan(local.Cast<LogicalExpressionGet>(), child(0));
+		}
 		if (local.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 			auto &ref = local.Cast<LogicalCTERef>();
 			if (!generator.materialized_ctes.count(ref.cte_index)) {

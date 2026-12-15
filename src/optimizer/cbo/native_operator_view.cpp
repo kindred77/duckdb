@@ -14,6 +14,7 @@
 #include "duckdb/planner/operator/logical_top_n.hpp"
 #include "duckdb/planner/operator/logical_top_key_filter.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
+#include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/planner/operator/logical_unnest.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
 #include "duckdb/planner/operator/logical_sample.hpp"
@@ -119,6 +120,7 @@ void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &no
 	case LogicalOperatorType::LOGICAL_INTERSECT:
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 	case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
+	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
 	case LogicalOperatorType::LOGICAL_UNNEST:
 	case LogicalOperatorType::LOGICAL_WINDOW:
 	case LogicalOperatorType::LOGICAL_PROJECTION:
@@ -345,6 +347,16 @@ unique_ptr<LogicalOperator> NativeOperatorSnapshot::CopyOperatorWithoutChildren(
 		result = make_uniq<LogicalEmptyResult>(node->Cast<LogicalEmptyResult>().return_types,
 		                                       node->Cast<LogicalEmptyResult>().bindings);
 		break;
+	case LogicalOperatorType::LOGICAL_EXPRESSION_GET: {
+		auto &source = node->Cast<LogicalExpressionGet>();
+		vector<vector<unique_ptr<Expression>>> rows;
+		rows.reserve(source.expressions.size());
+		for (auto &row : source.expressions) {
+			rows.push_back(CopyExpressions(row));
+		}
+		result = make_uniq<LogicalExpressionGet>(source.table_index, source.expr_types, std::move(rows));
+		break;
+	}
 	case LogicalOperatorType::LOGICAL_UNNEST:
 		result = make_uniq<LogicalUnnest>(node->Cast<LogicalUnnest>().unnest_index);
 		break;

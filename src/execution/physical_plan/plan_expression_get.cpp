@@ -2,16 +2,19 @@
 #include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
 #include "duckdb/execution/operator/scan/physical_expression_scan.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/planner/operator/logical_expression_get.hpp"
 
 namespace duckdb {
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalExpressionGet &op) {
 	D_ASSERT(op.children.size() == 1);
-	auto &plan = CreatePlanRecursive(*op.children[0]);
+	return CreatePlan(op, CreatePlanRecursive(*op.children[0]));
+}
 
+PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalExpressionGet &op, PhysicalOperator &input) {
 	auto &expr_scan = Make<PhysicalExpressionScan>(op.types, std::move(op.expressions), op.estimated_cardinality);
-	expr_scan.children.push_back(plan);
+	expr_scan.children.push_back(input);
 
 	auto &cast_expr_scan = expr_scan.Cast<PhysicalExpressionScan>();
 	if (!cast_expr_scan.IsFoldable()) {
@@ -34,6 +37,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalExpressionGet &op) {
 	ColumnDataAppendState append_state;
 	cast_chunk_scan.collection->InitializeAppend(append_state);
 	for (idx_t expression_idx = 0; expression_idx < cast_expr_scan.expressions.size(); expression_idx++) {
+		context.InterruptCheck();
 		if (chunk.size() == STANDARD_VECTOR_SIZE) {
 			cast_chunk_scan.collection->Append(append_state, chunk);
 			chunk.Reset();
