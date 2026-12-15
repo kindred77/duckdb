@@ -7,6 +7,8 @@ namespace duckdb {
 class NativeStatisticsProvider;
 struct MemoBinding;
 
+enum class SharedAggregateLayout : uint8_t { BRANCH_OUTPUT, AGGREGATE_OUTPUT };
+
 struct CandidateExpressionId : public TypedIndex<CandidateExpressionId> {
 	using TypedIndex::TypedIndex;
 };
@@ -46,7 +48,8 @@ public:
 	                                                         GroupExpressionId get, TableIndex projection_index,
 	                                                         const std::function<void()> &checkpoint = {});
 	static optional<NativeCandidatePlan> CreateSharedAggregate(const Memo &memo, GroupExpressionId source,
-	                                                           SearchBudget &budget, Binder &binder);
+	                                                           SearchBudget &budget, Binder &binder,
+	                                                           SharedAggregateLayout layout);
 	static optional<NativeCandidatePlan> CreateTopKeyRewrite(const Memo &memo, const MemoBinding &binding,
 	                                                         SearchBudget &budget, Binder &binder,
 	                                                         vector<idx_t> &output_mapping);
