@@ -12,17 +12,19 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalMaterializedCTE &op) 
 	D_ASSERT(op.children.size() == 2);
 
 	auto cte_body_has_side_effects = GetLogicalProperties(*op.children[0]).has_side_effects;
-	auto use_exchange = planning_recursive_cte_depth == 0 && !GetLogicalProperties(op).has_recursive_cte;
+	const auto policy = planning_recursive_cte_depth == 0 && !GetLogicalProperties(op).has_recursive_cte
+	                        ? CTEExecutionPolicy::ADAPTIVE
+	                        : CTEExecutionPolicy::MATERIALIZE;
 	auto build_child = [&](idx_t slot) -> PhysicalOperator & {
 		return CreatePlanRecursive(*op.children[slot]);
 	};
-	return BuildNativeMaterializedCTE(context, *this, op, op.children[0]->types, cte_body_has_side_effects,
-	                                  use_exchange, build_child);
+	return BuildNativeMaterializedCTE(context, *this, op, op.children[0]->types, cte_body_has_side_effects, policy,
+	                                  build_child);
 }
 
 PhysicalOperator &BuildNativeMaterializedCTE(ClientContext &context, PhysicalPlanGenerator &generator,
                                              LogicalMaterializedCTE &op, const vector<LogicalType> &producer_types,
-                                             bool cte_body_has_side_effects, bool use_exchange,
+                                             bool cte_body_has_side_effects, CTEExecutionPolicy policy,
                                              const std::function<PhysicalOperator &(idx_t)> &child) {
 	// Create the working_table that the PhysicalCTE will use for evaluation.
 	auto working_table = make_shared_ptr<ColumnDataCollection>(context, producer_types);
@@ -40,7 +42,7 @@ PhysicalOperator &BuildNativeMaterializedCTE(ClientContext &context, PhysicalPla
 	generator.materialized_cte_orders[op.table_index] = source_order;
 
 	shared_ptr<PipelineBroadcastExchange> exchange;
-	if (use_exchange) {
+	if (policy == CTEExecutionPolicy::ADAPTIVE) {
 		auto completion_mode = cte_body_has_side_effects
 		                           ? PipelineBroadcastExchangeCompletionMode::RUN_TO_COMPLETION
 		                           : PipelineBroadcastExchangeCompletionMode::STOP_WHEN_UNCONSUMED;

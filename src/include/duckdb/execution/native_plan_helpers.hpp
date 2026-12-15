@@ -10,6 +10,7 @@
 #pragma once
 
 #include "duckdb/common/arena_linked_list.hpp"
+#include "duckdb/common/enums/cte_execution_policy.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/planner/logical_tokens.hpp"
 #include <functional>
@@ -45,7 +46,7 @@ PhysicalOperator &BuildNativeTableInOut(ClientContext &context, PhysicalPlanGene
                                         optional_ptr<const NativeTableInOutInputPlan> input_plan);
 PhysicalOperator &BuildNativeMaterializedCTE(ClientContext &context, PhysicalPlanGenerator &generator,
                                              LogicalMaterializedCTE &op, const vector<LogicalType> &producer_types,
-                                             bool body_has_side_effects, bool use_exchange,
+                                             bool body_has_side_effects, CTEExecutionPolicy policy,
                                              const std::function<PhysicalOperator &(idx_t)> &child);
 PhysicalOperator &BuildNativeExplain(ClientContext &context, PhysicalPlanGenerator &generator, LogicalExplain &op,
                                      PhysicalOperator &child, bool single_plan, string logical_plan_opt);
