@@ -2077,14 +2077,19 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 			work += count * width;
 		};
 		work = ReadPageWorkspaceBound(table, group, page->first_row_ordinal, columns, false, selected.size(),
-		                              multiplicity, limit - resident);
+		                              multiplicity, limit - resident, true);
 		StorageReadBatch batch;
 		{
 			Reservation page_charge(snapshot.domain->manager, work);
+			idx_t delta_scratch = 0;
 			auto delta_charge = [&](idx_t bytes, idx_t rows) {
 				stop();
-				bound(rows, 512);
-				bound(bytes, 16 + multiplicity * 4);
+				const auto scratch = Add(rows * 512, bytes * 16, limit);
+				bound(bytes, multiplicity * 4);
+				if (scratch > delta_scratch) {
+					bound(scratch - delta_scratch, 1);
+				}
+				delta_scratch = MaxValue(delta_scratch, scratch);
 				page_charge.Resize(work);
 			};
 			ReadData(snapshot, overlay, table, tablet, group, page->first_row_ordinal, page->row_count, columns, false,

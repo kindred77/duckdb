@@ -1197,6 +1197,7 @@ struct RocksScanState final : public LocalTableFunctionState {
 	std::optional<ScanReadMetrics> completed_metrics;
 	idx_t metrics_source = 0;
 	uint64_t native_filter_input_rows = 0, native_selected_rows = 0, native_output_rows = 0;
+	uint64_t native_scan_rows_copied = 0, native_compact_output_reserved_bytes = 0;
 	uint64_t row_targets_encoded = 0;
 	uint64_t primary_lookup_requests = 0;
 	StorageReadMetrics lookup_metrics;
@@ -1932,6 +1933,13 @@ void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &
 		if (remaining != scanned.size()) {
 			scanned.Slice(selection, remaining);
 		}
+		if (!state.include_targets) {
+			const auto compact = state.cursor->TryCompactOutput(scanned);
+			if (state.profiled && compact) {
+				state.native_scan_rows_copied += scanned.size();
+				state.native_compact_output_reserved_bytes += compact;
+			}
+		}
 		PublishScanOutput(state, scanned, output);
 		return;
 	}
@@ -1967,7 +1975,8 @@ void GetMetrics(TableFunctionGetMetricsInput &input) {
 	const bool lookup = bool(input.bind_data->Cast<RocksScanBind>().lookup);
 	auto counters = lookup ? OperatorMetrics::CounterSnapshot {} : CursorCounters(metrics);
 	if (!lookup && state.read_mode == ScanReadMode::Full) {
-		counters["rocks_scan.native.scan_rows_copied"] = 0;
+		counters["rocks_scan.native.scan_rows_copied"] = state.native_scan_rows_copied;
+		counters["rocks_scan.native.compact_output_reserved_bytes"] = state.native_compact_output_reserved_bytes;
 	}
 	counters["rocks_scan.native.filter_input_rows"] = state.native_filter_input_rows;
 	counters["rocks_scan.native.selected_rows"] = state.native_selected_rows;
