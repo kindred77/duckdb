@@ -334,21 +334,27 @@ MemoState MemoSearchRegistry::ReadState(const unordered_map<idx_t, Memo::SearchS
 
 bool MemoSearchRegistry::DependenciesAreCurrent(const Memo::SearchState &state) const {
 	const auto epoch = memo.GetLogicalPropertiesEpoch();
-	if (state.dependencies_epoch == epoch) {
+	const bool same_epoch = state.dependencies_epoch == epoch;
+	if (same_epoch && !state.next_dependency.IsValid()) {
 		return state.dependencies_current;
 	}
+	auto &dependencies = state.exploration_dependencies;
+	auto next = same_epoch ? dependencies.lower_bound(state.next_dependency.GetIndex()) : dependencies.begin();
 	bool current = true;
-	for (auto &dependency : state.exploration_dependencies) {
+	for (; next != dependencies.end(); ++next) {
 		if (budget && !budget->TryConsumeWork(SearchWork::CONTEXT)) {
+			state.dependencies_epoch = epoch;
+			state.next_dependency = optional_idx(next->first);
 			return false;
 		}
-		if (dependency.first >= memo.GetGroupCount() ||
-		    !(dependency.second == memo.GetLogicalPropertiesVersion(GroupId(dependency.first)))) {
+		if (next->first >= memo.GetGroupCount() ||
+		    !(next->second == memo.GetLogicalPropertiesVersion(GroupId(next->first)))) {
 			current = false;
 			break;
 		}
 	}
 	state.dependencies_epoch = epoch;
+	state.next_dependency = optional_idx();
 	state.dependencies_current = current;
 	return current;
 }
@@ -376,6 +382,7 @@ void MemoSearchRegistry::WriteState(unordered_map<idx_t, Memo::SearchState> &sta
 		entry.global_exploration = true;
 		entry.exploration_dependencies.clear();
 		entry.dependencies_epoch = DConstants::INVALID_INDEX;
+		entry.next_dependency = optional_idx();
 	}
 }
 
@@ -439,33 +446,38 @@ void MemoSearchRegistry::CompleteExploration(GroupExpressionId expression, bool 
 }
 
 bool MemoSearchRegistry::AppendExplorationDependencies(const unordered_map<idx_t, Memo::SearchState> &states,
-                                                       GroupId group,
-                                                       map<idx_t, GroupPropertyVersion> &dependencies) const {
+                                                       GroupId group, map<idx_t, GroupPropertyVersion> &dependencies,
+                                                       optional_idx &next_dependency) const {
 	auto found = states.find(session);
 	if (found == states.end() || !found->second.exploration_complete ||
 	    !(found->second.properties == memo.GetLogicalPropertiesVersion(group)) ||
 	    !DependenciesAreCurrent(found->second)) {
 		return false;
 	}
-	for (auto &dependency : found->second.exploration_dependencies) {
+	const auto &source = found->second.exploration_dependencies;
+	auto next = next_dependency.IsValid() ? source.lower_bound(next_dependency.GetIndex()) : source.begin();
+	for (; next != source.end(); ++next) {
 		if (budget && !budget->TryConsumeWork(SearchWork::CONTEXT)) {
+			next_dependency = optional_idx(next->first);
 			return false;
 		}
-		dependencies.insert(dependency);
+		dependencies.insert(*next);
 	}
+	next_dependency = optional_idx();
 	return true;
 }
 
-bool MemoSearchRegistry::AppendExplorationDependencies(GroupId group,
-                                                       map<idx_t, GroupPropertyVersion> &dependencies) const {
+bool MemoSearchRegistry::AppendExplorationDependencies(GroupId group, map<idx_t, GroupPropertyVersion> &dependencies,
+                                                       optional_idx &next_dependency) const {
 	group = memo.ResolveGroup(group);
-	return AppendExplorationDependencies(memo.groups[group.index]->search_states, group, dependencies);
+	return AppendExplorationDependencies(memo.groups[group.index]->search_states, group, dependencies, next_dependency);
 }
 
 bool MemoSearchRegistry::AppendExplorationDependencies(GroupExpressionId expression,
-                                                       map<idx_t, GroupPropertyVersion> &dependencies) const {
+                                                       map<idx_t, GroupPropertyVersion> &dependencies,
+                                                       optional_idx &next_dependency) const {
 	return AppendExplorationDependencies(memo.GetExpression(expression).search_states,
-	                                     memo.GetExpressionGroup(expression), dependencies);
+	                                     memo.GetExpressionGroup(expression), dependencies, next_dependency);
 }
 
 bool MemoSearchRegistry::HasGlobalExplorationDependency(const unordered_map<idx_t, Memo::SearchState> &states,

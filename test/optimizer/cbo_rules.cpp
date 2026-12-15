@@ -1999,7 +1999,8 @@ TEST_CASE("CBO exploration rule dispatch resumes across stage work stops",
 TEST_CASE("CBO exploration resumes wide dependency dispatch after stage budget stops",
           "[cbo][cbo_exploration_jobs][cbo_exploration_closure][cbo_wide_exploration_dispatch]") {
 	const bool wide_group = GENERATE(false, true);
-	CAPTURE(wide_group);
+	const bool global = GENERATE(false, true);
+	CAPTURE(wide_group, global);
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto binder = Binder::CreateBinder(*con.context);
@@ -2033,6 +2034,7 @@ TEST_CASE("CBO exploration resumes wide dependency dispatch after stage budget s
 	unordered_set<idx_t> visited;
 	NativeRuleRegistry registry;
 	auto rule = RegistryConstantRule("observe_wide_dispatch");
+	rule.dependency = global ? NativeRuleDependency::MEMO_VERSION : NativeRuleDependency::BINDING_LAYOUTS;
 	rule.legal = [&](const MemoBinding &binding, NativeRuleContext &) {
 		visited.insert(binding.expression.index);
 		return false;
@@ -2058,6 +2060,73 @@ TEST_CASE("CBO exploration resumes wide dependency dispatch after stage budget s
 	REQUIRE(result == SchedulerResult::COMPLETED);
 	CHECK(jobs.GetState(root) == MemoState::EXPLORED);
 	CHECK(visited.size() == width);
+}
+
+TEST_CASE("CBO validates wide local exploration proofs across budget stops",
+          "[cbo][cbo_exploration_jobs][cbo_exploration_closure][cbo_wide_exploration_dispatch]") {
+	const bool change_dependency = GENERATE(false, true);
+	CAPTURE(change_dependency);
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	vector<GroupId> sources;
+	map<idx_t, GroupPropertyVersion> dependencies;
+	for (idx_t i = 0; i < 65; i++) {
+		auto source = memo.InsertLogicalPlan(RuleConstant(i + 10, NumericCast<int32_t>(i)));
+		sources.push_back(source);
+		dependencies.emplace(source.index, memo.GetLogicalPropertiesVersion(source));
+	}
+	REQUIRE(dependencies.size() == 65);
+	SearchBudget budget(*con.context, 1000);
+	MemoSearchRegistry states(memo, budget);
+	states.SetState(root, MemoState::EXPLORING);
+	states.CompleteExploration(root, false, std::move(dependencies));
+	{
+		SearchBudget::WorkScope scope(budget, 1);
+		REQUIRE_THROWS_AS(states.GetState(root), SearchBudget::WorkLimitReached);
+	}
+	auto state = MemoState::UNEXPLORED;
+	for (idx_t i = 0; i < 4 && state != MemoState::EXPLORED; i++) {
+		{
+			SearchBudget::WorkScope scope(budget, 24, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			state = states.GetState(root);
+			if (i == 0) {
+				REQUIRE(scope.IsSearchStopped());
+			}
+		}
+		if (i == 0 && change_dependency) {
+			const auto source = sources.front();
+			const auto expression = memo.GetRepresentativeExpressionId(source);
+			auto alternate = RuleConstant(500, 0);
+			alternate->expressions[0] = BoundCastExpression::AddCastToType(
+			    *con.context, make_uniq<BoundConstantExpression>(Value("0")), LogicalType::INTEGER);
+			alternate->ResolveOperatorTypes();
+			const auto before = memo.GetLogicalPropertiesVersion(source);
+			memo.InsertEquivalentExpression(source,
+			                                NativeOperatorSnapshot::CaptureOperator(std::move(alternate)).snapshot,
+			                                memo.GetChildGroups(expression));
+			REQUIRE_FALSE(before == memo.GetLogicalPropertiesVersion(source));
+		}
+	}
+	CHECK(state == (change_dependency ? MemoState::UNEXPLORED : MemoState::EXPLORED));
+	if (!change_dependency) {
+		map<idx_t, GroupPropertyVersion> copied;
+		optional_idx next_dependency;
+		bool complete = false;
+		for (idx_t i = 0; i < 4 && !complete; i++) {
+			SearchBudget::WorkScope scope(budget, 24, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			complete = states.AppendExplorationDependencies(root, copied, next_dependency);
+			if (!complete) {
+				REQUIRE(scope.IsSearchStopped());
+			}
+		}
+		REQUIRE(complete);
+		REQUIRE(copied.size() == sources.size());
+		for (auto source : sources) {
+			CHECK(copied.at(source.index) == memo.GetLogicalPropertiesVersion(source));
+		}
+	}
 }
 
 TEST_CASE("CBO rooted exploration excludes unrelated Memo groups", "[cbo][cbo_exploration_jobs]") {
