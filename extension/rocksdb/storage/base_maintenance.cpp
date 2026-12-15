@@ -50,7 +50,7 @@ struct MaintenanceEntry {
 	std::optional<RowGroupCompactionCandidate> after_debt;
 	uint32_t debt_through_group = 0;
 	uint8_t phase = 0;
-	uint8_t reclaim_followups = 0;
+	uint8_t progress_followups = 0;
 	TableId after_l0_table = 0;
 	TabletId after_l0_tablet = 0;
 	string last_error;
@@ -335,24 +335,24 @@ struct BaseMaintenance::State {
 			}
 		}
 		entry.explicit_turn = false;
-		auto continue_reclaim = [&](bool more) {
-			const bool followup = entry.reclaim_followups != 0;
+		auto continue_progress = [&](bool more) {
+			const bool followup = entry.progress_followups != 0;
 			if (followup) {
-				--entry.reclaim_followups;
+				--entry.progress_followups;
 			}
 			return more || followup;
 		};
 		if (entry.file_pressure && !entry.extra_file_pass) {
 			entry.extra_file_pass = true;
-			return continue_reclaim(RunFiles(entry));
+			return continue_progress(RunFiles(entry));
 		}
 		entry.extra_file_pass = false;
 		const auto phase = entry.phase;
 		entry.phase = (phase + 1) % 4;
-		return continue_reclaim(phase == 0   ? RunPending(entry)
-		                        : phase == 1 ? RunFiles(entry)
-		                        : phase == 2 ? RunL0(entry)
-		                                     : RunDebt(entry));
+		return continue_progress(phase == 0   ? RunPending(entry)
+		                         : phase == 1 ? RunFiles(entry)
+		                         : phase == 2 ? RunL0(entry)
+		                                      : RunDebt(entry));
 	}
 	std::optional<bool> Publish(MaintenanceEntry &entry, StorageTransaction &transaction, TableId table,
 	                            TabletId tablet, optional_ptr<CommitOutcome> outcome_result = nullptr) {
@@ -423,7 +423,7 @@ struct BaseMaintenance::State {
 		const auto reclaimed = entry.domain->Reclaim(1);
 		if (reclaimed) {
 			// Finish the existing phase rotation before waiting after reclamation.
-			entry.reclaim_followups = 4;
+			entry.progress_followups = 4;
 		}
 		CompactionOptions limits;
 		const auto policy = domain_detail::ReadNodeBaseConfiguration(DBConfig::GetConfig(db));
@@ -575,6 +575,9 @@ struct BaseMaintenance::State {
 				}
 				remaining -= result.input_bytes;
 				if (const auto published = Publish(entry, *transaction, candidate->table_id, candidate->tablet_id)) {
+					if (*published) {
+						entry.progress_followups = 4;
+					}
 					return *published;
 				}
 			} catch (...) {
