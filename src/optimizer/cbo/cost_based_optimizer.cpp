@@ -15,14 +15,17 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/logical_plan_verifier.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_explain.hpp"
+#include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_prepare.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -79,7 +82,41 @@ bool IsSingletonOuterJoin(const LogicalOperator &op) {
 	        (aggregate.grouping_sets.size() == 1 && aggregate.grouping_sets[0].empty()));
 }
 
-void NormalizeSingletonOuterJoins(unique_ptr<LogicalOperator> &plan, SearchBudget &budget) {
+bool CanLowerLiteralValues(ClientContext &context, const LogicalExpressionGet &values) {
+	if (values.children.size() != 1 || values.children[0]->type != LogicalOperatorType::LOGICAL_DUMMY_SCAN ||
+	    !values.children[0]->children.empty() || values.expressions.size() != 1 || values.expr_types.empty() ||
+	    values.expressions[0].size() != values.expr_types.size() || values.expr_types.size() > 100000) {
+		return false;
+	}
+	for (idx_t i = 0; i < values.expr_types.size(); i++) {
+		context.InterruptCheck();
+		auto &expression = *values.expressions[0][i];
+		auto &type = values.expr_types[i];
+		if (!expression.GetReturnType().EqualsIncludingCollation(type)) {
+			return false;
+		}
+		if (expression.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+			continue;
+		}
+		// Binding can wrap a literal with a no-op cast when inferring the VALUES column type.
+		if (!BoundCastExpression::IsCast(expression)) {
+			return false;
+		}
+		auto &cast = expression.Cast<BoundFunctionExpression>();
+		if (!BoundCastExpression::HasValidBindData(cast)) {
+			return false;
+		}
+		auto &child = BoundCastExpression::Child(cast);
+		if (child.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+		    !child.GetReturnType().EqualsIncludingCollation(type) ||
+		    !BoundCastExpression::GetBoundCast(cast).IsNopCast()) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void LowerNativeInputOperators(unique_ptr<LogicalOperator> &plan, SearchBudget &budget) {
 	vector<pair<reference<unique_ptr<LogicalOperator>>, idx_t>> pending;
 	pending.emplace_back(plan, 0);
 	idx_t nodes = 0;
@@ -88,12 +125,19 @@ void NormalizeSingletonOuterJoins(unique_ptr<LogicalOperator> &plan, SearchBudge
 		pending.pop_back();
 		budget.RecordMandatoryWork();
 		if (entry.second >= 1000 || ++nodes > 100000) {
-			throw InvalidInputException("CBO singleton join preparation traversal limit exceeded");
+			throw InvalidInputException("CBO input lowering traversal limit exceeded");
 		}
 		auto &node = entry.first.get();
+		unique_ptr<LogicalOperator> replacement;
 		if (IsSingletonOuterJoin(*node)) {
-			auto replacement =
-			    make_uniq<LogicalCrossProduct>(std::move(node->children[0]), std::move(node->children[1]));
+			replacement = make_uniq<LogicalCrossProduct>(std::move(node->children[0]), std::move(node->children[1]));
+		} else if (node->type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
+			// Admission permits only one literal row over a dummy scan, with exactly the projected types.
+			auto &values = node->Cast<LogicalExpressionGet>();
+			replacement = make_uniq<LogicalProjection>(values.table_index, std::move(values.expressions[0]));
+			replacement->children = std::move(values.children);
+		}
+		if (replacement) {
 			replacement->types = std::move(node->types);
 			if (node->has_estimated_cardinality) {
 				replacement->SetEstimatedCardinality(node->estimated_cardinality);
@@ -200,12 +244,19 @@ bool CostBasedOptimizer::CanOptimize(ClientContext &context, const LogicalOperat
 				return false;
 			}
 		}
-		try {
-			NativeOperatorSnapshot::ValidateSupportedOperator(op);
-		} catch (const NotImplementedException &) {
-			return false;
+		const bool literal_values = op.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET;
+		if (literal_values) {
+			if (!CanLowerLiteralValues(context, op.Cast<LogicalExpressionGet>())) {
+				return false;
+			}
+		} else {
+			try {
+				NativeOperatorSnapshot::ValidateSupportedOperator(op);
+			} catch (const NotImplementedException &) {
+				return false;
+			}
 		}
-		bool supported = IsSingletonOuterJoin(op) ||
+		bool supported = literal_values || IsSingletonOuterJoin(op) ||
 		                 (op.type == LogicalOperatorType::LOGICAL_CTE_REF &&
 		                  NativePhysicalPlanBuilder::IsSupported(op, NativePhysicalImplementation::COLUMN_DATA_SCAN,
 		                                                         op.children.size()));
@@ -435,7 +486,7 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	SearchStage::Validate(stages, registry.GetRuleCount(), budget);
 	Optimizer native(binder, context);
 	CTEFilterDependency::Clear(*plan);
-	NormalizeSingletonOuterJoins(plan, budget);
+	LowerNativeInputOperators(plan, budget);
 	if (policy.enabled) {
 		plan = NativeRuleAdapter::NormalizeInput(native, std::move(plan), budget);
 	}
