@@ -343,3 +343,23 @@ estimate 和 begin_costing，分别计组统计、选中计划基线统计、种
 改后重复聚合总增量仍有 602、584 微秒。单行过滤的 native_relation_filter_pushdown
 增量为 110、107 微秒，后续需区分可从孩子取得的谓词与无谓词路径。
 未交替运行不同版本，保留客户端预警。
+
+## 无过滤来源的聚合绑定
+
+依据[聚合自身与输入的过滤来源](gporca_alignment_a6_filter_region_promise.md#聚合自身与输入的过滤来源)
+在局部匹配后排除无谓词可改写的绑定。
+[48 条规划记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/aggregate_filter.tsv)
+相对 aggregate_root.tsv 仅 8 条完整入口记录的可选工作量变化。
+两种剪枝模式下，重复聚合开启 CSE 后由 1750 降至 1721，关闭时由 998 降至 979。
+无重复聚合两侧均减少 19。必需工作量、候选、上下文、剪枝数和选中成本一致。
+
+[改后分段](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/aggregate_filter_phases.tsv)
+使用上一节同一插桩程序，third、fourth 分别与 aggregate_root_phases.tsv 的同名轮次对照。
+384 个正式样本与改后未插桩入口的工作量、候选数和选中成本一致。重复聚合的
+native_relation_filter_pushdown 在 CSE 关闭时从 2 次降至 0 次，开启时从 4 次降至 1 次。
+两轮配对增量分别为 17、18 微秒。单行过滤仍从关闭时 4 次升到开启时 8 次，
+增量为 106、107 微秒，需继续定位有实际谓词时的重复工作。保留客户端预警。
+
+217 项定向回归通过，含 Q16 两种剪枝模式和原预算。另跑 filter_region、
+native_aggregate_rewrites、native_grouped_distinct、native_ungrouped_distinct 和
+aggregate_alternatives 五个 SQL 文件，全部通过，两批均无跳过。
