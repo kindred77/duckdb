@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "duckdb/planner/column_binding.hpp"
+#include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/optimizer/rule.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/parser/expression_map.hpp"
@@ -28,6 +28,8 @@ struct CommonSubExpression {
 
 struct CommonSubExpressionAnalysis {
 	vector<CommonSubExpression> expressions;
+	//! First input slot for each binding, populated only when checking repeated expressions.
+	column_binding_map_t<idx_t> input_slots;
 	//! Repeated inline aggregate FILTER path -> first filter path.
 	map<vector<idx_t>, vector<idx_t>> inline_filter_sources;
 };

@@ -809,6 +809,26 @@ TEST_CASE("CBO scan snapshots reuse the acquired source column statistics", "[cb
 	REQUIRE(result.columns[0].statistics);
 	CHECK(NumericStats::Max(*result.columns[0].statistics) == Value::INTEGER(10));
 	CHECK(*calls == (filtered ? 2 : 1));
+
+	auto snapshot = provider.GetGroupStatisticsSnapshot(root);
+	const auto before = budget.GetMandatoryWorkCount();
+	auto input = snapshot->CopyDerivationInput(budget);
+	const auto after = budget.GetMandatoryWorkCount();
+	auto exported = snapshot->CopyStatistics(budget);
+	CHECK(budget.GetMandatoryWorkCount() - after == after - before + input.columns.size());
+	REQUIRE(input.columns.size() == 1);
+	REQUIRE(input.columns[0].statistics);
+	CHECK(input.columns[0].statistics == snapshot->GetColumns()[0].statistics);
+	CHECK(exported.columns[0].statistics != input.columns[0].statistics);
+	REQUIRE(input.relation.columns[0].base_stats);
+	NumericStats::SetMax(*input.relation.columns[0].base_stats, Value::INTEGER(4));
+	input.columns[0].statistics.reset();
+	auto second = snapshot->CopyDerivationInput(budget);
+	REQUIRE(second.relation.columns[0].base_stats);
+	CHECK(NumericStats::Max(*second.relation.columns[0].base_stats) == Value::INTEGER(10));
+	REQUIRE(second.columns[0].statistics);
+	CHECK(NumericStats::Max(*second.columns[0].statistics) == Value::INTEGER(10));
+	CHECK(*calls == (filtered ? 2 : 1));
 	con.Rollback();
 }
 

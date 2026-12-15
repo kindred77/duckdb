@@ -303,15 +303,18 @@ public:
 	                           const vector<LogicalType> &types, const map<vector<idx_t>, idx_t> &occurrences,
 	                           const CommonSubExpressionAnalysis &analysis, const std::function<void()> &checkpoint)
 	    : index(index), input_types(types), occurrences(occurrences), class_slots(analysis.expressions.size()),
-	      filter_sources(analysis.inline_filter_sources), checkpoint(checkpoint) {
+	      filter_sources(analysis.inline_filter_sources), checkpoint(checkpoint), input_slots(analysis.input_slots) {
 		for (const auto &filter : filter_sources) {
 			checkpoint();
 			rewritten_filters.emplace(filter.second, nullptr);
 		}
+		if (input_slots.size() == bindings.size()) {
+			return;
+		}
 		for (idx_t i = 0; i < bindings.size(); i++) {
 			checkpoint();
-			auto inserted = input_slots.emplace(bindings[i], i);
-			if (!inserted.second && !types[i].EqualsIncludingCollation(types[inserted.first->second])) {
+			const auto first = input_slots.at(bindings[i]);
+			if (i != first && !types[i].EqualsIncludingCollation(types[first])) {
 				throw CommonSubExpressionGenerationStopped();
 			}
 		}
@@ -394,7 +397,7 @@ private:
 	const map<vector<idx_t>, vector<idx_t>> &filter_sources;
 	map<vector<idx_t>, optional_ptr<const Expression>> rewritten_filters;
 	const std::function<void()> &checkpoint;
-	column_binding_map_t<idx_t> input_slots;
+	const column_binding_map_t<idx_t> &input_slots;
 	column_binding_map_t<ProjectionIndex> passthrough;
 	vector<idx_t> path;
 	vector<unique_ptr<Expression>> expressions;

@@ -268,6 +268,7 @@ TEST_CASE("Memo CSE needs only the visibility pass when no pair can exist",
 	auto result = handle->AnalyzeCommonSubExpressions();
 	REQUIRE(result);
 	CHECK(result->expressions.empty());
+	CHECK(result->input_slots.empty());
 	CHECK_FALSE(scope.IsSearchStopped());
 	con.Rollback();
 }
@@ -317,7 +318,17 @@ TEST_CASE("Memo common expression analysis owns positions and respects search st
 	      (aggregate ? vector<vector<idx_t>> {{0, 0}, {1, 0}} : vector<vector<idx_t>> {{0, 0}, {1}}));
 	CHECK(entry.node_count == 2);
 	REQUIRE(handle->GetChildBindings().size() == 1);
-	CHECK(entry.input_bindings == vector<ColumnBinding> {handle->GetChildBindings()[0][0]});
+	const auto &bindings = handle->GetChildBindings()[0];
+	CHECK(entry.input_bindings == vector<ColumnBinding> {bindings[0]});
+	REQUIRE(bindings.size() == 2);
+	CHECK(first->input_slots.at(bindings[0]) == 0);
+	CHECK(first->input_slots.at(bindings[1]) == 1);
+	auto repeated = CommonSubExpressionOptimizer::Analyze(handle->GetOperator(),
+	                                                      {bindings[1], bindings[0], bindings[1]}, 32, [] {});
+	REQUIRE(repeated);
+	REQUIRE(repeated->input_slots.size() == 2);
+	CHECK(repeated->input_slots.at(bindings[1]) == 0);
+	CHECK(repeated->input_slots.at(bindings[0]) == 1);
 	CHECK(second->expressions.at(0).occurrences == entry.occurrences);
 	CHECK(second->expressions.at(0).node_count == entry.node_count);
 	CHECK(second->expressions.at(0).input_bindings == entry.input_bindings);

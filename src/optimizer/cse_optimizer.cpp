@@ -15,7 +15,6 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
-#include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/binder.hpp"
 
 namespace duckdb {
@@ -378,7 +377,7 @@ bool HasVisibleExpressionTree(const Expression &expr, idx_t remaining_depth, idx
 	return visible;
 }
 
-bool CollectShareableInputs(const Expression &expr, const column_binding_set_t &input_bindings,
+bool CollectShareableInputs(const Expression &expr, const column_binding_map_t<idx_t> &input_bindings,
                             column_binding_set_t &used, vector<ColumnBinding> &ordered, idx_t &node_count,
                             const std::function<void()> &checkpoint) {
 	checkpoint();
@@ -450,24 +449,23 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 	if (!analysis.valid) {
 		return nullopt;
 	}
-	optional<column_binding_set_t> inputs;
+	auto &inputs = result.input_slots;
 	for (const auto &entry : state.expression_count) {
 		checkpoint();
 		if (entry.second.count <= 1) {
 			continue;
 		}
-		if (!inputs) {
-			inputs.emplace();
-			for (const auto &binding : input_bindings) {
+		if (inputs.empty()) {
+			for (idx_t i = 0; i < input_bindings.size(); i++) {
 				checkpoint();
-				inputs->insert(binding);
+				inputs.emplace(input_bindings[i], i);
 			}
 		}
 		const auto &expr = entry.first.get();
 		column_binding_set_t used;
 		vector<ColumnBinding> ordered;
 		idx_t node_count = 0;
-		if (CollectShareableInputs(expr, *inputs, used, ordered, node_count, checkpoint) && !expr.CanThrow()) {
+		if (CollectShareableInputs(expr, inputs, used, ordered, node_count, checkpoint) && !expr.CanThrow()) {
 			auto &paths = analysis.occurrences[entry.second.analysis_index.GetIndex()];
 			result.expressions.push_back(
 			    {std::move(paths.repeated), node_count, std::move(ordered), std::move(paths.conditional)});
