@@ -11,6 +11,8 @@
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/remove_redundant_order.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -166,6 +168,76 @@ TEST_CASE("Common expression extraction preserves collation identity", "[cbo][cb
 	} else {
 		CHECK(planner.plan->children[0]->type == LogicalOperatorType::LOGICAL_GET);
 	}
+	con.Rollback();
+}
+
+TEST_CASE("Common expression extraction matches typed conjunction children in order", "[cbo][cbo_cse_identity]") {
+	struct PredicateBindData : FunctionData {
+		explicit PredicateBindData(bool nocase_p) : nocase(nocase_p) {
+		}
+		bool nocase;
+		unique_ptr<FunctionData> Copy() const override {
+			return make_uniq<PredicateBindData>(nocase);
+		}
+		bool Equals(const FunctionData &other) const override {
+			return nocase == other.Cast<PredicateBindData>().nocase;
+		}
+	};
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cse_identity(s VARCHAR); INSERT INTO cse_identity VALUES ('v')"));
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT s FROM cse_identity");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto &projection = planner.plan->Cast<LogicalProjection>();
+	const auto input = projection.expressions[0]->Cast<BoundColumnRefExpression>().Binding();
+	ScalarFunction predicate("cse_typed_predicate", {LogicalType::VARCHAR}, LogicalType::BOOLEAN,
+	                         [](DataChunk &args, ExpressionState &state, Vector &result) {
+		                         const auto &expr = state.expr.Cast<BoundFunctionExpression>();
+		                         const auto &type = expr.GetChildren()[0]->GetReturnType();
+		                         const bool nocase = StringType::GetCollation(type) == "nocase";
+		                         const bool expected = expr.BindInfo()->Cast<PredicateBindData>().nocase;
+		                         result.Reference(Value::BOOLEAN(nocase == expected), count_t(args.size()));
+	                         });
+	auto call = [&](const char *collation, bool nocase) {
+		vector<unique_ptr<Expression>> children;
+		children.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::VARCHAR_COLLATION(collation), input));
+		return make_uniq<BoundFunctionExpression>(BoundScalarFunction(predicate), std::move(children),
+		                                          make_uniq<PredicateBindData>(nocase));
+	};
+	auto ordered = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND, call("nocase", true),
+	                                                     call("nfc", false));
+	auto swapped = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND, call("nocase", false),
+	                                                     call("nfc", true));
+	REQUIRE(ordered->Hash() == swapped->Hash());
+	REQUIRE(ordered->Equals(*swapped));
+	projection.expressions.clear();
+	projection.expressions.push_back(ordered->Copy());
+	projection.expressions.push_back(std::move(swapped));
+	projection.expressions.push_back(std::move(ordered));
+	const auto output = projection.children[0]->GetColumnBindings();
+	auto analysis = CommonSubExpressionOptimizer::Analyze(projection, output, 32, [] {});
+	REQUIRE(analysis);
+	REQUIRE(analysis->expressions.size() == 2);
+	CHECK(analysis->expressions[0].occurrences == vector<vector<idx_t>> {{0}, {2}});
+	CHECK(analysis->expressions[1].occurrences == vector<vector<idx_t>> {{0, 0}, {2, 0}});
+	CommonSubExpressionOptimizer optimizer(*planner.binder);
+	optimizer.VisitOperator(projection);
+	CHECK(projection.expressions[1]->GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION);
+	REQUIRE(projection.expressions[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF);
+	REQUIRE(projection.expressions[2]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF);
+	CHECK(projection.expressions[0]->Cast<BoundColumnRefExpression>().Binding() ==
+	      projection.expressions[2]->Cast<BoundColumnRefExpression>().Binding());
+	planner.plan->ResolveOperatorTypes();
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(planner.plan)));
+	REQUIRE_NO_FAIL(*result);
+	CHECK(result->Collection().Count() == 1);
+	CHECK(result->Collection().GetValue(0, 0) == Value::BOOLEAN(true));
+	CHECK(result->Collection().GetValue(1, 0) == Value::BOOLEAN(false));
+	CHECK(result->Collection().GetValue(2, 0) == Value::BOOLEAN(true));
 	con.Rollback();
 }
 
