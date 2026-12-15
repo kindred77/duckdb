@@ -8,6 +8,7 @@
 #include "../../extension/rocksdb/execution/rocks_planning_facts.hpp"
 #include "duckdb/planner/operator/logical_top_n.hpp"
 #include "storage_test_helpers.hpp"
+#include "storage_file_observation.hpp"
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
 #include "../../extension/rocksdb/storage/tablet_metadata.hpp"
 #include "test_exception_matcher.hpp"
@@ -4861,6 +4862,9 @@ TEST_CASE("Default Rocks background maintenance measures durable foreground and 
 
 TEST_CASE("Default Base reclamation records bounded progress after releasing an old snapshot",
           "[.][rocks_base_gc_cost]") {
+	const auto file_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_GC_FILES");
+	REQUIRE((file_mode.empty() || file_mode == "80"));
+	const idx_t file_count = file_mode.empty() ? 8 : 80;
 	DBConfig config;
 	config.SetOptionByName("threads", Value::BIGINT(1));
 	config.SetOptionByName("async_threads", Value::BIGINT(0));
@@ -4895,7 +4899,7 @@ TEST_CASE("Default Base reclamation records bounded progress after releasing an 
 	};
 	vector<BaseFileRef> retired;
 	RowGroupId group = 1;
-	for (idx_t version = 0; version < 8; ++version) {
+	for (idx_t version = 0; version < file_count; ++version) {
 		{
 			auto current = domain->CaptureSnapshot();
 			const auto files = current->BaseFiles(table, 1, group);
@@ -4990,14 +4994,15 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	const bool continuous_reclaim = reclaim_mode == "continuous";
 	REQUIRE((tablet_mode.empty() || tablet_mode == "2"));
 	REQUIRE((gc_mode.empty() || gc_mode == "1"));
-	REQUIRE((stability_mode.empty() || stability_mode == "1"));
+	REQUIRE((stability_mode.empty() || stability_mode == "1" || stability_mode == "debt"));
 	const bool stability = !stability_mode.empty();
+	const bool observe_debt = stability_mode == "debt";
 	const bool multiple_tablets = !tablet_mode.empty(), check_gc = !gc_mode.empty();
 	REQUIRE((mutations || (!multiple_tablets && !check_gc)));
-	REQUIRE((!stability || (mutations && multiple_tablets && check_gc && !smoke && !profile)));
+	REQUIRE((!stability || (mutations && multiple_tablets && check_gc && (!smoke || observe_debt) && !profile)));
 	const idx_t request_stride = mutations && smoke ? 256 : max_requests;
 	const idx_t seed_rows = smoke ? (mutations ? 32768 : 8192) : 524288 + 8192;
-	const auto seconds = smoke ? (continuous_reclaim ? 12 : 2) : stability ? 180 : 60;
+	const auto seconds = smoke ? (continuous_reclaim ? 12 : 2) : observe_debt ? 600 : stability ? 180 : 60;
 	const auto selected_case = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_CASE");
 	REQUIRE((selected_case.empty() || selected_case == "rocks_1" || selected_case == "rocks_2" ||
 	         selected_case == "native_1" || selected_case == "native_2"));
@@ -5005,6 +5010,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	REQUIRE((!native_reclaim ||
 	         (mutations && multiple_tablets && check_gc && !profile && (!stability || continuous_reclaim) &&
 	          (selected_case == "rocks_1" || selected_case == "rocks_2"))));
+	REQUIRE((!observe_debt || continuous_reclaim));
 	const auto proof_path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
 	REQUIRE_FALSE(proof_path.empty());
 	DBConfig observer_config;
@@ -5039,6 +5045,9 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	                                         "case,phase,pass,begin_us,end_us,status,input_bytes,closures,has_more,"
 	                                         "clean_skipped,sequence_before,sequence_after,horizon\n")
 	                                  : nullptr;
+	auto space_file = observe_debt ? open(".multiwriter.space.csv", "case,phase,elapsed_us,sst_files,sst_bytes,"
+	                                                                "wal_files,wal_bytes,base_files,base_bytes\n")
+	                               : nullptr;
 	auto append = [&](FileHandle &file, string text) {
 		fs.Write(file, text.data(), text.size(), idx_t(file.GetFileSize()));
 	};
@@ -5385,7 +5394,10 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 				native_samples.reserve(native_reclaim ? 128 : 0);
 				uint32_t running_pass = 0;
 				idx_t running_horizon = 0;
-				const idx_t horizon_count = continuous_reclaim ? (stability ? 9 : 3) : 1;
+				const idx_t horizon_count = continuous_reclaim ? (observe_debt ? (smoke ? 3 : 30)
+				                                                  : stability  ? 9
+				                                                               : 3)
+				                                               : 1;
 				NativeReclaimOptions running_options;
 				running_options.max_closures = 1;
 				auto reclaim_step = [&](const string &phase, idx_t pass, NativeReclaimOptions &options, idx_t horizon) {
@@ -5688,6 +5700,24 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 				}
 				uint64_t initial_files = 0, current_retired_bytes = 0;
 				bool saw_pending = false, saw_publication = false;
+				int64_t next_space_sample = 0;
+				auto observe_space = [&](const string &phase) {
+					if (!space_file) {
+						return;
+					}
+					const auto now = go.load() ? elapsed() : 0;
+					if ((phase == "running" || phase == "gc_wait") && now < next_space_sample) {
+						return;
+					}
+					next_space_sample = now + (smoke ? 1000000 : 30000000);
+					const auto sizes = test_support::ObserveStorageFiles(fs, root);
+					append(*space_file, label + "," + phase + "," + std::to_string(now) + "," +
+					                        std::to_string(sizes.sst_files) + "," + std::to_string(sizes.sst_bytes) +
+					                        "," + std::to_string(sizes.wal_files) + "," +
+					                        std::to_string(sizes.wal_bytes) + "," + std::to_string(sizes.base_files) +
+					                        "," + std::to_string(sizes.base_bytes) + "\n");
+					space_file->Sync();
+				};
 				auto state = [&](const string &phase) {
 					uint64_t pending = 0, files = 0, live = 0, retired = 0;
 					if (domain) {
@@ -5710,6 +5740,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 						saw_pending = saw_pending || pending != 0;
 						saw_publication = saw_publication || files > initial_files;
 					}
+					observe_space(phase);
 					return files;
 				};
 				initial_files = state("ready");
@@ -5920,6 +5951,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 					verify(coordinator);
 					REQUIRE(complete);
 					REQUIRE(running_count > 0);
+					observe_space("native_drained");
 					if (continuous_reclaim) {
 						REQUIRE(running_horizon == horizon_count);
 					}
@@ -5931,6 +5963,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 					domain.reset();
 					Execute(coordinator, attach);
 					verify(coordinator);
+					observe_space("reopened");
 				} else {
 					Execute(coordinator, "CHECKPOINT");
 				}
