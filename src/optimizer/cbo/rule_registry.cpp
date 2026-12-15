@@ -279,7 +279,8 @@ void NativeRuleSearch::BindingKeyProgress::Reset() {
 	filter_inputs_read = false;
 }
 
-bool NativeRuleSearch::BuildBindingKey(NativeRuleDependency dependency, BindingKeyProgress &progress) {
+bool NativeRuleSearch::BuildBindingKey(const NativeRuleDefinition &rule, BindingKeyProgress &progress) {
+	const auto dependency = rule.dependency;
 	const bool reads_statistics = dependency == NativeRuleDependency::BINDING_STATISTICS;
 	const bool reads_root_types = dependency == NativeRuleDependency::BINDING_REGION;
 	const bool reads_filter_properties = dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES;
@@ -292,7 +293,15 @@ bool NativeRuleSearch::BuildBindingKey(NativeRuleDependency dependency, BindingK
 			return false;
 		}
 		pending.pop_back();
-		if (reads_statistics || ((reads_filter_properties || reads_root_types) && !current.expression.IsValid())) {
+		const bool boundary = !current.expression.IsValid();
+		bool needs_statistics = reads_statistics;
+		if (reads_statistics && rule.statistics_boundary_type) {
+			needs_statistics =
+			    boundary &&
+			    memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(current.group)).GetOperator().type ==
+			        *rule.statistics_boundary_type;
+		}
+		if (needs_statistics || ((reads_filter_properties || reads_root_types) && boundary)) {
 			progress.inputs.push_back(current.group);
 		}
 		for (auto &child : current.children) {
@@ -753,10 +762,10 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 					binding_key.history->key.push_back(rule_id.index);
 					binding_key.pending.push_back(binding);
 				}
-				if (!NormalizeGeneratedBindings() || !BuildBindingKey(rule.dependency, binding_key)) {
+				if (!NormalizeGeneratedBindings() || !BuildBindingKey(rule, binding_key)) {
 					return false;
 				}
-				if (rule.dependency == NativeRuleDependency::BINDING_STATISTICS &&
+				if (rule.dependency == NativeRuleDependency::BINDING_STATISTICS && !binding_key.inputs.empty() &&
 				    !ReadStatisticsDependencies(binding_key, application_reads)) {
 					return false;
 				}

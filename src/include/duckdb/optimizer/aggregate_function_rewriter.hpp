@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/planner/logical_operator_visitor.hpp"
+#include "duckdb/planner/expression_nullability.hpp"
 #include "duckdb/common/enums/optimizer_type.hpp"
 
 namespace duckdb {
@@ -26,7 +27,8 @@ public:
 	~AggregateFunctionRewriter();
 
 	void Optimize(unique_ptr<LogicalOperator> &op, const std::function<void()> &checkpoint = {},
-	              const std::function<bool(OptimizerType)> &disabled = {});
+	              const std::function<bool(OptimizerType)> &disabled = {},
+	              NotNullExpressionAnalyzer::InputProof input_proof = {});
 	//! Rewrites f(CASE WHEN c THEN x END) -> f(x) FILTER (WHERE c). The table statistics are only consulted if
 	//! use_statistics is set: they have to describe the rows that the plan scans
 	void RewriteCaseToFilter(unique_ptr<LogicalOperator> &op, bool use_statistics);

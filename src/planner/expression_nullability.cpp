@@ -32,8 +32,10 @@ bool ExpressionBecomesNull(const Expression &expr,
 	return child_becomes_null;
 }
 
-NotNullExpressionAnalyzer::NotNullExpressionAnalyzer(ClientContext &context_p, LogicalOperator &plan_root_p)
-    : context(context_p), plan_root(plan_root_p), has_dml_cte(plan_root.CTEContainsDML()) {
+NotNullExpressionAnalyzer::NotNullExpressionAnalyzer(ClientContext &context_p, LogicalOperator &plan_root_p,
+                                                     InputProof input_proof_p)
+    : context(context_p), plan_root(plan_root_p), has_dml_cte(plan_root.CTEContainsDML()),
+      input_proof(std::move(input_proof_p)) {
 }
 
 static bool GetColumnRefBinding(const Expression &expr, ColumnBinding &binding) {
@@ -122,6 +124,33 @@ optional_ptr<LogicalCTE> NotNullExpressionAnalyzer::FindCTE(TableIndex cte_index
 	return nullptr;
 }
 
+bool NotNullExpressionAnalyzer::IsScanColumnNotNull(ClientContext &context, const LogicalGet &get,
+                                                    const BoundColumnRefExpression &expr, bool has_dml_cte) {
+	auto binding = expr.Binding();
+	if (expr.Depth() || binding.table_index != get.table_index) {
+		return false;
+	}
+	if (get.table_filters.HasFilter(binding.column_index)) {
+		auto column_expr = make_uniq<BoundColumnRefExpression>(expr.GetReturnType(), binding);
+		auto filter_expr = get.table_filters.GetFilterByColumnIndex(binding.column_index).ToExpression(*column_expr);
+		if (FilterRejectsNull(*filter_expr, expr)) {
+			return true;
+		}
+	}
+	auto table = get.GetTable();
+	if (!table || has_dml_cte) {
+		return false;
+	}
+	auto &column_index = get.GetColumnIndex(binding);
+	if (!column_index.HasPrimaryIndex() || column_index.HasChildren() ||
+	    column_index.GetPrimaryIndex() == DConstants::INVALID_INDEX) {
+		return false;
+	}
+	auto stats = table->GetStatistics(context, column_index.GetPrimaryIndex());
+	// unknown statistics must not count as proof of non-nullability
+	return stats && stats->CanHaveNoNull() && !stats->CanHaveNull();
+}
+
 bool NotNullExpressionAnalyzer::IsNotNull(LogicalOperator &op, const Expression &expr, vector<TableIndex> &seen_ctes) {
 	if (expr.IsVolatile()) {
 		return false;
@@ -186,36 +215,12 @@ bool NotNullExpressionAnalyzer::IsNotNull(LogicalOperator &op, const Expression 
 		}
 		return IsNotNull(*join.children[binding_child.GetIndex()], expr, seen_ctes);
 	}
-	case LogicalOperatorType::LOGICAL_GET: {
-		ColumnBinding binding;
-		if (!GetColumnRefBinding(expr, binding)) {
-			return false;
-		}
-		auto &get = op.Cast<LogicalGet>();
-		if (binding.table_index != get.table_index) {
-			return false;
-		}
-		if (get.table_filters.HasFilter(binding.column_index)) {
-			auto column_expr = make_uniq<BoundColumnRefExpression>(expr.GetReturnType(), binding);
-			auto filter_expr =
-			    get.table_filters.GetFilterByColumnIndex(binding.column_index).ToExpression(*column_expr);
-			if (FilterRejectsNull(*filter_expr, expr)) {
-				return true;
-			}
-		}
-		auto table = get.GetTable();
-		if (!table || has_dml_cte) {
-			return false;
-		}
-		auto &column_index = get.GetColumnIndex(binding);
-		if (!column_index.HasPrimaryIndex() || column_index.HasChildren() ||
-		    column_index.GetPrimaryIndex() == DConstants::INVALID_INDEX) {
-			return false;
-		}
-		auto stats = table->GetStatistics(context, column_index.GetPrimaryIndex());
-		// unknown statistics must not count as proof of non-nullability
-		return stats && stats->CanHaveNoNull() && !stats->CanHaveNull();
-	}
+	case LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR:
+		return input_proof && !has_dml_cte && expr.GetExpressionType() == ExpressionType::BOUND_COLUMN_REF &&
+		       !expr.Cast<BoundColumnRefExpression>().Depth() && input_proof(op, expr.Cast<BoundColumnRefExpression>());
+	case LogicalOperatorType::LOGICAL_GET:
+		return expr.GetExpressionType() == ExpressionType::BOUND_COLUMN_REF &&
+		       IsScanColumnNotNull(context, op.Cast<LogicalGet>(), expr.Cast<BoundColumnRefExpression>(), has_dml_cte);
 	case LogicalOperatorType::LOGICAL_CHUNK_GET: {
 		ColumnBinding binding;
 		if (!GetColumnRefBinding(expr, binding)) {
