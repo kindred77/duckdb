@@ -1763,7 +1763,12 @@ TEST_CASE("CBO perfect aggregate range preparation reuses the propagated group k
 			return budget.GetConsumedWork(SearchWork::GENERATE) - before;
 		};
 		prepare();
-		return prepare();
+		const auto before = budget.GetMandatoryWorkCount();
+		const auto generated = prepare();
+		const auto mandatory = budget.GetMandatoryWorkCount() - before;
+		CAPTURE(input_width, key_slot, mandatory);
+		CHECK(mandatory < width);
+		return generated;
 	};
 	const auto narrow = measure(1, 0);
 	const auto first = measure(width, 0);

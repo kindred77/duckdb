@@ -1261,30 +1261,30 @@ struct NativePhysicalCandidateProvider::State {
 
 	class FunctionInputColumns {
 	public:
-		explicit FunctionInputColumns(NativeStatisticsView representative)
-		    : rows(representative.rows.IsValid() ? optional_idx(representative.GetEstimatedRows()) : optional_idx()),
-		      representative_columns(std::move(representative.columns)) {
+		explicit FunctionInputColumns(shared_ptr<const NativeStatisticsSnapshot> representative)
+		    : rows(representative->rows.IsValid() ? optional_idx(representative->estimated_rows) : optional_idx()),
+		      snapshot(std::move(representative)) {
 		}
 
-		FunctionInputColumns(const NativeStatisticsSnapshot &stats, MemoSlotMapping mapping_p, bool unknown_rows)
-		    : rows(!unknown_rows && stats.rows.IsValid() ? optional_idx(stats.GetCardinalityForPlan())
-		                                                 : optional_idx()),
-		      selected(stats), mapping(std::move(mapping_p)) {
+		FunctionInputColumns(shared_ptr<const NativeStatisticsSnapshot> selected, MemoSlotMapping mapping_p,
+		                     bool unknown_rows)
+		    : rows(!unknown_rows && selected->rows.IsValid() ? optional_idx(selected->GetCardinalityForPlan())
+		                                                     : optional_idx()),
+		      snapshot(std::move(selected)), mapping(std::move(mapping_p)) {
 		}
 
 		idx_t GetColumnCount() const {
-			return selected ? mapping->GetColumnCount() : representative_columns.size();
+			return snapshot->GetColumns().size();
 		}
 
 		const NativeColumnStatistics &GetColumn(idx_t slot) const {
-			return selected ? selected->GetColumns()[mapping->GetTarget(slot)] : representative_columns[slot];
+			return snapshot->GetColumns()[mapping ? mapping->GetTarget(slot) : slot];
 		}
 
 		const optional_idx rows;
 
 	private:
-		vector<NativeColumnStatistics> representative_columns;
-		optional_ptr<const NativeStatisticsSnapshot> selected;
+		shared_ptr<const NativeStatisticsSnapshot> snapshot;
 		optional<MemoSlotMapping> mapping;
 	};
 
@@ -1301,7 +1301,7 @@ struct NativePhysicalCandidateProvider::State {
 	                                             optional_ptr<const CostContext> selected_input) {
 		const auto child = memo.GetChildGroups(expression)[0];
 		if (!selected_input) {
-			return FunctionInputColumns(statistics.GetGroupStatistics(child));
+			return FunctionInputColumns(statistics.GetGroupStatisticsSnapshot(child));
 		}
 		const auto &selected = SelectedFunctionInput(child, *selected_input);
 		auto mapping = Slots(child, selected.group, work);
@@ -1310,7 +1310,8 @@ struct NativePhysicalCandidateProvider::State {
 		    mapping.GetColumnCount() != bindings.size()) {
 			throw InvalidInputException("CBO plan statistics have an invalid output layout");
 		}
-		return FunctionInputColumns(selected, std::move(mapping), selected_input->cost.statistics_unknown);
+		return FunctionInputColumns(selected_input->statistics, std::move(mapping),
+		                            selected_input->cost.statistics_unknown);
 	}
 
 	RelationStats FunctionInputRelation(GroupExpressionId expression, NativeCandidateWork &work,
@@ -1379,7 +1380,7 @@ struct NativePhysicalCandidateProvider::State {
 	void PrepareProjectionWork(CostInput &cost, GroupExpressionId expression, double expression_work,
 	                           const ProjectionCostInputs &projection, const SearchEnvironment &environment,
 	                           NativeCandidateWork &work, optional_ptr<const CostContext> selected_input = nullptr,
-	                           optional<NativeStatisticsView> representative = nullopt) {
+	                           shared_ptr<const NativeStatisticsSnapshot> representative = nullptr) {
 		const auto rows = cost.inputs[0].local_rows;
 		cost.extra_cpu_work =
 		    EstimateProjectionExpressionWork(rows, expression_work, double(projection.vector_expressions));
@@ -1392,7 +1393,7 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		double batch_bytes = projection.fixed_result_bytes;
 		if (!projection.scans.empty()) {
-			const auto input = representative ? FunctionInputColumns(std::move(*representative))
+			const auto input = representative ? FunctionInputColumns(std::move(representative))
 			                                  : GetFunctionInputColumns(expression, work, selected_input);
 			cost.extra_cpu_work =
 			    NativeCandidateAdd(cost.extra_cpu_work, StringScanWork(input, rows, projection.scans, work));
@@ -1815,7 +1816,7 @@ struct NativePhysicalCandidateProvider::State {
 	                     const SearchEnvironment &environment, optional_ptr<const CostContext> selected_input,
 	                     const vector<CardinalityValue> &grouping_set_rows, NativeCandidateWork &work, CostInput &cost,
 	                     vector<shared_ptr<const BaseStatistics>> &group_statistics,
-	                     optional<NativeStatisticsView> representative = nullopt) {
+	                     shared_ptr<const NativeStatisticsSnapshot> representative = nullptr) {
 		const bool ungrouped = implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE;
 		const bool partitioned = implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE;
 		cost.memory_check_deferred = false;
@@ -1830,7 +1831,7 @@ struct NativePhysicalCandidateProvider::State {
 		optional<FunctionInputColumns> child_columns;
 		if (representative) {
 			D_ASSERT(!selected_input);
-			child_columns.emplace(std::move(*representative));
+			child_columns.emplace(std::move(representative));
 		}
 		auto prepared = PrepareFunctionMetadata(expression, work, selected_input, child_columns);
 		auto &aggregate = prepared->Cast<LogicalAggregate>();
@@ -4077,14 +4078,16 @@ struct NativePhysicalCandidateProvider::State {
 		result.cost.output = EstimateRelation(estimate);
 		const auto rows = result.cost.output.global_rows;
 		result.cost.topology = environment.topology;
-		optional<NativeStatisticsView> representative_input;
+		shared_ptr<const NativeStatisticsSnapshot> representative_input;
 		for (auto child : children) {
 			work.Step();
 			if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
 			    (implementation == NativePhysicalImplementation::PROJECTION && !scalar.string_scan_inputs.empty())) {
-				representative_input.emplace(statistics.GetGroupStatistics(child));
-				result.cost.inputs.push_back(CostRelation::FromStatistics(
-				    *representative_input, double(representative_input->GetEstimatedRows())));
+				representative_input = statistics.GetGroupStatisticsSnapshot(child);
+				const auto child_rows = double(representative_input->estimated_rows);
+				result.cost.inputs.push_back({child_rows, child_rows, representative_input->width_bytes,
+				                              !representative_input->rows.IsValid(),
+				                              representative_input->has_variable_width});
 			} else {
 				result.cost.inputs.push_back(RepresentativeRelation(child));
 			}
