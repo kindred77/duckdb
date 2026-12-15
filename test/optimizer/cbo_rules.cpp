@@ -4688,6 +4688,77 @@ TEST_CASE("CBO statistics dependency collection reuses the structural binding wa
 	con.Rollback();
 }
 
+TEST_CASE("CBO published statistics proofs resume liveness and auxiliary validation",
+          "[cbo][cbo_rules][cbo_statistics_dependency_handles]") {
+	const int32_t mode = GENERATE(0, 1, 2);
+	const auto slice = GENERATE(idx_t(1), idx_t(7));
+	CAPTURE(mode, slice);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	const idx_t count = 24;
+	vector<unique_ptr<LogicalOperator>> inputs;
+	for (idx_t i = 0; i < count; i++) {
+		inputs.push_back(make_uniq<LogicalCTERef>(TableIndex(10 + i), TableIndex(100 + i),
+		                                          vector<LogicalType> {LogicalType::INTEGER},
+		                                          vector<Identifier> {"v"}));
+	}
+	unique_ptr<LogicalOperator> plan =
+	    make_uniq<LogicalSetOperation>(TableIndex(200), 1, std::move(inputs), LogicalOperatorType::LOGICAL_UNION, true);
+	for (idx_t i = 0; i < count; i++) {
+		auto definition =
+		    make_uniq<LogicalMaterializedCTE>("validation", TableIndex(100 + i), 1, RuleConstant(300 + i, 7),
+		                                      std::move(plan), CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+		definition->ResolveOperatorTypes();
+		plan = std::move(definition);
+	}
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	const auto producer = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root))[0];
+	for (idx_t i = 0; i < count; i++) {
+		root = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root))[1];
+	}
+	const auto root_version = memo.GetLogicalPropertiesVersion(root);
+	SearchBudget budget(*con.context, 20000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	auto first = statistics.GetDependencies(root);
+	REQUIRE(first);
+	memo.InsertLogicalPlan(RuleConstant(500, 99));
+	optional<bool> live;
+	shared_ptr<const NativeStatisticsDependencies> current;
+	for (idx_t attempt = 0; attempt < 512; attempt++) {
+		{
+			SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			const auto before = budget.GetConsumedWork();
+			if (mode == 0) {
+				live = statistics.DependenciesAreLive(*first);
+			} else {
+				current = statistics.GetDependencies(root);
+			}
+			CHECK(budget.GetConsumedWork() - before <= slice);
+			if (live || current) {
+				break;
+			}
+			REQUIRE(scope.IsSearchStopped());
+		}
+		if (attempt == 0 && mode == 2) {
+			const auto replacement = memo.InsertLogicalPlan(RuleConstant(501, 7));
+			memo.MergeGroups(replacement, producer);
+			REQUIRE(memo.ResolveGroup(producer) == replacement);
+			REQUIRE(memo.GetLogicalPropertiesVersion(root) == root_version);
+		}
+	}
+	if (mode == 0) {
+		REQUIRE(live);
+		CHECK(*live);
+	} else {
+		REQUIRE(current);
+		CHECK((current == first) == (mode == 1));
+		CHECK(statistics.GetDependencies(root) == current);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO statistics dependency proofs resume traversal and output slots",
           "[cbo][cbo_rules][cbo_statistics_dependency_handles]") {
 	const bool change_revision = GENERATE(false, true);

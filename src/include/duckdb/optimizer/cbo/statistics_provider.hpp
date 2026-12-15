@@ -105,6 +105,10 @@ public:
 
 private:
 	friend class NativeStatisticsProvider;
+	struct ValidationProgress {
+		idx_t epoch = DConstants::INVALID_INDEX;
+		idx_t next = 0;
+	};
 	idx_t session = DConstants::INVALID_INDEX;
 	idx_t identity = DConstants::INVALID_INDEX;
 	hash_t hash = 0;
@@ -113,6 +117,7 @@ private:
 	vector<pair<GroupExpressionId, idx_t>> expressions;
 	vector<GroupId> auxiliary;
 	mutable idx_t checked_epoch = DConstants::INVALID_INDEX;
+	mutable ValidationProgress validation;
 	mutable bool alive = true;
 };
 
@@ -159,7 +164,9 @@ private:
 		idx_t checked_epoch;
 		vector<NativeStatisticsDependency> auxiliary;
 		vector<pair<GroupExpressionId, CTESource>> consumers;
+		NativeStatisticsDependencies::ValidationProgress validation;
 	};
+	optional<bool> ValidateDependencyEntry(DependencyEntry &entry, idx_t epoch);
 	bool BuildDependencies(DependencyBuild &build);
 	bool IsCurrent(const CachedStatistics &entry, idx_t depth);
 	shared_ptr<CachedStatistics> BeginStatistics(GroupExpressionId expression);
