@@ -4,17 +4,22 @@
 #include "duckdb/optimizer/constant_or_null_simplification.hpp"
 #include "duckdb/optimizer/remove_redundant_order.hpp"
 #include "duckdb/optimizer/aggregate_rewrite_helper.hpp"
+#include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_dummy_scan.hpp"
+#include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/logical_plan_cardinality.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/main/settings.hpp"
 
 namespace duckdb {
 
 namespace {
-void PrepareAggregateInputs(Optimizer &optimizer, LogicalOperator &root, SearchBudget &budget) {
-	if (optimizer.OptimizerDisabled(OptimizerType::AGGREGATE_FUNCTION_REWRITER) &&
-	    optimizer.OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE)) {
+void PrepareOperatorInputs(Optimizer &optimizer, LogicalOperator &root, SearchBudget &budget, bool prepare_values) {
+	const bool prepare_aggregates = !optimizer.OptimizerDisabled(OptimizerType::AGGREGATE_FUNCTION_REWRITER) ||
+	                                !optimizer.OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE);
+	if (!prepare_aggregates && !prepare_values) {
 		return;
 	}
 	vector<pair<reference<LogicalOperator>, idx_t>> pending {{root, 0}};
@@ -25,10 +30,10 @@ void PrepareAggregateInputs(Optimizer &optimizer, LogicalOperator &root, SearchB
 		pending.pop_back();
 		budget.RecordMandatoryWork();
 		if (entry.second >= 1000 || ++nodes > 100000) {
-			throw InvalidInputException("CBO aggregate input preparation traversal limit exceeded");
+			throw InvalidInputException("CBO operator input preparation traversal limit exceeded");
 		}
 		auto &op = entry.first.get();
-		if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		if (prepare_aggregates && op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 			auto &aggregate = op.Cast<LogicalAggregate>();
 			bool volatile_inputs = false;
 			for (auto &group : aggregate.groups) {
@@ -43,6 +48,15 @@ void PrepareAggregateInputs(Optimizer &optimizer, LogicalOperator &root, SearchB
 					throw InternalException("Native aggregate input preparation requires one child");
 				}
 				AggregateRewriteHelper::StageVolatileAggregateInputs(optimizer, aggregate, op.children[0]);
+				changed = true;
+			}
+		} else if (prepare_values && op.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
+			auto &values = op.Cast<LogicalExpressionGet>();
+			if (values.children.size() == 1 && values.children[0]->type != LogicalOperatorType::LOGICAL_DUMMY_SCAN &&
+			    values.IsFoldable() &&
+			    PlanReturnsExactlyOneRow(*values.children[0], [&]() { budget.RecordMandatoryWork(); })) {
+				// Scalar rewriting can remove a reference to a subquery in an unreachable branch.
+				values.children[0] = make_uniq<LogicalDummyScan>(optimizer.binder.GenerateTableIndex());
 				changed = true;
 			}
 		}
@@ -68,6 +82,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	vector<pair<reference<LogicalOperator>, idx_t>> pending;
 	pending.emplace_back(*plan, 0);
 	idx_t nodes = 0;
+	bool prepare_values = false;
 	while (!pending.empty()) {
 		auto entry = pending.back();
 		pending.pop_back();
@@ -75,7 +90,11 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		if (entry.second >= 1000 || ++nodes > 100000) {
 			throw InvalidInputException("CBO scalar preparation traversal limit exceeded");
 		}
-		for (auto &child : entry.first.get().children) {
+		auto &op = entry.first.get();
+		prepare_values =
+		    prepare_values || (op.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET && op.children.size() == 1 &&
+		                       op.children[0]->type != LogicalOperatorType::LOGICAL_DUMMY_SCAN);
+		for (auto &child : op.children) {
 			pending.emplace_back(*child, entry.second + 1);
 		}
 	}
@@ -85,7 +104,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		ConstantOrNullSimplification simplifier(optimizer.context);
 		plan = simplifier.Optimize(std::move(plan));
 	}
-	PrepareAggregateInputs(optimizer, *plan, budget);
+	PrepareOperatorInputs(optimizer, *plan, budget, prepare_values);
 	budget.CheckInterrupt();
 	if (!optimizer.OptimizerDisabled(OptimizerType::REDUNDANT_ORDER)) {
 		RemoveRedundantOrder remove_redundant_order;

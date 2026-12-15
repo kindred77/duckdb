@@ -3,6 +3,8 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 
 namespace duckdb {
 
@@ -36,6 +38,20 @@ public:
 
 unique_ptr<OperatorState> PhysicalExpressionScan::GetOperatorState(ExecutionContext &context) const {
 	return make_uniq<ExpressionScanState>(Allocator::Get(context.client), *this);
+}
+
+bool PhysicalExpressionScan::ParallelOperator() const {
+	for (const auto &row : expressions) {
+		for (const auto &expression : row) {
+			bool ordered = false;
+			ExpressionIterator::VisitExpression<BoundFunctionExpression>(
+			    *expression, [&](const auto &function) { ordered = ordered || function.RequiresOrderedExecution(); });
+			if (ordered) {
+				return false;
+			}
+		}
+	}
+	return true;
 }
 
 OperatorResultType PhysicalExpressionScan::Execute(ExecutionContext &context, DataChunk &input, DataChunk &chunk,

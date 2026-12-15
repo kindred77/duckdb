@@ -1022,21 +1022,26 @@ RelationStats RelationStatisticsHelper::ExtractDummyScanStats(LogicalDummyScan &
 }
 
 RelationStats RelationStatisticsHelper::ExtractExpressionGetStats(LogicalExpressionGet &expression_get,
-                                                                  ClientContext &context) {
+                                                                  ClientContext &context,
+                                                                  optional_ptr<const RelationStats> input) {
 	RelationStats result;
-	result.cardinality = expression_get.EstimateCardinality(context);
-	if (expression_get.children.size() == 1 &&
-	    expression_get.children[0]->type == LogicalOperatorType::LOGICAL_DUMMY_SCAN) {
-		result.max_cardinality = optional_idx(expression_get.expressions.size());
+	const auto rows_per_input = expression_get.expressions.size();
+	const bool dummy_input = expression_get.children.size() == 1 &&
+	                         expression_get.children[0]->type == LogicalOperatorType::LOGICAL_DUMMY_SCAN;
+	result.cardinality = input ? input->GetCardinality() * CardinalityValue(rows_per_input)
+	                           : CardinalityValue(expression_get.EstimateCardinality(context));
+	if (input) {
+		result.max_cardinality = MultiplyCardinalityBounds(input->max_cardinality, optional_idx(rows_per_input));
+	} else if (dummy_input) {
+		result.max_cardinality = optional_idx(rows_per_input);
 	}
 	result.table_name = "expression_get";
 	result.stats_initialized = true;
 	for (auto &binding : expression_get.GetColumnBindings()) {
 		result.columns.emplace_back(binding, DistinctCount(result.cardinality, DistinctCountSource::CARDINALITY),
 		                            Identifier("expression_get_column"));
-		if (expression_get.children.size() == 1 &&
-		    expression_get.children[0]->type == LogicalOperatorType::LOGICAL_DUMMY_SCAN) {
-			result.columns.back().semi_anti_join_domain_evidence.TightenDomainBound(expression_get.expressions.size());
+		if (result.max_cardinality.IsValid()) {
+			result.columns.back().semi_anti_join_domain_evidence.TightenDomainBound(result.max_cardinality.GetIndex());
 		}
 	}
 	result.Verify(expression_get.GetColumnBindings());

@@ -9,16 +9,17 @@ namespace duckdb {
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalExpressionGet &op) {
 	D_ASSERT(op.children.size() == 1);
-	return CreatePlan(op, CreatePlanRecursive(*op.children[0]));
+	const bool fold_constants = op.IsFoldable();
+	return CreatePlan(op, CreatePlanRecursive(*op.children[0]), fold_constants);
 }
 
-PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalExpressionGet &op, PhysicalOperator &input) {
-	const bool foldable = op.IsFoldable();
+PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalExpressionGet &op, PhysicalOperator &input,
+                                                    bool fold_constants) {
 	auto &expr_scan = Make<PhysicalExpressionScan>(op.types, std::move(op.expressions), op.estimated_cardinality);
 	expr_scan.children.push_back(input);
 
 	auto &cast_expr_scan = expr_scan.Cast<PhysicalExpressionScan>();
-	if (!foldable) {
+	if (!fold_constants) {
 		return expr_scan;
 	}
 

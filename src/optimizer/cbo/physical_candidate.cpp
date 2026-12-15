@@ -359,9 +359,6 @@ vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator
 		return {NativePhysicalImplementation::MATERIALIZED_CTE};
 	case LogicalOperatorType::LOGICAL_CTE_REF:
 		return {NativePhysicalImplementation::COLUMN_DATA_SCAN};
-	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
-		return {op.Cast<LogicalExpressionGet>().IsFoldable() ? NativePhysicalImplementation::COLUMN_DATA_SCAN
-		                                                     : NativePhysicalImplementation::EXPRESSION_SCAN};
 	case LogicalOperatorType::LOGICAL_GET:
 		if (child_count) {
 			return {NativePhysicalImplementation::TABLE_IN_OUT};
@@ -693,9 +690,21 @@ struct NativePhysicalCandidateProvider::State {
 		    };
 	}
 
+	bool HasDummyValuesInput(GroupExpressionId expression) const {
+		const auto &children = memo.GetChildGroups(expression);
+		return children.size() == 1 &&
+		       memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(children[0])).GetOperator().type ==
+		           LogicalOperatorType::LOGICAL_DUMMY_SCAN;
+	}
+
 	vector<NativePhysicalImplementation> Implementations(GroupExpressionId expression,
 	                                                     NativeCandidateWork &work) const {
 		const auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
+		if (op.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
+			return {HasDummyValuesInput(expression) && op.Cast<LogicalExpressionGet>().IsFoldable()
+			            ? NativePhysicalImplementation::COLUMN_DATA_SCAN
+			            : NativePhysicalImplementation::EXPRESSION_SCAN};
+		}
 		bool filter_source = false;
 		if (op.type == LogicalOperatorType::LOGICAL_FILTER && memo.GetChildGroups(expression).size() == 1) {
 			for (auto child : memo.GetLogicalGroupExpressions(memo.GetChildGroups(expression)[0])) {
@@ -3906,11 +3915,16 @@ struct NativePhysicalCandidateProvider::State {
 			result.cost.operation = CostOperation::TABLE_IN_OUT;
 			result.cost.memory_check_deferred = true;
 			break;
-		case NativePhysicalImplementation::EXPRESSION_SCAN:
+		case NativePhysicalImplementation::EXPRESSION_SCAN: {
 			result.cost.operation = CostOperation::RUNTIME_VALUES;
 			result.cost.memory_check_deferred = true;
-			result.cost.fixed_memory_bytes = 2 * double(STANDARD_VECTOR_SIZE) * result.cost.output.width_bytes;
+			const auto workers = HasDummyValuesInput(expression) ? idx_t(1)
+			                                                     : MinValue(environment.resources.max_threads,
+			                                                                environment.topology.workers_per_host);
+			result.cost.fixed_memory_bytes =
+			    2 * double(STANDARD_VECTOR_SIZE) * result.cost.output.width_bytes * double(workers);
 			break;
+		}
 		case NativePhysicalImplementation::COLUMN_DATA_SCAN:
 			if (op.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
 				result.cost.operation = CostOperation::FOLDED_VALUES;

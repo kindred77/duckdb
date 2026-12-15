@@ -30,6 +30,7 @@
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
+#include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -2888,6 +2889,39 @@ shared_ptr<const NativeStatisticsSnapshot> ScopedAggregateFrame(NativeStatistics
 	return provider.CreateSnapshot(group, view, budget);
 }
 } // namespace
+
+TEST_CASE("CBO VALUES scales the selected input statistics and cardinality bound",
+          "[cbo][cbo_statistics][cbo_values_input]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	vector<vector<unique_ptr<Expression>>> rows(2);
+	for (auto &row : rows) {
+		row.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(7)));
+	}
+	auto values =
+	    make_uniq<LogicalExpressionGet>(TableIndex(2), vector<LogicalType> {LogicalType::INTEGER}, std::move(rows));
+	values->AddChild(StatisticsScan(make_shared_ptr<idx_t>(0), true));
+	values->ResolveOperatorTypes();
+	auto root = memo.InsertLogicalPlan(std::move(values));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(expression)[0];
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	CHECK(provider.GetExpressionStatistics(expression).GetEstimatedRows() == 24);
+	for (idx_t input_rows : {idx_t(0), idx_t(5)}) {
+		auto view = provider.GetGroupStatistics(child);
+		view.rows = input_rows;
+		RelationStatisticsHelper::ApplyCardinality(view.relation, input_rows);
+		view.relation.max_cardinality = optional_idx(input_rows == 0 ? 0 : 7);
+		auto fixed_child = provider.CreateSnapshot(child, view, budget);
+		auto fixed = provider.GetPlanStatisticsSnapshot(expression, root, {fixed_child});
+		CHECK(fixed->GetCardinalityForPlan() == 2 * input_rows);
+		CHECK(fixed->max_cardinality == optional_idx(input_rows == 0 ? 0 : 14));
+	}
+	con.Rollback();
+}
 
 TEST_CASE("CBO scoped Aggregate groups use one outer value and keep selected statistics pairs independent",
           "[cbo][cbo_statistics][cbo_a54_outer_aggregate]") {
