@@ -37,6 +37,15 @@ TEST_CASE("Read workspace follows original page boundaries and rejects truncated
 		REQUIRE(ReadPageWorkspaceBound(table, group, first, projected, true, 2, 3, 75408) == 75408);
 		REQUIRE(ReadPageWorkspaceBound(table, group, first, {}, true, 2, 3, 70304) == 70304);
 	}
+	for (const vector<uint32_t> projection : {vector<uint32_t> {11, 22}, {22, 11}}) {
+		REQUIRE(ReadPageWorkspaceBound(table, group, 2, projection, false, 2, 3, 75408) == 75408);
+		REQUIRE(ReadPageWorkspaceBound(table, group, 2, projection, true, 2, 3, 75408) == 75408);
+		REQUIRE_THROWS_WITH(ReadPageWorkspaceBound(table, group, 2, projection, false, 2, 3, 75407),
+		                    Catch::Contains("Read page exceeds workspace"));
+	}
+	REQUIRE(ReadPageWorkspaceBound(table, group, 2, vector<uint32_t> {22, 22}, false, 2, 3, 1 << 20) == 75744);
+	REQUIRE_THROWS_WITH(ReadPageWorkspaceBound(table, group, 2, vector<uint32_t> {22, 33}, false, 2, 3, 1 << 20),
+	                    Catch::Contains("Unknown page column"));
 	for (idx_t first : {idx_t(5), idx_t(UINT32_MAX) + 1, idx_t(UINT64_MAX)}) {
 		REQUIRE_THROWS_WITH(ReadPageWorkspaceBound(table, group, first, projected, false, 2, 3, 1 << 20),
 		                    Catch::Contains("Read has no original primary page"));
@@ -83,8 +92,12 @@ TEST_CASE("Read workspace page directory cost includes the original budget calcu
 			rows.push_back((i * 104729) % group.row_count);
 			expected_page += rows.back() / rows_per_page + 1;
 		}
-		for (bool targets : {false, true}) {
-			const auto projection = targets ? vector<uint32_t> {18} : full_projection;
+		for (idx_t layout = 0; layout < 3; ++layout) {
+			const bool targets = layout == 1;
+			auto projection = targets ? vector<uint32_t> {18} : full_projection;
+			if (layout == 2) {
+				std::reverse(projection.begin(), projection.end());
+			}
 			const auto expected_work = ReadPageWorkspaceBound(table, group, 0, projection, targets, 17, 1, limit);
 			for (auto row : rows) {
 				REQUIRE(ReadPageWorkspaceBound(table, group, row, projection, targets, 17, 1, limit) == expected_work);
@@ -108,9 +121,12 @@ TEST_CASE("Read workspace page directory cost includes the original budget calcu
 					REQUIRE(checksum == (control ? expected_page : expected_work * probes));
 					if (pass >= 2) {
 						text += std::to_string(columns) + "," + std::to_string(pages) + "," +
-						        (targets ? "targets" : "all") + "," + (control ? "page_control" : "workspace") + "," +
-						        std::to_string(pass - 2) + "," + std::to_string(probes) + "," +
-						        std::to_string(duration) + "," + std::to_string(checksum) + "\n";
+						        (targets       ? "targets"
+						         : layout == 2 ? "reverse"
+						                       : "all") +
+						        "," + (control ? "page_control" : "workspace") + "," + std::to_string(pass - 2) + "," +
+						        std::to_string(probes) + "," + std::to_string(duration) + "," +
+						        std::to_string(checksum) + "\n";
 					}
 				}
 			}

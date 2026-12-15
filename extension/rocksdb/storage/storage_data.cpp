@@ -1915,12 +1915,17 @@ idx_t ReadPageWorkspaceBound(const StorageTableInfo &table, const StorageRowGrou
 	if (column_count) {
 		bound(column_count, chunks * 512);
 	}
+	idx_t next_physical = 0;
 	for (auto id : ids) {
-		const auto physical = std::find_if(table.definition.columns.begin(), table.definition.columns.end(),
-		                                   [&](const StorageColumn &spec) { return spec.column_id == id; });
-		Require(physical != table.definition.columns.end(), "Unknown page column");
-		const auto source = migration::codec::FindGroupPage(
-		    group, uint32_t(physical - table.definition.columns.begin()), page->page_ordinal);
+		if (next_physical >= table.definition.columns.size() ||
+		    table.definition.columns[next_physical].column_id != id) {
+			const auto physical = std::find_if(table.definition.columns.begin(), table.definition.columns.end(),
+			                                   [&](const StorageColumn &spec) { return spec.column_id == id; });
+			Require(physical != table.definition.columns.end(), "Unknown page column");
+			next_physical = physical - table.definition.columns.begin();
+		}
+		const auto source = migration::codec::FindGroupPage(group, uint32_t(next_physical), page->page_ordinal);
+		++next_physical;
 		Require(source, "Selected column has no original page");
 		bound(source->page_bytes, 16 + multiplicity * 4);
 	}
