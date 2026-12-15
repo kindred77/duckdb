@@ -43,8 +43,22 @@ enum class CostOperation : uint8_t {
 	TABLE_IN_OUT,
 	LIMITED_DISTINCT,
 	FOLDED_VALUES,
-	RUNTIME_VALUES
+	RUNTIME_VALUES,
+	UNGROUPED_AGGREGATE
 };
+
+enum class CostFinalizeSource : uint8_t { NONE, PERFECT_HASH, UNGROUPED };
+
+inline CostFinalizeSource GetFinalizeSource(CostOperation operation) {
+	switch (operation) {
+	case CostOperation::PERFECT_HASH_AGGREGATE:
+		return CostFinalizeSource::PERFECT_HASH;
+	case CostOperation::UNGROUPED_AGGREGATE:
+		return CostFinalizeSource::UNGROUPED;
+	default:
+		return CostFinalizeSource::NONE;
+	}
+}
 
 enum class CostRejection : uint8_t { NONE, CHILD, THREADS, MEMORY, UNKNOWN_MEMORY };
 
@@ -139,8 +153,8 @@ struct CostInput {
 	optional<double> top_key_memory_bytes;
 	//! Estimated resident projection buffers whose actual allocations are admitted at execution.
 	optional<double> projection_memory_bytes;
-	//! One result projection over a perfect hash source, independent of the number of finalizers.
-	bool dense_finalize_projection = false;
+	//! One result projection per source, independent of the number of integer finalizers.
+	CostFinalizeSource finalize_source = CostFinalizeSource::NONE;
 	bool sample_blocking = false;
 	//! Native packed sort layouts; zero key width uses the relation-width estimate.
 	double sort_key_bytes = 0;

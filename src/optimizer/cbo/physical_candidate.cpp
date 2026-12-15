@@ -1374,8 +1374,9 @@ struct NativePhysicalCandidateProvider::State {
 		cost.extra_cpu_work =
 		    EstimateProjectionExpressionWork(rows, expression_work, double(projection.vector_expressions));
 		cost.projection_memory_bytes.reset();
-		cost.dense_finalize_projection = projection.integer_finalize && rows > 0 && selected_input &&
-		                                 selected_input->input.operation == CostOperation::PERFECT_HASH_AGGREGATE;
+		cost.finalize_source = projection.integer_finalize && rows > 0 && selected_input
+		                           ? GetFinalizeSource(selected_input->input.operation)
+		                           : CostFinalizeSource::NONE;
 		if (rows == 0) {
 			return;
 		}
@@ -1920,8 +1921,13 @@ struct NativePhysicalCandidateProvider::State {
 			state_work.initialize_states = MinValue(std::numeric_limits<double>::max(), output_groups * functions);
 		}
 
-		cost.operation = perfect ? CostOperation::PERFECT_HASH_AGGREGATE
-		                         : (partitioned ? CostOperation::PARTITIONED_AGGREGATE : CostOperation::HASH_AGGREGATE);
+		if (ungrouped) {
+			cost.operation = CostOperation::UNGROUPED_AGGREGATE;
+		} else if (perfect) {
+			cost.operation = CostOperation::PERFECT_HASH_AGGREGATE;
+		} else {
+			cost.operation = partitioned ? CostOperation::PARTITIONED_AGGREGATE : CostOperation::HASH_AGGREGATE;
+		}
 		cost.groups = cost.output.local_rows;
 		if (!perfect) {
 			cost.group_state_bytes = NativeCandidateAdd(64, cost.output.width_bytes);

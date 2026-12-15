@@ -1514,7 +1514,7 @@ TEST_CASE("CBO native aggregate profiles size declared state without constructin
 		REQUIRE(provider.GetParameters(*seed).implementation ==
 		        (grouped ? NativePhysicalImplementation::HASH_AGGREGATE
 		                 : NativePhysicalImplementation::UNGROUPED_AGGREGATE));
-		REQUIRE(seed->cost.operation == CostOperation::HASH_AGGREGATE);
+		REQUIRE(seed->cost.operation == (grouped ? CostOperation::HASH_AGGREGATE : CostOperation::UNGROUPED_AGGREGATE));
 		REQUIRE(seed->cost.groups >= 1);
 		if (grouped) {
 			auto expressions = provider.GetParameters(*seed).AggregateProgram().expressions->Copy();

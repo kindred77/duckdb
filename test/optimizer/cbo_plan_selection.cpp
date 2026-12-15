@@ -4073,7 +4073,8 @@ TEST_CASE("CBO aggregate FILTER costs separate full input from state updates and
 	auto result = engine.Optimize(root, required);
 	REQUIRE(result.best);
 	auto aggregate = result.best;
-	while (aggregate->input.operation != CostOperation::HASH_AGGREGATE) {
+	const auto operation = grouped ? CostOperation::HASH_AGGREGATE : CostOperation::UNGROUPED_AGGREGATE;
+	while (aggregate->input.operation != operation) {
 		REQUIRE(aggregate->children.size() == 1);
 		aggregate = aggregate->children[0];
 	}

@@ -158,6 +158,7 @@ idx_t CostArity(CostOperation operation, idx_t input_count) {
 	case CostOperation::FILTER:
 	case CostOperation::PROJECTION:
 	case CostOperation::VECTOR_PROJECTION:
+	case CostOperation::UNGROUPED_AGGREGATE:
 	case CostOperation::HASH_AGGREGATE:
 	case CostOperation::LIMITED_DISTINCT:
 	case CostOperation::PARTITIONED_AGGREGATE:
@@ -235,8 +236,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	ValidateCostNumber(input.group_state_bytes);
 	if (input.aggregate_memory_bytes) {
 		ValidateCostNumber(*input.aggregate_memory_bytes);
-		if (input.operation != CostOperation::HASH_AGGREGATE && input.operation != CostOperation::LIMITED_DISTINCT &&
-		    input.operation != CostOperation::HASH_JOIN) {
+		if (input.operation != CostOperation::HASH_AGGREGATE && input.operation != CostOperation::UNGROUPED_AGGREGATE &&
+		    input.operation != CostOperation::LIMITED_DISTINCT && input.operation != CostOperation::HASH_JOIN) {
 			throw InvalidInputException("Native aggregate memory requires a hash aggregate or hash join cost");
 		}
 		if (input.operation == CostOperation::HASH_JOIN &&
@@ -308,11 +309,11 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	}
 	ValidateCostNumber(input.fixed_memory_bytes);
 	ValidateCostNumber(input.extra_cpu_work);
-	if (input.dense_finalize_projection && input.operation != CostOperation::PROJECTION) {
-		throw InvalidInputException("Dense finalization requires a projection");
+	if (input.finalize_source != CostFinalizeSource::NONE && input.operation != CostOperation::PROJECTION) {
+		throw InvalidInputException("Aggregate finalization requires a projection");
 	}
 	if (input.aggregate_state_work) {
-		if (input.operation != CostOperation::HASH_AGGREGATE &&
+		if (input.operation != CostOperation::HASH_AGGREGATE && input.operation != CostOperation::UNGROUPED_AGGREGATE &&
 		    input.operation != CostOperation::PERFECT_HASH_AGGREGATE &&
 		    input.operation != CostOperation::PARTITIONED_AGGREGATE) {
 			throw InvalidInputException("Invalid CBO aggregate state work");
@@ -358,7 +359,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	for (auto &relation : input.inputs) {
 		ValidateRelation(relation, input.topology);
 	}
-	if (!input.distinct_inputs.empty() && input.operation != CostOperation::HASH_AGGREGATE) {
+	if (!input.distinct_inputs.empty() && input.operation != CostOperation::HASH_AGGREGATE &&
+	    input.operation != CostOperation::UNGROUPED_AGGREGATE) {
 		throw InvalidInputException("Native DISTINCT reads require hash aggregate inputs");
 	}
 	for (auto &source : input.distinct_inputs) {
@@ -390,7 +392,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	    input.build_child >= 2) {
 		throw InvalidInputException("CBO join cost has an invalid build child");
 	}
-	if ((input.operation == CostOperation::HASH_AGGREGATE || input.operation == CostOperation::LIMITED_DISTINCT ||
+	if ((input.operation == CostOperation::HASH_AGGREGATE || input.operation == CostOperation::UNGROUPED_AGGREGATE ||
+	     input.operation == CostOperation::LIMITED_DISTINCT ||
 	     input.operation == CostOperation::PERFECT_HASH_AGGREGATE ||
 	     input.operation == CostOperation::PARTITIONED_AGGREGATE || input.operation == CostOperation::UNION_DISTINCT ||
 	     input.operation == CostOperation::EXCEPT_DISTINCT || input.operation == CostOperation::INTERSECT_DISTINCT) &&
@@ -620,10 +623,12 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		break;
 	case CostOperation::FILTER:
 	case CostOperation::PROJECTION:
-		// Dense source setup and vector materialization occur once, before the first output batch.
-		if (input.dense_finalize_projection) {
+		// Charge result vector setup once before the first batch.
+		if (input.finalize_source != CostFinalizeSource::NONE) {
 			constexpr double dense_projection_setup = 96000;
-			startup_cpu = dense_projection_setup;
+			constexpr double ungrouped_projection_setup = 12800;
+			startup_cpu = input.finalize_source == CostFinalizeSource::PERFECT_HASH ? dense_projection_setup
+			                                                                        : ungrouped_projection_setup;
 			cpu = AddCost(cpu, startup_cpu);
 		}
 		cpu = AddCost(cpu, input.inputs[0].local_rows);
@@ -688,6 +693,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	case CostOperation::PARTITIONED_AGGREGATE:
 	case CostOperation::PERFECT_HASH_AGGREGATE:
 	case CostOperation::LIMITED_DISTINCT:
+	case CostOperation::UNGROUPED_AGGREGATE:
 	case CostOperation::HASH_AGGREGATE: {
 		const bool perfect = input.operation == CostOperation::PERFECT_HASH_AGGREGATE;
 		const bool limited = input.operation == CostOperation::LIMITED_DISTINCT;

@@ -241,10 +241,9 @@ bool OptimizationContextKey::operator==(const OptimizationContextKey &other) con
 }
 
 namespace {
-// A parent projection may pay a different setup cost on a dense source.
+// Preserve sources with different finalization costs in the parent projection.
 bool SameProjectionSource(const CostContext &left, const CostContext &right) {
-	return (left.input.operation == CostOperation::PERFECT_HASH_AGGREGATE) ==
-	       (right.input.operation == CostOperation::PERFECT_HASH_AGGREGATE);
+	return GetFinalizeSource(left.input.operation) == GetFinalizeSource(right.input.operation);
 }
 
 bool SamePlanStatistics(const CostContext &left, const CostContext &right) {
