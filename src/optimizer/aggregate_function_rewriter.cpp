@@ -122,8 +122,8 @@ static unique_ptr<SetTypesMatcher> GetSmallIntegerTypesMatcher() {
 //! AVG(x) -> SUM(x) / COUNT(x)
 class AvgRewriteRule : public AggregateRewriteRule {
 public:
-	AvgRewriteRule(Optimizer &optimizer, LogicalOperator &root)
-	    : AggregateRewriteRule(optimizer), nullability(optimizer.context, root) {
+	AvgRewriteRule(Optimizer &optimizer, LogicalOperator &root, NotNullExpressionAnalyzer::InputProof input_proof)
+	    : AggregateRewriteRule(optimizer), nullability(optimizer.context, root, std::move(input_proof)) {
 		auto op = make_uniq<AggregateExpressionMatcher>();
 		op->function = make_uniq<SpecificFunctionMatcher>("avg");
 		op->type = make_uniq<NumericTypeMatcher>();
@@ -1095,10 +1095,11 @@ AggregateFunctionRewriter::~AggregateFunctionRewriter() {
 }
 
 void AggregateFunctionRewriter::Optimize(unique_ptr<LogicalOperator> &op, const std::function<void()> &checkpoint,
-                                         const std::function<bool(OptimizerType)> &disabled) {
+                                         const std::function<bool(OptimizerType)> &disabled,
+                                         NotNullExpressionAnalyzer::InputProof input_proof) {
 	RewriteAggregateCallbacks(optimizer, op, checkpoint);
 	vector<unique_ptr<AggregateRewriteRule>> rules;
-	rules.push_back(make_uniq<AvgRewriteRule>(optimizer, *op));
+	rules.push_back(make_uniq<AvgRewriteRule>(optimizer, *op, std::move(input_proof)));
 	rules.push_back(make_uniq<SumRewriteRule>(optimizer));
 	rules.push_back(make_uniq<ListRewriteRule>(optimizer));
 	// Run each rule as an independent pass so that transformations by an earlier rule affect later rules

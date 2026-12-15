@@ -79,6 +79,8 @@ struct NativeRuleDefinition {
 	optional<idx_t> binding_limit;
 	optional<idx_t> work_limit;
 	optional<idx_t> remaining_work_divisor;
+	//! Restrict statistics reads to opaque inputs whose representative has this type.
+	optional<LogicalOperatorType> statistics_boundary_type;
 	//! Read filter facts from the direct children of a matching root operator of this type.
 	optional<LogicalOperatorType> filter_input_parent_type;
 	//! Additional filter facts from groups that can be outside the matched subtree.
@@ -266,7 +268,7 @@ private:
 	FrozenBinding FreezeBinding(shared_ptr<const BindingHistory> history) const;
 	bool NormalizeGeneratedBindings();
 	optional<bool> NormalizeBindingHistory(const BindingHistory &entry, BindingNormalization &progress);
-	bool BuildBindingKey(NativeRuleDependency dependency, BindingKeyProgress &progress);
+	bool BuildBindingKey(const NativeRuleDefinition &rule, BindingKeyProgress &progress);
 	bool ReadStatisticsDependencies(BindingKeyProgress &progress,
 	                                optional_ptr<ApplicationCheckpoint> checkpoint = nullptr);
 	bool BuildFilterPropertiesKey(const MemoBinding &binding, const NativeRuleDefinition &rule,

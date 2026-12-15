@@ -20,6 +20,7 @@ class ClientContext;
 class BoundColumnRefExpression;
 class Expression;
 class LogicalCTE;
+class LogicalGet;
 class LogicalOperator;
 
 //! Returns whether an expression becomes NULL when the provided column reference becomes NULL.
@@ -32,11 +33,15 @@ bool FilterRejectsNull(const Expression &filter, const Expression &expr);
 //! Conservatively proves that an expression cannot be NULL at a logical operator's output.
 class NotNullExpressionAnalyzer {
 public:
+	//! A local plan may supply proofs for columns at opaque input boundaries.
+	using InputProof = std::function<bool(const LogicalOperator &, const BoundColumnRefExpression &)>;
 	//! Requires the complete plan; keep its root alive while calling IsNotNull.
 	//! Rewrites must not introduce DML CTEs during analysis.
-	NotNullExpressionAnalyzer(ClientContext &context, LogicalOperator &plan_root);
+	NotNullExpressionAnalyzer(ClientContext &context, LogicalOperator &plan_root, InputProof input_proof = {});
 
 	bool IsNotNull(LogicalOperator &op, const Expression &expr);
+	static bool IsScanColumnNotNull(ClientContext &context, const LogicalGet &get,
+	                                const BoundColumnRefExpression &column, bool has_dml_cte);
 
 private:
 	bool IsNotNull(LogicalOperator &op, const Expression &expr, vector<TableIndex> &seen_ctes);
@@ -46,6 +51,7 @@ private:
 	ClientContext &context;
 	LogicalOperator &plan_root;
 	bool has_dml_cte;
+	InputProof input_proof;
 };
 
 } // namespace duckdb

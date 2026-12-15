@@ -4,6 +4,8 @@
 #include "duckdb/planner/operator/logical_window.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
+#include "duckdb/optimizer/cbo/statistics_provider.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/cbo/memo_expression_handle.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -86,6 +88,81 @@ idx_t CountAggregateOutputSlots(const LogicalOperator &root, const std::function
 	return result;
 }
 
+NotNullExpressionAnalyzer::InputProof AggregateInputProof(NativeRuleContext &context, NativeRuleFragment &fragment,
+                                                          const std::function<void()> &checkpoint) {
+	return [&context, &fragment, checkpoint](const LogicalOperator &input, const BoundColumnRefExpression &column) {
+		auto boundary = fragment.GetInputGroup(input);
+		if (!boundary) {
+			return false;
+		}
+		auto &memo = context.memo;
+		auto group = *boundary;
+		auto expression = memo.GetRepresentativeExpressionId(group);
+		if (memo.GetOperatorSnapshot(expression).GetOperator().type != LogicalOperatorType::LOGICAL_CTE_REF) {
+			return false;
+		}
+		auto &bindings = memo.GetOriginalOutputBindings(group);
+		idx_t slot = 0;
+		while (slot < bindings.size() && bindings[slot] != column.Binding()) {
+			checkpoint();
+			slot++;
+		}
+		if (slot == bindings.size()) {
+			return false;
+		}
+		// Follow only direct aliases. A join, computed value or unknown producer cannot prove non-nullability.
+		for (idx_t depth = 0; depth < memo.GetMaximumDepth(); depth++) {
+			checkpoint();
+			expression = memo.GetRepresentativeExpressionId(group);
+			auto &snapshot = memo.GetOperatorSnapshot(expression);
+			auto &op = snapshot.GetOperator();
+			auto mapping = memo.GetSlotMapping(group, memo.GetExpressionGroup(expression), checkpoint);
+			if (slot >= mapping.GetColumnCount()) {
+				return false;
+			}
+			slot = mapping.GetTarget(slot);
+			if (!op.types.at(slot).EqualsIncludingCollation(column.GetReturnType())) {
+				return false;
+			}
+			if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+				auto &ref = op.Cast<LogicalCTERef>();
+				if (ref.is_recurring || ref.correlated_columns) {
+					return false;
+				}
+				group = context.GetStatistics().GetCTEProducerGroup(expression);
+				continue;
+			}
+			if (op.type == LogicalOperatorType::LOGICAL_GET) {
+				BoundColumnRefExpression source(op.types[slot], snapshot.GetOutputBindings().at(slot));
+				return NotNullExpressionAnalyzer::IsScanColumnNotNull(context.optimizer.context, op.Cast<LogicalGet>(),
+				                                                      source, false);
+			}
+			if (op.type != LogicalOperatorType::LOGICAL_PROJECTION) {
+				return false;
+			}
+			auto &value = *op.expressions.at(slot);
+			if (value.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+				return false;
+			}
+			auto &alias = value.Cast<BoundColumnRefExpression>();
+			if (alias.Depth()) {
+				return false;
+			}
+			auto &child = snapshot.GetChildOutputBindings().at(0);
+			slot = 0;
+			while (slot < child.size() && child[slot] != alias.Binding()) {
+				checkpoint();
+				slot++;
+			}
+			if (slot == child.size()) {
+				return false;
+			}
+			group = memo.GetChildGroups(expression).at(0);
+		}
+		return false;
+	};
+}
+
 void GenerateAggregateFunctions(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit,
                                 bool input_context) {
 	auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
@@ -100,8 +177,13 @@ void GenerateAggregateFunctions(const MemoBinding &binding, NativeRuleContext &c
 	};
 	try {
 		AggregateFunctionRewriter generator(context.optimizer);
-		generator.Optimize(fragment->GetPlan(), checkpoint,
-		                   [&](OptimizerType type) { return context.OptimizerDisabled(type); });
+		NotNullExpressionAnalyzer::InputProof proof;
+		if (input_context && !context.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION)) {
+			proof = AggregateInputProof(context, *fragment, checkpoint);
+		}
+		generator.Optimize(
+		    fragment->GetPlan(), checkpoint, [&](OptimizerType type) { return context.OptimizerDisabled(type); },
+		    std::move(proof));
 		ValidateAggregateShape(*fragment->GetPlan(), context, checkpoint);
 		if (input_context && !context.OptimizerDisabled(OptimizerType::REDUNDANT_ORDER)) {
 			RemoveRedundantOrder order;
@@ -444,7 +526,8 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	};
 	NativeRuleDefinition input_functions = functions;
 	input_functions.name = "native_aggregate_input_functions";
-	input_functions.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	input_functions.dependency = NativeRuleDependency::BINDING_STATISTICS;
+	input_functions.statistics_boundary_type = LogicalOperatorType::LOGICAL_CTE_REF;
 	input_functions.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
 	                                                             {MemoPattern::CreateAggregateInputPattern()});
 	input_functions.generate = [](const MemoBinding &binding, NativeRuleContext &context,
@@ -542,7 +625,8 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 
 	NativeRuleDefinition statistics;
 	statistics.name = "native_aggregate_statistics";
-	statistics.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	statistics.dependency = NativeRuleDependency::BINDING_STATISTICS;
+	statistics.statistics_boundary_type = LogicalOperatorType::LOGICAL_CTE_REF;
 	statistics.option = OptimizerType::STATISTICS_PROPAGATION;
 	statistics.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
 	                                                        {MemoPattern::CreateAggregateInputPattern()});
@@ -575,7 +659,8 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 			auto &plan = fragment->GetPlan();
 			auto &input = *plan->children[0];
 			auto bindings = input.GetColumnBindings();
-			NotNullExpressionAnalyzer nonnull(context.optimizer.context, *plan);
+			NotNullExpressionAnalyzer nonnull(context.optimizer.context, *plan,
+			                                  AggregateInputProof(context, *fragment, checkpoint));
 			StatisticsPropagator propagator(context.optimizer.context, checkpoint);
 			column_binding_map_t<unique_ptr<BaseStatistics>> columns;
 			for (idx_t i = 0; i < bindings.size(); i++) {

@@ -4093,6 +4093,56 @@ TEST_CASE("CBO COUNT statistics alternatives preserve nullable distinct filtered
 	}
 }
 
+TEST_CASE("CBO aggregate rewrites use only proven non-null materialized CTE columns",
+          "[cbo][cbo_native_rules][cbo_cte_aggregate_nullability]") {
+	const auto mode = GENERATE(0, 1, 2, 3, 4, 5);
+	CAPTURE(mode);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cte_input(g INTEGER, x INTEGER, y INTEGER); "
+	                          "INSERT INTO cte_input VALUES (1,10,NULL),(1,12,4),(2,20,NULL)"));
+	if (mode == 2) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='statistics_propagation'"));
+	}
+	con.BeginTransaction();
+	string source = mode == 3 ? "SELECT a.g,b.x AS v FROM cte_input a LEFT JOIN cte_input b ON a.g=b.g+1"
+	                          : "SELECT g,y AS nullable_value,x AS v FROM cte_input";
+	string value = mode == 1 ? "nullable_value" : "v";
+	string consumer = "SELECT g,avg(" + value + "),count(*) FROM c GROUP BY g";
+	if (mode == 4) {
+		consumer += " UNION ALL SELECT g,avg(nullable_value),count(*) FROM c GROUP BY g";
+	} else if (mode == 5) {
+		consumer = "SELECT g,avg(a),count(*) FROM (SELECT v AS a,g FROM c) q GROUP BY g";
+	}
+	Parser parser(*con.context);
+	parser.ParseQuery("WITH c AS MATERIALIZED (" + source + ") " + consumer);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	planner.plan->ResolveOperatorTypes();
+	Optimizer optimizer(*planner.binder, *con.context);
+	Memo memo;
+	memo.InsertLogicalPlan(std::move(planner.plan));
+	NativeRuleRegistry registry;
+	RegisterNativeAggregateRules(registry);
+	SearchBudget budget(*con.context, 300000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
+	idx_t rewritten = 0;
+	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		GroupExpressionId id(i);
+		if (!memo.IsLogicalExpression(id)) {
+			continue;
+		}
+		auto &op = memo.GetOperatorSnapshot(id).GetOperator();
+		if (CommonAggregateCalls(op, "sum") == 1 && CommonAggregateCalls(op, "count_star") == 1 &&
+		    !CommonAggregateCalls(op, "count")) {
+			rewritten++;
+		}
+	}
+	CHECK(rewritten == (mode == 0 || mode == 4 || mode == 5 ? 1 : 0));
+	con.Rollback();
+}
+
 TEST_CASE("CBO aggregate statistics prepare input columns once per binding", "[cbo][cbo_a58_count_statistics]") {
 	DuckDB db(nullptr);
 	Connection con(db);
