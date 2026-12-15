@@ -3980,11 +3980,47 @@ TEST_CASE("CBO frozen stage rule sets defer native Join exploration while retain
 	con.Rollback();
 }
 
+namespace {
+set<string> JoinStageTrees(const Memo &memo, GroupId root) {
+	auto projection = memo.GetRepresentativeExpressionId(root);
+	const auto &inputs = memo.GetOperatorSnapshot(projection).GetChildOutputBindings().at(0);
+	REQUIRE(inputs.size() == 3);
+	std::function<set<string>(GroupId, idx_t)> collect = [&](GroupId group, idx_t depth) {
+		REQUIRE(depth <= 2);
+		set<string> shapes;
+		for (auto expression : memo.GetLogicalGroupExpressions(group)) {
+			const auto &snapshot = memo.GetOperatorSnapshot(expression);
+			const auto &children = memo.GetChildGroups(expression);
+			if (children.empty()) {
+				REQUIRE(snapshot.GetOperator().type == LogicalOperatorType::LOGICAL_GET);
+				auto entry = std::find(inputs.begin(), inputs.end(), snapshot.GetOutputBindings().at(0));
+				REQUIRE(entry != inputs.end());
+				shapes.insert(string(1, "abc"[entry - inputs.begin()]));
+				continue;
+			}
+			REQUIRE(snapshot.GetOperator().type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+			REQUIRE(children.size() == 2);
+			auto left = collect(children[0], depth + 1);
+			auto right = collect(children[1], depth + 1);
+			for (auto &l : left) {
+				for (auto &r : right) {
+					shapes.insert("(" + l + r + ")");
+				}
+			}
+		}
+		return shapes;
+	};
+	return collect(memo.GetChildGroups(projection).at(0), 0);
+}
+} // namespace
+
 TEST_CASE("CBO stage switches preserve published joins after an exploration stop",
           "[cbo][cbo_stage_sequence][cbo_stage_partial_join]") {
 	const bool pruning = GENERATE(false, true);
 	const bool resume_join = GENERATE(false, true);
-	CAPTURE(pruning, resume_join);
+	const bool deadline = GENERATE(false, true);
+	CAPTURE(pruning, resume_join, deadline);
+	const idx_t timeout_ms = 250;
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT i AS k FROM range(3) r(i)"));
@@ -3995,6 +4031,7 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 	planner.CreatePlan(std::move(parser.statements[0]));
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto uninterrupted = memo.CopyRepresentativePlan(root);
 	Optimizer optimizer(*planner.binder, *con.context);
 	NativeRuleRegistry registry;
 	RegisterNativeJoinRules(registry);
@@ -4009,7 +4046,11 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 			retries++;
 		} else if (context.memo.GetVersion() != initial) {
 			stopped = context.memo.GetVersion();
-			while (context.budget.TryConsumeWork(SearchWork::MATCH)) {
+			if (deadline) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms + 10));
+			} else {
+				while (context.budget.TryConsumeWork(SearchWork::MATCH)) {
+				}
 			}
 		}
 		return false;
@@ -4032,14 +4073,20 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 		next.emplace_back(0);
 	}
 	const idx_t limit = 20000;
-	auto result =
-	    engine.OptimizeStages(root, required, {{SearchStageId(10), nullopt, limit}, {SearchStageId(20), next}});
+	SearchStage first {SearchStageId(10), nullopt, limit};
+	if (deadline) {
+		first.time_limit_ms = timeout_ms;
+	}
+	auto result = engine.OptimizeStages(root, required, {first, {SearchStageId(20), next}});
 	REQUIRE(stopped);
 	CHECK(retries == 0);
 	auto &stages = engine.GetStageResults();
 	REQUIRE(stages.size() == 2);
-	CHECK(stages[0].optional_work == limit);
-	CHECK(stages[0].result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+	const auto expected = deadline ? SearchOutcome::STAGE_TIMEOUT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITH_PLAN;
+	CHECK(stages[0].optional_work > 0);
+	CHECK((stages[0].optional_work == limit) == !deadline);
+	CHECK(stages[0].optional_work + stages[1].optional_work == budget.GetConsumedWork());
+	CHECK(stages[0].result.outcome == expected);
 	auto &seed = stages[0].result.best;
 	REQUIRE(seed);
 	CHECK(seed->IsExecutable());
@@ -4047,7 +4094,7 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 	CHECK(seed->key.statistics.memo == *stopped);
 	CHECK(stages[1].result.outcome == SearchOutcome::COMPLETED);
 	CHECK(stages[1].exploration_rules == vector<bool> {resume_join, false});
-	CHECK(result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+	CHECK(result.outcome == expected);
 	REQUIRE(result.best);
 	CHECK(result.best->IsExecutable());
 	auto &later = stages[1].result.best;
@@ -4076,6 +4123,31 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 		}
 	}
 	CHECK(transformed == resume_join);
+	if (resume_join) {
+		Memo reference_memo;
+		auto reference_root = reference_memo.InsertLogicalPlan(std::move(uninterrupted));
+		SearchBudget reference_budget(*con.context, 1000000);
+		NativeStatisticsProvider reference_stats(*con.context, reference_memo, reference_budget);
+		NativePhysicalCandidateProvider reference_provider(*con.context, reference_memo, reference_stats);
+		NativeRuleRegistry reference_registry;
+		RegisterNativeJoinRules(reference_registry);
+		NativeRuleSearch reference_rules(optimizer, reference_memo, reference_budget, reference_registry);
+		SearchEngine reference_engine(reference_memo, reference_stats, reference_budget, reference_provider, false,
+		                              100000, &reference_rules);
+		auto reference_result = reference_engine.Optimize(reference_root, required);
+		REQUIRE(reference_result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(reference_result.best);
+		CHECK(result.best->cost.total == reference_result.best->cost.total);
+
+		// Only ab and bc have a predicate. Both child orders are legal at each of the two joins.
+		const set<string> trees {"((ab)c)", "((ba)c)", "(c(ab))", "(c(ba))",
+		                         "((bc)a)", "((cb)a)", "(a(bc))", "(a(cb))"};
+		CHECK(JoinStageTrees(memo, root) == trees);
+		CHECK(JoinStageTrees(reference_memo, reference_root) == trees);
+	}
+	auto selection =
+	    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
+	REQUIRE(NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection)));
 	con.Rollback();
 }
 
