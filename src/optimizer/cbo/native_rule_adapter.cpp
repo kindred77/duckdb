@@ -270,7 +270,6 @@ struct NativeBindingCursor::State {
 		optional_idx resume_child;
 		vector<GroupExpressionId> alternatives;
 		GroupExpressionId expression;
-		GroupExpressionId fixed_expression;
 		optional_ptr<const MemoPattern> child_pattern;
 		vector<unique_ptr<Frame>> children;
 	};
@@ -434,15 +433,13 @@ struct NativeBindingCursor::State {
 				}
 				frame.started = true;
 			}
-			if (on_read &&
-			    !ReadGroup(frame.group, !frame.pattern.get().group_leaf && !frame.fixed_expression.IsValid())) {
+			const bool read_members = !frame.pattern.get().group_leaf && !frame.candidate.IsValid();
+			if (on_read && !ReadGroup(frame.group, read_members)) {
 				return false;
 			}
 			frame.initialized = true;
-			if (!frame.pattern.get().group_leaf) {
-				frame.alternatives = frame.fixed_expression.IsValid()
-				                         ? vector<GroupExpressionId> {frame.fixed_expression}
-				                         : memo.GetLogicalGroupExpressions(frame.group);
+			if (read_members) {
+				frame.alternatives = memo.GetLogicalGroupExpressions(frame.group);
 			}
 		}
 		if (frame.pattern.get().group_leaf) {
@@ -535,7 +532,8 @@ NativeBindingCursor::NativeBindingCursor(const Memo &memo, GroupExpressionId exp
 		throw InvalidInputException("Expression binding requires a logical operator root");
 	}
 	state->root->group = memo.ResolveGroup(memo.GetExpressionGroup(expression));
-	state->root->fixed_expression = expression;
+	// A scheduled expression enters matching directly, without enumerating its group.
+	state->root->candidate = expression;
 }
 
 NativeBindingCursor::~NativeBindingCursor() = default;

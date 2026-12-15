@@ -2314,6 +2314,8 @@ TEST_CASE("CBO expression binding selects the scheduled expression after group m
 	MemoBinding binding;
 	REQUIRE(cursor.Next(binding) == MemoBindingResult::MATCHED);
 	REQUIRE(binding.expression == selected);
+	// One visit and one output per node. A scheduled root needs no member enumeration.
+	CHECK(budget.GetConsumedWork(SearchWork::MATCH) == 4);
 	REQUIRE(memo.ResolveGroup(binding.group) == memo.ResolveGroup(first));
 	REQUIRE(cursor.Next(binding) == MemoBindingResult::EXHAUSTED);
 }
