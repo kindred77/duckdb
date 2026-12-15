@@ -332,6 +332,7 @@ bool NativeRuleSearch::BuildFilterPropertiesKey(const MemoBinding &binding, cons
 
 void NativeRuleSearch::ResetApplications() noexcept {
 	completed_applications.clear();
+	application_revision++;
 	group_dependency_ids.clear();
 	group_dependency_keys.clear();
 }
@@ -445,7 +446,8 @@ optional<bool> NativeRuleSearch::AppendExplorationDependencies(GroupExpressionId
 	return true;
 }
 
-optional<bool> NativeRuleSearch::CanSkipApplication(GroupExpressionId expression, RuleId rule_id) {
+optional<bool> NativeRuleSearch::CanSkipApplication(GroupExpressionId expression, RuleId rule_id,
+                                                    optional_ptr<optional<ApplicationCheck>> checked) {
 	auto &rule = registry.rules[rule_id.index];
 	if (budget.HasLocalLimit() || rule.promise || rule.binding_limit || rule.work_limit ||
 	    rule.remaining_work_divisor || (policy && (policy->binding_limit || policy->work_limit)) ||
@@ -454,7 +456,11 @@ optional<bool> NativeRuleSearch::CanSkipApplication(GroupExpressionId expression
 	     rule.dependency != NativeRuleDependency::BINDING_STATISTICS)) {
 		return false;
 	}
-	return CheckApplicationComplete(expression, rule_id);
+	auto complete = CheckApplicationComplete(expression, rule_id);
+	if (checked && complete && !*complete && rule.dependency != NativeRuleDependency::BINDING_STATISTICS) {
+		*checked = ApplicationCheck {memo.GetRevision(), application_revision};
+	}
+	return complete;
 }
 
 optional<bool> NativeRuleSearch::CheckApplicationComplete(GroupExpressionId expression, RuleId rule_id) {
@@ -514,7 +520,8 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	return ApplyRule(expression, rule_id, jobs->GetExplorationStage());
 }
 
-NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleId rule_id, idx_t stage) {
+NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleId rule_id, idx_t stage,
+                                             optional<ApplicationCheck> checked) {
 	if (applying) {
 		throw InternalException("Cannot reenter native rule application");
 	}
@@ -648,12 +655,15 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 		try {
 			NativeBindingCursor::ReadCallback on_read;
 			if (record_application) {
-				auto complete = CheckApplicationComplete(expression, rule_id);
-				if (!complete) {
-					return NativeRuleResult::BUDGET_EXHAUSTED;
-				}
-				if (*complete) {
-					return NativeRuleResult::COMPLETED;
+				if (!checked || checked->memo_revision != memo.GetRevision() ||
+				    checked->application_revision != application_revision) {
+					auto complete = CheckApplicationComplete(expression, rule_id);
+					if (!complete) {
+						return NativeRuleResult::BUDGET_EXHAUSTED;
+					}
+					if (*complete) {
+						return NativeRuleResult::COMPLETED;
+					}
 				}
 				on_read = [&](GroupId input, bool members) {
 					auto found = checkpoint.groups.find(input.index);
@@ -721,6 +731,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	}
 	if (complete_application && stop == NativeRuleResult::COMPLETED) {
 		completed_applications[expression.index][rule_id.index] = std::move(checkpoint);
+		application_revision++;
 	}
 	return stop;
 }
