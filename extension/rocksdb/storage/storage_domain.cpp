@@ -2178,8 +2178,9 @@ struct ColumnScanCursor::State {
 		const bool prepared = full_page && prepared_page.has_value();
 		const bool reuse = !full_page && late_page.has_value();
 		const auto available = reuse ? maximum : maximum - occupied;
-		auto work = ReadPageWorkspaceBound(schema, source, begin, columns, targets,
-		                                   selection ? selection->size() : count, 1, prepared ? UINT64_MAX : available);
+		auto work =
+		    ReadPageWorkspaceBound(schema, source, begin, columns, targets, selection ? selection->size() : count, 1,
+		                           prepared ? UINT64_MAX : available, full_page && !prepared);
 		auto charge = prepared ? prepared_page->charge : reuse ? late_page->charge : ReserveCursor(workspace, work);
 		Require(work <= charge->bytes(), "Prepared page exceeds its admitted work");
 		std::optional<LatePage> preparation;
@@ -2200,13 +2201,22 @@ struct ColumnScanCursor::State {
 		result.state->metadata = make_uniq<Reservation>(
 		    core.domain->manager, full_page ? work : MinValue<idx_t>(core.domain->options.max_metadata_bytes, work));
 		auto &metadata = *result.state->metadata;
+		idx_t delta_scratch = 0;
 		auto delta = [&](idx_t bytes, idx_t rows) {
 			Check();
-			const auto growth = Add(rows * 512, bytes * 20, options.max_workspace_bytes);
+			auto growth = Add(rows * 512, bytes * 20, options.max_workspace_bytes);
+			idx_t scratch = 0;
+			if (full_page && !prepared) {
+				// Uncached Delta pages are decoded and copied sequentially; only output survives each visit.
+				scratch = Add(rows * 512, bytes * 16, options.max_workspace_bytes);
+				growth =
+				    Add(bytes * 4, scratch > delta_scratch ? scratch - delta_scratch : 0, options.max_workspace_bytes);
+			}
 			const auto status = charge->tryGrow(growth, {});
 			if (!status.isOk()) {
 				throw OutOfMemoryException("Storage scan Delta exceeds workspace: %s", status.message());
 			}
+			delta_scratch = MaxValue(delta_scratch, scratch);
 			if (access) {
 				access->source_floor = Add(access->source_floor, growth, maximum);
 			}

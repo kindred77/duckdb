@@ -914,7 +914,11 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 	if (count == 0) {
 		return;
 	}
-	transaction.Charge(Add(256, row_group.pages.size() * sizeof(StoragePageEntry) * 6, transaction.Budget()));
+	// Repeated update/delete batches replace one statement-local descriptor within its admitted copy envelope.
+	if (kind == MutationKind::INSERT ||
+	    !transaction.pending.row_groups.count({table_id, tablet, row_group.row_group_id})) {
+		transaction.Charge(Add(256, row_group.pages.size() * sizeof(StoragePageEntry) * 6, transaction.Budget()));
+	}
 	Require(kind != MutationKind::INSERT || row_group.page_set_count < UINT32_MAX,
 	        "Original group page-set capacity exceeded");
 	const auto limit = transaction.Budget();
@@ -1911,7 +1915,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 
 idx_t ReadPageWorkspaceBound(const StorageTableInfo &table, const StorageRowGroupInfo &group, idx_t first,
                              std::span<const uint32_t> columns, bool include_targets, idx_t selected,
-                             idx_t multiplicity, idx_t limit) {
+                             idx_t multiplicity, idx_t limit, bool sequential_base_pages) {
 	Require(first <= UINT32_MAX, "Read has no original primary page");
 	const auto page = migration::codec::FindGroupPrimaryPage(group, uint32_t(first));
 	Require(page, "Read has no original primary page");
@@ -1937,6 +1941,7 @@ idx_t ReadPageWorkspaceBound(const StorageTableInfo &table, const StorageRowGrou
 		bound(column_count, chunks * 512);
 	}
 	idx_t next_physical = 0;
+	idx_t scratch_bytes = 0;
 	for (auto id : ids) {
 		if (next_physical >= table.definition.columns.size() ||
 		    table.definition.columns[next_physical].column_id != id) {
@@ -1948,8 +1953,15 @@ idx_t ReadPageWorkspaceBound(const StorageTableInfo &table, const StorageRowGrou
 		const auto source = migration::codec::FindGroupPage(group, uint32_t(next_physical), page->page_ordinal);
 		++next_physical;
 		Require(source, "Selected column has no original page");
-		bound(source->page_bytes, 16 + multiplicity * 4);
+		if (sequential_base_pages) {
+			// Source and output vectors remain live; encoded/decode scratch is local to one column page.
+			bound(source->page_bytes, 4 + multiplicity * 4);
+			scratch_bytes = MaxValue(scratch_bytes, idx_t(source->page_bytes));
+		} else {
+			bound(source->page_bytes, 16 + multiplicity * 4);
+		}
 	}
+	bound(scratch_bytes, 12);
 	return work;
 }
 
