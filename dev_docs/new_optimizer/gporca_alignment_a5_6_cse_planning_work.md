@@ -146,3 +146,26 @@ Memo 分析先验证整棵表达式树的深度、子查询和 Lambda 边界。�
 883、1474、1930、1182 降至 873、1464、1909、1175。关闭剪枝的降幅相同。
 隔离入口只有 GENERATE 减少相同数量。候选、组、表达式、上下文、剪枝数、最终成本及必需工作
 均未变，禁用 CSE 及初始计划记录逐项一致。该对照没有测量客户端墙钟。
+
+## 短串落选候选的分段耗时
+
+[分项记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/cse_phases.tsv)对应
+`48d73c44eb7` 和[客户端复测](gporca_alignment_a5_6_cse_client_measurement.md#可见性检查优化后的两轮复测)
+的同一库。诊断在临时目录将 search_engine、cost_based_optimizer、rule_registry、search_scheduler
+四个实现与上文 probe.cpp 的完整入口编为单个 Linux C++17 可执行文件，使用 -O3、-DNDEBUG、
+-rdynamic 和原动态库。未改生产构建。单线程单核，两个独立进程各静置 60 秒，
+按原四个查询顺序交替 BAAB 和 ABBA，A 关闭 CSE，B 开启，均启用剪枝。
+每个进程预热两轮，再测 12 轮。两个进程首个预热的短串 B 均比旧探针多一个可选及一个必需工作单位。
+384 个正式样本与未插桩完整入口的可选、必需工作、候选数和选中成本逐条一致。
+
+计时从 Optimize 入口到返回计划的释放。steady_clock 进入子区间即暂停父区间。
+调度器按任务类型计 Execute，另分出规则 generate、逐个候选发布、Seed、PrepareCandidate、
+CostContext::DeriveStatistics、候选 finalize 和 ExtractPhysicalTree。other 为剩余时间。
+各侧取单次中位数，差值取每轮两次 B 均值减两次 A 均值的中位数，单位微秒，不能把各列中位数直接相加。
+这是诊断构建的相对归因，包含计时开销，未独立测量纯 Memo 插入或物理执行。
+
+短串查询总增量为 534 和 553 微秒，统计推导从 8 次增至 13 次，贡献 218 和 229 微秒。
+种子处理扣除嵌套区间后增加 107 和 112 微秒，候选准备增加 54 和 55 微秒，
+规则生成约 24 微秒，登记约 12 微秒。无重复聚合总增量仅 7 和 12 微秒。
+优先核对代表叶子与规范组统计的重复推导，其次检查同阶段种子和正式定价对同一统计输入的读取。
+保留非代表表达式、外层和 CTE 依赖、分区来源及物理修正后的独立统计。
