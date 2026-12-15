@@ -29,3 +29,5 @@
 本轮是3分钟受控证据，自动Native调度、长期LSM债务/空间收敛、更广熵/宽表/容量及关键路径最终对齐仍开放；默认GC在批量释放后的耗时应继续归因。P1/P2继续，Base缓存A/B、T4原职责和T6延期边界保持。
 
 共享远端30c913f0a4a/425f8c1c6e2已审查合并：replxx的旧MSVC snprintf宏只在_MSC_VER定义时比较版本，Windows头守卫改用_WIN32，修正MinGW兼容；当前MSVC条件等价。六目标构建实际9步/13.519秒，仅replxx与program测试bundle重建；15项/8秒终端、预算及累计Delta相邻门通过、0skip、冻结不变。新源/六模块/cache/runner另归档native_stability_merged_20261215a；正式长窗仍绑定原模块，未因兼容守卫再跑180秒。未冒称MinGW或Linux运行。
+
+正常push曾因共享分支前进被拒；已审查51980516092/dcebfea37e5并正常合并：物化CTE按BufferManager实际payload进位、完整allocation块计准入，固定必需/自适应条件内存及逻辑读写量责任保持。cost_model.hpp依赖闭包六目标13步/76.007秒真实重建，17项/15秒、0skip、冻结通过，含累计Delta及CBO实际源/列事实/staged/绑定/多tablet与CTE交换/缓冲退化/递归SQL。core C++仍OFF，不冒称远端71项core；源/六模块/cache/runner与对应CBO源另归档native_stability_cte_merged_20261215a，正式180秒窗口原身份不变，不重复长窗。

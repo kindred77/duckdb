@@ -211,5 +211,20 @@
     "frozen_unchanged": true,
     "manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\native_stability_merged_20261215a\\manifest.json",
     "manifest_sha256": "778333e221735cb80bb5e59cc90ab618178c9b63269f8e7c3ddbc94dd3c5cc7e"
+  },
+  "cte_integration": {
+    "remote": "dcebfea37e5",
+    "reviewed": "51980516092",
+    "head": "5e47536f18ea9c3ab39d31762580225cf193607e",
+    "build_steps": 13,
+    "build_seconds": 76.0072742,
+    "gate": "native_stability_cte_merge_green_01",
+    "passed": 17,
+    "seconds": 15,
+    "skipped": 0,
+    "frozen_unchanged": true,
+    "core_cpp_enabled": false,
+    "manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\native_stability_cte_merged_20261215a\\manifest.json",
+    "manifest_sha256": "5cb380425271299fae5eecc0f6424e5df7ef2634d97aef20962406093811e8c9"
   }
 }
