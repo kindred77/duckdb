@@ -48,8 +48,8 @@ bool MayChangeFilterRegion(const LogicalOperator &op, bool leaf, SearchBudget &b
 	}
 	case LogicalOperatorType::LOGICAL_GET: {
 		const auto &get = op.Cast<LogicalGet>();
-		// A complex callback can change the scan even with an empty incoming predicate list.
-		return !leaf || get.function.pushdown_complex_filter || get.table_filters.HasFilters();
+		// Existing scan filters alone stay in place. A complex callback can still change the scan.
+		return !leaf || get.function.pushdown_complex_filter;
 	}
 	default:
 		return true;

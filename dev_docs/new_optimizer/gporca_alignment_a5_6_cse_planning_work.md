@@ -363,3 +363,27 @@ native_relation_filter_pushdown 在 CSE 关闭时从 2 次降至 0 次，开启�
 217 项定向回归通过，含 Q16 两种剪枝模式和原预算。另跑 filter_region、
 native_aggregate_rewrites、native_grouped_distinct、native_ungrouped_distinct 和
 aggregate_alternatives 五个 SQL 文件，全部通过，两批均无跳过。
+
+## 单行过滤绑定对照
+
+在 a42968ea6e7 的完整入口按绑定记录 native_relation_filter_pushdown 的算子链、
+已有扫描条件、复杂回调、生成消耗和暂存候选数。沿用同一诊断程序，记录启用剪枝的
+单行过滤查询。改后仅跳过[无新谓词的普通叶子扫描](gporca_alignment_a6_filter_region_promise.md#叶子扫描已附带过滤条件)
+及其上方没有其他过滤来源的投影链。
+
+| CSE | 进入生成次数 | 跳过的绑定在生成内部消耗的工作量 | 仍生成候选的绑定在生成内部消耗的工作量 |
+| --- | ---: | --- | --- |
+| 关闭 | 4 → 2 | 3、8 | 18、21 |
+| 开启 | 8 → 4 | 3、8、8、13 | 18、21、21、29 |
+
+跳过的每个绑定原先均未暂存候选，另节省一次进入 generate 的扣费。
+保留的绑定顺序和工作量一致，每个暂存一个候选，最终登记数量仍以 Memo 去重为准。
+[48 条规划记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/scan_filter.tsv)
+对照 aggregate_filter.tsv，只有单行过滤的四条完整入口记录变化，剪枝开关两侧的
+可选工作量在 CSE 关闭时减少 13，开启时减少 36。其他字段均一致。
+
+[两轮分段](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/scan_filter_phases.tsv)
+沿用上一节程序和协议，384 个正式样本与未插桩完整入口一致。
+单行过滤的关系过滤生成配对增量分别为 84、85 微秒，完整规划增量为 475、486 微秒。
+这些是插桩测量，未交替比较不同版本，仍需按客户端协议复测。
+217 项定向回归、上一节五个 SQL 文件和 scan_pushdown.test 全部通过，无跳过。
