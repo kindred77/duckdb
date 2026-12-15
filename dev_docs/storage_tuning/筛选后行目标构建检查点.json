@@ -289,5 +289,42 @@
       "test/extension/yihudb_rocks_tests.duckdb_extension": "d57ebc02e094c8ccd9d38d980e2ea5c38eec4a3c8e7205a13dc3b8e888c43571",
       "test/extension/yihudb_program_tests.duckdb_extension": "cf3614db3fd0f50fddbbd2cccc51040e6373875d7025d5d7be05a3b7c9a43f22"
     }
+  },
+  "aggregate_integration": {
+    "commit": "21a0c5e7949",
+    "merge_head": "f57d51ba620a2a82ab1c40d5f5f53aaeeeaf55f0",
+    "build": {
+      "run": "selected_target_aggregate_merge_build_01",
+      "steps": 8,
+      "exit_code": 0,
+      "elapsed_seconds": 53.5449279001914
+    },
+    "product": {
+      "run": "selected_target_aggregate_merge_green_01",
+      "passed": 7,
+      "skipped": 0,
+      "frozen": true
+    },
+    "cli": {
+      "run": "selected_target_aggregate_merge_cli_01",
+      "passed": 26,
+      "frozen": true,
+      "new_cases": [
+        "aggregate_nullability_true",
+        "aggregate_nullability_false",
+        "aggregate_many_true",
+        "aggregate_many_false"
+      ]
+    },
+    "core_cpp_tests_available": false,
+    "images": {
+      "duckdb.exe": "9a9f2a3b9128010aabcd7f3d59c117055f0302d4637e74f96ca9f8732640f117",
+      "src/duckdb.dll": "cf5648c9f57a5e8b3fff16d9234e245ca88bd5539967d10ee38fabd5714ffbb3",
+      "extension/test/test.duckdb_extension": "ace6fb6879a79e0c0def035c338e2dcbd9253aa2f1419fd5523723f9f809872f",
+      "extension/rocksdb/rocksdb.duckdb_extension": "128c3f2da439b159d2f693386b330c8af0671793db7fd5a676ab48fb1493af81",
+      "test/extension/yihudb_rocks_tests.duckdb_extension": "ad1c7bc3db577f0d2b250d98c52f8290d9bb495d507545a5eddf4af6fdb3c2f3",
+      "test/extension/yihudb_program_tests.duckdb_extension": "0859584870fb351da7dfec84c0bc5950830beb9ecbedcb82d02bc8b4d550b720"
+    },
+    "storage_sources_equal_final": true
   }
 }
