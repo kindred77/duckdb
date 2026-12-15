@@ -23,6 +23,13 @@ void RegisterNativePartitionedExecutionRules(NativeRuleRegistry &registry) {
 		rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
 		rule.option = OptimizerType::PARTITIONED_EXECUTION;
 		rule.pattern = MemoPattern::CreateOperatorPattern(type, {MemoPattern::CreatePartitionInputPattern()});
+		if (type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			rule.root_predicate = [](const LogicalOperator &op) {
+				const auto &aggregate = op.Cast<LogicalAggregate>();
+				return !aggregate.preserve_input_order && !aggregate.groups.empty() &&
+				       aggregate.grouping_sets.size() <= 1 && aggregate.grouping_functions.empty();
+			};
+		}
 		rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
 			vector<reference<const MemoBinding>> pending {binding};
 			idx_t nodes = 0;
@@ -51,11 +58,6 @@ void RegisterNativePartitionedExecutionRules(NativeRuleRegistry &registry) {
 			return true;
 		};
 		rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-			const auto &source = context.memo.GetOperatorSnapshot(binding.expression).GetOperator();
-			if (source.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
-			    source.Cast<LogicalAggregate>().preserve_input_order) {
-				return;
-			}
 			auto &statistics = context.GetStatistics();
 			const auto version = context.memo.GetVersion();
 			const auto epoch = context.memo.GetLogicalPropertiesEpoch();

@@ -29,6 +29,11 @@ void RegisterNativeCompressionRules(NativeRuleRegistry &registry) {
 			children.push_back(MemoPattern::CreateGroupPattern());
 		}
 		rule.pattern = MemoPattern::CreateOperatorPattern(type, std::move(children));
+		if (type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			rule.root_predicate = [](const LogicalOperator &op) {
+				return !op.Cast<LogicalAggregate>().groups.empty();
+			};
+		}
 		rule.legal = CompressionBindingIsLegal;
 		rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 			statistics_map_t statistics_map;
