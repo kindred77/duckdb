@@ -1,4 +1,5 @@
 #include "duckdb/execution/projection_plan.hpp"
+#include "duckdb/function/scalar/projection_cost.hpp"
 #include "duckdb/function/scalar/string_cost.hpp"
 #include "duckdb/function/window/window_aggregate_function.hpp"
 #include "duckdb/function/window/window_executor.hpp"
@@ -1321,6 +1322,7 @@ struct NativePhysicalCandidateProvider::State {
 	}
 
 	struct ProjectionCostInputs {
+		double fixed_result_bytes = 0;
 		idx_t vector_expressions = 0;
 		bool column_references_only = true;
 		vector<idx_t> scans;
@@ -1335,26 +1337,28 @@ struct NativePhysicalCandidateProvider::State {
 		cost.extra_cpu_work =
 		    EstimateProjectionExpressionWork(rows, expression_work, double(projection.vector_expressions));
 		cost.projection_memory_bytes.reset();
-		if (projection.scans.empty() || rows == 0) {
+		if (rows == 0) {
 			return;
 		}
-		const auto input = representative ? FunctionInputColumns(std::move(*representative))
-		                                  : GetFunctionInputColumns(expression, work, selected_input);
-		cost.extra_cpu_work =
-		    NativeCandidateAdd(cost.extra_cpu_work, StringScanWork(input, rows, projection.scans, work));
-		const auto batch_rows = idx_t(std::ceil(MinValue(rows, double(STANDARD_VECTOR_SIZE))));
-		double batch_bytes = 0;
-		for (const auto slot : projection.materializations) {
-			work.Step();
-			const auto &stats = input.GetColumn(slot).statistics;
-			if (!stats || stats->GetStatsType() != StatisticsType::STRING_STATS ||
-			    !StringStats::HasMaxStringLength(*stats)) {
-				continue;
+		double batch_bytes = projection.fixed_result_bytes;
+		if (!projection.scans.empty()) {
+			const auto input = representative ? FunctionInputColumns(std::move(*representative))
+			                                  : GetFunctionInputColumns(expression, work, selected_input);
+			cost.extra_cpu_work =
+			    NativeCandidateAdd(cost.extra_cpu_work, StringScanWork(input, rows, projection.scans, work));
+			const auto batch_rows = idx_t(std::ceil(MinValue(rows, double(STANDARD_VECTOR_SIZE))));
+			for (const auto slot : projection.materializations) {
+				work.Step();
+				const auto &stats = input.GetColumn(slot).statistics;
+				if (!stats || stats->GetStatsType() != StatisticsType::STRING_STATS ||
+				    !StringStats::HasMaxStringLength(*stats)) {
+					continue;
+				}
+				const auto output_width = MaxCaseConvertedStringLength(StringStats::MaxStringLength(*stats),
+				                                                       StringStats::CanContainUnicode(*stats));
+				batch_bytes = NativeCandidateAdd(batch_bytes, double(sizeof(string_t) * STANDARD_VECTOR_SIZE) +
+				                                                  EstimateStringArenaBytes(batch_rows, output_width));
 			}
-			const auto output_width = MaxCaseConvertedStringLength(StringStats::MaxStringLength(*stats),
-			                                                       StringStats::CanContainUnicode(*stats));
-			batch_bytes = NativeCandidateAdd(batch_bytes, double(sizeof(string_t) * STANDARD_VECTOR_SIZE) +
-			                                                  EstimateStringArenaBytes(batch_rows, output_width));
 		}
 		if (batch_bytes) {
 			const auto workers = MinValue(
@@ -3945,6 +3949,15 @@ struct NativePhysicalCandidateProvider::State {
 				work.Step();
 				auto reference = expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
 				projection.column_references_only = projection.column_references_only && reference;
+				if (expression->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+					const auto &properties = expression->Cast<BoundFunctionExpression>().Function().GetProperties();
+					if (!properties.GetGenericProperties().empty() &&
+					    properties.GetBooleanProperty(FIXED_RESULT_VECTOR_PROPERTY)) {
+						const auto type = expression->GetReturnType().InternalType();
+						D_ASSERT(TypeIsConstantSize(type));
+						projection.fixed_result_bytes += double(GetTypeIdSize(type)) * STANDARD_VECTOR_SIZE;
+					}
+				}
 			}
 			projection.vector_expressions = scalar.batch_projection_nodes;
 			result.cost.operation = projection.vector_expressions == scalar.node_count

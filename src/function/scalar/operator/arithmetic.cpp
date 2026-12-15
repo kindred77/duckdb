@@ -27,6 +27,7 @@
 #include "duckdb/common/vector_operations/ternary_executor.hpp"
 #include "duckdb/function/scalar/operators.hpp"
 #include "duckdb/function/scalar/operator_functions.hpp"
+#include "duckdb/function/scalar/projection_cost.hpp"
 #include "duckdb/function/scalar/string_functions.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
@@ -1738,6 +1739,7 @@ ScalarFunction InternalIntegerAvgFinalizeFun::GetFunction() {
 	ScalarFunction function(Name, {LogicalType::HUGEINT, LogicalType::BIGINT}, LogicalType::DOUBLE,
 	                        IntegerAverageFunction);
 	function.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	function.GetProperties().SetProperty(FIXED_RESULT_VECTOR_PROPERTY, Value::BOOLEAN(true));
 	return function;
 }
 
@@ -1770,6 +1772,7 @@ ScalarFunction InternalDecimalAvgFinalizeFun::GetFunction() {
 	                        LogicalType::DOUBLE, DecimalAverageFunction);
 	function.SetResolveTypesCallback(DecimalAverageResolveTypes);
 	function.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	function.GetProperties().SetProperty(FIXED_RESULT_VECTOR_PROPERTY, Value::BOOLEAN(true));
 	return function;
 }
 

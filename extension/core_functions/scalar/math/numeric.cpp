@@ -11,6 +11,7 @@
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "core_functions/scalar/math_functions.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/scalar/projection_cost.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -508,6 +509,7 @@ ScalarFunctionSet SignFun::GetFunctions() {
 		                                 ScalarFunction::GetScalarUnaryFunctionFixedReturn<int8_t, SignOperator>(type)),
 		                  type);
 		function.SetStatisticsCallback(PropagateSignStats);
+		function.GetProperties().SetProperty(FIXED_RESULT_VECTOR_PROPERTY, Value::BOOLEAN(true));
 		sign.AddFunction(function);
 	}
 	return sign;
