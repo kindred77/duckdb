@@ -232,6 +232,31 @@ void EqualStorageColumns(const ColumnDataCollection &actual, const ColumnDataCol
 	INFO(error);
 	REQUIRE(equal);
 }
+string CaptureStorageOperatorProfile(Connection &connection, const string &prefix, const string &sql,
+                                     bool include_native = false) {
+	auto &profiler = QueryProfiler::Get(*connection.context);
+	REQUIRE(profiler.GetQuerySQL() == sql);
+	string captured;
+	idx_t node_id = 0;
+	for (const auto &node : profiler.GetTreeMap()) {
+		const auto &metrics = node.second.get().GetOperatorMetrics();
+		const auto node_prefix =
+		    prefix + std::to_string(node_id++) + "," + std::to_string(uint32_t(metrics.operator_type)) + ",";
+		captured += node_prefix + "operator_time_ns," + std::to_string(uint64_t(metrics.time * 1000000000)) + "\n";
+		captured += node_prefix + "operator_rows," + std::to_string(metrics.elements_returned) + "\n";
+		captured += node_prefix + "operator_rows_scanned," + std::to_string(metrics.rows_scanned) + "\n";
+		for (const auto &entry : metrics.GetExtraInfo()) {
+			if (entry.first.find("rocks_scan.total.") == 0 || entry.first == "table_scan.profile.producing_threads" ||
+			    entry.first == "table_scan.profile.peak_calls" ||
+			    (include_native && entry.first.find("rocks_scan.native.") == 0 && !entry.second.empty() &&
+			     entry.second.find_first_not_of("0123456789") == string::npos)) {
+				captured += node_prefix + entry.first + "," + entry.second + "\n";
+			}
+		}
+	}
+	return captured;
+}
+
 template <class PRODUCE>
 void CompareStorageWindows(BufferManager &manager, FileSystem &fs, FileHandle &proof, Connection &oracle,
                            const string &projection, const vector<LogicalType> &types, idx_t rows, const string &label,
@@ -4673,6 +4698,7 @@ TEST_CASE("Default Rocks background maintenance measures durable foreground and 
 			for (idx_t path = 0; path < targets.size(); ++path) {
 				auto sql = queries[query];
 				sql.replace(sql.find("SOURCE"), 6, targets[path]);
+
 				auto explain = RunQuery(writer, "EXPLAIN " + sql);
 				string text = phase + ",query=" + std::to_string(query) + ",path=" + std::to_string(path) + "\n";
 				for (idx_t row = 0; row < explain->RowCount(); ++row) {
@@ -5168,28 +5194,6 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	auto append = [&](FileHandle &file, string text) {
 		fs.Write(file, text.data(), text.size(), idx_t(file.GetFileSize()));
 	};
-	auto capture_profile = [](Connection &connection, const string &prefix, const string &sql) {
-		auto &profiler = QueryProfiler::Get(*connection.context);
-		REQUIRE(profiler.GetQuerySQL() == sql);
-		string captured;
-		idx_t node_id = 0;
-		for (const auto &node : profiler.GetTreeMap()) {
-			const auto &metrics = node.second.get().GetOperatorMetrics();
-			const auto node_prefix =
-			    prefix + std::to_string(node_id++) + "," + std::to_string(uint32_t(metrics.operator_type)) + ",";
-			captured += node_prefix + "operator_time_ns," + std::to_string(uint64_t(metrics.time * 1000000000)) + "\n";
-			captured += node_prefix + "operator_rows," + std::to_string(metrics.elements_returned) + "\n";
-			captured += node_prefix + "operator_rows_scanned," + std::to_string(metrics.rows_scanned) + "\n";
-			for (const auto &entry : metrics.GetExtraInfo()) {
-				if (entry.first.find("rocks_scan.total.") == 0 ||
-				    entry.first == "table_scan.profile.producing_threads" ||
-				    entry.first == "table_scan.profile.peak_calls") {
-					captured += node_prefix + entry.first + "," + entry.second + "\n";
-				}
-			}
-		}
-		return captured;
-	};
 	auto pattern = [](const string &id) {
 		return "CASE WHEN " + id + "%19=0 THEN NULL ELSE rpad(" + id + "::VARCHAR,64,'x') END";
 	};
@@ -5590,7 +5594,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 									const auto prefix = label + "," + std::to_string(client) + "," +
 									                    std::to_string(request) + "," + operation + "," +
 									                    std::to_string(begin) + "," + std::to_string(end) + ",";
-									stream.profiles.push_back(capture_profile(*stream.connection, prefix, text));
+									stream.profiles.push_back(CaptureStorageOperatorProfile(*stream.connection, prefix, text));
 								}
 							}
 							return result;
@@ -5695,7 +5699,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 									                    std::to_string(stream.samples.size()) + "," +
 									                    std::to_string(begin) + "," + std::to_string(end) + ",";
 									stream.profiles.push_back(
-									    capture_profile(*stream.connection, prefix, queries[stream_id]));
+									    CaptureStorageOperatorProfile(*stream.connection, prefix, queries[stream_id]));
 								}
 								auto result_rows = result->Collection().GetRows();
 								if (mutations) {
@@ -7597,6 +7601,8 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	const bool tuning = !tuning_mode.empty();
 	const bool operations_only = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_OPERATIONS_ONLY").empty();
 	REQUIRE((!operations_only || tuning));
+	const bool pk_profile = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_PK_PROFILE").empty();
+	REQUIRE((!pk_profile || (tuning && operations_only)));
 	const auto operator_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_OPERATOR_PROFILE");
 	REQUIRE((operator_mode.empty() || operator_mode == "1" || operator_mode == "context"));
 	const bool operator_profile = !operator_mode.empty();
@@ -7770,6 +7776,7 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		    "SELECT p.i,t.id,t.value FROM (SELECT i,CASE WHEN i%4=0 THEN -1 ELSE i%17 END AS k "
 		    "FROM range(128) p(i)) p LEFT JOIN SOURCE t ON t.id=p.k ORDER BY p.i"};
 		string operation_plans;
+		string operation_profiles = "query,path,node,operator_type,metric,value\n";
 		for (idx_t query = 0; query < probes.size(); ++query) {
 			unique_ptr<QueryResult> oracle;
 			for (idx_t pass = 0; pass < 10; ++pass) {
@@ -7795,6 +7802,16 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			for (idx_t path = 0; path < targets.size(); ++path) {
 				auto sql = probes[query];
 				sql.replace(sql.find("SOURCE"), 6, targets[path]);
+				if (pk_profile) {
+					Execute(writer, "SET enable_profiling='no_output'");
+					auto result = RunQuery(writer, sql);
+					EqualStorageColumns(result->Collection(), oracle->Collection());
+					operation_profiles += CaptureStorageOperatorProfile(
+					    writer, std::to_string(query) + "," + (path ? "native_sql," : "rocks_sql,"), sql, true);
+					operation_plans += "profile query=" + std::to_string(query) + ",path=" + std::to_string(path) +
+					                   "\n" + QueryProfiler::Get(*writer.context).QueryTreeToString() + "\n";
+					Execute(writer, "PRAGMA disable_profiling");
+				}
 				auto explain = RunQuery(writer, "EXPLAIN " + sql);
 				operation_plans += "query=" + std::to_string(query) + ",path=" + std::to_string(path) + "\n";
 				for (idx_t row = 0; row < explain->RowCount(); ++row) {
@@ -7859,6 +7876,12 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		                             FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
 		fs.Write(*plan_file, operation_plans.data(), operation_plans.size(), 0);
 		plan_file->Sync();
+		if (pk_profile) {
+			auto profile_file = fs.OpenFile(proof_path + ".operations.pk_profile.csv",
+			                                FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+			fs.Write(*profile_file, operation_profiles.data(), operation_profiles.size(), 0);
+			profile_file->Sync();
+		}
 		uint64_t base_files = 0, live_bytes = 0, retired_bytes = 0;
 		{
 			auto files = snapshot->OpenBaseFileScan();
