@@ -8082,6 +8082,24 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			fs.Write(*output, header.data(), header.size(), 0);
 			for (idx_t sample = 0; sample < 11; ++sample) {
 				const bool profile = sample == 10;
+				int64_t control_duration = 0;
+				auto measure_control = [&] {
+					Parser parser(*writer.context);
+					parser.ParseQuery("SELECT value FROM pipeline.main.t WHERE value=rpad('17',64,'x')");
+					const auto begin = std::chrono::steady_clock::now();
+					auto control = writer.Query(std::move(parser.statements[0]));
+					control->Complete();
+					control_duration =
+					    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - begin)
+					        .count();
+					REQUIRE_FALSE(control->HasError());
+					REQUIRE(control->RowCount() == 1);
+					REQUIRE(Value::NotDistinctFrom(control->Collection().GetValue(0, 0),
+					                               expected->Collection().GetValue(0, 0)));
+				};
+				if (!profile && sample % 2 == 0) {
+					measure_control();
+				}
 				if (profile) {
 					Execute(writer, "SET enable_profiling='no_output'");
 				}
@@ -8100,6 +8118,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 				REQUIRE(
 				    Value::NotDistinctFrom(result->Collection().GetValue(1, 0), expected->Collection().GetValue(0, 0)));
 				REQUIRE(DecodeRowTarget(StringValue::Get(result->Collection().GetValue(0, 0))) == *target);
+				if (!profile && sample % 2 != 0) {
+					measure_control();
+				}
 				if (sample < 2) {
 					continue;
 				}
@@ -8111,6 +8132,8 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 					Execute(writer, "PRAGMA disable_profiling");
 				} else {
 					line = "normal," + std::to_string(sample - 2) + "," + std::to_string(duration) + ",1,,\n";
+					line += "normal_control," + std::to_string(sample - 2) + "," + std::to_string(control_duration) +
+					        ",1,,\n";
 				}
 				fs.Write(*output, line.data(), line.size(), fs.GetFileSize(*output));
 			}

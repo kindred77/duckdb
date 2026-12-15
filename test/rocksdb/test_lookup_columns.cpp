@@ -604,3 +604,42 @@ TEST_CASE("Original UTF8 and NUL string bytes survive grouped lookup Base Delta 
 	StorageDomain reopened(fs, manager, root, 1, options);
 	verify(*reopened.CaptureSnapshot(), table, false);
 }
+
+TEST_CASE("Primary probe preflight rejects selected NULLs and preserves dictionary misses", "[rocks_pk_preflight]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("pk-null-preflight"), 1);
+	const auto table = Seed(domain);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk input;
+	Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+	insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	auto snapshot = domain.CaptureSnapshot();
+	Vector keys(LogicalType::BIGINT);
+	{
+		auto writer = FlatVector::Writer<int64_t>(keys, 4);
+		writer.WriteValue(1);
+		writer.WriteNull();
+		writer.WriteValue(2);
+		writer.WriteValue(NumericLimits<int64_t>::Minimum());
+	}
+	REQUIRE_THROWS(snapshot->LookupColumns(table, 1, keys, VALUE_ONLY));
+	SelectionVector selected(4);
+	selected.set_index(0, 0);
+	selected.set_index(1, 2);
+	selected.set_index(2, 3);
+	selected.set_index(3, 3);
+	Vector dictionary(keys, selected, 4);
+	auto result = snapshot->LookupColumns(table, 1, dictionary, VALUE_ONLY);
+	REQUIRE(result.positions == vector<idx_t>({0, 1}));
+	REQUIRE(result.batch.GetValue(1, 0).GetValue<int64_t>() == 10);
+	REQUIRE(result.batch.GetValue(1, 1).GetValue<int64_t>() == 20);
+	selected.set_index(1, 1);
+	Vector with_null(keys, selected, 2);
+	REQUIRE_THROWS(snapshot->LookupColumns(table, 1, with_null, VALUE_ONLY));
+	Vector empty(LogicalType::BIGINT);
+	REQUIRE(snapshot->LookupColumns(table, 1, empty, VALUE_ONLY).positions.empty());
+}

@@ -945,5 +945,258 @@
       "original_ABBA_rerun": false,
       "CBO_common_subexpressions_registered": true
     }
+  },
+  "fixed_pk_preflight": {
+    "date": "2026-12-15",
+    "status": "accepted_work_reduction_integration_passed",
+    "base_head": "0ab29c470de",
+    "source_scope": "PrimaryKeyBytes fixed width + actual non-null proof; full-slot capacity math; full identity Slice omission",
+    "evidence": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\pk_preflight_final_20261215a",
+    "runs": {
+      "pk_preflight_contract_01": {
+        "exit_code": 1,
+        "csv_schema_valid": null,
+        "elapsed_seconds": 4.691622799960896,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "pk_preflight_contract_02": {
+        "exit_code": 1,
+        "csv_schema_valid": null,
+        "elapsed_seconds": 3.9006650999654084,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "pk_preflight_contract_debug_01": {
+        "exit_code": 1,
+        "csv_schema_valid": null,
+        "elapsed_seconds": 3.918092700187117,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "pk_preflight_contract_03": {
+        "exit_code": 0,
+        "csv_schema_valid": null,
+        "elapsed_seconds": 4.940686300164089,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "pk_preflight_fast_green_01": {
+        "exit_code": 0,
+        "csv_schema_valid": null,
+        "elapsed_seconds": 26.951592599973083,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "pk_preflight_before_smoke_01": {
+        "exit_code": 0,
+        "csv_schema_valid": true,
+        "elapsed_seconds": 6.199941399972886,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "pk_preflight_after_smoke_01": {
+        "exit_code": 0,
+        "csv_schema_valid": true,
+        "elapsed_seconds": 6.117188800126314,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "pk_preflight_operations_01": {
+        "exit_code": 0,
+        "elapsed_seconds": 22.044076499994844,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      },
+      "pk_preflight_final_b_green_01": {
+        "exit_code": 0,
+        "csv_schema_valid": null,
+        "elapsed_seconds": 12.67639569984749,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false
+      }
+    },
+    "profiles": {
+      "pk_preflight_before_smoke_01": {
+        "UPDATE": {
+          "rocks_scan.total.read_targets_ns": 1839200,
+          "rocks_scan.total.read_target_capacity_ns": 196900,
+          "rocks_scan.total.read_target_preflight_ns": 93800,
+          "rocks_scan.total.read_target_encode_build_ns": 1525400,
+          "rocks_scan.total.target_keys_encoded": 32768,
+          "rocks_scan.total.targets_constructed": 32768
+        },
+        "DELETE": {
+          "rocks_scan.total.read_targets_ns": 1697200,
+          "rocks_scan.total.read_target_capacity_ns": 190200,
+          "rocks_scan.total.read_target_preflight_ns": 97400,
+          "rocks_scan.total.read_target_encode_build_ns": 1399900,
+          "rocks_scan.total.target_keys_encoded": 32768,
+          "rocks_scan.total.targets_constructed": 32768
+        }
+      },
+      "pk_preflight_after_smoke_01": {
+        "UPDATE": {
+          "rocks_scan.total.read_targets_ns": 1493400,
+          "rocks_scan.total.read_target_capacity_ns": 4300,
+          "rocks_scan.total.read_target_preflight_ns": 2100,
+          "rocks_scan.total.read_target_encode_build_ns": 1473500,
+          "rocks_scan.total.target_keys_encoded": 32768,
+          "rocks_scan.total.targets_constructed": 32768
+        },
+        "DELETE": {
+          "rocks_scan.total.read_targets_ns": 1320200,
+          "rocks_scan.total.read_target_capacity_ns": 2800,
+          "rocks_scan.total.read_target_preflight_ns": 1400,
+          "rocks_scan.total.read_target_encode_build_ns": 1312500,
+          "rocks_scan.total.target_keys_encoded": 32768,
+          "rocks_scan.total.targets_constructed": 32768
+        }
+      }
+    },
+    "profile_98_non_time_work_entries_equal": true,
+    "initial_control": {
+      "summary_file": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\pk_preflight_after_20261215a\\abba_summary.json",
+      "sha256": "ec0555880a05c019cd3259df4a15d424e26e394a54a9bcd1bb049a9bc3f6a6f3",
+      "a_exact_replay": true,
+      "b_exact_replay": true,
+      "five_non_time_work_rows_equal": true,
+      "target_work_equal": true,
+      "medians_ms": {
+        "pk_preflight_before_01": {
+          "target_projection": 4.2795000000000005,
+          "rocks_sql_0": 38.373999999999995,
+          "native_sql_0": 9.030999999999999,
+          "rocks_sql_1": 44.828,
+          "native_sql_1": 18.582500000000003,
+          "supply_0": 52.9685,
+          "preloaded_compute_0": 12.9785
+        },
+        "pk_preflight_after_01": {
+          "target_projection": 4.0809999999999995,
+          "rocks_sql_0": 53.762,
+          "native_sql_0": 9.125,
+          "rocks_sql_1": 45.5015,
+          "native_sql_1": 18.3825,
+          "supply_0": 53.181,
+          "preloaded_compute_0": 13.184000000000001
+        },
+        "pk_preflight_after_02": {
+          "target_projection": 4.1705,
+          "rocks_sql_0": 45.079499999999996,
+          "native_sql_0": 10.305,
+          "rocks_sql_1": 54.810500000000005,
+          "native_sql_1": 21.856499999999997,
+          "supply_0": 62.5005,
+          "preloaded_compute_0": 14.0485
+        },
+        "pk_preflight_before_02": {
+          "target_projection": 4.2295,
+          "rocks_sql_0": 38.8695,
+          "native_sql_0": 9.103,
+          "rocks_sql_1": 45.1545,
+          "native_sql_1": 19.05,
+          "supply_0": 52.981,
+          "preloaded_compute_0": 12.895
+        }
+      },
+      "same_b_recheck_target_ms": 5.657,
+      "same_a_recheck_target_ms": 4.0745000000000005
+    },
+    "paired_control": {
+      "summary_file": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\pk_preflight_paired_b_20261215a\\paired_summary.json",
+      "sha256": "086033732e535bde9a3f7b8ee69951b4f547287121797b33e6d136c143d1472b",
+      "a_exact_replay": true,
+      "b_exact_replay": true,
+      "five_non_time_work_rows_equal": true,
+      "target_work_equal": true,
+      "protocol": "Same fixture on A/B; 8 adjacent target/no-rowid pairs with alternating order and 1 target work sample; single row after pruning, not full DML latency proof",
+      "runs": {
+        "pk_preflight_paired_a_01": {
+          "target_ms": 4.341,
+          "control_ms": 3.7315,
+          "paired_delta_ms": 0.604,
+          "peak_working_set_mib": 466.1640625,
+          "elapsed_seconds": 34.713333199964836
+        },
+        "pk_preflight_paired_b_01": {
+          "target_ms": 4.286,
+          "control_ms": 3.486,
+          "paired_delta_ms": 0.8,
+          "peak_working_set_mib": 482.328125,
+          "elapsed_seconds": 24.89059569989331
+        },
+        "pk_preflight_paired_b_02": {
+          "target_ms": 4.786,
+          "control_ms": 4.324,
+          "paired_delta_ms": 0.51,
+          "peak_working_set_mib": 479.71484375,
+          "elapsed_seconds": 22.375991999870166
+        },
+        "pk_preflight_paired_a_02": {
+          "target_ms": 5.7595,
+          "control_ms": 4.767,
+          "paired_delta_ms": 1.0015,
+          "peak_working_set_mib": 467.61328125,
+          "elapsed_seconds": 24.59677639999427
+        }
+      }
+    },
+    "final_build": {
+      "exit_code": 0,
+      "elapsed_seconds": 26.184741799952462
+    },
+    "final_manifest": {
+      "extension/rocksdb/storage/storage_data.cpp": "b0a1b88912e03a190684d5c550a2333d4c66c2a93f99ad02e82a32616e48d9c2",
+      "extension/rocksdb/storage/storage_contracts.cpp": "576ee52d3feaf0a7202533c0776f323c11e36422b05a260369c162bba8da6e8b",
+      "test/rocksdb/test_scan_metrics.cpp": "952743c10f6b1c870f87445baa0e7709aba1b8084e60e42c1b697af55d7fec7b",
+      "test/rocksdb/test_lookup_columns.cpp": "fd163a5accb807873a59a8477806da29032ecfb070f646323ce4e4cf56c03ac1",
+      "build/yihudb-migration-release/duckdb.exe": "b2671c625e81a9abc4668c3cdadf7c36e0a10ba834801e3ace4830ef428e23a5",
+      "build/yihudb-migration-release/src/duckdb.dll": "dedb15103aeb8eddc6b27b15f38c34343eadeaff7fb5902d4c957680cc42d0cc",
+      "build/yihudb-migration-release/extension/test/test.duckdb_extension": "01f9981156f7ad7e7e51be45e35b3ba24e051b80a5632ea290a452b08085d8e8",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "d39d20a3b8a127cc28662fe5102cd15ecd66698d1ce7f6fd2caf9e118b07b505",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "b67c5100be666ecc9c28bcca4ad75313d4aaadc0a460d3e72131ece6e106c83e",
+      "build/yihudb-migration-release/test/extension/yihudb_program_tests.duckdb_extension": "96dbe71914c7038c4c4fe43bfa519058fb6a9bc5cb44e2cdcb5b6690d9baa92e",
+      "build/yihudb-migration-release/CMakeCache.txt": "a77ba3118228e956f8504594585486573c8d94addf23dba1bae65795a576e189",
+      "driver/run_current_baseline.py": "8683ca694ccb01cda4dad41353c1e2a8aa31435c34d6a5301bce1c9794ba8535",
+      "driver/run_storage_check.py": "f5ba4764d90022c92217f1d2a206604ff30b51c439d4f6b6dd62b551c55f49f7",
+      "driver/run_operations_baseline.py": "15b0f40babd327700badb4f789544d43533d82689fde7af23f41b2a46d52af13",
+      "test/rocksdb/test_catalog_scan.cpp": "0a5d2d74672715525eabb0a841cc53df1fd30b0e8ee5b43d9d7fbc17b2a4e478"
+    },
+    "core_cpp_tests_enabled": false,
+    "fixture_failures": "contract_01/02 omitted 216B of persistent bitmap metadata and initially used PK column instead of value column in LookupColumns. Not product RED. Temporary failure-only diagnostics archived under pk_preflight_debug_20261215a and removed. contract_03 passed before optimization.",
+    "source_model": "No format, table/tablet/RG/ordinal, PK/Delta/bitmap, transaction, sync/UNKNOWN, filtering or budgets change",
+    "integration": {
+      "head": "f1f6b7a67e6",
+      "build": ".superpowers/sdd/storage_s2_s3/runs/pk_preflight_merge_build_01",
+      "build_elapsed_seconds": 567.4624013998546,
+      "gate": "F:\\db_test_data\\storage_tuning_20261213\\runs\\pk_preflight_merge_green_01",
+      "gate_test_count": 14,
+      "gate_skipped": 0,
+      "sql_original": "F:\\db_test_data\\storage_tuning_20261213\\runs\\pk_preflight_merge_sql_01",
+      "sql_corrected_oracle": "F:\\db_test_data\\storage_tuning_20261213\\runs\\pk_preflight_merge_sql_02",
+      "sql_original_failure": "CLI DML count rows absent; process exit 0 and SELECT results correct; original false result preserved",
+      "sql_corrected_pass": true,
+      "core_cpp_tests_enabled": false,
+      "scope": "Result wiring only; not partition cap/lease or costing unit proof",
+      "evidence_sha256": {
+        "pk_preflight_merge_green_01/inputs.json": "62ef232eb0f7e1a190282ace60f6e887a3670ef5b2b97c7dbcc1cafca5d7859f",
+        "pk_preflight_merge_green_01/result.json": "4bbb16272b74229a46ee050bb1e5467d029c4f8ea3b846da9a5ac20c0bf98568",
+        "pk_preflight_merge_sql_01/result.json": "89ed992b522d0ccf224011304cbd0092c5bfb02ff0fb09e175491f157d1e18cf",
+        "pk_preflight_merge_sql_02/command.json": "29943ae4ed751246f1239fa68d3c26620947056ac7a13b23487f8c311095b2d1",
+        "pk_preflight_merge_sql_02/result.json": "d76c6843045ecb3f17380a2eda5c7a60947b9bc4d7cedd7a3bcdce6b35045927"
+      }
+    },
+    "resume_integration": {
+      "head": "e5fce6e7ec0902e384210b512042d2c8edc278f7",
+      "remote": "14f85e96dfa",
+      "build": ".superpowers\\sdd\\storage_s2_s3\\runs\\pk_preflight_resume_merge_build_01",
+      "build_elapsed_seconds": 58.33476350014098,
+      "gate": "F:/db_test_data/storage_tuning_20261213/runs/pk_preflight_resume_merge_green_01",
+      "passed": 14,
+      "skipped": 0,
+      "frozen_unchanged": true,
+      "core_cpp_tests_enabled": false
+    }
   }
 }
