@@ -7770,7 +7770,9 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 	const bool mutations = mode == "variable_mutations" || mode == "variable_mutations_smoke";
 	const bool variable = mutations || mode == "variable" || mode == "variable_smoke";
 	const bool smoke = mode == "smoke" || mode == "variable_smoke" || mode == "variable_mutations_smoke";
-	const bool write_probe = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WIDE_WRITE_PROBE").empty();
+	const auto write_probe_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WIDE_WRITE_PROBE");
+	const bool write_probe = !write_probe_mode.empty();
+	const bool write_cpu = write_probe_mode == "cpu";
 	REQUIRE((!write_probe || (mutations && smoke)));
 	const idx_t rows = smoke ? 8192 : 2 * 65536 + 8192;
 	constexpr idx_t text_columns = 16, columns = text_columns + 3, batch_rows = 1024;
@@ -8104,24 +8106,82 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 			    open(".wide_prepared.csv",
 			         "case,affected_rows,mutations,serialized_bytes,buffer_capacity,reserved_bytes,admissible,"
 			         "previous_values_scattered,input_values_scattered\n");
+			unique_ptr<FileHandle> cpu_work;
+			unique_ptr<FileHandle> cpu_profile_work;
+			if (write_cpu) {
+				cpu_work =
+				    open(".wide_prepare_cpu.csv", "case,sample,phase,duration_us,thread_cpu_ns,process_cpu_ns\n");
+				cpu_profile_work = open(".wide_stage_work.csv", "case,node,operator_type,metric,value\n");
+			}
 			auto probe = [&](const string &name, const string &updates, const string &predicate) {
-				writer.BeginTransaction();
-				auto result = RunQuery(writer, "UPDATE wide.main.t SET " + updates + " WHERE " + predicate);
-				auto &catalog = Catalog::GetCatalog(*writer.context, Identifier("wide")).Cast<RocksCatalog>();
-				auto &storage = catalog.TransactionFor(*writer.context).Storage();
-				const auto work = storage.WriteMetrics();
-				auto prepared = storage.PrepareCommit();
-				const auto metrics = prepared->Metrics();
-				const auto estimate = native->EstimateWrite(metrics.serialized_bytes, metrics.mutation_count);
-				append(*prepared_work, name + "," + result->Collection().GetValue(0, 0).ToString() + "," +
-				                           std::to_string(metrics.mutation_count) + "," +
-				                           std::to_string(metrics.serialized_bytes) + "," +
-				                           std::to_string(metrics.native_buffer_capacity) + "," +
-				                           std::to_string(metrics.reserved_bytes) + "," + (estimate.ok() ? "1" : "0") +
-				                           "," + std::to_string(work.delta_previous_values_scattered) + "," +
-				                           std::to_string(work.delta_input_values_scattered) + "\n");
-				prepared.reset();
-				writer.Rollback();
+				const auto sql = "UPDATE wide.main.t SET " + updates + " WHERE " + predicate;
+				for (idx_t round = 0; round < (write_cpu ? 10 : 1); ++round) {
+					string cpu_rows;
+					string profile_rows;
+					string profile_json;
+					auto measure = [&](const string &phase, auto &&action) {
+						if (!write_cpu) {
+							action();
+							return;
+						}
+						const auto thread_before = ThreadCPUTimeNs();
+						const auto cpu_before = ProcessCPUTimeNs();
+						const auto begin = std::chrono::steady_clock::now();
+						action();
+						const auto duration = std::chrono::duration_cast<std::chrono::microseconds>(
+						                          std::chrono::steady_clock::now() - begin)
+						                          .count();
+						const auto cpu_after = ProcessCPUTimeNs();
+						const auto thread_after = ThreadCPUTimeNs();
+						if (round >= 2) {
+							cpu_rows += name + "," + std::to_string(round - 2) + "," + phase + "," +
+							            std::to_string(duration) + "," + std::to_string(thread_after - thread_before) +
+							            "," +
+							            std::to_string(cpu_after.first - cpu_before.first + cpu_after.second -
+							                           cpu_before.second) +
+							            "\n";
+						}
+					};
+					if (write_cpu && round == 0) {
+						Execute(writer, "SET profiling_mode='detailed'; SET enable_profiling='no_output'");
+					}
+					writer.BeginTransaction();
+					unique_ptr<QueryResult> result;
+					measure("stage", [&]() { result = RunQuery(writer, sql); });
+					if (write_cpu && round == 0) {
+						profile_rows = CaptureStorageOperatorProfile(writer, name + ",", sql, true);
+						profile_json = QueryProfiler::Get(*writer.context).RenderProfile("json");
+					}
+					auto &catalog = Catalog::GetCatalog(*writer.context, Identifier("wide")).Cast<RocksCatalog>();
+					auto &storage = catalog.TransactionFor(*writer.context).Storage();
+					const auto work = storage.WriteMetrics();
+					unique_ptr<PreparedCommit> prepared;
+					measure("prepare", [&]() { prepared = storage.PrepareCommit(); });
+					const auto metrics = prepared->Metrics();
+					const auto estimate = native->EstimateWrite(metrics.serialized_bytes, metrics.mutation_count);
+					if (round == 0) {
+						append(*prepared_work, name + "," + result->Collection().GetValue(0, 0).ToString() + "," +
+						                           std::to_string(metrics.mutation_count) + "," +
+						                           std::to_string(metrics.serialized_bytes) + "," +
+						                           std::to_string(metrics.native_buffer_capacity) + "," +
+						                           std::to_string(metrics.reserved_bytes) + "," +
+						                           (estimate.ok() ? "1" : "0") + "," +
+						                           std::to_string(work.delta_previous_values_scattered) + "," +
+						                           std::to_string(work.delta_input_values_scattered) + "\n");
+					}
+					measure("rollback", [&]() {
+						prepared.reset();
+						writer.Rollback();
+					});
+					if (write_cpu) {
+						if (round == 0) {
+							Execute(writer, "PRAGMA disable_profiling; SET profiling_mode='standard'");
+							append(*cpu_profile_work, profile_rows);
+							open(".wide_stage_" + name + ".json", profile_json);
+						}
+						append(*cpu_work, cpu_rows);
+					}
+				}
 			};
 			probe("changed_128", assignments, "id>=1408 AND id<1536");
 			probe("changed_1", assignments, "id=1408");
@@ -8129,7 +8189,8 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 			probe("identical_128", assignments, "id>=1024 AND id<1152");
 			const vector<string> statements {
 			    "UPDATE wide.main.t SET " + assignments + " WHERE id>=1024 AND id<1152",
-			    "UPDATE wide.main.t SET v0=left(v0,length(v0)-1)||CASE WHEN right(v0,1)='~' THEN '#' ELSE '~' END WHERE id=1401",
+			    "UPDATE wide.main.t SET v0=left(v0,length(v0)-1)||CASE WHEN right(v0,1)='~' THEN '#' ELSE '~' END "
+			    "WHERE id=1401",
 			    "SELECT id,length(v0),d,b FROM wide.main.t WHERE id=17",
 			    "SELECT count(*),sum(id),sum(length(v15)) FROM wide.main.t WHERE v7>='8' AND v7<'9'"};
 			vector<unique_ptr<QueryResult>> controls;
