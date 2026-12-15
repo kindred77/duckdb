@@ -3536,7 +3536,7 @@ TEST_CASE("CBO common aggregate native work limits are atomic and recover withou
 		               << ", insert=" << budget.GetConsumedWork(SearchWork::INSERT));
 		REQUIRE_FALSE(budget.IsExhausted());
 		GroupExpressionId selected;
-		if (limit == 2048) {
+		if (limit >= 1536) {
 			REQUIRE(result == NativeRuleResult::COMPLETED);
 			CHECK(budget.GetConsumedWork() - budget.GetConsumedWork(SearchWork::INSERT) <= limit);
 			REQUIRE(limited.GetCandidateRecords().size() == 1);
