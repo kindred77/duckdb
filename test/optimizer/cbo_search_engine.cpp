@@ -4070,7 +4070,8 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 	const bool pruning = GENERATE(false, true);
 	const bool resume_join = GENERATE(false, true);
 	const bool deadline = GENERATE(false, true);
-	CAPTURE(pruning, resume_join, deadline);
+	const bool prior_stage = GENERATE(false, true);
+	CAPTURE(pruning, resume_join, deadline, prior_stage);
 	const idx_t timeout_ms = 250;
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -4118,7 +4119,7 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 	registry.RegisterRule(std::move(barrier));
 	SearchBudget budget(*con.context, 1000000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	ImplementationEpochProvider provider(*con.context, memo, statistics, false);
 	NativeRuleSearch rules(optimizer, memo, budget, registry);
 	SearchEngine engine(memo, statistics, budget, provider, pruning, 100000, &rules, true);
 	RequiredProperties required;
@@ -4128,31 +4129,52 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 		next.emplace_back(0);
 	}
 	const idx_t limit = 20000;
-	SearchStage first {SearchStageId(10), nullopt, limit};
+	SearchStage interrupted {SearchStageId(10), nullopt, limit};
 	if (deadline) {
-		first.time_limit_ms = timeout_ms;
+		interrupted.time_limit_ms = timeout_ms;
 	}
-	auto result = engine.OptimizeStages(root, required, {first, {SearchStageId(20), next}});
+	vector<SearchStage> sequence;
+	if (prior_stage) {
+		sequence.push_back({SearchStageId(0), vector<RuleId> {}});
+	}
+	sequence.push_back(interrupted);
+	sequence.push_back({SearchStageId(20), next});
+	auto result = engine.OptimizeStages(root, required, sequence);
 	REQUIRE(stopped);
 	CHECK(retries == 0);
 	auto &stages = engine.GetStageResults();
-	REQUIRE(stages.size() == 2);
+	REQUIRE(stages.size() == sequence.size());
+	const auto &partial = stages[stages.size() - 2];
+	const auto &resumed = stages.back();
+	idx_t prior_work = 0;
+	if (prior_stage) {
+		const auto &prior = stages.front();
+		REQUIRE(prior.result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(prior.result.best);
+		CHECK(prior.result.best->key.statistics.memo == initial);
+		CHECK(prior.result.best->key.statistics.memo != *stopped);
+		CHECK(prior.result.best != result.best);
+		prior_work = prior.optional_work;
+	}
+	const auto &versions = provider.seed_versions.at(root.index);
+	CHECK(std::count(versions.begin(), versions.end(), initial) == (prior_stage && deadline ? 2 : 1));
+	CHECK(std::find(versions.begin(), versions.end(), *stopped) != versions.end());
 	const auto expected = deadline ? SearchOutcome::STAGE_TIMEOUT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITH_PLAN;
-	CHECK(stages[0].optional_work > 0);
-	CHECK((stages[0].optional_work == limit) == !deadline);
-	CHECK(stages[0].optional_work + stages[1].optional_work == budget.GetConsumedWork());
-	CHECK(stages[0].result.outcome == expected);
-	auto &seed = stages[0].result.best;
+	CHECK(partial.optional_work > 0);
+	CHECK((partial.optional_work == limit) == !deadline);
+	CHECK(prior_work + partial.optional_work + resumed.optional_work == budget.GetConsumedWork());
+	CHECK(partial.result.outcome == expected);
+	auto &seed = partial.result.best;
 	REQUIRE(seed);
 	CHECK(seed->IsExecutable());
 	CHECK(seed->key.stage == SearchStageId(10));
 	CHECK(seed->key.statistics.memo == *stopped);
-	CHECK(stages[1].result.outcome == SearchOutcome::COMPLETED);
-	CHECK(stages[1].exploration_rules == vector<bool> {resume_join, false});
+	CHECK(resumed.result.outcome == SearchOutcome::COMPLETED);
+	CHECK(resumed.exploration_rules == vector<bool> {resume_join, false});
 	CHECK(result.outcome == expected);
 	REQUIRE(result.best);
 	CHECK(result.best->IsExecutable());
-	auto &later = stages[1].result.best;
+	auto &later = resumed.result.best;
 	REQUIRE(later);
 	CHECK(later->IsExecutable());
 	CHECK(later->key.stage == SearchStageId(20));
