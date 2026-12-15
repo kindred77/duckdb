@@ -254,5 +254,40 @@
   },
   "dml_status_counts": {
     "1": 28
+  },
+  "integration": {
+    "storage_commit": "69ea2e5d912",
+    "merge_commit": "19a0669fb7f4cc07788d7fbca90b9b7bc879b5af",
+    "remote_commits": [
+      "b093ee2e1bb",
+      "e921e3353e8"
+    ],
+    "build": {
+      "run": "selected_target_merged_build_01",
+      "steps": 8,
+      "exit_code": 0,
+      "elapsed_seconds": 61.90281910006888
+    },
+    "product": {
+      "run": "selected_target_merged_green_01",
+      "passed": 11,
+      "skipped": 0,
+      "elapsed_seconds": 22.330124399857596,
+      "frozen": true
+    },
+    "cli": {
+      "run": "selected_target_merged_cli_01",
+      "passed": 22,
+      "frozen": true
+    },
+    "core_cpp_optimizer_tests_available": false,
+    "images": {
+      "duckdb.exe": "57c014821ebc65c75dc6e3623685f3fb3cbc2819c58425b3098995264c389ba5",
+      "src/duckdb.dll": "fb5a66ca07b2915a72d41453db66e90e9aea96c4bd56cd0eac4773123f52a905",
+      "extension/test/test.duckdb_extension": "51c59fcd17326e6a9ecd13ed42cf718dfe72d5012f90ce831389164f6771bf8b",
+      "extension/rocksdb/rocksdb.duckdb_extension": "e8e9db1ecdbd8881f24c09add92b833007e6916cc9375b1ffd6887f9a6fa1f23",
+      "test/extension/yihudb_rocks_tests.duckdb_extension": "d57ebc02e094c8ccd9d38d980e2ea5c38eec4a3c8e7205a13dc3b8e888c43571",
+      "test/extension/yihudb_program_tests.duckdb_extension": "cf3614db3fd0f50fddbbd2cccc51040e6373875d7025d5d7be05a3b7c9a43f22"
+    }
   }
 }
