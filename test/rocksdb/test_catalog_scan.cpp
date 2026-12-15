@@ -7325,8 +7325,9 @@ TEST_CASE("Row target codec cost separates encoding from its primary key control
 TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL results",
           "[.][rocks_wide_capacity_cost]") {
 	const auto mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WIDE_CAPACITY");
-	REQUIRE((mode == "smoke" || mode == "1"));
-	const bool smoke = mode == "smoke";
+	REQUIRE((mode == "smoke" || mode == "1" || mode == "variable" || mode == "variable_smoke"));
+	const bool variable = mode == "variable" || mode == "variable_smoke";
+	const bool smoke = mode == "smoke" || mode == "variable_smoke";
 	const idx_t rows = smoke ? 8192 : 2 * 65536 + 8192;
 	constexpr idx_t text_columns = 16, columns = text_columns + 3, batch_rows = 1024;
 	DBConfig config;
@@ -7349,8 +7350,16 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 		const auto name = "v" + std::to_string(column);
 		definition += "," + name + " VARCHAR";
 		projection += "," + name;
-		values += ",CASE WHEN i%" + std::to_string(19 + column) +
-		          "=0 THEN NULL ELSE sha256('wide-capacity-v1:" + std::to_string(column) + ":' || i::VARCHAR) END";
+		const auto seed = "sha256('wide-capacity-v1:" + std::to_string(column) + ":' || i::VARCHAR)";
+		string text = seed;
+		if (variable) {
+			const auto length = string(column == 0 ? "CASE WHEN i%8192=5 THEN 65536 ELSE " : "") +
+			                    "CASE WHEN i%97=0 THEN 4096 ELSE list_extract([1,11,12,13,64,127,257],(i+" +
+			                    std::to_string(column) + ")%7+1) END" + (column == 0 ? " END" : "");
+			text = "CASE WHEN i%11=0 THEN '' ELSE (CASE WHEN i%7=0 THEN '中🙂' ELSE '' END) || rpad(" + seed + "," +
+			       length + "," + seed + ") END";
+		}
+		values += ",CASE WHEN i%" + std::to_string(19 + column) + "=0 THEN NULL ELSE " + text + " END";
 		types.push_back(LogicalType::VARCHAR);
 	}
 	definition += ",d DOUBLE,b BOOLEAN";
@@ -7430,11 +7439,43 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 			REQUIRE(sentinel->Collection().GetValue(column, 0).IsNull());
 		}
 		REQUIRE(sentinel->Collection().GetValue(1, 1) ==
-		        Value("1eb4e325f810f76feaf2b3dcd1af5e197662862edb96941ae8b36f757f86705c"));
+		        Value(string("1eb4e325f810f76feaf2b3dcd1af5e197662862edb96941ae8b36f757f86705c")
+		                  .substr(0, variable ? 11 : 64)));
 		REQUIRE(sentinel->Collection().GetValue(2, 1) ==
-		        Value("718e458c72153d8f94b3a3012a7b0bb486c7b3775dae1cf41e47a0c5c1171d96"));
+		        Value(string("718e458c72153d8f94b3a3012a7b0bb486c7b3775dae1cf41e47a0c5c1171d96")
+		                  .substr(0, variable ? 12 : 64)));
 		REQUIRE(sentinel->Collection().GetValue(3, 1) == Value::DOUBLE(0.25));
 		REQUIRE(sentinel->Collection().GetValue(4, 1) == Value::BOOLEAN(false));
+	}
+	if (variable) {
+		string shape_sql = "SELECT count(*)";
+		for (idx_t column = 0; column < text_columns; ++column) {
+			const auto name = "v" + std::to_string(column);
+			const auto bytes = "octet_length(encode(" + name + "))";
+			shape_sql += ",count(*) FILTER (WHERE " + name + " IS NULL),count(*) FILTER (WHERE " + name +
+			             "=''),count(*) FILTER (WHERE starts_with(" + name + ",'中🙂')),max(" + bytes +
+			             "),min(CASE WHEN " + name + "<>'' THEN " + bytes + " END),sum(" + bytes + ")";
+		}
+		auto expected = RunQuery(writer, shape_sql + " FROM oracle");
+		auto actual = RunQuery(writer, shape_sql + " FROM wide.main.t");
+		EqualStorageColumns(actual->Collection(), expected->Collection());
+		REQUIRE(actual->Collection().GetValue(0, 0).GetValue<int64_t>() == int64_t(rows));
+		auto shape =
+		    open(".wide_shape.csv", "column,rows,nulls,empty,unicode,max_bytes,min_nonempty_bytes,value_bytes\n");
+		for (idx_t column = 0; column < text_columns; ++column) {
+			string text = std::to_string(column) + "," + std::to_string(rows);
+			for (idx_t metric = 0; metric < 6; ++metric) {
+				text += "," + actual->Collection().GetValue(1 + column * 6 + metric, 0).ToString();
+			}
+			append(*shape, text + "\n");
+		}
+		for (const auto &target : {string("wide.main.t"), string("oracle")}) {
+			auto sentinel = RunQuery(writer, "SELECT v0 FROM " + target + " WHERE id IN (5,7,11) ORDER BY id");
+			REQUIRE(sentinel->RowCount() == 3);
+			REQUIRE(sentinel->Collection().GetValue(0, 0).GetValue<string>().size() == 65536);
+			REQUIRE(sentinel->Collection().GetValue(0, 1).GetValue<string>().find("中🙂") == 0);
+			REQUIRE(sentinel->Collection().GetValue(0, 2) == Value(""));
+		}
 	}
 	auto windows =
 	    open(".validation_windows.csv", "phase,rows,windows,peak_window_rows,window_limit,preloaded_compute\n");

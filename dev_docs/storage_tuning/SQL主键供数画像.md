@@ -55,3 +55,5 @@
 核对六目标真实依赖构建；随后运行新avg_rewrite_precision.test、Rocks过滤类型/ANALYZE数值及字符串/源统计相邻门，再用既有aggregate_stats实际CLI补26项（含RBO/CBO聚合值/类型/NULL）。核心C++测试开关仍OFF，不宣称跑过CBO C++单元或Linux。该合并不涉及本次PK无AVG查询访问路径，不机械重跑474条或600秒；画像原模块保留，合并后模块及语义门单列，不跨身份宣称性能。
 
 合并复核完成：pk_sql_avg_merge_build_01实际13步/68.339秒，含algebraic AVG、scalar arithmetic、函数注册及聚合重写依赖，六模块均重新链接。pk_sql_avg_merge_green_01六项/15秒、0skip/冻结通过（含新增AVG精度SQL），pk_sql_avg_merge_cli_01实际CLI 26项/冻结通过。合并模块/配置/源码及构建日志独立归档evidence/pk_sql_profile_20261215a/avg_merged与avg_merge_build_01；无额外性能声明。
+
+后续源码复核：InitializeScan在运行初始化时收到原生optional PRF，AppendStoragePredicates只接受既有完整AND/比较/NULL合同，不能编译PRF，SelectNativeRows因此在ReadData之后筛选；当前CBO staged source也明确拒绝dynamic_filters。扩展到读取前剪枝/分阶段选择牵涉原T4资格与冻结职责，未在本轮擅自开放。P0混合变长容量可独立推进，见[容量补证](混合变长宽表容量.md)。
