@@ -161,6 +161,11 @@ private:
 		idx_t owner_identity;
 		idx_t id;
 	};
+	//! An incomplete application checked before dispatch.
+	struct ApplicationCheck {
+		idx_t memo_revision;
+		idx_t application_revision;
+	};
 	struct BindingKeyHash {
 		idx_t operator()(const vector<idx_t> &key) const;
 	};
@@ -192,9 +197,11 @@ private:
 	void ValidateExplorationScope();
 	optional<bool> AppendExplorationDependencies(GroupExpressionId expression, RuleId rule,
 	                                             map<idx_t, GroupPropertyVersion> &dependencies);
-	optional<bool> CanSkipApplication(GroupExpressionId expression, RuleId rule);
+	optional<bool> CanSkipApplication(GroupExpressionId expression, RuleId rule,
+	                                  optional_ptr<optional<ApplicationCheck>> checked = nullptr);
 	optional<bool> CheckApplicationComplete(GroupExpressionId expression, RuleId rule);
-	NativeRuleResult ApplyRule(GroupExpressionId expression, RuleId rule, idx_t stage);
+	NativeRuleResult ApplyRule(GroupExpressionId expression, RuleId rule, idx_t stage,
+	                           optional<ApplicationCheck> checked = nullopt);
 	void ResetApplications() noexcept;
 
 	bool IsRuleEnabled(const NativeRuleDefinition &rule) const;
@@ -215,6 +222,7 @@ private:
 	unordered_set<BindingHistory, BindingHistoryHash> generated_bindings;
 	idx_t normalized_history_version = DConstants::INVALID_INDEX;
 	unordered_map<idx_t, unordered_map<idx_t, ApplicationCheckpoint>> completed_applications;
+	idx_t application_revision = 0;
 	map<pair<idx_t, bool>, GroupDependency> group_dependency_ids;
 	unordered_map<vector<idx_t>, idx_t, BindingKeyHash> group_dependency_keys;
 	bool applying = false;

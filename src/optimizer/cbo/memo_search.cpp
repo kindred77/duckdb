@@ -240,8 +240,9 @@ struct MemoSearch::State {
 
 	class TransformationJob final : public SearchJob {
 	public:
-		TransformationJob(State &search, SearchScheduler &scheduler, GroupExpressionId expression, RuleId rule)
-		    : search(search), scheduler(scheduler), expression(expression), rule(rule),
+		TransformationJob(State &search, SearchScheduler &scheduler, GroupExpressionId expression, RuleId rule,
+		                  optional<NativeRuleSearch::ApplicationCheck> checked)
+		    : search(search), scheduler(scheduler), expression(expression), rule(rule), checked(checked),
 		      identity(search.memo.GetLogicalExpressionIdentity(expression)), version(search.CurrentVersion()),
 		      properties(search.memo.GetLogicalPropertiesVersion(search.memo.GetExpressionGroup(expression))) {
 		}
@@ -250,7 +251,7 @@ struct MemoSearch::State {
 			    (version != search.CurrentVersion() && !CanUseCurrentInputs())) {
 				return SearchJobResult::COMPLETED;
 			}
-			auto result = search.rules->ApplyRule(expression, rule, search.stage.value_or(0));
+			auto result = search.rules->ApplyRule(expression, rule, search.stage.value_or(0), checked);
 			scheduler.RecordState(GetTaskId(), static_cast<idx_t>(result));
 			return result == NativeRuleResult::BUDGET_EXHAUSTED ? SearchJobResult::YIELD : SearchJobResult::COMPLETED;
 		}
@@ -266,6 +267,7 @@ struct MemoSearch::State {
 		SearchScheduler &scheduler;
 		GroupExpressionId expression;
 		RuleId rule;
+		const optional<NativeRuleSearch::ApplicationCheck> checked;
 		const idx_t identity;
 		const Version version;
 		const GroupPropertyVersion properties;
@@ -325,7 +327,8 @@ struct MemoSearch::State {
 					// Rule applications belong to the owner seen at dispatch, after the children have drained.
 					properties = search.memo.GetLogicalPropertiesVersion(search.memo.GetExpressionGroup(expression));
 					auto schedule = [&](RuleId rule) {
-						auto complete = search.rules->CanSkipApplication(expression, rule);
+						optional<NativeRuleSearch::ApplicationCheck> checked;
+						auto complete = search.rules->CanSkipApplication(expression, rule, checked);
 						if (!complete) {
 							return false;
 						}
@@ -334,7 +337,7 @@ struct MemoSearch::State {
 						}
 						auto task = scheduler.ScheduleJob(
 						    {SearchTaskType::TRANSFORM, expression.index, rule.index, search.Revision()},
-						    make_uniq<TransformationJob>(search, scheduler, expression, rule));
+						    make_uniq<TransformationJob>(search, scheduler, expression, rule, checked));
 						return scheduler.AddDependency(GetTaskId(), task);
 					};
 					if (!search.VisitMatchingRules(expression, schedule, next_rule)) {
@@ -483,12 +486,13 @@ struct MemoSearch::State {
 			while (next_expression < late_expressions.size()) {
 				auto expression = late_expressions[next_expression];
 				auto apply = [&](RuleId rule) {
-					auto complete = search.rules->CanSkipApplication(expression, rule);
+					optional<NativeRuleSearch::ApplicationCheck> checked;
+					auto complete = search.rules->CanSkipApplication(expression, rule, checked);
 					if (!complete) {
 						return false;
 					}
 					if (!*complete) {
-						auto result = search.rules->ApplyRule(expression, rule, search.stage.value_or(0));
+						auto result = search.rules->ApplyRule(expression, rule, search.stage.value_or(0), checked);
 						scheduler.RecordState(GetTaskId(), static_cast<idx_t>(result));
 						if (result == NativeRuleResult::BUDGET_EXHAUSTED) {
 							return false;

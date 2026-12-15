@@ -2729,13 +2729,16 @@ TEST_CASE("CBO completed applications are checked before transformation jobs are
 	struct DispatchCounts {
 		idx_t jobs = 0;
 		idx_t closure = 0;
+		idx_t context_work = 0;
 	};
 	auto run = [&]() {
+		const auto before = budget.GetConsumedWork(SearchWork::CONTEXT);
 		vector<SearchEvent> events;
 		SearchScheduler scheduler(budget, 100000, events);
 		jobs.ScheduleExploration(scheduler, root);
 		REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
 		DispatchCounts counts;
+		counts.context_work = budget.GetConsumedWork(SearchWork::CONTEXT) - before;
 		for (auto &event : events) {
 			counts.jobs += event.type == SearchEventType::CREATED && event.key.type == SearchTaskType::TRANSFORM &&
 			               event.key.object == head.index && event.key.request == id.index;
@@ -2744,7 +2747,9 @@ TEST_CASE("CBO completed applications are checked before transformation jobs are
 		}
 		return counts;
 	};
-	REQUIRE(run().jobs == 1);
+	auto initial = run();
+	REQUIRE(initial.jobs == 1);
+	CHECK(initial.context_work <= (properties ? 32 : 27));
 	REQUIRE(calls == 1);
 	memo.InsertLogicalPlan(RuleConstant(90, 117));
 	CHECK(run().jobs == 0);
@@ -2759,6 +2764,7 @@ TEST_CASE("CBO completed applications are checked before transformation jobs are
 	auto changed = run();
 	CHECK(changed.jobs == 0);
 	CHECK(changed.closure == 1);
+	CHECK(changed.context_work <= (properties ? 40 : 35));
 	CHECK(calls == 2);
 	memo.InsertLogicalPlan(RuleConstant(91, 118));
 	CHECK(run().jobs == 0);
@@ -4629,6 +4635,46 @@ private:
 	idx_t next_event = 0;
 };
 } // namespace
+
+TEST_CASE("CBO queued transforms recheck a newly published application before matching",
+          "[cbo][cbo_rules][cbo_exploration_jobs][cbo_dispatch_precheck]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	const auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	const auto expression = memo.GetRepresentativeExpressionId(root);
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("observe_application_published_after_dispatch");
+	rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	idx_t calls = 0;
+	rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
+		calls++;
+		return false;
+	};
+	const auto rule_id = registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto &jobs = search.GetMemoSearch();
+	jobs.Prepare();
+	vector<SearchEvent> events;
+	SearchScheduler scheduler(budget, 100000, events);
+	jobs.ScheduleExploration(scheduler, root);
+	optional_idx matching_after_publication;
+	scheduler.ScheduleJob({SearchTaskType::MAIN, 0, 0, 0},
+	                      make_uniq<InterleaveSearchTask>(
+	                          events, SearchEventType::CREATED, SearchTaskType::TRANSFORM, expression.index, [&] {
+		                          REQUIRE(calls == 0);
+		                          REQUIRE(search.ApplyRule(expression, rule_id) == NativeRuleResult::COMPLETED);
+		                          REQUIRE(calls == 1);
+		                          matching_after_publication = optional_idx(budget.GetConsumedWork(SearchWork::MATCH));
+	                          }));
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	REQUIRE(matching_after_publication.IsValid());
+	CHECK(budget.GetConsumedWork(SearchWork::MATCH) == matching_after_publication.GetIndex());
+	CHECK(calls == 1);
+}
 
 TEST_CASE("CBO pending exploration requests share only unchanged group dependencies",
           "[cbo][cbo_rules][cbo_exploration_jobs][cbo_pending_group_exploration]") {
