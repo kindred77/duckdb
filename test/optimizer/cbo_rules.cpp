@@ -4426,8 +4426,9 @@ TEST_CASE("CBO exploration closure matches serial rule saturation across rule or
           "[cbo][cbo_exploration_jobs][cbo_exploration_closure][cbo_closure_oracle]") {
 	const idx_t permutation = GENERATE(0, 1, 2, 3, 4, 5);
 	const bool rooted = GENERATE(false, true);
-	const bool stage_limited = GENERATE(false, true);
-	CAPTURE(permutation, rooted, stage_limited);
+	const auto mode = GENERATE(0, 1, 2);
+	const bool dynamic_promise = GENERATE(false, true);
+	CAPTURE(permutation, rooted, mode, dynamic_promise);
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto binder = Binder::CreateBinder(*con.context);
@@ -4437,21 +4438,44 @@ TEST_CASE("CBO exploration closure matches serial rule saturation across rule or
 		Memo memo;
 		auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
 		NativeRuleRegistry registry;
+		const auto original = memo.GetRepresentativeExpressionId(root);
 		for (auto target : orders[permutation]) {
 			auto rule = RegistryConstantRule("closure_oracle_" + to_string(target), target);
-			rule.legal = [target](const MemoBinding &binding, NativeRuleContext &context) {
-				auto required = target == 4 ? idx_t(1) : target;
-				return context.memo.GetLogicalGroupExpressions(binding.group).size() >= required;
-			};
+			const auto required = target == 4 ? idx_t(1) : target;
+			if (dynamic_promise) {
+				// New alternatives must not hide a missed retry on the original expression.
+				rule.promise = [original, required, root](GroupExpressionId expression, NativeRuleContext &context) {
+					return expression == original && context.memo.GetLogicalGroupExpressions(root).size() >= required;
+				};
+			} else {
+				rule.legal = [required](const MemoBinding &binding, NativeRuleContext &context) {
+					return context.memo.GetLogicalGroupExpressions(binding.group).size() >= required;
+				};
+			}
 			registry.RegisterRule(std::move(rule));
 		}
 		SearchBudget budget(*con.context, 100000);
 		NativeRuleSearch search(optimizer, memo, budget, registry);
 		if (scheduled) {
-			SearchBudget::WorkScope stage(budget, stage_limited ? optional<idx_t>(10000) : nullopt,
-			                              SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-			REQUIRE(search.Explore(rooted ? optional<GroupId>(root) : nullopt) == SchedulerResult::COMPLETED);
-			CHECK_FALSE(stage.IsSearchStopped());
+			const auto limit = mode == 0 ? nullopt : optional<idx_t>(mode == 1 ? 10000 : 96);
+			idx_t stops = 0;
+			while (true) {
+				SearchBudget::WorkScope stage(budget, limit, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+				const auto before = budget.GetConsumedWork();
+				auto result = search.Explore(rooted ? optional<GroupId>(root) : nullopt);
+				if (limit) {
+					CHECK(budget.GetConsumedWork() - before <= *limit);
+				}
+				if (result == SchedulerResult::COMPLETED) {
+					CHECK_FALSE(stage.IsSearchStopped());
+					break;
+				}
+				REQUIRE(result == SchedulerResult::BUDGET_EXHAUSTED);
+				REQUIRE(stage.IsSearchStopped());
+				REQUIRE(++stops < 128);
+			}
+			CHECK((stops > 0) == (mode == 2));
+			CHECK(search.GetMemoSearch().GetState(root) == MemoState::EXPLORED);
 		} else {
 			idx_t iterations = 0;
 			idx_t before;
