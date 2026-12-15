@@ -7104,17 +7104,18 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	};
 	const auto capacity_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_CAPACITY_STEP");
 	REQUIRE((capacity_mode.empty() || capacity_mode == "1" || capacity_mode == "large" || capacity_mode == "smoke" ||
-	         capacity_mode == "entropy" || capacity_mode == "entropy_smoke"));
+	         capacity_mode == "entropy" || capacity_mode == "entropy_smoke" || capacity_mode == "entropy_large"));
 	const bool capacity_step = !capacity_mode.empty();
 	const bool capacity_smoke = capacity_mode == "smoke" || capacity_mode == "entropy_smoke";
-	const bool high_entropy = capacity_mode == "entropy" || capacity_mode == "entropy_smoke";
+	const bool high_entropy =
+	    capacity_mode == "entropy" || capacity_mode == "entropy_smoke" || capacity_mode == "entropy_large";
 	const bool windowed_capacity = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WINDOWED_CAPACITY").empty();
 	REQUIRE((!windowed_capacity || capacity_step));
 	REQUIRE((!high_entropy || windowed_capacity));
 	constexpr idx_t group_rows = 524288, batch_rows = 8192;
-	const idx_t rows = (capacity_mode == "large"           ? 16
-	                    : capacity_step && !capacity_smoke ? 4
-	                                                       : 1) *
+	const idx_t rows = (capacity_mode == "large" || capacity_mode == "entropy_large" ? 16
+	                    : capacity_step && !capacity_smoke                           ? 4
+	                                                                                 : 1) *
 	                       group_rows +
 	                   batch_rows;
 	const auto tuning_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_BASELINE");
