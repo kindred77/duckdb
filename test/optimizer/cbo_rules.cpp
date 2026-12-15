@@ -26,6 +26,7 @@
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
 #include "duckdb/optimizer/partitioned_execution.hpp"
@@ -1993,6 +1994,70 @@ TEST_CASE("CBO exploration rule dispatch resumes across stage work stops",
 	REQUIRE(result == SchedulerResult::COMPLETED);
 	CHECK(jobs.GetState(root) == MemoState::EXPLORED);
 	CHECK(calls == expected);
+}
+
+TEST_CASE("CBO exploration resumes wide dependency dispatch after stage budget stops",
+          "[cbo][cbo_exploration_jobs][cbo_exploration_closure][cbo_wide_exploration_dispatch]") {
+	const bool wide_group = GENERATE(false, true);
+	CAPTURE(wide_group);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	const idx_t width = 65;
+	GroupId root;
+	if (wide_group) {
+		root = memo.InsertLogicalPlan(RuleConstant(1, 42));
+		const auto expression = memo.GetRepresentativeExpressionId(root);
+		for (idx_t i = 1; i < width; i++) {
+			auto plan = RuleConstant(i + 1, 42);
+			plan->expressions[0] = BoundCastExpression::AddCastToType(
+			    *con.context, make_uniq<BoundConstantExpression>(Value(string(i, '0') + "42")), LogicalType::INTEGER);
+			plan->ResolveOperatorTypes();
+			memo.InsertEquivalentExpression(root, NativeOperatorSnapshot::CaptureOperator(std::move(plan)).snapshot,
+			                                memo.GetChildGroups(expression));
+		}
+		REQUIRE(memo.GetLogicalGroupExpressions(root).size() == width);
+	} else {
+		vector<unique_ptr<LogicalOperator>> children;
+		for (idx_t i = 0; i < width; i++) {
+			children.push_back(RuleConstant(i + 1, NumericCast<int32_t>(i)));
+		}
+		auto plan = make_uniq<LogicalSetOperation>(TableIndex(width + 1), 1, std::move(children),
+		                                           LogicalOperatorType::LOGICAL_UNION, true);
+		plan->ResolveOperatorTypes();
+		root = memo.InsertLogicalPlan(std::move(plan));
+		REQUIRE(memo.GetChildGroups(memo.GetRepresentativeExpressionId(root)).size() == width);
+	}
+	unordered_set<idx_t> visited;
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("observe_wide_dispatch");
+	rule.legal = [&](const MemoBinding &binding, NativeRuleContext &) {
+		visited.insert(binding.expression.index);
+		return false;
+	};
+	registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto &jobs = search.GetMemoSearch();
+	jobs.Prepare();
+	SearchScheduler scheduler(budget);
+	jobs.ScheduleExploration(scheduler, root);
+	const idx_t slice = 48;
+	auto result = SchedulerResult::BUDGET_EXHAUSTED;
+	for (idx_t i = 0; i < 100 && result != SchedulerResult::COMPLETED; i++) {
+		SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		const auto before = budget.GetConsumedWork();
+		result = scheduler.ExecuteTasks();
+		CHECK(budget.GetConsumedWork() - before <= slice);
+		if (result == SchedulerResult::BUDGET_EXHAUSTED) {
+			REQUIRE(scope.IsSearchStopped());
+		}
+	}
+	REQUIRE(result == SchedulerResult::COMPLETED);
+	CHECK(jobs.GetState(root) == MemoState::EXPLORED);
+	CHECK(visited.size() == width);
 }
 
 TEST_CASE("CBO rooted exploration excludes unrelated Memo groups", "[cbo][cbo_exploration_jobs]") {

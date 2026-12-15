@@ -284,6 +284,9 @@ struct MemoSearch::State {
 					state = Phase::INITIALIZED;
 					children_scheduled = false;
 				}
+				if (!children_scheduled) {
+					next_child = 0;
+				}
 				next_rule = 0;
 				version = current_version;
 			}
@@ -291,10 +294,8 @@ struct MemoSearch::State {
 				if (!children_scheduled) {
 					search.ValidateScope();
 					search.lifecycle.SetState(expression, MemoState::EXPLORING);
-					for (auto child : search.memo.GetChildGroups(expression)) {
-						if (!search.RequireExploration(scheduler, GetTaskId(), child)) {
-							return SearchJobResult::YIELD;
-						}
+					if (!search.RequireChildExploration(scheduler, GetTaskId(), expression, next_child)) {
+						return SearchJobResult::YIELD;
 					}
 					children_scheduled = true;
 					return SearchJobResult::YIELD;
@@ -351,6 +352,7 @@ struct MemoSearch::State {
 		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 		GroupPropertyVersion properties {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 		Phase state = Phase::INITIALIZED;
+		idx_t next_child = 0;
 		idx_t next_rule = 0;
 		bool children_scheduled = false;
 		bool transformations_scheduled = false;
@@ -409,8 +411,11 @@ struct MemoSearch::State {
 					search.lifecycle.SetState(group, MemoState::EXPLORING);
 				} else {
 					expressions_scheduled = children_scheduled = false;
+					next_member = 0;
 					next_expression = 0;
+					late_expressions.clear();
 				}
+				next_child_expression = next_child = 0;
 				// A partially visited rule list must consult application history in the new revision.
 				next_rule = 0;
 			}
@@ -421,11 +426,11 @@ struct MemoSearch::State {
 					members = search.memo.GetLogicalGroupExpressions(group);
 					member_properties = properties;
 				}
-				late_expressions.clear();
-				for (auto expression : members) {
+				for (; next_member < members.size(); next_member++) {
 					if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
 						return SearchJobResult::YIELD;
 					}
+					auto expression = members[next_member];
 					auto identity = search.memo.GetLogicalExpressionIdentity(expression);
 					if (search.drained_initial_expressions.count(identity)) {
 						if (!search.lifecycle.HasCurrentExpressionExploration(expression)) {
@@ -444,12 +449,12 @@ struct MemoSearch::State {
 				return SearchJobResult::YIELD;
 			}
 			if (!children_scheduled && !late_expressions.empty()) {
-				for (auto expression : late_expressions) {
-					for (auto child : search.memo.GetChildGroups(expression)) {
-						if (!search.RequireExploration(scheduler, GetTaskId(), child)) {
-							return SearchJobResult::YIELD;
-						}
+				for (; next_child_expression < late_expressions.size(); next_child_expression++) {
+					if (!search.RequireChildExploration(scheduler, GetTaskId(), late_expressions[next_child_expression],
+					                                    next_child)) {
+						return SearchJobResult::YIELD;
 					}
+					next_child = 0;
 				}
 				children_scheduled = true;
 				return SearchJobResult::YIELD;
@@ -518,6 +523,9 @@ struct MemoSearch::State {
 		optional<GroupPropertyVersion> member_properties;
 		vector<GroupExpressionId> members;
 		vector<GroupExpressionId> late_expressions;
+		idx_t next_member = 0;
+		idx_t next_child_expression = 0;
+		idx_t next_child = 0;
 		idx_t next_expression = 0;
 		idx_t next_rule = 0;
 	};
@@ -741,6 +749,17 @@ struct MemoSearch::State {
 		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 		bool expressions_scheduled = false;
 	};
+
+	bool RequireChildExploration(SearchScheduler &scheduler, SearchTaskId parent, GroupExpressionId expression,
+	                             idx_t &next_child) {
+		const auto &children = memo.GetChildGroups(expression);
+		for (; next_child < children.size(); next_child++) {
+			if (!RequireExploration(scheduler, parent, children[next_child])) {
+				return false;
+			}
+		}
+		return true;
+	}
 
 	bool RequireExploration(SearchScheduler &scheduler, SearchTaskId parent, GroupId group) {
 		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
