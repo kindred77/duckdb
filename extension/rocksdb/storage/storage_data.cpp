@@ -1687,7 +1687,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				auto &decoded = retained ? *retained : transient;
 				if (!decoded) {
 					ScanReadTimer decode_time(scan_metrics, &ScanReadMetrics::delta_value_decode_ns);
-					decoded = make_uniq<Vector>(types[column]);
+					decoded = make_uniq<Vector>(types[column], nullptr);
 					DecodeColumnPage(page, snapshot.domain->manager.GetBufferAllocator(), *decoded,
 					                 policy.page_max_bytes);
 					if (scan_metrics) {
