@@ -3759,7 +3759,9 @@ TEST_CASE("Native column statistics consume original analyzed facts in SQL colum
 	REQUIRE(text->GetDistinctCount() == 2);
 	REQUIRE(StringStats::Min(*text) == string(100, 'a'));
 	REQUIRE(StringStats::Max(*text) == string(120, 'z'));
-	REQUIRE_FALSE(StringStats::HasMaxStringLength(*text));
+	REQUIRE(StringStats::HasMaxStringLength(*text));
+	REQUIRE(StringStats::MaxStringLength(*text) == 220);
+	REQUIRE(StringStats::CanContainUnicode(*text));
 	auto flag = function.statistics(*connection.context, binding.get(), 3);
 	REQUIRE(flag);
 	REQUIRE(flag->GetDistinctCount() == 2);
@@ -3783,6 +3785,8 @@ TEST_CASE("Native column statistics consume original analyzed facts in SQL colum
 		if (!cbo) {
 			auto explain = RunQuery(connection, "EXPLAIN SELECT sum(value) FROM rocks.main.t");
 			REQUIRE(explain->Collection().GetValue(1, 0).ToString().find("sum_no_overflow") != string::npos);
+			auto lengths = RunQuery(connection, "EXPLAIN SELECT sum(length(text)) FROM rocks.main.t");
+			REQUIRE(lengths->Collection().GetValue(1, 0).ToString().find("sum_no_overflow") != string::npos);
 		}
 	}
 	connection.BeginTransaction();
@@ -3843,6 +3847,106 @@ TEST_CASE("Native column statistics consume original analyzed facts in SQL colum
 		REQUIRE(RocksCounter(RocksProfile(connection), "rocks_scan.total.candidate_rows") == 2);
 		auto explain = RunQuery(connection, "EXPLAIN SELECT sum(value) FROM rocks.main.large_values");
 		REQUIRE(explain->Collection().GetValue(1, 0).ToString().find("sum_no_overflow") == string::npos);
+	}
+}
+
+TEST_CASE("Analyzed string length bounds retain Unicode null long value and snapshot semantics",
+          "[rocks_scan_analyzed_string_length]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection, "ATTACH " + SQLString::ToString(TestCreatePath("rocks-analyzed-string-length")) +
+	                        " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY,text VARCHAR,n VARCHAR,e VARCHAR)");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES (1,'',NULL,''),(2,NULL,NULL,''),"
+	                    "(3,chr(20013)||chr(128512),NULL,''),(4,repeat('x',300),NULL,'')");
+	Execute(connection, "CREATE TABLE oracle AS SELECT * FROM rocks.main.t");
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &transaction = catalog.TransactionFor(*connection.context);
+	const auto schema = *transaction.Storage().CatalogName(0, "main");
+	const auto table = *transaction.Storage().CatalogName(schema, "t");
+	auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), table);
+	unique_ptr<FunctionData> missing;
+	auto function = entry->GetScanFunction(*connection.context, missing);
+	REQUIRE_FALSE(function.statistics(*connection.context, missing.get(), 1));
+	connection.Rollback();
+	catalog.Domain()->Analyze(table, 1);
+	connection.BeginTransaction();
+	unique_ptr<FunctionData> binding;
+	entry->GetScanFunction(*connection.context, binding);
+	auto text = function.statistics(*connection.context, binding.get(), 1);
+	REQUIRE(text);
+	REQUIRE(StringStats::HasMaxStringLength(*text));
+	REQUIRE(StringStats::MaxStringLength(*text) == 307);
+	REQUIRE_FALSE(StringStats::HasMinMax(*text));
+	REQUIRE(StringStats::CanContainUnicode(*text));
+	REQUIRE(text->CanHaveNull());
+	for (const auto column : {2, 3}) {
+		auto empty = function.statistics(*connection.context, binding.get(), column);
+		REQUIRE(empty);
+		REQUIRE(StringStats::HasMaxStringLength(*empty));
+		REQUIRE(StringStats::MaxStringLength(*empty) == 0);
+		REQUIRE(empty->CanHaveNull() == (column == 2));
+		REQUIRE(empty->CanHaveNoNull() == (column == 3));
+	}
+	connection.Rollback();
+	auto compare = [&]() {
+		for (const auto cbo : {false, true}) {
+			Execute(connection, cbo ? "SET debug_enable_cbo=true" : "SET debug_enable_cbo=false");
+			for (const auto &projection :
+			     {"sum(length(text)),sum(strlen(text)),sum(bit_length(text)),sum(length(n)),sum(length(e))",
+			      "id,length(text),strlen(text),length(substring(text,2,10)),contains(text,repeat('x',301))"}) {
+				const auto tail = projection[0] == 'i' ? " ORDER BY id" : "";
+				auto expected = RunQuery(connection, string("SELECT ") + projection + " FROM oracle" + tail);
+				auto actual = RunQuery(connection, string("SELECT ") + projection + " FROM rocks.main.t" + tail);
+				EqualStorageColumns(actual->Collection(), expected->Collection());
+			}
+		}
+	};
+	compare();
+	connection.BeginTransaction();
+	Execute(connection, "UPDATE rocks.main.t SET text=repeat('z',1000) WHERE id=1");
+	unique_ptr<FunctionData> private_binding;
+	entry->GetScanFunction(*connection.context, private_binding);
+	REQUIRE_FALSE(function.statistics(*connection.context, private_binding.get(), 1));
+	REQUIRE(
+	    RunQuery(connection, "SELECT sum(length(text)) FROM rocks.main.t")->Collection().GetValue(0, 0).ToString() ==
+	    "1302");
+	connection.Rollback();
+	Execute(connection, "UPDATE rocks.main.t SET text=repeat('z',1000) WHERE id=1");
+	Execute(connection, "UPDATE oracle SET text=repeat('z',1000) WHERE id=1");
+	REQUIRE(StringStats::MaxStringLength(*function.statistics(*connection.context, binding.get(), 1)) == 307);
+	connection.BeginTransaction();
+	unique_ptr<FunctionData> expired;
+	entry->GetScanFunction(*connection.context, expired);
+	REQUIRE_FALSE(function.statistics(*connection.context, expired.get(), 1));
+	connection.Rollback();
+	compare();
+	catalog.Domain()->Analyze(table, 1);
+	compare();
+	Execute(connection, "SET debug_enable_cbo=false");
+	const auto sql = "SELECT sum(length(text)) FROM rocks.main.t";
+	PlanningFactsArchive archive;
+	{
+		PlanningFactsScope capture(*connection.context, PlanningFactsMode::Capture);
+		REQUIRE(RunQuery(connection, sql)->Collection().GetValue(0, 0).ToString() == "1302");
+		archive = capture.Export();
+		REQUIRE(archive.Complete());
+		REQUIRE(archive.Records().size() == 1);
+		REQUIRE(archive.Records()[0].columns->values[1].value_bytes == 1307);
+	}
+	{
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		replay.LoadArchive(archive);
+		auto explain = RunQuery(connection, "EXPLAIN " + string(sql));
+		REQUIRE(explain->Collection().GetValue(1, 0).ToString().find("sum_no_overflow") != string::npos);
+		REQUIRE(RunQuery(connection, sql)->Collection().GetValue(0, 0).ToString() == "1302");
+		REQUIRE(replay.LiveObservations() == 0);
+		REQUIRE(replay.ArchiveHits() > 0);
 	}
 }
 
