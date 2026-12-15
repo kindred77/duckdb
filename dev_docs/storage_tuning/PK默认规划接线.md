@@ -1,6 +1,6 @@
 # PK默认规划接线
 
-2026-12-15；P2/T5的下一局部切片，承接[PK等值候选](PK等值候选接线.md)。局部接线已通过，集成门待补，不当作整体验收。
+2026-12-15；P2/T5的下一局部切片，承接[PK等值候选](PK等值候选接线.md)。局部接线及CSE集成门已通过，不当作整体验收。
 
 ## 复用与边界
 
@@ -29,3 +29,11 @@ RED pk_rbo_red_01：默认RBO命中报告full，与新增pk_lookup期望不符�
 独立pk_rbo_cli_profiles_01四项冻结通过：默认RBO旧full、新pk_lookup，CBO命中仍pk_lookup、非PK仍full。新源实际逻辑lookup请求1、Base解码页2/payload74756B；旧普通源原生过滤同样只处理1行，不能宣称少过滤32768行或零解码。候选能力填补与已有SQL语义通过，不等于全部PK性能对齐。移除PhysicalPlanGenerator::Plan中的SelectLookupScans调用即可一行回退默认接线，CBO候选保留。
 
 原始run/模块/源码/构建日志/可复算summary归档evidence/pk_rbo_20261215a；正常A/B不因共享分支后续合并改写身份。待审查共享CSE条件位置/去重改动后真实重建，并做源定向及实际CTE/条件SQL相邻门。
+
+## 共享CSE集成结果
+
+正常合并1868b560b85所含2a2957cd0fe的CSE改动为c0ef70eee42，已push；保留条件位置顺序、必求值证明与双方规划入口。六目标真实9步/69.984秒重建，公共CSE头对应优化器对象实际重编；没有把别处的核心C++运行当作本机测试。pk_rbo_cse_merge_green_01四项/13秒、0skip；pk_rbo_cse_merge_cli_01既有37项实际CLI；pk_rbo_cse_nested_cli_02六项，各4097行完整值/类型，含NULL、重复外层/独立内层、两个不相交CASE、条件位置在独立位置之前，RBO/CBO两侧均通过冻结门。
+
+nested_cli_01首版预期以空单元格代表NULL，当前CLI实际显示字面NULL，六项均由此失败；逐格确认除此之外完全相同，保留原run/spec，另存正确NULL合同spec后新run复验通过，没有修改产品。原生probe计数/核心C++开关仍OFF，此实际SQL门只证明值/类型，不证明CSE工作量收益。
+
+最终模块/源码独立归档cse_merged，构建日志build_logs，机器检查点见[本地索引](PK默认规划接线检查点.json)。前述正常ABBA仍对应pre_merge身份；不以最终链接变化重复同档性能，未新增性能结论。P0/P1/P2其余未决仍按实施方案活跃。
