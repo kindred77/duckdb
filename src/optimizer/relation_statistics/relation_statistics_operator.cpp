@@ -583,7 +583,9 @@ RelationStatisticsHelper::ExtractValidatedOperatorStats(LogicalOperator &op, Cli
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 		return ExtractDummyScanStats(op.Cast<LogicalDummyScan>(), context);
 	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
-		return ExtractExpressionGetStats(op.Cast<LogicalExpressionGet>(), context);
+		return child_stats.size() == 1
+		           ? ExtractExpressionGetStats(op.Cast<LogicalExpressionGet>(), context, child_stats[0].get())
+		           : optional<RelationStats>();
 	case LogicalOperatorType::LOGICAL_CHUNK_GET:
 		return ExtractColumnDataGetStats(op.Cast<LogicalColumnDataGet>(), context);
 	case LogicalOperatorType::LOGICAL_PROJECTION:

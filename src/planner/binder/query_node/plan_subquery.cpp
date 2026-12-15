@@ -37,10 +37,14 @@
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression/bound_unnest_expression.hpp"
+#include "duckdb/planner/logical_plan_cardinality.hpp"
 
 namespace duckdb {
 
-static bool PlanReturnsExactlyOneRow(const LogicalOperator &op) {
+bool PlanReturnsExactlyOneRow(const LogicalOperator &op, const std::function<void()> &checkpoint) {
+	if (checkpoint) {
+		checkpoint();
+	}
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
 		auto &aggr = op.Cast<LogicalAggregate>();
@@ -57,10 +61,13 @@ static bool PlanReturnsExactlyOneRow(const LogicalOperator &op) {
 		    (limit.offset_val.Type() != LimitNodeType::CONSTANT_VALUE || limit.offset_val.GetConstantValue() != 0)) {
 			return false;
 		}
-		return op.children.size() == 1 && PlanReturnsExactlyOneRow(*op.children[0]);
+		return op.children.size() == 1 && PlanReturnsExactlyOneRow(*op.children[0], checkpoint);
 	}
 	case LogicalOperatorType::LOGICAL_PROJECTION:
-		return op.children.size() == 1 && PlanReturnsExactlyOneRow(*op.children[0]);
+		return op.children.size() == 1 && PlanReturnsExactlyOneRow(*op.children[0], checkpoint);
+	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+		return op.children.size() == 2 && PlanReturnsExactlyOneRow(*op.children[0], checkpoint) &&
+		       PlanReturnsExactlyOneRow(*op.children[1], checkpoint);
 	default:
 		return false;
 	}

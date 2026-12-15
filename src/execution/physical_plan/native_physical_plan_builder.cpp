@@ -497,9 +497,8 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
 		if (logical.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
 			auto &values = logical.Cast<LogicalExpressionGet>();
-			if (node.children[0]->implementation != NativePhysicalImplementation::DUMMY_SCAN ||
-			    values.expressions.empty()) {
-				throw InternalException("Native VALUES requires a nonempty row list and one dummy input");
+			if (values.expressions.empty()) {
+				throw InternalException("Native VALUES requires a nonempty row list");
 			}
 			for (auto &row : values.expressions) {
 				if (row.size() != values.expr_types.size()) {
@@ -512,8 +511,10 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 					}
 				}
 			}
-			if (values.IsFoldable() != (node.implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN)) {
-				throw InternalException("Native VALUES changed its selected evaluation mode");
+			if (node.implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN &&
+			    (node.children[0]->implementation != NativePhysicalImplementation::DUMMY_SCAN ||
+			     !values.IsFoldable())) {
+				throw InternalException("Native folded VALUES requires foldable rows and a dummy input");
 			}
 		}
 		if (logical.type == LogicalOperatorType::LOGICAL_CTE_REF) {
@@ -740,7 +741,8 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	case NativePhysicalImplementation::EXPRESSION_SCAN:
 	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
 		if (local.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
-			return generator.CreatePlan(local.Cast<LogicalExpressionGet>(), child(0));
+			return generator.CreatePlan(local.Cast<LogicalExpressionGet>(), child(0),
+			                            node.implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN);
 		}
 		if (local.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 			auto &ref = local.Cast<LogicalCTERef>();

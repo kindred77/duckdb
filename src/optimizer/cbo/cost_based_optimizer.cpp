@@ -85,8 +85,7 @@ bool IsSingletonOuterJoin(const LogicalOperator &op) {
 }
 
 bool HasNativeValuesLayout(ClientContext &context, const LogicalExpressionGet &values) {
-	if (values.children.size() != 1 || values.children[0]->type != LogicalOperatorType::LOGICAL_DUMMY_SCAN ||
-	    !values.children[0]->children.empty() || values.expressions.empty() || values.expr_types.empty() ||
+	if (values.children.size() != 1 || values.expressions.empty() || values.expr_types.empty() ||
 	    values.expressions.size() > 100000 / values.expr_types.size()) {
 		return false;
 	}
@@ -145,6 +144,7 @@ void LowerNativeInputOperators(unique_ptr<LogicalOperator> &plan, SearchBudget &
 		if (IsSingletonOuterJoin(*node)) {
 			replacement = make_uniq<LogicalCrossProduct>(std::move(node->children[0]), std::move(node->children[1]));
 		} else if (node->type == LogicalOperatorType::LOGICAL_EXPRESSION_GET &&
+		           node->children[0]->type == LogicalOperatorType::LOGICAL_DUMMY_SCAN &&
 		           node->Cast<LogicalExpressionGet>().expressions.size() == 1) {
 			auto &values = node->Cast<LogicalExpressionGet>();
 			auto &row = values.expressions[0];

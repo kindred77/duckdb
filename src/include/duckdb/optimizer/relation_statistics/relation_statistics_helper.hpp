@@ -78,7 +78,8 @@ public:
 	                                     optional_idx filtered_cardinality = optional_idx());
 	static RelationStats ExtractDelimGetStats(LogicalDelimGet &delim_get, ClientContext &context);
 	static RelationStats ExtractDummyScanStats(LogicalDummyScan &dummy_scan, ClientContext &context);
-	static RelationStats ExtractExpressionGetStats(LogicalExpressionGet &expression_get, ClientContext &context);
+	static RelationStats ExtractExpressionGetStats(LogicalExpressionGet &expression_get, ClientContext &context,
+	                                               optional_ptr<const RelationStats> input = nullptr);
 	static RelationStats ExtractColumnDataGetStats(LogicalColumnDataGet &column_data_get, ClientContext &context);
 	static RelationStats ExtractExplainStats(LogicalOperator &op);
 	static optional<RelationStats> ExtractOperatorStats(LogicalOperator &op, ClientContext &context,

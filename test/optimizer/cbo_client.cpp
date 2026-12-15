@@ -4,6 +4,7 @@
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
+#include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -112,7 +113,7 @@ TEST_CASE("CBO admits literal VALUES rows through native planning", "[cbo][cbo_c
 		         {"SELECT * FROM (VALUES (7, 'text', NULL)) AS v(i, s, n)", true},
 		         {"SELECT * FROM (VALUES (7), (8)) AS v(i)", true},
 		         {literal_rows, true},
-		         {"SELECT * FROM (VALUES ((SELECT min(i) FROM range(2) r(i)))) AS v(i)", false}}) {
+		         {"SELECT * FROM (VALUES ((SELECT min(i) FROM range(2) r(i)))) AS v(i)", true}}) {
 			CAPTURE(entry.first);
 			Parser parser(*con.context);
 			parser.ParseQuery(entry.first);
@@ -233,6 +234,101 @@ TEST_CASE("CBO runs dynamic VALUES expressions at execution time", "[cbo][cbo_cl
 	REQUIRE(recovered->Collection().Count() == 3);
 	CHECK(recovered->Collection().GetValue(1, 0) == Value::BIGINT(17));
 	CHECK(recovered->Collection().GetValue(1, 2) == Value::BIGINT(18));
+}
+
+TEST_CASE("CBO VALUES expands every row of its selected input", "[cbo][cbo_client][cbo_values_input]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET debug_cbo_budget=0"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE cc_values_subquery AS "
+	                          "SELECT i FROM (VALUES ((SELECT min(i) FROM range(2) r(i))), (42)) v(i)"));
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		CHECK(data.reused_statement);
+		CHECK(ClientPhysicalCount(data.physical_plan->Root(), PhysicalOperatorType::EXPRESSION_SCAN) == 1);
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto subquery = con.Query("EXECUTE cc_values_subquery");
+		REQUIRE_NO_FAIL(*subquery);
+		REQUIRE(subquery->Collection().Count() == 2);
+		CHECK(subquery->Collection().GetValue(0, 0) == Value::BIGINT(0));
+		CHECK(subquery->Collection().GetValue(0, 1) == Value::BIGINT(42));
+	}
+	config.get_result_collector = nullptr;
+	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE cc_unreferenced_values_seq START 10"));
+	auto unreachable_subquery = con.Query("SELECT * FROM (VALUES (CASE WHEN false THEN (SELECT "
+	                                      "nextval('cc_unreferenced_values_seq')) ELSE 42 END)) v(i)");
+	REQUIRE_NO_FAIL(*unreachable_subquery);
+	REQUIRE(unreachable_subquery->Collection().Count() == 1);
+	CHECK(unreachable_subquery->Collection().GetValue(0, 0) == Value::BIGINT(42));
+	auto next_after = con.Query("SELECT nextval('cc_unreferenced_values_seq')");
+	REQUIRE_NO_FAIL(*next_after);
+	CHECK(next_after->Collection().GetValue(0, 0) == Value::BIGINT(10));
+	for (idx_t input_rows : {idx_t(0), idx_t(3), idx_t(STANDARD_VECTOR_SIZE + 3)}) {
+		for (bool references_input : {true, false}) {
+			CAPTURE(input_rows, references_input);
+			auto make_values = [&]() -> unique_ptr<LogicalOperator> {
+				unique_ptr<LogicalOperator> result;
+				con.context->RunFunctionInTransaction([&]() {
+					Parser parser(*con.context);
+					parser.ParseQuery("SELECT i FROM range(" + to_string(input_rows) + ") r(i)");
+					Planner planner(*con.context);
+					planner.CreatePlan(std::move(parser.statements[0]));
+					auto binding = planner.plan->GetColumnBindings()[0];
+					vector<vector<unique_ptr<Expression>>> rows(2);
+					if (references_input) {
+						rows[0].push_back(make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, binding));
+					} else {
+						rows[0].push_back(make_uniq<BoundConstantExpression>(Value::BIGINT(-2)));
+					}
+					rows[1].push_back(make_uniq<BoundConstantExpression>(Value::BIGINT(-1)));
+					auto values =
+					    make_uniq<LogicalExpressionGet>(planner.binder->GenerateTableIndex(),
+					                                    vector<LogicalType> {LogicalType::BIGINT}, std::move(rows));
+					values->AddChild(std::move(planner.plan));
+					values->ResolveOperatorTypes();
+					result = std::move(values);
+				});
+				return result;
+			};
+			auto plan = make_values();
+			con.context->RunFunctionInTransaction(
+			    [&]() { CHECK(CostBasedOptimizer::ShouldOptimize(*con.context, *plan)); });
+			idx_t scans = 0;
+			idx_t estimate = 0;
+			config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+				auto &root = data.physical_plan->Root();
+				scans = ClientPhysicalCount(root, PhysicalOperatorType::EXPRESSION_SCAN);
+				estimate = root.estimated_cardinality;
+				return PhysicalResultCollector::GetResultCollector(context, data);
+			};
+			auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+			config.get_result_collector = nullptr;
+			REQUIRE_NO_FAIL(*result);
+			CHECK(scans == 1);
+			CHECK(estimate == 2 * input_rows);
+			REQUIRE(result->Collection().Count() == 2 * input_rows);
+			vector<idx_t> counts(input_rows, 0);
+			idx_t constants = 0;
+			for (idx_t row = 0; row < result->Collection().Count(); row++) {
+				auto value = result->Collection().GetValue(0, row).GetValue<int64_t>();
+				if (value == -1) {
+					constants++;
+				} else if (references_input) {
+					REQUIRE(value >= 0);
+					REQUIRE(idx_t(value) < input_rows);
+					counts[idx_t(value)]++;
+				} else {
+					CHECK(value == -2);
+				}
+			}
+			CHECK(constants == input_rows);
+			if (references_input) {
+				CHECK(counts == vector<idx_t>(input_rows, 1));
+			}
+		}
+	}
 }
 
 TEST_CASE("CBO development setting selects the actual client compiler before legacy RBO", "[cbo][cbo_client]") {

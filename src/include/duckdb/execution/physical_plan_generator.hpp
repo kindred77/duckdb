@@ -160,7 +160,7 @@ protected:
 	PhysicalOperator &CreatePlan(LogicalDummyScan &expr);
 	PhysicalOperator &CreatePlan(LogicalEmptyResult &op);
 	PhysicalOperator &CreatePlan(LogicalExpressionGet &op);
-	PhysicalOperator &CreatePlan(LogicalExpressionGet &op, PhysicalOperator &input);
+	PhysicalOperator &CreatePlan(LogicalExpressionGet &op, PhysicalOperator &input, bool fold_constants);
 	PhysicalOperator &CreatePlan(LogicalExport &op);
 	PhysicalOperator &CreatePlan(LogicalFilter &op);
 	PhysicalOperator &CreatePlan(LogicalGet &op);
