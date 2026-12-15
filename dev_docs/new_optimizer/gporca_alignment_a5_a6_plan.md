@@ -316,6 +316,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [完美哈希聚合复用已传播的分组键范围](gporca_alignment_a6_aggregate_dense_range_reuse.md)：稳定直接键消费已传播的当前或选中子统计，关闭传播或存在分组集合修饰时保留原始范围路径，45 项定向及相邻检查通过。
 - [x] [聚合投影的列引用和定长常量按批计价](gporca_alignment_a6_aggregate_projection_work.md#列引用和定长常量按批计价)，复用原生槽位规则，保留 FILTER 和 DISTINCT 的按行工作。
 - [x] [分区聚合的基础状态初始化与合并计价](gporca_alignment_a6_grouped_aggregate_state_work.md#分区聚合的初始化与合并工作)，按输出组估计补齐每组首份局部状态和全局状态的工作。
+- [x] [无分组聚合的状态初始化](gporca_alignment_a6_ungrouped_aggregate_state_work.md#无分组聚合的状态初始化)。区分全局、局部 sink 与 DISTINCT 回放的初始化，普通和混合固定计划分别验证 2 次和 6 次。77 项定向及相邻测试通过。
 - [x] [普通哈希聚合的外部归并计价](gporca_alignment_a6_hash_aggregate_runtime_work.md#外部归并的键查找与状态工作)，分开估价归并键查找、重复状态合并与显式导出后的初始化。
 - [x] [原生扫描的有界分区统计](gporca_alignment_a6_hash_aggregate_runtime_work.md#原生扫描的有界分区统计)，提供常驻归并估价需要的扫描统计入口。
 - [x] [常驻归并消费所选扫描的分区范围](gporca_alignment_a6_hash_aggregate_runtime_work.md#常驻归并的局部状态行数)，为单整数键拆分键查找和重复状态工作。
