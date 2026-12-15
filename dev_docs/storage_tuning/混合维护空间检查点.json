@@ -1370,5 +1370,406 @@
     "gc_seconds": 7.254683,
     "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\native_fairness_profile_20261215a",
     "five_production_images_unchanged": true
+  },
+  "timing_only_120s": {
+    "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\native_fairness_timing_formal_01",
+    "status": "120s_timing_collection_and_early_overlap_passed_not_original_late_failure_closure",
+    "result": {
+      "exit_code": 0,
+      "csv_schema_valid": true,
+      "elapsed_seconds": 174.71447779983282,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "observation_errors": []
+    },
+    "cpu_collected": false,
+    "profiler_collected": false,
+    "statement_fields": [
+      "case",
+      "client",
+      "request",
+      "operation",
+      "begin_us",
+      "end_us",
+      "status"
+    ],
+    "statement_rows": 3804,
+    "clients": {
+      "0": {
+        "attempts": 479,
+        "ack": 307,
+        "rejected": 172,
+        "ack_30s": [
+          72,
+          88,
+          75,
+          71
+        ],
+        "operations": {
+          "UPDATE": {
+            "n": 479,
+            "wall_median_ms": 56.687,
+            "wall_sum_seconds": 30.842024
+          },
+          "DELETE": {
+            "n": 479,
+            "wall_median_ms": 67.334,
+            "wall_sum_seconds": 35.027995
+          },
+          "COMMIT": {
+            "n": 479,
+            "wall_median_ms": 6.2,
+            "wall_sum_seconds": 44.224592
+          }
+        }
+      },
+      "1": {
+        "attempts": 472,
+        "ack": 157,
+        "rejected": 315,
+        "ack_30s": [
+          45,
+          30,
+          30,
+          52
+        ],
+        "operations": {
+          "UPDATE": {
+            "n": 472,
+            "wall_median_ms": 57.289,
+            "wall_sum_seconds": 30.696296
+          },
+          "DELETE": {
+            "n": 472,
+            "wall_median_ms": 67.856,
+            "wall_sum_seconds": 35.61972
+          },
+          "COMMIT": {
+            "n": 472,
+            "wall_median_ms": 5.5555,
+            "wall_sum_seconds": 43.943698
+          }
+        }
+      }
+    },
+    "native_horizons": 6,
+    "native_closures": 12,
+    "native_denials": 5,
+    "sampled_ws_max": 612016128,
+    "gc_seconds": 8.010495,
+    "five_production_images_unchanged": true,
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\native_fairness_timing_20261215a"
+  },
+  "timing_only_600s": {
+    "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\native_fairness_timing_late_01",
+    "status": "600s_timing_contract_passed_original_unexplained_imbalance_preserved",
+    "result": {
+      "exit_code": 0,
+      "csv_schema_valid": true,
+      "elapsed_seconds": 656.9287672000937,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "observation_errors": []
+    },
+    "statement_fields": [
+      "case",
+      "client",
+      "request",
+      "operation",
+      "begin_us",
+      "end_us",
+      "status"
+    ],
+    "statement_count": 19440,
+    "cpu_collected": false,
+    "profiler_collected": false,
+    "clients": {
+      "0": {
+        "attempts": 2437,
+        "ack": 1334,
+        "rejected": 1103,
+        "ack_30s": [
+          71,
+          74,
+          61,
+          60,
+          73,
+          58,
+          45,
+          60,
+          66,
+          52,
+          69,
+          68,
+          84,
+          86,
+          65,
+          81,
+          61,
+          65,
+          63,
+          71
+        ],
+        "max_ack_gap_seconds": 6.907024,
+        "request_median_ms": 131.142,
+        "reads": 2206,
+        "read_30s": [
+          107,
+          111,
+          100,
+          109,
+          104,
+          103,
+          103,
+          109,
+          104,
+          112,
+          105,
+          118,
+          106,
+          115,
+          108,
+          116,
+          118,
+          119,
+          117,
+          122
+        ],
+        "operations": {
+          "UPDATE": {
+            "count": 2437,
+            "wall_median_ms": 55.489,
+            "wall_sum_seconds": 152.890606,
+            "original_failure_window_median_ms": 56.174
+          },
+          "DELETE": {
+            "count": 2437,
+            "wall_median_ms": 66.448,
+            "wall_sum_seconds": 174.605485,
+            "original_failure_window_median_ms": 66.299
+          },
+          "COMMIT": {
+            "count": 2437,
+            "wall_median_ms": 6.111,
+            "wall_sum_seconds": 222.03755,
+            "original_failure_window_median_ms": 5.634
+          }
+        }
+      },
+      "1": {
+        "attempts": 2423,
+        "ack": 1030,
+        "rejected": 1393,
+        "ack_30s": [
+          46,
+          44,
+          46,
+          59,
+          37,
+          50,
+          68,
+          53,
+          47,
+          69,
+          51,
+          54,
+          35,
+          37,
+          57,
+          44,
+          68,
+          53,
+          54,
+          58
+        ],
+        "max_ack_gap_seconds": 7.226208,
+        "request_median_ms": 131.383,
+        "reads": 3640,
+        "read_30s": [
+          175,
+          186,
+          169,
+          178,
+          173,
+          172,
+          172,
+          176,
+          171,
+          190,
+          173,
+          194,
+          175,
+          192,
+          177,
+          194,
+          186,
+          195,
+          194,
+          198
+        ],
+        "operations": {
+          "UPDATE": {
+            "count": 2423,
+            "wall_median_ms": 55.662,
+            "wall_sum_seconds": 154.460227,
+            "original_failure_window_median_ms": 55.937
+          },
+          "DELETE": {
+            "count": 2423,
+            "wall_median_ms": 66.628,
+            "wall_sum_seconds": 175.35657,
+            "original_failure_window_median_ms": 66.83850000000001
+          },
+          "COMMIT": {
+            "count": 2423,
+            "wall_median_ms": 5.886,
+            "wall_sum_seconds": 220.006932,
+            "original_failure_window_median_ms": 6.143
+          }
+        }
+      }
+    },
+    "native_horizons": 30,
+    "native_closures": 61,
+    "native_denials": 20,
+    "native_released_last": {
+      "case": "rocks_2",
+      "phase": "released",
+      "pass": "2",
+      "begin_us": "614869825",
+      "end_us": "614869829",
+      "status": "accepted",
+      "input_bytes": "0",
+      "closures": "0",
+      "has_more": "0",
+      "clean_skipped": "0",
+      "sequence_before": "21426263",
+      "sequence_after": "21426263",
+      "horizon": "30"
+    },
+    "space_anchors": [
+      {
+        "case": "rocks_2",
+        "phase": "ready",
+        "elapsed_us": "0",
+        "sst_files": "2",
+        "sst_bytes": "13097885",
+        "wal_files": "1",
+        "wal_bytes": "0",
+        "base_files": "2",
+        "base_bytes": "6889978"
+      },
+      {
+        "case": "rocks_2",
+        "phase": "stopped",
+        "elapsed_us": "600170833",
+        "sst_files": "4",
+        "sst_bytes": "15955568",
+        "wal_files": "1",
+        "wal_bytes": "912612",
+        "base_files": "84",
+        "base_bytes": "270098450"
+      },
+      {
+        "case": "rocks_2",
+        "phase": "drained",
+        "elapsed_us": "600518708",
+        "sst_files": "4",
+        "sst_bytes": "15955568",
+        "wal_files": "1",
+        "wal_bytes": "912612",
+        "base_files": "84",
+        "base_bytes": "270098450"
+      },
+      {
+        "case": "rocks_2",
+        "phase": "old_released",
+        "elapsed_us": "602485789",
+        "sst_files": "4",
+        "sst_bytes": "15955568",
+        "wal_files": "1",
+        "wal_bytes": "912612",
+        "base_files": "84",
+        "base_bytes": "270098450"
+      },
+      {
+        "case": "rocks_2",
+        "phase": "gc_drained",
+        "elapsed_us": "612660609",
+        "sst_files": "2",
+        "sst_bytes": "6488125",
+        "wal_files": "1",
+        "wal_bytes": "13446",
+        "base_files": "2",
+        "base_bytes": "5955058"
+      },
+      {
+        "case": "rocks_2",
+        "phase": "native_drained",
+        "elapsed_us": "615801268",
+        "sst_files": "1",
+        "sst_bytes": "3981384",
+        "wal_files": "1",
+        "wal_bytes": "13446",
+        "base_files": "2",
+        "base_bytes": "5955058"
+      },
+      {
+        "case": "rocks_2",
+        "phase": "reopened",
+        "elapsed_us": "617006832",
+        "sst_files": "2",
+        "sst_bytes": "3983936",
+        "wal_files": "1",
+        "wal_bytes": "0",
+        "base_files": "2",
+        "base_bytes": "5955058"
+      }
+    ],
+    "memory": {
+      "samples": 1088,
+      "sampled_ws_max": 649637888,
+      "os_peak_ws_max": 649641984,
+      "sampled_private_max": 654528512
+    },
+    "original_600s_failure_not_closed": true,
+    "not_a_production_performance_A_B_claim": true,
+    "gc": {
+      "protected_files": 82,
+      "removed_files": 82,
+      "release_to_zero_seconds": 10.174832,
+      "final_retired_bytes": 0
+    },
+    "original_failure_backend_sources_sha_matched": true,
+    "original_failure_backend_source_count": 81,
+    "five_production_images_unchanged_since_120s_trace": true,
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\native_fairness_timing_late_20261215a"
+  },
+  "timing_cbo_integration": {
+    "merge_head": "5d7d14cb8268029fbbb5faf971475cc36a8c5f1a",
+    "remote_changes": [
+      "88da220a0ab",
+      "131bc78e356",
+      "75c7058bccc"
+    ],
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 75.1464397998061
+    },
+    "focused_run": "native_fairness_timing_cbo_green_01",
+    "focused_passed": 13,
+    "focused_skipped": 0,
+    "focused_frozen": true,
+    "focused_elapsed_seconds": 15.581524000037462,
+    "focused_sampler_errors": 1,
+    "cli_run": "native_fairness_timing_cbo_cli_01",
+    "cli_cases_passed": 22,
+    "cli_frozen": true,
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\native_fairness_timing_cbo_merged_20261215a",
+    "backend_and_timing_fixture_sources_unchanged_from_600s_trace": true,
+    "core_cpp_enabled": false,
+    "original_no_trace_fairness_failure_still_open": true
   }
 }
