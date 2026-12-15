@@ -88,6 +88,12 @@ public:
 	                                         SearchBudget &budget, const std::function<bool(const MemoBinding &)> &emit,
 	                                         idx_t maximum_depth = 1000,
 	                                         NativeBindingCursor::ReadCallback on_read = {});
+
+private:
+	friend class NativeRuleSearch;
+	static MemoMatchResult EnumerateBindings(const Memo &memo, NativeBindingCursor &cursor, SearchBudget &budget,
+	                                         optional<MemoBinding> &binding,
+	                                         const std::function<bool(const MemoBinding &)> &emit);
 };
 
 struct NativeCandidateRecord {

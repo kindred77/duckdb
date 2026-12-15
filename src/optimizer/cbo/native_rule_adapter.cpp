@@ -605,28 +605,33 @@ MemoBindingResult NativeBindingCursor::Next(MemoBinding &binding) {
 	}
 }
 
-static MemoMatchResult EnumerateCursorBindings(const Memo &memo, NativeBindingCursor &cursor, SearchBudget &budget,
-                                               const std::function<bool(const MemoBinding &)> &emit) {
+MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, NativeBindingCursor &cursor,
+                                                     SearchBudget &budget, optional<MemoBinding> &binding,
+                                                     const std::function<bool(const MemoBinding &)> &emit) {
 	if (!emit) {
 		throw InternalException("Native rule matching requires a callback");
 	}
-	MemoBinding binding;
 	for (;;) {
-		auto result = cursor.Next(binding);
-		if (result != MemoBindingResult::MATCHED) {
-			return result == MemoBindingResult::EXHAUSTED ? MemoMatchResult::COMPLETED
-			                                              : MemoMatchResult::BUDGET_EXHAUSTED;
+		if (!binding) {
+			MemoBinding next;
+			auto result = cursor.Next(next);
+			if (result != MemoBindingResult::MATCHED) {
+				return result == MemoBindingResult::EXHAUSTED ? MemoMatchResult::COMPLETED
+				                                              : MemoMatchResult::BUDGET_EXHAUSTED;
+			}
+			binding = std::move(next);
 		}
 		auto version = memo.GetVersion();
 		auto count = memo.GetExpressionCount();
+		auto revision = memo.GetRevision();
 		auto verify_memo = [&]() {
-			if (memo.GetVersion() != version || memo.GetExpressionCount() != count) {
+			if (memo.GetVersion() != version || memo.GetExpressionCount() != count || memo.GetRevision() != revision) {
 				throw InternalException("Memo changed during native rule matching");
 			}
 		};
 		bool proceed = false;
 		try {
-			proceed = emit(binding);
+			proceed = emit(*binding);
 		} catch (const SearchBudget::WorkLimitReached &) {
 			verify_memo();
 			throw;
@@ -636,6 +641,7 @@ static MemoMatchResult EnumerateCursorBindings(const Memo &memo, NativeBindingCu
 		if (budget.IsExhausted()) {
 			return MemoMatchResult::BUDGET_EXHAUSTED;
 		}
+		binding = nullopt;
 		if (!proceed) {
 			return MemoMatchResult::STOPPED;
 		}
@@ -647,7 +653,8 @@ MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, GroupId g
                                                      const std::function<bool(const MemoBinding &)> &emit,
                                                      idx_t maximum_depth, NativeBindingCursor::ReadCallback on_read) {
 	NativeBindingCursor cursor(memo, group, pattern, budget, maximum_depth, std::move(on_read));
-	return EnumerateCursorBindings(memo, cursor, budget, emit);
+	optional<MemoBinding> binding;
+	return EnumerateBindings(memo, cursor, budget, binding, emit);
 }
 
 MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, GroupExpressionId expression,
@@ -655,7 +662,8 @@ MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, GroupExpr
                                                      const std::function<bool(const MemoBinding &)> &emit,
                                                      idx_t maximum_depth, NativeBindingCursor::ReadCallback on_read) {
 	NativeBindingCursor cursor(memo, expression, pattern, budget, maximum_depth, std::move(on_read));
-	return EnumerateCursorBindings(memo, cursor, budget, emit);
+	optional<MemoBinding> binding;
+	return EnumerateBindings(memo, cursor, budget, binding, emit);
 }
 
 NativeCandidateSink::NativeCandidateSink(Memo &memo_p, SearchBudget &budget_p) : memo(memo_p), budget(budget_p) {
