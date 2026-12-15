@@ -529,5 +529,25 @@
   },
   "archive": "F:/db_test_data/storage_tuning_20261213/evidence/delta_empty_vector_restored_20261215a",
   "manifest_sha256": "aefd28319cc4367b842cd10a8e31e221ffd77911d47e87aea3972d75052da83a",
-  "detailed_summary": "F:/db_test_data/storage_tuning_20261213/evidence/delta_empty_vector_restored_20261215a/summary.json"
+  "detailed_summary": "F:/db_test_data/storage_tuning_20261213/evidence/delta_empty_vector_restored_20261215a/summary.json",
+  "integration": {
+    "head": "2ed8c0c4a2f7f4f0c853894acdbfdfa8b9b58e9f",
+    "remote": "bc9111f6044",
+    "reviewed_commits": [
+      "505f2ae9dde",
+      "bc9111f6044"
+    ],
+    "build": ".superpowers/sdd/storage_s2_s3/runs/delta_empty_vector_merge_build_01",
+    "steps": 13,
+    "build_seconds": 77.57271869992837,
+    "gate": "F:/db_test_data/storage_tuning_20261213/runs/delta_empty_vector_merge_green_01",
+    "passed": 17,
+    "skipped": 0,
+    "test_seconds": 13,
+    "frozen_unchanged": true,
+    "core_cpp_tests_enabled": false,
+    "storage_source_remains_original_A": true,
+    "manifest": "F:/db_test_data/storage_tuning_20261213/evidence/delta_empty_vector_merged_20261215a/manifest.json",
+    "manifest_sha256": "b034e0c81cd13056ea89dbcaaeb5ff70e15e8c115720e2c60bafead07fc38b66"
+  }
 }
