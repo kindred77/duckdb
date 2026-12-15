@@ -1179,6 +1179,7 @@ NativeStatisticsView NativeStatisticsProvider::GetPlanStatistics(
 		return result;
 	}
 	vector<NativeStatisticsView> inputs;
+	inputs.reserve(children.size());
 	for (idx_t i = 0; i < children.size(); i++) {
 		budget.RecordMandatoryWork();
 		const auto &child = children[i];
@@ -1215,7 +1216,7 @@ NativeStatisticsView NativeStatisticsProvider::GetPlanStatistics(
 	if (inputs.empty()) {
 		return GetExpressionStatistics(expression);
 	}
-	return DeriveExpression(expression, 0, &inputs, &outer);
+	return DeriveExpression(expression, 0, std::move(inputs), &outer);
 }
 
 bool NativeStatisticsProvider::HasConstantOrderPrefix(const Memo &expected_memo, GroupExpressionId expression,
@@ -1605,9 +1606,10 @@ DeriveAggregateGroupMetadata(ClientContext &context, const LogicalAggregate &sou
 
 NativeStatisticsView
 NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t depth,
-                                           optional_ptr<const vector<NativeStatisticsView>> selected,
+                                           vector<NativeStatisticsView> children,
                                            optional_ptr<const vector<NativeStatisticsScope>> outer) {
 	budget.RecordMandatoryWork();
+	const bool selected = !children.empty();
 	const auto memo_version = memo.GetVersion();
 	const auto epoch = memo.GetLogicalPropertiesEpoch();
 	if (depth >= 1000) {
@@ -1675,7 +1677,6 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		// Callbacks can hold mutable state even when their input is const.
 		scan_bind = shape.Cast<LogicalGet>().bind_data->Copy();
 	}
-	vector<NativeStatisticsView> children = selected ? *selected : vector<NativeStatisticsView>();
 	vector<reference<const RelationStats>> child_stats;
 	vector<vector<optional<TableColumnOrigin>>> child_origins;
 	bool known_rows = true;
@@ -1703,9 +1704,13 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 	}
 	for (idx_t i = 0; i < children.size(); i++) {
 		auto &bindings = snapshot.GetChildOutputBindings()[i];
-		for (idx_t slot = 0; slot < bindings.size(); slot++) {
-			budget.RecordMandatoryWork();
-			children[i].relation.columns[slot].binding = bindings[slot];
+		if (selected) {
+			D_ASSERT(children[i].relation.MatchesBindings(bindings));
+		} else {
+			for (idx_t slot = 0; slot < bindings.size(); slot++) {
+				budget.RecordMandatoryWork();
+				children[i].relation.columns[slot].binding = bindings[slot];
+			}
 		}
 		child_stats.push_back(children[i].relation);
 		// Only node-local helpers below inspect these layouts; they never estimate the carriers.

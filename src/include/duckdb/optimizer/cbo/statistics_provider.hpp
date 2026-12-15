@@ -179,7 +179,7 @@ private:
 	};
 	void CheckCurrent();
 	NativeStatisticsView DeriveExpression(GroupExpressionId expression, idx_t depth,
-	                                      optional_ptr<const vector<NativeStatisticsView>> selected = nullptr,
+	                                      vector<NativeStatisticsView> children = {},
 	                                      optional_ptr<const vector<NativeStatisticsScope>> outer = nullptr);
 	NativeStatisticsView DeriveGroup(GroupId group, idx_t depth);
 	void CaptureSources();
