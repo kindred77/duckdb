@@ -100,6 +100,7 @@ struct CSENode {
 struct CSEOccurrencePaths {
 	vector<idx_t> first;
 	vector<vector<idx_t>> repeated;
+	vector<idx_t> conditional;
 };
 
 struct CSEAnalysisState {
@@ -107,15 +108,19 @@ struct CSEAnalysisState {
 	    : checkpoint(checkpoint), result(result) {
 	}
 
-	void RecordOccurrence(CSENode &node) {
+	void RecordOccurrence(CSENode &node, bool conditional) {
 		if (!node.analysis_index.IsValid()) {
 			node.analysis_index = occurrences.size();
-			occurrences.push_back({path, {}});
+			D_ASSERT(!conditional);
+			occurrences.push_back({path, {}, {}});
 			return;
 		}
 		auto &entry = occurrences[node.analysis_index.GetIndex()];
 		if (entry.repeated.empty()) {
 			entry.repeated.push_back(std::move(entry.first));
+		}
+		if (conditional) {
+			entry.conditional.push_back(entry.repeated.size());
 		}
 		entry.repeated.push_back(path);
 	}
@@ -235,7 +240,7 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 		if (node != state.expression_count.end()) {
 			node->second.count++;
 			if (state.analysis) {
-				state.analysis->RecordOccurrence(node->second);
+				state.analysis->RecordOccurrence(node->second, state.short_circuited);
 			}
 		}
 	}
@@ -463,8 +468,9 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 		vector<ColumnBinding> ordered;
 		idx_t node_count = 0;
 		if (CollectShareableInputs(expr, *inputs, used, ordered, node_count, checkpoint) && !expr.CanThrow()) {
-			auto &paths = analysis.occurrences[entry.second.analysis_index.GetIndex()].repeated;
-			result.expressions.push_back({std::move(paths), node_count, std::move(ordered)});
+			auto &paths = analysis.occurrences[entry.second.analysis_index.GetIndex()];
+			result.expressions.push_back(
+			    {std::move(paths.repeated), node_count, std::move(ordered), std::move(paths.conditional)});
 		}
 	}
 	std::sort(result.expressions.begin(), result.expressions.end(),
