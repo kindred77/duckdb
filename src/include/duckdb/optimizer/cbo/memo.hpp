@@ -209,6 +209,7 @@ private:
 		bool global_exploration = true;
 		map<idx_t, GroupPropertyVersion> exploration_dependencies;
 		mutable idx_t dependencies_epoch = DConstants::INVALID_INDEX;
+		mutable optional_idx next_dependency;
 		mutable bool dependencies_current = false;
 	};
 	struct RequestTable {
@@ -325,9 +326,11 @@ public:
 	void CompleteExploration(GroupId group, bool global_dependency, map<idx_t, GroupPropertyVersion> dependencies = {});
 	void CompleteExploration(GroupExpressionId expression, bool global_dependency,
 	                         map<idx_t, GroupPropertyVersion> dependencies = {});
-	bool AppendExplorationDependencies(GroupId group, map<idx_t, GroupPropertyVersion> &dependencies) const;
-	bool AppendExplorationDependencies(GroupExpressionId expression,
-	                                   map<idx_t, GroupPropertyVersion> &dependencies) const;
+	//! Resume copying the same source proof into the same destination after a budget stop.
+	bool AppendExplorationDependencies(GroupId group, map<idx_t, GroupPropertyVersion> &dependencies,
+	                                   optional_idx &next_dependency) const;
+	bool AppendExplorationDependencies(GroupExpressionId expression, map<idx_t, GroupPropertyVersion> &dependencies,
+	                                   optional_idx &next_dependency) const;
 	bool HasGlobalExplorationDependency(GroupId group) const;
 	bool HasGlobalExplorationDependency(GroupExpressionId expression) const;
 	void Clear() noexcept;
@@ -336,7 +339,8 @@ private:
 	MemoState ReadState(const unordered_map<idx_t, Memo::SearchState> &states, GroupId group, bool local) const;
 	bool DependenciesAreCurrent(const Memo::SearchState &state) const;
 	bool AppendExplorationDependencies(const unordered_map<idx_t, Memo::SearchState> &states, GroupId group,
-	                                   map<idx_t, GroupPropertyVersion> &dependencies) const;
+	                                   map<idx_t, GroupPropertyVersion> &dependencies,
+	                                   optional_idx &next_dependency) const;
 	bool HasGlobalExplorationDependency(const unordered_map<idx_t, Memo::SearchState> &states, GroupId group) const;
 	void WriteState(unordered_map<idx_t, Memo::SearchState> &states, MemoState state, MemoState current,
 	                GroupPropertyVersion properties);
