@@ -1186,6 +1186,17 @@
         "pk_preflight_merge_sql_02/command.json": "29943ae4ed751246f1239fa68d3c26620947056ac7a13b23487f8c311095b2d1",
         "pk_preflight_merge_sql_02/result.json": "d76c6843045ecb3f17380a2eda5c7a60947b9bc4d7cedd7a3bcdce6b35045927"
       }
+    },
+    "resume_integration": {
+      "head": "e5fce6e7ec0902e384210b512042d2c8edc278f7",
+      "remote": "14f85e96dfa",
+      "build": ".superpowers\\sdd\\storage_s2_s3\\runs\\pk_preflight_resume_merge_build_01",
+      "build_elapsed_seconds": 58.33476350014098,
+      "gate": "F:/db_test_data/storage_tuning_20261213/runs/pk_preflight_resume_merge_green_01",
+      "passed": 14,
+      "skipped": 0,
+      "frozen_unchanged": true,
+      "core_cpp_tests_enabled": false
     }
   }
 }
