@@ -23,6 +23,9 @@ public:
 public:
 	unique_ptr<LogicalOperator> Optimize(unique_ptr<LogicalOperator> op);
 
+	//! Compare both children of a resolved plan copy before costing. A match alone does not authorize sharing.
+	static bool MatchSiblingOutputs(ClientContext &context, unique_ptr<LogicalOperator> &root);
+
 private:
 	//! The optimizer
 	Optimizer &optimizer;

@@ -16,6 +16,7 @@
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/execution/operator/scan/physical_dummy_scan.hpp"
 #include "duckdb/optimizer/apply_functional_dependencies.hpp"
+#include "duckdb/optimizer/common_subplan_optimizer.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/optimizer/cbo/memo.hpp"
@@ -1241,6 +1242,43 @@ TEST_CASE("CBO Memo does not merge independent source occurrences", "[cbo]") {
 	auto b = memo.InsertLogicalPlan(MemoScan(2));
 	REQUIRE_THROWS(memo.MergeGroups(a, b));
 	REQUIRE(memo.ResolveGroup(a) != memo.ResolveGroup(b));
+}
+
+TEST_CASE("CBO matches the row domain and ordered outputs of independent aggregate branches",
+          "[cbo][cbo_memo][cbo_shared_match]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT, v BIGINT); CREATE TABLE b(k BIGINT, v BIGINT)"));
+	con.BeginTransaction();
+	auto matches = [&](const string &left, const string &right) {
+		CAPTURE(left);
+		CAPTURE(right);
+		Parser parser(*con.context);
+		parser.ParseQuery(left + " UNION ALL " + right);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		auto copy = memo.CopyRepresentativePlan(root);
+		const auto before = copy->ToString();
+		auto result = CommonSubplanOptimizer::MatchSiblingOutputs(*con.context, copy);
+		CHECK(copy->ToString() == before);
+		CHECK(CommonSubplanOptimizer::MatchSiblingOutputs(*con.context, copy) == result);
+		return result;
+	};
+	const string branch = "SELECT k, count(*) FROM a GROUP BY k";
+	CHECK(matches(branch, branch));
+	CHECK(matches(branch, "SELECT x.k AS key_col, count(*) AS n FROM a x GROUP BY x.k"));
+	CHECK_FALSE(matches(branch, "SELECT count(*), k FROM a GROUP BY k"));
+	CHECK_FALSE(matches(branch, "SELECT v, count(*) FROM a GROUP BY v"));
+	CHECK_FALSE(matches(branch, "SELECT k, count(*) FROM b GROUP BY k"));
+	CHECK_FALSE(matches(branch, "SELECT k, count(v) FROM a GROUP BY k"));
+	const string filtered = "SELECT k, count(*) FROM a WHERE v > ";
+	CHECK(matches(filtered + "1 GROUP BY k", filtered + "1 GROUP BY k"));
+	CHECK_FALSE(matches(filtered + "1 GROUP BY k", filtered + "2 GROUP BY k"));
+	const string random = "SELECT k, random() FROM a GROUP BY k";
+	CHECK_FALSE(matches(random, random));
+	con.Rollback();
 }
 
 TEST_CASE("CBO ordinary Memo equivalence rejects a shared aggregate without scan coverage",
