@@ -517,5 +517,29 @@
     "phase_order_preserved": true,
     "idle_poll_seconds": 1,
     "formal_failure_preserved": true
+  },
+  "integration": {
+    "merge_head": "cfb1e2e4cb186e9d2c284e809f8bf6d976d48139",
+    "remote_changes": [
+      "2f7d8b00e44",
+      "b67ba693fcd",
+      "18e4f7c9155"
+    ],
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 55.9636822999455
+    },
+    "focused_run": "native_debt_gc_cbo_green_01",
+    "focused_tests_passed": 13,
+    "focused_tests_skipped": 0,
+    "focused_frozen_unchanged": true,
+    "focused_sampler_observation_errors": 0,
+    "cli_run": "native_debt_gc_cbo_cli_01",
+    "cli_cases_passed": 17,
+    "cli_frozen_unchanged": true,
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\native_debt_gc_cbo_merged_20261215a",
+    "base_maintenance_source_identical_to_local_gate_version": true,
+    "core_cpp_enabled": false,
+    "formal_600s_failure_preserved_and_retest_pending": true
   }
 }
