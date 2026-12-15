@@ -1,5 +1,5 @@
 {
-  "status": "workspace_page_location_work_reduction_passed",
+  "status": "workspace_page_location_work_reduction_passed_integration_passed",
   "scope": "ReadPageWorkspaceBound original page location; all original budget math preserved",
   "groups": [
     {
@@ -134,5 +134,25 @@
     }
   },
   "manifest": "F:/db_test_data/storage_tuning_20261213/evidence/workspace_page_final_20261215a/manifest.json",
-  "manifest_sha256": "fe2378db64c14a6bbc92ce947cd3a5bf5029cf5e47c0e4ad873c4ce2e24fec55"
+  "manifest_sha256": "fe2378db64c14a6bbc92ce947cd3a5bf5029cf5e47c0e4ad873c4ce2e24fec55",
+  "integration": {
+    "head": "b92c2ec2e865e9c36e0452702f4f68f100129f39",
+    "remote": "ea8bd8be32d",
+    "reviewed_commits": [
+      "66f326c7c82",
+      "ea8bd8be32d"
+    ],
+    "build": ".superpowers/sdd/storage_s2_s3/runs/workspace_page_merge_build_01",
+    "build_steps": 9,
+    "build_seconds": 65.70595149998553,
+    "gate": "F:/db_test_data/storage_tuning_20261213/runs/workspace_page_merge_green_01",
+    "passed": 16,
+    "skipped": 0,
+    "test_seconds": 17,
+    "frozen_unchanged": true,
+    "cse_sql_input_frozen": true,
+    "core_cpp_tests_enabled": false,
+    "manifest": "F:/db_test_data/storage_tuning_20261213/evidence/workspace_page_merged_20261215a/manifest.json",
+    "manifest_sha256": "330781e2880779bf1f4a4dccbc0f32bbe72f3efbceae222d1d82c08b7187cedf"
+  }
 }
