@@ -588,6 +588,90 @@ TEST_CASE("Whole Base chunks preserve packed probe order and partial source fall
 	REQUIRE(retained.data.GetValue(1, 2).GetValue<int64_t>() == 40);
 }
 
+TEST_CASE("Whole and fragmented Base values preserve cumulative Delta and frozen views", "[rocks_base_order_values]") {
+	bool published = false;
+	SECTION("fragmented pending Base") {
+	}
+	SECTION("published Base") {
+		published = true;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
+	                     TestCreatePath(published ? "base-order-published" : "base-order-pending"), 1);
+	const auto table = Seed(domain);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk first, second;
+		Rows(first, manager.GetBufferAllocator(), {{1, 10}, {2, std::nullopt}});
+		Rows(second, manager.GetBufferAllocator(), {{3, 30}, {4, 40}});
+		insert->Stage(table, 1, MutationKind::INSERT, first, BOTH);
+		insert->Stage(table, 1, MutationKind::INSERT, second, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	if (published) {
+		FlushBase(domain, table);
+	}
+	auto old = domain.CaptureSnapshot();
+	auto retained = old->Read(table, 1, 1, 0, 4, BOTH, true);
+	REQUIRE(retained.targets.size() == 4);
+	auto change = domain.Begin();
+	change->BeginStatement();
+	DataChunk values;
+	values.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+	{
+		auto writer = FlatVector::Writer<int64_t>(values.data[0], 2);
+		writer.WriteNull();
+		writer.WriteValue(999);
+	}
+	const RowTarget targets[] = {retained.targets[0], retained.targets[2]};
+	change->Stage(table, 1, MutationKind::UPDATE, values, VALUE_ONLY, targets);
+	change->FinishStatement();
+	StorageSnapshot frozen(*change);
+	change->BeginStatement();
+	DataChunk replacement, empty;
+	replacement.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+	FlatVector::Writer<int64_t>(replacement.data[0], 1).WriteValue(111);
+	change->Stage(table, 1, MutationKind::UPDATE, replacement, VALUE_ONLY, {targets, 1});
+	change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&retained.targets[3], 1});
+	change->FinishStatement();
+	auto verify = [&]<class VIEW>(VIEW &view) {
+		auto batch = view.Read(table, 1, 1, 0, 4, BOTH, true);
+		REQUIRE(batch.data.size() == 3);
+		REQUIRE(batch.data.GetValue(1, 0).template GetValue<int64_t>() == 111);
+		REQUIRE(batch.data.GetValue(1, 1).IsNull());
+		REQUIRE(batch.data.GetValue(1, 2).template GetValue<int64_t>() == 999);
+		for (idx_t slot = 0; slot < 3; ++slot) {
+			REQUIRE(batch.targets[slot].location.ordinal == slot);
+		}
+		Vector keys(LogicalType::BIGINT);
+		{
+			auto writer = FlatVector::Writer<int64_t>(keys, 5);
+			for (int64_t id : {3, 1, 3, 2, 4}) {
+				writer.WriteValue(id);
+			}
+		}
+		auto probes = view.LookupColumns(table, 1, keys, VALUE_ONLY);
+		REQUIRE(probes.positions == vector<idx_t> {0, 1, 2, 3});
+		REQUIRE(probes.batch.GetValue(1, 0).template GetValue<int64_t>() == 999);
+		REQUIRE(probes.batch.GetValue(1, 1).template GetValue<int64_t>() == 111);
+		REQUIRE(probes.batch.GetValue(1, 2).template GetValue<int64_t>() == 999);
+		REQUIRE(probes.batch.GetValue(1, 3).IsNull());
+	};
+	verify(*change);
+	REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+	verify(*domain.CaptureSnapshot());
+	auto previous_statement = frozen.Read(table, 1, 1, 0, 4, BOTH);
+	REQUIRE(previous_statement.data.size() == 4);
+	REQUIRE(previous_statement.data.GetValue(1, 0).IsNull());
+	REQUIRE(previous_statement.data.GetValue(1, 2).GetValue<int64_t>() == 999);
+	REQUIRE(previous_statement.data.GetValue(1, 3).GetValue<int64_t>() == 40);
+	REQUIRE(old->Read(table, 1, 1, 0, 4, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
+	REQUIRE(retained.data.GetValue(1, 2).GetValue<int64_t>() == 30);
+}
+
 TEST_CASE("Committed Base scans reuse original directory proofs across logical pages", "[rocks_base_logical_proof]") {
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
