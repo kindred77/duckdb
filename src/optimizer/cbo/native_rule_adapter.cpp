@@ -637,6 +637,27 @@ MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, GroupExpr
 	return EnumerateBindings(memo, cursor, budget, binding, emit);
 }
 
+static NativeCandidateRecord PrepareCandidateRecord(vector<NativeCandidateRecord> &records, RuleId rule,
+                                                    GroupExpressionId source, GroupId target, idx_t width,
+                                                    vector<idx_t> &output_mapping) {
+	if (output_mapping.empty()) {
+		output_mapping.reserve(width);
+		for (idx_t i = 0; i < width; i++) {
+			output_mapping.push_back(i);
+		}
+	}
+	// Reserve before changing the Memo so recording a successful insertion cannot reallocate.
+	if (records.size() == records.capacity()) {
+		records.reserve(NextPowerOfTwo(records.size() + 1));
+	}
+	NativeCandidateRecord record {};
+	record.rule = rule;
+	record.source = source;
+	record.target = target;
+	record.output_mapping = output_mapping;
+	return record;
+}
+
 NativeCandidateSink::NativeCandidateSink(Memo &memo_p, SearchBudget &budget_p) : memo(memo_p), budget(budget_p) {
 }
 
@@ -661,17 +682,8 @@ optional<MemoInsertion> NativeCandidateSink::TryInsertCandidate(RuleId rule, Gro
 	if (!budget.TryConsumeWork(SearchWork::INSERT)) {
 		return nullopt;
 	}
-	if (output_mapping.empty()) {
-		for (idx_t i = 0; i < snapshot->GetOutputBindings().size(); i++) {
-			output_mapping.push_back(i);
-		}
-	}
-	NativeCandidateRecord record;
-	record.rule = rule;
-	record.source = source;
-	record.target = target;
-	record.output_mapping = output_mapping;
-	records.reserve(records.size() + 1);
+	auto record =
+	    PrepareCandidateRecord(records, rule, source, target, snapshot->GetOutputBindings().size(), output_mapping);
 	auto previous_version = memo.GetVersion();
 	auto insertion = memo.InsertEquivalentExpression(target, std::move(snapshot), std::move(children),
 	                                                 std::move(output_mapping), ExpressionOrigin {rule, source, false});
@@ -709,17 +721,7 @@ optional<MemoInsertion> NativeCandidateSink::TryInsertPlanCandidate(RuleId rule,
 			return budget.TryConsumeWork(SearchWork::INSERT);
 		};
 	}
-	if (output_mapping.empty()) {
-		for (idx_t i = 0; i < root_bindings.size(); i++) {
-			output_mapping.push_back(i);
-		}
-	}
-	NativeCandidateRecord record;
-	record.rule = rule;
-	record.source = source;
-	record.target = target;
-	record.output_mapping = output_mapping;
-	records.reserve(records.size() + 1);
+	auto record = PrepareCandidateRecord(records, rule, source, target, root_bindings.size(), output_mapping);
 	auto previous_version = memo.GetVersion();
 	auto insertion = memo.InsertEquivalentPlan(
 	    target, std::move(candidate), std::move(output_mapping), permit_insert, [&]() { budget.CheckInterrupt(); },

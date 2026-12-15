@@ -557,6 +557,45 @@ TEST_CASE("CBO candidate submission retains alternatives and deduplicates repeat
 	REQUIRE_FALSE(sink.GetCandidateRecords()[1].invalidates_all);
 }
 
+TEST_CASE("CBO candidate history moves linearly across repeated publications", "[cbo][cbo_rules][cbo_record_growth]") {
+	const bool plan = GENERATE(false, true);
+	CAPTURE(plan);
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto target = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	auto source = memo.GetRepresentativeExpressionId(target);
+	auto child = memo.GetChildGroups(source)[0];
+	const idx_t count = 257;
+	SearchBudget budget(*con.context, count);
+	NativeCandidateSink sink(memo, budget);
+	const auto &records = sink.GetCandidateRecords();
+	idx_t moved = 0;
+	for (idx_t i = 0; i < count; i++) {
+		auto capacity = records.capacity();
+		if (plan) {
+			NativeCandidatePlan candidate;
+			candidate.AddExpression(RuleConstantSnapshot(2, 42), {NativeCandidateInput::ExistingGroup(child)});
+			REQUIRE(sink.InsertPlanCandidate(RuleId(i), source, target, std::move(candidate)));
+		} else {
+			REQUIRE(sink.InsertCandidate(RuleId(i), source, target, RuleConstantSnapshot(2, 42), {child}, {0}));
+		}
+		if (capacity != records.capacity()) {
+			moved += i;
+		}
+	}
+	CHECK(moved < 2 * count);
+	REQUIRE(records.size() == count);
+	CHECK(budget.GetConsumedWork(SearchWork::INSERT) == count);
+	CHECK(memo.GetLogicalGroupExpressions(target).size() == 2);
+	for (idx_t i = 0; i < count; i++) {
+		CHECK(records[i].rule == RuleId(i));
+		CHECK(records[i].insertion.expression == records.front().insertion.expression);
+		CHECK(records[i].output_mapping == vector<idx_t> {0});
+		CHECK(records[i].invalidates_all == (i == 0));
+	}
+}
+
 TEST_CASE("CBO candidate submission rolls back invalid output mappings", "[cbo][cbo_rules]") {
 	DuckDB db(nullptr);
 	Connection con(db);
