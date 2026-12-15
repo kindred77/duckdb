@@ -850,7 +850,8 @@ TEST_CASE("CBO budget boundaries preserve valid incumbents without masking infea
 	con.Rollback();
 }
 
-TEST_CASE("CBO context search normalizes aliased output slots before matching order", "[cbo][cbo_search_engine]") {
+TEST_CASE("CBO context search normalizes aliased output slots before matching order",
+          "[cbo][cbo_search_engine][cbo_request_slot_set]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
@@ -889,6 +890,26 @@ TEST_CASE("CBO context search normalizes aliased output slots before matching or
 	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
 	REQUIRE(result.best->implementation == ImplementationId(2));
 	REQUIRE(result.best->key.required.order.keys[0].slot == 1);
+	const auto contexts = engine.GetContextCount();
+	const auto enumerations = provider.enumerations;
+	request.order.keys[0].slot = 1;
+	auto canonical = engine.Optimize(root, request);
+	REQUIRE(canonical.outcome == SearchOutcome::COMPLETED);
+	CHECK(canonical.best == result.best);
+	CHECK(engine.GetContextCount() == contexts);
+	CHECK(provider.enumerations == enumerations);
+
+	std::swap(request.columns[0], request.columns[1]);
+	CHECK(engine.Optimize(root, request).best == result.best);
+	request.order.keys[0].slot = 0;
+	auto different = engine.Optimize(root, request);
+	REQUIRE(different.outcome == SearchOutcome::COMPLETED);
+	CHECK(different.best->implementation == ImplementationId(1));
+	CHECK_FALSE(different.best->context == result.best->context);
+	request.columns.pop_back();
+	auto subset = engine.Optimize(root, request);
+	REQUIRE(subset.outcome == SearchOutcome::COMPLETED);
+	CHECK_FALSE(subset.best->context == different.best->context);
 	con.Rollback();
 }
 

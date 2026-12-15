@@ -516,16 +516,16 @@ struct SearchEngine::State {
 		auto canonical = memo.ResolveGroup(snapshot->group);
 		const auto &bindings = memo.GetOriginalOutputBindings(snapshot->group);
 		const auto &types = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(canonical)).GetOperator().types;
-		auto mapping = memo.GetGroupSlotMapping(snapshot->group, canonical, [&]() { budget.RecordMandatoryWork(); });
+		auto mapping = memo.GetSlotMapping(snapshot->group, canonical, [&]() { budget.RecordMandatoryWork(); });
 		if (snapshot->bindings != bindings || snapshot->GetColumns().size() != bindings.size() ||
 		    !std::isfinite(snapshot->width_bytes) || snapshot->width_bytes < 0 ||
 		    (snapshot->rows.IsValid() && snapshot->rows.GetIndex() != snapshot->estimated_rows)) {
 			throw InvalidInputException("CBO statistics snapshot has an invalid output layout or estimate");
 		}
-		for (idx_t i = 0; i < mapping.size(); i++) {
+		for (idx_t i = 0; i < mapping.GetColumnCount(); i++) {
 			budget.RecordMandatoryWork();
 			auto &column = snapshot->GetColumns()[i];
-			if (!column.type.EqualsIncludingCollation(types[mapping[i]]) ||
+			if (!column.type.EqualsIncludingCollation(types[mapping.GetTarget(i)]) ||
 			    (column.statistics && !column.statistics->GetType().EqualsIncludingCollation(column.type))) {
 				throw InvalidInputException("CBO statistics snapshot changes its native column type");
 			}
@@ -658,15 +658,27 @@ struct SearchEngine::State {
 		}
 		required.Validate(environment.topology);
 		auto canonical = memo.ResolveGroup(group);
-		auto mapping = memo.GetGroupSlotMapping(group, canonical, [&]() { budget.RecordMandatoryWork(); });
+		auto mapping = memo.GetSlotMapping(group, canonical, [&]() { budget.RecordMandatoryWork(); });
 		auto remap = [&](idx_t slot) {
-			if (slot >= mapping.size()) {
+			if (slot >= mapping.GetColumnCount()) {
 				throw InvalidInputException("CBO request refers to an invalid output slot");
 			}
-			return mapping[slot];
+			return mapping.GetTarget(slot);
 		};
+		// Required columns form a set. Keep the order of sort, distribution and partition keys intact.
+		bool ordered = true;
+		idx_t previous = 0;
 		for (auto &column : required.columns) {
+			budget.RecordMandatoryWork();
 			column.slot = remap(column.slot);
+			ordered = ordered && previous <= column.slot;
+			previous = column.slot;
+		}
+		const auto by_slot = [](const PropertyColumn &left, const PropertyColumn &right) {
+			return left.slot < right.slot;
+		};
+		if (!ordered) {
+			std::sort(required.columns.begin(), required.columns.end(), by_slot);
 		}
 		for (auto &order : required.order.keys) {
 			order.slot = remap(order.slot);
@@ -686,8 +698,7 @@ struct SearchEngine::State {
 			}
 		}
 		auto &columns = inputs.relational.statistics_columns;
-		std::sort(columns.begin(), columns.end(),
-		          [](const PropertyColumn &left, const PropertyColumn &right) { return left.slot < right.slot; });
+		std::sort(columns.begin(), columns.end(), by_slot);
 		columns.erase(std::unique(columns.begin(), columns.end()), columns.end());
 		ValidateStatisticsInputs(canonical, required, inputs, stage);
 		return {canonical, std::move(required), *statistics_version, implementation_version, environment,
