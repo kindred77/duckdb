@@ -82,6 +82,7 @@ MakeNativeBuilderFixture(ClientContext &context, unique_ptr<LogicalOperator> log
                          NativePhysicalImplementation join = NativePhysicalImplementation::HASH_JOIN) {
 	auto selected = make_uniq<NativeSelectedPhysicalNode>();
 	selected->implementation = FixtureImplementation(*logical, join);
+	selected->physical_operator = EncodeNativePhysicalOperator(selected->implementation);
 	if (selected->implementation == NativePhysicalImplementation::MATERIALIZED_CTE) {
 		logical->ResolveOperatorTypes();
 		selected->program = NativeCTEParameters::Freeze(context, logical->children[0]->types,
@@ -755,6 +756,43 @@ TEST_CASE("CBO frozen CTE parameters reject missing or changed logical contracts
 		NativeFixtureCTEConsumer(*selection->children[1]).program = parameters;
 	}
 	CHECK_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection)), Catch::Contains("CTE"));
+	con.Rollback();
+}
+
+TEST_CASE("CBO native CTE preflight preserves the selected execution policy",
+          "[cbo][cbo_physical_builder][cbo_a54_cte_parameters][cbo_cte_fixed_policy]") {
+	const auto selected_policy = GENERATE(CTEExecutionPolicy::ADAPTIVE, CTEExecutionPolicy::MATERIALIZE);
+	const auto same_policy = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cb_cte_policy(k INTEGER)"));
+	con.BeginTransaction();
+	auto logical = BindPhysicalQuery(con, "WITH q AS MATERIALIZED (SELECT k FROM cb_cte_policy) SELECT k FROM q");
+	auto source = FindLogicalType(*logical, LogicalOperatorType::LOGICAL_GET);
+	REQUIRE(source);
+	if (!same_policy) {
+		source->Cast<LogicalGet>().function.dependency = [](LogicalDependencyList &, const FunctionData *) {
+			throw InternalException("CTE dependency ran before policy validation");
+		};
+	}
+	auto selection = MakeNativeBuilderFixture(*con.context, std::move(logical));
+	selection->physical_operator =
+	    EncodeNativePhysicalOperator(selection->implementation, selected_policy == CTEExecutionPolicy::MATERIALIZE);
+	const auto &parameters = *std::get<shared_ptr<const NativeCTEParameters>>(selection->program);
+	const auto program_policy = same_policy
+	                                ? selected_policy
+	                                : (selected_policy == CTEExecutionPolicy::ADAPTIVE ? CTEExecutionPolicy::MATERIALIZE
+	                                                                                   : CTEExecutionPolicy::ADAPTIVE);
+	selection->program = NativeCTEParameters::Freeze(*con.context, parameters.producer_types, parameters.materialize,
+	                                                 nullopt, nullopt, program_policy);
+	if (same_policy) {
+		auto result = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection));
+		REQUIRE(result->Root().type == PhysicalOperatorType::CTE);
+		CHECK(bool(result->Root().Cast<PhysicalCTE>().exchange) == (selected_policy == CTEExecutionPolicy::ADAPTIVE));
+	} else {
+		CHECK_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection)),
+		                  Catch::Contains("selected CTE execution policy"));
+	}
 	con.Rollback();
 }
 

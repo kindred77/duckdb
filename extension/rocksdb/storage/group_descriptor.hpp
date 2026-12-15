@@ -3,6 +3,7 @@
 #include "bitmap_codec.h"
 #include "duckdb/rocksdb/storage_domain.hpp"
 
+#include <algorithm>
 #include <limits>
 #include <vector>
 
@@ -88,6 +89,27 @@ inline const PageEntry* FindGroupPage(const GroupDescriptor& group,
     return page.column_id == column && page.page_ordinal == ordinal ? &page
                                                                     : nullptr;
 }
+
+inline optional_ptr<const PageEntry> FindGroupPrimaryPage(const GroupDescriptor &group, uint32_t row) {
+    if (row >= group.row_count || group.pages.empty()) {
+        return nullptr;
+    }
+    const auto &first = group.pages.front();
+    if (first.column_id == 0 && row >= first.first_row_ordinal && row - first.first_row_ordinal < first.row_count) {
+        return &first;
+    }
+    // The validated directory has aligned columns and contiguous primary pages.
+    const auto page =
+        std::lower_bound(group.pages.begin(), group.pages.end(), row, [](const PageEntry &entry, uint32_t ordinal) {
+            return uint64_t(entry.first_row_ordinal) + entry.row_count <= ordinal;
+        });
+    if (page == group.pages.end() || page->column_id != 0 || row < page->first_row_ordinal ||
+        row - page->first_row_ordinal >= page->row_count) {
+        return nullptr;
+    }
+    return &*page;
+}
+
 
 inline Result<void> ValidateGroup(std::size_t column_count, const GroupDescriptor& group) {
   if (!group.row_group_id ||

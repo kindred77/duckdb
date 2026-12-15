@@ -4,10 +4,284 @@
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
 #include "rocksdb/perf_context.h"
 #include "rocksdb/perf_level.h"
+#include "../../extension/rocksdb/storage/group_descriptor.hpp"
+
+#include <chrono>
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
+
+TEST_CASE("Read workspace follows original page boundaries and rejects truncated ordinals",
+          "[rocks_workspace_page_directory]") {
+	using domain_detail::ReadPageWorkspaceBound;
+	StorageTableInfo table;
+	table.definition.columns = {{11, LogicalType::BIGINT, false}, {22, LogicalType::VARCHAR, true}};
+	table.definition.primary_key_column = 11;
+	StorageRowGroupInfo group;
+	group.row_group_id = 1;
+	group.row_count = 5;
+	group.page_set_count = 2;
+	group.delta_rows_per_range = 4;
+	group.pages = {{0, 0, 0, 2, 80}, {1, 0, 0, 2, 88}, {0, 1, 2, 3, 88}, {1, 1, 2, 3, 100}};
+	group.bytes = 356;
+	REQUIRE(migration::codec::ValidateGroup(2, group).ok());
+	const vector<uint32_t> projected {22};
+	for (idx_t first : {idx_t(0), idx_t(1)}) {
+		REQUIRE(ReadPageWorkspaceBound(table, group, first, projected, false, 2, 3, 1 << 20) == 69536);
+	}
+	for (idx_t first : {idx_t(2), idx_t(3), idx_t(4)}) {
+		REQUIRE(ReadPageWorkspaceBound(table, group, first, projected, false, 2, 3, 70640) == 70640);
+		REQUIRE_THROWS_WITH(ReadPageWorkspaceBound(table, group, first, projected, false, 2, 3, 70639),
+		                    Catch::Contains("Read page exceeds workspace"));
+		REQUIRE(ReadPageWorkspaceBound(table, group, first, projected, true, 2, 3, 75408) == 75408);
+		REQUIRE(ReadPageWorkspaceBound(table, group, first, {}, true, 2, 3, 70304) == 70304);
+	}
+	for (const vector<uint32_t> projection : {vector<uint32_t> {11, 22}, {22, 11}}) {
+		REQUIRE(ReadPageWorkspaceBound(table, group, 2, projection, false, 2, 3, 75408) == 75408);
+		REQUIRE(ReadPageWorkspaceBound(table, group, 2, projection, true, 2, 3, 75408) == 75408);
+		REQUIRE_THROWS_WITH(ReadPageWorkspaceBound(table, group, 2, projection, false, 2, 3, 75407),
+		                    Catch::Contains("Read page exceeds workspace"));
+	}
+	REQUIRE(ReadPageWorkspaceBound(table, group, 2, vector<uint32_t> {22, 22}, false, 2, 3, 1 << 20) == 75744);
+	REQUIRE_THROWS_WITH(ReadPageWorkspaceBound(table, group, 2, vector<uint32_t> {22, 33}, false, 2, 3, 1 << 20),
+	                    Catch::Contains("Unknown page column"));
+	for (idx_t first : {idx_t(5), idx_t(UINT32_MAX) + 1, idx_t(UINT64_MAX)}) {
+		REQUIRE_THROWS_WITH(ReadPageWorkspaceBound(table, group, first, projected, false, 2, 3, 1 << 20),
+		                    Catch::Contains("Read has no original primary page"));
+	}
+}
+
+TEST_CASE("Read workspace page directory cost includes the original budget calculation",
+          "[.][rocks_workspace_page_cost]") {
+	using domain_detail::ReadPageWorkspaceBound;
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
+	REQUIRE_FALSE(path.empty());
+	auto file =
+	    fs.OpenFile(path + ".page_workspace.csv", FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	string text = "columns,pages,projection,path,sample,probes,duration_ns,checksum\n";
+	constexpr idx_t probes = 4096, limit = 1ULL << 30;
+	for (const auto dimensions : {std::pair<uint32_t, uint32_t> {2, 256}, {32, 256}, {128, 256}, {32, 2048}}) {
+		const auto columns = dimensions.first, pages = dimensions.second;
+		const uint32_t rows_per_page = 524288 / pages;
+		StorageTableInfo table;
+		table.definition.primary_key_column = 11;
+		vector<uint32_t> full_projection;
+		for (uint32_t column = 0; column < columns; ++column) {
+			const auto id = 11 + column * 7;
+			table.definition.columns.push_back({id, LogicalType::BIGINT, column != 0});
+			full_projection.push_back(id);
+		}
+		StorageRowGroupInfo group;
+		group.row_group_id = 1;
+		group.row_count = 524288;
+		group.page_set_count = pages;
+		group.delta_rows_per_range = 4096;
+		for (uint32_t page = 0; page < pages; ++page) {
+			for (uint32_t column = 0; column < columns; ++column) {
+				group.pages.push_back({column, page, page * rows_per_page, rows_per_page, 64 + rows_per_page * 8});
+				group.bytes += group.pages.back().page_bytes;
+			}
+		}
+		REQUIRE(migration::codec::ValidateGroup(columns, group).ok());
+		vector<uint32_t> rows;
+		uint64_t expected_page = 0;
+		for (idx_t i = 0; i < probes; ++i) {
+			rows.push_back((i * 104729) % group.row_count);
+			expected_page += rows.back() / rows_per_page + 1;
+		}
+		for (idx_t layout = 0; layout < 3; ++layout) {
+			const bool targets = layout == 1;
+			auto projection = targets ? vector<uint32_t> {18} : full_projection;
+			if (layout == 2) {
+				std::reverse(projection.begin(), projection.end());
+			}
+			const auto expected_work = ReadPageWorkspaceBound(table, group, 0, projection, targets, 17, 1, limit);
+			for (auto row : rows) {
+				REQUIRE(ReadPageWorkspaceBound(table, group, row, projection, targets, 17, 1, limit) == expected_work);
+			}
+			for (idx_t pass = 0; pass < 10; ++pass) {
+				for (idx_t offset = 0; offset < 2; ++offset) {
+					const bool control = (pass + offset) % 2;
+					uint64_t checksum = 0;
+					const auto begin = std::chrono::steady_clock::now();
+					for (auto row : rows) {
+						if (control) {
+							const auto page = migration::codec::FindGroupPrimaryPage(group, row);
+							checksum += page ? page->page_ordinal + 1 : 0;
+						} else {
+							checksum += ReadPageWorkspaceBound(table, group, row, projection, targets, 17, 1, limit);
+						}
+					}
+					const auto duration =
+					    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - begin)
+					        .count();
+					REQUIRE(checksum == (control ? expected_page : expected_work * probes));
+					if (pass >= 2) {
+						text += std::to_string(columns) + "," + std::to_string(pages) + "," +
+						        (targets       ? "targets"
+						         : layout == 2 ? "reverse"
+						                       : "all") +
+						        "," + (control ? "page_control" : "workspace") + "," + std::to_string(pass - 2) + "," +
+						        std::to_string(probes) + "," + std::to_string(duration) + "," +
+						        std::to_string(checksum) + "\n";
+					}
+				}
+			}
+		}
+	}
+	fs.Write(*file, text.data(), text.size(), 0);
+	file->Sync();
+}
+
+TEST_CASE("Original primary page lookup respects uneven page boundaries", "[rocks_lookup_page_directory]") {
+	for (uint32_t columns : {1, 2, 17}) {
+		StorageRowGroupInfo group;
+		group.row_group_id = 1;
+		for (uint32_t rows : {1, 7, 4, 9, 2, 5}) {
+			for (uint32_t column = 0; column < columns; ++column) {
+				group.pages.push_back({column, group.page_set_count, uint32_t(group.row_count), rows, 64 + rows * 8});
+				group.bytes += group.pages.back().page_bytes;
+			}
+			group.row_count += rows;
+			++group.page_set_count;
+		}
+		REQUIRE(migration::codec::ValidateGroup(columns, group).ok());
+		for (uint32_t row = 0; row < group.row_count; ++row) {
+			const auto page = migration::codec::FindGroupPrimaryPage(group, row);
+			REQUIRE(page);
+			REQUIRE(page->column_id == 0);
+			REQUIRE(row >= page->first_row_ordinal);
+			REQUIRE(row - page->first_row_ordinal < page->row_count);
+			REQUIRE(page.get() == migration::codec::FindGroupPage(group, 0, page->page_ordinal));
+		}
+		REQUIRE_FALSE(migration::codec::FindGroupPrimaryPage(group, group.row_count));
+		REQUIRE_FALSE(migration::codec::FindGroupPrimaryPage(group, UINT32_MAX));
+	}
+	REQUIRE_FALSE(migration::codec::FindGroupPrimaryPage(StorageRowGroupInfo {}, 0));
+}
+
+TEST_CASE("Original primary page directory lookup cost is isolated from data IO", "[.][rocks_lookup_page_cost]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
+	REQUIRE_FALSE(path.empty());
+	auto file =
+	    fs.OpenFile(path + ".lookup_page.csv", FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	string text = "columns,pages,pattern,path,sample,probes,duration_ns,checksum\n";
+	constexpr idx_t probes = 4096;
+	for (const auto dimensions : {std::pair<uint32_t, uint32_t> {2, 256}, {32, 256}, {128, 256}, {32, 2048}}) {
+		const auto columns = dimensions.first, pages = dimensions.second;
+		const uint32_t rows_per_page = 524288 / pages;
+		StorageRowGroupInfo group;
+		group.row_group_id = 1;
+		group.row_count = 524288;
+		group.page_set_count = pages;
+		for (uint32_t page = 0; page < pages; ++page) {
+			for (uint32_t column = 0; column < columns; ++column) {
+				group.pages.push_back({column, page, page * rows_per_page, rows_per_page, 64 + rows_per_page * 8});
+				group.bytes += group.pages.back().page_bytes;
+			}
+		}
+		REQUIRE(migration::codec::ValidateGroup(columns, group).ok());
+		for (bool first_page : {false, true}) {
+			vector<uint32_t> rows;
+			uint64_t expected = 0;
+			for (idx_t i = 0; i < probes; ++i) {
+				const uint32_t row = first_page ? i % rows_per_page : (i * 104729) % group.row_count;
+				rows.push_back(row);
+				expected += row / rows_per_page + 1;
+				const auto page = migration::codec::FindGroupPrimaryPage(group, row);
+				REQUIRE(page);
+				REQUIRE(page->page_ordinal == row / rows_per_page);
+			}
+			for (idx_t pass = 0; pass < 10; ++pass) {
+				for (idx_t offset = 0; offset < 2; ++offset) {
+					const bool direct = (pass + offset) % 2;
+					uint64_t checksum = 0;
+					const auto begin = std::chrono::steady_clock::now();
+					for (auto row : rows) {
+						const auto page = direct ? migration::codec::FindGroupPage(group, 0, row / rows_per_page)
+						                         : migration::codec::FindGroupPrimaryPage(group, row).get();
+						checksum += page ? page->page_ordinal + 1 : 0;
+					}
+					const auto duration =
+					    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - begin)
+					        .count();
+					REQUIRE(checksum == expected);
+					if (pass >= 2) {
+						text += std::to_string(columns) + "," + std::to_string(pages) + "," +
+						        (first_page ? "first" : "spread") + "," + (direct ? "direct" : "row") + "," +
+						        std::to_string(pass - 2) + "," + std::to_string(probes) + "," +
+						        std::to_string(duration) + "," + std::to_string(checksum) + "\n";
+					}
+				}
+			}
+		}
+	}
+	fs.Write(*file, text.data(), text.size(), 0);
+	file->Sync();
+}
+
+TEST_CASE("Column lookup gathers original page boundaries before and after Base landing",
+          "[rocks_lookup_page_directory][rocks_lookup_columns]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("lookup-page-boundaries"), 1);
+	const auto table = Seed(domain);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	for (idx_t batch = 0; batch < 16; ++batch) {
+		DataChunk input;
+		input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT}, 17);
+		{
+			auto keys = FlatVector::Writer<int64_t>(input.data[0], 17);
+			auto values = FlatVector::Writer<int64_t>(input.data[1], 17);
+			for (idx_t row = 0; row < 17; ++row) {
+				const auto key = int64_t(batch * 17 + row + 1);
+				keys.WriteValue(key);
+				if (key % 7) {
+					values.WriteValue(key * 10);
+				} else {
+					values.WriteNull();
+				}
+			}
+		}
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+	}
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	insert.reset();
+	const vector<int64_t> ids {272, 1, 18, 17, 137, 272, -1, 999, 7};
+	Vector keys(LogicalType::BIGINT, ids.size());
+	{
+		auto writer = FlatVector::Writer<int64_t>(keys, ids.size());
+		for (auto id : ids) {
+			writer.WriteValue(id);
+		}
+	}
+	for (bool landed : {false, true}) {
+		if (landed) {
+			FlushBase(domain, table);
+		}
+		auto view = domain.CaptureSnapshot();
+		REQUIRE(view->RowGroups(table, 1).size() == 1);
+		REQUIRE(view->RowGroup(table, 1).page_set_count == 16);
+		const auto result = view->LookupColumns(table, 1, keys, VALUE_ONLY);
+		REQUIRE(result.positions == vector<idx_t>({0, 1, 2, 3, 4, 5, 8}));
+		for (idx_t row = 0; row < result.positions.size(); ++row) {
+			const auto id = ids[result.positions[row]];
+			REQUIRE(result.batch.GetValue(0, row).GetValue<int64_t>() == id);
+			const auto value = result.batch.GetValue(1, row);
+			REQUIRE(value.IsNull() == (id % 7 == 0));
+			if (id % 7) {
+				REQUIRE(value.GetValue<int64_t>() == id * 10);
+			}
+		}
+	}
+}
 
 TEST_CASE("Original column lookup preserves probe positions duplicates and snapshot values", "[rocks_lookup_columns]") {
 	DuckDB db(nullptr);
@@ -86,7 +360,11 @@ TEST_CASE("Selected Base reads decode each physical page once for duplicate prob
 	const std::array<uint32_t, 4> probes {16, 7, 16, 10};
 	auto check = [&]<class READER>(READER &source) {
 		DataChunk result;
-		source.ReadSelected(probes, result);
+		ScanReadMetrics metrics;
+		source.ReadSelected(probes, result, &metrics);
+		REQUIRE(metrics.base_io_grant_ns == 0);
+		REQUIRE(metrics.base_payload_file_read_ns > 0);
+		REQUIRE(metrics.base_payload_file_read_ns <= metrics.base_payload_read_ns);
 		REQUIRE(result.size() == 4);
 		REQUIRE(result.GetValue(0, 0).GetValue<int64_t>() == 160);
 		REQUIRE(result.GetValue(0, 1).GetValue<int64_t>() == 70);

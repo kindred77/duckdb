@@ -8034,7 +8034,7 @@ TEST_CASE("CBO filter rewrite comparison borrows unchanged scalar bindings", "[c
 	NativeRuleSearch rules(optimizer, memo, budget, registry);
 	copies = 0;
 	REQUIRE(rules.ApplyRule(head, RuleId(0)) == NativeRuleResult::COMPLETED);
-	CHECK(copies == (rewrite ? 5 : 0));
+	CHECK(copies == (rewrite ? 3 : 0));
 	REQUIRE(rules.GetCandidateRecords().size() == idx_t(rewrite));
 	if (rewrite) {
 		auto candidate = rules.GetCandidateRecords()[0].insertion.expression;

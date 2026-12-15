@@ -76,3 +76,39 @@ SELECT substring(a, 1, 3)=substring(a, 1, 3) AS b FROM test2 GROUP BY b ORDER BY
 NULL
 1
 
+
+# CASE evaluates predicates by selecting rows. A shared value projection must
+# not evaluate a guarded cast on rows that the conjunction would discard.
+statement ok
+CREATE TABLE guarded_cse(k BOOLEAN, s VARCHAR);
+
+statement ok
+INSERT INTO guarded_cse VALUES (false, 'bad'), (true, '4'), (NULL, 'unread');
+
+query II
+SELECT CASE WHEN k AND s::INTEGER > 0 THEN 1 ELSE 2 END,
+       CASE WHEN k AND s::INTEGER > 0 THEN 3 ELSE 4 END
+FROM guarded_cse ORDER BY 1, 2;
+----
+1	3
+2	4
+2	4
+
+query II
+SELECT CASE WHEN k IS NOT TRUE OR s::INTEGER > 10 THEN 1 ELSE 2 END,
+       CASE WHEN k IS NOT TRUE OR s::INTEGER > 10 THEN 3 ELSE 4 END
+FROM guarded_cse ORDER BY 1, 2;
+----
+1	3
+1	3
+2	4
+
+statement ok
+INSERT INTO guarded_cse VALUES (true, 'expected error');
+
+statement error
+SELECT CASE WHEN k AND s::INTEGER > 0 THEN 1 ELSE 2 END,
+       CASE WHEN k AND s::INTEGER > 0 THEN 3 ELSE 4 END
+FROM guarded_cse;
+----
+Conversion Error

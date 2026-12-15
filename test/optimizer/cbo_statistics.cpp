@@ -1041,11 +1041,13 @@ TEST_CASE("CBO statistics remapping preserves same-slot storage and permutes key
 	view.relation.max_cardinality = 40;
 	view.relation.unique_keys = {{0}, {0, 1}};
 	const auto nocase = LogicalType::VARCHAR_COLLATION("nocase");
+	auto metadata = make_shared_ptr<BaseStatistics>(BaseStatistics::FromConstant(Value::INTEGER(42)));
 	view.columns = {{LogicalType::INTEGER, optional_idx(7), nullptr}, {nocase, optional_idx(11), nullptr}};
 	view.relation.columns.emplace_back(ColumnBinding(TableIndex(1), ProjectionIndex(0)),
 	                                   DistinctCount(7, DistinctCountSource::EXACT), "k");
 	view.relation.columns.emplace_back(ColumnBinding(TableIndex(1), ProjectionIndex(1)),
 	                                   DistinctCount(11, DistinctCountSource::EXACT), "v");
+	view.relation.columns[0].base_stats = metadata;
 	const vector<ColumnBinding> aliases {ColumnBinding(TableIndex(2), ProjectionIndex(0)),
 	                                     ColumnBinding(TableIndex(2), ProjectionIndex(1))};
 	const vector<idx_t> mapping = swapped ? vector<idx_t> {1, 0} : vector<idx_t> {0, 1};
@@ -1063,7 +1065,19 @@ TEST_CASE("CBO statistics remapping preserves same-slot storage and permutes key
 		memo.MergeGroups(input, output, mapping);
 		auto slots = memo.GetSlotMapping(output, input);
 		CHECK(slots.IsIdentity() == !swapped);
-		return NativeStatisticsView::Remap(std::move(source), slots, aliases, budget);
+		NativeStatisticsSnapshot frozen({1, 2, 3, 4, 5}, input, source, budget, GroupPropertyVersion {1, 1}, {});
+		auto full = NativeStatisticsView::Remap(std::move(source), slots, aliases, budget);
+		auto relation = frozen.CopyRelationStatistics(slots, aliases, budget);
+		CHECK(relation.MatchesBindings(aliases));
+		CHECK(relation.cardinality.HasSameRepresentation(full.relation.cardinality));
+		CHECK(relation.unique_keys == full.relation.unique_keys);
+		CHECK(relation.columns[mapping[1]].name == Identifier("v"));
+		REQUIRE(relation.columns[mapping[0]].base_stats);
+		CHECK(NumericStats::Min(*relation.columns[mapping[0]].base_stats) == Value::INTEGER(42));
+		NumericStats::SetMin(*relation.columns[mapping[0]].base_stats, Value::INTEGER(7));
+		auto copy = frozen.CopyRelationStatistics(slots, aliases, budget);
+		CHECK(NumericStats::Min(*copy.columns[mapping[0]].base_stats) == Value::INTEGER(42));
+		return full;
 	};
 	const auto before_columns = reinterpret_cast<uintptr_t>(view.columns.data());
 	const auto before_relation_columns = reinterpret_cast<uintptr_t>(view.relation.columns.data());
@@ -1339,9 +1353,17 @@ TEST_CASE("CBO selected statistics follow merged child slot permutations", "[cbo
 	SearchBudget budget(*con.context, 10000);
 	NativeStatisticsProvider provider(*con.context, memo, budget);
 	auto view = provider.GetGroupStatistics(swapped);
+	view.relation.columns[1].base_stats =
+	    make_shared_ptr<BaseStatistics>(BaseStatistics::FromConstant(Value::INTEGER(7)));
 	auto child = provider.CreateSnapshot(swapped, view, budget);
 	auto result = provider.GetPlanStatistics(expression, {child});
 	REQUIRE(result.columns[0].statistics);
+	CHECK(result.columns[0].statistics == child->GetColumns()[1].statistics);
+	REQUIRE(result.relation.columns[0].base_stats);
+	NumericStats::SetMin(*result.relation.columns[0].base_stats, Value::INTEGER(0));
+	auto fresh = provider.GetPlanStatistics(expression, {child});
+	REQUIRE(fresh.relation.columns[0].base_stats);
+	CHECK(NumericStats::Min(*fresh.relation.columns[0].base_stats) == Value::INTEGER(7));
 	REQUIRE(NumericStats::Min(*result.columns[0].statistics) == Value::INTEGER(7));
 	REQUIRE(result.relation.columns[0].binding == memo.GetOperatorSnapshot(expression).GetOutputBindings()[0]);
 	REQUIRE(child->bindings == memo.GetOriginalOutputBindings(swapped));

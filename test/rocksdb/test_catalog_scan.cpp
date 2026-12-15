@@ -1,3 +1,4 @@
+#include "duckdb/common/enum_util.hpp"
 #include "rocksdb/rate_limiter.h"
 #include "rocksdb/perf_context.h"
 #include "rocksdb/perf_level.h"
@@ -4804,8 +4805,9 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	const auto gc_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_GC");
 	const auto stability_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_STABILITY");
 	const auto reclaim_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_NATIVE_RECLAIM");
-	REQUIRE((reclaim_mode.empty() || reclaim_mode == "1"));
+	REQUIRE((reclaim_mode.empty() || reclaim_mode == "1" || reclaim_mode == "continuous"));
 	const bool native_reclaim = !reclaim_mode.empty();
+	const bool continuous_reclaim = reclaim_mode == "continuous";
 	REQUIRE((tablet_mode.empty() || tablet_mode == "2"));
 	REQUIRE((gc_mode.empty() || gc_mode == "1"));
 	REQUIRE((stability_mode.empty() || stability_mode == "1"));
@@ -4815,7 +4817,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	REQUIRE((!stability || (mutations && multiple_tablets && check_gc && !smoke && !profile)));
 	const idx_t request_stride = mutations && smoke ? 256 : max_requests;
 	const idx_t seed_rows = smoke ? (mutations ? 32768 : 8192) : 524288 + 8192;
-	const auto seconds = smoke ? 2 : stability ? 180 : 60;
+	const auto seconds = smoke ? (continuous_reclaim ? 12 : 2) : stability ? 180 : 60;
 	const auto selected_case = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_CASE");
 	REQUIRE((selected_case.empty() || selected_case == "rocks_1" || selected_case == "rocks_2" ||
 	         selected_case == "native_1" || selected_case == "native_2"));
@@ -4854,7 +4856,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	auto plans = open(".multiwriter.plans.txt", "");
 	auto native_file = native_reclaim ? open(".multiwriter.native_reclaim.csv",
 	                                         "case,phase,pass,begin_us,end_us,status,input_bytes,closures,has_more,"
-	                                         "clean_skipped,sequence_before,sequence_after\n")
+	                                         "clean_skipped,sequence_before,sequence_after,horizon\n")
 	                                  : nullptr;
 	auto append = [&](FileHandle &file, string text) {
 		fs.Write(file, text.data(), text.size(), idx_t(file.GetFileSize()));
@@ -5201,10 +5203,11 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 				vector<NativeSample> native_samples;
 				native_samples.reserve(native_reclaim ? 128 : 0);
 				uint32_t running_pass = 0;
-				bool running_finished = false;
+				idx_t running_horizon = 0;
+				const idx_t horizon_count = continuous_reclaim ? 3 : 1;
 				NativeReclaimOptions running_options;
 				running_options.max_closures = 1;
-				auto reclaim_step = [&](const string &phase, idx_t pass, NativeReclaimOptions &options) {
+				auto reclaim_step = [&](const string &phase, idx_t pass, NativeReclaimOptions &options, idx_t horizon) {
 					REQUIRE(pass < 64);
 					const auto before = domain->Metrics().native_sequence;
 					const auto begin = elapsed();
@@ -5231,7 +5234,8 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 					           std::to_string(result.input_bytes) + "," + std::to_string(result.closures_compacted) +
 					           "," + (denied ? "" : std::to_string(result.has_more)) + "," +
 					           (denied ? "" : std::to_string(result.clean_seed_candidates_skipped)) + "," +
-					           std::to_string(before) + "," + std::to_string(domain->Metrics().native_sequence) + "\n");
+					           std::to_string(before) + "," + std::to_string(domain->Metrics().native_sequence) + "," +
+					           std::to_string(horizon) + "\n");
 					native_file->Sync();
 					if (denied || !result.has_more) {
 						return true;
@@ -5535,8 +5539,29 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 				go.store(true);
 				while (!fatal.load() && elapsed() < int64_t(seconds) * 1000000) {
 					state("running");
-					if (native_reclaim && !running_finished && elapsed() >= 1000000) {
-						running_finished = reclaim_step("running", running_pass++, running_options);
+					if (native_reclaim && running_horizon < horizon_count &&
+					    elapsed() >= (smoke && continuous_reclaim ? 100000 : 1000000) +
+					                     int64_t(running_horizon) * (smoke ? 500000 : 20000000)) {
+						if (!running_pass && continuous_reclaim) {
+							const auto begin = elapsed();
+							domain->Flush();
+							append(*config_file, label + ",native_horizon_" + std::to_string(running_horizon) +
+							                         "_flush_begin_us," + std::to_string(begin) + "\n" + label +
+							                         ",native_horizon_" + std::to_string(running_horizon) +
+							                         "_flush_end_us," + std::to_string(elapsed()) + "\n");
+							config_file->Sync();
+						}
+						const auto running_finished =
+						    reclaim_step("running", running_pass++, running_options, running_horizon);
+						if (running_finished && (!continuous_reclaim || !native_samples.back().denied)) {
+							if (continuous_reclaim) {
+								REQUIRE_FALSE(native_samples.back().has_more);
+							}
+							++running_horizon;
+							running_pass = 0;
+							running_options = NativeReclaimOptions {};
+							running_options.max_closures = 1;
+						}
 					}
 					std::this_thread::sleep_for(std::chrono::seconds(1));
 				}
@@ -5706,7 +5731,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 					limits.max_closures = 1;
 					bool complete = false;
 					for (idx_t pass = 0; pass < 64; ++pass) {
-						if (reclaim_step("released", pass, limits)) {
+						if (reclaim_step("released", pass, limits, running_horizon)) {
 							complete = !native_samples.back().denied && !native_samples.back().has_more;
 							break;
 						}
@@ -5714,6 +5739,9 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 					verify(coordinator);
 					REQUIRE(complete);
 					REQUIRE(running_count > 0);
+					if (continuous_reclaim) {
+						REQUIRE(running_horizon == horizon_count);
+					}
 					REQUIRE(std::any_of(native_samples.begin(), native_samples.begin() + running_count,
 					                    [](const NativeSample &sample) { return sample.closures > 0; }));
 				}
@@ -6979,6 +7007,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	const bool tuning = !tuning_mode.empty();
 	const bool operations_only = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_OPERATIONS_ONLY").empty();
 	REQUIRE((!operations_only || tuning));
+	const auto operator_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_OPERATOR_PROFILE");
+	REQUIRE((operator_mode.empty() || operator_mode == "1" || operator_mode == "context"));
+	const bool operator_profile = !operator_mode.empty();
 	const bool io_diagnostic = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_IO_DIAGNOSTIC").empty();
 	REQUIRE((!io_diagnostic || tuning));
 	const bool narrow_projection = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_NARROW_PROJECTION").empty();
@@ -6998,6 +7029,8 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	const bool maintenance_profile = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_MAINTENANCE_PROFILE").empty();
 	REQUIRE((!maintenance_profile || (tuning && !operations_only && !io_diagnostic && !narrow_projection &&
 	                                  !capacity_step && !target_projection)));
+	REQUIRE((!operator_profile || (tuning && !operations_only && !io_diagnostic && !narrow_projection &&
+	                               !capacity_step && !maintenance_profile)));
 	const bool predicate_validation = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_PREDICATE_VALIDATION").empty();
 	REQUIRE((!predicate_validation || (narrow_projection && !default_threads && !target_projection)));
 	const bool analyzed_columns = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_ANALYZED_COLUMNS").empty();
@@ -7321,6 +7354,14 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		fs.Write(*output, text.data(), text.size(), 0);
 	}
 	unique_ptr<FileHandle> proof, plans, source_threads, cpu_proof, concurrent_proof, request_proof, io_proof, io_state;
+	unique_ptr<FileHandle> operators;
+	if (operator_profile) {
+		REQUIRE_FALSE(proof_path.empty());
+		operators = fs.OpenFile(proof_path + ".operators.csv",
+		                        FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		string header = "phase,path,query,node,operator_type,operator_ns,rows,query_us\n";
+		fs.Write(*operators, header.data(), header.size(), 0);
+	}
 	if (!proof_path.empty()) {
 		proof = fs.OpenFile(proof_path + ".pipeline.csv",
 		                    FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
@@ -7339,7 +7380,7 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		    "cells_reused,base_page_cells_decoded_direct,delta_get_ns,delta_record_decode_ns,delta_index_build_ns,"
 		    "delta_positions_ns,delta_value_decode_ns,delta_scatter_ns,delta_position_ordinals_examined,delta_position_"
 		    "selects,delta_selection_comparisons,read_manifest_fetch_ns,read_coverage_ns,base_manifest_entries_copied,"
-		    "base_coverage_pages_examined,base_coverage_entries_examined\n";
+		    "base_coverage_pages_examined,base_coverage_entries_examined,base_io_grant_ns,base_payload_file_read_ns\n";
 		fs.Write(*proof, header.data(), header.size(), 0);
 		if (tuning) {
 			plans = fs.OpenFile(proof_path + ".pipeline.plans.txt",
@@ -7476,7 +7517,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			                   metrics.read_coverage_ns,
 			                   metrics.base_manifest_entries_copied,
 			                   metrics.base_coverage_pages_examined,
-			                   metrics.base_coverage_entries_examined}) {
+			                   metrics.base_coverage_entries_examined,
+			                   metrics.base_io_grant_ns,
+			                   metrics.base_payload_file_read_ns}) {
 				line += "," + std::to_string(value);
 			}
 			line += "\n";
@@ -7814,6 +7857,18 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		validate_equal(RunQuery(old_reader, "SELECT id,value FROM pipeline.main.t ORDER BY id")->Collection(),
 		               original->Collection());
 	}
+	const auto capture_operators = [&](const string &phase, const string &path, idx_t query, int64_t query_us) {
+		string text;
+		idx_t node_id = 0;
+		for (const auto &node : QueryProfiler::Get(*writer.context).GetTreeMap()) {
+			const auto &op = node.second.get().GetOperatorMetrics();
+			text += phase + "," + path + "," + std::to_string(query) + "," + std::to_string(node_id++) + "," +
+			        EnumUtil::ToString(op.operator_type) + "," + std::to_string(uint64_t(op.time * 1000000000)) + "," +
+			        std::to_string(op.elements_returned) + "," + std::to_string(query_us) + "\n";
+		}
+		fs.Write(*operators, text.data(), text.size(), fs.GetFileSize(*operators));
+		operators->Sync();
+	};
 	const auto measure = [&](const string &phase) {
 		CAPTURE(phase);
 		if (maintenance_profile) {
@@ -7901,6 +7956,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			}
 		}
 		for (idx_t query = 0; query < queries.size(); ++query) {
+			if (operator_profile && operator_mode != "context" && query != 6) {
+				continue;
+			}
 			CAPTURE(query);
 			int64_t ignored;
 			auto expected = run(1, query, preloaded->Collection(), ignored);
@@ -7952,6 +8010,8 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 				metrics.base_selection_page_probes = RocksCounter(info, "rocks_scan.total.base_selection_page_probes");
 				metrics.base_selection_plan_ns = RocksCounter(info, "rocks_scan.total.base_selection_plan_ns");
 				metrics.base_payload_read_ns = RocksCounter(info, "rocks_scan.total.base_payload_read_ns");
+				metrics.base_io_grant_ns = RocksCounter(info, "rocks_scan.total.base_io_grant_ns");
+				metrics.base_payload_file_read_ns = RocksCounter(info, "rocks_scan.total.base_payload_file_read_ns");
 				metrics.base_payload_auth_ns = RocksCounter(info, "rocks_scan.total.base_payload_auth_ns");
 				metrics.base_decode_ns = RocksCounter(info, "rocks_scan.total.base_decode_ns");
 				metrics.base_copy_ns = RocksCounter(info, "rocks_scan.total.base_copy_ns");
@@ -7985,6 +8045,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 				validate_equal(result->Collection(), expected->Collection());
 				report(phase, "rocks_work", query, 0, 0, result->RowCount(), metrics);
 				report_source(phase, "rocks_sql", query, RocksCounter(info, "rocks_scan.native.output_rows"), info);
+				if (operator_profile && query == 6) {
+					capture_operators(phase, "rocks_sql", query, ignored);
+				}
 				Execute(writer, "PRAGMA disable_profiling");
 				if (narrow_projection) {
 					Execute(writer, "SET enable_profiling='no_output'");
@@ -8047,6 +8110,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 					metrics.base_directory_proof_ns = RocksCounter(info, "rocks_scan.total.base_directory_proof_ns");
 					metrics.read_data_ns = RocksCounter(info, "rocks_scan.total.read_data_ns");
 					metrics.base_payload_read_ns = RocksCounter(info, "rocks_scan.total.base_payload_read_ns");
+					metrics.base_io_grant_ns = RocksCounter(info, "rocks_scan.total.base_io_grant_ns");
+					metrics.base_payload_file_read_ns =
+					    RocksCounter(info, "rocks_scan.total.base_payload_file_read_ns");
 					metrics.base_payload_auth_ns = RocksCounter(info, "rocks_scan.total.base_payload_auth_ns");
 					metrics.base_decode_ns = RocksCounter(info, "rocks_scan.total.base_decode_ns");
 					metrics.base_copy_ns = RocksCounter(info, "rocks_scan.total.base_copy_ns");
@@ -8133,6 +8199,15 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 				}
 			}
 			measure_concurrent(phase, query, preloaded->Collection(), expected->Collection());
+			if (operator_profile && query == 6) {
+				for (idx_t path : {1, 2}) {
+					Execute(writer, "SET enable_profiling='no_output'");
+					auto profiled = run(path, query, preloaded->Collection(), ignored);
+					validate_equal(profiled->Collection(), expected->Collection());
+					capture_operators(phase, path == 1 ? "native_sql" : "preloaded_compute", query, ignored);
+				}
+				Execute(writer, "PRAGMA disable_profiling");
+			}
 		}
 		if (target_projection) {
 			auto expected = RunQuery(writer, "SELECT value FROM oracle WHERE id=17");
@@ -8321,6 +8396,15 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		Execute(writer, "UPDATE " + target + " SET value='sparse' WHERE id%4096=0");
 	}
 	measure("sparse");
+	if (operator_profile) {
+		validate_equal(RunQuery(old_reader, "SELECT id,value FROM pipeline.main.t ORDER BY id")->Collection(),
+		               original->Collection());
+		old_reader.Commit();
+		REQUIRE(native->stats().active_iterators == 0);
+		REQUIRE(native->stats().active_merges == 0);
+		REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+		return;
+	}
 	for (idx_t first = 0; first < rows; first += batch_rows) {
 		for (auto target : {string("pipeline.main.t"), string("oracle")}) {
 			Execute(writer, "UPDATE " + target + " SET value='dense' WHERE id%2=0 AND id>=" + std::to_string(first) +

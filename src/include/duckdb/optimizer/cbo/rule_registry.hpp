@@ -146,20 +146,41 @@ private:
 	friend class MemoSearch;
 	friend struct NativeRuleContext;
 	NativeStatisticsProvider &GetStatistics();
+	struct GroupDependency {
+		GroupPropertyVersion version;
+		idx_t owner_identity;
+		idx_t id;
+	};
+	struct GroupDependencyProgress {
+		GroupDependency dependency;
+		vector<idx_t> signature;
+		vector<idx_t> slots;
+		optional<vector<GroupExpressionId>> members;
+		idx_t next_slot = 0;
+		idx_t next_member = 0;
+	};
+	struct ApplicationKeyProgress {
+		enum class Phase : uint8_t { GROUPS, PROPERTIES, STATISTICS };
+		Phase phase = Phase::GROUPS;
+		idx_t epoch = DConstants::INVALID_INDEX;
+		idx_t next_input = 0;
+		vector<idx_t> key;
+		optional<GroupDependencyProgress> group;
+	};
 	struct ApplicationCheckpoint {
 		map<idx_t, bool> groups;
 		set<idx_t> properties;
 		map<idx_t, shared_ptr<const NativeStatisticsDependencies>> statistics;
 		vector<idx_t> key;
+		unique_ptr<ApplicationKeyProgress> review;
 		optional<GroupPropertyVersion> checked_properties;
 		idx_t checked_version = DConstants::INVALID_INDEX;
 		idx_t source_identity = DConstants::INVALID_INDEX;
 		bool complete = false;
 	};
-	struct GroupDependency {
-		GroupPropertyVersion version;
-		idx_t owner_identity;
-		idx_t id;
+	struct ExplorationDependencyProgress {
+		optional_idx next_input;
+		optional_idx next_auxiliary;
 	};
 	//! An incomplete application checked before dispatch.
 	struct ApplicationCheck {
@@ -182,10 +203,36 @@ private:
 	struct BindingHistoryHash {
 		idx_t operator()(const BindingHistory &history) const;
 	};
+	using BindingHistories = unordered_set<BindingHistory, BindingHistoryHash>;
+	struct BindingNormalization {
+		BindingNormalization(idx_t version, idx_t revision, BindingHistories::const_iterator next)
+		    : version(version), revision(revision), next(next) {
+		}
+		idx_t version;
+		idx_t revision;
+		BindingHistories normalized;
+		BindingHistories::const_iterator next;
+		optional<BindingHistory> history;
+		idx_t offset = 1;
+		idx_t pending_nodes = 1;
+		idx_t next_statistics = 0;
+	};
+	struct BindingKeyProgress {
+		optional<BindingHistory> history;
+		//! Entries borrow from the application's pending binding.
+		vector<reference<const MemoBinding>> pending;
+		vector<GroupId> inputs;
+		vector<GroupId> additional_filter_inputs;
+		idx_t next_input = 0;
+		bool filter_inputs_read = false;
+
+		void Reset();
+	};
 	//! One in-flight application, owned by the job responsible for completing it.
 	struct ApplicationProgress {
 		unique_ptr<NativeBindingCursor> cursor;
 		optional<MemoBinding> binding;
+		BindingKeyProgress binding_key;
 		vector<NativeCandidateEmitter::Candidate> staged;
 		vector<BindingHistory> completed_bindings;
 		RuleId rule;
@@ -198,19 +245,21 @@ private:
 	};
 	bool AppendBindingNode(GroupId group, GroupExpressionId expression, idx_t arity, vector<idx_t> &key);
 	bool NormalizeGeneratedBindings();
-	bool BuildBindingKey(const MemoBinding &binding, NativeRuleDependency dependency, vector<idx_t> &key,
-	                     vector<GroupId> &inputs);
-	bool ReadStatisticsDependencies(const vector<GroupId> &inputs, BindingHistory &history,
+	optional<bool> NormalizeBindingHistory(const BindingHistory &entry, BindingNormalization &progress);
+	bool BuildBindingKey(NativeRuleDependency dependency, BindingKeyProgress &progress);
+	bool ReadStatisticsDependencies(BindingKeyProgress &progress,
 	                                optional_ptr<ApplicationCheckpoint> checkpoint = nullptr);
 	bool BuildFilterPropertiesKey(const MemoBinding &binding, const NativeRuleDefinition &rule,
-	                              const vector<GroupId> &opaque_inputs, vector<idx_t> &key,
+	                              BindingKeyProgress &progress,
 	                              optional_ptr<ApplicationCheckpoint> checkpoint = nullptr);
-	bool BuildApplicationKey(const ApplicationCheckpoint &checkpoint, vector<idx_t> &key);
+	bool AppendApplicationGroup(idx_t input, bool members, ApplicationKeyProgress &progress);
+	bool BuildApplicationKey(const ApplicationCheckpoint &checkpoint, ApplicationKeyProgress &progress);
 	bool HasGlobalExplorationDependency(RuleId rule) const;
 	bool HasStatisticsExplorationDependency(RuleId rule) const;
 	void ValidateExplorationScope();
 	optional<bool> AppendExplorationDependencies(GroupExpressionId expression, RuleId rule,
-	                                             map<idx_t, GroupPropertyVersion> &dependencies);
+	                                             map<idx_t, GroupPropertyVersion> &dependencies,
+	                                             ExplorationDependencyProgress &progress);
 	optional<bool> CanSkipApplication(GroupExpressionId expression, RuleId rule,
 	                                  optional_ptr<optional<ApplicationCheck>> checked = nullptr);
 	optional<bool> CheckApplicationComplete(GroupExpressionId expression, RuleId rule);
@@ -239,7 +288,8 @@ private:
 	unique_ptr<NativeStatisticsProvider> owned_statistics;
 	optional_ptr<NativeStatisticsProvider> statistics_provider;
 	vector<NativeRuleTrigger> triggers;
-	unordered_set<BindingHistory, BindingHistoryHash> generated_bindings;
+	BindingHistories generated_bindings;
+	optional<BindingNormalization> binding_normalization;
 	idx_t normalized_history_version = DConstants::INVALID_INDEX;
 	unordered_map<idx_t, unordered_map<idx_t, ApplicationCheckpoint>> completed_applications;
 	idx_t application_revision = 0;

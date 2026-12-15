@@ -53,6 +53,11 @@ struct NativeStatisticsDependency {
 
 struct NativeStatisticsSnapshot {
 private:
+	friend class NativeStatisticsProvider;
+
+	//! Keep frozen native column metadata and detach the mutable relational roles.
+	NativeStatisticsView CopyDerivationInput(SearchBudget &budget) const;
+
 	const NativeStatisticsView statistics;
 	const vector<string> relation_metadata;
 
@@ -77,6 +82,8 @@ public:
 	hash_t HashValue() const;
 	bool HasCurrentGroup(const Memo &memo, SearchBudget &budget) const;
 	NativeStatisticsView CopyStatistics(SearchBudget &budget) const;
+	RelationStats CopyRelationStatistics(const MemoSlotMapping &mapping, const vector<ColumnBinding> &output_bindings,
+	                                     SearchBudget &budget) const;
 	const vector<NativeColumnStatistics> &GetColumns() const {
 		return statistics.columns;
 	}
@@ -105,6 +112,10 @@ public:
 
 private:
 	friend class NativeStatisticsProvider;
+	struct ValidationProgress {
+		idx_t epoch = DConstants::INVALID_INDEX;
+		idx_t next = 0;
+	};
 	idx_t session = DConstants::INVALID_INDEX;
 	idx_t identity = DConstants::INVALID_INDEX;
 	hash_t hash = 0;
@@ -113,6 +124,7 @@ private:
 	vector<pair<GroupExpressionId, idx_t>> expressions;
 	vector<GroupId> auxiliary;
 	mutable idx_t checked_epoch = DConstants::INVALID_INDEX;
+	mutable ValidationProgress validation;
 	mutable bool alive = true;
 };
 
@@ -121,6 +133,7 @@ class NativeStatisticsProvider {
 public:
 	NativeStatisticsProvider(ClientContext &context, const Memo &memo, SearchBudget &budget,
 	                         idx_t parameter_version = 0);
+	~NativeStatisticsProvider();
 	NativeStatisticsProvider(const NativeStatisticsProvider &) = delete;
 	NativeStatisticsProvider &operator=(const NativeStatisticsProvider &) = delete;
 	StatisticsVersion GetVersion();
@@ -145,19 +158,23 @@ public:
 private:
 	friend class NativeRuleSearch;
 	bool AppendAuxiliaryDependencies(const NativeStatisticsDependencies &proof,
-	                                 map<idx_t, GroupPropertyVersion> &dependencies);
+	                                 map<idx_t, GroupPropertyVersion> &dependencies, optional_idx &next);
 	struct CTESource {
 		GroupId group;
 		vector<GroupExpressionId> definitions;
 	};
 	struct CachedStatistics;
+	struct DependencyBuild;
 	struct DependencyEntry {
 		shared_ptr<const NativeStatisticsDependencies> dependencies;
 		GroupPropertyVersion root_version;
 		idx_t checked_epoch;
 		vector<NativeStatisticsDependency> auxiliary;
 		vector<pair<GroupExpressionId, CTESource>> consumers;
+		NativeStatisticsDependencies::ValidationProgress validation;
 	};
+	optional<bool> ValidateDependencyEntry(DependencyEntry &entry, idx_t epoch);
+	bool BuildDependencies(DependencyBuild &build);
 	bool IsCurrent(const CachedStatistics &entry, idx_t depth);
 	shared_ptr<CachedStatistics> BeginStatistics(GroupExpressionId expression);
 	void AddDependency(CachedStatistics &entry, GroupId group, bool auxiliary = false);
@@ -167,7 +184,7 @@ private:
 	};
 	void CheckCurrent();
 	NativeStatisticsView DeriveExpression(GroupExpressionId expression, idx_t depth,
-	                                      optional_ptr<const vector<NativeStatisticsView>> selected = nullptr,
+	                                      vector<NativeStatisticsView> children = {},
 	                                      optional_ptr<const vector<NativeStatisticsScope>> outer = nullptr);
 	NativeStatisticsView DeriveGroup(GroupId group, idx_t depth);
 	void CaptureSources();
@@ -192,6 +209,7 @@ private:
 	unordered_map<idx_t, CTESource> cte_sources;
 	idx_t next_dependency_identity = 0;
 	unordered_map<idx_t, DependencyEntry> dependency_cache;
+	unordered_map<idx_t, unique_ptr<DependencyBuild>> dependency_builds;
 	unordered_map<hash_t, vector<shared_ptr<const NativeStatisticsDependencies>>> dependency_index;
 	unordered_map<idx_t, shared_ptr<const CachedStatistics>> cache;
 	unordered_map<idx_t, shared_ptr<const NativeStatisticsSnapshot>> group_statistics;

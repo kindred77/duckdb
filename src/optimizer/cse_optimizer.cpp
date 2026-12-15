@@ -5,6 +5,7 @@
 #include "duckdb/execution/aggregate_plan.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 
 #include <algorithm>
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -21,9 +22,9 @@ namespace duckdb {
 
 namespace {
 
-void VisitExpressionTypes(const Expression &expr, const std::function<void(const LogicalType &)> &visit) {
-	visit(expr.GetReturnType());
-	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) { VisitExpressionTypes(child, visit); });
+void VisitExpressionNodes(const Expression &expr, const std::function<void(const Expression &)> &visit) {
+	visit(expr);
+	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) { VisitExpressionNodes(child, visit); });
 }
 
 void ChargeExpressionTree(const Expression &expr, const std::function<void()> &checkpoint) {
@@ -59,21 +60,34 @@ struct CSEExpressionEquality {
 		if (!left.Equals(right)) {
 			return false;
 		}
-		// Expression equality ignores collations. A shared slot needs the same type at every position.
-		vector<const_reference<LogicalType>> types;
-		VisitExpressionTypes(left, [&](const LogicalType &type) { types.emplace_back(type); });
+		// General equality ignores collations and compares conjunction children as sets.
+		vector<const_reference<Expression>> nodes;
+		VisitExpressionNodes(left, [&](const Expression &expr) { nodes.emplace_back(expr); });
 		idx_t index = 0;
 		bool matches = true;
-		VisitExpressionTypes(right, [&](const LogicalType &type) {
-			if (matches && index < types.size()) {
-				const auto &expected = types[index++].get();
-				matches = RefersToSameObject(expected.GetTypeInfo(), type.GetTypeInfo()) ||
-				          expected.EqualsIncludingCollation(type);
-			} else {
+		VisitExpressionNodes(right, [&](const Expression &expr) {
+			if (!matches || index >= nodes.size()) {
 				matches = false;
+				return;
+			}
+			const auto &expected = nodes[index++].get();
+			const auto &type = expr.GetReturnType();
+			const auto &expected_type = expected.GetReturnType();
+			matches = expected.GetExpressionClass() == expr.GetExpressionClass() &&
+			          expected.GetExpressionType() == expr.GetExpressionType() &&
+			          ((expected_type.id() == type.id() &&
+			            RefersToSameObject(expected_type.GetTypeInfo(), type.GetTypeInfo())) ||
+			           expected_type.EqualsIncludingCollation(type));
+			if (matches && expr.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
+				if (checkpoint) {
+					ChargeExpressionTree(expected, *checkpoint);
+					ChargeExpressionTree(expr, *checkpoint);
+				}
+				matches = Expression::ListEquals(expected.Cast<BoundConjunctionExpression>().GetChildren(),
+				                                 expr.Cast<BoundConjunctionExpression>().GetChildren());
 			}
 		});
-		return matches && index == types.size();
+		return matches && index == nodes.size();
 	}
 };
 
@@ -87,23 +101,6 @@ struct CSEOccurrencePaths {
 	vector<idx_t> first;
 	vector<vector<idx_t>> repeated;
 };
-
-bool SameFilterEvaluationTree(const Expression &left, const Expression &right, const CSEExpressionEquality &equals) {
-	if (!equals(left, right)) {
-		return false;
-	}
-	vector<reference<const Expression>> right_children;
-	ExpressionIterator::EnumerateChildren(right, [&](const Expression &child) { right_children.emplace_back(child); });
-	idx_t child_index = 0;
-	bool ordered = true;
-	ExpressionIterator::EnumerateChildren(left, [&](const Expression &child) {
-		if (ordered) {
-			ordered = child_index < right_children.size() &&
-			          SameFilterEvaluationTree(child, right_children[child_index++], equals);
-		}
-	});
-	return ordered && child_index == right_children.size();
-}
 
 struct CSEAnalysisState {
 	CSEAnalysisState(const std::function<void()> &checkpoint, CommonSubExpressionAnalysis &result)
@@ -132,7 +129,7 @@ struct CSEAnalysisState {
 		const auto &origin = inline_origins[slot];
 		// The executor may share filters whose expression equality disregards evaluation order or collations.
 		// Copy a rewritten representative only when both trees have the same ordered, typed structure.
-		if (!SameFilterEvaluationTree(expression, origin.first, equals)) {
+		if (!equals(expression, origin.first)) {
 			valid = false;
 			return false;
 		}
@@ -194,8 +191,9 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 		}
 		state.analysis->checkpoint();
 	}
+	const auto expression_class = expr.GetExpressionClass();
 	// we only consider expressions with children for CSE elimination
-	switch (expr.GetExpressionClass()) {
+	switch (expression_class) {
 	case ExpressionClass::BOUND_COLUMN_REF:
 	case ExpressionClass::BOUND_CONSTANT:
 	case ExpressionClass::BOUND_PARAMETER:
@@ -221,8 +219,10 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 			return;
 		}
 	}
-	if (expr.GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE && nonvolatile && !state.inside_try &&
-	    !kept_filter_root) {
+	// Selection can skip conjunction children that a projection would evaluate eagerly.
+	// Memo analysis already excludes fallible candidates after counting.
+	if (expression_class != ExpressionClass::BOUND_AGGREGATE && nonvolatile && !state.inside_try && !kept_filter_root &&
+	    (state.analysis || expression_class != ExpressionClass::BOUND_CONJUNCTION || !expr.CanThrow())) {
 		// The first occurrence must be unconditional.
 		auto node =
 		    state.short_circuited ? state.expression_count.find(expr) : state.expression_count.try_emplace(expr).first;
@@ -246,7 +246,6 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 	};
 
 	// Only the first child is guaranteed to run in a short-circuiting expression.
-	const auto expression_class = expr.GetExpressionClass();
 	if (expression_class == ExpressionClass::BOUND_CONJUNCTION || expression_class == ExpressionClass::BOUND_CASE ||
 	    expr.GetExpressionType() == ExpressionType::OPERATOR_COALESCE) {
 		// Save the short circuit reference

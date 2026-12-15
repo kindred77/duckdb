@@ -328,6 +328,42 @@ TEST_CASE("CBO opaque fragment layouts preserve permuted group aliases", "[cbo][
 	REQUIRE(CHECK_COLUMN(result, 1, {7}));
 }
 
+TEST_CASE("CBO fragment capture finds each boundary within linear work",
+          "[cbo][cbo_fragments][cbo_fragment_boundary_work]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	const idx_t width = 16;
+	vector<unique_ptr<LogicalOperator>> children;
+	vector<MemoPattern> patterns;
+	for (idx_t i = 0; i < width; i++) {
+		children.push_back(FragmentConstants(i + 1));
+		patterns.push_back(MemoPattern::CreateGroupPattern());
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalSetOperation>(TableIndex(width + 1), 2, std::move(children),
+	                                                                  LogicalOperatorType::LOGICAL_UNION, true));
+	SearchBudget budget(*con.context, 100000);
+	auto pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_UNION, std::move(patterns));
+	auto bindings = FragmentBindings(memo, root, budget, pattern);
+	REQUIRE(bindings.size() == 1);
+	auto fragment = NativeRuleFragment::CopyBinding(memo, bindings[0], budget, *binder);
+	REQUIRE(fragment);
+	for (idx_t i = 0; i < width; i++) {
+		CHECK(fragment->GetInputGroup(*fragment->GetPlan()->children[i]) == bindings[0].children[i].group);
+	}
+	optional<NativeCandidatePlan> candidate;
+	{
+		SearchBudget::WorkScope scope(budget, 2 * (width + 1), SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		candidate = fragment->CreateCandidatePlan();
+	}
+	REQUIRE(candidate);
+	CHECK(candidate->GetExpressionCount() == 1);
+	NativeCandidateSink sink(memo, budget);
+	REQUIRE(sink.InsertPlanCandidate(RuleId(0), bindings[0].expression, root, std::move(*candidate)));
+	CHECK(memo.GetLogicalGroupExpressions(root).size() == 1);
+}
+
 TEST_CASE("CBO owned fragments reject stale state and replaced native boundaries", "[cbo][cbo_fragments]") {
 	DuckDB db(nullptr);
 	Connection con(db);

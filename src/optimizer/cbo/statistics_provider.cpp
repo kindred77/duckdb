@@ -98,15 +98,8 @@ static vector<ColumnBinding> SnapshotBindings(const NativeStatisticsView &statis
 	return result;
 }
 
-static NativeStatisticsView FreezeSnapshotView(const NativeStatisticsView &statistics, SearchBudget &budget) {
-	auto result = statistics;
-	for (auto &column : result.columns) {
-		budget.RecordMandatoryWork();
-		if (column.statistics) {
-			column.statistics = make_shared_ptr<const BaseStatistics>(column.statistics->Copy());
-		}
-	}
-	for (auto &column : result.relation.columns) {
+static void FreezeRelationColumns(RelationStats &relation, SearchBudget &budget) {
+	for (auto &column : relation.columns) {
 		budget.RecordMandatoryWork();
 		if (column.list_stats) {
 			column.list_stats = make_shared_ptr<BaseStatistics>(column.list_stats->Copy());
@@ -118,6 +111,17 @@ static NativeStatisticsView FreezeSnapshotView(const NativeStatisticsView &stati
 			column.value_bounds = make_shared_ptr<const BaseStatistics>(column.value_bounds->Copy());
 		}
 	}
+}
+
+static NativeStatisticsView FreezeSnapshotView(const NativeStatisticsView &statistics, SearchBudget &budget) {
+	auto result = statistics;
+	for (auto &column : result.columns) {
+		budget.RecordMandatoryWork();
+		if (column.statistics) {
+			column.statistics = make_shared_ptr<const BaseStatistics>(column.statistics->Copy());
+		}
+	}
+	FreezeRelationColumns(result.relation, budget);
 	return result;
 }
 
@@ -171,6 +175,13 @@ NativeStatisticsSnapshot::NativeStatisticsSnapshot(StatisticsVersion version, Gr
 NativeStatisticsView NativeStatisticsSnapshot::CopyStatistics(SearchBudget &budget) const {
 	budget.RecordMandatoryWork();
 	return FreezeSnapshotView(statistics, budget);
+}
+
+NativeStatisticsView NativeStatisticsSnapshot::CopyDerivationInput(SearchBudget &budget) const {
+	budget.RecordMandatoryWork();
+	auto result = statistics;
+	FreezeRelationColumns(result.relation, budget);
+	return result;
 }
 
 const vector<CardinalityValue> &NativeStatisticsSnapshot::GetGroupingSetRows() const {
@@ -290,6 +301,28 @@ bool NativeStatisticsSnapshot::HasCurrentGroup(const Memo &memo, SearchBudget &b
 	return true;
 }
 
+struct NativeStatisticsProvider::DependencyBuild {
+	struct Input {
+		GroupId group;
+		GroupExpressionId expression;
+	};
+	struct Visit {
+		Input input;
+		GroupId canonical;
+		vector<idx_t> mapping;
+		GroupExpressionId expression;
+		bool consumer = false;
+		idx_t next_slot = 0;
+		idx_t next_definition = 0;
+	};
+	DependencyEntry entry;
+	shared_ptr<NativeStatisticsDependencies> proof;
+	vector<Input> pending;
+	optional<Visit> visit;
+	set<pair<idx_t, idx_t>> visited;
+	unordered_set<idx_t> groups;
+};
+
 NativeStatisticsProvider::NativeStatisticsProvider(ClientContext &context_p, const Memo &memo_p, SearchBudget &budget_p,
                                                    idx_t parameter_version)
     : context(context_p), memo(memo_p), budget(budget_p) {
@@ -301,6 +334,8 @@ NativeStatisticsProvider::NativeStatisticsProvider(ClientContext &context_p, con
 	logical_epoch = memo.GetLogicalPropertiesEpoch();
 	source_generation++;
 }
+
+NativeStatisticsProvider::~NativeStatisticsProvider() = default;
 
 void NativeStatisticsProvider::CaptureSources() {
 	const auto memo_version = memo.GetVersion();
@@ -411,6 +446,7 @@ void NativeStatisticsProvider::CheckCurrent() {
 			CaptureSources();
 		}
 		group_statistics.clear();
+		dependency_builds.clear();
 		version.memo = memo.GetVersion();
 		logical_epoch = memo.GetLogicalPropertiesEpoch();
 		source_generation++;
@@ -533,143 +569,95 @@ StatisticsVersion NativeStatisticsProvider::GetVersion() {
 	return version;
 }
 
-shared_ptr<const NativeStatisticsDependencies> NativeStatisticsProvider::GetDependencies(GroupId root) {
-	CheckCurrent();
-	if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-		return nullptr;
+optional<bool> NativeStatisticsProvider::ValidateDependencyEntry(DependencyEntry &entry, idx_t epoch) {
+	auto &progress = entry.validation;
+	if (progress.epoch != epoch) {
+		progress = {epoch, 0};
 	}
-	const auto epoch = memo.GetLogicalPropertiesEpoch();
-	const auto root_version = memo.GetLogicalPropertiesVersion(root);
-	auto cached = dependency_cache.find(root.index);
-	if (cached != dependency_cache.end() && cached->second.dependencies->alive) {
-		auto &entry = cached->second;
-		bool current = entry.root_version == root_version;
-		if (current && entry.checked_epoch != epoch) {
-			for (auto &dependency : entry.auxiliary) {
-				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-					return nullptr;
-				}
-				if (dependency.group.index >= memo.GetGroupCount() ||
-				    !(dependency.version == memo.GetLogicalPropertiesVersion(dependency.group))) {
-					current = false;
-					break;
-				}
+	try {
+		for (; progress.next < entry.auxiliary.size(); progress.next++) {
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+				return nullopt;
 			}
-			for (auto &consumer : entry.consumers) {
-				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-					return nullptr;
-				}
-				auto found = cte_sources.find(consumer.first.index);
-				if (found == cte_sources.end() || found->second.group != consumer.second.group ||
-				    found->second.definitions != consumer.second.definitions) {
-					current = false;
-					break;
-				}
+			auto &dependency = entry.auxiliary[progress.next];
+			if (dependency.group.index >= memo.GetGroupCount() ||
+			    !(dependency.version == memo.GetLogicalPropertiesVersion(dependency.group))) {
+				progress = {};
+				return false;
 			}
 		}
-		if (current) {
-			entry.checked_epoch = epoch;
-			return entry.dependencies;
+		for (; progress.next - entry.auxiliary.size() < entry.consumers.size(); progress.next++) {
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+				return nullopt;
+			}
+			auto &consumer = entry.consumers[progress.next - entry.auxiliary.size()];
+			auto found = cte_sources.find(consumer.first.index);
+			if (found == cte_sources.end() || found->second.group != consumer.second.group ||
+			    found->second.definitions != consumer.second.definitions) {
+				progress = {};
+				return false;
+			}
+		}
+	} catch (...) {
+		progress = {};
+		throw;
+	}
+	progress = {};
+	entry.checked_epoch = epoch;
+	return true;
+}
+
+shared_ptr<const NativeStatisticsDependencies> NativeStatisticsProvider::GetDependencies(GroupId root) {
+	CheckCurrent();
+	const auto epoch = memo.GetLogicalPropertiesEpoch();
+	auto cached = dependency_cache.find(root.index);
+	const bool resume_validation = cached != dependency_cache.end() && cached->second.dependencies->alive &&
+	                               cached->second.validation.epoch == epoch;
+	unique_ptr<DependencyBuild> saved;
+	auto pending = dependency_builds.find(root.index);
+	if (pending != dependency_builds.end()) {
+		saved = std::move(pending->second);
+		dependency_builds.erase(pending);
+	} else if (!resume_validation && !budget.TryConsumeWork(SearchWork::CONTEXT)) {
+		return nullptr;
+	}
+	const auto root_version = memo.GetLogicalPropertiesVersion(root);
+	if (!saved && cached != dependency_cache.end() && cached->second.dependencies->alive) {
+		auto &entry = cached->second;
+		if (entry.root_version == root_version) {
+			if (entry.checked_epoch == epoch) {
+				return entry.dependencies;
+			}
+			auto current = ValidateDependencyEntry(entry, epoch);
+			if (!current) {
+				return nullptr;
+			}
+			if (*current) {
+				return entry.dependencies;
+			}
 		}
 	}
 	const auto memo_version = memo.GetVersion();
-	auto result = make_shared_ptr<NativeStatisticsDependencies>();
-	result->session = version.session;
-	DependencyEntry entry;
-	entry.root_version = root_version;
-	entry.checked_epoch = epoch;
-	struct Input {
-		GroupId group;
-		GroupExpressionId expression;
-	};
-	vector<Input> pending {{root, GroupExpressionId()}};
-	set<pair<idx_t, idx_t>> visited;
-	unordered_set<idx_t> groups;
-	auto capture_group = [&](GroupId group) {
-		auto identity = memo.GetLogicalMembersVersion(group).group_identity;
-		if (groups.insert(group.index).second) {
-			result->groups.emplace_back(group, identity);
-		}
-		return identity;
-	};
-	while (!pending.empty()) {
-		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-			return nullptr;
-		}
-		auto input = pending.back();
-		pending.pop_back();
-		auto canonical = memo.ResolveGroup(input.group);
-		result->key.push_back(input.expression.index);
-		result->key.push_back(input.group.index);
-		result->key.push_back(capture_group(input.group));
-		result->key.push_back(canonical.index);
-		result->key.push_back(capture_group(canonical));
-		auto mapping = memo.GetOutputSlotMapping(input.group);
-		result->key.push_back(mapping.size());
-		for (auto slot : mapping) {
-			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-				return nullptr;
-			}
-			result->key.push_back(slot);
-		}
-		if (!visited.emplace(canonical.index, input.expression.index).second) {
-			result->key.push_back(DConstants::INVALID_INDEX);
-			continue;
-		}
-		auto expression = input.expression.IsValid() ? input.expression : memo.GetRepresentativeExpressionId(canonical);
-		auto owner = memo.GetExpressionGroup(expression);
-		capture_group(owner);
-		auto identity = memo.GetLogicalExpressionIdentity(expression);
-		result->key.push_back(expression.index);
-		result->key.push_back(identity);
-		result->expressions.emplace_back(expression, identity);
-		const auto &children = memo.GetChildGroups(expression);
-		result->key.push_back(children.size());
-		for (auto child : children) {
-			result->key.push_back(child.index);
-			pending.push_back({child, GroupExpressionId()});
-		}
-		const auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
-		const bool consumer = op.type == LogicalOperatorType::LOGICAL_CTE_REF;
-		result->key.push_back(consumer);
-		if (consumer) {
-			auto found = cte_sources.find(expression.index);
-			if (found == cte_sources.end()) {
-				throw InvalidInputException("Missing native CTE producer definition");
-			}
-			auto producer = found->second.group;
-			entry.consumers.emplace_back(expression, found->second);
-			entry.auxiliary.push_back({producer, memo.GetLogicalPropertiesVersion(producer)});
-			result->auxiliary.push_back(producer);
-			pending.push_back({producer, GroupExpressionId()});
-			result->key.push_back(found->second.definitions.size());
-			for (auto definition : found->second.definitions) {
-				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-					return nullptr;
-				}
-				auto owner = memo.GetExpressionGroup(definition);
-				auto canonical_owner = memo.ResolveGroup(owner);
-				capture_group(owner);
-				auto identity = memo.GetLogicalExpressionIdentity(definition);
-				result->key.push_back(definition.index);
-				result->key.push_back(owner.index);
-				result->key.push_back(identity);
-				result->key.push_back(canonical_owner.index);
-				result->key.push_back(capture_group(canonical_owner));
-				result->expressions.emplace_back(definition, identity);
-				entry.auxiliary.push_back({owner, memo.GetLogicalPropertiesVersion(owner)});
-				result->auxiliary.push_back(owner);
-			}
-		}
-		auto source = memo.GetPartitionedSource(expression);
-		result->key.push_back(source.index);
-		if (source.IsValid()) {
-			auto source_group = memo.GetExpressionGroup(source);
-			entry.auxiliary.push_back({source_group, memo.GetLogicalPropertiesVersion(source_group)});
-			result->auxiliary.push_back(source_group);
-			pending.push_back({source_group, source});
-		}
+	DependencyBuild scratch;
+	if (!saved) {
+		scratch.proof = make_shared_ptr<NativeStatisticsDependencies>();
+		scratch.proof->session = version.session;
+		scratch.entry.root_version = root_version;
+		scratch.entry.checked_epoch = epoch;
+		scratch.pending.push_back({root, GroupExpressionId()});
 	}
+	auto &build = saved ? *saved : scratch;
+	if (!BuildDependencies(build)) {
+		if (budget.HasLocalLimit()) {
+			if (!saved) {
+				saved = make_uniq<DependencyBuild>(std::move(scratch));
+			}
+			dependency_builds.emplace(root.index, std::move(saved));
+		}
+		return nullptr;
+	}
+	auto &result = build.proof;
+	auto &entry = build.entry;
 	CheckCurrent();
 	if (memo.GetVersion() != memo_version || memo.GetLogicalPropertiesEpoch() != epoch) {
 		throw InternalException("Memo changed during statistics dependency capture");
@@ -697,40 +685,161 @@ shared_ptr<const NativeStatisticsDependencies> NativeStatisticsProvider::GetDepe
 	return proof;
 }
 
+bool NativeStatisticsProvider::BuildDependencies(DependencyBuild &build) {
+	auto &result = *build.proof;
+	auto &key = result.key;
+	auto &entry = build.entry;
+	auto capture_group = [&](GroupId group) {
+		auto identity = memo.GetLogicalMembersVersion(group).group_identity;
+		if (build.groups.insert(group.index).second) {
+			result.groups.emplace_back(group, identity);
+		}
+		return identity;
+	};
+	while (build.visit || !build.pending.empty()) {
+		if (!build.visit) {
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+				return false;
+			}
+			const auto input = build.pending.back();
+			build.pending.pop_back();
+			const auto canonical = memo.ResolveGroup(input.group);
+			key.push_back(input.expression.index);
+			key.push_back(input.group.index);
+			key.push_back(capture_group(input.group));
+			key.push_back(canonical.index);
+			key.push_back(capture_group(canonical));
+			auto mapping = memo.GetOutputSlotMapping(input.group);
+			key.push_back(mapping.size());
+			build.visit = DependencyBuild::Visit {input, canonical, std::move(mapping), GroupExpressionId()};
+		}
+		auto &visit = *build.visit;
+		if (!visit.expression.IsValid()) {
+			for (; visit.next_slot < visit.mapping.size(); visit.next_slot++) {
+				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+					return false;
+				}
+				key.push_back(visit.mapping[visit.next_slot]);
+			}
+			if (!build.visited.emplace(visit.canonical.index, visit.input.expression.index).second) {
+				key.push_back(DConstants::INVALID_INDEX);
+				build.visit.reset();
+				continue;
+			}
+			auto expression = visit.input.expression;
+			if (!expression.IsValid()) {
+				expression = memo.GetRepresentativeExpressionId(visit.canonical);
+			}
+			visit.expression = expression;
+			capture_group(memo.GetExpressionGroup(expression));
+			auto identity = memo.GetLogicalExpressionIdentity(expression);
+			key.push_back(expression.index);
+			key.push_back(identity);
+			result.expressions.emplace_back(expression, identity);
+			const auto &children = memo.GetChildGroups(expression);
+			key.push_back(children.size());
+			for (auto child : children) {
+				key.push_back(child.index);
+				build.pending.push_back({child, GroupExpressionId()});
+			}
+			visit.consumer =
+			    memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_CTE_REF;
+			key.push_back(visit.consumer);
+			if (visit.consumer) {
+				auto found = cte_sources.find(expression.index);
+				if (found == cte_sources.end()) {
+					throw InvalidInputException("Missing native CTE producer definition");
+				}
+				auto producer = found->second.group;
+				entry.consumers.emplace_back(expression, found->second);
+				entry.auxiliary.push_back({producer, memo.GetLogicalPropertiesVersion(producer)});
+				result.auxiliary.push_back(producer);
+				build.pending.push_back({producer, GroupExpressionId()});
+				key.push_back(found->second.definitions.size());
+			}
+		}
+		if (visit.consumer) {
+			const auto &definitions = cte_sources.at(visit.expression.index).definitions;
+			for (; visit.next_definition < definitions.size(); visit.next_definition++) {
+				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+					return false;
+				}
+				auto definition = definitions[visit.next_definition];
+				auto owner = memo.GetExpressionGroup(definition);
+				auto canonical_owner = memo.ResolveGroup(owner);
+				capture_group(owner);
+				auto identity = memo.GetLogicalExpressionIdentity(definition);
+				key.push_back(definition.index);
+				key.push_back(owner.index);
+				key.push_back(identity);
+				key.push_back(canonical_owner.index);
+				key.push_back(capture_group(canonical_owner));
+				result.expressions.emplace_back(definition, identity);
+				entry.auxiliary.push_back({owner, memo.GetLogicalPropertiesVersion(owner)});
+				result.auxiliary.push_back(owner);
+			}
+		}
+		auto source = memo.GetPartitionedSource(visit.expression);
+		key.push_back(source.index);
+		if (source.IsValid()) {
+			auto source_group = memo.GetExpressionGroup(source);
+			entry.auxiliary.push_back({source_group, memo.GetLogicalPropertiesVersion(source_group)});
+			result.auxiliary.push_back(source_group);
+			build.pending.push_back({source_group, source});
+		}
+		build.visit.reset();
+	}
+	return true;
+}
+
 optional<bool> NativeStatisticsProvider::DependenciesAreLive(const NativeStatisticsDependencies &dependencies) {
 	if (dependencies.session != version.session) {
 		throw InvalidInputException("Foreign CBO statistics dependency proof");
 	}
-	if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-		return nullopt;
-	}
 	const auto epoch = memo.GetLogicalPropertiesEpoch();
-	if (!dependencies.alive || dependencies.checked_epoch == epoch) {
-		return dependencies.alive;
-	}
-	bool alive = true;
-	for (auto &group : dependencies.groups) {
+	const bool requires_validation = dependencies.alive && dependencies.checked_epoch != epoch;
+	auto &progress = dependencies.validation;
+	if (!requires_validation || progress.epoch != epoch) {
 		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 			return nullopt;
 		}
-		if (group.first.index >= memo.GetGroupCount() ||
-		    memo.GetLogicalMembersVersion(group.first).group_identity != group.second) {
-			alive = false;
-			break;
+		if (!requires_validation) {
+			return dependencies.alive;
 		}
+		progress = {epoch, 0};
 	}
-	if (alive) {
-		for (auto &expression : dependencies.expressions) {
+	bool alive = true;
+	try {
+		for (; progress.next < dependencies.groups.size(); progress.next++) {
 			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 				return nullopt;
 			}
-			if (expression.first.index >= memo.GetExpressionCount() || !memo.IsLogicalExpression(expression.first) ||
-			    memo.GetLogicalExpressionIdentity(expression.first) != expression.second) {
+			auto &group = dependencies.groups[progress.next];
+			if (group.first.index >= memo.GetGroupCount() ||
+			    memo.GetLogicalMembersVersion(group.first).group_identity != group.second) {
 				alive = false;
 				break;
 			}
 		}
+		if (alive) {
+			for (; progress.next - dependencies.groups.size() < dependencies.expressions.size(); progress.next++) {
+				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+					return nullopt;
+				}
+				auto &expression = dependencies.expressions[progress.next - dependencies.groups.size()];
+				if (expression.first.index >= memo.GetExpressionCount() ||
+				    !memo.IsLogicalExpression(expression.first) ||
+				    memo.GetLogicalExpressionIdentity(expression.first) != expression.second) {
+					alive = false;
+					break;
+				}
+			}
+		}
+	} catch (...) {
+		progress = {};
+		throw;
 	}
+	progress = {};
 	dependencies.alive = alive;
 	dependencies.checked_epoch = epoch;
 	if (!alive) {
@@ -748,19 +857,26 @@ optional<bool> NativeStatisticsProvider::DependenciesAreLive(const NativeStatist
 }
 
 bool NativeStatisticsProvider::AppendAuxiliaryDependencies(const NativeStatisticsDependencies &proof,
-                                                           map<idx_t, GroupPropertyVersion> &dependencies) {
+                                                           map<idx_t, GroupPropertyVersion> &dependencies,
+                                                           optional_idx &next) {
 	CheckCurrent();
-	auto live = DependenciesAreLive(proof);
-	if (!live) {
-		return false;
-	}
-	if (!*live) {
-		throw InvalidInputException("Stale CBO statistics dependency proof");
-	}
-	for (auto group : proof.auxiliary) {
-		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+	if (!next.IsValid()) {
+		auto live = DependenciesAreLive(proof);
+		if (!live) {
 			return false;
 		}
+		if (!*live) {
+			throw InvalidInputException("Stale CBO statistics dependency proof");
+		}
+		next = 0;
+	}
+	auto position = next.GetIndex();
+	for (; position < proof.auxiliary.size(); position++) {
+		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+			next = position;
+			return false;
+		}
+		auto group = proof.auxiliary[position];
 		dependencies.emplace(group.index, memo.GetLogicalPropertiesVersion(group));
 	}
 	return true;
@@ -781,25 +897,22 @@ NativeStatisticsView NativeStatisticsProvider::GetGroupStatistics(GroupId group)
 	return DeriveGroup(group, 0);
 }
 
-template <typename SourceSlot>
-static NativeStatisticsView RemapNativeStatistics(NativeStatisticsView source, const vector<ColumnBinding> &bindings,
-                                                  idx_t count, bool identity, SourceSlot slot, SearchBudget &budget) {
-	if (source.columns.size() != count || source.relation.columns.size() != count || bindings.size() != count) {
+template <typename SourceSlot, typename MoveColumn>
+static void RemapRelationBindings(RelationStats &relation, const vector<ColumnBinding> &bindings, idx_t count,
+                                  bool identity, SourceSlot slot, MoveColumn move_column, SearchBudget &budget) {
+	if (relation.columns.size() != count || bindings.size() != count) {
 		throw InvalidInputException("CBO plan statistics have an invalid output layout");
 	}
 	vector<idx_t> inverse;
 	if (identity) {
 		for (idx_t i = 0; i < count; i++) {
 			budget.RecordMandatoryWork();
-			source.relation.columns[i].binding = bindings[i];
+			relation.columns[i].binding = bindings[i];
 		}
 	} else {
-		auto columns = std::move(source.columns);
-		auto relations = std::move(source.relation.columns);
-		source.columns.clear();
-		source.relation.columns.clear();
-		source.columns.reserve(count);
-		source.relation.columns.reserve(count);
+		auto columns = std::move(relation.columns);
+		relation.columns.clear();
+		relation.columns.reserve(count);
 		inverse.resize(count, DConstants::INVALID_INDEX);
 		for (idx_t i = 0; i < count; i++) {
 			budget.RecordMandatoryWork();
@@ -808,12 +921,12 @@ static NativeStatisticsView RemapNativeStatistics(NativeStatisticsView source, c
 				throw InvalidInputException("CBO plan statistics have an invalid output layout");
 			}
 			inverse[input] = i;
-			source.columns.push_back(std::move(columns[input]));
-			relations[input].binding = bindings[i];
-			source.relation.columns.push_back(std::move(relations[input]));
+			move_column(input);
+			columns[input].binding = bindings[i];
+			relation.columns.push_back(std::move(columns[input]));
 		}
 	}
-	for (auto &key : source.relation.unique_keys) {
+	for (auto &key : relation.unique_keys) {
 		for (auto &position : key) {
 			budget.RecordMandatoryWork();
 			if (position >= count) {
@@ -824,7 +937,38 @@ static NativeStatisticsView RemapNativeStatistics(NativeStatisticsView source, c
 			}
 		}
 	}
+}
+
+template <typename SourceSlot>
+static NativeStatisticsView RemapNativeStatistics(NativeStatisticsView source, const vector<ColumnBinding> &bindings,
+                                                  idx_t count, bool identity, SourceSlot slot, SearchBudget &budget) {
+	if (source.columns.size() != count) {
+		throw InvalidInputException("CBO plan statistics have an invalid output layout");
+	}
+	vector<NativeColumnStatistics> columns;
+	if (!identity) {
+		columns.swap(source.columns);
+		source.columns.reserve(count);
+	}
+	RemapRelationBindings(
+	    source.relation, bindings, count, identity, slot,
+	    [&](idx_t i) { source.columns.push_back(std::move(columns[i])); }, budget);
 	return source;
+}
+
+RelationStats NativeStatisticsSnapshot::CopyRelationStatistics(const MemoSlotMapping &mapping,
+                                                               const vector<ColumnBinding> &output_bindings,
+                                                               SearchBudget &budget) const {
+	budget.RecordMandatoryWork();
+	if (statistics.columns.size() != mapping.GetColumnCount()) {
+		throw InvalidInputException("CBO plan statistics have an invalid output layout");
+	}
+	auto result = statistics.relation;
+	FreezeRelationColumns(result, budget);
+	RemapRelationBindings(
+	    result, output_bindings, mapping.GetColumnCount(), mapping.IsIdentity(),
+	    [&](idx_t i) { return mapping.GetTarget(i); }, [](idx_t) {}, budget);
+	return result;
 }
 
 NativeStatisticsView NativeStatisticsView::Remap(NativeStatisticsView source, const MemoSlotMapping &mapping,
@@ -1034,7 +1178,7 @@ NativeStatisticsView NativeStatisticsProvider::GetPlanStatistics(
 			throw InvalidInputException("Native CTE statistics belong to a different producer");
 		}
 		auto mapping = memo.GetSlotMapping(producer, input->group, [&]() { budget.RecordMandatoryWork(); });
-		auto view = NativeStatisticsView::Remap(input->CopyStatistics(budget), mapping,
+		auto view = NativeStatisticsView::Remap(input->CopyDerivationInput(budget), mapping,
 		                                        memo.GetOriginalOutputBindings(producer), budget);
 		auto node = snapshot.CopyOperatorWithoutChildren();
 		auto result = RebindCTEStatistics(std::move(view), *node, budget);
@@ -1042,6 +1186,7 @@ NativeStatisticsView NativeStatisticsProvider::GetPlanStatistics(
 		return result;
 	}
 	vector<NativeStatisticsView> inputs;
+	inputs.reserve(children.size());
 	for (idx_t i = 0; i < children.size(); i++) {
 		budget.RecordMandatoryWork();
 		const auto &child = children[i];
@@ -1071,14 +1216,14 @@ NativeStatisticsView NativeStatisticsProvider::GetPlanStatistics(
 				throw InvalidInputException("CBO plan statistics change a selected child type");
 			}
 		}
-		auto input = NativeStatisticsView::Remap(child->CopyStatistics(budget), mapping,
+		auto input = NativeStatisticsView::Remap(child->CopyDerivationInput(budget), mapping,
 		                                         snapshot.GetChildOutputBindings()[i], budget);
 		inputs.push_back(std::move(input));
 	}
 	if (inputs.empty()) {
 		return GetExpressionStatistics(expression);
 	}
-	return DeriveExpression(expression, 0, &inputs, &outer);
+	return DeriveExpression(expression, 0, std::move(inputs), &outer);
 }
 
 bool NativeStatisticsProvider::HasConstantOrderPrefix(const Memo &expected_memo, GroupExpressionId expression,
@@ -1468,9 +1613,10 @@ DeriveAggregateGroupMetadata(ClientContext &context, const LogicalAggregate &sou
 
 NativeStatisticsView
 NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t depth,
-                                           optional_ptr<const vector<NativeStatisticsView>> selected,
+                                           vector<NativeStatisticsView> children,
                                            optional_ptr<const vector<NativeStatisticsScope>> outer) {
 	budget.RecordMandatoryWork();
+	const bool selected = !children.empty();
 	const auto memo_version = memo.GetVersion();
 	const auto epoch = memo.GetLogicalPropertiesEpoch();
 	if (depth >= 1000) {
@@ -1538,7 +1684,6 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		// Callbacks can hold mutable state even when their input is const.
 		scan_bind = shape.Cast<LogicalGet>().bind_data->Copy();
 	}
-	vector<NativeStatisticsView> children = selected ? *selected : vector<NativeStatisticsView>();
 	vector<reference<const RelationStats>> child_stats;
 	vector<vector<optional<TableColumnOrigin>>> child_origins;
 	bool known_rows = true;
@@ -1566,9 +1711,13 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 	}
 	for (idx_t i = 0; i < children.size(); i++) {
 		auto &bindings = snapshot.GetChildOutputBindings()[i];
-		for (idx_t slot = 0; slot < bindings.size(); slot++) {
-			budget.RecordMandatoryWork();
-			children[i].relation.columns[slot].binding = bindings[slot];
+		if (selected) {
+			D_ASSERT(children[i].relation.MatchesBindings(bindings));
+		} else {
+			for (idx_t slot = 0; slot < bindings.size(); slot++) {
+				budget.RecordMandatoryWork();
+				children[i].relation.columns[slot].binding = bindings[slot];
+			}
 		}
 		child_stats.push_back(children[i].relation);
 		// Only node-local helpers below inspect these layouts; they never estimate the carriers.

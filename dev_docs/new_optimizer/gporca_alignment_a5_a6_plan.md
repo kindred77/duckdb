@@ -250,6 +250,13 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [单个绑定游标按匹配和输出位置恢复](gporca_alignment_a6_late_binding_barrier_resume.md#绑定游标的分段匹配与输出)，预算中断后继续展开宽模式、枚举孩子和构造完整绑定。
 - [x] [同一探索阶段内的规则应用恢复](gporca_alignment_a6_late_binding_barrier_resume.md#调度任务保管未完成的规则应用)，初始及晚到任务保留枚举进度和待发布候选。单个绑定内部的生成仍以该绑定为重试单位。
 - [x] [候选发布跨额度暂停恢复](gporca_alignment_a6_late_binding_barrier_resume.md#候选发布跨阶段额度暂停恢复)，保留候选队列和插入工作量，多节点候选仍以一次 Memo 事务发布。
+- [x] [单个绑定按输入位置继续读取依赖](gporca_alignment_a6_late_binding_barrier_resume.md#单个绑定按输入位置继续读取依赖)，保留已完成节点和依赖前缀，按原格式完成历史键。
+- [x] [绑定历史跨预算归并](gporca_alignment_a6_late_binding_barrier_resume.md#绑定历史跨预算归并)，在同一 Memo 修订继续重建历史，整表校验完成后发布。
+- [x] [单份过滤依赖证明跨预算恢复](gporca_alignment_a6_late_binding_barrier_resume.md#单份过滤依赖证明跨预算恢复)，交错请求保留各自的成员及孩子读取位置，仅发布完整依赖键。
+- [x] [单份统计依赖证明跨预算构建](gporca_alignment_a6_late_binding_barrier_resume.md#单份统计依赖证明跨预算构建)，分段读取逻辑输入、输出槽和 CTE 定义，保留完整证明发布及来源检查。
+- [x] [已发布统计证明跨预算重验](gporca_alignment_a6_late_binding_barrier_resume.md#已发布统计证明跨预算重验)，存活检查和缓存辅助来源验证各自继续未完成位置，按性质纪元保护发布。
+- [x] [探索完成任务分段汇总统计来源](gporca_alignment_a6_late_binding_barrier_resume.md#探索完成任务分段汇总统计来源)，保留当前规则和辅助来源位置，汇总完毕后登记探索闭包。
+- [x] [单条规则的应用检查点分段重验](gporca_alignment_a6_late_binding_barrier_resume.md#单条规则的应用检查点分段重验)，按组、槽、成员和证明位置恢复，整键验证后更新完成状态。
 - [ ] 对齐 `CJobGroupExploration`、`CJobGroupExpressionExploration`、`CEngine::FinalizeExploration/CompleteExplorationBindings`：区分初始 Job 和晚到绑定收尾，按新增成员、归并和性质依赖补齐探索；使无关 Memo 插入不再重建已完成孩子探索链。
 - [ ] 在已有展开绑定代表链基础上，继续核对非恒等/opaque别名、阶段历史及完整探索闭包；保留动态 Promise/MEMO_VERSION 重试、有根可达范围、孩子闭包、失活表达式退出、局部停止/取消/恢复及实现/统计版本保护。不能仅删除全局版本检查或改事件名字来通过测试。
 - [ ] 保留已有生命周期RED→GREEN切片，继续完成晚到孩子成员、归并及小空间闭包对照；核对完整候选/成本图和原 Q16 300000 预算两种剪枝模式。分派缓存、完成检查点的局部收益不代替本项关闭。见[源码核对](gporca_alignment_a6_exploration_lifecycle_audit.md)。
@@ -263,6 +270,14 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 当前[物理候选工作归因](gporca_alignment_a6_q16_physical_work_attribution.md)以完整诊断和两种原预算截断区分探索适配、物理准备与定价收尾的工作。第 2 项优先推进已量化的物理布局和固定子成本输入，继续保留过滤与列生命周期的证据和门。
 
 - [x] [原生片段复用已解析的子布局](gporca_alignment_a6_q16_physical_work_attribution.md#原生片段的类型与输出绑定读取)，自底向上只解析本节点，并将已选输出绑定随复制结果交给父节点。
+
+- [x] [原生改写片段按节点身份查找边界](gporca_alignment_a6_q16_physical_work_attribution.md#原生改写片段按节点身份查找边界)。直接登记并读取片段边界及分区估计，16 输入候选在 34 个生成单位内完成捕获。Q16 完整诊断少用 488 个可选工作单位，181 项定向及相邻测试通过。
+
+- [x] [固定子计划定价只复制关系统计](gporca_alignment_a6_q16_physical_work_attribution.md#固定子计划定价的关系统计读取)。聚合 FILTER、DISTINCT 与关联 MARK 读取已选孩子的关系域，保持换序别名、唯一键坐标和统计快照隔离。
+
+- [x] [派生阶段接管固定子计划统计](gporca_alignment_a6_q16_physical_work_attribution.md#派生阶段接管固定子计划统计)。复用已重映射的统计坐标，Q16 完整诊断少复制 1802 个视图，少写入 7557 个绑定。71 项定向及相邻测试通过。
+
+- [x] [固定计划派生复用冻结列统计](gporca_alignment_a6_q16_physical_work_attribution.md#固定计划派生复用冻结列统计)。普通孩子和固定 CTE 生产者复用只读列统计，关系统计保留独立所有权。Q16 完整诊断少复制 6053 次原生列统计对象，71 项定向及相邻测试通过。
 
 - [x] [物理候选按请求槽位校验](gporca_alignment_a6_native_request_output_slots.md)：只读请求列及原生分布、重扫能力，64 列场景单列请求至少少 63 个生成单位，69 项定向及相邻检查通过。
 
@@ -290,6 +305,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 - [x] [物化 CTE 的首块预留](gporca_alignment_a6_cte_admission.md#物化-cte-的首块预留)。固定物化和自适应模式把同一 BufferManager 的块分配分别计入必需和条件内存，空生产者保留零预留。
 - [x] [有序物化的留存块计量](gporca_alignment_a6_cte_admission.md#有序物化的留存块计量)。按唯一分配器计量三个扫描批次，在固定根回放中用缓冲池实际留存校验。
+- [x] [固定构造校验选中的 CTE 策略](gporca_alignment_a6_cte_admission.md#固定计划校验选中的-cte-策略)。在依赖回调前拒绝物理实现标识与冻结策略错配，原生构造直接消费策略枚举。52 项定向及相邻测试通过。
 - [ ] 参考 `CPhysicalCTEProducer::FMaterialize` 与 `CCostModelGPDB::CostCTEProducer` 的明确物理模式职责，在 DuckDB 中表达流式共享、缓冲、物化和重复执行的适用条件、重扫要求、执行次数、读写量及资源生命周期。
 - [ ] 候选、要求/派生属性、成本输入、资源准入和最终固定构造消费同一模式合同；自适应执行分清必需/条件内存与对应成本，不统一按完整物化估价，也不绕过硬内存约束。
 - [ ] 复用[条件内存排名修复](gporca_alignment_a6_cte_admission.md)，不重新定位已修复的比较错误；用留出样本、消费者阻塞/取消/重扫及实际峰值关闭剩余模式与资源估价缺口。单次执行成功不等于峰值边界证明，A5.4 已验收的基础 CTE 流程保持关闭。

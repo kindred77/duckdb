@@ -1687,7 +1687,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				auto &decoded = retained ? *retained : transient;
 				if (!decoded) {
 					ScanReadTimer decode_time(scan_metrics, &ScanReadMetrics::delta_value_decode_ns);
-					decoded = make_uniq<Vector>(types[column]);
+					decoded = make_uniq<Vector>(types[column], nullptr);
 					DecodeColumnPage(page, snapshot.domain->manager.GetBufferAllocator(), *decoded,
 					                 policy.page_max_bytes);
 					if (scan_metrics) {
@@ -1891,11 +1891,9 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 idx_t ReadPageWorkspaceBound(const StorageTableInfo &table, const StorageRowGroupInfo &group, idx_t first,
                              std::span<const uint32_t> columns, bool include_targets, idx_t selected,
                              idx_t multiplicity, idx_t limit) {
-	const auto page = std::find_if(group.pages.begin(), group.pages.end(), [&](const StoragePageEntry &entry) {
-		return entry.column_id == 0 && first >= entry.first_row_ordinal &&
-		       first - entry.first_row_ordinal < entry.row_count;
-	});
-	Require(page != group.pages.end(), "Read has no original primary page");
+	Require(first <= UINT32_MAX, "Read has no original primary page");
+	const auto page = migration::codec::FindGroupPrimaryPage(group, uint32_t(first));
+	Require(page, "Read has no original primary page");
 	vector<uint32_t> ids(columns.begin(), columns.end());
 	if (include_targets && std::find(ids.begin(), ids.end(), table.definition.primary_key_column) == ids.end()) {
 		ids.push_back(table.definition.primary_key_column);
@@ -1917,12 +1915,17 @@ idx_t ReadPageWorkspaceBound(const StorageTableInfo &table, const StorageRowGrou
 	if (column_count) {
 		bound(column_count, chunks * 512);
 	}
+	idx_t next_physical = 0;
 	for (auto id : ids) {
-		const auto physical = std::find_if(table.definition.columns.begin(), table.definition.columns.end(),
-		                                   [&](const StorageColumn &spec) { return spec.column_id == id; });
-		Require(physical != table.definition.columns.end(), "Unknown page column");
-		const auto source = migration::codec::FindGroupPage(
-		    group, uint32_t(physical - table.definition.columns.begin()), page->page_ordinal);
+		if (next_physical >= table.definition.columns.size() ||
+		    table.definition.columns[next_physical].column_id != id) {
+			const auto physical = std::find_if(table.definition.columns.begin(), table.definition.columns.end(),
+			                                   [&](const StorageColumn &spec) { return spec.column_id == id; });
+			Require(physical != table.definition.columns.end(), "Unknown page column");
+			next_physical = physical - table.definition.columns.begin();
+		}
+		const auto source = migration::codec::FindGroupPage(group, uint32_t(next_physical), page->page_ordinal);
+		++next_physical;
 		Require(source, "Selected column has no original page");
 		bound(source->page_bytes, 16 + multiplicity * 4);
 	}
@@ -2001,11 +2004,8 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 		}
 		const auto &group = groups.at(locations[probe]->group_id);
 		const auto ordinal = locations[probe]->row_ordinal;
-		const auto first = std::find_if(group.pages.begin(), group.pages.end(), [&](const StoragePageEntry &entry) {
-			return entry.column_id == 0 && ordinal >= entry.first_row_ordinal &&
-			       ordinal - entry.first_row_ordinal < entry.row_count;
-		});
-		Require(first != group.pages.end(), "Lookup row has no original primary page");
+		const auto first = migration::codec::FindGroupPrimaryPage(group, ordinal);
+		Require(first, "Lookup row has no original primary page");
 		pages[{group.row_group_id, first->page_ordinal}].push_back({ordinal, result.positions.size()});
 		result.positions.push_back(probe);
 	}

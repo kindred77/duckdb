@@ -510,11 +510,18 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 			throw InternalException("Unexpected frozen program on the selected implementation");
 		}
 		break;
-	case NativePhysicalImplementation::MATERIALIZED_CTE:
-		SelectedProgram<NativeCTEParameters>(node, "Missing frozen native CTE parameters")
-		    .Validate(context, logical.Cast<LogicalMaterializedCTE>());
+	case NativePhysicalImplementation::MATERIALIZED_CTE: {
+		const auto &program = SelectedProgram<NativeCTEParameters>(node, "Missing frozen native CTE parameters");
+		const auto materialized = IsAlternateNativePhysicalOperator(node.physical_operator);
+		const auto policy = materialized ? CTEExecutionPolicy::MATERIALIZE : CTEExecutionPolicy::ADAPTIVE;
+		if (node.physical_operator != EncodeNativePhysicalOperator(node.implementation, materialized) ||
+		    program.execution_policy != policy) {
+			throw InternalException("Frozen native CTE program differs from the selected CTE execution policy");
+		}
+		program.Validate(context, logical.Cast<LogicalMaterializedCTE>());
 		preflight.has_cte = true;
 		break;
+	}
 	case NativePhysicalImplementation::EXPLAIN: {
 		if (!std::holds_alternative<std::monostate>(node.program)) {
 			throw InternalException("Unexpected frozen program on EXPLAIN");
@@ -713,7 +720,7 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		const auto &program = *std::get<shared_ptr<const NativeCTEParameters>>(node.program);
 		auto &result = BuildNativeMaterializedCTE(generator.context, generator, local.Cast<LogicalMaterializedCTE>(),
 		                                          program.producer_types, node.children[0]->subtree_has_side_effects,
-		                                          program.execution_policy == CTEExecutionPolicy::ADAPTIVE, child);
+		                                          program.execution_policy, child);
 		program.ValidateProducer(result.children[0]);
 		return result;
 	}
