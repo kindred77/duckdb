@@ -4681,7 +4681,8 @@ TEST_CASE("CBO resumed binding history preserves opaque and expanded inputs acro
 	const bool expand_left = GENERATE(false, true);
 	const bool expand_right = GENERATE(false, true);
 	const bool reverse = GENERATE(false, true);
-	CAPTURE(expand_left, expand_right, reverse);
+	const bool publish = GENERATE(false, true);
+	CAPTURE(expand_left, expand_right, reverse, publish);
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto binder = Binder::CreateBinder(*con.context);
@@ -4706,7 +4707,34 @@ TEST_CASE("CBO resumed binding history preserves opaque and expanded inputs acro
 		auto root = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(input(1, false), input(2, true)));
 		const auto expression = memo.GetRepresentativeExpressionId(root);
 		const auto children = memo.GetChildGroups(expression);
-		vector<Pair> seen;
+		vector<Pair> seen, rejected;
+		auto table = [](Pair binding) {
+			return 100 + 3 * binding.first + binding.second;
+		};
+		auto verify = [&]() {
+			vector<idx_t> expected_tables, actual;
+			if (publish) {
+				for (auto entry : seen) {
+					expected_tables.push_back(table(entry));
+				}
+			}
+			for (auto member : memo.GetLogicalGroupExpressions(root)) {
+				if (member == expression) {
+					continue;
+				}
+				const auto &op = memo.GetOperatorSnapshot(member).GetOperator().Cast<LogicalProjection>();
+				actual.push_back(op.table_index.index);
+				auto mapping = memo.GetGroupSlotMapping(root, memo.GetExpressionGroup(member));
+				REQUIRE(mapping == vector<idx_t> {1, 0, 3, 2});
+				for (idx_t slot = 0; slot < 4; slot++) {
+					auto value = slot == 0 || slot == 3 ? Value::INTEGER(42) : Value("alias");
+					CHECK(op.expressions[mapping[slot]]->Cast<BoundConstantExpression>().GetValue() == value);
+				}
+			}
+			std::sort(expected_tables.begin(), expected_tables.end());
+			std::sort(actual.begin(), actual.end());
+			REQUIRE(actual == expected_tables);
+		};
 		NativeRuleRegistry registry;
 		NativeRuleDefinition rule;
 		rule.name = "observe_reordered_merge";
@@ -4716,7 +4744,7 @@ TEST_CASE("CBO resumed binding history preserves opaque and expanded inputs acro
 		rule.legal = [](const MemoBinding &, NativeRuleContext &) {
 			return true;
 		};
-		rule.generate = [&](const MemoBinding &binding, NativeRuleContext &, NativeCandidateEmitter &) {
+		rule.generate = [&](const MemoBinding &binding, NativeRuleContext &, NativeCandidateEmitter &emit) {
 			REQUIRE(binding.children.size() == 2);
 			auto observe = [&](idx_t side, bool expand) -> idx_t {
 				const auto &child = binding.children[side];
@@ -4734,7 +4762,20 @@ TEST_CASE("CBO resumed binding history preserves opaque and expanded inputs acro
 				CHECK(op.expressions[mapping[1 - side]]->Cast<BoundConstantExpression>().GetValue() == Value("alias"));
 				return op.table_index.index;
 			};
-			seen.emplace_back(observe(0, expand_left), observe(1, expand_right));
+			Pair entry {observe(0, expand_left), observe(1, expand_right)};
+			if (publish) {
+				auto alt = input(table(entry), true);
+				alt->expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+				alt->expressions.push_back(make_uniq<BoundConstantExpression>(Value("alias")));
+				alt->ResolveOperatorTypes();
+				auto dummy = memo.GetChildGroups(memo.GetRepresentativeExpressionId(children[0])).at(0);
+				if (!emit.EmitCandidate(NativeOperatorSnapshot::CaptureOperator(std::move(alt)).snapshot, {dummy},
+				                        {1, 0, 3, 2})) {
+					rejected.push_back(entry);
+					return;
+				}
+			}
+			seen.push_back(entry);
 		};
 		auto id = registry.RegisterRule(std::move(rule));
 		SearchBudget budget(*con.context, 100000);
@@ -4744,6 +4785,7 @@ TEST_CASE("CBO resumed binding history preserves opaque and expanded inputs acro
 			jobs.Prepare(stage, jobs.SelectExplorationRules(vector<RuleId> {id}));
 			if (!scheduled) {
 				REQUIRE(search.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+				verify();
 				return;
 			}
 			SearchScheduler scheduler(budget);
@@ -4759,6 +4801,7 @@ TEST_CASE("CBO resumed binding history preserves opaque and expanded inputs acro
 			SearchBudget::WorkScope resume(budget, limit, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 			REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
 			REQUIRE(jobs.GetState(root) == MemoState::EXPLORED);
+			verify();
 		};
 		explore(0, optional_idx());
 		REQUIRE(seen == vector<Pair> {{expand_left ? 1U : 0U, expand_right ? 2U : 0U}});
@@ -4767,6 +4810,11 @@ TEST_CASE("CBO resumed binding history preserves opaque and expanded inputs acro
 		const auto before = budget.GetConsumedWork();
 		explore(0, cut);
 		const auto work = budget.GetConsumedWork() - before;
+		REQUIRE(rejected.size() <= (cut.IsValid() ? 1U : 0U));
+		if (!rejected.empty()) {
+			REQUIRE(std::count(seen.begin(), seen.end(), rejected.front()) == 1);
+			rejected.clear();
+		}
 		const auto first = seen;
 		explore(0, optional_idx());
 		CHECK(seen == first);
@@ -4777,6 +4825,7 @@ TEST_CASE("CBO resumed binding history preserves opaque and expanded inputs acro
 		std::sort(seen.begin(), seen.end());
 		CHECK(sorted == seen);
 		CHECK_FALSE(budget.IsExhausted());
+		CHECK(rejected.empty());
 		return make_pair(work, sorted);
 	};
 	vector<Pair> expected;
