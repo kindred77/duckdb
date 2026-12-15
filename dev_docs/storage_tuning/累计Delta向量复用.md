@@ -33,3 +33,5 @@ red_build_01 六目标真实69步/154.212秒完成；公共 StorageWriteMetrics 
 最终source/六模块/cache、统计源及三批构建日志分别归档integrated与build_logs。该生产版本保留原旧值散写路径；prototype的15项GREEN及四轮ABBA仅用于原型评价，未冒充最终优化验收。无需因集成无关统计改动重跑旧容量/长窗或重复本原型计时。
 
 再次push因远端前进被拒，审查7e7efffeded与原压缩/分区资格条件一致后正常合并为3339bee6a29：只将无group、保序、grouping sets/functions等既有不适用条件前置root predicate，避免无效匹配。六目标8步55.329秒、3项12秒定向及37项实际CLI全部冻结通过；本机core C++仍OFF。源/模块另存aggregate_root_integrated，原型计时不变，不重复容量/长窗。
+
+第二次push遇远端a42968ea6e7，审查AggregateFilterExtractor与原FilterPushdown职责后正常合并f1a2fd32d0f：无有效聚合FILTER的惰性region免建片段，原输入/不透明孩子谓词保持。六目标8步53.395秒、3项12秒/0skip及6项RBO/CBO实际SQL（全部FILTER、混合FILTER、输入WHERE+GROUP+HAVING）冻结通过；模块/源另存filter_integrated。本机core C++仍OFF，未重跑原型或容量。

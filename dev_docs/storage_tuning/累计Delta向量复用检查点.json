@@ -43,5 +43,14 @@
     "build": "delta_scatter_root_merge_build_01: 8 steps / 55.329 seconds",
     "unit": "delta_scatter_root_merge_green_01: 3 passed / 0 skipped / frozen",
     "cli": "delta_scatter_root_merge_cli_01: 37 passed / frozen"
+  },
+  "filter_integration": {
+    "head": "f1a2fd32d0f389755f48081d36b2d8688cf2a20f",
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 53.39486789982766
+    },
+    "unit": "delta_scatter_filter_merge_green_01: 3 passed / 0 skipped / frozen",
+    "cli": "delta_scatter_filter_merge_cli_01: 6 passed / frozen"
   }
 }
