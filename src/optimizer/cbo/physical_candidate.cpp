@@ -4303,6 +4303,7 @@ struct NativePhysicalCandidateProvider::State {
 			FinalizeStagedFilter(result, expression);
 		}
 		PrepareStatisticsRequests(result, work);
+		result.complete_for_template = implementation == NativePhysicalImplementation::PROJECTION;
 		result.executable = true;
 		return result;
 	}

@@ -140,6 +140,8 @@ private:
 	shared_ptr<const NativeStatisticsSnapshot> group_statistics;
 };
 
+struct SearchCandidate;
+
 struct OptimizationContext {
 	OptimizationContextKey key;
 	OptimizationContextState state = OptimizationContextState::UNOPTIMIZED;
@@ -150,6 +152,10 @@ struct OptimizationContext {
 	vector<GroupExpressionId> enforcers;
 	bool seeded = false;
 	bool seed_active = false;
+
+private:
+	friend class SearchEngine;
+	unique_ptr<SearchCandidate> prepared_seed;
 };
 
 struct ChildOptimizationRequest {
@@ -177,6 +183,8 @@ struct SearchCandidate {
 	GroupExpressionId physical_expression;
 	//! The provider validates a fixed native implementation before marking this true.
 	bool executable = false;
+	//! The seed supplies the entire preparation batch for this physical template and request.
+	bool complete_for_template = false;
 	bool enforcer = false;
 	vector<GroupId> children;
 	//! Physical child slots in optimization order; empty means increasing slot order.

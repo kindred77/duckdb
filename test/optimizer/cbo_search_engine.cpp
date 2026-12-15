@@ -2522,6 +2522,13 @@ public:
 		return NativePhysicalCandidateProvider::GetSeedCandidates(group, required, environment, budget);
 	}
 
+	SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
+	                                      const SearchEnvironment &environment, SearchBudget &budget) override {
+		prepared[memo.GetPhysicalExpression(physical).origin.index]++;
+		return NativePhysicalCandidateProvider::PrepareCandidate(physical, required, environment, budget);
+	}
+
+	unordered_map<idx_t, idx_t> prepared;
 	unordered_map<idx_t, vector<idx_t>> seed_versions;
 
 	ImplementationTemplateBatch GetImplementationTemplates(GroupExpressionId expression,
@@ -2613,6 +2620,10 @@ TEST_CASE("CBO main job rebinds native root statistics after exploration", "[cbo
 	REQUIRE(result.best->baseline_statistics->version == result.best->key.statistics);
 	if (!exhaust) {
 		REQUIRE(engine.GetMemoState(root) >= MemoState::IMPLEMENTED);
+		const auto representative = memo.GetRepresentativeExpressionId(root);
+		for (const auto member : memo.GetLogicalGroupExpressions(root)) {
+			CHECK(provider.prepared[member.index] == (member == representative ? 0 : 1));
+		}
 		auto used = budget.GetConsumedWork();
 		auto repeated = engine.Optimize(root, required, {}, last);
 		REQUIRE(repeated.outcome == SearchOutcome::COMPLETED);
