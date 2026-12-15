@@ -521,29 +521,33 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	return ApplyRule(expression, rule_id, jobs->GetExplorationStage());
 }
 
+namespace {
+struct ApplicationGuard {
+	explicit ApplicationGuard(bool &active) : active(active) {
+		if (active) {
+			throw InternalException("Cannot reenter native rule application");
+		}
+		active = true;
+	}
+	~ApplicationGuard() {
+		active = false;
+	}
+	bool &active;
+};
+} // namespace
+
 NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleId rule_id, idx_t stage,
                                              optional<ApplicationCheck> checked,
                                              optional_ptr<unique_ptr<ApplicationProgress>> continuation) {
-	if (applying) {
-		throw InternalException("Cannot reenter native rule application");
-	}
-	struct ApplicationGuard {
-		explicit ApplicationGuard(bool &active) : active(active) {
-			active = true;
-		}
-		~ApplicationGuard() {
-			active = false;
-		}
-		bool &active;
-	} guard(applying);
+	ApplicationGuard guard(applying);
 	unique_ptr<ApplicationProgress> saved;
 	if (continuation) {
 		saved = std::move(*continuation);
-		if (saved && (saved->memo_version != memo.GetVersion() || saved->memo_revision != memo.GetRevision() ||
-		              saved->scope != application_scope || budget.HasThrowingWorkLimit())) {
+		if (saved && !IsCurrentApplication(*saved)) {
 			saved.reset();
 		}
 	}
+	D_ASSERT(!saved || saved->cursor);
 	auto group = memo.ResolveGroup(memo.GetExpressionGroup(expression));
 	auto &rule = registry.rules[rule_id.index];
 	if (!IsRuleEnabled(rule)) {
@@ -746,25 +750,72 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 			stop = NativeRuleResult::WORK_LIMIT;
 		}
 	}
-	for (auto &candidate : progress.staged) {
-		if (candidate.plan) {
-			if (!sink.InsertPlanCandidate(rule_id, candidate.source, group, std::move(*candidate.plan),
-			                              std::move(candidate.output_mapping))) {
-				return NativeRuleResult::BUDGET_EXHAUSTED;
-			}
-		} else if (!sink.InsertCandidate(rule_id, candidate.source, group, std::move(candidate.snapshot),
-		                                 std::move(candidate.children), std::move(candidate.output_mapping))) {
-			return NativeRuleResult::BUDGET_EXHAUSTED;
-		}
+	progress.rule = rule_id;
+	progress.target = group;
+	if (saved) {
+		saved->cursor.reset();
+		return PublishApplication(std::move(saved), *continuation);
 	}
-	for (auto &key : progress.completed_bindings) {
-		generated_bindings.insert(std::move(key));
+	if (!PublishCandidates(progress, false)) {
+		return NativeRuleResult::BUDGET_EXHAUSTED;
 	}
 	if (complete_application && stop == NativeRuleResult::COMPLETED) {
 		completed_applications[expression.index][rule_id.index] = std::move(checkpoint);
 		application_revision++;
 	}
 	return stop;
+}
+
+bool NativeRuleSearch::IsCurrentApplication(const ApplicationProgress &progress) const {
+	return progress.memo_version == memo.GetVersion() && progress.memo_revision == memo.GetRevision() &&
+	       progress.scope == application_scope && !budget.HasThrowingWorkLimit();
+}
+
+bool NativeRuleSearch::PublishCandidates(ApplicationProgress &progress, bool resumable) {
+	auto insert_work = resumable ? optional_ptr<idx_t>(progress.insert_work) : nullptr;
+	for (; progress.next_candidate < progress.staged.size(); progress.next_candidate++) {
+		auto &candidate = progress.staged[progress.next_candidate];
+		if (candidate.plan) {
+			if (!sink.TryInsertPlanCandidate(progress.rule, candidate.source, progress.target,
+			                                 std::move(*candidate.plan), std::move(candidate.output_mapping),
+			                                 insert_work)) {
+				return false;
+			}
+		} else if (!sink.TryInsertCandidate(progress.rule, candidate.source, progress.target,
+		                                    std::move(candidate.snapshot), std::move(candidate.children),
+		                                    std::move(candidate.output_mapping))) {
+			return false;
+		}
+		progress.insert_work = 0;
+	}
+	for (auto &key : progress.completed_bindings) {
+		generated_bindings.insert(std::move(key));
+	}
+	return true;
+}
+
+NativeRuleResult NativeRuleSearch::PublishApplication(unique_ptr<ApplicationProgress> progress,
+                                                      unique_ptr<ApplicationProgress> &continuation) {
+	if (PublishCandidates(*progress, true)) {
+		return NativeRuleResult::COMPLETED;
+	}
+	// Earlier candidates from this same application may have changed the Memo.
+	progress->memo_version = memo.GetVersion();
+	progress->memo_revision = memo.GetRevision();
+	continuation = std::move(progress);
+	return NativeRuleResult::BUDGET_EXHAUSTED;
+}
+
+optional<NativeRuleResult> NativeRuleSearch::ResumePublication(unique_ptr<ApplicationProgress> &continuation) {
+	if (!continuation || continuation->cursor) {
+		return nullopt;
+	}
+	if (!IsCurrentApplication(*continuation)) {
+		continuation.reset();
+		return nullopt;
+	}
+	ApplicationGuard guard(applying);
+	return PublishApplication(std::move(continuation), continuation);
 }
 
 NativeRuleSearch::~NativeRuleSearch() = default;

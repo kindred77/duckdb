@@ -121,6 +121,14 @@ public:
 	const vector<NativeCandidateRecord> &GetCandidateRecords() const;
 
 private:
+	friend class NativeRuleSearch;
+	optional<MemoInsertion> TryInsertCandidate(RuleId rule, GroupExpressionId source, GroupId target,
+	                                           unique_ptr<NativeOperatorSnapshot> &&snapshot,
+	                                           vector<GroupId> &&children, vector<idx_t> &&output_mapping);
+	//! With a work counter, admit the entire transaction before moving its candidate into the Memo.
+	optional<MemoInsertion> TryInsertPlanCandidate(RuleId rule, GroupExpressionId source, GroupId target,
+	                                               NativeCandidatePlan &&candidate, vector<idx_t> &&output_mapping,
+	                                               optional_ptr<idx_t> insert_work);
 	Memo &memo;
 	SearchBudget &budget;
 	vector<NativeCandidateRecord> records;

@@ -188,6 +188,10 @@ private:
 		optional<MemoBinding> binding;
 		vector<NativeCandidateEmitter::Candidate> staged;
 		vector<BindingHistory> completed_bindings;
+		RuleId rule;
+		GroupId target;
+		idx_t next_candidate = 0;
+		idx_t insert_work = 0;
 		idx_t memo_version = 0;
 		idx_t memo_revision = 0;
 		idx_t scope = 0;
@@ -213,6 +217,11 @@ private:
 	NativeRuleResult ApplyRule(GroupExpressionId expression, RuleId rule, idx_t stage,
 	                           optional<ApplicationCheck> checked = nullopt,
 	                           optional_ptr<unique_ptr<ApplicationProgress>> continuation = nullptr);
+	bool IsCurrentApplication(const ApplicationProgress &progress) const;
+	bool PublishCandidates(ApplicationProgress &progress, bool resumable);
+	NativeRuleResult PublishApplication(unique_ptr<ApplicationProgress> progress,
+	                                    unique_ptr<ApplicationProgress> &continuation);
+	optional<NativeRuleResult> ResumePublication(unique_ptr<ApplicationProgress> &continuation);
 	void ResetApplications() noexcept;
 
 	bool IsRuleEnabled(const NativeRuleDefinition &rule) const;
