@@ -1064,15 +1064,62 @@ static NativeStatisticsView RebindCTEStatistics(NativeStatisticsView producer, L
 	return producer;
 }
 
+static MemoSlotMapping ValidatePlanStatisticsChild(const Memo &memo, SearchBudget &budget, StatisticsVersion current,
+                                                   GroupId input, const vector<LogicalType> &types,
+                                                   const shared_ptr<const NativeStatisticsSnapshot> &child) {
+	budget.RecordMandatoryWork();
+	if (!child || !(child->version == current) || !child->group.IsValid() ||
+	    child->group.index >= memo.GetGroupCount() || memo.ResolveGroup(child->group) != memo.ResolveGroup(input)) {
+		throw InvalidInputException("CBO plan statistics have a foreign or missing child");
+	}
+	if (!child->HasCurrentGroup(memo, budget)) {
+		throw InvalidInputException("stale CBO statistics child group");
+	}
+	const auto &bindings = memo.GetOriginalOutputBindings(child->group);
+	const auto &columns = child->GetColumns();
+	auto mapping = memo.GetSlotMapping(input, child->group, [&]() { budget.RecordMandatoryWork(); });
+	if (child->bindings != bindings || columns.size() != bindings.size() || mapping.GetColumnCount() != types.size() ||
+	    columns.size() != types.size() || !std::isfinite(child->width_bytes) || child->width_bytes < 0 ||
+	    (child->rows.IsValid() && child->rows.GetIndex() != child->estimated_rows)) {
+		throw InvalidInputException("CBO plan statistics have an invalid child layout or estimate");
+	}
+	for (idx_t slot = 0; slot < mapping.GetColumnCount(); slot++) {
+		budget.RecordMandatoryWork();
+		const auto &column = columns[mapping.GetTarget(slot)];
+		if (!column.type.EqualsIncludingCollation(types[slot]) ||
+		    (column.statistics && !column.statistics->GetType().EqualsIncludingCollation(column.type))) {
+			throw InvalidInputException("CBO plan statistics change a selected child type");
+		}
+	}
+	return mapping;
+}
+
 shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetPlanStatisticsSnapshot(
     GroupExpressionId expression, GroupId group, const vector<shared_ptr<const NativeStatisticsSnapshot>> &children,
     const vector<NativeStatisticsScope> &outer, const vector<NativeCTEStatistics> &ctes) {
-	// A representative scan without external inputs derives exactly the group's frozen statistics.
-	if (children.empty() && outer.empty() && ctes.empty() && group.IsValid() && group.index < memo.GetGroupCount() &&
-	    expression == memo.GetRepresentativeExpressionId(group) && memo.GetChildGroups(expression).empty() &&
-	    memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_GET &&
-	    !memo.GetPartitionedSource(expression).IsValid() && !memo.GetPartitionEstimate(expression)) {
-		return GetGroupStatisticsSnapshot(group);
+	if (outer.empty() && ctes.empty() && group.IsValid() && group.index < memo.GetGroupCount() &&
+	    expression == memo.GetRepresentativeExpressionId(group) && !memo.GetPartitionedSource(expression).IsValid() &&
+	    !memo.GetPartitionEstimate(expression)) {
+		const auto type = memo.GetOperatorSnapshot(expression).GetOperator().type;
+		const auto &inputs = memo.GetChildGroups(expression);
+		if (type == LogicalOperatorType::LOGICAL_GET && children.empty() && inputs.empty()) {
+			return GetGroupStatisticsSnapshot(group);
+		}
+		if (type == LogicalOperatorType::LOGICAL_PROJECTION && children.size() == 1 && inputs.size() == 1) {
+			// Only this provider's canonical child proves the projection used the same population.
+			CheckCurrent();
+			auto child = group_statistics.find(inputs[0].index);
+			if (child != group_statistics.end() && child->second == children[0] &&
+			    memo.GetCorrelatedColumns(group).empty()) {
+				auto projection = group_statistics.find(group.index);
+				if (projection != group_statistics.end()) {
+					ValidatePlanStatisticsChild(memo, budget, version, inputs[0],
+					                            memo.GetOperatorSnapshot(expression).GetChildOutputTypes()[0],
+					                            children[0]);
+					return projection->second;
+				}
+			}
+		}
 	}
 	auto view = GetPlanStatistics(expression, children, outer, ctes);
 	auto mapping =
@@ -1199,34 +1246,9 @@ NativeStatisticsView NativeStatisticsProvider::GetPlanStatistics(
 	vector<NativeStatisticsView> inputs;
 	inputs.reserve(children.size());
 	for (idx_t i = 0; i < children.size(); i++) {
-		budget.RecordMandatoryWork();
 		const auto &child = children[i];
-		if (!child || !(child->version == current) || !child->group.IsValid() ||
-		    child->group.index >= memo.GetGroupCount() ||
-		    memo.ResolveGroup(child->group) != memo.ResolveGroup(groups[i])) {
-			throw InvalidInputException("CBO plan statistics have a foreign or missing child");
-		}
-		if (!child->HasCurrentGroup(memo, budget)) {
-			throw InvalidInputException("stale CBO statistics child group");
-		}
-		const auto &bindings = memo.GetOriginalOutputBindings(child->group);
-		const auto &types = snapshot.GetChildOutputTypes()[i];
-		const auto &columns = child->GetColumns();
-		auto mapping = memo.GetSlotMapping(groups[i], child->group, [&]() { budget.RecordMandatoryWork(); });
-		if (child->bindings != bindings || columns.size() != bindings.size() ||
-		    mapping.GetColumnCount() != types.size() || columns.size() != types.size() ||
-		    !std::isfinite(child->width_bytes) || child->width_bytes < 0 ||
-		    (child->rows.IsValid() && child->rows.GetIndex() != child->estimated_rows)) {
-			throw InvalidInputException("CBO plan statistics have an invalid child layout or estimate");
-		}
-		for (idx_t slot = 0; slot < mapping.GetColumnCount(); slot++) {
-			budget.RecordMandatoryWork();
-			const auto &column = columns[mapping.GetTarget(slot)];
-			if (!column.type.EqualsIncludingCollation(types[slot]) ||
-			    (column.statistics && !column.statistics->GetType().EqualsIncludingCollation(column.type))) {
-				throw InvalidInputException("CBO plan statistics change a selected child type");
-			}
-		}
+		auto mapping =
+		    ValidatePlanStatisticsChild(memo, budget, current, groups[i], snapshot.GetChildOutputTypes()[i], child);
 		auto input = NativeStatisticsView::Remap(child->CopyDerivationInput(budget), mapping,
 		                                         snapshot.GetChildOutputBindings()[i], budget);
 		inputs.push_back(std::move(input));

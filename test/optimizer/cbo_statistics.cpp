@@ -308,6 +308,48 @@ TEST_CASE("CBO selected scans reuse group snapshots only without external popula
 	                    Catch::Contains("stale CBO statistics"));
 }
 
+TEST_CASE("CBO representative projections reuse only the canonical child population",
+          "[cbo][cbo_statistics][cbo_representative_projection]") {
+	const bool known = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	vector<unique_ptr<Expression>> columns;
+	for (auto slot : ProjectionIndex::GetIndexes(64)) {
+		columns.push_back(
+		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), slot)));
+	}
+	auto plan = make_uniq<LogicalProjection>(TableIndex(2), std::move(columns));
+	plan->children.push_back(StatisticsScan(make_shared_ptr<idx_t>(0), known, LogicalType::INTEGER, 64));
+	plan->ResolveOperatorTypes();
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto input = memo.GetChildGroups(expression)[0];
+	auto outer = memo.InsertLogicalPlan(StatisticsConstants(9, false));
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto child = provider.GetGroupStatisticsSnapshot(input);
+	auto group = provider.GetGroupStatisticsSnapshot(root);
+	auto independent = provider.CreateSnapshot(input, provider.GetGroupStatistics(input), budget);
+	const auto start = budget.GetMandatoryWorkCount();
+	auto derived = provider.GetPlanStatisticsSnapshot(expression, root, {independent});
+	REQUIRE(derived != group);
+	REQUIRE(*derived == *group);
+	const auto before = budget.GetMandatoryWorkCount();
+	auto selected = provider.GetPlanStatisticsSnapshot(expression, root, {child});
+	CHECK(selected == group);
+	CHECK(budget.GetMandatoryWorkCount() - before < (before - start) / 2);
+	auto frame = provider.GetGroupStatisticsSnapshot(outer);
+	auto scoped = provider.GetPlanStatisticsSnapshot(expression, root, {child}, {{frame, 1}});
+	REQUIRE(scoped->dependencies.size() == 1);
+	CHECK(scoped->dependencies[0].group == outer);
+	REQUIRE_THROWS_WITH(provider.GetPlanStatisticsSnapshot(expression, root, {frame}), Catch::Contains("foreign"));
+	con.Rollback();
+	REQUIRE_THROWS_WITH(provider.GetPlanStatisticsSnapshot(expression, root, {child}),
+	                    Catch::Contains("stale CBO statistics"));
+}
+
 TEST_CASE("CBO compression bindings share query-owned source statistics",
           "[cbo][cbo_statistics][cbo_rule_statistics_service]") {
 	const bool expired = GENERATE(false, true);
@@ -2554,7 +2596,9 @@ TEST_CASE("CBO fixed output statistics retain the selected input dependency proo
 	auto selected =
 	    make_shared_ptr<const NativeStatisticsSnapshot>(original->version, child, original->CopyStatistics(budget),
 	                                                    budget, original->group_version, std::move(dependencies));
+	auto canonical = provider.GetGroupStatisticsSnapshot(root);
 	auto fixed = provider.GetPlanStatisticsSnapshot(expression, root, {selected});
+	REQUIRE(fixed != canonical);
 	REQUIRE(fixed->HasCurrentGroup(memo, budget));
 	vector<unique_ptr<Expression>> output;
 	for (auto slot : ProjectionIndex::GetIndexes(2)) {
