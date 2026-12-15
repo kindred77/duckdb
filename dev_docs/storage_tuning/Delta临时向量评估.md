@@ -41,3 +41,5 @@ A2 完成后，已逐 SHA 恢复原源码和两个镜像，刷新源码 mtime，
 原实现恢复后六目标实际6步重建通过，restored_green_01为10项/11秒、0skip、冻结通过；源码逐SHA与原A一致。当前源/六模块/cache/驱动另归档delta_empty_vector_restored_20261215a。
 
 共享远端505f2ae9dde/bc9111f6044已审查并正常合并：已发布统计证明按性质纪元分段重验，探索完成任务保留当前规则/辅助来源位置，Memo或应用发布修订变化重建，整轮完成才发布。公共rule_registry.hpp/statistics_provider.hpp闭包六目标真实13步/77.573秒重建通过；delta_empty_vector_merge_green_01为17项/13秒、0skip、冻结通过，涵盖原Delta页/累计读资源、PK批读、CBO实际源/列事实/staged/绑定及SQL多tablet。core C++仍OFF，不冒称远端204项core检查；源/六模块/cache与对应CBO源归档delta_empty_vector_merged_20261215a，storage_data仍逐SHA为原A，两种优化候选均未落地，原窗口保持各自冻结身份。
+
+共享远端f8ba9eaef39再次审查并正常合并：规则应用检查点按原组/槽/成员/过滤及统计证明位置继续重验，同一性质纪元保留进度、完整键完成才更新应用状态。rule_registry.hpp真实依赖闭包六目标8步/53.032秒重建通过；publish_merge_green_01为17项/14秒、0skip、冻结通过，core C++仍OFF。源/六模块/cache及CBO源另归档delta_empty_vector_publish_merged_20261215a；storage_data仍逐SHA为原A，候选未落地，前轮诊断身份不变。

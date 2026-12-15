@@ -549,5 +549,21 @@
     "storage_source_remains_original_A": true,
     "manifest": "F:/db_test_data/storage_tuning_20261213/evidence/delta_empty_vector_merged_20261215a/manifest.json",
     "manifest_sha256": "b034e0c81cd13056ea89dbcaaeb5ff70e15e8c115720e2c60bafead07fc38b66"
+  },
+  "publication_integration": {
+    "head": "94fc979b3e369ccb04fca76e39e16c1a0e9d07f9",
+    "remote": "f8ba9eaef39",
+    "build": ".superpowers/sdd/storage_s2_s3/runs/delta_empty_vector_publish_merge_build_01",
+    "steps": 8,
+    "build_seconds": 53.032414900138974,
+    "gate": "F:/db_test_data/storage_tuning_20261213/runs/delta_empty_vector_publish_merge_green_01",
+    "passed": 17,
+    "skipped": 0,
+    "test_seconds": 14,
+    "frozen_unchanged": true,
+    "core_cpp_tests_enabled": false,
+    "storage_source_remains_original_A": true,
+    "manifest": "F:/db_test_data/storage_tuning_20261213/evidence/delta_empty_vector_publish_merged_20261215a/manifest.json",
+    "manifest_sha256": "57e5b9c44d97ba05719d78582a6bd486395fe5fc60150cc3eb87e587ac486fca"
   }
 }
