@@ -312,6 +312,58 @@ TEST_CASE("CBO physical estimates avoid copying cached output columns",
 	REQUIRE_THROWS_WITH(provider.GetExpressionEstimate(expression), Catch::Contains("stale CBO statistics"));
 }
 
+TEST_CASE("CBO projection costing reads a wide child estimate without copying column statistics",
+          "[cbo][cbo_statistics][cbo_child_estimate]") {
+	const bool known = GENERATE(false, true);
+	const bool variable = GENERATE(false, true);
+	CAPTURE(known, variable);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	const idx_t width = 64;
+	auto calls = make_shared_ptr<idx_t>(0);
+	const auto type = variable ? LogicalType::VARCHAR : LogicalType::INTEGER;
+	auto scan = StatisticsScan(calls, known, type, width);
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(make_uniq<BoundColumnRefExpression>(type, scan->GetColumnBindings().back()));
+	auto projection = make_uniq<LogicalProjection>(TableIndex(2), std::move(expressions));
+	projection->children.push_back(std::move(scan));
+	projection->ResolveOperatorTypes();
+	Memo memo;
+	const auto root = memo.InsertLogicalPlan(std::move(projection));
+	const auto expression = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	auto templates = provider.GetImplementationTemplates(expression, budget);
+	REQUIRE(templates.complete);
+	REQUIRE(templates.expressions.size() == 1);
+	auto &entry = templates.expressions.front();
+	auto physical = memo.InsertPhysicalExpression(std::move(entry.physical), std::move(entry.children));
+	REQUIRE(physical);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	const auto full = statistics.GetGroupStatistics(memo.GetChildGroups(expression).at(0));
+	REQUIRE(full.columns.size() == width);
+	auto seed = provider.GetSeedCandidate(root, required, {}, budget);
+	REQUIRE(seed);
+	const auto before = budget.GetMandatoryWorkCount();
+	auto batch = provider.PrepareCandidate(physical->expression, required, {}, budget);
+	CHECK(budget.GetMandatoryWorkCount() - before < width);
+	REQUIRE(batch.complete);
+	REQUIRE(batch.candidates.size() == 1);
+	for (const auto &candidate : {reference<SearchCandidate>(*seed), reference<SearchCandidate>(batch.candidates[0])}) {
+		const auto &input = candidate.get().cost.inputs.at(0);
+		CHECK(input.global_rows == double(full.GetEstimatedRows()));
+		CHECK(input.local_rows == input.global_rows);
+		CHECK(input.width_bytes == full.width_bytes);
+		CHECK(input.has_unknown_rows == !known);
+		CHECK(input.has_variable_width == variable);
+	}
+	CHECK(*calls == (known ? 1 : 0));
+	con.Rollback();
+}
+
 TEST_CASE("CBO selected scans reuse group snapshots only without external populations",
           "[cbo][cbo_statistics][cbo_representative_scan]") {
 	const bool known = GENERATE(false, true);
