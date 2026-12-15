@@ -102,12 +102,6 @@ double EstimateProjectionExpressionWork(double rows, double expressions, double 
 	return NativeCandidateAdd((expressions - vector_expressions) * rows, vector_expressions * batches);
 }
 
-bool IsBatchProjection(const Expression &expression) {
-	return expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF ||
-	       (expression.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
-	        TypeIsConstantSize(expression.GetReturnType().InternalType()));
-}
-
 double EstimateStringArenaBytes(idx_t rows, idx_t width) {
 	if (width <= string_t::INLINE_LENGTH) {
 		return 0;
@@ -1702,7 +1696,7 @@ struct NativePhysicalCandidateProvider::State {
 			work.Step();
 			if (projection_slots.BindProjection(expression, share, next_projection) == next_projection) {
 				next_projection++;
-				reused.vector_expressions += IsBatchProjection(expression);
+				reused.vector_expressions += NativeScalarProperties::IsBatchProjection(expression);
 				return;
 			}
 			vector<reference<const Expression>> pending {expression};
@@ -3951,9 +3945,9 @@ struct NativePhysicalCandidateProvider::State {
 				work.Step();
 				auto reference = expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
 				projection.column_references_only = projection.column_references_only && reference;
-				projection.vector_expressions += IsBatchProjection(*expression);
 			}
-			result.cost.operation = projection.vector_expressions == op.expressions.size()
+			projection.vector_expressions = scalar.batch_projection_nodes;
+			result.cost.operation = projection.vector_expressions == scalar.node_count
 			                            ? CostOperation::VECTOR_PROJECTION
 			                            : CostOperation::PROJECTION;
 			if (!scalar.string_scan_inputs.empty()) {

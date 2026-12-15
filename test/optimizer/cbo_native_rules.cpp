@@ -1628,6 +1628,39 @@ TEST_CASE("CBO aggregate string work follows native argument and filter slots",
 	}
 }
 
+TEST_CASE("CBO projection prices nested vector references only on full batch paths",
+          "[cbo][cbo_native_rules][cbo_projection_batch_work]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE batch_input AS SELECT i AS a, i+1 AS b FROM range(4097) r(i)"));
+	con.BeginTransaction();
+	const auto rows = double(4097);
+	const auto batches = std::ceil(rows / double(STANDARD_VECTOR_SIZE));
+	auto check = [&](const string &sql, double expected) {
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT " + sql + " FROM batch_input");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		SearchEngine engine(memo, statistics, budget, provider, false);
+		auto result = engine.Optimize(root, required);
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(result.best);
+		REQUIRE(result.best->input.operation == CostOperation::PROJECTION);
+		CHECK(result.best->input.extra_cpu_work == expected);
+	};
+	check("a::DOUBLE / b::DOUBLE, a", 3 * rows + 3 * batches);
+	check("a + 2147483648", rows + 2 * batches);
+	check("CASE WHEN a > b THEN a ELSE b END", 6 * rows);
+	con.Rollback();
+}
+
 TEST_CASE("CBO fixed common expression candidates price and execute the same input",
           "[cbo][cbo_native_rules][cbo_cse_candidate]") {
 	const idx_t profile = GENERATE(0, 1, 2, 3);
@@ -1701,8 +1734,8 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 	REQUIRE(rows_costed == double(input_rows));
 	const auto batches = std::ceil(rows_costed / double(STANDARD_VECTOR_SIZE));
 	const auto byte_work = strings ? double(length) / sizeof(uint64_t) : 0;
-	CHECK(independent->input.extra_cpu_work == 2 * (2 + byte_work) * rows_costed + batches);
-	CHECK(compute.input.extra_cpu_work == (2 + byte_work) * rows_costed + batches);
+	CHECK(independent->input.extra_cpu_work == 2 * (1 + byte_work) * rows_costed + 3 * batches);
+	CHECK(compute.input.extra_cpu_work == (1 + byte_work) * rows_costed + 2 * batches);
 	CHECK(candidate->input.extra_cpu_work == 3 * batches);
 	CHECK(selection.best->expression == (input_rows == 1 && repeats == 0 ? original : shared));
 	SearchEngine pruned(memo, statistics, budget, provider);

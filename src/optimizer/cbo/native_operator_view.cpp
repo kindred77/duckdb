@@ -520,24 +520,38 @@ const vector<vector<LogicalType>> &NativeOperatorSnapshot::GetChildOutputTypes()
 	return child_types;
 }
 
+bool NativeScalarProperties::IsBatchProjection(const Expression &expression) {
+	return expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF ||
+	       (expression.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+	        TypeIsConstantSize(expression.GetReturnType().InternalType()));
+}
+
 NativeScalarProperties NativeScalarProperties::Derive(const LogicalOperator &op,
                                                       const std::function<void()> &checkpoint,
                                                       optional_ptr<vector<ColumnBinding>> used_columns) {
 	NativeScalarProperties result;
-	vector<pair<reference<const Expression>, idx_t>> pending;
+	struct PendingExpression {
+		reference<const Expression> expression;
+		idx_t depth;
+		bool full_batch;
+	};
+	vector<PendingExpression> pending;
 	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *root) {
 		checkpoint();
 		result.can_push_order = result.can_push_order && !(*root)->IsVolatile() && !(*root)->CanThrow();
-		pending.emplace_back(**root, 0);
+		pending.push_back({**root, 0, op.type == LogicalOperatorType::LOGICAL_PROJECTION});
 	});
 	while (!pending.empty()) {
 		checkpoint();
 		auto entry = pending.back();
 		pending.pop_back();
-		if (entry.second >= 1000 || ++result.node_count > 100000) {
+		if (entry.depth >= 1000 || ++result.node_count > 100000) {
 			throw InvalidInputException("Native physical candidate expression limit exceeded");
 		}
-		const auto &expression = entry.first.get();
+		const auto &expression = entry.expression.get();
+		if (entry.full_batch && IsBatchProjection(expression)) {
+			result.batch_projection_nodes++;
+		}
 		switch (expression.GetExpressionClass()) {
 		case ExpressionClass::BOUND_FUNCTION: {
 			if (op.type == LogicalOperatorType::LOGICAL_PROJECTION ||
@@ -564,8 +578,11 @@ NativeScalarProperties NativeScalarProperties::Derive(const LogicalOperator &op,
 		default:
 			break;
 		}
-		ExpressionIterator::EnumerateChildren(
-		    expression, [&](const Expression &child) { pending.emplace_back(child, entry.second + 1); });
+		// Scalar functions pass the input selection through. Branches can slice their children.
+		const bool pass_batch = entry.full_batch && expression.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION;
+		ExpressionIterator::EnumerateChildren(expression, [&](const Expression &child) {
+			pending.push_back({child, entry.depth + 1, pass_batch});
+		});
 	}
 	return result;
 }
