@@ -3,6 +3,8 @@
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 
+#include <cstdint>
+
 namespace duckdb {
 
 class Binder;
@@ -64,7 +66,6 @@ private:
 		vector<idx_t> output_positions;
 	};
 	struct Boundary {
-		optional_ptr<LogicalOperator> node;
 		GroupId group;
 		LogicalOperatorType type;
 		vector<ColumnBinding> bindings;
@@ -95,13 +96,13 @@ private:
 	optional<NativePartitionEstimate> root_partition_estimate;
 	bool propagate_partition_to_scan = false;
 	struct PartitionNode {
-		optional_ptr<LogicalOperator> node;
 		LogicalOperatorType type;
 		NativePartitionEstimate estimate;
 	};
-	vector<PartitionNode> partition_nodes;
+	//! Node addresses serve only as identities. Native rewrites can remove the original nodes.
+	unordered_map<uintptr_t, PartitionNode> partition_nodes;
+	unordered_map<uintptr_t, Boundary> boundaries;
 	unique_ptr<LogicalOperator> plan;
-	vector<Boundary> boundaries;
 	unordered_map<TableIndex, TableIndex> cte_instances;
 	vector<ColumnBinding> output_bindings;
 	vector<idx_t> output_mapping;
