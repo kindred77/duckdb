@@ -1408,7 +1408,7 @@
       "manifest_sha256": "d4c6f21c677f03ba63e80e48851437929128aa14e22b64445cf52c305c67872a"
     },
     "payload_read_attribution": {
-      "status": "diagnostic_completed_pending_remote_integration",
+      "status": "diagnostic_completed_integration_passed",
       "base_head": "6e9e25689bf",
       "manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\base_read_split_20261215a\\manifest.json",
       "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\base_read_split_entropy_01",
@@ -1489,6 +1489,28 @@
           "ObjectCache eviction and BufferPool reservations"
         ],
         "scope": "No cache/policy/default/encoding change; no IO-limit bypass; file-read duration is not pure disk time."
+      },
+      "integration": {
+        "head": "ba2db809eb4a64b3f92593c2656b4a4d1f9955dd",
+        "remote": "65cc71ec5c0",
+        "reviewed_commit": "c9a3ab2b9bf",
+        "build": ".superpowers/sdd/storage_s2_s3/runs/base_read_split_merge_build_01",
+        "build_steps": 8,
+        "build_elapsed_seconds": 51.90315359993838,
+        "gate": "F:/db_test_data/storage_tuning_20261213/runs/base_read_split_merge_green_01",
+        "passed": 11,
+        "skipped": 0,
+        "test_seconds": 13,
+        "frozen_unchanged": true,
+        "core_cpp_tests_enabled": false,
+        "manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\base_read_split_merged_20261215a\\manifest.json",
+        "manifest_sha256": "c047034d08bf67c321f042417725555e5b5d6c76c768857700883b7b5978fcba"
+      },
+      "cache_read_semantics": {
+        "status": "awaiting_user_choice_A_or_B",
+        "proposal": "dev_docs/storage_tuning/Base缓存方案.md",
+        "dependent_cache_behavior_implemented": false,
+        "other_authorized_work_active": true
       }
     }
   }
