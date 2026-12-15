@@ -1,6 +1,6 @@
 {
   "base_head": "b6f1e774701",
-  "status": "accepted_local_evidence_pending_remote_integration",
+  "status": "accepted_work_and_local_codec_cost_reduction_integration_passed",
   "core_cpp_tests_enabled": false,
   "cost_window_order": [
     "target_codec_before_01",
@@ -233,5 +233,21 @@
   "full_summary": {
     "path": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\target_codec_final_20261215a\\summary.json",
     "sha256": "936936594f518543907036d0e2901351a5edbaf2bbd4399387007c1cc3b7ef76"
+  },
+  "integration": {
+    "head": "0208f06bbf340abc1fa61609a3af939af2c1ae78",
+    "remote": "a6869dea9c4",
+    "reviewed_commit": "a99c61ec9c4",
+    "build": ".superpowers/sdd/storage_s2_s3/runs/target_codec_merge_build_01",
+    "build_steps": 8,
+    "build_elapsed_seconds": 54.129539400106296,
+    "gate": "F:/db_test_data/storage_tuning_20261213/runs/target_codec_merge_green_01",
+    "passed": 11,
+    "skipped": 0,
+    "test_seconds": 14,
+    "frozen_unchanged": true,
+    "core_cpp_tests_enabled": false,
+    "manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\target_codec_merged_20261215a\\manifest.json",
+    "manifest_sha256": "e489feac93a27400b202e74bcf31dc8a323b4c0a7a059f4b839b37ca78403812"
   }
 }
