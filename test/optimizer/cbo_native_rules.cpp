@@ -4093,17 +4093,55 @@ TEST_CASE("CBO COUNT statistics alternatives preserve nullable distinct filtered
 	}
 }
 
+TEST_CASE("CBO aggregate statistics prepare input columns once per binding", "[cbo][cbo_a58_count_statistics]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE count_inputs(v INTEGER NOT NULL); INSERT INTO count_inputs VALUES(10)"));
+	con.BeginTransaction();
+	auto work = [&](idx_t width, idx_t calls) {
+		string sql = "SELECT count(v)";
+		for (idx_t i = 1; i < calls; i++) {
+			sql += ",count(v) FILTER (WHERE v>" + to_string(i) + ")";
+		}
+		sql += " FROM (SELECT v";
+		for (idx_t i = 1; i < width; i++) {
+			sql += ",v AS v" + to_string(i);
+		}
+		auto input = BindAggregateContext(con, sql + " FROM count_inputs) t");
+		REQUIRE(input.plan->children[0]->types.size() == width);
+		Optimizer optimizer(*input.binder, *con.context);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(input.plan));
+		NativeRuleRegistry registry;
+		RegisterNativeAggregateRules(registry);
+		SearchBudget budget(*con.context, 100000);
+		NativeRuleSearch search(optimizer, memo, budget, registry);
+		REQUIRE(search.ApplyRule(memo.GetRepresentativeExpressionId(root), RuleId(5)) == NativeRuleResult::COMPLETED);
+		REQUIRE(search.GetCandidateRecords().size() == 1);
+		auto &node = memo.GetOperatorSnapshot(search.GetCandidateRecords()[0].insertion.expression).GetOperator();
+		REQUIRE(CommonAggregateCalls(node, "count_star") == calls);
+		return budget.GetConsumedWork(SearchWork::GENERATE);
+	};
+	const auto narrow = work(1, 1);
+	const auto wide = work(32, 1);
+	CHECK(wide > narrow);
+	CHECK(work(32, 32) - wide == work(1, 32) - narrow);
+	con.Rollback();
+}
+
 TEST_CASE("CBO aggregate statistics local limits preserve atomic retry and original count expressions",
           "[cbo][cbo_native_rules][cbo_a58_count_statistics]") {
-	for (idx_t limit : {idx_t(32), idx_t(128), idx_t(512)}) {
-		INFO(limit);
+	for (auto scenario : {pair<idx_t, idx_t> {32, 64}, {128, 64}, {512, 64}, {512, 128}}) {
+		const auto limit = scenario.first;
+		const auto calls = scenario.second;
+		CAPTURE(limit, calls);
 		DuckDB db(nullptr);
 		Connection con(db);
 		REQUIRE_NO_FAIL(
 		    con.Query("CREATE TABLE count_inputs(v INTEGER NOT NULL); INSERT INTO count_inputs VALUES(10)"));
 		con.BeginTransaction();
 		string sql = "SELECT count(*)";
-		for (idx_t i = 0; i < 64; i++) {
+		for (idx_t i = 0; i < calls; i++) {
 			sql += ",count(v) FILTER(WHERE v>" + std::to_string(i) + ")";
 		}
 		auto input = BindAggregateContext(con, sql + " FROM count_inputs GROUP BY v%2");
@@ -4118,7 +4156,18 @@ TEST_CASE("CBO aggregate statistics local limits preserve atomic retry and origi
 		NativeRulePolicy policy;
 		policy.work_limit = limit;
 		NativeRuleSearch limited(optimizer, memo, budget, registry, policy);
-		REQUIRE(limited.ApplyRule(original, RuleId(5)) == NativeRuleResult::WORK_LIMIT);
+		const auto result = limited.ApplyRule(original, RuleId(5));
+		if (limit == 512 && calls == 64) {
+			REQUIRE(result == NativeRuleResult::COMPLETED);
+			REQUIRE(limited.GetCandidateRecords().size() == 1);
+			auto &record = limited.GetCandidateRecords()[0];
+			auto &node = memo.GetOperatorSnapshot(record.insertion.expression).GetOperator();
+			REQUIRE(CommonAggregateCalls(node, "count_star") == calls + 1);
+			REQUIRE(CommonAggregateCalls(memo.GetOperatorSnapshot(original).GetOperator(), "count") == calls);
+			con.Rollback();
+			continue;
+		}
+		REQUIRE(result == NativeRuleResult::WORK_LIMIT);
 		REQUIRE(budget.GetConsumedWork() == limit);
 		REQUIRE_FALSE(budget.IsExhausted());
 		REQUIRE(limited.GetCandidateRecords().empty());
@@ -4128,8 +4177,8 @@ TEST_CASE("CBO aggregate statistics local limits preserve atomic retry and origi
 		REQUIRE(resumed.GetCandidateRecords().size() == 1);
 		auto &node = memo.GetOperatorSnapshot(resumed.GetCandidateRecords()[0].insertion.expression).GetOperator();
 		REQUIRE(CommonAggregateCalls(node, "count") == 0);
-		REQUIRE(CommonAggregateCalls(node, "count_star") == 65);
-		REQUIRE(CommonAggregateCalls(memo.GetOperatorSnapshot(original).GetOperator(), "count") == 64);
+		REQUIRE(CommonAggregateCalls(node, "count_star") == calls + 1);
+		REQUIRE(CommonAggregateCalls(memo.GetOperatorSnapshot(original).GetOperator(), "count") == calls);
 		con.Rollback();
 	}
 }

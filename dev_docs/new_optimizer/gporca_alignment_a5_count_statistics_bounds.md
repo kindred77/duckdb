@@ -25,3 +25,20 @@
 首次 push 时远程继续增加 Rocks pending payload/batch 与 pending source 读入/退休提交，已正常合并。[集成核对](acceptance/artifacts/alignment/a5_count_statistics_bounds_v1/integration.json)记录 18 个 Rocks/测试/存储文档路径。当前后端禁用且不在 Ninja 活跃闭包，合并前后 781/8/26 身份及原有工作保留检查完全一致，沿用本纪元结果，不声称运行该独立后端门。
 
 后续[未使用聚合状态切片](gporca_alignment_a5_unused_aggregate.md)已验证状态下降的原生清理，当前完整 CBO 663/663；其他消费者上下文与完整规则审计继续保留。
+
+## 同一绑定的聚合输入统计
+
+GPORCA 的 `CExpressionHandle::Pstats(child_index)` 读取已推导的子统计。这里的逻辑规则只需要
+DuckDB 已证明的非空性。保留 `NotNullExpressionAnalyzer`、`StatisticsPropagator` 和原生函数回调，
+在一次 `native_aggregate_statistics` 绑定内构造一份输入列统计。列引用传播取副本，聚合回调接收独立
+参数统计。通过 `GetStatisticsMap` 移回输入表供下一表达式使用。规则结束或中断即释放，不跨绑定、
+阶段、事务或 Memo 版本共享。每个输入列、聚合调用和递归表达式仍检查工作额度。
+
+新增回归交叉组合 1/32 个输入列和 1/32 个 COUNT。旧实现在 32 列输入增加 31 个调用时多用
+1209 个 GENERATE 单位，单列输入只增加 248 个，差额 961 对应重复的 31 × 31 次列准备。
+测试检查调用增加带来的增量不再依赖输入宽度，并核对全部 COUNT 都转换为 COUNT(*)。
+
+修复后宽窄两组增量相等。原 512 局部额度下的 64 个过滤 COUNT 已能完成，保留该输入验证成功发布，
+增加 128 个过滤 COUNT 检查同一额度下的原子停止和重试。32 和 128 两档仍用原输入验证中断。
+82 项定向回归（含 Q16 原预算门）及 12 项相邻回归通过，0 跳过。开发 CBO 的 DISTINCT 整份文件通过，
+AVG 仍停在第 38 行。见[十二组根候选诊断](gporca_alignment_a5_avg_sum_cost_audit.md#十二组根候选诊断)。
