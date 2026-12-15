@@ -1745,7 +1745,7 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 	CHECK(pruned_selection.best->expression == selection.best->expression);
 	CHECK(pruned_selection.best->cost.total == selection.best->cost.total);
 
-	if (strings && input_rows == 1 && repeats == 0) {
+	if (input_rows == 1 && repeats == 0) {
 		// A single short value makes independent evaluation cheaper in the absence of memory pressure.
 		REQUIRE(selection.best->expression == original);
 		REQUIRE(independent->cost.deferred_memory);
@@ -1806,6 +1806,13 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 				CHECK(state.peak_output_buffer_bytes == vector_bytes);
 			}
 			CHECK(independent_bytes == 2 * state.peak_output_buffer_bytes);
+			if (!strings) {
+				REQUIRE(independent->input.projection_memory_bytes);
+				REQUIRE(compute.input.projection_memory_bytes);
+				CHECK(*independent->input.projection_memory_bytes == double(independent_bytes));
+				CHECK(*compute.input.projection_memory_bytes == double(state.peak_output_buffer_bytes));
+				CHECK_FALSE(candidate->input.projection_memory_bytes);
+			}
 		}
 		string prefix;
 		for (idx_t i = 0; i < repeats; i++) {
@@ -3779,6 +3786,10 @@ TEST_CASE("CBO grouped AVG SUM profitability has actual shared candidates costs 
 		auto counts = CommonAggregateCalls(*fixed, "count");
 		shared_costed |= !avgs && sums == 1 && counts == 1;
 		original_costed |= avgs == 1 && sums == 1;
+		if (!avgs && sums == 1 && counts == 1) {
+			REQUIRE(cost->cost.deferred_memory);
+			CHECK(cost->cost.deferred_memory->conditional_peak_bytes == double(sizeof(double) * STANDARD_VECTOR_SIZE));
+		}
 		if (report.is_open()) {
 			if (!first) {
 				report << ",";
