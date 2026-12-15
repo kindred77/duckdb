@@ -13,6 +13,7 @@
 #include "duckdb/planner/operator/list.hpp"
 #include "duckdb/execution/operator/helper/physical_verify_vector.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/optimizer/cbo/cost_model.hpp"
 
 namespace duckdb {
 
@@ -72,7 +73,44 @@ PhysicalPlanGenerator::PhysicalPlanGenerator(ClientContext &context) : context(c
 PhysicalPlanGenerator::~PhysicalPlanGenerator() {
 }
 
+static void SelectLookupScans(ClientContext &context, LogicalOperator &op) {
+	context.InterruptCheck();
+	for (auto &child : op.children) {
+		SelectLookupScans(context, *child);
+	}
+	if (op.type != LogicalOperatorType::LOGICAL_GET || !op.children.empty()) {
+		return;
+	}
+	auto &get = op.Cast<LogicalGet>();
+	if (!get.bind_data || !get.table_filters.HasFilters() || !get.function.get_lookup_scan ||
+	    !get.function.get_scan_work) {
+		return;
+	}
+	get.ResolveOperatorTypes();
+	shared_ptr<TableFunctionInfo> facts;
+	auto lookup = get.function.get_lookup_scan(context, get, facts);
+	if (!lookup) {
+		return;
+	}
+	auto ordinary = get.function.get_scan_work(context, get, facts);
+	context.InterruptCheck();
+	if (!ordinary) {
+		return;
+	}
+	// The output and downstream work are identical; compare only the observed source work.
+	NativeCostModel model;
+	CostInput cost;
+	cost.scan_work = *ordinary;
+	auto scan_cost = model.Estimate(cost, CostResources {}, {});
+	cost.scan_work = lookup->work;
+	auto lookup_cost = model.Estimate(cost, CostResources {}, {});
+	if (scan_cost.feasible && lookup_cost.feasible && lookup_cost.total < scan_cost.total) {
+		lookup->Bind(context, get);
+	}
+}
+
 unique_ptr<PhysicalPlan> PhysicalPlanGenerator::Plan(unique_ptr<LogicalOperator> op) {
+	SelectLookupScans(context, *op);
 	auto &plan = ResolveAndPlan(*op);
 	plan.Verify();
 	return std::move(physical_plan);

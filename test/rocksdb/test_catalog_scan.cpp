@@ -3166,89 +3166,103 @@ TEST_CASE("Original staged binding validates mode evaluator and native typed ear
 
 TEST_CASE("Native PK equality access uses original index and preserves complete SQL projections",
           "[rocks_scan_pk_lookup]") {
-	for (const bool text_key : {false, true}) {
-		DBConfig config;
-		config.SetOptionByName("allow_unsigned_extensions", true);
-		DuckDB db(nullptr, &config);
-		Connection connection(db);
-		Execute(connection,
-		        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
-		Execute(connection, "ATTACH " + SQLString::ToString(TestCreatePath(text_key ? "pk-sql-text" : "pk-sql-int")) +
-		                        " AS rocks (TYPE rocksdb)");
-		const string key = text_key ? "'key-' || i::VARCHAR" : "i";
-		Execute(connection, "CREATE TABLE oracle AS SELECT " + key +
-		                        " AS id,CASE WHEN i%13=0 THEN NULL ELSE rpad(i::VARCHAR,64,'x') END AS value "
-		                        "FROM range(32768) r(i)");
-		Execute(connection, "CREATE TABLE rocks.main.t(id " + string(text_key ? "VARCHAR" : "BIGINT") +
-		                        " PRIMARY KEY,value VARCHAR)");
-		for (idx_t first = 0; first < 32768; first += 1024) {
+	for (const bool use_cbo : {false, true}) {
+		for (const bool text_key : {false, true}) {
+			DBConfig config;
+			config.SetOptionByName("allow_unsigned_extensions", true);
+			DuckDB db(nullptr, &config);
+			Connection connection(db);
+			Execute(connection, "LOAD " + SQLString::ToString(TestBuildDirectory() +
+			                                                  "/extension/rocksdb/rocksdb.duckdb_extension"));
+			Execute(connection, "ATTACH " +
+			                        SQLString::ToString(TestCreatePath(string(text_key ? "pk-sql-text" : "pk-sql-int") +
+			                                                           (use_cbo ? "-cbo" : "-rbo"))) +
+			                        " AS rocks (TYPE rocksdb)");
+			const string key = text_key ? "'key-' || i::VARCHAR" : "i";
+			Execute(connection, "CREATE TABLE oracle AS SELECT " + key +
+			                        " AS id,CASE WHEN i%13=0 THEN NULL ELSE rpad(i::VARCHAR,64,'x') END AS value "
+			                        "FROM range(32768) r(i)");
+			Execute(connection, "CREATE TABLE rocks.main.t(id " + string(text_key ? "VARCHAR" : "BIGINT") +
+			                        " PRIMARY KEY,value VARCHAR)");
+			for (idx_t first = 0; first < 32768; first += 1024) {
+				Execute(connection,
+				        "INSERT INTO rocks.main.t SELECT * FROM oracle LIMIT 1024 OFFSET " + std::to_string(first));
+			}
 			Execute(connection,
-			        "INSERT INTO rocks.main.t SELECT * FROM oracle LIMIT 1024 OFFSET " + std::to_string(first));
-		}
-		Execute(connection, "SET debug_enable_cbo=true; SET debug_cbo_budget=100000");
-		Execute(connection, "SET enable_profiling='no_output'");
-		for (const string &projection : {string("id,value"), string("value,id,value"), string("count(*)")}) {
-			for (const idx_t id : {idx_t(17), idx_t(13), idx_t(40000)}) {
+			        string("SET debug_enable_cbo=") + (use_cbo ? "true" : "false") + "; SET debug_cbo_budget=100000");
+			Execute(connection, "SET enable_profiling='no_output'");
+			for (const string &projection : {string("id,value"), string("value,id,value"), string("count(*)")}) {
+				for (const idx_t id : {idx_t(17), idx_t(13), idx_t(40000)}) {
+					const string literal =
+					    text_key ? SQLString::ToString("key-" + std::to_string(id)) : std::to_string(id);
+					const auto suffix = " WHERE id=" + literal;
+					auto expected = RunQuery(connection, "SELECT " + projection + " FROM oracle" + suffix);
+					auto actual = RunQuery(connection, "SELECT " + projection + " FROM rocks.main.t" + suffix);
+					EqualStorageColumns(actual->Collection(), expected->Collection());
+					const auto metrics = RocksProfile(connection);
+					INFO("PK projection=" << projection << " key=" << literal);
+					if (id != 40000) {
+						REQUIRE(metrics.at("rocks_scan.read_mode") == "pk_lookup");
+					}
+					if (metrics.at("rocks_scan.read_mode") == "pk_lookup") {
+						REQUIRE(RocksCounter(metrics, "rocks_scan.native.primary_lookup_requests") == 1);
+						REQUIRE(RocksCounter(metrics, "rocks_scan.native.filter_input_rows") <= 1);
+					}
+				}
+			}
+			Execute(connection, "PREPARE pkp AS SELECT value FROM rocks.main.t WHERE id=$1");
+			for (const idx_t id : {idx_t(17), idx_t(13), idx_t(40000), idx_t(17)}) {
 				const string literal = text_key ? SQLString::ToString("key-" + std::to_string(id)) : std::to_string(id);
-				const auto suffix = " WHERE id=" + literal;
-				auto expected = RunQuery(connection, "SELECT " + projection + " FROM oracle" + suffix);
-				auto actual = RunQuery(connection, "SELECT " + projection + " FROM rocks.main.t" + suffix);
-				EqualStorageColumns(actual->Collection(), expected->Collection());
-				const auto metrics = RocksProfile(connection);
-				INFO("PK projection=" << projection << " key=" << literal);
-				if (id != 40000) {
-					REQUIRE(metrics.at("rocks_scan.read_mode") == "pk_lookup");
-				}
-				if (metrics.at("rocks_scan.read_mode") == "pk_lookup") {
-					REQUIRE(RocksCounter(metrics, "rocks_scan.native.primary_lookup_requests") == 1);
-					REQUIRE(RocksCounter(metrics, "rocks_scan.native.filter_input_rows") <= 1);
-				}
-			}
-		}
-		Execute(connection, "PREPARE pkp AS SELECT value FROM rocks.main.t WHERE id=$1");
-		for (const idx_t id : {idx_t(17), idx_t(13), idx_t(40000), idx_t(17)}) {
-			const string literal = text_key ? SQLString::ToString("key-" + std::to_string(id)) : std::to_string(id);
-			auto actual = RunQuery(connection, "EXECUTE pkp(" + literal + ")");
-			auto expected = RunQuery(connection, "SELECT value FROM oracle WHERE id=" + literal);
-			EqualStorageColumns(actual->Collection(), expected->Collection());
-		}
-		const string existing = text_key ? "'key-17'" : "17";
-		connection.BeginTransaction();
-		const string replacement = "chr(20013) || chr(128578) || rpad('x',8192,'x')";
-		Execute(connection, "UPDATE rocks.main.t SET value=" + replacement + " WHERE id=" + existing);
-		auto private_expected = RunQuery(connection, "SELECT " + replacement + " AS value");
-		auto private_actual = RunQuery(connection, "SELECT value FROM rocks.main.t WHERE id=" + existing);
-		EqualStorageColumns(private_actual->Collection(), private_expected->Collection());
-		connection.Rollback();
-		EqualStorageColumns(RunQuery(connection, "SELECT value FROM rocks.main.t WHERE id=" + existing)->Collection(),
-		                    RunQuery(connection, "SELECT value FROM oracle WHERE id=" + existing)->Collection());
-		if (text_key) {
-			for (const string &literal : {string("''"), string("chr(0)"), string("rpad('k',2048,'x')")}) {
-				auto expected = RunQuery(connection, "SELECT id,value FROM oracle WHERE id=" + literal);
-				auto actual = RunQuery(connection, "SELECT id,value FROM rocks.main.t WHERE id=" + literal);
+				auto actual = RunQuery(connection, "EXECUTE pkp(" + literal + ")");
+				auto expected = RunQuery(connection, "SELECT value FROM oracle WHERE id=" + literal);
 				EqualStorageColumns(actual->Collection(), expected->Collection());
 			}
+			const string existing = text_key ? "'key-17'" : "17";
+			connection.BeginTransaction();
+			const string replacement = "chr(20013) || chr(128578) || rpad('x',8192,'x')";
+			Execute(connection, "UPDATE rocks.main.t SET value=" + replacement + " WHERE id=" + existing);
+			auto private_expected = RunQuery(connection, "SELECT " + replacement + " AS value");
+			auto private_actual = RunQuery(connection, "SELECT value FROM rocks.main.t WHERE id=" + existing);
+			EqualStorageColumns(private_actual->Collection(), private_expected->Collection());
+			connection.Rollback();
+			EqualStorageColumns(
+			    RunQuery(connection, "SELECT value FROM rocks.main.t WHERE id=" + existing)->Collection(),
+			    RunQuery(connection, "SELECT value FROM oracle WHERE id=" + existing)->Collection());
+			if (text_key) {
+				for (const string &literal : {string("''"), string("chr(0)"), string("rpad('k',2048,'x')")}) {
+					auto expected = RunQuery(connection, "SELECT id,value FROM oracle WHERE id=" + literal);
+					auto actual = RunQuery(connection, "SELECT id,value FROM rocks.main.t WHERE id=" + literal);
+					EqualStorageColumns(actual->Collection(), expected->Collection());
+				}
+			}
+			Connection old_reader(db);
+			Execute(old_reader,
+			        string("SET debug_enable_cbo=") + (use_cbo ? "true" : "false") + "; SET debug_cbo_budget=100000");
+			old_reader.BeginTransaction();
+			auto retained_old = RunQuery(old_reader, "SELECT value FROM rocks.main.t WHERE id=" + existing);
+			Execute(connection, "UPDATE rocks.main.t SET value=" + replacement + " WHERE id=" + existing);
+			EqualStorageColumns(
+			    RunQuery(connection, "SELECT value FROM rocks.main.t WHERE id=" + existing)->Collection(),
+			    private_expected->Collection());
+			Execute(connection, "DELETE FROM rocks.main.t WHERE id=" + existing);
+			REQUIRE(RunQuery(connection, "SELECT value FROM rocks.main.t WHERE id=" + existing)->RowCount() == 0);
+			EqualStorageColumns(
+			    RunQuery(old_reader, "SELECT value FROM rocks.main.t WHERE id=" + existing)->Collection(),
+			    retained_old->Collection());
+			Execute(connection, "INSERT INTO rocks.main.t VALUES(" + existing + "," + replacement + ")");
+			EqualStorageColumns(
+			    RunQuery(connection, "SELECT value FROM rocks.main.t WHERE id=" + existing)->Collection(),
+			    private_expected->Collection());
+			EqualStorageColumns(
+			    RunQuery(old_reader, "SELECT value FROM rocks.main.t WHERE id=" + existing)->Collection(),
+			    retained_old->Collection());
+			old_reader.Commit();
+			Execute(connection, "SET debug_enable_cbo=false");
+			REQUIRE(RunQuery(connection, "SELECT value FROM rocks.main.t WHERE id=" + existing)->RowCount() == 1);
+			REQUIRE(RocksProfile(connection).at("rocks_scan.read_mode") == "pk_lookup");
+			RunQuery(connection, "SELECT count(*) FROM rocks.main.t WHERE length(value)>12");
+			REQUIRE(RocksProfile(connection).at("rocks_scan.read_mode") == "full");
 		}
-		Connection old_reader(db);
-		Execute(old_reader, "SET debug_enable_cbo=true; SET debug_cbo_budget=100000");
-		old_reader.BeginTransaction();
-		auto retained_old = RunQuery(old_reader, "SELECT value FROM rocks.main.t WHERE id=" + existing);
-		Execute(connection, "UPDATE rocks.main.t SET value=" + replacement + " WHERE id=" + existing);
-		EqualStorageColumns(RunQuery(connection, "SELECT value FROM rocks.main.t WHERE id=" + existing)->Collection(),
-		                    private_expected->Collection());
-		Execute(connection, "DELETE FROM rocks.main.t WHERE id=" + existing);
-		REQUIRE(RunQuery(connection, "SELECT value FROM rocks.main.t WHERE id=" + existing)->RowCount() == 0);
-		EqualStorageColumns(RunQuery(old_reader, "SELECT value FROM rocks.main.t WHERE id=" + existing)->Collection(),
-		                    retained_old->Collection());
-		Execute(connection, "INSERT INTO rocks.main.t VALUES(" + existing + "," + replacement + ")");
-		EqualStorageColumns(RunQuery(connection, "SELECT value FROM rocks.main.t WHERE id=" + existing)->Collection(),
-		                    private_expected->Collection());
-		EqualStorageColumns(RunQuery(old_reader, "SELECT value FROM rocks.main.t WHERE id=" + existing)->Collection(),
-		                    retained_old->Collection());
-		old_reader.Commit();
-		Execute(connection, "SET debug_enable_cbo=false");
-		REQUIRE(RunQuery(connection, "SELECT value FROM rocks.main.t WHERE id=" + existing)->RowCount() == 1);
-		REQUIRE(RocksProfile(connection).at("rocks_scan.read_mode") == "full");
 	}
 }
 
