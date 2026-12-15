@@ -31,3 +31,5 @@ red_build_01 六目标真实69步/154.212秒完成；公共 StorageWriteMetrics 
 计数与证据提交658bfe0d35b，正常合并远端为56b8092096f；六目标15步/77.041秒真实重编重链，未在链接完成前启动本轮验证。integrated_green_01 为12项21秒/0skip/冻结通过，含原累计Delta/NULL/Prepare失败及两PK类型、旧快照/保留输出、三source竞争和staged SQL；integrated_cli_01 原37项实际SQL（CTE计算/多消费者/NULL、RBO/CBO及统计关闭）全部通过并冻结。本机core C++仍OFF、Linux未运行，不引用远端统计单元为本机通过。
 
 最终source/六模块/cache、统计源及三批构建日志分别归档integrated与build_logs。该生产版本保留原旧值散写路径；prototype的15项GREEN及四轮ABBA仅用于原型评价，未冒充最终优化验收。无需因集成无关统计改动重跑旧容量/长窗或重复本原型计时。
+
+再次push因远端前进被拒，审查7e7efffeded与原压缩/分区资格条件一致后正常合并为3339bee6a29：只将无group、保序、grouping sets/functions等既有不适用条件前置root predicate，避免无效匹配。六目标8步55.329秒、3项12秒定向及37项实际CLI全部冻结通过；本机core C++仍OFF。源/模块另存aggregate_root_integrated，原型计时不变，不重复容量/长窗。

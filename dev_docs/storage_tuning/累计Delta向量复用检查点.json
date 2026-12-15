@@ -37,5 +37,11 @@
     "cli": "delta_vector_reuse_integrated_cli_01: 37 passed / frozen",
     "core_cpp_tests_enabled": false,
     "linux_run": false
+  },
+  "aggregate_root_integration": {
+    "head": "3339bee6a290d28b5a8e0f6b2743eecc459e5427",
+    "build": "delta_scatter_root_merge_build_01: 8 steps / 55.329 seconds",
+    "unit": "delta_scatter_root_merge_green_01: 3 passed / 0 skipped / frozen",
+    "cli": "delta_scatter_root_merge_cli_01: 37 passed / frozen"
   }
 }
