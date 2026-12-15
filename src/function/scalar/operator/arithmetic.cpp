@@ -10,6 +10,7 @@
 #include "duckdb/common/bignum.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/operator/add.hpp"
+#include "duckdb/common/operator/integer_average.hpp"
 #include "duckdb/common/operator/interpolate.hpp"
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/common/operator/negate.hpp"
@@ -23,6 +24,7 @@
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/common/types/string_heap.hpp"
 #include "duckdb/common/types/timestamp.hpp"
+#include "duckdb/common/vector_operations/ternary_executor.hpp"
 #include "duckdb/function/scalar/operators.hpp"
 #include "duckdb/function/scalar/operator_functions.hpp"
 #include "duckdb/function/scalar/string_functions.hpp"
@@ -1720,6 +1722,55 @@ static unique_ptr<FunctionData> BindBignumDivide(BindScalarFunctionInput &input)
 
 static unique_ptr<BaseStatistics> FloatDivideStats(ClientContext &context, FunctionStatisticsInput &input) {
 	return PropagateFloatingStats<DividePropagateStatistics, DivideOperator>(context, input);
+}
+
+static void IntegerAverageFunction(DataChunk &args, ExpressionState &, Vector &result) {
+	BinaryExecutor::Execute<hugeint_t, int64_t, double>(args.data[0], args.data[1], result,
+	                                                    [](hugeint_t sum, int64_t count) -> optional<double> {
+		                                                    if (count <= 0) {
+			                                                    return nullopt;
+		                                                    }
+		                                                    return FinalizeIntegerAverage(sum, count);
+	                                                    });
+}
+
+ScalarFunction InternalIntegerAvgFinalizeFun::GetFunction() {
+	ScalarFunction function(Name, {LogicalType::HUGEINT, LogicalType::BIGINT}, LogicalType::DOUBLE,
+	                        IntegerAverageFunction);
+	function.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	return function;
+}
+
+static void DecimalAverageFunction(DataChunk &args, ExpressionState &, Vector &result) {
+	const auto scale = DecimalType::GetScale(args.data[0].GetType());
+	const auto factor = Hugeint::Cast<double>(Hugeint::POWERS_OF_TEN[scale]);
+	TernaryExecutor::Execute<hugeint_t, int64_t, bool, double>(
+	    args.data[0], args.data[1], args.data[2], result,
+	    [factor](hugeint_t sum, int64_t count, bool small_accumulator) -> optional<double> {
+		    if (count <= 0) {
+			    return nullopt;
+		    }
+		    if (small_accumulator) {
+			    return Hugeint::Cast<double>(sum) / (double(count) * factor);
+		    }
+		    return FinalizeIntegerAverage(sum, static_cast<long double>(count) * factor);
+	    });
+}
+
+static void DecimalAverageResolveTypes(ResolveScalarFunctionTypesInput &input) {
+	const auto &type = input.GetArgumentType(0);
+	if (type.id() != LogicalTypeId::DECIMAL || DecimalType::GetWidth(type) != Decimal::MAX_WIDTH_INT128) {
+		throw BinderException("Expected a fixed-width decimal SUM");
+	}
+	input.GetBoundFunction().GetArguments()[0] = type;
+}
+
+ScalarFunction InternalDecimalAvgFinalizeFun::GetFunction() {
+	ScalarFunction function(Name, {LogicalType(LogicalTypeId::DECIMAL), LogicalType::BIGINT, LogicalType::BOOLEAN},
+	                        LogicalType::DOUBLE, DecimalAverageFunction);
+	function.SetResolveTypesCallback(DecimalAverageResolveTypes);
+	function.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	return function;
 }
 
 ScalarFunctionSet OperatorFloatDivideFun::GetFunctions() {

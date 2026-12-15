@@ -1,6 +1,7 @@
 #include "core_functions/aggregate/algebraic_functions.hpp"
 #include "core_functions/aggregate/sum_helpers.hpp"
 #include "duckdb/common/bignum.hpp"
+#include "duckdb/common/operator/integer_average.hpp"
 #include "duckdb/common/types/decimal_helper.hpp"
 #include "duckdb/common/types/string_heap.hpp"
 #include "duckdb/common/types/decimal.hpp"
@@ -130,7 +131,7 @@ struct IntegerAverageOperationHugeint : public BaseSumOperation<AverageSetOperat
 			finalize_data.ReturnNull();
 		} else {
 			long double divident = GetAverageDivident<long double>(state.count, finalize_data.input.bind_data);
-			target = Hugeint::Cast<long double>(state.value) / divident;
+			target = FinalizeIntegerAverage(state.value, divident);
 		}
 	}
 };
@@ -400,7 +401,7 @@ struct HugeintAverageOperation : public BaseSumOperation<AverageSetOperation, Hu
 			finalize_data.ReturnNull();
 		} else {
 			long double divident = GetAverageDivident<long double>(state.count, finalize_data.input.bind_data);
-			target = Hugeint::Cast<long double>(state.value) / divident;
+			target = FinalizeIntegerAverage(state.value, divident);
 		}
 	}
 };

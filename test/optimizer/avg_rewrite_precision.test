@@ -1,0 +1,76 @@
+# name: test/optimizer/avg_rewrite_precision.test
+# description: Sharing an integer sum preserves the precision of standalone AVG
+# group: [optimizer]
+
+foreach type BIGINT HUGEINT
+
+statement ok
+CREATE TABLE signed_inputs AS
+SELECT g, (n*g)::${type} AS x FROM (VALUES (9007199254740992), (1), (0)) v(n)
+CROSS JOIN (VALUES (1),(-1)) t(g)
+UNION ALL SELECT 0, NULL;
+
+statement ok
+CREATE TABLE standalone AS SELECT g, avg(x) AS a FROM signed_inputs GROUP BY g;
+
+query III
+SELECT g, (a IS NOT DISTINCT FROM b)::INTEGER, s FROM standalone
+JOIN (SELECT g, avg(x) AS b, sum(x) AS s FROM signed_inputs GROUP BY g) t USING (g)
+ORDER BY g;
+----
+-1	1	-9007199254740993
+0	1	NULL
+1	1	9007199254740993
+
+statement ok
+DROP TABLE standalone;
+
+statement ok
+DROP TABLE signed_inputs;
+
+endloop
+
+# A decimal SUM may exceed 38 digits while the average still fits.
+statement ok
+CREATE TABLE large_values AS SELECT i%2 AS g, 60000000000000000000000000000000000000::DECIMAL(38,0) AS x
+FROM range(4) t(i);
+
+query III
+SELECT g, (avg(x) = 6e37)::INTEGER, count(x) FROM large_values GROUP BY g ORDER BY g;
+----
+0	1	2
+1	1	2
+
+statement error
+SELECT g, avg(x), sum(x) FROM large_values GROUP BY g;
+----
+Overflow in SUM of DECIMAL
+
+# Scale the divisor before dividing, including for the small accumulator.
+foreach width 4 9 18 38
+
+statement ok
+CREATE TABLE decimal_inputs AS
+SELECT g, (n*g)::DECIMAL(${width},2) AS x FROM (VALUES (0.15), (0), (0)) v(n)
+CROSS JOIN (VALUES (1),(-1)) t(g)
+UNION ALL SELECT 0, NULL;
+
+statement ok
+CREATE TABLE standalone AS SELECT g, avg(x) AS a FROM decimal_inputs GROUP BY g;
+
+query III
+SELECT g, (a IS NOT DISTINCT FROM b)::INTEGER, (s IS NOT DISTINCT FROM NULLIF(g,0)*0.15)::INTEGER
+FROM standalone JOIN (SELECT g, avg(x) AS b, sum(x) AS s FROM decimal_inputs GROUP BY g) t USING (g)
+ORDER BY g;
+----
+-1	1	1
+0	1	1
+1	1	1
+
+statement ok
+DROP TABLE standalone;
+
+statement ok
+DROP TABLE decimal_inputs;
+
+endloop
