@@ -25,3 +25,9 @@ red_build_01 六目标真实69步/154.212秒完成；公共 StorageWriteMetrics 
 当前交付只有两个每批散写计数和既有宽表Prepare CSV的两列，无每行计时/新缓存/新格式或行为变化。方向继续活跃：下一步复用既有ThreadCPUTimeNs/ProcessCPUTime及Prepare-ROLLBACK探针，独立定位Decode/旧值复制/Encode/Native准备的CPU及峰值，避免把sync/LSM等待当作复制成本。先确认其绝对成本与收益上限，再决定替代接收器；不重复相同ABBA求绿，不关闭累计Delta新位置写放大或既有P0/P1/P2待办。
 
 集成前先审查远端3260a831e52的代表投影统计复用（无外部scope、canonical child身份/当前布局验证，保持保守回退）。正常合并后只补受影响存储与实际CBO SQL定向，原型四轮保持独立镜像身份，不重跑长窗/容量。
+
+## 当前交付集成验证
+
+计数与证据提交658bfe0d35b，正常合并远端为56b8092096f；六目标15步/77.041秒真实重编重链，未在链接完成前启动本轮验证。integrated_green_01 为12项21秒/0skip/冻结通过，含原累计Delta/NULL/Prepare失败及两PK类型、旧快照/保留输出、三source竞争和staged SQL；integrated_cli_01 原37项实际SQL（CTE计算/多消费者/NULL、RBO/CBO及统计关闭）全部通过并冻结。本机core C++仍OFF、Linux未运行，不引用远端统计单元为本机通过。
+
+最终source/六模块/cache、统计源及三批构建日志分别归档integrated与build_logs。该生产版本保留原旧值散写路径；prototype的15项GREEN及四轮ABBA仅用于原型评价，未冒充最终优化验收。无需因集成无关统计改动重跑旧容量/长窗或重复本原型计时。
