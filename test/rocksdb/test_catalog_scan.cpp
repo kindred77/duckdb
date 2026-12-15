@@ -4989,10 +4989,12 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	const auto gc_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_GC");
 	const auto stability_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_STABILITY");
 	const auto reclaim_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_NATIVE_RECLAIM");
-	REQUIRE((reclaim_mode.empty() || reclaim_mode == "1" || reclaim_mode == "continuous" || reclaim_mode == "profile"));
+	REQUIRE((reclaim_mode.empty() || reclaim_mode == "1" || reclaim_mode == "continuous" || reclaim_mode == "profile" ||
+	         reclaim_mode == "timing"));
 	const bool native_profile = reclaim_mode == "profile";
+	const bool native_timing = reclaim_mode == "timing";
 	const bool native_reclaim = !reclaim_mode.empty();
-	const bool continuous_reclaim = reclaim_mode == "continuous" || native_profile;
+	const bool continuous_reclaim = reclaim_mode == "continuous" || native_profile || native_timing;
 	REQUIRE((tablet_mode.empty() || tablet_mode == "2"));
 	REQUIRE((gc_mode.empty() || gc_mode == "1"));
 	REQUIRE((stability_mode.empty() || stability_mode == "1" || stability_mode == "debt"));
@@ -5003,11 +5005,11 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	REQUIRE((!stability || (mutations && multiple_tablets && check_gc && (!smoke || observe_debt) && !profile)));
 	const idx_t request_stride = mutations && smoke ? 256 : max_requests;
 	const idx_t seed_rows = smoke ? (mutations ? 32768 : 8192) : 524288 + 8192;
-	const auto seconds = smoke            ? (continuous_reclaim ? 12 : 2)
-	                     : native_profile ? 120
-	                     : observe_debt   ? 600
-	                     : stability      ? 180
-	                                      : 60;
+	const auto seconds = smoke                               ? (continuous_reclaim ? 12 : 2)
+	                     : observe_debt                      ? 600
+	                     : (native_profile || native_timing) ? 120
+	                     : stability                         ? 180
+	                                                         : 60;
 	const auto selected_case = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_CASE");
 	REQUIRE((selected_case.empty() || selected_case == "rocks_1" || selected_case == "rocks_2" ||
 	         selected_case == "native_1" || selected_case == "native_2"));
@@ -5017,6 +5019,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	          (!stability || continuous_reclaim) && (selected_case == "rocks_1" || selected_case == "rocks_2"))));
 	REQUIRE((!observe_debt || continuous_reclaim));
 	REQUIRE((!native_profile || (profile && !stability && selected_case == "rocks_2")));
+	REQUIRE((!native_timing || (!profile && (!stability || observe_debt) && selected_case == "rocks_2")));
 	const auto proof_path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
 	REQUIRE_FALSE(proof_path.empty());
 	DBConfig observer_config;
@@ -5039,8 +5042,10 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	auto prepare = open(".multiwriter.prepare.csv", "case,batch,attempt,operation,status,duration_us\n");
 	auto diagnostic =
 	    open(".multiwriter.profile.csv", "case,stream,request,begin_us,end_us,node,operator_type,metric,value\n");
-	auto statement_file = open(".multiwriter.statements.csv",
-	                           "case,client,request,operation,begin_us,end_us,status,thread_cpu_ns,process_cpu_ns\n");
+	auto statement_file =
+	    open(".multiwriter.statements.csv",
+	         native_timing ? "case,client,request,operation,begin_us,end_us,status\n"
+	                       : "case,client,request,operation,begin_us,end_us,status,thread_cpu_ns,process_cpu_ns\n");
 	auto mutation_profile = open(".multiwriter.mutation_profile.csv",
 	                             "case,client,request,operation,begin_us,end_us,node,operator_type,metric,value\n");
 	auto geometry = open(".multiwriter.geometry.csv", "case,tablet,row_group,object_id,file_bytes\n");
@@ -5333,9 +5338,11 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 					stream->connection = make_uniq<Connection>(db);
 					Execute(*stream->connection, "SET max_execution_time=10000");
 					stream->samples.reserve(max_requests);
+					if ((profile || native_timing) && mutations) {
+						stream->statements.reserve(4 * request_stride);
+					}
 					if (profile && mutations) {
 						Execute(*stream->connection, "SET enable_profiling='no_output'");
-						stream->statements.reserve(4 * request_stride);
 						stream->profiles.reserve(2 * ((request_stride + 31) / 32));
 					}
 					writers.push_back(std::move(stream));
@@ -5400,10 +5407,10 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 				native_samples.reserve(native_reclaim ? 128 : 0);
 				uint32_t running_pass = 0;
 				idx_t running_horizon = 0;
-				const idx_t horizon_count = continuous_reclaim ? (native_profile && !smoke ? 6
-				                                                  : observe_debt           ? (smoke ? 3 : 30)
-				                                                  : stability              ? 9
-				                                                                           : 3)
+				const idx_t horizon_count = continuous_reclaim ? (observe_debt ? (smoke ? 3 : 30)
+				                                                  : (native_profile || native_timing) && !smoke ? 6
+				                                                  : stability                                   ? 9
+				                                                                                                : 3)
 				                                               : 1;
 				NativeReclaimOptions running_options;
 				running_options.max_closures = 1;
@@ -5449,16 +5456,18 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 					workers.emplace_back([&, client](std::stop_token stop) {
 						auto &stream = *writers[client];
 						auto run_statement = [&](const string &operation, const string &text) {
-							const bool collect = profile && mutations;
-							const auto thread_before = collect ? ThreadCPUTimeNs() : 0;
-							const auto cpu_before = collect ? ProcessCPUTimeNs() : std::pair<uint64_t, uint64_t> {};
+							const bool collect = (profile || native_timing) && mutations;
+							const bool collect_cpu = profile && mutations;
+							const auto thread_before = collect_cpu ? ThreadCPUTimeNs() : 0;
+							const auto cpu_before = collect_cpu ? ProcessCPUTimeNs() : std::pair<uint64_t, uint64_t> {};
 							const auto begin = collect ? elapsed() : 0;
 							auto result = stream.connection->Query(text);
 							result->Complete();
 							if (collect) {
 								const auto end = elapsed();
-								const auto thread_after = ThreadCPUTimeNs();
-								const auto cpu_after = ProcessCPUTimeNs();
+								const auto thread_after = collect_cpu ? ThreadCPUTimeNs() : 0;
+								const auto cpu_after =
+								    collect_cpu ? ProcessCPUTimeNs() : std::pair<uint64_t, uint64_t> {};
 								const auto request = stream.samples.size();
 								const uint8_t status =
 								    result->HasError() ? (rocks && known_rejection(*result) ? 2 : 3) : 1;
@@ -5470,7 +5479,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 								     status,
 								     {thread_after - thread_before,
 								      cpu_after.first + cpu_after.second - cpu_before.first - cpu_before.second}});
-								if (!result->HasError() && request % 32 == 0 &&
+								if (profile && !result->HasError() && request % 32 == 0 &&
 								    (operation == "UPDATE" || operation == "DELETE")) {
 									const auto prefix = label + "," + std::to_string(client) + "," +
 									                    std::to_string(request) + "," + operation + "," +
@@ -5825,8 +5834,10 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 						string row = label + "," + std::to_string(client) + "," + std::to_string(step.request) + "," +
 						             step.operation + "," + std::to_string(step.begin) + "," +
 						             std::to_string(step.end) + "," + std::to_string(step.status);
-						for (const auto value : step.counters) {
-							row += "," + std::to_string(value);
+						if (!native_timing) {
+							for (const auto value : step.counters) {
+								row += "," + std::to_string(value);
+							}
 						}
 						append(*statement_file, row + "\n");
 					}
