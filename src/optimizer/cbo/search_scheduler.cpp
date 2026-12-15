@@ -322,17 +322,17 @@ SchedulerResult SearchScheduler::ExecuteTasks() {
 				running = false;
 				return SchedulerResult::BUDGET_EXHAUSTED;
 			}
-			ready.pop_front();
-			task.queued = false;
 			task.running = true;
 			RecordEvent(SearchEventType::STARTED, id);
 			auto result = task.job->Execute();
 			task.running = false;
+			// A budget stop interrupts the current turn. Only a voluntary yield moves it to the back.
 			if (budget.IsExhausted()) {
-				EnqueueReadyTask(id);
 				running = false;
 				return SchedulerResult::BUDGET_EXHAUSTED;
 			}
+			ready.pop_front();
+			task.queued = false;
 			if (result == SearchJobResult::COMPLETED) {
 				if (task.pending) {
 					throw InternalException("CBO task completed with unresolved dependencies");
