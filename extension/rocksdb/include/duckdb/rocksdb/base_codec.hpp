@@ -6,6 +6,7 @@
 #include <string_view>
 #include <optional>
 #include <span>
+#include <functional>
 
 namespace duckdb {
 class DataChunk;
@@ -45,6 +46,9 @@ struct ColumnScatterPosition {
 };
 void ScatterStorageColumn(const Vector &source, std::span<const ColumnScatterPosition> positions, Vector &target);
 idx_t ColumnPageDecodedSize(const Vector &input, idx_t offset, idx_t count, idx_t max_page_bytes);
+// The callback owns admitted private storage; failure may modify it. The returned view borrows that storage.
+ColumnPageView EncodeColumnPageInto(const Vector &input, idx_t offset, idx_t count,
+                                   const std::function<std::span<uint8_t>(idx_t)> &destination, idx_t max_page_bytes);
 EncodedColumnPage EncodeColumnPage(const Vector &input, idx_t offset, idx_t count, Allocator &allocator,
                                    idx_t max_page_bytes, bool compress = true);
 // The destination is replaced only after complete validation and decoding.

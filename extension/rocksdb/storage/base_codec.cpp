@@ -285,15 +285,37 @@ idx_t ColumnPageDecodedSize(const Vector &input, idx_t offset, idx_t count, idx_
 	CheckLimit(size, limit);
 	return size;
 }
-EncodedColumnPage EncodeColumnPage(const Vector &input, idx_t offset, idx_t count, Allocator &allocator, idx_t limit,
-                                   bool compress) {
+ColumnPageView EncodeColumnPageInto(const Vector &input, idx_t offset, idx_t count,
+                                    const std::function<std::span<uint8_t>(idx_t)> &destination, idx_t limit) {
 	const auto size = ColumnPageDecodedSize(input, offset, count, limit);
 	const auto &codec = Codec(StoragePhysicalType(input.GetType()));
-	auto plain = allocator.Allocate(MaxValue<idx_t>(size, 1));
-	memset(plain.get(), 0, size);
-	auto nulls = codec.encode(input, offset, count, plain.get());
-	EncodedColumnPage result {
-	    codec.physical_type, uint32_t(count), codec.encoding, 0, nulls, size, std::move(plain), size};
+	auto plain = destination(size);
+	if (plain.size() < size || !plain.data()) {
+		throw InvalidInputException("Column page destination exceeds its byte budget");
+	}
+	memset(plain.data(), 0, size);
+	auto nulls = codec.encode(input, offset, count, plain.data());
+	return {codec.physical_type,
+	        uint32_t(count),
+	        codec.encoding,
+	        0,
+	        nulls,
+	        size,
+	        std::string_view(reinterpret_cast<const char *>(plain.data()), size)};
+}
+EncodedColumnPage EncodeColumnPage(const Vector &input, idx_t offset, idx_t count, Allocator &allocator, idx_t limit,
+                                   bool compress) {
+	AllocatedData plain;
+	auto view = EncodeColumnPageInto(
+	    input, offset, count,
+	    [&](idx_t size) {
+		    plain = allocator.Allocate(MaxValue<idx_t>(size, 1));
+		    return std::span<uint8_t>(plain.get(), size);
+	    },
+	    limit);
+	const auto size = view.decoded_length;
+	EncodedColumnPage result {view.physical_type, view.row_count, view.encoding,    0,
+	                          *view.null_count,   size,           std::move(plain), size};
 	if (compress && size > 0 && size <= idx_t(LZ4_MAX_INPUT_SIZE)) {
 		auto capacity = duckdb_lz4::LZ4_compressBound(int32_t(size));
 		if (capacity > 0 && idx_t(capacity) <= limit) {

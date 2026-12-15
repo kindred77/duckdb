@@ -1476,6 +1476,87 @@ TEST_CASE("Compressed strings reuse existing arena capacity instead of retaining
 	CHECK(counts.live == 0);
 }
 
+TEST_CASE("Delta encoding owns one final allocation with null and binary string values",
+          "[rocks_delta_encode_allocations]") {
+	DuckDB db(nullptr);
+	auto &decode_allocator = BufferAllocator::Get(*db.instance);
+	SynopsisAllocationCounts counts;
+	{
+		Allocator allocator(SynopsisAllocate, SynopsisFree, SynopsisReallocate,
+		                    make_uniq<SynopsisAllocatorData>(counts));
+		const DeltaKey key {{KeyDomain::DELTA, 1, 2, 3}, 1, 1, 0};
+		const DeltaRangeContext range {8, 8, 1};
+		const std::array<DeltaPosition, 3> positions {{{0}, {2}, {5}}};
+		const string text = string(65536, 'x') + "中文" + string(1, '\0') + "tail";
+		Vector input(LogicalType::VARCHAR);
+		input.SetValue(0, Value(text));
+		input.SetValue(1, Value(LogicalType::VARCHAR));
+		input.SetValue(2, Value(""));
+		FlatVector::SetSize(input, 3);
+		auto encoded = EncodeDeltaRecord(key, positions, input, range, allocator, 1024 * 1024);
+		CHECK(counts.calls == 1);
+		CHECK(counts.live == encoded.byte_count);
+		CHECK(counts.peak == encoded.byte_count);
+		input.SetValue(0, Value("reused"));
+		auto view = DecodeDeltaRecord(key, encoded.View(), range, 1024 * 1024);
+		Vector output(LogicalType::VARCHAR);
+		DecodeColumnPage(view.Values(), decode_allocator, output, 1024 * 1024);
+		REQUIRE(view.Count() == positions.size());
+		for (idx_t index = 0; index < positions.size(); ++index) {
+			CHECK(view.Position(index) == positions[index]);
+		}
+		CHECK(output.GetValue(0).GetValue<string>() == text);
+		CHECK(output.GetValue(1).IsNull());
+		CHECK(output.GetValue(2).GetValue<string>().empty());
+	}
+	CHECK(counts.live == 0);
+}
+
+TEST_CASE("Column page encoding checks private destination capacity before modifying bytes",
+          "[rocks_page_encode_into]") {
+	Vector input(LogicalType::BIGINT);
+	input.SetValue(0, Value::BIGINT(17));
+	FlatVector::SetSize(input, 1);
+	std::array<uint8_t, 9> bytes;
+	bytes.fill(0xA5);
+	idx_t calls = 0;
+	REQUIRE_THROWS(EncodeColumnPageInto(
+	    input, 0, 1,
+	    [&](idx_t size) {
+		    ++calls;
+		    REQUIRE(size == bytes.size());
+		    return std::span<uint8_t>(bytes.data(), bytes.size() - 1);
+	    },
+	    bytes.size()));
+	CHECK(calls == 1);
+	for (auto byte : bytes) {
+		CHECK(byte == 0xA5);
+	}
+	REQUIRE_THROWS(EncodeColumnPageInto(
+	    input, 0, 1,
+	    [&](idx_t) {
+		    ++calls;
+		    return std::span<uint8_t>(bytes);
+	    },
+	    bytes.size() - 1));
+	CHECK(calls == 1);
+	auto view = EncodeColumnPageInto(
+	    input, 0, 1,
+	    [&](idx_t) {
+		    ++calls;
+		    return std::span<uint8_t>(bytes);
+	    },
+	    bytes.size());
+	CHECK(calls == 2);
+	CHECK(view.bytes.data() == reinterpret_cast<const char *>(bytes.data()));
+	CHECK(view.bytes.size() == bytes.size());
+	CHECK(bytes[0] == 1);
+	CHECK(bytes[1] == 17);
+	for (idx_t index = 2; index < bytes.size(); ++index) {
+		CHECK(bytes[index] == 0);
+	}
+}
+
 TEST_CASE("Arena accounting preserves live retained blocks across reset reuse rewind and move",
           "[rocks_arena_accounting]") {
 	SynopsisAllocationCounts counts;
