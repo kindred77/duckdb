@@ -828,6 +828,8 @@ void AccumulateMetrics(ScanReadMetrics &target, const ScanReadMetrics &source) n
 	target.read_base_bind_ns += source.read_base_bind_ns;
 	target.read_base_fetch_ns += source.read_base_fetch_ns;
 	target.base_payload_read_ns += source.base_payload_read_ns;
+	target.base_io_grant_ns += source.base_io_grant_ns;
+	target.base_payload_file_read_ns += source.base_payload_file_read_ns;
 	target.base_payload_auth_ns += source.base_payload_auth_ns;
 	target.base_decode_ns += source.base_decode_ns;
 	target.base_copy_ns += source.base_copy_ns;
@@ -928,6 +930,8 @@ OperatorMetrics::CounterSnapshot CursorCounters(const ScanReadMetrics &metrics) 
 	counters["rocks_scan.total.read_base_bind_ns"] = metrics.read_base_bind_ns;
 	counters["rocks_scan.total.read_base_fetch_ns"] = metrics.read_base_fetch_ns;
 	counters["rocks_scan.total.base_payload_read_ns"] = metrics.base_payload_read_ns;
+	counters["rocks_scan.total.base_io_grant_ns"] = metrics.base_io_grant_ns;
+	counters["rocks_scan.total.base_payload_file_read_ns"] = metrics.base_payload_file_read_ns;
 	counters["rocks_scan.total.base_payload_auth_ns"] = metrics.base_payload_auth_ns;
 	counters["rocks_scan.total.base_decode_ns"] = metrics.base_decode_ns;
 	counters["rocks_scan.total.base_copy_ns"] = metrics.base_copy_ns;

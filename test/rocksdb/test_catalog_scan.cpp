@@ -7339,7 +7339,7 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		    "cells_reused,base_page_cells_decoded_direct,delta_get_ns,delta_record_decode_ns,delta_index_build_ns,"
 		    "delta_positions_ns,delta_value_decode_ns,delta_scatter_ns,delta_position_ordinals_examined,delta_position_"
 		    "selects,delta_selection_comparisons,read_manifest_fetch_ns,read_coverage_ns,base_manifest_entries_copied,"
-		    "base_coverage_pages_examined,base_coverage_entries_examined\n";
+		    "base_coverage_pages_examined,base_coverage_entries_examined,base_io_grant_ns,base_payload_file_read_ns\n";
 		fs.Write(*proof, header.data(), header.size(), 0);
 		if (tuning) {
 			plans = fs.OpenFile(proof_path + ".pipeline.plans.txt",
@@ -7476,7 +7476,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			                   metrics.read_coverage_ns,
 			                   metrics.base_manifest_entries_copied,
 			                   metrics.base_coverage_pages_examined,
-			                   metrics.base_coverage_entries_examined}) {
+			                   metrics.base_coverage_entries_examined,
+			                   metrics.base_io_grant_ns,
+			                   metrics.base_payload_file_read_ns}) {
 				line += "," + std::to_string(value);
 			}
 			line += "\n";
@@ -7952,6 +7954,8 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 				metrics.base_selection_page_probes = RocksCounter(info, "rocks_scan.total.base_selection_page_probes");
 				metrics.base_selection_plan_ns = RocksCounter(info, "rocks_scan.total.base_selection_plan_ns");
 				metrics.base_payload_read_ns = RocksCounter(info, "rocks_scan.total.base_payload_read_ns");
+				metrics.base_io_grant_ns = RocksCounter(info, "rocks_scan.total.base_io_grant_ns");
+				metrics.base_payload_file_read_ns = RocksCounter(info, "rocks_scan.total.base_payload_file_read_ns");
 				metrics.base_payload_auth_ns = RocksCounter(info, "rocks_scan.total.base_payload_auth_ns");
 				metrics.base_decode_ns = RocksCounter(info, "rocks_scan.total.base_decode_ns");
 				metrics.base_copy_ns = RocksCounter(info, "rocks_scan.total.base_copy_ns");
@@ -8047,6 +8051,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 					metrics.base_directory_proof_ns = RocksCounter(info, "rocks_scan.total.base_directory_proof_ns");
 					metrics.read_data_ns = RocksCounter(info, "rocks_scan.total.read_data_ns");
 					metrics.base_payload_read_ns = RocksCounter(info, "rocks_scan.total.base_payload_read_ns");
+					metrics.base_io_grant_ns = RocksCounter(info, "rocks_scan.total.base_io_grant_ns");
+					metrics.base_payload_file_read_ns =
+					    RocksCounter(info, "rocks_scan.total.base_payload_file_read_ns");
 					metrics.base_payload_auth_ns = RocksCounter(info, "rocks_scan.total.base_payload_auth_ns");
 					metrics.base_decode_ns = RocksCounter(info, "rocks_scan.total.base_decode_ns");
 					metrics.base_copy_ns = RocksCounter(info, "rocks_scan.total.base_copy_ns");

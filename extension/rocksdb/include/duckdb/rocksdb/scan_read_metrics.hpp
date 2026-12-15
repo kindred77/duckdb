@@ -87,6 +87,8 @@ struct ScanReadMetrics {
 	std::uint64_t read_base_bind_ns {0};
 	std::uint64_t read_base_fetch_ns {0};
 	std::uint64_t base_payload_read_ns {0};
+	// Disjoint payload-read subsets; the file call includes the filesystem and kernel, not only disk IO.
+	std::uint64_t base_io_grant_ns {0}, base_payload_file_read_ns {0};
 	std::uint64_t base_payload_auth_ns {0};
 	std::uint64_t base_decode_ns {0};
 	std::uint64_t base_copy_ns {0};

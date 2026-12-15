@@ -48,11 +48,19 @@ idx_t BaseIOGrant(const BaseFileOptions &options, idx_t bytes, rocksdb::RateLimi
 	return granted;
 }
 
-void ReadBase(FileSystem &fs, FileHandle &file, void *data, idx_t bytes, idx_t offset, const BaseFileOptions &options) {
+void ReadBase(FileSystem &fs, FileHandle &file, void *data, idx_t bytes, idx_t offset, const BaseFileOptions &options,
+              optional_ptr<ScanReadMetrics> metrics = nullptr) {
 	auto target = static_cast<char *>(data);
 	while (bytes) {
-		const auto granted = BaseIOGrant(options, bytes, rocksdb::RateLimiter::OpType::kRead);
-		fs.Read(file, target, granted, offset);
+		idx_t granted;
+		{
+			ScanReadTimer timer(options.rate_limiter ? metrics : nullptr, &ScanReadMetrics::base_io_grant_ns);
+			granted = BaseIOGrant(options, bytes, rocksdb::RateLimiter::OpType::kRead);
+		}
+		{
+			ScanReadTimer timer(metrics, &ScanReadMetrics::base_payload_file_read_ns);
+			fs.Read(file, target, granted, offset);
+		}
 		target += granted;
 		offset += granted;
 		bytes -= granted;
@@ -1089,7 +1097,7 @@ struct BaseSegmentReader::State {
 		auto payload = allocator.Allocate(page.stored_length);
 		{
 			ScanReadTimer sample(scan_metrics, &ScanReadMetrics::base_payload_read_ns);
-			ReadBase(fs, *metadata->file, payload.get(), page.stored_length, page.offset, options);
+			ReadBase(fs, *metadata->file, payload.get(), page.stored_length, page.offset, options, scan_metrics);
 		}
 		if (scan_metrics) {
 			scan_metrics->base_bytes += page.stored_length;
