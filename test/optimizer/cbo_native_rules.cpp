@@ -3711,6 +3711,61 @@ TEST_CASE("CBO common aggregate states retain the exact volatile input boundary 
 	con.Rollback();
 }
 
+TEST_CASE("CBO weighs shared integer updates against finalization on dense groups",
+          "[cbo][cbo_native_rules][cbo_dense_aggregate_updates]") {
+	const bool large = GENERATE(false, true);
+	const bool reuse_sum = GENERATE(false, true);
+	const auto rows = large ? 1048576 : 32768;
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE dense_input AS SELECT (i%16)::INTEGER AS g, "
+	                          "CASE WHEN i%7 != 0 THEN (i%101)::INTEGER END AS x FROM range(" +
+	                          to_string(rows) + ") t(i)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(string("SELECT g,avg(x),") + (reuse_sum ? "sum" : "count") + "(x) FROM dense_input GROUP BY g");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	planner.plan->ResolveOperatorTypes();
+	Optimizer optimizer(*planner.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	NativeRuleRegistry registry;
+	RegisterNativeAggregateRules(registry);
+	SearchBudget budget(*con.context, 300000);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	optional<double> total;
+	for (bool prune : {false, true}) {
+		SearchEngine engine(memo, statistics, budget, provider, prune);
+		auto result = engine.Optimize(root, required);
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(result.best);
+		if (total) {
+			CHECK(result.best->cost.total == *total);
+		}
+		total = result.best->cost.total;
+		auto fixed =
+		    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
+		const bool shared = large && reuse_sum;
+		CHECK(CommonAggregateCalls(*fixed, "avg") == (shared ? 0 : 1));
+		CHECK(CommonAggregateCalls(*fixed, "sum") == (reuse_sum ? 1 : 0));
+		CHECK(CommonAggregateCalls(*fixed, "count") == (shared || !reuse_sum ? 1 : 0));
+		auto node = result.best;
+		while (!node->input.aggregate_state_work) {
+			REQUIRE(node->children.size() == 1);
+			node = node->children[0];
+		}
+		REQUIRE(node->input.operation == CostOperation::PERFECT_HASH_AGGREGATE);
+		CHECK(node->input.aggregate_state_work->update_rows == 2 * rows);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO grouped AVG SUM profitability has actual shared candidates costs and fixed native execution",
           "[cbo][cbo_native_rules][cbo_a58_avg_sum_cost]") {
 	DuckDB db(nullptr);

@@ -1240,6 +1240,70 @@ TEST_CASE("CBO finalizer-only seeds do not inspect unused provisional metadata",
 	con.Rollback();
 }
 
+TEST_CASE("CBO retains a higher cost child when dense finalization changes the parent cost",
+          "[cbo][cbo_search_engine][cbo_dense_projection_frontier]") {
+	const bool prune = GENERATE(false, true);
+	const bool reverse = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto project = [](idx_t index, unique_ptr<LogicalOperator> child) {
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+		auto result = make_uniq<LogicalProjection>(TableIndex(index), std::move(expressions));
+		result->children.push_back(std::move(child));
+		return result;
+	};
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(project(2, project(1, make_uniq<LogicalDummyScan>(TableIndex(0)))));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto group = memo.GetChildGroups(expression)[0];
+	auto middle = memo.GetRepresentativeExpressionId(group);
+	auto child = memo.GetChildGroups(middle)[0];
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	auto leaf = FrameworkLeaf(memo.GetRepresentativeExpressionId(child), 1, 0);
+	auto dense = FrameworkLeaf(middle, 2, 0);
+	dense.children = {child};
+	dense.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
+		return FrameworkRequest();
+	};
+	dense.cost.inputs = {CostRelation()};
+	dense.cost.operation = CostOperation::PERFECT_HASH_AGGREGATE;
+	dense.cost.allocated_groups = 1;
+	auto ordinary = FrameworkLeaf(middle, 3, 10);
+	ordinary.children = {child};
+	ordinary.child_request = dense.child_request;
+	ordinary.cost.inputs = dense.cost.inputs;
+	ordinary.cost.operation = CostOperation::HASH_AGGREGATE;
+	auto parent = FrameworkLeaf(expression, 4, 0);
+	parent.children = {group};
+	parent.child_request = dense.child_request;
+	parent.finalize = [](const CostContext &owner, SearchBudget &, bool) {
+		FinalizedCandidate result;
+		result.implementation = ImplementationId(5);
+		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+		result.cost.operation = CostOperation::PROJECTION;
+		result.cost.inputs = {CostRelation()};
+		result.cost.dense_finalize_projection =
+		    owner.children[0]->input.operation == CostOperation::PERFECT_HASH_AGGREGATE;
+		return optional<FinalizedCandidate>(std::move(result));
+	};
+	provider.candidates = {leaf, dense, ordinary, parent};
+	if (reverse) {
+		std::reverse(provider.candidates.begin(), provider.candidates.end());
+	}
+	provider.seeds = {1, 2, 4};
+	SearchEngine engine(memo, statistics, budget, provider, prune);
+	auto result = engine.Optimize(root, FrameworkRequest());
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(result.best);
+	CHECK(result.best->children[0]->implementation == ImplementationId(3));
+	CHECK(result.best->cost.total == 10);
+	con.Rollback();
+}
+
 TEST_CASE("CBO child frontiers retain complete partition source capabilities", "[cbo][cbo_window_partition_source]") {
 	DuckDB db(nullptr);
 	Connection con(db);

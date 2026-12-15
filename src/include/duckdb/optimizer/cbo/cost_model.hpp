@@ -80,6 +80,8 @@ struct CostWindowInput {
 struct CostAggregateStateWork {
 	double initialize_states = 0;
 	double update_rows = 0;
+	//! Subset of updates that only count valid arguments in a dense table.
+	double validity_count_rows = 0;
 	double state_pointer_writes = 0;
 	//! Hash table key work on partial rows, including rows that supply the first state for a key.
 	double merge_key_work = 0;
@@ -128,6 +130,8 @@ struct CostInput {
 	optional<double> top_key_memory_bytes;
 	//! Estimated resident projection buffers whose actual allocations are admitted at execution.
 	optional<double> projection_memory_bytes;
+	//! One result projection over a perfect hash source, independent of the number of finalizers.
+	bool dense_finalize_projection = false;
 	bool sample_blocking = false;
 	//! Native packed sort layouts; zero key width uses the relation-width estimate.
 	double sort_key_bytes = 0;
