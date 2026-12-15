@@ -786,7 +786,7 @@ synopsis::ColumnSynopsis ReadSynopsis(const SnapshotCore &snapshot, const Metada
 	if (!owned) {
 		auto reads = snapshot.Reads();
 		reads.fill_cache = fill_cache;
-		native = snapshot.domain->Get(reads, key);
+		native = snapshot.domain->Get(reads, key, fill_cache);
 	}
 	Require(owned || native, "Required column synopsis is missing");
 	const auto &bytes = owned ? *owned : *native;

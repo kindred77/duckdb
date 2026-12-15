@@ -7846,6 +7846,7 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 	const bool write_probe = !write_probe_mode.empty();
 	const bool write_compare = write_probe_mode == "compare";
 	const bool write_cpu = write_compare || write_probe_mode == "cpu";
+	const bool planning_probe = write_probe_mode == "planning";
 	REQUIRE((!write_probe || (mutations && smoke)));
 	const idx_t rows = smoke ? 8192 : 2 * 65536 + 8192;
 	constexpr idx_t text_columns = 16, columns = text_columns + 3, batch_rows = 1024;
@@ -8330,14 +8331,43 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 			}
 			auto timings = open(".wide_delta_timing.csv", "query,sample,duration_us,rows,columns\n");
 			string timing_rows;
+			unique_ptr<FileHandle> mixed_cpu;
+			string mixed_rows;
+			if (planning_probe) {
+				mixed_cpu =
+				    open(".wide_mixed_cpu.csv", "query,sample,duration_us,thread_cpu_ns,process_cpu_ns,limited_bytes,"
+				                                "limited_requests,cache_before_bytes,cache_after_bytes\n");
+			}
 			for (idx_t round = 0; round < 6; ++round) {
 				for (idx_t query = 0; query < statements.size(); ++query) {
+					const auto native_before = planning_probe ? native->stats() : migration::NativeResourceStats {};
+					const auto thread_before = planning_probe ? ThreadCPUTimeNs() : 0;
+					const auto cpu_before = planning_probe ? ProcessCPUTimeNs() : std::pair<uint64_t, uint64_t> {};
 					const auto start = std::chrono::steady_clock::now();
 					auto result = writer.Query(statements[query]);
 					result->Complete();
 					const auto duration =
 					    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start)
 					        .count();
+					if (planning_probe) {
+						const auto cpu_after = ProcessCPUTimeNs();
+						const auto thread_after = ThreadCPUTimeNs();
+						const auto native_after = native->stats();
+						if (round >= 2) {
+							mixed_rows +=
+							    std::to_string(query) + "," + std::to_string(round - 2) + "," +
+							    std::to_string(duration) + "," + std::to_string(thread_after - thread_before) + "," +
+							    std::to_string(cpu_after.first - cpu_before.first + cpu_after.second -
+							                   cpu_before.second) +
+							    "," +
+							    std::to_string(native_after.rate_limited_bytes - native_before.rate_limited_bytes) +
+							    "," +
+							    std::to_string(native_after.rate_limited_requests -
+							                   native_before.rate_limited_requests) +
+							    "," + std::to_string(native_before.cache_usage_bytes) + "," +
+							    std::to_string(native_after.cache_usage_bytes) + "\n";
+						}
+					}
 					INFO((result->HasError() ? result->GetError() : string()));
 					REQUIRE_FALSE(result->HasError());
 					if (query < 2) {
@@ -8358,6 +8388,90 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 				}
 			}
 			append(*timings, std::move(timing_rows));
+			if (planning_probe) {
+				append(*mixed_cpu, std::move(mixed_rows));
+				auto planning = open(".wide_planning_cpu.csv",
+				                     "query,sample,phase,duration_us,thread_cpu_ns,process_cpu_ns,limited_bytes,"
+				                     "limited_requests,cache_before_bytes,cache_after_bytes\n");
+				string planning_rows;
+				auto measure = [&](const string &identity, auto &&action) {
+					const auto native_before = native->stats();
+					const auto thread_before = ThreadCPUTimeNs();
+					const auto cpu_before = ProcessCPUTimeNs();
+					const auto begin = std::chrono::steady_clock::now();
+					action();
+					const auto duration =
+					    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - begin)
+					        .count();
+					const auto cpu_after = ProcessCPUTimeNs();
+					const auto thread_after = ThreadCPUTimeNs();
+					const auto native_after = native->stats();
+					if (!identity.empty()) {
+						planning_rows +=
+						    identity + "," + std::to_string(duration) + "," +
+						    std::to_string(thread_after - thread_before) + "," +
+						    std::to_string(cpu_after.first - cpu_before.first + cpu_after.second - cpu_before.second) +
+						    "," + std::to_string(native_after.rate_limited_bytes - native_before.rate_limited_bytes) +
+						    "," +
+						    std::to_string(native_after.rate_limited_requests - native_before.rate_limited_requests) +
+						    "," + std::to_string(native_before.cache_usage_bytes) + "," +
+						    std::to_string(native_after.cache_usage_bytes) + "\n";
+					}
+				};
+				const vector<string> reads {statements[2], statements[3], "SELECT count(*) FROM wide.main.t",
+				                            "SELECT id,length(v0),d,b FROM wide.main.t WHERE id=-1"};
+				vector<unique_ptr<QueryResult>> expected;
+				for (const auto &sql : reads) {
+					auto oracle_sql = sql;
+					oracle_sql.replace(oracle_sql.find("wide.main.t"), 11, "oracle");
+					expected.push_back(RunQuery(writer, oracle_sql));
+				}
+				for (idx_t round = 0; round < 10; ++round) {
+					for (idx_t query = 0; query < reads.size(); ++query) {
+						const auto prefix =
+						    std::to_string(query) + "," + std::to_string(round - MinValue<idx_t>(round, 2)) + ",";
+						unique_ptr<PreparedStatement> prepared;
+						measure(round >= 2 ? prefix + "prepare" : "", [&]() {
+							prepared = writer.Prepare(reads[query]);
+							REQUIRE_FALSE(prepared->HasError());
+						});
+						unique_ptr<QueryResult> result;
+						measure(round >= 2 ? prefix + "execute" : "", [&]() {
+							result = prepared->Execute();
+							result->Complete();
+							REQUIRE_FALSE(result->HasError());
+						});
+						EqualStorageColumns(result->Collection(), expected[query]->Collection());
+					}
+				}
+				append(*planning, std::move(planning_rows));
+				planning_rows.clear();
+				auto stats_cpu =
+				    open(".wide_stats_cpu.csv", "query,sample,phase,duration_us,thread_cpu_ns,process_cpu_ns,limited_"
+				                                "bytes,limited_requests,cache_before_bytes,cache_after_bytes\n");
+				const auto snapshot = domain->CaptureSnapshot();
+				for (idx_t round = 0; round < 10; ++round) {
+					for (idx_t mode = 0; mode < 7; ++mode) {
+						StatsOptions limits;
+						limits.max_input_bytes = 16ULL << 20;
+						limits.collect_base_layout = mode == 1 || mode == 4 || mode == 6;
+						limits.collect_delta_layout = mode == 2 || mode == 4 || mode == 6;
+						limits.collect_visible_rows = mode == 3 || mode == 4 || mode == 6;
+						limits.collect_synopsis = mode >= 5;
+						const auto prefix =
+						    std::to_string(mode) + "," + std::to_string(round - MinValue<idx_t>(round, 2)) + ",stats";
+						measure(round >= 2 ? prefix : "", [&]() {
+							const auto stats = snapshot->GetStats(table, 1, limits);
+							REQUIRE_FALSE(stats.has_more);
+							REQUIRE(stats.row_count == rows);
+							if (limits.collect_visible_rows) {
+								REQUIRE(stats.visible_row_count == rows);
+							}
+						});
+					}
+				}
+				append(*stats_cpu, std::move(planning_rows));
+			}
 		}
 		const auto deleted = (rows + 256 - 31) / 257;
 		change("delete", "DELETE FROM ", " WHERE id%257=31", deleted);

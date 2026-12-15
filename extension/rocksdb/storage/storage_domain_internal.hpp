@@ -792,13 +792,18 @@ struct DomainCore {
 		object_high = Counter('O');
 		opened_transaction_high = transaction_high;
 	}
-	std::optional<string> Get(const rocksdb::ReadOptions &reads, const string &key) const {
+	std::optional<string> Get(const rocksdb::ReadOptions &reads, const string &key, bool cache_fallback = false) const {
 		rocksdb::PinnableSlice value;
 		auto governed = reads;
 		if (governed.rate_limiter_priority == rocksdb::Env::IO_TOTAL) {
 			governed.rate_limiter_priority = rocksdb::Env::IO_USER;
 		}
-		const auto status = db->Get(governed, db->DefaultColumnFamily(), key, &value);
+		auto status = db->Get(governed, db->DefaultColumnFamily(), key, &value);
+		if (cache_fallback && governed.fill_cache && status.IsMemoryLimit()) {
+			value.Reset();
+			governed.fill_cache = false;
+			status = db->Get(governed, db->DefaultColumnFamily(), key, &value);
+		}
 		if (status.IsNotFound()) {
 			return std::nullopt;
 		}

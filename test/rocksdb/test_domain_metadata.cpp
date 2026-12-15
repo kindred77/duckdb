@@ -15,6 +15,88 @@ using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
 
+namespace {
+struct SynopsisCacheObserver final : rocksdb::StackableDB {
+	explicit SynopsisCacheObserver(std::unique_ptr<rocksdb::DB> db) : StackableDB(std::move(db)) {
+	}
+	rocksdb::Status Get(const rocksdb::ReadOptions &options, rocksdb::ColumnFamilyHandle *column,
+	                    const rocksdb::Slice &key, rocksdb::PinnableSlice *value, std::string *timestamp) override {
+		++calls;
+		if (options.snapshot != expected_snapshot.get() || options.rate_limiter_priority != rocksdb::Env::IO_USER) {
+			return rocksdb::Status::Corruption("changed snapshot or priority");
+		}
+		if (options.fill_cache || fault == 3) {
+			value->PinSelf(rocksdb::Slice("partial"));
+			if (fault == 1) {
+				return rocksdb::Status::Busy("controlled cache busy");
+			}
+			if (fault == 2) {
+				return rocksdb::Status::Corruption("controlled corrupt metadata");
+			}
+			return rocksdb::Status::MemoryLimit("controlled block cache capacity");
+		}
+		uncached_empty = value->empty();
+		return StackableDB::Get(options, column, key, value, timestamp);
+	}
+	optional_ptr<const rocksdb::Snapshot> expected_snapshot;
+	idx_t calls = 0;
+	uint32_t fault = 0;
+	bool uncached_empty = false;
+};
+} // namespace
+
+TEST_CASE("Synopsis cache capacity fallback preserves snapshot and error boundaries",
+          "[rocks_synopsis_cache_capacity]") {
+	uint32_t fault = 0;
+	SECTION("cache capacity falls back to the original uncached read") {
+	}
+	SECTION("busy remains backpressure") {
+		fault = 1;
+	}
+	SECTION("corruption remains an error") {
+		fault = 2;
+	}
+	SECTION("uncached capacity failure does not loop") {
+		fault = 3;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto core = make_shared_ptr<domain_detail::DomainCore>(FileSystem::GetFileSystem(*db.instance), manager,
+	                                                       TestCreatePath("synopsis-cache-capacity"), 1,
+	                                                       StorageOptions {}, NativeDeltaOptions {});
+	const StorageColumn column {1, LogicalType::BIGINT, false};
+	synopsis::ColumnSynopsis summary {1, 0, synopsis::GROUP_PAGE, 1, synopsis::Coverage::SUPPORTED, false, true};
+	summary.minimum = summary.maximum = Value::BIGINT(17);
+	const auto key = domain_detail::SynopsisKey(1, 1, 1, 1, 0, synopsis::GROUP_PAGE);
+	auto bytes = synopsis::Encode(column, summary, manager.GetBufferAllocator());
+	REQUIRE(core->db->Put(rocksdb::WriteOptions {}, key, bytes).ok());
+	domain_detail::SnapshotCore snapshot(core);
+	summary.minimum = summary.maximum = Value::BIGINT(29);
+	bytes = synopsis::Encode(column, summary, manager.GetBufferAllocator());
+	REQUIRE(core->db->Put(rocksdb::WriteOptions {}, key, bytes).ok());
+	core->db = std::make_unique<SynopsisCacheObserver>(std::move(core->db));
+	auto &observer = static_cast<SynopsisCacheObserver &>(*core->db);
+	observer.fault = fault;
+	observer.expected_snapshot = snapshot.snapshot;
+	auto read = [&]() {
+		return domain_detail::ReadSynopsis(snapshot, nullptr, nullptr, column, 1, 1, 1, 0, synopsis::GROUP_PAGE, 1);
+	};
+	if (fault == 0) {
+		const auto result = read();
+		REQUIRE(result.minimum == Value::BIGINT(17));
+		REQUIRE(result.maximum == Value::BIGINT(17));
+		REQUIRE(observer.uncached_empty);
+	} else if (fault == 2) {
+		REQUIRE_THROWS_MATCHES(
+		    read(), std::exception,
+		    ExceptionMatches(ExceptionType::IO, Catch::Matchers::Contains("controlled corrupt metadata")));
+	} else {
+		REQUIRE_THROWS_MATCHES(read(), std::exception,
+		                       ExceptionMatches(ExceptionType::TRANSACTION, Catch::Matchers::Contains("backpressure")));
+	}
+	REQUIRE(observer.calls == (fault == 0 || fault == 3 ? 2 : 1));
+}
+
 TEST_CASE("Native SST reclaim retains its original bounded entry separately from Base GC", "[rocks_native_reclaim]") {
 	DuckDB db(nullptr);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);

@@ -1655,7 +1655,7 @@ TabletStats StorageSnapshot::GetStats(
 				const auto &column = table.definition.columns[ordinal];
 				uint64_t bytes = 0;
 				auto summary = ReadSynopsis(core, state->overlay.get(), nullptr, column, table_id, tablet, id, ordinal,
-				                            page, rows, nullptr, &bytes, false);
+				                            page, rows, nullptr, &bytes, true);
 				if (!input(bytes)) {
 					return;
 				}
