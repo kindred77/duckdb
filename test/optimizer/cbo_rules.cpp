@@ -1472,6 +1472,9 @@ TEST_CASE("CBO binding cursor resumes matching and materializing wide and deep b
 	}
 	REQUIRE(result == MemoBindingResult::MATCHED);
 	REQUIRE(binding.group == root);
+	// Each node needs frame initialization, one candidate match and one output visit.
+	const idx_t nodes = wide ? 1 + 2 * width : width + 2;
+	CHECK(budget.GetConsumedWork(SearchWork::MATCH) <= 3 * nodes);
 	if (wide) {
 		REQUIRE(binding.children.size() == width);
 		const auto &inputs = memo.GetChildGroups(binding.expression);
