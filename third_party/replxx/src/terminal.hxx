@@ -3,7 +3,7 @@
 
 #include <deque>
 
-#ifdef _MSC_VER
+#ifdef _WIN32
 #include <cstdarg>
 #include <cstdio>
 #include <io.h>
