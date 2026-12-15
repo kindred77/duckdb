@@ -25,7 +25,6 @@
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
-#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
@@ -1742,6 +1741,17 @@ bool LookupPrimaryMatches(const Vector &primary, const Value &expected) {
 	return std::string_view(value.GetData(), value.GetSize()) == std::string_view(StringValue::Get(expected));
 }
 
+// Retained results must own the source buffers independently of the caller's reusable vector cache.
+void PublishScanOutput(RocksScanState &state, const DataChunk &scanned, DataChunk &output) {
+	for (idx_t column = 0; column < state.output_projection.size(); ++column) {
+		output.data[column].Reference(scanned.data[state.output_projection[column]]);
+	}
+	output.SetChildCardinality(scanned.size());
+	if (state.profiled) {
+		state.native_output_rows += output.size();
+	}
+}
+
 void ScanLookup(ClientContext &context, const RocksScanBind &bind, RocksScanState &state, DataChunk &output) {
 	while (state.tablet < state.tablets.size()) {
 		context.InterruptCheck();
@@ -1797,26 +1807,7 @@ void ScanLookup(ClientContext &context, const RocksScanBind &bind, RocksScanStat
 		if (!remaining) {
 			continue;
 		}
-		for (idx_t column = 0; column < state.output_projection.size(); ++column) {
-			auto &source = scanned.data[state.output_projection[column]];
-			if (source.GetType().InternalType() == PhysicalType::VARCHAR) {
-				auto values = source.Values<string_t>();
-				auto writer = FlatVector::Writer<string_t>(output.data[column], remaining);
-				for (auto value : values) {
-					if (value.IsValid()) {
-						writer.WriteValue(value.GetValue());
-					} else {
-						writer.WriteNull();
-					}
-				}
-			} else {
-				VectorOperations::Copy(source, output.data[column], remaining, 0, 0);
-			}
-		}
-		output.SetChildCardinality(remaining);
-		if (state.profiled) {
-			state.native_output_rows += remaining;
-		}
+		PublishScanOutput(state, scanned, output);
 		return;
 	}
 	output.Reset();
@@ -1941,13 +1932,7 @@ void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &
 		if (remaining != scanned.size()) {
 			scanned.Slice(selection, remaining);
 		}
-		for (idx_t column = 0; column < state.output_projection.size(); ++column) {
-			output.data[column].Reference(scanned.data[state.output_projection[column]]);
-		}
-		output.SetChildCardinality(scanned.size());
-		if (state.profiled) {
-			state.native_output_rows += output.size();
-		}
+		PublishScanOutput(state, scanned, output);
 		return;
 	}
 	output.Reset();

@@ -3447,10 +3447,15 @@ TEST_CASE("Frozen PK source rejects changed filters and owns retained string out
 	DataChunk retained;
 	retained.InitializeEmpty(output.GetTypes());
 	retained.Reference(output);
+	output.Reset();
+	REQUIRE(retained.data[0].size() == 1);
+	REQUIRE(retained.data[1].size() == 1);
 	function.function(*connection.context, input, output);
 	REQUIRE(output.size() == 0);
 	local.reset();
 	global.reset();
+	REQUIRE(retained.data[0].size() == 1);
+	REQUIRE(retained.data[1].size() == 1);
 	REQUIRE(retained.GetValue(0, 0) == Value::BIGINT(1));
 	auto expected = string("retained-");
 	expected.resize(8192, 'z');
@@ -3474,6 +3479,149 @@ TEST_CASE("Frozen PK source rejects changed filters and owns retained string out
 	failed_local.reset();
 	failed_global.reset();
 	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
+	connection.Rollback();
+}
+
+namespace {
+void CheckRocksScanSource(Connection &connection, PhysicalPlan &physical, const string &mode,
+                          const vector<Value> &expected) {
+	auto sources = physical.Root().GetSources();
+	REQUIRE(sources.size() == 1);
+	auto &source = sources[0].get().Cast<PhysicalTableScan>();
+	TableFunctionInitInput start(source.bind_data.get(), source.column_ids, source.projection_ids,
+	                             source.table_filters.get(), nullptr, &source);
+	auto execution = source.function.init_global(*connection.context, start);
+	RocksSourceLocal execution_local(source.function.init_local, *connection.context, start, execution.get());
+	TableFunctionInput read(source.bind_data.get(), execution_local.get(), execution.get());
+	DataChunk result;
+	result.Initialize(BufferManager::GetBufferManager(*connection.context).GetBufferAllocator(), source.GetTypes());
+	source.function.function(*connection.context, read, result);
+	REQUIRE(result.size() == (expected.empty() ? 0 : 1));
+	if (!expected.empty()) {
+		REQUIRE(result.ColumnCount() == expected.size());
+		for (idx_t i = 0; i < result.ColumnCount(); ++i) {
+			const auto input_index = source.projection_ids.empty() ? i : source.projection_ids[i];
+			const auto logical_column = source.column_ids[input_index].GetPrimaryIndex();
+			REQUIRE(logical_column < expected.size());
+			REQUIRE(Value::NotDistinctFrom(result.GetValue(i, 0), expected[logical_column]));
+		}
+		source.function.function(*connection.context, read, result);
+		REQUIRE(result.size() == 0);
+	}
+	OperatorMetrics observation;
+	TableFunctionGetMetricsInput sample(*connection.context, source.bind_data.get(), execution_local.get(),
+	                                    execution.get(), observation);
+	source.function.get_metrics(sample);
+	const auto &metrics = observation.GetExtraInfo();
+	REQUIRE(metrics.at("rocks_scan.read_mode") == mode);
+	if (mode == "pk_lookup") {
+		REQUIRE(RocksCounter(metrics, "rocks_scan.native.primary_lookup_requests") == 1);
+		REQUIRE(RocksCounter(metrics, "rocks_scan.native.filter_input_rows") <= 1);
+	}
+}
+} // namespace
+
+TEST_CASE("RocksDB prices and replays all three scan implementations for the same primary equality",
+          "[rocks_scan_cbo_competition]") {
+	using Scan = NativePhysicalImplementation;
+	RocksSqlPolicyEnvironment policy;
+	policy.Set("0");
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection, "SET threads=1");
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("rocks-scan-competition")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY,value BIGINT)");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES (1,10),(2,20),(4,NULL)");
+	connection.BeginTransaction();
+	auto &context = *connection.context;
+	auto &catalog = Catalog::GetCatalog(context, "rocks").Cast<RocksCatalog>();
+	auto &transaction = catalog.TransactionFor(context);
+	ClientConfig::GetConfig(context).enable_profiler = true;
+	for (int64_t key : {2, 3, 4}) {
+		CAPTURE(key);
+		vector<Value> expected;
+		if (key != 3) {
+			expected = {Value::BIGINT(key), key == 2 ? Value::BIGINT(20) : Value(LogicalType::BIGINT)};
+		}
+		double best_cost = 0;
+		Scan winner = Scan::TABLE_SCAN;
+		for (bool pruning : {false, true}) {
+			CAPTURE(pruning);
+			std::map<Scan, unique_ptr<PhysicalPlan>> plans;
+			{
+				Parser parser(context);
+				parser.ParseQuery("SELECT id,value FROM rocks.main.t");
+				Planner planner(context);
+				planner.CreatePlan(std::move(parser.statements[0]));
+				auto source = std::move(planner.plan->children.at(0));
+				REQUIRE(source->type == LogicalOperatorType::LOGICAL_GET);
+				auto &get = source->Cast<LogicalGet>();
+				REQUIRE(get.GetColumnIds().at(0).GetPrimaryIndex() == 0);
+				get.table_filters.PushFilter(
+				    ProjectionIndex(0),
+				    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::BIGINT(key)));
+				source->ResolveOperatorTypes();
+				Memo memo;
+				auto root = memo.InsertLogicalPlan(std::move(source));
+				SearchBudget budget(context, 100000);
+				NativeStatisticsProvider statistics(context, memo, budget);
+				NativePhysicalCandidateProvider provider(context, memo, statistics);
+				RequiredProperties required;
+				required.columns = provider.GetOutputColumns(root, budget);
+				SearchEngine engine(memo, statistics, budget, provider, pruning);
+				auto result = engine.Optimize(root, required);
+				REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+				REQUIRE(result.best);
+				const auto selected = provider.GetParameters(*result.best).implementation;
+				if (pruning) {
+					CHECK(selected == winner);
+					CHECK(result.best->cost.total == best_cost);
+				} else {
+					winner = selected;
+					best_cost = result.best->cost.total;
+				}
+				for (auto &candidate : engine.GetOptimizationContext(result.best->context).cost_contexts) {
+					if (!candidate->IsExecutable() || (pruning && candidate != result.best)) {
+						continue;
+					}
+					const auto kind = provider.GetParameters(*candidate).implementation;
+					if (plans.count(kind)) {
+						continue;
+					}
+					REQUIRE(candidate->input.scan_work);
+					CHECK(candidate->cost.total >= best_cost);
+					CHECK((candidate->input.scan_work->index_gets > 0) == (kind == Scan::LOOKUP_TABLE_SCAN));
+					auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *candidate, provider, budget,
+					                                                     *planner.binder);
+					REQUIRE(tree->implementation == kind);
+					plans.emplace(kind, NativePhysicalPlanBuilder::Plan(context, std::move(tree)));
+				}
+			}
+			REQUIRE(plans.size() == (pruning ? 1 : 3));
+			REQUIRE(plans.count(winner));
+			if (!pruning) {
+				REQUIRE(plans.count(Scan::TABLE_SCAN));
+				REQUIRE(plans.count(Scan::STAGED_TABLE_SCAN));
+				REQUIRE(plans.count(Scan::LOOKUP_TABLE_SCAN));
+			}
+			for (auto &entry : plans) {
+				const auto kind = entry.first;
+				const string mode = kind == Scan::LOOKUP_TABLE_SCAN   ? "pk_lookup"
+				                    : kind == Scan::STAGED_TABLE_SCAN ? "early_selection_late"
+				                                                      : "full";
+				CAPTURE(mode);
+				for (idx_t repeat = 0; repeat < 2; repeat++) {
+					CheckRocksScanSource(connection, *entry.second, mode, expected);
+				}
+			}
+		}
+	}
+	transaction.Statement(context)->StatementEnd(context, nullptr);
 	connection.Rollback();
 }
 
@@ -3597,30 +3745,8 @@ TEST_CASE("Native planner exposes original staged scan candidates with immutable
 		const auto &implementations = optimizer.GetInfo().implementations;
 		REQUIRE((std::find(implementations.begin(), implementations.end(),
 		                   NativePhysicalImplementation::STAGED_TABLE_SCAN) != implementations.end()) == discounted);
-		auto sources = physical->Root().GetSources();
-		REQUIRE(sources.size() == 1);
-		auto &source = sources[0].get().Cast<PhysicalTableScan>();
-		TableFunctionInitInput start(source.bind_data.get(), source.column_ids, source.projection_ids,
-		                             source.table_filters.get(), nullptr, &source);
-		auto execution = source.function.init_global(*connection.context, start);
-		RocksSourceLocal execution_local(source.function.init_local, *connection.context, start, execution.get());
-		TableFunctionInput read(source.bind_data.get(), execution_local.get(), execution.get());
-		DataChunk result;
-		result.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(), source.GetTypes());
-		source.function.function(*connection.context, read, result);
-		REQUIRE(result.size() == 1);
-		for (idx_t i = 0; i < result.ColumnCount(); ++i) {
-			const auto input_index = source.projection_ids.empty() ? i : source.projection_ids[i];
-			const auto logical_column = source.column_ids[input_index].GetPrimaryIndex();
-			REQUIRE(logical_column < 2);
-			REQUIRE(result.GetValue(i, 0).GetValue<int64_t>() == (logical_column == 0 ? 2 : 20));
-		}
-		OperatorMetrics observation;
-		TableFunctionGetMetricsInput sample(*connection.context, source.bind_data.get(), execution_local.get(),
-		                                    execution.get(), observation);
-		source.function.get_metrics(sample);
-		REQUIRE(observation.GetExtraInfo().at("rocks_scan.read_mode") ==
-		        (discounted ? "early_selection_late" : "full"));
+		CheckRocksScanSource(connection, *physical, discounted ? "early_selection_late" : "full",
+		                     {Value::BIGINT(2), Value::BIGINT(20)});
 	}
 	staged_plan_delegate = nullptr;
 	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);

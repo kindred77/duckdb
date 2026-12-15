@@ -72,10 +72,47 @@ double CTEFlatBlocks(double rows, const CostCTEStorageBlock &block) {
 	return double(completed.size() - 1);
 }
 
+double CTEDedicatedHeapBytes(double rows, const CostCTEStorageBlock &block) {
+	// Each dedicated heap closes the current block. Only the suffix and next prefix can share space.
+	idx_t available = 0;
+	auto append = [&](idx_t begin, idx_t end) {
+		idx_t blocks = 0;
+		for (idx_t i = begin; i < end; i++) {
+			const auto bytes = block.vector_bytes[i];
+			if (available < bytes) {
+				blocks++;
+				available = block.payload_bytes;
+			}
+			available -= bytes;
+		}
+		return blocks;
+	};
+	const auto prefix = block.dedicated_heaps.front().descriptor_index + 1;
+	idx_t begin = 0;
+	idx_t blocks = 0;
+	double per_row = 0;
+	for (auto &heap : block.dedicated_heaps) {
+		blocks += append(begin, heap.descriptor_index + 1);
+		available = 0;
+		begin = heap.descriptor_index + 1;
+		per_row = AddCost(per_row, double(heap.allocation_bytes));
+	}
+	blocks += append(begin, block.vector_bytes.size());
+	const auto shared_prefix = append(0, prefix);
+	available = 0;
+	const auto repeat = blocks - append(0, prefix) + shared_prefix;
+	const auto chunks = std::ceil(rows / double(STANDARD_VECTOR_SIZE));
+	const auto total_blocks = AddCost(double(blocks), MultiplyCost(chunks - 1, double(repeat)));
+	return AddCost(MultiplyCost(total_blocks, double(block.allocation_bytes)), MultiplyCost(std::ceil(rows), per_row));
+}
+
 double CTEMaterializationBytes(double rows, double width, const optional<CostCTEStorageBlock> &block) {
 	const auto bytes = MultiplyCost(rows, width);
 	if (!block || !rows) {
 		return bytes;
+	}
+	if (!block->dedicated_heaps.empty()) {
+		return CTEDedicatedHeapBytes(rows, *block);
 	}
 	if (!block->vector_bytes.empty()) {
 		return MultiplyCost(CTEFlatBlocks(rows, *block), double(block->allocation_bytes));
@@ -221,6 +258,14 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		if (input.operation != CostOperation::CTE || !block.payload_bytes ||
 		    block.payload_bytes > block.allocation_bytes) {
 			throw InvalidInputException("Invalid CBO CTE materialization block layout");
+		}
+		idx_t next = 0;
+		for (auto &heap : block.dedicated_heaps) {
+			if (heap.descriptor_index < next || heap.descriptor_index >= block.vector_bytes.size() ||
+			    heap.allocation_bytes <= block.payload_bytes) {
+				throw InvalidInputException("Invalid CBO CTE dedicated heap");
+			}
+			next = heap.descriptor_index + 1;
 		}
 		for (auto bytes : block.vector_bytes) {
 			if (!bytes || bytes > block.payload_bytes) {

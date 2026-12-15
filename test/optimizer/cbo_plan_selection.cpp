@@ -28,6 +28,7 @@
 #include "duckdb/planner/logical_plan_verifier.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/main/client_config.hpp"
@@ -158,6 +159,213 @@ TEST_CASE("CBO full native selection constructs the actual searched join winner"
 	}
 	CHECK(extracted_non_best_child);
 	con.Rollback();
+}
+
+namespace {
+struct ScanCompetition : TableFunctionInfo {
+	ScanCompetition(double ordinary, double staged, double lookup, double index_bytes, bool available)
+	    : ordinary(ordinary), staged(staged), lookup(lookup), index_bytes(index_bytes), available(available) {
+	}
+
+	double ordinary;
+	double staged;
+	double lookup;
+	double index_bytes;
+	bool available;
+	idx_t requests = 0;
+	vector<NativePhysicalImplementation> bound;
+};
+
+struct CompetingScanPlan : TableScanPlan {
+	explicit CompetingScanPlan(NativePhysicalImplementation implementation) : implementation(implementation) {
+	}
+
+	void Bind(ClientContext &, LogicalOperator &op) const override {
+		auto &get = op.Cast<LogicalGet>();
+		REQUIRE(get.table_filters.ColumnFilterCount() == 1);
+		get.function.function_info->Cast<ScanCompetition>().bound.push_back(implementation);
+	}
+
+	NativePhysicalImplementation implementation;
+};
+
+ScanCompetition &ScanFacts(const LogicalGet &get, shared_ptr<TableFunctionInfo> &state) {
+	if (!state) {
+		state = get.function.function_info;
+	}
+	REQUIRE(state == get.function.function_info);
+	auto &facts = state->Cast<ScanCompetition>();
+	facts.requests++;
+	return facts;
+}
+
+void InstallCompetingScans(LogicalGet &get, const shared_ptr<ScanCompetition> &facts) {
+	using Scan = NativePhysicalImplementation;
+	get.function.function_info = facts;
+	get.function.get_scan_work = [](ClientContext &, const LogicalGet &source, shared_ptr<TableFunctionInfo> &state) {
+		auto work = make_uniq<TableScanWork>();
+		work->base_gets = ScanFacts(source, state).ordinary;
+		return work;
+	};
+	get.function.get_staged_scan = [](ClientContext &, const LogicalGet &source,
+	                                  shared_ptr<TableFunctionInfo> &state) -> shared_ptr<const TableScanPlan> {
+		auto plan = make_shared_ptr<CompetingScanPlan>(Scan::STAGED_TABLE_SCAN);
+		plan->work.delta_gets = ScanFacts(source, state).staged;
+		return plan;
+	};
+	get.function.get_lookup_scan = [](ClientContext &, const LogicalGet &source,
+	                                  shared_ptr<TableFunctionInfo> &state) -> shared_ptr<const TableScanPlan> {
+		auto &input = ScanFacts(source, state);
+		if (!input.available) {
+			return nullptr;
+		}
+		auto plan = make_shared_ptr<CompetingScanPlan>(Scan::LOOKUP_TABLE_SCAN);
+		plan->work.index_gets = input.lookup;
+		plan->work.index_bytes = input.index_bytes;
+		return plan;
+	};
+}
+} // namespace
+
+TEST_CASE("CBO prices ordinary, staged and lookup scans and binds only the frozen winner",
+          "[cbo][cbo_plan_selection][cbo_scan_competition]") {
+	using Scan = NativePhysicalImplementation;
+	struct Profile {
+		double ordinary;
+		double staged;
+		double lookup;
+		double index_bytes;
+		bool available;
+		Scan expected;
+	};
+	const Profile profiles[] = {{1, 50, 100, 0, true, Scan::TABLE_SCAN},
+	                            {1, 100, 50, 0, true, Scan::TABLE_SCAN},
+	                            {50, 1, 100, 0, true, Scan::STAGED_TABLE_SCAN},
+	                            {100, 1, 50, 0, true, Scan::STAGED_TABLE_SCAN},
+	                            {50, 100, 1, 0, true, Scan::LOOKUP_TABLE_SCAN},
+	                            {100, 50, 1, 0, true, Scan::LOOKUP_TABLE_SCAN},
+	                            {100, 50, 1, 1024 * 1024, true, Scan::STAGED_TABLE_SCAN},
+	                            {100, 50, 1, 0, false, Scan::STAGED_TABLE_SCAN}};
+	const auto index = GENERATE(0, 1, 2, 3, 4, 5, 6, 7);
+	CAPTURE(index);
+	const auto &profile = profiles[index];
+	const auto expected = profile.expected;
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE scan_choices(k INTEGER); "
+	                          "INSERT INTO scan_choices VALUES (NULL), (7), (8), (-7)"));
+	const string sql = "SELECT k FROM scan_choices WHERE k = 7";
+	double unpruned = 0;
+	for (bool pruning : {false, true}) {
+		CAPTURE(pruning);
+		auto facts = make_shared_ptr<ScanCompetition>(profile.ordinary, profile.staged, profile.lookup,
+		                                              profile.index_bytes, profile.available);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		optional_ptr<PhysicalOperator> selected_root;
+		idx_t requests;
+		con.BeginTransaction();
+		{
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
+			auto &filter = *planner.plan->children.at(0);
+			REQUIRE(filter.type == LogicalOperatorType::LOGICAL_FILTER);
+			auto source = std::move(filter.children.at(0));
+			REQUIRE(source->type == LogicalOperatorType::LOGICAL_GET);
+			auto &get = source->Cast<LogicalGet>();
+			get.table_filters.PushFilter(ProjectionIndex(0), ExpressionFilter::CreateComparisonFilter(
+			                                                     ExpressionType::COMPARE_EQUAL, Value::INTEGER(7)));
+			InstallCompetingScans(get, facts);
+			source->ResolveOperatorTypes();
+			Memo memo;
+			auto root = memo.InsertLogicalPlan(std::move(source));
+			SearchBudget budget(*con.context, 100000);
+			NativeStatisticsProvider statistics(*con.context, memo, budget);
+			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			RequiredProperties required;
+			required.columns = provider.GetOutputColumns(root, budget);
+			SearchEngine engine(memo, statistics, budget, provider, pruning);
+			auto result = engine.Optimize(root, required);
+			REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+			REQUIRE(result.best);
+			REQUIRE_FALSE(budget.IsExhausted());
+			unordered_set<Scan> implementations;
+			for (auto id : memo.GetGroupExpressions(root)) {
+				if (!memo.IsLogicalExpression(id)) {
+					implementations.insert(DecodeNativePhysicalOperator(memo.GetPhysicalExpression(id).implementation));
+				}
+			}
+			CHECK(implementations ==
+			      unordered_set<Scan> {Scan::TABLE_SCAN, Scan::STAGED_TABLE_SCAN, Scan::LOOKUP_TABLE_SCAN});
+			REQUIRE(provider.GetParameters(*result.best).implementation == expected);
+			if (pruning) {
+				CHECK(result.best->cost.total == unpruned);
+			} else {
+				unpruned = result.best->cost.total;
+				unordered_set<Scan> priced;
+				for (auto &candidate : engine.GetOptimizationContext(result.best->context).cost_contexts) {
+					if (candidate->IsExecutable()) {
+						const auto kind = provider.GetParameters(*candidate).implementation;
+						priced.insert(kind);
+						const auto gets = kind == Scan::TABLE_SCAN          ? profile.ordinary
+						                  : kind == Scan::STAGED_TABLE_SCAN ? profile.staged
+						                                                    : profile.lookup;
+						const auto bytes = kind == Scan::LOOKUP_TABLE_SCAN ? profile.index_bytes : 0;
+						const auto &input = candidate->input;
+						REQUIRE(input.scan_work);
+						CHECK(candidate->cost.cpu_work == input.output.local_rows + input.extra_cpu_work + gets);
+						CHECK(candidate->cost.read_bytes == bytes);
+						CHECK(candidate->cost.total == candidate->cost.cpu_work + bytes / 4096.0);
+						CHECK(candidate->cost.total >= unpruned);
+					}
+				}
+				CHECK(priced.count(Scan::TABLE_SCAN) == 1);
+				CHECK(priced.count(Scan::STAGED_TABLE_SCAN) == 1);
+				CHECK(priced.count(Scan::LOOKUP_TABLE_SCAN) == idx_t(facts->available));
+			}
+			requests = facts->requests;
+			REQUIRE(requests >= 3);
+			REQUIRE(facts->bound.empty());
+			facts->available = false;
+			facts->ordinary = 0;
+			auto tree =
+			    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
+			REQUIRE(tree->implementation == expected);
+			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+			owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(tree));
+			owner.names = planner.names;
+			owner.types = planner.types;
+			owner.properties = planner.properties;
+			selected_root = owner.physical_plan->Root();
+			REQUIRE(selected_root->type == PhysicalOperatorType::TABLE_SCAN);
+		}
+		con.Commit();
+		idx_t executions = 0;
+		auto &config = ClientConfig::GetConfig(*con.context);
+		config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+			executions++;
+			REQUIRE(&data.physical_plan->Root() == selected_root.get());
+			return PhysicalResultCollector::GetResultCollector(context, data);
+		};
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->GetTypes() == vector<LogicalType> {LogicalType::INTEGER});
+			REQUIRE(result->Collection().Count() == 1);
+			CHECK(result->Collection().GetValue(0, 0) == Value::INTEGER(7));
+		}
+		config.get_result_collector = nullptr;
+		CHECK(executions == 2);
+		CHECK(facts->requests == requests);
+		if (expected == Scan::TABLE_SCAN) {
+			CHECK(facts->bound.empty());
+		} else {
+			CHECK(facts->bound == vector<Scan> {expected});
+		}
+	}
 }
 
 TEST_CASE("CBO direct physical extraction preserves the projection and filter above a native scan",
@@ -2618,18 +2826,19 @@ void CheckCTELifecycleResult(QueryResult &result, QueryResult &expected, Physica
 
 TEST_CASE("CBO CTE string storage accounts for descriptors and out-of-line payloads",
           "[cbo][cbo_plan_selection][cbo_cte_fixed_policy][cbo_cte_string_storage]") {
-	const auto length = GENERATE(idx_t(string_t::INLINE_LENGTH), idx_t(string_t::INLINE_LENGTH + 1), idx_t(64),
-	                             idx_t(128), idx_t(257), idx_t(512));
-	CAPTURE(length);
+	const auto size = GENERATE(idx_t(string_t::INLINE_LENGTH), idx_t(string_t::INLINE_LENGTH + 1), idx_t(64),
+	                           idx_t(128), idx_t(257), idx_t(512), idx_t(0));
 	DuckDB db(nullptr);
 	Connection con(db);
-	const auto rows = 15 * STANDARD_VECTOR_SIZE;
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	const auto length = size ? size : buffers.GetBlockSize() + 17;
+	const auto rows = size ? 15 * STANDARD_VECTOR_SIZE : 3;
+	CAPTURE(length);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cte_strings AS SELECT lpad(i::VARCHAR, " +
 	                          to_string(length) + ", 'x') k FROM range(" + to_string(rows) + ") t(i)"));
 	const string sql = "WITH q AS MATERIALIZED (SELECT k FROM cte_strings) SELECT k FROM q";
 	auto fixed = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::MATERIALIZE);
 	auto adaptive = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
-	auto &buffers = BufferManager::GetBufferManager(*con.context);
 	auto &cte = fixed.root->Cast<PhysicalCTE>();
 	auto returned = fixed.prepared->Execute();
 	REQUIRE_NO_FAIL(*returned);
@@ -2637,8 +2846,15 @@ TEST_CASE("CBO CTE string storage accounts for descriptors and out-of-line paylo
 	REQUIRE(cte.working_table);
 	REQUIRE(cte.working_table->Count() == rows);
 	const auto bytes = cte.working_table->AllocationSize();
-	REQUIRE(bytes % buffers.GetBlockSize() == 0);
-	const auto reserved = bytes / buffers.GetBlockSize() * buffers.GetBlockAllocSize();
+	idx_t reserved;
+	if (length > buffers.GetBlockSize()) {
+		REQUIRE(bytes == buffers.GetBlockSize() + rows * AlignValue(length));
+		reserved = buffers.GetBlockAllocSize() +
+		           rows * BufferManager::GetAllocSize(AlignValue(length) + Storage::DEFAULT_BLOCK_HEADER_SIZE);
+	} else {
+		REQUIRE(bytes % buffers.GetBlockSize() == 0);
+		reserved = bytes / buffers.GetBlockSize() * buffers.GetBlockAllocSize();
+	}
 	CHECK(fixed.cost.memory_is_estimate);
 	CHECK(fixed.cost.GetRequiredPeakMemory() == reserved);
 	REQUIRE(adaptive.cost.deferred_memory);
