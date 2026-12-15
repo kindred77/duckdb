@@ -2875,6 +2875,85 @@ TEST_CASE("CBO CTE string storage accounts for descriptors and out-of-line paylo
 	}
 }
 
+TEST_CASE("CBO CTE heaps follow the observed bytes of mixed length columns",
+          "[cbo][cbo_plan_selection][cbo_cte_fixed_policy][cbo_cte_string_storage]") {
+	const bool reverse = GENERATE(false, true);
+	CAPTURE(reverse);
+	DuckDB db(nullptr);
+	Connection con(db);
+	const auto rows = 8 * STANDARD_VECTOR_SIZE;
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE mixed AS SELECT "
+	                          "lpad(i::VARCHAR, IF(i%4=0,208,16), 'x') a, "
+	                          "lpad(i::VARCHAR, IF(i%4=0,288,32), 'y') b FROM range(" +
+	                          to_string(rows) + ") t(i)"));
+	const string sql =
+	    string("WITH q AS MATERIALIZED (SELECT ") + (reverse ? "b,a" : "a,b") + " FROM mixed) SELECT a,b FROM q";
+	auto fixed = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::MATERIALIZE);
+	auto adaptive = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+	auto &cte = fixed.root->Cast<PhysicalCTE>();
+	auto result = fixed.prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(cte.working_table);
+	REQUIRE(cte.working_table->Count() == rows);
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	const auto bytes = cte.working_table->AllocationSize();
+	REQUIRE(bytes % buffers.GetBlockSize() == 0);
+	const auto reserved = bytes / buffers.GetBlockSize() * buffers.GetBlockAllocSize();
+	CHECK(fixed.cost.memory_is_estimate);
+	CHECK(fixed.cost.GetRequiredPeakMemory() == reserved);
+	REQUIRE(adaptive.cost.deferred_memory);
+	CHECK(adaptive.cost.deferred_memory->conditional_peak_bytes == reserved);
+	CHECK(adaptive.cost.GetRequiredPeakMemory() == 0);
+	auto other = adaptive.prepared->Execute();
+	REQUIRE_NO_FAIL(*other);
+	for (auto &output : {reference<QueryResult>(*result), reference<QueryResult>(*other)}) {
+		idx_t row = 0;
+		while (auto chunk = output.get().Fetch()) {
+			for (idx_t i = 0; i < chunk->size(); i++, row++) {
+				const auto suffix = to_string(row);
+				const auto wide = row % 4 == 0;
+				REQUIRE(chunk->GetValue(0, i) == Value(string((wide ? 208 : 16) - suffix.size(), 'x') + suffix));
+				REQUIRE(chunk->GetValue(1, i) == Value(string((wide ? 288 : 32) - suffix.size(), 'y') + suffix));
+			}
+		}
+		CHECK(row == rows);
+	}
+}
+
+TEST_CASE("CBO CTE storage does not divide full scan string totals by a limited row count",
+          "[cbo][cbo_plan_selection][cbo_cte_fixed_policy][cbo_cte_string_storage]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const auto rows = 8 * STANDARD_VECTOR_SIZE;
+	// The prefix averages 104 bytes. Using the full column total for this prefix would predict 120.
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE limited_strings AS SELECT "
+	                          "lpad(i::VARCHAR, IF(i<" +
+	                          to_string(rows) +
+	                          " AND i%2=0,192,16), 'z') k "
+	                          "FROM range(" +
+	                          to_string(2 * rows) + ") t(i)"));
+	const auto sql =
+	    "WITH q AS MATERIALIZED (SELECT k FROM limited_strings LIMIT " + to_string(rows) + ") SELECT k FROM q";
+	auto fixed = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::MATERIALIZE);
+	auto &cte = fixed.root->Cast<PhysicalCTE>();
+	auto result = fixed.prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(cte.working_table);
+	REQUIRE(cte.working_table->Count() == rows);
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	const auto bytes = cte.working_table->AllocationSize();
+	REQUIRE(bytes % buffers.GetBlockSize() == 0);
+	CHECK(fixed.cost.GetRequiredPeakMemory() == bytes / buffers.GetBlockSize() * buffers.GetBlockAllocSize());
+	idx_t row = 0;
+	while (auto chunk = result->Fetch()) {
+		for (idx_t i = 0; i < chunk->size(); i++, row++) {
+			const auto suffix = to_string(row);
+			REQUIRE(chunk->GetValue(0, i) == Value(string((row % 2 ? 16 : 192) - suffix.size(), 'z') + suffix));
+		}
+	}
+	CHECK(row == rows);
+}
+
 TEST_CASE("CBO fixed CTE modes release an interrupted or failed producer and execute again",
           "[cbo][cbo_plan_selection][cbo_a54_cte_lifecycle]") {
 	const auto mode =
