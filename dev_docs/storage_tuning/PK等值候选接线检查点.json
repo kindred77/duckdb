@@ -28,5 +28,22 @@
     "T4_filter_responsibilities",
     "T6_parallel_source_deferred"
   ],
-  "integration_status": "pending_shared_CBO_merge"
+  "integration_status": "verified",
+  "implementation_commit": "f5c749684b5",
+  "integration": {
+    "first_merge": "07d1bbb76532ab965804c22303c31a02516b04fa",
+    "latest_merge": "6d57465e37ce4de9469171d3beff231e49c2e263",
+    "latest_build_steps": 13,
+    "latest_build_seconds": 80.47141669993289,
+    "product_tests": 15,
+    "product_seconds": 26,
+    "cli_cases": 37,
+    "frozen": true,
+    "core_CPP_tests_run": false,
+    "archive": "context_merged",
+    "runs": [
+      "pk_sql_lookup_context_merge_green_01",
+      "pk_sql_lookup_context_merge_cli_01"
+    ]
+  }
 }
