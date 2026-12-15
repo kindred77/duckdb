@@ -200,10 +200,21 @@ private:
 			return stage == other.stage && key == other.key && statistics == other.statistics;
 		}
 	};
-	struct BindingHistoryHash {
-		idx_t operator()(const BindingHistory &history) const;
+	// Unchanged bindings can belong to both the published and the pending history.
+	struct FrozenBinding {
+		shared_ptr<const BindingHistory> history;
+		GroupPropertyVersion root;
+		hash_t hash;
+		bool operator==(const FrozenBinding &other) const {
+			return *history == *other.history;
+		}
 	};
-	using BindingHistories = unordered_set<BindingHistory, BindingHistoryHash>;
+	struct BindingHistoryHash {
+		hash_t operator()(const FrozenBinding &binding) const {
+			return binding.hash;
+		}
+	};
+	using BindingHistories = unordered_set<FrozenBinding, BindingHistoryHash>;
 	struct BindingNormalization {
 		BindingNormalization(idx_t version, idx_t revision, BindingHistories::const_iterator next)
 		    : version(version), revision(revision), next(next) {
@@ -212,13 +223,13 @@ private:
 		idx_t revision;
 		BindingHistories normalized;
 		BindingHistories::const_iterator next;
-		optional<BindingHistory> history;
+		shared_ptr<BindingHistory> history;
 		idx_t offset = 1;
 		idx_t pending_nodes = 1;
 		idx_t next_statistics = 0;
 	};
 	struct BindingKeyProgress {
-		optional<BindingHistory> history;
+		shared_ptr<BindingHistory> history;
 		//! Entries borrow from the application's pending binding.
 		vector<reference<const MemoBinding>> pending;
 		vector<GroupId> inputs;
@@ -234,7 +245,7 @@ private:
 		optional<MemoBinding> binding;
 		BindingKeyProgress binding_key;
 		vector<NativeCandidateEmitter::Candidate> staged;
-		vector<BindingHistory> completed_bindings;
+		vector<FrozenBinding> completed_bindings;
 		RuleId rule;
 		GroupId target;
 		idx_t next_candidate = 0;
@@ -244,6 +255,7 @@ private:
 		idx_t scope = 0;
 	};
 	bool AppendBindingNode(GroupId group, GroupExpressionId expression, idx_t arity, vector<idx_t> &key);
+	FrozenBinding FreezeBinding(shared_ptr<const BindingHistory> history) const;
 	bool NormalizeGeneratedBindings();
 	optional<bool> NormalizeBindingHistory(const BindingHistory &entry, BindingNormalization &progress);
 	bool BuildBindingKey(NativeRuleDependency dependency, BindingKeyProgress &progress);

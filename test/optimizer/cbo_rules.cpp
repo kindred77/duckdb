@@ -2110,6 +2110,7 @@ TEST_CASE("CBO binding history normalization resumes large and wide histories", 
 		REQUIRE(left_parent != right_parent);
 		return make_pair(left, right);
 	};
+	auto unrelated = duplicate(190);
 	auto first = duplicate(200);
 	auto second = duplicate(210);
 	auto merge = [&](const pair<GroupId, GroupId> &groups) {
@@ -2124,6 +2125,19 @@ TEST_CASE("CBO binding history normalization resumes large and wide histories", 
 		REQUIRE(search.ApplyRule(entry.first, entry.second) == NativeRuleResult::COMPLETED);
 	}
 	REQUIRE(calls == entries.size());
+	if (wide) {
+		merge(unrelated);
+		{
+			SearchBudget::WorkScope scope(budget, 24, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			REQUIRE(search.ApplyRule(entries.front().first, small) == NativeRuleResult::COMPLETED);
+		}
+		REQUIRE(calls == entries.size());
+		// A change below the union must still trigger resumable inspection of the wide history.
+		auto child = memo.GetChildGroups(entries.back().first).front();
+		auto source = memo.GetRepresentativeExpressionId(child);
+		auto added = memo.InsertEquivalentExpression(child, RuleConstantSnapshot(300, 0), memo.GetChildGroups(source));
+		REQUIRE(added.expression != source);
+	}
 	merge(first);
 	auto result = NativeRuleResult::BUDGET_EXHAUSTED;
 	idx_t stops = 0;
