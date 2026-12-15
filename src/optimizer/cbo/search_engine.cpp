@@ -95,6 +95,7 @@ void CostContext::RefineStatistics(const PlanStatistics &pair, SearchBudget &bud
 	}
 	auto current = *pair.current == *group_statistics ? group_statistics : pair.current;
 	auto baseline = *pair.baseline == *group_statistics ? group_statistics : pair.baseline;
+	statistics_refined = true;
 	statistics = std::move(current);
 	baseline_statistics = std::move(baseline);
 }
@@ -884,10 +885,38 @@ struct SearchEngine::State {
 		context.cost_contexts.push_back(record);
 	}
 
+	// A seed belongs to this optimization context. Only its unmodified logical derivation can be reused.
+	void ReuseSeedStatistics(const CostContext &seed, CostContext &plan) {
+		if (!plan.derive_plan_statistics || plan.enforcer || seed.enforcer || seed.statistics_refined ||
+		    !seed.derive_plan_statistics || seed.expression != plan.expression ||
+		    seed.children.size() != plan.children.size()) {
+			return;
+		}
+		D_ASSERT(seed.context == plan.context);
+		for (idx_t i = 0; i < plan.children.size(); i++) {
+			budget.RecordMandatoryWork();
+			auto &prior = *seed.children[i];
+			auto &input = *plan.children[i];
+			if (input.statistics != prior.statistics || input.baseline_statistics != prior.baseline_statistics ||
+			    input.key.group != prior.key.group || input.OwnsStatistics() != prior.OwnsStatistics()) {
+				return;
+			}
+		}
+		if (seed.group_statistics != statistics.GetGroupStatisticsSnapshot(plan.key.group)) {
+			return;
+		}
+		plan.group_statistics = seed.group_statistics;
+		plan.statistics = seed.statistics;
+		plan.baseline_statistics = seed.baseline_statistics;
+	}
+
 	shared_ptr<CostContext> PrepareCost(OptimizationContext &context, OptimizationContextId id,
 	                                    const SearchCandidate &candidate,
 	                                    const vector<shared_ptr<const CostContext>> &children, bool initial = false) {
 		auto plan = BeginCosting(context, id, candidate, children);
+		if (!initial && context.seed_plan) {
+			ReuseSeedStatistics(*context.seed_plan, *plan);
+		}
 		plan->DeriveStatistics(memo, statistics, budget);
 		FinalizedCandidate finalized;
 		if (candidate.finalize) {

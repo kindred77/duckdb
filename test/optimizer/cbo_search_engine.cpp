@@ -2058,6 +2058,70 @@ SearchCandidate FrameworkParent(GroupExpressionId expression, idx_t id, vector<G
 }
 } // namespace
 
+TEST_CASE("CBO formal costing reuses only logical seed statistics on identical child inputs",
+          "[cbo][cbo_input_contexts][cbo_seed_pair]") {
+	const bool refine = GENERATE(false, true);
+	const bool pruning = GENERATE(false, true);
+	CAPTURE(refine, pruning);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(FrameworkProjection(1, 42));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(expression)[0];
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	auto leaf = FrameworkLeaf(memo.GetRepresentativeExpressionId(child), 1, 1);
+	auto current = FrameworkStatistics(statistics, child, 10, budget);
+	auto baseline = FrameworkStatistics(statistics, child, 100, budget);
+	leaf.finalize = [=](const CostContext &plan, SearchBudget &, bool) {
+		FinalizedCandidate result;
+		result.implementation = leaf.implementation;
+		result.properties = leaf.derive(plan.key.required, {});
+		result.cost = leaf.cost;
+		result.statistics = PlanStatistics {current, baseline};
+		return optional<FinalizedCandidate>(std::move(result));
+	};
+	auto parent = FrameworkParent(expression, 2, {child});
+	parent.derive_plan_statistics = true;
+	auto physical = FrameworkStatistics(statistics, root, 3, budget);
+	PlanStatistics seed;
+	idx_t visits = 0;
+	parent.finalize = [&, parent](const CostContext &plan, SearchBudget &, bool initial) {
+		FinalizedCandidate result;
+		result.implementation = parent.implementation;
+		result.properties = parent.derive(plan.key.required, {});
+		result.cost = parent.cost;
+		REQUIRE(plan.statistics);
+		REQUIRE(plan.baseline_statistics);
+		CHECK(plan.statistics->estimated_rows == 10);
+		CHECK(plan.baseline_statistics->estimated_rows == 100);
+		if (initial) {
+			seed = {plan.statistics, plan.baseline_statistics};
+			if (refine) {
+				result.statistics = PlanStatistics {physical, physical};
+			}
+		} else {
+			visits++;
+			if (!refine) {
+				CHECK(plan.statistics == seed.current);
+				CHECK(plan.baseline_statistics == seed.baseline);
+			}
+		}
+		return optional<FinalizedCandidate>(std::move(result));
+	};
+	provider.candidates = {leaf, parent};
+	provider.seeds = {1, 2};
+	SearchEngine engine(memo, statistics, budget, provider, pruning);
+	auto result = engine.Optimize(root, FrameworkRequest());
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(seed.current);
+	CHECK(visits > 0);
+	con.Rollback();
+}
+
 TEST_CASE("CBO input snapshots freeze native column metadata", "[cbo][cbo_input_contexts]") {
 	DuckDB db(nullptr);
 	Connection con(db);
