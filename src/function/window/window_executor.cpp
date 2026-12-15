@@ -6,29 +6,89 @@
 
 namespace duckdb {
 
+namespace {
+
+struct WindowExpressionLayoutInfo final : WindowFunctionInfo {
+	WindowExpressionLayoutInfo(WindowExpressionLayout::callback_t callback,
+	                           WindowExpressionLayout::streaming_callback_t streaming)
+	    : callback(callback), streaming(streaming) {
+	}
+
+	static void Register(WindowExecutor &executor, WindowSharedExpressions &shared) {
+		const auto &function = *executor.wexpr.WindowFunction();
+		auto &info = function.GetExtraFunctionInfo().Cast<WindowExpressionLayoutInfo>();
+		WindowExpressionLayout layout {executor.wexpr, executor.range_idx, {}, {}, {}};
+		info.callback(layout, shared);
+		executor.range_idx = layout.range_idx;
+		executor.child_idx = std::move(layout.child_idx);
+		executor.arg_order_idx = std::move(layout.arg_order_idx);
+		executor.aux_idx = std::move(layout.aux_idx);
+	}
+
+	const WindowExpressionLayout::callback_t callback;
+	const WindowExpressionLayout::streaming_callback_t streaming;
+};
+
+} // namespace
+
+void WindowExpressionLayout::SetCallback(WindowFunction &function, callback_t callback,
+                                         streaming_callback_t streaming) {
+	D_ASSERT(!function.HasExtraFunctionInfo() && !function.HasSharingCallback());
+	function.SetExtraFunctionInfo<WindowExpressionLayoutInfo>(callback, streaming);
+	function.SetSharingCallback(WindowExpressionLayoutInfo::Register);
+}
+
+bool WindowExpressionLayout::Describe(const BoundWindowExpression &window, column_t range_idx,
+                                      WindowSharedExpressions &shared) {
+	const auto &function = *window.WindowFunction();
+	if (!function.HasSharingCallback()) {
+		WindowSharedExpressions::RegisterArguments(window.GetChildren(), shared.eval_shared);
+		return true;
+	}
+	if (function.GetSharingCallback() != WindowExpressionLayoutInfo::Register) {
+		return false;
+	}
+	auto &info = function.GetExtraFunctionInfo().Cast<WindowExpressionLayoutInfo>();
+	WindowExpressionLayout layout {window, range_idx, {}, {}, {}};
+	info.callback(layout, shared);
+	return true;
+}
+
+optional<vector<double>> WindowExpressionLayout::DescribeStreaming(ClientContext &client,
+                                                                   const BoundWindowExpression &window, double rows) {
+	const auto &function = *window.WindowFunction();
+	if (function.GetSharingCallback() != WindowExpressionLayoutInfo::Register) {
+		return nullopt;
+	}
+	const auto &info = function.GetExtraFunctionInfo().Cast<WindowExpressionLayoutInfo>();
+	if (!info.streaming) {
+		return nullopt;
+	}
+	vector<double> argument_rows(window.GetChildren().size(), MinValue(1.0, rows));
+	if (!info.streaming(client, window, rows, argument_rows)) {
+		return nullopt;
+	}
+	return argument_rows;
+}
+
 //===--------------------------------------------------------------------===//
 // WindowExecutor
 //===--------------------------------------------------------------------===//
-WindowExecutor::WindowExecutor(BoundWindowExpression &wexpr, WindowSharedExpressions &shared)
-    : wexpr(wexpr),
-      range_expr((WindowBoundariesState::HasPrecedingRange(wexpr) || WindowBoundariesState::HasFollowingRange(wexpr))
-                     ? wexpr.OrderBy()[0].expression.get()
-                     : nullptr) {
-	if (range_expr) {
-		range_idx = shared.RegisterCollection(wexpr.OrderBy()[0].expression, false);
+WindowExecutor::WindowExecutor(BoundWindowExpression &wexpr, WindowSharedExpressions &shared) : wexpr(wexpr) {
+	const auto slots = shared.RegisterFrame(wexpr);
+	range_idx = slots.range;
+	if (range_idx != DConstants::INVALID_INDEX) {
+		range_expr = wexpr.OrderBy()[0].expression.get();
 	}
-
-	boundary_start_idx = shared.RegisterEvaluate(wexpr.StartExpr());
-	boundary_end_idx = shared.RegisterEvaluate(wexpr.EndExpr());
+	boundary_start_idx = slots.start;
+	boundary_end_idx = slots.end;
 
 	if (wexpr.WindowFunction()) {
 		if (wexpr.WindowFunction()->HasSharingCallback()) {
 			wexpr.WindowFunction()->GetSharing(*this, shared);
 		} else {
 			//	If no one overrides, assume the arguments are only needed at evaluate time
-			for (auto &child : wexpr.GetChildren()) {
-				child_idx.emplace_back(shared.RegisterEvaluate(child));
-			}
+			child_idx = WindowSharedExpressions::RegisterArguments(wexpr.GetChildren(), shared.eval_shared);
 		}
 	}
 }

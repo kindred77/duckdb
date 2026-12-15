@@ -67,11 +67,19 @@ struct ScanReadMetrics {
 	std::uint64_t read_base_ns {0};
 	std::uint64_t read_delta_ns {0};
 	std::uint64_t read_visibility_ns {0};
+	// Target construction is a visibility subset; capacity/preflight/encode-build timings are disjoint subsets of it.
+	std::uint64_t read_targets_ns {0};
+	std::uint64_t read_target_capacity_ns {0}, read_target_preflight_ns {0}, read_target_encode_build_ns {0};
+	std::uint64_t target_keys_encoded {0}, targets_constructed {0};
 	std::uint64_t read_output_ns {0};
 	std::uint64_t read_cleanup_ns {0};
 	std::uint64_t output_cells_copied {0};
 	// Manifest/coverage is a prepare subset; bind/fetch are Base subsets.
 	std::uint64_t read_manifest_ns {0};
+	// Manifest fetch includes snapshot lookup/locking and the returned value copy.
+	std::uint64_t read_manifest_fetch_ns {0}, read_coverage_ns {0};
+	std::uint64_t base_manifest_entries_copied {0};
+	std::uint64_t base_coverage_pages_examined {0}, base_coverage_entries_examined {0};
 	std::uint64_t read_policy_ns {0};
 	std::uint64_t read_staging_init_ns {0};
 	std::uint64_t read_order_init_ns {0};

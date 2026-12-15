@@ -3,6 +3,7 @@
 #include "../../extension/rocksdb/storage/column_statistics.hpp"
 #include "test_exception_matcher.hpp"
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
+#include "../../third_party/lz4/lz4.hpp"
 #include <array>
 #include <limits>
 #include <cmath>
@@ -10,6 +11,7 @@
 #include <cstring>
 #include <chrono>
 #include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/storage/arena_allocator.hpp"
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
@@ -1280,4 +1282,244 @@ TEST_CASE("Predicate identity representations compare native first-kernel cost",
 		fs.Write(*output, line.data(), line.size(), fs.GetFileSize(*output));
 	}
 	output->Sync();
+}
+
+TEST_CASE("Compressed strings retain decoded ownership without a second payload allocation",
+          "[rocks_chunk_owned_strings]") {
+	constexpr idx_t count = 2048;
+	constexpr idx_t limit = 1024 * 1024;
+	for (idx_t mode = 0; mode < 4; ++mode) {
+		INFO(mode);
+		Vector input(LogicalType::VARCHAR);
+		string long_value(64, 'x');
+		long_value.replace(5, 3, "\xE4\xBD\xA0");
+		long_value[17] = '\0';
+		{
+			auto writer = FlatVector::Writer<string_t>(input, count);
+			for (idx_t row = 0; row < count; ++row) {
+				if (mode == 3 || (mode == 1 && row % 3 == 0)) {
+					writer.WriteNull();
+				} else {
+					writer.WriteValue(string_t(mode == 2 || (mode == 1 && row % 3 == 1) ? "inline" : long_value));
+				}
+			}
+		}
+		auto encoded = EncodeColumnPage(input, 0, count, Allocator::DefaultAllocator(), limit, true);
+		REQUIRE(encoded.compression == 1);
+		SynopsisAllocationCounts counts;
+		{
+			Allocator allocator(SynopsisAllocate, SynopsisFree, SynopsisReallocate,
+			                    make_uniq<SynopsisAllocatorData>(counts));
+			DataChunk scratch;
+			scratch.Initialize(allocator, {LogicalType::VARCHAR}, count * 2);
+			{
+				auto writer = FlatVector::Writer<string_t>(scratch.data[0], 0);
+			}
+			const auto fixed = counts.live;
+			const auto calls = counts.calls;
+			DecodeColumnPageInto(encoded.View(), allocator, scratch, {}, limit);
+			CHECK(counts.calls - calls == 1);
+			const auto retained_bytes = mode < 2 ? encoded.decoded_length : 0;
+			CHECK(counts.live == fixed + retained_bytes);
+			for (idx_t row = 0; row < count; ++row) {
+				REQUIRE(Value::NotDistinctFrom(input.GetValue(row), scratch.GetValue(0, row)));
+			}
+			for (idx_t repeat = 0; repeat < 8; ++repeat) {
+				DecodeColumnPageInto(encoded.View(), allocator, scratch, {}, limit);
+				CHECK(counts.live == fixed + retained_bytes);
+			}
+			AppendColumnPageInto(encoded.View(), allocator, scratch, {}, limit);
+			CHECK(counts.live == fixed + retained_bytes * 2);
+			for (idx_t row = 0; row < count * 2; ++row) {
+				REQUIRE(Value::NotDistinctFrom(input.GetValue(row % count), scratch.GetValue(0, row)));
+			}
+			Vector retained(LogicalType::VARCHAR);
+			const auto retained_row = mode == 1 ? 2 : count - 1;
+			{
+				auto source = scratch.data[0].Values<string_t>();
+				auto writer = FlatVector::Writer<string_t>(retained, 1);
+				if (source[retained_row].IsValid()) {
+					writer.WriteStringRef(source[retained_row].GetValue());
+				} else {
+					writer.WriteNull();
+				}
+			}
+			StringVector::AddHeapReference(retained, scratch.data[0]);
+			DecodeColumnPageInto(encoded.View(), allocator, scratch, {}, limit);
+			CHECK(counts.live == fixed + retained_bytes * 3);
+			scratch.Destroy();
+			memset(encoded.bytes.get(), 0, encoded.byte_count);
+			REQUIRE(Value::NotDistinctFrom(input.GetValue(retained_row), retained.GetValue(0)));
+			CHECK(counts.live == retained_bytes * 2);
+		}
+		CHECK(counts.live == 0);
+	}
+}
+
+TEST_CASE("String decode does not retain a different transient allocator", "[rocks_chunk_owned_allocator]") {
+	constexpr idx_t count = 256;
+	constexpr idx_t limit = 1024 * 1024;
+	Vector input(LogicalType::VARCHAR);
+	{
+		auto writer = FlatVector::Writer<string_t>(input, count);
+		for (idx_t row = 0; row < count; ++row) {
+			writer.WriteValue(string_t("a long string stored in an independently owned output"));
+		}
+	}
+	auto encoded = EncodeColumnPage(input, 0, count, Allocator::DefaultAllocator(), limit, true);
+	REQUIRE(encoded.compression == 1);
+	DataChunk scratch;
+	scratch.Initialize(Allocator::DefaultAllocator(), {LogicalType::VARCHAR}, count * 2);
+	SynopsisAllocationCounts counts;
+	{
+		Allocator allocator(SynopsisAllocate, SynopsisFree, SynopsisReallocate,
+		                    make_uniq<SynopsisAllocatorData>(counts));
+		DecodeColumnPageInto(encoded.View(), allocator, scratch, {}, limit);
+		AppendColumnPageInto(encoded.View(), allocator, scratch, {}, limit);
+		REQUIRE(counts.live == 0);
+	}
+	memset(encoded.bytes.get(), 0, encoded.byte_count);
+	for (idx_t row = 0; row < count * 2; ++row) {
+		REQUIRE(Value::NotDistinctFrom(input.GetValue(row % count), scratch.GetValue(0, row)));
+	}
+}
+
+TEST_CASE("Late compressed string errors release private owners and preserve published output",
+          "[rocks_chunk_owned_failure]") {
+	constexpr idx_t limit = 4096;
+	Vector input(Value("a long string for ownership failure checks"), count_t(4));
+	auto good = EncodeColumnPage(input, 0, 4, Allocator::DefaultAllocator(), limit, true);
+	REQUIRE(good.compression == 1);
+	for (bool bad_null : {false, true}) {
+		auto plain = EncodeColumnPage(input, 0, 4, Allocator::DefaultAllocator(), limit, false);
+		if (bad_null) {
+			plain.bytes.get()[0] &= uint8_t(~(1U << 3));
+		} else {
+			memset(plain.bytes.get() + 1 + 3 * sizeof(uint32_t), 0, sizeof(uint32_t));
+		}
+		string compressed(duckdb_lz4::LZ4_compressBound(int32_t(plain.byte_count)), '\0');
+		auto length =
+		    duckdb_lz4::LZ4_compress_default(reinterpret_cast<const char *>(plain.bytes.get()), &compressed[0],
+		                                     int32_t(plain.byte_count), int32_t(compressed.size()));
+		REQUIRE(length > 0);
+		compressed.resize(idx_t(length));
+		auto bad = plain.View();
+		bad.compression = 1;
+		bad.null_count = bad_null ? 1 : 0;
+		bad.bytes = compressed;
+		SynopsisAllocationCounts counts;
+		{
+			Allocator allocator(SynopsisAllocate, SynopsisFree, SynopsisReallocate,
+			                    make_uniq<SynopsisAllocatorData>(counts));
+			Vector output(Value::BIGINT(99), count_t(1));
+			REQUIRE_THROWS(DecodeColumnPage(bad, allocator, output, limit));
+			REQUIRE(output.GetValue(0).GetValue<int64_t>() == 99);
+			REQUIRE(counts.live == 0);
+			DataChunk scratch;
+			scratch.Initialize(allocator, {LogicalType::VARCHAR}, 8);
+			{
+				auto writer = FlatVector::Writer<string_t>(scratch.data[0], 0);
+			}
+			const auto fixed = counts.live;
+			DecodeColumnPageInto(good.View(), allocator, scratch, {}, limit);
+			REQUIRE_THROWS(AppendColumnPageInto(bad, allocator, scratch, {}, limit));
+			for (idx_t row = 0; row < 4; ++row) {
+				REQUIRE(Value::NotDistinctFrom(input.GetValue(row), scratch.GetValue(0, row)));
+			}
+			DecodeColumnPageInto(good.View(), allocator, scratch, {}, limit);
+			REQUIRE(counts.live == fixed + good.decoded_length);
+		}
+		REQUIRE(counts.live == 0);
+	}
+}
+
+
+TEST_CASE("Compressed strings reuse existing arena capacity instead of retaining another payload",
+          "[rocks_chunk_owned_existing_arena]") {
+	constexpr idx_t count = 256;
+	constexpr idx_t limit = 1024 * 1024;
+	Vector input(Value("a long string in a reusable native arena"), count_t(count));
+	auto plain = EncodeColumnPage(input, 0, count, Allocator::DefaultAllocator(), limit, false);
+	auto compressed = EncodeColumnPage(input, 0, count, Allocator::DefaultAllocator(), limit, true);
+	REQUIRE(compressed.compression == 1);
+	SynopsisAllocationCounts counts;
+	{
+		Allocator allocator(SynopsisAllocate, SynopsisFree, SynopsisReallocate,
+		                    make_uniq<SynopsisAllocatorData>(counts));
+		DataChunk scratch;
+		scratch.Initialize(allocator, {LogicalType::VARCHAR}, count * 2);
+		{
+			auto writer = FlatVector::Writer<string_t>(scratch.data[0], 0);
+		}
+		const auto fixed = counts.live;
+		auto arena_bytes = [&]() {
+			idx_t bytes = 0;
+			for (auto block = StringVector::GetStringAllocator(scratch.data[0]).GetHead(); block;
+			     block = block->next.get()) {
+				bytes += block->maximum_size;
+			}
+			return bytes;
+		};
+		DecodeColumnPageInto(plain.View(), allocator, scratch, {}, limit);
+		DecodeColumnPageInto(compressed.View(), allocator, scratch, {}, limit);
+		CHECK(counts.live == fixed + arena_bytes());
+		CHECK(StringVector::GetStringAllocator(scratch.data[0]).AllocationSize() == arena_bytes());
+		CHECK(scratch.data[0].GetAllocationSize() >= counts.live);
+		AppendColumnPageInto(compressed.View(), allocator, scratch, {}, limit);
+		CHECK(counts.live == fixed + arena_bytes());
+		CHECK(StringVector::GetStringAllocator(scratch.data[0]).AllocationSize() == arena_bytes());
+		CHECK(scratch.data[0].GetAllocationSize() >= counts.live);
+		for (idx_t row = 0; row < count * 2; ++row) {
+			REQUIRE(Value::NotDistinctFrom(input.GetValue(row % count), scratch.GetValue(0, row)));
+		}
+	}
+	CHECK(counts.live == 0);
+}
+
+TEST_CASE("Arena accounting preserves live retained blocks across reset reuse rewind and move",
+          "[rocks_arena_accounting]") {
+	SynopsisAllocationCounts counts;
+	{
+		Allocator allocator(SynopsisAllocate, SynopsisFree, SynopsisReallocate,
+		                    make_uniq<SynopsisAllocatorData>(counts));
+		ArenaAllocator arena(allocator, 1024);
+		arena.Reset();
+		CHECK(arena.AllocationSize() == counts.live);
+		arena.Allocate(1);
+		arena.Allocate(4096);
+		REQUIRE(arena.GetHead()->next);
+		CHECK(arena.AllocationSize() == counts.live);
+		arena.Reset();
+		REQUIRE(counts.live > 0);
+		CHECK(arena.SizeInBytes() == 0);
+		CHECK(arena.AllocationSize() == counts.live);
+		const auto calls = counts.calls;
+		arena.Allocate(17);
+		CHECK(counts.calls == calls);
+		CHECK(arena.AllocationSize() == counts.live);
+		const auto position = arena.GetPosition();
+		arena.Allocate(8192);
+		CHECK(arena.AllocationSize() == counts.live);
+		arena.Rewind(position);
+		CHECK(arena.SizeInBytes() == 17);
+		CHECK(arena.AllocationSize() == counts.live);
+		arena.Reset();
+		arena.Reset();
+		CHECK(arena.SizeInBytes() == 0);
+		CHECK(arena.AllocationSize() == counts.live);
+		ArenaAllocator recipient(allocator);
+		arena.Move(recipient);
+		CHECK(arena.AllocationSize() == 0);
+		CHECK(arena.IsEmpty());
+		CHECK(recipient.AllocationSize() == counts.live);
+		recipient.FreeAll();
+		CHECK(recipient.AllocationSize() == 0);
+		CHECK(counts.live == 0);
+		arena.Allocate(1);
+		CHECK(arena.AllocationSize() == counts.live);
+		arena.Destroy();
+		CHECK(arena.AllocationSize() == 0);
+		CHECK(counts.live == 0);
+	}
+	CHECK(counts.live == 0);
 }

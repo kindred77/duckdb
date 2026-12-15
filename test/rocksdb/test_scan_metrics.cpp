@@ -4,6 +4,8 @@
 #include "duckdb/main/profiler/profiling_node.hpp"
 #include "test_exception_matcher.hpp"
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
+#include "rocksdb/perf_context.h"
+#include "rocksdb/perf_level.h"
 #include <thread>
 
 using namespace duckdb;
@@ -296,6 +298,28 @@ TEST_CASE("Scan metrics separate directory visibility AND work and zero-column o
 	REQUIRE(m->output_batches == 1);
 	REQUIRE(m->base_pages_decoded == 4);
 	REQUIRE(m->base_rows_decoded == 8);
+	REQUIRE(m->target_keys_encoded == 0);
+	REQUIRE(m->targets_constructed == 0);
+	REQUIRE(m->read_targets_ns == 0);
+	auto targets = view->OpenColumnScan(table, 1, plan, {}, true);
+	auto target_result = targets->Next();
+	REQUIRE(target_result);
+	REQUIRE(target_result->data.size() == 1);
+	REQUIRE(target_result->targets.size() == 1);
+	REQUIRE(target_result->targets[0].location.ordinal == 2);
+	REQUIRE_FALSE(targets->Next());
+	const auto *target_metrics = targets->metrics();
+	REQUIRE(target_metrics->target_keys_encoded == 3);
+	REQUIRE(target_metrics->targets_constructed == 3);
+	REQUIRE(target_metrics->returned_rows == 1);
+	REQUIRE(target_metrics->read_targets_ns > 0);
+	REQUIRE(target_metrics->read_target_capacity_ns > 0);
+	REQUIRE(target_metrics->read_target_preflight_ns > 0);
+	REQUIRE(target_metrics->read_target_encode_build_ns > 0);
+	REQUIRE(target_metrics->read_target_capacity_ns + target_metrics->read_target_preflight_ns +
+	            target_metrics->read_target_encode_build_ns <=
+	        target_metrics->read_targets_ns);
+	REQUIRE(target_metrics->read_targets_ns <= target_metrics->read_visibility_ns);
 	plan.predicates.clear();
 	auto zero = view->OpenColumnScan(table, 1, plan);
 	idx_t count = 0;
@@ -562,6 +586,90 @@ TEST_CASE("Whole Base chunks preserve packed probe order and partial source fall
 	REQUIRE(retained.data.GetValue(1, 0).GetValue<int64_t>() == 40);
 	REQUIRE(retained.data.GetValue(1, 1).GetValue<int64_t>() == 10);
 	REQUIRE(retained.data.GetValue(1, 2).GetValue<int64_t>() == 40);
+}
+
+TEST_CASE("Whole and fragmented Base values preserve cumulative Delta and frozen views", "[rocks_base_order_values]") {
+	bool published = false;
+	SECTION("fragmented pending Base") {
+	}
+	SECTION("published Base") {
+		published = true;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
+	                     TestCreatePath(published ? "base-order-published" : "base-order-pending"), 1);
+	const auto table = Seed(domain);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk first, second;
+		Rows(first, manager.GetBufferAllocator(), {{1, 10}, {2, std::nullopt}});
+		Rows(second, manager.GetBufferAllocator(), {{3, 30}, {4, 40}});
+		insert->Stage(table, 1, MutationKind::INSERT, first, BOTH);
+		insert->Stage(table, 1, MutationKind::INSERT, second, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	if (published) {
+		FlushBase(domain, table);
+	}
+	auto old = domain.CaptureSnapshot();
+	auto retained = old->Read(table, 1, 1, 0, 4, BOTH, true);
+	REQUIRE(retained.targets.size() == 4);
+	auto change = domain.Begin();
+	change->BeginStatement();
+	DataChunk values;
+	values.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+	{
+		auto writer = FlatVector::Writer<int64_t>(values.data[0], 2);
+		writer.WriteNull();
+		writer.WriteValue(999);
+	}
+	const RowTarget targets[] = {retained.targets[0], retained.targets[2]};
+	change->Stage(table, 1, MutationKind::UPDATE, values, VALUE_ONLY, targets);
+	change->FinishStatement();
+	StorageSnapshot frozen(*change);
+	change->BeginStatement();
+	DataChunk replacement, empty;
+	replacement.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+	FlatVector::Writer<int64_t>(replacement.data[0], 1).WriteValue(111);
+	change->Stage(table, 1, MutationKind::UPDATE, replacement, VALUE_ONLY, {targets, 1});
+	change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&retained.targets[3], 1});
+	change->FinishStatement();
+	auto verify = [&]<class VIEW>(VIEW &view) {
+		auto batch = view.Read(table, 1, 1, 0, 4, BOTH, true);
+		REQUIRE(batch.data.size() == 3);
+		REQUIRE(batch.data.GetValue(1, 0).template GetValue<int64_t>() == 111);
+		REQUIRE(batch.data.GetValue(1, 1).IsNull());
+		REQUIRE(batch.data.GetValue(1, 2).template GetValue<int64_t>() == 999);
+		for (idx_t slot = 0; slot < 3; ++slot) {
+			REQUIRE(batch.targets[slot].location.ordinal == slot);
+		}
+		Vector keys(LogicalType::BIGINT);
+		{
+			auto writer = FlatVector::Writer<int64_t>(keys, 5);
+			for (int64_t id : {3, 1, 3, 2, 4}) {
+				writer.WriteValue(id);
+			}
+		}
+		auto probes = view.LookupColumns(table, 1, keys, VALUE_ONLY);
+		REQUIRE(probes.positions == vector<idx_t> {0, 1, 2, 3});
+		REQUIRE(probes.batch.GetValue(1, 0).template GetValue<int64_t>() == 999);
+		REQUIRE(probes.batch.GetValue(1, 1).template GetValue<int64_t>() == 111);
+		REQUIRE(probes.batch.GetValue(1, 2).template GetValue<int64_t>() == 999);
+		REQUIRE(probes.batch.GetValue(1, 3).IsNull());
+	};
+	verify(*change);
+	REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+	verify(*domain.CaptureSnapshot());
+	auto previous_statement = frozen.Read(table, 1, 1, 0, 4, BOTH);
+	REQUIRE(previous_statement.data.size() == 4);
+	REQUIRE(previous_statement.data.GetValue(1, 0).IsNull());
+	REQUIRE(previous_statement.data.GetValue(1, 2).GetValue<int64_t>() == 999);
+	REQUIRE(previous_statement.data.GetValue(1, 3).GetValue<int64_t>() == 40);
+	REQUIRE(old->Read(table, 1, 1, 0, 4, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
+	REQUIRE(retained.data.GetValue(1, 2).GetValue<int64_t>() == 30);
 }
 
 TEST_CASE("Committed Base scans reuse original directory proofs across logical pages", "[rocks_base_logical_proof]") {
@@ -909,4 +1017,205 @@ TEST_CASE("Delta subrange traversal preserves value offsets and repeated selecte
 		const std::array<uint32_t, 4> edges {11, first, first, 11};
 		check(first, 12 - first, edges);
 	}
+}
+
+TEST_CASE("Small pending batches keep owned manifest copies proportional to the read range",
+          "[rocks_manifest_read_range]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("manifest-read-range");
+	StorageOptions options;
+	options.base.page_rows = 2;
+	TableId table_id;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		table_id = Seed(domain);
+		for (int64_t first = 0; first < 32; first += 2) {
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk rows;
+			auto value = [](int64_t id) -> std::optional<int64_t> {
+				return id % 5 ? std::optional<int64_t>(id * 10) : std::nullopt;
+			};
+			Rows(rows, manager.GetBufferAllocator(), {{first, value(first)}, {first + 1, value(first + 1)}});
+			insert->Stage(table_id, 1, MutationKind::INSERT, rows, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+	}
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, options, NativeDeltaOptions {});
+	SnapshotCore snapshot(core);
+	const auto table = snapshot.Table(table_id);
+	const auto group = snapshot.RowGroup(table_id, 1, 1);
+	REQUIRE(group.row_count == 32);
+	struct RestorePerfLevel {
+		rocksdb::PerfLevel previous = rocksdb::GetPerfLevel();
+		~RestorePerfLevel() {
+			rocksdb::SetPerfLevel(previous);
+		}
+	} restore_perf;
+	rocksdb::SetPerfLevel(rocksdb::kEnableCount);
+	rocksdb::get_perf_context()->Reset();
+	REQUIRE(snapshot.Bases({table_id, 1, 1}).size() == 16);
+	CHECK(rocksdb::get_perf_context()->get_read_bytes == 0);
+	for (const auto range : {std::pair<idx_t, idx_t> {0, 1}, {3, 1}, {15, 1}, {31, 1}, {1, 4}, {0, 32}, {16, 0}}) {
+		const auto first = range.first, count = range.second;
+		StorageReadBatch output;
+		Reservation work(manager, options.max_metadata_bytes);
+		ScanReadMetrics metrics;
+		ReadData(snapshot, nullptr, table, 1, group, first, count, BOTH, false, output, work, false, std::nullopt, {},
+		         false, false, nullptr, &metrics);
+		REQUIRE(output.data.size() == count);
+		for (idx_t offset = 0; offset < count; ++offset) {
+			const auto id = int64_t(first + offset);
+			REQUIRE(output.data.GetValue(0, offset).GetValue<int64_t>() == id);
+			const auto value = output.data.GetValue(1, offset);
+			if (id % 5) {
+				REQUIRE(value.GetValue<int64_t>() == id * 10);
+			} else {
+				REQUIRE(value.IsNull());
+			}
+		}
+		const auto entries = count ? (first + count - 1) / 2 - first / 2 + 1 : 0;
+		REQUIRE(metrics.base_manifest_entries_copied == entries);
+	}
+	const RowGroupCoordinate coordinate {table_id, 1, 1};
+	auto &cached = snapshot.bases.at(coordinate);
+	const auto original = cached.front().scope;
+	// A wide source must retain far-edge superseders for its whole-directory validation.
+	cached.front().scope.row_count = group.row_count;
+	REQUIRE(snapshot.Bases(coordinate, nullptr, BaseReadScope {1, 1, 0}).size() == 16);
+	REQUIRE(snapshot.Bases(coordinate, nullptr, BaseReadScope {1, 1, 31}).size() == 16);
+	cached.front().scope = original;
+	BaseEntry private_source = cached.front();
+	private_source.scope.row_count = group.row_count;
+	REQUIRE(snapshot.Bases(coordinate, nullptr, BaseReadScope {1, 1, 0}, {&private_source, 1}).size() == 16);
+	auto owned = snapshot.Bases(coordinate, nullptr, BaseReadScope {1, 1, 0});
+	REQUIRE(owned.size() == 1);
+	snapshot.ReleaseRowGroupCache(coordinate);
+	REQUIRE(owned.front().pending->pages.size() == 2);
+	owned.front().columns.front() = 99;
+	rocksdb::get_perf_context()->Reset();
+	const auto reloaded = snapshot.Bases(coordinate);
+	CHECK(rocksdb::get_perf_context()->get_read_bytes > 0);
+	REQUIRE(reloaded.size() == 16);
+	REQUIRE(reloaded.front().columns.front() == 1);
+	REQUIRE_THROWS(snapshot.Bases(coordinate, nullptr, BaseReadScope {2, 1, 0}));
+	REQUIRE(snapshot.Bases({table_id, 1, 999}).empty());
+}
+
+TEST_CASE("Fixed primary target budgets preserve physical prefixes and packed probe identities",
+          "[rocks_pk_preflight]") {
+	using namespace domain_detail;
+	bool sparse = false;
+	SECTION("all visible") {
+	}
+	SECTION("sparse deletes") {
+		sparse = true;
+	}
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath(sparse ? "pk-prefix-sparse" : "pk-prefix-full");
+	StorageOptions options;
+	TableId table_id;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		table_id = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT}, 16);
+		{
+			auto keys = FlatVector::Writer<int64_t>(input.data[0], 16);
+			auto values = FlatVector::Writer<int64_t>(input.data[1], 16);
+			for (idx_t row = 0; row < 16; ++row) {
+				keys.WriteValue(int64_t(row));
+				if (row == 7) {
+					values.WriteNull();
+				} else {
+					values.WriteValue(int64_t(row * 10));
+				}
+			}
+		}
+		insert->Stage(table_id, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		FlushBase(domain, table_id);
+		if (sparse) {
+			auto remove = domain.Begin();
+			vector<RowTarget> targets;
+			for (int64_t key = 0; key < 16; ++key) {
+				if (key != 0 && key != 3 && key != 7 && key != 15) {
+					targets.push_back(*remove->Lookup(table_id, 1, EncodePrimaryKey(key)));
+				}
+			}
+			remove->BeginStatement();
+			DataChunk empty;
+			remove->Stage(table_id, 1, MutationKind::DELETE, empty, {}, targets);
+			remove->FinishStatement();
+			REQUIRE(Commit(*remove).state == CommitState::COMMITTED);
+		}
+	}
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, options, NativeDeltaOptions {});
+	SnapshotCore snapshot(core);
+	const auto table = snapshot.Table(table_id);
+	const auto group = snapshot.RowGroup(table_id, 1, 1);
+	REQUIRE(group.row_count == 16);
+	const auto fixed = ReadMetadataBytesPerRow(options, table.definition, BOTH, true);
+	const auto payload = sizeof(string) + EncodedPrimaryKeySize(int64_t(0));
+	idx_t metadata_used = 0;
+	auto read = [&](idx_t count, idx_t limit, std::optional<std::span<const uint32_t>> selection = std::nullopt) {
+		StorageReadBatch output;
+		Reservation work(manager, limit);
+		try {
+			ReadData(snapshot, nullptr, table, 1, group, 0, count, BOTH, true, output, work, false, selection);
+		} catch (const StorageReadCapacityException &) {
+			throw;
+		} catch (const std::exception &error) {
+			FAIL("count=" << count << " limit=" << limit << " selected=" << bool(selection)
+			              << " error=" << error.what());
+		}
+		metadata_used = work.used;
+		return output;
+	};
+	auto check = [&](const StorageReadBatch &batch, const vector<uint32_t> &ordinals) {
+		REQUIRE(batch.data.size() == ordinals.size());
+		REQUIRE(batch.targets.size() == ordinals.size());
+		for (idx_t row = 0; row < ordinals.size(); ++row) {
+			REQUIRE(batch.data.GetValue(0, row).GetValue<int64_t>() == int64_t(ordinals[row]));
+			REQUIRE(batch.targets[row].identity.encoded_primary_key == EncodePrimaryKey(int64_t(ordinals[row])));
+			REQUIRE(batch.targets[row].location.ordinal == ordinals[row]);
+		}
+	};
+	vector<uint32_t> visible;
+	for (uint32_t row = 0; row < 16; ++row) {
+		if (!sparse || row == 0 || row == 3 || row == 7 || row == 15) {
+			visible.push_back(row);
+		}
+	}
+	check(read(16, options.max_metadata_bytes), visible);
+	const auto extra = metadata_used - 16 * fixed - visible.size() * payload;
+	const auto exact = metadata_used;
+	const auto tight = 16 * fixed + 8 * payload + extra;
+	check(read(16, exact), visible);
+	if (sparse) {
+		check(read(16, tight), visible);
+	} else {
+		idx_t prefix = 0;
+		try {
+			auto output = read(16, tight);
+			FAIL("expected a capacity prefix");
+		} catch (const StorageReadCapacityException &error) {
+			prefix = error.rows;
+		}
+		REQUIRE(prefix == tight / (fixed + payload));
+		visible.resize(prefix);
+		check(read(prefix, tight), visible);
+	}
+	const uint32_t probes[] = {15, 0, 15, 3, 7};
+	check(read(16, exact, std::span<const uint32_t>(probes)), {15, 0, 15, 3, 7});
+	REQUIRE(read(0, exact).targets.empty());
 }

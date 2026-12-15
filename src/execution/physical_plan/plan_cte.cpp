@@ -3,7 +3,6 @@
 #include "duckdb/execution/operator/set/physical_cte.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/execution/native_plan_helpers.hpp"
-#include "duckdb/execution/native_physical_plan_builder.hpp"
 #include "duckdb/parallel/pipeline_broadcast_exchange.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 
@@ -13,10 +12,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalMaterializedCTE &op) 
 	D_ASSERT(op.children.size() == 2);
 
 	auto cte_body_has_side_effects = GetLogicalProperties(*op.children[0]).has_side_effects;
-	const auto policy =
-	    selected_builder ? selected_builder->cte_parameters.at(op)->execution_policy : CTEExecutionPolicy::ADAPTIVE;
-	auto use_exchange = policy == CTEExecutionPolicy::ADAPTIVE && planning_recursive_cte_depth == 0 &&
-	                    !GetLogicalProperties(op).has_recursive_cte;
+	auto use_exchange = planning_recursive_cte_depth == 0 && !GetLogicalProperties(op).has_recursive_cte;
 	auto build_child = [&](idx_t slot) -> PhysicalOperator & {
 		return CreatePlanRecursive(*op.children[slot]);
 	};

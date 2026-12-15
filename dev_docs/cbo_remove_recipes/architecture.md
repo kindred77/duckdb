@@ -38,10 +38,10 @@ GPORCA 此版本在根选择后对非 scalar 子项调用 `selected->PccChild(i)
 |---|---|---|
 | Memo 的物理 GroupExpression | 结构身份、实现变体、origin、子组槽、enforcer 规格 | 具体请求的选定孩子、可变执行状态 |
 | SearchCandidate → FinalizedCandidate → CostContext | 具体选择的不可变实现参数、统计、输入、属性、成本。沿用已有 children | 共享模板上的覆盖写、执行算子、整棵复制的逻辑计划 |
-| NativeSelectedPlan | 一棵按使用位置展开的物理树，查询内独占，允许 move。每节点携带所需的 DuckDB 局部语义、参数和输出布局 | 外借 Memo、provider、CostContext、Binder、回调捕获或要求重新查表的 ID |
+| NativeSelectedPhysicalNode | 一棵按使用位置展开的物理树，查询内独占，允许 move。每节点携带所需的 DuckDB 局部语义、参数和输出布局 | 外借 Memo、provider、CostContext、Binder、回调捕获或要求重新查表的 ID |
 | DuckDB PhysicalPlan | 原生 arena、PhysicalOperator、依赖和执行期所有者 | 指回已销毁的抽取树或临时列映射 |
 
-建议直接演进 `NativeSelectedPlan`。根持有一个 `unique_ptr<NativeSelectedNode>` 和一次性诊断。每个节点包含以下信息。
+`NativePhysicalSelection` 持有 `unique_ptr<NativeSelectedPhysicalNode>` 和一次性告警信息。每个节点包含以下信息。
 
 - **来源**分为已选实现、已选 enforcer、布局适配、语句包装或结果节点。已定价节点可用查询内的来源 ID 做诊断，原始指针与路径不可作为身份。布局节点记录触发原因，不伪造 CostContext 或再次累加成本。
 - **实现与参数**用一个受约束的标签和匹配的参数对象。复用 NativePhysicalImplementation 及原生 program。可用有判别的值类型或私有构造加工厂，禁止无约束的多个可空参数任意拼装。实现 ID 的 alternate 变体不得丢失。无附加参数的叶子也有明确实现。

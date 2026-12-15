@@ -20,6 +20,10 @@ double MultiplyCost(double left, double right) {
 	return MinValue(std::numeric_limits<double>::max(), left * right);
 }
 
+double AggregateMergeWork(const CostAggregateStateWork &work) {
+	return AddCost(AddCost(work.merge_key_work, work.combine_states), work.import_states);
+}
+
 void ValidateRelation(const CostRelation &relation, const LocalTopology &topology) {
 	ValidateCostNumber(relation.global_rows);
 	ValidateCostNumber(relation.local_rows);
@@ -153,6 +157,12 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			throw InvalidInputException("Invalid native TopKey memory cost");
 		}
 	}
+	if (input.projection_memory_bytes) {
+		ValidateCostNumber(*input.projection_memory_bytes);
+		if (input.operation != CostOperation::PROJECTION) {
+			throw InvalidInputException("Projection memory requires a computed native projection");
+		}
+	}
 	if (input.operation == CostOperation::TOP_KEY_FILTER &&
 	    (!input.top_key_memory_bytes || !input.retained_rows || !input.sort_key_bytes || input.can_spill ||
 	     input.can_spill_while_scanning)) {
@@ -185,8 +195,16 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		ValidateCostNumber(work.initialize_states);
 		ValidateCostNumber(work.update_rows);
 		ValidateCostNumber(work.state_pointer_writes);
+		ValidateCostNumber(work.merge_key_work);
 		ValidateCostNumber(work.combine_states);
+		ValidateCostNumber(work.import_states);
 		ValidateCostNumber(work.finalize_states);
+		if (work.startup_merge_work) {
+			ValidateCostNumber(*work.startup_merge_work);
+			if (*work.startup_merge_work > AggregateMergeWork(work)) {
+				throw InvalidInputException("CBO aggregate startup exceeds total merge work");
+			}
+		}
 		if (work.startup_finalize_states) {
 			ValidateCostNumber(*work.startup_finalize_states);
 			if (*work.startup_finalize_states > work.finalize_states) {
@@ -253,7 +271,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	}
 	CostEstimate result;
 	const bool adaptive_cte = input.operation == CostOperation::CTE && input.cte_policy == CTEExecutionPolicy::ADAPTIVE;
-	result.memory_check_deferred = input.memory_check_deferred || adaptive_cte;
+	result.memory_check_deferred = input.memory_check_deferred || adaptive_cte || input.projection_memory_bytes;
 	result.memory_is_estimate = result.memory_check_deferred;
 	result.global_rows = input.output.global_rows;
 	result.local_rows = input.output.local_rows;
@@ -314,8 +332,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	double child_memory = 0;
 	double child_resident_memory = 0;
 	double child_startup = 0;
-	double conditional_memory = 0;
-	bool has_conditional_memory = adaptive_cte;
+	double conditional_memory = input.projection_memory_bytes.value_or(0);
+	bool has_conditional_memory = adaptive_cte || input.projection_memory_bytes;
 	for (auto &child : children) {
 		ValidateCostNumber(child.total);
 		ValidateCostNumber(child.startup);
@@ -532,10 +550,11 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			auto &work = *input.aggregate_state_work;
 			const auto update_cpu = AddCost(work.update_rows, work.state_pointer_writes);
 			const auto init_and_update_cpu = AddCost(work.initialize_states, update_cpu);
-			cpu = AddCost(cpu, AddCost(init_and_update_cpu, AddCost(work.combine_states, work.finalize_states)));
+			const auto merge_cpu = AggregateMergeWork(work);
+			cpu = AddCost(cpu, AddCost(init_and_update_cpu, AddCost(merge_cpu, work.finalize_states)));
+			const auto startup_merge = work.startup_merge_work.value_or(merge_cpu);
 			const auto startup_finalize = work.startup_finalize_states.value_or(work.finalize_states);
-			startup_cpu =
-			    AddCost(startup_cpu, AddCost(init_and_update_cpu, AddCost(work.combine_states, startup_finalize)));
+			startup_cpu = AddCost(startup_cpu, AddCost(init_and_update_cpu, AddCost(startup_merge, startup_finalize)));
 		}
 		startup_bytes = read_bytes;
 		child_startup = result.child_cost;
@@ -600,7 +619,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			write_bytes = MultiplyCost(input.output.local_rows, input.output.width_bytes);
 		}
 		break;
-	case CostOperation::CTE:
+	case CostOperation::CTE: {
 		read_bytes = 0;
 		if (lower_bound && adaptive_cte) {
 			// Adaptive fanout can avoid materialization and stop an unconsumed producer early.
@@ -614,21 +633,25 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		if (!children.empty()) {
 			child_startup = AddCost(child_startup, children[0].total - children[0].startup);
 		}
+		const auto block = double(input.cte_materialization_block_bytes);
+		const auto estimated_bytes = input.inputs[0].local_rows > 0 ? MaxValue(write_bytes, block) : 0;
 		if (adaptive_cte) {
-			conditional_memory = AddCost(conditional_memory, write_bytes);
+			conditional_memory = AddCost(conditional_memory, estimated_bytes);
 			memory_rows_unknown = input.inputs[0].has_unknown_rows;
 		} else if (input.cte_materialization_rows.IsValid()) {
-			const auto bounded_bytes =
-			    MultiplyCost(double(input.cte_materialization_rows.GetIndex()), input.inputs[0].width_bytes);
-			memory = AddCost(memory, bounded_bytes);
+			const auto rows = input.cte_materialization_rows.GetIndex();
+			if (rows > 0) {
+				memory = AddCost(memory, MaxValue(MultiplyCost(double(rows), input.inputs[0].width_bytes), block));
+			}
 		} else {
 			memory_rows_unknown = true;
 			if (!lower_bound) {
-				memory = AddCost(memory, write_bytes);
+				memory = AddCost(memory, estimated_bytes);
 			}
 		}
 		variable_memory = variable_memory || input.inputs[0].has_variable_width;
 		break;
+	}
 	case CostOperation::MATERIALIZE:
 		cpu = AddCost(cpu, input.inputs[0].local_rows);
 		startup_cpu = cpu;

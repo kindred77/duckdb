@@ -7,6 +7,7 @@
 #include "rocksdb/file_system.h"
 #include "bound_file_system.hpp"
 #include "duckdb/common/local_file_system.hpp"
+#include <chrono>
 #include <future>
 
 using namespace duckdb;
@@ -43,6 +44,304 @@ TEST_CASE("Native SST reclaim retains its original bounded entry separately from
 	options = {};
 	options.max_column_families = 0;
 	REQUIRE_THROWS(domain.ReclaimNative(options));
+}
+
+TEST_CASE("Real table Native reclaim preserves PK Delta bitmap and old snapshots", "[.][rocks_native_reclaim_cost]") {
+	const auto mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_NATIVE_RECLAIM");
+	REQUIRE((mode == "smoke" || mode == "default" || mode == "retired_smoke" || mode == "retired_default"));
+	const bool retire = StringUtil::StartsWith(mode, "retired_");
+	const idx_t rows = mode == "smoke" || mode == "retired_smoke" ? 1024 : 65536;
+	constexpr idx_t batch_rows = 2048, rounds = 6;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("real-table-native-reclaim");
+	NativeDeltaOptions backend;
+	backend.native_resources = domain_detail::CreateHostNativeResources(manager);
+	auto native = backend.native_resources;
+	auto domain = make_uniq<StorageDomain>(fs, manager, root, 1, StorageOptions {}, backend);
+	const auto table = Seed(*domain);
+	RowGroupId current_group = 1;
+	const auto proof = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
+	REQUIRE_FALSE(proof.empty());
+	auto output =
+	    fs.OpenFile(proof + ".native_reclaim.csv", FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	string header = "phase,pass,status,input_bytes,closures,has_more,clean_skipped,duration_ns,sequence\n";
+	fs.Write(*output, header.data(), header.size(), 0);
+	auto state_output = fs.OpenFile(proof + ".native_reclaim_state.csv",
+	                                FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	header = "phase,rows,sequence,sst_files,sst_bytes,wal_bytes,base_files,base_bytes,host_reserved,native_reserved\n";
+	fs.Write(*state_output, header.data(), header.size(), 0);
+	auto observe = [&](const string &phase, idx_t count) {
+		uint64_t sst_files = 0, sst_bytes = 0, wal_bytes = 0, base_files = 0, base_bytes = 0;
+		for (const auto &directory : {string("delta"), string("base")}) {
+			REQUIRE(fs.ListFiles(fs.JoinPath(root, directory), [&](OpenFileInfo &info) {
+				if (FileSystem::IsDirectory(info)) {
+					return;
+				}
+				idx_t bytes = 0;
+				REQUIRE(info.extended_info);
+				REQUIRE(info.extended_info->TryGetOption<idx_t>("file_size", bytes));
+				if (StringUtil::EndsWith(info.path, ".sst")) {
+					++sst_files;
+					sst_bytes += bytes;
+				} else if (StringUtil::EndsWith(info.path, ".log")) {
+					wal_bytes += bytes;
+				} else if (StringUtil::EndsWith(info.path, ".yhb")) {
+					++base_files;
+					base_bytes += bytes;
+				}
+			}));
+		}
+		REQUIRE(base_files == (retire && current_group != 1 ? 2 : 1));
+		const auto metrics = domain->Metrics();
+		auto line = phase + "," + std::to_string(count) + "," + std::to_string(metrics.native_sequence) + "," +
+		            std::to_string(sst_files) + "," + std::to_string(sst_bytes) + "," + std::to_string(wal_bytes) +
+		            "," + std::to_string(base_files) + "," + std::to_string(base_bytes) + "," +
+		            std::to_string(manager.GetUsedMemory()) + "," + std::to_string(metrics.native_reserved_bytes) +
+		            "\n";
+		fs.Write(*state_output, line.data(), line.size(), fs.GetFileSize(*state_output));
+		state_output->Sync();
+	};
+	for (idx_t first = 0; first < rows; first += batch_rows) {
+		const auto count = MinValue(batch_rows, rows - first);
+		DataChunk input;
+		input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT}, count);
+		{
+			auto keys = FlatVector::Writer<int64_t>(input.data[0], count);
+			auto values = FlatVector::Writer<int64_t>(input.data[1], count);
+			for (idx_t row = first; row < first + count; ++row) {
+				keys.WriteValue(int64_t(row));
+				if (row % 19 == 0) {
+					values.WriteNull();
+				} else {
+					values.WriteValue(int64_t(row * 10));
+				}
+			}
+		}
+		auto transaction = domain->Begin();
+		transaction->BeginStatement();
+		transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		transaction->FinishStatement();
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	}
+	FlushBase(*domain, table);
+	domain->Flush();
+	auto old = domain->CaptureSnapshot();
+	const auto original_base = old->BaseFiles(table, 1, 1).at(0);
+	observe("seeded", rows);
+	for (idx_t round = 1; round <= rounds; ++round) {
+		auto view = domain->CaptureSnapshot();
+		ScanReadPlan plan;
+		plan.batch_rows = batch_rows;
+		auto cursor = view->OpenColumnScan(table, 1, plan, {}, true);
+		while (auto batch = cursor->Next()) {
+			DataChunk input;
+			input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, batch->data.size());
+			{
+				auto values = FlatVector::Writer<int64_t>(input.data[0], batch->data.size());
+				for (auto entry : batch->data.data[0].Values<int64_t>()) {
+					const auto key = entry.GetValue();
+					if (key % 19 == 0) {
+						values.WriteNull();
+					} else {
+						values.WriteValue(key * 10 + int64_t(round));
+					}
+				}
+			}
+			auto transaction = domain->Begin();
+			transaction->BeginStatement();
+			transaction->Stage(table, 1, MutationKind::UPDATE, input, VALUE_ONLY, batch->targets);
+			transaction->FinishStatement();
+			REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+		}
+		domain->Flush();
+	}
+	{
+		auto view = domain->CaptureSnapshot();
+		ScanReadPlan plan;
+		plan.batch_rows = batch_rows;
+		auto cursor = view->OpenColumnScan(table, 1, plan, {}, true);
+		while (auto batch = cursor->Next()) {
+			vector<RowTarget> targets;
+			idx_t row = 0;
+			for (auto entry : batch->data.data[0].Values<int64_t>()) {
+				if (entry.GetValue() % 16 == 0) {
+					targets.push_back(batch->targets[row]);
+				}
+				++row;
+			}
+			auto transaction = domain->Begin();
+			transaction->BeginStatement();
+			DataChunk empty;
+			transaction->Stage(table, 1, MutationKind::DELETE, empty, {}, targets);
+			transaction->FinishStatement();
+			REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+		}
+	}
+	domain->Flush();
+	const auto verify = [&](StorageSnapshot &view, bool changed, RowGroupId group = 1) {
+		ScanReadPlan plan;
+		plan.batch_rows = batch_rows;
+		auto cursor = view.OpenColumnScan(table, 1, plan, {}, retire);
+		idx_t expected = 0, count = 0;
+		while (auto batch = cursor->Next()) {
+			auto keys = batch->data.data[0].Values<int64_t>();
+			auto values = batch->data.data[1].Values<int64_t>();
+			for (idx_t row = 0; row < batch->data.size(); ++row) {
+				while (changed && expected % 16 == 0) {
+					++expected;
+				}
+				REQUIRE(expected < rows);
+				REQUIRE(keys[row].IsValid());
+				REQUIRE(keys[row].GetValue() == int64_t(expected));
+				if (retire) {
+					const auto &target = batch->targets[row];
+					REQUIRE(target.location.row_group_id == group);
+					REQUIRE(target.location.ordinal == (group == 1 ? expected : count));
+					if (row == 0 || row + 1 == batch->data.size()) {
+						const auto indexed = view.Lookup(table, 1, EncodePrimaryKey(int64_t(expected)));
+						REQUIRE(indexed);
+						REQUIRE(indexed->location == target.location);
+					}
+				}
+				REQUIRE(values[row].IsValid() == (expected % 19 != 0));
+				if (values[row].IsValid()) {
+					REQUIRE(values[row].GetValue() == int64_t(expected * 10 + (changed ? rounds : 0)));
+				}
+				++expected;
+				++count;
+			}
+		}
+		REQUIRE(count == (changed ? rows - rows / 16 : rows));
+		for (idx_t row = 0; row < rows; row += 16) {
+			REQUIRE(bool(view.Lookup(table, 1, EncodePrimaryKey(int64_t(row)))) == !changed);
+		}
+	};
+	verify(*old, false);
+	verify(*domain->CaptureSnapshot(), true);
+	observe("changed", rows - rows / 16);
+	unique_ptr<StorageSnapshot> before_rewrite;
+	if (retire) {
+		before_rewrite = domain->CaptureSnapshot();
+		REQUIRE(before_rewrite->Read(table, 1, 1, 0, MinValue(batch_rows, rows), BOTH).metrics.delta_records > 0);
+		auto rewrite = domain->Begin();
+		rewrite->BeginStatement();
+		CompactionOptions compact;
+		compact.mode = CompactionMode::kRewriteRows;
+		REQUIRE(rewrite->StageCompaction(table, 1, 1, compact).row_rewrites == 1);
+		rewrite->FinishStatement();
+		REQUIRE(Commit(*rewrite).state == CommitState::COMMITTED);
+		rewrite.reset();
+		domain->Flush();
+		auto current = domain->CaptureSnapshot();
+		const auto groups = current->RowGroups(table, 1);
+		REQUIRE(groups.size() == 1);
+		current_group = groups[0];
+		REQUIRE(current_group != 1);
+		REQUIRE(current->RowGroup(table, 1, current_group).row_count == rows - rows / 16);
+		REQUIRE(current->Read(table, 1, current_group, 0, MinValue(batch_rows, rows - rows / 16), BOTH)
+		            .metrics.delta_records == 0);
+		verify(*old, false);
+		verify(*before_rewrite, true);
+		verify(*current, true, current_group);
+		REQUIRE(fs.FileExists(fs.JoinPath(root, original_base.relative_locator)));
+		observe("rewritten", rows - rows / 16);
+	}
+	auto errors = fs.OpenFile(proof + ".native_reclaim_errors.txt",
+	                          FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	uint32_t total_closures = 0;
+	const auto reclaim = [&](const string &phase) {
+		NativeReclaimOptions options;
+		options.max_closures = 1;
+		for (idx_t pass = 0; pass < 64; ++pass) {
+			const auto sequence = domain->Metrics().native_sequence;
+			const auto begin = std::chrono::steady_clock::now();
+			NativeReclaimStats result;
+			bool denied = false;
+			auto end = begin;
+			string message;
+			try {
+				result = domain->ReclaimNative(options);
+				end = std::chrono::steady_clock::now();
+			} catch (const OutOfMemoryException &error) {
+				end = std::chrono::steady_clock::now();
+				REQUIRE_FALSE(domain->NeedsRecovery());
+				REQUIRE(domain->Metrics().native_sequence == sequence);
+				denied = true;
+				message = phase + ",pass=" + std::to_string(pass) + "\n" + error.what() + "\n";
+				fs.Write(*errors, message.data(), message.size(), fs.GetFileSize(*errors));
+				errors->Sync();
+			}
+			const auto duration = std::chrono::duration_cast<std::chrono::nanoseconds>(end - begin).count();
+			REQUIRE(result.closures_compacted <= 1);
+			REQUIRE(result.input_bytes <= options.max_input_bytes);
+			REQUIRE(domain->Metrics().native_sequence == sequence);
+			total_closures += result.closures_compacted;
+			auto line = phase + "," + std::to_string(pass) + (denied ? ",denied," : ",accepted,") +
+			            std::to_string(result.input_bytes) + "," + std::to_string(result.closures_compacted) + "," +
+			            (denied ? "" : std::to_string(result.has_more)) + "," +
+			            (denied ? "" : std::to_string(result.clean_seed_candidates_skipped)) + "," +
+			            std::to_string(duration) + "," + std::to_string(sequence) + "\n";
+			fs.Write(*output, line.data(), line.size(), fs.GetFileSize(*output));
+			output->Sync();
+			if (denied || !result.has_more) {
+				return !denied;
+			}
+			REQUIRE(result.continuation);
+			options.continuation = result.continuation;
+		}
+		FAIL("Native reclaim continuation exceeded its fixed pass budget");
+		return false;
+	};
+	reclaim("held");
+	verify(*old, false);
+	verify(*domain->CaptureSnapshot(), true, current_group);
+	if (retire) {
+		verify(*before_rewrite, true);
+		REQUIRE(before_rewrite->Read(table, 1, 1, 0, MinValue(batch_rows, rows), BOTH).metrics.delta_records > 0);
+		REQUIRE(fs.FileExists(fs.JoinPath(root, original_base.relative_locator)));
+	}
+	observe("held_after", rows - rows / 16);
+	old.reset();
+	before_rewrite.reset();
+	const auto released_complete = reclaim("released");
+	verify(*domain->CaptureSnapshot(), true, current_group);
+	observe("released_after", rows - rows / 16);
+	REQUIRE(total_closures > 0);
+	domain.reset();
+	REQUIRE(native->stats().active_merges == 0);
+	REQUIRE(native->stats().active_iterators == 0);
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+	if (retire) {
+		using namespace domain_detail;
+		StorageOptions audit_options;
+		audit_options.read_only = true;
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, audit_options, backend);
+		auto reads = migration::ForegroundReadOptions();
+		const auto range = DeltaGroupRange(1, table, 1, 1);
+		rocksdb::Slice lower(range.lower), upper(range.upper);
+		reads.iterate_lower_bound = &lower;
+		reads.iterate_upper_bound = &upper;
+		auto iterator = core->NewIterator(reads);
+		iterator->Seek(range.lower);
+		REQUIRE_FALSE(iterator->Valid());
+		CheckRead(iterator->status());
+		REQUIRE_FALSE(core->Get(migration::ForegroundReadOptions(), BitmapKey(1, table, 1, 1)));
+		REQUIRE_FALSE(core->Get(migration::ForegroundReadOptions(), BitmapKey(1, table, 1, 1, true)));
+		REQUIRE_FALSE(core->Get(migration::ForegroundReadOptions(), RowGroupKey(1, table, 1, 1)));
+		REQUIRE(fs.FileExists(fs.JoinPath(root, original_base.relative_locator)));
+		auto audit = fs.OpenFile(proof + ".native_reclaim_retirement.csv",
+		                         FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		auto line = "old_group,new_group,old_delta_keys,old_bitmap_key,old_bitmap_debt_key,old_base_exists\n1," +
+		            std::to_string(current_group) + ",0,0,0,1\n";
+		fs.Write(*audit, line.data(), line.size(), 0);
+		audit->Sync();
+	}
+	domain = make_uniq<StorageDomain>(fs, manager, root, 1, StorageOptions {}, backend);
+	verify(*domain->CaptureSnapshot(), true, current_group);
+	observe("reopened", rows - rows / 16);
+	REQUIRE(released_complete);
 }
 
 namespace {

@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
+#include "duckdb/function/scalar/string_cost.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -526,6 +527,15 @@ NativeScalarProperties NativeScalarProperties::Derive(const LogicalOperator &op,
 		}
 		const auto &expression = entry.first.get();
 		switch (expression.GetExpressionClass()) {
+		case ExpressionClass::BOUND_FUNCTION: {
+			if (op.type == LogicalOperatorType::LOGICAL_PROJECTION ||
+			    op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+				if (auto input = GetStringScanInput(expression)) {
+					result.string_scan_inputs.push_back(input->Binding());
+				}
+			}
+			break;
+		}
 		case ExpressionClass::BOUND_COLUMN_REF: {
 			const auto &column = expression.Cast<BoundColumnRefExpression>();
 			if (column.Depth()) {
@@ -554,7 +564,7 @@ NativeOperatorSnapshot::GetScalarProperties(const std::function<void()> &checkpo
 		vector<ColumnBinding> columns;
 		auto properties = NativeScalarProperties::Derive(GetOperator(), checkpoint, columns);
 		used_columns = std::move(columns);
-		scalar_properties = properties;
+		scalar_properties = std::move(properties);
 	}
 	return *scalar_properties;
 }

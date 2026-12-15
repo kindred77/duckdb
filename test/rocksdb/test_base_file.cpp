@@ -33,6 +33,11 @@ public:
 		}
 		AESStateMBEDTLSFactory::Hash(function, input, length, output);
 	}
+	void HashBuffer(CryptoHashFunction function, data_ptr_t input, idx_t length, data_ptr_t output) const override {
+		++buffer_calls;
+		EncryptionUtil::HashBuffer(function, input, length, output);
+	}
+	mutable std::atomic<idx_t> buffer_calls {0};
 	std::atomic<bool> supported {false}, fail {false};
 	mutable std::atomic<idx_t> calls {0};
 };
@@ -1039,6 +1044,62 @@ TEST_CASE("Shared Base layouts keep read limits metrics and decoded pages caller
 	REQUIRE(large.Metrics().metadata_bytes == 0);
 }
 
+TEST_CASE("Owned hash buffers preserve bytes across offsets backends and concurrent calls", "[rocks_hash_buffer]") {
+	DuckDB db(nullptr);
+	auto portable = db.instance->GetMbedTLSUtil(true);
+	auto selected = db.instance->GetHashUtil(CryptoHashFunction::SHA256);
+	for (idx_t size : {0, 1, 55, 56, 63, 64, 65, 127, 128, 129, 4095, 4096, 4097, 16384, 65536}) {
+		vector<uint8_t> input(size + 8);
+		for (idx_t index = 0; index < input.size(); ++index) {
+			input[index] = uint8_t(index * 131 + 17);
+		}
+		const auto original = input;
+		for (idx_t offset = 0; offset < 8; ++offset) {
+			std::array<uint8_t, 32> expected, actual;
+			portable->Hash(CryptoHashFunction::SHA256, input.data() + offset, size, expected.data());
+			for (const auto &provider : {portable, selected}) {
+				provider->HashBuffer(CryptoHashFunction::SHA256, input.data() + offset, size, actual.data());
+				REQUIRE(actual == expected);
+				REQUIRE(input == original);
+			}
+		}
+	}
+	for (auto function : {CryptoHashFunction::MD5, CryptoHashFunction::SHA1}) {
+		std::array<uint8_t, 32> expected {}, actual {};
+		string text = "fallback hash buffer";
+		portable->Hash(function, const_data_ptr_cast(text.data()), text.size(), expected.data());
+		portable->HashBuffer(function, data_ptr_cast(text.data()), text.size(), actual.data());
+		REQUIRE(actual == expected);
+		REQUIRE(text == "fallback hash buffer");
+	}
+	std::array<std::exception_ptr, 4> errors;
+	vector<std::thread> workers;
+	for (idx_t thread = 0; thread < errors.size(); ++thread) {
+		workers.emplace_back([&, thread] {
+			try {
+				vector<uint8_t> input(4097, uint8_t(thread));
+				const auto original = input;
+				std::array<uint8_t, 32> expected, actual;
+				portable->Hash(CryptoHashFunction::SHA256, input.data(), input.size(), expected.data());
+				for (idx_t pass = 0; pass < 32; ++pass) {
+					selected->HashBuffer(CryptoHashFunction::SHA256, input.data(), input.size(), actual.data());
+					if (actual != expected || input != original) {
+						throw InvalidInputException("Concurrent hash buffer result or input changed");
+					}
+				}
+			} catch (...) {
+				errors[thread] = std::current_exception();
+			}
+		});
+	}
+	for (auto &worker : workers) {
+		worker.join();
+	}
+	for (auto error : errors) {
+		REQUIRE_FALSE(error);
+	}
+}
+
 TEST_CASE("Base authentication uses configured native SHA256 without changing files or failure boundaries",
           "[rocks_base][rocks_base_crypto]") {
 	auto provider = make_shared_ptr<ObservedSHA256Provider>();
@@ -1087,11 +1148,13 @@ TEST_CASE("Base authentication uses configured native SHA256 without changing fi
 	DataChunk output;
 	BaseSegmentReader reader(fs, manager, legacy_root, legacy.Reference(), {7, 3}, Columns(), options);
 	const auto before_payload = provider->calls.load();
+	const auto before_buffers = provider->buffer_calls.load();
 	ScanReadMetrics work;
 	reader.ReadRange(0, 3, output, &work);
 	check(output);
 	REQUIRE(provider->calls.load() - before_payload == work.base_gets);
 	REQUIRE(work.base_gets > 0);
+	REQUIRE(provider->buffer_calls.load() - before_buffers == work.base_gets);
 	provider->supported = false;
 	const auto before_fallback = provider->calls.load();
 	BaseSegmentReader fallback(fs, manager, configured_root, configured.Reference(), {7, 3}, Columns(), options);

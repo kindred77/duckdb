@@ -79,8 +79,14 @@ struct CostAggregateStateWork {
 	double initialize_states = 0;
 	double update_rows = 0;
 	double state_pointer_writes = 0;
+	//! Hash table key work on partial rows, including rows that supply the first state for a key.
+	double merge_key_work = 0;
 	double combine_states = 0;
+	//! State initialization while importing exported partial rows.
+	double import_states = 0;
 	double finalize_states = 0;
+	//! Lookup, import and combine work needed by the first producing partition.
+	optional<double> startup_merge_work;
 	//! Scan-time aggregate finalization before the first output vector.
 	optional<double> startup_finalize_states;
 };
@@ -113,6 +119,8 @@ struct CostInput {
 	optional<CostAggregateStateWork> aggregate_state_work;
 	optional<double> sample_memory_bytes;
 	optional<double> top_key_memory_bytes;
+	//! Estimated resident projection buffers whose actual allocations are admitted at execution.
+	optional<double> projection_memory_bytes;
 	bool sample_blocking = false;
 	//! Native packed sort layouts; zero key width uses the relation-width estimate.
 	double sort_key_bytes = 0;
@@ -123,6 +131,8 @@ struct CostInput {
 	CTEExecutionPolicy cte_policy = CTEExecutionPolicy::ADAPTIVE;
 	//! Selected producer's semantic row bound for required materialization.
 	optional_idx cte_materialization_rows;
+	//! Buffer reservation for the first block of a nonempty materialized CTE.
+	idx_t cte_materialization_block_bytes = 0;
 	double fixed_memory_bytes = 0;
 	double extra_cpu_work = 0;
 	double executions = 1;

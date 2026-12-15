@@ -2359,6 +2359,41 @@ vector<PartitionStatistics> RowGroupCollection::GetPartitionStats(TransactionDat
 	return result;
 }
 
+optional<vector<PartitionStatistics>>
+RowGroupCollection::GetPartitionStats(TransactionData transaction, idx_t max_partitions,
+                                      const std::function<void()> &checkpoint) const {
+	auto row_groups = GetRowGroups();
+	const auto count = row_groups->GetRowGroupCountWithoutLoading();
+	if (count > max_partitions) {
+		return nullopt;
+	}
+
+	vector<PartitionStatistics> result;
+	result.reserve(count);
+	for (idx_t index = 0; index < count; index++) {
+		if (checkpoint) {
+			checkpoint();
+		}
+		shared_ptr<RowGroup> group;
+		idx_t row_start;
+		{
+			auto lock = row_groups->Lock();
+			auto node = row_groups->GetSegmentByIndex(lock, NumericCast<int64_t>(index));
+			if (!node) {
+				return nullopt;
+			}
+			group = node->ReferenceNode();
+			row_start = node->GetRowStart();
+		}
+		SegmentNode<RowGroup> snapshot(row_start, std::move(group), index);
+		result.push_back(RowGroup::GetPartitionStats(snapshot, transaction));
+	}
+	if (row_groups->GetRowGroupCountWithoutLoading() != count) {
+		return nullopt;
+	}
+	return result;
+}
+
 //===--------------------------------------------------------------------===//
 // GetColumnSegmentInfo
 //===--------------------------------------------------------------------===//

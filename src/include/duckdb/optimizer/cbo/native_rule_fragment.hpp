@@ -11,27 +11,19 @@ class LogicalProjection;
 //! An owned, bounded match. Leaves are reused unless scan rewrites are explicitly enabled.
 class NativeRuleFragment {
 public:
-	//! Final extraction may wrap a selected node while preserving its output layout.
-	using ExtractNodeCallback =
-	    std::function<void(const MemoBinding &, unique_ptr<LogicalOperator> &, const vector<idx_t> &)>;
-	using ExtractLayoutCallback = std::function<void(const LogicalOperator &)>;
 	using CopyNodeObserver = std::function<void(const MemoBinding &, const LogicalOperator &)>;
 	NativeRuleFragment(const NativeRuleFragment &) = delete;
 	NativeRuleFragment &operator=(const NativeRuleFragment &) = delete;
 	NativeRuleFragment(NativeRuleFragment &&) = default;
 	static optional<NativeRuleFragment> CopyBinding(const Memo &memo, const MemoBinding &binding, SearchBudget &budget,
 	                                                Binder &binder, idx_t maximum_nodes = 64, idx_t maximum_depth = 64,
-	                                                bool rewrite_scans = false, ExtractNodeCallback on_copy = {},
+	                                                bool rewrite_scans = false,
 	                                                bool preserve_partition_estimates = false,
 	                                                const CopyNodeObserver &observe_copy = {});
 	//! Extract a complete fixed logical selection as mandatory work after search.
 	static unique_ptr<LogicalOperator> ExtractLogicalPlan(const Memo &memo, GroupId root,
 	                                                      const std::function<GroupExpressionId(GroupId)> &select,
 	                                                      SearchBudget &budget, Binder &binder);
-	static unique_ptr<LogicalOperator> ExtractLogicalPlan(const Memo &memo, const MemoBinding &binding,
-	                                                      SearchBudget &budget, Binder &binder,
-	                                                      ExtractNodeCallback on_extract = {},
-	                                                      ExtractLayoutCallback on_layout = {});
 	//! Build a local projection that restores the caller's output slots, including repeated columns.
 	static unique_ptr<LogicalProjection> CreateLayoutProjection(Binder &binder, const vector<LogicalType> &types,
 	                                                            const vector<ColumnBinding> &bindings,
@@ -64,8 +56,11 @@ public:
 	optional<NativeCandidatePlan> CreateCandidatePlan();
 
 private:
+	static unique_ptr<LogicalOperator> ExtractLogicalPlan(const Memo &memo, const MemoBinding &binding,
+	                                                      SearchBudget &budget, Binder &binder);
 	struct CopiedNode {
 		unique_ptr<LogicalOperator> plan;
+		vector<ColumnBinding> output_bindings;
 		vector<idx_t> output_positions;
 	};
 	struct Boundary {
@@ -105,8 +100,6 @@ private:
 		NativePartitionEstimate estimate;
 	};
 	vector<PartitionNode> partition_nodes;
-	ExtractNodeCallback on_extract;
-	ExtractLayoutCallback on_layout;
 	unique_ptr<LogicalOperator> plan;
 	vector<Boundary> boundaries;
 	unordered_map<TableIndex, TableIndex> cte_instances;

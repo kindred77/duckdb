@@ -1,6 +1,6 @@
 # CBO 直接抽取物理计划，移除 Recipes
 
-2026-12-14 · `cbo_20261204` · **R2 已通过，进入 R3**。本页是专项唯一进度入口。已核对受支持能力、独立对照和既有失败，执行顺序见[主清单](../new_optimizer/gporca_alignment.md#当前剩余事项的统一执行顺序)。
+2026-12-14 · `cbo_20261204` · **R0–R6 全部通过，专项关闭**。本页是专项唯一进度入口。覆盖、性能记录和回退提交见[最终验收记录](r6_acceptance.md)，剩余对齐事项见[主清单](../new_optimizer/gporca_alignment.md#当前剩余事项的统一执行顺序)。
 
 ## 评审结论建议
 
@@ -13,7 +13,7 @@ DuckDB LogicalOperator → 既有规则与 Memo → Implementation 产生物理 
                                              ↓
                       Search / Enforce / Cost → result.best
                                              ↓
-                   NativePlanSelection → NativeSelectedPlan（物理节点树）
+                   NativePlanSelection → NativeSelectedPhysicalNode（物理节点树）
                                              ├─ 按需导出逻辑视图，供检查和解释
                                              └─ NativePhysicalPlanBuilder
                                                     ↓
@@ -48,10 +48,10 @@ DuckDB LogicalOperator → 既有规则与 Memo → Implementation 产生物理 
 | R0 | 交接基线、能力清单、独立对照和失败用例 | [已冻结](r0_baseline.md) |
 | R1 | 胜者物理树和选中子图校验，测试内验证 | 已通过 |
 | R2 | 物理节点主导的布局、绑定、检查与语句包装 | 已通过 |
-| R3 | 直接构造器与全算子覆盖，完成切换前对照 | 进行中 |
-| R4 | 原子切换产品入口，删除路径回放与反查表 | 待开始 |
-| R5 | 搜索参数随候选和成本上下文传递，删除候选配方表 | 待开始 |
-| R6 | 核对职责、回归、性能与遗留，提交验收报告 | 待开始 |
+| R3 | 直接构造器与全算子覆盖，完成切换前对照 | 已通过 |
+| R4 | 原子切换产品入口，删除路径回放与反查表 | 已通过 |
+| R5 | 搜索参数随候选和成本上下文传递，删除候选配方表 | 已通过 |
+| R6 | 核对职责、回归、性能与遗留，提交验收报告 | [G1–G6 通过](r6_acceptance.md) |
 
 - [设计合同与源码映射](architecture.md)定义各层唯一职责、生命周期和 GPORCA 对齐点。
 - [分阶段实施单](implementation.md)规定改动顺序、拆分方式、切换和回退条件。
@@ -72,6 +72,12 @@ R2 语句切片在 `b94855513d5` 上通过 131 项定向回归，零跳过。对
 R3 首批基于 `911ba536c13` 通过 80 项 Linux 定向回归，零跳过。直接构造器沿选中物理槽构造普通扫描、投影、过滤、排序、LIMIT、UNNEST、连接、聚合和集合运算。初批测试执行了选中计划并核对结果及缓存计划身份，也验证了后续孩子有静态错误时，前面的扫描依赖回调计数为零。其余算子和语句包装的直接构造对照、启用 RocksDB 的 staged 扫描和过滤仍属 R3 验收。
 
 R3 第二批基于 `94a2aa90b3e` 通过 121 项 Linux 定向回归，零跳过。验证了 Window、采样、TopN/TopKey 动态过滤、Table In/Out 实际行结果、CTE 生产者生命周期，以及 EXPLAIN/PREPARE 的原生构造。已接入 staged 扫描和融合 Filter 的直接构造，实测仍需启用 RocksDB 的目标构建。R3 完成原生覆盖对照后才进入 R4。
+
+R3 在 `3d7f8bebb07` 的 RocksDB-enabled Linux RelWithDebInfo 构建上收口。50 项 CBO 定向对照通过，覆盖六种集合运算、固定窗口与聚合变体、SYSTEM 扫描采样、LimitedDistinct 及 TopKey 的执行和复用。两项 RocksDB 用例在独立库中对照现有构造与直接构造，验证了实际 staged 扫描、融合 Filter、完整谓词和零列输出。修正测试库路径冲突后，两项均通过，零跳过。测试驱动、CBO bundle 与 RocksDB 扩展采用同一构建。这个检查点保留产品切换前的对照，R4 将统一入口并移除路径回放。
+
+R4 在切换前检查点 `4e672006b25` 上统一执行、语句与逻辑检查入口，删除双输出结果、路径回放、地址反查和 `selected_builder`。保留非 CBO 规划器与独立规则片段抽取。启用 RocksDB 的 Linux RelWithDebInfo 通过 255 项定向回归，零跳过，覆盖真实客户端开关和准入、EXPLAIN、PREPARE、CTE、回调、列布局，以及两项产品入口 staged 用例。源码与六个运行产物的指纹已复核。R5 继续移除仍在使用的候选参数索引，量化对照留给 R6。
+
+R5 基于 `1a3a653f1d6` 完成参数所有权迁移。准备、finalize 和 CostContext 使用同一只读参数合同，抽取直接读取胜者的最终参数，拒绝缺失、错配和过期参数。移除按实现 ID 回查的表，仅保留创建阶段的有限去重索引。启用 RocksDB 的 Linux RelWithDebInfo 通过 209 项定向回归，零跳过。实际覆盖成本与阶段、统计、选中根与错配拒绝、失败参数释放、客户端和 staged 入口。R6 核对冻结样本的规划耗时、参数保留量和全部验收证据。
 
 ## 取证范围
 

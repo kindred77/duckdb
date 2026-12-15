@@ -431,9 +431,8 @@ TEST_CASE("CBO repeated multirow groups preserve independent cross product colum
 		SearchEngine engine(memo, statistics, budget, provider);
 		auto best = engine.CreateIncumbent(root, required);
 		REQUIRE(best);
-		auto selected = NativePlanSelection::Extract(memo, root, *best, provider, budget, *binder);
-		INFO(FragmentBindingTrace(*selected.logical));
-		auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+		auto selected = NativePlanSelection::ExtractPhysicalTree(memo, root, *best, provider, budget, *binder);
+		auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected));
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
 		owner.physical_plan = std::move(physical);
 		owner.properties.always_require_rebind = false;
@@ -459,10 +458,27 @@ TEST_CASE("CBO set operation extraction restores each child's output coordinates
 	binder->GenerateTableIndex();
 	auto left_index = binder->GenerateTableIndex();
 	auto right_index = binder->GenerateTableIndex();
+	bool all = true;
 	LogicalOperatorType type = LogicalOperatorType::LOGICAL_UNION;
 	auto implementation = NativePhysicalImplementation::UNION_ALL;
 	vector<string> expected {"7,9", "9,7"};
 	SECTION("UNION ALL") {
+	}
+	SECTION("UNION DISTINCT") {
+		all = false;
+		implementation = NativePhysicalImplementation::UNION_DISTINCT;
+	}
+	SECTION("EXCEPT DISTINCT") {
+		all = false;
+		type = LogicalOperatorType::LOGICAL_EXCEPT;
+		implementation = NativePhysicalImplementation::EXCEPT_DISTINCT;
+		expected = {"7,9"};
+	}
+	SECTION("INTERSECT DISTINCT") {
+		all = false;
+		type = LogicalOperatorType::LOGICAL_INTERSECT;
+		implementation = NativePhysicalImplementation::INTERSECT_DISTINCT;
+		expected.clear();
 	}
 	SECTION("EXCEPT ALL") {
 		type = LogicalOperatorType::LOGICAL_EXCEPT;
@@ -479,7 +495,7 @@ TEST_CASE("CBO set operation extraction restores each child's output coordinates
 	auto right = memo.InsertLogicalPlan(FragmentConstants(right_index.index, true));
 	memo.MergeGroups(left, right, {1, 0});
 	auto logical = make_uniq<LogicalSetOperation>(binder->GenerateTableIndex(), 2, FragmentConstants(left_index.index),
-	                                              FragmentConstants(right_index.index, true), type, true);
+	                                              FragmentConstants(right_index.index, true), type, all);
 	logical->ResolveOperatorTypes();
 	auto root = memo.InsertLogicalPlan(std::move(logical));
 	SearchBudget budget(*con.context, 10000);
@@ -506,18 +522,21 @@ TEST_CASE("CBO set operation extraction restores each child's output coordinates
 	SearchEngine engine(memo, statistics, fixed_budget, provider);
 	auto best = engine.CreateIncumbent(root, required);
 	REQUIRE(best);
-	auto native = NativePlanSelection::Extract(memo, root, *best, provider, fixed_budget, *binder);
 	auto direct = NativePlanSelection::ExtractPhysicalTree(memo, root, *best, provider, fixed_budget, *binder);
 	CHECK(direct->implementation == implementation);
 	REQUIRE(direct->children.size() == 2);
 	for (auto &child : direct->children) {
 		CHECK(child->output_positions == vector<idx_t> {0, 1});
 	}
-	auto exported =
-	    NativePlanSelection::ConsumeLogicalTree(std::move(direct), [&]() { fixed_budget.RecordMandatoryWork(); });
-	CHECK_FALSE(LogicalPlanVerifier::VerifyResolvedBindings(*exported).HasError());
-	CHECK(exported->types == native.logical->types);
-	auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(native.logical), native.recipes);
+	const vector<LogicalType> types {LogicalType::INTEGER, LogicalType::INTEGER};
+	direct = NativePlanSelection::WithLogicalView(
+	    std::move(direct),
+	    [&](LogicalOperator &exported) {
+		    CHECK_FALSE(LogicalPlanVerifier::VerifyResolvedBindings(exported).HasError());
+		    CHECK(exported.types == types);
+	    },
+	    [&]() { fixed_budget.RecordMandatoryWork(); });
+	auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(direct));
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
 	owner.physical_plan = std::move(physical);
 	owner.properties.always_require_rebind = false;
@@ -572,34 +591,17 @@ TEST_CASE("CBO Window extraction restores the frozen input layout after group al
 	auto raw_child = memo.GetChildGroups(expression)[0];
 	memo.MergeGroups(canonical, raw_child, {1, 0});
 	SearchBudget budget(*con.context, 0);
-	std::function<MemoBinding(GroupId)> bind = [&](GroupId group) {
-		MemoBinding result;
-		result.group = group;
-		result.expression = memo.GetRepresentativeExpressionId(group);
-		result.memo_version = memo.GetVersion();
-		for (auto child : memo.GetChildGroups(result.expression)) {
-			result.children.push_back(bind(child));
-		}
-		return result;
-	};
-	idx_t windows = 0;
-	idx_t layouts = 0;
-	auto logical = NativeRuleFragment::ExtractLogicalPlan(
-	    memo, bind(root), budget, *planner.binder,
-	    [&](const MemoBinding &, unique_ptr<LogicalOperator> &node, const vector<idx_t> &) {
-		    if (node->type != LogicalOperatorType::LOGICAL_WINDOW) {
-			    return;
-		    }
-		    windows++;
-		    CHECK(node->children[0]->types == input_types);
-		    auto &aggregate = node->expressions[0]->Cast<BoundWindowExpression>();
-		    REQUIRE(aggregate.GetChildren().size() == 1);
-		    CHECK(aggregate.GetChildren()[0]->Cast<BoundColumnRefExpression>().Binding() ==
-		          node->children[0]->GetColumnBindings()[1]);
-	    },
-	    [&](const LogicalOperator &) { layouts++; });
-	REQUIRE(windows == 1);
-	REQUIRE(layouts == 1);
+	auto logical = NativeRuleFragment::ExtractLogicalPlan(memo, root, {}, budget, *planner.binder);
+	REQUIRE(logical->type == LogicalOperatorType::LOGICAL_WINDOW);
+	REQUIRE(logical->children.size() == 1);
+	auto &layout = *logical->children[0];
+	REQUIRE(layout.type == LogicalOperatorType::LOGICAL_PROJECTION);
+	REQUIRE(layout.children.size() == 1);
+	REQUIRE(layout.children[0]->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	CHECK(layout.types == input_types);
+	auto &aggregate = logical->expressions[0]->Cast<BoundWindowExpression>();
+	REQUIRE(aggregate.GetChildren().size() == 1);
+	CHECK(aggregate.GetChildren()[0]->Cast<BoundColumnRefExpression>().Binding() == layout.GetColumnBindings()[1]);
 	REQUIRE(budget.GetConsumedWork() == 0);
 	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(logical)));
 	REQUIRE_NO_FAIL(*result);

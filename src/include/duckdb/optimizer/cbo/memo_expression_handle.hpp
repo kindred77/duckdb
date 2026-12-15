@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb/optimizer/cbo/memo.hpp"
+#include "duckdb/optimizer/cse_optimizer.hpp"
 
 namespace duckdb {
 
@@ -15,6 +16,7 @@ public:
 	const vector<ColumnBinding> &GetOutputBindings() const;
 	const vector<vector<ColumnBinding>> &GetChildBindings() const;
 	GroupId GetChildGroup(idx_t child) const;
+	optional<CommonSubExpressionAnalysis> AnalyzeCommonSubExpressions() const;
 	unique_ptr<Expression> MapChildColumn(idx_t child, const BoundColumnRefExpression &column,
 	                                      bool exact_collation = true) const;
 

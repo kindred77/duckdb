@@ -8,13 +8,27 @@
 
 #pragma once
 
+#include "duckdb/planner/column_binding.hpp"
 #include "duckdb/optimizer/rule.hpp"
+#include "duckdb/common/map.hpp"
 #include "duckdb/parser/expression_map.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 
 namespace duckdb {
 class Binder;
-struct CSEReplacementState;
+
+struct CommonSubExpression {
+	//! Root expression index followed by child indices in visitor order. The first occurrence is unconditional.
+	vector<vector<idx_t>> occurrences;
+	idx_t node_count;
+	vector<ColumnBinding> input_bindings;
+};
+
+struct CommonSubExpressionAnalysis {
+	vector<CommonSubExpression> expressions;
+	//! Repeated inline aggregate FILTER path -> first filter path.
+	map<vector<idx_t>, vector<idx_t>> inline_filter_sources;
+};
 
 //! The CommonSubExpression optimizer traverses the expressions of a LogicalOperator to look for duplicate expressions
 //! if there are any, it pushes a projection under the operator that resolves these expressions
@@ -26,12 +40,12 @@ public:
 public:
 	void VisitOperator(LogicalOperator &op) override;
 
-private:
-	//! First iteration: count how many times each expression occurs
-	void CountExpressions(Expression &expr, CSEReplacementState &state);
-	//! Second iteration: perform the actual replacement of the duplicate expressions with common subexpressions nodes
-	void PerformCSEReplacement(unique_ptr<Expression> &expr, CSEReplacementState &state);
+	//! Analyze one operator without borrowing expression references in the result.
+	static optional<CommonSubExpressionAnalysis> Analyze(const LogicalOperator &op,
+	                                                     const vector<ColumnBinding> &input_bindings,
+	                                                     idx_t maximum_depth, const std::function<void()> &checkpoint);
 
+private:
 	//! Main method to extract common subexpressions
 	void ExtractCommonSubExpressions(LogicalOperator &op);
 

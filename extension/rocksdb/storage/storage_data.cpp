@@ -307,6 +307,14 @@ idx_t PrimaryKeyBytes(const Vector &input, idx_t limit, idx_t key_limit) {
 	Require(input.size() <= limit / sizeof(string), "Primary key vector exceeds its byte budget");
 	idx_t bytes = input.size() * sizeof(string);
 	auto values = input.Values<T>();
+	if constexpr (std::is_same<T, int64_t>::value) {
+		if (input.size() && !values.CanHaveNull()) {
+			const auto size = PrimaryKeySize(int64_t(0));
+			Require(size <= key_limit, "Primary target exceeds the metadata read budget");
+			Require(size > 0 && input.size() <= (limit - bytes) / size, "Storage resource budget exceeded");
+			return bytes + input.size() * size;
+		}
+	}
 	for (auto entry : values) {
 		Require(entry.IsValid(), "Storage primary key cannot be NULL");
 		const auto size = PrimaryKeySize(entry.GetValue());
@@ -320,6 +328,20 @@ template <class T>
 void CheckTargetCapacity(const Vector &primary, const SelectionVector &active, idx_t count, idx_t bytes_per_row,
                          idx_t limit) {
 	auto values = primary.Values<T>();
+	if constexpr (std::is_same<T, int64_t>::value) {
+		if (count && primary.size() == count && !values.CanHaveNull()) {
+			// A complete selection contains every physical slot in order.
+			const auto size = PrimaryKeySize(int64_t(0));
+			Require(size <= limit && sizeof(string) <= limit - size, "Primary target exceeds the metadata read budget");
+			const auto payload = sizeof(string) + size;
+			Require(bytes_per_row <= limit - payload, "Primary target exceeds the metadata read budget");
+			const auto prefix = limit / (bytes_per_row + payload);
+			if (prefix < count) {
+				throw StorageReadCapacityException(prefix);
+			}
+			return;
+		}
+	}
 	idx_t used = 0;
 	idx_t selected = 0;
 	for (idx_t slot = 0; slot < count; ++slot) {
@@ -345,11 +367,9 @@ idx_t PrimaryKeyBytes(const Vector &input, idx_t limit, idx_t key_limit) {
 	Require(input.GetType() == LogicalType::VARCHAR, "Unsupported storage primary key type");
 	return PrimaryKeyBytes<string_t>(input, limit, key_limit);
 }
-template <class T>
-vector<string> PrimaryKeys(const Vector &input, idx_t limit, optional_ptr<StorageWriteMetrics> metrics = nullptr) {
-	PrimaryKeyBytes<T>(input, limit, limit);
-	vector<string> result;
-	result.reserve(input.size());
+template <class T, class CONSUMER>
+void EncodeValidatedPrimaryKeys(const Vector &input, CONSUMER &&consume,
+                                optional_ptr<StorageWriteMetrics> metrics = nullptr) {
 	auto values = input.Values<T>();
 	for (auto entry : values) {
 		string encoded;
@@ -362,8 +382,15 @@ vector<string> PrimaryKeys(const Vector &input, idx_t limit, optional_ptr<Storag
 		if (metrics) {
 			metrics->primary_key_encoded_bytes += encoded.size();
 		}
-		result.push_back(std::move(encoded));
+		consume(std::move(encoded));
 	}
+}
+template <class T>
+vector<string> PrimaryKeys(const Vector &input, idx_t limit, optional_ptr<StorageWriteMetrics> metrics = nullptr) {
+	PrimaryKeyBytes<T>(input, limit, limit);
+	vector<string> result;
+	result.reserve(input.size());
+	EncodeValidatedPrimaryKeys<T>(input, [&](string &&key) { result.push_back(std::move(key)); }, metrics);
 	return result;
 }
 vector<string> PrimaryKeys(const Vector &input, idx_t limit, optional_ptr<StorageWriteMetrics> metrics = nullptr) {
@@ -387,8 +414,13 @@ bool BaseCoversRows(const BaseEntry &entry, idx_t first, idx_t count) {
 
 void CheckBaseCoverage(const StorageRowGroupInfo &group, const StorageTableDefinition &schema,
                        std::span<const uint32_t> columns, idx_t first, idx_t count,
-                       std::span<const BaseEntry> committed, std::span<const BaseEntry> private_bases = {}) {
+                       std::span<const BaseEntry> committed, std::span<const BaseEntry> private_bases = {},
+                       optional_ptr<ScanReadMetrics> metrics = nullptr) {
+	ScanReadTimer coverage_time(metrics, &ScanReadMetrics::read_coverage_ns);
 	for (const auto &page : group.pages) {
+		if (metrics) {
+			++metrics->base_coverage_pages_examined;
+		}
 		if (page.first_row_ordinal >= first + count || uint64_t(page.first_row_ordinal) + page.row_count <= first) {
 			continue;
 		}
@@ -400,6 +432,9 @@ void CheckBaseCoverage(const StorageRowGroupInfo &group, const StorageTableDefin
 		bool present = false;
 		for (const auto entries : {committed, private_bases}) {
 			present = present || std::any_of(entries.begin(), entries.end(), [&](const BaseEntry &entry) {
+				          if (metrics) {
+					          ++metrics->base_coverage_entries_examined;
+				          }
 				          return BaseCoversRows(entry, page.first_row_ordinal, page.row_count) &&
 				                 std::binary_search(entry.columns.begin(), entry.columns.end(), column);
 			          });
@@ -1451,15 +1486,19 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 	}
 	auto value_orders = [&] {
 		ScanReadTimer order_time(scan_metrics, &ScanReadMetrics::read_order_init_ns);
-		return vector<vector<Order>>(ids.size(), vector<Order>(slots));
+		return vector<vector<Order>>(ids.size());
 	}();
+	Order common_order {};
+	auto materialize_orders = [&](idx_t column) -> vector<Order> & {
+		auto &orders = value_orders[column];
+		if (orders.empty()) {
+			orders.assign(slots, common_order);
+		}
+		return orders;
+	};
 	StorageReadMetrics metrics =
 	    cache ? std::exchange(cache->preflight_metrics, StorageReadMetrics {}) : StorageReadMetrics {};
 	const RowGroupCoordinate coordinate {table.table_id, tablet, row_group.row_group_id};
-	const auto committed_bases = [&] {
-		ScanReadTimer manifest_time(scan_metrics, &ScanReadMetrics::read_manifest_ns);
-		return snapshot.Bases(coordinate);
-	}();
 	std::span<const BaseEntry> private_bases;
 	if (overlay) {
 		const auto found = overlay->bases.find(coordinate);
@@ -1467,9 +1506,19 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			private_bases = found->second;
 		}
 	}
+	const auto committed_bases = [&] {
+		ScanReadTimer manifest_time(scan_metrics, &ScanReadMetrics::read_manifest_ns);
+		ScanReadTimer fetch_time(scan_metrics, &ScanReadMetrics::read_manifest_fetch_ns);
+		auto entries =
+		    snapshot.Bases(coordinate, nullptr, BaseReadScope {row_group.row_group_id, count, first}, private_bases);
+		if (scan_metrics) {
+			scan_metrics->base_manifest_entries_copied += entries.size();
+		}
+		return entries;
+	}();
 	if (!cache || cache->bases.empty()) {
 		ScanReadTimer coverage_time(scan_metrics, &ScanReadMetrics::read_manifest_ns);
-		CheckBaseCoverage(row_group, table.definition, ids, first, count, committed_bases, private_bases);
+		CheckBaseCoverage(row_group, table.definition, ids, first, count, committed_bases, private_bases, scan_metrics);
 	}
 	bool has_base_values = false;
 	auto read_bases = [&](const vector<BaseEntry> &entries) {
@@ -1570,9 +1619,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			                [](const Vector &column) { return column.GetVectorType() == VectorType::FLAT_VECTOR; });
 			if (complete) {
 				staging.Move(chunk);
-				for (auto &orders : value_orders) {
-					std::fill(orders.begin(), orders.end(), order);
-				}
+				common_order = order;
 				if (scan_metrics) {
 					++scan_metrics->base_chunks_reused;
 					scan_metrics->base_cells_reused += slots * projected_columns.size();
@@ -1581,6 +1628,11 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				continue;
 			}
 			vector<vector<ColumnScatterPosition>> positions(projected_columns.size());
+			if (chunk.size()) {
+				for (auto column : projected_columns) {
+					materialize_orders(column);
+				}
+			}
 			for (idx_t index = 0; index < chunk.size(); ++index) {
 				const auto slot = selection ? base_slots[index] : begin + index - first;
 				for (idx_t projected = 0; projected < projected_columns.size(); ++projected) {
@@ -1622,6 +1674,13 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				continue;
 			}
 			auto &orders = value_orders[column];
+			const bool all_values_present = orders.empty() && common_order != Order {};
+			auto mark_value = [&](idx_t slot) {
+				// Delta is applied after all Base versions; only missing-value detection remains.
+				if (!all_values_present) {
+					materialize_orders(column)[slot] = Order {UINT64_MAX - 1, 0, 0};
+				}
+			};
 			auto scatter = [&](const ColumnPageView &page, std::span<const ColumnScatterPosition> positions,
 			                   optional_ptr<unique_ptr<Vector>> retained) {
 				unique_ptr<Vector> transient;
@@ -1657,7 +1716,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 							    const auto found = retained->indexes.find(probe.first);
 							    if (found != retained->indexes.end()) {
 								    positions.push_back({found->second, probe.second});
-								    orders[probe.second] = Order {UINT64_MAX - 1, 0, 0};
+								    mark_value(probe.second);
 							    }
 						    }
 					    } else {
@@ -1699,13 +1758,13 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 									    auto found = find_selected(ordinal);
 									    for (; found != selected_order.end() && found->first == ordinal; ++found) {
 										    positions.push_back({index, found->second});
-										    orders[found->second] = Order {UINT64_MAX - 1, 0, 0};
+										    mark_value(found->second);
 									    }
 									    next_selected = found;
 								    } else {
 									    const auto slot = ordinal - first;
 									    positions.push_back({index, slot});
-									    orders[slot] = Order {UINT64_MAX - 1, 0, 0};
+									    mark_value(slot);
 								    }
 							    }
 						    }
@@ -1752,7 +1811,8 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		next_visible += alive;
 		if (alive) {
 			for (idx_t column = 0; column < ids.size(); ++column) {
-				Require(value_orders[column][index] != Order {},
+				const auto &orders = value_orders[column];
+				Require((orders.empty() ? common_order : orders[index]) != Order {},
 				        "A visible storage row has no value for a projected column");
 			}
 		}
@@ -1761,24 +1821,45 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		}
 	}
 	if (include_targets) {
+		ScanReadTimer target_time(scan_metrics, &ScanReadMetrics::read_targets_ns);
 		const auto pk_index = std::find(ids.begin(), ids.end(), table.definition.primary_key_column) - ids.begin();
 		auto primary = Vector::Ref(staging.data[pk_index]);
-		primary.Slice(active, selected);
+		if (selected != slots) {
+			primary.Slice(active, selected);
+		}
 		// Determine a safe physical prefix before allocating any encoded keys.
 		// The caller may retry that prefix against the same immutable snapshot.
-		if (primary.GetType() == LogicalType::BIGINT) {
-			CheckTargetCapacity<int64_t>(primary, active, slots, bytes_per_row, metadata.bytes);
-		} else {
-			CheckTargetCapacity<string_t>(primary, active, slots, bytes_per_row, metadata.bytes);
+		{
+			ScanReadTimer capacity_time(scan_metrics, &ScanReadMetrics::read_target_capacity_ns);
+			if (primary.GetType() == LogicalType::BIGINT) {
+				CheckTargetCapacity<int64_t>(primary, active, slots, bytes_per_row, metadata.bytes);
+			} else {
+				CheckTargetCapacity<string_t>(primary, active, slots, bytes_per_row, metadata.bytes);
+			}
 		}
-		auto keys = PrimaryKeys(primary, metadata.bytes - metadata.used);
-		for (const auto &key : keys) {
+		{
+			ScanReadTimer preflight_time(scan_metrics, &ScanReadMetrics::read_target_preflight_ns);
+			PrimaryKeyBytes(primary, metadata.bytes - metadata.used, metadata.bytes - metadata.used);
+		}
+		ScanReadTimer build_time(scan_metrics, &ScanReadMetrics::read_target_encode_build_ns);
+		output.targets.reserve(output.targets.size() + selected);
+		idx_t index = 0;
+		auto append = [&](string &&key) {
 			metadata.Take(Add(key.size(), sizeof(string), metadata.bytes));
-		}
-		for (idx_t index = 0; index < selected; ++index) {
-			const auto slot = active.get_index(index);
-			output.targets.push_back({{snapshot.domain->catalog, table.table_id, std::move(keys[index])},
+			if (scan_metrics) {
+				scan_metrics->target_keys_encoded++;
+			}
+			const auto slot = active.get_index(index++);
+			output.targets.push_back({{snapshot.domain->catalog, table.table_id, std::move(key)},
 			                          {tablet, row_group.row_group_id, ordinal_at(slot)}});
+			if (scan_metrics) {
+				scan_metrics->targets_constructed++;
+			}
+		};
+		if (primary.GetType() == LogicalType::BIGINT) {
+			EncodeValidatedPrimaryKeys<int64_t>(primary, append);
+		} else {
+			EncodeValidatedPrimaryKeys<string_t>(primary, append);
 		}
 	}
 	start_phase(&ScanReadMetrics::read_output_ns);

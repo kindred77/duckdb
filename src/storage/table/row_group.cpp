@@ -2194,8 +2194,8 @@ struct DuckDBPartitionRowGroup : public PartitionRowGroup {
 		return row_group->GetStatistics(storage_index);
 	}
 
-	bool MinMaxIsExact(const StorageIndex &) override {
-		return is_exact;
+	bool MinMaxIsExact(const StorageIndex &storage_index) override {
+		return is_exact && !row_group->GetRawColumnData(storage_index).HasAnyUpdates();
 	}
 
 	bool HasPendingWrites() override {

@@ -19,9 +19,7 @@ WindowAggregator::WindowAggregator(const BoundWindowExpression &wexpr)
 
 WindowAggregator::WindowAggregator(const BoundWindowExpression &wexpr, WindowSharedExpressions &shared)
     : WindowAggregator(wexpr) {
-	for (auto &child : wexpr.GetChildren()) {
-		child_idx.emplace_back(shared.RegisterCollection(child, false));
-	}
+	child_idx = WindowSharedExpressions::RegisterArguments(wexpr.GetChildren(), shared.coll_shared);
 }
 
 WindowAggregator::~WindowAggregator() {

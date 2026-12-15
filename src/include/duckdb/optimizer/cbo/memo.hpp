@@ -90,6 +90,7 @@ public:
 	idx_t GetColumnCount() const;
 	idx_t GetTarget(idx_t source) const;
 	optional_idx FindSource(idx_t target) const;
+	bool IsIdentity() const;
 
 private:
 	friend class Memo;
@@ -208,6 +209,7 @@ private:
 		bool global_exploration = true;
 		map<idx_t, GroupPropertyVersion> exploration_dependencies;
 		mutable idx_t dependencies_epoch = DConstants::INVALID_INDEX;
+		mutable optional_idx next_dependency;
 		mutable bool dependencies_current = false;
 	};
 	struct RequestTable {
@@ -242,6 +244,7 @@ private:
 		unique_ptr<NativeOperatorSnapshot> snapshot;
 		unique_ptr<const PhysicalExpressionDescriptor> physical;
 		vector<GroupId> children;
+		idx_t logical_identity = 0;
 		idx_t occurrence = 0;
 		GroupExpressionId partitioned_cover_source;
 		GroupExpressionId top_key_cover_source;
@@ -257,7 +260,11 @@ private:
 	                                            bool row_number_output = false,
 	                                            GroupExpressionId top_key_cover_source = GroupExpressionId(),
 	                                            idx_t top_key_cover_occurrence = 0,
-	                                            optional<ExpressionOrigin> origin = nullopt);
+	                                            optional<ExpressionOrigin> origin = nullopt,
+	                                            GroupId insertion_target = GroupId());
+	GroupId GetDirectInsertionTarget(GroupId target, const NativeOperatorSnapshot &snapshot,
+	                                 const vector<idx_t> &output_mapping) const;
+	MemoInsertion InsertNewGroupMember(GroupId group, unique_ptr<GroupExpression> expression, hash_t hash);
 	unique_ptr<LogicalOperator> CopyOperatorWithRemappedInputs(const GroupExpression &expression) const;
 	hash_t HashGroupExpression(const GroupExpression &expression) const;
 	bool GroupExpressionsEqual(const GroupExpression &left, const GroupExpression &right) const;
@@ -280,8 +287,9 @@ private:
 	void InvalidateLogicalProperties(GroupId group);
 	void RemoveLogicalParents(idx_t first_group);
 	void TruncateStatisticsSources(idx_t first_expression);
-	vector<idx_t> CollectEvaluationOccurrences(GroupId group, idx_t depth) const;
-	vector<reference<const Expression>> CollectCorrelatedReferences(GroupId group) const;
+	vector<idx_t> CollectEvaluationOccurrences(const GroupExpression &root) const;
+	vector<reference<const Expression>> CollectCorrelatedReferences(const GroupExpression &root) const;
+	void ValidateEquivalentEvaluation(const GroupExpression &left, const GroupExpression &right) const;
 
 private:
 	vector<unique_ptr<Group>> groups;
@@ -318,9 +326,11 @@ public:
 	void CompleteExploration(GroupId group, bool global_dependency, map<idx_t, GroupPropertyVersion> dependencies = {});
 	void CompleteExploration(GroupExpressionId expression, bool global_dependency,
 	                         map<idx_t, GroupPropertyVersion> dependencies = {});
-	bool AppendExplorationDependencies(GroupId group, map<idx_t, GroupPropertyVersion> &dependencies) const;
-	bool AppendExplorationDependencies(GroupExpressionId expression,
-	                                   map<idx_t, GroupPropertyVersion> &dependencies) const;
+	//! Resume copying the same source proof into the same destination after a budget stop.
+	bool AppendExplorationDependencies(GroupId group, map<idx_t, GroupPropertyVersion> &dependencies,
+	                                   optional_idx &next_dependency) const;
+	bool AppendExplorationDependencies(GroupExpressionId expression, map<idx_t, GroupPropertyVersion> &dependencies,
+	                                   optional_idx &next_dependency) const;
 	bool HasGlobalExplorationDependency(GroupId group) const;
 	bool HasGlobalExplorationDependency(GroupExpressionId expression) const;
 	void Clear() noexcept;
@@ -329,7 +339,8 @@ private:
 	MemoState ReadState(const unordered_map<idx_t, Memo::SearchState> &states, GroupId group, bool local) const;
 	bool DependenciesAreCurrent(const Memo::SearchState &state) const;
 	bool AppendExplorationDependencies(const unordered_map<idx_t, Memo::SearchState> &states, GroupId group,
-	                                   map<idx_t, GroupPropertyVersion> &dependencies) const;
+	                                   map<idx_t, GroupPropertyVersion> &dependencies,
+	                                   optional_idx &next_dependency) const;
 	bool HasGlobalExplorationDependency(const unordered_map<idx_t, Memo::SearchState> &states, GroupId group) const;
 	void WriteState(unordered_map<idx_t, Memo::SearchState> &states, MemoState state, MemoState current,
 	                GroupPropertyVersion properties);

@@ -5,6 +5,13 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
+#include "duckdb/optimizer/cbo/memo_expression_handle.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/column_binding_map.hpp"
+
+#include <algorithm>
+#include <iterator>
 #include "duckdb/optimizer/partial_aggregate_pushdown.hpp"
 #include "duckdb/optimizer/aggregate_function_rewriter.hpp"
 #include "duckdb/optimizer/common_aggregate_optimizer.hpp"
@@ -142,6 +149,234 @@ void RegisterNativeRowNumberRules(NativeRuleRegistry &registry) {
 		}
 	};
 	registry.RegisterRule(std::move(rule));
+}
+
+namespace {
+
+struct CommonSubExpressionGenerationStopped {};
+
+void ChargeCommonExpressionCopy(const Expression &expression, const std::function<void()> &checkpoint) {
+	checkpoint();
+	ExpressionIterator::EnumerateChildren(
+	    expression, [&](const Expression &child) { ChargeCommonExpressionCopy(child, checkpoint); });
+}
+
+//! Keep selected occurrence paths disjoint so each shared slot can be evaluated against the original input.
+map<vector<idx_t>, idx_t> SelectSharedOccurrences(vector<CommonSubExpression> &expressions,
+                                                  const std::function<void()> &checkpoint) {
+	std::sort(expressions.begin(), expressions.end(), [&](const CommonSubExpression &a, const CommonSubExpression &b) {
+		checkpoint();
+		if (a.node_count != b.node_count) {
+			return a.node_count > b.node_count;
+		}
+		return a.occurrences.front() < b.occurrences.front();
+	});
+	map<vector<idx_t>, idx_t> selected;
+	auto covered = [&](const vector<idx_t> &path) {
+		auto previous = selected.upper_bound(path);
+		if (previous == selected.begin()) {
+			return false;
+		}
+		const auto &prefix = std::prev(previous)->first;
+		return prefix.size() <= path.size() && std::equal(prefix.begin(), prefix.end(), path.begin());
+	};
+	for (idx_t i = 0; i < expressions.size(); i++) {
+		const auto &occurrences = expressions[i].occurrences;
+		checkpoint();
+		// If an outer slot consumed the unconditional occurrence, retain the original evaluation domain.
+		if (covered(occurrences.front())) {
+			continue;
+		}
+		vector<idx_t> remaining;
+		for (idx_t j = 0; j < occurrences.size(); j++) {
+			checkpoint();
+			if (!covered(occurrences[j])) {
+				remaining.push_back(j);
+			}
+		}
+		if (remaining.size() >= 2) {
+			for (auto position : remaining) {
+				checkpoint();
+				selected.emplace(occurrences[position], i);
+			}
+		}
+	}
+	return selected;
+}
+
+class CommonExpressionProjection {
+public:
+	CommonExpressionProjection(TableIndex index, const vector<ColumnBinding> &bindings,
+	                           const vector<LogicalType> &types, const map<vector<idx_t>, idx_t> &occurrences,
+	                           const CommonSubExpressionAnalysis &analysis, const std::function<void()> &checkpoint)
+	    : index(index), input_types(types), occurrences(occurrences), class_slots(analysis.expressions.size()),
+	      filter_sources(analysis.inline_filter_sources), checkpoint(checkpoint) {
+		for (const auto &filter : filter_sources) {
+			checkpoint();
+			rewritten_filters.emplace(filter.second, nullptr);
+		}
+		for (idx_t i = 0; i < bindings.size(); i++) {
+			checkpoint();
+			auto inserted = input_slots.emplace(bindings[i], i);
+			if (!inserted.second && !types[i].EqualsIncludingCollation(types[inserted.first->second])) {
+				throw CommonSubExpressionGenerationStopped();
+			}
+		}
+	}
+
+	unique_ptr<LogicalProjection> Rewrite(LogicalOperator &root) {
+		idx_t root_index = 0;
+		LogicalOperatorVisitor::EnumerateExpressions(root, [&](unique_ptr<Expression> *expression) {
+			path = {root_index++};
+			const auto name = (*expression)->GetName();
+			RewriteExpression(*expression);
+			if ((*expression)->GetName() != name) {
+				(*expression)->SetAlias(name);
+			}
+		});
+		auto projection = make_uniq<LogicalProjection>(index, std::move(expressions));
+		projection->ResolveOperatorTypesFromChildren();
+		return projection;
+	}
+
+private:
+	void RewriteExpression(unique_ptr<Expression> &expression) {
+		checkpoint();
+		auto source = filter_sources.find(path);
+		if (source != filter_sources.end()) {
+			auto rewritten = rewritten_filters.at(source->second);
+			if (!rewritten) {
+				throw InternalException("Missing rewritten source for a shared aggregate filter");
+			}
+			ChargeCommonExpressionCopy(*rewritten, checkpoint);
+			expression = rewritten->Copy();
+			return;
+		}
+		RewriteValue(expression);
+		auto filter = rewritten_filters.find(path);
+		if (filter != rewritten_filters.end()) {
+			filter->second = *expression;
+		}
+	}
+
+	void RewriteValue(unique_ptr<Expression> &expression) {
+		auto selected = occurrences.find(path);
+		if (selected != occurrences.end()) {
+			auto &slot = class_slots.at(selected->second);
+			const auto alias = expression->GetAlias();
+			const auto type = expression->GetReturnType();
+			if (!slot.IsValid()) {
+				slot = ColumnBinding::PushExpression(expressions, std::move(expression));
+			}
+			expression = make_uniq<BoundColumnRefExpression>(alias, type, ColumnBinding(index, slot));
+			return;
+		}
+		if (expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			auto &column = expression->Cast<BoundColumnRefExpression>();
+			auto input = input_slots.find(column.Binding());
+			if (column.Depth() || input == input_slots.end()) {
+				throw CommonSubExpressionGenerationStopped();
+			}
+			auto slot = passthrough.find(column.Binding());
+			if (slot == passthrough.end()) {
+				auto ref = make_uniq<BoundColumnRefExpression>(input_types.at(input->second), column.Binding());
+				auto column_index = ColumnBinding::PushExpression(expressions, std::move(ref));
+				slot = passthrough.emplace(column.Binding(), column_index).first;
+			}
+			expression = column.WithBinding(ColumnBinding(index, slot->second));
+			return;
+		}
+		idx_t child_index = 0;
+		ExpressionIterator::EnumerateChildren(*expression, [&](unique_ptr<Expression> &child) {
+			path.push_back(child_index++);
+			RewriteExpression(child);
+			path.pop_back();
+		});
+	}
+
+	TableIndex index;
+	const vector<LogicalType> &input_types;
+	const map<vector<idx_t>, idx_t> &occurrences;
+	vector<ProjectionIndex> class_slots;
+	const map<vector<idx_t>, vector<idx_t>> &filter_sources;
+	map<vector<idx_t>, optional_ptr<const Expression>> rewritten_filters;
+	const std::function<void()> &checkpoint;
+	column_binding_map_t<idx_t> input_slots;
+	column_binding_map_t<ProjectionIndex> passthrough;
+	vector<idx_t> path;
+	vector<unique_ptr<Expression>> expressions;
+};
+
+void GenerateCommonExpressionProjection(const MemoBinding &binding, NativeRuleContext &context,
+                                        NativeCandidateEmitter &emit) {
+	const auto &memo = context.memo;
+	const auto version = memo.GetVersion();
+	const auto &snapshot = memo.GetOperatorSnapshot(binding.expression);
+	const auto handle = MemoExpressionHandle::Attach(memo, binding.group, binding.expression, context.budget);
+	if (!handle) {
+		return;
+	}
+	auto analysis = handle->AnalyzeCommonSubExpressions();
+	if (!analysis || analysis->expressions.empty() || snapshot.RequiresSeparateEvaluation()) {
+		return;
+	}
+	const std::function<void()> checkpoint = [&]() {
+		if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+			throw CommonSubExpressionGenerationStopped();
+		}
+	};
+	try {
+		auto occurrences = SelectSharedOccurrences(analysis->expressions, checkpoint);
+		if (occurrences.empty()) {
+			return;
+		}
+		LogicalOperatorVisitor::EnumerateExpressions(handle->GetOperator(), [&](const unique_ptr<Expression> *expr) {
+			ChargeCommonExpressionCopy(**expr, checkpoint);
+		});
+		auto parent = snapshot.CopyOperatorWithoutChildren();
+		auto child_index = context.optimizer.binder.GenerateTableIndex();
+		CommonExpressionProjection builder(child_index, handle->GetChildBindings().at(0),
+		                                   snapshot.GetChildOutputTypes().at(0), occurrences, *analysis, checkpoint);
+		auto projection = builder.Rewrite(*parent);
+		auto bindings = projection->GetColumnBindings();
+		auto types = projection->types;
+		NativeCandidatePlan plan;
+		auto child = plan.AddExpression(
+		    NativeOperatorSnapshot::CaptureColumnLifetimeOperator(
+		        std::move(projection), bindings, snapshot.GetChildOutputBindings(), snapshot.GetChildOutputTypes()),
+		    {NativeCandidateInput::ExistingGroup(handle->GetChildGroup(0))});
+		plan.AddExpression(
+		    NativeOperatorSnapshot::CaptureColumnLifetimeOperator(std::move(parent), snapshot.GetOutputBindings(),
+		                                                          {std::move(bindings)}, {std::move(types)}),
+		    {NativeCandidateInput::NewExpression(child)});
+		plan.InheritRootPartitionEstimate(memo, binding.expression);
+		const auto owner = memo.GetExpressionGroup(binding.expression);
+		auto output_mapping = memo.GetGroupSlotMapping(owner, memo.ResolveGroup(owner), checkpoint);
+		if (memo.GetVersion() != version) {
+			throw InternalException("Memo changed during common expression candidate preparation");
+		}
+		emit.EmitPlanCandidate(std::move(plan), std::move(output_mapping));
+	} catch (const CommonSubExpressionGenerationStopped &) {
+	}
+}
+
+} // namespace
+
+void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
+	for (const auto type :
+	     {LogicalOperatorType::LOGICAL_PROJECTION, LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY}) {
+		NativeRuleDefinition rule;
+		rule.name = "native_cse_" + LogicalOperatorToString(type);
+		rule.option = OptimizerType::COMMON_SUBEXPRESSIONS;
+		rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+		rule.pattern = MemoPattern::CreateOperatorPattern(type, {MemoPattern::CreateGroupPattern()});
+		rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+			return !context.memo.GetPartitionedSource(binding.expression).IsValid() &&
+			       !context.memo.GetTopKeySource(binding.expression).IsValid();
+		};
+		rule.generate = GenerateCommonExpressionProjection;
+		registry.RegisterRule(std::move(rule));
+	}
 }
 
 void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {

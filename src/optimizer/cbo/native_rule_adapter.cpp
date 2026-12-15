@@ -241,10 +241,15 @@ struct NativeBindingCursor::State {
 		GroupId group;
 		reference<const MemoPattern> pattern;
 		idx_t depth;
+		bool started = false;
 		bool initialized = false;
 		bool opaque_emitted = false;
 		bool current = false;
 		idx_t next = 0;
+		GroupExpressionId candidate;
+		idx_t next_read_child = 0;
+		idx_t next_child_pattern = 0;
+		optional_idx resume_child;
 		vector<GroupExpressionId> alternatives;
 		GroupExpressionId expression;
 		GroupExpressionId fixed_expression;
@@ -252,10 +257,16 @@ struct NativeBindingCursor::State {
 		vector<unique_ptr<Frame>> children;
 	};
 
+	struct OutputFrame {
+		reference<const Frame> input;
+		reference<MemoBinding> output;
+		bool initialized = false;
+	};
+
 	State(const Memo &memo, GroupId group, MemoPattern pattern, SearchBudget &budget, idx_t maximum_depth,
 	      ReadCallback on_read)
-	    : memo(memo), budget(budget), version(memo.GetVersion()), maximum_depth(maximum_depth),
-	      pattern(std::move(pattern)), on_read(std::move(on_read)) {
+	    : memo(memo), budget(budget), version(memo.GetVersion()), revision(memo.GetRevision()),
+	      maximum_depth(maximum_depth), pattern(std::move(pattern)), on_read(std::move(on_read)) {
 		if (!maximum_depth) {
 			throw InvalidInputException("Native rule matching depth limit must be positive");
 		}
@@ -266,6 +277,7 @@ struct NativeBindingCursor::State {
 	const Memo &memo;
 	SearchBudget &budget;
 	idx_t version;
+	idx_t revision;
 	idx_t maximum_depth;
 	MemoPattern pattern;
 	ReadCallback on_read;
@@ -274,12 +286,14 @@ struct NativeBindingCursor::State {
 	bool failed = false;
 	//! Retain a selected frame until its binding has been published.
 	bool pending_binding = false;
+	MemoBinding output;
+	vector<OutputFrame> output_frames;
 
 	bool ReadGroup(GroupId group, bool members) {
 		D_ASSERT(on_read);
 		auto count = memo.GetExpressionCount();
 		auto verify = [&]() {
-			if (memo.GetVersion() != version || memo.GetExpressionCount() != count) {
+			if (memo.GetVersion() != version || memo.GetRevision() != revision || memo.GetExpressionCount() != count) {
 				throw InternalException("Memo changed during native rule matching");
 			}
 		};
@@ -294,9 +308,10 @@ struct NativeBindingCursor::State {
 	}
 
 	bool Match(Frame &frame, GroupExpressionId expression) {
+		const auto &children = memo.GetChildGroups(expression);
 		if (on_read) {
-			for (auto child : memo.GetChildGroups(expression)) {
-				if (!ReadGroup(child, false)) {
+			for (; frame.next_read_child < children.size(); frame.next_read_child++) {
+				if (!ReadGroup(children[frame.next_read_child], false)) {
 					return false;
 				}
 			}
@@ -305,7 +320,6 @@ struct NativeBindingCursor::State {
 			return false;
 		}
 		const auto &pattern = frame.pattern.get();
-		const auto &children = memo.GetChildGroups(expression);
 		auto type = memo.GetOperatorSnapshot(expression).GetOperator().type;
 		if (!pattern.CanMatchRoot(type, children.size())) {
 			return false;
@@ -347,11 +361,14 @@ struct NativeBindingCursor::State {
 			return true;
 		}
 		if (pattern.filter_region || pattern.column_lifetime || pattern.filter_local || pattern.partition_input) {
-			vector<MemoPattern> child_patterns;
-			for (idx_t i = 0; i < children.size(); i++) {
+			for (; frame.next_child_pattern < children.size(); frame.next_child_pattern++) {
 				if (!budget.TryConsumeWork(SearchWork::MATCH)) {
 					return false;
 				}
+			}
+			vector<MemoPattern> child_patterns;
+			child_patterns.reserve(children.size());
+			for (idx_t i = 0; i < children.size(); i++) {
 				child_patterns.push_back(pattern.partition_input   ? MemoPattern::CreatePartitionInputPattern()
 				                         : pattern.filter_local    ? MemoPattern::CreateFilterLocalPattern()
 				                         : pattern.column_lifetime ? MemoPattern::CreateColumnLifetimePattern()
@@ -402,6 +419,7 @@ struct NativeBindingCursor::State {
 	}
 
 	bool AdvanceChildren(Frame &frame, idx_t index) {
+		frame.resume_child = optional_idx();
 		if (frame.expanded && frame.expanded->group_leaf) {
 			return true;
 		}
@@ -419,6 +437,7 @@ struct NativeBindingCursor::State {
 				continue;
 			}
 			if (budget.IsExhausted()) {
+				frame.resume_child = optional_idx(index);
 				return false;
 			}
 			frame.children.resize(index);
@@ -434,9 +453,12 @@ struct NativeBindingCursor::State {
 			throw InvalidInputException("CBO native rule matching depth limit exceeded");
 		}
 		if (!frame.initialized) {
-			memo.ResolveGroup(frame.group);
-			if (!budget.TryConsumeWork(SearchWork::MATCH)) {
-				return false;
+			if (!frame.started) {
+				memo.ResolveGroup(frame.group);
+				if (!budget.TryConsumeWork(SearchWork::MATCH)) {
+					return false;
+				}
+				frame.started = true;
 			}
 			if (on_read &&
 			    !ReadGroup(frame.group, !frame.pattern.get().group_leaf && !frame.fixed_expression.IsValid())) {
@@ -456,55 +478,72 @@ struct NativeBindingCursor::State {
 			frame.opaque_emitted = true;
 			return true;
 		}
-		if (frame.current) {
+		if (frame.current || frame.resume_child.IsValid()) {
 			frame.current = false;
-			if (!frame.children.empty() && AdvanceChildren(frame, frame.children.size() - 1)) {
-				frame.current = true;
-				return true;
+			if (!frame.children.empty()) {
+				const auto child =
+				    frame.resume_child.IsValid() ? frame.resume_child.GetIndex() : frame.children.size() - 1;
+				if (AdvanceChildren(frame, child)) {
+					frame.current = true;
+					return true;
+				}
 			}
 			if (budget.IsExhausted()) {
-				frame.current = true;
 				return false;
 			}
 		}
-		while (frame.next < frame.alternatives.size()) {
-			if (!budget.TryConsumeWork(SearchWork::MATCH)) {
+		while (frame.candidate.IsValid() || frame.next < frame.alternatives.size()) {
+			if (!frame.candidate.IsValid()) {
+				if (!budget.TryConsumeWork(SearchWork::MATCH)) {
+					return false;
+				}
+				frame.candidate = frame.alternatives[frame.next++];
+				frame.children.clear();
+				frame.expanded.reset();
+				frame.next_read_child = 0;
+				frame.next_child_pattern = 0;
+			}
+			const bool matched = Match(frame, frame.candidate);
+			if (!matched && budget.IsExhausted()) {
 				return false;
 			}
-			auto expression = frame.alternatives[frame.next++];
-			const auto opaque_emitted = frame.opaque_emitted;
-			frame.children.clear();
-			frame.expanded.reset();
-			if (Match(frame, expression) && AdvanceChildren(frame, 0)) {
+			frame.candidate = GroupExpressionId();
+			if (matched && AdvanceChildren(frame, 0)) {
 				frame.current = true;
 				return true;
 			}
 			if (budget.IsExhausted()) {
-				frame.next--;
-				frame.children.clear();
-				frame.expanded.reset();
-				frame.opaque_emitted = opaque_emitted;
 				return false;
 			}
 		}
 		return false;
 	}
 
-	bool BuildBinding(const Frame &frame, MemoBinding &binding) {
-		if (!budget.TryConsumeWork(SearchWork::MATCH)) {
-			return false;
+	bool BuildBinding() {
+		if (output_frames.empty()) {
+			output_frames.push_back({*root, output});
 		}
-		binding.group = frame.group;
-		binding.memo_version = version;
-		if (!frame.pattern.get().group_leaf && !(frame.expanded && frame.expanded->group_leaf)) {
-			binding.expression = frame.expression;
-			for (auto &child : frame.children) {
-				MemoBinding value;
-				if (!BuildBinding(*child, value)) {
+		while (!output_frames.empty()) {
+			auto &frame = output_frames.back();
+			const auto &input = frame.input.get();
+			auto &binding = frame.output.get();
+			if (!frame.initialized) {
+				if (!budget.TryConsumeWork(SearchWork::MATCH)) {
 					return false;
 				}
-				binding.children.push_back(std::move(value));
+				binding.group = input.group;
+				binding.memo_version = version;
+				binding.expression = input.expression;
+				frame.initialized = true;
 			}
+			const auto next = binding.children.size();
+			if (next == input.children.size()) {
+				output_frames.pop_back();
+				continue;
+			}
+			// The parent does not append another child while this output frame is active.
+			auto &child = binding.children.emplace_back();
+			output_frames.push_back({*input.children[next], child});
 		}
 		return true;
 	}
@@ -533,7 +572,7 @@ MemoBindingResult NativeBindingCursor::Next(MemoBinding &binding) {
 		throw InternalException("Cannot resume a failed native binding cursor");
 	}
 	try {
-		if (state->memo.GetVersion() != state->version) {
+		if (state->memo.GetVersion() != state->version || state->memo.GetRevision() != state->revision) {
 			throw InternalException("Memo changed during native rule matching");
 		}
 		state->budget.CheckInterrupt();
@@ -553,11 +592,11 @@ MemoBindingResult NativeBindingCursor::Next(MemoBinding &binding) {
 			}
 			state->pending_binding = true;
 		}
-		MemoBinding value;
-		if (!state->BuildBinding(*state->root, value)) {
+		if (!state->BuildBinding()) {
 			return MemoBindingResult::BUDGET_EXHAUSTED;
 		}
-		binding = std::move(value);
+		binding = std::move(state->output);
+		state->output = MemoBinding();
 		state->pending_binding = false;
 		return MemoBindingResult::MATCHED;
 	} catch (...) {
@@ -566,28 +605,33 @@ MemoBindingResult NativeBindingCursor::Next(MemoBinding &binding) {
 	}
 }
 
-static MemoMatchResult EnumerateCursorBindings(const Memo &memo, NativeBindingCursor &cursor, SearchBudget &budget,
-                                               const std::function<bool(const MemoBinding &)> &emit) {
+MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, NativeBindingCursor &cursor,
+                                                     SearchBudget &budget, optional<MemoBinding> &binding,
+                                                     const std::function<bool(const MemoBinding &)> &emit) {
 	if (!emit) {
 		throw InternalException("Native rule matching requires a callback");
 	}
-	MemoBinding binding;
 	for (;;) {
-		auto result = cursor.Next(binding);
-		if (result != MemoBindingResult::MATCHED) {
-			return result == MemoBindingResult::EXHAUSTED ? MemoMatchResult::COMPLETED
-			                                              : MemoMatchResult::BUDGET_EXHAUSTED;
+		if (!binding) {
+			MemoBinding next;
+			auto result = cursor.Next(next);
+			if (result != MemoBindingResult::MATCHED) {
+				return result == MemoBindingResult::EXHAUSTED ? MemoMatchResult::COMPLETED
+				                                              : MemoMatchResult::BUDGET_EXHAUSTED;
+			}
+			binding = std::move(next);
 		}
 		auto version = memo.GetVersion();
 		auto count = memo.GetExpressionCount();
+		auto revision = memo.GetRevision();
 		auto verify_memo = [&]() {
-			if (memo.GetVersion() != version || memo.GetExpressionCount() != count) {
+			if (memo.GetVersion() != version || memo.GetExpressionCount() != count || memo.GetRevision() != revision) {
 				throw InternalException("Memo changed during native rule matching");
 			}
 		};
 		bool proceed = false;
 		try {
-			proceed = emit(binding);
+			proceed = emit(*binding);
 		} catch (const SearchBudget::WorkLimitReached &) {
 			verify_memo();
 			throw;
@@ -597,6 +641,7 @@ static MemoMatchResult EnumerateCursorBindings(const Memo &memo, NativeBindingCu
 		if (budget.IsExhausted()) {
 			return MemoMatchResult::BUDGET_EXHAUSTED;
 		}
+		binding = nullopt;
 		if (!proceed) {
 			return MemoMatchResult::STOPPED;
 		}
@@ -608,7 +653,8 @@ MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, GroupId g
                                                      const std::function<bool(const MemoBinding &)> &emit,
                                                      idx_t maximum_depth, NativeBindingCursor::ReadCallback on_read) {
 	NativeBindingCursor cursor(memo, group, pattern, budget, maximum_depth, std::move(on_read));
-	return EnumerateCursorBindings(memo, cursor, budget, emit);
+	optional<MemoBinding> binding;
+	return EnumerateBindings(memo, cursor, budget, binding, emit);
 }
 
 MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, GroupExpressionId expression,
@@ -616,7 +662,8 @@ MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, GroupExpr
                                                      const std::function<bool(const MemoBinding &)> &emit,
                                                      idx_t maximum_depth, NativeBindingCursor::ReadCallback on_read) {
 	NativeBindingCursor cursor(memo, expression, pattern, budget, maximum_depth, std::move(on_read));
-	return EnumerateCursorBindings(memo, cursor, budget, emit);
+	optional<MemoBinding> binding;
+	return EnumerateBindings(memo, cursor, budget, binding, emit);
 }
 
 NativeCandidateSink::NativeCandidateSink(Memo &memo_p, SearchBudget &budget_p) : memo(memo_p), budget(budget_p) {
@@ -625,6 +672,14 @@ NativeCandidateSink::NativeCandidateSink(Memo &memo_p, SearchBudget &budget_p) :
 optional<MemoInsertion> NativeCandidateSink::InsertCandidate(RuleId rule, GroupExpressionId source, GroupId target,
                                                              unique_ptr<NativeOperatorSnapshot> snapshot,
                                                              vector<GroupId> children, vector<idx_t> output_mapping) {
+	return TryInsertCandidate(rule, source, target, std::move(snapshot), std::move(children),
+	                          std::move(output_mapping));
+}
+
+optional<MemoInsertion> NativeCandidateSink::TryInsertCandidate(RuleId rule, GroupExpressionId source, GroupId target,
+                                                                unique_ptr<NativeOperatorSnapshot> &&snapshot,
+                                                                vector<GroupId> &&children,
+                                                                vector<idx_t> &&output_mapping) {
 	budget.CheckInterrupt();
 	if (!rule.IsValid() || !snapshot) {
 		throw InternalException("Native candidate requires a rule and snapshot");
@@ -659,11 +714,30 @@ optional<MemoInsertion> NativeCandidateSink::InsertCandidate(RuleId rule, GroupE
 optional<MemoInsertion> NativeCandidateSink::InsertPlanCandidate(RuleId rule, GroupExpressionId source, GroupId target,
                                                                  NativeCandidatePlan candidate,
                                                                  vector<idx_t> output_mapping) {
+	return TryInsertPlanCandidate(rule, source, target, std::move(candidate), std::move(output_mapping), nullptr);
+}
+
+optional<MemoInsertion> NativeCandidateSink::TryInsertPlanCandidate(RuleId rule, GroupExpressionId source,
+                                                                    GroupId target, NativeCandidatePlan &&candidate,
+                                                                    vector<idx_t> &&output_mapping,
+                                                                    optional_ptr<idx_t> insert_work) {
 	budget.CheckInterrupt();
 	if (!rule.IsValid() || memo.ResolveGroup(memo.GetExpressionGroup(source)) != memo.ResolveGroup(target)) {
 		throw InternalException("Native plan candidate requires a rule and source in the target group");
 	}
 	auto &root_bindings = candidate.GetRootOutputBindings();
+	std::function<bool()> permit_insert;
+	if (insert_work) {
+		for (; *insert_work < candidate.GetExpressionCount(); ++*insert_work) {
+			if (!budget.TryConsumeWork(SearchWork::INSERT)) {
+				return nullopt;
+			}
+		}
+	} else {
+		permit_insert = [&]() {
+			return budget.TryConsumeWork(SearchWork::INSERT);
+		};
+	}
 	if (output_mapping.empty()) {
 		for (idx_t i = 0; i < root_bindings.size(); i++) {
 			output_mapping.push_back(i);
@@ -677,8 +751,7 @@ optional<MemoInsertion> NativeCandidateSink::InsertPlanCandidate(RuleId rule, Gr
 	records.reserve(records.size() + 1);
 	auto previous_version = memo.GetVersion();
 	auto insertion = memo.InsertEquivalentPlan(
-	    target, std::move(candidate), std::move(output_mapping),
-	    [&]() { return budget.TryConsumeWork(SearchWork::INSERT); }, [&]() { budget.CheckInterrupt(); },
+	    target, std::move(candidate), std::move(output_mapping), permit_insert, [&]() { budget.CheckInterrupt(); },
 	    ExpressionOrigin {rule, source, false});
 	if (!insertion) {
 		return nullopt;

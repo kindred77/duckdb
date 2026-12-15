@@ -4,6 +4,8 @@
 
 namespace duckdb {
 
+WindowFunctionInfo::~WindowFunctionInfo() = default;
+
 unique_ptr<GlobalSinkState> BoundWindowFunction::GetGlobalState(ClientContext &client, const WindowExecutor &executor,
                                                                 const idx_t payload_count,
                                                                 const ValidityMask &partition_mask,

@@ -171,6 +171,10 @@ idx_t MemoSlotMapping::GetColumnCount() const {
 	return column_count;
 }
 
+bool MemoSlotMapping::IsIdentity() const {
+	return slots.empty();
+}
+
 idx_t MemoSlotMapping::GetTarget(idx_t source) const {
 	D_ASSERT(source < column_count);
 	return slots.empty() ? source : slots[source];
@@ -199,7 +203,16 @@ MemoSlotMapping Memo::GetSlotMapping(GroupId from, GroupId to, const std::functi
 	if (HasIdentityOutputPath(from, checkpoint) && HasIdentityOutputPath(to, checkpoint)) {
 		return MemoSlotMapping(groups[from.index]->types.size());
 	}
-	return MemoSlotMapping(GetGroupSlotMapping(from, to, checkpoint));
+	auto slots = GetGroupSlotMapping(from, to, checkpoint);
+	for (idx_t i = 0; i < slots.size(); i++) {
+		if (checkpoint) {
+			checkpoint();
+		}
+		if (slots[i] != i) {
+			return MemoSlotMapping(std::move(slots));
+		}
+	}
+	return MemoSlotMapping(slots.size());
 }
 
 GroupExpressionId Memo::GetRepresentativeExpressionId(GroupId group) const {
@@ -321,21 +334,27 @@ MemoState MemoSearchRegistry::ReadState(const unordered_map<idx_t, Memo::SearchS
 
 bool MemoSearchRegistry::DependenciesAreCurrent(const Memo::SearchState &state) const {
 	const auto epoch = memo.GetLogicalPropertiesEpoch();
-	if (state.dependencies_epoch == epoch) {
+	const bool same_epoch = state.dependencies_epoch == epoch;
+	if (same_epoch && !state.next_dependency.IsValid()) {
 		return state.dependencies_current;
 	}
+	auto &dependencies = state.exploration_dependencies;
+	auto next = same_epoch ? dependencies.lower_bound(state.next_dependency.GetIndex()) : dependencies.begin();
 	bool current = true;
-	for (auto &dependency : state.exploration_dependencies) {
+	for (; next != dependencies.end(); ++next) {
 		if (budget && !budget->TryConsumeWork(SearchWork::CONTEXT)) {
+			state.dependencies_epoch = epoch;
+			state.next_dependency = optional_idx(next->first);
 			return false;
 		}
-		if (dependency.first >= memo.GetGroupCount() ||
-		    !(dependency.second == memo.GetLogicalPropertiesVersion(GroupId(dependency.first)))) {
+		if (next->first >= memo.GetGroupCount() ||
+		    !(next->second == memo.GetLogicalPropertiesVersion(GroupId(next->first)))) {
 			current = false;
 			break;
 		}
 	}
 	state.dependencies_epoch = epoch;
+	state.next_dependency = optional_idx();
 	state.dependencies_current = current;
 	return current;
 }
@@ -363,6 +382,7 @@ void MemoSearchRegistry::WriteState(unordered_map<idx_t, Memo::SearchState> &sta
 		entry.global_exploration = true;
 		entry.exploration_dependencies.clear();
 		entry.dependencies_epoch = DConstants::INVALID_INDEX;
+		entry.next_dependency = optional_idx();
 	}
 }
 
@@ -388,7 +408,7 @@ MemoState MemoSearchRegistry::GetState(GroupExpressionId expression) const {
 }
 
 bool MemoSearchRegistry::HasCurrentExpressionExploration(GroupExpressionId expression) const {
-	const bool local = !budget || !budget->HasLocalLimit();
+	const bool local = !budget || !budget->HasThrowingWorkLimit();
 	return ReadState(memo.GetExpression(expression).search_states, memo.GetExpressionGroup(expression), local) >=
 	       MemoState::EXPLORED;
 }
@@ -426,33 +446,38 @@ void MemoSearchRegistry::CompleteExploration(GroupExpressionId expression, bool 
 }
 
 bool MemoSearchRegistry::AppendExplorationDependencies(const unordered_map<idx_t, Memo::SearchState> &states,
-                                                       GroupId group,
-                                                       map<idx_t, GroupPropertyVersion> &dependencies) const {
+                                                       GroupId group, map<idx_t, GroupPropertyVersion> &dependencies,
+                                                       optional_idx &next_dependency) const {
 	auto found = states.find(session);
 	if (found == states.end() || !found->second.exploration_complete ||
 	    !(found->second.properties == memo.GetLogicalPropertiesVersion(group)) ||
 	    !DependenciesAreCurrent(found->second)) {
 		return false;
 	}
-	for (auto &dependency : found->second.exploration_dependencies) {
+	const auto &source = found->second.exploration_dependencies;
+	auto next = next_dependency.IsValid() ? source.lower_bound(next_dependency.GetIndex()) : source.begin();
+	for (; next != source.end(); ++next) {
 		if (budget && !budget->TryConsumeWork(SearchWork::CONTEXT)) {
+			next_dependency = optional_idx(next->first);
 			return false;
 		}
-		dependencies.insert(dependency);
+		dependencies.insert(*next);
 	}
+	next_dependency = optional_idx();
 	return true;
 }
 
-bool MemoSearchRegistry::AppendExplorationDependencies(GroupId group,
-                                                       map<idx_t, GroupPropertyVersion> &dependencies) const {
+bool MemoSearchRegistry::AppendExplorationDependencies(GroupId group, map<idx_t, GroupPropertyVersion> &dependencies,
+                                                       optional_idx &next_dependency) const {
 	group = memo.ResolveGroup(group);
-	return AppendExplorationDependencies(memo.groups[group.index]->search_states, group, dependencies);
+	return AppendExplorationDependencies(memo.groups[group.index]->search_states, group, dependencies, next_dependency);
 }
 
 bool MemoSearchRegistry::AppendExplorationDependencies(GroupExpressionId expression,
-                                                       map<idx_t, GroupPropertyVersion> &dependencies) const {
+                                                       map<idx_t, GroupPropertyVersion> &dependencies,
+                                                       optional_idx &next_dependency) const {
 	return AppendExplorationDependencies(memo.GetExpression(expression).search_states,
-	                                     memo.GetExpressionGroup(expression), dependencies);
+	                                     memo.GetExpressionGroup(expression), dependencies, next_dependency);
 }
 
 bool MemoSearchRegistry::HasGlobalExplorationDependency(const unordered_map<idx_t, Memo::SearchState> &states,
@@ -550,7 +575,7 @@ void MemoRequestRegistry::Clear() noexcept {
 
 vector<CorrelatedColumn> Memo::GetCorrelatedColumns(GroupId group) const {
 	vector<CorrelatedColumn> result;
-	for (auto &expression : CollectCorrelatedReferences(group)) {
+	for (auto &expression : CollectCorrelatedReferences(GetRepresentativeExpression(group))) {
 		auto &column = expression.get().Cast<BoundColumnRefExpression>();
 		result.push_back({column.Binding(), column.Depth(), column.GetReturnType()});
 	}
@@ -569,6 +594,28 @@ idx_t Memo::GetOptimizationContextCount(GroupId group) const {
 	return count;
 }
 
+template <typename Index, typename IsAppended>
+static void DiscardIndexAppends(Index &index, IsAppended is_appended) {
+	for (auto it = index.begin(); it != index.end();) {
+		auto &entries = it->second;
+		entries.erase(std::remove_if(entries.begin(), entries.end(), is_appended), entries.end());
+		if (entries.empty()) {
+			it = index.erase(it);
+		} else {
+			++it;
+		}
+	}
+}
+
+static void RollbackLogicalIndexAppends(unordered_map<hash_t, vector<GroupExpressionId>> &index,
+                                        unordered_map<hash_t, vector<pair<GroupId, GroupId>>> &alias_index,
+                                        idx_t first_expression, idx_t first_group) {
+	// Insertions append entries. Group merging rolls back its own index changes before unwinding here.
+	DiscardIndexAppends(index, [&](GroupExpressionId expression) { return expression.index >= first_expression; });
+	DiscardIndexAppends(alias_index,
+	                    [&](const pair<GroupId, GroupId> &alias) { return alias.second.index >= first_group; });
+}
+
 GroupId Memo::InsertLogicalPlan(unique_ptr<LogicalOperator> plan) {
 	if (!plan) {
 		throw InternalException("Null Memo input");
@@ -579,8 +626,6 @@ GroupId Memo::InsertLogicalPlan(unique_ptr<LogicalOperator> plan) {
 	auto old_expressions = expressions.size();
 	auto old_version = version;
 	auto old_revision = logical_revision;
-	auto old_index = index;
-	auto old_alias_index = alias_index;
 	try {
 		return ResolveGroup(InsertLogicalPlanInternal(std::move(plan), 0));
 	} catch (...) {
@@ -588,8 +633,7 @@ GroupId Memo::InsertLogicalPlan(unique_ptr<LogicalOperator> plan) {
 		groups.resize(old_groups);
 		TruncateStatisticsSources(old_expressions);
 		expressions.resize(old_expressions);
-		index = std::move(old_index);
-		alias_index = std::move(old_alias_index);
+		RollbackLogicalIndexAppends(index, alias_index, old_expressions, old_groups);
 		version = old_version;
 		logical_revision = old_revision;
 		throw;
@@ -623,6 +667,22 @@ optional<ExpressionOrigin> Memo::GetExpressionOrigin(GroupExpressionId expressio
 	return GetExpression(expression).origin;
 }
 
+GroupId Memo::GetDirectInsertionTarget(GroupId target, const NativeOperatorSnapshot &snapshot,
+                                       const vector<idx_t> &output_mapping) const {
+	const auto &group = *groups[target.index];
+	const auto &types = snapshot.GetOperator().types;
+	if (group.parent != target || group.original_bindings != snapshot.GetOutputBindings() ||
+	    group.types.size() != types.size() || (!output_mapping.empty() && output_mapping.size() != types.size())) {
+		return GroupId();
+	}
+	for (idx_t i = 0; i < types.size(); i++) {
+		if ((!output_mapping.empty() && output_mapping[i] != i) || !group.types[i].EqualsIncludingCollation(types[i])) {
+			return GroupId();
+		}
+	}
+	return target;
+}
+
 MemoInsertion Memo::InsertEquivalentExpression(GroupId target, unique_ptr<NativeOperatorSnapshot> snapshot,
                                                vector<GroupId> children, vector<idx_t> output_mapping,
                                                optional<ExpressionOrigin> origin) {
@@ -631,17 +691,18 @@ MemoInsertion Memo::InsertEquivalentExpression(GroupId target, unique_ptr<Native
 	if (origin) {
 		origin->intermediate = false;
 	}
+	auto insertion_target = snapshot ? GetDirectInsertionTarget(target, *snapshot, output_mapping) : GroupId();
 	auto old_groups = groups.size();
 	auto old_expressions = expressions.size();
 	auto old_version = version;
 	auto old_revision = logical_revision;
-	auto old_index = index;
-	auto old_alias_index = alias_index;
 	try {
-		auto result =
-		    InsertGroupExpressionInternal(std::move(snapshot), std::move(children), GroupExpressionId(),
-		                                  GroupExpressionId(), nullopt, false, GroupExpressionId(), 0, origin);
-		MergeGroups(target, result.group, std::move(output_mapping));
+		auto result = InsertGroupExpressionInternal(std::move(snapshot), std::move(children), GroupExpressionId(),
+		                                            GroupExpressionId(), nullopt, false, GroupExpressionId(), 0, origin,
+		                                            insertion_target);
+		if (result.group != insertion_target) {
+			MergeGroups(target, result.group, std::move(output_mapping));
+		}
 		result.group = ResolveGroup(target);
 		return result;
 	} catch (...) {
@@ -649,8 +710,7 @@ MemoInsertion Memo::InsertEquivalentExpression(GroupId target, unique_ptr<Native
 		groups.resize(old_groups);
 		TruncateStatisticsSources(old_expressions);
 		expressions.resize(old_expressions);
-		index = std::move(old_index);
-		alias_index = std::move(old_alias_index);
+		RollbackLogicalIndexAppends(index, alias_index, old_expressions, old_groups);
 		version = old_version;
 		logical_revision = old_revision;
 		binding_epoch++;
@@ -666,6 +726,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 	ResolveGroup(target);
 	ValidateExpressionOrigin(target, origin);
 	candidate.GetRootOutputBindings();
+	const auto insertion_target = GetDirectInsertionTarget(target, candidate.RootSnapshot(), output_mapping);
 	const auto &row_number = candidate.row_number;
 	if (row_number) {
 		if (&row_number->memo.get() != this ||
@@ -760,15 +821,12 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 	auto old_expressions = expressions.size();
 	auto old_version = version;
 	auto old_revision = logical_revision;
-	auto old_index = index;
-	auto old_alias_index = alias_index;
 	auto restore = [&]() {
 		RemoveLogicalParents(old_groups);
 		groups.resize(old_groups);
 		TruncateStatisticsSources(old_expressions);
 		expressions.resize(old_expressions);
-		index = std::move(old_index);
-		alias_index = std::move(old_alias_index);
+		RollbackLogicalIndexAppends(index, alias_index, old_expressions, old_groups);
 		version = old_version;
 		logical_revision = old_revision;
 		binding_epoch++;
@@ -806,13 +864,17 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 				top_key_source = top_key->source;
 				top_key_occurrence = expressions[inserted_expressions[top_key->pruner.index].index]->occurrence;
 			}
+			const bool root = inserted.size() + 1 == candidate.expressions.size();
 			if (origin) {
-				origin->intermediate = inserted.size() + 1 != candidate.expressions.size();
+				origin->intermediate = !root;
 			}
-			result = InsertGroupExpressionInternal(std::move(expression.snapshot), std::move(children),
-			                                       expression.scan_source, partition_source,
-			                                       expression.partition_estimate, row_number && inserted.empty(),
-			                                       top_key_source, top_key_occurrence, origin);
+			result = InsertGroupExpressionInternal(
+			    std::move(expression.snapshot), std::move(children), expression.scan_source, partition_source,
+			    expression.partition_estimate, row_number && inserted.empty(), top_key_source, top_key_occurrence,
+			    origin, root ? insertion_target : GroupId());
+			if (root && result.group == insertion_target) {
+				return result;
+			}
 			inserted.push_back(result.group);
 			inserted_expressions.push_back(result.expression);
 			depths.push_back(depth);
@@ -840,12 +902,55 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 	}
 }
 
+static bool IsStatisticsSource(LogicalOperatorType type) {
+	return type == LogicalOperatorType::LOGICAL_GET || type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
+	       type == LogicalOperatorType::LOGICAL_CTE_REF;
+}
+
+MemoInsertion Memo::InsertNewGroupMember(GroupId group, unique_ptr<GroupExpression> expression, hash_t hash) {
+	const auto id = GroupExpressionId(expressions.size());
+	auto &members = groups[group.index]->expressions;
+	vector<GroupId> new_parents;
+	new_parents.reserve(expression->children.size());
+	if (members.size() == members.capacity()) {
+		members.reserve(MaxValue<idx_t>(1, members.size() * 2));
+	}
+	const bool statistics_source = IsStatisticsSource(expression->snapshot->GetOperator().type);
+	expression->group = group;
+	try {
+		for (auto child : expression->children) {
+			auto owner = ResolveGroup(child);
+			if (groups[owner.index]->logical_parents.insert(group.index).second) {
+				new_parents.push_back(owner);
+			}
+		}
+		expressions.push_back(std::move(expression));
+		if (statistics_source) {
+			statistics_sources.push_back(id);
+			statistics_sources_version++;
+		}
+		index[hash].push_back(id);
+		InvalidateLogicalProperties(group);
+		expressions.back()->logical_identity = logical_revision;
+	} catch (...) {
+		for (auto child : new_parents) {
+			groups[child.index]->logical_parents.erase(group.index);
+		}
+		// The equivalent insertion owns rollback for the index, expressions and statistics sources.
+		throw;
+	}
+	members.push_back(id);
+	version++;
+	return {group, id};
+}
+
 MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children,
                                                   GroupExpressionId scan_source,
                                                   GroupExpressionId partitioned_cover_source,
                                                   optional<NativePartitionEstimate> partition_estimate,
                                                   bool row_number_output, GroupExpressionId top_key_cover_source,
-                                                  idx_t top_key_cover_occurrence, optional<ExpressionOrigin> origin) {
+                                                  idx_t top_key_cover_occurrence, optional<ExpressionOrigin> origin,
+                                                  GroupId insertion_target) {
 	if (!snapshot || snapshot->GetChildOutputBindings().size() != children.size()) {
 		throw InternalException("Memo child arity mismatch");
 	}
@@ -958,8 +1063,24 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 			}
 		}
 	}
+	if (insertion_target.IsValid()) {
+		vector<bool> visited(groups.size(), false);
+		const bool creates_cycle =
+		    std::any_of(expression->children.begin(), expression->children.end(),
+		                [&](GroupId child) { return CanReachGroup(child, insertion_target, visited, 1); });
+		if (!creates_cycle) {
+			if (expressions.size() - physical_expression_count >= maximum_nodes) {
+				throw InvalidInputException("Memo logical expression limit exceeded");
+			}
+			ValidateEquivalentEvaluation(GetRepresentativeExpression(insertion_target), *expression);
+			return InsertNewGroupMember(insertion_target, std::move(expression), hash);
+		}
+	}
 	if (groups.size() >= maximum_nodes) {
 		throw InvalidInputException("Memo group limit exceeded");
+	}
+	if (expressions.size() - physical_expression_count >= maximum_nodes) {
+		throw InvalidInputException("Memo logical expression limit exceeded");
 	}
 	auto group = make_uniq<Group>();
 	group->logical_identity = AdvanceLogicalRevision();
@@ -983,6 +1104,7 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 		group->cached_slots = group->parent_slots;
 	}
 	expression->group = group->parent;
+	expression->logical_identity = group->logical_identity;
 	auto result = expression->group;
 	auto old_groups = groups.size();
 	auto old_expressions = expressions.size();
@@ -993,8 +1115,7 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 			groups[ResolveGroup(child).index]->logical_parents.insert(result.index);
 		}
 		auto type = expressions.back()->snapshot->GetOperator().type;
-		if (type == LogicalOperatorType::LOGICAL_GET || type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
-		    type == LogicalOperatorType::LOGICAL_CTE_REF) {
+		if (IsStatisticsSource(type)) {
 			statistics_sources.emplace_back(old_expressions);
 			statistics_sources_version++;
 		}
@@ -1277,7 +1398,32 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 		hash = CombineHash(hash, ResolveGroup(child).index);
 	}
 	if (!expression.occurrence) {
-		auto normalized = CopyOperatorWithRemappedInputs(expression);
+		const auto &captured = expression.snapshot->GetOperator();
+		unique_ptr<LogicalOperator> remapped;
+		optional_ptr<const LogicalOperator> normalized;
+		// The filter hash uses the predicates but does not read the projection map.
+		if (captured.type == LogicalOperatorType::LOGICAL_FILTER && expression.children.size() == 1 &&
+		    captured.Cast<LogicalFilter>().projection_map.empty()) {
+			auto child = expression.children[0];
+			auto bindings = GetOutputBindings(child);
+			auto slots = GetOutputSlotMapping(child);
+			auto &original = expression.snapshot->GetChildOutputBindings()[0];
+			D_ASSERT(original.size() == slots.size());
+			bool unchanged = true;
+			for (idx_t i = 0; i < original.size(); i++) {
+				if (original[i] != bindings[slots[i]]) {
+					unchanged = false;
+					break;
+				}
+			}
+			if (unchanged) {
+				normalized = captured;
+			}
+		}
+		if (!normalized) {
+			remapped = CopyOperatorWithRemappedInputs(expression);
+			normalized = remapped.get();
+		}
 		if (normalized->type == LogicalOperatorType::LOGICAL_PROJECTION) {
 			hash = CombineHash(hash, normalized->Cast<LogicalProjection>().table_index.index);
 		} else if (normalized->type == LogicalOperatorType::LOGICAL_DUMMY_SCAN) {
@@ -1611,21 +1757,15 @@ bool Memo::CanReachGroup(GroupId from, GroupId target, vector<bool> &visited, id
 	return false;
 }
 
-vector<idx_t> Memo::CollectEvaluationOccurrences(GroupId group, idx_t depth) const {
+vector<idx_t> Memo::CollectEvaluationOccurrences(const GroupExpression &root) const {
 	struct Summary {
 		idx_t expanded_nodes = 1;
 		vector<idx_t> occurrences;
 	};
 	unordered_map<idx_t, Summary> cache;
-	std::function<const Summary &(GroupId, idx_t)> collect = [&](GroupId current, idx_t level) -> const Summary & {
-		CheckDepthLimit(level);
-		current = ResolveGroup(current);
-		auto entry = cache.find(current.index);
-		if (entry != cache.end()) {
-			return entry->second;
-		}
+	std::function<const Summary &(GroupId, idx_t)> collect;
+	auto summarize = [&](const GroupExpression &expression, idx_t level) {
 		Summary result;
-		auto &expression = GetRepresentativeExpression(current);
 		if (expression.occurrence) {
 			result.occurrences.push_back(expression.occurrence);
 		}
@@ -1682,9 +1822,18 @@ vector<idx_t> Memo::CollectEvaluationOccurrences(GroupId group, idx_t depth) con
 			}
 			result.occurrences = std::move(original);
 		}
-		return cache.emplace(current.index, std::move(result)).first->second;
+		return result;
 	};
-	return collect(group, depth).occurrences;
+	collect = [&](GroupId current, idx_t level) -> const Summary & {
+		CheckDepthLimit(level);
+		current = ResolveGroup(current);
+		auto entry = cache.find(current.index);
+		if (entry != cache.end()) {
+			return entry->second;
+		}
+		return cache.emplace(current.index, summarize(GetRepresentativeExpression(current), level)).first->second;
+	};
+	return summarize(root, 0).occurrences;
 }
 
 GroupExpressionId Memo::GetTopKeySource(GroupExpressionId expression) const {
@@ -1724,17 +1873,11 @@ optional<NativePartitionEstimate> Memo::GetPartitionEstimate(GroupExpressionId e
 	}
 }
 
-vector<reference<const Expression>> Memo::CollectCorrelatedReferences(GroupId group) const {
+vector<reference<const Expression>> Memo::CollectCorrelatedReferences(const GroupExpression &root) const {
 	vector<reference<const Expression>> result;
 	vector<bool> visited(groups.size(), false);
-	std::function<void(GroupId, idx_t)> visit = [&](GroupId current, idx_t depth) {
-		CheckDepthLimit(depth);
-		current = ResolveGroup(current);
-		if (visited[current.index]) {
-			return;
-		}
-		visited[current.index] = true;
-		auto &expression = GetRepresentativeExpression(current);
+	std::function<void(GroupId, idx_t)> visit;
+	auto collect = [&](const GroupExpression &expression, idx_t depth) {
 		for (auto &expr : CollectOperatorExpressions(expression.snapshot->GetOperator())) {
 			ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
 			    expr.get(), [&](const BoundColumnRefExpression &ref) {
@@ -1750,8 +1893,32 @@ vector<reference<const Expression>> Memo::CollectCorrelatedReferences(GroupId gr
 			visit(child, depth + 1);
 		}
 	};
-	visit(group, 0);
+	visit = [&](GroupId current, idx_t depth) {
+		CheckDepthLimit(depth);
+		current = ResolveGroup(current);
+		if (!visited[current.index]) {
+			visited[current.index] = true;
+			collect(GetRepresentativeExpression(current), depth);
+		}
+	};
+	collect(root, 0);
 	return result;
+}
+
+void Memo::ValidateEquivalentEvaluation(const GroupExpression &left, const GroupExpression &right) const {
+	if (CollectEvaluationOccurrences(left) != CollectEvaluationOccurrences(right)) {
+		throw InvalidInputException("Memo merge changes evaluation occurrences");
+	}
+	auto left_scope = CollectCorrelatedReferences(left);
+	auto right_scope = CollectCorrelatedReferences(right);
+	if (left_scope.size() != right_scope.size() ||
+	    std::any_of(left_scope.begin(), left_scope.end(), [&](const reference<const Expression> &ref) {
+		    return std::none_of(right_scope.begin(), right_scope.end(), [&](const reference<const Expression> &other) {
+			    return ref.get().Equals(other.get());
+		    });
+	    })) {
+		throw InvalidInputException("Memo merge changes correlation scope");
+	}
 }
 
 void Memo::MergeGroupRepresentatives(GroupId left, GroupId right, const vector<idx_t> &mapping_p) {
@@ -1782,19 +1949,7 @@ void Memo::MergeGroupRepresentatives(GroupId left, GroupId right, const vector<i
 	    (right_reaches_left && has_indirect_path(right, left))) {
 		throw InvalidInputException("Memo merge would create an indirect cycle");
 	}
-	if (CollectEvaluationOccurrences(left, 0) != CollectEvaluationOccurrences(right, 0)) {
-		throw InvalidInputException("Memo merge changes evaluation occurrences");
-	}
-	auto left_scope = CollectCorrelatedReferences(left);
-	auto right_scope = CollectCorrelatedReferences(right);
-	if (left_scope.size() != right_scope.size() ||
-	    std::any_of(left_scope.begin(), left_scope.end(), [&](const reference<const Expression> &ref) {
-		    return std::none_of(right_scope.begin(), right_scope.end(), [&](const reference<const Expression> &other) {
-			    return ref.get().Equals(other.get());
-		    });
-	    })) {
-		throw InvalidInputException("Memo merge changes correlation scope");
-	}
+	ValidateEquivalentEvaluation(GetRepresentativeExpression(left), GetRepresentativeExpression(right));
 	GetOutputBindings(left);
 	GetOutputBindings(right);
 	auto &a = *groups[left.index];
@@ -1986,8 +2141,10 @@ void Memo::RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpression
 }
 
 void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
-	ResolveGroup(left);
-	ResolveGroup(right);
+	if (ResolveGroup(left) == ResolveGroup(right)) {
+		MergeGroupsWithOutputMapping(left, right, std::move(mapping));
+		return;
+	}
 	vector<GroupId> parents;
 	vector<vector<idx_t>> slots;
 	vector<bool> identities;
@@ -2081,22 +2238,23 @@ GroupPropertyVersion Memo::GetLogicalMembersVersion(GroupId group) const {
 }
 
 void Memo::InvalidateLogicalProperties(GroupId group) {
-	vector<GroupId> pending {group};
+	group = ResolveGroup(group);
+	vector<GroupId> affected {group};
 	vector<bool> visited(groups.size(), false);
+	visited[group.index] = true;
+	for (idx_t i = 0; i < affected.size(); i++) {
+		for (auto parent : groups[affected[i].index]->logical_parents) {
+			auto owner = ResolveGroup(GroupId(parent));
+			if (!visited[owner.index]) {
+				visited[owner.index] = true;
+				affected.push_back(owner);
+			}
+		}
+	}
 	const auto revision = AdvanceLogicalRevision();
-	groups[ResolveGroup(group).index]->logical_members_version = revision;
-	while (!pending.empty()) {
-		auto current = ResolveGroup(pending.back());
-		pending.pop_back();
-		if (visited[current.index]) {
-			continue;
-		}
-		visited[current.index] = true;
-		auto &entry = *groups[current.index];
-		entry.logical_properties_version = revision;
-		for (auto parent : entry.logical_parents) {
-			pending.emplace_back(parent);
-		}
+	groups[group.index]->logical_members_version = revision;
+	for (auto current : affected) {
+		groups[current.index]->logical_properties_version = revision;
 	}
 }
 
@@ -2241,8 +2399,7 @@ idx_t Memo::GetLogicalExpressionIdentity(GroupExpressionId expression) const {
 	if (!entry.snapshot) {
 		throw InternalException("Physical Memo expression has no logical identity");
 	}
-	// Each new logical member starts in a fresh group and retains that owner after merges.
-	return groups[entry.group.index]->logical_identity;
+	return entry.logical_identity;
 }
 
 bool Memo::IsCurrentLogicalExpression(GroupExpressionId expression, idx_t identity) const {
@@ -2250,7 +2407,7 @@ bool Memo::IsCurrentLogicalExpression(GroupExpressionId expression, idx_t identi
 		return false;
 	}
 	auto &entry = *expressions[expression.index];
-	return entry.snapshot && groups[entry.group.index]->logical_identity == identity && !entry.duplicate.IsValid() &&
+	return entry.snapshot && entry.logical_identity == identity && !entry.duplicate.IsValid() &&
 	       !ContainsCircularDependencies(entry);
 }
 

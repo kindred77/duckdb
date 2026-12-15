@@ -1479,21 +1479,63 @@ struct SnapshotCore {
 		D_ASSERT(bytes <= metadata.used);
 		metadata.used -= bytes;
 	}
-	vector<BaseEntry> Bases(const RowGroupCoordinate &coordinate,
-	                        optional_ptr<Reservation> copy_budget = nullptr) const {
+	vector<BaseEntry> Bases(const RowGroupCoordinate &coordinate, optional_ptr<Reservation> copy_budget = nullptr,
+	                        std::optional<BaseReadScope> read_scope = std::nullopt,
+	                        std::span<const BaseEntry> private_bases = {}) const {
 		std::lock_guard<std::recursive_mutex> guard(metadata_gate);
 		const auto table = std::get<0>(coordinate);
-		// A table created by the caller's private transaction has no committed manifest.
-		if (!domain->Get(Reads(),
-		                 RowGroupKey(domain->catalog, table, std::get<1>(coordinate), std::get<2>(coordinate)))) {
-			return {};
+		if (row_groups.find(coordinate) == row_groups.end()) {
+			// A table created by the caller's private transaction has no committed manifest.
+			if (!domain->Get(Reads(),
+			                 RowGroupKey(domain->catalog, table, std::get<1>(coordinate), std::get<2>(coordinate)))) {
+				return {};
+			}
+			RowGroup(table, std::get<1>(coordinate), std::get<2>(coordinate));
 		}
-		RowGroup(table, std::get<1>(coordinate), std::get<2>(coordinate));
 		if (copy_budget) {
 			const auto bytes = BaseScratchBytes(bases.at(coordinate), domain->options.max_transaction_bytes);
 			copy_budget->Resize(MaxValue(copy_budget->bytes, bytes));
 		}
-		return bases.at(coordinate);
+		const auto &entries = bases.at(coordinate);
+		if (!read_scope) {
+			return entries;
+		}
+		Require(read_scope->row_group_id == std::get<2>(coordinate), "Base read scope changed its row_group");
+		const auto first = read_scope->first_row;
+		const auto end = Add(first, read_scope->row_count, UINT64_MAX - 1);
+		if (first == end) {
+			return {};
+		}
+		auto overlaps = [](const BaseEntry &entry, idx_t begin, idx_t past_last) {
+			return entry.scope.first_row < past_last &&
+			       begin < Add(entry.scope.first_row, entry.scope.row_count, UINT64_MAX - 1);
+		};
+		auto covered_first = first, covered_end = end;
+		// Whole-source directory checks need superseding entries beyond the requested rows.
+		for (const auto sources : {std::span<const BaseEntry>(entries), private_bases}) {
+			for (const auto &entry : sources) {
+				if (overlaps(entry, first, end)) {
+					covered_first = MinValue(covered_first, entry.scope.first_row);
+					covered_end =
+					    MaxValue(covered_end, Add(entry.scope.first_row, entry.scope.row_count, UINT64_MAX - 1));
+				}
+			}
+		}
+		auto needed = [&](const BaseEntry &entry) {
+			return overlaps(entry, covered_first, covered_end);
+		};
+		const auto count = idx_t(std::count_if(entries.begin(), entries.end(), needed));
+		if (count == entries.size()) {
+			return entries;
+		}
+		vector<BaseEntry> selected;
+		selected.reserve(count);
+		for (const auto &entry : entries) {
+			if (needed(entry)) {
+				selected.push_back(entry);
+			}
+		}
+		return selected;
 	}
 	shared_ptr<DomainCore> domain;
 	mutable Reservation metadata;

@@ -2003,7 +2003,7 @@ TEST_CASE("CBO input snapshots freeze native column metadata", "[cbo][cbo_input_
 	view.columns[0].statistics = mutable_stats;
 	auto snapshot = statistics.CreateSnapshot(group, view, budget);
 	NumericStats::SetMin(*mutable_stats, Value::INTEGER(7));
-	REQUIRE(NumericStats::Min(*snapshot->columns[0].statistics) == Value::INTEGER(42));
+	REQUIRE(NumericStats::Min(*snapshot->GetColumns()[0].statistics) == Value::INTEGER(42));
 	REQUIRE(snapshot->bindings == memo.GetOriginalOutputBindings(group));
 	con.Rollback();
 }
@@ -2140,10 +2140,10 @@ TEST_CASE("CBO correlated projection derives selected and baseline outer statist
 	SearchEngine valid(memo, statistics, budget, provider);
 	auto result = valid.Optimize(root, required, {}, SearchStageId(0), inputs);
 	REQUIRE(result.best);
-	REQUIRE(result.best->statistics->columns[0].statistics);
-	REQUIRE(result.best->baseline_statistics->columns[0].statistics);
-	CHECK(NumericStats::Min(*result.best->statistics->columns[0].statistics) == Value::INTEGER(10));
-	CHECK(NumericStats::Min(*result.best->baseline_statistics->columns[0].statistics) == Value::INTEGER(100));
+	REQUIRE(result.best->statistics->GetColumns()[0].statistics);
+	REQUIRE(result.best->baseline_statistics->GetColumns()[0].statistics);
+	CHECK(NumericStats::Min(*result.best->statistics->GetColumns()[0].statistics) == Value::INTEGER(10));
+	CHECK(NumericStats::Min(*result.best->baseline_statistics->GetColumns()[0].statistics) == Value::INTEGER(100));
 	CHECK(result.best->OwnsStatistics());
 	REQUIRE(valid.GetContextCount() == 2);
 	REQUIRE(valid.GetOptimizationContext(OptimizationContextId(0)).key.inputs.outer_statistics[0].baseline ==
@@ -3951,10 +3951,10 @@ TEST_CASE("CBO stage work limits preserve native plans and keep one query budget
 			CHECK(transformed);
 		}
 		CHECK(result.best->key.statistics == statistics.GetVersion());
-		auto selection = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+		auto selection =
+		    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-		owner.physical_plan =
-		    NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection.logical), selection.recipes);
+		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection));
 		owner.names = planner.names;
 		owner.types = planner.types;
 		owner.properties = planner.properties;

@@ -43,7 +43,7 @@ void RegisterNativeCompressionRules(NativeRuleRegistry &registry) {
 			statistics_map_t statistics_map;
 			auto &statistics = context.GetStatistics();
 			auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget,
-			                                                context.optimizer.binder, 64, 64, false, {}, true);
+			                                                context.optimizer.binder, 64, 64, false, true);
 			if (!fragment || !context.budget.TryConsumeWork(SearchWork::GENERATE)) {
 				return;
 			}

@@ -40,6 +40,8 @@ struct NativeStatisticsView {
 	idx_t GetEstimatedRows() const;
 	static double EstimateTypeWidth(const LogicalType &type, bool &variable, const std::function<void()> &checkpoint,
 	                                idx_t depth = 0);
+	static NativeStatisticsView Remap(NativeStatisticsView source, const MemoSlotMapping &mapping,
+	                                  const vector<ColumnBinding> &bindings, SearchBudget &budget);
 	static NativeStatisticsView Remap(NativeStatisticsView source, const vector<idx_t> &mapping,
 	                                  const vector<ColumnBinding> &bindings, SearchBudget &budget);
 };
@@ -70,12 +72,14 @@ public:
 	const double width_bytes;
 	const bool has_variable_width;
 	const vector<ColumnBinding> bindings;
-	const vector<NativeColumnStatistics> columns;
 	const vector<string> column_metadata;
 	bool operator==(const NativeStatisticsSnapshot &other) const;
 	hash_t HashValue() const;
 	bool HasCurrentGroup(const Memo &memo, SearchBudget &budget) const;
 	NativeStatisticsView CopyStatistics(SearchBudget &budget) const;
+	const vector<NativeColumnStatistics> &GetColumns() const {
+		return statistics.columns;
+	}
 	const vector<CardinalityValue> &GetGroupingSetRows() const;
 	CardinalityValue GetCardinalityForCost() const;
 	idx_t GetCardinalityForPlan() const;

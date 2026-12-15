@@ -112,6 +112,14 @@ unique_ptr<LogicalOperator> &FindUnaryTopNOwner(unique_ptr<LogicalOperator> &roo
 	REQUIRE(root->children.size() == 1);
 	return FindUnaryTopNOwner(root->children[0]);
 }
+LogicalTopN &FindLogicalTopN(LogicalOperator &root) {
+	reference<LogicalOperator> node = root;
+	while (node.get().type != LogicalOperatorType::LOGICAL_TOP_N) {
+		REQUIRE(node.get().children.size() == 1);
+		node = *node.get().children[0];
+	}
+	return node.get().Cast<LogicalTopN>();
+}
 
 void CollectTopKeyFilterData(const Expression &expression, vector<shared_ptr<DynamicFilterData>> &result) {
 	if (expression.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
@@ -283,18 +291,7 @@ TEST_CASE("CBO paired top key plans own fresh producer and receiver state", "[cb
 			}
 			CHECK(bound_top);
 			CHECK(bound_key);
-			auto direct_physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(direct));
-			auto &direct_filter = FindPhysicalTopKey(direct_physical->Root());
-			auto &direct_upper = FindPhysicalTopN(direct_physical->Root());
-			REQUIRE(direct_filter.dynamic_filter);
-			REQUIRE(direct_upper.dynamic_filter);
-			CHECK(direct_filter.dynamic_filter != direct_upper.dynamic_filter);
-			CHECK(HasPhysicalTopKeyReceiver(direct_physical->Root(), direct_filter.dynamic_filter));
-			CHECK(HasPhysicalTopKeyReceiver(direct_physical->Root(), direct_upper.dynamic_filter));
-			CHECK_FALSE(HasPhysicalTopKeyReceiver(direct_physical->Root(), original));
-			auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *binder);
-			auto physical =
-			    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+			auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(direct));
 			auto &filter = FindPhysicalTopKey(physical->Root());
 			REQUIRE(filter.dynamic_filter);
 			REQUIRE(filter.dynamic_filter.get() != original.get());
@@ -1128,13 +1125,18 @@ TEST_CASE("CBO native TopN snapshots rebuild independent executable boundaries",
 			environment.topology.workers_per_host = 1;
 			auto selected = engine.Optimize(root, required, environment);
 			REQUIRE(selected.best);
-			auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *binder);
-			auto &chosen = FindUnaryTopNOwner(artifact.logical)->Cast<LogicalTopN>();
-			REQUIRE(chosen.dynamic_filter);
-			REQUIRE(chosen.dynamic_filter.get() != original.get());
-			REQUIRE_FALSE(chosen.dynamic_filter->initialized.load());
-			auto physical =
-			    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+			auto artifact =
+			    NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget, *binder);
+			artifact = NativePlanSelection::WithLogicalView(
+			    std::move(artifact),
+			    [&](LogicalOperator &logical) {
+				    auto &chosen = FindLogicalTopN(logical);
+				    REQUIRE(chosen.dynamic_filter);
+				    REQUIRE(chosen.dynamic_filter.get() != original.get());
+				    REQUIRE_FALSE(chosen.dynamic_filter->initialized.load());
+			    },
+			    [&]() { budget.RecordMandatoryWork(); });
+			auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 			auto &topn = FindPhysicalTopN(physical->Root());
 			REQUIRE(topn.dynamic_filter);
 			REQUIRE(topn.dynamic_filter.get() != original.get());
@@ -1406,7 +1408,7 @@ TEST_CASE("TopKey costs consume complete selected statistics without changing so
 	while (!pending.empty()) {
 		auto plan = pending.back();
 		pending.pop_back();
-		const auto &recipe = provider.GetRecipe(plan->implementation);
+		const auto &recipe = provider.GetParameters(*plan);
 		if (recipe.implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
 			checked++;
 			REQUIRE(plan->statistics);
@@ -1433,7 +1435,7 @@ TEST_CASE("TopKey costs consume complete selected statistics without changing so
 			CHECK(finalized->cost.inputs[0].local_rows == rows);
 			CHECK(finalized->cost.output.global_rows == rows);
 			CHECK(finalized->cost.output.local_rows == rows);
-			CHECK(provider.GetRecipe(finalized->implementation).estimated_cardinality == plan_rows);
+			CHECK(provider.GetParameters(*finalized).estimated_cardinality == plan_rows);
 			REQUIRE(finalized->cost.top_key_memory_bytes);
 			CHECK(*finalized->cost.top_key_memory_bytes == *plan->input.top_key_memory_bytes);
 			for (idx_t missing = 0; missing < 4; missing++) {
@@ -1460,9 +1462,9 @@ TEST_CASE("TopKey costs consume complete selected statistics without changing so
 	if (!limit) {
 		CHECK(budget.GetConsumedWork() == 0);
 	}
-	auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *binder);
+	auto artifact = NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget, *binder);
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 	owner.properties.always_require_rebind = false;
 	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
 	con.Commit();
@@ -1519,8 +1521,7 @@ TEST_CASE("TopKey memory admission includes separate selected input source pipel
 		while (!pending.empty()) {
 			auto plan = pending.back();
 			pending.pop_back();
-			if (provider.GetRecipe(plan->implementation).implementation ==
-			    NativePhysicalImplementation::TOP_KEY_FILTER) {
+			if (provider.GetParameters(*plan).implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
 				REQUIRE_FALSE(peak);
 				peak = plan->cost.peak_memory_bytes;
 			}
@@ -1674,8 +1675,7 @@ void CheckTopKeyMatrix(Connection &con, Connection &oracle, const string &sql, i
 			while (!pending.empty()) {
 				auto node = pending.back();
 				pending.pop_back();
-				if (provider.GetRecipe(node->implementation).implementation ==
-				    NativePhysicalImplementation::TOP_KEY_FILTER) {
+				if (provider.GetParameters(*node).implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
 					REQUIRE_FALSE(key);
 					key = node;
 				}
@@ -1692,49 +1692,62 @@ void CheckTopKeyMatrix(Connection &con, Connection &oracle, const string &sql, i
 				REQUIRE(caps.supports_batch_index == child_caps.supports_batch_index);
 				REQUIRE(key->properties.single_source == key->children[0]->properties.single_source);
 			}
-			auto artifact = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *binder);
-			vector<shared_ptr<DynamicFilterData>> selected_states {
-			    FindUnaryTopNOwner(artifact.logical)->Cast<LogicalTopN>().dynamic_filter};
-			if (expect_top_key) {
-				selected_states.push_back(FindLogicalTopKey(*artifact.logical).dynamic_filter);
-			}
-			REQUIRE(selected_states.size() == original.size());
+			auto artifact =
+			    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *binder);
+			vector<shared_ptr<DynamicFilterData>> selected_states;
 			vector<idx_t> selected_receiver_counts;
-			for (idx_t i = 0; i < selected_states.size(); i++) {
-				auto count = selected_states[i] ? MatrixLogicalReceivers(*artifact.logical, selected_states[i]) : 0;
-				selected_receiver_counts.push_back(count);
-				if (build_input) {
-					REQUIRE_FALSE(original[i]);
-				} else {
-					REQUIRE(bool(selected_states[i]) == bool(original[i]));
-					REQUIRE(count == receiver_counts[i]);
-				}
-				if (require_dynamic) {
-					REQUIRE(selected_states[i]);
-				}
-				if (require_nondynamic) {
-					REQUIRE_FALSE(selected_states[i]);
-				}
-				if (selected_states[i]) {
-					REQUIRE(count > 0);
-					REQUIRE_FALSE(selected_states[i]->initialized.load());
-				}
-			}
+			artifact = NativePlanSelection::WithLogicalView(
+			    std::move(artifact),
+			    [&](LogicalOperator &logical) {
+				    selected_states.push_back(FindLogicalTopN(logical).dynamic_filter);
+				    if (expect_top_key) {
+					    selected_states.push_back(FindLogicalTopKey(logical).dynamic_filter);
+				    }
+				    REQUIRE(selected_states.size() == original.size());
+				    for (idx_t i = 0; i < selected_states.size(); i++) {
+					    auto count = selected_states[i] ? MatrixLogicalReceivers(logical, selected_states[i]) : 0;
+					    selected_receiver_counts.push_back(count);
+					    if (build_input) {
+						    REQUIRE_FALSE(original[i]);
+					    } else {
+						    REQUIRE(bool(selected_states[i]) == bool(original[i]));
+						    REQUIRE(count == receiver_counts[i]);
+					    }
+					    if (require_dynamic) {
+						    REQUIRE(selected_states[i]);
+					    }
+					    if (require_nondynamic) {
+						    REQUIRE_FALSE(selected_states[i]);
+					    }
+					    if (selected_states[i]) {
+						    REQUIRE(count > 0);
+						    REQUIRE_FALSE(selected_states[i]->initialized.load());
+					    }
+				    }
+			    },
+			    [&]() { budget.RecordMandatoryWork(); });
 			idx_t programs = 0;
-			for (auto &recipe : artifact.recipes) {
-				if (recipe.top_n_program) {
+			vector<const_reference<NativeSelectedPhysicalNode>> selected_nodes {*artifact};
+			while (!selected_nodes.empty()) {
+				const auto &node = selected_nodes.back().get();
+				selected_nodes.pop_back();
+				if (auto program = std::get_if<shared_ptr<const NativeTopNRecipe>>(&node.program)) {
+					REQUIRE(*program);
 					programs++;
-					REQUIRE(recipe.top_n_program->HasDynamicFilter() == bool(selected_states[0]));
+					REQUIRE((*program)->HasDynamicFilter() == bool(selected_states[0]));
 				}
-				if (recipe.top_key_program) {
+				if (auto program = std::get_if<shared_ptr<const NativeTopKeyRecipe>>(&node.program)) {
+					REQUIRE(*program);
 					programs++;
 					REQUIRE(expect_top_key);
-					REQUIRE(recipe.top_key_program->HasDynamicFilter() == bool(selected_states[1]));
+					REQUIRE((*program)->HasDynamicFilter() == bool(selected_states[1]));
+				}
+				for (auto &child : node.children) {
+					selected_nodes.emplace_back(*child);
 				}
 			}
 			REQUIRE(programs == (expect_top_key ? 2 : 1));
-			auto physical =
-			    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+			auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 			vector<shared_ptr<DynamicFilterData>> states {FindPhysicalTopN(physical->Root()).dynamic_filter};
 			idx_t physical_keys = 0;
 			vector<reference<PhysicalOperator>> physical_nodes {physical->Root()};
@@ -2120,9 +2133,9 @@ TEST_CASE("CBO fixed roots isolate multiple TopKey pairs over separate scan occu
 					environment.topology.workers_per_host = threads;
 					auto result = engine.Optimize(root, required, environment);
 					REQUIRE(result.best);
-					auto artifact = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *binder);
-					auto physical =
-					    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+					auto artifact =
+					    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *binder);
+					auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
 					auto states = PhysicalPairBoundaries(physical->Root());
 					REQUIRE(states.size() == 4);
 					for (idx_t i = 0; i < states.size(); i++) {
@@ -2914,9 +2927,10 @@ TEST_CASE("CBO unordered grouped OFFSET warns at selected fixed construction and
 	required.columns = provider.GetOutputColumns(root, fixed_budget);
 	auto best = engine.Optimize(root, required);
 	REQUIRE(best.best);
-	auto artifact = NativePlanSelection::Extract(selected, root, *best.best, provider, fixed_budget, *binder);
+	auto artifact =
+	    NativePlanSelection::ExtractPhysicalTree(selected, root, *best.best, provider, fixed_budget, *binder);
 	REQUIRE_THROWS_MATCHES(
-	    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes), std::exception,
+	    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact)), std::exception,
 	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("row order is not guaranteed")));
 	con.Rollback();
 	auto recovered = con.Query("SELECT count(*) FROM cbo_top_key_source");
