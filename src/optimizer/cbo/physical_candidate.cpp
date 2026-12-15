@@ -3324,10 +3324,9 @@ struct NativePhysicalCandidateProvider::State {
 			auto length = maximum;
 			idx_t remaining = STANDARD_VECTOR_SIZE;
 			const auto shortest = minimum.GetIndex();
+			double oversized_fraction = 1;
+			idx_t ordinary_length = 0;
 			if (shortest != maximum) {
-				if (maximum > block.payload_bytes) {
-					continue;
-				}
 				const auto range = maximum - shortest;
 				double average = double(shortest) + double(range) / 2;
 				const auto total = StringStats::TotalStringLength(*stats);
@@ -3340,9 +3339,15 @@ struct NativePhysicalCandidateProvider::State {
 						average = observed;
 					}
 				}
-				if (shortest <= string_t::INLINE_LENGTH) {
-					// Approximate the distribution by its endpoints. Only the long values require heap storage.
-					const auto fraction = (average - double(shortest)) / double(range);
+				// Use endpoint frequencies when the two lengths require different allocation policies.
+				const auto fraction = (average - double(shortest)) / double(range);
+				if (!fraction && shortest <= string_t::INLINE_LENGTH) {
+					continue;
+				}
+				if (maximum > block.payload_bytes && shortest <= block.payload_bytes && fraction > 0) {
+					oversized_fraction = fraction;
+					ordinary_length = shortest <= string_t::INLINE_LENGTH ? 0 : shortest;
+				} else if (shortest <= string_t::INLINE_LENGTH) {
 					remaining = NativeCandidateEstimatedRows(fraction * STANDARD_VECTOR_SIZE);
 				} else {
 					length = idx_t(average);
@@ -3351,7 +3356,8 @@ struct NativePhysicalCandidateProvider::State {
 			if (length > block.payload_bytes) {
 				const auto bytes =
 				    BufferManager::GetAllocSize(AlignValue(idx_t(length)) + Storage::DEFAULT_BLOCK_HEADER_SIZE);
-				block.dedicated_heaps.push_back({block.vector_bytes.size() - 1, bytes});
+				block.dedicated_heaps.push_back(
+				    {block.vector_bytes.size() - 1, bytes, oversized_fraction, ordinary_length});
 				continue;
 			}
 			// ColumnDataCopy splits heaps at string boundaries, keeping the same descriptor vector.

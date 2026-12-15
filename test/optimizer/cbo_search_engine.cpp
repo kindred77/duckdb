@@ -4070,7 +4070,8 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 	const bool resume_join = GENERATE(false, true);
 	const bool deadline = GENERATE(false, true);
 	const bool prior_stage = GENERATE(false, true);
-	CAPTURE(pruning, resume_join, deadline, prior_stage);
+	const bool repeat_stop = GENERATE(false, true);
+	CAPTURE(pruning, resume_join, deadline, prior_stage, repeat_stop);
 	const idx_t timeout_ms = 250;
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -4091,6 +4092,7 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 	NativeRuleRegistry registry;
 	RegisterNativeJoinRules(registry);
 	auto initial = memo.GetVersion();
+	optional<idx_t> first_stop;
 	optional<idx_t> stopped;
 	idx_t retries = 0;
 	NativeRuleDefinition barrier;
@@ -4099,9 +4101,13 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 	barrier.promise = [&](GroupExpressionId, NativeRuleContext &context) {
 		if (stopped) {
 			retries++;
-		} else if (context.memo.GetVersion() != initial) {
-			stopped = context.memo.GetVersion();
-			if (deadline) {
+		} else if (context.memo.GetVersion() != first_stop.value_or(initial)) {
+			if (repeat_stop && !first_stop) {
+				first_stop = context.memo.GetVersion();
+			} else {
+				stopped = context.memo.GetVersion();
+			}
+			if (stopped && deadline) {
 				std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms + 10));
 			} else {
 				while (context.budget.TryConsumeWork(SearchWork::MATCH)) {
@@ -4136,6 +4142,9 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 	if (prior_stage) {
 		sequence.push_back({SearchStageId(0), vector<RuleId> {}});
 	}
+	if (repeat_stop) {
+		sequence.push_back({SearchStageId(5), nullopt, limit});
+	}
 	sequence.push_back(interrupted);
 	sequence.push_back({SearchStageId(20), next});
 	auto result = engine.OptimizeStages(root, required, sequence);
@@ -4156,7 +4165,22 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 		prior_work = prior.optional_work;
 	}
 	const auto &versions = provider.seed_versions.at(root.index);
-	CHECK(std::count(versions.begin(), versions.end(), initial) == (prior_stage && deadline ? 2 : 1));
+	CHECK(std::count(versions.begin(), versions.end(), initial) == (prior_stage && deadline && !repeat_stop ? 2 : 1));
+	if (repeat_stop) {
+		REQUIRE(first_stop);
+		REQUIRE(*first_stop > initial);
+		REQUIRE(*first_stop < *stopped);
+		const auto &first = stages[stages.size() - 3];
+		REQUIRE(first.result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+		REQUIRE(first.result.best);
+		CHECK(first.result.best->IsExecutable());
+		CHECK(first.result.best->key.stage == SearchStageId(5));
+		CHECK(first.result.best->key.statistics.memo == *first_stop);
+		CHECK(first.result.best != result.best);
+		CHECK(first.optional_work == limit);
+		prior_work += first.optional_work;
+		CHECK(std::count(versions.begin(), versions.end(), *first_stop) == (deadline ? 2 : 1));
+	}
 	CHECK(std::find(versions.begin(), versions.end(), *stopped) != versions.end());
 	const auto expected = deadline ? SearchOutcome::STAGE_TIMEOUT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITH_PLAN;
 	CHECK(partial.optional_work > 0);

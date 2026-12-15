@@ -113,6 +113,9 @@ struct CostCTEStorageBlock {
 	struct DedicatedHeap {
 		idx_t descriptor_index;
 		idx_t allocation_bytes;
+		double oversized_fraction = 1;
+		//! Non-inline bytes per ordinary value interspersed with oversized strings.
+		idx_t ordinary_length = 0;
 	};
 
 	idx_t payload_bytes;

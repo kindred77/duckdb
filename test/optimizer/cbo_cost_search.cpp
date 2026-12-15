@@ -970,6 +970,19 @@ TEST_CASE("CBO flat CTE allocation follows next-fit vector packing across blocks
 		cte.cte_materialization_block->dedicated_heaps.back().descriptor_index = invalid;
 		REQUIRE_THROWS_WITH(model.GetLowerBound(cte, {}), Catch::Contains("Invalid CBO CTE dedicated heap"));
 	}
+	cte.cte_materialization_rows = 16;
+	cte.cte_materialization_block = CostCTEStorageBlock {10, 32, {6}, {{0, 64, 0.25, 2}}};
+	CHECK(model.GetLowerBound(cte, {}).GetRequiredPeakMemory() == 5 * 32 + 4 * 64);
+	auto &mixed = cte.cte_materialization_block->dedicated_heaps.front();
+	mixed.ordinary_length = 6;
+	CHECK(model.GetLowerBound(cte, {}).GetRequiredPeakMemory() == 13 * 32 + 4 * 64);
+	mixed.ordinary_length = 11;
+	REQUIRE_THROWS_WITH(model.GetLowerBound(cte, {}), Catch::Contains("Invalid CBO CTE dedicated heap"));
+	mixed.ordinary_length = 0;
+	for (auto fraction : {0.0, 1.1}) {
+		mixed.oversized_fraction = fraction;
+		REQUIRE_THROWS_WITH(model.GetLowerBound(cte, {}), Catch::Contains("Invalid CBO CTE dedicated heap"));
+	}
 	cte.cte_materialization_block = CostCTEStorageBlock {10, 32, {6, 5}};
 	cte.cte_materialization_rows = (idx_t(1) << 32) * STANDARD_VECTOR_SIZE;
 	CHECK(model.GetLowerBound(cte, {}).GetRequiredPeakMemory() == double(idx_t(1) << 38));

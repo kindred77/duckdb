@@ -2875,6 +2875,54 @@ TEST_CASE("CBO CTE string storage accounts for descriptors and out-of-line paylo
 	}
 }
 
+TEST_CASE("CBO CTE mixed oversized strings reserve dedicated buffers only for long values",
+          "[cbo][cbo_plan_selection][cbo_cte_fixed_policy][cbo_cte_string_storage]") {
+	const idx_t small = GENERATE(8, 64);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	const auto large = buffers.GetBlockSize() + 17;
+	const idx_t rows = 8;
+	CAPTURE(small);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cte_strings AS SELECT lpad(i::VARCHAR, IF(i%2=0," +
+	                          to_string(large) + "," + to_string(small) + "), 'x') k FROM range(" + to_string(rows) +
+	                          ") t(i)"));
+	const string sql = "WITH q AS MATERIALIZED (SELECT k FROM cte_strings) SELECT k FROM q";
+	auto fixed = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::MATERIALIZE);
+	auto adaptive = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+	auto &cte = fixed.root->Cast<PhysicalCTE>();
+	auto returned = fixed.prepared->Execute();
+	REQUIRE_NO_FAIL(*returned);
+	REQUIRE(returned->Collection().Count() == rows);
+	REQUIRE(cte.working_table);
+	REQUIRE(cte.working_table->Count() == rows);
+	const auto bytes = cte.working_table->AllocationSize();
+	const auto ordinary = small <= string_t::INLINE_LENGTH ? 1 : 1 + rows / 2;
+	REQUIRE(bytes == ordinary * buffers.GetBlockSize() + rows / 2 * AlignValue(large));
+	const auto reserved =
+	    ordinary * buffers.GetBlockAllocSize() +
+	    rows / 2 * BufferManager::GetAllocSize(AlignValue(large) + Storage::DEFAULT_BLOCK_HEADER_SIZE);
+	CHECK(fixed.cost.memory_is_estimate);
+	CHECK(fixed.cost.GetRequiredPeakMemory() == reserved);
+	REQUIRE(adaptive.cost.deferred_memory);
+	CHECK(adaptive.cost.deferred_memory->conditional_peak_bytes == reserved);
+	CHECK(adaptive.cost.GetRequiredPeakMemory() == 0);
+	auto other = adaptive.prepared->Execute();
+	REQUIRE_NO_FAIL(*other);
+	REQUIRE(other->Collection().Count() == rows);
+	for (auto &result : {reference<QueryResult>(*returned), reference<QueryResult>(*other)}) {
+		idx_t row = 0;
+		while (auto chunk = result.get().Fetch()) {
+			for (idx_t i = 0; i < chunk->size(); i++) {
+				const auto length = row % 2 == 0 ? large : small;
+				const auto suffix = to_string(row++);
+				REQUIRE(chunk->GetValue(0, i) == Value(string(length - suffix.size(), 'x') + suffix));
+			}
+		}
+		CHECK(row == rows);
+	}
+}
+
 TEST_CASE("CBO CTE heaps follow the observed bytes of mixed length columns",
           "[cbo][cbo_plan_selection][cbo_cte_fixed_policy][cbo_cte_string_storage]") {
 	const bool reverse = GENERATE(false, true);
