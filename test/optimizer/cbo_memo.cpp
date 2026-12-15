@@ -1388,12 +1388,30 @@ TEST_CASE("CBO rejects unproven shared aggregate sources before publication",
 	con.Rollback();
 }
 
+struct SharedAggregateInput {
+	idx_t rows;
+	idx_t groups;
+	idx_t key_columns;
+};
+
+static string SharedAggregateBranch(idx_t key_columns) {
+	string branch = "SELECT k, count(*)";
+	for (idx_t i = 1; i < key_columns; i++) {
+		branch += ", k";
+	}
+	return branch + " FROM a GROUP BY k";
+}
+
 TEST_CASE("CBO common subplan rule retains both executable plans in one Memo",
           "[cbo][cbo_memo][cbo_shared_certificate]") {
+	const SharedAggregateInput inputs[] = {{100, 4, 1}, {1024, 4, 640}, {1024, 1024, 640}};
+	const auto [rows, groups, key_columns] = inputs[GENERATE(0, 1, 2)];
+	CAPTURE(rows, groups, key_columns);
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT i % 4 AS k FROM range(100) t(i)"));
-	const string branch = "SELECT k, count(*) FROM a GROUP BY k";
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT i % " + to_string(groups) + " AS k FROM range(" +
+	                          to_string(rows) + ") t(i)"));
+	const string branch = SharedAggregateBranch(key_columns);
 	const string sql = branch + " UNION ALL " + branch;
 	auto independent = con.Prepare(sql);
 	auto shared = con.Prepare(sql);
@@ -1432,7 +1450,15 @@ TEST_CASE("CBO common subplan rule retains both executable plans in one Memo",
 		SearchEngine engine(memo, statistics, budget, provider, false);
 		auto selected = engine.Optimize(root, required);
 		REQUIRE(selected.best);
+		REQUIRE(selected.outcome == SearchOutcome::COMPLETED);
+		CHECK(selected.best->expression == (groups == rows ? source : alternative));
 		auto &candidates = engine.GetOptimizationContext(selected.best->context).cost_contexts;
+		for (auto &candidate : candidates) {
+			if (candidate->expression != selected.best->expression && candidate->IsExecutable() &&
+			    candidate->cost.feasible) {
+				CHECK(selected.best->cost.total < candidate->cost.total);
+			}
+		}
 		auto install = [&](PreparedStatement &statement, GroupExpressionId expression, PhysicalOperatorType type) {
 			auto found = std::find_if(candidates.begin(), candidates.end(), [&](const auto &candidate) {
 				return candidate->expression == expression && candidate->IsExecutable() && candidate->cost.feasible &&
@@ -1456,27 +1482,37 @@ TEST_CASE("CBO common subplan rule retains both executable plans in one Memo",
 		for (auto &statement : {std::ref(*independent), std::ref(*shared)}) {
 			auto result = statement.get().Execute();
 			REQUIRE_NO_FAIL(*result);
-			REQUIRE(result->Collection().Count() == 8);
-			vector<idx_t> counts(4, 0);
-			for (idx_t row = 0; row < 8; row++) {
-				counts.at(result->Collection().GetValue(0, row).GetValue<int64_t>())++;
-				CHECK(result->Collection().GetValue(1, row) == Value::BIGINT(25));
+			REQUIRE(result->Collection().Count() == groups * 2);
+			REQUIRE(result->GetTypes().size() == key_columns + 1);
+			auto values = result->Collection().GetRows();
+			vector<idx_t> counts(groups, 0);
+			for (idx_t row = 0; row < groups * 2; row++) {
+				auto key = values.GetValue(0, row);
+				counts.at(key.GetValue<int64_t>())++;
+				for (idx_t col = 2; col <= key_columns; col++) {
+					if (values.GetValue(col, row) != key) {
+						CAPTURE(col, row);
+						FAIL("Shared aggregate key changed");
+					}
+				}
+				CHECK(values.GetValue(1, row) == Value::BIGINT(rows / groups));
 			}
-			CHECK(counts == vector<idx_t> {2, 2, 2, 2});
+			CHECK(counts == vector<idx_t>(groups, 2));
 		}
 	}
 }
 
 TEST_CASE("CBO common aggregate sharing competes with independent execution under pruning",
           "[cbo][cbo_memo][cbo_shared_certificate]") {
-	const auto rows = GENERATE(4, 100000);
-	CAPTURE(rows);
+	const SharedAggregateInput inputs[] = {{4, 4, 1}, {100000, 4, 1}, {1024, 4, 640}, {1024, 1024, 640}};
+	const auto [rows, groups, key_columns] = inputs[GENERATE(0, 1, 2, 3)];
+	CAPTURE(rows, groups, key_columns);
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(
-	    con.Query("SET threads=1; CREATE TABLE a AS SELECT i % 4 AS k FROM range(" + to_string(rows) + ") t(i)"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT i % " + to_string(groups) + " AS k FROM range(" +
+	                          to_string(rows) + ") t(i)"));
 	con.BeginTransaction();
-	const string branch = "SELECT k, count(*) FROM a GROUP BY k";
+	const string branch = SharedAggregateBranch(key_columns);
 	auto optimize = [&](bool enabled, bool pruning, idx_t quota, bool constrained = false) {
 		REQUIRE_NO_FAIL(con.Query(enabled ? "RESET disabled_optimizers" : "SET disabled_optimizers='common_subplan'"));
 		Parser parser(*con.context);
@@ -1513,6 +1549,14 @@ TEST_CASE("CBO common aggregate sharing competes with independent execution unde
 	CHECK(full.selected_cost <= disabled.selected_cost);
 	CHECK(pruned.selected_cost == Approx(full.selected_cost));
 	CHECK(materialized(pruned) == materialized(full));
+	REQUIRE(full.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(pruned.outcome == SearchOutcome::COMPLETED);
+	if (key_columns > 1) {
+		CHECK(materialized(full) == (groups == rows ? 0 : 1));
+		CHECK((full.selected_cost < disabled.selected_cost) == (groups < rows));
+		con.Rollback();
+		return;
+	}
 	CHECK(materialized(full) == 1);
 	auto limited_disabled = optimize(false, false, 300000, true);
 	auto limited = optimize(true, false, 300000, true);
