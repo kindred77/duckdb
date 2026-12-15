@@ -182,6 +182,16 @@ private:
 	struct BindingHistoryHash {
 		idx_t operator()(const BindingHistory &history) const;
 	};
+	//! One in-flight application, owned by the job responsible for completing it.
+	struct ApplicationProgress {
+		unique_ptr<NativeBindingCursor> cursor;
+		optional<MemoBinding> binding;
+		vector<NativeCandidateEmitter::Candidate> staged;
+		vector<BindingHistory> completed_bindings;
+		idx_t memo_version = 0;
+		idx_t memo_revision = 0;
+		idx_t scope = 0;
+	};
 	bool AppendBindingNode(GroupId group, GroupExpressionId expression, idx_t arity, vector<idx_t> &key);
 	bool NormalizeGeneratedBindings();
 	bool BuildBindingKey(const MemoBinding &binding, NativeRuleDependency dependency, vector<idx_t> &key,
@@ -201,7 +211,8 @@ private:
 	                                  optional_ptr<optional<ApplicationCheck>> checked = nullptr);
 	optional<bool> CheckApplicationComplete(GroupExpressionId expression, RuleId rule);
 	NativeRuleResult ApplyRule(GroupExpressionId expression, RuleId rule, idx_t stage,
-	                           optional<ApplicationCheck> checked = nullopt);
+	                           optional<ApplicationCheck> checked = nullopt,
+	                           optional_ptr<unique_ptr<ApplicationProgress>> continuation = nullptr);
 	void ResetApplications() noexcept;
 
 	bool IsRuleEnabled(const NativeRuleDefinition &rule) const;
@@ -223,6 +234,7 @@ private:
 	idx_t normalized_history_version = DConstants::INVALID_INDEX;
 	unordered_map<idx_t, unordered_map<idx_t, ApplicationCheckpoint>> completed_applications;
 	idx_t application_revision = 0;
+	idx_t application_scope = 0;
 	map<pair<idx_t, bool>, GroupDependency> group_dependency_ids;
 	unordered_map<vector<idx_t>, idx_t, BindingKeyHash> group_dependency_keys;
 	bool applying = false;

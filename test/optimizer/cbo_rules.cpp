@@ -1420,6 +1420,102 @@ TEST_CASE("CBO binding cursor resumes matching and materializing wide and deep b
 	REQUIRE(cursor.Next(binding) == MemoBindingResult::EXHAUSTED);
 }
 
+TEST_CASE("CBO exploration jobs resume a partially matched rule", "[cbo][cbo_exploration_jobs][cbo_rule_resume]") {
+	const auto scenario = GENERATE(0, 1, 2);
+	const bool late = scenario == 1;
+	const bool change_revision = scenario == 2;
+	CAPTURE(late, change_revision);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto left = memo.InsertLogicalPlan(RuleConstant(1, 7));
+	auto right = memo.InsertLogicalPlan(RuleConstant(2, 9));
+	const auto root = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(RuleConstant(1, 7), RuleConstant(2, 9)));
+	const auto expression = memo.GetRepresentativeExpressionId(root);
+	const auto projection = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                           {MemoPattern::CreateGroupPattern()});
+	vector<pair<GroupExpressionId, GroupExpressionId>> expected;
+	vector<pair<GroupExpressionId, GroupExpressionId>> observed;
+	NativeRuleDefinition rule;
+	rule.name = "resumable_cartesian_match";
+	rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	rule.pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT, {projection, projection});
+	rule.legal = [](const MemoBinding &, NativeRuleContext &) {
+		return true;
+	};
+	rule.generate = [&](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		for (idx_t i = 0; i < 7; i++) {
+			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+				return;
+			}
+		}
+		REQUIRE(binding.expression == expression);
+		auto pair = make_pair(binding.children[0].expression, binding.children[1].expression);
+		if (!expected.empty() && pair == expected.front()) {
+			auto copy = memo.CopyRepresentativePlan(root);
+			copy->ResolveOperatorTypes();
+			auto snapshot = NativeOperatorSnapshot::CaptureOperator(std::move(copy)).snapshot;
+			if (!emit.EmitCandidate(std::move(snapshot), memo.GetChildGroups(expression))) {
+				return;
+			}
+		}
+		observed.push_back(pair);
+	};
+	NativeRuleRegistry registry;
+	registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 30000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	if (late) {
+		REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
+		REQUIRE(observed.size() == 1);
+	}
+	for (idx_t i = 0; i < 8; i++) {
+		memo.MergeGroups(left, memo.InsertLogicalPlan(RuleConstant(3 + i, 7)));
+		memo.MergeGroups(right, memo.InsertLogicalPlan(RuleConstant(11 + i, 9)));
+	}
+	for (auto lhs : memo.GetLogicalGroupExpressions(left)) {
+		for (auto rhs : memo.GetLogicalGroupExpressions(right)) {
+			expected.emplace_back(lhs, rhs);
+		}
+	}
+	if (late) {
+		REQUIRE(expected.front() == observed.front());
+		expected.erase(expected.begin());
+		observed.clear();
+	}
+	const idx_t slice = 48;
+	auto result = SchedulerResult::BUDGET_EXHAUSTED;
+	idx_t stopped = 0;
+	bool inserted = false;
+	for (idx_t i = 0; i < 128 && result != SchedulerResult::COMPLETED; i++) {
+		SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		const auto before = budget.GetConsumedWork();
+		result = search.Explore(root);
+		REQUIRE(budget.GetConsumedWork() - before <= slice);
+		if (result == SchedulerResult::BUDGET_EXHAUSTED) {
+			REQUIRE(scope.IsSearchStopped());
+			stopped++;
+			if (change_revision && !inserted && !observed.empty()) {
+				REQUIRE(observed.front() == expected.front());
+				REQUIRE(search.GetCandidateRecords().empty());
+				REQUIRE(memo.InsertLogicalPlan(RuleConstant(100, 99)) != root);
+				observed.clear();
+				inserted = true;
+			}
+		}
+	}
+	REQUIRE(inserted == change_revision);
+	REQUIRE(stopped > 1);
+	REQUIRE(result == SchedulerResult::COMPLETED);
+	CHECK(observed == expected);
+	REQUIRE(search.GetCandidateRecords().size() == 1);
+	CHECK(search.GetCandidateRecords().front().insertion.expression == expression);
+	CHECK(search.GetMemoSearch().GetState(root) == MemoState::EXPLORED);
+}
+
 TEST_CASE("CBO binding cursor preserves output when its budget is exhausted", "[cbo][cbo_binding_cursor]") {
 	DuckDB db(nullptr);
 	Connection con(db);

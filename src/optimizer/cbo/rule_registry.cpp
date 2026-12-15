@@ -333,6 +333,7 @@ bool NativeRuleSearch::BuildFilterPropertiesKey(const MemoBinding &binding, cons
 void NativeRuleSearch::ResetApplications() noexcept {
 	completed_applications.clear();
 	application_revision++;
+	application_scope++;
 	group_dependency_ids.clear();
 	group_dependency_keys.clear();
 }
@@ -521,7 +522,8 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 }
 
 NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleId rule_id, idx_t stage,
-                                             optional<ApplicationCheck> checked) {
+                                             optional<ApplicationCheck> checked,
+                                             optional_ptr<unique_ptr<ApplicationProgress>> continuation) {
 	if (applying) {
 		throw InternalException("Cannot reenter native rule application");
 	}
@@ -534,6 +536,14 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 		}
 		bool &active;
 	} guard(applying);
+	unique_ptr<ApplicationProgress> saved;
+	if (continuation) {
+		saved = std::move(*continuation);
+		if (saved && (saved->memo_version != memo.GetVersion() || saved->memo_revision != memo.GetRevision() ||
+		              saved->scope != application_scope || budget.HasThrowingWorkLimit())) {
+			saved.reset();
+		}
+	}
 	auto group = memo.ResolveGroup(memo.GetExpressionGroup(expression));
 	auto &rule = registry.rules[rule_id.index];
 	if (!IsRuleEnabled(rule)) {
@@ -564,8 +574,6 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	if (binding_limit && !*binding_limit) {
 		return NativeRuleResult::BINDING_LIMIT;
 	}
-	vector<NativeCandidateEmitter::Candidate> staged;
-	vector<BindingHistory> completed_bindings;
 	const bool once = rule.dependency == NativeRuleDependency::BINDING_EXPRESSIONS ||
 	                  rule.dependency == NativeRuleDependency::BINDING_REGION ||
 	                  rule.dependency == NativeRuleDependency::BINDING_LAYOUTS ||
@@ -583,11 +591,21 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	if (rule.remaining_work_divisor) {
 		bound_work(budget.GetRemainingWork() / *rule.remaining_work_divisor);
 	}
+	if (continuation && !saved && !binding_limit && !work_limit && budget.HasLocalLimit() &&
+	    !budget.HasThrowingWorkLimit()) {
+		saved = make_uniq<ApplicationProgress>();
+		saved->memo_version = memo.GetVersion();
+		saved->memo_revision = memo.GetRevision();
+		saved->scope = application_scope;
+		saved->cursor = make_uniq<NativeBindingCursor>(memo, expression, rule.pattern, budget);
+	}
+	ApplicationProgress scratch;
+	auto &progress = saved ? *saved : scratch;
 	NativeRuleResult stop = NativeRuleResult::COMPLETED;
 	const bool record_application = (rule.dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES ||
 	                                 rule.dependency == NativeRuleDependency::BINDING_LAYOUTS ||
 	                                 rule.dependency == NativeRuleDependency::BINDING_STATISTICS) &&
-	                                !binding_limit && !work_limit && !budget.HasLocalLimit();
+	                                !binding_limit && !work_limit && !budget.HasLocalLimit() && !saved;
 	ApplicationCheckpoint checkpoint;
 	checkpoint.source_identity = memo.GetLogicalExpressionIdentity(expression);
 	bool complete_application = false;
@@ -625,13 +643,16 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 			trigger.legal = rule.legal(binding, context);
 			if (trigger.legal) {
 				if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+					if (saved) {
+						triggers.pop_back();
+					}
 					return false;
 				}
 				NativeCandidateEmitter emit(budget, binding.expression);
 				auto stage = [&]() {
 					trigger.candidates = emit.candidates.size();
 					for (auto &candidate : emit.candidates) {
-						staged.push_back(std::move(candidate));
+						progress.staged.push_back(std::move(candidate));
 					}
 				};
 				try {
@@ -642,13 +663,19 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 					}
 					throw;
 				}
-				stage();
+				if (!saved || !budget.IsExhausted()) {
+					stage();
+				}
 			}
 			trigger.completed = !budget.IsExhausted();
+			const auto completed = trigger.completed;
 			if (once && trigger.completed) {
-				completed_bindings.push_back(std::move(binding_key));
+				progress.completed_bindings.push_back(std::move(binding_key));
 			}
-			return trigger.completed;
+			if (saved && !completed) {
+				triggers.pop_back();
+			}
+			return completed;
 		};
 		idx_t bindings = 0;
 		bool limited = false;
@@ -676,17 +703,18 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 					}
 				};
 			}
-			auto result = NativeRuleAdapter::EnumerateBindings(
-			    memo, expression, rule.pattern, budget,
-			    [&](const MemoBinding &binding) {
-				    bindings++;
-				    if (!apply_binding(binding)) {
-					    return false;
-				    }
-				    limited = binding_limit && bindings >= *binding_limit;
-				    return !limited;
-			    },
-			    1000, std::move(on_read));
+			auto emit = [&](const MemoBinding &binding) {
+				bindings++;
+				if (!apply_binding(binding)) {
+					return false;
+				}
+				limited = binding_limit && bindings >= *binding_limit;
+				return !limited;
+			};
+			auto result = saved
+			                  ? NativeRuleAdapter::EnumerateBindings(memo, *saved->cursor, budget, saved->binding, emit)
+			                  : NativeRuleAdapter::EnumerateBindings(memo, expression, rule.pattern, budget, emit, 1000,
+			                                                         std::move(on_read));
 			if (record_application && result == MemoMatchResult::COMPLETED && !limited) {
 				if (!BuildApplicationKey(checkpoint, checkpoint.key)) {
 					return NativeRuleResult::BUDGET_EXHAUSTED;
@@ -700,6 +728,9 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 				complete_application = true;
 			}
 			if (result == MemoMatchResult::BUDGET_EXHAUSTED) {
+				if (saved) {
+					*continuation = std::move(saved);
+				}
 				return NativeRuleResult::BUDGET_EXHAUSTED;
 			}
 			if (result == MemoMatchResult::STOPPED && !limited) {
@@ -715,7 +746,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 			stop = NativeRuleResult::WORK_LIMIT;
 		}
 	}
-	for (auto &candidate : staged) {
+	for (auto &candidate : progress.staged) {
 		if (candidate.plan) {
 			if (!sink.InsertPlanCandidate(rule_id, candidate.source, group, std::move(*candidate.plan),
 			                              std::move(candidate.output_mapping))) {
@@ -726,7 +757,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 			return NativeRuleResult::BUDGET_EXHAUSTED;
 		}
 	}
-	for (auto &key : completed_bindings) {
+	for (auto &key : progress.completed_bindings) {
 		generated_bindings.insert(std::move(key));
 	}
 	if (complete_application && stop == NativeRuleResult::COMPLETED) {

@@ -251,7 +251,7 @@ struct MemoSearch::State {
 			    (version != search.CurrentVersion() && !CanUseCurrentInputs())) {
 				return SearchJobResult::COMPLETED;
 			}
-			auto result = search.rules->ApplyRule(expression, rule, search.stage.value_or(0), checked);
+			auto result = search.rules->ApplyRule(expression, rule, search.stage.value_or(0), checked, application);
 			scheduler.RecordState(GetTaskId(), static_cast<idx_t>(result));
 			return result == NativeRuleResult::BUDGET_EXHAUSTED ? SearchJobResult::YIELD : SearchJobResult::COMPLETED;
 		}
@@ -271,6 +271,7 @@ struct MemoSearch::State {
 		const idx_t identity;
 		const Version version;
 		const GroupPropertyVersion properties;
+		unique_ptr<NativeRuleSearch::ApplicationProgress> application;
 	};
 
 	class ExpressionExplorationJob final : public SearchJob {
@@ -442,6 +443,7 @@ struct MemoSearch::State {
 				next_child_expression = next_child = 0;
 				// A partially visited rule list must consult application history in the new revision.
 				next_rule = 0;
+				application.reset();
 			}
 			if (!expressions_scheduled) {
 				search.lifecycle.SetState(group, MemoState::EXPLORING);
@@ -491,8 +493,11 @@ struct MemoSearch::State {
 					if (!complete) {
 						return false;
 					}
-					if (!*complete) {
-						auto result = search.rules->ApplyRule(expression, rule, search.stage.value_or(0), checked);
+					if (*complete) {
+						application.reset();
+					} else {
+						auto result =
+						    search.rules->ApplyRule(expression, rule, search.stage.value_or(0), checked, application);
 						scheduler.RecordState(GetTaskId(), static_cast<idx_t>(result));
 						if (result == NativeRuleResult::BUDGET_EXHAUSTED) {
 							return false;
@@ -556,6 +561,7 @@ struct MemoSearch::State {
 		idx_t next_rule = 0;
 		CompletionProof group_completion;
 		CompletionProof expression_completion;
+		unique_ptr<NativeRuleSearch::ApplicationProgress> application;
 	};
 
 	class AllExplorationJob final : public SearchJob {
