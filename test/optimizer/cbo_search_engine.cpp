@@ -2517,6 +2517,14 @@ public:
 	    : NativePhysicalCandidateProvider(context, memo, statistics), memo(memo), initial_version(memo.GetVersion()),
 	      exhaust(exhaust) {
 	}
+	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
+	                                          const SearchEnvironment &environment, SearchBudget &budget) override {
+		seed_versions[group.index].push_back(memo.GetVersion());
+		return NativePhysicalCandidateProvider::GetSeedCandidates(group, required, environment, budget);
+	}
+
+	unordered_map<idx_t, vector<idx_t>> seed_versions;
+
 	ImplementationTemplateBatch GetImplementationTemplates(GroupExpressionId expression,
 	                                                       SearchBudget &budget) override {
 		if (exhaust && memo.GetVersion() != initial_version) {
@@ -2535,7 +2543,10 @@ private:
 
 TEST_CASE("CBO main job rebinds native root statistics after exploration", "[cbo][cbo_implementation_jobs]") {
 	const auto exhaust = GENERATE(false, true);
-	CAPTURE(exhaust);
+	const auto staged = GENERATE(false, true);
+	const auto timed = staged && GENERATE(false, true);
+	const auto pruning = GENERATE(false, true);
+	CAPTURE(exhaust, staged, timed, pruning);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
@@ -2569,13 +2580,29 @@ TEST_CASE("CBO main job rebinds native root statistics after exploration", "[cbo
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	ImplementationEpochProvider provider(*con.context, memo, statistics, exhaust);
 	NativeRuleSearch rules(optimizer, memo, budget, registry);
-	SearchEngine engine(memo, statistics, budget, provider, true, 100000, &rules);
+	SearchEngine engine(memo, statistics, budget, provider, pruning, 100000, &rules);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	auto initial = engine.CreateIncumbent(root, required);
 	REQUIRE(initial);
 	auto original_version = initial->key.statistics;
-	auto result = engine.Optimize(root, required);
+	const auto before = memo.GetVersion();
+	vector<SearchStage> stages;
+	if (staged) {
+		stages.push_back({SearchStageId(0), vector<RuleId> {}});
+	}
+	const auto last = SearchStageId(staged ? 1 : 0);
+	stages.push_back({last});
+	if (timed) {
+		stages.back().time_limit_ms = 60000;
+	}
+	auto result = engine.OptimizeStages(root, required, stages);
+	vector<idx_t> expected {before};
+	if (timed) {
+		expected.push_back(before);
+	}
+	expected.push_back(memo.GetVersion());
+	CHECK(provider.seed_versions.at(root.index) == expected);
 	REQUIRE(result.outcome == (exhaust ? SearchOutcome::BUDGET_WITH_PLAN : SearchOutcome::COMPLETED));
 	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 2);
 	REQUIRE(result.best);
@@ -2588,7 +2615,7 @@ TEST_CASE("CBO main job rebinds native root statistics after exploration", "[cbo
 	if (!exhaust) {
 		REQUIRE(engine.GetMemoState(root) >= MemoState::IMPLEMENTED);
 		auto used = budget.GetConsumedWork();
-		auto repeated = engine.Optimize(root, required);
+		auto repeated = engine.Optimize(root, required, {}, last);
 		REQUIRE(repeated.outcome == SearchOutcome::COMPLETED);
 		REQUIRE(budget.GetConsumedWork() == used);
 	}
