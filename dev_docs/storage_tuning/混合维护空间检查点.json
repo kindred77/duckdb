@@ -1,0 +1,521 @@
+{
+  "status": "formal_failed_original_120s_base_gc_catchup_gate",
+  "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\native_debt_formal_01",
+  "result": {
+    "exit_code": 1,
+    "csv_schema_valid": true,
+    "elapsed_seconds": 780.671537599992,
+    "frozen_unchanged": true,
+    "memory_cap_hit": false,
+    "sample_interval_seconds": 0.5,
+    "observation_errors": []
+  },
+  "protected_files": 81,
+  "space_anchors": [
+    {
+      "case": "rocks_2",
+      "phase": "ready",
+      "elapsed_us": "0",
+      "sst_files": "2",
+      "sst_bytes": "13097798",
+      "wal_files": "1",
+      "wal_bytes": "0",
+      "base_files": "2",
+      "base_bytes": "6889978"
+    },
+    {
+      "case": "rocks_2",
+      "phase": "stopped",
+      "elapsed_us": "600124324",
+      "sst_files": "4",
+      "sst_bytes": "15979245",
+      "wal_files": "1",
+      "wal_bytes": "744047",
+      "base_files": "83",
+      "base_bytes": "266883163"
+    },
+    {
+      "case": "rocks_2",
+      "phase": "drained",
+      "elapsed_us": "600287643",
+      "sst_files": "4",
+      "sst_bytes": "15979245",
+      "wal_files": "1",
+      "wal_bytes": "744047",
+      "base_files": "83",
+      "base_bytes": "266883163"
+    },
+    {
+      "case": "rocks_2",
+      "phase": "old_released",
+      "elapsed_us": "602308039",
+      "sst_files": "4",
+      "sst_bytes": "15979245",
+      "wal_files": "1",
+      "wal_bytes": "744288",
+      "base_files": "84",
+      "base_bytes": "266883227"
+    },
+    {
+      "case": "rocks_2",
+      "phase": "gc_wait",
+      "elapsed_us": "632475041",
+      "sst_files": "2",
+      "sst_bytes": "6490877",
+      "wal_files": "1",
+      "wal_bytes": "1296",
+      "base_files": "75",
+      "base_bytes": "240897901"
+    },
+    {
+      "case": "rocks_2",
+      "phase": "gc_wait",
+      "elapsed_us": "662534737",
+      "sst_files": "2",
+      "sst_bytes": "6490877",
+      "wal_files": "1",
+      "wal_bytes": "2754",
+      "base_files": "66",
+      "base_bytes": "212644985"
+    },
+    {
+      "case": "rocks_2",
+      "phase": "gc_wait",
+      "elapsed_us": "692601637",
+      "sst_files": "2",
+      "sst_bytes": "6490877",
+      "wal_files": "1",
+      "wal_bytes": "4374",
+      "base_files": "56",
+      "base_bytes": "181821174"
+    },
+    {
+      "case": "rocks_2",
+      "phase": "gc_wait",
+      "elapsed_us": "722674722",
+      "sst_files": "2",
+      "sst_bytes": "6490877",
+      "wal_files": "1",
+      "wal_bytes": "5994",
+      "base_files": "46",
+      "base_bytes": "151544965"
+    }
+  ],
+  "final_state": {
+    "case": "rocks_2",
+    "phase": "gc_wait",
+    "elapsed_us": "722674690",
+    "pending_bytes": "0",
+    "files": "46",
+    "live_bytes": "5955341",
+    "retired_bytes": "145589624",
+    "host_reserved_bytes": "1359353028",
+    "native_reserved_bytes": "1358954496",
+    "write_attempts": "2642"
+  },
+  "clients": {
+    "0": {
+      "ack": 1510,
+      "rejected": 911,
+      "unknown_or_other": 0,
+      "ack_30s": [
+        100,
+        82,
+        50,
+        51,
+        76,
+        85,
+        76,
+        73,
+        83,
+        83,
+        70,
+        72,
+        71,
+        62,
+        94,
+        76,
+        60,
+        89,
+        75,
+        81
+      ]
+    },
+    "1": {
+      "ack": 847,
+      "rejected": 1534,
+      "unknown_or_other": 0,
+      "ack_30s": [
+        23,
+        35,
+        55,
+        57,
+        30,
+        36,
+        29,
+        41,
+        42,
+        32,
+        47,
+        47,
+        41,
+        60,
+        33,
+        48,
+        52,
+        43,
+        53,
+        43
+      ]
+    }
+  },
+  "readers": {
+    "0": {
+      "count": 1750,
+      "completed_30s": [
+        86,
+        89,
+        80,
+        82,
+        80,
+        86,
+        81,
+        87,
+        88,
+        85,
+        91,
+        83,
+        91,
+        86,
+        93,
+        91,
+        88,
+        93,
+        92,
+        98
+      ]
+    },
+    "1": {
+      "count": 3697,
+      "completed_30s": [
+        183,
+        188,
+        171,
+        175,
+        164,
+        180,
+        170,
+        179,
+        189,
+        182,
+        187,
+        184,
+        185,
+        187,
+        191,
+        189,
+        193,
+        201,
+        197,
+        202
+      ]
+    }
+  },
+  "native_horizons": 30,
+  "native_closures": 64,
+  "native_denials": 19,
+  "post_gc_native_and_reopen_not_reached": true,
+  "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\native_debt_formal_failed_20261215a",
+  "memory": {
+    "samples": 1272,
+    "sampled_ws_max": 690196480,
+    "os_peak_ws_max": 704389120,
+    "sampled_private_max": 711507968
+  },
+  "gc_followup": {
+    "status": "local_8_and_80_file_and_adjacent_gates_passed_600s_rerun_pending",
+    "runs": {
+      "native_debt_gc_control_a_01": {
+        "exit_code": 0,
+        "csv_schema_valid": null,
+        "elapsed_seconds": 31.117088500177488,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false,
+        "sample_interval_seconds": 0.5,
+        "observation_errors": [],
+        "files": 8,
+        "release_to_zero_seconds": 24.376948,
+        "progress": [
+          {
+            "phase": "held",
+            "elapsed_us": "218",
+            "remaining": "8",
+            "host_reserved_bytes": "1363284860",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "released",
+            "elapsed_us": "49554",
+            "remaining": "8",
+            "host_reserved_bytes": "1359086804",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "progress",
+            "elapsed_us": "3100442",
+            "remaining": "7",
+            "host_reserved_bytes": "1359086804",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "progress",
+            "elapsed_us": "6122149",
+            "remaining": "6",
+            "host_reserved_bytes": "1359086804",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "progress",
+            "elapsed_us": "9223186",
+            "remaining": "5",
+            "host_reserved_bytes": "1359086804",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "progress",
+            "elapsed_us": "12222059",
+            "remaining": "4",
+            "host_reserved_bytes": "1359086804",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "progress",
+            "elapsed_us": "15234654",
+            "remaining": "3",
+            "host_reserved_bytes": "1367475412",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "progress",
+            "elapsed_us": "18315683",
+            "remaining": "2",
+            "host_reserved_bytes": "1363346644",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "progress",
+            "elapsed_us": "21371191",
+            "remaining": "1",
+            "host_reserved_bytes": "1363281108",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "progress",
+            "elapsed_us": "24426502",
+            "remaining": "0",
+            "host_reserved_bytes": "1363346644",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "reopened",
+            "elapsed_us": "24662918",
+            "remaining": "0",
+            "host_reserved_bytes": "1358954496",
+            "native_reserved_bytes": "1358954496"
+          }
+        ]
+      },
+      "native_debt_gc_control_b_01": {
+        "exit_code": 0,
+        "csv_schema_valid": null,
+        "elapsed_seconds": 8.033789200009778,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false,
+        "sample_interval_seconds": 0.5,
+        "observation_errors": [],
+        "files": 8,
+        "release_to_zero_seconds": 3.156264,
+        "progress": [
+          {
+            "phase": "held",
+            "elapsed_us": "233",
+            "remaining": "8",
+            "host_reserved_bytes": "1363284860",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "released",
+            "elapsed_us": "42811",
+            "remaining": "8",
+            "host_reserved_bytes": "1359086804",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "progress",
+            "elapsed_us": "3084748",
+            "remaining": "5",
+            "host_reserved_bytes": "1363346644",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "progress",
+            "elapsed_us": "3199075",
+            "remaining": "0",
+            "host_reserved_bytes": "1359086804",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "reopened",
+            "elapsed_us": "3500634",
+            "remaining": "0",
+            "host_reserved_bytes": "1358954496",
+            "native_reserved_bytes": "1358954496"
+          }
+        ]
+      },
+      "native_debt_gc_backlog_b_01": {
+        "exit_code": 0,
+        "csv_schema_valid": null,
+        "elapsed_seconds": 13.47547690011561,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false,
+        "sample_interval_seconds": 0.5,
+        "observation_errors": [],
+        "files": 80,
+        "release_to_zero_seconds": 3.144746,
+        "progress": [
+          {
+            "phase": "held",
+            "elapsed_us": "1986",
+            "remaining": "80",
+            "host_reserved_bytes": "1363284860",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "released",
+            "elapsed_us": "62483",
+            "remaining": "80",
+            "host_reserved_bytes": "1359086804",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "progress",
+            "elapsed_us": "2058969",
+            "remaining": "78",
+            "host_reserved_bytes": "1363346644",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "progress",
+            "elapsed_us": "2176565",
+            "remaining": "68",
+            "host_reserved_bytes": "1367475412",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "progress",
+            "elapsed_us": "2296723",
+            "remaining": "57",
+            "host_reserved_bytes": "1367475412",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "progress",
+            "elapsed_us": "2466415",
+            "remaining": "47",
+            "host_reserved_bytes": "1363346644",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "progress",
+            "elapsed_us": "2586462",
+            "remaining": "37",
+            "host_reserved_bytes": "1363346644",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "progress",
+            "elapsed_us": "2714822",
+            "remaining": "28",
+            "host_reserved_bytes": "1367475412",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "progress",
+            "elapsed_us": "2841839",
+            "remaining": "20",
+            "host_reserved_bytes": "1363346644",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "progress",
+            "elapsed_us": "2965250",
+            "remaining": "12",
+            "host_reserved_bytes": "1363281108",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "progress",
+            "elapsed_us": "3086232",
+            "remaining": "4",
+            "host_reserved_bytes": "1363281108",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "progress",
+            "elapsed_us": "3207229",
+            "remaining": "0",
+            "host_reserved_bytes": "1359086804",
+            "native_reserved_bytes": "1358954496"
+          },
+          {
+            "phase": "reopened",
+            "elapsed_us": "3483868",
+            "remaining": "0",
+            "host_reserved_bytes": "1358954496",
+            "native_reserved_bytes": "1358954496"
+          }
+        ]
+      },
+      "native_debt_gc_followup_green_01": {
+        "exit_code": 0,
+        "csv_schema_valid": null,
+        "elapsed_seconds": 68.03268150007352,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false,
+        "sample_interval_seconds": 0.5,
+        "observation_errors": [
+          {
+            "pid": 501800,
+            "seconds": 61.89199859998189,
+            "error": "[WinError 31] 连到系统上的设备没有发挥作用。"
+          },
+          {
+            "pid": 505840,
+            "seconds": 66.61753819999285,
+            "error": "[WinError 5] 拒绝访问。"
+          }
+        ]
+      },
+      "native_debt_gc_mixed_smoke_01": {
+        "exit_code": 0,
+        "csv_schema_valid": true,
+        "elapsed_seconds": 16.668817500118166,
+        "frozen_unchanged": true,
+        "memory_cap_hit": false,
+        "sample_interval_seconds": 0.5,
+        "observation_errors": []
+      }
+    },
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 65.1556865000166
+    },
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\native_debt_gc_followup_20261215a",
+    "per_task_reclaim_quota": 1,
+    "followups_only_after_actual_reclaim": 4,
+    "phase_order_preserved": true,
+    "idle_poll_seconds": 1,
+    "formal_failure_preserved": true
+  }
+}

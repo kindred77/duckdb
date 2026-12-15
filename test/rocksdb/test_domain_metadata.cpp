@@ -1,4 +1,5 @@
 #include "storage_test_helpers.hpp"
+#include "storage_file_observation.hpp"
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
 #include "../../extension/rocksdb/storage/reclaim_policy.h"
 #include "test_exception_matcher.hpp"
@@ -73,26 +74,9 @@ TEST_CASE("Real table Native reclaim preserves PK Delta bitmap and old snapshots
 	header = "phase,rows,sequence,sst_files,sst_bytes,wal_bytes,base_files,base_bytes,host_reserved,native_reserved\n";
 	fs.Write(*state_output, header.data(), header.size(), 0);
 	auto observe = [&](const string &phase, idx_t count) {
-		uint64_t sst_files = 0, sst_bytes = 0, wal_bytes = 0, base_files = 0, base_bytes = 0;
-		for (const auto &directory : {string("delta"), string("base")}) {
-			REQUIRE(fs.ListFiles(fs.JoinPath(root, directory), [&](OpenFileInfo &info) {
-				if (FileSystem::IsDirectory(info)) {
-					return;
-				}
-				idx_t bytes = 0;
-				REQUIRE(info.extended_info);
-				REQUIRE(info.extended_info->TryGetOption<idx_t>("file_size", bytes));
-				if (StringUtil::EndsWith(info.path, ".sst")) {
-					++sst_files;
-					sst_bytes += bytes;
-				} else if (StringUtil::EndsWith(info.path, ".log")) {
-					wal_bytes += bytes;
-				} else if (StringUtil::EndsWith(info.path, ".yhb")) {
-					++base_files;
-					base_bytes += bytes;
-				}
-			}));
-		}
+		const auto sizes = ObserveStorageFiles(fs, root);
+		const auto sst_files = sizes.sst_files, sst_bytes = sizes.sst_bytes, wal_bytes = sizes.wal_bytes;
+		const auto base_files = sizes.base_files, base_bytes = sizes.base_bytes;
 		REQUIRE(base_files == (retire && current_group != 1 ? 2 : 1));
 		const auto metrics = domain->Metrics();
 		auto line = phase + "," + std::to_string(count) + "," + std::to_string(metrics.native_sequence) + "," +
