@@ -1249,6 +1249,16 @@ struct NativePhysicalCandidateProvider::State {
 		}
 	}
 
+	static CostRelation EstimateRelation(const NativeStatisticsEstimate &estimate) {
+		const auto rows = double(estimate.estimated_rows);
+		return {rows, rows, estimate.width_bytes, estimate.has_unknown_rows, estimate.has_variable_width};
+	}
+
+	CostRelation RepresentativeRelation(GroupId group) {
+		// Slot remapping does not change cardinality, total width or variable-width status.
+		return EstimateRelation(statistics.GetExpressionEstimate(memo.GetRepresentativeExpressionId(group)));
+	}
+
 	class FunctionInputColumns {
 	public:
 		explicit FunctionInputColumns(NativeStatisticsView representative)
@@ -2370,8 +2380,7 @@ struct NativePhysicalCandidateProvider::State {
 			return properties;
 		};
 		result.cost.operation = CostOperation::LIMITED_DISTINCT;
-		result.cost.inputs = {CostRelation::FromStatistics(statistics.GetGroupStatistics(child), 0)};
-		result.cost.inputs[0].local_rows = result.cost.inputs[0].global_rows;
+		result.cost.inputs = {RepresentativeRelation(child)};
 		result.cost.topology = environment.topology;
 		BindNativeParameters(
 		    result, Register(expression, NativePhysicalImplementation::LIMITED_DISTINCT, {}, 0, work, program));
@@ -4065,18 +4074,19 @@ struct NativePhysicalCandidateProvider::State {
 			return derived;
 		};
 		auto estimate = statistics.GetExpressionEstimate(expression);
-		const auto rows = double(estimate.estimated_rows);
-		result.cost.output = {rows, rows, estimate.width_bytes, estimate.has_unknown_rows, estimate.has_variable_width};
+		result.cost.output = EstimateRelation(estimate);
+		const auto rows = result.cost.output.global_rows;
 		result.cost.topology = environment.topology;
 		optional<NativeStatisticsView> representative_input;
 		for (auto child : children) {
 			work.Step();
-			auto child_view = statistics.GetGroupStatistics(child);
-			result.cost.inputs.push_back(
-			    CostRelation::FromStatistics(child_view, double(child_view.GetEstimatedRows())));
 			if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
 			    (implementation == NativePhysicalImplementation::PROJECTION && !scalar.string_scan_inputs.empty())) {
-				representative_input.emplace(std::move(child_view));
+				representative_input.emplace(statistics.GetGroupStatistics(child));
+				result.cost.inputs.push_back(CostRelation::FromStatistics(
+				    *representative_input, double(representative_input->GetEstimatedRows())));
+			} else {
+				result.cost.inputs.push_back(RepresentativeRelation(child));
 			}
 		}
 		result.cost.extra_cpu_work =
@@ -4686,11 +4696,11 @@ struct NativePhysicalCandidateProvider::State {
 		result.derive = [properties](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
 			return properties;
 		};
-		auto view = statistics.GetGroupStatistics(group);
+		auto estimate = statistics.GetExpressionEstimate(result.expression);
 		result.cost.operation = CostOperation::SORT;
-		result.cost.output = CostRelation::FromStatistics(view, double(view.GetEstimatedRows()));
+		result.cost.output = EstimateRelation(estimate);
 		result.cost.extra_cpu_work =
-		    MinValue(std::numeric_limits<double>::max(), collation_functions * double(view.GetEstimatedRows()));
+		    MinValue(std::numeric_limits<double>::max(), collation_functions * result.cost.output.global_rows);
 		result.cost.inputs = {result.cost.output};
 		vector<ColumnBinding> bindings;
 		for (idx_t i = 0; i < columns.size(); i++) {
@@ -4700,7 +4710,7 @@ struct NativePhysicalCandidateProvider::State {
 		PrepareSortCost(enforced_keys, columns, std::move(bindings), {}, work, result.cost);
 		result.cost.topology = environment.topology;
 		BindNativeParameters(result, Register(result.expression, NativePhysicalImplementation::ORDER, required.order,
-		                                      view.GetEstimatedRows(), work, std::move(enforced_keys)));
+		                                      estimate.estimated_rows, work, std::move(enforced_keys)));
 		FinalizePlanCost(result, NativePhysicalImplementation::ORDER, collation_functions, environment, work, {});
 		PrepareStatisticsRequests(result, work);
 		result.executable = true;
