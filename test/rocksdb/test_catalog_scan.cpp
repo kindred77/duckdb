@@ -3167,6 +3167,73 @@ TEST_CASE("Original staged binding validates mode evaluator and native typed ear
 	connection.Rollback();
 }
 
+TEST_CASE("Identical cumulative Delta updates omit only unchanged records and retain write fences",
+          "[rocks_delta_identical]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection writer(db), old_reader(db), stale(db);
+	Execute(writer,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	auto native = domain_detail::CreateHostNativeResources(BufferManager::GetBufferManager(*db.instance));
+	RegisterTestNativeStorage(*db.instance, "rocks_identical_test", native, true);
+	Execute(writer, "ATTACH " + SQLString::ToString(TestCreatePath("identical-delta")) +
+	                    " AS rocks (TYPE rocks_identical_test)");
+	Execute(writer, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY,v VARCHAR,n DOUBLE,b BOOLEAN)");
+	Execute(writer, "INSERT INTO rocks.main.t VALUES(1,'base',1,true),(2,NULL,NULL,NULL),(3,'',0,false)");
+	writer.BeginTransaction();
+	auto domain = Catalog::GetCatalog(*writer.context, Identifier("rocks")).Cast<RocksCatalog>().Domain();
+	const auto table = *domain->CaptureSnapshot()->CatalogName(*domain->CaptureSnapshot()->CatalogName(0, "main"), "t");
+	writer.Commit();
+	test_support::FlushBase(*domain, table);
+	Execute(writer, "UPDATE rocks.main.t SET v=CASE WHEN id=1 THEN chr(20013)||chr(128578)||chr(0)||rpad('x',8192,'x') "
+	                "ELSE v END,n=CASE WHEN id=3 THEN '-0.0'::DOUBLE ELSE n END,b=b");
+	auto probe = [&](const string &update) {
+		writer.BeginTransaction();
+		REQUIRE(RunQuery(writer, "UPDATE rocks.main.t SET " + update)->Collection().GetValue(0, 0) == Value::BIGINT(3));
+		auto &storage = Catalog::GetCatalog(*writer.context, Identifier("rocks"))
+		                    .Cast<RocksCatalog>()
+		                    .TransactionFor(*writer.context)
+		                    .Storage();
+		auto prepared = storage.PrepareCommit();
+		const auto metrics = prepared->Metrics();
+		prepared.reset();
+		writer.Rollback();
+		return metrics;
+	};
+	const auto identical = probe("v=v,n=n,b=b");
+	const auto changed = probe("v=CASE WHEN id=1 THEN v||'!' ELSE v END,n=n,b=b");
+	REQUIRE(changed.mutation_count == identical.mutation_count + 1);
+	REQUIRE(changed.serialized_bytes > identical.serialized_bytes + 8192);
+	auto expected = RunQuery(writer, "SELECT id,v,n,b FROM rocks.main.t ORDER BY id");
+	REQUIRE(expected->Collection().GetValue(1, 1).IsNull());
+	REQUIRE(expected->Collection().GetValue(1, 2) == Value(""));
+	REQUIRE(RunQuery(writer, "SELECT signbit(n) FROM rocks.main.t WHERE id=3")->Collection().GetValue(0, 0) ==
+	        Value::BOOLEAN(true));
+	old_reader.BeginTransaction();
+	EqualStorageColumns(RunQuery(old_reader, "SELECT id,v,n,b FROM rocks.main.t ORDER BY id")->Collection(),
+	                    expected->Collection());
+	stale.BeginTransaction();
+	Execute(stale, "UPDATE rocks.main.t SET v='stale' WHERE id=1");
+	const auto version = domain->CaptureSnapshot()->Table(table).write_version;
+	REQUIRE(RunQuery(writer, "UPDATE rocks.main.t SET v=v,n=n,b=b")->Collection().GetValue(0, 0) == Value::BIGINT(3));
+	REQUIRE(domain->CaptureSnapshot()->Table(table).write_version > version);
+	auto rejected = stale.Query("COMMIT");
+	REQUIRE(rejected->HasError());
+	REQUIRE(rejected->GetError().find("table write version changed") != string::npos);
+	EqualStorageColumns(RunQuery(writer, "SELECT id,v,n,b FROM rocks.main.t ORDER BY id")->Collection(),
+	                    expected->Collection());
+	writer.BeginTransaction();
+	Execute(writer, "UPDATE rocks.main.t SET v='private' WHERE id=1");
+	Execute(writer, "UPDATE rocks.main.t SET v=v WHERE id=1");
+	REQUIRE(RunQuery(writer, "SELECT v FROM rocks.main.t WHERE id=1")->Collection().GetValue(0, 0) == Value("private"));
+	writer.Rollback();
+	Execute(writer, "UPDATE rocks.main.t SET v=v||'!' WHERE id=1");
+	EqualStorageColumns(RunQuery(old_reader, "SELECT id,v,n,b FROM rocks.main.t ORDER BY id")->Collection(),
+	                    expected->Collection());
+	old_reader.Commit();
+}
+
 TEST_CASE("Native PK equality access uses original index and preserves complete SQL projections",
           "[rocks_scan_pk_lookup]") {
 	for (const bool use_cbo : {false, true}) {
@@ -7703,6 +7770,8 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 	const bool mutations = mode == "variable_mutations" || mode == "variable_mutations_smoke";
 	const bool variable = mutations || mode == "variable" || mode == "variable_smoke";
 	const bool smoke = mode == "smoke" || mode == "variable_smoke" || mode == "variable_mutations_smoke";
+	const bool write_probe = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WIDE_WRITE_PROBE").empty();
+	REQUIRE((!write_probe || (mutations && smoke)));
 	const idx_t rows = smoke ? 8192 : 2 * 65536 + 8192;
 	constexpr idx_t text_columns = 16, columns = text_columns + 3, batch_rows = 1024;
 	DBConfig config;
@@ -8029,6 +8098,72 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 			       " SET " + assignments + " WHERE id>=" + std::to_string(first) + " AND id<" +
 			           std::to_string(first + 128),
 			       128);
+		}
+		if (write_probe) {
+			auto prepared_work =
+			    open(".wide_prepared.csv",
+			         "case,affected_rows,mutations,serialized_bytes,buffer_capacity,reserved_bytes,admissible\n");
+			auto probe = [&](const string &name, const string &updates, const string &predicate) {
+				writer.BeginTransaction();
+				auto result = RunQuery(writer, "UPDATE wide.main.t SET " + updates + " WHERE " + predicate);
+				auto &catalog = Catalog::GetCatalog(*writer.context, Identifier("wide")).Cast<RocksCatalog>();
+				auto &storage = catalog.TransactionFor(*writer.context).Storage();
+				auto prepared = storage.PrepareCommit();
+				const auto metrics = prepared->Metrics();
+				const auto estimate = native->EstimateWrite(metrics.serialized_bytes, metrics.mutation_count);
+				append(*prepared_work,
+				       name + "," + result->Collection().GetValue(0, 0).ToString() + "," +
+				           std::to_string(metrics.mutation_count) + "," + std::to_string(metrics.serialized_bytes) +
+				           "," + std::to_string(metrics.native_buffer_capacity) + "," +
+				           std::to_string(metrics.reserved_bytes) + "," + (estimate.ok() ? "1" : "0") + "\n");
+				prepared.reset();
+				writer.Rollback();
+			};
+			probe("changed_128", assignments, "id>=1408 AND id<1536");
+			probe("changed_1", assignments, "id=1408");
+			probe("column_128", assignments.substr(0, assignments.find(",v1=")), "id>=1408 AND id<1536");
+			probe("identical_128", assignments, "id>=1024 AND id<1152");
+			const vector<string> statements {
+			    "UPDATE wide.main.t SET " + assignments + " WHERE id>=1024 AND id<1152",
+			    "UPDATE wide.main.t SET v0=left(v0,length(v0)-1)||CASE WHEN right(v0,1)='~' THEN '#' ELSE '~' END WHERE id=1401",
+			    "SELECT id,length(v0),d,b FROM wide.main.t WHERE id=17",
+			    "SELECT count(*),sum(id),sum(length(v15)) FROM wide.main.t WHERE v7>='8' AND v7<'9'"};
+			vector<unique_ptr<QueryResult>> controls;
+			for (idx_t query = 2; query < statements.size(); ++query) {
+				auto sql = statements[query];
+				sql.replace(sql.find("wide.main.t"), 11, "oracle");
+				controls.push_back(RunQuery(writer, sql));
+			}
+			auto timings = open(".wide_delta_timing.csv", "query,sample,duration_us,rows,columns\n");
+			string timing_rows;
+			for (idx_t round = 0; round < 6; ++round) {
+				for (idx_t query = 0; query < statements.size(); ++query) {
+					const auto start = std::chrono::steady_clock::now();
+					auto result = writer.Query(statements[query]);
+					result->Complete();
+					const auto duration =
+					    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start)
+					        .count();
+					INFO((result->HasError() ? result->GetError() : string()));
+					REQUIRE_FALSE(result->HasError());
+					if (query < 2) {
+						REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(query ? 1 : 128));
+						if (query == 1) {
+							auto sql = statements[query];
+							sql.replace(sql.find("wide.main.t"), 11, "oracle");
+							Execute(writer, sql);
+						}
+					} else {
+						EqualStorageColumns(result->Collection(), controls[query - 2]->Collection());
+					}
+					if (round >= 2) {
+						timing_rows += std::to_string(query) + "," + std::to_string(round - 2) + "," +
+						               std::to_string(duration) + "," + std::to_string(result->RowCount()) + "," +
+						               std::to_string(result->ColumnCount()) + "\n";
+					}
+				}
+			}
+			append(*timings, std::move(timing_rows));
 		}
 		const auto deleted = (rows + 256 - 31) / 257;
 		change("delete", "DELETE FROM ", " WHERE id%257=31", deleted);
