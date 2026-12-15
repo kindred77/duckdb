@@ -145,5 +145,24 @@
       "exit_code": 0,
       "elapsed_seconds": 44.33763610012829
     }
+  },
+  "integration": {
+    "head": "7198a1584739bfb6776b9c43dd6215cba050ceb7",
+    "remote": "19b983c7357",
+    "reviewed_commit": "6187efa3e91",
+    "build": ".superpowers/sdd/storage_s2_s3/runs/native_continuous_merge_build_01",
+    "build_steps": 8,
+    "build_seconds": 55.82168350019492,
+    "gate": "F:/db_test_data/storage_tuning_20261213/runs/native_continuous_merge_green_01",
+    "passed": 12,
+    "skipped": 0,
+    "test_seconds": 18,
+    "driver_seconds": 20.30501060001552,
+    "frozen_unchanged": true,
+    "csv_schema_valid": true,
+    "memory_samples": 27,
+    "core_cpp_tests_enabled": false,
+    "manifest": "F:/db_test_data/storage_tuning_20261213/evidence/native_continuous_merged_20261215a/manifest.json",
+    "manifest_sha256": "0fd3e4ba54ca7474c8b1fdfa05f03cfd40b456a71e91fba40ae6452e39fca515"
   }
 }

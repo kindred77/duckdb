@@ -37,3 +37,5 @@
 原始 run 均在 `F:/db_test_data/storage_tuning_20261213/runs/native_continuous_*`。源码、最终测试 bundle、cache、runner 与 manifest 在 `evidence/native_continuous_final_20261215a`；五个生产模块哈希与前轮归档完全一致并复用原归档引用。正式测试绑定其原 inputs 身份，不冒充最终 runner 的新哈希。小摘要见[检查点](Native持续回收检查点.json)。
 
 本切片补齐了受控重复 horizon 的进展证据。P0 更长混合维护债务、正式资源明细与更广容量仍开放；P1 Base 读取/认证及 DML、非 PK 条件/聚合，P2 PK/写入摊销继续推进。
+
+共享远端6187efa3e91/19b983c7357已审查并正常合并：绑定历史归并在同一Memo修订保留节点/附加键/统计位置，修订或作用域变化重验、整表完成才替换，新历史插入前关闭借用迭代器。公共rule_registry.hpp依赖闭包六目标8步/55.822秒真实重建通过；native_continuous_merge_green_01为12项/18秒、0skip，冻结/CSV及27条内存样本通过，含原单horizon控制及Base/CBO实际源/列事实/staged/多tablet。core C++仍OFF，不冒称远端183项core单测；源/六模块/cache归档native_continuous_merged_20261215a，原正式维护窗口仍绑定原冻结模块，不重复长窗口。
