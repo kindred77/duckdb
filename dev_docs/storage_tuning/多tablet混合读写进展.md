@@ -36,3 +36,5 @@ debt_wake_multitablet_mixed_01通过：1项/108秒、0跳过，driver110.088秒�
 multitablet_mixed_shared_checks_01的CBO竞争、PK/冻结PK、staged source、保留输出及原投影映射SQL文件共6项/21秒、0跳过通过；multitablet_mixed_shared_cli_01的24项实际RBO/CBO SQL精确结果通过，含原16项及32列重复输出、4/128分组、相同/重排消费者的8项，每项PREPARE后执行两次。均冻结一致。integrated_image保存模块/36项源身份，不能将它冒充前述after_image的60秒测量身份；存储生产实现本轮未修改，不重跑60秒或原长窗。core C++成本/固定候选测试开关仍OFF，Linux未测，不用CLI语义检查冒充其验收。
 
 推送前再合并d19c85aa14e的7行CTE成本计价：只在非lower-bound且有原materialization block时按输入chunk数计vector/heap segment初始化成本，不改运行时准入。合并HEADc27e260d465，实际六目标8步/54.021秒重建；multitablet_mixed_cte_cost_checks_01的CBO竞争及投影映射SQL文件2项/2秒，multitablet_mixed_cte_cost_cli_01原24项实际SQL均通过、冻结一致。另存cte_cost_image，原60秒结论仍绑定after_image；未重跑混合读写或无关存储门，core C++新成本门仍未运行。
+
+追加远端94dfa6203ac仅修改core C++ join探索/连续超时测试及优化器文档，已审查，不含生产路径；当前core C++开关OFF，该测试不在本机验收范围，不因它重复构建/运行存储或CTE检查。
