@@ -8464,7 +8464,7 @@ TEST_CASE("CBO filter rewrite comparison retains remapped scalar coordinates", "
 
 TEST_CASE("CBO filter rewrite compares scan predicates with their frozen source",
           "[cbo][cbo_filter_locality][cbo_scan_filter_observation]") {
-	const auto mutation = GENERATE(0, 1, 2);
+	const auto mutation = GENERATE(0, 1, 2, 3);
 	CAPTURE(mutation);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -8472,7 +8472,8 @@ TEST_CASE("CBO filter rewrite compares scan predicates with their frozen source"
 	                          "INSERT INTO scan_observation VALUES (1),(8),(9),(NULL)"));
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	parser.ParseQuery("SELECT k+1 FROM scan_observation");
+	const bool incoming = mutation == 3;
+	parser.ParseQuery(string("SELECT k+1 FROM scan_observation") + (incoming ? " WHERE k<9" : ""));
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
@@ -8481,8 +8482,8 @@ TEST_CASE("CBO filter rewrite compares scan predicates with their frozen source"
 	idx_t copies = 0;
 	function.BindInfoMutable() = make_uniq<PropertyReadCopyObserver>(copies);
 	function.GetChildrenMutable()[0] = make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0);
-	auto scan = std::move(planner.plan->children[0]);
-	auto &get = scan->Cast<LogicalGet>();
+	auto input = std::move(planner.plan->children[0]);
+	auto &get = (incoming ? input->children.at(0) : input)->Cast<LogicalGet>();
 	auto predicate = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHANOREQUALTO, std::move(value),
 	                                                   make_uniq<BoundConstantExpression>(Value::INTEGER(9)));
 	get.table_filters.PushFilter(ProjectionIndex(0), make_uniq<ExpressionFilter>(std::move(predicate)));
@@ -8503,7 +8504,7 @@ TEST_CASE("CBO filter rewrite compares scan predicates with their frozen source"
 		};
 	}
 	Memo memo;
-	auto root = memo.InsertLogicalPlan(std::move(scan));
+	auto root = memo.InsertLogicalPlan(std::move(input));
 	auto source = memo.GetRepresentativeExpressionId(root);
 	Optimizer optimizer(*planner.binder, *con.context);
 	SearchBudget budget(*con.context, 100000);
@@ -8514,10 +8515,13 @@ TEST_CASE("CBO filter rewrite compares scan predicates with their frozen source"
 	REQUIRE(rules.ApplyRule(source, RuleId(0)) == NativeRuleResult::COMPLETED);
 	REQUIRE(rules.GetCandidateRecords().size() == (mutation ? 1 : 0));
 	if (!mutation) {
-		CHECK(copies == 1);
+		CHECK(copies == 0);
+		REQUIRE(rules.GetRuleTriggers().size() == 1);
+		CHECK_FALSE(rules.GetRuleTriggers()[0].legal);
 	} else {
 		auto candidate = rules.GetCandidateRecords()[0].insertion.expression;
-		const auto &before = memo.GetOperatorSnapshot(source).GetOperator().Cast<LogicalGet>();
+		const auto scan = incoming ? memo.GetRepresentativeExpressionId(memo.GetChildGroups(source)[0]) : source;
+		const auto &before = memo.GetOperatorSnapshot(scan).GetOperator().Cast<LogicalGet>();
 		const auto &after = memo.GetOperatorSnapshot(candidate).GetOperator().Cast<LogicalGet>();
 		const auto &original = before.table_filters.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>();
 		const auto &rewritten = after.table_filters.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>();
@@ -8529,7 +8533,11 @@ TEST_CASE("CBO filter rewrite compares scan predicates with their frozen source"
 		REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
 		auto rows = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
 		REQUIRE_NO_FAIL(*rows);
-		CHECK(CHECK_COLUMN(rows, 0, {8, 9}));
+		if (incoming) {
+			CHECK(CHECK_COLUMN(rows, 0, {8}));
+		} else {
+			CHECK(CHECK_COLUMN(rows, 0, {8, 9}));
+		}
 	}
 	con.Rollback();
 }
