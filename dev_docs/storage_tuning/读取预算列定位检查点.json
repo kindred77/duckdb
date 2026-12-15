@@ -1,5 +1,5 @@
 {
-  "status": "column_position_hint_local_gates_passed_integration_pending",
+  "status": "column_position_hint_local_and_integration_gates_passed",
   "scope": "ReadPageWorkspaceBound schema search only; same formulas and canonical directory",
   "records": 192,
   "all_non_time_and_budget_checksums_equal": true,
@@ -201,5 +201,23 @@
   "sql_speedup_claimed": false,
   "rss_reduction_claimed": false,
   "manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\workspace_schema_final_20261215a\\manifest.json",
-  "manifest_sha256": "2aaf7f409ec42371acfd80334040d371f23a915f1e8ef95c74b1ff74f731acd9"
+  "manifest_sha256": "2aaf7f409ec42371acfd80334040d371f23a915f1e8ef95c74b1ff74f731acd9",
+  "integration": {
+    "head": "76438f84e26fefcb04d8a7b5e6374d6f92d64090",
+    "remote": "12227ce86b2",
+    "reviewed": [
+      "eedc88133b2",
+      "12227ce86b2"
+    ],
+    "build_steps": 10,
+    "build_seconds": 64.0904935,
+    "gate": "workspace_schema_merge_green_01",
+    "passed": 19,
+    "skipped": 0,
+    "seconds": 19,
+    "frozen_unchanged": true,
+    "core_cpp_enabled": false,
+    "manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\workspace_schema_merged_20261215a\\manifest.json",
+    "manifest_sha256": "d1b391a541c8f89e43eea09a47be6e3ec371b86ed31e581092e8a2960d932162"
+  }
 }
