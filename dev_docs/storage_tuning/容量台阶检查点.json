@@ -1098,5 +1098,314 @@
       "Not a same-version memory optimization comparison or a stable end-to-end speedup claim.",
       "Does not prove TB, beyond-RAM, long stability, Native LSM recovery or fairness."
     ]
+  },
+  "entropy_capacity": {
+    "base_head": "f0a8b592d7d",
+    "status": "bounded_baseline_completed_integration_passed",
+    "production_changes": false,
+    "unchanged_product_review": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\entropy_capacity_before_20261215a\\driver_review.json",
+    "manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\entropy_capacity_final_20261215a\\manifest.json",
+    "data_model": "same BIGINT id / 64-char VARCHAR / NULL stride 19; sha256 hex of fixed prefix + id; hex not incompressible bytes",
+    "query_scope": "clean/windowed/default16threads+64async/manual Base flush/LSM normal; no preloaded compute",
+    "runs": {
+      "entropy_capacity_control_smoke_01": {
+        "result": "F:\\db_test_data\\storage_tuning_20261213\\runs\\entropy_capacity_control_smoke_01\\result.json",
+        "result_sha256": "e5602908d099dbf9707dde54e5e837f1b0866beedb01e8f783d3cd738f3bd3d6",
+        "elapsed_seconds": 24.381919200066477,
+        "frozen_unchanged": true,
+        "rows": 532480,
+        "csv_records": 25,
+        "plans": 4,
+        "source_records": 4,
+        "full_value_windows_per_check": 9,
+        "full_value_checks": 4,
+        "window_limit": 65536,
+        "preloaded_compute": false,
+        "row_groups": 2,
+        "file_count": 1,
+        "file_references": [
+          2
+        ],
+        "base_file_bytes": 6892020,
+        "pending_bytes": 0,
+        "host_limit_bytes": 26843545600,
+        "sampled_peak_working_set": 334712832,
+        "sampled_peak_private_bytes": 324321280,
+        "samples": 39,
+        "source_producing_threads": {
+          "rocks_sql_0": 1,
+          "native_sql_0": 5,
+          "rocks_sql_1": 1,
+          "native_sql_1": 5
+        },
+        "median_ms": {
+          "rocks_sql_0": 36.9545,
+          "rocks_sql_1": 44.1945,
+          "native_sql_0": 3.714,
+          "native_sql_1": 13.346,
+          "supply_0": 50.744
+        },
+        "rocks_work": {
+          "0": {
+            "base_bytes": 2137088,
+            "base_pages": 520,
+            "base_cells_reused": 532480,
+            "read_data_ns": 39780800,
+            "base_payload_read_ns": 3226400,
+            "base_payload_auth_ns": 12828300,
+            "base_decode_ns": 6844700,
+            "base_copy_ns": 19900,
+            "read_prepare_ns": 4390500,
+            "read_visibility_ns": 3077000
+          },
+          "1": {
+            "base_bytes": 4670196,
+            "base_pages": 520,
+            "base_cells_reused": 532480,
+            "read_data_ns": 34095100,
+            "base_payload_read_ns": 2335900,
+            "base_payload_auth_ns": 15032200,
+            "base_decode_ns": 5470800,
+            "base_copy_ns": 14000,
+            "read_prepare_ns": 2454100,
+            "read_visibility_ns": 1724300
+          }
+        }
+      },
+      "entropy_capacity_smoke_01": {
+        "result": "F:\\db_test_data\\storage_tuning_20261213\\runs\\entropy_capacity_smoke_01\\result.json",
+        "result_sha256": "bffcf21450c9323eeacf2ec9566490138a503f83b54880c4e3a8cb25babf0868",
+        "elapsed_seconds": 28.78913710010238,
+        "frozen_unchanged": true,
+        "rows": 532480,
+        "csv_records": 25,
+        "plans": 4,
+        "source_records": 4,
+        "full_value_windows_per_check": 9,
+        "full_value_checks": 4,
+        "window_limit": 65536,
+        "preloaded_compute": false,
+        "row_groups": 2,
+        "file_count": 1,
+        "file_references": [
+          2
+        ],
+        "base_file_bytes": 36682080,
+        "pending_bytes": 0,
+        "host_limit_bytes": 26843545600,
+        "sampled_peak_working_set": 350441472,
+        "sampled_peak_private_bytes": 342315008,
+        "samples": 46,
+        "source_producing_threads": {
+          "rocks_sql_0": 1,
+          "native_sql_0": 5,
+          "rocks_sql_1": 1,
+          "native_sql_1": 5
+        },
+        "median_ms": {
+          "rocks_sql_0": 38.459,
+          "rocks_sql_1": 211.8295,
+          "native_sql_0": 3.2115,
+          "native_sql_1": 10.045,
+          "supply_0": 280.637
+        },
+        "rocks_work": {
+          "0": {
+            "base_bytes": 2137088,
+            "base_pages": 520,
+            "base_cells_reused": 532480,
+            "read_data_ns": 23119800,
+            "base_payload_read_ns": 2075300,
+            "base_payload_auth_ns": 7082000,
+            "base_decode_ns": 4105400,
+            "base_copy_ns": 14700,
+            "read_prepare_ns": 2463100,
+            "read_visibility_ns": 1707000
+          },
+          "1": {
+            "base_bytes": 34460256,
+            "base_pages": 520,
+            "base_cells_reused": 532480,
+            "read_data_ns": 256958400,
+            "base_payload_read_ns": 132081900,
+            "base_payload_auth_ns": 107310400,
+            "base_decode_ns": 5147600,
+            "base_copy_ns": 17200,
+            "read_prepare_ns": 2610900,
+            "read_visibility_ns": 1735500
+          }
+        }
+      },
+      "entropy_capacity_formal_01": {
+        "result": "F:\\db_test_data\\storage_tuning_20261213\\runs\\entropy_capacity_formal_01\\result.json",
+        "result_sha256": "b4c1de292b34afc0a12556524cd74ad11c536eca507e88a86c9b2b34b8028c0d",
+        "elapsed_seconds": 124.69858269998804,
+        "frozen_unchanged": true,
+        "rows": 2105344,
+        "csv_records": 25,
+        "plans": 4,
+        "source_records": 4,
+        "full_value_windows_per_check": 33,
+        "full_value_checks": 4,
+        "window_limit": 65536,
+        "preloaded_compute": false,
+        "row_groups": 5,
+        "file_count": 3,
+        "file_references": [
+          2,
+          2,
+          1
+        ],
+        "base_file_bytes": 145035033,
+        "pending_bytes": 0,
+        "host_limit_bytes": 26843545600,
+        "sampled_peak_working_set": 656068608,
+        "sampled_peak_private_bytes": 664797184,
+        "samples": 209,
+        "source_producing_threads": {
+          "rocks_sql_0": 1,
+          "native_sql_0": 16,
+          "rocks_sql_1": 1,
+          "native_sql_1": 16
+        },
+        "median_ms": {
+          "rocks_sql_0": 145.254,
+          "rocks_sql_1": 974.975,
+          "native_sql_0": 5.853,
+          "native_sql_1": 40.906,
+          "supply_0": 1095.562
+        },
+        "rocks_work": {
+          "0": {
+            "base_bytes": 8449607,
+            "base_pages": 2056,
+            "base_cells_reused": 2105344,
+            "read_data_ns": 88414700,
+            "base_payload_read_ns": 7828400,
+            "base_payload_auth_ns": 27936700,
+            "base_decode_ns": 15202100,
+            "base_copy_ns": 52600,
+            "read_prepare_ns": 9776300,
+            "read_visibility_ns": 6706900
+          },
+          "1": {
+            "base_bytes": 136251058,
+            "base_pages": 2056,
+            "base_cells_reused": 2105344,
+            "read_data_ns": 929604600,
+            "base_payload_read_ns": 355335200,
+            "base_payload_auth_ns": 489064000,
+            "base_decode_ns": 23830000,
+            "base_copy_ns": 67800,
+            "read_prepare_ns": 11929300,
+            "read_visibility_ns": 7977000
+          }
+        }
+      },
+      "entropy_capacity_native_info_01": {
+        "result": "F:\\db_test_data\\storage_tuning_20261213\\runs\\entropy_capacity_native_info_01\\result.json",
+        "result_sha256": "1b886cac7408908d202b62344af95aa2a71e5f85b46bbc6fa7e6cc8404d8568c",
+        "elapsed_seconds": 27.00720310001634,
+        "frozen_unchanged": true,
+        "rows": 532480,
+        "csv_records": 25,
+        "plans": 4,
+        "source_records": 4,
+        "full_value_windows_per_check": 9,
+        "full_value_checks": 4,
+        "window_limit": 65536,
+        "preloaded_compute": false,
+        "row_groups": 2,
+        "file_count": 1,
+        "file_references": [
+          2
+        ],
+        "base_file_bytes": 36682080,
+        "pending_bytes": 0,
+        "host_limit_bytes": 26843545600,
+        "sampled_peak_working_set": 334450688,
+        "sampled_peak_private_bytes": 324108288,
+        "samples": 42,
+        "source_producing_threads": {
+          "rocks_sql_0": 1,
+          "native_sql_0": 5,
+          "rocks_sql_1": 1,
+          "native_sql_1": 5
+        },
+        "median_ms": {
+          "rocks_sql_0": 38.061,
+          "rocks_sql_1": 211.3725,
+          "native_sql_0": 3.3685,
+          "native_sql_1": 9.123,
+          "supply_0": 280.927
+        },
+        "rocks_work": {
+          "0": {
+            "base_bytes": 2137088,
+            "base_pages": 520,
+            "base_cells_reused": 532480,
+            "read_data_ns": 22603600,
+            "base_payload_read_ns": 1896800,
+            "base_payload_auth_ns": 7063000,
+            "base_decode_ns": 4093300,
+            "base_copy_ns": 16300,
+            "read_prepare_ns": 2385700,
+            "read_visibility_ns": 1689000
+          },
+          "1": {
+            "base_bytes": 34460256,
+            "base_pages": 520,
+            "base_cells_reused": 532480,
+            "read_data_ns": 260314100,
+            "base_payload_read_ns": 136177600,
+            "base_payload_auth_ns": 107411500,
+            "base_decode_ns": 5140600,
+            "base_copy_ns": 20700,
+            "read_prepare_ns": 2405000,
+            "read_visibility_ns": 1714900
+          }
+        }
+      }
+    },
+    "next": "Prioritize payload authentication/read costs and evaluate existing native cache/compression reuse under unchanged identity/validation/owner/budgets. Do not silently introduce new persistent encoding, bypass IO quota or enable deferred parallel source.",
+    "native_storage": {
+      "path": "F:\\db_test_data\\storage_tuning_20261213\\runs\\entropy_capacity_native_info_01\\proof.csv.native_storage.csv",
+      "sha256": "89f9a03f667f31fdbba360dc03b3dcf7c54968c02d699ed739a014ca14aeeddf",
+      "records": 87,
+      "fields": 15,
+      "segment_counts": {
+        "id/BIGINT/BitPacking": 5,
+        "id/VALIDITY/Constant": 5,
+        "value/VARCHAR/DICT_FSST": 72,
+        "value/VALIDITY/Empty Validity": 5
+      },
+      "value_row_count": 532480,
+      "scope": "only final 532480 entropy metadata-capturing module; not retrospective metadata for original formal run"
+    },
+    "formal_fixture_source": {
+      "path": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\entropy_capacity_final_20261215a\\formal_fixture_source.cpp",
+      "sha256": "0323fa478d11891d72cb9e44544bc8abf3591460bb7c0fe4e4bf1b1ab83c9078",
+      "note": "Exact original pre-COPY source reconstructed and verified against formal inputs. Original test image hash is in run inputs; final archived test image has post-window metadata COPY. Production five modules/cache unchanged."
+    },
+    "integration": {
+      "head": "2d7be0e0e439c13ad20a9c6ec39d652addee563b",
+      "remote": "0347a7607e6",
+      "reviewed_commits": [
+        "1a5d97798ca",
+        "3631c49f621",
+        "0347a7607e6"
+      ],
+      "build": ".superpowers/sdd/storage_s2_s3/runs/entropy_capacity_merge_build_01",
+      "build_steps": 8,
+      "build_elapsed_seconds": 55.48356610001065,
+      "gate": "F:/db_test_data/storage_tuning_20261213/runs/entropy_capacity_merge_green_01",
+      "passed": 11,
+      "skipped": 0,
+      "test_seconds": 11,
+      "frozen_unchanged": true,
+      "core_cpp_tests_enabled": false,
+      "manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\entropy_capacity_merged_20261215a\\manifest.json",
+      "manifest_sha256": "d4c6f21c677f03ba63e80e48851437929128aa14e22b64445cf52c305c67872a"
+    }
   }
 }
