@@ -1,4 +1,5 @@
 #include "duckdb/execution/projection_plan.hpp"
+#include "duckdb/function/aggregate/update_cost.hpp"
 #include "duckdb/function/scalar/projection_cost.hpp"
 #include "duckdb/function/scalar/string_cost.hpp"
 #include "duckdb/function/window/window_aggregate_function.hpp"
@@ -1334,6 +1335,7 @@ struct NativePhysicalCandidateProvider::State {
 
 	struct ProjectionCostInputs {
 		double fixed_result_bytes = 0;
+		bool integer_finalize = false;
 		idx_t vector_expressions = 0;
 		bool column_references_only = true;
 		vector<idx_t> scans;
@@ -1348,6 +1350,8 @@ struct NativePhysicalCandidateProvider::State {
 		cost.extra_cpu_work =
 		    EstimateProjectionExpressionWork(rows, expression_work, double(projection.vector_expressions));
 		cost.projection_memory_bytes.reset();
+		cost.dense_finalize_projection = projection.integer_finalize && rows > 0 && selected_input &&
+		                                 selected_input->input.operation == CostOperation::PERFECT_HASH_AGGREGATE;
 		if (rows == 0) {
 			return;
 		}
@@ -1922,6 +1926,9 @@ struct NativePhysicalCandidateProvider::State {
 				    filtered ? MinValue(input_rows, filtered->GetCardinalityForCost().GetDouble()) : input_rows;
 				const auto updates = MinValue(std::numeric_limits<double>::max(), rows * grouping_sets);
 				AddAggregateUpdates(state_work, bound.Function(), updates, ungrouped || partitioned);
+				if (perfect && bound.Function().GetProperties().GetBooleanProperty(VALIDITY_COUNT_UPDATE_PROPERTY)) {
+					state_work.validity_count_rows = NativeCandidateAdd(state_work.validity_count_rows, updates);
+				}
 			}
 			if (!bound.Function().HasStateSizeCallback()) {
 				return nullptr;
@@ -2373,7 +2380,9 @@ struct NativePhysicalCandidateProvider::State {
 				return make_shared_ptr<const NativeStatisticsSnapshot>(source->version, source->group, view, budget,
 				                                                       source->group_version, source->dependencies);
 			};
-			result.statistics = PlanStatistics {refine(owner.statistics), refine(owner.baseline_statistics)};
+			auto current = refine(owner.statistics);
+			auto baseline = owner.statistics == owner.baseline_statistics ? current : refine(owner.baseline_statistics);
+			result.statistics = PlanStatistics {std::move(current), std::move(baseline)};
 			cost.output = CostRelation::FromSingleHostStatistics(*result.statistics->current);
 			const auto groups = owner.statistics->GetCardinalityForCost().GetDouble();
 			const auto rows = cost.inputs[0].local_rows;
@@ -2766,7 +2775,7 @@ struct NativePhysicalCandidateProvider::State {
 				                   ? pair.baseline
 				                   : derive_statistics(selected[0]->statistics, cost_context.statistics);
 				result.statistics = pair;
-				auto view = selected[0]->statistics->CopyStatistics(budget);
+				const auto max_rows = selected[0]->statistics->max_cardinality;
 				auto &cost = result.cost;
 				cost.operation = pushed ? CostOperation::SAMPLE_SCAN : CostOperation::SAMPLE;
 				cost.topology = environment.topology;
@@ -2786,8 +2795,7 @@ struct NativePhysicalCandidateProvider::State {
 				cost.sample_blocking = blocking || program.limit_mode == NativeSampleLimitMode::BATCH;
 				const auto memory = DescribeNativeSampleMemory(
 				    program, cost.inputs[0].local_rows, cost.inputs[0].width_bytes, inputs.GetColumnCount(),
-				    native_threads,
-				    view.relation.max_cardinality.IsValid() && view.relation.max_cardinality.GetIndex() == 0);
+				    native_threads, max_rows.IsValid() && max_rows.GetIndex() == 0);
 				cost.fixed_memory_bytes = memory.initial_bytes;
 				cost.sample_memory_bytes = memory.peak_bytes;
 				cost.variable_state = true;
@@ -3971,6 +3979,8 @@ struct NativePhysicalCandidateProvider::State {
 						const auto type = expression->GetReturnType().InternalType();
 						D_ASSERT(TypeIsConstantSize(type));
 						projection.fixed_result_bytes += double(GetTypeIdSize(type)) * STANDARD_VECTOR_SIZE;
+						projection.integer_finalize =
+						    projection.integer_finalize || properties.GetBooleanProperty(INTEGER_FINALIZE_PROPERTY);
 					}
 				}
 			}

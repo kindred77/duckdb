@@ -1914,6 +1914,57 @@ TEST_CASE("CBO tiny estimated retention cannot establish aggregate hard memory a
 	con.Rollback();
 }
 
+TEST_CASE("CBO binding one outer slot avoids copying unused columns of its scope",
+          "[cbo][cbo_statistics][cbo_a54_outer_statistics][cbo_outer_slot_work]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto constants = [&](idx_t table, idx_t width) {
+		vector<unique_ptr<Expression>> expressions;
+		for (idx_t i = 0; i < width; i++) {
+			expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(int32_t(i))));
+		}
+		auto plan = make_uniq<LogicalProjection>(TableIndex(table), std::move(expressions));
+		plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		plan->ResolveOperatorTypes();
+		return memo.InsertLogicalPlan(std::move(plan));
+	};
+	auto narrow = constants(11, 1);
+	auto wide = constants(12, 65);
+	auto project = [&](idx_t table, idx_t slot, idx_t depth) {
+		vector<unique_ptr<Expression>> expressions;
+		ColumnBinding binding {TableIndex(table), ProjectionIndex(slot)};
+		expressions.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, binding, depth));
+		auto plan = make_uniq<LogicalProjection>(TableIndex(20 + depth), std::move(expressions));
+		plan->children.push_back(StatisticsScan(make_shared_ptr<idx_t>(0), true));
+		return memo.InsertLogicalPlan(std::move(plan));
+	};
+	auto first = project(11, 0, 1);
+	auto last = project(12, 64, 2);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	// Keep both scope layouts in each request so validation and indexing do identical work.
+	vector<NativeStatisticsScope> scopes {{provider.GetGroupStatisticsSnapshot(narrow), 1},
+	                                      {provider.GetGroupStatisticsSnapshot(wide), 2}};
+	auto measure = [&](GroupId root, int32_t expected) {
+		auto expression = memo.GetRepresentativeExpressionId(root);
+		auto input = provider.GetGroupStatisticsSnapshot(memo.GetChildGroups(expression)[0]);
+		auto before = budget.GetMandatoryWorkCount();
+		auto result = provider.GetPlanStatisticsSnapshot(expression, root, {input}, scopes);
+		auto work = budget.GetMandatoryWorkCount() - before;
+		REQUIRE(result->GetColumns().size() == 1);
+		REQUIRE(result->GetColumns()[0].statistics);
+		CHECK(NumericStats::Min(*result->GetColumns()[0].statistics) == Value::INTEGER(expected));
+		CHECK(result->estimated_rows == 12);
+		return work;
+	};
+	auto narrow_work = measure(first, 0);
+	auto wide_work = measure(last, 64);
+	CHECK(wide_work <= narrow_work);
+	con.Rollback();
+}
+
 TEST_CASE("CBO scoped projection statistics distinguish local and outer binding depths",
           "[cbo][cbo_statistics][cbo_a54_outer_statistics]") {
 	const auto reverse = GENERATE(false, true);

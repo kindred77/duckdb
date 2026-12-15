@@ -98,18 +98,22 @@ static vector<ColumnBinding> SnapshotBindings(const NativeStatisticsView &statis
 	return result;
 }
 
+static void FreezeRelationColumn(RelationColumnStats &column, SearchBudget &budget) {
+	budget.RecordMandatoryWork();
+	if (column.list_stats) {
+		column.list_stats = make_shared_ptr<BaseStatistics>(column.list_stats->Copy());
+	}
+	if (column.base_stats) {
+		column.base_stats = make_shared_ptr<BaseStatistics>(column.base_stats->Copy());
+	}
+	if (column.value_bounds) {
+		column.value_bounds = make_shared_ptr<const BaseStatistics>(column.value_bounds->Copy());
+	}
+}
+
 static void FreezeRelationColumns(RelationStats &relation, SearchBudget &budget) {
 	for (auto &column : relation.columns) {
-		budget.RecordMandatoryWork();
-		if (column.list_stats) {
-			column.list_stats = make_shared_ptr<BaseStatistics>(column.list_stats->Copy());
-		}
-		if (column.base_stats) {
-			column.base_stats = make_shared_ptr<BaseStatistics>(column.base_stats->Copy());
-		}
-		if (column.value_bounds) {
-			column.value_bounds = make_shared_ptr<const BaseStatistics>(column.value_bounds->Copy());
-		}
+		FreezeRelationColumn(column, budget);
 	}
 }
 
@@ -1448,9 +1452,10 @@ static optional<NativeStatisticsView> PrepareOuterJoinStatistics(LogicalComparis
 	return result;
 }
 
+template <typename OuterView>
 static bool BindOuterStatistics(LogicalOperator &node, vector<NativeStatisticsView> &children,
-                                optional_ptr<const vector<NativeStatisticsScope>> outer, const NativeScopeIndex &index,
-                                const Memo &memo, SearchBudget &budget, column_binding_set_t &parameters) {
+                                optional_ptr<const NativeScopeIndex> index, OuterView outer_view, const Memo &memo,
+                                SearchBudget &budget, column_binding_set_t &parameters) {
 	vector<reference<unique_ptr<Expression>>> scalar;
 	LogicalOperatorVisitor::EnumerateExpressions(
 	    node, [&](optional_ptr<unique_ptr<Expression>> expression) { scalar.emplace_back(*expression); });
@@ -1501,7 +1506,6 @@ static bool BindOuterStatistics(LogicalOperator &node, vector<NativeStatisticsVi
 		}
 	}
 	unordered_map<idx_t, column_binding_map_t<ColumnBinding>> replacements;
-	vector<optional<NativeStatisticsView>> sources(outer ? outer->size() : 0);
 	idx_t columns = 0;
 	for (auto position : correlated) {
 		budget.RecordMandatoryWork();
@@ -1515,21 +1519,19 @@ static bool BindOuterStatistics(LogicalOperator &node, vector<NativeStatisticsVi
 			RelationColumnStats column(binding, count, count, Identifier());
 			NativeColumnStatistics metadata;
 			metadata.type = reference.GetReturnType();
-			if (outer) {
-				auto depth = index.find(reference.Depth());
-				if (depth == index.end() || !depth->second.count(reference.Binding())) {
+			if (index) {
+				auto depth = index->find(reference.Depth());
+				if (depth == index->end() || !depth->second.count(reference.Binding())) {
 					throw InvalidInputException("Missing native outer statistics binding or depth");
 				}
 				auto source = depth->second.at(reference.Binding());
-				if (!sources[source.first]) {
-					sources[source.first] = (*outer)[source.first].statistics->CopyStatistics(budget);
-				}
-				auto &view = *sources[source.first];
+				const auto &view = outer_view(source.first);
 				metadata = view.columns[source.second];
 				if (!metadata.type.EqualsIncludingCollation(reference.GetReturnType())) {
 					throw InvalidInputException("Native outer statistics do not match the referenced type");
 				}
 				column = view.relation.columns[source.second];
+				FreezeRelationColumn(column, budget);
 				column.binding = binding;
 				auto from = view.relation.cardinality;
 				auto to = input.relation.cardinality;
@@ -1746,10 +1748,13 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 			    make_uniq<LogicalEmptyResult>(std::move(types), SnapshotBindings(children[0], budget)));
 		}
 	}
-	if (!scoped_join.expressions.empty()) {
-		bound_outer = BindOuterStatistics(scoped_join, children, outer, scope_index, memo, budget, parameters);
-	} else if (node) {
-		bound_outer = BindOuterStatistics(*node, children, outer, scope_index, memo, budget, parameters);
+	if (!scoped_join.expressions.empty() || node) {
+		auto outer_view = [&](idx_t scope) -> const NativeStatisticsView & {
+			return (*outer)[scope].statistics->statistics;
+		};
+		auto &target = scoped_join.expressions.empty() ? *node : scoped_join;
+		bound_outer =
+		    BindOuterStatistics(target, children, outer ? &scope_index : nullptr, outer_view, memo, budget, parameters);
 	}
 	NativeStatisticsView result;
 	auto partition = memo.GetPartitionEstimate(expression);

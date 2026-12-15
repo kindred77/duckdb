@@ -8213,6 +8213,34 @@ TEST_CASE("CBO limited distinct prices selected complete input and validates its
 	REQUIRE(limited->baseline_statistics);
 	CHECK(limited->input.output.global_rows == limited->statistics->GetCardinalityForCost().GetDouble());
 	CHECK(limited->statistics->max_cardinality == limited->baseline_statistics->max_cardinality);
+	// Inspect the refined pair before canonical group statistics can hide duplicate snapshots.
+	SearchBudget control(*con.context, 100000);
+	auto candidate =
+	    provider.GetSeedCandidate(limited->key.group, limited->key.required, limited->key.environment, control);
+	REQUIRE(candidate);
+	REQUIRE(candidate->cost.operation == CostOperation::LIMITED_DISTINCT);
+	REQUIRE(candidate->finalize);
+	auto cost_owner = *limited;
+	cost_owner.statistics = cost_owner.baseline_statistics;
+	auto shared = candidate->finalize(cost_owner, control, true);
+	REQUIRE(shared);
+	REQUIRE(shared->statistics);
+	REQUIRE(shared->statistics->current);
+	CHECK(shared->statistics->current == shared->statistics->baseline);
+	auto &baseline = *cost_owner.baseline_statistics;
+	auto view = baseline.CopyStatistics(control);
+	RelationStatisticsHelper::ApplyCardinality(view.relation, CardinalityValue(1));
+	view.rows = optional_idx(1);
+	cost_owner.statistics = make_shared_ptr<const NativeStatisticsSnapshot>(
+	    baseline.version, baseline.group, view, control, baseline.group_version, baseline.dependencies);
+	auto separate = candidate->finalize(cost_owner, control, true);
+	REQUIRE(separate);
+	REQUIRE(separate->statistics);
+	REQUIRE(separate->statistics->current);
+	REQUIRE(separate->statistics->baseline);
+	CHECK(separate->statistics->current->estimated_rows == 1);
+	CHECK(separate->statistics->baseline->estimated_rows == baseline.estimated_rows);
+	CHECK(separate->statistics->baseline->estimated_rows > 1);
 	NativeCostModel model;
 	CostResources resources;
 	auto price = model.Estimate(limited->input, resources, {child.cost});

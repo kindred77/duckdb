@@ -446,6 +446,49 @@ TEST_CASE("CBO blocking startup includes completed child work and data movement"
 	REQUIRE_THROWS_WITH(model.Estimate(aggregate, resources, {child}), Catch::Contains("startup exceeds total merge"));
 }
 
+TEST_CASE("CBO dense count updates and projection setup preserve startup and lower bounds", "[cbo][cbo_cost_search]") {
+	NativeCostModel model;
+	CostResources resources;
+	auto child = model.Estimate(CostScan(100), resources, {});
+	CostInput input;
+	input.operation = CostOperation::PERFECT_HASH_AGGREGATE;
+	input.inputs = {CostRows(100)};
+	input.output = CostRows(3);
+	input.groups = 3;
+	input.group_state_bytes = 24;
+	input.allocated_groups = 8;
+	input.aggregate_state_work = CostAggregateStateWork();
+	auto &work = *input.aggregate_state_work;
+	work.update_rows = 200;
+	auto full = model.Estimate(input, resources, {child});
+	work.validity_count_rows = 100;
+	auto mixed = model.Estimate(input, resources, {child});
+	CHECK(full.total - mixed.total == Approx(37.5));
+	CHECK(full.startup - mixed.startup == Approx(37.5));
+	CHECK(model.GetLowerBound(input, resources).total <= mixed.total);
+	work.validity_count_rows = 201;
+	REQUIRE_THROWS_WITH(model.Estimate(input, resources, {child}),
+	                    Catch::Contains("Invalid dense validity count work"));
+	work.validity_count_rows = 100;
+	input.operation = CostOperation::HASH_AGGREGATE;
+	REQUIRE_THROWS_WITH(model.Estimate(input, resources, {child}),
+	                    Catch::Contains("Invalid dense validity count work"));
+
+	CostInput projection;
+	projection.operation = CostOperation::PROJECTION;
+	projection.inputs = {input.output};
+	projection.output = input.output;
+	auto ordinary = model.Estimate(projection, resources, {mixed});
+	projection.dense_finalize_projection = true;
+	auto finalize = model.Estimate(projection, resources, {mixed});
+	CHECK(finalize.total > ordinary.total);
+	CHECK(finalize.startup - ordinary.startup == Approx(finalize.total - ordinary.total));
+	CHECK(model.GetLowerBound(projection, resources).total <= finalize.total);
+	projection.operation = CostOperation::VECTOR_PROJECTION;
+	REQUIRE_THROWS_WITH(model.Estimate(projection, resources, {mixed}),
+	                    Catch::Contains("Dense finalization requires a projection"));
+}
+
 TEST_CASE("CBO unary cost profiles preserve lower bounds and child feasibility", "[cbo][cbo_cost_search]") {
 	NativeCostModel model;
 	CostResources resources;

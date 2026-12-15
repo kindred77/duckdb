@@ -241,6 +241,37 @@ TEST_CASE("Common expression extraction matches typed conjunction children in or
 	con.Rollback();
 }
 
+TEST_CASE("Memo CSE needs only the visibility pass when no pair can exist",
+          "[cbo][cbo_cse_analysis][cbo_cse_single_pass]") {
+	const bool aggregate = GENERATE(false, true);
+	const bool scalar = GENERATE(false, true);
+	CAPTURE(aggregate, scalar);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	string input = scalar ? "lower(s)" : "s";
+	string select = aggregate ? "min(" + input + "), max(s)" : input + ", s";
+	parser.ParseQuery("SELECT " + select + " FROM (VALUES ('a')) t(s)");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	if (aggregate) {
+		root = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root)).at(0);
+	}
+	SearchBudget budget(*con.context, 10000);
+	auto handle = MemoExpressionHandle::Attach(memo, root, memo.GetRepresentativeExpressionId(root), budget);
+	REQUIRE(handle);
+	const idx_t work = 1 + 2 + (aggregate ? 2 : 0) + (scalar ? 1 : 0);
+	SearchBudget::WorkScope scope(budget, work, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+	auto result = handle->AnalyzeCommonSubExpressions();
+	REQUIRE(result);
+	CHECK(result->expressions.empty());
+	CHECK_FALSE(scope.IsSearchStopped());
+	con.Rollback();
+}
+
 TEST_CASE("Memo common expression analysis owns positions and respects search stops", "[cbo][cbo_cse_analysis]") {
 	const bool aggregate = GENERATE(false, true);
 	CAPTURE(aggregate);
@@ -4426,8 +4457,9 @@ TEST_CASE("CBO exploration closure matches serial rule saturation across rule or
           "[cbo][cbo_exploration_jobs][cbo_exploration_closure][cbo_closure_oracle]") {
 	const idx_t permutation = GENERATE(0, 1, 2, 3, 4, 5);
 	const bool rooted = GENERATE(false, true);
-	const bool stage_limited = GENERATE(false, true);
-	CAPTURE(permutation, rooted, stage_limited);
+	const auto mode = GENERATE(0, 1, 2);
+	const bool dynamic_promise = GENERATE(false, true);
+	CAPTURE(permutation, rooted, mode, dynamic_promise);
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto binder = Binder::CreateBinder(*con.context);
@@ -4437,21 +4469,44 @@ TEST_CASE("CBO exploration closure matches serial rule saturation across rule or
 		Memo memo;
 		auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
 		NativeRuleRegistry registry;
+		const auto original = memo.GetRepresentativeExpressionId(root);
 		for (auto target : orders[permutation]) {
 			auto rule = RegistryConstantRule("closure_oracle_" + to_string(target), target);
-			rule.legal = [target](const MemoBinding &binding, NativeRuleContext &context) {
-				auto required = target == 4 ? idx_t(1) : target;
-				return context.memo.GetLogicalGroupExpressions(binding.group).size() >= required;
-			};
+			const auto required = target == 4 ? idx_t(1) : target;
+			if (dynamic_promise) {
+				// New alternatives must not hide a missed retry on the original expression.
+				rule.promise = [original, required, root](GroupExpressionId expression, NativeRuleContext &context) {
+					return expression == original && context.memo.GetLogicalGroupExpressions(root).size() >= required;
+				};
+			} else {
+				rule.legal = [required](const MemoBinding &binding, NativeRuleContext &context) {
+					return context.memo.GetLogicalGroupExpressions(binding.group).size() >= required;
+				};
+			}
 			registry.RegisterRule(std::move(rule));
 		}
 		SearchBudget budget(*con.context, 100000);
 		NativeRuleSearch search(optimizer, memo, budget, registry);
 		if (scheduled) {
-			SearchBudget::WorkScope stage(budget, stage_limited ? optional<idx_t>(10000) : nullopt,
-			                              SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-			REQUIRE(search.Explore(rooted ? optional<GroupId>(root) : nullopt) == SchedulerResult::COMPLETED);
-			CHECK_FALSE(stage.IsSearchStopped());
+			const auto limit = mode == 0 ? nullopt : optional<idx_t>(mode == 1 ? 10000 : 96);
+			idx_t stops = 0;
+			while (true) {
+				SearchBudget::WorkScope stage(budget, limit, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+				const auto before = budget.GetConsumedWork();
+				auto result = search.Explore(rooted ? optional<GroupId>(root) : nullopt);
+				if (limit) {
+					CHECK(budget.GetConsumedWork() - before <= *limit);
+				}
+				if (result == SchedulerResult::COMPLETED) {
+					CHECK_FALSE(stage.IsSearchStopped());
+					break;
+				}
+				REQUIRE(result == SchedulerResult::BUDGET_EXHAUSTED);
+				REQUIRE(stage.IsSearchStopped());
+				REQUIRE(++stops < 128);
+			}
+			CHECK((stops > 0) == (mode == 2));
+			CHECK(search.GetMemoSearch().GetState(root) == MemoState::EXPLORED);
 		} else {
 			idx_t iterations = 0;
 			idx_t before;
@@ -4483,6 +4538,96 @@ TEST_CASE("CBO exploration closure matches serial rule saturation across rule or
 	auto scheduled = close(true);
 	CHECK(serial == expected);
 	CHECK(scheduled == serial);
+}
+
+TEST_CASE("CBO exploration retries original expressions after a masked merge stage",
+          "[cbo][cbo_exploration_jobs][cbo_stage_merge_closure]") {
+	const bool reverse = GENERATE(false, true);
+	const bool rooted = GENERATE(false, true);
+	const bool sliced = GENERATE(false, true);
+	CAPTURE(reverse, rooted, sliced);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	auto close = [&](bool scheduled) {
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(
+		    make_uniq<LogicalCrossProduct>(RuleConstant(reverse ? 2 : 1, 42), RuleConstant(reverse ? 1 : 2, 42)));
+		auto children = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root));
+		REQUIRE(children.size() == 2);
+		auto original = memo.GetRepresentativeExpressionId(children[reverse ? 0 : 1]);
+		NativeRuleRegistry registry;
+		auto late = RegistryConstantRule("retry_after_merge", 3);
+		late.promise = [&](GroupExpressionId expression, NativeRuleContext &context) {
+			return expression == original &&
+			       context.memo.ResolveGroup(children[0]) == context.memo.ResolveGroup(children[1]);
+		};
+		auto retry = registry.RegisterRule(std::move(late));
+		auto merge = RegistryConstantRule("merge_in_middle_stage", 1);
+		merge.legal = [original](const MemoBinding &binding, NativeRuleContext &) {
+			return binding.expression == original;
+		};
+		auto join_groups = registry.RegisterRule(std::move(merge));
+		SearchBudget budget(*con.context, 100000);
+		NativeRuleSearch search(optimizer, memo, budget, registry);
+		auto &jobs = search.GetMemoSearch();
+		vector<set<idx_t>> history;
+		idx_t stops = 0;
+		for (auto rule : {retry, join_groups, retry}) {
+			jobs.Prepare(history.size(), jobs.SelectExplorationRules(vector<RuleId> {rule}));
+			if (scheduled) {
+				SearchScheduler scheduler(budget);
+				if (rooted) {
+					jobs.ScheduleExploration(scheduler, root);
+				} else {
+					jobs.ScheduleAllExploration(scheduler);
+				}
+				while (true) {
+					SearchBudget::WorkScope scope(budget, sliced ? 48 : 10000,
+					                              SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+					auto result = scheduler.ExecuteTasks();
+					if (result == SchedulerResult::COMPLETED) {
+						break;
+					}
+					REQUIRE(result == SchedulerResult::BUDGET_EXHAUSTED);
+					REQUIRE(scope.IsSearchStopped());
+					REQUIRE(++stops < 128);
+				}
+				CHECK(jobs.GetState(root) == MemoState::EXPLORED);
+			} else {
+				idx_t iterations = 0;
+				idx_t before;
+				do {
+					REQUIRE(++iterations < 16);
+					before = memo.GetVersion();
+					for (auto child : children) {
+						for (auto expression : memo.GetLogicalGroupExpressions(child)) {
+							REQUIRE(search.ApplyRule(expression, rule) == NativeRuleResult::COMPLETED);
+						}
+					}
+				} while (before != memo.GetVersion());
+			}
+			const bool merged = !history.empty();
+			REQUIRE((memo.ResolveGroup(children[0]) == memo.ResolveGroup(children[1])) == merged);
+			set<idx_t> tables;
+			for (auto child : children) {
+				auto members = memo.GetLogicalGroupExpressions(child);
+				REQUIRE(members.size() == history.size() + 1);
+				for (auto expression : members) {
+					auto &op = memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalProjection>();
+					tables.insert(op.table_index.index);
+				}
+			}
+			history.push_back(std::move(tables));
+		}
+		CHECK((stops > 0) == (scheduled && sliced));
+		return history;
+	};
+	const vector<set<idx_t>> expected {{1, 2}, {1, 2}, {1, 2, 3}};
+	auto serial = close(false);
+	CHECK(serial == expected);
+	CHECK(close(true) == serial);
 }
 
 TEST_CASE("CBO partition metadata reads do not copy bound scalar state", "[cbo][cbo_partition_read_handle]") {

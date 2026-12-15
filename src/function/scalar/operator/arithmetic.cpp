@@ -1740,6 +1740,7 @@ ScalarFunction InternalIntegerAvgFinalizeFun::GetFunction() {
 	                        IntegerAverageFunction);
 	function.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	function.GetProperties().SetProperty(FIXED_RESULT_VECTOR_PROPERTY, Value::BOOLEAN(true));
+	function.GetProperties().SetProperty(INTEGER_FINALIZE_PROPERTY, Value::BOOLEAN(true));
 	return function;
 }
 

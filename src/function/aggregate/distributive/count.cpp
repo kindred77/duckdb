@@ -4,6 +4,7 @@
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/function/aggregate/distributive_function_utils.hpp"
+#include "duckdb/function/aggregate/update_cost.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 
 namespace duckdb {
@@ -294,6 +295,7 @@ AggregateFunction CountFunctionBase::GetFunction() {
 	fun.SetCollationHandling(FunctionCollationHandling::PUSH_DISTINCT_COLLATIONS);
 	fun.SetStructStateExport(GetCountStateType);
 	fun.SetStatisticsCallback(CountPropagateStats);
+	fun.GetProperties().SetProperty(VALIDITY_COUNT_UPDATE_PROPERTY, Value::BOOLEAN(true));
 	return fun;
 }
 

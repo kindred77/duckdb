@@ -203,6 +203,9 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	}
 	ValidateCostNumber(input.fixed_memory_bytes);
 	ValidateCostNumber(input.extra_cpu_work);
+	if (input.dense_finalize_projection && input.operation != CostOperation::PROJECTION) {
+		throw InvalidInputException("Dense finalization requires a projection");
+	}
 	if (input.aggregate_state_work) {
 		if (input.operation != CostOperation::HASH_AGGREGATE &&
 		    input.operation != CostOperation::PERFECT_HASH_AGGREGATE &&
@@ -212,6 +215,11 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		auto &work = *input.aggregate_state_work;
 		ValidateCostNumber(work.initialize_states);
 		ValidateCostNumber(work.update_rows);
+		ValidateCostNumber(work.validity_count_rows);
+		if (work.validity_count_rows > work.update_rows ||
+		    (work.validity_count_rows && input.operation != CostOperation::PERFECT_HASH_AGGREGATE)) {
+			throw InvalidInputException("Invalid dense validity count work");
+		}
 		ValidateCostNumber(work.state_pointer_writes);
 		ValidateCostNumber(work.merge_key_work);
 		ValidateCostNumber(work.combine_states);
@@ -507,6 +515,12 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		break;
 	case CostOperation::FILTER:
 	case CostOperation::PROJECTION:
+		// Dense source setup and vector materialization occur once, before the first output batch.
+		if (input.dense_finalize_projection) {
+			constexpr double dense_projection_setup = 96000;
+			startup_cpu = dense_projection_setup;
+			cpu = AddCost(cpu, startup_cpu);
+		}
 		cpu = AddCost(cpu, input.inputs[0].local_rows);
 		break;
 	case CostOperation::VECTOR_PROJECTION:
@@ -587,7 +601,11 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		startup_cpu = AddCost(AddCost(consumed, input.extra_cpu_work), perfect ? slots : 0);
 		if (input.aggregate_state_work) {
 			auto &work = *input.aggregate_state_work;
-			const auto update_cpu = AddCost(work.update_rows, work.state_pointer_writes);
+			// Validity-only updates avoid loading and adding the payload.
+			constexpr double validity_count_weight = 0.625;
+			const auto updates =
+			    AddCost(work.update_rows - work.validity_count_rows, work.validity_count_rows * validity_count_weight);
+			const auto update_cpu = AddCost(updates, work.state_pointer_writes);
 			const auto init_and_update_cpu = AddCost(work.initialize_states, update_cpu);
 			const auto merge_cpu = AggregateMergeWork(work);
 			cpu = AddCost(cpu, AddCost(init_and_update_cpu, AddCost(merge_cpu, work.finalize_states)));
