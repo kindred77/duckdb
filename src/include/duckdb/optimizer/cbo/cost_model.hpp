@@ -91,6 +91,11 @@ struct CostAggregateStateWork {
 	optional<double> startup_finalize_states;
 };
 
+struct CostCTEStorageBlock {
+	idx_t payload_bytes;
+	idx_t allocation_bytes;
+};
+
 struct CostInput {
 	CostOperation operation = CostOperation::SCAN;
 	optional<TableScanWork> scan_work;
@@ -131,8 +136,8 @@ struct CostInput {
 	CTEExecutionPolicy cte_policy = CTEExecutionPolicy::ADAPTIVE;
 	//! Selected producer's semantic row bound for required materialization.
 	optional_idx cte_materialization_rows;
-	//! Buffer reservation for the first block of a nonempty materialized CTE.
-	idx_t cte_materialization_block_bytes = 0;
+	//! Block capacity and reservation of the selected native materialization allocator.
+	optional<CostCTEStorageBlock> cte_materialization_block;
 	double fixed_memory_bytes = 0;
 	double extra_cpu_work = 0;
 	double executions = 1;

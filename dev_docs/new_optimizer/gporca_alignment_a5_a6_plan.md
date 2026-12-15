@@ -305,6 +305,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 - [x] [物化 CTE 的首块预留](gporca_alignment_a6_cte_admission.md#物化-cte-的首块预留)。固定物化和自适应模式把同一 BufferManager 的块分配分别计入必需和条件内存，空生产者保留零预留。
 - [x] [有序物化的留存块计量](gporca_alignment_a6_cte_admission.md#有序物化的留存块计量)。按唯一分配器计量三个扫描批次，在固定根回放中用缓冲池实际留存校验。
+- [x] [按有效载荷计算物化块数](gporca_alignment_a6_cte_admission.md#按有效载荷计算物化块数)。定价按实际分配块进位，双块回放按 524,288 字节准入，少 1 字节拒绝。71 项定向及相邻测试通过。
 - [x] [固定构造校验选中的 CTE 策略](gporca_alignment_a6_cte_admission.md#固定计划校验选中的-cte-策略)。在依赖回调前拒绝物理实现标识与冻结策略错配，原生构造直接消费策略枚举。52 项定向及相邻测试通过。
 - [ ] 参考 `CPhysicalCTEProducer::FMaterialize` 与 `CCostModelGPDB::CostCTEProducer` 的明确物理模式职责，在 DuckDB 中表达流式共享、缓冲、物化和重复执行的适用条件、重扫要求、执行次数、读写量及资源生命周期。
 - [ ] 候选、要求/派生属性、成本输入、资源准入和最终固定构造消费同一模式合同；自适应执行分清必需/条件内存与对应成本，不统一按完整物化估价，也不绕过硬内存约束。

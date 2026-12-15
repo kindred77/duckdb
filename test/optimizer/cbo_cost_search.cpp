@@ -792,7 +792,7 @@ TEST_CASE("CBO adaptive CTE lower bounds do not require optional producer materi
 	cte.inputs = {CostRows(8, 16), CostRows(1, 8)};
 	cte.output = CostRows(1, 8);
 	cte.memory_check_deferred = true;
-	cte.cte_materialization_block_bytes = 256;
+	cte.cte_materialization_block = CostCTEStorageBlock {248, 256};
 	CostResources resources;
 	resources.memory_limit_bytes = 64;
 	auto lower = model.GetLowerBound(cte, resources);
@@ -816,6 +816,31 @@ TEST_CASE("CBO adaptive CTE lower bounds do not require optional producer materi
 	}
 }
 
+TEST_CASE("CBO CTE rounds retained storage in payload blocks while costing logical transfers",
+          "[cbo][cbo_cost_search][cbo_a54_cte_admission]") {
+	const auto policy = GENERATE(CTEExecutionPolicy::ADAPTIVE, CTEExecutionPolicy::MATERIALIZE);
+	const bool adaptive = policy == CTEExecutionPolicy::ADAPTIVE;
+	CAPTURE(adaptive);
+	NativeCostModel model;
+	CostInput cte;
+	cte.operation = CostOperation::CTE;
+	cte.cte_policy = policy;
+	cte.cte_materialization_block = CostCTEStorageBlock {248, 256};
+	cte.cte_materialization_rows = 63;
+	cte.inputs = {CostRows(63, 4), CostRows(1, 4)};
+	cte.output = CostRows(1, 4);
+	CostResources resources;
+	const auto cost = model.Estimate(cte, resources, {CostEstimate(), CostEstimate()});
+	REQUIRE(cost.feasible);
+	CHECK(cost.read_bytes == 252);
+	CHECK(cost.write_bytes == 252);
+	CHECK(cost.peak_memory_bytes == 512);
+	CHECK(cost.GetRequiredPeakMemory() == (adaptive ? 0 : 512));
+	const auto lower = model.GetLowerBound(cte, resources);
+	CHECK(lower.peak_memory_bytes == (adaptive ? 0 : 512));
+	CHECK(lower.total <= cost.total);
+}
+
 TEST_CASE("CBO adaptive CTE materialization estimates do not become parent resident floors",
           "[cbo][cbo_cost_search][cbo_a54_cte_admission]") {
 	NativeCostModel model;
@@ -824,7 +849,7 @@ TEST_CASE("CBO adaptive CTE materialization estimates do not become parent resid
 	cte.inputs = {CostRows(8, 16), CostRows(1, 8)};
 	cte.output = CostRows(1, 8);
 	cte.memory_check_deferred = true;
-	cte.cte_materialization_block_bytes = 256;
+	cte.cte_materialization_block = CostCTEStorageBlock {248, 256};
 	CostResources resources;
 	resources.memory_limit_bytes = 64;
 	auto result = model.Estimate(cte, resources, {CostEstimate(), CostEstimate()});
