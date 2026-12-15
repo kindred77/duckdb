@@ -4,6 +4,17 @@
 
 namespace duckdb {
 
+bool LogicalExpressionGet::IsFoldable() const {
+	for (const auto &row : expressions) {
+		for (const auto &expression : row) {
+			if (!expression->IsFoldable()) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
 vector<TableIndex> LogicalExpressionGet::GetTableIndex() const {
 	return vector<TableIndex> {table_index};
 }

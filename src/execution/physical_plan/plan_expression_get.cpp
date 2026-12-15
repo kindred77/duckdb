@@ -13,11 +13,12 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalExpressionGet &op) {
 }
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalExpressionGet &op, PhysicalOperator &input) {
+	const bool foldable = op.IsFoldable();
 	auto &expr_scan = Make<PhysicalExpressionScan>(op.types, std::move(op.expressions), op.estimated_cardinality);
 	expr_scan.children.push_back(input);
 
 	auto &cast_expr_scan = expr_scan.Cast<PhysicalExpressionScan>();
-	if (!cast_expr_scan.IsFoldable()) {
+	if (!foldable) {
 		return expr_scan;
 	}
 

@@ -76,6 +76,7 @@ idx_t CostArity(CostOperation operation, idx_t input_count) {
 	case CostOperation::TABLE_IN_OUT:
 	case CostOperation::UNNEST:
 	case CostOperation::FOLDED_VALUES:
+	case CostOperation::RUNTIME_VALUES:
 	case CostOperation::LIMIT:
 	case CostOperation::MATERIALIZE:
 	case CostOperation::PASS_THROUGH:
@@ -524,6 +525,14 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		startup_bytes = write_bytes;
 		if (!lower_bound) {
 			memory = AddCost(memory, bytes);
+		}
+		break;
+	}
+	case CostOperation::RUNTIME_VALUES: {
+		auto rows = input.output.local_rows;
+		cpu = AddCost(cpu, rows);
+		if (rows > 0) {
+			startup_cpu = MultiplyCost(cpu, MinValue(rows, double(STANDARD_VECTOR_SIZE)) / rows);
 		}
 		break;
 	}

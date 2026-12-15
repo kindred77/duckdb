@@ -96,6 +96,28 @@ TEST_CASE("CBO folded VALUES costs the materialized rows and their scan",
 	CHECK(model.Estimate(values, resources, {CostEstimate()}).rejection == CostRejection::UNKNOWN_MEMORY);
 }
 
+TEST_CASE("CBO runtime VALUES prices batches without materializing rows",
+          "[cbo][cbo_cost_search][cbo_dynamic_values]") {
+	NativeCostModel model;
+	CostResources resources;
+	const auto rows = 2 * double(STANDARD_VECTOR_SIZE);
+	CostInput values;
+	values.operation = CostOperation::RUNTIME_VALUES;
+	values.inputs = {CostRows(1)};
+	values.output = CostRows(rows, 16);
+	values.extra_cpu_work = 2 * rows;
+	values.fixed_memory_bytes = 2 * double(STANDARD_VECTOR_SIZE) * 16;
+	values.memory_check_deferred = true;
+	auto cost = model.Estimate(values, resources, {CostEstimate()});
+	REQUIRE(cost.feasible);
+	CHECK(cost.cpu_work == 3 * rows);
+	CHECK(cost.write_bytes == 0);
+	CHECK(cost.peak_memory_bytes == values.fixed_memory_bytes);
+	CHECK(cost.startup > 0);
+	CHECK(cost.startup < cost.total);
+	CHECK(model.GetLowerBound(values, resources).total <= cost.total);
+}
+
 TEST_CASE("CBO hash cost retains fixed build direction and group state", "[cbo][cbo_cost_search]") {
 	NativeCostModel model;
 	CostResources resources;

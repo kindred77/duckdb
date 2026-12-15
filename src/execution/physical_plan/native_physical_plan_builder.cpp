@@ -152,6 +152,9 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	case NativePhysicalImplementation::UNNEST:
 		expected = LogicalOperatorType::LOGICAL_UNNEST;
 		break;
+	case NativePhysicalImplementation::EXPRESSION_SCAN:
+		expected = LogicalOperatorType::LOGICAL_EXPRESSION_GET;
+		break;
 	case NativePhysicalImplementation::EXPLAIN:
 		expected = LogicalOperatorType::LOGICAL_EXPLAIN;
 		break;
@@ -490,24 +493,27 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		}
 		break;
 	}
+	case NativePhysicalImplementation::EXPRESSION_SCAN:
 	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
 		if (logical.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
 			auto &values = logical.Cast<LogicalExpressionGet>();
 			if (node.children[0]->implementation != NativePhysicalImplementation::DUMMY_SCAN ||
 			    values.expressions.empty()) {
-				throw InternalException("Native folded VALUES requires a nonempty row list and one dummy input");
+				throw InternalException("Native VALUES requires a nonempty row list and one dummy input");
 			}
 			for (auto &row : values.expressions) {
 				if (row.size() != values.expr_types.size()) {
-					throw InternalException("Native folded VALUES row has a different width");
+					throw InternalException("Native VALUES row has a different width");
 				}
 				for (idx_t i = 0; i < row.size(); i++) {
 					context.InterruptCheck();
-					if (!row[i]->IsFoldable() ||
-					    !row[i]->GetReturnType().EqualsIncludingCollation(values.expr_types[i])) {
-						throw InternalException("Native folded VALUES expression has incompatible semantics or type");
+					if (!row[i]->GetReturnType().EqualsIncludingCollation(values.expr_types[i])) {
+						throw InternalException("Native VALUES expression has an incompatible type");
 					}
 				}
+			}
+			if (values.IsFoldable() != (node.implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN)) {
+				throw InternalException("Native VALUES changed its selected evaluation mode");
 			}
 		}
 		if (logical.type == LogicalOperatorType::LOGICAL_CTE_REF) {
@@ -731,6 +737,7 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
 	case NativePhysicalImplementation::TABLE_SCAN:
 		return generator.CreatePlan(local.Cast<LogicalGet>());
+	case NativePhysicalImplementation::EXPRESSION_SCAN:
 	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
 		if (local.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
 			return generator.CreatePlan(local.Cast<LogicalExpressionGet>(), child(0));

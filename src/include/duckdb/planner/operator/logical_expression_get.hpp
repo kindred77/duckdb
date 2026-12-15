@@ -37,6 +37,8 @@ public:
 	vector<vector<unique_ptr<Expression>>> expressions;
 
 public:
+	bool IsFoldable() const;
+
 	vector<ColumnBinding> GetColumnBindings() override {
 		return GenerateColumnBindings(table_index, expr_types.size());
 	}
