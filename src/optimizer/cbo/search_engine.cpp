@@ -1547,14 +1547,16 @@ struct SearchEngine::State {
 	}
 
 	OptimizationContextId Begin(GroupId group, RequiredProperties required, const SearchEnvironment &environment,
-	                            SearchStageId stage, OptimizationInputs inputs) {
+	                            SearchStageId stage, OptimizationInputs inputs, bool defer_seed = false) {
 		if (failed || running) {
 			throw InternalException("Cannot reuse a failed CBO search or reenter a running search");
 		}
 		running = true;
 		Synchronize();
 		auto id = *GetContext(MakeKey(group, std::move(required), environment, stage, std::move(inputs)), true);
-		Seed(id, true);
+		if (!defer_seed) {
+			Seed(id, true);
+		}
 		return id;
 	}
 };
@@ -1596,7 +1598,11 @@ SearchResult SearchEngine::OptimizeStage(GroupId group, RequiredProperties requi
                                          OptimizationInputs inputs) {
 	try {
 		state->jobs.Prepare(stage.id.index, exploration_rules);
-		auto id = state->Begin(group, required, environment, stage.id, inputs);
+		// RefreshRoot seeds the current Memo even on an early stop. Timed stages need their seed before the clock.
+		const bool defer_seed = !stage.time_limit_ms && !state->stage_results.empty() &&
+		                        state->stage_results.back().result.best && state->jobs.HasExplorationRules() &&
+		                        state->jobs.GetState(group) < MemoState::IMPLEMENTED;
+		auto id = state->Begin(group, required, environment, stage.id, inputs, defer_seed);
 		state->root_request = State::RootRequest {group, std::move(required), environment, stage.id, std::move(inputs)};
 		state->root_context = id;
 		state->optimization_started = false;

@@ -46,6 +46,15 @@ struct NativeStatisticsView {
 	                                  const vector<ColumnBinding> &bindings, SearchBudget &budget);
 };
 
+//! Expression-local cost inputs without mutable relation or column metadata.
+struct NativeStatisticsEstimate {
+	idx_t estimated_rows;
+	double width_bytes;
+	bool has_unknown_rows;
+	bool has_variable_width;
+	vector<CardinalityValue> grouping_set_rows;
+};
+
 struct NativeStatisticsDependency {
 	GroupId group;
 	GroupPropertyVersion version;
@@ -148,6 +157,7 @@ public:
 	shared_ptr<const NativeStatisticsSnapshot> GetPlanStatisticsSnapshot(
 	    GroupExpressionId expression, GroupId group, const vector<shared_ptr<const NativeStatisticsSnapshot>> &children,
 	    const vector<NativeStatisticsScope> &outer = {}, const vector<NativeCTEStatistics> &ctes = {});
+	NativeStatisticsEstimate GetExpressionEstimate(GroupExpressionId expression);
 	NativeStatisticsView GetExpressionStatistics(GroupExpressionId expression);
 	NativeStatisticsView GetPlanStatistics(GroupExpressionId expression,
 	                                       const vector<shared_ptr<const NativeStatisticsSnapshot>> &children,
@@ -175,6 +185,7 @@ private:
 	};
 	optional<bool> ValidateDependencyEntry(DependencyEntry &entry, idx_t epoch);
 	bool BuildDependencies(DependencyBuild &build);
+	optional_ptr<const NativeStatisticsView> FindCurrentStatistics(GroupExpressionId expression, idx_t depth);
 	bool IsCurrent(const CachedStatistics &entry, idx_t depth);
 	shared_ptr<CachedStatistics> BeginStatistics(GroupExpressionId expression);
 	void AddDependency(CachedStatistics &entry, GroupId group, bool auxiliary = false);

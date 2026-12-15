@@ -90,19 +90,30 @@ void Measure(Connection &con, const string &name, const string &sql, bool cse, b
 }
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
+	if (argc > 2 || (argc == 2 && string(argv[1]) != "--extended")) {
+		std::cerr << "Usage: probe [--extended]\n";
+		return 1;
+	}
 	std::cout << std::setprecision(17);
 	DuckDB database(nullptr);
 	Connection con(database);
 	Query(con, "SET threads=1; SET memory_limit='256MB'; SET debug_enable_cbo=true");
 	Query(con, "CREATE TABLE fact AS SELECT i, repeat('AbCd',256) || lpad(i::VARCHAR,10,'0') AS s "
 	           "FROM range(32768) t(i); CREATE TABLE tiny AS SELECT 0::BIGINT AS i, 'AbCd' AS s; ANALYZE");
-	const vector<pair<string, string>> queries {
+	vector<pair<string, string>> queries {
 	    {"cheap", "SELECT lower(s) AS x, lower(s) AS y, i FROM tiny"},
 	    {"selective", "SELECT lower(s) AS x, lower(s) AS y, i FROM fact WHERE i=7"},
 	    {"repeated_aggregate", "SELECT sum(length(lower(s)))::BIGINT AS a, max(length(lower(s))+1) AS b FROM fact"},
 	    {"unique_aggregate", "SELECT sum(length(lower(s)))::BIGINT AS a, max(length(upper(s))+1) AS b FROM fact"},
 	};
+	if (argc == 2) {
+		Query(con, "CREATE TABLE holdout AS SELECT i, repeat('ȿ',495) || lpad(i::VARCHAR,10,'0') AS s "
+		           "FROM range(8192) t(i); ANALYZE holdout");
+		queries.emplace_back("wide_projection", "SELECT lower(s) AS x, lower(s) AS y, i FROM fact WHERE i<4097");
+		queries.emplace_back("unicode_holdout", "SELECT sum(octet_length(encode(upper(s))))::BIGINT AS a, "
+		                                        "max(octet_length(encode(upper(s)))+1) AS b FROM holdout");
+	}
 	con.BeginTransaction();
 	for (const auto &test : queries) {
 		for (bool enable_pruning : {false, true}) {

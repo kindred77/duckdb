@@ -1770,14 +1770,35 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 		REQUIRE(candidate->cost.deferred_memory);
 		REQUIRE(candidate->cost.total > independent->cost.total);
 		REQUIRE(independent->cost.peak_memory_bytes > candidate->cost.peak_memory_bytes);
-		SearchEnvironment memory_bound;
-		memory_bound.resources.memory_limit_bytes =
-		    (independent->cost.peak_memory_bytes + candidate->cost.peak_memory_bytes) / 2;
-		const auto constrained = pruned.Optimize(root, required, memory_bound);
-		REQUIRE(constrained.outcome == SearchOutcome::COMPLETED);
-		REQUIRE(constrained.best);
-		CHECK(constrained.best->expression == shared);
-		CHECK(constrained.best->cost.peak_memory_bytes <= memory_bound.resources.memory_limit_bytes);
+		const auto shared_peak = candidate->cost.peak_memory_bytes;
+		const auto independent_peak = independent->cost.peak_memory_bytes;
+		REQUIRE(shared_peak > independent->cost.GetRequiredPeakMemory());
+		for (const auto limit : {shared_peak - 1, shared_peak, independent_peak - 1, independent_peak}) {
+			CAPTURE(limit, shared_peak, independent_peak);
+			// With both conditional peaks over budget, the cheaper plan remains executable.
+			const auto expected = limit >= shared_peak && limit < independent_peak ? candidate : independent;
+			SearchEnvironment memory_bound;
+			memory_bound.resources.memory_limit_bytes = limit;
+			for (const bool pruning : {false, true}) {
+				CAPTURE(pruning);
+				SearchEngine bounded(memo, statistics, budget, provider, pruning);
+				const auto constrained = bounded.Optimize(root, required, memory_bound);
+				REQUIRE(constrained.outcome == SearchOutcome::COMPLETED);
+				REQUIRE(constrained.best);
+				CHECK(constrained.best->expression == expected->expression);
+				CHECK(constrained.best->cost.total == expected->cost.total);
+				CHECK(constrained.best->cost.peak_memory_bytes == expected->cost.peak_memory_bytes);
+				const auto &alternatives = bounded.GetOptimizationContext(constrained.best->context).cost_contexts;
+				for (const auto alternative : {independent, candidate}) {
+					const auto found = std::find_if(alternatives.begin(), alternatives.end(), [&](const auto &cost) {
+						return cost->expression == alternative->expression && cost->IsExecutable();
+					});
+					REQUIRE(found != alternatives.end());
+					CHECK((*found)->cost.GetRequiredPeakMemory() <= limit);
+					CHECK((*found)->cost.peak_memory_bytes == alternative->cost.peak_memory_bytes);
+				}
+			}
+		}
 	}
 
 	idx_t independent_bytes = 0;
@@ -3784,8 +3805,10 @@ TEST_CASE("CBO weighs shared integer updates against finalization on dense group
 	con.Rollback();
 }
 
-TEST_CASE("CBO grouped AVG SUM profitability has actual shared candidates costs and fixed native execution",
+TEST_CASE("CBO grouped and scalar AVG alternatives have costs and fixed native execution",
           "[cbo][cbo_native_rules][cbo_a58_avg_sum_cost]") {
+	const bool scalar = GENERATE(false, true);
+	CAPTURE(scalar);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE avg_inputs(g INTEGER,x INTEGER,y INTEGER,d DECIMAL(12,2)); "
@@ -3793,13 +3816,17 @@ TEST_CASE("CBO grouped AVG SUM profitability has actual shared candidates costs 
 	                          "(2,NULL,NULL,NULL),(2,NULL,400,NULL)"));
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	parser.ParseQuery("SELECT g,avg(x) AS a0,sum(x) FROM avg_inputs GROUP BY g");
+	parser.ParseQuery(scalar ? "SELECT avg(x) AS a0 FROM avg_inputs"
+	                         : "SELECT g,avg(x) AS a0,sum(x) FROM avg_inputs GROUP BY g");
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	planner.plan->ResolveOperatorTypes();
 	Optimizer optimizer(*planner.binder, *con.context);
-	const vector<vector<Value>> expected {{Value::INTEGER(1), Value::DOUBLE(15), Value::HUGEINT(30)},
-	                                      {Value::INTEGER(2), Value(LogicalType::DOUBLE), Value(LogicalType::HUGEINT)}};
+	vector<vector<Value>> expected {{Value::INTEGER(1), Value::DOUBLE(15), Value::HUGEINT(30)},
+	                                {Value::INTEGER(2), Value(LogicalType::DOUBLE), Value(LogicalType::HUGEINT)}};
+	if (scalar) {
+		expected = {{Value::DOUBLE(15)}};
+	}
 	auto control = planner.plan->Copy(*con.context);
 	AggregateFunctionRewriter functions(optimizer);
 	functions.Optimize(control);
@@ -3817,7 +3844,7 @@ TEST_CASE("CBO grouped AVG SUM profitability has actual shared candidates costs 
 	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 	NativeRuleRegistry registry;
 	RegisterNativeAggregateRules(registry);
-	SearchBudget budget(*con.context, 1000000);
+	SearchBudget budget(*con.context, scalar ? 300000 : 1000000);
 	NativeRuleSearch rules(optimizer, memo, budget, registry);
 	REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
 	bool present = false;
@@ -3836,7 +3863,7 @@ TEST_CASE("CBO grouped AVG SUM profitability has actual shared candidates costs 
 	REQUIRE(selected.best);
 	const auto report_path = FileSystem::GetEnvVariable("CBO_AGGREGATE_COST_AUDIT");
 	std::ofstream report;
-	if (!report_path.empty()) {
+	if (!scalar && !report_path.empty()) {
 		report.open(report_path);
 		REQUIRE(report.good());
 		report << std::setprecision(17) << "{\"candidates\":[";
@@ -3858,7 +3885,12 @@ TEST_CASE("CBO grouped AVG SUM profitability has actual shared candidates costs 
 		auto sums = CommonAggregateCalls(*fixed, "sum");
 		auto counts = CommonAggregateCalls(*fixed, "count");
 		shared_costed |= !avgs && sums == 1 && counts == 1;
-		original_costed |= avgs == 1 && sums == 1;
+		original_costed |= avgs == 1 && sums == (scalar ? 0 : 1);
+		if (scalar && cost->id == selected.best->id) {
+			CHECK(avgs == 1);
+			CHECK(sums == 0);
+			CHECK(counts == 0);
+		}
 		if (!avgs && sums == 1 && counts == 1) {
 			REQUIRE(cost->cost.deferred_memory);
 			CHECK(cost->cost.deferred_memory->conditional_peak_bytes == double(sizeof(double) * STANDARD_VECTOR_SIZE));
@@ -3943,6 +3975,16 @@ TEST_CASE("CBO grouped AVG SUM profitability has actual shared candidates costs 
 	}
 	REQUIRE(original_costed);
 	REQUIRE(shared_costed);
+	if (scalar) {
+		SearchEngine pruned(memo, statistics, budget, provider, true);
+		const auto winner = pruned.Optimize(root, required);
+		REQUIRE(winner.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(winner.best);
+		CHECK(winner.best->cost.total == selected.best->cost.total);
+		auto fixed =
+		    NativePlanSelection::ExtractPhysicalTree(memo, root, *winner.best, provider, budget, *planner.binder);
+		CHECK(CommonAggregateCalls(*fixed, "avg") == 1);
+	}
 	con.Rollback();
 }
 

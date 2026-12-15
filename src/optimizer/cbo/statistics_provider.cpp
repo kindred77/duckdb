@@ -1205,6 +1205,29 @@ shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetPlanStat
 	                                                       memo.GetLogicalPropertiesVersion(group), std::move(proof));
 }
 
+optional_ptr<const NativeStatisticsView> NativeStatisticsProvider::FindCurrentStatistics(GroupExpressionId expression,
+                                                                                         idx_t depth) {
+	auto found = cache.find(expression.index);
+	if (found == cache.end() || !found->second->statistics || !IsCurrent(*found->second, depth)) {
+		return nullptr;
+	}
+	return *found->second->statistics;
+}
+
+NativeStatisticsEstimate NativeStatisticsProvider::GetExpressionEstimate(GroupExpressionId expression) {
+	CheckCurrent();
+	auto estimate = [](const NativeStatisticsView &view) {
+		return NativeStatisticsEstimate {view.GetEstimatedRows(), view.width_bytes, !view.rows.IsValid(),
+		                                 view.has_variable_width, view.grouping_set_rows};
+	};
+	auto cached = FindCurrentStatistics(expression, 0);
+	if (cached) {
+		budget.RecordMandatoryWork();
+		return estimate(*cached);
+	}
+	return estimate(DeriveExpression(expression, 0));
+}
+
 NativeStatisticsView NativeStatisticsProvider::GetExpressionStatistics(GroupExpressionId expression) {
 	CheckCurrent();
 	return DeriveExpression(expression, 0);
@@ -1653,9 +1676,11 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 	if (depth >= 1000) {
 		throw InvalidInputException("CBO statistics exceeded dependency depth limit");
 	}
-	auto found = cache.find(expression.index);
-	if (!selected && found != cache.end() && found->second->statistics && IsCurrent(*found->second, depth)) {
-		return FreezeSnapshotView(*found->second->statistics, budget);
+	if (!selected) {
+		auto cached = FindCurrentStatistics(expression, depth);
+		if (cached) {
+			return FreezeSnapshotView(*cached, budget);
+		}
 	}
 	auto entry = BeginStatistics(expression);
 	auto &snapshot = memo.GetOperatorSnapshot(expression);
