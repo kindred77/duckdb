@@ -271,6 +271,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 - [x] [原生片段复用已解析的子布局](gporca_alignment_a6_q16_physical_work_attribution.md#原生片段的类型与输出绑定读取)，自底向上只解析本节点，并将已选输出绑定随复制结果交给父节点。
 
+- [x] [原生改写片段按节点身份查找边界](gporca_alignment_a6_q16_physical_work_attribution.md#原生改写片段按节点身份查找边界)。直接登记并读取片段边界及分区估计，16 输入候选在 34 个生成单位内完成捕获。Q16 完整诊断少用 488 个可选工作单位，181 项定向及相邻测试通过。
+
 - [x] [固定子计划定价只复制关系统计](gporca_alignment_a6_q16_physical_work_attribution.md#固定子计划定价的关系统计读取)。聚合 FILTER、DISTINCT 与关联 MARK 读取已选孩子的关系域，保持换序别名、唯一键坐标和统计快照隔离。
 
 - [x] [派生阶段接管固定子计划统计](gporca_alignment_a6_q16_physical_work_attribution.md#派生阶段接管固定子计划统计)。复用已重映射的统计坐标，Q16 完整诊断少复制 1802 个视图，少写入 7557 个绑定。71 项定向及相邻测试通过。
