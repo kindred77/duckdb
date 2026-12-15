@@ -182,10 +182,22 @@ private:
 	struct BindingHistoryHash {
 		idx_t operator()(const BindingHistory &history) const;
 	};
+	struct BindingKeyProgress {
+		optional<BindingHistory> history;
+		//! Entries borrow from the application's pending binding.
+		vector<reference<const MemoBinding>> pending;
+		vector<GroupId> inputs;
+		vector<GroupId> additional_filter_inputs;
+		idx_t next_input = 0;
+		bool filter_inputs_read = false;
+
+		void Reset();
+	};
 	//! One in-flight application, owned by the job responsible for completing it.
 	struct ApplicationProgress {
 		unique_ptr<NativeBindingCursor> cursor;
 		optional<MemoBinding> binding;
+		BindingKeyProgress binding_key;
 		vector<NativeCandidateEmitter::Candidate> staged;
 		vector<BindingHistory> completed_bindings;
 		RuleId rule;
@@ -198,12 +210,11 @@ private:
 	};
 	bool AppendBindingNode(GroupId group, GroupExpressionId expression, idx_t arity, vector<idx_t> &key);
 	bool NormalizeGeneratedBindings();
-	bool BuildBindingKey(const MemoBinding &binding, NativeRuleDependency dependency, vector<idx_t> &key,
-	                     vector<GroupId> &inputs);
-	bool ReadStatisticsDependencies(const vector<GroupId> &inputs, BindingHistory &history,
+	bool BuildBindingKey(NativeRuleDependency dependency, BindingKeyProgress &progress);
+	bool ReadStatisticsDependencies(BindingKeyProgress &progress,
 	                                optional_ptr<ApplicationCheckpoint> checkpoint = nullptr);
 	bool BuildFilterPropertiesKey(const MemoBinding &binding, const NativeRuleDefinition &rule,
-	                              const vector<GroupId> &opaque_inputs, vector<idx_t> &key,
+	                              BindingKeyProgress &progress,
 	                              optional_ptr<ApplicationCheckpoint> checkpoint = nullptr);
 	bool BuildApplicationKey(const ApplicationCheckpoint &checkpoint, vector<idx_t> &key);
 	bool HasGlobalExplorationDependency(RuleId rule) const;
