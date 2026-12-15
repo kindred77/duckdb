@@ -98,15 +98,8 @@ static vector<ColumnBinding> SnapshotBindings(const NativeStatisticsView &statis
 	return result;
 }
 
-static NativeStatisticsView FreezeSnapshotView(const NativeStatisticsView &statistics, SearchBudget &budget) {
-	auto result = statistics;
-	for (auto &column : result.columns) {
-		budget.RecordMandatoryWork();
-		if (column.statistics) {
-			column.statistics = make_shared_ptr<const BaseStatistics>(column.statistics->Copy());
-		}
-	}
-	for (auto &column : result.relation.columns) {
+static void FreezeRelationColumns(RelationStats &relation, SearchBudget &budget) {
+	for (auto &column : relation.columns) {
 		budget.RecordMandatoryWork();
 		if (column.list_stats) {
 			column.list_stats = make_shared_ptr<BaseStatistics>(column.list_stats->Copy());
@@ -118,6 +111,17 @@ static NativeStatisticsView FreezeSnapshotView(const NativeStatisticsView &stati
 			column.value_bounds = make_shared_ptr<const BaseStatistics>(column.value_bounds->Copy());
 		}
 	}
+}
+
+static NativeStatisticsView FreezeSnapshotView(const NativeStatisticsView &statistics, SearchBudget &budget) {
+	auto result = statistics;
+	for (auto &column : result.columns) {
+		budget.RecordMandatoryWork();
+		if (column.statistics) {
+			column.statistics = make_shared_ptr<const BaseStatistics>(column.statistics->Copy());
+		}
+	}
+	FreezeRelationColumns(result.relation, budget);
 	return result;
 }
 
@@ -886,25 +890,22 @@ NativeStatisticsView NativeStatisticsProvider::GetGroupStatistics(GroupId group)
 	return DeriveGroup(group, 0);
 }
 
-template <typename SourceSlot>
-static NativeStatisticsView RemapNativeStatistics(NativeStatisticsView source, const vector<ColumnBinding> &bindings,
-                                                  idx_t count, bool identity, SourceSlot slot, SearchBudget &budget) {
-	if (source.columns.size() != count || source.relation.columns.size() != count || bindings.size() != count) {
+template <typename SourceSlot, typename MoveColumn>
+static void RemapRelationBindings(RelationStats &relation, const vector<ColumnBinding> &bindings, idx_t count,
+                                  bool identity, SourceSlot slot, MoveColumn move_column, SearchBudget &budget) {
+	if (relation.columns.size() != count || bindings.size() != count) {
 		throw InvalidInputException("CBO plan statistics have an invalid output layout");
 	}
 	vector<idx_t> inverse;
 	if (identity) {
 		for (idx_t i = 0; i < count; i++) {
 			budget.RecordMandatoryWork();
-			source.relation.columns[i].binding = bindings[i];
+			relation.columns[i].binding = bindings[i];
 		}
 	} else {
-		auto columns = std::move(source.columns);
-		auto relations = std::move(source.relation.columns);
-		source.columns.clear();
-		source.relation.columns.clear();
-		source.columns.reserve(count);
-		source.relation.columns.reserve(count);
+		auto columns = std::move(relation.columns);
+		relation.columns.clear();
+		relation.columns.reserve(count);
 		inverse.resize(count, DConstants::INVALID_INDEX);
 		for (idx_t i = 0; i < count; i++) {
 			budget.RecordMandatoryWork();
@@ -913,12 +914,12 @@ static NativeStatisticsView RemapNativeStatistics(NativeStatisticsView source, c
 				throw InvalidInputException("CBO plan statistics have an invalid output layout");
 			}
 			inverse[input] = i;
-			source.columns.push_back(std::move(columns[input]));
-			relations[input].binding = bindings[i];
-			source.relation.columns.push_back(std::move(relations[input]));
+			move_column(input);
+			columns[input].binding = bindings[i];
+			relation.columns.push_back(std::move(columns[input]));
 		}
 	}
-	for (auto &key : source.relation.unique_keys) {
+	for (auto &key : relation.unique_keys) {
 		for (auto &position : key) {
 			budget.RecordMandatoryWork();
 			if (position >= count) {
@@ -929,7 +930,38 @@ static NativeStatisticsView RemapNativeStatistics(NativeStatisticsView source, c
 			}
 		}
 	}
+}
+
+template <typename SourceSlot>
+static NativeStatisticsView RemapNativeStatistics(NativeStatisticsView source, const vector<ColumnBinding> &bindings,
+                                                  idx_t count, bool identity, SourceSlot slot, SearchBudget &budget) {
+	if (source.columns.size() != count) {
+		throw InvalidInputException("CBO plan statistics have an invalid output layout");
+	}
+	vector<NativeColumnStatistics> columns;
+	if (!identity) {
+		columns.swap(source.columns);
+		source.columns.reserve(count);
+	}
+	RemapRelationBindings(
+	    source.relation, bindings, count, identity, slot,
+	    [&](idx_t i) { source.columns.push_back(std::move(columns[i])); }, budget);
 	return source;
+}
+
+RelationStats NativeStatisticsSnapshot::CopyRelationStatistics(const MemoSlotMapping &mapping,
+                                                               const vector<ColumnBinding> &output_bindings,
+                                                               SearchBudget &budget) const {
+	budget.RecordMandatoryWork();
+	if (statistics.columns.size() != mapping.GetColumnCount()) {
+		throw InvalidInputException("CBO plan statistics have an invalid output layout");
+	}
+	auto result = statistics.relation;
+	FreezeRelationColumns(result, budget);
+	RemapRelationBindings(
+	    result, output_bindings, mapping.GetColumnCount(), mapping.IsIdentity(),
+	    [&](idx_t i) { return mapping.GetTarget(i); }, [](idx_t) {}, budget);
+	return result;
 }
 
 NativeStatisticsView NativeStatisticsView::Remap(NativeStatisticsView source, const MemoSlotMapping &mapping,

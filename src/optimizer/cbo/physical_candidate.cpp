@@ -941,7 +941,7 @@ struct NativePhysicalCandidateProvider::State {
 	void PrepareAggregateHashState(LogicalAggregate &aggregate, const SearchEnvironment &environment,
 	                               NativeCandidateWork &work, CostInput &cost,
 	                               const vector<CardinalityValue> &grouping_set_rows,
-	                               optional_ptr<const NativeStatisticsView> input_statistics,
+	                               optional_ptr<const RelationStats> input_statistics,
 	                               const unordered_map<idx_t, RelationStats> &distinct_filters, bool ungrouped,
 	                               GroupExpressionId expression, optional_ptr<const CostContext> selected_input) {
 		auto &buffer_manager = BufferManager::GetBufferManager(context);
@@ -1164,7 +1164,7 @@ struct NativePhysicalCandidateProvider::State {
 							grouping.groups.push_back(child->Copy());
 						}
 						auto groups = RelationStatisticsHelper::ExtractAggregationStats(
-						    grouping, conditioned ? filtered->second : input_statistics->relation, context);
+						    grouping, conditioned ? filtered->second : *input_statistics, context);
 						work.budget.CheckInterrupt();
 						GetVersion();
 						if (groups) {
@@ -1280,18 +1280,16 @@ struct NativePhysicalCandidateProvider::State {
 		return FunctionInputColumns(selected, std::move(mapping), selected_input->cost.statistics_unknown);
 	}
 
-	NativeStatisticsView FunctionInputRelation(GroupExpressionId expression, NativeCandidateWork &work,
-	                                           optional_ptr<const CostContext> selected_input, idx_t child_index) {
+	RelationStats FunctionInputRelation(GroupExpressionId expression, NativeCandidateWork &work,
+	                                    optional_ptr<const CostContext> selected_input, idx_t child_index) {
 		const auto child = memo.GetChildGroups(expression)[child_index];
 		if (!selected_input) {
-			return statistics.GetGroupStatistics(child);
+			return statistics.GetGroupStatistics(child).relation;
 		}
 		const auto &selected = SelectedFunctionInput(child, *selected_input);
-		auto input = selected.CopyStatistics(work.budget);
 		auto mapping = Slots(child, selected.group, work);
-		return NativeStatisticsView::Remap(std::move(input), mapping,
-		                                   memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[child_index],
-		                                   work.budget);
+		return selected.CopyRelationStatistics(
+		    mapping, memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[child_index], work.budget);
 	}
 
 	double StringScanWork(const FunctionInputColumns &input, double rows, const vector<idx_t> &slots,
@@ -1369,7 +1367,7 @@ struct NativePhysicalCandidateProvider::State {
 			work.Step();
 			grouping.groups.push_back(join.conditions[i].GetRHS().Copy());
 		}
-		auto groups = RelationStatisticsHelper::ExtractAggregationStats(grouping, input.relation, context);
+		auto groups = RelationStatisticsHelper::ExtractAggregationStats(grouping, input, context);
 		if (!groups) {
 			throw InternalException("Native MARK grouping lost its selected build domains");
 		}
@@ -1869,8 +1867,8 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		cost.variable_state = true;
 		bool has_distinct = false;
-		optional<NativeStatisticsView> input_statistics;
-		auto get_input_statistics = [&]() -> const NativeStatisticsView & {
+		optional<RelationStats> input_statistics;
+		auto get_input_statistics = [&]() -> const RelationStats & {
 			if (!input_statistics) {
 				input_statistics = FunctionInputRelation(expression, work, selected_input, 0);
 			}
@@ -1885,8 +1883,8 @@ struct NativePhysicalCandidateProvider::State {
 			if (filter && input_rows > 0 && !cost.inputs[0].has_unknown_rows && !filter->IsVolatile() &&
 			    !filter->CanThrow() && !filter->HasParameter()) {
 				work.Step();
-				filtered = RelationStatisticsHelper::TryConditionFilterStats(context, get_input_statistics().relation,
-				                                                             *filter, input_bindings);
+				filtered = RelationStatisticsHelper::TryConditionFilterStats(context, get_input_statistics(), *filter,
+				                                                             input_bindings);
 			}
 			if (bound.IsDistinct()) {
 				has_distinct = true;
@@ -1910,7 +1908,7 @@ struct NativePhysicalCandidateProvider::State {
 			work.budget.CheckInterrupt();
 		}
 		if (implementation == NativePhysicalImplementation::HASH_AGGREGATE || (ungrouped && has_distinct)) {
-			optional_ptr<const NativeStatisticsView> input;
+			optional_ptr<const RelationStats> input;
 			if (has_distinct) {
 				input = get_input_statistics();
 			}

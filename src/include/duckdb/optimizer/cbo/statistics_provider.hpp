@@ -77,6 +77,8 @@ public:
 	hash_t HashValue() const;
 	bool HasCurrentGroup(const Memo &memo, SearchBudget &budget) const;
 	NativeStatisticsView CopyStatistics(SearchBudget &budget) const;
+	RelationStats CopyRelationStatistics(const MemoSlotMapping &mapping, const vector<ColumnBinding> &output_bindings,
+	                                     SearchBudget &budget) const;
 	const vector<NativeColumnStatistics> &GetColumns() const {
 		return statistics.columns;
 	}
