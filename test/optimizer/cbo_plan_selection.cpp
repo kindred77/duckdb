@@ -3149,12 +3149,19 @@ TEST_CASE("CBO fixed CTE modes recover after an external interrupt during a wait
 TEST_CASE("CBO initial plans can build a CTE with required native batch indexes",
           "[cbo][cbo_plan_selection][cbo_cte_fixed_policy]") {
 	const auto known_memory = GENERATE(false, true);
-	const auto blocks = GENERATE(idx_t(1), idx_t(2));
-	CAPTURE(known_memory, blocks);
+	const auto boundary = GENERATE(0, 1, 2, 3);
+	CAPTURE(known_memory, boundary);
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto &buffers = BufferManager::GetBufferManager(*con.context);
-	const auto rows = blocks == 1 ? idx_t(3) : buffers.GetBlockSize() / sizeof(int32_t) + 1;
+	const auto vector_bytes = STANDARD_VECTOR_SIZE * sizeof(int32_t) + ValidityMask::STANDARD_MASK_SIZE;
+	const auto full_rows = buffers.GetBlockSize() / vector_bytes * STANDARD_VECTOR_SIZE;
+	const auto payload_rows = buffers.GetBlockSize() / sizeof(int32_t);
+	REQUIRE(full_rows + 2 <= payload_rows);
+	const vector<idx_t> counts {3, full_rows, full_rows + 2, payload_rows + 1};
+	const auto rows = counts[boundary];
+	const idx_t blocks = boundary < 2 ? 1 : 2;
+	CAPTURE(rows, blocks);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cs_cte_fixed AS "
 	                          "SELECT i::INTEGER k FROM range(" +
 	                          to_string(rows) + ") t(i)"));
@@ -3220,9 +3227,18 @@ TEST_CASE("CBO considers both native CTE execution policies with an ordinary mem
           "[cbo][cbo_plan_selection][cbo_cte_fixed_policy]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cs_cte_strategies(k INTEGER); "
-	                          "INSERT INTO cs_cte_strategies VALUES (1), (2), (3)"));
-	const string sql = "WITH q AS MATERIALIZED (SELECT k FROM cs_cte_strategies) SELECT sum(k) FROM q";
+	const bool mixed = GENERATE(false, true);
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	const auto width = sizeof(int32_t) + sizeof(int64_t);
+	const auto chunk_bytes = STANDARD_VECTOR_SIZE * width + 2 * ValidityMask::STANDARD_MASK_SIZE;
+	const auto rows = mixed ? buffers.GetBlockSize() / chunk_bytes * STANDARD_VECTOR_SIZE + 2 : idx_t(3);
+	const auto blocks = mixed ? idx_t(2) : idx_t(1);
+	CAPTURE(mixed, rows);
+	const string columns = mixed ? "i::INTEGER k, i::BIGINT v" : "i::INTEGER k";
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cs_cte_strategies AS SELECT " + columns + " FROM range(1," +
+	                          to_string(rows + 1) + ") t(i)"));
+	const string sql = "WITH q AS MATERIALIZED (SELECT * FROM cs_cte_strategies) SELECT " +
+	                   string(mixed ? "sum(k) + sum(v)" : "sum(k)") + " FROM q";
 	auto adaptive_statement = con.Prepare(sql);
 	auto materialized_statement = con.Prepare(sql);
 	REQUIRE_FALSE(adaptive_statement->HasError());
@@ -3263,11 +3279,11 @@ TEST_CASE("CBO considers both native CTE execution policies with an ordinary mem
 	CHECK(adaptive->physical_expression != materialized->physical_expression);
 	CHECK(adaptive->children[1]->context != materialized->children[1]->context);
 	REQUIRE(adaptive->cost.deferred_memory);
-	const auto block_bytes = BufferManager::GetBufferManager(*con.context).GetBlockAllocSize();
+	const auto block_bytes = blocks * buffers.GetBlockAllocSize();
 	CHECK(adaptive->cost.deferred_memory->conditional_peak_bytes == block_bytes);
 	CHECK_FALSE(materialized->cost.deferred_memory);
 	REQUIRE(materialized->input.cte_materialization_rows.IsValid());
-	REQUIRE(materialized->input.cte_materialization_rows.GetIndex() == 3);
+	REQUIRE(materialized->input.cte_materialization_rows.GetIndex() == rows);
 	auto estimated_input = materialized->input;
 	estimated_input.cte_materialization_rows = optional_idx();
 	const auto &resources = materialized->key.environment.resources;
@@ -3278,6 +3294,8 @@ TEST_CASE("CBO considers both native CTE execution policies with an ordinary mem
 	CHECK(estimated.GetRequiredPeakMemory() == materialized->cost.GetRequiredPeakMemory());
 	vector<optional_ptr<PhysicalCTE>> fixed_roots;
 	for (const auto &candidate : {adaptive, materialized}) {
+		const auto logical_bytes = rows * (mixed ? width : sizeof(int32_t));
+		CHECK(candidate->cost.write_bytes == logical_bytes);
 		auto parameters = provider.GetParameters(*candidate).GetProgram<NativeCTEParameters>();
 		REQUIRE(parameters);
 		CHECK(parameters->execution_policy == candidate->input.cte_policy);
@@ -3307,14 +3325,15 @@ TEST_CASE("CBO considers both native CTE execution policies with an ordinary mem
 	     {reference<PreparedStatement>(*adaptive_statement), reference<PreparedStatement>(*materialized_statement)}) {
 		auto returned = prepared.get().Execute();
 		REQUIRE_NO_FAIL(*returned);
-		CHECK(CHECK_COLUMN(returned, 0, {Value::HUGEINT(6)}));
+		CHECK(CHECK_COLUMN(returned, 0, {Value::HUGEINT(rows * (rows + 1) / (mixed ? 1 : 2))}));
 	}
 	config.get_result_collector = nullptr;
 	CHECK(collections == 2);
 	auto &fixed_materialized = *fixed_roots[1];
 	CHECK(fixed_materialized.GetExecutionMode() == CTEExecutionMode::MATERIALIZED);
 	REQUIRE(fixed_materialized.working_table);
-	CHECK(fixed_materialized.working_table->Count() == 3);
+	CHECK(fixed_materialized.working_table->Count() == rows);
+	CHECK(fixed_materialized.working_table->AllocationSize() == blocks * buffers.GetBlockSize());
 }
 
 TEST_CASE("CBO fixed ordered CTE reports the blocks retained across source batches",

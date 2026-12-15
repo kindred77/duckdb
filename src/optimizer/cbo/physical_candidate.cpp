@@ -6,6 +6,7 @@
 #include "duckdb/function/window/window_executor.hpp"
 #include "duckdb/function/window/window_shared_expressions.hpp"
 #include "duckdb/common/reference_map.hpp"
+#include "duckdb/common/types/column/column_data_collection_segment.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
@@ -3332,14 +3333,29 @@ struct NativePhysicalCandidateProvider::State {
 						batch_index = true;
 					}
 					vector<LogicalType> producer_types;
+					idx_t data_bytes = 0;
+					idx_t chunk_bytes = 0;
+					bool fixed_width = true;
 					for (auto &type : snapshot.GetChildOutputTypes()[0]) {
 						work.Step();
 						producer_types.push_back(type);
+						fixed_width = fixed_width && TypeIsConstantSize(type.InternalType());
+						if (fixed_width) {
+							const auto width = GetTypeIdSize(type.InternalType());
+							data_bytes += width * STANDARD_VECTOR_SIZE;
+							chunk_bytes +=
+							    ColumnDataCollectionSegment::GetDataSize(width) + ValidityMask::STANDARD_MASK_SIZE;
+						}
 					}
 					if (!producer_types.empty()) {
 						auto &buffers = BufferManager::GetBufferManager(context);
+						auto payload = buffers.GetBlockSize();
+						// Flat vectors reserve their full data and validity mask even for the last partial chunk.
+						if (fixed_width && chunk_bytes <= payload) {
+							payload = (payload / chunk_bytes) * data_bytes;
+						}
 						result.cost.cte_materialization_block =
-						    CostCTEStorageBlock {buffers.GetBlockSize(), buffers.GetBlockAllocSize()};
+						    CostCTEStorageBlock {payload, buffers.GetBlockAllocSize()};
 					}
 					cte_parameters =
 					    NativeCTEParameters::Freeze(context, std::move(producer_types), op.materialize,
