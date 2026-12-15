@@ -23,6 +23,7 @@
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/query_profiler.hpp"
+#include "duckdb/logging/logger.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
@@ -7853,7 +7854,8 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 	const bool write_cpu = write_compare || write_probe_mode == "cpu";
 	const bool planning_probe = write_probe_mode == "planning";
 	const bool background_capacity = write_probe_mode == "capacity_background";
-	const bool background_live = write_probe_mode == "background_live";
+	const bool background_trace = write_probe_mode == "background_live_trace";
+	const bool background_live = write_probe_mode == "background_live" || background_trace;
 	const bool capacity_probe = write_probe_mode == "capacity" || background_capacity;
 	REQUIRE((!write_probe || (mutations && smoke)));
 	const idx_t rows = smoke ? 8192 : 2 * 65536 + 8192;
@@ -7975,6 +7977,12 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 		Connection clients[] {Connection(host), Connection(host)};
 		std::atomic<bool> start {false}, stop {false};
 		const auto begun = std::chrono::steady_clock::now();
+		if (background_trace) {
+			Execute(writer, "SET enable_logging=true; SET logging_level='debug'; SET disabled_log_types='QueryLog'; "
+			                "SET logging_mode='disable_selected'");
+			DUCKDB_LOG_DEBUG(*host.instance, "Rocks Base anchor steady_us=%lld",
+			                 std::chrono::duration_cast<std::chrono::microseconds>(begun.time_since_epoch()).count());
+		}
 		auto elapsed = [&]() {
 			return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - begun)
 			    .count();
@@ -8063,6 +8071,14 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 		stop.store(true);
 		for (auto &worker : workers) {
 			worker.join();
+		}
+		if (background_trace) {
+			Logger::Flush(*host.instance);
+			Execute(writer, "SET enable_logging=false");
+			Execute(writer,
+			        "COPY (SELECT timestamp,message FROM duckdb_logs() WHERE starts_with(message,'Rocks Base ') "
+			        "ORDER BY timestamp) TO " +
+			            SQLString::ToString(proof_path + ".wide_live_turns.csv") + " (FORMAT CSV, HEADER)");
 		}
 		auto progress = open(".wide_live_requests.csv", "client,request,started_us,duration_us,status,rows\n");
 		auto errors = open(".wide_live_errors.txt", "");

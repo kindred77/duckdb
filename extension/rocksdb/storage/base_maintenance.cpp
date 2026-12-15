@@ -72,12 +72,31 @@ struct BaseMaintenance::State {
 		}
 		TaskExecutionResult Execute(TaskExecutionMode) override {
 			bool more = false;
+			auto &logger = Logger::Get(owner.db);
+			const bool trace = logger.ShouldLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG);
+			const auto phase = entry->phase;
+			const auto started = trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
 			try {
 				more = owner.Run(*entry);
 			} catch (const std::exception &ex) {
 				owner.Report(*entry, ex.what());
 			} catch (...) {
 				owner.Report(*entry, "Unknown Rocks Base maintenance failure");
+			}
+			if (trace) {
+				try {
+					const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+					                         std::chrono::steady_clock::now() - started)
+					                         .count();
+					logger.WriteLog(
+					    DefaultLogType::NAME, LogLevel::LOG_DEBUG,
+					    "Rocks Base turn start_us=%lld phase=%u next=%u requested=%u extra_files=%u more=%u "
+					    "wall_us=%lld",
+					    std::chrono::duration_cast<std::chrono::microseconds>(started.time_since_epoch()).count(),
+					    uint32_t(phase), uint32_t(entry->phase), uint32_t(entry->explicit_turn),
+					    uint32_t(entry->extra_file_pass), uint32_t(more), elapsed);
+				} catch (...) {
+				}
 			}
 			owner.Complete(*entry, more);
 			return TaskExecutionResult::TASK_FINISHED;
@@ -344,6 +363,11 @@ struct BaseMaintenance::State {
 		}
 		auto prepared = transaction.PrepareCommit();
 		const auto outcome = transaction.Commit(*prepared);
+		try {
+			DUCKDB_LOG_DEBUG(db, "Rocks Base publish table=%llu tablet=%llu state=%u transaction=%llu", table, tablet,
+			                 uint32_t(outcome.state), outcome.transaction_id);
+		} catch (...) {
+		}
 		if (outcome_result) {
 			*outcome_result = outcome;
 		}
@@ -540,6 +564,15 @@ struct BaseMaintenance::State {
 				    entry.domain->BeginMaintenance(candidate->table_id, candidate->tablet_id, limits.stop_token);
 				transaction->BeginStatement();
 				const auto result = transaction->StageNextCompaction(candidate->table_id, candidate->tablet_id, limits);
+				try {
+					DUCKDB_LOG_DEBUG(db,
+					                 "Rocks Base debt table=%llu tablet=%llu group=%llu compacted=%llu folds=%llu "
+					                 "rewrites=%llu input_bytes=%llu",
+					                 candidate->table_id, candidate->tablet_id, candidate->row_group_id,
+					                 result.groups_compacted, result.column_folds, result.row_rewrites,
+					                 result.input_bytes);
+				} catch (...) {
+				}
 				remaining -= result.input_bytes;
 				if (const auto published = Publish(entry, *transaction, candidate->table_id, candidate->tablet_id)) {
 					return *published;

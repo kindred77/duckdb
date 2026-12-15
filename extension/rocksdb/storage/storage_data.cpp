@@ -1425,7 +1425,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
               bool physical, std::optional<std::span<const uint32_t>> selection,
               const std::function<void(idx_t, idx_t)> &charge_delta, bool selection_visible, bool page_admitted,
               optional_ptr<ReadDataCache> prepared, optional_ptr<ScanReadMetrics> scan_metrics, bool base_only,
-              bool defer_targets) {
+              bool defer_targets, bool require_base_transfer) {
 	ScanReadTimer read_time(scan_metrics, &ScanReadMetrics::read_data_ns);
 	std::optional<ScanReadTimer> phase;
 	auto start_phase = [&](uint64_t ScanReadMetrics::*counter) {
@@ -1630,6 +1630,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			    !projected_columns.empty() && projected_columns.size() == ids.size() && chunk.size() == slots &&
 			    std::all_of(chunk.data.begin(), chunk.data.end(),
 			                [](const Vector &column) { return column.GetVectorType() == VectorType::FLAT_VECTOR; });
+			Require(!require_base_transfer || complete, "Admitted Base chunk cannot transfer its complete output");
 			if (complete) {
 				staging.Move(chunk);
 				common_order = order;
@@ -1933,7 +1934,12 @@ idx_t ReadPageWorkspaceBound(const StorageTableInfo &table, const StorageRowGrou
 	}
 	idx_t work = 0;
 	auto bound = [&](idx_t count, idx_t width) {
-		Require(width > 0 && count <= (limit - work) / width, "Read page exceeds workspace");
+		if (!width || count > (limit - work) / width) {
+			throw InvalidInputException("Read page exceeds workspace: used=%llu count=%llu width=%llu limit=%llu "
+			                            "first=%llu selected=%llu columns=%llu sequential=%u",
+			                            work, count, width, limit, first, selected, ids.size(),
+			                            uint32_t(sequential_base_pages));
+		}
 		work += count * width;
 	};
 	const auto column_count = ids.size();

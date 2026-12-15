@@ -2180,9 +2180,39 @@ struct ColumnScanCursor::State {
 		const bool reuse = !full_page && late_page.has_value();
 		const auto available = reuse ? maximum : maximum - occupied;
 		idx_t base_scratch = 0;
+		const bool sequential = full_page && !prepared;
+		bool transfer_base = false;
 		auto work =
 		    ReadPageWorkspaceBound(schema, source, begin, columns, targets, selection ? selection->size() : count, 1,
-		                           prepared ? UINT64_MAX : available, full_page && !prepared, &base_scratch);
+		                           prepared || sequential ? UINT64_MAX : available, sequential, &base_scratch);
+		if (sequential && work > available) {
+			if (!snapshot.state->overlay && !targets && !columns.empty() && count &&
+			    available >= core.domain->options.max_transaction_bytes && (!selection || !selection->empty())) {
+				ScanReadTimer proof_time(Metrics(), &ScanReadMetrics::read_manifest_ns);
+				const auto proof_limit = core.domain->options.max_transaction_bytes;
+				auto proof_charge = ReserveCursor(workspace, proof_limit);
+				Reservation proof(core.domain->manager, 0);
+				const auto entries = core.Bases({table, tablet, source.row_group_id}, &proof,
+				                                BaseReadScope {source.row_group_id, count, begin});
+				if (auto *metrics = Metrics()) {
+					metrics->base_manifest_entries_copied += entries.size();
+				}
+				Require(proof.bytes <= proof_limit, "Base transfer proof exceeds workspace");
+				if (entries.size() == 1) {
+					const auto &entry = entries[0];
+					transfer_base = !entry.pending && !entry.prepared && begin >= entry.scope.first_row &&
+					                begin - entry.scope.first_row <= entry.scope.row_count &&
+					                count <= entry.scope.row_count - (begin - entry.scope.first_row) &&
+					                std::all_of(columns.begin(), columns.end(), [&](uint32_t id) {
+						                return std::binary_search(entry.columns.begin(), entry.columns.end(), id);
+					                });
+				}
+			}
+			// A complete immutable Base chunk moves into staging without a second output allocation.
+			work =
+			    ReadPageWorkspaceBound(schema, source, begin, columns, targets, selection ? selection->size() : count,
+			                           transfer_base ? 0 : 1, available, true, &base_scratch);
+		}
 		auto charge = prepared ? prepared_page->charge : reuse ? late_page->charge : ReserveCursor(workspace, work);
 		Require(work <= charge->bytes(), "Prepared page exceeds its admitted work");
 		std::optional<LatePage> preparation;
@@ -2232,7 +2262,7 @@ struct ColumnScanCursor::State {
 		         prepared ? prepared_page->sources.get()
 		         : access ? access->sources.get()
 		                  : nullptr,
-		         Metrics(), false, defer_row_targets && full_page);
+		         Metrics(), false, defer_row_targets && full_page, transfer_base);
 		idx_t keep = Add(65536, (result.data.size() + 1) * MaxValue<idx_t>(columns.size(), 1) * 256,
 		                 options.max_workspace_bytes);
 		for (auto &column : result.data.data) {
