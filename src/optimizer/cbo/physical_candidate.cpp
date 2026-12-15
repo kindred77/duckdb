@@ -1457,12 +1457,12 @@ struct NativePhysicalCandidateProvider::State {
 
 	bool PreparePerfectHashAggregate(GroupExpressionId expression, LogicalAggregate &aggregate,
 	                                 optional_ptr<const CostContext> selected_input, NativeCandidateWork &work,
-	                                 CostInput &cost, vector<shared_ptr<const BaseStatistics>> &group_statistics) {
+	                                 CostInput &cost, vector<shared_ptr<const BaseStatistics>> &group_statistics,
+	                                 optional<FunctionInputColumns> &child_columns) {
 		aggregate.group_stats.resize(aggregate.groups.size());
 		const auto &snapshot = memo.GetOperatorSnapshot(expression);
 		const auto &source = snapshot.GetOperator().Cast<LogicalAggregate>();
 		const auto &bindings = snapshot.GetChildOutputBindings()[0];
-		optional<FunctionInputColumns> child_columns;
 		for (idx_t group_idx = 0; group_idx < aggregate.groups.size(); group_idx++) {
 			work.Step();
 			auto &key = *aggregate.groups[group_idx];
@@ -1568,7 +1568,8 @@ struct NativePhysicalCandidateProvider::State {
 	}
 
 	unique_ptr<LogicalOperator> PrepareFunctionMetadata(GroupExpressionId expression, NativeCandidateWork &work,
-	                                                    optional_ptr<const CostContext> selected_input = nullptr) {
+	                                                    optional_ptr<const CostContext> selected_input,
+	                                                    optional<FunctionInputColumns> &child_columns) {
 		work.Step();
 		const auto implementation_version = GetVersion();
 		const auto statistics_version = statistics.GetVersion();
@@ -1582,7 +1583,10 @@ struct NativePhysicalCandidateProvider::State {
 			return node;
 		}
 		const auto &input_bindings = snapshot.GetChildOutputBindings()[0];
-		auto input = GetFunctionInputColumns(expression, work, selected_input);
+		if (!child_columns) {
+			child_columns.emplace(GetFunctionInputColumns(expression, work, selected_input));
+		}
+		const auto &input = *child_columns;
 		if (input.GetColumnCount() != input_bindings.size()) {
 			throw InternalException("Native function metadata has a different input column count");
 		}
@@ -1764,7 +1768,8 @@ struct NativePhysicalCandidateProvider::State {
 	PrepareAggregateCost(GroupExpressionId expression, NativePhysicalImplementation implementation,
 	                     const SearchEnvironment &environment, optional_ptr<const CostContext> selected_input,
 	                     const vector<CardinalityValue> &grouping_set_rows, NativeCandidateWork &work, CostInput &cost,
-	                     vector<shared_ptr<const BaseStatistics>> &group_statistics) {
+	                     vector<shared_ptr<const BaseStatistics>> &group_statistics,
+	                     optional<NativeStatisticsView> representative = nullopt) {
 		const bool ungrouped = implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE;
 		const bool partitioned = implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE;
 		cost.memory_check_deferred = false;
@@ -1776,7 +1781,12 @@ struct NativePhysicalCandidateProvider::State {
 		cost.group_state_bytes = 0;
 		cost.can_spill = false;
 		cost.can_spill_while_scanning = false;
-		auto prepared = PrepareFunctionMetadata(expression, work, selected_input);
+		optional<FunctionInputColumns> child_columns;
+		if (representative) {
+			D_ASSERT(!selected_input);
+			child_columns.emplace(std::move(*representative));
+		}
+		auto prepared = PrepareFunctionMetadata(expression, work, selected_input, child_columns);
 		auto &aggregate = prepared->Cast<LogicalAggregate>();
 		for (auto &item : aggregate.expressions) {
 			work.Step();
@@ -1819,14 +1829,16 @@ struct NativePhysicalCandidateProvider::State {
 				}
 			}
 			if (!string_scan_slots.empty()) {
-				const auto input = GetFunctionInputColumns(expression, work, selected_input);
-				cost.extra_cpu_work =
-				    NativeCandidateAdd(cost.extra_cpu_work, StringScanWork(input, input_rows, string_scan_slots, work));
+				if (!child_columns) {
+					child_columns.emplace(GetFunctionInputColumns(expression, work, selected_input));
+				}
+				cost.extra_cpu_work = NativeCandidateAdd(
+				    cost.extra_cpu_work, StringScanWork(*child_columns, input_rows, string_scan_slots, work));
 			}
 		}
 		const bool perfect = implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE;
-		if (perfect &&
-		    !PreparePerfectHashAggregate(expression, aggregate, selected_input, work, cost, group_statistics)) {
+		if (perfect && !PreparePerfectHashAggregate(expression, aggregate, selected_input, work, cost, group_statistics,
+		                                            child_columns)) {
 			return nullptr;
 		}
 		cost.aggregate_state_work = CostAggregateStateWork();
@@ -1950,7 +1962,8 @@ struct NativePhysicalCandidateProvider::State {
 		auto &snapshot = memo.GetOperatorSnapshot(expression);
 		auto child = memo.GetChildGroups(expression)[0];
 		auto &bindings = snapshot.GetChildOutputBindings()[0];
-		auto node = PrepareFunctionMetadata(expression, work, input);
+		optional<FunctionInputColumns> input_columns;
+		auto node = PrepareFunctionMetadata(expression, work, input, input_columns);
 		idx_t nodes = 0;
 		unordered_set<idx_t> active;
 		vector<column_binding_set_t> unique_sets;
@@ -2333,14 +2346,16 @@ struct NativePhysicalCandidateProvider::State {
 			    owner.children.size() != 1 || !owner.children[0] || !owner.children[0]->statistics) {
 				throw InternalException("Limited distinct requires the selected statistics pair");
 			}
-			auto node = PrepareFunctionMetadata(expression, work, owner.children[0].get());
+			optional<FunctionInputColumns> input_columns;
+			auto node = PrepareFunctionMetadata(expression, work, owner.children[0].get(), input_columns);
 			auto &aggregate = node->Cast<LogicalAggregate>();
 			program->Validate(aggregate);
 			CostInput dense;
 			dense.inputs = {CostRelation::FromSingleHostStatistics(*owner.children[0]->statistics)};
 			dense.output = CostRelation::FromSingleHostStatistics(*owner.statistics);
 			vector<shared_ptr<const BaseStatistics>> group_statistics;
-			if (PreparePerfectHashAggregate(expression, aggregate, *owner.children[0], work, dense, group_statistics) &&
+			if (PreparePerfectHashAggregate(expression, aggregate, *owner.children[0], work, dense, group_statistics,
+			                                input_columns) &&
 			    dense.allocated_groups <= double(program->limit)) {
 				return nullopt;
 			}
@@ -3871,14 +3886,15 @@ struct NativePhysicalCandidateProvider::State {
 		auto view = statistics.GetExpressionStatistics(expression);
 		result.cost.output = CostRelation::FromStatistics(view, double(view.GetEstimatedRows()));
 		result.cost.topology = environment.topology;
-		optional<NativeStatisticsView> projection_input;
+		optional<NativeStatisticsView> representative_input;
 		for (auto child : children) {
 			work.Step();
 			auto child_view = statistics.GetGroupStatistics(child);
 			result.cost.inputs.push_back(
 			    CostRelation::FromStatistics(child_view, double(child_view.GetEstimatedRows())));
-			if (implementation == NativePhysicalImplementation::PROJECTION && !scalar.string_scan_inputs.empty()) {
-				projection_input.emplace(std::move(child_view));
+			if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
+			    (implementation == NativePhysicalImplementation::PROJECTION && !scalar.string_scan_inputs.empty())) {
+				representative_input.emplace(std::move(child_view));
 			}
 		}
 		result.cost.extra_cpu_work =
@@ -3991,7 +4007,7 @@ struct NativePhysicalCandidateProvider::State {
 				}
 			}
 			PrepareProjectionWork(result.cost, expression, double(expression_count), projection, environment, work,
-			                      nullptr, std::move(projection_input));
+			                      nullptr, std::move(representative_input));
 			break;
 		}
 		case NativePhysicalImplementation::UNNEST:
@@ -4012,8 +4028,9 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::LIMITED_DISTINCT:
 		case NativePhysicalImplementation::HASH_AGGREGATE:
 		case NativePhysicalImplementation::UNGROUPED_AGGREGATE: {
-			aggregate_program = PrepareAggregateCost(expression, implementation, environment, nullptr,
-			                                         view.grouping_set_rows, work, result.cost, group_statistics);
+			aggregate_program =
+			    PrepareAggregateCost(expression, implementation, environment, nullptr, view.grouping_set_rows, work,
+			                         result.cost, group_statistics, std::move(representative_input));
 			if (!aggregate_program) {
 				// Selected function and range metadata can differ from the group representative.
 				result.cost.memory_check_deferred = true;
