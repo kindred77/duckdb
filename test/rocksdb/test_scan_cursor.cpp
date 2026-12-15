@@ -504,6 +504,131 @@ TEST_CASE("Native cursor vector references retain their original request lease a
 	REQUIRE(selected_held - manager.GetUsedMemory() >= 65536);
 }
 
+TEST_CASE("Cursor target batches own complete keys across page advance cancellation and later mutation",
+          "[rocks_scan_target_transfer]") {
+	const bool string_primary = GENERATE(false, true);
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 11;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
+	                     TestCreatePath(string_primary ? "cursor-string-target-transfer" : "cursor-target-transfer"), 1,
+	                     options);
+	auto definition = Definition();
+	if (string_primary) {
+		definition.columns[0].type = LogicalType::VARCHAR;
+	}
+	auto key = [](int64_t id) {
+		auto text = std::to_string(id) + string(300, 'x');
+		text.push_back('\0');
+		text += "tail";
+		return text;
+	};
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	const auto table = insert->CreateTable(definition);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(), {definition.columns[0].type, LogicalType::BIGINT}, 36);
+	if (string_primary) {
+		auto writer = FlatVector::Writer<string_t>(input.data[0], 36);
+		for (int64_t id = 1; id <= 36; ++id) {
+			writer.WriteValue(key(id));
+		}
+	} else {
+		auto writer = FlatVector::Writer<int64_t>(input.data[0], 36);
+		for (int64_t id = 1; id <= 36; ++id) {
+			writer.WriteValue(id);
+		}
+	}
+	{
+		auto writer = FlatVector::Writer<int64_t>(input.data[1], 36);
+		for (int64_t id = 1; id <= 36; ++id) {
+			writer.WriteValue(id * 10);
+		}
+	}
+	for (idx_t offset = 0; offset < 36; offset += 11) {
+		auto append = domain.Begin();
+		append->BeginStatement();
+		DataChunk part;
+		part.InitializeEmpty(input.GetTypes());
+		part.Reference(input);
+		part.Slice(offset, MinValue<idx_t>(11, 36 - offset));
+		append->Stage(table, 1, MutationKind::INSERT, part, BOTH);
+		append->FinishStatement();
+		REQUIRE(Commit(*append).state == CommitState::COMMITTED);
+	}
+	FlushBase(domain, table);
+	auto snapshot = domain.CaptureSnapshot();
+	REQUIRE(snapshot->RowGroups(table, 1).size() == 4);
+	ScanReadPlan plan;
+	plan.output_columns = {2};
+	plan.batch_rows = 3;
+	auto validate = [&](const StorageReadBatch &batch) {
+		REQUIRE(batch.data.ColumnCount() == 1);
+		REQUIRE(batch.targets.size() == batch.data.size());
+		for (idx_t row = 0; row < batch.data.size(); ++row) {
+			const auto id = batch.data.GetValue(0, row).GetValue<int64_t>() / 10;
+			const auto encoded = string_primary ? EncodePrimaryKey(key(id)) : EncodePrimaryKey(id);
+			const auto original = snapshot->Lookup(table, 1, encoded);
+			REQUIRE(original);
+			REQUIRE(batch.targets[row] == *original);
+			REQUIRE(DecodeRowTarget(EncodeRowTarget(batch.targets[row])) == *original);
+		}
+	};
+	auto cursor = snapshot->OpenColumnScan(table, 1, plan, {}, true);
+	vector<StorageReadBatch> held;
+	idx_t rows = 0;
+	while (auto batch = cursor->Next()) {
+		validate(*batch);
+		rows += batch->data.size();
+		held.push_back(std::move(*batch));
+	}
+	REQUIRE(rows == 36);
+	cursor.reset();
+	for (const auto &batch : held) {
+		validate(batch);
+	}
+	auto filtered = plan;
+	filtered.predicates = {{2, PredicateOperator::GREATER_OR_EQUAL, Value::BIGINT(70)}};
+	auto selected = snapshot->OpenColumnScan(table, 1, filtered, {}, true);
+	idx_t matches = 0;
+	while (auto batch = selected->Next()) {
+		validate(*batch);
+		matches += batch->data.size();
+	}
+	REQUIRE(matches == 30);
+	std::stop_source stop;
+	ReadRequestOptions request;
+	request.stop_token = stop.get_token();
+	auto cancelled = snapshot->OpenColumnScan(table, 1, plan, request, true);
+	auto retained = cancelled->Next();
+	REQUIRE(retained);
+	stop.request_stop();
+	REQUIRE_THROWS(cancelled->Next());
+	REQUIRE_THROWS(cancelled->Next());
+	cancelled.reset();
+	validate(*retained);
+	auto update = domain.Begin();
+	update->BeginStatement();
+	DataChunk changed;
+	changed.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 1);
+	{
+		auto writer = FlatVector::Writer<int64_t>(changed.data[0], 1);
+		writer.WriteValue(999);
+	}
+	update->Stage(table, 1, MutationKind::UPDATE, changed, VALUE_ONLY, {&held[0].targets[0], 1});
+	update->FinishStatement();
+	REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+	validate(held[0]);
+	REQUIRE(domain.CaptureSnapshot()
+	            ->Read(table, 1, held[0].targets[0].location.row_group_id, held[0].targets[0].location.ordinal, 1,
+	                   VALUE_ONLY)
+	            .data.GetValue(0, 0)
+	            .GetValue<int64_t>() == 999);
+}
+
 TEST_CASE("Original cursor retained outputs share a bounded request without self waiting",
           "[rocks_scan_cursor_retention]") {
 	DuckDB db(nullptr);

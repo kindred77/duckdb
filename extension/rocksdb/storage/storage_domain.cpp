@@ -18,6 +18,7 @@
 #include <exception>
 #include <chrono>
 #include <type_traits>
+#include <iterator>
 
 namespace duckdb {
 namespace rocks_storage {
@@ -2321,8 +2322,10 @@ struct ColumnScanCursor::State {
 			result.data.Slice(page->offset, count);
 			if (targets) {
 				result.state->metadata = make_uniq<Reservation>(snapshot.state->core->domain->manager, target_bytes);
-				result.targets.insert(result.targets.end(), page->batch.targets.begin() + page->offset,
-				                      page->batch.targets.begin() + page->offset + count);
+				// Each page slot is returned once; the batch takes ownership of its encoded key.
+				auto begin = page->batch.targets.begin() + page->offset;
+				result.targets.insert(result.targets.end(), std::make_move_iterator(begin),
+				                      std::make_move_iterator(begin + count));
 			}
 			if (ordinals) {
 				ordinals->assign(page->ordinals.begin() + page->offset, page->ordinals.begin() + page->offset + count);
