@@ -196,6 +196,89 @@ void Execute(Connection &connection, const string &sql) {
 	RunQuery(connection, sql);
 }
 
+struct TestNativeStorageInfo final : StorageExtensionInfo {
+	TestNativeStorageInfo(const std::shared_ptr<migration::NativeResources> &native, bool compress)
+	    : native(native), compress(compress) {
+	}
+	std::weak_ptr<migration::NativeResources> native;
+	bool compress;
+};
+void RegisterTestNativeStorage(DatabaseInstance &db, const string &name,
+                               const std::shared_ptr<migration::NativeResources> &native, bool compress) {
+	auto extension = CreateRocksStorageExtension();
+	extension->storage_info = make_shared_ptr<TestNativeStorageInfo>(native, compress);
+	extension->attach = [](optional_ptr<StorageExtensionInfo> info, ClientContext &context, AttachedDatabase &attached,
+	                       const string &, AttachInfo &attach, AttachOptions &) -> unique_ptr<Catalog> {
+		auto &settings = static_cast<TestNativeStorageInfo &>(*info);
+		NativeDeltaOptions backend;
+		backend.native_resources = settings.native.lock();
+		rocks_storage::StorageOptions options;
+		options.base.compress_pages = settings.compress;
+		auto domain = make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*context.db),
+		                                             BufferManager::GetBufferManager(*context.db), attach.path, 1,
+		                                             options, backend);
+		return make_uniq<RocksCatalog>(attached, std::move(domain), attach.path);
+	};
+	StorageExtension::Register(DBConfig::GetConfig(db), name, extension);
+}
+void EqualStorageColumns(const ColumnDataCollection &actual, const ColumnDataCollection &expected) {
+	REQUIRE(actual.Types().size() == expected.Types().size());
+	for (idx_t column = 0; column < actual.Types().size(); ++column) {
+		REQUIRE(actual.Types()[column].EqualsIncludingCollation(expected.Types()[column]));
+	}
+	string error;
+	const auto equal = ColumnDataCollection::ResultEquals(actual, expected, error, true);
+	INFO(error);
+	REQUIRE(equal);
+}
+template <class PRODUCE>
+void CompareStorageWindows(BufferManager &manager, FileSystem &fs, FileHandle &proof, Connection &oracle,
+                           const string &projection, const vector<LogicalType> &types, idx_t rows, const string &label,
+                           PRODUCE &&produce) {
+	constexpr idx_t window_limit = 65536;
+	ColumnDataCollection window(manager, types);
+	idx_t checked = 0, windows = 0, peak = 0;
+	auto compare = [&] {
+		if (!window.Count()) {
+			return;
+		}
+		REQUIRE(window.Count() <= window_limit);
+		REQUIRE(checked <= rows);
+		REQUIRE(window.Count() <= rows - checked);
+		auto expected = RunQuery(oracle, "SELECT " + projection + " FROM oracle WHERE id>=" + std::to_string(checked) +
+		                                     " AND id<" + std::to_string(checked + window.Count()) + " ORDER BY id");
+		EqualStorageColumns(window, expected->Collection());
+		checked += window.Count();
+		++windows;
+		window.Reset();
+	};
+	auto consume = [&](DataChunk &chunk) {
+		REQUIRE(chunk.ColumnCount() == window.Types().size());
+		for (idx_t column = 0; column < chunk.ColumnCount(); ++column) {
+			REQUIRE(chunk.data[column].GetType().EqualsIncludingCollation(window.Types()[column]));
+		}
+		for (idx_t offset = 0; offset < chunk.size();) {
+			const auto count = MinValue<idx_t>(chunk.size() - offset, window_limit - window.Count());
+			DataChunk piece;
+			piece.InitializeEmpty(chunk.GetTypes());
+			piece.Slice(chunk, offset, offset + count);
+			window.Append(piece);
+			peak = MaxValue<idx_t>(peak, window.Count());
+			offset += count;
+			if (window.Count() == window_limit) {
+				compare();
+			}
+		}
+	};
+	produce(consume);
+	compare();
+	REQUIRE(checked == rows);
+	REQUIRE(window.Count() == 0);
+	auto line = label + "," + std::to_string(checked) + "," + std::to_string(windows) + "," + std::to_string(peak) +
+	            "," + std::to_string(window_limit) + ",0\n";
+	fs.Write(proof, line.data(), line.size(), fs.GetFileSize(proof));
+}
+
 void Insert(StorageTransaction &transaction, TableId table, Allocator &allocator,
             std::initializer_list<std::pair<int64_t, std::optional<int64_t>>> values) {
 	transaction.BeginStatement();
@@ -3913,11 +3996,7 @@ TEST_CASE("SQL pending hard waits honor interrupt and deadline before implicit a
 
 TEST_CASE("SQL layout cost compares complete queries DML and long snapshot maintenance", "[.][rocks_sql_layout_cost]") {
 	using migration::NativeResources;
-	struct FixtureInfo final : StorageExtensionInfo {
-		explicit FixtureInfo(std::shared_ptr<NativeResources> native) : native(std::move(native)) {
-		}
-		std::weak_ptr<NativeResources> native;
-	};
+
 	constexpr idx_t rows = 4 * 524288, commit_rows = 8192;
 	const string changed_value = "sql-cost-updated";
 	DBConfig config;
@@ -3931,20 +4010,7 @@ TEST_CASE("SQL layout cost compares complete queries DML and long snapshot maint
 	auto &manager = BufferManager::GetBufferManager(*host.instance);
 	auto &fs = FileSystem::GetFileSystem(*host.instance);
 	auto native = domain_detail::CreateHostNativeResources(manager);
-	auto extension = CreateRocksStorageExtension();
-	extension->storage_info = make_shared_ptr<FixtureInfo>(native);
-	extension->attach = [](optional_ptr<StorageExtensionInfo> info, ClientContext &context, AttachedDatabase &attached,
-	                       const string &, AttachInfo &attach, AttachOptions &) -> unique_ptr<Catalog> {
-		NativeDeltaOptions backend;
-		backend.native_resources = static_cast<FixtureInfo &>(*info).native.lock();
-		rocks_storage::StorageOptions options;
-		options.base.compress_pages = false;
-		auto domain = make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*context.db),
-		                                             BufferManager::GetBufferManager(*context.db), attach.path, 1,
-		                                             options, backend);
-		return make_uniq<RocksCatalog>(attached, std::move(domain), attach.path);
-	};
-	StorageExtension::Register(DBConfig::GetConfig(*host.instance), "rocks_sql_cost_test", extension);
+	RegisterTestNativeStorage(*host.instance, "rocks_sql_cost_test", native, false);
 	std::array<shared_ptr<StorageDomain>, 2> domains;
 	std::array<TableId, 2> tables;
 	std::array<string, 2> roots;
@@ -7095,13 +7161,264 @@ TEST_CASE("Row target codec cost separates encoding from its primary key control
 	}
 }
 
+TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL results",
+          "[.][rocks_wide_capacity_cost]") {
+	const auto mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WIDE_CAPACITY");
+	REQUIRE((mode == "smoke" || mode == "1"));
+	const bool smoke = mode == "smoke";
+	const idx_t rows = smoke ? 8192 : 2 * 65536 + 8192;
+	constexpr idx_t text_columns = 16, columns = text_columns + 3, batch_rows = 1024;
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	const auto native_path = TestCreatePath("wide-capacity-native.duckdb");
+	DuckDB host(native_path.c_str(), &config);
+	Connection writer(host), old_reader(host), oracle(host);
+	Execute(writer,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &fs = FileSystem::GetFileSystem(*host.instance);
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	RegisterTestNativeStorage(*host.instance, "rocks_wide_test", native, true);
+	const auto root = TestCreatePath("wide-capacity-rocks");
+	const auto attach = "ATTACH " + SQLString::ToString(root) + " AS wide (TYPE rocks_wide_test)";
+	Execute(writer, attach);
+	string definition = "id BIGINT PRIMARY KEY", projection = "id", values = "i";
+	vector<LogicalType> types {LogicalType::BIGINT};
+	for (idx_t column = 0; column < text_columns; ++column) {
+		const auto name = "v" + std::to_string(column);
+		definition += "," + name + " VARCHAR";
+		projection += "," + name;
+		values += ",CASE WHEN i%" + std::to_string(19 + column) +
+		          "=0 THEN NULL ELSE sha256('wide-capacity-v1:" + std::to_string(column) + ":' || i::VARCHAR) END";
+		types.push_back(LogicalType::VARCHAR);
+	}
+	definition += ",d DOUBLE,b BOOLEAN";
+	projection += ",d,b";
+	values += ",CASE WHEN i%29=0 THEN NULL ELSE i*0.25::DOUBLE END,CASE WHEN i%23=0 THEN NULL ELSE i%2=0 END";
+	types.push_back(LogicalType::DOUBLE);
+	types.push_back(LogicalType::BOOLEAN);
+	for (const auto &target : {string("wide.main.t"), string("oracle")}) {
+		Execute(writer, "CREATE TABLE " + target + "(" + definition + ")");
+		for (idx_t first = 0; first < rows; first += batch_rows) {
+			Execute(writer, "INSERT INTO " + target + " SELECT " + values + " FROM range(" + std::to_string(first) +
+			                    "," + std::to_string(MinValue(rows, first + batch_rows)) + ") r(i)");
+		}
+	}
+	writer.BeginTransaction();
+	auto domain = Catalog::GetCatalog(*writer.context, Identifier("wide")).Cast<RocksCatalog>().Domain();
+	writer.Commit();
+	const auto proof_path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
+	REQUIRE_FALSE(proof_path.empty());
+	auto open = [&](const string &suffix, string header) {
+		auto file =
+		    fs.OpenFile(proof_path + suffix, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		fs.Write(*file, header.data(), header.size(), 0);
+		return file;
+	};
+	auto append = [&](FileHandle &file, string text) {
+		fs.Write(file, text.data(), text.size(), idx_t(file.GetFileSize()));
+		file.Sync();
+	};
+	auto geometry = open(".wide_geometry.csv", "kind,id,rows,bytes,references,level\n");
+	TableId table;
+	idx_t group_count = 0, covered = 0;
+	{
+		auto view = domain->CaptureSnapshot();
+		table = *view->CatalogName(*view->CatalogName(0, "main"), "t");
+		const auto head = view->TabletHead(table, 1);
+		REQUIRE(head.group_max_rows == 524288);
+		REQUIRE(head.group_max_bytes == 128ULL << 20);
+		for (auto id : view->RowGroups(table, 1)) {
+			const auto &group = view->RowGroup(table, 1, id);
+			REQUIRE(group.row_count > 0);
+			REQUIRE(group.row_count < head.group_max_rows);
+			REQUIRE(group.bytes <= head.group_max_bytes);
+			covered += group.row_count;
+			++group_count;
+			append(*geometry, "group," + std::to_string(id) + "," + std::to_string(group.row_count) + "," +
+			                      std::to_string(group.bytes) + ",0,0\n");
+		}
+	}
+	REQUIRE(covered == rows);
+	REQUIRE((smoke ? group_count == 1 : group_count > 1));
+	REQUIRE(domain->Options().max_transaction_bytes == 16ULL << 20);
+	test_support::FlushBase(*domain, table);
+	REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes() == 0);
+	{
+		auto view = domain->CaptureSnapshot();
+		auto cursor = view->OpenBaseFileScan();
+		idx_t references = 0;
+		while (auto file = cursor->Next()) {
+			REQUIRE(file->references > 0);
+			REQUIRE(file->level == BaseFileLevel::L0);
+			auto physical =
+			    fs.OpenFile(fs.JoinPath(root, file->reference.relative_locator), FileFlags::FILE_FLAGS_READ);
+			REQUIRE(physical->GetFileSize() == int64_t(file->reference.file_size));
+			references += file->references;
+			append(*geometry, "file," + std::to_string(file->reference.object_id) + ",0," +
+			                      std::to_string(file->reference.file_size) + "," + std::to_string(file->references) +
+			                      "," + std::to_string(uint32_t(file->level)) + "\n");
+		}
+		REQUIRE(references == group_count);
+	}
+	Execute(writer, "CHECKPOINT");
+	for (const auto &target : {string("wide.main.t"), string("oracle")}) {
+		auto sentinel = RunQuery(writer, "SELECT id,v0,v15,d,b FROM " + target + " WHERE id IN (0,1) ORDER BY id");
+		REQUIRE(sentinel->RowCount() == 2);
+		for (idx_t column = 1; column < 5; ++column) {
+			REQUIRE(sentinel->Collection().GetValue(column, 0).IsNull());
+		}
+		REQUIRE(sentinel->Collection().GetValue(1, 1) ==
+		        Value("1eb4e325f810f76feaf2b3dcd1af5e197662862edb96941ae8b36f757f86705c"));
+		REQUIRE(sentinel->Collection().GetValue(2, 1) ==
+		        Value("718e458c72153d8f94b3a3012a7b0bb486c7b3775dae1cf41e47a0c5c1171d96"));
+		REQUIRE(sentinel->Collection().GetValue(3, 1) == Value::DOUBLE(0.25));
+		REQUIRE(sentinel->Collection().GetValue(4, 1) == Value::BOOLEAN(false));
+	}
+	auto windows =
+	    open(".validation_windows.csv", "phase,rows,windows,peak_window_rows,window_limit,preloaded_compute\n");
+	oracle.BeginTransaction();
+	old_reader.BeginTransaction();
+	auto check_sql = [&](Connection &connection, const string &label) {
+		CompareStorageWindows(manager, fs, *windows, oracle, projection, types, rows, label, [&](auto &consume) {
+			QueryResultStream<> stream(connection.Submit("SELECT " + projection + " FROM wide.main.t ORDER BY id"));
+			while (auto chunk = stream.Fetch()) {
+				consume(*chunk);
+			}
+			REQUIRE_FALSE(stream.HasError());
+		});
+	};
+	check_sql(old_reader, "old_before");
+	check_sql(writer, "current");
+	{
+		auto view = domain->CaptureSnapshot();
+		auto scan = view->OpenColumnScan(table, 1);
+		CompareStorageWindows(manager, fs, *windows, oracle, projection, types, rows, "supply", [&](auto &consume) {
+			while (auto batch = scan->Next()) {
+				consume(batch->data);
+			}
+		});
+	}
+	auto proof = open(".pipeline.csv", "phase,path,query,sample,duration_us,rows,columns\n");
+	auto record = [&](const string &path, const string &query, idx_t sample, int64_t duration, idx_t count,
+	                  idx_t width) {
+		append(*proof, "clean," + path + "," + query + "," + std::to_string(sample) + "," + std::to_string(duration) +
+		                   "," + std::to_string(count) + "," + std::to_string(width) + "\n");
+	};
+	for (idx_t sample = 0; sample < 5; ++sample) {
+		const auto start = std::chrono::steady_clock::now();
+		idx_t count = 0;
+		{
+			auto view = domain->CaptureSnapshot();
+			auto scan = view->OpenColumnScan(table, 1);
+			while (auto batch = scan->Next()) {
+				REQUIRE(batch->data.ColumnCount() == columns);
+				count += batch->data.size();
+			}
+		}
+		const auto elapsed =
+		    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+		REQUIRE(count == rows);
+		if (sample) {
+			record("rocks_api", "all", sample - 1, elapsed, count, columns);
+		}
+	}
+	string full = "SELECT sum(id),sum(d),sum(CASE WHEN b THEN 1 WHEN NOT b THEN 2 ELSE 3 END)";
+	for (idx_t column = 0; column < text_columns; ++column) {
+		full += ",sum(length(v" + std::to_string(column) + "))";
+	}
+	vector<string> queries {"SELECT sum(id*2+id%7),sum(id%17) FROM SOURCE",
+	                        "SELECT sum(length(v7)),sum(ascii(v7)) FROM SOURCE",
+	                        full + " FROM SOURCE",
+	                        "SELECT count(*),sum(id),sum(length(v11)) FROM SOURCE WHERE v7>='8' AND v7<'9'",
+	                        "SELECT b,count(*),sum(d),min(v15) FROM SOURCE GROUP BY b ORDER BY b NULLS FIRST",
+	                        "SELECT count(DISTINCT v0),sum(id) FILTER (WHERE v15 IS NOT NULL) FROM SOURCE"};
+	auto work = open(".wide_work.csv", "query,path,node,metric,value\n");
+	auto plans = open(".wide_plans.txt", "");
+	for (idx_t query = 0; query < queries.size(); ++query) {
+		auto sql = [&](idx_t path) {
+			auto text = queries[query];
+			text.replace(text.find("SOURCE"), 6, path ? "oracle" : "wide.main.t");
+			return text;
+		};
+		Execute(writer, "SET enable_profiling='no_output'");
+		for (idx_t path = 0; path < 2; ++path) {
+			auto result = RunQuery(writer, sql(path));
+			idx_t node = 0;
+			for (const auto &entry : QueryProfiler::Get(*writer.context).GetTreeMap()) {
+				const auto &metrics = entry.second.get().GetOperatorMetrics();
+				const auto prefix = std::to_string(query) + "," + (path ? "native_sql" : "rocks_sql") + "," +
+				                    std::to_string(node++) + ",";
+				append(*work, prefix + "operator_ns," + std::to_string(int64_t(metrics.time * 1000000000)) + "\n");
+				append(*work, prefix + "output_rows," + std::to_string(metrics.elements_returned) + "\n");
+				for (const auto &info : metrics.GetExtraInfo()) {
+					if ((info.first.rfind("rocks_scan.", 0) == 0 || info.first.rfind("table_scan.profile.", 0) == 0) &&
+					    !info.second.empty() && info.second.find_first_not_of("0123456789") == string::npos) {
+						append(*work, prefix + info.first + "," + info.second + "\n");
+					}
+				}
+			}
+			auto explain = RunQuery(writer, "EXPLAIN " + sql(path));
+			string text = "query=" + std::to_string(query) + ",path=" + std::to_string(path) + "\n";
+			for (idx_t row = 0; row < explain->RowCount(); ++row) {
+				text += explain->Collection().GetValue(1, row).ToString() + "\n";
+			}
+			append(*plans, std::move(text));
+		}
+		Execute(writer, "PRAGMA disable_profiling");
+		auto expected = RunQuery(writer, sql(1));
+		for (idx_t path = 0; path < 2; ++path) {
+			EqualStorageColumns(RunQuery(writer, sql(path))->Collection(), expected->Collection());
+		}
+		std::array<idx_t, 2> samples {0, 0};
+		for (idx_t path : {idx_t(0), idx_t(1), idx_t(1), idx_t(0), idx_t(1), idx_t(0), idx_t(0), idx_t(1)}) {
+			Parser parser(*writer.context);
+			parser.ParseQuery(sql(path));
+			const auto start = std::chrono::steady_clock::now();
+			auto result = writer.Query(std::move(parser.statements[0]));
+			result->Complete();
+			const auto duration =
+			    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+			REQUIRE_FALSE(result->HasError());
+			EqualStorageColumns(result->Collection(), expected->Collection());
+			record(path ? "native_sql" : "rocks_sql", std::to_string(query), samples[path]++, duration,
+			       result->RowCount(), result->ColumnCount());
+		}
+	}
+	check_sql(old_reader, "old_after");
+	old_reader.Commit();
+	Execute(writer, "DETACH wide");
+	domain.reset();
+	Execute(writer, attach);
+	writer.BeginTransaction();
+	domain = Catalog::GetCatalog(*writer.context, Identifier("wide")).Cast<RocksCatalog>().Domain();
+	writer.Commit();
+	check_sql(writer, "reopened");
+	oracle.Commit();
+	REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes() == 0);
+	REQUIRE(native->stats().active_iterators == 0);
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+	auto state = open(".wide_state.csv", "metric,value\n");
+	for (const auto &entry :
+	     vector<pair<string, uint64_t>> {{"rows", rows},
+	                                     {"columns", columns},
+	                                     {"row_groups", group_count},
+	                                     {"base_worker_enabled", 0},
+	                                     {"max_transaction_bytes", domain->Options().max_transaction_bytes},
+	                                     {"rowgroup_max_rows", domain->Options().rowgroup_max_rows},
+	                                     {"rowgroup_max_bytes", domain->Options().rowgroup_max_bytes},
+	                                     {"host_limit_bytes", manager.GetMaxMemory()},
+	                                     {"native_reserved_bytes", native->stats().reserved_bytes},
+	                                     {"native_io_limit", uint64_t(native->rate_limiter()->GetBytesPerSecond())},
+	                                     {"active_iterators", native->stats().active_iterators},
+	                                     {"write_headroom_in_use", native->stats().write_headroom_in_use_bytes}}) {
+		append(*state, entry.first + "," + std::to_string(entry.second) + "\n");
+	}
+}
+
 TEST_CASE("Rocks pipeline separates supply preloaded computation and native storage SQL", "[.][rocks_pipeline_cost]") {
 	using migration::NativeResources;
-	struct FixtureInfo final : StorageExtensionInfo {
-		explicit FixtureInfo(std::shared_ptr<NativeResources> native) : native(std::move(native)) {
-		}
-		std::weak_ptr<NativeResources> native;
-	};
+
 	const auto capacity_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_CAPACITY_STEP");
 	REQUIRE((capacity_mode.empty() || capacity_mode == "1" || capacity_mode == "large" || capacity_mode == "smoke" ||
 	         capacity_mode == "entropy" || capacity_mode == "entropy_smoke" || capacity_mode == "entropy_large"));
@@ -7198,20 +7515,8 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	auto &manager = BufferManager::GetBufferManager(*host.instance);
 	auto &fs = FileSystem::GetFileSystem(*host.instance);
 	auto native = domain_detail::CreateHostNativeResources(manager);
-	auto extension = CreateRocksStorageExtension();
-	extension->storage_info = make_shared_ptr<FixtureInfo>(native);
-	extension->attach = [](optional_ptr<StorageExtensionInfo> info, ClientContext &context, AttachedDatabase &attached,
-	                       const string &, AttachInfo &attach, AttachOptions &) -> unique_ptr<Catalog> {
-		NativeDeltaOptions backend;
-		backend.native_resources = static_cast<FixtureInfo &>(*info).native.lock();
-		rocks_storage::StorageOptions options;
-		options.base.compress_pages = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_BASELINE") == "default";
-		auto domain = make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*context.db),
-		                                             BufferManager::GetBufferManager(*context.db), attach.path, 1,
-		                                             options, backend);
-		return make_uniq<RocksCatalog>(attached, std::move(domain), attach.path);
-	};
-	StorageExtension::Register(DBConfig::GetConfig(*host.instance), "rocks_pipeline_test", extension);
+	RegisterTestNativeStorage(*host.instance, "rocks_pipeline_test", native,
+	                          FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_BASELINE") == "default");
 	const auto rocks_path = TestCreatePath("rocks-pipeline-cost");
 	Execute(writer, "ATTACH " + SQLString::ToString(rocks_path) + " AS pipeline (TYPE rocks_pipeline_test)");
 	Execute(writer, "CREATE TABLE pipeline.main.t(id BIGINT PRIMARY KEY, value VARCHAR)");
@@ -7686,49 +7991,8 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		fs.Write(*window_proof, header.data(), header.size(), 0);
 	}
 	const auto check_windowed = [&](const string &label, auto &&produce) {
-		constexpr idx_t window_limit = 65536;
-		ColumnDataCollection window(manager, {LogicalType::BIGINT, LogicalType::VARCHAR});
-		idx_t checked = 0, windows = 0, peak = 0;
-		auto compare = [&] {
-			if (!window.Count()) {
-				return;
-			}
-			REQUIRE(window.Count() <= window_limit);
-			REQUIRE(checked <= rows);
-			REQUIRE(window.Count() <= rows - checked);
-			auto expected =
-			    RunQuery(*window_oracle, "SELECT id,value FROM oracle WHERE id>=" + std::to_string(checked) +
-			                                 " AND id<" + std::to_string(checked + window.Count()) + " ORDER BY id");
-			validate_equal(window, expected->Collection());
-			checked += window.Count();
-			++windows;
-			window.Reset();
-		};
-		auto consume = [&](DataChunk &chunk) {
-			REQUIRE(chunk.ColumnCount() == window.Types().size());
-			for (idx_t column = 0; column < chunk.ColumnCount(); ++column) {
-				REQUIRE(chunk.data[column].GetType().EqualsIncludingCollation(window.Types()[column]));
-			}
-			for (idx_t offset = 0; offset < chunk.size();) {
-				const auto count = MinValue<idx_t>(chunk.size() - offset, window_limit - window.Count());
-				DataChunk piece;
-				piece.InitializeEmpty(chunk.GetTypes());
-				piece.Slice(chunk, offset, offset + count);
-				window.Append(piece);
-				peak = MaxValue<idx_t>(peak, window.Count());
-				offset += count;
-				if (window.Count() == window_limit) {
-					compare();
-				}
-			}
-		};
-		produce(consume);
-		compare();
-		REQUIRE(checked == rows);
-		REQUIRE(window.Count() == 0);
-		auto line = label + "," + std::to_string(checked) + "," + std::to_string(windows) + "," +
-		            std::to_string(peak) + "," + std::to_string(window_limit) + ",0\n";
-		fs.Write(*window_proof, line.data(), line.size(), fs.GetFileSize(*window_proof));
+		CompareStorageWindows(manager, fs, *window_proof, *window_oracle, "id,value",
+		                      {LogicalType::BIGINT, LogicalType::VARCHAR}, rows, label, produce);
 	};
 	const auto check_windowed_sql = [&](Connection &reader, const string &label) {
 		check_windowed(label, [&](auto &consume) {
