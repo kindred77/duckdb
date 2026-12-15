@@ -42,10 +42,10 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 | 2 | P0 | A5 Task 8.2，旧 3 | **统一 Memo 性质和布局读取**。[合并过滤区域遍历](gporca_alignment_a6_q16_physical_work_attribution.md#合并过滤区域遍历)已验证。[同序统计重映射已复用列数组](gporca_alignment_a5_6_cse_planning_work.md#统计视图复用紧凑列映射)，[固定子计划的部分定价只复制关系统计](gporca_alignment_a6_q16_physical_work_attribution.md#固定子计划定价的关系统计读取)。[快照复用局部改写检查](gporca_alignment_a6_q16_physical_work_attribution.md#快照复用局部改写检查)覆盖过滤、列裁剪、压缩和分区。继续削减选中统计快照、过滤、列生命周期和原生适配的多余复制，保留别名坐标、求值及恢复证明。 |
 | 3 | P0 | A5.6 E1–E3，含旧 5 的标量部分 | **同算子公共子表达式消除与定价**。Projection、Aggregate 已接入共享候选，[Memo 直接登记](gporca_alignment_a5_6_cse_planning_work.md)已减少临时组。继续收敛客户端规划开销并验证标量身份、求值域、成本和临时列峰值。 |
 | 4 | P1 | A5 Task 8.3，旧 4 → A5.6 E4 | **共享输入模式与公共子计划竞争**。先对齐 CTE 流式、缓冲、物化、重复执行和重扫的定价、准入与构造，再验证重复聚合子计划自动共享和独立执行的双向选择。 |
-| 5 | P1 | A5 Task 8.4，旧 5 余项及 A5.6 E5 | **聚合与标量工作量、等价规范化**。校准参数、FILTER、更新、合并、终结、DISTINCT 和输出。按类型及函数语义验证安全交换、约束推导与等价复用。 |
+| 5 | P1 | A5 Task 8.4，旧 5 余项及 A5.6 E5 | **聚合与标量工作量、等价规范化**。[同一绑定复用输入统计](gporca_alignment_a5_count_statistics_bounds.md#同一绑定的聚合输入统计)已验证。校准参数、FILTER、更新、合并、终结、DISTINCT 和输出。按类型及函数语义验证安全交换、约束推导与等价复用。 |
 | 6 | P1 | A5 Task 8.5，旧 6 | **完成算子族、规则和入口迁移**。[常量 VALUES](gporca_alignment_a5_family_audit.md#常量-values)及[含原生关系输入的动态 VALUES](gporca_alignment_a5_family_audit.md#动态-values)已接入。按活跃矩阵核对 Join、Aggregate、Order/TopN、SetOp、Window、Sample、TopKey、相关/CTE/递归、共享和扩展入口，逐项补齐规则 38、41 其余适用域。 |
 | 7 | P2 | A5.6 E6–E8 | **按实测深化共享**。分别评估算子内临时槽、跨算子计算位置、标量 Memo。每项提交实现与验收或同口径证伪记录，未决继续开放。 |
-| 8 | 随切片验证 | A6 Task 9，旧 7 | **候选覆盖和剪枝证明**。[剪枝前沿的成本下界检查](gporca_alignment_a6_q16_physical_work_attribution.md#剪枝前沿的成本下界检查)已加入。穷举对照子顺序、统计对、阶段、属性、归并与剪枝。[原 Q16 两种剪枝模式和 DISTINCT 整份文件已通过](gporca_alignment_a6_q16_physical_work_attribution.md#复用子组的列校验与输出收集)。保留 300000 回归门，AVG 共 12 处计划断言待解决，整份文件仍须复验。 |
+| 8 | 随切片验证 | A6 Task 9，旧 7 | **候选覆盖和剪枝证明**。[剪枝前沿的成本下界检查](gporca_alignment_a6_q16_physical_work_attribution.md#剪枝前沿的成本下界检查)已加入。穷举对照子顺序、统计对、阶段、属性、归并与剪枝。[原 Q16 两种剪枝模式和 DISTINCT 整份文件已通过](gporca_alignment_a6_q16_physical_work_attribution.md#复用子组的列校验与输出收集)。保留 300000 回归门，[AVG 根候选诊断](gporca_alignment_a5_avg_sum_cost_audit.md#十二组根候选诊断)定位到 1 处物化 CTE 候选缺口及 11 处成本选择待核对，整份文件仍须复验。 |
 | 9 | 接口稳定后 | A6 Task 9–10，旧 8 | **产品、成本与资源验收**。验证 CBO、默认和配置路径、并行、取消、重绑定、错误恢复、峰值、spill、偏斜及 LIMITED_DISTINCT 停止位置。 |
 | 10 | A5/A6 关闭前 | A6 Task 10，旧 9 | **独立提交树构建与整体审查**。核对覆盖矩阵、旧代码退出、审查发现和最终远端。 |
 | 11 | 随切片登记，最后关闭 | A7，旧 10 | **来源、许可、平台和依赖**。核对来源、声明、C++17、依赖闭包及目标平台。默认切换另行决定。 |

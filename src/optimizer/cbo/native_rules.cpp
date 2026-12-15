@@ -577,21 +577,23 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 			auto bindings = input.GetColumnBindings();
 			NotNullExpressionAnalyzer nonnull(context.optimizer.context, *plan);
 			StatisticsPropagator propagator(context.optimizer.context, checkpoint);
+			column_binding_map_t<unique_ptr<BaseStatistics>> columns;
+			for (idx_t i = 0; i < bindings.size(); i++) {
+				checkpoint();
+				auto stats = BaseStatistics::CreateUnknown(input.types[i]).ToUnique();
+				BoundColumnRefExpression column(input.types[i], bindings[i]);
+				if (nonnull.IsNotNull(input, column)) {
+					stats->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+				}
+				columns.emplace(bindings[i], std::move(stats));
+			}
 			bool changed = false;
 			for (auto &expr : plan->expressions) {
 				checkpoint();
-				column_binding_map_t<unique_ptr<BaseStatistics>> columns;
-				for (idx_t i = 0; i < bindings.size(); i++) {
-					checkpoint();
-					auto stats = BaseStatistics::CreateUnknown(input.types[i]).ToUnique();
-					BoundColumnRefExpression column(input.types[i], bindings[i]);
-					if (nonnull.IsNotNull(input, column)) {
-						stats->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
-					}
-					columns.emplace(bindings[i], std::move(stats));
-				}
 				auto before = expr->Copy();
 				propagator.PropagateExpressionStatistics(expr, std::move(columns));
+				// Scalar propagation reads copies of the input statistics. Reuse the same map for all calls.
+				columns = propagator.GetStatisticsMap();
 				changed |= !Expression::Equals(*before, *expr);
 			}
 			if (!changed || !propagator.HasRemovedExpressions()) {
