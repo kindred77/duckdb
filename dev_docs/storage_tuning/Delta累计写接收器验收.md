@@ -12,6 +12,8 @@
 
 为补真正DML窗口，复用现成mutation_profile_smoke/rocks_1，32768行、双tablet、默认Base后台、单SQL写者及双读、原2秒窗口，运行B/A，不新增夹具或配置。A/B分别26/27事务，全部成功；逐语句UPDATE/DELETE影响行数、当前/旧快照全值和重开通过，输入同样仅上述3项变化。排除首次无旧Delta的更新后，UPDATE中位5.034/4.997ms、DELETE4.363/4.195ms、COMMIT47.060/47.4655ms。它是短窗语义与回退对照，实际完成次数由墙钟截止决定，不能当相同工作量吞吐或固定SQL增益。线程CPU样本存在15.625ms计量粒度，不能据短语句0值或总量推算分配CPU收益。
 
-对照后逐SHA恢复B并刷新源码mtime，六目标6步/29.905秒真实重建；最终还需与共享分支相邻集成门。A/B/final源码、六模块/cache、driver在 `F:/db_test_data/storage_tuning_20261213/evidence/delta_write_receiver_{a,b,final}_20261215a`，原始run为 `runs/delta_write_receiver_*`，小摘要见[检查点](Delta累计写接收器检查点.json)。不重复五状态/容量/180秒长窗：仅局部未使用缓冲的生命周期变化，原29项、真实短DML和未受影响INSERT/PK控制已覆盖；若新的具体矛盾再扩对应窗口。
+对照后逐SHA恢复B并刷新源码mtime，六目标6步/29.905秒真实重建；随后共享分支相邻集成门通过。A/B/final源码、六模块/cache、driver在 `F:/db_test_data/storage_tuning_20261213/evidence/delta_write_receiver_{a,b,final}_20261215a`，原始run为 `runs/delta_write_receiver_*`，小摘要见[检查点](Delta累计写接收器检查点.json)。不重复五状态/容量/180秒长窗：仅局部未使用缓冲的生命周期变化，原29项、真实短DML和未受影响INSERT/PK控制已覆盖；若新的具体矛盾再扩对应窗口。
 
 P0 GC吞吐/长期维护债务/容量、P1共同供数与非PK条件/聚合、P2其余写入维护及发布对齐仍开放。Base缓存A/B、T4原职责与T6延期边界不变。
+
+共享远端b5dd07baf3c/079e509f77c已审查合并：原生无分组聚合初始化成本补全全局/局部sink及DISTINCT回放，沿用原参与者估计，不改变执行策略。六目标8步/53.059秒真实重建；delta_write_receiver_merge_green_01为15项/17秒、0skip、冻结通过，含原累计/部分覆盖/资源/private late/预算及CBO实际源/列事实/staged/绑定/多tablet。core C++仍OFF，不冒称远端77项core；源/六模块/cache/driver与相关CBO源另归档delta_write_receiver_merged_20261215a，存储源逐SHA保持B，原DML短窗仍绑定原镜像，不重复旧180秒/容量。

@@ -1,5 +1,5 @@
 {
-  "status": "cumulative_write_receiver_work_reduction_passed_integration_pending",
+  "status": "cumulative_write_receiver_work_reduction_and_integration_passed",
   "change": "StageGroupData old_values typed empty receiver; ReadData unchanged",
   "request_churn_source_derived": {
     "fixture": "rocks_delta_read_resources",
@@ -93,5 +93,20 @@
   "core_cpp_enabled": false,
   "sql_speedup_claimed": false,
   "manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\delta_write_receiver_final_20261215a\\manifest.json",
-  "manifest_sha256": "ea773613259f738f51c755b5e1e4cb9c5c4033915d41c39fb2be2a3d9d57fbdf"
+  "manifest_sha256": "ea773613259f738f51c755b5e1e4cb9c5c4033915d41c39fb2be2a3d9d57fbdf",
+  "integration": {
+    "remote": "079e509f77c",
+    "reviewed": "b5dd07baf3c",
+    "head": "b89cdd338a47617250c58e2ab99aaa05a93742c4",
+    "build_steps": 8,
+    "build_seconds": 53.0593158,
+    "gate": "delta_write_receiver_merge_green_01",
+    "passed": 15,
+    "seconds": 17,
+    "skipped": 0,
+    "frozen_unchanged": true,
+    "core_cpp_enabled": false,
+    "manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\delta_write_receiver_merged_20261215a\\manifest.json",
+    "manifest_sha256": "503b17cb3278992f873fc4bd9f1b1aa51faa4b0ea4166775b43866ebd146957b"
+  }
 }
