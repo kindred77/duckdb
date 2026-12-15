@@ -2878,14 +2878,22 @@ TEST_CASE("CBO CTE string storage accounts for descriptors and out-of-line paylo
 TEST_CASE("CBO CTE heaps follow the observed bytes of mixed length columns",
           "[cbo][cbo_plan_selection][cbo_cte_fixed_policy][cbo_cte_string_storage]") {
 	const bool reverse = GENERATE(false, true);
-	CAPTURE(reverse);
+	const idx_t profile = GENERATE(0, 1, 2);
+	const idx_t short_a = profile ? string_t::INLINE_LENGTH : 16;
+	const idx_t long_a = profile == 0 ? 208 : profile == 1 ? string_t::INLINE_LENGTH + 1 : 512;
+	const idx_t short_b = profile ? 8 : 32;
+	const idx_t long_b = profile == 0 ? 288 : profile == 1 ? 257 : 1024;
+	CAPTURE(reverse, profile);
 	DuckDB db(nullptr);
 	Connection con(db);
 	const auto rows = 8 * STANDARD_VECTOR_SIZE;
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE mixed AS SELECT "
-	                          "lpad(i::VARCHAR, IF(i%4=0,208,16), 'x') a, "
-	                          "lpad(i::VARCHAR, IF(i%4=0,288,32), 'y') b FROM range(" +
-	                          to_string(rows) + ") t(i)"));
+	                          "lpad(i::VARCHAR, IF(i%4=0," +
+	                          to_string(long_a) + "," + to_string(short_a) +
+	                          "), 'x') a, "
+	                          "lpad(i::VARCHAR, IF(i%4=0," +
+	                          to_string(long_b) + "," + to_string(short_b) + "), 'y') b FROM range(" + to_string(rows) +
+	                          ") t(i)"));
 	const string sql =
 	    string("WITH q AS MATERIALIZED (SELECT ") + (reverse ? "b,a" : "a,b") + " FROM mixed) SELECT a,b FROM q";
 	auto fixed = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::MATERIALIZE);
@@ -2912,8 +2920,10 @@ TEST_CASE("CBO CTE heaps follow the observed bytes of mixed length columns",
 			for (idx_t i = 0; i < chunk->size(); i++, row++) {
 				const auto suffix = to_string(row);
 				const auto wide = row % 4 == 0;
-				REQUIRE(chunk->GetValue(0, i) == Value(string((wide ? 208 : 16) - suffix.size(), 'x') + suffix));
-				REQUIRE(chunk->GetValue(1, i) == Value(string((wide ? 288 : 32) - suffix.size(), 'y') + suffix));
+				REQUIRE(chunk->GetValue(0, i) ==
+				        Value(string((wide ? long_a : short_a) - suffix.size(), 'x') + suffix));
+				REQUIRE(chunk->GetValue(1, i) ==
+				        Value(string((wide ? long_b : short_b) - suffix.size(), 'y') + suffix));
 			}
 		}
 		CHECK(row == rows);
