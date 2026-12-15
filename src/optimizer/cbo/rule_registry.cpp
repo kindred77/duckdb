@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
+#include "duckdb/optimizer/cbo/native_rule_callback.hpp"
 #include "duckdb/optimizer/cbo/memo_search.hpp"
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
@@ -701,7 +702,8 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 		budget.CheckInterrupt();
 		return NativeRuleResult::COMPLETED;
 	}
-	const bool promised = !rule.promise || rule.promise(expression, context);
+	const bool promised =
+	    !rule.promise || InvokeNativeRuleCallback(memo, [&]() { return rule.promise(expression, context); });
 	if (budget.IsExhausted()) {
 		// A stopped promise must not advance the late-binding rule cursor.
 		if (saved) {

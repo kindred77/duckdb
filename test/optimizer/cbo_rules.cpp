@@ -829,6 +829,51 @@ TEST_CASE("CBO rule promise rejects before binding and preserves the query budge
 	}
 }
 
+TEST_CASE("CBO promises reject Memo changes before accepting, rejecting or suspending a rule",
+          "[cbo][cbo_rules][cbo_a52_memo_guard][cbo_promise_guard]") {
+	const bool physical = GENERATE(false, true);
+	const bool accepted = GENERATE(false, true);
+	const auto mode = GENERATE(0, 1, 2);
+	CAPTURE(physical, accepted, mode);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	auto original = memo.GetRepresentativeExpressionId(root);
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("mutating_promise");
+	rule.promise = [&](GroupExpressionId source, NativeRuleContext &context) {
+		if (physical) {
+			PhysicalExpressionDescriptor descriptor;
+			descriptor.origin = source;
+			descriptor.implementation = PhysicalOperatorId(17);
+			REQUIRE(memo.InsertPhysicalExpression(descriptor, memo.GetChildGroups(source)));
+		} else {
+			memo.InsertLogicalPlan(RuleConstant(99, 117));
+		}
+		if (mode) {
+			while (context.budget.TryConsumeWork(SearchWork::MATCH)) {
+			}
+		}
+		return accepted;
+	};
+	auto id = registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 1000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	{
+		SearchBudget::WorkScope scope(budget, 100,
+		                              mode == 2 ? SearchBudget::WorkScope::LimitMode::THROW
+		                                        : SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE_THROWS_WITH(search.ApplyRule(original, id),
+		                    Catch::Contains("Memo changed during native rule matching"));
+	}
+	CHECK(search.GetRuleTriggers().empty());
+	CHECK(search.GetCandidateRecords().empty());
+	CHECK(memo.GetLogicalGroupExpressions(root).size() == 1);
+}
+
 TEST_CASE("CBO interrupted promises retry the original binding before closing exploration",
           "[cbo][cbo_rules][cbo_exploration_jobs][cbo_promise_stop]") {
 	const auto mode = GENERATE(0, 1, 2);

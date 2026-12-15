@@ -345,3 +345,19 @@ n × (n − 1) / 2。两个入口现在共用 PrepareCandidateRecord，复用 Du
 未测客户端耗时或总内存峰值。
 
 两条路径均通过搬移量和记录断言。含该用例的探索、调度、阶段、规则、Memo 和共享证明回归 248 项通过，零跳过。
+
+## Promise 与绑定回调的只读检查
+
+NativeRuleContext 只提供 const Memo，但回调仍可能捕获外部可写引用。
+原先 NativeBindingCursor::ReadGroup 和 NativeRuleAdapter::EnumerateBindings 分别检查
+Memo 版本、逻辑修订和表达式总数。Promise 早于匹配器执行，违规写入可能被当成匹配初态。
+将两处检查提取为 InvokeNativeRuleCallback，供读组、绑定回调和动态 Promise 共用。
+没有 Promise 时短路。组读取和绑定仍在回调范围内检查物理新增，两次 Next 之间仍允许物理登记。
+
+检查覆盖正常接受、拒绝、阶段额度停止及可恢复的 WorkLimitReached。其他异常沿原路径传播。
+检测到修改即抛出内部错误，不进入后续绑定和候选发布。该检查不撤销违规回调已经执行的写入，
+也不检测未改变上述三项的任意内存修改。生产规则仍须先收集结果，匹配结束后由候选入口统一登记。
+
+`[cbo_promise_guard]` 组合逻辑与物理插入、两个布尔返回值及三种额度路径，共 12 组。
+修复前均未报告 Memo 变动，修复后均拒绝且无规则触发或候选记录。含该用例的规则、物理 Memo、
+绑定游标、阶段、搜索及相邻回归 255 项通过，零跳过。

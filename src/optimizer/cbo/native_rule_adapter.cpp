@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/partitioned_execution.hpp"
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
+#include "duckdb/optimizer/cbo/native_rule_callback.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/constant_or_null_simplification.hpp"
 #include "duckdb/optimizer/remove_redundant_order.hpp"
@@ -311,20 +312,10 @@ struct NativeBindingCursor::State {
 
 	bool ReadGroup(GroupId group, bool members) {
 		D_ASSERT(on_read);
-		auto count = memo.GetExpressionCount();
-		auto verify = [&]() {
-			if (memo.GetVersion() != version || memo.GetRevision() != revision || memo.GetExpressionCount() != count) {
-				throw InternalException("Memo changed during native rule matching");
-			}
-		};
-		try {
+		return InvokeNativeRuleCallback(memo, [&]() {
 			on_read(group, members);
-		} catch (const SearchBudget::WorkLimitReached &) {
-			verify();
-			throw;
-		}
-		verify();
-		return !budget.IsExhausted();
+			return !budget.IsExhausted();
+		});
 	}
 
 	bool Match(Frame &frame, GroupExpressionId expression) {
@@ -592,22 +583,7 @@ MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, NativeBin
 			}
 			binding = std::move(next);
 		}
-		auto version = memo.GetVersion();
-		auto count = memo.GetExpressionCount();
-		auto revision = memo.GetRevision();
-		auto verify_memo = [&]() {
-			if (memo.GetVersion() != version || memo.GetExpressionCount() != count || memo.GetRevision() != revision) {
-				throw InternalException("Memo changed during native rule matching");
-			}
-		};
-		bool proceed = false;
-		try {
-			proceed = emit(*binding);
-		} catch (const SearchBudget::WorkLimitReached &) {
-			verify_memo();
-			throw;
-		}
-		verify_memo();
+		const bool proceed = InvokeNativeRuleCallback(memo, [&]() { return emit(*binding); });
 		budget.CheckInterrupt();
 		if (budget.IsExhausted()) {
 			return MemoMatchResult::BUDGET_EXHAUSTED;
