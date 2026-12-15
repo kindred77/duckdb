@@ -821,7 +821,7 @@ shared_ptr<ClientAdmissionInfo> ObserveClientAdmission(Connection &con, LogicalO
 TEST_CASE("CBO client preserves independent and shared aggregate consumers",
           "[cbo][cbo_client][cbo_shared_aggregate_client]") {
 	const auto quota = GENERATE(0, 300000);
-	const auto mode = GENERATE(0, 1, 2, 3, 4);
+	const auto mode = GENERATE(0, 1, 2, 3, 4, 5);
 	CAPTURE(quota, mode);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -831,10 +831,14 @@ TEST_CASE("CBO client preserves independent and shared aggregate consumers",
 	string sql = branch + " UNION ALL ";
 	const bool explicit_cte = mode == 1 || mode == 3;
 	const bool reordered = mode == 3 || mode == 4;
-	const bool shared = explicit_cte || (mode == 4 && quota);
+	const bool subset = mode == 5;
+	const bool shared = explicit_cte || ((mode == 4 || subset) && quota);
 	if (explicit_cte) {
 		sql = "WITH q AS MATERIALIZED (" + branch + ") SELECT k,n FROM q UNION ALL ";
 		sql += mode == 1 ? "SELECT k,n FROM q" : "SELECT n,k FROM q";
+	} else if (subset) {
+		sql = "SELECT k, count(*), k FROM share_input GROUP BY k UNION ALL "
+		      "SELECT count(*), count(*), count(*) FROM share_input GROUP BY k";
 	} else if (mode == 4) {
 		sql += "SELECT count(*), k FROM share_input GROUP BY k";
 	} else if (mode == 0) {
@@ -860,14 +864,18 @@ TEST_CASE("CBO client preserves independent and shared aggregate consumers",
 	REQUIRE(admission->seen > 0);
 	CHECK(admission->admitted == admission->seen);
 	REQUIRE(result->Collection().Count() == 8);
+	REQUIRE(result->GetTypes().size() == (subset ? 3 : 2));
 	vector<pair<int64_t, int64_t>> actual, expected;
 	for (idx_t row = 0; row < 8; row++) {
+		if (subset) {
+			CHECK(result->Collection().GetValue(2, row) == result->Collection().GetValue(0, row));
+		}
 		actual.emplace_back(result->Collection().GetValue(0, row).GetValue<int64_t>(),
 		                    result->Collection().GetValue(1, row).GetValue<int64_t>());
 	}
 	for (int64_t key = 0; key < 4; key++) {
 		expected.emplace_back(key, 25);
-		expected.emplace_back(reordered ? 25 : key, reordered ? key : mode == 2 ? 10 : 25);
+		expected.emplace_back(reordered || subset ? 25 : key, reordered ? key : mode == 2 ? 10 : 25);
 	}
 	std::sort(actual.begin(), actual.end());
 	std::sort(expected.begin(), expected.end());
