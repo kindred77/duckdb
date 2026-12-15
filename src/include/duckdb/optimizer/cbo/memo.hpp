@@ -247,6 +247,7 @@ private:
 		idx_t logical_identity = 0;
 		idx_t occurrence = 0;
 		GroupExpressionId partitioned_cover_source;
+		GroupExpressionId shared_aggregate_source;
 		GroupExpressionId top_key_cover_source;
 		idx_t top_key_cover_occurrence = 0;
 		optional<NativePartitionEstimate> partition_estimate;
@@ -261,7 +262,8 @@ private:
 	                                            GroupExpressionId top_key_cover_source = GroupExpressionId(),
 	                                            idx_t top_key_cover_occurrence = 0,
 	                                            optional<ExpressionOrigin> origin = nullopt,
-	                                            GroupId insertion_target = GroupId());
+	                                            GroupId insertion_target = GroupId(),
+	                                            GroupExpressionId shared_aggregate_source = GroupExpressionId());
 	GroupId GetDirectInsertionTarget(GroupId target, const NativeOperatorSnapshot &snapshot,
 	                                 const vector<idx_t> &output_mapping) const;
 	MemoInsertion InsertNewGroupMember(GroupId group, unique_ptr<GroupExpression> expression, hash_t hash);

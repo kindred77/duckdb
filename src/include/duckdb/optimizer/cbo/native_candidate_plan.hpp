@@ -45,6 +45,8 @@ public:
 	static optional<NativeCandidatePlan> CreateRowNumberScan(const Memo &memo, GroupExpressionId window,
 	                                                         GroupExpressionId get, TableIndex projection_index,
 	                                                         const std::function<void()> &checkpoint = {});
+	static optional<NativeCandidatePlan> CreateSharedAggregate(const Memo &memo, GroupExpressionId source,
+	                                                           SearchBudget &budget, Binder &binder);
 	static optional<NativeCandidatePlan> CreateTopKeyRewrite(const Memo &memo, const MemoBinding &binding,
 	                                                         SearchBudget &budget, Binder &binder,
 	                                                         vector<idx_t> &output_mapping);
@@ -77,6 +79,12 @@ private:
 		GroupExpressionId scan_source;
 		optional<NativePartitionEstimate> partition_estimate;
 	};
+	struct SharedAggregateCertificate {
+		reference<const Memo> memo;
+		GroupExpressionId source;
+		idx_t source_identity;
+		GroupPropertyVersion version;
+	};
 	struct TopKeyCertificate {
 		reference<const Memo> memo;
 		GroupExpressionId source;
@@ -96,6 +104,7 @@ private:
 		idx_t scan_identity;
 	};
 	vector<CandidateExpression> expressions;
+	unique_ptr<SharedAggregateCertificate> shared_aggregate;
 	unique_ptr<TopKeyCertificate> top_key;
 	unique_ptr<RowNumberCertificate> row_number;
 	GroupExpressionId partitioned_cover_source;

@@ -20,6 +20,10 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/optimizer/cbo/memo.hpp"
+#include "duckdb/optimizer/cbo/native_rules.hpp"
+#include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
+#include "duckdb/optimizer/cbo/native_plan_selection.hpp"
+#include "duckdb/execution/native_physical_plan_builder.hpp"
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
 #include "duckdb/optimizer/cbo/native_candidate_plan.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
@@ -1278,6 +1282,246 @@ TEST_CASE("CBO matches the row domain and ordered outputs of independent aggrega
 	CHECK_FALSE(matches(filtered + "1 GROUP BY k", filtered + "2 GROUP BY k"));
 	const string random = "SELECT k, random() FROM a GROUP BY k";
 	CHECK_FALSE(matches(random, random));
+	con.Rollback();
+}
+
+TEST_CASE("CBO certifies two aggregate consumers in the original UNION ALL group",
+          "[cbo][cbo_memo][cbo_shared_certificate]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT, v BIGINT); CREATE TABLE b(k BIGINT, v BIGINT)"));
+	con.BeginTransaction();
+	const string branch = "SELECT k, count(*) FROM a GROUP BY k";
+	Parser parser(*con.context);
+	parser.ParseQuery(branch + " UNION ALL " + branch);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	const auto branches = memo.GetChildGroups(source);
+	const auto version = memo.GetVersion();
+	const auto groups = memo.GetGroupCount();
+	const auto expressions = memo.GetExpressionCount();
+	SearchBudget empty(*con.context, 0);
+	CHECK_FALSE(NativeCandidatePlan::CreateSharedAggregate(memo, source, empty, *planner.binder));
+	SearchBudget budget(*con.context, 100000);
+	auto make = [&]() {
+		auto plan = NativeCandidatePlan::CreateSharedAggregate(memo, source, budget, *planner.binder);
+		REQUIRE(plan);
+		REQUIRE(plan->GetExpressionCount() == 4);
+		REQUIRE_THROWS(plan->GetRootSnapshot());
+		return std::move(*plan);
+	};
+	REQUIRE_THROWS(memo.InsertEquivalentPlan(root, make(), {1, 0}));
+	Memo other;
+	auto other_root = other.InsertLogicalPlan(memo.CopyRepresentativePlan(root));
+	REQUIRE_THROWS(other.InsertEquivalentPlan(other_root, make()));
+	for (idx_t allowed = 0; allowed < 4; allowed++) {
+		idx_t calls = 0;
+		CHECK_FALSE(memo.InsertEquivalentPlan(root, make(), {}, [&]() { return calls++ < allowed; }));
+		CHECK(memo.GetGroupCount() == groups);
+		CHECK(memo.GetExpressionCount() == expressions);
+		CHECK(memo.GetVersion() == version);
+		CHECK(memo.GetLogicalGroupExpressions(root).size() == 1);
+	}
+	auto stale = make();
+	auto inserted = memo.InsertEquivalentPlan(root, make());
+	REQUIRE(inserted);
+	CHECK(inserted->group == root);
+	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 2);
+	CHECK(memo.GetRepresentativeExpressionId(root) == source);
+	CHECK(memo.GetChildGroups(source) == branches);
+	REQUIRE_THROWS(memo.InsertEquivalentPlan(root, std::move(stale)));
+	auto shared = memo.CopyRepresentativePlan(inserted->expression);
+	REQUIRE(shared->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
+	auto &cte = shared->Cast<LogicalMaterializedCTE>();
+	auto &body = shared->children[1]->Cast<LogicalSetOperation>();
+	REQUIRE(body.setop_all);
+	REQUIRE(body.children.size() == 2);
+	auto &left = body.children[0]->Cast<LogicalCTERef>();
+	auto &right = body.children[1]->Cast<LogicalCTERef>();
+	CHECK(left.cte_index == cte.table_index);
+	CHECK(right.cte_index == cte.table_index);
+	CHECK(left.table_index != right.table_index);
+	CHECK(shared->GetColumnBindings() == memo.GetOriginalOutputBindings(root));
+	CHECK(memo.GetChildGroups(inserted->expression)[0] == branches[0]);
+	con.Rollback();
+}
+
+TEST_CASE("CBO rejects unproven shared aggregate sources before publication",
+          "[cbo][cbo_memo][cbo_shared_certificate]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT, v BIGINT); CREATE TABLE b(k BIGINT, v BIGINT)"));
+	con.BeginTransaction();
+	const string branch = "SELECT k, count(*) FROM a GROUP BY k";
+	const string random = "SELECT k, random() FROM a GROUP BY k";
+	const string ordered = "SELECT k, first(v) FROM a GROUP BY k";
+	const string plain = "SELECT k, v FROM a";
+	const string external = "SELECT i, count(*) FROM range(10) t(i) GROUP BY i";
+	const vector<string> queries {
+	    branch + " UNION " + branch,
+	    branch + " UNION ALL SELECT k, count(*) FROM b GROUP BY k",
+	    branch + " UNION ALL SELECT count(*), k FROM a GROUP BY k",
+	    branch + " UNION ALL SELECT k, count(*) FROM a WHERE v > 0 GROUP BY k",
+	    random + " UNION ALL " + random,
+	    ordered + " UNION ALL " + ordered,
+	    plain + " UNION ALL " + plain,
+	    external + " UNION ALL " + external,
+	};
+	for (auto &sql : queries) {
+		CAPTURE(sql);
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		auto version = memo.GetVersion();
+		SearchBudget budget(*con.context, 100000);
+		auto source = memo.GetRepresentativeExpressionId(root);
+		CHECK_FALSE(NativeCandidatePlan::CreateSharedAggregate(memo, source, budget, *planner.binder));
+		CHECK(memo.GetVersion() == version);
+		CHECK(memo.GetLogicalGroupExpressions(root).size() == 1);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO common subplan rule retains both executable plans in one Memo",
+          "[cbo][cbo_memo][cbo_shared_certificate]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT i % 4 AS k FROM range(100) t(i)"));
+	const string branch = "SELECT k, count(*) FROM a GROUP BY k";
+	const string sql = branch + " UNION ALL " + branch;
+	auto independent = con.Prepare(sql);
+	auto shared = con.Prepare(sql);
+	REQUIRE_FALSE(independent->HasError());
+	REQUIRE_FALSE(shared->HasError());
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		auto source = memo.GetRepresentativeExpressionId(root);
+		Optimizer optimizer(*planner.binder, *con.context);
+		NativeRuleRegistry registry;
+		RegisterNativeCommonSubExpressionRules(registry);
+		auto rule = RuleId(registry.GetRuleCount() - 1);
+		SearchBudget budget(*con.context, 300000);
+		NativeRuleSearch rules(optimizer, memo, budget, registry);
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='common_subplan'"));
+		REQUIRE(rules.ApplyRule(source, rule) == NativeRuleResult::COMPLETED);
+		CHECK(rules.GetCandidateRecords().empty());
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers=''"));
+		REQUIRE(rules.ApplyRule(source, rule) == NativeRuleResult::COMPLETED);
+		REQUIRE(rules.GetCandidateRecords().size() == 1);
+		auto alternative = rules.GetCandidateRecords().front().insertion.expression;
+		REQUIRE(rules.ApplyRule(source, rule) == NativeRuleResult::COMPLETED);
+		REQUIRE(rules.ApplyRule(alternative, rule) == NativeRuleResult::COMPLETED);
+		REQUIRE(rules.GetCandidateRecords().size() == 1);
+		REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 2);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		SearchEngine engine(memo, statistics, budget, provider, false);
+		auto selected = engine.Optimize(root, required);
+		REQUIRE(selected.best);
+		auto &candidates = engine.GetOptimizationContext(selected.best->context).cost_contexts;
+		auto install = [&](PreparedStatement &statement, GroupExpressionId expression, PhysicalOperatorType type) {
+			auto found = std::find_if(candidates.begin(), candidates.end(), [&](const auto &candidate) {
+				return candidate->expression == expression && candidate->IsExecutable() && candidate->cost.feasible &&
+				       (expression == source || candidate->input.cte_policy == CTEExecutionPolicy::MATERIALIZE);
+			});
+			REQUIRE(found != candidates.end());
+			auto tree =
+			    NativePlanSelection::ExtractPhysicalTree(memo, root, **found, provider, budget, *planner.binder);
+			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(statement.GetName()));
+			owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(tree));
+			owner.names = planner.names;
+			owner.types = planner.types;
+			owner.properties = planner.properties;
+			REQUIRE(owner.physical_plan->Root().type == type);
+		};
+		install(*independent, source, PhysicalOperatorType::UNION);
+		install(*shared, alternative, PhysicalOperatorType::CTE);
+	}
+	con.Commit();
+	for (idx_t run = 0; run < 2; run++) {
+		for (auto &statement : {std::ref(*independent), std::ref(*shared)}) {
+			auto result = statement.get().Execute();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->Collection().Count() == 8);
+			vector<idx_t> counts(4, 0);
+			for (idx_t row = 0; row < 8; row++) {
+				counts.at(result->Collection().GetValue(0, row).GetValue<int64_t>())++;
+				CHECK(result->Collection().GetValue(1, row) == Value::BIGINT(25));
+			}
+			CHECK(counts == vector<idx_t> {2, 2, 2, 2});
+		}
+	}
+}
+
+TEST_CASE("CBO common aggregate sharing competes with independent execution under pruning",
+          "[cbo][cbo_memo][cbo_shared_certificate]") {
+	const auto rows = GENERATE(4, 100000);
+	CAPTURE(rows);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE a AS SELECT i % 4 AS k FROM range(" + to_string(rows) + ") t(i)"));
+	con.BeginTransaction();
+	const string branch = "SELECT k, count(*) FROM a GROUP BY k";
+	auto optimize = [&](bool enabled, bool pruning, idx_t quota, bool constrained = false) {
+		REQUIRE_NO_FAIL(con.Query(enabled ? "RESET disabled_optimizers" : "SET disabled_optimizers='common_subplan'"));
+		Parser parser(*con.context);
+		parser.ParseQuery(branch + " UNION ALL " + branch);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizerOptions options;
+		options.enable_pruning = pruning;
+		options.optional_work_limit = quota;
+		if (constrained) {
+			options.environment.resources.memory_limit_bytes = 128 * 1024;
+		}
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		auto physical = optimizer.Optimize(std::move(planner.plan));
+		auto &info = optimizer.GetInfo();
+		REQUIRE(info.physical_built);
+		CHECK(info.optional_work <= quota);
+		CHECK((physical->Root().type == PhysicalOperatorType::UNION ||
+		       physical->Root().type == PhysicalOperatorType::CTE));
+		return info;
+	};
+	auto materialized = [](const CostBasedOptimizerInfo &info) {
+		return std::count(info.implementations.begin(), info.implementations.end(),
+		                  NativePhysicalImplementation::MATERIALIZED_CTE);
+	};
+	auto zero = optimize(true, true, 0);
+	CHECK(materialized(zero) == 0);
+	auto disabled = optimize(false, false, 300000);
+	CHECK(materialized(disabled) == 0);
+	auto full = optimize(true, false, 300000);
+	auto pruned = optimize(true, true, 300000);
+	CAPTURE(disabled.selected_cost, full.selected_cost, pruned.selected_cost);
+	CHECK(full.logical_candidates > disabled.logical_candidates);
+	CHECK(full.selected_cost <= disabled.selected_cost);
+	CHECK(pruned.selected_cost == Approx(full.selected_cost));
+	CHECK(materialized(pruned) == materialized(full));
+	CHECK(materialized(full) == 1);
+	auto limited_disabled = optimize(false, false, 300000, true);
+	auto limited = optimize(true, false, 300000, true);
+	auto limited_pruned = optimize(true, true, 300000, true);
+	CHECK(limited.logical_candidates > limited_disabled.logical_candidates);
+	CHECK(materialized(limited) == 0);
+	CHECK(materialized(limited_pruned) == 0);
+	CHECK(limited.selected_cost == Approx(limited_disabled.selected_cost));
+	CHECK(limited_pruned.selected_cost == Approx(limited.selected_cost));
 	con.Rollback();
 }
 
