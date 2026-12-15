@@ -90,12 +90,20 @@ double CTEDedicatedHeapBytes(double rows, const CostCTEStorageBlock &block) {
 	const auto prefix = block.dedicated_heaps.front().descriptor_index + 1;
 	idx_t begin = 0;
 	idx_t blocks = 0;
-	double per_row = 0;
+	double heap_bytes = 0;
 	for (auto &heap : block.dedicated_heaps) {
 		blocks += append(begin, heap.descriptor_index + 1);
 		available = 0;
 		begin = heap.descriptor_index + 1;
-		per_row = AddCost(per_row, double(heap.allocation_bytes));
+		const auto oversized = MaxValue(1.0, std::round(std::ceil(rows) * heap.oversized_fraction));
+		heap_bytes = AddCost(heap_bytes, MultiplyCost(oversized, double(heap.allocation_bytes)));
+		if (heap.ordinary_length) {
+			// Approximate evenly spaced oversized values. Each breaks the run of ordinary heap allocations.
+			const auto ordinary = std::ceil(rows) - oversized;
+			const auto runs = MinValue(ordinary, oversized);
+			const auto packed = std::ceil(ordinary / double(block.payload_bytes / heap.ordinary_length));
+			heap_bytes = AddCost(heap_bytes, MultiplyCost(MaxValue(runs, packed), double(block.allocation_bytes)));
+		}
 	}
 	blocks += append(begin, block.vector_bytes.size());
 	const auto shared_prefix = append(0, prefix);
@@ -103,7 +111,7 @@ double CTEDedicatedHeapBytes(double rows, const CostCTEStorageBlock &block) {
 	const auto repeat = blocks - append(0, prefix) + shared_prefix;
 	const auto chunks = std::ceil(rows / double(STANDARD_VECTOR_SIZE));
 	const auto total_blocks = AddCost(double(blocks), MultiplyCost(chunks - 1, double(repeat)));
-	return AddCost(MultiplyCost(total_blocks, double(block.allocation_bytes)), MultiplyCost(std::ceil(rows), per_row));
+	return AddCost(MultiplyCost(total_blocks, double(block.allocation_bytes)), heap_bytes);
 }
 
 double CTEMaterializationBytes(double rows, double width, const optional<CostCTEStorageBlock> &block) {
@@ -263,7 +271,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		idx_t next = 0;
 		for (auto &heap : block.dedicated_heaps) {
 			if (heap.descriptor_index < next || heap.descriptor_index >= block.vector_bytes.size() ||
-			    heap.allocation_bytes <= block.payload_bytes) {
+			    heap.allocation_bytes <= block.payload_bytes || heap.ordinary_length > block.payload_bytes ||
+			    !(heap.oversized_fraction > 0 && heap.oversized_fraction <= 1)) {
 				throw InvalidInputException("Invalid CBO CTE dedicated heap");
 			}
 			next = heap.descriptor_index + 1;
