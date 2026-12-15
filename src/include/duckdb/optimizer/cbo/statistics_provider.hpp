@@ -53,6 +53,11 @@ struct NativeStatisticsDependency {
 
 struct NativeStatisticsSnapshot {
 private:
+	friend class NativeStatisticsProvider;
+
+	//! Keep frozen native column metadata and detach the mutable relational roles.
+	NativeStatisticsView CopyDerivationInput(SearchBudget &budget) const;
+
 	const NativeStatisticsView statistics;
 	const vector<string> relation_metadata;
 

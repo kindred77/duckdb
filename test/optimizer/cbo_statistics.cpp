@@ -1353,9 +1353,17 @@ TEST_CASE("CBO selected statistics follow merged child slot permutations", "[cbo
 	SearchBudget budget(*con.context, 10000);
 	NativeStatisticsProvider provider(*con.context, memo, budget);
 	auto view = provider.GetGroupStatistics(swapped);
+	view.relation.columns[1].base_stats =
+	    make_shared_ptr<BaseStatistics>(BaseStatistics::FromConstant(Value::INTEGER(7)));
 	auto child = provider.CreateSnapshot(swapped, view, budget);
 	auto result = provider.GetPlanStatistics(expression, {child});
 	REQUIRE(result.columns[0].statistics);
+	CHECK(result.columns[0].statistics == child->GetColumns()[1].statistics);
+	REQUIRE(result.relation.columns[0].base_stats);
+	NumericStats::SetMin(*result.relation.columns[0].base_stats, Value::INTEGER(0));
+	auto fresh = provider.GetPlanStatistics(expression, {child});
+	REQUIRE(fresh.relation.columns[0].base_stats);
+	CHECK(NumericStats::Min(*fresh.relation.columns[0].base_stats) == Value::INTEGER(7));
 	REQUIRE(NumericStats::Min(*result.columns[0].statistics) == Value::INTEGER(7));
 	REQUIRE(result.relation.columns[0].binding == memo.GetOperatorSnapshot(expression).GetOutputBindings()[0]);
 	REQUIRE(child->bindings == memo.GetOriginalOutputBindings(swapped));

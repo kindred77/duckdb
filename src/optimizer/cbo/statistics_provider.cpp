@@ -177,6 +177,13 @@ NativeStatisticsView NativeStatisticsSnapshot::CopyStatistics(SearchBudget &budg
 	return FreezeSnapshotView(statistics, budget);
 }
 
+NativeStatisticsView NativeStatisticsSnapshot::CopyDerivationInput(SearchBudget &budget) const {
+	budget.RecordMandatoryWork();
+	auto result = statistics;
+	FreezeRelationColumns(result.relation, budget);
+	return result;
+}
+
 const vector<CardinalityValue> &NativeStatisticsSnapshot::GetGroupingSetRows() const {
 	return statistics.grouping_set_rows;
 }
@@ -1171,7 +1178,7 @@ NativeStatisticsView NativeStatisticsProvider::GetPlanStatistics(
 			throw InvalidInputException("Native CTE statistics belong to a different producer");
 		}
 		auto mapping = memo.GetSlotMapping(producer, input->group, [&]() { budget.RecordMandatoryWork(); });
-		auto view = NativeStatisticsView::Remap(input->CopyStatistics(budget), mapping,
+		auto view = NativeStatisticsView::Remap(input->CopyDerivationInput(budget), mapping,
 		                                        memo.GetOriginalOutputBindings(producer), budget);
 		auto node = snapshot.CopyOperatorWithoutChildren();
 		auto result = RebindCTEStatistics(std::move(view), *node, budget);
@@ -1209,7 +1216,7 @@ NativeStatisticsView NativeStatisticsProvider::GetPlanStatistics(
 				throw InvalidInputException("CBO plan statistics change a selected child type");
 			}
 		}
-		auto input = NativeStatisticsView::Remap(child->CopyStatistics(budget), mapping,
+		auto input = NativeStatisticsView::Remap(child->CopyDerivationInput(budget), mapping,
 		                                         snapshot.GetChildOutputBindings()[i], budget);
 		inputs.push_back(std::move(input));
 	}
