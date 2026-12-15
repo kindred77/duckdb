@@ -1901,6 +1901,23 @@ TEST_CASE("CBO physical statistics refinement validates both snapshots before re
 	REQUIRE(first.statistics->estimated_rows == 5);
 	REQUIRE(first.baseline_statistics->estimated_rows == 100);
 	REQUIRE(current->estimated_rows == 10);
+
+	// Only identical inputs and outputs permit one validation for both roles.
+	first.statistics = first.baseline_statistics;
+	const auto start = budget.GetMandatoryWorkCount();
+	first.RefineStatistics({baseline, baseline}, budget);
+	const auto shared_work = budget.GetMandatoryWorkCount() - start;
+	CHECK(shared_work == 1 + baseline->dependencies.size() + baseline->GetColumns().size());
+	CHECK(first.statistics == first.baseline_statistics);
+	auto dependencies = baseline->dependencies;
+	dependencies.push_back({root, baseline->group_version});
+	first.baseline_statistics =
+	    make_shared_ptr<const NativeStatisticsSnapshot>(baseline->version, root, baseline->CopyStatistics(budget),
+	                                                    budget, baseline->group_version, std::move(dependencies));
+	auto different_source = first.baseline_statistics;
+	REQUIRE_THROWS_WITH(first.RefineStatistics({baseline, baseline}, budget),
+	                    Catch::Contains("derivation dependencies"));
+	CHECK(first.baseline_statistics == different_source);
 	con.Rollback();
 }
 

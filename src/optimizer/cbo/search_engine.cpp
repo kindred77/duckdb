@@ -58,17 +58,32 @@ bool CostContext::OwnsStatistics() const {
 	return statistics && (statistics != group_statistics || baseline_statistics != group_statistics);
 }
 
+static bool SameStatisticsSnapshot(const shared_ptr<const NativeStatisticsSnapshot> &left,
+                                   const shared_ptr<const NativeStatisticsSnapshot> &right) {
+	return left == right || (left && right && *left == *right);
+}
+
+static void CanonicalizeStatistics(shared_ptr<const NativeStatisticsSnapshot> &current,
+                                   shared_ptr<const NativeStatisticsSnapshot> &baseline,
+                                   const shared_ptr<const NativeStatisticsSnapshot> &group) {
+	const bool shared = current == baseline;
+	if (SameStatisticsSnapshot(current, group)) {
+		current = group;
+	}
+	if (shared) {
+		baseline = current;
+	} else if (SameStatisticsSnapshot(baseline, group)) {
+		baseline = group;
+	}
+}
+
 void CostContext::RefineStatistics(const PlanStatistics &pair, SearchBudget &budget) {
 	budget.RecordMandatoryWork();
 	if (state != CostContextState::COSTING || !group_statistics || !pair.current || !pair.baseline) {
 		throw InternalException("CBO physical statistics require a complete costing pair");
 	}
-	idx_t frame_index = 0;
-	for (auto &view : {pair.current, pair.baseline}) {
-		auto source = frame_index++ == 0 ? statistics : baseline_statistics;
-		if (!source) {
-			source = group_statistics;
-		}
+	auto validate = [&](const shared_ptr<const NativeStatisticsSnapshot> &view,
+	                    const shared_ptr<const NativeStatisticsSnapshot> &source) {
 		if (!(view->version == key.statistics) || view->group != key.group ||
 		    !(view->group_version == group_statistics->group_version) || view->bindings != group_statistics->bindings ||
 		    view->GetColumns().size() != group_statistics->GetColumns().size() || !std::isfinite(view->width_bytes) ||
@@ -92,9 +107,16 @@ void CostContext::RefineStatistics(const PlanStatistics &pair, SearchBudget &bud
 				throw InvalidInputException("CBO physical statistics change their output type");
 			}
 		}
+	};
+	const auto &current_source = statistics ? statistics : group_statistics;
+	const auto &baseline_source = baseline_statistics ? baseline_statistics : group_statistics;
+	validate(pair.current, current_source);
+	if (pair.current != pair.baseline || current_source != baseline_source) {
+		validate(pair.baseline, baseline_source);
 	}
-	auto current = *pair.current == *group_statistics ? group_statistics : pair.current;
-	auto baseline = *pair.baseline == *group_statistics ? group_statistics : pair.baseline;
+	auto current = pair.current;
+	auto baseline = pair.baseline;
+	CanonicalizeStatistics(current, baseline, group_statistics);
 	statistics_refined = true;
 	statistics = std::move(current);
 	baseline_statistics = std::move(baseline);
@@ -135,7 +157,7 @@ void CostContext::DeriveStatistics(const Memo &memo, NativeStatisticsProvider &p
 		current_outer.push_back({input.selected, input.depth});
 		if (input.baseline) {
 			baseline_outer.push_back({input.baseline, input.depth});
-			child_delta = child_delta || !(*input.selected == *input.baseline);
+			child_delta = child_delta || !SameStatisticsSnapshot(input.selected, input.baseline);
 		}
 	}
 	vector<NativeCTEStatistics> current_ctes;
@@ -145,7 +167,7 @@ void CostContext::DeriveStatistics(const Memo &memo, NativeStatisticsProvider &p
 		current_ctes.push_back({input.cte, input.selected});
 		if (input.baseline) {
 			baseline_ctes.push_back({input.cte, input.baseline});
-			child_delta = child_delta || !(*input.selected == *input.baseline);
+			child_delta = child_delta || !SameStatisticsSnapshot(input.selected, input.baseline);
 		}
 	}
 	for (auto &child : children) {
@@ -165,8 +187,7 @@ void CostContext::DeriveStatistics(const Memo &memo, NativeStatisticsProvider &p
 		}
 		current_children.push_back(child->statistics);
 		baseline_children.push_back(child->baseline_statistics);
-		child_delta = child_delta || (child->statistics != child->baseline_statistics &&
-		                              !(*child->statistics == *child->baseline_statistics));
+		child_delta = child_delta || !SameStatisticsSnapshot(child->statistics, child->baseline_statistics);
 		needs_new = needs_new || child->OwnsStatistics();
 	}
 	shared_ptr<const NativeStatisticsSnapshot> current;
@@ -185,12 +206,7 @@ void CostContext::DeriveStatistics(const Memo &memo, NativeStatisticsProvider &p
 		current = child_delta ? provider.GetPlanStatisticsSnapshot(expression, key.group, current_children,
 		                                                           current_outer, current_ctes)
 		                      : baseline;
-		if (*current == *canonical) {
-			current = canonical;
-		}
-		if (*baseline == *canonical) {
-			baseline = canonical;
-		}
+		CanonicalizeStatistics(current, baseline, canonical);
 	} else {
 		current = canonical;
 		baseline = canonical;
@@ -204,11 +220,6 @@ bool SearchEnvironment::operator==(const SearchEnvironment &other) const {
 	return topology == other.topology && resources == other.resources && correlation == other.correlation &&
 	       configuration == other.configuration && capabilities == other.capabilities &&
 	       resource_version == other.resource_version && executions == other.executions;
-}
-
-static bool SameStatisticsSnapshot(const shared_ptr<const NativeStatisticsSnapshot> &left,
-                                   const shared_ptr<const NativeStatisticsSnapshot> &right) {
-	return left == right || (left && right && *left == *right);
 }
 
 bool RequiredRelationalProperties::operator==(const RequiredRelationalProperties &other) const {
