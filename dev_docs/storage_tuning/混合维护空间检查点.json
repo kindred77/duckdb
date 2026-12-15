@@ -1091,5 +1091,284 @@
     "core_cpp_enabled": false,
     "formal_and_profile_results_remain_original_identity": true,
     "writer_progress_failure_not_closed": true
+  },
+  "native_statement_diagnostic": {
+    "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\native_fairness_profile_formal_01",
+    "status": "120s_native_profile_diagnostic_passed_original_600s_fairness_still_open",
+    "result": {
+      "exit_code": 0,
+      "csv_schema_valid": true,
+      "elapsed_seconds": 173.00526369991712,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false,
+      "sample_interval_seconds": 0.5,
+      "observation_errors": []
+    },
+    "cpu_resolution_note": "Windows actor CPU may be quantized around 15.625 ms; zero does not prove no CPU or identify a wait mechanism",
+    "clients": {
+      "0": {
+        "ack": 244,
+        "rejected": 205,
+        "ack_30s": [
+          65,
+          75,
+          45,
+          59
+        ],
+        "operations": {
+          "UPDATE": {
+            "all": {
+              "samples": 449,
+              "wall_median_ms": 58.449,
+              "wall_sum_seconds": 30.75567,
+              "thread_cpu_median_ms": 62.5
+            },
+            "overlap_native_api": {
+              "samples": 8,
+              "wall_median_ms": 473.8195,
+              "wall_sum_seconds": 3.604537,
+              "thread_cpu_median_ms": 62.5
+            },
+            "overlap_flush": {
+              "samples": 5,
+              "wall_median_ms": 58.86,
+              "wall_sum_seconds": 1.487567,
+              "thread_cpu_median_ms": 62.5
+            }
+          },
+          "DELETE": {
+            "all": {
+              "samples": 449,
+              "wall_median_ms": 69.123,
+              "wall_sum_seconds": 33.309442,
+              "thread_cpu_median_ms": 62.5
+            },
+            "overlap_native_api": {
+              "samples": 7,
+              "wall_median_ms": 70.599,
+              "wall_sum_seconds": 0.518315,
+              "thread_cpu_median_ms": 78.125
+            },
+            "overlap_flush": {
+              "samples": 3,
+              "wall_median_ms": 67.861,
+              "wall_sum_seconds": 0.2153,
+              "thread_cpu_median_ms": 46.875
+            }
+          },
+          "COMMIT": {
+            "all": {
+              "samples": 449,
+              "wall_median_ms": 5.984,
+              "wall_sum_seconds": 46.700234,
+              "thread_cpu_median_ms": 0.0
+            },
+            "overlap_native_api": {
+              "samples": 10,
+              "wall_median_ms": 603.0364999999999,
+              "wall_sum_seconds": 11.930906,
+              "thread_cpu_median_ms": 0.0
+            },
+            "overlap_flush": {
+              "samples": 3,
+              "wall_median_ms": 536.379,
+              "wall_sum_seconds": 3.433113,
+              "thread_cpu_median_ms": 0.0
+            }
+          }
+        },
+        "source": {
+          "UPDATE": {
+            "read_data_ns": {
+              "samples": 15,
+              "median": 39945700
+            },
+            "read_targets_ns": {
+              "samples": 15,
+              "median": 13697500
+            },
+            "read_base_ns": {
+              "samples": 15,
+              "median": 20371400
+            },
+            "read_visibility_ns": {
+              "samples": 15,
+              "median": 15475200
+            },
+            "target_keys_encoded": {
+              "samples": 15,
+              "median": 525568
+            }
+          },
+          "DELETE": {
+            "read_data_ns": {
+              "samples": 15,
+              "median": 52247300
+            },
+            "read_targets_ns": {
+              "samples": 15,
+              "median": 13575800
+            },
+            "read_base_ns": {
+              "samples": 15,
+              "median": 33176600
+            },
+            "read_visibility_ns": {
+              "samples": 15,
+              "median": 15362200
+            },
+            "target_keys_encoded": {
+              "samples": 15,
+              "median": 525568
+            }
+          }
+        }
+      },
+      "1": {
+        "ack": 190,
+        "rejected": 256,
+        "ack_30s": [
+          43,
+          43,
+          55,
+          48
+        ],
+        "operations": {
+          "UPDATE": {
+            "all": {
+              "samples": 446,
+              "wall_median_ms": 58.428,
+              "wall_sum_seconds": 30.822638,
+              "thread_cpu_median_ms": 62.5
+            },
+            "overlap_native_api": {
+              "samples": 8,
+              "wall_median_ms": 441.51,
+              "wall_sum_seconds": 3.4650309999999998,
+              "thread_cpu_median_ms": 62.5
+            },
+            "overlap_flush": {
+              "samples": 5,
+              "wall_median_ms": 137.835,
+              "wall_sum_seconds": 1.546741,
+              "thread_cpu_median_ms": 62.5
+            }
+          },
+          "DELETE": {
+            "all": {
+              "samples": 446,
+              "wall_median_ms": 69.3055,
+              "wall_sum_seconds": 33.917544,
+              "thread_cpu_median_ms": 62.5
+            },
+            "overlap_native_api": {
+              "samples": 8,
+              "wall_median_ms": 81.88749999999999,
+              "wall_sum_seconds": 0.698679,
+              "thread_cpu_median_ms": 62.5
+            },
+            "overlap_flush": {
+              "samples": 2,
+              "wall_median_ms": 73.122,
+              "wall_sum_seconds": 0.14624399999999999,
+              "thread_cpu_median_ms": 54.6875
+            }
+          },
+          "COMMIT": {
+            "all": {
+              "samples": 446,
+              "wall_median_ms": 5.8495,
+              "wall_sum_seconds": 46.015561,
+              "thread_cpu_median_ms": 0.0
+            },
+            "overlap_native_api": {
+              "samples": 12,
+              "wall_median_ms": 563.8555,
+              "wall_sum_seconds": 12.088265,
+              "thread_cpu_median_ms": 0.0
+            },
+            "overlap_flush": {
+              "samples": 4,
+              "wall_median_ms": 31.816,
+              "wall_sum_seconds": 2.98328,
+              "thread_cpu_median_ms": 0.0
+            }
+          }
+        },
+        "source": {
+          "UPDATE": {
+            "read_data_ns": {
+              "samples": 14,
+              "median": 39932550.0
+            },
+            "read_targets_ns": {
+              "samples": 14,
+              "median": 13669800.0
+            },
+            "read_base_ns": {
+              "samples": 14,
+              "median": 20524800.0
+            },
+            "read_visibility_ns": {
+              "samples": 14,
+              "median": 15493000.0
+            },
+            "target_keys_encoded": {
+              "samples": 14,
+              "median": 526064.0
+            }
+          },
+          "DELETE": {
+            "read_data_ns": {
+              "samples": 14,
+              "median": 52862800.0
+            },
+            "read_targets_ns": {
+              "samples": 14,
+              "median": 13609000.0
+            },
+            "read_base_ns": {
+              "samples": 14,
+              "median": 34044600.0
+            },
+            "read_visibility_ns": {
+              "samples": 14,
+              "median": 15400650.0
+            },
+            "target_keys_encoded": {
+              "samples": 14,
+              "median": 526064.0
+            }
+          }
+        }
+      }
+    },
+    "native": {
+      "horizons": 6,
+      "closures": 18,
+      "denials": 2,
+      "running_api_intervals_at_least_1ms_seconds": 9.362928,
+      "running_flush_seconds": 0.720069,
+      "last_released": {
+        "case": "rocks_2",
+        "phase": "released",
+        "pass": "2",
+        "begin_us": "131494240",
+        "end_us": "131494244",
+        "status": "accepted",
+        "input_bytes": "0",
+        "closures": "0",
+        "has_more": "0",
+        "clean_skipped": "0",
+        "sequence_before": "5288911",
+        "sequence_after": "5288911",
+        "horizon": "6"
+      }
+    },
+    "sampled_ws_max": 635174912,
+    "os_peak_ws_max": 659775488,
+    "gc_seconds": 7.254683,
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\native_fairness_profile_20261215a",
+    "five_production_images_unchanged": true
   }
 }
