@@ -3260,6 +3260,47 @@ struct NativePhysicalCandidateProvider::State {
 		    });
 	}
 
+	CostCTEStorageBlock CTEStorageLayout(GroupExpressionId expression, const vector<LogicalType> &types,
+	                                     const CostContext &producer, NativeCandidateWork &work) {
+		auto &buffers = BufferManager::GetBufferManager(context);
+		CostCTEStorageBlock block {buffers.GetBlockSize(), buffers.GetBlockAllocSize(), {}};
+		optional<FunctionInputColumns> columns;
+		for (idx_t slot = 0; slot < types.size(); slot++) {
+			work.Step();
+			const auto type = types[slot].InternalType();
+			if (!TypeIsConstantSize(type) && type != PhysicalType::VARCHAR) {
+				block.vector_bytes.clear();
+				break;
+			}
+			const auto bytes =
+			    ColumnDataCollectionSegment::GetDataSize(GetTypeIdSize(type)) + ValidityMask::STANDARD_MASK_SIZE;
+			if (bytes > block.payload_bytes) {
+				block.vector_bytes.clear();
+				break;
+			}
+			block.vector_bytes.push_back(bytes);
+			if (type != PhysicalType::VARCHAR) {
+				continue;
+			}
+			if (!columns) {
+				columns.emplace(GetFunctionInputColumns(expression, work, producer));
+			}
+			const auto &stats = columns->GetColumn(slot).statistics;
+			if (!stats || stats->GetStatsType() != StatisticsType::STRING_STATS ||
+			    !StringStats::HasMaxStringLength(*stats)) {
+				continue;
+			}
+			const auto length = StringStats::MaxStringLength(*stats);
+			const auto minimum = StringStats::MinStringLength(*stats);
+			// A uniform out-of-line vector appends its heap immediately after the descriptors.
+			if (length > string_t::INLINE_LENGTH && minimum.IsValid() && minimum.GetIndex() == length &&
+			    length <= block.payload_bytes / STANDARD_VECTOR_SIZE) {
+				block.vector_bytes.push_back(AlignValue(idx_t(length) * STANDARD_VECTOR_SIZE));
+			}
+		}
+		return block;
+	}
+
 	void FinalizePlanCost(SearchCandidate &candidate, NativePhysicalImplementation implementation,
 	                      double expression_work, const SearchEnvironment &environment, NativeCandidateWork &work,
 	                      ProjectionCostInputs projection) {
@@ -3344,26 +3385,13 @@ struct NativePhysicalCandidateProvider::State {
 						batch_index = true;
 					}
 					vector<LogicalType> producer_types;
-					auto &buffers = BufferManager::GetBufferManager(context);
-					CostCTEStorageBlock block {buffers.GetBlockSize(), buffers.GetBlockAllocSize(), {}};
 					for (auto &type : snapshot.GetChildOutputTypes()[0]) {
 						work.Step();
-						if (block.vector_bytes.size() == producer_types.size() &&
-						    TypeIsConstantSize(type.InternalType())) {
-							const auto width = GetTypeIdSize(type.InternalType());
-							const auto bytes =
-							    ColumnDataCollectionSegment::GetDataSize(width) + ValidityMask::STANDARD_MASK_SIZE;
-							if (bytes <= block.payload_bytes) {
-								block.vector_bytes.push_back(bytes);
-							}
-						}
 						producer_types.push_back(type);
 					}
 					if (!producer_types.empty()) {
-						if (block.vector_bytes.size() != producer_types.size()) {
-							block.vector_bytes.clear();
-						}
-						result.cost.cte_materialization_block = std::move(block);
+						result.cost.cte_materialization_block =
+						    CTEStorageLayout(recipe.expression, producer_types, *owner.children[0], work);
 					}
 					cte_parameters =
 					    NativeCTEParameters::Freeze(context, std::move(producer_types), op.materialize,

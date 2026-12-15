@@ -2480,6 +2480,7 @@ struct CTELifecycleSource {
 struct CTELifecyclePlan {
 	unique_ptr<PreparedStatement> prepared;
 	optional_ptr<PhysicalOperator> root;
+	CostEstimate cost;
 };
 
 string CTELifecycleQuery(CTEExecutionMode mode) {
@@ -2575,6 +2576,7 @@ CTELifecyclePlan PrepareFixedCTEPlan(Connection &con, const string &sql, idx_t q
 			CHECK_FALSE(engine.Optimize(root, required, strict).best);
 		}
 
+		result.cost = selected.best->cost;
 		auto artifact =
 		    NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget, *planner.binder);
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(result.prepared->GetName()));
@@ -2613,6 +2615,48 @@ void CheckCTELifecycleResult(QueryResult &result, QueryResult &expected, Physica
 	CHECK(cte.working_table->Count() == (mode == CTEExecutionMode::STREAMING_FANOUT ? 0 : rows));
 }
 } // namespace
+
+TEST_CASE("CBO CTE string storage accounts for descriptors and out-of-line payloads",
+          "[cbo][cbo_plan_selection][cbo_cte_fixed_policy][cbo_cte_string_storage]") {
+	const auto length = GENERATE(idx_t(string_t::INLINE_LENGTH), idx_t(string_t::INLINE_LENGTH + 1), idx_t(64));
+	CAPTURE(length);
+	DuckDB db(nullptr);
+	Connection con(db);
+	const auto rows = 15 * STANDARD_VECTOR_SIZE;
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cte_strings AS SELECT lpad(i::VARCHAR, " +
+	                          to_string(length) + ", 'x') k FROM range(" + to_string(rows) + ") t(i)"));
+	const string sql = "WITH q AS MATERIALIZED (SELECT k FROM cte_strings) SELECT k FROM q";
+	auto fixed = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::MATERIALIZE);
+	auto adaptive = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	auto &cte = fixed.root->Cast<PhysicalCTE>();
+	auto returned = fixed.prepared->Execute();
+	REQUIRE_NO_FAIL(*returned);
+	REQUIRE(returned->Collection().Count() == rows);
+	REQUIRE(cte.working_table);
+	REQUIRE(cte.working_table->Count() == rows);
+	const auto bytes = cte.working_table->AllocationSize();
+	REQUIRE(bytes % buffers.GetBlockSize() == 0);
+	const auto reserved = bytes / buffers.GetBlockSize() * buffers.GetBlockAllocSize();
+	CHECK(fixed.cost.memory_is_estimate);
+	CHECK(fixed.cost.GetRequiredPeakMemory() == reserved);
+	REQUIRE(adaptive.cost.deferred_memory);
+	CHECK(adaptive.cost.deferred_memory->conditional_peak_bytes == reserved);
+	CHECK(adaptive.cost.GetRequiredPeakMemory() == 0);
+	auto other = adaptive.prepared->Execute();
+	REQUIRE_NO_FAIL(*other);
+	REQUIRE(other->Collection().Count() == rows);
+	for (auto &result : {reference<QueryResult>(*returned), reference<QueryResult>(*other)}) {
+		idx_t row = 0;
+		while (auto chunk = result.get().Fetch()) {
+			for (idx_t i = 0; i < chunk->size(); i++) {
+				const auto suffix = to_string(row++);
+				REQUIRE(chunk->GetValue(0, i) == Value(string(length - suffix.size(), 'x') + suffix));
+			}
+		}
+		CHECK(row == rows);
+	}
+}
 
 TEST_CASE("CBO fixed CTE modes release an interrupted or failed producer and execute again",
           "[cbo][cbo_plan_selection][cbo_a54_cte_lifecycle]") {
