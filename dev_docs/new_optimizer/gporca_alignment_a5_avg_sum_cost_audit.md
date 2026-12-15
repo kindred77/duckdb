@@ -249,3 +249,29 @@ control 的 split 列重复执行原计划，best_cost 仍为全部候选的最�
 通过 SQL 入口复核五组样本，按 Aggregate 节点及终结函数判断，避免误读顶层输出名。
 786432 和 1572864 行的 SUM 配对共享 SUM，两个较小输入以及 COUNT 配对保留 AVG。
 另以 ORDER BY g 执行，全部 288 个分组的键、均值与伴随聚合均与独立累计结果一致。
+
+## AVG 文件逐条复验
+
+在 `94534d140d8` 上，默认配置下 avg_rewrite_profitability.test 和 avg_rewrite_precision.test 均通过。
+连接初始化设置 `debug_enable_cbo=true`、`debug_cbo_budget=300000` 后，精度文件通过，
+收益文件仍在第 38 行失败。保留原文件和全部断言。
+
+为定位其余差异，按原行号生成 26 份临时副本，保留所有 statement 和 10 条非 EXPLAIN
+结果查询。一份仅去掉计划检查，其余各保留一条原始 EXPLAIN 和对应正则。14 份通过，
+12 份失败，均为 explain_value 不符合消去 AVG 的预期，未发生跳过。此拆分只用于定位。
+
+| 原文件 query 行号 | 开发 CBO 检查结果 |
+| --- | --- |
+| 15、20、32、65、70、82、87、92、97、103、150、209、222 | 保留 AVG 的 13 条计划断言通过 |
+| 38、43、48、53、214 | 可空参数与 SUM 或 COUNT 配对仍保留 AVG |
+| 112、117、122、133、139、144 | 非空列、别名、物化 CTE 及过滤场景仍保留 AVG |
+| 170 | 无分组的单个 AVG 仍保留 AVG |
+
+新增[结果回归](../../test/optimizer/cbo/avg_state_results.test)，逐条去掉这 12 个 EXPLAIN 的外壳，
+逐字核对查询与原文件一致，在相同 CBO 预算下执行。检查全 NULL 组的 COUNT 为 0、SUM 和 AVG
+为空，聚合顺序互换、DECIMAL、物化别名、非空过滤、标量及关闭统计传播后的全部结果。
+新文件通过，与两个原文件、aggregate_alternatives.test、native_aggregate_rewrites.test
+合跑共五个文件通过。合跑时两个原文件使用默认配置。
+
+结果正确与计划形状分开验收。整份开发 CBO 收益文件仍未通过。第 170 行没有伴随聚合，
+需要单独比较原生标量 AVG 与分解路径，不能从分组完美哈希校准推断其成本。
