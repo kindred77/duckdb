@@ -31,3 +31,5 @@
 推送前发现共享远端ac5d3745de5的新物化CTE非空统计映射，涉及核心公共头，需审查/合并和相应CTE/聚合/原目标门后单列集成身份；原前后性能身份保持。P0公平性/容量、其他P1供数与资格成本、P2维护及原待确认事项继续开放。
 
 最终集成：671703b6be0为独立存储切片，dd36d4bcd7b合入ac5d3745de5的CTE别名/生产者非空证明及核心公共头。六目标实际13步/74.330秒构建通过；cte_merge_green_01为16项/16秒/0skip、冻结通过，含原PK/pin/批读与两优化器统计/目标/多tablet等实际路径。原F盘CLI runner新增可选cte_stats，17/22/26旧模式保留，追加11个RBO/CBO检查，37项完整结果/类型及冻结通过：直接/可空/LEFT JOIN/计算列/多消费者、全NULL组和关闭统计传播。没有新造测试框架，未将语义门当本地关闭的核心C++候选/预算测试。旧CLI源保留cli_before_cte.py，新源保留cli_cte_stats.py，最终六模块及相关公共头/核心源在merged子目录；存储生产源与独立B逐字相同，不重跑原operations/长窗或重贴原性能成绩。
+
+再次正常push遇远端前进，已审查并合入db31ea42a89（投影函数内整批Reference/固定宽常量计价），HEAD b17246a8b2c。NativeScalarProperties公共字段增加，六目标依赖真实13步/76.353秒重建，projection_merge_green_01为7项/7秒/0skip/冻结通过，projection_merge_cli_01为原37项语义/类型/冻结通过。仅计价与候选选择变化，不改执行算法；存储两生产文件仍与独立B逐字相同。新核心源/公共头及六模块另存projection_merged，原A/B与CTE模块保留；没有重跑原performance/长窗或冒称核心候选单测。
