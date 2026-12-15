@@ -1731,6 +1731,7 @@ TabletStats StorageSnapshot::GetStats(
 struct ColumnScanCursor::State {
 	struct Page {
 		StorageReadBatch batch;
+		CursorCharge charge;
 		vector<uint32_t> ordinals;
 		idx_t first, count, offset = 0;
 		uint32_t ordinal;
@@ -2166,7 +2167,7 @@ struct ColumnScanCursor::State {
 
 	StorageReadBatch Read(const StorageRowGroupInfo &source, idx_t begin, idx_t count, const vector<uint32_t> &columns,
 	                      bool targets, std::optional<std::span<const uint32_t>> selection = std::nullopt,
-	                      bool full_page = false) {
+	                      bool full_page = false, CursorCharge *page_charge = nullptr) {
 		Check();
 		auto &core = *snapshot.state->core;
 		const auto &schema = table_schema.get();
@@ -2214,7 +2215,10 @@ struct ColumnScanCursor::State {
 			}
 			const auto status = charge->tryGrow(growth, {});
 			if (!status.isOk()) {
-				throw OutOfMemoryException("Storage scan Delta exceeds workspace: %s", status.message());
+				throw OutOfMemoryException(
+				    "Storage scan Delta exceeds workspace: %s (requested=%llu, page=%llu, used=%llu, limit=%llu)",
+				    status.message(), uint64_t(growth), uint64_t(charge->bytes()),
+				    uint64_t(workspace->workspaceMemoryBytes()), uint64_t(maximum));
 			}
 			delta_scratch = MaxValue(delta_scratch, scratch);
 			if (access) {
@@ -2279,6 +2283,9 @@ struct ColumnScanCursor::State {
 		}
 		for (auto &column : result.data.data) {
 			result.Pin(column);
+		}
+		if (page_charge) {
+			*page_charge = charge;
 		}
 		Check();
 		return result;
@@ -2364,7 +2371,8 @@ struct ColumnScanCursor::State {
 				const std::span<const uint32_t> selected = read_columns.empty() && !targets
 				                                               ? std::span<const uint32_t> {}
 				                                               : std::span<const uint32_t>(loaded->ordinals);
-				loaded->batch = Read(*group, loaded->first, loaded->count, read_columns, targets, selected, true);
+				loaded->batch =
+				    Read(*group, loaded->first, loaded->count, read_columns, targets, selected, true, &loaded->charge);
 				prepared_page.reset();
 				if (read_columns.empty() && !targets) {
 					loaded->batch.data.SetChildCardinality(loaded->ordinals.size());
@@ -2492,6 +2500,46 @@ struct ColumnScanCursor::State {
 ColumnScanCursor::ColumnScanCursor(unique_ptr<State> state) : state(std::move(state)) {
 }
 ColumnScanCursor::~ColumnScanCursor() = default;
+idx_t ColumnScanCursor::TryCompactOutput(DataChunk &output) {
+	auto &s = *state;
+	s.Check();
+	if (s.mode != State::Mode::ORDINARY || s.include_targets || !s.page || !s.page->charge ||
+	    s.page->offset != s.page->batch.data.size() || output.size() >= s.page->count || !output.size() ||
+	    std::none_of(output.data.begin(), output.data.end(),
+	                 [](const Vector &column) { return column.GetType().id() == LogicalTypeId::VARCHAR; })) {
+		return 0;
+	}
+	const auto limit = s.options.max_workspace_bytes;
+	idx_t bound = Add(65536, (output.size() + 1) * output.ColumnCount() * 256, limit);
+	for (auto &column : output.data) {
+		const auto payload = ColumnPageDecodedSize(column, 0, output.size(), limit);
+		Require(payload <= limit / 4, "Compact scan output exceeds workspace");
+		bound = Add(bound, payload * 4, limit);
+	}
+	const auto source = s.page->charge->bytes();
+	if (bound >= source || bound >= source - bound) {
+		return 0;
+	}
+	try {
+		auto owner = std::make_shared<StorageReadBatch::State>();
+		owner->owner = ReserveCursor(s.workspace, bound);
+		auto &manager = s.snapshot.state->core->domain->manager;
+		owner->metadata = make_uniq<Reservation>(manager, bound);
+		DataChunk compact;
+		compact.Initialize(manager.GetBufferAllocator(), output.GetTypes(), MaxValue<idx_t>(output.size(), 1));
+		for (idx_t column = 0; column < output.ColumnCount(); ++column) {
+			VectorOperations::Copy(output.data[column], compact.data[column], output.size(), 0, 0);
+			compact.data[column].AddAuxiliaryData(make_uniq<ReadOwnerHolder>(owner));
+		}
+		compact.SetChildCardinality(output.size());
+		s.Check();
+		output.Move(compact);
+		return bound;
+	} catch (const OutOfMemoryException &) {
+		s.Check();
+		return 0;
+	}
+}
 const ScanReadMetrics *ColumnScanCursor::metrics() const {
 	return state->metrics_state ? &*state->metrics_state : nullptr;
 }

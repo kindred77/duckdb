@@ -70,3 +70,42 @@ F盘evidence/delta_prepare_cpu_20261216a保存最终源码/六模块/cache、dri
 下一优先动作：用原fixture和oracle补原生同SQL的显式Stage/rollback及同次完整画像，并核实Rocks PREPARE在原schema/快照/版本护栏下的复用行为。先区分两侧公共规划与存储差距，再选择通用机制；不按查询文本加特判，不放宽重绑定/冻结校验，不变更T4/T6及缓存边界。累计Delta旧值复制方向保持活跃，但约8ms UPDATE总时间不是复制本身的已证成本，先避免继续围绕小副本盲改。
 
 诊断提交64538bbf6b6，推送前远端增加b664a826c42/ad25237dd57：审查后正常合并为b38165d2aa4，已应用scan predicates不单独触发region重写，原复杂callback/非leaf/输入谓词路径保留。六目标真实8步56.096秒，merge_green_01三项12秒/0skip及merge_cli_01六项RBO/CBO的FILTER/WHERE/GROUP/HAVING实际SQL全部冻结通过。本机core C++仍OFF，Linux未运行；新模块/源另存integrated，不重跑本CPU诊断或冒充新链接性能。
+
+
+## 原生与 PREPARE 对照计划（2026-12-16）
+
+上一轮为有效进展：证明完整Stage包含公共SQL成本，而非纯Delta。继续复用原8192行宽表、同Native oracle、原四种patch及CPU/Profiler/全值验证。新增测试环境值compare，旧cpu/普通模式保持。每case四条路径：Rocks直接SQL、Native直接SQL、Rocks C++ PREPARE、Native C++ PREPARE；各2预热+8正式。PREPARE编译首次成本另列，不藏进执行收益；原catalog schema_version、语句、快照/表版本和重绑定机制不改。仅Rocks调用其原PrepareCommit，Native没有等价API，不填0伪装可比。
+
+每路径首次预热单独detailed画像、正式前关闭；每次核对affected rows，首次事务内全列改后值与同case Rocks直接SQL逐值/类型核对，全部rollback，最后原全12阶段/24查询及旧快照/rewrite/reopen继续。诊断顺序不是版本ABBA，不据其单轮差额宣称稳定收益/整体对齐；prepared画像必须检查是否实际重用/重绑定，不能凭耗时猜测。原四行Prepare批指标/96条CPU记录保持，另存320条带path的窗口、8个首次编译及16份画像。只有benchmark bundle修改，无生产/格式/预算变更。
+
+仅补此小档一次，所有产物F:/db_test_data/storage_tuning_20261213/evidence/delta_stage_compare_20261216a。构建/测量独占，先冻结源码/driver/六模块，补旧模式映射静态审计；必要时只因具体失败修复再跑，不重跑容量/600秒或旧ABBA。范围不足不关P0/P1/P2与原缓存/T4/T6待办。
+
+compare_01首个冻结FAIL：全列128新位置暂存成功后，同事务全列SELECT在Storage scan Delta workspace处拒绝，未形成对照窗口，不计性能成功。原始数据/源/模块保留final_image（此名仅当时镜像名，不代表验收）。按P0前移排查，先在原错误补requested/page/used/limit数字，保持原128MiB与所有计算不变，补同小档一次定位真实拒绝边界；不缩窄全值校验、不扩大额度、不抹掉FAIL。该错误诊断触及storage_domain.cpp，按真实六目标重建并单列镜像。
+
+
+### P0 原型：有界筛选输出与整页租约分离
+
+workspace_01保留原FAIL，数字为requested1104764/page96437156/used133892140/limit134217728；其中当前页以外仍保留37454984字节。检索ColumnScanCursor::Step/Read、PublishScanOutput、VectorStringBuffer::CopyInternal：筛选后的dictionary/reference仍持完整页state/租约，后续页需要自己的解码峰值。复用原VectorOperations::Copy（字符串AddBlob深拷贝）、ReserveCursor、Reservation及ReadOwnerHolder，不另建缓存/额度池。
+
+拟仅普通无row-target输出、含VARCHAR、页已消费完且行数小于物理页时，计算原4倍payload/256字节控制上界。只有新输出上界小于省下的旧页租约时才尝试复制；先同时准入新workspace与host保留，旧页及其任何外部引用继续持有原租约，实际深拷贝完成后才替换当前scanned。新输出不链接旧page parent；allocation不足保留原引用路径，取消/损坏不转成功。保留输出/取消不会提前返还额度。普通Native写128MiB/原膨胀公式与读取128MiB皆不变；固定宽度、全页、未读完页、row-target及staged路径不施工。现有scan_rows_copied改记真实复制行数，增加实际新租约字节，不能仍写0。
+
+此为本地输出所有权实现，不改table/tablet/RG/ordinal、格式、可见性或读取谓词/残余职责，不涉及待决缓存A/B。H=1/H>1均限本地请求lease及复制缓冲，无跨节点身份或调度新增。额外复制峰值受原硬预算限制，空间收益须超过新增copy上界；墙钟/CPU代价需单列并补受影响读控制，不能单凭OOM变绿验收。
+
+先用原全列私有SELECT的FAIL作RED，同时新增直接source测试核对NULL/空/NUL+Unicode长串、output.Reset/EOF/关闭local与global后保留值及host占用不留整页。公共头方法新增需六目标真实依赖闭包重建。GREEN之后补既有source预算/owner/private/staged及受影响正常读对照；不跑全领域/旧600秒或容量全矩阵。
+
+
+filtered_output_green_build_01公共头闭包69步/150.300秒。owner_green_01原profile source通过，但新owner夹具在事务外Catalog::GetCatalog取Domain触发ActiveTransaction内部错误，属于夹具错误，已补显式Begin/Commit包围；不记生产RED。原型compare_green_01越过原128行全列SELECT并完成该case四路径，后在changed_1的同事务全列PK SELECT发现另一个真实拒绝Lookup page exceeds workspace；FAIL与原型镜像保留，不缩列或改用scan绕过。
+
+第二处检索LookupColumnsData/ReadData：该调用无ReadDataCache，每列Base/Delta解码与复制顺序执行，但仍按sum(rows*512+(16+4*m)*bytes)预留，Base也仍按sum((16+4*m)*bytes)累加。扩展此前已验证的普通读取生命周期算法：Base为sum((4+4*m)*bytes)+12*max(bytes)；Delta为sum(4*m*bytes)+max(rows*512+16*bytes)，m仍原重复ordinal倍数。保留所有resident批与gather输出/PK/metadata计价，无新增默认值/准入例外；仅无缓存lookup调用受益，不改cached/preflight/T4。对同一changed_1全列私有SELECT做RED→GREEN，补原PK批读/重复/NULL/预算/private相邻。
+
+
+private_wide_lookup_green_build_01六目标9步52.452秒；private_wide_read_green_01为11项相邻通过，owner新测试的绝对manager baseline界限差72字节，受首次源初始化控制对象影响，不能将它当整页泄漏证据。改测同一retained.Destroy前后的释放量：至少释放实际compact租约，小于原64行字符串载荷（若仍持整页旧host租约会远超该界限）；同时保留全部值/类型与EOF/reset/关闭检查，不按观察值增加容差。
+
+private_wide_compare_green_01从private_wide_read_prototype_image完成1项34秒，原四case/四路径/320窗口、8编译/16画像、全列事务内值对拍、原12阶段/24查询/旧快照/rewrite/reopen全部通过且冻结。原128行scan和1行PK两个FAIL均越过；仍为诊断，不能据其固定顺序声明稳定速度。下一步新owner释放量门及原budget/cancel/损坏/重复相邻，然后同夹具非CPU ABBA核对新增复制的真实成本，不把通过OOM当性能验收。
+
+
+正常同夹具ABBA四批均通过。两侧8样本/q的中位（us）：同值65834/58148、改单列一行147409/159841.5、PK49848.5/47937.5、非PK聚合6457/10437.5。非PK旧A1/A2进程中位5.813/13.192ms，新B1/B2为10.469/10.351ms；旧进程漂移很大，但不能据此直接宣布无回退。clean画像确认新增397行复制/1249504字节新租约（非实际payload/RSS），其余五类clean查询0复制。
+
+为处理这项具体反证，只复用旧read_control_abba与原实际CLI驱动，在原8192行/三次dense ACK后只读Delta现场做原query的READ_ONLY四进程控制，各2预热+8正常；没有本fixture的同步更新/LSM写入竞争。原值/native oracle与输入冻结保留。不重跑同一wide ABBA求绿；若静态对照仍有可归因回退，则继续改实现。最终将指标明确命名compact_output_reserved_bytes，避免把保留上界当实际复制字节，并把普通/非target适用条件加到cursor API内部；不改变已测正常路径的资格与计算。后两项补六目标构建与owner/相邻门即可，不因名称变化重复正常ABBA。
+
+本轮两个P0读取修复、最终资源/owner/性能门与同SQL/PREPARE结论已汇总到[私有宽表读取容量](私有宽表读取容量.md)及检查点；本文件保留诊断过程与原型失败，不把先前向量移动未接受结论改写为已接受。

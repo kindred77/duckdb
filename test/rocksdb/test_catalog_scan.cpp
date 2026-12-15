@@ -59,6 +59,7 @@
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
+#include "duckdb/main/prepared_statement.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
@@ -3164,6 +3165,77 @@ TEST_CASE("Original staged binding validates mode evaluator and native typed ear
 	REQUIRE_THROWS_MATCHES(function.function(*connection.context, input, output), std::exception,
 	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("cannot resume")));
 	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
+	connection.Rollback();
+}
+
+TEST_CASE("Filtered string output owns a compact lease after its source and reusable output are released",
+          "[rocks_scan_compact_output]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	RegisterTestNativeStorage(*db.instance, "rocks_compact_test", native, true);
+	Execute(connection, "ATTACH " + SQLString::ToString(TestCreatePath("compact-source-output")) +
+	                        " AS rocks (TYPE rocks_compact_test)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY,value VARCHAR)");
+	const string text = "chr(20013)||chr(128578)||chr(0)||rpad('x',32768,'x')";
+	const auto expected = RunQuery(connection, "SELECT " + text)->Collection().GetValue(0, 0);
+	Execute(connection, "INSERT INTO rocks.main.t SELECT i,CASE WHEN i%7=0 THEN NULL WHEN i%8=0 THEN '' ELSE " + text +
+	                        " END FROM range(64) r(i)");
+	connection.BeginTransaction();
+	auto domain = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>().Domain();
+	const auto schema = *domain->CaptureSnapshot()->CatalogName(0, "main");
+	const auto table = *domain->CaptureSnapshot()->CatalogName(schema, "t");
+	connection.Commit();
+	FlushBase(*domain, table);
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &transaction = catalog.TransactionFor(*connection.context);
+	auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), table);
+	ClientConfig::GetConfig(*connection.context).enable_profiler = true;
+	unique_ptr<FunctionData> bind;
+	auto function = entry->GetScanFunction(*connection.context, bind);
+	TableFilterSet filters;
+	filters.PushFilter(ProjectionIndex(0), ExpressionFilter::CreateComparisonFilter(
+	                                           ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::BIGINT(7)));
+	filters.PushFilter(ProjectionIndex(0), ExpressionFilter::CreateComparisonFilter(
+	                                           ExpressionType::COMPARE_LESSTHANOREQUALTO, Value::BIGINT(9)));
+	TableFunctionInitInput initialize(bind.get(), vector<column_t> {0, 1}, vector<idx_t> {}, &filters);
+	auto global = function.init_global(*connection.context, initialize);
+	RocksSourceLocal local(function.init_local, *connection.context, initialize, global.get());
+	DataChunk output, retained;
+	output.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR});
+	TableFunctionInput input(bind.get(), local.get(), global.get());
+	function.function(*connection.context, input, output);
+	REQUIRE(output.size() == 3);
+	retained.InitializeEmpty(output.GetTypes());
+	retained.Reference(output);
+	OperatorMetrics metrics;
+	TableFunctionGetMetricsInput measure(*connection.context, bind.get(), local.get(), global.get(), metrics);
+	function.get_metrics(measure);
+	REQUIRE(RocksCounter(metrics.GetExtraInfo(), "rocks_scan.native.scan_rows_copied") == 3);
+	const auto compact = RocksCounter(metrics.GetExtraInfo(), "rocks_scan.native.compact_output_reserved_bytes");
+	REQUIRE(compact > 0);
+	output.Reset();
+	function.function(*connection.context, input, output);
+	REQUIRE(output.size() == 0);
+	local.reset();
+	global.reset();
+	REQUIRE(retained.GetValue(0, 0) == Value::BIGINT(7));
+	REQUIRE(retained.GetValue(1, 0).IsNull());
+	REQUIRE(retained.GetValue(1, 1) == Value(""));
+	REQUIRE(retained.GetValue(1, 2) == expected);
+	const auto retained_memory = manager.GetUsedMemory();
+	retained.Destroy();
+	const auto released_memory = manager.GetUsedMemory();
+	REQUIRE(retained_memory >= released_memory);
+	const auto released = retained_memory - released_memory;
+	REQUIRE(released >= compact);
+	REQUIRE(released < StringValue::Get(expected).size() * 64);
 	connection.Rollback();
 }
 
@@ -7772,7 +7844,8 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 	const bool smoke = mode == "smoke" || mode == "variable_smoke" || mode == "variable_mutations_smoke";
 	const auto write_probe_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WIDE_WRITE_PROBE");
 	const bool write_probe = !write_probe_mode.empty();
-	const bool write_cpu = write_probe_mode == "cpu";
+	const bool write_compare = write_probe_mode == "compare";
+	const bool write_cpu = write_compare || write_probe_mode == "cpu";
 	REQUIRE((!write_probe || (mutations && smoke)));
 	const idx_t rows = smoke ? 8192 : 2 * 65536 + 8192;
 	constexpr idx_t text_columns = 16, columns = text_columns + 3, batch_rows = 1024;
@@ -8113,73 +8186,129 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 				    open(".wide_prepare_cpu.csv", "case,sample,phase,duration_us,thread_cpu_ns,process_cpu_ns\n");
 				cpu_profile_work = open(".wide_stage_work.csv", "case,node,operator_type,metric,value\n");
 			}
+			unique_ptr<FileHandle> compare_work, compare_compile;
+			if (write_compare) {
+				compare_work = open(".wide_stage_compare.csv",
+				                    "case,path,sample,phase,duration_us,thread_cpu_ns,process_cpu_ns\n");
+				compare_compile = open(".wide_stage_compile.csv", "case,path,duration_us\n");
+			}
 			auto probe = [&](const string &name, const string &updates, const string &predicate) {
-				const auto sql = "UPDATE wide.main.t SET " + updates + " WHERE " + predicate;
-				for (idx_t round = 0; round < (write_cpu ? 10 : 1); ++round) {
-					string cpu_rows;
-					string profile_rows;
-					string profile_json;
-					auto measure = [&](const string &phase, auto &&action) {
-						if (!write_cpu) {
-							action();
-							return;
-						}
-						const auto thread_before = ThreadCPUTimeNs();
-						const auto cpu_before = ProcessCPUTimeNs();
+				unique_ptr<QueryResult> expected_changes;
+				const vector<string> paths {"rocks_sql", "native_sql", "rocks_prepared", "native_prepared"};
+				for (idx_t path = 0; path < (write_compare ? paths.size() : 1); ++path) {
+					const bool native_path = path % 2 == 1;
+					const auto target = native_path ? "oracle" : "wide.main.t";
+					const auto sql = "UPDATE " + string(target) + " SET " + updates + " WHERE " + predicate;
+					unique_ptr<PreparedStatement> prepared_sql;
+					if (path >= 2) {
 						const auto begin = std::chrono::steady_clock::now();
-						action();
+						prepared_sql = writer.Prepare(sql);
 						const auto duration = std::chrono::duration_cast<std::chrono::microseconds>(
 						                          std::chrono::steady_clock::now() - begin)
 						                          .count();
-						const auto cpu_after = ProcessCPUTimeNs();
-						const auto thread_after = ThreadCPUTimeNs();
-						if (round >= 2) {
-							cpu_rows += name + "," + std::to_string(round - 2) + "," + phase + "," +
-							            std::to_string(duration) + "," + std::to_string(thread_after - thread_before) +
-							            "," +
-							            std::to_string(cpu_after.first - cpu_before.first + cpu_after.second -
-							                           cpu_before.second) +
-							            "\n";
+						INFO((prepared_sql->HasError() ? prepared_sql->GetError() : string()));
+						REQUIRE_FALSE(prepared_sql->HasError());
+						append(*compare_compile, name + "," + paths[path] + "," + std::to_string(duration) + "\n");
+					}
+					for (idx_t round = 0; round < (write_cpu ? 10 : 1); ++round) {
+						string cpu_rows;
+						string compare_rows;
+						string profile_rows;
+						string profile_json;
+						auto measure = [&](const string &phase, auto &&action) {
+							if (!write_cpu) {
+								action();
+								return;
+							}
+							const auto thread_before = ThreadCPUTimeNs();
+							const auto cpu_before = ProcessCPUTimeNs();
+							const auto begin = std::chrono::steady_clock::now();
+							action();
+							const auto duration = std::chrono::duration_cast<std::chrono::microseconds>(
+							                          std::chrono::steady_clock::now() - begin)
+							                          .count();
+							const auto cpu_after = ProcessCPUTimeNs();
+							const auto thread_after = ThreadCPUTimeNs();
+							if (round >= 2) {
+								const auto row = std::to_string(round - 2) + "," + phase + "," +
+								                 std::to_string(duration) + "," +
+								                 std::to_string(thread_after - thread_before) + "," +
+								                 std::to_string(cpu_after.first - cpu_before.first + cpu_after.second -
+								                                cpu_before.second) +
+								                 "\n";
+								if (path == 0) {
+									cpu_rows += name + "," + row;
+								}
+								if (write_compare) {
+									compare_rows += name + "," + paths[path] + "," + row;
+								}
+							}
+						};
+						if (write_cpu && round == 0) {
+							Execute(writer, "SET profiling_mode='detailed'; SET enable_profiling='no_output'");
 						}
-					};
-					if (write_cpu && round == 0) {
-						Execute(writer, "SET profiling_mode='detailed'; SET enable_profiling='no_output'");
-					}
-					writer.BeginTransaction();
-					unique_ptr<QueryResult> result;
-					measure("stage", [&]() { result = RunQuery(writer, sql); });
-					if (write_cpu && round == 0) {
-						profile_rows = CaptureStorageOperatorProfile(writer, name + ",", sql, true);
-						profile_json = QueryProfiler::Get(*writer.context).RenderProfile("json");
-					}
-					auto &catalog = Catalog::GetCatalog(*writer.context, Identifier("wide")).Cast<RocksCatalog>();
-					auto &storage = catalog.TransactionFor(*writer.context).Storage();
-					const auto work = storage.WriteMetrics();
-					unique_ptr<PreparedCommit> prepared;
-					measure("prepare", [&]() { prepared = storage.PrepareCommit(); });
-					const auto metrics = prepared->Metrics();
-					const auto estimate = native->EstimateWrite(metrics.serialized_bytes, metrics.mutation_count);
-					if (round == 0) {
-						append(*prepared_work, name + "," + result->Collection().GetValue(0, 0).ToString() + "," +
-						                           std::to_string(metrics.mutation_count) + "," +
-						                           std::to_string(metrics.serialized_bytes) + "," +
-						                           std::to_string(metrics.native_buffer_capacity) + "," +
-						                           std::to_string(metrics.reserved_bytes) + "," +
-						                           (estimate.ok() ? "1" : "0") + "," +
-						                           std::to_string(work.delta_previous_values_scattered) + "," +
-						                           std::to_string(work.delta_input_values_scattered) + "\n");
-					}
-					measure("rollback", [&]() {
-						prepared.reset();
-						writer.Rollback();
-					});
-					if (write_cpu) {
-						if (round == 0) {
-							Execute(writer, "PRAGMA disable_profiling; SET profiling_mode='standard'");
-							append(*cpu_profile_work, profile_rows);
-							open(".wide_stage_" + name + ".json", profile_json);
+						writer.BeginTransaction();
+						unique_ptr<QueryResult> result;
+						measure("stage", [&]() {
+							result = prepared_sql ? prepared_sql->Execute() : writer.Query(sql);
+							result->Complete();
+						});
+						INFO((result->HasError() ? result->GetError() : string()));
+						REQUIRE_FALSE(result->HasError());
+						REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(name == "changed_1" ? 1 : 128));
+						if (write_cpu && round == 0) {
+							profile_rows = CaptureStorageOperatorProfile(writer, name + ",", sql, true);
+							profile_json = QueryProfiler::Get(*writer.context).RenderProfile("json");
 						}
-						append(*cpu_work, cpu_rows);
+						if (write_compare && round == 0) {
+							auto changed = RunQuery(writer, "SELECT " + projection + " FROM " + target + " WHERE " +
+							                                    predicate + " ORDER BY id");
+							if (!expected_changes) {
+								expected_changes = std::move(changed);
+							} else {
+								EqualStorageColumns(changed->Collection(), expected_changes->Collection());
+							}
+						}
+						unique_ptr<PreparedCommit> prepared;
+						if (!native_path) {
+							auto &catalog =
+							    Catalog::GetCatalog(*writer.context, Identifier("wide")).Cast<RocksCatalog>();
+							auto &storage = catalog.TransactionFor(*writer.context).Storage();
+							const auto work = storage.WriteMetrics();
+							measure("prepare", [&]() { prepared = storage.PrepareCommit(); });
+							const auto metrics = prepared->Metrics();
+							const auto estimate =
+							    native->EstimateWrite(metrics.serialized_bytes, metrics.mutation_count);
+							if (round == 0 && path == 0) {
+								append(*prepared_work, name + "," + result->Collection().GetValue(0, 0).ToString() +
+								                           "," + std::to_string(metrics.mutation_count) + "," +
+								                           std::to_string(metrics.serialized_bytes) + "," +
+								                           std::to_string(metrics.native_buffer_capacity) + "," +
+								                           std::to_string(metrics.reserved_bytes) + "," +
+								                           (estimate.ok() ? "1" : "0") + "," +
+								                           std::to_string(work.delta_previous_values_scattered) + "," +
+								                           std::to_string(work.delta_input_values_scattered) + "\n");
+							}
+						}
+						measure("rollback", [&]() {
+							prepared.reset();
+							writer.Rollback();
+						});
+						if (write_cpu) {
+							if (round == 0) {
+								Execute(writer, "PRAGMA disable_profiling; SET profiling_mode='standard'");
+								if (path == 0) {
+									append(*cpu_profile_work, profile_rows);
+								}
+								open(".wide_stage_" + name + (path ? "_" + paths[path] : "") + ".json", profile_json);
+							}
+							if (path == 0) {
+								append(*cpu_work, cpu_rows);
+							}
+							if (write_compare) {
+								append(*compare_work, compare_rows);
+							}
+						}
 					}
 				}
 			};

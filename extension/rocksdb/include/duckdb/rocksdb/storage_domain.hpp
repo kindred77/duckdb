@@ -265,6 +265,8 @@ class ColumnScanCursor {
 public:
 	~ColumnScanCursor();
 	std::optional<StorageReadBatch> Next();
+	//! Detach a filtered output from a drained page when retained savings exceed the admitted copy.
+	idx_t TryCompactOutput(DataChunk &output);
 	ColumnScanTaskPreparation PrepareFullPageTask();
 	std::optional<ScanCandidateBatch> NextCandidates();
 	StorageReadBatch ReadSelected(const ScanPageToken &, std::span<const uint32_t> selection);
