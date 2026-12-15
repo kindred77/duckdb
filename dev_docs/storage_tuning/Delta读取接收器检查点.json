@@ -1,5 +1,5 @@
 {
-  "status": "read_receiver_work_reduction_passed_final_gate_passed",
+  "status": "read_receiver_work_reduction_passed_integration_passed",
   "write_receiver_changed": false,
   "core_cpp_tests_enabled": false,
   "scope": "ReadData Delta empty receiving Vector only; no SQL speedup/RSS claim",
@@ -461,5 +461,25 @@
     }
   },
   "manifest": "F:/db_test_data/storage_tuning_20261213/evidence/group_operator_final_20261215a/manifest.json",
-  "manifest_sha256": "8f16e6578de9d09c543fe984f74536e5df778dfd183ad35d20d7247af373d750"
+  "manifest_sha256": "8f16e6578de9d09c543fe984f74536e5df778dfd183ad35d20d7247af373d750",
+  "integration": {
+    "head": "f4a4ced1f27d2053928dd85142f81ed5d8c85e18",
+    "remote": "e1798cb2898",
+    "reviewed_commits": [
+      "798232fa425",
+      "a1d854f662d",
+      "e1798cb2898"
+    ],
+    "build": ".superpowers/sdd/storage_s2_s3/runs/group_operator_merge_build_01",
+    "build_steps": 13,
+    "build_seconds": 75.68962890002877,
+    "gate": "F:/db_test_data/storage_tuning_20261213/runs/group_operator_merge_green_01",
+    "passed": 17,
+    "skipped": 0,
+    "test_seconds": 14,
+    "frozen_unchanged": true,
+    "core_cpp_tests_enabled": false,
+    "manifest": "F:/db_test_data/storage_tuning_20261213/evidence/group_operator_merged_20261215a/manifest.json",
+    "manifest_sha256": "f77bd29e8849c6e02411bd540a2520f06fc7a244062697178718bb8648f3ecd6"
+  }
 }

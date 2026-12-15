@@ -43,3 +43,5 @@ context A1/B1/B2/A2 各218条pipeline记录、18条非时间工作、32份计划
 
 
 最终源/六模块/cache/三个driver另归档group_operator_final_20261215a。旧隔离模式的Native诊断在正常窗口之前，context模式移至窗口之后；两类窗口各自绑定版本，不声称夹具跨模式相同。
+
+共享远端798232fa425/a1d854f662d/e1798cb2898已审查并正常合并：固定孩子定价只导出所需RelationStats，按原映射保留绑定/唯一键，派生接管已重映射输入并复用冻结只读列统计；可变关系统计保持独立复制和来源/版本/类型/collation校验。公共statistics_provider.hpp闭包六目标真实13步/75.690秒重建通过；group_operator_merge_green_01为17项/14秒、0skip、冻结通过，覆盖Delta/lookup资源与CBO实际源/列事实/staged/绑定和SQL多tablet。core C++仍OFF，不冒称远端71项core检查；源/六模块/cache及对应CBO源归档group_operator_merged_20261215a，存储及fixture源逐SHA保持R，原ABBA仍绑定原冻结模块，不重复性能窗口。
