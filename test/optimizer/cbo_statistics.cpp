@@ -277,6 +277,41 @@ TEST_CASE("CBO statistics retain unknown NDV and cache immutable source estimate
 	REQUIRE_THROWS_WITH(provider.GetGroupStatistics(root), Catch::Contains("stale CBO statistics"));
 }
 
+TEST_CASE("CBO physical estimates avoid copying cached output columns",
+          "[cbo][cbo_statistics][cbo_expression_estimate]") {
+	const bool known = GENERATE(false, true);
+	const bool variable = GENERATE(false, true);
+	CAPTURE(known, variable);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto calls = make_shared_ptr<idx_t>(0);
+	auto root = memo.InsertLogicalPlan(
+	    StatisticsScan(calls, known, variable ? LogicalType::VARCHAR : LogicalType::INTEGER, 64));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto cold = provider.GetExpressionEstimate(expression);
+	const auto before = budget.GetMandatoryWorkCount();
+	auto full = provider.GetExpressionStatistics(expression);
+	const auto middle = budget.GetMandatoryWorkCount();
+	auto warm = provider.GetExpressionEstimate(expression);
+	const auto after = budget.GetMandatoryWorkCount();
+	CHECK(middle - before >= 2 * full.columns.size());
+	CHECK(after - middle < full.columns.size());
+	for (auto &estimate : {cold, warm}) {
+		CHECK(estimate.estimated_rows == full.GetEstimatedRows());
+		CHECK(estimate.has_unknown_rows == !known);
+		CHECK(estimate.width_bytes == full.width_bytes);
+		CHECK(estimate.has_variable_width == variable);
+		CHECK(estimate.grouping_set_rows.empty());
+	}
+	CHECK(*calls == (known ? 1 : 0));
+	con.Rollback();
+	REQUIRE_THROWS_WITH(provider.GetExpressionEstimate(expression), Catch::Contains("stale CBO statistics"));
+}
+
 TEST_CASE("CBO selected scans reuse group snapshots only without external populations",
           "[cbo][cbo_statistics][cbo_representative_scan]") {
 	const bool known = GENERATE(false, true);
@@ -605,6 +640,17 @@ TEST_CASE("CBO bounds grouped estimates by the selected key domain", "[cbo][cbo_
 	NativeStatisticsProvider provider(*con.context, memo, budget);
 	auto result = provider.GetGroupStatistics(root);
 	CHECK(result.GetEstimatedRows() == (grouping_sets ? 6 : 5));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto estimate = provider.GetExpressionEstimate(expression);
+	REQUIRE(estimate.grouping_set_rows.size() == result.grouping_set_rows.size());
+	if (grouping_sets) {
+		REQUIRE(estimate.grouping_set_rows.size() == 2);
+	}
+	for (idx_t i = 0; i < result.grouping_set_rows.size(); i++) {
+		CHECK(estimate.grouping_set_rows[i].HasSameRepresentation(result.grouping_set_rows[i]));
+	}
+	estimate.grouping_set_rows.clear();
+	CHECK(provider.GetExpressionEstimate(expression).grouping_set_rows.size() == result.grouping_set_rows.size());
 	con.Rollback();
 }
 

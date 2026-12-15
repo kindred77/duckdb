@@ -2516,9 +2516,8 @@ struct NativePhysicalCandidateProvider::State {
 		candidate.physical_operator = EncodeNativePhysicalOperator(NativePhysicalImplementation::WINDOW);
 		candidate.expression = expression;
 		candidate.children = {child};
-		BindNativeParameters(candidate,
-		                     Register(expression, NativePhysicalImplementation::WINDOW, {},
-		                              statistics.GetExpressionStatistics(expression).GetEstimatedRows(), work));
+		BindNativeParameters(candidate, Register(expression, NativePhysicalImplementation::WINDOW, {},
+		                                         statistics.GetExpressionEstimate(expression).estimated_rows, work));
 		candidate.child_request = [request](idx_t index, const OptimizationContextKey &,
 		                                    const vector<shared_ptr<const CostContext>> &) {
 			if (index) {
@@ -2685,7 +2684,7 @@ struct NativePhysicalCandidateProvider::State {
 		candidate.physical_operator = EncodeNativePhysicalOperator(implementation, ordered_streaming);
 		candidate.expression = expression;
 		candidate.children = {child};
-		auto estimated = statistics.GetExpressionStatistics(expression).GetEstimatedRows();
+		auto estimated = statistics.GetExpressionEstimate(expression).estimated_rows;
 		if (ordered_streaming) {
 			work.Step();
 			BindNativeParameters(
@@ -4007,8 +4006,9 @@ struct NativePhysicalCandidateProvider::State {
 			}
 			return derived;
 		};
-		auto view = statistics.GetExpressionStatistics(expression);
-		result.cost.output = CostRelation::FromStatistics(view, double(view.GetEstimatedRows()));
+		auto estimate = statistics.GetExpressionEstimate(expression);
+		const auto rows = double(estimate.estimated_rows);
+		result.cost.output = {rows, rows, estimate.width_bytes, estimate.has_unknown_rows, estimate.has_variable_width};
 		result.cost.topology = environment.topology;
 		optional<NativeStatisticsView> representative_input;
 		for (auto child : children) {
@@ -4121,7 +4121,7 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::HASH_AGGREGATE:
 		case NativePhysicalImplementation::UNGROUPED_AGGREGATE: {
 			aggregate_program =
-			    PrepareAggregateCost(expression, implementation, environment, nullptr, view.grouping_set_rows, work,
+			    PrepareAggregateCost(expression, implementation, environment, nullptr, estimate.grouping_set_rows, work,
 			                         result.cost, group_statistics, std::move(representative_input));
 			if (!aggregate_program) {
 				// Selected function and range metadata can differ from the group representative.
@@ -4187,7 +4187,7 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		auto program = AggregateOrSourceProgram(std::move(group_statistics), std::move(aggregate_program), scan_program,
 		                                        table_in_out_program);
-		BindNativeParameters(result, Register(expression, implementation, {}, view.GetEstimatedRows(), work,
+		BindNativeParameters(result, Register(expression, implementation, {}, estimate.estimated_rows, work,
 		                                      std::move(program), materialize_cte));
 		if (implementation == NativePhysicalImplementation::MATERIALIZED_CTE ||
 		    implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN ||
