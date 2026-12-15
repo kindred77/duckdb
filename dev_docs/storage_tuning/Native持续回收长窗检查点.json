@@ -197,5 +197,19 @@
   "manifest_sha256": "5853348e3c6221f38d9c4e60288db1cc4a5d013e04cb689788d30c420eb141bb",
   "automatic_native_scheduling_verified": false,
   "long_term_lsm_debt_convergence_verified": false,
-  "core_cpp_enabled": false
+  "core_cpp_enabled": false,
+  "integration": {
+    "remote": "425f8c1c6e2",
+    "reviewed": "30c913f0a4a",
+    "head": "94febf10b28f56263394850feece17d79a727db5",
+    "build_steps": 9,
+    "build_seconds": 13.519161,
+    "gate": "native_stability_shell_merge_green_01",
+    "passed": 15,
+    "seconds": 8,
+    "skipped": 0,
+    "frozen_unchanged": true,
+    "manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\native_stability_merged_20261215a\\manifest.json",
+    "manifest_sha256": "778333e221735cb80bb5e59cc90ab618178c9b63269f8e7c3ddbc94dd3c5cc7e"
+  }
 }

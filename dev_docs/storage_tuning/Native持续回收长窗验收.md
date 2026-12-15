@@ -27,3 +27,5 @@
 源码/六模块/cache/runner与manifest在 `F:/db_test_data/storage_tuning_20261213/evidence/native_stability_final_20261215a`，原始结果在 `runs/native_stability_{smoke,formal}_01`，小摘要见[检查点](Native持续回收长窗检查点.json)。原三轮正式RSS明细缺陷的历史不改写，新窗口使用已修复验证器，原采样变量不会被horizon行覆盖。五个生产镜像逐SHA保持workspace_schema集成版本，仅测试bundle随夹具变化；没有重复完整容量、五状态或原四case。
 
 本轮是3分钟受控证据，自动Native调度、长期LSM债务/空间收敛、更广熵/宽表/容量及关键路径最终对齐仍开放；默认GC在批量释放后的耗时应继续归因。P1/P2继续，Base缓存A/B、T4原职责和T6延期边界保持。
+
+共享远端30c913f0a4a/425f8c1c6e2已审查合并：replxx的旧MSVC snprintf宏只在_MSC_VER定义时比较版本，Windows头守卫改用_WIN32，修正MinGW兼容；当前MSVC条件等价。六目标构建实际9步/13.519秒，仅replxx与program测试bundle重建；15项/8秒终端、预算及累计Delta相邻门通过、0skip、冻结不变。新源/六模块/cache/runner另归档native_stability_merged_20261215a；正式长窗仍绑定原模块，未因兼容守卫再跑180秒。未冒称MinGW或Linux运行。
