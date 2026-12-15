@@ -101,6 +101,51 @@ void RegisterClientLowerProbe(Connection &con, idx_t &scanned, optional_ptr<idx_
 }
 } // namespace
 
+TEST_CASE("CBO admits a single literal VALUES row through native projection", "[cbo][cbo_client][cbo_literal_values]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	con.context->RunFunctionInTransaction([&]() {
+		for (const auto &entry : vector<pair<string, bool>> {
+		         {"SELECT * FROM (VALUES (7, 'text', NULL)) AS v(i, s, n)", true},
+		         {"SELECT * FROM (VALUES (7), (8)) AS v(i)", false},
+		         {"SELECT * FROM (VALUES (random())) AS v(i)", false},
+		         {"SELECT * FROM (VALUES (CAST('invalid' AS INTEGER))) AS v(i)", false},
+		         {"SELECT * FROM (VALUES ((SELECT min(i) FROM range(2) r(i)))) AS v(i)", false}}) {
+			CAPTURE(entry.first);
+			Parser parser(*con.context);
+			parser.ParseQuery(entry.first);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			CHECK(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan) == entry.second);
+		}
+	});
+	REQUIRE_NO_FAIL(con.Query("SET debug_cbo_budget=0"));
+	idx_t projections = 0;
+	idx_t dummy_scans = 0;
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		projections = ClientPhysicalCount(data.physical_plan->Root(), PhysicalOperatorType::PROJECTION);
+		dummy_scans = ClientPhysicalCount(data.physical_plan->Root(), PhysicalOperatorType::DUMMY_SCAN);
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	REQUIRE_NO_FAIL(con.Query("PREPARE cc_literal_values AS "
+	                          "SELECT s AS label,n AS absent,i AS number FROM (VALUES (7, 'text', NULL)) v(i,s,n)"));
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto result = con.Query("EXECUTE cc_literal_values");
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		CHECK(result->ColumnName(0) == "label");
+		CHECK(result->ColumnName(1) == "absent");
+		CHECK(result->ColumnName(2) == "number");
+		CHECK(result->Collection().GetValue(0, 0) == Value("text"));
+		CHECK(result->Collection().GetValue(1, 0).IsNull());
+		CHECK(result->Collection().GetValue(2, 0) == Value::INTEGER(7));
+		CHECK(projections > 0);
+		CHECK(dummy_scans == 1);
+	}
+}
+
 TEST_CASE("CBO development setting selects the actual client compiler before legacy RBO", "[cbo][cbo_client]") {
 	DuckDB db(nullptr);
 	Connection con(db);
