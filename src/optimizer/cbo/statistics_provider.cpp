@@ -558,48 +558,72 @@ StatisticsVersion NativeStatisticsProvider::GetVersion() {
 	return version;
 }
 
+optional<bool> NativeStatisticsProvider::ValidateDependencyEntry(DependencyEntry &entry, idx_t epoch) {
+	auto &progress = entry.validation;
+	if (progress.epoch != epoch) {
+		progress = {epoch, 0};
+	}
+	try {
+		for (; progress.next < entry.auxiliary.size(); progress.next++) {
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+				return nullopt;
+			}
+			auto &dependency = entry.auxiliary[progress.next];
+			if (dependency.group.index >= memo.GetGroupCount() ||
+			    !(dependency.version == memo.GetLogicalPropertiesVersion(dependency.group))) {
+				progress = {};
+				return false;
+			}
+		}
+		for (; progress.next - entry.auxiliary.size() < entry.consumers.size(); progress.next++) {
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+				return nullopt;
+			}
+			auto &consumer = entry.consumers[progress.next - entry.auxiliary.size()];
+			auto found = cte_sources.find(consumer.first.index);
+			if (found == cte_sources.end() || found->second.group != consumer.second.group ||
+			    found->second.definitions != consumer.second.definitions) {
+				progress = {};
+				return false;
+			}
+		}
+	} catch (...) {
+		progress = {};
+		throw;
+	}
+	progress = {};
+	entry.checked_epoch = epoch;
+	return true;
+}
+
 shared_ptr<const NativeStatisticsDependencies> NativeStatisticsProvider::GetDependencies(GroupId root) {
 	CheckCurrent();
+	const auto epoch = memo.GetLogicalPropertiesEpoch();
+	auto cached = dependency_cache.find(root.index);
+	const bool resume_validation = cached != dependency_cache.end() && cached->second.dependencies->alive &&
+	                               cached->second.validation.epoch == epoch;
 	unique_ptr<DependencyBuild> saved;
 	auto pending = dependency_builds.find(root.index);
 	if (pending != dependency_builds.end()) {
 		saved = std::move(pending->second);
 		dependency_builds.erase(pending);
-	} else if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+	} else if (!resume_validation && !budget.TryConsumeWork(SearchWork::CONTEXT)) {
 		return nullptr;
 	}
-	const auto epoch = memo.GetLogicalPropertiesEpoch();
 	const auto root_version = memo.GetLogicalPropertiesVersion(root);
-	auto cached = dependency_cache.find(root.index);
 	if (!saved && cached != dependency_cache.end() && cached->second.dependencies->alive) {
 		auto &entry = cached->second;
-		bool current = entry.root_version == root_version;
-		if (current && entry.checked_epoch != epoch) {
-			for (auto &dependency : entry.auxiliary) {
-				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-					return nullptr;
-				}
-				if (dependency.group.index >= memo.GetGroupCount() ||
-				    !(dependency.version == memo.GetLogicalPropertiesVersion(dependency.group))) {
-					current = false;
-					break;
-				}
+		if (entry.root_version == root_version) {
+			if (entry.checked_epoch == epoch) {
+				return entry.dependencies;
 			}
-			for (auto &consumer : entry.consumers) {
-				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-					return nullptr;
-				}
-				auto found = cte_sources.find(consumer.first.index);
-				if (found == cte_sources.end() || found->second.group != consumer.second.group ||
-				    found->second.definitions != consumer.second.definitions) {
-					current = false;
-					break;
-				}
+			auto current = ValidateDependencyEntry(entry, epoch);
+			if (!current) {
+				return nullptr;
 			}
-		}
-		if (current) {
-			entry.checked_epoch = epoch;
-			return entry.dependencies;
+			if (*current) {
+				return entry.dependencies;
+			}
 		}
 	}
 	const auto memo_version = memo.GetVersion();
@@ -761,36 +785,50 @@ optional<bool> NativeStatisticsProvider::DependenciesAreLive(const NativeStatist
 	if (dependencies.session != version.session) {
 		throw InvalidInputException("Foreign CBO statistics dependency proof");
 	}
-	if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-		return nullopt;
-	}
 	const auto epoch = memo.GetLogicalPropertiesEpoch();
-	if (!dependencies.alive || dependencies.checked_epoch == epoch) {
-		return dependencies.alive;
-	}
-	bool alive = true;
-	for (auto &group : dependencies.groups) {
+	const bool requires_validation = dependencies.alive && dependencies.checked_epoch != epoch;
+	auto &progress = dependencies.validation;
+	if (!requires_validation || progress.epoch != epoch) {
 		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 			return nullopt;
 		}
-		if (group.first.index >= memo.GetGroupCount() ||
-		    memo.GetLogicalMembersVersion(group.first).group_identity != group.second) {
-			alive = false;
-			break;
+		if (!requires_validation) {
+			return dependencies.alive;
 		}
+		progress = {epoch, 0};
 	}
-	if (alive) {
-		for (auto &expression : dependencies.expressions) {
+	bool alive = true;
+	try {
+		for (; progress.next < dependencies.groups.size(); progress.next++) {
 			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 				return nullopt;
 			}
-			if (expression.first.index >= memo.GetExpressionCount() || !memo.IsLogicalExpression(expression.first) ||
-			    memo.GetLogicalExpressionIdentity(expression.first) != expression.second) {
+			auto &group = dependencies.groups[progress.next];
+			if (group.first.index >= memo.GetGroupCount() ||
+			    memo.GetLogicalMembersVersion(group.first).group_identity != group.second) {
 				alive = false;
 				break;
 			}
 		}
+		if (alive) {
+			for (; progress.next - dependencies.groups.size() < dependencies.expressions.size(); progress.next++) {
+				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+					return nullopt;
+				}
+				auto &expression = dependencies.expressions[progress.next - dependencies.groups.size()];
+				if (expression.first.index >= memo.GetExpressionCount() ||
+				    !memo.IsLogicalExpression(expression.first) ||
+				    memo.GetLogicalExpressionIdentity(expression.first) != expression.second) {
+					alive = false;
+					break;
+				}
+			}
+		}
+	} catch (...) {
+		progress = {};
+		throw;
 	}
+	progress = {};
 	dependencies.alive = alive;
 	dependencies.checked_epoch = epoch;
 	if (!alive) {
@@ -808,19 +846,26 @@ optional<bool> NativeStatisticsProvider::DependenciesAreLive(const NativeStatist
 }
 
 bool NativeStatisticsProvider::AppendAuxiliaryDependencies(const NativeStatisticsDependencies &proof,
-                                                           map<idx_t, GroupPropertyVersion> &dependencies) {
+                                                           map<idx_t, GroupPropertyVersion> &dependencies,
+                                                           optional_idx &next) {
 	CheckCurrent();
-	auto live = DependenciesAreLive(proof);
-	if (!live) {
-		return false;
-	}
-	if (!*live) {
-		throw InvalidInputException("Stale CBO statistics dependency proof");
-	}
-	for (auto group : proof.auxiliary) {
-		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+	if (!next.IsValid()) {
+		auto live = DependenciesAreLive(proof);
+		if (!live) {
 			return false;
 		}
+		if (!*live) {
+			throw InvalidInputException("Stale CBO statistics dependency proof");
+		}
+		next = 0;
+	}
+	auto position = next.GetIndex();
+	for (; position < proof.auxiliary.size(); position++) {
+		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+			next = position;
+			return false;
+		}
+		auto group = proof.auxiliary[position];
 		dependencies.emplace(group.index, memo.GetLogicalPropertiesVersion(group));
 	}
 	return true;

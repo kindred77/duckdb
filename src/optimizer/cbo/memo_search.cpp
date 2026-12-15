@@ -129,9 +129,11 @@ struct MemoSearch::State {
 		idx_t next_input = 0;
 		optional_idx next_dependency;
 		idx_t next_statistics_rule = 0;
+		NativeRuleSearch::ExplorationDependencyProgress statistics_progress;
+		optional_idx application_revision;
 
-		void Prepare(Version current) {
-			if (version != current) {
+		void Prepare(Version current, optional_idx publication = {}) {
+			if (version != current || (application_revision.IsValid() && application_revision != publication)) {
 				*this = CompletionProof();
 				version = current;
 			}
@@ -156,7 +158,7 @@ struct MemoSearch::State {
 	}
 
 	bool CompleteExpression(GroupExpressionId expression, CompletionProof &proof) {
-		proof.Prepare(CurrentVersion());
+		proof.Prepare(CurrentVersion(), rules ? optional_idx(rules->application_revision) : optional_idx());
 		auto identity = memo.GetLogicalExpressionIdentity(expression);
 		bool global = !CanReuseExploration() || global_expressions.count(identity);
 		if (!global) {
@@ -168,9 +170,11 @@ struct MemoSearch::State {
 		}
 		auto statistics = statistics_rules.find(identity);
 		if (!global && statistics != statistics_rules.end()) {
+			proof.application_revision = rules->application_revision;
 			const auto &rule_ids = statistics->second;
 			for (auto rule = rule_ids.lower_bound(proof.next_statistics_rule); rule != rule_ids.end(); ++rule) {
-				auto complete = rules->AppendExplorationDependencies(expression, RuleId(*rule), proof.dependencies);
+				auto complete = rules->AppendExplorationDependencies(expression, RuleId(*rule), proof.dependencies,
+				                                                     proof.statistics_progress);
 				if (!complete) {
 					return false;
 				}
