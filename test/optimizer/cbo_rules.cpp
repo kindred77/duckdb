@@ -1882,6 +1882,104 @@ TEST_CASE("CBO failed plan insertion leaves no expression origin behind", "[cbo]
 	REQUIRE(origin->source == source);
 }
 
+TEST_CASE("CBO binding history normalization resumes large and wide histories", "[cbo][cbo_history_normalization]") {
+	const bool wide = GENERATE(false, true);
+	const bool merge_again = GENERATE(false, true);
+	CAPTURE(wide, merge_again);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	NativeRuleRegistry registry;
+	idx_t calls = 0;
+	auto observe = [&](const MemoBinding &, NativeRuleContext &) {
+		calls++;
+		return false;
+	};
+	auto small_rule = RegistryConstantRule("resumable_history_projection");
+	small_rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	small_rule.legal = observe;
+	const auto small = registry.RegisterRule(std::move(small_rule));
+	const idx_t width = 65;
+	vector<pair<GroupExpressionId, RuleId>> entries;
+	auto probe = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	entries.emplace_back(memo.GetRepresentativeExpressionId(probe), small);
+	if (wide) {
+		vector<unique_ptr<LogicalOperator>> children;
+		vector<MemoPattern> patterns;
+		for (idx_t i = 0; i < width; i++) {
+			children.push_back(RuleConstant(10 + i, NumericCast<int32_t>(i)));
+			patterns.push_back(MemoPattern::CreateGroupPattern());
+		}
+		auto plan = make_uniq<LogicalSetOperation>(TableIndex(100), 1, std::move(children),
+		                                           LogicalOperatorType::LOGICAL_UNION, true);
+		plan->ResolveOperatorTypes();
+		auto root = memo.InsertLogicalPlan(std::move(plan));
+		auto wide_rule = RegistryConstantRule("resumable_history_union");
+		wide_rule.dependency = NativeRuleDependency::BINDING_REGION;
+		wide_rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_UNION, std::move(patterns));
+		wide_rule.legal = observe;
+		entries.emplace_back(memo.GetRepresentativeExpressionId(root), registry.RegisterRule(std::move(wide_rule)));
+	} else {
+		for (idx_t i = 0; i < width; i++) {
+			auto group = memo.InsertLogicalPlan(RuleConstant(10 + i, NumericCast<int32_t>(i)));
+			entries.emplace_back(memo.GetRepresentativeExpressionId(group), small);
+		}
+	}
+	auto duplicate = [&](idx_t table) {
+		auto left = memo.InsertLogicalPlan(RuleConstant(table, 7));
+		auto right = memo.InsertLogicalPlan(RuleConstant(table + 1, 7));
+		auto parent = [&](GroupId child) {
+			auto plan = RuleConstant(table + 2, 42);
+			plan->children[0] = memo.CopyRepresentativePlan(child);
+			plan->ResolveOperatorTypes();
+			return memo.GetRepresentativeExpressionId(memo.InsertLogicalPlan(std::move(plan)));
+		};
+		const auto left_parent = parent(left);
+		const auto right_parent = parent(right);
+		REQUIRE(left_parent != right_parent);
+		return make_pair(left, right);
+	};
+	auto first = duplicate(200);
+	auto second = duplicate(210);
+	auto merge = [&](const pair<GroupId, GroupId> &groups) {
+		auto version = memo.GetNormalizationVersion();
+		memo.MergeGroups(groups.first, groups.second);
+		REQUIRE(memo.GetNormalizationVersion() != version);
+	};
+
+	SearchBudget budget(*con.context, 20000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	for (auto &entry : entries) {
+		REQUIRE(search.ApplyRule(entry.first, entry.second) == NativeRuleResult::COMPLETED);
+	}
+	REQUIRE(calls == entries.size());
+	merge(first);
+	auto result = NativeRuleResult::BUDGET_EXHAUSTED;
+	idx_t stops = 0;
+	for (idx_t i = 0; i < 64 && result == NativeRuleResult::BUDGET_EXHAUSTED; i++) {
+		{
+			SearchBudget::WorkScope scope(budget, 24, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			result = search.ApplyRule(entries.front().first, small);
+			if (result == NativeRuleResult::BUDGET_EXHAUSTED) {
+				REQUIRE(scope.IsSearchStopped());
+				stops++;
+			}
+		}
+		if (merge_again && i == 0) {
+			REQUIRE(stops == 1);
+			merge(second);
+		}
+	}
+	REQUIRE(stops > 1);
+	REQUIRE(result == NativeRuleResult::COMPLETED);
+	for (auto &entry : entries) {
+		REQUIRE(search.ApplyRule(entry.first, entry.second) == NativeRuleResult::COMPLETED);
+	}
+	CHECK(calls == entries.size());
+}
+
 TEST_CASE("CBO generated binding history follows retired roots and retains new child bindings",
           "[cbo][cbo_history_normalization]") {
 	const bool stop = GENERATE(false, true);
