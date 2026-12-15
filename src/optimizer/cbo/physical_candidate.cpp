@@ -153,6 +153,7 @@ DescribeNativeSourceCapabilities(const LogicalOperator &op, NativePhysicalImplem
 	case NativePhysicalImplementation::MATERIALIZED_CTE:
 		return children[1];
 	case NativePhysicalImplementation::TABLE_SCAN:
+	case NativePhysicalImplementation::LOOKUP_TABLE_SCAN:
 	case NativePhysicalImplementation::STAGED_TABLE_SCAN: {
 		auto &function = op.Cast<LogicalGet>().function;
 		return {function.order_preservation_type, bool(function.get_partition_data)};
@@ -325,6 +326,7 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	case NativePhysicalImplementation::INTERSECT_ALL:
 		return NativeSourceKind::MULTIPLE;
 	case NativePhysicalImplementation::TABLE_SCAN:
+	case NativePhysicalImplementation::LOOKUP_TABLE_SCAN:
 	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
 	case NativePhysicalImplementation::DUMMY_SCAN:
 	case NativePhysicalImplementation::EMPTY_RESULT:
@@ -358,10 +360,19 @@ vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator
 		if (child_count) {
 			return {NativePhysicalImplementation::TABLE_IN_OUT};
 		}
-		if (op.Cast<LogicalGet>().function.get_staged_scan && op.Cast<LogicalGet>().table_filters.ColumnFilterCount()) {
-			return {NativePhysicalImplementation::TABLE_SCAN, NativePhysicalImplementation::STAGED_TABLE_SCAN};
+		{
+			const auto &get = op.Cast<LogicalGet>();
+			vector<NativePhysicalImplementation> scans {NativePhysicalImplementation::TABLE_SCAN};
+			if (get.table_filters.ColumnFilterCount()) {
+				if (get.function.get_staged_scan) {
+					scans.push_back(NativePhysicalImplementation::STAGED_TABLE_SCAN);
+				}
+				if (get.function.get_lookup_scan) {
+					scans.push_back(NativePhysicalImplementation::LOOKUP_TABLE_SCAN);
+				}
+			}
+			return scans;
 		}
-		return {NativePhysicalImplementation::TABLE_SCAN};
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 		return {NativePhysicalImplementation::DUMMY_SCAN};
 	case LogicalOperatorType::LOGICAL_FILTER:
@@ -3544,18 +3555,21 @@ struct NativePhysicalCandidateProvider::State {
 			                                       op.Cast<LogicalGet>().input_table_types, [&]() { work.Step(); });
 			expression_count += table_in_out_program->expression_work;
 		}
-		const bool staged_scan = implementation == NativePhysicalImplementation::STAGED_TABLE_SCAN;
+		const bool staged_scan = implementation == NativePhysicalImplementation::STAGED_TABLE_SCAN ||
+		                         implementation == NativePhysicalImplementation::LOOKUP_TABLE_SCAN;
 		shared_ptr<const TableScanPlan> scan_program;
 		if (staged_scan) {
 			const auto &get = op.Cast<LogicalGet>();
-			if (required.sample_scan_input || environment.topology.hosts != 1 || !get.function.get_staged_scan ||
-			    !get.bind_data) {
+			const auto callback = implementation == NativePhysicalImplementation::LOOKUP_TABLE_SCAN
+			                          ? get.function.get_lookup_scan
+			                          : get.function.get_staged_scan;
+			if (required.sample_scan_input || environment.topology.hosts != 1 || !callback || !get.bind_data) {
 				return nullopt;
 			}
 			work.budget.CheckInterrupt();
 			auto &facts = get.function.get_scan_work ? scan_work_states[get.function.get_scan_work]
-			                                         : staged_scan_states[get.function.get_staged_scan];
-			scan_program = get.function.get_staged_scan(context, get, facts);
+			                                         : staged_scan_states[callback];
+			scan_program = callback(context, get, facts);
 			work.budget.CheckInterrupt();
 			if (!scan_program) {
 				return nullopt;
@@ -3893,6 +3907,7 @@ struct NativePhysicalCandidateProvider::State {
 			result.cost.memory_check_deferred = cte_policy == CTEExecutionPolicy::ADAPTIVE;
 			break;
 		case NativePhysicalImplementation::TABLE_SCAN:
+		case NativePhysicalImplementation::LOOKUP_TABLE_SCAN:
 		case NativePhysicalImplementation::STAGED_TABLE_SCAN: {
 			result.cost.operation = CostOperation::SCAN;
 			const auto &get = op.Cast<LogicalGet>();
@@ -4075,6 +4090,7 @@ struct NativePhysicalCandidateProvider::State {
 		    implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN ||
 		    implementation == NativePhysicalImplementation::TABLE_SCAN ||
 		    implementation == NativePhysicalImplementation::STAGED_TABLE_SCAN ||
+		    implementation == NativePhysicalImplementation::LOOKUP_TABLE_SCAN ||
 		    implementation == NativePhysicalImplementation::TABLE_IN_OUT ||
 		    implementation == NativePhysicalImplementation::EXPRESSION_SCAN ||
 		    implementation == NativePhysicalImplementation::DUMMY_SCAN ||

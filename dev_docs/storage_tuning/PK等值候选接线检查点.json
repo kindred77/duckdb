@@ -1,0 +1,32 @@
+{
+  "status": "CBO_point_equality_slice_verified_overall_active",
+  "base_head": "bb630d2475292abad67000c605654e7eeff272bb",
+  "logical_storage_design_changed": false,
+  "default_optimizer_changed": false,
+  "lookup_api_default_unchanged": true,
+  "new_request_option": "lookup_all_values_when_projection_empty",
+  "key_only_budget_bytes": 307200,
+  "implementation_files": 14,
+  "semantic_run": "pk_sql_lookup_projection_green_01",
+  "semantic_tests": 9,
+  "frozen": true,
+  "same_CBO_ABBA_run": "pk_sql_lookup_cli_abba_01",
+  "executed_profiles_run": "pk_sql_lookup_cli_profiles_01",
+  "stable_speedup_claimed": false,
+  "scan_metrics_inapplicable_for_lookup": true,
+  "evidence": "F:/db_test_data/storage_tuning_20261213/evidence/pk_sql_lookup_20261215a",
+  "remaining": [
+    "default_RBO_PK_and_planning_cost",
+    "IN_and_join_batch_access",
+    "dynamic_filter_T4_boundary",
+    "P0_fairness_capacity_long_stability",
+    "P1_nonPK_aggregate_alignment",
+    "P2_write_landing_compaction"
+  ],
+  "unchanged_pending": [
+    "Base_cache_A_B",
+    "T4_filter_responsibilities",
+    "T6_parallel_source_deferred"
+  ],
+  "integration_status": "pending_shared_CBO_merge"
+}

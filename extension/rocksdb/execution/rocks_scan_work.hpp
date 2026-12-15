@@ -14,5 +14,6 @@ EstimateRocksScanWork(ClientContext &context, const LogicalGet &get, shared_ptr<
                       const shared_ptr<RocksTableEntry> &entry, const shared_ptr<StorageSnapshot> &view,
                       bool storage_filtering, optional_ptr<const vector<ColumnPredicate>> predicates,
                       optional_ptr<const StagedScanWork> staged = nullptr,
-                      shared_ptr<PlanningFactsState> facts = nullptr, std::optional<idx_t> facts_source = std::nullopt);
+                      shared_ptr<PlanningFactsState> facts = nullptr, std::optional<idx_t> facts_source = std::nullopt,
+                      std::optional<idx_t> lookup_key_bytes = std::nullopt);
 } // namespace duckdb::rocks_storage

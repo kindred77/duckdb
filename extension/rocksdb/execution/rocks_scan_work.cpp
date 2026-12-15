@@ -465,7 +465,8 @@ unique_ptr<TableScanWork>
 EstimateRocksScanWork(ClientContext &context, const LogicalGet &get, shared_ptr<TableFunctionInfo> &state,
                       const shared_ptr<RocksTableEntry> &entry, const shared_ptr<StorageSnapshot> &view, bool filtering,
                       optional_ptr<const vector<ColumnPredicate>> predicates, optional_ptr<const StagedScanWork> staged,
-                      shared_ptr<PlanningFactsState> facts, std::optional<idx_t> facts_source) {
+                      shared_ptr<PlanningFactsState> facts, std::optional<idx_t> facts_source,
+                      std::optional<idx_t> lookup_key_bytes) {
 	try {
 		context.InterruptCheck();
 		for (const auto &column : get.GetColumnIds()) {
@@ -486,7 +487,8 @@ EstimateRocksScanWork(ClientContext &context, const LogicalGet &get, shared_ptr<
 			return nullptr;
 		}
 		auto scratch = Reserve(source->workspace,
-		                       source->table.definition.columns.size() * sizeof(uint32_t) * 4 +
+		                       source->table.definition.columns.size() *
+		                               (sizeof(uint32_t) * 4 + (lookup_key_bytes ? sizeof(uint64_t) * 2 : 0)) +
 		                           (predicates ? predicates->size() * sizeof(uint32_t) * 2 : 0) + 256,
 		                       context);
 		vector<uint32_t> columns;
@@ -505,6 +507,45 @@ EstimateRocksScanWork(ClientContext &context, const LogicalGet &get, shared_ptr<
 		}
 		std::sort(columns.begin(), columns.end());
 		columns.erase(std::unique(columns.begin(), columns.end()), columns.end());
+		if (lookup_key_bytes) {
+			// LookupColumns always reads the PK, even when every value column is pruned.
+			if (columns.empty() || columns.front() != 0) {
+				columns.insert(columns.begin(), 0);
+			}
+			auto result = make_uniq<TableScanWork>();
+			vector<uint64_t> base_bytes(columns.size()), delta_bytes(columns.size());
+			for (const auto &layout : source->layouts) {
+				context.InterruptCheck();
+				result->index_gets += 1;
+				result->index_bytes += *lookup_key_bytes + 8;
+				result->native_filter_rows += get.table_filters.ColumnFilterCount();
+				std::fill(base_bytes.begin(), base_bytes.end(), 0);
+				std::fill(delta_bytes.begin(), delta_bytes.end(), 0);
+				auto observe = [&](uint32_t column, uint64_t bytes, vector<uint64_t> &values) {
+					const auto found = std::lower_bound(columns.begin(), columns.end(), column);
+					if (found != columns.end() && *found == column) {
+						const auto index = idx_t(found - columns.begin());
+						values[index] = MaxValue(values[index], bytes);
+					}
+				};
+				for (const auto &page : layout.stats.base_layout->pages) {
+					context.FastInterruptCheck();
+					observe(page.column_ordinal, page.encoded_bytes, base_bytes);
+				}
+				for (const auto &chunk : layout.stats.delta_layout->chunks) {
+					context.FastInterruptCheck();
+					observe(chunk.column_ordinal, chunk.encoded_bytes, delta_bytes);
+				}
+				for (idx_t index = 0; index < columns.size(); ++index) {
+					// Conservative two-pass page allowance; this is a cost estimate, never a visibility proof.
+					result->base_gets += base_bytes[index] ? 2 : 0;
+					result->base_bytes += 2 * double(base_bytes[index]);
+					result->delta_gets += columns[index] ? 2 : 0;
+					result->delta_bytes += 2 * double(delta_bytes[index]);
+				}
+			}
+			return result;
+		}
 		StagedScanWork physical;
 		if (staged) {
 			if (!staged->batch_rows) {

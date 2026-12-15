@@ -187,6 +187,8 @@ public:
 struct ReadRequestOptions {
 	std::uint64_t max_workspace_bytes = 128ull << 20;
 	std::stop_token stop_token;
+	//! LookupColumns: an empty non-PK projection includes all value columns unless explicitly disabled.
+	bool lookup_all_values_when_projection_empty = true;
 };
 
 struct ColumnLookupResult {

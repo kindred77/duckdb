@@ -248,8 +248,9 @@ string CaptureStorageOperatorProfile(Connection &connection, const string &prefi
 		for (const auto &entry : metrics.GetExtraInfo()) {
 			if (entry.first.find("rocks_scan.total.") == 0 || entry.first == "table_scan.profile.producing_threads" ||
 			    entry.first == "table_scan.profile.peak_calls" ||
-			    (include_native && entry.first.find("rocks_scan.native.") == 0 && !entry.second.empty() &&
-			     entry.second.find_first_not_of("0123456789") == string::npos)) {
+			    (include_native &&
+			     (entry.first.find("rocks_scan.native.") == 0 || entry.first.find("rocks_scan.lookup.") == 0) &&
+			     !entry.second.empty() && entry.second.find_first_not_of("0123456789") == string::npos)) {
 				captured += node_prefix + entry.first + "," + entry.second + "\n";
 			}
 		}
@@ -3159,6 +3160,235 @@ TEST_CASE("Original staged binding validates mode evaluator and native typed ear
 	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("initialization lease")));
 	REQUIRE_THROWS_MATCHES(function.function(*connection.context, input, output), std::exception,
 	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("cannot resume")));
+	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
+	connection.Rollback();
+}
+
+TEST_CASE("Native PK equality access uses original index and preserves complete SQL projections",
+          "[rocks_scan_pk_lookup]") {
+	for (const bool text_key : {false, true}) {
+		DBConfig config;
+		config.SetOptionByName("allow_unsigned_extensions", true);
+		DuckDB db(nullptr, &config);
+		Connection connection(db);
+		Execute(connection,
+		        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+		Execute(connection, "ATTACH " + SQLString::ToString(TestCreatePath(text_key ? "pk-sql-text" : "pk-sql-int")) +
+		                        " AS rocks (TYPE rocksdb)");
+		const string key = text_key ? "'key-' || i::VARCHAR" : "i";
+		Execute(connection, "CREATE TABLE oracle AS SELECT " + key +
+		                        " AS id,CASE WHEN i%13=0 THEN NULL ELSE rpad(i::VARCHAR,64,'x') END AS value "
+		                        "FROM range(32768) r(i)");
+		Execute(connection, "CREATE TABLE rocks.main.t(id " + string(text_key ? "VARCHAR" : "BIGINT") +
+		                        " PRIMARY KEY,value VARCHAR)");
+		for (idx_t first = 0; first < 32768; first += 1024) {
+			Execute(connection,
+			        "INSERT INTO rocks.main.t SELECT * FROM oracle LIMIT 1024 OFFSET " + std::to_string(first));
+		}
+		Execute(connection, "SET debug_enable_cbo=true; SET debug_cbo_budget=100000");
+		Execute(connection, "SET enable_profiling='no_output'");
+		for (const string &projection : {string("id,value"), string("value,id,value"), string("count(*)")}) {
+			for (const idx_t id : {idx_t(17), idx_t(13), idx_t(40000)}) {
+				const string literal = text_key ? SQLString::ToString("key-" + std::to_string(id)) : std::to_string(id);
+				const auto suffix = " WHERE id=" + literal;
+				auto expected = RunQuery(connection, "SELECT " + projection + " FROM oracle" + suffix);
+				auto actual = RunQuery(connection, "SELECT " + projection + " FROM rocks.main.t" + suffix);
+				EqualStorageColumns(actual->Collection(), expected->Collection());
+				const auto metrics = RocksProfile(connection);
+				INFO("PK projection=" << projection << " key=" << literal);
+				if (id != 40000) {
+					REQUIRE(metrics.at("rocks_scan.read_mode") == "pk_lookup");
+				}
+				if (metrics.at("rocks_scan.read_mode") == "pk_lookup") {
+					REQUIRE(RocksCounter(metrics, "rocks_scan.native.primary_lookup_requests") == 1);
+					REQUIRE(RocksCounter(metrics, "rocks_scan.native.filter_input_rows") <= 1);
+				}
+			}
+		}
+		Execute(connection, "PREPARE pkp AS SELECT value FROM rocks.main.t WHERE id=$1");
+		for (const idx_t id : {idx_t(17), idx_t(13), idx_t(40000), idx_t(17)}) {
+			const string literal = text_key ? SQLString::ToString("key-" + std::to_string(id)) : std::to_string(id);
+			auto actual = RunQuery(connection, "EXECUTE pkp(" + literal + ")");
+			auto expected = RunQuery(connection, "SELECT value FROM oracle WHERE id=" + literal);
+			EqualStorageColumns(actual->Collection(), expected->Collection());
+		}
+		const string existing = text_key ? "'key-17'" : "17";
+		connection.BeginTransaction();
+		const string replacement = "chr(20013) || chr(128578) || rpad('x',8192,'x')";
+		Execute(connection, "UPDATE rocks.main.t SET value=" + replacement + " WHERE id=" + existing);
+		auto private_expected = RunQuery(connection, "SELECT " + replacement + " AS value");
+		auto private_actual = RunQuery(connection, "SELECT value FROM rocks.main.t WHERE id=" + existing);
+		EqualStorageColumns(private_actual->Collection(), private_expected->Collection());
+		connection.Rollback();
+		EqualStorageColumns(RunQuery(connection, "SELECT value FROM rocks.main.t WHERE id=" + existing)->Collection(),
+		                    RunQuery(connection, "SELECT value FROM oracle WHERE id=" + existing)->Collection());
+		if (text_key) {
+			for (const string &literal : {string("''"), string("chr(0)"), string("rpad('k',2048,'x')")}) {
+				auto expected = RunQuery(connection, "SELECT id,value FROM oracle WHERE id=" + literal);
+				auto actual = RunQuery(connection, "SELECT id,value FROM rocks.main.t WHERE id=" + literal);
+				EqualStorageColumns(actual->Collection(), expected->Collection());
+			}
+		}
+		Connection old_reader(db);
+		Execute(old_reader, "SET debug_enable_cbo=true; SET debug_cbo_budget=100000");
+		old_reader.BeginTransaction();
+		auto retained_old = RunQuery(old_reader, "SELECT value FROM rocks.main.t WHERE id=" + existing);
+		Execute(connection, "UPDATE rocks.main.t SET value=" + replacement + " WHERE id=" + existing);
+		EqualStorageColumns(RunQuery(connection, "SELECT value FROM rocks.main.t WHERE id=" + existing)->Collection(),
+		                    private_expected->Collection());
+		Execute(connection, "DELETE FROM rocks.main.t WHERE id=" + existing);
+		REQUIRE(RunQuery(connection, "SELECT value FROM rocks.main.t WHERE id=" + existing)->RowCount() == 0);
+		EqualStorageColumns(RunQuery(old_reader, "SELECT value FROM rocks.main.t WHERE id=" + existing)->Collection(),
+		                    retained_old->Collection());
+		Execute(connection, "INSERT INTO rocks.main.t VALUES(" + existing + "," + replacement + ")");
+		EqualStorageColumns(RunQuery(connection, "SELECT value FROM rocks.main.t WHERE id=" + existing)->Collection(),
+		                    private_expected->Collection());
+		EqualStorageColumns(RunQuery(old_reader, "SELECT value FROM rocks.main.t WHERE id=" + existing)->Collection(),
+		                    retained_old->Collection());
+		old_reader.Commit();
+		Execute(connection, "SET debug_enable_cbo=false");
+		REQUIRE(RunQuery(connection, "SELECT value FROM rocks.main.t WHERE id=" + existing)->RowCount() == 1);
+		REQUIRE(RocksProfile(connection).at("rocks_scan.read_mode") == "full");
+	}
+}
+
+TEST_CASE("Frozen PK source rejects changed filters and owns retained string outputs",
+          "[rocks_scan_pk_lookup_frozen]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("pk-frozen-source")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY,value VARCHAR)");
+	connection.BeginTransaction();
+	{
+		auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+		auto &native = catalog.TransactionFor(*connection.context);
+		native.SetReadWrite();
+		auto &storage = native.Storage();
+		storage.BeginStatement();
+		const auto table = ReplaceEmptyTableTablets(storage, {1, 2});
+		for (TabletId tablet : {TabletId(1), TabletId(2)}) {
+			DataChunk rows;
+			rows.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
+			                {LogicalType::BIGINT, LogicalType::VARCHAR});
+			{
+				auto keys = FlatVector::Writer<int64_t>(rows.data[0], 1);
+				keys.WriteValue(tablet == 1 ? 2 : 1);
+			}
+			{
+				auto values = FlatVector::Writer<string_t>(rows.data[1], 1);
+				if (tablet == 1) {
+					values.WriteNull();
+				} else {
+					auto text = string("retained-");
+					text.resize(8192, 'z');
+					values.WriteValue(string_t(text));
+				}
+			}
+			storage.Stage(table, tablet, MutationKind::INSERT, rows, test_support::BOTH);
+		}
+		storage.FinishStatement();
+	}
+	connection.Commit();
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &transaction = catalog.TransactionFor(*connection.context);
+	const auto schema = *transaction.Storage().CatalogName(0, "main");
+	const auto table = *transaction.Storage().CatalogName(schema, "t");
+	auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), table);
+	unique_ptr<FunctionData> binding;
+	auto function = entry->GetScanFunction(*connection.context, binding);
+	REQUIRE(function.get_lookup_scan);
+	auto ordinary_only = function;
+	ordinary_only.get_lookup_scan = nullptr;
+	REQUIRE_FALSE(ordinary_only == function);
+	LogicalGet get(TableIndex(73), BoundTableFunction(function), binding->Copy(),
+	               {LogicalType::BIGINT, LogicalType::VARCHAR}, {Identifier("id"), Identifier("value")});
+	get.SetColumnIds({ColumnIndex(0), ColumnIndex(1)});
+	get.ResolveOperatorTypes();
+	auto set_key = [&](int64_t key) {
+		get.table_filters.ClearFilters();
+		get.table_filters.PushFilter(ProjectionIndex(0), ExpressionFilter::CreateComparisonFilter(
+		                                                     ExpressionType::COMPARE_EQUAL, Value::BIGINT(key)));
+	};
+	{
+		auto view = catalog.Domain()->CaptureSnapshot();
+		Vector keys(LogicalType::BIGINT, 1);
+		keys.Reference(Value::BIGINT(1), count_t(1));
+		ReadRequestOptions options;
+		options.max_workspace_bytes = 300 * 1024;
+		REQUIRE_THROWS(view->LookupColumns(table, 2, keys, {}, options));
+		options.lookup_all_values_when_projection_empty = false;
+		auto primary_only = view->LookupColumns(table, 2, keys, {}, options);
+		REQUIRE(primary_only.projection.empty());
+		REQUIRE(primary_only.batch.ColumnCount() == 1);
+		REQUIRE(primary_only.batch.size() == 1);
+		REQUIRE(primary_only.batch.GetValue(0, 0) == Value::BIGINT(1));
+	}
+	set_key(1);
+	shared_ptr<TableFunctionInfo> facts;
+	auto frozen = function.get_lookup_scan(*connection.context, get, facts);
+	REQUIRE(frozen);
+	REQUIRE(frozen->work.index_gets == 2);
+	set_key(2);
+	REQUIRE_THROWS_MATCHES(frozen->Bind(*connection.context, get), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("frozen plan")));
+	set_key(1);
+	get.projection_ids = {ProjectionIndex(1)};
+	REQUIRE_THROWS_MATCHES(frozen->Bind(*connection.context, get), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("frozen plan")));
+	get.projection_ids.clear();
+	frozen->Bind(*connection.context, get);
+	REQUIRE_FALSE(binding->Equals(*get.bind_data));
+	REQUIRE_FALSE(function.get_lookup_scan(*connection.context, get, facts));
+	ClientConfig::GetConfig(*connection.context).enable_profiler = true;
+	TableFunctionInitInput initialize(get.bind_data.get(), vector<column_t> {0, 1}, {}, &get.table_filters);
+	auto global = function.init_global(*connection.context, initialize);
+	RocksSourceLocal local(function.init_local, *connection.context, initialize, global.get());
+	TableFunctionInput input(get.bind_data.get(), local.get(), global.get());
+	DataChunk output;
+	output.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
+	                  {LogicalType::BIGINT, LogicalType::VARCHAR});
+	function.function(*connection.context, input, output);
+	REQUIRE(output.size() == 1);
+	OperatorMetrics observed;
+	TableFunctionGetMetricsInput measure(*connection.context, get.bind_data.get(), local.get(), global.get(), observed);
+	function.get_metrics(measure);
+	REQUIRE(RocksCounter(observed.GetExtraInfo(), "rocks_scan.native.primary_lookup_requests") == 2);
+
+	DataChunk retained;
+	retained.InitializeEmpty(output.GetTypes());
+	retained.Reference(output);
+	function.function(*connection.context, input, output);
+	REQUIRE(output.size() == 0);
+	local.reset();
+	global.reset();
+	REQUIRE(retained.GetValue(0, 0) == Value::BIGINT(1));
+	auto expected = string("retained-");
+	expected.resize(8192, 'z');
+	REQUIRE(retained.GetValue(1, 0) == Value(expected));
+	auto failed_global = function.init_global(*connection.context, initialize);
+	RocksSourceLocal failed_local(function.init_local, *connection.context, initialize, failed_global.get());
+	TableFunctionInput failed_input(get.bind_data.get(), failed_local.get(), failed_global.get());
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto original_limit = manager.GetMaxMemory();
+	try {
+		manager.SetMemoryLimit(manager.GetUsedMemory() + 32768);
+		REQUIRE_THROWS(function.function(*connection.context, failed_input, output));
+	} catch (...) {
+		manager.SetMemoryLimit(original_limit);
+		throw;
+	}
+	manager.SetMemoryLimit(original_limit);
+	REQUIRE_THROWS_MATCHES(function.function(*connection.context, failed_input, output), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("cannot resume")));
+	REQUIRE(retained.GetValue(1, 0) == Value(expected));
+	failed_local.reset();
+	failed_global.reset();
 	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
 	connection.Rollback();
 }
@@ -7644,6 +7874,8 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	REQUIRE((!operations_only || tuning));
 	const bool pk_profile = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_PK_PROFILE").empty();
 	REQUIRE((!pk_profile || (tuning && operations_only)));
+	const bool pk_cbo = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_PK_CBO").empty();
+	REQUIRE((!pk_cbo || (tuning && operations_only)));
 	const auto operator_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_OPERATOR_PROFILE");
 	REQUIRE((operator_mode.empty() || operator_mode == "1" || operator_mode == "context"));
 	const bool operator_profile = !operator_mode.empty();
@@ -7816,6 +8048,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		    "SELECT id,value FROM SOURCE WHERE id=17", "SELECT id,value FROM SOURCE WHERE id=-1",
 		    "SELECT p.i,t.id,t.value FROM (SELECT i,CASE WHEN i%4=0 THEN -1 ELSE i%17 END AS k "
 		    "FROM range(128) p(i)) p LEFT JOIN SOURCE t ON t.id=p.k ORDER BY p.i"};
+		if (pk_cbo) {
+			Execute(writer, "SET debug_enable_cbo=true; SET debug_cbo_budget=100000");
+		}
 		string operation_plans;
 		string operation_profiles = "query,path,node,operator_type,metric,value\n";
 		for (idx_t query = 0; query < probes.size(); ++query) {
@@ -7859,6 +8094,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 					operation_plans += explain->Collection().GetValue(1, row).ToString() + "\n";
 				}
 			}
+		}
+		if (pk_cbo) {
+			Execute(writer, "SET debug_enable_cbo=false");
 		}
 		auto snapshot = domain->CaptureSnapshot();
 		vector<uint32_t> lookup_projection;

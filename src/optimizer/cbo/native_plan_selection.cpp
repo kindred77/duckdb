@@ -122,6 +122,7 @@ NativeSelectedProgram CopySelectedProgram(const NativeCandidateParameters &param
 	switch (parameters.implementation) {
 	case NativePhysicalImplementation::TABLE_SCAN:
 		return parameters.GetProgram<TableScanPlan>();
+	case NativePhysicalImplementation::LOOKUP_TABLE_SCAN:
 	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
 	case NativePhysicalImplementation::STAGED_FILTER: {
 		auto program = parameters.GetProgram<TableScanPlan>();
