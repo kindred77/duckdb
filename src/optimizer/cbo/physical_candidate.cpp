@@ -3318,27 +3318,34 @@ struct NativePhysicalCandidateProvider::State {
 			}
 			const idx_t maximum = StringStats::MaxStringLength(*stats);
 			const auto minimum = StringStats::MinStringLength(*stats);
-			if (!minimum.IsValid() || minimum.GetIndex() <= string_t::INLINE_LENGTH) {
+			if (maximum <= string_t::INLINE_LENGTH || !minimum.IsValid() || minimum.GetIndex() > maximum) {
 				continue;
 			}
 			auto length = maximum;
-			if (minimum.GetIndex() != maximum) {
-				if (maximum > block.payload_bytes || minimum.GetIndex() > maximum) {
+			idx_t remaining = STANDARD_VECTOR_SIZE;
+			const auto shortest = minimum.GetIndex();
+			if (shortest != maximum) {
+				if (maximum > block.payload_bytes) {
 					continue;
 				}
-				// Only use additive lengths for the original scan population.
-				length = minimum.GetIndex() + (maximum - minimum.GetIndex()) / 2;
+				const auto range = maximum - shortest;
+				double average = double(shortest) + double(range) / 2;
 				const auto total = StringStats::TotalStringLength(*stats);
 				if (total.IsValid() && columns->rows.IsValid() && columns->rows.GetIndex()) {
 					if (!use_totals) {
 						use_totals = PreservesScanPopulation(producer, work);
 					}
-					if (*use_totals) {
-						const auto average = total.GetIndex() / columns->rows.GetIndex();
-						if (average >= minimum.GetIndex() && average <= maximum) {
-							length = average;
-						}
+					const auto observed = double(total.GetIndex()) / double(columns->rows.GetIndex());
+					if (*use_totals && observed >= double(shortest) && observed <= double(maximum)) {
+						average = observed;
 					}
+				}
+				if (shortest <= string_t::INLINE_LENGTH) {
+					// Approximate the distribution by its endpoints. Only the long values require heap storage.
+					const auto fraction = (average - double(shortest)) / double(range);
+					remaining = NativeCandidateEstimatedRows(fraction * STANDARD_VECTOR_SIZE);
+				} else {
+					length = idx_t(average);
 				}
 			}
 			if (length > block.payload_bytes) {
@@ -3349,7 +3356,6 @@ struct NativePhysicalCandidateProvider::State {
 			}
 			// ColumnDataCopy splits heaps at string boundaries, keeping the same descriptor vector.
 			const auto per_heap = block.payload_bytes / length;
-			idx_t remaining = STANDARD_VECTOR_SIZE;
 			while (remaining) {
 				const auto count = MinValue(remaining, per_heap);
 				block.vector_bytes.push_back(AlignValue(count * length));
