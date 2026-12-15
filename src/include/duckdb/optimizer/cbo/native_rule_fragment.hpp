@@ -60,6 +60,7 @@ private:
 	                                                      SearchBudget &budget, Binder &binder);
 	struct CopiedNode {
 		unique_ptr<LogicalOperator> plan;
+		vector<ColumnBinding> output_bindings;
 		vector<idx_t> output_positions;
 	};
 	struct Boundary {

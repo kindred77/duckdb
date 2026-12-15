@@ -180,7 +180,7 @@ optional<NativeRuleFragment> NativeRuleFragment::CopyBinding(const Memo &memo, c
 	try {
 		idx_t nodes = 0;
 		auto copied = result.CopyNode(binding, 0, nodes, observe_copy);
-		auto actual = copied.plan->GetColumnBindings();
+		const auto &actual = copied.output_bindings;
 		result.output_mapping.resize(actual.size());
 		for (idx_t i = 0; i < copied.output_positions.size(); i++) {
 			auto position = copied.output_positions[i];
@@ -249,10 +249,10 @@ unique_ptr<LogicalOperator> NativeRuleFragment::ExtractLogicalPlan(const Memo &m
 	if (++nodes > extractor.maximum_nodes) {
 		throw InvalidInputException("Native rule fragment layout node limit exceeded");
 	}
-	auto projection = CreateLayoutProjection(binder, result.plan->types, result.plan->GetColumnBindings(),
+	auto projection = CreateLayoutProjection(binder, result.plan->types, result.output_bindings,
 	                                         result.output_positions, [&]() { extractor.ConsumeWork(); });
 	projection->children.push_back(std::move(result.plan));
-	projection->ResolveOperatorTypes();
+	projection->ResolveOperatorTypesFromChildren();
 	return std::move(projection);
 }
 
@@ -476,9 +476,9 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 			}
 		}
 		auto carrier = make_uniq<NativeFragmentInput>(types, bindings);
-		carrier->ResolveOperatorTypes();
+		carrier->ResolveOperatorTypesFromChildren();
 		boundaries.push_back({*carrier, binding.group, carrier->type, bindings, types});
-		return {std::move(carrier), std::move(positions)};
+		return {std::move(carrier), std::move(bindings), std::move(positions)};
 	}
 	if (!mandatory && memo.GetPartitionedSource(binding.expression).IsValid()) {
 		throw FragmentCoverageUnavailable();
@@ -539,7 +539,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		if (original_cte.IsValid() && i == 1) {
 			cte_instances.erase(original_cte);
 		}
-		auto actual = child.plan->GetColumnBindings();
+		auto &actual = child.output_bindings;
 		auto &original = snapshot.GetChildOutputBindings()[i];
 		if (original.size() != child.output_positions.size()) {
 			throw InternalException("Native fragment child output arity changed");
@@ -566,7 +566,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 			projection->estimated_cardinality = child.plan->estimated_cardinality;
 			projection->has_estimated_cardinality = child.plan->has_estimated_cardinality;
 			projection->children.push_back(std::move(child.plan));
-			projection->ResolveOperatorTypes();
+			projection->ResolveOperatorTypesFromChildren();
 			child.plan = std::move(projection);
 			actual = child.plan->GetColumnBindings();
 			for (idx_t slot = 0; slot < child.output_positions.size(); slot++) {
@@ -595,7 +595,8 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 	}
 	auto instance_bindings = RebindLocalOperator(*node, mandatory ? optional_ptr<Binder>(binder) : nullptr,
 	                                             replacements, unchanged_inputs, [&]() { ConsumeWork(); });
-	node->ResolveOperatorTypes();
+	// The copied children were resolved before rebinding this node.
+	node->ResolveOperatorTypesFromChildren();
 	auto actual = node->GetColumnBindings();
 	const bool owns_outputs = OwnsFragmentOutputs(node->type);
 	auto owner_positions = ResolveOutputPositions(
@@ -628,7 +629,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 			partition_nodes.push_back({*node, node->type, *estimate});
 		}
 	}
-	return {std::move(node), std::move(positions)};
+	return {std::move(node), std::move(actual), std::move(positions)};
 }
 
 unique_ptr<LogicalOperator> &NativeRuleFragment::GetPlan() {
