@@ -4550,7 +4550,8 @@ TEST_CASE("CBO exploration retries original expressions after a masked merge sta
 	Connection con(db);
 	auto binder = Binder::CreateBinder(*con.context);
 	Optimizer optimizer(*binder, *con.context);
-	auto close = [&](bool scheduled) {
+	idx_t merge_work = 0;
+	auto close = [&](bool scheduled, optional<idx_t> cut = nullopt) {
 		Memo memo;
 		auto root = memo.InsertLogicalPlan(
 		    make_uniq<LogicalCrossProduct>(RuleConstant(reverse ? 2 : 1, 42), RuleConstant(reverse ? 1 : 2, 42)));
@@ -4574,7 +4575,8 @@ TEST_CASE("CBO exploration retries original expressions after a masked merge sta
 		auto &jobs = search.GetMemoSearch();
 		vector<set<idx_t>> history;
 		idx_t stops = 0;
-		for (auto rule : {retry, join_groups, retry}) {
+		auto stage = [&](RuleId rule, optional<idx_t> limit = nullopt) {
+			const auto before_stage = budget.GetConsumedWork();
 			jobs.Prepare(history.size(), jobs.SelectExplorationRules(vector<RuleId> {rule}));
 			if (scheduled) {
 				SearchScheduler scheduler(budget);
@@ -4584,17 +4586,27 @@ TEST_CASE("CBO exploration retries original expressions after a masked merge sta
 					jobs.ScheduleAllExploration(scheduler);
 				}
 				while (true) {
-					SearchBudget::WorkScope scope(budget, sliced ? 48 : 10000,
+					SearchBudget::WorkScope scope(budget, limit.value_or(sliced ? 48 : 10000),
 					                              SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 					auto result = scheduler.ExecuteTasks();
 					if (result == SchedulerResult::COMPLETED) {
+						REQUIRE_FALSE(limit);
 						break;
 					}
 					REQUIRE(result == SchedulerResult::BUDGET_EXHAUSTED);
 					REQUIRE(scope.IsSearchStopped());
 					REQUIRE(++stops < 128);
+					if (limit) {
+						CHECK(budget.GetConsumedWork() - before_stage == *limit);
+						break;
+					}
 				}
-				CHECK(jobs.GetState(root) == MemoState::EXPLORED);
+				if (!limit) {
+					CHECK(jobs.GetState(root) == MemoState::EXPLORED);
+				}
+				if (rule == join_groups && !cut) {
+					merge_work = budget.GetConsumedWork() - before_stage;
+				}
 			} else {
 				idx_t iterations = 0;
 				idx_t before;
@@ -4608,26 +4620,60 @@ TEST_CASE("CBO exploration retries original expressions after a masked merge sta
 					}
 				} while (before != memo.GetVersion());
 			}
-			const bool merged = !history.empty();
-			REQUIRE((memo.ResolveGroup(children[0]) == memo.ResolveGroup(children[1])) == merged);
+			CHECK_FALSE(budget.IsExhausted());
+			const bool merged = memo.ResolveGroup(children[0]) == memo.ResolveGroup(children[1]);
 			set<idx_t> tables;
 			for (auto child : children) {
 				auto members = memo.GetLogicalGroupExpressions(child);
-				REQUIRE(members.size() == history.size() + 1);
+				REQUIRE(members.size() == (merged ? (rule == retry ? 3 : 2) : 1));
 				for (auto expression : members) {
 					auto &op = memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalProjection>();
 					tables.insert(op.table_index.index);
 				}
 			}
 			history.push_back(std::move(tables));
+			return merged;
+		};
+		REQUIRE_FALSE(stage(retry));
+		const auto published = stage(join_groups, cut);
+		if (!published) {
+			REQUIRE(cut);
+			// Discard the suspended jobs. The retry-only stage must not finish a pending merge.
+			REQUIRE_FALSE(stage(retry));
+			REQUIRE(history.back() == history.front());
+			REQUIRE(stage(join_groups));
 		}
-		CHECK((stops > 0) == (scheduled && sliced));
+		REQUIRE(stage(retry));
+		CHECK((stops > 0) == (scheduled && (sliced || cut)));
 		return history;
 	};
 	const vector<set<idx_t>> expected {{1, 2}, {1, 2}, {1, 2, 3}};
 	auto serial = close(false);
 	CHECK(serial == expected);
 	CHECK(close(true) == serial);
+	if (!sliced) {
+		REQUIRE(merge_work > 0);
+		REQUIRE(merge_work < 10000);
+		idx_t before_publication = 0;
+		idx_t after_publication = 0;
+		for (idx_t cut = 0; cut < merge_work; cut++) {
+			CAPTURE(cut, merge_work);
+			auto trace = close(true, cut);
+			if (trace.size() == 5) {
+				before_publication++;
+				CHECK(trace[1] == serial[0]);
+				CHECK(trace[2] == serial[0]);
+			} else {
+				REQUIRE(trace.size() == 3);
+				after_publication++;
+			}
+			CHECK(trace.front() == serial.front());
+			CHECK(trace[trace.size() - 2] == serial[1]);
+			CHECK(trace.back() == serial.back());
+		}
+		CHECK(before_publication > 0);
+		CHECK(after_publication > 0);
+	}
 }
 
 TEST_CASE("CBO partition metadata reads do not copy bound scalar state", "[cbo][cbo_partition_read_handle]") {
