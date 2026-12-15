@@ -241,6 +241,37 @@ TEST_CASE("Common expression extraction matches typed conjunction children in or
 	con.Rollback();
 }
 
+TEST_CASE("Memo CSE needs only the visibility pass when no pair can exist",
+          "[cbo][cbo_cse_analysis][cbo_cse_single_pass]") {
+	const bool aggregate = GENERATE(false, true);
+	const bool scalar = GENERATE(false, true);
+	CAPTURE(aggregate, scalar);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	string input = scalar ? "lower(s)" : "s";
+	string select = aggregate ? "min(" + input + "), max(s)" : input + ", s";
+	parser.ParseQuery("SELECT " + select + " FROM (VALUES ('a')) t(s)");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	if (aggregate) {
+		root = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root)).at(0);
+	}
+	SearchBudget budget(*con.context, 10000);
+	auto handle = MemoExpressionHandle::Attach(memo, root, memo.GetRepresentativeExpressionId(root), budget);
+	REQUIRE(handle);
+	const idx_t work = 1 + 2 + (aggregate ? 2 : 0) + (scalar ? 1 : 0);
+	SearchBudget::WorkScope scope(budget, work, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+	auto result = handle->AnalyzeCommonSubExpressions();
+	REQUIRE(result);
+	CHECK(result->expressions.empty());
+	CHECK_FALSE(scope.IsSearchStopped());
+	con.Rollback();
+}
+
 TEST_CASE("Memo common expression analysis owns positions and respects search stops", "[cbo][cbo_cse_analysis]") {
 	const bool aggregate = GENERATE(false, true);
 	CAPTURE(aggregate);

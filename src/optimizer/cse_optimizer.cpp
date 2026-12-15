@@ -183,6 +183,20 @@ static bool IsInlineAggregateFilter(const CSEReplacementState &state, const Expr
 	       parent.Cast<BoundAggregateExpression>().GetFilter().get() == &child;
 }
 
+bool SkipCSESubtree(ExpressionClass expression_class) {
+	// we only consider expressions with children for CSE elimination
+	switch (expression_class) {
+	case ExpressionClass::BOUND_COLUMN_REF:
+	case ExpressionClass::BOUND_CONSTANT:
+	case ExpressionClass::BOUND_PARAMETER:
+	// a lambda has no value of its own, so there is nothing to share between two occurrences of it
+	case ExpressionClass::BOUND_LAMBDA:
+		return true;
+	default:
+		return false;
+	}
+}
+
 void CountExpressions(const Expression &expr, CSEReplacementState &state, bool nonvolatile_ancestor = false,
                       bool inline_filter = false) {
 	if (state.analysis) {
@@ -192,16 +206,8 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 		state.analysis->checkpoint();
 	}
 	const auto expression_class = expr.GetExpressionClass();
-	// we only consider expressions with children for CSE elimination
-	switch (expression_class) {
-	case ExpressionClass::BOUND_COLUMN_REF:
-	case ExpressionClass::BOUND_CONSTANT:
-	case ExpressionClass::BOUND_PARAMETER:
-	// a lambda has no value of its own, so there is nothing to share between two occurrences of it
-	case ExpressionClass::BOUND_LAMBDA:
+	if (SkipCSESubtree(expression_class)) {
 		return;
-	default:
-		break;
 	}
 	if (state.analysis && !nonvolatile_ancestor) {
 		// The native volatility check visits descendants unless an ancestor already established the result.
@@ -345,17 +351,23 @@ void CountOperatorExpressions(const LogicalOperator &op, CSEReplacementState &st
 	});
 }
 
-bool HasVisibleExpressionTree(const Expression &expr, idx_t remaining_depth, const std::function<void()> &checkpoint) {
+bool HasVisibleExpressionTree(const Expression &expr, idx_t remaining_depth, idx_t &candidates,
+                              const std::function<void()> &checkpoint) {
 	checkpoint();
 	if (!remaining_depth || expr.GetExpressionClass() == ExpressionClass::BOUND_SUBQUERY ||
 	    (expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
 	     expr.Cast<BoundFunctionExpression>().Function().HasBindLambdaCallback())) {
 		return false;
 	}
+	// An upper bound suffices. Keep validating descendants even when counting would skip them.
+	if (candidates < 2 && expr.GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE &&
+	    !SkipCSESubtree(expr.GetExpressionClass())) {
+		candidates++;
+	}
 	bool visible = true;
 	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
 		if (visible) {
-			visible = HasVisibleExpressionTree(child, remaining_depth - 1, checkpoint);
+			visible = HasVisibleExpressionTree(child, remaining_depth - 1, candidates, checkpoint);
 		}
 	});
 	return visible;
@@ -414,14 +426,18 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 	    op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 		return result;
 	}
+	idx_t candidates = 0;
 	bool visible = true;
 	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expr) {
 		if (visible) {
-			visible = HasVisibleExpressionTree(**expr, maximum_depth, checkpoint);
+			visible = HasVisibleExpressionTree(**expr, maximum_depth, candidates, checkpoint);
 		}
 	});
 	if (!visible) {
 		return nullopt;
+	}
+	if (candidates < 2) {
+		return result;
 	}
 	CSEAnalysisState analysis(checkpoint, result);
 	CSEReplacementState state(analysis);
