@@ -6960,14 +6960,18 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		std::weak_ptr<NativeResources> native;
 	};
 	const auto capacity_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_CAPACITY_STEP");
-	REQUIRE((capacity_mode.empty() || capacity_mode == "1" || capacity_mode == "large" || capacity_mode == "smoke"));
+	REQUIRE((capacity_mode.empty() || capacity_mode == "1" || capacity_mode == "large" || capacity_mode == "smoke" ||
+	         capacity_mode == "entropy" || capacity_mode == "entropy_smoke"));
 	const bool capacity_step = !capacity_mode.empty();
+	const bool capacity_smoke = capacity_mode == "smoke" || capacity_mode == "entropy_smoke";
+	const bool high_entropy = capacity_mode == "entropy" || capacity_mode == "entropy_smoke";
 	const bool windowed_capacity = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WINDOWED_CAPACITY").empty();
 	REQUIRE((!windowed_capacity || capacity_step));
+	REQUIRE((!high_entropy || windowed_capacity));
 	constexpr idx_t group_rows = 524288, batch_rows = 8192;
-	const idx_t rows = (capacity_mode == "large"                    ? 16
-	                    : capacity_step && capacity_mode != "smoke" ? 4
-	                                                                : 1) *
+	const idx_t rows = (capacity_mode == "large"           ? 16
+	                    : capacity_step && !capacity_smoke ? 4
+	                                                       : 1) *
 	                       group_rows +
 	                   batch_rows;
 	const auto tuning_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_BASELINE");
@@ -7067,9 +7071,10 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	vector<OperationSample> operations;
 	const vector<string> targets {"pipeline.main.t", "oracle"};
 	const auto insert_rows = [&](idx_t path, idx_t first, idx_t count, const string &kind, idx_t sample) {
-		const auto sql = "INSERT INTO " + targets[path] +
-		                 " SELECT i,CASE WHEN i%19=0 THEN NULL ELSE rpad(i::VARCHAR,64,'x') END FROM range(" +
-		                 std::to_string(first) + "," + std::to_string(first + count) + ") t(i)";
+		const string value =
+		    high_entropy ? "sha256('rocks-base-entropy-v1:' || i::VARCHAR)" : "rpad(i::VARCHAR,64,'x')";
+		const auto sql = "INSERT INTO " + targets[path] + " SELECT i,CASE WHEN i%19=0 THEN NULL ELSE " + value +
+		                 " END FROM range(" + std::to_string(first) + "," + std::to_string(first + count) + ") t(i)";
 		const auto begin = std::chrono::steady_clock::now();
 		Execute(writer, sql);
 		const auto duration =
@@ -7118,6 +7123,20 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes() == 0);
 	if (tuning) {
 		Execute(writer, "CHECKPOINT");
+	}
+	if (high_entropy) {
+		for (const auto &target : targets) {
+			auto sample = RunQuery(writer, "SELECT id,value FROM " + target + " WHERE id IN (1,2,19) ORDER BY id");
+			REQUIRE(sample->RowCount() == 3);
+			REQUIRE(sample->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
+			REQUIRE(sample->Collection().GetValue(0, 1).GetValue<int64_t>() == 2);
+			REQUIRE(sample->Collection().GetValue(0, 2).GetValue<int64_t>() == 19);
+			REQUIRE(sample->Collection().GetValue(1, 0).GetValue<string>() ==
+			        "8763c5b1acc5d8ccb0c647121c0f9a5f0f04e6dc965eb38f5e786348fff4dd94");
+			REQUIRE(sample->Collection().GetValue(1, 1).GetValue<string>() ==
+			        "7e347fdf37af59c65437dde1352957bc3b594e2448239ac34db772e2e435095d");
+			REQUIRE(sample->Collection().GetValue(1, 2).IsNull());
+		}
 	}
 	if (operations_only) {
 		idx_t first = rows;
@@ -8292,6 +8311,10 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		old_reader.Commit();
 		REQUIRE(native->stats().active_iterators == 0);
 		REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+		if (windowed_capacity) {
+			Execute(writer, "COPY (SELECT * FROM pragma_storage_info('oracle')) TO " +
+			                    SQLString::ToString(proof_path + ".native_storage.csv") + " (FORMAT CSV, HEADER)");
+		}
 		return;
 	}
 	for (auto target : {string("pipeline.main.t"), string("oracle")}) {
