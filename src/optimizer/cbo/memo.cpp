@@ -728,6 +728,37 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 	ValidateExpressionOrigin(target, origin);
 	candidate.GetRootOutputBindings();
 	const auto insertion_target = GetDirectInsertionTarget(target, candidate.RootSnapshot(), output_mapping);
+	const auto &shared = candidate.shared_aggregate;
+	if (shared) {
+		if (&shared->memo.get() != this || insertion_target != target || (origin && origin->source != shared->source) ||
+		    !IsCurrentLogicalExpression(shared->source, shared->source_identity) ||
+		    GetExpressionGroup(shared->source) != target || !(GetLogicalPropertiesVersion(target) == shared->version) ||
+		    GetRepresentativeExpressionId(target) != shared->source || candidate.expressions.size() != 4) {
+			throw InvalidInputException("Shared aggregate has a different Memo, source, target or mapping");
+		}
+		auto &branches = GetChildGroups(shared->source);
+		auto &root = candidate.expressions.back();
+		auto &body = candidate.expressions[2];
+		auto &cte = root.snapshot->GetOperator().Cast<LogicalMaterializedCTE>();
+		auto &setop = body.snapshot->GetOperator().Cast<LogicalSetOperation>();
+		if (branches.size() != 2 || root.children.size() != 2 || root.children[0].group != branches[0] ||
+		    root.children[1].expression != CandidateExpressionId(2) || body.children.size() != 2 ||
+		    setop.type != LogicalOperatorType::LOGICAL_UNION || !setop.setop_all ||
+		    cte.materialize != CTEMaterialize::CTE_MATERIALIZE_ALWAYS || cte.column_count != setop.column_count) {
+			throw InvalidInputException("Shared aggregate has an incompatible producer or consumer plan");
+		}
+		for (idx_t i = 0; i < branches.size(); i++) {
+			auto &ref = candidate.expressions[i].snapshot->GetOperator().Cast<LogicalCTERef>();
+			if (body.children[i].expression != CandidateExpressionId(i) || ref.cte_index != cte.table_index ||
+			    ref.is_recurring || ref.correlated_columns ||
+			    ref.types != GetOperatorSnapshot(shared->source).GetChildOutputTypes()[i] ||
+			    (i && ref.table_index ==
+			              candidate.expressions[0].snapshot->GetOperator().Cast<LogicalCTERef>().table_index)) {
+				throw InvalidInputException("Shared aggregate has an invalid consumer mapping");
+			}
+		}
+	}
+
 	const auto &row_number = candidate.row_number;
 	if (row_number) {
 		if (&row_number->memo.get() != this ||
@@ -872,7 +903,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			result = InsertGroupExpressionInternal(
 			    std::move(expression.snapshot), std::move(children), expression.scan_source, partition_source,
 			    expression.partition_estimate, row_number && inserted.empty(), top_key_source, top_key_occurrence,
-			    origin, root ? insertion_target : GroupId());
+			    origin, root ? insertion_target : GroupId(), root && shared ? shared->source : GroupExpressionId());
 			if (root && result.group == insertion_target) {
 				return result;
 			}
@@ -951,7 +982,7 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
                                                   optional<NativePartitionEstimate> partition_estimate,
                                                   bool row_number_output, GroupExpressionId top_key_cover_source,
                                                   idx_t top_key_cover_occurrence, optional<ExpressionOrigin> origin,
-                                                  GroupId insertion_target) {
+                                                  GroupId insertion_target, GroupExpressionId shared_aggregate_source) {
 	if (!snapshot || snapshot->GetChildOutputBindings().size() != children.size()) {
 		throw InternalException("Memo child arity mismatch");
 	}
@@ -1008,6 +1039,7 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 	expression->snapshot = std::move(snapshot);
 	expression->children = std::move(children);
 	expression->partitioned_cover_source = partitioned_cover_source;
+	expression->shared_aggregate_source = shared_aggregate_source;
 	expression->top_key_cover_source = top_key_cover_source;
 	expression->top_key_cover_occurrence = top_key_cover_occurrence;
 	expression->partition_estimate = partition_estimate;
@@ -1385,6 +1417,9 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 	if (expression.snapshot->GetOperator().type == LogicalOperatorType::LOGICAL_TOP_N) {
 		hash = CombineHash(hash, expression.snapshot->GetOperator().Cast<LogicalTopN>().warn_unordered_offset);
 	}
+	if (expression.shared_aggregate_source.IsValid()) {
+		hash = CombineHash(hash, expression.shared_aggregate_source.index);
+	}
 	if (expression.partitioned_cover_source.IsValid()) {
 		hash = CombineHash(hash, expression.partitioned_cover_source.index);
 	}
@@ -1609,7 +1644,8 @@ bool Memo::GroupExpressionsEqual(const GroupExpression &left, const GroupExpress
 	    (left.partition_estimate && !(*left.partition_estimate == *right.partition_estimate))) {
 		return false;
 	}
-	if (left.partitioned_cover_source != right.partitioned_cover_source) {
+	if (left.partitioned_cover_source != right.partitioned_cover_source ||
+	    left.shared_aggregate_source != right.shared_aggregate_source) {
 		return false;
 	}
 	if (left.top_key_cover_source != right.top_key_cover_source ||
@@ -1796,6 +1832,18 @@ vector<idx_t> Memo::CollectEvaluationOccurrences(const GroupExpression &root) co
 			                          child_summary.occurrences.end());
 		}
 		std::sort(result.occurrences.begin(), result.occurrences.end());
+		if (expression.shared_aggregate_source.IsValid()) {
+			auto &source = *expressions[expression.shared_aggregate_source.index];
+			const auto &left = collect(source.children[0], level + 1).occurrences;
+			const auto &right = collect(source.children[1], level + 1).occurrences;
+			if (left.size() != 1 || right.size() != 1 || left == right || result.occurrences != left ||
+			    expression.children[0] != source.children[0] || source.occurrence || maximum_nodes < 2) {
+				throw InvalidInputException("Memo shared aggregate changed evaluation coverage");
+			}
+			// Each original branch has one consumer of the same proven producer.
+			result.occurrences.push_back(right[0]);
+			std::sort(result.occurrences.begin(), result.occurrences.end());
+		}
 		if (expression.partitioned_cover_source.IsValid()) {
 			const auto &source = *expressions[expression.partitioned_cover_source.index];
 			const auto &original = collect(source.children[0], level + 1).occurrences;

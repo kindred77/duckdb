@@ -473,6 +473,27 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 		rule.generate = GenerateCommonExpressionProjection;
 		registry.RegisterRule(std::move(rule));
 	}
+
+	NativeRuleDefinition shared;
+	shared.name = "common_subplan_aggregate";
+	shared.option = OptimizerType::COMMON_SUBPLAN;
+	shared.dependency = NativeRuleDependency::BINDING_REGION;
+	shared.pattern = MemoPattern::CreateOperatorPattern(
+	    LogicalOperatorType::LOGICAL_UNION, {MemoPattern::CreateGroupPattern(), MemoPattern::CreateGroupPattern()});
+	shared.root_predicate = [](const LogicalOperator &op) {
+		return op.Cast<LogicalSetOperation>().setop_all;
+	};
+	shared.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+		return !context.memo.GetExpressionOrigin(binding.expression);
+	};
+	shared.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		auto candidate = NativeCandidatePlan::CreateSharedAggregate(context.memo, binding.expression, context.budget,
+		                                                            context.optimizer.binder);
+		if (candidate) {
+			emit.EmitPlanCandidate(std::move(*candidate));
+		}
+	};
+	registry.RegisterRule(std::move(shared));
 }
 
 void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {

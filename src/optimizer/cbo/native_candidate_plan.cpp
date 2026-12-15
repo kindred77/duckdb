@@ -1,5 +1,14 @@
 #include "duckdb/optimizer/partitioned_execution.hpp"
 #include "duckdb/optimizer/group_by_top_key.hpp"
+#include "duckdb/optimizer/common_subplan_optimizer.hpp"
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/function/table/table_scan.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
+#include "duckdb/planner/logical_operator_visitor.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
@@ -28,6 +37,140 @@ namespace duckdb {
 namespace {
 struct TopKeyGenerationExhausted {};
 } // namespace
+
+static optional_ptr<const LogicalGet> SharedAggregateScan(const Memo &memo, GroupId group, SearchBudget &budget) {
+	bool aggregated = false;
+	for (;;) {
+		budget.CheckInterrupt();
+		if (!budget.TryConsumeWork(SearchWork::GENERATE) || memo.ResolveGroup(group) != group) {
+			return nullptr;
+		}
+		auto id = memo.GetRepresentativeExpressionId(group);
+		auto &snapshot = memo.GetOperatorSnapshot(id);
+		auto &op = snapshot.GetOperator();
+		auto &children = memo.GetChildGroups(id);
+		if (snapshot.GetOutputBindings() != memo.GetOriginalOutputBindings(group) ||
+		    !snapshot.IsLocalRewriteSafe([&]() { return budget.TryConsumeWork(SearchWork::GENERATE); }) ||
+		    ClassifyLogicalOperatorLocalRepeatability(op) != LogicalOperatorRepeatability::REPEATABLE) {
+			return nullptr;
+		}
+		auto &scalar = snapshot.GetScalarProperties([&]() { budget.CheckInterrupt(); });
+		bool barrier = false;
+		LogicalOperatorVisitor::EnumerateExpressions(
+		    op, [&](const unique_ptr<Expression> *expr) { barrier |= ExpressionBarrier::Contains(**expr); });
+		if (barrier || !scalar.supported_bindings || !scalar.can_push_order) {
+			return nullptr;
+		}
+		for (idx_t i = 0; i < scalar.node_count; i++) {
+			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+				return nullptr;
+			}
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_GET) {
+			auto &get = op.Cast<LogicalGet>();
+			if (!aggregated || !children.empty() || !TableScanFunction::SupportsBindDataCopy(get.function) ||
+			    !get.bind_data || get.bind_info || get.at_clause || get.dynamic_filters ||
+			    get.extra_info.sample_options || get.table_filters.HasFilters() || get.has_pushed_projection ||
+			    !get.scan_partition_indices.empty() || !get.parameters.empty() || !get.named_parameters.empty() ||
+			    get.source_ordinality != OrdinalityType::WITHOUT_ORDINALITY) {
+				return nullptr;
+			}
+			auto &bind = get.bind_data->Cast<TableScanBindData>();
+			if (bind.is_index_scan || bind.is_create_index || bind.order_options || bind.partitions_to_scan ||
+			    bind.index_template || !bind.table.IsDuckTable()) {
+				return nullptr;
+			}
+			return get;
+		}
+		if (children.size() != 1) {
+			return nullptr;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && !aggregated) {
+			if (op.Cast<LogicalAggregate>().preserve_input_order) {
+				return nullptr;
+			}
+			aggregated = true;
+			for (auto &expr : op.expressions) {
+				auto &agg = expr->Cast<BoundAggregateExpression>();
+				if (agg.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT) {
+					return nullptr;
+				}
+			}
+		} else if (op.type != LogicalOperatorType::LOGICAL_PROJECTION &&
+		           op.type != LogicalOperatorType::LOGICAL_FILTER) {
+			return nullptr;
+		}
+		group = children[0];
+	}
+}
+
+optional<NativeCandidatePlan> NativeCandidatePlan::CreateSharedAggregate(const Memo &memo, GroupExpressionId source,
+                                                                         SearchBudget &budget, Binder &binder) {
+	auto &op = memo.GetOperatorSnapshot(source).GetOperator();
+	auto &branches = memo.GetChildGroups(source);
+	auto target = memo.GetExpressionGroup(source);
+	if (op.type != LogicalOperatorType::LOGICAL_UNION || !op.Cast<LogicalSetOperation>().setop_all ||
+	    branches.size() != 2 || branches[0] == branches[1] || memo.ResolveGroup(target) != target ||
+	    memo.GetRepresentativeExpressionId(target) != source || !binder.context.HasActiveTransaction()) {
+		return nullopt;
+	}
+	auto version = memo.GetLogicalPropertiesVersion(target);
+	for (auto member : memo.GetLogicalGroupExpressions(target)) {
+		auto origin = memo.GetExpressionOrigin(member);
+		if (origin && origin->source == source &&
+		    memo.GetOperatorSnapshot(member).GetOperator().type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+			return nullopt;
+		}
+	}
+	auto left = SharedAggregateScan(memo, branches[0], budget);
+	if (!left) {
+		return nullopt;
+	}
+	auto right = SharedAggregateScan(memo, branches[1], budget);
+	if (!right || left->GetTable() != right->GetTable() || left->table_index == right->table_index) {
+		return nullopt;
+	}
+	auto plan = memo.CopyRepresentativePlan(source);
+	if (!CommonSubplanOptimizer::MatchSiblingOutputs(binder.context, plan)) {
+		return nullopt;
+	}
+	budget.CheckInterrupt();
+	auto &body = plan->Cast<LogicalSetOperation>();
+	auto producer = std::move(body.children[0]);
+	auto &types = producer->types;
+	if (producer->GetColumnBindings() != memo.GetOriginalOutputBindings(branches[0]) ||
+	    types.size() != body.column_count || body.correlated_column_count) {
+		return nullopt;
+	}
+	auto index = binder.GenerateTableIndex();
+	vector<Identifier> names;
+	for (idx_t i = 0; i < types.size(); i++) {
+		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+			return nullopt;
+		}
+		names.emplace_back("col" + to_string(i));
+	}
+	for (auto &child : body.children) {
+		child = make_uniq<LogicalCTERef>(binder.GenerateTableIndex(), index, types, names);
+	}
+	auto shared = make_uniq<LogicalMaterializedCTE>("shared", index, names.size(), std::move(producer), std::move(plan),
+	                                                CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+	shared->ResolveOperatorTypes();
+	auto root = NativeOperatorSnapshot::CaptureOperator(std::move(shared));
+	auto query = NativeOperatorSnapshot::CaptureOperator(std::move(root.children[1]));
+	NativeCandidatePlan result;
+	vector<NativeCandidateInput> inputs;
+	for (auto &child : query.children) {
+		auto ref = result.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(child)).snapshot, {});
+		inputs.push_back(NativeCandidateInput::NewExpression(ref));
+	}
+	auto consumers = result.AddExpression(std::move(query.snapshot), std::move(inputs));
+	result.AddExpression(std::move(root.snapshot), {NativeCandidateInput::ExistingGroup(branches[0]),
+	                                                NativeCandidateInput::NewExpression(consumers)});
+	result.shared_aggregate = make_uniq<SharedAggregateCertificate>(
+	    SharedAggregateCertificate {memo, source, memo.GetLogicalExpressionIdentity(source), version});
+	return result;
+}
 
 optional<NativeCandidatePlan> NativeCandidatePlan::CreateTopKeyRewrite(const Memo &memo, const MemoBinding &binding,
                                                                        SearchBudget &budget, Binder &binder,
@@ -484,9 +627,9 @@ const vector<ColumnBinding> &NativeCandidatePlan::GetRootOutputBindings() const 
 }
 
 void NativeCandidatePlan::CheckUnsealed() const {
-	if (top_key || row_number) {
+	if (top_key || row_number || shared_aggregate) {
 		throw InvalidInputException("Cannot modify or expose operator expressions in a sealed %s candidate",
-		                            top_key ? "TopKey" : "row-number");
+		                            top_key ? "TopKey" : (row_number ? "row-number" : "shared aggregate"));
 	}
 }
 
