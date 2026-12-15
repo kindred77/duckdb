@@ -1508,7 +1508,7 @@ TEST_CASE("CBO common subplan rule retains both executable plans in one Memo",
 		if (reordered) {
 			CHECK(selected.best->expression != source);
 		} else {
-			CHECK(selected.best->expression == (groups == rows ? (compact ? aggregate : source) : alternative));
+			CHECK(selected.best->expression == (compact ? aggregate : (groups == rows ? source : alternative)));
 		}
 		auto &candidates = engine.GetOptimizationContext(selected.best->context).cost_contexts;
 		for (auto &candidate : candidates) {

@@ -802,6 +802,12 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			// Adaptive fanout can avoid materialization and stop an unconsumed producer early.
 			break;
 		}
+		// Each chunk initializes its vector and heap segments even for a short final batch.
+		const auto &block = input.cte_materialization_block;
+		if (!lower_bound && block) {
+			const auto chunks = std::ceil(input.inputs[0].local_rows / double(STANDARD_VECTOR_SIZE));
+			cpu = AddCost(cpu, MultiplyCost(chunks, double(block->vector_bytes.size())));
+		}
 		cpu = AddCost(cpu, input.inputs[0].local_rows);
 		read_bytes = MultiplyCost(input.inputs[0].local_rows, input.inputs[0].width_bytes);
 		write_bytes = read_bytes;
@@ -810,7 +816,6 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		if (!children.empty()) {
 			child_startup = AddCost(child_startup, children[0].total - children[0].startup);
 		}
-		const auto &block = input.cte_materialization_block;
 		const auto estimated_bytes =
 		    CTEMaterializationBytes(input.inputs[0].local_rows, input.inputs[0].width_bytes, block);
 		if (adaptive_cte) {
