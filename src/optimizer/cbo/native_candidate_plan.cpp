@@ -131,7 +131,8 @@ optional<NativeCandidatePlan> NativeCandidatePlan::CreateSharedAggregate(const M
 		return nullopt;
 	}
 	auto plan = memo.CopyRepresentativePlan(source);
-	if (!CommonSubplanOptimizer::MatchSiblingOutputs(binder.context, plan)) {
+	auto right_slots = CommonSubplanOptimizer::MatchSiblingOutputs(binder.context, plan);
+	if (right_slots.empty()) {
 		return nullopt;
 	}
 	budget.CheckInterrupt();
@@ -144,14 +145,26 @@ optional<NativeCandidatePlan> NativeCandidatePlan::CreateSharedAggregate(const M
 	}
 	auto index = binder.GenerateTableIndex();
 	vector<Identifier> names;
+	bool reordered = false;
 	for (idx_t i = 0; i < types.size(); i++) {
 		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
 			return nullopt;
 		}
+		reordered |= right_slots[i] != i;
 		names.emplace_back("col" + to_string(i));
 	}
 	for (auto &child : body.children) {
 		child = make_uniq<LogicalCTERef>(binder.GenerateTableIndex(), index, types, names);
+	}
+	if (reordered) {
+		for (idx_t i = 0; i < right_slots.size(); i++) {
+			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+				return nullopt;
+			}
+		}
+		body.children[1] = CommonSubplanOptimizer::ProjectCTERef(binder, std::move(body.children[1]), right_slots);
+	} else {
+		right_slots.clear();
 	}
 	auto shared = make_uniq<LogicalMaterializedCTE>("shared", index, names.size(), std::move(producer), std::move(plan),
 	                                                CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
@@ -161,14 +174,20 @@ optional<NativeCandidatePlan> NativeCandidatePlan::CreateSharedAggregate(const M
 	NativeCandidatePlan result;
 	vector<NativeCandidateInput> inputs;
 	for (auto &child : query.children) {
-		auto ref = result.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(child)).snapshot, {});
-		inputs.push_back(NativeCandidateInput::NewExpression(ref));
+		auto consumer = NativeOperatorSnapshot::CaptureOperator(std::move(child));
+		vector<NativeCandidateInput> children;
+		if (!consumer.children.empty()) {
+			auto ref = NativeOperatorSnapshot::CaptureOperator(std::move(consumer.children[0]));
+			children.push_back(NativeCandidateInput::NewExpression(result.AddExpression(std::move(ref.snapshot), {})));
+		}
+		auto id = result.AddExpression(std::move(consumer.snapshot), std::move(children));
+		inputs.push_back(NativeCandidateInput::NewExpression(id));
 	}
 	auto consumers = result.AddExpression(std::move(query.snapshot), std::move(inputs));
 	result.AddExpression(std::move(root.snapshot), {NativeCandidateInput::ExistingGroup(branches[0]),
 	                                                NativeCandidateInput::NewExpression(consumers)});
 	result.shared_aggregate = make_uniq<SharedAggregateCertificate>(
-	    SharedAggregateCertificate {memo, source, memo.GetLogicalExpressionIdentity(source), version});
+	    SharedAggregateCertificate {memo, source, memo.GetLogicalExpressionIdentity(source), version, std::move(right_slots)});
 	return result;
 }
 

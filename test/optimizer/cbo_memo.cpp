@@ -1248,7 +1248,7 @@ TEST_CASE("CBO Memo does not merge independent source occurrences", "[cbo]") {
 	REQUIRE(memo.ResolveGroup(a) != memo.ResolveGroup(b));
 }
 
-TEST_CASE("CBO matches the row domain and ordered outputs of independent aggregate branches",
+TEST_CASE("CBO matches the row domain and output permutations of independent aggregate branches",
           "[cbo][cbo_memo][cbo_shared_match]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -1271,29 +1271,36 @@ TEST_CASE("CBO matches the row domain and ordered outputs of independent aggrega
 		return result;
 	};
 	const string branch = "SELECT k, count(*) FROM a GROUP BY k";
-	CHECK(matches(branch, branch));
-	CHECK(matches(branch, "SELECT x.k AS key_col, count(*) AS n FROM a x GROUP BY x.k"));
-	CHECK_FALSE(matches(branch, "SELECT count(*), k FROM a GROUP BY k"));
-	CHECK_FALSE(matches(branch, "SELECT v, count(*) FROM a GROUP BY v"));
-	CHECK_FALSE(matches(branch, "SELECT k, count(*) FROM b GROUP BY k"));
-	CHECK_FALSE(matches(branch, "SELECT k, count(v) FROM a GROUP BY k"));
+	CHECK(matches(branch, branch) == vector<idx_t> {0, 1});
+	CHECK(matches(branch, "SELECT x.k AS key_col, count(*) AS n FROM a x GROUP BY x.k") == vector<idx_t> {0, 1});
+	CHECK(matches(branch, "SELECT count(*), k FROM a GROUP BY k") == vector<idx_t> {1, 0});
+	const string repeated = "SELECT k, k, count(*) FROM a GROUP BY k";
+	CHECK(matches(repeated, "SELECT count(*), k, k FROM a GROUP BY k") == vector<idx_t> {2, 0, 1});
+	CHECK(matches(repeated, "SELECT count(*), k, count(*) FROM a GROUP BY k").empty());
+	CHECK(matches(branch, "SELECT count(*), k::DOUBLE FROM a GROUP BY k").empty());
+	CHECK(matches(branch, "SELECT v, count(*) FROM a GROUP BY v").empty());
+	CHECK(matches(branch, "SELECT k, count(*) FROM b GROUP BY k").empty());
+	CHECK(matches(branch, "SELECT k, count(v) FROM a GROUP BY k").empty());
 	const string filtered = "SELECT k, count(*) FROM a WHERE v > ";
-	CHECK(matches(filtered + "1 GROUP BY k", filtered + "1 GROUP BY k"));
-	CHECK_FALSE(matches(filtered + "1 GROUP BY k", filtered + "2 GROUP BY k"));
+	CHECK(matches(filtered + "1 GROUP BY k", filtered + "1 GROUP BY k") == vector<idx_t> {0, 1});
+	CHECK(matches(filtered + "1 GROUP BY k", filtered + "2 GROUP BY k").empty());
 	const string random = "SELECT k, random() FROM a GROUP BY k";
-	CHECK_FALSE(matches(random, random));
+	CHECK(matches(random, random).empty());
 	con.Rollback();
 }
 
 TEST_CASE("CBO certifies two aggregate consumers in the original UNION ALL group",
           "[cbo][cbo_memo][cbo_shared_certificate]") {
+	const bool reordered = GENERATE(false, true);
+	const idx_t nodes = reordered ? 5 : 4;
+	CAPTURE(reordered);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT, v BIGINT); CREATE TABLE b(k BIGINT, v BIGINT)"));
 	con.BeginTransaction();
 	const string branch = "SELECT k, count(*) FROM a GROUP BY k";
 	Parser parser(*con.context);
-	parser.ParseQuery(branch + " UNION ALL " + branch);
+	parser.ParseQuery(branch + " UNION ALL " + (reordered ? "SELECT count(*), k FROM a GROUP BY k" : branch));
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	Memo memo;
@@ -1309,7 +1316,7 @@ TEST_CASE("CBO certifies two aggregate consumers in the original UNION ALL group
 	auto make = [&]() {
 		auto plan = NativeCandidatePlan::CreateSharedAggregate(memo, source, budget, *planner.binder);
 		REQUIRE(plan);
-		REQUIRE(plan->GetExpressionCount() == 4);
+		REQUIRE(plan->GetExpressionCount() == nodes);
 		REQUIRE_THROWS(plan->GetRootSnapshot());
 		return std::move(*plan);
 	};
@@ -1317,7 +1324,7 @@ TEST_CASE("CBO certifies two aggregate consumers in the original UNION ALL group
 	Memo other;
 	auto other_root = other.InsertLogicalPlan(memo.CopyRepresentativePlan(root));
 	REQUIRE_THROWS(other.InsertEquivalentPlan(other_root, make()));
-	for (idx_t allowed = 0; allowed < 4; allowed++) {
+	for (idx_t allowed = 0; allowed < nodes; allowed++) {
 		idx_t calls = 0;
 		CHECK_FALSE(memo.InsertEquivalentPlan(root, make(), {}, [&]() { return calls++ < allowed; }));
 		CHECK(memo.GetGroupCount() == groups);
@@ -1340,7 +1347,9 @@ TEST_CASE("CBO certifies two aggregate consumers in the original UNION ALL group
 	REQUIRE(body.setop_all);
 	REQUIRE(body.children.size() == 2);
 	auto &left = body.children[0]->Cast<LogicalCTERef>();
-	auto &right = body.children[1]->Cast<LogicalCTERef>();
+	REQUIRE(body.children[1]->type ==
+	        (reordered ? LogicalOperatorType::LOGICAL_PROJECTION : LogicalOperatorType::LOGICAL_CTE_REF));
+	auto &right = (reordered ? body.children[1]->children.at(0) : body.children[1])->Cast<LogicalCTERef>();
 	CHECK(left.cte_index == cte.table_index);
 	CHECK(right.cte_index == cte.table_index);
 	CHECK(left.table_index != right.table_index);
@@ -1363,7 +1372,7 @@ TEST_CASE("CBO rejects unproven shared aggregate sources before publication",
 	const vector<string> queries {
 	    branch + " UNION " + branch,
 	    branch + " UNION ALL SELECT k, count(*) FROM b GROUP BY k",
-	    branch + " UNION ALL SELECT count(*), k FROM a GROUP BY k",
+	    branch + " UNION ALL SELECT k, k FROM a GROUP BY k",
 	    branch + " UNION ALL SELECT k, count(*) FROM a WHERE v > 0 GROUP BY k",
 	    random + " UNION ALL " + random,
 	    ordered + " UNION ALL " + ordered,
@@ -1404,15 +1413,16 @@ static string SharedAggregateBranch(idx_t key_columns) {
 
 TEST_CASE("CBO common subplan rule retains both executable plans in one Memo",
           "[cbo][cbo_memo][cbo_shared_certificate]") {
-	const SharedAggregateInput inputs[] = {{100, 4, 1}, {1024, 4, 640}, {1024, 1024, 640}};
-	const auto [rows, groups, key_columns] = inputs[GENERATE(0, 1, 2)];
+	const SharedAggregateInput inputs[] = {{100, 4, 1}, {1024, 4, 640}, {1024, 1024, 640}, {100, 4, 2}};
+	const auto [rows, groups, key_columns] = inputs[GENERATE(0, 1, 2, 3)];
+	const bool reordered = key_columns == 2;
 	CAPTURE(rows, groups, key_columns);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT i % " + to_string(groups) + " AS k FROM range(" +
 	                          to_string(rows) + ") t(i)"));
 	const string branch = SharedAggregateBranch(key_columns);
-	const string sql = branch + " UNION ALL " + branch;
+	const string sql = branch + " UNION ALL " + (reordered ? "SELECT count(*), k, k FROM a GROUP BY k" : branch);
 	auto independent = con.Prepare(sql);
 	auto shared = con.Prepare(sql);
 	REQUIRE_FALSE(independent->HasError());
@@ -1486,18 +1496,21 @@ TEST_CASE("CBO common subplan rule retains both executable plans in one Memo",
 			REQUIRE(result->GetTypes().size() == key_columns + 1);
 			auto values = result->Collection().GetRows();
 			vector<idx_t> counts(groups, 0);
+			vector<idx_t> reversed(groups, 0);
 			for (idx_t row = 0; row < groups * 2; row++) {
-				auto key = values.GetValue(0, row);
-				counts.at(key.GetValue<int64_t>())++;
+				const bool swapped = reordered && values.GetValue(0, row) == Value::BIGINT(rows / groups);
+				auto key = values.GetValue(swapped ? 1 : 0, row);
+				(swapped ? reversed : counts).at(key.GetValue<int64_t>())++;
 				for (idx_t col = 2; col <= key_columns; col++) {
 					if (values.GetValue(col, row) != key) {
 						CAPTURE(col, row);
 						FAIL("Shared aggregate key changed");
 					}
 				}
-				CHECK(values.GetValue(1, row) == Value::BIGINT(rows / groups));
+				CHECK(values.GetValue(swapped ? 0 : 1, row) == Value::BIGINT(rows / groups));
 			}
-			CHECK(counts == vector<idx_t>(groups, 2));
+			CHECK(counts == vector<idx_t>(groups, reordered ? 1 : 2));
+			CHECK(reversed == vector<idx_t>(groups, reordered ? 1 : 0));
 		}
 	}
 }

@@ -968,18 +968,18 @@ private:
 	};
 
 public:
-	bool MatchSiblingOutputs(unique_ptr<LogicalOperator> &root) {
+	vector<idx_t> MatchSiblingOutputs(unique_ptr<LogicalOperator> &root) {
 		if (root->children.size() != 2) {
-			return false;
+			return {};
 		}
 		auto &left = root->children[0];
 		auto &right = root->children[1];
 		if (left->types.empty() || left->types.size() != right->types.size()) {
-			return false;
+			return {};
 		}
 		for (idx_t i = 0; i < left->types.size(); i++) {
 			if (!left->types[i].EqualsIncludingCollation(right->types[i])) {
-				return false;
+				return {};
 			}
 		}
 
@@ -989,10 +989,37 @@ public:
 		auto lhs = operator_infos.at(left).signature;
 		auto rhs = operator_infos.at(right).signature;
 		if (!lhs || !rhs || !RefersToSameObject(*lhs, *rhs)) {
-			return false;
+			return {};
 		}
 		// Expandable projections can have the same row domain but different output slots.
-		return GetCanonicalBindings(*left) == GetCanonicalBindings(*right);
+		auto producer = GetCanonicalBindings(*left);
+		auto consumer = GetCanonicalBindings(*right);
+		if (producer.size() != left->types.size() || consumer.size() != producer.size()) {
+			return {};
+		}
+		vector<idx_t> slots;
+		slots.reserve(producer.size());
+		if (producer == consumer) {
+			for (idx_t i = 0; i < producer.size(); i++) {
+				slots.push_back(i);
+			}
+			return slots;
+		}
+		column_binding_map_t<idx_t> available;
+		for (idx_t i = 0; i < producer.size(); i++) {
+			if (!available.emplace(producer[i], i).second) {
+				return {};
+			}
+		}
+		for (idx_t i = 0; i < consumer.size(); i++) {
+			auto match = available.find(consumer[i]);
+			if (match == available.end() || !right->types[i].EqualsIncludingCollation(left->types[match->second])) {
+				return {};
+			}
+			slots.push_back(match->second);
+			available.erase(match);
+		}
+		return slots;
 	}
 
 	void FindCommonSubplans(reference<unique_ptr<LogicalOperator>> root) {
@@ -1241,19 +1268,8 @@ public:
 				}
 				auto new_bindings = cte_refs.back()->GetColumnBindings();
 				if (needs_projection[subplan_idx]) {
-					// Preserve each subplan's original output order when it differs from the
-					// materialized CTE.
-					vector<unique_ptr<Expression>> select_list;
-					for (auto cte_col_idx : cte_column_indexes[subplan_idx]) {
-						select_list.emplace_back(make_uniq<BoundColumnRefExpression>(
-						    types[cte_col_idx], ColumnBinding(cte_ref_index, ProjectionIndex(cte_col_idx))));
-					}
-
-					// Place the projection on top
-					auto proj =
-					    make_uniq<LogicalProjection>(optimizer.binder.GenerateTableIndex(), std::move(select_list));
-					proj->children.emplace_back(std::move(cte_refs.back()));
-					cte_refs.back() = std::move(proj);
+					cte_refs.back() = CommonSubplanOptimizer::ProjectCTERef(
+					    optimizer.binder, std::move(cte_refs.back()), cte_column_indexes[subplan_idx]);
 					new_bindings = cte_refs.back()->GetColumnBindings();
 				}
 				D_ASSERT(old_bindings[subplan_idx].size() == new_bindings.size());
@@ -1901,7 +1917,21 @@ private:
 CommonSubplanOptimizer::CommonSubplanOptimizer(Optimizer &optimizer_p) : optimizer(optimizer_p) {
 }
 
-bool CommonSubplanOptimizer::MatchSiblingOutputs(ClientContext &context, unique_ptr<LogicalOperator> &root) {
+unique_ptr<LogicalOperator> CommonSubplanOptimizer::ProjectCTERef(Binder &binder, unique_ptr<LogicalOperator> ref,
+                                                                  const vector<idx_t> &slots) {
+	auto &cte = ref->Cast<LogicalCTERef>();
+	vector<unique_ptr<Expression>> expressions;
+	expressions.reserve(slots.size());
+	for (auto slot : slots) {
+		expressions.push_back(make_uniq<BoundColumnRefExpression>(
+		    cte.chunk_types.at(slot), ColumnBinding(cte.table_index, ProjectionIndex(slot))));
+	}
+	auto projection = make_uniq<LogicalProjection>(binder.GenerateTableIndex(), std::move(expressions));
+	projection->children.push_back(std::move(ref));
+	return projection;
+}
+
+vector<idx_t> CommonSubplanOptimizer::MatchSiblingOutputs(ClientContext &context, unique_ptr<LogicalOperator> &root) {
 	CommonSubplanFinder finder(context);
 	return finder.MatchSiblingOutputs(root);
 }
