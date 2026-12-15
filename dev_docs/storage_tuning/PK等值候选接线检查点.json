@@ -45,5 +45,19 @@
       "pk_sql_lookup_context_merge_green_01",
       "pk_sql_lookup_context_merge_cli_01"
     ]
+  },
+  "latest_integration": {
+    "merge": "ea9e96e1877a2b6fb78b198ccad902c721dcd54b",
+    "build_seconds": 53.37073289998807,
+    "product_tests": 4,
+    "product_seconds": 8,
+    "cli_cases": 39,
+    "frozen": true,
+    "archive": "string_cte_merged",
+    "runs": [
+      "pk_sql_lookup_string_cte_merge_green_01",
+      "pk_sql_lookup_string_cte_merge_cli_01",
+      "pk_sql_lookup_string_cte_regression_cli_01"
+    ]
   }
 }
