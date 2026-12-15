@@ -479,14 +479,15 @@ TEST_CASE("CBO dense count updates and projection setup preserve startup and low
 	projection.inputs = {input.output};
 	projection.output = input.output;
 	auto ordinary = model.Estimate(projection, resources, {mixed});
-	projection.dense_finalize_projection = true;
+	const auto source = GENERATE(CostFinalizeSource::PERFECT_HASH, CostFinalizeSource::UNGROUPED);
+	projection.finalize_source = source;
 	auto finalize = model.Estimate(projection, resources, {mixed});
 	CHECK(finalize.total > ordinary.total);
 	CHECK(finalize.startup - ordinary.startup == Approx(finalize.total - ordinary.total));
 	CHECK(model.GetLowerBound(projection, resources).total <= finalize.total);
 	projection.operation = CostOperation::VECTOR_PROJECTION;
 	REQUIRE_THROWS_WITH(model.Estimate(projection, resources, {mixed}),
-	                    Catch::Contains("Dense finalization requires a projection"));
+	                    Catch::Contains("Aggregate finalization requires a projection"));
 }
 
 TEST_CASE("CBO unary cost profiles preserve lower bounds and child feasibility", "[cbo][cbo_cost_search]") {

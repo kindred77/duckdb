@@ -3750,11 +3750,13 @@ TEST_CASE("CBO common aggregate states retain the exact volatile input boundary 
 	con.Rollback();
 }
 
-TEST_CASE("CBO weighs shared integer updates against finalization on dense groups",
+TEST_CASE("CBO weighs shared integer updates against finalization on dense and ungrouped inputs",
           "[cbo][cbo_native_rules][cbo_dense_aggregate_updates]") {
 	const bool large = GENERATE(false, true);
 	const bool reuse_sum = GENERATE(false, true);
-	const auto rows = large ? 1048576 : 32768;
+	const bool grouped = GENERATE(false, true);
+	const auto rows = large ? 1048576 : (grouped ? 32768 : 128);
+	CAPTURE(grouped, rows, reuse_sum);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE dense_input AS SELECT (i%16)::INTEGER AS g, "
@@ -3762,7 +3764,8 @@ TEST_CASE("CBO weighs shared integer updates against finalization on dense group
 	                          to_string(rows) + ") t(i)"));
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	parser.ParseQuery(string("SELECT g,avg(x),") + (reuse_sum ? "sum" : "count") + "(x) FROM dense_input GROUP BY g");
+	parser.ParseQuery(string(grouped ? "SELECT g,avg(x)," : "SELECT avg(x),") + (reuse_sum ? "sum" : "count") +
+	                  "(x) FROM dense_input" + (grouped ? " GROUP BY g" : ""));
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	planner.plan->ResolveOperatorTypes();
@@ -3790,16 +3793,17 @@ TEST_CASE("CBO weighs shared integer updates against finalization on dense group
 		total = result.best->cost.total;
 		auto fixed =
 		    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
-		const bool shared = large && reuse_sum;
+		const bool shared = large && (!grouped || reuse_sum);
 		CHECK(CommonAggregateCalls(*fixed, "avg") == (shared ? 0 : 1));
-		CHECK(CommonAggregateCalls(*fixed, "sum") == (reuse_sum ? 1 : 0));
+		CHECK(CommonAggregateCalls(*fixed, "sum") == (shared || reuse_sum ? 1 : 0));
 		CHECK(CommonAggregateCalls(*fixed, "count") == (shared || !reuse_sum ? 1 : 0));
 		auto node = result.best;
 		while (!node->input.aggregate_state_work) {
 			REQUIRE(node->children.size() == 1);
 			node = node->children[0];
 		}
-		REQUIRE(node->input.operation == CostOperation::PERFECT_HASH_AGGREGATE);
+		REQUIRE(node->input.operation ==
+		        (grouped ? CostOperation::PERFECT_HASH_AGGREGATE : CostOperation::UNGROUPED_AGGREGATE));
 		CHECK(node->input.aggregate_state_work->update_rows == 2 * rows);
 	}
 	con.Rollback();

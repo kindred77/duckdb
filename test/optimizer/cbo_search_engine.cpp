@@ -1261,7 +1261,7 @@ TEST_CASE("CBO finalizer-only seeds do not inspect unused provisional metadata",
 	con.Rollback();
 }
 
-TEST_CASE("CBO retains a higher cost child when dense finalization changes the parent cost",
+TEST_CASE("CBO retains a higher cost child when aggregate finalization changes the parent cost",
           "[cbo][cbo_search_engine][cbo_dense_projection_frontier]") {
 	const bool prune = GENERATE(false, true);
 	const bool reverse = GENERATE(false, true);
@@ -1291,7 +1291,7 @@ TEST_CASE("CBO retains a higher cost child when dense finalization changes the p
 		return FrameworkRequest();
 	};
 	dense.cost.inputs = {CostRelation()};
-	dense.cost.operation = CostOperation::PERFECT_HASH_AGGREGATE;
+	dense.cost.operation = GENERATE(CostOperation::PERFECT_HASH_AGGREGATE, CostOperation::UNGROUPED_AGGREGATE);
 	dense.cost.allocated_groups = 1;
 	auto ordinary = FrameworkLeaf(middle, 3, 10);
 	ordinary.children = {child};
@@ -1307,8 +1307,7 @@ TEST_CASE("CBO retains a higher cost child when dense finalization changes the p
 		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
 		result.cost.operation = CostOperation::PROJECTION;
 		result.cost.inputs = {CostRelation()};
-		result.cost.dense_finalize_projection =
-		    owner.children[0]->input.operation == CostOperation::PERFECT_HASH_AGGREGATE;
+		result.cost.finalize_source = GetFinalizeSource(owner.children[0]->input.operation);
 		return optional<FinalizedCandidate>(std::move(result));
 	};
 	provider.candidates = {leaf, dense, ordinary, parent};

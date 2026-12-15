@@ -1374,8 +1374,9 @@ struct NativePhysicalCandidateProvider::State {
 		cost.extra_cpu_work =
 		    EstimateProjectionExpressionWork(rows, expression_work, double(projection.vector_expressions));
 		cost.projection_memory_bytes.reset();
-		cost.dense_finalize_projection = projection.integer_finalize && rows > 0 && selected_input &&
-		                                 selected_input->input.operation == CostOperation::PERFECT_HASH_AGGREGATE;
+		cost.finalize_source = projection.integer_finalize && rows > 0 && selected_input
+		                           ? GetFinalizeSource(selected_input->input.operation)
+		                           : CostFinalizeSource::NONE;
 		if (rows == 0) {
 			return;
 		}
@@ -1920,8 +1921,13 @@ struct NativePhysicalCandidateProvider::State {
 			state_work.initialize_states = MinValue(std::numeric_limits<double>::max(), output_groups * functions);
 		}
 
-		cost.operation = perfect ? CostOperation::PERFECT_HASH_AGGREGATE
-		                         : (partitioned ? CostOperation::PARTITIONED_AGGREGATE : CostOperation::HASH_AGGREGATE);
+		if (ungrouped) {
+			cost.operation = CostOperation::UNGROUPED_AGGREGATE;
+		} else if (perfect) {
+			cost.operation = CostOperation::PERFECT_HASH_AGGREGATE;
+		} else {
+			cost.operation = partitioned ? CostOperation::PARTITIONED_AGGREGATE : CostOperation::HASH_AGGREGATE;
+		}
 		cost.groups = cost.output.local_rows;
 		if (!perfect) {
 			cost.group_state_bytes = NativeCandidateAdd(64, cost.output.width_bytes);
@@ -3259,11 +3265,30 @@ struct NativePhysicalCandidateProvider::State {
 		    });
 	}
 
+	bool PreservesScanPopulation(const CostContext &producer, NativeCandidateWork &work) {
+		reference<const CostContext> current = producer;
+		while (current.get().native_parameters) {
+			work.Step();
+			const auto &node = current.get();
+			const auto &parameters = *node.native_parameters;
+			if (parameters.implementation == NativePhysicalImplementation::TABLE_SCAN && node.children.empty()) {
+				auto &get = memo.GetOperatorSnapshot(parameters.expression).GetOperator().Cast<LogicalGet>();
+				return !get.table_filters.HasFilters() && !get.dynamic_filters && !get.extra_info.sample_options;
+			}
+			if (parameters.implementation != NativePhysicalImplementation::PROJECTION || node.children.size() != 1) {
+				break;
+			}
+			current = *node.children[0];
+		}
+		return false;
+	}
+
 	CostCTEStorageBlock CTEStorageLayout(GroupExpressionId expression, const vector<LogicalType> &types,
 	                                     const CostContext &producer, NativeCandidateWork &work) {
 		auto &buffers = BufferManager::GetBufferManager(context);
 		CostCTEStorageBlock block {buffers.GetBlockSize(), buffers.GetBlockAllocSize(), {}};
 		optional<FunctionInputColumns> columns;
+		optional<bool> use_totals;
 		for (idx_t slot = 0; slot < types.size(); slot++) {
 			work.Step();
 			const auto type = types[slot].InternalType();
@@ -3291,10 +3316,30 @@ struct NativePhysicalCandidateProvider::State {
 			    !StringStats::HasMaxStringLength(*stats)) {
 				continue;
 			}
-			const auto length = StringStats::MaxStringLength(*stats);
+			const idx_t maximum = StringStats::MaxStringLength(*stats);
 			const auto minimum = StringStats::MinStringLength(*stats);
-			if (length <= string_t::INLINE_LENGTH || !minimum.IsValid() || minimum.GetIndex() != length) {
+			if (!minimum.IsValid() || minimum.GetIndex() <= string_t::INLINE_LENGTH) {
 				continue;
+			}
+			auto length = maximum;
+			if (minimum.GetIndex() != maximum) {
+				if (maximum > block.payload_bytes || minimum.GetIndex() > maximum) {
+					continue;
+				}
+				// Only use additive lengths for the original scan population.
+				length = minimum.GetIndex() + (maximum - minimum.GetIndex()) / 2;
+				const auto total = StringStats::TotalStringLength(*stats);
+				if (total.IsValid() && columns->rows.IsValid() && columns->rows.GetIndex()) {
+					if (!use_totals) {
+						use_totals = PreservesScanPopulation(producer, work);
+					}
+					if (*use_totals) {
+						const auto average = total.GetIndex() / columns->rows.GetIndex();
+						if (average >= minimum.GetIndex() && average <= maximum) {
+							length = average;
+						}
+					}
+				}
 			}
 			if (length > block.payload_bytes) {
 				const auto bytes =
