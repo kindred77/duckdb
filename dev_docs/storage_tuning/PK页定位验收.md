@@ -37,3 +37,5 @@
 
 
 最终源、六模块、cache与驱动另归档lookup_page_final_20261215a；格式整理前候选窗口保留原冻结身份，不把最终重链模块说成原A/B模块。
+
+共享远端6c9f571777b/8be3d031e05已审查并正常合并：过滤/统计依赖证明保留原输出槽、成员/孩子/CTE读取位置，Memo/性质变化重验，完整证明才发布。公共native_filter_properties.hpp/statistics_provider.hpp闭包六目标真实13步/74.742秒重建通过；lookup_page_merge_green_01为14项/13秒、0skip、冻结通过，覆盖页定位/PK批读/bitmap、CBO实际源/列事实/staged/绑定及SQL多tablet。core C++仍OFF，不冒称远端202项core检查；当前源/六模块/cache及实际CBO改动源归档lookup_page_merged_20261215a，原微窗口及474条代表仍绑定原冻结模块，不重复旧性能窗口。

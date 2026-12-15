@@ -130,5 +130,24 @@
   },
   "build_failure": "linear_build_01: test initializer narrowed idx_t group.row_count into uint32_t first_row_ordinal; fixed bounded synthetic value cast, not a product RED",
   "archive": "F:/db_test_data/storage_tuning_20261213/evidence/lookup_page_final_20261215a",
-  "manifest_sha256": "ffa1141df2bcbc3c26a1dbacb5ee71420278850fd56ad9d42df1c54e36450e83"
+  "manifest_sha256": "ffa1141df2bcbc3c26a1dbacb5ee71420278850fd56ad9d42df1c54e36450e83",
+  "integration": {
+    "head": "5b0f5a164bfa500acfdd62a2b69ea88a5500443d",
+    "remote": "8be3d031e05",
+    "reviewed_commits": [
+      "6c9f571777b",
+      "8be3d031e05"
+    ],
+    "build": ".superpowers/sdd/storage_s2_s3/runs/lookup_page_merge_build_01",
+    "build_steps": 13,
+    "build_seconds": 74.7420362001285,
+    "gate": "F:/db_test_data/storage_tuning_20261213/runs/lookup_page_merge_green_01",
+    "passed": 14,
+    "skipped": 0,
+    "seconds": 13,
+    "frozen_unchanged": true,
+    "core_cpp_tests_enabled": false,
+    "manifest": "F:/db_test_data/storage_tuning_20261213/evidence/lookup_page_merged_20261215a/manifest.json",
+    "manifest_sha256": "1e0784dff0c30702978ddca5e3112aa205051d15c21e0c04ace8bc35b72b5e67"
+  }
 }
