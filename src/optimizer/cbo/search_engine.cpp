@@ -1146,6 +1146,9 @@ struct SearchEngine::State {
 			}
 			if (feasible) {
 				Submit(context, id, candidate, children, true);
+				if (candidate.complete_for_template && !context.prepared_seed) {
+					context.prepared_seed = make_uniq<SearchCandidate>(std::move(candidate));
+				}
 			}
 		}
 
@@ -1411,8 +1414,15 @@ struct SearchEngine::State {
 						continue;
 					}
 					scheduled_expressions.insert(physical.index);
-					auto prepared = search.implementations.PrepareCandidate(physical, owner.key.required,
-					                                                        owner.key.environment, search.budget);
+					SearchCandidateBatch prepared;
+					if (owner.prepared_seed && owner.prepared_seed->physical_expression == physical) {
+						// Reuse preparation only. The expression job still optimizes children and finalizes cost.
+						prepared.candidates.push_back(std::move(*owner.prepared_seed));
+						owner.prepared_seed.reset();
+					} else {
+						prepared = search.implementations.PrepareCandidate(physical, owner.key.required,
+						                                                   owner.key.environment, search.budget);
+					}
 					search.CheckStable();
 					for (auto &candidate : prepared.candidates) {
 						auto &descriptor = search.memo.GetPhysicalExpression(physical);
