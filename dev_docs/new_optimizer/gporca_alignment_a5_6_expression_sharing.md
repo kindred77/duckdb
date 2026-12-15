@@ -123,6 +123,7 @@ SELECT a, sum(b) FROM t GROUP BY a;
 - [x] [统计视图复用紧凑列映射](gporca_alignment_a5_6_cse_planning_work.md#统计视图复用紧凑列映射)。同序别名复用列数组，换序同步移动列统计及唯一键。
 - [x] [快照冻结、定价和布局校验共用列数组](gporca_alignment_a5_6_cse_planning_work.md#统计快照共用列数组)。导出继续独立复制统计对象，原生推导取得副本前先验证布局。
 - [x] [代表投影和过滤规则调整后的客户端复测](gporca_alignment_a5_6_cse_client_measurement.md#代表投影和过滤规则调整后的客户端复测)。两轮 552 个样本通过，宽投影和单行过滤均未触发规划预警。
+- [x] [只读表达式估计后的客户端复测](gporca_alignment_a5_6_cse_client_measurement.md#只读表达式估计后的客户端复测)。长串聚合和 Unicode 留出两轮仍超线。
 - [ ] 优先拆分长串聚合与 Unicode 留出的规划增量，检查规则生成、种子及正式候选准备是否重复，保留同版 ABBA 和无重复聚合对照。
 - [ ] 继续核对短串候选落选及单行长串候选胜出时的候选准备与 Memo 搜索工作。削减工作后用原生客户端 ABBA 和 Unicode 留出保持验收边界，同时验证紧内存下共享可胜出、独立计划仍可执行及两种剪枝模式的候选覆盖。
 - [ ] 继续核对 `optimizer/cbo/physical_candidate.cpp` 的 `ReusedAggregateExpressionWork` 及 `cost_model.cpp` 的剩余适用域，复用 `AggregateExpressionSlots` 和现有物理参数，与 Task 8 第 4 项共用计价。保留固定候选中的昂贵、便宜、超内存共享落选及原始可执行路径对照。
