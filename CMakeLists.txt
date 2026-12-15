@@ -8,6 +8,11 @@ project(DuckDB)
 
 find_package(Threads REQUIRED)
 
+if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  # Template-heavy objects can exceed the signed section limit of ordinary COFF.
+  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wa,-mbig-obj>")
+endif()
+
 set(DUCKDB_SYSTEM_LIBS ${CMAKE_DL_LIBS})
 if(MSVC OR MINGW)
   list(APPEND DUCKDB_SYSTEM_LIBS ws2_32 rstrtmgr bcrypt)
