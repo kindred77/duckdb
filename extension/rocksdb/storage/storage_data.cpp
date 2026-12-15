@@ -2001,11 +2001,8 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 		}
 		const auto &group = groups.at(locations[probe]->group_id);
 		const auto ordinal = locations[probe]->row_ordinal;
-		const auto first = std::find_if(group.pages.begin(), group.pages.end(), [&](const StoragePageEntry &entry) {
-			return entry.column_id == 0 && ordinal >= entry.first_row_ordinal &&
-			       ordinal - entry.first_row_ordinal < entry.row_count;
-		});
-		Require(first != group.pages.end(), "Lookup row has no original primary page");
+		const auto first = migration::codec::FindGroupPrimaryPage(group, ordinal);
+		Require(first, "Lookup row has no original primary page");
 		pages[{group.row_group_id, first->page_ordinal}].push_back({ordinal, result.positions.size()});
 		result.positions.push_back(probe);
 	}
