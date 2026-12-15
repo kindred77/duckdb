@@ -46,3 +46,12 @@
 4. 批量关联候选另列：外侧键按批供入、重复和miss位置映射、所有tablet访问、JOIN残余和LEFT语义及成本。点查候选不代表该项已完成，也不把只开启CBO才能受益的结果冒充当前RBO路径改善。
 
 两条方向均未改磁盘/索引/bitmap/事务/ACK/UNKNOWN设计；发布门、P0现象和更广容量、既有缓存/T4/T6边界仍开放。
+
+
+## 共享AVG改动合并复核范围
+
+画像独立提交af15a2934ea，随后同步d2b8cc46c0c/d2d72b18df2并合并为1ae36821606。已审查聚合重写、AVG finalize、算子注册及公共声明，目标是整数/DECIMAL共享SUM/COUNT时保留原生精度和溢出语义，与本次测试helper无冲突。
+
+核对六目标真实依赖构建；随后运行新avg_rewrite_precision.test、Rocks过滤类型/ANALYZE数值及字符串/源统计相邻门，再用既有aggregate_stats实际CLI补26项（含RBO/CBO聚合值/类型/NULL）。核心C++测试开关仍OFF，不宣称跑过CBO C++单元或Linux。该合并不涉及本次PK无AVG查询访问路径，不机械重跑474条或600秒；画像原模块保留，合并后模块及语义门单列，不跨身份宣称性能。
+
+合并复核完成：pk_sql_avg_merge_build_01实际13步/68.339秒，含algebraic AVG、scalar arithmetic、函数注册及聚合重写依赖，六模块均重新链接。pk_sql_avg_merge_green_01六项/15秒、0skip/冻结通过（含新增AVG精度SQL），pk_sql_avg_merge_cli_01实际CLI 26项/冻结通过。合并模块/配置/源码及构建日志独立归档evidence/pk_sql_profile_20261215a/avg_merged与avg_merge_build_01；无额外性能声明。
