@@ -44,6 +44,7 @@ OperatorResultType PhysicalExpressionScan::Execute(ExecutionContext &context, Da
 
 	for (; chunk.size() + input.size() <= STANDARD_VECTOR_SIZE && state.expression_index < expressions.size();
 	     state.expression_index++) {
+		context.client.InterruptCheck();
 		state.temp_chunk.Reset();
 		EvaluateExpression(context.client, state.expression_index, &input, chunk, state.temp_chunk);
 	}
@@ -67,17 +68,6 @@ void PhysicalExpressionScan::EvaluateExpression(ClientContext &context, idx_t ex
 	}
 	// Need to append because "executor" might be holding state (e.g., strings), which go out of scope here
 	result.Append(temp_chunk);
-}
-
-bool PhysicalExpressionScan::IsFoldable() const {
-	for (auto &expr_list : expressions) {
-		for (auto &expr : expr_list) {
-			if (!expr->IsFoldable()) {
-				return false;
-			}
-		}
-	}
-	return true;
 }
 
 } // namespace duckdb

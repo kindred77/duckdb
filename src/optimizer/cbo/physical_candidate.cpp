@@ -5,6 +5,7 @@
 #include "duckdb/function/window/window_shared_expressions.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
 #include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
 #include "duckdb/execution/top_key_plan.hpp"
@@ -207,6 +208,7 @@ DescribeNativeSourceCapabilities(const LogicalOperator &op, NativePhysicalImplem
 	case NativePhysicalImplementation::STREAMING_LIMIT:
 	case NativePhysicalImplementation::TABLE_IN_OUT:
 	case NativePhysicalImplementation::UNNEST:
+	case NativePhysicalImplementation::EXPRESSION_SCAN:
 		return children[0];
 	case NativePhysicalImplementation::SAMPLE_SCAN:
 	case NativePhysicalImplementation::SAMPLE:
@@ -316,6 +318,7 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	case NativePhysicalImplementation::STREAMING_LIMIT:
 	case NativePhysicalImplementation::TABLE_IN_OUT:
 	case NativePhysicalImplementation::UNNEST:
+	case NativePhysicalImplementation::EXPRESSION_SCAN:
 	case NativePhysicalImplementation::CROSS_PRODUCT:
 		return NativeSourceKind::PROBE;
 	case NativePhysicalImplementation::NESTED_LOOP_JOIN:
@@ -355,8 +358,10 @@ vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		return {NativePhysicalImplementation::MATERIALIZED_CTE};
 	case LogicalOperatorType::LOGICAL_CTE_REF:
-	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
 		return {NativePhysicalImplementation::COLUMN_DATA_SCAN};
+	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
+		return {op.Cast<LogicalExpressionGet>().IsFoldable() ? NativePhysicalImplementation::COLUMN_DATA_SCAN
+		                                                     : NativePhysicalImplementation::EXPRESSION_SCAN};
 	case LogicalOperatorType::LOGICAL_GET:
 		if (child_count) {
 			return {NativePhysicalImplementation::TABLE_IN_OUT};
@@ -3901,6 +3906,11 @@ struct NativePhysicalCandidateProvider::State {
 			result.cost.operation = CostOperation::TABLE_IN_OUT;
 			result.cost.memory_check_deferred = true;
 			break;
+		case NativePhysicalImplementation::EXPRESSION_SCAN:
+			result.cost.operation = CostOperation::RUNTIME_VALUES;
+			result.cost.memory_check_deferred = true;
+			result.cost.fixed_memory_bytes = 2 * double(STANDARD_VECTOR_SIZE) * result.cost.output.width_bytes;
+			break;
 		case NativePhysicalImplementation::COLUMN_DATA_SCAN:
 			if (op.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
 				result.cost.operation = CostOperation::FOLDED_VALUES;
@@ -4045,6 +4055,7 @@ struct NativePhysicalCandidateProvider::State {
 		    implementation == NativePhysicalImplementation::TABLE_SCAN ||
 		    implementation == NativePhysicalImplementation::STAGED_TABLE_SCAN ||
 		    implementation == NativePhysicalImplementation::TABLE_IN_OUT ||
+		    implementation == NativePhysicalImplementation::EXPRESSION_SCAN ||
 		    implementation == NativePhysicalImplementation::DUMMY_SCAN ||
 		    implementation == NativePhysicalImplementation::EMPTY_RESULT ||
 		    implementation == NativePhysicalImplementation::FILTER ||
@@ -4151,6 +4162,7 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::STREAMING_LIMIT:
 		case NativePhysicalImplementation::TABLE_IN_OUT:
 		case NativePhysicalImplementation::UNNEST:
+		case NativePhysicalImplementation::EXPRESSION_SCAN:
 			routing = SourceRequestRouting::PASS;
 			break;
 		case NativePhysicalImplementation::UNION_ALL:

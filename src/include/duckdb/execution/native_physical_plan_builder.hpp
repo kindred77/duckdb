@@ -86,6 +86,7 @@ enum class NativePhysicalImplementation : uint8_t {
 	STAGED_FILTER,
 	TABLE_IN_OUT,
 	LIMITED_DISTINCT,
+	EXPRESSION_SCAN,
 };
 
 //! Constructs an already selected graph using the native planner's arena and lifecycle.

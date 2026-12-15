@@ -42,7 +42,8 @@ enum class CostOperation : uint8_t {
 	FILTER_SCAN,
 	TABLE_IN_OUT,
 	LIMITED_DISTINCT,
-	FOLDED_VALUES
+	FOLDED_VALUES,
+	RUNTIME_VALUES
 };
 
 enum class CostRejection : uint8_t { NONE, CHILD, THREADS, MEMORY, UNKNOWN_MEMORY };

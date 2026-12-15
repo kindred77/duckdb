@@ -39,7 +39,6 @@ public:
 	}
 
 public:
-	bool IsFoldable() const;
 	void EvaluateExpression(ClientContext &context, idx_t expression_idx, optional_ptr<DataChunk> child_chunk,
 	                        DataChunk &result, DataChunk &temp_chunk) const;
 };

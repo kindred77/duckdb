@@ -112,8 +112,6 @@ TEST_CASE("CBO admits literal VALUES rows through native planning", "[cbo][cbo_c
 		         {"SELECT * FROM (VALUES (7, 'text', NULL)) AS v(i, s, n)", true},
 		         {"SELECT * FROM (VALUES (7), (8)) AS v(i)", true},
 		         {literal_rows, true},
-		         {"SELECT * FROM (VALUES (random())) AS v(i)", false},
-		         {"SELECT * FROM (VALUES (CAST('invalid' AS INTEGER))) AS v(i)", false},
 		         {"SELECT * FROM (VALUES ((SELECT min(i) FROM range(2) r(i)))) AS v(i)", false}}) {
 			CAPTURE(entry.first);
 			Parser parser(*con.context);
@@ -172,6 +170,69 @@ TEST_CASE("CBO admits literal VALUES rows through native planning", "[cbo][cbo_c
 	CHECK(batch_result->Collection().GetValue(0, STANDARD_VECTOR_SIZE - 1) == Value::INTEGER(STANDARD_VECTOR_SIZE - 1));
 	CHECK(batch_result->Collection().GetValue(0, STANDARD_VECTOR_SIZE) == Value::INTEGER(STANDARD_VECTOR_SIZE));
 	CHECK(column_scans == 1);
+}
+
+TEST_CASE("CBO runs dynamic VALUES expressions at execution time", "[cbo][cbo_client][cbo_dynamic_values]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE cc_values_seq START 10"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_cbo_budget=0"));
+	const string sql = "SELECT label,n FROM (VALUES (nextval('cc_values_seq'), 'first'), (NULL, 'middle'), "
+	                   "(nextval('cc_values_seq'), 'last')) v(n,label)";
+	con.context->RunFunctionInTransaction([&]() {
+		Parser parser(*con.context);
+		parser.ParseQuery("PREPARE cc_dynamic_values AS " + sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CHECK(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+	});
+	idx_t expression_scans = 0;
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		if (data.statement_type == StatementType::EXECUTE_STATEMENT) {
+			CHECK(data.reused_statement);
+			expression_scans = ClientPhysicalCount(data.physical_plan->Root(), PhysicalOperatorType::EXPRESSION_SCAN);
+		}
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	REQUIRE_NO_FAIL(con.Query("PREPARE cc_dynamic_values AS " + sql));
+	for (int64_t start : {10, 12}) {
+		auto result = con.Query("EXECUTE cc_dynamic_values");
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(expression_scans == 1);
+		REQUIRE(result->Collection().Count() == 3);
+		CHECK(result->Collection().GetValue(0, 0) == Value("first"));
+		CHECK(result->Collection().GetValue(0, 1) == Value("middle"));
+		CHECK(result->Collection().GetValue(0, 2) == Value("last"));
+		CHECK(result->Collection().GetValue(1, 0) == Value::BIGINT(start));
+		CHECK(result->Collection().GetValue(1, 1).IsNull());
+		CHECK(result->Collection().GetValue(1, 2) == Value::BIGINT(start + 1));
+	}
+	string rows = "(nextval('cc_values_seq'))";
+	for (idx_t i = 1; i < STANDARD_VECTOR_SIZE; i++) {
+		rows += ",(NULL)";
+	}
+	rows += ",(nextval('cc_values_seq'))";
+	REQUIRE_NO_FAIL(con.Query("PREPARE cc_dynamic_batch AS SELECT * FROM (VALUES " + rows + ") v(i)"));
+	auto batch = con.Query("EXECUTE cc_dynamic_batch");
+	REQUIRE_NO_FAIL(*batch);
+	REQUIRE(expression_scans == 1);
+	REQUIRE(batch->Collection().Count() == STANDARD_VECTOR_SIZE + 1);
+	CHECK(batch->Collection().GetValue(0, 0) == Value::BIGINT(14));
+	CHECK(batch->Collection().GetValue(0, STANDARD_VECTOR_SIZE - 1).IsNull());
+	CHECK(batch->Collection().GetValue(0, STANDARD_VECTOR_SIZE) == Value::BIGINT(15));
+
+	REQUIRE_NO_FAIL(con.Query("PREPARE cc_values_error AS SELECT * FROM "
+	                          "(VALUES (1), (CAST('invalid' || nextval('cc_values_seq') AS INTEGER))) v(i)"));
+	auto error = con.Query("EXECUTE cc_values_error");
+	REQUIRE(error->HasError());
+	CHECK(error->GetError().find("Could not convert string 'invalid16'") != string::npos);
+	auto recovered = con.Query("EXECUTE cc_dynamic_values");
+	REQUIRE_NO_FAIL(*recovered);
+	REQUIRE(recovered->Collection().Count() == 3);
+	CHECK(recovered->Collection().GetValue(1, 0) == Value::BIGINT(17));
+	CHECK(recovered->Collection().GetValue(1, 2) == Value::BIGINT(18));
 }
 
 TEST_CASE("CBO development setting selects the actual client compiler before legacy RBO", "[cbo][cbo_client]") {
