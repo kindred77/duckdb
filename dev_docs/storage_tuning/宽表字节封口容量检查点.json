@@ -882,5 +882,25 @@
     "capacity_performance_still_original_frozen_run": true,
     "capacity_rerun_due_only_to_unrelated_values_change": false,
     "core_cpp_enabled": false
+  },
+  "relational_values_integration": {
+    "merge_head": "fcae0a2b11b134af06d87c0223e9e0729a090b69",
+    "remote_change": "3716321ec8c",
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 212.91252090013586
+    },
+    "focused_tests_passed": 13,
+    "focused_tests_skipped": 0,
+    "focused_run": "wide_capacity_relational_values_green_01",
+    "focused_frozen_unchanged": true,
+    "focused_elapsed_seconds": 18.987429999979213,
+    "focused_observation_errors": 0,
+    "cli_run": "wide_capacity_relational_values_cli_01",
+    "cli_cases_passed": 17,
+    "cli_frozen_unchanged": true,
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\wide_capacity_relational_values_merged_20261215a",
+    "core_cpp_enabled": false,
+    "capacity_performance_still_original_frozen_run": true
   }
 }
