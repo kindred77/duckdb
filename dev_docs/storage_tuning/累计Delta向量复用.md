@@ -68,3 +68,5 @@ legacy_probe_01原非CPU小档24秒通过；新增模式隔离待文件清单核
 F盘evidence/delta_prepare_cpu_20261216a保存最终源码/六模块/cache、driver、summary、patch和三次构建日志；各run各自原始数据保留。probe_01和profile_01是先前诊断版本，最终完整画像只绑定final_image，不冒称之前模块仍存。core C++仍OFF，Linux未运行。
 
 下一优先动作：用原fixture和oracle补原生同SQL的显式Stage/rollback及同次完整画像，并核实Rocks PREPARE在原schema/快照/版本护栏下的复用行为。先区分两侧公共规划与存储差距，再选择通用机制；不按查询文本加特判，不放宽重绑定/冻结校验，不变更T4/T6及缓存边界。累计Delta旧值复制方向保持活跃，但约8ms UPDATE总时间不是复制本身的已证成本，先避免继续围绕小副本盲改。
+
+诊断提交64538bbf6b6，推送前远端增加b664a826c42/ad25237dd57：审查后正常合并为b38165d2aa4，已应用scan predicates不单独触发region重写，原复杂callback/非leaf/输入谓词路径保留。六目标真实8步56.096秒，merge_green_01三项12秒/0skip及merge_cli_01六项RBO/CBO的FILTER/WHERE/GROUP/HAVING实际SQL全部冻结通过。本机core C++仍OFF，Linux未运行；新模块/源另存integrated，不重跑本CPU诊断或冒充新链接性能。

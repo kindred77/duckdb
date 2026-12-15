@@ -174,5 +174,12 @@
   },
   "next": "Native equivalent Stage/rollback and lawful PREPARE reuse comparison; isolate common SQL costs before changing storage",
   "linux_run": false,
-  "core_cpp_tests_enabled": false
+  "core_cpp_tests_enabled": false,
+  "integration": {
+    "head": "b38165d2aa452ed04ff514cd7cd3b25793ecce03",
+    "build": "delta_prepare_cpu_merge_build_01: 8 steps / 56.096 seconds",
+    "unit": "delta_prepare_cpu_merge_green_01: 3 passed / 0 skipped / frozen",
+    "cli": "delta_prepare_cpu_merge_cli_01: 6 passed / frozen",
+    "artifact": "integrated"
+  }
 }
