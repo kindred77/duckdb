@@ -1,5 +1,5 @@
 {
-  "status": "8396800_row_high_entropy_windowed_capacity_passed_integration_pending",
+  "status": "8396800_row_high_entropy_windowed_capacity_and_integration_passed_overall_goal_active",
   "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\entropy_large_formal_01",
   "rows": 8396800,
   "row_groups": 17,
@@ -433,5 +433,22 @@
   "cold_or_over_ram_verified": false,
   "tb_capacity_verified": false,
   "manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\entropy_large_frozen_20261215a\\manifest.json",
-  "manifest_sha256": "1d461433dfb4157491219ce8a8115514f7f950f13917c11a91045746926f2514"
+  "manifest_sha256": "1d461433dfb4157491219ce8a8115514f7f950f13917c11a91045746926f2514",
+  "integration": {
+    "head": "46422c03a9ba70d02c3b95934cfa085a1145632e",
+    "remote": "eb190e2a9dd",
+    "reviewed": "b12eb496af8",
+    "build_steps": 8,
+    "build_seconds": 51.5883522,
+    "gate": "entropy_large_merge_green_01",
+    "passed": 13,
+    "seconds": 14,
+    "skipped": 0,
+    "frozen_unchanged": true,
+    "literal_cli_cases": 5,
+    "literal_cli_result": "F:/db_test_data/storage_tuning_20261213/runs/entropy_large_literal_cli_01/result.json",
+    "core_cpp_enabled": false,
+    "manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\entropy_large_merged_20261215a\\manifest.json",
+    "manifest_sha256": "b74f367c4369a5cd374b2303b5a6557ae2d3817e0bb40007248c81b62ae54ba0"
+  }
 }
