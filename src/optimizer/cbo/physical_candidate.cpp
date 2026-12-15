@@ -2409,7 +2409,7 @@ struct NativePhysicalCandidateProvider::State {
 			const double local_bound = program->limit ? double(program->limit) + STANDARD_VECTOR_SIZE - 1 : 0;
 			const double global_bound = local_bound * double(native_threads);
 			auto refine = [&](const shared_ptr<const NativeStatisticsSnapshot> &source) {
-				auto view = source->CopyStatistics(budget);
+				auto view = source->CopyDerivationInput(budget);
 				RelationStatisticsHelper::ApplyCardinality(
 				    view.relation, MinValue(view.relation.cardinality, CardinalityValue(global_bound)));
 				if (view.rows.IsValid()) {
@@ -2796,7 +2796,8 @@ struct NativePhysicalCandidateProvider::State {
 				auto derive_statistics = [&](const shared_ptr<const NativeStatisticsSnapshot> &source,
 				                             const shared_ptr<const NativeStatisticsSnapshot> &output) {
 					work.Step();
-					auto view = NativeStatisticsView::Remap(source->CopyStatistics(budget), mapping, bindings, budget);
+					auto view =
+					    NativeStatisticsView::Remap(source->CopyDerivationInput(budget), mapping, bindings, budget);
 					view.grouping_set_rows.clear();
 					auto relation =
 					    RelationStatisticsHelper::ExtractSampleStats(view.relation, bindings, options, physical_rate);

@@ -64,9 +64,6 @@ struct NativeStatisticsSnapshot {
 private:
 	friend class NativeStatisticsProvider;
 
-	//! Keep frozen native column metadata and detach the mutable relational roles.
-	NativeStatisticsView CopyDerivationInput(SearchBudget &budget) const;
-
 	const NativeStatisticsView statistics;
 	const vector<string> relation_metadata;
 
@@ -91,6 +88,8 @@ public:
 	hash_t HashValue() const;
 	bool HasCurrentGroup(const Memo &memo, SearchBudget &budget) const;
 	NativeStatisticsView CopyStatistics(SearchBudget &budget) const;
+	//! Keep frozen native column metadata and detach the mutable relational roles.
+	NativeStatisticsView CopyDerivationInput(SearchBudget &budget) const;
 	RelationStats CopyRelationStatistics(const MemoSlotMapping &mapping, const vector<ColumnBinding> &output_bindings,
 	                                     SearchBudget &budget) const;
 	const vector<NativeColumnStatistics> &GetColumns() const {
