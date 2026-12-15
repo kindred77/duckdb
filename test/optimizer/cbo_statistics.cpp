@@ -350,6 +350,60 @@ TEST_CASE("CBO representative projections reuse only the canonical child populat
 	                    Catch::Contains("stale CBO statistics"));
 }
 
+TEST_CASE("CBO aggregate compression and range splits require grouping keys",
+          "[cbo][cbo_statistics][cbo_compression_root]") {
+	const bool grouped = GENERATE(false, true);
+	const bool partition = GENERATE(false, true);
+	CAPTURE(grouped, partition);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	auto calls = make_shared_ptr<idx_t>(0);
+	auto input = StatisticsScan(calls, true);
+	input->function.statistics = [](ClientContext &, const FunctionData *, column_t) {
+		auto stats = NumericStats::CreateUnknown(LogicalType::INTEGER);
+		NumericStats::SetMin(stats, Value::INTEGER(1));
+		NumericStats::SetMax(stats, Value::INTEGER(10));
+		return make_uniq<BaseStatistics>(std::move(stats));
+	};
+	auto bound = BindStatisticsQuery(con, "SELECT count(*)");
+	optional_ptr<LogicalOperator> source = *bound;
+	while (source->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		REQUIRE(source->children.size() == 1);
+		source = *source->children.front();
+	}
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(source->expressions.at(0)->Copy());
+	auto aggregate = make_uniq<LogicalAggregate>(TableIndex(2), TableIndex(3), std::move(expressions));
+	if (grouped) {
+		aggregate->groups.push_back(
+		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, input->GetColumnBindings().front()));
+	}
+	aggregate->children.push_back(std::move(input));
+	aggregate->ResolveOperatorTypes();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(aggregate));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	NativeRuleRegistry registry;
+	if (partition) {
+		RegisterNativePartitionedExecutionRules(registry);
+	} else {
+		RegisterNativeCompressionRules(registry);
+	}
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(*calls == 0);
+	for (idx_t rule = 0; rule < registry.GetRuleCount(); rule++) {
+		REQUIRE(search.ApplyRule(expression, RuleId(rule)) == NativeRuleResult::COMPLETED);
+	}
+	CHECK(*calls == (grouped ? 1 : 0));
+	CHECK(search.GetRuleTriggers().size() == (grouped ? 1 : 0));
+	CHECK(search.GetCandidateRecords().empty() == (partition || !grouped));
+	con.Rollback();
+}
+
 TEST_CASE("CBO compression bindings share query-owned source statistics",
           "[cbo][cbo_statistics][cbo_rule_statistics_service]") {
 	const bool expired = GENERATE(false, true);
