@@ -1243,6 +1243,66 @@ TEST_CASE("CBO Memo does not merge independent source occurrences", "[cbo]") {
 	REQUIRE(memo.ResolveGroup(a) != memo.ResolveGroup(b));
 }
 
+TEST_CASE("CBO ordinary Memo equivalence rejects a shared aggregate without scan coverage",
+          "[cbo][cbo_memo][cbo_shared_occurrences]") {
+	const bool second = GENERATE(false, true);
+	CAPTURE(second);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE share_input AS SELECT i % 4 AS k FROM range(100) t(i)"));
+	con.BeginTransaction();
+	const string branch = "SELECT k, count(*) AS n FROM share_input GROUP BY k";
+	Parser parser(*con.context);
+	parser.ParseQuery(branch + " UNION ALL " + branch);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto original = memo.GetRepresentativeExpressionId(root);
+	REQUIRE(memo.GetOperatorSnapshot(original).GetOperator().type == LogicalOperatorType::LOGICAL_UNION);
+	const auto branches = memo.GetChildGroups(original);
+	REQUIRE(branches.size() == 2);
+	REQUIRE(branches[0] != branches[1]);
+	auto producer = branches[second ? 1 : 0];
+	auto source = memo.CopyRepresentativePlan(producer);
+	const auto index = planner.binder->GenerateTableIndex();
+	vector<unique_ptr<LogicalOperator>> refs;
+	for (idx_t i = 0; i < 2; i++) {
+		refs.push_back(make_uniq<LogicalCTERef>(planner.binder->GenerateTableIndex(), index, source->types,
+		                                        vector<Identifier> {"k", "n"}));
+	}
+	auto consumers = make_uniq<LogicalSetOperation>(planner.binder->GenerateTableIndex(), 2, std::move(refs),
+	                                                LogicalOperatorType::LOGICAL_UNION, true, false);
+	auto shared = make_uniq<LogicalMaterializedCTE>("shared", index, 2, std::move(source), std::move(consumers),
+	                                                CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+	shared->ResolveOperatorTypes();
+	REQUIRE(shared->types == memo.GetOperatorSnapshot(original).GetOperator().types);
+	auto cte = NativeOperatorSnapshot::CaptureOperator(std::move(shared));
+	auto query = NativeOperatorSnapshot::CaptureOperator(std::move(cte.children[1]));
+	NativeCandidatePlan candidate;
+	vector<NativeCandidateInput> inputs;
+	for (auto &ref : query.children) {
+		auto id = candidate.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(ref)).snapshot, {});
+		inputs.push_back(NativeCandidateInput::NewExpression(id));
+	}
+	auto body = candidate.AddExpression(std::move(query.snapshot), std::move(inputs));
+	candidate.AddExpression(std::move(cte.snapshot),
+	                        {NativeCandidateInput::ExistingGroup(producer), NativeCandidateInput::NewExpression(body)});
+	const auto groups = memo.GetGroupCount();
+	const auto expressions = memo.GetExpressionCount();
+	const auto version = memo.GetVersion();
+	const auto members = memo.GetLogicalGroupExpressions(root);
+	REQUIRE_THROWS_WITH(memo.InsertEquivalentPlan(root, std::move(candidate)),
+	                    Catch::Contains("evaluation occurrences"));
+	CHECK(memo.GetGroupCount() == groups);
+	CHECK(memo.GetExpressionCount() == expressions);
+	CHECK(memo.GetVersion() == version);
+	CHECK(memo.GetLogicalGroupExpressions(root) == members);
+	CHECK(memo.GetChildGroups(original) == branches);
+	CHECK(memo.ResolveGroup(branches[0]) != memo.ResolveGroup(branches[1]));
+	con.Rollback();
+}
+
 TEST_CASE("CBO Memo composes output mappings through multiple unions", "[cbo]") {
 	auto pair = [](idx_t table, int32_t a, int32_t b) {
 		auto node = MemoConstant(table, a);

@@ -783,13 +783,15 @@ optional_ptr<LogicalOperator> ClientFindLogicalType(LogicalOperator &op, Logical
 	return nullptr;
 }
 
-struct ClientCTEAdmissionInfo : PlannerExtensionInfo {
+struct ClientAdmissionInfo : PlannerExtensionInfo {
+	LogicalOperatorType target;
 	idx_t seen = 0;
 	idx_t admitted = 0;
 };
 
-shared_ptr<ClientCTEAdmissionInfo> ObserveClientCTEAdmission(Connection &con) {
-	auto info = make_shared_ptr<ClientCTEAdmissionInfo>();
+shared_ptr<ClientAdmissionInfo> ObserveClientAdmission(Connection &con, LogicalOperatorType target) {
+	auto info = make_shared_ptr<ClientAdmissionInfo>();
+	info->target = target;
 	PlannerExtension extension;
 	extension.planner_info = info;
 	extension.post_bind_function = [](PlannerExtensionInput &input, BoundStatement &statement) {
@@ -800,8 +802,8 @@ shared_ptr<ClientCTEAdmissionInfo> ObserveClientCTEAdmission(Connection &con) {
 		while (!pending.empty()) {
 			auto &op = pending.back().get();
 			pending.pop_back();
-			if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
-				auto &info = static_cast<ClientCTEAdmissionInfo &>(*input.info);
+			auto &info = static_cast<ClientAdmissionInfo &>(*input.info);
+			if (op.type == info.target) {
 				info.seen++;
 				info.admitted += CostBasedOptimizer::ShouldOptimize(input.context, *statement.plan);
 				return;
@@ -815,6 +817,58 @@ shared_ptr<ClientCTEAdmissionInfo> ObserveClientCTEAdmission(Connection &con) {
 	return info;
 }
 } // namespace
+
+TEST_CASE("CBO client preserves independent and shared aggregate consumers",
+          "[cbo][cbo_client][cbo_shared_aggregate_client]") {
+	const auto quota = GENERATE(0, 300000);
+	const auto mode = GENERATE(0, 1, 2, 3);
+	CAPTURE(quota, mode);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE share_input AS SELECT i % 4 AS k, i FROM range(100) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET debug_cbo_budget=" + to_string(quota)));
+	const string branch = "SELECT k, count(*) AS n FROM share_input GROUP BY k";
+	string sql = branch + " UNION ALL ";
+	const bool shared = mode == 1 || mode == 3;
+	if (shared) {
+		sql = "WITH q AS MATERIALIZED (" + branch + ") SELECT k,n FROM q UNION ALL ";
+		sql += mode == 1 ? "SELECT k,n FROM q" : "SELECT n,k FROM q";
+	} else if (mode == 0) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='common_subplan'"));
+		sql += branch;
+	} else {
+		sql += "SELECT k, count(*) AS n FROM share_input WHERE i < 40 GROUP BY k";
+	}
+	auto admission = ObserveClientAdmission(con, LogicalOperatorType::LOGICAL_UNION);
+	auto &config = ClientConfig::GetConfig(*con.context);
+	idx_t collections = 0;
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		auto &root = data.physical_plan->Root();
+		CHECK(ClientPhysicalCount(root, PhysicalOperatorType::TABLE_SCAN) == (shared ? 1 : 2));
+		CHECK(ClientPhysicalCount(root, PhysicalOperatorType::CTE_SCAN) == (shared ? 2 : 0));
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	auto result = con.Query(sql);
+	config.get_result_collector = nullptr;
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(collections == 1);
+	REQUIRE(admission->seen > 0);
+	CHECK(admission->admitted == admission->seen);
+	REQUIRE(result->Collection().Count() == 8);
+	vector<pair<int64_t, int64_t>> actual, expected;
+	for (idx_t row = 0; row < 8; row++) {
+		actual.emplace_back(result->Collection().GetValue(0, row).GetValue<int64_t>(),
+		                    result->Collection().GetValue(1, row).GetValue<int64_t>());
+	}
+	for (int64_t key = 0; key < 4; key++) {
+		expected.emplace_back(key, 25);
+		expected.emplace_back(mode == 3 ? 25 : key, mode == 3 ? key : mode == 2 ? 10 : 25);
+	}
+	std::sort(actual.begin(), actual.end());
+	std::sort(expected.begin(), expected.end());
+	CHECK(actual == expected);
+}
 
 TEST_CASE("CBO client enters shared and nested CTE search without evaluating the producer during planning",
           "[cbo][cbo_client][cbo_a54_cte_client]") {
@@ -834,7 +888,7 @@ TEST_CASE("CBO client enters shared and nested CTE search without evaluating the
 	                   " SELECT a.k,a.v,b.v,a.n,b.n FROM q a JOIN " + string(nested ? "r" : "q") +
 	                   " b ON a.k=b.k ORDER BY a.k,a.v,b.v";
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET debug_cbo_budget=" + std::to_string(quota)));
-	auto admission = ObserveClientCTEAdmission(con);
+	auto admission = ObserveClientAdmission(con, LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
 	con.BeginTransaction();
 	{
 		Parser parser(*con.context);
@@ -899,7 +953,7 @@ TEST_CASE("CBO client CTE parameters and catalog changes use current bindings",
 	                          "INSERT INTO cc_cte_rebind VALUES(1,10),(1,20),(2,NULL),(NULL,40); "
 	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=" +
 	                          std::to_string(quota)));
-	auto admission = ObserveClientCTEAdmission(con);
+	auto admission = ObserveClientAdmission(con, LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
 	auto prepared = con.Prepare("WITH q AS MATERIALIZED (SELECT k,v FROM cc_cte_rebind WHERE k >= $1) "
 	                            "SELECT count(*) n,sum(v) s FROM q");
 	REQUIRE_FALSE(prepared->HasError());
