@@ -271,6 +271,12 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 - [x] [原生片段复用已解析的子布局](gporca_alignment_a6_q16_physical_work_attribution.md#原生片段的类型与输出绑定读取)，自底向上只解析本节点，并将已选输出绑定随复制结果交给父节点。
 
+- [x] [固定子计划定价只复制关系统计](gporca_alignment_a6_q16_physical_work_attribution.md#固定子计划定价的关系统计读取)。聚合 FILTER、DISTINCT 与关联 MARK 读取已选孩子的关系域，保持换序别名、唯一键坐标和统计快照隔离。
+
+- [x] [派生阶段接管固定子计划统计](gporca_alignment_a6_q16_physical_work_attribution.md#派生阶段接管固定子计划统计)。复用已重映射的统计坐标，Q16 完整诊断少复制 1802 个视图，少写入 7557 个绑定。71 项定向及相邻测试通过。
+
+- [x] [固定计划派生复用冻结列统计](gporca_alignment_a6_q16_physical_work_attribution.md#固定计划派生复用冻结列统计)。普通孩子和固定 CTE 生产者复用只读列统计，关系统计保留独立所有权。Q16 完整诊断少复制 6053 次原生列统计对象，71 项定向及相邻测试通过。
+
 - [x] [物理候选按请求槽位校验](gporca_alignment_a6_native_request_output_slots.md)：只读请求列及原生分布、重扫能力，64 列场景单列请求至少少 63 个生成单位，69 项定向及相邻检查通过。
 
 - [x] [ROW_NUMBER 扫描候选只构造一次](gporca_alignment_a6_row_number_single_capture.md)：封存原生候选，核对窗口与扫描实例和目标槽映射；拒绝错误同类型置换，保留合法别名。146 项定向及相邻检查通过。

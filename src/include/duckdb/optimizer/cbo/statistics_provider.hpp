@@ -53,6 +53,11 @@ struct NativeStatisticsDependency {
 
 struct NativeStatisticsSnapshot {
 private:
+	friend class NativeStatisticsProvider;
+
+	//! Keep frozen native column metadata and detach the mutable relational roles.
+	NativeStatisticsView CopyDerivationInput(SearchBudget &budget) const;
+
 	const NativeStatisticsView statistics;
 	const vector<string> relation_metadata;
 
@@ -77,6 +82,8 @@ public:
 	hash_t HashValue() const;
 	bool HasCurrentGroup(const Memo &memo, SearchBudget &budget) const;
 	NativeStatisticsView CopyStatistics(SearchBudget &budget) const;
+	RelationStats CopyRelationStatistics(const MemoSlotMapping &mapping, const vector<ColumnBinding> &output_bindings,
+	                                     SearchBudget &budget) const;
 	const vector<NativeColumnStatistics> &GetColumns() const {
 		return statistics.columns;
 	}
@@ -177,7 +184,7 @@ private:
 	};
 	void CheckCurrent();
 	NativeStatisticsView DeriveExpression(GroupExpressionId expression, idx_t depth,
-	                                      optional_ptr<const vector<NativeStatisticsView>> selected = nullptr,
+	                                      vector<NativeStatisticsView> children = {},
 	                                      optional_ptr<const vector<NativeStatisticsScope>> outer = nullptr);
 	NativeStatisticsView DeriveGroup(GroupId group, idx_t depth);
 	void CaptureSources();
