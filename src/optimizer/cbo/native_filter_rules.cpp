@@ -1,7 +1,7 @@
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
-#include "duckdb/common/reference_map.hpp"
+#include "duckdb/common/unordered_map.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
@@ -18,12 +18,6 @@
 
 namespace duckdb {
 namespace {
-struct FilterRegionLeaf {
-	optional_ptr<LogicalOperator> node;
-	LogicalOperatorType type;
-	optional_ptr<const LogicalGet> scan;
-};
-
 bool SameFilterRegionScan(const LogicalGet &left, const LogicalGet &right) {
 	return NativeScanFiltersEqual(left.table_filters, right.table_filters) &&
 	       left.extra_info.file_filters == right.extra_info.file_filters &&
@@ -496,9 +490,20 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 		return IsRegionLegal(binding, context, true);
 	};
 	rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-		reference_map_t<const LogicalOperator, reference<const LogicalOperator>> frozen_sources;
+		struct OriginalNode {
+			optional_ptr<const LogicalOperator> source;
+			LogicalOperatorType type;
+			vector<uintptr_t> children;
+			vector<reference<const Expression>> expressions;
+			vector<unique_ptr<Expression>> remapped_expressions;
+			optional<JoinType> join_type;
+			bool seen = false;
+		};
+		// Like fragment boundaries, these identities are local to this rewrite.
+		unordered_map<uintptr_t, OriginalNode> original_nodes;
 		auto observe_copy = [&](const MemoBinding &input, const LogicalOperator &copy) {
-			frozen_sources.emplace(copy, context.memo.GetOperatorSnapshot(input.expression).GetOperator());
+			original_nodes[reinterpret_cast<uintptr_t>(&copy)].source =
+			    context.memo.GetOperatorSnapshot(input.expression).GetOperator();
 		};
 		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
 		                                                64, 64, true, false, observe_copy);
@@ -527,38 +532,29 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 			}
 			copied_root.expressions = std::move(retained);
 		}
-		struct OriginalNode {
-			optional_ptr<LogicalOperator> node;
-			LogicalOperatorType type;
-			vector<optional_ptr<LogicalOperator>> children;
-			vector<reference<const Expression>> expressions;
-			vector<unique_ptr<Expression>> remapped_expressions;
-			optional<JoinType> join_type;
-		};
-		vector<OriginalNode> original_nodes;
-		vector<FilterRegionLeaf> leaves;
+		const bool pull_up = !context.OptimizerDisabled(OptimizerType::FILTER_PULLUP);
 		idx_t original_cross_products = 0;
-		vector<reference<LogicalOperator>> pending {*fragment->GetPlan()};
+		idx_t missing_leaves = 0;
+		vector<reference<unique_ptr<LogicalOperator>>> pending {fragment->GetPlan()};
 		while (!pending.empty()) {
 			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
 				return;
 			}
-			auto &op = pending.back().get();
+			auto &input = pending.back().get();
+			auto &op = *input;
 			pending.pop_back();
 			original_cross_products += op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
-			OriginalNode original;
-			original.node = op;
+			auto &original = original_nodes[reinterpret_cast<uintptr_t>(&op)];
 			original.type = op.type;
 			for (auto &child : op.children) {
-				original.children.emplace_back(*child);
+				original.children.push_back(reinterpret_cast<uintptr_t>(child.get()));
+				pending.emplace_back(child);
 			}
-			auto source = frozen_sources.find(op);
 			if (!removed_implied) {
 				vector<reference<const Expression>> frozen;
-				if (source != frozen_sources.end()) {
+				if (original.source) {
 					LogicalOperatorVisitor::EnumerateExpressions(
-					    source->second.get(),
-					    [&](const unique_ptr<Expression> *value) { frozen.emplace_back(**value); });
+					    *original.source, [&](const unique_ptr<Expression> *value) { frozen.emplace_back(**value); });
 				}
 				LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *value) {
 					const auto index = original.expressions.size();
@@ -573,36 +569,19 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 			if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 				original.join_type = op.Cast<LogicalComparisonJoin>().join_type;
 			}
-			original_nodes.push_back(std::move(original));
-			for (auto &child : op.children) {
-				pending.push_back(*child);
-			}
 			if (!op.children.empty()) {
 				continue;
 			}
-			FilterRegionLeaf leaf;
-			leaf.node = op;
-			leaf.type = op.type;
+			missing_leaves++;
 			if (op.type == LogicalOperatorType::LOGICAL_GET) {
-				if (source == frozen_sources.end()) {
+				if (!original.source) {
 					throw InternalException("Missing frozen source for a filter rewrite scan");
 				}
-				// Leaf scan copies retain their source coordinates during rule binding.
-				leaf.scan = source->second.get().Cast<LogicalGet>();
-				D_ASSERT(SameFilterRegionScan(op.Cast<LogicalGet>(), *leaf.scan));
+				D_ASSERT(SameFilterRegionScan(op.Cast<LogicalGet>(), original.source->Cast<LogicalGet>()));
 			}
-			leaves.push_back(std::move(leaf));
-		}
-		if (!context.OptimizerDisabled(OptimizerType::FILTER_PULLUP)) {
-			vector<reference<unique_ptr<LogicalOperator>>> inputs {fragment->GetPlan()};
-			while (!inputs.empty()) {
-				if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
-					return;
-				}
-				auto &input = inputs.back().get();
-				inputs.pop_back();
-				auto group = fragment->GetInputGroup(*input);
-				if (group && input->type == LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR) {
+			if (pull_up && op.type == LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR) {
+				auto group = fragment->GetInputGroup(op);
+				if (group) {
 					vector<unique_ptr<Expression>> constraints;
 					auto bindings = input->GetColumnBindings();
 					for (idx_t i = 0; i < bindings.size(); i++) {
@@ -619,12 +598,10 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 						filter->ResolveOperatorTypes();
 						input = std::move(filter);
 					}
-					continue;
-				}
-				for (auto &child : input->children) {
-					inputs.emplace_back(child);
 				}
 			}
+		}
+		if (pull_up) {
 			FilterPullup pullup(context.optimizer.context);
 			fragment->GetPlan() = pullup.Rewrite(std::move(fragment->GetPlan()));
 		}
@@ -652,13 +629,22 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 		if (!properties_complete || context.budget.IsExhausted()) {
 			return;
 		}
-		vector<reference<unique_ptr<LogicalOperator>>> cleanup {fragment->GetPlan()};
-		while (!cleanup.empty()) {
+		bool changed = removed_implied;
+		bool changed_scan = false;
+		idx_t remaining_cross_products = 0;
+		idx_t remaining_nodes = 0;
+		struct RewriteNode {
+			reference<unique_ptr<LogicalOperator>> slot;
+			uintptr_t expected;
+		};
+		vector<RewriteNode> rewritten {{fragment->GetPlan(), 0}};
+		while (!rewritten.empty()) {
 			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
 				return;
 			}
-			auto &node = cleanup.back().get();
-			cleanup.pop_back();
+			auto entry = rewritten.back();
+			rewritten.pop_back();
+			auto &node = entry.slot.get();
 			if (node->type == LogicalOperatorType::LOGICAL_FILTER && node->children.size() == 1 &&
 			    node->children[0]->type == LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR &&
 			    !node->Cast<LogicalFilter>().HasProjectionMap()) {
@@ -678,38 +664,20 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 					}
 				}
 			}
-			for (auto &child : node->children) {
-				cleanup.emplace_back(child);
-			}
-		}
-		context.budget.CheckInterrupt();
-		bool changed = removed_implied;
-		bool changed_scan = false;
-		idx_t remaining_cross_products = 0;
-		idx_t remaining_nodes = 0;
-		vector<bool> seen(leaves.size(), false);
-		pending = {*fragment->GetPlan()};
-		while (!pending.empty()) {
-			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
-				return;
-			}
-			auto &op = pending.back().get();
-			pending.pop_back();
+			// Compare the parent's edge only after removing any temporary filter on that edge.
+			auto &op = *node;
+			const auto id = reinterpret_cast<uintptr_t>(&op);
+			changed = changed || (entry.expected && entry.expected != id);
 			remaining_cross_products += op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
 			remaining_nodes++;
-			optional_ptr<const OriginalNode> original;
-			for (auto &entry : original_nodes) {
-				if (entry.node.get() == &op) {
-					original = entry;
-					break;
-				}
+			auto found = original_nodes.find(id);
+			optional_ptr<OriginalNode> original;
+			if (found != original_nodes.end()) {
+				original = found->second;
 			}
 			if (!original || original->type != op.type || original->children.size() != op.children.size()) {
 				changed = true;
 			} else {
-				for (idx_t i = 0; i < op.children.size(); i++) {
-					changed = changed || original->children[i].get() != op.children[i].get();
-				}
 				idx_t index = 0;
 				LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *value) {
 					changed = changed || index >= original->expressions.size() ||
@@ -728,40 +696,27 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 			} catch (NotImplementedException &) {
 				return;
 			}
-			for (auto &child : op.children) {
-				pending.push_back(*child);
+			for (idx_t i = 0; i < op.children.size(); i++) {
+				rewritten.push_back({op.children[i], changed ? 0 : original->children[i]});
 			}
 			if (!op.children.empty()) {
 				continue;
 			}
-			bool found = false;
-			for (idx_t i = 0; i < leaves.size(); i++) {
-				if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
-					return;
-				}
-				auto &leaf = leaves[i];
-				if (leaf.node != optional_ptr<LogicalOperator>(op) || leaf.type != op.type) {
-					continue;
-				}
-				if (seen[i]) {
-					return;
-				}
-				seen[i] = found = true;
-				if (leaf.scan) {
-					const bool scan_changed = !SameFilterRegionScan(op.Cast<LogicalGet>(), *leaf.scan);
-					changed_scan = changed_scan || scan_changed;
-					changed = changed || scan_changed;
-				}
-				break;
-			}
-			if (!found) {
+			if (!original || original->type != op.type || !original->children.empty() || original->seen) {
 				return;
+			}
+			original->seen = true;
+			missing_leaves--;
+			if (op.type == LogicalOperatorType::LOGICAL_GET) {
+				const bool scan_changed =
+				    !SameFilterRegionScan(op.Cast<LogicalGet>(), original->source->Cast<LogicalGet>());
+				changed_scan = changed_scan || scan_changed;
+				changed = changed || scan_changed;
 			}
 		}
-		for (auto retained : seen) {
-			if (!retained) {
-				return;
-			}
+		context.budget.CheckInterrupt();
+		if (missing_leaves) {
+			return;
 		}
 		changed =
 		    changed || remaining_cross_products != original_cross_products || remaining_nodes != original_nodes.size();
