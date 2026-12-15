@@ -385,12 +385,12 @@ void NativeRuleSearch::ResetApplications() noexcept {
 	group_dependency_keys.clear();
 }
 
-bool NativeRuleSearch::AppendApplicationGroup(idx_t input, bool members, ApplicationKeyProgress &progress) {
-	const auto lookup = make_pair(input, members);
-	const auto group = GroupId(input);
-	if (!progress.group) {
+optional<idx_t> NativeRuleSearch::ReadApplicationGroup(GroupId group, bool members,
+                                                       optional<GroupDependencyProgress> &pending) {
+	const auto lookup = make_pair(group.index, members);
+	if (!pending) {
 		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-			return false;
+			return nullopt;
 		}
 		const auto canonical = memo.ResolveGroup(group);
 		const auto version = memo.GetLogicalMembersVersion(group);
@@ -398,8 +398,7 @@ bool NativeRuleSearch::AppendApplicationGroup(idx_t input, bool members, Applica
 		const auto found = group_dependency_ids.find(lookup);
 		if (found != group_dependency_ids.end() && found->second.version.group_identity == version.group_identity &&
 		    found->second.owner_identity == owner_identity && (!members || found->second.version == version)) {
-			progress.key.push_back(found->second.id);
-			return true;
+			return found->second.id;
 		}
 		GroupDependencyProgress current {
 		    {version, owner_identity, 0},
@@ -412,12 +411,12 @@ bool NativeRuleSearch::AppendApplicationGroup(idx_t input, bool members, Applica
 			current.slots = memo.GetGroupSlotMapping(group, canonical);
 			current.signature.push_back(current.slots.size());
 		}
-		progress.group = std::move(current);
+		pending = std::move(current);
 	}
-	auto &current = *progress.group;
+	auto &current = *pending;
 	for (; current.next_slot < current.slots.size(); current.next_slot++) {
 		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-			return false;
+			return nullopt;
 		}
 		current.signature.push_back(current.slots[current.next_slot]);
 	}
@@ -428,7 +427,7 @@ bool NativeRuleSearch::AppendApplicationGroup(idx_t input, bool members, Applica
 		}
 		for (; current.next_member < current.members->size(); current.next_member++) {
 			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-				return false;
+				return nullopt;
 			}
 			auto member = (*current.members)[current.next_member];
 			current.signature.push_back(member.index);
@@ -443,27 +442,42 @@ bool NativeRuleSearch::AppendApplicationGroup(idx_t input, bool members, Applica
 		current.dependency.id = existing->second;
 	}
 	group_dependency_ids[lookup] = current.dependency;
-	progress.key.push_back(current.dependency.id);
-	progress.group.reset();
-	return true;
+	const auto id = current.dependency.id;
+	pending.reset();
+	return id;
+}
+
+optional<bool> NativeRuleSearch::ReviewApplicationKey(const ApplicationCheckpoint &checkpoint,
+                                                      ApplicationKeyProgress &progress) {
+	using Phase = ApplicationKeyProgress::Phase;
+	if (progress.phase == Phase::GROUPS) {
+		for (auto entry = checkpoint.groups.lower_bound(progress.next_input); entry != checkpoint.groups.end();
+		     ++entry) {
+			progress.next_input = entry->first;
+			if (entry->first >= memo.GetGroupCount()) {
+				return false;
+			}
+			auto signature = ReadApplicationGroup(GroupId(entry->first), entry->second.members, progress.group);
+			if (!signature) {
+				return nullopt;
+			}
+			if (*signature != entry->second.signature) {
+				return false;
+			}
+		}
+		progress.phase = Phase::PROPERTIES;
+		progress.next_input = 0;
+	}
+	if (!BuildApplicationKey(checkpoint, progress)) {
+		return nullopt;
+	}
+	return progress.key == checkpoint.key;
 }
 
 bool NativeRuleSearch::BuildApplicationKey(const ApplicationCheckpoint &checkpoint, ApplicationKeyProgress &progress) {
 	using Phase = ApplicationKeyProgress::Phase;
 	auto &key = progress.key;
 	if (key.empty()) {
-		key.push_back(checkpoint.groups.size());
-	}
-	if (progress.phase == Phase::GROUPS) {
-		for (auto entry = checkpoint.groups.lower_bound(progress.next_input); entry != checkpoint.groups.end();
-		     ++entry) {
-			progress.next_input = entry->first;
-			if (!AppendApplicationGroup(entry->first, entry->second, progress)) {
-				return false;
-			}
-		}
-		progress.phase = Phase::PROPERTIES;
-		progress.next_input = 0;
 		key.push_back(checkpoint.properties.size());
 	}
 	if (progress.phase == Phase::PROPERTIES) {
@@ -593,11 +607,6 @@ optional<bool> NativeRuleSearch::CheckApplicationComplete(GroupExpressionId expr
 	                                                        : checkpoint.checked_version != epoch;
 	if (needs_review) {
 		if (!saved) {
-			for (auto &input : checkpoint.groups) {
-				if (input.first >= memo.GetGroupCount()) {
-					return false;
-				}
-			}
 			for (auto input : checkpoint.properties) {
 				if (input >= memo.GetGroupCount()) {
 					return false;
@@ -611,7 +620,8 @@ optional<bool> NativeRuleSearch::CheckApplicationComplete(GroupExpressionId expr
 		}
 		ApplicationKeyProgress scratch;
 		auto &progress = saved ? *saved : scratch;
-		if (!BuildApplicationKey(checkpoint, progress)) {
+		auto complete = ReviewApplicationKey(checkpoint, progress);
+		if (!complete) {
 			if (budget.HasLocalLimit()) {
 				if (!saved) {
 					scratch.epoch = epoch;
@@ -621,7 +631,7 @@ optional<bool> NativeRuleSearch::CheckApplicationComplete(GroupExpressionId expr
 			}
 			return nullopt;
 		}
-		checkpoint.complete = progress.key == checkpoint.key;
+		checkpoint.complete = *complete;
 		if (checkpoint.checked_properties) {
 			checkpoint.checked_properties = source;
 		} else {
@@ -818,12 +828,14 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 				}
 				on_read = [&](GroupId input, bool members) {
 					auto found = checkpoint.groups.find(input.index);
-					if (found == checkpoint.groups.end()) {
-						if (budget.TryConsumeWork(SearchWork::CONTEXT)) {
-							checkpoint.groups.emplace(input.index, members);
-						}
-					} else {
-						found->second = found->second || members;
+					if (found != checkpoint.groups.end() && (!members || found->second.members)) {
+						return;
+					}
+					// A later expansion upgrades an opaque read to include the group's logical members.
+					optional<GroupDependencyProgress> pending;
+					auto signature = ReadApplicationGroup(input, members, pending);
+					if (signature) {
+						checkpoint.groups.insert_or_assign(input.index, ApplicationGroup {members, *signature});
 					}
 				};
 			}
@@ -841,6 +853,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 			                                                         std::move(on_read));
 			if (record_application && result == MemoMatchResult::COMPLETED && !limited) {
 				ApplicationKeyProgress key_build;
+				key_build.phase = ApplicationKeyProgress::Phase::PROPERTIES;
 				if (!BuildApplicationKey(checkpoint, key_build)) {
 					return NativeRuleResult::BUDGET_EXHAUSTED;
 				}

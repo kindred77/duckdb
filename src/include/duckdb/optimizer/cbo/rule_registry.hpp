@@ -171,8 +171,12 @@ private:
 		vector<idx_t> key;
 		optional<GroupDependencyProgress> group;
 	};
+	struct ApplicationGroup {
+		bool members;
+		idx_t signature;
+	};
 	struct ApplicationCheckpoint {
-		map<idx_t, bool> groups;
+		map<idx_t, ApplicationGroup> groups;
 		set<idx_t> properties;
 		map<idx_t, shared_ptr<const NativeStatisticsDependencies>> statistics;
 		vector<idx_t> key;
@@ -268,7 +272,8 @@ private:
 	bool BuildFilterPropertiesKey(const MemoBinding &binding, const NativeRuleDefinition &rule,
 	                              BindingKeyProgress &progress,
 	                              optional_ptr<ApplicationCheckpoint> checkpoint = nullptr);
-	bool AppendApplicationGroup(idx_t input, bool members, ApplicationKeyProgress &progress);
+	optional<idx_t> ReadApplicationGroup(GroupId group, bool members, optional<GroupDependencyProgress> &pending);
+	optional<bool> ReviewApplicationKey(const ApplicationCheckpoint &checkpoint, ApplicationKeyProgress &progress);
 	bool BuildApplicationKey(const ApplicationCheckpoint &checkpoint, ApplicationKeyProgress &progress);
 	bool HasGlobalExplorationDependency(RuleId rule) const;
 	bool HasStatisticsExplorationDependency(RuleId rule) const;

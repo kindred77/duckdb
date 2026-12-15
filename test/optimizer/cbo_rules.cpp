@@ -3194,6 +3194,8 @@ TEST_CASE("CBO application signatures retain unrelated group dependencies withou
 	SearchBudget budget(*con.context, 100000);
 	NativeRuleSearch search(optimizer, memo, budget, registry);
 	REQUIRE(search.ApplyRule(root.expression, id) == NativeRuleResult::COMPLETED);
+	// One completion check, two group observations, two binding nodes and the alias slots.
+	CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) <= 5 + memo.GetOriginalOutputBindings(alias).size());
 	REQUIRE(calls == 1);
 	auto matches = budget.GetConsumedWork(SearchWork::MATCH);
 	for (idx_t repeat = 0; repeat < 2; repeat++) {
