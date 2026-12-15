@@ -1067,6 +1067,13 @@ static NativeStatisticsView RebindCTEStatistics(NativeStatisticsView producer, L
 shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetPlanStatisticsSnapshot(
     GroupExpressionId expression, GroupId group, const vector<shared_ptr<const NativeStatisticsSnapshot>> &children,
     const vector<NativeStatisticsScope> &outer, const vector<NativeCTEStatistics> &ctes) {
+	// A representative scan without external inputs derives exactly the group's frozen statistics.
+	if (children.empty() && outer.empty() && ctes.empty() && group.IsValid() && group.index < memo.GetGroupCount() &&
+	    expression == memo.GetRepresentativeExpressionId(group) && memo.GetChildGroups(expression).empty() &&
+	    memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_GET &&
+	    !memo.GetPartitionedSource(expression).IsValid() && !memo.GetPartitionEstimate(expression)) {
+		return GetGroupStatisticsSnapshot(group);
+	}
 	auto view = GetPlanStatistics(expression, children, outer, ctes);
 	auto mapping =
 	    memo.GetSlotMapping(group, memo.GetExpressionGroup(expression), [&]() { budget.RecordMandatoryWork(); });
