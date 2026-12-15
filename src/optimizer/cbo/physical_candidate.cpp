@@ -3816,10 +3816,8 @@ struct NativePhysicalCandidateProvider::State {
 		if (source_kind == NativeSourceKind::PROBE) {
 			child_requests[source_child].single_source = required.single_source;
 		}
-		vector<optional_idx> output_to_input(properties.columns.size());
-		vector<optional_idx> input_to_output(
-		    (child_requests.size() == 1 || cte) ? child_requests[source_child].columns.size() : 0);
-		column_binding_map_t<idx_t> input_slots;
+		vector<optional_idx> output_to_input;
+		vector<optional_idx> input_to_output;
 		const bool transparent = cte || implementation == NativePhysicalImplementation::TOP_KEY_FILTER ||
 		                         implementation == NativePhysicalImplementation::PROJECTION ||
 		                         implementation == NativePhysicalImplementation::FILTER ||
@@ -3855,16 +3853,23 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		const bool ordered = implementation == NativePhysicalImplementation::ORDER ||
 		                     implementation == NativePhysicalImplementation::TOP_N;
-		optional<MemoSlotMapping> child_slots;
+		column_binding_map_t<idx_t> input_slots;
 		if ((transparent || ordered || partitioned) && (children.size() == 1 || cte)) {
-			const auto &outputs = snapshot.GetOutputBindings();
 			const auto &inputs = snapshot.GetChildOutputBindings()[source_child];
-			child_slots.emplace(Slots(children[source_child], memo.ResolveGroup(children[source_child]), work));
-			const bool is_projection = implementation == NativePhysicalImplementation::PROJECTION;
 			for (idx_t i = 0; i < inputs.size(); i++) {
 				work.Step();
 				input_slots.emplace(inputs[i], i);
 			}
+		}
+		optional<MemoSlotMapping> child_slots;
+		if ((transparent || ordered) && (children.size() == 1 || cte)) {
+			const auto &outputs = snapshot.GetOutputBindings();
+			child_slots.emplace(Slots(children[source_child], memo.ResolveGroup(children[source_child]), work));
+			const bool is_projection = implementation == NativePhysicalImplementation::PROJECTION;
+			if (transparent) {
+				output_to_input.resize(properties.columns.size());
+			}
+			input_to_output.resize(child_requests[source_child].columns.size());
 			if (is_projection) {
 				for (const auto &binding : scalar.string_scan_inputs) {
 					work.Step();
@@ -3873,24 +3878,28 @@ struct NativePhysicalCandidateProvider::State {
 			}
 			for (idx_t i = 0; i < outputs.size(); i++) {
 				work.Step();
+				optional_idx raw;
 				if (is_projection) {
 					const auto &item = *op.expressions[i];
 					projection.AddExpression(item, input_slots);
-					output_to_input[output_slots.GetTarget(i)] = InputSlot(input_slots, item, work);
+					raw = InputSlot(input_slots, item, work);
 				} else {
 					auto input = input_slots.find(outputs[i]);
 					if (input != input_slots.end()) {
-						output_to_input[output_slots.GetTarget(i)] = input->second;
+						raw = input->second;
 					}
 				}
-			}
-			for (idx_t i = 0; i < output_to_input.size(); i++) {
-				work.Step();
-				if (output_to_input[i].IsValid()) {
-					auto &output = input_to_output[child_slots->GetTarget(output_to_input[i].GetIndex())];
-					if (!output.IsValid()) {
-						output = i;
-					}
+				if (!raw.IsValid()) {
+					continue;
+				}
+				const auto target = output_slots.GetTarget(i);
+				if (transparent) {
+					output_to_input[target] = raw;
+				}
+				// Repeated columns use the first canonical output, even after a group permutation.
+				auto &output = input_to_output[child_slots->GetTarget(raw.GetIndex())];
+				if (!output.IsValid() || target < output.GetIndex()) {
+					output = target;
 				}
 			}
 		}
@@ -3958,38 +3967,15 @@ struct NativePhysicalCandidateProvider::State {
 				     type.id() == LogicalTypeId::VARCHAR ? StringType::GetCollation(type) : ""});
 			}
 		}
-		result.child_request = [child_requests, output_to_input, transparent, source_child, cte_id, cte_policy,
-		                        can_push_order](idx_t index, const OptimizationContextKey &context_key,
-		                                        const vector<shared_ptr<const CostContext>> &previous) {
-			const auto &required = context_key.required;
-			if (index >= child_requests.size()) {
-				throw InternalException("Invalid native physical child request");
+		const bool push_order = transparent && can_push_order;
+		vector<optional_idx> order_inputs;
+		if (push_order) {
+			if (partition_transparent) {
+				order_inputs = output_to_input;
+			} else {
+				order_inputs = std::move(output_to_input);
 			}
-			auto request = child_requests[index];
-			if (transparent && can_push_order && index == source_child) {
-				request.order.scope = required.order.scope;
-				for (auto key : required.order.keys) {
-					if (key.slot >= output_to_input.size() || !output_to_input[key.slot].IsValid()) {
-						request.order = OrderSpec();
-						break;
-					}
-					key.slot = output_to_input[key.slot].GetIndex();
-					request.order.keys.push_back(std::move(key));
-				}
-			}
-			ChildOptimizationRequest result(std::move(request));
-			if (cte_id.IsValid() && index == 1) {
-				if (previous.size() != 2 || !previous[0] || !previous[0]->statistics ||
-				    !previous[0]->baseline_statistics) {
-					throw InternalException("Native CTE query requires its selected producer statistics pair");
-				}
-				auto inputs = context_key.inputs;
-				inputs.cte_statistics.push_back({cte_id, previous[0]->statistics, previous[0]->baseline_statistics});
-				inputs.cte_plans.push_back({cte_id, previous[0], cte_policy});
-				result.inputs = std::move(inputs);
-			}
-			return result;
-		};
+		}
 		// Selected children deliver properties in canonical coordinates.
 		if (partition_transparent && child_slots && !child_slots->IsIdentity()) {
 			for (auto &slot : output_to_input) {
@@ -3999,9 +3985,10 @@ struct NativePhysicalCandidateProvider::State {
 				}
 			}
 		}
-		result.derive = [this, expression, implementation, properties, input_to_output, output_to_input, transparent,
-		                 partition_transparent, partition_input, source_kind, source_child, cte, cte_scan,
-		                 partition_output = required.single_value_partitions](
+		result.derive = [this, expression, implementation, properties = std::move(properties),
+		                 input_to_output = std::move(input_to_output), output_to_input = std::move(output_to_input),
+		                 transparent, partition_transparent, partition_input = std::move(partition_input), source_kind,
+		                 source_child, cte, cte_scan, partition_output = required.single_value_partitions](
 		                    const RequiredProperties &, const vector<reference<const DerivedProperties>> &selected) {
 			auto derived = properties;
 			if (implementation == NativePhysicalImplementation::PROJECTION && selected.size() == 1) {
@@ -4253,6 +4240,39 @@ struct NativePhysicalCandidateProvider::State {
 		default:
 			throw InternalException("Unregistered native physical cost operation");
 		}
+		result.child_request = [child_requests = std::move(child_requests), output_to_input = std::move(order_inputs),
+		                        source_child, cte_id, cte_policy,
+		                        push_order](idx_t index, const OptimizationContextKey &context_key,
+		                                    const vector<shared_ptr<const CostContext>> &previous) {
+			const auto &required = context_key.required;
+			if (index >= child_requests.size()) {
+				throw InternalException("Invalid native physical child request");
+			}
+			auto request = child_requests[index];
+			if (push_order && index == source_child) {
+				request.order.scope = required.order.scope;
+				for (auto key : required.order.keys) {
+					if (key.slot >= output_to_input.size() || !output_to_input[key.slot].IsValid()) {
+						request.order = OrderSpec();
+						break;
+					}
+					key.slot = output_to_input[key.slot].GetIndex();
+					request.order.keys.push_back(std::move(key));
+				}
+			}
+			ChildOptimizationRequest result(std::move(request));
+			if (cte_id.IsValid() && index == 1) {
+				if (previous.size() != 2 || !previous[0] || !previous[0]->statistics ||
+				    !previous[0]->baseline_statistics) {
+					throw InternalException("Native CTE query requires its selected producer statistics pair");
+				}
+				auto inputs = context_key.inputs;
+				inputs.cte_statistics.push_back({cte_id, previous[0]->statistics, previous[0]->baseline_statistics});
+				inputs.cte_plans.push_back({cte_id, previous[0], cte_policy});
+				result.inputs = std::move(inputs);
+			}
+			return result;
+		};
 		if (version != GetMemoVersion()) {
 			throw InternalException("Memo changed during native physical candidate registration");
 		}

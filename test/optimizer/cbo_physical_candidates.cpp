@@ -1351,13 +1351,21 @@ TEST_CASE("CBO native canonical output columns survive typed slot permutations",
 	con.Rollback();
 }
 
-TEST_CASE("CBO native ordered child requests map projection output slots", "[cbo][cbo_physical_candidates]") {
+TEST_CASE("CBO native ordered child requests map projection output slots",
+          "[cbo][cbo_physical_candidates][cbo_projection_slots]") {
 	const auto aliased = GENERATE(false, true);
+	const bool duplicate = GENERATE(false, true);
+	CAPTURE(aliased, duplicate);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
 	Memo memo;
-	auto root = BindCandidateQuery(con, memo, "SELECT b,a FROM (SELECT 7 a,11 b) t");
+	auto root = BindCandidateQuery(
+	    con, memo, duplicate ? "SELECT b,b,a FROM (SELECT 7 a,11 b) t" : "SELECT b,a FROM (SELECT 7 a,11 b) t");
+	if (duplicate) {
+		auto other = BindCandidateQuery(con, memo, "SELECT a,b,b FROM (SELECT 7 a,11 b) t");
+		memo.MergeGroups(root, other, {2, 1, 0});
+	}
 	if (aliased) {
 		ReverseCandidateProjection(memo, memo.GetChildGroups(memo.GetRepresentativeExpressionId(root))[0]);
 	}
@@ -1370,7 +1378,7 @@ TEST_CASE("CBO native ordered child requests map projection output slots", "[cbo
 	required.order.scope = PropertyScope::GLOBAL;
 	required.single_value_partitions = {0};
 	auto batch = CollectCandidatesForTest(provider, memo, root, required, {}, budget);
-	bool tested = false;
+	idx_t tested = 0;
 	for (auto &candidate : batch.candidates) {
 		if (provider.GetParameters(candidate).implementation != NativePhysicalImplementation::PROJECTION) {
 			continue;
@@ -1388,11 +1396,20 @@ TEST_CASE("CBO native ordered child requests map projection output slots", "[cbo
 		}
 		child.distribution.type = DistributionType::SINGLE;
 		child.distribution.placements = {0};
+		child.partition_source.source = optional_idx(3);
+		child.partition_source.columns = {optional_idx(aliased ? 1 : 0), optional_idx(aliased ? 0 : 1)};
 		auto derived = candidate.derive(required, {child});
+		REQUIRE(derived.order.keys.size() == 1);
+		CHECK(derived.order.keys[0].slot == 0);
+		REQUIRE(derived.partition_source.columns.size() == (duplicate ? 3 : 2));
+		for (idx_t i = 0; i < derived.partition_source.columns.size(); i++) {
+			CHECK(derived.partition_source.columns[i].GetIndex() ==
+			      (i + 1 == derived.partition_source.columns.size() ? 0 : 1));
+		}
 		REQUIRE(derived.Satisfies(required, LocalTopology()));
-		tested = true;
+		tested++;
 	}
-	REQUIRE(tested);
+	REQUIRE(tested == (duplicate ? 2 : 1));
 	con.Rollback();
 }
 
