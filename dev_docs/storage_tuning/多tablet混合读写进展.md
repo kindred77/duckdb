@@ -34,3 +34,5 @@ debt_wake_multitablet_mixed_01通过：1项/108秒、0跳过，driver110.088秒�
 随后审查并合并远端288487f94f7的CBO共享聚合紧凑producer候选：沿原认证保留branch layout与独立候选，直接列投影/重复槽位恢复与原occurrence/类型/版本证明保持，当前资格仍限原生Duck表，不扩Rocks支持域。合并HEAD5dcdf03d222，公共native_candidate_plan.hpp相关CBO对象真实重编，六目标8步/53.673秒构建成功。
 
 multitablet_mixed_shared_checks_01的CBO竞争、PK/冻结PK、staged source、保留输出及原投影映射SQL文件共6项/21秒、0跳过通过；multitablet_mixed_shared_cli_01的24项实际RBO/CBO SQL精确结果通过，含原16项及32列重复输出、4/128分组、相同/重排消费者的8项，每项PREPARE后执行两次。均冻结一致。integrated_image保存模块/36项源身份，不能将它冒充前述after_image的60秒测量身份；存储生产实现本轮未修改，不重跑60秒或原长窗。core C++成本/固定候选测试开关仍OFF，Linux未测，不用CLI语义检查冒充其验收。
+
+推送前再合并d19c85aa14e的7行CTE成本计价：只在非lower-bound且有原materialization block时按输入chunk数计vector/heap segment初始化成本，不改运行时准入。合并HEADc27e260d465，实际六目标8步/54.021秒重建；multitablet_mixed_cte_cost_checks_01的CBO竞争及投影映射SQL文件2项/2秒，multitablet_mixed_cte_cost_cli_01原24项实际SQL均通过、冻结一致。另存cte_cost_image，原60秒结论仍绑定after_image；未重跑混合读写或无关存储门，core C++新成本门仍未运行。
