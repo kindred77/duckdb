@@ -182,6 +182,20 @@ private:
 	struct BindingHistoryHash {
 		idx_t operator()(const BindingHistory &history) const;
 	};
+	using BindingHistories = unordered_set<BindingHistory, BindingHistoryHash>;
+	struct BindingNormalization {
+		BindingNormalization(idx_t version, idx_t revision, BindingHistories::const_iterator next)
+		    : version(version), revision(revision), next(next) {
+		}
+		idx_t version;
+		idx_t revision;
+		BindingHistories normalized;
+		BindingHistories::const_iterator next;
+		optional<BindingHistory> history;
+		idx_t offset = 1;
+		idx_t pending_nodes = 1;
+		idx_t next_statistics = 0;
+	};
 	struct BindingKeyProgress {
 		optional<BindingHistory> history;
 		//! Entries borrow from the application's pending binding.
@@ -210,6 +224,7 @@ private:
 	};
 	bool AppendBindingNode(GroupId group, GroupExpressionId expression, idx_t arity, vector<idx_t> &key);
 	bool NormalizeGeneratedBindings();
+	optional<bool> NormalizeBindingHistory(const BindingHistory &entry, BindingNormalization &progress);
 	bool BuildBindingKey(NativeRuleDependency dependency, BindingKeyProgress &progress);
 	bool ReadStatisticsDependencies(BindingKeyProgress &progress,
 	                                optional_ptr<ApplicationCheckpoint> checkpoint = nullptr);
@@ -250,7 +265,8 @@ private:
 	unique_ptr<NativeStatisticsProvider> owned_statistics;
 	optional_ptr<NativeStatisticsProvider> statistics_provider;
 	vector<NativeRuleTrigger> triggers;
-	unordered_set<BindingHistory, BindingHistoryHash> generated_bindings;
+	BindingHistories generated_bindings;
+	optional<BindingNormalization> binding_normalization;
 	idx_t normalized_history_version = DConstants::INVALID_INDEX;
 	unordered_map<idx_t, unordered_map<idx_t, ApplicationCheckpoint>> completed_applications;
 	idx_t application_revision = 0;
