@@ -10,6 +10,10 @@ namespace duckdb {
 
 struct MemoSearch::State {
 	using Version = pair<idx_t, idx_t>;
+	struct MatchingRules {
+		vector<RuleId> rules;
+		idx_t next_rule = 0;
+	};
 	State(Memo &memo, SearchBudget &budget, optional_ptr<NativeRuleSearch> rules,
 	      optional_ptr<PhysicalCandidateProvider> implementations)
 	    : memo(memo), budget(budget), rules(rules), implementations(implementations), lifecycle(memo, budget) {
@@ -21,7 +25,7 @@ struct MemoSearch::State {
 	MemoSearchRegistry lifecycle;
 	vector<bool> enabled;
 	bool has_exploration_rules = false;
-	map<pair<LogicalOperatorType, idx_t>, vector<RuleId>> matching_rules;
+	map<pair<LogicalOperatorType, idx_t>, MatchingRules> matching_rules;
 	unordered_set<idx_t> drained_initial_expressions;
 	unordered_set<idx_t> global_expressions;
 	unordered_map<idx_t, set<idx_t>> statistics_rules;
@@ -69,50 +73,52 @@ struct MemoSearch::State {
 	}
 
 	template <class CALLBACK>
-	bool VisitMatchingRules(GroupExpressionId expression, CALLBACK &&visit) {
+	bool VisitMatchingRules(GroupExpressionId expression, CALLBACK &&visit, optional_ptr<idx_t> next_visit = nullptr) {
+		const bool cacheable = CanReuseExploration();
+		if (cacheable && !budget.TryConsumeWork(SearchWork::CONTEXT)) {
+			return false;
+		}
 		auto key =
 		    make_pair(memo.GetOperatorSnapshot(expression).GetOperator().type, memo.GetChildGroups(expression).size());
-		const bool cacheable = CanReuseExploration();
-		if (cacheable) {
-			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-				return false;
-			}
-			auto found = matching_rules.find(key);
-			if (found != matching_rules.end()) {
-				for (auto rule : found->second) {
-					if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-						return false;
-					}
-					RecordDependencies(expression, rule);
-					if (!visit(rule)) {
-						return false;
-					}
-				}
-				return true;
-			}
-		}
-		vector<RuleId> matching;
-		for (idx_t r = 0; r < enabled.size(); r++) {
-			if (!enabled[r]) {
-				continue;
-			}
-			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-				return false;
-			}
-			auto rule = RuleId(r);
-			if (!rules->RuleMatchesRoot(expression, rule)) {
-				continue;
-			}
-			if (cacheable) {
-				matching.push_back(rule);
-			}
+		const auto first_rule = next_visit ? *next_visit : 0;
+		MatchingRules uncached;
+		uncached.next_rule = first_rule;
+		auto &matching = cacheable ? matching_rules[key] : uncached;
+		auto apply = [&](RuleId rule) {
 			RecordDependencies(expression, rule);
 			if (!visit(rule)) {
 				return false;
 			}
+			if (next_visit) {
+				*next_visit = rule.index + 1;
+			}
+			return true;
+		};
+		auto first = std::lower_bound(matching.rules.begin(), matching.rules.end(), first_rule,
+		                              [](RuleId rule, idx_t index) { return rule.index < index; });
+		for (auto rule = first; rule != matching.rules.end(); ++rule) {
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT) || !apply(*rule)) {
+				return false;
+			}
 		}
-		if (cacheable) {
-			matching_rules.emplace(key, std::move(matching));
+		while (matching.next_rule < enabled.size()) {
+			auto rule = RuleId(matching.next_rule);
+			if (!enabled[rule.index]) {
+				matching.next_rule++;
+				continue;
+			}
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+				return false;
+			}
+			const auto applies = rules->RuleMatchesRoot(expression, rule);
+			if (applies && cacheable) {
+				matching.rules.push_back(rule);
+			}
+			// Keep root matching progress even if the expression's visitor stops.
+			matching.next_rule++;
+			if (applies && rule.index >= first_rule && !apply(rule)) {
+				return false;
+			}
 		}
 		return true;
 	}
@@ -278,16 +284,18 @@ struct MemoSearch::State {
 					state = Phase::INITIALIZED;
 					children_scheduled = false;
 				}
+				if (!children_scheduled) {
+					next_child = 0;
+				}
+				next_rule = 0;
 				version = current_version;
 			}
 			if (state == Phase::INITIALIZED) {
 				if (!children_scheduled) {
 					search.ValidateScope();
 					search.lifecycle.SetState(expression, MemoState::EXPLORING);
-					for (auto child : search.memo.GetChildGroups(expression)) {
-						if (!search.RequireExploration(scheduler, GetTaskId(), child)) {
-							return SearchJobResult::YIELD;
-						}
+					if (!search.RequireChildExploration(scheduler, GetTaskId(), expression, next_child)) {
+						return SearchJobResult::YIELD;
 					}
 					children_scheduled = true;
 					return SearchJobResult::YIELD;
@@ -311,7 +319,7 @@ struct MemoSearch::State {
 						    make_uniq<TransformationJob>(search, scheduler, expression, rule));
 						return scheduler.AddDependency(GetTaskId(), task);
 					};
-					if (!search.VisitMatchingRules(expression, schedule)) {
+					if (!search.VisitMatchingRules(expression, schedule, next_rule)) {
 						return SearchJobResult::YIELD;
 					}
 					transformations_scheduled = true;
@@ -344,6 +352,8 @@ struct MemoSearch::State {
 		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 		GroupPropertyVersion properties {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 		Phase state = Phase::INITIALIZED;
+		idx_t next_child = 0;
+		idx_t next_rule = 0;
 		bool children_scheduled = false;
 		bool transformations_scheduled = false;
 	};
@@ -401,10 +411,13 @@ struct MemoSearch::State {
 					search.lifecycle.SetState(group, MemoState::EXPLORING);
 				} else {
 					expressions_scheduled = children_scheduled = false;
+					next_member = 0;
 					next_expression = 0;
+					late_expressions.clear();
 				}
+				next_child_expression = next_child = 0;
 				// A partially visited rule list must consult application history in the new revision.
-				completed_rules.clear();
+				next_rule = 0;
 			}
 			if (!expressions_scheduled) {
 				search.lifecycle.SetState(group, MemoState::EXPLORING);
@@ -413,11 +426,11 @@ struct MemoSearch::State {
 					members = search.memo.GetLogicalGroupExpressions(group);
 					member_properties = properties;
 				}
-				late_expressions.clear();
-				for (auto expression : members) {
+				for (; next_member < members.size(); next_member++) {
 					if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
 						return SearchJobResult::YIELD;
 					}
+					auto expression = members[next_member];
 					auto identity = search.memo.GetLogicalExpressionIdentity(expression);
 					if (search.drained_initial_expressions.count(identity)) {
 						if (!search.lifecycle.HasCurrentExpressionExploration(expression)) {
@@ -436,12 +449,12 @@ struct MemoSearch::State {
 				return SearchJobResult::YIELD;
 			}
 			if (!children_scheduled && !late_expressions.empty()) {
-				for (auto expression : late_expressions) {
-					for (auto child : search.memo.GetChildGroups(expression)) {
-						if (!search.RequireExploration(scheduler, GetTaskId(), child)) {
-							return SearchJobResult::YIELD;
-						}
+				for (; next_child_expression < late_expressions.size(); next_child_expression++) {
+					if (!search.RequireChildExploration(scheduler, GetTaskId(), late_expressions[next_child_expression],
+					                                    next_child)) {
+						return SearchJobResult::YIELD;
 					}
+					next_child = 0;
 				}
 				children_scheduled = true;
 				return SearchJobResult::YIELD;
@@ -449,9 +462,6 @@ struct MemoSearch::State {
 			while (next_expression < late_expressions.size()) {
 				auto expression = late_expressions[next_expression];
 				auto apply = [&](RuleId rule) {
-					if (completed_rules.count(rule.index)) {
-						return true;
-					}
 					auto complete = search.rules->CanSkipApplication(expression, rule);
 					if (!complete) {
 						return false;
@@ -463,17 +473,16 @@ struct MemoSearch::State {
 							return false;
 						}
 					}
-					completed_rules.insert(rule.index);
 					return version == search.CurrentVersion();
 				};
-				if (!search.VisitMatchingRules(expression, apply)) {
+				if (!search.VisitMatchingRules(expression, apply, next_rule)) {
 					return SearchJobResult::YIELD;
 				}
 				if (!search.CompleteExpression(expression)) {
 					return SearchJobResult::YIELD;
 				}
 				next_expression++;
-				completed_rules.clear();
+				next_rule = 0;
 			}
 			return version == search.CurrentVersion() && search.CompleteGroup(group, members)
 			           ? SearchJobResult::COMPLETED
@@ -514,8 +523,11 @@ struct MemoSearch::State {
 		optional<GroupPropertyVersion> member_properties;
 		vector<GroupExpressionId> members;
 		vector<GroupExpressionId> late_expressions;
+		idx_t next_member = 0;
+		idx_t next_child_expression = 0;
+		idx_t next_child = 0;
 		idx_t next_expression = 0;
-		unordered_set<idx_t> completed_rules;
+		idx_t next_rule = 0;
 	};
 
 	class AllExplorationJob final : public SearchJob {
@@ -737,6 +749,17 @@ struct MemoSearch::State {
 		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 		bool expressions_scheduled = false;
 	};
+
+	bool RequireChildExploration(SearchScheduler &scheduler, SearchTaskId parent, GroupExpressionId expression,
+	                             idx_t &next_child) {
+		const auto &children = memo.GetChildGroups(expression);
+		for (; next_child < children.size(); next_child++) {
+			if (!RequireExploration(scheduler, parent, children[next_child])) {
+				return false;
+			}
+		}
+		return true;
+	}
 
 	bool RequireExploration(SearchScheduler &scheduler, SearchTaskId parent, GroupId group) {
 		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
