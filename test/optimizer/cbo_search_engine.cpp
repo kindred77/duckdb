@@ -3981,9 +3981,33 @@ TEST_CASE("CBO frozen stage rule sets defer native Join exploration while retain
 }
 
 namespace {
+void CheckStagePlan(Connection &con, PreparedStatement &prepared, PhysicalOperator &fixed,
+                    const std::function<void(QueryResult &)> &check) {
+	auto &config = ClientConfig::GetConfig(*con.context);
+	idx_t collections = 0;
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		CHECK(&data.physical_plan->Root() == &fixed);
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto result = prepared.Execute();
+		REQUIRE_NO_FAIL(*result);
+		CHECK(result->GetTypes() ==
+		      vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER});
+		REQUIRE(result->Collection().Count() == 3);
+		check(*result);
+	}
+	config.get_result_collector = nullptr;
+	CHECK(collections == 2);
+}
+
 set<string> JoinStageTrees(const Memo &memo, GroupId root) {
 	auto projection = memo.GetRepresentativeExpressionId(root);
-	const auto &inputs = memo.GetOperatorSnapshot(projection).GetChildOutputBindings().at(0);
+	vector<TableIndex> inputs;
+	for (const auto &item : memo.GetOperatorSnapshot(projection).GetOperator().expressions) {
+		inputs.push_back(item->Cast<BoundColumnRefExpression>().Binding().table_index);
+	}
 	REQUIRE(inputs.size() == 3);
 	std::function<set<string>(GroupId, idx_t)> collect = [&](GroupId group, idx_t depth) {
 		REQUIRE(depth <= 2);
@@ -3993,7 +4017,7 @@ set<string> JoinStageTrees(const Memo &memo, GroupId root) {
 			const auto &children = memo.GetChildGroups(expression);
 			if (children.empty()) {
 				REQUIRE(snapshot.GetOperator().type == LogicalOperatorType::LOGICAL_GET);
-				auto entry = std::find(inputs.begin(), inputs.end(), snapshot.GetOutputBindings().at(0));
+				auto entry = std::find(inputs.begin(), inputs.end(), snapshot.GetOutputBindings().at(0).table_index);
 				REQUIRE(entry != inputs.end());
 				shapes.insert(string(1, "abc"[entry - inputs.begin()]));
 				continue;
@@ -4023,10 +4047,14 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 	const idx_t timeout_ms = 250;
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT i AS k FROM range(3) r(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(k INTEGER, prev INTEGER); "
+	                          "INSERT INTO t VALUES (0,NULL),(1,0),(2,1),(3,2),(4,3)"));
+	const string sql = "SELECT a.k,b.k,c.k FROM t a JOIN t b ON a.k=b.prev JOIN t c ON b.k=c.prev";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	parser.ParseQuery("SELECT a.k,b.k,c.k FROM t a JOIN t b ON a.k=b.k JOIN t c ON b.k=c.k");
+	parser.ParseQuery(sql);
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	Memo memo;
@@ -4147,8 +4175,25 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 	}
 	auto selection =
 	    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
-	REQUIRE(NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection)));
-	con.Rollback();
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection));
+	owner.names = planner.names;
+	owner.types = planner.types;
+	owner.properties = planner.properties;
+	auto &fixed = owner.physical_plan->Root();
+	con.Commit();
+	CheckStagePlan(con, *prepared, fixed, [](QueryResult &rows) {
+		set<int32_t> starts;
+		for (idx_t row = 0; row < 3; row++) {
+			const auto first = rows.Collection().GetValue(0, row).GetValue<int32_t>();
+			REQUIRE(first >= 0);
+			REQUIRE(first <= 2);
+			starts.insert(first);
+			CHECK(rows.Collection().GetValue(1, row) == Value::INTEGER(first + 1));
+			CHECK(rows.Collection().GetValue(2, row) == Value::INTEGER(first + 2));
+		}
+		CHECK(starts.size() == 3);
+	});
 }
 
 TEST_CASE("CBO stage rule policies reject invalid IDs and changes to a frozen identity",
@@ -4285,27 +4330,13 @@ TEST_CASE("CBO stage work limits preserve native plans and keep one query budget
 		fixed = owner.physical_plan->Root();
 	}
 	con.Commit();
-	auto &config = ClientConfig::GetConfig(*con.context);
-	idx_t collections = 0;
-	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
-		collections++;
-		CHECK(&data.physical_plan->Root() == fixed.get());
-		return PhysicalResultCollector::GetResultCollector(context, data);
-	};
-	for (idx_t repeat = 0; repeat < 2; repeat++) {
-		auto result = prepared->Execute();
-		REQUIRE_NO_FAIL(*result);
-		CHECK(result->GetTypes() ==
-		      vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER});
-		REQUIRE(result->Collection().Count() == 3);
+	CheckStagePlan(con, *prepared, *fixed, [](QueryResult &rows) {
 		for (idx_t row = 0; row < 3; row++) {
 			for (idx_t col = 0; col < 3; col++) {
-				CHECK(result->Collection().GetValue(col, row) == Value::INTEGER(row < 2 ? 1 : 2));
+				CHECK(rows.Collection().GetValue(col, row) == Value::INTEGER(row < 2 ? 1 : 2));
 			}
 		}
-	}
-	config.get_result_collector = nullptr;
-	CHECK(collections == 2);
+	});
 }
 
 TEST_CASE("CBO a locally stopped stage can search again without resetting the query counter",
