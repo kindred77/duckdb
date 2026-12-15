@@ -1486,8 +1486,16 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 	}
 	auto value_orders = [&] {
 		ScanReadTimer order_time(scan_metrics, &ScanReadMetrics::read_order_init_ns);
-		return vector<vector<Order>>(ids.size(), vector<Order>(slots));
+		return vector<vector<Order>>(ids.size());
 	}();
+	Order common_order {};
+	auto materialize_orders = [&](idx_t column) -> vector<Order> & {
+		auto &orders = value_orders[column];
+		if (orders.empty()) {
+			orders.assign(slots, common_order);
+		}
+		return orders;
+	};
 	StorageReadMetrics metrics =
 	    cache ? std::exchange(cache->preflight_metrics, StorageReadMetrics {}) : StorageReadMetrics {};
 	const RowGroupCoordinate coordinate {table.table_id, tablet, row_group.row_group_id};
@@ -1611,9 +1619,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			                [](const Vector &column) { return column.GetVectorType() == VectorType::FLAT_VECTOR; });
 			if (complete) {
 				staging.Move(chunk);
-				for (auto &orders : value_orders) {
-					std::fill(orders.begin(), orders.end(), order);
-				}
+				common_order = order;
 				if (scan_metrics) {
 					++scan_metrics->base_chunks_reused;
 					scan_metrics->base_cells_reused += slots * projected_columns.size();
@@ -1622,6 +1628,11 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				continue;
 			}
 			vector<vector<ColumnScatterPosition>> positions(projected_columns.size());
+			if (chunk.size()) {
+				for (auto column : projected_columns) {
+					materialize_orders(column);
+				}
+			}
 			for (idx_t index = 0; index < chunk.size(); ++index) {
 				const auto slot = selection ? base_slots[index] : begin + index - first;
 				for (idx_t projected = 0; projected < projected_columns.size(); ++projected) {
@@ -1663,6 +1674,13 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				continue;
 			}
 			auto &orders = value_orders[column];
+			const bool all_values_present = orders.empty() && common_order != Order {};
+			auto mark_value = [&](idx_t slot) {
+				// Delta is applied after all Base versions; only missing-value detection remains.
+				if (!all_values_present) {
+					materialize_orders(column)[slot] = Order {UINT64_MAX - 1, 0, 0};
+				}
+			};
 			auto scatter = [&](const ColumnPageView &page, std::span<const ColumnScatterPosition> positions,
 			                   optional_ptr<unique_ptr<Vector>> retained) {
 				unique_ptr<Vector> transient;
@@ -1698,7 +1716,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 							    const auto found = retained->indexes.find(probe.first);
 							    if (found != retained->indexes.end()) {
 								    positions.push_back({found->second, probe.second});
-								    orders[probe.second] = Order {UINT64_MAX - 1, 0, 0};
+								    mark_value(probe.second);
 							    }
 						    }
 					    } else {
@@ -1740,13 +1758,13 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 									    auto found = find_selected(ordinal);
 									    for (; found != selected_order.end() && found->first == ordinal; ++found) {
 										    positions.push_back({index, found->second});
-										    orders[found->second] = Order {UINT64_MAX - 1, 0, 0};
+										    mark_value(found->second);
 									    }
 									    next_selected = found;
 								    } else {
 									    const auto slot = ordinal - first;
 									    positions.push_back({index, slot});
-									    orders[slot] = Order {UINT64_MAX - 1, 0, 0};
+									    mark_value(slot);
 								    }
 							    }
 						    }
@@ -1793,7 +1811,8 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		next_visible += alive;
 		if (alive) {
 			for (idx_t column = 0; column < ids.size(); ++column) {
-				Require(value_orders[column][index] != Order {},
+				const auto &orders = value_orders[column];
+				Require((orders.empty() ? common_order : orders[index]) != Order {},
 				        "A visible storage row has no value for a projected column");
 			}
 		}

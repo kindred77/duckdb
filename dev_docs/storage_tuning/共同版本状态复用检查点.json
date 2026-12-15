@@ -1,0 +1,855 @@
+{
+  "base_head": "4a78765d2ef",
+  "status": "accepted_work_reduction_pending_remote_integration",
+  "core_cpp_tests_enabled": false,
+  "evidence_manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\uniform_order_final_20261215a\\manifest.json",
+  "same_fixture_states": {
+    "rows_per_run": 545,
+    "non_time_work_rows": 45,
+    "non_time_work_equal": true,
+    "input_differences": [
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\rocksdb\\rocksdb.duckdb_extension",
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\test\\extension\\yihudb_rocks_tests.duckdb_extension",
+      "D:\\mywork\\projects\\cpp\\duckdb\\extension\\rocksdb\\storage\\storage_data.cpp"
+    ],
+    "plans_per_run": 80
+  },
+  "states": {
+    "clean": {
+      "median_ms": {
+        "0": {
+          "rocks_sql": [
+            68.39850000000001,
+            65.532
+          ],
+          "native_sql": [
+            25.157,
+            24.776
+          ],
+          "preloaded_compute": [
+            15.917000000000002,
+            15.828
+          ]
+        },
+        "1": {
+          "rocks_sql": [
+            1.184,
+            1.1724999999999999
+          ],
+          "native_sql": [
+            0.558,
+            0.529
+          ],
+          "preloaded_compute": [
+            1.6005,
+            1.6985000000000001
+          ]
+        },
+        "2": {
+          "rocks_sql": [
+            55.254000000000005,
+            53.6525
+          ],
+          "native_sql": [
+            8.1725,
+            7.621499999999999
+          ],
+          "preloaded_compute": [
+            6.484,
+            5.5255
+          ]
+        },
+        "3": {
+          "rocks_sql": [
+            59.97,
+            57.08
+          ],
+          "native_sql": [
+            20.7075,
+            20.434
+          ],
+          "preloaded_compute": [
+            6.7204999999999995,
+            6.7735
+          ]
+        },
+        "4": {
+          "rocks_sql": [
+            57.480000000000004,
+            55.304
+          ],
+          "native_sql": [
+            17.914,
+            18.2785
+          ],
+          "preloaded_compute": [
+            5.0344999999999995,
+            5.0969999999999995
+          ]
+        },
+        "5": {
+          "rocks_sql": [
+            74.87299999999999,
+            72.5735
+          ],
+          "native_sql": [
+            34.376000000000005,
+            35.162
+          ],
+          "preloaded_compute": [
+            21.782,
+            22.506
+          ]
+        },
+        "6": {
+          "rocks_sql": [
+            81.24000000000001,
+            80.3825
+          ],
+          "native_sql": [
+            39.5465,
+            38.8815
+          ],
+          "preloaded_compute": [
+            30.0095,
+            25.753
+          ]
+        },
+        "7": {
+          "rocks_sql": [
+            86.35650000000001,
+            89.21000000000001
+          ],
+          "native_sql": [
+            45.544,
+            49.0945
+          ],
+          "preloaded_compute": [
+            31.586,
+            31.5095
+          ]
+        }
+      },
+      "supply_work_ms": {
+        "read_order_init_ns": [
+          1.2912,
+          0.0142
+        ],
+        "base_scatter_ns": [
+          0.9405,
+          0.1583
+        ],
+        "delta_positions_ns": [
+          0.0,
+          0.0
+        ],
+        "read_visibility_ns": [
+          2.0816,
+          2.0524
+        ],
+        "read_data_ns": [
+          50.4449,
+          47.6927
+        ]
+      },
+      "base_cells_reused": 1064960
+    },
+    "sparse": {
+      "median_ms": {
+        "0": {
+          "rocks_sql": [
+            68.3255,
+            65.5
+          ],
+          "native_sql": [
+            24.817500000000003,
+            25.2595
+          ],
+          "preloaded_compute": [
+            15.6695,
+            16.1335
+          ]
+        },
+        "1": {
+          "rocks_sql": [
+            31.149500000000003,
+            31.017
+          ],
+          "native_sql": [
+            12.6185,
+            13.52
+          ],
+          "preloaded_compute": [
+            1.7985,
+            2.6435
+          ]
+        },
+        "2": {
+          "rocks_sql": [
+            55.561,
+            53.44
+          ],
+          "native_sql": [
+            6.9265,
+            6.9805
+          ],
+          "preloaded_compute": [
+            5.340999999999999,
+            5.3525
+          ]
+        },
+        "3": {
+          "rocks_sql": [
+            59.151,
+            57.8035
+          ],
+          "native_sql": [
+            19.391,
+            20.451
+          ],
+          "preloaded_compute": [
+            7.029,
+            6.8745
+          ]
+        },
+        "4": {
+          "rocks_sql": [
+            57.3615,
+            55.537000000000006
+          ],
+          "native_sql": [
+            18.674,
+            18.816000000000003
+          ],
+          "preloaded_compute": [
+            5.5915,
+            5.074999999999999
+          ]
+        },
+        "5": {
+          "rocks_sql": [
+            75.06299999999999,
+            72.17699999999999
+          ],
+          "native_sql": [
+            33.137,
+            33.441
+          ],
+          "preloaded_compute": [
+            21.789,
+            21.661
+          ]
+        },
+        "6": {
+          "rocks_sql": [
+            80.694,
+            77.6275
+          ],
+          "native_sql": [
+            41.658500000000004,
+            44.4805
+          ],
+          "preloaded_compute": [
+            28.085500000000003,
+            28.134999999999998
+          ]
+        },
+        "7": {
+          "rocks_sql": [
+            87.88300000000001,
+            90.9255
+          ],
+          "native_sql": [
+            45.438,
+            51.8575
+          ],
+          "preloaded_compute": [
+            32.5055,
+            41.573
+          ]
+        }
+      },
+      "supply_work_ms": {
+        "read_order_init_ns": [
+          1.2917,
+          0.0141
+        ],
+        "base_scatter_ns": [
+          0.9332,
+          0.1805
+        ],
+        "delta_positions_ns": [
+          0.0682,
+          0.0625
+        ],
+        "read_visibility_ns": [
+          2.0762,
+          2.0521
+        ],
+        "read_data_ns": [
+          49.8442,
+          47.4625
+        ]
+      },
+      "base_cells_reused": 1064960
+    },
+    "dense": {
+      "median_ms": {
+        "0": {
+          "rocks_sql": [
+            79.126,
+            78.08250000000001
+          ],
+          "native_sql": [
+            25.7915,
+            30.299999999999997
+          ],
+          "preloaded_compute": [
+            14.656500000000001,
+            16.8485
+          ]
+        },
+        "1": {
+          "rocks_sql": [
+            68.8115,
+            67.03200000000001
+          ],
+          "native_sql": [
+            17.18,
+            17.8415
+          ],
+          "preloaded_compute": [
+            1.9545,
+            1.947
+          ]
+        },
+        "2": {
+          "rocks_sql": [
+            66.128,
+            62.960499999999996
+          ],
+          "native_sql": [
+            7.635999999999999,
+            8.286000000000001
+          ],
+          "preloaded_compute": [
+            4.945,
+            5.052
+          ]
+        },
+        "3": {
+          "rocks_sql": [
+            70.2235,
+            67.243
+          ],
+          "native_sql": [
+            21.3305,
+            21.191000000000003
+          ],
+          "preloaded_compute": [
+            5.973,
+            5.9425
+          ]
+        },
+        "4": {
+          "rocks_sql": [
+            68.7735,
+            66.40899999999999
+          ],
+          "native_sql": [
+            20.0535,
+            20.692
+          ],
+          "preloaded_compute": [
+            5.45,
+            5.8774999999999995
+          ]
+        },
+        "5": {
+          "rocks_sql": [
+            86.941,
+            83.944
+          ],
+          "native_sql": [
+            36.103,
+            36.763999999999996
+          ],
+          "preloaded_compute": [
+            21.9685,
+            22.721
+          ]
+        },
+        "6": {
+          "rocks_sql": [
+            93.01050000000001,
+            90.519
+          ],
+          "native_sql": [
+            41.3825,
+            39.9495
+          ],
+          "preloaded_compute": [
+            25.186999999999998,
+            26.9205
+          ]
+        },
+        "7": {
+          "rocks_sql": [
+            85.434,
+            84.2115
+          ],
+          "native_sql": [
+            34.051500000000004,
+            36.9615
+          ],
+          "preloaded_compute": [
+            18.351,
+            23.32
+          ]
+        }
+      },
+      "supply_work_ms": {
+        "read_order_init_ns": [
+          1.314,
+          0.0137
+        ],
+        "base_scatter_ns": [
+          0.9705,
+          0.2161
+        ],
+        "delta_positions_ns": [
+          2.9532,
+          2.7668
+        ],
+        "read_visibility_ns": [
+          2.0975,
+          2.0565
+        ],
+        "read_data_ns": [
+          59.4825,
+          56.6535
+        ]
+      },
+      "base_cells_reused": 1064960
+    },
+    "hot_deleted": {
+      "median_ms": {
+        "0": {
+          "rocks_sql": [
+            91.75550000000001,
+            88.62700000000001
+          ],
+          "native_sql": [
+            26.152500000000003,
+            26.2965
+          ],
+          "preloaded_compute": [
+            14.9405,
+            15.061499999999999
+          ]
+        },
+        "1": {
+          "rocks_sql": [
+            81.99199999999999,
+            79.3315
+          ],
+          "native_sql": [
+            16.555999999999997,
+            17.302
+          ],
+          "preloaded_compute": [
+            1.839,
+            1.9635
+          ]
+        },
+        "2": {
+          "rocks_sql": [
+            78.3485,
+            76.03200000000001
+          ],
+          "native_sql": [
+            7.635999999999999,
+            7.847
+          ],
+          "preloaded_compute": [
+            4.9145,
+            5.031000000000001
+          ]
+        },
+        "3": {
+          "rocks_sql": [
+            82.2595,
+            79.068
+          ],
+          "native_sql": [
+            20.626,
+            21.613
+          ],
+          "preloaded_compute": [
+            5.834,
+            6.0760000000000005
+          ]
+        },
+        "4": {
+          "rocks_sql": [
+            81.38550000000001,
+            77.6385
+          ],
+          "native_sql": [
+            19.9955,
+            20.697
+          ],
+          "preloaded_compute": [
+            5.1579999999999995,
+            5.287
+          ]
+        },
+        "5": {
+          "rocks_sql": [
+            100.259,
+            96.0945
+          ],
+          "native_sql": [
+            35.4615,
+            35.9825
+          ],
+          "preloaded_compute": [
+            21.915,
+            22.430500000000002
+          ]
+        },
+        "6": {
+          "rocks_sql": [
+            103.6045,
+            99.92349999999999
+          ],
+          "native_sql": [
+            40.071,
+            41.992000000000004
+          ],
+          "preloaded_compute": [
+            23.7925,
+            23.8375
+          ]
+        },
+        "7": {
+          "rocks_sql": [
+            101.095,
+            93.82249999999999
+          ],
+          "native_sql": [
+            35.9075,
+            35.0945
+          ],
+          "preloaded_compute": [
+            19.247999999999998,
+            18.268
+          ]
+        }
+      },
+      "supply_work_ms": {
+        "read_order_init_ns": [
+          1.3748,
+          0.0134
+        ],
+        "base_scatter_ns": [
+          0.9726,
+          0.2001
+        ],
+        "delta_positions_ns": [
+          2.8553,
+          2.6788
+        ],
+        "read_visibility_ns": [
+          2.0944,
+          2.0669
+        ],
+        "read_data_ns": [
+          72.6199,
+          69.6553
+        ]
+      },
+      "base_cells_reused": 1064700
+    },
+    "rewritten": {
+      "median_ms": {
+        "0": {
+          "rocks_sql": [
+            77.4015,
+            74.1515
+          ],
+          "native_sql": [
+            26.1055,
+            26.581
+          ],
+          "preloaded_compute": [
+            14.822500000000002,
+            14.6025
+          ]
+        },
+        "1": {
+          "rocks_sql": [
+            5.887499999999999,
+            6.5575
+          ],
+          "native_sql": [
+            16.8985,
+            17.2045
+          ],
+          "preloaded_compute": [
+            1.9184999999999999,
+            2.372
+          ]
+        },
+        "2": {
+          "rocks_sql": [
+            61.9255,
+            60.01649999999999
+          ],
+          "native_sql": [
+            7.781000000000001,
+            8.368
+          ],
+          "preloaded_compute": [
+            4.9045000000000005,
+            5.1065000000000005
+          ]
+        },
+        "3": {
+          "rocks_sql": [
+            67.61449999999999,
+            65.614
+          ],
+          "native_sql": [
+            22.258499999999998,
+            21.529
+          ],
+          "preloaded_compute": [
+            5.8475,
+            6.007
+          ]
+        },
+        "4": {
+          "rocks_sql": [
+            65.8925,
+            62.8715
+          ],
+          "native_sql": [
+            20.795,
+            21.378999999999998
+          ],
+          "preloaded_compute": [
+            5.239000000000001,
+            5.5195
+          ]
+        },
+        "5": {
+          "rocks_sql": [
+            85.044,
+            80.777
+          ],
+          "native_sql": [
+            36.352000000000004,
+            35.146
+          ],
+          "preloaded_compute": [
+            22.0,
+            21.8395
+          ]
+        },
+        "6": {
+          "rocks_sql": [
+            93.02799999999999,
+            86.912
+          ],
+          "native_sql": [
+            41.096999999999994,
+            41.6075
+          ],
+          "preloaded_compute": [
+            24.606,
+            24.003500000000003
+          ]
+        },
+        "7": {
+          "rocks_sql": [
+            83.00200000000001,
+            81.5115
+          ],
+          "native_sql": [
+            39.646,
+            37.536
+          ],
+          "preloaded_compute": [
+            19.6785,
+            18.78
+          ]
+        }
+      },
+      "supply_work_ms": {
+        "read_order_init_ns": [
+          1.3565,
+          0.0258
+        ],
+        "base_scatter_ns": [
+          1.028,
+          0.2177
+        ],
+        "delta_positions_ns": [
+          0.0,
+          0.0
+        ],
+        "read_visibility_ns": [
+          2.2109,
+          2.1379
+        ],
+        "read_data_ns": [
+          56.7052,
+          51.8343
+        ]
+      },
+      "base_cells_reused": 1064700
+    }
+  },
+  "runs": {
+    "uniform_order_before_01": {
+      "result": "F:\\db_test_data\\storage_tuning_20261213\\runs\\uniform_order_before_01\\result.json",
+      "result_sha256": "56427a6c8cada820c76ecfc0be65dc81cd6c826c37fd28d2982209b96a188d54",
+      "exit_code": 0,
+      "elapsed_seconds": 30.219978300156072,
+      "frozen_unchanged": true,
+      "pipeline_schema_valid": true,
+      "memory_cap_hit": false
+    },
+    "uniform_order_contract_01": {
+      "result": "F:\\db_test_data\\storage_tuning_20261213\\runs\\uniform_order_contract_01\\result.json",
+      "result_sha256": "ed76f2c62da67e36fe30272ba2ab34373e54ccba7e3aa698fe422c130df33545",
+      "exit_code": 0,
+      "elapsed_seconds": 2.6706675000023097,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false
+    },
+    "uniform_order_fast_green_01": {
+      "result": "F:\\db_test_data\\storage_tuning_20261213\\runs\\uniform_order_fast_green_01\\result.json",
+      "result_sha256": "5f6425f92d44c1a0977965be90452693bfdf8291d2d8bf585646f232a0f473e9",
+      "exit_code": 0,
+      "elapsed_seconds": 32.381519000045955,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false
+    },
+    "uniform_order_after_01": {
+      "result": "F:\\db_test_data\\storage_tuning_20261213\\runs\\uniform_order_after_01\\result.json",
+      "result_sha256": "700164bd64c7cbcfc7b578df1fd915d4150e80a5489e4e743cc12333a88c2c07",
+      "exit_code": 0,
+      "elapsed_seconds": 23.364852499915287,
+      "frozen_unchanged": true,
+      "pipeline_schema_valid": true,
+      "memory_cap_hit": false
+    },
+    "uniform_order_states_a_01": {
+      "result": "F:\\db_test_data\\storage_tuning_20261213\\runs\\uniform_order_states_a_01\\result.json",
+      "result_sha256": "fe30cb2029f95b4990b129b41a1c842b64d1b1dfeba1aaee606588fd6127a51a",
+      "exit_code": 0,
+      "elapsed_seconds": 95.13693149993196,
+      "frozen_unchanged": true,
+      "pipeline_schema_valid": true,
+      "memory_cap_hit": false
+    },
+    "uniform_order_states_b_01": {
+      "result": "F:\\db_test_data\\storage_tuning_20261213\\runs\\uniform_order_states_b_01\\result.json",
+      "result_sha256": "039e44faff68a9226aa4f5ae455f55f169553397299c10c37e11079d83124e2c",
+      "exit_code": 0,
+      "elapsed_seconds": 98.09903910011053,
+      "frozen_unchanged": true,
+      "pipeline_schema_valid": true,
+      "memory_cap_hit": false
+    },
+    "uniform_order_operations_01": {
+      "result": "F:\\db_test_data\\storage_tuning_20261213\\runs\\uniform_order_operations_01\\result.json",
+      "result_sha256": "58449c2e41c4dcb6efa782115af8a31b4a901d4ea436e279338ecf2b7d69f850",
+      "exit_code": 0,
+      "elapsed_seconds": 21.437741099856794,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false
+    },
+    "uniform_order_final_b_green_01": {
+      "result": "F:\\db_test_data\\storage_tuning_20261213\\runs\\uniform_order_final_b_green_01\\result.json",
+      "result_sha256": "895417f856048aa666fea471b2dd23c0fddcc3505449465a6bb98890145e548e",
+      "exit_code": 0,
+      "elapsed_seconds": 14.031913599930704,
+      "frozen_unchanged": true,
+      "memory_cap_hit": false
+    },
+    "uniform_order_contract_build_01": {
+      "result": "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\uniform_order_contract_build_01\\result.json",
+      "exit_code": 0,
+      "elapsed_seconds": 20.25076190009713
+    },
+    "uniform_order_fast_build_01": {
+      "result": "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\uniform_order_fast_build_01\\result.json",
+      "exit_code": 0,
+      "elapsed_seconds": 25.33195409993641
+    },
+    "uniform_order_states_a_build_01": {
+      "result": "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\uniform_order_states_a_build_01\\result.json",
+      "exit_code": 0,
+      "elapsed_seconds": 2.2563080000691116
+    },
+    "uniform_order_states_a_build_02": {
+      "result": "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\uniform_order_states_a_build_02\\result.json",
+      "exit_code": 0,
+      "elapsed_seconds": 25.105255799833685
+    },
+    "uniform_order_final_b_build_01": {
+      "result": "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\uniform_order_final_b_build_01\\result.json",
+      "exit_code": 0,
+      "elapsed_seconds": 26.324031699914485
+    }
+  },
+  "no_work_restore": "states_a_build_01 was no-work after copy2 restored an old mtime; no test used it. Touch+states_a_build_02 actually recompiled production; final B restored with touch and actual recompile.",
+  "noise_review": {
+    "q7_clean_rocks_samples_ms": {
+      "a": [
+        85.763,
+        90.343,
+        86.811,
+        85.902
+      ],
+      "b": [
+        89.43,
+        88.99,
+        94.666,
+        88.276
+      ]
+    },
+    "q7_sparse_rocks_samples_ms": {
+      "a": [
+        89.292,
+        86.474,
+        86.33,
+        131.894
+      ],
+      "b": [
+        101.877,
+        98.62,
+        83.102,
+        83.231
+      ]
+    },
+    "rewritten_q1_rocks_samples_ms": {
+      "a": [
+        5.652,
+        6.118,
+        5.927,
+        5.848
+      ],
+      "b": [
+        5.697,
+        6.785,
+        7.034,
+        6.33
+      ]
+    },
+    "interpretation": "Keep all samples. Windows overlap; sparse q7 and rewritten q1 preloaded controls also vary. Diagnostic ReadData for clean/sparse q7 falls 51.056/51.334 to 49.733/50.214 ms. No stable endpoint speedup or RSS claim."
+  }
+}
