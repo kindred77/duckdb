@@ -1101,7 +1101,7 @@
   },
   "entropy_capacity": {
     "base_head": "f0a8b592d7d",
-    "status": "baseline_completed_pending_shared_branch_review",
+    "status": "bounded_baseline_completed_integration_passed",
     "production_changes": false,
     "unchanged_product_review": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\entropy_capacity_before_20261215a\\driver_review.json",
     "manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\entropy_capacity_final_20261215a\\manifest.json",
@@ -1386,6 +1386,26 @@
       "path": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\entropy_capacity_final_20261215a\\formal_fixture_source.cpp",
       "sha256": "0323fa478d11891d72cb9e44544bc8abf3591460bb7c0fe4e4bf1b1ab83c9078",
       "note": "Exact original pre-COPY source reconstructed and verified against formal inputs. Original test image hash is in run inputs; final archived test image has post-window metadata COPY. Production five modules/cache unchanged."
+    },
+    "integration": {
+      "head": "2d7be0e0e439c13ad20a9c6ec39d652addee563b",
+      "remote": "0347a7607e6",
+      "reviewed_commits": [
+        "1a5d97798ca",
+        "3631c49f621",
+        "0347a7607e6"
+      ],
+      "build": ".superpowers/sdd/storage_s2_s3/runs/entropy_capacity_merge_build_01",
+      "build_steps": 8,
+      "build_elapsed_seconds": 55.48356610001065,
+      "gate": "F:/db_test_data/storage_tuning_20261213/runs/entropy_capacity_merge_green_01",
+      "passed": 11,
+      "skipped": 0,
+      "test_seconds": 11,
+      "frozen_unchanged": true,
+      "core_cpp_tests_enabled": false,
+      "manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\entropy_capacity_merged_20261215a\\manifest.json",
+      "manifest_sha256": "d4c6f21c677f03ba63e80e48851437929128aa14e22b64445cf52c305c67872a"
     }
   }
 }
