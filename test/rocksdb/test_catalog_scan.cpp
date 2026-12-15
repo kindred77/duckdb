@@ -1,3 +1,4 @@
+#include "duckdb/common/enum_util.hpp"
 #include "rocksdb/rate_limiter.h"
 #include "rocksdb/perf_context.h"
 #include "rocksdb/perf_level.h"
@@ -7006,6 +7007,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	const bool tuning = !tuning_mode.empty();
 	const bool operations_only = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_OPERATIONS_ONLY").empty();
 	REQUIRE((!operations_only || tuning));
+	const auto operator_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_OPERATOR_PROFILE");
+	REQUIRE((operator_mode.empty() || operator_mode == "1" || operator_mode == "context"));
+	const bool operator_profile = !operator_mode.empty();
 	const bool io_diagnostic = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_IO_DIAGNOSTIC").empty();
 	REQUIRE((!io_diagnostic || tuning));
 	const bool narrow_projection = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_NARROW_PROJECTION").empty();
@@ -7025,6 +7029,8 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	const bool maintenance_profile = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_MAINTENANCE_PROFILE").empty();
 	REQUIRE((!maintenance_profile || (tuning && !operations_only && !io_diagnostic && !narrow_projection &&
 	                                  !capacity_step && !target_projection)));
+	REQUIRE((!operator_profile || (tuning && !operations_only && !io_diagnostic && !narrow_projection &&
+	                               !capacity_step && !maintenance_profile)));
 	const bool predicate_validation = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_PREDICATE_VALIDATION").empty();
 	REQUIRE((!predicate_validation || (narrow_projection && !default_threads && !target_projection)));
 	const bool analyzed_columns = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_ANALYZED_COLUMNS").empty();
@@ -7348,6 +7354,14 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		fs.Write(*output, text.data(), text.size(), 0);
 	}
 	unique_ptr<FileHandle> proof, plans, source_threads, cpu_proof, concurrent_proof, request_proof, io_proof, io_state;
+	unique_ptr<FileHandle> operators;
+	if (operator_profile) {
+		REQUIRE_FALSE(proof_path.empty());
+		operators = fs.OpenFile(proof_path + ".operators.csv",
+		                        FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		string header = "phase,path,query,node,operator_type,operator_ns,rows,query_us\n";
+		fs.Write(*operators, header.data(), header.size(), 0);
+	}
 	if (!proof_path.empty()) {
 		proof = fs.OpenFile(proof_path + ".pipeline.csv",
 		                    FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
@@ -7843,6 +7857,18 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		validate_equal(RunQuery(old_reader, "SELECT id,value FROM pipeline.main.t ORDER BY id")->Collection(),
 		               original->Collection());
 	}
+	const auto capture_operators = [&](const string &phase, const string &path, idx_t query, int64_t query_us) {
+		string text;
+		idx_t node_id = 0;
+		for (const auto &node : QueryProfiler::Get(*writer.context).GetTreeMap()) {
+			const auto &op = node.second.get().GetOperatorMetrics();
+			text += phase + "," + path + "," + std::to_string(query) + "," + std::to_string(node_id++) + "," +
+			        EnumUtil::ToString(op.operator_type) + "," + std::to_string(uint64_t(op.time * 1000000000)) + "," +
+			        std::to_string(op.elements_returned) + "," + std::to_string(query_us) + "\n";
+		}
+		fs.Write(*operators, text.data(), text.size(), fs.GetFileSize(*operators));
+		operators->Sync();
+	};
 	const auto measure = [&](const string &phase) {
 		CAPTURE(phase);
 		if (maintenance_profile) {
@@ -7930,6 +7956,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			}
 		}
 		for (idx_t query = 0; query < queries.size(); ++query) {
+			if (operator_profile && operator_mode != "context" && query != 6) {
+				continue;
+			}
 			CAPTURE(query);
 			int64_t ignored;
 			auto expected = run(1, query, preloaded->Collection(), ignored);
@@ -8016,6 +8045,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 				validate_equal(result->Collection(), expected->Collection());
 				report(phase, "rocks_work", query, 0, 0, result->RowCount(), metrics);
 				report_source(phase, "rocks_sql", query, RocksCounter(info, "rocks_scan.native.output_rows"), info);
+				if (operator_profile && query == 6) {
+					capture_operators(phase, "rocks_sql", query, ignored);
+				}
 				Execute(writer, "PRAGMA disable_profiling");
 				if (narrow_projection) {
 					Execute(writer, "SET enable_profiling='no_output'");
@@ -8167,6 +8199,15 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 				}
 			}
 			measure_concurrent(phase, query, preloaded->Collection(), expected->Collection());
+			if (operator_profile && query == 6) {
+				for (idx_t path : {1, 2}) {
+					Execute(writer, "SET enable_profiling='no_output'");
+					auto profiled = run(path, query, preloaded->Collection(), ignored);
+					validate_equal(profiled->Collection(), expected->Collection());
+					capture_operators(phase, path == 1 ? "native_sql" : "preloaded_compute", query, ignored);
+				}
+				Execute(writer, "PRAGMA disable_profiling");
+			}
 		}
 		if (target_projection) {
 			auto expected = RunQuery(writer, "SELECT value FROM oracle WHERE id=17");
@@ -8355,6 +8396,15 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		Execute(writer, "UPDATE " + target + " SET value='sparse' WHERE id%4096=0");
 	}
 	measure("sparse");
+	if (operator_profile) {
+		validate_equal(RunQuery(old_reader, "SELECT id,value FROM pipeline.main.t ORDER BY id")->Collection(),
+		               original->Collection());
+		old_reader.Commit();
+		REQUIRE(native->stats().active_iterators == 0);
+		REQUIRE(native->stats().active_merges == 0);
+		REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+		return;
+	}
 	for (idx_t first = 0; first < rows; first += batch_rows) {
 		for (auto target : {string("pipeline.main.t"), string("oracle")}) {
 			Execute(writer, "UPDATE " + target + " SET value='dense' WHERE id%2=0 AND id>=" + std::to_string(first) +
