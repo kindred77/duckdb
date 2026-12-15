@@ -1180,7 +1180,7 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 				    Add(512, Add(previous_bytes.size() * 3, count * 256, transaction.Budget()), transaction.Budget()));
 				Vector merged(selected.GetType(), count);
 				FlatVector::SetSize(merged, count);
-				Vector old_values(selected.GetType());
+				Vector old_values(selected.GetType(), nullptr);
 				DecodeColumnPage(old.Values(), domain.manager.GetBufferAllocator(), old_values, policy.page_max_bytes);
 				vector<ColumnScatterPosition> scatter;
 				for (idx_t index = 0; index < old.Count(); ++index) {
