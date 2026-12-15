@@ -62,5 +62,18 @@
       5352170,
       10029
     ]
-  }
+  },
+  "implementation_commit": "72c7c2ef9c0",
+  "integrated_code_head": "f3132921cc9afac5c189e4288e98c263292b20d4",
+  "integration_build": {
+    "exit_code": 0,
+    "elapsed_seconds": 81.18652329989709
+  },
+  "integration_gates": {
+    "delta_identical_merge_green_01": "6 passed/15s,0skip,frozen",
+    "delta_identical_merge_cli_01": "37 cases passed,frozen",
+    "delta_identical_oversized_cte_01": "2 cases RBO/CBO passed,frozen"
+  },
+  "driver_compatibility": "42 old normalized modes preserve mapping/existing env; probe empty by default; explicit image uses existing test build-directory override",
+  "measured_images": "control_image/final_image before integration; prototype excluded; no post-merge latency claim"
 }

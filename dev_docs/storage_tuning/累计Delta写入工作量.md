@@ -43,3 +43,9 @@ control_build_01因误用旧MaterializedQueryResult类型失败，改为本仓�
 F:/db_test_data/storage_tuning_20261213/evidence/delta_write_work_20261216a保存baseline/control/candidate/final镜像、真实编译源/source_identity、原始失败/样本/summary/脚本与七次构建日志；[机器检查点](累计Delta写入工作量检查点.json)。普通128MiB/16倍公式和格式均未变，新128行7136107B仍拒绝；回退为移除逐字节相等的continue分支并把encoded Reservation作用域恢复到原解码块，无格式迁移。
 
 推送前共享分支新增PK输出独立于可复用VectorCache的持有/三source竞争重放测试，以及CTE超大等长字符串每行独立heap定价、Memo cutoff/merge测试。已逐项审查，准备正常合并，公共CostCTEStorageBlock头必须真实重建；本机核心C++仍OFF，不能把远端Linux核验当本机。仅补本NoOp与PK/冻结/三source门及实际CTE/超block字符串SQL，不重跑本ABBA/容量/600秒，集成模块另存。
+
+## 共享集成完成
+
+独立实现72c7c2ef9c0，正常合并ab1a41ab991及之前共享改动为f3132921cc9。六目标18步/81.187秒真实重编重链，公共CostCTEStorageBlock布局的CBO/执行/主模块和实际扩展/bundle闭包覆盖。merge_green_01六项15秒/0skip/冻结（含NoOp及新增三source竞争、pruning一致/固定图重放、PK长值在output.Reset后保留、源owner）；merge_cli_01既有37项及oversized_cte_01两项均通过。后两项为RBO/CBO、四行两列300000/524289字符（均超普通block）及固定列交错的MATERIALIZED CTE，验证完整长度、数值、前后缀和类型，不当作核心成本数值单元；本机该开关仍OFF，Linux未运行。
+
+集成模块/源/cache另存integrated；原受控四轮仍绑定control_image/final_image，未因共享代码集成冒充最终链接速度或机械重复容量/长窗。42个旧模式归一化/原环境实算保留，默认probe为空，未设image时不覆盖用户已有build-directory环境。新128行容量拒绝、默认后台表版本拒绝及读控制进程档位波动仍开放，整体P0/P1/P2未完成。
