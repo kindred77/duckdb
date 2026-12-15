@@ -10,6 +10,7 @@ namespace rocks_storage {
 namespace {
 constexpr uint64_t RESERVED_ID = UINT64_MAX;
 constexpr size_t NAMESPACE_SIZE = STORAGE_NAMESPACE_BYTES;
+constexpr uint32_t ROW_IDENTITY_FIXED_BYTES = 26;
 
 void Require(bool valid, const char *message) {
 	if (!valid)
@@ -79,6 +80,19 @@ void Location(const RowLocation &value) {
 	Id(value.tablet_id);
 	Id(value.row_group_id);
 	Version(value.ordinal);
+}
+void AppendRowIdentity(std::string &output, const RowIdentity &value) {
+	Header(output, "YRI1");
+	Put(output, value.catalog_id, 8);
+	Put(output, value.table_id, 8);
+	Put(output, value.encoded_primary_key.size(), 4);
+	output += value.encoded_primary_key;
+}
+void AppendRowLocation(std::string &output, const RowLocation &value) {
+	Header(output, "YRL1");
+	for (auto coordinate : {value.tablet_id, value.row_group_id, value.ordinal}) {
+		Put(output, coordinate, 8);
+	}
 }
 void Snapshot(const SnapshotDescriptor &value) {
 	Id(value.catalog_id);
@@ -151,11 +165,7 @@ std::string DecodeStringPrimaryKey(std::string_view encoded) {
 std::string EncodeRowIdentity(const RowIdentity &value) {
 	Identity(value);
 	std::string result;
-	Header(result, "YRI1");
-	Put(result, value.catalog_id, 8);
-	Put(result, value.table_id, 8);
-	Put(result, value.encoded_primary_key.size(), 4);
-	result += value.encoded_primary_key;
+	AppendRowIdentity(result, value);
 	return result;
 }
 RowIdentity DecodeRowIdentity(std::string_view encoded) {
@@ -175,22 +185,20 @@ RowIdentity DecodeRowIdentity(std::string_view encoded) {
 std::string EncodeRowLocation(const RowLocation &value) {
 	Location(value);
 	std::string result;
-	Header(result, "YRL1");
-	for (auto coordinate : {value.tablet_id, value.row_group_id, value.ordinal})
-		Put(result, coordinate, 8);
+	AppendRowLocation(result, value);
 	return result;
 }
 std::string EncodeRowTarget(const RowTarget &value) {
 	Identity(value.identity);
 	Location(value.location);
-	Require(value.identity.encoded_primary_key.size() <= UINT32_MAX - 26, "row target exceeds v1 length");
-	const auto identity = EncodeRowIdentity(value.identity);
+	Require(value.identity.encoded_primary_key.size() <= UINT32_MAX - ROW_IDENTITY_FIXED_BYTES,
+	        "row target exceeds v1 length");
 	std::string result;
 	result.reserve(ROW_TARGET_FIXED_BYTES + value.identity.encoded_primary_key.size());
 	Header(result, "YHP1");
-	Put(result, identity.size(), 4);
-	result.append(identity);
-	result.append(EncodeRowLocation(value.location));
+	Put(result, ROW_IDENTITY_FIXED_BYTES + value.identity.encoded_primary_key.size(), 4);
+	AppendRowIdentity(result, value.identity);
+	AppendRowLocation(result, value.location);
 	return result;
 }
 RowTarget DecodeRowTarget(std::string_view encoded) {
