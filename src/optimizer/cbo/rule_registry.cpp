@@ -131,12 +131,13 @@ idx_t NativeRuleSearch::BindingKeyHash::operator()(const vector<idx_t> &key) con
 	return hash;
 }
 
-idx_t NativeRuleSearch::BindingHistoryHash::operator()(const BindingHistory &history) const {
-	auto hash = CombineHash(BindingKeyHash()(history.key), history.stage);
-	for (auto &statistics : history.statistics) {
+NativeRuleSearch::FrozenBinding NativeRuleSearch::FreezeBinding(shared_ptr<const BindingHistory> history) const {
+	auto hash = CombineHash(BindingKeyHash()(history->key), history->stage);
+	for (auto &statistics : history->statistics) {
 		hash = CombineHash(hash, statistics->GetIdentity());
 	}
-	return hash;
+	auto root = memo.GetLogicalPropertiesVersion(GroupId(history->key.at(1)));
+	return {std::move(history), root, hash};
 }
 
 bool NativeRuleSearch::AppendBindingNode(GroupId group, GroupExpressionId expression, idx_t arity, vector<idx_t> &key) {
@@ -185,12 +186,20 @@ bool NativeRuleSearch::NormalizeGeneratedBindings() {
 	auto &progress = *binding_normalization;
 	try {
 		for (; progress.next != generated_bindings.cend(); ++progress.next) {
-			auto &entry = *progress.next;
+			auto &binding = *progress.next;
+			auto &entry = *binding.history;
 			if (!progress.history) {
 				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 					return false;
 				}
-				progress.history.emplace(entry.stage);
+				// Parent invalidation covers all matched descendants, but not auxiliary statistics inputs.
+				auto root = GroupId(entry.key.at(1));
+				if (entry.statistics.empty() && root.index < memo.GetGroupCount() &&
+				    binding.root == memo.GetLogicalPropertiesVersion(root)) {
+					progress.normalized.insert(binding);
+					continue;
+				}
+				progress.history = make_shared_ptr<BindingHistory>(entry.stage);
 				progress.history->key.push_back(entry.key.at(0));
 				progress.offset = 1;
 				progress.pending_nodes = 1;
@@ -201,7 +210,7 @@ bool NativeRuleSearch::NormalizeGeneratedBindings() {
 				return false;
 			}
 			if (*current) {
-				progress.normalized.insert(std::move(*progress.history));
+				progress.normalized.insert(FreezeBinding(std::move(progress.history)));
 			}
 			progress.history.reset();
 		}
@@ -263,7 +272,7 @@ optional<bool> NativeRuleSearch::NormalizeBindingHistory(const BindingHistory &e
 
 void NativeRuleSearch::BindingKeyProgress::Reset() {
 	D_ASSERT(pending.empty());
-	history = nullopt;
+	history.reset();
 	inputs.clear();
 	additional_filter_inputs.clear();
 	next_input = 0;
@@ -721,9 +730,10 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 		SearchBudget::WorkScope work(budget, work_limit);
 		auto apply_binding = [&](const MemoBinding &binding) {
 			auto &binding_key = progress.binding_key;
+			optional<FrozenBinding> frozen;
 			if (once) {
 				if (!binding_key.history) {
-					binding_key.history.emplace(stage);
+					binding_key.history = make_shared_ptr<BindingHistory>(stage);
 					binding_key.history->key.push_back(rule_id.index);
 					binding_key.pending.push_back(binding);
 				}
@@ -738,7 +748,8 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 				    !BuildFilterPropertiesKey(binding, rule, binding_key, application_reads)) {
 					return false;
 				}
-				if (generated_bindings.find(*binding_key.history) != generated_bindings.end()) {
+				frozen = FreezeBinding(binding_key.history);
+				if (generated_bindings.find(*frozen) != generated_bindings.end()) {
 					binding_key.Reset();
 					return true;
 				}
@@ -776,7 +787,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 			trigger.completed = !budget.IsExhausted();
 			const auto completed = trigger.completed;
 			if (once && trigger.completed) {
-				progress.completed_bindings.push_back(std::move(*binding_key.history));
+				progress.completed_bindings.push_back(std::move(*frozen));
 				binding_key.Reset();
 			}
 			if (saved && !completed) {
