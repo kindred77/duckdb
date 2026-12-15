@@ -41,7 +41,14 @@
   "final_image": "final_candidate_image",
   "driver_old_modes_unchanged": 44,
   "scope": "Original model/format/visibility/128MiB read and ordinary Native write formula unchanged; row targets/staged excluded; no cache A/B decision",
-  "integration": "pending",
+  "integration": {
+    "head": "fee2528a368ba66a02c47e537252ec89b414c62d",
+    "build": "private_wide_read_merge_build_01: 13 steps / 78.751 seconds",
+    "unit": "private_wide_read_merge_green_01: 5 passed / 0 skipped / frozen",
+    "sql_file": "private_wide_avg_sql_green_01: 1 passed / 0 skipped / frozen, after unique list",
+    "cli": "private_wide_merge_join_cli_01: 2 passed / frozen",
+    "artifact": "integrated"
+  },
   "core_cpp_tests_enabled": false,
   "linux_run": false
 }
