@@ -72,6 +72,30 @@ TEST_CASE("CBO native cost records work bytes and additive child costs", "[cbo][
 	REQUIRE(model.GetLowerBound(filter, resources).total <= result.total);
 }
 
+TEST_CASE("CBO folded VALUES costs the materialized rows and their scan",
+          "[cbo][cbo_cost_search][cbo_literal_values]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput values;
+	values.operation = CostOperation::FOLDED_VALUES;
+	values.inputs = {CostRows(1)};
+	values.output = CostRows(300, 16);
+	values.extra_cpu_work = 600;
+	values.fixed_memory_bytes = 1024;
+	values.can_spill = true;
+	values.memory_check_deferred = true;
+	auto cost = model.Estimate(values, resources, {CostEstimate()});
+	REQUIRE(cost.feasible);
+	CHECK(cost.cpu_work == 900);
+	CHECK(cost.read_bytes == 4800);
+	CHECK(cost.write_bytes == 4800);
+	CHECK(cost.peak_memory_bytes == 5824);
+	CHECK(cost.startup > 0);
+	CHECK(model.GetLowerBound(values, resources).total <= cost.total);
+	resources.require_known_memory = true;
+	CHECK(model.Estimate(values, resources, {CostEstimate()}).rejection == CostRejection::UNKNOWN_MEMORY);
+}
+
 TEST_CASE("CBO hash cost retains fixed build direction and group state", "[cbo][cbo_cost_search]") {
 	NativeCostModel model;
 	CostResources resources;

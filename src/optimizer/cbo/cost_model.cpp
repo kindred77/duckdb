@@ -75,6 +75,7 @@ idx_t CostArity(CostOperation operation, idx_t input_count) {
 	case CostOperation::TOP_KEY_FILTER:
 	case CostOperation::TABLE_IN_OUT:
 	case CostOperation::UNNEST:
+	case CostOperation::FOLDED_VALUES:
 	case CostOperation::LIMIT:
 	case CostOperation::MATERIALIZE:
 	case CostOperation::PASS_THROUGH:
@@ -514,6 +515,18 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	case CostOperation::UNNEST:
 		cpu = AddCost(cpu, AddCost(input.inputs[0].local_rows, input.output.local_rows));
 		break;
+	case CostOperation::FOLDED_VALUES: {
+		cpu = AddCost(cpu, input.output.local_rows);
+		auto bytes = MultiplyCost(input.output.local_rows, input.output.width_bytes);
+		read_bytes = bytes;
+		write_bytes = bytes;
+		startup_cpu = cpu;
+		startup_bytes = write_bytes;
+		if (!lower_bound) {
+			memory = AddCost(memory, bytes);
+		}
+		break;
+	}
 	case CostOperation::HASH_JOIN:
 	case CostOperation::NESTED_LOOP_JOIN: {
 		auto &build = input.inputs[input.build_child];

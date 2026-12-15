@@ -28,6 +28,7 @@
 
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
+#include "duckdb/planner/operator/logical_expression_get.hpp"
 
 namespace duckdb {
 
@@ -1296,6 +1297,11 @@ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOp
 	}
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 		return left.Cast<LogicalProjection>().table_index == right.Cast<LogicalProjection>().table_index;
+	case LogicalOperatorType::LOGICAL_EXPRESSION_GET: {
+		auto &a = left.Cast<LogicalExpressionGet>();
+		auto &b = right.Cast<LogicalExpressionGet>();
+		return a.table_index == b.table_index && a.expressions.size() == b.expressions.size();
+	}
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 		return left.Cast<LogicalDummyScan>().table_index == right.Cast<LogicalDummyScan>().table_index;
 	case LogicalOperatorType::LOGICAL_UNNEST:
@@ -1432,6 +1438,12 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 			hash = CombineHash(hash, normalized->Cast<LogicalUnnest>().unnest_index.index);
 		}
 		switch (normalized->type) {
+		case LogicalOperatorType::LOGICAL_EXPRESSION_GET: {
+			auto &values = normalized->Cast<LogicalExpressionGet>();
+			hash = CombineHash(hash, values.table_index.index);
+			hash = CombineHash(hash, values.expressions.size());
+			break;
+		}
 		case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE: {
 			auto &cte = normalized->Cast<LogicalMaterializedCTE>();
 			hash = CombineHash(hash, cte.table_index.index);
@@ -1559,6 +1571,7 @@ vector<ColumnBinding> Memo::GetNormalizedOutputBindings(const GroupExpression &e
 	auto bindings = expression.snapshot->GetOutputBindings();
 	switch (expression.snapshot->GetOperator().type) {
 	case LogicalOperatorType::LOGICAL_PROJECTION:
+	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
 	case LogicalOperatorType::LOGICAL_GET:
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
@@ -1678,6 +1691,7 @@ unique_ptr<LogicalOperator> Memo::ExtractExpressionPlan(const GroupExpression &e
 	for (auto binding : expression.snapshot->GetOutputBindings()) {
 		auto mapped = replacement.find(binding);
 		if (mapped != replacement.end() && node->type != LogicalOperatorType::LOGICAL_PROJECTION &&
+		    node->type != LogicalOperatorType::LOGICAL_EXPRESSION_GET &&
 		    node->type != LogicalOperatorType::LOGICAL_GET && node->type != LogicalOperatorType::LOGICAL_DUMMY_SCAN &&
 		    node->type != LogicalOperatorType::LOGICAL_UNION && node->type != LogicalOperatorType::LOGICAL_EXCEPT &&
 		    node->type != LogicalOperatorType::LOGICAL_INTERSECT &&

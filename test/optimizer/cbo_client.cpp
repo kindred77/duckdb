@@ -101,14 +101,17 @@ void RegisterClientLowerProbe(Connection &con, idx_t &scanned, optional_ptr<idx_
 }
 } // namespace
 
-TEST_CASE("CBO admits a single literal VALUES row through native projection", "[cbo][cbo_client][cbo_literal_values]") {
+TEST_CASE("CBO admits literal VALUES rows through native planning", "[cbo][cbo_client][cbo_literal_values]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	const string literal_rows = "SELECT i,s FROM "
+	                            "(VALUES (9, 'long string payload'), (4, NULL), (9, 'long string payload')) v(i,s)";
 	con.context->RunFunctionInTransaction([&]() {
 		for (const auto &entry : vector<pair<string, bool>> {
 		         {"SELECT * FROM (VALUES (7, 'text', NULL)) AS v(i, s, n)", true},
-		         {"SELECT * FROM (VALUES (7), (8)) AS v(i)", false},
+		         {"SELECT * FROM (VALUES (7), (8)) AS v(i)", true},
+		         {literal_rows, true},
 		         {"SELECT * FROM (VALUES (random())) AS v(i)", false},
 		         {"SELECT * FROM (VALUES (CAST('invalid' AS INTEGER))) AS v(i)", false},
 		         {"SELECT * FROM (VALUES ((SELECT min(i) FROM range(2) r(i)))) AS v(i)", false}}) {
@@ -121,12 +124,14 @@ TEST_CASE("CBO admits a single literal VALUES row through native projection", "[
 		}
 	});
 	REQUIRE_NO_FAIL(con.Query("SET debug_cbo_budget=0"));
+	idx_t column_scans = 0;
 	idx_t projections = 0;
 	idx_t dummy_scans = 0;
 	auto &config = ClientConfig::GetConfig(*con.context);
 	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
 		projections = ClientPhysicalCount(data.physical_plan->Root(), PhysicalOperatorType::PROJECTION);
 		dummy_scans = ClientPhysicalCount(data.physical_plan->Root(), PhysicalOperatorType::DUMMY_SCAN);
+		column_scans = ClientPhysicalCount(data.physical_plan->Root(), PhysicalOperatorType::COLUMN_DATA_SCAN);
 		return PhysicalResultCollector::GetResultCollector(context, data);
 	};
 	REQUIRE_NO_FAIL(con.Query("PREPARE cc_literal_values AS "
@@ -144,6 +149,29 @@ TEST_CASE("CBO admits a single literal VALUES row through native projection", "[
 		CHECK(projections > 0);
 		CHECK(dummy_scans == 1);
 	}
+	REQUIRE_NO_FAIL(con.Query("PREPARE cc_literal_rows AS " + literal_rows));
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto result = con.Query("EXECUTE cc_literal_rows");
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 3);
+		CHECK(result->Collection().GetValue(0, 0) == Value::INTEGER(9));
+		CHECK(result->Collection().GetValue(0, 1) == Value::INTEGER(4));
+		CHECK(result->Collection().GetValue(0, 2) == Value::INTEGER(9));
+		CHECK(result->Collection().GetValue(1, 0) == Value("long string payload"));
+		CHECK(result->Collection().GetValue(1, 1).IsNull());
+		CHECK(result->Collection().GetValue(1, 2) == Value("long string payload"));
+		CHECK(column_scans == 1);
+	}
+	string values = "(0)";
+	for (idx_t i = 1; i <= STANDARD_VECTOR_SIZE; i++) {
+		values += ",(" + to_string(i) + ")";
+	}
+	auto batch_result = con.Query("SELECT * FROM (VALUES " + values + ") v(i)");
+	REQUIRE_NO_FAIL(*batch_result);
+	REQUIRE(batch_result->Collection().Count() == STANDARD_VECTOR_SIZE + 1);
+	CHECK(batch_result->Collection().GetValue(0, STANDARD_VECTOR_SIZE - 1) == Value::INTEGER(STANDARD_VECTOR_SIZE - 1));
+	CHECK(batch_result->Collection().GetValue(0, STANDARD_VECTOR_SIZE) == Value::INTEGER(STANDARD_VECTOR_SIZE));
+	CHECK(column_scans == 1);
 }
 
 TEST_CASE("CBO development setting selects the actual client compiler before legacy RBO", "[cbo][cbo_client]") {
