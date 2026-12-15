@@ -471,17 +471,25 @@ void NativeRuleSearch::ValidateExplorationScope() {
 }
 
 optional<bool> NativeRuleSearch::AppendExplorationDependencies(GroupExpressionId expression, RuleId rule,
-                                                               map<idx_t, GroupPropertyVersion> &dependencies) {
-	auto complete = CheckApplicationComplete(expression, rule);
-	if (!complete || !*complete) {
-		return complete;
+                                                               map<idx_t, GroupPropertyVersion> &dependencies,
+                                                               ExplorationDependencyProgress &progress) {
+	if (!progress.next_input.IsValid()) {
+		auto complete = CheckApplicationComplete(expression, rule);
+		if (!complete || !*complete) {
+			return complete;
+		}
+		progress.next_input = 0;
 	}
 	auto &checkpoint = completed_applications.at(expression.index).at(rule.index);
-	for (auto &input : checkpoint.statistics) {
-		if (!GetStatistics().AppendAuxiliaryDependencies(*input.second, dependencies)) {
+	auto &statistics = checkpoint.statistics;
+	for (auto input = statistics.lower_bound(progress.next_input.GetIndex()); input != statistics.end(); ++input) {
+		progress.next_input = input->first;
+		if (!GetStatistics().AppendAuxiliaryDependencies(*input->second, dependencies, progress.next_auxiliary)) {
 			return nullopt;
 		}
+		progress.next_auxiliary.SetInvalid();
 	}
+	progress.next_input.SetInvalid();
 	return true;
 }
 

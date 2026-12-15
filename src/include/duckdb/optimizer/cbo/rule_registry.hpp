@@ -161,6 +161,10 @@ private:
 		idx_t owner_identity;
 		idx_t id;
 	};
+	struct ExplorationDependencyProgress {
+		optional_idx next_input;
+		optional_idx next_auxiliary;
+	};
 	//! An incomplete application checked before dispatch.
 	struct ApplicationCheck {
 		idx_t memo_revision;
@@ -236,7 +240,8 @@ private:
 	bool HasStatisticsExplorationDependency(RuleId rule) const;
 	void ValidateExplorationScope();
 	optional<bool> AppendExplorationDependencies(GroupExpressionId expression, RuleId rule,
-	                                             map<idx_t, GroupPropertyVersion> &dependencies);
+	                                             map<idx_t, GroupPropertyVersion> &dependencies,
+	                                             ExplorationDependencyProgress &progress);
 	optional<bool> CanSkipApplication(GroupExpressionId expression, RuleId rule,
 	                                  optional_ptr<optional<ApplicationCheck>> checked = nullptr);
 	optional<bool> CheckApplicationComplete(GroupExpressionId expression, RuleId rule);

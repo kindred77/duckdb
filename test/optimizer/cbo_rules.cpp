@@ -4688,16 +4688,8 @@ TEST_CASE("CBO statistics dependency collection reuses the structural binding wa
 	con.Rollback();
 }
 
-TEST_CASE("CBO published statistics proofs resume liveness and auxiliary validation",
-          "[cbo][cbo_rules][cbo_statistics_dependency_handles]") {
-	const int32_t mode = GENERATE(0, 1, 2);
-	const auto slice = GENERATE(idx_t(1), idx_t(7));
-	CAPTURE(mode, slice);
-	DuckDB db(nullptr);
-	Connection con(db);
-	con.BeginTransaction();
-	Memo memo;
-	const idx_t count = 24;
+namespace {
+pair<GroupId, GroupId> InsertStatisticsCTEInputs(Memo &memo, idx_t count) {
 	vector<unique_ptr<LogicalOperator>> inputs;
 	for (idx_t i = 0; i < count; i++) {
 		inputs.push_back(make_uniq<LogicalCTERef>(TableIndex(10 + i), TableIndex(100 + i),
@@ -4718,6 +4710,22 @@ TEST_CASE("CBO published statistics proofs resume liveness and auxiliary validat
 	for (idx_t i = 0; i < count; i++) {
 		root = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root))[1];
 	}
+	return {root, producer};
+}
+} // namespace
+
+TEST_CASE("CBO published statistics proofs resume liveness and auxiliary validation",
+          "[cbo][cbo_rules][cbo_statistics_dependency_handles]") {
+	const int32_t mode = GENERATE(0, 1, 2);
+	const auto slice = GENERATE(idx_t(1), idx_t(7));
+	CAPTURE(mode, slice);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	const auto inputs = InsertStatisticsCTEInputs(memo, 24);
+	const auto root = inputs.first;
+	const auto producer = inputs.second;
 	const auto root_version = memo.GetLogicalPropertiesVersion(root);
 	SearchBudget budget(*con.context, 20000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
@@ -4909,6 +4917,62 @@ TEST_CASE("CBO statistics exploration completion survives unrelated logical chan
 	CHECK(calls == 8);
 	con.Rollback();
 	CHECK_THROWS_WITH(jobs.ScheduleExploration(scheduler, root), Catch::Contains("stale CBO statistics"));
+}
+
+TEST_CASE("CBO exploration completion resumes collecting auxiliary statistics from a published application",
+          "[cbo][cbo_rules][cbo_statistics_exploration_completion]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	const auto ctes = InsertStatisticsCTEInputs(memo, 24);
+	auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+	filter->children.push_back(memo.CopyRepresentativePlan(ctes.first));
+	filter->ResolveOperatorTypes();
+	const auto root = memo.InsertLogicalPlan(std::move(filter));
+	const auto expression = memo.GetRepresentativeExpressionId(root);
+
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("wide_auxiliary_completion");
+	rule.dependency = NativeRuleDependency::BINDING_STATISTICS;
+	rule.pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {MemoPattern::CreateGroupPattern()});
+	idx_t calls = 0;
+	rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
+		calls++;
+		return false;
+	};
+	const auto id = registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 20000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto &jobs = search.GetMemoSearch();
+	jobs.Prepare();
+	REQUIRE(search.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+	REQUIRE(calls == 1);
+
+	auto result = SchedulerResult::BUDGET_EXHAUSTED;
+	for (idx_t attempt = 0; attempt < 128 && result == SchedulerResult::BUDGET_EXHAUSTED; attempt++) {
+		SearchBudget::WorkScope scope(budget, 24, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		const auto before = budget.GetConsumedWork();
+		result = search.Explore(root);
+		CHECK(budget.GetConsumedWork() - before <= 24);
+		if (result == SchedulerResult::BUDGET_EXHAUSTED) {
+			REQUIRE(scope.IsSearchStopped());
+		}
+	}
+	REQUIRE(result == SchedulerResult::COMPLETED);
+	CHECK(jobs.GetState(root) == MemoState::EXPLORED);
+	CHECK(calls == 1);
+	memo.InsertLogicalPlan(RuleConstant(600, 99));
+	CHECK(jobs.GetState(root) == MemoState::EXPLORED);
+	auto properties = memo.GetLogicalPropertiesVersion(root);
+	auto producer = memo.InsertLogicalPlan(RuleConstant(601, 7));
+	memo.MergeGroups(producer, ctes.second);
+	CHECK(memo.GetLogicalPropertiesVersion(root) == properties);
+	CHECK(jobs.GetState(root) == MemoState::UNEXPLORED);
+	con.Rollback();
 }
 
 TEST_CASE("CBO statistics exploration completion tracks implicit CTE producers through parents",

@@ -151,7 +151,7 @@ public:
 private:
 	friend class NativeRuleSearch;
 	bool AppendAuxiliaryDependencies(const NativeStatisticsDependencies &proof,
-	                                 map<idx_t, GroupPropertyVersion> &dependencies);
+	                                 map<idx_t, GroupPropertyVersion> &dependencies, optional_idx &next);
 	struct CTESource {
 		GroupId group;
 		vector<GroupExpressionId> definitions;

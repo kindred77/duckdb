@@ -846,19 +846,26 @@ optional<bool> NativeStatisticsProvider::DependenciesAreLive(const NativeStatist
 }
 
 bool NativeStatisticsProvider::AppendAuxiliaryDependencies(const NativeStatisticsDependencies &proof,
-                                                           map<idx_t, GroupPropertyVersion> &dependencies) {
+                                                           map<idx_t, GroupPropertyVersion> &dependencies,
+                                                           optional_idx &next) {
 	CheckCurrent();
-	auto live = DependenciesAreLive(proof);
-	if (!live) {
-		return false;
-	}
-	if (!*live) {
-		throw InvalidInputException("Stale CBO statistics dependency proof");
-	}
-	for (auto group : proof.auxiliary) {
-		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+	if (!next.IsValid()) {
+		auto live = DependenciesAreLive(proof);
+		if (!live) {
 			return false;
 		}
+		if (!*live) {
+			throw InvalidInputException("Stale CBO statistics dependency proof");
+		}
+		next = 0;
+	}
+	auto position = next.GetIndex();
+	for (; position < proof.auxiliary.size(); position++) {
+		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+			next = position;
+			return false;
+		}
+		auto group = proof.auxiliary[position];
 		dependencies.emplace(group.index, memo.GetLogicalPropertiesVersion(group));
 	}
 	return true;
