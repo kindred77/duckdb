@@ -376,71 +376,107 @@ void NativeRuleSearch::ResetApplications() noexcept {
 	group_dependency_keys.clear();
 }
 
-bool NativeRuleSearch::BuildApplicationKey(const ApplicationCheckpoint &checkpoint, vector<idx_t> &key) {
-	key.push_back(checkpoint.groups.size());
-	for (auto &entry : checkpoint.groups) {
+bool NativeRuleSearch::AppendApplicationGroup(idx_t input, bool members, ApplicationKeyProgress &progress) {
+	const auto lookup = make_pair(input, members);
+	const auto group = GroupId(input);
+	if (!progress.group) {
 		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 			return false;
 		}
-		auto lookup = make_pair(entry.first, entry.second);
-		GroupId group(entry.first);
-		auto canonical = memo.ResolveGroup(group);
-		auto version = memo.GetLogicalMembersVersion(group);
-		auto owner_identity = memo.GetLogicalMembersVersion(canonical).group_identity;
-		auto found = group_dependency_ids.find(lookup);
-		if (found == group_dependency_ids.end() || found->second.version.group_identity != version.group_identity ||
-		    found->second.owner_identity != owner_identity || (entry.second && !(found->second.version == version))) {
-			vector<idx_t> signature {group.index, version.group_identity, canonical.index, owner_identity,
-			                         idx_t(entry.second)};
-			if (group == canonical) {
-				signature.push_back(DConstants::INVALID_INDEX);
-			} else {
-				auto slots = memo.GetGroupSlotMapping(group, canonical);
-				signature.push_back(slots.size());
-				for (auto slot : slots) {
-					if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-						return false;
-					}
-					signature.push_back(slot);
-				}
-			}
-			if (entry.second) {
-				auto members = memo.GetLogicalGroupExpressions(group);
-				signature.push_back(members.size());
-				for (auto member : members) {
-					if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-						return false;
-					}
-					signature.push_back(member.index);
-					signature.push_back(memo.GetLogicalExpressionIdentity(member));
-				}
-			}
-			auto existing = group_dependency_keys.find(signature);
-			idx_t id;
-			if (existing == group_dependency_keys.end()) {
-				id = group_dependency_keys.size();
-				group_dependency_keys.emplace(std::move(signature), id);
-			} else {
-				id = existing->second;
-			}
-			group_dependency_ids[lookup] = {version, owner_identity, id};
-			found = group_dependency_ids.find(lookup);
+		const auto canonical = memo.ResolveGroup(group);
+		const auto version = memo.GetLogicalMembersVersion(group);
+		const auto owner_identity = memo.GetLogicalMembersVersion(canonical).group_identity;
+		const auto found = group_dependency_ids.find(lookup);
+		if (found != group_dependency_ids.end() && found->second.version.group_identity == version.group_identity &&
+		    found->second.owner_identity == owner_identity && (!members || found->second.version == version)) {
+			progress.key.push_back(found->second.id);
+			return true;
 		}
-		key.push_back(found->second.id);
+		GroupDependencyProgress current {
+		    {version, owner_identity, 0},
+		    {group.index, version.group_identity, canonical.index, owner_identity, idx_t(members)},
+		    {},
+		    nullopt};
+		if (group == canonical) {
+			current.signature.push_back(DConstants::INVALID_INDEX);
+		} else {
+			current.slots = memo.GetGroupSlotMapping(group, canonical);
+			current.signature.push_back(current.slots.size());
+		}
+		progress.group = std::move(current);
 	}
-	key.push_back(checkpoint.properties.size());
-	for (auto input : checkpoint.properties) {
-		if (!filter_properties->AppendDependencyKey(GroupId(input), key)) {
+	auto &current = *progress.group;
+	for (; current.next_slot < current.slots.size(); current.next_slot++) {
+		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 			return false;
 		}
+		current.signature.push_back(current.slots[current.next_slot]);
 	}
-	key.push_back(checkpoint.statistics.size());
-	for (auto &input : checkpoint.statistics) {
-		auto proof = GetStatistics().GetDependencies(GroupId(input.first));
+	if (members) {
+		if (!current.members) {
+			current.members = memo.GetLogicalGroupExpressions(group);
+			current.signature.push_back(current.members->size());
+		}
+		for (; current.next_member < current.members->size(); current.next_member++) {
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+				return false;
+			}
+			auto member = (*current.members)[current.next_member];
+			current.signature.push_back(member.index);
+			current.signature.push_back(memo.GetLogicalExpressionIdentity(member));
+		}
+	}
+	const auto existing = group_dependency_keys.find(current.signature);
+	if (existing == group_dependency_keys.end()) {
+		current.dependency.id = group_dependency_keys.size();
+		group_dependency_keys.emplace(std::move(current.signature), current.dependency.id);
+	} else {
+		current.dependency.id = existing->second;
+	}
+	group_dependency_ids[lookup] = current.dependency;
+	progress.key.push_back(current.dependency.id);
+	progress.group.reset();
+	return true;
+}
+
+bool NativeRuleSearch::BuildApplicationKey(const ApplicationCheckpoint &checkpoint, ApplicationKeyProgress &progress) {
+	using Phase = ApplicationKeyProgress::Phase;
+	auto &key = progress.key;
+	if (key.empty()) {
+		key.push_back(checkpoint.groups.size());
+	}
+	if (progress.phase == Phase::GROUPS) {
+		for (auto entry = checkpoint.groups.lower_bound(progress.next_input); entry != checkpoint.groups.end();
+		     ++entry) {
+			progress.next_input = entry->first;
+			if (!AppendApplicationGroup(entry->first, entry->second, progress)) {
+				return false;
+			}
+		}
+		progress.phase = Phase::PROPERTIES;
+		progress.next_input = 0;
+		key.push_back(checkpoint.properties.size());
+	}
+	if (progress.phase == Phase::PROPERTIES) {
+		for (auto input = checkpoint.properties.lower_bound(progress.next_input); input != checkpoint.properties.end();
+		     ++input) {
+			progress.next_input = *input;
+			if (!filter_properties->AppendDependencyKey(GroupId(*input), key)) {
+				return false;
+			}
+		}
+		progress.phase = Phase::STATISTICS;
+		progress.next_input = 0;
+		key.push_back(checkpoint.statistics.size());
+	}
+	for (auto input = checkpoint.statistics.lower_bound(progress.next_input); input != checkpoint.statistics.end();
+	     ++input) {
+		progress.next_input = input->first;
+		auto proof = GetStatistics().GetDependencies(GroupId(input->first));
 		if (!proof) {
 			return false;
 		}
-		key.push_back(input.first);
+		key.push_back(input->first);
 		key.push_back(proof->GetIdentity());
 	}
 	return true;
@@ -511,18 +547,27 @@ optional<bool> NativeRuleSearch::CanSkipApplication(GroupExpressionId expression
 }
 
 optional<bool> NativeRuleSearch::CheckApplicationComplete(GroupExpressionId expression, RuleId rule_id) {
-	if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+	optional_ptr<ApplicationCheckpoint> current;
+	auto previous = completed_applications.find(expression.index);
+	if (previous != completed_applications.end()) {
+		auto entry = previous->second.find(rule_id.index);
+		if (entry != previous->second.end()) {
+			current = entry->second;
+		}
+	}
+	const auto epoch = memo.GetLogicalPropertiesEpoch();
+	unique_ptr<ApplicationKeyProgress> saved;
+	if (current && current->review && current->review->epoch == epoch) {
+		saved = std::move(current->review);
+		budget.CheckInterrupt();
+	} else if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 		return nullopt;
 	}
-	auto previous = completed_applications.find(expression.index);
-	if (previous == completed_applications.end()) {
+	if (!current) {
 		return false;
 	}
-	auto entry = previous->second.find(rule_id.index);
-	if (entry == previous->second.end()) {
-		return false;
-	}
-	auto &checkpoint = entry->second;
+	auto &checkpoint = *current;
+	checkpoint.review.reset();
 	if (!checkpoint.statistics.empty()) {
 		GetStatistics().GetVersion();
 	}
@@ -530,30 +575,39 @@ optional<bool> NativeRuleSearch::CheckApplicationComplete(GroupExpressionId expr
 	if (checkpoint.source_identity != memo.GetLogicalExpressionIdentity(expression)) {
 		return false;
 	}
-	const auto epoch = memo.GetLogicalPropertiesEpoch();
 	const bool needs_review = checkpoint.checked_properties ? !(*checkpoint.checked_properties == source)
 	                                                        : checkpoint.checked_version != epoch;
 	if (needs_review) {
-		for (auto &input : checkpoint.groups) {
-			if (input.first >= memo.GetGroupCount()) {
-				return false;
+		if (!saved) {
+			for (auto &input : checkpoint.groups) {
+				if (input.first >= memo.GetGroupCount()) {
+					return false;
+				}
+			}
+			for (auto input : checkpoint.properties) {
+				if (input >= memo.GetGroupCount()) {
+					return false;
+				}
+			}
+			for (auto &input : checkpoint.statistics) {
+				if (input.first >= memo.GetGroupCount()) {
+					return false;
+				}
 			}
 		}
-		for (auto input : checkpoint.properties) {
-			if (input >= memo.GetGroupCount()) {
-				return false;
+		ApplicationKeyProgress scratch;
+		auto &progress = saved ? *saved : scratch;
+		if (!BuildApplicationKey(checkpoint, progress)) {
+			if (budget.HasLocalLimit()) {
+				if (!saved) {
+					scratch.epoch = epoch;
+					saved = make_uniq<ApplicationKeyProgress>(std::move(scratch));
+				}
+				checkpoint.review = std::move(saved);
 			}
-		}
-		for (auto &input : checkpoint.statistics) {
-			if (input.first >= memo.GetGroupCount()) {
-				return false;
-			}
-		}
-		vector<idx_t> key;
-		if (!BuildApplicationKey(checkpoint, key)) {
 			return nullopt;
 		}
-		checkpoint.complete = key == checkpoint.key;
+		checkpoint.complete = progress.key == checkpoint.key;
 		if (checkpoint.checked_properties) {
 			checkpoint.checked_properties = source;
 		} else {
@@ -769,9 +823,11 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 			                  : NativeRuleAdapter::EnumerateBindings(memo, expression, rule.pattern, budget, emit, 1000,
 			                                                         std::move(on_read));
 			if (record_application && result == MemoMatchResult::COMPLETED && !limited) {
-				if (!BuildApplicationKey(checkpoint, checkpoint.key)) {
+				ApplicationKeyProgress key_build;
+				if (!BuildApplicationKey(checkpoint, key_build)) {
 					return NativeRuleResult::BUDGET_EXHAUSTED;
 				}
+				checkpoint.key = std::move(key_build.key);
 				// Matcher and subtree filter reads follow logical children, whose changes invalidate the owner.
 				if (!rule.filter_inputs && checkpoint.statistics.empty()) {
 					checkpoint.checked_properties =

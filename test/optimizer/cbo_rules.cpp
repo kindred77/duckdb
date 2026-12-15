@@ -4921,13 +4921,16 @@ TEST_CASE("CBO statistics exploration completion survives unrelated logical chan
 
 TEST_CASE("CBO exploration completion resumes collecting auxiliary statistics from a published application",
           "[cbo][cbo_rules][cbo_statistics_exploration_completion]") {
+	const bool wide_application = GENERATE(false, true);
+	CAPTURE(wide_application);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
 	auto binder = Binder::CreateBinder(*con.context);
 	Optimizer optimizer(*binder, *con.context);
 	Memo memo;
-	const auto ctes = InsertStatisticsCTEInputs(memo, 24);
+	const idx_t inputs = 24;
+	const auto ctes = InsertStatisticsCTEInputs(memo, inputs);
 	auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
 	filter->children.push_back(memo.CopyRepresentativePlan(ctes.first));
 	filter->ResolveOperatorTypes();
@@ -4937,8 +4940,12 @@ TEST_CASE("CBO exploration completion resumes collecting auxiliary statistics fr
 	NativeRuleRegistry registry;
 	auto rule = RegistryConstantRule("wide_auxiliary_completion");
 	rule.dependency = NativeRuleDependency::BINDING_STATISTICS;
-	rule.pattern =
-	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {MemoPattern::CreateGroupPattern()});
+	auto child_pattern = MemoPattern::CreateGroupPattern();
+	if (wide_application) {
+		vector<MemoPattern> children(inputs, MemoPattern::CreateGroupPattern());
+		child_pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_UNION, std::move(children));
+	}
+	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {std::move(child_pattern)});
 	idx_t calls = 0;
 	rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
 		calls++;
@@ -4951,6 +4958,9 @@ TEST_CASE("CBO exploration completion resumes collecting auxiliary statistics fr
 	jobs.Prepare();
 	REQUIRE(search.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
 	REQUIRE(calls == 1);
+	if (wide_application) {
+		memo.InsertLogicalPlan(RuleConstant(602, 99));
+	}
 
 	auto result = SchedulerResult::BUDGET_EXHAUSTED;
 	for (idx_t attempt = 0; attempt < 128 && result == SchedulerResult::BUDGET_EXHAUSTED; attempt++) {
