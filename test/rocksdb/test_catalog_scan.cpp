@@ -261,7 +261,7 @@ string CaptureStorageOperatorProfile(Connection &connection, const string &prefi
 template <class PRODUCE>
 void CompareStorageWindows(BufferManager &manager, FileSystem &fs, FileHandle &proof, Connection &oracle,
                            const string &projection, const vector<LogicalType> &types, idx_t rows, const string &label,
-                           PRODUCE &&produce) {
+                           PRODUCE &&produce, bool ordered_sparse_keys = false) {
 	constexpr idx_t window_limit = 65536;
 	ColumnDataCollection window(manager, types);
 	idx_t checked = 0, windows = 0, peak = 0;
@@ -272,8 +272,11 @@ void CompareStorageWindows(BufferManager &manager, FileSystem &fs, FileHandle &p
 		REQUIRE(window.Count() <= window_limit);
 		REQUIRE(checked <= rows);
 		REQUIRE(window.Count() <= rows - checked);
-		auto expected = RunQuery(oracle, "SELECT " + projection + " FROM oracle WHERE id>=" + std::to_string(checked) +
-		                                     " AND id<" + std::to_string(checked + window.Count()) + " ORDER BY id");
+		const auto range = ordered_sparse_keys ? " ORDER BY id LIMIT " + std::to_string(window.Count()) + " OFFSET " +
+		                                             std::to_string(checked)
+		                                       : " WHERE id>=" + std::to_string(checked) + " AND id<" +
+		                                             std::to_string(checked + window.Count()) + " ORDER BY id";
+		auto expected = RunQuery(oracle, "SELECT " + projection + " FROM oracle" + range);
 		EqualStorageColumns(window, expected->Collection());
 		checked += window.Count();
 		++windows;
@@ -7569,9 +7572,11 @@ TEST_CASE("Row target codec cost separates encoding from its primary key control
 TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL results",
           "[.][rocks_wide_capacity_cost]") {
 	const auto mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WIDE_CAPACITY");
-	REQUIRE((mode == "smoke" || mode == "1" || mode == "variable" || mode == "variable_smoke"));
-	const bool variable = mode == "variable" || mode == "variable_smoke";
-	const bool smoke = mode == "smoke" || mode == "variable_smoke";
+	REQUIRE((mode == "smoke" || mode == "1" || mode == "variable" || mode == "variable_smoke" ||
+	         mode == "variable_mutations" || mode == "variable_mutations_smoke"));
+	const bool mutations = mode == "variable_mutations" || mode == "variable_mutations_smoke";
+	const bool variable = mutations || mode == "variable" || mode == "variable_smoke";
+	const bool smoke = mode == "smoke" || mode == "variable_smoke" || mode == "variable_mutations_smoke";
 	const idx_t rows = smoke ? 8192 : 2 * 65536 + 8192;
 	constexpr idx_t text_columns = 16, columns = text_columns + 3, batch_rows = 1024;
 	DBConfig config;
@@ -7841,6 +7846,142 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 	writer.Commit();
 	check_sql(writer, "reopened");
 	oracle.Commit();
+	if (mutations) {
+		Connection current_oracle(host);
+		auto changes = open(".wide_mutations.csv", "operation,status,affected_rows,duration_us\n");
+		auto query_checks = open(".wide_mutation_queries.csv", "phase,query,rows,columns\n");
+		auto layouts = open(".wide_mutation_layout.csv",
+		                    "phase,groups,delta_chunks,delta_bytes,visible_rows,pending_bytes,headroom_bytes\n");
+		const auto original_groups = domain->CaptureSnapshot()->RowGroups(table, 1);
+		old_reader.BeginTransaction();
+		oracle.BeginTransaction();
+		check_sql(old_reader, "mut_old_before");
+		auto change = [&](const string &operation, const string &prefix, const string &suffix, idx_t expected_rows) {
+			const auto start = std::chrono::steady_clock::now();
+			auto actual = writer.Query(prefix + "wide.main.t" + suffix);
+			actual->Complete();
+			const auto duration =
+			    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+			if (actual->HasError()) {
+				INFO(actual->GetError());
+				REQUIRE(operation == "dense_update");
+				REQUIRE(actual->GetError().find(
+				            "Rocks native write capacity exceeded: native write expansion exceeds headroom") !=
+				        string::npos);
+				append(*changes, operation + ",REJECTED,0," + std::to_string(duration) + "\n");
+				return;
+			}
+			REQUIRE(actual->RowCount() == 1);
+			REQUIRE(actual->Collection().GetValue(0, 0).GetValue<int64_t>() == int64_t(expected_rows));
+			EqualStorageColumns(actual->Collection(), RunQuery(writer, prefix + "oracle" + suffix)->Collection());
+			append(*changes,
+			       operation + ",ACK," + std::to_string(expected_rows) + "," + std::to_string(duration) + "\n");
+		};
+		string assignments;
+		for (idx_t column = 0; column < text_columns; ++column) {
+			if (column) {
+				assignments += ",";
+			}
+			const auto offset = "(id+" + std::to_string(column) + ")";
+			const auto seed = "sha256('wide-update:" + std::to_string(column) + ":'||id::VARCHAR)";
+			const auto length = column == 0 ? string("CASE WHEN id%8=1 THEN 65536 ELSE 127 END")
+			                                : "list_extract([1,11,12,13,257,4096]," + offset + "%6+1)";
+			assignments += "v" + std::to_string(column) + "=CASE WHEN " + offset + "%5=0 THEN NULL WHEN " + offset +
+			               "%7=0 THEN '' ELSE chr(20013)||chr(128578)||rpad(" + seed + "," + length + "," + seed +
+			               ") END";
+		}
+		assignments += ",d=CASE WHEN id%3=0 THEN NULL ELSE -id*0.5 END,b=CASE WHEN id%3=0 THEN NULL ELSE id%2=1 END";
+		for (idx_t first = 0; first < rows; first += 8192) {
+			const auto last = MinValue<idx_t>(rows, first + 8192);
+			const auto count = (last + 256 - 17) / 257 - (first + 256 - 17) / 257;
+			const auto suffix = " SET " + assignments + " WHERE id>=" + std::to_string(first) + " AND id<" +
+			                    std::to_string(last) + " AND id%257=17";
+			change("sparse_update", "UPDATE ", suffix, count);
+		}
+		for (idx_t first = 1024; first < 1536; first += 128) {
+			change("dense_update", "UPDATE ",
+			       " SET " + assignments + " WHERE id>=" + std::to_string(first) + " AND id<" +
+			           std::to_string(first + 128),
+			       128);
+		}
+		const auto deleted = (rows + 256 - 31) / 257;
+		change("delete", "DELETE FROM ", " WHERE id%257=31", deleted);
+		change("reinsert", "INSERT INTO ", " SELECT " + values + " FROM range(31,32) r(i)", 1);
+		const auto live_rows = rows - deleted + 1;
+		auto check_current = [&](const string &label) {
+			CompareStorageWindows(
+			    manager, fs, *windows, current_oracle, projection, types, live_rows, label,
+			    [&](auto &consume) {
+				    QueryResultStream<> stream(writer.Submit("SELECT " + projection + " FROM wide.main.t ORDER BY id"));
+				    while (auto chunk = stream.Fetch()) {
+					    consume(*chunk);
+				    }
+				    INFO((stream.HasError() ? stream.GetError() : string()));
+				    REQUIRE_FALSE(stream.HasError());
+			    },
+			    true);
+			for (idx_t query = 0; query < queries.size(); ++query) {
+				auto sql = queries[query];
+				sql.replace(sql.find("SOURCE"), 6, "oracle");
+				auto expected = RunQuery(current_oracle, sql);
+				sql = queries[query];
+				sql.replace(sql.find("SOURCE"), 6, "wide.main.t");
+				auto actual = RunQuery(writer, sql);
+				EqualStorageColumns(actual->Collection(), expected->Collection());
+				append(*query_checks, label + "," + std::to_string(query) + "," + std::to_string(actual->RowCount()) +
+				                          "," + std::to_string(actual->ColumnCount()) + "\n");
+			}
+			StatsOptions options;
+			options.collect_delta_layout = true;
+			options.collect_visible_rows = true;
+			auto view = domain->CaptureSnapshot();
+			const auto stats = view->GetStats(table, 1, options);
+			REQUIRE_FALSE(stats.has_more);
+			REQUIRE(stats.delta_layout);
+			REQUIRE(stats.visible_row_count);
+			REQUIRE(*stats.visible_row_count == live_rows);
+			uint64_t delta_bytes = 0;
+			for (const auto &chunk : stats.delta_layout->chunks) {
+				delta_bytes += chunk.encoded_bytes;
+			}
+			append(*layouts, label + "," + std::to_string(stats.group_count) + "," +
+			                     std::to_string(stats.delta_layout->chunks.size()) + "," + std::to_string(delta_bytes) +
+			                     "," + std::to_string(*stats.visible_row_count) + "," +
+			                     std::to_string(view->GetPendingBaseBytes()) + "," +
+			                     std::to_string(native->stats().write_headroom_limit_bytes) + "\n");
+		};
+		check_current("mut_delta_current");
+		check_sql(old_reader, "mut_old_delta");
+		test_support::FlushBase(*domain, table);
+		check_current("mut_landed_current");
+		for (auto group : original_groups) {
+			const auto start = std::chrono::steady_clock::now();
+			auto rewrite = domain->Begin();
+			rewrite->BeginStatement();
+			const auto stats =
+			    rewrite->StageCompaction(table, 1, group, CompactionOptions {CompactionMode::kRewriteRows});
+			rewrite->FinishStatement();
+			REQUIRE(stats.row_rewrites == 1);
+			REQUIRE(test_support::Commit(*rewrite).state == CommitState::COMMITTED);
+			const auto current_groups = domain->CaptureSnapshot()->RowGroups(table, 1);
+			REQUIRE(std::find(current_groups.begin(), current_groups.end(), group) == current_groups.end());
+			const auto duration =
+			    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+			append(*changes,
+			       "rewrite,ACK," + std::to_string(stats.output_rows) + "," + std::to_string(duration) + "\n");
+		}
+		check_current("mut_rewritten_current");
+		check_sql(old_reader, "mut_old_rewritten");
+		old_reader.Commit();
+		oracle.Commit();
+		Execute(writer, "DETACH wide");
+		domain.reset();
+		Execute(writer, attach);
+		writer.BeginTransaction();
+		domain = Catalog::GetCatalog(*writer.context, Identifier("wide")).Cast<RocksCatalog>().Domain();
+		writer.Commit();
+		check_current("mut_reopened");
+	}
 	REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes() == 0);
 	REQUIRE(native->stats().active_iterators == 0);
 	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);

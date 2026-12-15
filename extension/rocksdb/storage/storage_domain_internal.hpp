@@ -1908,7 +1908,7 @@ idx_t ReadMetadataBytesPerRow(const StorageOptions &options, const StorageTableD
                               std::span<const uint32_t> columns, bool include_targets);
 idx_t ReadPageWorkspaceBound(const StorageTableInfo &table, const StorageRowGroupInfo &group, idx_t first,
                              std::span<const uint32_t> columns, bool include_targets, idx_t selected,
-                             idx_t multiplicity, idx_t limit);
+                             idx_t multiplicity, idx_t limit, bool sequential_base_pages = false);
 void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
                        TabletId tablet, const Vector &keys, std::span<const uint32_t> projection,
                        const ReadRequestOptions &options, ColumnLookupResult &result, Reservation &retained);
