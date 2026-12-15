@@ -263,24 +263,35 @@ map<vector<idx_t>, idx_t> SelectSharedOccurrences(vector<CommonSubExpression> &e
 		return prefix.size() <= path.size() && std::equal(prefix.begin(), prefix.end(), path.begin());
 	};
 	for (idx_t i = 0; i < expressions.size(); i++) {
-		const auto &occurrences = expressions[i].occurrences;
+		auto &occurrences = expressions[i].occurrences;
+		const auto &conditional = expressions[i].conditional_occurrences;
 		checkpoint();
-		// If an outer slot consumed the unconditional occurrence, retain the original evaluation domain.
-		if (covered(occurrences.front())) {
+		optional_idx first;
+		if (!covered(occurrences.front())) {
+			first = 0;
+		} else if (occurrences.size() == 2) {
 			continue;
 		}
-		vector<idx_t> remaining;
-		for (idx_t j = 0; j < occurrences.size(); j++) {
+		bool shared = false;
+		for (idx_t j = 1; j < occurrences.size(); j++) {
 			checkpoint();
-			if (!covered(occurrences[j])) {
-				remaining.push_back(j);
+			if (covered(occurrences[j])) {
+				continue;
 			}
-		}
-		if (remaining.size() >= 2) {
-			for (auto position : remaining) {
+			if (!first.IsValid()) {
+				// A covered occurrence cannot justify moving a short-circuited expression into an eager slot.
+				if (!std::binary_search(conditional.begin(), conditional.end(), j)) {
+					first = j;
+				}
+				continue;
+			}
+			if (!shared) {
 				checkpoint();
-				selected.emplace(occurrences[position], i);
+				selected.emplace(std::move(occurrences[first.GetIndex()]), i);
+				shared = true;
 			}
+			checkpoint();
+			selected.emplace(std::move(occurrences[j]), i);
 		}
 	}
 	return selected;

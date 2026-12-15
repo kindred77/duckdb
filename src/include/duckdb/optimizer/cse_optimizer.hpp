@@ -22,6 +22,8 @@ struct CommonSubExpression {
 	vector<vector<idx_t>> occurrences;
 	idx_t node_count;
 	vector<ColumnBinding> input_bindings;
+	//! Indices in visitor order that cannot start an eager slot after an outer occurrence was selected.
+	vector<idx_t> conditional_occurrences;
 };
 
 struct CommonSubExpressionAnalysis {

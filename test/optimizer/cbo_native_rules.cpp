@@ -113,10 +113,11 @@ void NativeAggregateTables(Connection &con) {
 
 TEST_CASE("CBO common expression candidates share evaluation and keep the original plan",
           "[cbo][cbo_native_rules][cbo_cse_candidate]") {
-	const idx_t profile = GENERATE(0, 1, 2, 3, 4, 5, 6);
+	const idx_t profile = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
 	CAPTURE(profile);
-	const bool aggregate = profile >= 2;
-	const bool filtered = profile >= 3;
+	const bool nested = profile >= 7;
+	const bool aggregate = profile >= 2 && !nested;
+	const bool filtered = aggregate && profile >= 3;
 	const bool no_values = profile == 4 || profile == 5;
 	const bool distinct = profile == 6;
 	auto calls = make_shared_ptr<idx_t>(0);
@@ -152,7 +153,17 @@ TEST_CASE("CBO common expression candidates share evaluation and keep the origin
 	                          filter + " FROM cse_candidates";
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	parser.ParseQuery(filtered ? filtered_sql : sql.at(profile));
+	if (nested) {
+		const string outer = "cse_probe(cse_probe(v))";
+		const string guarded = "CASE WHEN v < 100 THEN cse_probe(v) END";
+		const string inner = profile == 8 ? guarded : "cse_probe(v)";
+		const string first = profile == 9 ? guarded + ", " : "";
+		parser.ParseQuery("SELECT " + outer + ", " + outer + ", " + first + inner + ", " +
+		                  (profile == 8 ? "CASE WHEN v >= 3997 THEN cse_probe(v) END" : inner) +
+		                  " FROM cse_candidates");
+	} else {
+		parser.ParseQuery(filtered ? filtered_sql : sql.at(profile));
+	}
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	auto plan = std::move(planner.plan);
@@ -195,7 +206,8 @@ TEST_CASE("CBO common expression candidates share evaluation and keep the origin
 	auto shared_plan = extract(selected);
 	REQUIRE(shared_plan->children.size() == 1);
 	REQUIRE(shared_plan->children[0]->type == LogicalOperatorType::LOGICAL_PROJECTION);
-	CHECK(shared_plan->children[0]->expressions.size() == (aggregate && !filtered ? 1 : 2));
+	const idx_t expected_slots = profile == 9 ? 3 : (aggregate && !filtered ? 1 : 2);
+	CHECK(shared_plan->children[0]->expressions.size() == expected_slots);
 	if (filtered) {
 		const auto &first = shared_plan->expressions[0]->Cast<BoundAggregateExpression>().GetFilter();
 		const auto &second = shared_plan->expressions[1]->Cast<BoundAggregateExpression>().GetFilter();
@@ -212,6 +224,9 @@ TEST_CASE("CBO common expression candidates share evaluation and keep the origin
 		CHECK(*calls == 4097 * per_value * 2);
 		CHECK(*filter_calls == (filtered ? 4097 : 0));
 	}
+	if (nested) {
+		CHECK(*calls == 4 * 4097 + (profile == 8 ? 200 : 2 * 4097) + (profile == 9 ? 100 : 0));
+	}
 	const auto baseline_filter_calls = *filter_calls;
 	const auto baseline_calls = *calls;
 	*calls = 0;
@@ -224,6 +239,9 @@ TEST_CASE("CBO common expression candidates share evaluation and keep the origin
 	}
 	if (profile < 4) {
 		CHECK(*calls == 4097 * per_value);
+	}
+	if (nested) {
+		CHECK(*calls == 2 * 4097 + (profile == 8 ? 200 : 4097) + (profile == 9 ? 100 : 0));
 	}
 	REQUIRE(candidate->RowCount() == (aggregate ? 1 : 4097));
 	REQUIRE(candidate->RowCount() == baseline->RowCount());
