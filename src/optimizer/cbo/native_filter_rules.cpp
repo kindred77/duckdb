@@ -3,6 +3,7 @@
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
@@ -10,6 +11,7 @@
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/column_lifetime_analyzer.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -25,12 +27,25 @@ bool SameFilterRegionScan(const LogicalGet &left, const LogicalGet &right) {
 	       left.extra_info.filtered_files == right.extra_info.filtered_files;
 }
 
-bool MayChangeFilterRegion(const LogicalOperator &op, bool leaf) {
+bool MayChangeFilterRegion(const LogicalOperator &op, bool leaf, SearchBudget &budget) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 		return false;
+	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
+		// PushdownAggregate asks AggregateFilterExtractor for a predicate covering every aggregate.
+		const auto &aggregate = op.Cast<LogicalAggregate>();
+		if (!aggregate.groups.empty() || aggregate.grouping_sets.size() > 1) {
+			return false;
+		}
+		for (auto &expr : aggregate.expressions) {
+			if (!budget.TryConsumeWork(SearchWork::GENERATE) || !expr->Cast<BoundAggregateExpression>().GetFilter()) {
+				return false;
+			}
+		}
+		return !aggregate.expressions.empty();
+	}
 	case LogicalOperatorType::LOGICAL_GET: {
 		const auto &get = op.Cast<LogicalGet>();
 		// A complex callback can change the scan even with an empty incoming predicate list.
@@ -68,7 +83,7 @@ bool IsRegionLegal(const MemoBinding &binding, NativeRuleContext &context, bool 
 			return false;
 		}
 		auto &op = snapshot.GetOperator();
-		may_rewrite = may_rewrite || MayChangeFilterRegion(op, node.children.empty());
+		may_rewrite = may_rewrite || MayChangeFilterRegion(op, node.children.empty(), context.budget);
 		for (auto &child : node.children) {
 			pending.emplace_back(child, entry.second + 1);
 		}
