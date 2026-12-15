@@ -35,3 +35,5 @@ EncodeColumnPageInto测量一次、检查回调目的缓冲后复用原codec编�
 独立提交f6fd6b1e7dd；审查并正常合并远端dfcafc27af3/1ebb723a832为acadc43566d。远端仅扩展原CTE字符串堆成本估计：最短内联/最长外置时按端点分布估计外置比例，均值仍验证原scan人口；不改运行时准入。merge_build_01六目标8步52.374秒真实重编/重链；merge_green_01为7项19秒/0skip/冻结，含新编码资源/容量边界、compact owner、CBO源竞争/PK、同值Delta及AVG SQL文件。core C++仍OFF，不冒称远端241项core或Linux验收。
 
 merge_cli_01的生成脚本经PowerShell管道丢失Unicode，中文成问号，预期字节数不匹配，是输入夹具错误；修为SQL chr(20013)，merge_cli_02两个实际CLI用例通过/冻结，覆盖RBO/CBO、12字节内联/258字节外置、带/不带过滤的物化CTE，每个PREPARE执行两次，完整结果字节/字符聚合正确。无新性能计时；集成源/六模块/cache单列integrated_image，原ABBA仍绑定原模块。
+
+普通push被共享分支前进拒绝后，审查并正常合并eab42252fe3/de768287c7f为22e66603290：CTE专用超块堆新增混合频率及普通值长度估计/校验，保留运行时准入；后一提交仅探索停止后的Join closure/winner新鲜度测试和文档。公共cost_model.hpp真实闭包六目标14步85.076秒重建，oversized_merge_green_01为7项20秒/0skip/冻结；oversized_merge_cli_01四项RBO/CBO实际CLI通过，除原内联/外置外补12字节与300000字节超块混合、过滤/不滤、同PREPARE各两次，完整字符/字节聚合正确。core C++仍OFF，不声称新core单测本机执行；模块另存oversized_integrated_image，未重复性能/容量/长窗。
