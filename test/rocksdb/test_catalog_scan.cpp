@@ -4989,9 +4989,10 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	const auto gc_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_GC");
 	const auto stability_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_STABILITY");
 	const auto reclaim_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_NATIVE_RECLAIM");
-	REQUIRE((reclaim_mode.empty() || reclaim_mode == "1" || reclaim_mode == "continuous"));
+	REQUIRE((reclaim_mode.empty() || reclaim_mode == "1" || reclaim_mode == "continuous" || reclaim_mode == "profile"));
+	const bool native_profile = reclaim_mode == "profile";
 	const bool native_reclaim = !reclaim_mode.empty();
-	const bool continuous_reclaim = reclaim_mode == "continuous";
+	const bool continuous_reclaim = reclaim_mode == "continuous" || native_profile;
 	REQUIRE((tablet_mode.empty() || tablet_mode == "2"));
 	REQUIRE((gc_mode.empty() || gc_mode == "1"));
 	REQUIRE((stability_mode.empty() || stability_mode == "1" || stability_mode == "debt"));
@@ -5002,15 +5003,20 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	REQUIRE((!stability || (mutations && multiple_tablets && check_gc && (!smoke || observe_debt) && !profile)));
 	const idx_t request_stride = mutations && smoke ? 256 : max_requests;
 	const idx_t seed_rows = smoke ? (mutations ? 32768 : 8192) : 524288 + 8192;
-	const auto seconds = smoke ? (continuous_reclaim ? 12 : 2) : observe_debt ? 600 : stability ? 180 : 60;
+	const auto seconds = smoke            ? (continuous_reclaim ? 12 : 2)
+	                     : native_profile ? 120
+	                     : observe_debt   ? 600
+	                     : stability      ? 180
+	                                      : 60;
 	const auto selected_case = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_CASE");
 	REQUIRE((selected_case.empty() || selected_case == "rocks_1" || selected_case == "rocks_2" ||
 	         selected_case == "native_1" || selected_case == "native_2"));
 	REQUIRE((!stability || selected_case == "rocks_2"));
 	REQUIRE((!native_reclaim ||
-	         (mutations && multiple_tablets && check_gc && !profile && (!stability || continuous_reclaim) &&
-	          (selected_case == "rocks_1" || selected_case == "rocks_2"))));
+	         (mutations && multiple_tablets && check_gc && (!profile || native_profile) &&
+	          (!stability || continuous_reclaim) && (selected_case == "rocks_1" || selected_case == "rocks_2"))));
 	REQUIRE((!observe_debt || continuous_reclaim));
+	REQUIRE((!native_profile || (profile && !stability && selected_case == "rocks_2")));
 	const auto proof_path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
 	REQUIRE_FALSE(proof_path.empty());
 	DBConfig observer_config;
@@ -5394,9 +5400,10 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 				native_samples.reserve(native_reclaim ? 128 : 0);
 				uint32_t running_pass = 0;
 				idx_t running_horizon = 0;
-				const idx_t horizon_count = continuous_reclaim ? (observe_debt ? (smoke ? 3 : 30)
-				                                                  : stability  ? 9
-				                                                               : 3)
+				const idx_t horizon_count = continuous_reclaim ? (native_profile && !smoke ? 6
+				                                                  : observe_debt           ? (smoke ? 3 : 30)
+				                                                  : stability              ? 9
+				                                                                           : 3)
 				                                               : 1;
 				NativeReclaimOptions running_options;
 				running_options.max_closures = 1;
