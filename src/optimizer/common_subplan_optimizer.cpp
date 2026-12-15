@@ -968,6 +968,33 @@ private:
 	};
 
 public:
+	bool MatchSiblingOutputs(unique_ptr<LogicalOperator> &root) {
+		if (root->children.size() != 2) {
+			return false;
+		}
+		auto &left = root->children[0];
+		auto &right = root->children[1];
+		if (left->types.empty() || left->types.size() != right->types.size()) {
+			return false;
+		}
+		for (idx_t i = 0; i < left->types.size(); i++) {
+			if (!left->types[i].EqualsIncludingCollation(right->types[i])) {
+				return false;
+			}
+		}
+
+		// Compare before the native materialization heuristic filters the candidates.
+		subplan_stats_map_t stats;
+		CollectCommonSubplans(root, stats);
+		auto lhs = operator_infos.at(left).signature;
+		auto rhs = operator_infos.at(right).signature;
+		if (!lhs || !rhs || !RefersToSameObject(*lhs, *rhs)) {
+			return false;
+		}
+		// Expandable projections can have the same row domain but different output slots.
+		return GetCanonicalBindings(*left) == GetCanonicalBindings(*right);
+	}
+
 	void FindCommonSubplans(reference<unique_ptr<LogicalOperator>> root) {
 		// Filtering does not change the tree. Discard its statistics before CTE extraction starts.
 		subplan_stats_map_t subplan_stats;
@@ -1872,6 +1899,11 @@ private:
 // CommonSubplanOptimizer
 //===--------------------------------------------------------------------===//
 CommonSubplanOptimizer::CommonSubplanOptimizer(Optimizer &optimizer_p) : optimizer(optimizer_p) {
+}
+
+bool CommonSubplanOptimizer::MatchSiblingOutputs(ClientContext &context, unique_ptr<LogicalOperator> &root) {
+	CommonSubplanFinder finder(context);
+	return finder.MatchSiblingOutputs(root);
 }
 
 unique_ptr<LogicalOperator> CommonSubplanOptimizer::Optimize(unique_ptr<LogicalOperator> op) {

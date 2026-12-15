@@ -136,7 +136,7 @@ SELECT a, sum(b) FROM t GROUP BY a;
 
 #### 重复聚合的准入和执行基线
 
-三项新增用例分别通过。包含三项的 Memo、计划选择、客户端、扫描、集合操作、CTE 统计与实现调度回归共 91 项通过，无跳过。
+以下四项及相邻的 Memo、计划选择、客户端、扫描、集合操作、CTE 统计、实现调度与原生公共子计划回归共 107 项通过，无跳过。
 
 - [x] `[cbo_shared_occurrences]` 在 cbo_memo.cpp 绑定真实的两分支 UNION ALL，分别以左、右原分支为生产者，
   通过 InsertEquivalentPlan 提交一个物化 CTE 和两个消费位置。普通路径因求值出现身份不一致而拒绝，
@@ -147,6 +147,11 @@ SELECT a, sum(b) FROM t GROUP BY a;
 - [x] `[cbo_shared_aggregate_client]` 在 cbo_client.cpp 用零预算与 300000 预算验证客户端准入、
   实际物理扫描数量和结果多重集。独立对照关闭 common_subplan。另测显式共享、第二个消费者反序取列、
   第二个独立分支只取前 40 行（各键计数 10）。后者只验证当前行为，自动共享接入后仍需核对规则拒绝原因。
+- [x] `[cbo_shared_match]` 用 Memo 代表计划副本验证 `CommonSubplanOptimizer::MatchSiblingOutputs`。
+  复用原生 CommonSubplanFinder 在物化筛选前收集的 PlanSignature，逐位比较含排序规则的类型及规范化绑定。
+  可扩展投影的签名只刻画行集，省略绑定比较会误接收同类型的反序输出。相同分支、仅别名不同和相同过滤均匹配，
+  换序、换分组键、换表、换计数参数、换过滤常量和 volatile 均拒绝。对每份副本重复匹配并检查计划文本。
+  当前仅验证双孩子的比较接口，尚未接入规则调度。它不授权合并求值身份，也不替代快照及可重复性证明。
 - [ ] 两份 SQL 仅提供两种可执行形态。仍需在同一原始查询的 Memo 内发布两种候选并分别固定重放，
   核对授权映射、伪造证明、规则历史、不可复制绑定数据、DML CTE、相关作用域、递归、volatile 及已有显式 CTE。
 
