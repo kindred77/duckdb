@@ -38,7 +38,7 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 | 顺序 | 优先级 | 归属与旧序 | 剩余事项与关闭条件 |
 | --- | --- | --- | --- |
-| 1 | P0 | A5 Task 8.1，旧 2 | **探索生命周期与晚到绑定闭包**。[递归绑定共享模式](gporca_alignment_a6_q16_physical_work_attribution.md#递归绑定共享模式)和[归并后复用未变化的绑定历史](gporca_alignment_a6_q16_physical_work_attribution.md#归并后复用未变化的绑定历史)已接入。验证 Group/Expression Job、归并、规则历史、动态 Promise、阶段和恢复。对照串行闭包及小空间穷举，保留原预算门。 |
+| 1 | P0 | A5 Task 8.1，旧 2 | **探索生命周期与晚到绑定闭包**。[递归绑定共享模式](gporca_alignment_a6_q16_physical_work_attribution.md#递归绑定共享模式)和[归并后复用未变化的绑定历史](gporca_alignment_a6_q16_physical_work_attribution.md#归并后复用未变化的绑定历史)已接入。[调度前检查不可变根属性](gporca_alignment_a6_q16_physical_work_attribution.md#调度前检查不可变根属性)已验证。继续验证 Group/Expression Job、归并、规则历史、动态 Promise、阶段和恢复。对照串行闭包及小空间穷举，保留原预算门。 |
 | 2 | P0 | A5 Task 8.2，旧 3 | **统一 Memo 性质和布局读取**。[同序统计重映射已复用列数组](gporca_alignment_a5_6_cse_planning_work.md#统计视图复用紧凑列映射)，[固定子计划的部分定价只复制关系统计](gporca_alignment_a6_q16_physical_work_attribution.md#固定子计划定价的关系统计读取)。继续削减选中统计快照、过滤、列生命周期和原生适配的多余复制，保留别名坐标、求值及恢复证明。 |
 | 3 | P0 | A5.6 E1–E3，含旧 5 的标量部分 | **同算子公共子表达式消除与定价**。Projection、Aggregate 已接入共享候选，[Memo 直接登记](gporca_alignment_a5_6_cse_planning_work.md)已减少临时组。继续收敛客户端规划开销并验证标量身份、求值域、成本和临时列峰值。 |
 | 4 | P1 | A5 Task 8.3，旧 4 → A5.6 E4 | **共享输入模式与公共子计划竞争**。先对齐 CTE 流式、缓冲、物化、重复执行和重扫的定价、准入与构造，再验证重复聚合子计划自动共享和独立执行的双向选择。 |

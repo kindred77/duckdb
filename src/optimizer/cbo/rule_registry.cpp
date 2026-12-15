@@ -498,6 +498,11 @@ bool NativeRuleSearch::RuleMatchesRoot(GroupExpressionId expression, RuleId rule
 	       rule.pattern.CanMatchRoot(type, memo.GetChildGroups(expression).size());
 }
 
+bool NativeRuleSearch::RootEligible(GroupExpressionId expression, RuleId rule_id) const {
+	auto predicate = registry.rules[rule_id.index].root_predicate;
+	return !predicate || predicate(memo.GetOperatorSnapshot(expression).GetOperator());
+}
+
 bool NativeRuleSearch::HasGlobalExplorationDependency(RuleId rule_id) const {
 	auto &rule = registry.rules[rule_id.index];
 	return rule.dependency == NativeRuleDependency::MEMO_VERSION || rule.promise || rule.filter_inputs ||
@@ -673,7 +678,8 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 		context.policy = *policy;
 	}
 	budget.CheckInterrupt();
-	if (!RuleMatchesRoot(expression, rule_id) || (rule.promise && !rule.promise(expression, context))) {
+	if (!RuleMatchesRoot(expression, rule_id) || !RootEligible(expression, rule_id) ||
+	    (rule.promise && !rule.promise(expression, context))) {
 		budget.CheckInterrupt();
 		return NativeRuleResult::COMPLETED;
 	}

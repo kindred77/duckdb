@@ -85,9 +85,12 @@ struct MemoSearch::State {
 		uncached.next_rule = first_rule;
 		auto &matching = cacheable ? matching_rules[key] : uncached;
 		auto apply = [&](RuleId rule) {
-			RecordDependencies(expression, rule);
-			if (!visit(rule)) {
-				return false;
+			// The shape cache is shared by expressions with different root attributes.
+			if (rules->RootEligible(expression, rule)) {
+				RecordDependencies(expression, rule);
+				if (!visit(rule)) {
+					return false;
+				}
 			}
 			if (next_visit) {
 				*next_visit = rule.index + 1;

@@ -83,6 +83,9 @@ struct NativeRuleDefinition {
 	optional<LogicalOperatorType> filter_input_parent_type;
 	//! Additional filter facts from groups that can be outside the matched subtree.
 	std::function<vector<GroupId>(const MemoBinding &, const Memo &)> filter_inputs;
+	//! Depends only on the immutable root snapshot, after type and arity matching.
+	bool (*root_predicate)(const LogicalOperator &) = nullptr;
+	//! Reconsidered when the Memo changes.
 	std::function<bool(GroupExpressionId, NativeRuleContext &)> promise;
 	std::function<bool(const MemoBinding &, NativeRuleContext &)> legal;
 	std::function<void(const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &)> generate;
@@ -145,6 +148,7 @@ public:
 private:
 	friend class MemoSearch;
 	friend struct NativeRuleContext;
+	bool RootEligible(GroupExpressionId expression, RuleId rule) const;
 	NativeStatisticsProvider &GetStatistics();
 	struct GroupDependency {
 		GroupPropertyVersion version;

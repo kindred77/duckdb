@@ -12,6 +12,7 @@
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "cbo_table_in_out_helpers.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
+#include "duckdb/optimizer/cbo/memo_search.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/filter_pullup.hpp"
@@ -387,6 +388,41 @@ TEST_CASE("CBO aggregate promise rejects ordered input before enumerating bindin
 	REQUIRE_FALSE(budget.IsExhausted());
 	REQUIRE(search.GetRuleTriggers().empty());
 	REQUIRE(search.GetCandidateRecords().empty());
+	con.Rollback();
+}
+
+TEST_CASE("CBO aggregate root eligibility is checked per expression before scheduling transformations",
+          "[cbo][cbo_native_rules][cbo_rule_promise]") {
+	const bool ordered_first = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	NativeAggregateTables(con);
+	con.BeginTransaction();
+	auto input = BindNativeAggregate(con, "sum(f.v)");
+	Optimizer optimizer(*input.binder, *con.context);
+	Memo memo;
+	NativeRuleRegistry registry;
+	RegisterNativeAggregateRules(registry);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto &jobs = search.GetMemoSearch();
+	jobs.Prepare(0, jobs.SelectExplorationRules(vector<RuleId> {RuleId(0)}));
+	for (auto ordered : {ordered_first, !ordered_first}) {
+		auto plan = BindNativeAggregate(con, ordered ? "max(f.v)" : "sum(f.v)");
+		plan.plan->Cast<LogicalAggregate>().preserve_input_order = ordered;
+		auto root = memo.InsertLogicalPlan(std::move(plan.plan));
+		auto head = memo.GetRepresentativeExpressionId(root);
+		vector<SearchEvent> events;
+		SearchScheduler scheduler(budget, 100000, events);
+		jobs.ScheduleExploration(scheduler, root);
+		REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+		idx_t transformations = 0;
+		for (auto &event : events) {
+			transformations += event.type == SearchEventType::CREATED && event.key.type == SearchTaskType::TRANSFORM &&
+			                   event.key.object == head.index && event.key.request == 0;
+		}
+		CHECK(transformations == (ordered ? 0 : 1));
+	}
 	con.Rollback();
 }
 

@@ -337,9 +337,8 @@ void RegisterNativeJoinRules(NativeRuleRegistry &registry) {
 	rule.remaining_work_divisor = 4;
 	rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
 	rule.pattern = MemoPattern::CreateJoinRegionPattern();
-	rule.promise = [](GroupExpressionId expression, NativeRuleContext &context) {
-		return context.memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalComparisonJoin>().join_type ==
-		       JoinType::INNER;
+	rule.root_predicate = [](const LogicalOperator &op) {
+		return op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER;
 	};
 	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
 		idx_t leaves = 0;
