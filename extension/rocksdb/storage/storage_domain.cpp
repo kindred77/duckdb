@@ -100,6 +100,19 @@ std::optional<CommitOutcome> ConfirmOperation(DomainCore &domain, const Operatio
 }
 } // namespace
 
+struct StorageReadBatch::DeferredTargets {
+	DeferredTargets(RowIdentity identity, RowLocation location, Vector primary, vector<uint32_t> ordinals,
+	                idx_t key_bytes)
+	    : identity(std::move(identity)), location(location), primary(std::move(primary)), ordinals(std::move(ordinals)),
+	      key_bytes(key_bytes) {
+	}
+	RowIdentity identity;
+	RowLocation location;
+	Vector primary;
+	vector<uint32_t> ordinals;
+	idx_t key_bytes;
+};
+
 struct StorageReadBatch::State {
 	unique_ptr<Reservation> metadata;
 	std::shared_ptr<const void> owner;
@@ -131,7 +144,8 @@ ColumnLookupResult &ColumnLookupResult::operator=(ColumnLookupResult &&other) no
 StorageReadBatch::StorageReadBatch() = default;
 StorageReadBatch::~StorageReadBatch() = default;
 StorageReadBatch::StorageReadBatch(StorageReadBatch &&other) noexcept
-    : state(std::move(other.state)), targets(std::move(other.targets)), metrics(other.metrics) {
+    : state(std::move(other.state)), deferred_targets(std::move(other.deferred_targets)),
+      targets(std::move(other.targets)), metrics(other.metrics) {
 	data.Move(other.data);
 }
 StorageReadBatch &StorageReadBatch::operator=(StorageReadBatch &&other) noexcept {
@@ -140,9 +154,76 @@ StorageReadBatch &StorageReadBatch::operator=(StorageReadBatch &&other) noexcept
 		data.Move(other.data);
 		targets = std::move(other.targets);
 		metrics = other.metrics;
+		deferred_targets = std::move(other.deferred_targets);
 		state = std::move(other.state);
 	}
 	return *this;
+}
+
+void StorageReadBatch::SetValidatedTargets(RowIdentity identity, RowLocation location, Vector primary,
+                                           vector<uint32_t> ordinals, idx_t key_bytes) {
+	Require(targets.empty() && !deferred_targets && primary.size() == ordinals.size() &&
+	            (primary.GetType() == LogicalType::BIGINT || primary.GetType() == LogicalType::VARCHAR),
+	        "Deferred target source differs from its validated primary values");
+	deferred_targets =
+	    make_uniq<DeferredTargets>(std::move(identity), location, std::move(primary), std::move(ordinals), key_bytes);
+}
+
+idx_t StorageReadBatch::TargetCount() const {
+	return deferred_targets ? deferred_targets->primary.size() : targets.size();
+}
+
+idx_t StorageReadBatch::EncodedTargetSize(idx_t row) const {
+	Require(row < TargetCount(), "Row target is outside its captured batch");
+	if (!deferred_targets) {
+		return ROW_TARGET_FIXED_BYTES + targets[row].identity.encoded_primary_key.size();
+	}
+	const auto &primary = deferred_targets->primary;
+	const auto bytes = primary.GetType() == LogicalType::BIGINT ? EncodedPrimaryKeySize(int64_t(0))
+	                                                            : primary.Values<string_t>()[row].GetValue().GetSize();
+	return ROW_TARGET_FIXED_BYTES + bytes;
+}
+
+string StorageReadBatch::EncodeTarget(idx_t row) const {
+	Require(row < TargetCount(), "Row target is outside its captured batch");
+	if (!deferred_targets) {
+		return EncodeRowTarget(targets[row]);
+	}
+	const auto &source = *deferred_targets;
+	string key;
+	if (source.primary.GetType() == LogicalType::BIGINT) {
+		key = EncodePrimaryKey(source.primary.Values<int64_t>()[row].GetValue());
+	} else {
+		const auto value = source.primary.Values<string_t>()[row].GetValue();
+		key = EncodePrimaryKey(std::string_view(value.GetData(), value.GetSize()));
+	}
+	return EncodeRowTarget({{source.identity.catalog_id, source.identity.table_id, std::move(key)},
+	                        {source.location.tablet_id, source.location.row_group_id, source.ordinals[row]}});
+}
+
+idx_t StorageReadBatch::TargetPrefixBytes(idx_t offset, idx_t &count, idx_t overhead, idx_t limit) const {
+	Require(offset <= TargetCount() && count <= TargetCount() - offset, "Invalid target slice");
+	auto prefix = [&](auto size_at) {
+		idx_t bytes = 0, safe = 0;
+		for (; safe < count; ++safe) {
+			const auto payload = Add(overhead, size_at(offset + safe), limit);
+			if (payload > limit - bytes) {
+				break;
+			}
+			bytes += payload;
+		}
+		Require(safe > 0, "Scan target has no native metadata row capacity");
+		count = safe;
+		return bytes;
+	};
+	if (!deferred_targets) {
+		return prefix([&](idx_t row) { return targets[row].identity.encoded_primary_key.size(); });
+	}
+	if (deferred_targets->primary.GetType() == LogicalType::BIGINT) {
+		return prefix([](idx_t) { return EncodedPrimaryKeySize(int64_t(0)); });
+	}
+	auto values = deferred_targets->primary.Values<string_t>();
+	return prefix([&](idx_t row) { return values[row].GetValue().GetSize(); });
 }
 
 namespace {
@@ -2068,6 +2149,16 @@ struct ColumnScanCursor::State {
 		if (!batch.targets.empty()) {
 			batch.targets.resize(remaining);
 		}
+		if (batch.deferred_targets) {
+			auto &source = *batch.deferred_targets;
+			for (idx_t row = 0; row < remaining; ++row) {
+				source.ordinals[row] = source.ordinals[selected.get_index(row)];
+			}
+			if (remaining != rows) {
+				source.primary.Slice(selected, remaining);
+				source.ordinals.resize(remaining);
+			}
+		}
 		output.SetChildCardinality(remaining);
 		batch.data.Move(output);
 		Check();
@@ -2125,7 +2216,7 @@ struct ColumnScanCursor::State {
 		         prepared ? prepared_page->sources.get()
 		         : access ? access->sources.get()
 		                  : nullptr,
-		         Metrics());
+		         Metrics(), false, defer_row_targets && full_page);
 		idx_t keep = Add(65536, (result.data.size() + 1) * MaxValue<idx_t>(columns.size(), 1) * 256,
 		                 options.max_workspace_bytes);
 		for (auto &column : result.data.data) {
@@ -2136,6 +2227,14 @@ struct ColumnScanCursor::State {
 		for (const auto &target : result.targets) {
 			keep = Add(keep, ROW_TARGET_FIXED_BYTES + target.identity.encoded_primary_key.size() * 4,
 			           options.max_workspace_bytes);
+		}
+		if (result.deferred_targets) {
+			const auto &deferred = *result.deferred_targets;
+			Require(deferred.primary.size() <= options.max_workspace_bytes / ROW_TARGET_FIXED_BYTES &&
+			            deferred.key_bytes <= options.max_workspace_bytes / 4,
+			        "Deferred target source exceeds workspace");
+			keep = Add(keep, deferred.primary.size() * ROW_TARGET_FIXED_BYTES, options.max_workspace_bytes);
+			keep = Add(keep, deferred.key_bytes * 4, options.max_workspace_bytes);
 		}
 		Require(keep <= charge->bytes(), "Scan retained output exceeds admitted page");
 		if (prepared) {
@@ -2283,21 +2382,9 @@ struct ColumnScanCursor::State {
 			auto count = MinValue<idx_t>(batch_rows, MinValue<idx_t>(capacity, page->batch.data.size() - page->offset));
 			idx_t target_bytes = 0;
 			if (targets) {
-				idx_t safe = 0;
-				for (; safe < count; ++safe) {
-					const auto bytes =
-					    Add(width,
-					        Add(sizeof(string),
-					            page->batch.targets[page->offset + safe].identity.encoded_primary_key.size(),
-					            domain_options.max_metadata_bytes),
-					        domain_options.max_metadata_bytes);
-					if (bytes > domain_options.max_metadata_bytes - target_bytes) {
-						break;
-					}
-					target_bytes += bytes;
-				}
-				Require(safe > 0, "Scan target has no native metadata row capacity");
-				count = safe;
+				target_bytes = page->batch.TargetPrefixBytes(
+				    page->offset, count, Add(width, sizeof(string), domain_options.max_metadata_bytes),
+				    domain_options.max_metadata_bytes);
 			}
 			const auto projected =
 			    columns.size() -
@@ -2322,10 +2409,22 @@ struct ColumnScanCursor::State {
 			result.data.Slice(page->offset, count);
 			if (targets) {
 				result.state->metadata = make_uniq<Reservation>(snapshot.state->core->domain->manager, target_bytes);
-				// Each page slot is returned once; the batch takes ownership of its encoded key.
-				auto begin = page->batch.targets.begin() + page->offset;
-				result.targets.insert(result.targets.end(), std::make_move_iterator(begin),
-				                      std::make_move_iterator(begin + count));
+				if (page->batch.deferred_targets) {
+					const auto &source = *page->batch.deferred_targets;
+					auto primary = Vector::Ref(source.primary);
+					if (page->offset || count != primary.size()) {
+						primary.Slice(source.primary, page->offset, page->offset + count);
+					}
+					vector<uint32_t> locations(source.ordinals.begin() + page->offset,
+					                           source.ordinals.begin() + page->offset + count);
+					result.SetValidatedTargets(source.identity, source.location, std::move(primary),
+					                           std::move(locations), target_bytes - count * (width + sizeof(string)));
+				} else {
+					// Each page slot is returned once; the batch takes ownership of its encoded key.
+					auto begin = page->batch.targets.begin() + page->offset;
+					result.targets.insert(result.targets.end(), std::make_move_iterator(begin),
+					                      std::make_move_iterator(begin + count));
+				}
 			}
 			if (ordinals) {
 				ordinals->assign(page->ordinals.begin() + page->offset, page->ordinals.begin() + page->offset + count);
@@ -2377,7 +2476,7 @@ struct ColumnScanCursor::State {
 	ScanPageToken token;
 	Mode mode = Mode::UNSET;
 	std::exception_ptr failure;
-	bool include_targets = false, done = false, read_started = false;
+	bool include_targets = false, defer_row_targets = false, done = false, read_started = false;
 };
 
 ColumnScanCursor::ColumnScanCursor(unique_ptr<State> state) : state(std::move(state)) {
@@ -2478,6 +2577,7 @@ std::optional<ScanCandidateBatch> ColumnScanCursor::NextCandidates() {
 	auto &s = *state;
 	try {
 		s.Check();
+		Require(!s.defer_row_targets, "Deferred target material is available only to ordinary scans");
 		Require(s.mode != State::Mode::ORDINARY && !s.pending, "Candidate requires its previous token consumed");
 		if (s.mode == State::Mode::UNSET) {
 			std::random_device entropy;
@@ -2635,6 +2735,7 @@ unique_ptr<ColumnScanCursor> StorageSnapshot::OpenColumnScan(
 	Require(plan.batch_rows > 0 && options.max_workspace_bytes > 0 &&
 	            options.max_workspace_bytes <= uint64_t(INT64_MAX),
 	        "Invalid scan request limits");
+	Require(!plan.defer_row_targets || include_targets, "Deferred scan targets require target output");
 	Require(range.after_group_id <= range.through_group_id && range.first_page_ordinal <= range.past_last_page_ordinal,
 	        "Invalid scan range");
 	const auto schema = Table(table);
@@ -2717,6 +2818,7 @@ unique_ptr<ColumnScanCursor> StorageSnapshot::OpenColumnScan(
 	s.done = range.after_group_id == range.through_group_id || range.first_page_ordinal == range.past_last_page_ordinal;
 	s.batch_rows = plan.batch_rows;
 	s.include_targets = include_targets;
+	s.defer_row_targets = plan.defer_row_targets;
 	return cursor;
 }
 
