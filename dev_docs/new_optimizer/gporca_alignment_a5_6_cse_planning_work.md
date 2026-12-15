@@ -591,7 +591,7 @@ FunctionInputColumns 在准备期间持有不可变快照。代表输入沿用�
 PrepareCandidate。对齐按 OptimizationContext 和 GroupExpression 调度的流程，保留表达式 Job。
 
 - SearchCandidate 的 complete_for_template 默认关闭。仅当种子覆盖该模板在该请求下的完整候选批次，
-  且其回调可以再次执行时才可声明。目前只由原生投影声明。扩展提供器若增加额外候选或修改种子专用
+  且其回调可以再次执行时才可声明。普通投影和普通过滤可声明，数据源约束见下节。扩展提供器若增加额外候选或修改种子专用
   回调，需关闭此声明。其他算子、强制算子、多实现和未提供种子的路径保持原有准备流程。
 - 子依赖可行并完成种子提交后，每个上下文最多持有一份准备结果。仅当物理表达式 ID 相同才移动取出，
   消费后释放。阶段、所需性质、环境、统计及实现版本和输入都属于上下文身份。Memo 变化后沿用
@@ -612,3 +612,20 @@ Unicode 留出 1785 → 1733。关闭共享时前两组各减少 60，后两组�
 
 定向及相邻 358 项通过，补充入口、TopN、固定关系、Join 恢复、单源和八个 SQL 文件等
 54 项通过。两批有交集，均无跳过。尚未据此推断客户端墙钟改善。
+
+## 区分普通模板和数据源请求
+
+SourceSeedCandidates 在 Build 之后改写孩子请求，另分配从 1 开始的 optimization_request。
+这类种子不能覆盖 PrepareCandidate 生成的普通请求 0。复用已有 HasNativeSourceRequest 分类，
+仅普通 PROJECTION 和 FILTER 可声明 complete_for_template。STAGED_FILTER 等其他实现仍独立准备。
+子请求路由、物理模板登记、剪枝及预算上限不变。
+
+`[cbo_filter_seed]` 对同一 range 过滤投影切换 single_source 和剪枝。修正前两组有约束的
+投影都跳过普通模板准备，赢家请求为 1。另两组普通过滤各重复准备一次。修正后有约束时
+投影和过滤各准备一次，普通请求均复用准备结果，四组赢家请求均为 0。未据此推断原计划返回错误结果。
+
+[工作量记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/filter_seed.tsv)
+与 projection_seed.tsv 按四列键对齐。24 条初始方案完全一致，隔离及完整入口各 24 条的
+候选、组、表达式、上下文、剪枝数和最优成本均相同。完整入口 selective 与 wide_projection
+各减少 30 可选、12 必需工作单位，其余场景增加 4 或 6 可选单位。历史对照跨越共享规则等变动，
+不把差额全部归因于本次修改。定向 4 项通过，含定向的相关回归 361 项通过，零跳过。

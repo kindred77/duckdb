@@ -4303,7 +4303,9 @@ struct NativePhysicalCandidateProvider::State {
 			FinalizeStagedFilter(result, expression);
 		}
 		PrepareStatisticsRequests(result, work);
-		result.complete_for_template = implementation == NativePhysicalImplementation::PROJECTION;
+		result.complete_for_template =
+		    !HasNativeSourceRequest(required) && (implementation == NativePhysicalImplementation::PROJECTION ||
+		                                          implementation == NativePhysicalImplementation::FILTER);
 		result.executable = true;
 		return result;
 	}

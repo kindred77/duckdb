@@ -2547,6 +2547,42 @@ private:
 };
 } // namespace
 
+TEST_CASE("CBO reuses ordinary filter seeds but prepares source-routed templates independently",
+          "[cbo][cbo_implementation_jobs][cbo_filter_seed]") {
+	const bool routed = GENERATE(false, true);
+	const bool pruning = GENERATE(false, true);
+	CAPTURE(routed, pruning);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT i + 1 FROM range(32) t(i) WHERE i > 7");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	ImplementationEpochProvider provider(*con.context, memo, statistics, false);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	required.single_source = routed;
+	SearchEngine engine(memo, statistics, budget, provider, pruning);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(result.best);
+	auto group = root;
+	for (auto type : {LogicalOperatorType::LOGICAL_PROJECTION, LogicalOperatorType::LOGICAL_FILTER}) {
+		auto expression = memo.GetRepresentativeExpressionId(group);
+		REQUIRE(memo.GetOperatorSnapshot(expression).GetOperator().type == type);
+		CAPTURE(type);
+		CHECK(provider.prepared[expression.index] == (routed ? 1 : 0));
+		group = memo.GetChildGroups(expression).at(0);
+	}
+	CHECK(result.best->optimization_request == 0);
+	con.Rollback();
+}
+
 TEST_CASE("CBO main job rebinds native root statistics after exploration", "[cbo][cbo_implementation_jobs]") {
 	const auto exhaust = GENERATE(false, true);
 	const auto staged = GENERATE(false, true);
