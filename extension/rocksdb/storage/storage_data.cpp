@@ -1192,11 +1192,13 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 					scatter.push_back({index, presence.rank(old.Position(index).ordinal) - 1});
 				}
 				ScatterStorageColumn(old_values, scatter, merged);
+				transaction.write_metrics.delta_previous_values_scattered += old.Count();
 				scatter.clear();
 				for (idx_t index = 0; index < positions.size(); ++index) {
 					scatter.push_back({index, presence.rank(positions[index].ordinal) - 1});
 				}
 				ScatterStorageColumn(selected, scatter, merged);
+				transaction.write_metrics.delta_input_values_scattered += positions.size();
 				vector<DeltaPosition> merged_positions;
 				for (auto ordinal : presence) {
 					merged_positions.push_back({ordinal});

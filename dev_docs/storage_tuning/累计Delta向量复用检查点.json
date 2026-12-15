@@ -1,0 +1,33 @@
+{
+  "date": "2026-12-16",
+  "status": "Prototype not accepted: wall-clock gate unresolved; move optimization and assertion removed. Only scatter counters and existing probe CSV extension retained; integration pending.",
+  "base_head": "ea27856072a6be5dd727c77d47b8ac39881260c0",
+  "evidence_root": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\delta_vector_reuse_20261216a",
+  "invalid_runs": [
+    "delta_vector_reuse_red_01"
+  ],
+  "red": "delta_vector_reuse_red_02",
+  "green": "delta_vector_reuse_green_01 (15 passed, 0 skipped)",
+  "runs": [
+    "delta_vector_reuse_control_a1",
+    "delta_vector_reuse_candidate_b1",
+    "delta_vector_reuse_candidate_b2",
+    "delta_vector_reuse_control_a2"
+  ],
+  "medians_us": {
+    "control": {
+      "0": 46077.5,
+      "1": 142153.0,
+      "2": 56202.0,
+      "3": 5841.0
+    },
+    "candidate": {
+      "0": 56126.0,
+      "1": 131845.5,
+      "2": 63537.5,
+      "3": 10720.5
+    }
+  },
+  "contracts": "Original budgets, full decode/validation, encoding, Delta PUT comparison, write versions, sync ACK/UNKNOWN unchanged",
+  "remaining": "Native new-position expansion rejection, original untraced fairness failure, broader capacity/stability and P1/P2 alignment remain open"
+}

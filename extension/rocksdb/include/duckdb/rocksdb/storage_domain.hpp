@@ -154,6 +154,8 @@ struct StorageDomainMetrics {
 struct StorageWriteMetrics {
 	uint64_t primary_key_encoded_bytes = 0;
 	uint64_t primary_target_copied_bytes = 0;
+	uint64_t delta_previous_values_scattered = 0;
+	uint64_t delta_input_values_scattered = 0;
 };
 
 struct StorageReadBatch {

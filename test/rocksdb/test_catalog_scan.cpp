@@ -8102,20 +8102,24 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 		if (write_probe) {
 			auto prepared_work =
 			    open(".wide_prepared.csv",
-			         "case,affected_rows,mutations,serialized_bytes,buffer_capacity,reserved_bytes,admissible\n");
+			         "case,affected_rows,mutations,serialized_bytes,buffer_capacity,reserved_bytes,admissible,"
+			         "previous_values_scattered,input_values_scattered\n");
 			auto probe = [&](const string &name, const string &updates, const string &predicate) {
 				writer.BeginTransaction();
 				auto result = RunQuery(writer, "UPDATE wide.main.t SET " + updates + " WHERE " + predicate);
 				auto &catalog = Catalog::GetCatalog(*writer.context, Identifier("wide")).Cast<RocksCatalog>();
 				auto &storage = catalog.TransactionFor(*writer.context).Storage();
+				const auto work = storage.WriteMetrics();
 				auto prepared = storage.PrepareCommit();
 				const auto metrics = prepared->Metrics();
 				const auto estimate = native->EstimateWrite(metrics.serialized_bytes, metrics.mutation_count);
-				append(*prepared_work,
-				       name + "," + result->Collection().GetValue(0, 0).ToString() + "," +
-				           std::to_string(metrics.mutation_count) + "," + std::to_string(metrics.serialized_bytes) +
-				           "," + std::to_string(metrics.native_buffer_capacity) + "," +
-				           std::to_string(metrics.reserved_bytes) + "," + (estimate.ok() ? "1" : "0") + "\n");
+				append(*prepared_work, name + "," + result->Collection().GetValue(0, 0).ToString() + "," +
+				                           std::to_string(metrics.mutation_count) + "," +
+				                           std::to_string(metrics.serialized_bytes) + "," +
+				                           std::to_string(metrics.native_buffer_capacity) + "," +
+				                           std::to_string(metrics.reserved_bytes) + "," + (estimate.ok() ? "1" : "0") +
+				                           "," + std::to_string(work.delta_previous_values_scattered) + "," +
+				                           std::to_string(work.delta_input_values_scattered) + "\n");
 				prepared.reset();
 				writer.Rollback();
 			};
