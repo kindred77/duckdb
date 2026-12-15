@@ -1,5 +1,5 @@
 {
-  "status": "19_column_byte_sealed_capacity_local_gates_passed_integration_pending",
+  "status": "19_column_byte_sealed_capacity_local_and_merged_integration_gates_passed",
   "run": "F:\\db_test_data\\storage_tuning_20261213\\runs\\wide_capacity_formal_01",
   "rows": 139264,
   "columns": 19,
@@ -859,5 +859,28 @@
   "cold_over_ram_or_tb_verified": false,
   "manifest": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\wide_capacity_frozen_20261215a\\manifest.json",
   "manifest_sha256": "a4503df79e346918d5f06ac435667416a4a8a23e54e6948a287947c9f20be6b9",
-  "global_thread_settings_exported": false
+  "global_thread_settings_exported": false,
+  "integration": {
+    "merge_head": "35ff355d13b364094aa2221f9454d951161fbb29",
+    "remote_change": "01de3b4059e",
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 158.6620481000282
+    },
+    "actual_link_targets": 6,
+    "focused_run": "wide_capacity_dynamic_values_green_01",
+    "focused_tests_passed": 13,
+    "focused_tests_skipped": 0,
+    "focused_elapsed_seconds": 19.006141000194475,
+    "focused_sampler_observation_errors": 1,
+    "focused_sampler_not_used_as_performance_evidence": true,
+    "cli_run": "wide_capacity_dynamic_values_cli_01",
+    "cli_cases_after_review": 14,
+    "original_plan_label_validator_failures_preserved": true,
+    "reviewed_result": "reviewed_result.json",
+    "archive": "F:\\db_test_data\\storage_tuning_20261213\\evidence\\wide_capacity_dynamic_values_merged_20261215a",
+    "capacity_performance_still_original_frozen_run": true,
+    "capacity_rerun_due_only_to_unrelated_values_change": false,
+    "core_cpp_enabled": false
+  }
 }
