@@ -3149,7 +3149,7 @@ TEST_CASE("CBO fixed CTE modes recover after an external interrupt during a wait
 TEST_CASE("CBO initial plans can build a CTE with required native batch indexes",
           "[cbo][cbo_plan_selection][cbo_cte_fixed_policy]") {
 	const auto known_memory = GENERATE(false, true);
-	const auto boundary = GENERATE(0, 1, 2, 3);
+	const auto boundary = GENERATE(0, 1, 2, 3, 4, 5, 6);
 	CAPTURE(known_memory, boundary);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -3158,14 +3158,22 @@ TEST_CASE("CBO initial plans can build a CTE with required native batch indexes"
 	const auto full_rows = buffers.GetBlockSize() / vector_bytes * STANDARD_VECTOR_SIZE;
 	const auto payload_rows = buffers.GetBlockSize() / sizeof(int32_t);
 	REQUIRE(full_rows + 2 <= payload_rows);
-	const vector<idx_t> counts {3, full_rows, full_rows + 2, payload_rows + 1};
+	const auto vectors = buffers.GetBlockSize() / vector_bytes;
+	const vector<idx_t> counts {
+	    3, full_rows, full_rows + 2, payload_rows + 1, full_rows, full_rows + 2, (vectors + 1) * STANDARD_VECTOR_SIZE};
 	const auto rows = counts[boundary];
-	const idx_t blocks = boundary < 2 ? 1 : 2;
-	CAPTURE(rows, blocks);
+	const idx_t columns = boundary == 6 ? vectors + 1 : boundary >= 4 ? 2 : 1;
+	const auto vector_count = columns * ((rows + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE);
+	const auto blocks = (vector_count + vectors - 1) / vectors;
+	CAPTURE(rows, columns, blocks);
+	string expressions = "i::INTEGER k";
+	for (idx_t col = 1; col < columns; col++) {
+		expressions += ", (i+" + to_string(col) + ")::INTEGER k" + to_string(col);
+	}
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cs_cte_fixed AS "
-	                          "SELECT i::INTEGER k FROM range(" +
-	                          to_string(rows) + ") t(i)"));
-	const string sql = "WITH q AS MATERIALIZED (SELECT k FROM cs_cte_fixed) SELECT k FROM q";
+	                          "SELECT " +
+	                          expressions + " FROM range(" + to_string(rows) + ") t(i)"));
+	const string sql = "WITH q AS MATERIALIZED (SELECT * FROM cs_cte_fixed) SELECT * FROM q";
 	auto prepared = con.Prepare(sql);
 	REQUIRE_FALSE(prepared->HasError());
 	con.BeginTransaction();
@@ -3217,6 +3225,10 @@ TEST_CASE("CBO initial plans can build a CTE with required native batch indexes"
 	auto returned = prepared->Execute();
 	REQUIRE_NO_FAIL(*returned);
 	REQUIRE(returned->Collection().Count() == rows);
+	REQUIRE(returned->GetTypes().size() == columns);
+	for (idx_t col = 0; col < columns; col++) {
+		CHECK(returned->Collection().GetValue(col, rows - 1) == Value::INTEGER(NumericCast<int32_t>(rows - 1 + col)));
+	}
 	CHECK(fixed.GetExecutionMode() == CTEExecutionMode::MATERIALIZED);
 	REQUIRE(fixed.working_table);
 	CHECK(fixed.working_table->Count() == rows);

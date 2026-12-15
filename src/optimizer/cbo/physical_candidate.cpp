@@ -3333,29 +3333,26 @@ struct NativePhysicalCandidateProvider::State {
 						batch_index = true;
 					}
 					vector<LogicalType> producer_types;
-					idx_t data_bytes = 0;
-					idx_t chunk_bytes = 0;
-					bool fixed_width = true;
+					auto &buffers = BufferManager::GetBufferManager(context);
+					CostCTEStorageBlock block {buffers.GetBlockSize(), buffers.GetBlockAllocSize(), {}};
 					for (auto &type : snapshot.GetChildOutputTypes()[0]) {
 						work.Step();
-						producer_types.push_back(type);
-						fixed_width = fixed_width && TypeIsConstantSize(type.InternalType());
-						if (fixed_width) {
+						if (block.vector_bytes.size() == producer_types.size() &&
+						    TypeIsConstantSize(type.InternalType())) {
 							const auto width = GetTypeIdSize(type.InternalType());
-							data_bytes += width * STANDARD_VECTOR_SIZE;
-							chunk_bytes +=
+							const auto bytes =
 							    ColumnDataCollectionSegment::GetDataSize(width) + ValidityMask::STANDARD_MASK_SIZE;
+							if (bytes <= block.payload_bytes) {
+								block.vector_bytes.push_back(bytes);
+							}
 						}
+						producer_types.push_back(type);
 					}
 					if (!producer_types.empty()) {
-						auto &buffers = BufferManager::GetBufferManager(context);
-						auto payload = buffers.GetBlockSize();
-						// Flat vectors reserve their full data and validity mask even for the last partial chunk.
-						if (fixed_width && chunk_bytes <= payload) {
-							payload = (payload / chunk_bytes) * data_bytes;
+						if (block.vector_bytes.size() != producer_types.size()) {
+							block.vector_bytes.clear();
 						}
-						result.cost.cte_materialization_block =
-						    CostCTEStorageBlock {payload, buffers.GetBlockAllocSize()};
+						result.cost.cte_materialization_block = std::move(block);
 					}
 					cte_parameters =
 					    NativeCTEParameters::Freeze(context, std::move(producer_types), op.materialize,

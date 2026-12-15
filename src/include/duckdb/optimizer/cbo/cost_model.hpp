@@ -98,6 +98,8 @@ struct CostAggregateStateWork {
 struct CostCTEStorageBlock {
 	idx_t payload_bytes;
 	idx_t allocation_bytes;
+	//! Per-column storage in append order for one flat chunk, including validity masks.
+	vector<idx_t> vector_bytes;
 };
 
 struct CostInput {

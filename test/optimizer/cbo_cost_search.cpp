@@ -881,7 +881,7 @@ TEST_CASE("CBO adaptive CTE lower bounds do not require optional producer materi
 	cte.inputs = {CostRows(8, 16), CostRows(1, 8)};
 	cte.output = CostRows(1, 8);
 	cte.memory_check_deferred = true;
-	cte.cte_materialization_block = CostCTEStorageBlock {248, 256};
+	cte.cte_materialization_block = CostCTEStorageBlock {248, 256, {}};
 	CostResources resources;
 	resources.memory_limit_bytes = 64;
 	auto lower = model.GetLowerBound(cte, resources);
@@ -914,7 +914,7 @@ TEST_CASE("CBO CTE rounds retained storage in payload blocks while costing logic
 	CostInput cte;
 	cte.operation = CostOperation::CTE;
 	cte.cte_policy = policy;
-	cte.cte_materialization_block = CostCTEStorageBlock {248, 256};
+	cte.cte_materialization_block = CostCTEStorageBlock {248, 256, {}};
 	cte.cte_materialization_rows = 63;
 	cte.inputs = {CostRows(63, 4), CostRows(1, 4)};
 	cte.output = CostRows(1, 4);
@@ -930,6 +930,43 @@ TEST_CASE("CBO CTE rounds retained storage in payload blocks while costing logic
 	CHECK(lower.total <= cost.total);
 }
 
+TEST_CASE("CBO flat CTE allocation follows next-fit vector packing across blocks",
+          "[cbo][cbo_cost_search][cbo_cte_vector_packing]") {
+	NativeCostModel model;
+	CostInput cte;
+	cte.operation = CostOperation::CTE;
+	cte.inputs = {CostRows(1, 16), CostRows(1, 8)};
+	cte.output = CostRows(1, 8);
+	cte.cte_policy = CTEExecutionPolicy::MATERIALIZE;
+	const vector<vector<idx_t>> layouts {{3, 3}, {3, 5}, {5, 3, 2}, {9, 7, 8, 5}, {4, 6, 9, 2, 1}};
+	for (const auto &sizes : layouts) {
+		for (idx_t capacity = 9; capacity <= 23; capacity++) {
+			cte.cte_materialization_block = CostCTEStorageBlock {capacity, 32, sizes};
+			idx_t blocks = 0;
+			idx_t available = 0;
+			for (idx_t chunk = 0; chunk < 48; chunk++) {
+				for (auto bytes : sizes) {
+					if (available < bytes) {
+						blocks++;
+						available = capacity;
+					}
+					available -= bytes;
+				}
+				cte.cte_materialization_rows = chunk * STANDARD_VECTOR_SIZE + 1;
+				CAPTURE(sizes, capacity, chunk);
+				REQUIRE(model.GetLowerBound(cte, {}).GetRequiredPeakMemory() == blocks * 32);
+			}
+		}
+	}
+	cte.cte_materialization_block = CostCTEStorageBlock {10, 32, {6, 5}};
+	cte.cte_materialization_rows = (idx_t(1) << 32) * STANDARD_VECTOR_SIZE;
+	CHECK(model.GetLowerBound(cte, {}).GetRequiredPeakMemory() == double(idx_t(1) << 38));
+	for (auto invalid : {idx_t(0), idx_t(11)}) {
+		cte.cte_materialization_block = CostCTEStorageBlock {10, 32, {invalid}};
+		REQUIRE_THROWS_WITH(model.GetLowerBound(cte, {}), Catch::Contains("Invalid CBO CTE vector allocation"));
+	}
+}
+
 TEST_CASE("CBO adaptive CTE materialization estimates do not become parent resident floors",
           "[cbo][cbo_cost_search][cbo_a54_cte_admission]") {
 	NativeCostModel model;
@@ -938,7 +975,7 @@ TEST_CASE("CBO adaptive CTE materialization estimates do not become parent resid
 	cte.inputs = {CostRows(8, 16), CostRows(1, 8)};
 	cte.output = CostRows(1, 8);
 	cte.memory_check_deferred = true;
-	cte.cte_materialization_block = CostCTEStorageBlock {248, 256};
+	cte.cte_materialization_block = CostCTEStorageBlock {248, 256, {}};
 	CostResources resources;
 	resources.memory_limit_bytes = 64;
 	auto result = model.Estimate(cte, resources, {CostEstimate(), CostEstimate()});
