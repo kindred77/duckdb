@@ -931,6 +931,35 @@ TEST_CASE("CBO CTE rounds retained storage in payload blocks while costing logic
 	CHECK(lower.total <= cost.total);
 }
 
+TEST_CASE("CBO CTE startup charges each append segment per nonempty chunk",
+          "[cbo][cbo_cost_search][cbo_cte_vector_work]") {
+	NativeCostModel model;
+	CostInput cte;
+	cte.operation = CostOperation::CTE;
+	cte.cte_policy = GENERATE(CTEExecutionPolicy::ADAPTIVE, CTEExecutionPolicy::MATERIALIZE);
+	cte.output = CostRows(1, 8);
+	for (idx_t rows : vector<idx_t> {0, 1, STANDARD_VECTOR_SIZE, STANDARD_VECTOR_SIZE + 1}) {
+		CAPTURE(rows);
+		cte.inputs = {CostRows(rows, 16), CostRows(1, 8)};
+		cte.cte_materialization_rows = rows;
+		cte.cte_materialization_block = CostCTEStorageBlock {262136, 262144, {32768}};
+		const auto single = model.Estimate(cte, {}, {CostEstimate(), CostEstimate()});
+		cte.cte_materialization_block = CostCTEStorageBlock {262136, 262144, {16384, 16384}};
+		const auto pair = model.Estimate(cte, {}, {CostEstimate(), CostEstimate()});
+		REQUIRE(single.feasible);
+		REQUIRE(pair.feasible);
+		const auto chunks = (rows + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE;
+		CHECK(pair.cpu_work == single.cpu_work + chunks);
+		CHECK(pair.read_bytes == single.read_bytes);
+		CHECK(pair.write_bytes == single.write_bytes);
+		CHECK(pair.peak_memory_bytes == single.peak_memory_bytes);
+		CHECK(model.GetLowerBound(cte, {}).total <= single.total);
+		if (chunks) {
+			CHECK(pair.startup > single.startup);
+		}
+	}
+}
+
 TEST_CASE("CBO flat CTE allocation follows next-fit vector packing across blocks",
           "[cbo][cbo_cost_search][cbo_cte_vector_packing]") {
 	NativeCostModel model;
