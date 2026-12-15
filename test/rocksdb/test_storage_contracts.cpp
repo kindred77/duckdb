@@ -85,6 +85,21 @@ TEST_CASE("Rocks row handles preserve namespaces and stable locations", "[rocks_
 
 TEST_CASE("Rocks row targets preserve identity and location in one bounded versioned handle",
           "[rocks_contracts][rocks_row_target]") {
+	const RowTarget integer_target {{1, 2, EncodePrimaryKey(int64_t(42))}, {3, 4, 6}};
+	const std::string integer_golden("YHP1\0\5"
+	                                 "\0\0\0\x22"
+	                                 "YRI1\0\5"
+	                                 "\0\0\0\0\0\0\0\1"
+	                                 "\0\0\0\0\0\0\0\2"
+	                                 "\0\0\0\10"
+	                                 "\x80\0\0\0\0\0\0\x2a"
+	                                 "YRL1\0\5"
+	                                 "\0\0\0\0\0\0\0\3"
+	                                 "\0\0\0\0\0\0\0\4"
+	                                 "\0\0\0\0\0\0\0\6",
+	                                 ROW_TARGET_FIXED_BYTES + 8);
+	REQUIRE(EncodeRowTarget(integer_target) == integer_golden);
+	REQUIRE(DecodeRowTarget(integer_golden) == integer_target);
 	RowTarget target {{1, 2, EncodePrimaryKey(std::string("a\0b", 3))}, {3, 4, 6}};
 	const auto encoded = EncodeRowTarget(target);
 	REQUIRE(encoded.substr(0, 6) == std::string("YHP1\0\5", 6));
