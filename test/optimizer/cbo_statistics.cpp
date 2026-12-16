@@ -456,19 +456,32 @@ TEST_CASE("CBO selected scans reuse group snapshots only without external popula
 	                    Catch::Contains("stale CBO statistics"));
 }
 
-TEST_CASE("CBO representative projections reuse only the canonical child population",
+TEST_CASE("CBO representative projections and filters reuse only the canonical child population",
           "[cbo][cbo_statistics][cbo_representative_projection]") {
 	const bool known = GENERATE(false, true);
+	const bool filter = GENERATE(false, true);
+	CAPTURE(known, filter);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
 	Memo memo;
-	vector<unique_ptr<Expression>> columns;
-	for (auto slot : ProjectionIndex::GetIndexes(64)) {
-		columns.push_back(
-		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), slot)));
+	unique_ptr<LogicalOperator> plan;
+	if (filter) {
+		auto key =
+		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0)));
+		auto predicate = BoundComparisonExpression::Bind(*con.context, ExpressionType::COMPARE_EQUAL, std::move(key),
+		                                                 make_uniq<BoundConstantExpression>(Value::INTEGER(7)));
+		auto selection = make_uniq<LogicalFilter>(std::move(predicate));
+		selection->projection_map = {ProjectionIndex(63), ProjectionIndex(0)};
+		plan = std::move(selection);
+	} else {
+		vector<unique_ptr<Expression>> columns;
+		for (auto slot : ProjectionIndex::GetIndexes(64)) {
+			columns.push_back(
+			    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), slot)));
+		}
+		plan = make_uniq<LogicalProjection>(TableIndex(2), std::move(columns));
 	}
-	auto plan = make_uniq<LogicalProjection>(TableIndex(2), std::move(columns));
 	plan->children.push_back(StatisticsScan(make_shared_ptr<idx_t>(0), known, LogicalType::INTEGER, 64));
 	plan->ResolveOperatorTypes();
 	auto root = memo.InsertLogicalPlan(std::move(plan));

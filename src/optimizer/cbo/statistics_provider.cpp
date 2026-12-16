@@ -1130,18 +1130,19 @@ shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetPlanStat
 		if (type == LogicalOperatorType::LOGICAL_GET && children.empty() && inputs.empty()) {
 			return GetGroupStatisticsSnapshot(group);
 		}
-		if (type == LogicalOperatorType::LOGICAL_PROJECTION && children.size() == 1 && inputs.size() == 1) {
-			// Only this provider's canonical child proves the projection used the same population.
+		if ((type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_FILTER) &&
+		    children.size() == 1 && inputs.size() == 1) {
+			// Only this provider's canonical child proves the operator used the same population.
 			CheckCurrent();
 			auto child = group_statistics.find(inputs[0].index);
 			if (child != group_statistics.end() && child->second == children[0] &&
 			    memo.GetCorrelatedColumns(group).empty()) {
-				auto projection = group_statistics.find(group.index);
-				if (projection != group_statistics.end()) {
+				auto parent = group_statistics.find(group.index);
+				if (parent != group_statistics.end()) {
 					ValidatePlanStatisticsChild(memo, budget, version, inputs[0],
 					                            memo.GetOperatorSnapshot(expression).GetChildOutputTypes()[0],
 					                            children[0]);
-					return projection->second;
+					return parent->second;
 				}
 			}
 		}
