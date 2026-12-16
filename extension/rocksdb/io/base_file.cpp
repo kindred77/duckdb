@@ -1283,13 +1283,18 @@ void BaseSegmentReader::ReadSelected(std::span<const uint32_t> rows, DataChunk &
 		std::map<idx_t, vector<ColumnScatterPosition>> selected;
 		{
 			ScanReadTimer plan_time(scan_metrics, &ScanReadMetrics::base_selection_plan_ns);
-			for (idx_t probe = 0; probe < rows.size(); ++probe) {
+			for (idx_t probe = 0; probe < rows.size();) {
 				if (scan_metrics) {
 					++scan_metrics->base_selection_page_probes;
 				}
 				const auto page = FindBasePage(pages, rows[probe]);
 				Require(page != pages.end() && rows[probe] >= page->first_row, "Base selected row has no page");
-				selected[idx_t(page - pages.begin())].push_back({rows[probe] - page->first_row, probe});
+				auto &positions = selected[idx_t(page - pages.begin())];
+				const auto page_end = page->first_row + page->row_count;
+				do {
+					positions.push_back({rows[probe] - page->first_row, probe});
+					++probe;
+				} while (probe < rows.size() && rows[probe] >= page->first_row && rows[probe] < page_end);
 			}
 		}
 		for (const auto &entry : selected) {

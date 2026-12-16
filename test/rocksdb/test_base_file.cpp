@@ -181,6 +181,20 @@ TEST_CASE("Base logical page lengths normalize physical pagination without decod
 	REQUIRE_THROWS(reader.LogicalPageBytes(1, 6, 4));
 	REQUIRE_THROWS(reader.LogicalPageBytes(1, 7, 0));
 	REQUIRE_THROWS(reader.LogicalPageBytes(5, 7, 17));
+
+	// Revisit the first page after the short final page, with duplicates and descending positions.
+	const std::array<uint32_t, 9> selection {9, 7, 7, 23, 22, 8, 9, 10, 12};
+	DataChunk output;
+	ScanReadMetrics work;
+	reader.ReadSelected(selection, output, &work);
+	REQUIRE(output.size() == selection.size());
+	for (idx_t column = 0; column < columns.size(); ++column) {
+		for (idx_t row = 0; row < selection.size(); ++row) {
+			REQUIRE(Value::NotDistinctFrom(output.GetValue(column, row), input.GetValue(column, selection[row] - 7)));
+		}
+	}
+	REQUIRE(work.base_pages_decoded == 3 * columns.size());
+	REQUIRE(work.base_selection_page_probes == 4 * columns.size());
 }
 
 TEST_CASE("Base metadata admission respects remaining host memory before opening files", "[rocks_base_admission]") {
