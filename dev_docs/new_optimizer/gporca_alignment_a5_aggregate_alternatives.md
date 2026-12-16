@@ -58,7 +58,7 @@ Memo 的 occurrence 检查、token 和等价合并限制均未修改，也没有
 
 ## 继续保持的待办与失败
 
-1. 原 DISTINCT SQL 在额外 CBO 配置下仍为 **21 通过、2 个计划断言失败**：`distinct_aggregate_rewrite.test:36` 的 CTE/direct fanout 和 `distinct_ungrouped_filter_plan.test:13` 的过滤/去重形态。基础候选已接入，后续仍需完整上下文/策略覆盖及真实成本、资源与留出校准；不能以强选 RBO 胜者满足同形断言。失败后的其余语句尚未全部执行，不能声称原文件全通过。
+1. 原 DISTINCT SQL 当前在额外 CBO 配置下 23 份普通文件全部通过，见[受限 DISTINCT 分组键定价](gporca_alignment_a5_limited_distinct.md#阈值处的分组键投影定价)。基础切片当时为 **21 通过、2 个计划断言失败**：`distinct_aggregate_rewrite.test:36` 的 CTE/direct fanout 和 `distinct_ungrouped_filter_plan.test:13` 的过滤/去重形态。基础候选已接入，后续仍需完整上下文/策略覆盖及真实成本、资源与留出校准；不能以强选 RBO 胜者满足同形断言。
 2. 基础切片当时 `remove_redundant_order.test:29` 失败，CBO 选择的 COUNT/AVG 图保留子排序。当时 AVG 输入仍是 opaque Group；后续[输入上下文切片](gporca_alignment_a5_aggregate_contexts.md)已补原生排序/非空处理，原文件整份通过，当前状态以该切片为准。
 3. grouped AVG 从真实 GET/Filter 获得非空证明已由[输入上下文](gporca_alignment_a5_aggregate_contexts.md)补齐；完整聚合状态共享、其余函数/类型/策略、grouping/相关形态、聚合函数自身的 VOLATILE、全部顶层/表达式规则及旧接口退出，继续按完整矩阵迁移。opaque layout 不能伪造非空性或代表统计。
 4. Task 8 的其他 Join、表输入、递归/共享状态、动作/扩展和全部入口不缩减；Task 9–10 完整 A6 仍须框架穷举/剪枝、完整产品/配置、资源/并行/取消/重绑定/恢复及性能校准，最终全分支独立审查另行完成。

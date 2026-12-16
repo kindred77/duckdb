@@ -46,3 +46,25 @@ LIMITED_DISTINCT 为独立的聚合物理实现。真实 child Job 搜索完整�
 功能提交后远程前进两条存储提交，已正常合并。见[集成证据](acceptance/artifacts/alignment/a5_limited_distinct_v1/integration.json)：21 个远程路径与冻结的 1081 文件及原有 43 文件均无交集；两个公共调度头只新增 `DUCKDB_API`，实际 Linux 编译器确认该宏为空，去除空宏后的头文件 token 一致，且当前六目标命令图没有宏覆盖或 Rocks 目标。Rocks 后端关闭；不宣称执行了 Rocks 或 Windows 验证。
 
 合并后的 1081 源码/测试、10 运行、28 参考身份与已验证版本逐项相等，22 个功能源码/测试提交 blob 也与测试 SHA 相等。基于明确的 Linux token 等价与构建闭包证据复用本切片验证，没有机械重建或改写历史测试纪元。
+
+## 阈值处的分组键投影定价
+
+原文件 `distinct_limit.test:113` 在额外 CBO 配置下暴露了同一投影的两套价格。
+`SELECT DISTINCT i FROM range(100000) t(i) LIMIT 100000` 必须读完输入。
+修复前，剪枝开关与单、双线程的四种组合中，LIMITED_DISTINCT 为直接取列和哈希各计
+100000，候选总成本 500390.625，高于普通哈希的 400439.625。差额恰好是 100000 行减去 49 批。
+
+`NativePhysicalPlanBuilder::BuildSelectedAggregate` 为两条路径提取相同的分组键投影。
+现在两者共用 `AggregateProjectionWork`。普通聚合传入本地输入行数，LIMITED_DISTINCT
+传入预计实际消费行数。直接列引用按批收费，计算表达式保留逐行工作和适用的字符串扫描成本。
+每个键的哈希仍逐行收费。这里没有提前停止收益，也没有改动候选顺序、平价决策或 SQL 断言。
+
+`[cbo_limited_key_work]` 检查四种组合下可执行的受限候选，要求消费 100000 行，
+额外 CPU 工作为 `100000 + ceil(100000 / STANDARD_VECTOR_SIZE)`。该检查覆盖直接键的成本归属，
+多键、字符串和不同数据分布的实际耗时校准仍属 A5/A6 待办。
+
+在[原额外 CBO 配置](acceptance/artifacts/alignment/a6_ungrouped_distinct_work_v1/original_cbo_config.json)下，
+`test/sql/aggregate/distinct` 的 23 份普通 `.test` 从本轮修复前 22 通过、1 失败变为
+23 通过、0 跳过。早期 fanout 和 ungrouped FILTER 两份文件本轮修复前已经通过。
+独立的 `test/optimizer/avg_rewrite_profitability.test:38` 在修复前仍有计划差异，
+不计入这 23 份，见[AVG 成本审计](gporca_alignment_a5_avg_sum_cost_audit.md)。

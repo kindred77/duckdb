@@ -1837,6 +1837,47 @@ struct NativePhysicalCandidateProvider::State {
 		return reused;
 	}
 
+	// All aggregate implementations extract grouping expressions into the same input projection.
+	double AggregateProjectionWork(GroupExpressionId expression, const LogicalAggregate &aggregate,
+	                               const NativeScalarProperties &scalar, bool extract_filters, double input_rows,
+	                               optional_ptr<const CostContext> selected_input,
+	                               optional<FunctionInputColumns> &child_columns, NativeCandidateWork &work) {
+		auto reused = ReusedAggregateExpressionWork(aggregate, extract_filters, work);
+		const auto state_expressions = aggregate.expressions.size();
+		D_ASSERT(reused.nodes + state_expressions <= scalar.node_count);
+		const auto scalar_expressions = scalar.node_count - reused.nodes - state_expressions;
+		D_ASSERT(reused.vector_expressions <= scalar_expressions);
+		const auto &input_bindings = memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[0];
+
+		double result =
+		    EstimateProjectionExpressionWork(input_rows, double(scalar_expressions), double(reused.vector_expressions));
+		if (!scalar.string_scan_inputs.empty()) {
+			column_binding_map_t<idx_t> input_slots;
+			for (idx_t slot = 0; slot < input_bindings.size(); slot++) {
+				work.Step();
+				input_slots.emplace(input_bindings[slot], slot);
+			}
+			vector<idx_t> string_scan_slots;
+			for (const auto &binding : scalar.string_scan_inputs) {
+				work.Step();
+				auto shared = reused.string_scans.find(binding);
+				if (shared != reused.string_scans.end() && shared->second) {
+					shared->second--;
+				} else {
+					string_scan_slots.push_back(input_slots.at(binding));
+				}
+			}
+			if (!string_scan_slots.empty()) {
+				if (!child_columns) {
+					child_columns.emplace(GetFunctionInputColumns(expression, work, selected_input));
+				}
+				result =
+				    NativeCandidateAdd(result, StringScanWork(*child_columns, input_rows, string_scan_slots, work));
+			}
+		}
+		return result;
+	}
+
 	shared_ptr<const NativeAggregateRecipe>
 	PrepareAggregateCost(GroupExpressionId expression, NativePhysicalImplementation implementation,
 	                     const SearchEnvironment &environment, optional_ptr<const CostContext> selected_input,
@@ -1876,39 +1917,11 @@ struct NativePhysicalCandidateProvider::State {
 		    (partitioned && !PhysicalPlanGenerator::CanUsePartitionedAggregate(aggregate))) {
 			return nullptr;
 		}
-		auto reused = ReusedAggregateExpressionWork(aggregate, !ungrouped, work);
 		const auto state_expressions = aggregate.expressions.size();
-		D_ASSERT(reused.nodes + state_expressions <= scalar.node_count);
-		const auto scalar_expressions = scalar.node_count - reused.nodes - state_expressions;
-		D_ASSERT(reused.vector_expressions <= scalar_expressions);
 		const auto &input_bindings = memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[0];
 		const double input_rows = cost.inputs[0].local_rows;
-		cost.extra_cpu_work =
-		    EstimateProjectionExpressionWork(input_rows, double(scalar_expressions), double(reused.vector_expressions));
-		if (!scalar.string_scan_inputs.empty()) {
-			column_binding_map_t<idx_t> input_slots;
-			for (idx_t slot = 0; slot < input_bindings.size(); slot++) {
-				work.Step();
-				input_slots.emplace(input_bindings[slot], slot);
-			}
-			vector<idx_t> string_scan_slots;
-			for (const auto &binding : scalar.string_scan_inputs) {
-				work.Step();
-				auto shared = reused.string_scans.find(binding);
-				if (shared != reused.string_scans.end() && shared->second) {
-					shared->second--;
-				} else {
-					string_scan_slots.push_back(input_slots.at(binding));
-				}
-			}
-			if (!string_scan_slots.empty()) {
-				if (!child_columns) {
-					child_columns.emplace(GetFunctionInputColumns(expression, work, selected_input));
-				}
-				cost.extra_cpu_work = NativeCandidateAdd(
-				    cost.extra_cpu_work, StringScanWork(*child_columns, input_rows, string_scan_slots, work));
-			}
-		}
+		cost.extra_cpu_work = AggregateProjectionWork(expression, aggregate, scalar, !ungrouped, input_rows,
+		                                              selected_input, child_columns, work);
 		const bool perfect = implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE;
 		if (perfect && !PreparePerfectHashAggregate(expression, aggregate, selected_input, work, cost, group_statistics,
 		                                            child_columns)) {
@@ -2480,8 +2493,10 @@ struct NativePhysicalCandidateProvider::State {
 			if (!scalar.supported_bindings) {
 				return nullopt;
 			}
+			const auto projection_work = AggregateProjectionWork(
+			    expression, aggregate, scalar, true, cost.consumed_rows, owner.children[0].get(), input_columns, work);
 			cost.extra_cpu_work =
-			    NativeCandidateAdd(0, double(scalar.node_count + aggregate.groups.size()) * cost.consumed_rows);
+			    NativeCandidateAdd(projection_work, double(aggregate.groups.size()) * cost.consumed_rows);
 			cost.groups = cost.output.local_rows;
 			vector<LogicalType> types;
 			double vectors = 0;

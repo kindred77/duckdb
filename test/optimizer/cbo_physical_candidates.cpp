@@ -8199,6 +8199,59 @@ TEST_CASE("CBO bound table-in-out sources retain native capabilities and defer c
 	con.Rollback();
 }
 
+TEST_CASE("Limited distinct charges direct keys by batch and hashes every consumed row",
+          "[cbo][cbo_native_physical][cbo_limited_key_work]") {
+	const auto pruning = GENERATE(false, true);
+	const auto threads = GENERATE(1, 2);
+	CAPTURE(pruning, threads);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads)));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT DISTINCT i FROM range(100000) t(i) LIMIT 100000");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	while (planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		auto child = std::move(planner.plan->children[0]);
+		planner.plan = std::move(child);
+	}
+	REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_LIMIT);
+	planner.plan->ResolveOperatorTypes();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, 300000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider, pruning);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto selected = engine.Optimize(root, required);
+	REQUIRE(selected.best);
+	auto chosen = selected.best;
+	while (chosen->input.operation != CostOperation::HASH_AGGREGATE &&
+	       chosen->input.operation != CostOperation::LIMITED_DISTINCT) {
+		REQUIRE(chosen->children.size() == 1);
+		chosen = chosen->children[0];
+	}
+	REQUIRE(chosen->key.required.distinct_limit == optional_idx(100000));
+	bool found = false;
+	for (auto &alternative : engine.GetOptimizationContext(chosen->context).cost_contexts) {
+		if (!alternative->IsExecutable()) {
+			continue;
+		}
+		auto &cost = alternative->input;
+		CAPTURE(cost.operation, cost.extra_cpu_work, alternative->cost.total, chosen->cost.total);
+		if (cost.operation == CostOperation::LIMITED_DISTINCT) {
+			found = true;
+			CHECK(cost.consumed_rows == 100000);
+			CHECK(cost.extra_cpu_work == 100000 + std::ceil(100000.0 / STANDARD_VECTOR_SIZE));
+		}
+	}
+	REQUIRE(found);
+	con.Rollback();
+}
+
 TEST_CASE("CBO limited distinct prices selected complete input and validates its consuming limit",
           "[cbo][cbo_native_physical][cbo_a58_limited_distinct_contract]") {
 	auto quota = GENERATE(idx_t(0), idx_t(300000));
