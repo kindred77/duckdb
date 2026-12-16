@@ -62,6 +62,48 @@ void operator delete(void *memory, std::size_t) noexcept {
 	::operator delete(memory);
 }
 
+#ifdef MEASURE_SEARCH
+static void Measure(Planner &planner, ClientContext &context, const string &shape, idx_t size) {
+	Optimizer optimizer(*planner.binder, context);
+	NativeRuleRegistry registry;
+	RegisterNativeCommonSubExpressionRules(registry);
+	for (idx_t limit : {0, 64}) {
+		Allocations allocations;
+		idx_t stages = 0, work = 0, suspended_peak = 0, completed = 0;
+		{
+			Memo memo;
+			const auto root = memo.InsertLogicalPlan(planner.plan->Copy(context));
+			SearchBudget budget(context, 5000000);
+			NativeRuleSearch search(optimizer, memo, budget, registry);
+			tracking = &allocations;
+			for (;;) {
+				SearchBudget::WorkScope scope(budget, limit ? optional<idx_t>(limit) : nullopt,
+				                              SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+				stages++;
+				if (search.Explore(root) == SchedulerResult::COMPLETED) {
+					break;
+				}
+				if (!limit || !scope.IsSearchStopped() || stages >= 10000) {
+					tracking = nullptr;
+					throw InternalException("CSE search did not converge");
+				}
+				suspended_peak = std::max(suspended_peak, allocations.live);
+			}
+			completed = allocations.live;
+			work = budget.GetConsumedWork();
+			if (search.GetCandidateRecords().size() != 1 ||
+			    search.GetMemoSearch().GetState(root) != MemoState::EXPLORED) {
+				tracking = nullptr;
+				throw InternalException("Expected one published CSE candidate");
+			}
+		}
+		tracking = nullptr;
+		std::cout << shape << '\t' << size << '\t' << limit << '\t' << stages << '\t' << work << '\t'
+		          << allocations.count << '\t' << allocations.peak << '\t' << suspended_peak << '\t' << completed
+		          << '\t' << allocations.live << '\n';
+	}
+}
+#else
 static void Measure(Planner &planner, ClientContext &, const string &shape, idx_t size) {
 	auto &op = *planner.plan;
 	auto bindings = op.children.at(0)->GetColumnBindings();
@@ -108,6 +150,7 @@ static void Measure(Planner &planner, ClientContext &, const string &shape, idx_
 		          << '\n';
 	}
 }
+#endif
 #else
 static void Measure(Planner &planner, ClientContext &context, const string &shape, idx_t size) {
 	using Clock = std::chrono::steady_clock;
@@ -158,7 +201,10 @@ int main() {
 		config->ThrowError();
 	}
 	con.BeginTransaction();
-#ifdef MEASURE_ALLOCATIONS
+#ifdef MEASURE_SEARCH
+	std::cout << "shape\tsize\twork_limit\tstages\twork\tallocations\tpeak_bytes\tsuspended_peak\tcompleted_"
+	             "bytes\tremaining_bytes\n";
+#elif defined(MEASURE_ALLOCATIONS)
 	std::cout
 	    << "shape\tsize\twork_limit\tstages\twork\tclasses\tallocations\tpeak_bytes\tresult_bytes\tremaining_bytes\n";
 #else
