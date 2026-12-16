@@ -50,6 +50,8 @@ public:
 	//! Resume from owned intermediate data before any candidate of this binding has been emitted.
 	void Suspend(Generator resume);
 	bool EmitPlanCandidate(NativeCandidatePlan plan, vector<idx_t> output_mapping = {});
+	//! Retain both objects in the generator if emission stops before staging.
+	bool TryEmitPreparedPlan(NativeCandidatePlan &plan, vector<idx_t> &output_mapping);
 	NativeCandidateEmitter(const NativeCandidateEmitter &) = delete;
 	NativeCandidateEmitter &operator=(const NativeCandidateEmitter &) = delete;
 	bool EmitCandidate(unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children,

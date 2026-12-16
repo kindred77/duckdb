@@ -154,21 +154,28 @@ TEST_CASE("CBO common expression generation resumes after occurrence selection",
 	const bool aggregate = GENERATE(false, true);
 	const idx_t width = GENERATE(1, 129, 257);
 	const bool wide = width > 1;
-	CAPTURE(aggregate, width);
+	const bool wide_output = wide && !aggregate && GENERATE(false, true);
+	CAPTURE(aggregate, width, wide_output);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
 	Parser parser(*con.context);
 	string input = "range(8) t(i)";
-	if (wide) {
+	string projection = "SELECT sign(i), sign(i) FROM ";
+	if (wide_output) {
+		projection = "SELECT sign(i), i, ";
+		for (idx_t i = 2; i < width - 1; i++) {
+			projection += to_string(i) + ", ";
+		}
+		projection += "sign(i) FROM ";
+	} else if (wide) {
 		string columns;
 		for (idx_t i = 0; i < width - 1; i++) {
 			columns += to_string(i) + " AS c" + to_string(i) + ", ";
 		}
 		input = "(SELECT " + columns + "i FROM range(8) t(i)) w";
 	}
-	parser.ParseQuery((aggregate ? "SELECT sum(sign(i)), max(sign(i)) FROM " : "SELECT sign(i), sign(i) FROM ") +
-	                  input);
+	parser.ParseQuery((aggregate ? "SELECT sum(sign(i)), max(sign(i)) FROM " : projection) + input);
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	auto plan = std::move(planner.plan);
@@ -184,7 +191,7 @@ TEST_CASE("CBO common expression generation resumes after occurrence selection",
 		Memo memo;
 		auto root = memo.InsertLogicalPlan(plan->Copy(*con.context));
 		const auto source = memo.GetRepresentativeExpressionId(root);
-		REQUIRE(memo.GetOperatorSnapshot(source).GetChildOutputBindings().at(0).size() == width);
+		REQUIRE(memo.GetOperatorSnapshot(source).GetChildOutputBindings().at(0).size() == (wide_output ? 1 : width));
 		SearchBudget budget(*con.context, 10000);
 		NativeRuleSearch search(optimizer, memo, budget, registry);
 		if (!sliced) {
@@ -196,7 +203,7 @@ TEST_CASE("CBO common expression generation resumes after occurrence selection",
 			CAPTURE(generation, slice);
 			auto result = SchedulerResult::BUDGET_EXHAUSTED;
 			bool interrupted = false;
-			for (idx_t i = 0; i < 32 && result != SchedulerResult::COMPLETED; i++) {
+			for (idx_t i = 0; i < (wide_output ? 96 : 32) && result != SchedulerResult::COMPLETED; i++) {
 				const auto before = budget.GetConsumedWork();
 				SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 				result = search.Explore(root);
@@ -217,7 +224,7 @@ TEST_CASE("CBO common expression generation resumes after occurrence selection",
 		auto shared = memo.ExtractLogicalPlan(selected, *planner.binder, budget);
 		REQUIRE(shared->children.size() == 1);
 		CHECK(shared->children[0]->type == LogicalOperatorType::LOGICAL_PROJECTION);
-		CHECK(shared->children[0]->expressions.size() == 1);
+		CHECK(shared->children[0]->expressions.size() == (wide_output ? 2 : 1));
 		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(shared)));
 		REQUIRE_NO_FAIL(*result);
 		auto &rows = result->Collection();
@@ -228,7 +235,13 @@ TEST_CASE("CBO common expression generation resumes after occurrence selection",
 		} else {
 			for (idx_t row = 0; row < rows.Count(); row++) {
 				CHECK(rows.GetValue(0, row) == Value::TINYINT(row == 0 ? 0 : 1));
-				CHECK(rows.GetValue(1, row) == rows.GetValue(0, row));
+				CHECK(rows.GetValue(wide_output ? width - 1 : 1, row) == rows.GetValue(0, row));
+				if (wide_output) {
+					CHECK(rows.GetValue(1, row) == Value::BIGINT(int64_t(row)));
+					for (idx_t column = 2; column < width - 1; column++) {
+						CHECK(rows.GetValue(column, row) == Value::INTEGER(int32_t(column)));
+					}
+				}
 			}
 		}
 	}
