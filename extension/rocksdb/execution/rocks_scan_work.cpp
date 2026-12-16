@@ -466,7 +466,7 @@ EstimateRocksScanWork(ClientContext &context, const LogicalGet &get, shared_ptr<
                       const shared_ptr<RocksTableEntry> &entry, const shared_ptr<StorageSnapshot> &view, bool filtering,
                       optional_ptr<const vector<ColumnPredicate>> predicates, optional_ptr<const StagedScanWork> staged,
                       shared_ptr<PlanningFactsState> facts, std::optional<idx_t> facts_source,
-                      std::optional<idx_t> lookup_key_bytes) {
+                      std::optional<idx_t> lookup_key_bytes, idx_t lookup_keys) {
 	try {
 		context.InterruptCheck();
 		for (const auto &column : get.GetColumnIds()) {
@@ -516,9 +516,9 @@ EstimateRocksScanWork(ClientContext &context, const LogicalGet &get, shared_ptr<
 			vector<uint64_t> base_bytes(columns.size()), delta_bytes(columns.size());
 			for (const auto &layout : source->layouts) {
 				context.InterruptCheck();
-				result->index_gets += 1;
-				result->index_bytes += *lookup_key_bytes + 8;
-				result->native_filter_rows += get.table_filters.ColumnFilterCount();
+				result->index_gets += double(lookup_keys);
+				result->index_bytes += double(*lookup_key_bytes) + 8 * double(lookup_keys);
+				result->native_filter_rows += double(lookup_keys) * get.table_filters.ColumnFilterCount();
 				std::fill(base_bytes.begin(), base_bytes.end(), 0);
 				std::fill(delta_bytes.begin(), delta_bytes.end(), 0);
 				auto observe = [&](uint32_t column, uint64_t bytes, vector<uint64_t> &values) {
@@ -538,10 +538,10 @@ EstimateRocksScanWork(ClientContext &context, const LogicalGet &get, shared_ptr<
 				}
 				for (idx_t index = 0; index < columns.size(); ++index) {
 					// Conservative two-pass page allowance; this is a cost estimate, never a visibility proof.
-					result->base_gets += base_bytes[index] ? 2 : 0;
-					result->base_bytes += 2 * double(base_bytes[index]);
-					result->delta_gets += columns[index] ? 2 : 0;
-					result->delta_bytes += 2 * double(delta_bytes[index]);
+					result->base_gets += base_bytes[index] ? 2 * double(lookup_keys) : 0;
+					result->base_bytes += 2 * double(lookup_keys) * double(base_bytes[index]);
+					result->delta_gets += columns[index] ? 2 * double(lookup_keys) : 0;
+					result->delta_bytes += 2 * double(lookup_keys) * double(delta_bytes[index]);
 				}
 			}
 			return result;

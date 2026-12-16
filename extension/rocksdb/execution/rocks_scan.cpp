@@ -125,11 +125,23 @@ struct BoundScanStatistics {
 };
 
 struct FrozenPrimaryLookup {
-	FrozenPrimaryLookup(ClientContext &context, const Value &value, idx_t bytes)
-	    : reservation(BufferManager::GetBufferManager(*context.db), bytes), key(value) {
+	FrozenPrimaryLookup(ClientContext &context, vector<Value> values, idx_t bytes)
+	    : reservation(BufferManager::GetBufferManager(*context.db), bytes), keys(std::move(values)) {
+	}
+	bool Equals(const FrozenPrimaryLookup &other) const {
+		if (keys.size() != other.keys.size()) {
+			return false;
+		}
+		for (idx_t i = 0; i < keys.size(); ++i) {
+			if (!keys[i].type().EqualsIncludingCollation(other.keys[i].type()) ||
+			    !Value::NotDistinctFrom(keys[i], other.keys[i])) {
+				return false;
+			}
+		}
+		return true;
 	}
 	StorageReservation reservation;
-	Value key;
+	vector<Value> keys;
 };
 
 struct RocksScanBind final : public FunctionData {
@@ -154,9 +166,7 @@ struct RocksScanBind final : public FunctionData {
 		return entry->oid == scan.entry->oid && entry->Owner().GetOid() == scan.entry->Owner().GetOid() &&
 		       view == scan.view && storage_filtering == scan.storage_filtering && read_mode == scan.read_mode &&
 		       planned_batch_rows == scan.planned_batch_rows &&
-		       ((!lookup && !scan.lookup) ||
-		        (lookup && scan.lookup && lookup->key.type().EqualsIncludingCollation(scan.lookup->key.type()) &&
-		         Value::NotDistinctFrom(lookup->key, scan.lookup->key))) &&
+		       ((!lookup && !scan.lookup) || (lookup && scan.lookup && lookup->Equals(*scan.lookup))) &&
 		       ((!native_predicate && !scan.native_predicate) ||
 		        (native_predicate && scan.native_predicate &&
 		         native_predicate->columns == scan.native_predicate->columns &&
@@ -487,15 +497,43 @@ shared_ptr<const TableScanPlan> GetStagedScan(ClientContext &context, const Logi
 	return PlanStagedSource(context, get, state);
 }
 
-std::optional<Value> PrimaryEquality(const Expression &expression, const LogicalType &type) {
-	if (expression.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION &&
-	    expression.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+std::optional<vector<Value>> PrimaryEqualities(const Expression &expression, const LogicalType &type) {
+	if (expression.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
+		const bool disjunction = expression.GetExpressionType() == ExpressionType::CONJUNCTION_OR;
+		vector<Value> values;
 		for (const auto &child : expression.Cast<BoundConjunctionExpression>().GetChildren()) {
-			if (auto value = PrimaryEquality(*child, type)) {
-				return value;
+			auto part = PrimaryEqualities(*child, type);
+			if (!part) {
+				if (disjunction) {
+					return std::nullopt;
+				}
+				continue;
+			}
+			if (!disjunction) {
+				return part;
+			}
+			for (auto &value : *part) {
+				values.push_back(std::move(value));
 			}
 		}
-		return std::nullopt;
+		return values.empty() ? std::nullopt : std::optional<vector<Value>>(std::move(values));
+	}
+	if (ExpressionFilter::IsNativeInFilter(expression)) {
+		const auto &children = expression.Cast<BoundOperatorExpression>().GetChildren();
+		if (!children[0]->GetReturnType().EqualsIncludingCollation(type)) {
+			return std::nullopt;
+		}
+		vector<Value> values;
+		for (idx_t i = 1; i < children.size(); ++i) {
+			const auto &value = children[i]->Cast<BoundConstantExpression>().GetValue();
+			if (!value.type().EqualsIncludingCollation(type)) {
+				return std::nullopt;
+			}
+			if (!value.IsNull()) {
+				values.push_back(value);
+			}
+		}
+		return values.empty() ? std::nullopt : std::optional<vector<Value>>(std::move(values));
 	}
 	if (!BoundComparisonExpression::IsComparison(expression)) {
 		return std::nullopt;
@@ -516,7 +554,7 @@ std::optional<Value> PrimaryEquality(const Expression &expression, const Logical
 	    !subject.GetReturnType().EqualsIncludingCollation(type)) {
 		return std::nullopt;
 	}
-	return constant->GetValue();
+	return vector<Value> {constant->GetValue()};
 }
 
 shared_ptr<const TableScanPlan> GetLookupScan(ClientContext &context, const LogicalGet &get,
@@ -565,7 +603,7 @@ shared_ptr<const TableScanPlan> GetLookupScan(ClientContext &context, const Logi
 		}
 		idx_t bytes = sizeof(FrozenSourcePlan) + 1024;
 		StorageReservation preparation(BufferManager::GetBufferManager(*context.db), 1024);
-		std::optional<Value> key;
+		std::optional<vector<Value>> keys;
 		for (const auto &filter : get.table_filters.ColumnFilters()) {
 			const auto index = filter.GetIndex().GetIndex();
 			if (index >= get.GetColumnIds().size() ||
@@ -579,41 +617,71 @@ shared_ptr<const TableScanPlan> GetLookupScan(ClientContext &context, const Logi
 			if (bytes > limit / 3) {
 				return nullptr;
 			}
+			optional_ptr<const Expression> probe_expression = &expression;
+			const bool primary = get.GetColumnIds()[index].GetPrimaryIndex() + 1 == definition.primary_key_column;
+			if (primary && ExpressionFilter::IsRootOptionalExpression(expression)) {
+				const auto &arguments = expression.Cast<BoundFunctionExpression>().GetChildren();
+				if (arguments.size() != 1 || arguments[0]->GetExpressionClass() != ExpressionClass::BOUND_REF ||
+				    arguments[0]->Cast<BoundReferenceExpression>().Index() != 0 ||
+				    !arguments[0]->GetReturnType().EqualsIncludingCollation(type)) {
+					return nullptr;
+				}
+				auto child = ExpressionFilter::GetOptionalFilterChild(expression);
+				if (!child || !ExpressionFilter::IsNativeInFilter(*child) || !MeasureScanExpression(*child, bytes) ||
+				    bytes > limit / 3) {
+					return nullptr;
+				}
+				// Static IN supplies probe keys only; the original optional hint and residual remain frozen.
+				probe_expression = child;
+			}
 			preparation.Resize(bytes * 3);
-			auto frozen = CopyFrozenScanExpression(expression);
+			auto frozen = CopyFrozenScanExpression(*probe_expression);
 			if (frozen->IsVolatile() || frozen->CanThrow() || !frozen->IsConsistent() ||
 			    ExpressionFilter::ContainsInternalTableFilterFunction(*frozen)) {
 				return nullptr;
 			}
 			if (get.GetColumnIds()[index].GetPrimaryIndex() + 1 == definition.primary_key_column) {
-				if (auto value = PrimaryEquality(*frozen, type)) {
-					key = std::move(value);
+				if (auto values = PrimaryEqualities(*frozen, type)) {
+					keys = std::move(values);
 				}
 			}
 		}
-		if (!key) {
+		if (!keys || keys->empty()) {
 			return nullptr;
 		}
+		std::sort(keys->begin(), keys->end());
+		keys->erase(std::unique(keys->begin(), keys->end(),
+		                        [](const Value &a, const Value &b) { return Value::NotDistinctFrom(a, b); }),
+		            keys->end());
 		idx_t key_bytes = sizeof(FrozenPrimaryLookup) + 128;
-		if (!MeasureScanValue(*key, key_bytes, 0)) {
+		const auto spare = keys->capacity() - keys->size();
+		if (spare > limit / sizeof(Value) || !AddScanCaptureBytes(key_bytes, spare * sizeof(Value))) {
 			return nullptr;
 		}
-		idx_t encoded_bytes;
-		try {
-			encoded_bytes = type.id() == LogicalTypeId::VARCHAR
-			                    ? EncodedPrimaryKeySize(std::string_view(StringValue::Get(*key)))
-			                    : EncodedPrimaryKeySize(key->GetValue<int64_t>());
-		} catch (const std::invalid_argument &) {
-			// A SQL comparison can use a constant outside the original index-key contract.
-			return nullptr;
+		idx_t encoded_bytes = 0;
+		for (const auto &key : *keys) {
+			if (!MeasureScanValue(key, key_bytes, 0)) {
+				return nullptr;
+			}
+			try {
+				const auto size = type.id() == LogicalTypeId::VARCHAR
+				                      ? EncodedPrimaryKeySize(std::string_view(StringValue::Get(key)))
+				                      : EncodedPrimaryKeySize(key.GetValue<int64_t>());
+				if (!AddScanCaptureBytes(encoded_bytes, size)) {
+					return nullptr;
+				}
+			} catch (const std::invalid_argument &) {
+				// SQL constants can lie outside the original index-key contract.
+				return nullptr;
+			}
 		}
-		auto work =
-		    EstimateRocksScanWork(context, get, state, binding.entry, binding.view, binding.storage_filtering, nullptr,
-		                          nullptr, binding.statistics->facts, binding.statistics->facts_source, encoded_bytes);
+		auto work = EstimateRocksScanWork(context, get, state, binding.entry, binding.view, binding.storage_filtering,
+		                                  nullptr, nullptr, binding.statistics->facts, binding.statistics->facts_source,
+		                                  encoded_bytes, keys->size());
 		if (!work) {
 			return nullptr;
 		}
-		auto lookup = make_shared_ptr<FrozenPrimaryLookup>(context, *key, key_bytes);
+		auto lookup = make_shared_ptr<FrozenPrimaryLookup>(context, std::move(*keys), key_bytes);
 		auto plan = make_shared_ptr<FrozenSourcePlan>(context, get, bytes, 0, nullptr, nullptr, std::move(lookup));
 		plan->work = *work;
 		return plan;
@@ -1191,7 +1259,7 @@ struct RocksScanState final : public LocalTableFunctionState {
 	ScanReadMode read_mode = ScanReadMode::Full;
 	optional_ptr<const FunctionData> binding_identity;
 	bool include_targets = false, defer_target_encoding = false;
-	idx_t tablet = 0;
+	idx_t tablet = 0, lookup_key = 0;
 	idx_t batch_rows = 0;
 	bool profiled = false, failed = false;
 	std::optional<ScanReadMetrics> completed_metrics;
@@ -1756,13 +1824,17 @@ void PublishScanOutput(RocksScanState &state, const DataChunk &scanned, DataChun
 void ScanLookup(ClientContext &context, const RocksScanBind &bind, RocksScanState &state, DataChunk &output) {
 	while (state.tablet < state.tablets.size()) {
 		context.InterruptCheck();
-		Vector keys(bind.lookup->key.type(), 1);
-		keys.Reference(bind.lookup->key, count_t(1));
+		const auto &key = bind.lookup->keys[state.lookup_key];
+		Vector keys(key.type(), 1);
+		keys.Reference(key, count_t(1));
 		ReadRequestOptions options;
 		options.lookup_all_values_when_projection_empty = false;
 		auto result = state.storage->LookupColumns(bind.entry->oid, state.tablets[state.tablet], keys,
 		                                           state.lookup_projection, options);
-		++state.tablet;
+		if (++state.lookup_key == bind.lookup->keys.size()) {
+			state.lookup_key = 0;
+			++state.tablet;
+		}
 		if (state.profiled) {
 			++state.primary_lookup_requests;
 			state.lookup_metrics.base_ranges += result.metrics.base_ranges;
@@ -1779,7 +1851,7 @@ void ScanLookup(ClientContext &context, const RocksScanBind &bind, RocksScanStat
 		}
 		if (result.batch.size() != 1 || result.positions.size() != 1 || result.positions[0] != 0 ||
 		    result.batch.ColumnCount() != result.projection.size() + 1 ||
-		    !LookupPrimaryMatches(result.batch.data[0], bind.lookup->key)) {
+		    !LookupPrimaryMatches(result.batch.data[0], key)) {
 			throw InvalidInputException("PK equality result differs from its captured probe");
 		}
 		DataChunk scanned;

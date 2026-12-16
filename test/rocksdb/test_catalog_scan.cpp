@@ -3322,10 +3322,13 @@ TEST_CASE("Native PK equality access uses original index and preserves complete 
 			Connection connection(db);
 			Execute(connection, "LOAD " + SQLString::ToString(TestBuildDirectory() +
 			                                                  "/extension/rocksdb/rocksdb.duckdb_extension"));
+			// Keep visibility assertions independent of legitimate automatic maintenance conflicts.
+			auto native = domain_detail::CreateHostNativeResources(BufferManager::GetBufferManager(*db.instance));
+			RegisterTestNativeStorage(*db.instance, "rocks_pk_probe_test", native, true);
 			Execute(connection, "ATTACH " +
 			                        SQLString::ToString(TestCreatePath(string(text_key ? "pk-sql-text" : "pk-sql-int") +
 			                                                           (use_cbo ? "-cbo" : "-rbo"))) +
-			                        " AS rocks (TYPE rocksdb)");
+			                        " AS rocks (TYPE rocks_pk_probe_test)");
 			const string key = text_key ? "'key-' || i::VARCHAR" : "i";
 			Execute(connection, "CREATE TABLE oracle AS SELECT " + key +
 			                        " AS id,CASE WHEN i%13=0 THEN NULL ELSE rpad(i::VARCHAR,64,'x') END AS value "
@@ -3358,6 +3361,34 @@ TEST_CASE("Native PK equality access uses original index and preserves complete 
 					}
 				}
 			}
+			auto literal = [&](idx_t id) {
+				return text_key ? SQLString::ToString("key-" + std::to_string(id)) : std::to_string(id);
+			};
+			for (const string &residual : {string(), string(" AND value LIKE '17%'")}) {
+				const auto predicate = " WHERE (id=" + literal(17) + " OR id=" + literal(19) + " OR id=" + literal(17) +
+				                       " OR id=" + literal(40000) + ")" + residual;
+				auto expected = RunQuery(connection, "SELECT id,value FROM oracle" + predicate + " ORDER BY id");
+				auto actual = RunQuery(connection, "SELECT id,value FROM rocks.main.t" + predicate + " ORDER BY id");
+				EqualStorageColumns(actual->Collection(), expected->Collection());
+				const auto metrics = RocksProfile(connection);
+				INFO(predicate);
+				INFO(QueryProfiler::Get(*connection.context).RenderProfile("json"));
+				INFO("CBO=" << use_cbo << " text key=" << text_key);
+				if (!use_cbo) {
+					REQUIRE(metrics.at("rocks_scan.read_mode") == "pk_lookup");
+				}
+				if (metrics.at("rocks_scan.read_mode") == "pk_lookup") {
+					REQUIRE(RocksCounter(metrics, "rocks_scan.native.filter_input_rows") == 2);
+					REQUIRE(RocksCounter(metrics, "rocks_scan.native.primary_lookup_requests") == 3);
+				}
+			}
+			Execute(connection, "PREPARE pkm AS SELECT id,value FROM rocks.main.t WHERE id=$1 OR id=$2 ORDER BY id");
+			for (const idx_t second : {idx_t(19), idx_t(17), idx_t(40000)}) {
+				auto actual = RunQuery(connection, "EXECUTE pkm(" + literal(17) + "," + literal(second) + ")");
+				auto expected = RunQuery(connection, "SELECT id,value FROM oracle WHERE id=" + literal(17) +
+				                                         " OR id=" + literal(second) + " ORDER BY id");
+				EqualStorageColumns(actual->Collection(), expected->Collection());
+			}
 			Execute(connection, "PREPARE pkp AS SELECT value FROM rocks.main.t WHERE id=$1");
 			for (const idx_t id : {idx_t(17), idx_t(13), idx_t(40000), idx_t(17)}) {
 				const string literal = text_key ? SQLString::ToString("key-" + std::to_string(id)) : std::to_string(id);
@@ -3372,6 +3403,12 @@ TEST_CASE("Native PK equality access uses original index and preserves complete 
 			auto private_expected = RunQuery(connection, "SELECT " + replacement + " AS value");
 			auto private_actual = RunQuery(connection, "SELECT value FROM rocks.main.t WHERE id=" + existing);
 			EqualStorageColumns(private_actual->Collection(), private_expected->Collection());
+			auto multi_private = RunQuery(connection, "SELECT id,value FROM rocks.main.t WHERE id=" + existing +
+			                                              " OR id=" + literal(19) + " ORDER BY id");
+			auto multi_expected = RunQuery(connection, "SELECT id,CASE WHEN id=" + existing + " THEN " + replacement +
+			                                               " ELSE value END AS value FROM oracle WHERE id=" + existing +
+			                                               " OR id=" + literal(19) + " ORDER BY id");
+			EqualStorageColumns(multi_private->Collection(), multi_expected->Collection());
 			connection.Rollback();
 			EqualStorageColumns(
 			    RunQuery(connection, "SELECT value FROM rocks.main.t WHERE id=" + existing)->Collection(),
@@ -3380,6 +3417,12 @@ TEST_CASE("Native PK equality access uses original index and preserves complete 
 				for (const string &literal : {string("''"), string("chr(0)"), string("rpad('k',2048,'x')")}) {
 					auto expected = RunQuery(connection, "SELECT id,value FROM oracle WHERE id=" + literal);
 					auto actual = RunQuery(connection, "SELECT id,value FROM rocks.main.t WHERE id=" + literal);
+					EqualStorageColumns(RunQuery(connection, "SELECT id,value FROM rocks.main.t WHERE id=" + existing +
+					                                             " OR id=" + literal + " ORDER BY id")
+					                        ->Collection(),
+					                    RunQuery(connection, "SELECT id,value FROM oracle WHERE id=" + existing +
+					                                             " OR id=" + literal + " ORDER BY id")
+					                        ->Collection());
 					EqualStorageColumns(actual->Collection(), expected->Collection());
 				}
 			}
@@ -3490,6 +3533,66 @@ TEST_CASE("Frozen PK source rejects changed filters and owns retained string out
 		REQUIRE(primary_only.batch.ColumnCount() == 1);
 		REQUIRE(primary_only.batch.size() == 1);
 		REQUIRE(primary_only.batch.GetValue(0, 0) == Value::BIGINT(1));
+	}
+	{
+		auto transformed = ExpressionFilter::CreateSelectivityOptionalFilter(
+		    ExpressionFilter::CreateInExpression(make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0),
+		                                         vector<Value> {Value::BIGINT(1), Value::BIGINT(2)}),
+		    LogicalType::BIGINT, SelectivityOptionalFilterType::IN_FILTER);
+		transformed->expr->Cast<BoundFunctionExpression>().GetChildrenMutable()[0] =
+		    make_uniq<BoundConstantExpression>(Value::BIGINT(1));
+		get.table_filters.ClearFilters();
+		get.table_filters.PushFilter(ProjectionIndex(0), std::move(transformed));
+		shared_ptr<TableFunctionInfo> transformed_facts;
+		REQUIRE_FALSE(function.get_lookup_scan(*connection.context, get, transformed_facts));
+	}
+	{
+		get.table_filters.ClearFilters();
+		get.table_filters.PushFilter(ProjectionIndex(0),
+		                             make_uniq<ExpressionFilter>(ExpressionFilter::CreateInExpression(
+		                                 make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0),
+		                                 vector<Value> {Value::BIGINT(1), Value::BIGINT(2), Value::BIGINT(1)})));
+		shared_ptr<TableFunctionInfo> multi_facts;
+		auto multi = function.get_lookup_scan(*connection.context, get, multi_facts);
+		REQUIRE(multi);
+		REQUIRE(multi->work.index_gets == 4);
+		REQUIRE(multi->work.index_bytes == 64);
+		multi->Bind(*connection.context, get);
+		ClientConfig::GetConfig(*connection.context).enable_profiler = true;
+		TableFunctionInitInput initialize(get.bind_data.get(), vector<column_t> {0, 1}, {}, &get.table_filters);
+		auto global = function.init_global(*connection.context, initialize);
+		RocksSourceLocal local(function.init_local, *connection.context, initialize, global.get());
+		TableFunctionInput input(get.bind_data.get(), local.get(), global.get());
+		DataChunk output;
+		output.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
+		                  {LogicalType::BIGINT, LogicalType::VARCHAR});
+		vector<unique_ptr<DataChunk>> retained;
+		while (true) {
+			function.function(*connection.context, input, output);
+			if (!output.size()) {
+				break;
+			}
+			REQUIRE(output.size() == 1);
+			auto row = make_uniq<DataChunk>();
+			row->InitializeEmpty(output.GetTypes());
+			row->Reference(output);
+			retained.push_back(std::move(row));
+		}
+		OperatorMetrics observed;
+		TableFunctionGetMetricsInput measure(*connection.context, get.bind_data.get(), local.get(), global.get(),
+		                                     observed);
+		function.get_metrics(measure);
+		REQUIRE(RocksCounter(observed.GetExtraInfo(), "rocks_scan.native.primary_lookup_requests") == 4);
+		local.reset();
+		global.reset();
+		REQUIRE(retained.size() == 2);
+		REQUIRE(retained[0]->GetValue(0, 0) == Value::BIGINT(2));
+		REQUIRE(retained[0]->GetValue(1, 0).IsNull());
+		REQUIRE(retained[1]->GetValue(0, 0) == Value::BIGINT(1));
+		auto text = string("retained-");
+		text.resize(8192, 'z');
+		REQUIRE(retained[1]->GetValue(1, 0) == Value(text));
+		get.bind_data = binding->Copy();
 	}
 	set_key(1);
 	shared_ptr<TableFunctionInfo> facts;
