@@ -163,6 +163,104 @@ NotNullExpressionAnalyzer::InputProof AggregateInputProof(NativeRuleContext &con
 	};
 }
 
+struct AggregateStatisticsGeneration {
+	unique_ptr<NativeRuleFragment> fragment;
+	vector<ColumnBinding> bindings;
+	column_binding_map_t<unique_ptr<BaseStatistics>> columns;
+	idx_t column = 0;
+	idx_t expression = 0;
+	bool changed = false;
+	bool removed = false;
+	bool validated = false;
+	optional<NativeCandidatePlan> candidate;
+	vector<idx_t> output_mapping;
+
+	void Propagate(NativeRuleContext &context, const std::function<void()> &checkpoint) {
+		auto &plan = *fragment->GetPlan();
+		auto &input = *plan.children[0];
+		NotNullExpressionAnalyzer nonnull(context.optimizer.context, plan,
+		                                  AggregateInputProof(context, *fragment, checkpoint));
+		for (; column < bindings.size(); column++) {
+			checkpoint();
+			auto stats = BaseStatistics::CreateUnknown(input.types[column]).ToUnique();
+			BoundColumnRefExpression ref(input.types[column], bindings[column]);
+			if (nonnull.IsNotNull(input, ref)) {
+				stats->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+			}
+			columns.emplace(bindings[column], std::move(stats));
+		}
+		StatisticsPropagator propagator(context.optimizer.context, checkpoint);
+		for (; expression < plan.expressions.size(); expression++) {
+			checkpoint();
+			auto &expr = plan.expressions[expression];
+			// A stopped recursive propagation may already have rewritten part of the filter.
+			auto rewritten = expr->Copy();
+			try {
+				propagator.PropagateExpressionStatistics(rewritten, std::move(columns));
+			} catch (const AggregateGenerationExhausted &) {
+				columns = propagator.GetStatisticsMap();
+				throw;
+			}
+			columns = propagator.GetStatisticsMap();
+			changed |= !Expression::Equals(*expr, *rewritten);
+			removed |= propagator.HasRemovedExpressions();
+			expr = std::move(rewritten);
+		}
+	}
+
+	void operator()(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		auto checkpoint = [&]() {
+			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+				throw AggregateGenerationExhausted();
+			}
+		};
+		try {
+			if (!candidate) {
+				if (!fragment) {
+					auto copy =
+					    NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
+					                                    context.memo.GetMaximumNodes(), context.memo.GetMaximumDepth());
+					if (!copy) {
+						return;
+					}
+					fragment = make_uniq<NativeRuleFragment>(std::move(*copy));
+					bindings = fragment->GetPlan()->children[0]->GetColumnBindings();
+				}
+				if (!validated) {
+					Propagate(context, checkpoint);
+					if (!changed || !removed) {
+						return;
+					}
+					ValidateAggregateShape(*fragment->GetPlan(), context, checkpoint);
+					fragment->GetPlan()->ResolveOperatorTypes();
+					output_mapping = fragment->GetOutputMapping();
+					validated = true;
+					columns.clear();
+					bindings.clear();
+				}
+				candidate = fragment->CreateUnaryCandidatePlan();
+				if (!candidate) {
+					return;
+				}
+				fragment.reset();
+			}
+			emit.TryEmitPreparedPlan(*candidate, output_mapping);
+		} catch (const AggregateGenerationExhausted &) {
+		}
+	}
+};
+
+void GenerateAggregateStatistics(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+	AggregateStatisticsGeneration generation;
+	generation(binding, context, emit);
+	if (context.budget.IsExhausted()) {
+		auto saved = make_shared_ptr<AggregateStatisticsGeneration>(std::move(generation));
+		emit.Suspend([saved](const MemoBinding &next, NativeRuleContext &ctx, NativeCandidateEmitter &out) {
+			(*saved)(next, ctx, out);
+		});
+	}
+}
+
 void GenerateAggregateFunctions(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit,
                                 bool input_context) {
 	auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
@@ -773,55 +871,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	statistics.legal = [](const MemoBinding &, NativeRuleContext &) {
 		return true;
 	};
-	statistics.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
-		                                                context.memo.GetMaximumNodes(), context.memo.GetMaximumDepth());
-		if (!fragment) {
-			return;
-		}
-		auto checkpoint = [&]() {
-			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
-				throw AggregateGenerationExhausted();
-			}
-		};
-		try {
-			auto &plan = fragment->GetPlan();
-			auto &input = *plan->children[0];
-			auto bindings = input.GetColumnBindings();
-			NotNullExpressionAnalyzer nonnull(context.optimizer.context, *plan,
-			                                  AggregateInputProof(context, *fragment, checkpoint));
-			StatisticsPropagator propagator(context.optimizer.context, checkpoint);
-			column_binding_map_t<unique_ptr<BaseStatistics>> columns;
-			for (idx_t i = 0; i < bindings.size(); i++) {
-				checkpoint();
-				auto stats = BaseStatistics::CreateUnknown(input.types[i]).ToUnique();
-				BoundColumnRefExpression column(input.types[i], bindings[i]);
-				if (nonnull.IsNotNull(input, column)) {
-					stats->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
-				}
-				columns.emplace(bindings[i], std::move(stats));
-			}
-			bool changed = false;
-			for (auto &expr : plan->expressions) {
-				checkpoint();
-				auto before = expr->Copy();
-				propagator.PropagateExpressionStatistics(expr, std::move(columns));
-				// Scalar propagation reads copies of the input statistics. Reuse the same map for all calls.
-				columns = propagator.GetStatisticsMap();
-				changed |= !Expression::Equals(*before, *expr);
-			}
-			if (!changed || !propagator.HasRemovedExpressions()) {
-				return;
-			}
-			ValidateAggregateShape(*plan, context, checkpoint);
-			plan->ResolveOperatorTypes();
-			auto candidate = fragment->CreateCandidatePlan();
-			if (candidate) {
-				emit.EmitPlanCandidate(std::move(*candidate), fragment->GetOutputMapping());
-			}
-		} catch (const AggregateGenerationExhausted &) {
-		}
-	};
+	statistics.generate = GenerateAggregateStatistics;
 	registry.RegisterRule(std::move(statistics));
 
 	NativeRuleDefinition unused;

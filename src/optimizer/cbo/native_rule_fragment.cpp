@@ -667,10 +667,48 @@ const vector<idx_t> &NativeRuleFragment::GetOutputMapping() const {
 	return output_mapping;
 }
 
+optional<NativeCandidatePlan> NativeRuleFragment::CreateUnaryCandidatePlan() {
+	CheckCurrent();
+	if (rewrite_scans || preserve_partition_estimates || boundaries.size() != 1) {
+		throw InternalException("Unary capture requires one frozen boundary");
+	}
+	// CaptureNode takes ownership. Pay for each node and its boundary lookup before moving the tree.
+	idx_t required = 0;
+	optional_ptr<const LogicalOperator> node = *plan;
+	for (;;) {
+		required += 2;
+		while (capture_paid < required) {
+			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+				return nullopt;
+			}
+			capture_paid++;
+		}
+		if (node->children.empty()) {
+			if (!GetInputGroup(*node)) {
+				throw InternalException("Unary capture lost its frozen boundary");
+			}
+			break;
+		}
+		if (node->children.size() != 1) {
+			throw InternalException("Unary capture encountered a branching operator");
+		}
+		node = *node->children.front();
+	}
+	return CreateCandidatePlan();
+}
+
 NativeCandidateInput NativeRuleFragment::CaptureNode(unique_ptr<LogicalOperator> node, NativeCandidatePlan &candidate,
                                                      idx_t depth, idx_t &nodes,
                                                      unordered_map<TableIndex, vector<LogicalType>> &generated_ctes) {
-	ConsumeWork();
+	auto charge = [&]() {
+		if (capture_paid) {
+			CheckCurrent();
+			capture_paid--;
+		} else {
+			ConsumeWork();
+		}
+	};
+	charge();
 	if (!node || depth >= maximum_depth || ++nodes > maximum_nodes * 4) {
 		throw InvalidInputException("Native rule fragment result limit exceeded");
 	}
@@ -689,7 +727,7 @@ NativeCandidateInput NativeRuleFragment::CaptureNode(unique_ptr<LogicalOperator>
 		return NativeCandidateInput::NewExpression(expression);
 	};
 	if (!boundaries.empty()) {
-		ConsumeWork();
+		charge();
 	}
 	auto found = boundaries.find(identity);
 	if (found != boundaries.end()) {

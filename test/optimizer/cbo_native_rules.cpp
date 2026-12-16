@@ -4864,6 +4864,66 @@ TEST_CASE("CBO aggregate statistics prepare input columns once per binding", "[c
 	con.Rollback();
 }
 
+TEST_CASE("Aggregate statistics resume across filtered calls without publishing partial results",
+          "[cbo][cbo_native_rules][cbo_stats_resume]") {
+	const idx_t slice = GENERATE(63, 64, 65);
+	CAPTURE(slice);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE count_inputs(v INTEGER NOT NULL); INSERT INTO count_inputs VALUES(10)"));
+	con.BeginTransaction();
+	string sql = "SELECT count(*)";
+	const idx_t calls = 128;
+	for (idx_t i = 0; i < calls; i++) {
+		sql += ", count(v) FILTER (WHERE v > " + to_string(i) + ")";
+	}
+	auto input = BindAggregateContext(con, sql + " FROM count_inputs GROUP BY v%2");
+	Optimizer optimizer(*input.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(input.plan));
+	auto original = memo.GetRepresentativeExpressionId(root);
+	auto version = memo.GetVersion();
+	NativeRuleRegistry registry;
+	RegisterNativeAggregateRules(registry);
+	NativeRulePolicy policy;
+	policy.disabled = {OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN,
+	                   OptimizerType::AGGREGATE_FUNCTION_REWRITER,
+	                   OptimizerType::DISTINCT_AGGREGATE_REWRITE,
+	                   OptimizerType::COMMON_AGGREGATE,
+	                   OptimizerType::UNUSED_COLUMNS,
+	                   OptimizerType::SET_OPERATION_AGGREGATE};
+	SearchBudget budget(*con.context, 20000);
+	NativeRuleSearch search(optimizer, memo, budget, registry, policy);
+	auto status = SchedulerResult::BUDGET_EXHAUSTED;
+	idx_t stages = 0;
+	while (status != SchedulerResult::COMPLETED && stages < 128) {
+		const auto before = budget.GetConsumedWork();
+		SearchBudget::WorkScope stop(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		status = search.Explore(root);
+		stages++;
+		REQUIRE(budget.GetConsumedWork() - before <= slice);
+		if (search.GetCandidateRecords().empty()) {
+			REQUIRE(memo.GetVersion() == version);
+		}
+	}
+	REQUIRE(status == SchedulerResult::COMPLETED);
+	REQUIRE(stages > 1);
+	REQUIRE(search.GetCandidateRecords().size() == 1);
+	const auto &record = search.GetCandidateRecords().front();
+	REQUIRE(record.source == original);
+	auto &node = memo.GetOperatorSnapshot(record.insertion.expression).GetOperator();
+	REQUIRE(CommonAggregateCalls(node, "count_star") == calls + 1);
+	REQUIRE(CommonAggregateCalls(memo.GetOperatorSnapshot(original).GetOperator(), "count") == calls);
+	auto plan = memo.ExtractLogicalPlan(record.insertion.expression, *input.binder, budget);
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Collection().Count() == 1);
+	for (idx_t i = 0; i < calls; i++) {
+		CHECK(result->Collection().GetValue(i + 2, 0) == Value::BIGINT(i < 10 ? 1 : 0));
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO aggregate statistics local limits preserve atomic retry and original count expressions",
           "[cbo][cbo_native_rules][cbo_a58_count_statistics]") {
 	for (auto scenario : {pair<idx_t, idx_t> {32, 64}, {128, 64}, {512, 64}, {512, 128}}) {

@@ -56,6 +56,8 @@ public:
 	const vector<ColumnBinding> &GetOutputBindings() const;
 	const vector<idx_t> &GetOutputMapping() const;
 	optional<NativeCandidatePlan> CreateCandidatePlan();
+	//! Resume capture of an unchanged unary chain ending in one frozen input.
+	optional<NativeCandidatePlan> CreateUnaryCandidatePlan();
 
 private:
 	static unique_ptr<LogicalOperator> ExtractLogicalPlan(const Memo &memo, const MemoBinding &binding,
@@ -100,6 +102,7 @@ private:
 	idx_t maximum_nodes;
 	idx_t maximum_depth;
 	bool mandatory;
+	idx_t capture_paid = 0;
 	bool rewrite_scans = false;
 	bool preserve_partition_estimates = false;
 	optional<NativePartitionEstimate> root_partition_estimate;
