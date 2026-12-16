@@ -96,6 +96,14 @@ enum class SearchTaskType : uint8_t {
 };
 enum class SchedulerResult : uint8_t { COMPLETED, BUDGET_EXHAUSTED };
 
+struct SearchTaskProfile {
+	static constexpr idx_t TYPE_COUNT = static_cast<idx_t>(SearchTaskType::OPTIMIZE_CTE) + 1;
+	std::array<idx_t, TYPE_COUNT> calls {};
+	std::array<idx_t, TYPE_COUNT> elapsed_ns {};
+	vector<idx_t> transform_calls;
+	vector<idx_t> transform_elapsed_ns;
+};
+
 enum class SearchJobResult : uint8_t { YIELD, COMPLETED };
 
 struct SearchTaskId : public TypedIndex<SearchTaskId> {
@@ -150,7 +158,8 @@ struct SearchEvent {
 class SearchScheduler {
 public:
 	explicit SearchScheduler(SearchBudget &budget, idx_t maximum_tasks = 100000,
-	                         optional_ptr<vector<SearchEvent>> events = nullptr, idx_t stage = 0);
+	                         optional_ptr<vector<SearchEvent>> events = nullptr, idx_t stage = 0,
+	                         optional_ptr<SearchTaskProfile> profile = nullptr);
 	~SearchScheduler();
 	SearchScheduler(const SearchScheduler &) = delete;
 	SearchScheduler &operator=(const SearchScheduler &) = delete;
@@ -182,6 +191,7 @@ private:
 private:
 	SearchBudget &budget;
 	optional_ptr<vector<SearchEvent>> events;
+	optional_ptr<SearchTaskProfile> profile;
 	idx_t stage;
 	idx_t maximum_tasks;
 	idx_t completed = 0;

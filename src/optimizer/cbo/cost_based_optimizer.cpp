@@ -34,6 +34,8 @@
 #include "duckdb/common/tree_renderer.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/logging/logger.hpp"
+#include "duckdb/logging/log_type.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -457,6 +459,16 @@ void CostBasedOptimizer::CheckCurrent() const {
 
 NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> plan) {
 	const auto start = std::chrono::steady_clock::now();
+	auto &logger = Logger::Get(context);
+	const bool profile_enabled = logger.ShouldLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG);
+	std::array<idx_t, 4> profile_marks {};
+	auto mark = [&](idx_t index) {
+		if (profile_enabled) {
+			profile_marks[index] =
+			    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+		}
+	};
+	SearchTaskProfile task_profile;
 	if (!plan) {
 		throw InternalException("CBO optimizer requires a native logical plan");
 	}
@@ -498,6 +510,10 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	RegisterNativeCompressionRules(registry);
 	RegisterNativePartitionedExecutionRules(registry);
 	RegisterNativeCommonSubExpressionRules(registry);
+	if (profile_enabled) {
+		task_profile.transform_calls.resize(registry.GetRuleCount(), 0);
+		task_profile.transform_elapsed_ns.resize(registry.GetRuleCount(), 0);
+	}
 	auto stages = options.stages ? *options.stages
 	                             : vector<SearchStage> {{SearchStageId(0), vector<RuleId> {},
 	                                                     MinValue<idx_t>(4096, options.optional_work_limit / 8)},
@@ -514,6 +530,7 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	if (!CanOptimize(context, *plan)) {
 		throw NotImplementedException("CBO prepared input is outside the registered native capability domain");
 	}
+	mark(0);
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(std::move(plan));
 	NativeStatisticsProvider statistics(context, memo, budget);
@@ -525,13 +542,17 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	    MinValue(environment.resources.memory_limit_bytes, double(native_memory_limit));
 	environment.resources.max_threads = MinValue(environment.resources.max_threads, native_threads);
 	NativeRuleSearch rules(native, memo, budget, registry, policy, statistics);
-	SearchEngine engine(memo, statistics, budget, provider, options.enable_pruning, 100000, &rules);
+	SearchEngine engine(memo, statistics, budget, provider, options.enable_pruning, 100000, &rules, false,
+	                    profile_enabled ? &task_profile : nullptr);
+	mark(1);
 	auto incumbent = engine.CreateIncumbent(root, required, environment, stages[0].id);
 	info.had_incumbent = incumbent != nullptr;
 	info.incumbent_cost = incumbent ? incumbent->cost.total : 0;
 	info.initial_contexts = engine.GetContextCount();
 	CheckCurrent();
+	mark(2);
 	auto result = engine.OptimizeStages(root, required, stages, environment);
+	mark(3);
 	CheckCurrent();
 	const auto &records = rules.GetCandidateRecords();
 	unordered_map<idx_t, LogicalOperatorType> alternatives;
@@ -616,6 +637,31 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	CheckCurrent();
 	info.mandatory_work = budget.GetMandatoryWorkCount();
 	info.planning_time_ms = NativePlanningMilliseconds(start);
+	if (profile_enabled) {
+		try {
+			logger.WriteLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG,
+			                "CBO planning p0_ns=%llu p1_ns=%llu p2_ns=%llu p3_ns=%llu total_ms=%f work=%llu "
+			                "groups=%llu expressions=%llu contexts=%llu",
+			                profile_marks[0], profile_marks[1], profile_marks[2], profile_marks[3],
+			                info.planning_time_ms, info.optional_work, info.groups, info.expressions, info.contexts);
+			for (idx_t index = 0; index < SearchTaskProfile::TYPE_COUNT; ++index) {
+				if (task_profile.calls[index]) {
+					logger.WriteLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG,
+					                "CBO tasks type=%llu calls=%llu total_ns=%llu", index, task_profile.calls[index],
+					                task_profile.elapsed_ns[index]);
+				}
+			}
+			for (idx_t index = 0; index < task_profile.transform_calls.size(); ++index) {
+				if (task_profile.transform_calls[index]) {
+					logger.WriteLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG,
+					                "CBO rule id=%llu name=%s calls=%llu total_ns=%llu", index,
+					                registry.GetRuleName(RuleId(index)), task_profile.transform_calls[index],
+					                task_profile.transform_elapsed_ns[index]);
+				}
+			}
+		} catch (...) {
+		}
+	}
 	return artifact;
 }
 

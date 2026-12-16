@@ -106,6 +106,10 @@ RuleId NativeRuleRegistry::RegisterRule(NativeRuleDefinition rule) {
 	return id;
 }
 
+const string &NativeRuleRegistry::GetRuleName(RuleId rule) const {
+	return rules.at(rule.index).name;
+}
+
 idx_t NativeRuleRegistry::GetRuleCount() const {
 	return rules.size();
 }

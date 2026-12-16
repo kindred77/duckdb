@@ -169,8 +169,9 @@ struct SearchScheduler::DependencyTraversal {
 };
 
 SearchScheduler::SearchScheduler(SearchBudget &budget_p, idx_t maximum_tasks_p,
-                                 optional_ptr<vector<SearchEvent>> events, idx_t stage)
-    : budget(budget_p), events(events), stage(stage), maximum_tasks(maximum_tasks_p) {
+                                 optional_ptr<vector<SearchEvent>> events, idx_t stage,
+                                 optional_ptr<SearchTaskProfile> profile)
+    : budget(budget_p), events(events), profile(profile), stage(stage), maximum_tasks(maximum_tasks_p) {
 	if (!maximum_tasks) {
 		throw InvalidInputException("CBO task limit must be positive");
 	}
@@ -376,7 +377,21 @@ SchedulerResult SearchScheduler::ExecuteTasks() {
 			}
 			task.running = true;
 			RecordEvent(SearchEventType::STARTED, id);
+			TimePoint started;
+			if (profile) {
+				started = TimePoint::Tick();
+			}
 			auto result = task.job->Execute();
+			if (profile) {
+				const auto index = static_cast<idx_t>(task.key.type);
+				const auto elapsed = started.ElapsedNanos();
+				profile->calls[index]++;
+				profile->elapsed_ns[index] += elapsed;
+				if (task.key.type == SearchTaskType::TRANSFORM && task.key.request < profile->transform_calls.size()) {
+					profile->transform_calls[task.key.request]++;
+					profile->transform_elapsed_ns[task.key.request] += elapsed;
+				}
+			}
 			task.running = false;
 			// A budget stop interrupts the current turn. Only a voluntary yield moves it to the back.
 			if (budget.IsExhausted()) {

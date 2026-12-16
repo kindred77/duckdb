@@ -396,10 +396,10 @@ vector<reference<const DerivedProperties>> ChildPropertyReferences(const vector<
 struct SearchEngine::State {
 	State(Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
 	      PhysicalCandidateProvider &implementations, bool pruning, idx_t maximum, optional_ptr<NativeRuleSearch> rules,
-	      bool collect_trace)
+	      bool collect_trace, optional_ptr<SearchTaskProfile> profile)
 	    : memo(memo), statistics(statistics), budget(budget), implementations(implementations), pruning(pruning),
 	      maximum(ValidateSession(memo, budget, maximum, rules)), requests(memo),
-	      jobs(memo, budget, rules, &implementations), collect_trace(collect_trace) {
+	      jobs(memo, budget, rules, &implementations), collect_trace(collect_trace), profile(profile) {
 	}
 
 	static idx_t ValidateSession(const Memo &memo, const SearchBudget &budget, idx_t maximum,
@@ -437,6 +437,7 @@ struct SearchEngine::State {
 	MemoRequestRegistry requests;
 	MemoSearch jobs;
 	bool collect_trace;
+	optional_ptr<SearchTaskProfile> profile;
 	vector<SearchEvent> events;
 	struct RootRequest {
 		GroupId group;
@@ -1697,9 +1698,10 @@ struct SearchEngine::State {
 
 SearchEngine::SearchEngine(Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
                            PhysicalCandidateProvider &implementations, bool enable_pruning, idx_t maximum_contexts,
-                           optional_ptr<NativeRuleSearch> rules, bool collect_trace)
+                           optional_ptr<NativeRuleSearch> rules, bool collect_trace,
+                           optional_ptr<SearchTaskProfile> profile)
     : state(make_uniq<State>(memo, statistics, budget, implementations, enable_pruning, maximum_contexts, rules,
-                             collect_trace)) {
+                             collect_trace, profile)) {
 }
 
 SearchEngine::~SearchEngine() = default;
@@ -1754,8 +1756,9 @@ SearchResult SearchEngine::OptimizeStage(GroupId group, RequiredProperties requi
 			                             SearchBudget::WorkScope::LimitMode::STOP_SEARCH, stage.time_limit_ms);
 			if (!resume) {
 				state->context_tasks.clear();
-				state->scheduler = make_uniq<SearchScheduler>(
-				    state->budget, 100000, state->collect_trace ? &state->events : nullptr, stage.id.index);
+				state->scheduler =
+				    make_uniq<SearchScheduler>(state->budget, 100000, state->collect_trace ? &state->events : nullptr,
+				                               stage.id.index, state->profile);
 				state->run++;
 				state->scheduler->ScheduleJob({SearchTaskType::MAIN, 0, 0, state->run},
 				                              make_uniq<State::MainJob>(*state));

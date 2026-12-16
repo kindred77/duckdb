@@ -6,6 +6,7 @@
 namespace duckdb {
 
 class NativeRuleSearch;
+struct SearchTaskProfile;
 
 struct ImplementationId : public TypedIndex<ImplementationId> {
 	using TypedIndex::TypedIndex;
@@ -292,7 +293,7 @@ public:
 	SearchEngine(Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
 	             PhysicalCandidateProvider &implementations, bool enable_pruning = true,
 	             idx_t maximum_contexts = 100000, optional_ptr<NativeRuleSearch> rules = nullptr,
-	             bool collect_trace = false);
+	             bool collect_trace = false, optional_ptr<SearchTaskProfile> profile = nullptr);
 	~SearchEngine();
 	SearchEngine(const SearchEngine &) = delete;
 	SearchEngine &operator=(const SearchEngine &) = delete;
