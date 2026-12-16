@@ -30,6 +30,13 @@ NativeCandidateEmitter::NativeCandidateEmitter(SearchBudget &budget_p, GroupExpr
     : deferred_work(deferred_work_p), budget(budget_p), source(source_p) {
 }
 
+void NativeCandidateEmitter::Suspend(Generator resume) {
+	if (!budget.IsExhausted() || !candidates.empty() || !resume) {
+		throw InternalException("Invalid native rule generation suspension");
+	}
+	continuation = std::move(resume);
+}
+
 bool NativeCandidateEmitter::EmitCandidate(unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children,
                                            vector<idx_t> output_mapping) {
 	if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
@@ -830,7 +837,8 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 					}
 				};
 				try {
-					rule.generate(binding, context, emit);
+					const auto &generate = progress.resume_generation ? progress.resume_generation : rule.generate;
+					generate(binding, context, emit);
 				} catch (const SearchBudget::WorkLimitReached &limit) {
 					if (work.OwnsLimit(limit)) {
 						stage();
@@ -840,6 +848,8 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 				if (!saved || !budget.IsExhausted()) {
 					progress.generation_work = deferred_work;
 					stage();
+				} else if (emit.continuation) {
+					progress.resume_generation = std::move(emit.continuation);
 				}
 			}
 			trigger.completed = !budget.IsExhausted();
@@ -892,6 +902,8 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 				if (!apply_binding(binding)) {
 					return false;
 				}
+				// A resumed binding may now be rejected or already present in the history.
+				progress.resume_generation = nullptr;
 				limited = binding_limit && bindings >= *binding_limit;
 				return !limited;
 			};

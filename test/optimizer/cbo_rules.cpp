@@ -1901,7 +1901,8 @@ TEST_CASE("CBO binding cursor resumes matching and materializing wide and deep b
 }
 
 TEST_CASE("CBO exploration jobs resume a partially matched rule", "[cbo][cbo_exploration_jobs][cbo_rule_resume]") {
-	const auto scenario = GENERATE(0, 1, 2, 3, 4);
+	const auto scenario = GENERATE(0, 1, 2, 3, 4, 5);
+	const bool reject_resume = scenario == 5;
 	const bool late = scenario == 1;
 	const bool change_revision = scenario == 2;
 	CAPTURE(scenario);
@@ -1924,7 +1925,7 @@ TEST_CASE("CBO exploration jobs resume a partially matched rule", "[cbo][cbo_exp
 	rule.pattern =
 	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT, {projection, projection});
 	bool interrupted = false;
-	if (scenario >= 3) {
+	if (scenario == 3 || scenario == 4) {
 		rule.promise = [&](GroupExpressionId, NativeRuleContext &context) {
 			if (!interrupted && !observed.empty()) {
 				interrupted = true;
@@ -1935,8 +1936,9 @@ TEST_CASE("CBO exploration jobs resume a partially matched rule", "[cbo][cbo_exp
 			return true;
 		};
 	}
-	rule.legal = [](const MemoBinding &, NativeRuleContext &) {
-		return true;
+	rule.legal = [&](const MemoBinding &binding, NativeRuleContext &) {
+		return !reject_resume || !interrupted ||
+		       make_pair(binding.children[0].expression, binding.children[1].expression) != expected.at(1);
 	};
 	rule.generate = [&](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 		for (idx_t i = 0; i < 7; i++) {
@@ -1946,6 +1948,15 @@ TEST_CASE("CBO exploration jobs resume a partially matched rule", "[cbo][cbo_exp
 		}
 		REQUIRE(binding.expression == expression);
 		auto pair = make_pair(binding.children[0].expression, binding.children[1].expression);
+		if (reject_resume && !interrupted && pair == expected.at(1)) {
+			interrupted = true;
+			while (context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+			}
+			emit.Suspend([](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+				FAIL("A rejected binding passed its suspended generator to a different binding");
+			});
+			return;
+		}
 		if (!expected.empty() && pair == expected.front()) {
 			auto copy = memo.CopyRepresentativePlan(root);
 			copy->ResolveOperatorTypes();
@@ -2003,6 +2014,9 @@ TEST_CASE("CBO exploration jobs resume a partially matched rule", "[cbo][cbo_exp
 	REQUIRE(interrupted == (scenario >= 3));
 	REQUIRE(stopped > 1);
 	REQUIRE(result == SchedulerResult::COMPLETED);
+	if (reject_resume) {
+		expected.erase(expected.begin() + 1);
+	}
 	CHECK(observed == expected);
 	REQUIRE(search.GetCandidateRecords().size() == 1);
 	CHECK(search.GetCandidateRecords().front().insertion.expression == expression);

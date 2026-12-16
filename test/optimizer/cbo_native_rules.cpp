@@ -149,6 +149,67 @@ TEST_CASE("CBO skips binding scalar-free roots and retains nested sharing", "[cb
 	con.Rollback();
 }
 
+TEST_CASE("CBO common expression generation resumes after occurrence selection",
+          "[cbo][cbo_native_rules][cbo_cse_resume]") {
+	const bool aggregate = GENERATE(false, true);
+	CAPTURE(aggregate);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(aggregate ? "SELECT sum(sign(i)), max(sign(i)) FROM range(8) t(i)"
+	                            : "SELECT sign(i), sign(i) FROM range(8) t(i)");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto plan = std::move(planner.plan);
+	if (aggregate) {
+		auto child = std::move(plan->children[0]);
+		plan = std::move(child);
+	}
+	Optimizer optimizer(*planner.binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeCommonSubExpressionRules(registry);
+	idx_t generation = 0;
+	for (const bool sliced : {false, true}) {
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(plan->Copy(*con.context));
+		const auto source = memo.GetRepresentativeExpressionId(root);
+		SearchBudget budget(*con.context, 10000);
+		NativeRuleSearch search(optimizer, memo, budget, registry);
+		if (!sliced) {
+			REQUIRE(search.ApplyRule(source, RuleId(aggregate ? 1 : 0)) == NativeRuleResult::COMPLETED);
+			generation = budget.GetConsumedWork(SearchWork::GENERATE);
+		} else {
+			const auto slice = generation - 3;
+			CAPTURE(generation, slice);
+			auto result = SchedulerResult::BUDGET_EXHAUSTED;
+			bool interrupted = false;
+			for (idx_t i = 0; i < 32 && result != SchedulerResult::COMPLETED; i++) {
+				const auto before = budget.GetConsumedWork();
+				SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+				result = search.Explore(root);
+				REQUIRE(budget.GetConsumedWork() - before <= slice);
+				if (result == SchedulerResult::BUDGET_EXHAUSTED && search.GetCandidateRecords().empty() &&
+				    budget.GetConsumedWork(SearchWork::GENERATE) > 0) {
+					interrupted = true;
+					CHECK(memo.GetLogicalGroupExpressions(root).size() == 1);
+				}
+			}
+			CHECK(interrupted);
+			REQUIRE(result == SchedulerResult::COMPLETED);
+			CHECK(search.GetMemoSearch().GetState(root) == MemoState::EXPLORED);
+		}
+		REQUIRE(search.GetCandidateRecords().size() == 1);
+		CHECK(search.GetCandidateRecords()[0].source == source);
+		const auto selected = search.GetCandidateRecords()[0].insertion.expression;
+		auto shared = memo.ExtractLogicalPlan(selected, *planner.binder, budget);
+		REQUIRE(shared->children.size() == 1);
+		CHECK(shared->children[0]->type == LogicalOperatorType::LOGICAL_PROJECTION);
+		CHECK(shared->children[0]->expressions.size() == 1);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO common expression candidates share evaluation and keep the original plan",
           "[cbo][cbo_native_rules][cbo_cse_candidate]") {
 	const idx_t profile = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
