@@ -1,8 +1,11 @@
 #include "storage_domain_internal.hpp"
 #include "duckdb/rocksdb/column_page_codec.hpp"
+#include "duckdb/logging/logger.hpp"
+#include "duckdb/common/profiler.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
+#include <array>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -1128,6 +1131,8 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 			positions.push_back(group.positions[order[index]]);
 			selection.set_index(index, group.selection[order[index]]);
 		}
+		auto &logger = Logger::Get(domain.manager.GetDatabase());
+		const bool trace = logger.ShouldLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG);
 		for (idx_t column = 0; column < columns.size(); ++column) {
 			if (columns[column] == table.definition.primary_key_column) {
 				continue;
@@ -1168,10 +1173,26 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 				}
 			}
 			EncodedDeltaRecord record;
+			Profiler phase;
+			if (trace) {
+				phase.Start();
+			}
+			auto mark = [&]() -> idx_t {
+				if (!trace) {
+					return 0;
+				}
+				const auto elapsed = phase.ElapsedNanos();
+				phase.Start();
+				return elapsed;
+			};
+			std::array<idx_t, 7> durations {};
+			idx_t previous_rows = 0, output_rows = positions.size();
 			if (has_previous) {
 				encoded.emplace(domain.manager,
 				                previous || committed.IsPinned() ? 0 : committed.GetSelf()->capacity() + 1);
 				auto old = DecodeDeltaRecord(key, previous_bytes, range, policy.page_max_bytes);
+				previous_rows = old.Count();
+				durations[0] = mark();
 				roaring::Roaring presence;
 				for (idx_t index = 0; index < old.Count(); ++index) {
 					presence.add(old.Position(index).ordinal);
@@ -1180,6 +1201,8 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 					presence.add(position.ordinal);
 				}
 				const auto count = presence.cardinality();
+				output_rows = count;
+				durations[1] = mark();
 				Reservation scratch(
 				    domain.manager,
 				    Add(512, Add(previous_bytes.size() * 3, count * 256, transaction.Budget()), transaction.Budget()));
@@ -1187,18 +1210,21 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 				FlatVector::SetSize(merged, count);
 				Vector old_values(selected.GetType(), nullptr);
 				DecodeColumnPage(old.Values(), domain.manager.GetBufferAllocator(), old_values, policy.page_max_bytes);
+				durations[2] = mark();
 				vector<ColumnScatterPosition> scatter;
 				for (idx_t index = 0; index < old.Count(); ++index) {
 					scatter.push_back({index, presence.rank(old.Position(index).ordinal) - 1});
 				}
 				ScatterStorageColumn(old_values, scatter, merged);
 				transaction.write_metrics.delta_previous_values_scattered += old.Count();
+				durations[3] = mark();
 				scatter.clear();
 				for (idx_t index = 0; index < positions.size(); ++index) {
 					scatter.push_back({index, presence.rank(positions[index].ordinal) - 1});
 				}
 				ScatterStorageColumn(selected, scatter, merged);
 				transaction.write_metrics.delta_input_values_scattered += positions.size();
+				durations[4] = mark();
 				vector<DeltaPosition> merged_positions;
 				for (auto ordinal : presence) {
 					merged_positions.push_back({ordinal});
@@ -1209,7 +1235,23 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 				record = EncodeDeltaRecord(key, positions, selected, range, domain.manager.GetBufferAllocator(),
 				                           policy.page_max_bytes);
 			}
-			if (has_previous && record.View() == previous_bytes) {
+			durations[5] = mark();
+			const bool identical = has_previous && record.View() == previous_bytes;
+			durations[6] = mark();
+			if (trace) {
+				try {
+					logger.WriteLog(
+					    DefaultLogType::NAME, LogLevel::LOG_DEBUG,
+					    "Rocks Delta merge column=%u previous_rows=%llu input_rows=%llu output_rows=%llu "
+					    "previous_bytes=%llu output_bytes=%llu record_ns=%llu union_ns=%llu decode_ns=%llu "
+					    "old_scatter_ns=%llu input_scatter_ns=%llu encode_ns=%llu compare_ns=%llu identical=%u",
+					    key.column_id, previous_rows, positions.size(), output_rows, previous_bytes.size(),
+					    record.byte_count, durations[0], durations[1], durations[2], durations[3], durations[4],
+					    durations[5], durations[6], uint32_t(identical));
+				} catch (...) {
+				}
+			}
+			if (identical) {
 				// Keep the existing record; statement metadata and write fences still advance below.
 				continue;
 			}

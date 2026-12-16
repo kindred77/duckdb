@@ -2,6 +2,10 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/rocksdb/rocks_statement.hpp"
 #include "duckdb/logging/logger.hpp"
+#include "rocksdb/perf_context.h"
+#include "rocksdb/perf_level.h"
+#include "rocksdb/iostats_context.h"
+#include <optional>
 #include <chrono>
 
 namespace duckdb {
@@ -51,6 +55,20 @@ ErrorData RocksTransactionManager::CommitTransaction(ClientContext &context, Tra
 		const auto started = trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
 		auto prepared = storage.PrepareCommit();
 		const auto prepared_at = trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+		struct RestorePerf {
+			std::optional<rocksdb::PerfLevel> level;
+			~RestorePerf() {
+				if (level) {
+					rocksdb::SetPerfLevel(*level);
+				}
+			}
+		} restore;
+		if (trace) {
+			restore.level = rocksdb::GetPerfLevel();
+			rocksdb::SetPerfLevel(rocksdb::kEnableTime);
+			rocksdb::get_perf_context()->Reset();
+			rocksdb::get_iostats_context()->Reset();
+		}
 		const auto id = std::to_string(prepared->TransactionId());
 		ErrorData unknown(ExceptionType::IO, "Storage commit outcome is UNKNOWN (transaction_id=" + id +
 		                                         "); reopen the catalog and resolve its receipt before retrying");
@@ -76,6 +94,16 @@ ErrorData RocksTransactionManager::CommitTransaction(ClientContext &context, Tra
 				                std::chrono::duration_cast<std::chrono::microseconds>(prepared_at - started).count(),
 				                std::chrono::duration_cast<std::chrono::microseconds>(ended - prepared_at).count(),
 				                metrics.mutation_count, metrics.serialized_bytes, uint32_t(outcome.state));
+				const auto &perf = *rocksdb::get_perf_context();
+				const auto &io = *rocksdb::get_iostats_context();
+				logger.WriteLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG,
+				                "Rocks SQL native_commit wal_ns=%llu memtable_ns=%llu delay_ns=%llu scheduling_ns=%llu "
+				                "pre_post_ns=%llu write_thread_wait_ns=%llu db_mutex_ns=%llu db_condition_ns=%llu "
+				                "io_write_ns=%llu io_fsync_ns=%llu io_bytes_written=%llu",
+				                perf.write_wal_time, perf.write_memtable_time, perf.write_delay_time,
+				                perf.write_scheduling_flushes_compactions_time, perf.write_pre_and_post_process_time,
+				                perf.write_thread_wait_nanos, perf.db_mutex_lock_nanos, perf.db_condition_wait_nanos,
+				                io.write_nanos, io.fsync_nanos, io.bytes_written);
 			} catch (...) {
 			}
 		}

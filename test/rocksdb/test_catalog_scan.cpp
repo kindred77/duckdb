@@ -8658,6 +8658,15 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 				        "COPY (SELECT timestamp,message FROM duckdb_logs() WHERE starts_with(message,'Rocks SQL "
 				        "commit ') ORDER BY timestamp) TO " +
 				            SQLString::ToString(proof_path + ".wide_commit_profile.csv") + " (FORMAT CSV, HEADER)");
+				Execute(writer,
+				        "COPY (SELECT timestamp,message FROM duckdb_logs() WHERE starts_with(message,'Rocks Delta "
+				        "merge ') ORDER BY timestamp) TO " +
+				            SQLString::ToString(proof_path + ".wide_delta_merge_profile.csv") +
+				            " (FORMAT CSV, HEADER)");
+				Execute(writer,
+				        "COPY (SELECT timestamp,message FROM duckdb_logs() WHERE starts_with(message,'Rocks SQL "
+				        "native_commit ') ORDER BY timestamp) TO " +
+				            SQLString::ToString(proof_path + ".wide_commit_native.csv") + " (FORMAT CSV, HEADER)");
 			}
 			string timing_rows;
 			unique_ptr<FileHandle> mixed_cpu;

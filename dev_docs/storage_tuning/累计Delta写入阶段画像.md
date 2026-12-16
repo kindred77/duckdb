@@ -1,0 +1,48 @@
+# 累计Delta写入阶段画像
+
+2026-12-16，P1进行中。承接[同值提前证明原型撤下](同值Delta合并CPU优化.md)，本轮定位真实成本，不重试该原型、不改原存储设计或预算。现有读路径Delta画像不覆盖StageGroupData写合并，SQL Stage又包含规划/扫描，尚不足以选择替代机制。
+
+复用现有Logger/Profiler、DEBUG开关及原wide commit模式，在原32次autocommit窗口按列记录7段函数墙钟、输入/旧/输出行数与编码字节。关闭DEBUG不读时钟，不逐行计时；日志异常隔离，原算法、校验与版本/fence/ACK/UNKNOWN保持。既有Logger与Profiler已足够，无新API、类型注册、缓存或全局状态。
+
+| 字段 | 实际范围 |
+| --- | --- |
+| record_ns | 原encoded预留和DecodeDeltaRecord，封装/位置/页结构解析 |
+| union_ns | 旧/新位置并集构建与基数 |
+| decode_ns | 原scratch准入、merged向量分配及旧值完整解码 |
+| old_scatter_ns | 旧位置rank映射构建、旧值散写及原工作量计数 |
+| input_scatter_ns | 输入位置映射、输入值散写及原计数 |
+| encode_ns | 合并位置向量、完整记录编码及分支局部对象释放 |
+| compare_ns | 原完整编码字节比较 |
+
+7段不含前置Native Get/私有查找和后续元数据，也不含日志格式化/写入；不能当独占CPU或物理IO，不用总SQL减某段推断剩余CPU。日志探针中的墙钟不当正常性能。结合既有批次线程/进程CPU及真实行/字节解释上限，保留原反证。
+
+复用现有8192行/19列夹具、完整值/类型/旧快照/rewrite/reopen，预期32×18=576条合并事件；driver核验每列32条、输入128行、输出行/字节与旧记录相同、identical及累计散写合同。生产cpp与测试bundle定向六目标重建，冻结后独占运行一次此探针及必要相邻门；不重跑P0容量/60或600秒窗口、全领域或原型ABBA。所有产物放F:/db_test_data/storage_tuning_20261213/evidence/delta_merge_phases_20261216a及独立runs，结果待实测。
+
+首次delta_merge_phases_01已通过4项/31秒、0skip及冻结，含原同值/partial/资源门。真实构建81步/162.777秒；576条事件完整，单次SQL重编码总5341278B。按18列求和后的32个query中位：record 0.027ms、union 0.210ms、decode 0.830ms、旧散写1.141ms、输入散写0.370ms、encode 0.790ms、compare 0.424ms；各query七段总和中位3.780ms。每阶段中位不能直接相加代替总和中位。32次探针总2.157秒/线程CPU0.813秒/进程CPU0.922秒；非正常性能对照。
+
+结论：合并成本真实存在，但上述阶段不是完整提交几十毫秒的主要解释。下一步复用PerfContext/IOStatsContext补提交阶段具体缺口，再选机制，不由Commit墙钟猜IO。审计[既有跨DLL无效传感器记录](提交请求成本记录.md#原生线程局部计数的接线问题与修正)确认测试bundle和SQL扩展各静态链接RocksDB；已在运行前删除刚加入测试侧的采样代码，中间编译产物不作实测证据。改在RocksTransactionManager原DEBUG有写提交内，同模块/同线程Reset后采集WAL、memtable、delay、调度、写线程/DB锁等待及write/fsync，复用既有日志导出32条事件，无新生产API或开关。关闭DEBUG不触碰Perf等级/计数，RAII恢复原等级。Perf计时可嵌套，不相加冒充CPU，IOStats仅当前线程，不能当全进程/物理盘总IO；driver要求实际WAL、memtable和写字节非零，防止再次接入全零传感器。日志与CSV在采样窗口后，补同小档一次，无算法变化。
+
+## 提交分项实测与优先级
+
+delta_merge_native_01的9项/36秒、0skip、冻结通过，覆盖原wide全值/类型/旧快照/rewrite/reopen、同值省PUT、partial/资源及Native提交/回滚/实际UNKNOWN恢复/冲突门。native_image和两份summary.json保存精确源/模块及原始CSV。每个提交均有实际WAL、memtable及写字节，排除了本探针的全零传感器问题。
+
+| 同一32次探针的指标 | 单次中位 | 32次累计 |
+| --- | ---: | ---: |
+| Commit阶段 | 40.576ms | 见原CSV |
+| RocksDB WAL | 37.947ms | 1.249秒 |
+| IOStats fsync | 37.864ms | 1.238秒 |
+| memtable | 0.056ms | 1.904ms |
+| IOStats write | 0.027ms | 0.930ms |
+| 实际IOStats写字节 | 10036B | 321215B |
+
+delay和write-thread wait均为0，DB mutex累计200ns、condition wait为0；仅支持本单前台、默认Base worker关闭的小档，不能关闭P0原600秒公平性或其他负载。WAL包含fsync，不能相加；也不能相减两列中位来声称剩余独占CPU。Prepare中位76.5µs，32次总SQL墙钟2.724秒/线程CPU0.969秒/进程CPU0.984秒；开启日志和Perf计时，不作正常性能或与上轮的收益对照。
+
+当前证据说明该场景主要的提交阻塞在同步WAL持久化。保持原sync ACK、原子域/收据/UNKNOWN，不通过关闭同步或延后ACK消除成本；当前也不擅自改域级提交串行/冲突规则。单连接逐次等待ACK与多连接重叠组提交的可摊销条件不同，后者须先核对既有合法并发与实际Native写组，不能直接假设可合并。这里没有同合同原生DuckDB的32次sync提交对照，不宣称原生没有相同介质成本。
+
+下一执行顺序：先推进P1共同DML/扫描供数的实际CPU差距和必要的原生同合同写入对照；约3.8ms合并成本仍活跃，保留原解码/旧值散写/编码替代方向，但不再用它解释约40ms Commit或仅凭减少7164次散写接受实现。P0公平性/容量、非主键表条件/聚合及其余P2不关闭，不重复现有ABBA求绿。
+
+## 最终集成检查点
+
+同模块native诊断六目标9步/52.689秒；其后审查并合入远端79e9577fff5的CSE保守root资格前置（合法候选和完整分析回退保持），六目标9步/69.952秒重建。delta_merge_phases_integrated_01三项/12秒、0skip与delta_merge_phases_shared_sql_01的24项RBO/CBO实际CLI均冻结通过；包含原同值省PUT、两规划source门及CTE/重复投影/聚合/PREPARE重放。未重跑画像或P0长窗，不能把集成门当新的性能成绩；最终源/模块在integrated_image，画像分别保持before_image/native_image。
+
+driver新增内容仅为commit模式下两份CSV的精确核验；与driver_before_merge_phases.py逐段比较证明模式/环境配置和旧核验未变，继承原50模式×5种writer配置审计，不新造模式。关闭DEBUG时Profiler默认构造仅初始化空TimePoint、mark立即返回，Perf等级/计数亦不访问。未改格式、默认设置、算法或原预算；本机core C++ OFF，Linux未验收。专项仍进行中。
