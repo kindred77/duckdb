@@ -1020,6 +1020,8 @@ void AccumulateMetrics(ScanReadMetrics &target, const ScanReadMetrics &source) n
 	target.candidate_rows += source.candidate_rows;
 	target.visible_rows += source.visible_rows;
 	target.predicate_rows += source.predicate_rows;
+	target.filter_project_ns += source.filter_project_ns;
+	target.predicate_utf8_ns += source.predicate_utf8_ns;
 	target.predicate_evaluations += source.predicate_evaluations;
 	target.predicate_null_checks += source.predicate_null_checks;
 	target.predicate_source_utf8_checks += source.predicate_source_utf8_checks;
@@ -1198,6 +1200,8 @@ OperatorMetrics::CounterSnapshot CursorCounters(const ScanReadMetrics &metrics) 
 	counters["rocks_scan.total.candidate_rows"] = metrics.candidate_rows;
 	counters["rocks_scan.total.visible_rows"] = metrics.visible_rows;
 	counters["rocks_scan.total.predicate_rows"] = metrics.predicate_rows;
+	counters["rocks_scan.total.filter_project_ns"] = metrics.filter_project_ns;
+	counters["rocks_scan.total.predicate_utf8_ns"] = metrics.predicate_utf8_ns;
 	counters["rocks_scan.total.predicate_evaluations"] = metrics.predicate_evaluations;
 	counters["rocks_scan.total.predicate_null_checks"] = metrics.predicate_null_checks;
 	counters["rocks_scan.total.predicate_source_utf8_checks"] = metrics.predicate_source_utf8_checks;
@@ -1274,6 +1278,7 @@ struct RocksScanState final : public LocalTableFunctionState {
 	std::optional<ScanReadMetrics> completed_metrics;
 	idx_t metrics_source = 0;
 	uint64_t native_filter_input_rows = 0, native_selected_rows = 0, native_output_rows = 0;
+	uint64_t native_filter_ns = 0, full_prepare_ns = 0, full_publish_ns = 0;
 	uint64_t native_scan_rows_copied = 0, native_compact_output_reserved_bytes = 0;
 	uint64_t row_targets_encoded = 0;
 	uint64_t row_target_encode_ns = 0;
@@ -1754,8 +1759,11 @@ unique_ptr<LocalTableFunctionState> InitializeScanLocal(ExecutionContext &contex
 }
 
 idx_t SelectNativeRows(RocksScanState &state, DataChunk &scanned, SelectionVector &selection) {
-	if (state.profiled && (!state.filters.empty() || state.evaluator)) {
+	Profiler timer;
+	const bool measure = state.profiled && (!state.filters.empty() || state.evaluator);
+	if (measure) {
 		state.native_filter_input_rows += scanned.size();
+		timer.Start();
 	}
 	idx_t remaining = scanned.size();
 	selection.Initialize(nullptr);
@@ -1781,6 +1789,9 @@ idx_t SelectNativeRows(RocksScanState &state, DataChunk &scanned, SelectionVecto
 		}
 		selection = std::move(combined);
 		remaining = count;
+	}
+	if (measure) {
+		state.native_filter_ns += timer.ElapsedNanos();
 	}
 	if (state.profiled) {
 		state.native_selected_rows += remaining;
@@ -2047,6 +2058,10 @@ void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &
 			}
 			return;
 		}
+		Profiler timer;
+		if (state.profiled) {
+			timer.Start();
+		}
 		DataChunk scanned;
 		scanned.Initialize(BufferManager::GetBufferManager(*context.db).GetBufferAllocator(), state.scan_types,
 		                   state.initialize_columns, MaxValue<idx_t>(batch.data.size(), 1));
@@ -2069,6 +2084,9 @@ void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &
 			batch.Pin(scanned.data[index]);
 		}
 		scanned.SetChildCardinality(batch.data.size());
+		if (state.profiled) {
+			state.full_prepare_ns += timer.ElapsedNanos();
+		}
 		SelectionVector selection;
 		const auto remaining = SelectNativeRows(state, scanned, selection);
 		if (remaining == 0) {
@@ -2081,6 +2099,9 @@ void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &
 				}
 			}
 		}
+		if (state.profiled) {
+			timer.Start();
+		}
 		if (remaining != scanned.size()) {
 			scanned.Slice(selection, remaining);
 		}
@@ -2092,6 +2113,9 @@ void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &
 			}
 		}
 		PublishScanOutput(state, scanned, output);
+		if (state.profiled) {
+			state.full_publish_ns += timer.ElapsedNanos();
+		}
 		return;
 	}
 	output.Reset();
@@ -2128,7 +2152,10 @@ void GetMetrics(TableFunctionGetMetricsInput &input) {
 	if (!lookup && state.read_mode == ScanReadMode::Full) {
 		counters["rocks_scan.native.scan_rows_copied"] = state.native_scan_rows_copied;
 		counters["rocks_scan.native.compact_output_reserved_bytes"] = state.native_compact_output_reserved_bytes;
+		counters["rocks_scan.native.full_prepare_ns"] = state.full_prepare_ns;
+		counters["rocks_scan.native.full_publish_ns"] = state.full_publish_ns;
 	}
+	counters["rocks_scan.native.filter_ns"] = state.native_filter_ns;
 	counters["rocks_scan.native.filter_input_rows"] = state.native_filter_input_rows;
 	counters["rocks_scan.native.selected_rows"] = state.native_selected_rows;
 	counters["rocks_scan.native.output_rows"] = state.native_output_rows;

@@ -6,7 +6,7 @@
 
 F:/db_test_data/storage_tuning_20261213 下 A 为 evidence/delta_slice_20261217a/delta_slice_base_01，B 为 evidence/delta_string_range_20261217a/delta_string_range_01。runs/delta_slice_base_01 和 delta_string_range_01 各通过 17 项，含空区间、范围外损坏、长串所有权、重复位置、旧快照和私有合并。默认压缩 runs/delta_slice_default_{a1,b1,b2,a2} 各 545 条流水线记录和 280 条阶段计数，compare.py b1 b2 a2 复核四轮计划、计数及非时间字段完全一致，冻结和内存检查通过。
 
-单位 ms。前三列为每状态八个查询独立诊断的中位数，散写包含逐行检查。SQL 取密集范围聚合 query 3 去首轮后三次中位数。
+单位 ms。前三列为每状态八个查询独立诊断的中位数，散写包含逐行检查。SQL 取密集复合条件聚合 query 3 去首轮后三次中位数。
 
 |轮次|密集散写|热点删除散写|密集 Delta 阶段|Rocks SQL|原生 SQL|
 |---|---:|---:|---:|---:|---:|
@@ -15,7 +15,7 @@ F:/db_test_data/storage_tuning_20261213 下 A 为 evidence/delta_slice_20261217a
 |B2|2.282|1.680|6.246|61.989|20.743|
 |A2|4.447|2.891|8.441|64.535|20.647|
 
-密集散写下降约 49%，热点删除下降约 42%。稀疏范围 SQL 56.456、57.412、56.758、57.212 ms，未见一致收益。该夹具衡量带 PK 表普通列过滤与聚合，单线程手工落地。密集范围仍约为原生三倍，不能外推到默认后台、真正无主键表或其他平台。
+密集散写下降约 49%，热点删除下降约 42%。稀疏复合条件 SQL 56.456、57.412、56.758、57.212 ms，未见一致收益。该夹具衡量带 PK 表普通列过滤与聚合，单线程手工落地。密集复合条件仍约为原生三倍，不能外推到默认后台、真正无主键表或其他平台。
 
 证据维护记录：创建本次 A 目录时误用了旧 delta_slice_20261217a 目录，覆盖了 run.py 和 archive_image.py。已用同期 scan_stages_20261217a 的脚本恢复，run.py SHA-256 与旧 delta_slice_a1/inputs.json 一致。archive_image.py 没有独立原始哈希，恢复版的源码集合与六个旧镜像相同，逐项复核六份 source_identity.json 的源码及模块哈希通过。历史 runs 未覆盖。本次 A 的定向驱动副本留在 delta_string_range_20261217a/run.py。
 
@@ -25,7 +25,7 @@ F:/db_test_data/storage_tuning_20261213 下 A 为 evidence/delta_slice_20261217a
 
 F:/db_test_data/storage_tuning_20261213 下 A 为 evidence/delta_iterator_20261217a/delta_iterator_01，B 为 evidence/delta_bulk_20261217a/delta_bulk_01，归档源码仅 storage_data.cpp 不同。B 的 runs/delta_bulk_01 定向 15 项通过，含范围、游标、未选中损坏、旧快照及 PK。首组调用 scan.py 时漏传 default，按未压缩诊断保留 runs/delta_bulk_{a1,b1,b2,a2}。另跑默认压缩 runs/delta_bulk_default_{a1,b1}。分别用 compare.py、default_compare.py 复核。每轮 545 条流水线记录、280 条分阶段计数，组内计划、阶段及非时间字段相同，冻结和内存检查通过，无跳过。均为手工落地、单前台线程的代表测量。
 
-单位 ms。位置、散写和 Delta 阶段取八个查询各一次独立 rocks_work 诊断的中位数。SQL 为密集普通列范围聚合 query 3，排除 sample 0 后取三次中位数。
+单位 ms。位置、散写和 Delta 阶段取八个查询各一次独立 rocks_work 诊断的中位数。SQL 为密集普通列复合条件聚合 query 3，排除 sample 0 后取三次中位数。
 
 |组别|密集位置|密集散写|密集 Delta 阶段|热点删除位置|Rocks SQL|原生 SQL|
 |---|---:|---:|---:|---:|---:|---:|
@@ -36,7 +36,7 @@ F:/db_test_data/storage_tuning_20261213 下 A 为 evidence/delta_iterator_202612
 |默认压缩 A1|1.638|4.451|9.761|2.140|66.870|21.200|
 |默认压缩 B1|0.371|4.453|8.556|1.462|64.392|20.625|
 
-密集位置成本下降约 77%，稀疏默认压缩为 0.066→0.057 ms。密集范围两版仍检查 266240 个位置、读取 1040 个 Base 页及 260 个 Delta 页。未压缩 SQL 略慢，默认压缩仅一对，不能确认整句稳定改善。默认密集范围单次认证出现 22.07→39.37 ms 波动。后续聚焦 Delta 散写中的整页字符串检查和复制，保持区间外校验及结果所有权。
+密集位置成本下降约 77%，稀疏默认压缩为 0.066→0.057 ms。密集复合条件两版仍检查 266240 个位置、读取 1040 个 Base 页及 260 个 Delta 页。未压缩 SQL 略慢，默认压缩仅一对，不能确认整句稳定改善。默认密集复合条件单次认证出现 22.07→39.37 ms 波动。后续聚焦 Delta 散写中的整页字符串检查和复制，保持区间外校验及结果所有权。
 
 ## 部分页索引命中复核
 

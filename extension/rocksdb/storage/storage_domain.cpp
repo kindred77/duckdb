@@ -2057,6 +2057,7 @@ struct ColumnScanCursor::State {
 		if (!rows || predicates.empty()) {
 			return;
 		}
+		ScanReadTimer filter_time(Metrics(), &ScanReadMetrics::filter_project_ns);
 		if (auto *m = Metrics()) {
 			m->predicate_rows += rows;
 		}
@@ -2081,6 +2082,7 @@ struct ColumnScanCursor::State {
 				}
 			}
 			if (binding.validate_source && column.GetType().id() == LogicalTypeId::VARCHAR) {
+				ScanReadTimer text_time(Metrics(), &ScanReadMetrics::predicate_utf8_ns);
 				auto values = column.Values<string_t>();
 				for (idx_t row = 0; row < remaining; ++row) {
 					Check();

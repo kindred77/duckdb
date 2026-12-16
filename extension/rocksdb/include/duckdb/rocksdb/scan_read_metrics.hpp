@@ -35,6 +35,8 @@ struct ScanReadMetrics {
 	// Visible source-value validation attempts, distinct from predicate evaluation.
 	std::uint64_t predicate_source_utf8_checks {0};
 	std::uint64_t predicate_source_null_checks {0};
+	std::uint64_t filter_project_ns {0};
+	std::uint64_t predicate_utf8_ns {0}; // Included in filter_project_ns.
 	std::uint64_t matched_rows {0}; // successful precise filtering, before slicing
 	std::uint64_t returned_rows {0};
 	std::uint64_t output_batches {0};

@@ -1840,6 +1840,10 @@ TEST_CASE("Rocks SQL profiling reports original cumulative source work after EOF
 			const auto info = RocksProfile(connection);
 			REQUIRE_FALSE(info.empty());
 			REQUIRE(info.at("rocks_scan.read_mode") == "full");
+			REQUIRE(RocksCounter(info, "rocks_scan.native.filter_ns") == 0);
+			REQUIRE(RocksCounter(info, "rocks_scan.total.filter_project_ns") == 0);
+			REQUIRE(RocksCounter(info, "rocks_scan.native.full_prepare_ns") > 0);
+			REQUIRE(RocksCounter(info, "rocks_scan.native.full_publish_ns") > 0);
 			REQUIRE(RocksCounter(info, "rocks_scan.total.candidate_rows") == 6000);
 			REQUIRE(RocksCounter(info, "rocks_scan.total.returned_rows") == 6000);
 			REQUIRE(RocksCounter(info, "rocks_scan.total.base_rows_decoded") == 12000);
@@ -1886,6 +1890,8 @@ TEST_CASE("Rocks SQL profiling reports original cumulative source work after EOF
 		const auto selective = RocksProfile(connection);
 		REQUIRE(RocksCounter(selective, "rocks_scan.total.returned_rows") == 2);
 		REQUIRE(RocksCounter(selective, "rocks_scan.total.rows_pruned") == 4096);
+		REQUIRE(RocksCounter(selective, "rocks_scan.total.filter_project_ns") > 0);
+		REQUIRE(RocksCounter(selective, "rocks_scan.total.predicate_utf8_ns") == 0);
 		REQUIRE(RocksCounter(selective, "rocks_scan.native.output_rows") == 2);
 		auto limited = RunQuery(connection, "SELECT id FROM rocks.main.t LIMIT 1");
 		REQUIRE(limited->RowCount() == 1);
@@ -2004,6 +2010,7 @@ TEST_CASE("Original SQL source metrics preserve EOF failure and disabled observa
 	function.get_metrics(measure);
 	if (mode == 0) {
 		REQUIRE(observed.GetExtraInfo().find("rocks_scan.total.returned_rows") == observed.GetExtraInfo().end());
+		REQUIRE(observed.GetExtraInfo().find("rocks_scan.native.filter_ns") == observed.GetExtraInfo().end());
 	} else {
 		REQUIRE(RocksCounter(observed.GetExtraInfo(), "rocks_scan.total.returned_rows") == (mode == 2   ? 4
 		                                                                                    : mode == 3 ? 0
@@ -2015,6 +2022,8 @@ TEST_CASE("Original SQL source metrics preserve EOF failure and disabled observa
 		REQUIRE(RocksCounter(observed.GetExtraInfo(), "rocks_scan.native.scan_rows_copied") == 0);
 		if (mode == 3) {
 			REQUIRE(RocksCounter(observed.GetExtraInfo(), "rocks_scan.total.base_gets") == 0);
+			REQUIRE(RocksCounter(observed.GetExtraInfo(), "rocks_scan.native.filter_ns") == 0);
+			REQUIRE(RocksCounter(observed.GetExtraInfo(), "rocks_scan.native.full_publish_ns") == 0);
 		}
 	}
 	if (mode == 5) {
@@ -3444,6 +3453,8 @@ TEST_CASE("Native PK equality access uses original index and preserves complete 
 					REQUIRE(RocksCounter(metrics, "rocks_scan.native.primary_lookup_requests") == 129);
 					REQUIRE(RocksCounter(metrics, "rocks_scan.native.primary_lookup_batches") == 1);
 					REQUIRE(RocksCounter(metrics, "rocks_scan.native.filter_input_rows") == 128);
+					REQUIRE(RocksCounter(metrics, "rocks_scan.native.filter_ns") > 0);
+					REQUIRE(metrics.find("rocks_scan.native.full_publish_ns") == metrics.end());
 					REQUIRE(RocksCounter(metrics, "rocks_scan.lookup.runtime_filter_columns") == 1);
 					REQUIRE(RocksCounter(metrics, "rocks_scan.lookup.runtime_filter_metadata_reserved_bytes") > 0);
 				}
@@ -10291,12 +10302,17 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		fs.Write(*output, text.data(), text.size(), 0);
 	}
 	unique_ptr<FileHandle> proof, plans, source_threads, cpu_proof, concurrent_proof, request_proof, io_proof, io_state;
-	unique_ptr<FileHandle> scan_stages;
+	unique_ptr<FileHandle> scan_stages, scan_timing;
 	if (tuning && !proof_path.empty()) {
 		scan_stages = fs.OpenFile(proof_path + ".scan_stages.csv",
 		                          FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
 		string header = "phase,query,read_mode,stage,counter,value\n";
 		fs.Write(*scan_stages, header.data(), header.size(), 0);
+		scan_timing = fs.OpenFile(proof_path + ".scan_timing.csv",
+		                          FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		header = "phase,query,read_mode,filter_ns,full_prepare_ns,full_publish_ns,predicate_rows,filter_project_ns,"
+		         "predicate_source_utf8_checks,predicate_utf8_ns\n";
+		fs.Write(*scan_timing, header.data(), header.size(), 0);
 	}
 	unique_ptr<FileHandle> operators;
 	if (operator_profile) {
@@ -11037,6 +11053,22 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 						}
 					}
 					fs.Write(*scan_stages, lines.data(), lines.size(), fs.GetFileSize(*scan_stages));
+					auto timing = prefix + std::to_string(RocksCounter(info, "rocks_scan.native.filter_ns"));
+					for (const auto counter : {"full_prepare_ns", "full_publish_ns"}) {
+						timing += ",";
+						if (info.at("rocks_scan.read_mode") == "full") {
+							timing += std::to_string(RocksCounter(info, string("rocks_scan.native.") + counter));
+						}
+					}
+					for (const auto counter :
+					     {"predicate_rows", "filter_project_ns", "predicate_source_utf8_checks", "predicate_utf8_ns"}) {
+						timing += ",";
+						if (info.at("rocks_scan.read_mode") != "pk_lookup") {
+							timing += std::to_string(RocksCounter(info, string("rocks_scan.total.") + counter));
+						}
+					}
+					timing += "\n";
+					fs.Write(*scan_timing, timing.data(), timing.size(), fs.GetFileSize(*scan_timing));
 				}
 				report_source(phase, "rocks_sql", query, RocksCounter(info, "rocks_scan.native.output_rows"), info);
 				if (operator_profile && query == 6) {
