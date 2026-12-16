@@ -19,6 +19,56 @@
 
 namespace duckdb {
 
+struct CSEOccurrencePaths {
+	vector<idx_t> first;
+	vector<vector<idx_t>> repeated;
+	vector<idx_t> conditional;
+
+	const vector<idx_t> &First() const {
+		return repeated.empty() ? first : repeated.front();
+	}
+
+	void Append(const vector<idx_t> &path, bool short_circuited) {
+		if (repeated.empty()) {
+			repeated.push_back(std::move(first));
+		}
+		if (short_circuited) {
+			conditional.push_back(repeated.size());
+		}
+		repeated.push_back(path);
+	}
+};
+
+//! Resolve representatives against the current immutable projection, never a prior callback's references.
+struct CSEProjectionCounts {
+	unordered_map<hash_t, vector<idx_t>> buckets;
+	vector<CSEOccurrencePaths> paths;
+	idx_t root = 0;
+	idx_t recorded = 0;
+	idx_t collected = 0;
+	vector<CommonSubExpression> expressions;
+
+	const Expression &Resolve(const LogicalOperator &op, idx_t entry, const std::function<void()> &checkpoint) const {
+		const auto &path = paths.at(entry).First();
+		optional_ptr<const Expression> current = op.expressions.at(path.front()).get();
+		for (idx_t level = 1; level < path.size(); level++) {
+			idx_t index = 0;
+			optional_ptr<const Expression> next;
+			ExpressionIterator::EnumerateChildren(*current, [&](const Expression &child) {
+				checkpoint();
+				if (index++ == path[level]) {
+					next = child;
+				}
+			});
+			if (!next) {
+				throw InternalException("Invalid CSE expression path");
+			}
+			current = next;
+		}
+		return *current;
+	}
+};
+
 namespace {
 
 struct CSEExpressionHash {
@@ -38,12 +88,6 @@ struct CSENode {
 	optional_idx analysis_index;
 };
 
-struct CSEOccurrencePaths {
-	vector<idx_t> first;
-	vector<vector<idx_t>> repeated;
-	vector<idx_t> conditional;
-};
-
 struct CSEAnalysisState {
 	CSEAnalysisState(const std::function<void()> &checkpoint, CommonSubExpressionAnalysis &result)
 	    : checkpoint(checkpoint), result(result), inline_filters(&checkpoint) {
@@ -56,15 +100,34 @@ struct CSEAnalysisState {
 			occurrences.push_back({path, {}, {}});
 			return;
 		}
-		auto &entry = occurrences[node.analysis_index.GetIndex()];
-		if (entry.repeated.empty()) {
-			entry.repeated.push_back(std::move(entry.first));
-		}
-		if (conditional) {
-			entry.conditional.push_back(entry.repeated.size());
-		}
-		entry.repeated.push_back(path);
+		occurrences[node.analysis_index.GetIndex()].Append(path, conditional);
 	}
+
+	void CountProjection(const Expression &expr, bool conditional) {
+		// A stop inside a root re-enters its traversal. Only commit each occurrence once.
+		if (visited++ < counts->recorded) {
+			return;
+		}
+		const auto hash = CSEExpressionHash {&checkpoint}(expr);
+		auto &bucket = counts->buckets[hash];
+		for (auto entry : bucket) {
+			const auto &representative = counts->Resolve(*projection, entry, checkpoint);
+			if (SharedExpressionEquality {&checkpoint}(expr, representative)) {
+				counts->paths[entry].Append(path, conditional);
+				counts->recorded++;
+				return;
+			}
+		}
+		if (!conditional) {
+			bucket.push_back(counts->paths.size());
+			counts->paths.push_back({path, {}, {}});
+		}
+		counts->recorded++;
+	}
+
+	optional_ptr<const LogicalOperator> projection;
+	optional_ptr<CSEProjectionCounts> counts;
+	idx_t visited = 0;
 
 	bool FirstInlineFilter(const Expression &expression) {
 		const auto slot = inline_filters.Bind(expression, inline_origins.size());
@@ -164,13 +227,17 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 	// Memo analysis already excludes fallible candidates after counting.
 	if (expression_class != ExpressionClass::BOUND_AGGREGATE && nonvolatile && !state.inside_try && !kept_filter_root &&
 	    (state.analysis || expression_class != ExpressionClass::BOUND_CONJUNCTION || !expr.CanThrow())) {
-		// The first occurrence must be unconditional.
-		auto node =
-		    state.short_circuited ? state.expression_count.find(expr) : state.expression_count.try_emplace(expr).first;
-		if (node != state.expression_count.end()) {
-			node->second.count++;
-			if (state.analysis) {
-				state.analysis->RecordOccurrence(node->second, state.short_circuited);
+		if (state.analysis && state.analysis->counts) {
+			state.analysis->CountProjection(expr, state.short_circuited);
+		} else {
+			// The first occurrence must be unconditional.
+			auto node = state.short_circuited ? state.expression_count.find(expr)
+			                                  : state.expression_count.try_emplace(expr).first;
+			if (node != state.expression_count.end()) {
+				node->second.count++;
+				if (state.analysis) {
+					state.analysis->RecordOccurrence(node->second, state.short_circuited);
+				}
 			}
 		}
 	}
@@ -452,30 +519,51 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 	}
 	CSEAnalysisState analysis(checkpoint, result);
 	CSEReplacementState state(analysis);
-	if (projection) {
-		for (auto root : progress->scalar_roots) {
-			analysis.path = {root};
-			CountExpressions(*op.expressions[root], state);
-		}
-	} else {
-		CountOperatorExpressions(op, state);
-	}
-	for (const auto &entry : state.expression_count) {
-		checkpoint();
-		if (entry.second.count <= 1) {
-			continue;
-		}
+	auto collect = [&](const Expression &expr, CSEOccurrencePaths &paths, vector<CommonSubExpression> &expressions) {
 		if (inputs.empty()) {
 			index_inputs();
 		}
-		const auto &expr = entry.first.get();
 		column_binding_set_t used;
 		vector<ColumnBinding> ordered;
 		idx_t node_count = 0;
 		if (CollectShareableInputs(expr, inputs, used, ordered, node_count, checkpoint) && !expr.CanThrow()) {
-			auto &paths = analysis.occurrences[entry.second.analysis_index.GetIndex()];
-			result.expressions.push_back(
+			expressions.push_back(
 			    {std::move(paths.repeated), node_count, std::move(ordered), std::move(paths.conditional)});
+		}
+	};
+	if (projection) {
+		if (!progress->counts) {
+			progress->counts = make_shared_ptr<CSEProjectionCounts>();
+		}
+		auto &counts = *progress->counts;
+		analysis.projection = op;
+		analysis.counts = counts;
+		for (; counts.root < progress->scalar_roots.size(); counts.root++) {
+			auto root = progress->scalar_roots[counts.root];
+			analysis.path = {root};
+			analysis.visited = 0;
+			CountExpressions(*op.expressions[root], state);
+			counts.recorded = 0;
+		}
+		// First unconditional occurrences are already in visitor order.
+		for (; counts.collected < counts.paths.size(); counts.collected++) {
+			checkpoint();
+			auto &paths = counts.paths[counts.collected];
+			if (!paths.repeated.empty()) {
+				collect(counts.Resolve(op, counts.collected, checkpoint), paths, counts.expressions);
+			}
+		}
+		result.expressions = std::move(counts.expressions);
+		result.input_slots = std::move(progress->slots);
+		*progress = InputProgress();
+		return result;
+	}
+	CountOperatorExpressions(op, state);
+	for (const auto &entry : state.expression_count) {
+		checkpoint();
+		if (entry.second.count > 1) {
+			collect(entry.first.get(), analysis.occurrences[entry.second.analysis_index.GetIndex()],
+			        result.expressions);
 		}
 	}
 	std::sort(result.expressions.begin(), result.expressions.end(),

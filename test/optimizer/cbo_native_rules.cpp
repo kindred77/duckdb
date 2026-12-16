@@ -248,6 +248,73 @@ TEST_CASE("CBO common expression generation resumes after occurrence selection",
 	con.Rollback();
 }
 
+TEST_CASE("Dense projection CSE resumes counting and disjoint occurrence selection",
+          "[cbo][cbo_native_rules][cbo_dense_cse]") {
+	const idx_t classes = GENERATE(1, 64);
+	const idx_t slice = GENERATE(63, 64, 65);
+	CAPTURE(classes, slice);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	string inputs, outputs;
+	for (idx_t i = 0; i < classes; i++) {
+		inputs += (i ? ", " : "") + string("i AS c") + to_string(i);
+	}
+	for (idx_t i = 0; i < 128; i++) {
+		outputs += (i ? ", " : "") + string("sign(sign(c") + to_string(i % classes) + "))";
+	}
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT " + outputs + " FROM (SELECT " + inputs + " FROM range(8) t(i)) w");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Optimizer optimizer(*planner.binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeCommonSubExpressionRules(registry);
+	for (const bool sliced : {false, true}) {
+		CAPTURE(sliced);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(planner.plan->Copy(*con.context));
+		auto source = memo.GetRepresentativeExpressionId(root);
+		SearchBudget budget(*con.context, 50000);
+		NativeRuleSearch search(optimizer, memo, budget, registry);
+		if (sliced) {
+			auto status = SchedulerResult::BUDGET_EXHAUSTED;
+			for (idx_t i = 0; i < 512 && status != SchedulerResult::COMPLETED; i++) {
+				const auto before = budget.GetConsumedWork();
+				SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+				status = search.Explore(root);
+				REQUIRE(budget.GetConsumedWork() - before <= slice);
+				if (search.GetCandidateRecords().empty()) {
+					REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
+				}
+			}
+			REQUIRE(status == SchedulerResult::COMPLETED);
+		} else {
+			REQUIRE(search.ApplyRule(source, RuleId(0)) == NativeRuleResult::COMPLETED);
+		}
+		REQUIRE(search.GetCandidateRecords().size() == 1);
+		auto &candidate = search.GetCandidateRecords()[0];
+		REQUIRE(candidate.source == source);
+		auto shared = memo.ExtractLogicalPlan(candidate.insertion.expression, *planner.binder, budget);
+		REQUIRE(shared->children.at(0)->expressions.size() == classes);
+		REQUIRE(shared->expressions.size() == 128);
+		for (idx_t i = 0; i < 128; i++) {
+			auto &column = shared->expressions[i]->Cast<BoundColumnRefExpression>();
+			CHECK(column.Binding().column_index == ProjectionIndex(i % classes));
+		}
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(shared)));
+		REQUIRE_NO_FAIL(*result);
+		auto &rows = result->Collection();
+		REQUIRE(rows.Count() == 8);
+		for (idx_t row = 0; row < rows.Count(); row++) {
+			for (idx_t column = 0; column < 128; column++) {
+				CHECK(rows.GetValue(column, row) == Value::TINYINT(row == 0 ? 0 : 1));
+			}
+		}
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO common expression candidates share evaluation and keep the original plan",
           "[cbo][cbo_native_rules][cbo_cse_candidate]") {
 	const idx_t profile = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
