@@ -3420,6 +3420,15 @@ TEST_CASE("Native PK equality access uses original index and preserves complete 
 				expected = RunQuery(connection, "SELECT id,value FROM oracle" + nullable_suffix);
 				actual = RunQuery(connection, "SELECT id,value FROM rocks.main.t" + nullable_suffix);
 				EqualStorageColumns(actual->Collection(), expected->Collection());
+				const auto nullable_metrics = RocksProfile(connection);
+				if (!use_cbo && !text_key && !external) {
+					REQUIRE(nullable_metrics.at("rocks_scan.read_mode") == "pk_lookup");
+				}
+				if (nullable_metrics.at("rocks_scan.read_mode") == "pk_lookup") {
+					REQUIRE(RocksCounter(nullable_metrics, "rocks_scan.native.primary_lookup_requests") == 129);
+					REQUIRE(RocksCounter(nullable_metrics, "rocks_scan.native.primary_lookup_batches") == 1);
+					REQUIRE(RocksCounter(nullable_metrics, "rocks_scan.lookup.runtime_filter_columns") == 1);
+				}
 			}
 			Execute(connection, "PREPARE pkm AS SELECT id,value FROM rocks.main.t WHERE id=$1 OR id=$2 ORDER BY id");
 			for (const idx_t second : {idx_t(19), idx_t(17), idx_t(40000)}) {

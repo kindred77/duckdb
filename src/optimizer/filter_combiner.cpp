@@ -972,22 +972,35 @@ FilterPushdownResult FilterCombiner::TryPushdownInFilter(TableFilterSet &table_f
 	auto proj_index = column_ref.Binding().column_index;
 
 	//! check if all children are const expr
-	bool children_constant = true;
+	bool children_constant = true, has_null = false;
 	for (size_t i {1}; i < func.GetChildren().size(); i++) {
 		if (func.GetChildren()[i]->GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
 			children_constant = false;
 			break;
 		}
-		auto &const_value_expr = func.GetChildren()[i]->Cast<BoundConstantExpression>();
-		if (const_value_expr.GetValue().IsNull()) {
-			// cannot simplify NULL values
-			children_constant = false;
-			break;
-		}
+		has_null |= func.GetChildren()[i]->Cast<BoundConstantExpression>().GetValue().IsNull();
 	}
 	if (!children_constant) {
 		// all children must be constant
 		return FilterPushdownResult::NO_PUSHDOWN;
+	}
+	if (has_null) {
+		vector<Value> non_null_values;
+		for (idx_t i = 1; i < func.GetChildren().size(); ++i) {
+			const auto &value = func.GetChildren()[i]->Cast<BoundConstantExpression>().GetValue();
+			if (!value.IsNull()) {
+				non_null_values.push_back(value);
+			}
+		}
+		if (non_null_values.empty()) {
+			return FilterPushdownResult::NO_PUSHDOWN;
+		}
+		// A TRUE result must match a non-NULL value. Keep the original three-valued predicate as the residual.
+		const auto type = non_null_values.front().type();
+		auto hint = ExpressionFilter::CreateInExpression(CreateFilterTargetExpression(*func.GetChildren()[0]),
+		                                                 std::move(non_null_values));
+		table_filters.PushFilter(proj_index, CreateOptionalExpressionFilter(std::move(hint), type));
+		return FilterPushdownResult::PUSHED_DOWN_PARTIALLY;
 	}
 	auto &fst_const_value_expr = func.GetChildren()[1]->Cast<BoundConstantExpression>();
 	auto &type = fst_const_value_expr.GetValue().type();
