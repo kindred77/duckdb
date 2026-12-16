@@ -6011,6 +6011,8 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	const bool smoke = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITERS_SMOKE").empty();
 	const bool profile = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_PROFILE").empty();
 	const auto mutation_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_MUTATIONS");
+	const auto swap_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_SWAP_RANGES");
+	REQUIRE((swap_mode.empty() || swap_mode == "1"));
 	REQUIRE((mutation_mode.empty() || mutation_mode == "1"));
 	const bool mutations = !mutation_mode.empty();
 	const auto tablet_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WRITER_TABLETS");
@@ -6107,6 +6109,12 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 			if (!selected_case.empty() && selected_case != label) {
 				continue;
 			}
+			const bool swap_ranges = !swap_mode.empty();
+			REQUIRE((!swap_ranges || (mutations && clients == 2)));
+			// The same permutation maps writers to ranges and receipt buckets back to writers.
+			auto exchange_range = [swap_ranges](idx_t index) {
+				return swap_ranges && index < 2 ? 1 - index : index;
+			};
 			const auto database_path = TestCreatePath("multiwriter-" + label + ".duckdb");
 			const auto root = TestCreatePath("multiwriter-" + label + "-rocks");
 			const string target = rocks ? "mw.main.t" : "t";
@@ -6173,6 +6181,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 				}
 				append(*config_file, label + ",tablets," + std::to_string(multiple_tablets ? 2 : 1) + "\n" + label +
 				                         ",check_gc," + std::to_string(check_gc) + "\n");
+				append(*config_file, label + ",swap_ranges," + std::to_string(swap_ranges) + "\n");
 				append(*config_file, label + ",mutations," + std::to_string(mutations) + "\n" + label +
 				                         ",request_stride," + std::to_string(request_stride) + "\n" + label +
 				                         ",profile," + std::to_string(profile) + "\n" + label + ",seconds," +
@@ -6505,8 +6514,8 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 								if (request == request_stride) {
 									throw InvalidInputException("Multiwriter request budget exhausted");
 								}
-								const auto first =
-								    (mutations ? 0 : seed_rows) + (client * request_stride + request) * batch_rows;
+								const auto first = (mutations ? 0 : seed_rows) +
+								                   (exchange_range(client) * request_stride + request) * batch_rows;
 								const auto sql = "INSERT INTO " + target + " SELECT i," + pattern("i") +
 								                 " FROM range(" + std::to_string(first) + "," +
 								                 std::to_string(first + batch_rows) + ") r(i)";
@@ -6640,7 +6649,8 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 										if (!stream_id && !visible[bucket]) {
 											throw InvalidInputException("Mutation read lost an entire bucket");
 										}
-										const idx_t client = bucket / request_stride, request = bucket % request_stride;
+										const idx_t client = exchange_range(bucket / request_stride);
+										const idx_t request = bucket % request_stride;
 										if (client >= clients) {
 											if (changed) {
 												throw InvalidInputException(
@@ -6828,7 +6838,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 						                    std::to_string(sample.begin) + "," + std::to_string(sample.end) + "," +
 						                    std::to_string(sample.state) + ",64\n");
 						if (sample.state == 1) {
-							committed.push_back(uint32_t(client * request_stride + request));
+							committed.push_back(uint32_t(exchange_range(client) * request_stride + request));
 							++successful[client];
 						}
 						if (!sample.error.empty()) {
