@@ -8341,7 +8341,8 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 	const bool planning_probe = write_probe_mode == "planning";
 	const bool commit_probe = write_probe_mode == "commit";
 	const bool background_capacity = write_probe_mode == "capacity_background";
-	const bool mixed_live = write_probe_mode == "background_mixed_trace";
+	const bool product_live = write_probe_mode == "product_mixed_trace";
+	const bool mixed_live = write_probe_mode == "background_mixed_trace" || product_live;
 	const bool background_trace = write_probe_mode == "background_live_trace" || mixed_live;
 	const bool sync_pair = write_probe_mode == "sync_pair";
 	const auto pair_layout = sync_pair ? FileSystem::GetEnvVariable("DUCKDB_ROCKS_PAIR_LAYOUT") : string();
@@ -8363,12 +8364,16 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
 	auto &manager = BufferManager::GetBufferManager(*host.instance);
 	auto &fs = FileSystem::GetFileSystem(*host.instance);
-	auto native = domain_detail::CreateHostNativeResources(manager);
-	auto live_runtime = background_live ? std::make_shared<BaseMaintenance>(*host.instance, native) : nullptr;
-	RegisterTestNativeStorage(*host.instance, "rocks_wide_test", native, true, live_runtime,
-	                          page_probe.empty() ? 0 : delta_rows);
+	auto native = product_live ? nullptr : domain_detail::CreateHostNativeResources(manager);
+	auto live_runtime =
+	    background_live && !product_live ? std::make_shared<BaseMaintenance>(*host.instance, native) : nullptr;
+	if (!product_live) {
+		RegisterTestNativeStorage(*host.instance, "rocks_wide_test", native, true, live_runtime,
+		                          page_probe.empty() ? 0 : delta_rows);
+	}
 	const auto root = TestCreatePath("wide-capacity-rocks");
-	const auto attach = "ATTACH " + SQLString::ToString(root) + " AS wide (TYPE rocks_wide_test)";
+	const auto attach = "ATTACH " + SQLString::ToString(root) +
+	                    (product_live ? " AS wide (TYPE rocksdb)" : " AS wide (TYPE rocks_wide_test)");
 	Execute(writer, attach);
 	string definition = "id BIGINT PRIMARY KEY", projection = "id", values = "i";
 	vector<LogicalType> types {LogicalType::BIGINT};
@@ -8779,6 +8784,41 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 		for (auto &worker : workers) {
 			worker.join();
 		}
+		unique_ptr<FileHandle> drain;
+		vector<BaseFileRef> protected_files;
+		const auto observe_drain = [&](const string &phase) {
+			auto view = domain->CaptureSnapshot();
+			StatsOptions limits;
+			limits.collect_delta_layout = true;
+			const auto stats = view->GetStats(table, 1, limits);
+			REQUIRE_FALSE(stats.has_more);
+			REQUIRE(stats.delta_layout);
+			uint64_t bytes = 0, retired = 0;
+			for (const auto &chunk : stats.delta_layout->chunks) {
+				bytes += chunk.encoded_bytes;
+			}
+			auto cursor = view->OpenBaseFileScan();
+			while (auto file = cursor->Next()) {
+				if (file->references) {
+					continue;
+				}
+				retired += file->reference.file_size;
+				if (phase == "held") {
+					REQUIRE(protected_files.size() < 256);
+					REQUIRE(fs.FileExists(fs.JoinPath(root, file->reference.relative_locator)));
+					protected_files.push_back(file->reference);
+				}
+			}
+			append(*drain, phase + "," + std::to_string(elapsed()) + "," + std::to_string(view->GetPendingBaseBytes()) +
+			                   "," + std::to_string(stats.delta_layout->chunks.size()) + "," + std::to_string(bytes) +
+			                   "," + std::to_string(retired) + "," + std::to_string(protected_files.size()) + "\n");
+			return retired;
+		};
+		if (product_live) {
+			drain = open(".wide_drain.csv",
+			             "phase,elapsed_us,pending_bytes,delta_chunks,delta_bytes,retired_bytes,protected_files\n");
+			observe_drain("stopped");
+		}
 		if (background_trace) {
 			Logger::Flush(*host.instance);
 			Execute(writer, "SET enable_logging=false");
@@ -8833,8 +8873,25 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 		REQUIRE(published);
 		compare(writer, current_oracle, "live_current", "wide.main.t", deleted);
 		compare(old_reader, oracle, "live_old_after");
+		if (product_live) {
+			REQUIRE(observe_drain("held") > 0);
+		}
 		old_reader.Commit();
 		oracle.Commit();
+		if (product_live) {
+			auto retired = observe_drain("released");
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+			while (retired && std::chrono::steady_clock::now() < deadline) {
+				std::this_thread::sleep_for(std::chrono::seconds(1));
+				retired = observe_drain("wait");
+			}
+			REQUIRE(retired == 0);
+			for (const auto &file : protected_files) {
+				REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, file.relative_locator)));
+			}
+			compare(writer, current_oracle, "live_drained", "wide.main.t", deleted);
+			observe_drain("verified");
+		}
 		Execute(writer, "DETACH wide");
 		domain.reset();
 		Execute(writer, attach);
