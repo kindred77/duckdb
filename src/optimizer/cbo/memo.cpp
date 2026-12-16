@@ -5,6 +5,7 @@
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression/shared_expression_equality.hpp"
 #include <algorithm>
+#include <queue>
 
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/cbo/native_candidate_plan.hpp"
@@ -1583,7 +1584,7 @@ struct Memo::MergeState {
 
 	// A representative can participate in several rounds of congruence closure.
 	void SaveRepresentative(GroupId id, Group &group) {
-		auto entry = representatives.emplace(id.index, Representative());
+		auto entry = representatives.try_emplace(id.index);
 		if (entry.second) {
 			auto &saved = entry.first->second;
 			saved.parents.swap(group.logical_parents);
@@ -2528,15 +2529,41 @@ void Memo::ReindexParents(MergeState &merge) {
 	PlanningCallbackProfiler<0> timer(ProfileCounter(MemoProfileKind::REBUILD));
 	for (;;) {
 		// Only a changed input can alter an expression's normalized key. Parent links also cover passthrough ancestors.
-		// Use the size of the invalidation journal to choose between sorting touched keys and a sequential scan.
+		// Use the size of the invalidation journal to choose between queued members and a sequential scan.
 		const bool dense = merge.versions.size() * 2 >= expressions.size();
 		unordered_map<hash_t, vector<GroupExpressionId>> rebuilt;
-		vector<pair<idx_t, hash_t>> work;
+		vector<pair<idx_t, hash_t>> changed_keys;
+		std::priority_queue<idx_t, vector<idx_t>, std::greater<idx_t>> pending;
+		auto stage_bucket = [&](hash_t hash, idx_t cursor) -> vector<GroupExpressionId> & {
+			auto entry = rebuilt.try_emplace(hash);
+			auto &bucket = entry.first->second;
+			if (!entry.second) {
+				return bucket;
+			}
+			auto original = index.find(hash);
+			if (original == index.end()) {
+				return bucket;
+			}
+			// A newly reached destination can contain unchanged collisions on either side of the cursor.
+			for (auto member : original->second) {
+				merge.Step();
+				if (expressions[member.index]->duplicate.IsValid()) {
+					continue;
+				}
+				if (member.index < cursor) {
+					bucket.push_back(member);
+				} else {
+					pending.push(member.index);
+				}
+			}
+			return bucket;
+		};
 		if (dense) {
 			rebuilt.reserve(index.size());
-			work.reserve(expressions.size());
+			changed_keys.reserve(expressions.size());
 		} else {
-			unordered_set<idx_t> changed;
+			rebuilt.reserve(merge.versions.size());
+			// Seed every affected source bucket once. Compute its members' destinations only when visited.
 			for (auto &entry : merge.versions) {
 				merge.Step();
 				const auto parent = entry.first;
@@ -2547,43 +2574,23 @@ void Memo::ReindexParents(MergeState &merge) {
 				for (auto id : groups[parent]->expressions) {
 					merge.Step();
 					auto &expression = *expressions[id.index];
-					if (!expression.snapshot) {
-						continue;
+					if (expression.snapshot) {
+						stage_bucket(expression.indexed_hash, 0);
 					}
-					auto hash = HashGroupExpression(expression, merge);
-					changed.insert(id.index);
-					rebuilt.try_emplace(expression.indexed_hash);
-					rebuilt.try_emplace(hash);
-					work.emplace_back(id.index, hash);
 				}
 			}
 			for (auto &entry : merge.duplicate_changes) {
 				merge.Step();
-				rebuilt.try_emplace(expressions[entry.first.index]->indexed_hash);
+				stage_bucket(expressions[entry.first.index]->indexed_hash, 0);
 			}
-			// Preserve collisions with unchanged members. Replay in insertion order regardless of hash table order.
-			for (auto &entry : rebuilt) {
-				merge.Step();
-				auto original = index.find(entry.first);
-				if (original == index.end()) {
-					continue;
-				}
-				for (auto id : original->second) {
-					merge.Step();
-					if (!changed.count(id.index) && !expressions[id.index]->duplicate.IsValid()) {
-						work.emplace_back(id.index, entry.first);
-					}
-				}
-			}
-			std::sort(work.begin(), work.end());
 		}
-		idx_t restart_at = DConstants::INVALID_INDEX;
-		const auto count = dense ? expressions.size() : work.size();
-		for (idx_t pos = 0; pos < count; pos++) {
+		bool restart = false;
+		idx_t pos = 0;
+		while (dense ? pos < expressions.size() : !pending.empty()) {
 			merge.Step();
-			const auto i = dense ? pos : work[pos].first;
-			if (i >= restart_at) {
-				break;
+			const auto i = dense ? pos++ : pending.top();
+			if (!dense) {
+				pending.pop();
 			}
 			auto &expression = *expressions[i];
 			if (dense && (!expression.snapshot || expression.duplicate.IsValid())) {
@@ -2591,14 +2598,14 @@ void Memo::ReindexParents(MergeState &merge) {
 			}
 			auto id = GroupExpressionId(i);
 			auto group = ResolveGroup(expression.group);
-			auto hash = dense ? expression.indexed_hash : work[pos].second;
-			if (dense && merge.affected_parents[group.index]) {
+			auto hash = expression.indexed_hash;
+			if (merge.affected_parents[group.index]) {
 				hash = HashGroupExpression(expression, merge);
-				if (hash != expression.indexed_hash) {
-					work.emplace_back(i, hash);
+				if (dense && hash != expression.indexed_hash) {
+					changed_keys.emplace_back(i, hash);
 				}
 			}
-			auto &bucket = rebuilt[hash];
+			auto &bucket = dense ? rebuilt[hash] : stage_bucket(hash, i);
 			bool duplicate = false;
 			idx_t comparisons = 0;
 			for (auto &other : bucket) {
@@ -2618,7 +2625,7 @@ void Memo::ReindexParents(MergeState &merge) {
 						}
 						MergeGroupsWithOutputMapping(expressions[other.index]->group, expressions[i]->group,
 						                             std::move(mapping), merge);
-						restart_at = 0;
+						restart = true;
 						break;
 					}
 					merge.first_parent_member = DConstants::INVALID_INDEX;
@@ -2641,11 +2648,9 @@ void Memo::ReindexParents(MergeState &merge) {
 					}
 					MergeGroupsWithOutputMapping(expressions[other.index]->group, expressions[i]->group,
 					                             std::move(mapping), merge);
-					// Dense replay hashes on demand. Sparse replay already staged the keys of later parents.
-					if (merge.first_parent_member <= i || !dense) {
-						restart_at = MinValue(restart_at, merge.first_parent_member);
-					}
-					if (restart_at <= i) {
+					// A previously visited parent can invalidate an entry already staged for publication.
+					if (merge.first_parent_member <= i) {
+						restart = true;
 						break;
 					}
 					group = ResolveGroup(expression.group);
@@ -2681,14 +2686,14 @@ void Memo::ReindexParents(MergeState &merge) {
 				duplicate = true;
 				break;
 			}
-			if (restart_at <= i) {
+			if (restart) {
 				break;
 			}
 			if (!duplicate) {
 				bucket.push_back(id);
 			}
 		}
-		if (restart_at != DConstants::INVALID_INDEX) {
+		if (restart) {
 			continue;
 		}
 		if (!dense) {
@@ -2698,7 +2703,7 @@ void Memo::ReindexParents(MergeState &merge) {
 		if (check_interrupt) {
 			check_interrupt();
 		}
-		for (auto &item : work) {
+		for (auto &item : changed_keys) {
 			expressions[item.first]->indexed_hash = item.second;
 		}
 		index.swap(rebuilt);
@@ -2795,6 +2800,22 @@ GroupPropertyVersion Memo::GetLogicalMembersVersion(GroupId group) const {
 
 void Memo::InvalidateLogicalProperties(GroupId group, optional_ptr<MergeState> merge) {
 	group = ResolveGroup(group);
+	auto save_version = [&](GroupId current) {
+		merge->Step();
+		auto &original = *groups[current.index];
+		merge->versions.try_emplace(current.index, MergeState::Versions {original.logical_properties_version,
+		                                                                 original.logical_members_version});
+	};
+	if (merge) {
+		save_version(group);
+	}
+	auto &root = *groups[group.index];
+	if (root.logical_parents.empty()) {
+		const auto revision = AdvanceLogicalRevision();
+		root.logical_members_version = revision;
+		root.logical_properties_version = revision;
+		return;
+	}
 	vector<GroupId> affected {group};
 	vector<bool> visited(groups.size(), false);
 	visited[group.index] = true;
@@ -2805,29 +2826,27 @@ void Memo::InvalidateLogicalProperties(GroupId group, optional_ptr<MergeState> m
 			}
 			auto owner = ResolveGroup(GroupId(parent));
 			if (merge) {
-				// Include self edges even when the owner has already been visited.
-				merge->affected_parents[owner.index] = true;
+				// Newly exposed dependencies may be absent from the current sparse queue.
+				if (!merge->affected_parents[owner.index]) {
+					merge->first_parent_member = 0;
+					merge->affected_parents[owner.index] = true;
+				}
 				const auto &members = groups[owner.index]->expressions;
 				if (!members.empty()) {
 					merge->first_parent_member = MinValue(merge->first_parent_member, members.front().index);
 				}
 			}
 			if (!visited[owner.index]) {
+				if (merge) {
+					save_version(owner);
+				}
 				visited[owner.index] = true;
 				affected.push_back(owner);
 			}
 		}
 	}
-	if (merge) {
-		for (auto current : affected) {
-			merge->Step();
-			auto &original = *groups[current.index];
-			merge->versions.emplace(current.index, MergeState::Versions {original.logical_properties_version,
-			                                                             original.logical_members_version});
-		}
-	}
 	const auto revision = AdvanceLogicalRevision();
-	groups[group.index]->logical_members_version = revision;
+	root.logical_members_version = revision;
 	for (auto current : affected) {
 		groups[current.index]->logical_properties_version = revision;
 	}

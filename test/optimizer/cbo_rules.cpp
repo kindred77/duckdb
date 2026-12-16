@@ -3422,14 +3422,14 @@ TEST_CASE("CBO reindexes only dependent parents across successive group merges",
 
 TEST_CASE("CBO closes independent congruent parents in a single index pass", "[cbo][cbo_history_normalization]") {
 	const bool sparse = GENERATE(false, true);
-	const bool upper = GENERATE(false, true);
-	CAPTURE(sparse, upper);
+	const idx_t levels = GENERATE(idx_t(1), idx_t(2), idx_t(4));
+	CAPTURE(sparse, levels);
 	MemoProfile profile;
 	Memo memo(1000, 100000, &profile);
 	auto left = memo.InsertLogicalPlan(RuleConstant(1, 7));
 	auto right = memo.InsertLogicalPlan(RuleConstant(2, 7));
 	if (sparse) {
-		for (idx_t i = 0; i < 192; i++) {
+		for (idx_t i = 0; i < 256; i++) {
 			memo.InsertLogicalPlan(RuleConstant(500 + i, 8));
 		}
 	}
@@ -3445,12 +3445,10 @@ TEST_CASE("CBO closes independent congruent parents in a single index pass", "[c
 		auto b = parent(right, 10 + i);
 		pairs.emplace_back(a, b);
 	}
-	if (upper) {
-		for (idx_t i = 0; i < width; i++) {
-			auto a = parent(pairs[i].first, 100 + i);
-			auto b = parent(pairs[i].second, 100 + i);
-			pairs.emplace_back(a, b);
-		}
+	for (idx_t i = width; i < levels * width; i++) {
+		auto a = parent(pairs[i - width].first, 10 + i);
+		auto b = parent(pairs[i - width].second, 10 + i);
+		pairs.emplace_back(a, b);
 	}
 	const auto initial_version = memo.GetVersion();
 	auto cancel = [&]() {
@@ -3464,7 +3462,7 @@ TEST_CASE("CBO closes independent congruent parents in a single index pass", "[c
 	for (idx_t i = 0; i < pairs.size(); i++) {
 		auto &entry = pairs[i];
 		REQUIRE(memo.ResolveGroup(entry.first) != memo.ResolveGroup(entry.second));
-		auto table = i < width ? 10 + i : 100 + i - width;
+		auto table = 10 + i;
 		REQUIRE(parent(i < width ? left : pairs[i - width].first, table) == entry.first);
 		REQUIRE(parent(i < width ? right : pairs[i - width].second, table) == entry.second);
 	}
@@ -3474,12 +3472,7 @@ TEST_CASE("CBO closes independent congruent parents in a single index pass", "[c
 	memo.MergeGroups(left, right);
 	const auto hashes = calls - before;
 	CAPTURE(hashes);
-	if (upper && sparse) {
-		// The second pass refreshes the precomputed upper keys after all lower pairs have merged.
-		CHECK(hashes == 2 * pairs.size() + 3 * width);
-	} else {
-		CHECK(hashes == 2 * pairs.size());
-	}
+	CHECK(hashes == 2 * pairs.size());
 	auto version = memo.GetVersion();
 	for (idx_t i = 0; i < pairs.size(); i++) {
 		auto &entry = pairs[i];
@@ -3487,14 +3480,44 @@ TEST_CASE("CBO closes independent congruent parents in a single index pass", "[c
 		CHECK(owner == memo.ResolveGroup(entry.second));
 		REQUIRE(memo.GetLogicalGroupExpressions(owner).size() == 1);
 		auto child = i < width ? left : pairs[i - width].first;
-		CHECK(memo.ResolveGroup(parent(child, i < width ? 10 + i : 100 + i - width)) == owner);
+		CHECK(memo.ResolveGroup(parent(child, 10 + i)) == owner);
 	}
+	CHECK(memo.GetVersion() == version);
+}
+
+TEST_CASE("CBO preserves earlier and later collisions in a newly reached parent bucket",
+          "[cbo][cbo_history_normalization]") {
+	MemoProfile profile;
+	Memo memo(1000, 100000, &profile);
+	auto left = memo.InsertLogicalPlan(RuleConstant(1, 7));
+	auto right = memo.InsertLogicalPlan(RuleConstant(2, 7));
+	auto first = memo.InsertLogicalPlan(RuleConstant(3, 8));
+	auto last = memo.InsertLogicalPlan(RuleConstant(4, 9));
+	auto parent = [&](GroupId child, idx_t table) {
+		auto plan = RuleConstant(table, 42);
+		plan->children[0] = memo.CopyRepresentativePlan(child);
+		return memo.InsertLogicalPlan(std::move(plan));
+	};
+	// CombineHash XORs the child group and projection table index.
+	const idx_t table = 128;
+	auto before = parent(first, table ^ first.index ^ left.index);
+	auto changed = parent(right, table);
+	auto after = parent(last, table ^ last.index ^ left.index);
+	auto &comparisons = profile.counters[static_cast<idx_t>(MemoProfileKind::EQUAL)].calls;
+	auto initial = comparisons;
+	memo.MergeGroups(left, right);
+	CHECK(comparisons >= initial + 3);
+	auto version = memo.GetVersion();
+	CHECK(parent(first, table ^ first.index ^ left.index) == before);
+	CHECK(parent(left, table) == changed);
+	CHECK(parent(last, table ^ last.index ^ left.index) == after);
 	CHECK(memo.GetVersion() == version);
 }
 
 TEST_CASE("CBO revisits parents indexed before the last congruent child", "[cbo][cbo_history_normalization]") {
 	const bool sparse = GENERATE(false, true);
-	CAPTURE(sparse);
+	const bool late_member = GENERATE(false, true);
+	CAPTURE(sparse, late_member);
 	Memo memo;
 	if (sparse) {
 		for (idx_t i = 0; i < 32; i++) {
@@ -3510,8 +3533,17 @@ TEST_CASE("CBO revisits parents indexed before the last congruent child", "[cbo]
 	};
 	auto a = parent(left, 10);
 	auto first = parent(a, 11);
-	auto b = parent(right, 10);
+	auto b = parent(late_member ? memo.InsertLogicalPlan(RuleConstant(3, 7)) : right, 10);
 	auto second = parent(b, 11);
+	if (late_member) {
+		// Both upper keys have already been visited when this alternative becomes congruent with a.
+		auto node = RuleConstant(10, 42);
+		node->children[0] = memo.CopyRepresentativePlan(right);
+		auto snapshot = NativeOperatorSnapshot::CaptureOperator(std::move(node));
+		auto inserted = memo.InsertEquivalentExpression(b, std::move(snapshot.snapshot), {right});
+		REQUIRE(inserted.group == b);
+		REQUIRE(memo.GetLogicalGroupExpressions(b).size() == 2);
+	}
 	memo.MergeGroups(right, left);
 	CHECK(memo.ResolveGroup(a) == memo.ResolveGroup(b));
 	REQUIRE(memo.ResolveGroup(first) == memo.ResolveGroup(second));
