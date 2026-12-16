@@ -273,10 +273,7 @@ TEST_CASE("Common expression extraction matches typed conjunction children in or
 	}
 }
 
-TEST_CASE("Aggregate identity includes nested collations in arguments filters and order keys",
-          "[cbo][cbo_sharing_e1]") {
-	DuckDB db(nullptr);
-	Connection con(db);
+static void RegisterCollationProbe(Connection &con) {
 	ScalarFunction predicate("cse_nocase", {LogicalType::VARCHAR}, LogicalType::BOOLEAN,
 	                         [](DataChunk &args, ExpressionState &state, Vector &result) {
 		                         auto &expr = state.expr.Cast<BoundFunctionExpression>();
@@ -287,6 +284,13 @@ TEST_CASE("Aggregate identity includes nested collations in arguments filters an
 	predicate.SetCollationHandling(FunctionCollationHandling::IGNORE_COLLATIONS);
 	CreateScalarFunctionInfo info(std::move(predicate));
 	con.context->RegisterFunction(info);
+}
+
+TEST_CASE("Aggregate identity includes nested collations in arguments filters and order keys",
+          "[cbo][cbo_sharing_e1]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	RegisterCollationProbe(con);
 	REQUIRE_NO_FAIL(
 	    con.Query("CREATE TABLE cse_args(i INTEGER, s VARCHAR); INSERT INTO cse_args VALUES (1,'a'),(2,'b')"));
 	const string sql = R"SQL(
@@ -328,6 +332,48 @@ TEST_CASE("Aggregate identity includes nested collations in arguments filters an
 		CHECK(row.GetValue(4, 0) == Value::INTEGER(1));
 		CHECK(row.GetValue(5, 0) == Value::INTEGER(2));
 		CHECK(row.GetValue(6, 0) == Value::BOOLEAN(true));
+	}
+}
+
+TEST_CASE("Window keys and evaluation slots preserve nested collations", "[cbo][cbo_sharing_e1]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	RegisterCollationProbe(con);
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE win_args(i INTEGER, s VARCHAR); INSERT INTO win_args VALUES (1,'a'),(2,'b')"));
+	const auto mode = GENERATE("SET enable_optimizer=false", "SET debug_enable_cbo=false", "SET debug_enable_cbo=true");
+	CAPTURE(mode);
+	REQUIRE_NO_FAIL(con.Query(mode));
+	auto result = con.Query(R"SQL(
+		SELECT i,
+		       count(*) OVER (PARTITION BY CASE WHEN cse_nocase(s COLLATE nocase) THEN 1 ELSE i END),
+		       count(*) OVER (PARTITION BY CASE WHEN cse_nocase(s COLLATE nfc) THEN 1 ELSE i END),
+		       row_number() OVER (ORDER BY CASE WHEN cse_nocase(s COLLATE nocase) THEN i ELSE -i END),
+		       row_number() OVER (ORDER BY CASE WHEN cse_nocase(s COLLATE nfc) THEN i ELSE -i END),
+		       first_value(cse_nocase(s COLLATE nocase)) OVER (ORDER BY i),
+		       first_value(cse_nocase(s COLLATE nfc)) OVER (ORDER BY i),
+		       last_value(cse_nocase(s COLLATE nfc)) OVER (ORDER BY i),
+		       count(*) FILTER (cse_nocase(s COLLATE nocase)) OVER (ORDER BY i),
+		       sum(i) FILTER (cse_nocase(s COLLATE nfc)) OVER (ORDER BY i),
+		       first_value(cse_nocase(s COLLATE nocase)) OVER (ORDER BY i)
+		FROM win_args ORDER BY i
+	)SQL");
+	REQUIRE_NO_FAIL(*result);
+	auto &rows = result->Collection();
+	REQUIRE(rows.Count() == 2);
+	for (idx_t row = 0; row < rows.Count(); row++) {
+		CAPTURE(row);
+		CHECK(rows.GetValue(0, row) == Value::INTEGER(row + 1));
+		CHECK(rows.GetValue(1, row) == Value::BIGINT(2));
+		CHECK(rows.GetValue(2, row) == Value::BIGINT(1));
+		CHECK(rows.GetValue(3, row) == Value::BIGINT(row + 1));
+		CHECK(rows.GetValue(4, row) == Value::BIGINT(2 - row));
+		CHECK(rows.GetValue(5, row) == Value::BOOLEAN(true));
+		CHECK(rows.GetValue(6, row) == Value::BOOLEAN(false));
+		CHECK(rows.GetValue(7, row) == Value::BOOLEAN(false));
+		CHECK(rows.GetValue(8, row) == Value::BIGINT(row + 1));
+		CHECK(rows.GetValue(9, row).IsNull());
+		CHECK(rows.GetValue(10, row) == Value::BOOLEAN(true));
 	}
 }
 

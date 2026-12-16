@@ -2,6 +2,7 @@
 #include "duckdb/catalog/catalog_entry/window_function_catalog_entry.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/parser/expression_map.hpp"
+#include "duckdb/planner/expression/shared_expression_equality.hpp"
 
 #include "duckdb/function/aggregate_function.hpp"
 #include "duckdb/function/function_serialization.hpp"
@@ -101,16 +102,18 @@ bool BoundWindowExpression::Equals(const BaseExpression &other_p) const {
 		return false;
 	}
 
-	return KeysAreCompatible(other);
+	return KeysAreCompatible(other) && SharedExpressionEquality {}.MatchesStructure(*this, other);
 }
 
 bool BoundWindowExpression::PartitionsAreEquivalent(const BoundWindowExpression &other) const {
 	// Partitions are neither order nor duplicate sensitive, so compare them as sets.
-	expression_set_t lhs;
+	using PartitionSet =
+	    unordered_set<const_reference<Expression>, ExpressionHashFunction<Expression>, SharedExpressionEquality>;
+	PartitionSet lhs;
 	for (const auto &partition : partitions) {
 		lhs.insert(*partition);
 	}
-	expression_set_t rhs;
+	PartitionSet rhs;
 	for (const auto &partition : other.partitions) {
 		rhs.insert(*partition);
 	}
@@ -130,7 +133,9 @@ idx_t BoundWindowExpression::GetSharedOrders(const vector<BoundOrderByNode> &lhs
 
 	idx_t result = 0;
 	for (; result < overlap; ++result) {
-		if (!lhs.at(result).Equals(rhs.at(result))) {
+		const auto &left = lhs.at(result);
+		const auto &right = rhs.at(result);
+		if (!left.Equals(right) || !SharedExpressionEquality {}.MatchesStructure(*left.expression, *right.expression)) {
 			return 0;
 		}
 	}
@@ -143,19 +148,8 @@ idx_t BoundWindowExpression::GetSharedOrders(const BoundWindowExpression &other)
 }
 
 bool BoundWindowExpression::KeysAreCompatible(const BoundWindowExpression &other) const {
-	if (!PartitionsAreEquivalent(other)) {
-		return false;
-	}
-	// check if the orderings are equivalent
-	if (orders.size() != other.orders.size()) {
-		return false;
-	}
-	for (idx_t i = 0; i < orders.size(); i++) {
-		if (!orders[i].Equals(other.orders[i])) {
-			return false;
-		}
-	}
-	return true;
+	return orders.size() == other.orders.size() && PartitionsAreEquivalent(other) &&
+	       GetSharedOrders(other) == orders.size();
 }
 
 void BoundWindowExpression::RetainSQLRange(const LogicalType &order_type) {

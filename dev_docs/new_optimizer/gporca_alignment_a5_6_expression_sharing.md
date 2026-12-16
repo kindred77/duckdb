@@ -112,7 +112,22 @@ SharedExpressionEquality 的结构检查，按 ExpressionIterator 的遍历顺�
 三个入口都逐列核对七个输出。入口验证不证明特定 Memo 候选获选。
 567 项相邻回归及另 5 项原生聚合和排序规则 SQL 通过，零跳过。四种配置各 3 项 SQL 通过，
 72 条规划记录与 filter_capability.tsv 逐字节一致。
-Window 的完整表达式、分区与排序键、执行共享槽仍需分别验证，E1 继续开放。
+
+#### 窗口分区、排序与求值槽
+
+[窗口用例](../../test/optimizer/cbo_rules.cpp)复用读取子项排序规则的函数。两行输入分别以常量和行号
+分区，以行号和相反数排序。旧版在关闭优化器、原生和 CBO 三种配置下均出现四列错误。
+第二个分区的计数应为 1，反向行号应为 2、1，第二个 first_value 和 last_value 均应为 false。
+不同函数也发生误共享，单独修复整个窗口的去重无法覆盖执行槽。
+
+- BoundWindowExpression 在完整判等中复用 SharedExpressionEquality 的结构核对。分区仍按集合比较，
+  忽略重复与排列。GetSharedOrders 在方向、NULL 顺序和表达式判等后检查各键的嵌套类型和求值顺序。
+  KeysAreCompatible 复用同一前缀判断并要求等长。
+- WindowSharedExpressions 中 collection、sink 和 evaluate 各自分配槽，共用严格判等。物理候选
+  按同一注册表读取槽位定价。保留 volatile 参数独立分配规则。
+- 三种配置分别检查每行 11 列，包含重复调用和窗口 FILTER。输出一致只能证明结果，不能单独证明
+  命中某个物理候选或节省多少次求值。帧边界和参数内 ORDER BY 的独立反例仍需补齐，E1 继续开放。
+- 568 项相邻回归及另 6 项窗口 SQL 通过，零跳过。四种配置各 3 项 SQL 通过，72 条规划记录与 filter_capability.tsv 逐字节一致。
 
 ### E2　同算子投影与聚合参数 CSE
 

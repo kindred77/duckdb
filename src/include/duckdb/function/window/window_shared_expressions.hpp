@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/parser/expression_map.hpp"
+#include "duckdb/planner/expression/shared_expression_equality.hpp"
 
 namespace duckdb {
 
@@ -20,7 +21,9 @@ class BoundWindowExpression;
 struct WindowSharedExpressions {
 	struct Shared {
 		column_t size = 0;
-		expression_map_t<vector<column_t>> columns;
+		unordered_map<const_reference<Expression>, vector<column_t>, ExpressionHashFunction<Expression>,
+		              SharedExpressionEquality>
+		    columns;
 	};
 
 	struct FrameSlots {
