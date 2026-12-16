@@ -1845,6 +1845,7 @@ void ScanLookup(ClientContext &context, const RocksScanBind &bind, RocksScanStat
 			state.lookup_metrics.delta_decoded_pages += result.metrics.delta_decoded_pages;
 			state.lookup_metrics.delta_decoded_bytes += result.metrics.delta_decoded_bytes;
 			state.lookup_metrics.delta_scattered_values += result.metrics.delta_scattered_values;
+			state.lookup_metrics.lookup_values_copied += result.metrics.lookup_values_copied;
 		}
 		if (!result.batch.size()) {
 			continue;
@@ -2063,6 +2064,7 @@ void GetMetrics(TableFunctionGetMetricsInput &input) {
 		counters["rocks_scan.lookup.delta_decoded_pages"] = state.lookup_metrics.delta_decoded_pages;
 		counters["rocks_scan.lookup.delta_decoded_bytes"] = state.lookup_metrics.delta_decoded_bytes;
 		counters["rocks_scan.lookup.delta_scattered_values"] = state.lookup_metrics.delta_scattered_values;
+		counters["rocks_scan.lookup.values_copied"] = state.lookup_metrics.lookup_values_copied;
 	}
 	counters["rocks_scan.native.row_targets_encoded"] = state.row_targets_encoded;
 	if (state.read_mode == ScanReadMode::EarlySelectionLate) {
