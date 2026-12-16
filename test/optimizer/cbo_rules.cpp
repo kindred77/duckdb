@@ -7047,6 +7047,102 @@ TEST_CASE("CBO late binding work resumes across unrelated insertions around its 
 	}
 }
 
+TEST_CASE("CBO late binding rechecks wide groups across successive revisions",
+          "[cbo][cbo_exploration_jobs][cbo_exploration_closure][cbo_wide_late]") {
+	const bool change_child = GENERATE(false, true);
+	const bool public_entry = GENERATE(false, true);
+	const idx_t slice = GENERATE(16, 24, 32, 48);
+	CAPTURE(change_child, public_entry, slice);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto plan = RuleConstant(1, 42);
+	plan->children[0] = RuleConstant(2, 7);
+	plan->ResolveOperatorTypes();
+	const auto root = memo.InsertLogicalPlan(std::move(plan));
+	const auto child = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root))[0];
+	auto add_member = [&](GroupId group, idx_t table, idx_t zeros, const string &value) {
+		auto member = RuleConstant(table, 0);
+		if (group == root) {
+			member->children[0] = memo.CopyRepresentativePlan(child);
+		}
+		member->expressions[0] = BoundCastExpression::AddCastToType(
+		    *con.context, make_uniq<BoundConstantExpression>(Value(string(zeros, '0') + value)), LogicalType::INTEGER);
+		member->ResolveOperatorTypes();
+		const auto source = memo.GetRepresentativeExpressionId(group);
+		memo.InsertEquivalentExpression(group, NativeOperatorSnapshot::CaptureOperator(std::move(member)).snapshot,
+		                                memo.GetChildGroups(source), {0});
+	};
+	const idx_t width = 65;
+	for (idx_t i = 1; i < width; i++) {
+		add_member(root, 10 + i, i, "42");
+	}
+	const auto parents = memo.GetLogicalGroupExpressions(root);
+	REQUIRE(parents.size() == width);
+	set<pair<idx_t, idx_t>> seen;
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("observe_wide_late_binding");
+	rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	auto projection = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                     {MemoPattern::CreateGroupPattern()});
+	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION, {projection});
+	rule.legal = [&](const MemoBinding &binding, NativeRuleContext &) {
+		REQUIRE(seen.emplace(binding.expression.index, binding.children[0].expression.index).second);
+		return false;
+	};
+	registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
+	REQUIRE(seen.size() == width);
+	add_member(child, 100, 1, "7");
+	auto &jobs = search.GetMemoSearch();
+	SearchScheduler scheduler(budget);
+	if (!public_entry) {
+		jobs.Prepare();
+		jobs.ScheduleExploration(scheduler, root);
+	}
+	idx_t revisions = 0;
+	auto result = SchedulerResult::BUDGET_EXHAUSTED;
+	for (idx_t i = 0; i < 512 && result != SchedulerResult::COMPLETED; i++) {
+		const auto before = budget.GetConsumedWork();
+		{
+			SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			result = public_entry ? search.Explore(root) : scheduler.ExecuteTasks();
+			REQUIRE(budget.GetConsumedWork() - before <= slice);
+			REQUIRE(scope.IsSearchStopped() == (result == SchedulerResult::BUDGET_EXHAUSTED));
+		}
+		if (seen.size() > width && revisions < 2) {
+			REQUIRE(seen.size() < width * 2);
+			const auto revision = memo.GetRevision();
+			const auto properties = memo.GetLogicalPropertiesVersion(root);
+			if (revisions == 1 && change_child) {
+				add_member(child, 101, 2, "7");
+			} else {
+				REQUIRE(memo.InsertLogicalPlan(RuleConstant(200 + revisions, NumericCast<int32_t>(99 + revisions))) !=
+				        root);
+			}
+			REQUIRE(memo.GetRevision() != revision);
+			REQUIRE((memo.GetLogicalPropertiesVersion(root) == properties) == !(revisions == 1 && change_child));
+			revisions++;
+		}
+	}
+	CAPTURE(revisions, seen.size());
+	REQUIRE(revisions == 2);
+	REQUIRE(result == SchedulerResult::COMPLETED);
+	CHECK(jobs.GetState(root) == MemoState::EXPLORED);
+	const auto children = memo.GetLogicalGroupExpressions(child);
+	REQUIRE(children.size() == (change_child ? 3 : 2));
+	REQUIRE(seen.size() == width * children.size());
+	for (auto parent : parents) {
+		for (auto input : children) {
+			CHECK(seen.count({parent.index, input.index}) == 1);
+		}
+	}
+}
+
 TEST_CASE("CBO expression dispatch reuses explored children across owner membership changes",
           "[cbo][cbo_rules][cbo_exploration_jobs][cbo_expression_child_barrier]") {
 	const bool changed_child = GENERATE(false, true);
