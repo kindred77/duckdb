@@ -1,5 +1,26 @@
 # 累计Delta写入阶段画像
 
+## 单条 Delta 尾部扩容
+
+30370e07691 的 PutDeltas 只为多条记录提前预留。单条大值写入后仍需追加快照和回执。复用同一 TryReserveDeltas 处理所有非空集合，无新增阈值。空集合不申请。原上限、逐条校验和失败回退保留。单记录估算相对原 ReserveRecord 最多增加 128 字节，按原临时预留公式多至 256 字节，两并发多至 512 字节。实际持有量由字符串容量决定。新增单记录原生字节对比和追加真实快照、回执后容量不变检查。17 项定向通过。
+
+Windows Release 下 wide_delta_stage_compare_smoke 共四轮，每路径去掉首样本取其余七次中位，单位 µs。列顺序为 A1、B1、B2、A2。单列 128 行 SQL 后准备为 1576、668、659、1565，预编译执行后准备为 1532、652、660、1621。序列化均为 3,063,503 字节，持有容量由 4,595,087 降到 3,063,520 字节。全列 128 行、全列 1 行、同值对照持有容量不变，四轮准备表除容量与预留外逐项相同。单列候选的 SQL 执行仍用 5.83–5.92 ms，原生 2.52–2.78 ms，不能将写批准备的改善外推至执行阶段。
+
+## 双写者混合负载复核
+
+wide_product_smoke 对照两次预留改动的合计效果。A 为 073e660a11c，B 为本次单条候选。双客户端默认后台混合 UPDATE 和 DELETE，旧快照、释放后清理、重开、冻结及 CSV 门均通过。按连接核对递增 query_id、状态、操作类型、请求时长。容量异常未返回正常提交日志，剔除后逐笔匹配，其准备成本不可从下表推断。UPDATE 按已匹配请求的准备总耗时除以序列化总 MB，含正常返回的冲突拒绝。
+
+| 轮次 | 请求 / 容量拒绝 | UPDATE ACK | DELETE ACK / 请求 | 匹配 UPDATE 数 | UPDATE 准备 µs/MB | DELETE 准备中位 µs | 两客户端最长相邻 ACK 间隔 ms |
+| --- | --- | ---: | --- | ---: | ---: | ---: | --- |
+| A1 | 200 / 56 | 33 | 49 / 50 | 94 | 1080 | 61.5 | 770 / 968 |
+| B1 | 186 / 58 | 35 | 31 / 46 | 82 | 361 | 52 | 1095 / 1602 |
+| B2 | 239 / 77 | 33 | 50 / 60 | 102 | 351 | 50 | 848 / 961 |
+| A2 | 201 / 62 | 32 | 48 / 50 | 89 | 1092 | 49 | 1069 / 1114 |
+
+B1 删除进展偏低，B2 成功数回升，两轮 DELETE 成功比例仍低于 A。DELETE 准备中位没有同向增加。需继续关联删除请求与后台退役、表版本冲突窗口。四轮工作量不同，保留公平性未决，不宣称吞吐改善。
+
+证据根 F:/db_test_data/storage_tuning_20261213。evidence/single_delta_reserve_20261217a 中 compare.py a1 b1 b2 a2 读取 runs/single_delta_reserve_ 同后缀目录，单列 A 使用前一目录 delta_batch_reserve_20261217a 的 delta_batch_reserve_final，混合 A 用 delta_batch_reserve_a1。B 共用 single_delta_reserve_b。初版 live.py 的全请求匹配假设不成立，采用原 wide_commits 分析逻辑的 matched.py，逐轮结果已生成，用 summary_live.py 汇总 runs/delta_reserve_live_ 对应四轮。后续远端 CBO 变更未纳入这些成绩。
+
 ## 多条 Delta 写批预留
 
 针对[封口同步与前台等待](宽表重写阶段耗时.md#封口同步与前台等待)中容量拒绝前的大批次，复核 StageGroupData、MetadataChanges、PreparedWriteBatch 和 StorageReservation。事务已按 EncodeDeltaKey 的结果索引记录，写批可直接使用有序 map 的键，移除重复的 DeltaKey 成员和再次编码。原 ReserveRecord 逐条扩容，前面已写入的记录可能随字符串扩容重复搬运。现对多条 Delta 汇总键、已编码值及原每条 16 字节余量，额外留最多 128 字节给快照及提交回执。预估只用于预留，后续原生 Put 和额度校验仍逐条执行，未改变顺序、格式、历史计量和发布时序。

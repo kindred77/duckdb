@@ -40,7 +40,7 @@ public:
 	}
 	void PutDeltas(const MetadataChanges &changes) {
 		Require(!frozen, "Cannot append to a prepared batch");
-		if (changes.deltas.size() > 1) {
+		if (!changes.deltas.empty()) {
 			TryReserveDeltas(changes);
 		}
 		const auto before = GetDataSize();

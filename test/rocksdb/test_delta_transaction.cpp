@@ -6912,6 +6912,17 @@ TEST_CASE("Prepared Delta batches preserve native bytes and enforce exact limits
 		const auto bytes = delta->record.View();
 		Check(expected.Put(EncodeDeltaKey(key), rocksdb::Slice(bytes.data(), bytes.size())));
 		changes.deltas.emplace(EncodeDeltaKey(key), std::move(delta));
+		if (column == 1) {
+			Reservation buffer(manager, 0), metadata(manager, 0);
+			PreparedWriteBatch batch(buffer, metadata, 0, 4096);
+			batch.PutDeltas(changes);
+			REQUIRE(batch.Data() == expected.Data());
+			const auto capacity = buffer.bytes;
+			batch.PutRecord(Key(KeyDomain::CATALOG, 1), EncodeSnapshot({1, 1, 1, 5}));
+			batch.PutRecord(TaggedKey(KeyDomain::COMMIT_RECEIPT, 1, 'R', 1), Number(1));
+			batch.Freeze();
+			REQUIRE(buffer.bytes == capacity);
+		}
 	}
 	const auto before = manager.GetUsedMemory();
 	for (const auto limit : {expected.GetDataSize(), expected.GetDataSize() + 4096, expected.GetDataSize() - 1}) {
