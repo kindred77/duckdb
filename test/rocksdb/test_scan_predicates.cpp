@@ -1512,6 +1512,72 @@ TEST_CASE("Delta encoding owns one final allocation with null and binary string 
 	CHECK(counts.live == 0);
 }
 
+TEST_CASE("Column page encoding defines every byte in previously dirty output", "[rocks_column_encode_initialization]") {
+	auto &allocator = Allocator::DefaultAllocator();
+	const vector<LogicalType> types {LogicalType::BIGINT, LogicalType::DOUBLE, LogicalType::BOOLEAN,
+	                                 LogicalType::VARCHAR};
+	constexpr idx_t limit = 1024 * 1024;
+	for (const auto &type : types) {
+		for (idx_t count : {idx_t(0), idx_t(1), idx_t(7), idx_t(8), idx_t(9), idx_t(17)}) {
+			for (idx_t nulls = 0; nulls < 3; ++nulls) {
+				Vector input(type, count + 4);
+				for (idx_t row = 0; row < count + 4; ++row) {
+					Value value(type);
+					if (nulls == 0 || (nulls == 2 && row % 3)) {
+						if (type == LogicalType::VARCHAR) {
+							value = Value(row % 2 ? string(1024, 'x') + "中文" + string(1, '\0') : string());
+						} else if (type == LogicalType::DOUBLE) {
+							value = Value::DOUBLE(row % 2 ? double(row) * -0.5 : -0.0);
+						} else if (type == LogicalType::BOOLEAN) {
+							value = Value::BOOLEAN(row % 2);
+						} else {
+							value = Value::BIGINT(-int64_t(row) - 1);
+						}
+					}
+					input.SetValue(row, value);
+				}
+				FlatVector::SetSize(input, count + 4);
+				if (nulls == 2) {
+					SelectionVector selection(count + 4);
+					for (idx_t row = 0; row < count + 4; ++row) {
+						selection.set_index(row, (row * 3) % (count + 4));
+					}
+					input.Slice(selection, count + 4);
+				}
+				const auto expected = EncodeColumnPage(input, 2, count, allocator, limit, false);
+				vector<uint8_t> first(expected.byte_count);
+				for (const auto fill : {uint8_t(0xa5), uint8_t(0x5a)}) {
+					vector<uint8_t> bytes(expected.byte_count + 8, fill);
+					const auto page = EncodeColumnPageInto(
+					    input, 2, count,
+					    [&](idx_t size) {
+						    REQUIRE(size == expected.byte_count);
+						    return std::span<uint8_t>(bytes.data() + 3, size);
+					    },
+					    limit);
+					REQUIRE(page.bytes == expected.View().bytes);
+					REQUIRE(page.null_count == expected.null_count);
+					for (idx_t index = 0; index < bytes.size(); ++index) {
+						if (index < 3 || index >= 3 + expected.byte_count) {
+							REQUIRE(bytes[index] == fill);
+						}
+					}
+					if (fill == 0xa5) {
+						std::copy(bytes.begin() + 3, bytes.end() - 5, first.begin());
+					} else {
+						REQUIRE(std::equal(first.begin(), first.end(), bytes.begin() + 3));
+					}
+					Vector decoded(type, count);
+					DecodeColumnPage(page, allocator, decoded, limit);
+					for (idx_t row = 0; row < count; ++row) {
+						REQUIRE(Value::NotDistinctFrom(decoded.GetValue(row), input.GetValue(row + 2)));
+					}
+				}
+			}
+		}
+	}
+}
+
 TEST_CASE("Complete column decoding scatters directly into owned private values", "[rocks_page_direct_scatter]") {
 	constexpr idx_t count = 9, capacity = 18, limit = 1024 * 1024;
 	auto &allocator = Allocator::DefaultAllocator();

@@ -29,6 +29,7 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
 #include "duckdb/rocksdb/rocks_catalog.hpp"
+#include "duckdb/rocksdb/base_codec.hpp"
 #include "duckdb/rocksdb/row_target_codec.hpp"
 #include "duckdb/rocksdb/rocks_statement.hpp"
 #include "duckdb/rocksdb/planning_facts.hpp"
@@ -7966,6 +7967,77 @@ TEST_CASE("Rocks source locals claim one execution and reject foreign owners", "
 		transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
 		connection.Rollback();
 		REQUIRE(retained.GetValue(1, 0).GetValue<string>() == "two");
+	}
+}
+
+TEST_CASE("Column page encoding cost separates string payloads from fixed width controls",
+          "[.][rocks_column_encode_cost]") {
+	const bool paired = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_COLUMN_INIT_CONTROL") == "1";
+	DuckDB database(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*database.instance);
+	const auto proof = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
+	REQUIRE_FALSE(proof.empty());
+	auto output = fs.OpenFile(proof + (paired ? ".column_encode_pair.csv" : ".column_encode_cost.csv"),
+	                          FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	string header =
+	    string("case,") + (paired ? "path," : "") + "sample,iterations,page_bytes,checksum,wall_ns,process_cpu_ns\n";
+	fs.Write(*output, header.data(), header.size(), 0);
+	constexpr idx_t count = 1024, limit = 16 * 1024 * 1024;
+	const vector<LogicalType> types {LogicalType::BIGINT, LogicalType::DOUBLE, LogicalType::BOOLEAN,
+	                                 LogicalType::VARCHAR, LogicalType::VARCHAR};
+	for (idx_t test = 0; test < types.size(); ++test) {
+		if (paired && test < 3) {
+			continue;
+		}
+		Vector input(types[test], count);
+		for (idx_t row = 0; row < count; ++row) {
+			Value value(types[test]);
+			if (row % 13) {
+				if (test < 3) {
+					value = test == 0   ? Value::BIGINT(int64_t(row) - 512)
+					        : test == 1 ? Value::DOUBLE(double(row) * -0.5)
+					                    : Value::BOOLEAN(row % 2);
+				} else {
+					value = Value(string(test == 3 ? 64 : 8192, char('a' + row % 23)));
+				}
+			}
+			input.SetValue(row, value);
+		}
+		FlatVector::SetSize(input, count);
+		const auto size = ColumnPageDecodedSize(input, 0, count, limit);
+		vector<uint8_t> bytes(size, 0xa5);
+		const idx_t iterations = test < 3 ? 16384 : test == 3 ? 1024 : 64;
+		for (idx_t sample = 0; sample < 10; ++sample) {
+			for (idx_t pass = 0; pass < (paired ? 2 : 1); ++pass) {
+				const bool clear = paired && (sample + pass) % 2 == 0;
+				uint64_t checksum = 0;
+				const auto cpu = ProcessCPUTimeNs();
+				const auto begin = std::chrono::steady_clock::now();
+				for (idx_t iteration = 0; iteration < iterations; ++iteration) {
+					const auto page = EncodeColumnPageInto(
+					    input, 0, count,
+					    [&](idx_t requested) {
+						    if (clear) {
+							    memset(bytes.data(), 0, requested);
+						    }
+						    return std::span<uint8_t>(bytes.data(), requested);
+					    },
+					    limit);
+					checksum += page.decoded_length + *page.null_count + bytes.front() + bytes.back();
+				}
+				const auto end = std::chrono::steady_clock::now();
+				const auto cpu_after = ProcessCPUTimeNs();
+				if (sample < 2) {
+					continue;
+				}
+				const auto duration = std::chrono::duration_cast<std::chrono::nanoseconds>(end - begin).count();
+				auto line = std::to_string(test) + "," + (paired ? (clear ? "clear_control," : "encode,") : "") +
+				            std::to_string(sample - 2) + "," + std::to_string(iterations) + "," + std::to_string(size) +
+				            "," + std::to_string(checksum) + "," + std::to_string(duration) + "," +
+				            std::to_string(cpu_after.first + cpu_after.second - cpu.first - cpu.second) + "\n";
+				fs.Write(*output, line.data(), line.size(), fs.GetFileSize(*output));
+			}
+		}
 	}
 }
 

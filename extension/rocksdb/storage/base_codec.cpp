@@ -96,6 +96,7 @@ template <>
 uint32_t EncodeValues<string_t>(const Vector &input, idx_t offset, idx_t count, data_ptr_t data) {
 	auto values = input.Values<string_t>();
 	auto offsets = data + ValidityBytes(count);
+	StoreLE(offsets, 0, sizeof(uint32_t));
 	auto payload = offsets + (count + 1) * sizeof(uint32_t);
 	uint32_t nulls = 0;
 	uint32_t position = 0;
@@ -258,15 +259,17 @@ struct ColumnCodec {
 	void (*decode)(const_data_ptr_t, const_data_ptr_t, idx_t, idx_t, Vector &, idx_t, optional_ptr<AllocatedData>,
 	               optional_ptr<const std::span<const idx_t>>);
 	void (*scatter)(const Vector &, std::span<const ColumnScatterPosition>, Vector &);
+	bool initializes_payload;
 };
 
 constexpr ColumnCodec COLUMN_CODECS[] = {
     {LogicalTypeId::BIGINT, 1, 1, Measure<int64_t>, EncodeValues<int64_t>, DecodeValues<int64_t>,
-     ScatterValues<int64_t>},
-    {LogicalTypeId::DOUBLE, 2, 1, Measure<double>, EncodeValues<double>, DecodeValues<double>, ScatterValues<double>},
-    {LogicalTypeId::BOOLEAN, 3, 1, Measure<bool>, EncodeValues<bool>, DecodeValues<bool>, ScatterValues<bool>},
+     ScatterValues<int64_t>, false},
+    {LogicalTypeId::DOUBLE, 2, 1, Measure<double>, EncodeValues<double>, DecodeValues<double>, ScatterValues<double>,
+     false},
+    {LogicalTypeId::BOOLEAN, 3, 1, Measure<bool>, EncodeValues<bool>, DecodeValues<bool>, ScatterValues<bool>, false},
     {LogicalTypeId::VARCHAR, 4, 2, Measure<string_t>, EncodeValues<string_t>, DecodeValues<string_t>,
-     ScatterValues<string_t>}};
+     ScatterValues<string_t>, true}};
 
 const ColumnCodec &Codec(uint8_t physical_type) {
 	for (const auto &entry : COLUMN_CODECS) {
@@ -339,7 +342,7 @@ ColumnPageView EncodeColumnPageInto(const Vector &input, idx_t offset, idx_t cou
 	if (plain.size() < size || !plain.data()) {
 		throw InvalidInputException("Column page destination exceeds its byte budget");
 	}
-	memset(plain.data(), 0, size);
+	memset(plain.data(), 0, codec.initializes_payload ? ValidityBytes(count) : size);
 	auto nulls = codec.encode(input, offset, count, plain.data());
 	return {codec.physical_type,
 	        uint32_t(count),
