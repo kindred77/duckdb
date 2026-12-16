@@ -1,5 +1,13 @@
 # Delta供数分项画像
 
+## 部分页索引命中复核
+
+2026-12-17，55ca41af18f。F:/db_test_data/storage_tuning_20261213/evidence/delta_iterator_20261217a 的 index_audit.py 和 index_inputs.txt 记录历史 runs 下带 delta_index_build_ns 的 151 份 proof.csv.pipeline.csv。筛选 schema 校验通过、镜像稳定、未触发内存上限且退出码为零的 150 份，排除 owned_strings_before_01。delta_record_decode_ns 正值共 1483 条，其中 rocks_work 1210、supply_work 153、staged_work 120。所有入选 CSV 均未记录正值 delta_index_build_ns。这是路径覆盖核查，跨版本数据不作时间对比，计时为零不能证明从未调用。
+
+storage_domain.cpp 的整页 Read 不创建带位置索引的 late_page，预读缓存明确传入 index_rows=false。非空选择经 ReadSelected 读取晚列或目标时才可能走带索引的部分页读取。storage_data.cpp 跳过 PK 的 Delta。现有条件 SQL 五状态八查询为 full，test_catalog_scan.cpp 的 staged_projection 早读 value、晚读 id，明确断言 late.delta_pages_decoded 为零。两种样本都不能衡量晚读更新列的索引成本。
+
+暂不优化该 map。普通列条件扫描优先复核实际 full 路径上位置匹配和整页散写的开销。若评估 late 索引，需独立覆盖过滤列与更新投影列不同、晚列有 Delta 的选择读取，同时检查快照、重复选择和缓存保留，不改变规划资格。
+
 2026-12-14；P1/T3取证完成，整体P0/P1/P2继续活跃。本切片增加可选诊断，不改变磁盘格式、读取算法、缓存策略或既定存储设计，不宣称性能改善。
 
 复用ScanReadMetrics/ScanReadTimer、现有rocks_scan.total指标和pipeline CSV，在关闭诊断时不启动计时器；未增加逐行计时。六项定义如下：
