@@ -372,6 +372,59 @@ TEST_CASE("CBO projection costing reads a wide child estimate without copying co
 	con.Rollback();
 }
 
+TEST_CASE("CBO representative estimates survive sibling publication but track input revisions",
+          "[cbo][cbo_statistics][cbo_member_estimate]") {
+	const bool variable = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	const idx_t width = 64;
+	auto calls = make_shared_ptr<idx_t>(0);
+	const auto type = variable ? LogicalType::VARCHAR : LogicalType::INTEGER;
+	auto scan = StatisticsScan(calls, true, type, width);
+	auto project = [&](TableIndex table, unique_ptr<LogicalOperator> child) {
+		vector<unique_ptr<Expression>> columns;
+		for (auto binding : child->GetColumnBindings()) {
+			columns.push_back(make_uniq<BoundColumnRefExpression>(type, binding));
+		}
+		auto result = make_uniq<LogicalProjection>(table, std::move(columns));
+		result->children.push_back(std::move(child));
+		result->ResolveOperatorTypes();
+		return result;
+	};
+	auto root = memo.InsertLogicalPlan(project(TableIndex(2), std::move(scan)));
+	const auto original = memo.GetRepresentativeExpressionId(root);
+	const auto input = memo.GetChildGroups(original).at(0);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto initial = provider.GetGroupStatisticsSnapshot(root);
+	for (idx_t i = 0; i < 2; i++) {
+		auto sibling =
+		    NativeOperatorSnapshot::CaptureOperator(project(TableIndex(3 + i), memo.CopyRepresentativePlan(input)));
+		memo.InsertEquivalentExpression(root, std::move(sibling.snapshot), {input});
+		REQUIRE(memo.GetLogicalGroupExpressions(root).size() == i + 2);
+		CHECK_FALSE(initial->HasCurrentGroup(memo, budget));
+		const auto start = budget.GetMandatoryWorkCount();
+		auto estimate = provider.GetExpressionEstimate(original);
+		CHECK(budget.GetMandatoryWorkCount() - start < width);
+		CHECK(estimate.estimated_rows == initial->estimated_rows);
+		CHECK(estimate.width_bytes == initial->width_bytes);
+		auto current = provider.GetGroupStatisticsSnapshot(root);
+		CHECK(current->HasCurrentGroup(memo, budget));
+		CHECK(current->column_metadata == initial->column_metadata);
+		CHECK(current->version == provider.GetVersion());
+	}
+	REQUIRE(*calls == 1);
+	auto identity = NativeOperatorSnapshot::CaptureOperator(project(TableIndex(1), memo.CopyRepresentativePlan(input)));
+	memo.InsertEquivalentExpression(input, std::move(identity.snapshot), {input});
+	const auto start = budget.GetMandatoryWorkCount();
+	CHECK(provider.GetExpressionEstimate(original).estimated_rows == initial->estimated_rows);
+	CHECK(budget.GetMandatoryWorkCount() - start >= width);
+	CHECK(*calls == 2);
+	con.Rollback();
+}
+
 TEST_CASE("CBO selected scans reuse group snapshots only without external populations",
           "[cbo][cbo_statistics][cbo_representative_scan]") {
 	const bool known = GENERATE(false, true);

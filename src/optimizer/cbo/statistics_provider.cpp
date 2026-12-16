@@ -48,6 +48,8 @@ struct NativeStatisticsProvider::CachedStatistics {
 	};
 	GroupId group;
 	GroupPropertyVersion group_version;
+	optional_idx projection_identity;
+	optional<GroupPropertyVersion> input_version;
 	GroupExpressionId expression;
 	GroupId cte_producer;
 	vector<Dependency> dependencies;
@@ -483,9 +485,22 @@ bool NativeStatisticsProvider::IsCurrent(const CachedStatistics &entry, idx_t de
 	if (entry.validated_generation == source_generation) {
 		return true;
 	}
-	if (entry.group.index >= memo.GetGroupCount() ||
-	    !(entry.group_version == memo.GetLogicalPropertiesVersion(entry.group))) {
+	if (entry.group.index >= memo.GetGroupCount()) {
 		return false;
+	}
+	const auto version = memo.GetLogicalPropertiesVersion(entry.group);
+	if (!(entry.group_version == version)) {
+		// Publishing a sibling invalidates the group snapshot but can leave the projection inputs unchanged.
+		if (!entry.projection_identity.IsValid() || version.group_identity != entry.group_version.group_identity ||
+		    !memo.IsCurrentLogicalExpression(entry.expression, entry.projection_identity.GetIndex()) ||
+		    memo.GetRepresentativeExpressionId(entry.group) != entry.expression) {
+			return false;
+		}
+		budget.RecordMandatoryWork();
+		const auto &inputs = memo.GetChildGroups(entry.expression);
+		if (inputs.size() != 1 || !(*entry.input_version == memo.GetLogicalPropertiesVersion(inputs.front()))) {
+			return false;
+		}
 	}
 	if (entry.cte_producer.IsValid()) {
 		auto producer = cte_sources.find(entry.expression.index);
@@ -1739,6 +1754,11 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 	auto scope_index = outer ? IndexOuterStatistics(memo, GetVersion(), *outer, budget) : NativeScopeIndex();
 	const auto &groups = memo.GetChildGroups(expression);
 	const auto &frozen = snapshot.GetOperator();
+	if (!selected && frozen.type == LogicalOperatorType::LOGICAL_PROJECTION && groups.size() == 1 &&
+	    memo.GetRepresentativeExpressionId(entry->group) == expression) {
+		entry->projection_identity = memo.GetLogicalExpressionIdentity(expression);
+		entry->input_version = memo.GetLogicalPropertiesVersion(groups.front());
+	}
 	const bool borrow_scan = frozen.type == LogicalOperatorType::LOGICAL_GET && groups.empty() &&
 	                         frozen.expressions.empty() && !frozen.Cast<LogicalGet>().GetColumnIds().empty();
 	auto node = borrow_scan ? nullptr : snapshot.CopyOperatorWithoutChildren();
