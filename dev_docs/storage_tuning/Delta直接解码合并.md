@@ -44,3 +44,20 @@ neighbors_01补10项10秒/0skip/冻结，含PK页面和批取、私有回滚/旧
 独立提交55a84dc3277正常合入远端3a5883ed57b为ef168ae7723：审查了staged filter能力检查按解析后的child group共享，正/负结论完成后发布，memo版本变化清空，预算停点保留未完成游标；原能力/成本竞争不变。公共search_engine.hpp真实六目标13步80.574秒重建，delta_direct_filter_merge_green_01十项12秒/0skip/冻结通过（含新codec/分配/partial/同值、staged计划/合同、PK冻结、工作量及nullable IN SQL文件），delta_direct_filter_merge_cli_01二十四项实际RBO/CBO SQL结果及冻结通过。
 
 新源/六模块/cache及计价/引擎头另存integrated_image，原两组ABBA仍各绑定before_image/candidate_image，不重贴集成计时或重复八轮。core C++仍OFF，远端能力缓存单元未冒称本机执行，Linux未运行；原P0/P1/P2剩余队列保持。
+
+## 合并期间借用旧字符串
+
+2026-12-17。StageGroupData 的旧记录来自事务内前一版本或本地 PinnableSlice，二者均在新记录编码完毕后才允许释放。仅对新建私有向量、完整普通 VARCHAR 页和严格递增目标使用 WriteStringRef。空洞补 NULL，新值按原 scatter 覆盖。保留原偏移、NULL 位图和长度检查。压缩页继续复制，通用读取及部分 scatter 保持拥有数据。编码结果独立拥有字节，预算、原子域、格式和持久性不变。
+
+根目录 F:/db_test_data/storage_tuning_20261213。A 为 evidence/update_ordinals_20261217a/update_ordinals_01，B 为 evidence/delta_string_20261217a/delta_string_01。冻结源码清单中 rocks_scan.cpp 仅换行不同。Windows Release 六目标构建及 runs/delta_string_01 定向 34/34 通过。含内嵌零、中文的长串在普通页合并后字符串堆为空，覆盖源页后重编码结果仍正确。另验压缩回退、NULL 覆盖、空串、空洞、非法偏移及重复目标。
+
+runs/delta_string_{a1,b1,b2,a2} 四轮完整生命周期通过。准备批、准入、安装计数及 mutation 非时间字段一致。下表为每进程中位 ms，最后两列取自另一次 runs/delta_string_stage_{a1,b1,b2,a2} 的单列 128 行 PREPARE 暂存，各轮 320 窗口、冻结和内存检查通过。
+
+| 轮次 | 同值提交 | 改一行提交 | PK | 非 PK 聚合 | Rocks 暂存 | 原生暂存 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A1 | 76.602 | 151.905 | 6.684 | 4.683 | 6.399 | 2.184 |
+| B1 | 74.099 | 142.238 | 6.604 | 4.561 | 11.107 | 3.819 |
+| B2 | 74.409 | 131.508 | 6.853 | 5.067 | 9.969 | 3.969 |
+| A2 | 62.194 | 157.121 | 6.750 | 4.740 | 7.038 | 2.127 |
+
+改单行提交在两个 B 样本中均较快，同值提交交错。Stage 两轮 B 的原生耗时也上升，单列 Rocks/原生比依次 2.93、2.91、2.51、3.31。全列改变 128 行 PREPARE 的 Rocks 中位为 26.79、44.55、45.27、25.80 ms，原生为 20.34、38.26、36.21、20.23 ms。保留反向样本，仅确认私有堆复制消除，无法排除耗时回退。累计记录仍完整编码，后续按阶段复核，不据此宣告对齐。

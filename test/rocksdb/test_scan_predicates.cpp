@@ -1738,6 +1738,57 @@ TEST_CASE("Complete column decoding scatters directly into owned private values"
 	}
 }
 
+TEST_CASE("Delta merge borrows only pinned plain strings through encoding", "[rocks_page_merge_strings]") {
+	auto &allocator = Allocator::DefaultAllocator();
+	constexpr idx_t limit = 1024 * 1024;
+	string text(8192, 'x');
+	text.replace(17, 3, "中文");
+	text[27] = '\0';
+	Vector input(LogicalType::VARCHAR, 4);
+	FlatVector::SetSize(input, 4);
+	input.SetValue(0, Value(text));
+	input.SetValue(1, Value(LogicalType::VARCHAR));
+	input.SetValue(2, Value(""));
+	input.SetValue(3, Value("short"));
+	for (bool compressed : {false, true}) {
+		auto page = EncodeColumnPage(input, 0, 4, allocator, limit, compressed);
+		REQUIRE(page.compression == (compressed ? 1 : 0));
+		Vector merged(LogicalType::VARCHAR, 7);
+		FlatVector::SetSize(merged, 7);
+		vector<idx_t> targets {1, 2, 4, 5};
+		if (!compressed) {
+			vector<idx_t> invalid {1, 2, 2, 5};
+			REQUIRE_THROWS(InitializeDeltaMergeColumn(page.View(), allocator, merged, invalid, limit));
+			page.bytes.get()[1] = 1;
+			REQUIRE_THROWS(InitializeDeltaMergeColumn(page.View(), allocator, merged, targets, limit));
+			page.bytes.get()[1] = 0;
+		}
+		InitializeDeltaMergeColumn(page.View(), allocator, merged, targets, limit);
+		CHECK(StringVector::GetStringAllocator(merged).IsEmpty() == !compressed);
+		if (compressed) {
+			memset(page.bytes.get(), 0, page.byte_count);
+		} else {
+			CHECK(merged.GetValue(0).IsNull());
+			CHECK(merged.GetValue(3).IsNull());
+			CHECK(merged.GetValue(6).IsNull());
+		}
+		CHECK(merged.GetValue(2).IsNull());
+		vector<ColumnScatterPosition> scatter {{3, 0}, {3, 2}, {1, 3}, {1, 6}};
+		ScatterStorageColumn(input, scatter, merged);
+		auto encoded = EncodeColumnPage(merged, 0, 7, allocator, limit, false);
+		memset(page.bytes.get(), 0, page.byte_count);
+		Vector result(LogicalType::VARCHAR, nullptr);
+		DecodeColumnPage(encoded.View(), allocator, result, limit);
+		CHECK(result.GetValue(0) == Value("short"));
+		CHECK(result.GetValue(1) == Value(text));
+		CHECK(result.GetValue(2) == Value("short"));
+		CHECK(result.GetValue(3).IsNull());
+		CHECK(result.GetValue(4) == Value(""));
+		CHECK(result.GetValue(5) == Value("short"));
+		CHECK(result.GetValue(6).IsNull());
+	}
+}
+
 TEST_CASE("Plain column direct scatter removes the intermediate string allocation",
           "[rocks_page_direct_scatter_allocations]") {
 	constexpr idx_t count = 64, limit = 1024 * 1024;

@@ -143,9 +143,10 @@ void DecodeFixedValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t c
 	}
 }
 
-template <class WRITER>
+template <bool MERGE = false, class WRITER>
 void DecodeStringValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t count, idx_t size, Vector &result,
-                        WRITER &writer, optional_ptr<AllocatedData> decoded) {
+                        WRITER &writer, optional_ptr<AllocatedData> decoded,
+                        std::span<const idx_t> merge_positions = {}) {
 	const auto validity_size = ValidityBytes(count);
 	if (size < validity_size || count + 1 > (size - validity_size) / sizeof(uint32_t)) {
 		throw InvalidInputException("Invalid string column offsets length");
@@ -157,11 +158,19 @@ void DecodeStringValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t 
 		throw InvalidInputException("Invalid string column offset endpoints");
 	}
 	bool owns_payload = false;
+	idx_t output = 0;
 	idx_t previous = 0;
 	for (idx_t i = 0; i < count; ++i) {
 		const auto next = LoadLE(offsets + (i + 1) * 4, 4);
 		if (next < previous || next > payload_size) {
 			throw InvalidInputException("Invalid string column offset range");
+		}
+		if constexpr (MERGE) {
+			while (output < merge_positions[i]) {
+				writer.WriteNull();
+				++output;
+			}
+			++output;
 		}
 		if (Valid(validity, i)) {
 			auto value = string_t(reinterpret_cast<const char *>(payload + previous), uint32_t(next - previous));
@@ -172,7 +181,7 @@ void DecodeStringValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t 
 				}
 				decoded = nullptr;
 			}
-			if (owns_payload) {
+			if (owns_payload || MERGE) {
 				writer.WriteStringRef(value);
 			} else {
 				writer.WriteValue(value);
@@ -185,12 +194,19 @@ void DecodeStringValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t 
 		}
 		previous = next;
 	}
+	if constexpr (MERGE) {
+		while (output < result.size()) {
+			writer.WriteNull();
+			++output;
+		}
+	}
 }
 
 struct ScatterRange {
 	idx_t first;
 	std::span<const idx_t> positions;
 	optional_ptr<ScanReadMetrics> delta_metrics;
+	bool borrow_strings = false;
 };
 
 template <class T>
@@ -239,6 +255,13 @@ template <class T>
 void DecodeValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t count, idx_t size, Vector &result,
                   idx_t offset, optional_ptr<AllocatedData> decoded, optional_ptr<const ScatterRange> positions) {
 	if (positions) {
+		if constexpr (std::is_same<T, string_t>::value) {
+			if (positions->borrow_strings && count) {
+				auto writer = FlatVector::Writer<string_t>(result, result.size());
+				DecodeStringValues<true>(data, validity, count, size, result, writer, nullptr, positions->positions);
+				return;
+			}
+		}
 		ColumnScatterWriter<T> writer(result, *positions);
 		DecodeValuesWithWriter<T>(data, validity, count, size, result, writer, nullptr);
 	} else {
@@ -547,6 +570,23 @@ void DecodeColumnPageInto(const ColumnPageView &page, Allocator &allocator, Data
 void AppendColumnPageInto(const ColumnPageView &page, Allocator &allocator, DataChunk &target,
                           std::span<uint8_t> scratch_bytes, idx_t limit) {
 	DecodeColumnPageBuffer(page, allocator, target, scratch_bytes, limit, true);
+}
+
+void InitializeDeltaMergeColumn(const ColumnPageView &page, Allocator &allocator, Vector &target,
+                                std::span<const idx_t> target_positions, idx_t limit) {
+	if (target_positions.size() != page.row_count) {
+		throw InvalidInputException("Delta merge requires complete positions");
+	}
+	const bool borrow = !page.compression && target.GetType().id() == LogicalTypeId::VARCHAR;
+	if (borrow) {
+		for (idx_t i = 1; i < target_positions.size(); ++i) {
+			if (target_positions[i] <= target_positions[i - 1]) {
+				throw InvalidInputException("Delta merge requires increasing string positions");
+			}
+		}
+	}
+	DataChunk staging;
+	DecodeColumnPageBuffer(page, allocator, staging, {}, limit, false, &target, {0, target_positions, nullptr, borrow});
 }
 
 void ScatterColumnPageInto(const ColumnPageView &page, Allocator &allocator, Vector &target,

@@ -1302,8 +1302,9 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 				for (idx_t index = 0; index < old.Count(); ++index) {
 					old_targets.push_back(presence.rank(old.Position(index).ordinal) - 1);
 				}
-				ScatterColumnPageInto(old.Values(), domain.manager.GetBufferAllocator(), merged, old_targets,
-				                      policy.page_max_bytes);
+				// previous_bytes stays pinned until EncodeDeltaRecord has copied the merged strings.
+				InitializeDeltaMergeColumn(old.Values(), domain.manager.GetBufferAllocator(), merged, old_targets,
+				                           policy.page_max_bytes);
 				durations[2] = mark();
 				transaction.write_metrics.delta_previous_values_scattered += old.Count();
 				durations[3] = mark();
