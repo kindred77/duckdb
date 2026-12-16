@@ -992,13 +992,23 @@ NativeStatisticsView NativeStatisticsView::Remap(NativeStatisticsView source, co
 	    std::move(source), bindings, mapping.size(), i == mapping.size(), [&](idx_t i) { return mapping[i]; }, budget);
 }
 
+static NativeStatisticsView RemapGroupStatistics(const Memo &memo, GroupId group, GroupExpressionId expression,
+                                                 NativeStatisticsView result, SearchBudget &budget) {
+	auto mapping =
+	    memo.GetSlotMapping(group, memo.GetExpressionGroup(expression), [&]() { budget.RecordMandatoryWork(); });
+	return NativeStatisticsView::Remap(std::move(result), mapping, memo.GetOriginalOutputBindings(group), budget);
+}
+
 shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetGroupStatisticsSnapshot(GroupId group) {
 	CheckCurrent();
 	auto found = group_statistics.find(group.index);
 	if (found != group_statistics.end()) {
 		return found->second;
 	}
-	auto view = DeriveGroup(group, 0);
+	// Remapping only moves column slots. CreateSnapshot isolates the metadata before publication.
+	const auto expression = memo.GetRepresentativeExpressionId(group);
+	auto cached = FindCurrentStatistics(expression, 0);
+	auto view = cached ? RemapGroupStatistics(memo, group, expression, *cached, budget) : DeriveGroup(group, 0);
 	auto result = CreateSnapshot(group, view, budget);
 	group_statistics.emplace(group.index, result);
 	return result;
@@ -1333,9 +1343,7 @@ bool NativeStatisticsProvider::HasConstantOrderPrefix(const Memo &expected_memo,
 NativeStatisticsView NativeStatisticsProvider::DeriveGroup(GroupId group, idx_t depth) {
 	auto expression = memo.GetRepresentativeExpressionId(group);
 	auto result = DeriveExpression(expression, depth);
-	auto mapping =
-	    memo.GetSlotMapping(group, memo.GetExpressionGroup(expression), [&]() { budget.RecordMandatoryWork(); });
-	return NativeStatisticsView::Remap(std::move(result), mapping, memo.GetOriginalOutputBindings(group), budget);
+	return RemapGroupStatistics(memo, group, expression, std::move(result), budget);
 }
 
 using NativeScopeIndex = unordered_map<idx_t, column_binding_map_t<pair<idx_t, idx_t>>>;

@@ -300,6 +300,14 @@ TEST_CASE("CBO physical estimates avoid copying cached output columns",
 	const auto after = budget.GetMandatoryWorkCount();
 	CHECK(middle - before >= 2 * full.columns.size());
 	CHECK(after - middle < full.columns.size());
+	auto direct = provider.CreateSnapshot(root, full, budget);
+	const auto frozen = budget.GetMandatoryWorkCount();
+	auto group = provider.GetGroupStatisticsSnapshot(root);
+	const auto group_work = budget.GetMandatoryWorkCount() - frozen;
+	// Remapping the cached view should cost less than freezing both column arrays a second time.
+	CHECK(group_work < frozen - after + 2 * full.columns.size());
+	CHECK(*group == *direct);
+	CHECK(provider.GetGroupStatisticsSnapshot(root) == group);
 	for (auto &estimate : {cold, warm}) {
 		CHECK(estimate.estimated_rows == full.GetEstimatedRows());
 		CHECK(estimate.has_unknown_rows == !known);
