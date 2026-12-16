@@ -3039,6 +3039,9 @@ TEST_CASE("CBO generated binding history follows retired roots and retains new c
 	REQUIRE(guard_planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
 	auto &guarded = guard_planner.plan->expressions[0]->Cast<BoundFunctionExpression>();
 	guarded.BindInfoMutable() = make_uniq<HistoryCopyGuardData>(observe);
+	// The right input changes coordinates during the merge, forcing a remapped copy.
+	guard_planner.plan->children[0] = memo.CopyRepresentativePlan(right);
+	guard_planner.plan->ResolveOperatorTypes();
 	auto guard_group = memo.InsertLogicalPlan(std::move(guard_planner.plan));
 	REQUIRE_FALSE(
 	    memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(guard_group)).RequiresSeparateEvaluation());

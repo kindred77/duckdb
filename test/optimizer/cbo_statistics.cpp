@@ -3042,11 +3042,14 @@ TEST_CASE("CBO CTE registration follows producer aliases and rejects rolled-back
 	guard_planner.CreatePlan(std::move(guard_parser.statements[0]));
 	auto &guard = guard_planner.plan->expressions[0]->Cast<BoundFunctionExpression>();
 	guard.BindInfoMutable() = make_uniq<RegistrationCopyGuardData>(observe);
-	memo.InsertLogicalPlan(std::move(guard_planner.plan));
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider provider(*con.context, memo, budget);
 	auto right = definition(3, true);
 	auto right_input = memo.GetChildGroups(memo.GetRepresentativeExpressionId(right))[0];
+	// Observe the remapping of the producer that becomes an alias.
+	guard_planner.plan->children[0] = memo.CopyRepresentativePlan(right_input);
+	guard_planner.plan->ResolveOperatorTypes();
+	memo.InsertLogicalPlan(std::move(guard_planner.plan));
 	REQUIRE(memo.ResolveGroup(left_input) != memo.ResolveGroup(right_input));
 	CHECK_THROWS_WITH(provider.GetVersion(), Catch::Contains("Ambiguous native CTE producer"));
 	CHECK_THROWS_WITH(provider.GetVersion(), Catch::Contains("Ambiguous native CTE producer"));
