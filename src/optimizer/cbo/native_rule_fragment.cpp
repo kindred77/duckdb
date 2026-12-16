@@ -182,21 +182,26 @@ void NativeRuleFragment::FinishCopy(CopiedNode copied) {
 	plan = std::move(copied.plan);
 }
 
-unique_ptr<NativeRuleFragment> NativeRuleFragment::CopyUnaryBinding(const Memo &memo, const MemoBinding &binding,
-                                                                    SearchBudget &budget, Binder &binder,
-                                                                    UnaryCopyProgress &progress) {
+unique_ptr<NativeRuleFragment>
+NativeRuleFragment::ResumeBindingCopy(const Memo &memo, const MemoBinding &binding, SearchBudget &budget,
+                                      Binder &binder, CopyProgress &progress, bool preserve_partition_estimates,
+                                      optional_idx maximum_nodes, optional_idx maximum_depth) {
 	auto &fragment = progress.fragment;
 	if (!fragment) {
 		if (!binding.expression.IsValid()) {
 			throw NotImplementedException("Cannot copy an opaque group as a native rule fragment root");
 		}
-		NativeRuleFragment result(memo, budget, binder, memo.GetMaximumNodes(), memo.GetMaximumDepth());
+		NativeRuleFragment result(memo, budget, binder,
+		                          maximum_nodes.IsValid() ? maximum_nodes.GetIndex() : memo.GetMaximumNodes(),
+		                          maximum_depth.IsValid() ? maximum_depth.GetIndex() : memo.GetMaximumDepth());
 		result.root_partition_estimate = memo.GetPartitionEstimate(binding.expression);
+		result.preserve_partition_estimates = preserve_partition_estimates;
 		fragment = make_uniq<NativeRuleFragment>(std::move(result));
 	}
 	fragment->CheckCurrent();
-	if (&fragment->memo != &memo || &fragment->budget != &budget || &fragment->binder != &binder) {
-		throw InternalException("Unary fragment copy changed search context");
+	if (&fragment->memo != &memo || &fragment->budget != &budget || &fragment->binder != &binder ||
+	    fragment->preserve_partition_estimates != preserve_partition_estimates) {
+		throw InternalException("Resumable fragment copy changed search context");
 	}
 	try {
 		idx_t nodes = 0;
@@ -498,13 +503,15 @@ vector<ColumnBinding> NativeRuleFragment::ResolveLocalLayout(LogicalOperator &no
 
 NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &binding, idx_t depth, idx_t &nodes,
                                                             const CopyNodeObserver &observe_copy,
-                                                            optional_ptr<UnaryCopyProgress> progress) {
-	optional_ptr<UnaryCopyProgress::Frame> frame;
+                                                            optional_ptr<CopyProgress> progress) {
+	optional_ptr<CopyProgress::Frame> frame;
 	if (!progress || depth == progress->frames.size()) {
 		ConsumeWork();
 		if (progress) {
-			if (binding.children.size() > 1) {
-				throw InternalException("Unary fragment copy encountered a branching operator");
+			if (binding.children.size() > 1 &&
+			    (depth || binding.children.size() != 2 || binding.children[0].expression.IsValid() ||
+			     binding.children[1].expression.IsValid())) {
+				throw InternalException("Branching fragment copy requires two opaque root inputs");
 			}
 			progress->frames.push_back({binding.group, binding.expression, nullptr, {}});
 		}
@@ -512,7 +519,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 	if (progress) {
 		frame = progress->frames.at(depth);
 		if (frame->group != binding.group || frame->expression != binding.expression) {
-			throw InternalException("Unary fragment copy changed binding");
+			throw InternalException("Resumable fragment copy changed binding");
 		}
 	}
 	if (depth >= maximum_depth || ++nodes > maximum_nodes) {
@@ -571,8 +578,9 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 	if (!node) {
 		node = snapshot.CopyOperatorWithoutChildren();
 		CheckCurrent();
-		if (frame && node->type == LogicalOperatorType::LOGICAL_WINDOW) {
-			throw InternalException("Unary fragment copy cannot restore a window input");
+		if (frame && (node->type == LogicalOperatorType::LOGICAL_WINDOW ||
+		              (binding.children.size() == 2 && node->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN))) {
+			throw InternalException("Resumable fragment copy cannot restore this input layout");
 		}
 	}
 	if (rewrite_scans && child_groups.empty() && node->type == LogicalOperatorType::LOGICAL_GET) {
@@ -685,6 +693,11 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		RebindProjectionMap(*node, i, child.output_positions ? &*child.output_positions : nullptr, child.OutputCount(),
 		                    preserves_order);
 		node->children.push_back(std::move(child.plan));
+		if (frame && i + 1 < binding.children.size()) {
+			// Opaque inputs keep their original bindings. Validate the next child from slot zero.
+			frame->checked = 0;
+			frame->preserves_order = true;
+		}
 	}
 	const bool owns_outputs = OwnsFragmentOutputs(node->type);
 	unordered_map<TableIndex, TableIndex> instance_bindings;
@@ -779,10 +792,10 @@ const vector<idx_t> &NativeRuleFragment::GetOutputMapping() const {
 	return output_mapping;
 }
 
-optional<NativeCandidatePlan> NativeRuleFragment::CreateSingleInputCandidatePlan() {
+optional<NativeCandidatePlan> NativeRuleFragment::ResumeCandidateCapture() {
 	CheckCurrent();
-	if (rewrite_scans || preserve_partition_estimates || boundaries.size() != 1) {
-		throw InternalException("Aggregate capture requires one frozen boundary");
+	if (rewrite_scans || boundaries.empty()) {
+		throw InternalException("Resumable capture requires frozen boundaries");
 	}
 	// CaptureNode consumes ownership. Finish charging the fixed tree before moving any children.
 	if (capture_pending.empty()) {
@@ -791,8 +804,12 @@ optional<NativeCandidatePlan> NativeRuleFragment::CreateSingleInputCandidatePlan
 	while (!capture_pending.empty()) {
 		auto &node = capture_pending.back().get();
 		idx_t work = 2;
-		if (node.type == LogicalOperatorType::LOGICAL_CTE_REF && !GetInputGroup(node)) {
-			work += node.Cast<LogicalCTERef>().chunk_types.size();
+		if (!GetInputGroup(node)) {
+			if (node.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+				work += node.Cast<LogicalCTERef>().chunk_types.size();
+			} else if (!partition_nodes.empty()) {
+				work++;
+			}
 		}
 		while (node_paid < work) {
 			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
@@ -831,7 +848,7 @@ NativeCandidateInput NativeRuleFragment::CaptureNode(unique_ptr<LogicalOperator>
 		if (propagate_partition_to_scan) {
 			candidate.SetPartitionEstimate(expression, *root_partition_estimate, memo);
 		} else if (!partition_nodes.empty()) {
-			ConsumeWork();
+			charge();
 			auto partition = partition_nodes.find(identity);
 			if (partition != partition_nodes.end() && partition->second.type == type) {
 				candidate.SetPartitionEstimate(expression, partition->second.estimate, memo);

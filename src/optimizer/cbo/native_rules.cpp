@@ -340,7 +340,7 @@ struct UnaryAggregateGeneration {
 	explicit UnaryAggregateGeneration(RewriteState state) : rewrite(std::move(state)) {
 	}
 	RewriteState rewrite;
-	NativeRuleFragment::UnaryCopyProgress copy;
+	NativeRuleFragment::CopyProgress copy;
 	unique_ptr<NativeRuleFragment> fragment;
 	bool rewritten = false;
 	AggregateShapeProgress shape;
@@ -358,8 +358,8 @@ struct UnaryAggregateGeneration {
 		try {
 			if (!candidate) {
 				if (!fragment) {
-					fragment = NativeRuleFragment::CopyUnaryBinding(context.memo, binding, context.budget,
-					                                                context.optimizer.binder, copy);
+					fragment = NativeRuleFragment::ResumeBindingCopy(context.memo, binding, context.budget,
+					                                                 context.optimizer.binder, copy);
 					if (!fragment) {
 						return;
 					}
@@ -377,7 +377,7 @@ struct UnaryAggregateGeneration {
 					output_mapping = fragment->GetOutputMapping();
 					validated = true;
 				}
-				candidate = fragment->CreateSingleInputCandidatePlan();
+				candidate = fragment->ResumeCandidateCapture();
 				if (!candidate) {
 					return;
 				}

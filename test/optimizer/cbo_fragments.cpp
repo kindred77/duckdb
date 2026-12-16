@@ -78,10 +78,10 @@ string FragmentBindingTrace(LogicalOperator &op) {
 void CheckUnaryCopy(const Memo &memo, const MemoBinding &binding, SearchBudget &budget, Binder &binder,
                     NativeRuleFragment &fragment, idx_t copy_work) {
 	const auto before = budget.GetConsumedWork();
-	NativeRuleFragment::UnaryCopyProgress progress;
+	NativeRuleFragment::CopyProgress progress;
 	for (idx_t i = 0; i < copy_work; i++) {
 		SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-		auto resumed = NativeRuleFragment::CopyUnaryBinding(memo, binding, budget, binder, progress);
+		auto resumed = NativeRuleFragment::ResumeBindingCopy(memo, binding, budget, binder, progress);
 		REQUIRE(budget.GetConsumedWork() == before + i + 1);
 		if (i + 1 == copy_work) {
 			REQUIRE(resumed);
@@ -159,7 +159,7 @@ TEST_CASE("Unary capture retains the fragment until the last boundary lookup is 
 	const auto version = memo.GetVersion();
 	for (idx_t step = 1; step <= 4; step++) {
 		SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-		auto candidate = fragment->CreateSingleInputCandidatePlan();
+		auto candidate = fragment->ResumeCandidateCapture();
 		REQUIRE(budget.GetConsumedWork() == before + step);
 		REQUIRE(memo.GetVersion() == version);
 		if (step < 4) {
@@ -462,14 +462,14 @@ TEST_CASE("CBO owned fragments reject stale state and replaced native boundaries
 	auto fragment = NativeRuleFragment::CopyBinding(memo, bindings[0], budget, *binder);
 	REQUIRE(fragment);
 	SECTION("stale Memo version") {
-		NativeRuleFragment::UnaryCopyProgress progress;
+		NativeRuleFragment::CopyProgress progress;
 		{
 			SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-			REQUIRE_FALSE(NativeRuleFragment::CopyUnaryBinding(memo, bindings[0], budget, *binder, progress));
+			REQUIRE_FALSE(NativeRuleFragment::ResumeBindingCopy(memo, bindings[0], budget, *binder, progress));
 			REQUIRE(scope.IsSearchStopped());
 		}
 		memo.InsertLogicalPlan(FragmentConstants(3));
-		REQUIRE_THROWS_WITH(NativeRuleFragment::CopyUnaryBinding(memo, bindings[0], budget, *binder, progress),
+		REQUIRE_THROWS_WITH(NativeRuleFragment::ResumeBindingCopy(memo, bindings[0], budget, *binder, progress),
 		                    Catch::Contains("stale native rule fragment"));
 		REQUIRE_THROWS_WITH(fragment->CreateCandidatePlan(), Catch::Contains("stale native rule fragment"));
 	}
@@ -820,7 +820,7 @@ TEST_CASE("CBO generated CTE fragments validate consumer ownership and layout",
 		}
 		for (idx_t stage = 0; stage < 128; stage++) {
 			SearchBudget::WorkScope stop(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-			auto result = fragment->CreateSingleInputCandidatePlan();
+			auto result = fragment->ResumeCandidateCapture();
 			if (result) {
 				return result;
 			}

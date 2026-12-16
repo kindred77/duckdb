@@ -14,11 +14,12 @@ class LogicalProjection;
 //! An owned, bounded match. Leaves are reused unless scan rewrites are explicitly enabled.
 class NativeRuleFragment {
 public:
-	class UnaryCopyProgress;
-	//! Only for a fixed unary binding with frozen leaves. Discard progress when the rule application changes.
-	static unique_ptr<NativeRuleFragment> CopyUnaryBinding(const Memo &memo, const MemoBinding &binding,
-	                                                       SearchBudget &budget, Binder &binder,
-	                                                       UnaryCopyProgress &progress);
+	class CopyProgress;
+	//! For unary bindings or a binary root with two opaque inputs. Discard progress when the rule application changes.
+	static unique_ptr<NativeRuleFragment>
+	ResumeBindingCopy(const Memo &memo, const MemoBinding &binding, SearchBudget &budget, Binder &binder,
+	                  CopyProgress &progress, bool preserve_partition_estimates = false,
+	                  optional_idx maximum_nodes = optional_idx(), optional_idx maximum_depth = optional_idx());
 	using CopyNodeObserver = std::function<void(const MemoBinding &, const LogicalOperator &, bool unchanged_inputs)>;
 	NativeRuleFragment(const NativeRuleFragment &) = delete;
 	NativeRuleFragment &operator=(const NativeRuleFragment &) = delete;
@@ -62,8 +63,8 @@ public:
 	const vector<ColumnBinding> &GetOutputBindings() const;
 	const vector<idx_t> &GetOutputMapping() const;
 	optional<NativeCandidatePlan> CreateCandidatePlan();
-	//! Resume capture of a fixed tree with one frozen input and optional generated CTEs.
-	optional<NativeCandidatePlan> CreateSingleInputCandidatePlan();
+	//! Resume capture of a fixed tree with frozen inputs and optional generated CTEs.
+	optional<NativeCandidatePlan> ResumeCandidateCapture();
 
 private:
 	static unique_ptr<LogicalOperator> ExtractLogicalPlan(const Memo &memo, const MemoBinding &binding,
@@ -107,7 +108,7 @@ private:
 	void CheckCurrent() const;
 	void ConsumeWork();
 	CopiedNode CopyNode(const MemoBinding &binding, idx_t depth, idx_t &nodes,
-	                    const CopyNodeObserver &observe_copy = {}, optional_ptr<UnaryCopyProgress> progress = nullptr);
+	                    const CopyNodeObserver &observe_copy = {}, optional_ptr<CopyProgress> progress = nullptr);
 	NativeCandidateInput CaptureNode(unique_ptr<LogicalOperator> node, NativeCandidatePlan &candidate, idx_t depth,
 	                                 idx_t &nodes, unordered_map<TableIndex, vector<LogicalType>> &generated_ctes);
 
@@ -140,7 +141,7 @@ private:
 	vector<idx_t> output_mapping;
 };
 
-class NativeRuleFragment::UnaryCopyProgress {
+class NativeRuleFragment::CopyProgress {
 	friend class NativeRuleFragment;
 	struct Frame {
 		GroupId group;

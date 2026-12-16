@@ -8180,6 +8180,79 @@ TEST_CASE("CBO group output metadata preserves bounded compression search and ag
 	con.Rollback();
 }
 
+TEST_CASE("CBO resumes compression across order, grouping sets and both join inputs",
+          "[cbo][cbo_native_rules][cbo_compression_resume]") {
+	const idx_t rule = GENERATE(0, 1, 2);
+	CAPTURE(rule);
+	DuckDB db(nullptr);
+	Connection con(db);
+	string columns = "i::INTEGER k";
+	for (idx_t i = 0; i < 48; i++) {
+		columns += ",i::INTEGER c" + to_string(i);
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE compress_input AS SELECT " + columns + " FROM range(10) t(i)"));
+	con.BeginTransaction();
+	string sql = "SELECT k FROM compress_input GROUP BY GROUPING SETS (";
+	for (idx_t i = 0; i < 128; i++) {
+		sql += "(k),";
+	}
+	sql += "())";
+	if (rule == 0) {
+		sql = "SELECT * FROM compress_input ORDER BY k";
+	} else if (rule == 2) {
+		sql = "SELECT * FROM compress_input l JOIN compress_input r ON l.k=r.k";
+	}
+	auto generate = [&](idx_t slice) {
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto type = rule == 0   ? LogicalOperatorType::LOGICAL_ORDER_BY
+		            : rule == 2 ? LogicalOperatorType::LOGICAL_COMPARISON_JOIN
+		                        : LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
+		while (planner.plan->type != type) {
+			REQUIRE(planner.plan->children.size() == 1);
+			auto child = std::move(planner.plan->children[0]);
+			planner.plan = std::move(child);
+		}
+		planner.plan->ResolveOperatorTypes();
+		Optimizer optimizer(*planner.binder, *con.context);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(planner.plan->Copy(*con.context));
+		auto source = memo.GetRepresentativeExpressionId(root);
+		NativeRuleRegistry registry;
+		RegisterNativeCompressionRules(registry);
+		SearchBudget budget(*con.context, 100000);
+		NativeRuleSearch search(optimizer, memo, budget, registry);
+		if (slice) {
+			auto status = SchedulerResult::BUDGET_EXHAUSTED;
+			idx_t stages = 0;
+			for (; stages < 512 && status != SchedulerResult::COMPLETED; stages++) {
+				auto before = budget.GetConsumedWork();
+				SearchBudget::WorkScope limit(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+				status = search.Explore(root);
+				REQUIRE(budget.GetConsumedWork() - before <= slice);
+				if (search.GetCandidateRecords().empty()) {
+					REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
+				}
+			}
+			REQUIRE(status == SchedulerResult::COMPLETED);
+			REQUIRE(stages > 1);
+		} else {
+			REQUIRE(search.ApplyRule(source, RuleId(rule)) == NativeRuleResult::COMPLETED);
+		}
+		REQUIRE(search.GetCandidateRecords().size() == 1);
+		auto &record = search.GetCandidateRecords()[0];
+		REQUIRE(record.source == source);
+		auto plan = memo.ExtractLogicalPlan(record.insertion.expression, *planner.binder, budget);
+		REQUIRE(plan->types == planner.plan->types);
+		return plan->ToString();
+	};
+	const auto full = generate(0);
+	CHECK(generate(64) == full);
+	con.Rollback();
+}
+
 TEST_CASE("CBO compression charges grouping sets through the first missing key",
           "[cbo][cbo_native_rules][cbo_compression_sets]") {
 	DuckDB db(nullptr);

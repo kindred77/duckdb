@@ -15,6 +15,135 @@ bool CompressionBindingIsLegal(const MemoBinding &binding, NativeRuleContext &co
 	auto &snapshot = context.memo.GetOperatorSnapshot(binding.expression);
 	return snapshot.IsLocalRewriteSafe([&]() { return context.budget.TryConsumeWork(SearchWork::GENERATE); });
 }
+
+struct CompressionGeneration {
+	NativeRuleFragment::CopyProgress copy;
+	unique_ptr<NativeRuleFragment> fragment;
+	statistics_map_t statistics_map;
+	optional<NativeStatisticsView> view;
+	vector<ColumnBinding> bindings;
+	idx_t input = 0;
+	idx_t column = 0;
+	idx_t group = 0;
+	idx_t grouping_set = 0;
+	bool group_started = false;
+	bool prepared = false;
+	bool compressed = false;
+	optional<NativeCandidatePlan> candidate;
+	vector<idx_t> output_mapping;
+
+	bool PrepareInputs(const MemoBinding &binding, NativeRuleContext &context, LogicalOperator &plan) {
+		auto &statistics = context.GetStatistics();
+		for (; input < binding.children.size(); input++) {
+			auto &child = *plan.children[input];
+			if (!view) {
+				view = statistics.GetGroupStatistics(binding.children[input].group);
+				bindings = child.GetColumnBindings();
+				if (bindings.size() != view->columns.size()) {
+					throw InternalException("Native compression input statistics changed their group layout");
+				}
+			}
+			for (; column < bindings.size(); column++) {
+				if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+					return false;
+				}
+				auto &metadata = view->columns[column];
+				if (!metadata.type.EqualsIncludingCollation(child.types[column])) {
+					throw InternalException("Native compression input statistics changed their group type");
+				}
+				if (metadata.statistics) {
+					statistics_map[bindings[column]] = metadata.statistics->ToUnique();
+				}
+			}
+			child.SetEstimatedCardinality(view->GetEstimatedRows());
+			view = nullopt;
+			column = 0;
+		}
+		plan.SetEstimatedCardinality(statistics.GetGroupStatistics(binding.group).GetEstimatedRows());
+		return true;
+	}
+
+	bool PrepareGroups(LogicalAggregate &aggregate, SearchBudget &budget) {
+		aggregate.group_stats.resize(aggregate.groups.size());
+		for (; group < aggregate.groups.size(); group++) {
+			auto &stats = aggregate.group_stats[group];
+			if (!group_started) {
+				if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+					return false;
+				}
+				auto &key = *aggregate.groups[group];
+				if (key.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+					continue;
+				}
+				auto found = statistics_map.find(key.Cast<BoundColumnRefExpression>().Binding());
+				if (found == statistics_map.end()) {
+					continue;
+				}
+				stats = found->second->ToUnique();
+				group_started = true;
+			}
+			for (; grouping_set < aggregate.grouping_sets.size(); grouping_set++) {
+				if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+					return false;
+				}
+				if (!aggregate.grouping_sets[grouping_set].count(ProjectionIndex(group))) {
+					stats->Set(StatsInfo::CAN_HAVE_NULL_VALUES);
+					break;
+				}
+			}
+			group_started = false;
+			grouping_set = 0;
+			if (aggregate.grouping_sets.size() > 1) {
+				stats->ResetAdditiveStatistics();
+			}
+		}
+		return true;
+	}
+
+	void operator()(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		if (!candidate) {
+			if (!fragment) {
+				fragment = NativeRuleFragment::ResumeBindingCopy(context.memo, binding, context.budget,
+				                                                 context.optimizer.binder, copy, true, 64, 64);
+				if (!fragment) {
+					return;
+				}
+			}
+			auto &plan = fragment->GetPlan();
+			if (!prepared) {
+				if ((!input && !view && !context.budget.TryConsumeWork(SearchWork::GENERATE)) ||
+				    !PrepareInputs(binding, context, *plan)) {
+					return;
+				}
+				prepared = true;
+			}
+			if (!compressed) {
+				if (plan->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
+				    !PrepareGroups(plan->Cast<LogicalAggregate>(), context.budget)) {
+					return;
+				}
+				optional_ptr<LogicalOperator> original = *plan;
+				vector<reference<unique_ptr<LogicalOperator>>> ancestors {plan};
+				CompressedMaterialization compression(context.optimizer, *plan, ancestors, statistics_map,
+				                                      CompressedMaterializationMode::ALL_LEGAL);
+				compression.Compress(plan);
+				context.budget.CheckInterrupt();
+				if (original == optional_ptr<LogicalOperator>(*plan)) {
+					return;
+				}
+				plan->ResolveOperatorTypes();
+				output_mapping = fragment->GetOutputMapping();
+				compressed = true;
+			}
+			candidate = fragment->ResumeCandidateCapture();
+			if (!candidate) {
+				return;
+			}
+			fragment.reset();
+		}
+		emit.TryEmitPreparedPlan(*candidate, output_mapping);
+	}
+};
 } // namespace
 
 void RegisterNativeCompressionRules(NativeRuleRegistry &registry) {
@@ -36,79 +165,13 @@ void RegisterNativeCompressionRules(NativeRuleRegistry &registry) {
 		}
 		rule.legal = CompressionBindingIsLegal;
 		rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-			statistics_map_t statistics_map;
-			auto &statistics = context.GetStatistics();
-			auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget,
-			                                                context.optimizer.binder, 64, 64, false, true);
-			if (!fragment || !context.budget.TryConsumeWork(SearchWork::GENERATE)) {
-				return;
-			}
-			auto &plan = fragment->GetPlan();
-			for (idx_t child_idx = 0; child_idx < binding.children.size(); child_idx++) {
-				auto view = statistics.GetGroupStatistics(binding.children[child_idx].group);
-				auto &child = *plan->children[child_idx];
-				auto bindings = child.GetColumnBindings();
-				if (bindings.size() != view.columns.size()) {
-					throw InternalException("Native compression input statistics changed their group layout");
-				}
-				for (idx_t i = 0; i < bindings.size(); i++) {
-					if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
-						return;
-					}
-					auto &column = view.columns[i];
-					if (!column.type.EqualsIncludingCollation(child.types[i])) {
-						throw InternalException("Native compression input statistics changed their group type");
-					}
-					if (column.statistics) {
-						statistics_map[bindings[i]] = column.statistics->ToUnique();
-					}
-				}
-				child.SetEstimatedCardinality(view.GetEstimatedRows());
-			}
-			plan->SetEstimatedCardinality(statistics.GetGroupStatistics(binding.group).GetEstimatedRows());
-			if (plan->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-				auto &aggregate = plan->Cast<LogicalAggregate>();
-				aggregate.group_stats.resize(aggregate.groups.size());
-				for (idx_t i = 0; i < aggregate.groups.size(); i++) {
-					if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
-						return;
-					}
-					auto &key = *aggregate.groups[i];
-					if (key.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-						continue;
-					}
-					auto found = statistics_map.find(key.Cast<BoundColumnRefExpression>().Binding());
-					if (found == statistics_map.end()) {
-						continue;
-					}
-					aggregate.group_stats[i] = found->second->ToUnique();
-					for (const auto &set : aggregate.grouping_sets) {
-						if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
-							return;
-						}
-						if (!set.count(ProjectionIndex(i))) {
-							aggregate.group_stats[i]->Set(StatsInfo::CAN_HAVE_NULL_VALUES);
-							break;
-						}
-					}
-					if (aggregate.grouping_sets.size() > 1) {
-						aggregate.group_stats[i]->ResetAdditiveStatistics();
-					}
-				}
-			}
-			optional_ptr<LogicalOperator> original = *plan;
-			vector<reference<unique_ptr<LogicalOperator>>> ancestors {plan};
-			CompressedMaterialization compression(context.optimizer, *plan, ancestors, statistics_map,
-			                                      CompressedMaterializationMode::ALL_LEGAL);
-			compression.Compress(plan);
-			context.budget.CheckInterrupt();
-			if (original == optional_ptr<LogicalOperator>(*plan)) {
-				return;
-			}
-			plan->ResolveOperatorTypes();
-			auto candidate = fragment->CreateCandidatePlan();
-			if (candidate) {
-				emit.EmitPlanCandidate(std::move(*candidate), fragment->GetOutputMapping());
+			CompressionGeneration generation;
+			generation(binding, context, emit);
+			if (context.budget.IsExhausted()) {
+				auto saved = make_shared_ptr<CompressionGeneration>(std::move(generation));
+				emit.Suspend([saved](const MemoBinding &next, NativeRuleContext &ctx, NativeCandidateEmitter &out) {
+					(*saved)(next, ctx, out);
+				});
 			}
 		};
 		registry.RegisterRule(std::move(rule));
