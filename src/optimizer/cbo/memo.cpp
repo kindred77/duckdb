@@ -1541,8 +1541,7 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 		unique_ptr<LogicalOperator> remapped;
 		optional_ptr<const LogicalOperator> normalized;
 		// The filter hash uses the predicates but does not read the projection map.
-		if (captured.type == LogicalOperatorType::LOGICAL_FILTER && expression.children.size() == 1 &&
-		    captured.Cast<LogicalFilter>().projection_map.empty()) {
+		if (captured.type == LogicalOperatorType::LOGICAL_FILTER && expression.children.size() == 1) {
 			auto child = expression.children[0];
 			auto bindings = GetOutputBindings(child);
 			auto slots = GetOutputSlotMapping(child);
@@ -1553,6 +1552,15 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 				if (original[i] != bindings[slots[i]]) {
 					unchanged = false;
 					break;
+				}
+			}
+			const auto &filter = captured.Cast<LogicalFilter>();
+			if (unchanged && !filter.project_none) {
+				for (const auto &slot : filter.projection_map) {
+					if (slot.GetIndex() >= slots.size()) {
+						unchanged = false;
+						break;
+					}
 				}
 			}
 			if (unchanged) {

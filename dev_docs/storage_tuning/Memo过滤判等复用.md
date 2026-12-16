@@ -38,6 +38,8 @@ A为累计画像但未优化的diagnostic_image，B为identity_image。B2 Native
 
 ## 下一步
 
+后续[Memo过滤哈希复用](Memo过滤哈希复用.md)已通过局部门：保留完整输入绑定证明及原投影索引验证，非空映射也可只读冻结谓词；Rocks OR/IN重映射2456→1977，完整搜索CSV仍逐字节相同。11项/0skip、24项实际SQL、独立诊断及正常ABBA冻结通过，控制反向保留。只是读取复用，不修改哈希组合、等价关系、候选或原设计；详细成绩及版本身份见独立记录。
+
 集成：切片`7f4070243d5`后审查并合并远端`523eaae2f53`的CSE occurrence紧凑preorder链接更新，合并为`d52bb01b5e6`，无冲突。六目标实际9步/67.700秒，`integrated_green_01`11项/14秒、0skip，`integrated_cli_01`24项RBO/CBO实际SQL和`integrated_sql_01`五项CBO诊断均冻结通过。独立integrated_image保存源码/模块；最终完整搜索CSV仍与before_full逐字节相同，五项CBO的工作/图/上下文及六类Memo调用次数与identity_image一致，OR/IN仍2456次重映射。没有因模块更新重跑640正常计时/容量长窗，也没有将旧模块墙钟归到合并后。脚本核验35个CBO诊断窗口、五套镜像与外部只读数据通过。
 
 Memo发布、哈希/判等及组重建仍有明显成本；本切片只减少部分过滤器复制，尚未对齐Native。继续按画像定位剩余重映射、哈希及重复原生pushdown，不改等价关系或删合法候选。P0公平性/容量、非PK条件聚合、其余P1/P2保持活跃。
