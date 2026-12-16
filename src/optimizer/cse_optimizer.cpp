@@ -30,26 +30,36 @@ struct CSETreeWork {
 	bool counted = false;
 };
 
+vector<idx_t> CSEPathIndex::GetPath(idx_t node) const {
+	vector<idx_t> path;
+	while (true) {
+		const auto &entry = entries.at(node);
+		path.push_back(entry.slot);
+		if (entry.parent == node) {
+			break;
+		}
+		node = entry.parent;
+	}
+	std::reverse(path.begin(), path.end());
+	return path;
+}
+
 struct CSEOccurrencePaths {
-	vector<idx_t> first;
-	vector<vector<idx_t>> repeated;
+	uint32_t first;
+	vector<uint32_t> repeated;
 	vector<idx_t> conditional;
 	idx_t lookup_work;
 	idx_t comparison_work;
 	idx_t nodes;
 
-	const vector<idx_t> &First() const {
-		return repeated.empty() ? first : repeated.front();
-	}
-
-	void Append(const vector<idx_t> &path, bool short_circuited) {
+	void Append(uint32_t node, bool short_circuited) {
 		if (repeated.empty()) {
-			repeated.push_back(std::move(first));
+			repeated.push_back(first);
 		}
 		if (short_circuited) {
 			conditional.push_back(repeated.size());
 		}
-		repeated.push_back(path);
+		repeated.push_back(node);
 	}
 };
 
@@ -83,6 +93,7 @@ struct CSEOperatorCounts {
 	unordered_map<hash_t, vector<idx_t>> buckets;
 	unordered_map<hash_t, vector<idx_t>> filter_buckets;
 	map<vector<idx_t>, vector<idx_t>> filter_sources;
+	CSEPathIndex index;
 	vector<CSEOccurrencePaths> paths;
 	idx_t root = 0;
 	vector<CSETreeWork> tree;
@@ -106,7 +117,7 @@ struct CSEOperatorCounts {
 	}
 
 	const Expression &Resolve(const LogicalOperator &op, idx_t entry) const {
-		const auto &path = paths.at(entry).First();
+		const auto path = index.GetPath(paths.at(entry).first);
 		optional_ptr<const Expression> current = CSERoot(op, path.front());
 		for (idx_t level = 1; level < path.size(); level++) {
 			if (auto children = IndexedCSEChildren(*current)) {
@@ -142,7 +153,7 @@ struct CSEAnalysisState {
 	}
 
 	//! Inline filters occupy their own slots. Only the first copy contributes scalar descendants.
-	bool Record(const Expression &expr, bool conditional, bool inline_filter, const CSETreeWork &work) {
+	bool Record(uint32_t node, const Expression &expr, bool conditional, bool inline_filter, const CSETreeWork &work) {
 		if (!counts.pending_hash) {
 			// Repeated unary functions can cancel in the native XOR hash. Equal trees have equal node counts.
 			counts.Charge(work.nodes, checkpoint);
@@ -160,11 +171,12 @@ struct CSEAnalysisState {
 			const auto &representative = counts.Resolve(op, entry);
 			if (SharedExpressionEquality {nullptr}(expr, representative)) {
 				if (inline_filter) {
-					counts.filter_sources.emplace(path, counts.paths[entry].First());
+					const auto path = counts.index.GetPath(node);
+					counts.filter_sources.emplace(path, counts.index.GetPath(origin.first));
 					// Replacing a repeated filter visits its root and copies the first rewritten filter.
 					counts.root_work.at(path.front())++;
 				} else {
-					counts.paths[entry].Append(path, conditional);
+					counts.paths[entry].Append(node, conditional);
 				}
 				break;
 			}
@@ -172,7 +184,7 @@ struct CSEAnalysisState {
 		const bool first = collision == bucket.size();
 		if (first && (inline_filter || !conditional)) {
 			bucket.push_back(counts.paths.size());
-			counts.paths.push_back({path, {}, {}, lookup_work, work.nodes + work.comparison, work.nodes});
+			counts.paths.push_back({node, {}, {}, lookup_work, work.nodes + work.comparison, work.nodes});
 		}
 		counts.pending_hash = nullopt;
 		collision = 0;
@@ -182,7 +194,6 @@ struct CSEAnalysisState {
 	const std::function<void()> &checkpoint;
 	const LogicalOperator &op;
 	CSEOperatorCounts &counts;
-	vector<idx_t> path;
 	idx_t next = 0;
 	idx_t lookup_work = 0;
 };
@@ -273,8 +284,8 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 	if (!work || !work->counted) {
 		// Ungrouped aggregates evaluate nonvolatile filters in their own slots.
 		if (inline_filter && nonvolatile) {
-			const bool first =
-			    work ? state.analysis->Record(expr, false, true, *work) : state.counted_filters.insert(expr).second;
+			const bool first = work ? state.analysis->Record(NumericCast<uint32_t>(index), expr, false, true, *work)
+			                        : state.counted_filters.insert(expr).second;
 			if (!first) {
 				if (work) {
 					state.analysis->next = index + work->nodes;
@@ -285,7 +296,7 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 		} else if (expression_class != ExpressionClass::BOUND_AGGREGATE && nonvolatile && !state.inside_try &&
 		           (work || expression_class != ExpressionClass::BOUND_CONJUNCTION || !expr.CanThrow())) {
 			if (work) {
-				state.analysis->Record(expr, state.short_circuited, false, *work);
+				state.analysis->Record(NumericCast<uint32_t>(index), expr, state.short_circuited, false, *work);
 			} else {
 				auto node = state.short_circuited ? state.expression_count.find(expr)
 				                                  : state.expression_count.try_emplace(expr).first;
@@ -300,16 +311,13 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 		}
 	}
 
-	idx_t child_index = 0;
 	auto count_child = [&](const Expression &child) {
 		if (state.analysis) {
-			state.analysis->path.push_back(child_index++);
 			state.analysis->lookup_work += work->child_lookup_work;
 		}
 		CountExpressions(child, state, nonvolatile, IsInlineAggregateFilter(state, expr, child));
 		if (state.analysis) {
 			state.analysis->lookup_work -= work->child_lookup_work;
-			state.analysis->path.pop_back();
 		}
 	};
 
@@ -414,10 +422,15 @@ void CountOperatorExpressions(const LogicalOperator &op, CSEReplacementState &st
 }
 
 bool HasVisibleExpressionTree(const Expression &expr, idx_t remaining_depth, idx_t &candidates,
-                              const std::function<void()> &checkpoint, vector<CSETreeWork> &tree, idx_t &next) {
+                              const std::function<void()> &checkpoint, vector<CSETreeWork> &tree, CSEPathIndex &paths,
+                              idx_t parent, idx_t slot, idx_t &next) {
 	const auto index = next++;
 	if (index == tree.size()) {
 		checkpoint();
+		// Decline the rule before narrowing any node or slot in the compact path index.
+		if (index > NumericLimits<uint32_t>::Maximum() || slot > NumericLimits<uint32_t>::Maximum()) {
+			return false;
+		}
 		if (!remaining_depth || expr.GetExpressionClass() == ExpressionClass::BOUND_SUBQUERY ||
 		    (expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
 		     expr.Cast<BoundFunctionExpression>().Function().HasBindLambdaCallback())) {
@@ -428,6 +441,7 @@ bool HasVisibleExpressionTree(const Expression &expr, idx_t remaining_depth, idx
 			candidates++;
 		}
 		tree.emplace_back();
+		paths.entries.push_back({NumericCast<uint32_t>(parent), NumericCast<uint32_t>(slot)});
 	} else if (tree.at(index).nodes) {
 		next = index + tree[index].nodes;
 		return true;
@@ -440,7 +454,8 @@ bool HasVisibleExpressionTree(const Expression &expr, idx_t remaining_depth, idx
 			return;
 		}
 		const auto child_index = next;
-		visible = HasVisibleExpressionTree(child, remaining_depth - 1, candidates, checkpoint, tree, next);
+		visible = HasVisibleExpressionTree(child, remaining_depth - 1, candidates, checkpoint, tree, paths, index,
+		                                   work.child_lookup_work, next);
 		if (visible) {
 			work.child_lookup_work++;
 			work.comparison += tree[child_index].comparison;
@@ -565,7 +580,8 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 	for (; prefix.visible < roots; prefix.visible++) {
 		const auto &expr = CSERoot(op, prefix.visible);
 		auto next = counts.start;
-		if (!HasVisibleExpressionTree(expr, maximum_depth, prefix.candidates, checkpoint, counts.tree, next)) {
+		if (!HasVisibleExpressionTree(expr, maximum_depth, prefix.candidates, checkpoint, counts.tree, counts.index,
+		                              counts.start, prefix.visible, next)) {
 			return nullopt;
 		}
 		if (!SkipCSESubtree(expr.GetExpressionClass())) {
@@ -583,7 +599,6 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 	state.keep_aggregate_filters = KeepAggregateFilters(op);
 	for (; counts.root < prefix.scalar_roots.size(); counts.root++) {
 		auto root = prefix.scalar_roots[counts.root];
-		analysis.path = {root};
 		analysis.next = counts.offsets[counts.root];
 		CountExpressions(CSERoot(op, root), state);
 	}
@@ -614,6 +629,9 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 			counts.expressions.push_back(
 			    {std::move(paths.repeated), paths.nodes, std::move(ordered), std::move(paths.conditional)});
 		}
+	}
+	if (!counts.expressions.empty()) {
+		result.paths = std::move(counts.index);
 	}
 	result.expressions = std::move(counts.expressions);
 	result.root_work = std::move(counts.root_work);

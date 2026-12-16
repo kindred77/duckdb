@@ -273,12 +273,13 @@ struct CommonOccurrenceSelection {
 			auto group = std::prev(by_size.end());
 			for (; member < group->second.size(); member++) {
 				const auto index = group->second[member];
-				const auto &paths = expressions[index].occurrences;
+				const auto &nodes = expressions[index].occurrences;
 				const auto &conditional = expressions[index].conditional_occurrences;
-				for (; position < paths.size(); position++) {
+				for (; position < nodes.size(); position++) {
 					checkpoint();
-					if (Covered(paths[position])) {
-						if (position == 0 && paths.size() == 2) {
+					const auto path = analysis.paths.GetPath(nodes[position]);
+					if (Covered(path)) {
+						if (position == 0 && nodes.size() == 2) {
 							break;
 						}
 						continue;
@@ -291,10 +292,10 @@ struct CommonOccurrenceSelection {
 						continue;
 					}
 					if (!shared) {
-						select_path(paths[first.GetIndex()], index);
+						select_path(analysis.paths.GetPath(nodes[first.GetIndex()]), index);
 						shared = true;
 					}
-					select_path(paths[position], index);
+					select_path(path, index);
 				}
 				position = 0;
 				first = optional_idx();

@@ -141,6 +141,15 @@ NativeRuleDefinition RegistryConstantRule(string name, idx_t table = 2) {
 }
 } // namespace
 
+static vector<vector<idx_t>> OccurrencePaths(const CommonSubExpressionAnalysis &analysis,
+                                             const CommonSubExpression &expr) {
+	vector<vector<idx_t>> paths;
+	for (auto node : expr.occurrences) {
+		paths.push_back(analysis.paths.GetPath(node));
+	}
+	return paths;
+}
+
 TEST_CASE("Common expression extraction preserves collation identity", "[cbo][cbo_cse_collation]") {
 	const bool same_collation = GENERATE(false, true);
 	const bool nested = GENERATE(false, true);
@@ -253,8 +262,8 @@ TEST_CASE("Common expression extraction matches typed conjunction children in or
 		auto analysis = CommonSubExpressionOptimizer::Analyze(projection, output, 32, [] {});
 		REQUIRE(analysis);
 		REQUIRE(analysis->expressions.size() == 2);
-		CHECK(analysis->expressions[0].occurrences == vector<vector<idx_t>> {{0}, {2}});
-		CHECK(analysis->expressions[1].occurrences == vector<vector<idx_t>> {{0, 0}, {2, 0}});
+		CHECK(OccurrencePaths(*analysis, analysis->expressions[0]) == vector<vector<idx_t>> {{0}, {2}});
+		CHECK(OccurrencePaths(*analysis, analysis->expressions[1]) == vector<vector<idx_t>> {{0, 0}, {2, 0}});
 		CommonSubExpressionOptimizer optimizer(*planner.binder);
 		optimizer.VisitOperator(projection);
 		CHECK(projection.expressions[1]->GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION);
@@ -442,7 +451,7 @@ TEST_CASE("Memo sharing preserves distinct constant representations", "[cbo][cbo
 		auto analysis = handle->AnalyzeCommonSubExpressions();
 		REQUIRE(analysis);
 		REQUIRE(analysis->expressions.size() == 1);
-		CHECK(analysis->expressions.front().occurrences == vector<vector<idx_t>> {{0}, {2}});
+		CHECK(OccurrencePaths(*analysis, analysis->expressions.front()) == vector<vector<idx_t>> {{0}, {2}});
 	};
 	check(Value::DOUBLE(0.0), Value::DOUBLE(-0.0));
 	check(Value::FLOAT(0.0f), Value::FLOAT(-0.0f));
@@ -595,6 +604,55 @@ TEST_CASE("Memo handles resume reordered child types and reject stale collations
 	REQUIRE_THROWS_WITH(attach(), Catch::Contains("child output type or position changed"));
 }
 
+TEST_CASE("Resumed CSE stores one path link per visible node across nested roots",
+          "[cbo][cbo_cse_analysis][cbo_cse_deep]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	const idx_t depth = 32;
+	string expr = "i";
+	for (idx_t i = 0; i < depth; i++) {
+		expr = "sign(" + expr + ")";
+	}
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT " + expr + ", i, " + expr + " FROM range(3) t(i)");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	const auto &op = *planner.plan;
+	auto bindings = op.children.at(0)->GetColumnBindings();
+	CommonSubExpressionOptimizer::InputProgress progress;
+	struct Stop {};
+	for (idx_t attempt = 0; attempt < 512; attempt++) {
+		idx_t used = 0;
+		try {
+			auto analysis = CommonSubExpressionOptimizer::Analyze(
+			    op, bindings, depth + 1,
+			    [&]() {
+				    if (++used > 31) {
+					    throw Stop();
+				    }
+			    },
+			    progress);
+			REQUIRE(attempt > 0);
+			REQUIRE(analysis);
+			REQUIRE(analysis->paths.entries.size() == 2 * (depth + 1) + 1);
+			REQUIRE(analysis->expressions.size() == depth);
+			vector<vector<idx_t>> expected {{0}, {2}};
+			for (const auto &entry : analysis->expressions) {
+				CHECK(OccurrencePaths(*analysis, entry) == expected);
+				for (auto &path : expected) {
+					path.push_back(0);
+				}
+			}
+			con.Rollback();
+			return;
+		} catch (const Stop &) {
+			REQUIRE(used == 32);
+		}
+	}
+	FAIL("CSE did not finish nested paths within the stage bound");
+}
+
 TEST_CASE("Resumed CSE preserves conditional evaluation and late depth rejection",
           "[cbo][cbo_cse_analysis][cbo_cse_deep]") {
 	const bool over_depth = GENERATE(false, true);
@@ -637,6 +695,7 @@ TEST_CASE("Resumed CSE preserves conditional evaluation and late depth rejection
 			REQUIRE(bool(analysis) == !over_depth);
 			if (analysis) {
 				CHECK(analysis->expressions.empty());
+				CHECK(analysis->paths.entries.empty());
 			}
 			con.Rollback();
 			return;
@@ -720,7 +779,7 @@ TEST_CASE("Memo common expression analysis owns positions and respects search st
 	REQUIRE(first->expressions.size() == 1);
 	REQUIRE(second->expressions.size() == 1);
 	const auto &entry = first->expressions.at(0);
-	CHECK(entry.occurrences ==
+	CHECK(OccurrencePaths(*first, entry) ==
 	      (aggregate ? vector<vector<idx_t>> {{0, 0}, {1, 0}} : vector<vector<idx_t>> {{0, 0}, {1}}));
 	CHECK(entry.node_count == 2);
 	REQUIRE(handle->GetChildBindings().size() == 1);

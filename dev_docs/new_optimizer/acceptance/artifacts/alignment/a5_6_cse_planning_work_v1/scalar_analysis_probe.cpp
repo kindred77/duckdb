@@ -36,8 +36,8 @@ int main() {
 		std::cout << entry.first << '\t' << work << '\t' << analysis->expressions.size();
 		for (const auto &candidate : analysis->expressions) {
 			std::cout << '\t' << candidate.node_count << ':';
-			for (const auto &path : candidate.occurrences) {
-				for (idx_t index : path) {
+			for (auto node : candidate.occurrences) {
+				for (idx_t index : analysis->paths.GetPath(node)) {
 					std::cout << index << '.';
 				}
 				std::cout << '/';
