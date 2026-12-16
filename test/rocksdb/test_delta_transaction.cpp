@@ -4768,12 +4768,16 @@ TEST_CASE("Append persists the original canonical column page directory", "[rock
 		Rows(first, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
 		insert->Stage(table, 1, MutationKind::INSERT, first, BOTH);
 		DataChunk next;
-		Rows(next, manager.GetBufferAllocator(), {{3, 30}});
-		insert->Stage(table, 1, MutationKind::INSERT, next, BOTH);
+		Rows(next, manager.GetBufferAllocator(), {{30, 3}});
+		const std::array<uint32_t, 2> reversed {2, 1};
+		insert->Stage(table, 1, MutationKind::INSERT, next, reversed);
 		insert->FinishStatement();
 		StorageSnapshot view(*insert);
 		REQUIRE(view.RowGroup(table, 1).page_set_count == 2);
 		REQUIRE(view.RowGroup(table, 1).pages.size() == 4);
+		auto last = view.Read(table, 1, 1, 2, 1, BOTH);
+		REQUIRE(last.data.GetValue(0, 0) == Value::BIGINT(3));
+		REQUIRE(last.data.GetValue(1, 0) == Value::BIGINT(30));
 		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
 	}
 	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});

@@ -1,5 +1,13 @@
 # 无 ACK 窗口请求审计
 
+## 写入列顺序复用
+
+Windows Release ef84378103d 加本次改动。检索 ValidateDefinition、Column、ValidateMutationColumns、StageData 和 StageGroupData。建表与解析表定义已保证列 ID 唯一，原校验只返回主键位置。现同时返回完整列序是否一致，只有列数及逐位 ID 全等时直接引用对应 schema 列，免去重复查表和集合插入。Base 输入向量与原页目录复用同一位置规则。乱序和部分列仍执行原查找及去重。类型、非空、UTF-8、主键、目标行及事务校验保留。更新直接使用已校验的主键位置，无跨批状态。
+
+按代码路径计算，19 列顺序 INSERT 在 StageData 与单次 StageGroupData 两次校验、向量重排和页目录映射这四处，原线性搜索合计 4 × 190 次 ID 比对，现为两次各 19 个 ID 的顺序比较与下标访问。这只描述上述四处工作量，未测端到端倍率。
+
+F:/db_test_data/storage_tuning_20261213/evidence/column_order_20261217a 冻结镜像。runs/column_order_01 共 20 项通过，覆盖原维护、流式重写、pending 及直接写入、定位和物理 schema。原目录测试首批顺序、次批反序，新增两列值检查，保留目录编码断言。column_order_tail_01 同镜像正式入口 1 项通过，旧读 8192 行，混合变更和重开 8184 行全列一致。两轮零跳过，镜像未变。其他平台未测。
+
 ## 重写选行与写入向量分配
 
 Windows Release 9434213cdcd 加本次 storage_data.cpp。检查 DataChunk::Initialize、InitializeEmpty、Move、Slice 及 BaseSegmentWriter::Append。StageGroupData 按 schema 重排输入时，原 Initialize 为每列构建 VectorCache，随后全部 Reference 输入。改用 InitializeEmpty，保留逐列查找与缺列检查，输入存活至同步消费完成。19 列夹具每个此类批次少构造 19 个 VectorCache。普通 INSERT 和重写共同受益。

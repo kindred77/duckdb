@@ -595,8 +595,13 @@ void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, co
 } // namespace
 
 namespace {
-idx_t ValidateMutationColumns(const StorageTableInfo &table, MutationKind kind, const DataChunk &input,
-                              std::span<const uint32_t> columns, std::span<const RowTarget> targets) {
+struct MutationColumns {
+	idx_t primary_index;
+	bool schema_order;
+};
+
+MutationColumns ValidateMutationColumns(const StorageTableInfo &table, MutationKind kind, const DataChunk &input,
+                                        std::span<const uint32_t> columns, std::span<const RowTarget> targets) {
 	const auto count = kind == MutationKind::DELETE ? targets.size() : input.size();
 	Require(count <= UINT32_MAX && columns.size() == input.ColumnCount(), "Invalid storage mutation batch shape");
 	Require(kind != MutationKind::DELETE || (columns.empty() && input.ColumnCount() == 0),
@@ -604,11 +609,18 @@ idx_t ValidateMutationColumns(const StorageTableInfo &table, MutationKind kind, 
 	Require(kind == MutationKind::INSERT ? targets.empty() : targets.size() == count, "Invalid mutation targets");
 	Require(kind != MutationKind::INSERT || columns.size() == table.definition.columns.size(),
 	        "INSERT requires all columns");
+	const auto &schema = table.definition.columns;
+	// A complete match inherits the validated schema's unique column IDs.
+	const bool schema_order =
+	    columns.size() == schema.size() &&
+	    std::equal(columns.begin(), columns.end(), schema.begin(),
+	               [](uint32_t id, const StorageColumn &column) { return id == column.column_id; });
 	std::set<uint32_t> unique_columns;
 	idx_t primary_index = columns.size();
 	for (idx_t index = 0; index < columns.size(); ++index) {
-		const auto &column = Column(table, columns[index]);
-		Require(unique_columns.insert(column.column_id).second && input.data[index].GetType() == column.type,
+		const auto &column = schema_order ? schema[index] : Column(table, columns[index]);
+		Require((schema_order || unique_columns.insert(column.column_id).second) &&
+		            input.data[index].GetType() == column.type,
 		        "Duplicate column or storage input type mismatch");
 		if (!column.nullable) {
 			auto validity = input.data[index].Validity();
@@ -620,7 +632,7 @@ idx_t ValidateMutationColumns(const StorageTableInfo &table, MutationKind kind, 
 			primary_index = index;
 		}
 	}
-	return primary_index;
+	return {primary_index, schema_order};
 }
 
 using PrimaryLocation = migration::codec::RowLocation;
@@ -949,7 +961,16 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 	const auto table = transaction.Table(table_id, true);
 	auto row_group = transaction.RowGroup(table_id, tablet, group_id, true);
 	const auto count = kind == MutationKind::DELETE ? targets.size() : input.size();
-	const auto primary_index = ValidateMutationColumns(table, kind, input, columns, targets);
+	const auto validated = ValidateMutationColumns(table, kind, input, columns, targets);
+	const auto primary_index = validated.primary_index;
+	const auto input_index = [&](idx_t index) -> idx_t {
+		if (validated.schema_order) {
+			return index;
+		}
+		const auto found = std::find(columns.begin(), columns.end(), table.definition.columns[index].column_id);
+		Require(found != columns.end(), "Base INSERT omitted a required column");
+		return found - columns.begin();
+	};
 	if (count == 0) {
 		return;
 	}
@@ -1075,9 +1096,7 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 		base.InitializeEmpty(types);
 
 		for (idx_t index = 0; index < table.definition.columns.size(); ++index) {
-			const auto found = std::find(columns.begin(), columns.end(), table.definition.columns[index].column_id);
-			Require(found != columns.end(), "Base INSERT omitted a required column");
-			base.data[index].Reference(input.data[found - columns.begin()]);
+			base.data[index].Reference(input.data[input_index(index)]);
 		}
 		AppendSynopsis(transaction, table, tablet, row_group, base);
 		const auto first = row_group.row_count - count;
@@ -1313,11 +1332,9 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 		Require(append_page_bytes.size() == input.ColumnCount(), "Missing original append page sizes");
 		transaction.Charge(table.definition.columns.size() * sizeof(StoragePageEntry) * 6);
 		for (idx_t column = 0; column < table.definition.columns.size(); ++column) {
-			const auto found = std::find(columns.begin(), columns.end(), table.definition.columns[column].column_id);
-			Require(found != columns.end(), "Append page directory omitted a required column");
 			row_group.pages.push_back({uint32_t(column), row_group.page_set_count,
 			                           uint32_t(row_group.row_count - count), uint32_t(count),
-			                           append_page_bytes[found - columns.begin()]});
+			                           append_page_bytes[input_index(column)]});
 		}
 		++row_group.page_set_count;
 		row_group.bytes = Add(row_group.bytes, append_bytes, UINT64_MAX);
@@ -1351,7 +1368,7 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 	Require(kind != MutationKind::DELETE || columns.empty(), "DELETE carries user values");
 	const auto table_info = transaction.Table(table, true);
 	const auto &definition = table_info.definition;
-	ValidateMutationColumns(table_info, kind, input, columns, targets);
+	const auto validated = ValidateMutationColumns(table_info, kind, input, columns, targets);
 	for (const auto &column : input.data) {
 		if (column.GetType() != LogicalType::VARCHAR) {
 			continue;
@@ -1396,9 +1413,8 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 		const auto limit = transaction.Budget();
 		const auto key_limit = domain.options.max_metadata_bytes - ROW_TARGET_FIXED_BYTES;
 		idx_t key_bytes = 0, primary_bytes = 0;
-		const auto primary = std::find(columns.begin(), columns.end(), definition.primary_key_column);
-		if (primary != columns.end()) {
-			primary_bytes = PrimaryKeyBytes(input.data[primary - columns.begin()], limit, key_limit);
+		if (validated.primary_index < columns.size()) {
+			primary_bytes = PrimaryKeyBytes(input.data[validated.primary_index], limit, key_limit);
 		}
 		for (const auto &target : targets) {
 			Require(target.identity.encoded_primary_key.size() <= key_limit,
