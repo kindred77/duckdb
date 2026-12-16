@@ -1122,32 +1122,44 @@ static MemoSlotMapping ValidatePlanStatisticsChild(const Memo &memo, SearchBudge
 shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetPlanStatisticsSnapshot(
     GroupExpressionId expression, GroupId group, const vector<shared_ptr<const NativeStatisticsSnapshot>> &children,
     const vector<NativeStatisticsScope> &outer, const vector<NativeCTEStatistics> &ctes) {
+	optional_ptr<const NativeStatisticsView> cached;
 	if (outer.empty() && ctes.empty() && group.IsValid() && group.index < memo.GetGroupCount() &&
-	    expression == memo.GetRepresentativeExpressionId(group) && !memo.GetPartitionedSource(expression).IsValid() &&
-	    !memo.GetPartitionEstimate(expression)) {
-		const auto type = memo.GetOperatorSnapshot(expression).GetOperator().type;
+	    expression.IsValid() && expression.index < memo.GetExpressionCount() && memo.IsLogicalExpression(expression) &&
+	    !memo.GetPartitionedSource(expression).IsValid() && !memo.GetPartitionEstimate(expression)) {
+		const bool representative = expression == memo.GetRepresentativeExpressionId(group);
+		const auto &snapshot = memo.GetOperatorSnapshot(expression);
+		const auto type = snapshot.GetOperator().type;
 		const auto &inputs = memo.GetChildGroups(expression);
 		if (type == LogicalOperatorType::LOGICAL_GET && children.empty() && inputs.empty()) {
-			return GetGroupStatisticsSnapshot(group);
-		}
-		if ((type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_FILTER) &&
-		    children.size() == 1 && inputs.size() == 1) {
+			if (representative) {
+				return GetGroupStatisticsSnapshot(group);
+			}
+			// A rewritten scan has its own population. Freeze its cached columns once, after output remapping.
+			CheckCurrent();
+			cached = FindCurrentStatistics(expression, 0);
+		} else if ((type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_FILTER) &&
+		           children.size() == 1 && inputs.size() == 1) {
 			// Only this provider's canonical child proves the operator used the same population.
 			CheckCurrent();
 			auto child = group_statistics.find(inputs[0].index);
 			if (child != group_statistics.end() && child->second == children[0] &&
 			    memo.GetCorrelatedColumns(group).empty()) {
 				auto parent = group_statistics.find(group.index);
-				if (parent != group_statistics.end()) {
-					ValidatePlanStatisticsChild(memo, budget, version, inputs[0],
-					                            memo.GetOperatorSnapshot(expression).GetChildOutputTypes()[0],
+				if (!representative) {
+					// A sibling can reuse its own estimate, but must still remap outputs and inherit child proofs.
+					cached = FindCurrentStatistics(expression, 0);
+				}
+				if (cached || (representative && parent != group_statistics.end())) {
+					ValidatePlanStatisticsChild(memo, budget, version, inputs[0], snapshot.GetChildOutputTypes()[0],
 					                            children[0]);
-					return parent->second;
+					if (representative) {
+						return parent->second;
+					}
 				}
 			}
 		}
 	}
-	auto view = GetPlanStatistics(expression, children, outer, ctes);
+	auto view = cached ? *cached : GetPlanStatistics(expression, children, outer, ctes);
 	auto mapping =
 	    memo.GetSlotMapping(group, memo.GetExpressionGroup(expression), [&]() { budget.RecordMandatoryWork(); });
 	view = NativeStatisticsView::Remap(std::move(view), mapping, memo.GetOriginalOutputBindings(group), budget);

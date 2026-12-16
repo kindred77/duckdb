@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "test_exception_matcher.hpp"
+#include "duckdb/optimizer/cbo/native_candidate_plan.hpp"
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
@@ -402,7 +403,7 @@ TEST_CASE("CBO representative estimates survive sibling publication but track in
 	for (idx_t i = 0; i < 2; i++) {
 		auto sibling =
 		    NativeOperatorSnapshot::CaptureOperator(project(TableIndex(3 + i), memo.CopyRepresentativePlan(input)));
-		memo.InsertEquivalentExpression(root, std::move(sibling.snapshot), {input});
+		auto member = memo.InsertEquivalentExpression(root, std::move(sibling.snapshot), {input}).expression;
 		REQUIRE(memo.GetLogicalGroupExpressions(root).size() == i + 2);
 		CHECK_FALSE(initial->HasCurrentGroup(memo, budget));
 		const auto start = budget.GetMandatoryWorkCount();
@@ -414,6 +415,18 @@ TEST_CASE("CBO representative estimates survive sibling publication but track in
 		CHECK(current->HasCurrentGroup(memo, budget));
 		CHECK(current->column_metadata == initial->column_metadata);
 		CHECK(current->version == provider.GetVersion());
+
+		REQUIRE(member != original);
+		auto child = provider.GetGroupStatisticsSnapshot(input);
+		auto independent = provider.CreateSnapshot(input, provider.GetGroupStatistics(input), budget);
+		provider.GetExpressionEstimate(member);
+		const auto before = budget.GetMandatoryWorkCount();
+		auto derived = provider.GetPlanStatisticsSnapshot(member, root, {independent});
+		const auto after = budget.GetMandatoryWorkCount();
+		auto selected = provider.GetPlanStatisticsSnapshot(member, root, {child});
+		CHECK(selected != current);
+		CHECK(*selected == *derived);
+		CHECK(budget.GetMandatoryWorkCount() - after + width < after - before);
 	}
 	REQUIRE(*calls == 1);
 	auto identity = NativeOperatorSnapshot::CaptureOperator(project(TableIndex(1), memo.CopyRepresentativePlan(input)));
@@ -454,6 +467,53 @@ TEST_CASE("CBO selected scans reuse group snapshots only without external popula
 	con.Rollback();
 	REQUIRE_THROWS_WITH(provider.GetPlanStatisticsSnapshot(expression, root, {}),
 	                    Catch::Contains("stale CBO statistics"));
+}
+
+TEST_CASE("CBO selected scan members freeze cached columns only at publication",
+          "[cbo][cbo_statistics][cbo_leaf_freeze]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	const idx_t width = 64;
+	auto calls = make_shared_ptr<idx_t>(0);
+	Memo memo;
+	auto scan = StatisticsScan(calls, true, LogicalType::INTEGER, width);
+	scan->function.statistics = [](ClientContext &, const FunctionData *, column_t column) {
+		auto stats = NumericStats::CreateUnknown(LogicalType::INTEGER);
+		NumericStats::SetMin(stats, Value::INTEGER(0));
+		NumericStats::SetMax(stats, Value::INTEGER(int32_t(column + 1)));
+		return make_uniq<BaseStatistics>(std::move(stats));
+	};
+	auto root = memo.InsertLogicalPlan(std::move(scan));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	auto copy = memo.GetOperatorSnapshot(source).CopyOperatorWithoutChildren();
+	NativeCandidatePlan variant;
+	variant.AddScanExpression(NativeOperatorSnapshot::CaptureOperator(std::move(copy)).snapshot, source);
+	auto inserted = memo.InsertEquivalentPlan(root, std::move(variant));
+	REQUIRE(inserted);
+	auto member = inserted->expression;
+	REQUIRE(member != memo.GetRepresentativeExpressionId(root));
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto cached = provider.GetExpressionStatistics(member);
+	auto baseline = budget.GetMandatoryWorkCount();
+	NativeStatisticsSnapshot direct(provider.GetVersion(), root, cached, budget, memo.GetLogicalPropertiesVersion(root),
+	                                {});
+	auto before = budget.GetMandatoryWorkCount();
+	auto selected = provider.GetPlanStatisticsSnapshot(member, root, {});
+	CHECK(budget.GetMandatoryWorkCount() - before < before - baseline + 2 * width);
+	REQUIRE(selected->bindings == memo.GetOriginalOutputBindings(root));
+	REQUIRE(selected->GetColumns().size() == width);
+	REQUIRE(selected->GetColumns().front().statistics);
+	CHECK(NumericStats::Max(*selected->GetColumns().front().statistics) == Value::INTEGER(1));
+	CHECK(*selected == direct);
+	auto exported = selected->CopyStatistics(budget);
+	REQUIRE(exported.relation.columns.front().base_stats);
+	NumericStats::SetMax(*exported.relation.columns.front().base_stats, Value::INTEGER(5));
+	auto repeated = provider.GetPlanStatisticsSnapshot(member, root, {});
+	CHECK(*repeated == *selected);
+	CHECK(*calls == 1);
+	con.Rollback();
 }
 
 TEST_CASE("CBO representative projections and filters reuse only the canonical child population",
