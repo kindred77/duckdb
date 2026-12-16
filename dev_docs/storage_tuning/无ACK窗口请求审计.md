@@ -1,5 +1,26 @@
 # 无 ACK 窗口请求审计
 
+## 重写明细与成功提交持锁
+
+Windows Release e64961e7886，复用正式入口、已有阶段和 steady 时钟锚点。F:/db_test_data/storage_tuning_20261213 下 evidence/wide_rewrite_20261217a/parts.py 复算 runs/wide_rewrite_01、02。两轮各 1 项通过、零跳过、镜像未变。首轮 probe.patch 中两处读取、追加、封口的计时结束点错误，整轮重写明细弃用。第二轮 probe2.patch 已修正，按 RG 对齐 5 次重写，扣除嵌套阶段并检查分项非负。临时改动均撤回，wide_rewrite_restore_01 恢复构建成功。
+
+第二轮 StageNextCompaction 等准备共 2243652 μs，其中重写主体 2229398 μs。下表均为主体累计墙钟。
+
+|分项|μs|
+|---|---:|
+|首遍读取|200915|
+|PK 提取、查找、原位置验证与可见行选择|274837|
+|输出组选择与暂存（扣除估算编码）|41724|
+|估算编码|104289|
+|重放读取|192636|
+|实际追加|182089|
+|BaseSegmentWriter::Finish|903894|
+|其余含工作区、尺寸计算、文件创建等|329014|
+
+封口占主体 40.5%，单次 155554–207551 μs。重放读取和估算编码合计 296925 μs，不能直接视为可节省时间。优先拆分封口内部 FlushRowGroup、目录和尾部写入、文件及目录同步、关闭成本，保持持久化和完整 RG 约束。
+
+两轮独立持锁计时从成功提交最后一次取得 domain.gate 到成功返回前，排除后台发布，记录数分别与 78、65 次前台 ACK 一致。进入 domain.Write 前累计 64040、50447 μs，之后累计 6167792、7522778 μs，占 98.97%、99.33%。后段含准入、发布回调、同步写入和收尾。53、43 次表版本拒绝的请求窗口全部与前台成功写入后段重叠，未证明整个窗口都在等待同一个持锁者。下一步复用 Rocks SQL native_commit 分离 WAL 与其他成本。历史长窗问题保持未决。
+
 ## 首次取锁与重写阶段实测
 
 2026-12-17，Windows Release 763e3507cd0。复用调试日志及上轮配对脚本，临时补充 domain.gate 首次 lock 调用和 RunDebt 阶段计时。F:/db_test_data/storage_tuning_20261213 下 evidence/wide_gate_20261217a 保存 probe.patch、镜像和 analyze.py wide_gate_01。runs/wide_gate_01 正式入口 1 项通过，零跳过，CSV、快照、重开、冻结检查通过，未触发内存上限。临时补丁已反向应用，wide_gate_restore_01 恢复构建成功。
