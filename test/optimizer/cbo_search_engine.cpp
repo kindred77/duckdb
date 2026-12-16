@@ -18,6 +18,7 @@
 #include "duckdb/optimizer/cbo/search_engine.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
@@ -2462,6 +2463,159 @@ TEST_CASE("CBO child statistics requests follow each selected prefix cost contex
 	CHECK(seed_second->key.inputs.outer_statistics[0].selected == seed_first->statistics);
 	CHECK(seed_second->key.inputs.outer_statistics[0].baseline == seed_first->baseline_statistics);
 	con.Rollback();
+}
+
+TEST_CASE("CBO retries an interrupted implementation factory before publishing templates",
+          "[cbo][cbo_implementation_jobs][cbo_implementation_resume]") {
+	const idx_t prefix = GENERATE(0, 1, 2);
+	CAPTURE(prefix);
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 10000);
+	FrameworkProvider provider(memo);
+	for (idx_t id = 1; id <= 3; id++) {
+		provider.candidates.push_back(FrameworkLeaf(source, id, 1));
+	}
+	idx_t calls = 0;
+	provider.on_templates = [&]() {
+		if (++calls == 1) {
+			while (budget.GetRemainingWork() > prefix) {
+				REQUIRE(budget.TryConsumeWork(SearchWork::GENERATE));
+			}
+		}
+	};
+	MemoSearch jobs(memo, budget, nullptr, &provider);
+	jobs.Prepare();
+	SearchScheduler scheduler(budget, 1000);
+	jobs.ScheduleImplementation(scheduler, root);
+	{
+		SearchBudget::WorkScope stage(budget, 256, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::BUDGET_EXHAUSTED);
+		REQUIRE(stage.IsSearchStopped());
+		REQUIRE(memo.GetGroupExpressions(root).size() == 1);
+	}
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	CHECK(calls == 2);
+	auto members = memo.GetGroupExpressions(root);
+	REQUIRE(members.size() == 4);
+	for (idx_t i = 1; i < members.size(); i++) {
+		CHECK(memo.GetPhysicalExpression(members[i]).implementation == PhysicalOperatorId(i));
+	}
+	CHECK(jobs.GetState(root) == MemoState::IMPLEMENTED);
+}
+
+TEST_CASE("CBO implementation resumes wide logical and physical child lists",
+          "[cbo][cbo_implementation_jobs][cbo_implementation_resume]") {
+	const bool sliced = GENERATE(false, true);
+	CAPTURE(sliced);
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	const idx_t width = 48;
+	vector<unique_ptr<LogicalOperator>> inputs;
+	for (idx_t i = 0; i < width; i++) {
+		vector<unique_ptr<Expression>> columns;
+		columns.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(int32_t(i))));
+		auto project = make_uniq<LogicalProjection>(TableIndex(i + 1), std::move(columns));
+		project->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		inputs.push_back(std::move(project));
+	}
+	auto plan =
+	    make_uniq<LogicalSetOperation>(TableIndex(100), 1, std::move(inputs), LogicalOperatorType::LOGICAL_UNION, true);
+	plan->ResolveOperatorTypes();
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	FrameworkProvider provider(memo);
+	auto candidate = FrameworkLeaf(source, 1, 1);
+	candidate.children = memo.GetChildGroups(source);
+	provider.candidates.push_back(std::move(candidate));
+	SearchBudget budget(*con.context, 100000);
+	MemoSearch jobs(memo, budget, nullptr, &provider);
+	jobs.Prepare();
+	SearchScheduler scheduler(budget, 10000);
+	jobs.ScheduleImplementation(scheduler, root);
+	const idx_t limit = sliced ? 32 : 10000;
+	idx_t stops = 0;
+	for (;;) {
+		SearchBudget::WorkScope stage(budget, limit, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		auto start = budget.GetConsumedWork();
+		auto result = scheduler.ExecuteTasks();
+		CHECK(budget.GetConsumedWork() - start <= limit);
+		if (result == SchedulerResult::COMPLETED) {
+			break;
+		}
+		REQUIRE(stage.IsSearchStopped());
+		REQUIRE(++stops < 256);
+	}
+	CHECK((stops > 0) == sliced);
+	CHECK(jobs.GetState(root) == MemoState::IMPLEMENTED);
+	auto members = memo.GetGroupExpressions(root);
+	REQUIRE(members.size() == 2);
+	CHECK(memo.GetChildGroups(members.back()) == memo.GetChildGroups(source));
+	CHECK(budget.GetConsumedWork(SearchWork::INSERT) == width + 2);
+	for (auto child : memo.GetChildGroups(source)) {
+		CHECK(jobs.GetState(child) == MemoState::IMPLEMENTED);
+	}
+}
+
+TEST_CASE("CBO implementation visits every group member across stage stops",
+          "[cbo][cbo_implementation_jobs][cbo_implementation_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto project = [](idx_t table) {
+		vector<unique_ptr<Expression>> columns;
+		columns.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+		auto plan = make_uniq<LogicalProjection>(TableIndex(table), std::move(columns));
+		plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		plan->ResolveOperatorTypes();
+		return plan;
+	};
+	const idx_t width = 48;
+	auto root = memo.InsertLogicalPlan(project(1));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	for (idx_t i = 1; i < width; i++) {
+		auto snapshot = NativeOperatorSnapshot::CaptureOperator(project(i + 1));
+		memo.InsertEquivalentExpression(root, std::move(snapshot.snapshot), memo.GetChildGroups(source));
+	}
+	auto members = memo.GetLogicalGroupExpressions(root);
+	REQUIRE(members.size() == width);
+	FrameworkProvider provider(memo);
+	for (auto member : members) {
+		auto candidate = FrameworkLeaf(member, 1, 1);
+		candidate.children = memo.GetChildGroups(member);
+		provider.candidates.push_back(std::move(candidate));
+	}
+	SearchBudget budget(*con.context, 100000);
+	MemoSearch jobs(memo, budget, nullptr, &provider);
+	jobs.Prepare();
+	SearchScheduler scheduler(budget, 10000);
+	jobs.ScheduleImplementation(scheduler, root);
+	idx_t stops = 0;
+	for (;;) {
+		SearchBudget::WorkScope stage(budget, 32, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		if (scheduler.ExecuteTasks() == SchedulerResult::COMPLETED) {
+			break;
+		}
+		REQUIRE(stage.IsSearchStopped());
+		REQUIRE(++stops < 256);
+	}
+	REQUIRE(stops > 0);
+	CHECK(jobs.GetState(root) == MemoState::IMPLEMENTED);
+	auto complete = memo.GetGroupExpressions(root);
+	REQUIRE(complete.size() == 2 * width);
+	for (auto id : complete) {
+		if (!memo.IsLogicalExpression(id)) {
+			auto origin = memo.GetPhysicalExpression(id).origin;
+			auto found = std::find(members.begin(), members.end(), origin);
+			REQUIRE(found != members.end());
+			members.erase(found);
+		}
+	}
+	CHECK(members.empty());
 }
 
 TEST_CASE("CBO implementation closure precedes parent request preparation", "[cbo][cbo_implementation_jobs]") {

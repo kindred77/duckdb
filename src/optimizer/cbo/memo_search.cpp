@@ -227,18 +227,30 @@ struct MemoSearch::State {
 		return true;
 	}
 
-	bool ExploredInputsMatch(GroupExpressionId expression, GroupPropertyVersion properties) {
+	struct InputValidation {
+		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
+		idx_t next_child = 0;
+	};
+
+	bool ExploredInputsMatch(GroupExpressionId expression, GroupPropertyVersion properties, InputValidation &progress) {
 		if (!CanReuseExploration() || !budget.TryConsumeWork(SearchWork::CONTEXT) ||
 		    !(properties == memo.GetLogicalPropertiesVersion(memo.GetExpressionGroup(expression)))) {
 			return false;
 		}
-		return HasExploredChildren(expression);
+		return HasExploredChildren(expression, progress);
 	}
 
-	bool HasExploredChildren(GroupExpressionId expression) {
+	bool HasExploredChildren(GroupExpressionId expression, InputValidation &progress) {
 		ValidateScope();
-		for (auto child : memo.GetChildGroups(expression)) {
-			if (!budget.TryConsumeWork(SearchWork::CONTEXT) || lifecycle.GetState(child) < MemoState::EXPLORED) {
+		// A stage may be shorter than the input list. Only reuse a checked prefix in the same Memo revision.
+		if (progress.version != CurrentVersion()) {
+			progress.version = CurrentVersion();
+			progress.next_child = 0;
+		}
+		const auto &children = memo.GetChildGroups(expression);
+		for (; progress.next_child < children.size(); progress.next_child++) {
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT) ||
+			    lifecycle.GetState(children[progress.next_child]) < MemoState::EXPLORED) {
 				return false;
 			}
 		}
@@ -275,7 +287,7 @@ struct MemoSearch::State {
 		bool CanUseCurrentInputs() {
 			return !search.rules->HasGlobalExplorationDependency(rule) &&
 			       !search.rules->HasStatisticsExplorationDependency(rule) &&
-			       search.ExploredInputsMatch(expression, properties);
+			       search.ExploredInputsMatch(expression, properties, validation);
 		}
 
 		State &search;
@@ -286,6 +298,7 @@ struct MemoSearch::State {
 		const idx_t identity;
 		const Version version;
 		const GroupPropertyVersion properties;
+		InputValidation validation;
 		unique_ptr<NativeRuleSearch::ApplicationProgress> application;
 	};
 
@@ -313,7 +326,7 @@ struct MemoSearch::State {
 						return SearchJobResult::COMPLETED;
 					}
 				} else if (children_scheduled &&
-				           (!search.CanReuseExploration() || !search.HasExploredChildren(expression))) {
+				           (!search.CanReuseExploration() || !search.HasExploredChildren(expression, validation))) {
 					if (search.budget.IsExhausted()) {
 						return SearchJobResult::YIELD;
 					}
@@ -370,7 +383,8 @@ struct MemoSearch::State {
 
 	private:
 		bool HaveCurrentRuleApplications() {
-			if (search.global_expressions.count(identity) || !search.ExploredInputsMatch(expression, properties)) {
+			if (search.global_expressions.count(identity) ||
+			    !search.ExploredInputsMatch(expression, properties, validation)) {
 				return false;
 			}
 			return search.VisitMatchingRules(expression, [&](RuleId rule) {
@@ -392,6 +406,7 @@ struct MemoSearch::State {
 		Phase state = Phase::INITIALIZED;
 		idx_t next_child = 0;
 		idx_t next_rule = 0;
+		InputValidation validation;
 		CompletionProof completion;
 		bool children_scheduled = false;
 		bool transformations_scheduled = false;
@@ -552,16 +567,23 @@ struct MemoSearch::State {
 			    !(*member_properties == properties) || !search.CanReuseExploration()) {
 				return false;
 			}
-			auto pending = next_expression;
-			for (auto expression : members) {
+			// A later insertion invalidates both the member walk and any partially validated child list.
+			if (validation.version != search.CurrentVersion()) {
+				validation = {search.CurrentVersion(), 0};
+				validation_member = 0;
+				pending = next_expression;
+			}
+			for (; validation_member < members.size(); validation_member++) {
+				auto expression = members[validation_member];
 				if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
 					return false;
 				}
 				if (pending < late_expressions.size() && expression == late_expressions[pending]) {
 					// The group's version covers membership, including expressions owned by merged groups.
-					if (children_scheduled && !search.HasExploredChildren(expression)) {
+					if (children_scheduled && !search.HasExploredChildren(expression, validation)) {
 						return false;
 					}
+					validation.next_child = 0;
 					pending++;
 				} else if (!search.lifecycle.HasCurrentExpressionExploration(expression)) {
 					return false;
@@ -585,6 +607,9 @@ struct MemoSearch::State {
 		idx_t next_child = 0;
 		idx_t next_expression = 0;
 		idx_t next_rule = 0;
+		InputValidation validation;
+		idx_t validation_member = 0;
+		idx_t pending = 0;
 		CompletionProof group_completion;
 		CompletionProof expression_completion;
 		unique_ptr<NativeRuleSearch::ApplicationProgress> application;
@@ -645,24 +670,40 @@ struct MemoSearch::State {
 					throw InvalidInputException("CBO implementation template limit exceeded");
 				}
 			}
+			if (!batch->complete) {
+				if (!search.budget.IsExhausted()) {
+					throw InternalException("Incomplete implementation templates without exhausted budget");
+				}
+				// The factory returns a prefix without a continuation. Retry before publishing any of it.
+				batch.reset();
+				return SearchJobResult::YIELD;
+			}
 			while (next < batch->expressions.size()) {
 				auto &entry = batch->expressions[next];
 				if (entry.physical.origin != expression || entry.physical.enforcer ||
 				    entry.physical.implementation_version != search.implementations->GetVersion()) {
 					throw InternalException("Invalid CBO implementation template");
 				}
-				auto inserted = search.memo.InsertPhysicalExpression(
-				    entry.physical, entry.children, [&]() { return search.budget.TryConsumeWork(SearchWork::INSERT); });
+				// Reserve the fixed descriptor and input walk across stages before the atomic Memo insertion.
+				const auto prefix = 1 + entry.children.size() + entry.physical.order.keys.size();
+				for (; insert_work < prefix; insert_work++) {
+					if (!search.budget.TryConsumeWork(SearchWork::INSERT)) {
+						return SearchJobResult::YIELD;
+					}
+				}
+				idx_t visited = 0;
+				auto inserted = search.memo.InsertPhysicalExpression(entry.physical, entry.children, [&]() {
+					if (visited++ < insert_work) {
+						search.budget.CheckInterrupt();
+						return true;
+					}
+					return search.budget.TryConsumeWork(SearchWork::INSERT);
+				});
 				if (!inserted) {
 					return SearchJobResult::YIELD;
 				}
+				insert_work = 0;
 				next++;
-			}
-			if (!batch->complete) {
-				if (!search.budget.IsExhausted()) {
-					throw InternalException("Incomplete implementation templates without exhausted budget");
-				}
-				return SearchJobResult::YIELD;
 			}
 			return SearchJobResult::COMPLETED;
 		}
@@ -673,6 +714,7 @@ struct MemoSearch::State {
 		const idx_t identity;
 		optional<ImplementationTemplateBatch> batch;
 		idx_t next = 0;
+		idx_t insert_work = 0;
 		const Version version;
 	};
 
@@ -691,6 +733,7 @@ struct MemoSearch::State {
 				version = search.CurrentVersion();
 				phase = Phase::INITIALIZED;
 				children_scheduled = transformation_scheduled = physical_children_scheduled = false;
+				next_child = next_physical = 0;
 			}
 			if (phase == Phase::INITIALIZED) {
 				if (search.lifecycle.GetState(expression) < MemoState::EXPLORED) {
@@ -702,11 +745,8 @@ struct MemoSearch::State {
 				}
 				if (!children_scheduled) {
 					search.lifecycle.SetState(expression, MemoState::IMPLEMENTING);
-					for (auto child : search.memo.GetChildGroups(expression)) {
-						if (!search.budget.TryConsumeWork(SearchWork::CONTEXT) ||
-						    !scheduler.AddDependency(GetTaskId(), search.ImplementGroup(scheduler, child))) {
-							return SearchJobResult::YIELD;
-						}
+					if (!ScheduleChildren(expression)) {
+						return SearchJobResult::YIELD;
 					}
 					children_scheduled = true;
 					return SearchJobResult::YIELD;
@@ -725,17 +765,16 @@ struct MemoSearch::State {
 					return SearchJobResult::YIELD;
 				}
 				if (!physical_children_scheduled) {
-					for (auto id : search.memo.GetGroupExpressions(search.memo.GetExpressionGroup(expression))) {
+					const auto members = search.memo.GetGroupExpressions(search.memo.GetExpressionGroup(expression));
+					for (; next_physical < members.size(); next_physical++) {
+						auto id = members[next_physical];
 						if (search.memo.IsLogicalExpression(id) ||
 						    search.memo.GetPhysicalExpression(id).origin != expression ||
 						    search.memo.GetPhysicalExpression(id).enforcer) {
 							continue;
 						}
-						for (auto child : search.memo.GetChildGroups(id)) {
-							if (!search.budget.TryConsumeWork(SearchWork::CONTEXT) ||
-							    !scheduler.AddDependency(GetTaskId(), search.ImplementGroup(scheduler, child))) {
-								return SearchJobResult::YIELD;
-							}
+						if (!ScheduleChildren(id)) {
+							return SearchJobResult::YIELD;
 						}
 					}
 					physical_children_scheduled = true;
@@ -748,6 +787,18 @@ struct MemoSearch::State {
 		}
 
 	private:
+		bool ScheduleChildren(GroupExpressionId source) {
+			const auto &children = search.memo.GetChildGroups(source);
+			for (; next_child < children.size(); next_child++) {
+				if (!search.budget.TryConsumeWork(SearchWork::CONTEXT) ||
+				    !scheduler.AddDependency(GetTaskId(), search.ImplementGroup(scheduler, children[next_child]))) {
+					return false;
+				}
+			}
+			next_child = 0;
+			return true;
+		}
+
 		enum class Phase : uint8_t { INITIALIZED, CHILDREN_IMPLEMENTED, SELF_IMPLEMENTED };
 		State &search;
 		SearchScheduler &scheduler;
@@ -758,6 +809,8 @@ struct MemoSearch::State {
 		bool children_scheduled = false;
 		bool transformation_scheduled = false;
 		bool physical_children_scheduled = false;
+		idx_t next_child = 0;
+		idx_t next_physical = 0;
 	};
 
 	class GroupImplementationJob final : public SearchJob {
@@ -777,6 +830,7 @@ struct MemoSearch::State {
 			if (version != search.CurrentVersion()) {
 				version = search.CurrentVersion();
 				expressions_scheduled = false;
+				next_member = 0;
 			}
 			if (search.lifecycle.GetState(group) < MemoState::EXPLORED) {
 				scheduler.AddDependency(GetTaskId(), search.ExploreGroup(scheduler, group));
@@ -784,7 +838,9 @@ struct MemoSearch::State {
 			}
 			if (!expressions_scheduled) {
 				search.lifecycle.SetState(group, MemoState::IMPLEMENTING);
-				for (auto expression : search.memo.GetLogicalGroupExpressions(group)) {
+				const auto members = search.memo.GetLogicalGroupExpressions(group);
+				for (; next_member < members.size(); next_member++) {
+					auto expression = members[next_member];
 					if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
 						return SearchJobResult::YIELD;
 					}
@@ -808,6 +864,7 @@ struct MemoSearch::State {
 		GroupJobTarget target;
 		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 		bool expressions_scheduled = false;
+		idx_t next_member = 0;
 	};
 
 	bool RequireChildExploration(SearchScheduler &scheduler, SearchTaskId parent, GroupExpressionId expression,

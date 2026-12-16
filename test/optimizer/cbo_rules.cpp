@@ -6454,6 +6454,107 @@ TEST_CASE("CBO queued local transforms survive an unrelated Memo insertion",
 	con.Rollback();
 }
 
+TEST_CASE("CBO wide queued transforms resume input validation across short stages",
+          "[cbo][cbo_rules][cbo_exploration_jobs][cbo_wide_job_resume]") {
+	const auto scenario = GENERATE(0, 1, 2, 3);
+	const bool sliced = scenario != 0;
+	CAPTURE(scenario);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	const idx_t width = 64;
+	vector<unique_ptr<LogicalOperator>> inputs;
+	vector<MemoPattern> patterns;
+	for (idx_t i = 0; i < width; i++) {
+		inputs.push_back(RuleConstant(i + 1, int32_t(i)));
+		patterns.push_back(MemoPattern::CreateGroupPattern());
+	}
+	auto plan =
+	    make_uniq<LogicalSetOperation>(TableIndex(100), 1, std::move(inputs), LogicalOperatorType::LOGICAL_UNION, true);
+	plan->ResolveOperatorTypes();
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	NativeRuleRegistry registry;
+	NativeRuleDefinition rule;
+	rule.name = "wide_transform";
+	rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_UNION, std::move(patterns));
+	idx_t calls = 0;
+	rule.legal = [&](const MemoBinding &binding, NativeRuleContext &) {
+		REQUIRE(binding.children.size() == width);
+		calls++;
+		return false;
+	};
+	rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+	};
+	registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto &jobs = search.GetMemoSearch();
+	jobs.Prepare();
+	vector<SearchEvent> events;
+	SearchScheduler scheduler(budget, 100000, &events);
+	jobs.ScheduleExploration(scheduler, root);
+	bool inserted = false;
+	scheduler.ScheduleJob({SearchTaskType::MAIN, 0, 0, 0},
+	                      make_uniq<InterleaveSearchTask>(
+	                          events, SearchEventType::CREATED, SearchTaskType::TRANSFORM, expression.index, [&] {
+		                          REQUIRE(calls == 0);
+		                          auto properties = memo.GetLogicalPropertiesVersion(root);
+		                          REQUIRE(memo.InsertLogicalPlan(RuleConstant(101, 101)) != root);
+		                          REQUIRE(memo.GetLogicalPropertiesVersion(root) == properties);
+		                          inserted = true;
+		                          while (budget.GetRemainingWork()) {
+			                          REQUIRE(budget.TryConsumeWork(SearchWork::CONTEXT));
+		                          }
+	                          }));
+	{
+		SearchBudget::WorkScope stage(budget, 10000, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::BUDGET_EXHAUSTED);
+		REQUIRE(inserted);
+	}
+	const idx_t limit = sliced ? 32 : 10000;
+	idx_t stops = 0;
+	bool late_insert = false;
+	optional_idx restart_work;
+	for (;;) {
+		SearchBudget::WorkScope stage(budget, limit, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		auto before = budget.GetConsumedWork();
+		auto matches = budget.GetConsumedWork(SearchWork::MATCH);
+		auto result = scheduler.ExecuteTasks();
+		CHECK(budget.GetConsumedWork() - before <= limit);
+		if (result == SchedulerResult::COMPLETED) {
+			break;
+		}
+		REQUIRE(stage.IsSearchStopped());
+		if (scenario == 2 && !late_insert && calls == 1 && events.back().key.type == SearchTaskType::EXPLORE_GROUP &&
+		    budget.GetConsumedWork(SearchWork::MATCH) > matches) {
+			REQUIRE(memo.InsertLogicalPlan(RuleConstant(102, 102)) != root);
+			late_insert = true;
+		}
+		if (scenario == 3 && !stops) {
+			REQUIRE(calls == 0);
+			REQUIRE(budget.GetConsumedWork(SearchWork::MATCH) == matches);
+			REQUIRE(memo.InsertLogicalPlan(RuleConstant(103, 103)) != root);
+			restart_work = budget.GetConsumedWork(SearchWork::CONTEXT);
+		}
+		if (restart_work.IsValid() && budget.GetConsumedWork(SearchWork::MATCH) > matches) {
+			CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - restart_work.GetIndex() >= width);
+			restart_work = optional_idx();
+		}
+		INFO(late_insert);
+		INFO(calls);
+		REQUIRE(++stops < 128);
+	}
+	CHECK_FALSE(restart_work.IsValid());
+	CHECK(late_insert == (scenario == 2));
+	CHECK((stops > 0) == sliced);
+	CHECK(calls == 1);
+	CHECK(jobs.GetState(root) == MemoState::EXPLORED);
+}
+
 TEST_CASE("CBO group close retains completed initial members after unrelated insertion",
           "[cbo][cbo_rules][cbo_exploration_jobs][cbo_group_continuation]") {
 	const auto scenario = GENERATE(0, 1, 2);
