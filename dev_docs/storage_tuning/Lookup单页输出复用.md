@@ -23,3 +23,7 @@ retention_green_build_01六目标真实重建24.835秒；retention_green_01为13
 独立profile_a/b均通过且冻结一致，真实SQL命中输出1行、1个Base范围/2页/12996B载荷及Delta工作一致，B的values_copied=0。命中source约915.3/927.1us（仅一次诊断，不声称改善），未命中source747.4/724.2us；本次诊断run正常查询中位命中5933/5904.5us、未命中5552.5/5482.5us。原正常ABBA约0.3ms反向差没有在此持续出现，供数诊断亦不足以支持同量级回退；不据残差声称已定位具体规划函数。JOIN原仍全表供数，本次未改其资格。
 
 接受范围是删除已证明重复的最终搬运、完整owner/预算及相邻正确性，API两次B均未慢化；保留正常SQL/同步INSERT反向样本、静态B2共同慢化和所有诊断，不报告稳定SQL加速、RSS节省或整体对齐。原4×474正常窗口与静态窗口不得被后续诊断替换。generic driver只扩展可选冻结image路径/子模块定位/输入哈希，未指定image时原命令及模式/环境保持，差异存driver_image_support.diff。最终源、六模块、源码身份及candidate.patch在candidate_image及同级产物；core C++ OFF、Linux未运行。下一继续真正受控组批、CBO/批量JOIN和动态过滤，以及原P0公平性/容量、P1 DML/非主键表条件聚合；无新设计/默认/资源权威变更。
+
+## 共享主线集成
+
+独立提交4b57e83e8e7后审查并正常合入远端08485c7458a/a4b4936f4b1（c3685f24034含文档）为83a99af9b18：同canonical子输入的一元统计与改写scan各自population快照复用，仍做映射/输入证明，不共用不同scan变体统计。六目标八步真实构建54.495秒；statistics_merged_01九项/19秒、0skip及statistics_cli_01二十四项实际RBO/CBO SQL均冻结通过。集成源/六模块单列integrated_image，原性能仍绑定before_image/candidate_image，未重贴计时或重复容量/长窗。
