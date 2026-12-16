@@ -8856,6 +8856,11 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 			    "previous_values_scattered,input_values_scattered\n";
 			auto prepared_work = open(".wide_prepared.csv", prepared_header);
 			unique_ptr<FileHandle> private_work;
+			unique_ptr<FileHandle> delta_layout_work;
+			if (capacity_probe && !background_capacity) {
+				delta_layout_work =
+				    open(".wide_final_delta.csv", "case,group_id,column_ordinal,chunk_ordinal,encoded_bytes\n");
+			}
 			std::optional<bool> last_admissible;
 			unique_ptr<FileHandle> cpu_work;
 			unique_ptr<FileHandle> cpu_profile_work;
@@ -8959,6 +8964,20 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 							    Catalog::GetCatalog(*writer.context, Identifier("wide")).Cast<RocksCatalog>();
 							auto &storage = catalog.TransactionFor(*writer.context).Storage();
 							const auto work = storage.WriteMetrics();
+							if (delta_layout_work) {
+								StatsOptions limits;
+								limits.collect_delta_layout = true;
+								StorageSnapshot view(storage);
+								const auto stats = view.GetStats(table, 1, limits);
+								REQUIRE_FALSE(stats.has_more);
+								REQUIRE(stats.delta_layout);
+								for (const auto &chunk : stats.delta_layout->chunks) {
+									append(*delta_layout_work, name + "," + std::to_string(chunk.group_id) + "," +
+									                               std::to_string(chunk.column_ordinal) + "," +
+									                               std::to_string(chunk.chunk_ordinal) + "," +
+									                               std::to_string(chunk.encoded_bytes) + "\n");
+								}
+							}
 							measure("prepare", [&]() { prepared = storage.PrepareCommit(); });
 							const auto metrics = prepared->Metrics();
 							const auto estimate =
@@ -9112,6 +9131,10 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 				probe("after_fold", assignments, "id>=1408 AND id<1536");
 				REQUIRE(last_admissible == true);
 				if (!background_capacity) {
+					probe("folded_64_then_64", assignments, "id>=1472 AND id<1536", 64,
+					      "UPDATE wide.main.t SET " + assignments + " WHERE id>=1408 AND id<1472", 64,
+					      private_work.get());
+					REQUIRE(last_admissible == true);
 					// Neither transaction can shed its private updates through background compaction.
 					probe("single_512", assignments, "id>=1024 AND id<1536", 512, "", 0, private_work.get());
 					REQUIRE(last_admissible == false);
