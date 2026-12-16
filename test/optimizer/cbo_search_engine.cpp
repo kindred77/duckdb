@@ -4882,6 +4882,70 @@ TEST_CASE("CBO freezes cost targets before callbacks and accepts a cost equal to
 	con.Rollback();
 }
 
+TEST_CASE("CBO deep equal costs resume at the differing leaf", "[cbo][cbo_stage_sequence][cbo_deep_resume]") {
+	const bool prune = GENERATE(false, true);
+	CAPTURE(prune);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	const idx_t depth = 20;
+	auto run = [&](idx_t slice) {
+		Memo memo;
+		unique_ptr<LogicalOperator> plan = make_uniq<LogicalDummyScan>(TableIndex(0));
+		for (idx_t i = 1; i <= depth; i++) {
+			vector<unique_ptr<Expression>> expressions;
+			expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(i)));
+			auto projection = make_uniq<LogicalProjection>(TableIndex(i), std::move(expressions));
+			projection->children.push_back(std::move(plan));
+			plan = std::move(projection);
+		}
+		auto root = memo.InsertLogicalPlan(std::move(plan));
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		FrameworkProvider provider(memo);
+		auto group = root;
+		for (idx_t i = 0; i < depth; i++) {
+			auto source = memo.GetRepresentativeExpressionId(group);
+			group = memo.GetChildGroups(source)[0];
+			auto parent = FrameworkLeaf(source, 4, 1);
+			parent.children = {group};
+			parent.cost.operation = CostOperation::PROJECTION;
+			parent.cost.inputs = {CostRelation()};
+			parent.child_request = [](idx_t, const OptimizationContextKey &,
+			                          const vector<shared_ptr<const CostContext>> &) {
+				return FrameworkRequest();
+			};
+			provider.candidates.push_back(std::move(parent));
+		}
+		auto leaf = memo.GetRepresentativeExpressionId(group);
+		provider.candidates.push_back(FrameworkLeaf(leaf, 1, 1));
+		provider.candidates.push_back(FrameworkLeaf(leaf, 2, 1));
+		provider.seeds = {4, 2};
+		SearchEngine engine(memo, statistics, budget, provider, prune);
+		idx_t stops = 0;
+		for (;;) {
+			auto result = engine.OptimizeStages(root, FrameworkRequest(), {{SearchStageId(9), nullopt, slice}});
+			REQUIRE(result.best);
+			if (result.outcome == SearchOutcome::COMPLETED) {
+				auto winner = result.best;
+				for (idx_t i = 0; i < depth; i++) {
+					REQUIRE(winner->children.size() == 1);
+					winner = winner->children.front();
+				}
+				CHECK(winner->implementation == ImplementationId(1));
+				return make_pair(result.best->cost.total, engine.GetFrontierComparisonCount());
+			}
+			REQUIRE(result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+			REQUIRE(++stops < 500);
+		}
+	};
+	auto continuous = run(100000);
+	auto resumed = run(12);
+	CHECK(resumed.first == continuous.first);
+	CHECK(resumed.second == continuous.second);
+	con.Rollback();
+}
+
 TEST_CASE("CBO same-stage retries retain progress through pricing", "[cbo][cbo_stage_sequence][cbo_stage_retry]") {
 	const bool prune = GENERATE(false, true);
 	const bool seed = GENERATE(false, true);

@@ -170,6 +170,7 @@ public:
 
 private:
 	struct Task;
+	struct DependencyTraversal;
 	void RecordEvent(SearchEventType type, SearchTaskId task, SearchTaskId dependency = SearchTaskId(),
 	                 idx_t state = 0);
 	enum class DependencyCheck : uint8_t { ACYCLIC, CYCLE, BUDGET_EXHAUSTED };
@@ -190,6 +191,7 @@ private:
 	unordered_map<SearchTaskKey, SearchTaskId, SearchTaskKeyHash> task_index;
 	unordered_map<SearchTaskKey, SearchTaskId, SearchTaskKeyHash> pending_job_index;
 	deque<SearchTaskId> ready;
+	unique_ptr<DependencyTraversal> traversal;
 };
 
 } // namespace duckdb
