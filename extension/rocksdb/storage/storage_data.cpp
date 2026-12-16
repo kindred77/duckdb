@@ -1922,7 +1922,26 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 							    const auto end = ordinals.rank(uint32_t(first + count - 1));
 							    if (direct && index < end) {
 								    first_source = index;
-								    targets.reserve(end - index);
+								    targets.resize(end - index);
+								    std::array<uint32_t, 256> batch;
+								    while (index < end) {
+									    const auto size = uint32_t(MinValue<idx_t>(batch.size(), end - index));
+									    const auto read =
+									        roaring::api::roaring_uint32_iterator_read(&position.i, batch.data(), size);
+									    Require(read == size, "Incomplete Delta position range");
+									    for (idx_t i = 0; i < size; ++i) {
+										    targets[index - first_source + i] = batch[i] - first;
+									    }
+									    index += size;
+								    }
+								    if (scan_metrics) {
+									    scan_metrics->delta_position_ordinals_examined += targets.size();
+								    }
+								    if (!all_values_present) {
+									    for (auto slot : targets) {
+										    mark_value(slot);
+									    }
+								    }
 							    } else if (direct_slots && index < end) {
 								    positions.reserve(end - index);
 							    }
@@ -1940,11 +1959,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 									    next_selected = found;
 								    } else {
 									    const auto slot = ordinal - first;
-									    if (direct) {
-										    targets.push_back(slot);
-									    } else {
-										    positions.push_back({index, slot});
-									    }
+									    positions.push_back({index, slot});
 									    mark_value(slot);
 								    }
 							    }

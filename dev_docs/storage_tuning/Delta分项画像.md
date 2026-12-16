@@ -1,5 +1,24 @@
 # Delta供数分项画像
 
+## 直接散写批量读取位置
+
+2026-12-17 Windows Release，4cb0ccbd4a7。ReadData 对 direct_slots 且没有保留记录的连续源区间，在原 seek 和 rank 定界后用 Roaring 的 roaring_uint32_iterator_read 每次最多读取 256 个绝对 ordinal，转为相对目标槽。固定栈缓冲 1024 B，目标数组仍按命中数分配，原准入不变。按实际读取量核对期望数量，短读报错。保留缺值标记、整页校验及范围外损坏检测。目标可不连续。重复、乱序选择和保留记录使用原路径。未改变存储格式、剪枝、限流、快照或缓存。
+
+F:/db_test_data/storage_tuning_20261213 下 A 为 evidence/delta_iterator_20261217a/delta_iterator_01，B 为 evidence/delta_bulk_20261217a/delta_bulk_01，归档源码仅 storage_data.cpp 不同。B 的 runs/delta_bulk_01 定向 15 项通过，含范围、游标、未选中损坏、旧快照及 PK。首组调用 scan.py 时漏传 default，按未压缩诊断保留 runs/delta_bulk_{a1,b1,b2,a2}。另跑默认压缩 runs/delta_bulk_default_{a1,b1}。分别用 compare.py、default_compare.py 复核。每轮 545 条流水线记录、280 条分阶段计数，组内计划、阶段及非时间字段相同，冻结和内存检查通过，无跳过。均为手工落地、单前台线程的代表测量。
+
+单位 ms。位置、散写和 Delta 阶段取八个查询各一次独立 rocks_work 诊断的中位数。SQL 为密集普通列范围聚合 query 3，排除 sample 0 后取三次中位数。
+
+|组别|密集位置|密集散写|密集 Delta 阶段|热点删除位置|Rocks SQL|原生 SQL|
+|---|---:|---:|---:|---:|---:|---:|
+|未压缩 A1|1.640|4.456|9.906|2.156|256.054|20.815|
+|未压缩 B1|0.374|4.485|8.705|1.495|257.511|20.568|
+|未压缩 B2|0.369|4.467|8.710|1.517|257.521|22.073|
+|未压缩 A2|1.627|4.454|9.783|2.127|256.721|21.905|
+|默认压缩 A1|1.638|4.451|9.761|2.140|66.870|21.200|
+|默认压缩 B1|0.371|4.453|8.556|1.462|64.392|20.625|
+
+密集位置成本下降约 77%，稀疏默认压缩为 0.066→0.057 ms。密集范围两版仍检查 266240 个位置、读取 1040 个 Base 页及 260 个 Delta 页。未压缩 SQL 略慢，默认压缩仅一对，不能确认整句稳定改善。默认密集范围单次认证出现 22.07→39.37 ms 波动。后续聚焦 Delta 散写中的整页字符串检查和复制，保持区间外校验及结果所有权。
+
 ## 部分页索引命中复核
 
 2026-12-17，55ca41af18f。F:/db_test_data/storage_tuning_20261213/evidence/delta_iterator_20261217a 的 index_audit.py 和 index_inputs.txt 记录历史 runs 下带 delta_index_build_ns 的 151 份 proof.csv.pipeline.csv。筛选 schema 校验通过、镜像稳定、未触发内存上限且退出码为零的 150 份，排除 owned_strings_before_01。delta_record_decode_ns 正值共 1483 条，其中 rocks_work 1210、supply_work 153、staged_work 120。所有入选 CSV 均未记录正值 delta_index_build_ns。这是路径覆盖核查，跨版本数据不作时间对比，计时为零不能证明从未调用。
