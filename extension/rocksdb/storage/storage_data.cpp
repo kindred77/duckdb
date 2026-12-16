@@ -1283,8 +1283,8 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 				previous_rows = old.Count();
 				durations[0] = mark();
 				roaring::Roaring presence;
-				for (idx_t index = 0; index < old.Count(); ++index) {
-					presence.add(old.Position(index).ordinal);
+				for (auto ordinal : old.Positions()) {
+					presence.add(ordinal);
 				}
 				for (const auto &position : positions) {
 					presence.add(position.ordinal);
@@ -1299,8 +1299,8 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 				FlatVector::SetSize(merged, count);
 				vector<idx_t> old_targets;
 				old_targets.reserve(old.Count());
-				for (idx_t index = 0; index < old.Count(); ++index) {
-					old_targets.push_back(presence.rank(old.Position(index).ordinal) - 1);
+				for (auto ordinal : old.Positions()) {
+					old_targets.push_back(presence.rank(ordinal) - 1);
 				}
 				// previous_bytes stays alive until encoding has copied the merged strings.
 				InitializeDeltaMergeColumn(old.Values(), domain.manager.GetBufferAllocator(), merged, old_targets,

@@ -1,5 +1,22 @@
 # 累计Delta写入阶段画像
 
+## 顺序读取历史位置
+
+Windows Release，A 为 9955a33a567，B 仅改 storage_data.cpp 两处循环。DecodeDeltaRecord 已验证位置集合和范围，按集合基数核对值页。构建并集、生成旧值散写目标时按原顺序各遍历一次 Positions()，每轮省去 458496 次按下标 select，仍逐项 add、rank。保留页校验、重复覆盖、准入和编码。之前撤回的双路归并未启用。
+
+F:/db_test_data/storage_tuning_20261213/evidence/delta_iterator_20261217a 保存 delta_iterator_base_01、delta_iterator_01 镜像及 compare.py。两版各 37 项定向通过，零跳过。runs/delta_iterator_{a1,b1,b2,a2} 每轮 32 次同值更新，每次 18 列。四轮准备批和合并事件非时间字段一致，每轮 229248 个输出位置、170920896 B，冻结及内存检查通过。
+
+DEBUG 探针中位 µs。定位与解码包含临时预留、rank 和旧页解码。两段之和先逐记录相加，语句列先按每次 18 列汇总，再取中位数。
+
+|轮次|并集|定位与解码|两段之和|每语句两段|每语句合并各段|
+|---|---:|---:|---:|---:|---:|
+|A1|11.70|22.50|34.20|613.00|2058.85|
+|B1|9.50|20.65|30.20|539.95|2060.05|
+|B2|9.50|20.60|30.00|534.50|1969.85|
+|A2|11.70|22.40|34.10|613.05|2080.25|
+
+两段合计节省约 12%，每语句全部合并阶段仍有交叠。未测端到端 SQL 吞吐及默认后台公平性。读取侧另有按下标构建 late page 索引的访问，仅部分页路径启用，需核对实际命中和成本。
+
 ## 复用累计编码的位置集合
 
 2026-12-17，Windows Release，A 为 178ed8f5a25，B 在其上更改 delta_store.hpp、delta_store.cpp、storage_data.cpp 和 test_delta_records.cpp。基于 F:/db_test_data/storage_tuning_20261213/evidence/delta_presence_20261217a 的 delta_presence_base_01 和 delta_presence_01 冻结镜像。compare.py 复核 runs/delta_presence_{a1,b1,b2,a2}。定向 A 36、B 37 项全通过，均无跳过。
