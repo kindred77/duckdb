@@ -29,3 +29,7 @@ green_build_01真实六目标9步/52.879秒，其后owner顺序调整使过滤�
 新增合并控制预留981624B约0.94MiB/活跃目标source（8并发约7.49MiB预留，非RSS），在原128MiB控制上限及同一BufferManager硬预算内；静态路径无该额外预留，Native PRF/Bloom payload保留原生产者权威/使用期，不复制位图。元数据与表达式/求值状态按使用期释放。后续若实际资源或并发回归再针对性补证，不抬额度。源/六模块/完整diff及normal_abba.json/profile_summary.json在F盘专项目录；core C++ OFF、Linux未运行。
 
 当前接受静态有限键集与原生动态过滤的共存，未启用动态值探针或修改成本强选；带NULL的静态提示缺失、其他复合谓词形态、CBO/批量JOIN动态供数及原P0/P1/P2继续，缓存A/B、T4职责与T6延期边界不变。
+
+## 共享主线集成
+
+独立提交86348857a0c后审查并正常合入远端a8e7a5dec28/295947e015e为ea435019302：实现模板以单表达式/provider版本的cursor在未发布状态续行；同阶段root只在同Memo revision/同请求且尚未派发计价时恢复，不发布不完整候选。公共接口变化真实六目标13步/78.564秒重建，cursor_merged_01六项/25秒、0skip及cursor_cli_01二十四项实际RBO/CBO SQL均冻结通过。源/六模块/公共头与完整diff单列integrated_image/integrated.patch，原正常ABBA仍绑定before_image/candidate_image，未重贴集成计时或重复旧容量/长窗。core C++ OFF、Linux未运行，原P0/P1/P2未决保持。
