@@ -3193,6 +3193,92 @@ TEST_CASE("CBO binding history normalization resumes large and wide histories", 
 	CHECK(calls == entries.size());
 }
 
+TEST_CASE("CBO Memo retains correlated collations inside boolean expressions", "[cbo][cbo_correlation_scope]") {
+	Memo memo;
+	const ColumnBinding binding(TableIndex(9), ProjectionIndex(0));
+	auto column = [&](const string &collation) {
+		auto ref = make_uniq<BoundColumnRefExpression>(LogicalType::VARCHAR_COLLATION(collation), binding, 1);
+		return make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN,
+		                                          std::move(ref));
+	};
+	auto projection = [&](idx_t table, const vector<string> &collations) {
+		vector<unique_ptr<Expression>> expressions;
+		for (auto &collation : collations) {
+			expressions.push_back(column(collation));
+		}
+		auto node = make_uniq<LogicalProjection>(TableIndex(table), std::move(expressions));
+		node->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		return memo.InsertLogicalPlan(std::move(node));
+	};
+	auto filter = [&](const string &collation) {
+		auto node = make_uniq<LogicalFilter>();
+		node->expressions.push_back(column(collation));
+		node->children.push_back(RuleConstant(10, 42));
+		return memo.InsertLogicalPlan(std::move(node));
+	};
+	auto filtered = filter("nocase");
+	CHECK(filtered != filter("noaccent"));
+	CHECK(filtered == filter("nocase"));
+	auto left = projection(1, {"nocase"});
+	auto right = projection(1, {"noaccent"});
+	CHECK(left != right);
+	auto other = projection(2, {"noaccent"});
+	CHECK_THROWS_WITH(memo.MergeGroups(left, other), Catch::Contains("correlation scope"));
+	auto mixed = projection(3, {"nocase", "noaccent", "nocase"});
+	auto columns = memo.GetCorrelatedColumns(mixed);
+	REQUIRE(columns.size() == 2);
+	CHECK(columns[0].type.EqualsIncludingCollation(LogicalType::VARCHAR_COLLATION("nocase")));
+	CHECK(columns[1].type.EqualsIncludingCollation(LogicalType::VARCHAR_COLLATION("noaccent")));
+	auto reversed = projection(4, {"noaccent", "nocase", "nocase"});
+	memo.MergeGroups(mixed, reversed, {1, 0, 2});
+	CHECK(memo.ResolveGroup(mixed) == memo.ResolveGroup(reversed));
+}
+
+TEST_CASE("CBO interrupts correlated scope traversal and wide scalar hash rebuilds", "[cbo][cbo_correlation_scope]") {
+	const bool hashing = GENERATE(false, true);
+	CAPTURE(hashing);
+	Memo memo;
+	auto wide = [&](idx_t table) {
+		vector<unique_ptr<Expression>> expressions;
+		for (idx_t i = 0; i < 256; i++) {
+			expressions.push_back(make_uniq<BoundColumnRefExpression>(
+			    LogicalType::INTEGER, ColumnBinding(TableIndex(9), ProjectionIndex(i)), 1));
+		}
+		if (!hashing) {
+			auto nested = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, LogicalType::INTEGER,
+			                                                 std::move(expressions));
+			expressions.clear();
+			expressions.push_back(std::move(nested));
+		}
+		auto node = make_uniq<LogicalProjection>(TableIndex(table), std::move(expressions));
+		node->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		return memo.InsertLogicalPlan(std::move(node));
+	};
+	auto original = wide(1);
+	auto left = hashing ? memo.InsertLogicalPlan(RuleConstant(2, 42)) : original;
+	auto right = hashing ? memo.InsertLogicalPlan(RuleConstant(3, 42)) : wide(3);
+	auto version = memo.GetVersion();
+	idx_t checks = 0;
+	auto check = [&]() {
+		if ((memo.ResolveGroup(left) == memo.ResolveGroup(right)) == hashing && ++checks == 3) {
+			throw InterruptException();
+		}
+	};
+	REQUIRE_THROWS_MATCHES(memo.MergeGroups(left, right, {}, check), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
+	CHECK(checks == 3);
+	CHECK(memo.ResolveGroup(left) != memo.ResolveGroup(right));
+	CHECK(wide(1) == original);
+	CHECK(memo.GetVersion() == version);
+	auto columns = memo.GetCorrelatedColumns(original);
+	REQUIRE(columns.size() == 256);
+	for (idx_t i = 0; i < columns.size(); i++) {
+		CHECK(columns[i].binding.column_index == ProjectionIndex(i));
+	}
+	memo.MergeGroups(left, right);
+	CHECK(memo.ResolveGroup(left) == memo.ResolveGroup(right));
+}
+
 TEST_CASE("CBO interrupts large member merges and index rebuilds without backing up unrelated groups",
           "[cbo][cbo_history_normalization]") {
 	const bool rebuilding = GENERATE(false, true);

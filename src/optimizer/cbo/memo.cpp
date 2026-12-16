@@ -3,6 +3,7 @@
 #include "duckdb/optimizer/cbo/search_scheduler.hpp"
 #include "duckdb/parser/expression_map.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
+#include "duckdb/planner/expression/shared_expression_equality.hpp"
 #include <algorithm>
 
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
@@ -622,15 +623,6 @@ void MemoRequestRegistry::Clear() noexcept {
 		}
 	}
 	registered_groups.clear();
-}
-
-vector<CorrelatedColumn> Memo::GetCorrelatedColumns(GroupId group) const {
-	vector<CorrelatedColumn> result;
-	for (auto &expression : CollectCorrelatedReferences(GetRepresentativeExpression(group))) {
-		auto &column = expression.get().Cast<BoundColumnRefExpression>();
-		result.push_back({column.Binding(), column.Depth(), column.GetReturnType()});
-	}
-	return result;
 }
 
 idx_t Memo::GetOptimizationContextCount(GroupId group) const {
@@ -1333,10 +1325,15 @@ unique_ptr<LogicalOperator> Memo::CopyOperatorWithRemappedInputs(const GroupExpr
 	return result;
 }
 
-static vector<reference<const Expression>> CollectOperatorExpressions(const LogicalOperator &node) {
+static vector<reference<const Expression>> CollectOperatorExpressions(const LogicalOperator &node,
+                                                                      const std::function<void()> &step = {}) {
 	vector<reference<const Expression>> result;
-	LogicalOperatorVisitor::EnumerateExpressions(
-	    node, [&](optional_ptr<const unique_ptr<Expression>> expression) { result.emplace_back(**expression); });
+	LogicalOperatorVisitor::EnumerateExpressions(node, [&](optional_ptr<const unique_ptr<Expression>> expression) {
+		if (step) {
+			step();
+		}
+		result.emplace_back(**expression);
+	});
 	return result;
 }
 
@@ -1379,7 +1376,8 @@ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOp
 		return false;
 	}
 	if (commute) {
-		expression_map_t<idx_t> counts;
+		unordered_map<const_reference<Expression>, idx_t, ExpressionHashFunction<Expression>, SharedExpressionEquality>
+		    counts;
 		for (auto &expression : l) {
 			counts[expression.get()]++;
 		}
@@ -1392,7 +1390,7 @@ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOp
 		}
 	} else {
 		for (idx_t i = 0; i < l.size(); i++) {
-			if (!l[i].get().Equals(r[i].get())) {
+			if (!SharedExpressionEquality {nullptr}(l[i].get(), r[i].get())) {
 				return false;
 			}
 		}
@@ -1531,8 +1529,53 @@ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOp
 	}
 }
 
-hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
+struct Memo::MergeState {
+	explicit MergeState(const std::function<void()> &check_interrupt) : check_interrupt(check_interrupt) {
+	}
+
+	void Step() {
+		if (check_interrupt && work++ % 64 == 0) {
+			check_interrupt();
+		}
+	}
+
+	// A representative can participate in several rounds of congruence closure.
+	void SaveRepresentative(GroupId id, Group &group) {
+		auto entry = representatives.emplace(id.index, Representative());
+		if (entry.second) {
+			auto &saved = entry.first->second;
+			saved.parents.swap(group.logical_parents);
+			if (members.find(id.index) == members.end()) {
+				members[id.index].swap(group.expressions);
+			}
+		}
+	}
+
+	struct Representative {
+		unordered_set<idx_t> parents;
+		vector<idx_t> slots;
+		bool absorbed = false;
+		bool identity = true;
+	};
+	struct Versions {
+		idx_t properties;
+		idx_t members;
+	};
+	const std::function<void()> &check_interrupt;
+	idx_t work = 0;
+	unordered_map<idx_t, Representative> representatives;
+	unordered_map<idx_t, vector<GroupExpressionId>> members;
+	unordered_map<idx_t, Versions> versions;
+	vector<pair<GroupExpressionId, GroupExpressionId>> duplicate_changes;
+};
+
+hash_t Memo::HashGroupExpression(const GroupExpression &expression, optional_ptr<MergeState> merge) const {
 	PlanningCallbackProfiler<0> timer(ProfileCounter(MemoProfileKind::HASH));
+	auto step = [&]() {
+		if (merge) {
+			merge->Step();
+		}
+	};
 	hash_t hash = CombineHash(static_cast<hash_t>(expression.snapshot->GetOperator().type), expression.occurrence);
 	if (expression.snapshot->GetOperator().type == LogicalOperatorType::LOGICAL_TOP_N) {
 		hash = CombineHash(hash, expression.snapshot->GetOperator().Cast<LogicalTopN>().warn_unordered_offset);
@@ -1556,6 +1599,7 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 		hash = CombineHash(hash, estimate.overlap_rows);
 	}
 	for (auto child : expression.children) {
+		step();
 		hash = CombineHash(hash, ResolveGroup(child).index);
 	}
 	if (!expression.occurrence) {
@@ -1575,6 +1619,7 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 			D_ASSERT(original.size() == slots.size());
 			bool unchanged = true;
 			for (idx_t i = 0; i < original.size(); i++) {
+				step();
 				if (original[i] != bindings[slots[i]]) {
 					unchanged = false;
 					break;
@@ -1584,6 +1629,7 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 				const auto &filter = captured.Cast<LogicalFilter>();
 				if (!filter.project_none) {
 					for (const auto &slot : filter.projection_map) {
+						step();
 						if (slot.GetIndex() >= slots.size()) {
 							unchanged = false;
 							break;
@@ -1638,6 +1684,7 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 		}
 		case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
 			for (auto binding : normalized->Cast<LogicalEmptyResult>().bindings) {
+				step();
 				hash = CombineHash(hash, binding.table_index.index);
 				hash = CombineHash(hash, binding.column_index.GetIndex());
 			}
@@ -1652,6 +1699,7 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 			hash = CombineHash(hash, setop.allow_out_of_order);
 			hash = CombineHash(hash, setop.correlated_column_count);
 			for (auto &type : setop.comparison_types) {
+				step();
 				hash = CombineHash(hash, type.Hash());
 			}
 			break;
@@ -1665,14 +1713,18 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 			hash = CombineHash(hash, aggregate.preserve_input_order);
 			hash = CombineHash(hash, static_cast<hash_t>(aggregate.distinct_validity));
 			for (auto &set : aggregate.grouping_sets) {
+				step();
 				hash = CombineHash(hash, set.size());
 				for (auto group : set) {
+					step();
 					hash = CombineHash(hash, group.GetIndex());
 				}
 			}
 			for (auto &function : aggregate.grouping_functions) {
+				step();
 				hash = CombineHash(hash, function.size());
 				for (auto group : function) {
+					step();
 					hash = CombineHash(hash, group.GetIndex());
 				}
 			}
@@ -1681,10 +1733,12 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 		case LogicalOperatorType::LOGICAL_ORDER_BY: {
 			auto &order = normalized->Cast<LogicalOrder>();
 			for (auto &key : order.orders) {
+				step();
 				hash = CombineHash(hash, static_cast<hash_t>(key.type));
 				hash = CombineHash(hash, static_cast<hash_t>(key.null_order));
 			}
 			for (auto slot : order.projection_map) {
+				step();
 				hash = CombineHash(hash, slot.GetIndex());
 			}
 			break;
@@ -1694,6 +1748,7 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 			hash = CombineHash(hash, topn.limit);
 			hash = CombineHash(hash, topn.offset);
 			for (auto &key : topn.orders) {
+				step();
 				hash = CombineHash(hash, static_cast<hash_t>(key.type));
 				hash = CombineHash(hash, static_cast<hash_t>(key.null_order));
 			}
@@ -1702,6 +1757,7 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 		case LogicalOperatorType::LOGICAL_LIMIT: {
 			auto &limit = normalized->Cast<LogicalLimit>();
 			for (auto item : {&limit.limit_val, &limit.offset_val}) {
+				step();
 				hash = CombineHash(hash, static_cast<hash_t>(item->Type()));
 				if (item->Type() == LimitNodeType::CONSTANT_VALUE) {
 					hash = CombineHash(hash, item->GetConstantValue());
@@ -1714,7 +1770,7 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 		default:
 			break;
 		}
-		const auto expressions = CollectOperatorExpressions(*normalized);
+		auto expressions = CollectOperatorExpressions(*normalized, step);
 		if (normalized.get() == &captured && expressions.size() == 1) {
 			auto &cached = expression.frozen_single_expression_hash;
 			if (!cached) {
@@ -1739,14 +1795,17 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 		if (commute) {
 			vector<hash_t> expression_hashes;
 			for (auto &expr : expressions) {
+				step();
 				expression_hashes.push_back(expr.get().Hash());
 			}
 			std::sort(expression_hashes.begin(), expression_hashes.end());
 			for (auto expression_hash : expression_hashes) {
+				step();
 				hash = CombineHash(hash, expression_hash);
 			}
 		} else {
 			for (auto &expr : expressions) {
+				step();
 				hash = CombineHash(hash, expr.get().Hash());
 			}
 		}
@@ -1960,46 +2019,6 @@ idx_t Memo::GetMaximumNodes() const {
 	return maximum_nodes;
 }
 
-struct Memo::MergeState {
-	explicit MergeState(const std::function<void()> &check_interrupt) : check_interrupt(check_interrupt) {
-	}
-
-	void Step() {
-		if (check_interrupt && work++ % 64 == 0) {
-			check_interrupt();
-		}
-	}
-
-	// A representative can participate in several rounds of congruence closure.
-	void SaveRepresentative(GroupId id, Group &group) {
-		auto entry = representatives.emplace(id.index, Representative());
-		if (entry.second) {
-			auto &saved = entry.first->second;
-			saved.parents.swap(group.logical_parents);
-			if (members.find(id.index) == members.end()) {
-				members[id.index].swap(group.expressions);
-			}
-		}
-	}
-
-	struct Representative {
-		unordered_set<idx_t> parents;
-		vector<idx_t> slots;
-		bool absorbed = false;
-		bool identity = true;
-	};
-	struct Versions {
-		idx_t properties;
-		idx_t members;
-	};
-	const std::function<void()> &check_interrupt;
-	idx_t work = 0;
-	unordered_map<idx_t, Representative> representatives;
-	unordered_map<idx_t, vector<GroupExpressionId>> members;
-	unordered_map<idx_t, Versions> versions;
-	vector<pair<GroupExpressionId, GroupExpressionId>> duplicate_changes;
-};
-
 bool Memo::CanReachGroup(GroupId from, GroupId target, vector<bool> &visited, idx_t depth,
                          optional_ptr<MergeState> merge) const {
 	CheckDepthLimit(depth);
@@ -2028,7 +2047,7 @@ bool Memo::CanReachGroup(GroupId from, GroupId target, vector<bool> &visited, id
 	return false;
 }
 
-vector<idx_t> Memo::CollectEvaluationOccurrences(const GroupExpression &root) const {
+vector<idx_t> Memo::CollectEvaluationOccurrences(const GroupExpression &root, optional_ptr<MergeState> merge) const {
 	struct Summary {
 		idx_t expanded_nodes = 1;
 		vector<idx_t> occurrences;
@@ -2041,6 +2060,9 @@ vector<idx_t> Memo::CollectEvaluationOccurrences(const GroupExpression &root) co
 			result.occurrences.push_back(expression.occurrence);
 		}
 		for (auto child : expression.children) {
+			if (merge) {
+				merge->Step();
+			}
 			auto &child_summary = collect(child, level + 1);
 			if (child_summary.expanded_nodes > maximum_nodes - result.expanded_nodes) {
 				throw InvalidInputException("Memo occurrence traversal limit exceeded");
@@ -2157,51 +2179,81 @@ optional<NativePartitionEstimate> Memo::GetPartitionEstimate(GroupExpressionId e
 	}
 }
 
-vector<reference<const Expression>> Memo::CollectCorrelatedReferences(const GroupExpression &root) const {
-	vector<reference<const Expression>> result;
-	vector<bool> visited(groups.size(), false);
-	std::function<void(GroupId, idx_t)> visit;
-	auto collect = [&](const GroupExpression &expression, idx_t depth) {
-		for (auto &expr : CollectOperatorExpressions(expression.snapshot->GetOperator())) {
-			ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
-			    expr.get(), [&](const BoundColumnRefExpression &ref) {
-				    if (ref.Depth() &&
-				        std::none_of(result.begin(), result.end(), [&](const reference<const Expression> &other) {
-					        return ref.Equals(other.get());
-				        })) {
-					    result.emplace_back(ref);
-				    }
-			    });
-		}
-		for (auto child : expression.children) {
-			visit(child, depth + 1);
+struct Memo::CorrelationScope {
+	struct Hash {
+		hash_t operator()(const CorrelatedColumn &column) const {
+			auto binding = ColumnBindingHashFunction {}(column.binding);
+			return CombineHash(CombineHash(binding, column.depth), column.type.Hash());
 		}
 	};
-	visit = [&](GroupId current, idx_t depth) {
-		CheckDepthLimit(depth);
-		current = ResolveGroup(current);
-		if (!visited[current.index]) {
-			visited[current.index] = true;
-			collect(GetRepresentativeExpression(current), depth);
+	unordered_set<CorrelatedColumn, Hash> columns;
+};
+
+vector<CorrelatedColumn> Memo::GetCorrelatedColumns(GroupId group) const {
+	vector<CorrelatedColumn> result;
+	CollectCorrelatedReferences(GetRepresentativeExpression(group), nullptr, result);
+	return result;
+}
+
+Memo::CorrelationScope Memo::CollectCorrelatedReferences(const GroupExpression &root, optional_ptr<MergeState> merge,
+                                                         optional_ptr<vector<CorrelatedColumn>> ordered) const {
+	CorrelationScope result;
+	vector<bool> visited(groups.size(), false);
+	std::function<void(const Expression &)> visit_scalar;
+	visit_scalar = [&](const Expression &expr) {
+		if (merge) {
+			merge->Step();
+		}
+		if (expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			ExpressionIterator::EnumerateChildren(expr, visit_scalar);
+			return;
+		}
+		auto &ref = expr.Cast<BoundColumnRefExpression>();
+		if (ref.Depth()) {
+			CorrelatedColumn column {ref.Binding(), ref.Depth(), ref.GetReturnType()};
+			if (result.columns.insert(column).second && ordered) {
+				ordered->push_back(std::move(column));
+			}
+		}
+	};
+	std::function<void(const GroupExpression &, idx_t)> collect;
+	collect = [&](const GroupExpression &expression, idx_t depth) {
+		LogicalOperatorVisitor::EnumerateExpressions(
+		    expression.snapshot->GetOperator(),
+		    [&](optional_ptr<const unique_ptr<Expression>> expr) { visit_scalar(**expr); });
+		for (auto child : expression.children) {
+			if (merge) {
+				merge->Step();
+			}
+			CheckDepthLimit(depth + 1);
+			auto current = ResolveGroup(child);
+			if (!visited[current.index]) {
+				visited[current.index] = true;
+				collect(GetRepresentativeExpression(current), depth + 1);
+			}
 		}
 	};
 	collect(root, 0);
 	return result;
 }
 
-void Memo::ValidateEquivalentEvaluation(const GroupExpression &left, const GroupExpression &right) const {
-	if (CollectEvaluationOccurrences(left) != CollectEvaluationOccurrences(right)) {
+void Memo::ValidateEquivalentEvaluation(const GroupExpression &left, const GroupExpression &right,
+                                        optional_ptr<MergeState> merge) const {
+	if (CollectEvaluationOccurrences(left, merge) != CollectEvaluationOccurrences(right, merge)) {
 		throw InvalidInputException("Memo merge changes evaluation occurrences");
 	}
-	auto left_scope = CollectCorrelatedReferences(left);
-	auto right_scope = CollectCorrelatedReferences(right);
-	if (left_scope.size() != right_scope.size() ||
-	    std::any_of(left_scope.begin(), left_scope.end(), [&](const reference<const Expression> &ref) {
-		    return std::none_of(right_scope.begin(), right_scope.end(), [&](const reference<const Expression> &other) {
-			    return ref.get().Equals(other.get());
-		    });
-	    })) {
+	auto left_scope = CollectCorrelatedReferences(left, merge);
+	auto right_scope = CollectCorrelatedReferences(right, merge);
+	if (left_scope.columns.size() != right_scope.columns.size()) {
 		throw InvalidInputException("Memo merge changes correlation scope");
+	}
+	for (auto &column : left_scope.columns) {
+		if (merge) {
+			merge->Step();
+		}
+		if (!right_scope.columns.count(column)) {
+			throw InvalidInputException("Memo merge changes correlation scope");
+		}
 	}
 }
 
@@ -2237,7 +2289,7 @@ void Memo::MergeGroupRepresentatives(GroupId left, GroupId right, const vector<i
 	    (right_reaches_left && has_indirect_path(right, left))) {
 		throw InvalidInputException("Memo merge would create an indirect cycle");
 	}
-	ValidateEquivalentEvaluation(GetRepresentativeExpression(left), GetRepresentativeExpression(right));
+	ValidateEquivalentEvaluation(GetRepresentativeExpression(left), GetRepresentativeExpression(right), merge);
 	GetCachedOutputBindings(left);
 	GetCachedOutputBindings(right);
 	auto &a = *groups[left.index];
@@ -2391,7 +2443,7 @@ void Memo::RebuildExpressionIndex(MergeState &merge) {
 			}
 			auto id = GroupExpressionId(i);
 			auto group = ResolveGroup(expressions[i]->group);
-			auto hash = HashGroupExpression(*expressions[i]);
+			auto hash = HashGroupExpression(*expressions[i], merge);
 			auto &bucket = rebuilt[hash];
 			bool duplicate = false;
 			idx_t comparisons = 0;

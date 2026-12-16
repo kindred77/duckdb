@@ -321,7 +321,8 @@ private:
 	unique_ptr<LogicalOperator> CopyOperatorWithRemappedInputs(const GroupExpression &expression) const;
 	optional_ptr<PlanningCallbackCounter> ProfileCounter(MemoProfileKind kind) const;
 	bool HasIdentityFilterInputs(const GroupExpression &expression) const;
-	hash_t HashGroupExpression(const GroupExpression &expression) const;
+	struct MergeState;
+	hash_t HashGroupExpression(const GroupExpression &expression, optional_ptr<MergeState> merge = nullptr) const;
 	bool GroupExpressionsEqual(const GroupExpression &left, const GroupExpression &right) const;
 	// Borrow only until the next plan extraction or Memo mutation.
 	const vector<ColumnBinding> &GetCachedOutputBindings(GroupId group) const;
@@ -334,7 +335,6 @@ private:
 	void ValidateLogicalPlan(const LogicalOperator &node, idx_t depth) const;
 	void CheckDepthLimit(idx_t depth) const;
 	void ValidateExpressionOrigin(GroupId target, const optional<ExpressionOrigin> &origin) const;
-	struct MergeState;
 	bool CanReachGroup(GroupId from, GroupId target, vector<bool> &visited, idx_t depth,
 	                   optional_ptr<MergeState> merge = nullptr) const;
 	bool ContainsCircularDependencies(const GroupExpression &expression) const;
@@ -347,9 +347,12 @@ private:
 	void InvalidateLogicalProperties(GroupId group, optional_ptr<MergeState> merge = nullptr);
 	void RemoveLogicalParents(idx_t first_group);
 	void TruncateStatisticsSources(idx_t first_expression);
-	vector<idx_t> CollectEvaluationOccurrences(const GroupExpression &root) const;
-	vector<reference<const Expression>> CollectCorrelatedReferences(const GroupExpression &root) const;
-	void ValidateEquivalentEvaluation(const GroupExpression &left, const GroupExpression &right) const;
+	vector<idx_t> CollectEvaluationOccurrences(const GroupExpression &root, optional_ptr<MergeState> merge) const;
+	struct CorrelationScope;
+	CorrelationScope CollectCorrelatedReferences(const GroupExpression &root, optional_ptr<MergeState> merge,
+	                                             optional_ptr<vector<CorrelatedColumn>> ordered = nullptr) const;
+	void ValidateEquivalentEvaluation(const GroupExpression &left, const GroupExpression &right,
+	                                  optional_ptr<MergeState> merge = nullptr) const;
 
 private:
 	vector<unique_ptr<Group>> groups;
