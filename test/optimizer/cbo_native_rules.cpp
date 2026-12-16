@@ -3630,6 +3630,143 @@ TEST_CASE("Unary aggregate rewriting preserves projection scopes across every ch
 	con.Rollback();
 }
 
+TEST_CASE("DISTINCT staging preserves filtered branches at every generation checkpoint",
+          "[cbo][cbo_native_rules][cbo_distinct_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE stage_input(i INTEGER); INSERT INTO stage_input VALUES (0),(1),(1),(2),(3),(NULL)"));
+	con.BeginTransaction();
+	auto input = BindAggregateContext(con, "SELECT count(DISTINCT i) FILTER(WHERE i>0),count(DISTINCT i) FILTER(WHERE "
+	                                       "i<2),count(DISTINCT i%3),sum(i) FROM stage_input");
+	Optimizer optimizer(*input.binder, *con.context);
+	auto control = input.plan->Copy(*con.context);
+	idx_t work = 0;
+	MultiStageAggregateRewriter serial(optimizer, AggregateRewritePolicy::UNCONDITIONAL, true, nullptr,
+	                                   [&]() { work++; });
+	serial.VisitOperator(control);
+	REQUIRE(serial.WasChanged());
+	shared_ptr<MultiStageAggregateRewriter::Progress> progress;
+	struct Yield {};
+	bool complete = false;
+	idx_t consumed = 0;
+	for (idx_t i = 0; i < work && !complete; i++) {
+		bool available = true;
+		MultiStageAggregateRewriter step(optimizer, AggregateRewritePolicy::UNCONDITIONAL, true, nullptr, [&]() {
+			if (!available) {
+				throw Yield();
+			}
+			available = false;
+			consumed++;
+		});
+		try {
+			auto changed = step.RewriteFragment(input.plan, progress);
+			REQUIRE(changed);
+			complete = true;
+		} catch (const Yield &) {
+		}
+	}
+	REQUIRE(complete);
+	REQUIRE(consumed == work);
+	progress.reset();
+	input.plan->ResolveOperatorTypes();
+	REQUIRE(input.plan->types == control->types);
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(input.plan)));
+	REQUIRE_NO_FAIL(*actual);
+	REQUIRE(actual->RowCount() == 1);
+	REQUIRE(actual->ColumnCount() == 4);
+	const vector<int64_t> expected {3, 2, 3, 7};
+	for (idx_t col = 0; col < expected.size(); col++) {
+		REQUIRE(actual->Collection().GetValue(col, 0).GetValue<int64_t>() == expected[col]);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("DISTINCT staging resumes through shared CTE branches and preserves NULL groups",
+          "[cbo][cbo_native_rules][cbo_distinct_resume]") {
+	const idx_t slice = GENERATE(63, 64, 65);
+	const bool grouped = GENERATE(false, true);
+	CAPTURE(slice, grouped);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE aggregate_width(i BIGINT); INSERT INTO aggregate_width "
+	                          "VALUES(0),(1),(2),(3),(4),(11),(NULL)"));
+	con.BeginTransaction();
+	auto sql = AggregateWidthQuery(16);
+	if (grouped) {
+		sql.insert(sql.find(" FROM"), ",count(*),sum(DISTINCT i%10)");
+		sql += " GROUP BY i%2";
+	}
+	auto input = BindAggregateContext(con, sql);
+	Optimizer optimizer(*input.binder, *con.context);
+	Memo memo;
+	auto baseline = input.plan->Copy(*con.context);
+	baseline->ResolveOperatorTypes();
+	REQUIRE(baseline->types == input.plan->types);
+	auto root = memo.InsertLogicalPlan(std::move(input.plan));
+	auto original = memo.GetLogicalGroupExpressions(root)[0];
+	auto version = memo.GetVersion();
+	NativeRuleRegistry registry;
+	RegisterNativeAggregateRules(registry);
+	NativeRulePolicy policy;
+	policy.disabled = {OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN,
+	                   OptimizerType::STATISTICS_PROPAGATION,
+	                   OptimizerType::AGGREGATE_FUNCTION_REWRITER,
+	                   OptimizerType::COMMON_AGGREGATE,
+	                   OptimizerType::UNUSED_COLUMNS,
+	                   OptimizerType::SET_OPERATION_AGGREGATE};
+	SearchBudget budget(*con.context, 20000);
+	NativeRuleSearch search(optimizer, memo, budget, registry, policy);
+	auto status = SchedulerResult::BUDGET_EXHAUSTED;
+	idx_t stages = 0;
+	while (status != SchedulerResult::COMPLETED && stages < 128) {
+		const auto before = budget.GetConsumedWork();
+		SearchBudget::WorkScope stop(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		status = search.Explore(root);
+		stages++;
+		REQUIRE(budget.GetConsumedWork() - before <= slice);
+		if (search.GetCandidateRecords().empty()) {
+			REQUIRE(memo.GetVersion() == version);
+		}
+	}
+	REQUIRE(status == SchedulerResult::COMPLETED);
+	REQUIRE(stages > 1);
+
+	REQUIRE(search.GetCandidateRecords().size() == 1);
+	auto &record = search.GetCandidateRecords().front();
+	REQUIRE(record.source == original);
+	auto candidate = memo.ExtractLogicalPlan(record.insertion.expression, *input.binder, budget);
+	REQUIRE(candidate->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(candidate)));
+	auto expected = con.Query(make_uniq<LogicalPlanStatement>(std::move(baseline)));
+	REQUIRE_NO_FAIL(*actual);
+	REQUIRE_NO_FAIL(*expected);
+	REQUIRE(actual->GetTypes() == expected->GetTypes());
+	REQUIRE(actual->RowCount() == (grouped ? 3 : 1));
+	REQUIRE(actual->RowCount() == expected->RowCount());
+	vector<bool> matched(actual->RowCount(), false);
+	for (idx_t row = 0; row < actual->RowCount(); row++) {
+		idx_t target = 0;
+		if (grouped) {
+			while (target < expected->RowCount() &&
+			       !Value::NotDistinctFrom(actual->Collection().GetValue(0, row),
+			                               expected->Collection().GetValue(0, target))) {
+				target++;
+			}
+		}
+		REQUIRE(target < expected->RowCount());
+		REQUIRE_FALSE(matched[target]);
+		matched[target] = true;
+		for (idx_t col = 0; col < actual->ColumnCount(); col++) {
+			REQUIRE(Value::NotDistinctFrom(actual->Collection().GetValue(col, row),
+			                               expected->Collection().GetValue(col, target)));
+		}
+	}
+	con.Rollback();
+}
+
 TEST_CASE("Aggregate function rewrites finish wide AVG passes under repeated stage limits",
           "[cbo][cbo_native_rules][cbo_function_resume]") {
 	const idx_t slice = GENERATE(63, 64, 65);

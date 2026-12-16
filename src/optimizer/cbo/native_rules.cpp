@@ -34,27 +34,28 @@ namespace {
 struct RowNumberGenerationExhausted {};
 struct AggregateGenerationExhausted {};
 
-void ValidateAggregateShape(const LogicalOperator &root, NativeRuleContext &context,
-                            const std::function<void()> &checkpoint, optional_ptr<idx_t> checked = nullptr) {
-	vector<pair<reference<const LogicalOperator>, idx_t>> pending {{root, 0}};
+struct AggregateShapeProgress {
+	vector<pair<reference<const LogicalOperator>, idx_t>> pending;
 	idx_t nodes = 0;
-	while (!pending.empty()) {
-		if (!checked || nodes == *checked) {
+
+	void Validate(const LogicalOperator &root, NativeRuleContext &context, const std::function<void()> &checkpoint) {
+		if (pending.empty()) {
+			pending.emplace_back(root, 0);
+		}
+		while (!pending.empty()) {
 			checkpoint();
-			if (checked) {
-				(*checked)++;
+			auto entry = pending.back();
+			pending.pop_back();
+			if (entry.second >= context.memo.GetMaximumDepth() || ++nodes > context.memo.GetMaximumNodes()) {
+				throw AggregateGenerationExhausted();
+			}
+			for (auto &child : entry.first.get().children) {
+				pending.emplace_back(*child, entry.second + 1);
 			}
 		}
-		auto entry = pending.back();
-		pending.pop_back();
-		if (entry.second >= context.memo.GetMaximumDepth() || ++nodes > context.memo.GetMaximumNodes()) {
-			throw AggregateGenerationExhausted();
-		}
-		for (auto &child : entry.first.get().children) {
-			pending.emplace_back(*child, entry.second + 1);
-		}
+		nodes = 0;
 	}
-}
+};
 
 bool AggregateMatchPreservesEvaluation(const MemoBinding &binding, NativeRuleContext &context) {
 	vector<reference<const MemoBinding>> pending {binding};
@@ -302,6 +303,25 @@ struct CommonAggregateGeneration {
 	}
 };
 
+struct DistinctAggregateGeneration {
+	shared_ptr<MultiStageAggregateRewriter::Progress> progress;
+	AggregateShapeProgress shape;
+
+	bool Rewrite(NativeRuleContext &context, NativeRuleFragment &fragment, const std::function<void()> &checkpoint) {
+		auto validate = [&](const LogicalOperator &root) {
+			shape.Validate(root, context, checkpoint);
+		};
+		MultiStageAggregateRewriter generator(context.optimizer, AggregateRewritePolicy::UNCONDITIONAL, true, nullptr,
+		                                      checkpoint, validate);
+		auto changed = generator.RewriteFragment(fragment.GetPlan(), progress);
+		progress.reset();
+		context.budget.CheckInterrupt();
+		return changed;
+	}
+	void Finish(NativeRuleContext &, NativeRuleFragment &) {
+	}
+};
+
 struct UnusedAggregateGeneration {
 	unique_ptr<AggregateOutputPruner> pruner;
 	bool Rewrite(NativeRuleContext &context, NativeRuleFragment &fragment, const std::function<void()> &checkpoint) {
@@ -323,7 +343,7 @@ struct UnaryAggregateGeneration {
 	NativeRuleFragment::UnaryCopyProgress copy;
 	unique_ptr<NativeRuleFragment> fragment;
 	bool rewritten = false;
-	idx_t checked_nodes = 0;
+	AggregateShapeProgress shape;
 	bool validated = false;
 	optional<NativeCandidatePlan> candidate;
 	vector<idx_t> output_mapping;
@@ -351,13 +371,13 @@ struct UnaryAggregateGeneration {
 						}
 						rewritten = true;
 					}
-					ValidateAggregateShape(*fragment->GetPlan(), context, checkpoint, checked_nodes);
+					shape.Validate(*fragment->GetPlan(), context, checkpoint);
 					rewrite.Finish(context, *fragment);
 					fragment->GetPlan()->ResolveOperatorTypes();
 					output_mapping = fragment->GetOutputMapping();
 					validated = true;
 				}
-				candidate = fragment->CreateUnaryCandidatePlan();
+				candidate = fragment->CreateSingleInputCandidatePlan();
 				if (!candidate) {
 					return;
 				}
@@ -870,33 +890,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		return true;
 	};
 	distinct.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
-		                                                context.memo.GetMaximumNodes(), context.memo.GetMaximumDepth());
-		if (!fragment) {
-			return;
-		}
-		auto checkpoint = [&]() {
-			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
-				throw AggregateGenerationExhausted();
-			}
-		};
-		auto validate = [&](const LogicalOperator &root) {
-			ValidateAggregateShape(root, context, checkpoint);
-		};
-		try {
-			MultiStageAggregateRewriter generator(context.optimizer, AggregateRewritePolicy::UNCONDITIONAL, true,
-			                                      nullptr, checkpoint, validate);
-			generator.VisitOperator(fragment->GetPlan());
-			context.budget.CheckInterrupt();
-			if (!generator.WasChanged()) {
-				return;
-			}
-			auto plan = fragment->CreateCandidatePlan();
-			if (plan) {
-				emit.EmitPlanCandidate(std::move(*plan), fragment->GetOutputMapping());
-			}
-		} catch (const AggregateGenerationExhausted &) {
-		}
+		GenerateUnaryAggregate(binding, context, emit, DistinctAggregateGeneration());
 	};
 	registry.RegisterRule(std::move(distinct));
 	registry.RegisterRule(std::move(input_functions));

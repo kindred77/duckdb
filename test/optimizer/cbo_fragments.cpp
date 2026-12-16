@@ -159,7 +159,7 @@ TEST_CASE("Unary capture retains the fragment until the last boundary lookup is 
 	const auto version = memo.GetVersion();
 	for (idx_t step = 1; step <= 4; step++) {
 		SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-		auto candidate = fragment->CreateUnaryCandidatePlan();
+		auto candidate = fragment->CreateSingleInputCandidatePlan();
 		REQUIRE(budget.GetConsumedWork() == before + step);
 		REQUIRE(memo.GetVersion() == version);
 		if (step < 4) {
@@ -749,6 +749,8 @@ TEST_CASE("CBO Window extraction restores the frozen input layout after group al
 
 TEST_CASE("CBO generated CTE fragments validate consumer ownership and layout",
           "[cbo][cbo_fragments][cbo_a58_aggregate_cte_scope]") {
+	const bool staged = GENERATE(false, true);
+	CAPTURE(staged);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fragment_distinct(v INTEGER,w INTEGER)"));
@@ -812,13 +814,27 @@ TEST_CASE("CBO generated CTE fragments validate consumer ownership and layout",
 		std::swap(cte.children[0], cte.children[1]);
 	}
 	auto version = memo.GetVersion();
+	auto capture = [&]() -> optional<NativeCandidatePlan> {
+		if (!staged) {
+			return fragment->CreateCandidatePlan();
+		}
+		for (idx_t stage = 0; stage < 128; stage++) {
+			SearchBudget::WorkScope stop(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			auto result = fragment->CreateSingleInputCandidatePlan();
+			if (result) {
+				return result;
+			}
+			REQUIRE(memo.GetVersion() == version);
+		}
+		return nullopt;
+	};
 	if (valid) {
-		auto candidate = fragment->CreateCandidatePlan();
+		auto candidate = capture();
 		REQUIRE(candidate);
 		REQUIRE(memo.InsertEquivalentPlan(root, std::move(*candidate)));
 		REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 2);
 	} else {
-		REQUIRE_THROWS_WITH(fragment->CreateCandidatePlan(), Catch::Contains("generated producer"));
+		REQUIRE_THROWS_WITH(capture(), Catch::Contains("generated producer"));
 		REQUIRE(memo.GetVersion() == version);
 	}
 	con.Rollback();

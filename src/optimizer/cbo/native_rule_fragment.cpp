@@ -779,32 +779,33 @@ const vector<idx_t> &NativeRuleFragment::GetOutputMapping() const {
 	return output_mapping;
 }
 
-optional<NativeCandidatePlan> NativeRuleFragment::CreateUnaryCandidatePlan() {
+optional<NativeCandidatePlan> NativeRuleFragment::CreateSingleInputCandidatePlan() {
 	CheckCurrent();
 	if (rewrite_scans || preserve_partition_estimates || boundaries.size() != 1) {
-		throw InternalException("Unary capture requires one frozen boundary");
+		throw InternalException("Aggregate capture requires one frozen boundary");
 	}
-	// CaptureNode takes ownership. Pay for each node and its boundary lookup before moving the tree.
-	idx_t required = 0;
-	optional_ptr<const LogicalOperator> node = *plan;
-	for (;;) {
-		required += 2;
-		while (capture_paid < required) {
+	// CaptureNode consumes ownership. Finish charging the fixed tree before moving any children.
+	if (capture_pending.empty()) {
+		capture_pending.emplace_back(*plan);
+	}
+	while (!capture_pending.empty()) {
+		auto &node = capture_pending.back().get();
+		idx_t work = 2;
+		if (node.type == LogicalOperatorType::LOGICAL_CTE_REF && !GetInputGroup(node)) {
+			work += node.Cast<LogicalCTERef>().chunk_types.size();
+		}
+		while (node_paid < work) {
 			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
 				return nullopt;
 			}
+			node_paid++;
 			capture_paid++;
 		}
-		if (node->children.empty()) {
-			if (!GetInputGroup(*node)) {
-				throw InternalException("Unary capture lost its frozen boundary");
-			}
-			break;
+		capture_pending.pop_back();
+		node_paid = 0;
+		for (auto child = node.children.rbegin(); child != node.children.rend(); ++child) {
+			capture_pending.emplace_back(**child);
 		}
-		if (node->children.size() != 1) {
-			throw InternalException("Unary capture encountered a branching operator");
-		}
-		node = *node->children.front();
 	}
 	return CreateCandidatePlan();
 }
@@ -871,7 +872,7 @@ NativeCandidateInput NativeRuleFragment::CaptureNode(unique_ptr<LogicalOperator>
 			throw InternalException("Native fragment CTE consumer has no compatible generated producer");
 		}
 		for (idx_t i = 0; i < ref.chunk_types.size(); i++) {
-			ConsumeWork();
+			charge();
 			if (!ref.chunk_types[i].EqualsIncludingCollation(producer->second[i])) {
 				throw InternalException("Native fragment CTE consumer differs from its generated producer layout");
 			}

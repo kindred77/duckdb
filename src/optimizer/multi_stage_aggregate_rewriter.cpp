@@ -37,7 +37,7 @@ void MultiStageAggregateRewriter::Checkpoint() const {
 	}
 }
 
-namespace {
+namespace aggregate_staging {
 
 struct DistinctAggregateSet {
 	DistinctAggregateSet(idx_t source_index, vector<unique_ptr<Expression>> keys_p)
@@ -71,6 +71,13 @@ struct BranchResult {
 	TableIndex table_index;
 	vector<idx_t> aggregate_indices;
 };
+
+} // namespace aggregate_staging
+
+namespace {
+using aggregate_staging::AggregateRewriteSet;
+using aggregate_staging::BranchResult;
+using aggregate_staging::DistinctAggregateSet;
 
 static optional_idx FindExpression(const vector<unique_ptr<Expression>> &expressions, const Expression &needle) {
 	for (idx_t expr_idx = 0; expr_idx < expressions.size(); expr_idx++) {
@@ -619,51 +626,25 @@ static BranchResult CreateRegularBranch(Optimizer &optimizer, LogicalAggregate &
 	return result;
 }
 
-static unique_ptr<LogicalOperator> JoinBranches(const vector<BranchResult> &branches,
-                                                vector<unique_ptr<LogicalOperator>> branch_plans,
-                                                const vector<unique_ptr<Expression>> &groups,
-                                                const std::function<void()> &checkpoint,
-                                                const std::function<void(const LogicalOperator &)> &validate) {
-	D_ASSERT(!branch_plans.empty());
+static unique_ptr<LogicalOperator> JoinBranch(unique_ptr<LogicalOperator> left_plan,
+                                              unique_ptr<LogicalOperator> right_plan, TableIndex anchor,
+                                              TableIndex branch, const vector<unique_ptr<Expression>> &groups) {
 	if (groups.empty()) {
 		// Ungrouped aggregate branches each produce one row, including for empty inputs.
-		auto result = std::move(branch_plans[0]);
-		for (idx_t branch_idx = 1; branch_idx < branch_plans.size(); branch_idx++) {
-			if (checkpoint) {
-				checkpoint();
-			}
-			result = LogicalCrossProduct::Create(std::move(result), std::move(branch_plans[branch_idx]));
-			if (validate) {
-				validate(*result);
-			}
-		}
-		return result;
+		return LogicalCrossProduct::Create(std::move(left_plan), std::move(right_plan));
 	}
-
-	// Every branch consumes the same rows and retains every original group; null-safe inner joins preserve NULL keys.
-	auto result = std::move(branch_plans[0]);
-	const auto anchor_table = branches[0].table_index;
-	for (idx_t branch_idx = 1; branch_idx < branch_plans.size(); branch_idx++) {
-		if (checkpoint) {
-			checkpoint();
-		}
-		auto join = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
-		for (idx_t group_idx = 0; group_idx < groups.size(); group_idx++) {
-			auto left = make_uniq<BoundColumnRefExpression>(groups[group_idx]->GetReturnType(),
-			                                                ColumnBinding(anchor_table, ProjectionIndex(group_idx)));
-			auto right = make_uniq<BoundColumnRefExpression>(
-			    groups[group_idx]->GetReturnType(),
-			    ColumnBinding(branches[branch_idx].table_index, ProjectionIndex(group_idx)));
-			join->conditions.emplace_back(std::move(left), std::move(right), ExpressionType::COMPARE_NOT_DISTINCT_FROM);
-		}
-		join->children.push_back(std::move(result));
-		join->children.push_back(std::move(branch_plans[branch_idx]));
-		result = std::move(join);
-		if (validate) {
-			validate(*result);
-		}
+	// Every branch retains the original groups, including NULL keys.
+	auto join = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
+	for (idx_t i = 0; i < groups.size(); i++) {
+		auto left =
+		    make_uniq<BoundColumnRefExpression>(groups[i]->GetReturnType(), ColumnBinding(anchor, ProjectionIndex(i)));
+		auto right =
+		    make_uniq<BoundColumnRefExpression>(groups[i]->GetReturnType(), ColumnBinding(branch, ProjectionIndex(i)));
+		join->conditions.emplace_back(std::move(left), std::move(right), ExpressionType::COMPARE_NOT_DISTINCT_FROM);
 	}
-	return result;
+	join->children.push_back(std::move(left_plan));
+	join->children.push_back(std::move(right_plan));
+	return std::move(join);
 }
 
 } // namespace
@@ -710,7 +691,60 @@ bool MultiStageAggregateRewriter::ShouldRewrite(const BoundAggregateExpression &
 	return aggregate.Function().GetRewriteCostCallback()(cost_input);
 }
 
-bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
+struct MultiStageAggregateRewriter::Progress {
+	bool entered = false;
+	bool visited = false;
+	idx_t group = 0;
+	bool has_rewrite = false;
+	vector<bool> candidates;
+	optional<AggregateFilterExtractor> filters;
+	vector<DistinctAggregateSet> distinct_sets;
+	vector<AggregateRewriteSet> rewrite_sets;
+	vector<idx_t> regular;
+	idx_t aggregate = 0;
+	bool started = false;
+	idx_t comparison = 0;
+	vector<unique_ptr<Expression>> keys;
+	optional<vector<unique_ptr<Expression>>> orders;
+	unique_ptr<AggregateRewritePlan> rewrite;
+	unique_ptr<Expression> input_filter;
+
+	vector<LogicalType> input_types;
+	vector<Identifier> input_names;
+	vector<ColumnBinding> input_bindings;
+	TableIndex cte_index;
+	vector<BranchResult> branches;
+	vector<ColumnBinding> bindings;
+	idx_t branch = 0;
+	bool binding_started = false;
+	idx_t local = 0;
+	unique_ptr<LogicalOperator> joined;
+	idx_t join = 1;
+	// Validation can suspend after both child plans have moved into the new join.
+	bool pending_validation = false;
+	TableIndex projection;
+	vector<unique_ptr<Expression>> outputs;
+};
+
+bool MultiStageAggregateRewriter::RewriteFragment(unique_ptr<LogicalOperator> &op, shared_ptr<Progress> &progress) {
+	if (!progress) {
+		if (op->children.size() != 1 || !op->children[0]->children.empty()) {
+			throw InternalException("Aggregate staging requires one frozen input");
+		}
+		progress = make_shared_ptr<Progress>();
+	}
+	if (!progress->entered) {
+		Checkpoint();
+		progress->entered = true;
+	}
+	if (!progress->visited) {
+		LogicalOperatorVisitor::VisitOperator(op);
+		progress->visited = true;
+	}
+	return TryRewrite(op, *progress);
+}
+
+bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op, optional_ptr<Progress> progress) {
 	if (op->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || op->children.size() != 1) {
 		return false;
 	}
@@ -718,11 +752,13 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 	if (aggr.grouping_sets.size() > 1 || aggr.expressions.empty()) {
 		return false;
 	}
+	Progress local;
+	auto &state = progress ? *progress : local;
 	if (aggr.grouping_sets.size() == 1) {
 		if (aggr.grouping_sets[0].size() != aggr.groups.size()) {
 			return false;
 		}
-		for (idx_t group_idx = 0; group_idx < aggr.groups.size(); group_idx++) {
+		for (auto &group_idx = state.group; group_idx < aggr.groups.size(); group_idx++) {
 			Checkpoint();
 			if (aggr.grouping_sets[0].find(ProjectionIndex(group_idx)) == aggr.grouping_sets[0].end()) {
 				return false;
@@ -730,47 +766,60 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 		}
 	}
 
-	bool has_rewrite = false;
-	vector<bool> rewrite_candidates(aggr.expressions.size(), false);
-	for (idx_t aggregate_idx = 0; aggregate_idx < aggr.expressions.size(); aggregate_idx++) {
+	auto &rewrite_candidates = state.candidates;
+	rewrite_candidates.reserve(aggr.expressions.size());
+	while (rewrite_candidates.size() < aggr.expressions.size()) {
 		Checkpoint();
+		auto aggregate_idx = rewrite_candidates.size();
+		rewrite_candidates.push_back(false);
 		auto &expr = aggr.expressions[aggregate_idx];
 		if (expr->GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE) {
 			return false;
 		}
 		auto &aggregate = expr->Cast<BoundAggregateExpression>();
 		if (rewrite_distinct && aggregate.IsDistinct()) {
-			has_rewrite = true;
+			state.has_rewrite = true;
 			continue;
 		}
 		if (ShouldRewrite(aggregate, aggr)) {
 			rewrite_candidates[aggregate_idx] = true;
-			has_rewrite = true;
+			state.has_rewrite = true;
 		}
 	}
-	if (!has_rewrite) {
+	if (!state.has_rewrite) {
 		return false;
 	}
 
-	AggregateRewriteHelper::StageVolatileAggregateInputs(optimizer, aggr, op->children[0]);
-	AggregateFilterExtractor filter_extractor(optimizer, aggr);
-
-	vector<DistinctAggregateSet> distinct_sets;
-	vector<AggregateRewriteSet> rewrite_sets;
-	vector<idx_t> regular_aggregates;
-	for (idx_t aggregate_idx = 0; aggregate_idx < aggr.expressions.size(); aggregate_idx++) {
-		Checkpoint();
+	if (!state.filters) {
+		AggregateRewriteHelper::StageVolatileAggregateInputs(optimizer, aggr, op->children[0]);
+		state.filters.emplace(optimizer, aggr);
+	}
+	auto &filter_extractor = *state.filters;
+	auto &distinct_sets = state.distinct_sets;
+	auto &rewrite_sets = state.rewrite_sets;
+	auto &regular_aggregates = state.regular;
+	for (auto &aggregate_idx = state.aggregate; aggregate_idx < aggr.expressions.size(); aggregate_idx++) {
+		if (!state.started) {
+			Checkpoint();
+			state.started = true;
+			state.comparison = 0;
+		}
 		auto &expr = aggr.expressions[aggregate_idx];
 		auto &aggregate = expr->Cast<BoundAggregateExpression>();
 		if (rewrite_candidates[aggregate_idx]) {
-			auto input_filter = filter_extractor.Extract({aggregate_idx});
-			AggregateRewriteInput rewrite_input(optimizer, aggr, aggregate);
-			auto rewrite = aggregate.Function().GetRewriteCallback()(rewrite_input);
+			auto &input_filter = state.input_filter;
+			auto &rewrite = state.rewrite;
 			if (!rewrite) {
-				throw InternalException("Selected aggregate rewrite did not return a plan");
+				input_filter = filter_extractor.Extract({aggregate_idx});
+				AggregateRewriteInput rewrite_input(optimizer, aggr, aggregate);
+				rewrite = aggregate.Function().GetRewriteCallback()(rewrite_input);
+				if (!rewrite) {
+					throw InternalException("Selected aggregate rewrite did not return a plan");
+				}
 			}
 			bool merged = false;
-			for (auto &set : rewrite_sets) {
+			for (; state.comparison < rewrite_sets.size(); state.comparison++) {
+				auto &set = rewrite_sets[state.comparison];
 				Checkpoint();
 				if (TryMergeRewrite(set, aggregate_idx, *rewrite, input_filter)) {
 					merged = true;
@@ -779,17 +828,23 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 			}
 			if (!merged) {
 				rewrite_sets.emplace_back(aggregate_idx, std::move(rewrite), std::move(input_filter));
+			} else {
+				rewrite.reset();
+				input_filter.reset();
 			}
+			state.started = false;
 			continue;
 		}
 		if (!rewrite_distinct || !aggregate.IsDistinct()) {
 			regular_aggregates.push_back(aggregate_idx);
+			state.started = false;
 			continue;
 		}
 		// Resolve keys before sharing branches: COUNT may already consume keys from the binder, while a
 		// value-returning aggregate with the same argument still needs its collation applied.
-		vector<unique_ptr<Expression>> keys;
-		for (auto &child : aggregate.GetChildren()) {
+		auto &keys = state.keys;
+		while (keys.size() < aggregate.GetChildren().size()) {
+			auto &child = aggregate.GetChildren()[keys.size()];
 			Checkpoint();
 			auto key = child->Copy();
 			if (aggregate.Function().GetCollationHandling() != FunctionCollationHandling::PUSH_DISTINCT_COLLATIONS) {
@@ -797,9 +852,13 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 			}
 			keys.push_back(std::move(key));
 		}
-		auto order_expressions = GetOrderExpressions(aggregate);
+		if (!state.orders) {
+			state.orders = GetOrderExpressions(aggregate);
+		}
+		auto &order_expressions = *state.orders;
 		bool found_match = false;
-		for (auto &set : distinct_sets) {
+		for (; state.comparison < distinct_sets.size(); state.comparison++) {
+			auto &set = distinct_sets[state.comparison];
 			Checkpoint();
 			auto &other = aggr.expressions[set.source_index]->Cast<BoundAggregateExpression>();
 			if (ArgumentsEqualIncludingCollation(aggregate, other) && Expression::ListEquals(keys, set.keys) &&
@@ -814,17 +873,20 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 			distinct_sets.emplace_back(aggregate_idx, std::move(keys));
 			distinct_sets.back().order_expressions = std::move(order_expressions);
 		}
+		keys.clear();
+		state.orders.reset();
+		state.started = false;
 	}
 	if (distinct_sets.empty() && rewrite_sets.empty()) {
 		return false;
 	}
 
 	const bool needs_cte = distinct_sets.size() + rewrite_sets.size() + (regular_aggregates.empty() ? 0 : 1) > 1;
-	vector<LogicalType> input_types;
-	vector<Identifier> input_names;
-	vector<ColumnBinding> input_bindings;
-	TableIndex cte_index;
-	if (needs_cte) {
+	auto &input_types = state.input_types;
+	auto &input_names = state.input_names;
+	auto &input_bindings = state.input_bindings;
+	auto &cte_index = state.cte_index;
+	if (needs_cte && !cte_index.IsValid()) {
 		op->children[0]->ResolveOperatorTypes();
 		input_types = op->children[0]->types;
 		input_names = AggregateRewriteHelper::GenerateColumnNames("__aggregate_input", input_types.size());
@@ -834,8 +896,7 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 		    LogicalProjection::CreateIdentity(optimizer.binder.GenerateTableIndex(), std::move(op->children[0]));
 	}
 
-	vector<BranchResult> branches;
-	vector<unique_ptr<LogicalOperator>> branch_plans;
+	auto &branches = state.branches;
 	auto CreateBranchInput = [&](column_binding_map_t<ColumnBinding> &input_replacements,
 	                             unique_ptr<Expression> input_filter) {
 		unique_ptr<LogicalOperator> input;
@@ -855,48 +916,72 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 		return input;
 	};
 
-	for (auto &set : distinct_sets) {
+	while (branches.size() < distinct_sets.size()) {
+		auto &set = distinct_sets[branches.size()];
 		Checkpoint();
 		column_binding_map_t<ColumnBinding> input_replacements;
 		auto input_filter = filter_extractor.Extract(set.aggregate_indices);
 		auto input = CreateBranchInput(input_replacements, std::move(input_filter));
 		auto branch = CreateDistinctBranch(optimizer, aggr, set, std::move(input), input_replacements);
-		branch_plans.push_back(std::move(branch.plan));
 		branches.push_back(std::move(branch));
 	}
-	for (auto &set : rewrite_sets) {
+	while (branches.size() < distinct_sets.size() + rewrite_sets.size()) {
+		auto &set = rewrite_sets[branches.size() - distinct_sets.size()];
 		Checkpoint();
 		column_binding_map_t<ColumnBinding> input_replacements;
 		auto input = CreateBranchInput(input_replacements, std::move(set.input_filter));
 		auto branch = CreateRewriteBranch(optimizer, aggr, set, std::move(input), input_replacements);
-		branch_plans.push_back(std::move(branch.plan));
 		branches.push_back(std::move(branch));
 	}
-	if (!regular_aggregates.empty()) {
+	if (!regular_aggregates.empty() && branches.size() == distinct_sets.size() + rewrite_sets.size()) {
 		column_binding_map_t<ColumnBinding> input_replacements;
 		auto input_filter = filter_extractor.Extract(regular_aggregates);
 		auto input = CreateBranchInput(input_replacements, std::move(input_filter));
 		auto branch = CreateRegularBranch(optimizer, aggr, regular_aggregates, std::move(input), input_replacements);
-		branch_plans.push_back(std::move(branch.plan));
 		branches.push_back(std::move(branch));
 	}
 
-	vector<ColumnBinding> aggregate_bindings(aggr.expressions.size());
-	for (auto &branch : branches) {
-		Checkpoint();
-		for (idx_t local_idx = 0; local_idx < branch.aggregate_indices.size(); local_idx++) {
+	auto &aggregate_bindings = state.bindings;
+	aggregate_bindings.resize(aggr.expressions.size());
+	for (; state.branch < branches.size(); state.branch++) {
+		auto &branch = branches[state.branch];
+		if (!state.binding_started) {
+			Checkpoint();
+			state.binding_started = true;
+		}
+		for (auto &local_idx = state.local; local_idx < branch.aggregate_indices.size(); local_idx++) {
 			Checkpoint();
 			aggregate_bindings[branch.aggregate_indices[local_idx]] =
 			    ColumnBinding(branch.table_index, ProjectionIndex(aggr.groups.size() + local_idx));
 		}
+		state.local = 0;
+		state.binding_started = false;
 	}
 
-	auto joined = JoinBranches(branches, std::move(branch_plans), aggr.groups, checkpoint, validate);
+	auto &joined = state.joined;
+	if (!joined) {
+		joined = std::move(branches[0].plan);
+	}
+	for (; state.join < branches.size(); state.join++) {
+		if (!state.pending_validation) {
+			Checkpoint();
+			joined = JoinBranch(std::move(joined), std::move(branches[state.join].plan), branches[0].table_index,
+			                    branches[state.join].table_index, aggr.groups);
+			state.pending_validation = true;
+		}
+		if (validate) {
+			validate(*joined);
+		}
+		state.pending_validation = false;
+	}
 
-	vector<unique_ptr<Expression>> projection_expressions;
+	auto &projection_expressions = state.outputs;
 	projection_expressions.reserve(aggr.groups.size() + aggr.expressions.size() + aggr.grouping_functions.size());
-	const auto final_projection_index = optimizer.binder.GenerateTableIndex();
-	for (idx_t group_idx = 0; group_idx < aggr.groups.size(); group_idx++) {
+	if (!state.projection.IsValid()) {
+		state.projection = optimizer.binder.GenerateTableIndex();
+	}
+	const auto final_projection_index = state.projection;
+	for (idx_t group_idx = projection_expressions.size(); group_idx < aggr.groups.size(); group_idx++) {
 		Checkpoint();
 		projection_expressions.push_back(
 		    make_uniq<BoundColumnRefExpression>(aggr.groups[group_idx]->GetReturnType(),
@@ -904,14 +989,16 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 		replacement_map[ColumnBinding(aggr.group_index, ProjectionIndex(group_idx))] =
 		    ColumnBinding(final_projection_index, ProjectionIndex(group_idx));
 	}
-	for (idx_t aggregate_idx = 0; aggregate_idx < aggr.expressions.size(); aggregate_idx++) {
+	for (idx_t aggregate_idx = projection_expressions.size() - aggr.groups.size();
+	     aggregate_idx < aggr.expressions.size(); aggregate_idx++) {
 		Checkpoint();
 		projection_expressions.push_back(make_uniq<BoundColumnRefExpression>(
 		    aggr.expressions[aggregate_idx]->GetReturnType(), aggregate_bindings[aggregate_idx]));
 		replacement_map[ColumnBinding(aggr.aggregate_index, ProjectionIndex(aggregate_idx))] =
 		    ColumnBinding(final_projection_index, ProjectionIndex(aggr.groups.size() + aggregate_idx));
 	}
-	for (idx_t grouping_idx = 0; grouping_idx < aggr.grouping_functions.size(); grouping_idx++) {
+	for (idx_t grouping_idx = projection_expressions.size() - aggr.groups.size() - aggr.expressions.size();
+	     grouping_idx < aggr.grouping_functions.size(); grouping_idx++) {
 		Checkpoint();
 		projection_expressions.push_back(make_uniq<BoundConstantExpression>(Value::BIGINT(0)));
 		replacement_map[ColumnBinding(aggr.groupings_index, ProjectionIndex(grouping_idx))] = ColumnBinding(
@@ -936,10 +1023,12 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 		}
 	}
 
-	if (validate) {
-		validate(*result);
+	if (!progress) {
+		if (validate) {
+			validate(*result);
+		}
+		result->ResolveOperatorTypes();
 	}
-	result->ResolveOperatorTypes();
 	op = std::move(result);
 	changed = true;
 	return true;
