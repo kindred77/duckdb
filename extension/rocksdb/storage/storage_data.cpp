@@ -1297,6 +1297,10 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 			transaction.ChargeData(record.byte_count);
 			auto value = make_uniq<MetadataChanges::Delta>();
 			value->key = key;
+			// Every overlap could replace a committed cell, even when some old cells are private.
+			const auto inherited = previous ? previous->retained_committed_min : previous_rows;
+			const auto overlap = previous_rows + positions.size() - output_rows;
+			value->retained_committed_min = inherited > overlap ? inherited - overlap : 0;
 			value->record = std::move(record);
 			transaction.pending.deltas.insert_or_assign(private_key, std::move(value));
 		}

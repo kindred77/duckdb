@@ -8860,8 +8860,8 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 			unique_ptr<FileHandle> delta_put_work;
 			PreparedCommitMetrics last_batch {};
 			if (capacity_probe && !background_capacity) {
-				delta_put_work =
-				    open(".wide_delta_puts.csv", "case,delta_put_count,delta_put_bytes,serialized_bytes\n");
+				delta_put_work = open(".wide_delta_puts.csv",
+				                      "case,delta_put_count,delta_put_bytes,serialized_bytes,retained_min\n");
 				delta_layout_work =
 				    open(".wide_final_delta.csv", "case,group_id,column_ordinal,chunk_ordinal,encoded_bytes\n");
 			}
@@ -8990,9 +8990,11 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 								last_admissible = estimate.ok();
 								if (delta_put_work) {
 									last_batch = metrics;
-									append(*delta_put_work, name + "," + std::to_string(metrics.delta_put_count) + "," +
-									                            std::to_string(metrics.delta_put_bytes) + "," +
-									                            std::to_string(metrics.serialized_bytes) + "\n");
+									append(*delta_put_work,
+									       name + "," + std::to_string(metrics.delta_put_count) + "," +
+									           std::to_string(metrics.delta_put_bytes) + "," +
+									           std::to_string(metrics.serialized_bytes) + "," +
+									           std::to_string(metrics.retained_committed_delta_cells_min) + "\n");
 								}
 								auto &file = output ? *output : *prepared_work;
 								append(file, name + "," + result->Collection().GetValue(0, 0).ToString() + "," +
@@ -9039,6 +9041,7 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 			if (delta_put_work) {
 				REQUIRE(last_batch.delta_put_count == 0);
 				REQUIRE(last_batch.delta_put_bytes == 0);
+				REQUIRE(last_batch.retained_committed_delta_cells_min == 0);
 			}
 			if (stage_trace) {
 				Logger::Flush(*host.instance);
@@ -9058,17 +9061,29 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 					private_work = open(".wide_private_prepared.csv", prepared_header);
 					const auto changed = last_batch;
 					REQUIRE(changed.delta_put_count == columns - 1);
+					REQUIRE(changed.retained_committed_delta_cells_min > 0);
 					probe("repeat_private", assignments, "id>=1408 AND id<1536", 128, sql, 128, private_work.get());
 					REQUIRE(last_batch.delta_put_count == changed.delta_put_count);
+					REQUIRE(last_batch.retained_committed_delta_cells_min ==
+					        changed.retained_committed_delta_cells_min);
 					REQUIRE(last_batch.delta_put_bytes == changed.delta_put_bytes);
 					probe("restore_committed", "d=CASE WHEN id%3=0 THEN NULL ELSE -id*0.5 END", "id>=1024 AND id<1152",
 					      128, "UPDATE wide.main.t SET d=42 WHERE id>=1024 AND id<1152", 128, private_work.get());
 					REQUIRE(last_batch.delta_put_count == 1);
+					REQUIRE(last_batch.retained_committed_delta_cells_min > 0);
 					probe("committed_plus_64_then_64", assignments, "id>=1472 AND id<1536", 64,
 					      "UPDATE wide.main.t SET " + assignments + " WHERE id>=1408 AND id<1472", 64,
 					      private_work.get());
 					REQUIRE(last_admissible == false);
 					REQUIRE(last_batch.delta_put_bytes == changed.delta_put_bytes);
+					REQUIRE(last_batch.retained_committed_delta_cells_min ==
+					        changed.retained_committed_delta_cells_min);
+					const string covered = "id%257=17 OR (id>=1024 AND id<1408)";
+					auto count = RunQuery(writer, "SELECT count(*) FROM wide.main.t WHERE " + covered);
+					probe("overwrite_history", "d=42", covered, count->Collection().GetValue(0, 0).GetValue<int64_t>(),
+					      "", 0, private_work.get());
+					REQUIRE(last_batch.delta_put_count > 0);
+					REQUIRE(last_batch.retained_committed_delta_cells_min == 0);
 				}
 				auto rejected = writer.Query(sql);
 				rejected->Complete();
@@ -9158,13 +9173,16 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 					      "UPDATE wide.main.t SET " + assignments + " WHERE id>=1408 AND id<1472", 64,
 					      private_work.get());
 					REQUIRE(last_admissible == true);
+					REQUIRE(last_batch.retained_committed_delta_cells_min == 0);
 					// Neither transaction can shed its private updates through background compaction.
 					probe("single_512", assignments, "id>=1024 AND id<1536", 512, "", 0, private_work.get());
 					REQUIRE(last_admissible == false);
+					REQUIRE(last_batch.retained_committed_delta_cells_min == 0);
 					probe("private_384_then_128", assignments, "id>=1408 AND id<1536", 128,
 					      "UPDATE wide.main.t SET " + assignments + " WHERE id>=1024 AND id<1408", 384,
 					      private_work.get());
 					REQUIRE(last_admissible == false);
+					REQUIRE(last_batch.retained_committed_delta_cells_min == 0);
 				}
 				auto accepted = RunQuery(writer, sql);
 				REQUIRE(accepted->Collection().GetValue(0, 0) == Value::BIGINT(128));

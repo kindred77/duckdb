@@ -42,6 +42,7 @@ public:
 		const auto before = GetDataSize();
 		for (const auto &entry : changes.deltas) {
 			PutRecord(EncodeDeltaKey(entry.second->key), entry.second->record.View());
+			retained_committed_delta_cells_min += entry.second->retained_committed_min;
 		}
 		delta_put_count += changes.deltas.size();
 		delta_put_bytes += GetDataSize() - before;
@@ -182,7 +183,7 @@ public:
 	}
 	PreparedCommitMetrics Metrics() const {
 		return {Count(), GetDataSize(), rep_.capacity() + 1, buffer.bytes + metadata.bytes, delta_put_count,
-		        delta_put_bytes};
+		        delta_put_bytes, retained_committed_delta_cells_min};
 	}
 	struct Stamp {
 		uint32_t record;
@@ -216,6 +217,7 @@ private:
 	idx_t payload_bytes = 0;
 	idx_t delta_put_count = 0;
 	idx_t delta_put_bytes = 0;
+	idx_t retained_committed_delta_cells_min = 0;
 	vector<Stamp> stamps;
 	vector<PendingGrowth> pending_growths;
 	bool frozen = false;
