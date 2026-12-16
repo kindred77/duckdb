@@ -61,7 +61,8 @@ private:
 		vector<idx_t> output_mapping;
 		optional<NativeCandidatePlan> plan;
 	};
-	NativeCandidateEmitter(SearchBudget &budget, GroupExpressionId source);
+	NativeCandidateEmitter(SearchBudget &budget, GroupExpressionId source, optional_ptr<idx_t> deferred_work);
+	optional_ptr<idx_t> deferred_work;
 	SearchBudget &budget;
 	GroupExpressionId source;
 	vector<Candidate> candidates;
@@ -260,6 +261,8 @@ private:
 		GroupId target;
 		idx_t next_candidate = 0;
 		idx_t insert_work = 0;
+		idx_t generation_work = 0;
+		optional<NativeRuleTrigger> pending_trigger;
 		idx_t memo_version = 0;
 		idx_t memo_revision = 0;
 		idx_t scope = 0;

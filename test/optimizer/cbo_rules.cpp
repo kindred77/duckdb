@@ -2011,8 +2011,9 @@ TEST_CASE("CBO exploration jobs resume a partially matched rule", "[cbo][cbo_exp
 
 TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_exploration_jobs][cbo_rule_publish]") {
 	const bool late = GENERATE(false, true);
-	const auto change = GENERATE(0, 1, 2, 3, 4);
-	const bool merge = change >= 3;
+	const auto change = GENERATE(0, 1, 2, 3, 4, 5);
+	const bool short_generation = change == 5;
+	const bool merge = change == 3 || change == 4;
 	const bool retry = change == 1 || change == 3;
 	const bool withdraw = change == 2 || change == 4;
 	CAPTURE(late, change);
@@ -2032,6 +2033,7 @@ TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_expl
 	const auto initial_member = memo.GetRepresentativeExpressionId(child);
 	const idx_t plan_nodes = 64;
 	idx_t generations = 0;
+	idx_t attempts = 0;
 	NativeRuleRegistry registry;
 	auto rule = RegistryConstantRule("resumable_candidate_publication");
 	rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
@@ -2053,6 +2055,7 @@ TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_expl
 		return binding.expression == source && (!late || binding.children[0].expression != initial_member);
 	};
 	rule.generate = [&](const MemoBinding &, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		attempts++;
 		auto first = RuleConstant(3, 42);
 		first->children[0] = memo.CopyRepresentativePlan(child);
 		first->ResolveOperatorTypes();
@@ -2072,7 +2075,7 @@ TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_expl
 			return;
 		}
 		generations++;
-		while (context.budget.GetRemainingWork() > 10) {
+		while (!short_generation && context.budget.GetRemainingWork() > 10) {
 			REQUIRE(context.budget.TryConsumeWork(SearchWork::GENERATE));
 		}
 	};
@@ -2086,19 +2089,27 @@ TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_expl
 	}
 	const auto start_count = memo.GetExpressionCount();
 	bool observed_prefix = false;
+	bool paused_generation = false;
 	idx_t extra = 0;
 	idx_t discarded_work = 0;
 	auto result = SchedulerResult::BUDGET_EXHAUSTED;
 	for (idx_t i = 0; i < 100 && result != SchedulerResult::COMPLETED; i++) {
-		const idx_t slice = generations == 0 || (retry && generations == 1) ? 256 : 48;
+		const bool generating = generations == 0 || (retry && generations == 1);
+		const idx_t slice = generating && !short_generation ? 256 : 48;
 		SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 		const auto before = budget.GetConsumedWork();
 		result = search.Explore(root);
 		REQUIRE(budget.GetConsumedWork() - before <= slice);
+		if (short_generation && attempts && budget.GetConsumedWork(SearchWork::GENERATE) < plan_nodes + 2) {
+			paused_generation = true;
+			REQUIRE(search.GetCandidateRecords().empty());
+			REQUIRE(memo.GetExpressionCount() == start_count);
+			REQUIRE(budget.GetConsumedWork(SearchWork::INSERT) == 0);
+		}
 		if (result == SchedulerResult::BUDGET_EXHAUSTED && search.GetCandidateRecords().size() == 1) {
 			observed_prefix = true;
 			CHECK(memo.GetExpressionCount() == start_count + 1 + extra);
-			if (change && !revised) {
+			if ((retry || withdraw) && !revised) {
 				const auto revision = memo.GetRevision();
 				discarded_work = budget.GetConsumedWork(SearchWork::INSERT);
 				REQUIRE(discarded_work > 1);
@@ -2114,6 +2125,11 @@ TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_expl
 				revised = true;
 			}
 		}
+	}
+	if (short_generation) {
+		REQUIRE(paused_generation);
+		CHECK(attempts == 1);
+		CHECK(budget.GetConsumedWork(SearchWork::GENERATE) == plan_nodes + 2);
 	}
 	REQUIRE(observed_prefix);
 	REQUIRE(result == SchedulerResult::COMPLETED);
@@ -2137,6 +2153,80 @@ TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_expl
 	CHECK(memo.GetExpressionCount() == start_count + extra + 1 + (withdraw ? 0 : plan_nodes));
 	CHECK(budget.GetConsumedWork(SearchWork::INSERT) == discarded_work + (withdraw ? 0 : 1 + plan_nodes));
 	CHECK(search.GetMemoSearch().GetState(memo.ResolveGroup(root)) == MemoState::EXPLORED);
+}
+
+TEST_CASE("CBO unfinished plan generation respects hard limits and promise withdrawal",
+          "[cbo][cbo_exploration_jobs][cbo_rule_publish][cbo_rule_work_limit]") {
+	const auto mode = GENERATE(0, 1, 2);
+	const bool rule_limit = mode == 0;
+	const bool query_limit = mode == 1;
+	CAPTURE(mode);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	const auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	const auto source = memo.GetRepresentativeExpressionId(root);
+	const auto count = memo.GetExpressionCount();
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("bounded_plan_generation");
+	if (rule_limit) {
+		rule.work_limit = 32;
+	}
+	bool allowed = true;
+	idx_t rejected = 0;
+	rule.promise = [&](GroupExpressionId, NativeRuleContext &) {
+		rejected += !allowed;
+		return allowed;
+	};
+	idx_t attempts = 0;
+	rule.generate = [&](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &emit) {
+		attempts++;
+		NativeCandidatePlan plan;
+		auto input = NativeCandidateInput::ExistingGroup(memo.GetChildGroups(source)[0]);
+		for (idx_t i = 0; i < 128; i++) {
+			auto node = RuleConstant(10 + i, 42);
+			if (i) {
+				node->children[0] = RuleConstant(9 + i, 42);
+				node->ResolveOperatorTypes();
+			}
+			input = NativeCandidateInput::NewExpression(
+			    plan.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(node)).snapshot, {input}));
+		}
+		emit.EmitPlanCandidate(std::move(plan));
+	};
+	auto id = registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, query_limit ? 96 : 10000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	if (rule_limit) {
+		CHECK(search.ApplyRule(source, id) == NativeRuleResult::WORK_LIMIT);
+		REQUIRE(search.GetRuleTriggers().size() == 1);
+		CHECK_FALSE(search.GetRuleTriggers()[0].completed);
+		CHECK_FALSE(budget.IsExhausted());
+	} else {
+		auto result = SchedulerResult::BUDGET_EXHAUSTED;
+		for (idx_t i = 0; i < 8 && result != SchedulerResult::COMPLETED && !budget.IsExhausted(); i++) {
+			SearchBudget::WorkScope scope(budget, 48, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			result = search.Explore(root);
+			if (!query_limit && attempts) {
+				allowed = false;
+			}
+			CHECK(search.GetRuleTriggers().empty());
+		}
+		if (query_limit) {
+			CHECK(result == SchedulerResult::BUDGET_EXHAUSTED);
+			CHECK(budget.GetConsumedWork() == 96);
+			CHECK(budget.IsExhausted());
+		} else {
+			CHECK(result == SchedulerResult::COMPLETED);
+			CHECK(rejected > 0);
+		}
+	}
+	CHECK(attempts == 1);
+	CHECK(budget.GetConsumedWork(SearchWork::INSERT) == 0);
+	CHECK(search.GetCandidateRecords().empty());
+	CHECK(memo.GetExpressionCount() == count);
 }
 
 TEST_CASE("CBO rule binding keys resume their input reads", "[cbo][cbo_exploration_jobs][cbo_binding_key_resume]") {

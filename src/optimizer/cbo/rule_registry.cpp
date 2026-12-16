@@ -25,8 +25,9 @@ bool NativeRuleContext::OptimizerDisabled(OptimizerType type) const {
 	return optimizer.OptimizerDisabled(type);
 }
 
-NativeCandidateEmitter::NativeCandidateEmitter(SearchBudget &budget_p, GroupExpressionId source_p)
-    : budget(budget_p), source(source_p) {
+NativeCandidateEmitter::NativeCandidateEmitter(SearchBudget &budget_p, GroupExpressionId source_p,
+                                               optional_ptr<idx_t> deferred_work_p)
+    : deferred_work(deferred_work_p), budget(budget_p), source(source_p) {
 }
 
 bool NativeCandidateEmitter::EmitCandidate(unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children,
@@ -46,10 +47,16 @@ bool NativeCandidateEmitter::EmitPlanCandidate(NativeCandidatePlan plan, vector<
 	if (!source.IsValid()) {
 		throw InternalException("Native plan candidate requires a source expression");
 	}
-	for (idx_t i = 0; i < plan.GetExpressionCount(); i++) {
+	// Charge at least one unit per emission. A resumable job can finish charging a large plan after the callback.
+	const auto nodes = plan.GetExpressionCount();
+	const auto immediate = deferred_work && nodes > budget.GetRemainingWork() ? idx_t(1) : nodes;
+	for (idx_t i = 0; i < immediate; i++) {
 		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
 			return false;
 		}
+	}
+	if (immediate < nodes) {
+		*deferred_work += nodes - immediate;
 	}
 	candidates.push_back({source, nullptr, {}, std::move(output_mapping), std::move(plan)});
 	return true;
@@ -763,7 +770,21 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	}
 	{
 		SearchBudget::WorkScope work(budget, work_limit);
+		auto finish_generation = [&]() {
+			while (progress.generation_work) {
+				if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+					return false;
+				}
+				progress.generation_work--;
+			}
+			triggers.push_back(*progress.pending_trigger);
+			progress.pending_trigger = nullopt;
+			return true;
+		};
 		auto apply_binding = [&](const MemoBinding &binding) {
+			if (progress.pending_trigger) {
+				return finish_generation();
+			}
 			auto &binding_key = progress.binding_key;
 			optional<FrozenBinding> frozen;
 			if (once) {
@@ -800,7 +821,8 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 					}
 					return false;
 				}
-				NativeCandidateEmitter emit(budget, binding.expression);
+				idx_t deferred_work = 0;
+				NativeCandidateEmitter emit(budget, binding.expression, saved ? &deferred_work : nullptr);
 				auto stage = [&]() {
 					trigger.candidates = emit.candidates.size();
 					for (auto &candidate : emit.candidates) {
@@ -816,6 +838,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 					throw;
 				}
 				if (!saved || !budget.IsExhausted()) {
+					progress.generation_work = deferred_work;
 					stage();
 				}
 			}
@@ -824,6 +847,12 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 			if (once && trigger.completed) {
 				progress.completed_bindings.push_back(std::move(*frozen));
 				binding_key.Reset();
+			}
+			if (progress.generation_work) {
+				// Keep the trigger private alongside the staged candidates and binding history until fully charged.
+				progress.pending_trigger = trigger;
+				triggers.pop_back();
+				return finish_generation();
 			}
 			if (saved && !completed) {
 				triggers.pop_back();
