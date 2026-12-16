@@ -1643,14 +1643,18 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		}
 	}
 	DataChunk staging;
-	{
+	// A complete Base chunk supplies its own writable vectors.
+	auto ensure_staging = [&] {
+		if (staging.ColumnCount() || types.empty()) {
+			return;
+		}
 		ScanReadTimer staging_time(scan_metrics, &ScanReadMetrics::read_staging_init_ns);
 		staging.Initialize(snapshot.domain->manager.GetBufferAllocator(), types, MaxValue<idx_t>(slots, 1));
 		for (auto &column : staging.data) {
 			FlatVector::SetSize(column, slots);
 			FlatVector::ValidityMutable(column).SetAllInvalid(slots);
 		}
-	}
+	};
 	auto value_orders = [&] {
 		ScanReadTimer order_time(scan_metrics, &ScanReadMetrics::read_order_init_ns);
 		return vector<vector<Order>>(ids.size());
@@ -1796,6 +1800,9 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				has_base_values = true;
 				continue;
 			}
+			if (!projected_columns.empty()) {
+				ensure_staging();
+			}
 			vector<vector<ColumnScatterPosition>> positions(projected_columns.size());
 			if (chunk.size()) {
 				for (auto column : projected_columns) {
@@ -1835,6 +1842,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			read_bases(bases->second);
 		}
 	}
+	ensure_staging();
 	start_phase(&ScanReadMetrics::read_delta_ns);
 	for (idx_t range = first / row_group.delta_rows_per_range;
 	     !base_only && count && range <= (first + count - 1) / row_group.delta_rows_per_range; ++range) {

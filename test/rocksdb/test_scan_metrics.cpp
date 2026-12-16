@@ -599,6 +599,11 @@ TEST_CASE("Whole Base chunks preserve packed probe order and partial source fall
 	}
 	REQUIRE(range_metrics.base_cells_reused == second_metrics.base_cells_reused);
 	REQUIRE(range_metrics.base_cells_scattered == second_metrics.base_cells_scattered);
+	if (flushed) {
+		REQUIRE(first_metrics.read_staging_init_ns == 0);
+		REQUIRE(second_metrics.read_staging_init_ns == 0);
+		REQUIRE(range_metrics.read_staging_init_ns == 0);
+	}
 	REQUIRE(retained.data.GetValue(1, 0).GetValue<int64_t>() == 40);
 	REQUIRE(retained.data.GetValue(1, 1).GetValue<int64_t>() == 10);
 	REQUIRE(retained.data.GetValue(1, 2).GetValue<int64_t>() == 40);
