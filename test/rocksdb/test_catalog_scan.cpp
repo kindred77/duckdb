@@ -9769,7 +9769,9 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	REQUIRE((!capacity_step || (default_threads && !cpu_windows && !concurrent_reads)));
 	const bool target_projection = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_TARGET_PROJECTION").empty();
 	const auto projection_pairs = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_PROJECTION_PAIRS");
-	REQUIRE((projection_pairs.empty() || projection_pairs == "forward" || projection_pairs == "reverse"));
+	const bool staged_projection = projection_pairs == "staged";
+	REQUIRE((projection_pairs.empty() || projection_pairs == "forward" || projection_pairs == "reverse" ||
+	         staged_projection));
 	REQUIRE((!target_projection || (narrow_projection && !capacity_step && !cpu_windows && !concurrent_reads)));
 	const bool maintenance_profile = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_MAINTENANCE_PROFILE").empty();
 	REQUIRE((projection_pairs.empty() || (tuning && !narrow_projection && !operations_only && !io_diagnostic &&
@@ -10311,14 +10313,15 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		queries = {"SELECT sum(id*2+id%7),sum(id%17) FROM SOURCE",
 		           "SELECT sum(length(value)),sum(ascii(value)) FROM SOURCE"};
 	}
+	const vector<string> projection_predicates {"value='hot'", "value>='100' AND value<'200'",
+	                                            "value IS NULL OR (value LIKE '1%' AND length(value)>8)", ""};
 	if (!projection_pairs.empty()) {
 		queries.clear();
-		for (const auto predicate : {" WHERE value='hot'", " WHERE value>='100' AND value<'200'",
-		                             " WHERE value IS NULL OR (value LIKE '1%' AND length(value)>8)", ""}) {
+		for (const auto &predicate : projection_predicates) {
 			for (const bool extra : {false, true}) {
-				const bool include_id = projection_pairs == "forward" ? extra : !extra;
+				const bool include_id = projection_pairs == "reverse" ? !extra : extra;
 				queries.push_back(string("SELECT count(*),sum(length(value))") + (include_id ? ",sum(id)" : "") +
-				                  " FROM SOURCE" + predicate);
+				                  " FROM SOURCE" + (predicate.empty() ? "" : " WHERE " + predicate));
 			}
 		}
 	}
@@ -10648,6 +10651,63 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			plan.collect_metrics = false;
 		}
 		checked_cursor.reset();
+		if (staged_projection) {
+			// The ordered full scan above proves the fixture's visible row order against the native table.
+			const auto definition = snapshot->Table(table).definition;
+			ScanReadPlan staged;
+			staged.collect_metrics = true;
+			staged.batch_rows = STANDARD_VECTOR_SIZE;
+			staged.output_columns = {definition.columns[0].column_id, definition.columns[1].column_id};
+			staged.early_columns = {definition.columns[1].column_id};
+			for (idx_t pair = 0; pair < projection_predicates.size(); ++pair) {
+				const auto &predicate = projection_predicates[pair];
+				const auto condition = predicate.empty() ? string("true") : predicate;
+				auto mask = RunQuery(writer, "SELECT coalesce((" + condition + "),false) FROM oracle ORDER BY id");
+				vector<uint8_t> selected;
+				selected.reserve(supplied.Count());
+				for (auto &chunk : mask->Collection().Chunks()) {
+					for (auto bit : chunk.data[0].ValidValues<bool>()) {
+						selected.push_back(bit.GetValue());
+					}
+				}
+				REQUIRE(selected.size() == supplied.Count());
+				auto cursor = snapshot->OpenColumnScan(table, 1, staged);
+				ColumnDataCollection actual(manager, supplied.Types());
+				idx_t offset = 0;
+				vector<uint32_t> ordinals;
+				while (auto batch = cursor->NextCandidates()) {
+					ordinals.clear();
+					REQUIRE(batch->row_ordinals.size() <= selected.size() - offset);
+					for (auto ordinal : batch->row_ordinals) {
+						if (selected[offset++]) {
+							ordinals.push_back(ordinal);
+						}
+					}
+					auto result = cursor->ReadSelected(batch->token, ordinals);
+					REQUIRE(result.data.size() == ordinals.size());
+					if (!ordinals.empty()) {
+						actual.Append(result.data);
+					}
+				}
+				REQUIRE(offset == selected.size());
+				auto expected = RunQuery(writer, "SELECT id,value FROM oracle WHERE " + condition + " ORDER BY id");
+				validate_equal(actual, expected->Collection());
+				const auto &metrics = *cursor->metrics();
+				REQUIRE(metrics.stages.has_value());
+				const auto &stages = *metrics.stages;
+				REQUIRE(metrics.base_pages_decoded == stages.early.base_pages_decoded + stages.late.base_pages_decoded);
+				REQUIRE(stages.late.delta_pages_decoded == 0);
+				if (scan_stages) {
+					const auto prefix = phase + "," + std::to_string(pair * 2 + 1) + ",cursor_staged,";
+					auto line = prefix + "early,base_pages_decoded," + std::to_string(stages.early.base_pages_decoded) +
+					            "\n" + prefix + "late,base_pages_decoded," +
+					            std::to_string(stages.late.base_pages_decoded) + "\n" + prefix +
+					            "late,empty_selections," + std::to_string(stages.empty_selections) + "\n";
+					fs.Write(*scan_stages, line.data(), line.size(), fs.GetFileSize(*scan_stages));
+				}
+				report(phase, "staged_work", pair * 2 + 1, 0, 0, actual.Count(), metrics);
+			}
+		}
 		if (observed) {
 			auto limiter = native->rate_limiter();
 			const auto original_rate = limiter->GetBytesPerSecond();
