@@ -8428,10 +8428,13 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 			std::this_thread::sleep_for(std::chrono::milliseconds(50));
 		}
 		REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes() == 0);
-		const auto initial_files = domain->CaptureSnapshot()->BaseFiles(table, 1);
-		REQUIRE_FALSE(initial_files.empty());
-		const auto initial_target = domain->CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(17)));
+		const auto key = EncodePrimaryKey(int64_t(17));
+		auto initial = domain->CaptureSnapshot();
+		const auto initial_target = initial->Lookup(table, 1, key);
 		REQUIRE(initial_target);
+		const auto initial_files = initial->BaseFiles(table, 1, initial_target->location.row_group_id);
+		REQUIRE_FALSE(initial_files.empty());
+		initial.reset();
 		auto windows =
 		    open(".validation_windows.csv", "phase,rows,windows,peak_window_rows,window_limit,preloaded_compute\n");
 		auto compare = [&](Connection &actual, Connection &expected, const string &phase) {
@@ -8447,6 +8450,18 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 		old_reader.BeginTransaction();
 		oracle.BeginTransaction();
 		compare(old_reader, oracle, "live_old_before");
+		if (FileSystem::GetEnvVariable("DUCKDB_ROCKS_WIDE_FORCE_REWRITE") == "1") {
+			auto rewrite = domain->Begin();
+			rewrite->BeginStatement();
+			const auto stats = rewrite->StageCompaction(table, 1, initial_target->location.row_group_id,
+			                                            CompactionOptions {CompactionMode::kRewriteRows});
+			rewrite->FinishStatement();
+			REQUIRE(stats.row_rewrites == 1);
+			REQUIRE(test_support::Commit(*rewrite).state == CommitState::COMMITTED);
+			const auto groups = domain->CaptureSnapshot()->RowGroups(table, 1);
+			REQUIRE(groups.size() == 1);
+			REQUIRE(groups.front() != initial_target->location.row_group_id);
+		}
 		struct Request {
 			string sql, status, error;
 			int64_t started_us, duration_us;
@@ -8520,6 +8535,7 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 		std::thread workers[] {std::thread(work, 0), std::thread(work, 1)};
 		start.store(true);
 		string layout_rows, observer_failure;
+		auto previous = initial_target->location;
 		bool published = false;
 		idx_t sample = 0;
 		const char *observation = "CaptureSnapshot";
@@ -8531,14 +8547,30 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 				limits.collect_delta_layout = true;
 				observation = "GetStats";
 				const auto stats = view->GetStats(table, 1, limits);
-				observation = "BaseFiles";
-				const auto files = view->BaseFiles(table, 1);
 				observation = "Lookup";
-				const auto target = view->Lookup(table, 1, EncodePrimaryKey(int64_t(17)));
-				observation = "Validate";
-				if (stats.has_more || !stats.delta_layout || files.empty() || !target || *target != *initial_target) {
-					throw InvalidInputException(
-					    "Incomplete wide background observation or changed primary key location");
+				const auto target = view->Lookup(table, 1, key);
+				if (!target || target->identity != initial_target->identity || target->location.tablet_id != 1) {
+					throw InvalidInputException("Wide background primary key identity changed");
+				}
+				const auto &location = target->location;
+				// A fold preserves ordinals. A rewrite retires the old group and remaps the key.
+				if (location != previous) {
+					observation = "VerifyRewrite";
+					const auto groups = view->RowGroups(table, 1);
+					if (groups.size() != 1 || groups.front() != location.row_group_id ||
+					    location.row_group_id <= previous.row_group_id) {
+						throw InvalidInputException("Invalid wide background row group transition");
+					}
+					constexpr std::array<uint32_t, 1> id_column {1};
+					auto row = view->Read(table, 1, location.row_group_id, location.ordinal, 1, id_column);
+					if (row.data.size() != 1 || row.data.GetValue(0, 0) != Value::BIGINT(17)) {
+						throw InvalidInputException("Wide background primary key points to the wrong row");
+					}
+				}
+				observation = "BaseFiles";
+				const auto files = view->BaseFiles(table, 1, location.row_group_id);
+				if (stats.has_more || !stats.delta_layout || files.empty()) {
+					throw InvalidInputException("Incomplete wide background observation");
 				}
 				uint64_t delta_bytes = 0;
 				for (const auto &chunk : stats.delta_layout->chunks) {
@@ -8552,7 +8584,9 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 				observation = "Record";
 				layout_rows += std::to_string(elapsed()) + "," + std::to_string(revision) + "," +
 				               std::to_string(stats.delta_layout->chunks.size()) + "," + std::to_string(delta_bytes) +
-				               "," + std::to_string(pending) + "," + std::to_string(files[0].object_id) + ",1\n";
+				               "," + std::to_string(pending) + "," + std::to_string(files[0].object_id) + "," +
+				               std::to_string(location.row_group_id) + "," + std::to_string(location.ordinal) + "\n";
+				previous = location;
 				std::this_thread::sleep_for(std::chrono::milliseconds(500));
 			}
 		} catch (const std::exception &ex) {
@@ -8575,8 +8609,10 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 		auto errors = open(".wide_live_errors.txt", "");
 		auto layouts =
 		    open(".wide_live_layout.csv",
-		         "elapsed_us,revision,delta_chunks,delta_bytes,pending_bytes,base_object,pk_location_preserved\n");
+		         "elapsed_us,revision,delta_chunks,delta_bytes,pending_bytes,base_object,pk_group,pk_ordinal\n");
 		append(*layouts, std::move(layout_rows));
+		INFO(observer_failure);
+		REQUIRE(observer_failure.empty());
 		Connection current_oracle(host);
 		for (idx_t client = 0; client < 2; ++client) {
 			idx_t acknowledged = 0;
@@ -8602,8 +8638,6 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 			REQUIRE(acknowledged > 0);
 		}
 		REQUIRE_FALSE(domain->NeedsRecovery());
-		INFO(observer_failure);
-		REQUIRE(observer_failure.empty());
 		REQUIRE(published);
 		compare(writer, current_oracle, "live_current");
 		compare(old_reader, oracle, "live_old_after");
