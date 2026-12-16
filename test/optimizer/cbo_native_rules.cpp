@@ -589,16 +589,17 @@ TEST_CASE("Nested CSE resumes within a single scalar tree and compares both oper
 TEST_CASE("CSE resumes a single wide expression with repeated sibling arguments",
           "[cbo][cbo_native_rules][cbo_cse_deep]") {
 	const idx_t slice = GENERATE(63, 64, 65);
-	CAPTURE(slice);
+	const idx_t width = GENERATE(128, 512);
+	const bool alternating = width == 512;
+	CAPTURE(slice, width);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
-	constexpr idx_t width = 128;
 	string arguments = "sign(i)";
 	for (idx_t i = 1; i < width; i++) {
-		arguments += ", sign(i)";
+		arguments += alternating && i % 2 ? ", sign(j)" : ", sign(i)";
 	}
-	const auto sql = "SELECT hash(" + arguments + ") AS h FROM range(-1,2) t(i)";
+	const auto sql = "SELECT hash(" + arguments + ") AS h FROM (SELECT i, -i AS j FROM range(-1,2) t(i)) s";
 	auto baseline = con.Query(sql);
 	REQUIRE_NO_FAIL(*baseline);
 	REQUIRE(baseline->Collection().Count() == 3);
@@ -612,13 +613,15 @@ TEST_CASE("CSE resumes a single wide expression with repeated sibling arguments"
 	for (const bool sliced : {false, true}) {
 		CAPTURE(sliced);
 		auto shared = GenerateDenseCSE(planner, *con.context, optimizer, registry, sliced, slice, 1024, 100000);
-		REQUIRE(shared->children.at(0)->expressions.size() == 1);
+		REQUIRE(shared->children.at(0)->expressions.size() == (alternating ? 2 : 1));
 		REQUIRE(shared->expressions.size() == 1);
 		auto &children = shared->expressions[0]->Cast<BoundFunctionExpression>().GetChildren();
 		REQUIRE(children.size() == width);
-		for (auto &child : children) {
+		for (idx_t i = 0; i < children.size(); i++) {
+			auto &child = children[i];
 			REQUIRE(child->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF);
-			CHECK(child->Cast<BoundColumnRefExpression>().Binding().column_index == ProjectionIndex(0));
+			CHECK(child->Cast<BoundColumnRefExpression>().Binding().column_index ==
+			      ProjectionIndex(alternating ? i % 2 : 0));
 		}
 		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(shared)));
 		REQUIRE_NO_FAIL(*result);

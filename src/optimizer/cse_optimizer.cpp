@@ -4,7 +4,9 @@
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/shared_expression_equality.hpp"
 
 #include <algorithm>
@@ -21,7 +23,7 @@ namespace duckdb {
 
 struct CSETreeWork {
 	idx_t nodes = 0;
-	idx_t children = 0;
+	idx_t child_lookup_work = 0;
 	idx_t comparison = 0;
 	optional<bool> nonvolatile;
 	bool entered = false;
@@ -62,6 +64,20 @@ static const Expression &CSERoot(const LogicalOperator &op, idx_t index) {
 	return index < groups ? *op.Cast<LogicalAggregate>().groups.at(index) : *op.expressions.at(index - groups);
 }
 
+//! Only use direct indexing when the vector is the complete ExpressionIterator child sequence.
+static optional_ptr<const vector<unique_ptr<Expression>>> IndexedCSEChildren(const Expression &expr) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::BOUND_FUNCTION:
+		return expr.Cast<BoundFunctionExpression>().GetChildren();
+	case ExpressionClass::BOUND_CONJUNCTION:
+		return expr.Cast<BoundConjunctionExpression>().GetChildren();
+	case ExpressionClass::BOUND_OPERATOR:
+		return expr.Cast<BoundOperatorExpression>().GetChildren();
+	default:
+		return nullptr;
+	}
+}
+
 //! Resolve representatives against the current immutable operator, never a prior callback's references.
 struct CSEOperatorCounts {
 	unordered_map<hash_t, vector<idx_t>> buckets;
@@ -93,6 +109,10 @@ struct CSEOperatorCounts {
 		const auto &path = paths.at(entry).First();
 		optional_ptr<const Expression> current = CSERoot(op, path.front());
 		for (idx_t level = 1; level < path.size(); level++) {
+			if (auto children = IndexedCSEChildren(*current)) {
+				current = *children->at(path[level]);
+				continue;
+			}
 			idx_t index = 0;
 			optional_ptr<const Expression> next;
 			ExpressionIterator::EnumerateChildren(*current, [&](const Expression &child) {
@@ -284,11 +304,11 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 	auto count_child = [&](const Expression &child) {
 		if (state.analysis) {
 			state.analysis->path.push_back(child_index++);
-			state.analysis->lookup_work += work->children;
+			state.analysis->lookup_work += work->child_lookup_work;
 		}
 		CountExpressions(child, state, nonvolatile, IsInlineAggregateFilter(state, expr, child));
 		if (state.analysis) {
-			state.analysis->lookup_work -= work->children;
+			state.analysis->lookup_work -= work->child_lookup_work;
 			state.analysis->path.pop_back();
 		}
 	};
@@ -422,12 +442,15 @@ bool HasVisibleExpressionTree(const Expression &expr, idx_t remaining_depth, idx
 		const auto child_index = next;
 		visible = HasVisibleExpressionTree(child, remaining_depth - 1, candidates, checkpoint, tree, next);
 		if (visible) {
-			work.children++;
+			work.child_lookup_work++;
 			work.comparison += tree[child_index].comparison;
 		}
 	});
 	if (visible) {
 		work.nodes = next - index;
+		if (work.child_lookup_work > 1 && IndexedCSEChildren(expr)) {
+			work.child_lookup_work = 1;
+		}
 		if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
 			work.comparison += work.nodes;
 		}
@@ -563,6 +586,14 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 		analysis.path = {root};
 		analysis.next = counts.offsets[counts.root];
 		CountExpressions(CSERoot(op, root), state);
+	}
+	// Collection only needs representative paths. Release counting storage before growing the result.
+	if (!counts.tree.empty()) {
+		vector<CSETreeWork>().swap(counts.tree);
+		vector<idx_t>().swap(counts.offsets);
+		vector<idx_t>().swap(prefix.scalar_roots);
+		decltype(counts.buckets)().swap(counts.buckets);
+		decltype(counts.filter_buckets)().swap(counts.filter_buckets);
 	}
 	// First unconditional occurrences are already in visitor order.
 	for (; counts.collected < counts.paths.size(); counts.collected++) {
