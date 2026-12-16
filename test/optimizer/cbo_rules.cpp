@@ -5347,6 +5347,111 @@ TEST_CASE("CBO exploration closure matches serial rule saturation across rule or
 	CHECK(scheduled == serial);
 }
 
+TEST_CASE("CBO closes every late child product across successive group merges",
+          "[cbo][cbo_exploration_jobs][cbo_exploration_closure][cbo_product_closure]") {
+	const auto order = GENERATE("LLRR", "LRLR", "LRRL", "RLLR", "RLRL", "RRLL");
+	const bool reverse = GENERATE(false, true);
+	const bool rooted = GENERATE(false, true);
+	const idx_t slice = GENERATE(0, 16, 24);
+	CAPTURE(order, reverse, rooted, slice);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	auto close = [&](bool scheduled) {
+		CAPTURE(scheduled);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(RuleConstant(1, 7), RuleConstant(4, 9)));
+		auto source = memo.GetRepresentativeExpressionId(root);
+		auto children = memo.GetChildGroups(source);
+		NativeRuleRegistry registry;
+		NativeRuleDefinition rule;
+		rule.name = "late_child_product";
+		rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+		auto projection = MemoPattern::CreateOperatorPattern(
+		    LogicalOperatorType::LOGICAL_PROJECTION,
+		    {MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_DUMMY_SCAN)});
+		rule.pattern =
+		    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT, {projection, projection});
+		rule.legal = [](const MemoBinding &, NativeRuleContext &) {
+			return true;
+		};
+		rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+			auto table = [&](idx_t i) {
+				return context.memo.GetOperatorSnapshot(binding.children[i].expression)
+				    .GetOperator()
+				    .Cast<LogicalProjection>()
+				    .table_index.index;
+			};
+			// Encode the exact binding pair in an equivalent two-column projection.
+			auto plan = RuleConstant(10 * table(0) + table(1), 7);
+			plan->expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(9)));
+			plan->ResolveOperatorTypes();
+			emit.EmitCandidate(NativeOperatorSnapshot::CaptureOperator(std::move(plan)).snapshot,
+			                   context.memo.GetChildGroups(binding.children[0].expression));
+		};
+		auto id = registry.RegisterRule(std::move(rule));
+		SearchBudget budget(*con.context, 100000);
+		NativeRuleSearch search(optimizer, memo, budget, registry);
+		idx_t left = 1;
+		idx_t right = 4;
+		vector<set<idx_t>> history;
+		for (idx_t step = 0; step <= 4; step++) {
+			CAPTURE(step);
+			if (step) {
+				const bool add_left = order[step - 1] == 'L';
+				auto extra = memo.InsertLogicalPlan(add_left ? RuleConstant(++left, 7) : RuleConstant(++right, 9));
+				auto previous = memo.ResolveGroup(children[add_left ? 0 : 1]);
+				memo.MergeGroups(reverse ? extra : previous, reverse ? previous : extra);
+			}
+			if (scheduled) {
+				auto status = SchedulerResult::BUDGET_EXHAUSTED;
+				for (idx_t attempt = 0; attempt < 256 && status != SchedulerResult::COMPLETED; attempt++) {
+					const auto before = budget.GetConsumedWork();
+					SearchBudget::WorkScope stage(budget, slice ? optional<idx_t>(slice) : nullopt,
+					                              SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+					status = search.Explore(rooted ? optional<GroupId>(root) : nullopt);
+					REQUIRE((!slice || budget.GetConsumedWork() - before <= slice));
+				}
+				REQUIRE(status == SchedulerResult::COMPLETED);
+				CHECK(search.GetMemoSearch().GetState(root) == MemoState::EXPLORED);
+			} else {
+				REQUIRE(search.ApplyRule(source, id) == NativeRuleResult::COMPLETED);
+			}
+			set<idx_t> expected;
+			for (idx_t l = 1; l <= left; l++) {
+				for (idx_t r = 4; r <= right; r++) {
+					expected.insert(10 * l + r);
+				}
+			}
+			set<idx_t> actual;
+			for (auto expression : memo.GetLogicalGroupExpressions(root)) {
+				if (expression == source) {
+					continue;
+				}
+				auto &op = memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalProjection>();
+				REQUIRE(op.expressions.size() == 2);
+				REQUIRE(actual.insert(op.table_index.index).second);
+			}
+			REQUIRE(actual == expected);
+			REQUIRE(search.GetCandidateRecords().size() == expected.size());
+			idx_t completed = 0;
+			for (auto &trigger : search.GetRuleTriggers()) {
+				if (trigger.completed) {
+					REQUIRE(trigger.expression == source);
+					REQUIRE(trigger.candidates == 1);
+					completed++;
+				}
+			}
+			REQUIRE(completed == expected.size());
+			history.push_back(std::move(actual));
+		}
+		return history;
+	};
+	const auto serial = close(false);
+	CHECK(close(true) == serial);
+}
+
 TEST_CASE("CBO exploration retries original expressions after a masked merge stage",
           "[cbo][cbo_exploration_jobs][cbo_stage_merge_closure]") {
 	const bool reverse = GENERATE(false, true);
