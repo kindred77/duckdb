@@ -5,6 +5,7 @@
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
 #include "../../third_party/lz4/lz4.hpp"
 #include <array>
+#include <bit>
 #include <limits>
 #include <cmath>
 #include <cstdlib>
@@ -1433,7 +1434,6 @@ TEST_CASE("Late compressed string errors release private owners and preserve pub
 	}
 }
 
-
 TEST_CASE("Compressed strings reuse existing arena capacity instead of retaining another payload",
           "[rocks_chunk_owned_existing_arena]") {
 	constexpr idx_t count = 256;
@@ -1510,6 +1510,159 @@ TEST_CASE("Delta encoding owns one final allocation with null and binary string 
 		CHECK(output.GetValue(2).GetValue<string>().empty());
 	}
 	CHECK(counts.live == 0);
+}
+
+TEST_CASE("Complete column decoding scatters directly into owned private values", "[rocks_page_direct_scatter]") {
+	constexpr idx_t count = 9, capacity = 18, limit = 1024 * 1024;
+	auto &allocator = Allocator::DefaultAllocator();
+	const vector<LogicalType> types {LogicalType::BIGINT, LogicalType::DOUBLE, LogicalType::BOOLEAN,
+	                                 LogicalType::VARCHAR};
+	for (const auto &type : types) {
+		INFO(type.ToString());
+		Vector input(type, count);
+		for (idx_t row = 0; row < count; ++row) {
+			Value value(type);
+			if (row % 4 != 1) {
+				if (type == LogicalType::VARCHAR) {
+					value = Value(row == 2 ? string() : string(8192, 'x') + "中文" + string(1, '\0') + "tail");
+				} else if (type == LogicalType::DOUBLE) {
+					value = Value::DOUBLE(row == 0   ? -0.0
+					                      : row == 2 ? std::bit_cast<double>(uint64_t(0x7ff8000000000001ULL))
+					                                 : double(row) * -0.5);
+				} else if (type == LogicalType::BOOLEAN) {
+					value = Value::BOOLEAN(row % 2 == 0);
+				} else {
+					value = Value::BIGINT(-int64_t(row) - 1);
+				}
+			}
+			input.SetValue(row, value);
+		}
+		FlatVector::SetSize(input, count);
+		for (bool compress : {false, true}) {
+			for (bool repeated : {false, true}) {
+				auto encoded = EncodeColumnPage(input, 0, count, allocator, limit, compress);
+				Vector expected(type, capacity), actual(type, capacity);
+				for (idx_t row = 0; row < capacity; ++row) {
+					expected.SetValue(row, Value(type));
+					actual.SetValue(row, Value(type));
+				}
+				FlatVector::SetSize(expected, capacity);
+				FlatVector::SetSize(actual, capacity);
+				vector<idx_t> targets;
+				vector<ColumnScatterPosition> positions;
+				for (idx_t row = 0; row < count; ++row) {
+					const auto target = repeated ? row % 3 * 3 : (row * 5) % count * 2;
+					targets.push_back(target);
+					positions.push_back({row, target});
+				}
+				Vector decoded(type, nullptr);
+				DecodeColumnPage(encoded.View(), allocator, decoded, limit);
+				ScatterStorageColumn(decoded, positions, expected);
+				ScatterColumnPageInto(encoded.View(), allocator, actual, targets, limit);
+				memset(encoded.bytes.get(), 0, encoded.byte_count);
+				encoded.bytes = AllocatedData();
+				REQUIRE(actual.size() == capacity);
+				for (idx_t row = 0; row < capacity; ++row) {
+					REQUIRE(Value::NotDistinctFrom(actual.GetValue(row), expected.GetValue(row)));
+				}
+				// Re-encoding also distinguishes physical DOUBLE values such as negative zero.
+				auto a = EncodeColumnPage(actual, 0, capacity, allocator, limit, false);
+				auto b = EncodeColumnPage(expected, 0, capacity, allocator, limit, false);
+				REQUIRE(a.View().bytes == b.View().bytes);
+			}
+		}
+		auto plain = EncodeColumnPage(input, 0, count, allocator, limit, false);
+		Vector target(type, capacity);
+		FlatVector::SetSize(target, capacity);
+		std::array<idx_t, count> positions {};
+		REQUIRE_THROWS(ScatterColumnPageInto(plain.View(), allocator, target, {}, limit));
+		positions.back() = capacity;
+		REQUIRE_THROWS(ScatterColumnPageInto(plain.View(), allocator, target, positions, limit));
+		positions.back() = 0;
+		REQUIRE_THROWS(ScatterColumnPageInto(plain.View(), allocator, target, positions, 1));
+		Vector wrong(LogicalType::INTEGER, capacity);
+		FlatVector::SetSize(wrong, capacity);
+		REQUIRE_THROWS(ScatterColumnPageInto(plain.View(), allocator, wrong, positions, limit));
+		Vector constant(input.GetValue(0), count_t(capacity));
+		REQUIRE_THROWS(ScatterColumnPageInto(plain.View(), allocator, constant, positions, limit));
+		auto original = EncodeColumnPage(input, 0, count, allocator, limit, false);
+		auto original_view = original.View();
+		for (idx_t byte = 0; byte < (count + 7) / 8; ++byte) {
+			original.bytes.get()[byte] = ~original.bytes.get()[byte];
+		}
+		original.bytes.get()[(count + 7) / 8 - 1] &= uint8_t((1U << (count % 8)) - 1);
+		original_view.null_bitmap = true;
+		ScatterColumnPageInto(original_view, allocator, target, positions, limit);
+		REQUIRE(Value::NotDistinctFrom(target.GetValue(0), input.GetValue(count - 1)));
+		// A NULL row must still have a canonical empty payload, even if later rows overwrite its target.
+		const idx_t validity = (count + 7) / 8;
+		const auto corrupt = type == LogicalType::VARCHAR   ? validity + 2 * sizeof(uint32_t)
+		                     : type == LogicalType::BOOLEAN ? validity + 1
+		                                                    : validity + sizeof(uint64_t);
+		plain.bytes.get()[corrupt] ^= 1;
+		REQUIRE_THROWS(ScatterColumnPageInto(plain.View(), allocator, target, positions, limit));
+		Vector empty(type, 1);
+		FlatVector::SetSize(empty, 0);
+		auto no_rows = EncodeColumnPage(empty, 0, 0, allocator, limit, false);
+		ScatterColumnPageInto(no_rows.View(), allocator, target, {}, limit);
+		REQUIRE(target.size() == capacity);
+	}
+}
+
+TEST_CASE("Plain column direct scatter removes the intermediate string allocation",
+          "[rocks_page_direct_scatter_allocations]") {
+	constexpr idx_t count = 64, limit = 1024 * 1024;
+	string text(8192, 'x');
+	text.replace(17, 3, "中文");
+	text[27] = '\0';
+	Vector input {Value(text), count_t(count)};
+	auto encoded = EncodeColumnPage(input, 0, count, Allocator::DefaultAllocator(), limit, false);
+	vector<idx_t> targets;
+	vector<ColumnScatterPosition> positions;
+	for (idx_t row = 0; row < count; ++row) {
+		targets.push_back(count - row - 1);
+		positions.push_back({row, count - row - 1});
+	}
+	auto measure = [&](bool direct) {
+		SynopsisAllocationCounts counts;
+		{
+			Allocator allocator(SynopsisAllocate, SynopsisFree, SynopsisReallocate,
+			                    make_uniq<SynopsisAllocatorData>(counts));
+			DataChunk target;
+			target.Initialize(allocator, {LogicalType::VARCHAR}, count);
+			FlatVector::SetSize(target.data[0], count);
+			if (direct) {
+				ScatterColumnPageInto(encoded.View(), allocator, target.data[0], targets, limit);
+			} else {
+				Vector decoded(LogicalType::VARCHAR, nullptr);
+				DecodeColumnPage(encoded.View(), allocator, decoded, limit);
+				ScatterStorageColumn(decoded, positions, target.data[0]);
+			}
+			for (idx_t row = 0; row < count; ++row) {
+				REQUIRE(target.data[0].GetValue(row) == Value(text));
+			}
+		}
+		REQUIRE(counts.live == 0);
+		return counts;
+	};
+	const auto control = measure(false);
+	const auto direct = measure(true);
+	INFO("control calls/peak " << control.calls << "/" << control.peak << ", direct " << direct.calls << "/"
+	                           << direct.peak);
+	CHECK(direct.calls < control.calls);
+	CHECK(direct.peak + count * text.size() <= control.peak);
+	const auto path = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
+	if (!path.empty()) {
+		DuckDB db(nullptr);
+		auto &fs = FileSystem::GetFileSystem(*db.instance);
+		auto output = fs.OpenFile(path + ".direct_scatter_allocations.csv",
+		                          FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		auto csv = "path,allocation_calls,peak_bytes\ncontrol," + std::to_string(control.calls) + "," +
+		           std::to_string(control.peak) + "\ndirect," + std::to_string(direct.calls) + "," +
+		           std::to_string(direct.peak) + "\n";
+		fs.Write(*output, csv.data(), csv.size(), 0);
+		output->Sync();
+	}
 }
 
 TEST_CASE("Column page encoding checks private destination capacity before modifying bytes",

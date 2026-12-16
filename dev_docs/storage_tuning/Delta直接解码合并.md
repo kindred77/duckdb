@@ -1,0 +1,40 @@
+# Delta 直接解码合并
+
+2026-12-16；P1-1局部资源/回归门通过，整体性能未对齐。[DML分段](DML暂存阶段画像.md)的单列128行Delta约2.522ms，完整解码/旧散写/编码各约0.4–0.5ms；原codec先生成旧向量并复制长串，再散写到合并向量复制一次。
+
+检索ColumnCodec单注册表、DecodeColumnPageBuffer/DecodeValues、Native FlatVector Writer/ScatterWriter及ScatterStorageColumn。扩展同一个完整页解码入口，将每个源行直接写到显式目标位置；复用原固定值/字符串校验、解压和NULL位图归一化，不复制第二套codec，不引入借用字符串/owner接口。目标为调用者已准入的私有flat向量，完整位置映射提前验证，失败可修改私有工作区但不得发布。每个旧值仍完整解码、复制一次到合并向量，所有未覆盖旧值的损坏仍拒绝；新值保持原scatter，最终完整编码和字节相同省PUT保持。
+
+不改table/tablet/RG/ordinal、Delta/bitmap/PK格式、synopsis/fence、重绑定、sync ACK/UNKNOWN或预算公式。原scratch和host准入保留，取消/异常不发布半批。H=1/H>1均是本地合并缓冲实现，不增加节点协议。回退为StageGroupData恢复旧DecodeColumnPage+ScatterStorageColumn。
+
+证据根F:/db_test_data/storage_tuning_20261213/evidence/delta_direct_decode_20261216a，修改前已冻结before_image（efd2275d563源码及当前六模块）。先做同codec的值/位模式、NULL/空/NUL/Unicode长串、非单调/重复位置、压缩/原NULL位图、损坏及无效目标门；计数分配器对照两步旧解码证明省中间向量/载荷，不能只看内部scatter计数。方向为优化，无生产行为缺陷，不伪造旧版应失败的语义RED。
+
+公共头需真实六目标依赖闭包，之后Delta/partial/private/预算/owner相邻。复用原wide正常ABBA及同Stage诊断小档，保持全值/类型/旧快照/rewrite/reopen，单列改变、新位置、全列同值与读控制都保留；正常退化不能用少分配掩盖。融合后原DEBUG decode段包含直接散写，旧scatter段仅计指标更新，须按联合段解释，不跨口径单比decode。只因本机制变化补受影响小档，不跑P0容量/600秒或全领域；core C++ OFF及Linux未测保持。
+
+## 定向及正常计时检查点
+
+两次构建夹具编译错误保留（LogicalType枚举推导/most-vexing parse，随后CSV const缓冲不符合FileSystem::Write）；没有在失败构建后运行测试。最终六目标ready_build_01成功，前次公共头的真实重编闭包及剩余对象完成后最终6步22.289秒。delta_direct_decode_green_01共20项19秒、0skip/冻结通过。直接散写测试核对四类型、NULL/空/Unicode+NUL长串、负零/NaN逐字节重编码、非单调/重复位置、压缩/原NULL位图、越界/类型/常量目标/限额、被后续值覆盖的损坏旧NULL及空页；既有原始Delta、append、partial、私有暂存、同值省PUT和预算相邻保持。
+
+64个8195B字符串页，计数分配器实测旧两步/直接分配14/7次、峰值2066432/1033216B，释放后均0。新目标在源编码销毁后保留完整值，借用生命期没有新增。数字是该分配器下解码/目标工作区峰值，不是进程RSS或所有资源额度。
+
+原wide正常ABBA四轮均全值/旧快照/rewrite/reopen及冻结通过，全部准备批字节、mutation、准入及旧值/新值安装计数相同。各进程四查询中位us（同值autocommit、改变一行autocommit、PK、非PK聚合）：A1=85315/117632.5/9842/10653.5，B1=80237.5/162745.5/10862.5/5099.5，B2=66034/150030.5/6738.5/4955.5，A2=64527.5/150914/5481/4990。保留全部样本，不报告稳定墙钟收益；改变一行的B1及两侧漂移不足以直接宣布无回退，也不能凭既有历史WAL证据归因这批反向样本。
+
+为处理此具体反证，复用原compare环境一次显式Stage/rollback ABBA（四case×SQL/PREPARE×Native/Rocks，各2预热+8正式；DEBUG关闭，首次画像另存且不计正式，CPU读取在墙钟窗口外）。有改变值/新位置/同值和Native公共SQL控制，无COMMIT/fsync窗口；保留320窗口/16画像与完整生命周期，核对正常暂存是否存在候选特有回退。它不替代上述同步提交反向样本，不重跑同一autocommit矩阵求绿，不提升预算或关闭持久性。结果待测，原型尚未验收。
+
+## Stage 对照与落地边界
+
+四轮Stage对照均完整生命周期、320窗口、8编译/16画像及冻结通过，29/29/29/30秒。每轮Rocks直接SQL四case中位ms：
+
+| 轮次 | 全列128行改变 | 全列1行改变 | 单列128行改变 | 全列128行同值 |
+| --- | ---: | ---: | ---: | ---: |
+| A1 | 29.204 | 22.957 | 7.786 | 28.015 |
+| B1 | 27.421 | 23.015 | 7.034 | 28.775 |
+| B2 | 28.904 | 22.818 | 6.863 | 27.146 |
+| A2 | 28.256 | 25.732 | 7.164 | 28.334 |
+
+全部Native/PREPARE原始值在stage_abba.json及run CSV。保留反向：单列Rocks PREPARE中位A1/B1/B2/A2为6.801/6.758/7.188/6.741ms；B2比A2高约0.447ms，但该路径四进程正常样本范围6.118–8.631ms，其他轮次/直接SQL未重复候选特有退化，不据此宣称稳定PREPARE增益。32条直接SQL Stage累计线程CPU A1/B1/B2/A2=578.125/656.250/546.875/593.750ms，PREPARE=562.500/531.250/593.750/578.125ms；原生控制亦有波动，15.625ms量化不支持CPU下降结论。没有用CPU/Stage对照追溯解释原autocommit反向样本或删除它们。
+
+接受本切片依据：完整语义/资源/损坏门及分配器下可复现的实际少分配、少复制；正常ABBA和受控Stage未发现可归因、重复的候选特有超噪声退化。仅接受当前小档的分配收益，不报告稳定SQL加速、整体对齐或原提交漂移已解决；更广分布/默认后台/尾延迟仍开放。
+
+neighbors_01补10项10秒/0skip/冻结，含PK页面和批取、私有回滚/旧快照、source预算/输出owner及不选中损坏Delta/压缩末尾损坏。最终只强化新测试：清零并释放编码源后逐值及逐字节重编码对拍；owner_build_01六目标6步20.126秒，owner_green_01四项2秒/0skip/冻结通过，分配计数仍14→7/峰值2066432→1033216B。final_candidate_image保存最终源/模块；其Rocks生产模块与正常/Stage所测candidate_image逐字节相同，原benchmark源码在before/candidate/final三者相同。summarize.py/verification.json校验全部八轮、准备批同一合同、测试产物与最终生产身份。两处轻微原有格式对齐随formatter保留，没有算法重排。
+
+旧StageGroupData中的中间旧向量/两步旧散写代码已移除，通用DecodeColumnPage和ScatterStorageColumn继续服务其他现有调用；没有留下未接线的原型或借用通路。下一P1继续累计Delta剩余输入复制/编码及公共DML/共同供数真实差距，P0原公平性/容量、P1非主键表条件聚合和其余P2保持。core C++ OFF，Linux未运行。

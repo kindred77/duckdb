@@ -1246,17 +1246,17 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 				    Add(512, Add(previous_bytes.size() * 3, count * 256, transaction.Budget()), transaction.Budget()));
 				Vector merged(selected.GetType(), count);
 				FlatVector::SetSize(merged, count);
-				Vector old_values(selected.GetType(), nullptr);
-				DecodeColumnPage(old.Values(), domain.manager.GetBufferAllocator(), old_values, policy.page_max_bytes);
-				durations[2] = mark();
-				vector<ColumnScatterPosition> scatter;
+				vector<idx_t> old_targets;
+				old_targets.reserve(old.Count());
 				for (idx_t index = 0; index < old.Count(); ++index) {
-					scatter.push_back({index, presence.rank(old.Position(index).ordinal) - 1});
+					old_targets.push_back(presence.rank(old.Position(index).ordinal) - 1);
 				}
-				ScatterStorageColumn(old_values, scatter, merged);
+				ScatterColumnPageInto(old.Values(), domain.manager.GetBufferAllocator(), merged, old_targets,
+				                      policy.page_max_bytes);
+				durations[2] = mark();
 				transaction.write_metrics.delta_previous_values_scattered += old.Count();
 				durations[3] = mark();
-				scatter.clear();
+				vector<ColumnScatterPosition> scatter;
 				for (idx_t index = 0; index < positions.size(); ++index) {
 					scatter.push_back({index, presence.rank(positions[index].ordinal) - 1});
 				}

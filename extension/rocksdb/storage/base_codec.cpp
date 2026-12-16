@@ -114,15 +114,13 @@ uint32_t EncodeValues<string_t>(const Vector &input, idx_t offset, idx_t count, 
 	return nulls;
 }
 
-template <class T>
-void DecodeValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t count, idx_t size, Vector &result,
-                  idx_t offset, optional_ptr<AllocatedData>) {
+template <class T, class WRITER>
+void DecodeFixedValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t count, idx_t size, WRITER &writer) {
 	const auto validity_size = ValidityBytes(count);
 	if (size < validity_size || (size - validity_size) / sizeof(T) != count ||
 	    (size - validity_size) % sizeof(T) != 0) {
 		throw InvalidInputException("Invalid fixed-width column page length");
 	}
-	auto writer = FlatVector::Writer<T>(result, count, offset);
 	for (idx_t i = 0; i < count; ++i) {
 		auto bits = LoadLE(data + validity_size + i * sizeof(T), sizeof(T));
 		if (!Valid(validity, i)) {
@@ -143,9 +141,9 @@ void DecodeValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t count,
 	}
 }
 
-template <>
-void DecodeValues<string_t>(const_data_ptr_t data, const_data_ptr_t validity, idx_t count, idx_t size, Vector &result,
-                            idx_t offset, optional_ptr<AllocatedData> decoded) {
+template <class WRITER>
+void DecodeStringValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t count, idx_t size, Vector &result,
+                        WRITER &writer, optional_ptr<AllocatedData> decoded) {
 	const auto validity_size = ValidityBytes(count);
 	if (size < validity_size || count + 1 > (size - validity_size) / sizeof(uint32_t)) {
 		throw InvalidInputException("Invalid string column offsets length");
@@ -156,7 +154,6 @@ void DecodeValues<string_t>(const_data_ptr_t data, const_data_ptr_t validity, id
 	if (LoadLE(offsets, 4) != 0 || LoadLE(offsets + count * 4, 4) != payload_size) {
 		throw InvalidInputException("Invalid string column offset endpoints");
 	}
-	auto writer = FlatVector::Writer<string_t>(result, count, offset);
 	bool owns_payload = false;
 	idx_t previous = 0;
 	for (idx_t i = 0; i < count; ++i) {
@@ -189,6 +186,54 @@ void DecodeValues<string_t>(const_data_ptr_t data, const_data_ptr_t validity, id
 }
 
 template <class T>
+class ColumnScatterWriter {
+public:
+	ColumnScatterWriter(Vector &target, std::span<const idx_t> positions)
+	    : writer(target), validity(FlatVector::ValidityMutable(target)), positions(positions) {
+	}
+	void WriteValue(T value) {
+		const auto index = positions[next++];
+		writer[index] = value;
+		validity.SetValid(index);
+	}
+	void WriteNull() {
+		writer.SetInvalid(positions[next++]);
+	}
+	void WriteStringRef(T value) {
+		WriteValue(value);
+	}
+
+private:
+	VectorScatterWriter<T> writer;
+	ValidityMask &validity;
+	std::span<const idx_t> positions;
+	idx_t next = 0;
+};
+
+template <class T, class WRITER>
+void DecodeValuesWithWriter(const_data_ptr_t data, const_data_ptr_t validity, idx_t count, idx_t size, Vector &result,
+                            WRITER &writer, optional_ptr<AllocatedData> decoded) {
+	if constexpr (std::is_same<T, string_t>::value) {
+		DecodeStringValues(data, validity, count, size, result, writer, decoded);
+	} else {
+		DecodeFixedValues<T>(data, validity, count, size, writer);
+	}
+}
+
+template <class T>
+void DecodeValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t count, idx_t size, Vector &result,
+                  idx_t offset, optional_ptr<AllocatedData> decoded,
+                  optional_ptr<const std::span<const idx_t>> positions) {
+	if (positions) {
+		ColumnScatterWriter<T> writer(result, *positions);
+		DecodeValuesWithWriter<T>(data, validity, count, size, result, writer, nullptr);
+	} else {
+		auto writer = FlatVector::Writer<T>(result, count, offset);
+		DecodeValuesWithWriter<T>(data, validity, count, size, result, writer, decoded);
+	}
+}
+
+template <class T>
 void ScatterValues(const Vector &source, std::span<const ColumnScatterPosition> positions, Vector &target) {
 	auto values = source.Values<T>();
 	auto writer = FlatVector::ScatterWriter<T>(target);
@@ -210,7 +255,8 @@ struct ColumnCodec {
 	uint16_t encoding;
 	idx_t (*measure)(const Vector &, idx_t, idx_t, idx_t);
 	uint32_t (*encode)(const Vector &, idx_t, idx_t, data_ptr_t);
-	void (*decode)(const_data_ptr_t, const_data_ptr_t, idx_t, idx_t, Vector &, idx_t, optional_ptr<AllocatedData>);
+	void (*decode)(const_data_ptr_t, const_data_ptr_t, idx_t, idx_t, Vector &, idx_t, optional_ptr<AllocatedData>,
+	               optional_ptr<const std::span<const idx_t>>);
 	void (*scatter)(const Vector &, std::span<const ColumnScatterPosition>, Vector &);
 };
 
@@ -333,7 +379,9 @@ EncodedColumnPage EncodeColumnPage(const Vector &input, idx_t offset, idx_t coun
 	return result;
 }
 static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &allocator, DataChunk &staging,
-                                   std::span<uint8_t> scratch_bytes, idx_t limit, bool append = false) {
+                                   std::span<uint8_t> scratch_bytes, idx_t limit, bool append = false,
+                                   optional_ptr<Vector> scatter_target = nullptr,
+                                   std::span<const idx_t> target_positions = {}) {
 	const auto &codec = Codec(page.physical_type);
 	CheckLimit(page.decoded_length, limit);
 	CheckLimit(page.bytes.size(), limit);
@@ -396,6 +444,20 @@ static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &alloca
 		throw InvalidInputException("Invalid column page validity or NULL count");
 	}
 	const auto type = LogicalType(codec.logical_type);
+	if (scatter_target) {
+		if (scatter_target->GetType() != type || scatter_target->GetVectorType() != VectorType::FLAT_VECTOR ||
+		    !scatter_target->GetBufferRef() || target_positions.size() != page.row_count) {
+			throw InvalidInputException("Column page scatter requires complete positions and private flat workspace");
+		}
+		for (auto position : target_positions) {
+			if (position >= scatter_target->size()) {
+				throw InvalidInputException("Column page scatter position is outside its vector");
+			}
+		}
+		codec.decode(data, validity, page.row_count, page.decoded_length, *scatter_target, 0, nullptr,
+		             &target_positions);
+		return;
+	}
 	idx_t offset = 0;
 	if (append) {
 		if (staging.ColumnCount() != 1 || staging.data[0].GetType() != type ||
@@ -433,7 +495,7 @@ static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &alloca
 	if (page.compression == 1 && decoded.GetAllocator().get() == staging.data[0].Buffer().GetAllocator().get()) {
 		owned = &decoded;
 	}
-	codec.decode(data, validity, page.row_count, page.decoded_length, staging.data[0], offset, owned);
+	codec.decode(data, validity, page.row_count, page.decoded_length, staging.data[0], offset, owned, nullptr);
 	staging.CheckCardinality(offset + page.row_count);
 }
 void DecodeColumnPage(const ColumnPageView &page, Allocator &allocator, Vector &output, idx_t limit) {
@@ -449,6 +511,12 @@ void DecodeColumnPageInto(const ColumnPageView &page, Allocator &allocator, Data
 void AppendColumnPageInto(const ColumnPageView &page, Allocator &allocator, DataChunk &target,
                           std::span<uint8_t> scratch_bytes, idx_t limit) {
 	DecodeColumnPageBuffer(page, allocator, target, scratch_bytes, limit, true);
+}
+
+void ScatterColumnPageInto(const ColumnPageView &page, Allocator &allocator, Vector &target,
+                           std::span<const idx_t> target_positions, idx_t limit) {
+	DataChunk staging;
+	DecodeColumnPageBuffer(page, allocator, staging, {}, limit, false, &target, target_positions);
 }
 
 } // namespace rocks_storage
