@@ -161,6 +161,13 @@ struct SearchScheduler::Task {
 	bool running = false;
 };
 
+struct SearchScheduler::DependencyTraversal {
+	SearchTaskId from;
+	SearchTaskId target;
+	vector<SearchTaskId> stack;
+	vector<bool> visited;
+};
+
 SearchScheduler::SearchScheduler(SearchBudget &budget_p, idx_t maximum_tasks_p,
                                  optional_ptr<vector<SearchEvent>> events, idx_t stage)
     : budget(budget_p), events(events), stage(stage), maximum_tasks(maximum_tasks_p) {
@@ -237,6 +244,7 @@ void SearchScheduler::ReleasePendingJob(SearchTaskId id) {
 }
 
 SearchScheduler::DependencyCheck SearchScheduler::CheckDependencyCycle(SearchTaskId from, SearchTaskId target) {
+	auto previous = std::move(traversal);
 	const bool active_target = !GetTask(target).complete;
 	const auto &source = GetTask(from);
 	if (from == target || source.dependencies.empty() || (active_target && !source.pending)) {
@@ -246,11 +254,21 @@ SearchScheduler::DependencyCheck SearchScheduler::CheckDependencyCycle(SearchTas
 		return from == target ? DependencyCheck::CYCLE : DependencyCheck::ACYCLIC;
 	}
 
-	vector<SearchTaskId> stack {from};
-	vector<bool> visited(tasks.size(), false);
-	visited[from.index] = true;
+	DependencyTraversal current_check;
+	if (previous && previous->from == from && previous->target == target) {
+		current_check = std::move(*previous);
+	} else {
+		current_check.from = from;
+		current_check.target = target;
+		current_check.stack.push_back(from);
+		current_check.visited.resize(tasks.size(), false);
+		current_check.visited[from.index] = true;
+	}
+	auto &stack = current_check.stack;
+	auto &visited = current_check.visited;
 	while (!stack.empty()) {
 		if (!budget.TryConsumeWork(SearchWork::DEPENDENCY)) {
+			traversal = make_uniq<DependencyTraversal>(std::move(current_check));
 			return DependencyCheck::BUDGET_EXHAUSTED;
 		}
 		auto current = stack.back();
@@ -323,6 +341,8 @@ void SearchScheduler::LinkDependency(SearchTaskId parent_id, SearchTaskId depend
 	if (parent.complete || failed) {
 		throw InternalException("Cannot change dependencies of a completed or failed CBO task");
 	}
+	// Even a previously visited task may now reach the target.
+	traversal.reset();
 	parent.dependencies.push_back(dependency_id);
 	if (!dependency.complete) {
 		dependency.waiters.push_back(parent_id);
@@ -369,6 +389,7 @@ SchedulerResult SearchScheduler::ExecuteTasks() {
 				if (task.pending) {
 					throw InternalException("CBO task completed with unresolved dependencies");
 				}
+				traversal.reset();
 				task.complete = true;
 				ReleasePendingJob(id);
 				RecordEvent(SearchEventType::COMPLETED, id);

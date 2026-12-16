@@ -797,8 +797,24 @@ struct SearchEngine::State {
 		return input;
 	}
 
+	struct PlanComparison {
+		vector<pair<shared_ptr<const CostContext>, shared_ptr<const CostContext>>> pending;
+		unordered_map<idx_t, unordered_set<idx_t>> visited;
+		idx_t compared = 0;
+	};
+
+	// A budget stop keeps the interrupted job at the head of the queue, so the frontier stays stable.
+	struct FrontierCursor {
+		unique_ptr<PlanComparison> comparison;
+		bool best_checked = false;
+		idx_t prune = 0;
+		idx_t compare = 0;
+		idx_t retain = 0;
+		vector<shared_ptr<const CostContext>> retained;
+	};
+
 	bool PreferPlan(const shared_ptr<const CostContext> &left, const shared_ptr<const CostContext> &right,
-	                bool mandatory) {
+	                optional_ptr<FrontierCursor> cursor = nullptr) {
 		if (right) {
 			auto left_deferred = deferred_admissions.count(left->id.index) != 0;
 			auto right_deferred = deferred_admissions.count(right->id.index) != 0;
@@ -809,21 +825,28 @@ struct SearchEngine::State {
 		if (!right || left->cost.total != right->cost.total) {
 			return !right || left->cost.total < right->cost.total;
 		}
-		vector<pair<shared_ptr<const CostContext>, shared_ptr<const CostContext>>> pending {{left, right}};
-		unordered_map<idx_t, unordered_set<idx_t>> visited;
-		idx_t compared = 0;
+		PlanComparison comparison;
+		if (cursor && cursor->comparison) {
+			comparison = std::move(*cursor->comparison);
+			cursor->comparison.reset();
+		} else {
+			comparison.pending.emplace_back(left, right);
+		}
+		auto &pending = comparison.pending;
 		while (!pending.empty()) {
-			if (mandatory) {
+			if (!cursor) {
 				budget.RecordMandatoryWork();
 			} else if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+				cursor->comparison = make_uniq<PlanComparison>(std::move(comparison));
 				return false;
 			}
 			auto plans = std::move(pending.back());
 			pending.pop_back();
-			if (plans.first == plans.second || !visited[plans.first->id.index].insert(plans.second->id.index).second) {
+			if (plans.first == plans.second ||
+			    !comparison.visited[plans.first->id.index].insert(plans.second->id.index).second) {
 				continue;
 			}
-			if (++compared > 100000) {
+			if (++comparison.compared > 100000) {
 				throw InvalidInputException("CBO selection comparison limit exceeded");
 			}
 			if (plans.first->implementation != plans.second->implementation) {
@@ -846,7 +869,7 @@ struct SearchEngine::State {
 	}
 
 	bool Dominates(const shared_ptr<const CostContext> &left, const shared_ptr<const CostContext> &right,
-	               bool mandatory) {
+	               optional_ptr<FrontierCursor> cursor) {
 		if (!SameProjectionSource(*left, *right) || !SamePlanStatistics(*left, *right) ||
 		    !(left->properties == right->properties) || left->cost.total > right->cost.total ||
 		    (left->cost.memory_check_deferred && !right->cost.memory_check_deferred) ||
@@ -854,7 +877,7 @@ struct SearchEngine::State {
 		    (left->cost.memory_is_estimate && !right->cost.memory_is_estimate)) {
 			return false;
 		}
-		return left->cost.total < right->cost.total || !PreferPlan(right, left, mandatory);
+		return left->cost.total < right->cost.total || !PreferPlan(right, left, cursor);
 	}
 
 	bool VisitFrontier(bool mandatory) {
@@ -980,14 +1003,6 @@ struct SearchEngine::State {
 		return plan;
 	}
 
-	// A budget stop keeps the interrupted job at the head of the queue, so the frontier stays stable.
-	struct FrontierCursor {
-		idx_t prune = 0;
-		idx_t compare = 0;
-		idx_t retain = 0;
-		vector<shared_ptr<const CostContext>> retained;
-	};
-
 	bool CanPrune(const OptimizationContext &context, const CostContext &plan, const CostEstimate &lower,
 	              const vector<CostEstimate> &child_costs, FrontierCursor &cursor) {
 		// PreferPlan ranks admitted plans first. Only a strictly cheaper, non-deferred plan can prune.
@@ -1063,7 +1078,7 @@ struct SearchEngine::State {
 		if (deferred_admission) {
 			deferred_admissions.insert(plan->id.index);
 		}
-		if (initial && PreferPlan(plan, context.seed_plan, true)) {
+		if (initial && PreferPlan(plan, context.seed_plan)) {
 			context.seed_plan = plan;
 		}
 		UpdateFrontier(context, std::move(plan), cursor, initial);
@@ -1071,28 +1086,36 @@ struct SearchEngine::State {
 
 	void UpdateFrontier(OptimizationContext &context, shared_ptr<CostContext> plan, FrontierCursor &cursor,
 	                    bool initial) {
-		if (plan != context.best && PreferPlan(plan, context.best, initial)) {
-			context.best = plan;
+		// Seed comparisons are mandatory. Only optional comparisons can suspend.
+		optional_ptr<FrontierCursor> progress;
+		if (!initial) {
+			progress = cursor;
 		}
-		if (!initial && budget.IsExhausted()) {
-			return;
+		if (!cursor.best_checked) {
+			if (PreferPlan(plan, context.best, progress)) {
+				context.best = plan;
+			}
+			if (!initial && budget.IsExhausted()) {
+				return;
+			}
+			cursor.best_checked = true;
 		}
 		for (; cursor.compare < context.frontier.size(); cursor.compare++) {
 			auto &incumbent = context.frontier[cursor.compare];
-			if (!VisitFrontier(initial)) {
+			if (!cursor.comparison && !VisitFrontier(initial)) {
 				return;
 			}
-			if (Dominates(incumbent, plan, initial) || (!initial && budget.IsExhausted())) {
+			if (Dominates(incumbent, plan, progress) || (!initial && budget.IsExhausted())) {
 				return;
 			}
 		}
 		auto &retained = cursor.retained;
 		for (; cursor.retain < context.frontier.size(); cursor.retain++) {
 			auto &other = context.frontier[cursor.retain];
-			if (!VisitFrontier(initial)) {
+			if (!cursor.comparison && !VisitFrontier(initial)) {
 				return;
 			}
-			auto dominated = Dominates(plan, other, initial);
+			auto dominated = Dominates(plan, other, progress);
 			if (!initial && budget.IsExhausted()) {
 				return;
 			}
@@ -1819,7 +1842,7 @@ SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties requ
 				if (!current(result.best)) {
 					throw InternalException("CBO stage completed with an invalid selection");
 				}
-				if (state->PreferPlan(result.best, best, true)) {
+				if (state->PreferPlan(result.best, best)) {
 					best = result.best;
 				}
 			}

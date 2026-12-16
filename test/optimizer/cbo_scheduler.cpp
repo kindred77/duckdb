@@ -240,6 +240,65 @@ TEST_CASE("CBO scheduler rejects dependency cycles without damaging queued work"
 	REQUIRE(order == vector<int32_t> {1, 2});
 }
 
+TEST_CASE("CBO deep dependency checks resume without losing a cycle", "[cbo][cbo_scheduler][cbo_deep_resume]") {
+	const bool cycle = GENERATE(false, true);
+	CAPTURE(cycle);
+	DuckDB db(nullptr);
+	Connection con(db);
+	SearchBudget budget(*con.context, 10000);
+	SearchScheduler scheduler(budget);
+	vector<SearchTaskId> chain;
+	for (idx_t i = 0; i < 33; i++) {
+		chain.push_back(ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, i, 0, 0}, [] { return true; }));
+		if (i) {
+			REQUIRE(scheduler.AddDependency(chain[i - 1], chain[i]));
+		}
+	}
+	auto parent =
+	    cycle ? chain.back() : ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, 33, 0, 0}, [] { return true; });
+	auto before = budget.GetConsumedWork(SearchWork::DEPENDENCY);
+	for (idx_t i = 0; i < 8; i++) {
+		SearchBudget::WorkScope scope(budget, 4, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE_FALSE(scheduler.AddDependency(parent, chain.front()));
+		REQUIRE(scope.IsSearchStopped());
+	}
+	{
+		SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		if (cycle) {
+			REQUIRE_THROWS_WITH(scheduler.AddDependency(parent, chain.front()),
+			                    Catch::Contains("dependency would create a cycle"));
+		} else {
+			REQUIRE(scheduler.AddDependency(parent, chain.front()));
+		}
+	}
+	CHECK(budget.GetConsumedWork(SearchWork::DEPENDENCY) - before == chain.size());
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+}
+
+TEST_CASE("CBO interrupted cycle checks observe new paths through visited tasks",
+          "[cbo][cbo_scheduler][cbo_deep_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	SearchBudget budget(*con.context, 100);
+	SearchScheduler scheduler(budget);
+	auto add = [&](idx_t id) {
+		return ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, id, 0, 0}, [] { return true; });
+	};
+	auto parent = add(1);
+	auto source = add(2);
+	auto branch = add(3);
+	REQUIRE(scheduler.AddDependency(source, branch));
+	{
+		SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE_FALSE(scheduler.AddDependency(parent, source));
+	}
+	auto bridge = add(4);
+	REQUIRE(scheduler.AddDependency(source, bridge));
+	REQUIRE(scheduler.AddDependency(bridge, parent));
+	REQUIRE_THROWS_WITH(scheduler.AddDependency(parent, source), Catch::Contains("dependency would create a cycle"));
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+}
+
 TEST_CASE("CBO scheduler bounds cycle checks at completed dependencies", "[cbo][cbo_scheduler]") {
 	const bool indirect = GENERATE(false, true);
 	CAPTURE(indirect);
