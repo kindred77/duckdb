@@ -1570,7 +1570,8 @@ struct MetadataChanges {
 	struct Delta {
 		DeltaKey key;
 		EncodedDeltaRecord record;
-		idx_t retained_committed_min = 0;
+		uint32_t retained_committed_min = 0;
+		bool may_retain_committed = false;
 	};
 	std::map<string, shared_ptr<const Delta>> deltas;
 	std::map<string, shared_ptr<const string>> synopses;

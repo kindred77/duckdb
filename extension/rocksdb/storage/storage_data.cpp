@@ -1300,7 +1300,10 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 			// Every overlap could replace a committed cell, even when some old cells are private.
 			const auto inherited = previous ? previous->retained_committed_min : previous_rows;
 			const auto overlap = previous_rows + positions.size() - output_rows;
-			value->retained_committed_min = inherited > overlap ? inherited - overlap : 0;
+			value->retained_committed_min = inherited > overlap ? uint32_t(inherited - overlap) : 0;
+			// A partial overwrite can exhaust the lower bound while leaving committed cells intact.
+			value->may_retain_committed =
+			    output_rows > positions.size() && (!previous || previous->may_retain_committed);
 			value->record = std::move(record);
 			transaction.pending.deltas.insert_or_assign(private_key, std::move(value));
 		}
