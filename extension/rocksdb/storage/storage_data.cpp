@@ -1232,7 +1232,7 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 			              row_group.row_group_id,
 			              column_ordinal,
 			              entry.first};
-			const auto private_key = EncodeDeltaKey(key);
+			auto private_key = EncodeDeltaKey(key);
 			auto selected = Vector::Ref(input.data[column]);
 			if (!identity) {
 				selected.Slice(selection, positions.size());
@@ -1344,7 +1344,6 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 			transaction.Charge(256);
 			transaction.ChargeData(record.byte_count);
 			auto value = make_uniq<MetadataChanges::Delta>();
-			value->key = key;
 			// Every overlap could replace a committed cell, even when some old cells are private.
 			const auto inherited = previous ? previous->retained_committed_min : previous_rows;
 			const auto overlap = previous_rows + positions.size() - output_rows;
@@ -1353,7 +1352,7 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 			value->may_retain_committed =
 			    output_rows > positions.size() && (!previous || previous->may_retain_committed);
 			value->record = std::move(record);
-			transaction.pending.deltas.insert_or_assign(private_key, std::move(value));
+			transaction.pending.deltas.insert_or_assign(std::move(private_key), std::move(value));
 		}
 	}
 	stage_profile.Mark(3);

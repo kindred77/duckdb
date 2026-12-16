@@ -33,6 +33,16 @@ struct StorageReservation {
 		}
 		used += amount;
 	}
+	bool TryGrow(idx_t amount) {
+		if (amount <= bytes) {
+			return true;
+		}
+		if (!manager.GetBufferPool().TryReserveMemory(MemoryTag::EXTENSION, amount - bytes, 0)) {
+			return false;
+		}
+		bytes = amount;
+		return true;
+	}
 	void Resize(idx_t amount) {
 		if (amount < used) {
 			throw InvalidInputException("Cannot release live storage reservation bytes");

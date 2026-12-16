@@ -6894,6 +6894,48 @@ TEST_CASE("Storage target key copies share the read metadata budget while value 
 	REQUIRE(snapshot->Read(table, 1, 1, 0, 3, BOTH, false).data.size() == 3);
 }
 
+TEST_CASE("Prepared Delta batches preserve native bytes and enforce exact limits",
+          "[rocks_transaction][rocks_prepare]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &allocator = manager.GetBufferAllocator();
+	MetadataChanges changes;
+	rocksdb::WriteBatch expected;
+	for (uint32_t column = 1; column <= 4; ++column) {
+		const DeltaKey key {{KeyDomain::DELTA, 1, 1, 1}, 1, column, 0};
+		Vector value(LogicalType::BIGINT);
+		FlatVector::Writer<int64_t>(value, 1).WriteValue(column);
+		const std::array<DeltaPosition, 1> positions {{{0}}};
+		auto delta = make_shared_ptr<MetadataChanges::Delta>();
+		delta->record = EncodeDeltaRecord(key, positions, value, {2048, 2, column}, allocator, 4096);
+		const auto bytes = delta->record.View();
+		Check(expected.Put(EncodeDeltaKey(key), rocksdb::Slice(bytes.data(), bytes.size())));
+		changes.deltas.emplace(EncodeDeltaKey(key), std::move(delta));
+	}
+	const auto before = manager.GetUsedMemory();
+	for (const auto limit : {expected.GetDataSize(), expected.GetDataSize() + 4096, expected.GetDataSize() - 1}) {
+		Reservation buffer(manager, 0), metadata(manager, 0);
+		PreparedWriteBatch batch(buffer, metadata, 0, limit);
+		const auto initial = buffer.bytes;
+		REQUIRE_FALSE(buffer.TryGrow(UINT64_MAX));
+		REQUIRE(buffer.bytes == initial);
+		if (limit < expected.GetDataSize()) {
+			REQUIRE_THROWS(batch.PutDeltas(changes));
+			continue;
+		}
+		batch.PutDeltas(changes);
+		batch.Freeze();
+		REQUIRE(batch.Data() == expected.Data());
+		REQUIRE(buffer.bytes == batch.Metrics().native_buffer_capacity);
+		const auto frozen_bytes = buffer.bytes;
+		REQUIRE_THROWS(batch.PutDeltas(changes));
+		REQUIRE(buffer.bytes == frozen_bytes);
+		REQUIRE(batch.Data() == expected.Data());
+	}
+	REQUIRE(manager.GetUsedMemory() == before);
+}
+
 TEST_CASE("Storage prepares an owned serialized batch with bounded native reservation before touching the WAL",
           "[rocks_transaction][rocks_prepare]") {
 	DuckDB db(nullptr);

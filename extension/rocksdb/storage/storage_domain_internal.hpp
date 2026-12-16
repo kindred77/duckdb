@@ -1570,7 +1570,6 @@ struct MetadataChanges {
 	std::map<ObjectId, std::optional<string>> catalog;
 	std::map<string, std::optional<ObjectId>> catalog_names;
 	struct Delta {
-		DeltaKey key;
 		EncodedDeltaRecord record;
 		uint32_t retained_committed_min = 0;
 		bool may_retain_committed = false;

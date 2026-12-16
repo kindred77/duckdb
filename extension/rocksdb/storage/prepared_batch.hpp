@@ -39,10 +39,14 @@ public:
 		Check(Put(key, rocksdb::Slice(value.data(), value.size())));
 	}
 	void PutDeltas(const MetadataChanges &changes) {
+		Require(!frozen, "Cannot append to a prepared batch");
+		if (changes.deltas.size() > 1) {
+			TryReserveDeltas(changes);
+		}
 		const auto before = GetDataSize();
 		for (const auto &entry : changes.deltas) {
 			const auto start = GetDataSize();
-			PutRecord(EncodeDeltaKey(entry.second->key), entry.second->record.View());
+			PutRecord(entry.first, entry.second->record.View());
 			if (entry.second->may_retain_committed) {
 				possible_history_put_bytes += GetDataSize() - start;
 			}
@@ -197,6 +201,28 @@ public:
 	};
 
 private:
+	void TryReserveDeltas(const MetadataChanges &changes) {
+		// Leave room for the snapshot and commit receipt. Each Put still checks its own framing.
+		const auto limit = Add(metadata_limit, payload_bytes, UINT64_MAX);
+		auto needed = GetDataSize();
+		for (const auto &entry : changes.deltas) {
+			for (auto size : {idx_t(entry.first.size()), entry.second->record.byte_count, idx_t(16)}) {
+				if (size > limit - needed) {
+					return;
+				}
+				needed += size;
+			}
+		}
+		needed += MinValue<idx_t>(128, limit - needed);
+		if (needed > rep_.capacity() && needed <= (UINT64_MAX - 128) / 2 && buffer.TryGrow(2 * needed + 128)) {
+			GrowBuffer(needed);
+		}
+	}
+	void GrowBuffer(idx_t needed) {
+		rep_.reserve(needed);
+		Require(rep_.capacity() < buffer.bytes, "Native batch growth exceeds reservation");
+		buffer.Resize(rep_.capacity() + 1);
+	}
 	void ReserveRecord(idx_t key_bytes, idx_t value_bytes, bool payload = false) {
 		Require(!frozen, "Cannot append to a prepared batch");
 		const auto used = payload ? payload_bytes : GetDataSize() - payload_bytes;
@@ -209,9 +235,7 @@ private:
 		const auto needed = Add(GetDataSize(), Add(Add(key_bytes, value_bytes, upper), 16, upper), upper);
 		if (needed > rep_.capacity()) {
 			buffer.Resize(Add(needed, Add(needed, 128, UINT64_MAX), UINT64_MAX));
-			rep_.reserve(needed);
-			Require(rep_.capacity() < buffer.bytes, "Native batch growth exceeds reservation");
-			buffer.Resize(rep_.capacity() + 1);
+			GrowBuffer(needed);
 		}
 	}
 	Reservation &buffer;
