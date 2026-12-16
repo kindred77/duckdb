@@ -1,0 +1,110 @@
+# name: test/optimizer/cbo/expression_sharing.test
+# description: Expression sharing preserves observable constant representations
+# group: [cbo]
+
+statement ok
+CREATE TABLE cse_sign(x DOUBLE, b BOOLEAN)
+
+statement ok
+INSERT INTO cse_sign VALUES (1, true), (-1, false), (NULL, NULL)
+
+foreach cbo false true
+
+statement ok
+SET debug_enable_cbo={cbo}
+
+query II
+SELECT signbit(x * '0'::DOUBLE), signbit(x * '-0'::DOUBLE) FROM cse_sign ORDER BY x DESC NULLS LAST
+----
+false	true
+true	false
+NULL	NULL
+
+query II
+SELECT signbit(first(if(b,'0'::DOUBLE,x) ORDER BY x DESC NULLS LAST)),
+       signbit(first(if(b,'-0'::DOUBLE,x) ORDER BY x DESC NULLS LAST)) FROM cse_sign
+----
+false	true
+
+query II
+SELECT signbit(if(b, [0::DOUBLE], [x])[1]), signbit(if(b, ['-0'::DOUBLE], [x])[1])
+FROM cse_sign ORDER BY x DESC NULLS LAST
+----
+false	true
+true	true
+NULL	NULL
+
+query TT
+SELECT DATE '2008-05-17' + if(b, [INTERVAL 1 MONTH], [INTERVAL 2 MONTH])[1],
+       DATE '2008-05-17' + if(b, [INTERVAL 30 DAY], [INTERVAL 2 MONTH])[1]
+FROM cse_sign ORDER BY x DESC NULLS LAST
+----
+2008-06-17 00:00:00	2008-06-16 00:00:00
+2008-07-17 00:00:00	2008-07-17 00:00:00
+2008-07-17 00:00:00	2008-07-17 00:00:00
+
+query TT
+SELECT variant_typeof(if(b, [1::TINYINT::VARIANT], [NULL::VARIANT])[1]),
+       variant_typeof(if(b, [1::INTEGER::VARIANT], [NULL::VARIANT])[1])
+FROM cse_sign WHERE b
+----
+INT8	INT32
+
+endloop
+
+# SQL equality still compares by value.
+query III
+SELECT '0'::DOUBLE = '-0'::DOUBLE, [INTERVAL 1 MONTH] = [INTERVAL 30 DAY],
+       [1::TINYINT::VARIANT] = [1::INTEGER::VARIANT]
+----
+true	true	true
+
+statement ok
+SET disabled_optimizers='common_subexpressions'
+
+query II
+SELECT signbit(first(if(b,'0'::DOUBLE,x) ORDER BY x DESC NULLS LAST)),
+       signbit(first(if(b,'-0'::DOUBLE,x) ORDER BY x DESC NULLS LAST)) FROM cse_sign
+----
+false	true
+
+statement ok
+SET disabled_optimizers=''
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+SET debug_cbo_budget=0
+
+statement ok
+PREPARE cse_zero AS SELECT signbit(coalesce($1::DOUBLE, x * '-0'::DOUBLE)),
+                          signbit(coalesce($1::DOUBLE, x * '0'::DOUBLE))
+                   FROM cse_sign ORDER BY x DESC NULLS LAST
+
+query II
+EXECUTE cse_zero(NULL)
+----
+true	false
+false	true
+NULL	NULL
+
+statement ok
+SET debug_cbo_budget=300000
+
+statement ok
+ALTER TABLE cse_sign ADD COLUMN extra INTEGER
+
+query II
+EXECUTE cse_zero(1.0)
+----
+false	false
+false	false
+false	false
+
+query II
+EXECUTE cse_zero(NULL)
+----
+true	false
+false	true
+NULL	NULL
