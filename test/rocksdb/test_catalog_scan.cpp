@@ -8901,6 +8901,16 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 			        "OR starts_with(message,'Rocks admission ') "
 			        "ORDER BY timestamp) TO " +
 			            SQLString::ToString(proof_path + ".wide_live_turns.csv") + " (FORMAT CSV, HEADER)");
+			if (product_live) {
+				const auto first = std::to_string(clients[0].context->GetConnectionId());
+				const auto second = std::to_string(clients[1].context->GetConnectionId());
+				Execute(writer, "COPY (SELECT CASE WHEN connection_id=" + first +
+				                    " THEN 0 ELSE 1 END AS client,query_id,timestamp,message FROM duckdb_logs "
+				                    "WHERE starts_with(message,'Rocks SQL commit ') AND connection_id IN (" +
+				                    first + "," + second + ") ORDER BY client,timestamp) TO " +
+				                    SQLString::ToString(proof_path + ".wide_live_commits.csv") +
+				                    " (FORMAT CSV, HEADER)");
+			}
 		}
 		auto progress = open(".wide_live_requests.csv", "client,request,started_us,duration_us,status,rows\n");
 		auto errors = open(".wide_live_errors.txt", "");

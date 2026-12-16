@@ -1,5 +1,17 @@
 # 无 ACK 窗口请求审计
 
+## 正式入口提交阶段分解
+
+2026-12-17，Windows Release ff74cf6a1ad 加测试导出。复用 RocksTransactionManager 的 Rocks SQL commit 日志和 duckdb_logs 连接上下文，停写后导出两位写者的记录，未改生产逻辑。F:/db_test_data/storage_tuning_20261213 下 runs/wide_commits_01 正式入口 1 项通过，零跳过，冻结镜像、重开及 CSV 校验通过。evidence/wide_commits_20261217a/analyze.py wide_commits_01 按每连接时间顺序配对，校验 query_id 递增、成功或拒绝状态、更新与删除的批大小分布及阶段不超过请求总时长。199 次请求中 55 次容量异常未返回正常提交日志，逐客户端剔除 27、28 次后各匹配 72 条。以下为跨客户端请求累计，包含重叠时间。
+
+|结果|次数|总秒|prepare 秒|commit 秒|其余秒|准备批序列化字节|
+|---|---:|---:|---:|---:|---:|---:|
+|成功|72|6.917289|0.113248|5.875619|0.928422|102734358|
+|RG 退役|10|5.988971|0.090501|5.567158|0.331312|73436342|
+|表版本变化|62|6.894839|0.261444|3.700296|2.933099|258507475|
+
+退役请求的 commit 占 93.0%，表版本变化占 53.7%。两类拒绝已准备约 332 MB 序列化批，不能计作已落盘写入。storage_domain.cpp 中 StorageTransaction::Commit 先检查 maintenance_scopes，命中后以 25 ms 为单次等待上限循环，再检查 RG 及表版本。commit_us 还含准备完成后到提交调用的开销、磁盘记账、锁和校验。下一步单列维护条件等待及重入次数，不能直接以 93% 估计可节省时间。保留原长窗未决。
+
 ## 正式入口双客户端短窗
 
 2026-12-17，复用 F:/db_test_data/storage_tuning_20261213/evidence/wide_product_20261217a 的 intervals.py 从 wide_product_01、02 重建 intervals.json，重算前后 SHA256 一致。fair_windows.py 输出 fair_windows.json。两个客户端分别从首请求开始至末请求完成，以成功返回切分，保留首尾不完整窗口。请求计时覆盖 Query 至 Complete，间隙包含客户端节奏控制。以下均为毫秒，拒绝列累计同类请求墙钟。
