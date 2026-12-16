@@ -185,6 +185,85 @@ TEST_CASE("Common expression extraction preserves collation identity", "[cbo][cb
 	con.Rollback();
 }
 
+TEST_CASE("CSE keeps guarded scalar evaluation inside its expression barrier",
+          "[cbo][cbo_cse_identity][cbo_cse_analysis][cbo_cse_barrier]") {
+	const bool shared_outside = GENERATE(false, true);
+	const bool nested = GENERATE(false, true);
+	CAPTURE(shared_outside, nested);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	const string guarded = nested ? "abs(__internal_barrier(sign(i)))" : "__internal_barrier(sign(i))";
+	string sql = "SELECT sign(i), " + guarded + ", " + guarded;
+	if (shared_outside) {
+		sql += ", sign(i)";
+	}
+	parser.ParseQuery(sql + " FROM range(-1, 2) t(i)");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto &op = *planner.plan;
+	REQUIRE(op.type == LogicalOperatorType::LOGICAL_PROJECTION);
+	auto bindings = op.children[0]->GetColumnBindings();
+	auto analysis = CommonSubExpressionOptimizer::Analyze(op, bindings, 64, [] {});
+	REQUIRE(analysis);
+	if (shared_outside) {
+		REQUIRE(analysis->expressions.size() == 1);
+		const vector<vector<idx_t>> expected {{0}, {3}};
+		CHECK(OccurrencePaths(*analysis, analysis->expressions[0]) == expected);
+	} else {
+		CHECK(analysis->expressions.empty());
+	}
+	auto verify = [&](LogicalOperator &plan) {
+		REQUIRE(plan.expressions.size() == (shared_outside ? 4 : 3));
+		for (idx_t i : {1, 2}) {
+			REQUIRE(plan.expressions[i]->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION);
+			auto &outer = plan.expressions[i]->Cast<BoundFunctionExpression>();
+			auto &barrier = nested ? outer.GetChildren().at(0)->Cast<BoundFunctionExpression>() : outer;
+			REQUIRE(barrier.Function().GetName() == "__internal_barrier");
+			auto &inner = *barrier.GetChildren().at(0);
+			REQUIRE(inner.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION);
+			auto &sign = inner.Cast<BoundFunctionExpression>();
+			CHECK(sign.Function().GetName() == "sign");
+			auto input = sign.GetChildren().at(0)->Cast<BoundColumnRefExpression>().Binding();
+			auto &child = *plan.children[0];
+			if (shared_outside) {
+				REQUIRE(input.table_index == child.Cast<LogicalProjection>().table_index);
+				auto &slot = *child.expressions.at(input.column_index.GetIndex());
+				CHECK(slot.Cast<BoundColumnRefExpression>().Binding() == child.children[0]->GetColumnBindings().at(0));
+			} else {
+				CHECK(input == child.GetColumnBindings().at(0));
+			}
+		}
+		if (shared_outside) {
+			auto &first = plan.expressions.front()->Cast<BoundColumnRefExpression>();
+			auto &last = plan.expressions.back()->Cast<BoundColumnRefExpression>();
+			CHECK(first.Binding() == last.Binding());
+		} else {
+			CHECK(plan.children[0]->type == LogicalOperatorType::LOGICAL_GET);
+		}
+	};
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(op.Copy(*con.context));
+	Optimizer optimizer(*planner.binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeCommonSubExpressionRules(registry);
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	REQUIRE(rules.ApplyRule(memo.GetRepresentativeExpressionId(root), RuleId(0)) == NativeRuleResult::COMPLETED);
+	auto &records = rules.GetCandidateRecords();
+	CHECK(records.size() == (shared_outside ? 1 : 0));
+	if (shared_outside) {
+		REQUIRE_FALSE(records.empty());
+		auto selected = memo.ExtractLogicalPlan(records[0].insertion.expression, *planner.binder, budget);
+		verify(*selected);
+	}
+	CommonSubExpressionOptimizer native(*planner.binder);
+	native.VisitOperator(op);
+	verify(op);
+	con.Rollback();
+}
+
 TEST_CASE("Common expression extraction matches typed conjunction children in order",
           "[cbo][cbo_cse_identity][cbo_sharing_e1]") {
 	struct PredicateBindData : FunctionData {

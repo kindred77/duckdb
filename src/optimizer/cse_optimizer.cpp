@@ -225,8 +225,8 @@ struct CSEReplacementState {
 	vector<unique_ptr<Expression>> cached_expressions;
 	//! Short circuit argument tracking
 	bool short_circuited = false;
-	//! True while visiting the child of a TRY or HAS_ERROR, whose errors must stay inside the capture
-	bool inside_try = false;
+	//! Only remap column references inside an error capture or expression barrier
+	bool protected_input = false;
 	//! Whether the root of each aggregate filter stays intact (ungrouped aggregates evaluate their filters directly)
 	bool keep_aggregate_filters = false;
 	//! True when visiting the root of a kept filter; its sub-expressions are still extracted
@@ -272,7 +272,7 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 			work->entered = true;
 		}
 	}
-	if (SkipCSESubtree(expression_class)) {
+	if (SkipCSESubtree(expression_class) || ExpressionBarrier::IsBarrier(expr)) {
 		if (work) {
 			state.analysis->next = index + work->nodes;
 			state.analysis->counts.counted_until = state.analysis->next;
@@ -301,7 +301,7 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 				}
 				return;
 			}
-		} else if (expression_class != ExpressionClass::BOUND_AGGREGATE && nonvolatile && !state.inside_try &&
+		} else if (expression_class != ExpressionClass::BOUND_AGGREGATE && nonvolatile && !state.protected_input &&
 		           (work || expression_class != ExpressionClass::BOUND_CONJUNCTION || !expr.CanThrow())) {
 			if (work) {
 				state.analysis->Record(NumericCast<uint32_t>(index), expr, state.short_circuited, false, *work);
@@ -343,13 +343,13 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 	}
 	switch (expression_class) {
 	case ExpressionClass::BOUND_OPERATOR: {
-		const auto save_inside_try = state.inside_try;
+		const auto save_protected_input = state.protected_input;
 		const auto expression_type = expr.GetExpressionType();
 		if (expression_type == ExpressionType::OPERATOR_TRY || expression_type == ExpressionType::OPERATOR_HAS_ERROR) {
-			state.inside_try = true;
+			state.protected_input = true;
 		}
 		ExpressionIterator::EnumerateChildren(expr, count_child);
-		state.inside_try = save_inside_try;
+		state.protected_input = save_protected_input;
 		break;
 	}
 	default:
@@ -381,10 +381,11 @@ void PerformCSEReplacement(unique_ptr<Expression> &expr_ptr, CSEReplacementState
 	}
 	// check if this child is eligible for CSE elimination
 	auto found =
-	    state.inside_try || kept_filter_root ? state.expression_count.end() : state.expression_count.find(expr);
+	    state.protected_input || kept_filter_root ? state.expression_count.end() : state.expression_count.find(expr);
 	if (found != state.expression_count.end()) {
 		auto &node = found->second;
-		if (node.count > 1 && !BoundCaseOperandExpression::HasFreeReference(expr)) {
+		if (node.count > 1 && !BoundCaseOperandExpression::HasFreeReference(expr) &&
+		    !ExpressionBarrier::Contains(expr)) {
 			// this expression occurs more than once! push it into the projection
 			// check if it has already been pushed into the projection
 			auto alias = expr.GetAlias();
@@ -403,16 +404,17 @@ void PerformCSEReplacement(unique_ptr<Expression> &expr_ptr, CSEReplacementState
 	}
 	// this expression only occurs once, we can't perform CSE elimination
 	// look into the children to see if we can replace them
-	const auto save_inside_try = state.inside_try;
+	const auto save_protected_input = state.protected_input;
 	const auto expression_type = expr.GetExpressionType();
-	if (expression_type == ExpressionType::OPERATOR_TRY || expression_type == ExpressionType::OPERATOR_HAS_ERROR) {
-		state.inside_try = true;
+	if (expression_type == ExpressionType::OPERATOR_TRY || expression_type == ExpressionType::OPERATOR_HAS_ERROR ||
+	    ExpressionBarrier::IsBarrier(expr)) {
+		state.protected_input = true;
 	}
 	ExpressionIterator::EnumerateChildren(expr, [&](unique_ptr<Expression> &child) {
 		state.at_kept_filter_root = IsInlineAggregateFilter(state, expr, *child) && !child->IsVolatile();
 		PerformCSEReplacement(child, state);
 	});
-	state.inside_try = save_inside_try;
+	state.protected_input = save_protected_input;
 }
 
 bool KeepAggregateFilters(const LogicalOperator &op) {
@@ -670,7 +672,7 @@ void CommonSubExpressionOptimizer::ExtractCommonSubExpressions(LogicalOperator &
 	// check if there are any expressions to extract
 	bool perform_replacement = false;
 	for (auto &expr : state.expression_count) {
-		if (expr.second.count > 1) {
+		if (expr.second.count > 1 && !ExpressionBarrier::Contains(expr.first.get())) {
 			perform_replacement = true;
 			break;
 		}
