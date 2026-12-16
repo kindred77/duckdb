@@ -7,6 +7,7 @@
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
 
+#include "duckdb/optimizer/cbo/memo_search.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/common/map.hpp"
@@ -19,6 +20,7 @@
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
@@ -362,6 +364,115 @@ TEST_CASE("CBO native Join candidate coverage matches independent small-space en
 	CHECK(budget.GetConsumedWork(SearchWork::GENERATE) < *policy.work_limit);
 	CHECK_FALSE(budget.IsExhausted());
 	con.Rollback();
+}
+
+TEST_CASE("CBO Join generation resumes inside a split without refreshing the rule allowance",
+          "[cbo][cbo_join_rules][cbo_join_generation_resume]") {
+	const bool limited = GENERATE(false, true);
+	const bool residual = GENERATE(false, true);
+	CAPTURE(limited, residual);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cbo_growth(k INTEGER,v VARCHAR); "
+	                          "INSERT INTO cbo_growth VALUES (1,'a'),(1,'b'),(2,'x'),(NULL,'n')"));
+	auto sql = GrowingJoinSQL(4);
+	if (residual) {
+		sql += " AND coalesce(t0.k,t1.k)=t3.k";
+	}
+	struct Result {
+		vector<pair<idx_t, vector<idx_t>>> records;
+		idx_t generate;
+		idx_t insert;
+	};
+	auto run = [&](idx_t slice_size, bool invalidate = false) {
+		con.BeginTransaction();
+		Planner planner(*con.context);
+		auto input = JoinRuleInput(planner, con, sql);
+		Optimizer optimizer(*planner.binder, *con.context);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(input));
+		auto source = memo.GetRepresentativeExpressionId(root);
+		auto revision = memo.GetRevision();
+		NativeRuleRegistry registry;
+		auto rule = CreateNativeJoinRule();
+		// Separate deterministic scheduler slices from the production share of remaining work.
+		rule.remaining_work_divisor = nullopt;
+		rule.binding_limit = 1;
+		rule.work_limit = limited ? 1000 : 20000;
+		rule.promise = [&](GroupExpressionId expression, NativeRuleContext &) {
+			return source == expression && memo.GetRevision() == revision;
+		};
+		registry.RegisterRule(std::move(rule));
+		SearchBudget budget(*con.context, 100000);
+		NativeRuleSearch search(optimizer, memo, budget, registry);
+		auto &jobs = search.GetMemoSearch();
+		jobs.Prepare();
+		vector<SearchEvent> events;
+		SearchScheduler scheduler(budget, 100000, events);
+		jobs.ScheduleExploration(scheduler, root);
+		if (slice_size) {
+			idx_t pauses = 0;
+			for (; pauses < 5000 && search.GetCandidateRecords().empty(); pauses++) {
+				SearchBudget::WorkScope slice(budget, pauses ? slice_size : 512,
+				                              SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+				if (scheduler.ExecuteTasks() == SchedulerResult::COMPLETED) {
+					break;
+				}
+				if (search.GetCandidateRecords().empty() && search.GetRuleTriggers().empty()) {
+					CHECK(memo.GetRevision() == revision);
+				}
+				if (invalidate && pauses == 2) {
+					REQUIRE(budget.GetConsumedWork(SearchWork::GENERATE) > 256);
+					REQUIRE(search.GetCandidateRecords().empty());
+					REQUIRE(search.GetRuleTriggers().empty());
+					memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(10000)));
+					REQUIRE(memo.GetRevision() != revision);
+					break;
+				}
+			}
+			REQUIRE(pauses >= 2);
+			REQUIRE(pauses < 5000);
+		}
+		REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+		if (invalidate) {
+			CHECK(search.GetCandidateRecords().empty());
+			CHECK(search.GetRuleTriggers().empty());
+			CHECK(budget.GetConsumedWork(SearchWork::INSERT) == 0);
+			con.Rollback();
+			return Result {};
+		}
+		const auto expected = limited ? NativeRuleResult::WORK_LIMIT : NativeRuleResult::BINDING_LIMIT;
+		bool stopped = false;
+		for (auto &event : events) {
+			stopped |= event.type == SearchEventType::STATE && event.key.type == SearchTaskType::TRANSFORM &&
+			           event.key.object == source.index && event.state == static_cast<idx_t>(expected);
+		}
+		CHECK(stopped);
+		Result result;
+		for (auto &record : search.GetCandidateRecords()) {
+			result.records.emplace_back(record.insertion.expression.index, record.output_mapping);
+		}
+		REQUIRE_FALSE(result.records.empty());
+		REQUIRE(search.GetRuleTriggers().size() == 1);
+		CHECK(search.GetRuleTriggers()[0].candidates == result.records.size());
+		CHECK(search.GetRuleTriggers()[0].completed == !limited);
+		result.generate = budget.GetConsumedWork(SearchWork::GENERATE);
+		result.insert = budget.GetConsumedWork(SearchWork::INSERT);
+		con.Rollback();
+		return result;
+	};
+	auto serial = run(0);
+	for (idx_t slice_size : {2, 19}) {
+		CAPTURE(slice_size);
+		auto resumed = run(slice_size);
+		CHECK(resumed.records == serial.records);
+		CHECK(resumed.generate == serial.generate);
+		CHECK(resumed.insert == serial.insert);
+	}
+	run(19, true);
+	if (!limited && !residual) {
+		CHECK(serial.records.size() == 40);
+	}
 }
 
 TEST_CASE("CBO bounded growing Joins execute the fixed priced native root repeatedly",

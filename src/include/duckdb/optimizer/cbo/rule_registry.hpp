@@ -47,7 +47,10 @@ private:
 class NativeCandidateEmitter {
 public:
 	using Generator = std::function<void(const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &)>;
-	//! Resume from owned intermediate data before any candidate of this binding has been emitted.
+	//! A resumable batch may also retain a private prefix of staged candidates.
+	bool CanResumeBatch() const {
+		return batch_work != nullptr;
+	}
 	void Suspend(Generator resume);
 	bool EmitPlanCandidate(NativeCandidatePlan plan, vector<idx_t> output_mapping = {});
 	//! Retain both objects in the generator if emission stops before staging.
@@ -66,8 +69,10 @@ private:
 		vector<idx_t> output_mapping;
 		optional<NativeCandidatePlan> plan;
 	};
-	NativeCandidateEmitter(SearchBudget &budget, GroupExpressionId source, optional_ptr<idx_t> deferred_work);
+	NativeCandidateEmitter(SearchBudget &budget, GroupExpressionId source, optional_ptr<idx_t> deferred_work,
+	                       optional_ptr<idx_t> batch_work);
 	optional_ptr<idx_t> deferred_work;
+	optional_ptr<idx_t> batch_work;
 	SearchBudget &budget;
 	GroupExpressionId source;
 	vector<Candidate> candidates;
@@ -86,6 +91,8 @@ struct NativeRuleDefinition {
 	optional<idx_t> binding_limit;
 	optional<idx_t> work_limit;
 	optional<idx_t> remaining_work_divisor;
+	//! A fully bound generator can resume after staging a prefix without rerunning its legality check.
+	bool resumable_batch = false;
 	//! Restrict statistics reads to opaque inputs whose representative has this type.
 	optional<LogicalOperatorType> statistics_boundary_type;
 	//! Read filter facts from the direct children of a matching root operator of this type.
@@ -277,6 +284,10 @@ private:
 		idx_t next_candidate = 0;
 		idx_t insert_work = 0;
 		idx_t generation_work = 0;
+		optional<idx_t> remaining_rule_work;
+		idx_t finished_bindings = 0;
+		idx_t batch_candidates = 0;
+		idx_t batch_work = 0;
 		optional<NativeRuleTrigger> pending_trigger;
 		NativeCandidateEmitter::Generator resume_generation;
 		idx_t memo_version = 0;

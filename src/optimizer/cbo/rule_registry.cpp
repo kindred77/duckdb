@@ -27,12 +27,12 @@ bool NativeRuleContext::OptimizerDisabled(OptimizerType type) const {
 }
 
 NativeCandidateEmitter::NativeCandidateEmitter(SearchBudget &budget_p, GroupExpressionId source_p,
-                                               optional_ptr<idx_t> deferred_work_p)
-    : deferred_work(deferred_work_p), budget(budget_p), source(source_p) {
+                                               optional_ptr<idx_t> deferred_work_p, optional_ptr<idx_t> batch_work_p)
+    : deferred_work(deferred_work_p), batch_work(batch_work_p), budget(budget_p), source(source_p) {
 }
 
 void NativeCandidateEmitter::Suspend(Generator resume) {
-	if (!budget.IsExhausted() || !candidates.empty() || !resume) {
+	if (!budget.IsExhausted() || (!candidates.empty() && !CanResumeBatch()) || !resume) {
 		throw InternalException("Invalid native rule generation suspension");
 	}
 	continuation = std::move(resume);
@@ -62,11 +62,15 @@ bool NativeCandidateEmitter::TryEmitPreparedPlan(NativeCandidatePlan &plan, vect
 	// Charge at least one unit per emission. A resumable job can finish charging a large plan after the callback.
 	const auto nodes = plan.GetExpressionCount();
 	const auto immediate = deferred_work && nodes > budget.GetRemainingWork() ? idx_t(1) : nodes;
-	for (idx_t i = 0; i < immediate; i++) {
+	idx_t local_work = 0;
+	auto &paid = batch_work ? *batch_work : local_work;
+	while (paid < immediate) {
 		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
 			return false;
 		}
+		paid++;
 	}
+	paid = 0;
 	if (immediate < nodes) {
 		*deferred_work += nodes - immediate;
 	}
@@ -95,6 +99,9 @@ RuleId NativeRuleRegistry::RegisterRule(NativeRuleDefinition rule) {
 	}
 	if (rule.filter_inputs && rule.filter_input_parent_type) {
 		throw InvalidInputException("Filter fact inputs require either a parent type or a callback");
+	}
+	if (rule.resumable_batch && rule.dependency != NativeRuleDependency::BINDING_EXPRESSIONS) {
+		throw InvalidInputException("Resumable batches require fully bound expression dependencies");
 	}
 	if (rule.remaining_work_divisor && *rule.remaining_work_divisor < 2) {
 		throw InvalidInputException("Native rule work share requires a divisor of at least two");
@@ -775,11 +782,12 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 		bound_work(budget.GetRemainingWork() / *rule.remaining_work_divisor);
 	}
 	const bool resumable = continuation && budget.HasLocalLimit() && !budget.HasThrowingWorkLimit();
-	if (resumable && !saved && !binding_limit && !work_limit) {
+	if (resumable && !saved && (rule.resumable_batch || (!binding_limit && !work_limit))) {
 		saved = make_uniq<ApplicationProgress>();
 		saved->memo_version = memo.GetVersion();
 		saved->memo_revision = memo.GetRevision();
 		saved->scope = application_scope;
+		saved->remaining_rule_work = work_limit;
 		saved->cursor = make_uniq<NativeBindingCursor>(memo, expression, rule.pattern, budget);
 	}
 	ApplicationProgress scratch;
@@ -797,7 +805,8 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 		application_reads = checkpoint;
 	}
 	{
-		SearchBudget::WorkScope work(budget, work_limit);
+		const auto work_start = budget.GetConsumedWork();
+		SearchBudget::WorkScope work(budget, saved ? saved->remaining_rule_work : work_limit);
 		auto finish_generation = [&]() {
 			while (progress.generation_work) {
 				if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
@@ -841,18 +850,21 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 			auto trigger_index = triggers.size();
 			triggers.push_back({rule_id, group, binding.expression, memo.GetVersion()});
 			auto &trigger = triggers[trigger_index];
-			trigger.legal = rule.legal(binding, context);
+			const bool resume_batch = rule.resumable_batch && progress.resume_generation;
+			trigger.legal = resume_batch || rule.legal(binding, context);
 			if (trigger.legal) {
-				if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+				if (!resume_batch && !budget.TryConsumeWork(SearchWork::GENERATE)) {
 					if (saved) {
 						triggers.pop_back();
 					}
 					return false;
 				}
 				idx_t deferred_work = 0;
-				NativeCandidateEmitter emit(budget, binding.expression, saved ? &deferred_work : nullptr);
+				NativeCandidateEmitter emit(budget, binding.expression,
+				                            saved && !rule.resumable_batch ? &deferred_work : nullptr,
+				                            saved && rule.resumable_batch ? &progress.batch_work : nullptr);
 				auto stage = [&]() {
-					trigger.candidates = emit.candidates.size();
+					trigger.candidates = progress.batch_candidates + emit.candidates.size();
 					for (auto &candidate : emit.candidates) {
 						progress.staged.push_back(std::move(candidate));
 					}
@@ -870,6 +882,10 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 					progress.generation_work = deferred_work;
 					stage();
 				} else if (emit.continuation) {
+					if (rule.resumable_batch) {
+						stage();
+						progress.batch_candidates = trigger.candidates;
+					}
 					progress.resume_generation = std::move(emit.continuation);
 				}
 			}
@@ -890,7 +906,6 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 			}
 			return completed;
 		};
-		idx_t bindings = 0;
 		bool limited = false;
 		try {
 			NativeBindingCursor::ReadCallback on_read;
@@ -919,13 +934,14 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 				};
 			}
 			auto emit = [&](const MemoBinding &binding) {
-				bindings++;
 				if (!apply_binding(binding)) {
 					return false;
 				}
 				// A resumed binding may now be rejected or already present in the history.
 				progress.resume_generation = nullptr;
-				limited = binding_limit && bindings >= *binding_limit;
+				progress.batch_candidates = 0;
+				progress.finished_bindings++;
+				limited = binding_limit && progress.finished_bindings >= *binding_limit;
 				return !limited;
 			};
 			auto result = saved
@@ -949,6 +965,9 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 			}
 			if (result == MemoMatchResult::BUDGET_EXHAUSTED) {
 				if (saved) {
+					if (saved->remaining_rule_work) {
+						*saved->remaining_rule_work -= budget.GetConsumedWork() - work_start;
+					}
 					*continuation = std::move(saved);
 				}
 				return NativeRuleResult::BUDGET_EXHAUSTED;
@@ -979,6 +998,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	}
 	if (saved) {
 		saved->cursor.reset();
+		saved->resume_generation = nullptr;
 		saved->publication_result = stop;
 		return PublishApplication(std::move(saved), *continuation);
 	}

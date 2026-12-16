@@ -8,6 +8,7 @@ void RegisterNativeRowNumberRules(NativeRuleRegistry &registry);
 void RegisterNativeAggregateRules(NativeRuleRegistry &registry);
 void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry);
 void RegisterNativeSetOperationRules(NativeRuleRegistry &registry);
+NativeRuleDefinition CreateNativeJoinRule();
 void RegisterNativeJoinRules(NativeRuleRegistry &registry);
 void RegisterNativeTopNRules(NativeRuleRegistry &registry);
 void RegisterNativeScanRules(NativeRuleRegistry &registry);
