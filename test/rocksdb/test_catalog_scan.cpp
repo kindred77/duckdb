@@ -8023,6 +8023,7 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 	const auto write_probe_mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WIDE_WRITE_PROBE");
 	const bool write_probe = !write_probe_mode.empty();
 	const bool write_compare = write_probe_mode == "compare";
+	const bool stage_trace = write_compare && FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_STAGE_TRACE") == "1";
 	const bool write_cpu = write_compare || write_probe_mode == "cpu";
 	const bool planning_probe = write_probe_mode == "planning";
 	const bool commit_probe = write_probe_mode == "commit";
@@ -8684,10 +8685,24 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 					}
 				}
 			};
+			if (stage_trace) {
+				Execute(writer,
+				        "SET enable_logging=true; SET logging_level='debug'; SET disabled_log_types='QueryLog'; "
+				        "SET logging_mode='disable_selected'");
+			}
 			probe("changed_128", assignments, "id>=1408 AND id<1536");
 			probe("changed_1", assignments, "id=1408");
 			probe("column_128", assignments.substr(0, assignments.find(",v1=")), "id>=1408 AND id<1536");
 			probe("identical_128", assignments, "id>=1024 AND id<1152");
+			if (stage_trace) {
+				Logger::Flush(*host.instance);
+				Execute(writer, "SET enable_logging=false");
+				Execute(
+				    writer,
+				    "COPY (SELECT timestamp,message FROM duckdb_logs() WHERE starts_with(message,'Rocks mutation ') "
+				    "OR starts_with(message,'Rocks Delta merge ') ORDER BY timestamp) TO " +
+				        SQLString::ToString(proof_path + ".wide_mutation_profile.csv") + " (FORMAT CSV, HEADER)");
+			}
 			if (capacity_probe) {
 				prepared_work = open(".wide_capacity_prepared.csv", prepared_header);
 				probe("before_fold", assignments, "id>=1408 AND id<1536");

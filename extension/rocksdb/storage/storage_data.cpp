@@ -835,6 +835,40 @@ RowGroupId SelectAppendGroup(TransactionCore &transaction, TableId table, Tablet
 	transaction.pending.tablet_heads.insert_or_assign({table, tablet}, head);
 	return head.active_group_id;
 }
+class MutationStageProfiler {
+public:
+	explicit MutationStageProfiler(Logger &logger)
+	    : logger(logger), enabled(logger.ShouldLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG)) {
+		if (enabled) {
+			timer.Start();
+		}
+	}
+	void Mark(idx_t index) {
+		if (enabled) {
+			durations[index] = timer.ElapsedNanos();
+			timer.Start();
+		}
+	}
+	void Log(const char *scope, MutationKind kind, idx_t rows, idx_t columns) {
+		if (enabled) {
+			try {
+				logger.WriteLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG,
+				                "Rocks mutation %s kind=%u rows=%llu columns=%llu p0_ns=%llu p1_ns=%llu "
+				                "p2_ns=%llu p3_ns=%llu p4_ns=%llu",
+				                scope, uint32_t(kind), rows, columns, durations[0], durations[1], durations[2],
+				                durations[3], durations[4]);
+			} catch (...) {
+			}
+		}
+	}
+
+private:
+	Logger &logger;
+	bool enabled;
+	Profiler timer;
+	std::array<idx_t, 5> durations {};
+};
+
 void StageSynopsis(TransactionCore &transaction, const StorageColumn &column, TableId table, TabletId tablet,
                    const synopsis::ColumnSynopsis &summary) {
 	const auto key =
@@ -906,6 +940,8 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
                     std::span<const uint32_t> append_page_bytes = {}, uint64_t append_bytes = 0,
                     std::span<const std::optional<PrimaryLocation>> resolved = {},
                     const std::function<void(RowGroupId, idx_t, const DataChunk &)> &rewrite_output = {}) {
+	auto &logger = Logger::Get(transaction.snapshot->domain->manager.GetDatabase());
+	MutationStageProfiler stage_profile(logger);
 	transaction.CheckMutation();
 	auto &domain = *transaction.snapshot->domain;
 	Require(kind == MutationKind::INSERT || kind == MutationKind::UPDATE || kind == MutationKind::DELETE,
@@ -971,6 +1007,7 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 	};
 	std::map<uint64_t, Group> groups;
 	vector<uint32_t> delete_positions;
+	stage_profile.Mark(0);
 	for (idx_t index = 0; index < count; ++index) {
 		RowTarget target;
 		if (kind == MutationKind::INSERT) {
@@ -1113,9 +1150,11 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 			transaction.pending.bases[{table_id, tablet, group_id}].push_back(std::move(entry));
 		}
 	}
+	stage_profile.Mark(1);
 	if (kind == MutationKind::UPDATE) {
 		DirtySynopsis(transaction, table, tablet, row_group, columns, targets);
 	}
+	stage_profile.Mark(2);
 	for (auto &entry : groups) {
 		auto &group = entry.second;
 		vector<idx_t> order;
@@ -1131,7 +1170,6 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 			positions.push_back(group.positions[order[index]]);
 			selection.set_index(index, group.selection[order[index]]);
 		}
-		auto &logger = Logger::Get(domain.manager.GetDatabase());
 		const bool trace = logger.ShouldLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG);
 		for (idx_t column = 0; column < columns.size(); ++column) {
 			if (columns[column] == table.definition.primary_key_column) {
@@ -1263,6 +1301,7 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 			transaction.pending.deltas.insert_or_assign(private_key, std::move(value));
 		}
 	}
+	stage_profile.Mark(3);
 	if (kind == MutationKind::INSERT) {
 		Require(append_page_bytes.size() == input.ColumnCount(), "Missing original append page sizes");
 		transaction.Charge(table.definition.columns.size() * sizeof(StoragePageEntry) * 6);
@@ -1290,10 +1329,13 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 	}
 	transaction.pending.row_groups.insert_or_assign({table_id, tablet, row_group.row_group_id}, row_group);
 	transaction.pending.tables.insert_or_assign(table_id, table);
+	stage_profile.Mark(4);
+	stage_profile.Log("group", kind, count, columns.size());
 }
 
 void StageData(TransactionCore &transaction, TableId table, TabletId tablet, MutationKind kind, const DataChunk &input,
                std::span<const uint32_t> columns, std::span<const RowTarget> targets) {
+	MutationStageProfiler stage_profile(Logger::Get(transaction.snapshot->domain->manager.GetDatabase()));
 	transaction.CheckMutation();
 	auto &domain = *transaction.snapshot->domain;
 	Require(kind == MutationKind::INSERT || kind == MutationKind::UPDATE || kind == MutationKind::DELETE,
@@ -1340,6 +1382,7 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 		return;
 	}
 	transaction.TouchTablet(table, tablet);
+	stage_profile.Mark(0);
 	unique_ptr<Reservation> lookup_metadata;
 	vector<std::optional<PrimaryLocation>> resolved;
 	if (kind != MutationKind::INSERT) {
@@ -1379,6 +1422,7 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 			        "Storage target identity or layout is stale");
 		}
 	}
+	stage_profile.Mark(1);
 	idx_t offset = 0;
 	while (offset < count) {
 		RowGroupId id = kind == MutationKind::INSERT ? 0 : targets[offset].location.row_group_id;
@@ -1405,6 +1449,8 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 		                   : std::span<const std::optional<PrimaryLocation>>(resolved).subspan(offset, length));
 		offset += length;
 	}
+	stage_profile.Mark(2);
+	stage_profile.Log("batch", kind, count, columns.size());
 }
 
 static void BindReadDataCache(ReadDataCache::State &bound, const SnapshotCore &snapshot, const MetadataChanges *overlay,
