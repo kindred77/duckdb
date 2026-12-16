@@ -119,19 +119,18 @@ public:
 		}
 		return result;
 	}
-	ImplementationTemplateBatch GetImplementationTemplates(GroupExpressionId expression,
-	                                                       SearchBudget &budget) override {
+	bool AppendImplementationTemplates(GroupExpressionId expression, SearchBudget &budget,
+	                                   ImplementationTemplateCursor &cursor) override {
 		if (on_templates) {
 			on_templates();
 		}
-		ImplementationTemplateBatch result;
-		for (auto &candidate : candidates) {
+		for (; cursor.next_input < candidates.size(); cursor.next_input++) {
+			auto &candidate = candidates[cursor.next_input];
 			if (candidate.expression != expression || candidate.enforcer) {
 				continue;
 			}
 			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
-				result.complete = false;
-				break;
+				return false;
 			}
 			PhysicalExpressionDescriptor physical;
 			physical.origin = expression;
@@ -141,9 +140,9 @@ public:
 			if (level != levels.end()) {
 				physical.optimization_level = level->second;
 			}
-			result.expressions.push_back({std::move(physical), candidate.children});
+			cursor.expressions.push_back({std::move(physical), candidate.children});
 		}
-		return result;
+		return true;
 	}
 	SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
 	                                      const SearchEnvironment &, SearchBudget &budget) override {
@@ -2465,10 +2464,11 @@ TEST_CASE("CBO child statistics requests follow each selected prefix cost contex
 	con.Rollback();
 }
 
-TEST_CASE("CBO retries an interrupted implementation factory before publishing templates",
+TEST_CASE("CBO resumes an interrupted implementation factory before publishing templates",
           "[cbo][cbo_implementation_jobs][cbo_implementation_resume]") {
 	const idx_t prefix = GENERATE(0, 1, 2);
-	CAPTURE(prefix);
+	const bool change_version = GENERATE(false, true);
+	CAPTURE(prefix, change_version);
 	DuckDB db(nullptr);
 	Connection con(db);
 	Memo memo;
@@ -2497,7 +2497,15 @@ TEST_CASE("CBO retries an interrupted implementation factory before publishing t
 		REQUIRE(stage.IsSearchStopped());
 		REQUIRE(memo.GetGroupExpressions(root).size() == 1);
 	}
+	if (change_version) {
+		provider.version++;
+		REQUIRE_THROWS_WITH(scheduler.ExecuteTasks(), Catch::Contains("Inputs changed during CBO implementation"));
+		CHECK(memo.GetGroupExpressions(root).size() == 1);
+		return;
+	}
+	auto before = budget.GetConsumedWork(SearchWork::GENERATE);
 	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	CHECK(budget.GetConsumedWork(SearchWork::GENERATE) - before == 3 - prefix);
 	CHECK(calls == 2);
 	auto members = memo.GetGroupExpressions(root);
 	REQUIRE(members.size() == 4);
@@ -2505,6 +2513,45 @@ TEST_CASE("CBO retries an interrupted implementation factory before publishing t
 		CHECK(memo.GetPhysicalExpression(members[i]).implementation == PhysicalOperatorId(i));
 	}
 	CHECK(jobs.GetState(root) == MemoState::IMPLEMENTED);
+}
+
+TEST_CASE("CBO native template cursor enumerates aggregate implementations one at a time",
+          "[cbo][cbo_implementation_jobs][cbo_implementation_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT count(*) FROM range(8)");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	if (memo.GetOperatorSnapshot(source).GetOperator().type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		source = memo.GetRepresentativeExpressionId(memo.GetChildGroups(source).at(0));
+	}
+	REQUIRE(memo.GetOperatorSnapshot(source).GetOperator().type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	auto expected = provider.GetImplementationTemplates(source, budget);
+	REQUIRE(expected.complete);
+	REQUIRE(expected.expressions.size() > 1);
+	ImplementationTemplateCursor cursor;
+	for (idx_t i = 0; i < expected.expressions.size(); i++) {
+		SearchBudget::WorkScope stage(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		const auto complete = provider.AppendImplementationTemplates(source, budget, cursor);
+		CHECK(complete == (i + 1 == expected.expressions.size()));
+		CHECK(stage.IsSearchStopped() == !complete);
+		REQUIRE(cursor.expressions.size() == i + 1);
+		auto &actual = cursor.expressions[i];
+		auto &reference = expected.expressions[i];
+		CHECK(actual.physical.origin == source);
+		CHECK(actual.physical.implementation == reference.physical.implementation);
+		CHECK(actual.physical.optimization_level == reference.physical.optimization_level);
+		CHECK(actual.children == reference.children);
+	}
+	con.Rollback();
 }
 
 TEST_CASE("CBO implementation resumes wide logical and physical child lists",
@@ -2563,8 +2610,11 @@ TEST_CASE("CBO implementation resumes wide logical and physical child lists",
 
 TEST_CASE("CBO implementation visits every group member across stage stops",
           "[cbo][cbo_implementation_jobs][cbo_implementation_resume]") {
+	const bool native = GENERATE(false, true);
+	CAPTURE(native);
 	DuckDB db(nullptr);
 	Connection con(db);
+	con.BeginTransaction();
 	Memo memo;
 	auto project = [](idx_t table) {
 		vector<unique_ptr<Expression>> columns;
@@ -2575,7 +2625,11 @@ TEST_CASE("CBO implementation visits every group member across stage stops",
 		return plan;
 	};
 	const idx_t width = 48;
-	auto root = memo.InsertLogicalPlan(project(1));
+	auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+	filter->children.push_back(project(1));
+	filter->ResolveOperatorTypes();
+	auto target = memo.InsertLogicalPlan(std::move(filter));
+	auto root = memo.GetChildGroups(memo.GetRepresentativeExpressionId(target)).front();
 	auto source = memo.GetRepresentativeExpressionId(root);
 	for (idx_t i = 1; i < width; i++) {
 		auto snapshot = NativeOperatorSnapshot::CaptureOperator(project(i + 1));
@@ -2590,10 +2644,14 @@ TEST_CASE("CBO implementation visits every group member across stage stops",
 		provider.candidates.push_back(std::move(candidate));
 	}
 	SearchBudget budget(*con.context, 100000);
-	MemoSearch jobs(memo, budget, nullptr, &provider);
+	const auto logical_count = memo.GetExpressionCount();
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider factory(*con.context, memo, statistics);
+	PhysicalCandidateProvider &selected = native ? static_cast<PhysicalCandidateProvider &>(factory) : provider;
+	MemoSearch jobs(memo, budget, nullptr, &selected);
 	jobs.Prepare();
 	SearchScheduler scheduler(budget, 10000);
-	jobs.ScheduleImplementation(scheduler, root);
+	jobs.ScheduleImplementation(scheduler, native ? target : root);
 	idx_t stops = 0;
 	for (;;) {
 		SearchBudget::WorkScope stage(budget, 32, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
@@ -2616,6 +2674,12 @@ TEST_CASE("CBO implementation visits every group member across stage stops",
 		}
 	}
 	CHECK(members.empty());
+	if (native) {
+		CHECK(jobs.GetState(target) == MemoState::IMPLEMENTED);
+		CHECK(memo.GetGroupExpressions(target).size() == 2);
+		CHECK(budget.GetConsumedWork(SearchWork::GENERATE) == logical_count + width);
+	}
+	con.Rollback();
 }
 
 TEST_CASE("CBO implementation closure precedes parent request preparation", "[cbo][cbo_implementation_jobs]") {
@@ -2685,13 +2749,13 @@ public:
 	unordered_map<idx_t, idx_t> prepared;
 	unordered_map<idx_t, vector<idx_t>> seed_versions;
 
-	ImplementationTemplateBatch GetImplementationTemplates(GroupExpressionId expression,
-	                                                       SearchBudget &budget) override {
+	bool AppendImplementationTemplates(GroupExpressionId expression, SearchBudget &budget,
+	                                   ImplementationTemplateCursor &cursor) override {
 		if (exhaust && memo.GetVersion() != initial_version) {
 			while (budget.TryConsumeWork(SearchWork::CONTEXT)) {
 			}
 		}
-		return NativePhysicalCandidateProvider::GetImplementationTemplates(expression, budget);
+		return NativePhysicalCandidateProvider::AppendImplementationTemplates(expression, budget, cursor);
 	}
 
 private:

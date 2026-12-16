@@ -90,7 +90,8 @@ public:
 	                                           const SearchEnvironment &environment, SearchBudget &budget) override;
 	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
 	                                          const SearchEnvironment &environment, SearchBudget &budget) override;
-	ImplementationTemplateBatch GetImplementationTemplates(GroupExpressionId expression, SearchBudget &budget) override;
+	bool AppendImplementationTemplates(GroupExpressionId expression, SearchBudget &budget,
+	                                   ImplementationTemplateCursor &cursor) override;
 	SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
 	                                      const SearchEnvironment &environment, SearchBudget &budget) override;
 	SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget) override;

@@ -218,6 +218,14 @@ struct ImplementationTemplateBatch {
 	bool complete = true;
 };
 
+//! Owned by one implementation job for a single logical expression and provider version.
+struct ImplementationTemplateCursor {
+	vector<ImplementationTemplate> expressions;
+	vector<GroupExpressionId> inputs;
+	idx_t next_input = 0;
+	bool matched_input = false;
+};
+
 class PhysicalCandidateProvider {
 public:
 	virtual ~PhysicalCandidateProvider() = default;
@@ -239,8 +247,14 @@ public:
 		}
 		return result;
 	}
-	virtual ImplementationTemplateBatch GetImplementationTemplates(GroupExpressionId expression,
-	                                                               SearchBudget &budget) = 0;
+	ImplementationTemplateBatch GetImplementationTemplates(GroupExpressionId expression, SearchBudget &budget) {
+		ImplementationTemplateCursor cursor;
+		const bool complete = AppendImplementationTemplates(expression, budget, cursor);
+		return {std::move(cursor.expressions), complete};
+	}
+	//! Return false only at a budget stop. The next call continues the same unpublished batch.
+	virtual bool AppendImplementationTemplates(GroupExpressionId expression, SearchBudget &budget,
+	                                           ImplementationTemplateCursor &cursor) = 0;
 	virtual SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
 	                                              const SearchEnvironment &environment, SearchBudget &budget) = 0;
 	virtual optional<RequiredProperties> GetCTEProducerRequest(const CostContext &selected, SearchBudget &budget) {
