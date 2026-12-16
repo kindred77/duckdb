@@ -1578,6 +1578,53 @@ TEST_CASE("Column page encoding defines every byte in previously dirty output", 
 	}
 }
 
+TEST_CASE("All-valid numeric pages preserve physical bits and reject invalid validity metadata",
+          "[rocks_numeric_page_validity]") {
+	constexpr idx_t count = 65, limit = 1 << 20;
+	auto &allocator = Allocator::DefaultAllocator();
+	for (const auto &type : {LogicalType::BIGINT, LogicalType::DOUBLE}) {
+		Vector input(type, count);
+		for (idx_t i = 0; i < count; ++i) {
+			const uint64_t bits = i == 0 ? 0x8000000000000000ULL : 0x7ff8000000000000ULL + i;
+			input.SetValue(i, type == LogicalType::BIGINT ? Value::BIGINT(std::bit_cast<int64_t>(bits))
+			                                              : Value::DOUBLE(std::bit_cast<double>(bits)));
+		}
+		FlatVector::SetSize(input, count);
+		auto plain = EncodeColumnPage(input, 0, count, allocator, limit, false);
+		Vector output(type, nullptr);
+		for (bool compress : {false, true}) {
+			auto encoded = EncodeColumnPage(input, 0, count, allocator, limit, compress);
+			auto view = encoded.View();
+			view.null_count.reset();
+			DecodeColumnPage(view, allocator, output, limit);
+			REQUIRE(EncodeColumnPage(output, 0, count, allocator, limit, false).View().bytes == plain.View().bytes);
+		}
+		auto bad = plain.View();
+		auto truncated = bad;
+		truncated.bytes.remove_suffix(1);
+		--truncated.decoded_length;
+		REQUIRE_THROWS(DecodeColumnPage(truncated, allocator, output, limit));
+		bad.null_count = 1;
+		REQUIRE_THROWS(DecodeColumnPage(bad, allocator, output, limit));
+		bad.null_count.reset();
+		plain.bytes.get()[8] |= 2;
+		REQUIRE_THROWS(DecodeColumnPage(bad, allocator, output, limit));
+		plain.bytes.get()[8] = 0;
+		REQUIRE_THROWS(DecodeColumnPage(bad, allocator, output, limit));
+		plain.bytes.get()[8] = 1;
+		REQUIRE(EncodeColumnPage(output, 0, count, allocator, limit, false).View().bytes == plain.View().bytes);
+		DataChunk scratch;
+		scratch.Initialize(allocator, {type}, count + 1);
+		scratch.SetChildCardinality(1);
+		FlatVector::ValidityMutable(scratch.data[0]).SetAllInvalid(count + 1);
+		AppendColumnPageInto(plain.View(), allocator, scratch, {}, limit);
+		REQUIRE(scratch.size() == count + 1);
+		REQUIRE(scratch.GetValue(0, 0).IsNull());
+		auto appended = EncodeColumnPage(scratch.data[0], 1, count, allocator, limit, false);
+		REQUIRE(appended.View().bytes == plain.View().bytes);
+	}
+}
+
 TEST_CASE("Complete column decoding scatters directly into owned private values", "[rocks_page_direct_scatter]") {
 	constexpr idx_t count = 9, capacity = 18, limit = 1024 * 1024;
 	auto &allocator = Allocator::DefaultAllocator();

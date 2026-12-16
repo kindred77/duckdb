@@ -260,13 +260,15 @@ struct ColumnCodec {
 	               optional_ptr<const std::span<const idx_t>>);
 	void (*scatter)(const Vector &, std::span<const ColumnScatterPosition>, Vector &);
 	bool initializes_payload;
+	// Nonzero only when all bit patterns are valid and match the little-endian vector representation.
+	idx_t native_width = 0;
 };
 
 constexpr ColumnCodec COLUMN_CODECS[] = {
     {LogicalTypeId::BIGINT, 1, 1, Measure<int64_t>, EncodeValues<int64_t>, DecodeValues<int64_t>,
-     ScatterValues<int64_t>, false},
+     ScatterValues<int64_t>, false, sizeof(int64_t)},
     {LogicalTypeId::DOUBLE, 2, 1, Measure<double>, EncodeValues<double>, DecodeValues<double>, ScatterValues<double>,
-     false},
+     false, sizeof(double)},
     {LogicalTypeId::BOOLEAN, 3, 1, Measure<bool>, EncodeValues<bool>, DecodeValues<bool>, ScatterValues<bool>, false},
     {LogicalTypeId::VARCHAR, 4, 2, Measure<string_t>, EncodeValues<string_t>, DecodeValues<string_t>,
      ScatterValues<string_t>, true}};
@@ -493,6 +495,18 @@ static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &alloca
 		staging.SetChildCardinality(0);
 	} else {
 		staging.Reset();
+	}
+	if constexpr (std::endian::native == std::endian::little) {
+		if (codec.native_width && valid && valid == page.row_count &&
+		    page.decoded_length - validity_bytes == valid * codec.native_width) {
+			auto &output = staging.data[0];
+			output.CheckCapacity(offset + valid);
+			memcpy(FlatVector::GetDataMutable(output) + offset * codec.native_width, data + validity_bytes,
+			       valid * codec.native_width);
+			FlatVector::SetSize(output, offset + valid);
+			staging.CheckCardinality(offset + valid);
+			return;
+		}
 	}
 	optional_ptr<AllocatedData> owned;
 	if (page.compression == 1 && decoded.GetAllocator().get() == staging.data[0].Buffer().GetAllocator().get()) {
