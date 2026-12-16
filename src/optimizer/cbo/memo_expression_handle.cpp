@@ -11,7 +11,8 @@ MemoExpressionHandle::MemoExpressionHandle(const Memo &memo_p, GroupId group_p, 
 }
 
 optional<MemoExpressionHandle> MemoExpressionHandle::Attach(const Memo &memo, GroupId group,
-                                                            GroupExpressionId expression, SearchBudget &budget) {
+                                                            GroupExpressionId expression, SearchBudget &budget,
+                                                            optional_ptr<InputProgress> progress) {
 	if (!memo.IsLogicalExpression(expression) ||
 	    memo.ResolveGroup(group) != memo.ResolveGroup(memo.GetExpressionGroup(expression))) {
 		throw InternalException("Memo property handle requires a logical member of the requested group");
@@ -28,31 +29,55 @@ optional<MemoExpressionHandle> MemoExpressionHandle::Attach(const Memo &memo, Gr
 		auto &snapshot = memo.GetOperatorSnapshot(expression);
 		auto &children = memo.GetChildGroups(expression);
 		auto &expected = snapshot.GetChildOutputTypes();
-		for (idx_t child = 0; child < children.size(); child++) {
+		if (progress && (progress->revision != memo.GetRevision() || progress->expression != expression ||
+		                 progress->group != group)) {
+			*progress = InputProgress();
+			progress->revision = memo.GetRevision();
+			progress->expression = expression;
+			progress->group = group;
+		}
+		optional<MemoSlotMapping> local;
+		auto &mapping = progress ? progress->mapping : local;
+		auto get_mapping = [&](GroupId from, GroupId to) -> const MemoSlotMapping & {
+			if (!mapping) {
+				mapping = memo.GetSlotMapping(from, to, work, progress ? &progress->walk : nullptr);
+			}
+			return *mapping;
+		};
+		idx_t first_child = 0, first_column = 0;
+		auto &child = progress ? progress->child : first_child;
+		auto &column = progress ? progress->column : first_column;
+		for (; child < children.size(); child++) {
 			work();
-			auto layout = memo.GetOutputLayout(children[child], work);
+			const auto canonical = memo.ResolveGroup(children[child]);
+			const auto &slots = get_mapping(children[child], canonical);
+			auto layout = memo.GetOutputLayout(canonical, work);
 			if (layout.GetColumnCount() != expected[child].size()) {
 				throw InternalException("Memo property child output type or position changed");
 			}
-			for (idx_t column = 0; column < layout.GetColumnCount(); column++) {
+			for (; column < layout.GetColumnCount(); column++) {
 				work();
-				if (!layout.GetType(column).EqualsIncludingCollation(expected[child][column])) {
+				if (!layout.GetType(slots.GetTarget(column)).EqualsIncludingCollation(expected[child][column])) {
 					throw InternalException("Memo property child output type or position changed");
 				}
 			}
+			mapping = nullopt;
+			column = 0;
 		}
-		auto &bindings = snapshot.GetOutputBindings();
-		auto owner = memo.GetExpressionGroup(expression);
-		if (group == owner) {
-			for (auto binding : bindings) {
-				work();
-				result.outputs.push_back(binding);
+		const auto &output_mapping = get_mapping(group, memo.GetExpressionGroup(expression));
+		if (!output_mapping.IsIdentity()) {
+			auto &bindings = snapshot.GetOutputBindings();
+			shared_ptr<vector<ColumnBinding>> temporary;
+			auto &outputs = progress ? progress->reordered : temporary;
+			if (!outputs) {
+				outputs = make_shared_ptr<vector<ColumnBinding>>();
+				outputs->reserve(output_mapping.GetColumnCount());
 			}
-		} else {
-			for (auto slot : memo.GetGroupSlotMapping(group, owner, work)) {
+			while (outputs->size() < output_mapping.GetColumnCount()) {
 				work();
-				result.outputs.push_back(bindings.at(slot));
+				outputs->push_back(bindings.at(output_mapping.GetTarget(outputs->size())));
 			}
+			result.outputs = outputs;
 		}
 	} catch (const Incomplete &) {
 		return nullopt;
@@ -74,7 +99,8 @@ const LogicalOperator &MemoExpressionHandle::GetOperator() const {
 
 const vector<ColumnBinding> &MemoExpressionHandle::GetOutputBindings() const {
 	CheckCurrent();
-	return outputs;
+	// Only reordered layouts own a separate binding vector.
+	return outputs ? *outputs : memo.GetOperatorSnapshot(expression).GetOutputBindings();
 }
 
 const vector<vector<ColumnBinding>> &MemoExpressionHandle::GetChildBindings() const {
@@ -87,7 +113,8 @@ GroupId MemoExpressionHandle::GetChildGroup(idx_t child) const {
 	return memo.GetChildGroups(expression).at(child);
 }
 
-optional<CommonSubExpressionAnalysis> MemoExpressionHandle::AnalyzeCommonSubExpressions() const {
+optional<CommonSubExpressionAnalysis>
+MemoExpressionHandle::AnalyzeCommonSubExpressions(optional_ptr<InputProgress> progress) const {
 	const auto &op = GetOperator();
 	const auto &inputs = GetChildBindings();
 	if (inputs.size() != 1) {
@@ -100,7 +127,8 @@ optional<CommonSubExpressionAnalysis> MemoExpressionHandle::AnalyzeCommonSubExpr
 		}
 	};
 	try {
-		auto result = CommonSubExpressionOptimizer::Analyze(op, inputs[0], memo.GetMaximumDepth(), checkpoint);
+		auto result = CommonSubExpressionOptimizer::Analyze(op, inputs[0], memo.GetMaximumDepth(), checkpoint,
+		                                                    progress ? &progress->index : nullptr);
 		CheckCurrent();
 		return result;
 	} catch (const Incomplete &) {

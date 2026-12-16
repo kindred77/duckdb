@@ -399,12 +399,26 @@ bool CommonSubExpressionOptimizer::MayHaveCommonSubExpressions(const LogicalOper
 optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(const LogicalOperator &op,
                                                                             const vector<ColumnBinding> &input_bindings,
                                                                             idx_t maximum_depth,
-                                                                            const std::function<void()> &checkpoint) {
+                                                                            const std::function<void()> &checkpoint,
+                                                                            optional_ptr<InputProgress> progress) {
 	checkpoint();
 	CommonSubExpressionAnalysis result;
 	if (op.type != LogicalOperatorType::LOGICAL_PROJECTION &&
 	    op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 		return result;
+	}
+	auto &inputs = progress ? progress->slots : result.input_slots;
+	idx_t first = 0;
+	auto &next = progress ? progress->next : first;
+	auto index_inputs = [&]() {
+		for (; next < input_bindings.size(); next++) {
+			checkpoint();
+			inputs.emplace(input_bindings[next], next);
+		}
+	};
+	// A repeated expression already requested this index. Finish it before repeating tree analysis.
+	if (next) {
+		index_inputs();
 	}
 	idx_t candidates = 0;
 	bool visible = true;
@@ -422,17 +436,13 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 	CSEAnalysisState analysis(checkpoint, result);
 	CSEReplacementState state(analysis);
 	CountOperatorExpressions(op, state);
-	auto &inputs = result.input_slots;
 	for (const auto &entry : state.expression_count) {
 		checkpoint();
 		if (entry.second.count <= 1) {
 			continue;
 		}
 		if (inputs.empty()) {
-			for (idx_t i = 0; i < input_bindings.size(); i++) {
-				checkpoint();
-				inputs.emplace(input_bindings[i], i);
-			}
+			index_inputs();
 		}
 		const auto &expr = entry.first.get();
 		column_binding_set_t used;
@@ -449,6 +459,10 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 		          checkpoint();
 		          return lhs.occurrences.front() < rhs.occurrences.front();
 	          });
+	if (progress) {
+		result.input_slots = std::move(progress->slots);
+		progress->next = 0;
+	}
 	return result;
 }
 

@@ -97,23 +97,53 @@ bool Memo::HasSameOutputCoordinates(GroupId left, GroupId right, const std::func
 	if (ResolveGroup(left) != ResolveGroup(right)) {
 		return false;
 	}
-	if (left == right || (HasIdentityOutputPath(left, checkpoint) && HasIdentityOutputPath(right, checkpoint))) {
-		return true;
+	return GetSlotMapping(left, right, checkpoint).IsIdentity();
+}
+
+void Memo::ComposeSlots(SlotMappingProgress &state, const std::function<void()> &checkpoint) const {
+	const auto width = groups[state.from.index]->types.size();
+	// Resolve one slot at a time so a stop inside a parent chain retains both coordinates.
+	auto resolve = [&](GroupId group, idx_t column) {
+		if (!state.slot_started) {
+			if (checkpoint) {
+				checkpoint();
+			}
+			state.cursor = group;
+			state.column = column;
+			state.slot_started = true;
+		}
+		while (groups[state.cursor.index]->parent != state.cursor) {
+			if (checkpoint) {
+				checkpoint();
+			}
+			auto &entry = *groups[state.cursor.index];
+			state.column = entry.parent_slots.at(state.column);
+			state.cursor = entry.parent;
+		}
+		state.slot_started = false;
+		return state.column;
+	};
+	while (state.source.size() < width) {
+		state.source.push_back(resolve(state.from, state.source.size()));
+		state.inverse.push_back(0);
 	}
-	auto slots = GetGroupSlotMapping(left, right, checkpoint);
-	for (idx_t i = 0; i < slots.size(); i++) {
+	while (state.inverted < width) {
+		auto target = resolve(state.to, state.inverted);
+		state.inverse.at(target) = state.inverted++;
+	}
+	while (state.composed < width) {
 		if (checkpoint) {
 			checkpoint();
 		}
-		if (slots[i] != i) {
-			return false;
-		}
+		auto &slot = state.source[state.composed];
+		slot = state.inverse.at(slot);
+		state.identity = state.identity && slot == state.composed;
+		state.composed++;
 	}
-	return true;
 }
 
 vector<idx_t> Memo::GetGroupSlotMapping(GroupId from, GroupId to, const std::function<void()> &checkpoint) const {
-	auto source_group = ResolveGroup(from);
+	auto root = ResolveGroup(from);
 	if (from == to) {
 		vector<idx_t> slots;
 		for (idx_t i = 0; i < groups[from.index]->types.size(); i++) {
@@ -124,42 +154,14 @@ vector<idx_t> Memo::GetGroupSlotMapping(GroupId from, GroupId to, const std::fun
 		}
 		return slots;
 	}
-	if (source_group != ResolveGroup(to)) {
+	if (root != ResolveGroup(to)) {
 		throw InternalException("Cannot map outputs between unrelated Memo groups");
 	}
-	auto root_slots = [&](GroupId group) {
-		vector<idx_t> slots;
-		for (idx_t i = 0; i < groups[group.index]->types.size(); i++) {
-			if (checkpoint) {
-				checkpoint();
-			}
-			slots.push_back(i);
-		}
-		while (groups[group.index]->parent != group) {
-			if (checkpoint) {
-				checkpoint();
-			}
-			auto &entry = *groups[group.index];
-			for (auto &slot : slots) {
-				if (checkpoint) {
-					checkpoint();
-				}
-				slot = entry.parent_slots[slot];
-			}
-			group = entry.parent;
-		}
-		return slots;
-	};
-	auto source = root_slots(from);
-	auto target = root_slots(to);
-	vector<idx_t> inverse(target.size());
-	for (idx_t i = 0; i < target.size(); i++) {
-		inverse[target[i]] = i;
-	}
-	for (auto &slot : source) {
-		slot = inverse[slot];
-	}
-	return source;
+	SlotMappingProgress state;
+	state.from = from;
+	state.to = to;
+	ComposeSlots(state, checkpoint);
+	return std::move(state.source);
 }
 
 MemoSlotMapping::MemoSlotMapping(idx_t column_count_p) : column_count(column_count_p) {
@@ -193,7 +195,8 @@ optional_idx MemoSlotMapping::FindSource(idx_t target) const {
 	return optional_idx(idx_t(found - slots.begin()));
 }
 
-MemoSlotMapping Memo::GetSlotMapping(GroupId from, GroupId to, const std::function<void()> &checkpoint) const {
+MemoSlotMapping Memo::GetSlotMapping(GroupId from, GroupId to, const std::function<void()> &checkpoint,
+                                     optional_ptr<SlotMappingProgress> progress) const {
 	const auto root = ResolveGroup(from);
 	if (from == to) {
 		return MemoSlotMapping(groups[from.index]->types.size());
@@ -201,19 +204,37 @@ MemoSlotMapping Memo::GetSlotMapping(GroupId from, GroupId to, const std::functi
 	if (root != ResolveGroup(to)) {
 		throw InternalException("Cannot map outputs between unrelated Memo groups");
 	}
-	if (HasIdentityOutputPath(from, checkpoint) && HasIdentityOutputPath(to, checkpoint)) {
-		return MemoSlotMapping(groups[from.index]->types.size());
+	SlotMappingProgress local;
+	auto &state = progress ? *progress : local;
+	if (state.revision != GetRevision() || state.from != from || state.to != to) {
+		state = SlotMappingProgress();
+		state.revision = GetRevision();
+		state.from = from;
+		state.to = to;
+		state.cursor = from;
 	}
-	auto slots = GetGroupSlotMapping(from, to, checkpoint);
-	for (idx_t i = 0; i < slots.size(); i++) {
+	while (!state.permutation) {
+		if (state.cursor == root) {
+			if (state.checked_from) {
+				return MemoSlotMapping(groups[from.index]->types.size());
+			}
+			state.checked_from = true;
+			state.cursor = to;
+			continue;
+		}
 		if (checkpoint) {
 			checkpoint();
 		}
-		if (slots[i] != i) {
-			return MemoSlotMapping(std::move(slots));
-		}
+		auto &entry = *groups[state.cursor.index];
+		state.permutation = !entry.parent_slots_identity;
+		state.cursor = entry.parent;
 	}
-	return MemoSlotMapping(slots.size());
+	ComposeSlots(state, checkpoint);
+	auto result = state.identity ? MemoSlotMapping(state.source.size()) : MemoSlotMapping(std::move(state.source));
+	if (progress) {
+		state = SlotMappingProgress();
+	}
+	return result;
 }
 
 GroupExpressionId Memo::GetRepresentativeExpressionId(GroupId group) const {

@@ -46,6 +46,9 @@ private:
 
 class NativeCandidateEmitter {
 public:
+	using Generator = std::function<void(const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &)>;
+	//! Resume from owned intermediate data before any candidate of this binding has been emitted.
+	void Suspend(Generator resume);
 	bool EmitPlanCandidate(NativeCandidatePlan plan, vector<idx_t> output_mapping = {});
 	NativeCandidateEmitter(const NativeCandidateEmitter &) = delete;
 	NativeCandidateEmitter &operator=(const NativeCandidateEmitter &) = delete;
@@ -61,10 +64,12 @@ private:
 		vector<idx_t> output_mapping;
 		optional<NativeCandidatePlan> plan;
 	};
-	NativeCandidateEmitter(SearchBudget &budget, GroupExpressionId source);
+	NativeCandidateEmitter(SearchBudget &budget, GroupExpressionId source, optional_ptr<idx_t> deferred_work);
+	optional_ptr<idx_t> deferred_work;
 	SearchBudget &budget;
 	GroupExpressionId source;
 	vector<Candidate> candidates;
+	Generator continuation;
 };
 
 enum class NativeRuleResult : uint8_t { COMPLETED, BINDING_LIMIT, WORK_LIMIT, BUDGET_EXHAUSTED };
@@ -90,7 +95,7 @@ struct NativeRuleDefinition {
 	//! Reconsidered when the Memo changes.
 	std::function<bool(GroupExpressionId, NativeRuleContext &)> promise;
 	std::function<bool(const MemoBinding &, NativeRuleContext &)> legal;
-	std::function<void(const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &)> generate;
+	NativeCandidateEmitter::Generator generate;
 };
 
 class NativeRuleRegistry {
@@ -260,6 +265,9 @@ private:
 		GroupId target;
 		idx_t next_candidate = 0;
 		idx_t insert_work = 0;
+		idx_t generation_work = 0;
+		optional<NativeRuleTrigger> pending_trigger;
+		NativeCandidateEmitter::Generator resume_generation;
 		idx_t memo_version = 0;
 		idx_t memo_revision = 0;
 		idx_t scope = 0;

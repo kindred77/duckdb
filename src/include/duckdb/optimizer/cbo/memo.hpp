@@ -145,8 +145,23 @@ public:
 	                                    const std::function<void()> &checkpoint = {}) const;
 	vector<idx_t> GetOutputSlotMapping(GroupId group) const;
 	vector<idx_t> GetGroupSlotMapping(GroupId from, GroupId to, const std::function<void()> &checkpoint = {}) const;
+	//! Owned mapping prefix for a single Memo. A changed revision or endpoint restarts the walk.
+	class SlotMappingProgress {
+		friend class Memo;
+		GroupId from, to, cursor;
+		idx_t revision = DConstants::INVALID_INDEX;
+		idx_t column = 0;
+		bool checked_from = false;
+		bool permutation = false;
+		bool slot_started = false;
+		bool identity = true;
+		vector<idx_t> source, inverse;
+		idx_t inverted = 0;
+		idx_t composed = 0;
+	};
 	//! Read equivalent-group coordinates without allocating a permutation for identity paths.
-	MemoSlotMapping GetSlotMapping(GroupId from, GroupId to, const std::function<void()> &checkpoint = {}) const;
+	MemoSlotMapping GetSlotMapping(GroupId from, GroupId to, const std::function<void()> &checkpoint = {},
+	                               optional_ptr<SlotMappingProgress> progress = nullptr) const;
 	bool HasSameOutputCoordinates(GroupId left, GroupId right, const std::function<void()> &checkpoint = {}) const;
 	vector<ColumnBinding> GetOutputBindings(GroupId group) const;
 	//! Stable coordinates at group creation; does not materialize any logical plan.
@@ -290,6 +305,7 @@ private:
 	bool ContainsCircularDependencies(const GroupExpression &expression) const;
 	void MergeGroupRepresentatives(GroupId left, GroupId right, const vector<idx_t> &mapping);
 	void MergeGroupsWithOutputMapping(GroupId left, GroupId right, vector<idx_t> mapping);
+	void ComposeSlots(SlotMappingProgress &state, const std::function<void()> &checkpoint) const;
 	bool HasIdentityOutputPath(GroupId group, const std::function<void()> &checkpoint) const;
 	void RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpressionId>> &duplicate_changes);
 	idx_t AdvanceLogicalRevision();

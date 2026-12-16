@@ -47,10 +47,18 @@ public:
 	//! Conservative root test before binding a projection or aggregate in the Memo.
 	static bool MayHaveCommonSubExpressions(const LogicalOperator &op);
 
+	//! Owned prefix of the input index for one immutable operator and input layout.
+	class InputProgress {
+		friend class CommonSubExpressionOptimizer;
+		idx_t next = 0;
+		column_binding_map_t<idx_t> slots;
+	};
+
 	//! Analyze one operator without borrowing expression references in the result.
 	static optional<CommonSubExpressionAnalysis> Analyze(const LogicalOperator &op,
 	                                                     const vector<ColumnBinding> &input_bindings,
-	                                                     idx_t maximum_depth, const std::function<void()> &checkpoint);
+	                                                     idx_t maximum_depth, const std::function<void()> &checkpoint,
+	                                                     optional_ptr<InputProgress> progress = nullptr);
 
 private:
 	//! Main method to extract common subexpressions
