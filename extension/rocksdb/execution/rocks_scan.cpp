@@ -1491,6 +1491,9 @@ void CaptureStoragePredicates(ClientContext &context, LogicalGet &get, optional_
 	if (!complete) {
 		captured = make_shared_ptr<CompiledStoragePredicates>(BufferManager::GetBufferManager(*context.db));
 	}
+	if (binding.storage_predicates && binding.storage_predicates->Equals(*captured)) {
+		return;
+	}
 	get.bind_data = make_uniq<RocksScanBind>(binding.entry, binding.view, binding.storage_filtering, binding.statistics,
 	                                         std::move(captured), binding.read_mode, binding.planned_batch_rows,
 	                                         binding.native_predicate, binding.native_filters, binding.lookup);

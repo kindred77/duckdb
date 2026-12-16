@@ -34,6 +34,9 @@
 #include "duckdb/rocksdb/rocks_statement.hpp"
 #include "duckdb/rocksdb/planning_facts.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
+#include "duckdb/optimizer/cbo/native_rules.hpp"
+#include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
+#include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/function/table_scan_work.hpp"
 #include "duckdb/optimizer/cbo/cost_model.hpp"
@@ -2348,6 +2351,9 @@ TEST_CASE("Original compiled scan predicate identity survives runtime hints and 
 		    make_uniq<BoundConstantExpression>(std::move(value))));
 		function.pushdown_complex_filter(*connection.context, get, get.bind_data.get(), filters);
 		REQUIRE(filters.size() == 1);
+		auto captured = get.bind_data;
+		function.pushdown_complex_filter(*connection.context, get, get.bind_data.get(), filters);
+		REQUIRE(get.bind_data.shares_with(captured));
 		return get.bind_data->Copy();
 	};
 	auto selected = compile(ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::BIGINT(59980));
@@ -2357,6 +2363,21 @@ TEST_CASE("Original compiled scan predicate identity survives runtime hints and 
 	REQUIRE_FALSE(selected->Equals(*changed));
 	REQUIRE_FALSE(absent->Equals(*automatic));
 	REQUIRE_FALSE(absent->Equals(*selected));
+	{
+		LogicalGet get(TableIndex(42), BoundTableFunction(function), selected->Copy(),
+		               {LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::DOUBLE, LogicalType::VARCHAR},
+		               {Identifier("id"), Identifier("value"), Identifier("weight"), Identifier("label")});
+		get.SetColumnIds({ColumnIndex(1), ColumnIndex(0), ColumnIndex(2), ColumnIndex(3)});
+		auto previous = get.bind_data;
+		vector<unique_ptr<Expression>> filters;
+		filters.push_back(BoundComparisonExpression::Create(
+		    ExpressionType::COMPARE_GREATERTHANOREQUALTO,
+		    make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, ColumnBinding(TableIndex(42), ProjectionIndex(0))),
+		    make_uniq<BoundConstantExpression>(Value::BIGINT(59990))));
+		function.pushdown_complex_filter(*connection.context, get, get.bind_data.get(), filters);
+		REQUIRE_FALSE(get.bind_data.shares_with(previous));
+		REQUIRE(get.bind_data->Equals(*changed));
+	}
 	{
 		auto nan = compile(ExpressionType::COMPARE_EQUAL, Value::DOUBLE(std::numeric_limits<double>::quiet_NaN()), 2);
 		REQUIRE(nan->Copy()->Equals(*nan));
@@ -3772,6 +3793,189 @@ void CheckRocksScanSource(Connection &connection, PhysicalPlan &physical, const 
 	}
 }
 } // namespace
+
+TEST_CASE("Rocks static key diagnostics distinguish scan rewrite eligibility from physical costs",
+          "[.][rocks_pk_cbo_diagnostic]") {
+	const bool full = FileSystem::GetEnvVariable("DUCKDB_ROCKS_CBO_PROBE_FULL") == "1";
+	const auto source = FileSystem::GetEnvVariable("DUCKDB_ROCKS_CBO_PROBE_DATABASE");
+	const auto proof = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
+	REQUIRE_FALSE(source.empty());
+	REQUIRE_FALSE(proof.empty());
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection, "SET threads=1");
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection, "ATTACH " + SQLString::ToString(source) + " AS rocks (TYPE rocksdb, READ_ONLY)");
+	auto &context = *connection.context;
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto output = fs.OpenFile(proof + ".pk_cbo_candidates.csv",
+	                          FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	auto filters =
+	    fs.OpenFile(proof + ".pk_cbo_filters.txt", FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	string header = "query,event,expression,count,detail,cost,index_gets,base_gets,base_bytes\n";
+	fs.Write(*output, header.data(), header.size(), 0);
+	idx_t query = 0;
+	auto describe = [&](const string &label, const Expression &expression) {
+		auto text = std::to_string(query) + " " + label +
+		            " class=" + std::to_string(idx_t(expression.GetExpressionClass())) +
+		            " type=" + std::to_string(idx_t(expression.GetExpressionType())) +
+		            " throws=" + std::to_string(expression.CanThrow()) +
+		            " volatile=" + std::to_string(expression.IsVolatile()) +
+		            " consistent=" + std::to_string(expression.IsConsistent()) +
+		            " optional=" + std::to_string(ExpressionFilter::IsRootOptionalExpression(expression)) +
+		            " native_in=" + std::to_string(ExpressionFilter::IsNativeInFilter(expression)) + " " +
+		            expression.ToString() + "\n";
+		fs.Write(*filters, text.data(), text.size(), fs.GetFileSize(*filters));
+	};
+	auto write = [&](const string &event, idx_t expression, idx_t count, idx_t detail, double cost,
+	                 optional_ptr<const TableScanWork> work = nullptr) {
+		auto line = std::to_string(query) + "," + event + "," + std::to_string(expression) + "," +
+		            std::to_string(count) + "," + std::to_string(detail) + "," + std::to_string(cost) + "," +
+		            std::to_string(work ? work->index_gets : 0) + "," + std::to_string(work ? work->base_gets : 0) +
+		            "," + std::to_string(work ? work->base_bytes : 0) + "\n";
+		fs.Write(*output, line.data(), line.size(), fs.GetFileSize(*output));
+	};
+	string keys;
+	for (idx_t key = 0; key < 128; ++key) {
+		keys += (key ? "," : "") + std::to_string(key);
+	}
+	const vector<string> predicates {"id=13 OR id=17 OR id=19 OR id=17 OR id=40000", "id IN (" + keys + ",17,40000)",
+	                                 "id=17", "length(value)>62"};
+	connection.BeginTransaction();
+	for (const auto &predicate : predicates) {
+		Parser parser(context);
+		parser.ParseQuery((full ? "SELECT count(*),count(value),sum(length(value))" : "SELECT id,value") +
+		                  string(" FROM rocks.main.t WHERE ") + predicate);
+		Planner planner(context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto plan = full ? std::move(planner.plan) : std::move(planner.plan->children.at(0));
+		if (!full) {
+			REQUIRE(plan->type == LogicalOperatorType::LOGICAL_FILTER);
+			REQUIRE(plan->children.at(0)->type == LogicalOperatorType::LOGICAL_GET);
+		}
+		Optimizer optimizer(*planner.binder, context);
+		SearchBudget budget(context, 100000);
+		plan = NativeRuleAdapter::NormalizeInput(optimizer, std::move(plan), budget);
+		plan->ResolveOperatorTypes();
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(plan));
+		NativeRuleRegistry registry;
+		if (full) {
+			RegisterNativeRowNumberRules(registry);
+			RegisterNativeAggregateRules(registry);
+			RegisterNativeSetOperationRules(registry);
+			RegisterNativeJoinRules(registry);
+			RegisterNativeTopNRules(registry);
+		}
+		const auto scan_rule = registry.GetRuleCount();
+		RegisterNativeScanRules(registry);
+		if (full) {
+			RegisterNativeFilterRules(registry);
+			RegisterNativeCompressionRules(registry);
+			RegisterNativePartitionedExecutionRules(registry);
+			RegisterNativeCommonSubExpressionRules(registry);
+		}
+		NativeStatisticsProvider statistics(context, memo, budget);
+		NativeRuleSearch rules(optimizer, memo, budget, registry, nullopt, statistics);
+		NativePhysicalCandidateProvider provider(context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		SearchEngine engine(memo, statistics, budget, provider, full, 100000, full ? &rules : nullptr);
+		SearchResult result;
+		if (full) {
+			const vector<SearchStage> stages {{SearchStageId(0), vector<RuleId> {}, 4096}, {SearchStageId(1)}};
+			SearchEnvironment environment;
+			environment.resources.memory_limit_bytes =
+			    MinValue(environment.resources.memory_limit_bytes,
+			             double(BufferManager::GetBufferManager(context).GetMaxMemory()));
+			environment.resources.max_threads = 1;
+			engine.CreateIncumbent(root, required, environment, stages[0].id);
+			result = engine.OptimizeStages(root, required, stages, environment);
+		} else {
+			auto status = rules.ApplyRule(memo.GetRepresentativeExpressionId(root), RuleId(0));
+			write("status", 0, idx_t(status), 0, 0);
+			result = engine.Optimize(root, required);
+		}
+		REQUIRE(result.best);
+		write("search", result.best->expression.index, idx_t(result.outcome), budget.GetConsumedWork(),
+		      result.best->cost.total);
+		for (const auto &trigger : rules.GetRuleTriggers()) {
+			write(trigger.rule.index == scan_rule ? "scan_rule" : "rule", trigger.expression.index, trigger.candidates,
+			      trigger.legal ? (trigger.completed ? 2 : 1) : 0, 0);
+		}
+		for (idx_t group = 0; group < memo.GetGroupCount(); ++group) {
+			for (auto expression : memo.GetLogicalGroupExpressions(GroupId(group))) {
+				const auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
+				if (op.type != LogicalOperatorType::LOGICAL_GET) {
+					continue;
+				}
+				const auto &get = op.Cast<LogicalGet>();
+				for (const auto &filter : get.table_filters.ColumnFilters()) {
+					auto text = std::to_string(query) + " get=" + std::to_string(expression.index) +
+					            " filter=" + std::to_string(filter.GetIndex().GetIndex()) +
+					            " columns=" + std::to_string(get.GetColumnIds().size()) +
+					            " filter_type=" + std::to_string(idx_t(filter.Filter().filter_type)) + "\n";
+					fs.Write(*filters, text.data(), text.size(), fs.GetFileSize(*filters));
+					if (filter.Filter().filter_type == TableFilterType::EXPRESSION_FILTER) {
+						const auto &expr = *filter.Filter().Cast<ExpressionFilter>().expr;
+						describe("root", expr);
+						ExpressionIterator::EnumerateChildren(expr,
+						                                      [&](const Expression &child) { describe("arg", child); });
+						if (auto child = ExpressionFilter::GetOptionalFilterChild(expr)) {
+							describe("optional_child", *child);
+							ExpressionIterator::EnumerateChildren(
+							    *child, [&](const Expression &argument) { describe("child_arg", argument); });
+						}
+					}
+				}
+				shared_ptr<TableFunctionInfo> facts;
+				auto lookup =
+				    get.function.get_lookup_scan ? get.function.get_lookup_scan(context, get, facts) : nullptr;
+				write("get", expression.index, get.table_filters.ColumnFilterCount(), lookup ? 1 : 0, 0,
+				      lookup ? &lookup->work : nullptr);
+			}
+		}
+		for (idx_t index = 0; index < engine.GetContextCount(); ++index) {
+			const auto &search = engine.GetOptimizationContext(OptimizationContextId(index));
+			for (const auto &candidate : search.cost_contexts) {
+				if (!candidate->IsExecutable() || !candidate->input.scan_work) {
+					continue;
+				}
+				const auto kind = provider.GetParameters(*candidate).implementation;
+				const string event = kind == NativePhysicalImplementation::LOOKUP_TABLE_SCAN   ? "lookup_cost"
+				                     : kind == NativePhysicalImplementation::STAGED_TABLE_SCAN ? "staged_cost"
+				                     : kind == NativePhysicalImplementation::TABLE_SCAN        ? "full_cost"
+				                                                                               : "other_cost";
+				write(event, candidate->expression.index, candidate->children.size(), 0, candidate->cost.total,
+				      &*candidate->input.scan_work);
+			}
+		}
+		vector<reference<const CostContext>> selected {*result.best};
+		while (!selected.empty()) {
+			const auto &node = selected.back().get();
+			selected.pop_back();
+			if (node.input.scan_work) {
+				const auto kind = provider.GetParameters(node).implementation;
+				write(kind == NativePhysicalImplementation::LOOKUP_TABLE_SCAN ? "selected_lookup" : "selected_scan",
+				      node.expression.index, node.children.size(), idx_t(kind), node.cost.total,
+				      &*node.input.scan_work);
+			}
+			for (const auto &child : node.children) {
+				selected.emplace_back(*child);
+			}
+		}
+		if (full) {
+			CHECK(result.outcome == SearchOutcome::COMPLETED);
+		}
+		++query;
+	}
+	auto &catalog = Catalog::GetCatalog(context, "rocks").Cast<RocksCatalog>();
+	catalog.TransactionFor(context).Statement(context)->StatementEnd(context, nullptr);
+	connection.Rollback();
+}
 
 TEST_CASE("RocksDB prices and replays all three scan implementations for the same primary equality",
           "[rocks_scan_cbo_competition]") {
