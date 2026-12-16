@@ -8521,14 +8521,21 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 		start.store(true);
 		string layout_rows, observer_failure;
 		bool published = false;
+		idx_t sample = 0;
+		const char *observation = "CaptureSnapshot";
 		try {
-			for (idx_t sample = 0; sample < 24; ++sample) {
+			for (; sample < 24; ++sample) {
+				observation = "CaptureSnapshot";
 				const auto view = domain->CaptureSnapshot();
 				StatsOptions limits;
 				limits.collect_delta_layout = true;
+				observation = "GetStats";
 				const auto stats = view->GetStats(table, 1, limits);
+				observation = "BaseFiles";
 				const auto files = view->BaseFiles(table, 1);
+				observation = "Lookup";
 				const auto target = view->Lookup(table, 1, EncodePrimaryKey(int64_t(17)));
+				observation = "Validate";
 				if (stats.has_more || !stats.delta_layout || files.empty() || !target || *target != *initial_target) {
 					throw InvalidInputException(
 					    "Incomplete wide background observation or changed primary key location");
@@ -8538,14 +8545,18 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 					delta_bytes += chunk.encoded_bytes;
 				}
 				published = published || files[0].object_id != initial_files[0].object_id;
-				layout_rows +=
-				    std::to_string(elapsed()) + "," + std::to_string(view->TabletHead(table, 1).publication_revision) +
-				    "," + std::to_string(stats.delta_layout->chunks.size()) + "," + std::to_string(delta_bytes) + "," +
-				    std::to_string(view->GetPendingBaseBytes()) + "," + std::to_string(files[0].object_id) + ",1\n";
+				observation = "TabletHead";
+				const auto revision = view->TabletHead(table, 1).publication_revision;
+				observation = "GetPendingBaseBytes";
+				const auto pending = view->GetPendingBaseBytes();
+				observation = "Record";
+				layout_rows += std::to_string(elapsed()) + "," + std::to_string(revision) + "," +
+				               std::to_string(stats.delta_layout->chunks.size()) + "," + std::to_string(delta_bytes) +
+				               "," + std::to_string(pending) + "," + std::to_string(files[0].object_id) + ",1\n";
 				std::this_thread::sleep_for(std::chrono::milliseconds(500));
 			}
 		} catch (const std::exception &ex) {
-			observer_failure = ex.what();
+			observer_failure = "sample=" + std::to_string(sample + 1) + " step=" + observation + " " + ex.what();
 		}
 		stop.store(true);
 		for (auto &worker : workers) {
