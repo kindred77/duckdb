@@ -1516,11 +1516,9 @@ struct SearchEngine::State {
 					return SearchJobResult::YIELD;
 				}
 				auto &owner = *search.contexts[context.index];
-				for (auto physical : expressions) {
-					if (scheduled_expressions.count(physical.index) ||
-					    search.memo.GetPhysicalExpression(physical).optimization_level != level) {
-						continue;
-					}
+				auto &expressions = level == OptimizationLevel::HIGH ? high : low;
+				for (; next_template < expressions.size(); next_template++) {
+					auto physical = expressions[next_template];
 					SearchCandidateBatch prepared;
 					if (owner.prepared_seed && owner.prepared_seed->physical_expression == physical) {
 						// Reuse preparation only. The expression job still optimizes children and finalizes cost.
@@ -1538,7 +1536,6 @@ struct SearchEngine::State {
 						// Retry this template without discarding completed siblings or publishing a partial level.
 						return SearchJobResult::YIELD;
 					}
-					scheduled_expressions.insert(physical.index);
 					for (auto &candidate : prepared.candidates) {
 						auto &descriptor = search.memo.GetPhysicalExpression(physical);
 						if (candidate.physical_expression != physical || candidate.expression != descriptor.origin ||
@@ -1587,6 +1584,7 @@ struct SearchEngine::State {
 			if (phase == GroupOptimizationState::DAMPING_LEVEL) {
 				if (level == OptimizationLevel::HIGH) {
 					level = OptimizationLevel::LOW;
+					next_template = 0;
 					SetPhase(GroupOptimizationState::OPTIMIZING_CHILDREN);
 					return SearchJobResult::YIELD;
 				}
@@ -1608,29 +1606,29 @@ struct SearchEngine::State {
 		bool CollectExpressions() {
 			auto &owner = *search.contexts[context.index];
 			auto add = [&](GroupExpressionId id) {
-				if (!known_expressions.insert(id.index).second) {
-					return;
-				}
-				expressions.push_back(id);
 				auto priority = search.memo.GetPhysicalExpression(id).optimization_level;
 				if (phase == GroupOptimizationState::INITIALIZED && priority > level) {
 					level = priority;
 				}
+				// Late enforcers cannot wait for a priority level that has already finished.
+				auto &queue = priority == OptimizationLevel::HIGH && level == OptimizationLevel::HIGH ? high : low;
+				queue.push_back(id);
 			};
-			auto members = search.memo.GetGroupExpressions(owner.key.group);
-			for (; next_member < members.size(); next_member++) {
+			auto position = next_member;
+			while (auto id = search.memo.NextGroupExpression(owner.key.group, position)) {
 				if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
 					return false;
 				}
-				auto id = members[next_member];
-				if (search.memo.IsLogicalExpression(id)) {
+				next_member = position;
+				if (search.memo.IsLogicalExpression(*id)) {
 					continue;
 				}
-				auto &physical = search.memo.GetPhysicalExpression(id);
+				auto &physical = search.memo.GetPhysicalExpression(*id);
 				if (!physical.enforcer && physical.implementation_version == owner.key.implementations) {
-					add(id);
+					add(*id);
 				}
 			}
+			next_member = position;
 			for (; next_enforcer < owner.enforcers.size(); next_enforcer++) {
 				if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
 					return false;
@@ -1659,11 +1657,11 @@ struct SearchEngine::State {
 		bool root;
 		GroupOptimizationState phase = GroupOptimizationState::INITIALIZED;
 		OptimizationLevel level = OptimizationLevel::LOW;
-		vector<GroupExpressionId> expressions;
+		vector<GroupExpressionId> high;
+		vector<GroupExpressionId> low;
+		idx_t next_template = 0;
 		idx_t next_member = 0;
 		idx_t next_enforcer = 0;
-		unordered_set<idx_t> known_expressions;
-		unordered_set<idx_t> scheduled_expressions;
 		vector<SearchCandidate> preparing;
 		vector<pair<SearchTaskKey, unique_ptr<SearchJob>>> dispatch;
 		idx_t next_expression = 0;

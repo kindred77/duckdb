@@ -783,6 +783,82 @@ TEST_CASE("CBO Memo merges canonical groups and preserves output mappings", "[cb
 	REQUIRE(memo.InsertLogicalPlan(MemoConstant(2, 42)) == memo.ResolveGroup(a));
 }
 
+TEST_CASE("CBO Memo cursors isolate implementation origins across publication and invalidation",
+          "[cbo][cbo_physical_memo][cbo_member_cursor]") {
+	Memo memo;
+	auto left = memo.InsertLogicalPlan(MemoConstant(1, 42));
+	auto right = memo.InsertLogicalPlan(MemoConstant(2, 42));
+	auto first = memo.GetRepresentativeExpressionId(left);
+	auto second = memo.GetRepresentativeExpressionId(right);
+	memo.MergeGroups(left, right);
+	idx_t position = 0;
+	REQUIRE(memo.NextGroupExpression(right, position) == first);
+	REQUIRE(memo.NextGroupExpression(right, position) == second);
+	REQUIRE_FALSE(memo.NextGroupExpression(right, position));
+
+	PhysicalExpressionDescriptor definition;
+	auto publish = [&](GroupExpressionId origin, idx_t implementation, bool enforcer) {
+		definition.origin = origin;
+		definition.implementation = PhysicalOperatorId(implementation);
+		definition.enforcer = enforcer;
+		auto inserted = memo.InsertPhysicalExpression(definition, {});
+		REQUIRE(inserted);
+		return inserted->expression;
+	};
+	auto a = publish(first, 1, false);
+	auto b = publish(second, 1, false);
+	auto sort = publish(first, 2, true);
+	REQUIRE(publish(first, 1, false) == a);
+	REQUIRE(memo.NextImplementation(first) == a);
+	REQUIRE_FALSE(memo.NextImplementation(first, a));
+	auto c = publish(first, 3, false);
+	for (auto expected : {a, b, sort, c}) {
+		REQUIRE(memo.NextGroupExpression(left, position) == expected);
+	}
+	CHECK_FALSE(memo.NextGroupExpression(left, position));
+	CHECK(memo.NextImplementation(first) == a);
+	CHECK(memo.NextImplementation(first, a) == c);
+	CHECK_FALSE(memo.NextImplementation(first, c));
+	CHECK(memo.NextImplementation(second) == b);
+	CHECK_FALSE(memo.NextImplementation(second, b));
+	CHECK_THROWS_WITH(memo.NextImplementation(a), Catch::Contains("logical origin"));
+	for (auto invalid : {first, b, sort}) {
+		CHECK_THROWS_WITH(memo.NextImplementation(first, invalid), Catch::Contains("implementation cursor"));
+	}
+
+	memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(99)));
+	CHECK_FALSE(memo.NextImplementation(first));
+	CHECK_FALSE(memo.NextImplementation(second));
+	auto fresh = publish(first, 1, false);
+	CHECK(fresh != a);
+	CHECK(memo.NextImplementation(first) == fresh);
+	CHECK_FALSE(memo.NextImplementation(first, fresh));
+	CHECK_THROWS_WITH(memo.NextImplementation(first, a), Catch::Contains("implementation cursor"));
+	auto last = fresh;
+	for (idx_t i = 2; i <= 64; i++) {
+		last = publish(first, i, false);
+	}
+	auto previous = GroupExpressionId();
+	for (idx_t i = 1; i <= 64; i++) {
+		auto next = memo.NextImplementation(first, previous);
+		REQUIRE(next);
+		CHECK(memo.GetPhysicalExpression(*next).implementation == PhysicalOperatorId(i));
+		previous = *next;
+	}
+	CHECK(previous == last);
+	CHECK_FALSE(memo.NextImplementation(first, last));
+	position = 0;
+	CHECK(memo.NextGroupExpression(right, position) == first);
+	CHECK(memo.NextGroupExpression(right, position) == second);
+	CHECK(memo.NextGroupExpression(right, position) == fresh);
+	for (idx_t i = 2; i <= 64; i++) {
+		auto id = memo.NextGroupExpression(right, position);
+		REQUIRE(id);
+		CHECK(memo.GetPhysicalExpression(*id).implementation == PhysicalOperatorId(i));
+	}
+	CHECK_FALSE(memo.NextGroupExpression(right, position));
+}
+
 TEST_CASE("CBO Memo retains finite alternatives when equivalent parent and input groups merge",
           "[cbo][cbo_memo_alias_cycle]") {
 	Memo memo;

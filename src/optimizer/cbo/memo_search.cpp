@@ -735,7 +735,8 @@ struct MemoSearch::State {
 				version = search.CurrentVersion();
 				phase = Phase::INITIALIZED;
 				children_scheduled = transformation_scheduled = physical_children_scheduled = false;
-				next_child = next_physical = 0;
+				next_child = 0;
+				previous_physical = GroupExpressionId();
 			}
 			if (phase == Phase::INITIALIZED) {
 				if (search.lifecycle.GetState(expression) < MemoState::EXPLORED) {
@@ -767,17 +768,11 @@ struct MemoSearch::State {
 					return SearchJobResult::YIELD;
 				}
 				if (!physical_children_scheduled) {
-					const auto members = search.memo.GetGroupExpressions(search.memo.GetExpressionGroup(expression));
-					for (; next_physical < members.size(); next_physical++) {
-						auto id = members[next_physical];
-						if (search.memo.IsLogicalExpression(id) ||
-						    search.memo.GetPhysicalExpression(id).origin != expression ||
-						    search.memo.GetPhysicalExpression(id).enforcer) {
-							continue;
-						}
-						if (!ScheduleChildren(id)) {
+					while (auto id = search.memo.NextImplementation(expression, previous_physical)) {
+						if (!ScheduleChildren(*id)) {
 							return SearchJobResult::YIELD;
 						}
+						previous_physical = *id;
 					}
 					physical_children_scheduled = true;
 					return SearchJobResult::YIELD;
@@ -812,7 +807,7 @@ struct MemoSearch::State {
 		bool transformation_scheduled = false;
 		bool physical_children_scheduled = false;
 		idx_t next_child = 0;
-		idx_t next_physical = 0;
+		GroupExpressionId previous_physical;
 	};
 
 	class GroupImplementationJob final : public SearchJob {
@@ -840,9 +835,13 @@ struct MemoSearch::State {
 			}
 			if (!expressions_scheduled) {
 				search.lifecycle.SetState(group, MemoState::IMPLEMENTING);
-				const auto members = search.memo.GetLogicalGroupExpressions(group);
-				for (; next_member < members.size(); next_member++) {
-					auto expression = members[next_member];
+				auto position = next_member;
+				while (auto member = search.memo.NextGroupExpression(group, position)) {
+					auto expression = *member;
+					if (!search.memo.IsLogicalExpression(expression)) {
+						next_member = position;
+						continue;
+					}
 					if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
 						return SearchJobResult::YIELD;
 					}
@@ -852,6 +851,7 @@ struct MemoSearch::State {
 					if (!scheduler.AddDependency(GetTaskId(), task)) {
 						return SearchJobResult::YIELD;
 					}
+					next_member = position;
 				}
 				expressions_scheduled = true;
 				return SearchJobResult::YIELD;

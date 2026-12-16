@@ -5025,10 +5025,66 @@ TEST_CASE("CBO deep equal costs resume at the differing leaf", "[cbo][cbo_stage_
 	con.Rollback();
 }
 
+TEST_CASE("CBO late high priority enforcers remain eligible after damping",
+          "[cbo][cbo_optimization_jobs][cbo_member_cursor]") {
+	const bool sliced = GENERATE(false, true);
+	const bool prune = GENERATE(false, true);
+	CAPTURE(sliced, prune);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = {FrameworkLeaf(source, 1, 1), FrameworkLeaf(source, 2, 1000, true),
+	                       FrameworkSort(source, root)};
+	provider.levels[2] = OptimizationLevel::HIGH;
+	provider.levels[3] = OptimizationLevel::HIGH;
+	SearchEngine engine(memo, statistics, budget, provider, prune, 100000, nullptr, true);
+	const idx_t slice = sliced ? 11 : 10000;
+	idx_t stops = 0;
+	for (;;) {
+		auto result = engine.OptimizeStages(root, FrameworkRequest(true), {{SearchStageId(7), nullopt, slice}});
+		if (result.outcome == SearchOutcome::COMPLETED) {
+			REQUIRE(result.best);
+			REQUIRE(result.best->enforcer);
+			CHECK(memo.GetPhysicalExpression(result.best->physical_expression).optimization_level ==
+			      OptimizationLevel::HIGH);
+			CHECK(result.best->cost.total < 1000);
+			REQUIRE(result.best->children.size() == 1);
+			CHECK(result.best->children[0]->implementation == ImplementationId(1));
+			auto &owner = engine.GetOptimizationContext(result.best->context);
+			REQUIRE(owner.cost_contexts.size() == 3);
+			CHECK(owner.cost_contexts[0]->implementation == ImplementationId(2));
+			for (idx_t i = 1; i <= 2; i++) {
+				auto &sort = owner.cost_contexts[i];
+				CHECK(sort->implementation == ImplementationId(3));
+				REQUIRE(sort->children.size() == 1);
+				CHECK(sort->children[0]->implementation == ImplementationId(3 - i));
+			}
+			idx_t dispatched = 0;
+			for (auto &event : engine.GetJobEvents()) {
+				if (event.type == SearchEventType::CREATED && event.key.type == SearchTaskType::ENFORCE) {
+					dispatched++;
+				}
+			}
+			CHECK(dispatched == 1);
+			break;
+		}
+		REQUIRE(sliced);
+		REQUIRE(++stops < 100);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO same-stage retries retain progress through pricing", "[cbo][cbo_stage_sequence][cbo_stage_retry]") {
 	const bool prune = GENERATE(false, true);
 	const bool seed = GENERATE(false, true);
-	CAPTURE(prune, seed);
+	const bool mixed = GENERATE(false, true);
+	CAPTURE(prune, seed, mixed);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
@@ -5042,6 +5098,9 @@ TEST_CASE("CBO same-stage retries retain progress through pricing", "[cbo][cbo_s
 		const idx_t width = 48;
 		for (idx_t id = 1; id <= width; id++) {
 			provider.candidates.push_back(FrameworkLeaf(source, id, double(width + 1 - id)));
+			if (mixed && id % 2 == 1) {
+				provider.levels[id] = OptimizationLevel::HIGH;
+			}
 		}
 		if (seed) {
 			provider.seeds = {1};
