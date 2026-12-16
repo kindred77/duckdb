@@ -227,18 +227,30 @@ struct MemoSearch::State {
 		return true;
 	}
 
-	bool ExploredInputsMatch(GroupExpressionId expression, GroupPropertyVersion properties) {
+	struct InputValidation {
+		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
+		idx_t next_child = 0;
+	};
+
+	bool ExploredInputsMatch(GroupExpressionId expression, GroupPropertyVersion properties, InputValidation &progress) {
 		if (!CanReuseExploration() || !budget.TryConsumeWork(SearchWork::CONTEXT) ||
 		    !(properties == memo.GetLogicalPropertiesVersion(memo.GetExpressionGroup(expression)))) {
 			return false;
 		}
-		return HasExploredChildren(expression);
+		return HasExploredChildren(expression, progress);
 	}
 
-	bool HasExploredChildren(GroupExpressionId expression) {
+	bool HasExploredChildren(GroupExpressionId expression, InputValidation &progress) {
 		ValidateScope();
-		for (auto child : memo.GetChildGroups(expression)) {
-			if (!budget.TryConsumeWork(SearchWork::CONTEXT) || lifecycle.GetState(child) < MemoState::EXPLORED) {
+		// A stage may be shorter than the input list. Only reuse a checked prefix in the same Memo revision.
+		if (progress.version != CurrentVersion()) {
+			progress.version = CurrentVersion();
+			progress.next_child = 0;
+		}
+		const auto &children = memo.GetChildGroups(expression);
+		for (; progress.next_child < children.size(); progress.next_child++) {
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT) ||
+			    lifecycle.GetState(children[progress.next_child]) < MemoState::EXPLORED) {
 				return false;
 			}
 		}
@@ -275,7 +287,7 @@ struct MemoSearch::State {
 		bool CanUseCurrentInputs() {
 			return !search.rules->HasGlobalExplorationDependency(rule) &&
 			       !search.rules->HasStatisticsExplorationDependency(rule) &&
-			       search.ExploredInputsMatch(expression, properties);
+			       search.ExploredInputsMatch(expression, properties, validation);
 		}
 
 		State &search;
@@ -286,6 +298,7 @@ struct MemoSearch::State {
 		const idx_t identity;
 		const Version version;
 		const GroupPropertyVersion properties;
+		InputValidation validation;
 		unique_ptr<NativeRuleSearch::ApplicationProgress> application;
 	};
 
@@ -313,7 +326,7 @@ struct MemoSearch::State {
 						return SearchJobResult::COMPLETED;
 					}
 				} else if (children_scheduled &&
-				           (!search.CanReuseExploration() || !search.HasExploredChildren(expression))) {
+				           (!search.CanReuseExploration() || !search.HasExploredChildren(expression, validation))) {
 					if (search.budget.IsExhausted()) {
 						return SearchJobResult::YIELD;
 					}
@@ -370,7 +383,8 @@ struct MemoSearch::State {
 
 	private:
 		bool HaveCurrentRuleApplications() {
-			if (search.global_expressions.count(identity) || !search.ExploredInputsMatch(expression, properties)) {
+			if (search.global_expressions.count(identity) ||
+			    !search.ExploredInputsMatch(expression, properties, validation)) {
 				return false;
 			}
 			return search.VisitMatchingRules(expression, [&](RuleId rule) {
@@ -392,6 +406,7 @@ struct MemoSearch::State {
 		Phase state = Phase::INITIALIZED;
 		idx_t next_child = 0;
 		idx_t next_rule = 0;
+		InputValidation validation;
 		CompletionProof completion;
 		bool children_scheduled = false;
 		bool transformations_scheduled = false;
@@ -552,16 +567,23 @@ struct MemoSearch::State {
 			    !(*member_properties == properties) || !search.CanReuseExploration()) {
 				return false;
 			}
-			auto pending = next_expression;
-			for (auto expression : members) {
+			// A later insertion invalidates both the member walk and any partially validated child list.
+			if (validation.version != search.CurrentVersion()) {
+				validation = {search.CurrentVersion(), 0};
+				validation_member = 0;
+				pending = next_expression;
+			}
+			for (; validation_member < members.size(); validation_member++) {
+				auto expression = members[validation_member];
 				if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
 					return false;
 				}
 				if (pending < late_expressions.size() && expression == late_expressions[pending]) {
 					// The group's version covers membership, including expressions owned by merged groups.
-					if (children_scheduled && !search.HasExploredChildren(expression)) {
+					if (children_scheduled && !search.HasExploredChildren(expression, validation)) {
 						return false;
 					}
+					validation.next_child = 0;
 					pending++;
 				} else if (!search.lifecycle.HasCurrentExpressionExploration(expression)) {
 					return false;
@@ -585,6 +607,9 @@ struct MemoSearch::State {
 		idx_t next_child = 0;
 		idx_t next_expression = 0;
 		idx_t next_rule = 0;
+		InputValidation validation;
+		idx_t validation_member = 0;
+		idx_t pending = 0;
 		CompletionProof group_completion;
 		CompletionProof expression_completion;
 		unique_ptr<NativeRuleSearch::ApplicationProgress> application;
