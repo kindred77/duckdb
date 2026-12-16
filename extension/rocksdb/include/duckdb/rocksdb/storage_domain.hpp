@@ -292,6 +292,7 @@ struct PreparedCommitMetrics {
 	idx_t reserved_bytes;
 	idx_t delta_put_count;
 	idx_t delta_put_bytes;
+	idx_t retained_committed_delta_cells_min;
 };
 
 struct BaseFlushStats {
