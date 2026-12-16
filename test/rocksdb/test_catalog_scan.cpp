@@ -1,4 +1,5 @@
 #include "duckdb/common/enum_util.hpp"
+#include <set>
 #include "duckdb/storage/database_size.hpp"
 #include "rocksdb/rate_limiter.h"
 #include "rocksdb/perf_context.h"
@@ -213,12 +214,15 @@ struct TestNativeStorageInfo final : StorageExtensionInfo {
 	std::weak_ptr<migration::NativeResources> native;
 	bool compress;
 	std::weak_ptr<BaseMaintenance> maintenance;
+	uint32_t delta_rows = 0;
 };
 void RegisterTestNativeStorage(DatabaseInstance &db, const string &name,
                                const std::shared_ptr<migration::NativeResources> &native, bool compress,
-                               std::shared_ptr<BaseMaintenance> maintenance = nullptr) {
+                               std::shared_ptr<BaseMaintenance> maintenance = nullptr, uint32_t delta_rows = 0) {
 	auto extension = CreateRocksStorageExtension();
-	extension->storage_info = make_shared_ptr<TestNativeStorageInfo>(native, compress, std::move(maintenance));
+	auto settings_info = make_shared_ptr<TestNativeStorageInfo>(native, compress, std::move(maintenance));
+	settings_info->delta_rows = delta_rows;
+	extension->storage_info = std::move(settings_info);
 	extension->attach = [](optional_ptr<StorageExtensionInfo> info, ClientContext &context, AttachedDatabase &attached,
 	                       const string &, AttachInfo &attach, AttachOptions &) -> unique_ptr<Catalog> {
 		auto &settings = static_cast<TestNativeStorageInfo &>(*info);
@@ -226,6 +230,9 @@ void RegisterTestNativeStorage(DatabaseInstance &db, const string &name,
 		backend.native_resources = settings.native.lock();
 		rocks_storage::StorageOptions options;
 		options.base.compress_pages = settings.compress;
+		if (settings.delta_rows) {
+			options.delta_rows_per_range = settings.delta_rows;
+		}
 		auto domain = make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*context.db),
 		                                             BufferManager::GetBufferManager(*context.db), attach.path, 1,
 		                                             options, backend);
@@ -8337,6 +8344,9 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 	const bool background_trace = write_probe_mode == "background_live_trace";
 	const bool sync_pair = write_probe_mode == "sync_pair";
 	const auto pair_layout = sync_pair ? FileSystem::GetEnvVariable("DUCKDB_ROCKS_PAIR_LAYOUT") : string();
+	const auto page_probe = sync_pair ? FileSystem::GetEnvVariable("DUCKDB_ROCKS_PAIR_PAGE_ROWS") : string();
+	REQUIRE((page_probe.empty() || page_probe == "4096" || page_probe == "256" || page_probe == "128"));
+	const uint32_t delta_rows = page_probe == "128" ? 128 : page_probe == "256" ? 256 : 4096;
 	REQUIRE((pair_layout.empty() || pair_layout == "clustered" || pair_layout == "spread"));
 	const bool background_live = write_probe_mode == "background_live" || background_trace;
 	const bool capacity_probe = write_probe_mode == "capacity" || background_capacity;
@@ -8354,7 +8364,8 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 	auto &fs = FileSystem::GetFileSystem(*host.instance);
 	auto native = domain_detail::CreateHostNativeResources(manager);
 	auto live_runtime = background_live ? std::make_shared<BaseMaintenance>(*host.instance, native) : nullptr;
-	RegisterTestNativeStorage(*host.instance, "rocks_wide_test", native, true, live_runtime);
+	RegisterTestNativeStorage(*host.instance, "rocks_wide_test", native, true, live_runtime,
+	                          page_probe.empty() ? 0 : delta_rows);
 	const auto root = TestCreatePath("wide-capacity-rocks");
 	const auto attach = "ATTACH " + SQLString::ToString(root) + " AS wide (TYPE rocks_wide_test)";
 	Execute(writer, attach);
@@ -8455,6 +8466,12 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 				REQUIRE_FALSE(stream.HasError());
 			});
 		};
+		auto first_row = [&](idx_t client, idx_t request) {
+			// The 8400-row stride preserves the expression periods (5, 6, 7, 8) across distinct Delta pages.
+			const auto shift = pair_layout == "spread" ? request * 8400 : 0;
+			const auto half = sync_pair ? 4096 : rows / 2;
+			return client * half + (request % (half / 128)) * 128 + shift;
+		};
 		auto update = [&](const string &target, idx_t client, idx_t request) {
 			string assignments;
 			for (idx_t column = 0; column < text_columns; ++column) {
@@ -8467,15 +8484,12 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 				               "%5=0 THEN NULL WHEN " + offset + "%7=0 THEN '' ELSE chr(20013)||chr(128578)||rpad(" +
 				               seed + "," + length + "," + seed + ") END";
 			}
-			// The 8400-row stride preserves the expression periods (5, 6, 7, 8) across distinct Delta pages.
-			const auto shift = pair_layout == "spread" ? request * 8400 : 0;
-			const auto half = sync_pair ? 4096 : rows / 2;
-			const auto first = client * half + (request % (half / 128)) * 128 + shift;
+			const auto first = first_row(client, request);
 			return "UPDATE " + target + " SET " + assignments + ",d=" + std::to_string(request) +
 			       ",b=id%2=0 WHERE id>=" + std::to_string(first) + " AND id<" + std::to_string(first + 128);
 		};
 		if (sync_pair) {
-			REQUIRE(domain->CaptureSnapshot()->TabletHead(table, 1).delta_page_rows == 4096);
+			REQUIRE(domain->CaptureSnapshot()->TabletHead(table, 1).delta_page_rows == delta_rows);
 			const auto path = TestCreatePath("wide-pair.duckdb");
 			const auto attach_native = "ATTACH " + SQLString::ToString(path) + " AS mirror";
 			Execute(writer, attach_native);
@@ -8515,13 +8529,24 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 			Logger::Flush(*host.instance);
 			Execute(writer, "SET enable_logging=false");
 			append(*proof, std::move(measurements));
+			idx_t chunk_count = 0, encoded_bytes = 0;
 			{
 				StatsOptions limits;
 				limits.collect_delta_layout = true;
 				const auto stats = domain->CaptureSnapshot()->GetStats(table, 1, limits);
 				REQUIRE_FALSE(stats.has_more);
 				REQUIRE(stats.delta_layout);
-				REQUIRE(stats.delta_layout->chunks.size() == (pair_layout == "spread" ? 6 : 2) * (columns - 1));
+				std::set<idx_t> ranges;
+				for (idx_t sample = 0; sample < 6; ++sample) {
+					const auto first = first_row(sample % 2, sample / 2);
+					ranges.insert(first / delta_rows);
+					ranges.insert((first + 127) / delta_rows);
+				}
+				chunk_count = stats.delta_layout->chunks.size();
+				REQUIRE(chunk_count == ranges.size() * (columns - 1));
+				for (const auto &chunk : stats.delta_layout->chunks) {
+					encoded_bytes += chunk.encoded_bytes;
+				}
 			}
 			Execute(writer, "COPY (SELECT timestamp,message FROM duckdb_logs() WHERE starts_with(message,'Rocks SQL "
 			                "native_commit ') OR starts_with(message,'Rocks SQL commit ') ORDER BY timestamp) TO " +
@@ -8541,6 +8566,57 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 			Execute(writer, attach_native);
 			compare(writer, oracle, "rocks_reopened");
 			compare(writer, oracle, "native_reopened", "mirror.main.t");
+			if (!page_probe.empty()) {
+				writer.BeginTransaction();
+				domain = Catalog::GetCatalog(*writer.context, Identifier("wide")).Cast<RocksCatalog>().Domain();
+				writer.Commit();
+				REQUIRE(domain->CaptureSnapshot()->TabletHead(table, 1).delta_page_rows == delta_rows);
+				auto reads = open(".page_reads.csv", "query,sample,engine,wall_us\n");
+				string samples;
+				const std::array<string, 3> queries {"SELECT count(*),sum(length(v0)),sum(length(v7)),sum(d) FROM ",
+				                                     "SELECT count(*),sum(length(v0)),sum(d) FROM ",
+				                                     "SELECT id,v0,v7,d,b FROM "};
+				const std::array<string, 3> filters {"", " WHERE v7>='8' AND v7<'9'", " WHERE id=17"};
+				for (idx_t q = 0; q < queries.size(); ++q) {
+					auto expected = RunQuery(oracle, queries[q] + "oracle" + filters[q]);
+					for (idx_t sample = 0; sample < 9; ++sample) {
+						for (idx_t order = 0; order < 2; ++order) {
+							const bool rocks = ((sample + order) % 2 == 0) != reverse;
+							const auto sql = queries[q] + (rocks ? "wide.main.t" : "mirror.main.t") + filters[q];
+							const auto start = std::chrono::steady_clock::now();
+							auto result = RunQuery(writer, sql);
+							const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+							                    std::chrono::steady_clock::now() - start)
+							                    .count();
+							EqualStorageColumns(result->Collection(), expected->Collection());
+							samples += std::to_string(q) + "," + std::to_string(sample) +
+							           (rocks ? ",rocks," : ",native,") + std::to_string(us) + "\n";
+						}
+					}
+				}
+				append(*reads, std::move(samples));
+				auto compact = domain->Begin();
+				compact->BeginStatement();
+				const auto start = std::chrono::steady_clock::now();
+				const auto result = compact->StageCompaction(table, 1, 1);
+				compact->FinishStatement();
+				const auto staged = std::chrono::steady_clock::now();
+				REQUIRE(result.groups_compacted == 1);
+				REQUIRE(test_support::Commit(*compact).state == CommitState::COMMITTED);
+				const auto end = std::chrono::steady_clock::now();
+				auto report = open(".page_cost.csv",
+				                   "page_rows,chunks,encoded_bytes,input_bytes,folds,rewrites,stage_us,commit_us\n");
+				append(
+				    *report,
+				    std::to_string(delta_rows) + "," + std::to_string(chunk_count) + "," +
+				        std::to_string(encoded_bytes) + "," + std::to_string(result.input_bytes) + "," +
+				        std::to_string(result.column_folds) + "," + std::to_string(result.row_rewrites) + "," +
+				        std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(staged - start).count()) +
+				        "," +
+				        std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(end - staged).count()) +
+				        "\n");
+				compare(writer, oracle, "rocks_compacted");
+			}
 			return;
 		}
 		old_reader.BeginTransaction();
