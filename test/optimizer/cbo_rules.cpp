@@ -2861,6 +2861,87 @@ TEST_CASE("CBO failed plan insertion leaves no expression origin behind", "[cbo]
 	REQUIRE(origin->source == source);
 }
 
+TEST_CASE("CBO binding keys resume inside a wide reordered group member",
+          "[cbo][cbo_exploration_jobs][cbo_history_normalization][cbo_wide_binding_key]") {
+	const bool statistics = GENERATE(false, true);
+	CAPTURE(statistics);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	constexpr idx_t width = 129;
+	auto insert = [&](idx_t table, idx_t shift) {
+		vector<unique_ptr<Expression>> values;
+		for (idx_t i = 0; i < width; i++) {
+			values.push_back(
+			    make_uniq<BoundConstantExpression>(Value::INTEGER(NumericCast<int32_t>((i + shift) % width))));
+		}
+		auto plan = make_uniq<LogicalProjection>(TableIndex(table), std::move(values));
+		plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		return memo.InsertLogicalPlan(std::move(plan));
+	};
+	auto root = insert(1, 0);
+	auto other = insert(2, 1);
+	vector<idx_t> mapping;
+	for (idx_t i = 0; i < width; i++) {
+		mapping.push_back((i + 1) % width);
+	}
+	memo.MergeGroups(root, other, mapping);
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("wide_member_key");
+	rule.dependency = statistics ? NativeRuleDependency::BINDING_STATISTICS : NativeRuleDependency::BINDING_LAYOUTS;
+	vector<idx_t> calls;
+	rule.legal = [&](const MemoBinding &binding, NativeRuleContext &) {
+		calls.push_back(binding.expression.index);
+		return false;
+	};
+	registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto explore = [&]() {
+		auto status = SchedulerResult::BUDGET_EXHAUSTED;
+		for (idx_t attempt = 0; attempt < 256 && status != SchedulerResult::COMPLETED; attempt++) {
+			SearchBudget::WorkScope stage(budget, 24, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			auto before = budget.GetConsumedWork();
+			status = search.Explore(root);
+			REQUIRE(budget.GetConsumedWork() - before <= 24);
+		}
+		CAPTURE(calls, budget.GetConsumedWork(SearchWork::CONTEXT));
+		REQUIRE(status == SchedulerResult::COMPLETED);
+		CHECK(search.GetMemoSearch().GetState(memo.ResolveGroup(root)) == MemoState::EXPLORED);
+	};
+	explore();
+	REQUIRE(calls.size() == 2);
+	CHECK(calls[0] != calls[1]);
+
+	// Change the representative and force the existing wide keys through history normalization.
+	auto duplicate = [&](idx_t table) {
+		auto plan = RuleConstant(10, 42);
+		plan->children[0] = RuleConstant(table, 7);
+		plan->ResolveOperatorTypes();
+		auto parent = memo.InsertLogicalPlan(std::move(plan));
+		return memo.GetChildGroups(memo.GetRepresentativeExpressionId(parent))[0];
+	};
+	auto first = duplicate(11);
+	auto second = duplicate(12);
+	auto replacement = insert(3, 0);
+	memo.MergeGroups(replacement, root);
+	const auto version = memo.GetNormalizationVersion();
+	memo.MergeGroups(first, second);
+	REQUIRE(memo.GetNormalizationVersion() != version);
+	explore();
+	auto latest = memo.GetRepresentativeExpressionId(replacement);
+	CHECK(std::count(calls.begin(), calls.end(), latest.index) == 1);
+	const auto completed = calls.size();
+	for (auto member : memo.GetLogicalGroupExpressions(replacement)) {
+		REQUIRE(search.ApplyRule(member, RuleId(0)) == NativeRuleResult::COMPLETED);
+	}
+	CHECK(calls.size() == completed);
+	con.Rollback();
+}
+
 TEST_CASE("CBO binding history normalization resumes large and wide histories", "[cbo][cbo_history_normalization]") {
 	const bool wide = GENERATE(false, true);
 	const bool merge_again = GENERATE(false, true);

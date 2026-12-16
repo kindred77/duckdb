@@ -164,8 +164,9 @@ NativeRuleSearch::FrozenBinding NativeRuleSearch::FreezeBinding(shared_ptr<const
 	return {std::move(history), root, hash};
 }
 
-bool NativeRuleSearch::AppendBindingNode(GroupId group, GroupExpressionId expression, idx_t arity, vector<idx_t> &key) {
-	if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+bool NativeRuleSearch::AppendBindingNode(GroupId group, GroupExpressionId expression, idx_t arity, vector<idx_t> &key,
+                                         unique_ptr<Memo::SlotMappingProgress> &mapping) {
+	if (!mapping && !budget.TryConsumeWork(SearchWork::CONTEXT)) {
 		return false;
 	}
 	struct Incomplete {};
@@ -182,8 +183,15 @@ bool NativeRuleSearch::AppendBindingNode(GroupId group, GroupExpressionId expres
 			if (group == owner) {
 				// Duplicate members have identical output mappings.
 				group = current_owner;
-			} else if (group != current_owner && memo.HasSameOutputCoordinates(group, current_owner, work)) {
-				group = current_owner;
+			} else if (group != current_owner && memo.ResolveGroup(group) == memo.ResolveGroup(current_owner)) {
+				// Keep the partially composed permutation until this key node is complete.
+				if (!mapping) {
+					mapping = make_uniq<Memo::SlotMappingProgress>();
+				}
+				if (memo.GetSlotMapping(group, current_owner, work, *mapping).IsIdentity()) {
+					group = current_owner;
+				}
+				mapping.reset();
 			}
 		} catch (const Incomplete &) {
 			return false;
@@ -268,7 +276,7 @@ optional<bool> NativeRuleSearch::NormalizeBindingHistory(const BindingHistory &e
 			return false;
 		}
 		const auto arity = values[offset + 4];
-		if (!AppendBindingNode(group, expression, arity, key)) {
+		if (!AppendBindingNode(group, expression, arity, key, progress.mapping)) {
 			return nullopt;
 		}
 		pending = pending - 1 + arity;
@@ -313,7 +321,7 @@ bool NativeRuleSearch::BuildBindingKey(const NativeRuleDefinition &rule, Binding
 	// Visit right children first to collect dependency inputs in their existing read order.
 	while (!pending.empty()) {
 		auto &current = pending.back().get();
-		if (!AppendBindingNode(current.group, current.expression, current.children.size(), key)) {
+		if (!AppendBindingNode(current.group, current.expression, current.children.size(), key, progress.mapping)) {
 			return false;
 		}
 		pending.pop_back();
@@ -977,7 +985,8 @@ bool NativeRuleSearch::IsCurrentApplication(const ApplicationProgress &progress)
 }
 
 bool NativeRuleSearch::PublishCandidates(ApplicationProgress &progress, bool resumable) {
-	PlanningCallbackProfiler<0> profile(optimizer.context, registry.GetRuleName(progress.rule).c_str(), "CBO publication");
+	PlanningCallbackProfiler<0> profile(optimizer.context, registry.GetRuleName(progress.rule).c_str(),
+	                                    "CBO publication");
 	auto insert_work = resumable ? optional_ptr<idx_t>(progress.insert_work) : nullptr;
 	for (; progress.next_candidate < progress.staged.size(); progress.next_candidate++) {
 		auto &candidate = progress.staged[progress.next_candidate];
