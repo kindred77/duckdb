@@ -8341,7 +8341,8 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 	const bool planning_probe = write_probe_mode == "planning";
 	const bool commit_probe = write_probe_mode == "commit";
 	const bool background_capacity = write_probe_mode == "capacity_background";
-	const bool background_trace = write_probe_mode == "background_live_trace";
+	const bool mixed_live = write_probe_mode == "background_mixed_trace";
+	const bool background_trace = write_probe_mode == "background_live_trace" || mixed_live;
 	const bool sync_pair = write_probe_mode == "sync_pair";
 	const auto pair_layout = sync_pair ? FileSystem::GetEnvVariable("DUCKDB_ROCKS_PAIR_LAYOUT") : string();
 	const auto page_probe = sync_pair ? FileSystem::GetEnvVariable("DUCKDB_ROCKS_PAIR_PAGE_ROWS") : string();
@@ -8456,21 +8457,35 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 		auto windows =
 		    open(".validation_windows.csv", "phase,rows,windows,peak_window_rows,window_limit,preloaded_compute\n");
 		auto compare = [&](Connection &actual, Connection &expected, const string &phase,
-		                   const string &source = "wide.main.t") {
-			CompareStorageWindows(manager, fs, *windows, expected, projection, types, rows, phase, [&](auto &consume) {
-				QueryResultStream<> stream(actual.Submit("SELECT " + projection + " FROM " + source + " ORDER BY id"));
-				while (auto chunk = stream.Fetch()) {
-					consume(*chunk);
-				}
-				INFO((stream.HasError() ? stream.GetError() : string()));
-				REQUIRE_FALSE(stream.HasError());
-			});
+		                   const string &source = "wide.main.t", idx_t deleted = 0) {
+			if (deleted) {
+				auto count = RunQuery(expected, "SELECT count(*) FROM oracle");
+				REQUIRE(count->Collection().GetValue(0, 0) == Value::BIGINT(rows - deleted));
+			}
+			CompareStorageWindows(
+			    manager, fs, *windows, expected, projection, types, rows - deleted, phase,
+			    [&](auto &consume) {
+				    QueryResultStream<> stream(
+				        actual.Submit("SELECT " + projection + " FROM " + source + " ORDER BY id"));
+				    while (auto chunk = stream.Fetch()) {
+					    consume(*chunk);
+				    }
+				    INFO((stream.HasError() ? stream.GetError() : string()));
+				    REQUIRE_FALSE(stream.HasError());
+			    },
+			    deleted != 0);
+		};
+		constexpr idx_t live_requests = 128, delete_interval = 4, delete_rows = 8;
+		constexpr idx_t delete_span = live_requests / delete_interval * delete_rows;
+		auto is_delete = [&](idx_t request) {
+			return mixed_live && request % delete_interval == 1;
 		};
 		auto first_row = [&](idx_t client, idx_t request) {
 			// The 8400-row stride preserves the expression periods (5, 6, 7, 8) across distinct Delta pages.
 			const auto shift = pair_layout == "spread" ? request * 8400 : 0;
 			const auto half = sync_pair ? 4096 : rows / 2;
-			return client * half + (request % (half / 128)) * 128 + shift;
+			const auto update_rows = mixed_live ? half - delete_span : half;
+			return client * half + (request % (update_rows / 128)) * 128 + shift;
 		};
 		auto update = [&](const string &target, idx_t client, idx_t request) {
 			string assignments;
@@ -8658,8 +8673,18 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 				while (!start.load()) {
 					std::this_thread::yield();
 				}
-				for (idx_t request = 0; request < 128 && !stop.load(); ++request) {
-					const auto sql = update("wide.main.t", client, request);
+				for (idx_t request = 0; request < live_requests && !stop.load(); ++request) {
+					string sql;
+					const auto affected = is_delete(request) ? delete_rows : 128;
+					if (is_delete(request)) {
+						// Each client deletes disjoint ranges at the end of its half, outside the update cycle.
+						const auto first =
+						    (client + 1) * (rows / 2) - delete_span + request / delete_interval * delete_rows;
+						sql = "DELETE FROM wide.main.t WHERE id>=" + std::to_string(first) + " AND id<" +
+						      std::to_string(first + delete_rows);
+					} else {
+						sql = update("wide.main.t", client, request);
+					}
 					const auto before = elapsed();
 					auto result = clients[client].Query(sql);
 					result->Complete();
@@ -8675,7 +8700,8 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 						                  string::npos ||
 						              record.error.find("native write expansion exceeds headroom") != string::npos;
 						record.status = rejected ? "REJECTED" : "UNEXPECTED";
-					} else if (result->RowCount() != 1 || result->Collection().GetValue(0, 0) != Value::BIGINT(128)) {
+					} else if (result->RowCount() != 1 ||
+					           result->Collection().GetValue(0, 0) != Value::BIGINT(affected)) {
 						record.status = "UNEXPECTED";
 						record.error = "Incorrect affected row count";
 					}
@@ -8771,13 +8797,17 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 		INFO(observer_failure);
 		REQUIRE(observer_failure.empty());
 		Connection current_oracle(host);
+		idx_t deleted = 0;
 		for (idx_t client = 0; client < 2; ++client) {
 			idx_t acknowledged = 0;
+			idx_t deletes = 0;
 			for (idx_t request = 0; request < requests[client].size(); ++request) {
 				const auto &record = requests[client][request];
-				append(*progress, std::to_string(client) + "," + std::to_string(request) + "," +
-				                      std::to_string(record.started_us) + "," + std::to_string(record.duration_us) +
-				                      "," + record.status + "," + (record.status == "ACK" ? "128\n" : "0\n"));
+				append(
+				    *progress,
+				    std::to_string(client) + "," + std::to_string(request) + "," + std::to_string(record.started_us) +
+				        "," + std::to_string(record.duration_us) + "," + record.status + "," +
+				        std::to_string(record.status == "ACK" ? (is_delete(request) ? delete_rows : 128) : 0) + "\n");
 				if (!record.error.empty()) {
 					append(*errors, std::to_string(client) + ":" + std::to_string(request) + ":" + record.error + "\n");
 				}
@@ -8788,15 +8818,20 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 					sql.replace(sql.find("wide.main.t"), 11, "oracle");
 					Execute(current_oracle, sql);
 					++acknowledged;
+					if (is_delete(request)) {
+						++deletes;
+						deleted += delete_rows;
+					}
 				}
 			}
 			INFO(failures[client]);
 			REQUIRE(failures[client].empty());
-			REQUIRE(acknowledged > 0);
+			REQUIRE(acknowledged > deletes);
+			REQUIRE((!mixed_live || deletes > 0));
 		}
 		REQUIRE_FALSE(domain->NeedsRecovery());
 		REQUIRE(published);
-		compare(writer, current_oracle, "live_current");
+		compare(writer, current_oracle, "live_current", "wide.main.t", deleted);
 		compare(old_reader, oracle, "live_old_after");
 		old_reader.Commit();
 		oracle.Commit();
@@ -8806,7 +8841,7 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 		writer.BeginTransaction();
 		domain = Catalog::GetCatalog(*writer.context, Identifier("wide")).Cast<RocksCatalog>().Domain();
 		writer.Commit();
-		compare(writer, current_oracle, "live_reopened");
+		compare(writer, current_oracle, "live_reopened", "wide.main.t", deleted);
 		return;
 	}
 	test_support::FlushBase(*domain, table);
