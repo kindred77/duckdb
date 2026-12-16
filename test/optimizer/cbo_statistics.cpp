@@ -3164,6 +3164,10 @@ TEST_CASE("CBO CTE consumers rebind complete producer populations and costing st
 	};
 	auto current = population(3, !unknown_rows);
 	auto baseline = population(12, true);
+	auto consumer =
+	    provider.GetPlanStatistics(memo.GetRepresentativeExpressionId(aliases[0]), {}, {}, {{TableIndex(77), current}});
+	REQUIRE(consumer.relation.columns[0].base_stats);
+	NumericStats::SetMax(*consumer.relation.columns[0].base_stats, Value::INTEGER(99));
 	vector<shared_ptr<const NativeStatisticsSnapshot>> outputs;
 	for (auto alias : aliases) {
 		auto expression = memo.GetRepresentativeExpressionId(alias);
@@ -3181,6 +3185,8 @@ TEST_CASE("CBO CTE consumers rebind complete producer populations and costing st
 			REQUIRE(result->GetColumns()[0].statistics);
 			CHECK(NumericStats::Max(*result->GetColumns()[0].statistics) == Value::INTEGER(2));
 			auto view = result->CopyStatistics(budget);
+			REQUIRE(view.relation.columns[0].base_stats);
+			CHECK(NumericStats::Max(*view.relation.columns[0].base_stats) == Value::INTEGER(2));
 			CHECK(view.relation.columns[0].total_domain.distinct_count == 12);
 			CHECK(view.relation.columns[0].current_domain.distinct_count == 3);
 			CHECK(view.relation.unique_keys == vector<vector<idx_t>> {{0}});

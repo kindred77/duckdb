@@ -1068,9 +1068,14 @@ static unordered_map<TableIndex, idx_t> IndexCTEStatistics(const Memo &memo, Sta
 	return result;
 }
 
-static NativeStatisticsView RebindCTEStatistics(NativeStatisticsView producer, LogicalOperator &consumer,
-                                                SearchBudget &budget) {
-	auto &ref = consumer.Cast<LogicalCTERef>();
+static NativeStatisticsView RebindCTEStatistics(NativeStatisticsView input, const MemoSlotMapping &mapping,
+                                                const NativeOperatorSnapshot &consumer, SearchBudget &budget) {
+	if (!input.relation.stats_initialized) {
+		throw InvalidInputException("Native CTE statistics cannot rebind the producer output");
+	}
+	const auto &bindings = consumer.GetOutputBindings();
+	auto producer = NativeStatisticsView::Remap(std::move(input), mapping, bindings, budget);
+	const auto &ref = consumer.GetOperator().Cast<LogicalCTERef>();
 	if (producer.columns.size() != ref.chunk_types.size()) {
 		throw InvalidInputException("Native CTE statistics do not match the consumer layout");
 	}
@@ -1080,11 +1085,7 @@ static NativeStatisticsView RebindCTEStatistics(NativeStatisticsView producer, L
 			throw InvalidInputException("Native CTE statistics do not match the consumer type");
 		}
 	}
-	auto relation = RelationStatisticsHelper::RebindOutputStats(producer.relation, consumer);
-	if (!relation) {
-		throw InvalidInputException("Native CTE statistics cannot rebind the producer output");
-	}
-	producer.relation = std::move(*relation);
+	producer.relation.Verify(bindings);
 	producer.grouping_set_rows.clear();
 	return producer;
 }
@@ -1297,10 +1298,7 @@ NativeStatisticsView NativeStatisticsProvider::GetPlanStatistics(
 			throw InvalidInputException("Native CTE statistics belong to a different producer");
 		}
 		auto mapping = memo.GetSlotMapping(producer, input->group, [&]() { budget.RecordMandatoryWork(); });
-		auto view = NativeStatisticsView::Remap(input->CopyDerivationInput(budget), mapping,
-		                                        memo.GetOriginalOutputBindings(producer), budget);
-		auto node = snapshot.CopyOperatorWithoutChildren();
-		auto result = RebindCTEStatistics(std::move(view), *node, budget);
+		auto result = RebindCTEStatistics(input->CopyDerivationInput(budget), mapping, snapshot, budget);
 		CheckCurrent();
 		return result;
 	}
@@ -1726,15 +1724,18 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 			throw InvalidInputException("Missing native CTE producer definition");
 		}
 		auto producer = source->second.group;
-		auto node = snapshot.CopyOperatorWithoutChildren();
-		auto result = RebindCTEStatistics(DeriveGroup(producer, depth + 1), *node, budget);
+		auto producer_expression = memo.GetRepresentativeExpressionId(producer);
+		auto input = DeriveExpression(producer_expression, depth + 1);
 		if (memo.GetVersion() != memo_version || memo.GetLogicalPropertiesEpoch() != epoch) {
 			throw InternalException("Memo changed during CBO CTE statistics derivation");
 		}
 		CheckCurrent();
+		auto mapping = memo.GetSlotMapping(producer, memo.GetExpressionGroup(producer_expression),
+		                                   [&]() { budget.RecordMandatoryWork(); });
+		auto result = RebindCTEStatistics(std::move(input), mapping, snapshot, budget);
 		entry->statistics = FreezeSnapshotView(result, budget);
 		entry->cte_producer = producer;
-		for (auto definition : source->second.definitions) {
+		for (auto definition : cte_sources.at(expression.index).definitions) {
 			budget.RecordMandatoryWork();
 			auto owner = memo.GetExpressionGroup(definition);
 			entry->definitions.push_back({owner, memo.GetLogicalPropertiesVersion(owner)});
