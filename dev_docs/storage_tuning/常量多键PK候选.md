@@ -50,3 +50,5 @@ final_01为5通过/1失败：原真实TYPE rocksdb的生命周期夹具在DELETE
 最终final_budget_build_01六目标重建后，final_02六项18秒/0skip/冻结通过，含上述有效反例、两PK类型/RBO/CBO语义、双tablet/保留输出、work计价及规划事实/source；最终源/模块在final_budget_image。守卫收紧和空槽计费不改变原ABBA规范输入的请求/值算法，未重复计时求绿。final_image、失败/INVALID及所有原样本保留，不覆盖为最终模块成绩。
 
 独立切片提交dc55ddbc9a3，push遇远端前进后审查并正常合入bbc0b84dc9b/f472250b2ca，合并3a59186cb5e：过滤片段仅在输入绑定不变时复用冻结scalar列表，改变时保留原重映射/检查。公共observer签名实际六目标重建55.833秒；fragment_merged_01四项15秒/0skip、fragment_cli_01二十四项实际SQL均冻结通过，源/模块另存fragment_merged_image。未重复原ABBA/长窗，不把core C++ OFF配置的单元测试当已运行。
+
+再次push遇b07b5f26f00：将原投影的同canonical输入统计复用扩展到FILTER，原provider身份、输入人口/type及无关联条件保持。正常合并88c46678d4f，六目标54.784秒真实构建，statistics_merged_01三项18秒/0skip、statistics_cli_01二十四项实际SQL冻结通过，镜像statistics_merged_image；存储源不变，原ABBA/容量/长窗不重复。
