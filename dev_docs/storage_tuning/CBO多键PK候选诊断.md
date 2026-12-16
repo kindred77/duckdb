@@ -48,3 +48,5 @@ analyze.py复算RED、十项不同相邻检查、640计时、20画像、搜索�
 独立代码016e03b9075，审查远端c2b51306fae的碰撞桶/聚合CSE跨阶段恢复后，正常合入4052cf00af5；保留拥有的FILTER路径和完整类型判等，不改存储资格。公共CSE/native_operator_view头六目标真实闭包重建，最终14步/100.445秒成功。integrated_green_01七项/6秒/零跳过通过，含完整四查询搜索COMPLETED、绑定身份及普通/staged/PK冻结源、实际expression_sharing/AVG SQL；integrated_cli_01二十四项RBO/CBO的投影、聚合、CTE、PREPARE重放通过。所有输入冻结，附加只读数据/源清单前后SHA一致，源/六模块/cache在integrated_image，analyze.py复算通过。
 
 原正常ABBA与20画像仍绑定原before/candidate镜像；不将远端CSE变化混入本切片性能，不重复正常矩阵或P0长窗。本机core C++ OFF，远端宽聚合/分组集测试不冒称本机已执行，Linux未测。原P0/P1/P2剩余目标保持active。
+
+最终同步补记：审查并合入远端d118cb987d9的CSE子树计费/比较进度恢复，pk_cbo_followup_final_merge_build_01六目标重建、final_merge_green_01五项实际搜索/绑定身份/SQL检查与final_merge_cli_01二十四项RBO/CBO重放通过，输入冻结/零跳过；final_integrated_image独立归档。完整搜索COMPLETED检查保留，原正常性能仍绑定旧before/candidate模块，不重复ABBA，原P0/P1/P2继续。
