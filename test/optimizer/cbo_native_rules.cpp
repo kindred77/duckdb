@@ -269,7 +269,8 @@ static unique_ptr<LogicalOperator> GenerateDenseCSE(Planner &planner, ClientCont
 		}
 		REQUIRE(status == SchedulerResult::COMPLETED);
 	} else {
-		REQUIRE(search.ApplyRule(source, RuleId(0)) == NativeRuleResult::COMPLETED);
+		auto aggregate = planner.plan->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
+		REQUIRE(search.ApplyRule(source, RuleId(aggregate ? 1 : 0)) == NativeRuleResult::COMPLETED);
 	}
 	REQUIRE(search.GetCandidateRecords().size() == 1);
 	auto &candidate = search.GetCandidateRecords()[0];
@@ -380,6 +381,66 @@ TEST_CASE("CSE resumes nested hash collisions without sharing unequal constants"
 		REQUIRE(result->Collection().ColumnCount() == 2 * classes);
 		for (idx_t i = 0; i < 2 * classes; i++) {
 			CHECK(result->Collection().GetValue(i, 0) == expected[i < classes ? i : 2 * classes - 1 - i]);
+		}
+	}
+	con.Rollback();
+}
+
+TEST_CASE("Wide CSE aggregates resume with group keys and repeated FILTER expressions",
+          "[cbo][cbo_native_rules][cbo_cse_wide_aggregate]") {
+	const bool grouped = GENERATE(false, true);
+	const idx_t slice = GENERATE(63, 64, 65);
+	CAPTURE(grouped, slice);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	constexpr idx_t classes = 32;
+	string inputs = "i", outputs;
+	for (idx_t i = 0; i < classes; i++) {
+		inputs += ", i AS c" + to_string(i);
+	}
+	for (idx_t i = 0; i < classes * 2; i++) {
+		if (i) {
+			outputs += ", ";
+		}
+		outputs += i < classes ? "sum(" : "max(";
+		outputs += "sign(c" + to_string(i % classes) + ")) FILTER (WHERE i > 2)";
+	}
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT " + outputs + " FROM (SELECT " + inputs + " FROM range(8) t(i)) w" +
+	                  (grouped ? " GROUP BY i % 2" : ""));
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto aggregate = std::move(planner.plan->children.at(0));
+	planner.plan = std::move(aggregate);
+	REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
+	REQUIRE(planner.plan->expressions.size() == 2 * classes);
+	Optimizer optimizer(*planner.binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeCommonSubExpressionRules(registry);
+	for (const bool sliced : {false, true}) {
+		CAPTURE(sliced);
+		auto shared = GenerateDenseCSE(planner, *con.context, optimizer, registry, sliced, slice, 512, 50000);
+		REQUIRE(shared->expressions.size() == 2 * classes);
+		REQUIRE(shared->children.at(0)->type == LogicalOperatorType::LOGICAL_PROJECTION);
+		auto &first = shared->expressions.front()->Cast<BoundAggregateExpression>().GetFilter();
+		REQUIRE(first);
+		for (auto &expression : shared->expressions) {
+			auto &filter = expression->Cast<BoundAggregateExpression>().GetFilter();
+			REQUIRE(filter);
+			CHECK(filter->Equals(*first));
+		}
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(shared)));
+		REQUIRE_NO_FAIL(*result);
+		auto &rows = result->Collection();
+		REQUIRE(rows.Count() == (grouped ? 2 : 1));
+		REQUIRE(rows.ColumnCount() == 2 * classes + (grouped ? 1 : 0));
+		for (idx_t row = 0; row < rows.Count(); row++) {
+			const auto sum = grouped ? (rows.GetValue(0, row) == Value::BIGINT(0) ? 2 : 3) : 5;
+			for (idx_t i = 0; i < classes; i++) {
+				CHECK(rows.GetValue(i + grouped, row) == Value::HUGEINT(sum));
+				CHECK(rows.GetValue(classes + i + grouped, row) == Value::TINYINT(1));
+			}
 		}
 	}
 	con.Rollback();

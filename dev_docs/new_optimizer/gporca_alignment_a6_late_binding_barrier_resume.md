@@ -784,3 +784,27 @@ Task 8.1 与 E1–E3 的计数原先只保存已完成的位置。同一哈希�
 - 575 项相邻回归通过，72 条规划记录与 dense_projection.tsv 逐字节相同。
   快进到 69fafa33a21 后复验 14 项 CSE 测试通过，均无跳过。
 - 本例单次判等能在一段内完成。单个深层比较、宽聚合仍须单独验证。
+
+## 宽聚合与重复 FILTER 的分段恢复
+
+Task 8.1、8.2、E1–E3 共用投影与聚合的可恢复计数。原来聚合每段都从头遍历，
+且计数表和改写后的 FILTER 引用仅在一次调用中有效。64 个聚合表达式的分组、无分组
+用例直接生成均成功，修复前每段 63、64、65 单位的六种组合均未在 512 段内完成。
+
+- CSEOperatorCounts 按 LogicalOperatorVisitor 的分组键、聚合表达式顺序保存位置。
+  保留 CountExpressions 的短路、易变及错误捕获边界。无分组内联 FILTER 使用单独的哈希桶，
+  与 AggregateExpressionSlots 共用 SharedExpressionEquality。后者使用借用引用，
+  这里仅保存首次路径与重复位置，恢复时从当前快照解析。首次 FILTER 的子树只计一次。
+- 改写按相同顺序保存已完成的根。重复内联 FILTER 读取先前完成的聚合槽，
+  不跨阶段保存表达式引用。CopyOperatorWithExpressions 校验分组键与聚合列表的长度，
+  保留分组集、分组函数、统计和原有算子元数据。
+- `[cbo_cse_wide_aggregate]` 覆盖 32 对 SUM 和 MAX，输入为 0 到 7，过滤条件为 i > 2。
+  对照直接生成与分段探索，逐段检查预算和发布前的成员数，最终只有一个候选。
+  逐项核对 FILTER、输出列数和执行值。无分组 SUM 为 5，偶数组为 2，奇数组为 3，MAX 均为 1。
+- 576 项相邻回归通过，无跳过。对照[旧记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/dense_projection.tsv)
+  和[新记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/wide_aggregate.tsv)，
+  72 行中 production 可选工作量与 isolated 生成工作量各有 6 行增加，增量 3、5、10 各两行。
+  从路径重新访问代表表达式也计费。其余字段一致，未调整预算或成本。
+
+本组覆盖一个分组键和重复 FILTER。多分组键、聚合内排序、单个大表达式以及发布期间的
+连续归并与超时仍需分别对照。
