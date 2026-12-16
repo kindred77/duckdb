@@ -250,11 +250,16 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundFuncti
 	if (BoundComparisonExpression::IsComparison(func)) {
 		return PropagateComparison(func, expr_ptr);
 	}
-	vector<BaseStatistics> stats;
+	auto frame = CurrentFrame();
+	vector<BaseStatistics> local;
+	auto &stats = frame ? frame->arguments : local;
 	stats.reserve(func.GetChildren().size());
-	bool has_invalidated_parameter = false;
-	bool has_all_null_argument = false;
-	for (auto &child : func.GetChildrenMutable()) {
+	bool invalidated = false;
+	bool all_null = false;
+	auto &has_invalidated_parameter = frame ? frame->invalidated_parameter : invalidated;
+	auto &has_all_null_argument = frame ? frame->all_null_argument : all_null;
+	while (stats.size() < func.GetChildren().size()) {
+		auto &child = func.GetChildrenMutable()[stats.size()];
 		auto stat = PropagateExpression(child);
 		has_all_null_argument = has_all_null_argument || HasNoValidValue(stat.get());
 		// an invalidated parameter has no statistics until it is rebound at execution

@@ -4864,18 +4864,94 @@ TEST_CASE("CBO aggregate statistics prepare input columns once per binding", "[c
 	con.Rollback();
 }
 
+TEST_CASE("Local statistics resume at every recursive checkpoint in native order",
+          "[cbo][cbo_native_rules][cbo_stats_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE count_inputs(v INTEGER NOT NULL)"));
+	con.BeginTransaction();
+	for (const string filter : {"true AND v > 0 AND true AND v < 10", "v BETWEEN 0 AND 10",
+	                            "CASE WHEN v > 0 THEN true WHEN v = 0 THEN NULL ELSE false END",
+	                            "coalesce(NULL::BOOLEAN, NULL::BOOLEAN, v > 0)", "v = NULL::INTEGER", "v IS NOT NULL",
+	                            "greatest(v, 1, 2, 3) > 0", "false AND v > 1"}) {
+		CAPTURE(filter);
+		auto input = BindAggregateContext(con, "SELECT count(v) FILTER (WHERE " + filter + ") FROM count_inputs");
+		auto &aggregate = *input.plan;
+		auto &child = *aggregate.children[0];
+		auto bindings = child.GetColumnBindings();
+		auto make_columns = [&]() {
+			column_binding_map_t<unique_ptr<BaseStatistics>> columns;
+			for (idx_t i = 0; i < bindings.size(); i++) {
+				auto stats = BaseStatistics::CreateUnknown(child.types[i]).ToUnique();
+				stats->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+				columns.emplace(bindings[i], std::move(stats));
+			}
+			return columns;
+		};
+		auto direct = aggregate.expressions.at(0)->Copy();
+		auto sliced = direct->Copy();
+		idx_t work = 0;
+		StatisticsPropagator reference(*con.context, [&]() { work++; });
+		auto expected = reference.PropagateExpressionStatistics(direct, make_columns());
+		StatisticsPropagator::ExpressionProgress progress;
+		auto columns = make_columns();
+		bool removed = false;
+		struct Stop {};
+		idx_t stages = 0;
+		for (; stages < work; stages++) {
+			bool paid = false;
+			StatisticsPropagator propagator(*con.context, [&]() {
+				if (paid) {
+					throw Stop();
+				}
+				paid = true;
+			});
+			try {
+				auto stats = propagator.PropagateExpressionStatistics(sliced, std::move(columns), progress);
+				REQUIRE(stages + 1 == work);
+				REQUIRE(Expression::Equals(*direct, *sliced));
+				REQUIRE(bool(expected) == bool(stats));
+				if (stats) {
+					CHECK(stats->ToString() == expected->ToString());
+				}
+				CHECK((removed || propagator.HasRemovedExpressions()) == reference.HasRemovedExpressions());
+				break;
+			} catch (const Stop &) {
+				removed |= propagator.HasRemovedExpressions();
+				columns = propagator.GetStatisticsMap();
+			}
+		}
+		REQUIRE(stages < work);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("Aggregate statistics resume across filtered calls without publishing partial results",
           "[cbo][cbo_native_rules][cbo_stats_resume]") {
 	const idx_t slice = GENERATE(63, 64, 65);
-	CAPTURE(slice);
+	const idx_t shape = GENERATE(0, 1, 2, 3);
+	CAPTURE(slice, shape);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE count_inputs(v INTEGER NOT NULL); INSERT INTO count_inputs VALUES(10)"));
 	con.BeginTransaction();
 	string sql = "SELECT count(*)";
-	const idx_t calls = 128;
+	const idx_t calls = shape ? 1 : 128;
+	string prefix;
+	for (idx_t i = 0; shape && i < 512; i++) {
+		prefix += "NULL::BOOLEAN,";
+	}
 	for (idx_t i = 0; i < calls; i++) {
-		sql += ", count(v) FILTER (WHERE v > " + to_string(i) + ")";
+		auto predicate = "v > " + to_string(i);
+		if (shape) {
+			predicate = "coalesce(" + prefix + predicate + ")";
+		}
+		if (shape == 2) {
+			predicate = "true AND v > 0 AND " + predicate;
+		} else if (shape == 3) {
+			predicate = "CASE WHEN v < 0 THEN false ELSE " + predicate + " END";
+		}
+		sql += ", count(v) FILTER (WHERE " + predicate + ")";
 	}
 	auto input = BindAggregateContext(con, sql + " FROM count_inputs GROUP BY v%2");
 	Optimizer optimizer(*input.binder, *con.context);

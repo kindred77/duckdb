@@ -30,15 +30,12 @@ static bool CanFoldNullCheck(const BoundOperatorExpression &expr) {
 
 unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundOperatorExpression &expr,
                                                                      unique_ptr<Expression> &expr_ptr) {
-	bool all_have_stats = true;
-	vector<unique_ptr<BaseStatistics>> child_stats;
+	auto frame = CurrentFrame();
+	vector<unique_ptr<BaseStatistics>> local;
+	auto &child_stats = frame ? frame->children : local;
 	child_stats.reserve(expr.GetChildren().size());
-	for (auto &child : expr.GetChildrenMutable()) {
-		auto stats = PropagateExpression(child);
-		if (!stats) {
-			all_have_stats = false;
-		}
-		child_stats.push_back(std::move(stats));
+	while (child_stats.size() < expr.GetChildren().size()) {
+		child_stats.push_back(PropagateExpression(expr.GetChildrenMutable()[child_stats.size()]));
 	}
 	if ((expr.GetExpressionType() == ExpressionType::COMPARE_IN ||
 	     expr.GetExpressionType() == ExpressionType::COMPARE_NOT_IN) &&
@@ -54,8 +51,10 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundOperat
 			return PropagateExpression(expr_ptr);
 		}
 	}
-	if (!all_have_stats) {
-		return nullptr;
+	for (auto &stats : child_stats) {
+		if (!stats) {
+			return nullptr;
+		}
 	}
 	switch (expr.GetExpressionType()) {
 	case ExpressionType::OPERATOR_COALESCE:

@@ -6,7 +6,8 @@ namespace duckdb {
 
 unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundAggregateExpression &aggr,
                                                                      unique_ptr<Expression> &expr_ptr) {
-	if (aggr.GetFilter()) {
+	auto frame = CurrentFrame();
+	if (aggr.GetFilter() && (!frame || !frame->next)) {
 		// a filter that is true for every row is no filter
 		auto &filter = aggr.GetFilterMutable();
 		auto filter_stats = PropagateExpression(filter);
@@ -18,9 +19,14 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundAggreg
 			removed_expressions = true;
 		}
 	}
-	vector<BaseStatistics> stats;
+	if (frame) {
+		frame->next = 1;
+	}
+	vector<BaseStatistics> local;
+	auto &stats = frame ? frame->arguments : local;
 	stats.reserve(aggr.GetChildren().size());
-	for (auto &child : aggr.GetChildrenMutable()) {
+	while (stats.size() < aggr.GetChildren().size()) {
+		auto &child = aggr.GetChildrenMutable()[stats.size()];
 		auto stat = PropagateExpression(child);
 		if (!stat) {
 			stats.push_back(BaseStatistics::CreateUnknown(child->GetReturnType()));

@@ -204,7 +204,15 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateComparison(BoundFuncti
                                                                      unique_ptr<Expression> &expr_ptr) {
 	auto &left = BoundComparisonExpression::LeftMutable(expr);
 	auto &right = BoundComparisonExpression::RightMutable(expr);
-	auto left_stats = PropagateExpression(left);
+	auto frame = CurrentFrame();
+	unique_ptr<BaseStatistics> local;
+	auto &left_stats = frame ? frame->first : local;
+	if (!frame || !frame->next) {
+		left_stats = PropagateExpression(left);
+		if (frame) {
+			frame->next++;
+		}
+	}
 	auto right_stats = PropagateExpression(right);
 	auto comparison = SimplifyDistinctComparison(expr.GetExpressionType(), left_stats.get(), right_stats.get(),
 	                                             ComparisonContext::SCALAR);

@@ -169,6 +169,8 @@ struct AggregateStatisticsGeneration {
 	column_binding_map_t<unique_ptr<BaseStatistics>> columns;
 	idx_t column = 0;
 	idx_t expression = 0;
+	StatisticsPropagator::ExpressionProgress progress;
+	unique_ptr<Expression> rewritten;
 	bool changed = false;
 	bool removed = false;
 	bool validated = false;
@@ -191,13 +193,15 @@ struct AggregateStatisticsGeneration {
 		}
 		StatisticsPropagator propagator(context.optimizer.context, checkpoint);
 		for (; expression < plan.expressions.size(); expression++) {
-			checkpoint();
 			auto &expr = plan.expressions[expression];
-			// A stopped recursive propagation may already have rewritten part of the filter.
-			auto rewritten = expr->Copy();
+			if (!rewritten) {
+				checkpoint();
+				rewritten = expr->Copy();
+			}
 			try {
-				propagator.PropagateExpressionStatistics(rewritten, std::move(columns));
+				propagator.PropagateExpressionStatistics(rewritten, std::move(columns), progress);
 			} catch (const AggregateGenerationExhausted &) {
+				removed |= propagator.HasRemovedExpressions();
 				columns = propagator.GetStatisticsMap();
 				throw;
 			}
