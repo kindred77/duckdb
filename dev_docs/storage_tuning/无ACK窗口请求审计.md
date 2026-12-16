@@ -1,5 +1,20 @@
 # 无 ACK 窗口请求审计
 
+## 文件封口与前台同步
+
+Windows Release 31e54da85d1。F:/db_test_data/storage_tuning_20261213 下 evidence/wide_sync_20261217a 保存临时 probe.patch、镜像和 sync.py wide_sync_01。runs/wide_sync_01 正式入口 1 项通过，零跳过，镜像未变，窗口、重开与 CSV 校验通过。撤回探针后 wide_sync_restore_01 恢复构建成功。
+
+5 次重写对应 5 个不同 Base 对象，大小 4123023–4497702 B。从 Finish 入口至文件句柄释放累计 912158 μs。目录及尾部写入等前处理 644 μs，文件同步 780928 μs（85.6%），Base 目录同步 1833 μs，上级目录同步 128443 μs，关闭 310 μs。Windows DirectorySync 包含打开、类型检查、FlushFileBuffers 和关闭。保留两级目录同步，其他写者可能先创建尚未完成持久化的目录。
+
+按客户端及 query_id 对齐 SQL commit 和 native_commit，核对成功条数、更新和删除的批大小分布及请求时长。下表为成功提交累计，毫秒。WAL、fsync 等指标有嵌套，不相加。
+
+|操作|笔数|commit|WAL|IO fsync|memtable|IO 写入 B|
+|---|---:|---:|---:|---:|---:|---:|
+|删除 8 行|47|1106.197|1042.535|990.554|0.721|191814|
+|更新 128 行|33|5143.919|5063.667|4886.824|31.722|110210712|
+
+UPDATE 按 io_bytes_written 的 2.5、4.2 MB 分界分三档，各 12、11、10 笔，平均 fsync 106.34、163.35、181.39 ms。分档为观察性统计，包含磁盘波动和并发干扰。结合[宽表同步更新对照](宽表同步更新对照.md)中相邻与分散更新的差异，下一步追踪默认 4096 行页中历史 Delta 重写字节与本次新增字节，评估同格式内可避免的写量。保留同步 ACK 和原子域。本轮未做并发同合同原生对照，不能据此声称存储层性能对齐或关闭长窗问题。
+
 ## 重写明细与成功提交持锁
 
 Windows Release e64961e7886，复用正式入口、已有阶段和 steady 时钟锚点。F:/db_test_data/storage_tuning_20261213 下 evidence/wide_rewrite_20261217a/parts.py 复算 runs/wide_rewrite_01、02。两轮各 1 项通过、零跳过、镜像未变。首轮 probe.patch 中两处读取、追加、封口的计时结束点错误，整轮重写明细弃用。第二轮 probe2.patch 已修正，按 RG 对齐 5 次重写，扣除嵌套阶段并检查分项非负。临时改动均撤回，wide_rewrite_restore_01 恢复构建成功。
