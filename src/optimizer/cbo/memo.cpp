@@ -72,18 +72,29 @@ GroupId Memo::ResolveGroup(GroupId group) const {
 	return group;
 }
 
-GroupExpressionId Memo::ResolveExpression(GroupExpressionId expression, const std::function<void()> &checkpoint) const {
-	idx_t steps = 0;
-	while (GetExpression(expression).duplicate.IsValid()) {
+GroupExpressionId Memo::ResolveExpression(GroupExpressionId expression, const std::function<void()> &checkpoint,
+                                          optional_ptr<ResolutionProgress> progress) const {
+	if (!GetExpression(expression).duplicate.IsValid()) {
+		return expression;
+	}
+	ResolutionProgress local;
+	auto &state = progress ? *progress : local;
+	if (state.source != expression || state.revision != GetRevision()) {
+		state.source = expression;
+		state.current = expression;
+		state.revision = GetRevision();
+		state.steps = 0;
+	}
+	while (GetExpression(state.current).duplicate.IsValid()) {
 		if (checkpoint) {
 			checkpoint();
 		}
-		expression = GetExpression(expression).duplicate;
-		if (++steps > expressions.size()) {
+		state.current = GetExpression(state.current).duplicate;
+		if (++state.steps > expressions.size()) {
 			throw InternalException("Cycle in Memo duplicate expressions");
 		}
 	}
-	return expression;
+	return state.current;
 }
 
 idx_t Memo::GetNormalizationVersion() const {

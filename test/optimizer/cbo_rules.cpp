@@ -2861,6 +2861,65 @@ TEST_CASE("CBO failed plan insertion leaves no expression origin behind", "[cbo]
 	REQUIRE(origin->source == source);
 }
 
+TEST_CASE("CBO history normalization resumes a chain of retired expressions",
+          "[cbo][cbo_history_normalization][cbo_retired_chain]") {
+	const bool revise = GENERATE(false, true);
+	CAPTURE(revise);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	vector<GroupId> children;
+	vector<GroupExpressionId> parents;
+	for (idx_t i = 0; i < 42; i++) {
+		auto plan = RuleConstant(100, 42);
+		plan->children[0] = RuleConstant(i + 1, 7);
+		plan->ResolveOperatorTypes();
+		auto parent = memo.InsertLogicalPlan(std::move(plan));
+		auto expression = memo.GetRepresentativeExpressionId(parent);
+		parents.push_back(expression);
+		children.push_back(memo.GetChildGroups(expression)[0]);
+	}
+	auto probe = memo.GetRepresentativeExpressionId(memo.InsertLogicalPlan(RuleConstant(101, 7)));
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("retired_member_chain");
+	rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	idx_t calls = 0;
+	rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
+		calls++;
+		return false;
+	};
+	auto id = registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.ApplyRule(parents.back(), id) == NativeRuleResult::COMPLETED);
+	for (idx_t i = children.size() - 1; i > 1; i--) {
+		memo.MergeGroups(children[i - 1], children[i]);
+	}
+	idx_t edges = 0;
+	REQUIRE(memo.ResolveExpression(parents.back(), [&]() { edges++; }) == parents[1]);
+	REQUIRE(edges == 40);
+	auto result = NativeRuleResult::BUDGET_EXHAUSTED;
+	for (idx_t attempt = 0; attempt < 16 && result != NativeRuleResult::COMPLETED; attempt++) {
+		SearchBudget::WorkScope stage(budget, 24, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		const auto before = budget.GetConsumedWork();
+		result = search.ApplyRule(probe, id);
+		CHECK(budget.GetConsumedWork() - before <= 24);
+		if (attempt == 0) {
+			REQUIRE(result == NativeRuleResult::BUDGET_EXHAUSTED);
+			REQUIRE(calls == 1);
+			if (revise) {
+				memo.MergeGroups(children[0], children[1]);
+			}
+		}
+	}
+	REQUIRE(result == NativeRuleResult::COMPLETED);
+	CHECK(memo.ResolveExpression(parents.back()) == parents[revise ? 0 : 1]);
+	REQUIRE(search.ApplyRule(probe, id) == NativeRuleResult::COMPLETED);
+	CHECK(calls == 2);
+}
+
 TEST_CASE("CBO binding keys resume inside a wide reordered group member",
           "[cbo][cbo_exploration_jobs][cbo_history_normalization][cbo_wide_binding_key]") {
 	const bool statistics = GENERATE(false, true);

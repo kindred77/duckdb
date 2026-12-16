@@ -160,9 +160,15 @@ public:
 	void MergeGroups(GroupId left, GroupId right, vector<idx_t> right_to_left_slots = {});
 	//! Follow group merges to find the current representative group.
 	GroupId ResolveGroup(GroupId group) const;
+	class ResolutionProgress {
+		friend class Memo;
+		GroupExpressionId source, current;
+		idx_t revision = DConstants::INVALID_INDEX;
+		idx_t steps = 0;
+	};
 	//! Follow duplicate logical members retired during congruence closure.
-	GroupExpressionId ResolveExpression(GroupExpressionId expression,
-	                                    const std::function<void()> &checkpoint = {}) const;
+	GroupExpressionId ResolveExpression(GroupExpressionId expression, const std::function<void()> &checkpoint = {},
+	                                    optional_ptr<ResolutionProgress> progress = nullptr) const;
 	vector<idx_t> GetOutputSlotMapping(GroupId group) const;
 	vector<idx_t> GetGroupSlotMapping(GroupId from, GroupId to, const std::function<void()> &checkpoint = {}) const;
 	//! Owned mapping prefix for a single Memo. A changed revision or endpoint restarts the walk.

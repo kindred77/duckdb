@@ -233,6 +233,11 @@ private:
 		}
 	};
 	using BindingHistories = unordered_set<FrozenBinding, BindingHistoryHash>;
+	struct BindingNodeProgress {
+		bool started = false;
+		Memo::ResolutionProgress resolution;
+		unique_ptr<Memo::SlotMappingProgress> mapping;
+	};
 	struct BindingNormalization {
 		BindingNormalization(idx_t version, idx_t revision, BindingHistories::const_iterator next)
 		    : version(version), revision(revision), next(next) {
@@ -241,14 +246,14 @@ private:
 		idx_t revision;
 		BindingHistories normalized;
 		BindingHistories::const_iterator next;
-		unique_ptr<Memo::SlotMappingProgress> mapping;
+		BindingNodeProgress node;
 		shared_ptr<BindingHistory> history;
 		idx_t offset = 1;
 		idx_t pending_nodes = 1;
 		idx_t next_statistics = 0;
 	};
 	struct BindingKeyProgress {
-		unique_ptr<Memo::SlotMappingProgress> mapping;
+		BindingNodeProgress node;
 		shared_ptr<BindingHistory> history;
 		//! Entries borrow from the application's pending binding.
 		vector<reference<const MemoBinding>> pending;
@@ -278,7 +283,7 @@ private:
 		idx_t scope = 0;
 	};
 	bool AppendBindingNode(GroupId group, GroupExpressionId expression, idx_t arity, vector<idx_t> &key,
-	                       unique_ptr<Memo::SlotMappingProgress> &mapping);
+	                       BindingNodeProgress &node);
 	FrozenBinding FreezeBinding(shared_ptr<const BindingHistory> history) const;
 	bool NormalizeGeneratedBindings();
 	optional<bool> NormalizeBindingHistory(const BindingHistory &entry, BindingNormalization &progress);

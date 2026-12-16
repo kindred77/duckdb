@@ -165,9 +165,12 @@ NativeRuleSearch::FrozenBinding NativeRuleSearch::FreezeBinding(shared_ptr<const
 }
 
 bool NativeRuleSearch::AppendBindingNode(GroupId group, GroupExpressionId expression, idx_t arity, vector<idx_t> &key,
-                                         unique_ptr<Memo::SlotMappingProgress> &mapping) {
-	if (!mapping && !budget.TryConsumeWork(SearchWork::CONTEXT)) {
-		return false;
+                                         BindingNodeProgress &node) {
+	if (!node.started) {
+		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+			return false;
+		}
+		node.started = true;
 	}
 	struct Incomplete {};
 	if (expression.IsValid()) {
@@ -178,20 +181,19 @@ bool NativeRuleSearch::AppendBindingNode(GroupId group, GroupExpressionId expres
 			}
 		};
 		try {
-			expression = memo.ResolveExpression(expression, work);
+			expression = memo.ResolveExpression(expression, work, node.resolution);
 			auto current_owner = memo.GetExpressionGroup(expression);
 			if (group == owner) {
 				// Duplicate members have identical output mappings.
 				group = current_owner;
 			} else if (group != current_owner && memo.ResolveGroup(group) == memo.ResolveGroup(current_owner)) {
 				// Keep the partially composed permutation until this key node is complete.
-				if (!mapping) {
-					mapping = make_uniq<Memo::SlotMappingProgress>();
+				if (!node.mapping) {
+					node.mapping = make_uniq<Memo::SlotMappingProgress>();
 				}
-				if (memo.GetSlotMapping(group, current_owner, work, *mapping).IsIdentity()) {
+				if (memo.GetSlotMapping(group, current_owner, work, *node.mapping).IsIdentity()) {
 					group = current_owner;
 				}
-				mapping.reset();
 			}
 		} catch (const Incomplete &) {
 			return false;
@@ -202,6 +204,7 @@ bool NativeRuleSearch::AppendBindingNode(GroupId group, GroupExpressionId expres
 	key.push_back(expression.index);
 	key.push_back(expression.IsValid() ? memo.GetLogicalExpressionIdentity(expression) : DConstants::INVALID_INDEX);
 	key.push_back(arity);
+	node = BindingNodeProgress();
 	return true;
 }
 
@@ -276,7 +279,7 @@ optional<bool> NativeRuleSearch::NormalizeBindingHistory(const BindingHistory &e
 			return false;
 		}
 		const auto arity = values[offset + 4];
-		if (!AppendBindingNode(group, expression, arity, key, progress.mapping)) {
+		if (!AppendBindingNode(group, expression, arity, key, progress.node)) {
 			return nullopt;
 		}
 		pending = pending - 1 + arity;
@@ -321,7 +324,7 @@ bool NativeRuleSearch::BuildBindingKey(const NativeRuleDefinition &rule, Binding
 	// Visit right children first to collect dependency inputs in their existing read order.
 	while (!pending.empty()) {
 		auto &current = pending.back().get();
-		if (!AppendBindingNode(current.group, current.expression, current.children.size(), key, progress.mapping)) {
+		if (!AppendBindingNode(current.group, current.expression, current.children.size(), key, progress.node)) {
 			return false;
 		}
 		pending.pop_back();
