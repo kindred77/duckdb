@@ -1179,18 +1179,31 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 	stage_profile.Mark(2);
 	for (auto &entry : groups) {
 		auto &group = entry.second;
-		vector<idx_t> order;
-		for (idx_t index = 0; index < group.positions.size(); ++index) {
-			order.push_back(index);
-		}
-		std::sort(order.begin(), order.end(), [&](idx_t left, idx_t right) {
-			return group.positions[left].ordinal < group.positions[right].ordinal;
-		});
-		vector<DeltaPosition> positions;
-		SelectionVector selection(group.positions.size());
-		for (idx_t index = 0; index < order.size(); ++index) {
-			positions.push_back(group.positions[order[index]]);
-			selection.set_index(index, group.selection[order[index]]);
+		auto &positions = group.positions;
+		const bool ordered =
+		    std::is_sorted(positions.begin(), positions.end(),
+		                   [](const auto &left, const auto &right) { return left.ordinal < right.ordinal; });
+		// Each input row belongs to one range and is collected in input order.
+		const bool identity = ordered && positions.size() == count;
+		SelectionVector selection;
+		if (!ordered) {
+			vector<idx_t> order;
+			order.reserve(positions.size());
+			for (idx_t index = 0; index < positions.size(); ++index) {
+				order.push_back(index);
+			}
+			std::sort(order.begin(), order.end(),
+			          [&](idx_t left, idx_t right) { return positions[left].ordinal < positions[right].ordinal; });
+			vector<DeltaPosition> sorted;
+			sorted.reserve(order.size());
+			selection.Initialize(order.size());
+			for (idx_t index = 0; index < order.size(); ++index) {
+				sorted.push_back(positions[order[index]]);
+				selection.set_index(index, group.selection[order[index]]);
+			}
+			positions = std::move(sorted);
+		} else if (!identity) {
+			selection.Initialize(group.selection.data(), group.selection.size());
 		}
 		const bool trace = logger.ShouldLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG);
 		for (idx_t column = 0; column < columns.size(); ++column) {
@@ -1206,7 +1219,9 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 			              entry.first};
 			const auto private_key = EncodeDeltaKey(key);
 			auto selected = Vector::Ref(input.data[column]);
-			selected.Slice(selection, positions.size());
+			if (!identity) {
+				selected.Slice(selection, positions.size());
+			}
 			const DeltaRangeContext range {row_group.delta_rows_per_range, row_group.row_count,
 			                               uint32_t(schema_column - table.definition.columns.begin())};
 			shared_ptr<const MetadataChanges::Delta> previous;

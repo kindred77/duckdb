@@ -4361,6 +4361,43 @@ TEST_CASE("Update page admission follows target ranges rather than the entire in
 	}
 }
 
+TEST_CASE("Interleaved Delta ranges preserve value order across sorted and reversed targets",
+          "[rocks_original_delta_positions]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.delta_rows_per_range = 3;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("delta-range-order"), 1,
+	                     options);
+	const auto table = Seed(domain);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk input;
+	Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, 20}, {3, 30}, {4, 40}, {5, 50}, {6, 60}});
+	insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	auto snapshot = domain.CaptureSnapshot();
+	auto update = domain.Begin();
+	update->BeginStatement();
+	DataChunk changed;
+	Rows(changed, manager.GetBufferAllocator(), {{3, 33}, {4, 44}, {1, 11}, {6, 66}});
+	vector<RowTarget> targets;
+	for (auto key : changed.data[0].ValidValues<int64_t>()) {
+		targets.push_back(*snapshot->Lookup(table, 1, EncodePrimaryKey(key.GetValue())));
+	}
+	update->Stage(table, 1, MutationKind::UPDATE, changed, BOTH, targets);
+	update->FinishStatement();
+	REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+	auto batch = domain.CaptureSnapshot()->Read(table, 1, 1, 0, 6, VALUE_ONLY);
+	const std::array<int64_t, 6> expected {11, 20, 33, 44, 50, 66};
+	REQUIRE(batch.data.size() == expected.size());
+	auto values = batch.data.data[0].Values<int64_t>();
+	for (idx_t i = 0; i < expected.size(); ++i) {
+		REQUIRE(values[i].GetValue() == expected[i]);
+	}
+}
+
 TEST_CASE("Later Delta ranges persist absolute ordinals across updates snapshots and reopen",
           "[rocks_original_delta_positions]") {
 	using namespace domain_detail;
