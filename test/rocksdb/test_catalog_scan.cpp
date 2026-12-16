@@ -8341,7 +8341,8 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 	const bool planning_probe = write_probe_mode == "planning";
 	const bool commit_probe = write_probe_mode == "commit";
 	const bool background_capacity = write_probe_mode == "capacity_background";
-	const bool product_live = write_probe_mode == "product_mixed_trace";
+	const bool tail_probe = write_probe_mode == "product_tail_trace";
+	const bool product_live = write_probe_mode == "product_mixed_trace" || tail_probe;
 	const bool mixed_live = write_probe_mode == "background_mixed_trace" || product_live;
 	const bool background_trace = write_probe_mode == "background_live_trace" || mixed_live;
 	const bool sync_pair = write_probe_mode == "sync_pair";
@@ -8642,6 +8643,79 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 		old_reader.BeginTransaction();
 		oracle.BeginTransaction();
 		compare(old_reader, oracle, "live_old_before");
+		if (tail_probe) {
+			Connection mirror(host);
+			auto tail =
+			    open(".wide_tail.csv", "deleted,elapsed_us,revision,delta_chunks,delta_bytes,pk_group,pk_ordinal\n");
+			auto previous = initial_target->location;
+			for (idx_t deleted : {0, 8}) {
+				auto mutate = [&](Connection &connection, const string &target) {
+					connection.BeginTransaction();
+					auto result = RunQuery(connection, update(target, 0, deleted));
+					REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(128));
+					if (deleted) {
+						auto remove = RunQuery(connection, "DELETE FROM " + target + " WHERE id>=4088 AND id<4096");
+						REQUIRE(remove->Collection().GetValue(0, 0) == Value::BIGINT(8));
+					}
+					connection.Commit();
+				};
+				mutate(writer, "wide.main.t");
+				const auto ack = std::chrono::steady_clock::now();
+				uint64_t first_revision = 0;
+				StatsOptions limits;
+				limits.collect_delta_layout = true;
+				for (idx_t sample = 0;; ++sample) {
+					if (sample) {
+						std::this_thread::sleep_for(std::chrono::milliseconds(100));
+					}
+					auto view = domain->CaptureSnapshot();
+					const auto elapsed = std::chrono::steady_clock::now() - ack;
+					const auto stats = view->GetStats(table, 1, limits);
+					REQUIRE_FALSE(stats.has_more);
+					REQUIRE(stats.delta_layout);
+					REQUIRE(view->GetPendingBaseBytes() == 0);
+					const auto target = view->Lookup(table, 1, key);
+					REQUIRE(target);
+					const auto location = target->location;
+					const auto revision = view->TabletHead(table, 1).publication_revision;
+					uint64_t bytes = 0;
+					for (const auto &chunk : stats.delta_layout->chunks) {
+						bytes += chunk.encoded_bytes;
+					}
+					append(*tail,
+					       std::to_string(deleted) + "," +
+					           std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count()) +
+					           "," + std::to_string(revision) + "," +
+					           std::to_string(stats.delta_layout->chunks.size()) + "," + std::to_string(bytes) + "," +
+					           std::to_string(location.row_group_id) + "," + std::to_string(location.ordinal) + "\n");
+					REQUIRE(elapsed < std::chrono::seconds(30));
+					if (!sample) {
+						REQUIRE(bytes > 0);
+						first_revision = revision;
+					}
+					if (stats.delta_layout->chunks.empty()) {
+						REQUIRE(revision > first_revision);
+						if (deleted) {
+							REQUIRE(location.row_group_id > previous.row_group_id);
+						} else {
+							REQUIRE_FALSE(location != previous);
+						}
+						previous = location;
+						break;
+					}
+				}
+				mutate(mirror, "oracle");
+				compare(writer, mirror, deleted ? "tail_mixed" : "tail_update", "wide.main.t", deleted);
+			}
+			compare(old_reader, oracle, "live_old_after");
+			old_reader.Commit();
+			oracle.Commit();
+			Execute(writer, "DETACH wide");
+			domain.reset();
+			Execute(writer, attach);
+			compare(writer, mirror, "tail_reopened", "wide.main.t", 8);
+			return;
+		}
 		if (FileSystem::GetEnvVariable("DUCKDB_ROCKS_WIDE_FORCE_REWRITE") == "1") {
 			auto rewrite = domain->Begin();
 			rewrite->BeginStatement();
