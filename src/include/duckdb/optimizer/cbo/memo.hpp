@@ -151,13 +151,15 @@ public:
 	MemoInsertion InsertGroupExpression(unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children);
 	MemoInsertion InsertEquivalentExpression(GroupId target, unique_ptr<NativeOperatorSnapshot> snapshot,
 	                                         vector<GroupId> children, vector<idx_t> output_mapping = {},
-	                                         optional<ExpressionOrigin> origin = nullopt);
+	                                         optional<ExpressionOrigin> origin = nullopt,
+	                                         const std::function<void()> &check_interrupt = {});
 	optional<MemoInsertion> InsertEquivalentPlan(GroupId target, NativeCandidatePlan candidate,
 	                                             vector<idx_t> output_mapping = {},
 	                                             const std::function<bool()> &permit_insert = {},
 	                                             const std::function<void()> &check_interrupt = {},
 	                                             optional<ExpressionOrigin> origin = nullopt);
-	void MergeGroups(GroupId left, GroupId right, vector<idx_t> right_to_left_slots = {});
+	void MergeGroups(GroupId left, GroupId right, vector<idx_t> right_to_left_slots = {},
+	                 const std::function<void()> &check_interrupt = {});
 	//! Follow group merges to find the current representative group.
 	GroupId ResolveGroup(GroupId group) const;
 	class ResolutionProgress {
@@ -338,7 +340,8 @@ private:
 	void MergeGroupsWithOutputMapping(GroupId left, GroupId right, vector<idx_t> mapping);
 	void ComposeSlots(SlotMappingProgress &state, const std::function<void()> &checkpoint) const;
 	bool HasIdentityOutputPath(GroupId group, const std::function<void()> &checkpoint) const;
-	void RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpressionId>> &duplicate_changes);
+	void RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpressionId>> &duplicate_changes,
+	                            const std::function<void()> &check_interrupt);
 	idx_t AdvanceLogicalRevision();
 	void InvalidateLogicalProperties(GroupId group);
 	void RemoveLogicalParents(idx_t first_group);

@@ -661,8 +661,9 @@ optional<MemoInsertion> NativeCandidateSink::TryInsertCandidate(RuleId rule, Gro
 	auto record =
 	    PrepareCandidateRecord(records, rule, source, target, snapshot->GetOutputBindings().size(), output_mapping);
 	auto previous_version = memo.GetVersion();
-	auto insertion = memo.InsertEquivalentExpression(target, std::move(snapshot), std::move(children),
-	                                                 std::move(output_mapping), ExpressionOrigin {rule, source, false});
+	auto insertion =
+	    memo.InsertEquivalentExpression(target, std::move(snapshot), std::move(children), std::move(output_mapping),
+	                                    ExpressionOrigin {rule, source, false}, [&]() { budget.CheckInterrupt(); });
 	record.insertion = insertion;
 	record.memo_version = memo.GetVersion();
 	record.invalidates_all = previous_version != record.memo_version;

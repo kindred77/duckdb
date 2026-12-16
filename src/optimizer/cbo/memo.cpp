@@ -737,7 +737,8 @@ GroupId Memo::GetDirectInsertionTarget(GroupId target, const NativeOperatorSnaps
 
 MemoInsertion Memo::InsertEquivalentExpression(GroupId target, unique_ptr<NativeOperatorSnapshot> snapshot,
                                                vector<GroupId> children, vector<idx_t> output_mapping,
-                                               optional<ExpressionOrigin> origin) {
+                                               optional<ExpressionOrigin> origin,
+                                               const std::function<void()> &check_interrupt) {
 	ResolveGroup(target);
 	ValidateExpressionOrigin(target, origin);
 	if (origin) {
@@ -753,7 +754,7 @@ MemoInsertion Memo::InsertEquivalentExpression(GroupId target, unique_ptr<Native
 		                                            GroupExpressionId(), nullopt, false, GroupExpressionId(), 0, origin,
 		                                            insertion_target);
 		if (result.group != insertion_target) {
-			MergeGroups(target, result.group, std::move(output_mapping));
+			MergeGroups(target, result.group, std::move(output_mapping), check_interrupt);
 		}
 		result.group = ResolveGroup(target);
 		return result;
@@ -1040,9 +1041,9 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 				inverse[output_mapping[i]] = i;
 			}
 			// Reuse the earlier interned group when a transformation rediscovers it.
-			MergeGroups(result.group, target, std::move(inverse));
+			MergeGroups(result.group, target, std::move(inverse), check_interrupt);
 		} else {
-			MergeGroups(target, result.group, std::move(output_mapping));
+			MergeGroups(target, result.group, std::move(output_mapping), check_interrupt);
 		}
 		result.group = ResolveGroup(target);
 		return result;
@@ -2297,12 +2298,16 @@ void Memo::MergeGroupsWithOutputMapping(GroupId left, GroupId right, vector<idx_
 	MergeGroupRepresentatives(left_root, right_root, actual_mapping);
 }
 
-void Memo::RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpressionId>> &duplicate_changes) {
+void Memo::RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpressionId>> &duplicate_changes,
+                                  const std::function<void()> &check_interrupt) {
 	PlanningCallbackProfiler<0> timer(ProfileCounter(MemoProfileKind::REBUILD));
 	for (;;) {
 		unordered_map<hash_t, vector<GroupExpressionId>> rebuilt;
 		bool merged = false;
 		for (idx_t i = 0; i < expressions.size() && !merged; i++) {
+			if (check_interrupt && i % 64 == 0) {
+				check_interrupt();
+			}
 			// Merges move live members to their representative. Only retired logical members leave the list.
 			if (!expressions[i]->snapshot || expressions[i]->duplicate.IsValid()) {
 				continue;
@@ -2312,7 +2317,11 @@ void Memo::RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpression
 			auto hash = HashGroupExpression(*expressions[i]);
 			auto &bucket = rebuilt[hash];
 			bool duplicate = false;
+			idx_t comparisons = 0;
 			for (auto &other : bucket) {
+				if (check_interrupt && ++comparisons % 64 == 0) {
+					check_interrupt();
+				}
 				if (ResolveGroup(expressions[other.index]->group) == group &&
 				    GroupExpressionsEqual(*expressions[i], *expressions[other.index]) &&
 				    HasSameOutputCoordinates(expressions[i]->group, expressions[other.index]->group)) {
@@ -2375,6 +2384,9 @@ void Memo::RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpression
 			}
 		}
 		if (!merged) {
+			if (check_interrupt) {
+				check_interrupt();
+			}
 			// Publish only after congruence closure. No merge step mutates the alias index.
 			index.swap(rebuilt);
 			return;
@@ -2382,7 +2394,8 @@ void Memo::RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpression
 	}
 }
 
-void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
+void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping,
+                       const std::function<void()> &check_interrupt) {
 	PlanningCallbackProfiler<0> timer(ProfileCounter(MemoProfileKind::MERGE));
 	if (ResolveGroup(left) == ResolveGroup(right)) {
 		MergeGroupsWithOutputMapping(left, right, std::move(mapping));
@@ -2396,6 +2409,9 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
 	vector<idx_t> logical_versions;
 	vector<idx_t> member_versions;
 	for (auto &group : groups) {
+		if (check_interrupt && parents.size() % 64 == 0) {
+			check_interrupt();
+		}
 		parents.push_back(group->parent);
 		slots.push_back(group->parent_slots);
 		identities.push_back(group->parent_slots_identity);
@@ -2412,7 +2428,7 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
 		if (old_epoch == binding_epoch) {
 			return;
 		}
-		RebuildExpressionIndex(duplicate_changes);
+		RebuildExpressionIndex(duplicate_changes, check_interrupt);
 	} catch (...) {
 		for (auto entry = duplicate_changes.rbegin(); entry != duplicate_changes.rend(); entry++) {
 			expressions[entry->first.index]->duplicate = entry->second;

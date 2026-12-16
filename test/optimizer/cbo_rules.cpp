@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/optimizer/cbo/memo_search.hpp"
 #include "duckdb/optimizer/cbo/memo_expression_handle.hpp"
@@ -3192,6 +3193,35 @@ TEST_CASE("CBO binding history normalization resumes large and wide histories", 
 	CHECK(calls == entries.size());
 }
 
+TEST_CASE("CBO checks interrupts while saving and rebuilding a large Memo", "[cbo][cbo_history_normalization]") {
+	const bool rebuilding = GENERATE(false, true);
+	CAPTURE(rebuilding);
+	Memo memo;
+	auto left = memo.InsertLogicalPlan(RuleConstant(1, 7));
+	auto right = memo.InsertLogicalPlan(RuleConstant(2, 8));
+	for (int32_t i = 0; i < 192; i++) {
+		memo.InsertLogicalPlan(RuleConstant(3, 100 + i));
+	}
+	REQUIRE(memo.GetGroupCount() > 192);
+	const auto version = memo.GetVersion();
+	idx_t checks = 0;
+	auto check = [&]() {
+		bool merged = memo.ResolveGroup(left) == memo.ResolveGroup(right);
+		if (merged == rebuilding && ++checks == 3) {
+			throw InterruptException();
+		}
+	};
+	REQUIRE_THROWS_MATCHES(memo.MergeGroups(left, right, {}, check), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
+	CHECK(checks == 3);
+	CHECK(memo.ResolveGroup(left) != memo.ResolveGroup(right));
+	CHECK(memo.InsertLogicalPlan(RuleConstant(1, 7)) == left);
+	CHECK(memo.InsertLogicalPlan(RuleConstant(2, 8)) == right);
+	CHECK(memo.GetVersion() == version);
+	memo.MergeGroups(left, right);
+	CHECK(memo.ResolveGroup(left) == memo.ResolveGroup(right));
+}
+
 TEST_CASE("CBO generated binding history follows retired roots and retains new child bindings",
           "[cbo][cbo_history_normalization]") {
 	const bool stop = GENERATE(false, true);
@@ -3281,6 +3311,34 @@ TEST_CASE("CBO generated binding history follows retired roots and retains new c
 	CHECK(memo.ResolveExpression(retired) == retired);
 	CHECK(memo.ResolveGroup(left) != memo.ResolveGroup(right));
 	CHECK(memo.ResolveGroup(left_root) != memo.ResolveGroup(right_root));
+	// Interrupt after duplicate retirement, before publishing the rebuilt index.
+	for (bool single : {false, true}) {
+		CAPTURE(single);
+		auto check = [&]() {
+			if (memo.ResolveExpression(retired) != retired) {
+				throw InterruptException();
+			}
+		};
+		auto child = memo.GetChildGroups(memo.GetRepresentativeExpressionId(left))[0];
+		auto snapshot = NativeOperatorSnapshot::CaptureOperator(input(1, 0)).snapshot;
+		if (single) {
+			REQUIRE_THROWS_MATCHES(
+			    memo.InsertEquivalentExpression(right, std::move(snapshot), {child}, {}, nullopt, check),
+			    std::exception, ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
+		} else {
+			NativeCandidatePlan candidate;
+			candidate.AddExpression(std::move(snapshot), {NativeCandidateInput::ExistingGroup(child)});
+			REQUIRE_THROWS_MATCHES(memo.InsertEquivalentPlan(right, std::move(candidate), {}, {}, check),
+			                       std::exception,
+			                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
+		}
+		CHECK(memo.ResolveExpression(retired) == retired);
+		CHECK(memo.ResolveGroup(left) != memo.ResolveGroup(right));
+		CHECK(memo.ResolveGroup(left_root) != memo.ResolveGroup(right_root));
+		CHECK(memo.GetLogicalMembersVersion(left) == left_members);
+		CHECK(memo.GetLogicalMembersVersion(right) == right_members);
+		CHECK(memo.GetLogicalMembersVersion(right_root) == root_members);
+	}
 	// A failed rebuild must leave both original hash buckets available for interning.
 	const auto groups_before = memo.GetGroupCount();
 	const auto members_before = memo.GetExpressionCount();
