@@ -1,13 +1,17 @@
 #pragma once
 
 #include "duckdb/parser/expression_map.hpp"
-#include "duckdb/planner/expression.hpp"
+#include "duckdb/planner/expression/shared_expression_equality.hpp"
 
 namespace duckdb {
 
 //! Assigns stable slots within one aggregate projection or filter set.
 class AggregateExpressionSlots {
 public:
+	explicit AggregateExpressionSlots(optional_ptr<const std::function<void()>> checkpoint = nullptr)
+	    : columns(0, ExpressionHashFunction<Expression> {}, SharedExpressionEquality {checkpoint}) {
+	}
+
 	idx_t Bind(const Expression &expression, idx_t next_slot) {
 		return columns.try_emplace(expression, next_slot).first->second;
 	}
@@ -17,7 +21,8 @@ public:
 	}
 
 private:
-	expression_map_t<idx_t> columns;
+	unordered_map<const_reference<Expression>, idx_t, ExpressionHashFunction<Expression>, SharedExpressionEquality>
+	    columns;
 };
 
 inline bool ProjectAggregateFilter(const Expression &filter, bool extract_filters) {

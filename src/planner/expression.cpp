@@ -3,11 +3,66 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/expression/shared_expression_equality.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/planner/expression/list.hpp"
 #include "duckdb/parser/expression_util.hpp"
 
 namespace duckdb {
+
+static void VisitExpressionNodes(const Expression &expr, const std::function<void(const Expression &)> &visit) {
+	visit(expr);
+	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) { VisitExpressionNodes(child, visit); });
+}
+
+void SharedExpressionEquality::ChargeExpressionTree(const Expression &expr, const std::function<void()> &checkpoint) {
+	checkpoint();
+	ExpressionIterator::EnumerateChildren(expr,
+	                                      [&](const Expression &child) { ChargeExpressionTree(child, checkpoint); });
+}
+
+bool SharedExpressionEquality::operator()(const_reference<Expression> lhs, const_reference<Expression> rhs) const {
+	const auto &left = lhs.get();
+	const auto &right = rhs.get();
+	if (RefersToSameObject(left, right)) {
+		return true;
+	}
+	if (checkpoint) {
+		ChargeExpressionTree(left, *checkpoint);
+		ChargeExpressionTree(right, *checkpoint);
+	}
+	if (!left.Equals(right)) {
+		return false;
+	}
+	// General equality ignores collations and compares conjunction children as sets.
+	vector<const_reference<Expression>> nodes;
+	VisitExpressionNodes(left, [&](const Expression &expr) { nodes.emplace_back(expr); });
+	idx_t index = 0;
+	bool matches = true;
+	VisitExpressionNodes(right, [&](const Expression &expr) {
+		if (!matches || index >= nodes.size()) {
+			matches = false;
+			return;
+		}
+		const auto &expected = nodes[index++].get();
+		const auto &type = expr.GetReturnType();
+		const auto &expected_type = expected.GetReturnType();
+		matches =
+		    expected.GetExpressionClass() == expr.GetExpressionClass() &&
+		    expected.GetExpressionType() == expr.GetExpressionType() &&
+		    ((expected_type.id() == type.id() && RefersToSameObject(expected_type.GetTypeInfo(), type.GetTypeInfo())) ||
+		     expected_type.EqualsIncludingCollation(type));
+		if (matches && expr.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
+			if (checkpoint) {
+				ChargeExpressionTree(expected, *checkpoint);
+				ChargeExpressionTree(expr, *checkpoint);
+			}
+			matches = Expression::ListEquals(expected.Cast<BoundConjunctionExpression>().GetChildren(),
+			                                 expr.Cast<BoundConjunctionExpression>().GetChildren());
+		}
+	});
+	return matches && index == nodes.size();
+}
 
 Expression::Expression(ExpressionType type, ExpressionClass expression_class, LogicalType return_type)
     : BaseExpression(type, expression_class), return_type(std::move(return_type)) {

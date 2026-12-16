@@ -7,6 +7,7 @@
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -20,6 +21,7 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "duckdb/planner/planner.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
@@ -172,7 +174,8 @@ TEST_CASE("Common expression extraction preserves collation identity", "[cbo][cb
 	con.Rollback();
 }
 
-TEST_CASE("Common expression extraction matches typed conjunction children in order", "[cbo][cbo_cse_identity]") {
+TEST_CASE("Common expression extraction matches typed conjunction children in order",
+          "[cbo][cbo_cse_identity][cbo_sharing_e1]") {
 	struct PredicateBindData : FunctionData {
 		explicit PredicateBindData(bool nocase_p) : nocase(nocase_p) {
 		}
@@ -215,31 +218,57 @@ TEST_CASE("Common expression extraction matches typed conjunction children in or
 	                                                     call("nfc", true));
 	REQUIRE(ordered->Hash() == swapped->Hash());
 	REQUIRE(ordered->Equals(*swapped));
-	projection.expressions.clear();
-	projection.expressions.push_back(ordered->Copy());
-	projection.expressions.push_back(std::move(swapped));
-	projection.expressions.push_back(std::move(ordered));
-	const auto output = projection.children[0]->GetColumnBindings();
-	auto analysis = CommonSubExpressionOptimizer::Analyze(projection, output, 32, [] {});
-	REQUIRE(analysis);
-	REQUIRE(analysis->expressions.size() == 2);
-	CHECK(analysis->expressions[0].occurrences == vector<vector<idx_t>> {{0}, {2}});
-	CHECK(analysis->expressions[1].occurrences == vector<vector<idx_t>> {{0, 0}, {2, 0}});
-	CommonSubExpressionOptimizer optimizer(*planner.binder);
-	optimizer.VisitOperator(projection);
-	CHECK(projection.expressions[1]->GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION);
-	REQUIRE(projection.expressions[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF);
-	REQUIRE(projection.expressions[2]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF);
-	CHECK(projection.expressions[0]->Cast<BoundColumnRefExpression>().Binding() ==
-	      projection.expressions[2]->Cast<BoundColumnRefExpression>().Binding());
-	planner.plan->ResolveOperatorTypes();
-	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(planner.plan)));
-	REQUIRE_NO_FAIL(*result);
-	CHECK(result->Collection().Count() == 1);
-	CHECK(result->Collection().GetValue(0, 0) == Value::BOOLEAN(true));
-	CHECK(result->Collection().GetValue(1, 0) == Value::BOOLEAN(false));
-	CHECK(result->Collection().GetValue(2, 0) == Value::BOOLEAN(true));
-	con.Rollback();
+	SECTION("Aggregate filters keep distinct evaluation slots") {
+		Parser aggregate_parser(*con.context);
+		aggregate_parser.ParseQuery(
+		    "SELECT count(*) FILTER (s IS NOT NULL), sum(1) FILTER (s IS NOT NULL) FROM cse_identity");
+		Planner aggregate_planner(*con.context);
+		aggregate_planner.CreatePlan(std::move(aggregate_parser.statements[0]));
+		auto &aggregate = aggregate_planner.plan->children[0]->Cast<LogicalAggregate>();
+		REQUIRE(aggregate.children[0]->GetColumnBindings()[0] == input);
+		REQUIRE(aggregate.expressions.size() == 2);
+		aggregate.expressions[0]->Cast<BoundAggregateExpression>().GetFilterMutable() = std::move(ordered);
+		aggregate.expressions[1]->Cast<BoundAggregateExpression>().GetFilterMutable() = std::move(swapped);
+		auto analysis =
+		    CommonSubExpressionOptimizer::Analyze(aggregate, aggregate.children[0]->GetColumnBindings(), 32, [] {});
+		aggregate_planner.plan->ResolveOperatorTypes();
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(aggregate_planner.plan)));
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(1));
+		CHECK(result->Collection().GetValue(1, 0).IsNull());
+		REQUIRE(analysis);
+		CHECK(analysis->inline_filter_sources.empty());
+		con.Rollback();
+		return;
+	}
+	SECTION("Projection shares only matching calls") {
+		projection.expressions.clear();
+		projection.expressions.push_back(ordered->Copy());
+		projection.expressions.push_back(std::move(swapped));
+		projection.expressions.push_back(std::move(ordered));
+		const auto output = projection.children[0]->GetColumnBindings();
+		auto analysis = CommonSubExpressionOptimizer::Analyze(projection, output, 32, [] {});
+		REQUIRE(analysis);
+		REQUIRE(analysis->expressions.size() == 2);
+		CHECK(analysis->expressions[0].occurrences == vector<vector<idx_t>> {{0}, {2}});
+		CHECK(analysis->expressions[1].occurrences == vector<vector<idx_t>> {{0, 0}, {2, 0}});
+		CommonSubExpressionOptimizer optimizer(*planner.binder);
+		optimizer.VisitOperator(projection);
+		CHECK(projection.expressions[1]->GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION);
+		REQUIRE(projection.expressions[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF);
+		REQUIRE(projection.expressions[2]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF);
+		CHECK(projection.expressions[0]->Cast<BoundColumnRefExpression>().Binding() ==
+		      projection.expressions[2]->Cast<BoundColumnRefExpression>().Binding());
+		planner.plan->ResolveOperatorTypes();
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(planner.plan)));
+		REQUIRE_NO_FAIL(*result);
+		CHECK(result->Collection().Count() == 1);
+		CHECK(result->Collection().GetValue(0, 0) == Value::BOOLEAN(true));
+		CHECK(result->Collection().GetValue(1, 0) == Value::BOOLEAN(false));
+		CHECK(result->Collection().GetValue(2, 0) == Value::BOOLEAN(true));
+		con.Rollback();
+	}
 }
 
 TEST_CASE("Memo sharing preserves distinct constant representations", "[cbo][cbo_sharing_e1][cbo_cse_identity]") {
