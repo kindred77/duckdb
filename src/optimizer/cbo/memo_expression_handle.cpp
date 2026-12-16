@@ -53,14 +53,25 @@ optional<MemoExpressionHandle> MemoExpressionHandle::Attach(const Memo &memo, Gr
 			}
 			column = 0;
 		}
-		auto mapping = memo.GetSlotMapping(group, memo.GetExpressionGroup(expression), work);
-		if (!mapping.IsIdentity()) {
+		optional<MemoSlotMapping> local;
+		auto &mapping = progress ? progress->mapping : local;
+		if (!mapping) {
+			mapping = memo.GetSlotMapping(group, memo.GetExpressionGroup(expression), work,
+			                              progress ? &progress->walk : nullptr);
+		}
+		if (!mapping->IsIdentity()) {
 			auto &bindings = snapshot.GetOutputBindings();
-			result.outputs.reserve(mapping.GetColumnCount());
-			for (idx_t i = 0; i < mapping.GetColumnCount(); i++) {
-				work();
-				result.outputs.push_back(bindings.at(mapping.GetTarget(i)));
+			shared_ptr<vector<ColumnBinding>> temporary;
+			auto &outputs = progress ? progress->reordered : temporary;
+			if (!outputs) {
+				outputs = make_shared_ptr<vector<ColumnBinding>>();
+				outputs->reserve(mapping->GetColumnCount());
 			}
+			while (outputs->size() < mapping->GetColumnCount()) {
+				work();
+				outputs->push_back(bindings.at(mapping->GetTarget(outputs->size())));
+			}
+			result.outputs = outputs;
 		}
 	} catch (const Incomplete &) {
 		return nullopt;
@@ -83,7 +94,7 @@ const LogicalOperator &MemoExpressionHandle::GetOperator() const {
 const vector<ColumnBinding> &MemoExpressionHandle::GetOutputBindings() const {
 	CheckCurrent();
 	// Only reordered layouts own a separate binding vector.
-	return outputs.empty() ? memo.GetOperatorSnapshot(expression).GetOutputBindings() : outputs;
+	return outputs ? *outputs : memo.GetOperatorSnapshot(expression).GetOutputBindings();
 }
 
 const vector<vector<ColumnBinding>> &MemoExpressionHandle::GetChildBindings() const {

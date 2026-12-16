@@ -699,3 +699,18 @@ Task 8.2 的 MemoExpressionHandle 在附加时通过 GetSlotMapping 判断输出
 和[本次记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/handle_outputs.tsv)，
 72 行中 production 有 16 行可选工作量减少 2–4，isolated 有 12 行生成工作量减少 2–3。
 其余字段均一致，包括候选数、剪枝数和选中成本。
+
+## 换序输出的分段恢复
+
+Task 8.1、8.2 共用 Memo 的 GetSlotMapping。原 GetGroupSlotMapping 每次构造完整的两条父链映射，
+在短阶段反复从第一列开始。现在两种接口共用 ComposeSlots，按源列解析到根坐标，
+按目标列构造逆映射，再逐列组合。每次越过归并边和组合列都计费。保留同序快捷路径，
+组合后恢复同序也可借用快照。恢复状态只含组标识、版本、位置与自有数组。
+
+MemoExpressionHandle 在同一次应用中保留映射和已经复制的绑定。全部列通过后才暴露只读结果，
+重复附加复用完成的数组，组、表达式或修订变化重新校验。未传进度的调用仍在当前调用内完成或停止。
+
+- `[cbo_handle_outputs]` 的 129 列循环移位、反向映射、第八段后逆向归并三例在修复前均耗尽
+  128 段。修复后每段最多 16 单位，逐列对照并再次附加成功。同序两例仍在第一段完成。
+- 572 项相邻回归通过，无跳过。72 条规划记录与 handle_outputs.tsv 逐字节相同。
+- 这里只验证成员输出。孩子组换序、候选构建和发布有独立的映射调用，仍需分别验证。

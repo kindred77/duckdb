@@ -467,7 +467,7 @@ TEST_CASE("Memo sharing preserves distinct constant representations", "[cbo][cbo
 
 TEST_CASE("Memo handles borrow wide outputs in matching coordinates and restore reordered bindings",
           "[cbo][cbo_output_layout][cbo_handle_outputs]") {
-	const auto mode = GENERATE(0, 1, 2);
+	const auto mode = GENERATE(0, 1, 2, 3, 4);
 	CAPTURE(mode);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -482,7 +482,7 @@ TEST_CASE("Memo handles borrow wide outputs in matching coordinates and restore 
 		plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
 		return memo.InsertLogicalPlan(std::move(plan));
 	};
-	auto shift = mode == 2 ? 1 : 0;
+	idx_t shift = mode >= 2 ? 1 : 0;
 	auto source = insert(1, shift);
 	auto expression = memo.GetRepresentativeExpressionId(source);
 	auto group = source;
@@ -493,18 +493,50 @@ TEST_CASE("Memo handles borrow wide outputs in matching coordinates and restore 
 			mapping.push_back((i + shift) % width);
 		}
 		memo.MergeGroups(group, source, mapping);
+		if (mode == 3) {
+			expression = memo.GetRepresentativeExpressionId(group);
+			group = source;
+			shift = width - 1;
+		}
 	}
 	SearchBudget budget(*con.context, 10000);
-	SearchBudget::WorkScope scope(budget, shift ? 10000 : 16, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-	auto handle = MemoExpressionHandle::Attach(memo, group, expression, budget);
-	REQUIRE(handle);
-	auto &original = memo.GetOperatorSnapshot(expression).GetOutputBindings();
-	auto &outputs = handle->GetOutputBindings();
-	REQUIRE(outputs.size() == width);
-	CHECK(RefersToSameObject(outputs, original) == (shift == 0));
-	for (idx_t i = 0; i < width; i++) {
-		CHECK(outputs[i] == original[(i + width - shift) % width]);
+	MemoExpressionHandle::InputProgress progress;
+	for (idx_t attempt = 0; attempt < 128; attempt++) {
+		if (mode == 4 && attempt == 8) {
+			auto next = insert(3, 1);
+			vector<idx_t> undo;
+			for (idx_t i = 0; i < width; i++) {
+				undo.push_back((i + width - 1) % width);
+			}
+			memo.MergeGroups(next, group, undo);
+			group = next;
+			shift = 0;
+		}
+		const auto before = budget.GetConsumedWork();
+		SearchBudget::WorkScope scope(budget, 16, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		auto handle = MemoExpressionHandle::Attach(memo, group, expression, budget, progress);
+		REQUIRE(budget.GetConsumedWork() - before <= 16);
+		if (!handle) {
+			REQUIRE(mode >= 2);
+			continue;
+		}
+		if (mode == 4) {
+			REQUIRE(attempt >= 8);
+		}
+		auto &original = memo.GetOperatorSnapshot(expression).GetOutputBindings();
+		auto &outputs = handle->GetOutputBindings();
+		REQUIRE(outputs.size() == width);
+		CHECK(RefersToSameObject(outputs, original) == (shift == 0));
+		for (idx_t i = 0; i < width; i++) {
+			CHECK(outputs[i] == original[(i + width - shift) % width]);
+		}
+		auto again = MemoExpressionHandle::Attach(memo, group, expression, budget, progress);
+		if (again) {
+			CHECK(again->GetOutputBindings() == outputs);
+			return;
+		}
 	}
+	FAIL("Memo output attachment did not converge");
 }
 
 TEST_CASE("Memo CSE needs only the visibility pass when no pair can exist",

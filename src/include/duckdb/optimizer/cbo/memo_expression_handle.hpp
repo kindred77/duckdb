@@ -10,7 +10,7 @@ class BoundColumnRefExpression;
 //! Borrowed logical operator and opaque child layouts in the snapshot's coordinates.
 class MemoExpressionHandle {
 public:
-	//! Per-application input validation. The owning job discards it on a revision or scope change.
+	//! Per-application layout validation. The owning job discards it on a revision or scope change.
 	class InputProgress {
 		friend class MemoExpressionHandle;
 		GroupExpressionId expression;
@@ -19,6 +19,9 @@ public:
 		idx_t child = 0;
 		idx_t column = 0;
 		CommonSubExpressionOptimizer::InputProgress index;
+		Memo::SlotMappingProgress walk;
+		optional<MemoSlotMapping> mapping;
+		shared_ptr<vector<ColumnBinding>> reordered;
 	};
 
 	static optional<MemoExpressionHandle> Attach(const Memo &memo, GroupId group, GroupExpressionId expression,
@@ -42,7 +45,7 @@ private:
 	GroupExpressionId expression;
 	SearchBudget &budget;
 	GroupPropertyVersion properties;
-	vector<ColumnBinding> outputs;
+	shared_ptr<const vector<ColumnBinding>> outputs;
 };
 
 } // namespace duckdb
