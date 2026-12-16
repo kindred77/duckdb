@@ -349,6 +349,10 @@ struct BaseMaintenance::State {
 		entry.extra_file_pass = false;
 		const auto phase = entry.phase;
 		entry.phase = (phase + 1) % 4;
+		// Coalesce rejected writes and only advance through this rotation's debt check.
+		if (entry.domain->TakeDeltaPressure()) {
+			entry.progress_followups = MaxValue<uint8_t>(entry.progress_followups, 3 - phase);
+		}
 		return continue_progress(phase == 0   ? RunPending(entry)
 		                         : phase == 1 ? RunFiles(entry)
 		                         : phase == 2 ? RunL0(entry)

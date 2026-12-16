@@ -690,6 +690,8 @@ inline string EncodeOperationReceipt(const OperationReceipt &receipt) {
 }
 
 struct DomainCore {
+	std::atomic<bool> delta_pressure {false};
+
 	BaseStoragePolicy BaseStorageDefaults() const {
 		const auto policy = options.base_storage_source ? options.base_storage_source() : options.base_storage;
 		return ResolveBaseStoragePolicy(policy, {});

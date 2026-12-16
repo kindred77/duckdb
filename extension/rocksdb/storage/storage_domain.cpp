@@ -367,6 +367,10 @@ StorageDomainMetrics StorageDomain::Metrics() const {
 	std::lock_guard<std::mutex> guard(core.gate);
 	return {core.db->GetLatestSequenceNumber(), core.write_attempts, core.native_resources->stats().reserved_bytes};
 }
+bool StorageDomain::TakeDeltaPressure() {
+	return state->core->delta_pressure.exchange(false, std::memory_order_relaxed);
+}
+
 bool StorageDomain::HasDiskWritePressure() const {
 	return state->core->DiskPressure();
 }
@@ -3823,9 +3827,17 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 		if (!expansion.ok()) {
 			if (!maintenance && expansion.error().code == migration::ErrorCode::kCapacityExceeded) {
 				try {
+					const auto metrics = item.batch->Metrics();
+					// Skip batches that cannot fit even without history-bearing puts and record charges.
+					if (!item.batch->PayloadBytes() && metrics.retained_committed_delta_cells_min &&
+					    metrics.possible_history_put_bytes <= metrics.serialized_bytes) {
+						const auto residual = metrics.serialized_bytes - metrics.possible_history_put_bytes;
+						if (domain.native_resources->EstimateWrite(residual, 0).ok()) {
+							domain.delta_pressure.store(true, std::memory_order_relaxed);
+						}
+					}
 					auto &logger = Logger::Get(domain.manager.GetDatabase());
 					if (logger.ShouldLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG)) {
-						const auto metrics = item.batch->Metrics();
 						logger.WriteLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG,
 						                "Rocks admission transaction=%llu bytes=%llu payload=%llu mutations=%llu "
 						                "delta_bytes=%llu retained_min=%llu possible_history_bytes=%llu",
