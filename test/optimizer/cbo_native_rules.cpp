@@ -8180,6 +8180,40 @@ TEST_CASE("CBO group output metadata preserves bounded compression search and ag
 	con.Rollback();
 }
 
+TEST_CASE("CBO compression charges grouping sets through the first missing key",
+          "[cbo][cbo_native_rules][cbo_compression_sets]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE compression_sets(k INTEGER NOT NULL); "
+	                          "INSERT INTO compression_sets VALUES (1),(2),(3)"));
+	con.BeginTransaction();
+	auto work = [&](idx_t missing) {
+		string sets;
+		for (idx_t i = 0; i < 32; i++) {
+			if (i) {
+				sets += ",";
+			}
+			sets += i == missing ? "()" : "(k)";
+		}
+		auto input = BindAggregateContext(con, "SELECT k FROM compression_sets GROUP BY GROUPING SETS (" + sets + ")");
+		REQUIRE(input.plan->Cast<LogicalAggregate>().grouping_sets.size() == 32);
+		Optimizer optimizer(*input.binder, *con.context);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(input.plan));
+		NativeRuleRegistry registry;
+		RegisterNativeCompressionRules(registry);
+		SearchBudget budget(*con.context, 100000);
+		NativeRuleSearch search(optimizer, memo, budget, registry);
+		REQUIRE(search.ApplyRule(memo.GetRepresentativeExpressionId(root), RuleId(1)) == NativeRuleResult::COMPLETED);
+		REQUIRE(search.GetCandidateRecords().size() == 1);
+		return budget.GetConsumedWork(SearchWork::GENERATE);
+	};
+	const auto first = work(0);
+	CHECK(work(15) == first + 15);
+	CHECK(work(31) == first + 31);
+	con.Rollback();
+}
+
 TEST_CASE("CBO fixed compression preserves opaque volatile input evaluation",
           "[cbo][cbo_native_rules][cbo_a58_compression_boundary]") {
 	DuckDB db(nullptr);

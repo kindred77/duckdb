@@ -82,9 +82,13 @@ void RegisterNativeCompressionRules(NativeRuleRegistry &registry) {
 						continue;
 					}
 					aggregate.group_stats[i] = found->second->ToUnique();
-					for (auto &set : aggregate.grouping_sets) {
+					for (const auto &set : aggregate.grouping_sets) {
+						if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+							return;
+						}
 						if (!set.count(ProjectionIndex(i))) {
 							aggregate.group_stats[i]->Set(StatsInfo::CAN_HAVE_NULL_VALUES);
+							break;
 						}
 					}
 					if (aggregate.grouping_sets.size() > 1) {
