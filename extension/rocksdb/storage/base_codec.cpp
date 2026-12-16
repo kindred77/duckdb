@@ -143,6 +143,9 @@ void DecodeFixedValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t c
 	}
 }
 
+template <class T>
+class ColumnScatterWriter;
+
 template <bool MERGE = false, class WRITER>
 void DecodeStringValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t count, idx_t size, Vector &result,
                         WRITER &writer, optional_ptr<AllocatedData> decoded,
@@ -172,7 +175,14 @@ void DecodeStringValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t 
 			}
 			++output;
 		}
-		if (Valid(validity, i)) {
+		if (!Valid(validity, i)) {
+			if (next != previous) {
+				throw InvalidInputException("Nonempty payload for a NULL string");
+			}
+			writer.WriteNull();
+		} else if constexpr (std::is_same_v<WRITER, ColumnScatterWriter<string_t>>) {
+			writer.WriteValue(reinterpret_cast<const char *>(payload + previous), uint32_t(next - previous));
+		} else {
 			auto value = string_t(reinterpret_cast<const char *>(payload + previous), uint32_t(next - previous));
 			if (decoded && !value.IsInlined()) {
 				if (StringVector::GetStringAllocator(result).IsEmpty()) {
@@ -186,11 +196,6 @@ void DecodeStringValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t 
 			} else {
 				writer.WriteValue(value);
 			}
-		} else {
-			if (next != previous) {
-				throw InvalidInputException("Nonempty payload for a NULL string");
-			}
-			writer.WriteNull();
 		}
 		previous = next;
 	}
@@ -215,13 +220,15 @@ public:
 	ColumnScatterWriter(Vector &target, const ScatterRange &range)
 	    : writer(target), validity(FlatVector::ValidityMutable(target)), range(range) {
 	}
-	void WriteValue(T value) {
+	template <class... ARGS>
+	void WriteValue(ARGS... args) {
 		const auto source = next++;
 		if (source < range.first || source - range.first >= range.positions.size()) {
 			return;
 		}
 		const auto index = range.positions[source - range.first];
-		writer[index] = value;
+		// Construct strings only after checking the source range.
+		writer[index] = T(args...);
 		validity.SetValid(index);
 	}
 	void WriteNull() {
@@ -229,9 +236,6 @@ public:
 		if (source >= range.first && source - range.first < range.positions.size()) {
 			writer.SetInvalid(range.positions[source - range.first]);
 		}
-	}
-	void WriteStringRef(T value) {
-		WriteValue(value);
 	}
 
 private:

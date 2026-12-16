@@ -1,5 +1,24 @@
 # Delta供数分项画像
 
+## 按散写区间构造字符串
+
+2026-12-17 Windows Release，基于 d96b7e250b4，归档源码仅 base_codec.cpp 变化。原先 DecodeStringValues 为所有非 NULL 值构造 string_t，进入 ColumnScatterWriter 后才判断是否需要写入。短串会拷贝内联内容，长串读取前缀。密集更新夹具每个查询解码 532480 个 Delta 值，连续源区间合计只需 266240 个目标。改为先验证偏移、范围和 NULL 载荷，传入地址和长度，命中目标后构造 string_t。区间外仍校验，长串仍由输出向量持有。普通解码、累计合并的借用规则、页格式和资源准入保持不变。
+
+F:/db_test_data/storage_tuning_20261213 下 A 为 evidence/delta_slice_20261217a/delta_slice_base_01，B 为 evidence/delta_string_range_20261217a/delta_string_range_01。runs/delta_slice_base_01 和 delta_string_range_01 各通过 17 项，含空区间、范围外损坏、长串所有权、重复位置、旧快照和私有合并。默认压缩 runs/delta_slice_default_{a1,b1,b2,a2} 各 545 条流水线记录和 280 条阶段计数，compare.py b1 b2 a2 复核四轮计划、计数及非时间字段完全一致，冻结和内存检查通过。
+
+单位 ms。前三列为每状态八个查询独立诊断的中位数，散写包含逐行检查。SQL 取密集范围聚合 query 3 去首轮后三次中位数。
+
+|轮次|密集散写|热点删除散写|密集 Delta 阶段|Rocks SQL|原生 SQL|
+|---|---:|---:|---:|---:|---:|
+|A1|4.448|2.890|8.374|63.440|22.156|
+|B1|2.287|1.686|6.326|61.661|20.740|
+|B2|2.282|1.680|6.246|61.989|20.743|
+|A2|4.447|2.891|8.441|64.535|20.647|
+
+密集散写下降约 49%，热点删除下降约 42%。稀疏范围 SQL 56.456、57.412、56.758、57.212 ms，未见一致收益。该夹具衡量带 PK 表普通列过滤与聚合，单线程手工落地。密集范围仍约为原生三倍，不能外推到默认后台、真正无主键表或其他平台。
+
+证据维护记录：创建本次 A 目录时误用了旧 delta_slice_20261217a 目录，覆盖了 run.py 和 archive_image.py。已用同期 scan_stages_20261217a 的脚本恢复，run.py SHA-256 与旧 delta_slice_a1/inputs.json 一致。archive_image.py 没有独立原始哈希，恢复版的源码集合与六个旧镜像相同，逐项复核六份 source_identity.json 的源码及模块哈希通过。历史 runs 未覆盖。本次 A 的定向驱动副本留在 delta_string_range_20261217a/run.py。
+
 ## 直接散写批量读取位置
 
 2026-12-17 Windows Release，4cb0ccbd4a7。ReadData 对 direct_slots 且没有保留记录的连续源区间，在原 seek 和 rank 定界后用 Roaring 的 roaring_uint32_iterator_read 每次最多读取 256 个绝对 ordinal，转为相对目标槽。固定栈缓冲 1024 B，目标数组仍按命中数分配，原准入不变。按实际读取量核对期望数量，短读报错。保留缺值标记、整页校验及范围外损坏检测。目标可不连续。重复、乱序选择和保留记录使用原路径。未改变存储格式、剪枝、限流、快照或缓存。
