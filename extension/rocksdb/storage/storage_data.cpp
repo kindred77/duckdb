@@ -1994,39 +1994,43 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		}
 	}
 	start_phase(&ScanReadMetrics::read_visibility_ns);
-	vector<uint32_t> visible_rows;
-	vector<uint8_t> visible_probes;
-	if (base_only) {
-		for (idx_t row = 0; row < count; ++row) {
-			visible_rows.push_back(uint32_t(row));
+	// A default SelectionVector maps each output slot to itself, including repeated probes.
+	SelectionVector active;
+	idx_t selected = slots;
+	const bool all_visible = base_only || selection_visible || deleted->cardinality() == 0;
+	const bool complete =
+	    ids.empty() || (common_order != Order {} && std::all_of(value_orders.begin(), value_orders.end(),
+	                                                            [](const auto &orders) { return orders.empty(); }));
+	if (!all_visible || !complete) {
+		vector<uint32_t> visible_rows;
+		vector<uint8_t> visible_probes;
+		if (!all_visible && selection) {
+			auto visible = deleted->ProbeVisible(*selection);
+			Require(visible.ok(), "Invalid selected bitmap probes");
+			visible_probes = std::move(visible.value());
+		} else if (!all_visible) {
+			auto visible = deleted->SelectVisible(uint32_t(first), uint32_t(count));
+			Require(visible.ok(), "Invalid bitmap visibility range");
+			visible_rows = std::move(visible.value());
 		}
-	} else if (selection_visible) {
-		visible_probes.assign(slots, 1);
-	} else if (selection) {
-		auto visible = deleted->ProbeVisible(*selection);
-		Require(visible.ok(), "Invalid selected bitmap probes");
-		visible_probes = std::move(visible.value());
-	} else {
-		auto visible = deleted->SelectVisible(uint32_t(first), uint32_t(count));
-		Require(visible.ok(), "Invalid bitmap visibility range");
-		visible_rows = std::move(visible.value());
-	}
-	SelectionVector active(slots);
-	idx_t selected = 0;
-	idx_t next_visible = 0;
-	for (idx_t index = 0; index < slots; ++index) {
-		const bool alive = selection ? visible_probes[index] != 0
-		                             : next_visible < visible_rows.size() && visible_rows[next_visible] == index;
-		next_visible += alive;
-		if (alive) {
-			for (idx_t column = 0; column < ids.size(); ++column) {
-				const auto &orders = value_orders[column];
-				Require((orders.empty() ? common_order : orders[index]) != Order {},
-				        "A visible storage row has no value for a projected column");
+		active.Initialize(slots);
+		selected = 0;
+		idx_t next_visible = 0;
+		for (idx_t index = 0; index < slots; ++index) {
+			const bool alive =
+			    all_visible || (selection ? visible_probes[index] != 0
+			                              : next_visible < visible_rows.size() && visible_rows[next_visible] == index);
+			next_visible += alive;
+			if (alive && !complete) {
+				for (idx_t column = 0; column < ids.size(); ++column) {
+					const auto &orders = value_orders[column];
+					Require((orders.empty() ? common_order : orders[index]) != Order {},
+					        "A visible storage row has no value for a projected column");
+				}
 			}
-		}
-		if (physical || alive) {
-			active.set_index(selected++, index);
+			if (physical || alive) {
+				active.set_index(selected++, index);
+			}
 		}
 	}
 	if (include_targets) {
