@@ -57,6 +57,15 @@ private:
 		if (count < 2 || count > 8) {
 			return;
 		}
+		leaves.resize(count);
+		CollectLeaves(*fragment, *fragment->GetPlan());
+		const auto &original = fragment->GetOutputBindings();
+		for (idx_t i = 0; i < original.size(); i++) {
+			ConsumeWork();
+			if (!original_positions.emplace(original[i], i).second) {
+				return;
+			}
+		}
 		for (auto &op : graph.GetJoinOperators()) {
 			if (op->type != JoinOrderOperatorType::INNER || JoinOrderConflictDetector::MustApplyAsOperator(*op)) {
 				return;
@@ -126,15 +135,17 @@ private:
 				if (!has_comparison) {
 					continue;
 				}
+				const auto split = split_predicates.size();
+				split_predicates.push_back(std::move(at_node));
 				for (auto l : subsets[left]) {
 					for (auto r : subsets[right]) {
 						if (!TryConsumeWork()) {
 							return;
 						}
 						auto recipe = shapes.size();
-						shapes.push_back({mask, l, r, at_node});
+						shapes.push_back({mask, l, r, split});
 						if (mask == full) {
-							if (!EmitRecipe(recipe, count)) {
+							if (!EmitRecipe(recipe)) {
 								return;
 							}
 							shapes.pop_back();
@@ -147,28 +158,14 @@ private:
 		}
 	}
 
-	bool EmitRecipe(idx_t recipe, idx_t count) {
-		if (!TryConsumeWork()) {
-			return false;
-		}
-		auto candidate =
-		    NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder);
-		if (!candidate) {
-			return false;
-		}
-		auto original = candidate->GetOutputBindings();
-		vector<unique_ptr<LogicalOperator>> leaves(count);
-		CollectLeaves(std::move(candidate->GetPlan()), leaves);
-		candidate->GetPlan() = BuildJoinPlan(recipe, leaves);
-		auto actual = candidate->GetPlan()->GetColumnBindings();
-		column_binding_map_t<idx_t> original_positions;
-		for (idx_t i = 0; i < original.size(); i++) {
-			ConsumeWork();
-			if (!original_positions.emplace(original[i], i).second) {
-				return false;
-			}
-		}
+	bool EmitRecipe(idx_t recipe) {
+		ConsumeWork();
+		NativeCandidatePlan plan;
+		BuildJoinPlan(recipe, plan);
+		plan.InheritRootPartitionEstimate(context.memo, binding.expression);
+		const auto &actual = plan.GetRootOutputBindings();
 		vector<idx_t> mapping;
+		mapping.reserve(actual.size());
 		for (auto column : actual) {
 			ConsumeWork();
 			auto found = original_positions.find(column);
@@ -177,8 +174,7 @@ private:
 			}
 			mapping.push_back(found->second);
 		}
-		auto plan = candidate->CreateCandidatePlan();
-		return plan && emit.EmitPlanCandidate(std::move(*plan), std::move(mapping));
+		return emit.EmitPlanCandidate(std::move(plan), std::move(mapping));
 	}
 
 private:
@@ -191,7 +187,17 @@ private:
 		idx_t mask;
 		optional_idx left;
 		optional_idx right;
-		vector<idx_t> predicates;
+		idx_t split;
+	};
+	struct Leaf {
+		GroupId group;
+		vector<ColumnBinding> bindings;
+		vector<LogicalType> types;
+	};
+	struct Input {
+		NativeCandidateInput input;
+		const vector<ColumnBinding> &bindings;
+		const vector<LogicalType> &types;
 	};
 	bool TryConsumeWork() {
 		return context.budget.TryConsumeWork(SearchWork::GENERATE);
@@ -261,60 +267,75 @@ private:
 	static bool CanOrientPredicate(const Predicate &p, idx_t left, idx_t right) {
 		return (p.left & left) == p.left && (p.right & right) == p.right;
 	}
-	void CollectLeaves(unique_ptr<LogicalOperator> node, vector<unique_ptr<LogicalOperator>> &leaves) {
+	void CollectLeaves(const NativeRuleFragment &fragment, LogicalOperator &node) {
 		ConsumeWork();
-		if (node->type == LogicalOperatorType::LOGICAL_GET) {
-			auto index = graph.relation_manager.relation_mapping.at(node->Cast<LogicalGet>().table_index).index;
-			if (leaves[index]) {
-				throw InternalException("Native join fragment repeats a source relation");
+		if (node.type == LogicalOperatorType::LOGICAL_GET) {
+			auto index = graph.relation_manager.relation_mapping.at(node.Cast<LogicalGet>().table_index).index;
+			auto group = fragment.GetInputGroup(node);
+			if (!group || leaves.at(index).group.IsValid()) {
+				throw InternalException("Native join fragment requires distinct frozen source relations");
 			}
-			leaves[index] = std::move(node);
+			leaves[index] = {*group, node.GetColumnBindings(), node.types};
 			return;
 		}
-		for (auto &child : node->children) {
-			CollectLeaves(std::move(child), leaves);
+		for (auto &child : node.children) {
+			CollectLeaves(fragment, *child);
 		}
 	}
-	unique_ptr<LogicalOperator> BuildJoinPlan(idx_t recipe, vector<unique_ptr<LogicalOperator>> &leaves) {
+	Input BuildJoinPlan(idx_t recipe, NativeCandidatePlan &plan) {
 		ConsumeWork();
 		auto &shape = shapes[recipe];
 		if (!shape.left.IsValid()) {
-			for (idx_t r = 0; r < leaves.size(); r++) {
-				if (shape.mask == (idx_t(1) << r)) {
-					return std::move(leaves[r]);
-				}
-			}
-			throw InternalException("Native join recipe has no leaf relation");
+			// Singleton shapes were inserted in graph relation order.
+			const auto &leaf = leaves.at(recipe);
+			return {NativeCandidateInput::ExistingGroup(leaf.group), leaf.bindings, leaf.types};
 		}
 		auto left_mask = shapes[shape.left.GetIndex()].mask;
 		auto right_mask = shapes[shape.right.GetIndex()].mask;
 		auto join = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
-		join->children.push_back(BuildJoinPlan(shape.left.GetIndex(), leaves));
-		join->children.push_back(BuildJoinPlan(shape.right.GetIndex(), leaves));
+		auto left = BuildJoinPlan(shape.left.GetIndex(), plan);
+		auto right = BuildJoinPlan(shape.right.GetIndex(), plan);
 		vector<unique_ptr<Expression>> residuals;
-		for (auto p : shape.predicates) {
+		for (auto p : split_predicates[shape.split]) {
 			ConsumeWork();
 			auto &predicate = predicates[p];
-			auto condition = predicate.condition.Copy();
 			if (CanOrientPredicate(predicate, left_mask, right_mask)) {
-				join->conditions.push_back(std::move(condition));
+				join->conditions.push_back(predicate.condition.Copy());
 			} else if (CanOrientPredicate(predicate, right_mask, left_mask)) {
+				auto condition = predicate.condition.Copy();
 				condition.Swap();
 				join->conditions.push_back(std::move(condition));
 			} else {
+				auto &condition = predicate.condition;
 				residuals.push_back(BoundComparisonExpression::Create(
 				    condition.GetComparisonType(), condition.GetLHS().Copy(), condition.GetRHS().Copy()));
 			}
 		}
-		join->ResolveOperatorTypes();
-		if (residuals.empty()) {
-			return std::move(join);
+		vector<vector<ColumnBinding>> bindings;
+		vector<vector<LogicalType>> types;
+		for (auto &child : {left, right}) {
+			for (idx_t i = 0; i < child.bindings.size(); i++) {
+				ConsumeWork();
+			}
+			bindings.push_back(child.bindings);
+			types.push_back(child.types);
 		}
-		auto filter = make_uniq<LogicalFilter>();
-		filter->expressions = std::move(residuals);
-		filter->children.push_back(std::move(join));
-		filter->ResolveOperatorTypes();
-		return std::move(filter);
+		auto outputs = join->GetColumnBindings(left.bindings, right.bindings);
+		auto snapshot = NativeOperatorSnapshot::CaptureColumnLifetimeOperator(std::move(join), std::move(outputs),
+		                                                                      std::move(bindings), std::move(types));
+		auto id = plan.AddExpression(std::move(snapshot), {left.input, right.input});
+		if (!residuals.empty()) {
+			ConsumeWork();
+			auto filter = make_uniq<LogicalFilter>();
+			filter->expressions = std::move(residuals);
+			const auto &source = plan.GetRootSnapshot();
+			auto residual = NativeOperatorSnapshot::CaptureColumnLifetimeOperator(
+			    std::move(filter), source.GetOutputBindings(), {source.GetOutputBindings()},
+			    {source.GetOperator().types});
+			id = plan.AddExpression(std::move(residual), {NativeCandidateInput::NewExpression(id)});
+		}
+		const auto &root = plan.GetRootSnapshot();
+		return {NativeCandidateInput::NewExpression(id), root.GetOutputBindings(), root.GetOperator().types};
 	}
 
 private:
@@ -325,6 +346,9 @@ private:
 	RelationStatsExtractor extractor;
 	vector<Predicate> predicates;
 	vector<Shape> shapes;
+	vector<vector<idx_t>> split_predicates;
+	vector<Leaf> leaves;
+	column_binding_map_t<idx_t> original_positions;
 };
 } // namespace
 

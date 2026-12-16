@@ -150,7 +150,12 @@ TEST_CASE("CBO native query graph submits multiple executable join orders", "[cb
 	string sql = JOIN_SQL;
 	idx_t expected_rows = 4;
 	bool compound = false;
+	bool permuted = false;
 	SECTION("chain predicates") {
+	}
+	SECTION("both join inputs have a full output permutation") {
+		permuted = true;
+		sql = "SELECT b.v,b.k,a.v,a.k,c.v,c.k FROM cbo_ja a JOIN cbo_jb b ON a.k=b.k JOIN cbo_jc c ON b.k=c.k";
 	}
 	SECTION("a compound predicate becomes a residual filter") {
 		sql = "SELECT a.k,a.v,b.k,b.v,c.k,c.v FROM cbo_ja a JOIN cbo_jb b ON a.k<>b.k "
@@ -163,7 +168,13 @@ TEST_CASE("CBO native query graph submits multiple executable join orders", "[cb
 	REQUIRE(expected->Collection().Count() == expected_rows);
 	con.BeginTransaction();
 	Planner planner(*con.context);
-	auto plan = JoinRuleInput(planner, con, sql);
+	auto plan = JoinRuleInput(planner, con, permuted ? JOIN_SQL : sql);
+	if (permuted) {
+		auto &join = plan->Cast<LogicalComparisonJoin>();
+		join.left_projection_map = {ProjectionIndex(3), ProjectionIndex(2), ProjectionIndex(1), ProjectionIndex(0)};
+		join.right_projection_map = {ProjectionIndex(1), ProjectionIndex(0)};
+		join.ResolveOperatorTypes();
+	}
 	auto outputs = plan->GetColumnBindings();
 	auto types = plan->types;
 	Optimizer optimizer(*planner.binder, *con.context);
@@ -325,7 +336,7 @@ TEST_CASE("CBO native Join candidate coverage matches independent small-space en
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cbo_growth(k INTEGER,v VARCHAR); "
 	                          "INSERT INTO cbo_growth VALUES (1,'a'),(1,'b'),(2,'x'),(NULL,'n')"));
-	const auto count = GENERATE(idx_t(2), idx_t(3), idx_t(4));
+	const auto count = GENERATE(idx_t(2), idx_t(3), idx_t(4), idx_t(5));
 	CAPTURE(count);
 	con.BeginTransaction();
 	Planner planner(*con.context);
@@ -339,14 +350,16 @@ TEST_CASE("CBO native Join candidate coverage matches independent small-space en
 	NativeRuleRegistry registry;
 	RegisterNativeJoinRules(registry);
 	NativeRulePolicy policy;
-	policy.work_limit = 65536;
+	policy.work_limit = 20000;
 	SearchBudget budget(*con.context, 1000000);
 	NativeRuleSearch search(optimizer, memo, budget, registry, policy);
 	CHECK(search.ApplyRule(memo.GetLogicalGroupExpressions(root)[0], RuleId(0)) == NativeRuleResult::COMPLETED);
 	auto actual = MemoJoinShapes(memo, root, names);
 	auto expected = ExhaustiveChainShapes((idx_t(1) << count) - 1, count);
-	CHECK(expected.size() == (count == 2 ? 2 : count == 3 ? 8 : 40));
+	CHECK(expected.size() == (count == 2 ? 2 : count == 3 ? 8 : count == 4 ? 40 : 224));
 	CHECK(actual == expected);
+	CHECK(search.GetCandidateRecords().size() == expected.size());
+	CHECK(budget.GetConsumedWork(SearchWork::GENERATE) < *policy.work_limit);
 	CHECK_FALSE(budget.IsExhausted());
 	con.Rollback();
 }

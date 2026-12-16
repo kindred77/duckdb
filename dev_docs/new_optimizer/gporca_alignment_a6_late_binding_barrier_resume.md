@@ -1216,3 +1216,42 @@ CBO 沿用 `CompressionGeneration` 的片段和统计表，每次恢复临时创
 多对已合并后取消，原成员均可重新命中，重试至闭包。另用异组同桶的前后成员验证碰撞顺序，
 并在两个上层键都已处理后才出现等价子成员的场景中检查重新归并和重插。
 [扩展对照和原始记录](acceptance/artifacts/alignment/a5_memo_lazy_parent_v1/README.md)覆盖至 8 层。
+
+## Join 枚举复用扫描组
+
+A5 Task 8.1 与 A6 Task 9。原先每个完整顺序都重新 CopyBinding，扫描节点最终又被
+CaptureNode 转回 ExistingGroup。现在每个匹配只复制一次，供原生查询图分析。用
+NativeRuleFragment::GetInputGroup 记录每个扫描边界的实际所属组，按图的关系编号登记列类型和绑定，
+用片段恢复后的输出顺序建立一次位置表。同一划分的左右组合共享谓词下标，候选仍各自持有条件表达式。
+
+按子到父顺序调用 NativeCandidatePlan::AddExpression。沿用列生命周期规则的
+CaptureColumnLifetimeOperator 和 LogicalJoin::GetColumnBindings，从孩子布局推导冻结的
+Inner Join 和残余 Filter。直接引用扫描组，保留根分区估计和输出映射。仅接受原有的完整列排列，
+不扩展外连接、可抛错条件、相关输入或部分列裁剪。每个孩子输出槽计入生成工作。
+预算耗尽时丢弃未完成的局部候选。此项未实现 Join 枚举器内部挂起后续跑。
+
+复现方式沿用 test/optimizer/cbo_join_rules.cpp 的 GrowingJoinSQL、JoinRuleInput 和四行
+cbo_growth，依次取 2 至 8 表。只注册 RegisterNativeJoinRules，单次 ApplyRule 根组首表达式，
+全局预算 1000000，局部 65536。相同探针分别加载 0a06b489ebd 及当前 reldebug 动态库。
+三列依次记录 GetConsumedWork(SearchWork::GENERATE)、GetCandidateRecords().size() 和
+Memo::GetExpressionCount() 的旧值与新值。
+
+| 表数 | 生成工作 | 候选记录 | Memo 表达式 |
+| --- | ---: | ---: | ---: |
+| 2 | 94 → 61 | 2 → 2 | 4 → 4 |
+| 3 | 577 → 300 | 8 → 8 | 15 → 15 |
+| 4 | 3999 → 1838 | 40 → 40 | 66 → 66 |
+| 5 | 29894 → 13017 | 224 → 224 | 341 → 341 |
+| 6 | 65493 → 65493 | 373 → 884 | 733 → 1500 |
+| 7 | 65485 → 65485 | 275 → 647 | 901 → 1892 |
+| 8 | 65477 → 65477 | 138 → 318 | 679 → 1315 |
+
+前四行均完成，后面三行都触及局部工作限制。七表的 Memo 表达式增加 991 个，约 110%。
+这些是单次绑定的工作及数量对照，完整查询的多绑定、并发内存、规划耗时与最终执行收益尚未测量。
+同一划分保留一份谓词下标，扫描布局和位置表按输入列数增长，枚举结束后释放。
+额外保留的 Memo 表达式随搜索实例增加，仍受原有规则和全局预算约束。
+
+定向 136 项、相邻回归 642 项通过，零跳过。72 组规划探针与 wide_aggregate.tsv 逐字节一致，
+该对照不代替 Join 专项验证。独立链式穷举在局部预算 20000 下比较 2 至 5 表的完整形状集合和
+候选条数。追加左右输入同时换序的执行用例后，重跑 [cbo_join_rules] 9 项通过。该用例把每个
+根组成员按槽位映射还原，再与单独执行的 SQL 比较类型和逐行值。
