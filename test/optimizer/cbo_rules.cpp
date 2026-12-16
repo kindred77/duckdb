@@ -595,6 +595,58 @@ TEST_CASE("Memo handles resume reordered child types and reject stale collations
 	REQUIRE_THROWS_WITH(attach(), Catch::Contains("child output type or position changed"));
 }
 
+TEST_CASE("Resumed CSE preserves conditional evaluation and late depth rejection",
+          "[cbo][cbo_cse_analysis][cbo_cse_deep]") {
+	const bool over_depth = GENERATE(false, true);
+	CAPTURE(over_depth);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	string args = "sign(i)";
+	for (idx_t i = 1; i < 64; i++) {
+		args += ", sign(i)";
+	}
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT CASE WHEN i = 0 THEN hash(" + args + ") ELSE hash(" + args +
+	                  ") END, sign(sign(sign(sign(sign(sign(i)))))) FROM range(3) t(i)");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	const auto &op = *planner.plan;
+	auto bindings = op.children.at(0)->GetColumnBindings();
+	const idx_t depth = over_depth ? 5 : 16;
+	auto direct = CommonSubExpressionOptimizer::Analyze(op, bindings, depth, [] {});
+	REQUIRE(bool(direct) == !over_depth);
+	if (direct) {
+		REQUIRE(direct->expressions.empty());
+	}
+	CommonSubExpressionOptimizer::InputProgress progress;
+	struct Stop {};
+	for (idx_t attempt = 0; attempt < 256; attempt++) {
+		idx_t used = 0;
+		try {
+			auto analysis = CommonSubExpressionOptimizer::Analyze(
+			    op, bindings, depth,
+			    [&]() {
+				    if (used == 31) {
+					    throw Stop();
+				    }
+				    used++;
+			    },
+			    progress);
+			REQUIRE(attempt > 0);
+			REQUIRE(bool(analysis) == !over_depth);
+			if (analysis) {
+				CHECK(analysis->expressions.empty());
+			}
+			con.Rollback();
+			return;
+		} catch (const Stop &) {
+			REQUIRE(used == 31);
+		}
+	}
+	FAIL("CSE did not finish the conditional tree within the stage bound");
+}
+
 TEST_CASE("Memo CSE needs only the visibility pass when no pair can exist",
           "[cbo][cbo_cse_analysis][cbo_cse_single_pass]") {
 	const bool aggregate = GENERATE(false, true);

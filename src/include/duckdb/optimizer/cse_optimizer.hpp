@@ -29,6 +29,8 @@ struct CommonSubExpression {
 
 struct CommonSubExpressionAnalysis {
 	vector<CommonSubExpression> expressions;
+	//! Per-root copy and rewrite work before selected subtrees are replaced by slots.
+	vector<idx_t> root_work;
 	//! First input slot for each binding, populated only when checking repeated expressions.
 	column_binding_map_t<idx_t> input_slots;
 	//! Repeated inline aggregate FILTER path -> first filter path.

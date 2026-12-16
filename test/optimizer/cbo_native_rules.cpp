@@ -538,7 +538,7 @@ TEST_CASE("CSE preserves wide grouping sets and opposite aggregate orderings acr
 
 TEST_CASE("Nested CSE resumes within a single scalar tree and compares both operands",
           "[cbo][cbo_native_rules][cbo_cse_deep]") {
-	const idx_t depth = GENERATE(24, 40);
+	const idx_t depth = GENERATE(24, 40, 80, 96);
 	const idx_t slice = GENERATE(63, 64, 65);
 	CAPTURE(depth, slice);
 	DuckDB db(nullptr);
@@ -581,6 +581,50 @@ TEST_CASE("Nested CSE resumes within a single scalar tree and compares both oper
 		for (idx_t row = 0; row < 3; row++) {
 			CHECK(rows.GetValue(0, row) == Value::TINYINT(int8_t(row) - 1));
 			CHECK(rows.GetValue(1, row) == rows.GetValue(0, row));
+		}
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CSE resumes a single wide expression with repeated sibling arguments",
+          "[cbo][cbo_native_rules][cbo_cse_deep]") {
+	const idx_t slice = GENERATE(63, 64, 65);
+	CAPTURE(slice);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	constexpr idx_t width = 128;
+	string arguments = "sign(i)";
+	for (idx_t i = 1; i < width; i++) {
+		arguments += ", sign(i)";
+	}
+	const auto sql = "SELECT hash(" + arguments + ") AS h FROM range(-1,2) t(i)";
+	auto baseline = con.Query(sql);
+	REQUIRE_NO_FAIL(*baseline);
+	REQUIRE(baseline->Collection().Count() == 3);
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Optimizer optimizer(*planner.binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeCommonSubExpressionRules(registry);
+	for (const bool sliced : {false, true}) {
+		CAPTURE(sliced);
+		auto shared = GenerateDenseCSE(planner, *con.context, optimizer, registry, sliced, slice, 1024, 100000);
+		REQUIRE(shared->children.at(0)->expressions.size() == 1);
+		REQUIRE(shared->expressions.size() == 1);
+		auto &children = shared->expressions[0]->Cast<BoundFunctionExpression>().GetChildren();
+		REQUIRE(children.size() == width);
+		for (auto &child : children) {
+			REQUIRE(child->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF);
+			CHECK(child->Cast<BoundColumnRefExpression>().Binding().column_index == ProjectionIndex(0));
+		}
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(shared)));
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 3);
+		for (idx_t row = 0; row < 3; row++) {
+			CHECK(result->Collection().GetValue(0, row) == baseline->Collection().GetValue(0, row));
 		}
 	}
 	con.Rollback();

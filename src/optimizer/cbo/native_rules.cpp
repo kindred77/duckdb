@@ -237,12 +237,6 @@ namespace {
 
 struct CommonSubExpressionGenerationStopped {};
 
-void ChargeCommonExpressionCopy(const Expression &expression, const std::function<void()> &checkpoint) {
-	checkpoint();
-	ExpressionIterator::EnumerateChildren(
-	    expression, [&](const Expression &child) { ChargeCommonExpressionCopy(child, checkpoint); });
-}
-
 //! Select larger expressions first, preserving first-occurrence order for ties.
 struct CommonOccurrenceSelection {
 	map<idx_t, vector<idx_t>> by_size;
@@ -263,7 +257,14 @@ struct CommonOccurrenceSelection {
 		return prefix.size() <= path.size() && std::equal(prefix.begin(), prefix.end(), path.begin());
 	}
 
-	void Select(const vector<CommonSubExpression> &expressions, const std::function<void()> &checkpoint) {
+	void Select(CommonSubExpressionAnalysis &analysis, const std::function<void()> &checkpoint) {
+		const auto &expressions = analysis.expressions;
+		auto select_path = [&](const vector<idx_t> &path, idx_t index) {
+			checkpoint();
+			selected.emplace(path, index);
+			// A selected subtree is copied in full, but only its root is rewritten.
+			analysis.root_work.at(path.front()) -= expressions[index].node_count - 1;
+		};
 		for (; indexed < expressions.size(); indexed++) {
 			checkpoint();
 			by_size[expressions[indexed].node_count].push_back(indexed);
@@ -290,12 +291,10 @@ struct CommonOccurrenceSelection {
 						continue;
 					}
 					if (!shared) {
-						checkpoint();
-						selected.emplace(paths[first.GetIndex()], index);
+						select_path(paths[first.GetIndex()], index);
 						shared = true;
 					}
-					checkpoint();
-					selected.emplace(paths[position], index);
+					select_path(paths[position], index);
 				}
 				position = 0;
 				first = optional_idx();
@@ -316,6 +315,7 @@ struct CommonProjectionState {
 	vector<unique_ptr<Expression>> groups;
 	vector<unique_ptr<Expression>> rewritten;
 	idx_t checked_inputs = 0;
+	idx_t paid = 0;
 };
 
 class CommonExpressionProjection {
@@ -324,8 +324,8 @@ public:
 	                           const vector<LogicalType> &types, const map<vector<idx_t>, idx_t> &occurrences,
 	                           const CommonSubExpressionAnalysis &analysis, const std::function<void()> &checkpoint)
 	    : index(state.index), input_types(types), occurrences(occurrences), class_slots(state.class_slots),
-	      filter_sources(analysis.inline_filter_sources), rewritten(state.rewritten), checkpoint(checkpoint),
-	      input_slots(analysis.input_slots), passthrough(state.passthrough), expressions(state.expressions) {
+	      filter_sources(analysis.inline_filter_sources), rewritten(state.rewritten), input_slots(analysis.input_slots),
+	      passthrough(state.passthrough), expressions(state.expressions) {
 		if (input_slots.size() == bindings.size()) {
 			return;
 		}
@@ -355,7 +355,6 @@ public:
 
 private:
 	void RewriteExpression(unique_ptr<Expression> &expression) {
-		checkpoint();
 		auto source = filter_sources.find(path);
 		if (source != filter_sources.end()) {
 			// Inline filters only occur on ungrouped aggregates, so the first path index is the aggregate slot.
@@ -363,7 +362,6 @@ private:
 			if (!filter) {
 				throw InternalException("Missing rewritten source for a shared aggregate filter");
 			}
-			ChargeCommonExpressionCopy(*filter, checkpoint);
 			expression = filter->Copy();
 			return;
 		}
@@ -411,7 +409,6 @@ private:
 	vector<ProjectionIndex> &class_slots;
 	const map<vector<idx_t>, vector<idx_t>> &filter_sources;
 	const vector<unique_ptr<Expression>> &rewritten;
-	const std::function<void()> &checkpoint;
 	const column_binding_map_t<idx_t> &input_slots;
 	column_binding_map_t<ProjectionIndex> &passthrough;
 	vector<idx_t> path;
@@ -446,11 +443,16 @@ struct CommonExpressionGeneration {
 		                   idx_t offset) {
 			while (target.size() < sources.size()) {
 				const auto &source = *sources[target.size()];
-				ChargeCommonExpressionCopy(source, checkpoint);
+				const auto index = offset + target.size();
+				const auto required = analysis.root_work.at(index);
+				while (state.paid < required) {
+					checkpoint();
+					state.paid++;
+				}
 				auto expression = source.Copy();
-				// On interruption existing slots can be reused when recopying this root.
-				builder.RewriteRoot(expression, offset + target.size());
+				builder.RewriteRoot(expression, index);
 				target.push_back(std::move(expression));
+				state.paid = 0;
 			}
 		};
 		if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
@@ -498,7 +500,7 @@ struct CommonExpressionGeneration {
 				analysis = std::move(*result);
 			}
 			if (!selection.complete) {
-				selection.Select(analysis.expressions, checkpoint);
+				selection.Select(analysis, checkpoint);
 				if (selection.selected.empty()) {
 					return;
 				}
