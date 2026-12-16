@@ -204,8 +204,8 @@ NativeRuleFragment::ResumeBindingCopy(const Memo &memo, const MemoBinding &bindi
 		throw InternalException("Resumable fragment copy changed search context");
 	}
 	try {
-		idx_t nodes = 0;
-		fragment->FinishCopy(fragment->CopyNode(binding, 0, nodes, {}, progress));
+		fragment->FinishCopy(fragment->CopyNode(binding, 0, progress.nodes, {}, progress));
+		progress.nodes = 0;
 		return std::move(fragment);
 	} catch (const FragmentBudgetExhausted &) {
 		return nullptr;
@@ -507,13 +507,16 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 	optional_ptr<CopyProgress::Frame> frame;
 	if (!progress || depth == progress->frames.size()) {
 		ConsumeWork();
+		if (depth >= maximum_depth || ++nodes > maximum_nodes) {
+			throw InvalidInputException("Native rule fragment node limit or depth limit exceeded");
+		}
 		if (progress) {
-			if (binding.children.size() > 1 &&
-			    (depth || binding.children.size() != 2 || binding.children[0].expression.IsValid() ||
-			     binding.children[1].expression.IsValid())) {
-				throw InternalException("Branching fragment copy requires two opaque root inputs");
+			if (binding.children.size() > 2) {
+				throw InternalException("Resumable fragment copy requires at most two inputs");
 			}
-			progress->frames.push_back({binding.group, binding.expression, nullptr, {}});
+			auto &next = progress->frames.emplace_back();
+			next.group = binding.group;
+			next.expression = binding.expression;
 		}
 	}
 	if (progress) {
@@ -521,9 +524,6 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		if (frame->group != binding.group || frame->expression != binding.expression) {
 			throw InternalException("Resumable fragment copy changed binding");
 		}
-	}
-	if (depth >= maximum_depth || ++nodes > maximum_nodes) {
-		throw InvalidInputException("Native rule fragment node limit or depth limit exceeded");
 	}
 	if (binding.memo_version != version) {
 		throw InternalException("stale native rule fragment binding");
@@ -609,7 +609,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		throw InternalException("Native set operation has unexpected scalar expressions");
 	}
 	column_binding_map_t<ColumnBinding> local_replacements;
-	auto &replacements = progress ? progress->replacements : local_replacements;
+	auto &replacements = frame ? frame->replacements : local_replacements;
 	auto add_replacement = [&](ColumnBinding original, ColumnBinding target) {
 		ConsumeWork();
 		auto inserted = replacements.emplace(original, target);
@@ -645,7 +645,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		bool unchanged = unchanged_inputs;
 		idx_t checked = 0;
 		auto &preserves_order = frame ? frame->preserves_order : ordered;
-		auto &unchanged_child = frame ? frame->unchanged : unchanged;
+		auto &unchanged_child = frame ? frame->unchanged_child : unchanged;
 		auto &slot = frame ? frame->checked : checked;
 		for (; slot < original.size(); slot++) {
 			ConsumeWork();
@@ -676,8 +676,12 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		if (!positional_inputs) {
 			if (unchanged_inputs && !unchanged_child) {
 				for (idx_t previous = 0; previous < i; previous++) {
-					for (auto &original : snapshot.GetChildOutputBindings()[previous]) {
-						add_replacement(original, original);
+					// A resumable binary join can have one previously attached input.
+					const auto &bindings = snapshot.GetChildOutputBindings()[previous];
+					idx_t start = 0;
+					auto &next = frame ? frame->backfilled : start;
+					for (; next < bindings.size(); next++) {
+						add_replacement(bindings[next], bindings[next]);
 					}
 				}
 				unchanged_inputs = false;
@@ -693,8 +697,10 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		RebindProjectionMap(*node, i, child.output_positions ? &*child.output_positions : nullptr, child.OutputCount(),
 		                    preserves_order);
 		node->children.push_back(std::move(child.plan));
-		if (frame && i + 1 < binding.children.size()) {
-			// Opaque inputs keep their original bindings. Validate the next child from slot zero.
+		if (frame) {
+			frame->unchanged = unchanged_inputs;
+			frame->unchanged_child = true;
+			progress->replaced = 0;
 			frame->checked = 0;
 			frame->preserves_order = true;
 		}
@@ -760,7 +766,6 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 	CopiedNode copied {std::move(node), std::move(*actual), std::move(positions)};
 	if (progress) {
 		progress->frames.pop_back();
-		progress->replacements.clear();
 		progress->replaced = 0;
 		progress->rebound = 0;
 		progress->mapping = Memo::SlotMappingProgress();

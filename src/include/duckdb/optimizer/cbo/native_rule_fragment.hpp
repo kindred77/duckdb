@@ -15,7 +15,7 @@ class LogicalProjection;
 class NativeRuleFragment {
 public:
 	class CopyProgress;
-	//! For unary bindings or a binary root with two opaque inputs. Discard progress when the rule application changes.
+	//! For unary paths and comparison join trees. Discard progress when the rule application changes.
 	static unique_ptr<NativeRuleFragment>
 	ResumeBindingCopy(const Memo &memo, const MemoBinding &binding, SearchBudget &budget, Binder &binder,
 	                  CopyProgress &progress, bool preserve_partition_estimates = false,
@@ -151,13 +151,16 @@ class NativeRuleFragment::CopyProgress {
 		idx_t checked = 0;
 		bool preserves_order = true;
 		bool unchanged = true;
+		bool unchanged_child = true;
+		idx_t backfilled = 0;
+		column_binding_map_t<ColumnBinding> replacements;
 	};
+	idx_t nodes = 0;
 	unique_ptr<NativeRuleFragment> fragment;
 	deque<Frame> frames;
 	optional<MemoSlotMapping> opaque_mapping;
 	vector<LogicalType> opaque_types;
-	// Only the deepest unfinished operator has a completed child.
-	column_binding_map_t<ColumnBinding> replacements;
+	// Only the innermost active frame is rebinding an input or resolving its output.
 	idx_t replaced = 0;
 	idx_t rebound = 0;
 	optional<vector<ColumnBinding>> actual;

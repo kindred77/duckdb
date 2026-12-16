@@ -4,6 +4,7 @@
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
@@ -294,6 +295,65 @@ TEST_CASE("CBO owned fragments preserve aliases and permuted output coordinates"
 	}
 	CHECK(unchanged_filters == 1);
 	CHECK(rebound_filters == 1);
+}
+
+TEST_CASE("CBO resumable join copies isolate child aliases and retain cumulative node limits",
+          "[cbo][cbo_fragments][cbo_join_copy_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Memo memo;
+	auto join = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
+	join->children.push_back(FragmentConstants(1));
+	join->children.push_back(FragmentConstants(2));
+	auto key = [](idx_t table) {
+		return make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER,
+		                                           ColumnBinding(TableIndex(table), ProjectionIndex(0)));
+	};
+	join->conditions.emplace_back(key(1), key(2), ExpressionType::COMPARE_EQUAL);
+	join->ResolveOperatorTypes();
+	auto root = memo.InsertLogicalPlan(std::move(join));
+	auto inputs = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root));
+	for (idx_t i = 0; i < inputs.size(); i++) {
+		memo.MergeGroups(inputs[i], memo.InsertLogicalPlan(FragmentConstants(3 + i, true)), {1, 0});
+	}
+	SearchBudget budget(*con.context, 10000);
+	auto pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_COMPARISON_JOIN,
+	                                                  {FragmentProjectionPattern(), FragmentProjectionPattern()});
+	auto bindings = FragmentBindings(memo, root, budget, pattern);
+	REQUIRE(bindings.size() == 4);
+	for (auto &binding : bindings) {
+		auto start = budget.GetConsumedWork();
+		auto direct = NativeRuleFragment::CopyBinding(memo, binding, budget, *binder);
+		REQUIRE(direct);
+		auto work = budget.GetConsumedWork() - start;
+		NativeRuleFragment::CopyProgress progress;
+		unique_ptr<NativeRuleFragment> result;
+		for (idx_t i = 0; i < work; i++) {
+			SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			result = NativeRuleFragment::ResumeBindingCopy(memo, binding, budget, *binder, progress);
+			REQUIRE(bool(result) == (i + 1 == work));
+		}
+		REQUIRE(result);
+		CHECK(result->GetOutputBindings() == direct->GetOutputBindings());
+		CHECK(result->GetOutputMapping() == direct->GetOutputMapping());
+		auto &expected = direct->GetPlan()->Cast<LogicalComparisonJoin>();
+		auto &actual = result->GetPlan()->Cast<LogicalComparisonJoin>();
+		CHECK(actual.left_projection_map == expected.left_projection_map);
+		CHECK(actual.right_projection_map == expected.right_projection_map);
+		CHECK(actual.conditions[0].GetLHS().Equals(expected.conditions[0].GetLHS()));
+		CHECK(actual.conditions[0].GetRHS().Equals(expected.conditions[0].GetRHS()));
+	}
+	NativeRuleFragment::CopyProgress limited;
+	auto copy = [&]() {
+		for (idx_t i = 0; i < 100; i++) {
+			SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			if (NativeRuleFragment::ResumeBindingCopy(memo, bindings[0], budget, *binder, limited, false, 4)) {
+				break;
+			}
+		}
+	};
+	REQUIRE_THROWS_WITH(copy(), Catch::Contains("node limit"));
 }
 
 TEST_CASE("Projection pullup preserves implicit root output permutations", "[cbo][cbo_root_layout]") {

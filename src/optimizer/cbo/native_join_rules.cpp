@@ -14,23 +14,6 @@ namespace duckdb {
 namespace {
 struct NativeJoinBudgetExhausted {};
 
-bool IsFullJoinMap(const vector<ProjectionIndex> &map, idx_t width) {
-	if (map.empty()) {
-		return true;
-	}
-	if (map.size() != width) {
-		return false;
-	}
-	vector<bool> seen(width, false);
-	for (auto slot : map) {
-		if (slot.GetIndex() >= width || seen[slot.GetIndex()]) {
-			return false;
-		}
-		seen[slot.GetIndex()] = true;
-	}
-	return true;
-}
-
 class NativeJoinEnumeration {
 public:
 	explicit NativeJoinEnumeration(NativeRuleContext &context)
@@ -43,13 +26,13 @@ public:
 		try {
 			if (!state) {
 				state = make_shared_ptr<NativeJoinEnumeration>(context);
-				if (!state->Prepare(binding, context.optimizer.binder)) {
-					return;
-				}
+			}
+			if (!state->prepared && !state->Prepare(binding, context.optimizer.binder, emit.CanResumeBatch())) {
+				return;
 			}
 			state->Enumerate(emit);
 		} catch (const NativeJoinBudgetExhausted &) {
-			if (emit.CanResumeBatch() && state->prepared) {
+			if (emit.CanResumeBatch()) {
 				emit.Suspend([state](const MemoBinding &next, NativeRuleContext &ctx, NativeCandidateEmitter &out) {
 					Generate(next, ctx, out, state);
 				});
@@ -58,39 +41,72 @@ public:
 	}
 
 private:
-	bool Prepare(const MemoBinding &binding, Binder &binder) {
-		source = binding.expression;
-		auto copy = NativeRuleFragment::CopyBinding(memo, binding, budget, binder);
-		if (!copy) {
-			return false;
+	bool Prepare(const MemoBinding &binding, Binder &binder, bool resumable) {
+		if (!fragment) {
+			source = binding.expression;
+			if (resumable) {
+				if (!copy_progress) {
+					copy_progress = make_uniq<NativeRuleFragment::CopyProgress>();
+				}
+				fragment =
+				    NativeRuleFragment::ResumeBindingCopy(memo, binding, budget, binder, *copy_progress, false, 64, 64);
+				if (!fragment && budget.IsExhausted()) {
+					throw NativeJoinBudgetExhausted();
+				}
+				copy_progress.reset();
+			} else {
+				auto copy = NativeRuleFragment::CopyBinding(memo, binding, budget, binder);
+				if (copy) {
+					fragment = make_uniq<NativeRuleFragment>(std::move(*copy));
+				}
+			}
+			if (!fragment || fragment->GetPlan()->HasSideEffects() || fragment->GetPlan()->HasVolatileExpressions()) {
+				return false;
+			}
+			checks.push_back(*fragment->GetPlan());
 		}
 		// Graph relations borrow from this fragment across scheduler slices.
-		fragment = make_uniq<NativeRuleFragment>(std::move(*copy));
-		if (!IsSupportedJoinRegion(*fragment->GetPlan()) ||
-		    !graph.BuildForEnumeration(extractor, *fragment->GetPlan())) {
-			return false;
-		}
-		auto count = graph.relation_manager.NumRelations();
-		if (count < 2 || count > 8) {
-			return false;
-		}
-		leaves.resize(count);
-		CollectLeaves(*fragment, *fragment->GetPlan());
-		const auto &original = fragment->GetOutputBindings();
-		for (idx_t i = 0; i < original.size(); i++) {
+		if (leaves.empty()) {
+			if (!IsSupportedJoinRegion()) {
+				return false;
+			}
 			ConsumeWork();
+			if (!graph.BuildForEnumeration(extractor, *fragment->GetPlan())) {
+				return false;
+			}
+			const auto count = graph.relation_manager.NumRelations();
+			if (count < 2 || count > 8 || count != scans.size()) {
+				return false;
+			}
+			leaves.resize(count);
+		}
+		for (; leaf_index < scans.size(); leaf_index++) {
+			ConsumeWork();
+			auto &node = scans[leaf_index].get();
+			auto index = graph.relation_manager.relation_mapping.at(node.table_index).index;
+			auto group = fragment->GetInputGroup(node);
+			if (!group || leaves.at(index).group.IsValid()) {
+				throw InternalException("Native join fragment requires distinct frozen source relations");
+			}
+			leaves[index] = {*group, node.GetColumnBindings(), node.types};
+		}
+		const auto &original = fragment->GetOutputBindings();
+		while (original_positions.size() < original.size()) {
+			ConsumeWork();
+			auto i = original_positions.size();
 			if (!original_positions.emplace(original[i], i).second) {
 				return false;
 			}
 		}
-		for (auto &op : graph.GetJoinOperators()) {
+		const auto &operators = graph.GetJoinOperators();
+		for (; operator_index < operators.size(); operator_index++) {
+			auto &op = operators[operator_index];
 			if (op->type != JoinOrderOperatorType::INNER || JoinOrderConflictDetector::MustApplyAsOperator(*op)) {
 				return false;
 			}
-			for (auto &condition : op->conditions) {
-				if (!TryConsumeWork()) {
-					return false;
-				}
+			for (; condition_index < op->conditions.size(); condition_index++) {
+				ConsumeWork();
+				auto &condition = op->conditions[condition_index];
 				auto left = GetExpressionRelationMask(condition.GetLHS());
 				auto right = GetExpressionRelationMask(condition.GetRHS());
 				if (!left || !right || (left & right)) {
@@ -101,21 +117,17 @@ private:
 					std::swap(left, right);
 					copy.Swap();
 				}
-				predicates.push_back({std::move(copy), left, right});
+				predicates.push_back({std::move(copy), left, right, nullopt, nullopt});
+				if (ordered && predicates.size() > 1) {
+					ordered = !Before(predicates.back(), predicates[predicates.size() - 2]);
+				}
 			}
+			condition_index = 0;
 		}
-		std::stable_sort(predicates.begin(), predicates.end(), [this](const Predicate &a, const Predicate &b) {
-			ConsumeWork();
-			if (a.left != b.left) {
-				return a.left < b.left;
-			}
-			if (a.right != b.right) {
-				return a.right < b.right;
-			}
-			auto ah = a.condition.GetLHS().Hash();
-			auto bh = b.condition.GetLHS().Hash();
-			return ah != bh ? ah < bh : a.condition.GetRHS().Hash() < b.condition.GetRHS().Hash();
-		});
+		if (!ordered) {
+			SortPredicates();
+		}
+		const auto count = leaves.size();
 		full = (idx_t(1) << count) - 1;
 		subsets.resize(full + 1);
 		frames.resize(count);
@@ -224,7 +236,55 @@ private:
 		JoinCondition condition;
 		idx_t left;
 		idx_t right;
+		optional<hash_t> lhs_hash;
+		optional<hash_t> rhs_hash;
+
+		hash_t Hash(bool lhs) {
+			auto &hash = lhs ? lhs_hash : rhs_hash;
+			if (!hash) {
+				hash = (lhs ? condition.GetLHS() : condition.GetRHS()).Hash();
+			}
+			return *hash;
+		}
 	};
+
+	static bool Before(Predicate &a, Predicate &b) {
+		if (a.left != b.left) {
+			return a.left < b.left;
+		}
+		if (a.right != b.right) {
+			return a.right < b.right;
+		}
+		auto left = a.Hash(true);
+		auto right = b.Hash(true);
+		return left != right ? left < right : a.Hash(false) < b.Hash(false);
+	}
+
+	// A paused merge owns both runs. Equal keys retain their original occurrence order.
+	void SortPredicates() {
+		const auto count = predicates.size();
+		while (merge_width < count) {
+			merged.reserve(count);
+			while (merge_start < count) {
+				const auto mid = MinValue(merge_start + merge_width, count);
+				const auto end = MinValue(mid + merge_width, count);
+				while (merged.size() < end) {
+					ConsumeWork();
+					const bool take_right = merge_left == mid || (merge_right < end && Before(predicates[merge_right],
+					                                                                          predicates[merge_left]));
+					merged.push_back(std::move(predicates[take_right ? merge_right++ : merge_left++]));
+				}
+				merge_start = merge_left = end;
+				merge_right = end + merge_width;
+			}
+			predicates.swap(merged);
+			merged.clear();
+			merge_width *= 2;
+			merge_left = merge_start = 0;
+			merge_right = merge_width;
+		}
+		vector<Predicate>().swap(merged);
+	}
 	struct Shape {
 		idx_t mask;
 		optional_idx left;
@@ -249,38 +309,74 @@ private:
 		idx_t predicate_index = 0;
 		idx_t columns = 0;
 	};
-	bool TryConsumeWork() {
-		return budget.TryConsumeWork(SearchWork::GENERATE);
-	}
 	void ConsumeWork() {
-		if (!TryConsumeWork()) {
+		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
 			throw NativeJoinBudgetExhausted();
 		}
 	}
-	bool IsSupportedJoinRegion(LogicalOperator &op) {
-		if (!TryConsumeWork() || op.HasSideEffects() || op.HasVolatileExpressions()) {
+	bool IsFullJoinMap(const vector<ProjectionIndex> &map, idx_t width) {
+		if (map.empty()) {
+			return true;
+		}
+		if (map.size() != width) {
 			return false;
 		}
-		if (op.type == LogicalOperatorType::LOGICAL_GET) {
-			return op.children.empty();
-		}
-		if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN || op.children.size() != 2) {
-			return false;
-		}
-		auto &join = op.Cast<LogicalComparisonJoin>();
-		if (join.join_type != JoinType::INNER || join.HasArbitraryConditions() || join.conditions.empty() ||
-		    join.mark_index.IsValid() || !join.mark_types.empty() || !join.duplicate_eliminated_columns.empty() ||
-		    join.delim_flipped || !join.expressions.empty() ||
-		    !IsFullJoinMap(join.left_projection_map, join.children[0]->types.size()) ||
-		    !IsFullJoinMap(join.right_projection_map, join.children[1]->types.size())) {
-			return false;
-		}
-		for (auto &condition : join.conditions) {
-			if (!TryConsumeWork() || condition.GetLHS().CanThrow() || condition.GetRHS().CanThrow()) {
+		seen.resize(width, false);
+		for (; map_index < width; map_index++) {
+			ConsumeWork();
+			auto slot = map[map_index].GetIndex();
+			if (slot >= width || seen[slot]) {
 				return false;
 			}
+			seen[slot] = true;
 		}
-		return IsSupportedJoinRegion(*op.children[0]) && IsSupportedJoinRegion(*op.children[1]);
+		seen.clear();
+		map_index = 0;
+		return true;
+	}
+
+	bool IsSupportedJoinRegion() {
+		while (!checks.empty()) {
+			auto &op = checks.back().get();
+			if (!checking) {
+				ConsumeWork();
+				if (op.type == LogicalOperatorType::LOGICAL_GET && op.children.empty()) {
+					scans.push_back(op.Cast<LogicalGet>());
+					checks.pop_back();
+					continue;
+				}
+				if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN || op.children.size() != 2) {
+					return false;
+				}
+				auto &join = op.Cast<LogicalComparisonJoin>();
+				if (join.join_type != JoinType::INNER || join.HasArbitraryConditions() || join.conditions.empty() ||
+				    join.mark_index.IsValid() || !join.mark_types.empty() ||
+				    !join.duplicate_eliminated_columns.empty() || join.delim_flipped || !join.expressions.empty()) {
+					return false;
+				}
+				checking = true;
+			}
+			auto &join = op.Cast<LogicalComparisonJoin>();
+			for (; side < 2; side++) {
+				if (!IsFullJoinMap(side ? join.right_projection_map : join.left_projection_map,
+				                   join.children[side]->types.size())) {
+					return false;
+				}
+			}
+			for (; condition_index < join.conditions.size(); condition_index++) {
+				ConsumeWork();
+				auto &condition = join.conditions[condition_index];
+				if (condition.GetLHS().CanThrow() || condition.GetRHS().CanThrow()) {
+					return false;
+				}
+			}
+			condition_index = side = 0;
+			checking = false;
+			checks.pop_back();
+			checks.push_back(*join.children[1]);
+			checks.push_back(*join.children[0]);
+		}
+		return true;
 	}
 	idx_t GetExpressionRelationMask(const Expression &expr) {
 		unordered_set<RelationIndex> bindings;
@@ -316,21 +412,6 @@ private:
 	}
 	static bool CanOrientPredicate(const Predicate &p, idx_t left, idx_t right) {
 		return (p.left & left) == p.left && (p.right & right) == p.right;
-	}
-	void CollectLeaves(const NativeRuleFragment &fragment, LogicalOperator &node) {
-		ConsumeWork();
-		if (node.type == LogicalOperatorType::LOGICAL_GET) {
-			auto index = graph.relation_manager.relation_mapping.at(node.Cast<LogicalGet>().table_index).index;
-			auto group = fragment.GetInputGroup(node);
-			if (!group || leaves.at(index).group.IsValid()) {
-				throw InternalException("Native join fragment requires distinct frozen source relations");
-			}
-			leaves[index] = {*group, node.GetColumnBindings(), node.types};
-			return;
-		}
-		for (auto &child : node.children) {
-			CollectLeaves(fragment, *child);
-		}
 	}
 	Input BuildJoinPlan(idx_t recipe, idx_t depth) {
 		auto &shape = shapes[recipe];
@@ -421,6 +502,23 @@ private:
 	vector<vector<idx_t>> split_predicates;
 	vector<Leaf> leaves;
 	column_binding_map_t<idx_t> original_positions;
+
+	unique_ptr<NativeRuleFragment::CopyProgress> copy_progress;
+	vector<reference<LogicalOperator>> checks;
+	vector<reference<LogicalGet>> scans;
+	bool checking = false;
+	idx_t side = 0;
+	idx_t map_index = 0;
+	vector<bool> seen;
+	idx_t condition_index = 0;
+	idx_t leaf_index = 0;
+	idx_t operator_index = 0;
+	bool ordered = true;
+	vector<Predicate> merged;
+	idx_t merge_width = 1;
+	idx_t merge_start = 0;
+	idx_t merge_left = 0;
+	idx_t merge_right = 1;
 
 	bool prepared = false;
 	idx_t full = 0;

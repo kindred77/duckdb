@@ -123,6 +123,17 @@ set<string> ExhaustiveChainShapes(idx_t mask, idx_t count) {
 	return result;
 }
 
+void PauseFirstJoinCopy(NativeRuleDefinition &rule) {
+	// Pause exactly at the first fragment copy, independently of scheduler setup costs.
+	rule.generate = [generate = rule.generate](const MemoBinding &binding, NativeRuleContext &context,
+	                                           NativeCandidateEmitter &emit) {
+		while (context.budget.GetRemainingWork() > 1) {
+			REQUIRE(context.budget.TryConsumeWork(SearchWork::CONTEXT));
+		}
+		generate(binding, context, emit);
+	};
+}
+
 } // namespace
 
 TEST_CASE("CBO native query-graph preparation retains the input and builds enumeration edges",
@@ -378,6 +389,9 @@ TEST_CASE("CBO Join generation resumes inside a split without refreshing the rul
 	auto sql = GrowingJoinSQL(4);
 	if (residual) {
 		sql += " AND coalesce(t0.k,t1.k)=t3.k";
+		if (!limited) {
+			sql += " AND t2.v=t3.v AND t1.k=t3.k AND t0.k=t3.k AND t2.k<>t3.k";
+		}
 	}
 	struct Result {
 		vector<pair<idx_t, vector<idx_t>>> records;
@@ -398,7 +412,10 @@ TEST_CASE("CBO Join generation resumes inside a split without refreshing the rul
 		// Separate deterministic scheduler slices from the production share of remaining work.
 		rule.remaining_work_divisor = nullopt;
 		rule.binding_limit = 1;
-		rule.work_limit = limited ? 1000 : 20000;
+		rule.work_limit = limited ? 1000 : 30000;
+		if (slice_size && !limited && !invalidate) {
+			PauseFirstJoinCopy(rule);
+		}
 		rule.promise = [&](GroupExpressionId expression, NativeRuleContext &) {
 			return source == expression && memo.GetRevision() == revision;
 		};
@@ -412,7 +429,7 @@ TEST_CASE("CBO Join generation resumes inside a split without refreshing the rul
 		jobs.ScheduleExploration(scheduler, root);
 		if (slice_size) {
 			idx_t pauses = 0;
-			for (; pauses < 5000 && search.GetCandidateRecords().empty(); pauses++) {
+			for (; pauses < 20000 && search.GetCandidateRecords().empty(); pauses++) {
 				SearchBudget::WorkScope slice(budget, pauses ? slice_size : 512,
 				                              SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 				if (scheduler.ExecuteTasks() == SchedulerResult::COMPLETED) {
@@ -431,7 +448,7 @@ TEST_CASE("CBO Join generation resumes inside a split without refreshing the rul
 				}
 			}
 			REQUIRE(pauses >= 2);
-			REQUIRE(pauses < 5000);
+			REQUIRE(pauses < 20000);
 		}
 		REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
 		if (invalidate) {
@@ -473,6 +490,68 @@ TEST_CASE("CBO Join generation resumes inside a split without refreshing the rul
 	if (!limited && !residual) {
 		CHECK(serial.records.size() == 40);
 	}
+}
+
+TEST_CASE("CBO suspended Join predicate merges preserve equal-key occurrence order",
+          "[cbo][cbo_join_rules][cbo_join_generation_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	JoinRuleTables(con);
+	con.BeginTransaction();
+	Planner planner(*con.context);
+	auto input = JoinRuleInput(planner, con,
+	                           "SELECT * FROM cbo_ja a JOIN cbo_jb b ON a.k=b.k AND a.v=b.v "
+	                           "AND a.k<>b.k AND a.v<>b.v AND a.k<b.k AND a.v<b.v AND a.k>b.k");
+	auto &conditions = input->Cast<LogicalComparisonJoin>().conditions;
+	REQUIRE(conditions.size() == 7);
+	auto key = [](const JoinCondition &condition) {
+		return std::make_pair(condition.GetLHS().Hash(), condition.GetRHS().Hash());
+	};
+	std::stable_sort(conditions.begin(), conditions.end(),
+	                 [&](const JoinCondition &a, const JoinCondition &b) { return key(a) > key(b); });
+	REQUIRE(key(conditions.front()) != key(conditions.back()));
+	vector<JoinCondition> expected;
+	for (auto &condition : conditions) {
+		expected.push_back(condition.Copy());
+	}
+	std::stable_sort(expected.begin(), expected.end(),
+	                 [&](const JoinCondition &a, const JoinCondition &b) { return key(a) < key(b); });
+	Optimizer optimizer(*planner.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(input));
+	const auto revision = memo.GetRevision();
+	NativeRuleRegistry registry;
+	auto rule = CreateNativeJoinRule();
+	rule.remaining_work_divisor = nullopt;
+	rule.promise = [&](GroupExpressionId, NativeRuleContext &) {
+		return memo.GetRevision() == revision;
+	};
+	PauseFirstJoinCopy(rule);
+	registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	for (idx_t i = 0; i < 1000 && search.GetCandidateRecords().empty(); i++) {
+		SearchBudget::WorkScope scope(budget, i ? 2 : 256, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		search.Explore(root);
+	}
+	REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
+	REQUIRE(search.GetCandidateRecords().size() == 2);
+	for (auto &record : search.GetCandidateRecords()) {
+		const auto &snapshot = memo.GetOperatorSnapshot(record.insertion.expression);
+		const auto &actual = snapshot.GetOperator().Cast<LogicalComparisonJoin>().conditions;
+		REQUIRE(actual.size() == expected.size());
+		REQUIRE_FALSE(record.output_mapping.empty());
+		for (idx_t i = 0; i < actual.size(); i++) {
+			auto comparison = actual[i].Copy();
+			if (record.output_mapping[0] != 0) {
+				comparison.Swap();
+			}
+			CHECK(comparison.GetLHS().Equals(expected[i].GetLHS()));
+			CHECK(comparison.GetRHS().Equals(expected[i].GetRHS()));
+			CHECK(comparison.GetComparisonType() == expected[i].GetComparisonType());
+		}
+	}
+	con.Rollback();
 }
 
 TEST_CASE("CBO bounded growing Joins execute the fixed priced native root repeatedly",
