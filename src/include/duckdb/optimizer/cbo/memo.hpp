@@ -160,6 +160,10 @@ public:
 	//! Export this expression in its owning group's original output coordinates.
 	unique_ptr<LogicalOperator> ExtractLogicalPlan(GroupExpressionId expression, Binder &binder,
 	                                               SearchBudget &budget) const;
+	//! Advance in insertion order. Reset position after a logical revision or merge.
+	optional<GroupExpressionId> NextGroupExpression(GroupId group, idx_t &position) const;
+	//! Current non-enforcer implementations in insertion order for one logical expression.
+	optional<GroupExpressionId> GetImplementationAt(GroupExpressionId origin, idx_t position) const;
 	vector<GroupExpressionId> GetGroupExpressions(GroupId group) const;
 	vector<GroupExpressionId> GetLogicalGroupExpressions(GroupId group) const;
 	bool IsLogicalExpression(GroupExpressionId expression) const;
@@ -243,6 +247,7 @@ private:
 		optional<ExpressionOrigin> origin;
 		unique_ptr<NativeOperatorSnapshot> snapshot;
 		unique_ptr<const PhysicalExpressionDescriptor> physical;
+		vector<GroupExpressionId> implementations;
 		vector<GroupId> children;
 		idx_t logical_identity = 0;
 		idx_t occurrence = 0;

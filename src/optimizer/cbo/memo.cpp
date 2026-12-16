@@ -2484,22 +2484,59 @@ optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescrip
 	if (members.size() == members.capacity()) {
 		members.reserve(MaxValue<idx_t>(1, members.size() * 2));
 	}
+	auto &implementations = expressions[expression->physical->origin.index]->implementations;
+	if (!expression->physical->enforcer) {
+		if (!implementations.empty() && GetExpression(implementations.back()).physical->memo_version != version) {
+			implementations.clear();
+		}
+		if (implementations.size() == implementations.capacity()) {
+			implementations.reserve(MaxValue<idx_t>(1, implementations.size() * 2));
+		}
+	}
 	physical_index[hash].push_back(id);
+	if (!expression->physical->enforcer) {
+		implementations.push_back(id);
+	}
 	expressions.push_back(std::move(expression));
 	members.push_back(id);
 	physical_expression_count++;
 	return MemoInsertion {group, id};
 }
 
-vector<GroupExpressionId> Memo::GetGroupExpressions(GroupId group) const {
-	group = ResolveGroup(group);
-	vector<GroupExpressionId> result;
-	for (auto id : groups[group.index]->expressions) {
+optional<GroupExpressionId> Memo::GetImplementationAt(GroupExpressionId origin, idx_t position) const {
+	const auto &logical = GetExpression(origin);
+	if (!logical.snapshot) {
+		throw InternalException("Memo implementation lookup requires a logical origin");
+	}
+	if (position >= logical.implementations.size()) {
+		return nullopt;
+	}
+	auto id = logical.implementations[position];
+	if (GetExpression(id).physical->memo_version != version) {
+		return nullopt;
+	}
+	return id;
+}
+
+optional<GroupExpressionId> Memo::NextGroupExpression(GroupId group, idx_t &position) const {
+	const auto &members = groups[ResolveGroup(group).index]->expressions;
+	while (position < members.size()) {
+		auto id = members[position++];
 		const auto &expression = GetExpression(id);
 		if ((!expression.physical || expression.physical->memo_version == version) &&
 		    !ContainsCircularDependencies(expression)) {
-			result.push_back(id);
+			return id;
 		}
+	}
+	return nullopt;
+}
+
+vector<GroupExpressionId> Memo::GetGroupExpressions(GroupId group) const {
+	group = ResolveGroup(group);
+	vector<GroupExpressionId> result;
+	idx_t position = 0;
+	while (auto id = NextGroupExpression(group, position)) {
+		result.push_back(*id);
 	}
 	return result;
 }

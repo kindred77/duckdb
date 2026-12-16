@@ -783,6 +783,58 @@ TEST_CASE("CBO Memo merges canonical groups and preserves output mappings", "[cb
 	REQUIRE(memo.InsertLogicalPlan(MemoConstant(2, 42)) == memo.ResolveGroup(a));
 }
 
+TEST_CASE("CBO Memo cursors isolate implementation origins across publication and invalidation",
+          "[cbo][cbo_physical_memo][cbo_member_cursor]") {
+	Memo memo;
+	auto left = memo.InsertLogicalPlan(MemoConstant(1, 42));
+	auto right = memo.InsertLogicalPlan(MemoConstant(2, 42));
+	auto first = memo.GetRepresentativeExpressionId(left);
+	auto second = memo.GetRepresentativeExpressionId(right);
+	memo.MergeGroups(left, right);
+	idx_t position = 0;
+	REQUIRE(memo.NextGroupExpression(right, position) == first);
+	REQUIRE(memo.NextGroupExpression(right, position) == second);
+	REQUIRE_FALSE(memo.NextGroupExpression(right, position));
+
+	PhysicalExpressionDescriptor definition;
+	auto publish = [&](GroupExpressionId origin, idx_t implementation, bool enforcer) {
+		definition.origin = origin;
+		definition.implementation = PhysicalOperatorId(implementation);
+		definition.enforcer = enforcer;
+		auto inserted = memo.InsertPhysicalExpression(definition, {});
+		REQUIRE(inserted);
+		return inserted->expression;
+	};
+	auto a = publish(first, 1, false);
+	auto b = publish(second, 1, false);
+	auto sort = publish(first, 2, true);
+	REQUIRE(publish(first, 1, false) == a);
+	auto c = publish(first, 3, false);
+	for (auto expected : {a, b, sort, c}) {
+		REQUIRE(memo.NextGroupExpression(left, position) == expected);
+	}
+	CHECK_FALSE(memo.NextGroupExpression(left, position));
+	CHECK(memo.GetImplementationAt(first, 0) == a);
+	CHECK(memo.GetImplementationAt(first, 1) == c);
+	CHECK_FALSE(memo.GetImplementationAt(first, 2));
+	CHECK(memo.GetImplementationAt(second, 0) == b);
+	CHECK_FALSE(memo.GetImplementationAt(second, 1));
+	CHECK_THROWS_WITH(memo.GetImplementationAt(a, 0), Catch::Contains("logical origin"));
+
+	memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(99)));
+	CHECK_FALSE(memo.GetImplementationAt(first, 0));
+	CHECK_FALSE(memo.GetImplementationAt(second, 0));
+	auto fresh = publish(first, 1, false);
+	CHECK(fresh != a);
+	CHECK(memo.GetImplementationAt(first, 0) == fresh);
+	CHECK_FALSE(memo.GetImplementationAt(first, 1));
+	position = 0;
+	CHECK(memo.NextGroupExpression(right, position) == first);
+	CHECK(memo.NextGroupExpression(right, position) == second);
+	CHECK(memo.NextGroupExpression(right, position) == fresh);
+	CHECK_FALSE(memo.NextGroupExpression(right, position));
+}
+
 TEST_CASE("CBO Memo retains finite alternatives when equivalent parent and input groups merge",
           "[cbo][cbo_memo_alias_cycle]") {
 	Memo memo;

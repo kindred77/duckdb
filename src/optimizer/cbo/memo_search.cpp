@@ -767,17 +767,11 @@ struct MemoSearch::State {
 					return SearchJobResult::YIELD;
 				}
 				if (!physical_children_scheduled) {
-					const auto members = search.memo.GetGroupExpressions(search.memo.GetExpressionGroup(expression));
-					for (; next_physical < members.size(); next_physical++) {
-						auto id = members[next_physical];
-						if (search.memo.IsLogicalExpression(id) ||
-						    search.memo.GetPhysicalExpression(id).origin != expression ||
-						    search.memo.GetPhysicalExpression(id).enforcer) {
-							continue;
-						}
-						if (!ScheduleChildren(id)) {
+					while (auto id = search.memo.GetImplementationAt(expression, next_physical)) {
+						if (!ScheduleChildren(*id)) {
 							return SearchJobResult::YIELD;
 						}
+						next_physical++;
 					}
 					physical_children_scheduled = true;
 					return SearchJobResult::YIELD;
@@ -840,9 +834,13 @@ struct MemoSearch::State {
 			}
 			if (!expressions_scheduled) {
 				search.lifecycle.SetState(group, MemoState::IMPLEMENTING);
-				const auto members = search.memo.GetLogicalGroupExpressions(group);
-				for (; next_member < members.size(); next_member++) {
-					auto expression = members[next_member];
+				auto position = next_member;
+				while (auto member = search.memo.NextGroupExpression(group, position)) {
+					auto expression = *member;
+					if (!search.memo.IsLogicalExpression(expression)) {
+						next_member = position;
+						continue;
+					}
 					if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
 						return SearchJobResult::YIELD;
 					}
@@ -852,6 +850,7 @@ struct MemoSearch::State {
 					if (!scheduler.AddDependency(GetTaskId(), task)) {
 						return SearchJobResult::YIELD;
 					}
+					next_member = position;
 				}
 				expressions_scheduled = true;
 				return SearchJobResult::YIELD;
