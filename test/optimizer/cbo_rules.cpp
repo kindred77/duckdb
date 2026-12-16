@@ -3193,33 +3193,117 @@ TEST_CASE("CBO binding history normalization resumes large and wide histories", 
 	CHECK(calls == entries.size());
 }
 
-TEST_CASE("CBO checks interrupts while saving and rebuilding a large Memo", "[cbo][cbo_history_normalization]") {
+TEST_CASE("CBO interrupts large member merges and index rebuilds without backing up unrelated groups",
+          "[cbo][cbo_history_normalization]") {
 	const bool rebuilding = GENERATE(false, true);
 	CAPTURE(rebuilding);
 	Memo memo;
 	auto left = memo.InsertLogicalPlan(RuleConstant(1, 7));
 	auto right = memo.InsertLogicalPlan(RuleConstant(2, 8));
+	auto inputs = memo.GetChildGroups(memo.GetRepresentativeExpressionId(left));
 	for (int32_t i = 0; i < 192; i++) {
-		memo.InsertLogicalPlan(RuleConstant(3, 100 + i));
+		if (rebuilding) {
+			memo.InsertLogicalPlan(RuleConstant(3, 100 + i));
+		} else {
+			memo.InsertEquivalentExpression(left, RuleConstantSnapshot(3 + i, 7), inputs);
+		}
 	}
-	REQUIRE(memo.GetGroupCount() > 192);
+	auto original = memo.GetLogicalGroupExpressions(left);
+	if (rebuilding) {
+		REQUIRE(memo.GetGroupCount() > 192);
+	} else {
+		REQUIRE(original.size() == 193);
+	}
 	const auto version = memo.GetVersion();
-	idx_t checks = 0;
+	idx_t before = 0;
+	idx_t after = 0;
 	auto check = [&]() {
 		bool merged = memo.ResolveGroup(left) == memo.ResolveGroup(right);
-		if (merged == rebuilding && ++checks == 3) {
+		auto &checks = merged ? after : before;
+		checks++;
+		if (merged == rebuilding && checks == 3) {
 			throw InterruptException();
 		}
 	};
 	REQUIRE_THROWS_MATCHES(memo.MergeGroups(left, right, {}, check), std::exception,
 	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
-	CHECK(checks == 3);
+	if (rebuilding) {
+		CHECK(before == 1);
+		CHECK(after == 3);
+	} else {
+		CHECK(before == 3);
+		CHECK(after == 0);
+	}
 	CHECK(memo.ResolveGroup(left) != memo.ResolveGroup(right));
+	CHECK(memo.GetLogicalGroupExpressions(left) == original);
 	CHECK(memo.InsertLogicalPlan(RuleConstant(1, 7)) == left);
 	CHECK(memo.InsertLogicalPlan(RuleConstant(2, 8)) == right);
 	CHECK(memo.GetVersion() == version);
 	memo.MergeGroups(left, right);
 	CHECK(memo.ResolveGroup(left) == memo.ResolveGroup(right));
+	CHECK(memo.GetLogicalGroupExpressions(left).size() == original.size() + 1);
+}
+
+TEST_CASE("CBO restores transitive parent versions after interrupted congruence closure",
+          "[cbo][cbo_history_normalization]") {
+	Memo memo;
+	auto left = memo.InsertLogicalPlan(RuleConstant(1, 7));
+	auto right = memo.InsertLogicalPlan(RuleConstant(2, 8));
+	auto parent = [&](GroupId child, idx_t table, int32_t value) {
+		auto plan = RuleConstant(table, value);
+		plan->children[0] = memo.CopyRepresentativePlan(child);
+		return memo.InsertLogicalPlan(std::move(plan));
+	};
+	auto a = parent(left, 10, 42);
+	auto b = parent(right, 10, 42);
+	auto top = parent(b, 11, 43);
+	vector<GroupId> parents;
+	vector<GroupPropertyVersion> versions;
+	for (int32_t i = 0; i < 130; i++) {
+		parents.push_back(parent(right, 12, 100 + i));
+		versions.push_back(memo.GetLogicalPropertiesVersion(parents.back()));
+	}
+	auto original = memo.GetLogicalPropertiesVersion(top);
+	auto revision = memo.GetRevision();
+	idx_t stop = 0;
+	bool saw_parent_merge = false;
+	bool saw_input_merge = false;
+	for (;; stop++) {
+		CAPTURE(stop);
+		idx_t calls = 0;
+		auto check = [&]() {
+			if (calls++ != stop) {
+				return;
+			}
+			if (memo.ResolveGroup(a) == memo.ResolveGroup(b)) {
+				saw_parent_merge = true;
+				REQUIRE_FALSE(memo.GetLogicalPropertiesVersion(top) == original);
+			} else if (memo.ResolveGroup(left) == memo.ResolveGroup(right)) {
+				saw_input_merge = true;
+			}
+			throw InterruptException();
+		};
+		try {
+			memo.MergeGroups(left, right, {}, check);
+			break;
+		} catch (const InterruptException &) {
+			CHECK(memo.GetRevision() == revision);
+			CHECK(memo.GetLogicalPropertiesVersion(top) == original);
+			CHECK(memo.ResolveGroup(a) != memo.ResolveGroup(b));
+			CHECK(memo.ResolveGroup(left) != memo.ResolveGroup(right));
+			for (idx_t i = 0; i < parents.size(); i++) {
+				REQUIRE(memo.GetLogicalPropertiesVersion(parents[i]) == versions[i]);
+			}
+		}
+	}
+	CHECK(saw_parent_merge);
+	CHECK(saw_input_merge);
+	CHECK(memo.ResolveGroup(a) == memo.ResolveGroup(b));
+	CHECK_FALSE(memo.GetLogicalPropertiesVersion(top) == original);
+	auto updated = memo.GetLogicalPropertiesVersion(top);
+	memo.InsertEquivalentExpression(left, RuleConstantSnapshot(4, 7),
+	                                memo.GetChildGroups(memo.GetRepresentativeExpressionId(left)));
+	CHECK_FALSE(memo.GetLogicalPropertiesVersion(top) == updated);
 }
 
 TEST_CASE("CBO generated binding history follows retired roots and retains new child bindings",

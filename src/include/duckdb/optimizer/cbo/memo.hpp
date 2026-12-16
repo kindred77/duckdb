@@ -334,16 +334,17 @@ private:
 	void ValidateLogicalPlan(const LogicalOperator &node, idx_t depth) const;
 	void CheckDepthLimit(idx_t depth) const;
 	void ValidateExpressionOrigin(GroupId target, const optional<ExpressionOrigin> &origin) const;
-	bool CanReachGroup(GroupId from, GroupId target, vector<bool> &visited, idx_t depth) const;
+	struct MergeState;
+	bool CanReachGroup(GroupId from, GroupId target, vector<bool> &visited, idx_t depth,
+	                   optional_ptr<MergeState> merge = nullptr) const;
 	bool ContainsCircularDependencies(const GroupExpression &expression) const;
-	void MergeGroupRepresentatives(GroupId left, GroupId right, const vector<idx_t> &mapping);
-	void MergeGroupsWithOutputMapping(GroupId left, GroupId right, vector<idx_t> mapping);
+	void MergeGroupRepresentatives(GroupId left, GroupId right, const vector<idx_t> &mapping, MergeState &merge);
+	void MergeGroupsWithOutputMapping(GroupId left, GroupId right, vector<idx_t> mapping, MergeState &merge);
 	void ComposeSlots(SlotMappingProgress &state, const std::function<void()> &checkpoint) const;
 	bool HasIdentityOutputPath(GroupId group, const std::function<void()> &checkpoint) const;
-	void RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpressionId>> &duplicate_changes,
-	                            const std::function<void()> &check_interrupt);
+	void RebuildExpressionIndex(MergeState &merge);
 	idx_t AdvanceLogicalRevision();
-	void InvalidateLogicalProperties(GroupId group);
+	void InvalidateLogicalProperties(GroupId group, optional_ptr<MergeState> merge = nullptr);
 	void RemoveLogicalParents(idx_t first_group);
 	void TruncateStatisticsSources(idx_t first_expression);
 	vector<idx_t> CollectEvaluationOccurrences(const GroupExpression &root) const;

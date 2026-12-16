@@ -5,7 +5,6 @@
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include <algorithm>
 
-#include <iterator>
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/cbo/native_candidate_plan.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -1961,7 +1960,48 @@ idx_t Memo::GetMaximumNodes() const {
 	return maximum_nodes;
 }
 
-bool Memo::CanReachGroup(GroupId from, GroupId target, vector<bool> &visited, idx_t depth) const {
+struct Memo::MergeState {
+	explicit MergeState(const std::function<void()> &check_interrupt) : check_interrupt(check_interrupt) {
+	}
+
+	void Step() {
+		if (check_interrupt && work++ % 64 == 0) {
+			check_interrupt();
+		}
+	}
+
+	// A representative can participate in several rounds of congruence closure.
+	void SaveRepresentative(GroupId id, Group &group) {
+		auto entry = representatives.emplace(id.index, Representative());
+		if (entry.second) {
+			auto &saved = entry.first->second;
+			saved.parents.swap(group.logical_parents);
+			if (members.find(id.index) == members.end()) {
+				members[id.index].swap(group.expressions);
+			}
+		}
+	}
+
+	struct Representative {
+		unordered_set<idx_t> parents;
+		vector<idx_t> slots;
+		bool absorbed = false;
+		bool identity = true;
+	};
+	struct Versions {
+		idx_t properties;
+		idx_t members;
+	};
+	const std::function<void()> &check_interrupt;
+	idx_t work = 0;
+	unordered_map<idx_t, Representative> representatives;
+	unordered_map<idx_t, vector<GroupExpressionId>> members;
+	unordered_map<idx_t, Versions> versions;
+	vector<pair<GroupExpressionId, GroupExpressionId>> duplicate_changes;
+};
+
+bool Memo::CanReachGroup(GroupId from, GroupId target, vector<bool> &visited, idx_t depth,
+                         optional_ptr<MergeState> merge) const {
 	CheckDepthLimit(depth);
 	from = ResolveGroup(from);
 	if (from == target) {
@@ -1972,12 +2012,15 @@ bool Memo::CanReachGroup(GroupId from, GroupId target, vector<bool> &visited, id
 	}
 	visited[from.index] = true;
 	for (auto id : groups[from.index]->expressions) {
+		if (merge) {
+			merge->Step();
+		}
 		auto &expression = expressions[id.index];
 		if (!expression->snapshot || ContainsCircularDependencies(*expression)) {
 			continue;
 		}
 		for (auto child : expression->children) {
-			if (CanReachGroup(child, target, visited, depth + 1)) {
+			if (CanReachGroup(child, target, visited, depth + 1, merge)) {
 				return true;
 			}
 		}
@@ -2162,24 +2205,28 @@ void Memo::ValidateEquivalentEvaluation(const GroupExpression &left, const Group
 	}
 }
 
-void Memo::MergeGroupRepresentatives(GroupId left, GroupId right, const vector<idx_t> &mapping_p) {
+void Memo::MergeGroupRepresentatives(GroupId left, GroupId right, const vector<idx_t> &mapping_p, MergeState &merge) {
 	left = ResolveGroup(left);
 	right = ResolveGroup(right);
 	if (left == right) {
 		return;
 	}
 	vector<bool> visited(groups.size(), false);
-	const bool left_reaches_right = CanReachGroup(left, right, visited, 0);
+	const bool left_reaches_right = CanReachGroup(left, right, visited, 0, merge);
 	std::fill(visited.begin(), visited.end(), false);
-	const bool right_reaches_left = CanReachGroup(right, left, visited, 0);
+	const bool right_reaches_left = CanReachGroup(right, left, visited, 0, merge);
 	auto has_indirect_path = [&](GroupId from, GroupId target) {
-		for (auto id : GetLogicalGroupExpressions(from)) {
+		for (auto id : groups[from.index]->expressions) {
+			merge.Step();
+			if (!IsLogicalExpression(id) || ContainsCircularDependencies(id)) {
+				continue;
+			}
 			for (auto child : GetChildGroups(id)) {
 				if (ResolveGroup(child) == target) {
 					continue;
 				}
 				vector<bool> visited(groups.size(), false);
-				if (CanReachGroup(child, target, visited, 0)) {
+				if (CanReachGroup(child, target, visited, 0, merge)) {
 					return true;
 				}
 			}
@@ -2198,6 +2245,7 @@ void Memo::MergeGroupRepresentatives(GroupId left, GroupId right, const vector<i
 	auto mapping = mapping_p;
 	if (mapping.empty()) {
 		for (idx_t i = 0; i < b.cached_types.size(); i++) {
+			merge.Step();
 			mapping.push_back(i);
 		}
 	}
@@ -2207,6 +2255,7 @@ void Memo::MergeGroupRepresentatives(GroupId left, GroupId right, const vector<i
 	vector<bool> seen(mapping.size(), false);
 	column_binding_map_t<ColumnBinding> bindings;
 	for (idx_t i = 0; i < mapping.size(); i++) {
+		merge.Step();
 		if (mapping[i] >= mapping.size() || seen[mapping[i]] || a.cached_types[mapping[i]] != b.cached_types[i]) {
 			throw InvalidInputException("Memo merge requires a type-preserving output bijection");
 		}
@@ -2221,30 +2270,54 @@ void Memo::MergeGroupRepresentatives(GroupId left, GroupId right, const vector<i
 	                [&](GroupId child) { return ResolveGroup(child) == right; })) {
 		vector<idx_t> inverse_mapping(mapping.size());
 		for (idx_t i = 0; i < mapping.size(); i++) {
+			merge.Step();
 			inverse_mapping[mapping[i]] = i;
 		}
 		// Keep the finite input representative when the parent becomes self-dependent.
-		MergeGroupRepresentatives(right, left, inverse_mapping);
+		MergeGroupRepresentatives(right, left, inverse_mapping, merge);
 		return;
 	}
 	vector<idx_t> inverse(mapping.size());
 	for (idx_t i = 0; i < a.cached_slots.size(); i++) {
+		merge.Step();
 		inverse[a.cached_slots[i]] = i;
 	}
 	vector<idx_t> parent_slots;
 	bool parent_slots_identity = true;
 	for (auto slot : b.cached_slots) {
+		merge.Step();
 		auto position = inverse[mapping[slot]];
 		parent_slots_identity = parent_slots_identity && position == parent_slots.size();
 		parent_slots.push_back(position);
 	}
 	vector<GroupExpressionId> combined;
 	combined.reserve(a.expressions.size() + b.expressions.size());
-	std::merge(a.expressions.begin(), a.expressions.end(), b.expressions.begin(), b.expressions.end(),
-	           std::back_inserter(combined),
-	           [](GroupExpressionId a, GroupExpressionId b) { return a.index < b.index; });
-	auto logical_parents = a.logical_parents;
-	logical_parents.insert(b.logical_parents.begin(), b.logical_parents.end());
+	idx_t next = 0;
+	for (auto member : a.expressions) {
+		while (next < b.expressions.size() && b.expressions[next].index < member.index) {
+			merge.Step();
+			combined.push_back(b.expressions[next++]);
+		}
+		merge.Step();
+		combined.push_back(member);
+	}
+	while (next < b.expressions.size()) {
+		merge.Step();
+		combined.push_back(b.expressions[next++]);
+	}
+	unordered_set<idx_t> logical_parents;
+	for (auto group : {left, right}) {
+		for (auto parent : groups[group.index]->logical_parents) {
+			merge.Step();
+			logical_parents.insert(parent);
+		}
+	}
+	merge.SaveRepresentative(left, a);
+	merge.SaveRepresentative(right, b);
+	auto &absorbed = merge.representatives.at(right.index);
+	absorbed.absorbed = true;
+	absorbed.identity = b.parent_slots_identity;
+	absorbed.slots.swap(b.parent_slots);
 	a.expressions = std::move(combined);
 	a.logical_parents = std::move(logical_parents);
 	b.expressions.clear();
@@ -2253,16 +2326,17 @@ void Memo::MergeGroupRepresentatives(GroupId left, GroupId right, const vector<i
 	b.parent_slots = std::move(parent_slots);
 	b.parent_slots_identity = parent_slots_identity;
 	binding_epoch++;
-	InvalidateLogicalProperties(left);
+	InvalidateLogicalProperties(left, merge);
 }
 
-void Memo::MergeGroupsWithOutputMapping(GroupId left, GroupId right, vector<idx_t> mapping) {
+void Memo::MergeGroupsWithOutputMapping(GroupId left, GroupId right, vector<idx_t> mapping, MergeState &merge) {
 	auto left_root = ResolveGroup(left);
 	auto right_root = ResolveGroup(right);
 	auto &a = *groups[left.index];
 	auto &b = *groups[right.index];
 	if (mapping.empty()) {
 		for (idx_t i = 0; i < b.types.size(); i++) {
+			merge.Step();
 			mapping.push_back(i);
 		}
 	}
@@ -2272,6 +2346,7 @@ void Memo::MergeGroupsWithOutputMapping(GroupId left, GroupId right, vector<idx_
 	vector<bool> used(mapping.size(), false);
 	column_binding_map_t<ColumnBinding> bindings;
 	for (idx_t i = 0; i < mapping.size(); i++) {
+		merge.Step();
 		if (mapping[i] >= mapping.size() || used[mapping[i]] || b.types[i] != a.types[mapping[i]]) {
 			throw InvalidInputException("Memo merge requires a type-preserving output bijection");
 		}
@@ -2285,21 +2360,23 @@ void Memo::MergeGroupsWithOutputMapping(GroupId left, GroupId right, vector<idx_
 	auto right_slots = GetOutputSlotMapping(right);
 	vector<idx_t> actual_mapping(mapping.size());
 	for (idx_t i = 0; i < mapping.size(); i++) {
+		merge.Step();
 		actual_mapping[right_slots[i]] = left_slots[mapping[i]];
 	}
 	if (left_root == right_root) {
 		for (idx_t i = 0; i < actual_mapping.size(); i++) {
+			merge.Step();
 			if (actual_mapping[i] != i) {
 				throw InvalidInputException("Memo merge conflicts with an existing output mapping");
 			}
 		}
 		return;
 	}
-	MergeGroupRepresentatives(left_root, right_root, actual_mapping);
+	MergeGroupRepresentatives(left_root, right_root, actual_mapping, merge);
 }
 
-void Memo::RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpressionId>> &duplicate_changes,
-                                  const std::function<void()> &check_interrupt) {
+void Memo::RebuildExpressionIndex(MergeState &merge) {
+	auto &check_interrupt = merge.check_interrupt;
 	PlanningCallbackProfiler<0> timer(ProfileCounter(MemoProfileKind::REBUILD));
 	for (;;) {
 		unordered_map<hash_t, vector<GroupExpressionId>> rebuilt;
@@ -2331,15 +2408,25 @@ void Memo::RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpression
 						other = id;
 					}
 					auto &members = groups[group.index]->expressions;
+					if (merge.members.find(group.index) == merge.members.end()) {
+						// Retirement may precede the first merge of this group.
+						vector<GroupExpressionId> original;
+						original.reserve(members.size());
+						for (auto current : members) {
+							merge.Step();
+							original.push_back(current);
+						}
+						merge.members.emplace(group.index, std::move(original));
+					}
 					auto member =
 					    std::lower_bound(members.begin(), members.end(), removed,
 					                     [](GroupExpressionId a, GroupExpressionId b) { return a.index < b.index; });
 					D_ASSERT(member != members.end() && *member == removed);
 					members.erase(member);
-					duplicate_changes.emplace_back(removed, expressions[removed.index]->duplicate);
+					merge.duplicate_changes.emplace_back(removed, expressions[removed.index]->duplicate);
 					expressions[removed.index]->duplicate = other;
 					normalization_version++;
-					InvalidateLogicalProperties(group);
+					InvalidateLogicalProperties(group, merge);
 					duplicate = true;
 					break;
 				}
@@ -2352,7 +2439,7 @@ void Memo::RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpression
 							mapping.push_back(slot);
 						}
 						MergeGroupsWithOutputMapping(expressions[other.index]->group, expressions[i]->group,
-						                             std::move(mapping));
+						                             std::move(mapping), merge);
 						merged = true;
 						break;
 					}
@@ -2374,7 +2461,7 @@ void Memo::RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpression
 						mapping.push_back(inverse[slot]);
 					}
 					MergeGroupsWithOutputMapping(expressions[other.index]->group, expressions[i]->group,
-					                             std::move(mapping));
+					                             std::move(mapping), merge);
 					merged = true;
 					break;
 				}
@@ -2397,50 +2484,39 @@ void Memo::RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpression
 void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping,
                        const std::function<void()> &check_interrupt) {
 	PlanningCallbackProfiler<0> timer(ProfileCounter(MemoProfileKind::MERGE));
+	MergeState merge(check_interrupt);
 	if (ResolveGroup(left) == ResolveGroup(right)) {
-		MergeGroupsWithOutputMapping(left, right, std::move(mapping));
+		MergeGroupsWithOutputMapping(left, right, std::move(mapping), merge);
 		return;
-	}
-	vector<GroupId> parents;
-	vector<vector<idx_t>> slots;
-	vector<bool> identities;
-	vector<vector<GroupExpressionId>> members;
-	vector<unordered_set<idx_t>> logical_parents;
-	vector<idx_t> logical_versions;
-	vector<idx_t> member_versions;
-	for (auto &group : groups) {
-		if (check_interrupt && parents.size() % 64 == 0) {
-			check_interrupt();
-		}
-		parents.push_back(group->parent);
-		slots.push_back(group->parent_slots);
-		identities.push_back(group->parent_slots_identity);
-		members.push_back(group->expressions);
-		logical_parents.push_back(group->logical_parents);
-		logical_versions.push_back(group->logical_properties_version);
-		member_versions.push_back(group->logical_members_version);
 	}
 	auto old_epoch = binding_epoch;
 	auto old_revision = logical_revision;
-	vector<pair<GroupExpressionId, GroupExpressionId>> duplicate_changes;
 	try {
-		MergeGroupsWithOutputMapping(left, right, std::move(mapping));
+		MergeGroupsWithOutputMapping(left, right, std::move(mapping), merge);
 		if (old_epoch == binding_epoch) {
 			return;
 		}
-		RebuildExpressionIndex(duplicate_changes, check_interrupt);
+		RebuildExpressionIndex(merge);
 	} catch (...) {
-		for (auto entry = duplicate_changes.rbegin(); entry != duplicate_changes.rend(); entry++) {
+		for (auto entry = merge.duplicate_changes.rbegin(); entry != merge.duplicate_changes.rend(); entry++) {
 			expressions[entry->first.index]->duplicate = entry->second;
 		}
-		for (idx_t i = 0; i < groups.size(); i++) {
-			groups[i]->parent = parents[i];
-			groups[i]->parent_slots = std::move(slots[i]);
-			groups[i]->parent_slots_identity = identities[i];
-			groups[i]->expressions = std::move(members[i]);
-			groups[i]->logical_parents = std::move(logical_parents[i]);
-			groups[i]->logical_properties_version = logical_versions[i];
-			groups[i]->logical_members_version = member_versions[i];
+		for (auto &entry : merge.representatives) {
+			auto &group = *groups[entry.first];
+			auto &saved = entry.second;
+			group.logical_parents.swap(saved.parents);
+			if (saved.absorbed) {
+				group.parent = GroupId(entry.first);
+				group.parent_slots.swap(saved.slots);
+				group.parent_slots_identity = saved.identity;
+			}
+		}
+		for (auto &entry : merge.members) {
+			groups[entry.first]->expressions.swap(entry.second);
+		}
+		for (auto &entry : merge.versions) {
+			groups[entry.first]->logical_properties_version = entry.second.properties;
+			groups[entry.first]->logical_members_version = entry.second.members;
 		}
 		binding_epoch++;
 		// Invalidate readers that observed a provisional merge.
@@ -2492,18 +2568,29 @@ GroupPropertyVersion Memo::GetLogicalMembersVersion(GroupId group) const {
 	return {groups[group.index]->logical_identity, groups[owner.index]->logical_members_version};
 }
 
-void Memo::InvalidateLogicalProperties(GroupId group) {
+void Memo::InvalidateLogicalProperties(GroupId group, optional_ptr<MergeState> merge) {
 	group = ResolveGroup(group);
 	vector<GroupId> affected {group};
 	vector<bool> visited(groups.size(), false);
 	visited[group.index] = true;
 	for (idx_t i = 0; i < affected.size(); i++) {
 		for (auto parent : groups[affected[i].index]->logical_parents) {
+			if (merge) {
+				merge->Step();
+			}
 			auto owner = ResolveGroup(GroupId(parent));
 			if (!visited[owner.index]) {
 				visited[owner.index] = true;
 				affected.push_back(owner);
 			}
+		}
+	}
+	if (merge) {
+		for (auto current : affected) {
+			merge->Step();
+			auto &original = *groups[current.index];
+			merge->versions.emplace(current.index, MergeState::Versions {original.logical_properties_version,
+			                                                             original.logical_members_version});
 		}
 	}
 	const auto revision = AdvanceLogicalRevision();
