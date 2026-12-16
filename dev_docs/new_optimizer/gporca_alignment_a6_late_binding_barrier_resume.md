@@ -727,3 +727,25 @@ MemoExpressionHandle 在同一次应用中保留映射和已经复制的绑定�
   新修订触发重新校验，在原坐标的末列拒绝排序规则变化。
 - 573 项相邻回归通过，无跳过。72 条规划记录与 handle_outputs.tsv 逐字节一致。
   本次验证覆盖附加阶段，候选构建与发布的预算恢复仍须单独检查。
+
+## 宽投影从分析到发布的分段恢复
+
+Task 8.1、8.2 和 E1–E3 共用原生 CSE 规则。129、257 列投影把重复标量放在首尾，
+中间保留一列原始输入和常量。直接应用规则能完成，修复前每段 63、64、65 单位的六组探索
+均跑满 96 段。原有宽输入和窄投影仍保留 32 段上限。
+
+- 复用 HasVisibleExpressionTree 和 SkipCSESubtree。完整检查一个投影根后才记录进度，
+  计数只访问需要继续分析的根，保留原位置。中断不把半棵树的候选数累加到下一段。
+- CommonExpressionProjection 保存已改写的输出、共享槽和透传槽。中断后重新复制当前根，
+  已拥有的槽可复用。快照的 CopyOperatorWithExpressions 保留原元数据并检查表达式数量。
+  聚合过滤引用仍只在当次调用中有效。
+- 复用 Memo 槽位映射和原有候选计费。输出映射按列推进，TryEmitPreparedPlan 在计费成功后
+  才移动计划与映射。恢复对象不持有调用栈中的检查回调或快照引用。
+- `[cbo_cse_resume]` 逐段检查预算、发布前的根成员数、最终唯一候选及其两列孩子投影。
+  直接和分段两条路径都提取候选，逐列检查八行结果。573 项相邻回归通过，无跳过。
+- 对照[前次记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/handle_outputs.tsv)
+  与[本次记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/wide_projection.tsv)，
+  72 行中 production 可选工作量和 isolated 生成工作量各有 6 行减少 1，其余字段相同。
+
+本例只要求少量标量根参与计数。密集的非叶根计数、共享位置选择、单个大表达式以及宽聚合
+仍可能超过一段。还需验证候选发布过程中连续归并与超时的组合。

@@ -420,22 +420,46 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 	if (next) {
 		index_inputs();
 	}
+	const bool projection = progress && op.type == LogicalOperatorType::LOGICAL_PROJECTION;
 	idx_t candidates = 0;
-	bool visible = true;
-	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expr) {
-		if (visible) {
-			visible = HasVisibleExpressionTree(**expr, maximum_depth, candidates, checkpoint);
+	if (projection) {
+		// Commit a root only after all descendants have passed visibility checks.
+		for (; progress->visible < op.expressions.size(); progress->visible++) {
+			const auto &expr = *op.expressions[progress->visible];
+			candidates = progress->candidates;
+			if (!HasVisibleExpressionTree(expr, maximum_depth, candidates, checkpoint)) {
+				return nullopt;
+			}
+			if (!SkipCSESubtree(expr.GetExpressionClass())) {
+				progress->scalar_roots.push_back(progress->visible);
+			}
+			progress->candidates = candidates;
 		}
-	});
-	if (!visible) {
-		return nullopt;
+		candidates = progress->candidates;
+	} else {
+		bool visible = true;
+		LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expr) {
+			if (visible) {
+				visible = HasVisibleExpressionTree(**expr, maximum_depth, candidates, checkpoint);
+			}
+		});
+		if (!visible) {
+			return nullopt;
+		}
 	}
 	if (candidates < 2) {
 		return result;
 	}
 	CSEAnalysisState analysis(checkpoint, result);
 	CSEReplacementState state(analysis);
-	CountOperatorExpressions(op, state);
+	if (projection) {
+		for (auto root : progress->scalar_roots) {
+			analysis.path = {root};
+			CountExpressions(*op.expressions[root], state);
+		}
+	} else {
+		CountOperatorExpressions(op, state);
+	}
 	for (const auto &entry : state.expression_count) {
 		checkpoint();
 		if (entry.second.count <= 1) {

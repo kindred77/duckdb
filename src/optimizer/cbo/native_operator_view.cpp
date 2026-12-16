@@ -305,6 +305,14 @@ static BoundLimitNode CopyLimitNode(const BoundLimitNode &source) {
 }
 
 unique_ptr<LogicalOperator> NativeOperatorSnapshot::CopyOperatorWithoutChildren() const {
+	return CopyOperatorWithExpressions(CopyExpressions(node->expressions));
+}
+
+unique_ptr<LogicalOperator>
+NativeOperatorSnapshot::CopyOperatorWithExpressions(vector<unique_ptr<Expression>> expressions) const {
+	if (expressions.size() != node->expressions.size()) {
+		throw InternalException("Rewritten Memo expression list changed arity");
+	}
 	unique_ptr<LogicalOperator> result;
 	switch (node->type) {
 	case LogicalOperatorType::LOGICAL_UNION:
@@ -497,7 +505,7 @@ unique_ptr<LogicalOperator> NativeOperatorSnapshot::CopyOperatorWithoutChildren(
 	default:
 		throw InternalException("Unsupported captured Memo node");
 	}
-	result->expressions = CopyExpressions(node->expressions);
+	result->expressions = std::move(expressions);
 	result->types = node->types;
 	result->estimated_cardinality = node->estimated_cardinality;
 	result->has_estimated_cardinality = node->has_estimated_cardinality;

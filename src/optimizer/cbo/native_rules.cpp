@@ -305,13 +305,23 @@ map<vector<idx_t>, idx_t> SelectSharedOccurrences(const vector<CommonSubExpressi
 	return selected;
 }
 
+struct CommonProjectionState {
+	TableIndex index;
+	vector<ProjectionIndex> class_slots;
+	column_binding_map_t<ProjectionIndex> passthrough;
+	vector<unique_ptr<Expression>> expressions;
+	vector<unique_ptr<Expression>> rewritten;
+	idx_t checked_inputs = 0;
+};
+
 class CommonExpressionProjection {
 public:
-	CommonExpressionProjection(TableIndex index, const vector<ColumnBinding> &bindings,
+	CommonExpressionProjection(CommonProjectionState &state, const vector<ColumnBinding> &bindings,
 	                           const vector<LogicalType> &types, const map<vector<idx_t>, idx_t> &occurrences,
 	                           const CommonSubExpressionAnalysis &analysis, const std::function<void()> &checkpoint)
-	    : index(index), input_types(types), occurrences(occurrences), class_slots(analysis.expressions.size()),
-	      filter_sources(analysis.inline_filter_sources), checkpoint(checkpoint), input_slots(analysis.input_slots) {
+	    : index(state.index), input_types(types), occurrences(occurrences), class_slots(state.class_slots),
+	      filter_sources(analysis.inline_filter_sources), checkpoint(checkpoint), input_slots(analysis.input_slots),
+	      passthrough(state.passthrough), expressions(state.expressions) {
 		for (const auto &filter : filter_sources) {
 			checkpoint();
 			rewritten_filters.emplace(filter.second, nullptr);
@@ -319,7 +329,7 @@ public:
 		if (input_slots.size() == bindings.size()) {
 			return;
 		}
-		for (idx_t i = 0; i < bindings.size(); i++) {
+		for (auto &i = state.checked_inputs; i < bindings.size(); i++) {
 			checkpoint();
 			const auto first = input_slots.at(bindings[i]);
 			if (i != first && !types[i].EqualsIncludingCollation(types[first])) {
@@ -328,16 +338,16 @@ public:
 		}
 	}
 
-	unique_ptr<LogicalProjection> Rewrite(LogicalOperator &root) {
-		idx_t root_index = 0;
-		LogicalOperatorVisitor::EnumerateExpressions(root, [&](unique_ptr<Expression> *expression) {
-			path = {root_index++};
-			const auto name = (*expression)->GetName();
-			RewriteExpression(*expression);
-			if ((*expression)->GetName() != name) {
-				(*expression)->SetAlias(name);
-			}
-		});
+	void RewriteRoot(unique_ptr<Expression> &expression, idx_t root_index) {
+		path = {root_index};
+		const auto name = expression->GetName();
+		RewriteExpression(expression);
+		if (expression->GetName() != name) {
+			expression->SetAlias(name);
+		}
+	}
+
+	unique_ptr<LogicalProjection> Finish() {
 		auto projection = make_uniq<LogicalProjection>(index, std::move(expressions));
 		projection->ResolveOperatorTypesFromChildren();
 		return projection;
@@ -401,14 +411,14 @@ private:
 	TableIndex index;
 	const vector<LogicalType> &input_types;
 	const map<vector<idx_t>, idx_t> &occurrences;
-	vector<ProjectionIndex> class_slots;
+	vector<ProjectionIndex> &class_slots;
 	const map<vector<idx_t>, vector<idx_t>> &filter_sources;
 	map<vector<idx_t>, optional_ptr<const Expression>> rewritten_filters;
 	const std::function<void()> &checkpoint;
 	const column_binding_map_t<idx_t> &input_slots;
-	column_binding_map_t<ProjectionIndex> passthrough;
+	column_binding_map_t<ProjectionIndex> &passthrough;
 	vector<idx_t> path;
-	vector<unique_ptr<Expression>> expressions;
+	vector<unique_ptr<Expression>> &expressions;
 };
 
 struct CommonExpressionGeneration {
@@ -416,19 +426,49 @@ struct CommonExpressionGeneration {
 	CommonSubExpressionAnalysis analysis;
 	map<vector<idx_t>, idx_t> occurrences;
 
-	void Build(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit,
-	           const MemoExpressionHandle &handle, const std::function<void()> &checkpoint) const {
+	CommonProjectionState projection_state;
+	Memo::SlotMappingProgress walk;
+	optional<MemoSlotMapping> slots;
+	vector<idx_t> output_mapping;
+	optional<NativeCandidatePlan> prepared;
+
+	void Build(const MemoBinding &binding, NativeRuleContext &context, const MemoExpressionHandle &handle,
+	           const std::function<void()> &checkpoint) {
 		const auto &memo = context.memo;
 		const auto version = memo.GetVersion();
 		const auto &snapshot = memo.GetOperatorSnapshot(binding.expression);
-		LogicalOperatorVisitor::EnumerateExpressions(handle.GetOperator(), [&](const unique_ptr<Expression> *expr) {
-			ChargeCommonExpressionCopy(**expr, checkpoint);
-		});
-		auto parent = snapshot.CopyOperatorWithoutChildren();
-		auto child_index = context.optimizer.binder.GenerateTableIndex();
-		CommonExpressionProjection builder(child_index, handle.GetChildBindings().at(0),
-		                                   snapshot.GetChildOutputTypes().at(0), occurrences, analysis, checkpoint);
-		auto projection = builder.Rewrite(*parent);
+		const auto &op = handle.GetOperator();
+		const bool projection_root = op.type == LogicalOperatorType::LOGICAL_PROJECTION;
+		// Aggregate filter references are local to one attempt. Projection slots own their expressions.
+		CommonProjectionState aggregate_state;
+		auto &state = projection_root ? projection_state : aggregate_state;
+		if (!state.index.IsValid()) {
+			state.index = context.optimizer.binder.GenerateTableIndex();
+			state.class_slots.resize(analysis.expressions.size());
+		}
+		CommonExpressionProjection builder(state, handle.GetChildBindings().at(0), snapshot.GetChildOutputTypes().at(0),
+		                                   occurrences, analysis, checkpoint);
+		unique_ptr<LogicalOperator> parent;
+		if (projection_root) {
+			while (state.rewritten.size() < op.expressions.size()) {
+				const auto root = state.rewritten.size();
+				const auto &source = *op.expressions[root];
+				ChargeCommonExpressionCopy(source, checkpoint);
+				auto expression = source.Copy();
+				// On interruption existing slots can be reused when recopying this root.
+				builder.RewriteRoot(expression, root);
+				state.rewritten.push_back(std::move(expression));
+			}
+			parent = snapshot.CopyOperatorWithExpressions(std::move(state.rewritten));
+		} else {
+			LogicalOperatorVisitor::EnumerateExpressions(
+			    op, [&](const unique_ptr<Expression> *expr) { ChargeCommonExpressionCopy(**expr, checkpoint); });
+			parent = snapshot.CopyOperatorWithoutChildren();
+			idx_t root = 0;
+			LogicalOperatorVisitor::EnumerateExpressions(
+			    *parent, [&](unique_ptr<Expression> *expr) { builder.RewriteRoot(*expr, root++); });
+		}
+		auto projection = builder.Finish();
 		auto bindings = projection->GetColumnBindings();
 		auto types = projection->types;
 		NativeCandidatePlan plan;
@@ -441,12 +481,10 @@ struct CommonExpressionGeneration {
 		                                                          {std::move(bindings)}, {std::move(types)}),
 		    {NativeCandidateInput::NewExpression(child)});
 		plan.InheritRootPartitionEstimate(memo, binding.expression);
-		const auto owner = memo.GetExpressionGroup(binding.expression);
-		auto output_mapping = memo.GetGroupSlotMapping(owner, memo.ResolveGroup(owner), checkpoint);
 		if (memo.GetVersion() != version) {
 			throw InternalException("Memo changed during common expression candidate preparation");
 		}
-		emit.EmitPlanCandidate(std::move(plan), std::move(output_mapping));
+		prepared = std::move(plan);
 	}
 
 	void operator()(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
@@ -475,7 +513,19 @@ struct CommonExpressionGeneration {
 					return;
 				}
 			}
-			Build(binding, context, emit, *handle, checkpoint);
+			if (!prepared) {
+				Build(binding, context, *handle, checkpoint);
+			}
+			if (!slots) {
+				const auto &memo = context.memo;
+				const auto owner = memo.GetExpressionGroup(binding.expression);
+				slots = memo.GetSlotMapping(owner, memo.ResolveGroup(owner), checkpoint, walk);
+			}
+			while (output_mapping.size() < slots->GetColumnCount()) {
+				checkpoint();
+				output_mapping.push_back(slots->GetTarget(output_mapping.size()));
+			}
+			emit.TryEmitPreparedPlan(*prepared, output_mapping);
 		} catch (const CommonSubExpressionGenerationStopped &) {
 		}
 	}
@@ -486,7 +536,10 @@ void GenerateCommonExpressionProjection(const MemoBinding &binding, NativeRuleCo
 	CommonExpressionGeneration generation;
 	generation(binding, context, emit);
 	if (context.budget.IsExhausted()) {
-		emit.Suspend(std::move(generation));
+		auto saved = make_shared_ptr<CommonExpressionGeneration>(std::move(generation));
+		emit.Suspend([saved](const MemoBinding &next, NativeRuleContext &ctx, NativeCandidateEmitter &out) {
+			(*saved)(next, ctx, out);
+		});
 	}
 }
 

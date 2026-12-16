@@ -47,9 +47,12 @@ public:
 	//! Conservative root test before binding a projection or aggregate in the Memo.
 	static bool MayHaveCommonSubExpressions(const LogicalOperator &op);
 
-	//! Owned prefix of the input index for one immutable operator and input layout.
+	//! Owned projection visibility and input index prefixes for one immutable operator.
 	class InputProgress {
 		friend class CommonSubExpressionOptimizer;
+		idx_t visible = 0;
+		idx_t candidates = 0;
+		vector<idx_t> scalar_roots;
 		idx_t next = 0;
 		column_binding_map_t<idx_t> slots;
 	};
