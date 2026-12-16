@@ -16,6 +16,7 @@
 
 namespace duckdb {
 class Binder;
+struct CSEProjectionCounts;
 
 struct CommonSubExpression {
 	//! Root expression index followed by child indices in visitor order. The first occurrence is unconditional.
@@ -53,6 +54,7 @@ public:
 		idx_t visible = 0;
 		idx_t candidates = 0;
 		vector<idx_t> scalar_roots;
+		shared_ptr<CSEProjectionCounts> counts;
 		idx_t next = 0;
 		column_binding_map_t<idx_t> slots;
 	};

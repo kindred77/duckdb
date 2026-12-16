@@ -243,67 +243,70 @@ void ChargeCommonExpressionCopy(const Expression &expression, const std::functio
 	    expression, [&](const Expression &child) { ChargeCommonExpressionCopy(child, checkpoint); });
 }
 
-//! Keep selected occurrence paths disjoint so each shared slot can be evaluated against the original input.
-map<vector<idx_t>, idx_t> SelectSharedOccurrences(const vector<CommonSubExpression> &expressions,
-                                                  const std::function<void()> &checkpoint) {
-	// A budget stop during sorting or selection must leave the completed analysis intact.
-	vector<idx_t> order;
-	for (idx_t i = 0; i < expressions.size(); i++) {
-		checkpoint();
-		order.push_back(i);
-	}
-	std::sort(order.begin(), order.end(), [&](idx_t left, idx_t right) {
-		const auto &a = expressions[left];
-		const auto &b = expressions[right];
-		checkpoint();
-		if (a.node_count != b.node_count) {
-			return a.node_count > b.node_count;
-		}
-		return a.occurrences.front() < b.occurrences.front();
-	});
+//! Select larger expressions first, preserving first-occurrence order for ties.
+struct CommonOccurrenceSelection {
+	map<idx_t, vector<idx_t>> by_size;
+	idx_t indexed = 0;
+	idx_t member = 0;
+	idx_t position = 0;
+	optional_idx first;
+	bool shared = false;
+	bool complete = false;
 	map<vector<idx_t>, idx_t> selected;
-	auto covered = [&](const vector<idx_t> &path) {
+
+	bool Covered(const vector<idx_t> &path) const {
 		auto previous = selected.upper_bound(path);
 		if (previous == selected.begin()) {
 			return false;
 		}
 		const auto &prefix = std::prev(previous)->first;
 		return prefix.size() <= path.size() && std::equal(prefix.begin(), prefix.end(), path.begin());
-	};
-	for (auto i : order) {
-		const auto &occurrences = expressions[i].occurrences;
-		const auto &conditional = expressions[i].conditional_occurrences;
-		checkpoint();
-		optional_idx first;
-		if (!covered(occurrences.front())) {
-			first = 0;
-		} else if (occurrences.size() == 2) {
-			continue;
-		}
-		bool shared = false;
-		for (idx_t j = 1; j < occurrences.size(); j++) {
-			checkpoint();
-			if (covered(occurrences[j])) {
-				continue;
-			}
-			if (!first.IsValid()) {
-				// A covered occurrence cannot justify moving a short-circuited expression into an eager slot.
-				if (!std::binary_search(conditional.begin(), conditional.end(), j)) {
-					first = j;
-				}
-				continue;
-			}
-			if (!shared) {
-				checkpoint();
-				selected.emplace(occurrences[first.GetIndex()], i);
-				shared = true;
-			}
-			checkpoint();
-			selected.emplace(occurrences[j], i);
-		}
 	}
-	return selected;
-}
+
+	void Select(const vector<CommonSubExpression> &expressions, const std::function<void()> &checkpoint) {
+		for (; indexed < expressions.size(); indexed++) {
+			checkpoint();
+			by_size[expressions[indexed].node_count].push_back(indexed);
+		}
+		while (!by_size.empty()) {
+			auto group = std::prev(by_size.end());
+			for (; member < group->second.size(); member++) {
+				const auto index = group->second[member];
+				const auto &paths = expressions[index].occurrences;
+				const auto &conditional = expressions[index].conditional_occurrences;
+				for (; position < paths.size(); position++) {
+					checkpoint();
+					if (Covered(paths[position])) {
+						if (position == 0 && paths.size() == 2) {
+							break;
+						}
+						continue;
+					}
+					if (!first.IsValid()) {
+						// A short-circuited occurrence cannot justify eager evaluation.
+						if (!std::binary_search(conditional.begin(), conditional.end(), position)) {
+							first = position;
+						}
+						continue;
+					}
+					if (!shared) {
+						checkpoint();
+						selected.emplace(paths[first.GetIndex()], index);
+						shared = true;
+					}
+					checkpoint();
+					selected.emplace(paths[position], index);
+				}
+				position = 0;
+				first = optional_idx();
+				shared = false;
+			}
+			member = 0;
+			by_size.erase(group);
+		}
+		complete = true;
+	}
+};
 
 struct CommonProjectionState {
 	TableIndex index;
@@ -424,7 +427,7 @@ private:
 struct CommonExpressionGeneration {
 	MemoExpressionHandle::InputProgress inputs;
 	CommonSubExpressionAnalysis analysis;
-	map<vector<idx_t>, idx_t> occurrences;
+	CommonOccurrenceSelection selection;
 
 	CommonProjectionState projection_state;
 	Memo::SlotMappingProgress walk;
@@ -447,7 +450,7 @@ struct CommonExpressionGeneration {
 			state.class_slots.resize(analysis.expressions.size());
 		}
 		CommonExpressionProjection builder(state, handle.GetChildBindings().at(0), snapshot.GetChildOutputTypes().at(0),
-		                                   occurrences, analysis, checkpoint);
+		                                   selection.selected, analysis, checkpoint);
 		unique_ptr<LogicalOperator> parent;
 		if (projection_root) {
 			while (state.rewritten.size() < op.expressions.size()) {
@@ -507,9 +510,9 @@ struct CommonExpressionGeneration {
 				}
 				analysis = std::move(*result);
 			}
-			if (occurrences.empty()) {
-				occurrences = SelectSharedOccurrences(analysis.expressions, checkpoint);
-				if (occurrences.empty()) {
+			if (!selection.complete) {
+				selection.Select(analysis.expressions, checkpoint);
+				if (selection.selected.empty()) {
 					return;
 				}
 			}
