@@ -2011,7 +2011,11 @@ TEST_CASE("CBO exploration jobs resume a partially matched rule", "[cbo][cbo_exp
 
 TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_exploration_jobs][cbo_rule_publish]") {
 	const bool late = GENERATE(false, true);
-	CAPTURE(late);
+	const auto change = GENERATE(0, 1, 2, 3, 4);
+	const bool merge = change >= 3;
+	const bool retry = change == 1 || change == 3;
+	const bool withdraw = change == 2 || change == 4;
+	CAPTURE(late, change);
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto binder = Binder::CreateBinder(*con.context);
@@ -2021,6 +2025,7 @@ TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_expl
 	auto plan = RuleConstant(1, 42);
 	plan->children[0] = std::move(input);
 	plan->ResolveOperatorTypes();
+	const auto target = merge ? memo.InsertLogicalPlan(RuleConstant(500, 42)) : GroupId();
 	const auto root = memo.InsertLogicalPlan(std::move(plan));
 	const auto source = memo.GetRepresentativeExpressionId(root);
 	const auto child = memo.GetChildGroups(source)[0];
@@ -2033,6 +2038,17 @@ TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_expl
 	auto projection = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
 	                                                     {MemoPattern::CreateGroupPattern()});
 	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION, {projection});
+	bool revised = false;
+	idx_t rechecks = 0;
+	if (withdraw) {
+		rule.promise = [&](GroupExpressionId expression, NativeRuleContext &) {
+			if (revised && expression == source) {
+				rechecks++;
+				return false;
+			}
+			return true;
+		};
+	}
 	rule.legal = [&](const MemoBinding &binding, NativeRuleContext &) {
 		return binding.expression == source && (!late || binding.children[0].expression != initial_member);
 	};
@@ -2046,8 +2062,8 @@ TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_expl
 		NativeCandidatePlan candidate;
 		auto previous = NativeCandidateInput::ExistingGroup(child);
 		for (idx_t i = 0; i < plan_nodes; i++) {
-			auto node = RuleConstant(10 + i, i + 1 == plan_nodes ? 42 : 7);
-			node->children[0] = i ? RuleConstant(9 + i, 7) : memo.CopyRepresentativePlan(child);
+			auto node = RuleConstant(10 + i + (revised ? 100 : 0), i + 1 == plan_nodes ? 42 : 7);
+			node->children[0] = i ? RuleConstant(9 + i + (revised ? 100 : 0), 7) : memo.CopyRepresentativePlan(child);
 			node->ResolveOperatorTypes();
 			previous = NativeCandidateInput::NewExpression(
 			    candidate.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(node)).snapshot, {previous}));
@@ -2070,26 +2086,57 @@ TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_expl
 	}
 	const auto start_count = memo.GetExpressionCount();
 	bool observed_prefix = false;
+	idx_t extra = 0;
+	idx_t discarded_work = 0;
 	auto result = SchedulerResult::BUDGET_EXHAUSTED;
 	for (idx_t i = 0; i < 100 && result != SchedulerResult::COMPLETED; i++) {
-		const idx_t slice = generations == 0 ? 256 : 48;
+		const idx_t slice = generations == 0 || (retry && generations == 1) ? 256 : 48;
 		SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 		const auto before = budget.GetConsumedWork();
 		result = search.Explore(root);
 		REQUIRE(budget.GetConsumedWork() - before <= slice);
 		if (result == SchedulerResult::BUDGET_EXHAUSTED && search.GetCandidateRecords().size() == 1) {
 			observed_prefix = true;
-			CHECK(memo.GetExpressionCount() == start_count + 1);
+			CHECK(memo.GetExpressionCount() == start_count + 1 + extra);
+			if (change && !revised) {
+				const auto revision = memo.GetRevision();
+				discarded_work = budget.GetConsumedWork(SearchWork::INSERT);
+				REQUIRE(discarded_work > 1);
+				REQUIRE(discarded_work < plan_nodes + 1);
+				if (merge) {
+					memo.MergeGroups(target, root);
+					REQUIRE(memo.ResolveGroup(root) == target);
+				} else {
+					REQUIRE(memo.InsertLogicalPlan(RuleConstant(500, 99)) != root);
+				}
+				REQUIRE(memo.GetRevision() != revision);
+				extra = memo.GetExpressionCount() - start_count - 1;
+				revised = true;
+			}
 		}
 	}
 	REQUIRE(observed_prefix);
 	REQUIRE(result == SchedulerResult::COMPLETED);
-	CHECK(generations == 1);
-	REQUIRE(search.GetCandidateRecords().size() == 2);
-	CHECK(search.GetCandidateRecords().back().source == source);
-	CHECK(memo.GetExpressionCount() == start_count + 1 + plan_nodes);
-	CHECK(budget.GetConsumedWork(SearchWork::INSERT) == 1 + plan_nodes);
-	CHECK(search.GetMemoSearch().GetState(root) == MemoState::EXPLORED);
+	CHECK(generations == (retry ? 2 : 1));
+	const auto &records = search.GetCandidateRecords();
+	REQUIRE(records.size() == (withdraw ? 1 : retry ? 3 : 2));
+	for (const auto &record : records) {
+		CHECK(record.source == source);
+		CHECK(memo.ResolveGroup(record.target) == memo.ResolveGroup(root));
+		CHECK(memo.ResolveGroup(memo.GetExpressionGroup(record.insertion.expression)) == memo.ResolveGroup(root));
+	}
+	if (withdraw) {
+		CHECK(rechecks > 0);
+	} else {
+		const auto &op = memo.GetOperatorSnapshot(records.back().insertion.expression).GetOperator();
+		CHECK(op.Cast<LogicalProjection>().table_index.index == 9 + plan_nodes + (retry ? 100 : 0));
+		if (retry) {
+			CHECK(records[0].insertion.expression == records[1].insertion.expression);
+		}
+	}
+	CHECK(memo.GetExpressionCount() == start_count + extra + 1 + (withdraw ? 0 : plan_nodes));
+	CHECK(budget.GetConsumedWork(SearchWork::INSERT) == discarded_work + (withdraw ? 0 : 1 + plan_nodes));
+	CHECK(search.GetMemoSearch().GetState(memo.ResolveGroup(root)) == MemoState::EXPLORED);
 }
 
 TEST_CASE("CBO rule binding keys resume their input reads", "[cbo][cbo_exploration_jobs][cbo_binding_key_resume]") {
