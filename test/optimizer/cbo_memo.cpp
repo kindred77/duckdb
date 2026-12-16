@@ -93,9 +93,18 @@ TEST_CASE("Memo coordinate facts preserve nonidentity edges and composed identit
 	auto second = memo.InsertLogicalPlan(input(2, true));
 	auto third = memo.InsertLogicalPlan(input(3, false));
 	CHECK_FALSE(memo.HasSameOutputCoordinates(first, second));
+	auto original = memo.GetOutputBindings(first);
 	memo.MergeGroups(second, first, {1, 0, 2});
+	auto intermediate = memo.GetOutputBindings(first);
+	CHECK(intermediate == memo.GetOutputBindings(second));
+	CHECK(memo.GetOutputSlotMapping(first) == vector<idx_t> {1, 0, 2});
 	CHECK_FALSE(memo.HasSameOutputCoordinates(first, second));
 	memo.MergeGroups(third, second, {1, 0, 2});
+	CHECK(original == memo.GetOriginalOutputBindings(first));
+	CHECK(intermediate == memo.GetOriginalOutputBindings(second));
+	CHECK(memo.GetOutputBindings(first) == memo.GetOriginalOutputBindings(third));
+	CHECK(memo.GetOutputSlotMapping(first) == vector<idx_t> {0, 1, 2});
+	CHECK(memo.GetOutputSlotMapping(second) == vector<idx_t> {1, 0, 2});
 	CHECK(memo.HasSameOutputCoordinates(first, third));
 	CHECK_FALSE(memo.HasSameOutputCoordinates(second, third));
 	CHECK(memo.GetSlotMapping(first, third).IsIdentity());

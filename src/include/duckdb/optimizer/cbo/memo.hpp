@@ -315,6 +315,8 @@ private:
 	bool HasIdentityFilterInputs(const GroupExpression &expression) const;
 	hash_t HashGroupExpression(const GroupExpression &expression) const;
 	bool GroupExpressionsEqual(const GroupExpression &left, const GroupExpression &right) const;
+	// Borrow only until the next plan extraction or Memo mutation.
+	const vector<ColumnBinding> &GetCachedOutputBindings(GroupId group) const;
 	vector<ColumnBinding> GetNormalizedOutputBindings(const GroupExpression &expression) const;
 	unique_ptr<LogicalOperator> ExtractGroupPlan(GroupId group, idx_t depth, idx_t &remaining) const;
 	unique_ptr<LogicalOperator> ExtractExpressionPlan(const GroupExpression &expression, idx_t depth, idx_t &remaining,

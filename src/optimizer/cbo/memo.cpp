@@ -299,8 +299,12 @@ const Memo::GroupExpression &Memo::GetRepresentativeExpression(GroupId group) co
 
 vector<idx_t> Memo::GetOutputSlotMapping(GroupId group) const {
 	auto canonical = ResolveGroup(group);
-	GetOutputBindings(canonical);
+	GetCachedOutputBindings(canonical);
+	if (group == canonical) {
+		return groups[canonical.index]->cached_slots;
+	}
 	vector<idx_t> slots;
+	slots.reserve(groups[group.index]->types.size());
 	for (idx_t i = 0; i < groups[group.index]->types.size(); i++) {
 		slots.push_back(i);
 	}
@@ -318,6 +322,10 @@ vector<idx_t> Memo::GetOutputSlotMapping(GroupId group) const {
 }
 
 vector<ColumnBinding> Memo::GetOutputBindings(GroupId group) const {
+	return GetCachedOutputBindings(group);
+}
+
+const vector<ColumnBinding> &Memo::GetCachedOutputBindings(GroupId group) const {
 	auto canonical = ResolveGroup(group);
 	auto &entry = *groups[canonical.index];
 	if (entry.cache_epoch != binding_epoch) {
@@ -1266,7 +1274,7 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 void Memo::RemapInputBindings(const GroupExpression &expression, LogicalOperator &node) const {
 	column_binding_map_t<ColumnBinding> replacements;
 	for (idx_t i = 0; i < expression.children.size(); i++) {
-		auto bindings = GetOutputBindings(expression.children[i]);
+		const auto &bindings = GetCachedOutputBindings(expression.children[i]);
 		auto slots = GetOutputSlotMapping(expression.children[i]);
 		auto &original = expression.snapshot->GetChildOutputBindings()[i];
 		for (idx_t j = 0; j < original.size(); j++) {
@@ -1550,7 +1558,7 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 		     captured.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) &&
 		    expression.children.size() == 1) {
 			auto child = expression.children[0];
-			auto bindings = GetOutputBindings(child);
+			const auto &bindings = GetCachedOutputBindings(child);
 			auto slots = GetOutputSlotMapping(child);
 			auto &original = expression.snapshot->GetChildOutputBindings()[0];
 			D_ASSERT(original.size() == slots.size());
@@ -1752,7 +1760,7 @@ vector<ColumnBinding> Memo::GetNormalizedOutputBindings(const GroupExpression &e
 	}
 	column_binding_map_t<ColumnBinding> replacements;
 	for (idx_t i = 0; i < expression.children.size(); i++) {
-		auto actual = GetOutputBindings(expression.children[i]);
+		const auto &actual = GetCachedOutputBindings(expression.children[i]);
 		auto slots = GetOutputSlotMapping(expression.children[i]);
 		auto &original = expression.snapshot->GetChildOutputBindings()[i];
 		for (idx_t j = 0; j < original.size(); j++) {
@@ -1779,7 +1787,7 @@ bool Memo::HasIdentityFilterInputs(const GroupExpression &expression) const {
 		return false;
 	}
 	const auto child = expression.children[0];
-	const auto bindings = GetOutputBindings(child);
+	const auto &bindings = GetCachedOutputBindings(child);
 	const auto slots = GetOutputSlotMapping(child);
 	if (expression.snapshot->GetChildOutputBindings()[0] != bindings || slots.size() != bindings.size()) {
 		return false;
@@ -2171,8 +2179,8 @@ void Memo::MergeGroupRepresentatives(GroupId left, GroupId right, const vector<i
 		throw InvalidInputException("Memo merge would create an indirect cycle");
 	}
 	ValidateEquivalentEvaluation(GetRepresentativeExpression(left), GetRepresentativeExpression(right));
-	GetOutputBindings(left);
-	GetOutputBindings(right);
+	GetCachedOutputBindings(left);
+	GetCachedOutputBindings(right);
 	auto &a = *groups[left.index];
 	auto &b = *groups[right.index];
 	auto mapping = mapping_p;
