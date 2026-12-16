@@ -1,4 +1,5 @@
 #include "duckdb/rocksdb/storage_domain.hpp"
+#include "duckdb/logging/logger.hpp"
 #include "duckdb/rocksdb/native_delta_options.hpp"
 #include "duckdb/common/shared_ptr_ipp.hpp"
 #include "storage_domain_internal.hpp"
@@ -3820,6 +3821,21 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 		    item.batch->GetDataSize(), item.batch->Count(), item.batch->PayloadBytes(),
 		    maintenance ? migration::NativeWriteKind::Maintenance : migration::NativeWriteKind::Ordinary);
 		if (!expansion.ok()) {
+			if (!maintenance && expansion.error().code == migration::ErrorCode::kCapacityExceeded) {
+				try {
+					auto &logger = Logger::Get(domain.manager.GetDatabase());
+					if (logger.ShouldLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG)) {
+						const auto metrics = item.batch->Metrics();
+						logger.WriteLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG,
+						                "Rocks admission transaction=%llu bytes=%llu payload=%llu mutations=%llu "
+						                "delta_bytes=%llu retained_min=%llu possible_history_bytes=%llu",
+						                core.id, metrics.serialized_bytes, item.batch->PayloadBytes(),
+						                metrics.mutation_count, metrics.delta_put_bytes,
+						                metrics.retained_committed_delta_cells_min, metrics.possible_history_put_bytes);
+					}
+				} catch (...) {
+				}
+			}
 			throw InvalidInputException("Rocks native write capacity exceeded: %s", expansion.error().message);
 		}
 		const auto additional = expansion.value().host_bytes;

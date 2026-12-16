@@ -8556,6 +8556,7 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 			Execute(writer, "SET enable_logging=false");
 			Execute(writer,
 			        "COPY (SELECT timestamp,message FROM duckdb_logs() WHERE starts_with(message,'Rocks Base ') "
+			        "OR starts_with(message,'Rocks admission ') "
 			        "ORDER BY timestamp) TO " +
 			            SQLString::ToString(proof_path + ".wide_live_turns.csv") + " (FORMAT CSV, HEADER)");
 		}
