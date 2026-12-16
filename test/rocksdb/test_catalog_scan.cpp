@@ -10108,6 +10108,13 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 		fs.Write(*output, text.data(), text.size(), 0);
 	}
 	unique_ptr<FileHandle> proof, plans, source_threads, cpu_proof, concurrent_proof, request_proof, io_proof, io_state;
+	unique_ptr<FileHandle> scan_stages;
+	if (tuning && !proof_path.empty()) {
+		scan_stages = fs.OpenFile(proof_path + ".scan_stages.csv",
+		                          FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		string header = "phase,query,read_mode,stage,counter,value\n";
+		fs.Write(*scan_stages, header.data(), header.size(), 0);
+	}
 	unique_ptr<FileHandle> operators;
 	if (operator_profile) {
 		REQUIRE_FALSE(proof_path.empty());
@@ -10757,6 +10764,28 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 				metrics.base_cells_scattered = RocksCounter(info, "rocks_scan.total.base_cells_scattered");
 				validate_equal(result->Collection(), expected->Collection());
 				report(phase, "rocks_work", query, 0, 0, result->RowCount(), metrics);
+				if (scan_stages) {
+					const auto prefix =
+					    phase + "," + std::to_string(query) + "," + info.at("rocks_scan.read_mode") + ",";
+					string lines;
+					const auto record = [&](const string &stage, const string &counter) {
+						const auto value = RocksCounter(info, "rocks_scan." + stage + "." + counter);
+						lines += prefix + stage + "," + counter + "," + std::to_string(value) + "\n";
+					};
+					for (const auto counter : {"filter_input_rows", "selected_rows", "output_rows"}) {
+						record("native", counter);
+					}
+					for (const auto stage : {"total", "early", "late"}) {
+						if (info.find(string("rocks_scan.") + stage + ".base_rows_decoded") == info.end()) {
+							continue;
+						}
+						for (const auto counter :
+						     {"base_pages_decoded", "base_rows_decoded", "delta_pages_decoded", "delta_rows_decoded"}) {
+							record(stage, counter);
+						}
+					}
+					fs.Write(*scan_stages, lines.data(), lines.size(), fs.GetFileSize(*scan_stages));
+				}
 				report_source(phase, "rocks_sql", query, RocksCounter(info, "rocks_scan.native.output_rows"), info);
 				if (operator_profile && query == 6) {
 					capture_operators(phase, "rocks_sql", query, ignored);
