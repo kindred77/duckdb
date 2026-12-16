@@ -6,6 +6,18 @@
 namespace duckdb {
 namespace rocks_storage {
 
+// Explicit storage workspace exhaustion, distinct from host OOM and invalid persisted data.
+class StorageWorkspaceCapacityException : public InvalidInputException {
+public:
+	using InvalidInputException::InvalidInputException;
+};
+
+inline void RequireStorageCapacity(bool fits, const char *message) {
+	if (!fits) {
+		throw StorageWorkspaceCapacityException(message);
+	}
+}
+
 struct StorageReservation {
 	StorageReservation(BufferManager &manager, idx_t bytes) : manager(manager), bytes(bytes) {
 		Acquire(manager, bytes);
@@ -17,7 +29,7 @@ struct StorageReservation {
 	StorageReservation &operator=(const StorageReservation &) = delete;
 	void Take(idx_t amount) {
 		if (used > bytes || amount > bytes - used) {
-			throw InvalidInputException("Storage resource budget exceeded");
+			throw StorageWorkspaceCapacityException("Storage resource budget exceeded");
 		}
 		used += amount;
 	}

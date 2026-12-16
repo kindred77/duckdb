@@ -5,6 +5,7 @@
 #include "rocksdb/perf_context.h"
 #include "rocksdb/perf_level.h"
 #include "../../extension/rocksdb/storage/group_descriptor.hpp"
+#include "../../extension/rocksdb/execution/rocks_lookup_batch.hpp"
 
 #include <chrono>
 
@@ -544,6 +545,98 @@ TEST_CASE("Column lookup owns projected values after private rollback and Base s
 		retained = ColumnLookupResult {};
 		REQUIRE(manager.GetUsedMemory() < charged);
 	}
+}
+
+TEST_CASE("Column lookup distinguishes aggregate capacity from a valid single probe", "[rocks_lookup_batch_capacity]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions storage_options;
+	storage_options.rowgroup_max_rows = 1;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("lookup-batch-capacity"), 1,
+	                     storage_options);
+	const auto table = Seed(domain);
+	for (int64_t id : {1, 2}) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk rows;
+		Rows(rows, manager.GetBufferAllocator(), {{id, id * 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto snapshot = domain.CaptureSnapshot();
+	REQUIRE(snapshot->RowGroups(table, 1).size() == 2);
+	ReadRequestOptions options;
+	options.max_workspace_bytes = 300 * 1024;
+	for (int64_t id : {1, 2}) {
+		Vector key(LogicalType::BIGINT);
+		FlatVector::Writer<int64_t>(key, 1).WriteValue(id);
+		const auto result = snapshot->LookupColumns(table, 1, key, VALUE_ONLY, options);
+		REQUIRE(result.batch.GetValue(1, 0).GetValue<int64_t>() == id * 10);
+	}
+	Vector keys(LogicalType::BIGINT);
+	{
+		auto writer = FlatVector::Writer<int64_t>(keys, 2);
+		writer.WriteValue(1);
+		writer.WriteValue(2);
+	}
+	bool capacity = false;
+	try {
+		snapshot->LookupColumns(table, 1, keys, VALUE_ONLY, options);
+	} catch (const StorageWorkspaceCapacityException &) {
+		capacity = true;
+	}
+	REQUIRE(capacity);
+	const vector<Value> captured {Value::BIGINT(1), Value::BIGINT(2)};
+	idx_t checks = 0;
+	auto first =
+	    ReadPrimaryLookupBatch(*snapshot, manager, table, 1, captured, 0, 2, VALUE_ONLY, options, [&]() { ++checks; });
+	REQUIRE(first.probes == 1);
+	REQUIRE(first.capacity_splits == 1);
+	REQUIRE(checks == 2);
+	REQUIRE(first.result.batch.GetValue(1, 0) == Value::BIGINT(10));
+	auto second = ReadPrimaryLookupBatch(*snapshot, manager, table, 1, captured, 1, 2, VALUE_ONLY, options, []() {});
+	REQUIRE(second.probes == 1);
+	REQUIRE(second.capacity_splits == 0);
+	REQUIRE(second.result.batch.GetValue(1, 0) == Value::BIGINT(20));
+	REQUIRE(first.result.batch.GetValue(1, 0) == Value::BIGINT(10));
+	checks = 0;
+	const vector<Value> invalid {Value(LogicalType::BIGINT), Value::BIGINT(2)};
+	REQUIRE_THROWS_MATCHES(
+	    ReadPrimaryLookupBatch(*snapshot, manager, table, 1, invalid, 0, 2, VALUE_ONLY, options, [&]() { ++checks; }),
+	    std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("cannot be NULL")));
+	REQUIRE(checks == 1);
+	const auto memory_limit = manager.GetMaxMemory();
+	try {
+		manager.SetMemoryLimit(manager.GetUsedMemory() + 16 * 1024 * 1024);
+		checks = 0;
+		auto minimum = ReadPrimaryLookupBatch(*snapshot, manager, table, 1, captured, 0, 2, VALUE_ONLY,
+		                                      ReadRequestOptions {}, [&]() { ++checks; });
+		REQUIRE(minimum.probes == 1);
+		REQUIRE(minimum.capacity_splits == 0);
+		REQUIRE(minimum.result.batch.GetValue(1, 0) == Value::BIGINT(10));
+		REQUIRE(checks == 1);
+		manager.SetMemoryLimit(memory_limit);
+		manager.SetMemoryLimit(manager.GetUsedMemory() + 32768);
+		checks = 0;
+		REQUIRE_THROWS_MATCHES(ReadPrimaryLookupBatch(*snapshot, manager, table, 1, captured, 0, 2, VALUE_ONLY, options,
+		                                              [&]() { ++checks; }),
+		                       std::exception,
+		                       ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("memory")));
+		REQUIRE(checks == 1);
+	} catch (...) {
+		manager.SetMemoryLimit(memory_limit);
+		throw;
+	}
+	manager.SetMemoryLimit(memory_limit);
+	std::stop_source cancellation;
+	cancellation.request_stop();
+	options.stop_token = cancellation.get_token();
+	checks = 0;
+	REQUIRE_THROWS_MATCHES(
+	    ReadPrimaryLookupBatch(*snapshot, manager, table, 1, captured, 0, 2, VALUE_ONLY, options, [&]() { ++checks; }),
+	    std::exception, ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("cancelled")));
+	REQUIRE(checks == 1);
 }
 
 TEST_CASE("Column lookup compacts obsolete Base strings after a small Delta overwrite", "[rocks_lookup_columns]") {

@@ -3364,22 +3364,36 @@ TEST_CASE("Native PK equality access uses original index and preserves complete 
 			auto literal = [&](idx_t id) {
 				return text_key ? SQLString::ToString("key-" + std::to_string(id)) : std::to_string(id);
 			};
-			for (const string &residual : {string(), string(" AND value LIKE '17%'")}) {
-				const auto predicate = " WHERE (id=" + literal(17) + " OR id=" + literal(19) + " OR id=" + literal(17) +
-				                       " OR id=" + literal(40000) + ")" + residual;
-				auto expected = RunQuery(connection, "SELECT id,value FROM oracle" + predicate + " ORDER BY id");
-				auto actual = RunQuery(connection, "SELECT id,value FROM rocks.main.t" + predicate + " ORDER BY id");
-				EqualStorageColumns(actual->Collection(), expected->Collection());
-				const auto metrics = RocksProfile(connection);
-				INFO(predicate);
-				INFO(QueryProfiler::Get(*connection.context).RenderProfile("json"));
-				INFO("CBO=" << use_cbo << " text key=" << text_key);
-				if (!use_cbo) {
-					REQUIRE(metrics.at("rocks_scan.read_mode") == "pk_lookup");
+			for (const bool external : {false, true}) {
+				if (external) {
+					connection.BeginTransaction();
+					auto domain = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>().Domain();
+					connection.Commit();
+					auto view = domain->CaptureSnapshot();
+					const auto schema = *view->CatalogName(0, "main");
+					const auto table = *view->CatalogName(schema, "t");
+					test_support::FlushBase(*domain, table);
 				}
-				if (metrics.at("rocks_scan.read_mode") == "pk_lookup") {
-					REQUIRE(RocksCounter(metrics, "rocks_scan.native.filter_input_rows") == 2);
-					REQUIRE(RocksCounter(metrics, "rocks_scan.native.primary_lookup_requests") == 3);
+				for (const string &residual : {string(), string(" AND value LIKE '17%'")}) {
+					const auto predicate = " WHERE (id=" + literal(17) + " OR id=" + literal(19) +
+					                       " OR id=" + literal(17) + " OR id=" + literal(40000) + ")" + residual;
+					auto expected = RunQuery(connection, "SELECT id,value FROM oracle" + predicate + " ORDER BY id");
+					auto actual =
+					    RunQuery(connection, "SELECT id,value FROM rocks.main.t" + predicate + " ORDER BY id");
+					EqualStorageColumns(actual->Collection(), expected->Collection());
+					const auto metrics = RocksProfile(connection);
+					INFO(predicate);
+					INFO(QueryProfiler::Get(*connection.context).RenderProfile("json"));
+					INFO("CBO=" << use_cbo << " text key=" << text_key);
+					if (!use_cbo) {
+						REQUIRE(metrics.at("rocks_scan.read_mode") == "pk_lookup");
+					}
+					if (metrics.at("rocks_scan.read_mode") == "pk_lookup") {
+						REQUIRE(RocksCounter(metrics, "rocks_scan.native.filter_input_rows") == 2);
+						REQUIRE(RocksCounter(metrics, "rocks_scan.native.primary_lookup_requests") == 3);
+						REQUIRE(RocksCounter(metrics, "rocks_scan.native.primary_lookup_batches") == 1);
+						REQUIRE(RocksCounter(metrics, "rocks_scan.lookup.base_ranges") == 1);
+					}
 				}
 			}
 			Execute(connection, "PREPARE pkm AS SELECT id,value FROM rocks.main.t WHERE id=$1 OR id=$2 ORDER BY id");

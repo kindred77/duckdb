@@ -1,5 +1,6 @@
 #include "duckdb/rocksdb/rocks_catalog.hpp"
 #include "rocks_scan_work.hpp"
+#include "rocks_lookup_batch.hpp"
 #include "rocks_planning_facts.hpp"
 #include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
@@ -1267,7 +1268,7 @@ struct RocksScanState final : public LocalTableFunctionState {
 	uint64_t native_filter_input_rows = 0, native_selected_rows = 0, native_output_rows = 0;
 	uint64_t native_scan_rows_copied = 0, native_compact_output_reserved_bytes = 0;
 	uint64_t row_targets_encoded = 0;
-	uint64_t primary_lookup_requests = 0;
+	uint64_t primary_lookup_requests = 0, primary_lookup_batches = 0, primary_lookup_capacity_splits = 0;
 	StorageReadMetrics lookup_metrics;
 	vector<uint32_t> lookup_projection;
 	void CloseCursor() noexcept {
@@ -1794,20 +1795,38 @@ void EncodeTargets(ClientContext &context, RocksScanState &state, const StorageR
 	}
 }
 
-bool LookupPrimaryMatches(const Vector &primary, const Value &expected) {
-	if (!primary.GetType().EqualsIncludingCollation(expected.type())) {
+bool LookupPrimaryMatches(const Vector &primary, const vector<Value> &expected, idx_t first, idx_t probes,
+                          const vector<idx_t> &positions) {
+	if (!primary.GetType().EqualsIncludingCollation(expected[first].type())) {
 		return false;
 	}
-	if (expected.type().id() == LogicalTypeId::BIGINT) {
+	for (idx_t row = 0; row < positions.size(); ++row) {
+		if (positions[row] >= probes || (row && positions[row] <= positions[row - 1])) {
+			return false;
+		}
+	}
+	if (primary.GetType().id() == LogicalTypeId::BIGINT) {
 		auto values = primary.Values<int64_t>();
-		return values[0].IsValid() && values[0].GetValue() == expected.GetValue<int64_t>();
+		for (idx_t row = 0; row < positions.size(); ++row) {
+			if (!values[row].IsValid() ||
+			    values[row].GetValue() != expected[first + positions[row]].GetValue<int64_t>()) {
+				return false;
+			}
+		}
+		return true;
 	}
 	auto values = primary.Values<string_t>();
-	if (!values[0].IsValid()) {
-		return false;
+	for (idx_t row = 0; row < positions.size(); ++row) {
+		if (!values[row].IsValid()) {
+			return false;
+		}
+		const auto value = values[row].GetValue();
+		if (std::string_view(value.GetData(), value.GetSize()) !=
+		    std::string_view(StringValue::Get(expected[first + positions[row]]))) {
+			return false;
+		}
 	}
-	const auto value = values[0].GetValue();
-	return std::string_view(value.GetData(), value.GetSize()) == std::string_view(StringValue::Get(expected));
+	return true;
 }
 
 // Retained results must own the source buffers independently of the caller's reusable vector cache.
@@ -1824,19 +1843,17 @@ void PublishScanOutput(RocksScanState &state, const DataChunk &scanned, DataChun
 void ScanLookup(ClientContext &context, const RocksScanBind &bind, RocksScanState &state, DataChunk &output) {
 	while (state.tablet < state.tablets.size()) {
 		context.InterruptCheck();
-		const auto &key = bind.lookup->keys[state.lookup_key];
-		Vector keys(key.type(), 1);
-		keys.Reference(key, count_t(1));
 		ReadRequestOptions options;
 		options.lookup_all_values_when_projection_empty = false;
-		auto result = state.storage->LookupColumns(bind.entry->oid, state.tablets[state.tablet], keys,
-		                                           state.lookup_projection, options);
-		if (++state.lookup_key == bind.lookup->keys.size()) {
-			state.lookup_key = 0;
-			++state.tablet;
-		}
+		auto fetched = ReadPrimaryLookupBatch(*state.storage, BufferManager::GetBufferManager(*context.db),
+		                                      bind.entry->oid, state.tablets[state.tablet], bind.lookup->keys,
+		                                      state.lookup_key, MinValue<idx_t>(state.batch_rows, output.GetCapacity()),
+		                                      state.lookup_projection, options, [&]() { context.InterruptCheck(); });
+		auto &result = fetched.result;
 		if (state.profiled) {
-			++state.primary_lookup_requests;
+			state.primary_lookup_requests += fetched.probes;
+			++state.primary_lookup_batches;
+			state.primary_lookup_capacity_splits += fetched.capacity_splits;
 			state.lookup_metrics.base_ranges += result.metrics.base_ranges;
 			state.lookup_metrics.base_decoded_pages += result.metrics.base_decoded_pages;
 			state.lookup_metrics.base_payload_bytes += result.metrics.base_payload_bytes;
@@ -1847,13 +1864,19 @@ void ScanLookup(ClientContext &context, const RocksScanBind &bind, RocksScanStat
 			state.lookup_metrics.delta_scattered_values += result.metrics.delta_scattered_values;
 			state.lookup_metrics.lookup_values_copied += result.metrics.lookup_values_copied;
 		}
+		if (result.batch.size() != result.positions.size() || result.positions.size() > fetched.probes ||
+		    result.batch.ColumnCount() != result.projection.size() + 1 ||
+		    !LookupPrimaryMatches(result.batch.data[0], bind.lookup->keys, state.lookup_key, fetched.probes,
+		                          result.positions)) {
+			throw InvalidInputException("PK equality result differs from its captured probe");
+		}
+		state.lookup_key += fetched.probes;
+		if (state.lookup_key == bind.lookup->keys.size()) {
+			state.lookup_key = 0;
+			++state.tablet;
+		}
 		if (!result.batch.size()) {
 			continue;
-		}
-		if (result.batch.size() != 1 || result.positions.size() != 1 || result.positions[0] != 0 ||
-		    result.batch.ColumnCount() != result.projection.size() + 1 ||
-		    !LookupPrimaryMatches(result.batch.data[0], key)) {
-			throw InvalidInputException("PK equality result differs from its captured probe");
 		}
 		DataChunk scanned;
 		scanned.InitializeEmpty(state.scan_types);
@@ -1861,7 +1884,7 @@ void ScanLookup(ClientContext &context, const RocksScanBind &bind, RocksScanStat
 		for (idx_t index = 0; index < state.projection.size(); ++index) {
 			const auto &column = state.projection[index];
 			if (column.column_id == COLUMN_IDENTIFIER_EMPTY) {
-				scanned.data[index].Reference(Value::BOOLEAN(true), count_t(1));
+				scanned.data[index].Reference(Value::BOOLEAN(true), count_t(result.batch.size()));
 				continue;
 			}
 			const auto id = state.columns[column.storage_index];
@@ -1875,11 +1898,22 @@ void ScanLookup(ClientContext &context, const RocksScanBind &bind, RocksScanStat
 			}
 			scanned.data[index].Reference(result.batch.data[source]);
 		}
-		scanned.SetChildCardinality(1);
+		scanned.SetChildCardinality(result.batch.size());
 		SelectionVector selection;
 		const auto remaining = SelectNativeRows(state, scanned, selection);
 		if (!remaining) {
 			continue;
+		}
+		if (remaining != scanned.size()) {
+			scanned.Slice(selection, remaining);
+			DataChunk compact;
+			compact.Initialize(BufferManager::GetBufferManager(*context.db).GetBufferAllocator(), state.scan_types,
+			                   remaining);
+			for (idx_t column = 0; column < scanned.ColumnCount(); ++column) {
+				VectorOperations::Copy(scanned.data[column], compact.data[column], remaining, 0, 0);
+			}
+			compact.SetChildCardinality(remaining);
+			scanned.Move(compact);
 		}
 		PublishScanOutput(state, scanned, output);
 		return;
@@ -2056,6 +2090,8 @@ void GetMetrics(TableFunctionGetMetricsInput &input) {
 	counters["rocks_scan.native.output_rows"] = state.native_output_rows;
 	if (lookup) {
 		counters["rocks_scan.native.primary_lookup_requests"] = state.primary_lookup_requests;
+		counters["rocks_scan.native.primary_lookup_batches"] = state.primary_lookup_batches;
+		counters["rocks_scan.native.primary_lookup_capacity_splits"] = state.primary_lookup_capacity_splits;
 		counters["rocks_scan.lookup.base_ranges"] = state.lookup_metrics.base_ranges;
 		counters["rocks_scan.lookup.base_decoded_pages"] = state.lookup_metrics.base_decoded_pages;
 		counters["rocks_scan.lookup.base_payload_bytes"] = state.lookup_metrics.base_payload_bytes;

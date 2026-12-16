@@ -1512,7 +1512,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		types.push_back(Column(table, column).type);
 	}
 	auto bytes_per_row = ReadMetadataBytesPerRow(options, table.definition, columns, include_targets);
-	Require(slots <= metadata.bytes / bytes_per_row, "Storage read metadata exceeds budget");
+	RequireStorageCapacity(slots <= metadata.bytes / bytes_per_row, "Storage read metadata exceeds budget");
 	metadata.Take(slots * bytes_per_row);
 	if (selection) {
 		ScanReadTimer selection_time(scan_metrics, &ScanReadMetrics::read_selection_order_ns);
@@ -1977,10 +1977,10 @@ idx_t ReadPageWorkspaceBound(const StorageTableInfo &table, const StorageRowGrou
 	idx_t work = 0;
 	auto bound = [&](idx_t count, idx_t width) {
 		if (!width || count > (limit - work) / width) {
-			throw InvalidInputException("Read page exceeds workspace: used=%llu count=%llu width=%llu limit=%llu "
-			                            "first=%llu selected=%llu columns=%llu sequential=%u",
-			                            work, count, width, limit, first, selected, ids.size(),
-			                            uint32_t(sequential_base_pages));
+			throw StorageWorkspaceCapacityException(
+			    "Read page exceeds workspace: used=%llu count=%llu width=%llu limit=%llu "
+			    "first=%llu selected=%llu columns=%llu sequential=%u",
+			    work, count, width, limit, first, selected, ids.size(), uint32_t(sequential_base_pages));
 		}
 		work += count * width;
 	};
@@ -2043,7 +2043,7 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 	        "Unknown storage tablet");
 	const auto key_bytes = PrimaryKeyBytes(input_keys, limit, 1024);
 	auto planning = Add(65536, table.definition.columns.size() * 256, limit);
-	Require(input_keys.size() <= limit / 1024, "Lookup probe count exceeds workspace");
+	RequireStorageCapacity(input_keys.size() <= limit / 1024, "Lookup probe count exceeds workspace");
 	planning = Add(planning, input_keys.size() * 1024, limit);
 	if (input_keys.GetType() == LogicalType::VARCHAR) {
 		planning = Add(planning, (key_bytes - input_keys.size() * sizeof(string)) * 4, limit);
@@ -2080,7 +2080,8 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 		const auto valid = migration::codec::ValidateGroup(table.definition.columns.size(), group);
 		Require(valid.ok(), valid.ok() ? "" : valid.error().message.c_str());
 		const auto descriptor_bytes = Add(40, group.pages.size() * 20, limit);
-		Require(descriptor_bytes <= limit / 16 && group.row_count <= limit / 64, "Lookup group exceeds workspace");
+		RequireStorageCapacity(descriptor_bytes <= limit / 16 && group.row_count <= limit / 64,
+		                       "Lookup group exceeds workspace");
 		const auto charge = Add(65536, Add(descriptor_bytes * 16, group.row_count * 64, limit), limit);
 		resident = Add(resident, charge, limit);
 		retained.Resize(Add(retained.bytes, charge, limit));
@@ -2125,7 +2126,8 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 		}
 		idx_t work = 0;
 		auto bound = [&](idx_t count, idx_t width) {
-			Require(width > 0 && count <= (limit - resident - work) / width, "Lookup page exceeds workspace");
+			RequireStorageCapacity(width > 0 && count <= (limit - resident - work) / width,
+			                       "Lookup page exceeds workspace");
 			work += count * width;
 		};
 		work = ReadPageWorkspaceBound(table, group, page->first_row_ordinal, columns, false, selected.size(),
@@ -2151,9 +2153,9 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 		const auto header = Add(65536, (selected.size() + 1) * columns.size() * 256, limit);
 		idx_t payload = 0;
 		for (auto &column : batch.data.data) {
-			payload = Add(payload, ColumnPageDecodedSize(column, 0, batch.data.size(), limit), limit);
+			payload = Add(payload, ColumnPageDecodedSize(column, 0, batch.data.size(), idx_t(INT32_MAX)), limit);
 		}
-		Require(payload <= limit / 4, "Lookup retained output exceeds workspace");
+		RequireStorageCapacity(payload <= limit / 4, "Lookup retained output exceeds workspace");
 		resident = Add(resident, Add(header, payload * 4, limit), limit);
 		retained.Resize(Add(retained.bytes, header, limit));
 		result.metrics.base_ranges += batch.metrics.base_ranges;
@@ -2173,10 +2175,10 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 	idx_t output_payload = 0;
 	for (const auto &batch : batches) {
 		for (const auto &column : batch->data) {
-			output_payload = Add(output_payload, ColumnPageDecodedSize(column, 0, batch->size(), limit), limit);
+			output_payload = Add(output_payload, ColumnPageDecodedSize(column, 0, batch->size(), idx_t(INT32_MAX)), limit);
 		}
 	}
-	Require(output_payload <= limit / 4, "Lookup gathered output exceeds workspace");
+	RequireStorageCapacity(output_payload <= limit / 4, "Lookup gathered output exceeds workspace");
 	Add(resident, Add(output_header, output_payload * 4, limit), limit);
 	retained.Resize(Add(retained.bytes, output_header, limit));
 	bool transfer = batches.size() == 1 && batches[0]->size() == result.positions.size() &&

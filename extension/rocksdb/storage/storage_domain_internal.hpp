@@ -69,7 +69,7 @@ inline void CheckRead(const rocksdb::Status &status) {
 	Check(status);
 }
 inline idx_t Add(idx_t left, idx_t right, idx_t limit) {
-	Require(left <= limit && right <= limit - left, "Storage resource budget exceeded");
+	RequireStorageCapacity(left <= limit && right <= limit - left, "Storage resource budget exceeded");
 	return left + right;
 }
 inline void UInt(string &output, uint64_t value, idx_t width = 8) {
