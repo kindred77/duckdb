@@ -383,17 +383,26 @@ struct MemoSearch::State {
 
 	private:
 		bool HaveCurrentRuleApplications() {
+			// A root predicate can reject more rules than fit in one stage before the first application check.
+			if (validation.version != search.CurrentVersion() ||
+			    checked_revision != search.rules->application_revision) {
+				next_rule = 0;
+				checked_revision = search.rules->application_revision;
+			}
 			if (search.global_expressions.count(identity) ||
 			    !search.ExploredInputsMatch(expression, properties, validation)) {
 				return false;
 			}
-			return search.VisitMatchingRules(expression, [&](RuleId rule) {
-				if (search.rules->HasGlobalExplorationDependency(rule)) {
-					return false;
-				}
-				auto complete = search.rules->CanSkipApplication(expression, rule);
-				return complete && *complete;
-			});
+			return search.VisitMatchingRules(
+			    expression,
+			    [&](RuleId rule) {
+				    if (search.rules->HasGlobalExplorationDependency(rule)) {
+					    return false;
+				    }
+				    auto complete = search.rules->CanSkipApplication(expression, rule);
+				    return complete && *complete;
+			    },
+			    next_rule);
 		}
 
 		enum class Phase : uint8_t { INITIALIZED, CHILDREN_EXPLORED, SELF_EXPLORED };
@@ -406,6 +415,7 @@ struct MemoSearch::State {
 		Phase state = Phase::INITIALIZED;
 		idx_t next_child = 0;
 		idx_t next_rule = 0;
+		idx_t checked_revision = DConstants::INVALID_INDEX;
 		InputValidation validation;
 		CompletionProof completion;
 		bool children_scheduled = false;

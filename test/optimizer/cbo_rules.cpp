@@ -2971,9 +2971,10 @@ TEST_CASE("CBO exploration reuses immutable root dispatch while respecting local
 
 TEST_CASE("CBO exploration rule dispatch resumes across stage work stops",
           "[cbo][cbo_exploration_jobs][cbo_root_rule_dispatch]") {
-	const auto scenario = GENERATE(0, 1, 2);
+	const auto scenario = GENERATE(0, 1, 2, 3);
 	const bool all_match = scenario != 0;
-	const bool change_revision = scenario == 2;
+	const bool change_revision = scenario >= 2;
+	const bool after_dispatch = scenario == 3;
 	CAPTURE(scenario);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -2984,8 +2985,21 @@ TEST_CASE("CBO exploration rule dispatch resumes across stage work stops",
 	NativeRuleRegistry registry;
 	vector<idx_t> calls;
 	vector<idx_t> expected;
+	// These match the root shape but never dispatch a transform. Revalidation must cross the entire prefix.
+	if (after_dispatch) {
+		for (idx_t i = 0; i < 64; i++) {
+			auto rule = RegistryConstantRule("ineligible_prefix_" + to_string(i));
+			rule.root_predicate = [](const LogicalOperator &) {
+				return false;
+			};
+			registry.RegisterRule(std::move(rule));
+		}
+	}
 	for (idx_t i = 0; i <= 80; i++) {
 		auto rule = RegistryConstantRule("bounded_dispatch_" + to_string(i));
+		if (after_dispatch) {
+			rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+		}
 		if (all_match || i == 80) {
 			expected.push_back(i);
 			rule.legal = [&, i](const MemoBinding &, NativeRuleContext &) {
@@ -3005,11 +3019,12 @@ TEST_CASE("CBO exploration rule dispatch resumes across stage work stops",
 	vector<SearchEvent> events;
 	SearchScheduler scheduler(budget, 100000, &events);
 	jobs.ScheduleExploration(scheduler, root);
-	const idx_t slice = 48;
 	auto result = SchedulerResult::BUDGET_EXHAUSTED;
 	idx_t stops = 0;
 	bool inserted = false;
-	for (idx_t i = 0; i < 32 && result != SchedulerResult::COMPLETED; i++) {
+	const idx_t max_slices = after_dispatch ? 128 : 32;
+	for (idx_t i = 0; i < max_slices && result != SchedulerResult::COMPLETED; i++) {
+		const idx_t slice = after_dispatch && i == 0 ? 640 : 48;
 		{
 			SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 			const auto before = budget.GetConsumedWork();
@@ -3020,10 +3035,20 @@ TEST_CASE("CBO exploration rule dispatch resumes across stage work stops",
 				stops++;
 			}
 		}
-		if (change_revision && !inserted && std::any_of(events.begin(), events.end(), [](const SearchEvent &event) {
-			    return event.key.type == SearchTaskType::TRANSFORM && event.type == SearchEventType::CREATED;
-		    })) {
-			REQUIRE(calls.empty());
+		if (!change_revision || inserted) {
+			continue;
+		}
+		const auto dispatched = std::count_if(events.begin(), events.end(), [](const SearchEvent &event) {
+			return event.key.type == SearchTaskType::TRANSFORM && event.type == SearchEventType::CREATED;
+		});
+		if (dispatched) {
+			if (after_dispatch) {
+				REQUIRE(idx_t(dispatched) == expected.size());
+				REQUIRE_FALSE(calls.empty());
+				REQUIRE(calls.size() < expected.size());
+			} else {
+				REQUIRE(calls.empty());
+			}
 			REQUIRE(memo.InsertLogicalPlan(RuleConstant(2, 99)) != root);
 			inserted = true;
 		}
@@ -4844,9 +4869,9 @@ TEST_CASE("CBO exploration closure matches serial rule saturation across rule or
           "[cbo][cbo_exploration_jobs][cbo_exploration_closure][cbo_closure_oracle]") {
 	const idx_t permutation = GENERATE(0, 1, 2, 3, 4, 5);
 	const bool rooted = GENERATE(false, true);
-	const auto mode = GENERATE(0, 1, 2);
+	const idx_t slice = GENERATE(0, 10000, 96, 24, 16);
 	const bool dynamic_promise = GENERATE(false, true);
-	CAPTURE(permutation, rooted, mode, dynamic_promise);
+	CAPTURE(permutation, rooted, slice, dynamic_promise);
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto binder = Binder::CreateBinder(*con.context);
@@ -4875,7 +4900,7 @@ TEST_CASE("CBO exploration closure matches serial rule saturation across rule or
 		SearchBudget budget(*con.context, 100000);
 		NativeRuleSearch search(optimizer, memo, budget, registry);
 		if (scheduled) {
-			const auto limit = mode == 0 ? nullopt : optional<idx_t>(mode == 1 ? 10000 : 96);
+			const auto limit = slice == 0 ? nullopt : optional<idx_t>(slice);
 			idx_t stops = 0;
 			while (true) {
 				SearchBudget::WorkScope stage(budget, limit, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
@@ -4892,7 +4917,7 @@ TEST_CASE("CBO exploration closure matches serial rule saturation across rule or
 				REQUIRE(stage.IsSearchStopped());
 				REQUIRE(++stops < 128);
 			}
-			CHECK((stops > 0) == (mode == 2));
+			CHECK((stops > 0) == (slice && slice <= 96));
 			CHECK(search.GetMemoSearch().GetState(root) == MemoState::EXPLORED);
 		} else {
 			idx_t iterations = 0;
