@@ -242,12 +242,15 @@ idx_t BaseColumnPruner::ReplaceBinding(ColumnBinding current_binding, ColumnBind
 }
 
 template <class T>
-void RemoveUnusedColumns::ClearUnusedExpressions(vector<T> &list, TableIndex table_idx, bool replace) {
+void RemoveUnusedColumns::ClearUnusedExpressions(vector<T> &list, TableIndex table_idx, bool replace,
+                                                 optional_ptr<PruneProgress> progress) {
 	D_ASSERT(mode == RemoveUnusedColumnsMode::APPLY);
-	idx_t new_col_idx = 0;
+	PruneProgress local;
+	auto &state = progress ? *progress : local;
+	auto &new_col_idx = state.output;
 	// entries that are referred to are moved to the front of the list, the rest is erased at the end
-	idx_t kept_count = 0;
-	for (idx_t col_idx = 0; col_idx < list.size(); col_idx++) {
+	auto &kept_count = state.retained;
+	for (auto &col_idx = state.next; col_idx < list.size(); col_idx++) {
 		Checkpoint();
 		auto current_binding = ColumnBinding(table_idx, ProjectionIndex(col_idx));
 		if (replace && !root.active_secure_views.empty()) {
@@ -604,6 +607,138 @@ static bool IsDuplicateCondition(const vector<JoinCondition> &conditions, const 
 	return false;
 }
 
+void RemoveUnusedColumns::PruneAggregate(LogicalAggregate &aggr, optional_ptr<PruneProgress> progress) {
+	// FIXME: groups that are not referenced need to stay -> but they don't need to be scanned and output!
+	ClearUnusedExpressions(aggr.expressions, aggr.aggregate_index, true, progress);
+	ApplySecureViewReplacements();
+	if (aggr.expressions.empty() && aggr.groups.empty()) {
+		// removed all expressions from the aggregate: push a COUNT(*)
+		auto count_star_fun = GetBuiltinAggregateFunction(context, CountStarFun::Name, {});
+		FunctionBinder function_binder(context);
+		aggr.expressions.push_back(
+		    function_binder.BindAggregateFunction(count_star_fun, {}, nullptr, AggregateType::NON_DISTINCT));
+	}
+}
+
+void RemoveUnusedColumns::PruneProjection(LogicalProjection &proj, optional_ptr<PruneProgress> progress) {
+	if (!progress || progress->next == 0) {
+		CheckPushdownExtract(proj);
+	}
+	auto old_expression_count = proj.expressions.size();
+	ClearUnusedExpressions(proj.expressions, proj.table_index, true, progress);
+	RewriteExpressions(proj, old_expression_count);
+
+	if (proj.expressions.empty()) {
+		// nothing references the projected expressions
+		// this happens in the case of e.g. EXISTS(SELECT * FROM ...)
+		// in this case we only need to project a single constant
+		proj.expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+		auto binding = ColumnBinding(proj.table_index, ProjectionIndex(0));
+		RecordSecureViewReplacement(binding, binding, proj.expressions[0]->Copy());
+	}
+	ApplySecureViewReplacements();
+}
+
+AggregateOutputPruner::AggregateOutputPruner(Optimizer &optimizer, LogicalOperator &plan,
+                                             std::function<void()> checkpoint)
+    : RemoveUnusedColumns(optimizer, std::move(checkpoint)), plan(plan), current(plan) {
+}
+
+void AggregateOutputPruner::CountSlots(idx_t &slots) {
+	while (current) {
+		Checkpoint();
+		if (current->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
+		    current->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			slots += current->expressions.size();
+		}
+		if (current->children.size() > 1) {
+			throw InternalException("Aggregate output pruning requires a unary fragment");
+		}
+		current = current->children.empty() ? nullptr : current->children.front().get();
+	}
+}
+
+// Queue children from the native expression visitor instead of descending on the C++ stack.
+void AggregateOutputPruner::VisitExpression(unique_ptr<Expression> *expression) {
+	pending.emplace_back(*expression);
+}
+
+void AggregateOutputPruner::PruneNode() {
+	auto &op = *current;
+	if (!entered) {
+		Checkpoint();
+		entered = true;
+	}
+	if (op.children.empty()) {
+		current = nullptr;
+		return;
+	}
+	if (!prepared) {
+		switch (op.type) {
+		case LogicalOperatorType::LOGICAL_PROJECTION:
+			if (!everything_referenced) {
+				PruneProjection(op.Cast<LogicalProjection>(), columns);
+			}
+			break;
+		case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+			PruneAggregate(op.Cast<LogicalAggregate>(), columns);
+			break;
+		case LogicalOperatorType::LOGICAL_FILTER:
+			if (op.HasProjectionMap()) {
+				filters.emplace_back(op, op.children.front()->GetColumnBindings());
+			}
+			break;
+		default:
+			throw InternalException("Unexpected operator in aggregate output fragment");
+		}
+		// A filter and its parent share references. Projections and aggregates start a child scope.
+		if (op.type != LogicalOperatorType::LOGICAL_FILTER) {
+			column_references.clear();
+			everything_referenced = false;
+		}
+		VisitOperatorExpressions(op);
+		std::reverse(pending.begin(), pending.end());
+		prepared = true;
+	}
+	while (!pending.empty()) {
+		Checkpoint();
+		auto &expr = pending.back().get();
+		pending.pop_back();
+		auto start = pending.size();
+		BaseColumnPruner::VisitExpression(&expr);
+		std::reverse(pending.begin() + NumericCast<decltype(pending)::difference_type>(start), pending.end());
+	}
+	current = *op.children.front();
+	columns = PruneProgress();
+	entered = false;
+	prepared = false;
+}
+
+bool AggregateOutputPruner::Prune() {
+	if (phase == Phase::BEFORE) {
+		CountSlots(before);
+		current = plan;
+		phase = Phase::PRUNE;
+	}
+	if (phase == Phase::PRUNE) {
+		while (current) {
+			PruneNode();
+		}
+		while (!filters.empty()) {
+			auto &filter = filters.back();
+			RemapPrunedProjectionMap(filter.first.get(), 0, filter.second, projection_map_replacements);
+			filters.pop_back();
+		}
+		current = plan;
+		phase = Phase::AFTER;
+	}
+	if (phase == Phase::AFTER) {
+		CountSlots(after);
+		phase = Phase::DONE;
+	}
+	return after < before;
+}
+
 void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 	Checkpoint();
 	const bool analyze = mode == RemoveUnusedColumnsMode::ANALYZE;
@@ -696,16 +831,7 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 			return;
 		}
 		if (!everything_referenced) {
-			// FIXME: groups that are not referenced need to stay -> but they don't need to be scanned and output!
-			ClearUnusedExpressions(aggr.expressions, aggr.aggregate_index);
-			ApplySecureViewReplacements();
-			if (aggr.expressions.empty() && aggr.groups.empty()) {
-				// removed all expressions from the aggregate: push a COUNT(*)
-				auto count_star_fun = GetBuiltinAggregateFunction(context, CountStarFun::Name, {});
-				FunctionBinder function_binder(context);
-				aggr.expressions.push_back(
-				    function_binder.BindAggregateFunction(count_star_fun, {}, nullptr, AggregateType::NON_DISTINCT));
-			}
+			PruneAggregate(aggr);
 		}
 
 		// then recurse into the children of the aggregate
@@ -899,20 +1025,7 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 			return;
 		}
 		if (!everything_referenced) {
-			CheckPushdownExtract(op);
-			auto old_expression_count = proj.expressions.size();
-			ClearUnusedExpressions(proj.expressions, proj.table_index);
-			RewriteExpressions(proj, old_expression_count);
-
-			if (proj.expressions.empty()) {
-				// nothing references the projected expressions
-				// this happens in the case of e.g. EXISTS(SELECT * FROM ...)
-				// in this case we only need to project a single constant
-				proj.expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
-				auto binding = ColumnBinding(proj.table_index, ProjectionIndex(0));
-				RecordSecureViewReplacement(binding, binding, proj.expressions[0]->Copy());
-			}
-			ApplySecureViewReplacements();
+			PruneProjection(proj);
 		}
 		// then recurse into the children of this projection
 		RemoveUnusedColumns remove(*this, false);

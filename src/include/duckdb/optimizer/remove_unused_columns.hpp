@@ -24,6 +24,7 @@ namespace duckdb {
 class Binder;
 class BoundColumnRefExpression;
 class ClientContext;
+class LogicalAggregate;
 class LogicalColumnDataGet;
 class LogicalRecursiveCTE;
 class LogicalSecureView;
@@ -136,6 +137,8 @@ private:
 
 //! The RemoveUnusedColumns optimizer traverses the logical operator tree and removes any columns that are not required
 class RemoveUnusedColumns : public BaseColumnPruner {
+	friend class AggregateOutputPruner;
+
 public:
 	explicit RemoveUnusedColumns(Optimizer &optimizer, std::function<void()> checkpoint = {});
 	RemoveUnusedColumns(RemoveUnusedColumns &parent, bool is_root);
@@ -167,8 +170,16 @@ private:
 private:
 	void Checkpoint() const;
 	void VisitExpression(unique_ptr<Expression> *expression) override;
+	struct PruneProgress {
+		idx_t next = 0;
+		idx_t retained = 0;
+		idx_t output = 0;
+	};
 	template <class T>
-	void ClearUnusedExpressions(vector<T> &list, TableIndex table_idx, bool replace = true);
+	void ClearUnusedExpressions(vector<T> &list, TableIndex table_idx, bool replace = true,
+	                            optional_ptr<PruneProgress> progress = nullptr);
+	void PruneAggregate(LogicalAggregate &aggr, optional_ptr<PruneProgress> progress = nullptr);
+	void PruneProjection(LogicalProjection &proj, optional_ptr<PruneProgress> progress = nullptr);
 	void RecordSecureViewReplacement(ColumnBinding old_binding, ColumnBinding new_binding,
 	                                 unique_ptr<Expression> expression = nullptr);
 	void ApplySecureViewReplacements();
@@ -194,6 +205,31 @@ private:
 	        &callback);
 	unordered_map<TableIndex, MaterializedCTEInfo> &GetCTEMap();
 	optional_ptr<unordered_map<TableIndex, MaterializedCTEInfo>> TryGetCTEMap();
+};
+
+//! One private projection/filter chain above an aggregate with a frozen input.
+class AggregateOutputPruner final : public RemoveUnusedColumns {
+public:
+	AggregateOutputPruner(Optimizer &optimizer, LogicalOperator &plan, std::function<void()> checkpoint);
+	bool Prune();
+
+private:
+	void VisitExpression(unique_ptr<Expression> *expression) override;
+	void CountSlots(idx_t &slots);
+	void PruneNode();
+
+private:
+	LogicalOperator &plan;
+	optional_ptr<LogicalOperator> current;
+	enum class Phase : uint8_t { BEFORE, PRUNE, AFTER, DONE };
+	Phase phase = Phase::BEFORE;
+	idx_t before = 0;
+	idx_t after = 0;
+	bool entered = false;
+	bool prepared = false;
+	PruneProgress columns;
+	vector<reference<unique_ptr<Expression>>> pending;
+	vector<pair<reference<LogicalOperator>, vector<ColumnBinding>>> filters;
 };
 
 class ColumnReferenceExtractor : public BaseColumnPruner {

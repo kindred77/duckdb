@@ -75,24 +75,6 @@ bool AggregateMatchPreservesEvaluation(const MemoBinding &binding, NativeRuleCon
 	return true;
 }
 
-idx_t CountAggregateOutputSlots(const LogicalOperator &root, const std::function<void()> &checkpoint) {
-	idx_t result = 0;
-	vector<reference<const LogicalOperator>> pending {root};
-	while (!pending.empty()) {
-		checkpoint();
-		auto &node = pending.back().get();
-		pending.pop_back();
-		if (node.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
-		    node.type == LogicalOperatorType::LOGICAL_PROJECTION) {
-			result += node.expressions.size();
-		}
-		for (auto &child : node.children) {
-			pending.push_back(*child);
-		}
-	}
-	return result;
-}
-
 struct AggregateProofProgress {
 	struct Positions {
 		column_binding_map_t<idx_t> slots;
@@ -320,6 +302,19 @@ struct CommonAggregateGeneration {
 	}
 };
 
+struct UnusedAggregateGeneration {
+	unique_ptr<AggregateOutputPruner> pruner;
+	bool Rewrite(NativeRuleContext &context, NativeRuleFragment &fragment, const std::function<void()> &checkpoint) {
+		if (!pruner) {
+			pruner = make_uniq<AggregateOutputPruner>(context.optimizer, *fragment.GetPlan(), checkpoint);
+		}
+		return pruner->Prune();
+	}
+	void Finish(NativeRuleContext &, NativeRuleFragment &) {
+		pruner.reset();
+	}
+};
+
 template <class RewriteState>
 struct UnaryAggregateGeneration {
 	explicit UnaryAggregateGeneration(RewriteState state) : rewrite(std::move(state)) {
@@ -334,8 +329,9 @@ struct UnaryAggregateGeneration {
 	vector<idx_t> output_mapping;
 
 	void operator()(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-		auto checkpoint = [&]() {
-			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+		auto &budget = context.budget;
+		auto checkpoint = [&budget]() {
+			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
 				throw AggregateGenerationExhausted();
 			}
 		};
@@ -951,32 +947,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	                                                    {MemoPattern::CreateAggregateOutputPattern()});
 	unused.legal = AggregateMatchPreservesEvaluation;
 	unused.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
-		                                                context.memo.GetMaximumNodes(), context.memo.GetMaximumDepth());
-		if (!fragment) {
-			return;
-		}
-		auto checkpoint = [&]() {
-			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
-				throw AggregateGenerationExhausted();
-			}
-		};
-		try {
-			auto &plan = fragment->GetPlan();
-			auto before = CountAggregateOutputSlots(*plan, checkpoint);
-			RemoveUnusedColumns generator(context.optimizer, checkpoint);
-			generator.VisitOperator(plan);
-			if (CountAggregateOutputSlots(*plan, checkpoint) >= before) {
-				return;
-			}
-			ValidateAggregateShape(*plan, context, checkpoint);
-			plan->ResolveOperatorTypes();
-			auto candidate = fragment->CreateCandidatePlan();
-			if (candidate) {
-				emit.EmitPlanCandidate(std::move(*candidate), fragment->GetOutputMapping());
-			}
-		} catch (const AggregateGenerationExhausted &) {
-		}
+		GenerateUnaryAggregate(binding, context, emit, UnusedAggregateGeneration());
 	};
 	registry.RegisterRule(std::move(unused));
 }
