@@ -6,6 +6,7 @@
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/function/create_sort_key.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/shared_expression_equality.hpp"
 #include "duckdb/function/function_serialization.hpp"
 #include "duckdb/function/scalar/generic_common.hpp"
 
@@ -97,11 +98,6 @@ bool BoundAggregateExpression::Equals(const BaseExpression &other_p) const {
 		if (!Expression::Equals(*children[i], *other.children[i])) {
 			return false;
 		}
-		// expression equality ignores the return type, but a collation lives in the return type and decides
-		// which argument values compare equal - two aggregates that disagree on it are not the same aggregate
-		if (!children[i]->GetReturnType().EqualsIncludingCollation(other.children[i]->GetReturnType())) {
-			return false;
-		}
 	}
 	if (state_export_mode != other.state_export_mode) {
 		return false;
@@ -112,7 +108,8 @@ bool BoundAggregateExpression::Equals(const BaseExpression &other_p) const {
 	if (!BoundOrderModifier::Equals(order_bys, other.order_bys)) {
 		return false;
 	}
-	return true;
+	// Collations inside arguments, FILTER and ORDER BY can change the aggregate result.
+	return SharedExpressionEquality {}.MatchesStructure(*this, other);
 }
 
 bool BoundAggregateExpression::PropagatesNullValues() const {

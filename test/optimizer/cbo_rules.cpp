@@ -3,6 +3,8 @@
 #include "duckdb/optimizer/cbo/memo_search.hpp"
 #include "duckdb/optimizer/cbo/memo_expression_handle.hpp"
 #include "duckdb/optimizer/cse_optimizer.hpp"
+#include "duckdb/optimizer/common_aggregate_optimizer.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
@@ -268,6 +270,64 @@ TEST_CASE("Common expression extraction matches typed conjunction children in or
 		CHECK(result->Collection().GetValue(1, 0) == Value::BOOLEAN(false));
 		CHECK(result->Collection().GetValue(2, 0) == Value::BOOLEAN(true));
 		con.Rollback();
+	}
+}
+
+TEST_CASE("Aggregate identity includes nested collations in arguments filters and order keys",
+          "[cbo][cbo_sharing_e1]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	ScalarFunction predicate("cse_nocase", {LogicalType::VARCHAR}, LogicalType::BOOLEAN,
+	                         [](DataChunk &args, ExpressionState &state, Vector &result) {
+		                         auto &expr = state.expr.Cast<BoundFunctionExpression>();
+		                         auto &type = expr.GetChildren()[0]->GetReturnType();
+		                         result.Reference(Value::BOOLEAN(StringType::GetCollation(type) == "nocase"),
+		                                          count_t(args.size()));
+	                         });
+	predicate.SetCollationHandling(FunctionCollationHandling::IGNORE_COLLATIONS);
+	CreateScalarFunctionInfo info(std::move(predicate));
+	con.context->RegisterFunction(info);
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE cse_args(i INTEGER, s VARCHAR); INSERT INTO cse_args VALUES (1,'a'),(2,'b')"));
+	const string sql = R"SQL(
+		SELECT bool_or(cse_nocase(s COLLATE nocase)), bool_or(cse_nocase(s COLLATE nfc)),
+		       count(*) FILTER (cse_nocase(s COLLATE nocase)), count(*) FILTER (cse_nocase(s COLLATE nfc)),
+		       first(i ORDER BY CASE WHEN cse_nocase(s COLLATE nocase) THEN i ELSE -i END),
+		       first(i ORDER BY CASE WHEN cse_nocase(s COLLATE nfc) THEN i ELSE -i END),
+		       bool_or(cse_nocase(s COLLATE nocase))
+		FROM cse_args
+	)SQL";
+	SECTION("Binder and common aggregate elimination agree on duplicates") {
+		con.BeginTransaction();
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto &aggregate = planner.plan->children[0]->Cast<LogicalAggregate>();
+		REQUIRE(aggregate.expressions.size() == 6);
+		aggregate.expressions.push_back(aggregate.expressions[0]->Copy());
+		CommonAggregateOptimizer common;
+		common.VisitOperator(*planner.plan);
+		CHECK(common.WasChanged());
+		CHECK(aggregate.expressions.size() == 6);
+		con.Rollback();
+	}
+	SECTION("Execution preserves each result") {
+		const auto mode =
+		    GENERATE("SET enable_optimizer=false", "SET debug_enable_cbo=false", "SET debug_enable_cbo=true");
+		CAPTURE(mode);
+		REQUIRE_NO_FAIL(con.Query(mode));
+		auto result = con.Query(sql);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		auto &row = result->Collection();
+		CHECK(row.GetValue(0, 0) == Value::BOOLEAN(true));
+		CHECK(row.GetValue(1, 0) == Value::BOOLEAN(false));
+		CHECK(row.GetValue(2, 0) == Value::BIGINT(2));
+		CHECK(row.GetValue(3, 0) == Value::BIGINT(0));
+		CHECK(row.GetValue(4, 0) == Value::INTEGER(1));
+		CHECK(row.GetValue(5, 0) == Value::INTEGER(2));
+		CHECK(row.GetValue(6, 0) == Value::BOOLEAN(true));
 	}
 }
 

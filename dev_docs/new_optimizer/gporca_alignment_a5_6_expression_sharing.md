@@ -95,8 +95,24 @@ SharedExpressionEquality 让原生 CSE、Memo 分析、物理候选定价、聚�
 逐位置核对类型、排序规则和绑定数据。删除分析阶段事后否决整个算子的分支，只保存代表路径。
 验收要求 count 为 1、sum 为 NULL，分析成功且不记录重复过滤来源。原投影正例仍只共享位置 0 和 2。
 566 项定向及相邻回归通过，零跳过。上述四种配置各 3 项 SQL 通过，72 条规划记录与 filter_capability.tsv 逐字节一致。
-该用例直接构造绑定表达式。Binder 和 CommonAggregateOptimizer 对整个聚合去重、Window 的共享槽
-仍需单独验证，不能据此关闭 E1。
+该用例直接构造绑定表达式。完整聚合在下一组 SQL 中单独验证。
+
+#### 完整聚合的嵌套排序规则
+
+Binder 的 aggregate_map 与 CommonAggregateOptimizer 都使用 BoundAggregateExpression::Equals。
+原先只额外核对直接参数的排序规则，返回 BOOLEAN 的函数会隐藏输入列上的差异。
+[SQL 绑定和执行测试](../../test/optimizer/cbo_rules.cpp)注册一个读取输入排序规则的函数，
+分别将 nocase 和 nfc 放在 bool_or 参数、count 的 FILTER、first 的 ORDER BY 内部。
+七个调用中一个完全重复。旧版只绑定三个聚合，禁用优化器、原生和 CBO 三种入口的第二组结果
+均为 true、2、1，正确结果为 false、0、2。
+
+保留聚合函数、DISTINCT、绑定数据、导出模式及排序修饰符等原有检查，复用
+SharedExpressionEquality 的结构检查，按 ExpressionIterator 的遍历顺序核对所有层次。
+验收要求绑定后保留六个聚合，再插入一个相同副本并运行 CommonAggregateOptimizer 后仍为六个，
+三个入口都逐列核对七个输出。入口验证不证明特定 Memo 候选获选。
+567 项相邻回归及另 5 项原生聚合和排序规则 SQL 通过，零跳过。四种配置各 3 项 SQL 通过，
+72 条规划记录与 filter_capability.tsv 逐字节一致。
+Window 的完整表达式、分区与排序键、执行共享槽仍需分别验证，E1 继续开放。
 
 ### E2　同算子投影与聚合参数 CSE
 

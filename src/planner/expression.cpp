@@ -31,9 +31,10 @@ bool SharedExpressionEquality::operator()(const_reference<Expression> lhs, const
 		ChargeExpressionTree(left, *checkpoint);
 		ChargeExpressionTree(right, *checkpoint);
 	}
-	if (!left.Equals(right)) {
-		return false;
-	}
+	return left.Equals(right) && MatchesStructure(left, right);
+}
+
+bool SharedExpressionEquality::MatchesStructure(const Expression &left, const Expression &right) const {
 	// General equality ignores collations and compares conjunction children as sets.
 	vector<const_reference<Expression>> nodes;
 	VisitExpressionNodes(left, [&](const Expression &expr) { nodes.emplace_back(expr); });
