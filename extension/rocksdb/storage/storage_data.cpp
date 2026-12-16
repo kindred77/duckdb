@@ -2179,15 +2179,56 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 	Require(output_payload <= limit / 4, "Lookup gathered output exceeds workspace");
 	Add(resident, Add(output_header, output_payload * 4, limit), limit);
 	retained.Resize(Add(retained.bytes, output_header, limit));
-	result.batch.Initialize(snapshot.domain->manager.GetBufferAllocator(), types,
-	                        MaxValue<idx_t>(result.positions.size(), 1));
-	for (auto &column : result.batch.data) {
-		FlatVector::SetSize(column, result.positions.size());
+	bool transfer = batches.size() == 1 && batches[0]->size() == result.positions.size() &&
+	                batches[0]->ColumnCount() == types.size() && output_positions[0].size() == result.positions.size();
+	if (transfer) {
+		for (idx_t i = 0; i < output_positions[0].size(); ++i) {
+			transfer = transfer && output_positions[0][i].source == i && output_positions[0][i].target == i;
+		}
+		const auto output_bound = Add(output_header, output_payload * 4, limit);
+		idx_t transferred_bytes = 0;
+		for (idx_t column = 0; column < types.size(); ++column) {
+			const auto &values = batches[0]->data[column];
+			if (!transfer || values.GetType() != types[column] || values.GetVectorType() != VectorType::FLAT_VECTOR) {
+				transfer = false;
+				break;
+			}
+			const auto &buffer = values.Buffer();
+			if (buffer.GetBufferType() != VectorBufferType::STANDARD_BUFFER &&
+			    buffer.GetBufferType() != VectorBufferType::STRING_BUFFER) {
+				transfer = false;
+				break;
+			}
+			const auto &auxiliary = buffer.GetAuxiliaryData();
+			if (auxiliary) {
+				for (const auto &owner : auxiliary->data) {
+					// Opaque reference holders do not report their retained allocation.
+					transfer = transfer && owner->GetAllocationSize() != 0;
+				}
+			}
+			const auto allocation = values.GetAllocationSize();
+			if (allocation > output_bound - transferred_bytes) {
+				transfer = false;
+				break;
+			}
+			transferred_bytes += allocation;
+		}
 	}
-	for (idx_t batch = 0; batch < batches.size(); ++batch) {
+	if (transfer) {
 		stop();
-		for (idx_t column = 0; column < columns.size(); ++column) {
-			ScatterStorageColumn(batches[batch]->data[column], output_positions[batch], result.batch.data[column]);
+		result.batch.Move(*batches[0]);
+	} else {
+		result.batch.Initialize(snapshot.domain->manager.GetBufferAllocator(), types,
+		                        MaxValue<idx_t>(result.positions.size(), 1));
+		for (auto &column : result.batch.data) {
+			FlatVector::SetSize(column, result.positions.size());
+		}
+		for (idx_t batch = 0; batch < batches.size(); ++batch) {
+			stop();
+			for (idx_t column = 0; column < columns.size(); ++column) {
+				ScatterStorageColumn(batches[batch]->data[column], output_positions[batch], result.batch.data[column]);
+				result.metrics.lookup_values_copied += output_positions[batch].size();
+			}
 		}
 	}
 	result.batch.SetChildCardinality(result.positions.size());
