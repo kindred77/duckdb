@@ -1825,6 +1825,9 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			    snapshot, overlay, table, tablet, row_group, ids[column], range, KeyDomain::DELTA,
 			    policy.page_max_bytes, metrics,
 			    [&](const DeltaRecordView &record, optional_ptr<ReadDataCache::State::Delta> retained) {
+				    const bool direct = direct_slots && !retained;
+				    idx_t first_source = 0;
+				    vector<idx_t> targets;
 				    vector<ColumnScatterPosition> positions;
 				    {
 					    ScanReadTimer positions_time(scan_metrics, &ScanReadMetrics::delta_positions_ns);
@@ -1866,7 +1869,10 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 						    if (count && position.move_equalorlarger(uint32_t(first))) {
 							    idx_t index = ordinals.rank(*position) - 1;
 							    const auto end = ordinals.rank(uint32_t(first + count - 1));
-							    if (direct_slots && index < end) {
+							    if (direct && index < end) {
+								    first_source = index;
+								    targets.reserve(end - index);
+							    } else if (direct_slots && index < end) {
 								    positions.reserve(end - index);
 							    }
 							    for (; index < end; ++position, ++index) {
@@ -1883,14 +1889,31 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 									    next_selected = found;
 								    } else {
 									    const auto slot = ordinal - first;
-									    positions.push_back({index, slot});
+									    if (direct) {
+										    targets.push_back(slot);
+									    } else {
+										    positions.push_back({index, slot});
+									    }
 									    mark_value(slot);
 								    }
 							    }
 						    }
 					    }
 				    }
-				    if (!positions.empty() || (selection_visible && slots)) {
+				    if (direct && (!targets.empty() || (selection_visible && slots))) {
+					    // The ordinal walk visits consecutive source values, even when target slots have gaps.
+					    const auto &page = record.Values();
+					    ScatterColumnRangeInto(page, snapshot.domain->manager.GetBufferAllocator(),
+					                           staging.data[column], first_source, targets, policy.page_max_bytes,
+					                           scan_metrics);
+					    if (scan_metrics) {
+						    ++scan_metrics->delta_pages_decoded;
+						    scan_metrics->delta_rows_decoded += page.row_count;
+					    }
+					    ++metrics.delta_decoded_pages;
+					    metrics.delta_decoded_bytes += page.decoded_length;
+					    metrics.delta_scattered_values += targets.size();
+				    } else if (!direct && (!positions.empty() || (selection_visible && slots))) {
 					    scatter(record.Values(), positions, retained ? &retained->decoded : nullptr);
 				    }
 			    },

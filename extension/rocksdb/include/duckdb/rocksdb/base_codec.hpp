@@ -65,5 +65,11 @@ void AppendColumnPageInto(const ColumnPageView &page, Allocator &allocator, Data
 void ScatterColumnPageInto(const ColumnPageView &page, Allocator &allocator, Vector &target,
                            std::span<const idx_t> target_positions, idx_t max_page_bytes);
 
+struct ScanReadMetrics;
+// Validate the entire page and scatter only a consecutive source range into private flat storage.
+void ScatterColumnRangeInto(const ColumnPageView &page, Allocator &allocator, Vector &target, idx_t first_source,
+                            std::span<const idx_t> target_positions, idx_t max_page_bytes,
+                            optional_ptr<ScanReadMetrics> delta_metrics = nullptr);
+
 } // namespace rocks_storage
 } // namespace duckdb

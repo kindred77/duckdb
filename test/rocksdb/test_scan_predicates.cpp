@@ -1672,11 +1672,21 @@ TEST_CASE("Complete column decoding scatters directly into owned private values"
 				DecodeColumnPage(encoded.View(), allocator, decoded, limit);
 				ScatterStorageColumn(decoded, positions, expected);
 				ScatterColumnPageInto(encoded.View(), allocator, actual, targets, limit);
+				Vector partial(type, capacity), reference(type, capacity);
+				for (idx_t row = 0; row < capacity; ++row) {
+					partial.SetValue(row, input.GetValue(row % count));
+					reference.SetValue(row, input.GetValue(row % count));
+				}
+				FlatVector::SetSize(partial, capacity);
+				FlatVector::SetSize(reference, capacity);
+				ScatterStorageColumn(decoded, std::span(positions).subspan(1, 6), reference);
+				ScatterColumnRangeInto(encoded.View(), allocator, partial, 1, std::span(targets).subspan(1, 6), limit);
 				memset(encoded.bytes.get(), 0, encoded.byte_count);
 				encoded.bytes = AllocatedData();
 				REQUIRE(actual.size() == capacity);
 				for (idx_t row = 0; row < capacity; ++row) {
 					REQUIRE(Value::NotDistinctFrom(actual.GetValue(row), expected.GetValue(row)));
+					REQUIRE(Value::NotDistinctFrom(partial.GetValue(row), reference.GetValue(row)));
 				}
 				// Re-encoding also distinguishes physical DOUBLE values such as negative zero.
 				auto a = EncodeColumnPage(actual, 0, capacity, allocator, limit, false);
@@ -1688,6 +1698,9 @@ TEST_CASE("Complete column decoding scatters directly into owned private values"
 		Vector target(type, capacity);
 		FlatVector::SetSize(target, capacity);
 		std::array<idx_t, count> positions {};
+		ScatterColumnRangeInto(plain.View(), allocator, target, count, {}, limit);
+		REQUIRE_THROWS(ScatterColumnRangeInto(plain.View(), allocator, target, count + 1, {}, limit));
+		REQUIRE_THROWS(ScatterColumnRangeInto(plain.View(), allocator, target, 1, positions, limit));
 		REQUIRE_THROWS(ScatterColumnPageInto(plain.View(), allocator, target, {}, limit));
 		positions.back() = capacity;
 		REQUIRE_THROWS(ScatterColumnPageInto(plain.View(), allocator, target, positions, limit));
@@ -1714,6 +1727,9 @@ TEST_CASE("Complete column decoding scatters directly into owned private values"
 		                                                    : validity + sizeof(uint64_t);
 		plain.bytes.get()[corrupt] ^= 1;
 		REQUIRE_THROWS(ScatterColumnPageInto(plain.View(), allocator, target, positions, limit));
+		REQUIRE_THROWS(
+		    ScatterColumnRangeInto(plain.View(), allocator, target, 2, std::span(positions).first(1), limit));
+		REQUIRE_THROWS(ScatterColumnRangeInto(plain.View(), allocator, target, 0, {}, limit));
 		Vector empty(type, 1);
 		FlatVector::SetSize(empty, 0);
 		auto no_rows = EncodeColumnPage(empty, 0, 0, allocator, limit, false);
@@ -1736,7 +1752,7 @@ TEST_CASE("Plain column direct scatter removes the intermediate string allocatio
 		targets.push_back(count - row - 1);
 		positions.push_back({row, count - row - 1});
 	}
-	auto measure = [&](bool direct) {
+	auto measure = [&](bool direct, idx_t first) {
 		SynopsisAllocationCounts counts;
 		{
 			Allocator allocator(SynopsisAllocate, SynopsisFree, SynopsisReallocate,
@@ -1744,22 +1760,29 @@ TEST_CASE("Plain column direct scatter removes the intermediate string allocatio
 			DataChunk target;
 			target.Initialize(allocator, {LogicalType::VARCHAR}, count);
 			FlatVector::SetSize(target.data[0], count);
-			if (direct) {
+			if (direct && first) {
+				ScatterColumnRangeInto(encoded.View(), allocator, target.data[0], first,
+				                       std::span(targets).subspan(first), limit);
+			} else if (direct) {
 				ScatterColumnPageInto(encoded.View(), allocator, target.data[0], targets, limit);
 			} else {
 				Vector decoded(LogicalType::VARCHAR, nullptr);
 				DecodeColumnPage(encoded.View(), allocator, decoded, limit);
-				ScatterStorageColumn(decoded, positions, target.data[0]);
+				ScatterStorageColumn(decoded, std::span(positions).subspan(first), target.data[0]);
 			}
-			for (idx_t row = 0; row < count; ++row) {
+			for (idx_t row = 0; row < count - first; ++row) {
 				REQUIRE(target.data[0].GetValue(row) == Value(text));
 			}
 		}
 		REQUIRE(counts.live == 0);
 		return counts;
 	};
-	const auto control = measure(false);
-	const auto direct = measure(true);
+	const auto control = measure(false, 0);
+	const auto direct = measure(true, 0);
+	const auto partial_control = measure(false, count / 2);
+	const auto partial = measure(true, count / 2);
+	CHECK(partial.calls < partial_control.calls);
+	CHECK(partial.peak + count * text.size() <= partial_control.peak);
 	INFO("control calls/peak " << control.calls << "/" << control.peak << ", direct " << direct.calls << "/"
 	                           << direct.peak);
 	CHECK(direct.calls < control.calls);
@@ -1772,7 +1795,9 @@ TEST_CASE("Plain column direct scatter removes the intermediate string allocatio
 		                          FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
 		auto csv = "path,allocation_calls,peak_bytes\ncontrol," + std::to_string(control.calls) + "," +
 		           std::to_string(control.peak) + "\ndirect," + std::to_string(direct.calls) + "," +
-		           std::to_string(direct.peak) + "\n";
+		           std::to_string(direct.peak) + "\npartial_control," + std::to_string(partial_control.calls) + "," +
+		           std::to_string(partial_control.peak) + "\npartial," + std::to_string(partial.calls) + "," +
+		           std::to_string(partial.peak) + "\n";
 		fs.Write(*output, csv.data(), csv.size(), 0);
 		output->Sync();
 	}

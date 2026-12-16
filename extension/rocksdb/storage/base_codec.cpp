@@ -1,4 +1,5 @@
 #include "duckdb/rocksdb/base_codec.hpp"
+#include "duckdb/rocksdb/scan_read_metrics.hpp"
 #include "duckdb/rocksdb/storage_encoding.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
@@ -186,19 +187,32 @@ void DecodeStringValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t 
 	}
 }
 
+struct ScatterRange {
+	idx_t first;
+	std::span<const idx_t> positions;
+	optional_ptr<ScanReadMetrics> delta_metrics;
+};
+
 template <class T>
 class ColumnScatterWriter {
 public:
-	ColumnScatterWriter(Vector &target, std::span<const idx_t> positions)
-	    : writer(target), validity(FlatVector::ValidityMutable(target)), positions(positions) {
+	ColumnScatterWriter(Vector &target, const ScatterRange &range)
+	    : writer(target), validity(FlatVector::ValidityMutable(target)), range(range) {
 	}
 	void WriteValue(T value) {
-		const auto index = positions[next++];
+		const auto source = next++;
+		if (source < range.first || source - range.first >= range.positions.size()) {
+			return;
+		}
+		const auto index = range.positions[source - range.first];
 		writer[index] = value;
 		validity.SetValid(index);
 	}
 	void WriteNull() {
-		writer.SetInvalid(positions[next++]);
+		const auto source = next++;
+		if (source >= range.first && source - range.first < range.positions.size()) {
+			writer.SetInvalid(range.positions[source - range.first]);
+		}
 	}
 	void WriteStringRef(T value) {
 		WriteValue(value);
@@ -207,7 +221,7 @@ public:
 private:
 	VectorScatterWriter<T> writer;
 	ValidityMask &validity;
-	std::span<const idx_t> positions;
+	const ScatterRange &range;
 	idx_t next = 0;
 };
 
@@ -223,8 +237,7 @@ void DecodeValuesWithWriter(const_data_ptr_t data, const_data_ptr_t validity, id
 
 template <class T>
 void DecodeValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t count, idx_t size, Vector &result,
-                  idx_t offset, optional_ptr<AllocatedData> decoded,
-                  optional_ptr<const std::span<const idx_t>> positions) {
+                  idx_t offset, optional_ptr<AllocatedData> decoded, optional_ptr<const ScatterRange> positions) {
 	if (positions) {
 		ColumnScatterWriter<T> writer(result, *positions);
 		DecodeValuesWithWriter<T>(data, validity, count, size, result, writer, nullptr);
@@ -257,7 +270,7 @@ struct ColumnCodec {
 	idx_t (*measure)(const Vector &, idx_t, idx_t, idx_t);
 	uint32_t (*encode)(const Vector &, idx_t, idx_t, data_ptr_t);
 	void (*decode)(const_data_ptr_t, const_data_ptr_t, idx_t, idx_t, Vector &, idx_t, optional_ptr<AllocatedData>,
-	               optional_ptr<const std::span<const idx_t>>);
+	               optional_ptr<const ScatterRange>);
 	void (*scatter)(const Vector &, std::span<const ColumnScatterPosition>, Vector &);
 	bool initializes_payload;
 	// Nonzero only when all bit patterns are valid and match the little-endian vector representation.
@@ -385,8 +398,11 @@ EncodedColumnPage EncodeColumnPage(const Vector &input, idx_t offset, idx_t coun
 }
 static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &allocator, DataChunk &staging,
                                    std::span<uint8_t> scratch_bytes, idx_t limit, bool append = false,
-                                   optional_ptr<Vector> scatter_target = nullptr,
-                                   std::span<const idx_t> target_positions = {}) {
+                                   optional_ptr<Vector> scatter_target = nullptr, ScatterRange range = {}) {
+	std::optional<ScanReadTimer> decode_time;
+	if (range.delta_metrics) {
+		decode_time.emplace(range.delta_metrics, &ScanReadMetrics::delta_value_decode_ns);
+	}
 	const auto &codec = Codec(page.physical_type);
 	CheckLimit(page.decoded_length, limit);
 	CheckLimit(page.bytes.size(), limit);
@@ -451,16 +467,19 @@ static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &alloca
 	const auto type = LogicalType(codec.logical_type);
 	if (scatter_target) {
 		if (scatter_target->GetType() != type || scatter_target->GetVectorType() != VectorType::FLAT_VECTOR ||
-		    !scatter_target->GetBufferRef() || target_positions.size() != page.row_count) {
-			throw InvalidInputException("Column page scatter requires complete positions and private flat workspace");
+		    !scatter_target->GetBufferRef() || range.first > page.row_count ||
+		    range.positions.size() > page.row_count - range.first) {
+			throw InvalidInputException("Column page scatter requires a valid source range and private flat workspace");
 		}
-		for (auto position : target_positions) {
+		for (auto position : range.positions) {
 			if (position >= scatter_target->size()) {
 				throw InvalidInputException("Column page scatter position is outside its vector");
 			}
 		}
-		codec.decode(data, validity, page.row_count, page.decoded_length, *scatter_target, 0, nullptr,
-		             &target_positions);
+		// The scatter pass also validates every value, including those outside the requested range.
+		decode_time.reset();
+		ScanReadTimer scatter_time(range.delta_metrics, &ScanReadMetrics::delta_scatter_ns);
+		codec.decode(data, validity, page.row_count, page.decoded_length, *scatter_target, 0, nullptr, &range);
 		return;
 	}
 	idx_t offset = 0;
@@ -532,8 +551,18 @@ void AppendColumnPageInto(const ColumnPageView &page, Allocator &allocator, Data
 
 void ScatterColumnPageInto(const ColumnPageView &page, Allocator &allocator, Vector &target,
                            std::span<const idx_t> target_positions, idx_t limit) {
+	if (target_positions.size() != page.row_count) {
+		throw InvalidInputException("Column page scatter requires complete positions and private flat workspace");
+	}
+	ScatterColumnRangeInto(page, allocator, target, 0, target_positions, limit);
+}
+
+void ScatterColumnRangeInto(const ColumnPageView &page, Allocator &allocator, Vector &target, idx_t first_source,
+                            std::span<const idx_t> target_positions, idx_t limit,
+                            optional_ptr<ScanReadMetrics> delta_metrics) {
 	DataChunk staging;
-	DecodeColumnPageBuffer(page, allocator, staging, {}, limit, false, &target, target_positions);
+	DecodeColumnPageBuffer(page, allocator, staging, {}, limit, false, &target,
+	                       {first_source, target_positions, delta_metrics});
 }
 
 } // namespace rocks_storage
