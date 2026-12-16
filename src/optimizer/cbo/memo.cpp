@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/cbo/memo.hpp"
+#include "duckdb/logging/planning_callback_profiler.hpp"
 #include "duckdb/optimizer/cbo/search_scheduler.hpp"
 #include "duckdb/parser/expression_map.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
@@ -34,11 +35,18 @@ namespace duckdb {
 
 static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOperator &right);
 
-Memo::Memo(idx_t maximum_depth_p, idx_t maximum_nodes_p)
-    : maximum_depth(maximum_depth_p), maximum_nodes(maximum_nodes_p) {
+Memo::Memo(idx_t maximum_depth_p, idx_t maximum_nodes_p, optional_ptr<MemoProfile> profile)
+    : maximum_depth(maximum_depth_p), maximum_nodes(maximum_nodes_p), profile(profile) {
 	if (!maximum_depth || !maximum_nodes) {
 		throw InvalidInputException("Memo limits must be positive");
 	}
+}
+
+optional_ptr<PlanningCallbackCounter> Memo::ProfileCounter(MemoProfileKind kind) const {
+	if (!profile) {
+		return nullptr;
+	}
+	return profile->counters[static_cast<idx_t>(kind)];
 }
 
 void Memo::CheckDepthLimit(idx_t depth) const {
@@ -745,6 +753,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
                                                    const std::function<bool()> &permit_insert,
                                                    const std::function<void()> &check_interrupt,
                                                    optional<ExpressionOrigin> origin) {
+	PlanningCallbackProfiler<0> timer(ProfileCounter(MemoProfileKind::INSERT_PLAN));
 	ResolveGroup(target);
 	ValidateExpressionOrigin(target, origin);
 	candidate.GetRootOutputBindings();
@@ -1296,6 +1305,7 @@ void Memo::RemapInputBindings(const GroupExpression &expression, LogicalOperator
 }
 
 unique_ptr<LogicalOperator> Memo::CopyOperatorWithRemappedInputs(const GroupExpression &expression) const {
+	PlanningCallbackProfiler<0> timer(ProfileCounter(MemoProfileKind::REMAP));
 	auto result = expression.snapshot->CopyOperatorWithoutChildren();
 	RemapInputBindings(expression, *result);
 	return result;
@@ -1500,6 +1510,7 @@ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOp
 }
 
 hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
+	PlanningCallbackProfiler<0> timer(ProfileCounter(MemoProfileKind::HASH));
 	hash_t hash = CombineHash(static_cast<hash_t>(expression.snapshot->GetOperator().type), expression.occurrence);
 	if (expression.snapshot->GetOperator().type == LogicalOperatorType::LOGICAL_TOP_N) {
 		hash = CombineHash(hash, expression.snapshot->GetOperator().Cast<LogicalTopN>().warn_unordered_offset);
@@ -1726,7 +1737,28 @@ vector<ColumnBinding> Memo::GetNormalizedOutputBindings(const GroupExpression &e
 	return bindings;
 }
 
+bool Memo::HasIdentityFilterInputs(const GroupExpression &expression) const {
+	const auto &op = expression.snapshot->GetOperator();
+	if (op.type != LogicalOperatorType::LOGICAL_FILTER || expression.children.size() != 1 ||
+	    !op.Cast<LogicalFilter>().projection_map.empty()) {
+		return false;
+	}
+	const auto child = expression.children[0];
+	const auto bindings = GetOutputBindings(child);
+	const auto slots = GetOutputSlotMapping(child);
+	if (expression.snapshot->GetChildOutputBindings()[0] != bindings || slots.size() != bindings.size()) {
+		return false;
+	}
+	for (idx_t i = 0; i < slots.size(); ++i) {
+		if (slots[i] != i) {
+			return false;
+		}
+	}
+	return true;
+}
+
 bool Memo::GroupExpressionsEqual(const GroupExpression &left, const GroupExpression &right) const {
+	PlanningCallbackProfiler<0> timer(ProfileCounter(MemoProfileKind::EQUAL));
 	if (bool(left.partition_estimate) != bool(right.partition_estimate) ||
 	    (left.partition_estimate && !(*left.partition_estimate == *right.partition_estimate))) {
 		return false;
@@ -1765,6 +1797,10 @@ bool Memo::GroupExpressionsEqual(const GroupExpression &left, const GroupExpress
 		if (!left_types[i].EqualsIncludingCollation(right_types[i])) {
 			return false;
 		}
+	}
+	if (HasIdentityFilterInputs(left) && HasIdentityFilterInputs(right)) {
+		return OperatorParametersEqual(left.snapshot->GetOperator(), right.snapshot->GetOperator()) &&
+		       GetNormalizedOutputBindings(left) == GetNormalizedOutputBindings(right);
 	}
 	return OperatorParametersEqual(*CopyOperatorWithRemappedInputs(left), *CopyOperatorWithRemappedInputs(right)) &&
 	       GetNormalizedOutputBindings(left) == GetNormalizedOutputBindings(right);
@@ -2208,6 +2244,7 @@ void Memo::MergeGroupsWithOutputMapping(GroupId left, GroupId right, vector<idx_
 }
 
 void Memo::RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpressionId>> &duplicate_changes) {
+	PlanningCallbackProfiler<0> timer(ProfileCounter(MemoProfileKind::REBUILD));
 	for (;;) {
 		unordered_map<hash_t, vector<GroupExpressionId>> rebuilt;
 		bool merged = false;
@@ -2291,6 +2328,7 @@ void Memo::RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpression
 }
 
 void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
+	PlanningCallbackProfiler<0> timer(ProfileCounter(MemoProfileKind::MERGE));
 	if (ResolveGroup(left) == ResolveGroup(right)) {
 		MergeGroupsWithOutputMapping(left, right, std::move(mapping));
 		return;

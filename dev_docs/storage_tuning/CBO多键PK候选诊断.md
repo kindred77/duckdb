@@ -88,6 +88,10 @@ A为上一轮已归档模块，B为本轮模块；源码/模块/数据冻结，�
 
 ## 规则内部归因结果
 
+后续Memo归因：检索既有Memo哈希/判等/输入重映射/组索引重建和当前计时帮助类。扩展同一帮助类的无日志累计模式，六个固定Counter由SelectPlan栈拥有并借给同步Memo；不引入查询上下文依赖、全局或逐调用日志。DEBUG时累计InsertEquivalentPlan、MergeGroups、RebuildExpressionIndex、HashGroupExpression、CopyOperatorWithRemappedInputs、GroupExpressionsEqual，含异常退出；最后统一输出六行。嵌套时间不相加，关闭DEBUG只保留空计数指针，不读时钟。Memo的1000/100000上限、算法、身份、回滚、预算与候选均保持；公共头影响搜索依赖，先真实重建六目标并定向/SQL门，不跑全套或长窗。
+
+Memo分项已定位IN哈希1527次约42.015ms、输入重映射2730次约27.315ms（嵌套），候选计划插入183次约63.211ms、18次索引重建约32.467ms。叶节点借用原型虽然通过11项语义门，但目标重映射仍2730次，未覆盖实际成本，已撤下全部叶节点特殊分支；原型及格式化镜像留F盘。后续[过滤判等复用](Memo过滤判等复用.md)只在两侧原空投影映射、完整输入绑定及identity槽位证明成立时借用冻结过滤器，保留原参数/输出判等及其余全部路径。实际重映射2730→2456，前后完整搜索CSV逐字节相同；正常ABBA无稳定SQL收益声明，详细证据见独立记录。原P0/P1/P2队列保持。
+
 2026-12-16，基于`cf44bd0e289`继续取证。共享现有PlanningCallbackProfiler到`duckdb/logging/planning_callback_profiler.hpp`，删除旧adapter私有头；模板段数保留原两段Rocks日志格式，core生成器使用五段，事实键/发布使用零段总时长。只扩DEBUG取证，不改变原算法、规则资格、候选、预算、残余或事务/存储设计。
 
 产物`F:/db_test_data/storage_tuning_20261213/evidence/filter_internal_profile_20261216a`。`sql_01`定位生成器外缺口，`sql_02`增加同一规则事实键/发布窗口；两轮各15个公共SQL case、60行精确结果及画像冻结通过。下表为第二轮累计墙钟ms：

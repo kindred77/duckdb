@@ -531,7 +531,8 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 		throw NotImplementedException("CBO prepared input is outside the registered native capability domain");
 	}
 	mark(0);
-	Memo memo;
+	MemoProfile memo_profile;
+	Memo memo(1000, 100000, profile_enabled ? &memo_profile : nullptr);
 	auto root = memo.InsertLogicalPlan(std::move(plan));
 	NativeStatisticsProvider statistics(context, memo, budget);
 	NativePhysicalCandidateProvider provider(context, memo, statistics);
@@ -658,6 +659,12 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 					                registry.GetRuleName(RuleId(index)), task_profile.transform_calls[index],
 					                task_profile.transform_elapsed_ns[index]);
 				}
+			}
+			for (idx_t index = 0; index < memo_profile.counters.size(); ++index) {
+				const auto &counter = memo_profile.counters[index];
+				logger.WriteLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG,
+				                "CBO memo kind=%llu calls=%llu total_ns=%llu", index, counter.calls,
+				                counter.elapsed_ns);
 			}
 		} catch (...) {
 		}

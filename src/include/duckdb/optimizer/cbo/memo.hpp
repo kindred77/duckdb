@@ -8,6 +8,8 @@
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/optimizer/cbo/properties.hpp"
+#include "duckdb/logging/planning_callback_counter.hpp"
+#include <array>
 
 namespace duckdb {
 
@@ -118,9 +120,16 @@ private:
 	vector<idx_t> slots;
 };
 
+enum class MemoProfileKind : uint8_t { INSERT_PLAN, MERGE, REBUILD, HASH, REMAP, EQUAL, COUNT };
+
+struct MemoProfile {
+	mutable std::array<PlanningCallbackCounter, static_cast<idx_t>(MemoProfileKind::COUNT)> counters {};
+};
+
 class Memo {
 public:
-	explicit Memo(idx_t maximum_depth = 1000, idx_t maximum_nodes = 100000);
+	explicit Memo(idx_t maximum_depth = 1000, idx_t maximum_nodes = 100000,
+	              optional_ptr<MemoProfile> profile = nullptr);
 	Memo(const Memo &) = delete;
 	Memo &operator=(const Memo &) = delete;
 	Memo(Memo &&) = delete;
@@ -290,6 +299,8 @@ private:
 	                                 const vector<idx_t> &output_mapping) const;
 	MemoInsertion InsertNewGroupMember(GroupId group, unique_ptr<GroupExpression> expression, hash_t hash);
 	unique_ptr<LogicalOperator> CopyOperatorWithRemappedInputs(const GroupExpression &expression) const;
+	optional_ptr<PlanningCallbackCounter> ProfileCounter(MemoProfileKind kind) const;
+	bool HasIdentityFilterInputs(const GroupExpression &expression) const;
 	hash_t HashGroupExpression(const GroupExpression &expression) const;
 	bool GroupExpressionsEqual(const GroupExpression &left, const GroupExpression &right) const;
 	vector<ColumnBinding> GetNormalizedOutputBindings(const GroupExpression &expression) const;
@@ -326,6 +337,7 @@ private:
 	idx_t maximum_depth;
 	idx_t maximum_nodes;
 	idx_t binding_epoch = 0;
+	optional_ptr<MemoProfile> profile;
 	idx_t normalization_version = 0;
 	idx_t version = 0;
 	idx_t next_logical_properties_version = 0;
