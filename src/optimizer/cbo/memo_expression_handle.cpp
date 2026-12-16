@@ -53,17 +53,13 @@ optional<MemoExpressionHandle> MemoExpressionHandle::Attach(const Memo &memo, Gr
 			}
 			column = 0;
 		}
-		auto &bindings = snapshot.GetOutputBindings();
-		auto owner = memo.GetExpressionGroup(expression);
-		if (group == owner) {
-			for (auto binding : bindings) {
+		auto mapping = memo.GetSlotMapping(group, memo.GetExpressionGroup(expression), work);
+		if (!mapping.IsIdentity()) {
+			auto &bindings = snapshot.GetOutputBindings();
+			result.outputs.reserve(mapping.GetColumnCount());
+			for (idx_t i = 0; i < mapping.GetColumnCount(); i++) {
 				work();
-				result.outputs.push_back(binding);
-			}
-		} else {
-			for (auto slot : memo.GetGroupSlotMapping(group, owner, work)) {
-				work();
-				result.outputs.push_back(bindings.at(slot));
+				result.outputs.push_back(bindings.at(mapping.GetTarget(i)));
 			}
 		}
 	} catch (const Incomplete &) {
@@ -86,7 +82,8 @@ const LogicalOperator &MemoExpressionHandle::GetOperator() const {
 
 const vector<ColumnBinding> &MemoExpressionHandle::GetOutputBindings() const {
 	CheckCurrent();
-	return outputs;
+	// Only reordered layouts own a separate binding vector.
+	return outputs.empty() ? memo.GetOperatorSnapshot(expression).GetOutputBindings() : outputs;
 }
 
 const vector<vector<ColumnBinding>> &MemoExpressionHandle::GetChildBindings() const {

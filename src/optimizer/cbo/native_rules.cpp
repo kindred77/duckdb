@@ -244,9 +244,17 @@ void ChargeCommonExpressionCopy(const Expression &expression, const std::functio
 }
 
 //! Keep selected occurrence paths disjoint so each shared slot can be evaluated against the original input.
-map<vector<idx_t>, idx_t> SelectSharedOccurrences(vector<CommonSubExpression> &expressions,
+map<vector<idx_t>, idx_t> SelectSharedOccurrences(const vector<CommonSubExpression> &expressions,
                                                   const std::function<void()> &checkpoint) {
-	std::sort(expressions.begin(), expressions.end(), [&](const CommonSubExpression &a, const CommonSubExpression &b) {
+	// A budget stop during sorting or selection must leave the completed analysis intact.
+	vector<idx_t> order;
+	for (idx_t i = 0; i < expressions.size(); i++) {
+		checkpoint();
+		order.push_back(i);
+	}
+	std::sort(order.begin(), order.end(), [&](idx_t left, idx_t right) {
+		const auto &a = expressions[left];
+		const auto &b = expressions[right];
 		checkpoint();
 		if (a.node_count != b.node_count) {
 			return a.node_count > b.node_count;
@@ -262,8 +270,8 @@ map<vector<idx_t>, idx_t> SelectSharedOccurrences(vector<CommonSubExpression> &e
 		const auto &prefix = std::prev(previous)->first;
 		return prefix.size() <= path.size() && std::equal(prefix.begin(), prefix.end(), path.begin());
 	};
-	for (idx_t i = 0; i < expressions.size(); i++) {
-		auto &occurrences = expressions[i].occurrences;
+	for (auto i : order) {
+		const auto &occurrences = expressions[i].occurrences;
 		const auto &conditional = expressions[i].conditional_occurrences;
 		checkpoint();
 		optional_idx first;
@@ -287,11 +295,11 @@ map<vector<idx_t>, idx_t> SelectSharedOccurrences(vector<CommonSubExpression> &e
 			}
 			if (!shared) {
 				checkpoint();
-				selected.emplace(std::move(occurrences[first.GetIndex()]), i);
+				selected.emplace(occurrences[first.GetIndex()], i);
 				shared = true;
 			}
 			checkpoint();
-			selected.emplace(std::move(occurrences[j]), i);
+			selected.emplace(occurrences[j], i);
 		}
 	}
 	return selected;
@@ -453,17 +461,19 @@ struct CommonExpressionGeneration {
 			}
 		};
 		try {
-			if (occurrences.empty()) {
+			if (analysis.expressions.empty()) {
 				auto result = handle->AnalyzeCommonSubExpressions(inputs);
 				if (!result || result->expressions.empty() ||
 				    context.memo.GetOperatorSnapshot(binding.expression).RequiresSeparateEvaluation()) {
 					return;
 				}
-				occurrences = SelectSharedOccurrences(result->expressions, checkpoint);
+				analysis = std::move(*result);
+			}
+			if (occurrences.empty()) {
+				occurrences = SelectSharedOccurrences(analysis.expressions, checkpoint);
 				if (occurrences.empty()) {
 					return;
 				}
-				analysis = std::move(*result);
 			}
 			Build(binding, context, emit, *handle, checkpoint);
 		} catch (const CommonSubExpressionGenerationStopped &) {

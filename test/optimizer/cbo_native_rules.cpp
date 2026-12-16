@@ -192,7 +192,7 @@ TEST_CASE("CBO common expression generation resumes after occurrence selection",
 			generation = budget.GetConsumedWork(SearchWork::GENERATE);
 		} else {
 			REQUIRE(generation > 3);
-			const auto slice = wide ? idx_t(64) : generation - 3;
+			const auto slice = wide ? idx_t(GENERATE(63, 64, 65)) : generation - 3;
 			CAPTURE(generation, slice);
 			auto result = SchedulerResult::BUDGET_EXHAUSTED;
 			bool interrupted = false;

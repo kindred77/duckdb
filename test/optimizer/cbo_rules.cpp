@@ -465,6 +465,48 @@ TEST_CASE("Memo sharing preserves distinct constant representations", "[cbo][cbo
 	con.Rollback();
 }
 
+TEST_CASE("Memo handles borrow wide outputs in matching coordinates and restore reordered bindings",
+          "[cbo][cbo_output_layout][cbo_handle_outputs]") {
+	const auto mode = GENERATE(0, 1, 2);
+	CAPTURE(mode);
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	constexpr idx_t width = 129;
+	auto insert = [&](idx_t table, idx_t shift) {
+		vector<unique_ptr<Expression>> values;
+		for (idx_t i = 0; i < width; i++) {
+			values.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(int32_t((i + shift) % width))));
+		}
+		auto plan = make_uniq<LogicalProjection>(TableIndex(table), std::move(values));
+		plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		return memo.InsertLogicalPlan(std::move(plan));
+	};
+	auto shift = mode == 2 ? 1 : 0;
+	auto source = insert(1, shift);
+	auto expression = memo.GetRepresentativeExpressionId(source);
+	auto group = source;
+	if (mode != 0) {
+		group = insert(2, 0);
+		vector<idx_t> mapping;
+		for (idx_t i = 0; i < width; i++) {
+			mapping.push_back((i + shift) % width);
+		}
+		memo.MergeGroups(group, source, mapping);
+	}
+	SearchBudget budget(*con.context, 10000);
+	SearchBudget::WorkScope scope(budget, shift ? 10000 : 16, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+	auto handle = MemoExpressionHandle::Attach(memo, group, expression, budget);
+	REQUIRE(handle);
+	auto &original = memo.GetOperatorSnapshot(expression).GetOutputBindings();
+	auto &outputs = handle->GetOutputBindings();
+	REQUIRE(outputs.size() == width);
+	CHECK(RefersToSameObject(outputs, original) == (shift == 0));
+	for (idx_t i = 0; i < width; i++) {
+		CHECK(outputs[i] == original[(i + width - shift) % width]);
+	}
+}
+
 TEST_CASE("Memo CSE needs only the visibility pass when no pair can exist",
           "[cbo][cbo_cse_analysis][cbo_cse_single_pass]") {
 	const bool aggregate = GENERATE(false, true);
