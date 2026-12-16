@@ -39,3 +39,17 @@
 独立提交f314b4192a7，推送遇远端73ec73e3ecc前进；审查后正常合并28fde3ccd27。CBO等成本深层计划比较保留未遍历pair/visited及累计100000上限，依赖环检查只续同起终点，新边或完成即清除进度；初始/最终强制比较保持。公共调度头真实六目标13步80.967秒重建；dml_stage_resume_merge_green_01六项6秒/0skip/冻结通过，覆盖PK冻结、source/谓词工作量、staged、同值Delta和nullable IN SQL文件；dml_stage_resume_merge_cli_01二十四项实际RBO/CBO SQL结果及冻结通过。core C++仍OFF，不把远端深链单元测试数记为本机结果；Linux未运行。
 
 源/六模块/cache及调度头/源单列integrated_image，原诊断仍绑定diagnostic_image，不用集成后身份重贴原计时，不重跑原宽表诊断或P0长窗。P0/P1/P2剩余队列保持。
+## 单列宽字符串更新复核
+
+Windows Release f882f2f1a71 对应 update_ordinals_01 冻结镜像。复用 wide_delta_stage_compare_smoke 和 DUCKDB_ROCKS_TUNING_STAGE_TRACE=1。F:/db_test_data/storage_tuning_20261213 下 runs/column_stage_trace_01 一项通过，零跳过，镜像未变。evidence/column_stage_20261217a/analyze.py 复用上轮解析，80 批、80 组、1100 列合并事件和 320 个阶段记录通过校验。operators.py 复核 update_ordinals_a1、b1 及新诊断画像。
+
+column_128 为 id 范围 [1408,1536) 更新 v0 长字符串。以下是 update_ordinals_b1 两份预编译首轮算子画像，每条只采一次，不与后续八次非画像中位直接相减。
+
+|路径|扫描 ms|投影 ms|UPDATE ms|输入与输出|
+|---|---:|---:|---:|---|
+|Rocks|1.4425|0.3553|2.7994|8 页 8192 候选，过滤后 128 行|
+|原生|0.0648|0.5370|0.1248|Index Scan 扫描并输出 128 行|
+
+原生节点名为 SEQ_SCAN，按 extra_info.Type 和 rows_scanned 判断实际路径。Rocks 以扩展计数为准，通用 rows_scanned 为零，不能据此判定没有扫描。目标编码 128 次合计 13.2 μs。独立 DEBUG 诊断中，预编译八次中位批校验阶段 0.041 ms、目标解析阶段 0.276 ms、统计置脏 0.018 ms、Delta 处理 2.405 ms。旧值 398 行 2262435 B，新输入 128 行，完整输出 526 行 3059529 B。解码含旧值散写 0.590 ms，新值散写 0.208 ms，编码 0.884 ms。各段中位独立，不能相加推算总成本。该例不能外推为窄固定列或无主键表表现。
+
+下一步沿 rocks_scan.cpp 的过滤绑定与游标计划核对范围条件在哪一步失去剪枝机会，保留完整原生过滤、目标定位和可见性。长字符串累计编码另行保留。未改生产代码或启用新的过滤策略。
