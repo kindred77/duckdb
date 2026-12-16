@@ -2303,15 +2303,12 @@ void Memo::RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpression
 		unordered_map<hash_t, vector<GroupExpressionId>> rebuilt;
 		bool merged = false;
 		for (idx_t i = 0; i < expressions.size() && !merged; i++) {
-			if (!expressions[i]->snapshot) {
+			// Merges move live members to their representative. Only retired logical members leave the list.
+			if (!expressions[i]->snapshot || expressions[i]->duplicate.IsValid()) {
 				continue;
 			}
 			auto id = GroupExpressionId(i);
 			auto group = ResolveGroup(expressions[i]->group);
-			auto &members = groups[group.index]->expressions;
-			if (std::find(members.begin(), members.end(), id) == members.end()) {
-				continue;
-			}
 			auto hash = HashGroupExpression(*expressions[i]);
 			auto &bucket = rebuilt[hash];
 			bool duplicate = false;
@@ -2324,8 +2321,11 @@ void Memo::RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpression
 						removed = other;
 						other = id;
 					}
-					auto member = std::find(members.begin(), members.end(), removed);
-					D_ASSERT(member != members.end());
+					auto &members = groups[group.index]->expressions;
+					auto member =
+					    std::lower_bound(members.begin(), members.end(), removed,
+					                     [](GroupExpressionId a, GroupExpressionId b) { return a.index < b.index; });
+					D_ASSERT(member != members.end() && *member == removed);
 					members.erase(member);
 					duplicate_changes.emplace_back(removed, expressions[removed.index]->duplicate);
 					expressions[removed.index]->duplicate = other;
@@ -2375,7 +2375,8 @@ void Memo::RebuildExpressionIndex(vector<pair<GroupExpressionId, GroupExpression
 			}
 		}
 		if (!merged) {
-			index = std::move(rebuilt);
+			// Publish only after congruence closure. No merge step mutates the alias index.
+			index.swap(rebuilt);
 			return;
 		}
 	}
@@ -2403,8 +2404,6 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
 		logical_versions.push_back(group->logical_properties_version);
 		member_versions.push_back(group->logical_members_version);
 	}
-	auto old_index = index;
-	auto old_alias_index = alias_index;
 	auto old_epoch = binding_epoch;
 	auto old_revision = logical_revision;
 	vector<pair<GroupExpressionId, GroupExpressionId>> duplicate_changes;
@@ -2428,8 +2427,6 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
 			groups[i]->logical_members_version = member_versions[i];
 		}
 		binding_epoch++;
-		index = std::move(old_index);
-		alias_index = std::move(old_alias_index);
 		// Invalidate readers that observed a provisional merge.
 		next_logical_properties_version++;
 		logical_revision = old_revision;

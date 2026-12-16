@@ -3202,6 +3202,15 @@ TEST_CASE("CBO generated binding history follows retired roots and retains new c
 	CHECK(memo.ResolveExpression(retired) == retired);
 	CHECK(memo.ResolveGroup(left) != memo.ResolveGroup(right));
 	CHECK(memo.ResolveGroup(left_root) != memo.ResolveGroup(right_root));
+	// A failed rebuild must leave both original hash buckets available for interning.
+	const auto groups_before = memo.GetGroupCount();
+	const auto members_before = memo.GetExpressionCount();
+	const auto version_before = memo.GetVersion();
+	CHECK(parent(10, left) == left_root);
+	CHECK(parent(10, right) == right_root);
+	CHECK(memo.GetGroupCount() == groups_before);
+	CHECK(memo.GetExpressionCount() == members_before);
+	CHECK(memo.GetVersion() == version_before);
 	REQUIRE(rules.ApplyRule(retired, id) == NativeRuleResult::COMPLETED);
 	CHECK(generations == 1);
 	memo.MergeGroups(left, right);
