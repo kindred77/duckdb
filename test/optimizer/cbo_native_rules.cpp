@@ -248,6 +248,35 @@ TEST_CASE("CBO common expression generation resumes after occurrence selection",
 	con.Rollback();
 }
 
+static unique_ptr<LogicalOperator> GenerateDenseCSE(Planner &planner, ClientContext &context, Optimizer &optimizer,
+                                                    NativeRuleRegistry &registry, bool sliced, idx_t slice,
+                                                    idx_t max_stages, idx_t max_work) {
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(planner.plan->Copy(context));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(context, max_work);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	if (sliced) {
+		auto status = SchedulerResult::BUDGET_EXHAUSTED;
+		for (idx_t i = 0; i < max_stages && status != SchedulerResult::COMPLETED; i++) {
+			const auto before = budget.GetConsumedWork();
+			SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			status = search.Explore(root);
+			REQUIRE(budget.GetConsumedWork() - before <= slice);
+			if (search.GetCandidateRecords().empty()) {
+				REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
+			}
+		}
+		REQUIRE(status == SchedulerResult::COMPLETED);
+	} else {
+		REQUIRE(search.ApplyRule(source, RuleId(0)) == NativeRuleResult::COMPLETED);
+	}
+	REQUIRE(search.GetCandidateRecords().size() == 1);
+	auto &candidate = search.GetCandidateRecords()[0];
+	REQUIRE(candidate.source == source);
+	return memo.ExtractLogicalPlan(candidate.insertion.expression, *planner.binder, budget);
+}
+
 TEST_CASE("Dense projection CSE resumes counting and disjoint occurrence selection",
           "[cbo][cbo_native_rules][cbo_dense_cse]") {
 	const idx_t classes = GENERATE(1, 64);
@@ -272,30 +301,7 @@ TEST_CASE("Dense projection CSE resumes counting and disjoint occurrence selecti
 	RegisterNativeCommonSubExpressionRules(registry);
 	for (const bool sliced : {false, true}) {
 		CAPTURE(sliced);
-		Memo memo;
-		auto root = memo.InsertLogicalPlan(planner.plan->Copy(*con.context));
-		auto source = memo.GetRepresentativeExpressionId(root);
-		SearchBudget budget(*con.context, 50000);
-		NativeRuleSearch search(optimizer, memo, budget, registry);
-		if (sliced) {
-			auto status = SchedulerResult::BUDGET_EXHAUSTED;
-			for (idx_t i = 0; i < 512 && status != SchedulerResult::COMPLETED; i++) {
-				const auto before = budget.GetConsumedWork();
-				SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-				status = search.Explore(root);
-				REQUIRE(budget.GetConsumedWork() - before <= slice);
-				if (search.GetCandidateRecords().empty()) {
-					REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
-				}
-			}
-			REQUIRE(status == SchedulerResult::COMPLETED);
-		} else {
-			REQUIRE(search.ApplyRule(source, RuleId(0)) == NativeRuleResult::COMPLETED);
-		}
-		REQUIRE(search.GetCandidateRecords().size() == 1);
-		auto &candidate = search.GetCandidateRecords()[0];
-		REQUIRE(candidate.source == source);
-		auto shared = memo.ExtractLogicalPlan(candidate.insertion.expression, *planner.binder, budget);
+		auto shared = GenerateDenseCSE(planner, *con.context, optimizer, registry, sliced, slice, 512, 50000);
 		REQUIRE(shared->children.at(0)->expressions.size() == classes);
 		REQUIRE(shared->expressions.size() == 128);
 		for (idx_t i = 0; i < 128; i++) {
@@ -310,6 +316,70 @@ TEST_CASE("Dense projection CSE resumes counting and disjoint occurrence selecti
 			for (idx_t column = 0; column < 128; column++) {
 				CHECK(rows.GetValue(column, row) == Value::TINYINT(row == 0 ? 0 : 1));
 			}
+		}
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CSE resumes nested hash collisions without sharing unequal constants",
+          "[cbo][cbo_native_rules][cbo_cse_collision]") {
+	const idx_t slice = GENERATE(47, 64);
+	CAPTURE(slice);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT hash(hash(NULL::INTERVAL, i)) FROM range(1) t(i)");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto &plan = planner.plan;
+	auto prototype = std::move(plan->expressions.at(0));
+	plan->expressions.clear();
+	constexpr idx_t classes = 32;
+	for (idx_t i = 0; i < classes; i++) {
+		auto expression = prototype->Copy();
+		auto &inner = expression->Cast<BoundFunctionExpression>().GetChildrenMutable().at(0);
+		// The raw interval hash XORs the month and day hashes, so equal fields cancel.
+		inner->Cast<BoundFunctionExpression>().GetChildrenMutable().at(0) =
+		    make_uniq<BoundConstantExpression>(Value::INTERVAL(int32_t(i), int32_t(i), 0));
+		if (i) {
+			REQUIRE(expression->Hash() == plan->expressions.front()->Hash());
+			REQUIRE_FALSE(expression->Equals(*plan->expressions.front()));
+		}
+		plan->expressions.push_back(std::move(expression));
+	}
+	for (idx_t i = classes; i > 0; i--) {
+		plan->expressions.push_back(plan->expressions[i - 1]->Copy());
+	}
+	plan->ResolveOperatorTypesFromChildren();
+	auto baseline = con.Query("SELECT hash(hash(to_months(j::INT) + to_days(j::INT), 0::BIGINT)) "
+	                          "FROM range(32) t(j) ORDER BY j");
+	REQUIRE_NO_FAIL(*baseline);
+	REQUIRE(baseline->Collection().Count() == classes);
+	vector<Value> expected;
+	for (idx_t i = 0; i < classes; i++) {
+		expected.push_back(baseline->Collection().GetValue(0, i));
+	}
+	REQUIRE(expected.front() != expected.back());
+	Optimizer optimizer(*planner.binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeCommonSubExpressionRules(registry);
+	for (const bool sliced : {false, true}) {
+		CAPTURE(sliced);
+		auto shared = GenerateDenseCSE(planner, *con.context, optimizer, registry, sliced, slice, 1024, 100000);
+		REQUIRE(shared->children.at(0)->expressions.size() == classes);
+		REQUIRE(shared->expressions.size() == 2 * classes);
+		for (idx_t i = 0; i < 2 * classes; i++) {
+			const auto slot = i < classes ? i : 2 * classes - 1 - i;
+			CHECK(shared->expressions[i]->Cast<BoundColumnRefExpression>().Binding().column_index ==
+			      ProjectionIndex(slot));
+		}
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(shared)));
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		REQUIRE(result->Collection().ColumnCount() == 2 * classes);
+		for (idx_t i = 0; i < 2 * classes; i++) {
+			CHECK(result->Collection().GetValue(i, 0) == expected[i < classes ? i : 2 * classes - 1 - i]);
 		}
 	}
 	con.Rollback();

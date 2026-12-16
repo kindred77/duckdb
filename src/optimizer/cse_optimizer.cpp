@@ -45,6 +45,8 @@ struct CSEProjectionCounts {
 	vector<CSEOccurrencePaths> paths;
 	idx_t root = 0;
 	idx_t recorded = 0;
+	optional<hash_t> pending_hash;
+	idx_t collision = 0;
 	idx_t collected = 0;
 	vector<CommonSubExpression> expressions;
 
@@ -108,20 +110,26 @@ struct CSEAnalysisState {
 		if (visited++ < counts->recorded) {
 			return;
 		}
-		const auto hash = CSEExpressionHash {&checkpoint}(expr);
-		auto &bucket = counts->buckets[hash];
-		for (auto entry : bucket) {
+		if (!counts->pending_hash) {
+			counts->pending_hash = CSEExpressionHash {&checkpoint}(expr);
+		}
+		auto &bucket = counts->buckets[*counts->pending_hash];
+		// Only advance past a representative after the complete comparison rejects it.
+		auto &collision = counts->collision;
+		for (; collision < bucket.size(); collision++) {
+			const auto entry = bucket[collision];
 			const auto &representative = counts->Resolve(*projection, entry, checkpoint);
 			if (SharedExpressionEquality {&checkpoint}(expr, representative)) {
 				counts->paths[entry].Append(path, conditional);
-				counts->recorded++;
-				return;
+				break;
 			}
 		}
-		if (!conditional) {
+		if (collision == bucket.size() && !conditional) {
 			bucket.push_back(counts->paths.size());
 			counts->paths.push_back({path, {}, {}});
 		}
+		counts->pending_hash = nullopt;
+		collision = 0;
 		counts->recorded++;
 	}
 
