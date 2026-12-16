@@ -50,3 +50,22 @@ analyze.py复算RED、十项不同相邻检查、640计时、20画像、搜索�
 原正常ABBA与20画像仍绑定原before/candidate镜像；不将远端CSE变化混入本切片性能，不重复正常矩阵或P0长窗。本机core C++ OFF，远端宽聚合/分组集测试不冒称本机已执行，Linux未测。原P0/P1/P2剩余目标保持active。
 
 最终同步补记：审查并合入远端d118cb987d9的CSE子树计费/比较进度恢复，pk_cbo_followup_final_merge_build_01六目标重建、final_merge_green_01五项实际搜索/绑定身份/SQL检查与final_merge_cli_01二十四项RBO/CBO重放通过，输入冻结/零跳过；final_integrated_image独立归档。完整搜索COMPLETED检查保留，原正常性能仍绑定旧before/candidate模块，不重复ABBA，原P0/P1/P2继续。
+## 剩余规划成本取证（2026-12-16）
+
+原完整搜索探针在搜索后额外调用候选回调，不用于实际SQL回调次数或时间归因。本轮沿用公共SQL重放、只读32768行数据及既有DEBUG Logger/Profiler，在真实规划窗口记录lookup与work回调。lookup的p0为资格/冻结表达式及键集准备累计时间，p1含工作量估算；work的p0含缓存查找/事实捕获，p1再含列解析/工作区准备；total为整个回调。各标记均为入口起累计纳秒，未到达标记为0；lookup包含work，禁止相加冒充独立CPU。拒绝/异常退出也记录，日志写入失败不覆盖查询结果。关闭DEBUG不启动时钟、不格式化消息。原缓存、成本、资格、格式与预算保持。
+
+定向验证覆盖原编译谓词、lookup冻结及完整搜索；实际SQL覆盖OR、128键IN、点查和非PK条件聚合，先预热再独立诊断，日志与正常计时分开。仅作成本归因，不宣称性能提升；不重跑容量或600秒公平性窗口。产物继续放F盘独立目录，后续依据测量再决定算法改动。
+
+本轮完成：六目标实际8步重建24.758秒，3项谓词/SQL/lookup门及1项完整搜索均通过、0skip。`planning_callback_sql_01`因Shell默认日志sink不可查询而失败，原run保留；v2在开启日志前显式选memory sink，`planning_callback_sql_02`十个case、40行精确结果/十份画像通过。诊断产物及独立模块/源码镜像在`F:/db_test_data/storage_tuning_20261213/evidence/planning_callbacks_20261216a`，`analyze.py`/`summary.json`核对源/模块/只读数据哈希及回调格式，不使用额外手工调用候选的旧探针作为实际SQL耗时。
+
+| 实际CBO SQL | physical_planner父阶段ms | work次数/总ms | lookup次数/总ms |
+| --- | ---: | ---: | ---: |
+| 小OR | 43.017 | 71 / 0.640 | 12 / 0.140 |
+| 单点 | 11.259 | 43 / 1.198 | 7 / 0.143 |
+| 非PK length条件聚合 | 3.522 | 20 / 0.473 | 4 / 0.003 |
+| 128键IN | 144.199 | 71 / 0.615 | 12 / 0.658 |
+| 同IN含NULL | 143.022 | 71 / 0.609 | 12 / 0.660 |
+
+work包含首次事实捕获；IN的p0累计约0.432ms，后续列准备约0.059ms，整个work仍约0.615ms。lookup的p0键集/冻结准备约0.457ms，total约0.658ms。嵌套时间不相加，记录为墙钟而非独占CPU；Logger写出成本亦不全部包含于total。即使整体消除这些回调，其上限仍远小于IN父阶段约144ms，不能据此优先新增元数据缓存或改变lookup成本。下一细分CBO搜索、表达式处理及其余候选构建；尚未将差额定位到某个具体函数。
+
+关闭DEBUG的`planning_callback_normal_01`四case、400行/160计时通过，正常中位Rocks RBO五查询1/1/4/3/3ms、CBO43/7/7/155/155ms，Native RBO1/1/2/3/3ms、CBO8/3/4/28/28ms。个别CBO计时慢化保留；只作可运行性及量级核对，没有用单轮代替ABBA宣布增益/零回退。全部冻结输入（含外部只读数据）在完整搜索门后复算仍一致；Linux及核心C++门未执行。P0公平性/更广容量、其他P1/P2与原设计边界保持。

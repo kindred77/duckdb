@@ -1,5 +1,6 @@
 #include "rocks_planning_facts.hpp"
 #include "rocks_scan_work.hpp"
+#include "rocks_planning_profile.hpp"
 #include "../storage/storage_reservation.hpp"
 #include "../storage/workspace_limit.h"
 #include "duckdb/common/error_data.hpp"
@@ -467,6 +468,7 @@ EstimateRocksScanWork(ClientContext &context, const LogicalGet &get, shared_ptr<
                       optional_ptr<const vector<ColumnPredicate>> predicates, optional_ptr<const StagedScanWork> staged,
                       shared_ptr<PlanningFactsState> facts, std::optional<idx_t> facts_source,
                       std::optional<idx_t> lookup_key_bytes, idx_t lookup_keys) {
+	PlanningCallbackProfiler profile(context, "work");
 	try {
 		context.InterruptCheck();
 		for (const auto &column : get.GetColumnIds()) {
@@ -483,6 +485,7 @@ EstimateRocksScanWork(ClientContext &context, const LogicalGet &get, shared_ptr<
 			return nullptr;
 		}
 		Capture(*source, cache, context, facts, facts_source);
+		profile.Mark(0);
 		if (!source->complete) {
 			return nullptr;
 		}
@@ -507,6 +510,7 @@ EstimateRocksScanWork(ClientContext &context, const LogicalGet &get, shared_ptr<
 		}
 		std::sort(columns.begin(), columns.end());
 		columns.erase(std::unique(columns.begin(), columns.end()), columns.end());
+		profile.Mark(1);
 		if (lookup_key_bytes) {
 			// LookupColumns always reads the PK, even when every value column is pruned.
 			if (columns.empty() || columns.front() != 0) {
