@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/binding_prefix_index.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "test_exception_matcher.hpp"
@@ -513,6 +514,77 @@ TEST_CASE("CBO selected scan members freeze cached columns only at publication",
 	auto repeated = provider.GetPlanStatisticsSnapshot(member, root, {});
 	CHECK(*repeated == *selected);
 	CHECK(*calls == 1);
+	con.Rollback();
+}
+
+TEST_CASE("CBO binding lookup resumes a frozen prefix and keeps the first duplicate",
+          "[cbo][cbo_statistics][cbo_binding_prefix]") {
+	BindingPrefixIndex index;
+	vector<ColumnBinding> bindings;
+	for (idx_t i = 0; i < 128; i++) {
+		bindings.emplace_back(TableIndex(1), ProjectionIndex(i % 64));
+	}
+	idx_t work = 0;
+	auto checkpoint = [&]() {
+		work++;
+	};
+	CHECK(index.Find(bindings, bindings[7], checkpoint) == optional_idx(7));
+	CHECK(work == 8);
+	const ColumnBinding missing(TableIndex(2), ProjectionIndex(0));
+	CHECK_THROWS_MATCHES(
+	    index.Find(bindings, missing,
+	               [&]() {
+		               if (work == 32) {
+			               throw InterruptException();
+		               }
+		               checkpoint();
+	               }),
+	    std::exception,
+	    ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains(InterruptException::INTERRUPT_MESSAGE)));
+	CHECK_FALSE(index.Find(bindings, missing, checkpoint).IsValid());
+	for (idx_t i = 0; i < bindings.size(); i++) {
+		CHECK(index.Find(bindings, bindings[i], checkpoint) == optional_idx(i % 64));
+	}
+	CHECK(work == bindings.size());
+	BindingPrefixIndex reordered;
+	std::swap(bindings[0], bindings[63]);
+	CHECK(reordered.Find(bindings, bindings[62], checkpoint) == optional_idx(62));
+	CHECK_FALSE(reordered.Find(bindings, missing, checkpoint).IsValid());
+	CHECK(reordered.Find(bindings, bindings[64], checkpoint) == optional_idx(63));
+	CHECK(reordered.Find(bindings, bindings[127], checkpoint) == optional_idx(0));
+	CHECK(work == 2 * bindings.size());
+}
+
+TEST_CASE("CBO wide projections inherit reordered and repeated column bounds",
+          "[cbo][cbo_statistics][cbo_binding_prefix]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto scan = StatisticsScan(make_shared_ptr<idx_t>(0), true, LogicalType::INTEGER, 64);
+	scan->function.statistics = [](ClientContext &, const FunctionData *, column_t id) {
+		auto stats = NumericStats::CreateUnknown(LogicalType::INTEGER);
+		NumericStats::SetMin(stats, Value::INTEGER(NumericCast<int32_t>(id)));
+		NumericStats::SetMax(stats, Value::INTEGER(NumericCast<int32_t>(id)));
+		return make_uniq<BaseStatistics>(std::move(stats));
+	};
+	vector<unique_ptr<Expression>> columns;
+	for (idx_t i = 0; i < 128; i++) {
+		columns.push_back(make_uniq<BoundColumnRefExpression>(
+		    LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(63 - i % 64))));
+	}
+	auto plan = make_uniq<LogicalProjection>(TableIndex(2), std::move(columns));
+	plan->children.push_back(std::move(scan));
+	plan->ResolveOperatorTypes();
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto view = provider.GetGroupStatistics(root);
+	REQUIRE(view.columns.size() == 128);
+	for (idx_t i = 0; i < view.columns.size(); i++) {
+		REQUIRE(view.columns[i].statistics);
+		CHECK(NumericStats::Min(*view.columns[i].statistics) == Value::INTEGER(NumericCast<int32_t>(63 - i % 64)));
+	}
 	con.Rollback();
 }
 

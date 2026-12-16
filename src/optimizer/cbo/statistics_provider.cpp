@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/binding_prefix_index.hpp"
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -1993,6 +1994,7 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 	} else if (shape.type == LogicalOperatorType::LOGICAL_PROJECTION) {
 		origins.resize(result.relation.columns.size());
 	}
+	vector<BindingPrefixIndex> input_indexes;
 	for (idx_t i = 0; i < result.relation.columns.size(); i++) {
 		budget.RecordMandatoryWork();
 		NativeColumnStatistics column;
@@ -2005,18 +2007,6 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		optional<ColumnBinding> input_binding;
 		const bool own_scan_column = shape.type == LogicalOperatorType::LOGICAL_GET &&
 		                             relation_column.binding.table_index == shape.Cast<LogicalGet>().table_index;
-		if (shape.type == LogicalOperatorType::LOGICAL_PROJECTION &&
-		    node->expressions[i]->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
-			column.statistics = make_shared_ptr<BaseStatistics>(
-			    BaseStatistics::FromConstant(node->expressions[i]->Cast<BoundConstantExpression>().GetValue()));
-		} else if (i < group_metadata.size()) {
-			column.statistics = group_metadata[i];
-		} else if ((own_scan_column || shape.type == LogicalOperatorType::LOGICAL_PROJECTION ||
-		            shape.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) &&
-		           relation_column.base_stats &&
-		           relation_column.base_stats->GetType().EqualsIncludingCollation(column.type)) {
-			column.statistics = make_shared_ptr<BaseStatistics>(relation_column.base_stats->Copy());
-		}
 		if (shape.type == LogicalOperatorType::LOGICAL_GET && !own_scan_column) {
 			input_binding = relation_column.binding;
 		} else if (shape.type == LogicalOperatorType::LOGICAL_PROJECTION) {
@@ -2040,15 +2030,28 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		            node->Cast<LogicalComparisonJoin>().join_type == JoinType::INNER)) {
 			input_binding = result.relation.columns[i].binding;
 		}
+		bool inherited = false;
 		if (input_binding) {
 			for (idx_t child_index = 0; child_index < children.size(); child_index++) {
 				auto &child = children[child_index];
-				auto slot = child.relation.FindColumn(*input_binding);
+				const auto &columns = child.relation.columns;
+				optional_idx slot;
+				if (columns.size() <= 16 || result.relation.columns.size() <= 16) {
+					slot = child.relation.FindColumn(*input_binding);
+				} else {
+					if (input_indexes.empty()) {
+						input_indexes.resize(children.size());
+					}
+					slot = input_indexes[child_index].Find(
+					    columns.size(), *input_binding, [&](idx_t index) { return columns[index].binding; },
+					    [&]() { budget.RecordMandatoryWork(); });
+				}
 				if (!slot.IsValid()) {
 					continue;
 				}
 				auto &source = child.columns[slot.GetIndex()];
 				if (column.type.EqualsIncludingCollation(source.type)) {
+					inherited = true;
 					column.statistics = source.statistics;
 					if (shape.type == LogicalOperatorType::LOGICAL_PROJECTION &&
 					    slot.GetIndex() < child_origins[child_index].size()) {
@@ -2060,6 +2063,21 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 					}
 				}
 				break;
+			}
+		}
+		// An inherited column may intentionally carry no metadata.
+		if (!inherited) {
+			if (shape.type == LogicalOperatorType::LOGICAL_PROJECTION &&
+			    node->expressions[i]->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+				column.statistics = make_shared_ptr<BaseStatistics>(
+				    BaseStatistics::FromConstant(node->expressions[i]->Cast<BoundConstantExpression>().GetValue()));
+			} else if (i < group_metadata.size()) {
+				column.statistics = group_metadata[i];
+			} else if ((own_scan_column || shape.type == LogicalOperatorType::LOGICAL_PROJECTION ||
+			            shape.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) &&
+			           relation_column.base_stats &&
+			           relation_column.base_stats->GetType().EqualsIncludingCollation(column.type)) {
+				column.statistics = make_shared_ptr<BaseStatistics>(relation_column.base_stats->Copy());
 			}
 		}
 		auto domain_bound = result.relation.columns[i].semi_anti_join_domain_evidence.GetDomainBound();

@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/binding_prefix_index.hpp"
 #include "duckdb/optimizer/row_number_rewriter.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -77,28 +78,6 @@ bool AggregateMatchPreservesEvaluation(const MemoBinding &binding, NativeRuleCon
 }
 
 struct AggregateProofProgress {
-	struct Positions {
-		column_binding_map_t<idx_t> slots;
-		idx_t next = 0;
-
-		optional<idx_t> Find(const vector<ColumnBinding> &bindings, ColumnBinding key,
-		                     const std::function<void()> &checkpoint) {
-			auto found = slots.find(key);
-			if (found != slots.end()) {
-				return found->second;
-			}
-			// Index each frozen prefix once, preserving the first occurrence of duplicate bindings.
-			while (next < bindings.size()) {
-				checkpoint();
-				auto index = next++;
-				slots.emplace(bindings[index], index);
-				if (bindings[index] == key) {
-					return index;
-				}
-			}
-			return {};
-		}
-	};
 	struct Cursor {
 		optional<GroupId> group;
 		idx_t depth = 0;
@@ -114,8 +93,8 @@ struct AggregateProofProgress {
 			mapped = false;
 		}
 	};
-	unordered_map<idx_t, Positions> inputs;
-	unordered_map<idx_t, Positions> aliases;
+	unordered_map<idx_t, BindingPrefixIndex> inputs;
+	unordered_map<idx_t, BindingPrefixIndex> aliases;
 	Cursor cursor;
 };
 
@@ -136,11 +115,11 @@ bool ProveAggregateColumn(NativeRuleContext &context, NativeRuleFragment &fragme
 	auto &cursor = state.cursor;
 	if (!cursor.group) {
 		auto slot = state.inputs[group.index].Find(memo.GetOriginalOutputBindings(group), column.Binding(), checkpoint);
-		if (!slot) {
+		if (!slot.IsValid()) {
 			return false;
 		}
 		cursor.group = group;
-		cursor.slot = *slot;
+		cursor.slot = slot.GetIndex();
 	}
 	// Follow only direct aliases. A join, computed value or unknown producer cannot prove non-nullability.
 	for (; cursor.depth < memo.GetMaximumDepth(); cursor.depth++) {
@@ -190,10 +169,10 @@ bool ProveAggregateColumn(NativeRuleContext &context, NativeRuleFragment &fragme
 		}
 		auto &child = snapshot.GetChildOutputBindings().at(0);
 		auto target = state.aliases[expression.index].Find(child, alias.Binding(), checkpoint);
-		if (!target) {
+		if (!target.IsValid()) {
 			return false;
 		}
-		cursor.Advance(memo.GetChildGroups(expression).at(0), *target);
+		cursor.Advance(memo.GetChildGroups(expression).at(0), target.GetIndex());
 	}
 	return false;
 }
