@@ -18,9 +18,20 @@ namespace duckdb {
 class Binder;
 struct CSEOperatorCounts;
 
+struct CSEPathIndex {
+	struct Entry {
+		uint32_t parent;
+		uint32_t slot;
+	};
+	//! One entry per node in preorder. Roots are their own parent.
+	vector<Entry> entries;
+
+	vector<idx_t> GetPath(idx_t node) const;
+};
+
 struct CommonSubExpression {
-	//! Root expression index followed by child indices in visitor order. The first occurrence is unconditional.
-	vector<vector<idx_t>> occurrences;
+	//! Preorder node indices. The first occurrence is unconditional.
+	vector<uint32_t> occurrences;
 	idx_t node_count;
 	vector<ColumnBinding> input_bindings;
 	//! Indices in visitor order that cannot start an eager slot after an outer occurrence was selected.
@@ -28,6 +39,7 @@ struct CommonSubExpression {
 };
 
 struct CommonSubExpressionAnalysis {
+	CSEPathIndex paths;
 	vector<CommonSubExpression> expressions;
 	//! Per-root copy and rewrite work before selected subtrees are replaced by slots.
 	vector<idx_t> root_work;
