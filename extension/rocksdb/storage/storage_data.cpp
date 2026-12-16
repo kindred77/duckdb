@@ -1302,7 +1302,7 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 				for (idx_t index = 0; index < old.Count(); ++index) {
 					old_targets.push_back(presence.rank(old.Position(index).ordinal) - 1);
 				}
-				// previous_bytes stays pinned until EncodeDeltaRecord has copied the merged strings.
+				// previous_bytes stays alive until encoding has copied the merged strings.
 				InitializeDeltaMergeColumn(old.Values(), domain.manager.GetBufferAllocator(), merged, old_targets,
 				                           policy.page_max_bytes);
 				durations[2] = mark();
@@ -1315,12 +1315,8 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 				ScatterStorageColumn(selected, scatter, merged);
 				transaction.write_metrics.delta_input_values_scattered += positions.size();
 				durations[4] = mark();
-				vector<DeltaPosition> merged_positions;
-				for (auto ordinal : presence) {
-					merged_positions.push_back({ordinal});
-				}
-				record = EncodeDeltaRecord(key, merged_positions, merged, range, domain.manager.GetBufferAllocator(),
-				                           policy.page_max_bytes);
+				record = EncodeMergedDeltaRecord(key, presence, merged, range, domain.manager.GetBufferAllocator(),
+				                                 policy.page_max_bytes);
 			} else {
 				record = EncodeDeltaRecord(key, positions, selected, range, domain.manager.GetBufferAllocator(),
 				                           policy.page_max_bytes);

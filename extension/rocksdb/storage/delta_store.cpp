@@ -129,19 +129,9 @@ const roaring::Roaring &DeltaRecordView::Positions() const {
 const ColumnPageView &DeltaRecordView::Values() const {
 	return values;
 }
-EncodedDeltaRecord EncodeDeltaRecord(const DeltaKey &key, std::span<const DeltaPosition> positions,
-                                     const Vector &values, DeltaRangeContext range, Allocator &allocator, idx_t limit) {
-	const auto end = RangeEnd(key, range);
-	const auto first = key.row_range * range.rows_per_range;
-	Require(!positions.empty() && positions.size() <= UINT32_MAX && positions.size() == values.size(),
-	        "Invalid original Delta page dimensions");
-	roaring::Roaring presence;
-	for (idx_t index = 0; index < positions.size(); ++index) {
-		Require(positions[index].ordinal >= first && positions[index].ordinal < end &&
-		            (!index || positions[index - 1].ordinal < positions[index].ordinal),
-		        "Invalid original Delta positions");
-		presence.add(positions[index].ordinal);
-	}
+static EncodedDeltaRecord EncodeDeltaPayload(const DeltaKey &key, const roaring::Roaring &presence,
+                                             const Vector &values, DeltaRangeContext range, Allocator &allocator,
+                                             idx_t limit) {
 	const auto encoded_positions = migration::EncodePositionSet(presence);
 	Require(limit >= 96 && encoded_positions.size() <= limit - 96, "Original Delta page exceeds page_max_bytes");
 	const auto payload_limit = limit - 96 - encoded_positions.size();
@@ -171,6 +161,32 @@ EncodedDeltaRecord EncodeDeltaRecord(const DeltaKey &key, std::span<const DeltaP
 	                            uint32_t(key.row_range), plain);
 	return result;
 }
+
+EncodedDeltaRecord EncodeDeltaRecord(const DeltaKey &key, std::span<const DeltaPosition> positions,
+                                     const Vector &values, DeltaRangeContext range, Allocator &allocator, idx_t limit) {
+	const auto end = RangeEnd(key, range);
+	const auto first = key.row_range * range.rows_per_range;
+	Require(!positions.empty() && positions.size() <= UINT32_MAX && positions.size() == values.size(),
+	        "Invalid original Delta page dimensions");
+	roaring::Roaring presence;
+	for (idx_t index = 0; index < positions.size(); ++index) {
+		Require(positions[index].ordinal >= first && positions[index].ordinal < end &&
+		            (!index || positions[index - 1].ordinal < positions[index].ordinal),
+		        "Invalid original Delta positions");
+		presence.add(positions[index].ordinal);
+	}
+	return EncodeDeltaPayload(key, presence, values, range, allocator, limit);
+}
+
+EncodedDeltaRecord EncodeMergedDeltaRecord(const DeltaKey &key, const roaring::Roaring &presence, const Vector &values,
+                                           DeltaRangeContext range, Allocator &allocator, idx_t limit) {
+	const auto end = RangeEnd(key, range);
+	Require(!presence.isEmpty() && presence.cardinality() == values.size(), "Invalid original Delta page dimensions");
+	Require(presence.minimum() >= key.row_range * range.rows_per_range && presence.maximum() < end,
+	        "Invalid original Delta positions");
+	return EncodeDeltaPayload(key, presence, values, range, allocator, limit);
+}
+
 ColumnDeltaEnvelope InspectColumnDeltaEnvelope(const DeltaKey &key, std::string_view bytes, DeltaRangeContext range,
                                                idx_t columns) {
 	const auto end = RangeEnd(key, range);

@@ -1,5 +1,22 @@
 # 累计Delta写入阶段画像
 
+## 复用累计编码的位置集合
+
+2026-12-17，Windows Release，A 为 178ed8f5a25，B 在其上更改 delta_store.hpp、delta_store.cpp、storage_data.cpp 和 test_delta_records.cpp。基于 F:/db_test_data/storage_tuning_20261213/evidence/delta_presence_20261217a 的 delta_presence_base_01 和 delta_presence_01 冻结镜像。compare.py 复核 runs/delta_presence_{a1,b1,b2,a2}。定向 A 36、B 37 项全通过，均无跳过。
+
+源码复核发现 Measure<string_t> 只取长度。EncodeValues 写入最终分配，WriteOriginalColumnPageView 在同址时仅补头和翻转有效位，不再复制内容。相同记录仍做完整字节比较。保留原 Roaring 并集、rank、覆盖和准入，移除并集展开为 DeltaPosition 数组再逐个 add 的过程。已有集合按基数、最小和最大序号校验，首次写入仍校验严格递增，两个入口共用载荷编码。连续、间隔 2 和间隔 127 的跨容器集合与原输出逐字节相同，覆盖精确页上限、少一字节、空集、上下界和基数不符。
+
+DEBUG 提交探针每轮 32 条同值更新 × 18 列，576 条事件的非时间字段及准备批跨轮相同。每轮省去 229248 个 ordinal 的展开和重建，输出仍为 170920896 B。下表均为中位 µs，按单列记录及每语句 18 列求和后分别统计。小记录为 17、18 列，大记录为 1–16 列，以 100000 B 分组。
+
+|轮次|单列编码|小记录编码|大记录编码|单列比较|每语句编码合计|每语句合并各段合计|
+|---|---:|---:|---:|---:|---:|---:|
+|A1|26.60|11.20|27.00|11.40|790.55|2233.00|
+|B1|18.30|3.30|18.60|11.40|617.20|2020.20|
+|B2|18.90|3.40|19.85|12.05|717.40|2216.10|
+|A2|26.30|11.05|26.50|11.20|747.30|2090.35|
+
+两组编码均下降，语句合并各段合计区间交叠。探针未计入完整 SQL 和同步提交，不能推算吞吐改善。后续核对历史位置两遍 select 的成本，维持原 rank 和完整旧页校验，不恢复已撤回的顺序合并算法。
+
 ## 更新列定位与统计目录访问
 
 Windows Release b0e24c40997 加本次 storage_data.cpp。复用 ValidateMutationColumns 已找到的 schema 列和 group_descriptor.hpp 的 FindGroupPage。部分列或乱序 UPDATE 在校验时按输入顺序保存物理序号，完整顺序直接用列下标。映射随 StageData 返回释放，借用给各 RG。非空 UPDATE 按输入列数和表列数较小者每列预留 4 B，18 列为 72 B，完整顺序也保守预留但不分配映射数组。未增加持久缓存。

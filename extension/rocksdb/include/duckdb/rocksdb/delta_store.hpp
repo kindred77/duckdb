@@ -58,6 +58,9 @@ private:
 EncodedDeltaRecord EncodeDeltaRecord(const DeltaKey &key, std::span<const DeltaPosition> positions,
                                      const Vector &values, DeltaRangeContext range, Allocator &allocator,
                                      idx_t page_max_bytes);
+// The merge builds this set by adding ordinals, with values ordered by rank.
+EncodedDeltaRecord EncodeMergedDeltaRecord(const DeltaKey &key, const roaring::Roaring &positions, const Vector &values,
+                                           DeltaRangeContext range, Allocator &allocator, idx_t page_max_bytes);
 DeltaRecordView DecodeDeltaRecord(const DeltaKey &key, std::string_view bytes, DeltaRangeContext range,
                                   idx_t page_max_bytes);
 

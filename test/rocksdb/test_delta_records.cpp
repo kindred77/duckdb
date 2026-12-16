@@ -68,6 +68,43 @@ TEST_CASE("Delta values retain the original header and complete page byte limit"
 	REQUIRE_THROWS(DecodeDeltaRecord(Key(), encoded.View(), {8, 1, 1}, 122));
 }
 
+TEST_CASE("Merged Delta position sets preserve the original bytes and range checks",
+          "[rocks_original_delta_positions]") {
+	auto &allocator = Allocator::DefaultAllocator();
+	auto key = Key();
+	key.row_range = 1;
+	const DeltaRangeContext range {100000, 200000, 1};
+	for (uint32_t step : {1U, 2U, 127U}) {
+		vector<DeltaPosition> positions;
+		roaring::Roaring presence;
+		for (uint32_t ordinal = 125000; ordinal < 135000; ordinal += step) {
+			positions.push_back({ordinal});
+		}
+		for (idx_t parity = 0; parity < 2; ++parity) {
+			for (idx_t i = parity; i < positions.size(); i += 2) {
+				presence.add(positions[i].ordinal);
+			}
+		}
+		Vector values {Value::BIGINT(17), count_t(positions.size())};
+		auto control = EncodeDeltaRecord(key, positions, values, range, allocator, RECORD_LIMIT);
+		auto merged = EncodeMergedDeltaRecord(key, presence, values, range, allocator, control.byte_count);
+		REQUIRE(merged.View() == control.View());
+		REQUIRE_THROWS(EncodeMergedDeltaRecord(key, presence, values, range, allocator, control.byte_count - 1));
+	}
+	Vector one {Value::BIGINT(1), count_t(1)};
+	roaring::Roaring invalid;
+	REQUIRE_THROWS(EncodeMergedDeltaRecord(key, invalid, one, range, allocator, RECORD_LIMIT));
+	invalid.add(99999);
+	REQUIRE_THROWS(EncodeMergedDeltaRecord(key, invalid, one, range, allocator, RECORD_LIMIT));
+	invalid.remove(99999);
+	invalid.add(200000);
+	REQUIRE_THROWS(EncodeMergedDeltaRecord(key, invalid, one, range, allocator, RECORD_LIMIT));
+	invalid.remove(200000);
+	invalid.add(100000);
+	invalid.add(100001);
+	REQUIRE_THROWS(EncodeMergedDeltaRecord(key, invalid, one, range, allocator, RECORD_LIMIT));
+}
+
 TEST_CASE("Delta portable positions preserve absolute rowgroup ordinals", "[rocks_original_delta_positions]") {
 	DuckDB db(nullptr);
 	auto &allocator = BufferAllocator::Get(*db.instance);
