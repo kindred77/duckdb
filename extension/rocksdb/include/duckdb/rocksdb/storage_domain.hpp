@@ -290,6 +290,8 @@ struct PreparedCommitMetrics {
 	idx_t serialized_bytes;
 	idx_t native_buffer_capacity;
 	idx_t reserved_bytes;
+	idx_t delta_put_count;
+	idx_t delta_put_bytes;
 };
 
 struct BaseFlushStats {

@@ -8857,7 +8857,11 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 			auto prepared_work = open(".wide_prepared.csv", prepared_header);
 			unique_ptr<FileHandle> private_work;
 			unique_ptr<FileHandle> delta_layout_work;
+			unique_ptr<FileHandle> delta_put_work;
+			PreparedCommitMetrics last_batch {};
 			if (capacity_probe && !background_capacity) {
+				delta_put_work =
+				    open(".wide_delta_puts.csv", "case,delta_put_count,delta_put_bytes,serialized_bytes\n");
 				delta_layout_work =
 				    open(".wide_final_delta.csv", "case,group_id,column_ordinal,chunk_ordinal,encoded_bytes\n");
 			}
@@ -8984,6 +8988,12 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 							    native->EstimateWrite(metrics.serialized_bytes, metrics.mutation_count);
 							if (round == 0 && path == 0) {
 								last_admissible = estimate.ok();
+								if (delta_put_work) {
+									last_batch = metrics;
+									append(*delta_put_work, name + "," + std::to_string(metrics.delta_put_count) + "," +
+									                            std::to_string(metrics.delta_put_bytes) + "," +
+									                            std::to_string(metrics.serialized_bytes) + "\n");
+								}
 								auto &file = output ? *output : *prepared_work;
 								append(file, name + "," + result->Collection().GetValue(0, 0).ToString() + "," +
 								                 std::to_string(metrics.mutation_count) + "," +
@@ -9026,6 +9036,10 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 			probe("changed_1", assignments, "id=1408", 1);
 			probe("column_128", assignments.substr(0, assignments.find(",v1=")), "id>=1408 AND id<1536");
 			probe("identical_128", assignments, "id>=1024 AND id<1152");
+			if (delta_put_work) {
+				REQUIRE(last_batch.delta_put_count == 0);
+				REQUIRE(last_batch.delta_put_bytes == 0);
+			}
 			if (stage_trace) {
 				Logger::Flush(*host.instance);
 				Execute(writer, "SET enable_logging=false");
@@ -9042,10 +9056,19 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 				const auto sql = "UPDATE wide.main.t SET " + assignments + " WHERE id>=1408 AND id<1536";
 				if (!background_capacity) {
 					private_work = open(".wide_private_prepared.csv", prepared_header);
+					const auto changed = last_batch;
+					REQUIRE(changed.delta_put_count == columns - 1);
+					probe("repeat_private", assignments, "id>=1408 AND id<1536", 128, sql, 128, private_work.get());
+					REQUIRE(last_batch.delta_put_count == changed.delta_put_count);
+					REQUIRE(last_batch.delta_put_bytes == changed.delta_put_bytes);
+					probe("restore_committed", "d=CASE WHEN id%3=0 THEN NULL ELSE -id*0.5 END", "id>=1024 AND id<1152",
+					      128, "UPDATE wide.main.t SET d=42 WHERE id>=1024 AND id<1152", 128, private_work.get());
+					REQUIRE(last_batch.delta_put_count == 1);
 					probe("committed_plus_64_then_64", assignments, "id>=1472 AND id<1536", 64,
 					      "UPDATE wide.main.t SET " + assignments + " WHERE id>=1408 AND id<1472", 64,
 					      private_work.get());
 					REQUIRE(last_admissible == false);
+					REQUIRE(last_batch.delta_put_bytes == changed.delta_put_bytes);
 				}
 				auto rejected = writer.Query(sql);
 				rejected->Complete();

@@ -38,6 +38,14 @@ public:
 		ReserveRecord(key.size(), value.size());
 		Check(Put(key, rocksdb::Slice(value.data(), value.size())));
 	}
+	void PutDeltas(const MetadataChanges &changes) {
+		const auto before = GetDataSize();
+		for (const auto &entry : changes.deltas) {
+			PutRecord(EncodeDeltaKey(entry.second->key), entry.second->record.View());
+		}
+		delta_put_count += changes.deltas.size();
+		delta_put_bytes += GetDataSize() - before;
+	}
 	void PutPayloadRecord(const string &key, std::string_view value) {
 		ReserveRecord(key.size(), value.size(), true);
 		const auto before = GetDataSize();
@@ -173,7 +181,8 @@ public:
 		return payload_bytes;
 	}
 	PreparedCommitMetrics Metrics() const {
-		return {Count(), GetDataSize(), rep_.capacity() + 1, buffer.bytes + metadata.bytes};
+		return {Count(), GetDataSize(), rep_.capacity() + 1, buffer.bytes + metadata.bytes, delta_put_count,
+		        delta_put_bytes};
 	}
 	struct Stamp {
 		uint32_t record;
@@ -205,6 +214,8 @@ private:
 	idx_t metadata_limit;
 	idx_t payload_limit;
 	idx_t payload_bytes = 0;
+	idx_t delta_put_count = 0;
+	idx_t delta_put_bytes = 0;
 	vector<Stamp> stamps;
 	vector<PendingGrowth> pending_growths;
 	bool frozen = false;
@@ -406,9 +417,7 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 	for (const auto &entry : core.finished.synopses) {
 		batch.PutRecord(entry.first, *entry.second);
 	}
-	for (const auto &entry : core.finished.deltas) {
-		batch.PutRecord(EncodeDeltaKey(entry.second->key), entry.second->record.View());
-	}
+	batch.PutDeltas(core.finished);
 	for (const auto &entry : core.finished.deleted) {
 		using namespace migration;
 		const auto table = std::get<0>(entry.first);
