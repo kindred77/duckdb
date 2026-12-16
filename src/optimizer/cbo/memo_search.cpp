@@ -670,24 +670,40 @@ struct MemoSearch::State {
 					throw InvalidInputException("CBO implementation template limit exceeded");
 				}
 			}
+			if (!batch->complete) {
+				if (!search.budget.IsExhausted()) {
+					throw InternalException("Incomplete implementation templates without exhausted budget");
+				}
+				// The factory returns a prefix without a continuation. Retry before publishing any of it.
+				batch.reset();
+				return SearchJobResult::YIELD;
+			}
 			while (next < batch->expressions.size()) {
 				auto &entry = batch->expressions[next];
 				if (entry.physical.origin != expression || entry.physical.enforcer ||
 				    entry.physical.implementation_version != search.implementations->GetVersion()) {
 					throw InternalException("Invalid CBO implementation template");
 				}
-				auto inserted = search.memo.InsertPhysicalExpression(
-				    entry.physical, entry.children, [&]() { return search.budget.TryConsumeWork(SearchWork::INSERT); });
+				// Reserve the fixed descriptor and input walk across stages before the atomic Memo insertion.
+				const auto prefix = 1 + entry.children.size() + entry.physical.order.keys.size();
+				for (; insert_work < prefix; insert_work++) {
+					if (!search.budget.TryConsumeWork(SearchWork::INSERT)) {
+						return SearchJobResult::YIELD;
+					}
+				}
+				idx_t visited = 0;
+				auto inserted = search.memo.InsertPhysicalExpression(entry.physical, entry.children, [&]() {
+					if (visited++ < insert_work) {
+						search.budget.CheckInterrupt();
+						return true;
+					}
+					return search.budget.TryConsumeWork(SearchWork::INSERT);
+				});
 				if (!inserted) {
 					return SearchJobResult::YIELD;
 				}
+				insert_work = 0;
 				next++;
-			}
-			if (!batch->complete) {
-				if (!search.budget.IsExhausted()) {
-					throw InternalException("Incomplete implementation templates without exhausted budget");
-				}
-				return SearchJobResult::YIELD;
 			}
 			return SearchJobResult::COMPLETED;
 		}
@@ -698,6 +714,7 @@ struct MemoSearch::State {
 		const idx_t identity;
 		optional<ImplementationTemplateBatch> batch;
 		idx_t next = 0;
+		idx_t insert_work = 0;
 		const Version version;
 	};
 
@@ -716,6 +733,7 @@ struct MemoSearch::State {
 				version = search.CurrentVersion();
 				phase = Phase::INITIALIZED;
 				children_scheduled = transformation_scheduled = physical_children_scheduled = false;
+				next_child = next_physical = 0;
 			}
 			if (phase == Phase::INITIALIZED) {
 				if (search.lifecycle.GetState(expression) < MemoState::EXPLORED) {
@@ -727,11 +745,8 @@ struct MemoSearch::State {
 				}
 				if (!children_scheduled) {
 					search.lifecycle.SetState(expression, MemoState::IMPLEMENTING);
-					for (auto child : search.memo.GetChildGroups(expression)) {
-						if (!search.budget.TryConsumeWork(SearchWork::CONTEXT) ||
-						    !scheduler.AddDependency(GetTaskId(), search.ImplementGroup(scheduler, child))) {
-							return SearchJobResult::YIELD;
-						}
+					if (!ScheduleChildren(expression)) {
+						return SearchJobResult::YIELD;
 					}
 					children_scheduled = true;
 					return SearchJobResult::YIELD;
@@ -750,17 +765,16 @@ struct MemoSearch::State {
 					return SearchJobResult::YIELD;
 				}
 				if (!physical_children_scheduled) {
-					for (auto id : search.memo.GetGroupExpressions(search.memo.GetExpressionGroup(expression))) {
+					const auto members = search.memo.GetGroupExpressions(search.memo.GetExpressionGroup(expression));
+					for (; next_physical < members.size(); next_physical++) {
+						auto id = members[next_physical];
 						if (search.memo.IsLogicalExpression(id) ||
 						    search.memo.GetPhysicalExpression(id).origin != expression ||
 						    search.memo.GetPhysicalExpression(id).enforcer) {
 							continue;
 						}
-						for (auto child : search.memo.GetChildGroups(id)) {
-							if (!search.budget.TryConsumeWork(SearchWork::CONTEXT) ||
-							    !scheduler.AddDependency(GetTaskId(), search.ImplementGroup(scheduler, child))) {
-								return SearchJobResult::YIELD;
-							}
+						if (!ScheduleChildren(id)) {
+							return SearchJobResult::YIELD;
 						}
 					}
 					physical_children_scheduled = true;
@@ -773,6 +787,18 @@ struct MemoSearch::State {
 		}
 
 	private:
+		bool ScheduleChildren(GroupExpressionId source) {
+			const auto &children = search.memo.GetChildGroups(source);
+			for (; next_child < children.size(); next_child++) {
+				if (!search.budget.TryConsumeWork(SearchWork::CONTEXT) ||
+				    !scheduler.AddDependency(GetTaskId(), search.ImplementGroup(scheduler, children[next_child]))) {
+					return false;
+				}
+			}
+			next_child = 0;
+			return true;
+		}
+
 		enum class Phase : uint8_t { INITIALIZED, CHILDREN_IMPLEMENTED, SELF_IMPLEMENTED };
 		State &search;
 		SearchScheduler &scheduler;
@@ -783,6 +809,8 @@ struct MemoSearch::State {
 		bool children_scheduled = false;
 		bool transformation_scheduled = false;
 		bool physical_children_scheduled = false;
+		idx_t next_child = 0;
+		idx_t next_physical = 0;
 	};
 
 	class GroupImplementationJob final : public SearchJob {
@@ -802,6 +830,7 @@ struct MemoSearch::State {
 			if (version != search.CurrentVersion()) {
 				version = search.CurrentVersion();
 				expressions_scheduled = false;
+				next_member = 0;
 			}
 			if (search.lifecycle.GetState(group) < MemoState::EXPLORED) {
 				scheduler.AddDependency(GetTaskId(), search.ExploreGroup(scheduler, group));
@@ -809,7 +838,9 @@ struct MemoSearch::State {
 			}
 			if (!expressions_scheduled) {
 				search.lifecycle.SetState(group, MemoState::IMPLEMENTING);
-				for (auto expression : search.memo.GetLogicalGroupExpressions(group)) {
+				const auto members = search.memo.GetLogicalGroupExpressions(group);
+				for (; next_member < members.size(); next_member++) {
+					auto expression = members[next_member];
 					if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
 						return SearchJobResult::YIELD;
 					}
@@ -833,6 +864,7 @@ struct MemoSearch::State {
 		GroupJobTarget target;
 		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 		bool expressions_scheduled = false;
+		idx_t next_member = 0;
 	};
 
 	bool RequireChildExploration(SearchScheduler &scheduler, SearchTaskId parent, GroupExpressionId expression,
