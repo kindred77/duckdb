@@ -420,6 +420,51 @@ bool CollectShareableInputs(const Expression &expr, const column_binding_map_t<i
 
 } // namespace
 
+bool CommonSubExpressionOptimizer::MayHaveCommonSubExpressions(const LogicalOperator &op) {
+	// Keep pre-binding work bounded. Wider or deeper trees use the budgeted analysis.
+	idx_t remaining = STANDARD_VECTOR_SIZE;
+	auto only_leaves = [&](const vector<unique_ptr<Expression>> &items) {
+		if (items.size() > remaining) {
+			return false;
+		}
+		remaining -= items.size();
+		return std::all_of(items.begin(), items.end(), [](const unique_ptr<Expression> &item) {
+			return SkipCSESubtree(item->GetExpressionClass());
+		});
+	};
+	const bool aggregate = op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
+	if (!aggregate && op.type != LogicalOperatorType::LOGICAL_PROJECTION) {
+		return false;
+	}
+	if (op.expressions.size() > remaining) {
+		return true;
+	}
+	remaining -= op.expressions.size();
+	if (aggregate && !only_leaves(op.Cast<LogicalAggregate>().groups)) {
+		return true;
+	}
+	bool found_scalar = false;
+	for (const auto &expr : op.expressions) {
+		const auto type = expr->GetExpressionClass();
+		if (SkipCSESubtree(type)) {
+			continue;
+		}
+		if (type == ExpressionClass::BOUND_AGGREGATE) {
+			const auto &agg = expr->Cast<BoundAggregateExpression>();
+			if (agg.GetFilter() || agg.GetOrderBys() || !only_leaves(agg.GetChildren())) {
+				return true;
+			}
+			continue;
+		}
+		if (found_scalar || type != ExpressionClass::BOUND_FUNCTION ||
+		    !only_leaves(expr->Cast<BoundFunctionExpression>().GetChildren())) {
+			return true;
+		}
+		found_scalar = true;
+	}
+	return false;
+}
+
 optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(const LogicalOperator &op,
                                                                             const vector<ColumnBinding> &input_bindings,
                                                                             idx_t maximum_depth,

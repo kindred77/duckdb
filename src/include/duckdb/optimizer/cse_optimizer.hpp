@@ -44,6 +44,9 @@ public:
 public:
 	void VisitOperator(LogicalOperator &op) override;
 
+	//! Conservative root test before binding a projection or aggregate in the Memo.
+	static bool MayHaveCommonSubExpressions(const LogicalOperator &op);
+
 	//! Analyze one operator without borrowing expression references in the result.
 	static optional<CommonSubExpressionAnalysis> Analyze(const LogicalOperator &op,
 	                                                     const vector<ColumnBinding> &input_bindings,

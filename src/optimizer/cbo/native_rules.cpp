@@ -464,6 +464,7 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 		NativeRuleDefinition rule;
 		rule.name = "native_cse_" + LogicalOperatorToString(type);
 		rule.option = OptimizerType::COMMON_SUBEXPRESSIONS;
+		rule.root_predicate = CommonSubExpressionOptimizer::MayHaveCommonSubExpressions;
 		rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
 		rule.pattern = MemoPattern::CreateOperatorPattern(type, {MemoPattern::CreateGroupPattern()});
 		rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {

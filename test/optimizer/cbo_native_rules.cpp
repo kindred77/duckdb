@@ -111,6 +111,44 @@ void NativeAggregateTables(Connection &con) {
 }
 } // namespace
 
+TEST_CASE("CBO skips binding scalar-free roots and retains nested sharing", "[cbo][cbo_native_rules][cbo_cse_root]") {
+	const auto profile = GENERATE(0, 1, 2, 3, 4, 5, 6);
+	const vector<string> queries {"SELECT i, i, 42 FROM range(8) t(i)",
+	                              "SELECT sign(i), i FROM range(8) t(i)",
+	                              "SELECT sum(i), max(i) FROM range(8) t(i)",
+	                              "SELECT sign(i), sign(i) FROM range(8) t(i)",
+	                              "SELECT greatest(sign(i), sign(i)) FROM range(8) t(i)",
+	                              "SELECT sum(sign(i)), max(sign(i)) FROM range(8) t(i)",
+	                              "SELECT sum(sign(i)) FILTER (WHERE sign(i) > 0) FROM range(8) t(i)"};
+	CAPTURE(profile);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(queries[profile]);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	const bool aggregate = profile == 2 || profile >= 5;
+	if (aggregate) {
+		expression = memo.GetRepresentativeExpressionId(memo.GetChildGroups(expression).at(0));
+	}
+	Optimizer optimizer(*planner.binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeCommonSubExpressionRules(registry);
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.ApplyRule(expression, RuleId(aggregate ? 1 : 0)) == NativeRuleResult::COMPLETED);
+	CHECK(search.GetRuleTriggers().size() == (profile >= 3 ? 1 : 0));
+	CHECK(search.GetCandidateRecords().size() == (profile >= 3 ? 1 : 0));
+	if (profile < 3) {
+		CHECK(budget.GetConsumedWork() == 0);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO common expression candidates share evaluation and keep the original plan",
           "[cbo][cbo_native_rules][cbo_cse_candidate]") {
 	const idx_t profile = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
