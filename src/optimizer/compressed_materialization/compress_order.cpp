@@ -5,7 +5,7 @@
 
 namespace duckdb {
 
-void CompressedMaterialization::CompressOrder(unique_ptr<LogicalOperator> &op) {
+unique_ptr<CompressedMaterializationInfo> CompressedMaterialization::PrepareOrder(unique_ptr<LogicalOperator> &op) {
 	auto &order = op->Cast<LogicalOrder>();
 
 	// Find all bindings referenced by non-colref expressions in the order nodes
@@ -25,13 +25,8 @@ void CompressedMaterialization::CompressOrder(unique_ptr<LogicalOperator> &op) {
 	}
 
 	// Create info for compression
-	CompressedMaterializationInfo info(*op, {0}, referenced_bindings);
-
-	// Now try to compress
-	CreateProjections(op, info);
-
-	// Update order statistics
-	UpdateOrderStats(op);
+	auto info = make_uniq<CompressedMaterializationInfo>(*op, vector<idx_t> {0}, referenced_bindings);
+	return info;
 }
 
 void CompressedMaterialization::UpdateOrderStats(unique_ptr<LogicalOperator> &op) {

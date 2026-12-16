@@ -115,11 +115,29 @@ public:
 	//! Compress an operator after statistics propagation has resolved its input and output types.
 	void Compress(unique_ptr<LogicalOperator> &op);
 
+	class Progress {
+		friend class CompressedMaterialization;
+		unique_ptr<CompressedMaterializationInfo> info;
+		vector<ColumnBinding> bindings;
+		idx_t mapped = 0;
+		idx_t child = 0;
+		vector<unique_ptr<CompressExpression>> expressions;
+		bool compress_child = false;
+		bool compressed = false;
+		bool restoring = false;
+		vector<optional_ptr<const CMBindingInfo>> group_outputs;
+		vector<unique_ptr<Expression>> restored;
+		vector<optional_ptr<BaseStatistics>> statistics;
+	};
+
+	//! Resume only on the same private operator and statistics. Discard progress after completion.
+	bool Resume(unique_ptr<LogicalOperator> &op, Progress &progress, const std::function<bool()> &consume);
+
 private:
 	//! Compress materializing operators
-	void CompressAggregate(unique_ptr<LogicalOperator> &op);
-	void CompressComparisonJoin(unique_ptr<LogicalOperator> &op);
-	void CompressOrder(unique_ptr<LogicalOperator> &op);
+	unique_ptr<CompressedMaterializationInfo> PrepareAggregate(unique_ptr<LogicalOperator> &op);
+	unique_ptr<CompressedMaterializationInfo> PrepareComparisonJoin(unique_ptr<LogicalOperator> &op);
+	unique_ptr<CompressedMaterializationInfo> PrepareOrder(unique_ptr<LogicalOperator> &op);
 
 	//! Update statistics after compressing
 	void UpdateAggregateStats(unique_ptr<LogicalOperator> &op);
@@ -136,13 +154,13 @@ private:
 	optional_ptr<BaseStatistics> GetVariantWrapperStats(const Expression &expr);
 
 	//! Create (de)compress projections around the operator
-	void CreateProjections(unique_ptr<LogicalOperator> &op, CompressedMaterializationInfo &info);
-	bool TryCompressChild(CompressedMaterializationInfo &info, const CMChildInfo &child_info,
-	                      vector<unique_ptr<CompressExpression>> &compress_expressions);
+	bool CreateProjections(unique_ptr<LogicalOperator> &op, Progress &progress, const std::function<bool()> &consume);
+	bool TryCompressChild(Progress &progress, const CMChildInfo &child_info, const std::function<bool()> &consume);
 	void CreateCompressProjection(unique_ptr<LogicalOperator> &child_op,
 	                              vector<unique_ptr<CompressExpression>> compress_exprs,
 	                              CompressedMaterializationInfo &info, CMChildInfo &child_info);
-	void CreateDecompressProjection(unique_ptr<LogicalOperator> &op, CompressedMaterializationInfo &info);
+	bool CreateDecompressProjection(unique_ptr<LogicalOperator> &op, Progress &progress,
+	                                const std::function<bool()> &consume);
 	//! Rebind references to compressed bindings, which can only occur in the ancestors of the compressed operator
 	void RebindAncestors(ColumnBindingReplacer &replacer);
 	unique_ptr<Expression> CreateRestoreExpression(unique_ptr<Expression> input, const CMBindingInfo &binding_info,

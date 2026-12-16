@@ -28,6 +28,7 @@ struct CompressionGeneration {
 	idx_t grouping_set = 0;
 	bool group_started = false;
 	bool prepared = false;
+	optional<CompressedMaterialization::Progress> projection;
 	bool compressed = false;
 	optional<NativeCandidatePlan> candidate;
 	vector<idx_t> output_mapping;
@@ -118,15 +119,22 @@ struct CompressionGeneration {
 				prepared = true;
 			}
 			if (!compressed) {
-				if (plan->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
-				    !PrepareGroups(plan->Cast<LogicalAggregate>(), context.budget)) {
-					return;
+				if (!projection) {
+					if (plan->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
+					    !PrepareGroups(plan->Cast<LogicalAggregate>(), context.budget)) {
+						return;
+					}
+					projection.emplace();
 				}
 				optional_ptr<LogicalOperator> original = *plan;
 				vector<reference<unique_ptr<LogicalOperator>>> ancestors {plan};
 				CompressedMaterialization compression(context.optimizer, *plan, ancestors, statistics_map,
 				                                      CompressedMaterializationMode::ALL_LEGAL);
-				compression.Compress(plan);
+				if (!compression.Resume(plan, *projection,
+				                        [&]() { return context.budget.TryConsumeWork(SearchWork::GENERATE); })) {
+					return;
+				}
+				projection = nullopt;
 				context.budget.CheckInterrupt();
 				if (original == optional_ptr<LogicalOperator>(*plan)) {
 					return;

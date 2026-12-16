@@ -442,72 +442,99 @@ void CompressedMaterialization::UpdateBindingInfo(CompressedMaterializationInfo 
 }
 
 void CompressedMaterialization::Compress(unique_ptr<LogicalOperator> &op) {
-	if (TopN::CanOptimize(*op)) { // Let's not mess with the TopN optimizer
-		return;
-	}
-
-	switch (op->type) {
-	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
-	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
-	case LogicalOperatorType::LOGICAL_ORDER_BY:
-		break;
-	default:
-		return;
-	}
-
-	switch (op->type) {
-	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
-		CompressAggregate(op);
-		break;
-	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
-		CompressComparisonJoin(op);
-		break;
-	case LogicalOperatorType::LOGICAL_ORDER_BY:
-		CompressOrder(op);
-		break;
-	default:
-		break;
-	}
+	Progress progress;
+	Resume(op, progress, {});
 }
 
-void CompressedMaterialization::CreateProjections(unique_ptr<LogicalOperator> &op,
-                                                  CompressedMaterializationInfo &info) {
-	auto &materializing_op = *op;
+bool CompressedMaterialization::Resume(unique_ptr<LogicalOperator> &op, Progress &progress,
+                                       const std::function<bool()> &consume) {
+	const auto type = op->type;
+	if (!progress.info) {
+		if (TopN::CanOptimize(*op)) {
+			return true;
+		}
+		switch (type) {
+		case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+			progress.info = PrepareAggregate(op);
+			break;
+		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+			progress.info = PrepareComparisonJoin(op);
+			break;
+		case LogicalOperatorType::LOGICAL_ORDER_BY:
+			progress.info = PrepareOrder(op);
+			break;
+		default:
+			return true;
+		}
+		if (!progress.info) {
+			return true;
+		}
+		// Order and non-MARK comparison joins forward their projected input bindings.
+		if (type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			progress.bindings = op->GetColumnBindings();
+			D_ASSERT(progress.bindings.size() == op->types.size());
+			progress.info->binding_map.reserve(progress.bindings.size());
+		}
+	}
+	if (!CreateProjections(op, progress, consume)) {
+		return false;
+	}
+	switch (type) {
+	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+		UpdateAggregateStats(op);
+		break;
+	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+		UpdateComparisonJoinStats(op);
+		break;
+	case LogicalOperatorType::LOGICAL_ORDER_BY:
+		UpdateOrderStats(op);
+		break;
+	default:
+		throw InternalException("Unexpected compressed materialization operator");
+	}
+	return true;
+}
 
-	// Order and non-MARK comparison joins forward their projected input bindings.
-	if (op->type == LogicalOperatorType::LOGICAL_ORDER_BY || op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
-		const auto bindings = op->GetColumnBindings();
-		D_ASSERT(bindings.size() == op->types.size());
-		info.binding_map.reserve(bindings.size());
-		for (idx_t i = 0; i < bindings.size(); i++) {
+bool CompressedMaterialization::CreateProjections(unique_ptr<LogicalOperator> &op, Progress &progress,
+                                                  const std::function<bool()> &consume) {
+	auto &info = *progress.info;
+	if (!progress.restoring) {
+		for (auto &i = progress.mapped; i < progress.bindings.size(); i++) {
 			context.FastInterruptCheck();
-			info.binding_map.emplace(bindings[i], CMBindingInfo(bindings[i], op->types[i]));
+			if (consume && !consume()) {
+				return false;
+			}
+			const auto binding = progress.bindings[i];
+			info.binding_map.emplace(binding, CMBindingInfo(binding, op->types[i]));
 		}
 	}
-
-	bool compressed_anything = false;
-	for (idx_t i = 0; i < info.child_idxs.size(); i++) {
+	for (auto &i = progress.child; i < info.child_idxs.size(); i++) {
 		auto &child_info = info.child_info[i];
-		vector<unique_ptr<CompressExpression>> compress_exprs;
-		if (TryCompressChild(info, child_info, compress_exprs)) {
-			// We can compress: Create a projection on top of the child operator
-			const auto child_idx = info.child_idxs[i];
-			CreateCompressProjection(materializing_op.children[child_idx], std::move(compress_exprs), info, child_info);
-			compressed_anything = true;
+		if (!TryCompressChild(progress, child_info, consume)) {
+			return false;
 		}
+		if (progress.compress_child) {
+			// Install and rebind a complete projection before yielding again.
+			CreateCompressProjection(op->children[info.child_idxs[i]], std::move(progress.expressions), info,
+			                         child_info);
+			progress.compressed = true;
+		}
+		progress.expressions.clear();
+		progress.compress_child = false;
 	}
-
-	if (compressed_anything) {
-		CreateDecompressProjection(op, info);
-	}
+	return !progress.compressed || CreateDecompressProjection(op, progress, consume);
 }
 
-bool CompressedMaterialization::TryCompressChild(CompressedMaterializationInfo &info, const CMChildInfo &child_info,
-                                                 vector<unique_ptr<CompressExpression>> &compress_exprs) {
-	// Try to compress each of the column bindings of the child
-	bool compressed_anything = false;
-	for (idx_t child_i = 0; child_i < child_info.bindings_before.size(); child_i++) {
+bool CompressedMaterialization::TryCompressChild(Progress &progress, const CMChildInfo &child_info,
+                                                 const std::function<bool()> &consume) {
+	auto &info = *progress.info;
+	auto &compress_exprs = progress.expressions;
+	auto &compressed_anything = progress.compress_child;
+	for (idx_t child_i = compress_exprs.size(); child_i < child_info.bindings_before.size(); child_i++) {
 		context.FastInterruptCheck();
+		if (consume && !consume()) {
+			return false;
+		}
 		const auto child_binding = child_info.bindings_before[child_i];
 		const auto &child_type = child_info.types[child_i];
 		const auto &can_compress = child_info.can_compress[child_i];
@@ -531,7 +558,7 @@ bool CompressedMaterialization::TryCompressChild(CompressedMaterializationInfo &
 			    compressed_anything || CMHelper::TypeRequiresRestore(entry.second.materialization_type);
 		}
 	}
-	return compressed_anything;
+	return true;
 }
 
 void CompressedMaterialization::CreateCompressProjection(unique_ptr<LogicalOperator> &child_op,
@@ -603,29 +630,34 @@ unique_ptr<Expression> CompressedMaterialization::CreateRestoreExpression(unique
 	}
 }
 
-void CompressedMaterialization::CreateDecompressProjection(unique_ptr<LogicalOperator> &op,
-                                                           CompressedMaterializationInfo &info) {
-	const auto bindings = op->GetColumnBindings();
-	op->ResolveOperatorTypesFromChildren();
-	const auto &types = op->types;
-
-	// Create decompress expressions for everything we compressed
-	auto &binding_map = info.binding_map;
-	// Aggregate map keys are inputs, but group outputs occupy the first slots of the new layout.
-	vector<optional_ptr<const CMBindingInfo>> group_outputs;
-	if (op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-		group_outputs.resize(op->Cast<LogicalAggregate>().groups.size());
-		for (auto &entry : binding_map) {
-			context.FastInterruptCheck();
-			const auto slot = entry.second.binding.column_index.GetIndex();
-			D_ASSERT(bindings[slot] == entry.second.binding);
-			group_outputs.at(slot) = entry.second;
+bool CompressedMaterialization::CreateDecompressProjection(unique_ptr<LogicalOperator> &op, Progress &progress,
+                                                           const std::function<bool()> &consume) {
+	auto &bindings = progress.bindings;
+	auto &binding_map = progress.info->binding_map;
+	auto &group_outputs = progress.group_outputs;
+	if (!progress.restoring) {
+		bindings = op->GetColumnBindings();
+		op->ResolveOperatorTypesFromChildren();
+		// Aggregate map keys are inputs, but group outputs occupy the first slots of the new layout.
+		if (op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			group_outputs.resize(op->Cast<LogicalAggregate>().groups.size());
+			for (auto &entry : binding_map) {
+				context.FastInterruptCheck();
+				const auto slot = entry.second.binding.column_index.GetIndex();
+				D_ASSERT(bindings[slot] == entry.second.binding);
+				group_outputs.at(slot) = entry.second;
+			}
 		}
+		progress.restoring = true;
 	}
-	vector<unique_ptr<Expression>> decompress_exprs;
-	vector<optional_ptr<BaseStatistics>> statistics;
-	for (idx_t col_idx = 0; col_idx < bindings.size(); col_idx++) {
+	const auto &types = op->types;
+	auto &decompress_exprs = progress.restored;
+	auto &statistics = progress.statistics;
+	for (idx_t col_idx = decompress_exprs.size(); col_idx < bindings.size(); col_idx++) {
 		context.FastInterruptCheck();
+		if (consume && !consume()) {
+			return false;
+		}
 		const auto &binding = bindings[col_idx];
 		auto decompress_expr = make_uniq_base<Expression, BoundColumnRefExpression>(types[col_idx], binding);
 		optional_ptr<BaseStatistics> stats;
@@ -656,7 +688,7 @@ void CompressedMaterialization::CreateDecompressProjection(unique_ptr<LogicalOpe
 	// Check if we're placing a projection on top of the root
 	if (RefersToSameObject(*op->children[0], *root)) {
 		root = op;
-		return;
+		return true;
 	}
 
 	// Get the new bindings and types
@@ -694,6 +726,7 @@ void CompressedMaterialization::CreateDecompressProjection(unique_ptr<LogicalOpe
 
 	// Make the plan consistent again
 	RebindAncestors(replacer);
+	return true;
 }
 
 unique_ptr<CompressExpression> CompressedMaterialization::GetCompressExpression(const ColumnBinding &binding,

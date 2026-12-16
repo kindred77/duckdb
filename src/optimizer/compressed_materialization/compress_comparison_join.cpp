@@ -100,11 +100,12 @@ bool CompressedMaterialization::TryCompressVariantComparisonJoinKey(JoinConditio
 	return true;
 }
 
-void CompressedMaterialization::CompressComparisonJoin(unique_ptr<LogicalOperator> &op) {
+unique_ptr<CompressedMaterializationInfo>
+CompressedMaterialization::PrepareComparisonJoin(unique_ptr<LogicalOperator> &op) {
 	auto &join = op->Cast<LogicalComparisonJoin>();
 	if (join.join_type == JoinType::MARK) {
 		// Tricky to get bindings right. RHS binding stays the same even though it changes type. Skip for now
-		return;
+		return nullptr;
 	}
 
 	auto &left_child = *join.children[0];
@@ -119,7 +120,7 @@ void CompressedMaterialization::CompressComparisonJoin(unique_ptr<LogicalOperato
 		const auto build_cardinality = right_child.has_estimated_cardinality ? right_child.estimated_cardinality
 		                                                                     : right_child.EstimateCardinality(context);
 		if (build_cardinality < JOIN_BUILD_CARDINALITY_THRESHOLD) {
-			return;
+			return nullptr;
 		}
 
 		if (right_child.types.size() < JOIN_BUILD_COLUMN_COUNT_THRESHOLD) {
@@ -127,7 +128,7 @@ void CompressedMaterialization::CompressComparisonJoin(unique_ptr<LogicalOperato
 			    join.has_estimated_cardinality ? join.estimated_cardinality : join.EstimateCardinality(context);
 			const double ratio = static_cast<double>(join_cardinality) / static_cast<double>(build_cardinality);
 			if (ratio > JOIN_CARDINALITY_RATIO_THRESHOLD) {
-				return;
+				return nullptr;
 			}
 		}
 	}
@@ -226,13 +227,8 @@ void CompressedMaterialization::CompressComparisonJoin(unique_ptr<LogicalOperato
 	}
 
 	// Create info for compression
-	CompressedMaterializationInfo info(*op, {0, 1}, referenced_bindings);
-
-	// Now try to compress
-	CreateProjections(op, info);
-
-	// Update join statistics
-	UpdateComparisonJoinStats(op);
+	auto info = make_uniq<CompressedMaterializationInfo>(*op, vector<idx_t> {0, 1}, referenced_bindings);
+	return info;
 }
 
 void CompressedMaterialization::UpdateComparisonJoinStats(unique_ptr<LogicalOperator> &op) {

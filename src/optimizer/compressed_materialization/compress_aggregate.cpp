@@ -6,7 +6,7 @@
 
 namespace duckdb {
 
-void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &op) {
+unique_ptr<CompressedMaterializationInfo> CompressedMaterialization::PrepareAggregate(unique_ptr<LogicalOperator> &op) {
 	auto &aggregate = op->Cast<LogicalAggregate>();
 	auto &groups = aggregate.groups;
 	column_binding_set_t group_binding_set;
@@ -17,7 +17,7 @@ void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &o
 		}
 		auto &colref = group->Cast<BoundColumnRefExpression>();
 		if (group_binding_set.find(colref.Binding()) != group_binding_set.end()) {
-			return; // Duplicate group - don't compress
+			return nullptr; // Duplicate group - don't compress
 		}
 		group_binding_set.insert(colref.Binding());
 	}
@@ -25,7 +25,7 @@ void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &o
 
 	// No need to compress if there are no groups/stats
 	if (groups.empty() || group_stats.empty()) {
-		return;
+		return nullptr;
 	}
 	D_ASSERT(groups.size() == group_stats.size());
 
@@ -93,7 +93,7 @@ void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &o
 	}
 
 	// Create info for compression
-	CompressedMaterializationInfo info(*op, {0}, referenced_bindings);
+	auto info = make_uniq<CompressedMaterializationInfo>(*op, vector<idx_t> {0}, referenced_bindings);
 
 	// Columns that the aggregate does not read cannot be referenced above it, so leave them uncompressed
 	column_binding_set_t used_bindings;
@@ -105,7 +105,7 @@ void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &o
 		context.FastInterruptCheck();
 		GetReferencedBindings(*expr, used_bindings);
 	}
-	auto &child_info = info.child_info[0];
+	auto &child_info = info->child_info[0];
 	for (idx_t binding_idx = 0; binding_idx < child_info.bindings_before.size(); binding_idx++) {
 		context.FastInterruptCheck();
 		if (used_bindings.find(child_info.bindings_before[binding_idx]) == used_bindings.end()) {
@@ -126,18 +126,13 @@ void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &o
 		binding_info.materialization_type = materialization_types[group_idx];
 		if (materialization_types[group_idx] != CompressedMaterializationType::INVALID) {
 			// Compressed non-generically
-			auto entry = info.binding_map.emplace(bindings_out[group_idx], std::move(binding_info));
+			auto entry = info->binding_map.emplace(bindings_out[group_idx], std::move(binding_info));
 			entry.first->second.stats = std::move(stored_group_stats[group_idx]);
 		} else if (group_bindings[group_idx] != ColumnBinding()) {
-			info.binding_map.emplace(group_bindings[group_idx], std::move(binding_info));
+			info->binding_map.emplace(group_bindings[group_idx], std::move(binding_info));
 		}
 	}
-
-	// Now try to compress
-	CreateProjections(op, info);
-
-	// Update aggregate statistics
-	UpdateAggregateStats(op);
+	return info;
 }
 
 void CompressedMaterialization::UpdateAggregateStats(unique_ptr<LogicalOperator> &op) {

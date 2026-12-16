@@ -2284,6 +2284,58 @@ TEST_CASE("CBO explores native compression around a materializing order", "[cbo]
 	con.Rollback();
 }
 
+TEST_CASE("Materialization resumes each compression and restoration column once", "[cbo][cbo_compression]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto compress = [&](bool sliced) {
+		shared_ptr<Binder> binder;
+		auto plan = BindOptimizerQuery(con, "SELECT i, i+1, i+2 FROM range(10) t(i) ORDER BY i", binder);
+		REQUIRE(plan->type == LogicalOperatorType::LOGICAL_ORDER_BY);
+		plan->ResolveOperatorTypes();
+		auto types = plan->types;
+		Optimizer optimizer(*binder, *con.context);
+		statistics_map_t stats;
+		for (auto binding : plan->children[0]->GetColumnBindings()) {
+			auto column = BaseStatistics::FromConstant(Value::BIGINT(0));
+			column.Merge(BaseStatistics::FromConstant(Value::BIGINT(11)));
+			stats[binding] = column.ToUnique();
+		}
+		vector<reference<unique_ptr<LogicalOperator>>> ancestors {plan};
+		CompressedMaterialization::Progress progress;
+		idx_t consumed = 0;
+		for (idx_t stage = 0; stage < 10; stage++) {
+			CompressedMaterialization compression(optimizer, *plan, ancestors, stats,
+			                                      CompressedMaterializationMode::ALL_LEGAL);
+			if (!sliced) {
+				compression.Compress(plan);
+				break;
+			}
+			const auto before = consumed;
+			if (compression.Resume(plan, progress, [&]() {
+				    if (consumed != before) {
+					    return false;
+				    }
+				    consumed++;
+				    return true;
+			    })) {
+				break;
+			}
+			REQUIRE(consumed == before + 1);
+			REQUIRE(plan->type == LogicalOperatorType::LOGICAL_ORDER_BY);
+		}
+		if (sliced) {
+			REQUIRE(consumed == 9);
+		}
+		REQUIRE(plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
+		REQUIRE(plan->types == types);
+		return plan->ToString();
+	};
+	const auto full = compress(false);
+	CHECK(compress(true) == full);
+	con.Rollback();
+}
+
 TEST_CASE("Materialization compression observes cancellation while visiting keys", "[cbo][cbo_compression]") {
 	DuckDB db(nullptr);
 	Connection con(db);
