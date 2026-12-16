@@ -120,10 +120,21 @@ private:
 	vector<idx_t> slots;
 };
 
-enum class MemoProfileKind : uint8_t { INSERT_PLAN, MERGE, REBUILD, HASH, REMAP, EQUAL, COUNT };
+enum class MemoProfileKind : uint8_t {
+	INSERT_PLAN,
+	MERGE,
+	REBUILD,
+	HASH,
+	REMAP,
+	EQUAL,
+	SCALAR_HASH_COMPUTE,
+	SCALAR_HASH_REUSE,
+	COUNT
+};
 
 struct MemoProfile {
 	mutable std::array<PlanningCallbackCounter, static_cast<idx_t>(MemoProfileKind::COUNT)> counters {};
+	idx_t scalar_cache_entry_bytes = 0;
 };
 
 class Memo {
@@ -271,6 +282,7 @@ private:
 		unordered_map<idx_t, SearchState> search_states;
 		optional<ExpressionOrigin> origin;
 		unique_ptr<NativeOperatorSnapshot> snapshot;
+		mutable optional<pair<bool, hash_t>> frozen_single_expression_hash;
 		unique_ptr<const PhysicalExpressionDescriptor> physical;
 		//! Logical origins point to the tail. Physical members link to the next member, tail to head.
 		GroupExpressionId implementation_link;

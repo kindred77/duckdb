@@ -40,6 +40,9 @@ Memo::Memo(idx_t maximum_depth_p, idx_t maximum_nodes_p, optional_ptr<MemoProfil
 	if (!maximum_depth || !maximum_nodes) {
 		throw InvalidInputException("Memo limits must be positive");
 	}
+	if (profile) {
+		profile->scalar_cache_entry_bytes = sizeof(decltype(GroupExpression::frozen_single_expression_hash));
+	}
 }
 
 optional_ptr<PlanningCallbackCounter> Memo::ProfileCounter(MemoProfileKind kind) const {
@@ -1541,7 +1544,11 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 		unique_ptr<LogicalOperator> remapped;
 		optional_ptr<const LogicalOperator> normalized;
 		// The filter hash uses the predicates but does not read the projection map.
-		if (captured.type == LogicalOperatorType::LOGICAL_FILTER && expression.children.size() == 1) {
+		// Projections and aggregates have no input projection maps to normalize.
+		if ((captured.type == LogicalOperatorType::LOGICAL_FILTER ||
+		     captured.type == LogicalOperatorType::LOGICAL_PROJECTION ||
+		     captured.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) &&
+		    expression.children.size() == 1) {
 			auto child = expression.children[0];
 			auto bindings = GetOutputBindings(child);
 			auto slots = GetOutputSlotMapping(child);
@@ -1554,12 +1561,14 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 					break;
 				}
 			}
-			const auto &filter = captured.Cast<LogicalFilter>();
-			if (unchanged && !filter.project_none) {
-				for (const auto &slot : filter.projection_map) {
-					if (slot.GetIndex() >= slots.size()) {
-						unchanged = false;
-						break;
+			if (unchanged && captured.type == LogicalOperatorType::LOGICAL_FILTER) {
+				const auto &filter = captured.Cast<LogicalFilter>();
+				if (!filter.project_none) {
+					for (const auto &slot : filter.projection_map) {
+						if (slot.GetIndex() >= slots.size()) {
+							unchanged = false;
+							break;
+						}
 					}
 				}
 			}
@@ -1686,13 +1695,31 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 		default:
 			break;
 		}
+		const auto expressions = CollectOperatorExpressions(*normalized);
+		if (normalized.get() == &captured && expressions.size() == 1) {
+			auto &cached = expression.frozen_single_expression_hash;
+			if (!cached) {
+				if (auto counter = ProfileCounter(MemoProfileKind::SCALAR_HASH_COMPUTE)) {
+					counter->calls++;
+				}
+				const auto commute = FilterExpressionsCanCommute(captured);
+				const auto scalar_hash = expressions[0].get().Hash();
+				cached = make_pair(commute, scalar_hash);
+			} else if (auto counter = ProfileCounter(MemoProfileKind::SCALAR_HASH_REUSE)) {
+				counter->calls++;
+			}
+			if (captured.type == LogicalOperatorType::LOGICAL_FILTER) {
+				hash = CombineHash(hash, cached->first);
+			}
+			return CombineHash(hash, cached->second);
+		}
 		const auto commute = FilterExpressionsCanCommute(*normalized);
 		if (normalized->type == LogicalOperatorType::LOGICAL_FILTER) {
 			hash = CombineHash(hash, commute);
 		}
 		if (commute) {
 			vector<hash_t> expression_hashes;
-			for (auto &expr : CollectOperatorExpressions(*normalized)) {
+			for (auto &expr : expressions) {
 				expression_hashes.push_back(expr.get().Hash());
 			}
 			std::sort(expression_hashes.begin(), expression_hashes.end());
@@ -1700,7 +1727,7 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 				hash = CombineHash(hash, expression_hash);
 			}
 		} else {
-			for (auto &expr : CollectOperatorExpressions(*normalized)) {
+			for (auto &expr : expressions) {
 				hash = CombineHash(hash, expr.get().Hash());
 			}
 		}

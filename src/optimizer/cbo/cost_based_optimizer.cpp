@@ -666,6 +666,9 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 				                "CBO memo kind=%llu calls=%llu total_ns=%llu", index, counter.calls,
 				                counter.elapsed_ns);
 			}
+			logger.WriteLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG,
+			                "CBO memo scalar_cache_entry_bytes=%llu slots=%llu", memo_profile.scalar_cache_entry_bytes,
+			                memo.GetExpressionCount());
 		} catch (...) {
 		}
 	}
