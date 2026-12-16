@@ -18,6 +18,7 @@
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/common/windows.hpp"
 #include "duckdb/common/error_data.hpp"
+#include "duckdb/common/profiler.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
@@ -1270,6 +1271,7 @@ struct RocksScanState final : public LocalTableFunctionState {
 	uint64_t native_filter_input_rows = 0, native_selected_rows = 0, native_output_rows = 0;
 	uint64_t native_scan_rows_copied = 0, native_compact_output_reserved_bytes = 0;
 	uint64_t row_targets_encoded = 0;
+	uint64_t row_target_encode_ns = 0;
 	uint64_t primary_lookup_requests = 0, primary_lookup_batches = 0, primary_lookup_capacity_splits = 0;
 	StorageReadMetrics lookup_metrics;
 	vector<uint32_t> lookup_projection;
@@ -1783,6 +1785,10 @@ void EncodeTargets(ClientContext &context, RocksScanState &state, const StorageR
 	if (batch.TargetCount() != batch.data.size()) {
 		throw InvalidInputException("Rocks row targets differ from their captured batch");
 	}
+	Profiler timer;
+	if (state.profiled) {
+		timer.Start();
+	}
 	auto encode = [&](auto size_at, auto encode_at) {
 		idx_t largest = 0;
 		for (idx_t index = 0; index < count; ++index) {
@@ -1817,6 +1823,9 @@ void EncodeTargets(ClientContext &context, RocksScanState &state, const StorageR
 		encode(
 		    [&](idx_t row) { return ROW_TARGET_FIXED_BYTES + batch.targets[row].identity.encoded_primary_key.size(); },
 		    [&](idx_t row) { return EncodeRowTarget(batch.targets[row]); });
+	}
+	if (state.profiled) {
+		state.row_target_encode_ns += timer.ElapsedNanos();
 	}
 }
 
@@ -2131,6 +2140,7 @@ void GetMetrics(TableFunctionGetMetricsInput &input) {
 		counters["rocks_scan.lookup.values_copied"] = state.lookup_metrics.lookup_values_copied;
 	}
 	counters["rocks_scan.native.row_targets_encoded"] = state.row_targets_encoded;
+	counters["rocks_scan.native.row_target_encode_ns"] = state.row_target_encode_ns;
 	if (state.read_mode == ScanReadMode::EarlySelectionLate) {
 		counters["rocks_scan.native.early_rows_copied"] = 0;
 		counters["rocks_scan.native.late_rows_copied"] = 0;
