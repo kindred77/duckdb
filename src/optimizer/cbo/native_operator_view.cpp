@@ -542,6 +542,31 @@ bool NativeScalarProperties::IsBatchProjection(const Expression &expression) {
 	        TypeIsConstantSize(expression.GetReturnType().InternalType()));
 }
 
+// Projection Execute propagates the selection to all conjunction children. Select may narrow it.
+static bool PassesProjectionBatch(const Expression &expr, idx_t child) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::BOUND_FUNCTION:
+	case ExpressionClass::BOUND_CONJUNCTION:
+		return true;
+	case ExpressionClass::BOUND_OPERATOR:
+		switch (expr.GetExpressionType()) {
+		case ExpressionType::COMPARE_IN:
+		case ExpressionType::COMPARE_NOT_IN:
+		case ExpressionType::OPERATOR_NOT:
+		case ExpressionType::OPERATOR_IS_NULL:
+		case ExpressionType::OPERATOR_IS_NOT_NULL:
+			return true;
+		case ExpressionType::OPERATOR_COALESCE:
+			// Subsequent arguments run on the remaining NULL rows.
+			return child == 0;
+		default:
+			return false;
+		}
+	default:
+		return false;
+	}
+}
+
 NativeScalarProperties NativeScalarProperties::Derive(const LogicalOperator &op,
                                                       const std::function<void()> &checkpoint,
                                                       optional_ptr<vector<ColumnBinding>> used_columns) {
@@ -594,10 +619,11 @@ NativeScalarProperties NativeScalarProperties::Derive(const LogicalOperator &op,
 		default:
 			break;
 		}
-		// Scalar functions pass the input selection through. Branches can slice their children.
-		const bool pass_batch = entry.full_batch && expression.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION;
+		idx_t child_index = 0;
 		ExpressionIterator::EnumerateChildren(expression, [&](const Expression &child) {
-			pending.push_back({child, entry.depth + 1, pass_batch});
+			const bool full_batch = entry.full_batch && PassesProjectionBatch(expression, child_index);
+			pending.push_back({child, entry.depth + 1, full_batch});
+			child_index++;
 		});
 	}
 	return result;

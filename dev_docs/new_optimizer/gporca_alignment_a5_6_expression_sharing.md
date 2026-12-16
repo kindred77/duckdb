@@ -236,6 +236,22 @@ CreateNativeWindowPlan 将易变键提前到窗口下的投影，两个边界需
 - [x] [单行投影的内存选择边界](#单行投影的内存选择边界)已验证紧预算下共享胜出、独立候选可执行和两种剪枝模式的覆盖。
 - [ ] 继续核对 `optimizer/cbo/physical_candidate.cpp` 的 `ReusedAggregateExpressionWork` 及 `cost_model.cpp` 的剩余适用域，复用 `AggregateExpressionSlots` 和现有物理参数，与 Task 8 第 4 项共用计价。保留固定候选中的昂贵、便宜、超内存共享落选及原始可执行路径对照。
 
+#### 投影分支中的整批引用
+
+投影引用整列时，`execute_reference.cpp` 可以直接引用输入向量。传入选择向量时则需要切片。
+原先只有标量函数向下传递整批标记，导致 `coalesce(a, b)` 的首列也按行计价。
+
+- `NativeScalarProperties::Derive` 从投影根向下传递标记。按 `execute_operator.cpp` 的求值顺序，
+  IN、NOT IN、NOT、IS NULL、IS NOT NULL 保留输入选择，COALESCE 仅首参数保留，后续参数只处理剩余 NULL 行。
+- `execute_conjunction.cpp` 的投影 Execute 向各子项传入原选择。Select 可以缩小选择范围。
+  CASE、TRY 和未验证的路径继续按行估算，进入这些路径或 COALESCE 后续参数后，嵌套节点不能恢复整批标记。
+- 只有满足 `IsBatchProjection` 的列引用和定长常量享受批次计价。操作本身仍按行计价，保留全部列依赖。
+
+`[cbo_projection_batch_work]` 用 4097 行校验搜索后的成本。设 N 为行数、B 为按标准向量大小向上取整的批数，
+`coalesce(a, b)` 应为 2N+B，嵌套 `coalesce(a, coalesce(b, a))` 为 4N+B。
+`a NOT IN (b, a)` 的绑定树保留外层 NOT，预期 2N+3B。CASE 内的 OR 和 COALESCE 仍全部按行计价。
+这些断言验证估算规则，实际切片行数、临时列峰值和端到端收益仍需单独测量。
+
 ### E4　重复子计划与共享输入
 
 **准入前置**　`Memo::MergeGroupRepresentatives` 比较求值出现身份。两个扫描变成一个生产者会改变出现次数，直接合并有被拒绝或误共享的风险。普通登记的拒绝对照已通过。复用既有来源校验与候选原子登记流程，由规则提交原始出现到生产者及各消费位置的映射，Memo 按源、快照、参数、过滤、列映射、可重复性和消费者覆盖独立复核。禁止全局放松出现次数检查。缺少证明、重复消费位置、跨作用域、失效来源、伪造映射或无法证明同一可见数据时拒绝共享，原图与历史不变。

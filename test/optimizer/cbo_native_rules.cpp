@@ -2178,6 +2178,7 @@ TEST_CASE("CBO projection prices nested vector references only on full batch pat
 	const auto rows = double(4097);
 	const auto batches = std::ceil(rows / double(STANDARD_VECTOR_SIZE));
 	auto check = [&](const string &sql, double expected) {
+		CAPTURE(sql);
 		Parser parser(*con.context);
 		parser.ParseQuery("SELECT " + sql + " FROM batch_input");
 		Planner planner(*con.context);
@@ -2199,6 +2200,15 @@ TEST_CASE("CBO projection prices nested vector references only on full batch pat
 	check("a::DOUBLE / b::DOUBLE, a", 3 * rows + 3 * batches);
 	check("a + 2147483648", rows + 2 * batches);
 	check("CASE WHEN a > b THEN a ELSE b END", 6 * rows);
+	check("coalesce(a, b)", 2 * rows + batches);
+	check("coalesce(a + b, b + a)", 5 * rows + 2 * batches);
+	check("coalesce(a, coalesce(b, a))", 4 * rows + batches);
+	check("a IS NULL", rows + batches);
+	check("a IN (b, a)", rows + 3 * batches);
+	// The binder retains NOT above IN.
+	check("a NOT IN (b, a)", 2 * rows + 3 * batches);
+	check("a IS NULL OR b IS NULL", 3 * rows + 2 * batches);
+	check("CASE WHEN a IS NULL OR b IS NULL THEN coalesce(a, b) ELSE b END", 10 * rows);
 	con.Rollback();
 }
 
