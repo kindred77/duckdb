@@ -152,13 +152,23 @@ TEST_CASE("CBO skips binding scalar-free roots and retains nested sharing", "[cb
 TEST_CASE("CBO common expression generation resumes after occurrence selection",
           "[cbo][cbo_native_rules][cbo_cse_resume]") {
 	const bool aggregate = GENERATE(false, true);
-	CAPTURE(aggregate);
+	const idx_t width = GENERATE(1, 129, 257);
+	const bool wide = width > 1;
+	CAPTURE(aggregate, width);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	parser.ParseQuery(aggregate ? "SELECT sum(sign(i)), max(sign(i)) FROM range(8) t(i)"
-	                            : "SELECT sign(i), sign(i) FROM range(8) t(i)");
+	string input = "range(8) t(i)";
+	if (wide) {
+		string columns;
+		for (idx_t i = 0; i < width - 1; i++) {
+			columns += to_string(i) + " AS c" + to_string(i) + ", ";
+		}
+		input = "(SELECT " + columns + "i FROM range(8) t(i)) w";
+	}
+	parser.ParseQuery((aggregate ? "SELECT sum(sign(i)), max(sign(i)) FROM " : "SELECT sign(i), sign(i) FROM ") +
+	                  input);
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	auto plan = std::move(planner.plan);
@@ -174,13 +184,15 @@ TEST_CASE("CBO common expression generation resumes after occurrence selection",
 		Memo memo;
 		auto root = memo.InsertLogicalPlan(plan->Copy(*con.context));
 		const auto source = memo.GetRepresentativeExpressionId(root);
+		REQUIRE(memo.GetOperatorSnapshot(source).GetChildOutputBindings().at(0).size() == width);
 		SearchBudget budget(*con.context, 10000);
 		NativeRuleSearch search(optimizer, memo, budget, registry);
 		if (!sliced) {
 			REQUIRE(search.ApplyRule(source, RuleId(aggregate ? 1 : 0)) == NativeRuleResult::COMPLETED);
 			generation = budget.GetConsumedWork(SearchWork::GENERATE);
 		} else {
-			const auto slice = generation - 3;
+			REQUIRE(generation > 3);
+			const auto slice = wide ? idx_t(64) : generation - 3;
 			CAPTURE(generation, slice);
 			auto result = SchedulerResult::BUDGET_EXHAUSTED;
 			bool interrupted = false;
@@ -206,6 +218,19 @@ TEST_CASE("CBO common expression generation resumes after occurrence selection",
 		REQUIRE(shared->children.size() == 1);
 		CHECK(shared->children[0]->type == LogicalOperatorType::LOGICAL_PROJECTION);
 		CHECK(shared->children[0]->expressions.size() == 1);
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(shared)));
+		REQUIRE_NO_FAIL(*result);
+		auto &rows = result->Collection();
+		REQUIRE(rows.Count() == (aggregate ? 1 : 8));
+		if (aggregate) {
+			CHECK(rows.GetValue(0, 0) == Value::HUGEINT(7));
+			CHECK(rows.GetValue(1, 0) == Value::TINYINT(1));
+		} else {
+			for (idx_t row = 0; row < rows.Count(); row++) {
+				CHECK(rows.GetValue(0, row) == Value::TINYINT(row == 0 ? 0 : 1));
+				CHECK(rows.GetValue(1, row) == rows.GetValue(0, row));
+			}
+		}
 	}
 	con.Rollback();
 }

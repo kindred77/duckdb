@@ -10,13 +10,25 @@ class BoundColumnRefExpression;
 //! Borrowed logical operator and opaque child layouts in the snapshot's coordinates.
 class MemoExpressionHandle {
 public:
+	//! Per-application input validation. The owning job discards it on a revision or scope change.
+	class InputProgress {
+		friend class MemoExpressionHandle;
+		GroupExpressionId expression;
+		GroupId group;
+		idx_t revision = DConstants::INVALID_INDEX;
+		idx_t child = 0;
+		idx_t column = 0;
+		CommonSubExpressionOptimizer::InputProgress index;
+	};
+
 	static optional<MemoExpressionHandle> Attach(const Memo &memo, GroupId group, GroupExpressionId expression,
-	                                             SearchBudget &budget);
+	                                             SearchBudget &budget, optional_ptr<InputProgress> progress = nullptr);
 	const LogicalOperator &GetOperator() const;
 	const vector<ColumnBinding> &GetOutputBindings() const;
 	const vector<vector<ColumnBinding>> &GetChildBindings() const;
 	GroupId GetChildGroup(idx_t child) const;
-	optional<CommonSubExpressionAnalysis> AnalyzeCommonSubExpressions() const;
+	optional<CommonSubExpressionAnalysis>
+	AnalyzeCommonSubExpressions(optional_ptr<InputProgress> progress = nullptr) const;
 	unique_ptr<Expression> MapChildColumn(idx_t child, const BoundColumnRefExpression &column,
 	                                      bool exact_collation = true) const;
 

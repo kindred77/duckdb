@@ -11,7 +11,8 @@ MemoExpressionHandle::MemoExpressionHandle(const Memo &memo_p, GroupId group_p, 
 }
 
 optional<MemoExpressionHandle> MemoExpressionHandle::Attach(const Memo &memo, GroupId group,
-                                                            GroupExpressionId expression, SearchBudget &budget) {
+                                                            GroupExpressionId expression, SearchBudget &budget,
+                                                            optional_ptr<InputProgress> progress) {
 	if (!memo.IsLogicalExpression(expression) ||
 	    memo.ResolveGroup(group) != memo.ResolveGroup(memo.GetExpressionGroup(expression))) {
 		throw InternalException("Memo property handle requires a logical member of the requested group");
@@ -28,18 +29,29 @@ optional<MemoExpressionHandle> MemoExpressionHandle::Attach(const Memo &memo, Gr
 		auto &snapshot = memo.GetOperatorSnapshot(expression);
 		auto &children = memo.GetChildGroups(expression);
 		auto &expected = snapshot.GetChildOutputTypes();
-		for (idx_t child = 0; child < children.size(); child++) {
+		if (progress && (progress->revision != memo.GetRevision() || progress->expression != expression ||
+		                 progress->group != group)) {
+			*progress = InputProgress();
+			progress->revision = memo.GetRevision();
+			progress->expression = expression;
+			progress->group = group;
+		}
+		idx_t first_child = 0, first_column = 0;
+		auto &child = progress ? progress->child : first_child;
+		auto &column = progress ? progress->column : first_column;
+		for (; child < children.size(); child++) {
 			work();
 			auto layout = memo.GetOutputLayout(children[child], work);
 			if (layout.GetColumnCount() != expected[child].size()) {
 				throw InternalException("Memo property child output type or position changed");
 			}
-			for (idx_t column = 0; column < layout.GetColumnCount(); column++) {
+			for (; column < layout.GetColumnCount(); column++) {
 				work();
 				if (!layout.GetType(column).EqualsIncludingCollation(expected[child][column])) {
 					throw InternalException("Memo property child output type or position changed");
 				}
 			}
+			column = 0;
 		}
 		auto &bindings = snapshot.GetOutputBindings();
 		auto owner = memo.GetExpressionGroup(expression);
@@ -87,7 +99,8 @@ GroupId MemoExpressionHandle::GetChildGroup(idx_t child) const {
 	return memo.GetChildGroups(expression).at(child);
 }
 
-optional<CommonSubExpressionAnalysis> MemoExpressionHandle::AnalyzeCommonSubExpressions() const {
+optional<CommonSubExpressionAnalysis>
+MemoExpressionHandle::AnalyzeCommonSubExpressions(optional_ptr<InputProgress> progress) const {
 	const auto &op = GetOperator();
 	const auto &inputs = GetChildBindings();
 	if (inputs.size() != 1) {
@@ -100,7 +113,8 @@ optional<CommonSubExpressionAnalysis> MemoExpressionHandle::AnalyzeCommonSubExpr
 		}
 	};
 	try {
-		auto result = CommonSubExpressionOptimizer::Analyze(op, inputs[0], memo.GetMaximumDepth(), checkpoint);
+		auto result = CommonSubExpressionOptimizer::Analyze(op, inputs[0], memo.GetMaximumDepth(), checkpoint,
+		                                                    progress ? &progress->index : nullptr);
 		CheckCurrent();
 		return result;
 	} catch (const Incomplete &) {

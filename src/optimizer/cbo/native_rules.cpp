@@ -403,7 +403,8 @@ private:
 	vector<unique_ptr<Expression>> expressions;
 };
 
-struct SharedOccurrenceSelection {
+struct CommonExpressionGeneration {
+	MemoExpressionHandle::InputProgress inputs;
 	CommonSubExpressionAnalysis analysis;
 	map<vector<idx_t>, idx_t> occurrences;
 
@@ -440,52 +441,42 @@ struct SharedOccurrenceSelection {
 		emit.EmitPlanCandidate(std::move(plan), std::move(output_mapping));
 	}
 
-	void operator()(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) const {
+	void operator()(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 		const auto handle =
-		    MemoExpressionHandle::Attach(context.memo, binding.group, binding.expression, context.budget);
+		    MemoExpressionHandle::Attach(context.memo, binding.group, binding.expression, context.budget, inputs);
 		if (!handle) {
 			return;
 		}
-		try {
-			Build(binding, context, emit, *handle, Checkpoint(context));
-		} catch (const CommonSubExpressionGenerationStopped &) {
-		}
-	}
-
-	static std::function<void()> Checkpoint(NativeRuleContext &context) {
-		return [&context]() {
+		const std::function<void()> checkpoint = [&]() {
 			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
 				throw CommonSubExpressionGenerationStopped();
 			}
 		};
+		try {
+			if (occurrences.empty()) {
+				auto result = handle->AnalyzeCommonSubExpressions(inputs);
+				if (!result || result->expressions.empty() ||
+				    context.memo.GetOperatorSnapshot(binding.expression).RequiresSeparateEvaluation()) {
+					return;
+				}
+				occurrences = SelectSharedOccurrences(result->expressions, checkpoint);
+				if (occurrences.empty()) {
+					return;
+				}
+				analysis = std::move(*result);
+			}
+			Build(binding, context, emit, *handle, checkpoint);
+		} catch (const CommonSubExpressionGenerationStopped &) {
+		}
 	}
 };
 
 void GenerateCommonExpressionProjection(const MemoBinding &binding, NativeRuleContext &context,
                                         NativeCandidateEmitter &emit) {
-	const auto &memo = context.memo;
-	const auto &snapshot = memo.GetOperatorSnapshot(binding.expression);
-	const auto handle = MemoExpressionHandle::Attach(memo, binding.group, binding.expression, context.budget);
-	if (!handle) {
-		return;
-	}
-	auto analysis = handle->AnalyzeCommonSubExpressions();
-	if (!analysis || analysis->expressions.empty() || snapshot.RequiresSeparateEvaluation()) {
-		return;
-	}
-	const auto checkpoint = SharedOccurrenceSelection::Checkpoint(context);
-	SharedOccurrenceSelection selection;
-	try {
-		selection.occurrences = SelectSharedOccurrences(analysis->expressions, checkpoint);
-		if (selection.occurrences.empty()) {
-			return;
-		}
-		selection.analysis = std::move(*analysis);
-		selection.Build(binding, context, emit, *handle, checkpoint);
-	} catch (const CommonSubExpressionGenerationStopped &) {
-	}
-	if (context.budget.IsExhausted() && !selection.occurrences.empty()) {
-		emit.Suspend(std::move(selection));
+	CommonExpressionGeneration generation;
+	generation(binding, context, emit);
+	if (context.budget.IsExhausted()) {
+		emit.Suspend(std::move(generation));
 	}
 }
 
