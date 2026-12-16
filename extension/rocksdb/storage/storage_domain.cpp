@@ -3715,6 +3715,23 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 			}
 		}
 	} maintenance_completion {core};
+	struct MaintenanceWait {
+		TransactionCore &transaction;
+		uint64_t count = 0;
+		std::chrono::steady_clock::duration elapsed {};
+
+		~MaintenanceWait() {
+			if (!count) {
+				return;
+			}
+			try {
+				auto &db = transaction.snapshot->domain->manager.GetDatabase();
+				DUCKDB_LOG_DEBUG(db, "Rocks maintenance wait transaction=%llu count=%llu wait_us=%lld", transaction.id,
+				                 count, std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count());
+			} catch (...) {
+			}
+		}
+	} maintenance_wait {core};
 	std::unique_lock<std::mutex> guard(domain.gate, std::defer_lock);
 	std::stop_callback wake(stop_token, [&] { domain.pending_changed.notify_all(); });
 	const auto reject = [&](const char *reason) {
@@ -3765,7 +3782,10 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 			}
 		}
 		if (tablet_wait) {
+			const auto start = std::chrono::steady_clock::now();
 			domain.pending_changed.wait_for(guard, std::chrono::milliseconds(25));
+			maintenance_wait.elapsed += std::chrono::steady_clock::now() - start;
+			++maintenance_wait.count;
 			guard.unlock();
 			continue;
 		}
