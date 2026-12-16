@@ -402,7 +402,7 @@ TEST_CASE("CBO representative estimates survive sibling publication but track in
 	for (idx_t i = 0; i < 2; i++) {
 		auto sibling =
 		    NativeOperatorSnapshot::CaptureOperator(project(TableIndex(3 + i), memo.CopyRepresentativePlan(input)));
-		memo.InsertEquivalentExpression(root, std::move(sibling.snapshot), {input});
+		auto member = memo.InsertEquivalentExpression(root, std::move(sibling.snapshot), {input}).expression;
 		REQUIRE(memo.GetLogicalGroupExpressions(root).size() == i + 2);
 		CHECK_FALSE(initial->HasCurrentGroup(memo, budget));
 		const auto start = budget.GetMandatoryWorkCount();
@@ -414,6 +414,18 @@ TEST_CASE("CBO representative estimates survive sibling publication but track in
 		CHECK(current->HasCurrentGroup(memo, budget));
 		CHECK(current->column_metadata == initial->column_metadata);
 		CHECK(current->version == provider.GetVersion());
+
+		REQUIRE(member != original);
+		auto child = provider.GetGroupStatisticsSnapshot(input);
+		auto independent = provider.CreateSnapshot(input, provider.GetGroupStatistics(input), budget);
+		provider.GetExpressionEstimate(member);
+		const auto before = budget.GetMandatoryWorkCount();
+		auto derived = provider.GetPlanStatisticsSnapshot(member, root, {independent});
+		const auto after = budget.GetMandatoryWorkCount();
+		auto selected = provider.GetPlanStatisticsSnapshot(member, root, {child});
+		CHECK(selected != current);
+		CHECK(*selected == *derived);
+		CHECK(budget.GetMandatoryWorkCount() - after + width < after - before);
 	}
 	REQUIRE(*calls == 1);
 	auto identity = NativeOperatorSnapshot::CaptureOperator(project(TableIndex(1), memo.CopyRepresentativePlan(input)));
