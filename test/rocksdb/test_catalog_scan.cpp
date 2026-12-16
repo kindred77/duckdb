@@ -8855,6 +8855,7 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 			    "case,affected_rows,mutations,serialized_bytes,buffer_capacity,reserved_bytes,admissible,"
 			    "previous_values_scattered,input_values_scattered\n";
 			auto prepared_work = open(".wide_prepared.csv", prepared_header);
+			unique_ptr<FileHandle> private_work;
 			std::optional<bool> last_admissible;
 			unique_ptr<FileHandle> cpu_work;
 			unique_ptr<FileHandle> cpu_profile_work;
@@ -8869,7 +8870,9 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 				                    "case,path,sample,phase,duration_us,thread_cpu_ns,process_cpu_ns\n");
 				compare_compile = open(".wide_stage_compile.csv", "case,path,duration_us\n");
 			}
-			auto probe = [&](const string &name, const string &updates, const string &predicate) {
+			auto probe = [&](const string &name, const string &updates, const string &predicate,
+			                 int64_t expected_rows = 128, const string &prefix = "", int64_t prefix_rows = 0,
+			                 optional_ptr<FileHandle> output = nullptr) {
 				unique_ptr<QueryResult> expected_changes;
 				const vector<string> paths {"rocks_sql", "native_sql", "rocks_prepared", "native_prepared"};
 				for (idx_t path = 0; path < (write_compare ? paths.size() : 1); ++path) {
@@ -8925,6 +8928,10 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 							Execute(writer, "SET profiling_mode='detailed'; SET enable_profiling='no_output'");
 						}
 						writer.BeginTransaction();
+						if (!prefix.empty()) {
+							auto first = RunQuery(writer, prefix);
+							REQUIRE(first->Collection().GetValue(0, 0) == Value::BIGINT(prefix_rows));
+						}
 						unique_ptr<QueryResult> result;
 						measure("stage", [&]() {
 							result = prepared_sql ? prepared_sql->Execute() : writer.Query(sql);
@@ -8932,7 +8939,7 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 						});
 						INFO((result->HasError() ? result->GetError() : string()));
 						REQUIRE_FALSE(result->HasError());
-						REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(name == "changed_1" ? 1 : 128));
+						REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(expected_rows));
 						if (write_cpu && round == 0) {
 							profile_rows = CaptureStorageOperatorProfile(writer, name + ",", sql, true);
 							profile_json = QueryProfiler::Get(*writer.context).RenderProfile("json");
@@ -8958,14 +8965,15 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 							    native->EstimateWrite(metrics.serialized_bytes, metrics.mutation_count);
 							if (round == 0 && path == 0) {
 								last_admissible = estimate.ok();
-								append(*prepared_work, name + "," + result->Collection().GetValue(0, 0).ToString() +
-								                           "," + std::to_string(metrics.mutation_count) + "," +
-								                           std::to_string(metrics.serialized_bytes) + "," +
-								                           std::to_string(metrics.native_buffer_capacity) + "," +
-								                           std::to_string(metrics.reserved_bytes) + "," +
-								                           (estimate.ok() ? "1" : "0") + "," +
-								                           std::to_string(work.delta_previous_values_scattered) + "," +
-								                           std::to_string(work.delta_input_values_scattered) + "\n");
+								auto &file = output ? *output : *prepared_work;
+								append(file, name + "," + result->Collection().GetValue(0, 0).ToString() + "," +
+								                 std::to_string(metrics.mutation_count) + "," +
+								                 std::to_string(metrics.serialized_bytes) + "," +
+								                 std::to_string(metrics.native_buffer_capacity) + "," +
+								                 std::to_string(metrics.reserved_bytes) + "," +
+								                 (estimate.ok() ? "1" : "0") + "," +
+								                 std::to_string(work.delta_previous_values_scattered) + "," +
+								                 std::to_string(work.delta_input_values_scattered) + "\n");
 							}
 						}
 						measure("rollback", [&]() {
@@ -8996,7 +9004,7 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 				        "SET logging_mode='disable_selected'");
 			}
 			probe("changed_128", assignments, "id>=1408 AND id<1536");
-			probe("changed_1", assignments, "id=1408");
+			probe("changed_1", assignments, "id=1408", 1);
 			probe("column_128", assignments.substr(0, assignments.find(",v1=")), "id>=1408 AND id<1536");
 			probe("identical_128", assignments, "id>=1024 AND id<1152");
 			if (stage_trace) {
@@ -9013,6 +9021,13 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 				probe("before_fold", assignments, "id>=1408 AND id<1536");
 				REQUIRE(last_admissible == false);
 				const auto sql = "UPDATE wide.main.t SET " + assignments + " WHERE id>=1408 AND id<1536";
+				if (!background_capacity) {
+					private_work = open(".wide_private_prepared.csv", prepared_header);
+					probe("committed_plus_64_then_64", assignments, "id>=1472 AND id<1536", 64,
+					      "UPDATE wide.main.t SET " + assignments + " WHERE id>=1408 AND id<1472", 64,
+					      private_work.get());
+					REQUIRE(last_admissible == false);
+				}
 				auto rejected = writer.Query(sql);
 				rejected->Complete();
 				REQUIRE(rejected->HasError());
@@ -9096,6 +9111,15 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 				                      "," + std::to_string(folded.input_bytes) + "\n");
 				probe("after_fold", assignments, "id>=1408 AND id<1536");
 				REQUIRE(last_admissible == true);
+				if (!background_capacity) {
+					// Neither transaction can shed its private updates through background compaction.
+					probe("single_512", assignments, "id>=1024 AND id<1536", 512, "", 0, private_work.get());
+					REQUIRE(last_admissible == false);
+					probe("private_384_then_128", assignments, "id>=1408 AND id<1536", 128,
+					      "UPDATE wide.main.t SET " + assignments + " WHERE id>=1024 AND id<1408", 384,
+					      private_work.get());
+					REQUIRE(last_admissible == false);
+				}
 				auto accepted = RunQuery(writer, sql);
 				REQUIRE(accepted->Collection().GetValue(0, 0) == Value::BIGINT(128));
 				auto oracle_sql = sql;
