@@ -29,6 +29,7 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
 #include "duckdb/rocksdb/rocks_catalog.hpp"
+#include "duckdb/rocksdb/row_target_codec.hpp"
 #include "duckdb/rocksdb/rocks_statement.hpp"
 #include "duckdb/rocksdb/planning_facts.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
@@ -7969,6 +7970,7 @@ TEST_CASE("Rocks source locals claim one execution and reject foreign owners", "
 }
 
 TEST_CASE("Row target codec cost separates encoding from its primary key control", "[.][rocks_row_target_cost]") {
+	const bool direct_probe = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_TARGET_DIRECT_PROBE") == "1";
 	DuckDB database(nullptr);
 	auto &fs = FileSystem::GetFileSystem(*database.instance);
 	const auto proof = FileSystem::GetEnvVariable("DUCKDB_ROCKS_BASE_SCALE_PROOF");
@@ -7982,30 +7984,47 @@ TEST_CASE("Row target codec cost separates encoding from its primary key control
 	for (idx_t key = 0; key < keys.size(); ++key) {
 		RowTarget target {{1, 2, keys[key]}, {3, 4, 0}};
 		REQUIRE(DecodeRowTarget(EncodeRowTarget(target)) == target);
+		std::string direct;
+		if (direct_probe) {
+			direct.resize(ROW_TARGET_FIXED_BYTES + keys[key].size());
+		}
 		for (idx_t sample = 0; sample < 10; ++sample) {
-			for (idx_t pass = 0; pass < 2; ++pass) {
-				const bool encode_target = (sample + pass) % 2 == 0;
+			for (idx_t pass = 0; pass < (direct_probe ? 3 : 2); ++pass) {
+				const auto path = direct_probe ? (sample + pass) % 3 : ((sample + pass) % 2 == 0 ? 1 : 0);
+				const bool encode_target = path == 1;
 				uint64_t bytes = 0, checksum = 0;
 				const auto cpu = ProcessCPUTimeNs();
 				const auto begin = std::chrono::steady_clock::now();
-				for (idx_t row = 0; row < count; ++row) {
-					target.location.ordinal = row;
-					const auto encoded = encode_target ? EncodeRowTarget(target) : EncodePrimaryKey(int64_t(row));
-					bytes += encoded.size();
-					checksum += uint8_t(encoded.back());
+				if (path == 2) {
+					for (idx_t row = 0; row < count; ++row) {
+						target.location.ordinal = row;
+						EncodeRowTargetInto(target, std::span<char>(direct.data(), direct.size()));
+						bytes += direct.size();
+						checksum += uint8_t(direct.back());
+					}
+				} else {
+					for (idx_t row = 0; row < count; ++row) {
+						target.location.ordinal = row;
+						const auto encoded = encode_target ? EncodeRowTarget(target) : EncodePrimaryKey(int64_t(row));
+						bytes += encoded.size();
+						checksum += uint8_t(encoded.back());
+					}
 				}
 				const auto end = std::chrono::steady_clock::now();
 				const auto cpu_after = ProcessCPUTimeNs();
-				REQUIRE(bytes == count * (encode_target ? ROW_TARGET_FIXED_BYTES + keys[key].size() : 8));
+				REQUIRE(bytes == count * (path != 0 ? ROW_TARGET_FIXED_BYTES + keys[key].size() : 8));
 				REQUIRE(checksum == count / 256 * 32640);
 				if (sample < 2) {
 					continue;
 				}
 				const auto duration = std::chrono::duration_cast<std::chrono::nanoseconds>(end - begin).count();
-				auto line = std::to_string(key) + "," + (encode_target ? "target" : "primary_control") + "," +
-				            std::to_string(sample - 2) + "," + std::to_string(count) + "," + std::to_string(bytes) +
-				            "," + std::to_string(checksum) + "," + std::to_string(duration) + "," +
-				            std::to_string(cpu_after.first + cpu_after.second - cpu.first - cpu.second) + "\n";
+				auto line = std::to_string(key) + "," +
+				            (path == 2       ? "target_into"
+				             : encode_target ? "target"
+				                             : "primary_control") +
+				            "," + std::to_string(sample - 2) + "," + std::to_string(count) + "," +
+				            std::to_string(bytes) + "," + std::to_string(checksum) + "," + std::to_string(duration) +
+				            "," + std::to_string(cpu_after.first + cpu_after.second - cpu.first - cpu.second) + "\n";
 				fs.Write(*output, line.data(), line.size(), fs.GetFileSize(*output));
 			}
 		}

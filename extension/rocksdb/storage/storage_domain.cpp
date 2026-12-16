@@ -9,6 +9,7 @@
 #include "workspace_limit.h"
 #include "column_statistics.hpp"
 #include "duckdb/rocksdb/base_codec.hpp"
+#include "duckdb/rocksdb/row_target_codec.hpp"
 #include "duckdb/common/types/vector_buffer.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
@@ -199,6 +200,26 @@ string StorageReadBatch::EncodeTarget(idx_t row) const {
 	}
 	return EncodeRowTarget({{source.identity.catalog_id, source.identity.table_id, std::move(key)},
 	                        {source.location.tablet_id, source.location.row_group_id, source.ordinals[row]}});
+}
+
+void StorageReadBatch::EncodeTargetInto(idx_t row, std::span<char> destination) const {
+	Require(row < TargetCount(), "Row target is outside its captured batch");
+	if (!deferred_targets) {
+		EncodeRowTargetInto(targets[row], destination);
+		return;
+	}
+	const auto &source = *deferred_targets;
+	const RowLocation location {source.location.tablet_id, source.location.row_group_id, source.ordinals[row]};
+	if (source.primary.GetType() == LogicalType::BIGINT) {
+		auto values = source.primary.Values<int64_t>();
+		const auto key = EncodePrimaryKey(values[row].GetValue());
+		EncodeRowTargetInto(source.identity.catalog_id, source.identity.table_id, key, location, destination);
+	} else {
+		auto values = source.primary.Values<string_t>();
+		const auto key = values[row].GetValue();
+		EncodeRowTargetInto(source.identity.catalog_id, source.identity.table_id,
+		                    std::string_view(key.GetData(), key.GetSize()), location, destination);
+	}
 }
 
 idx_t StorageReadBatch::TargetPrefixBytes(idx_t offset, idx_t &count, idx_t overhead, idx_t limit) const {

@@ -1,4 +1,5 @@
 #include "duckdb/rocksdb/rocks_catalog.hpp"
+#include "duckdb/rocksdb/row_target_codec.hpp"
 #include "rocks_scan_work.hpp"
 #include "rocks_lookup_batch.hpp"
 #include "rocks_planning_facts.hpp"
@@ -1800,8 +1801,9 @@ void EncodeTargets(ClientContext &context, RocksScanState &state, const StorageR
 			auto writer = FlatVector::ScatterWriter<string_t>(column);
 			for (idx_t index = 0; index < count; ++index) {
 				const auto slot = selection->get_index(index);
-				const auto encoded = encode_at(slot);
-				writer[slot] = string_t(encoded);
+				auto &encoded = writer[slot].EmptyString(size_at(slot));
+				encode_at(slot, std::span<char>(encoded.GetDataWriteable(), encoded.GetSize()));
+				encoded.Finalize();
 				if (state.profiled) {
 					++state.row_targets_encoded;
 				}
@@ -1809,7 +1811,9 @@ void EncodeTargets(ClientContext &context, RocksScanState &state, const StorageR
 		} else {
 			auto writer = FlatVector::Writer<string_t>(column, count);
 			for (idx_t row = 0; row < count; ++row) {
-				writer.WriteValue(encode_at(row));
+				auto &encoded = writer.WriteEmptyString(size_at(row));
+				encode_at(row, std::span<char>(encoded.GetDataWriteable(), encoded.GetSize()));
+				encoded.Finalize();
 				if (state.profiled) {
 					++state.row_targets_encoded;
 				}
@@ -1818,11 +1822,11 @@ void EncodeTargets(ClientContext &context, RocksScanState &state, const StorageR
 	};
 	if (batch.targets.empty()) {
 		encode([&](idx_t row) { return batch.EncodedTargetSize(row); },
-		       [&](idx_t row) { return batch.EncodeTarget(row); });
+		       [&](idx_t row, std::span<char> destination) { batch.EncodeTargetInto(row, destination); });
 	} else {
 		encode(
 		    [&](idx_t row) { return ROW_TARGET_FIXED_BYTES + batch.targets[row].identity.encoded_primary_key.size(); },
-		    [&](idx_t row) { return EncodeRowTarget(batch.targets[row]); });
+		    [&](idx_t row, std::span<char> destination) { EncodeRowTargetInto(batch.targets[row], destination); });
 	}
 	if (state.profiled) {
 		state.row_target_encode_ns += timer.ElapsedNanos();

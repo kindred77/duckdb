@@ -1,11 +1,60 @@
 #include "catch.hpp"
 #include "duckdb/rocksdb/storage_contracts.hpp"
+#include "duckdb/rocksdb/row_target_codec.hpp"
 
 #include <limits>
 #include <stdexcept>
 #include <vector>
 
 using namespace duckdb::rocks_storage;
+
+TEST_CASE("Row target buffer encoding preserves canonical bytes and rejects before writing",
+          "[rocks_contracts][rocks_row_target_buffer]") {
+	const std::vector<std::string> keys {std::string(), EncodePrimaryKey(int64_t(-42)), std::string(1024, 'x'),
+	                                     std::string("中") + std::string(1, '\0') + "tail"};
+	for (const auto &key : keys) {
+		for (uint64_t ordinal : {uint64_t(0), UINT64_MAX - 1}) {
+			RowTarget target {{1, UINT64_MAX - 1, key}, {3, 4, ordinal}};
+			const auto expected = EncodeRowTarget(target);
+			std::string output(expected.size() + 8, '\x7f');
+			EncodeRowTargetInto(target, std::span<char>(output.data() + 3, expected.size()));
+			REQUIRE(output.substr(3, expected.size()) == expected);
+			REQUIRE(DecodeRowTarget(std::string_view(output).substr(3, expected.size())) == target);
+			REQUIRE(output.substr(0, 3) == std::string(3, '\x7f'));
+			REQUIRE(output.substr(3 + expected.size()) == std::string(5, '\x7f'));
+			std::string short_output(expected.size() - 1, '\x7f');
+			const auto before = short_output;
+			REQUIRE_THROWS_AS(EncodeRowTargetInto(target, std::span<char>(short_output.data(), short_output.size())),
+			                  std::invalid_argument);
+			REQUIRE(short_output == before);
+			EncodeRowTargetInto(target.identity.catalog_id, target.identity.table_id,
+			                    target.identity.encoded_primary_key, target.location,
+			                    std::span<char>(output.data() + 3, expected.size()));
+			REQUIRE(output.substr(3, expected.size()) == expected);
+		}
+	}
+	for (uint64_t bad : {uint64_t(0), UINT64_MAX}) {
+		const RowTarget invalid[] = {{{bad, 2, "key"}, {3, 4, 5}},
+		                             {{1, bad, "key"}, {3, 4, 5}},
+		                             {{1, 2, "key"}, {bad, 4, 5}},
+		                             {{1, 2, "key"}, {3, bad, 5}}};
+		for (const auto &target : invalid) {
+			std::string output(2048, '\x7f');
+			const auto before = output;
+			REQUIRE_THROWS_AS(EncodeRowTargetInto(target, std::span<char>(output.data(), output.size())),
+			                  std::invalid_argument);
+			REQUIRE(output == before);
+		}
+	}
+	for (const auto &target :
+	     {RowTarget {{1, 2, "key"}, {3, 4, UINT64_MAX}}, RowTarget {{1, 2, std::string(1025, 'x')}, {3, 4, 5}}}) {
+		std::string output(2048, '\x7f');
+		const auto before = output;
+		REQUIRE_THROWS_AS(EncodeRowTargetInto(target, std::span<char>(output.data(), output.size())),
+		                  std::invalid_argument);
+		REQUIRE(output == before);
+	}
+}
 
 TEST_CASE("Original Delta keys reject the physical primary column", "[rocks_original_primary_schema]") {
 	const DeltaKey key {{KeyDomain::DELTA, 1, 2, 3}, 1, 0, 0};

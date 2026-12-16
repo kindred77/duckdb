@@ -1,9 +1,11 @@
 #include "duckdb/rocksdb/storage_contracts.hpp"
 #include "duckdb/rocksdb/storage_encoding.hpp"
+#include "duckdb/rocksdb/row_target_codec.hpp"
 
 #include <bit>
 #include <limits>
 #include <stdexcept>
+#include <cstring>
 
 namespace duckdb {
 namespace rocks_storage {
@@ -27,8 +29,47 @@ void Version(uint64_t value) {
 void Put(std::string &output, uint64_t value, size_t width) {
 	detail::AppendStorageUInt<detail::StorageByteOrder::BIG>(output, value, width);
 }
-void Header(std::string &output, std::string_view magic) {
-	output.append(magic);
+class TargetBuffer {
+public:
+	explicit TargetBuffer(std::span<char> destination) : remaining(destination) {
+	}
+	void Append(std::string_view bytes) {
+		auto destination = Take(bytes.size());
+		if (!bytes.empty()) {
+			memcpy(destination.data(), bytes.data(), bytes.size());
+		}
+	}
+	void Put(uint64_t value, size_t width) {
+		auto destination = Take(width);
+		detail::StoreStorageUInt<detail::StorageByteOrder::BIG>(reinterpret_cast<uint8_t *>(destination.data()), value,
+		                                                        width);
+	}
+	void End() const {
+		Require(remaining.empty(), "incomplete row target buffer encoding");
+	}
+
+private:
+	std::span<char> Take(size_t bytes) {
+		Require(bytes <= remaining.size(), "row target exceeds destination buffer");
+		auto data = remaining.first(bytes);
+		remaining = remaining.subspan(bytes);
+		return data;
+	}
+	std::span<char> remaining;
+};
+
+void Put(TargetBuffer &output, uint64_t value, size_t width) {
+	output.Put(value, width);
+}
+void Append(std::string &output, std::string_view bytes) {
+	output.append(bytes);
+}
+void Append(TargetBuffer &output, std::string_view bytes) {
+	output.Append(bytes);
+}
+template <class OUTPUT>
+void Header(OUTPUT &output, std::string_view magic) {
+	Append(output, magic);
 	Put(output, STORAGE_FORMAT_VERSION, 2);
 }
 using Reader = detail::StorageRecordReader<detail::StorageByteOrder::BIG>;
@@ -81,18 +122,40 @@ void Location(const RowLocation &value) {
 	Id(value.row_group_id);
 	Version(value.ordinal);
 }
-void AppendRowIdentity(std::string &output, const RowIdentity &value) {
+template <class OUTPUT>
+void AppendRowIdentity(OUTPUT &output, CatalogId catalog, TableId table, std::string_view key) {
 	Header(output, "YRI1");
-	Put(output, value.catalog_id, 8);
-	Put(output, value.table_id, 8);
-	Put(output, value.encoded_primary_key.size(), 4);
-	output += value.encoded_primary_key;
+	Put(output, catalog, 8);
+	Put(output, table, 8);
+	Put(output, key.size(), 4);
+	Append(output, key);
 }
-void AppendRowLocation(std::string &output, const RowLocation &value) {
+template <class OUTPUT>
+void AppendRowIdentity(OUTPUT &output, const RowIdentity &value) {
+	AppendRowIdentity(output, value.catalog_id, value.table_id, value.encoded_primary_key);
+}
+template <class OUTPUT>
+void AppendRowLocation(OUTPUT &output, const RowLocation &value) {
 	Header(output, "YRL1");
 	for (auto coordinate : {value.tablet_id, value.row_group_id, value.ordinal}) {
 		Put(output, coordinate, 8);
 	}
+}
+size_t RowTargetSize(CatalogId catalog, TableId table, std::string_view key, const RowLocation &location) {
+	Id(catalog);
+	Id(table);
+	PrimaryKey(key);
+	Location(location);
+	Require(key.size() <= UINT32_MAX - ROW_IDENTITY_FIXED_BYTES, "row target exceeds v1 length");
+	return ROW_TARGET_FIXED_BYTES + key.size();
+}
+template <class OUTPUT>
+void AppendRowTarget(OUTPUT &output, CatalogId catalog, TableId table, std::string_view key,
+                     const RowLocation &location) {
+	Header(output, "YHP1");
+	Put(output, ROW_IDENTITY_FIXED_BYTES + key.size(), 4);
+	AppendRowIdentity(output, catalog, table, key);
+	AppendRowLocation(output, location);
 }
 void Snapshot(const SnapshotDescriptor &value) {
 	Id(value.catalog_id);
@@ -189,17 +252,25 @@ std::string EncodeRowLocation(const RowLocation &value) {
 	return result;
 }
 std::string EncodeRowTarget(const RowTarget &value) {
-	Identity(value.identity);
-	Location(value.location);
-	Require(value.identity.encoded_primary_key.size() <= UINT32_MAX - ROW_IDENTITY_FIXED_BYTES,
-	        "row target exceeds v1 length");
+	const auto &identity = value.identity;
+	const auto size =
+	    RowTargetSize(identity.catalog_id, identity.table_id, identity.encoded_primary_key, value.location);
 	std::string result;
-	result.reserve(ROW_TARGET_FIXED_BYTES + value.identity.encoded_primary_key.size());
-	Header(result, "YHP1");
-	Put(result, ROW_IDENTITY_FIXED_BYTES + value.identity.encoded_primary_key.size(), 4);
-	AppendRowIdentity(result, value.identity);
-	AppendRowLocation(result, value.location);
+	result.reserve(size);
+	AppendRowTarget(result, identity.catalog_id, identity.table_id, identity.encoded_primary_key, value.location);
 	return result;
+}
+void EncodeRowTargetInto(CatalogId catalog, TableId table, std::string_view key, const RowLocation &location,
+                         std::span<char> destination) {
+	const auto size = RowTargetSize(catalog, table, key, location);
+	Require(destination.size() >= size, "row target exceeds destination buffer");
+	TargetBuffer output(destination.first(size));
+	AppendRowTarget(output, catalog, table, key, location);
+	output.End();
+}
+void EncodeRowTargetInto(const RowTarget &target, std::span<char> destination) {
+	EncodeRowTargetInto(target.identity.catalog_id, target.identity.table_id, target.identity.encoded_primary_key,
+	                    target.location, destination);
 }
 RowTarget DecodeRowTarget(std::string_view encoded) {
 	Reader input(encoded);

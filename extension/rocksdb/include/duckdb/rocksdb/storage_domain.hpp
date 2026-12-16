@@ -179,6 +179,7 @@ public:
 	idx_t TargetCount() const;
 	idx_t EncodedTargetSize(idx_t row) const;
 	string EncodeTarget(idx_t row) const;
+	void EncodeTargetInto(idx_t row, std::span<char> destination) const;
 	//! Capture compact PK values only after the complete original target preflight succeeds.
 	void SetValidatedTargets(RowIdentity identity, RowLocation location, Vector primary, vector<uint32_t> ordinals,
 	                         idx_t key_bytes);
