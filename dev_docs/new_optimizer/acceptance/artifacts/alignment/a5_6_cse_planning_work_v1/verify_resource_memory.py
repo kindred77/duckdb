@@ -1,4 +1,4 @@
-"""Compare CSE analysis with the same build configuration and resource probe."""
+"""Compare CSE analysis and search with the same build configuration and resource probe."""
 
 import csv
 import sys
@@ -41,6 +41,41 @@ def verify(directory, current):
     print(f"Verified {len(compact)} CSE analysis records")
 
 
+def verify_search(directory, current):
+    baseline = load(directory / "search_memory_before.tsv")
+    search = load(current)
+    if (
+        baseline.keys() != load(directory / "resource_memory_compact.tsv").keys()
+        or search.keys() != baseline.keys()
+    ):
+        raise ValueError(
+            "Search must cover the same direct and sliced inputs as analysis"
+        )
+    for key, row in search.items():
+        previous = baseline[key]
+        for metric in ("stages", "work", "completed_bytes"):
+            if row[metric] != previous[metric]:
+                raise ValueError(f"{key}: changed search {metric}")
+        for metric in ("peak_bytes", "suspended_peak", "allocations"):
+            if row[metric] > previous[metric]:
+                raise ValueError(f"{key}: search {metric} regression")
+        if (
+            row["remaining_bytes"]
+            or not row["peak_bytes"]
+            or bool(row["suspended_peak"]) != bool(key[2])
+        ):
+            raise ValueError(f"{key}: invalid search allocation accounting")
+    for shape, size, metric in (
+        ("columns", 2048, "suspended_peak"),
+        ("depth", 256, "peak_bytes"),
+        ("arguments", 512, "peak_bytes"),
+    ):
+        key = (shape, size, 64)
+        if search[key][metric] >= baseline[key][metric]:
+            raise ValueError(f"{key}: expected lower {metric}")
+    print(f"Verified {len(search)} CSE search records")
+
+
 if __name__ == "__main__":
     root = Path(__file__).resolve().parent
     verify(
@@ -50,4 +85,8 @@ if __name__ == "__main__":
             if len(sys.argv) > 1
             else root / "resource_memory_compact.tsv"
         ),
+    )
+    verify_search(
+        root,
+        Path(sys.argv[2]) if len(sys.argv) > 2 else root / "search_memory_after.tsv",
     )

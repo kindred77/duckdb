@@ -322,7 +322,7 @@ struct CommonProjectionState {
 class CommonExpressionProjection {
 public:
 	CommonExpressionProjection(CommonProjectionState &state, const vector<ColumnBinding> &bindings,
-	                           const vector<LogicalType> &types, const map<vector<idx_t>, idx_t> &occurrences,
+	                           const vector<LogicalType> &types, map<vector<idx_t>, idx_t> &occurrences,
 	                           const CommonSubExpressionAnalysis &analysis, const std::function<void()> &checkpoint)
 	    : index(state.index), input_types(types), occurrences(occurrences), class_slots(state.class_slots),
 	      filter_sources(analysis.inline_filter_sources), rewritten(state.rewritten), input_slots(analysis.input_slots),
@@ -373,6 +373,7 @@ private:
 		auto selected = occurrences.find(path);
 		if (selected != occurrences.end()) {
 			auto &slot = class_slots.at(selected->second);
+			occurrences.erase(selected);
 			const auto alias = expression->GetAlias();
 			const auto type = expression->GetReturnType();
 			if (!slot.IsValid()) {
@@ -406,7 +407,7 @@ private:
 
 	TableIndex index;
 	const vector<LogicalType> &input_types;
-	const map<vector<idx_t>, idx_t> &occurrences;
+	map<vector<idx_t>, idx_t> &occurrences;
 	vector<ProjectionIndex> &class_slots;
 	const map<vector<idx_t>, vector<idx_t>> &filter_sources;
 	const vector<unique_ptr<Expression>> &rewritten;
@@ -436,7 +437,6 @@ struct CommonExpressionGeneration {
 		auto &state = projection_state;
 		if (!state.index.IsValid()) {
 			state.index = context.optimizer.binder.GenerateTableIndex();
-			state.class_slots.resize(analysis.expressions.size());
 		}
 		CommonExpressionProjection builder(state, handle.GetChildBindings().at(0), snapshot.GetChildOutputTypes().at(0),
 		                                   selection.selected, analysis, checkpoint);
@@ -460,6 +460,9 @@ struct CommonExpressionGeneration {
 			rewrite(op.Cast<LogicalAggregate>().groups, state.groups, 0);
 		}
 		rewrite(op.expressions, state.rewritten, state.groups.size());
+		if (!selection.selected.empty()) {
+			throw InternalException("CSE rewrite did not consume all selected occurrences");
+		}
 		auto parent = snapshot.CopyOperatorWithExpressions(std::move(state.rewritten), std::move(state.groups));
 		auto projection = builder.Finish();
 		auto bindings = projection->GetColumnBindings();
@@ -492,7 +495,7 @@ struct CommonExpressionGeneration {
 			}
 		};
 		try {
-			if (analysis.expressions.empty()) {
+			if (!selection.complete && analysis.expressions.empty()) {
 				auto result = handle->AnalyzeCommonSubExpressions(inputs);
 				if (!result || result->expressions.empty() ||
 				    context.memo.GetOperatorSnapshot(binding.expression).RequiresSeparateEvaluation()) {
@@ -505,9 +508,15 @@ struct CommonExpressionGeneration {
 				if (selection.selected.empty()) {
 					return;
 				}
+				// Rewriting resumes from the selected paths and class slots alone.
+				projection_state.class_slots.resize(analysis.expressions.size());
+				analysis.paths = CSEPathIndex();
+				vector<CommonSubExpression>().swap(analysis.expressions);
 			}
 			if (!prepared) {
 				Build(binding, context, *handle, checkpoint);
+				analysis = CommonSubExpressionAnalysis();
+				projection_state = CommonProjectionState();
 			}
 			if (!slots) {
 				const auto &memo = context.memo;
