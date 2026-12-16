@@ -3,7 +3,6 @@
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/join_order/query_graph_manager.hpp"
 #include "duckdb/optimizer/join_order/query_graph.hpp"
-#include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -17,8 +16,7 @@ struct NativeJoinBudgetExhausted {};
 class NativeJoinEnumeration {
 public:
 	explicit NativeJoinEnumeration(NativeRuleContext &context)
-	    : memo(context.memo), budget(context.budget), graph(context.optimizer.context),
-	      extractor(context.optimizer.context) {
+	    : memo(context.memo), budget(context.budget), graph(context.optimizer.context) {
 	}
 
 	static void Generate(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit,
@@ -71,7 +69,7 @@ private:
 				return false;
 			}
 			ConsumeWork();
-			if (!graph.BuildForEnumeration(extractor, *fragment->GetPlan())) {
+			if (!graph.BuildForEnumeration(*fragment->GetPlan())) {
 				return false;
 			}
 			const auto count = graph.relation_manager.NumRelations();
@@ -496,7 +494,6 @@ private:
 	GroupExpressionId source;
 	unique_ptr<NativeRuleFragment> fragment;
 	QueryGraphManager graph;
-	RelationStatsExtractor extractor;
 	vector<Predicate> predicates;
 	vector<Shape> shapes;
 	vector<vector<idx_t>> split_predicates;

@@ -3,6 +3,7 @@
 #include "duckdb/common/enums/join_type.hpp"
 #include "duckdb/common/enums/logical_operator_type.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/optimizer/join_order/join_order_optimizer.hpp"
 #include "duckdb/optimizer/join_order/join_relation_set.hpp"
@@ -151,16 +152,22 @@ void RelationManager::PrepareUniqueKeys(SingleJoinRelation &relation, RelationPr
 void RelationManager::PrepareRelationBindings(SingleJoinRelation &relation, RelationIndex relation_id) {
 	auto &op = relation.op;
 	unordered_set<TableIndex> relation_bindings;
+	auto bindings = op.GetColumnBindings();
+	relation.stats.Verify(bindings);
 	auto table_indexes = op.GetTableIndex();
 	auto is_mark = op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
 	               op.Cast<LogicalComparisonJoin>().join_type == JoinType::MARK;
-	if (table_indexes.empty() || is_mark) {
-		LogicalJoin::GetTableReferences(op, relation_bindings);
-	} else {
+	if (!is_mark) {
 		relation_bindings.insert(table_indexes.begin(), table_indexes.end());
 	}
-	for (auto &column : relation.stats.columns) {
-		relation_bindings.insert(column.binding.table_index);
+	for (idx_t column_idx = 0; column_idx < bindings.size(); column_idx++) {
+		auto &binding = bindings[column_idx];
+		relation_bindings.insert(binding.table_index);
+		auto normalized = ColumnBinding(TableIndex(relation_id.index), ProjectionIndex(column_idx));
+		// Repeated output bindings share the first slot within this relation.
+		auto entry = normalized_bindings.emplace(binding, normalized);
+		D_ASSERT(entry.first->second.table_index == normalized.table_index);
+		(void)entry;
 	}
 	for (auto &binding : relation_bindings) {
 		auto entry = relation_mapping.find(binding);
@@ -170,7 +177,6 @@ void RelationManager::PrepareRelationBindings(SingleJoinRelation &relation, Rela
 			D_ASSERT(entry->second == relation_id);
 		}
 	}
-	RegisterRelationBindings(op, relation_id, relation.stats);
 	if (source_stats) {
 		auto sources = source_stats->Resolve(op);
 		for (idx_t i = 0; i < relation.stats.columns.size(); i++) {
@@ -239,20 +245,25 @@ static bool HasVisibleEstimationInputs(LogicalOperator &op) {
 	return false;
 }
 
-bool RelationManager::ExtractJoinRelationsForEstimation(RelationStatsExtractor &extractor, LogicalOperator &op,
-                                                        vector<reference<LogicalOperator>> &filter_operators) {
+bool RelationManager::ExtractJoinRegion(optional_ptr<RelationStatsExtractor> extractor, LogicalOperator &op,
+                                        vector<reference<LogicalOperator>> &filter_operators) {
 	D_ASSERT(relations.empty());
-	struct PendingEstimation {
+	struct RegionInput {
 	public:
 		//! A LEFT join's RHS is one leaf even when it contains further joins.
 		reference<LogicalOperator> op;
 		optional_ptr<LogicalOperator> parent;
 		bool leaf;
 	};
-	cte_scope.emplace(&extractor.GetCTEScope());
-	published_properties = extractor.GetPublishedProperties();
-	vector<PendingEstimation> pending {{op, nullptr, false}};
+	if (extractor) {
+		cte_scope.emplace(&extractor->GetCTEScope());
+		published_properties = extractor->GetPublishedProperties();
+	} else {
+		stats_complete = false;
+	}
+	vector<RegionInput> pending {{op, nullptr, false}};
 	while (!pending.empty()) {
+		context.FastInterruptCheck();
 		auto item = pending.back();
 		pending.pop_back();
 		auto &current = item.op.get();
@@ -281,12 +292,22 @@ bool RelationManager::ExtractJoinRelationsForEstimation(RelationStatsExtractor &
 			pending.push_back({*current.children[0], &current, false});
 			continue;
 		}
-		auto stats = extractor.Extract(current);
-		if (!stats || !RegisterRelation(current, item.parent, *stats)) {
-			return false;
+		if (extractor) {
+			auto stats = extractor->Extract(current);
+			if (!stats || !RegisterRelation(current, item.parent, *stats)) {
+				return false;
+			}
+		} else {
+			relations.push_back(make_uniq<SingleJoinRelation>(current, item.parent));
 		}
 	}
-	PrepareRelations();
+	if (extractor) {
+		PrepareRelations();
+	} else {
+		for (idx_t i = 0; i < relations.size(); i++) {
+			PrepareRelationBindings(*relations[i], RelationIndex(i));
+		}
+	}
 	return true;
 }
 
@@ -329,22 +350,6 @@ optional<RelationStats> RelationManager::AlignStatsWithRelationRoot(LogicalOpera
 
 bool RelationManager::HasCompleteStats() const {
 	return stats_complete;
-}
-
-void RelationManager::RegisterRelationBindings(LogicalOperator &op, RelationIndex relation_id,
-                                               const RelationStats &stats) {
-	auto bindings = op.GetColumnBindings();
-	stats.Verify(bindings);
-	for (idx_t column_idx = 0; column_idx < bindings.size(); column_idx++) {
-		auto normalized = ColumnBinding(TableIndex(relation_id.index), ProjectionIndex(column_idx));
-		auto entry = normalized_bindings.find(bindings[column_idx]);
-		if (entry == normalized_bindings.end()) {
-			normalized_bindings.emplace(bindings[column_idx], normalized);
-		} else {
-			// Repeated output bindings share the first slot within this relation.
-			D_ASSERT(entry->second.table_index == normalized.table_index);
-		}
-	}
 }
 
 bool RelationManager::TryNormalizeBinding(ColumnBinding binding, ColumnBinding &normalized) const {
@@ -1336,11 +1341,11 @@ JoinOrderExtraction RelationManager::ExtractEdges(LogicalOperator &op,
 				break;
 			}
 			default: {
+				auto &conditions = operator_conditions[f_op];
+				conditions.reserve(join.conditions.size());
 				for (auto &cond : join.conditions) {
-					operator_conditions[f_op].push_back(cond.Copy());
-				}
-				// can extract every inner join condition individually.
-				for (auto &cond : join.conditions) {
+					context.FastInterruptCheck();
+					conditions.push_back(cond.Copy());
 					unique_ptr<Expression> expr;
 					bool is_residual = false;
 

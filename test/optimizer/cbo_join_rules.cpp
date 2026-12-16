@@ -146,13 +146,53 @@ TEST_CASE("CBO native query-graph preparation retains the input and builds enume
 	auto plan = JoinRuleInput(planner, con);
 	auto bindings = plan->GetColumnBindings();
 	QueryGraphManager graph(*con.context);
-	RelationStatsExtractor extractor(*con.context);
-	REQUIRE(graph.BuildForEnumeration(extractor, *plan));
+	REQUIRE(graph.BuildForEnumeration(*plan));
+	CHECK_FALSE(graph.relation_manager.HasCompleteStats());
+	CHECK(graph.relation_manager.GetColumnSources().empty());
+	for (idx_t i = 0; i < graph.relation_manager.NumRelations(); i++) {
+		const auto &relation = graph.relation_manager.GetRelation(RelationIndex(i));
+		CHECK_FALSE(relation.stats.stats_initialized);
+		auto outputs = relation.op.GetColumnBindings();
+		for (idx_t j = 0; j < outputs.size(); j++) {
+			ColumnBinding normalized;
+			REQUIRE(graph.relation_manager.TryNormalizeBinding(outputs[j], normalized));
+			CHECK(normalized == ColumnBinding(TableIndex(i), ProjectionIndex(j)));
+		}
+	}
 	REQUIRE(graph.relation_manager.NumRelations() == 3);
 	REQUIRE(plan->GetColumnBindings() == bindings);
 	auto &left = graph.set_manager.GetJoinRelation(RelationIndex(0));
 	auto &right = graph.set_manager.GetJoinRelation(RelationIndex(1));
 	REQUIRE_FALSE(graph.GetQueryGraphEdges().GetConnections(left, right).empty());
+	con.Rollback();
+}
+
+TEST_CASE("CBO Join enumeration reads only scan layouts while estimation requests metadata",
+          "[cbo][cbo_join_rules][cbo_join_layout_only]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	JoinRuleTables(con);
+	con.BeginTransaction();
+	Planner planner(*con.context);
+	auto plan = JoinRuleInput(planner, con);
+	auto &scan = plan->children[1]->Cast<LogicalGet>();
+	REQUIRE(scan.bind_data);
+	scan.function.cardinality = [](ClientContext &, const FunctionData *) -> unique_ptr<NodeStatistics> {
+		throw InvalidInputException("unexpected enumeration statistics request");
+	};
+	QueryGraphManager estimation(*con.context);
+	RelationStatsExtractor extractor(*con.context);
+	REQUIRE_THROWS_WITH(estimation.BuildForEstimation(extractor, *plan),
+	                    Catch::Contains("enumeration statistics request"));
+	Optimizer optimizer(*planner.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	NativeRuleRegistry registry;
+	RegisterNativeJoinRules(registry);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.ApplyRule(memo.GetRepresentativeExpressionId(root), RuleId(0)) == NativeRuleResult::COMPLETED);
+	CHECK(search.GetCandidateRecords().size() == 8);
 	con.Rollback();
 }
 

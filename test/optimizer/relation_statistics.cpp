@@ -3517,6 +3517,7 @@ TEST_CASE("UNION grouping refinement shares the CTE extraction snapshot", "[opti
 	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(10)));
 	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(20)));
 	auto definition = make_uniq<LogicalProjection>(TableIndex(20), std::move(expressions));
+	input->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
 	definition->children.push_back(std::move(input));
 
 	auto cte_index = TableIndex(30);
@@ -3548,10 +3549,10 @@ TEST_CASE("UNION grouping refinement shares the CTE extraction snapshot", "[opti
 	REQUIRE(stats->cardinality == 2);
 	REQUIRE(stats->MatchesBindings(aggregate.GetColumnBindings()));
 	REQUIRE(cte_lookups == 4);
-	REQUIRE(extractor.ExtractedOperatorCount() == 6);
+	REQUIRE(extractor.ExtractedOperatorCount() == 7);
 	REQUIRE(extractor.Extract(aggregate) == stats);
 	REQUIRE(cte_lookups == 4);
-	REQUIRE(extractor.ExtractedOperatorCount() == 6);
+	REQUIRE(extractor.ExtractedOperatorCount() == 7);
 }
 
 TEST_CASE("UNION group refinement memoizes shared CTE expansion", "[optimizer][relation_statistics]") {
@@ -3864,6 +3865,7 @@ TEST_CASE("Shared CTE grouping estimates distinguish requested output positions"
 	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(10), ProjectionIndex(0))));
 	columns.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(0)));
 	auto definition = make_uniq<LogicalProjection>(TableIndex(20), std::move(columns));
+	values->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
 	definition->children.push_back(std::move(values));
 	auto arm = [&](idx_t column) {
 		auto ref_index = TableIndex(40 + column);
@@ -4302,7 +4304,7 @@ TEST_CASE("Read-only join estimation retains CTE unique keys", "[optimizer][rela
 	BinarySerializer::Serialize(*definition, before);
 	RelationManager standalone(*connection.context);
 	vector<reference<LogicalOperator>> standalone_filters;
-	REQUIRE(standalone.ExtractJoinRelationsForEstimation(extractor, *join, standalone_filters));
+	REQUIRE(standalone.ExtractJoinRegion(extractor, *join, standalone_filters));
 	auto relations = standalone.GetRelationStats();
 	REQUIRE(relations.size() == 2);
 	REQUIRE(relations[0].columns[0].binding != relations[1].columns[0].binding);

@@ -66,9 +66,9 @@ public:
 	                          vector<reference<LogicalOperator>> &filter_operators,
 	                          optional_ptr<LogicalOperator> parent = nullptr);
 
-	//! Collect an inner-join region without optimizing or rewriting its leaves.
-	bool ExtractJoinRelationsForEstimation(RelationStatsExtractor &extractor, LogicalOperator &op,
-	                                       vector<reference<LogicalOperator>> &filter_operators);
+	//! Without an extractor, register logical bindings only and leave relation statistics unavailable.
+	bool ExtractJoinRegion(optional_ptr<RelationStatsExtractor> extractor, LogicalOperator &op,
+	                       vector<reference<LogicalOperator>> &filter_operators);
 
 	//! for each join filter in the logical plan op, extract the relations that are referred to on
 	//! both sides of the join filter, along with the tables & indexes.
@@ -113,7 +113,6 @@ private:
 	void PrepareRelations();
 	void PrepareUniqueKeys(SingleJoinRelation &relation, RelationProperties &properties);
 	void PrepareRelationBindings(SingleJoinRelation &relation, RelationIndex relation_id);
-	void RegisterRelationBindings(LogicalOperator &op, RelationIndex relation_id, const RelationStats &stats);
 
 	optional_ptr<JoinRelationSet> GetJoinRelations(column_binding_set_t &column_bindings,
 	                                               JoinRelationSetManager &set_manager);

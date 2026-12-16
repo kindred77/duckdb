@@ -50,8 +50,8 @@ public:
 	bool Build(JoinOrderOptimizer &optimizer, LogicalOperator &op);
 	//! Prepare an inner-join region without mutating or enumerating its plan.
 	bool BuildForEstimation(RelationStatsExtractor &extractor, LogicalOperator &op);
-	//! Prepare native edges and conflict rules without rewriting or selecting a winner.
-	bool BuildForEnumeration(RelationStatsExtractor &extractor, LogicalOperator &op);
+	//! Build edges and conflict rules from logical bindings without requesting statistics.
+	bool BuildForEnumeration(LogicalOperator &op);
 	optional<RelationStats> ProjectStats(CardinalityEstimator &estimator, JoinRelationSet &set,
 	                                     const vector<ColumnBinding> &bindings) const;
 	//! Project a complete region through its original unary ancestors without reconstructing the join order.
@@ -84,6 +84,7 @@ private:
 	struct JoinReconstructionStep;
 	struct RetainedPlan;
 
+	bool PrepareRegion(LogicalOperator &op, optional_ptr<RelationStatsExtractor> extractor);
 	//! Normalize extracted predicates and prepare immutable region evidence.
 	void PreparePredicateModel(LogicalOperator &op);
 	void GetColumnBinding(const Expression &expression, ColumnBinding &binding);

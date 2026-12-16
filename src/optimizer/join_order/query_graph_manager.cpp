@@ -6,6 +6,7 @@
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/enums/join_type.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/optimizer/join_order/join_relation_set.hpp"
@@ -203,8 +204,11 @@ bool QueryGraphManager::Build(JoinOrderOptimizer &optimizer, LogicalOperator &op
 
 bool QueryGraphManager::BuildForEstimation(RelationStatsExtractor &extractor, LogicalOperator &op) {
 	relation_manager.SetSourceStats(extractor.GetSourceStats(op));
-	if (!relation_manager.ExtractJoinRelationsForEstimation(extractor, op, filter_operators) ||
-	    relation_manager.NumRelations() <= 1) {
+	return PrepareRegion(op, extractor);
+}
+
+bool QueryGraphManager::PrepareRegion(LogicalOperator &op, optional_ptr<RelationStatsExtractor> extractor) {
+	if (!relation_manager.ExtractJoinRegion(extractor, op, filter_operators) || relation_manager.NumRelations() <= 1) {
 		return false;
 	}
 	for (auto &filter : filter_operators) {
@@ -237,8 +241,8 @@ bool QueryGraphManager::BuildForEstimation(RelationStatsExtractor &extractor, Lo
 	return true;
 }
 
-bool QueryGraphManager::BuildForEnumeration(RelationStatsExtractor &extractor, LogicalOperator &op) {
-	if (!BuildForEstimation(extractor, op)) {
+bool QueryGraphManager::BuildForEnumeration(LogicalOperator &op) {
+	if (!PrepareRegion(op, nullptr)) {
 		return false;
 	}
 	BuildInnerCompanionSets();
@@ -367,6 +371,7 @@ static bool RelationSetsEqual(const JoinRelationSet &left, const JoinRelationSet
 
 void QueryGraphManager::BindFilterEndpoints() {
 	for (auto &filter_info : filters_and_bindings) {
+		context.FastInterruptCheck();
 		if (filter_info->must_remain_filter) {
 			D_ASSERT(filter_info->from_logical_filter);
 			D_ASSERT(!filter_info->left_set);
@@ -455,6 +460,7 @@ void QueryGraphManager::CreateHyperGraphEdges() {
 	// Predicates originating in LogicalFilters remain ordinary query-graph edges. Predicates carried by binary
 	// operators are emitted below using the operator's CD-C eligibility sets.
 	for (auto predicate_ref : predicate_model.GetGraphPredicates()) {
+		context.FastInterruptCheck();
 		auto &predicate = predicate_ref.get();
 		D_ASSERT(predicate.GetLeftSetOptional() && predicate.GetRightSetOptional());
 		auto operator_index = filters_and_bindings[predicate.GetIndex()]->source_operator_index;
