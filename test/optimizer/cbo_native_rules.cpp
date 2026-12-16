@@ -4291,6 +4291,141 @@ TEST_CASE("CBO native common aggregate policy is independent and frozen without 
 	}
 }
 
+TEST_CASE("Common aggregate remaps each nested reference exactly once across checkpoints",
+          "[cbo][cbo_native_rules][cbo_common_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	CommonAggregateTables(con);
+	con.BeginTransaction();
+	auto input = CommonAggregateInput(con, "SELECT count(v),count(w),count(*)+count(v) FROM aggregate_common");
+	auto &aggr = *input.plan->children.at(0);
+	REQUIRE(aggr.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
+	REQUIRE(aggr.expressions.size() == 3);
+	// Simulate a helper introduced after binding. Slots 1 and 2 now map to 0 and 1.
+	aggr.expressions[1] = aggr.expressions[0]->Copy();
+	auto control = input.plan->Copy(*con.context);
+	idx_t work = 0;
+	CommonAggregateOptimizer native([&]() { work++; });
+	native.VisitOperator(*control);
+	REQUIRE(native.WasChanged());
+	CommonAggregateOptimizer::UnaryProgress progress;
+	struct Yield {};
+	bool complete = false;
+	idx_t consumed = 0;
+	for (idx_t i = 0; i < work && !complete; i++) {
+		bool available = true;
+		CommonAggregateOptimizer step([&]() {
+			if (!available) {
+				throw Yield();
+			}
+			available = false;
+			consumed++;
+		});
+		try {
+			step.VisitUnary(*input.plan, progress);
+			complete = true;
+			REQUIRE(step.WasChanged());
+		} catch (const Yield &) {
+		}
+	}
+	REQUIRE(complete);
+	REQUIRE(consumed == work);
+	REQUIRE(aggr.expressions.size() == 2);
+	input.plan->ResolveOperatorTypes();
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(input.plan)));
+	CheckCommonAggregateRows(*actual, {{Value::BIGINT(4), Value::BIGINT(4), Value::BIGINT(9)}});
+	con.Rollback();
+}
+
+TEST_CASE("Common aggregate rewrites resume wide projections without replaying column replacements",
+          "[cbo][cbo_native_rules][cbo_common_resume]") {
+	const idx_t slice = GENERATE(63, 64, 65);
+	CAPTURE(slice);
+	DuckDB db(nullptr);
+	Connection con(db);
+	CommonAggregateTables(con);
+	con.BeginTransaction();
+	auto input = CommonAggregateInput(con, WideCommonAggregateQuery());
+	auto types = input.plan->types;
+	auto bindings = input.plan->GetColumnBindings();
+	auto control = input.plan->Copy(*con.context);
+	CommonAggregateOptimizer native;
+	native.VisitOperator(*control);
+	REQUIRE(native.WasChanged());
+	Optimizer optimizer(*input.binder, *con.context);
+	Memo memo;
+
+	auto root = memo.InsertLogicalPlan(std::move(input.plan));
+	auto original = memo.GetLogicalGroupExpressions(root)[0];
+	auto version = memo.GetVersion();
+	NativeRuleRegistry registry;
+	RegisterNativeAggregateRules(registry);
+	NativeRulePolicy policy;
+	policy.disabled = {OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN,
+	                   OptimizerType::STATISTICS_PROPAGATION,
+	                   OptimizerType::DISTINCT_AGGREGATE_REWRITE,
+	                   OptimizerType::AGGREGATE_FUNCTION_REWRITER,
+	                   OptimizerType::UNUSED_COLUMNS,
+	                   OptimizerType::SET_OPERATION_AGGREGATE};
+	SearchBudget budget(*con.context, 20000);
+	NativeRuleSearch search(optimizer, memo, budget, registry, policy);
+	auto status = SchedulerResult::BUDGET_EXHAUSTED;
+	idx_t stages = 0;
+	while (status != SchedulerResult::COMPLETED && stages < 128) {
+		const auto before = budget.GetConsumedWork();
+		SearchBudget::WorkScope stop(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		status = search.Explore(root);
+		stages++;
+		REQUIRE(budget.GetConsumedWork() - before <= slice);
+		if (search.GetCandidateRecords().empty()) {
+			REQUIRE(memo.GetVersion() == version);
+		}
+	}
+	REQUIRE(status == SchedulerResult::COMPLETED);
+	REQUIRE(stages > 1);
+
+	REQUIRE_FALSE(search.GetCandidateRecords().empty());
+	REQUIRE(memo.GetLogicalGroupExpressions(root).front() == original);
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	idx_t executed = 0;
+	for (auto &record : search.GetCandidateRecords()) {
+		if (record.insertion.group != root) {
+			continue;
+		}
+		// A reused projection group can still have the original aggregate as its representative.
+		auto candidate = NativeRuleFragment::ExtractLogicalPlan(
+		    memo, root,
+		    [&](GroupId group) {
+			    if (group == memo.ResolveGroup(root)) {
+				    return record.insertion.expression;
+			    }
+			    for (auto &child : search.GetCandidateRecords()) {
+				    if (memo.ResolveGroup(child.target) == group) {
+					    return child.insertion.expression;
+				    }
+			    }
+			    return GroupExpressionId();
+		    },
+		    budget, *input.binder);
+		REQUIRE(candidate->types == types);
+		REQUIRE(memo.GetOriginalOutputBindings(root) == bindings);
+		REQUIRE(record.output_mapping.size() == bindings.size());
+		for (idx_t slot = 0; slot < bindings.size(); slot++) {
+			REQUIRE(record.output_mapping[slot] == slot);
+		}
+
+		for (auto name : {"count", "sum"}) {
+			REQUIRE(CommonAggregateCalls(*candidate, name) == CommonAggregateCalls(*control, name));
+		}
+		auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(candidate)));
+		CheckWideCommonAggregate(*actual);
+		executed++;
+	}
+	REQUIRE(executed > 0);
+	con.Rollback();
+}
+
 TEST_CASE("CBO common aggregate native work limits are atomic and recover without resetting query work",
           "[cbo][cbo_native_rules][cbo_a58_common_budget]") {
 	for (idx_t limit : {idx_t(32), idx_t(128), idx_t(512), idx_t(1024), idx_t(1536), idx_t(2048)}) {

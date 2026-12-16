@@ -19,11 +19,20 @@ public:
 	void VisitOperator(LogicalOperator &op) override;
 	bool WasChanged() const;
 
+	//! Resume on the same private projection chain over one aggregate and a frozen input.
+	struct UnaryProgress {
+		struct State;
+		shared_ptr<State> state;
+	};
+	void VisitUnary(LogicalOperator &op, UnaryProgress &progress);
+
 private:
 	void Checkpoint() const;
 	void StandardVisitOperator(LogicalOperator &op);
 	unique_ptr<Expression> VisitReplace(BoundColumnRefExpression &expr, unique_ptr<Expression> *expr_ptr) override;
-	void ExtractCommonAggregates(LogicalAggregate &aggr);
+	struct Extraction;
+	void ExtractCommonAggregates(LogicalAggregate &aggr, Extraction &state,
+	                             column_binding_map_t<ColumnBinding> &bindings);
 
 private:
 	std::function<void()> checkpoint;

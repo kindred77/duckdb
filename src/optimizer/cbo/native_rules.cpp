@@ -307,6 +307,19 @@ struct AggregateFunctionGeneration {
 		context.budget.CheckInterrupt();
 	}
 };
+
+struct CommonAggregateGeneration {
+	CommonAggregateOptimizer::UnaryProgress progress;
+	bool Rewrite(NativeRuleContext &, NativeRuleFragment &fragment, const std::function<void()> &checkpoint) {
+		CommonAggregateOptimizer generator(checkpoint);
+		generator.VisitUnary(*fragment.GetPlan(), progress);
+		return generator.WasChanged();
+	}
+	void Finish(NativeRuleContext &, NativeRuleFragment &) {
+		progress.state.reset();
+	}
+};
+
 template <class RewriteState>
 struct UnaryAggregateGeneration {
 	explicit UnaryAggregateGeneration(RewriteState state) : rewrite(std::move(state)) {
@@ -900,30 +913,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	                                                    {MemoPattern::CreateProjectionAggregatePattern()});
 	common.legal = AggregateMatchPreservesEvaluation;
 	common.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
-		                                                context.memo.GetMaximumNodes(), context.memo.GetMaximumDepth());
-		if (!fragment) {
-			return;
-		}
-		auto checkpoint = [&]() {
-			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
-				throw AggregateGenerationExhausted();
-			}
-		};
-		try {
-			CommonAggregateOptimizer generator(checkpoint);
-			generator.VisitOperator(*fragment->GetPlan());
-			if (!generator.WasChanged()) {
-				return;
-			}
-			ValidateAggregateShape(*fragment->GetPlan(), context, checkpoint);
-			fragment->GetPlan()->ResolveOperatorTypes();
-			auto plan = fragment->CreateCandidatePlan();
-			if (plan) {
-				emit.EmitPlanCandidate(std::move(*plan), fragment->GetOutputMapping());
-			}
-		} catch (const AggregateGenerationExhausted &) {
-		}
+		GenerateUnaryAggregate(binding, context, emit, CommonAggregateGeneration());
 	};
 	registry.RegisterRule(std::move(common));
 
