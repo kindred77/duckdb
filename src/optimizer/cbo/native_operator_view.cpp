@@ -305,12 +305,20 @@ static BoundLimitNode CopyLimitNode(const BoundLimitNode &source) {
 }
 
 unique_ptr<LogicalOperator> NativeOperatorSnapshot::CopyOperatorWithoutChildren() const {
-	return CopyOperatorWithExpressions(CopyExpressions(node->expressions));
+	vector<unique_ptr<Expression>> groups;
+	if (node->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		groups = CopyExpressions(node->Cast<LogicalAggregate>().groups);
+	}
+	return CopyOperatorWithExpressions(CopyExpressions(node->expressions), std::move(groups));
 }
 
 unique_ptr<LogicalOperator>
-NativeOperatorSnapshot::CopyOperatorWithExpressions(vector<unique_ptr<Expression>> expressions) const {
-	if (expressions.size() != node->expressions.size()) {
+NativeOperatorSnapshot::CopyOperatorWithExpressions(vector<unique_ptr<Expression>> expressions,
+                                                    vector<unique_ptr<Expression>> groups) const {
+	const auto group_count = node->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY
+	                             ? node->Cast<LogicalAggregate>().groups.size()
+	                             : 0;
+	if (expressions.size() != node->expressions.size() || groups.size() != group_count) {
 		throw InternalException("Rewritten Memo expression list changed arity");
 	}
 	unique_ptr<LogicalOperator> result;
@@ -397,7 +405,7 @@ NativeOperatorSnapshot::CopyOperatorWithExpressions(vector<unique_ptr<Expression
 		auto aggregate =
 		    make_uniq<LogicalAggregate>(source.group_index, source.aggregate_index, vector<unique_ptr<Expression>> {});
 		aggregate->groupings_index = source.groupings_index;
-		aggregate->groups = CopyExpressions(source.groups);
+		aggregate->groups = std::move(groups);
 		aggregate->grouping_sets = source.grouping_sets;
 		aggregate->grouping_functions = source.grouping_functions;
 		for (auto &stats : source.group_stats) {

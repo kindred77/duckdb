@@ -313,6 +313,7 @@ struct CommonProjectionState {
 	vector<ProjectionIndex> class_slots;
 	column_binding_map_t<ProjectionIndex> passthrough;
 	vector<unique_ptr<Expression>> expressions;
+	vector<unique_ptr<Expression>> groups;
 	vector<unique_ptr<Expression>> rewritten;
 	idx_t checked_inputs = 0;
 };
@@ -323,12 +324,8 @@ public:
 	                           const vector<LogicalType> &types, const map<vector<idx_t>, idx_t> &occurrences,
 	                           const CommonSubExpressionAnalysis &analysis, const std::function<void()> &checkpoint)
 	    : index(state.index), input_types(types), occurrences(occurrences), class_slots(state.class_slots),
-	      filter_sources(analysis.inline_filter_sources), checkpoint(checkpoint), input_slots(analysis.input_slots),
-	      passthrough(state.passthrough), expressions(state.expressions) {
-		for (const auto &filter : filter_sources) {
-			checkpoint();
-			rewritten_filters.emplace(filter.second, nullptr);
-		}
+	      filter_sources(analysis.inline_filter_sources), rewritten(state.rewritten), checkpoint(checkpoint),
+	      input_slots(analysis.input_slots), passthrough(state.passthrough), expressions(state.expressions) {
 		if (input_slots.size() == bindings.size()) {
 			return;
 		}
@@ -361,19 +358,16 @@ private:
 		checkpoint();
 		auto source = filter_sources.find(path);
 		if (source != filter_sources.end()) {
-			auto rewritten = rewritten_filters.at(source->second);
-			if (!rewritten) {
+			// Inline filters only occur on ungrouped aggregates, so the first path index is the aggregate slot.
+			const auto &filter = rewritten.at(source->second.front())->Cast<BoundAggregateExpression>().GetFilter();
+			if (!filter) {
 				throw InternalException("Missing rewritten source for a shared aggregate filter");
 			}
-			ChargeCommonExpressionCopy(*rewritten, checkpoint);
-			expression = rewritten->Copy();
+			ChargeCommonExpressionCopy(*filter, checkpoint);
+			expression = filter->Copy();
 			return;
 		}
 		RewriteValue(expression);
-		auto filter = rewritten_filters.find(path);
-		if (filter != rewritten_filters.end()) {
-			filter->second = *expression;
-		}
 	}
 
 	void RewriteValue(unique_ptr<Expression> &expression) {
@@ -416,7 +410,7 @@ private:
 	const map<vector<idx_t>, idx_t> &occurrences;
 	vector<ProjectionIndex> &class_slots;
 	const map<vector<idx_t>, vector<idx_t>> &filter_sources;
-	map<vector<idx_t>, optional_ptr<const Expression>> rewritten_filters;
+	const vector<unique_ptr<Expression>> &rewritten;
 	const std::function<void()> &checkpoint;
 	const column_binding_map_t<idx_t> &input_slots;
 	column_binding_map_t<ProjectionIndex> &passthrough;
@@ -441,36 +435,29 @@ struct CommonExpressionGeneration {
 		const auto version = memo.GetVersion();
 		const auto &snapshot = memo.GetOperatorSnapshot(binding.expression);
 		const auto &op = handle.GetOperator();
-		const bool projection_root = op.type == LogicalOperatorType::LOGICAL_PROJECTION;
-		// Aggregate filter references are local to one attempt. Projection slots own their expressions.
-		CommonProjectionState aggregate_state;
-		auto &state = projection_root ? projection_state : aggregate_state;
+		auto &state = projection_state;
 		if (!state.index.IsValid()) {
 			state.index = context.optimizer.binder.GenerateTableIndex();
 			state.class_slots.resize(analysis.expressions.size());
 		}
 		CommonExpressionProjection builder(state, handle.GetChildBindings().at(0), snapshot.GetChildOutputTypes().at(0),
 		                                   selection.selected, analysis, checkpoint);
-		unique_ptr<LogicalOperator> parent;
-		if (projection_root) {
-			while (state.rewritten.size() < op.expressions.size()) {
-				const auto root = state.rewritten.size();
-				const auto &source = *op.expressions[root];
+		auto rewrite = [&](const vector<unique_ptr<Expression>> &sources, vector<unique_ptr<Expression>> &target,
+		                   idx_t offset) {
+			while (target.size() < sources.size()) {
+				const auto &source = *sources[target.size()];
 				ChargeCommonExpressionCopy(source, checkpoint);
 				auto expression = source.Copy();
 				// On interruption existing slots can be reused when recopying this root.
-				builder.RewriteRoot(expression, root);
-				state.rewritten.push_back(std::move(expression));
+				builder.RewriteRoot(expression, offset + target.size());
+				target.push_back(std::move(expression));
 			}
-			parent = snapshot.CopyOperatorWithExpressions(std::move(state.rewritten));
-		} else {
-			LogicalOperatorVisitor::EnumerateExpressions(
-			    op, [&](const unique_ptr<Expression> *expr) { ChargeCommonExpressionCopy(**expr, checkpoint); });
-			parent = snapshot.CopyOperatorWithoutChildren();
-			idx_t root = 0;
-			LogicalOperatorVisitor::EnumerateExpressions(
-			    *parent, [&](unique_ptr<Expression> *expr) { builder.RewriteRoot(*expr, root++); });
+		};
+		if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			rewrite(op.Cast<LogicalAggregate>().groups, state.groups, 0);
 		}
+		rewrite(op.expressions, state.rewritten, state.groups.size());
+		auto parent = snapshot.CopyOperatorWithExpressions(std::move(state.rewritten), std::move(state.groups));
 		auto projection = builder.Finish();
 		auto bindings = projection->GetColumnBindings();
 		auto types = projection->types;

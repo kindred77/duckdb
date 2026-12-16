@@ -16,7 +16,7 @@
 
 namespace duckdb {
 class Binder;
-struct CSEProjectionCounts;
+struct CSEOperatorCounts;
 
 struct CommonSubExpression {
 	//! Root expression index followed by child indices in visitor order. The first occurrence is unconditional.
@@ -48,13 +48,13 @@ public:
 	//! Conservative root test before binding a projection or aggregate in the Memo.
 	static bool MayHaveCommonSubExpressions(const LogicalOperator &op);
 
-	//! Owned projection visibility and input index prefixes for one immutable operator.
+	//! Owned operator visibility and input index prefixes for one immutable operator.
 	class InputProgress {
 		friend class CommonSubExpressionOptimizer;
 		idx_t visible = 0;
 		idx_t candidates = 0;
 		vector<idx_t> scalar_roots;
-		shared_ptr<CSEProjectionCounts> counts;
+		shared_ptr<CSEOperatorCounts> counts;
 		idx_t next = 0;
 		column_binding_map_t<idx_t> slots;
 	};

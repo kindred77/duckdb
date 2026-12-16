@@ -53,7 +53,8 @@ public:
 	static void ValidateSupportedOperator(const LogicalOperator &node);
 	unique_ptr<LogicalOperator> CopyOperatorWithoutChildren() const;
 	//! Preserve the snapshot metadata when a rule already owns the rewritten expression list.
-	unique_ptr<LogicalOperator> CopyOperatorWithExpressions(vector<unique_ptr<Expression>> expressions) const;
+	unique_ptr<LogicalOperator> CopyOperatorWithExpressions(vector<unique_ptr<Expression>> expressions,
+	                                                        vector<unique_ptr<Expression>> groups) const;
 	const LogicalOperator &GetOperator() const;
 	const vector<ColumnBinding> &GetOutputBindings() const;
 	const vector<vector<ColumnBinding>> &GetChildOutputBindings() const;
