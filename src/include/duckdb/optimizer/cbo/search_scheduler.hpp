@@ -159,6 +159,8 @@ public:
 	//! Own the action until completion; retain only its identity for subsequent waiters.
 	SearchTaskId ScheduleJob(SearchTaskKey key, unique_ptr<SearchJob> job,
 	                         optional<SearchTaskKey> pending_key = nullopt);
+	//! Reserve the dependency work before publishing any of these fresh jobs.
+	bool ScheduleChildren(SearchTaskId parent, vector<pair<SearchTaskKey, unique_ptr<SearchJob>>> &children);
 	//! Stop sharing a pending job when its original dependencies change.
 	void ReleasePendingJob(SearchTaskId task);
 	//! False means dependency validation exhausted the budget without registering the edge.
@@ -173,6 +175,7 @@ private:
 	enum class DependencyCheck : uint8_t { ACYCLIC, CYCLE, BUDGET_EXHAUSTED };
 	Task &GetTask(SearchTaskId id);
 	void EnqueueReadyTask(SearchTaskId id);
+	void LinkDependency(SearchTaskId parent, SearchTaskId dependency);
 	DependencyCheck CheckDependencyCycle(SearchTaskId from, SearchTaskId target);
 
 private:

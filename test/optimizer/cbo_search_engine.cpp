@@ -4882,15 +4882,14 @@ TEST_CASE("CBO freezes cost targets before callbacks and accepts a cost equal to
 	con.Rollback();
 }
 
-TEST_CASE("CBO same-stage retries retain implementation and root preparation progress",
-          "[cbo][cbo_stage_sequence][cbo_stage_retry]") {
+TEST_CASE("CBO same-stage retries retain progress through pricing", "[cbo][cbo_stage_sequence][cbo_stage_retry]") {
 	const bool prune = GENERATE(false, true);
 	const bool seed = GENERATE(false, true);
 	CAPTURE(prune, seed);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
-	auto run = [&](bool sliced) {
+	auto run = [&](idx_t slice, bool finish_after_preparation) {
 		Memo memo;
 		auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
 		auto source = memo.GetRepresentativeExpressionId(root);
@@ -4906,20 +4905,23 @@ TEST_CASE("CBO same-stage retries retain implementation and root preparation pro
 		}
 		SearchEngine engine(memo, statistics, budget, provider, prune, 100000, nullptr, true);
 		const SearchStageId stage(11);
-		if (sliced) {
-			idx_t stops = 0;
-			while (!provider.enumerations) {
-				const auto before = budget.GetConsumedWork();
-				auto result = engine.OptimizeStages(root, FrameworkRequest(), {{stage, nullopt, 32}});
-				REQUIRE(result.outcome ==
-				        (seed ? SearchOutcome::STAGE_LIMIT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN));
-				CHECK(budget.GetConsumedWork() - before <= 32);
-				REQUIRE(++stops < 32);
+		auto result = engine.OptimizeStages(root, FrameworkRequest(), {{stage, nullopt, slice}});
+		CHECK(budget.GetConsumedWork() <= slice);
+		idx_t stops = 0;
+		while (result.outcome != SearchOutcome::COMPLETED) {
+			REQUIRE(result.outcome ==
+			        (result.best ? SearchOutcome::STAGE_LIMIT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN));
+			REQUIRE(++stops < 100);
+			if (finish_after_preparation && provider.enumerations) {
+				CHECK(provider.enumerations < width);
+				CHECK(engine.GetMemoState(root) >= MemoState::IMPLEMENTED);
+				result = engine.Optimize(root, FrameworkRequest(), {}, stage);
+				break;
 			}
-			CHECK(provider.enumerations < width);
-			CHECK(engine.GetMemoState(root) >= MemoState::IMPLEMENTED);
+			auto before = budget.GetConsumedWork();
+			result = engine.OptimizeStages(root, FrameworkRequest(), {{stage, nullopt, slice}});
+			CHECK(budget.GetConsumedWork() - before <= slice);
 		}
-		auto result = engine.Optimize(root, FrameworkRequest(), {}, stage);
 		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
 		REQUIRE(result.best);
 		CHECK(result.best->implementation == ImplementationId(width));
@@ -4933,12 +4935,114 @@ TEST_CASE("CBO same-stage retries retain implementation and root preparation pro
 		}
 		CHECK(starts == 1);
 		CHECK(candidates == width);
-		return make_pair(result.best->cost.total, budget.GetConsumedWork(SearchWork::GENERATE));
+		auto &context = engine.GetOptimizationContext(result.best->context);
+		REQUIRE(context.frontier.size() == 1);
+		CHECK(context.frontier.front() == result.best);
+		vector<pair<idx_t, double>> prices;
+		for (auto &cost : context.cost_contexts) {
+			prices.emplace_back(cost->implementation.index, cost->cost.total);
+		}
+		return make_pair(prices, budget.GetConsumedWork(SearchWork::GENERATE));
 	};
-	auto continuous = run(false);
-	auto resumed = run(true);
-	CHECK(continuous.first == resumed.first);
-	CHECK(continuous.second == resumed.second);
+	auto continuous = run(100000, false);
+	auto prepared = run(32, true);
+	CHECK(prepared.first == continuous.first);
+	CHECK(prepared.second == continuous.second);
+	for (idx_t slice : {17, 32, 49}) {
+		CAPTURE(slice);
+		auto resumed = run(slice, false);
+		CHECK(resumed.first == continuous.first);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO every stage cut preserves child, enforcer and producer pricing",
+          "[cbo][cbo_stage_sequence][cbo_stage_retry]") {
+	class ProducerProvider final : public FrameworkProvider {
+	public:
+		using FrameworkProvider::FrameworkProvider;
+		optional<RequiredProperties> GetCTEProducerRequest(const CostContext &selected, SearchBudget &budget) override {
+			if (selected.implementation == ImplementationId(4) && budget.TryConsumeWork(SearchWork::GENERATE)) {
+				return FrameworkRequest(true);
+			}
+			return nullopt;
+		}
+	};
+
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto run = [&](idx_t limit) {
+		Memo memo;
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+		auto plan = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
+		plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		auto root = memo.InsertLogicalPlan(std::move(plan));
+		auto source = memo.GetRepresentativeExpressionId(root);
+		auto child = memo.GetChildGroups(source)[0];
+		auto scan = memo.GetRepresentativeExpressionId(child);
+		SearchBudget budget(*con.context, 10000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		ProducerProvider provider(memo);
+		auto parent = FrameworkLeaf(source, 4, 1);
+		parent.children = {child};
+		parent.cost.operation = CostOperation::PROJECTION;
+		parent.cost.inputs = {CostRelation()};
+		parent.child_request = [](idx_t, const OptimizationContextKey &,
+		                          const vector<shared_ptr<const CostContext>> &) {
+			return FrameworkRequest();
+		};
+		provider.candidates = {FrameworkLeaf(scan, 1, 2), FrameworkLeaf(scan, 2, 3), FrameworkSort(scan, child),
+		                       parent};
+		SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
+		const SearchStageId stage(7);
+		auto result = engine.OptimizeStages(root, FrameworkRequest(), {{stage, nullopt, limit}});
+		if (limit < 10000) {
+			REQUIRE(budget.GetConsumedWork() == limit);
+			REQUIRE(result.outcome ==
+			        (result.best ? SearchOutcome::STAGE_LIMIT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN));
+			result = engine.Optimize(root, FrameworkRequest(), {}, stage);
+		}
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(result.best);
+		REQUIRE(result.best->children.size() == 1);
+		REQUIRE(result.best->children[0]->implementation == ImplementationId(1));
+		idx_t main_jobs = 0;
+		idx_t completed = 0;
+		idx_t producer = 0;
+		idx_t enforcer = 0;
+		for (auto &event : engine.GetJobEvents()) {
+			if (event.type == SearchEventType::CREATED) {
+				main_jobs += event.key.type == SearchTaskType::MAIN;
+				producer += event.key.type == SearchTaskType::OPTIMIZE_CTE;
+				enforcer += event.key.type == SearchTaskType::ENFORCE;
+			} else if (event.type == SearchEventType::COMPLETED && event.key.type == SearchTaskType::MAIN) {
+				completed++;
+			}
+		}
+		REQUIRE(main_jobs == 1);
+		REQUIRE(completed == 1);
+		REQUIRE(producer == 1);
+		REQUIRE(enforcer == 1);
+		vector<pair<idx_t, double>> prices;
+		for (idx_t i = 0; i < engine.GetContextCount(); i++) {
+			auto &context = engine.GetOptimizationContext(OptimizationContextId(i));
+			REQUIRE(context.state == OptimizationContextState::OPTIMIZED);
+			for (auto &cost : context.cost_contexts) {
+				prices.emplace_back(cost->implementation.index, cost->cost.total);
+			}
+			REQUIRE(context.best);
+			prices.emplace_back(context.best->implementation.index, context.best->cost.total);
+		}
+		return make_pair(budget.GetConsumedWork(), prices);
+	};
+	auto continuous = run(10000);
+	for (idx_t limit = 1; limit < continuous.first; limit++) {
+		CAPTURE(limit);
+		auto resumed = run(limit);
+		REQUIRE(resumed.second == continuous.second);
+	}
 	con.Rollback();
 }
 
