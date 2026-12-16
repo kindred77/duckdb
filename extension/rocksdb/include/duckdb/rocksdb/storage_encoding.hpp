@@ -47,6 +47,24 @@ void StoreStorageUInt(uint8_t *data, uint64_t value, size_t width) {
 	if (width < sizeof(value) && value >= (uint64_t(1) << (width * 8))) {
 		throw std::invalid_argument("storage integer does not fit its field");
 	}
+	switch (width) {
+	case 1:
+		data[0] = uint8_t(value);
+		return;
+	case 2:
+		Store<uint16_t>(ORDER == StorageByteOrder::LITTLE ? BSwapIfBE(uint16_t(value)) : BSwapIfLE(uint16_t(value)),
+		                data);
+		return;
+	case 4:
+		Store<uint32_t>(ORDER == StorageByteOrder::LITTLE ? BSwapIfBE(uint32_t(value)) : BSwapIfLE(uint32_t(value)),
+		                data);
+		return;
+	case 8:
+		Store<uint64_t>(ORDER == StorageByteOrder::LITTLE ? BSwapIfBE(value) : BSwapIfLE(value), data);
+		return;
+	default:
+		break;
+	}
 	for (size_t i = 0; i < width; ++i) {
 		const auto shift = ORDER == StorageByteOrder::BIG ? width - i - 1 : i;
 		data[i] = uint8_t(value >> (shift * 8));

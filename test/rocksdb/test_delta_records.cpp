@@ -287,6 +287,47 @@ TEST_CASE("Storage bounded byte primitives preserve endian goldens and reject in
 	REQUIRE_THROWS_AS(AppendStorageUInt<StorageByteOrder::BIG>(encoded, 256, 1), std::invalid_argument);
 }
 
+TEST_CASE("Storage integer writes preserve unaligned guards and every field bit", "[rocks_contracts]") {
+	for (idx_t width = 1; width <= 8; ++width) {
+		const auto maximum = width == 8 ? UINT64_MAX : (uint64_t(1) << (width * 8)) - 1;
+		vector<uint64_t> values {0, maximum};
+		for (idx_t bit = 0; bit < width * 8; ++bit) {
+			values.push_back(uint64_t(1) << bit);
+		}
+		for (idx_t offset = 0; offset < 8; ++offset) {
+			for (auto value : values) {
+				CAPTURE(width, offset, value);
+				std::array<uint8_t, 24> big, little;
+				big.fill(0x7f);
+				little.fill(0x7f);
+				StoreStorageUInt<StorageByteOrder::BIG>(big.data() + offset, value, width);
+				StoreStorageUInt<StorageByteOrder::LITTLE>(little.data() + offset, value, width);
+				for (idx_t byte = 0; byte < big.size(); ++byte) {
+					if (byte < offset || byte >= offset + width) {
+						REQUIRE(big[byte] == 0x7f);
+						REQUIRE(little[byte] == 0x7f);
+					} else {
+						const auto relative = byte - offset;
+						REQUIRE(big[byte] == uint8_t(value >> ((width - relative - 1) * 8)));
+						REQUIRE(little[byte] == uint8_t(value >> (relative * 8)));
+					}
+				}
+				if (width < 8) {
+					const auto before = big;
+					REQUIRE_THROWS_AS(StoreStorageUInt<StorageByteOrder::BIG>(big.data() + offset, maximum + 1, width),
+					                  std::invalid_argument);
+					REQUIRE(big == before);
+				}
+			}
+		}
+	}
+	std::array<uint8_t, 8> bytes {};
+	const auto before = bytes;
+	REQUIRE_THROWS_AS(StoreStorageUInt<StorageByteOrder::BIG>(bytes.data(), 0, 0), std::invalid_argument);
+	REQUIRE_THROWS_AS(StoreStorageUInt<StorageByteOrder::LITTLE>(bytes.data(), 0, 9), std::invalid_argument);
+	REQUIRE(bytes == before);
+}
+
 TEST_CASE("Original column-page envelope supports bounded synopsis extrema and empty pages",
           "[rocks_original_column_page]") {
 	DuckDB db(nullptr);
