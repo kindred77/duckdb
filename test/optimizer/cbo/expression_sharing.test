@@ -1,5 +1,5 @@
 # name: test/optimizer/cbo/expression_sharing.test
-# description: Expression sharing preserves observable constant representations
+# description: Expression sharing preserves constant representations and independent volatile calls
 # group: [cbo]
 
 statement ok
@@ -49,6 +49,42 @@ SELECT variant_typeof(if(b, [1::TINYINT::VARIANT], [NULL::VARIANT])[1]),
 FROM cse_sign WHERE b
 ----
 INT8	INT32
+
+# Only the binder's copy of the ordering key refers to the hoisted slot.
+statement ok
+CREATE OR REPLACE SEQUENCE cse_range_seq
+
+query I
+SELECT count(*) OVER (ORDER BY nextval('cse_range_seq')
+    RANGE BETWEEN nextval('cse_range_seq') PRECEDING AND nextval('cse_range_seq') FOLLOWING)
+FROM range(3)
+----
+3
+3
+3
+
+query I
+SELECT currval('cse_range_seq')
+----
+9
+
+# The two endpoints bind different arithmetic types before the common DOUBLE cast.
+statement ok
+CREATE OR REPLACE SEQUENCE cse_range_mixed
+
+query I
+SELECT count(*) OVER (ORDER BY nextval('cse_range_mixed')
+    RANGE BETWEEN 1 PRECEDING AND nextval('cse_range_mixed')::DOUBLE FOLLOWING) AS n
+FROM range(3) ORDER BY n
+----
+2
+3
+3
+
+query I
+SELECT currval('cse_range_mixed')
+----
+6
 
 endloop
 

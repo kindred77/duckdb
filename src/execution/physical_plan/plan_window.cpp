@@ -10,7 +10,9 @@
 #include "duckdb/optimizer/apply_functional_dependencies.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_binder/base_select_binder.hpp"
-#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/shared_expression_equality.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
@@ -212,15 +214,29 @@ bool HoistVolatileKey(unique_ptr<Expression> &key, const idx_t input_width, vect
 	return true;
 }
 
+// The binder can widen ORDER BY after binding the two endpoints with different arithmetic types.
+unique_ptr<Expression> &RangeOrderOperand(unique_ptr<Expression> &order, const vector<WindowRangeCast> &casts) {
+	if (casts.empty() || !WindowRangeCast::Match(*order, casts)) {
+		return order;
+	}
+	reference<unique_ptr<Expression>> operand(order);
+	for (idx_t i = 0; i < casts.size(); i++) {
+		operand = BoundCastExpression::ChildMutable(operand.get()->Cast<BoundFunctionExpression>());
+	}
+	return operand.get();
+}
+
 bool ReplaceKey(unique_ptr<Expression> &expr, const Expression &key, const Expression &ref) {
-	if (expr->Equals(key)) {
+	if (SharedExpressionEquality {}(*expr, key)) {
 		expr = ref.Copy();
 		return true;
 	}
-	bool replaced = false;
-	ExpressionIterator::EnumerateChildren(
-	    *expr, [&](unique_ptr<Expression> &child) { replaced = ReplaceKey(child, key, ref) || replaced; });
-	return replaced;
+	// BindRangeExpression puts the key on the left. The offset may contain an identical volatile call.
+	if (expr->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return false;
+	}
+	auto &children = expr->Cast<BoundFunctionExpression>().GetChildrenMutable();
+	return !children.empty() && ReplaceKey(children[0], key, ref);
 }
 
 //	RANGE boundaries are bound as offsets from a copy of the ordering key
@@ -297,12 +313,13 @@ NativeWindowPlan CreateNativeWindowPlan(ClientContext &context, LogicalWindow &o
 			HoistVolatileKey(partition, input_width, hoisted);
 		}
 		for (auto &order : wexpr.OrderByMutable()) {
-			if (!HoistVolatileKey(order.expression, input_width, hoisted)) {
+			auto &operand = RangeOrderOperand(order.expression, wexpr.SQLRangeOrderCasts());
+			if (!HoistVolatileKey(operand, input_width, hoisted)) {
 				continue;
 			}
 			const auto &key = *hoisted.back();
-			ReplaceRangeKey(wexpr.WindowStart(), wexpr.StartExprMutable(), key, *order.expression);
-			ReplaceRangeKey(wexpr.WindowEnd(), wexpr.EndExprMutable(), key, *order.expression);
+			ReplaceRangeKey(wexpr.WindowStart(), wexpr.StartExprMutable(), key, *operand);
+			ReplaceRangeKey(wexpr.WindowEnd(), wexpr.EndExprMutable(), key, *operand);
 		}
 		for (auto &order : wexpr.ArgOrdersMutable()) {
 			HoistVolatileKey(order.expression, input_width, hoisted);
