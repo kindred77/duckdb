@@ -774,8 +774,8 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	if (rule.remaining_work_divisor) {
 		bound_work(budget.GetRemainingWork() / *rule.remaining_work_divisor);
 	}
-	if (continuation && !saved && !binding_limit && !work_limit && budget.HasLocalLimit() &&
-	    !budget.HasThrowingWorkLimit()) {
+	const bool resumable = continuation && budget.HasLocalLimit() && !budget.HasThrowingWorkLimit();
+	if (resumable && !saved && !binding_limit && !work_limit) {
 		saved = make_uniq<ApplicationProgress>();
 		saved->memo_version = memo.GetVersion();
 		saved->memo_revision = memo.GetRevision();
@@ -968,8 +968,18 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	}
 	progress.rule = rule_id;
 	progress.target = group;
+	// A rule cap ends enumeration. The outer stage can still pause insertion of the completed prefix.
+	if (!saved && resumable && !progress.staged.empty()) {
+		saved = make_uniq<ApplicationProgress>();
+		saved->scope = application_scope;
+		saved->rule = rule_id;
+		saved->target = group;
+		saved->staged = std::move(progress.staged);
+		saved->completed_bindings = std::move(progress.completed_bindings);
+	}
 	if (saved) {
 		saved->cursor.reset();
+		saved->publication_result = stop;
 		return PublishApplication(std::move(saved), *continuation);
 	}
 	if (!PublishCandidates(progress, false)) {
@@ -1019,7 +1029,7 @@ bool NativeRuleSearch::PublishCandidates(ApplicationProgress &progress, bool res
 NativeRuleResult NativeRuleSearch::PublishApplication(unique_ptr<ApplicationProgress> progress,
                                                       unique_ptr<ApplicationProgress> &continuation) {
 	if (PublishCandidates(*progress, true)) {
-		return NativeRuleResult::COMPLETED;
+		return progress->publication_result;
 	}
 	// Earlier candidates from this same application may have changed the Memo.
 	progress->memo_version = memo.GetVersion();

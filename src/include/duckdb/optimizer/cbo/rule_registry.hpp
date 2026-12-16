@@ -273,6 +273,7 @@ private:
 		vector<FrozenBinding> completed_bindings;
 		RuleId rule;
 		GroupId target;
+		NativeRuleResult publication_result = NativeRuleResult::COMPLETED;
 		idx_t next_candidate = 0;
 		idx_t insert_work = 0;
 		idx_t generation_work = 0;

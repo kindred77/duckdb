@@ -2346,10 +2346,10 @@ TEST_CASE("CBO exploration jobs resume a partially matched rule", "[cbo][cbo_exp
 
 TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_exploration_jobs][cbo_rule_publish]") {
 	const bool late = GENERATE(false, true);
-	const auto change = GENERATE(0, 1, 2, 3, 4, 5);
+	const auto change = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8);
 	const bool short_generation = change == 5;
 	const bool merge = change == 3 || change == 4;
-	const bool retry = change == 1 || change == 3;
+	const bool retry = change == 1 || change == 3 || change == 8;
 	const bool withdraw = change == 2 || change == 4;
 	CAPTURE(late, change);
 	DuckDB db(nullptr);
@@ -2372,6 +2372,11 @@ TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_expl
 	NativeRuleRegistry registry;
 	auto rule = RegistryConstantRule("resumable_candidate_publication");
 	rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	if (change == 6 || change == 8) {
+		rule.work_limit = 512;
+	} else if (change == 7) {
+		rule.binding_limit = late ? 2 : 1;
+	}
 	auto projection = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
 	                                                     {MemoPattern::CreateGroupPattern()});
 	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION, {projection});
@@ -2488,6 +2493,64 @@ TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_expl
 	CHECK(memo.GetExpressionCount() == start_count + extra + 1 + (withdraw ? 0 : plan_nodes));
 	CHECK(budget.GetConsumedWork(SearchWork::INSERT) == discarded_work + (withdraw ? 0 : 1 + plan_nodes));
 	CHECK(search.GetMemoSearch().GetState(memo.ResolveGroup(root)) == MemoState::EXPLORED);
+}
+
+TEST_CASE("CBO paused publication reports the original rule limit to the transformation job",
+          "[cbo][cbo_exploration_jobs][cbo_rule_publish]") {
+	const bool work = GENERATE(false, true);
+	CAPTURE(work);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("bounded_publication_result");
+	if (work) {
+		rule.work_limit = 96;
+	} else {
+		rule.binding_limit = 1;
+	}
+	idx_t emitted = 0;
+	rule.promise = [&](GroupExpressionId expression, NativeRuleContext &) {
+		return expression == source && !emitted;
+	};
+	rule.generate = [&](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &emit) {
+		for (; emitted < 96; emitted++) {
+			if (!emit.EmitCandidate(RuleConstantSnapshot(2, 42), memo.GetChildGroups(source))) {
+				return;
+			}
+		}
+	};
+	registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto &jobs = search.GetMemoSearch();
+	jobs.Prepare();
+	vector<SearchEvent> events;
+	SearchScheduler scheduler(budget, 100000, events);
+	jobs.ScheduleExploration(scheduler, root);
+	{
+		SearchBudget::WorkScope slice(budget, 144, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::BUDGET_EXHAUSTED);
+		REQUIRE_FALSE(search.GetCandidateRecords().empty());
+		REQUIRE(search.GetCandidateRecords().size() < emitted);
+	}
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	CHECK(search.GetCandidateRecords().size() == emitted);
+	CHECK(budget.GetConsumedWork(SearchWork::INSERT) == emitted);
+	vector<idx_t> states;
+	for (auto &event : events) {
+		if (event.key.type == SearchTaskType::TRANSFORM && event.key.object == source.index &&
+		    event.type == SearchEventType::STATE) {
+			states.push_back(event.state);
+		}
+	}
+	REQUIRE(states.size() >= 2);
+	CHECK(states[0] == static_cast<idx_t>(NativeRuleResult::BUDGET_EXHAUSTED));
+	CHECK(states[1] == static_cast<idx_t>(work ? NativeRuleResult::WORK_LIMIT : NativeRuleResult::BINDING_LIMIT));
 }
 
 TEST_CASE("CBO unfinished plan generation respects hard limits and promise withdrawal",
