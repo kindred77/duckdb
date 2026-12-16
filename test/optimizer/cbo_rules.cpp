@@ -3,10 +3,13 @@
 #include "duckdb/optimizer/cbo/memo_search.hpp"
 #include "duckdb/optimizer/cbo/memo_expression_handle.hpp"
 #include "duckdb/optimizer/cse_optimizer.hpp"
+#include "duckdb/optimizer/common_aggregate_optimizer.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -20,6 +23,7 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "duckdb/planner/planner.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
@@ -172,7 +176,8 @@ TEST_CASE("Common expression extraction preserves collation identity", "[cbo][cb
 	con.Rollback();
 }
 
-TEST_CASE("Common expression extraction matches typed conjunction children in order", "[cbo][cbo_cse_identity]") {
+TEST_CASE("Common expression extraction matches typed conjunction children in order",
+          "[cbo][cbo_cse_identity][cbo_sharing_e1]") {
 	struct PredicateBindData : FunctionData {
 		explicit PredicateBindData(bool nocase_p) : nocase(nocase_p) {
 		}
@@ -215,31 +220,193 @@ TEST_CASE("Common expression extraction matches typed conjunction children in or
 	                                                     call("nfc", true));
 	REQUIRE(ordered->Hash() == swapped->Hash());
 	REQUIRE(ordered->Equals(*swapped));
-	projection.expressions.clear();
-	projection.expressions.push_back(ordered->Copy());
-	projection.expressions.push_back(std::move(swapped));
-	projection.expressions.push_back(std::move(ordered));
-	const auto output = projection.children[0]->GetColumnBindings();
-	auto analysis = CommonSubExpressionOptimizer::Analyze(projection, output, 32, [] {});
-	REQUIRE(analysis);
-	REQUIRE(analysis->expressions.size() == 2);
-	CHECK(analysis->expressions[0].occurrences == vector<vector<idx_t>> {{0}, {2}});
-	CHECK(analysis->expressions[1].occurrences == vector<vector<idx_t>> {{0, 0}, {2, 0}});
-	CommonSubExpressionOptimizer optimizer(*planner.binder);
-	optimizer.VisitOperator(projection);
-	CHECK(projection.expressions[1]->GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION);
-	REQUIRE(projection.expressions[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF);
-	REQUIRE(projection.expressions[2]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF);
-	CHECK(projection.expressions[0]->Cast<BoundColumnRefExpression>().Binding() ==
-	      projection.expressions[2]->Cast<BoundColumnRefExpression>().Binding());
-	planner.plan->ResolveOperatorTypes();
-	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(planner.plan)));
+	SECTION("Aggregate filters keep distinct evaluation slots") {
+		Parser aggregate_parser(*con.context);
+		aggregate_parser.ParseQuery(
+		    "SELECT count(*) FILTER (s IS NOT NULL), sum(1) FILTER (s IS NOT NULL) FROM cse_identity");
+		Planner aggregate_planner(*con.context);
+		aggregate_planner.CreatePlan(std::move(aggregate_parser.statements[0]));
+		auto &aggregate = aggregate_planner.plan->children[0]->Cast<LogicalAggregate>();
+		REQUIRE(aggregate.children[0]->GetColumnBindings()[0] == input);
+		REQUIRE(aggregate.expressions.size() == 2);
+		aggregate.expressions[0]->Cast<BoundAggregateExpression>().GetFilterMutable() = std::move(ordered);
+		aggregate.expressions[1]->Cast<BoundAggregateExpression>().GetFilterMutable() = std::move(swapped);
+		auto analysis =
+		    CommonSubExpressionOptimizer::Analyze(aggregate, aggregate.children[0]->GetColumnBindings(), 32, [] {});
+		aggregate_planner.plan->ResolveOperatorTypes();
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(aggregate_planner.plan)));
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(1));
+		CHECK(result->Collection().GetValue(1, 0).IsNull());
+		REQUIRE(analysis);
+		CHECK(analysis->inline_filter_sources.empty());
+		con.Rollback();
+		return;
+	}
+	SECTION("Projection shares only matching calls") {
+		projection.expressions.clear();
+		projection.expressions.push_back(ordered->Copy());
+		projection.expressions.push_back(std::move(swapped));
+		projection.expressions.push_back(std::move(ordered));
+		const auto output = projection.children[0]->GetColumnBindings();
+		auto analysis = CommonSubExpressionOptimizer::Analyze(projection, output, 32, [] {});
+		REQUIRE(analysis);
+		REQUIRE(analysis->expressions.size() == 2);
+		CHECK(analysis->expressions[0].occurrences == vector<vector<idx_t>> {{0}, {2}});
+		CHECK(analysis->expressions[1].occurrences == vector<vector<idx_t>> {{0, 0}, {2, 0}});
+		CommonSubExpressionOptimizer optimizer(*planner.binder);
+		optimizer.VisitOperator(projection);
+		CHECK(projection.expressions[1]->GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION);
+		REQUIRE(projection.expressions[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF);
+		REQUIRE(projection.expressions[2]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF);
+		CHECK(projection.expressions[0]->Cast<BoundColumnRefExpression>().Binding() ==
+		      projection.expressions[2]->Cast<BoundColumnRefExpression>().Binding());
+		planner.plan->ResolveOperatorTypes();
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(planner.plan)));
+		REQUIRE_NO_FAIL(*result);
+		CHECK(result->Collection().Count() == 1);
+		CHECK(result->Collection().GetValue(0, 0) == Value::BOOLEAN(true));
+		CHECK(result->Collection().GetValue(1, 0) == Value::BOOLEAN(false));
+		CHECK(result->Collection().GetValue(2, 0) == Value::BOOLEAN(true));
+		con.Rollback();
+	}
+}
+
+static void RegisterCollationProbe(Connection &con) {
+	ScalarFunction predicate("cse_nocase", {LogicalType::VARCHAR}, LogicalType::BOOLEAN,
+	                         [](DataChunk &args, ExpressionState &state, Vector &result) {
+		                         auto &expr = state.expr.Cast<BoundFunctionExpression>();
+		                         auto &type = expr.GetChildren()[0]->GetReturnType();
+		                         result.Reference(Value::BOOLEAN(StringType::GetCollation(type) == "nocase"),
+		                                          count_t(args.size()));
+	                         });
+	predicate.SetCollationHandling(FunctionCollationHandling::IGNORE_COLLATIONS);
+	CreateScalarFunctionInfo info(std::move(predicate));
+	con.context->RegisterFunction(info);
+}
+
+TEST_CASE("Aggregate identity includes nested collations in arguments filters and order keys",
+          "[cbo][cbo_sharing_e1]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	RegisterCollationProbe(con);
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE cse_args(i INTEGER, s VARCHAR); INSERT INTO cse_args VALUES (1,'a'),(2,'b')"));
+	const string sql = R"SQL(
+		SELECT bool_or(cse_nocase(s COLLATE nocase)), bool_or(cse_nocase(s COLLATE nfc)),
+		       count(*) FILTER (cse_nocase(s COLLATE nocase)), count(*) FILTER (cse_nocase(s COLLATE nfc)),
+		       first(i ORDER BY CASE WHEN cse_nocase(s COLLATE nocase) THEN i ELSE -i END),
+		       first(i ORDER BY CASE WHEN cse_nocase(s COLLATE nfc) THEN i ELSE -i END),
+		       bool_or(cse_nocase(s COLLATE nocase))
+		FROM cse_args
+	)SQL";
+	SECTION("Binder and common aggregate elimination agree on duplicates") {
+		con.BeginTransaction();
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto &aggregate = planner.plan->children[0]->Cast<LogicalAggregate>();
+		REQUIRE(aggregate.expressions.size() == 6);
+		aggregate.expressions.push_back(aggregate.expressions[0]->Copy());
+		CommonAggregateOptimizer common;
+		common.VisitOperator(*planner.plan);
+		CHECK(common.WasChanged());
+		CHECK(aggregate.expressions.size() == 6);
+		con.Rollback();
+	}
+	SECTION("Execution preserves each result") {
+		const auto mode =
+		    GENERATE("SET enable_optimizer=false", "SET debug_enable_cbo=false", "SET debug_enable_cbo=true");
+		CAPTURE(mode);
+		REQUIRE_NO_FAIL(con.Query(mode));
+		auto result = con.Query(sql);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		auto &row = result->Collection();
+		CHECK(row.GetValue(0, 0) == Value::BOOLEAN(true));
+		CHECK(row.GetValue(1, 0) == Value::BOOLEAN(false));
+		CHECK(row.GetValue(2, 0) == Value::BIGINT(2));
+		CHECK(row.GetValue(3, 0) == Value::BIGINT(0));
+		CHECK(row.GetValue(4, 0) == Value::INTEGER(1));
+		CHECK(row.GetValue(5, 0) == Value::INTEGER(2));
+		CHECK(row.GetValue(6, 0) == Value::BOOLEAN(true));
+	}
+}
+
+TEST_CASE("Window keys and evaluation slots preserve nested collations", "[cbo][cbo_sharing_e1]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	RegisterCollationProbe(con);
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE win_args(i INTEGER, s VARCHAR); INSERT INTO win_args VALUES (1,'a'),(2,'b')"));
+	const auto mode = GENERATE("SET enable_optimizer=false", "SET debug_enable_cbo=false", "SET debug_enable_cbo=true");
+	CAPTURE(mode);
+	REQUIRE_NO_FAIL(con.Query(mode));
+	auto result = con.Query(R"SQL(
+		SELECT i,
+		       count(*) OVER (PARTITION BY CASE WHEN cse_nocase(s COLLATE nocase) THEN 1 ELSE i END),
+		       count(*) OVER (PARTITION BY CASE WHEN cse_nocase(s COLLATE nfc) THEN 1 ELSE i END),
+		       row_number() OVER (ORDER BY CASE WHEN cse_nocase(s COLLATE nocase) THEN i ELSE -i END),
+		       row_number() OVER (ORDER BY CASE WHEN cse_nocase(s COLLATE nfc) THEN i ELSE -i END),
+		       first_value(cse_nocase(s COLLATE nocase)) OVER (ORDER BY i),
+		       first_value(cse_nocase(s COLLATE nfc)) OVER (ORDER BY i),
+		       last_value(cse_nocase(s COLLATE nfc)) OVER (ORDER BY i),
+		       count(*) FILTER (cse_nocase(s COLLATE nocase)) OVER (ORDER BY i),
+		       sum(i) FILTER (cse_nocase(s COLLATE nfc)) OVER (ORDER BY i),
+		       first_value(cse_nocase(s COLLATE nocase)) OVER (ORDER BY i)
+		FROM win_args ORDER BY i
+	)SQL");
 	REQUIRE_NO_FAIL(*result);
-	CHECK(result->Collection().Count() == 1);
-	CHECK(result->Collection().GetValue(0, 0) == Value::BOOLEAN(true));
-	CHECK(result->Collection().GetValue(1, 0) == Value::BOOLEAN(false));
-	CHECK(result->Collection().GetValue(2, 0) == Value::BOOLEAN(true));
-	con.Rollback();
+	auto &rows = result->Collection();
+	REQUIRE(rows.Count() == 2);
+	for (idx_t row = 0; row < rows.Count(); row++) {
+		CAPTURE(row);
+		CHECK(rows.GetValue(0, row) == Value::INTEGER(row + 1));
+		CHECK(rows.GetValue(1, row) == Value::BIGINT(2));
+		CHECK(rows.GetValue(2, row) == Value::BIGINT(1));
+		CHECK(rows.GetValue(3, row) == Value::BIGINT(row + 1));
+		CHECK(rows.GetValue(4, row) == Value::BIGINT(2 - row));
+		CHECK(rows.GetValue(5, row) == Value::BOOLEAN(true));
+		CHECK(rows.GetValue(6, row) == Value::BOOLEAN(false));
+		CHECK(rows.GetValue(7, row) == Value::BOOLEAN(false));
+		CHECK(rows.GetValue(8, row) == Value::BIGINT(row + 1));
+		CHECK(rows.GetValue(9, row).IsNull());
+		CHECK(rows.GetValue(10, row) == Value::BOOLEAN(true));
+	}
+
+	auto frames = con.Query(R"SQL(
+		SELECT sum(i) OVER (ORDER BY i ROWS BETWEEN
+		           CASE WHEN cse_nocase(s COLLATE nocase) THEN 1 ELSE 0 END PRECEDING AND CURRENT ROW),
+		       sum(i) OVER (ORDER BY i ROWS BETWEEN
+		           CASE WHEN cse_nocase(s COLLATE nfc) THEN 1 ELSE 0 END PRECEDING AND CURRENT ROW),
+		       count(*) OVER (ORDER BY i ROWS BETWEEN
+		           CASE WHEN cse_nocase(s COLLATE nfc) THEN 1 ELSE 0 END PRECEDING AND CURRENT ROW)
+		FROM win_args ORDER BY i
+	)SQL");
+	REQUIRE_NO_FAIL(*frames);
+	auto &sums = frames->Collection();
+	REQUIRE(sums.Count() == 2);
+	CHECK(sums.GetValue(0, 1) == Value::HUGEINT(3));
+	CHECK(sums.GetValue(1, 1) == Value::HUGEINT(2));
+	CHECK(sums.GetValue(2, 1) == Value::BIGINT(1));
+
+	auto ordered = con.Query(R"SQL(
+		SELECT first_value(i ORDER BY CASE WHEN cse_nocase(s COLLATE nocase) THEN i ELSE -i END) OVER w,
+		       first_value(i ORDER BY CASE WHEN cse_nocase(s COLLATE nfc) THEN i ELSE -i END) OVER w
+		FROM win_args
+		WINDOW w AS (ORDER BY CASE WHEN cse_nocase(s COLLATE nocase) THEN i ELSE -i END
+		             ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+		ORDER BY i
+	)SQL");
+	REQUIRE_NO_FAIL(*ordered);
+	auto &first = ordered->Collection();
+	REQUIRE(first.Count() == 2);
+	for (idx_t row = 0; row < first.Count(); row++) {
+		CHECK(first.GetValue(0, row) == Value::INTEGER(1));
+		CHECK(first.GetValue(1, row) == Value::INTEGER(2));
+	}
 }
 
 TEST_CASE("Memo sharing preserves distinct constant representations", "[cbo][cbo_sharing_e1][cbo_cse_identity]") {

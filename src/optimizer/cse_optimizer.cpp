@@ -5,7 +5,7 @@
 #include "duckdb/execution/aggregate_plan.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
-#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/planner/expression/shared_expression_equality.hpp"
 
 #include <algorithm>
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -21,72 +21,14 @@ namespace duckdb {
 
 namespace {
 
-void VisitExpressionNodes(const Expression &expr, const std::function<void(const Expression &)> &visit) {
-	visit(expr);
-	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) { VisitExpressionNodes(child, visit); });
-}
-
-void ChargeExpressionTree(const Expression &expr, const std::function<void()> &checkpoint) {
-	checkpoint();
-	ExpressionIterator::EnumerateChildren(expr,
-	                                      [&](const Expression &child) { ChargeExpressionTree(child, checkpoint); });
-}
-
 struct CSEExpressionHash {
 	optional_ptr<const std::function<void()>> checkpoint;
 
 	hash_t operator()(const_reference<Expression> expr) const {
 		if (checkpoint) {
-			ChargeExpressionTree(expr.get(), *checkpoint);
+			SharedExpressionEquality::ChargeExpressionTree(expr.get(), *checkpoint);
 		}
 		return expr.get().Hash();
-	}
-};
-
-struct CSEExpressionEquality {
-	optional_ptr<const std::function<void()>> checkpoint;
-
-	bool operator()(const_reference<Expression> lhs, const_reference<Expression> rhs) const {
-		const auto &left = lhs.get();
-		const auto &right = rhs.get();
-		if (RefersToSameObject(left, right)) {
-			return true;
-		}
-		if (checkpoint) {
-			ChargeExpressionTree(left, *checkpoint);
-			ChargeExpressionTree(right, *checkpoint);
-		}
-		if (!left.Equals(right)) {
-			return false;
-		}
-		// General equality ignores collations and compares conjunction children as sets.
-		vector<const_reference<Expression>> nodes;
-		VisitExpressionNodes(left, [&](const Expression &expr) { nodes.emplace_back(expr); });
-		idx_t index = 0;
-		bool matches = true;
-		VisitExpressionNodes(right, [&](const Expression &expr) {
-			if (!matches || index >= nodes.size()) {
-				matches = false;
-				return;
-			}
-			const auto &expected = nodes[index++].get();
-			const auto &type = expr.GetReturnType();
-			const auto &expected_type = expected.GetReturnType();
-			matches = expected.GetExpressionClass() == expr.GetExpressionClass() &&
-			          expected.GetExpressionType() == expr.GetExpressionType() &&
-			          ((expected_type.id() == type.id() &&
-			            RefersToSameObject(expected_type.GetTypeInfo(), type.GetTypeInfo())) ||
-			           expected_type.EqualsIncludingCollation(type));
-			if (matches && expr.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
-				if (checkpoint) {
-					ChargeExpressionTree(expected, *checkpoint);
-					ChargeExpressionTree(expr, *checkpoint);
-				}
-				matches = Expression::ListEquals(expected.Cast<BoundConjunctionExpression>().GetChildren(),
-				                                 expr.Cast<BoundConjunctionExpression>().GetChildren());
-			}
-		});
-		return matches && index == nodes.size();
 	}
 };
 
@@ -104,7 +46,7 @@ struct CSEOccurrencePaths {
 
 struct CSEAnalysisState {
 	CSEAnalysisState(const std::function<void()> &checkpoint, CommonSubExpressionAnalysis &result)
-	    : checkpoint(checkpoint), result(result) {
+	    : checkpoint(checkpoint), result(result), inline_filters(&checkpoint) {
 	}
 
 	void RecordOccurrence(CSENode &node, bool conditional) {
@@ -124,20 +66,13 @@ struct CSEAnalysisState {
 		entry.repeated.push_back(path);
 	}
 
-	bool FirstInlineFilter(const Expression &expression, const CSEExpressionEquality &equals) {
+	bool FirstInlineFilter(const Expression &expression) {
 		const auto slot = inline_filters.Bind(expression, inline_origins.size());
 		if (slot == inline_origins.size()) {
-			inline_origins.emplace_back(reference<const Expression>(expression), path);
+			inline_origins.push_back(path);
 			return true;
 		}
-		const auto &origin = inline_origins[slot];
-		// The executor may share filters whose expression equality disregards evaluation order or collations.
-		// Copy a rewritten representative only when both trees have the same ordered, typed structure.
-		if (!equals(expression, origin.first)) {
-			valid = false;
-			return false;
-		}
-		result.inline_filter_sources.emplace(path, origin.second);
+		result.inline_filter_sources.emplace(path, inline_origins[slot]);
 		return false;
 	}
 
@@ -146,15 +81,14 @@ struct CSEAnalysisState {
 	vector<idx_t> path;
 	vector<CSEOccurrencePaths> occurrences;
 	AggregateExpressionSlots inline_filters;
-	vector<pair<reference<const Expression>, vector<idx_t>>> inline_origins;
-	bool valid = true;
+	vector<vector<idx_t>> inline_origins;
 };
 
 //! The CSEReplacementState
 struct CSEReplacementState {
 	explicit CSEReplacementState(optional_ptr<CSEAnalysisState> analysis_p = nullptr)
 	    : analysis(analysis_p), expression_count(0, CSEExpressionHash {analysis ? &analysis->checkpoint : nullptr},
-	                                             CSEExpressionEquality {analysis ? &analysis->checkpoint : nullptr}),
+	                                             SharedExpressionEquality {analysis ? &analysis->checkpoint : nullptr}),
 	      counted_filters(0, expression_count.hash_function(), expression_count.key_eq()) {
 	}
 
@@ -162,7 +96,7 @@ struct CSEReplacementState {
 	//! The projection index of the new projection
 	TableIndex projection_index;
 	//! Map of expression -> CSENode
-	unordered_map<const_reference<Expression>, CSENode, CSEExpressionHash, CSEExpressionEquality> expression_count;
+	unordered_map<const_reference<Expression>, CSENode, CSEExpressionHash, SharedExpressionEquality> expression_count;
 	//! Map of column bindings to column indexes in the projection expression list
 	column_binding_map_t<ProjectionIndex> column_map;
 	//! The set of expressions of the resulting projection
@@ -178,7 +112,7 @@ struct CSEReplacementState {
 	//! True when visiting the root of a kept filter; its sub-expressions are still extracted
 	bool at_kept_filter_root = false;
 	//! The kept filters counted so far; identical filters are evaluated once, so they are counted once
-	unordered_set<const_reference<Expression>, CSEExpressionHash, CSEExpressionEquality> counted_filters;
+	unordered_set<const_reference<Expression>, CSEExpressionHash, SharedExpressionEquality> counted_filters;
 };
 
 static bool IsInlineAggregateFilter(const CSEReplacementState &state, const Expression &parent,
@@ -204,9 +138,6 @@ bool SkipCSESubtree(ExpressionClass expression_class) {
 void CountExpressions(const Expression &expr, CSEReplacementState &state, bool nonvolatile_ancestor = false,
                       bool inline_filter = false) {
 	if (state.analysis) {
-		if (!state.analysis->valid) {
-			return;
-		}
 		state.analysis->checkpoint();
 	}
 	const auto expression_class = expr.GetExpressionClass();
@@ -215,16 +146,16 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 	}
 	if (state.analysis && !nonvolatile_ancestor) {
 		// The native volatility check visits descendants unless an ancestor already established the result.
-		ExpressionIterator::EnumerateChildren(
-		    expr, [&](const Expression &child) { ChargeExpressionTree(child, state.analysis->checkpoint); });
+		ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
+			SharedExpressionEquality::ChargeExpressionTree(child, state.analysis->checkpoint);
+		});
 	}
 	const bool nonvolatile = nonvolatile_ancestor || !expr.IsVolatile();
 	// The planner evaluates volatile filters in separate projection slots.
 	const bool kept_filter_root = inline_filter && nonvolatile;
 	if (kept_filter_root) {
-		const bool first_filter = state.analysis
-		                              ? state.analysis->FirstInlineFilter(expr, state.expression_count.key_eq())
-		                              : state.counted_filters.insert(expr).second;
+		const bool first_filter =
+		    state.analysis ? state.analysis->FirstInlineFilter(expr) : state.counted_filters.insert(expr).second;
 		if (!first_filter) {
 			return;
 		}
@@ -491,9 +422,6 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 	CSEAnalysisState analysis(checkpoint, result);
 	CSEReplacementState state(analysis);
 	CountOperatorExpressions(op, state);
-	if (!analysis.valid) {
-		return nullopt;
-	}
 	auto &inputs = result.input_slots;
 	for (const auto &entry : state.expression_count) {
 		checkpoint();
