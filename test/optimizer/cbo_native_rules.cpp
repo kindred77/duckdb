@@ -3563,6 +3563,147 @@ TEST_CASE("CBO native aggregate contexts respect policies nullability order cons
 	}
 }
 
+TEST_CASE("Unary aggregate rewriting preserves projection scopes across every checkpoint",
+          "[cbo][cbo_native_rules][cbo_function_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE mixed(g INTEGER,v INTEGER); INSERT INTO mixed VALUES(1,5),(1,NULL),(1,3)"));
+	con.BeginTransaction();
+	auto input =
+	    BindAggregateContext(con, "SELECT g,avg(v),sum(v+1),count(v),list(v ORDER BY v) FROM mixed GROUP BY g");
+	Optimizer optimizer(*input.binder, *con.context);
+	AggregateFunctionRewriter generator(optimizer);
+	auto control = input.plan->Copy(*con.context);
+	idx_t work = 0;
+	generator.Optimize(control, [&]() { work++; });
+	control->ResolveOperatorTypes();
+	REQUIRE_FALSE(InspectAggregateContext(*control).avg);
+	auto plan = std::move(input.plan);
+	AggregateFunctionRewriter::UnaryProgress progress;
+	struct Yield {};
+	bool complete = false;
+	idx_t consumed = 0;
+	for (idx_t i = 0; i < work && !complete; i++) {
+		bool available = true;
+		try {
+			generator.Optimize(
+			    plan,
+			    [&]() {
+				    if (!available) {
+					    throw Yield();
+				    }
+				    available = false;
+				    consumed++;
+			    },
+			    {}, {}, &progress);
+			complete = true;
+		} catch (const Yield &) {
+		}
+	}
+	REQUIRE(complete);
+	REQUIRE(consumed == work);
+	plan->ResolveOperatorTypes();
+	REQUIRE(plan->types == control->types);
+	REQUIRE_FALSE(InspectAggregateContext(*plan).avg);
+	auto shape = [](const LogicalOperator &root) {
+		vector<pair<LogicalOperatorType, idx_t>> result;
+		reference<const LogicalOperator> node(root);
+		for (;;) {
+			result.emplace_back(node.get().type, node.get().expressions.size());
+			if (node.get().children.empty()) {
+				return result;
+			}
+			node = *node.get().children[0];
+		}
+	};
+	REQUIRE(shape(*plan) == shape(*control));
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto expected = con.Query(make_uniq<LogicalPlanStatement>(std::move(control)));
+	auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+	REQUIRE_NO_FAIL(*expected);
+	REQUIRE_NO_FAIL(*actual);
+	REQUIRE(actual->RowCount() == 1);
+	REQUIRE(actual->ColumnCount() == 5);
+	for (idx_t i = 0; i < 5; i++) {
+		REQUIRE(actual->Collection().GetValue(i, 0) == expected->Collection().GetValue(i, 0));
+	}
+	con.Rollback();
+}
+
+TEST_CASE("Aggregate function rewrites finish wide AVG passes under repeated stage limits",
+          "[cbo][cbo_native_rules][cbo_function_resume]") {
+	const idx_t slice = GENERATE(63, 64, 65);
+	CAPTURE(slice);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE aggregate_context(v BIGINT); "
+	                          "INSERT INTO aggregate_context VALUES(1),(3),(5)"));
+	con.BeginTransaction();
+	auto input = BindAggregateContext(con, WideAggregateContextQuery());
+	Optimizer optimizer(*input.binder, *con.context);
+	Memo memo;
+	auto baseline = input.plan->Copy(*con.context);
+	auto root = memo.InsertLogicalPlan(std::move(input.plan));
+	auto original = memo.GetLogicalGroupExpressions(root)[0];
+	auto version = memo.GetVersion();
+	NativeRuleRegistry registry;
+	RegisterNativeAggregateRules(registry);
+	NativeRulePolicy policy;
+	policy.disabled = {OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN,
+	                   OptimizerType::STATISTICS_PROPAGATION,
+	                   OptimizerType::DISTINCT_AGGREGATE_REWRITE,
+	                   OptimizerType::COMMON_AGGREGATE,
+	                   OptimizerType::UNUSED_COLUMNS,
+	                   OptimizerType::SET_OPERATION_AGGREGATE};
+	SearchBudget budget(*con.context, 20000);
+	NativeRuleSearch search(optimizer, memo, budget, registry, policy);
+	auto status = SchedulerResult::BUDGET_EXHAUSTED;
+	idx_t stages = 0;
+	while (status != SchedulerResult::COMPLETED && stages < 128) {
+		const auto before = budget.GetConsumedWork();
+		SearchBudget::WorkScope stop(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		status = search.Explore(root);
+		stages++;
+		REQUIRE(budget.GetConsumedWork() - before <= slice);
+		if (search.GetCandidateRecords().empty()) {
+			REQUIRE(memo.GetVersion() == version);
+		}
+	}
+	REQUIRE(status == SchedulerResult::COMPLETED);
+	REQUIRE(stages > 1);
+
+	REQUIRE_FALSE(search.GetCandidateRecords().empty());
+	REQUIRE(memo.GetOperatorSnapshot(original).GetOperator().expressions.size() == 65);
+	Memo serial;
+	auto serial_root = serial.InsertLogicalPlan(std::move(baseline));
+	SearchBudget full(*con.context, 20000);
+	NativeRuleSearch control(optimizer, serial, full, registry, policy);
+	REQUIRE(control.Explore(serial_root) == SchedulerResult::COMPLETED);
+	auto records = [](const NativeRuleSearch &run) {
+		vector<pair<idx_t, idx_t>> result;
+		for (auto &record : run.GetCandidateRecords()) {
+			result.emplace_back(record.source.index, record.insertion.expression.index);
+		}
+		return result;
+	};
+	REQUIRE(records(search) == records(control));
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	idx_t executed = 0;
+	for (auto &record : search.GetCandidateRecords()) {
+		if (record.insertion.group != root) {
+			continue;
+		}
+		REQUIRE(record.source == original);
+		executed++;
+		auto plan = memo.ExtractLogicalPlan(record.insertion.expression, *input.binder, budget);
+		REQUIRE_FALSE(InspectAggregateContext(*plan).avg);
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+		CheckWideAggregateContext(*result);
+	}
+	REQUIRE(executed > 0);
+	con.Rollback();
+}
+
 TEST_CASE("CBO aggregate function contexts stop atomically at local limits and resume with the same query budget",
           "[cbo][cbo_native_rules][cbo_a58_aggregate_context_budget]") {
 	for (idx_t limit : {idx_t(32), idx_t(128), idx_t(512)}) {

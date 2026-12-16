@@ -26,14 +26,26 @@
 
 namespace duckdb {
 
+struct AggregateCallbackProgress {
+	idx_t nodes = 0;
+	idx_t expression = 0;
+};
+
 static void RewriteAggregateCallbacks(Optimizer &optimizer, unique_ptr<LogicalOperator> &op,
-                                      const std::function<void()> &checkpoint) {
-	if (checkpoint) {
+                                      const std::function<void()> &checkpoint,
+                                      optional_ptr<AggregateCallbackProgress> progress = nullptr, idx_t depth = 0) {
+	if (checkpoint && (!progress || depth == progress->nodes)) {
 		checkpoint();
+		if (progress) {
+			progress->nodes++;
+		}
 	}
 	if (op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 		auto &aggregate_op = op->Cast<LogicalAggregate>();
-		for (auto &expr : aggregate_op.expressions) {
+		idx_t start = 0;
+		auto &next = progress ? progress->expression : start;
+		for (; next < aggregate_op.expressions.size(); next++) {
+			auto &expr = aggregate_op.expressions[next];
 			if (checkpoint) {
 				checkpoint();
 			}
@@ -47,9 +59,21 @@ static void RewriteAggregateCallbacks(Optimizer &optimizer, unique_ptr<LogicalOp
 		}
 	}
 	for (auto &child : op->children) {
-		RewriteAggregateCallbacks(optimizer, child, checkpoint);
+		RewriteAggregateCallbacks(optimizer, child, checkpoint, progress, depth + 1);
 	}
 }
+
+struct AggregateComparison {
+	bool started = false;
+	bool charged = false;
+	void Advance() {
+		next++;
+		charged = false;
+	}
+
+	idx_t next = 0;
+	optional<bool> can_share_count;
+};
 
 class AggregateRewriteRule {
 public:
@@ -59,7 +83,7 @@ public:
 
 public:
 	virtual bool ShouldSkip(const LogicalAggregate &aggr) const = 0;
-	virtual bool ShouldRewrite(const LogicalAggregate &aggr, Expression &expr) {
+	virtual bool ShouldRewrite(const LogicalAggregate &aggr, Expression &expr, AggregateComparison &comparison) {
 		return true;
 	}
 	virtual unique_ptr<Expression> Rewrite(unique_ptr<Expression> &expr, vector<reference<Expression>> &bindings,
@@ -69,9 +93,10 @@ public:
 	                           vector<unique_ptr<Expression>> additional_expressions) = 0;
 
 public:
-	void Checkpoint() const {
-		if (checkpoint) {
+	void Checkpoint(AggregateComparison &comparison) const {
+		if (checkpoint && !comparison.charged) {
 			checkpoint();
+			comparison.charged = true;
 		}
 	}
 	bool OptimizerDisabled(OptimizerType type) const {
@@ -145,7 +170,7 @@ public:
 		return !aggr.grouping_functions.empty();
 	}
 
-	bool ShouldRewrite(const LogicalAggregate &aggr, Expression &expr) override {
+	bool ShouldRewrite(const LogicalAggregate &aggr, Expression &expr, AggregateComparison &comparison) override {
 		auto &child_type = expr.Cast<BoundAggregateExpression>().GetChildren()[0]->GetReturnType();
 		if (child_type.id() == LogicalTypeId::DECIMAL && Decimal::IsWide(DecimalType::GetWidth(child_type))) {
 			// the wide avg divides its exact sum before the result becomes a DOUBLE, SUM / COUNT would overflow it
@@ -167,8 +192,9 @@ public:
 		auto sum = binder.BindAggregateFunction(
 		    GetBuiltinAggregateFunction(optimizer.context, "sum", {child.GetReturnType()}), std::move(sum_args));
 		if (require_existing_sum) {
-			for (auto &other : aggr.expressions) {
-				Checkpoint();
+			for (; comparison.next < aggr.expressions.size(); comparison.Advance()) {
+				auto &other = aggr.expressions[comparison.next];
+				Checkpoint(comparison);
 				if (sum->Equals(*other)) {
 					return true;
 				}
@@ -187,9 +213,13 @@ public:
 			}
 			return nullability.IsNotNull(*aggr.children[0], input);
 		};
-		const auto can_share_count = !OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION) && is_not_null(child);
-		for (auto &other : aggr.expressions) {
-			Checkpoint();
+		if (!comparison.can_share_count) {
+			comparison.can_share_count =
+			    !OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION) && is_not_null(child);
+		}
+		for (; comparison.next < aggr.expressions.size(); comparison.Advance()) {
+			auto &other = aggr.expressions[comparison.next];
+			Checkpoint(comparison);
 			// Identical AVGs already share their native state.
 			if (expr.Equals(*other)) {
 				continue;
@@ -197,7 +227,7 @@ public:
 			if (sum->Equals(*other) || count->Equals(*other)) {
 				return true;
 			}
-			if (!can_share_count || other->IsVolatile()) {
+			if (!*comparison.can_share_count || other->IsVolatile()) {
 				continue;
 			}
 			vector<reference<Expression>> bindings;
@@ -284,7 +314,7 @@ public:
 		return !aggr.grouping_functions.empty();
 	}
 
-	bool ShouldRewrite(const LogicalAggregate &aggr, Expression &expr) override {
+	bool ShouldRewrite(const LogicalAggregate &aggr, Expression &expr, AggregateComparison &comparison) override {
 		auto &arithmetic = GetArithmetic(expr);
 		// unsigned subtraction commonly underflows and throws, and the rewrite would hide that error
 		if (arithmetic.Function().GetName() == "-" && !arithmetic.GetReturnType().IsSigned()) {
@@ -298,8 +328,9 @@ public:
 		}
 		// the added COUNT(x) is extra per-group state, so only rewrite if SUM(x) or COUNT(x) is shared
 		auto &argument = *arithmetic.GetChildren()[1 - GetConstantIndex(arithmetic)];
-		for (auto &other : aggr.expressions) {
-			Checkpoint();
+		for (; comparison.next < aggr.expressions.size(); comparison.Advance()) {
+			auto &other = aggr.expressions[comparison.next];
+			Checkpoint(comparison);
 			if (expr.Equals(*other)) {
 				continue;
 			}
@@ -903,11 +934,43 @@ private:
 	};
 
 public:
-	void Optimize(unique_ptr<LogicalOperator> &op) {
-		Checkpoint();
-		if (op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-			RewriteAggregates(op);
+	struct RewriteProgress {
+		idx_t count = 0;
+		idx_t next = 0;
+		AggregateComparison comparison;
+		unordered_map<idx_t, RewriteInfo> rewrites;
+		bool needs_projection = false;
+		optional<TableIndex> projection;
+		vector<unique_ptr<Expression>> outputs;
+	};
+	// The unary visitor creates a new binding scope at each projection, including projections it inserts.
+	struct Frame {
+		bool entered = false;
+		bool rewritten = false;
+		unique_ptr<RewriteProgress> rewrite;
+		unique_ptr<Frame> child;
+		column_binding_map_t<ColumnBinding> bindings;
+	};
+
+	void Optimize(unique_ptr<LogicalOperator> &op, optional_ptr<Frame> frame = nullptr) {
+		if (!frame || !frame->entered) {
+			Checkpoint();
+			if (frame) {
+				frame->entered = true;
+			}
 		}
+		if (op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && (!frame || !frame->rewritten)) {
+			if (frame && !frame->rewrite) {
+				frame->rewrite = make_uniq<RewriteProgress>();
+			}
+			RewriteProgress local;
+			RewriteAggregates(op, frame ? *frame->rewrite : local);
+			if (frame) {
+				frame->rewrite.reset();
+				frame->rewritten = true;
+			}
+		}
+		current = frame;
 		VisitOperator(*op);
 	}
 
@@ -919,6 +982,10 @@ public:
 		case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		case LogicalOperatorType::LOGICAL_PROJECTION: {
 			AggregateFunctionRewriterInternal rewriter(optimizer, rule, analyzer, checkpoint);
+			rewriter.current = current;
+			if (current) {
+				rewriter.scope = &current->bindings;
+			}
 			rewriter.StandardVisitOperator(op);
 			return;
 		}
@@ -936,18 +1003,28 @@ private:
 	}
 
 	void StandardVisitOperator(LogicalOperator &op) {
-		for (auto &child : op.children) {
-			Checkpoint();
-			Optimize(child);
+		auto frame = current;
+		if (frame && op.children.size() > 1) {
+			throw InternalException("Aggregate rewrite requires a unary fragment");
 		}
-		if (!aggregate_map.empty()) {
+		for (auto &child : op.children) {
+			if (!frame || !frame->child) {
+				Checkpoint();
+				if (frame) {
+					frame->child = make_uniq<Frame>();
+				}
+			}
+			Optimize(child, frame ? frame->child.get() : nullptr);
+			current = frame;
+		}
+		if (!Bindings().empty()) {
 			VisitOperatorExpressions(op);
 		}
 	}
 
 	unique_ptr<Expression> VisitReplace(BoundColumnRefExpression &expr, unique_ptr<Expression> *) override {
-		const auto entry = aggregate_map.find(expr.Binding());
-		if (entry != aggregate_map.end()) {
+		const auto entry = Bindings().find(expr.Binding());
+		if (entry != Bindings().end()) {
 			return expr.WithBinding(entry->second);
 		}
 		return nullptr;
@@ -978,17 +1055,22 @@ private:
 		return true;
 	}
 
-	void RewriteAggregates(unique_ptr<LogicalOperator> &op) {
+	void RewriteAggregates(unique_ptr<LogicalOperator> &op, RewriteProgress &state) {
 		auto &aggr = op->Cast<LogicalAggregate>();
 		if (rule && rule->ShouldSkip(aggr)) {
 			return;
 		}
-		const idx_t aggr_count = aggr.expressions.size();
-
-		unordered_map<idx_t, RewriteInfo> rewrites;
-		bool needs_projection = false;
-		for (idx_t i = 0; i < aggr_count; ++i) {
-			Checkpoint();
+		if (!state.next) {
+			state.count = aggr.expressions.size();
+		}
+		const auto aggr_count = state.count;
+		auto &rewrites = state.rewrites;
+		auto &needs_projection = state.needs_projection;
+		for (auto &i = state.next; i < aggr_count; ++i, state.comparison = AggregateComparison()) {
+			if (!state.comparison.started) {
+				Checkpoint();
+				state.comparison.started = true;
+			}
 			RewriteInfo rewrite_info;
 			if (analyzer) {
 				if (RewriteAnalyzed(aggr, i, rewrite_info)) {
@@ -1002,7 +1084,8 @@ private:
 			if (!rule->matcher->Match(*expr, bindings)) {
 				continue;
 			}
-			if (!rule->ShouldRewrite(aggr, *expr)) {
+			const auto rewrite = rule->ShouldRewrite(aggr, *expr, state.comparison);
+			if (!rewrite) {
 				continue;
 			}
 
@@ -1032,24 +1115,27 @@ private:
 		}
 
 		// Push a projection that re-computes the original result expressions
-		auto proj_index = optimizer.binder.GenerateTableIndex();
+		if (!state.projection) {
+			state.projection = optimizer.binder.GenerateTableIndex();
+		}
+		auto proj_index = *state.projection;
 		const auto group_count = aggr.groups.size();
-		vector<unique_ptr<Expression>> projection_expressions;
+		auto &projection_expressions = state.outputs;
 
 		// Pass group bindings through and register them in the aggregate_map
-		for (idx_t group_idx = 0; group_idx < group_count; group_idx++) {
+		for (idx_t group_idx = projection_expressions.size(); group_idx < group_count; group_idx++) {
 			Checkpoint();
 			ColumnBinding aggregate_binding(aggr.group_index, ProjectionIndex(group_idx));
-			aggregate_map[aggregate_binding] = ColumnBinding(proj_index, ProjectionIndex(group_idx));
+			Bindings()[aggregate_binding] = ColumnBinding(proj_index, ProjectionIndex(group_idx));
 			auto group_ref =
 			    make_uniq<BoundColumnRefExpression>(aggr.groups[group_idx]->GetReturnType(), aggregate_binding);
 			projection_expressions.push_back(std::move(group_ref));
 		}
 
-		for (idx_t i = 0; i < aggr_count; i++) {
+		for (idx_t i = projection_expressions.size() - group_count; i < aggr_count; i++) {
 			Checkpoint();
 			ColumnBinding aggregate_binding(aggr.aggregate_index, ProjectionIndex(i));
-			aggregate_map[aggregate_binding] = ColumnBinding(proj_index, ProjectionIndex(group_count + i));
+			Bindings()[aggregate_binding] = ColumnBinding(proj_index, ProjectionIndex(group_count + i));
 			auto &aggr_type = aggr.expressions[i]->GetReturnType();
 			auto aggr_ref = make_uniq<BoundColumnRefExpression>(aggr_type, aggregate_binding);
 
@@ -1091,10 +1177,11 @@ private:
 
 		// Pass grouping-function bindings through after the original aggregates. Any helper aggregates added by the
 		// rewrite remain private to this projection.
-		for (idx_t grouping_idx = 0; grouping_idx < aggr.grouping_functions.size(); grouping_idx++) {
+		for (idx_t grouping_idx = projection_expressions.size() - group_count - aggr_count;
+		     grouping_idx < aggr.grouping_functions.size(); grouping_idx++) {
 			Checkpoint();
 			ColumnBinding grouping_binding(aggr.groupings_index, ProjectionIndex(grouping_idx));
-			aggregate_map[grouping_binding] =
+			Bindings()[grouping_binding] =
 			    ColumnBinding(proj_index, ProjectionIndex(group_count + aggr_count + grouping_idx));
 			projection_expressions.push_back(
 			    make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, grouping_binding));
@@ -1114,7 +1201,12 @@ private:
 	optional_ptr<AggregateRewriteRule> rule;
 	optional_ptr<AggregateRewriteAnalyzer> analyzer;
 	std::function<void()> checkpoint;
+	column_binding_map_t<ColumnBinding> &Bindings() {
+		return scope ? *scope : aggregate_map;
+	}
 	column_binding_map_t<ColumnBinding> aggregate_map;
+	optional_ptr<Frame> current;
+	optional_ptr<column_binding_map_t<ColumnBinding>> scope;
 };
 
 AggregateFunctionRewriter::AggregateFunctionRewriter(Optimizer &optimizer) : optimizer(optimizer) {
@@ -1123,20 +1215,41 @@ AggregateFunctionRewriter::AggregateFunctionRewriter(Optimizer &optimizer) : opt
 AggregateFunctionRewriter::~AggregateFunctionRewriter() {
 }
 
+struct AggregateFunctionRewriter::UnaryProgress::State {
+	AggregateCallbackProgress callbacks;
+	idx_t pass = 0;
+	unique_ptr<AggregateFunctionRewriterInternal::Frame> root;
+};
+
 void AggregateFunctionRewriter::Optimize(unique_ptr<LogicalOperator> &op, const std::function<void()> &checkpoint,
                                          const std::function<bool(OptimizerType)> &disabled,
-                                         NotNullExpressionAnalyzer::InputProof input_proof) {
-	RewriteAggregateCallbacks(optimizer, op, checkpoint);
+                                         NotNullExpressionAnalyzer::InputProof input_proof,
+                                         optional_ptr<UnaryProgress> progress) {
+	if (progress && !progress->state) {
+		progress->state = make_shared_ptr<UnaryProgress::State>();
+	}
+	optional_ptr<UnaryProgress::State> state = progress ? progress->state.get() : nullptr;
+	if (!state || (!state->pass && !state->root)) {
+		RewriteAggregateCallbacks(optimizer, op, checkpoint, state ? &state->callbacks : nullptr);
+	}
 	vector<unique_ptr<AggregateRewriteRule>> rules;
 	rules.push_back(make_uniq<AvgRewriteRule>(optimizer, *op, std::move(input_proof)));
 	rules.push_back(make_uniq<SumRewriteRule>(optimizer));
 	rules.push_back(make_uniq<ListRewriteRule>(optimizer));
 	// Run each rule as an independent pass so that transformations by an earlier rule affect later rules
-	for (auto &rule : rules) {
+	for (idx_t i = state ? state->pass : 0; i < rules.size(); i++) {
+		auto &rule = rules[i];
 		rule->checkpoint = checkpoint;
 		rule->disabled = disabled;
 		AggregateFunctionRewriterInternal rewriter(optimizer, *rule, checkpoint);
-		rewriter.Optimize(op);
+		if (state && !state->root) {
+			state->root = make_uniq<AggregateFunctionRewriterInternal::Frame>();
+		}
+		rewriter.Optimize(op, state ? state->root.get() : nullptr);
+		if (state) {
+			state->root.reset();
+			state->pass++;
+		}
 	}
 }
 

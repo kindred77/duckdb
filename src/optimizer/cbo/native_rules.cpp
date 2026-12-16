@@ -228,9 +228,8 @@ NotNullExpressionAnalyzer::InputProof AggregateInputProof(NativeRuleContext &con
 }
 
 struct AggregateStatisticsGeneration {
-	NativeRuleFragment::UnaryCopyProgress copy;
 	AggregateProofProgress proof;
-	unique_ptr<NativeRuleFragment> fragment;
+
 	vector<ColumnBinding> bindings;
 	column_binding_map_t<unique_ptr<BaseStatistics>> columns;
 	idx_t column = 0;
@@ -239,16 +238,14 @@ struct AggregateStatisticsGeneration {
 	unique_ptr<Expression> rewritten;
 	bool changed = false;
 	bool removed = false;
-	idx_t checked_nodes = 0;
-	bool validated = false;
-	optional<NativeCandidatePlan> candidate;
-	vector<idx_t> output_mapping;
-
-	void Propagate(NativeRuleContext &context, const std::function<void()> &checkpoint) {
-		auto &plan = *fragment->GetPlan();
+	bool Rewrite(NativeRuleContext &context, NativeRuleFragment &fragment, const std::function<void()> &checkpoint) {
+		auto &plan = *fragment.GetPlan();
 		auto &input = *plan.children[0];
+		if (bindings.empty()) {
+			bindings = input.GetColumnBindings();
+		}
 		NotNullExpressionAnalyzer nonnull(context.optimizer.context, plan,
-		                                  AggregateInputProof(context, *fragment, checkpoint, proof));
+		                                  AggregateInputProof(context, fragment, checkpoint, proof));
 		for (; column < bindings.size(); column++) {
 			checkpoint();
 			auto stats = BaseStatistics::CreateUnknown(input.types[column]).ToUnique();
@@ -278,7 +275,50 @@ struct AggregateStatisticsGeneration {
 			removed |= propagator.HasRemovedExpressions();
 			expr = std::move(rewritten);
 		}
+		return changed && removed;
 	}
+	void Finish(NativeRuleContext &, NativeRuleFragment &) {
+		columns.clear();
+		bindings.clear();
+	}
+};
+struct AggregateFunctionGeneration {
+	explicit AggregateFunctionGeneration(bool input_context) : input_context(input_context) {
+	}
+	bool input_context;
+	AggregateProofProgress proof_state;
+	AggregateFunctionRewriter::UnaryProgress progress;
+	bool Rewrite(NativeRuleContext &context, NativeRuleFragment &fragment, const std::function<void()> &checkpoint) {
+		AggregateFunctionRewriter generator(context.optimizer);
+		NotNullExpressionAnalyzer::InputProof proof;
+		if (input_context && !context.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION)) {
+			proof = AggregateInputProof(context, fragment, checkpoint, proof_state);
+		}
+		generator.Optimize(
+		    fragment.GetPlan(), checkpoint, [&](OptimizerType type) { return context.OptimizerDisabled(type); },
+		    std::move(proof), &progress);
+		return true;
+	}
+	void Finish(NativeRuleContext &context, NativeRuleFragment &fragment) {
+		if (input_context && !context.OptimizerDisabled(OptimizerType::REDUNDANT_ORDER)) {
+			RemoveRedundantOrder order;
+			order.Optimize(fragment.GetPlan());
+		}
+		context.budget.CheckInterrupt();
+	}
+};
+template <class RewriteState>
+struct UnaryAggregateGeneration {
+	explicit UnaryAggregateGeneration(RewriteState state) : rewrite(std::move(state)) {
+	}
+	RewriteState rewrite;
+	NativeRuleFragment::UnaryCopyProgress copy;
+	unique_ptr<NativeRuleFragment> fragment;
+	bool rewritten = false;
+	idx_t checked_nodes = 0;
+	bool validated = false;
+	optional<NativeCandidatePlan> candidate;
+	vector<idx_t> output_mapping;
 
 	void operator()(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 		auto checkpoint = [&]() {
@@ -294,19 +334,19 @@ struct AggregateStatisticsGeneration {
 					if (!fragment) {
 						return;
 					}
-					bindings = fragment->GetPlan()->children[0]->GetColumnBindings();
 				}
 				if (!validated) {
-					Propagate(context, checkpoint);
-					if (!changed || !removed) {
-						return;
+					if (!rewritten) {
+						if (!rewrite.Rewrite(context, *fragment, checkpoint)) {
+							return;
+						}
+						rewritten = true;
 					}
 					ValidateAggregateShape(*fragment->GetPlan(), context, checkpoint, checked_nodes);
+					rewrite.Finish(context, *fragment);
 					fragment->GetPlan()->ResolveOperatorTypes();
 					output_mapping = fragment->GetOutputMapping();
 					validated = true;
-					columns.clear();
-					bindings.clear();
 				}
 				candidate = fragment->CreateUnaryCandidatePlan();
 				if (!candidate) {
@@ -320,53 +360,19 @@ struct AggregateStatisticsGeneration {
 	}
 };
 
-void GenerateAggregateStatistics(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-	AggregateStatisticsGeneration generation;
+template <class RewriteState>
+void GenerateUnaryAggregate(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit,
+                            RewriteState state) {
+	UnaryAggregateGeneration<RewriteState> generation(std::move(state));
 	generation(binding, context, emit);
 	if (context.budget.IsExhausted()) {
-		auto saved = make_shared_ptr<AggregateStatisticsGeneration>(std::move(generation));
+		auto saved = make_shared_ptr<UnaryAggregateGeneration<RewriteState>>(std::move(generation));
 		emit.Suspend([saved](const MemoBinding &next, NativeRuleContext &ctx, NativeCandidateEmitter &out) {
 			(*saved)(next, ctx, out);
 		});
 	}
 }
 
-void GenerateAggregateFunctions(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit,
-                                bool input_context) {
-	auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
-	                                                context.memo.GetMaximumNodes(), context.memo.GetMaximumDepth());
-	if (!fragment) {
-		return;
-	}
-	auto checkpoint = [&]() {
-		if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
-			throw AggregateGenerationExhausted();
-		}
-	};
-	try {
-		AggregateFunctionRewriter generator(context.optimizer);
-		AggregateProofProgress proof_state;
-		NotNullExpressionAnalyzer::InputProof proof;
-		if (input_context && !context.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION)) {
-			proof = AggregateInputProof(context, *fragment, checkpoint, proof_state);
-		}
-		generator.Optimize(
-		    fragment->GetPlan(), checkpoint, [&](OptimizerType type) { return context.OptimizerDisabled(type); },
-		    std::move(proof));
-		ValidateAggregateShape(*fragment->GetPlan(), context, checkpoint);
-		if (input_context && !context.OptimizerDisabled(OptimizerType::REDUNDANT_ORDER)) {
-			RemoveRedundantOrder order;
-			order.Optimize(fragment->GetPlan());
-		}
-		context.budget.CheckInterrupt();
-		fragment->GetPlan()->ResolveOperatorTypes();
-		auto plan = fragment->CreateCandidatePlan();
-		if (plan) {
-			emit.EmitPlanCandidate(std::move(*plan), fragment->GetOutputMapping());
-		}
-	} catch (const AggregateGenerationExhausted &) {
-	}
-}
 } // namespace
 
 void RegisterNativeRowNumberRules(NativeRuleRegistry &registry) {
@@ -820,7 +826,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		return true;
 	};
 	functions.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-		GenerateAggregateFunctions(binding, context, emit, false);
+		GenerateUnaryAggregate(binding, context, emit, AggregateFunctionGeneration(false));
 	};
 	NativeRuleDefinition input_functions = functions;
 	input_functions.name = "native_aggregate_input_functions";
@@ -830,7 +836,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	                                                             {MemoPattern::CreateAggregateInputPattern()});
 	input_functions.generate = [](const MemoBinding &binding, NativeRuleContext &context,
 	                              NativeCandidateEmitter &emit) {
-		GenerateAggregateFunctions(binding, context, emit, true);
+		GenerateUnaryAggregate(binding, context, emit, AggregateFunctionGeneration(true));
 	};
 	registry.RegisterRule(std::move(functions));
 
@@ -942,7 +948,9 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	statistics.legal = [](const MemoBinding &, NativeRuleContext &) {
 		return true;
 	};
-	statistics.generate = GenerateAggregateStatistics;
+	statistics.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		GenerateUnaryAggregate(binding, context, emit, AggregateStatisticsGeneration());
+	};
 	registry.RegisterRule(std::move(statistics));
 
 	NativeRuleDefinition unused;
