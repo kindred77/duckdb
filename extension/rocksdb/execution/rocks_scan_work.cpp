@@ -1,6 +1,6 @@
 #include "rocks_planning_facts.hpp"
 #include "rocks_scan_work.hpp"
-#include "rocks_planning_profile.hpp"
+#include "duckdb/logging/planning_callback_profiler.hpp"
 #include "../storage/storage_reservation.hpp"
 #include "../storage/workspace_limit.h"
 #include "duckdb/common/error_data.hpp"
@@ -468,7 +468,7 @@ EstimateRocksScanWork(ClientContext &context, const LogicalGet &get, shared_ptr<
                       optional_ptr<const vector<ColumnPredicate>> predicates, optional_ptr<const StagedScanWork> staged,
                       shared_ptr<PlanningFactsState> facts, std::optional<idx_t> facts_source,
                       std::optional<idx_t> lookup_key_bytes, idx_t lookup_keys) {
-	PlanningCallbackProfiler profile(context, "work");
+	PlanningCallbackProfiler<> profile(context, "work", "Rocks planning");
 	try {
 		context.InterruptCheck();
 		for (const auto &column : get.GetColumnIds()) {

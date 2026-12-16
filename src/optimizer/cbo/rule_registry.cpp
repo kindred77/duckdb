@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
+#include "duckdb/logging/planning_callback_profiler.hpp"
 #include "duckdb/optimizer/cbo/native_rule_callback.hpp"
 #include "duckdb/optimizer/cbo/memo_search.hpp"
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
@@ -366,6 +367,7 @@ bool NativeRuleSearch::ReadStatisticsDependencies(BindingKeyProgress &progress,
 bool NativeRuleSearch::BuildFilterPropertiesKey(const MemoBinding &binding, const NativeRuleDefinition &rule,
                                                 BindingKeyProgress &progress,
                                                 optional_ptr<ApplicationCheckpoint> checkpoint) {
+	PlanningCallbackProfiler<0> profile(optimizer.context, rule.name.c_str(), "CBO filter_key");
 	auto &key = progress.history->key;
 	auto append_input = [&](GroupId input) {
 		if (checkpoint && !checkpoint->properties.count(input.index)) {
@@ -975,6 +977,7 @@ bool NativeRuleSearch::IsCurrentApplication(const ApplicationProgress &progress)
 }
 
 bool NativeRuleSearch::PublishCandidates(ApplicationProgress &progress, bool resumable) {
+	PlanningCallbackProfiler<0> profile(optimizer.context, registry.GetRuleName(progress.rule).c_str(), "CBO publication");
 	auto insert_work = resumable ? optional_ptr<idx_t>(progress.insert_work) : nullptr;
 	for (; progress.next_candidate < progress.staged.size(); progress.next_candidate++) {
 		auto &candidate = progress.staged[progress.next_candidate];

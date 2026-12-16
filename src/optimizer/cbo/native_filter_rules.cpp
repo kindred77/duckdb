@@ -17,6 +17,7 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/logging/planning_callback_profiler.hpp"
 
 namespace duckdb {
 namespace {
@@ -514,6 +515,7 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 		return IsRegionLegal(binding, context, true);
 	};
 	rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		PlanningCallbackProfiler<5> profile(context.optimizer.context, "relation_filter", "CBO callback");
 		struct OriginalNode {
 			optional_ptr<const LogicalOperator> source;
 			LogicalOperatorType type;
@@ -535,6 +537,7 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 		};
 		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
 		                                                64, 64, true, false, observe_copy);
+		profile.Mark(0);
 		if (!fragment) {
 			return;
 		}
@@ -629,10 +632,12 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 				}
 			}
 		}
+		profile.Mark(1);
 		if (pull_up) {
 			FilterPullup pullup(context.optimizer.context);
 			fragment->GetPlan() = pullup.Rewrite(std::move(fragment->GetPlan()));
 		}
+		profile.Mark(2);
 		context.budget.CheckInterrupt();
 		FilterPushdown pushdown(context.optimizer, FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
 		bool properties_complete = true;
@@ -654,6 +659,7 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 			    }
 			    return !context.filter_properties->IsRewriteSafe(*input);
 		    });
+		profile.Mark(3);
 		if (!properties_complete || context.budget.IsExhausted()) {
 			return;
 		}
@@ -745,6 +751,7 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 			}
 		}
 		context.budget.CheckInterrupt();
+		profile.Mark(4);
 		if (missing_leaves) {
 			return;
 		}

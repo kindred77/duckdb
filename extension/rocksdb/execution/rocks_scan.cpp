@@ -3,7 +3,7 @@
 #include "rocks_scan_work.hpp"
 #include "rocks_lookup_batch.hpp"
 #include "rocks_planning_facts.hpp"
-#include "rocks_planning_profile.hpp"
+#include "duckdb/logging/planning_callback_profiler.hpp"
 #include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
@@ -564,7 +564,7 @@ std::optional<vector<Value>> PrimaryEqualities(const Expression &expression, con
 
 shared_ptr<const TableScanPlan> GetLookupScan(ClientContext &context, const LogicalGet &get,
                                               shared_ptr<TableFunctionInfo> &state) {
-	PlanningCallbackProfiler profile(context, "lookup");
+	PlanningCallbackProfiler<> profile(context, "lookup", "Rocks planning");
 	try {
 		context.InterruptCheck();
 		const auto &binding = get.bind_data->Cast<RocksScanBind>();
