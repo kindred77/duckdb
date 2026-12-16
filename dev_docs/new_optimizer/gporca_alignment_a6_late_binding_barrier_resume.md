@@ -509,8 +509,8 @@ GroupOptimizationJob 虽保留成员下标，恢复时仍重建列表，并从�
 现按三个位置分别推进。
 
 - Memo 在普通物理模板首次发布时按逻辑来源追加 ID，重复插入直接复用，补偿算子仍归请求所有。
-  GetImplementationAt 按原插入顺序读，版本过期即不可见，首次写入新版本时清空旧列表。
-  每个来源只检查自己的实现及子组。代价是每个组表达式增加一个向量字段，普通实现另存一份 ID。
+  NextImplementation 按原插入顺序读，版本过期即不可见，首次写入新版本时建立新链。
+  每个来源只检查自己的实现及子组。来源索引的存储调整和实测见下节。
 - NextGroupExpression 按原始成员位置跳过失效模板和逻辑自依赖。组实现与优化任务成功处理成员后
   保存位置。逻辑版本变化沿用任务重置机制。物理追加不会改变已有位置。
 - 优化任务分高低两个队列，在模板准备中断处继续，切换级别才重置模板下标。删去两套查重集合，
@@ -524,4 +524,46 @@ GroupOptimizationJob 虽保留成员下标，恢复时仍重建列表，并从�
 `[cbo_stage_retry]` 中的 48 个模板增加高低优先级交错组合，仍对照连续执行的完整定价顺序和前沿。
 
 17 项定向测试通过，扩大到 557 项相邻回归全部通过，零跳过。72 条规划记录与
-filter_capability.tsv 逐字节一致。未测客户端耗时和新增索引的实际峰值内存。
+filter_capability.tsv 逐字节一致。
+
+## 来源索引的分配与遍历
+
+c69a5846288 给每个组表达式加了一个向量。现在每个表达式只保留一个 ID，逻辑来源指向尾项，
+物理实现指向下一项，尾项链接首项。只在插入成功后更新，补偿算子不入链。追加和取下一项均为
+常数时间。实现任务在当前子组依赖全部登记后更新游标。跨来源、逻辑成员、补偿算子和过期实现
+不能用作续读位置。已有 64 项顺序追加、尾部续读、拒绝无效位置、合组与失效测试。
+
+[探针](acceptance/artifacts/alignment/a6_origin_index/probe.cpp)在同组构造等价投影，交错登记实现。
+每次按来源读取都与逐来源扫描全组的顺序校验值对照。分配跟踪仅统计构造期间全局标量
+operator new 请求的字节，按 delete 扣回，析构后必须归零。峰值涵盖整个测试对象，包括逻辑构造，
+不代表进程 RSS 或查询内存上限。计时关闭跟踪，发布计时从逻辑组就绪后开始，包含一次按来源遍历。
+
+[原始数据](acceptance/artifacts/alignment/a6_origin_index/measurement.tsv)每版预热一次，再按
+ABBA、BAAB 各跑一组，单进程单核串行，批前静置超过 60 秒。批前 32°C，批后 57°C，未热停。
+各进程取 9 轮中位数，下表为每版四个进程中位数。两版均用相同的 reldebug 构建配置。
+A 使用 c69a5846288 的头文件及动态库并定义 VECTOR_INDEX，B 使用本次头文件及动态库。
+
+| 来源数 × 实现数 | 构造峰值 A → B（字节） | 单次按来源遍历 A → B（ns） | 发布加遍历 A → B（ns） |
+| --- | --- | --- | --- |
+| 1 × 1 | 3200 → 3144 | 21.7 → 22.3 | 277 → 277.5 |
+| 1 × 4 | 4480 → 4352 | 60.0 → 62.7 | 835 → 798 |
+| 48 × 1 | 88264 → 86328 | 962.3 → 998.1 | 12635 → 11710 |
+| 48 × 4 | 150584 → 145192 | 3079.5 → 3381.2 | 47991.5 → 43900.5 |
+| 256 × 1 | 472096 → 461848 | 5609.4 → 5604.1 | 75626.5 → 71295.5 |
+| 256 × 4 | 802360 → 773672 | 23104.8 → 21178.3 | 281974 → 255642 |
+
+48 × 4 的纯遍历慢约 10%，但省去向量增长后发布加遍历快约 9%。256 × 4 少申请 768 次，
+按来源遍历约 21 微秒，同一库逐来源扫描全组约 7.9 毫秒。选择单 ID 存储，未测客户端加速。
+[校验脚本](acceptance/artifacts/alignment/a6_origin_index/verify.py)逐组检查分配次数、存活字节差值
+和峰值方向，耗时仅作观察。557 项回归通过，零跳过。72 条规划记录与 filter_capability.tsv 一致。
+
+将本节探针复制到 A 的同一相对目录。在各自源码目录执行编译命令，A 另加 `-DVECTOR_INDEX`。分别加载对应库。校验脚本在 B 中读取已提交的八轮数据。
+
+```bash
+dir=dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_origin_index
+c++ -O2 -g0 -DNDEBUG -std=c++17 -Isrc/include -Ithird_party/fmt/include -Ithird_party/utf8proc/include \
+    -Ithird_party/hyperloglog -Ithird_party/skiplist -Ithird_party/concurrentqueue "$dir/probe.cpp" \
+    -Lbuild/reldebug/src -lduckdb -o /tmp/origin_probe
+LD_LIBRARY_PATH="$PWD/build/reldebug/src" /tmp/origin_probe
+python3 "$dir/verify.py"
+```

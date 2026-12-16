@@ -735,7 +735,8 @@ struct MemoSearch::State {
 				version = search.CurrentVersion();
 				phase = Phase::INITIALIZED;
 				children_scheduled = transformation_scheduled = physical_children_scheduled = false;
-				next_child = next_physical = 0;
+				next_child = 0;
+				previous_physical = GroupExpressionId();
 			}
 			if (phase == Phase::INITIALIZED) {
 				if (search.lifecycle.GetState(expression) < MemoState::EXPLORED) {
@@ -767,11 +768,11 @@ struct MemoSearch::State {
 					return SearchJobResult::YIELD;
 				}
 				if (!physical_children_scheduled) {
-					while (auto id = search.memo.GetImplementationAt(expression, next_physical)) {
+					while (auto id = search.memo.NextImplementation(expression, previous_physical)) {
 						if (!ScheduleChildren(*id)) {
 							return SearchJobResult::YIELD;
 						}
-						next_physical++;
+						previous_physical = *id;
 					}
 					physical_children_scheduled = true;
 					return SearchJobResult::YIELD;
@@ -806,7 +807,7 @@ struct MemoSearch::State {
 		bool transformation_scheduled = false;
 		bool physical_children_scheduled = false;
 		idx_t next_child = 0;
-		idx_t next_physical = 0;
+		GroupExpressionId previous_physical;
 	};
 
 	class GroupImplementationJob final : public SearchJob {

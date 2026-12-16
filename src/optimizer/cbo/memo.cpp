@@ -2484,18 +2484,17 @@ optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescrip
 	if (members.size() == members.capacity()) {
 		members.reserve(MaxValue<idx_t>(1, members.size() * 2));
 	}
-	auto &implementations = expressions[expression->physical->origin.index]->implementations;
-	if (!expression->physical->enforcer) {
-		if (!implementations.empty() && GetExpression(implementations.back()).physical->memo_version != version) {
-			implementations.clear();
-		}
-		if (implementations.size() == implementations.capacity()) {
-			implementations.reserve(MaxValue<idx_t>(1, implementations.size() * 2));
-		}
-	}
 	physical_index[hash].push_back(id);
 	if (!expression->physical->enforcer) {
-		implementations.push_back(id);
+		auto &tail = expressions[expression->physical->origin.index]->implementation_link;
+		if (tail.IsValid() && expressions[tail.index]->physical->memo_version == version) {
+			auto &head = expressions[tail.index]->implementation_link;
+			expression->implementation_link = head;
+			head = id;
+		} else {
+			expression->implementation_link = id;
+		}
+		tail = id;
 	}
 	expressions.push_back(std::move(expression));
 	members.push_back(id);
@@ -2503,19 +2502,27 @@ optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescrip
 	return MemoInsertion {group, id};
 }
 
-optional<GroupExpressionId> Memo::GetImplementationAt(GroupExpressionId origin, idx_t position) const {
+optional<GroupExpressionId> Memo::NextImplementation(GroupExpressionId origin, GroupExpressionId previous) const {
 	const auto &logical = GetExpression(origin);
 	if (!logical.snapshot) {
 		throw InternalException("Memo implementation lookup requires a logical origin");
 	}
-	if (position >= logical.implementations.size()) {
+	const auto tail = logical.implementation_link;
+	if (!previous.IsValid()) {
+		if (!tail.IsValid() || expressions[tail.index]->physical->memo_version != version) {
+			return nullopt;
+		}
+		return expressions[tail.index]->implementation_link;
+	}
+	const auto &member = GetExpression(previous);
+	if (!member.physical || member.physical->origin != origin || member.physical->enforcer ||
+	    member.physical->memo_version != version) {
+		throw InternalException("Invalid Memo implementation cursor");
+	}
+	if (previous == tail) {
 		return nullopt;
 	}
-	auto id = logical.implementations[position];
-	if (GetExpression(id).physical->memo_version != version) {
-		return nullopt;
-	}
-	return id;
+	return member.implementation_link;
 }
 
 optional<GroupExpressionId> Memo::NextGroupExpression(GroupId group, idx_t &position) const {
