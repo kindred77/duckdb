@@ -539,6 +539,62 @@ TEST_CASE("Memo handles borrow wide outputs in matching coordinates and restore 
 	FAIL("Memo output attachment did not converge");
 }
 
+TEST_CASE("Memo handles resume reordered child types and reject stale collations",
+          "[cbo][cbo_output_layout][cbo_handle_outputs]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	constexpr idx_t width = 129;
+	auto input = [&](idx_t table, idx_t shift, const LogicalType &text_type) {
+		vector<unique_ptr<Expression>> values;
+		for (idx_t i = 0; i < width; i++) {
+			auto slot = (i + shift) % width;
+			if (slot == 0) {
+				auto text = make_uniq<BoundConstantExpression>(Value("x"));
+				text->SetReturnType(text_type);
+				values.push_back(std::move(text));
+			} else {
+				values.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(int32_t(slot))));
+			}
+		}
+		auto plan = make_uniq<LogicalProjection>(TableIndex(table), std::move(values));
+		plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		return plan;
+	};
+	vector<unique_ptr<Expression>> values;
+	values.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(1)));
+	auto parent = make_uniq<LogicalProjection>(TableIndex(3), std::move(values));
+	parent->children.push_back(input(1, 1, LogicalType::VARCHAR));
+	auto root = memo.InsertLogicalPlan(std::move(parent));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto alias = memo.GetChildGroups(expression).at(0);
+	auto canonical = memo.InsertLogicalPlan(input(2, 0, LogicalType::VARCHAR));
+	vector<idx_t> mapping;
+	for (idx_t i = 0; i < width; i++) {
+		mapping.push_back((i + 1) % width);
+	}
+	memo.MergeGroups(canonical, alias, mapping);
+	SearchBudget budget(*con.context, 10000);
+	MemoExpressionHandle::InputProgress progress;
+	auto attach = [&]() {
+		for (idx_t attempt = 0; attempt < 128; attempt++) {
+			const auto before = budget.GetConsumedWork();
+			SearchBudget::WorkScope scope(budget, 16, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			auto handle = MemoExpressionHandle::Attach(memo, root, expression, budget, progress);
+			REQUIRE(budget.GetConsumedWork() - before <= 16);
+			if (handle) {
+				CHECK(handle->GetChildGroup(0) == alias);
+				return true;
+			}
+		}
+		return false;
+	};
+	REQUIRE(attach());
+	auto changed = memo.InsertLogicalPlan(input(4, 0, LogicalType::VARCHAR_COLLATION("nocase")));
+	memo.MergeGroups(changed, canonical);
+	REQUIRE_THROWS_WITH(attach(), Catch::Contains("child output type or position changed"));
+}
+
 TEST_CASE("Memo CSE needs only the visibility pass when no pair can exist",
           "[cbo][cbo_cse_analysis][cbo_cse_single_pass]") {
 	const bool aggregate = GENERATE(false, true);
