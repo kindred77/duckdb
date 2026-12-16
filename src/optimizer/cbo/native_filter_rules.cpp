@@ -521,13 +521,17 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 			vector<reference<const Expression>> expressions;
 			vector<unique_ptr<Expression>> remapped_expressions;
 			optional<JoinType> join_type;
+			bool frozen_expressions = false;
 			bool seen = false;
 		};
 		// Like fragment boundaries, these identities are local to this rewrite.
 		unordered_map<uintptr_t, OriginalNode> original_nodes;
-		auto observe_copy = [&](const MemoBinding &input, const LogicalOperator &copy) {
-			original_nodes[reinterpret_cast<uintptr_t>(&copy)].source =
-			    context.memo.GetOperatorSnapshot(input.expression).GetOperator();
+		auto observe_copy = [&](const MemoBinding &input, const LogicalOperator &copy, bool unchanged_inputs) {
+			auto &original = original_nodes[reinterpret_cast<uintptr_t>(&copy)];
+			original.source = context.memo.GetOperatorSnapshot(input.expression).GetOperator();
+			// These operators copy their entire scalar list verbatim unless the fragment rebinds inputs.
+			original.frozen_expressions = unchanged_inputs && (copy.type == LogicalOperatorType::LOGICAL_PROJECTION ||
+			                                                   copy.type == LogicalOperatorType::LOGICAL_FILTER);
 		};
 		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
 		                                                64, 64, true, false, observe_copy);
@@ -574,7 +578,7 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 				original.children.push_back(reinterpret_cast<uintptr_t>(child.get()));
 				pending.emplace_back(child);
 			}
-			if (!removed_implied) {
+			if (!removed_implied && !original.frozen_expressions) {
 				vector<reference<const Expression>> frozen;
 				if (original.source) {
 					LogicalOperatorVisitor::EnumerateExpressions(
@@ -701,6 +705,8 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 			}
 			if (!original || original->type != op.type || original->children.size() != op.children.size()) {
 				changed = true;
+			} else if (original->frozen_expressions) {
+				changed = changed || !Expression::ListEquals(original->source->expressions, op.expressions);
 			} else {
 				idx_t index = 0;
 				LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *value) {

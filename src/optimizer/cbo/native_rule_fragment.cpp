@@ -634,7 +634,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		                   Boundary {owner, node->type, actual, node->types, false, scan_source});
 	}
 	if (observe_copy) {
-		observe_copy(binding, *node);
+		observe_copy(binding, *node, unchanged_inputs && instance_bindings.empty());
 		CheckCurrent();
 	}
 	if (preserve_partition_estimates) {

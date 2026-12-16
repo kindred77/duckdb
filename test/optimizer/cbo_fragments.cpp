@@ -201,8 +201,22 @@ TEST_CASE("CBO owned fragments preserve aliases and permuted output coordinates"
 	    memo, root, budget,
 	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {FragmentProjectionPattern()}));
 	REQUIRE(bindings.size() == 2);
+	idx_t unchanged_filters = 0;
+	idx_t rebound_filters = 0;
 	for (auto &binding : bindings) {
-		auto fragment = NativeRuleFragment::CopyBinding(memo, binding, budget, *binder);
+		auto observe = [&](const MemoBinding &input, const LogicalOperator &copy, bool unchanged_inputs) {
+			if (copy.type != LogicalOperatorType::LOGICAL_FILTER) {
+				return;
+			}
+			const auto &source = memo.GetOperatorSnapshot(input.expression).GetOperator();
+			CHECK(Expression::ListEquals(source.expressions, copy.expressions) == unchanged_inputs);
+			if (unchanged_inputs) {
+				unchanged_filters++;
+			} else {
+				rebound_filters++;
+			}
+		};
+		auto fragment = NativeRuleFragment::CopyBinding(memo, binding, budget, *binder, 64, 64, false, false, observe);
 		REQUIRE(fragment);
 		INFO(FragmentBindingTrace(*fragment->GetPlan()));
 		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(fragment->GetPlan())));
@@ -210,6 +224,8 @@ TEST_CASE("CBO owned fragments preserve aliases and permuted output coordinates"
 		REQUIRE(CHECK_COLUMN(result, 0, {9}));
 		REQUIRE(CHECK_COLUMN(result, 1, {7}));
 	}
+	CHECK(unchanged_filters == 1);
+	CHECK(rebound_filters == 1);
 }
 
 TEST_CASE("Projection pullup preserves implicit root output permutations", "[cbo][cbo_root_layout]") {

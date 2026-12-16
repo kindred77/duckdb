@@ -13,7 +13,7 @@ class LogicalProjection;
 //! An owned, bounded match. Leaves are reused unless scan rewrites are explicitly enabled.
 class NativeRuleFragment {
 public:
-	using CopyNodeObserver = std::function<void(const MemoBinding &, const LogicalOperator &)>;
+	using CopyNodeObserver = std::function<void(const MemoBinding &, const LogicalOperator &, bool unchanged_inputs)>;
 	NativeRuleFragment(const NativeRuleFragment &) = delete;
 	NativeRuleFragment &operator=(const NativeRuleFragment &) = delete;
 	NativeRuleFragment(NativeRuleFragment &&) = default;
