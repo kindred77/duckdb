@@ -1,5 +1,13 @@
 # 无 ACK 窗口请求审计
 
+## 重写选行与写入向量分配
+
+Windows Release 9434213cdcd 加本次 storage_data.cpp。检查 DataChunk::Initialize、InitializeEmpty、Move、Slice 及 BaseSegmentWriter::Append。StageGroupData 按 schema 重排输入时，原 Initialize 为每列构建 VectorCache，随后全部 Reference 输入。改用 InitializeEmpty，保留逐列查找与缺列检查，输入存活至同步消费完成。19 列夹具每个此类批次少构造 19 个 VectorCache。普通 INSERT 和重写共同受益。
+
+重写首遍和重放共用局部选行函数。DeleteBitmap::SelectVisible 在合法区间上用有序集合差生成唯一升序相对位置，全可见时直接 Move 完整批次，省去该处 SelectionVector 和逐列 Slice。部分可见仍按位置切片，首遍全删在原位置核对与 PK 清理后跳过空输出。重放仍核对选择数。两遍读取、完整 RG 大小计划、压缩、校验、资源预留和发布均保留。重复读取本身尚未消除。
+
+F:/db_test_data/storage_tuning_20261213 下 evidence/wide_move_20261217a 归档镜像。runs/wide_move_01 覆盖原维护、流式重写、pending 插入及路由、直接流式插入与私有源，12 项通过。wide_move_tail_01 复用 wide_tail_20261217a/run.py，正式入口 1 项通过。两轮零跳过，镜像未变。对照 wide_tail_01，首次 Delta 均为 18 块、1800012 和 1689345 B，清空后键 17 分别保持 RG1、迁至 RG2，旧读 8192 行、重开 8184 行全列一致。确定性工作量减少，单次后台时间不作加速结论。未跑其他平台。
+
 ## 文件封口与前台同步
 
 Windows Release 31e54da85d1。F:/db_test_data/storage_tuning_20261213 下 evidence/wide_sync_20261217a 保存临时 probe.patch、镜像和 sync.py wide_sync_01。runs/wide_sync_01 正式入口 1 项通过，零跳过，镜像未变，窗口、重开与 CSV 校验通过。撤回探针后 wide_sync_restore_01 恢复构建成功。

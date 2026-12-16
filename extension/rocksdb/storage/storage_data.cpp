@@ -1072,7 +1072,7 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 			types.push_back(column.type);
 		}
 		DataChunk base;
-		base.Initialize(domain.manager.GetBufferAllocator(), types, count);
+		base.InitializeEmpty(types);
 
 		for (idx_t index = 0; index < table.definition.columns.size(); ++index) {
 			const auto found = std::find(columns.begin(), columns.end(), table.definition.columns[index].column_id);
@@ -3177,6 +3177,19 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 		vector<RewritePart> parts;
 	};
 	vector<RewriteGroup> outputs;
+	const auto select_visible = [](DataChunk &physical, const auto &visible, DataChunk &batch) {
+		// SelectVisible returns a sorted subset, so full cardinality preserves every ordinal.
+		if (visible.size() == physical.size()) {
+			batch.Move(physical);
+			return;
+		}
+		SelectionVector selection(visible.size());
+		for (idx_t row = 0; row < visible.size(); ++row) {
+			selection.set_index(row, visible[row]);
+		}
+		batch.InitializeEmpty(physical.GetTypes());
+		batch.Slice(physical, selection, visible.size());
+	};
 	RewritePart part {};
 	const std::function<void(RowGroupId, idx_t, const DataChunk &)> append_rewrite = [&](RowGroupId id, idx_t first,
 	                                                                                     const DataChunk &batch) {
@@ -3249,13 +3262,12 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 						transaction.pending.primary.insert_or_assign(index_keys[row], std::nullopt);
 					}
 				}
-				SelectionVector selection(count);
-				for (idx_t row = 0; row < visible.value().size(); ++row) {
-					selection.set_index(row, visible.value()[row]);
+				if (visible.value().empty()) {
+					page_offset += count;
+					continue;
 				}
 				DataChunk visible_rows;
-				visible_rows.InitializeEmpty(physical.GetTypes());
-				visible_rows.Slice(physical, selection, visible.value().size());
+				select_visible(physical, visible.value(), visible_rows);
 				for (idx_t offset = 0; offset < visible_rows.size();) {
 					idx_t length = MinValue<idx_t>(compact.rewrite_batch_rows, visible_rows.size() - offset);
 					DataChunk batch;
@@ -3372,13 +3384,8 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 			read_page(piece.first, piece.read_count, columns, physical);
 			auto visible = deleted.SelectVisible(piece.first, piece.read_count);
 			Require(visible.ok() && visible.value().size() == piece.count, "Invalid rewrite replay selection");
-			SelectionVector selection(piece.count);
-			for (idx_t index = 0; index < piece.count; ++index) {
-				selection.set_index(index, visible.value()[index]);
-			}
 			DataChunk batch;
-			batch.InitializeEmpty(physical.GetTypes());
-			batch.Slice(physical, selection, piece.count);
+			select_visible(physical, visible.value(), batch);
 			rewrite_writer->Append(batch);
 			rows = Add(rows, piece.count, output.rows);
 		}
