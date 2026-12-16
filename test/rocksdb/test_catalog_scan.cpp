@@ -9768,8 +9768,12 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	REQUIRE((!concurrent_io || concurrent_reads));
 	REQUIRE((!capacity_step || (default_threads && !cpu_windows && !concurrent_reads)));
 	const bool target_projection = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_TARGET_PROJECTION").empty();
+	const auto projection_pairs = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_PROJECTION_PAIRS");
+	REQUIRE((projection_pairs.empty() || projection_pairs == "forward" || projection_pairs == "reverse"));
 	REQUIRE((!target_projection || (narrow_projection && !capacity_step && !cpu_windows && !concurrent_reads)));
 	const bool maintenance_profile = !FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_MAINTENANCE_PROFILE").empty();
+	REQUIRE((projection_pairs.empty() || (tuning && !narrow_projection && !operations_only && !io_diagnostic &&
+	                                      !operator_profile && !maintenance_profile)));
 	REQUIRE((!maintenance_profile || (tuning && !operations_only && !io_diagnostic && !narrow_projection &&
 	                                  !capacity_step && !target_projection)));
 	REQUIRE((!operator_profile || (tuning && !operations_only && !io_diagnostic && !narrow_projection &&
@@ -10306,6 +10310,17 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 	if (narrow_projection) {
 		queries = {"SELECT sum(id*2+id%7),sum(id%17) FROM SOURCE",
 		           "SELECT sum(length(value)),sum(ascii(value)) FROM SOURCE"};
+	}
+	if (!projection_pairs.empty()) {
+		queries.clear();
+		for (const auto predicate : {" WHERE value='hot'", " WHERE value>='100' AND value<'200'",
+		                             " WHERE value IS NULL OR (value LIKE '1%' AND length(value)>8)", ""}) {
+			for (const bool extra : {false, true}) {
+				const bool include_id = projection_pairs == "forward" ? extra : !extra;
+				queries.push_back(string("SELECT count(*),sum(length(value))") + (include_id ? ",sum(id)" : "") +
+				                  " FROM SOURCE" + predicate);
+			}
+		}
 	}
 	const auto validate_equal = [](const ColumnDataCollection &left, const ColumnDataCollection &right) {
 		REQUIRE(left.Types().size() == right.Types().size());
