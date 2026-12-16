@@ -1,4 +1,5 @@
 #include "duckdb/common/enum_util.hpp"
+#include "duckdb/storage/database_size.hpp"
 #include "rocksdb/rate_limiter.h"
 #include "rocksdb/perf_context.h"
 #include "rocksdb/perf_level.h"
@@ -8334,10 +8335,13 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 	const bool commit_probe = write_probe_mode == "commit";
 	const bool background_capacity = write_probe_mode == "capacity_background";
 	const bool background_trace = write_probe_mode == "background_live_trace";
+	const bool sync_pair = write_probe_mode == "sync_pair";
+	const auto pair_layout = sync_pair ? FileSystem::GetEnvVariable("DUCKDB_ROCKS_PAIR_LAYOUT") : string();
+	REQUIRE((pair_layout.empty() || pair_layout == "clustered" || pair_layout == "spread"));
 	const bool background_live = write_probe_mode == "background_live" || background_trace;
 	const bool capacity_probe = write_probe_mode == "capacity" || background_capacity;
 	REQUIRE((!write_probe || (mutations && smoke)));
-	const idx_t rows = smoke ? 8192 : 2 * 65536 + 8192;
+	const idx_t rows = !pair_layout.empty() ? 24576 : smoke ? 8192 : 2 * 65536 + 8192;
 	constexpr idx_t text_columns = 16, columns = text_columns + 3, batch_rows = 1024;
 	DBConfig config;
 	config.SetOptionByName("allow_unsigned_extensions", true);
@@ -8422,7 +8426,10 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 	REQUIRE(covered == rows);
 	REQUIRE((smoke ? group_count == 1 : group_count > 1));
 	REQUIRE(domain->Options().max_transaction_bytes == 16ULL << 20);
-	if (background_live) {
+	if (background_live || sync_pair) {
+		if (sync_pair) {
+			test_support::FlushBase(*domain, table);
+		}
 		const auto flush_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(35);
 		while (domain->CaptureSnapshot()->GetPendingBaseBytes() && std::chrono::steady_clock::now() < flush_deadline) {
 			std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -8437,9 +8444,10 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 		initial.reset();
 		auto windows =
 		    open(".validation_windows.csv", "phase,rows,windows,peak_window_rows,window_limit,preloaded_compute\n");
-		auto compare = [&](Connection &actual, Connection &expected, const string &phase) {
+		auto compare = [&](Connection &actual, Connection &expected, const string &phase,
+		                   const string &source = "wide.main.t") {
 			CompareStorageWindows(manager, fs, *windows, expected, projection, types, rows, phase, [&](auto &consume) {
-				QueryResultStream<> stream(actual.Submit("SELECT " + projection + " FROM wide.main.t ORDER BY id"));
+				QueryResultStream<> stream(actual.Submit("SELECT " + projection + " FROM " + source + " ORDER BY id"));
 				while (auto chunk = stream.Fetch()) {
 					consume(*chunk);
 				}
@@ -8447,6 +8455,94 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 				REQUIRE_FALSE(stream.HasError());
 			});
 		};
+		auto update = [&](const string &target, idx_t client, idx_t request) {
+			string assignments;
+			for (idx_t column = 0; column < text_columns; ++column) {
+				const auto offset = "(id+" + std::to_string(column) + ")";
+				const auto seed = "sha256('live:" + std::to_string(client) + ":" + std::to_string(request) + ":" +
+				                  std::to_string(column) + ":'||id::VARCHAR)";
+				const auto length = column == 0 ? string("CASE WHEN id%8=1 THEN 65536 ELSE 127 END")
+				                                : "list_extract([1,11,12,13,257,4096]," + offset + "%6+1)";
+				assignments += (column ? ",v" : "v") + std::to_string(column) + "=CASE WHEN " + offset +
+				               "%5=0 THEN NULL WHEN " + offset + "%7=0 THEN '' ELSE chr(20013)||chr(128578)||rpad(" +
+				               seed + "," + length + "," + seed + ") END";
+			}
+			// The 8400-row stride preserves the expression periods (5, 6, 7, 8) across distinct Delta pages.
+			const auto shift = pair_layout == "spread" ? request * 8400 : 0;
+			const auto half = sync_pair ? 4096 : rows / 2;
+			const auto first = client * half + (request % (half / 128)) * 128 + shift;
+			return "UPDATE " + target + " SET " + assignments + ",d=" + std::to_string(request) +
+			       ",b=id%2=0 WHERE id>=" + std::to_string(first) + " AND id<" + std::to_string(first + 128);
+		};
+		if (sync_pair) {
+			REQUIRE(domain->CaptureSnapshot()->TabletHead(table, 1).delta_page_rows == 4096);
+			const auto path = TestCreatePath("wide-pair.duckdb");
+			const auto attach_native = "ATTACH " + SQLString::ToString(path) + " AS mirror";
+			Execute(writer, attach_native);
+			Execute(writer, "CREATE TABLE mirror.main.t(" + definition + ")");
+			Execute(writer, "INSERT INTO mirror.main.t SELECT * FROM oracle ORDER BY id");
+			Execute(writer, "CHECKPOINT mirror");
+			old_reader.BeginTransaction();
+			compare(old_reader, oracle, "rocks_before");
+			compare(old_reader, oracle, "native_before", "mirror.main.t");
+			auto wal_size = [&]() {
+				auto &catalog = Catalog::GetCatalog(*old_reader.context, Identifier("mirror"));
+				return NumericCast<int64_t>(catalog.GetDatabaseSize(*old_reader.context).wal_size);
+			};
+			auto proof = open(".sync_pair.csv", "sample,first,engine,rows,wall_us,native_wal_growth\n");
+			Execute(writer, "SET enable_logging=true; SET logging_level='debug'; SET disabled_log_types='QueryLog'; "
+			                "SET logging_mode='disable_selected'");
+			string measurements;
+			const bool reverse = FileSystem::GetEnvVariable("DUCKDB_ROCKS_PAIR_REVERSE") == "1";
+			for (idx_t sample = 0; sample < 6; ++sample) {
+				for (idx_t order = 0; order < 2; ++order) {
+					const bool rocks = ((sample + order) % 2 == 0) != reverse;
+					const auto sql = update(rocks ? "wide.main.t" : "mirror.main.t", sample % 2, sample / 2);
+					const auto before = wal_size();
+					const auto start = std::chrono::steady_clock::now();
+					auto result = RunQuery(writer, sql);
+					const auto us =
+					    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start)
+					        .count();
+					const auto growth = wal_size() - before;
+					REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 128);
+					REQUIRE((rocks ? growth == 0 : growth > 0));
+					measurements += std::to_string(sample) + "," + std::to_string(1 - order) +
+					                (rocks ? ",rocks," : ",native,") + "128," + std::to_string(us) + "," +
+					                std::to_string(growth) + "\n";
+				}
+			}
+			Logger::Flush(*host.instance);
+			Execute(writer, "SET enable_logging=false");
+			append(*proof, std::move(measurements));
+			{
+				StatsOptions limits;
+				limits.collect_delta_layout = true;
+				const auto stats = domain->CaptureSnapshot()->GetStats(table, 1, limits);
+				REQUIRE_FALSE(stats.has_more);
+				REQUIRE(stats.delta_layout);
+				REQUIRE(stats.delta_layout->chunks.size() == (pair_layout == "spread" ? 6 : 2) * (columns - 1));
+			}
+			Execute(writer, "COPY (SELECT timestamp,message FROM duckdb_logs() WHERE starts_with(message,'Rocks SQL "
+			                "native_commit ') OR starts_with(message,'Rocks SQL commit ') ORDER BY timestamp) TO " +
+			                    SQLString::ToString(proof_path + ".sync_io.csv") + " (FORMAT CSV, HEADER)");
+			compare(old_reader, oracle, "rocks_old");
+			compare(old_reader, oracle, "native_old", "mirror.main.t");
+			old_reader.Commit();
+			for (idx_t sample = 0; sample < 6; ++sample) {
+				Execute(writer, update("oracle", sample % 2, sample / 2));
+			}
+			compare(writer, oracle, "rocks_current");
+			compare(writer, oracle, "native_current", "mirror.main.t");
+			domain.reset();
+			Execute(writer, "DETACH wide");
+			Execute(writer, "DETACH mirror");
+			Execute(writer, attach);
+			Execute(writer, attach_native);
+			compare(writer, oracle, "rocks_reopened");
+			compare(writer, oracle, "native_reopened", "mirror.main.t");
+			return;
+		}
 		old_reader.BeginTransaction();
 		oracle.BeginTransaction();
 		compare(old_reader, oracle, "live_old_before");
@@ -8487,22 +8583,7 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 					std::this_thread::yield();
 				}
 				for (idx_t request = 0; request < 128 && !stop.load(); ++request) {
-					string assignments;
-					for (idx_t column = 0; column < text_columns; ++column) {
-						const auto offset = "(id+" + std::to_string(column) + ")";
-						const auto seed = "sha256('live:" + std::to_string(client) + ":" + std::to_string(request) +
-						                  ":" + std::to_string(column) + ":'||id::VARCHAR)";
-						const auto length = column == 0 ? string("CASE WHEN id%8=1 THEN 65536 ELSE 127 END")
-						                                : "list_extract([1,11,12,13,257,4096]," + offset + "%6+1)";
-						assignments += (column ? ",v" : "v") + std::to_string(column) + "=CASE WHEN " + offset +
-						               "%5=0 THEN NULL WHEN " + offset +
-						               "%7=0 THEN '' ELSE chr(20013)||chr(128578)||rpad(" + seed + "," + length + "," +
-						               seed + ") END";
-					}
-					const auto first = client * (rows / 2) + (request % (rows / 2 / 128)) * 128;
-					const auto sql = "UPDATE wide.main.t SET " + assignments + ",d=" + std::to_string(request) +
-					                 ",b=id%2=0 WHERE id>=" + std::to_string(first) + " AND id<" +
-					                 std::to_string(first + 128);
+					const auto sql = update("wide.main.t", client, request);
 					const auto before = elapsed();
 					auto result = clients[client].Query(sql);
 					result->Complete();
