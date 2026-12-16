@@ -18,7 +18,7 @@
 
 原wide正常ABBA四轮均全值/旧快照/rewrite/reopen及冻结通过，全部准备批字节、mutation、准入及旧值/新值安装计数相同。各进程四查询中位us（同值autocommit、改变一行autocommit、PK、非PK聚合）：A1=85315/117632.5/9842/10653.5，B1=80237.5/162745.5/10862.5/5099.5，B2=66034/150030.5/6738.5/4955.5，A2=64527.5/150914/5481/4990。保留全部样本，不报告稳定墙钟收益；改变一行的B1及两侧漂移不足以直接宣布无回退，也不能凭既有历史WAL证据归因这批反向样本。
 
-为处理此具体反证，复用原compare环境一次显式Stage/rollback ABBA（四case×SQL/PREPARE×Native/Rocks，各2预热+8正式；DEBUG关闭，首次画像另存且不计正式，CPU读取在墙钟窗口外）。有改变值/新位置/同值和Native公共SQL控制，无COMMIT/fsync窗口；保留320窗口/16画像与完整生命周期，核对正常暂存是否存在候选特有回退。它不替代上述同步提交反向样本，不重跑同一autocommit矩阵求绿，不提升预算或关闭持久性。结果待测，原型尚未验收。
+为处理此具体反证，复用原compare环境一次显式Stage/rollback ABBA（四case×SQL/PREPARE×Native/Rocks，各2预热+8正式；DEBUG关闭，首次画像另存且不计正式，CPU读取在墙钟窗口外）。有改变值/新位置/同值和Native公共SQL控制，无COMMIT/fsync窗口；保留320窗口/16画像与完整生命周期，核对正常暂存是否存在候选特有回退。它不替代上述同步提交反向样本，不重跑同一autocommit矩阵求绿，不提升预算或关闭持久性，结果见下。
 
 ## Stage 对照与落地边界
 
@@ -38,3 +38,9 @@
 neighbors_01补10项10秒/0skip/冻结，含PK页面和批取、私有回滚/旧快照、source预算/输出owner及不选中损坏Delta/压缩末尾损坏。最终只强化新测试：清零并释放编码源后逐值及逐字节重编码对拍；owner_build_01六目标6步20.126秒，owner_green_01四项2秒/0skip/冻结通过，分配计数仍14→7/峰值2066432→1033216B。final_candidate_image保存最终源/模块；其Rocks生产模块与正常/Stage所测candidate_image逐字节相同，原benchmark源码在before/candidate/final三者相同。summarize.py/verification.json校验全部八轮、准备批同一合同、测试产物与最终生产身份。两处轻微原有格式对齐随formatter保留，没有算法重排。
 
 旧StageGroupData中的中间旧向量/两步旧散写代码已移除，通用DecodeColumnPage和ScatterStorageColumn继续服务其他现有调用；没有留下未接线的原型或借用通路。下一P1继续累计Delta剩余输入复制/编码及公共DML/共同供数真实差距，P0原公平性/容量、P1非主键表条件聚合和其余P2保持。core C++ OFF，Linux未运行。
+
+## 共享集成
+
+独立提交55a84dc3277正常合入远端3a5883ed57b为ef168ae7723：审查了staged filter能力检查按解析后的child group共享，正/负结论完成后发布，memo版本变化清空，预算停点保留未完成游标；原能力/成本竞争不变。公共search_engine.hpp真实六目标13步80.574秒重建，delta_direct_filter_merge_green_01十项12秒/0skip/冻结通过（含新codec/分配/partial/同值、staged计划/合同、PK冻结、工作量及nullable IN SQL文件），delta_direct_filter_merge_cli_01二十四项实际RBO/CBO SQL结果及冻结通过。
+
+新源/六模块/cache及计价/引擎头另存integrated_image，原两组ABBA仍各绑定before_image/candidate_image，不重贴集成计时或重复八轮。core C++仍OFF，远端能力缓存单元未冒称本机执行，Linux未运行；原P0/P1/P2剩余队列保持。
