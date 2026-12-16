@@ -21,6 +21,7 @@
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -2608,6 +2609,31 @@ TEST_CASE("CBO implementation resumes wide logical and physical child lists",
 	}
 }
 
+namespace {
+unique_ptr<LogicalProjection> FilterInputProjection(idx_t table) {
+	vector<unique_ptr<Expression>> columns;
+	columns.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+	auto plan = make_uniq<LogicalProjection>(TableIndex(table), std::move(columns));
+	plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	plan->ResolveOperatorTypes();
+	return plan;
+}
+
+GroupId InsertWideFilter(Memo &memo, idx_t width) {
+	auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+	filter->children.push_back(FilterInputProjection(1));
+	filter->ResolveOperatorTypes();
+	auto target = memo.InsertLogicalPlan(std::move(filter));
+	auto root = memo.GetChildGroups(memo.GetRepresentativeExpressionId(target)).front();
+	auto source = memo.GetRepresentativeExpressionId(root);
+	for (idx_t i = 1; i < width; i++) {
+		auto snapshot = NativeOperatorSnapshot::CaptureOperator(FilterInputProjection(i + 1));
+		memo.InsertEquivalentExpression(root, std::move(snapshot.snapshot), memo.GetChildGroups(source));
+	}
+	return target;
+}
+} // namespace
+
 TEST_CASE("CBO implementation visits every group member across stage stops",
           "[cbo][cbo_implementation_jobs][cbo_implementation_resume]") {
 	const bool native = GENERATE(false, true);
@@ -2616,25 +2642,9 @@ TEST_CASE("CBO implementation visits every group member across stage stops",
 	Connection con(db);
 	con.BeginTransaction();
 	Memo memo;
-	auto project = [](idx_t table) {
-		vector<unique_ptr<Expression>> columns;
-		columns.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
-		auto plan = make_uniq<LogicalProjection>(TableIndex(table), std::move(columns));
-		plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
-		plan->ResolveOperatorTypes();
-		return plan;
-	};
 	const idx_t width = 48;
-	auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
-	filter->children.push_back(project(1));
-	filter->ResolveOperatorTypes();
-	auto target = memo.InsertLogicalPlan(std::move(filter));
+	auto target = InsertWideFilter(memo, width);
 	auto root = memo.GetChildGroups(memo.GetRepresentativeExpressionId(target)).front();
-	auto source = memo.GetRepresentativeExpressionId(root);
-	for (idx_t i = 1; i < width; i++) {
-		auto snapshot = NativeOperatorSnapshot::CaptureOperator(project(i + 1));
-		memo.InsertEquivalentExpression(root, std::move(snapshot.snapshot), memo.GetChildGroups(source));
-	}
 	auto members = memo.GetLogicalGroupExpressions(root);
 	REQUIRE(members.size() == width);
 	FrameworkProvider provider(memo);
@@ -2679,6 +2689,75 @@ TEST_CASE("CBO implementation visits every group member across stage stops",
 		CHECK(memo.GetGroupExpressions(target).size() == 2);
 		CHECK(budget.GetConsumedWork(SearchWork::GENERATE) == logical_count + width);
 	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO filter preparation shares input capability checks until the Memo changes",
+          "[cbo][cbo_implementation_jobs][cbo_filter_capability]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	const idx_t width = 48;
+	auto root = InsertWideFilter(memo, width);
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto input = memo.GetChildGroups(expression).at(0);
+	auto source = memo.GetRepresentativeExpressionId(input);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	auto check = [&](GroupId target, idx_t members, idx_t count) {
+		CAPTURE(members, count);
+		auto filter = memo.GetRepresentativeExpressionId(target);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(target, budget);
+		auto before = budget.GetConsumedWork(SearchWork::GENERATE);
+		auto templates = provider.GetImplementationTemplates(filter, budget);
+		REQUIRE(templates.complete);
+		REQUIRE(templates.expressions.size() == count);
+		CHECK(budget.GetConsumedWork(SearchWork::GENERATE) - before == members + count);
+		for (auto &entry : templates.expressions) {
+			auto physical = memo.InsertPhysicalExpression(std::move(entry.physical), std::move(entry.children));
+			REQUIRE(physical);
+			SearchBudget::WorkScope stage(budget, 32, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			auto batch = provider.PrepareCandidate(physical->expression, required, {}, budget);
+			CHECK(batch.complete);
+			REQUIRE(batch.candidates.size() == 1);
+			CHECK(batch.candidates.front().physical_expression == physical->expression);
+		}
+		SearchBudget::WorkScope stage(budget, count, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		auto repeated = provider.GetImplementationTemplates(filter, budget);
+		CHECK(repeated.complete);
+		CHECK(repeated.expressions.size() == count);
+	};
+	{
+		SearchBudget::WorkScope stage(budget, 13, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		auto partial = provider.GetImplementationTemplates(expression, budget);
+		REQUIRE_FALSE(partial.complete);
+		REQUIRE(partial.expressions.empty());
+	}
+	check(root, width - 13, 1);
+	auto version = provider.GetVersion();
+	auto extra = NativeOperatorSnapshot::CaptureOperator(FilterInputProjection(width + 1));
+	memo.InsertEquivalentExpression(input, std::move(extra.snapshot), memo.GetChildGroups(source));
+	REQUIRE(provider.GetVersion() != version);
+	check(root, width + 1, 1);
+
+	TableFunction function("staged_input", vector<LogicalType> {}, nullptr);
+	function.get_staged_filter = [](ClientContext &, const LogicalGet &, const vector<unique_ptr<Expression>> &,
+	                                const vector<idx_t> &,
+	                                shared_ptr<TableFunctionInfo> &) -> shared_ptr<const TableScanPlan> {
+		return nullptr;
+	};
+	auto get = make_uniq<LogicalGet>(TableIndex(width + 2), BoundTableFunction(function), cow_ptr<FunctionData>(),
+	                                 vector<LogicalType> {LogicalType::INTEGER}, vector<Identifier> {"v"});
+	get->AddColumnId(0);
+	get->ResolveOperatorTypes();
+	auto staged = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+	staged->children.push_back(std::move(get));
+	staged->ResolveOperatorTypes();
+	auto staged_root = memo.InsertLogicalPlan(std::move(staged));
+	check(staged_root, 1, 2);
 	con.Rollback();
 }
 
