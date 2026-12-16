@@ -24,6 +24,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/execution/physical_operator.hpp"
+#include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
@@ -280,7 +281,7 @@ struct FrozenSourcePlan final : public TableScanPlan {
 
 		if (!(function == get.function) || !get.bind_data || !original->Equals(*get.bind_data) ||
 		    columns != get.GetColumnIds() || projection != get.projection_ids || types != get.returned_types ||
-		    !StagedSourceInputsValid(get, binding) || get.dynamic_filters ||
+		    !StagedSourceInputsValid(get, binding) || (!lookup && get.dynamic_filters) ||
 		    filters->filters->ColumnFilterCount() != get.table_filters.ColumnFilterCount() ||
 		    filters->filters->GetMultiColumnFilters().size() != get.table_filters.GetMultiColumnFilters().size()) {
 			throw InvalidInputException("Frozen Rocks source differs from its frozen plan");
@@ -564,7 +565,7 @@ shared_ptr<const TableScanPlan> GetLookupScan(ClientContext &context, const Logi
 		context.InterruptCheck();
 		const auto &binding = get.bind_data->Cast<RocksScanBind>();
 		if (binding.read_mode != ScanReadMode::Full || binding.lookup || binding.native_predicate ||
-		    get.dynamic_filters || get.table_filters.HasMultiColumnFilters() ||
+		    get.table_filters.HasMultiColumnFilters() ||
 		    !StagedSourceInputsValid(get, binding)) {
 			return nullptr;
 		}
@@ -628,8 +629,7 @@ shared_ptr<const TableScanPlan> GetLookupScan(ClientContext &context, const Logi
 					return nullptr;
 				}
 				auto child = ExpressionFilter::GetOptionalFilterChild(expression);
-				if (!child || !ExpressionFilter::IsNativeInFilter(*child) || !MeasureScanExpression(*child, bytes) ||
-				    bytes > limit / 3) {
+				if (!child || !ExpressionFilter::IsNativeInFilter(*child) || bytes > limit / 3) {
 					return nullptr;
 				}
 				// Static IN supplies probe keys only; the original optional hint and residual remain frozen.
@@ -1251,6 +1251,8 @@ struct RocksScanState final : public LocalTableFunctionState {
 	vector<idx_t> output_projection;
 	vector<LogicalType> scan_types;
 	vector<bool> initialize_columns;
+	unique_ptr<StorageReservation> lookup_filter_metadata;
+	unique_ptr<TableFilterSet> lookup_runtime_filters;
 	vector<pair<idx_t, unique_ptr<TableFilterState>>> filters;
 	unique_ptr<StorageReservation> staged_metadata;
 	unique_ptr<Expression> native_predicate;
@@ -1539,6 +1541,29 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 		}
 	}
 	auto native_filters = bind.native_filters ? bind.native_filters->filters.get() : input.filters.get();
+	if (bind.lookup && bind.native_filters && input.op) {
+		const auto &scan = input.op->Cast<PhysicalTableScan>();
+		if (scan.dynamic_filters && scan.dynamic_filters->HasFilters()) {
+			idx_t bytes = bind.native_filters->reservation.bytes;
+			bool bounded = true;
+			if (input.filters) {
+				input.filters->VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex>) {
+					bounded = bounded && filter.filter_type == TableFilterType::EXPRESSION_FILTER &&
+					          MeasureScanExpression(*filter.Cast<ExpressionFilter>().expr, bytes);
+				});
+			}
+			RequireStorageCapacity(bounded && bytes <= ReadRequestOptions().max_workspace_bytes / 3,
+			                       "Lookup runtime filter metadata exceeds workspace");
+			state->lookup_filter_metadata =
+			    make_uniq<StorageReservation>(BufferManager::GetBufferManager(*context.db), bytes * 3);
+			// Preserve captured static values while the native producer supplies this execution's optional filters.
+			state->lookup_runtime_filters =
+			    scan.dynamic_filters->GetFinalTableFilters(scan, bind.native_filters->filters.get());
+			if (state->lookup_runtime_filters) {
+				native_filters = state->lookup_runtime_filters.get();
+			}
+		}
+	}
 	state->pending_filters = native_filters;
 	if (native_filters) {
 		vector<ColumnPredicate> predicates;
@@ -2088,6 +2113,10 @@ void GetMetrics(TableFunctionGetMetricsInput &input) {
 	counters["rocks_scan.native.selected_rows"] = state.native_selected_rows;
 	counters["rocks_scan.native.output_rows"] = state.native_output_rows;
 	if (lookup) {
+		counters["rocks_scan.lookup.runtime_filter_columns"] =
+		    state.lookup_runtime_filters ? state.lookup_runtime_filters->ColumnFilterCount() : 0;
+		counters["rocks_scan.lookup.runtime_filter_metadata_reserved_bytes"] =
+		    state.lookup_filter_metadata ? state.lookup_filter_metadata->bytes : 0;
 		counters["rocks_scan.native.primary_lookup_requests"] = state.primary_lookup_requests;
 		counters["rocks_scan.native.primary_lookup_batches"] = state.primary_lookup_batches;
 		counters["rocks_scan.native.primary_lookup_capacity_splits"] = state.primary_lookup_capacity_splits;

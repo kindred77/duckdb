@@ -3364,6 +3364,12 @@ TEST_CASE("Native PK equality access uses original index and preserves complete 
 			auto literal = [&](idx_t id) {
 				return text_key ? SQLString::ToString("key-" + std::to_string(id)) : std::to_string(id);
 			};
+			string list;
+			for (idx_t key_index = 0; key_index < 128; ++key_index) {
+				list += (key_index ? "," : "") + literal(key_index);
+			}
+			list += "," + literal(17) + "," + literal(40000);
+			const auto runtime_suffix = " WHERE id IN (" + list + ") ORDER BY id";
 			for (const bool external : {false, true}) {
 				if (external) {
 					connection.BeginTransaction();
@@ -3395,6 +3401,25 @@ TEST_CASE("Native PK equality access uses original index and preserves complete 
 						REQUIRE(RocksCounter(metrics, "rocks_scan.lookup.base_ranges") == 1);
 					}
 				}
+				auto expected = RunQuery(connection, "SELECT id,value FROM oracle" + runtime_suffix);
+				auto actual = RunQuery(connection, "SELECT id,value FROM rocks.main.t" + runtime_suffix);
+				EqualStorageColumns(actual->Collection(), expected->Collection());
+				const auto metrics = RocksProfile(connection);
+				INFO("IN with runtime filters: CBO=" << use_cbo << " text=" << text_key << " external=" << external);
+				if (!use_cbo && !text_key && !external) {
+					REQUIRE(metrics.at("rocks_scan.read_mode") == "pk_lookup");
+				}
+				if (metrics.at("rocks_scan.read_mode") == "pk_lookup") {
+					REQUIRE(RocksCounter(metrics, "rocks_scan.native.primary_lookup_requests") == 129);
+					REQUIRE(RocksCounter(metrics, "rocks_scan.native.primary_lookup_batches") == 1);
+					REQUIRE(RocksCounter(metrics, "rocks_scan.native.filter_input_rows") == 128);
+					REQUIRE(RocksCounter(metrics, "rocks_scan.lookup.runtime_filter_columns") == 1);
+					REQUIRE(RocksCounter(metrics, "rocks_scan.lookup.runtime_filter_metadata_reserved_bytes") > 0);
+				}
+				const auto nullable_suffix = " WHERE id IN (" + list + ",NULL) ORDER BY id";
+				expected = RunQuery(connection, "SELECT id,value FROM oracle" + nullable_suffix);
+				actual = RunQuery(connection, "SELECT id,value FROM rocks.main.t" + nullable_suffix);
+				EqualStorageColumns(actual->Collection(), expected->Collection());
 			}
 			Execute(connection, "PREPARE pkm AS SELECT id,value FROM rocks.main.t WHERE id=$1 OR id=$2 ORDER BY id");
 			for (const idx_t second : {idx_t(19), idx_t(17), idx_t(40000)}) {
@@ -3423,6 +3448,11 @@ TEST_CASE("Native PK equality access uses original index and preserves complete 
 			                                               " ELSE value END AS value FROM oracle WHERE id=" + existing +
 			                                               " OR id=" + literal(19) + " ORDER BY id");
 			EqualStorageColumns(multi_private->Collection(), multi_expected->Collection());
+			EqualStorageColumns(
+			    RunQuery(connection, "SELECT id,value FROM rocks.main.t" + runtime_suffix)->Collection(),
+			    RunQuery(connection, "SELECT id,CASE WHEN id=" + existing + " THEN " + replacement +
+			                             " ELSE value END AS value FROM oracle" + runtime_suffix)
+			        ->Collection());
 			connection.Rollback();
 			EqualStorageColumns(
 			    RunQuery(connection, "SELECT value FROM rocks.main.t WHERE id=" + existing)->Collection(),
@@ -3445,6 +3475,7 @@ TEST_CASE("Native PK equality access uses original index and preserves complete 
 			        string("SET debug_enable_cbo=") + (use_cbo ? "true" : "false") + "; SET debug_cbo_budget=100000");
 			old_reader.BeginTransaction();
 			auto retained_old = RunQuery(old_reader, "SELECT value FROM rocks.main.t WHERE id=" + existing);
+			auto retained_set = RunQuery(old_reader, "SELECT id,value FROM rocks.main.t" + runtime_suffix);
 			Execute(connection, "UPDATE rocks.main.t SET value=" + replacement + " WHERE id=" + existing);
 			EqualStorageColumns(
 			    RunQuery(connection, "SELECT value FROM rocks.main.t WHERE id=" + existing)->Collection(),
@@ -3452,9 +3483,15 @@ TEST_CASE("Native PK equality access uses original index and preserves complete 
 			Execute(connection, "DELETE FROM rocks.main.t WHERE id=" + existing);
 			REQUIRE(RunQuery(connection, "SELECT value FROM rocks.main.t WHERE id=" + existing)->RowCount() == 0);
 			EqualStorageColumns(
+			    RunQuery(old_reader, "SELECT id,value FROM rocks.main.t" + runtime_suffix)->Collection(),
+			    retained_set->Collection());
+			EqualStorageColumns(
 			    RunQuery(old_reader, "SELECT value FROM rocks.main.t WHERE id=" + existing)->Collection(),
 			    retained_old->Collection());
 			Execute(connection, "INSERT INTO rocks.main.t VALUES(" + existing + "," + replacement + ")");
+			EqualStorageColumns(
+			    RunQuery(old_reader, "SELECT id,value FROM rocks.main.t" + runtime_suffix)->Collection(),
+			    retained_set->Collection());
 			EqualStorageColumns(
 			    RunQuery(connection, "SELECT value FROM rocks.main.t WHERE id=" + existing)->Collection(),
 			    private_expected->Collection());
@@ -3559,6 +3596,15 @@ TEST_CASE("Frozen PK source rejects changed filters and owns retained string out
 		get.table_filters.PushFilter(ProjectionIndex(0), std::move(transformed));
 		shared_ptr<TableFunctionInfo> transformed_facts;
 		REQUIRE_FALSE(function.get_lookup_scan(*connection.context, get, transformed_facts));
+	}
+	{
+		get.dynamic_filters = make_shared_ptr<DynamicTableFilterSet>();
+		get.table_filters.ClearFilters();
+		shared_ptr<TableFunctionInfo> dynamic_facts;
+		REQUIRE_FALSE(function.get_lookup_scan(*connection.context, get, dynamic_facts));
+		set_key(1);
+		REQUIRE(function.get_lookup_scan(*connection.context, get, dynamic_facts));
+		get.dynamic_filters.reset();
 	}
 	{
 		get.table_filters.ClearFilters();

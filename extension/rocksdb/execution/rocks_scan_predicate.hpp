@@ -81,6 +81,9 @@ inline bool MeasureScanExpression(const Expression &expression, idx_t &bytes, id
 	bool valid = true;
 	ExpressionIterator::EnumerateChildren(
 	    expression, [&](const Expression &child) { valid = valid && MeasureScanExpression(child, bytes, depth + 1); });
+	if (auto child = ExpressionFilter::GetOptionalFilterChild(expression)) {
+		valid = valid && MeasureScanExpression(*child, bytes, depth + 1);
+	}
 	return valid;
 }
 
