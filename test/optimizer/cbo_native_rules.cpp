@@ -4999,7 +4999,7 @@ TEST_CASE("Local statistics resume at every recursive checkpoint in native order
 TEST_CASE("Aggregate statistics resume across filtered calls without publishing partial results",
           "[cbo][cbo_native_rules][cbo_stats_resume]") {
 	const idx_t slice = GENERATE(63, 64, 65);
-	const idx_t shape = GENERATE(0, 1, 2, 3);
+	const idx_t shape = GENERATE(0, 1, 2, 3, 4, 5);
 	CAPTURE(slice, shape);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -5007,13 +5007,14 @@ TEST_CASE("Aggregate statistics resume across filtered calls without publishing 
 	con.BeginTransaction();
 	string sql = "SELECT count(*)";
 	const idx_t calls = shape ? 1 : 128;
+	const bool wide_filter = shape >= 1 && shape <= 3;
 	string prefix;
-	for (idx_t i = 0; shape && i < 512; i++) {
+	for (idx_t i = 0; wide_filter && i < 512; i++) {
 		prefix += "NULL::BOOLEAN,";
 	}
 	for (idx_t i = 0; i < calls; i++) {
 		auto predicate = "v > " + to_string(i);
-		if (shape) {
+		if (wide_filter) {
 			predicate = "coalesce(" + prefix + predicate + ")";
 		}
 		if (shape == 2) {
@@ -5023,7 +5024,22 @@ TEST_CASE("Aggregate statistics resume across filtered calls without publishing 
 		}
 		sql += ", count(v) FILTER (WHERE " + predicate + ")";
 	}
-	auto input = BindAggregateContext(con, sql + " FROM count_inputs GROUP BY v%2");
+	string source = "count_inputs";
+	if (shape == 4) {
+		string projection = "v";
+		for (idx_t i = 1; i < 256; i++) {
+			projection += ",v AS v" + to_string(i);
+		}
+		source = "(SELECT " + projection + " FROM count_inputs) t";
+	} else if (shape == 5) {
+		for (idx_t i = 0; i < 40; i++) {
+			source = "(SELECT v FROM " + source + ") t";
+		}
+	}
+	auto input = BindAggregateContext(con, sql + " FROM " + source + " GROUP BY v%2");
+	if (shape == 4) {
+		REQUIRE(input.plan->children[0]->types.size() == 256);
+	}
 	Optimizer optimizer(*input.binder, *con.context);
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(std::move(input.plan));

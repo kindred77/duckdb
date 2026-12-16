@@ -75,6 +75,38 @@ string FragmentBindingTrace(LogicalOperator &op) {
 	return trace;
 }
 
+void CheckUnaryCopy(const Memo &memo, const MemoBinding &binding, SearchBudget &budget, Binder &binder,
+                    NativeRuleFragment &fragment, idx_t copy_work) {
+	const auto before = budget.GetConsumedWork();
+	NativeRuleFragment::UnaryCopyProgress progress;
+	for (idx_t i = 0; i < copy_work; i++) {
+		SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		auto resumed = NativeRuleFragment::CopyUnaryBinding(memo, binding, budget, binder, progress);
+		REQUIRE(budget.GetConsumedWork() == before + i + 1);
+		if (i + 1 == copy_work) {
+			REQUIRE(resumed);
+			CHECK(resumed->GetOutputBindings() == fragment.GetOutputBindings());
+			CHECK(resumed->GetOutputMapping() == fragment.GetOutputMapping());
+			CHECK(FragmentBindingTrace(*resumed->GetPlan()) == FragmentBindingTrace(*fragment.GetPlan()));
+			optional_ptr<LogicalOperator> direct = *fragment.GetPlan();
+			optional_ptr<LogicalOperator> sliced = *resumed->GetPlan();
+			for (;;) {
+				CHECK(direct->types == sliced->types);
+				CHECK(Expression::ListEquals(direct->expressions, sliced->expressions));
+				REQUIRE(direct->children.size() == sliced->children.size());
+				if (direct->children.empty()) {
+					break;
+				}
+				direct = *direct->children.at(0);
+				sliced = *sliced->children.at(0);
+			}
+		} else {
+			REQUIRE_FALSE(resumed);
+			REQUIRE(scope.IsSearchStopped());
+		}
+	}
+}
+
 } // namespace
 
 TEST_CASE("CBO owned fragments copy only explicit bindings and reuse leaf groups", "[cbo][cbo_fragments]") {
@@ -183,8 +215,10 @@ TEST_CASE("CBO fragment layout copying avoids reconstructing unchanged output co
 			return optional<NativeRuleFragment>();
 		}
 	};
+	const auto before = budget.GetConsumedWork();
 	auto fragment = copy();
 	REQUIRE(fragment);
+	CheckUnaryCopy(memo, bindings[0], budget, *binder, *fragment, budget.GetConsumedWork() - before);
 	const auto actual = fragment->GetPlan()->GetColumnBindings();
 	const auto child = fragment->GetPlan()->children[0]->GetColumnBindings();
 	REQUIRE(actual.size() == width);
@@ -248,8 +282,10 @@ TEST_CASE("CBO owned fragments preserve aliases and permuted output coordinates"
 				rebound_filters++;
 			}
 		};
+		const auto before = budget.GetConsumedWork();
 		auto fragment = NativeRuleFragment::CopyBinding(memo, binding, budget, *binder, 64, 64, false, false, observe);
 		REQUIRE(fragment);
+		CheckUnaryCopy(memo, binding, budget, *binder, *fragment, budget.GetConsumedWork() - before);
 		INFO(FragmentBindingTrace(*fragment->GetPlan()));
 		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(fragment->GetPlan())));
 		REQUIRE_NO_FAIL(*result);
@@ -363,8 +399,10 @@ TEST_CASE("CBO opaque fragment layouts preserve permuted group aliases", "[cbo][
 	auto pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
 	                                                  {MemoPattern::CreateGroupPattern()});
 	auto bindings = FragmentBindings(memo, root, budget, pattern);
+	const auto before = budget.GetConsumedWork();
 	auto fragment = NativeRuleFragment::CopyBinding(memo, bindings[0], budget, *binder, 2);
 	REQUIRE(fragment);
+	CheckUnaryCopy(memo, bindings[0], budget, *binder, *fragment, budget.GetConsumedWork() - before);
 	REQUIRE(fragment->GetPlan()->children[0]->types ==
 	        vector<LogicalType>({LogicalType::VARCHAR, LogicalType::INTEGER}));
 	auto candidate = fragment->CreateCandidatePlan();
@@ -424,7 +462,15 @@ TEST_CASE("CBO owned fragments reject stale state and replaced native boundaries
 	auto fragment = NativeRuleFragment::CopyBinding(memo, bindings[0], budget, *binder);
 	REQUIRE(fragment);
 	SECTION("stale Memo version") {
+		NativeRuleFragment::UnaryCopyProgress progress;
+		{
+			SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			REQUIRE_FALSE(NativeRuleFragment::CopyUnaryBinding(memo, bindings[0], budget, *binder, progress));
+			REQUIRE(scope.IsSearchStopped());
+		}
 		memo.InsertLogicalPlan(FragmentConstants(3));
+		REQUIRE_THROWS_WITH(NativeRuleFragment::CopyUnaryBinding(memo, bindings[0], budget, *binder, progress),
+		                    Catch::Contains("stale native rule fragment"));
 		REQUIRE_THROWS_WITH(fragment->CreateCandidatePlan(), Catch::Contains("stale native rule fragment"));
 	}
 	SECTION("a native pass replaces a boundary") {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
+#include "duckdb/common/deque.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 
 #include <cstdint>
@@ -13,6 +14,11 @@ class LogicalProjection;
 //! An owned, bounded match. Leaves are reused unless scan rewrites are explicitly enabled.
 class NativeRuleFragment {
 public:
+	class UnaryCopyProgress;
+	//! Only for a fixed unary binding with frozen leaves. Discard progress when the rule application changes.
+	static unique_ptr<NativeRuleFragment> CopyUnaryBinding(const Memo &memo, const MemoBinding &binding,
+	                                                       SearchBudget &budget, Binder &binder,
+	                                                       UnaryCopyProgress &progress);
 	using CopyNodeObserver = std::function<void(const MemoBinding &, const LogicalOperator &, bool unchanged_inputs)>;
 	NativeRuleFragment(const NativeRuleFragment &) = delete;
 	NativeRuleFragment &operator=(const NativeRuleFragment &) = delete;
@@ -39,7 +45,7 @@ public:
 	static unordered_map<TableIndex, TableIndex>
 	RebindLocalOperator(LogicalOperator &node, optional_ptr<Binder> binder,
 	                    const column_binding_map_t<ColumnBinding> &replacements, bool unchanged_inputs,
-	                    const std::function<void()> &checkpoint);
+	                    const std::function<void()> &checkpoint, optional_ptr<idx_t> rebound = nullptr);
 	static ColumnBinding RemapOutputBinding(LogicalOperatorType type, ColumnBinding original,
 	                                        const column_binding_map_t<ColumnBinding> &replacements,
 	                                        const unordered_map<TableIndex, TableIndex> &instance_bindings);
@@ -76,6 +82,17 @@ private:
 	};
 	static void RebindProjectionMap(LogicalOperator &node, idx_t input, optional_ptr<const vector<idx_t>> positions,
 	                                idx_t count, bool preserves_order);
+	struct PositionProgress {
+		bool mismatch = false;
+		idx_t indexed = 0;
+		vector<idx_t> positions;
+		column_binding_map_t<vector<idx_t>> actual_positions;
+		column_binding_map_t<idx_t> used;
+		vector<idx_t> Resolve(const vector<ColumnBinding> &original, const vector<ColumnBinding> &actual,
+		                      bool may_preserve_bindings,
+		                      const std::function<ColumnBinding(ColumnBinding)> &remap_binding,
+		                      const std::function<void()> &checkpoint);
+	};
 	struct Boundary {
 		GroupId group;
 		LogicalOperatorType type;
@@ -86,10 +103,11 @@ private:
 	};
 	NativeRuleFragment(const Memo &memo, SearchBudget &budget, Binder &binder, idx_t maximum_nodes, idx_t maximum_depth,
 	                   bool mandatory = false);
+	void FinishCopy(CopiedNode copied);
 	void CheckCurrent() const;
 	void ConsumeWork();
 	CopiedNode CopyNode(const MemoBinding &binding, idx_t depth, idx_t &nodes,
-	                    const CopyNodeObserver &observe_copy = {});
+	                    const CopyNodeObserver &observe_copy = {}, optional_ptr<UnaryCopyProgress> progress = nullptr);
 	NativeCandidateInput CaptureNode(unique_ptr<LogicalOperator> node, NativeCandidatePlan &candidate, idx_t depth,
 	                                 idx_t &nodes, unordered_map<TableIndex, vector<LogicalType>> &generated_ctes);
 
@@ -118,6 +136,31 @@ private:
 	unordered_map<TableIndex, TableIndex> cte_instances;
 	vector<ColumnBinding> output_bindings;
 	vector<idx_t> output_mapping;
+};
+
+class NativeRuleFragment::UnaryCopyProgress {
+	friend class NativeRuleFragment;
+	struct Frame {
+		GroupId group;
+		GroupExpressionId expression;
+		unique_ptr<LogicalOperator> node;
+		CopiedNode child;
+		idx_t checked = 0;
+		bool preserves_order = true;
+		bool unchanged = true;
+	};
+	unique_ptr<NativeRuleFragment> fragment;
+	deque<Frame> frames;
+	optional<MemoSlotMapping> opaque_mapping;
+	vector<LogicalType> opaque_types;
+	// Only the deepest unfinished operator has a completed child.
+	column_binding_map_t<ColumnBinding> replacements;
+	idx_t replaced = 0;
+	idx_t rebound = 0;
+	optional<vector<ColumnBinding>> actual;
+	PositionProgress outputs;
+	optional<vector<idx_t>> resolved;
+	Memo::SlotMappingProgress mapping;
 };
 
 } // namespace duckdb

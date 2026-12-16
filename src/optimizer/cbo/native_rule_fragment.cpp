@@ -171,6 +171,44 @@ void NativeRuleFragment::ConsumeWork() {
 	}
 }
 
+void NativeRuleFragment::FinishCopy(CopiedNode copied) {
+	const auto &actual = copied.output_bindings;
+	output_mapping.resize(actual.size());
+	for (idx_t i = 0; i < copied.OutputCount(); i++) {
+		auto position = copied.OutputPosition(i);
+		output_bindings.push_back(actual[position]);
+		output_mapping[position] = i;
+	}
+	plan = std::move(copied.plan);
+}
+
+unique_ptr<NativeRuleFragment> NativeRuleFragment::CopyUnaryBinding(const Memo &memo, const MemoBinding &binding,
+                                                                    SearchBudget &budget, Binder &binder,
+                                                                    UnaryCopyProgress &progress) {
+	auto &fragment = progress.fragment;
+	if (!fragment) {
+		if (!binding.expression.IsValid()) {
+			throw NotImplementedException("Cannot copy an opaque group as a native rule fragment root");
+		}
+		NativeRuleFragment result(memo, budget, binder, memo.GetMaximumNodes(), memo.GetMaximumDepth());
+		result.root_partition_estimate = memo.GetPartitionEstimate(binding.expression);
+		fragment = make_uniq<NativeRuleFragment>(std::move(result));
+	}
+	fragment->CheckCurrent();
+	if (&fragment->memo != &memo || &fragment->budget != &budget || &fragment->binder != &binder) {
+		throw InternalException("Unary fragment copy changed search context");
+	}
+	try {
+		idx_t nodes = 0;
+		fragment->FinishCopy(fragment->CopyNode(binding, 0, nodes, {}, progress));
+		return std::move(fragment);
+	} catch (const FragmentBudgetExhausted &) {
+		return nullptr;
+	} catch (const FragmentCoverageUnavailable &) {
+		return nullptr;
+	}
+}
+
 optional<NativeRuleFragment> NativeRuleFragment::CopyBinding(const Memo &memo, const MemoBinding &binding,
                                                              SearchBudget &budget, Binder &binder, idx_t maximum_nodes,
                                                              idx_t maximum_depth, bool rewrite_scans,
@@ -184,15 +222,7 @@ optional<NativeRuleFragment> NativeRuleFragment::CopyBinding(const Memo &memo, c
 	}
 	try {
 		idx_t nodes = 0;
-		auto copied = result.CopyNode(binding, 0, nodes, observe_copy);
-		const auto &actual = copied.output_bindings;
-		result.output_mapping.resize(actual.size());
-		for (idx_t i = 0; i < copied.OutputCount(); i++) {
-			auto position = copied.OutputPosition(i);
-			result.output_bindings.push_back(actual[position]);
-			result.output_mapping[position] = i;
-		}
-		result.plan = std::move(copied.plan);
+		result.FinishCopy(result.CopyNode(binding, 0, nodes, observe_copy));
 		return result;
 	} catch (const FragmentBudgetExhausted &) {
 		return nullopt;
@@ -285,31 +315,33 @@ unique_ptr<LogicalProjection> NativeRuleFragment::CreateLayoutProjection(Binder 
 vector<idx_t> NativeRuleFragment::ResolveOutputPositions(
     const vector<ColumnBinding> &original, const vector<ColumnBinding> &actual, bool may_preserve_bindings,
     const std::function<ColumnBinding(ColumnBinding)> &remap_binding, const std::function<void()> &checkpoint) {
-	vector<idx_t> positions;
-	if (may_preserve_bindings && actual.size() == original.size()) {
-		bool identity = true;
-		for (idx_t i = 0; i < actual.size(); i++) {
+	return PositionProgress().Resolve(original, actual, may_preserve_bindings, remap_binding, checkpoint);
+}
+
+vector<idx_t> NativeRuleFragment::PositionProgress::Resolve(
+    const vector<ColumnBinding> &original, const vector<ColumnBinding> &actual, bool may_preserve_bindings,
+    const std::function<ColumnBinding(ColumnBinding)> &remap_binding, const std::function<void()> &checkpoint) {
+	if (!mismatch && may_preserve_bindings && actual.size() == original.size()) {
+		for (idx_t i = positions.size(); i < actual.size(); i++) {
 			checkpoint();
 			if (actual[i] != original[i]) {
-				identity = false;
+				mismatch = true;
 				break;
 			}
 			positions.push_back(i);
 		}
-		if (identity) {
-			return positions;
+		if (!mismatch) {
+			return std::move(positions);
 		}
 		positions.clear();
 	}
-	column_binding_map_t<vector<idx_t>> actual_positions;
-	for (idx_t i = 0; i < actual.size(); i++) {
+	for (; indexed < actual.size(); indexed++) {
 		checkpoint();
-		actual_positions[actual[i]].push_back(i);
+		actual_positions[actual[indexed]].push_back(indexed);
 	}
-	column_binding_map_t<idx_t> used;
-	for (auto binding : original) {
+	while (positions.size() < original.size()) {
 		checkpoint();
-		auto remapped = remap_binding(binding);
+		auto remapped = remap_binding(original[positions.size()]);
 		auto occurrence = actual_positions.find(remapped);
 		auto offset = used[remapped]++;
 		if (occurrence == actual_positions.end() || offset >= occurrence->second.size()) {
@@ -317,13 +349,14 @@ vector<idx_t> NativeRuleFragment::ResolveOutputPositions(
 		}
 		positions.push_back(occurrence->second[offset]);
 	}
-	return positions;
+	return std::move(positions);
 }
 
 unordered_map<TableIndex, TableIndex>
 NativeRuleFragment::RebindLocalOperator(LogicalOperator &node, optional_ptr<Binder> binder,
                                         const column_binding_map_t<ColumnBinding> &replacements, bool unchanged_inputs,
-                                        const std::function<void()> &checkpoint) {
+                                        const std::function<void()> &checkpoint, optional_ptr<idx_t> rebound) {
+	idx_t visited = 0;
 	auto instances = binder ? RebindFragmentInstance(node, *binder) : unordered_map<TableIndex, TableIndex>();
 	if (unchanged_inputs && instances.empty()) {
 		return instances;
@@ -331,7 +364,13 @@ NativeRuleFragment::RebindLocalOperator(LogicalOperator &node, optional_ptr<Bind
 	LogicalOperatorVisitor::EnumerateExpressions(node, [&](optional_ptr<unique_ptr<Expression>> expression) {
 		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
 		    *expression, [&](BoundColumnRefExpression &ref, unique_ptr<Expression> &slot) {
+			    if (rebound && visited++ < *rebound) {
+				    return;
+			    }
 			    checkpoint();
+			    if (rebound) {
+				    (*rebound)++;
+			    }
 			    if (ref.Depth()) {
 				    return;
 			    }
@@ -458,8 +497,24 @@ vector<ColumnBinding> NativeRuleFragment::ResolveLocalLayout(LogicalOperator &no
 }
 
 NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &binding, idx_t depth, idx_t &nodes,
-                                                            const CopyNodeObserver &observe_copy) {
-	ConsumeWork();
+                                                            const CopyNodeObserver &observe_copy,
+                                                            optional_ptr<UnaryCopyProgress> progress) {
+	optional_ptr<UnaryCopyProgress::Frame> frame;
+	if (!progress || depth == progress->frames.size()) {
+		ConsumeWork();
+		if (progress) {
+			if (binding.children.size() > 1) {
+				throw InternalException("Unary fragment copy encountered a branching operator");
+			}
+			progress->frames.push_back({binding.group, binding.expression, nullptr, {}});
+		}
+	}
+	if (progress) {
+		frame = progress->frames.at(depth);
+		if (frame->group != binding.group || frame->expression != binding.expression) {
+			throw InternalException("Unary fragment copy changed binding");
+		}
+	}
 	if (depth >= maximum_depth || ++nodes > maximum_nodes) {
 		throw InvalidInputException("Native rule fragment node limit or depth limit exceeded");
 	}
@@ -471,18 +526,35 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 			throw NotImplementedException("Cannot copy an opaque group as a native rule fragment root");
 		}
 		// Native passes may inspect the layout, but must not infer an empty relation.
-		auto layout = memo.GetOutputLayout(binding.group, [&]() { ConsumeWork(); });
-		auto bindings = memo.GetOriginalOutputBindings(binding.group);
-		vector<LogicalType> types;
-		types.reserve(layout.GetColumnCount());
-		for (idx_t i = 0; i < layout.GetColumnCount(); i++) {
-			ConsumeWork();
-			types.push_back(layout.GetType(i));
+		const auto canonical = memo.ResolveGroup(binding.group);
+		optional<MemoSlotMapping> local_mapping;
+		auto &mapping = progress ? progress->opaque_mapping : local_mapping;
+		if (!mapping) {
+			mapping = memo.GetSlotMapping(
+			    binding.group, canonical, [&]() { ConsumeWork(); }, progress ? &progress->mapping : nullptr);
 		}
+		auto layout = memo.GetOutputLayout(canonical);
+		const auto &original = memo.GetOriginalOutputBindings(binding.group);
+		if (mapping->GetColumnCount() != original.size() || layout.GetColumnCount() != original.size()) {
+			throw InternalException("Native opaque input layout arity changed");
+		}
+		vector<LogicalType> local_types;
+		auto &types = progress ? progress->opaque_types : local_types;
+		types.reserve(layout.GetColumnCount());
+		for (idx_t i = types.size(); i < layout.GetColumnCount(); i++) {
+			ConsumeWork();
+			types.push_back(layout.GetType(mapping->GetTarget(i)));
+		}
+		auto bindings = original;
 		auto carrier = make_uniq<NativeFragmentInput>(types, bindings);
 		carrier->ResolveOperatorTypesFromChildren();
 		boundaries.emplace(reinterpret_cast<uintptr_t>(carrier.get()),
 		                   Boundary {binding.group, carrier->type, bindings, std::move(types)});
+		if (progress) {
+			progress->frames.pop_back();
+			progress->opaque_mapping = nullopt;
+			progress->mapping = Memo::SlotMappingProgress();
+		}
 		return {std::move(carrier), std::move(bindings), nullopt};
 	}
 	if (!mandatory && memo.GetPartitionedSource(binding.expression).IsValid()) {
@@ -494,8 +566,15 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 	if (binding.children.size() != child_groups.size()) {
 		throw InternalException("Native fragment binding has incompatible arity");
 	}
-	auto node = snapshot.CopyOperatorWithoutChildren();
-	CheckCurrent();
+	unique_ptr<LogicalOperator> local_node;
+	auto &node = frame ? frame->node : local_node;
+	if (!node) {
+		node = snapshot.CopyOperatorWithoutChildren();
+		CheckCurrent();
+		if (frame && node->type == LogicalOperatorType::LOGICAL_WINDOW) {
+			throw InternalException("Unary fragment copy cannot restore a window input");
+		}
+	}
 	if (rewrite_scans && child_groups.empty() && node->type == LogicalOperatorType::LOGICAL_GET) {
 		// Writes detach from this fragment's frozen invocation before changing bind data.
 		node->Cast<LogicalGet>().bind_data = snapshot.GetOperator().Cast<LogicalGet>().bind_data;
@@ -521,7 +600,8 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 	if (positional_inputs && !node->expressions.empty()) {
 		throw InternalException("Native set operation has unexpected scalar expressions");
 	}
-	column_binding_map_t<ColumnBinding> replacements;
+	column_binding_map_t<ColumnBinding> local_replacements;
+	auto &replacements = progress ? progress->replacements : local_replacements;
 	auto add_replacement = [&](ColumnBinding original, ColumnBinding target) {
 		ConsumeWork();
 		auto inserted = replacements.emplace(original, target);
@@ -529,8 +609,8 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 			throw InternalException("Ambiguous native fragment input binding");
 		}
 	};
-	bool unchanged_inputs = !restore_input_layout && !original_cte.IsValid();
-	for (idx_t i = 0; i < binding.children.size(); i++) {
+	bool unchanged_inputs = frame ? frame->unchanged : !restore_input_layout && !original_cte.IsValid();
+	for (idx_t i = frame ? node->children.size() : 0; i < binding.children.size(); i++) {
 		if (binding.children[i].group != child_groups[i]) {
 			throw InternalException("Native fragment child group does not match its expression");
 		}
@@ -540,7 +620,11 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 				throw InternalException("Native fragment has ambiguous CTE producer identity");
 			}
 		}
-		auto child = CopyNode(binding.children[i], depth + 1, nodes, observe_copy);
+		CopiedNode local_child;
+		auto &child = frame ? frame->child : local_child;
+		if (!child.plan) {
+			child = CopyNode(binding.children[i], depth + 1, nodes, observe_copy, progress);
+		}
 		if (original_cte.IsValid() && i == 1) {
 			cte_instances.erase(original_cte);
 		}
@@ -549,12 +633,16 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		if (original.size() != child.OutputCount()) {
 			throw InternalException("Native fragment child output arity changed");
 		}
-		bool preserves_order = true;
-		bool unchanged_child = unchanged_inputs;
-		for (idx_t slot = 0; slot < original.size(); slot++) {
+		bool ordered = true;
+		bool unchanged = unchanged_inputs;
+		idx_t checked = 0;
+		auto &preserves_order = frame ? frame->preserves_order : ordered;
+		auto &unchanged_child = frame ? frame->unchanged : unchanged;
+		auto &slot = frame ? frame->checked : checked;
+		for (; slot < original.size(); slot++) {
+			ConsumeWork();
 			const auto position = child.OutputPosition(slot);
 			preserves_order = preserves_order && position == slot;
-			ConsumeWork();
 			if (position >= actual.size() ||
 			    !child.plan->types[position].EqualsIncludingCollation(snapshot.GetChildOutputTypes()[i][slot])) {
 				throw InternalException("Native fragment child output type or position changed");
@@ -587,8 +675,10 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 				unchanged_inputs = false;
 			}
 			if (!unchanged_inputs) {
-				for (idx_t slot = 0; slot < original.size(); slot++) {
-					add_replacement(original[slot], actual[child.OutputPosition(slot)]);
+				idx_t local_next = 0;
+				auto &next = progress ? progress->replaced : local_next;
+				for (; next < original.size(); next++) {
+					add_replacement(original[next], actual[child.OutputPosition(next)]);
 				}
 			}
 		}
@@ -596,27 +686,38 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		                    preserves_order);
 		node->children.push_back(std::move(child.plan));
 	}
-	auto instance_bindings = RebindLocalOperator(*node, mandatory ? optional_ptr<Binder>(binder) : nullptr,
-	                                             replacements, unchanged_inputs, [&]() { ConsumeWork(); });
-	// The copied children were resolved before rebinding this node.
-	node->ResolveOperatorTypesFromChildren();
 	const bool owns_outputs = OwnsFragmentOutputs(node->type);
-	// Own bindings survive a local copy unless instance rebinding or a table function changes them.
+	unordered_map<TableIndex, TableIndex> instance_bindings;
+	optional<vector<ColumnBinding>> local_actual;
+	auto &actual = progress ? progress->actual : local_actual;
+	if (!actual) {
+		instance_bindings = RebindLocalOperator(
+		    *node, mandatory ? optional_ptr<Binder>(binder) : nullptr, replacements, unchanged_inputs,
+		    [&]() { ConsumeWork(); }, progress ? &progress->rebound : nullptr);
+		node->ResolveOperatorTypesFromChildren();
+	}
+	// Instance rebinding is exclusive to mandatory extraction, which never suspends.
 	const bool same_outputs =
 	    owns_outputs && instance_bindings.empty() &&
 	    (node->type != LogicalOperatorType::LOGICAL_GET || node->Cast<LogicalGet>().projected_input.empty());
-	auto actual = same_outputs ? snapshot.GetOutputBindings() : node->GetColumnBindings();
-	optional<vector<idx_t>> positions;
-	if (!same_outputs) {
-		positions = ResolveOutputPositions(
-		    snapshot.GetOutputBindings(), actual, (owns_outputs || unchanged_inputs) && instance_bindings.empty(),
+	if (!actual) {
+		actual = same_outputs ? snapshot.GetOutputBindings() : node->GetColumnBindings();
+	}
+	optional<vector<idx_t>> local_positions;
+	auto &positions = progress ? progress->resolved : local_positions;
+	if (!same_outputs && !positions) {
+		PositionProgress local;
+		auto &outputs = progress ? progress->outputs : local;
+		positions = outputs.Resolve(
+		    snapshot.GetOutputBindings(), *actual, (owns_outputs || unchanged_inputs) && instance_bindings.empty(),
 		    [&](ColumnBinding original) {
 			    return RemapOutputBinding(node->type, original, replacements, instance_bindings);
 		    },
 		    [&]() { ConsumeWork(); });
 	}
 	if (binding.group != owner) {
-		auto mapping = memo.GetSlotMapping(binding.group, owner, [&]() { ConsumeWork(); });
+		auto mapping = memo.GetSlotMapping(
+		    binding.group, owner, [&]() { ConsumeWork(); }, progress ? &progress->mapping : nullptr);
 		if (!mapping.IsIdentity()) {
 			vector<idx_t> remapped;
 			remapped.reserve(mapping.GetColumnCount());
@@ -631,7 +732,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		auto scan_source =
 		    rewrite_scans && node->type == LogicalOperatorType::LOGICAL_GET ? binding.expression : GroupExpressionId();
 		boundaries.emplace(reinterpret_cast<uintptr_t>(node.get()),
-		                   Boundary {owner, node->type, actual, node->types, false, scan_source});
+		                   Boundary {owner, node->type, *actual, node->types, false, scan_source});
 	}
 	if (observe_copy) {
 		observe_copy(binding, *node, unchanged_inputs && instance_bindings.empty());
@@ -643,7 +744,18 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 			partition_nodes.emplace(reinterpret_cast<uintptr_t>(node.get()), PartitionNode {node->type, *estimate});
 		}
 	}
-	return {std::move(node), std::move(actual), std::move(positions)};
+	CopiedNode copied {std::move(node), std::move(*actual), std::move(positions)};
+	if (progress) {
+		progress->frames.pop_back();
+		progress->replacements.clear();
+		progress->replaced = 0;
+		progress->rebound = 0;
+		progress->mapping = Memo::SlotMappingProgress();
+		progress->actual = nullopt;
+		progress->outputs = PositionProgress();
+		progress->resolved = nullopt;
+	}
+	return copied;
 }
 
 unique_ptr<LogicalOperator> &NativeRuleFragment::GetPlan() {

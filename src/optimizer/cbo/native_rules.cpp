@@ -35,11 +35,16 @@ struct RowNumberGenerationExhausted {};
 struct AggregateGenerationExhausted {};
 
 void ValidateAggregateShape(const LogicalOperator &root, NativeRuleContext &context,
-                            const std::function<void()> &checkpoint) {
+                            const std::function<void()> &checkpoint, optional_ptr<idx_t> checked = nullptr) {
 	vector<pair<reference<const LogicalOperator>, idx_t>> pending {{root, 0}};
 	idx_t nodes = 0;
 	while (!pending.empty()) {
-		checkpoint();
+		if (!checked || nodes == *checked) {
+			checkpoint();
+			if (checked) {
+				(*checked)++;
+			}
+		}
 		auto entry = pending.back();
 		pending.pop_back();
 		if (entry.second >= context.memo.GetMaximumDepth() || ++nodes > context.memo.GetMaximumNodes()) {
@@ -164,6 +169,7 @@ NotNullExpressionAnalyzer::InputProof AggregateInputProof(NativeRuleContext &con
 }
 
 struct AggregateStatisticsGeneration {
+	NativeRuleFragment::UnaryCopyProgress copy;
 	unique_ptr<NativeRuleFragment> fragment;
 	vector<ColumnBinding> bindings;
 	column_binding_map_t<unique_ptr<BaseStatistics>> columns;
@@ -173,6 +179,7 @@ struct AggregateStatisticsGeneration {
 	unique_ptr<Expression> rewritten;
 	bool changed = false;
 	bool removed = false;
+	idx_t checked_nodes = 0;
 	bool validated = false;
 	optional<NativeCandidatePlan> candidate;
 	vector<idx_t> output_mapping;
@@ -221,13 +228,11 @@ struct AggregateStatisticsGeneration {
 		try {
 			if (!candidate) {
 				if (!fragment) {
-					auto copy =
-					    NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
-					                                    context.memo.GetMaximumNodes(), context.memo.GetMaximumDepth());
-					if (!copy) {
+					fragment = NativeRuleFragment::CopyUnaryBinding(context.memo, binding, context.budget,
+					                                                context.optimizer.binder, copy);
+					if (!fragment) {
 						return;
 					}
-					fragment = make_uniq<NativeRuleFragment>(std::move(*copy));
 					bindings = fragment->GetPlan()->children[0]->GetColumnBindings();
 				}
 				if (!validated) {
@@ -235,7 +240,7 @@ struct AggregateStatisticsGeneration {
 					if (!changed || !removed) {
 						return;
 					}
-					ValidateAggregateShape(*fragment->GetPlan(), context, checkpoint);
+					ValidateAggregateShape(*fragment->GetPlan(), context, checkpoint, checked_nodes);
 					fragment->GetPlan()->ResolveOperatorTypes();
 					output_mapping = fragment->GetOutputMapping();
 					validated = true;
