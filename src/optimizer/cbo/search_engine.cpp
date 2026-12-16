@@ -448,6 +448,8 @@ struct SearchEngine::State {
 	optional<RootRequest> root_request;
 	OptimizationContextId root_context;
 	bool optimization_started = false;
+	bool pricing_dispatched = false;
+	optional<idx_t> suspended_revision;
 	unique_ptr<SearchScheduler> scheduler;
 
 	void CheckStable() {
@@ -1407,13 +1409,11 @@ struct SearchEngine::State {
 					return SearchJobResult::YIELD;
 				}
 				auto &owner = *search.contexts[context.index];
-				SearchCandidateBatch batch;
 				for (auto physical : expressions) {
 					if (scheduled_expressions.count(physical.index) ||
 					    search.memo.GetPhysicalExpression(physical).optimization_level != level) {
 						continue;
 					}
-					scheduled_expressions.insert(physical.index);
 					SearchCandidateBatch prepared;
 					if (owner.prepared_seed && owner.prepared_seed->physical_expression == physical) {
 						// Reuse preparation only. The expression job still optimizes children and finalizes cost.
@@ -1424,6 +1424,14 @@ struct SearchEngine::State {
 						                                                   owner.key.environment, search.budget);
 					}
 					search.CheckStable();
+					if (!prepared.complete) {
+						if (!search.budget.IsExhausted()) {
+							throw InternalException("Incomplete CBO candidate enumeration without exhausted budget");
+						}
+						// Retry this template without discarding completed siblings or publishing a partial level.
+						return SearchJobResult::YIELD;
+					}
+					scheduled_expressions.insert(physical.index);
 					for (auto &candidate : prepared.candidates) {
 						auto &descriptor = search.memo.GetPhysicalExpression(physical);
 						if (candidate.physical_expression != physical || candidate.expression != descriptor.origin ||
@@ -1432,21 +1440,16 @@ struct SearchEngine::State {
 						    candidate.children != search.memo.GetChildGroups(physical)) {
 							throw InternalException("Prepared CBO candidate differs from its implementation template");
 						}
-						batch.candidates.push_back(std::move(candidate));
+						preparing.push_back(std::move(candidate));
 					}
-					if (!prepared.complete) {
-						batch.complete = false;
-						break;
+					if (preparing.size() > 100000) {
+						throw InvalidInputException("CBO implementation candidate limit exceeded");
 					}
 				}
 				search.CheckStable();
-				if (!batch.complete && !search.budget.IsExhausted()) {
-					throw InternalException("Incomplete CBO candidate enumeration without exhausted budget");
-				}
-				if (batch.candidates.size() > 100000) {
-					throw InvalidInputException("CBO implementation candidate limit exceeded");
-				}
-				std::sort(batch.candidates.begin(), batch.candidates.end(),
+				vector<SearchCandidate> candidates;
+				candidates.swap(preparing);
+				std::sort(candidates.begin(), candidates.end(),
 				          [](const SearchCandidate &left, const SearchCandidate &right) {
 					          if (left.implementation != right.implementation) {
 						          return left.implementation.index < right.implementation.index;
@@ -1455,17 +1458,18 @@ struct SearchEngine::State {
 					                     ? left.expression.index < right.expression.index
 					                     : left.optimization_request < right.optimization_request;
 				          });
-				for (idx_t i = 0; i < batch.candidates.size(); i++) {
-					auto &candidate = batch.candidates[i];
+				for (idx_t i = 0; i < candidates.size(); i++) {
+					auto &candidate = candidates[i];
 					search.budget.RecordMandatoryWork();
 					if (i) {
-						auto &last = batch.candidates[i - 1];
+						auto &last = candidates[i - 1];
 						if (last.implementation == candidate.implementation &&
 						    last.expression == candidate.expression &&
 						    last.optimization_request == candidate.optimization_request) {
 							throw InternalException("Duplicate CBO implementation candidate");
 						}
 					}
+					search.pricing_dispatched = true;
 					auto task = search.scheduler->ScheduleJob(
 					    {candidate.enforcer ? SearchTaskType::ENFORCE : SearchTaskType::OPTIMIZE_EXPRESSION,
 					     context.index, next_expression++, search.run},
@@ -1474,7 +1478,7 @@ struct SearchEngine::State {
 						return SearchJobResult::YIELD;
 					}
 				}
-				if (batch.candidates.empty() && batch.complete) {
+				if (candidates.empty()) {
 					SetPhase(GroupOptimizationState::DAMPING_LEVEL);
 				}
 				return SearchJobResult::YIELD;
@@ -1550,6 +1554,7 @@ struct SearchEngine::State {
 		idx_t next_enforcer = 0;
 		unordered_set<idx_t> known_expressions;
 		unordered_set<idx_t> scheduled_expressions;
+		vector<SearchCandidate> preparing;
 		idx_t next_expression = 0;
 	};
 
@@ -1623,22 +1628,37 @@ SearchResult SearchEngine::OptimizeStage(GroupId group, RequiredProperties requi
 		                        state->stage_results.back().result.best && state->jobs.HasExplorationRules() &&
 		                        state->jobs.GetState(group) < MemoState::IMPLEMENTED;
 		auto id = state->Begin(group, required, environment, stage.id, inputs, defer_seed);
+		// Begin synchronizes provider/statistics versions and resolves the full optimization request.
+		const bool resume = state->scheduler && state->suspended_revision &&
+		                    *state->suspended_revision == state->memo.GetRevision() && state->root_context == id &&
+		                    state->root_request && state->root_request->group == group &&
+		                    state->root_request->stage == stage.id;
+		state->suspended_revision.reset();
 		state->root_request = State::RootRequest {group, std::move(required), environment, stage.id, std::move(inputs)};
 		state->root_context = id;
-		state->optimization_started = false;
+		if (!resume) {
+			state->optimization_started = false;
+			state->pricing_dispatched = false;
+		}
 		if (state->contexts[id.index]->state != OptimizationContextState::OPTIMIZED ||
 		    state->jobs.GetState(group) < MemoState::IMPLEMENTED) {
 			SearchBudget::WorkScope work(state->budget, stage.optional_work_limit,
 			                             SearchBudget::WorkScope::LimitMode::STOP_SEARCH, stage.time_limit_ms);
-			state->context_tasks.clear();
-			state->scheduler = make_uniq<SearchScheduler>(
-			    state->budget, 100000, state->collect_trace ? &state->events : nullptr, stage.id.index);
-			state->run++;
-			state->scheduler->ScheduleJob({SearchTaskType::MAIN, 0, 0, state->run}, make_uniq<State::MainJob>(*state));
+			if (!resume) {
+				state->context_tasks.clear();
+				state->scheduler = make_uniq<SearchScheduler>(
+				    state->budget, 100000, state->collect_trace ? &state->events : nullptr, stage.id.index);
+				state->run++;
+				state->scheduler->ScheduleJob({SearchTaskType::MAIN, 0, 0, state->run},
+				                              make_uniq<State::MainJob>(*state));
+			}
 			auto result = state->scheduler->ExecuteTasks();
 			if (result == SchedulerResult::BUDGET_EXHAUSTED) {
 				if (!state->optimization_started) {
 					state->RefreshRoot();
+				}
+				if (!state->pricing_dispatched && work.IsSearchStopped()) {
+					state->suspended_revision = state->memo.GetRevision();
 				}
 				auto best = state->contexts[state->root_context.index]->best;
 				state->running = false;

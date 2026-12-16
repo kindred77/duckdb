@@ -705,8 +705,9 @@ struct NativePhysicalCandidateProvider::State {
 		           LogicalOperatorType::LOGICAL_DUMMY_SCAN;
 	}
 
-	vector<NativePhysicalImplementation> Implementations(GroupExpressionId expression,
-	                                                     NativeCandidateWork &work) const {
+	vector<NativePhysicalImplementation>
+	Implementations(GroupExpressionId expression, NativeCandidateWork &work,
+	                optional_ptr<ImplementationTemplateCursor> cursor = nullptr) const {
 		const auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
 		if (op.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
 			return {HasDummyValuesInput(expression) && op.Cast<LogicalExpressionGet>().IsFoldable()
@@ -715,15 +716,18 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		bool filter_source = false;
 		if (op.type == LogicalOperatorType::LOGICAL_FILTER && memo.GetChildGroups(expression).size() == 1) {
-			for (auto child : memo.GetLogicalGroupExpressions(memo.GetChildGroups(expression)[0])) {
-				work.Step();
-				const auto &source = memo.GetOperatorSnapshot(child).GetOperator();
-				if (source.type == LogicalOperatorType::LOGICAL_GET &&
-				    source.Cast<LogicalGet>().function.get_staged_filter) {
-					filter_source = true;
-					break;
-				}
+			ImplementationTemplateCursor local;
+			auto &scan = cursor ? *cursor : local;
+			if (scan.inputs.empty()) {
+				scan.inputs = memo.GetLogicalGroupExpressions(memo.GetChildGroups(expression)[0]);
 			}
+			for (; !scan.matched_input && scan.next_input < scan.inputs.size(); scan.next_input++) {
+				work.Step();
+				const auto &source = memo.GetOperatorSnapshot(scan.inputs[scan.next_input]).GetOperator();
+				scan.matched_input = source.type == LogicalOperatorType::LOGICAL_GET &&
+				                     source.Cast<LogicalGet>().function.get_staged_filter;
+			}
+			filter_source = scan.matched_input;
 		}
 		return NativeImplementations(op, filter_source, memo.GetChildGroups(expression).size());
 	}
@@ -4891,32 +4895,35 @@ vector<SearchCandidate> NativePhysicalCandidateProvider::GetSeedCandidates(Group
 	return result;
 }
 
-ImplementationTemplateBatch NativePhysicalCandidateProvider::GetImplementationTemplates(GroupExpressionId expression,
-                                                                                        SearchBudget &budget) {
-	ImplementationTemplateBatch result;
+bool NativePhysicalCandidateProvider::AppendImplementationTemplates(GroupExpressionId expression, SearchBudget &budget,
+                                                                    ImplementationTemplateCursor &cursor) {
+	idx_t position = 0;
 	NativeCandidateWork work {budget, false};
 	try {
 		const auto version = state->GetVersion();
-		for (auto implementation : state->Implementations(expression, work)) {
+		for (auto implementation : state->Implementations(expression, work, cursor)) {
 			const auto variants = implementation == NativePhysicalImplementation::SAMPLE ||
 			                              implementation == NativePhysicalImplementation::SAMPLE_SCAN ||
 			                              implementation == NativePhysicalImplementation::MATERIALIZED_CTE
 			                          ? idx_t(2)
 			                          : idx_t(1);
 			for (idx_t variant = 0; variant < variants; variant++) {
+				if (position++ < cursor.expressions.size()) {
+					continue;
+				}
 				work.Step();
 				PhysicalExpressionDescriptor physical;
 				physical.origin = expression;
 				physical.implementation = EncodeNativePhysicalOperator(implementation, variant);
 				physical.implementation_version = version;
 				physical.optimization_level = GetOptimizationLevel(expression, physical.implementation);
-				result.expressions.push_back({std::move(physical), state->memo.GetChildGroups(expression)});
+				cursor.expressions.push_back({std::move(physical), state->memo.GetChildGroups(expression)});
 			}
 		}
 	} catch (const NativeCandidateBudgetExhausted &) {
-		result.complete = false;
+		return false;
 	}
-	return result;
+	return true;
 }
 
 SearchCandidateBatch NativePhysicalCandidateProvider::PrepareCandidate(GroupExpressionId physical_expression,

@@ -658,28 +658,28 @@ struct MemoSearch::State {
 			if (version != search.CurrentVersion() || !search.memo.IsCurrentLogicalExpression(expression, identity)) {
 				return SearchJobResult::COMPLETED;
 			}
-			if (!batch) {
-				const auto memo_version = search.CurrentVersion();
-				const auto provider_version = search.implementations->GetVersion();
-				batch = search.implementations->GetImplementationTemplates(expression, search.budget);
-				if (search.CurrentVersion() != memo_version ||
-				    search.implementations->GetVersion() != provider_version) {
+			if (!generated) {
+				const auto current = search.implementations->GetVersion();
+				if (provider_version && *provider_version != current) {
 					throw InternalException("Inputs changed during CBO implementation");
 				}
-				if (batch->expressions.size() > 100000) {
+				provider_version = current;
+				generated = search.implementations->AppendImplementationTemplates(expression, search.budget, cursor);
+				if (search.CurrentVersion() != version || search.implementations->GetVersion() != current) {
+					throw InternalException("Inputs changed during CBO implementation");
+				}
+				if (cursor.expressions.size() > 100000) {
 					throw InvalidInputException("CBO implementation template limit exceeded");
 				}
-			}
-			if (!batch->complete) {
-				if (!search.budget.IsExhausted()) {
-					throw InternalException("Incomplete implementation templates without exhausted budget");
+				if (!generated) {
+					if (!search.budget.IsExhausted()) {
+						throw InternalException("Incomplete implementation templates without exhausted budget");
+					}
+					return SearchJobResult::YIELD;
 				}
-				// The factory returns a prefix without a continuation. Retry before publishing any of it.
-				batch.reset();
-				return SearchJobResult::YIELD;
 			}
-			while (next < batch->expressions.size()) {
-				auto &entry = batch->expressions[next];
+			while (next < cursor.expressions.size()) {
+				auto &entry = cursor.expressions[next];
 				if (entry.physical.origin != expression || entry.physical.enforcer ||
 				    entry.physical.implementation_version != search.implementations->GetVersion()) {
 					throw InternalException("Invalid CBO implementation template");
@@ -712,7 +712,9 @@ struct MemoSearch::State {
 		State &search;
 		GroupExpressionId expression;
 		const idx_t identity;
-		optional<ImplementationTemplateBatch> batch;
+		ImplementationTemplateCursor cursor;
+		optional<idx_t> provider_version;
+		bool generated = false;
 		idx_t next = 0;
 		idx_t insert_work = 0;
 		const Version version;
