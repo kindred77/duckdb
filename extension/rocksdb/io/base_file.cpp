@@ -158,6 +158,12 @@ struct Page {
 	Hash digest;
 };
 
+// BaseSegmentLayout verifies contiguous, ordered page coverage before any reader can use it.
+auto FindBasePage(const vector<Page> &pages, idx_t first) {
+	return std::lower_bound(pages.begin(), pages.end(), first,
+	                        [](const Page &page, idx_t row) { return page.first_row + page.row_count <= row; });
+}
+
 Page ReadPageMetadata(Cursor &directory, uint8_t physical_type, const BaseFileOptions &options) {
 	Page page;
 	page.first_row = directory.UInt(8);
@@ -1191,9 +1197,7 @@ void BaseSegmentReader::ReadRange(idx_t first, idx_t count, DataChunk &output,
 	auto metrics = s.metrics;
 	for (idx_t col = 0; col < s.columns.size(); ++col) {
 		const auto &pages = s.columns[col];
-		auto cursor = std::lower_bound(pages.begin(), pages.end(), first, [](const Page &page, idx_t row) {
-			return page.first_row + page.row_count <= row;
-		});
+		auto cursor = FindBasePage(pages, first);
 		const bool transfer =
 		    !s.retained_owner && cursor != pages.end() && cursor->first_row == first && cursor->row_count == count;
 		DataChunk column;
@@ -1283,10 +1287,7 @@ void BaseSegmentReader::ReadSelected(std::span<const uint32_t> rows, DataChunk &
 				if (scan_metrics) {
 					++scan_metrics->base_selection_page_probes;
 				}
-				const auto page =
-				    std::lower_bound(pages.begin(), pages.end(), rows[probe], [](const Page &candidate, idx_t row) {
-					    return candidate.first_row + candidate.row_count <= row;
-				    });
+				const auto page = FindBasePage(pages, rows[probe]);
 				Require(page != pages.end() && rows[probe] >= page->first_row, "Base selected row has no page");
 				selected[idx_t(page - pages.begin())].push_back({rows[probe] - page->first_row, probe});
 			}
@@ -1320,10 +1321,8 @@ idx_t BaseSegmentReader::LogicalPageBytes(uint32_t column_id, idx_t first, idx_t
 		size = Add(size, 4);
 	}
 	idx_t next = first;
-	for (const auto &page : pages) {
-		if (page.first_row + page.row_count <= first) {
-			continue;
-		}
+	for (auto cursor = FindBasePage(pages, first); cursor != pages.end(); ++cursor) {
+		const auto &page = *cursor;
 		if (page.first_row >= end) {
 			break;
 		}

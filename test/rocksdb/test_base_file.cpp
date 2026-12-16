@@ -163,11 +163,22 @@ TEST_CASE("Base logical page lengths normalize physical pagination without decod
 	for (idx_t column = 0; column < 4; ++column) {
 		REQUIRE(reader.LogicalPageBytes(columns[column].column_id, 7, 17) == expected[column]);
 		REQUIRE(expected[column] == 64 + ColumnPageDecodedSize(input.data[column], 0, 17, options.max_page_bytes));
+		for (idx_t first = 0; first < 17; first += options.page_rows) {
+			for (idx_t end = first; end < 17;) {
+				end = MinValue<idx_t>(end + options.page_rows, 17);
+				const auto size = ColumnPageDecodedSize(input.data[column], first, end - first, options.max_page_bytes);
+				REQUIRE(reader.LogicalPageBytes(columns[column].column_id, 7 + first, end - first) == 64 + size);
+			}
+		}
 	}
 	REQUIRE(reader.Metrics().payload_bytes == 0);
 	REQUIRE(reader.Metrics().pages_decoded == 0);
 	REQUIRE(reader.LogicalPageBytes(1, 7, 3) == 89);
 	REQUIRE_THROWS(reader.LogicalPageBytes(1, 8, 2));
+	REQUIRE_THROWS(reader.LogicalPageBytes(1, 21, 3));
+	REQUIRE_THROWS(reader.LogicalPageBytes(1, 22, 1));
+	REQUIRE_THROWS(reader.LogicalPageBytes(1, 24, 1));
+	REQUIRE_THROWS(reader.LogicalPageBytes(1, 6, 4));
 	REQUIRE_THROWS(reader.LogicalPageBytes(1, 7, 0));
 	REQUIRE_THROWS(reader.LogicalPageBytes(5, 7, 17));
 }
