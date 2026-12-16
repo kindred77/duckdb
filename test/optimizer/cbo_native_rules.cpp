@@ -536,6 +536,56 @@ TEST_CASE("CSE preserves wide grouping sets and opposite aggregate orderings acr
 	con.Rollback();
 }
 
+TEST_CASE("Nested CSE resumes within a single scalar tree and compares both operands",
+          "[cbo][cbo_native_rules][cbo_cse_deep]") {
+	const idx_t depth = GENERATE(24, 40);
+	const idx_t slice = GENERATE(63, 64, 65);
+	CAPTURE(depth, slice);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	string expr = "i";
+	for (idx_t i = 0; i < depth; i++) {
+		expr = "sign(" + expr + ")";
+	}
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT " + expr + " AS a, " + expr + " AS b FROM range(-1,2) t(i)");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Optimizer optimizer(*planner.binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeCommonSubExpressionRules(registry);
+	for (const bool sliced : {false, true}) {
+		CAPTURE(sliced);
+		auto shared = GenerateDenseCSE(planner, *con.context, optimizer, registry, sliced, slice, 1024, 100000);
+		REQUIRE(shared->children.at(0)->expressions.size() == 1);
+		auto &projection = *shared->children.at(0);
+		optional_ptr<const Expression> current = *projection.expressions[0];
+		for (idx_t i = 0; i < depth; i++) {
+			REQUIRE(current->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION);
+			const auto &function = current->Cast<BoundFunctionExpression>();
+			REQUIRE(function.GetChildren().size() == 1);
+			current = *function.GetChildren()[0];
+		}
+		REQUIRE(current->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF);
+		CHECK(current->Cast<BoundColumnRefExpression>().Binding() ==
+		      projection.children.at(0)->GetColumnBindings().at(0));
+		REQUIRE(shared->expressions.size() == 2);
+		for (auto &output : shared->expressions) {
+			CHECK(output->Cast<BoundColumnRefExpression>().Binding().column_index == ProjectionIndex(0));
+		}
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(shared)));
+		REQUIRE_NO_FAIL(*result);
+		auto &rows = result->Collection();
+		REQUIRE(rows.Count() == 3);
+		for (idx_t row = 0; row < 3; row++) {
+			CHECK(rows.GetValue(0, row) == Value::TINYINT(int8_t(row) - 1));
+			CHECK(rows.GetValue(1, row) == rows.GetValue(0, row));
+		}
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO common expression candidates share evaluation and keep the original plan",
           "[cbo][cbo_native_rules][cbo_cse_candidate]") {
 	const idx_t profile = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
