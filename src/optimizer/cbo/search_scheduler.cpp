@@ -155,6 +155,7 @@ struct SearchScheduler::Task {
 	vector<SearchTaskId> dependencies;
 	vector<SearchTaskId> waiters;
 	idx_t pending = 0;
+	idx_t reserved_edges = 0;
 	bool complete = false;
 	bool queued = false;
 	bool running = false;
@@ -273,10 +274,35 @@ SearchScheduler::DependencyCheck SearchScheduler::CheckDependencyCycle(SearchTas
 	return DependencyCheck::ACYCLIC;
 }
 
+bool SearchScheduler::ScheduleChildren(SearchTaskId parent_id,
+                                       vector<pair<SearchTaskKey, unique_ptr<SearchJob>>> &children) {
+	auto &parent = GetTask(parent_id);
+	if (!parent.running || parent.reserved_edges > children.size()) {
+		throw InternalException("Invalid CBO child task batch");
+	}
+	// Fresh tasks have no outgoing edges. Charge the same one visit per edge as CheckDependencyCycle.
+	while (parent.reserved_edges < children.size()) {
+		if (!budget.TryConsumeWork(SearchWork::DEPENDENCY)) {
+			return false;
+		}
+		parent.reserved_edges++;
+	}
+	for (auto &child : children) {
+		auto next = tasks.size();
+		auto id = ScheduleJob(child.first, std::move(child.second));
+		if (id.index != next) {
+			throw InternalException("Duplicate CBO child task key");
+		}
+		LinkDependency(parent_id, id);
+	}
+	parent.reserved_edges = 0;
+	children.clear();
+	return true;
+}
+
 bool SearchScheduler::AddDependency(SearchTaskId parent_id, SearchTaskId dependency_id) {
 	budget.CheckInterrupt();
 	auto &parent = GetTask(parent_id);
-	auto &dependency = GetTask(dependency_id);
 	if (std::find(parent.dependencies.begin(), parent.dependencies.end(), dependency_id) != parent.dependencies.end()) {
 		return true;
 	}
@@ -287,6 +313,13 @@ bool SearchScheduler::AddDependency(SearchTaskId parent_id, SearchTaskId depende
 	if (check == DependencyCheck::CYCLE) {
 		throw InvalidInputException("CBO task dependency would create a cycle");
 	}
+	LinkDependency(parent_id, dependency_id);
+	return true;
+}
+
+void SearchScheduler::LinkDependency(SearchTaskId parent_id, SearchTaskId dependency_id) {
+	auto &parent = GetTask(parent_id);
+	auto &dependency = GetTask(dependency_id);
 	if (parent.complete || failed) {
 		throw InternalException("Cannot change dependencies of a completed or failed CBO task");
 	}
@@ -297,7 +330,6 @@ bool SearchScheduler::AddDependency(SearchTaskId parent_id, SearchTaskId depende
 		parent.waiting = true;
 		RecordEvent(SearchEventType::WAITING, parent_id, dependency_id);
 	}
-	return true;
 }
 
 SchedulerResult SearchScheduler::ExecuteTasks() {
