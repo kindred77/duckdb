@@ -3035,34 +3035,25 @@ TEST_CASE("CBO CTE registration follows producer aliases and rejects rolled-back
 	};
 	auto left = definition(1, false);
 	auto left_input = memo.GetChildGroups(memo.GetRepresentativeExpressionId(left))[0];
-	auto observe = make_shared_ptr<std::function<void()>>();
-	Parser guard_parser(*con.context);
-	guard_parser.ParseQuery("SELECT 1+2");
-	Planner guard_planner(*con.context);
-	guard_planner.CreatePlan(std::move(guard_parser.statements[0]));
-	auto &guard = guard_planner.plan->expressions[0]->Cast<BoundFunctionExpression>();
-	guard.BindInfoMutable() = make_uniq<RegistrationCopyGuardData>(observe);
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider provider(*con.context, memo, budget);
 	auto right = definition(3, true);
 	auto right_input = memo.GetChildGroups(memo.GetRepresentativeExpressionId(right))[0];
-	// Observe the remapping of the producer that becomes an alias.
-	guard_planner.plan->children[0] = memo.CopyRepresentativePlan(right_input);
-	guard_planner.plan->ResolveOperatorTypes();
-	memo.InsertLogicalPlan(std::move(guard_planner.plan));
 	REQUIRE(memo.ResolveGroup(left_input) != memo.ResolveGroup(right_input));
 	CHECK_THROWS_WITH(provider.GetVersion(), Catch::Contains("Ambiguous native CTE producer"));
 	CHECK_THROWS_WITH(provider.GetVersion(), Catch::Contains("Ambiguous native CTE producer"));
 	if (rollback) {
 		bool saw_current = false;
-		*observe = [&]() {
+		auto reject_registration = [&]() {
+			if (memo.ResolveGroup(left_input) != memo.ResolveGroup(right_input)) {
+				return;
+			}
 			provider.GetVersion();
 			saw_current = true;
 			throw InvalidInputException("reject after source registration");
 		};
-		CHECK_THROWS_WITH(memo.MergeGroups(left_input, right_input),
+		CHECK_THROWS_WITH(memo.MergeGroups(left_input, right_input, {}, reject_registration),
 		                  Catch::Contains("reject after source registration"));
-		*observe = {};
 		REQUIRE(saw_current);
 		REQUIRE(memo.ResolveGroup(left_input) != memo.ResolveGroup(right_input));
 		CHECK_THROWS_WITH(provider.GetVersion(), Catch::Contains("Ambiguous native CTE producer"));

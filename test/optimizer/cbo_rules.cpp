@@ -3238,6 +3238,7 @@ TEST_CASE("CBO interrupts correlated scope traversal and wide scalar hash rebuil
 	const bool hashing = GENERATE(false, true);
 	CAPTURE(hashing);
 	Memo memo;
+	auto input = hashing ? memo.InsertLogicalPlan(RuleConstant(2, 42)) : GroupId();
 	auto wide = [&](idx_t table) {
 		vector<unique_ptr<Expression>> expressions;
 		for (idx_t i = 0; i < 256; i++) {
@@ -3251,11 +3252,15 @@ TEST_CASE("CBO interrupts correlated scope traversal and wide scalar hash rebuil
 			expressions.push_back(std::move(nested));
 		}
 		auto node = make_uniq<LogicalProjection>(TableIndex(table), std::move(expressions));
-		node->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		if (hashing) {
+			node->children.push_back(memo.CopyRepresentativePlan(input));
+		} else {
+			node->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		}
 		return memo.InsertLogicalPlan(std::move(node));
 	};
 	auto original = wide(1);
-	auto left = hashing ? memo.InsertLogicalPlan(RuleConstant(2, 42)) : original;
+	auto left = hashing ? input : original;
 	auto right = hashing ? memo.InsertLogicalPlan(RuleConstant(3, 42)) : wide(3);
 	auto version = memo.GetVersion();
 	idx_t checks = 0;
@@ -3283,7 +3288,9 @@ TEST_CASE("CBO interrupts large member merges and index rebuilds without backing
           "[cbo][cbo_history_normalization]") {
 	const bool rebuilding = GENERATE(false, true);
 	CAPTURE(rebuilding);
-	Memo memo;
+	MemoProfile profile;
+	Memo memo(1000, 100000, &profile);
+	auto &hashes = profile.counters[static_cast<idx_t>(MemoProfileKind::HASH)].calls;
 	auto left = memo.InsertLogicalPlan(RuleConstant(1, 7));
 	auto right = memo.InsertLogicalPlan(RuleConstant(2, 8));
 	auto inputs = memo.GetChildGroups(memo.GetRepresentativeExpressionId(left));
@@ -3307,7 +3314,7 @@ TEST_CASE("CBO interrupts large member merges and index rebuilds without backing
 		bool merged = memo.ResolveGroup(left) == memo.ResolveGroup(right);
 		auto &checks = merged ? after : before;
 		checks++;
-		if (merged == rebuilding && checks == 3) {
+		if (merged == rebuilding && checks == (rebuilding ? 1 : 3)) {
 			throw InterruptException();
 		}
 	};
@@ -3315,7 +3322,7 @@ TEST_CASE("CBO interrupts large member merges and index rebuilds without backing
 	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
 	if (rebuilding) {
 		CHECK(before == 1);
-		CHECK(after == 3);
+		CHECK(after == 1);
 	} else {
 		CHECK(before == 3);
 		CHECK(after == 0);
@@ -3325,14 +3332,104 @@ TEST_CASE("CBO interrupts large member merges and index rebuilds without backing
 	CHECK(memo.InsertLogicalPlan(RuleConstant(1, 7)) == left);
 	CHECK(memo.InsertLogicalPlan(RuleConstant(2, 8)) == right);
 	CHECK(memo.GetVersion() == version);
+	const auto initial = hashes;
 	memo.MergeGroups(left, right);
+	CHECK(hashes == initial);
 	CHECK(memo.ResolveGroup(left) == memo.ResolveGroup(right));
 	CHECK(memo.GetLogicalGroupExpressions(left).size() == original.size() + 1);
 }
 
+TEST_CASE("CBO rehashes renamed projection inputs without copying independent scalar siblings",
+          "[cbo][cbo_history_normalization]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto left = memo.InsertLogicalPlan(RuleConstant(1, 7));
+	auto right = memo.InsertLogicalPlan(RuleConstant(2, 7));
+	auto local = make_shared_ptr<std::function<void()>>();
+	auto independent = make_shared_ptr<std::function<void()>>();
+	auto parent = [&](idx_t table) {
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT 1+2, 1+2, 1+2");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto &plan = planner.plan;
+		plan->children[0] = RuleConstant(table, 7);
+		for (idx_t i = 0; i < plan->expressions.size(); i++) {
+			auto &function = plan->expressions[i]->Cast<BoundFunctionExpression>();
+			function.BindInfoMutable() = make_uniq<HistoryCopyGuardData>(i == 0 ? local : independent);
+			if (i < 2) {
+				auto binding = ColumnBinding(TableIndex(i == 0 ? table : 2), ProjectionIndex(0));
+				function.GetChildrenMutable()[0] =
+				    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, binding, i);
+			}
+		}
+		return memo.InsertLogicalPlan(std::move(plan));
+	};
+	auto original = parent(2);
+	idx_t renamed = 0;
+	idx_t unchanged = 0;
+	*local = [&]() {
+		renamed++;
+	};
+	*independent = [&]() {
+		unchanged++;
+	};
+	memo.MergeGroups(left, right);
+	*local = {};
+	*independent = {};
+	CHECK(renamed == 1);
+	CHECK(unchanged == 0);
+	auto version = memo.GetVersion();
+	CHECK(parent(1) == original);
+	CHECK(memo.GetVersion() == version);
+	con.Rollback();
+}
+
+TEST_CASE("CBO reindexes only dependent parents across successive group merges", "[cbo][cbo_history_normalization]") {
+	MemoProfile profile;
+	Memo memo(1000, 100000, &profile);
+	auto &hashes = profile.counters[static_cast<idx_t>(MemoProfileKind::HASH)].calls;
+	auto left = memo.InsertLogicalPlan(RuleConstant(1, 7));
+	auto right = memo.InsertLogicalPlan(RuleConstant(2, 8));
+	auto final_group = memo.InsertLogicalPlan(RuleConstant(3, 9));
+	auto parent = [&](GroupId child, idx_t table) {
+		auto node = RuleConstant(table, 42);
+		node->children[0] = memo.CopyRepresentativePlan(child);
+		return memo.InsertLogicalPlan(std::move(node));
+	};
+	auto root = parent(right, 10);
+	auto top = parent(root, 11);
+	vector<GroupId> unrelated;
+	for (idx_t i = 0; i < 192; i++) {
+		unrelated.push_back(parent(final_group, 20 + i));
+	}
+	const auto initial = hashes;
+	memo.MergeGroups(left, right);
+	CHECK(hashes == initial + 2);
+	CHECK(parent(left, 10) == root);
+	CHECK(parent(root, 11) == top);
+	for (idx_t i = 0; i < unrelated.size(); i++) {
+		REQUIRE(parent(final_group, 20 + i) == unrelated[i]);
+	}
+	const auto version = memo.GetVersion();
+	memo.MergeGroups(final_group, left);
+	CHECK(parent(final_group, 10) == root);
+	CHECK(parent(root, 11) == top);
+	CHECK(memo.GetVersion() == version + 1);
+}
+
 TEST_CASE("CBO restores transitive parent versions after interrupted congruence closure",
           "[cbo][cbo_history_normalization]") {
+	const bool sparse = GENERATE(false, true);
+	CAPTURE(sparse);
 	Memo memo;
+	if (sparse) {
+		for (int32_t i = 0; i < 192; i++) {
+			memo.InsertLogicalPlan(RuleConstant(20, 500 + i));
+		}
+	}
 	auto left = memo.InsertLogicalPlan(RuleConstant(1, 7));
 	auto right = memo.InsertLogicalPlan(RuleConstant(2, 8));
 	auto parent = [&](GroupId child, idx_t table, int32_t value) {
@@ -3351,6 +3448,7 @@ TEST_CASE("CBO restores transitive parent versions after interrupted congruence 
 	}
 	auto original = memo.GetLogicalPropertiesVersion(top);
 	auto revision = memo.GetRevision();
+	auto version = memo.GetVersion();
 	idx_t stop = 0;
 	bool saw_parent_merge = false;
 	bool saw_input_merge = false;
@@ -3377,6 +3475,10 @@ TEST_CASE("CBO restores transitive parent versions after interrupted congruence 
 			CHECK(memo.GetLogicalPropertiesVersion(top) == original);
 			CHECK(memo.ResolveGroup(a) != memo.ResolveGroup(b));
 			CHECK(memo.ResolveGroup(left) != memo.ResolveGroup(right));
+			REQUIRE(parent(left, 10, 42) == a);
+			REQUIRE(parent(right, 10, 42) == b);
+			REQUIRE(parent(b, 11, 43) == top);
+			REQUIRE(memo.GetVersion() == version);
 			for (idx_t i = 0; i < parents.size(); i++) {
 				REQUIRE(memo.GetLogicalPropertiesVersion(parents[i]) == versions[i]);
 			}
@@ -3458,7 +3560,9 @@ TEST_CASE("CBO generated binding history follows retired roots and retains new c
 	REQUIRE(guard_planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
 	auto &guarded = guard_planner.plan->expressions[0]->Cast<BoundFunctionExpression>();
 	guarded.BindInfoMutable() = make_uniq<HistoryCopyGuardData>(observe);
-	// The right input changes coordinates during the merge, forcing a remapped copy.
+	// Read a renamed input so hashing must copy the nested scalar.
+	guarded.GetChildrenMutable()[0] =
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(2), ProjectionIndex(0)));
 	guard_planner.plan->children[0] = memo.CopyRepresentativePlan(right);
 	guard_planner.plan->ResolveOperatorTypes();
 	auto guard_group = memo.InsertLogicalPlan(std::move(guard_planner.plan));
@@ -3467,14 +3571,20 @@ TEST_CASE("CBO generated binding history follows retired roots and retains new c
 	auto left_members = memo.GetLogicalMembersVersion(left);
 	auto right_members = memo.GetLogicalMembersVersion(right);
 	auto root_members = memo.GetLogicalMembersVersion(right_root);
-	bool saw_retired = false;
 	*observe = [&]() {
-		saw_retired = memo.ResolveExpression(retired) != retired;
-		throw InvalidInputException("reject after duplicate retirement");
+		throw InvalidInputException("reject while staging parent keys");
 	};
-	REQUIRE_THROWS_WITH(memo.MergeGroups(left, right), Catch::Contains("reject after duplicate retirement"));
+	REQUIRE_THROWS_WITH(memo.MergeGroups(left, right), Catch::Contains("reject while staging parent keys"));
 	*observe = {};
-	CHECK(saw_retired);
+	CHECK(memo.ResolveGroup(left) != memo.ResolveGroup(right));
+	CHECK(memo.ResolveExpression(retired) == retired);
+	auto reject_retired = [&]() {
+		if (memo.ResolveExpression(retired) != retired) {
+			throw InvalidInputException("reject after duplicate retirement");
+		}
+	};
+	REQUIRE_THROWS_WITH(memo.MergeGroups(left, right, {}, reject_retired),
+	                    Catch::Contains("reject after duplicate retirement"));
 	CHECK(memo.GetLogicalMembersVersion(left) == left_members);
 	CHECK(memo.GetLogicalMembersVersion(right) == right_members);
 	CHECK(memo.GetLogicalMembersVersion(right_root) == root_members);

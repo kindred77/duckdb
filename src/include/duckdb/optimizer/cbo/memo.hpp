@@ -287,6 +287,8 @@ private:
 	struct GroupExpression {
 		GroupId group;
 		GroupExpressionId duplicate;
+		//! Last published logical index key. Provisional merges leave it unchanged.
+		hash_t indexed_hash = 0;
 		unordered_map<idx_t, SearchState> search_states;
 		optional<ExpressionOrigin> origin;
 		unique_ptr<NativeOperatorSnapshot> snapshot;
@@ -342,7 +344,8 @@ private:
 	void MergeGroupsWithOutputMapping(GroupId left, GroupId right, vector<idx_t> mapping, MergeState &merge);
 	void ComposeSlots(SlotMappingProgress &state, const std::function<void()> &checkpoint) const;
 	bool HasIdentityOutputPath(GroupId group, const std::function<void()> &checkpoint) const;
-	void RebuildExpressionIndex(MergeState &merge);
+	void ReindexParents(MergeState &merge);
+	void PublishExpressionBuckets(unordered_map<hash_t, vector<GroupExpressionId>> &buckets, MergeState &merge);
 	idx_t AdvanceLogicalRevision();
 	void InvalidateLogicalProperties(GroupId group, optional_ptr<MergeState> merge = nullptr);
 	void RemoveLogicalParents(idx_t first_group);

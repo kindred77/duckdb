@@ -1157,6 +1157,7 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 	                             ? source_occurrence
 	                             : (expression->snapshot->RequiresSeparateEvaluation() ? expressions.size() + 1 : 0);
 	auto hash = HashGroupExpression(*expression);
+	expression->indexed_hash = hash;
 	auto bucket = index.find(hash);
 	if (bucket != index.end()) {
 		for (auto id : bucket->second) {
@@ -1274,18 +1275,68 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 	return {result, GroupExpressionId(old_expressions)};
 }
 
-void Memo::RemapInputBindings(const GroupExpression &expression, LogicalOperator &node) const {
+class MemoInputRemap {
+public:
+	void Add(ColumnBinding from, ColumnBinding to) {
+		auto inserted = replacements.emplace(from, to);
+		if (!inserted.second && inserted.first->second != to) {
+			throw InternalException("Ambiguous Memo input binding mapping");
+		}
+	}
+
+	void Apply(unique_ptr<Expression> &expr) const {
+		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+		    expr, [&](BoundColumnRefExpression &reference, unique_ptr<Expression> &slot) {
+			    if (auto target = Lookup(reference)) {
+				    slot = reference.WithBinding(*target);
+			    }
+		    });
+	}
+
+	hash_t HashProjectionItem(const Expression &expr, const std::function<void()> &step) const {
+		if (expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			auto &ref = expr.Cast<BoundColumnRefExpression>();
+			auto target = Lookup(ref);
+			return target ? ref.WithBinding(*target)->Hash() : expr.Hash();
+		}
+		bool changed = false;
+		ExpressionIterator::VisitExpression<BoundColumnRefExpression>(expr, [&](const BoundColumnRefExpression &ref) {
+			step();
+			if (Lookup(ref)) {
+				changed = true;
+			}
+		});
+		if (!changed) {
+			return expr.Hash();
+		}
+		auto copy = expr.Copy();
+		Apply(copy);
+		return copy->Hash();
+	}
+
+private:
+	optional_ptr<const ColumnBinding> Lookup(const BoundColumnRefExpression &ref) const {
+		if (ref.Depth()) {
+			return nullptr;
+		}
+		auto entry = replacements.find(ref.Binding());
+		if (entry == replacements.end() || entry->second == ref.Binding()) {
+			return nullptr;
+		}
+		return entry->second;
+	}
+
 	column_binding_map_t<ColumnBinding> replacements;
+};
+
+void Memo::RemapInputBindings(const GroupExpression &expression, LogicalOperator &node) const {
+	MemoInputRemap remap;
 	for (idx_t i = 0; i < expression.children.size(); i++) {
 		const auto &bindings = GetCachedOutputBindings(expression.children[i]);
 		auto slots = GetOutputSlotMapping(expression.children[i]);
 		auto &original = expression.snapshot->GetChildOutputBindings()[i];
 		for (idx_t j = 0; j < original.size(); j++) {
-			auto target = bindings[slots[j]];
-			auto inserted = replacements.emplace(original[j], target);
-			if (!inserted.second && inserted.first->second != target) {
-				throw InternalException("Ambiguous Memo input binding mapping");
-			}
+			remap.Add(original[j], bindings[slots[j]]);
 		}
 		auto projection = LogicalOperatorVisitor::GetProjectionMap(node, i);
 		if (projection &&
@@ -1304,18 +1355,8 @@ void Memo::RemapInputBindings(const GroupExpression &expression, LogicalOperator
 			}
 		}
 	}
-	LogicalOperatorVisitor::EnumerateExpressions(node, [&](optional_ptr<unique_ptr<Expression>> expr) {
-		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
-		    *expr, [&](BoundColumnRefExpression &reference, unique_ptr<Expression> &slot) {
-			    if (reference.Depth() != 0) {
-				    return;
-			    }
-			    auto entry = replacements.find(reference.Binding());
-			    if (entry != replacements.end()) {
-				    slot = reference.WithBinding(entry->second);
-			    }
-		    });
-	});
+	LogicalOperatorVisitor::EnumerateExpressions(
+	    node, [&](optional_ptr<unique_ptr<Expression>> expr) { remap.Apply(*expr); });
 }
 
 unique_ptr<LogicalOperator> Memo::CopyOperatorWithRemappedInputs(const GroupExpression &expression) const {
@@ -1530,7 +1571,8 @@ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOp
 }
 
 struct Memo::MergeState {
-	explicit MergeState(const std::function<void()> &check_interrupt) : check_interrupt(check_interrupt) {
+	MergeState(const std::function<void()> &check_interrupt, idx_t groups)
+	    : check_interrupt(check_interrupt), affected_parents(groups, false) {
 	}
 
 	void Step() {
@@ -1566,6 +1608,7 @@ struct Memo::MergeState {
 	unordered_map<idx_t, Representative> representatives;
 	unordered_map<idx_t, vector<GroupExpressionId>> members;
 	unordered_map<idx_t, Versions> versions;
+	vector<bool> affected_parents;
 	vector<pair<GroupExpressionId, GroupExpressionId>> duplicate_changes;
 };
 
@@ -1606,6 +1649,7 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression, optional_ptr
 		const auto &captured = expression.snapshot->GetOperator();
 		unique_ptr<LogicalOperator> remapped;
 		optional_ptr<const LogicalOperator> normalized;
+		optional<MemoInputRemap> projection_remap;
 		// The filter hash uses the predicates but does not read the projection map.
 		// Projections and aggregates have no input projection maps to normalize.
 		if ((captured.type == LogicalOperatorType::LOGICAL_FILTER ||
@@ -1638,6 +1682,14 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression, optional_ptr
 				}
 			}
 			if (unchanged) {
+				normalized = captured;
+			} else if (captured.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+				// The projection hash only needs scalar values and the original table index.
+				projection_remap.emplace();
+				for (idx_t i = 0; i < original.size(); i++) {
+					step();
+					projection_remap->Add(original[i], bindings[slots[i]]);
+				}
 				normalized = captured;
 			}
 		}
@@ -1769,6 +1821,13 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression, optional_ptr
 		}
 		default:
 			break;
+		}
+		if (projection_remap) {
+			for (auto &expr : captured.expressions) {
+				step();
+				hash = CombineHash(hash, projection_remap->HashProjectionItem(*expr, step));
+			}
+			return hash;
 		}
 		auto expressions = CollectOperatorExpressions(*normalized, step);
 		if (normalized.get() == &captured && expressions.size() == 1) {
@@ -2364,6 +2423,10 @@ void Memo::MergeGroupRepresentatives(GroupId left, GroupId right, const vector<i
 			logical_parents.insert(parent);
 		}
 	}
+	if (merge.affected_parents[right.index]) {
+		merge.affected_parents[right.index] = false;
+		merge.affected_parents[left.index] = true;
+	}
 	merge.SaveRepresentative(left, a);
 	merge.SaveRepresentative(right, b);
 	auto &absorbed = merge.representatives.at(right.index);
@@ -2427,23 +2490,110 @@ void Memo::MergeGroupsWithOutputMapping(GroupId left, GroupId right, vector<idx_
 	MergeGroupRepresentatives(left_root, right_root, actual_mapping, merge);
 }
 
-void Memo::RebuildExpressionIndex(MergeState &merge) {
+void Memo::PublishExpressionBuckets(unordered_map<hash_t, vector<GroupExpressionId>> &buckets, MergeState &merge) {
+	// Allocate missing buckets before replacing any published entries.
+	vector<hash_t> added;
+	added.reserve(buckets.size());
+	try {
+		for (auto &entry : buckets) {
+			merge.Step();
+			if (!entry.second.empty() && index.try_emplace(entry.first).second) {
+				added.push_back(entry.first);
+			}
+		}
+		if (merge.check_interrupt) {
+			merge.check_interrupt();
+		}
+	} catch (...) {
+		for (auto hash : added) {
+			index.erase(hash);
+		}
+		throw;
+	}
+	for (auto &entry : buckets) {
+		if (entry.second.empty()) {
+			index.erase(entry.first);
+			continue;
+		}
+		for (auto id : entry.second) {
+			expressions[id.index]->indexed_hash = entry.first;
+		}
+		index.at(entry.first).swap(entry.second);
+	}
+}
+
+void Memo::ReindexParents(MergeState &merge) {
 	auto &check_interrupt = merge.check_interrupt;
 	PlanningCallbackProfiler<0> timer(ProfileCounter(MemoProfileKind::REBUILD));
 	for (;;) {
+		// Only a changed input can alter an expression's normalized key. Parent links also cover passthrough ancestors.
+		// Use the size of the invalidation journal to choose between sorting touched keys and a sequential scan.
+		const bool dense = merge.versions.size() * 2 >= expressions.size();
 		unordered_map<hash_t, vector<GroupExpressionId>> rebuilt;
-		bool merged = false;
-		for (idx_t i = 0; i < expressions.size() && !merged; i++) {
-			if (check_interrupt && i % 64 == 0) {
-				check_interrupt();
+		vector<pair<idx_t, hash_t>> work;
+		if (dense) {
+			rebuilt.reserve(index.size());
+			work.reserve(expressions.size());
+		} else {
+			unordered_set<idx_t> changed;
+			for (auto &entry : merge.versions) {
+				merge.Step();
+				const auto parent = entry.first;
+				if (!merge.affected_parents[parent]) {
+					continue;
+				}
+				D_ASSERT(groups[parent]->parent == GroupId(parent));
+				for (auto id : groups[parent]->expressions) {
+					merge.Step();
+					auto &expression = *expressions[id.index];
+					if (!expression.snapshot) {
+						continue;
+					}
+					auto hash = HashGroupExpression(expression, merge);
+					changed.insert(id.index);
+					rebuilt.try_emplace(expression.indexed_hash);
+					rebuilt.try_emplace(hash);
+					work.emplace_back(id.index, hash);
+				}
 			}
-			// Merges move live members to their representative. Only retired logical members leave the list.
-			if (!expressions[i]->snapshot || expressions[i]->duplicate.IsValid()) {
+			for (auto &entry : merge.duplicate_changes) {
+				merge.Step();
+				rebuilt.try_emplace(expressions[entry.first.index]->indexed_hash);
+			}
+			// Preserve collisions with unchanged members. Replay in insertion order regardless of hash table order.
+			for (auto &entry : rebuilt) {
+				merge.Step();
+				auto original = index.find(entry.first);
+				if (original == index.end()) {
+					continue;
+				}
+				for (auto id : original->second) {
+					merge.Step();
+					if (!changed.count(id.index) && !expressions[id.index]->duplicate.IsValid()) {
+						work.emplace_back(id.index, entry.first);
+					}
+				}
+			}
+			std::sort(work.begin(), work.end());
+		}
+		bool merged = false;
+		const auto count = dense ? expressions.size() : work.size();
+		for (idx_t pos = 0; pos < count; pos++) {
+			merge.Step();
+			const auto i = dense ? pos : work[pos].first;
+			auto &expression = *expressions[i];
+			if (dense && (!expression.snapshot || expression.duplicate.IsValid())) {
 				continue;
 			}
 			auto id = GroupExpressionId(i);
-			auto group = ResolveGroup(expressions[i]->group);
-			auto hash = HashGroupExpression(*expressions[i], merge);
+			auto group = ResolveGroup(expression.group);
+			auto hash = dense ? expression.indexed_hash : work[pos].second;
+			if (dense && merge.affected_parents[group.index]) {
+				hash = HashGroupExpression(expression, merge);
+				if (hash != expression.indexed_hash) {
+					work.emplace_back(i, hash);
+				}
+			}
 			auto &bucket = rebuilt[hash];
 			bool duplicate = false;
 			idx_t comparisons = 0;
@@ -2518,15 +2668,24 @@ void Memo::RebuildExpressionIndex(MergeState &merge) {
 					break;
 				}
 			}
+			if (merged) {
+				break;
+			}
 			if (!duplicate) {
 				bucket.push_back(id);
 			}
 		}
 		if (!merged) {
+			if (!dense) {
+				PublishExpressionBuckets(rebuilt, merge);
+				return;
+			}
 			if (check_interrupt) {
 				check_interrupt();
 			}
-			// Publish only after congruence closure. No merge step mutates the alias index.
+			for (auto &item : work) {
+				expressions[item.first]->indexed_hash = item.second;
+			}
 			index.swap(rebuilt);
 			return;
 		}
@@ -2536,7 +2695,7 @@ void Memo::RebuildExpressionIndex(MergeState &merge) {
 void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping,
                        const std::function<void()> &check_interrupt) {
 	PlanningCallbackProfiler<0> timer(ProfileCounter(MemoProfileKind::MERGE));
-	MergeState merge(check_interrupt);
+	MergeState merge(check_interrupt, groups.size());
 	if (ResolveGroup(left) == ResolveGroup(right)) {
 		MergeGroupsWithOutputMapping(left, right, std::move(mapping), merge);
 		return;
@@ -2548,7 +2707,7 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping,
 		if (old_epoch == binding_epoch) {
 			return;
 		}
-		RebuildExpressionIndex(merge);
+		ReindexParents(merge);
 	} catch (...) {
 		for (auto entry = merge.duplicate_changes.rbegin(); entry != merge.duplicate_changes.rend(); entry++) {
 			expressions[entry->first.index]->duplicate = entry->second;
@@ -2631,6 +2790,10 @@ void Memo::InvalidateLogicalProperties(GroupId group, optional_ptr<MergeState> m
 				merge->Step();
 			}
 			auto owner = ResolveGroup(GroupId(parent));
+			if (merge) {
+				// Include self edges even when the owner has already been visited.
+				merge->affected_parents[owner.index] = true;
+			}
 			if (!visited[owner.index]) {
 				visited[owner.index] = true;
 				affected.push_back(owner);
