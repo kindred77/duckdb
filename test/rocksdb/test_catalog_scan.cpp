@@ -7853,6 +7853,7 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 	const bool write_compare = write_probe_mode == "compare";
 	const bool write_cpu = write_compare || write_probe_mode == "cpu";
 	const bool planning_probe = write_probe_mode == "planning";
+	const bool commit_probe = write_probe_mode == "commit";
 	const bool background_capacity = write_probe_mode == "capacity_background";
 	const bool background_trace = write_probe_mode == "background_live_trace";
 	const bool background_live = write_probe_mode == "background_live" || background_trace;
@@ -8623,6 +8624,41 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 				controls.push_back(RunQuery(writer, sql));
 			}
 			auto timings = open(".wide_delta_timing.csv", "query,sample,duration_us,rows,columns\n");
+			if (commit_probe) {
+				auto queries = open(".wide_commit_queries.csv", "sample,duration_us\n");
+				auto batch = open(".wide_commit_batch.csv", "queries,duration_us,thread_cpu_ns,process_cpu_ns\n");
+				Execute(writer,
+				        "SET enable_logging=true; SET logging_level='debug'; SET disabled_log_types='QueryLog'; "
+				        "SET logging_mode='disable_selected'");
+				string samples;
+				const auto cpu = ProcessCPUTimeNs();
+				const auto thread_cpu = ThreadCPUTimeNs();
+				const auto start = std::chrono::steady_clock::now();
+				for (idx_t sample = 0; sample < 32; ++sample) {
+					const auto before = std::chrono::steady_clock::now();
+					auto result = RunQuery(writer, statements[0]);
+					const auto duration =
+					    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - before)
+					        .count();
+					REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(128));
+					samples += std::to_string(sample) + "," + std::to_string(duration) + "\n";
+				}
+				const auto duration =
+				    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start)
+				        .count();
+				const auto thread_after = ThreadCPUTimeNs();
+				const auto cpu_after = ProcessCPUTimeNs();
+				append(*queries, std::move(samples));
+				append(*batch, "32," + std::to_string(duration) + "," + std::to_string(thread_after - thread_cpu) +
+				                   "," + std::to_string(cpu_after.first + cpu_after.second - cpu.first - cpu.second) +
+				                   "\n");
+				Logger::Flush(*host.instance);
+				Execute(writer, "SET enable_logging=false");
+				Execute(writer,
+				        "COPY (SELECT timestamp,message FROM duckdb_logs() WHERE starts_with(message,'Rocks SQL "
+				        "commit ') ORDER BY timestamp) TO " +
+				            SQLString::ToString(proof_path + ".wide_commit_profile.csv") + " (FORMAT CSV, HEADER)");
+			}
 			string timing_rows;
 			unique_ptr<FileHandle> mixed_cpu;
 			string mixed_rows;

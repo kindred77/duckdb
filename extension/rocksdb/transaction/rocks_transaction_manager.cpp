@@ -1,6 +1,7 @@
 #include "duckdb/rocksdb/rocks_transaction_manager.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/rocksdb/rocks_statement.hpp"
+#include "duckdb/logging/logger.hpp"
 #include <chrono>
 
 namespace duckdb {
@@ -45,7 +46,11 @@ ErrorData RocksTransactionManager::CommitTransaction(ClientContext &context, Tra
 		if (owner->IsReadOnly()) {
 			throw InternalException("Rocks transaction contains writes without native modification registration");
 		}
+		auto &logger = Logger::Get(context);
+		const bool trace = logger.ShouldLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG);
+		const auto started = trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
 		auto prepared = storage.PrepareCommit();
+		const auto prepared_at = trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
 		const auto id = std::to_string(prepared->TransactionId());
 		ErrorData unknown(ExceptionType::IO, "Storage commit outcome is UNKNOWN (transaction_id=" + id +
 		                                         "); reopen the catalog and resolve its receipt before retrying");
@@ -62,6 +67,18 @@ ErrorData RocksTransactionManager::CommitTransaction(ClientContext &context, Tra
 				}
 			}
 		});
+		if (trace) {
+			try {
+				const auto ended = std::chrono::steady_clock::now();
+				const auto metrics = prepared->Metrics();
+				logger.WriteLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG,
+				                "Rocks SQL commit prepare_us=%lld commit_us=%lld mutations=%llu bytes=%llu state=%u",
+				                std::chrono::duration_cast<std::chrono::microseconds>(prepared_at - started).count(),
+				                std::chrono::duration_cast<std::chrono::microseconds>(ended - prepared_at).count(),
+				                metrics.mutation_count, metrics.serialized_bytes, uint32_t(outcome.state));
+			} catch (...) {
+			}
+		}
 		if (outcome.state == CommitState::COMMITTED) {
 			return {};
 		}
