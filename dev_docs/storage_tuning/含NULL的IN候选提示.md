@@ -23,3 +23,7 @@ green_build_01及fastpath_build_01六目标成功，最后55.091秒；green_01�
 为归因只补一次保留五查询顺序的独立profile A/B，均完整结果/冻结通过。目标仍有SEMI JOIN与PRF，输入32768→128、64页/2341440B逻辑载荷→129probe/一批/2页/73156B，source单次3.2579→0.3833ms；新增控制预留981624B与前切片无NULL目标相同，非RSS。五条中前三控制读取工作量相同、无NULL第四控制仍129probe/一批/2页；独立source与规划未复现B1共同慢化，但该证据不能追溯解释B1，也不替换正常样本。正常B1原因未归明，当前接受依据为完整语义/资源门、可复现少供数及控制中未发现候选专属持续回退，保留墙钟限制。数据是pending Base只读小档，逻辑载荷不冒充物理IO或整体对齐；core C++ OFF、Linux未运行。
 
 继续更广复合/参数形态、CBO及批量JOIN/动态供数；P0公平性/容量、P1 DML/非主键表条件聚合和缓存/T4/T6边界保持。新hint同族也适用于原生及非PK列条件，未增加Rocks无主键表后端，不能把本项当作该关键路径已完成。
+
+## 主线集成
+
+独立提交3dbca3b5c61后审查并正常合入远端3f844756b69为9c09d747def：计价/frontier游标与CTE生产者依赖在同版本阶段停点续行，新子任务先预留完整依赖工作再发布，不改存储预算或源接口。公共调度头真实六目标13步/86.668秒重建，pricing_merged_01六项/25秒、0skip及pricing_cli_01二十四项实际RBO/CBO SQL均冻结通过。源/六模块及新增调度头/源单列integrated_image/integrated.patch，原ABBA仍绑定before_image/candidate_image，不重贴集成秒数或重复旧容量/长窗。core C++ OFF、Linux未运行，正常B1未归因及原P0/P1/P2未决保持。
