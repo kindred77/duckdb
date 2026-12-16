@@ -221,9 +221,7 @@ struct ImplementationTemplateBatch {
 //! Owned by one implementation job for a single logical expression and provider version.
 struct ImplementationTemplateCursor {
 	vector<ImplementationTemplate> expressions;
-	vector<GroupExpressionId> inputs;
 	idx_t next_input = 0;
-	bool matched_input = false;
 };
 
 class PhysicalCandidateProvider {

@@ -453,6 +453,12 @@ struct NativePhysicalCandidateProvider::State {
 	mutable MemoVersion observed_memo_version;
 	mutable idx_t provider_version;
 	mutable unordered_map<idx_t, vector<vector<idx_t>>> unique_sets_cache;
+	struct FilterSourceCheck {
+		vector<GroupExpressionId> inputs;
+		idx_t next = 0;
+		optional<bool> supported;
+	};
+	mutable unordered_map<idx_t, FilterSourceCheck> filter_sources;
 	struct SelectedLayout {
 		shared_ptr<const CostContext> owner;
 		vector<idx_t> positions;
@@ -514,6 +520,7 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		if (observed_memo_version != GetMemoVersion()) {
 			unique_sets_cache.clear();
+			filter_sources.clear();
 			selected_layouts.clear();
 			observed_memo_version = GetMemoVersion();
 			provider_version = NextNativeProviderVersion();
@@ -705,31 +712,46 @@ struct NativePhysicalCandidateProvider::State {
 		           LogicalOperatorType::LOGICAL_DUMMY_SCAN;
 	}
 
-	vector<NativePhysicalImplementation>
-	Implementations(GroupExpressionId expression, NativeCandidateWork &work,
-	                optional_ptr<ImplementationTemplateCursor> cursor = nullptr) const {
+	bool SupportsStagedFilter(GroupId group, NativeCandidateWork &work) const {
+		if (observed_memo_version != GetMemoVersion()) {
+			GetVersion();
+		}
+		group = memo.ResolveGroup(group);
+		auto &check = filter_sources[group.index];
+		if (check.supported.has_value()) {
+			return *check.supported;
+		}
+		if (check.inputs.empty()) {
+			check.inputs = memo.GetLogicalGroupExpressions(group);
+		}
+		// Publish a negative answer only after every input has been checked.
+		bool supported = false;
+		while (check.next < check.inputs.size()) {
+			work.Step();
+			const auto &source = memo.GetOperatorSnapshot(check.inputs[check.next++]).GetOperator();
+			if (source.type == LogicalOperatorType::LOGICAL_GET &&
+			    source.Cast<LogicalGet>().function.get_staged_filter) {
+				supported = true;
+				break;
+			}
+		}
+		check.supported = supported;
+		vector<GroupExpressionId>().swap(check.inputs);
+		return supported;
+	}
+
+	vector<NativePhysicalImplementation> Implementations(GroupExpressionId expression,
+	                                                     NativeCandidateWork &work) const {
 		const auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
 		if (op.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
 			return {HasDummyValuesInput(expression) && op.Cast<LogicalExpressionGet>().IsFoldable()
 			            ? NativePhysicalImplementation::COLUMN_DATA_SCAN
 			            : NativePhysicalImplementation::EXPRESSION_SCAN};
 		}
-		bool filter_source = false;
-		if (op.type == LogicalOperatorType::LOGICAL_FILTER && memo.GetChildGroups(expression).size() == 1) {
-			ImplementationTemplateCursor local;
-			auto &scan = cursor ? *cursor : local;
-			if (scan.inputs.empty()) {
-				scan.inputs = memo.GetLogicalGroupExpressions(memo.GetChildGroups(expression)[0]);
-			}
-			for (; !scan.matched_input && scan.next_input < scan.inputs.size(); scan.next_input++) {
-				work.Step();
-				const auto &source = memo.GetOperatorSnapshot(scan.inputs[scan.next_input]).GetOperator();
-				scan.matched_input = source.type == LogicalOperatorType::LOGICAL_GET &&
-				                     source.Cast<LogicalGet>().function.get_staged_filter;
-			}
-			filter_source = scan.matched_input;
-		}
-		return NativeImplementations(op, filter_source, memo.GetChildGroups(expression).size());
+		const auto &children = memo.GetChildGroups(expression);
+		const bool filter_source = op.type == LogicalOperatorType::LOGICAL_FILTER && children.size() == 1 &&
+		                           SupportsStagedFilter(children[0], work);
+		return NativeImplementations(op, filter_source, children.size());
 	}
 
 	shared_ptr<const NativeCandidateParameters>
@@ -4901,7 +4923,7 @@ bool NativePhysicalCandidateProvider::AppendImplementationTemplates(GroupExpress
 	NativeCandidateWork work {budget, false};
 	try {
 		const auto version = state->GetVersion();
-		for (auto implementation : state->Implementations(expression, work, cursor)) {
+		for (auto implementation : state->Implementations(expression, work)) {
 			const auto variants = implementation == NativePhysicalImplementation::SAMPLE ||
 			                              implementation == NativePhysicalImplementation::SAMPLE_SCAN ||
 			                              implementation == NativePhysicalImplementation::MATERIALIZED_CTE
