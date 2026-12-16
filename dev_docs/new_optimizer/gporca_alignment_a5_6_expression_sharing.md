@@ -126,8 +126,12 @@ SharedExpressionEquality 的结构检查，按 ExpressionIterator 的遍历顺�
 - WindowSharedExpressions 中 collection、sink 和 evaluate 各自分配槽，共用严格判等。物理候选
   按同一注册表读取槽位定价。保留 volatile 参数独立分配规则。
 - 三种配置分别检查每行 11 列，包含重复调用和窗口 FILTER。输出一致只能证明结果，不能单独证明
-  命中某个物理候选或节省多少次求值。帧边界和参数内 ORDER BY 的独立反例仍需补齐，E1 继续开放。
+  命中某个物理候选或节省多少次求值。E1 继续开放。
 - 568 项相邻回归及另 6 项窗口 SQL 通过，零跳过。四种配置各 3 项 SQL 通过，72 条规划记录与 filter_capability.tsv 逐字节一致。
+- 追加两条独立 SQL，在上述三种配置下分别验证动态 ROWS 帧和参数排序。前一行是否进入帧由
+  不同排序规则下的函数结果决定，第二行 sum 分别为 3 和 2，窄帧 count 为 1。完整窗口内第一项
+  参数排序与窗口同向，第二项反向，两行的 first_value 均分别为 1 和 2。追加后 5 项定向和
+  8 项窗口边界、共享及成本回归通过，零跳过。未覆盖 RANGE 偏移与 volatile 键同时出现的情形。
 
 ### E2　同算子投影与聚合参数 CSE
 

@@ -375,6 +375,38 @@ TEST_CASE("Window keys and evaluation slots preserve nested collations", "[cbo][
 		CHECK(rows.GetValue(9, row).IsNull());
 		CHECK(rows.GetValue(10, row) == Value::BOOLEAN(true));
 	}
+
+	auto frames = con.Query(R"SQL(
+		SELECT sum(i) OVER (ORDER BY i ROWS BETWEEN
+		           CASE WHEN cse_nocase(s COLLATE nocase) THEN 1 ELSE 0 END PRECEDING AND CURRENT ROW),
+		       sum(i) OVER (ORDER BY i ROWS BETWEEN
+		           CASE WHEN cse_nocase(s COLLATE nfc) THEN 1 ELSE 0 END PRECEDING AND CURRENT ROW),
+		       count(*) OVER (ORDER BY i ROWS BETWEEN
+		           CASE WHEN cse_nocase(s COLLATE nfc) THEN 1 ELSE 0 END PRECEDING AND CURRENT ROW)
+		FROM win_args ORDER BY i
+	)SQL");
+	REQUIRE_NO_FAIL(*frames);
+	auto &sums = frames->Collection();
+	REQUIRE(sums.Count() == 2);
+	CHECK(sums.GetValue(0, 1) == Value::HUGEINT(3));
+	CHECK(sums.GetValue(1, 1) == Value::HUGEINT(2));
+	CHECK(sums.GetValue(2, 1) == Value::BIGINT(1));
+
+	auto ordered = con.Query(R"SQL(
+		SELECT first_value(i ORDER BY CASE WHEN cse_nocase(s COLLATE nocase) THEN i ELSE -i END) OVER w,
+		       first_value(i ORDER BY CASE WHEN cse_nocase(s COLLATE nfc) THEN i ELSE -i END) OVER w
+		FROM win_args
+		WINDOW w AS (ORDER BY CASE WHEN cse_nocase(s COLLATE nocase) THEN i ELSE -i END
+		             ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+		ORDER BY i
+	)SQL");
+	REQUIRE_NO_FAIL(*ordered);
+	auto &first = ordered->Collection();
+	REQUIRE(first.Count() == 2);
+	for (idx_t row = 0; row < first.Count(); row++) {
+		CHECK(first.GetValue(0, row) == Value::INTEGER(1));
+		CHECK(first.GetValue(1, row) == Value::INTEGER(2));
+	}
 }
 
 TEST_CASE("Memo sharing preserves distinct constant representations", "[cbo][cbo_sharing_e1][cbo_cse_identity]") {
