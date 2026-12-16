@@ -604,6 +604,7 @@ public:
 private:
 	friend class BaseMaintenance;
 	bool HasTable(TableId table) const;
+	bool TakeDeltaPressure();
 	friend class StorageSnapshot;
 	friend class StorageTransaction;
 	friend class PreparedCommit;
