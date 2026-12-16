@@ -42,3 +42,7 @@ IN墙钟约154→131–132ms，两次B的墙钟及CPU均低于两次A；含NULL 
 单独扩展投影/聚合虽减少复制，但首轮正常ABBA B2慢化且控制漂移，未独立验收稳定性能。后续临时全进程CPU探针包含启动/预热/退出，不能冒充查询CPU；已从活动runner删除，原版本、原始run及native_cpu_windows.json继续留证。最终runner只保留原生shell CPU字段解析，24项自检通过。最终缓存机制与原型分开归档，没有覆盖失败或反向证据。
 
 下一继续Memo候选发布、其余归一化与反复原生pushdown成本；P0原64.419秒无ACK公平性失败、容量/长期维护，以及非PK条件聚合、DML共同供数和其他P1/P2仍开放。不裁合法候选、不放宽预算/提交护栏、不重复长跑求绿。
+
+## 共享分支集成
+
+本切片`bcf3a551a7e`后审查并合并远端三项聚合统计恢复/COALESCE压实更新至`6ebb9a57cf5`，合并点`4b21fd2fe06`。统计改写持有片段及表达式副本，不改原Memo冻结快照。六目标实际18步/94.580秒；`memo_single_hash_integrated_green_01`15项/9秒/0skip、`integrated_cli_01`24项RBO/CBO实际SQL、`integrated_sql_01`五项CBO诊断冻结通过。完整搜索CSV、五查询模型及八类Memo调用计数均与候选相同，OR/IN仍1601次重映射、173次计算/379次复用。`integrated_image`另存模块及涉及源码，`verify_integration.py`/`integration_summary.json`核验源码/模块、外部只读数据及上述一致性。未重跑性能ABBA或长窗，旧性能仍归原cached_image。
