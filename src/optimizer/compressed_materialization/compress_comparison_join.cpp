@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/compressed_materialization.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/function/cast/cast_statistics.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -6,21 +7,6 @@
 #include "duckdb/storage/statistics/variant_stats.hpp"
 
 namespace duckdb {
-
-static void PopulateBindingMap(CompressedMaterializationInfo &info, const vector<ColumnBinding> &bindings_out,
-                               const vector<LogicalType> &types, LogicalOperator &op_in) {
-	const auto bindings_in = op_in.GetColumnBindings();
-	for (const auto &binding : bindings_in) {
-		// Joins do not change bindings, input binding is output binding
-		for (idx_t col_idx_out = 0; col_idx_out < bindings_out.size(); col_idx_out++) {
-			const auto &binding_out = bindings_out[col_idx_out];
-			if (binding_out == binding) {
-				// This one is projected out, add it to map
-				info.binding_map.emplace(binding, CMBindingInfo(binding_out, types[col_idx_out]));
-			}
-		}
-	}
-}
 
 #ifndef DEBUG
 static bool HasVariantType(LogicalOperator &op) {
@@ -165,6 +151,7 @@ void CompressedMaterialization::CompressComparisonJoin(unique_ptr<LogicalOperato
 	}
 
 	for (auto &condition : join.conditions) {
+		context.FastInterruptCheck();
 		if (join.conditions.size() == 1 && join.type != LogicalOperatorType::LOGICAL_DELIM_JOIN) {
 			const bool compressed_variant_key =
 			    condition.IsComparison() && TryCompressVariantComparisonJoinKey(condition);
@@ -232,6 +219,7 @@ void CompressedMaterialization::CompressComparisonJoin(unique_ptr<LogicalOperato
 	// We don't want to compress these because they are streamed
 	const auto probe_bindings = left_child.GetColumnBindings();
 	for (auto &binding : probe_bindings) {
+		context.FastInterruptCheck();
 		if (probe_compress_bindings.find(binding) == probe_compress_bindings.end()) {
 			referenced_bindings.insert(binding);
 		}
@@ -239,11 +227,6 @@ void CompressedMaterialization::CompressComparisonJoin(unique_ptr<LogicalOperato
 
 	// Create info for compression
 	CompressedMaterializationInfo info(*op, {0, 1}, referenced_bindings);
-
-	const auto bindings_out = join.GetColumnBindings();
-	const auto &types = join.types;
-	PopulateBindingMap(info, bindings_out, types, left_child);
-	PopulateBindingMap(info, bindings_out, types, right_child);
 
 	// Now try to compress
 	CreateProjections(op, info);
@@ -260,6 +243,7 @@ void CompressedMaterialization::UpdateComparisonJoinStats(unique_ptr<LogicalOper
 	// Update join stats if compressed
 	auto &compressed_join = op->children[0]->Cast<LogicalComparisonJoin>();
 	for (idx_t condition_idx = 0; condition_idx < compressed_join.conditions.size(); condition_idx++) {
+		context.FastInterruptCheck();
 		auto &condition = compressed_join.conditions[condition_idx];
 		if (!condition.IsComparison() || condition.GetLHS().GetExpressionType() != ExpressionType::BOUND_COLUMN_REF ||
 		    condition.GetRHS().GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {

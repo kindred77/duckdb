@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/compressed_materialization.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
 
@@ -12,6 +13,7 @@ void CompressedMaterialization::CompressOrder(unique_ptr<LogicalOperator> &op) {
 	// But we can try to compress the expression directly
 	column_binding_set_t referenced_bindings;
 	for (idx_t order_node_idx = 0; order_node_idx < order.orders.size(); order_node_idx++) {
+		context.FastInterruptCheck();
 		auto &bound_order = order.orders[order_node_idx];
 		auto &order_expression = *bound_order.expression;
 		if (order_expression.GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
@@ -24,15 +26,6 @@ void CompressedMaterialization::CompressOrder(unique_ptr<LogicalOperator> &op) {
 
 	// Create info for compression
 	CompressedMaterializationInfo info(*op, {0}, referenced_bindings);
-
-	// Create binding mapping
-	const auto bindings = order.GetColumnBindings();
-	const auto &types = order.types;
-	D_ASSERT(bindings.size() == types.size());
-	for (idx_t col_idx = 0; col_idx < bindings.size(); col_idx++) {
-		// Order does not change bindings, input binding is output binding
-		info.binding_map.emplace(bindings[col_idx], CMBindingInfo(bindings[col_idx], types[col_idx]));
-	}
 
 	// Now try to compress
 	CreateProjections(op, info);
@@ -49,6 +42,7 @@ void CompressedMaterialization::UpdateOrderStats(unique_ptr<LogicalOperator> &op
 	// Update order stats if compressed
 	auto &compressed_order = op->children[0]->Cast<LogicalOrder>();
 	for (idx_t order_node_idx = 0; order_node_idx < compressed_order.orders.size(); order_node_idx++) {
+		context.FastInterruptCheck();
 		auto &bound_order = compressed_order.orders[order_node_idx];
 		auto &order_expression = *bound_order.expression;
 		if (order_expression.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {

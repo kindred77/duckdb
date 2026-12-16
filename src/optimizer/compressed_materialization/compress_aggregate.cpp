@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/compressed_materialization.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -10,6 +11,7 @@ void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &o
 	auto &groups = aggregate.groups;
 	column_binding_set_t group_binding_set;
 	for (const auto &group : groups) {
+		context.FastInterruptCheck();
 		if (group->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
 			continue;
 		}
@@ -50,6 +52,7 @@ void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &o
 		return true;
 	};
 	for (idx_t group_idx = 0; group_idx < groups.size(); group_idx++) {
+		context.FastInterruptCheck();
 		auto &group_expr = *groups[group_idx];
 		if (group_expr.GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
 			auto &colref = group_expr.Cast<BoundColumnRefExpression>();
@@ -69,6 +72,7 @@ void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &o
 
 	// Anything referenced in the aggregate functions is also excluded
 	for (idx_t expr_idx = 0; expr_idx < aggregate.expressions.size(); expr_idx++) {
+		context.FastInterruptCheck();
 		const auto &expr = *aggregate.expressions[expr_idx];
 		D_ASSERT(expr.GetExpressionType() == ExpressionType::BOUND_AGGREGATE);
 		const auto &aggr_expr = expr.Cast<BoundAggregateExpression>();
@@ -94,13 +98,16 @@ void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &o
 	// Columns that the aggregate does not read cannot be referenced above it, so leave them uncompressed
 	column_binding_set_t used_bindings;
 	for (const auto &group : groups) {
+		context.FastInterruptCheck();
 		GetReferencedBindings(*group, used_bindings);
 	}
 	for (const auto &expr : aggregate.expressions) {
+		context.FastInterruptCheck();
 		GetReferencedBindings(*expr, used_bindings);
 	}
 	auto &child_info = info.child_info[0];
 	for (idx_t binding_idx = 0; binding_idx < child_info.bindings_before.size(); binding_idx++) {
+		context.FastInterruptCheck();
 		if (used_bindings.find(child_info.bindings_before[binding_idx]) == used_bindings.end()) {
 			child_info.can_compress[binding_idx] = false;
 		}
@@ -110,6 +117,7 @@ void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &o
 	const auto bindings_out = aggregate.GetColumnBindings();
 	const auto &types = aggregate.types;
 	for (idx_t group_idx = 0; group_idx < groups.size(); group_idx++) {
+		context.FastInterruptCheck();
 		// Aggregate changes bindings as it has a table idx
 		CMBindingInfo binding_info(bindings_out[group_idx], types[group_idx]);
 		if (!aggregate.grouping_sets.empty() && group_stats[group_idx]) {
@@ -143,6 +151,7 @@ void CompressedMaterialization::UpdateAggregateStats(unique_ptr<LogicalOperator>
 	auto &group_stats = compressed_aggregate.group_stats;
 
 	for (idx_t group_idx = 0; group_idx < groups.size(); group_idx++) {
+		context.FastInterruptCheck();
 		auto &group_expr = *groups[group_idx];
 		if (group_expr.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
 			continue;

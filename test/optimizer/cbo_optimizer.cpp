@@ -8,6 +8,7 @@
 #include "test_helpers.hpp"
 #include "test_exception_matcher.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
+#include "duckdb/optimizer/compressed_materialization.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/execution/native_physical_plan_builder.hpp"
 #include "duckdb/execution/operator/helper/physical_prepare.hpp"
@@ -2283,6 +2284,23 @@ TEST_CASE("CBO explores native compression around a materializing order", "[cbo]
 	con.Rollback();
 }
 
+TEST_CASE("Materialization compression observes cancellation while visiting keys", "[cbo][cbo_compression]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	auto plan = BindOptimizerQuery(con, "SELECT i FROM range(10) t(i) ORDER BY i", binder);
+	REQUIRE(plan->type == LogicalOperatorType::LOGICAL_ORDER_BY);
+	Optimizer optimizer(*binder, *con.context);
+	statistics_map_t stats;
+	vector<reference<unique_ptr<LogicalOperator>>> ancestors {plan};
+	CompressedMaterialization compression(optimizer, *plan, ancestors, stats, CompressedMaterializationMode::ALL_LEGAL);
+	con.context->Interrupt();
+	REQUIRE_THROWS_WITH(compression.Compress(plan), Catch::Contains("Interrupted"));
+	con.context->ClearInterrupt();
+	con.Rollback();
+}
+
 TEST_CASE("CBO compressed alternatives restore order aggregate join and collated outputs", "[cbo][cbo_compression]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -2293,6 +2311,10 @@ TEST_CASE("CBO compressed alternatives restore order aggregate join and collated
 	for (const auto &sql : {"SELECT s,k FROM cc_fixed ORDER BY k", "SELECT s FROM cc_fixed ORDER BY k",
 	                        "SELECT s,count(*) FROM cc_fixed GROUP BY s ORDER BY s NULLS FIRST",
 	                        "SELECT l.k,l.s,r.s FROM cc_fixed l JOIN cc_fixed r ON l.k=r.k ORDER BY l.k",
+	                        "SELECT s,k,count(*),grouping(s) FROM cc_fixed GROUP BY GROUPING SETS ((s,k),(k)) "
+	                        "ORDER BY k,grouping(s)",
+	                        "SELECT r.s,l.k,r.s FROM cc_fixed l LEFT JOIN cc_fixed r ON l.k=r.k ORDER BY l.k",
+	                        "SELECT l.s,l.k FROM cc_fixed l SEMI JOIN cc_fixed r ON l.k=r.k ORDER BY l.k",
 	                        "SELECT s FROM cc_collated ORDER BY s NULLS FIRST"}) {
 		INFO(sql);
 		auto expected = con.Query(sql);

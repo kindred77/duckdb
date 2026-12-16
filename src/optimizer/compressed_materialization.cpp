@@ -8,6 +8,7 @@
 #include "duckdb/function/scalar/operators.hpp"
 #include "duckdb/function/scalar/variant_functions.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/topn_optimizer.hpp"
@@ -17,6 +18,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/storage/statistics/geometry_stats.hpp"
 #include "duckdb/storage/statistics/variant_stats.hpp"
@@ -28,11 +30,9 @@ namespace duckdb {
 //===--------------------------------------------------------------------===//
 CMChildInfo::CMChildInfo(LogicalOperator &op, const column_binding_set_t &referenced_bindings)
     : bindings_before(op.GetColumnBindings()), types(op.types), can_compress(bindings_before.size(), true) {
-	for (const auto &binding : referenced_bindings) {
-		for (idx_t binding_idx = 0; binding_idx < bindings_before.size(); binding_idx++) {
-			if (binding == bindings_before[binding_idx]) {
-				can_compress[binding_idx] = false;
-			}
+	if (!referenced_bindings.empty()) {
+		for (idx_t i = 0; i < bindings_before.size(); i++) {
+			can_compress[i] = !referenced_bindings.count(bindings_before[i]);
 		}
 	}
 }
@@ -474,6 +474,17 @@ void CompressedMaterialization::CreateProjections(unique_ptr<LogicalOperator> &o
                                                   CompressedMaterializationInfo &info) {
 	auto &materializing_op = *op;
 
+	// Order and non-MARK comparison joins forward their projected input bindings.
+	if (op->type == LogicalOperatorType::LOGICAL_ORDER_BY || op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		const auto bindings = op->GetColumnBindings();
+		D_ASSERT(bindings.size() == op->types.size());
+		info.binding_map.reserve(bindings.size());
+		for (idx_t i = 0; i < bindings.size(); i++) {
+			context.FastInterruptCheck();
+			info.binding_map.emplace(bindings[i], CMBindingInfo(bindings[i], op->types[i]));
+		}
+	}
+
 	bool compressed_anything = false;
 	for (idx_t i = 0; i < info.child_idxs.size(); i++) {
 		auto &child_info = info.child_info[i];
@@ -496,6 +507,7 @@ bool CompressedMaterialization::TryCompressChild(CompressedMaterializationInfo &
 	// Try to compress each of the column bindings of the child
 	bool compressed_anything = false;
 	for (idx_t child_i = 0; child_i < child_info.bindings_before.size(); child_i++) {
+		context.FastInterruptCheck();
 		const auto child_binding = child_info.bindings_before[child_i];
 		const auto &child_type = child_info.types[child_i];
 		const auto &can_compress = child_info.can_compress[child_i];
@@ -541,6 +553,7 @@ void CompressedMaterialization::CreateCompressProjection(unique_ptr<LogicalOpera
 	ColumnBindingReplacer replacer;
 	auto &replacement_bindings = replacer.replacement_bindings;
 	for (idx_t col_idx = 0; col_idx < child_info.bindings_before.size(); col_idx++) {
+		context.FastInterruptCheck();
 		const auto &old_binding = child_info.bindings_before[col_idx];
 		const auto &new_binding = child_info.bindings_after[col_idx];
 		const auto &new_type = new_types[col_idx];
@@ -598,20 +611,39 @@ void CompressedMaterialization::CreateDecompressProjection(unique_ptr<LogicalOpe
 
 	// Create decompress expressions for everything we compressed
 	auto &binding_map = info.binding_map;
+	// Aggregate map keys are inputs, but group outputs occupy the first slots of the new layout.
+	vector<optional_ptr<const CMBindingInfo>> group_outputs;
+	if (op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		group_outputs.resize(op->Cast<LogicalAggregate>().groups.size());
+		for (auto &entry : binding_map) {
+			context.FastInterruptCheck();
+			const auto slot = entry.second.binding.column_index.GetIndex();
+			D_ASSERT(bindings[slot] == entry.second.binding);
+			group_outputs.at(slot) = entry.second;
+		}
+	}
 	vector<unique_ptr<Expression>> decompress_exprs;
 	vector<optional_ptr<BaseStatistics>> statistics;
 	for (idx_t col_idx = 0; col_idx < bindings.size(); col_idx++) {
+		context.FastInterruptCheck();
 		const auto &binding = bindings[col_idx];
 		auto decompress_expr = make_uniq_base<Expression, BoundColumnRefExpression>(types[col_idx], binding);
 		optional_ptr<BaseStatistics> stats;
-		for (auto &entry : binding_map) {
-			auto &binding_info = entry.second;
-			if (binding_info.binding != binding) {
-				continue;
+		optional_ptr<const CMBindingInfo> binding_info;
+		if (!group_outputs.empty()) {
+			if (col_idx < group_outputs.size()) {
+				binding_info = group_outputs[col_idx];
 			}
-			stats = binding_info.stats.get();
-			if (CMHelper::TypeRequiresRestore(binding_info.materialization_type)) {
-				decompress_expr = CreateRestoreExpression(std::move(decompress_expr), binding_info, *stats);
+		} else {
+			auto entry = binding_map.find(binding);
+			if (entry != binding_map.end()) {
+				binding_info = entry->second;
+			}
+		}
+		if (binding_info) {
+			stats = binding_info->stats.get();
+			if (CMHelper::TypeRequiresRestore(binding_info->materialization_type)) {
+				decompress_expr = CreateRestoreExpression(std::move(decompress_expr), *binding_info, *stats);
 			}
 		}
 		statistics.push_back(stats);
@@ -635,6 +667,7 @@ void CompressedMaterialization::CreateDecompressProjection(unique_ptr<LogicalOpe
 	ColumnBindingReplacer replacer;
 	auto &replacement_bindings = replacer.replacement_bindings;
 	for (idx_t col_idx = 0; col_idx < bindings.size(); col_idx++) {
+		context.FastInterruptCheck();
 		const auto &old_binding = bindings[col_idx];
 		const auto &new_binding = new_bindings[col_idx];
 		const auto &new_type = new_types[col_idx];
