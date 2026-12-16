@@ -1,5 +1,20 @@
 # 累计Delta写入阶段画像
 
+## 历史位置顺序合并试验撤回
+
+Windows Release 3325bcad68f。复用 DeltaRecordView::Positions，先用 contains 计算并集基数并保持原 scratch 准入，再按序生成并集和两份散写位置，省去临时 Roaring 与逐行 select、rank。保持旧值完整解码、新值覆盖、完整编码与字节比较。37 项定向检查通过。下表为同机 DEBUG 日志开启的 32 次宽表提交探针，非正常吞吐基线。
+
+|轮次|每查询七段总和中位 ms|七段累计 ms|批次线程 CPU ms|进程 CPU ms|批次墙钟 ms|
+|---|---:|---:|---:|---:|---:|
+|A1 原版|3.344|114.106|703.125|812.500|2290.110|
+|B1 候选|3.193|111.786|781.250|937.500|2359.738|
+|B2 候选|4.454|137.020|921.875|968.750|2829.070|
+|A2 原版|3.351|111.515|796.875|875.000|2473.596|
+
+每轮 576 条事件，逐条非时间字段一致。候选将部分位置处理移至 decode_ns，单看 union_ns 降低会高估收益。B2 多段同时变慢，无法确定全部波动来源。整体未见稳定收益，候选两轮进程 CPU 均高于两轮原版，撤回并恢复构建 merge_linear_restore_01。保留原排名与散写机制，不重复同候选求绿。
+
+F:/db_test_data/storage_tuning_20261213 下 evidence/merge_linear_20261217a 保存 candidate.patch、候选镜像与 compare.py。A 为 evidence/delta_order_20261217a/delta_order_01，归档源码仅 storage_data.cpp 不同。runs/merge_linear_01 为定向检查，merge_linear_a1、b1、b2、a2 为顺序对照，四轮各一项通过，零跳过，镜像及 CSV 检查通过。
+
 ## 有序范围直接使用输入顺序
 
 Windows Release a98de572f1d 加本次改动。StageGroupData 按输入顺序收集每个范围的 ordinal 和源行索引。原路径为每个范围构建排列、排序、复制位置并逐列 Slice。现用 is_sorted 检查范围内顺序，有序时复用位置数组。若该范围包含组内全部输入行，源索引必为恒等映射，可直接消费原向量，即使 ordinal 有间隔也成立。部分有序范围通过 SelectionVector::Initialize 借用该组已有索引，分组完成后索引不再修改，选行向量仅在该组同步编码和散写期间使用。乱序保留排序与重排。未改变范围、重复目标检查、Delta 格式、历史合并、预算或提交。
