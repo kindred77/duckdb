@@ -4882,6 +4882,108 @@ TEST_CASE("CBO freezes cost targets before callbacks and accepts a cost equal to
 	con.Rollback();
 }
 
+TEST_CASE("CBO same-stage retries retain implementation and root preparation progress",
+          "[cbo][cbo_stage_sequence][cbo_stage_retry]") {
+	const bool prune = GENERATE(false, true);
+	const bool seed = GENERATE(false, true);
+	CAPTURE(prune, seed);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto run = [&](bool sliced) {
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
+		auto source = memo.GetRepresentativeExpressionId(root);
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		FrameworkProvider provider(memo);
+		const idx_t width = 48;
+		for (idx_t id = 1; id <= width; id++) {
+			provider.candidates.push_back(FrameworkLeaf(source, id, double(width + 1 - id)));
+		}
+		if (seed) {
+			provider.seeds = {1};
+		}
+		SearchEngine engine(memo, statistics, budget, provider, prune, 100000, nullptr, true);
+		const SearchStageId stage(11);
+		if (sliced) {
+			idx_t stops = 0;
+			while (!provider.enumerations) {
+				const auto before = budget.GetConsumedWork();
+				auto result = engine.OptimizeStages(root, FrameworkRequest(), {{stage, nullopt, 32}});
+				REQUIRE(result.outcome ==
+				        (seed ? SearchOutcome::STAGE_LIMIT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN));
+				CHECK(budget.GetConsumedWork() - before <= 32);
+				REQUIRE(++stops < 32);
+			}
+			CHECK(provider.enumerations < width);
+			CHECK(engine.GetMemoState(root) >= MemoState::IMPLEMENTED);
+		}
+		auto result = engine.Optimize(root, FrameworkRequest(), {}, stage);
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(result.best);
+		CHECK(result.best->implementation == ImplementationId(width));
+		idx_t starts = 0;
+		idx_t candidates = 0;
+		for (auto &event : engine.GetJobEvents()) {
+			if (event.type == SearchEventType::CREATED) {
+				starts += event.key.type == SearchTaskType::MAIN;
+				candidates += event.key.type == SearchTaskType::OPTIMIZE_EXPRESSION;
+			}
+		}
+		CHECK(starts == 1);
+		CHECK(candidates == width);
+		return make_pair(result.best->cost.total, budget.GetConsumedWork(SearchWork::GENERATE));
+	};
+	auto continuous = run(false);
+	auto resumed = run(true);
+	CHECK(continuous.first == resumed.first);
+	CHECK(continuous.second == resumed.second);
+	con.Rollback();
+}
+
+TEST_CASE("CBO suspended root preparation requires the same request and Memo revision",
+          "[cbo][cbo_stage_sequence][cbo_stage_retry]") {
+	const string scenario = GENERATE("same", "stage", "provider", "environment", "memo");
+	CAPTURE(scenario);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = {FrameworkLeaf(source, 1, 1), FrameworkLeaf(source, 2, 2), FrameworkLeaf(source, 3, 3)};
+	provider.on_enumerate = [&]() {
+		if (provider.enumerations == 2) {
+			while (budget.TryConsumeWork(SearchWork::CONTEXT)) {
+			}
+		}
+	};
+	SearchEngine engine(memo, statistics, budget, provider, false, 100000, nullptr, true);
+	auto interrupted = engine.OptimizeStages(root, FrameworkRequest(), {{SearchStageId(11), nullopt, 256}});
+	REQUIRE(interrupted.outcome == SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN);
+	REQUIRE(provider.enumerations == 2);
+	SearchEnvironment environment;
+	if (scenario == "provider") {
+		provider.version++;
+	} else if (scenario == "environment") {
+		environment.resources.memory_limit_bytes = 1048576;
+	} else if (scenario == "memo") {
+		auto revision = memo.GetRevision();
+		memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(2)));
+		REQUIRE(memo.GetRevision() != revision);
+	}
+	auto result = engine.Optimize(root, FrameworkRequest(), environment, SearchStageId(scenario == "stage" ? 12 : 11));
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(result.best);
+	CHECK(result.best->implementation == ImplementationId(1));
+	CHECK(provider.enumerations == (scenario == "same" ? 4 : 5));
+	con.Rollback();
+}
+
 TEST_CASE("CBO timed stages stop without exhausting the query and can resume the same identity",
           "[cbo][cbo_stage_sequence][cbo_a55_stage_time]") {
 	const auto seed = GENERATE(false, true);
