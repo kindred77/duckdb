@@ -22,18 +22,19 @@
 namespace duckdb {
 
 struct CSETreeWork {
-	idx_t nodes = 0;
-	idx_t child_lookup_work = 0;
+	// Both counts are bounded by the number of nodes in the path index.
+	uint32_t nodes = 0;
+	uint32_t child_lookup_work = 0;
 	idx_t comparison = 0;
 	optional<bool> nonvolatile;
 	bool entered = false;
 	bool counted = false;
 };
 
-vector<idx_t> CSEPathIndex::GetPath(idx_t node) const {
-	vector<idx_t> path;
+static void RestoreCSEPath(const CSEPathIndex &index, idx_t node, vector<idx_t> &path) {
+	path.clear();
 	while (true) {
-		const auto &entry = entries.at(node);
+		const auto &entry = index.entries.at(node);
 		path.push_back(entry.slot);
 		if (entry.parent == node) {
 			break;
@@ -41,6 +42,11 @@ vector<idx_t> CSEPathIndex::GetPath(idx_t node) const {
 		node = entry.parent;
 	}
 	std::reverse(path.begin(), path.end());
+}
+
+vector<idx_t> CSEPathIndex::GetPath(idx_t node) const {
+	vector<idx_t> path;
+	RestoreCSEPath(*this, node, path);
 	return path;
 }
 
@@ -94,6 +100,7 @@ struct CSEOperatorCounts {
 	unordered_map<hash_t, vector<idx_t>> filter_buckets;
 	map<vector<idx_t>, vector<idx_t>> filter_sources;
 	CSEPathIndex index;
+	vector<idx_t> lookup_path;
 	vector<CSEOccurrencePaths> paths;
 	idx_t root = 0;
 	vector<CSETreeWork> tree;
@@ -116,8 +123,9 @@ struct CSEOperatorCounts {
 		paid = 0;
 	}
 
-	const Expression &Resolve(const LogicalOperator &op, idx_t entry) const {
-		const auto path = index.GetPath(paths.at(entry).first);
+	const Expression &Resolve(const LogicalOperator &op, idx_t entry) {
+		RestoreCSEPath(index, paths.at(entry).first, lookup_path);
+		const auto &path = lookup_path;
 		optional_ptr<const Expression> current = CSERoot(op, path.front());
 		for (idx_t level = 1; level < path.size(); level++) {
 			if (auto children = IndexedCSEChildren(*current)) {
@@ -427,8 +435,8 @@ bool HasVisibleExpressionTree(const Expression &expr, idx_t remaining_depth, idx
 	const auto index = next++;
 	if (index == tree.size()) {
 		checkpoint();
-		// Decline the rule before narrowing any node or slot in the compact path index.
-		if (index > NumericLimits<uint32_t>::Maximum() || slot > NumericLimits<uint32_t>::Maximum()) {
+		// The node count, including this node, must fit even for a single tree.
+		if (index >= NumericLimits<uint32_t>::Maximum() || slot > NumericLimits<uint32_t>::Maximum()) {
 			return false;
 		}
 		if (!remaining_depth || expr.GetExpressionClass() == ExpressionClass::BOUND_SUBQUERY ||
@@ -462,7 +470,7 @@ bool HasVisibleExpressionTree(const Expression &expr, idx_t remaining_depth, idx
 		}
 	});
 	if (visible) {
-		work.nodes = next - index;
+		work.nodes = NumericCast<uint32_t>(next - index);
 		if (work.child_lookup_work > 1 && IndexedCSEChildren(expr)) {
 			work.child_lookup_work = 1;
 		}
