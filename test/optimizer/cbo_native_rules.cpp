@@ -446,6 +446,96 @@ TEST_CASE("Wide CSE aggregates resume with group keys and repeated FILTER expres
 	con.Rollback();
 }
 
+TEST_CASE("CSE preserves wide grouping sets and opposite aggregate orderings across stage stops",
+          "[cbo][cbo_native_rules][cbo_cse_ordered_groups]") {
+	const idx_t slice = GENERATE(63, 64, 65);
+	CAPTURE(slice);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE ordered_input AS SELECT g, h, base + n AS i, k, keep_row "
+	                          "FROM (VALUES (-1,-1,10), (-1,1,20), (1,-1,30), (1,1,40)) t(g,h,base) "
+	                          "CROSS JOIN (VALUES (-1,NULL,false), (0,NULL,true), (1,-10,true), "
+	                          "(2,10,true), (3,5,true)) v(n,k,keep_row)"));
+	constexpr idx_t width = 65;
+	string inputs = "i, k, keep_row", keys;
+	for (idx_t i = 0; i < width; i++) {
+		inputs += string(i % 2 ? ", h AS c" : ", g AS c") + to_string(i);
+		if (i) {
+			keys += ", ";
+		}
+		keys += "sign(c" + to_string(i) + ")";
+	}
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT first(i ORDER BY sign(k) ASC NULLS FIRST, i ASC) FILTER (WHERE keep_row), "
+	                  "first(i ORDER BY sign(k) ASC NULLS LAST, i ASC) FILTER (WHERE keep_row), "
+	                  "first(i ORDER BY sign(k) DESC NULLS LAST, i ASC) FILTER (WHERE keep_row), "
+	                  "first(i ORDER BY sign(k) DESC NULLS LAST, i DESC) FILTER (WHERE keep_row) "
+	                  "FROM (SELECT " +
+	                  inputs + " FROM ordered_input) w GROUP BY GROUPING SETS ((" + keys + "), ())");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto aggregate = std::move(planner.plan->children.at(0));
+	planner.plan = std::move(aggregate);
+	auto &original = planner.plan->Cast<LogicalAggregate>();
+	REQUIRE(original.groups.size() == width);
+	REQUIRE(original.expressions.size() == 4);
+	REQUIRE(original.grouping_sets.size() == 2);
+	Optimizer optimizer(*planner.binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeCommonSubExpressionRules(registry);
+	for (const bool sliced : {false, true}) {
+		CAPTURE(sliced);
+		auto shared = GenerateDenseCSE(planner, *con.context, optimizer, registry, sliced, slice, 512, 50000);
+		auto &rewritten = shared->Cast<LogicalAggregate>();
+		REQUIRE(rewritten.groups.size() == width);
+		REQUIRE(rewritten.grouping_sets == original.grouping_sets);
+		REQUIRE(rewritten.expressions.size() == 4);
+		ColumnBinding key;
+		for (idx_t i = 0; i < 4; i++) {
+			auto &agg = rewritten.expressions[i]->Cast<BoundAggregateExpression>();
+			REQUIRE(agg.GetFilter());
+			REQUIRE(agg.GetOrderBys());
+			auto &orders = agg.GetOrderBys()->orders;
+			REQUIRE(orders.size() == 2);
+			CHECK(orders[0].type == (i < 2 ? OrderType::ASCENDING : OrderType::DESCENDING));
+			CHECK(orders[0].null_order == (i == 0 ? OrderByNullType::NULLS_FIRST : OrderByNullType::NULLS_LAST));
+			CHECK(orders[1].type == (i == 3 ? OrderType::DESCENDING : OrderType::ASCENDING));
+			REQUIRE(orders[0].expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF);
+			auto binding = orders[0].expression->Cast<BoundColumnRefExpression>().Binding();
+			if (i == 0) {
+				key = binding;
+			}
+			CHECK(binding == key);
+		}
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(shared)));
+		REQUIRE_NO_FAIL(*result);
+		auto &rows = result->Collection();
+		REQUIRE(rows.Count() == 5);
+		REQUIRE(rows.ColumnCount() == width + 4);
+		set<idx_t> seen;
+		for (idx_t row = 0; row < rows.Count(); row++) {
+			const auto total = rows.GetValue(0, row).IsNull();
+			const auto group = total ? 4
+			                         : (rows.GetValue(0, row) == Value::TINYINT(1) ? 2 : 0) +
+			                               (rows.GetValue(1, row) == Value::TINYINT(1) ? 1 : 0);
+			REQUIRE(seen.insert(group).second);
+			for (idx_t i = 0; i < width; i++) {
+				if (total) {
+					CHECK(rows.GetValue(i, row).IsNull());
+				} else {
+					CHECK(rows.GetValue(i, row) == Value::TINYINT((group & (i % 2 ? 1 : 2)) ? 1 : -1));
+				}
+			}
+			for (idx_t i = 0; i < 4; i++) {
+				const auto base = total ? (i == 3 ? 40 : 10) : 10 * (group + 1);
+				CHECK(rows.GetValue(width + i, row) == Value::INTEGER(int32_t(base + i)));
+			}
+		}
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO common expression candidates share evaluation and keep the original plan",
           "[cbo][cbo_native_rules][cbo_cse_candidate]") {
 	const idx_t profile = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
