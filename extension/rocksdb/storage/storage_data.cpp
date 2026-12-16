@@ -1567,20 +1567,28 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 	auto bytes_per_row = ReadMetadataBytesPerRow(options, table.definition, columns, include_targets);
 	RequireStorageCapacity(slots <= metadata.bytes / bytes_per_row, "Storage read metadata exceeds budget");
 	metadata.Take(slots * bytes_per_row);
+	bool direct_slots = !selection;
 	if (selection) {
 		ScanReadTimer selection_time(scan_metrics, &ScanReadMetrics::read_selection_order_ns);
-		selected_order.reserve(slots);
-		bool ordered = true;
-		for (idx_t slot = 0; slot < slots; ++slot) {
-			const auto row = ordinal_at(slot);
-			Require(row >= first && row - first < count, "Selected row is outside its original page");
-			if (slot && selected_order.back().first > row) {
-				ordered = false;
-			}
-			selected_order.emplace_back(uint32_t(row), slot);
+		// A complete ordered selection maps each original ordinal directly to its output slot.
+		direct_slots = slots == count && !(cache && cache->index_rows);
+		for (idx_t slot = 0; direct_slots && slot < slots; ++slot) {
+			direct_slots = ordinal_at(slot) == first + slot;
 		}
-		if (!ordered) {
-			std::sort(selected_order.begin(), selected_order.end());
+		if (!direct_slots) {
+			selected_order.reserve(slots);
+			bool ordered = true;
+			for (idx_t slot = 0; slot < slots; ++slot) {
+				const auto row = ordinal_at(slot);
+				Require(row >= first && row - first < count, "Selected row is outside its original page");
+				if (slot && selected_order.back().first > row) {
+					ordered = false;
+				}
+				selected_order.emplace_back(uint32_t(row), slot);
+			}
+			if (!ordered) {
+				std::sort(selected_order.begin(), selected_order.end());
+			}
 		}
 	}
 	DataChunk staging;
@@ -1858,12 +1866,15 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 						    if (count && position.move_equalorlarger(uint32_t(first))) {
 							    idx_t index = ordinals.rank(*position) - 1;
 							    const auto end = ordinals.rank(uint32_t(first + count - 1));
+							    if (direct_slots && index < end) {
+								    positions.reserve(end - index);
+							    }
 							    for (; index < end; ++position, ++index) {
 								    const auto ordinal = *position;
 								    if (scan_metrics) {
 									    ++scan_metrics->delta_position_ordinals_examined;
 								    }
-								    if (selection) {
+								    if (!direct_slots) {
 									    auto found = find_selected(ordinal);
 									    for (; found != selected_order.end() && found->first == ordinal; ++found) {
 										    positions.push_back({index, found->second});
