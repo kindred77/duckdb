@@ -1,5 +1,17 @@
 # 默认SHA256认证成本切片
 
+## 写入页认证对照
+
+2026-12-17。BaseSegmentWriter::Append 的候选直接用 HashBuffer 认证自有编码页，目录和根摘要不变。候选 14 项通过，包括文件逐字节一致、认证异常不发布。宽表 wide_delta_write_probe_smoke 串行执行，四轮均重写 8160 行，操作状态和影响行数相同，各保留一次 dense_update 拒绝。布局 CSV 哈希相同，旧快照、重开、冻结、CSV 检查通过，未触发内存上限。
+
+| 顺序 | A1 原版 | B1 候选 | B2 候选 | A2 原版 |
+| --- | ---: | ---: | ---: | ---: |
+| rewrite 耗时（ms） | 355.722 | 476.470 | 410.876 | 399.894 |
+
+计时从事务开始到提交后检查原 RG 退役，含 StageCompaction、提交和快照检查。两次候选都超过原版区间，样本不足以判定认证本身变慢。撤回候选及专属断言，读取端不变。合入 08de4ab6570 后六目标重建，base_writer_restore_01 含 CBO 扫描竞争在内 15 项通过，零跳过。
+
+证据根目录为 F:/db_test_data/storage_tuning_20261213。A 使用 evidence/base_lazy_workspace_20261217a/base_lazy_workspace_01，源清单与 e2e5e502747 工作区核对一致。B 及恢复镜像位于 evidence/base_writer_buffer_20261217a。按顺序查 runs/base_writer_buffer_{a1,b1,b2,a2} 的 proof.csv.wide_mutations.csv、proof.csv.wide_mutation_layout.csv 和 result.json。
+
 2026-12-14，P1/T3当前Windows环境局部机制验收。证据见[检查点](默认SHA复用检查点.json)，原始数据在F:/db_test_data/storage_tuning_20261213。它接续[宿主能力接线](原生SHA复用验收.md)，不代表关键路径整体对齐。
 
 ## 公共机制与设计边界
