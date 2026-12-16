@@ -63,6 +63,27 @@ SELECT a, sum(b) FROM t GROUP BY a;
 - [ ] 在 `test/optimizer/cbo_memo.cpp`、`cbo_rules.cpp` 验证同域绑定副本相等，换槽、同名异表、不同 bind data、collation、参数作用域、相关深度及哈希碰撞均不能误合并。对 `random()`、`nextval`、不被求值的错误分支、TRY、CASE、COALESCE、AND/OR、lambda、聚合 FILTER 分别验证求值次数或错误行为。
 - [ ] 在 `optimizer/cse_optimizer.cpp` 及其头文件提取可复用的单算子分析，消费 `const LogicalOperator &`、输入布局和 checkpoint，返回按原表达式出现位置组织的等价类、依赖、可用域与引用次数。由 `optimizer/cbo/native_operator_view.cpp` 提供绑定与性质。保留原生 visitor，禁止缓存悬空表达式地址。以反例零错误共享、只读分析不改变输入、重复分析结果一致关闭。
 
+#### 绑定常量的表示差异
+
+正负零按 SQL 比较相等，但 signbit 可以观察到差异。改前 x=1 时，分别乘正零和负零后取符号，
+原生及 CBO 入口都得到 false、false。关闭 common_subexpressions 仍能在重复 first 聚合上复现。
+另一个反例把 1 个月和 30 天放进列表，由条件表达式取出后与 2008-05-17 相加，两列都得到
+2008-06-17，第二列应为 2008-06-16。
+
+BoundConstantExpression::Equals 继续按同类型常量的实际表示判断。FLOAT、DOUBLE 比较位模式，
+INTERVAL 比较原始字段，按物理结构递归检查列表、数组和结构体，包括 MAP、UNION 和 VARIANT。
+不改变 SQL 比较、分组或值哈希语义。同桶的不同表示仍须判等，未引入代数规范化规则。
+
+- [绑定树测试](../../test/optimizer/cbo_rules.cpp)用 `[cbo_sharing_e1]` 检查相同值、不同表示的
+  COALESCE 参数。原先五组反例均把三个位置合并。修复后含 MAP 和 UNION 共七组，只共享位置 0 和 2。
+- [SQL 测试](../../test/optimizer/cbo/expression_sharing.test)覆盖 CBO 开关、禁用公共子表达式、
+  有序聚合、NULL、嵌套区间、VARIANT 类型、SQL 值相等及零预算下 PREPARE、变更表结构后重绑。
+  SQL 结果与 Memo 分析分别验收，不凭入口开关判定某条物理候选获选。
+- 566 项定向及相邻回归通过，零跳过。补入 PREPARE 后，本 SQL 与 cse_error_capture.test、
+  test_interval_no_normalize_dedup.test 在默认、warnings_as_errors、disable_optimizer、
+  verification_projection 四种配置下各 3 项通过，零跳过。72 条规划记录与 filter_capability.tsv
+  逐字节一致。未覆盖全部函数绑定数据和跨求值域的安全性，E1 继续开放。
+
 ### E2　同算子投影与聚合参数 CSE
 
 投影及聚合的同算子共享规则通过同一个注册入口进入 CBO 默认规则表。规则按外层表达式优先保留互不重叠的出现位置。若外层共享占用了某类的首次必求值位置，从下一处未覆盖的必求值位置重新计数。此前的短路分支保留原位，剩余有效引用不足两处时不另建计算槽。候选只复制当前算子，直接连接已有输入组，重绑上层表达式和按需透传的列，原组保留独立计算的表达式。新投影中的表达式均读取旧输入，可以在同一层求值。

@@ -13,6 +13,7 @@
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/remove_redundant_order.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -238,6 +239,62 @@ TEST_CASE("Common expression extraction matches typed conjunction children in or
 	CHECK(result->Collection().GetValue(0, 0) == Value::BOOLEAN(true));
 	CHECK(result->Collection().GetValue(1, 0) == Value::BOOLEAN(false));
 	CHECK(result->Collection().GetValue(2, 0) == Value::BOOLEAN(true));
+	con.Rollback();
+}
+
+TEST_CASE("Memo sharing preserves distinct constant representations", "[cbo][cbo_sharing_e1][cbo_cse_identity]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto check = [&](Value left, Value right) {
+		CAPTURE(left.type().ToString());
+		REQUIRE(Value::NotDistinctFrom(left, right));
+		BoundConstantExpression lhs(left);
+		BoundConstantExpression rhs(right);
+		CHECK(lhs.Equals(*lhs.Copy()));
+		CHECK_FALSE(lhs.Equals(rhs));
+		CHECK_FALSE(rhs.Equals(lhs));
+		ColumnBinding input(TableIndex(1), ProjectionIndex(0));
+		auto scalar = [&](const Value &value) {
+			return make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, value.type(),
+			                                          make_uniq<BoundColumnRefExpression>(value.type(), input),
+			                                          make_uniq<BoundConstantExpression>(value));
+		};
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(scalar(left));
+		expressions.push_back(scalar(right));
+		expressions.push_back(scalar(left));
+		auto plan = make_uniq<LogicalProjection>(TableIndex(2), std::move(expressions));
+		plan->children.push_back(
+		    make_uniq<LogicalEmptyResult>(vector<LogicalType> {left.type()}, vector<ColumnBinding> {input}));
+		Memo memo;
+		auto group = memo.InsertLogicalPlan(std::move(plan));
+		SearchBudget budget(*con.context, 10000);
+		auto handle = MemoExpressionHandle::Attach(memo, group, memo.GetRepresentativeExpressionId(group), budget);
+		REQUIRE(handle);
+		auto analysis = handle->AnalyzeCommonSubExpressions();
+		REQUIRE(analysis);
+		REQUIRE(analysis->expressions.size() == 1);
+		CHECK(analysis->expressions.front().occurrences == vector<vector<idx_t>> {{0}, {2}});
+	};
+	check(Value::DOUBLE(0.0), Value::DOUBLE(-0.0));
+	check(Value::FLOAT(0.0f), Value::FLOAT(-0.0f));
+	check(Value::ARRAY(LogicalType::DOUBLE, {Value::DOUBLE(0.0)}),
+	      Value::ARRAY(LogicalType::DOUBLE, {Value::DOUBLE(-0.0)}));
+	auto nested = [](const Value &value) {
+		return Value::STRUCT({{"items", Value::LIST(value.type(), {Value(value.type()), value})}});
+	};
+	check(nested(Value::INTERVAL(1, 0, 0)), nested(Value::INTERVAL(0, 30, 0)));
+	check(nested(Value::FLOAT(0.0f)), nested(Value::FLOAT(-0.0f)));
+	auto map = [](int32_t days, int64_t micros) {
+		return Value::MAP(LogicalType::INTEGER, LogicalType::INTERVAL, {Value::INTEGER(1)},
+		                  {Value::INTERVAL(0, days, micros)});
+	};
+	check(map(1, 0), map(0, 86400000000));
+	auto tagged = [](double value) {
+		return Value::UNION({{"n", LogicalType::DOUBLE}, {"s", LogicalType::VARCHAR}}, 0, Value::DOUBLE(value));
+	};
+	check(tagged(0.0), tagged(-0.0));
 	con.Rollback();
 }
 
