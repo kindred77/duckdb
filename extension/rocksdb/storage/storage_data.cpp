@@ -598,6 +598,11 @@ namespace {
 struct MutationColumns {
 	idx_t primary_index;
 	bool schema_order;
+	vector<uint32_t> update_ordinals;
+
+	uint32_t UpdateOrdinal(idx_t index) const {
+		return schema_order ? uint32_t(index) : update_ordinals[index];
+	}
 };
 
 MutationColumns ValidateMutationColumns(const StorageTableInfo &table, MutationKind kind, const DataChunk &input,
@@ -616,12 +621,19 @@ MutationColumns ValidateMutationColumns(const StorageTableInfo &table, MutationK
 	    std::equal(columns.begin(), columns.end(), schema.begin(),
 	               [](uint32_t id, const StorageColumn &column) { return id == column.column_id; });
 	std::set<uint32_t> unique_columns;
+	vector<uint32_t> update_ordinals;
+	if (kind == MutationKind::UPDATE && !schema_order) {
+		update_ordinals.reserve(MinValue<idx_t>(columns.size(), schema.size()));
+	}
 	idx_t primary_index = columns.size();
 	for (idx_t index = 0; index < columns.size(); ++index) {
 		const auto &column = schema_order ? schema[index] : Column(table, columns[index]);
 		Require((schema_order || unique_columns.insert(column.column_id).second) &&
 		            input.data[index].GetType() == column.type,
 		        "Duplicate column or storage input type mismatch");
+		if (kind == MutationKind::UPDATE && !schema_order) {
+			update_ordinals.push_back(uint32_t(&column - schema.data()));
+		}
 		if (!column.nullable) {
 			auto validity = input.data[index].Validity();
 			for (idx_t row = 0; row < validity.size(); ++row) {
@@ -632,7 +644,7 @@ MutationColumns ValidateMutationColumns(const StorageTableInfo &table, MutationK
 			primary_index = index;
 		}
 	}
-	return {primary_index, schema_order};
+	return {primary_index, schema_order, std::move(update_ordinals)};
 }
 
 using PrimaryLocation = migration::codec::RowLocation;
@@ -916,32 +928,33 @@ void AppendSynopsis(TransactionCore &transaction, const StorageTableInfo &table,
 	}
 }
 void DirtySynopsis(TransactionCore &transaction, const StorageTableInfo &table, TabletId tablet,
-                   const StorageRowGroupInfo &group, std::span<const uint32_t> columns,
+                   const StorageRowGroupInfo &group, const MutationColumns &validated, idx_t column_count,
                    std::span<const RowTarget> targets) {
-	for (auto logical : columns) {
-		if (logical == table.definition.primary_key_column) {
+	for (idx_t index = 0; index < column_count; ++index) {
+		if (index == validated.primary_index) {
 			continue;
 		}
-		const auto found = std::find_if(table.definition.columns.begin(), table.definition.columns.end(),
-		                                [&](const StorageColumn &column) { return column.column_id == logical; });
-		const auto ordinal = uint32_t(found - table.definition.columns.begin());
+		const auto ordinal = validated.UpdateOrdinal(index);
+		const auto &column = table.definition.columns[ordinal];
 		auto summary =
-		    ReadSynopsis(*transaction.snapshot, &transaction.finished, &transaction.pending, *found, table.table_id,
+		    ReadSynopsis(*transaction.snapshot, &transaction.finished, &transaction.pending, column, table.table_id,
 		                 tablet, group.row_group_id, ordinal, synopsis::GROUP_PAGE, uint32_t(group.row_count));
 		synopsis::MarkDirty(summary);
-		StageSynopsis(transaction, *found, table.table_id, tablet, summary);
-		for (const auto &page : group.pages) {
-			if (page.column_id != ordinal || std::none_of(targets.begin(), targets.end(), [&](const RowTarget &target) {
-				    return target.location.ordinal >= page.first_row_ordinal &&
-				           target.location.ordinal - page.first_row_ordinal < page.row_count;
+		StageSynopsis(transaction, column, table.table_id, tablet, summary);
+		for (uint32_t i = 0; i < group.page_set_count; ++i) {
+			const auto page = migration::codec::FindGroupPage(group, ordinal, i);
+			Require(page != nullptr, "Invalid update page directory");
+			if (std::none_of(targets.begin(), targets.end(), [&](const RowTarget &target) {
+				    return target.location.ordinal >= page->first_row_ordinal &&
+				           target.location.ordinal - page->first_row_ordinal < page->row_count;
 			    })) {
 				continue;
 			}
 			auto previous =
-			    ReadSynopsis(*transaction.snapshot, &transaction.finished, &transaction.pending, *found, table.table_id,
-			                 tablet, group.row_group_id, ordinal, page.page_ordinal, page.row_count);
+			    ReadSynopsis(*transaction.snapshot, &transaction.finished, &transaction.pending, column, table.table_id,
+			                 tablet, group.row_group_id, ordinal, page->page_ordinal, page->row_count);
 			synopsis::MarkDirty(previous);
-			StageSynopsis(transaction, *found, table.table_id, tablet, previous);
+			StageSynopsis(transaction, column, table.table_id, tablet, previous);
 		}
 	}
 }
@@ -963,8 +976,12 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 	auto row_group = transaction.RowGroup(table_id, tablet, group_id, true);
 	const auto count = kind == MutationKind::DELETE ? targets.size() : input.size();
 	// Row slices preserve the validated column order and constraints. Rewrites supply independent batches.
-	const auto validated =
-	    batch_columns ? *batch_columns : ValidateMutationColumns(table, kind, input, columns, targets);
+	std::optional<MutationColumns> local_columns;
+	if (!batch_columns) {
+		local_columns.emplace(ValidateMutationColumns(table, kind, input, columns, targets));
+		batch_columns = &*local_columns;
+	}
+	const auto &validated = *batch_columns;
 	const auto primary_index = validated.primary_index;
 	const auto input_index = [&](idx_t index) -> idx_t {
 		if (validated.schema_order) {
@@ -1174,7 +1191,7 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 	}
 	stage_profile.Mark(1);
 	if (kind == MutationKind::UPDATE) {
-		DirtySynopsis(transaction, table, tablet, row_group, columns, targets);
+		DirtySynopsis(transaction, table, tablet, row_group, validated, columns.size(), targets);
 	}
 	stage_profile.Mark(2);
 	for (auto &entry : groups) {
@@ -1210,20 +1227,17 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 			if (columns[column] == table.definition.primary_key_column) {
 				continue;
 			}
-			const auto schema_column =
-			    std::find_if(table.definition.columns.begin(), table.definition.columns.end(),
-			                 [&](const StorageColumn &value) { return value.column_id == columns[column]; });
+			const auto column_ordinal = validated.UpdateOrdinal(column);
 			DeltaKey key {{KeyDomain::DELTA, domain.catalog, table_id, tablet},
 			              row_group.row_group_id,
-			              uint32_t(schema_column - table.definition.columns.begin()),
+			              column_ordinal,
 			              entry.first};
 			const auto private_key = EncodeDeltaKey(key);
 			auto selected = Vector::Ref(input.data[column]);
 			if (!identity) {
 				selected.Slice(selection, positions.size());
 			}
-			const DeltaRangeContext range {row_group.delta_rows_per_range, row_group.row_count,
-			                               uint32_t(schema_column - table.definition.columns.begin())};
+			const DeltaRangeContext range {row_group.delta_rows_per_range, row_group.row_count, column_ordinal};
 			shared_ptr<const MetadataChanges::Delta> previous;
 			for (const auto *changes : {&transaction.finished, &transaction.pending}) {
 				auto found = changes->deltas.find(private_key);
@@ -1386,6 +1400,11 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 	Require(kind != MutationKind::DELETE || columns.empty(), "DELETE carries user values");
 	const auto table_info = transaction.Table(table, true);
 	const auto &definition = table_info.definition;
+	std::optional<Reservation> ordinal_workspace;
+	if (kind == MutationKind::UPDATE && !columns.empty()) {
+		ordinal_workspace.emplace(domain.manager,
+		                          MinValue<idx_t>(columns.size(), definition.columns.size()) * sizeof(uint32_t));
+	}
 	const auto validated = ValidateMutationColumns(table_info, kind, input, columns, targets);
 	for (const auto &column : input.data) {
 		if (column.GetType() != LogicalType::VARCHAR) {

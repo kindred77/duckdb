@@ -1,5 +1,22 @@
 # 累计Delta写入阶段画像
 
+## 更新列定位与统计目录访问
+
+Windows Release b0e24c40997 加本次 storage_data.cpp。复用 ValidateMutationColumns 已找到的 schema 列和 group_descriptor.hpp 的 FindGroupPage。部分列或乱序 UPDATE 在校验时按输入顺序保存物理序号，完整顺序直接用列下标。映射随 StageData 返回释放，借用给各 RG。非空 UPDATE 按输入列数和表列数较小者每列预留 4 B，18 列为 72 B，完整顺序也保守预留但不分配映射数组。未增加持久缓存。
+
+DirtySynopsis 和各 Delta 范围共用序号，省去每组每个更新列在统计和各范围的重复 schema 搜索。统计置脏按页集定位该列，目录访问从每更新列 P×C 项降至 P 项（P 个页集，C 个表列）。仍检查页序号与列号，缺页报错，保留目标行命中判断、主键跳过、统计读写及范围编码。未改变落盘格式。
+
+F:/db_test_data/storage_tuning_20261213 下 evidence/update_ordinals_20261217a 保存候选和 compare.py，原版为 delta_order_20261217a/delta_order_01，归档源码仅 storage_data.cpp 不同。runs/update_ordinals_01 的 42 项定向覆盖交错范围、部分覆盖、跨 RG、主键、统计维护、剪枝、私有及损坏统计。update_ordinals_a1、update_ordinals_b1 各一项宽表对照，均零跳过，镜像未变，每轮 320 条比较记录，wide_stage_work 去时间字段一致。
+
+|场景|SQL 原版 / 候选 ms|原生 SQL 同轮 ms|预编译原版 / 候选 ms|原生预编译同轮 ms|
+|---|---:|---:|---:|---:|
+|变更 1 行|22.47 / 23.28|18.44 / 18.47|21.76 / 20.82|16.60 / 17.20|
+|变更 128 行|34.22 / 28.01|23.63 / 21.79|31.12 / 25.25|22.39 / 19.47|
+|单列 128 行|7.13 / 6.76|2.73 / 2.15|7.35 / 6.50|2.05 / 2.07|
+|同值 128 行|29.99 / 26.53|22.27 / 21.50|25.79 / 25.13|19.48 / 19.48|
+
+每格为两轮各 8 次 stage 中位数，不含持久提交。单行 SQL 反向波动约 3.6%，预编译方向相反。单组 A/B 只能确认减少的查找与目录访问，无法确认稳定墙钟倍率。单列更新仍与原生有明显差距。
+
 ## 历史位置顺序合并试验撤回
 
 Windows Release 3325bcad68f。复用 DeltaRecordView::Positions，先用 contains 计算并集基数并保持原 scratch 准入，再按序生成并集和两份散写位置，省去临时 Roaring 与逐行 select、rank。保持旧值完整解码、新值覆盖、完整编码与字节比较。37 项定向检查通过。下表为同机 DEBUG 日志开启的 32 次宽表提交探针，非正常吞吐基线。
