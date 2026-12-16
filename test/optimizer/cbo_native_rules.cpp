@@ -23,6 +23,7 @@
 #include "test_exception_matcher.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/optimizer/row_number_rewriter.hpp"
@@ -4861,6 +4862,75 @@ TEST_CASE("CBO aggregate statistics prepare input columns once per binding", "[c
 	const auto wide = work(32, 1);
 	CHECK(wide > narrow);
 	CHECK(work(32, 32) - wide == work(1, 32) - narrow);
+	con.Rollback();
+}
+
+TEST_CASE("COALESCE statistics retain nullable arguments in order through the first non-null input",
+          "[cbo][cbo_stats_resume][cbo_native_rules]") {
+	const bool sliced = GENERATE(false, true);
+	CAPTURE(sliced);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	// N is always NULL, V is nullable, C is never NULL, X lacks statistics.
+	const vector<pair<string, vector<idx_t>>> cases {{"NNNN", {3}}, {"VNVN", {0, 2}}, {"NVNVNCNVV", {1, 3, 5}},
+	                                                 {"NCVV", {1}}, {"VV", {0, 1}},   {"VNXV", {0, 1, 2, 3}}};
+	for (const auto &entry : cases) {
+		const auto &shape = entry.first;
+		CAPTURE(shape);
+		vector<unique_ptr<Expression>> children;
+		column_binding_map_t<unique_ptr<BaseStatistics>> columns;
+		for (idx_t i = 0; i < shape.size(); i++) {
+			auto binding = ColumnBinding(TableIndex(0), ProjectionIndex(i));
+			children.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, binding));
+			if (shape[i] == 'X') {
+				continue;
+			}
+			auto stats = BaseStatistics::CreateUnknown(LogicalType::INTEGER).ToUnique();
+			if (shape[i] == 'N') {
+				stats->Set(StatsInfo::CANNOT_HAVE_VALID_VALUES);
+			} else if (shape[i] == 'C') {
+				stats->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+			}
+			columns.emplace(binding, std::move(stats));
+		}
+		unique_ptr<Expression> expr = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE,
+		                                                                 LogicalType::INTEGER, std::move(children));
+		StatisticsPropagator::ExpressionProgress progress;
+		struct Stop {};
+		idx_t work = 0;
+		for (;;) {
+			bool paid = false;
+			StatisticsPropagator propagator(*con.context, [&]() {
+				if (paid && sliced) {
+					throw Stop();
+				}
+				paid = true;
+				work++;
+			});
+			try {
+				auto stats =
+				    propagator.PropagateExpressionStatistics(expr, std::move(columns), sliced ? &progress : nullptr);
+				REQUIRE(bool(stats) == (shape.find('X') == string::npos));
+				CHECK(propagator.HasRemovedExpressions() == (entry.second.size() < shape.size()));
+				break;
+			} catch (const Stop &) {
+				REQUIRE(work <= shape.size());
+				columns = propagator.GetStatisticsMap();
+			}
+		}
+		CHECK(work == shape.size() + 1);
+		vector<idx_t> slots;
+		auto record = [&](const Expression &child) {
+			slots.push_back(child.Cast<BoundColumnRefExpression>().Binding().column_index.GetIndex());
+		};
+		if (expr->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			record(*expr);
+		} else {
+			ExpressionIterator::EnumerateChildren(static_cast<const Expression &>(*expr), record);
+		}
+		CHECK(slots == entry.second);
+	}
 	con.Rollback();
 }
 
