@@ -1,5 +1,13 @@
 # 无 ACK 窗口请求审计
 
+## 组内复用批校验
+
+Windows Release 6910c10afaf 加本次改动。StageGroupData 仅有 StageData 和重写两个调用点，收为文件内函数。前者已对整批验证形状、列 ID、类型、非空约束及目标数，同一次 StageData 内只按连续 RG 行区间切分，不改变列序及 schema。同步传入已有 MutationColumns，省去各组重复校验。完整输入直接以 const 引用消费，部分更新仍按原偏移切片，DELETE 按目标子区间计数。重写独立生成批次，继续调用原校验。保留各组主键、目标位置、页预算及提交校验。未跨调用保存引用。
+
+普通写入分为 G 段时，ValidateMutationColumns 调用由 1+G 降至 1，单段写入省去一次 GetTypes 和整批 Slice。未测端到端提速，未改变两遍重写。
+
+F:/db_test_data/storage_tuning_20261213/evidence/batch_columns_20261217a 归档镜像。runs/batch_columns_01 共 52 项通过，含跨 RG 更新、页准入、重复键、NULL、乱序列、pending 与直接写入、流式维护。batch_columns_tail_01 正式入口 1 项通过，首次 Delta 1800012、1689345 B，清空后键 17 先保持 RG1 后转 RG2，旧读 8192 行、重开 8184 行全列一致。共零跳过，镜像未变，未测其他平台。
+
 ## 写入列顺序复用
 
 Windows Release ef84378103d 加本次改动。检索 ValidateDefinition、Column、ValidateMutationColumns、StageData 和 StageGroupData。建表与解析表定义已保证列 ID 唯一，原校验只返回主键位置。现同时返回完整列序是否一致，只有列数及逐位 ID 全等时直接引用对应 schema 列，免去重复查表和集合插入。Base 输入向量与原页目录复用同一位置规则。乱序和部分列仍执行原查找及去重。类型、非空、UTF-8、主键、目标行及事务校验保留。更新直接使用已校验的主键位置，无跨批状态。

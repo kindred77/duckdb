@@ -946,12 +946,13 @@ void DirtySynopsis(TransactionCore &transaction, const StorageTableInfo &table, 
 	}
 }
 } // namespace
-void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tablet, RowGroupId group_id,
-                    MutationKind kind, const DataChunk &input, std::span<const uint32_t> columns,
-                    std::span<const RowTarget> targets, const TabletMetadata &policy,
-                    std::span<const uint32_t> append_page_bytes = {}, uint64_t append_bytes = 0,
-                    std::span<const std::optional<PrimaryLocation>> resolved = {},
-                    const std::function<void(RowGroupId, idx_t, const DataChunk &)> &rewrite_output = {}) {
+static void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tablet, RowGroupId group_id,
+                           MutationKind kind, const DataChunk &input, std::span<const uint32_t> columns,
+                           std::span<const RowTarget> targets, const TabletMetadata &policy,
+                           optional_ptr<const MutationColumns> batch_columns,
+                           std::span<const uint32_t> append_page_bytes = {}, uint64_t append_bytes = 0,
+                           std::span<const std::optional<PrimaryLocation>> resolved = {},
+                           const std::function<void(RowGroupId, idx_t, const DataChunk &)> &rewrite_output = {}) {
 	auto &logger = Logger::Get(transaction.snapshot->domain->manager.GetDatabase());
 	MutationStageProfiler stage_profile(logger);
 	transaction.CheckMutation();
@@ -961,7 +962,9 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 	const auto table = transaction.Table(table_id, true);
 	auto row_group = transaction.RowGroup(table_id, tablet, group_id, true);
 	const auto count = kind == MutationKind::DELETE ? targets.size() : input.size();
-	const auto validated = ValidateMutationColumns(table, kind, input, columns, targets);
+	// Row slices preserve the validated column order and constraints. Rewrites supply independent batches.
+	const auto validated =
+	    batch_columns ? *batch_columns : ValidateMutationColumns(table, kind, input, columns, targets);
 	const auto primary_index = validated.primary_index;
 	const auto input_index = [&](idx_t index) -> idx_t {
 		if (validated.schema_order) {
@@ -1459,14 +1462,15 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 				++length;
 			}
 		}
+		const bool slice = kind != MutationKind::DELETE && length != count;
 		DataChunk selected;
-		selected.InitializeEmpty(input.GetTypes());
-		if (kind != MutationKind::DELETE) {
+		if (slice) {
+			selected.InitializeEmpty(input.GetTypes());
 			selected.Slice(input, offset, offset + length);
 		}
-		StageGroupData(transaction, table, tablet, id, kind, selected, columns,
+		StageGroupData(transaction, table, tablet, id, kind, slice ? selected : input, columns,
 		               kind == MutationKind::INSERT ? std::span<const RowTarget>() : targets.subspan(offset, length),
-		               policy, page_sizes, page_bytes,
+		               policy, &validated, page_sizes, page_bytes,
 		               kind == MutationKind::INSERT
 		                   ? std::span<const std::optional<PrimaryLocation>>()
 		                   : std::span<const std::optional<PrimaryLocation>>(resolved).subspan(offset, length));
@@ -3318,7 +3322,7 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 					part = {current_input, first + replay_first, replay_last - replay_first + 1, length};
 					const auto active = SelectAppendGroup(transaction, table_id, tablet, length, bytes);
 					StageGroupData(transaction, table_id, tablet, active, MutationKind::INSERT, batch, columns, {},
-					               policy, sizes, bytes, {}, append_rewrite);
+					               policy, nullptr, sizes, bytes, {}, append_rewrite);
 					output_rows += length;
 					offset += length;
 				}
