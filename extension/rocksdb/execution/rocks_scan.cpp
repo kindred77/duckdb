@@ -1842,7 +1842,6 @@ void PublishScanOutput(RocksScanState &state, const DataChunk &scanned, DataChun
 
 void ScanLookup(ClientContext &context, const RocksScanBind &bind, RocksScanState &state, DataChunk &output) {
 	while (state.tablet < state.tablets.size()) {
-		context.InterruptCheck();
 		ReadRequestOptions options;
 		options.lookup_all_values_when_projection_empty = false;
 		auto fetched = ReadPrimaryLookupBatch(*state.storage, BufferManager::GetBufferManager(*context.db),

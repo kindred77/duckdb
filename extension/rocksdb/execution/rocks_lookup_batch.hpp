@@ -23,14 +23,15 @@ PrimaryLookupBatch ReadPrimaryLookupBatch(StorageSnapshot &snapshot, BufferManag
 	}
 	PrimaryLookupBatch batch;
 	batch.probes = MinValue<idx_t>(MinValue<idx_t>(maximum, STANDARD_VECTOR_SIZE), captured.size() - first);
-	const auto used = manager.GetUsedMemory();
-	const auto maximum_memory = manager.GetMaxMemory();
-	const auto available = maximum_memory - MinValue<idx_t>(used, maximum_memory);
-	const auto preparation_bytes = 512 + batch.probes * 32;
 	// Workspace reservations and allocator-owned vectors can both be live. Preserve the original minimum request.
-	if (batch.probes > 1 &&
-	    (available < preparation_bytes || options.max_workspace_bytes > (available - preparation_bytes) / 2)) {
-		batch.probes = 1;
+	if (batch.probes > 1) {
+		const auto used = manager.GetUsedMemory();
+		const auto maximum_memory = manager.GetMaxMemory();
+		const auto available = maximum_memory - MinValue<idx_t>(used, maximum_memory);
+		const auto preparation_bytes = 512 + batch.probes * 32;
+		if (available < preparation_bytes || options.max_workspace_bytes > (available - preparation_bytes) / 2) {
+			batch.probes = 1;
+		}
 	}
 	for (;;) {
 		check();

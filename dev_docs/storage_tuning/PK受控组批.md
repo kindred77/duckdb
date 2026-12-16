@@ -27,3 +27,9 @@ adjacent_01十五项/19秒、0skip、冻结通过，覆盖原Lookup owner/大串
 独立profile_before_image/candidate_image各两项通过且冻结。小OR四个去重probe、三行输出，两侧均PK lookup；原三次命中各读一个范围，合批为一个实际batch/0split，Base范围3→1、解码页6→2、逻辑payload219468→73156B、Delta范围3→1，最终gather均0（前切片已有）；source单次诊断441.8→306.4us只作归因。这里payload包括原pending承载，不冒充文件系统实际IO。128不同键IN两侧仍full扫描32768行后输出128行，正常5–7ms没有组批收益；尚不能区分候选资格、重写后的输入形态与成本选择，下一分别核验，不能将它宣称为已接线/已对齐。
 
 当前接受仅已有合法静态键集的真实有界组批、复制/选择与原资源/错误合同，非所有IN、CBO或JOIN。下一优先诊断128键IN及CBO候选生成/资格/成本，继续动态过滤、批量JOIN，以及P0公平性/容量和P1 DML/非主键表条件聚合；原缓存/T4/T6边界保持。数据/源码/六模块/补丁/normal_abba.json/profile_summary.json均在F盘专项证据目录；本机core C++ OFF、Linux未运行。
+
+## 最终复核与主线集成
+
+独立提交1f507b051f8后审查并正常合入远端158ee85ac20/c068fa358f6为b22188c7137：Memo输入前缀只在同版本继续，版本变化重置；物理模板不完整时不发布部分模板，原阶段预算/中断与插入验证保持。六目标八步真实重建78.675秒。最后仅将宿主余量查询移入多键分支、删除源入口与helper重复的取消检查（helper每次尝试仍检查），单键不额外读取host余量；无查询/结果/预算/批取资格变化，原计时仍绑定before_image/candidate_image，不重贴到最终模块。
+
+final_build_01六目标真实增量26.980秒，final_01六项/17秒、0skip及resume_cli_01二十四项实际RBO/CBO SQL均冻结通过；最终源/六模块/源码身份在final_image，完整差异含新header及合并Memo源在final_source.patch。未重复正常ABBA/容量/长窗；原128键IN未受益及所有P0/P1/P2未决保持。
