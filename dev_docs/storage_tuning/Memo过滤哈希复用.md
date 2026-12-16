@@ -39,3 +39,5 @@ before与guarded各15个实际SQL case精确结果且冻结；各CBO查询的工
 集成：本切片`0dd4eb671a5`后审查并合并远端`bdc6a6193b8`的CSE有界计数器/代表路径缓冲复用更新，合并`d00e41b35d5`无冲突。六目标实际8步/55.989秒，`integrated_green_01`11项/18秒、0skip，`integrated_cli_01`24项实际RBO/CBO SQL及`integrated_sql_01`五项CBO诊断均冻结通过。独立integrated_image保存该模块/源码；最终完整搜索CSV仍与优化前逐字节相同，各查询的工作/图/上下文及六类Memo调用次数与guarded_image一致，OR/IN仍1977次重映射。脚本复核35个CBO诊断窗口、四套镜像（含A）及只读数据通过。不重跑正常640计时/容量长窗，不将旧模块墙钟归因到本次合并。
 
 Memo发布、其余重映射/哈希及反复原生pushdown仍有差距；下一依据现有画像继续通用机制优化，保留所有合法候选。P0公平性/容量、非PK条件聚合、其余P1/P2与已登记待确认边界均保持。
+
+最终补充集成：首次推送被远端前移拒绝，审查并合并`f2aac7e4a3f`的CSE选择/投影状态及时释放为`e2e11077802`，无冲突。六目标实际8步/54.401秒；`final_merge_green_01`11项/13秒、0skip，`final_merge_cli_01`24项RBO/CBO实际SQL与`final_merge_sql_01`五项诊断均冻结通过。最终完整搜索CSV继续与优化前逐字节相同，模型与六类函数次数保持，OR/IN重映射1977次。final_integrated_image单独归档；脚本复核40个CBO诊断窗口、五套镜像及只读数据通过。原ABBA仍只归其原模块，没有追加性能/长窗求绿。
