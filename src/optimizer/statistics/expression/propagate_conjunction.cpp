@@ -67,7 +67,11 @@ void StatisticsPropagator::SimplifyConstantOrNull(vector<unique_ptr<Expression>>
 unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundConjunctionExpression &expr,
                                                                      unique_ptr<Expression> &expr_ptr) {
 	auto is_and = expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND;
-	for (idx_t expr_idx = 0; expr_idx < expr.GetChildren().size(); expr_idx++) {
+	auto frame = CurrentFrame();
+	for (idx_t expr_idx = frame ? frame->next : 0; expr_idx < expr.GetChildren().size(); expr_idx++) {
+		if (frame) {
+			frame->next = expr_idx;
+		}
 		auto &child = expr.GetChildrenMutable()[expr_idx];
 		auto stats = PropagateExpression(child);
 		if (!IsRemovable(*child)) {

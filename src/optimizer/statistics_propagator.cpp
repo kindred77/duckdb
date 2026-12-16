@@ -40,10 +40,24 @@ StatisticsPropagator::StatisticsPropagator(ClientContext &context_p, std::functi
       expression_checkpoint(std::move(expression_checkpoint_p)) {
 }
 
-unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpressionStatistics(
-    unique_ptr<Expression> &expr, column_binding_map_t<unique_ptr<BaseStatistics>> column_statistics) {
+unique_ptr<BaseStatistics>
+StatisticsPropagator::PropagateExpressionStatistics(unique_ptr<Expression> &expr,
+                                                    column_binding_map_t<unique_ptr<BaseStatistics>> column_statistics,
+                                                    optional_ptr<ExpressionProgress> progress_p) {
 	statistics_map = std::move(column_statistics);
-	return PropagateExpression(expr);
+	if (!progress_p) {
+		return PropagateExpression(expr);
+	}
+	progress = progress_p;
+	expression_depth = 0;
+	try {
+		auto result = PropagateExpression(expr);
+		progress = nullptr;
+		return result;
+	} catch (...) {
+		progress = nullptr;
+		throw;
+	}
 }
 
 void StatisticsPropagator::PropagateOperatorExpressions(
@@ -265,18 +279,51 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(Expression 
 	default:
 		break;
 	}
-	ExpressionIterator::EnumerateChildren(expr, [&](unique_ptr<Expression> &child) { PropagateExpression(child); });
+	auto frame = CurrentFrame();
+	idx_t index = 0;
+	ExpressionIterator::EnumerateChildren(expr, [&](unique_ptr<Expression> &child) {
+		if (!frame || index++ == frame->next) {
+			PropagateExpression(child);
+			if (frame) {
+				frame->next++;
+			}
+		}
+	});
 	return nullptr;
 }
 
+optional_ptr<StatisticsPropagator::ExpressionProgress::Frame> StatisticsPropagator::CurrentFrame() {
+	if (!progress) {
+		return nullptr;
+	}
+	return progress->frames.at(expression_depth - 1);
+}
+
 unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(unique_ptr<Expression> &expr) {
-	if (expression_checkpoint) {
+	if (progress) {
+		auto &frames = progress->frames;
+		// A simplification can replace its own node before visiting the replacement constant.
+		if (expression_depth < frames.size() && expr->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+			frames.resize(expression_depth);
+		}
+		if (expression_depth == frames.size()) {
+			if (expression_checkpoint) {
+				expression_checkpoint();
+			}
+			frames.emplace_back();
+		}
+		expression_depth++;
+	} else if (expression_checkpoint) {
 		expression_checkpoint();
 	}
 #ifdef D_ASSERT_IS_ENABLED
 	auto return_type = expr->GetReturnType();
 #endif
 	auto stats = PropagateExpression(*expr, expr);
+	if (progress) {
+		progress->frames.pop_back();
+		expression_depth--;
+	}
 	D_ASSERT(expr->GetReturnType() != return_type || expr->GetReturnType().EqualsIncludingCollation(return_type));
 	if (attach_verification_stats && stats && Settings::Get<DebugVerifyStatsSetting>(context)) {
 		expr->SetVerificationStats(stats->ToUnique());

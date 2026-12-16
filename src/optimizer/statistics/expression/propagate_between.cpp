@@ -12,8 +12,22 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateBetween(BoundFunctionE
 	auto &input = BoundBetweenExpression::InputMutable(between);
 	auto &lower_bound = BoundBetweenExpression::LowerBoundMutable(between);
 	auto &upper_bound = BoundBetweenExpression::UpperBoundMutable(between);
-	auto input_stats = PropagateExpression(input);
-	auto lower_stats = PropagateExpression(lower_bound);
+	auto frame = CurrentFrame();
+	unique_ptr<BaseStatistics> local_input, local_lower;
+	auto &input_stats = frame ? frame->first : local_input;
+	auto &lower_stats = frame ? frame->second : local_lower;
+	if (!frame || !frame->next) {
+		input_stats = PropagateExpression(input);
+		if (frame) {
+			frame->next++;
+		}
+	}
+	if (!frame || frame->next == 1) {
+		lower_stats = PropagateExpression(lower_bound);
+		if (frame) {
+			frame->next++;
+		}
+	}
 	auto upper_stats = PropagateExpression(upper_bound);
 	if (HasNoValidValue(input_stats.get()) && IsRemovable(*input) && IsRemovable(*lower_bound) &&
 	    IsRemovable(*upper_bound)) {

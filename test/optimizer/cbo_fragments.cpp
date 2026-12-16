@@ -111,6 +111,38 @@ TEST_CASE("CBO owned fragments copy only explicit bindings and reuse leaf groups
 	            .GetValue() == Value::INTEGER(7));
 }
 
+TEST_CASE("Unary capture retains the fragment until the last boundary lookup is paid",
+          "[cbo][cbo_fragments][cbo_stats_capture]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(FragmentConstants(1));
+	SearchBudget budget(*con.context, 1000);
+	auto bindings = FragmentBindings(memo, root, budget, FragmentProjectionPattern());
+	REQUIRE(bindings.size() == 1);
+	auto fragment = NativeRuleFragment::CopyBinding(memo, bindings[0], budget, *binder);
+	REQUIRE(fragment);
+	const auto before = budget.GetConsumedWork();
+	const auto version = memo.GetVersion();
+	for (idx_t step = 1; step <= 4; step++) {
+		SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		auto candidate = fragment->CreateUnaryCandidatePlan();
+		REQUIRE(budget.GetConsumedWork() == before + step);
+		REQUIRE(memo.GetVersion() == version);
+		if (step < 4) {
+			REQUIRE_FALSE(candidate);
+			REQUIRE(scope.IsSearchStopped());
+			REQUIRE(fragment->GetPlan());
+			REQUIRE(fragment->GetInputGroup(*fragment->GetPlan()->children.at(0)) == bindings[0].children[0].group);
+		} else {
+			REQUIRE(candidate);
+			CHECK(candidate->GetExpressionCount() == 1);
+			CHECK_FALSE(scope.IsSearchStopped());
+		}
+	}
+}
+
 TEST_CASE("CBO fragment layout copying avoids reconstructing unchanged output coordinates",
           "[cbo][cbo_fragments][cbo_fragment_identity_layout]") {
 	const bool opaque = GENERATE(false, true);

@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/deque.hpp"
 #include "duckdb/common/column_index.hpp"
 #include "duckdb/common/enums/filter_propagate_result.hpp"
 #include "duckdb/common/table_index.hpp"
@@ -52,6 +53,23 @@ struct VerificationStatsGuard {
 
 class StatisticsPropagator {
 public:
+	//! Resume only on the same private expression and input statistics after a stopped checkpoint.
+	class ExpressionProgress {
+		friend class StatisticsPropagator;
+		struct Frame {
+			idx_t next = 0;
+			unique_ptr<BaseStatistics> first;
+			unique_ptr<BaseStatistics> second;
+			vector<unique_ptr<BaseStatistics>> children;
+			vector<BaseStatistics> arguments;
+			bool invalidated_parameter = false;
+			bool all_null_argument = false;
+		};
+		// Descending into a child must not invalidate the parent's references.
+		deque<Frame> frames;
+	};
+
+public:
 	StatisticsPropagator(Optimizer &optimizer, unique_ptr<LogicalOperator> &root,
 	                     StatisticsPropagationMode mode = StatisticsPropagationMode::FULL,
 	                     std::function<void()> expression_checkpoint = {});
@@ -63,7 +81,8 @@ public:
 	//! Propagate statistics through a standalone expression, given the statistics of the columns it references
 	unique_ptr<BaseStatistics>
 	PropagateExpressionStatistics(unique_ptr<Expression> &expr,
-	                              column_binding_map_t<unique_ptr<BaseStatistics>> column_statistics);
+	                              column_binding_map_t<unique_ptr<BaseStatistics>> column_statistics,
+	                              optional_ptr<ExpressionProgress> progress = nullptr);
 
 	//! Propagate one owned aggregate/Window node using supplied input metadata, without visiting children.
 	void PropagateOperatorExpressions(LogicalOperator &node, const vector<ColumnBinding> &bindings,
@@ -189,6 +208,7 @@ private:
 	void CreateFilterFromJoinStats(unique_ptr<LogicalOperator> &child, unique_ptr<Expression> &expr,
 	                               const BaseStatistics &stats_before, const BaseStatistics &stats_after);
 
+	optional_ptr<ExpressionProgress::Frame> CurrentFrame();
 	unique_ptr<BaseStatistics> PropagateExpression(unique_ptr<Expression> &expr);
 	unique_ptr<BaseStatistics> PropagateExpression(Expression &expr, unique_ptr<Expression> &expr_ptr);
 	//! Run a comparison between the statistics and the table filter; returns the prune result
@@ -222,6 +242,8 @@ private:
 	optional_ptr<unique_ptr<LogicalOperator>> root;
 	//! Optional work and interrupt checkpoint for each propagated expression
 	std::function<void()> expression_checkpoint;
+	optional_ptr<ExpressionProgress> progress;
+	idx_t expression_depth = 0;
 	//! The map of ColumnBinding -> statistics for the various nodes
 	column_binding_map_t<unique_ptr<BaseStatistics>> statistics_map;
 	//! The statistics of a materialized CTE definition, which hold for every reference to it

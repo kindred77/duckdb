@@ -30,15 +30,12 @@ static bool CanFoldNullCheck(const BoundOperatorExpression &expr) {
 
 unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundOperatorExpression &expr,
                                                                      unique_ptr<Expression> &expr_ptr) {
-	bool all_have_stats = true;
-	vector<unique_ptr<BaseStatistics>> child_stats;
+	auto frame = CurrentFrame();
+	vector<unique_ptr<BaseStatistics>> local;
+	auto &child_stats = frame ? frame->children : local;
 	child_stats.reserve(expr.GetChildren().size());
-	for (auto &child : expr.GetChildrenMutable()) {
-		auto stats = PropagateExpression(child);
-		if (!stats) {
-			all_have_stats = false;
-		}
-		child_stats.push_back(std::move(stats));
+	while (child_stats.size() < expr.GetChildren().size()) {
+		child_stats.push_back(PropagateExpression(expr.GetChildrenMutable()[child_stats.size()]));
 	}
 	if ((expr.GetExpressionType() == ExpressionType::COMPARE_IN ||
 	     expr.GetExpressionType() == ExpressionType::COMPARE_NOT_IN) &&
@@ -54,49 +51,44 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundOperat
 			return PropagateExpression(expr_ptr);
 		}
 	}
-	if (!all_have_stats) {
-		return nullptr;
+	for (auto &stats : child_stats) {
+		if (!stats) {
+			return nullptr;
+		}
 	}
 	switch (expr.GetExpressionType()) {
-	case ExpressionType::OPERATOR_COALESCE:
-		// COALESCE, merge stats of all children
-		for (idx_t i = 0; i < expr.GetChildren().size(); i++) {
-			D_ASSERT(child_stats[i]);
-			if (!child_stats[i]->CanHaveNoNull()) {
-				// this child is always NULL, we can remove it from the coalesce
-				// UNLESS there is only one node remaining
-				if (expr.GetChildren().size() > 1) {
-					expr.GetChildrenMutable().erase_at(i);
-					child_stats.erase_at(i);
-					i--;
-					removed_expressions = true;
-				}
-			} else if (!child_stats[i]->CanHaveNull()) {
-				// coalesce child cannot have NULL entries
-				// this is the last coalesce node that influences the result
-				// we can erase any children after this node
-				if (i + 1 < expr.GetChildren().size()) {
-					expr.GetChildrenMutable().erase(expr.GetChildrenMutable().begin() + NumericCast<int64_t>(i + 1),
-					                                expr.GetChildren().end());
-					child_stats.erase(child_stats.begin() + NumericCast<int64_t>(i + 1), child_stats.end());
-					removed_expressions = true;
-				}
+	case ExpressionType::OPERATOR_COALESCE: {
+		auto &children = expr.GetChildrenMutable();
+		idx_t kept = 0;
+		for (idx_t i = 0; i < children.size(); i++) {
+			// Keep the final argument if every child is always NULL.
+			if (!child_stats[i]->CanHaveNoNull() && (kept || i + 1 < children.size())) {
+				continue;
+			}
+			if (kept != i) {
+				children[kept] = std::move(children[i]);
+				child_stats[kept] = std::move(child_stats[i]);
+			}
+			kept++;
+			if (!child_stats[kept - 1]->CanHaveNull()) {
 				break;
 			}
 		}
-		D_ASSERT(!expr.GetChildren().empty());
-		D_ASSERT(expr.GetChildren().size() == child_stats.size());
-		if (expr.GetChildren().size() == 1) {
-			// coalesce of one entry: simply return that entry
-			expr_ptr = Expression::PreserveReturnType(expr.GetReturnType(), std::move(expr.GetChildrenMutable()[0]));
+		D_ASSERT(kept > 0);
+		if (kept < children.size()) {
+			children.resize(kept);
+			child_stats.resize(kept);
+			removed_expressions = true;
+		}
+		if (kept == 1) {
+			expr_ptr = Expression::PreserveReturnType(expr.GetReturnType(), std::move(children[0]));
 		} else {
-			// coalesce of multiple entries
-			// merge the stats
-			for (idx_t i = 1; i < expr.GetChildren().size(); i++) {
+			for (idx_t i = 1; i < kept; i++) {
 				child_stats[0]->Merge(*child_stats[i]);
 			}
 		}
 		return std::move(child_stats[0]);
+	}
 	case ExpressionType::OPERATOR_IS_NULL:
 		if (!CanFoldNullCheck(expr)) {
 			return nullptr;
