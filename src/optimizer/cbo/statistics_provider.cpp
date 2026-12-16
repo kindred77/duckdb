@@ -1130,11 +1130,15 @@ shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetPlanStat
 		const auto &snapshot = memo.GetOperatorSnapshot(expression);
 		const auto type = snapshot.GetOperator().type;
 		const auto &inputs = memo.GetChildGroups(expression);
-		if (representative && type == LogicalOperatorType::LOGICAL_GET && children.empty() && inputs.empty()) {
-			return GetGroupStatisticsSnapshot(group);
-		}
-		if ((type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_FILTER) &&
-		    children.size() == 1 && inputs.size() == 1) {
+		if (type == LogicalOperatorType::LOGICAL_GET && children.empty() && inputs.empty()) {
+			if (representative) {
+				return GetGroupStatisticsSnapshot(group);
+			}
+			// A rewritten scan has its own population. Freeze its cached columns once, after output remapping.
+			CheckCurrent();
+			cached = FindCurrentStatistics(expression, 0);
+		} else if ((type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_FILTER) &&
+		           children.size() == 1 && inputs.size() == 1) {
 			// Only this provider's canonical child proves the operator used the same population.
 			CheckCurrent();
 			auto child = group_statistics.find(inputs[0].index);
