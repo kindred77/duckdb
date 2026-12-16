@@ -1609,6 +1609,7 @@ struct Memo::MergeState {
 	unordered_map<idx_t, vector<GroupExpressionId>> members;
 	unordered_map<idx_t, Versions> versions;
 	vector<bool> affected_parents;
+	idx_t first_parent_member = DConstants::INVALID_INDEX;
 	vector<pair<GroupExpressionId, GroupExpressionId>> duplicate_changes;
 };
 
@@ -2576,11 +2577,14 @@ void Memo::ReindexParents(MergeState &merge) {
 			}
 			std::sort(work.begin(), work.end());
 		}
-		bool merged = false;
+		idx_t restart_at = DConstants::INVALID_INDEX;
 		const auto count = dense ? expressions.size() : work.size();
 		for (idx_t pos = 0; pos < count; pos++) {
 			merge.Step();
 			const auto i = dense ? pos : work[pos].first;
+			if (i >= restart_at) {
+				break;
+			}
 			auto &expression = *expressions[i];
 			if (dense && (!expression.snapshot || expression.duplicate.IsValid())) {
 				continue;
@@ -2601,39 +2605,11 @@ void Memo::ReindexParents(MergeState &merge) {
 				if (check_interrupt && ++comparisons % 64 == 0) {
 					check_interrupt();
 				}
-				if (ResolveGroup(expressions[other.index]->group) == group &&
-				    GroupExpressionsEqual(*expressions[i], *expressions[other.index]) &&
-				    HasSameOutputCoordinates(expressions[i]->group, expressions[other.index]->group)) {
-					auto removed = id;
-					if (groups[group.index]->representative == id) {
-						removed = other;
-						other = id;
-					}
-					auto &members = groups[group.index]->expressions;
-					if (merge.members.find(group.index) == merge.members.end()) {
-						// Retirement may precede the first merge of this group.
-						vector<GroupExpressionId> original;
-						original.reserve(members.size());
-						for (auto current : members) {
-							merge.Step();
-							original.push_back(current);
-						}
-						merge.members.emplace(group.index, std::move(original));
-					}
-					auto member =
-					    std::lower_bound(members.begin(), members.end(), removed,
-					                     [](GroupExpressionId a, GroupExpressionId b) { return a.index < b.index; });
-					D_ASSERT(member != members.end() && *member == removed);
-					members.erase(member);
-					merge.duplicate_changes.emplace_back(removed, expressions[removed.index]->duplicate);
-					expressions[removed.index]->duplicate = other;
-					normalization_version++;
-					InvalidateLogicalProperties(group, merge);
-					duplicate = true;
-					break;
+				auto &previous = *expressions[other.index];
+				if (!GroupExpressionsEqual(expression, previous)) {
+					continue;
 				}
-				if (ResolveGroup(expressions[i]->group) != ResolveGroup(expressions[other.index]->group) &&
-				    GroupExpressionsEqual(*expressions[i], *expressions[other.index])) {
+				if (ResolveGroup(previous.group) != group) {
 					if (ContainsCircularDependencies(GroupExpressionId(i)) || ContainsCircularDependencies(other)) {
 						// Equal normalized outputs are in each expression's original slot order.
 						vector<idx_t> mapping;
@@ -2642,9 +2618,10 @@ void Memo::ReindexParents(MergeState &merge) {
 						}
 						MergeGroupsWithOutputMapping(expressions[other.index]->group, expressions[i]->group,
 						                             std::move(mapping), merge);
-						merged = true;
+						restart_at = 0;
 						break;
 					}
+					merge.first_parent_member = DConstants::INVALID_INDEX;
 					vector<idx_t> left_slots;
 					vector<idx_t> right_slots;
 					idx_t remaining = maximum_nodes;
@@ -2664,31 +2641,68 @@ void Memo::ReindexParents(MergeState &merge) {
 					}
 					MergeGroupsWithOutputMapping(expressions[other.index]->group, expressions[i]->group,
 					                             std::move(mapping), merge);
-					merged = true;
-					break;
+					// Dense replay hashes on demand. Sparse replay already staged the keys of later parents.
+					if (merge.first_parent_member <= i || !dense) {
+						restart_at = MinValue(restart_at, merge.first_parent_member);
+					}
+					if (restart_at <= i) {
+						break;
+					}
+					group = ResolveGroup(expression.group);
 				}
+				if (!HasSameOutputCoordinates(expression.group, previous.group)) {
+					continue;
+				}
+				auto removed = id;
+				if (groups[group.index]->representative == id) {
+					removed = other;
+					other = id;
+				}
+				auto &members = groups[group.index]->expressions;
+				if (merge.members.find(group.index) == merge.members.end()) {
+					// Retirement may precede the first merge of this group.
+					vector<GroupExpressionId> original;
+					original.reserve(members.size());
+					for (auto current : members) {
+						merge.Step();
+						original.push_back(current);
+					}
+					merge.members.emplace(group.index, std::move(original));
+				}
+				auto member =
+				    std::lower_bound(members.begin(), members.end(), removed,
+				                     [](GroupExpressionId a, GroupExpressionId b) { return a.index < b.index; });
+				D_ASSERT(member != members.end() && *member == removed);
+				members.erase(member);
+				merge.duplicate_changes.emplace_back(removed, expressions[removed.index]->duplicate);
+				expressions[removed.index]->duplicate = other;
+				normalization_version++;
+				InvalidateLogicalProperties(group, merge);
+				duplicate = true;
+				break;
 			}
-			if (merged) {
+			if (restart_at <= i) {
 				break;
 			}
 			if (!duplicate) {
 				bucket.push_back(id);
 			}
 		}
-		if (!merged) {
-			if (!dense) {
-				PublishExpressionBuckets(rebuilt, merge);
-				return;
-			}
-			if (check_interrupt) {
-				check_interrupt();
-			}
-			for (auto &item : work) {
-				expressions[item.first]->indexed_hash = item.second;
-			}
-			index.swap(rebuilt);
+		if (restart_at != DConstants::INVALID_INDEX) {
+			continue;
+		}
+		if (!dense) {
+			PublishExpressionBuckets(rebuilt, merge);
 			return;
 		}
+		if (check_interrupt) {
+			check_interrupt();
+		}
+		for (auto &item : work) {
+			expressions[item.first]->indexed_hash = item.second;
+		}
+		index.swap(rebuilt);
+		return;
 	}
 }
 
@@ -2793,6 +2807,10 @@ void Memo::InvalidateLogicalProperties(GroupId group, optional_ptr<MergeState> m
 			if (merge) {
 				// Include self edges even when the owner has already been visited.
 				merge->affected_parents[owner.index] = true;
+				const auto &members = groups[owner.index]->expressions;
+				if (!members.empty()) {
+					merge->first_parent_member = MinValue(merge->first_parent_member, members.front().index);
+				}
 			}
 			if (!visited[owner.index]) {
 				visited[owner.index] = true;
