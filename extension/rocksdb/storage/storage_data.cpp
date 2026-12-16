@@ -1757,7 +1757,8 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			DataChunk chunk;
 			vector<uint32_t> base_rows;
 			vector<idx_t> base_slots;
-			if (selection) {
+			// A verified identity selection remains contiguous within each Base intersection.
+			if (!direct_slots) {
 				for (idx_t slot = 0; slot < slots; ++slot) {
 					const auto row = ordinal_at(slot);
 					if (row >= begin && row < end) {
@@ -1768,7 +1769,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			}
 			if (!projected_columns.empty()) {
 				ScanReadTimer fetch_time(scan_metrics, &ScanReadMetrics::read_base_fetch_ns);
-				if (selection) {
+				if (!direct_slots) {
 					reader.ReadSelected(base_rows, chunk, scan_metrics);
 				} else {
 					reader.ReadRange(begin, end - begin, chunk, scan_metrics);
@@ -1802,7 +1803,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				}
 			}
 			for (idx_t index = 0; index < chunk.size(); ++index) {
-				const auto slot = selection ? base_slots[index] : begin + index - first;
+				const auto slot = direct_slots ? begin + index - first : base_slots[index];
 				for (idx_t projected = 0; projected < projected_columns.size(); ++projected) {
 					const auto column = projected_columns[projected];
 					if (order > value_orders[column][slot]) {

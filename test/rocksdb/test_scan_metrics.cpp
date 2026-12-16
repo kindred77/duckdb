@@ -583,6 +583,22 @@ TEST_CASE("Whole Base chunks preserve packed probe order and partial source fall
 	REQUIRE(other.data.GetValue(1, 1).GetValue<int64_t>() == 30);
 	REQUIRE(second_metrics.base_cells_reused == (flushed ? 4 : 0));
 	REQUIRE(second_metrics.base_cells_scattered == (flushed ? 0 : 4));
+	// The same probes form a complete selection for a subrange crossing the two inserts.
+	StorageReadBatch contiguous;
+	ScanReadMetrics range_metrics;
+	Reservation work(manager, options.max_metadata_bytes);
+	ReadData(snapshot, nullptr, table, 1, group, 1, 2, BOTH, true, contiguous, work, false,
+	         std::span<const uint32_t>(other_probes), {}, false, false, nullptr, &range_metrics);
+	REQUIRE(contiguous.data.size() == other.data.size());
+	REQUIRE(contiguous.targets.size() == std::size(other_probes));
+	for (idx_t slot = 0; slot < contiguous.data.size(); ++slot) {
+		REQUIRE(contiguous.targets[slot].location.ordinal == other_probes[slot]);
+		for (idx_t column = 0; column < other.data.ColumnCount(); ++column) {
+			REQUIRE(Value::NotDistinctFrom(contiguous.data.GetValue(column, slot), other.data.GetValue(column, slot)));
+		}
+	}
+	REQUIRE(range_metrics.base_cells_reused == second_metrics.base_cells_reused);
+	REQUIRE(range_metrics.base_cells_scattered == second_metrics.base_cells_scattered);
 	REQUIRE(retained.data.GetValue(1, 0).GetValue<int64_t>() == 40);
 	REQUIRE(retained.data.GetValue(1, 1).GetValue<int64_t>() == 10);
 	REQUIRE(retained.data.GetValue(1, 2).GetValue<int64_t>() == 40);
