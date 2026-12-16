@@ -4996,6 +4996,70 @@ TEST_CASE("Local statistics resume at every recursive checkpoint in native order
 	con.Rollback();
 }
 
+TEST_CASE("Aggregate statistics resume late column proofs through wide materialized CTE aliases",
+          "[cbo][cbo_native_rules][cbo_stats_resume]") {
+	const idx_t slice = GENERATE(63, 64, 65);
+	CAPTURE(slice);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "CREATE TABLE proof_input(v INTEGER NOT NULL, n INTEGER); INSERT INTO proof_input VALUES(1,NULL),(2,3)"));
+	con.BeginTransaction();
+	string fields;
+	for (idx_t i = 0; i < 128; i++) {
+		fields += "v AS a" + to_string(i) + ",";
+	}
+	Parser parser(*con.context);
+	parser.ParseQuery("WITH c AS MATERIALIZED (SELECT * FROM (SELECT " + fields +
+	                  "n FROM proof_input) t) SELECT count(a127),count(n) FROM c");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	planner.plan->ResolveOperatorTypes();
+	Optimizer optimizer(*planner.binder, *con.context);
+	Memo memo;
+	auto cte = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto root = memo.GetChildGroups(memo.GetRepresentativeExpressionId(cte)).at(1);
+	while (memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(root)).GetOperator().type ==
+	       LogicalOperatorType::LOGICAL_PROJECTION) {
+		root = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root)).at(0);
+	}
+	auto original = memo.GetRepresentativeExpressionId(root);
+	auto version = memo.GetVersion();
+	NativeRuleRegistry registry;
+	RegisterNativeAggregateRules(registry);
+	NativeRulePolicy policy;
+	policy.disabled = {OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN,
+	                   OptimizerType::AGGREGATE_FUNCTION_REWRITER,
+	                   OptimizerType::DISTINCT_AGGREGATE_REWRITE,
+	                   OptimizerType::COMMON_AGGREGATE,
+	                   OptimizerType::UNUSED_COLUMNS,
+	                   OptimizerType::SET_OPERATION_AGGREGATE};
+	SearchBudget budget(*con.context, 20000);
+	NativeRuleSearch search(optimizer, memo, budget, registry, policy);
+	auto status = SchedulerResult::BUDGET_EXHAUSTED;
+	idx_t stages = 0;
+	while (status != SchedulerResult::COMPLETED && stages < 128) {
+		const auto before = budget.GetConsumedWork();
+		SearchBudget::WorkScope stop(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		status = search.Explore(root);
+		stages++;
+		REQUIRE(budget.GetConsumedWork() - before <= slice);
+		if (search.GetCandidateRecords().empty()) {
+			REQUIRE(memo.GetVersion() == version);
+		}
+	}
+	REQUIRE(status == SchedulerResult::COMPLETED);
+	REQUIRE(stages > 1);
+	REQUIRE(search.GetCandidateRecords().size() == 1);
+	const auto &record = search.GetCandidateRecords().front();
+	REQUIRE(record.source == original);
+	auto &node = memo.GetOperatorSnapshot(record.insertion.expression).GetOperator();
+	REQUIRE(CommonAggregateCalls(node, "count_star") == 1);
+	REQUIRE(CommonAggregateCalls(node, "count") == 1);
+	REQUIRE(node.expressions.at(1)->Equals(*memo.GetOperatorSnapshot(original).GetOperator().expressions.at(1)));
+	con.Rollback();
+}
+
 TEST_CASE("Aggregate statistics resume across filtered calls without publishing partial results",
           "[cbo][cbo_native_rules][cbo_stats_resume]") {
 	const idx_t slice = GENERATE(63, 64, 65);

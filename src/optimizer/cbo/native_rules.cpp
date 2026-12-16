@@ -93,83 +93,143 @@ idx_t CountAggregateOutputSlots(const LogicalOperator &root, const std::function
 	return result;
 }
 
-NotNullExpressionAnalyzer::InputProof AggregateInputProof(NativeRuleContext &context, NativeRuleFragment &fragment,
-                                                          const std::function<void()> &checkpoint) {
-	return [&context, &fragment, checkpoint](const LogicalOperator &input, const BoundColumnRefExpression &column) {
-		auto boundary = fragment.GetInputGroup(input);
-		if (!boundary) {
-			return false;
-		}
-		auto &memo = context.memo;
-		auto group = *boundary;
-		auto expression = memo.GetRepresentativeExpressionId(group);
-		if (memo.GetOperatorSnapshot(expression).GetOperator().type != LogicalOperatorType::LOGICAL_CTE_REF) {
-			return false;
-		}
-		auto &bindings = memo.GetOriginalOutputBindings(group);
-		idx_t slot = 0;
-		while (slot < bindings.size() && bindings[slot] != column.Binding()) {
-			checkpoint();
-			slot++;
-		}
-		if (slot == bindings.size()) {
-			return false;
-		}
-		// Follow only direct aliases. A join, computed value or unknown producer cannot prove non-nullability.
-		for (idx_t depth = 0; depth < memo.GetMaximumDepth(); depth++) {
-			checkpoint();
-			expression = memo.GetRepresentativeExpressionId(group);
-			auto &snapshot = memo.GetOperatorSnapshot(expression);
-			auto &op = snapshot.GetOperator();
-			auto mapping = memo.GetSlotMapping(group, memo.GetExpressionGroup(expression), checkpoint);
-			if (slot >= mapping.GetColumnCount()) {
-				return false;
+struct AggregateProofProgress {
+	struct Positions {
+		column_binding_map_t<idx_t> slots;
+		idx_t next = 0;
+
+		optional<idx_t> Find(const vector<ColumnBinding> &bindings, ColumnBinding key,
+		                     const std::function<void()> &checkpoint) {
+			auto found = slots.find(key);
+			if (found != slots.end()) {
+				return found->second;
 			}
-			slot = mapping.GetTarget(slot);
-			if (!op.types.at(slot).EqualsIncludingCollation(column.GetReturnType())) {
-				return false;
-			}
-			if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-				auto &ref = op.Cast<LogicalCTERef>();
-				if (ref.is_recurring || ref.correlated_columns) {
-					return false;
-				}
-				group = context.GetStatistics().GetCTEProducerGroup(expression);
-				continue;
-			}
-			if (op.type == LogicalOperatorType::LOGICAL_GET) {
-				BoundColumnRefExpression source(op.types[slot], snapshot.GetOutputBindings().at(slot));
-				return NotNullExpressionAnalyzer::IsScanColumnNotNull(context.optimizer.context, op.Cast<LogicalGet>(),
-				                                                      source, false);
-			}
-			if (op.type != LogicalOperatorType::LOGICAL_PROJECTION) {
-				return false;
-			}
-			auto &value = *op.expressions.at(slot);
-			if (value.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-				return false;
-			}
-			auto &alias = value.Cast<BoundColumnRefExpression>();
-			if (alias.Depth()) {
-				return false;
-			}
-			auto &child = snapshot.GetChildOutputBindings().at(0);
-			slot = 0;
-			while (slot < child.size() && child[slot] != alias.Binding()) {
+			// Index each frozen prefix once, preserving the first occurrence of duplicate bindings.
+			while (next < bindings.size()) {
 				checkpoint();
-				slot++;
+				auto index = next++;
+				slots.emplace(bindings[index], index);
+				if (bindings[index] == key) {
+					return index;
+				}
 			}
-			if (slot == child.size()) {
+			return {};
+		}
+	};
+	struct Cursor {
+		optional<GroupId> group;
+		idx_t depth = 0;
+		idx_t slot = 0;
+		bool started = false;
+		bool mapped = false;
+		Memo::SlotMappingProgress mapping;
+
+		void Advance(GroupId child, idx_t target) {
+			group = child;
+			slot = target;
+			started = false;
+			mapped = false;
+		}
+	};
+	unordered_map<idx_t, Positions> inputs;
+	unordered_map<idx_t, Positions> aliases;
+	Cursor cursor;
+};
+
+bool ProveAggregateColumn(NativeRuleContext &context, NativeRuleFragment &fragment,
+                          const std::function<void()> &checkpoint, AggregateProofProgress &state,
+                          const LogicalOperator &input, const BoundColumnRefExpression &column) {
+	auto boundary = fragment.GetInputGroup(input);
+	if (!boundary) {
+		return false;
+	}
+	auto &memo = context.memo;
+	auto group = *boundary;
+	auto expression = memo.GetRepresentativeExpressionId(group);
+	if (memo.GetOperatorSnapshot(expression).GetOperator().type != LogicalOperatorType::LOGICAL_CTE_REF) {
+		return false;
+	}
+
+	auto &cursor = state.cursor;
+	if (!cursor.group) {
+		auto slot = state.inputs[group.index].Find(memo.GetOriginalOutputBindings(group), column.Binding(), checkpoint);
+		if (!slot) {
+			return false;
+		}
+		cursor.group = group;
+		cursor.slot = *slot;
+	}
+	// Follow only direct aliases. A join, computed value or unknown producer cannot prove non-nullability.
+	for (; cursor.depth < memo.GetMaximumDepth(); cursor.depth++) {
+		group = *cursor.group;
+		if (!cursor.started) {
+			checkpoint();
+			cursor.started = true;
+		}
+		expression = memo.GetRepresentativeExpressionId(group);
+		auto &snapshot = memo.GetOperatorSnapshot(expression);
+		auto &op = snapshot.GetOperator();
+		if (!cursor.mapped) {
+			auto mapping = memo.GetSlotMapping(group, memo.GetExpressionGroup(expression), checkpoint, &cursor.mapping);
+			if (cursor.slot >= mapping.GetColumnCount()) {
 				return false;
 			}
-			group = memo.GetChildGroups(expression).at(0);
+			cursor.slot = mapping.GetTarget(cursor.slot);
+			cursor.mapped = true;
 		}
-		return false;
+		auto slot = cursor.slot;
+		if (!op.types.at(slot).EqualsIncludingCollation(column.GetReturnType())) {
+			return false;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			auto &ref = op.Cast<LogicalCTERef>();
+			if (ref.is_recurring || ref.correlated_columns) {
+				return false;
+			}
+			cursor.Advance(context.GetStatistics().GetCTEProducerGroup(expression), slot);
+			continue;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_GET) {
+			BoundColumnRefExpression source(op.types[slot], snapshot.GetOutputBindings().at(slot));
+			return NotNullExpressionAnalyzer::IsScanColumnNotNull(context.optimizer.context, op.Cast<LogicalGet>(),
+			                                                      source, false);
+		}
+		if (op.type != LogicalOperatorType::LOGICAL_PROJECTION) {
+			return false;
+		}
+		auto &value = *op.expressions.at(slot);
+		if (value.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			return false;
+		}
+		auto &alias = value.Cast<BoundColumnRefExpression>();
+		if (alias.Depth()) {
+			return false;
+		}
+		auto &child = snapshot.GetChildOutputBindings().at(0);
+		auto target = state.aliases[expression.index].Find(child, alias.Binding(), checkpoint);
+		if (!target) {
+			return false;
+		}
+		cursor.Advance(memo.GetChildGroups(expression).at(0), *target);
+	}
+	return false;
+}
+
+NotNullExpressionAnalyzer::InputProof AggregateInputProof(NativeRuleContext &context, NativeRuleFragment &fragment,
+                                                          const std::function<void()> &checkpoint,
+                                                          AggregateProofProgress &state) {
+	return [&context, &fragment, checkpoint, &state](const LogicalOperator &input,
+	                                                 const BoundColumnRefExpression &column) {
+		auto result = ProveAggregateColumn(context, fragment, checkpoint, state, input, column);
+		// Keep the cursor only if the budget interrupted this column.
+		state.cursor = AggregateProofProgress::Cursor();
+		return result;
 	};
 }
 
 struct AggregateStatisticsGeneration {
 	NativeRuleFragment::UnaryCopyProgress copy;
+	AggregateProofProgress proof;
 	unique_ptr<NativeRuleFragment> fragment;
 	vector<ColumnBinding> bindings;
 	column_binding_map_t<unique_ptr<BaseStatistics>> columns;
@@ -188,7 +248,7 @@ struct AggregateStatisticsGeneration {
 		auto &plan = *fragment->GetPlan();
 		auto &input = *plan.children[0];
 		NotNullExpressionAnalyzer nonnull(context.optimizer.context, plan,
-		                                  AggregateInputProof(context, *fragment, checkpoint));
+		                                  AggregateInputProof(context, *fragment, checkpoint, proof));
 		for (; column < bindings.size(); column++) {
 			checkpoint();
 			auto stats = BaseStatistics::CreateUnknown(input.types[column]).ToUnique();
@@ -196,6 +256,7 @@ struct AggregateStatisticsGeneration {
 			if (nonnull.IsNotNull(input, ref)) {
 				stats->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
 			}
+
 			columns.emplace(bindings[column], std::move(stats));
 		}
 		StatisticsPropagator propagator(context.optimizer.context, checkpoint);
@@ -284,9 +345,10 @@ void GenerateAggregateFunctions(const MemoBinding &binding, NativeRuleContext &c
 	};
 	try {
 		AggregateFunctionRewriter generator(context.optimizer);
+		AggregateProofProgress proof_state;
 		NotNullExpressionAnalyzer::InputProof proof;
 		if (input_context && !context.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION)) {
-			proof = AggregateInputProof(context, *fragment, checkpoint);
+			proof = AggregateInputProof(context, *fragment, checkpoint, proof_state);
 		}
 		generator.Optimize(
 		    fragment->GetPlan(), checkpoint, [&](OptimizerType type) { return context.OptimizerDisabled(type); },
