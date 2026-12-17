@@ -2009,6 +2009,43 @@ TEST_CASE("Indexed numeric scatter checks unselected NULLs and both bounds", "[r
 	REQUIRE_THROWS(ScatterNumericPageInto(page, allocator, output, selected, limit));
 }
 
+TEST_CASE("Partial numeric scatter checks NULLs across bitmap words and the tail", "[rocks_page_direct_scatter]") {
+	constexpr idx_t count = 137, limit = 4096;
+	auto &allocator = Allocator::DefaultAllocator();
+	for (auto type : {LogicalType::BIGINT, LogicalType::DOUBLE}) {
+		Vector input(type, count), output(type, 3);
+		FlatVector::SetSize(input, count);
+		FlatVector::SetSize(output, 3);
+		for (idx_t i = 0; i < count; ++i) {
+			input.SetValue(i, type == LogicalType::BIGINT ? Value::BIGINT(i) : Value::DOUBLE(i + 0.5));
+		}
+		for (auto row : {0, 1, 63, 64, 127, 128, 136}) {
+			input.SetValue(row, Value());
+		}
+		auto encoded = EncodeColumnPage(input, 0, count, allocator, limit, false);
+		auto page = encoded.View();
+		const idx_t targets[] = {0, 1, 2};
+		ScatterColumnRangeInto(page, allocator, output, 62, targets, limit);
+		REQUIRE(output.GetValue(0) == input.GetValue(62));
+		REQUIRE(output.GetValue(1).IsNull());
+		REQUIRE(output.GetValue(2).IsNull());
+		std::array<ColumnScatterPosition, 3> selected {{{128, 0}, {65, 2}, {65, 1}}};
+		ScatterNumericPageInto(page, allocator, output, selected, limit);
+		REQUIRE(output.GetValue(0).IsNull());
+		REQUIRE(output.GetValue(1) == input.GetValue(65));
+		REQUIRE(output.GetValue(2) == input.GetValue(65));
+		for (auto row : {0, 1, 127, 136}) {
+			string damaged(page.bytes);
+			damaged[(count + 7) / 8 + row * 8 + 7] = 1;
+			auto corrupt = page;
+			corrupt.bytes = damaged;
+			REQUIRE_THROWS(ScatterNumericPageInto(corrupt, allocator, output, selected, limit));
+			REQUIRE_THROWS(ScatterColumnRangeInto(corrupt, allocator, output, 62, targets, limit));
+			REQUIRE_THROWS(ScatterColumnRangeInto(corrupt, allocator, output, 0, {}, limit));
+		}
+	}
+}
+
 TEST_CASE("Partial string scatter checks offsets outside its source range", "[rocks_page_direct_scatter]") {
 	constexpr idx_t count = 9, limit = 4096;
 	auto &allocator = Allocator::DefaultAllocator();

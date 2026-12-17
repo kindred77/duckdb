@@ -234,33 +234,46 @@ public:
 	    : writer(target), validity(FlatVector::ValidityMutable(target)), range(range) {
 	}
 	bool TryWriteNumbers(const_data_ptr_t payload, const_data_ptr_t valid, idx_t count) {
-		if (!range.selected.empty()) {
-			// Even unselected NULLs must have canonical zero payloads.
-			if (!range.all_valid) {
-				for (idx_t i = 0; i < count; ++i) {
-					if (!Valid(valid, i) && LoadLE(payload + i * sizeof(T), sizeof(T)) != 0) {
-						throw InvalidInputException("Nonzero payload for a NULL column value");
-					}
-				}
-			}
-			for (const auto &entry : range.selected) {
-				if (!range.all_valid && !Valid(valid, entry.source)) {
-					writer.SetInvalid(entry.target);
-					continue;
-				}
-				writer[entry.target] = std::bit_cast<T>(LoadLE(payload + entry.source * sizeof(T), sizeof(T)));
-				validity.SetValid(entry.target);
-			}
-			return true;
-		}
-		if (!range.all_valid || range.positions.size() == count) {
+		if (range.selected.empty() && range.positions.size() == count) {
 			return false;
 		}
-		// Every BIGINT and DOUBLE bit pattern is valid once the page length and validity are checked.
-		for (idx_t i = 0; i < range.positions.size(); ++i) {
-			const auto index = range.positions[i];
-			writer[index] = std::bit_cast<T>(LoadLE(payload + (range.first + i) * sizeof(T), sizeof(T)));
-			validity.SetValid(index);
+		// BIGINT and DOUBLE accept every bit pattern, but even unselected NULLs require zero payloads.
+		if (!range.all_valid) {
+			auto check_null = [&](idx_t row) {
+				if (LoadLE(payload + row * sizeof(T), sizeof(T)) != 0) {
+					throw InvalidInputException("Nonzero payload for a NULL column value");
+				}
+			};
+			idx_t first = 0;
+			for (; count - first >= 64; first += 64) {
+				auto nulls = ~LoadLE(valid + first / 8, sizeof(uint64_t));
+				while (nulls) {
+					check_null(first + std::countr_zero(nulls));
+					nulls &= nulls - 1;
+				}
+			}
+			for (; first < count; ++first) {
+				if (!Valid(valid, first)) {
+					check_null(first);
+				}
+			}
+		}
+		auto write = [&](idx_t source, idx_t target) {
+			if (!range.all_valid && !Valid(valid, source)) {
+				writer.SetInvalid(target);
+				return;
+			}
+			writer[target] = std::bit_cast<T>(LoadLE(payload + source * sizeof(T), sizeof(T)));
+			validity.SetValid(target);
+		};
+		if (!range.selected.empty()) {
+			for (const auto &entry : range.selected) {
+				write(entry.source, entry.target);
+			}
+		} else {
+			for (idx_t i = 0; i < range.positions.size(); ++i) {
+				write(range.first + i, range.positions[i]);
+			}
 		}
 		return true;
 	}
