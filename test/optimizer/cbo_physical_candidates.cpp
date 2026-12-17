@@ -3095,12 +3095,16 @@ struct WindowPartitionSourceFunction {
 		return result;
 	}
 	struct Checks : ClientContextState {
+		bool interrupt = false;
 		vector<vector<column_t>> requests;
 	};
 	static TablePartitionInfo Info(ClientContext &context, TableFunctionPartitionInput &input) {
 		auto checks = context.GetContext().GetRegisteredState().Get<Checks>("cbo-partition-checks");
 		if (checks) {
 			checks->requests.push_back(input.partition_ids);
+			if (checks->interrupt) {
+				context.Interrupt();
+			}
 		}
 		return input.partition_ids == vector<column_t> {1} || input.partition_ids == vector<column_t> {1, 0}
 		           ? TablePartitionInfo::SINGLE_VALUE_PARTITIONS
@@ -3786,6 +3790,13 @@ TEST_CASE("CBO fixed Window recipes preserve widest partition proofs with real s
 				auto total = control.GetConsumedWork() - start;
 				auto requests = checks->requests;
 				REQUIRE(requests.size() == 3);
+				checks->requests.clear();
+				checks->interrupt = true;
+				REQUIRE_THROWS_WITH(ResumeWindowFinalization(*candidate, *selected, control, total, *serial),
+				                    Catch::Contains("Interrupted!"));
+				con.context->ClearInterrupt();
+				REQUIRE(checks->requests.size() == 1);
+				checks->interrupt = false;
 				checks->requests.clear();
 				auto resumed = ResumeWindowFinalization(*candidate, *selected, control, total, *serial);
 				CHECK(checks->requests == requests);

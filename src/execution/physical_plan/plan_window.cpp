@@ -113,7 +113,8 @@ ColumnBinding GetColumnBinding(const Expression &expr, const bindings_t &binding
 	return ColumnBinding();
 }
 
-bool HasDegenerateFrameCase3(BoundWindowExpression &wexpr, const ucc_set_t &uccs, const bindings_t &bindings) {
+bool HasDegenerateFrameCase3(ClientContext &client, BoundWindowExpression &wexpr, const ucc_set_t &uccs,
+                             const bindings_t &bindings) {
 	if (IsRankingFunction(wexpr)) {
 		return false;
 	}
@@ -139,8 +140,10 @@ bool HasDegenerateFrameCase3(BoundWindowExpression &wexpr, const ucc_set_t &uccs
 	}
 
 	for (const auto &ucc : uccs) {
+		client.FastInterruptCheck();
 		auto fds = ucc;
 		for (const auto &order : order_bys) {
+			client.FastInterruptCheck();
 			fds.erase(GetColumnBinding(*order.expression, bindings));
 		}
 		if (fds.empty()) {
@@ -151,15 +154,18 @@ bool HasDegenerateFrameCase3(BoundWindowExpression &wexpr, const ucc_set_t &uccs
 	return false;
 }
 
-bool HasDegenerateFrameCase4(BoundWindowExpression &wexpr, const ucc_set_t &uccs, const bindings_t &bindings) {
+bool HasDegenerateFrameCase4(ClientContext &client, BoundWindowExpression &wexpr, const ucc_set_t &uccs,
+                             const bindings_t &bindings) {
 	auto &partition_bys = wexpr.Partitions();
 	if (partition_bys.empty()) {
 		return false;
 	}
 
 	for (const auto &ucc : uccs) {
+		client.FastInterruptCheck();
 		auto fds = ucc;
 		for (const auto &expr : partition_bys) {
+			client.FastInterruptCheck();
 			fds.erase(GetColumnBinding(*expr, bindings));
 		}
 		if (fds.empty()) {
@@ -173,9 +179,9 @@ bool HasDegenerateFrameCase4(BoundWindowExpression &wexpr, const ucc_set_t &uccs
 bool HasDegenerateFrame(ClientContext &client, BoundWindowExpression &wexpr, const ucc_set_t &uccs,
                         const bindings_t &bindings) {
 	//	From https://www.vldb.org/pvldb/vol19/p3525-lindner.pdf §4 Frame Analysis
-	const bool case_iv = HasDegenerateFrameCase4(wexpr, uccs, bindings);
+	const bool case_iv = HasDegenerateFrameCase4(client, wexpr, uccs, bindings);
 	const bool case_i_iv = case_iv || HasDegenerateFrameCase1(client, wexpr) || HasDegenerateFrameCase2(wexpr) ||
-	                       HasDegenerateFrameCase3(wexpr, uccs, bindings);
+	                       HasDegenerateFrameCase3(client, wexpr, uccs, bindings);
 	if (!case_i_iv) {
 		return false;
 	}
@@ -284,29 +290,33 @@ NativeWindowPlan NativeWindowPlan::Copy() const {
 NativeWindowPlan CreateNativeWindowPlan(ClientContext &context, LogicalWindow &op,
                                         const vector<column_binding_set_t> &uccs, const vector<ColumnBinding> &bindings,
                                         bool single_source, const NativeWindowPartitionCheck &partition_check) {
-	return NativeWindowPlanner(op, bindings).Plan(context, uccs, bindings, single_source, partition_check);
+	return NativeWindowPlanner(context, op, bindings.size()).Plan(uccs, bindings, single_source, partition_check);
 }
 
-NativeWindowPlanner::NativeWindowPlanner(LogicalWindow &op_p, const vector<ColumnBinding> &bindings) : op(op_p) {
+NativeWindowPlanner::NativeWindowPlanner(ClientContext &context_p, LogicalWindow &op_p, idx_t input_width)
+    : context(context_p), op(op_p) {
+	context.InterruptCheck();
+	if (op.types.size() < op.expressions.size() || op.types.size() - op.expressions.size() != input_width) {
+		throw InternalException("Native Window input binding layout mismatch");
+	}
 	// Slice types
 	auto types = op.types;
-	const auto input_width = types.size() - op.expressions.size();
 	types.resize(input_width);
 
 	result.child_types = types;
 	result.output_types = op.types;
 	result.partition_limit = op.partition_limit;
-	if (bindings.size() != input_width) {
-		throw InternalException("Native Window input binding layout mismatch");
-	}
 	//	Evaluate volatile keys exactly once per row by projecting them below the window operators
 	vector<unique_ptr<Expression>> hoisted;
 	for (auto &expr : op.expressions) {
+		context.FastInterruptCheck();
 		auto &wexpr = expr->Cast<BoundWindowExpression>();
 		for (auto &partition : wexpr.PartitionsMutable()) {
+			context.FastInterruptCheck();
 			HoistVolatileKey(partition, input_width, hoisted);
 		}
 		for (auto &order : wexpr.OrderByMutable()) {
+			context.FastInterruptCheck();
 			auto &operand = RangeOrderOperand(order.expression, wexpr.SQLRangeOrderCasts());
 			if (!HoistVolatileKey(operand, input_width, hoisted)) {
 				continue;
@@ -316,26 +326,33 @@ NativeWindowPlanner::NativeWindowPlanner(LogicalWindow &op_p, const vector<Colum
 			ReplaceRangeKey(wexpr.WindowEnd(), wexpr.EndExprMutable(), key, *operand);
 		}
 		for (auto &order : wexpr.ArgOrdersMutable()) {
+			context.FastInterruptCheck();
 			HoistVolatileKey(order.expression, input_width, hoisted);
 		}
 	}
 	for (auto &key : hoisted) {
+		context.FastInterruptCheck();
 		types.emplace_back(key->GetReturnType());
 	}
 	result.hoisted = std::move(hoisted);
 	result.input_types = std::move(types);
 }
 
-NativeWindowPlan NativeWindowPlanner::Plan(ClientContext &context, const vector<column_binding_set_t> &uccs,
+NativeWindowPlan NativeWindowPlanner::Plan(const vector<column_binding_set_t> &uccs,
                                            const vector<ColumnBinding> &bindings, bool single_source,
                                            const NativeWindowPartitionCheck &partition_check) {
+	context.InterruptCheck();
 	const auto input_width = bindings.size();
+	if (input_width != result.child_types.size()) {
+		throw InternalException("Native Window input binding layout mismatch");
+	}
 	const auto &input_types = result.input_types;
 	auto can_partition = [&](const vector<unique_ptr<Expression>> &partitions) {
 		if (partitions.empty() || !partition_check) {
 			return false;
 		}
 		for (auto &expression : partitions) {
+			context.FastInterruptCheck();
 			if (expression->GetExpressionType() != ExpressionType::BOUND_REF ||
 			    expression->Cast<BoundReferenceExpression>().Index() >= input_width) {
 				return false;
@@ -345,6 +362,7 @@ NativeWindowPlan NativeWindowPlanner::Plan(ClientContext &context, const vector<
 	};
 	const bool can_stream = Settings::Get<EnableOptimizerSetting>(context) && single_source;
 	while (partitioned_columns.size() < op.expressions.size()) {
+		context.FastInterruptCheck();
 		const auto expr_idx = partitioned_columns.size();
 		auto &wexpr = op.expressions[expr_idx]->Cast<BoundWindowExpression>();
 		if (!checking_partition) {
@@ -360,7 +378,9 @@ NativeWindowPlan NativeWindowPlanner::Plan(ClientContext &context, const vector<
 		}
 		vector<column_t> columns;
 		if (checking_partition) {
-			if (partition_check(wexpr.Partitions(), columns)) {
+			const auto supported = partition_check(wexpr.Partitions(), columns);
+			context.InterruptCheck();
+			if (supported) {
 				partitioned_windows.emplace_back(expr_idx);
 			} else {
 				blocking_windows.emplace_back(expr_idx);
@@ -374,6 +394,7 @@ NativeWindowPlan NativeWindowPlanner::Plan(ClientContext &context, const vector<
 	const bool has_streaming = !streaming_windows.empty();
 	if (has_streaming) {
 		for (auto &expr_idx : partitioned_windows) {
+			context.FastInterruptCheck();
 			blocking_windows.emplace_back(expr_idx);
 		}
 		partitioned_windows.clear();
@@ -384,9 +405,11 @@ NativeWindowPlan NativeWindowPlanner::Plan(ClientContext &context, const vector<
 		vector<idx_t> remaining;
 		auto widest = *std::max_element(partitioned_windows.begin(), partitioned_windows.end(),
 		                                [&](const idx_t lhs, const idx_t rhs) {
+			                                context.FastInterruptCheck();
 			                                return partitioned_columns[lhs].size() < partitioned_columns[rhs].size();
 		                                });
 		for (auto &expr_idx : partitioned_windows) {
+			context.FastInterruptCheck();
 			if (partitioned_columns[expr_idx] == partitioned_columns[widest]) {
 				remaining.emplace_back(expr_idx);
 			} else {
@@ -397,7 +420,10 @@ NativeWindowPlan NativeWindowPlanner::Plan(ClientContext &context, const vector<
 	}
 
 	//	Restore blocking function order
-	std::sort(blocking_windows.begin(), blocking_windows.end());
+	std::sort(blocking_windows.begin(), blocking_windows.end(), [&](idx_t lhs, idx_t rhs) {
+		context.FastInterruptCheck();
+		return lhs < rhs;
+	});
 
 	// Process the window functions by sharing the partition/order definitions
 	unordered_map<idx_t, idx_t> projection_map;
@@ -406,6 +432,7 @@ NativeWindowPlan NativeWindowPlanner::Plan(ClientContext &context, const vector<
 	auto output_pos = input_types.size();
 	auto &special_windows = streaming_windows.empty() ? partitioned_windows : streaming_windows;
 	while (!blocking_windows.empty() || !special_windows.empty()) {
+		context.InterruptCheck();
 		const bool process_blocking = special_windows.empty();
 		auto &remaining = process_blocking ? blocking_windows : special_windows;
 		special_count += process_blocking ? 0 : 1;
@@ -416,6 +443,7 @@ NativeWindowPlan NativeWindowPlanner::Plan(ClientContext &context, const vector<
 		vector<idx_t> matching;
 		vector<idx_t> unprocessed;
 		for (const auto &expr_idx : remaining) {
+			context.FastInterruptCheck();
 			D_ASSERT(op.expressions[expr_idx]->GetExpressionClass() == ExpressionClass::BOUND_WINDOW);
 			auto &wexpr = op.expressions[expr_idx]->Cast<BoundWindowExpression>();
 
@@ -436,6 +464,7 @@ NativeWindowPlan NativeWindowPlanner::Plan(ClientContext &context, const vector<
 			bool cse = false;
 			if (!wexpr.IsVolatile()) {
 				for (idx_t i = 0; i < matching.size(); ++i) {
+					context.FastInterruptCheck();
 					const auto match_idx = matching[i];
 					auto &match_expr = op.expressions[match_idx]->Cast<BoundWindowExpression>();
 					if (wexpr.Equals(match_expr)) {
@@ -466,6 +495,7 @@ NativeWindowPlan NativeWindowPlanner::Plan(ClientContext &context, const vector<
 
 		// Remember the projection order
 		for (const auto &expr_idx : matching) {
+			context.FastInterruptCheck();
 			projection_map[input_width + expr_idx] = output_pos++;
 		}
 
@@ -474,9 +504,11 @@ NativeWindowPlan NativeWindowPlanner::Plan(ClientContext &context, const vector<
 
 	// Freeze the groups before constructing any physical operator.
 	for (idx_t i = 0; i < window_expressions.size(); ++i) {
+		context.FastInterruptCheck();
 		const auto &matching = window_expressions[i];
 		NativeWindowGroup group;
 		for (const auto &expr_idx : matching) {
+			context.FastInterruptCheck();
 			group.expressions.emplace_back(std::move(op.expressions[expr_idx]));
 			types.emplace_back(op.types[input_width + expr_idx]);
 		}
@@ -496,19 +528,23 @@ NativeWindowPlan NativeWindowPlanner::Plan(ClientContext &context, const vector<
 	vector<unique_ptr<Expression>> select_list(op.types.size());
 	// The inputs don't move
 	for (idx_t i = 0; i < input_width; ++i) {
+		context.FastInterruptCheck();
 		select_list[i] = make_uniq<BoundReferenceExpression>(op.types[i], i);
 	}
 	// The outputs have been rearranged
 	for (const auto &p : projection_map) {
+		context.FastInterruptCheck();
 		select_list[p.first] = make_uniq<BoundReferenceExpression>(op.types[p.first], p.second);
 	}
 	// Evaluate the degenerate functions as scalar window functions
 	FunctionBinder binder(context);
 	for (const auto &expr_idx : degenerate_frames) {
+		context.FastInterruptCheck();
 		auto &wexpr = op.expressions[expr_idx]->Cast<BoundWindowExpression>();
 		select_list[input_width + expr_idx] = binder.BindScalarWindowFunction(wexpr, input_types);
 	}
 
+	context.InterruptCheck();
 	result.projection = std::move(select_list);
 	return std::move(result);
 }
@@ -520,6 +556,7 @@ PhysicalOperator &BuildNativeWindowPlan(ClientContext &context, PhysicalPlanGene
 		throw InternalException("Native Window recipe layout mismatch");
 	}
 	for (idx_t i = 0; i < recipe.child_types.size(); i++) {
+		context.FastInterruptCheck();
 		if (!child.GetTypes()[i].EqualsIncludingCollation(recipe.child_types[i])) {
 			throw InternalException("Native Window recipe input type mismatch");
 		}
@@ -528,9 +565,11 @@ PhysicalOperator &BuildNativeWindowPlan(ClientContext &context, PhysicalPlanGene
 	if (!recipe.hoisted.empty()) {
 		vector<unique_ptr<Expression>> select_list;
 		for (idx_t i = 0; i < recipe.child_types.size(); i++) {
+			context.FastInterruptCheck();
 			select_list.push_back(make_uniq<BoundReferenceExpression>(recipe.child_types[i], i));
 		}
 		for (auto &key : recipe.hoisted) {
+			context.FastInterruptCheck();
 			select_list.push_back(std::move(key));
 		}
 		auto &projection =
@@ -553,8 +592,10 @@ PhysicalOperator &BuildNativeWindowPlan(ClientContext &context, PhysicalPlanGene
 		if (group.mode == NativeWindowMode::PARTITIONED) {
 			vector<column_t> columns;
 			auto &expression = group.expressions[0]->Cast<BoundWindowExpression>();
-			if (!PhysicalPlanGenerator::HasSingleValuePartitions(context, expression.Partitions(), input, columns) ||
-			    columns != group.partition_columns) {
+			const auto supported =
+			    PhysicalPlanGenerator::HasSingleValuePartitions(context, expression.Partitions(), input, columns);
+			context.InterruptCheck();
+			if (!supported || columns != group.partition_columns) {
 				throw InternalException("Selected native Window partition proof is no longer legal");
 			}
 			auto &window = generator.Make<PhysicalWindow>(context, group.types, std::move(group.expressions),

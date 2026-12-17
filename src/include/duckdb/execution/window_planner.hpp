@@ -7,12 +7,12 @@ namespace duckdb {
 //! Retains the mutated window and completed classifications if a partition check suspends.
 class NativeWindowPlanner {
 public:
-	NativeWindowPlanner(LogicalWindow &op, const vector<ColumnBinding> &bindings);
-	NativeWindowPlan Plan(ClientContext &context, const vector<column_binding_set_t> &uccs,
-	                      const vector<ColumnBinding> &bindings, bool single_source,
-	                      const NativeWindowPartitionCheck &partition_check);
+	NativeWindowPlanner(ClientContext &context, LogicalWindow &op, idx_t input_width);
+	NativeWindowPlan Plan(const vector<column_binding_set_t> &uccs, const vector<ColumnBinding> &bindings,
+	                      bool single_source, const NativeWindowPartitionCheck &partition_check);
 
 private:
+	ClientContext &context;
 	LogicalWindow &op;
 	NativeWindowPlan result;
 	vector<idx_t> blocking_windows;

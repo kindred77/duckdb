@@ -2485,10 +2485,7 @@ TEST_CASE("Native Window recipes hoist volatile RANGE keys without evaluating th
 	con.Rollback();
 }
 
-TEST_CASE("Native Window recipes freeze compatible order groups and duplicate output slots",
-          "[cbo][cbo_window_program]") {
-	DuckDB db(nullptr);
-	Connection con(db);
+static unique_ptr<LogicalOperator> BindWindowWithDuplicate(Connection &con, vector<ColumnBinding> &bindings) {
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE wp_input AS SELECT i::INTEGER a,(i%3)::INTEGER b FROM range(12) t(i)"));
 	con.BeginTransaction();
 	Parser parser(*con.context);
@@ -2506,9 +2503,54 @@ TEST_CASE("Native Window recipes freeze compatible order groups and duplicate ou
 	REQUIRE(logical->expressions.size() == 3);
 	logical->expressions.push_back(logical->expressions[0]->Copy());
 	logical->ResolveOperatorTypes();
-	auto bindings = logical->children[0]->GetColumnBindings();
+	bindings = logical->children[0]->GetColumnBindings();
 	ColumnBindingResolver resolver;
 	resolver.VisitOperator(*logical);
+	return logical;
+}
+
+TEST_CASE("Native Window planning stops before consuming groups after cancellation", "[cbo][cbo_window_interrupt]") {
+	const auto stop = GENERATE(0, 1, 4);
+	const bool timeout = GENERATE(false, true);
+	CAPTURE(stop, timeout);
+	DuckDB db(nullptr);
+	Connection con(db);
+	vector<ColumnBinding> bindings;
+	auto logical = BindWindowWithDuplicate(con, bindings);
+	idx_t calls = 0;
+	auto cancel = [&]() {
+		if (timeout) {
+			con.context->query_deadline = optional_idx(0);
+		} else {
+			con.Interrupt();
+		}
+	};
+	auto check = [&](const vector<unique_ptr<Expression>> &, vector<column_t> &) {
+		if (++calls == idx_t(stop)) {
+			cancel();
+		}
+		return false;
+	};
+	if (!stop) {
+		cancel();
+	}
+	REQUIRE_THROWS_WITH(CreateNativeWindowPlan(*con.context, logical->Cast<LogicalWindow>(), {}, bindings, true, check),
+	                    Catch::Contains(timeout ? "Query exceeded maximum execution time" : "Interrupted!"));
+	CHECK(calls == idx_t(stop));
+	for (auto &expression : logical->expressions) {
+		CHECK(expression);
+	}
+	con.context->query_deadline = optional_idx();
+	con.context->ClearInterrupt();
+	con.Rollback();
+}
+
+TEST_CASE("Native Window recipes freeze compatible order groups and duplicate output slots",
+          "[cbo][cbo_window_program]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	vector<ColumnBinding> bindings;
+	auto logical = BindWindowWithDuplicate(con, bindings);
 	auto recipe =
 	    CreateNativeWindowPlan(*con.context, logical->Cast<LogicalWindow>(), {}, bindings, true,
 	                           [](const vector<unique_ptr<Expression>> &, vector<column_t> &) { return false; });

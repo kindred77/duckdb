@@ -2326,10 +2326,10 @@ struct NativePhysicalCandidateProvider::State {
 			ColumnBindingResolver resolver(bindings, snapshot.GetChildOutputTypes()[0]);
 			LogicalOperatorVisitor::EnumerateExpressions(
 			    *prepared, [&](unique_ptr<Expression> *expr) { resolver.VisitExpression(expr); });
-			state.planner = make_uniq<NativeWindowPlanner>(prepared->Cast<LogicalWindow>(), bindings);
+			state.planner = make_uniq<NativeWindowPlanner>(context, prepared->Cast<LogicalWindow>(), bindings.size());
 		}
 		auto result =
-		    state.planner->Plan(context, unique_sets, bindings, input && input->properties.single_source,
+		    state.planner->Plan(unique_sets, bindings, input && input->properties.single_source,
 		                        [&](const vector<unique_ptr<Expression>> &partitions, vector<column_t> &normalized) {
 			                        if (!input) {
 				                        return false;
@@ -2490,12 +2490,14 @@ struct NativePhysicalCandidateProvider::State {
 		batch.Add(Action::COUNT, window);
 		if (state.sort && (state.sort->partitioned || state.sort->kind == SortStrategyKind::HASHED)) {
 			for (auto &key : window.Partitions()) {
+				context.FastInterruptCheck();
 				batch.Add(Action::DEDUCT, *key);
 			}
 		}
 		if (state.sort && (state.sort->kind == SortStrategyKind::TOP_N || state.sort->kind == SortStrategyKind::FULL ||
 		                   state.sort->kind == SortStrategyKind::HASHED)) {
 			for (auto &key : window.OrderBy()) {
+				context.FastInterruptCheck();
 				batch.Add(Action::DEDUCT, *key.expression);
 			}
 		}
@@ -2505,6 +2507,7 @@ struct NativePhysicalCandidateProvider::State {
 				auto arguments = WindowExpressionLayout::DescribeStreaming(context, window, rows);
 				if (arguments) {
 					for (idx_t i = 0; i < arguments->size(); i++) {
+						context.FastInterruptCheck();
 						batch.Add(Action::STREAM, *window.GetChildren()[i], (*arguments)[i]);
 						batch.Flush((*arguments)[i]);
 					}
@@ -2512,6 +2515,7 @@ struct NativePhysicalCandidateProvider::State {
 			}
 			if (aggregate) {
 				for (auto &argument : window.GetChildren()) {
+					context.FastInterruptCheck();
 					batch.Add(Action::SCAN, *argument);
 				}
 				if (window.Filter()) {
@@ -2532,9 +2536,11 @@ struct NativePhysicalCandidateProvider::State {
 		if ((window.WindowFunction() && WindowExpressionLayout::Describe(window, frame.range, shared)) ||
 		    (aggregate && WindowAggregateExecutor::DescribeArgumentSharing(window, context, shared))) {
 			for (auto &argument : window.GetChildren()) {
+				context.FastInterruptCheck();
 				batch.Add(Action::DEDUCT, *argument);
 			}
 			for (auto &order : window.ArgOrders()) {
+				context.FastInterruptCheck();
 				batch.Add(Action::DEDUCT, *order.expression);
 			}
 		}
@@ -2591,6 +2597,7 @@ struct NativePhysicalCandidateProvider::State {
 			if (batch.entries.empty()) {
 				auto &hoist = stage(CostOperation::PROJECTION, relation(program.input_types));
 				for (auto &key : program.hoisted) {
+					context.FastInterruptCheck();
 					batch.Add(Action::PRICE, *key);
 				}
 				batch.Flush(hoist.inputs[0].local_rows);
@@ -2630,6 +2637,7 @@ struct NativePhysicalCandidateProvider::State {
 						packed.extra_cpu_work =
 						    2 * current.local_rows * std::ceil(current.width_bytes / double(sizeof(uint64_t)));
 						for (auto &key : order.Partitions()) {
+							context.FastInterruptCheck();
 							batch.Add(Action::PRICE, *key);
 						}
 						batch.Flush(packed.inputs[0].local_rows);
@@ -2660,10 +2668,12 @@ struct NativePhysicalCandidateProvider::State {
 						}
 						if (description.kind == SortStrategyKind::HASHED) {
 							for (auto &key : order.Partitions()) {
+								context.FastInterruptCheck();
 								batch.Add(Action::PRICE, *key);
 							}
 						}
 						for (auto &key : order.OrderBy()) {
+							context.FastInterruptCheck();
 							batch.Add(Action::PRICE, *key.expression);
 						}
 						batch.Flush(sorted.inputs[0].local_rows);
@@ -2699,6 +2709,7 @@ struct NativePhysicalCandidateProvider::State {
 					work.Step();
 					AggregateStateInput input(*window.AggregateFunction(), window.BindInfo().get());
 					state_width = double(window.AggregateFunction()->GetStateSizeCallback()(input));
+					work.budget.CheckInterrupt();
 				}
 				functions.extra_cpu_work =
 				    NativeCandidateAdd(functions.extra_cpu_work, double(batch.scalar) * current.local_rows);
@@ -2713,6 +2724,7 @@ struct NativePhysicalCandidateProvider::State {
 			if (batch.entries.empty()) {
 				auto add_shared = [&](WindowSharedExpressions::Shared &slots, double evaluations) {
 					for (auto &item : WindowSharedExpressions::GetSortedExpressions(slots)) {
+						context.FastInterruptCheck();
 						batch.Add(Action::PRICE, *item, evaluations);
 					}
 					batch.Flush(functions.inputs[0].local_rows * evaluations);
