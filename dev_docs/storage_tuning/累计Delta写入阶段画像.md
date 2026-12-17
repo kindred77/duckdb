@@ -1,5 +1,23 @@
 # 累计Delta写入阶段画像
 
+## UPDATE 首批 RG 加载和文件检查
+
+2026-12-17 在 ccdcf1de13d 上复用修正后的宽表 compare，临时拆分 ColumnScanCursor::State::Step。四个 case、普通 SQL 和 PREPARE、两个后端各十轮，共 160 个窗口。80 个 Rocks 窗口的首轮剖析标记、批数、返回行数和计时嵌套均通过检查。下表取第 3–9 轮分项中位数，单位 µs。Advance 包含定位、RG 和 bitmap，Read 包含读取前准备及 ReadData，各项中位数不相加。
+
+|首次 Step|定位 NextGroup|加载 RG|ReadDeleted|Advance|Read 前置准备|ReadData|Read|Step|
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+|column_128 SQL|21.7|248.3|10.1|282.7|1.7|221.1|224.6|506.4|
+|column_128 PREPARE|18.3|240.8|9.5|269.6|1.4|213.7|215.9|492.5|
+|changed_1 SQL|19.5|241.4|5.8|298.9|1.5|216.9|219.9|540.7|
+
+column_128 SQL 后七批 Step 合计中位 353.8 µs，其中 ReadData 为 301.4 µs，无重复 RG 加载。结束 Step 为 36.4 µs，包括清理 13.3 µs 和确认无下一 RG 的定位 22.0 µs。Read 前置准备只覆盖 Read 入口到调用 ReadData，未包括 ReadData 内的动态准入。
+
+第二轮在 SnapshotCore::RowGroup 加计时，80 个 Rocks 窗口各加载一次 RG，均检查一个外置文件。单列 SQL 的 RG 内部计时中位 380.6 µs，其中描述符 Get 3.3、解码及校验 10.2、manifest Get 5.4、JoinPath 与 OpenFile 329.2、查长度 3.7、释放句柄 12.8。八组文件打开中位数为 233.2–417.7 µs。两轮环境耗时有波动，不跨轮相减或推算提速。
+
+首次读取有两次按路径打开。加载 RG 时先验证已提交文件存在、长度并取得 pin，首次 BaseFileMetadata 再打开并核对长度、头尾、目录与摘要。Windows 本地只读句柄允许 FILE_SHARE_DELETE，若路径被替换，旧句柄仍指向原对象。已提请确认能否在同次取批内直接交接只读句柄。确认前保留两次打开，不跨快照缓存，不改变原校验与 GC。GetStatsIfExists 在 Windows 本地实现仍创建句柄，且仅查询属性不能证明文件可读。
+
+证据根 F:/db_test_data/storage_tuning_20261213。evidence/update_step_20261217a 内 step.py、group.py 对应 runs/update_step_probe、update_group_probe，保留临时补丁与镜像。撤回全部探针并同步独立优化器提交 062acdb5b22 后，update_step_restore 定向 37 项、update_step_plain 宽表 1 项通过，零跳过。恢复版 column_128 SQL stage 为 4780 µs，原生 2462 µs，仅作恢复核验。下一步独立核对单列变更暂存中完整值编码、校验与复制成本。
+
 ## 宽表 UPDATE 剖析隔离及新基线
 
 2026-12-17，基于 d63a8b257e5，Windows Release。原 wide_delta_stage_compare_smoke 和 wide_delta_write_cpu_smoke 共用的测试体在关闭剖析后执行 SET profiling_mode='standard'。ProfilingModeSetting::SetLocal 会重新开启剖析，且该选项已弃用。旧版这两个模式的 stage 墙钟只代表开启剖析的执行，不能与修正后的普通执行混算。历史工作量、值校验、独立算子画像和同口径对照保留原身份。此修复只改变测试，不能计入产品加速。
