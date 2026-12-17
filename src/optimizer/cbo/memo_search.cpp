@@ -140,10 +140,28 @@ struct MemoSearch::State {
 		return true;
 	}
 
+	// A visit and its dependency can land in different stages. Reset both on revision changes.
+	struct InputCursor {
+		idx_t next = 0;
+		bool charged = false;
+
+		bool Enter(SearchBudget &budget) {
+			if (charged) {
+				return !budget.DeadlineReached();
+			}
+			charged = budget.TryConsumeWork(SearchWork::CONTEXT);
+			return charged;
+		}
+		void Advance() {
+			next++;
+			charged = false;
+		}
+	};
+
 	struct CompletionProof {
 		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 		map<idx_t, GroupPropertyVersion> dependencies;
-		idx_t next_input = 0;
+		InputCursor input;
 		optional_idx next_dependency;
 		idx_t next_statistics_rule = 0;
 		NativeRuleSearch::ExplorationDependencyProgress statistics_progress;
@@ -159,11 +177,11 @@ struct MemoSearch::State {
 
 	template <class INPUT>
 	optional<bool> CollectLocalProofs(const vector<INPUT> &inputs, CompletionProof &proof) {
-		for (; proof.next_input < inputs.size(); proof.next_input++) {
-			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+		for (; proof.input.next < inputs.size(); proof.input.Advance()) {
+			if (!proof.input.Enter(budget)) {
 				return nullopt;
 			}
-			auto input = inputs[proof.next_input];
+			auto input = inputs[proof.input.next];
 			if (lifecycle.HasGlobalExplorationDependency(input)) {
 				return false;
 			}
@@ -361,7 +379,7 @@ struct MemoSearch::State {
 					children_scheduled = false;
 				}
 				if (!children_scheduled) {
-					next_child = 0;
+					child_cursor = {};
 				}
 				rule_visit = RuleVisit();
 				version = current_version;
@@ -370,7 +388,7 @@ struct MemoSearch::State {
 				if (!children_scheduled) {
 					search.ValidateScope();
 					search.lifecycle.SetState(expression, MemoState::EXPLORING);
-					if (!search.RequireChildExploration(scheduler, GetTaskId(), expression, next_child)) {
+					if (!search.RequireChildExploration(scheduler, GetTaskId(), expression, child_cursor)) {
 						return SearchJobResult::YIELD;
 					}
 					children_scheduled = true;
@@ -440,7 +458,7 @@ struct MemoSearch::State {
 		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 		GroupPropertyVersion properties {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 		Phase state = Phase::INITIALIZED;
-		idx_t next_child = 0;
+		InputCursor child_cursor;
 		RuleVisit rule_visit;
 		idx_t checked_revision = DConstants::INVALID_INDEX;
 		InputValidation validation;
@@ -515,11 +533,12 @@ struct MemoSearch::State {
 					search.lifecycle.SetState(group, MemoState::EXPLORING);
 				} else {
 					expressions_scheduled = children_scheduled = false;
-					next_member = 0;
+					member_cursor = {};
 					next_expression = 0;
 					late_expressions.clear();
 				}
-				next_child_expression = next_child = 0;
+				next_child_expression = 0;
+				child_cursor = {};
 				// A partially visited rule list must consult application history in the new revision.
 				rule_visit = RuleVisit();
 				application.reset();
@@ -531,11 +550,11 @@ struct MemoSearch::State {
 					members = search.memo.GetLogicalGroupExpressions(group);
 					member_properties = properties;
 				}
-				for (; next_member < members.size(); next_member++) {
-					if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
+				for (; member_cursor.next < members.size(); member_cursor.Advance()) {
+					if (!member_cursor.Enter(search.budget)) {
 						return SearchJobResult::YIELD;
 					}
-					auto expression = members[next_member];
+					auto expression = members[member_cursor.next];
 					auto identity = search.memo.GetLogicalExpressionIdentity(expression);
 					if (search.drained_initial_expressions.count(identity)) {
 						if (!search.lifecycle.HasCurrentExpressionExploration(expression)) {
@@ -556,10 +575,10 @@ struct MemoSearch::State {
 			if (!children_scheduled && !late_expressions.empty()) {
 				for (; next_child_expression < late_expressions.size(); next_child_expression++) {
 					if (!search.RequireChildExploration(scheduler, GetTaskId(), late_expressions[next_child_expression],
-					                                    next_child)) {
+					                                    child_cursor)) {
 						return SearchJobResult::YIELD;
 					}
-					next_child = 0;
+					child_cursor = {};
 				}
 				children_scheduled = true;
 				return SearchJobResult::YIELD;
@@ -608,12 +627,12 @@ struct MemoSearch::State {
 			// A later insertion invalidates both the member walk and any partially validated child list.
 			if (validation.version != search.CurrentVersion()) {
 				validation.Refresh(search.CurrentVersion());
-				validation_member = 0;
+				validation_cursor = {};
 				pending = next_expression;
 			}
-			for (; validation_member < members.size(); validation_member++) {
-				auto expression = members[validation_member];
-				if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
+			for (; validation_cursor.next < members.size(); validation_cursor.Advance()) {
+				auto expression = members[validation_cursor.next];
+				if (!validation_cursor.Enter(search.budget)) {
 					return false;
 				}
 				if (pending < late_expressions.size() && expression == late_expressions[pending]) {
@@ -640,13 +659,13 @@ struct MemoSearch::State {
 		optional<GroupPropertyVersion> member_properties;
 		vector<GroupExpressionId> members;
 		vector<GroupExpressionId> late_expressions;
-		idx_t next_member = 0;
+		InputCursor member_cursor;
 		idx_t next_child_expression = 0;
-		idx_t next_child = 0;
+		InputCursor child_cursor;
 		idx_t next_expression = 0;
 		RuleVisit rule_visit;
 		InputValidation validation;
-		idx_t validation_member = 0;
+		InputCursor validation_cursor;
 		idx_t pending = 0;
 		CompletionProof group_completion;
 		CompletionProof expression_completion;
@@ -663,16 +682,16 @@ struct MemoSearch::State {
 			const auto group_count = search.memo.GetGroupCount();
 			if (version != current_version) {
 				version = current_version;
-				next_group = 0;
-			} else if (next_group == group_count) {
+				group_cursor = {};
+			} else if (group_cursor.next == group_count) {
 				return SearchJobResult::COMPLETED;
 			}
-			for (; next_group < group_count; next_group++) {
-				auto group = GroupId(next_group);
+			for (; group_cursor.next < group_count; group_cursor.Advance()) {
+				auto group = GroupId(group_cursor.next);
 				if (search.memo.ResolveGroup(group) != group) {
 					continue;
 				}
-				if (!search.RequireExploration(scheduler, GetTaskId(), group)) {
+				if (!search.RequireExploration(scheduler, GetTaskId(), group, group_cursor)) {
 					return SearchJobResult::YIELD;
 				}
 			}
@@ -683,7 +702,7 @@ struct MemoSearch::State {
 		State &search;
 		SearchScheduler &scheduler;
 		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
-		idx_t next_group = 0;
+		InputCursor group_cursor;
 	};
 
 	class ImplementationTransformationJob final : public SearchJob {
@@ -908,18 +927,18 @@ struct MemoSearch::State {
 	};
 
 	bool RequireChildExploration(SearchScheduler &scheduler, SearchTaskId parent, GroupExpressionId expression,
-	                             idx_t &next_child) {
+	                             InputCursor &cursor) {
 		const auto &children = memo.GetChildGroups(expression);
-		for (; next_child < children.size(); next_child++) {
-			if (!RequireExploration(scheduler, parent, children[next_child])) {
+		for (; cursor.next < children.size(); cursor.Advance()) {
+			if (!RequireExploration(scheduler, parent, children[cursor.next], cursor)) {
 				return false;
 			}
 		}
 		return true;
 	}
 
-	bool RequireExploration(SearchScheduler &scheduler, SearchTaskId parent, GroupId group) {
-		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+	bool RequireExploration(SearchScheduler &scheduler, SearchTaskId parent, GroupId group, InputCursor &cursor) {
+		if (!cursor.Enter(budget)) {
 			return false;
 		}
 		if (CanReuseExploration() && lifecycle.GetState(group) >= MemoState::EXPLORED) {
