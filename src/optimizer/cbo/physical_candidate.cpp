@@ -2619,22 +2619,59 @@ struct NativePhysicalCandidateProvider::State {
 		return result;
 	}
 
-	optional<SearchCandidate> Window(GroupExpressionId expression, const RequiredProperties &required,
-	                                 const SearchEnvironment &environment, NativeCandidateWork &work) {
-		const auto version = GetMemoVersion();
-		auto child = memo.GetChildGroups(expression)[0];
+	struct CandidateLayout;
+
+	void PrepareOutputLayout(GroupExpressionId expression, CandidateLayout &layout, NativeCandidateWork &work) {
 		auto canonical = memo.ResolveGroup(memo.GetExpressionGroup(expression));
-		auto properties = NativeCandidateProperties(Columns(canonical, work));
-		auto outputs = Slots(memo.GetExpressionGroup(expression), canonical, work);
-		auto inputs = Slots(child, memo.ResolveGroup(child), work);
-		RequiredProperties request;
-		request.columns = Columns(child, work);
+		if (!layout.outputs) {
+			layout.outputs = Slots(memo.GetExpressionGroup(expression), canonical, work, layout.walk);
+		}
+
+		AppendColumns(canonical, work, layout.columns);
+	}
+
+	void PrepareChildRequests(const vector<GroupId> &children, CandidateLayout &layout, NativeCandidateWork &work) {
+		// MakeKey canonicalizes requests once, using the physical expression's declared child groups.
+		while (layout.child < children.size()) {
+			if (layout.requests.size() == layout.child) {
+				work.Step();
+				layout.requests.emplace_back();
+			}
+			const auto child = children[layout.child];
+			const auto root = memo.ResolveGroup(child);
+			if (!layout.child_slots) {
+				layout.child_slots = Slots(child, root, work, layout.walk);
+			}
+			// Requests use the declared child coordinates. Keep the last mapping for unary and CTE properties.
+			AppendColumns(root, work, layout.requests.back().columns, *layout.child_slots);
+			if (layout.child + 1 < children.size()) {
+				layout.child_slots.reset();
+			}
+			layout.child++;
+		}
+	}
+
+	optional<SearchCandidate> Window(GroupExpressionId expression, const RequiredProperties &required,
+	                                 const SearchEnvironment &environment, NativeCandidateWork &work,
+	                                 optional_ptr<CandidateLayout> resume) {
+		const auto version = GetMemoVersion();
+		CandidateLayout scratch;
+		auto &layout = resume ? *resume : scratch;
+		PrepareOutputLayout(expression, layout, work);
+		const auto &children = memo.GetChildGroups(expression);
+		PrepareChildRequests(children, layout, work);
+		auto &outputs = *layout.outputs;
+		auto &inputs = *layout.child_slots;
+		auto &request = layout.requests[0];
 		if (required.single_source || !required.single_value_partitions.empty()) {
-			auto fallback = DescribeWindow(expression, nullptr, work);
-			if (fallback.groups.empty()) {
+			if (!layout.window_passthrough) {
+				layout.window_passthrough = DescribeWindow(expression, nullptr, work).groups.empty();
+			}
+			if (*layout.window_passthrough) {
 				request.single_source = required.single_source;
-				for (auto slot : required.single_value_partitions) {
+				while (request.single_value_partitions.size() < required.single_value_partitions.size()) {
 					work.Step();
+					auto slot = required.single_value_partitions[request.single_value_partitions.size()];
 					auto position = outputs.FindSource(slot);
 					if (!position.IsValid() || position.GetIndex() >= inputs.GetColumnCount()) {
 						return nullopt;
@@ -2645,13 +2682,12 @@ struct NativePhysicalCandidateProvider::State {
 				return nullopt;
 			}
 		}
+		auto properties = NativeCandidateProperties(std::move(layout.columns));
 		SearchCandidate candidate;
 		candidate.derive_plan_statistics = true;
 		candidate.physical_operator = EncodeNativePhysicalOperator(NativePhysicalImplementation::WINDOW);
 		candidate.expression = expression;
-		candidate.children = {child};
-		BindNativeParameters(candidate, Register(expression, NativePhysicalImplementation::WINDOW, {},
-		                                         statistics.GetExpressionEstimate(expression).estimated_rows, work));
+		candidate.children = children;
 		candidate.child_request = [request](idx_t index, const OptimizationContextKey &,
 		                                    const vector<shared_ptr<const CostContext>> &) {
 			if (index) {
@@ -2663,9 +2699,10 @@ struct NativePhysicalCandidateProvider::State {
 		                                const vector<reference<const DerivedProperties>> &) {
 			return properties;
 		};
-		candidate.finalize = [this, expression, version, properties, outputs, inputs,
-		                      request](const CostContext &cost_context, SearchBudget &budget,
-		                               bool initial) -> optional<FinalizedCandidate> {
+		candidate.finalize = [this, expression, version, properties = std::move(properties),
+		                      outputs = std::move(outputs), inputs = std::move(inputs),
+		                      request = std::move(request)](const CostContext &cost_context, SearchBudget &budget,
+		                                                    bool initial) -> optional<FinalizedCandidate> {
 			const auto &context_key = cost_context.key;
 			const auto &selected = cost_context.children;
 			const auto &required = context_key.required;
@@ -2745,9 +2782,10 @@ struct NativePhysicalCandidateProvider::State {
 				return nullopt;
 			}
 		};
-		PrepareStatisticsRequests(candidate, work);
-		candidate.executable = true;
-		return candidate;
+		CandidateCompletion completion(std::move(candidate),
+		                               statistics.GetExpressionEstimate(expression).estimated_rows);
+		return CompleteCandidate(std::move(completion), NativePhysicalImplementation::WINDOW, required, environment,
+		                         work, resume);
 	}
 
 	unique_ptr<LogicalOperator> CopyNativeSampleInput(const CostContext &input, NativeCandidateWork &work, idx_t depth,
@@ -4123,13 +4161,17 @@ struct NativePhysicalCandidateProvider::State {
 	};
 
 	struct CandidateCompletion {
+		CandidateCompletion(SearchCandidate &&candidate, idx_t estimated_rows)
+		    : candidate(std::move(candidate)), estimated_rows(estimated_rows) {
+		}
+
 		SearchCandidate candidate;
 		NativeCandidateProgram program;
 		ProjectionCostInputs projection;
 		RegistrationProgress registration;
 		idx_t estimated_rows;
-		idx_t expression_count;
-		bool materialize_cte;
+		idx_t expression_count = 0;
+		bool materialize_cte = false;
 		shared_ptr<const NativeTopKeyMemory> top_key;
 		bool cost_ready = false;
 	};
@@ -4141,6 +4183,7 @@ struct NativePhysicalCandidateProvider::State {
 		unique_ptr<CandidateCompletion> completion;
 		unique_ptr<NativeTopKeyMemoryBuilder> top_key;
 		unique_ptr<OrderProgress> ordered;
+		optional<bool> window_passthrough;
 		unique_ptr<SortProgress> sort;
 		optional<MemoSlotMapping> outputs;
 		optional<MemoSlotMapping> child_slots;
@@ -4203,7 +4246,7 @@ struct NativePhysicalCandidateProvider::State {
 			return LimitedDistinct(expression, required, environment, work);
 		}
 		if (implementation == NativePhysicalImplementation::WINDOW) {
-			return Window(expression, required, environment, work);
+			return Window(expression, required, environment, work, resume);
 		}
 		if (required.sample_scan_input &&
 		    (implementation != NativePhysicalImplementation::TABLE_SCAN || !IsNativeSampleScanInput(op))) {
@@ -4274,15 +4317,10 @@ struct NativePhysicalCandidateProvider::State {
 		if (implementation == NativePhysicalImplementation::HASH_JOIN) {
 			result.child_optimization_order = {1, 0};
 		}
-		auto canonical = memo.ResolveGroup(memo.GetExpressionGroup(expression));
 		CandidateLayout scratch;
 		auto &layout = resume ? *resume : scratch;
-		if (!layout.outputs) {
-			layout.outputs = memo.GetSlotMapping(
-			    memo.GetExpressionGroup(expression), canonical, [&]() { work.Step(); }, layout.walk);
-		}
+		PrepareOutputLayout(expression, layout, work);
 		auto &output_slots = *layout.outputs;
-		AppendColumns(canonical, work, layout.columns);
 		auto properties = NativeCandidateProperties({});
 		properties.filter_scan_input = implementation == NativePhysicalImplementation::TABLE_SCAN &&
 		                               bool(op.Cast<LogicalGet>().function.get_staged_filter);
@@ -4299,25 +4337,7 @@ struct NativePhysicalCandidateProvider::State {
 				layout.partitions[output_slots.GetTarget(i)] = optional_idx(i);
 			}
 		}
-		// MakeKey canonicalizes requests once, using the physical expression's declared child groups.
-		while (layout.child < children.size()) {
-			if (layout.requests.size() == layout.child) {
-				work.Step();
-				layout.requests.emplace_back();
-			}
-			const auto child = children[layout.child];
-			const auto root = memo.ResolveGroup(child);
-			if (!layout.child_slots) {
-				layout.child_slots = memo.GetSlotMapping(
-				    child, root, [&]() { work.Step(); }, layout.walk);
-			}
-			// Requests use the declared child coordinates. Keep the last mapping for unary and CTE properties.
-			AppendColumns(root, work, layout.requests.back().columns, *layout.child_slots);
-			if (layout.child + 1 < children.size()) {
-				layout.child_slots.reset();
-			}
-			layout.child++;
-		}
+		PrepareChildRequests(children, layout, work);
 		const bool transparent = cte || implementation == NativePhysicalImplementation::TOP_KEY_FILTER ||
 		                         implementation == NativePhysicalImplementation::PROJECTION ||
 		                         implementation == NativePhysicalImplementation::FILTER ||
@@ -4818,16 +4838,25 @@ struct NativePhysicalCandidateProvider::State {
 		if (version != GetMemoVersion()) {
 			throw InternalException("Memo changed during native physical candidate registration");
 		}
-		auto program = AggregateOrSourceProgram(std::move(group_statistics), std::move(aggregate_program), scan_program,
-		                                        table_in_out_program);
-		CandidateCompletion completion {
-		    std::move(result),       std::move(program), std::move(projection), {},
-		    estimate.estimated_rows, expression_count,   materialize_cte,       std::move(top_key)};
+		CandidateCompletion completion(std::move(result), estimate.estimated_rows);
+		completion.program = AggregateOrSourceProgram(std::move(group_statistics), std::move(aggregate_program),
+		                                              scan_program, table_in_out_program);
+		completion.projection = std::move(projection);
+		completion.expression_count = expression_count;
+		completion.materialize_cte = materialize_cte;
+		completion.top_key = std::move(top_key);
+		return CompleteCandidate(std::move(completion), implementation, required, environment, work, resume);
+	}
+
+	SearchCandidate CompleteCandidate(CandidateCompletion &&completion, NativePhysicalImplementation implementation,
+	                                  const RequiredProperties &required, const SearchEnvironment &environment,
+	                                  NativeCandidateWork &work, optional_ptr<CandidateLayout> resume) {
 		try {
-			return CompleteCandidate(completion, implementation, required, environment, work, layout.walk);
+			return CompleteCandidate(completion, implementation, required, environment, work,
+			                         resume ? &resume->walk : nullptr);
 		} catch (const NativeCandidateBudgetExhausted &) {
 			if (resume) {
-				layout.completion = make_uniq<CandidateCompletion>(std::move(completion));
+				resume->completion = make_uniq<CandidateCompletion>(std::move(completion));
 			}
 			throw;
 		}
@@ -4835,7 +4864,7 @@ struct NativePhysicalCandidateProvider::State {
 
 	SearchCandidate CompleteCandidate(CandidateCompletion &cursor, NativePhysicalImplementation implementation,
 	                                  const RequiredProperties &required, const SearchEnvironment &environment,
-	                                  NativeCandidateWork &work, Memo::SlotMappingProgress &walk) {
+	                                  NativeCandidateWork &work, optional_ptr<Memo::SlotMappingProgress> walk) {
 		auto &result = cursor.candidate;
 		const auto expression = result.expression;
 		const auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
@@ -4845,7 +4874,7 @@ struct NativePhysicalCandidateProvider::State {
 			                              std::move(cursor.program), cursor.materialize_cte, cursor.registration));
 		}
 		if (!cursor.cost_ready) {
-			// Build has already validated the cost operation. Dedicated builders return before this path.
+			// Window supplies its own selected-input cost callback.
 			if (!result.finalize) {
 				auto units = implementation == NativePhysicalImplementation::HASH_JOIN ||
 				                     implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN

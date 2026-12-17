@@ -734,6 +734,82 @@ static SearchCandidate PrepareAcrossStops(NativePhysicalCandidateProvider &provi
 	return std::move(batch.candidates.front());
 }
 
+TEST_CASE("CBO Window preparation resumes wide input requests and statistics dependencies",
+          "[cbo][cbo_native_physical][cbo_window_resume]") {
+	const bool alias = GENERATE(false, true);
+	const bool blocking = GENERATE(false, true);
+	CAPTURE(alias, blocking);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	string sql = "SELECT *, " +
+	             string(blocking ? "sum(c0) OVER (PARTITION BY c1 ORDER BY c2)" : "row_number() OVER ()") +
+	             " FROM (SELECT 0 c0, 'x' c1";
+	for (idx_t i = 2; i < 48; i++) {
+		sql += ", " + to_string(i) + " c" + to_string(i);
+	}
+	auto prepare = [&](idx_t allowance) {
+		Memo memo;
+		auto root = BindCandidateQuery(con, memo, sql + ") t");
+		auto group = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root))[0];
+		auto expression = memo.GetRepresentativeExpressionId(group);
+		REQUIRE(memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_WINDOW);
+		auto child = memo.GetChildGroups(expression)[0];
+		if (alias) {
+			ReverseCandidateProjection(memo, child);
+			REQUIRE(memo.ResolveGroup(child) != child);
+		}
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		auto templates = provider.GetImplementationTemplates(expression, budget);
+		REQUIRE(templates.complete);
+		REQUIRE(templates.expressions.size() == 1);
+		auto &entry = templates.expressions.front();
+		auto physical = memo.InsertPhysicalExpression(std::move(entry.physical), std::move(entry.children));
+		REQUIRE(physical);
+		OptimizationContextKey key;
+		key.group = group;
+		key.required.columns = provider.GetOutputColumns(group, budget);
+		REQUIRE(key.required.columns.size() == 49);
+		key.inputs.relational.statistics_columns = {key.required.columns[47]};
+		auto start = budget.GetConsumedWork(SearchWork::GENERATE);
+		auto candidate = PrepareAcrossStops(provider, physical->expression, key.required, budget, allowance);
+		REQUIRE(candidate.executable);
+		REQUIRE(candidate.finalize);
+		CHECK(candidate.derive(key.required, {}).columns == key.required.columns);
+		auto request = candidate.child_request(0, key, {});
+		REQUIRE(request.required.columns.size() == 48);
+		auto declared = memo.GetOutputLayout(child);
+		for (idx_t i = 0; i < 48; i++) {
+			CHECK(request.required.columns[i].slot == i);
+			CHECK(request.required.columns[i].type.EqualsIncludingCollation(declared.GetType(i)));
+		}
+		REQUIRE(request.inputs);
+		auto &columns = request.inputs->relational.statistics_columns;
+		vector<PropertyColumn> expected;
+		if (blocking) {
+			expected.assign(request.required.columns.begin(), request.required.columns.begin() + 3);
+		}
+		expected.push_back(request.required.columns[47]);
+		CHECK(columns == expected);
+		const auto cold = budget.GetConsumedWork(SearchWork::GENERATE) - start;
+		auto repeat = PrepareAcrossStops(provider, physical->expression, key.required, budget, allowance);
+		CHECK(repeat.implementation == candidate.implementation);
+		auto repeated_request = repeat.child_request(0, key, {});
+		REQUIRE(repeated_request.inputs);
+		CHECK(repeated_request.inputs->relational.statistics_columns == expected);
+		return make_pair(cold, budget.GetConsumedWork(SearchWork::GENERATE) - start - cold);
+	};
+	const auto serial = prepare(100000);
+	for (idx_t allowance : {1, 19, 48, 49}) {
+		CAPTURE(allowance);
+		const auto resumed = prepare(allowance);
+		CHECK(resumed == serial);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO native UNION ALL preparation charges each child cost once across stops",
           "[cbo][cbo_native_physical][cbo_prepare_resume]") {
 	DuckDB db(nullptr);
