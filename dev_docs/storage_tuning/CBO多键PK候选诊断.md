@@ -1,5 +1,34 @@
 # CBO多键PK候选诊断与绑定固定点修正
 
+## 固定命中行数的 IN 长度对照
+
+2026-12-17，8f84b38496f，Windows Release。复用 filter_hash 的 32768 行只读数据、同一 CLI 校验器和 history_bound_a3 构建，逐字节核对 exe、DLL、Rocks 扩展。单线程，CBO 预算 100000。普通执行每组两次预热、八次计时，四组 400 行输出和 160 次计时均通过。下表为 CLI 毫秒中位数，精度有限。
+
+| 路径 | 小 OR | 点查 | length(value)>62 聚合 | IN 近连续键 | 同 IN 含 NULL |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rocks RBO | 1 | 1 | 3 | 3 | 3 |
+| Native RBO | 1 | 1 | 2 | 3 | 3 |
+| Rocks CBO | 36 | 7 | 6 | 126 | 126.5 |
+| Native CBO | 8 | 3 | 4 | 28.5 | 28 |
+
+独立 15 项诊断中，Rocks CBO 的非 PK 列条件聚合读取 32 页，ReadData 1.812 ms，规划 3.755 ms。近连续 IN 读取 64 页，ReadData 1.861 ms，规划 117.733 ms。表有主键，非 PK 指条件列。这里只作现状归因，不能将诊断和普通执行相减，也未证明跨版本收益。
+
+再做 21 项独立诊断。固定 13、17、19 三个命中键和 40000 一个未命中键，补齐时只重复 17 或追加从 40001 开始的不同未命中键。Rocks RBO、Rocks CBO、Native CBO 均逐项校验 count、非空数和字节和，输入冻结。下表只列 Rocks CBO，单位毫秒，时间窗口有嵌套，不能求和。
+
+| 列表项数 | 补齐 | 读取 | 规划 | relation_filter 任务 | pushdown 调用累计 |
+| --- | --- | --- | ---: | ---: | ---: |
+| 4 | 无 | PK | 30.181 | 13.785 | 4.595 |
+| 8 | 重复 | PK | 32.206 | 15.100 | 5.160 |
+| 8 | 不同 | PK | 32.930 | 15.397 | 5.250 |
+| 32 | 重复 | PK | 49.116 | 27.057 | 13.028 |
+| 32 | 不同 | full | 65.337 | 34.810 | 16.111 |
+| 128 | 重复 | PK | 113.240 | 72.367 | 43.332 |
+| 128 | 不同 | full | 116.645 | 73.498 | 43.706 |
+
+七条 Rocks CBO 均为 73 次规则任务、135 次生成器回调，Native CBO 均为 11 次规则任务。Rocks RBO 全部走 PK。固定四个不同键的重复组中，规划仍随列表项数增长。优先分解原生 pushdown 对相同 IN 表达式的重复处理，另查 32 和 128 个不同键的候选计价。保留完整候选、NULL 和残余语义，不据此强选 PK。
+
+证据在 `F:/db_test_data/storage_tuning_20261213/evidence/pk_refresh_20261217a`。replay.py、sweep.py 生成原始窗口，summary.py、report.py、parts.py 复算。原始运行前缀 pk_refresh_17a。测量后快进至 dc509d2d7fa，新增局部重写安全检查续接，本表不覆盖该版本。
+
 2026-12-16；P1/P2共同供数，进行中。当前69fafa33a21源码及dense_integrated_image模块，在原32768行只读pending Base数据复用五查询夹具：小OR、单点、非PK控制、128键IN、同列表含NULL。RBO/CBO各30行CSV全值与冻结通过，十份独立画像在F:/db_test_data/storage_tuning_20261213/evidence/pk_cbo_followup_20261216a。最初probe_spec引用旧归档中的额外测试源，在启动SQL前缺文件失败；v2改用真实当前仓库源做冻结输入，没有覆盖原run或数据。
 
 RBO小OR/IN/含NULL均pk_lookup，实际probe4/129/129，Source约0.204/0.391/0.388ms；CBO对应均full，Source约3.333/3.395/3.375ms。单点两侧均lookup，非PK控制两侧均full。CBO小OR的physical_planner.total_time约93.55ms，包含搜索/计价等父阶段，不猜独占CPU或磁盘阻塞，也不把带画像时间当正常收益。CBO所选scan没有静态表过滤，条件留在上层；这不能证明没有生成过过滤或lookup候选。
