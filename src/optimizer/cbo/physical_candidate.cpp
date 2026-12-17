@@ -3511,6 +3511,7 @@ struct NativePhysicalCandidateProvider::State {
 		vector<shared_ptr<const CostContext>> children;
 		FinalizedCandidate result;
 		ProjectionCostProgress projection;
+		NativeCandidateProgram program;
 		RegistrationProgress registration;
 		idx_t next_child = 0;
 		bool started = false;
@@ -3606,11 +3607,20 @@ struct NativePhysicalCandidateProvider::State {
 					}
 				}
 				const auto &recipe = ValidateParameters(base, base->id);
-				vector<BoundOrderByNode> keys;
-				if (const auto enforced = std::get_if<vector<BoundOrderByNode>>(&recipe.program)) {
-					for (const auto &key : *enforced) {
+				auto &program = cursor.program;
+				const auto enforced = std::get_if<vector<BoundOrderByNode>>(&recipe.program);
+				if (enforced) {
+					if (recipe.estimated_cardinality == owner.statistics->GetCardinalityForPlan()) {
+						BindNativeParameters(result, base);
+						return std::move(result);
+					}
+					if (std::holds_alternative<std::monostate>(program)) {
+						program = vector<BoundOrderByNode>();
+					}
+					auto &keys = std::get<vector<BoundOrderByNode>>(program);
+					while (keys.size() < enforced->size()) {
 						work.Step();
-						keys.push_back(key.Copy());
+						keys.push_back((*enforced)[keys.size()].Copy());
 					}
 				}
 				vector<shared_ptr<const BaseStatistics>> group_statistics;
@@ -3665,13 +3675,12 @@ struct NativePhysicalCandidateProvider::State {
 				default:
 					break;
 				}
-				auto program = AggregateOrSourceProgram(std::move(group_statistics), std::move(aggregate_program),
-				                                        recipe.GetProgram<TableScanPlan>(),
-				                                        recipe.GetProgram<NativeTableInOutInputPlan>());
 				if (cte_parameters) {
 					program = std::move(cte_parameters);
-				} else if (!keys.empty()) {
-					program = std::move(keys);
+				} else if (!enforced) {
+					program = AggregateOrSourceProgram(std::move(group_statistics), std::move(aggregate_program),
+					                                   recipe.GetProgram<TableScanPlan>(),
+					                                   recipe.GetProgram<NativeTableInOutInputPlan>());
 				}
 				BindNativeParameters(
 				    result, Register(recipe.expression, implementation, recipe.enforced_order,

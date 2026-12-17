@@ -444,6 +444,25 @@ TEST_CASE("CBO native ORDER, partitioned ORDER and TopN resume wide keys and pro
 	con.Rollback();
 }
 
+static string WideSortProjection() {
+	string sql = "SELECT 'key' AS label";
+	for (idx_t i = 1; i < 64; i++) {
+		sql += ", " + to_string(i);
+	}
+	return sql;
+}
+
+static OrderSpec WideSortOrder() {
+	OrderSpec order;
+	order.scope = PropertyScope::GLOBAL;
+	for (idx_t i = 0; i < 48; i++) {
+		order.keys.push_back({i, i % 2 ? OrderType::ASCENDING : OrderType::DESCENDING,
+		                      i % 3 ? OrderByNullType::NULLS_LAST : OrderByNullType::NULLS_FIRST,
+		                      i == 0 ? "nocase" : ""});
+	}
+	return order;
+}
+
 TEST_CASE("CBO sort enforcers resume wide collated orders across discovery and preparation",
           "[cbo][cbo_native_physical][cbo_sort_resume]") {
 	const auto allowance = GENERATE(idx_t(1), idx_t(13), idx_t(100000));
@@ -452,12 +471,8 @@ TEST_CASE("CBO sort enforcers resume wide collated orders across discovery and p
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
-	string sql = "SELECT 'key' AS label";
-	for (idx_t i = 1; i < 64; i++) {
-		sql += ", " + to_string(i);
-	}
 	Memo memo;
-	auto group = BindCandidateQuery(con, memo, sql);
+	auto group = BindCandidateQuery(con, memo, WideSortProjection());
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
@@ -468,12 +483,7 @@ TEST_CASE("CBO sort enforcers resume wide collated orders across discovery and p
 	selected.properties.columns = required.columns;
 	selected.properties.distribution.type = DistributionType::SINGLE;
 	selected.properties.distribution.placements = {0};
-	required.order.scope = PropertyScope::GLOBAL;
-	for (idx_t i = 0; i < 48; i++) {
-		required.order.keys.push_back({i, i % 2 ? OrderType::ASCENDING : OrderType::DESCENDING,
-		                               i % 3 ? OrderByNullType::NULLS_LAST : OrderByNullType::NULLS_FIRST,
-		                               i == 0 ? "nocase" : ""});
-	}
+	required.order = WideSortOrder();
 	PhysicalExpressionDescriptor descriptor;
 	descriptor.origin = memo.GetRepresentativeExpressionId(group);
 	descriptor.implementation = EncodeNativePhysicalOperator(NativePhysicalImplementation::ORDER);
@@ -525,6 +535,48 @@ TEST_CASE("CBO sort enforcers resume wide collated orders across discovery and p
 	for (idx_t i = 0; i < keys.size(); i++) {
 		CHECK(keys[i].type == required.order.keys[i].direction);
 		CHECK(keys[i].null_order == required.order.keys[i].null_order);
+	}
+
+	auto snapshot = statistics.GetGroupStatisticsSnapshot(group);
+	auto view = snapshot->CopyStatistics(budget);
+	view.relation.max_cardinality = optional_idx(0);
+	RelationStatisticsHelper::ApplyCardinality(view.relation, CardinalityValue(0));
+	view.rows = optional_idx(0);
+	auto refined = make_shared_ptr<const NativeStatisticsSnapshot>(snapshot->version, group, view, budget,
+	                                                               snapshot->group_version, snapshot->dependencies);
+	REQUIRE(recipe.estimated_cardinality != refined->GetCardinalityForPlan());
+	auto child = make_shared_ptr<CostContext>();
+	child->statistics = refined;
+	child->baseline_statistics = snapshot;
+	child->properties = selected.properties;
+	CostContext owner;
+	owner.id = CostContextId(1);
+	owner.state = CostContextState::COSTING;
+	owner.key = selected.key;
+	owner.expression = candidate.expression;
+	owner.children = {child};
+	owner.statistics = refined;
+	owner.baseline_statistics = snapshot;
+	start = budget.GetConsumedWork();
+	optional<FinalizedCandidate> finalized;
+	const auto expected_work = 2 + keys.size() * 2 + 1;
+	for (idx_t step = 0; step < expected_work; step++) {
+		SearchBudget::WorkScope scope(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		finalized = candidate.finalize(owner, budget, false);
+		if (finalized) {
+			break;
+		}
+		REQUIRE(scope.IsSearchStopped());
+	}
+	REQUIRE(finalized);
+	CHECK(budget.GetConsumedWork() - start == expected_work);
+	REQUIRE(finalized->native_parameters);
+	CHECK(finalized->native_parameters->estimated_cardinality == 0);
+	CHECK(finalized->native_parameters->enforced_order == required.order);
+	auto &copied = std::get<vector<BoundOrderByNode>>(finalized->native_parameters->program);
+	REQUIRE(copied.size() == keys.size());
+	for (idx_t i = 0; i < keys.size(); i++) {
+		CHECK(copied[i].Equals(keys[i]));
 	}
 	con.Rollback();
 }
@@ -784,19 +836,7 @@ TEST_CASE("CBO string projection preparation resumes both scans and materializat
 	con.Rollback();
 }
 
-TEST_CASE("CBO selected string projection costs resume through the entire search",
-          "[cbo][cbo_native_physical][cbo_string_finalize]") {
-	const auto prune = GENERATE(false, true);
-	CAPTURE(prune);
-	DuckDB db(nullptr);
-	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE strings(a VARCHAR, b VARCHAR); "
-	                          "INSERT INTO strings VALUES ('AbC',repeat('ä',40)),('xy',NULL)"));
-	con.BeginTransaction();
-	string sql = "SELECT lower(a), upper(b)";
-	for (idx_t i = 1; i < 24; i++) {
-		sql += ", lower(a), upper(b)";
-	}
+static void CheckSelectedCostResume(Connection &con, const string &sql, bool prune, const OrderSpec &order) {
 	struct Result {
 		double total;
 		idx_t generated;
@@ -804,12 +844,13 @@ TEST_CASE("CBO selected string projection costs resume through the entire search
 	};
 	auto run = [&](idx_t allowance) {
 		Memo memo;
-		auto group = BindCandidateQuery(con, memo, sql + " FROM strings");
+		auto group = BindCandidateQuery(con, memo, sql);
 		SearchBudget budget(*con.context, 20000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
 		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(group, budget);
+		required.order = order;
 		SearchEngine engine(memo, statistics, budget, provider, prune);
 		SearchResult result;
 		for (idx_t step = 0; step < 4096; step++) {
@@ -824,12 +865,25 @@ TEST_CASE("CBO selected string projection costs resume through the entire search
 			REQUIRE(result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
 		}
 		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		if (!order.keys.empty()) {
+			REQUIRE(result.best->enforcer);
+			REQUIRE(result.best->properties.order == order);
+			const auto &recipe = provider.GetParameters(*result.best);
+			REQUIRE(recipe.enforced_order == order);
+			auto &keys = std::get<vector<BoundOrderByNode>>(recipe.program);
+			REQUIRE(keys.size() == order.keys.size());
+			CHECK(keys.front().expression->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION);
+			for (idx_t i = 0; i < keys.size(); i++) {
+				CHECK(keys[i].type == order.keys[i].direction);
+				CHECK(keys[i].null_order == order.keys[i].null_order);
+			}
+		}
 		Result metrics {result.best->cost.total, budget.GetConsumedWork(SearchWork::GENERATE), {}};
 		for (idx_t i = 0; i < engine.GetContextCount(); i++) {
 			auto &records = engine.GetOptimizationContext(OptimizationContextId(i)).cost_contexts;
 			metrics.records.push_back(records.size());
 			for (auto &record : records) {
-				if (record->expression == result.best->expression) {
+				if (record->expression == result.best->expression && record->enforcer == result.best->enforcer) {
 					CHECK(record->input.extra_cpu_work == result.best->input.extra_cpu_work);
 					CHECK(record->input.projection_memory_bytes == result.best->input.projection_memory_bytes);
 				}
@@ -845,6 +899,33 @@ TEST_CASE("CBO selected string projection costs resume through the entire search
 		CHECK(resumed.generated == serial.generated);
 		CHECK(resumed.records == serial.records);
 	}
+}
+
+TEST_CASE("CBO selected sort enforcer costs resume through registration",
+          "[cbo][cbo_native_physical][cbo_sort_finalize]") {
+	const auto prune = GENERATE(false, true);
+	CAPTURE(prune);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	CheckSelectedCostResume(con, WideSortProjection(), prune, WideSortOrder());
+	con.Rollback();
+}
+
+TEST_CASE("CBO selected string projection costs resume through the entire search",
+          "[cbo][cbo_native_physical][cbo_string_finalize]") {
+	const auto prune = GENERATE(false, true);
+	CAPTURE(prune);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE strings(a VARCHAR, b VARCHAR); "
+	                          "INSERT INTO strings VALUES ('AbC',repeat('ä',40)),('xy',NULL)"));
+	con.BeginTransaction();
+	string sql = "SELECT lower(a), upper(b)";
+	for (idx_t i = 1; i < 24; i++) {
+		sql += ", lower(a), upper(b)";
+	}
+	CheckSelectedCostResume(con, sql + " FROM strings", prune, {});
 	con.Rollback();
 }
 
