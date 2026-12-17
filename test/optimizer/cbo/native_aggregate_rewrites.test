@@ -25,6 +25,17 @@ SELECT sum(v+5) FROM aggregate_rewrites;
 ----
 90
 
+query III
+SELECT count(*), count(s), sum(length(s)) FROM aggregate_rewrites GROUP BY length(s) ORDER BY length(s) NULLS LAST;
+----
+4	4	4
+1	0	NULL
+
+query III
+SELECT sum(length(s)), sum(v-5), sum(5-v) FROM (SELECT * FROM aggregate_rewrites ORDER BY k);
+----
+4	50	-50
+
 query T
 SELECT list(v ORDER BY v DESC) FROM aggregate_rewrites;
 ----

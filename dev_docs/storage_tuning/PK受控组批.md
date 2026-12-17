@@ -1,5 +1,24 @@
 # PK受控组批
 
+## 跳过不匹配的 SUM 改写
+
+2026-12-17，沿用下节数据和目录。临时在 NativeRuleSearch::PublishCandidates 记录发布前后 Memo 数量，诊断源码保存在 pubtrace，已从仓库移除。growth17 五种形状、两种引擎各三次，summgrowth.py 核对重复结果。下表仅统计完整分组查询在发布窗口内的变化，未覆盖其他阶段新增的表达式。
+
+| Rocks 规则 | 待发布 | 新增表达式 | 新组 |
+| --- | ---: | ---: | ---: |
+| relation_filter_pushdown | 16 | 40 | 24 |
+| common_aggregate | 16 | 32 | 16 |
+| cse_AGGREGATE | 15 | 30 | 15 |
+| aggregate_statistics | 10 | 7 | 0 |
+| aggregate_functions | 15 | 0 | 0 |
+| aggregate_input_functions | 21 | 0 | 0 |
+
+核对 AggregateFunctionRewriter、SumRewriteRule、RemoveRedundantOrder 和注册入口后，复用原 root_predicate。普通函数规则仅在 SUM 的函数参数为加减法时按该条件进入，继续遍历其他聚合，保留直接回调、AVG、有序 LIST 和原易变性限制。带输入的规则仍可单独消除排序，保持原资格。无新缓存、预算配置或存储变更。回退可恢复原共享谓词。
+
+Windows Release，镜像在 pk_cost_pass_20261217a，A 为 dense_resume17a，B 为 dense_sum17a。shape17 与 sum_diag 各 30 次、sum_controls 两版各 42 次核对结果及组、表达式、上下文数量，含正反减法、加法、混合、乘法、排序、NULL 和 AVG。Rocks 分组普通函数规则 15 → 0，work 57177 → 56308，原生 3 → 0，12364 → 12197。sum_abba 与 sum_baab 每进程两轮预热八轮普通计时，Rocks 分组 A 42–43 ms、B 42–42.5 ms，条件聚合 A 15 ms、B 14.5–15 ms。收益限于减少搜索工作。sum_controls 带日志的计时有波动，仅作正确性及计数验证。
+
+B 定向 18 项通过。合入 6b4fa8c3e8c 后 dense_sum_merge17a 重建，存储选路 1 项、sum_sql17b 四个 SQL 文件通过。新增 nullable 分组及排序输入混合 SUM 覆盖。sum_rule17a 两个 C++ 标签未选中，首次合并轮 SQL 路径仅选中存储项，使用通配路径单独复跑 SQL，未计入 C++ 覆盖。sum_merge_diag 30 次全字段对比出现 Rocks 分组 work 56308 → 56306，保留差异，verify_merge2 确认组、表达式、上下文与普通函数规则次数一致。下一步追踪过滤下推产生的 24 个组及其和公共聚合、CSE 的组合。
+
 ## 分组候选数量与聚合组合
 
 2026-12-17，a0a316c2669 含 87be0ae00bc。Windows Release 六目标重建，pk_cost_pass_20261217a/dense_resume17a 冻结镜像，18 项定向通过，零跳过。沿用密集数据及原生表，证据在 pk_dense_check_20261217a，以下 run 共用 pk_dense_17a_ 前缀。

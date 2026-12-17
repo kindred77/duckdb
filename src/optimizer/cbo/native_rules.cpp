@@ -25,6 +25,7 @@
 #include "duckdb/optimizer/remove_unused_columns.hpp"
 #include "duckdb/optimizer/multi_stage_aggregate_rewriter.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/optimizer/set_operation_aggregate.hpp"
@@ -244,6 +245,30 @@ struct AggregateStatisticsGeneration {
 		bindings.clear();
 	}
 };
+static bool MatchesAggregateFunctions(const LogicalOperator &op, bool input_context) {
+	if (op.HasVolatileExpressions() || op.HasLocalSideEffects()) {
+		return false;
+	}
+	for (auto &expr : op.expressions) {
+		auto &aggregate = expr->Cast<BoundAggregateExpression>();
+		auto &function = aggregate.Function();
+		if (function.HasDirectRewriteCallback() || function.GetName() == "avg" ||
+		    (function.GetName() == "list" && aggregate.GetOrderBys())) {
+			return true;
+		}
+		if (function.GetName() == "sum" && aggregate.GetChildren().size() == 1 &&
+		    aggregate.GetChildren()[0]->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+			// SumRewriteRule matches addition and subtraction. The input rule can also remove sorts.
+			auto &child = aggregate.GetChildren()[0]->Cast<BoundFunctionExpression>();
+			auto &name = child.Function().GetName();
+			if (input_context || name == "+" || name == "-") {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 struct AggregateFunctionGeneration {
 	explicit AggregateFunctionGeneration(bool input_context) : input_context(input_context) {
 	}
@@ -846,22 +871,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	functions.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
 	                                                       {MemoPattern::CreateGroupPattern()});
 	functions.root_predicate = [](const LogicalOperator &op) {
-		if (op.HasVolatileExpressions() || op.HasLocalSideEffects()) {
-			return false;
-		}
-		for (auto &expr : op.expressions) {
-			auto &aggregate = expr->Cast<BoundAggregateExpression>();
-			auto &function = aggregate.Function();
-			if (function.HasDirectRewriteCallback() || function.GetName() == "avg" ||
-			    (function.GetName() == "list" && aggregate.GetOrderBys())) {
-				return true;
-			}
-			if (function.GetName() == "sum" && aggregate.GetChildren().size() == 1 &&
-			    aggregate.GetChildren()[0]->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
-				return true;
-			}
-		}
-		return false;
+		return MatchesAggregateFunctions(op, false);
 	};
 	functions.legal = [](const MemoBinding &, NativeRuleContext &) {
 		return true;
@@ -870,6 +880,9 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		GenerateUnaryAggregate(binding, context, emit, AggregateFunctionGeneration(false));
 	};
 	NativeRuleDefinition input_functions = functions;
+	input_functions.root_predicate = [](const LogicalOperator &op) {
+		return MatchesAggregateFunctions(op, true);
+	};
 	input_functions.name = "native_aggregate_input_functions";
 	input_functions.dependency = NativeRuleDependency::BINDING_STATISTICS;
 	input_functions.statistics_boundary_type = LogicalOperatorType::LOGICAL_CTE_REF;
