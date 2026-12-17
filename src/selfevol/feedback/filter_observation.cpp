@@ -128,14 +128,14 @@ void FilterObservation::Record(idx_t rows, idx_t hits, bool eligible, uint64_t n
 	local.Add(rows, hits, eligible, nanos);
 }
 
-void FilterObservation::Finalize() {
+void FilterObservation::Finalize(idx_t version) {
 	if (!local.blocks) {
 		return;
 	}
 	lock_guard<mutex> lock(pending->guard);
 	auto &window = pending->window;
 	if (binding) {
-		window.profile.Merge(binding->Graph(), 0, local);
+		window.profile.Merge(binding->Graph(), version, local);
 	} else {
 		window.unsupported_rows += local.rows;
 		window.unsupported_blocks += local.blocks;

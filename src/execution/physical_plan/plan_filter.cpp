@@ -1,7 +1,7 @@
+#include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/execution/operator/filter/physical_filter.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
-#include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/optimizer/matcher/expression_matcher.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -12,12 +12,21 @@
 
 namespace duckdb {
 
+static PhysicalOperator &BuildFilterImpl(PhysicalPlanGenerator &generator, LogicalFilter &op, PhysicalOperator &child,
+                                         optional_ptr<ClientContext> experiment);
+
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalFilter &op) {
 	D_ASSERT(op.children.size() == 1);
-	return BuildNativeFilter(*this, op, CreatePlanRecursive(*op.children[0]));
+	return BuildFilterImpl(*this, op, CreatePlanRecursive(*op.children[0]), &context);
 }
 
 PhysicalOperator &BuildNativeFilter(PhysicalPlanGenerator &generator, LogicalFilter &op, PhysicalOperator &child) {
+	// CBO-selected plans must execute exactly their approved implementation.
+	return BuildFilterImpl(generator, op, child, nullptr);
+}
+
+static PhysicalOperator &BuildFilterImpl(PhysicalPlanGenerator &generator, LogicalFilter &op, PhysicalOperator &child,
+                                         optional_ptr<ClientContext> experiment) {
 	reference<PhysicalOperator> plan = child;
 	for (idx_t i = 0; i < op.expressions.size(); i++) {
 		if (ExpressionFilter::IsOptionalExpression(*op.expressions[i])) {
@@ -28,6 +37,10 @@ PhysicalOperator &BuildNativeFilter(PhysicalPlanGenerator &generator, LogicalFil
 		// create a filter if there is anything to filter
 		auto &filter =
 		    generator.Make<PhysicalFilter>(plan.get().GetTypes(), std::move(op.expressions), op.estimated_cardinality);
+		if (experiment) {
+			auto &physical = filter.Cast<PhysicalFilter>();
+			physical.kernel = selfevol::FilterExperiment::Bind(*experiment, *physical.expression);
+		}
 		filter.children.push_back(plan);
 		plan = filter;
 	}

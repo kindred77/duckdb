@@ -41,6 +41,31 @@ shared_ptr<KernelCatalog> KernelCatalog::Get(ClientContext &context) {
 	return shared_ptr_cast<ObjectCacheEntry, KernelCatalog>(entry);
 }
 
+void KernelCatalog::EnableExperiment(ClientContext &context) {
+	auto catalog = Get(context);
+	FilterExperiment::Enable(context, [catalog]() {
+		auto snapshot = catalog->Capture();
+		return [catalog, snapshot](const Expression &expr) -> unique_ptr<FilterKernel> {
+			auto binding = FilterBinding::Lower(expr);
+			if (!binding) {
+				return nullptr;
+			}
+			auto candidate = snapshot.Lookup(binding->Graph());
+			if (!candidate || candidate->abi_version != 1 || candidate->policy != FilterPolicy::FIXED_EAGER ||
+			    candidate->layout != FilterLayout::FLAT_INT32_ALL_VALID ||
+			    candidate->fallback != FilterFallback::NATIVE_BATCH ||
+			    candidate->max_batch_rows != STANDARD_VECTOR_SIZE) {
+				return nullptr;
+			}
+			auto lease = catalog->Bind(snapshot, *candidate, std::move(*binding));
+			if (!lease) {
+				throw InvalidInputException("Selected filter version is unavailable");
+			}
+			return std::move(lease);
+		};
+	});
+}
+
 void KernelCatalog::Commit(const Program &graph, idx_t version, const FilterWork &work) {
 	lock_guard<mutex> lock(guard);
 	profile.Merge(graph, version, work);

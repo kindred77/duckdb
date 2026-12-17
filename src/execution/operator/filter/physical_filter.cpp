@@ -28,7 +28,8 @@ public:
 	void Finalize(const PhysicalOperator &op, ExecutionContext &context) override {
 		context.thread.profiler.Flush(op);
 		if (observation) {
-			observation->Finalize();
+			auto &kernel = op.Cast<PhysicalFilter>().kernel;
+			observation->Finalize(kernel ? kernel->Id() : 0);
 		}
 	}
 
@@ -57,7 +58,17 @@ OperatorResultType PhysicalFilter::ExecuteInternal(ExecutionContext &context, Da
                                                    GlobalOperatorState &gstate, OperatorState &state_p) const {
 	auto &state = state_p.Cast<FilterState>();
 	idx_t result_count;
-	if (!state.observation) {
+	if (kernel) {
+		using Clock = std::chrono::steady_clock;
+		auto start = state.observation ? Clock::now() : Clock::time_point();
+		auto selected = kernel->TrySelect(input, state.sel);
+		// A valid zero count must not trigger a second evaluation.
+		result_count = selected ? *selected : state.executor.SelectExpression(input, state.sel);
+		if (state.observation) {
+			auto ns = selected ? std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count() : 0;
+			state.observation->Record(input.size(), result_count, selected.has_value(), ns);
+		}
+	} else if (!state.observation) {
 		result_count = state.executor.SelectExpression(input, state.sel);
 	} else {
 		const bool eligible = state.observation->Eligible(input);
@@ -79,6 +90,10 @@ OperatorResultType PhysicalFilter::ExecuteInternal(ExecutionContext &context, Da
 InsertionOrderPreservingMap<string> PhysicalFilter::ParamsToString() const {
 	InsertionOrderPreservingMap<string> result;
 	result["__expression__"] = expression->GetName().GetIdentifierName();
+	if (kernel) {
+		result["SelfEvol"] = "experimental LLVM v" + to_string(kernel->Id());
+		result["Fallback"] = "native batch";
+	}
 	SetEstimatedCardinality(result, estimated_cardinality);
 	return result;
 }

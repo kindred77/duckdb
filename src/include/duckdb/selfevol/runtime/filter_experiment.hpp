@@ -1,0 +1,31 @@
+#pragma once
+#include "duckdb/common/common.hpp"
+#include <functional>
+#include <optional>
+
+namespace duckdb {
+class ClientContext;
+class DataChunk;
+class Expression;
+struct SelectionVector;
+namespace selfevol {
+
+//! Immutable plan-owned lease. Empty result permits one native evaluation.
+class FilterKernel {
+public:
+	virtual ~FilterKernel() = default;
+	virtual idx_t Id() const = 0;
+	virtual std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const = 0;
+};
+
+//! Temporary opt-in bridge for the ordinary planner. No LLVM dependency.
+class FilterExperiment {
+public:
+	using Binder = std::function<unique_ptr<FilterKernel>(const Expression &)>;
+	using Capture = std::function<Binder()>;
+	DUCKDB_API static void Enable(ClientContext &context, Capture capture);
+	DUCKDB_API static void Disable(ClientContext &context);
+	static unique_ptr<FilterKernel> Bind(ClientContext &context, const Expression &expression);
+};
+} // namespace selfevol
+} // namespace duckdb

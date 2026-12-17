@@ -26,7 +26,7 @@ public:
 	static unique_ptr<FilterObservation> Create(ClientContext &context, const Expression &expr);
 	bool Eligible(const DataChunk &input) const;
 	void Record(idx_t rows, idx_t hits, bool eligible, uint64_t nanos);
-	void Finalize();
+	void Finalize(idx_t version);
 	void Reset();
 
 private:

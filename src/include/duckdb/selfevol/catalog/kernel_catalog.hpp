@@ -1,6 +1,7 @@
 #pragma once
 #include "duckdb/selfevol/catalog/kernel_candidate.hpp"
 #include "duckdb/selfevol/compiler/compiled_filter.hpp"
+#include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/storage/object_cache.hpp"
 #include <atomic>
 
@@ -36,7 +37,7 @@ struct MaintenanceReport {
 	double savings_ns = 0;
 };
 
-class KernelLease {
+class KernelLease final : public FilterKernel {
 	friend class KernelCatalog;
 	shared_ptr<KernelVersion> owner;
 	unique_ptr<CompiledFilter> bound;
@@ -45,14 +46,15 @@ class KernelLease {
 	}
 
 public:
-	idx_t Id() const;
-	std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const;
+	idx_t Id() const override;
+	std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const override;
 };
 
 //! Experimental single-ready-version catalog, one per database instance.
 class KernelCatalog final : public ObjectCacheEntry {
 public:
 	static shared_ptr<KernelCatalog> Get(ClientContext &context);
+	static void EnableExperiment(ClientContext &context);
 	string GetObjectType() override {
 		return "selfevol.filter.v1";
 	}

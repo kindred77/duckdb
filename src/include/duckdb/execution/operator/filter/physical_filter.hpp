@@ -10,6 +10,7 @@
 
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/planner/expression.hpp"
+#include "duckdb/selfevol/runtime/filter_experiment.hpp"
 
 namespace duckdb {
 
@@ -26,6 +27,8 @@ public:
 
 	//! The filter expression
 	unique_ptr<Expression> expression;
+	//! Only set by the opt-in ordinary planner experiment.
+	unique_ptr<selfevol::FilterKernel> kernel;
 
 public:
 	void InitializeOutputChunk(Allocator &allocator, DataChunk &chunk) const override;

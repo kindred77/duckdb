@@ -2,7 +2,8 @@ add_library_unity(duckdb_selfevol OBJECT
                   program/program.cpp
                   lowering/filter_lowering.cpp
                   feedback/workload_profile.cpp
-                  feedback/filter_observation.cpp)
+                  feedback/filter_observation.cpp
+                  runtime/filter_experiment.cpp)
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_selfevol>
     PARENT_SCOPE)

@@ -14,6 +14,7 @@ if(SELFEVOL_LLVM_INCLUDE_DIR OR SELFEVOL_LLVM_LIBRARY)
   set(filter_target yihudb_selfevol_tests_loadable_extension)
   target_sources(${filter_target} PRIVATE
     observed_maintenance.cpp
+    experimental_filter.cpp
     ../../src/selfevol/catalog/kernel_catalog.cpp
     ../../src/selfevol/maintenance/kernel_evaluation.cpp
     ../../src/selfevol/compiler/llvm/filter_compiler.cpp)
