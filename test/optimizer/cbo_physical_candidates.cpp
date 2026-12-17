@@ -3653,6 +3653,83 @@ TEST_CASE("CBO partition source descriptors answer every ordered key vector on s
 	con.Rollback();
 }
 
+static FinalizedCandidate ResumeWindowFinalization(SearchCandidate &candidate, const CostContext &owner,
+                                                   SearchBudget &budget, idx_t total,
+                                                   const FinalizedCandidate &serial) {
+	const auto start = budget.GetConsumedWork();
+	optional<FinalizedCandidate> resumed;
+	for (idx_t i = 0; i < total; i++) {
+		SearchBudget::WorkScope slice(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		resumed = candidate.finalize(owner, budget, false);
+		if (resumed) {
+			break;
+		}
+		REQUIRE(slice.IsSearchStopped());
+	}
+	REQUIRE(resumed);
+	CHECK(budget.GetConsumedWork() - start == total);
+	CHECK(resumed->properties == serial.properties);
+	REQUIRE(resumed->cost.window_stages.size() == serial.cost.window_stages.size());
+	for (idx_t i = 0; i < serial.cost.window_stages.size(); i++) {
+		auto &actual = resumed->cost.window_stages[i];
+		auto &expected = serial.cost.window_stages[i];
+		CHECK(actual.operation == expected.operation);
+		CHECK(actual.extra_cpu_work == expected.extra_cpu_work);
+		CHECK(actual.fixed_memory_bytes == expected.fixed_memory_bytes);
+		CHECK(actual.output.width_bytes == expected.output.width_bytes);
+		CHECK(actual.output.local_rows == expected.output.local_rows);
+	}
+	return std::move(*resumed);
+}
+
+TEST_CASE("CBO Window finalization resumes scalar frames, volatile keys and shared arguments",
+          "[cbo][cbo_window_resume]") {
+	const auto variant = GENERATE(0, 1, 2, 3);
+	const string cases[] = {
+	    "sum(z) OVER (ROWS CURRENT ROW)", "sum(z) OVER (ORDER BY random())",
+	    "sum(z+1) FILTER (WHERE x>0) OVER (PARTITION BY x ORDER BY y), avg(z+1) OVER (PARTITION BY x ORDER BY y)",
+	    "lead(z,1,42) OVER ()"};
+	const auto &functions = cases[variant];
+	CAPTURE(functions);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	WindowPartitionSourceFunction::Register(con, true);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = BindCandidateQuery(con, memo, "SELECT y,x," + functions + " FROM window_part_pp()");
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.best);
+	auto window = result.best;
+	while (window->input.operation != CostOperation::WINDOW) {
+		REQUIRE(window->children.size() == 1);
+		window = window->children[0];
+	}
+	auto candidate =
+	    provider.GetSeedCandidate(window->key.group, window->key.required, window->key.environment, budget);
+	REQUIRE(candidate);
+	REQUIRE(candidate->finalize);
+	const auto start = budget.GetConsumedWork();
+	auto serial = candidate->finalize(*window, budget, false);
+	REQUIRE(serial);
+	auto resumed = ResumeWindowFinalization(*candidate, *window, budget, budget.GetConsumedWork() - start, *serial);
+	auto program = provider.GetParameters(resumed).GetProgram<NativeWindowRecipe>()->Copy();
+	if (variant == 0) {
+		CHECK(program.groups.empty());
+		CHECK(resumed.properties.partition_source.source.IsValid());
+	}
+	if (variant == 1) {
+		CHECK(program.hoisted.size() == 1);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO fixed Window recipes preserve widest partition proofs with real source batches",
           "[cbo][cbo_window_partition_fixed]") {
 	const auto pushdown = GENERATE(false, true);
@@ -3710,18 +3787,9 @@ TEST_CASE("CBO fixed Window recipes preserve widest partition proofs with real s
 				auto requests = checks->requests;
 				REQUIRE(requests.size() == 3);
 				checks->requests.clear();
-				start = control.GetConsumedWork();
-				for (idx_t i = 0; i < total && checks->requests.size() < requests.size(); i++) {
-					SearchBudget::WorkScope slice(control, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-					REQUIRE_FALSE(candidate->finalize(*selected, control, false));
-					REQUIRE(slice.IsSearchStopped());
-				}
-				REQUIRE(checks->requests == requests);
-				auto resumed = candidate->finalize(*selected, control, false);
-				REQUIRE(resumed);
-				CHECK(control.GetConsumedWork() - start == total);
+				auto resumed = ResumeWindowFinalization(*candidate, *selected, control, total, *serial);
 				CHECK(checks->requests == requests);
-				auto replay = provider.GetParameters(*resumed).GetProgram<NativeWindowRecipe>()->Copy();
+				auto replay = provider.GetParameters(resumed).GetProgram<NativeWindowRecipe>()->Copy();
 				REQUIRE(replay.groups.size() == program.groups.size());
 				for (idx_t i = 0; i < program.groups.size(); i++) {
 					CHECK(replay.groups[i].mode == program.groups[i].mode);
@@ -3836,6 +3904,17 @@ TEST_CASE("CBO source-partitioned Window prices the native sort key on each inpu
 		REQUIRE(program.groups[0].mode == NativeWindowMode::PARTITIONED);
 		REQUIRE(window->input.window_stages[0].operation == CostOperation::SORT);
 		const auto work = window->input.window_stages[0].extra_cpu_work;
+		SearchBudget control(*con.context, 100000);
+		auto candidate =
+		    provider.GetSeedCandidate(window->key.group, window->key.required, window->key.environment, control);
+		REQUIRE(candidate);
+		REQUIRE(candidate->finalize);
+		const auto start = control.GetConsumedWork();
+		auto serial = candidate->finalize(*window, control, false);
+		REQUIRE(serial);
+		auto resumed =
+		    ResumeWindowFinalization(*candidate, *window, control, control.GetConsumedWork() - start, *serial);
+		CHECK(resumed.cost.window_stages[0].extra_cpu_work == work);
 		if (width == 4) {
 			short_work = work;
 		} else {
@@ -7941,27 +8020,19 @@ TEST_CASE("Native Window costs and recipes consume the selected statistics pair"
 				}
 			}
 			CHECK(provider.GetParameters(*finalized).estimated_cardinality == 2);
+			metadata->rows.clear();
+			const auto start = control_budget.GetConsumedWork();
+			auto serial = candidate->finalize(owner, control_budget, false);
+			REQUIRE(serial);
+			const auto total = control_budget.GetConsumedWork() - start;
+			auto callbacks = metadata->rows;
 			if (blocking && enabled) {
-				metadata->rows.clear();
-				const auto start = control_budget.GetConsumedWork();
-				auto serial = candidate->finalize(owner, control_budget, false);
-				REQUIRE(serial);
-				const auto total = control_budget.GetConsumedWork() - start;
-				REQUIRE(metadata->rows == vector<idx_t> {2});
-				metadata->rows.clear();
-				const auto before = control_budget.GetConsumedWork();
-				for (idx_t i = 0; i < total && metadata->rows.empty(); i++) {
-					SearchBudget::WorkScope scope(control_budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-					REQUIRE_FALSE(candidate->finalize(owner, control_budget, false));
-					REQUIRE(scope.IsSearchStopped());
-				}
-				REQUIRE(metadata->rows == vector<idx_t> {2});
-				auto resumed = candidate->finalize(owner, control_budget, false);
-				REQUIRE(resumed);
-				check_rows(resumed->cost);
-				CHECK(metadata->rows == vector<idx_t> {2});
-				CHECK(control_budget.GetConsumedWork() - before == total);
+				REQUIRE(callbacks == vector<idx_t> {2});
 			}
+			metadata->rows.clear();
+			auto resumed = ResumeWindowFinalization(*candidate, owner, control_budget, total, *serial);
+			check_rows(resumed.cost);
+			CHECK(metadata->rows == callbacks);
 			for (idx_t missing = 0; missing < 4; missing++) {
 				owner = *plan;
 				child = make_shared_ptr<CostContext>(*plan->children[0]);
