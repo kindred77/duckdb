@@ -464,6 +464,63 @@ TEST_CASE("Original synopsis pruning respects physical pages and dirty update vi
 	CheckOriginalSynopsisPruning(domain, table, manager.GetBufferAllocator());
 }
 
+TEST_CASE("Sparse updates dirty only touched synopsis pages in either target order", "[rocks_original_synopsis]") {
+	for (bool reverse : {false, true}) {
+		DuckDB db(nullptr);
+		auto &manager = BufferManager::GetBufferManager(*db.instance);
+		auto &allocator = manager.GetBufferAllocator();
+		StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
+		                     TestCreatePath(reverse ? "dirty-reverse" : "dirty-forward"), 1);
+		const auto table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		for (int64_t i = 0; i < 6; ++i) {
+			DataChunk rows;
+			Rows(rows, allocator, {{2 * i + 1, 10}, {2 * i + 2, 20}});
+			insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+		}
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		auto update = domain.Begin();
+		vector<RowTarget> targets;
+		const vector<int64_t> expected {3, 4, 9};
+		for (auto id : expected) {
+			targets.push_back(*update->Lookup(table, 1, EncodePrimaryKey(id)));
+		}
+		if (reverse) {
+			std::reverse(targets.begin(), targets.end());
+		}
+		update->BeginStatement();
+		DataChunk values;
+		values.Initialize(allocator, {LogicalType::BIGINT});
+		{
+			auto writer = FlatVector::Writer<int64_t>(values.data[0], targets.size());
+			for (idx_t i = 0; i < targets.size(); ++i) {
+				writer.WriteValue(100);
+			}
+		}
+		update->Stage(table, 1, MutationKind::UPDATE, values, VALUE_ONLY, targets);
+		update->FinishStatement();
+		REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+		auto current = domain.CaptureSnapshot();
+		ScanReadPlan plan;
+		plan.output_columns = {1};
+		plan.batch_rows = 2;
+		plan.collect_metrics = true;
+		plan.allow_pruning = true;
+		plan.predicates = {{2, PredicateOperator::GREATER, Value::BIGINT(90)}};
+		auto cursor = current->OpenColumnScan(table, 1, plan);
+		vector<int64_t> actual;
+		while (auto chunk = cursor->Next()) {
+			for (idx_t i = 0; i < chunk->data.size(); ++i) {
+				actual.push_back(chunk->data.GetValue(0, i).GetValue<int64_t>());
+			}
+		}
+		REQUIRE(actual == expected);
+		REQUIRE(cursor->metrics()->pages_skipped == 4);
+	}
+}
+
 TEST_CASE("Original synopsis scratch reuses native allocations after bounded warmup", "[rocks_synopsis_scratch]") {
 	SynopsisAllocationCounts counts;
 	{

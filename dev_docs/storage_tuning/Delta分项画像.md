@@ -1,5 +1,19 @@
 # Delta供数分项画像
 
+## 局部更新与脏页剪枝
+
+2026-12-17，Windows Release。F:/db_test_data/storage_tuning_20261213 下 runs/locality_dirty17a、locality_dirty17b 为修改前后，evidence/pk_cost_pass_20261217a 下同名目录保存临时探针和镜像。单 RG 共 32768 行，32 个页区间，packed 按 1024 行聚集，spread 按 32 取模。每轮 7 个累积状态 × CBO 开关 × 5 个过滤条件，70 次聚合与原生表核对均通过，两轮扫描指标一致。
+
+| 累积操作 | packed < 1 候选行 | Base 解码列页 | Base 字节 |
+| --- | ---: | ---: | ---: |
+| 初始，随后只改 payload | 1024 | 4 | 13670 |
+| id 32001 的 packed 先改 30，再改 0，再改 NULL | 2048 | 8 | 27498 |
+| 其余 31 个区间各一行写 999，随后同批写 0 | 32768 | 128 | 442151 |
+
+这里的 31 个区间指第 1 至 31 区间（从 0 编号），包含此前修改的末区间。写 999 没有新增命中，但脏页必须保守放行。spread < 1 始终读 128 列页。另测 packed < 0、双条件交集和 IS NULL。
+
+DirtySynopsis 对多页有序目标只检查一次顺序，按列向前移动游标。每列定位的最坏工作量从页数乘目标数降至两者之和，乱序和单页沿用原查找。以一次传入上述 31 个有序目标为例，区间包含判断从 527 次降至 32 次，另有顺序检查和游标推进。此为单次调用推算，SQL 实际分批与耗时收益待测。保留原页目录校验及脏页语义。移除探针后 locality_dirty17green 通过 21 项定向回归，含正逆序、同页多行和跨页空隙。
+
 ## 固定认证字节与接近整页散写
 
 2026-12-17，425fe55f9f0，Windows Release。复用 rocks_hash_buffer、ScatterColumnRangeInto 和现有测试驱动，临时在 test_base_file.cpp 同一测试包调用默认 SHA256 HashBuffer 和生产解码入口。A 仅反向应用 425fe55f9f0 的 base_codec.cpp，B 为当前实现。归档源清单两版仅该文件不同。F:/db_test_data/storage_tuning_20261213 下 evidence/pk_cost_pass_20261217a/pagecost_{a,b}17a 保存镜像和探针。runs/pagecost_ 后缀按 b17a、a17a、a17b、b17b 和 a17c、b17c、b17d、a17d 两组执行。evidence/pk_dense_check_20261217a/pagecost17.py、pagecost17rev.py、pagecost17check.py 复算。八进程各 273 条，冻结与内存检查通过。撤除探针后 pagecost_restore17a 六目标重建，5 项定向通过。
