@@ -1,4 +1,5 @@
-duckdb_add_test_bundle(yihudb_selfevol_tests SOURCES filter_baseline.cpp
+duckdb_add_test_bundle(yihudb_selfevol_tests SOURCES filter_baseline.cpp maintenance.cpp
+  ../../src/selfevol/feedback/workload_profile.cpp
   ../../src/selfevol/runtime/kernel_trial.cpp
   ../../src/selfevol/program/program.cpp
   ../../src/selfevol/lowering/filter_lowering.cpp)
@@ -14,6 +15,8 @@ if(SELFEVOL_LLVM_INCLUDE_DIR OR SELFEVOL_LLVM_LIBRARY)
   endif()
   set(filter_target yihudb_selfevol_tests_loadable_extension)
   target_sources(${filter_target} PRIVATE
+    ../../src/selfevol/catalog/kernel_catalog.cpp
+    ../../src/selfevol/maintenance/kernel_evaluation.cpp
     ../../src/selfevol/compiler/llvm/filter_compiler.cpp)
   target_include_directories(${filter_target} SYSTEM PRIVATE "${SELFEVOL_LLVM_INCLUDE_DIR}")
   target_link_libraries(${filter_target} "${SELFEVOL_LLVM_LIBRARY}")

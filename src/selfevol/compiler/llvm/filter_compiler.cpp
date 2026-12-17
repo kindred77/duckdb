@@ -128,10 +128,12 @@ struct FilterEmitter {
 		LLVMBuildRet(b, LLVMBuildLoad2(b, word, count, ""));
 	}
 
-	void Compile(LLVMOrcLLJITRef jit, const Program &program) {
+	void Compile(LLVMOrcLLJITRef jit, const Program &program, bool eager_only) {
 		LLVMSetTarget(ir, LLVMOrcLLJITGetTripleString(jit));
 		LLVMSetDataLayout(ir, LLVMOrcLLJITGetDataLayoutStr(jit));
-		Emit(program, false);
+		if (!eager_only) {
+			Emit(program, false);
+		}
 		Emit(program, true);
 		Verify();
 		auto options = LLVMCreatePassBuilderOptions();
@@ -170,15 +172,15 @@ unique_ptr<CompiledFilter> CompiledFilter::Rebind(FilterBinding other) const {
 	return unique_ptr<CompiledFilter>(new CompiledFilter(module, std::move(other)));
 }
 
-CompiledFilter::CompiledFilter(FilterBinding binding_p)
+CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only)
     : module(make_shared_ptr<Module>()), binding(std::move(binding_p)) {
 	static const bool ready = !LLVMInitializeNativeTarget() && !LLVMInitializeNativeAsmPrinter();
 	if (!ready) {
 		throw InternalException("LLVM target unavailable");
 	}
 	CheckLLVM(LLVMOrcCreateLLJIT(&module->jit, nullptr));
-	FilterEmitter().Compile(module->jit, binding.Graph());
-	for (unsigned i = 0; i < 2; i++) {
+	FilterEmitter().Compile(module->jit, binding.Graph(), eager_only);
+	for (unsigned i = eager_only ? 1 : 0; i < 2; i++) {
 		LLVMOrcExecutorAddress address = 0;
 		CheckLLVM(LLVMOrcLLJITLookup(module->jit, &address, i ? "filter_eager" : "filter_short"));
 		module->kernels[i] = reinterpret_cast<Kernel>(address);
@@ -220,6 +222,9 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 		columns[slot++] = view->data;
 	}
 	auto run = [&](bool arm) {
+		if (!module->kernels[arm]) {
+			throw InternalException("Unavailable LLVM filter entry");
+		}
 		return module->kernels[arm](columns, binding.Constants().data(), static_cast<uint32_t>(n), output.data());
 	};
 	auto hits = trial ? trial->Run(n, run, [] { return std::chrono::steady_clock::now(); }) : run(eager);

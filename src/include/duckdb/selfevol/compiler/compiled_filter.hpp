@@ -8,7 +8,10 @@ namespace selfevol {
 class KernelTrial;
 class CompiledFilter {
 public:
-	explicit CompiledFilter(FilterBinding binding);
+	explicit CompiledFilter(FilterBinding binding, bool eager_only = false);
+	const Program &Graph() const {
+		return binding.Graph();
+	}
 	//! Compare the full graph once at bind time. Both bindings retain the code.
 	unique_ptr<CompiledFilter> Rebind(FilterBinding other) const;
 	~CompiledFilter();
