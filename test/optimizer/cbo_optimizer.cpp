@@ -1804,6 +1804,101 @@ TEST_CASE("CBO filter regions reject native pruning that loses source boundaries
 	con.Rollback();
 }
 
+TEST_CASE("CBO resumes the partition input chain before splitting a large scan", "[cbo][cbo_partition_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE pt_large AS SELECT i::INTEGER k FROM range(5000000) t(i)"));
+	con.BeginTransaction();
+	idx_t generation = 0;
+	vector<idx_t> rows;
+	for (bool sliced : {false, true}) {
+		CAPTURE(sliced);
+		shared_ptr<Binder> binder;
+		auto logical = BindOptimizerQuery(con, "SELECT k FROM pt_large ORDER BY k", binder);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(logical));
+		Optimizer native(*binder, *con.context);
+		SearchBudget budget(*con.context, 100000);
+		NativeRuleRegistry registry;
+		RegisterNativePartitionedExecutionRules(registry);
+		NativeRuleSearch rules(native, memo, budget, registry);
+		if (sliced) {
+			for (idx_t i = 0; i < 512 && budget.GetConsumedWork(SearchWork::GENERATE) < 10; i++) {
+				SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+				REQUIRE(rules.Explore(root) == SchedulerResult::BUDGET_EXHAUSTED);
+				REQUIRE(rules.GetCandidateRecords().empty());
+			}
+			REQUIRE(budget.GetConsumedWork(SearchWork::GENERATE) == 10);
+		}
+		REQUIRE(rules.Explore(root) == SchedulerResult::COMPLETED);
+		REQUIRE(rules.GetCandidateRecords().size() == 1);
+		const auto split = rules.GetCandidateRecords()[0].insertion.expression;
+		REQUIRE(memo.GetPartitionedOrderSource(split) == rules.GetCandidateRecords()[0].source);
+		vector<idx_t> bounds;
+		for (auto group : memo.GetChildGroups(split)) {
+			auto order = memo.GetRepresentativeExpressionId(group);
+			auto filter = memo.GetRepresentativeExpressionId(memo.GetChildGroups(order)[0]);
+			auto estimate = memo.GetPartitionEstimate(filter);
+			REQUIRE(estimate);
+			bounds.push_back(estimate->upper_rows);
+		}
+		REQUIRE(bounds.size() > 1);
+		if (!sliced) {
+			rows = bounds;
+			generation = budget.GetConsumedWork(SearchWork::GENERATE);
+		}
+		CHECK(rows == bounds);
+		CHECK(generation == budget.GetConsumedWork(SearchWork::GENERATE));
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO finishes partition eligibility and small input rejection in single-unit stages",
+          "[cbo][cbo_partition_resume]") {
+	const string sql = GENERATE("SELECT k,v FROM pt_resume WHERE v>0 ORDER BY k",
+	                            "SELECT k, count(*) FROM pt_resume WHERE v>0 GROUP BY k",
+	                            "SELECT sum(v) OVER (PARTITION BY k) FROM pt_resume WHERE v>0");
+	CAPTURE(sql);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE pt_resume AS SELECT i AS k,i+1 AS v FROM range(200) t(i)"));
+	con.BeginTransaction();
+	idx_t generation = 0;
+	for (idx_t slice : {10000, 1, 3}) {
+		CAPTURE(slice);
+		shared_ptr<Binder> binder;
+		auto logical = BindOptimizerQuery(con, sql, binder);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(logical));
+		const auto version = memo.GetVersion();
+		Optimizer native(*binder, *con.context);
+		SearchBudget budget(*con.context, 10000);
+		NativeRuleRegistry registry;
+		RegisterNativePartitionedExecutionRules(registry);
+		NativeRuleSearch rules(native, memo, budget, registry);
+		auto result = SchedulerResult::BUDGET_EXHAUSTED;
+		for (idx_t i = 0; i < 1024 && result != SchedulerResult::COMPLETED; i++) {
+			const auto before = budget.GetConsumedWork();
+			SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			result = rules.Explore(root);
+			REQUIRE(budget.GetConsumedWork() - before <= slice);
+		}
+		CAPTURE(budget.GetConsumedWork(SearchWork::GENERATE));
+		REQUIRE(result == SchedulerResult::COMPLETED);
+		REQUIRE(rules.GetRuleTriggers().size() == 1);
+		CHECK(rules.GetRuleTriggers()[0].legal);
+		CHECK(rules.GetRuleTriggers()[0].completed);
+		CHECK(rules.GetCandidateRecords().empty());
+		CHECK(memo.GetVersion() == version);
+		if (!generation) {
+			generation = budget.GetConsumedWork(SearchWork::GENERATE);
+			REQUIRE(generation > 3);
+		}
+		CHECK(generation == budget.GetConsumedWork(SearchWork::GENERATE));
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO explores native ordered range splits under the optimizer policy", "[cbo][cbo_partition_split]") {
 	DuckDB db(nullptr);
 	Connection con(db);
