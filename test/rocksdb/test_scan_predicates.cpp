@@ -2110,10 +2110,15 @@ TEST_CASE("Partial string scatter checks offsets outside its source range", "[ro
 	}
 }
 
-TEST_CASE("Indexed numeric scatter avoids a decoded vector for a plain page",
-          "[rocks_page_direct_scatter_allocations]") {
+TEST_CASE("Indexed scatter avoids a decoded vector for a plain page", "[rocks_page_direct_scatter_allocations]") {
 	constexpr idx_t count = 4096, limit = 1024 * 1024;
-	Vector input {Value::BIGINT(42), count_t(count)};
+	auto value = Value::BIGINT(42);
+	SECTION("BIGINT") {
+	}
+	SECTION("non-inline VARCHAR") {
+		value = Value(string(64, 'x'));
+	}
+	Vector input {value, count_t(count)};
 	auto encoded = EncodeColumnPage(input, 0, count, Allocator::DefaultAllocator(), limit, false);
 	const std::array<ColumnScatterPosition, 3> positions {{{count - 1, 0}, {3, 1}, {3, 2}}};
 	auto measure = [&](bool direct) {
@@ -2121,17 +2126,17 @@ TEST_CASE("Indexed numeric scatter avoids a decoded vector for a plain page",
 		{
 			Allocator allocator(SynopsisAllocate, SynopsisFree, SynopsisReallocate,
 			                    make_uniq<SynopsisAllocatorData>(counts));
-			Vector target(LogicalType::BIGINT, positions.size());
+			Vector target(value.type(), positions.size());
 			FlatVector::SetSize(target, positions.size());
 			if (direct) {
 				ScatterSelectedPageInto(encoded.View(), allocator, target, positions, limit);
 			} else {
-				Vector decoded(LogicalType::BIGINT, nullptr);
+				Vector decoded(value.type(), nullptr);
 				DecodeColumnPage(encoded.View(), allocator, decoded, limit);
 				ScatterStorageColumn(decoded, positions, target);
 			}
 			for (const auto &entry : positions) {
-				REQUIRE(target.GetValue(entry.target).GetValue<int64_t>() == 42);
+				REQUIRE(target.GetValue(entry.target) == value);
 			}
 		}
 		REQUIRE(counts.live == 0);
@@ -2139,7 +2144,7 @@ TEST_CASE("Indexed numeric scatter avoids a decoded vector for a plain page",
 	};
 	const auto control = measure(false);
 	const auto direct = measure(true);
-	REQUIRE(direct.peak + count * sizeof(int64_t) <= control.peak);
+	REQUIRE(direct.peak + count * GetTypeIdSize(value.type().InternalType()) <= control.peak);
 }
 
 TEST_CASE("Plain column direct scatter removes the intermediate string allocation",

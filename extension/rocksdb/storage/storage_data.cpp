@@ -2045,12 +2045,14 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 						    }
 					    }
 				    }
-				    const bool numeric = !direct && !retained && !positions.empty() &&
-				                         (types[column] == LogicalType::BIGINT || types[column] == LogicalType::DOUBLE);
-				    if (numeric || (direct && (!targets.empty() || (selection_visible && slots)))) {
+				    const bool indexed =
+				        !direct && !retained && !positions.empty() &&
+				        (types[column] == LogicalType::BIGINT || types[column] == LogicalType::DOUBLE ||
+				         types[column] == LogicalType::VARCHAR);
+				    if (indexed || (direct && (!targets.empty() || (selection_visible && slots)))) {
 					    const auto &page = record.Values();
 					    auto &allocator = snapshot.domain->manager.GetBufferAllocator();
-					    if (numeric) {
+					    if (indexed) {
 						    ScatterSelectedPageInto(page, allocator, staging.data[column], positions,
 						                            policy.page_max_bytes, scan_metrics);
 					    } else {
@@ -2063,7 +2065,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 					    }
 					    ++metrics.delta_decoded_pages;
 					    metrics.delta_decoded_bytes += page.decoded_length;
-					    metrics.delta_scattered_values += numeric ? positions.size() : targets.size();
+					    metrics.delta_scattered_values += indexed ? positions.size() : targets.size();
 				    } else if (!direct && (!positions.empty() || (selection_visible && slots))) {
 					    scatter(record.Values(), positions, retained ? &retained->decoded : nullptr);
 				    }
