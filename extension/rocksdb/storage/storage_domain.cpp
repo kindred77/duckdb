@@ -2252,7 +2252,10 @@ struct ColumnScanCursor::State {
 				access = &*preparation;
 				access->charge = charge;
 				access->source_floor = ReadPageWorkspaceBound(schema, source, begin, columns, targets, 0, 1, maximum);
-				access->sources = make_uniq<ReadDataCache>(charge);
+				// A late read of the last candidate batch cannot reuse newly cached Base pages or Delta indexes.
+				if (page && page->offset < page->batch.data.size()) {
+					access->sources = make_uniq<ReadDataCache>(charge);
+				}
 			}
 		}
 		StorageReadBatch result;

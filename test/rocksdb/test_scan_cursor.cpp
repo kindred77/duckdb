@@ -930,6 +930,28 @@ TEST_CASE("Original scan pages decode one immutable Delta once across output bat
 	REQUIRE(decoded == 1);
 	REQUIRE(gets == 1);
 	REQUIRE(base_decoded == 1);
+	if (late) {
+		plan.collect_metrics = true;
+		for (const idx_t batch_rows : {128U, 256U}) {
+			plan.batch_rows = batch_rows;
+			auto single = snapshot->OpenColumnScan(table, 1, plan);
+			auto candidate = single->NextCandidates();
+			REQUIRE(candidate);
+			if (batch_rows == 128) {
+				single->ReadSelected(candidate->token, {});
+				candidate = single->NextCandidates();
+				REQUIRE(candidate);
+			}
+			auto held = single->ReadSelected(candidate->token, candidate->row_ordinals);
+			REQUIRE(held.data.size() == batch_rows);
+			REQUIRE(held.metrics.delta_decoded_pages == 1);
+			REQUIRE(single->metrics()->delta_index_build_ns == 0);
+			REQUIRE_FALSE(single->NextCandidates());
+			single.reset();
+			REQUIRE(held.data.GetValue(0, 0).GetValue<int64_t>() == int64_t(257 - batch_rows) * 100);
+			REQUIRE(held.data.GetValue(0, batch_rows - 1).GetValue<int64_t>() == 25600);
+		}
+	}
 }
 
 TEST_CASE("Original selected pages expose corrupted unselected Delta values", "[rocks_scan_unselected_delta]") {

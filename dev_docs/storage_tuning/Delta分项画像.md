@@ -1,5 +1,31 @@
 # Delta供数分项画像
 
+## 非主键聚合的计划竞争与末批读取
+
+2026-12-17，Windows Release，b78096fa47f。复查 PlanStagedSource、EstimateRocksScanWork、CBO cost_model、现有 DiscountStagedPlan 试验、ColumnScanCursor::ReadSelected、ReadDataCache 和 VisitRange。原生成本模型按估算工作量计价，每 4096 字节折一单位，数值不能换算成毫秒。
+
+F:/db_test_data/storage_tuning_20261213/runs/locality_cost22 后缀 a 保留原成本并临时记录候选。六状态、两种分组、六个条件、CBO 关开各 72 对原生校验。关时没有分阶段回调，开时所有查询均有合格候选，270 次调用均成功，最终都走 full。删除后四列 packed>998 的同一过滤扫描比较如下，列出扫描成本，不把无过滤的子扫描直接当作整条查询成本。
+
+| 估算 | Base 读取 | Delta 读取 | 选择行 | 估算输出行 | 成本单位 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| full | 512 | 384 | 0 | 5242.8 | 61139.9 |
+| 分阶段 | 1024 | 768 | 26214 | 5242.8 | 90821.0 |
+
+该样本每页 256 行，候选批上限 2048。Estimate 对有删除的普通路径按每页一次，对有可见行的早列按两次、晚列按每页批数的两倍计，另收选择与批次成本。实际只有一个匹配行。b 仅在诊断镜像对无残余的分阶段扫描沿用测试折价方式，c 在 b 上加末批优化。两者 CBO 开启均为 early_selection_late，关闭均为 full。每轮 144 对 SQL 结果一致。下表为删除后按 id%16 分组，读 id、packed、spread 和 payload 的查询。
+
+| 条件 | 命中行 | full 的 Base / Delta 解码页 | 分阶段 Base / Delta 解码页 | c 的早 / 晚 Base 页 |
+| --- | ---: | ---: | ---: | ---: |
+| packed<0 | 0 | 512 / 256 | 128 / 128 | 128 / 0 |
+| packed>998 | 1 | 512 / 256 | 131 / 129 | 128 / 3 |
+| spread<1 | 1638 | 512 / 256 | 512 / 256 | 128 / 384 |
+| spread<16 | 13106 | 512 / 256 | 512 / 256 | 128 / 384 |
+
+72 组中 38 组减少 Base 解码页，34 组相同。分散命中时每页均需晚列，早晚投影交替令目录验证由 8 增至 512 次。跨投影元数据复用仍待确认。不得按行选择率直接折算读页或强选分阶段。
+
+读完候选页后新建的缓存没有下一批可用。只在同页尚有候选时新建 ReadDataCache，已存在的缓存仍可用于末批，沿用原工作区预留、输出所有权和校验。b / c / cr / br 四轮比较，读取模式、结果行、读页、取数次数和字节一致，Delta 索引构建累计 518.455 / 0 / 0 / 522.968 ms。spread<16 的 read_data 为 105.09 / 62.81 / 63.95 / 103.03 ms。c 仍有约 50 ms 的 Base 绑定，默认 full 在 a 中仅 15.43 ms。只验收分阶段末批省去无复用索引的工作量，无默认 SQL 提速结论。
+
+脚本在 evidence/pk_dense_check_20261217a 下 cost22initial.py、cost22pair.py、cost22cmp.py、all22.py。删除临时计价、日志和探针，green 定向 67 项通过，0 跳过。覆盖同页复用、仅末批取值、持有输出、预算驱逐、未选中损坏值和原生候选竞争。
+
 ## 复用已解码位置构建并集
 
 2026-12-17，Windows Release，A 为 bbd8b68348c 加临时拆测和回滚探针。B 在 DeltaRecordView 上复用已验证的 Roaring，复制一份作为原有并集工作区，调用 removeRunCompression 恢复与逐个 add 相同的数组或位集起点，再加入本批位置。原记录仍供旧值映射使用。核对 EncodePositionSet，其 runOptimize 后会按整条编码大小选择原表示或优化表示，因此直接保留旧游程有改变最终字节的风险。
