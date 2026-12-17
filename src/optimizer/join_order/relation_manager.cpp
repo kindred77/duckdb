@@ -246,23 +246,22 @@ static bool HasVisibleEstimationInputs(LogicalOperator &op) {
 }
 
 bool RelationManager::ExtractJoinRegion(optional_ptr<RelationStatsExtractor> extractor, LogicalOperator &op,
-                                        vector<reference<LogicalOperator>> &filter_operators) {
-	D_ASSERT(relations.empty());
-	struct RegionInput {
-	public:
-		//! A LEFT join's RHS is one leaf even when it contains further joins.
-		reference<LogicalOperator> op;
-		optional_ptr<LogicalOperator> parent;
-		bool leaf;
-	};
-	if (extractor) {
-		cte_scope.emplace(&extractor->GetCTEScope());
-		published_properties = extractor->GetPublishedProperties();
-	} else {
-		stats_complete = false;
+                                        vector<reference<LogicalOperator>> &filter_operators,
+                                        RegionProgress &progress) {
+	auto &pending = progress.pending;
+	if (!progress.started) {
+		D_ASSERT(relations.empty());
+		if (extractor) {
+			cte_scope.emplace(&extractor->GetCTEScope());
+			published_properties = extractor->GetPublishedProperties();
+		} else {
+			stats_complete = false;
+		}
+		pending.push_back({op, nullptr, false});
+		progress.started = true;
 	}
-	vector<RegionInput> pending {{op, nullptr, false}};
 	while (!pending.empty()) {
+		progress.Checkpoint();
 		context.FastInterruptCheck();
 		auto item = pending.back();
 		pending.pop_back();
@@ -304,8 +303,9 @@ bool RelationManager::ExtractJoinRegion(optional_ptr<RelationStatsExtractor> ext
 	if (extractor) {
 		PrepareRelations();
 	} else {
-		for (idx_t i = 0; i < relations.size(); i++) {
-			PrepareRelationBindings(*relations[i], RelationIndex(i));
+		for (; progress.relation < relations.size(); progress.relation++) {
+			progress.Checkpoint();
+			PrepareRelationBindings(*relations[progress.relation], RelationIndex(progress.relation));
 		}
 	}
 	return true;

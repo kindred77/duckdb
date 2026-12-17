@@ -4304,7 +4304,8 @@ TEST_CASE("Read-only join estimation retains CTE unique keys", "[optimizer][rela
 	BinarySerializer::Serialize(*definition, before);
 	RelationManager standalone(*connection.context);
 	vector<reference<LogicalOperator>> standalone_filters;
-	REQUIRE(standalone.ExtractJoinRegion(extractor, *join, standalone_filters));
+	RelationManager::RegionProgress progress;
+	REQUIRE(standalone.ExtractJoinRegion(extractor, *join, standalone_filters, progress));
 	auto relations = standalone.GetRelationStats();
 	REQUIRE(relations.size() == 2);
 	REQUIRE(relations[0].columns[0].binding != relations[1].columns[0].binding);

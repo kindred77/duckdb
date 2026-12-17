@@ -38,7 +38,10 @@ void QueryGraphManager::BuildPredicateModel(BuildProgress &progress) {
 		}
 		predicate_model.RegisterPredicate(*filter, predicate_class, left_equality_binding, right_equality_binding);
 	}
-	progress.Checkpoint();
+}
+
+//! Enumeration only consumes graph predicates and conflict constraints.
+void QueryGraphManager::BuildEstimationEvidence() {
 	predicate_model.BuildEqualityClosure(set_manager);
 	BuildLeftJoinPredicates();
 }
@@ -195,6 +198,7 @@ bool QueryGraphManager::Build(JoinOrderOptimizer &optimizer, LogicalOperator &op
 	}
 	BuildProgress progress;
 	PreparePredicateModel(op, progress);
+	BuildEstimationEvidence();
 	if (!can_reorder) {
 		// Keep the complete model available for statistics without enumerating a different join order.
 		return false;
@@ -207,14 +211,17 @@ bool QueryGraphManager::Build(JoinOrderOptimizer &optimizer, LogicalOperator &op
 bool QueryGraphManager::BuildForEstimation(RelationStatsExtractor &extractor, LogicalOperator &op) {
 	relation_manager.SetSourceStats(extractor.GetSourceStats(op));
 	BuildProgress progress;
-	return PrepareRegion(op, extractor, progress);
+	if (!PrepareRegion(op, extractor, progress)) {
+		return false;
+	}
+	BuildEstimationEvidence();
+	return true;
 }
 
 bool QueryGraphManager::PrepareRegion(LogicalOperator &op, optional_ptr<RelationStatsExtractor> extractor,
                                       BuildProgress &progress) {
 	if (!progress.extracted) {
-		progress.Checkpoint();
-		if (!relation_manager.ExtractJoinRegion(extractor, op, filter_operators) ||
+		if (!relation_manager.ExtractJoinRegion(extractor, op, filter_operators, progress) ||
 		    relation_manager.NumRelations() <= 1) {
 			return false;
 		}
@@ -498,6 +505,9 @@ void QueryGraphManager::CreateHyperGraphEdges(BuildProgress &progress) {
 		ConnectGraphComponents(predicate.GetLeftSet(), predicate.GetRightSet());
 	}
 
+	if (candidate_constraints.empty()) {
+		return;
+	}
 	progress.Checkpoint();
 	vector<optional_ptr<JoinPredicate>> predicates_by_index(filters_and_bindings.size(), nullptr);
 	for (auto predicate_ref : predicate_model.GetPredicates()) {

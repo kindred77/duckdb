@@ -51,19 +51,12 @@ public:
 	//! Prepare an inner-join region without mutating or enumerating its plan.
 	bool BuildForEstimation(RelationStatsExtractor &extractor, LogicalOperator &op);
 	//! Build edges and conflict rules from logical bindings without requesting statistics.
-	class BuildProgress {
+	class BuildProgress : public RelationManager::RegionProgress {
 	public:
-		explicit BuildProgress(std::function<void()> consume_p = {}) : consume(std::move(consume_p)) {
-		}
+		using RegionProgress::RegionProgress;
 
 	private:
 		friend class QueryGraphManager;
-		void Checkpoint() const {
-			if (consume) {
-				consume();
-			}
-		}
-		std::function<void()> consume;
 		bool extracted = false;
 		idx_t filter = 0;
 		bool conflicts_ready = false;
@@ -117,6 +110,7 @@ private:
 	void BindFilterEndpoints(BuildProgress &progress);
 	void CreateHyperGraphEdges(BuildProgress &progress);
 	void BuildPredicateModel(BuildProgress &progress);
+	void BuildEstimationEvidence();
 	void BuildLeftJoinPredicates();
 	void BuildInnerCompanionSets();
 

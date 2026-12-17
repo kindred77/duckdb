@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <functional>
+
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/unordered_set.hpp"
@@ -58,6 +60,30 @@ public:
 
 class RelationManager {
 public:
+	class RegionProgress {
+	public:
+		explicit RegionProgress(std::function<void()> consume_p = {}) : consume(std::move(consume_p)) {
+		}
+		void Checkpoint() const {
+			if (consume) {
+				consume();
+			}
+		}
+
+	private:
+		friend class RelationManager;
+		struct Input {
+			reference<LogicalOperator> op;
+			optional_ptr<LogicalOperator> parent;
+			//! A LEFT join's RHS is one leaf even when it contains further joins.
+			bool leaf;
+		};
+		std::function<void()> consume;
+		vector<Input> pending;
+		bool started = false;
+		idx_t relation = 0;
+	};
+
 	explicit RelationManager(ClientContext &context);
 
 public:
@@ -68,7 +94,7 @@ public:
 
 	//! Without an extractor, register logical bindings only and leave relation statistics unavailable.
 	bool ExtractJoinRegion(optional_ptr<RelationStatsExtractor> extractor, LogicalOperator &op,
-	                       vector<reference<LogicalOperator>> &filter_operators);
+	                       vector<reference<LogicalOperator>> &filter_operators, RegionProgress &progress);
 
 	//! for each join filter in the logical plan op, extract the relations that are referred to on
 	//! both sides of the join filter, along with the tables & indexes.

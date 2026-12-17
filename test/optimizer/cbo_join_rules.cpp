@@ -167,7 +167,14 @@ TEST_CASE("CBO native query-graph preparation retains the input and builds enume
 			remaining = slice;
 		}
 	}
-	CHECK(work == 12);
+	CHECK(work == 17);
+	CHECK(graph.GetPredicateModel().GetEqualityClosure().GetClasses().empty());
+	QueryGraphManager estimation(*con.context);
+	RelationStatsExtractor extractor(*con.context);
+	REQUIRE(estimation.BuildForEstimation(extractor, *plan));
+	const auto &classes = estimation.GetPredicateModel().GetEqualityClosure().GetClasses();
+	REQUIRE(classes.size() == 1);
+	CHECK(classes[0].edges.size() == 2);
 	CHECK(graph.GetPredicateModel().GetPredicates().size() == 2);
 	CHECK(graph.GetPredicateModel().GetGraphPredicates().size() == 2);
 	CHECK_FALSE(graph.relation_manager.HasCompleteStats());
