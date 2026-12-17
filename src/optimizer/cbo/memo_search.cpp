@@ -153,7 +153,10 @@ struct MemoSearch::State {
 			return charged;
 		}
 		void Advance() {
-			next++;
+			AdvanceTo(next + 1);
+		}
+		void AdvanceTo(idx_t position) {
+			next = position;
 			charged = false;
 		}
 	};
@@ -792,7 +795,7 @@ struct MemoSearch::State {
 				version = search.CurrentVersion();
 				phase = Phase::INITIALIZED;
 				children_scheduled = transformation_scheduled = physical_children_scheduled = false;
-				next_child = 0;
+				child_cursor = {};
 				previous_physical = GroupExpressionId();
 			}
 			if (phase == Phase::INITIALIZED) {
@@ -843,13 +846,14 @@ struct MemoSearch::State {
 	private:
 		bool ScheduleChildren(GroupExpressionId source) {
 			const auto &children = search.memo.GetChildGroups(source);
-			for (; next_child < children.size(); next_child++) {
-				if (!search.budget.TryConsumeWork(SearchWork::CONTEXT) ||
-				    !scheduler.AddDependency(GetTaskId(), search.ImplementGroup(scheduler, children[next_child]))) {
+			for (; child_cursor.next < children.size(); child_cursor.Advance()) {
+				if (!child_cursor.Enter(search.budget) ||
+				    !scheduler.AddDependency(GetTaskId(),
+				                             search.ImplementGroup(scheduler, children[child_cursor.next]))) {
 					return false;
 				}
 			}
-			next_child = 0;
+			child_cursor = {};
 			return true;
 		}
 
@@ -863,7 +867,7 @@ struct MemoSearch::State {
 		bool children_scheduled = false;
 		bool transformation_scheduled = false;
 		bool physical_children_scheduled = false;
-		idx_t next_child = 0;
+		InputCursor child_cursor;
 		GroupExpressionId previous_physical;
 	};
 
@@ -884,7 +888,7 @@ struct MemoSearch::State {
 			if (version != search.CurrentVersion()) {
 				version = search.CurrentVersion();
 				expressions_scheduled = false;
-				next_member = 0;
+				member_cursor = {};
 			}
 			if (search.lifecycle.GetState(group) < MemoState::EXPLORED) {
 				scheduler.AddDependency(GetTaskId(), search.ExploreGroup(scheduler, group));
@@ -892,14 +896,14 @@ struct MemoSearch::State {
 			}
 			if (!expressions_scheduled) {
 				search.lifecycle.SetState(group, MemoState::IMPLEMENTING);
-				auto position = next_member;
+				auto position = member_cursor.next;
 				while (auto member = search.memo.NextGroupExpression(group, position)) {
 					auto expression = *member;
 					if (!search.memo.IsLogicalExpression(expression)) {
-						next_member = position;
+						member_cursor.AdvanceTo(position);
 						continue;
 					}
-					if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
+					if (!member_cursor.Enter(search.budget)) {
 						return SearchJobResult::YIELD;
 					}
 					auto task = scheduler.ScheduleJob(
@@ -908,7 +912,7 @@ struct MemoSearch::State {
 					if (!scheduler.AddDependency(GetTaskId(), task)) {
 						return SearchJobResult::YIELD;
 					}
-					next_member = position;
+					member_cursor.AdvanceTo(position);
 				}
 				expressions_scheduled = true;
 				return SearchJobResult::YIELD;
@@ -923,7 +927,7 @@ struct MemoSearch::State {
 		GroupJobTarget target;
 		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 		bool expressions_scheduled = false;
-		idx_t next_member = 0;
+		InputCursor member_cursor;
 	};
 
 	bool RequireChildExploration(SearchScheduler &scheduler, SearchTaskId parent, GroupExpressionId expression,

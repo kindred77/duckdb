@@ -2557,8 +2557,8 @@ TEST_CASE("CBO native template cursor enumerates aggregate implementations one a
 
 TEST_CASE("CBO implementation resumes wide logical and physical child lists",
           "[cbo][cbo_implementation_jobs][cbo_implementation_resume]") {
-	const bool sliced = GENERATE(false, true);
-	CAPTURE(sliced);
+	const idx_t limit = GENERATE(2, 32, 10000);
+	CAPTURE(limit);
 	DuckDB db(nullptr);
 	Connection con(db);
 	Memo memo;
@@ -2585,7 +2585,6 @@ TEST_CASE("CBO implementation resumes wide logical and physical child lists",
 	jobs.Prepare();
 	SearchScheduler scheduler(budget, 10000);
 	jobs.ScheduleImplementation(scheduler, root);
-	const idx_t limit = sliced ? 32 : 10000;
 	idx_t stops = 0;
 	for (;;) {
 		SearchBudget::WorkScope stage(budget, limit, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
@@ -2596,9 +2595,9 @@ TEST_CASE("CBO implementation resumes wide logical and physical child lists",
 			break;
 		}
 		REQUIRE(stage.IsSearchStopped());
-		REQUIRE(++stops < 256);
+		REQUIRE(++stops < (limit == 2 ? 8192 : 256));
 	}
-	CHECK((stops > 0) == sliced);
+	CHECK((stops > 0) == (limit < 10000));
 	CHECK(jobs.GetState(root) == MemoState::IMPLEMENTED);
 	auto members = memo.GetGroupExpressions(root);
 	REQUIRE(members.size() == 2);
@@ -2637,7 +2636,8 @@ GroupId InsertWideFilter(Memo &memo, idx_t width) {
 TEST_CASE("CBO implementation visits every group member across stage stops",
           "[cbo][cbo_implementation_jobs][cbo_implementation_resume]") {
 	const bool native = GENERATE(false, true);
-	CAPTURE(native);
+	const idx_t limit = GENERATE(2, 32, 10000);
+	CAPTURE(native, limit);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
@@ -2664,14 +2664,17 @@ TEST_CASE("CBO implementation visits every group member across stage stops",
 	jobs.ScheduleImplementation(scheduler, native ? target : root);
 	idx_t stops = 0;
 	for (;;) {
-		SearchBudget::WorkScope stage(budget, 32, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-		if (scheduler.ExecuteTasks() == SchedulerResult::COMPLETED) {
+		SearchBudget::WorkScope stage(budget, limit, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		const auto start = budget.GetConsumedWork();
+		auto result = scheduler.ExecuteTasks();
+		CHECK(budget.GetConsumedWork() - start <= limit);
+		if (result == SchedulerResult::COMPLETED) {
 			break;
 		}
 		REQUIRE(stage.IsSearchStopped());
-		REQUIRE(++stops < 256);
+		REQUIRE(++stops < (limit == 2 ? 8192 : 256));
 	}
-	REQUIRE(stops > 0);
+	CHECK((stops > 0) == (limit < 10000));
 	CHECK(jobs.GetState(root) == MemoState::IMPLEMENTED);
 	auto complete = memo.GetGroupExpressions(root);
 	REQUIRE(complete.size() == 2 * width);
