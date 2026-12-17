@@ -2953,6 +2953,30 @@ TEST_CASE("Captured Full work preserves original pruning bounds and explicit dis
 	REQUIRE(work->synopsis_gets == 4);
 	REQUIRE(work->storage_predicate_evaluations == 1904);
 	REQUIRE(work->native_filter_rows == 1904);
+	{
+		auto mixed = make_get(*binding);
+		vector<unique_ptr<Expression>> predicates;
+		TableFilterSet filters;
+		auto add = [&](idx_t column, ExpressionType op, int64_t bound) {
+			predicates.push_back(BoundComparisonExpression::Create(
+			    op,
+			    make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT,
+			                                        ColumnBinding(TableIndex(56), ProjectionIndex(column))),
+			    make_uniq<BoundConstantExpression>(Value::BIGINT(bound))));
+			filters.PushFilter(ProjectionIndex(column),
+			                   ExpressionFilter::CreateComparisonFilter(op, Value::BIGINT(bound)));
+		};
+		add(1, ExpressionType::COMPARE_GREATERTHANOREQUALTO, 59980);
+		add(0, ExpressionType::COMPARE_GREATERTHANOREQUALTO, 5000);
+		add(1, ExpressionType::COMPARE_LESSTHAN, 60000);
+		function.pushdown_complex_filter(*connection.context, *mixed, mixed->bind_data.get(), predicates);
+		mixed->table_filters = std::move(filters);
+		auto estimate = function.get_scan_work(*connection.context, *mixed, facts);
+		REQUIRE(estimate);
+		REQUIRE(estimate->base_bytes == work->base_bytes);
+		REQUIRE(estimate->synopsis_gets == 8);
+		REQUIRE(estimate->storage_predicate_evaluations == 3 * 1904);
+	}
 	auto absent = compile(ExpressionType::COMPARE_NOTEQUAL);
 	auto none = function.get_scan_work(*connection.context, *absent, facts);
 	REQUIRE(none);

@@ -319,10 +319,8 @@ unique_ptr<TableScanWork> Estimate(const SourceFacts &source, const vector<uint3
 			}
 			predicate_columns.push_back(uint32_t(found - schema.columns.begin()));
 		}
-		std::sort(predicate_columns.begin(), predicate_columns.end());
-		predicate_columns.erase(std::unique(predicate_columns.begin(), predicate_columns.end()),
-		                        predicate_columns.end());
 	}
+	double synopsis_regions = 0;
 	for (const auto &layout : source.layouts) {
 		context.InterruptCheck();
 		if (filtered && (!layout.synopsis_complete || layout.base.empty())) {
@@ -338,11 +336,10 @@ unique_ptr<TableScanWork> Estimate(const SourceFacts &source, const vector<uint3
 				return true;
 			}
 			const auto ranges = layout.stats.synopsis_layout->ranges;
-			for (const auto &predicate : *predicates) {
-				const auto col =
-				    std::find_if(schema.columns.begin(), schema.columns.end(),
-				                 [&](const StorageColumn &col) { return col.column_id == predicate.column_id; });
-				const auto key = std::make_tuple(group, uint32_t(col - schema.columns.begin()), ordinal);
+			for (idx_t i = 0; i < predicates->size(); ++i) {
+				const auto &predicate = (*predicates)[i];
+				const auto column = predicate_columns[i];
+				const auto key = std::make_tuple(group, column, ordinal);
 				const auto found = std::lower_bound(layout.ranges.begin(), layout.ranges.end(), key,
 				                                    [&](idx_t at, const auto &wanted) {
 					                                    return std::tie(ranges[at].group_id, ranges[at].column_ordinal,
@@ -365,7 +362,7 @@ unique_ptr<TableScanWork> Estimate(const SourceFacts &source, const vector<uint3
 				summary.has_non_null = range.values->minimum.has_value();
 				summary.minimum = range.values->minimum;
 				summary.maximum = range.values->maximum;
-				if (!synopsis::MayMatch(*col, summary, predicate)) {
+				if (!synopsis::MayMatch(schema.columns[column], summary, predicate)) {
 					return false;
 				}
 			}
@@ -396,12 +393,12 @@ unique_ptr<TableScanWork> Estimate(const SourceFacts &source, const vector<uint3
 				}
 			}
 			const bool group_match = may_read(group, UINT32_MAX);
-			work->synopsis_gets += predicate_columns.size();
+			++synopsis_regions;
 			for (idx_t ordinal = 0; group_match && ordinal < count; ++ordinal) {
 				context.InterruptCheck();
 				const auto &pk = page(begin + ordinal);
 				const bool match = may_read(group, pk.page_ordinal);
-				work->synopsis_gets += predicate_columns.size();
+				++synopsis_regions;
 				if (!match) {
 					continue;
 				}
@@ -461,6 +458,12 @@ unique_ptr<TableScanWork> Estimate(const SourceFacts &source, const vector<uint3
 			work->candidate_batches += MinValue(batches, double(*layout.stats.visible_row_count));
 			work->selection_rows += native_rows;
 		}
+	}
+	// Keep predicate order during pruning, then charge each distinct column once per region.
+	if (filtered) {
+		std::sort(predicate_columns.begin(), predicate_columns.end());
+		auto end = std::unique(predicate_columns.begin(), predicate_columns.end());
+		work->synopsis_gets = synopsis_regions * double(end - predicate_columns.begin());
 	}
 	return work;
 }
