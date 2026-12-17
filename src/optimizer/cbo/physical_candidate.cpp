@@ -1366,13 +1366,15 @@ struct NativePhysicalCandidateProvider::State {
 	}
 
 	FunctionInputColumns GetFunctionInputColumns(GroupExpressionId expression, NativeCandidateWork &work,
-	                                             optional_ptr<const CostContext> selected_input) {
+	                                             optional_ptr<const CostContext> selected_input,
+	                                             optional_ptr<Memo::SlotMappingProgress> progress = nullptr) {
 		const auto child = memo.GetChildGroups(expression)[0];
 		if (!selected_input) {
 			return FunctionInputColumns(statistics.GetGroupStatisticsSnapshot(child));
 		}
 		const auto &selected = SelectedFunctionInput(child, *selected_input);
-		auto mapping = Slots(child, selected.group, work);
+		auto mapping = memo.GetSlotMapping(
+		    child, selected.group, [&]() { work.Step(); }, progress);
 		const auto &bindings = memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[0];
 		if (selected.GetColumns().size() != mapping.GetColumnCount() || selected.bindings.size() != bindings.size() ||
 		    mapping.GetColumnCount() != bindings.size()) {
@@ -1455,6 +1457,8 @@ struct NativePhysicalCandidateProvider::State {
 
 	struct ProjectionCostProgress {
 		StringScanProgress scans;
+		unique_ptr<FunctionInputColumns> input;
+		Memo::SlotMappingProgress mapping;
 		idx_t materialization = 0;
 		double batch_bytes = 0;
 	};
@@ -1481,8 +1485,15 @@ struct NativePhysicalCandidateProvider::State {
 			batch_bytes = projection.fixed_result_bytes;
 		}
 		if (!projection.scans.empty()) {
-			const auto input = representative ? FunctionInputColumns(std::move(representative))
-			                                  : GetFunctionInputColumns(expression, work, selected_input);
+			if (!cursor.input) {
+				if (representative) {
+					cursor.input = make_uniq<FunctionInputColumns>(std::move(representative));
+				} else {
+					cursor.input = make_uniq<FunctionInputColumns>(
+					    GetFunctionInputColumns(expression, work, selected_input, cursor.mapping));
+				}
+			}
+			const auto &input = *cursor.input;
 			cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work,
 			                                         StringScanWork(input, rows, projection.scans, work, cursor.scans));
 			const auto batch_rows = idx_t(std::ceil(MinValue(rows, double(STANDARD_VECTOR_SIZE))));
@@ -3491,6 +3502,20 @@ struct NativePhysicalCandidateProvider::State {
 		return block;
 	}
 
+	struct FinalizationProgress {
+		CostContextId id;
+		optional_ptr<SearchBudget> budget;
+		shared_ptr<const NativeCandidateParameters> base;
+		shared_ptr<const NativeStatisticsSnapshot> statistics;
+		shared_ptr<const NativeStatisticsSnapshot> baseline;
+		vector<shared_ptr<const CostContext>> children;
+		FinalizedCandidate result;
+		ProjectionCostProgress projection;
+		RegistrationProgress registration;
+		idx_t next_child = 0;
+		bool started = false;
+	};
+
 	void FinalizePlanCost(SearchCandidate &candidate, NativePhysicalImplementation implementation,
 	                      double expression_work, const SearchEnvironment &environment, NativeCandidateWork &work,
 	                      ProjectionCostInputs &&projection) {
@@ -3501,22 +3526,44 @@ struct NativePhysicalCandidateProvider::State {
 		auto cost = candidate.cost;
 		auto derive = candidate.derive;
 		candidate.finalize = [this, version, base, cost, derive, implementation, environment, expression_work,
-		                      projection = std::move(projection)](const CostContext &owner, SearchBudget &budget,
-		                                                          bool initial) -> optional<FinalizedCandidate> {
+		                      finalization = shared_ptr<FinalizationProgress>(), projection = std::move(projection)](
+		                         const CostContext &owner, SearchBudget &budget,
+		                         bool initial) mutable -> optional<FinalizedCandidate> {
 			NativeCandidateWork work {budget, initial};
+			const bool resumable =
+			    !initial && owner.id.IsValid() && budget.HasLocalLimit() && !budget.HasThrowingWorkLimit();
+			auto saved = initial ? nullptr : std::move(finalization);
+			if (saved && (saved.use_count() != 1 || saved->id != owner.id || saved->budget.get() != &budget ||
+			              saved->base != base || saved->statistics != owner.statistics ||
+			              saved->baseline != owner.baseline_statistics || saved->children != owner.children)) {
+				saved.reset();
+			}
+			FinalizationProgress scratch;
+			auto &cursor = saved ? *saved : scratch;
 			try {
-				work.Step();
+				if (!cursor.started) {
+					work.Step();
+					cursor.result.cost = cost;
+					cursor.started = true;
+				} else {
+					budget.CheckInterrupt();
+					auto inputs = std::move(cursor.result.cost.inputs);
+					auto output = cursor.result.cost.output;
+					cursor.result.cost = cost;
+					cursor.result.cost.inputs = std::move(inputs);
+					cursor.result.cost.output = output;
+				}
 				GetVersion();
 				if (version != GetMemoVersion() || !owner.statistics || !owner.baseline_statistics ||
 				    owner.children.size() != cost.inputs.size()) {
 					throw InternalException("Stale or incomplete native cost statistics");
 				}
-				FinalizedCandidate result;
-				result.cost = cost;
-				result.cost.output = CostRelation::FromSingleHostStatistics(*owner.statistics);
+				auto &result = cursor.result;
+				if (!cursor.next_child) {
+					result.cost.output = CostRelation::FromSingleHostStatistics(*owner.statistics);
+				}
 				auto rows = result.cost.output.global_rows;
-				vector<reference<const DerivedProperties>> properties;
-				for (idx_t i = 0; i < owner.children.size(); i++) {
+				for (auto &i = cursor.next_child; i < owner.children.size(); i++) {
 					work.Step();
 					auto &child = owner.children[i];
 					if (!child || !child->statistics || !child->baseline_statistics) {
@@ -3531,6 +3578,9 @@ struct NativePhysicalCandidateProvider::State {
 					    result.cost.inputs[i].has_unknown_rows || child->cost.statistics_unknown;
 					result.cost.output.has_unknown_rows =
 					    result.cost.output.has_unknown_rows || result.cost.inputs[i].has_unknown_rows;
+				}
+				vector<reference<const DerivedProperties>> properties;
+				for (auto &child : owner.children) {
 					properties.push_back(child->properties);
 				}
 				result.properties = derive(owner.key.required, properties);
@@ -3552,7 +3602,7 @@ struct NativePhysicalCandidateProvider::State {
 						result.cost.projection_memory_bytes.reset();
 					} else {
 						PrepareProjectionWork(result.cost, owner.expression, expression_work, projection, environment,
-						                      work, *owner.children[0]);
+						                      work, *owner.children[0], nullptr, cursor.projection);
 					}
 				}
 				const auto &recipe = ValidateParameters(base, base->id);
@@ -3623,12 +3673,24 @@ struct NativePhysicalCandidateProvider::State {
 				} else if (!keys.empty()) {
 					program = std::move(keys);
 				}
-				BindNativeParameters(result,
-				                     Register(recipe.expression, implementation, recipe.enforced_order,
-				                              owner.statistics->GetCardinalityForPlan(), work, std::move(program),
-				                              IsAlternateNativePhysicalOperator(recipe.physical_operator)));
-				return result;
+				BindNativeParameters(
+				    result, Register(recipe.expression, implementation, recipe.enforced_order,
+				                     owner.statistics->GetCardinalityForPlan(), work, std::move(program),
+				                     IsAlternateNativePhysicalOperator(recipe.physical_operator), cursor.registration));
+				return std::move(result);
 			} catch (const NativeCandidateBudgetExhausted &) {
+				if (resumable) {
+					if (!saved) {
+						saved = make_shared_ptr<FinalizationProgress>(std::move(scratch));
+						saved->id = owner.id;
+						saved->budget = budget;
+						saved->base = base;
+						saved->statistics = owner.statistics;
+						saved->baseline = owner.baseline_statistics;
+						saved->children = owner.children;
+					}
+					finalization = std::move(saved);
+				}
 				return nullopt;
 			}
 		};

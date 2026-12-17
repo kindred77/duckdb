@@ -958,17 +958,26 @@ struct SearchEngine::State {
 
 	shared_ptr<CostContext> PrepareCost(OptimizationContext &context, OptimizationContextId id,
 	                                    const SearchCandidate &candidate,
-	                                    const vector<shared_ptr<const CostContext>> &children, bool initial = false) {
-		auto plan = BeginCosting(context, id, candidate, children);
-		if (!initial && context.seed_plan) {
-			ReuseSeedStatistics(*context.seed_plan, *plan);
+	                                    const vector<shared_ptr<const CostContext>> &children, bool initial = false,
+	                                    optional_ptr<shared_ptr<CostContext>> suspended = nullptr) {
+		shared_ptr<CostContext> plan;
+		if (suspended && *suspended) {
+			plan = std::move(*suspended);
+		} else {
+			plan = BeginCosting(context, id, candidate, children);
+			if (!initial && context.seed_plan) {
+				ReuseSeedStatistics(*context.seed_plan, *plan);
+			}
+			plan->DeriveStatistics(memo, statistics, budget);
 		}
-		plan->DeriveStatistics(memo, statistics, budget);
 		FinalizedCandidate finalized;
 		if (candidate.finalize) {
 			auto result = candidate.finalize(*plan, budget, initial);
 			CheckStable();
 			if (!result) {
+				if (suspended && budget.IsExhausted()) {
+					*suspended = std::move(plan);
+				}
 				return nullptr;
 			}
 			finalized = std::move(*result);
@@ -1377,7 +1386,7 @@ struct SearchEngine::State {
 			}
 			if (phase == ExpressionOptimizationState::CHILDREN_OPTIMIZED) {
 				if (!pending) {
-					auto prepared = search.PrepareCost(owner, context, candidate, children);
+					auto prepared = search.PrepareCost(owner, context, candidate, children, false, costing);
 					if (search.budget.IsExhausted()) {
 						return SearchJobResult::YIELD;
 					}
@@ -1552,6 +1561,7 @@ struct SearchEngine::State {
 		unique_ptr<OptimizationContextKey> pending_key;
 		PhysicalInsertionProgress insertion;
 		vector<shared_ptr<const CostContext>> children;
+		shared_ptr<CostContext> costing;
 		shared_ptr<CostContext> pending;
 	};
 

@@ -784,6 +784,70 @@ TEST_CASE("CBO string projection preparation resumes both scans and materializat
 	con.Rollback();
 }
 
+TEST_CASE("CBO selected string projection costs resume through the entire search",
+          "[cbo][cbo_native_physical][cbo_string_finalize]") {
+	const auto prune = GENERATE(false, true);
+	CAPTURE(prune);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE strings(a VARCHAR, b VARCHAR); "
+	                          "INSERT INTO strings VALUES ('AbC',repeat('ä',40)),('xy',NULL)"));
+	con.BeginTransaction();
+	string sql = "SELECT lower(a), upper(b)";
+	for (idx_t i = 1; i < 24; i++) {
+		sql += ", lower(a), upper(b)";
+	}
+	struct Result {
+		double total;
+		idx_t generated;
+		vector<idx_t> records;
+	};
+	auto run = [&](idx_t allowance) {
+		Memo memo;
+		auto group = BindCandidateQuery(con, memo, sql + " FROM strings");
+		SearchBudget budget(*con.context, 20000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(group, budget);
+		SearchEngine engine(memo, statistics, budget, provider, prune);
+		SearchResult result;
+		for (idx_t step = 0; step < 4096; step++) {
+			const auto start = budget.GetConsumedWork();
+			result = engine.OptimizeStages(group, required, {{SearchStageId(9), nullopt, allowance}});
+			CHECK(budget.GetConsumedWork() - start <= allowance);
+			REQUIRE(result.best);
+			REQUIRE(result.best->IsExecutable());
+			if (result.outcome == SearchOutcome::COMPLETED) {
+				break;
+			}
+			REQUIRE(result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+		}
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		Result metrics {result.best->cost.total, budget.GetConsumedWork(SearchWork::GENERATE), {}};
+		for (idx_t i = 0; i < engine.GetContextCount(); i++) {
+			auto &records = engine.GetOptimizationContext(OptimizationContextId(i)).cost_contexts;
+			metrics.records.push_back(records.size());
+			for (auto &record : records) {
+				if (record->expression == result.best->expression) {
+					CHECK(record->input.extra_cpu_work == result.best->input.extra_cpu_work);
+					CHECK(record->input.projection_memory_bytes == result.best->input.projection_memory_bytes);
+				}
+			}
+		}
+		return metrics;
+	};
+	const auto serial = run(20000);
+	for (idx_t allowance : {2, 17, 48}) {
+		CAPTURE(allowance);
+		const auto resumed = run(allowance);
+		CHECK(resumed.total == serial.total);
+		CHECK(resumed.generated == serial.generated);
+		CHECK(resumed.records == serial.records);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO physical filter preparation resumes scalar and statistics walks",
           "[cbo][cbo_native_physical][cbo_prepare_resume]") {
 	const auto warm_scalar = GENERATE(false, true);
