@@ -176,7 +176,7 @@ TEST_CASE("CBO native query-graph preparation retains the input and builds enume
 	QueryGraphManager graph(*con.context);
 	const auto slice = GENERATE(idx_t(1), idx_t(100));
 	auto work = BuildSlicedGraph(graph, *plan, slice);
-	CHECK(work == 17);
+	CHECK(work == 21);
 	CHECK(graph.GetPredicateModel().GetEqualityClosure().GetClasses().empty());
 	QueryGraphManager estimation(*con.context);
 	RelationStatsExtractor extractor(*con.context);
@@ -203,6 +203,62 @@ TEST_CASE("CBO native query-graph preparation retains the input and builds enume
 	auto &left = graph.set_manager.GetJoinRelation(RelationIndex(0));
 	auto &right = graph.set_manager.GetJoinRelation(RelationIndex(1));
 	REQUIRE_FALSE(graph.GetQueryGraphEdges().GetConnections(left, right).empty());
+	con.Rollback();
+}
+
+TEST_CASE("CBO Join graph resumes between repeated conditions and operator conflicts",
+          "[cbo][cbo_join_rules][cbo_join_generation_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	JoinRuleTables(con);
+	con.BeginTransaction();
+	Planner planner(*con.context);
+	auto plan = JoinRuleInput(planner, con);
+	auto &join = plan->Cast<LogicalComparisonJoin>();
+	auto duplicate = join.conditions.at(0).Copy();
+	join.conditions.push_back(std::move(duplicate));
+	const auto slice = GENERATE(idx_t(1), idx_t(100));
+	QueryGraphManager graph(*con.context);
+	auto work = BuildSlicedGraph(graph, *plan, slice);
+	CHECK(work == 22);
+	const auto &operators = graph.GetJoinOperators();
+	REQUIRE(operators.size() == 2);
+	CHECK(operators[0]->conditions.size() == 1);
+	CHECK(operators[1]->conditions.size() == 2);
+	for (auto &op : operators) {
+		CHECK(op->costing_predicate_indices.size() == 1);
+		CHECK_FALSE(JoinOrderConflictDetector::MustApplyAsOperator(*op));
+		CHECK(JoinOrderConflictDetector::IsApplicable(*op, op->left_relations, op->right_relations));
+	}
+	CHECK(graph.GetPredicateModel().GetPredicates().size() == 2);
+	CHECK(graph.GetPredicateModel().GetGraphPredicates().size() == 2);
+	con.Rollback();
+}
+
+TEST_CASE("CBO graph keeps a nullable descendant in the parent eligibility set across pauses",
+          "[cbo][cbo_join_rules][cbo_join_generation_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	JoinRuleTables(con);
+	con.BeginTransaction();
+	Planner planner(*con.context);
+	auto plan =
+	    JoinRuleInput(planner, con, "SELECT * FROM cbo_ja a LEFT JOIN cbo_jb b ON a.k=b.k JOIN cbo_jc c ON b.k=c.k");
+	QueryGraphManager graph(*con.context);
+	const auto slice = GENERATE(idx_t(1), idx_t(100));
+	BuildSlicedGraph(graph, *plan, slice);
+	const auto &operators = graph.GetJoinOperators();
+	REQUIRE(operators.size() == 2);
+	REQUIRE(operators[0]->type == JoinOrderOperatorType::LEFT);
+	auto &parent = *operators[1];
+	REQUIRE(parent.type == JoinOrderOperatorType::INNER);
+	CHECK(parent.syntactic_set.get().count == 2);
+	CHECK(parent.total_set.get().count == 3);
+	CHECK(JoinOrderConflictDetector::MustApplyAsOperator(parent));
+	auto &b = graph.set_manager.GetJoinRelation(RelationIndex(1));
+	auto &c = graph.set_manager.GetJoinRelation(RelationIndex(2));
+	CHECK_FALSE(JoinOrderConflictDetector::IsApplicable(parent, b, c));
+	CHECK(JoinOrderConflictDetector::IsApplicable(parent, parent.left_relations, c));
 	con.Rollback();
 }
 
@@ -240,7 +296,7 @@ TEST_CASE("CBO Join binding batches retain the final projected key across pauses
 	plan->ResolveOperatorTypes();
 	QueryGraphManager graph(*con.context);
 	auto work = BuildSlicedGraph(graph, *plan, 1);
-	CHECK(work == 10 + 2 * ((width - 1) / 64));
+	CHECK(work == 12 + 2 * ((width - 1) / 64));
 	for (idx_t i = 0; i < 2; i++) {
 		auto bindings = plan->children[i]->GetColumnBindings();
 		REQUIRE(bindings.size() == width);

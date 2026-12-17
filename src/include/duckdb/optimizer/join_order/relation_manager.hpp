@@ -83,6 +83,14 @@ public:
 			//! A LEFT join's RHS is one leaf even when it contains further joins.
 			bool leaf;
 		};
+		struct EdgeProgress {
+			JoinOrderExtraction result;
+			reference_map_t<LogicalOperator, vector<idx_t>> operator_predicates;
+			reference_map_t<LogicalOperator, vector<JoinCondition>> operator_conditions;
+			expression_map_t<idx_t> filter_set;
+			idx_t filter_index = 0;
+		};
+		unique_ptr<EdgeProgress> edges;
 		std::function<void()> consume;
 		vector<Input> pending;
 		bool started = false;
@@ -106,7 +114,7 @@ public:
 	//! for each join filter in the logical plan op, extract the relations that are referred to on
 	//! both sides of the join filter, along with the tables & indexes.
 	JoinOrderExtraction ExtractEdges(LogicalOperator &op, vector<reference<LogicalOperator>> &filter_operators,
-	                                 JoinRelationSetManager &set_manager);
+	                                 JoinRelationSetManager &set_manager, RegionProgress &progress);
 
 	//! Resolve expression bindings to region inputs.
 	bool ExtractBindings(const Expression &expression, unordered_set<RelationIndex> &bindings);

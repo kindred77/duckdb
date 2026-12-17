@@ -59,7 +59,8 @@ public:
 		friend class QueryGraphManager;
 		bool extracted = false;
 		idx_t filter = 0;
-		bool conflicts_ready = false;
+		optional<JoinOrderConflictDetector> detector;
+		idx_t conflict_index = 0;
 		idx_t endpoint = 0;
 		idx_t predicate = 0;
 		bool model_ready = false;
@@ -104,7 +105,7 @@ private:
 	bool PrepareRegion(LogicalOperator &op, optional_ptr<RelationStatsExtractor> extractor, BuildProgress &progress);
 	//! Normalize extracted predicates and prepare immutable region evidence.
 	void PreparePredicateModel(LogicalOperator &op, BuildProgress &progress);
-	void ExtractJoinOperators(LogicalOperator &op);
+	void ExtractJoinOperators(LogicalOperator &op, BuildProgress &progress);
 	void GetColumnBinding(const Expression &expression, ColumnBinding &binding);
 	void GetEquivalenceBinding(const Expression &expression, ColumnBinding &binding);
 	void BindFilterEndpoints(BuildProgress &progress);

@@ -310,39 +310,45 @@ static bool ConditionsAreIndependent(const JoinOrderOperator &op, JoinRelationSe
 	return true;
 }
 
-void JoinOrderConflictDetector::Build(vector<unique_ptr<JoinOrderOperator>> &operators,
-                                      JoinRelationSetManager &set_manager,
-                                      const unordered_map<TableIndex, RelationIndex> &relation_mapping) {
-	bool has_left_join = false;
+JoinOrderConflictDetector::JoinOrderConflictDetector(const vector<unique_ptr<JoinOrderOperator>> &operators) {
 	for (auto &op : operators) {
 		has_left_join |= op->type == JoinOrderOperatorType::LEFT;
 	}
+}
+
+void JoinOrderConflictDetector::Build(vector<unique_ptr<JoinOrderOperator>> &operators,
+                                      JoinRelationSetManager &set_manager,
+                                      const unordered_map<TableIndex, RelationIndex> &relation_mapping) {
+	JoinOrderConflictDetector detector(operators);
 	for (auto &op : operators) {
-		D_ASSERT(!JoinRelationSet::Intersects(op->left_relations, op->right_relations));
-		BuildConflictRules(*op, set_manager, relation_mapping);
-		auto has_conflicts = !op->conflict_rules.empty();
-		// Nullable inputs still require the original operator boundary.
-		auto can_split_conditions = op->type == JoinOrderOperatorType::INNER && !has_left_join && has_conflicts &&
-		                            ConditionsAreIndependent(*op, set_manager, relation_mapping);
-		SimplifyConflictRules(*op, set_manager);
-		can_split_conditions &=
-		    op->conflict_rules.empty() && op->total_set.get().count == op->syntactic_set.get().count;
-		op->must_apply_as_operator =
-		    op->type != JoinOrderOperatorType::CROSS_PRODUCT &&
-		    (op->type != JoinOrderOperatorType::INNER || (has_conflicts && !can_split_conditions));
-		D_ASSERT(ContainedInUnion(op->total_set, op->left_relations, op->right_relations));
-#ifdef D_ASSERT_IS_ENABLED
-		for (auto &rule : op->conflict_rules) {
-			D_ASSERT(ContainedInUnion(rule.trigger, op->left_relations, op->right_relations));
-			D_ASSERT(ContainedInUnion(rule.requirement, op->left_relations, op->right_relations));
-		}
-#endif
-		if (op->type != JoinOrderOperatorType::CROSS_PRODUCT) {
-			D_ASSERT(!op->left_total_set.get().Empty());
-			D_ASSERT(!op->right_total_set.get().Empty());
-		}
-		D_ASSERT(IsApplicable(*op, op->left_relations, op->right_relations));
+		detector.BuildOperator(*op, set_manager, relation_mapping);
 	}
+}
+
+void JoinOrderConflictDetector::BuildOperator(JoinOrderOperator &op, JoinRelationSetManager &set_manager,
+                                              const unordered_map<TableIndex, RelationIndex> &relation_mapping) const {
+	D_ASSERT(!JoinRelationSet::Intersects(op.left_relations, op.right_relations));
+	BuildConflictRules(op, set_manager, relation_mapping);
+	auto has_conflicts = !op.conflict_rules.empty();
+	// Nullable inputs still require the original operator boundary.
+	auto can_split_conditions = op.type == JoinOrderOperatorType::INNER && !has_left_join && has_conflicts &&
+	                            ConditionsAreIndependent(op, set_manager, relation_mapping);
+	SimplifyConflictRules(op, set_manager);
+	can_split_conditions &= op.conflict_rules.empty() && op.total_set.get().count == op.syntactic_set.get().count;
+	op.must_apply_as_operator = op.type != JoinOrderOperatorType::CROSS_PRODUCT &&
+	                            (op.type != JoinOrderOperatorType::INNER || (has_conflicts && !can_split_conditions));
+	D_ASSERT(ContainedInUnion(op.total_set, op.left_relations, op.right_relations));
+#ifdef D_ASSERT_IS_ENABLED
+	for (auto &rule : op.conflict_rules) {
+		D_ASSERT(ContainedInUnion(rule.trigger, op.left_relations, op.right_relations));
+		D_ASSERT(ContainedInUnion(rule.requirement, op.left_relations, op.right_relations));
+	}
+#endif
+	if (op.type != JoinOrderOperatorType::CROSS_PRODUCT) {
+		D_ASSERT(!op.left_total_set.get().Empty());
+		D_ASSERT(!op.right_total_set.get().Empty());
+	}
+	D_ASSERT(IsApplicable(op, op.left_relations, op.right_relations));
 }
 
 static bool ObeysConflictRules(const JoinOrderOperator &op, const JoinRelationSet &left, const JoinRelationSet &right) {

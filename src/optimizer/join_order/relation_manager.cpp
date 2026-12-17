@@ -1167,36 +1167,38 @@ bool RelationManager::ExtractFilterBindings(const Expression &expression, unorde
 
 JoinOrderExtraction RelationManager::ExtractEdges(LogicalOperator &op,
                                                   vector<reference<LogicalOperator>> &filter_operators,
-                                                  JoinRelationSetManager &set_manager) {
-	// now that we know we are going to perform join ordering we actually extract the filters, eliminating duplicate
-	// filters in the process
-	JoinOrderExtraction result;
+                                                  JoinRelationSetManager &set_manager, RegionProgress &progress) {
+	if (!progress.edges) {
+		progress.edges = make_uniq<RegionProgress::EdgeProgress>();
+		for (auto entry = filter_operators.rbegin(); entry != filter_operators.rend(); ++entry) {
+			auto &current = entry->get();
+			if (current.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+				continue;
+			}
+			auto &join = current.Cast<LogicalComparisonJoin>();
+			if (join.join_type != JoinType::MARK) {
+				continue;
+			}
+			auto rhs = operator_relations.at(*join.children[1]);
+			unordered_set<RelationIndex> dependencies {rhs};
+			for (auto &condition : join.conditions) {
+				ExtractBindings(condition.GetLHS(), dependencies);
+			}
+			marker_dependencies.emplace(join.mark_index, std::move(dependencies));
+			relation_mapping.emplace(join.mark_index, rhs);
+			// The marker is produced by the join, after the RHS's own columns.
+			normalized_bindings.emplace(
+			    ColumnBinding(join.mark_index, ProjectionIndex(0)),
+			    ColumnBinding(TableIndex(rhs.index), ProjectionIndex(relations[rhs.index]->stats.columns.size())));
+		}
+	}
+	auto &state = *progress.edges;
+	auto &result = state.result;
 	auto &filters_and_bindings = result.filters;
 	auto &join_operators = result.join_operators;
-	reference_map_t<LogicalOperator, vector<idx_t>> operator_predicates;
-	reference_map_t<LogicalOperator, vector<JoinCondition>> operator_conditions;
-	for (auto entry = filter_operators.rbegin(); entry != filter_operators.rend(); ++entry) {
-		auto &current = entry->get();
-		if (current.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
-			continue;
-		}
-		auto &join = current.Cast<LogicalComparisonJoin>();
-		if (join.join_type != JoinType::MARK) {
-			continue;
-		}
-		auto rhs = operator_relations.at(*join.children[1]);
-		unordered_set<RelationIndex> dependencies {rhs};
-		for (auto &condition : join.conditions) {
-			ExtractBindings(condition.GetLHS(), dependencies);
-		}
-		marker_dependencies.emplace(join.mark_index, std::move(dependencies));
-		relation_mapping.emplace(join.mark_index, rhs);
-		// The marker is produced by the join, after the RHS's own columns.
-		normalized_bindings.emplace(
-		    ColumnBinding(join.mark_index, ProjectionIndex(0)),
-		    ColumnBinding(TableIndex(rhs.index), ProjectionIndex(relations[rhs.index]->stats.columns.size())));
-	}
-	expression_map_t<idx_t> filter_set;
+	auto &operator_predicates = state.operator_predicates;
+	auto &operator_conditions = state.operator_conditions;
+	auto &filter_set = state.filter_set;
 	// Two equal volatile filters are two evaluations, so neither is a duplicate of the other.
 	auto get_filter_index = [&](const Expression &expr) {
 		auto index = filters_and_bindings.size();
@@ -1255,8 +1257,8 @@ JoinOrderExtraction RelationManager::ExtractEdges(LogicalOperator &op,
 		}
 		return make_pair(GetJoinRelations(left_bindings, set_manager), GetJoinRelations(right_bindings, set_manager));
 	};
-	for (auto &filter_op : filter_operators) {
-		auto &f_op = filter_op.get();
+	for (; state.filter_index < filter_operators.size(); state.filter_index++) {
+		auto &f_op = filter_operators[state.filter_index].get();
 		if (f_op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
 		    f_op.type == LogicalOperatorType::LOGICAL_ASOF_JOIN) {
 			auto &join = f_op.Cast<LogicalComparisonJoin>();
@@ -1355,8 +1357,10 @@ JoinOrderExtraction RelationManager::ExtractEdges(LogicalOperator &op,
 			default: {
 				auto &conditions = operator_conditions[f_op];
 				conditions.reserve(join.conditions.size());
-				for (auto &cond : join.conditions) {
+				while (conditions.size() < join.conditions.size()) {
+					progress.Checkpoint();
 					context.FastInterruptCheck();
+					auto &cond = join.conditions[conditions.size()];
 					conditions.push_back(cond.Copy());
 					unique_ptr<Expression> expr;
 					bool is_residual = false;
@@ -1423,6 +1427,7 @@ JoinOrderExtraction RelationManager::ExtractEdges(LogicalOperator &op,
 		}
 	}
 
+	progress.Checkpoint();
 	struct ExtractedOperatorSubtree {
 		reference<JoinRelationSet> relations;
 		vector<reference<JoinOrderOperator>> operators;
@@ -1520,7 +1525,9 @@ JoinOrderExtraction RelationManager::ExtractEdges(LogicalOperator &op,
 		return {set_manager.Union(left.relations, right.relations), std::move(subtree_operators)};
 	};
 	extract_operator_tree(op);
-	return result;
+	auto extraction = std::move(result);
+	progress.edges.reset();
+	return extraction;
 }
 
 // LCOV_EXCL_START

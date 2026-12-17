@@ -73,12 +73,19 @@ struct JoinOrderOperator {
 
 class JoinOrderConflictDetector {
 public:
+	explicit JoinOrderConflictDetector(const vector<unique_ptr<JoinOrderOperator>> &operators);
+	void BuildOperator(JoinOrderOperator &op, JoinRelationSetManager &set_manager,
+	                   const unordered_map<TableIndex, RelationIndex> &relation_mapping) const;
+
 	static void Build(vector<unique_ptr<JoinOrderOperator>> &operators, JoinRelationSetManager &set_manager,
 	                  const unordered_map<TableIndex, RelationIndex> &relation_mapping);
 	static bool IsApplicable(const JoinOrderOperator &op, const JoinRelationSet &left, const JoinRelationSet &right);
 	static bool MustApplyAsOperator(const JoinOrderOperator &op);
 	static bool IsCompletedBy(const JoinOrderOperator &op, const JoinRelationSet &relations);
 	static bool IsCommutative(JoinOrderOperatorType type);
+
+private:
+	bool has_left_join = false;
 };
 
 } // namespace duckdb

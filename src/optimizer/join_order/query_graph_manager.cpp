@@ -276,26 +276,27 @@ bool QueryGraphManager::BuildForEnumeration(LogicalOperator &op, BuildProgress &
 }
 
 void QueryGraphManager::PreparePredicateModel(LogicalOperator &op, BuildProgress &progress) {
-	if (!progress.conflicts_ready) {
-		progress.Checkpoint();
-		ExtractJoinOperators(op);
-		predicate_model.Clear();
-		progress.conflicts_ready = true;
-	}
+	ExtractJoinOperators(op, progress);
 	BindFilterEndpoints(progress);
 	BuildPredicateModel(progress);
 }
 
-void QueryGraphManager::ExtractJoinOperators(LogicalOperator &op) {
-	// extract the edges of the hypergraph, creating a list of filters and their associated bindings.
-	auto extraction = relation_manager.ExtractEdges(op, filter_operators, set_manager);
-	filters_and_bindings = std::move(extraction.filters);
-	join_operators = std::move(extraction.join_operators);
-	extracted_filter_expressions = std::move(extraction.extracted_filter_expressions);
-	inner_predicate_occurrences = std::move(extraction.inner_predicate_occurrences);
-	JoinOrderConflictDetector::Build(join_operators, set_manager, relation_manager.relation_mapping);
-	candidate_constraints.clear();
-	for (auto &join_operator : join_operators) {
+void QueryGraphManager::ExtractJoinOperators(LogicalOperator &op, BuildProgress &progress) {
+	if (!progress.detector) {
+		// extract the edges of the hypergraph, creating a list of filters and their associated bindings.
+		auto extraction = relation_manager.ExtractEdges(op, filter_operators, set_manager, progress);
+		filters_and_bindings = std::move(extraction.filters);
+		join_operators = std::move(extraction.join_operators);
+		extracted_filter_expressions = std::move(extraction.extracted_filter_expressions);
+		inner_predicate_occurrences = std::move(extraction.inner_predicate_occurrences);
+		progress.detector.emplace(join_operators);
+		candidate_constraints.clear();
+		predicate_model.Clear();
+	}
+	for (; progress.conflict_index < join_operators.size(); progress.conflict_index++) {
+		progress.Checkpoint();
+		auto &join_operator = join_operators[progress.conflict_index];
+		progress.detector->BuildOperator(*join_operator, set_manager, relation_manager.relation_mapping);
 		if (join_operator->type == JoinOrderOperatorType::CROSS_PRODUCT ||
 		    JoinOrderConflictDetector::MustApplyAsOperator(*join_operator)) {
 			candidate_constraints.push_back(*join_operator);
