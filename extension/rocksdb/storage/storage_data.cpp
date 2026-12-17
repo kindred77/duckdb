@@ -129,11 +129,8 @@ private:
 		}
 		throw InvalidInputException("Pending Base projection has no page");
 	}
-	Vector Decode(const BaseColumnSpec &column, BaseReadMetrics &sample, optional_ptr<ScanReadMetrics> scan) {
-		const auto found = decoded.find(column.column_id);
-		if (found != decoded.end()) {
-			return Vector::Ref(found->second);
-		}
+	void DecodePage(const BaseColumnSpec &column, BaseReadMetrics &sample, optional_ptr<ScanReadMetrics> scan,
+	                DataChunk &values) {
 		const auto &page = Page(column.column_id);
 		rocksdb::PinnableSlice value;
 		Reservation encoded(snapshot.domain->manager, 0);
@@ -166,10 +163,10 @@ private:
 		}();
 		Require(StorageLogicalType(view.physical_type) == column.type,
 		        "Pending Base type differs from physical schema");
-		Vector values(column.type, nullptr);
 		{
 			ScanReadTimer sample(scan, &ScanReadMetrics::base_decode_ns);
-			DecodeColumnPage(view, snapshot.domain->manager.GetBufferAllocator(), values, options.max_page_bytes);
+			DecodeColumnPageInto(view, snapshot.domain->manager.GetBufferAllocator(), values, {},
+			                     options.max_page_bytes);
 		}
 		if (!entry.pending_data) {
 			sample.payload_bytes = Add(sample.payload_bytes, page.bytes, UINT64_MAX);
@@ -182,10 +179,18 @@ private:
 			++scan->base_pages_decoded;
 			scan->base_rows_decoded += entry.scope.row_count;
 		}
-		if (retained) {
-			decoded.emplace(column.column_id, Vector::Ref(values));
+	}
+	Vector Decode(const BaseColumnSpec &column, BaseReadMetrics &sample, optional_ptr<ScanReadMetrics> scan) {
+		const auto found = decoded.find(column.column_id);
+		if (found != decoded.end()) {
+			return Vector::Ref(found->second);
 		}
-		return values;
+		DataChunk values;
+		DecodePage(column, sample, scan, values);
+		if (retained) {
+			decoded.emplace(column.column_id, Vector::Ref(values.data[0]));
+		}
+		return Vector::Ref(values.data[0]);
 	}
 	void Read(idx_t first, idx_t count, std::span<const uint32_t> selected, DataChunk &output,
 	          optional_ptr<ScanReadMetrics> scan) {
@@ -199,14 +204,31 @@ private:
 				Require(row >= entry.scope.first_row && row < end, "Pending Base selected row exceeds coverage");
 			}
 		}
-		vector<LogicalType> types;
-		for (const auto &column : projection) {
-			types.push_back(column.type);
-		}
+		const bool transfer = !retained && selected.empty() && count == entry.scope.row_count;
 		DataChunk staging;
-		staging.Initialize(snapshot.domain->manager.GetBufferAllocator(), types, MaxValue<idx_t>(count, 1));
+		if (!transfer || projection.empty()) {
+			vector<LogicalType> types;
+			for (const auto &column : projection) {
+				types.push_back(column.type);
+			}
+			staging.Initialize(snapshot.domain->manager.GetBufferAllocator(), types, MaxValue<idx_t>(count, 1));
+		}
 		auto sample = metrics;
 		for (idx_t column = 0; column < projection.size(); ++column) {
+			if (transfer) {
+				DataChunk values;
+				DecodePage(projection[column], sample, scan, values);
+				ScanReadTimer copy_time(scan, &ScanReadMetrics::base_copy_ns);
+				if (column == 0) {
+					staging.Move(values);
+				} else {
+					staging.Fuse(values);
+				}
+				if (scan) {
+					scan->base_page_cells_reused += count;
+				}
+				continue;
+			}
 			if (count == 0) {
 				FlatVector::SetSize(staging.data[column], 0);
 				continue;
@@ -225,7 +247,7 @@ private:
 				ScatterStorageColumn(values, positions, staging.data[column]);
 			}
 		}
-		if (types.empty()) {
+		if (projection.empty()) {
 			staging.SetChildCardinality(count);
 		}
 		staging.CheckCardinality(count);

@@ -1941,6 +1941,7 @@ TEST_CASE("Private pending Base sources feed original overlays and publish with 
 		REQUIRE(scan.base_gets == 0);
 		REQUIRE(scan.base_bytes == 0);
 		REQUIRE(scan.base_pages_decoded == 2);
+		REQUIRE(scan.base_page_cells_reused == 4);
 		REQUIRE(read.metrics.base_payload_bytes == 0);
 		const std::array<uint32_t, 2> reordered {2, 1};
 		const std::array<uint32_t, 1> selected {1};
