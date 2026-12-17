@@ -515,7 +515,7 @@ void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, co
                 KeyDomain domain, idx_t page_limit, StorageReadMetrics &metrics, CALLBACK &&callback,
                 const std::function<void(idx_t)> &before_decode = {},
                 optional_ptr<ReadDataCache::State> cache = nullptr,
-                optional_ptr<ScanReadMetrics> scan_metrics = nullptr) {
+                optional_ptr<ScanReadMetrics> scan_metrics = nullptr, bool charge_hit = false) {
 	const auto schema_column = std::find_if(table.definition.columns.begin(), table.definition.columns.end(),
 	                                        [&](const StorageColumn &value) { return value.column_id == column; });
 	Require(schema_column != table.definition.columns.end(), "Unknown Delta column");
@@ -527,6 +527,9 @@ void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, co
 		const auto found = cache->deltas.find(encoded_key);
 		if (found != cache->deltas.end()) {
 			if (found->second->record) {
+				if (charge_hit) {
+					before_decode(found->second->encoded.size());
+				}
 				callback(*found->second->record, found->second.get());
 			}
 			return;
@@ -1626,13 +1629,15 @@ void PrepareReadData(const SnapshotCore &snapshot, const MetadataChanges *overla
 	}
 }
 
-void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
-              TabletId tablet, const StorageRowGroupInfo &row_group, idx_t first, idx_t count,
-              std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata,
-              bool physical, std::optional<std::span<const uint32_t>> selection,
-              const std::function<void(idx_t, idx_t)> &charge_delta, bool selection_visible, bool page_admitted,
-              optional_ptr<ReadDataCache> prepared, optional_ptr<ScanReadMetrics> scan_metrics, bool base_only,
-              bool defer_targets, bool require_base_transfer) {
+static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const SnapshotCore &snapshot,
+                         const MetadataChanges *overlay, const StorageTableInfo &table, TabletId tablet,
+                         const StorageRowGroupInfo &row_group, idx_t first, idx_t count,
+                         std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output,
+                         Reservation &metadata, bool physical, std::optional<std::span<const uint32_t>> selection,
+                         const std::function<void(idx_t, idx_t)> &charge_delta, bool selection_visible,
+                         bool page_admitted, optional_ptr<ReadDataCache> prepared,
+                         optional_ptr<ScanReadMetrics> scan_metrics, bool base_only, bool defer_targets,
+                         bool require_base_transfer) {
 	ScanReadTimer read_time(scan_metrics, &ScanReadMetrics::read_data_ns);
 	std::optional<ScanReadTimer> phase;
 	auto start_phase = [&](uint64_t ScanReadMetrics::*counter) {
@@ -1942,6 +1947,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				}
 				metrics.delta_scattered_values += positions.size();
 			};
+			auto delta_cache = lookup_delta ? lookup_delta : cache;
 			VisitRange(
 			    snapshot, overlay, table, tablet, row_group, ids[column], range, KeyDomain::DELTA,
 			    policy.page_max_bytes, metrics,
@@ -1952,7 +1958,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				    vector<ColumnScatterPosition> positions;
 				    {
 					    ScanReadTimer positions_time(scan_metrics, &ScanReadMetrics::delta_positions_ns);
-					    if (retained && cache->index_rows) {
+					    if (retained && delta_cache->index_rows) {
 						    for (const auto &probe : selected_order) {
 							    const auto found = retained->indexes.find(probe.first);
 							    if (found != retained->indexes.end()) {
@@ -2077,7 +2083,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 					                                 row_group.row_count - range * row_group.delta_rows_per_range));
 				    }
 			    },
-			    cache, scan_metrics);
+			    delta_cache, scan_metrics, bool(lookup_delta));
 		}
 	}
 	start_phase(&ScanReadMetrics::read_visibility_ns);
@@ -2205,6 +2211,18 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 	output.data.SetChildCardinality(selected);
 	start_phase(&ScanReadMetrics::read_cleanup_ns);
 	output.metrics = metrics;
+}
+
+void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
+              TabletId tablet, const StorageRowGroupInfo &row_group, idx_t first, idx_t count,
+              std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata,
+              bool physical, std::optional<std::span<const uint32_t>> selection,
+              const std::function<void(idx_t, idx_t)> &charge_delta, bool selection_visible, bool page_admitted,
+              optional_ptr<ReadDataCache> prepared, optional_ptr<ScanReadMetrics> scan_metrics, bool base_only,
+              bool defer_targets, bool require_base_transfer) {
+	ReadDataImpl(nullptr, snapshot, overlay, table, tablet, row_group, first, count, columns, include_targets, output,
+	             metadata, physical, selection, charge_delta, selection_visible, page_admitted, prepared, scan_metrics,
+	             base_only, defer_targets, require_base_transfer);
 }
 
 idx_t ReadPageWorkspaceBound(const StorageTableInfo &table, const StorageRowGroupInfo &group, idx_t first,
@@ -2356,11 +2374,24 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 	vector<unique_ptr<DataChunk>> batches;
 	vector<vector<ColumnScatterPosition>> output_positions;
 	idx_t output_payload = 0;
-	for (const auto &entry : pages) {
+	// One scratch reservation can hold one value column in one Delta range across primary pages.
+	std::shared_ptr<Reservation> scratch_owner;
+	std::optional<ReadDataCache> lookup;
+	for (auto it = pages.begin(); it != pages.end(); ++it) {
+		const auto &entry = *it;
 		stop();
 		const auto &group = groups.at(entry.first.first);
 		const auto page = migration::codec::FindGroupPage(group, 0, entry.first.second);
 		Require(page, "Lookup primary page disappeared");
+		bool share_next = false;
+		const auto next = std::next(it);
+		if (columns.size() == 2 && next != pages.end() && next->first.first == entry.first.first &&
+		    group.delta_rows_per_range) {
+			const auto following = migration::codec::FindGroupPage(group, 0, next->first.second);
+			Require(following, "Lookup primary page disappeared");
+			share_next = page->first_row_ordinal / group.delta_rows_per_range ==
+			             (idx_t(following->first_row_ordinal) + following->row_count - 1) / group.delta_rows_per_range;
+		}
 		vector<uint32_t> selected;
 		vector<ColumnScatterPosition> output;
 		selected.reserve(entry.second.size());
@@ -2396,6 +2427,14 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 		                              multiplicity, limit - resident, true);
 		StorageReadBatch batch;
 		{
+			if (lookup && scratch_owner->bytes > limit - resident - work) {
+				lookup.reset();
+				scratch_owner.reset();
+			}
+			if (share_next && !lookup) {
+				scratch_owner = std::make_shared<Reservation>(snapshot.domain->manager, 0);
+				lookup.emplace(scratch_owner, false);
+			}
 			Reservation page_charge(snapshot.domain->manager, work);
 			idx_t delta_scratch = 0;
 			auto delta_charge = [&](idx_t bytes, idx_t rows) {
@@ -2406,10 +2445,15 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 					bound(scratch - delta_scratch, 1);
 				}
 				delta_scratch = MaxValue(delta_scratch, scratch);
-				page_charge.Resize(work);
+				if (lookup) {
+					scratch_owner->Resize(delta_scratch);
+				}
+				page_charge.Resize(work - (lookup ? delta_scratch : 0));
 			};
-			ReadData(snapshot, overlay, table, tablet, group, page->first_row_ordinal, page->row_count, columns, false,
-			         batch, page_charge, false, std::span<const uint32_t>(selected), delta_charge, true);
+			ReadDataImpl(lookup ? lookup->state.get() : nullptr, snapshot, overlay, table, tablet, group,
+			             page->first_row_ordinal, page->row_count, columns, false, batch, page_charge, false,
+			             std::span<const uint32_t>(selected), delta_charge, true, false, nullptr, nullptr, false, false,
+			             false);
 			Require(batch.data.size() == selected.size(), "Lookup visibility changed inside the captured view");
 		}
 		const auto header = Add(fixed_header, (selected.size() + 1) * columns.size() * 256, limit);
@@ -2419,6 +2463,10 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 		}
 		RequireStorageCapacity(payload <= limit / 4, "Lookup retained output exceeds workspace");
 		resident = Add(resident, Add(header, payload * 4, limit), limit);
+		if (lookup && (!share_next || scratch_owner->bytes > limit - resident)) {
+			lookup.reset();
+			scratch_owner.reset();
+		}
 		output_payload = Add(output_payload, payload, limit);
 		retained.Resize(Add(retained.bytes, header, limit));
 		result.metrics.base_ranges += batch.metrics.base_ranges;

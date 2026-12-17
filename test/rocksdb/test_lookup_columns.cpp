@@ -284,6 +284,34 @@ TEST_CASE("Column lookup gathers original page boundaries before and after Base 
 			}
 		}
 	}
+	auto old = domain.CaptureSnapshot();
+	REQUIRE(old->RowGroup(table, 1).delta_rows_per_range >= 272);
+	auto change = domain.Begin();
+	const auto target = *change->Lookup(table, 1, EncodePrimaryKey(int64_t(272)));
+	change->BeginStatement();
+	DataChunk value;
+	value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+	FlatVector::Writer<int64_t>(value.data[0], 1).WriteNull();
+	change->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+	change->FinishStatement();
+	auto check = [&](auto &view) {
+		const auto result = view.LookupColumns(table, 1, keys, VALUE_ONLY);
+		REQUIRE(result.positions == vector<idx_t>({0, 1, 2, 3, 4, 5, 8}));
+		REQUIRE(result.metrics.delta_ranges == 1);
+		REQUIRE(result.metrics.delta_records == 1);
+		REQUIRE(result.metrics.delta_decoded_pages == 1);
+		REQUIRE(result.metrics.delta_scattered_values == 2);
+		REQUIRE(result.batch.GetValue(1, 0).IsNull());
+		REQUIRE(result.batch.GetValue(1, 5).IsNull());
+		REQUIRE(result.batch.GetValue(1, 1) == Value::BIGINT(10));
+	};
+	check(*change);
+	REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+	auto current = domain.CaptureSnapshot();
+	check(*current);
+	const auto previous = old->LookupColumns(table, 1, keys, VALUE_ONLY);
+	REQUIRE(previous.batch.GetValue(1, 0) == Value::BIGINT(2720));
+	REQUIRE(previous.metrics.delta_records == 0);
 }
 
 TEST_CASE("Original column lookup preserves probe positions duplicates and snapshot values", "[rocks_lookup_columns]") {
