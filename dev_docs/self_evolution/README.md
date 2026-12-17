@@ -33,4 +33,4 @@
 - [Incremental Fusion，ICDE 2024](https://ir.cwi.nl/pub/34359) 将关系算子拆成可枚举的小构件，复用同一份生成逻辑支持预生成向量原语和融合编译。YihuDB 可以复用已有原语，不必重建向量解释器。
 - [LingoDB](https://github.com/lingo-db/lingo-db) 提供分层 IR、显式状态和并行化设计参考。替换状态表示时要一起处理读写、合并和生命周期。
 - [向量化与编译执行对照研究，VLDB 2018](https://www.vldb.org/pvldb/vol11/p2209-kersten.pdf) 解释了减少指令与隐藏访存延迟之间的取舍。
-- YihuDB 源码观察基线为 `cbo_20261204@f665e9b1748`。实施遵循[产品开发规范](../agents/AGENTS.md)、[优化器对齐计划](../new_optimizer/gporca_alignment.md)和[原生物理计划提取边界](../cbo_remove_recipes/README.md)。本目录名末尾保留已有的 U+200C，内部链接均使用相对路径。
+- YihuDB 源码观察基线为 `cbo_20261204@f665e9b1748`。实施遵循[产品开发规范](../agents/AGENTS.md)、[优化器对齐计划](../new_optimizer/gporca_alignment.md)和[原生物理计划提取边界](../cbo_remove_recipes/README.md)。
