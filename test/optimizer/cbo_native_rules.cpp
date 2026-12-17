@@ -1486,6 +1486,61 @@ TEST_CASE("CBO row-number scan generation retains native semantic barriers", "[c
 	con.Rollback();
 }
 
+TEST_CASE("CBO resumes row-number scan generation without allocating another projection",
+          "[cbo][cbo_row_number_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE rn_resume(i INTEGER, s VARCHAR, d DOUBLE)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT i,s,d,row_number() OVER () FROM rn_resume");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto plan = std::move(planner.plan);
+	while (plan->type != LogicalOperatorType::LOGICAL_WINDOW) {
+		auto child = std::move(plan->children[0]);
+		plan = std::move(child);
+	}
+	plan->ResolveOperatorTypes();
+	Optimizer optimizer(*planner.binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeRowNumberRules(registry);
+	idx_t generation = 0;
+	for (idx_t slice : {10000, 1, 3}) {
+		CAPTURE(slice);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(plan->Copy(*con.context));
+		SearchBudget budget(*con.context, 10000);
+		NativeRuleSearch search(optimizer, memo, budget, registry);
+		auto first = planner.binder->GenerateTableIndex();
+		auto result = SchedulerResult::BUDGET_EXHAUSTED;
+		for (idx_t i = 0; i < 512 && result != SchedulerResult::COMPLETED; i++) {
+			const auto before = budget.GetConsumedWork();
+			SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			result = search.Explore(root);
+			REQUIRE(budget.GetConsumedWork() - before <= slice);
+			if (search.GetCandidateRecords().empty()) {
+				REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
+			}
+		}
+		REQUIRE(result == SchedulerResult::COMPLETED);
+		CHECK(planner.binder->GenerateTableIndex() == TableIndex(first.index + 2));
+		REQUIRE(search.GetCandidateRecords().size() == 1);
+		if (!generation) {
+			generation = budget.GetConsumedWork(SearchWork::GENERATE);
+			REQUIRE(generation > 3);
+		}
+		CHECK(budget.GetConsumedWork(SearchWork::GENERATE) == generation);
+		auto candidate =
+		    memo.ExtractLogicalPlan(search.GetCandidateRecords()[0].insertion.expression, *planner.binder, budget);
+		CHECK(candidate->types == plan->types);
+		REQUIRE(candidate->type == LogicalOperatorType::LOGICAL_PROJECTION);
+		REQUIRE(candidate->children.size() == 1);
+		CHECK(candidate->children[0]->type == LogicalOperatorType::LOGICAL_GET);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO row-number rules converge and respect disabled policy and zero work", "[cbo][cbo_row_number_rule]") {
 	const auto mode = GENERATE(idx_t(0), idx_t(1), idx_t(2));
 	DuckDB db(nullptr);

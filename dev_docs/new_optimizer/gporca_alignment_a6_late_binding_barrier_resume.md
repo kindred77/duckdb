@@ -2365,3 +2365,17 @@ MATCH 20、GENERATE 19888、INSERT 0。较小规则额度下还可能提前耗�
   每种从三个原始组分别提取胜出计划，每份固定计划执行两次，逐列检查循环移位后的值。
 - 定向 8 项、关联 149 项分别通过，零跳过。此处使用受控投影规则，尚未覆盖任意 Join
   归并图或所有多候选生成回调。本次仅增加测试，未变更生产代码。
+
+### RowNumber 扫描生成的单单位恢复
+
+- [cbo_row_number_resume] 使用 INTEGER、VARCHAR、DOUBLE 三列和无分区、无排序的
+  row_number()。修复前每阶段 1 个单位，恢复 512 次仍无法完成探索。
+- 规则与直接构造入口共用 RowNumberGeneration。每个应用只分配一次投影索引，
+  用 Memo 的 SlotMappingProgress 续接等价组映射，保留输入替换、输出引用、
+  改写结果和认证后的候选。输出映射完成后通过 TryEmitPreparedPlan 发布。
+  应用失效继续由规则搜索检查 Memo 版本和修订。
+- 比较 10000、1、3 单位下的 GENERATE 用量、表索引增量、唯一候选和提取后的
+  Projection → Get 类型布局。每次暂停均检查阶段用量，未发布时根组仍只有原表达式。
+  这里只验证改写调用前后的暂停，未拆分 RowNumberRewriter 内部单次调用。
+- 定向 9 项、扩大回归 680 项通过，零跳过。72 组规划工作量与 parent_input_remap.tsv
+  逐字节一致。

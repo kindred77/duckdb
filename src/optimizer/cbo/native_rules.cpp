@@ -33,7 +33,6 @@
 namespace duckdb {
 
 namespace {
-struct RowNumberGenerationExhausted {};
 struct AggregateGenerationExhausted {};
 
 struct AggregateShapeProgress {
@@ -470,24 +469,7 @@ void RegisterNativeRowNumberRules(NativeRuleRegistry &registry) {
 		    context.memo.GetOperatorSnapshot(binding.expression).GetOperator().Cast<LogicalWindow>(),
 		    context.memo.GetOperatorSnapshot(binding.children[0].expression).GetOperator().Cast<LogicalGet>());
 	};
-	rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-		auto checkpoint = [&]() {
-			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
-				throw RowNumberGenerationExhausted();
-			}
-		};
-		try {
-			auto candidate = NativeCandidatePlan::CreateRowNumberScan(
-			    context.memo, binding.expression, binding.children[0].expression,
-			    context.optimizer.binder.GenerateTableIndex(), checkpoint);
-			if (candidate) {
-				auto mapping = context.memo.GetGroupSlotMapping(context.memo.GetExpressionGroup(binding.expression),
-				                                                binding.group, checkpoint);
-				emit.EmitPlanCandidate(std::move(*candidate), std::move(mapping));
-			}
-		} catch (const RowNumberGenerationExhausted &) {
-		}
-	};
+	rule.generate = NativeCandidatePlan::GenerateRowNumber;
 	registry.RegisterRule(std::move(rule));
 }
 

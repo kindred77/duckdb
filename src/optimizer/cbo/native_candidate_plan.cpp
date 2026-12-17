@@ -38,6 +38,7 @@
 namespace duckdb {
 
 namespace {
+struct RowNumberGenerationExhausted {};
 struct TopKeyGenerationExhausted {};
 } // namespace
 
@@ -442,78 +443,164 @@ optional<NativeCandidatePlan> NativeCandidatePlan::CreateTopKeyRewrite(const Mem
 	return std::move(generation.candidate);
 }
 
+struct NativeCandidatePlan::RowNumberGeneration {
+	explicit RowNumberGeneration(const Memo &memo, TableIndex index)
+	    : version(memo.GetVersion()), revision(memo.GetRevision()), projection_index(index) {
+	}
+	idx_t version;
+	idx_t revision;
+	TableIndex projection_index;
+	bool checked = false;
+	Memo::SlotMappingProgress progress;
+	optional<MemoSlotMapping> slots;
+	idx_t input_position = 0;
+	BindingReplacementGraph replacements;
+	vector<unique_ptr<Expression>> outputs;
+	unique_ptr<LogicalOperator> rewritten;
+	optional<NativeCandidatePlan> candidate;
+	optional<MemoSlotMapping> output_slots;
+	vector<idx_t> mapping;
+
+	bool Prepare(const Memo &memo, GroupExpressionId window, GroupExpressionId get,
+	             const std::function<void()> &checkpoint) {
+		auto validate = [&]() {
+			if (version != memo.GetVersion() || revision != memo.GetRevision()) {
+				throw InvalidInputException("Native row-number candidate has a stale Memo");
+			}
+		};
+		auto step = [&]() {
+			if (checkpoint) {
+				checkpoint();
+			}
+			validate();
+		};
+		validate();
+		if (!slots) {
+			if (!checked) {
+				step();
+				const auto &window_snapshot = memo.GetOperatorSnapshot(window);
+				const auto &get_snapshot = memo.GetOperatorSnapshot(get);
+				const auto &children = memo.GetChildGroups(window);
+				if (window_snapshot.GetOperator().type != LogicalOperatorType::LOGICAL_WINDOW || children.size() != 1 ||
+				    get_snapshot.GetOperator().type != LogicalOperatorType::LOGICAL_GET ||
+				    !memo.GetChildGroups(get).empty() ||
+				    memo.ResolveGroup(children[0]) != memo.ResolveGroup(memo.GetExpressionGroup(get))) {
+					return false;
+				}
+				if (!RowNumberRewriter::CanRewrite(window_snapshot.GetOperator().Cast<LogicalWindow>(),
+				                                   get_snapshot.GetOperator().Cast<LogicalGet>())) {
+					return false;
+				}
+
+				checked = true;
+			}
+			slots = memo.GetSlotMapping(memo.GetChildGroups(window)[0], memo.GetExpressionGroup(get), step, progress);
+		}
+		const auto &window_snapshot = memo.GetOperatorSnapshot(window);
+		const auto &get_snapshot = memo.GetOperatorSnapshot(get);
+		if (!candidate && !rewritten) {
+			const auto &input = window_snapshot.GetChildOutputBindings()[0];
+			const auto &input_types = window_snapshot.GetChildOutputTypes()[0];
+			const auto &scan_output = get_snapshot.GetOutputBindings();
+
+			if (input.size() != slots->GetColumnCount() || input.size() != scan_output.size()) {
+				throw InternalException("Native row-number input layout mismatch");
+			}
+			for (; input_position < input.size(); input_position++) {
+				const auto i = input_position;
+				step();
+				const auto target = slots->GetTarget(i);
+				if (input_types[i] != get_snapshot.GetOperator().types[target]) {
+					throw InternalException("Native row-number input type mismatch");
+				}
+				if (input[i] != scan_output[target]) {
+					replacements.Add(input[i], scan_output[target]);
+				}
+			}
+
+			const auto &bindings = window_snapshot.GetOutputBindings();
+			while (outputs.size() < bindings.size()) {
+				step();
+				auto i = outputs.size();
+				outputs.push_back(
+				    make_uniq<BoundColumnRefExpression>(window_snapshot.GetOperator().types[i], bindings[i]));
+			}
+			auto owned = window_snapshot.CopyOperatorWithoutChildren();
+			owned->children.push_back(get_snapshot.CopyOperatorWithoutChildren());
+			auto projection = make_uniq<LogicalProjection>(projection_index, std::move(outputs));
+			projection->children.push_back(std::move(owned));
+			ColumnBindingReplacer replacer(replacements);
+			replacer.VisitOperator(*projection);
+			RowNumberRewriter generator;
+			rewritten = generator.Optimize(std::move(projection));
+		}
+		if (!candidate) {
+			step();
+			if (rewritten->type != LogicalOperatorType::LOGICAL_PROJECTION || rewritten->children.size() != 1 ||
+			    rewritten->children[0]->type != LogicalOperatorType::LOGICAL_GET) {
+				return false;
+			}
+			rewritten->ResolveOperatorTypes();
+			auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(rewritten));
+			auto scan = NativeOperatorSnapshot::CaptureOperator(std::move(captured.children[0]));
+			NativeCandidatePlan result;
+			auto source = result.AddScanExpression(std::move(scan.snapshot), get);
+			result.AddExpression(std::move(captured.snapshot), {NativeCandidateInput::NewExpression(source)});
+
+			candidate = std::move(result);
+		}
+		step();
+		candidate->row_number = make_uniq<RowNumberCertificate>(RowNumberCertificate {
+		    memo, window, memo.GetLogicalExpressionIdentity(window), get, memo.GetLogicalExpressionIdentity(get)});
+		return true;
+	}
+
+	void Generate(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		auto checkpoint = [&]() {
+			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+				throw RowNumberGenerationExhausted();
+			}
+		};
+		try {
+			if ((!candidate || !candidate->row_number) &&
+			    !Prepare(context.memo, binding.expression, binding.children[0].expression, checkpoint)) {
+				return;
+			}
+			if (!output_slots) {
+				output_slots = context.memo.GetSlotMapping(context.memo.GetExpressionGroup(binding.expression),
+				                                           binding.group, checkpoint, progress);
+			}
+			while (mapping.size() < output_slots->GetColumnCount()) {
+				checkpoint();
+				mapping.push_back(output_slots->GetTarget(mapping.size()));
+			}
+			emit.TryEmitPreparedPlan(*candidate, mapping);
+		} catch (const RowNumberGenerationExhausted &) {
+		}
+	}
+};
+
+void NativeCandidatePlan::GenerateRowNumber(const MemoBinding &binding, NativeRuleContext &context,
+                                            NativeCandidateEmitter &emit) {
+	RowNumberGeneration generation(context.memo, context.optimizer.binder.GenerateTableIndex());
+	generation.Generate(binding, context, emit);
+	if (context.budget.IsExhausted()) {
+		auto saved = make_shared_ptr<RowNumberGeneration>(std::move(generation));
+		emit.Suspend([saved](const MemoBinding &next, NativeRuleContext &ctx, NativeCandidateEmitter &out) {
+			saved->Generate(next, ctx, out);
+		});
+	}
+}
+
 optional<NativeCandidatePlan> NativeCandidatePlan::CreateRowNumberScan(const Memo &memo, GroupExpressionId window,
                                                                        GroupExpressionId get,
                                                                        TableIndex projection_index,
                                                                        const std::function<void()> &checkpoint) {
-	const auto version = memo.GetVersion();
-	auto step = [&]() {
-		if (checkpoint) {
-			checkpoint();
-		}
-		if (version != memo.GetVersion()) {
-			throw InvalidInputException("Native row-number candidate has a stale Memo");
-		}
-	};
-	step();
-	const auto &window_snapshot = memo.GetOperatorSnapshot(window);
-	const auto &get_snapshot = memo.GetOperatorSnapshot(get);
-	const auto &children = memo.GetChildGroups(window);
-	if (window_snapshot.GetOperator().type != LogicalOperatorType::LOGICAL_WINDOW || children.size() != 1 ||
-	    get_snapshot.GetOperator().type != LogicalOperatorType::LOGICAL_GET || !memo.GetChildGroups(get).empty() ||
-	    memo.ResolveGroup(children[0]) != memo.ResolveGroup(memo.GetExpressionGroup(get))) {
+	RowNumberGeneration generation(memo, projection_index);
+	if (!generation.Prepare(memo, window, get, checkpoint)) {
 		return nullopt;
 	}
-	if (!RowNumberRewriter::CanRewrite(window_snapshot.GetOperator().Cast<LogicalWindow>(),
-	                                   get_snapshot.GetOperator().Cast<LogicalGet>())) {
-		return nullopt;
-	}
-	auto slots = memo.GetGroupSlotMapping(children[0], memo.GetExpressionGroup(get), step);
-	const auto &input = window_snapshot.GetChildOutputBindings()[0];
-	const auto &input_types = window_snapshot.GetChildOutputTypes()[0];
-	const auto &scan_output = get_snapshot.GetOutputBindings();
-	BindingReplacementGraph replacements;
-	if (input.size() != slots.size() || input.size() != scan_output.size()) {
-		throw InternalException("Native row-number input layout mismatch");
-	}
-	for (idx_t i = 0; i < input.size(); i++) {
-		step();
-		if (input_types[i] != get_snapshot.GetOperator().types[slots[i]]) {
-			throw InternalException("Native row-number input type mismatch");
-		}
-		if (input[i] != scan_output[slots[i]]) {
-			replacements.Add(input[i], scan_output[slots[i]]);
-		}
-	}
-	auto owned = window_snapshot.CopyOperatorWithoutChildren();
-	owned->children.push_back(get_snapshot.CopyOperatorWithoutChildren());
-	vector<unique_ptr<Expression>> outputs;
-	const auto &bindings = window_snapshot.GetOutputBindings();
-	for (idx_t i = 0; i < bindings.size(); i++) {
-		step();
-		outputs.push_back(make_uniq<BoundColumnRefExpression>(owned->types[i], bindings[i]));
-	}
-	auto projection = make_uniq<LogicalProjection>(projection_index, std::move(outputs));
-	projection->children.push_back(std::move(owned));
-	ColumnBindingReplacer replacer(replacements);
-	replacer.VisitOperator(*projection);
-	RowNumberRewriter generator;
-	auto rewritten = generator.Optimize(std::move(projection));
-	step();
-	if (rewritten->type != LogicalOperatorType::LOGICAL_PROJECTION || rewritten->children.size() != 1 ||
-	    rewritten->children[0]->type != LogicalOperatorType::LOGICAL_GET) {
-		return nullopt;
-	}
-	rewritten->ResolveOperatorTypes();
-	auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(rewritten));
-	auto scan = NativeOperatorSnapshot::CaptureOperator(std::move(captured.children[0]));
-	NativeCandidatePlan result;
-	auto source = result.AddScanExpression(std::move(scan.snapshot), get);
-	result.AddExpression(std::move(captured.snapshot), {NativeCandidateInput::NewExpression(source)});
-	step();
-	result.row_number = make_uniq<RowNumberCertificate>(RowNumberCertificate {
-	    memo, window, memo.GetLogicalExpressionIdentity(window), get, memo.GetLogicalExpressionIdentity(get)});
-	return result;
+	return std::move(generation.candidate);
 }
 
 NativeCandidatePlan NativeCandidatePlan::CreatePartitionedOrder(const Memo &memo, GroupExpressionId source,

@@ -52,6 +52,7 @@ public:
 	static optional<NativeCandidatePlan> CreateSharedAggregate(const Memo &memo, GroupExpressionId source,
 	                                                           SearchBudget &budget, Binder &binder,
 	                                                           SharedAggregateLayout layout);
+	static void GenerateRowNumber(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit);
 	static void GenerateTopKey(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit);
 	static optional<NativeCandidatePlan> CreateTopKeyRewrite(const Memo &memo, const MemoBinding &binding,
 	                                                         SearchBudget &budget, Binder &binder,
@@ -99,6 +100,7 @@ private:
 		GroupPropertyVersion version;
 		vector<idx_t> right_slots;
 	};
+	struct RowNumberGeneration;
 	struct TopKeyGeneration;
 	struct TopKeyCertificate {
 		reference<const Memo> memo;
