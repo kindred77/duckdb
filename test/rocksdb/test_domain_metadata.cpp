@@ -8,6 +8,7 @@
 #include "rocksdb/file_system.h"
 #include "bound_file_system.hpp"
 #include "duckdb/common/local_file_system.hpp"
+#include <algorithm>
 #include <chrono>
 #include <future>
 
@@ -36,12 +37,25 @@ struct SynopsisCacheObserver final : rocksdb::StackableDB {
 			return rocksdb::Status::MemoryLimit("controlled block cache capacity");
 		}
 		uncached_empty = value->empty();
+		if (fault == 4 || fault == 5) {
+			value->PinSlice(
+			    rocksdb::Slice(synopsis_bytes),
+			    [](void *data, void *) {
+				    auto &source = *static_cast<SynopsisCacheObserver *>(data);
+				    ++source.released;
+				    std::fill(source.synopsis_bytes.begin(), source.synopsis_bytes.end(), '\0');
+			    },
+			    this, nullptr);
+			return rocksdb::Status::OK();
+		}
 		return StackableDB::Get(options, column, key, value, timestamp);
 	}
 	optional_ptr<const rocksdb::Snapshot> expected_snapshot;
 	idx_t calls = 0;
 	uint32_t fault = 0;
 	bool uncached_empty = false;
+	string synopsis_bytes;
+	idx_t released = 0;
 };
 } // namespace
 
@@ -59,32 +73,50 @@ TEST_CASE("Synopsis cache capacity fallback preserves snapshot and error boundar
 	SECTION("uncached capacity failure does not loop") {
 		fault = 3;
 	}
+	SECTION("decoded value survives pin release") {
+		fault = 4;
+	}
+	SECTION("invalid checksum releases the pin") {
+		fault = 5;
+	}
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	auto core = make_shared_ptr<domain_detail::DomainCore>(FileSystem::GetFileSystem(*db.instance), manager,
 	                                                       TestCreatePath("synopsis-cache-capacity"), 1,
 	                                                       StorageOptions {}, NativeDeltaOptions {});
-	const StorageColumn column {1, LogicalType::BIGINT, false};
+	const auto original = fault >= 4 ? Value(string(100, 'a')) : Value::BIGINT(17);
+	const StorageColumn column {1, original.type(), false};
 	synopsis::ColumnSynopsis summary {1, 0, synopsis::GROUP_PAGE, 1, synopsis::Coverage::SUPPORTED, false, true};
-	summary.minimum = summary.maximum = Value::BIGINT(17);
+	summary.minimum = summary.maximum = original;
 	const auto key = domain_detail::SynopsisKey(1, 1, 1, 1, 0, synopsis::GROUP_PAGE);
 	auto bytes = synopsis::Encode(column, summary, manager.GetBufferAllocator());
 	REQUIRE(core->db->Put(rocksdb::WriteOptions {}, key, bytes).ok());
 	domain_detail::SnapshotCore snapshot(core);
-	summary.minimum = summary.maximum = Value::BIGINT(29);
+	auto snapshot_bytes = std::move(bytes);
+	summary.minimum = summary.maximum = fault >= 4 ? Value(string(100, 'b')) : Value::BIGINT(29);
 	bytes = synopsis::Encode(column, summary, manager.GetBufferAllocator());
 	REQUIRE(core->db->Put(rocksdb::WriteOptions {}, key, bytes).ok());
 	core->db = std::make_unique<SynopsisCacheObserver>(std::move(core->db));
 	auto &observer = static_cast<SynopsisCacheObserver &>(*core->db);
 	observer.fault = fault;
 	observer.expected_snapshot = snapshot.snapshot;
+	if (fault >= 4) {
+		observer.synopsis_bytes = std::move(snapshot_bytes);
+		if (fault == 5) {
+			observer.synopsis_bytes.back() ^= 1;
+		}
+	}
 	auto read = [&]() {
 		return domain_detail::ReadSynopsis(snapshot, nullptr, nullptr, column, 1, 1, 1, 0, synopsis::GROUP_PAGE, 1);
 	};
-	if (fault == 0) {
+	if (fault == 5) {
+		REQUIRE_THROWS_MATCHES(
+		    read(), std::exception,
+		    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Matchers::Contains("Invalid synopsis checksum")));
+	} else if (fault == 0 || fault == 4) {
 		const auto result = read();
-		REQUIRE(result.minimum == Value::BIGINT(17));
-		REQUIRE(result.maximum == Value::BIGINT(17));
+		REQUIRE(result.minimum == original);
+		REQUIRE(result.maximum == original);
 		REQUIRE(observer.uncached_empty);
 	} else if (fault == 2) {
 		REQUIRE_THROWS_MATCHES(
@@ -94,7 +126,8 @@ TEST_CASE("Synopsis cache capacity fallback preserves snapshot and error boundar
 		REQUIRE_THROWS_MATCHES(read(), std::exception,
 		                       ExceptionMatches(ExceptionType::TRANSACTION, Catch::Matchers::Contains("backpressure")));
 	}
-	REQUIRE(observer.calls == (fault == 0 || fault == 3 ? 2 : 1));
+	REQUIRE(observer.released == (fault >= 4 ? 1 : 0));
+	REQUIRE(observer.calls == (fault == 1 || fault == 2 ? 1 : 2));
 }
 
 TEST_CASE("Native SST reclaim retains its original bounded entry separately from Base GC", "[rocks_native_reclaim]") {

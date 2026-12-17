@@ -815,7 +815,7 @@ synopsis::ColumnSynopsis ReadSynopsis(const SnapshotCore &snapshot, const Metada
 	if (metrics) {
 		++metrics->synopsis_gets;
 	}
-	std::optional<string> native;
+	rocksdb::PinnableSlice native;
 	shared_ptr<const string> owned;
 	for (const auto *changes : {pending, overlay}) {
 		if (!changes) {
@@ -830,10 +830,10 @@ synopsis::ColumnSynopsis ReadSynopsis(const SnapshotCore &snapshot, const Metada
 	if (!owned) {
 		auto reads = snapshot.Reads();
 		reads.fill_cache = fill_cache;
-		native = snapshot.domain->Get(reads, key, fill_cache);
+		Require(snapshot.domain->GetPinned(reads, key, native, fill_cache), "Required column synopsis is missing");
 	}
-	Require(owned || native, "Required column synopsis is missing");
-	const auto &bytes = owned ? *owned : *native;
+	// Decoded endpoints own their values before the local pin is released.
+	const auto bytes = owned ? std::string_view(*owned) : native.ToStringView();
 	if (input_bytes) {
 		*input_bytes = key.size() + bytes.size();
 	}

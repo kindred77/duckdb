@@ -794,8 +794,8 @@ struct DomainCore {
 		object_high = Counter('O');
 		opened_transaction_high = transaction_high;
 	}
-	std::optional<string> Get(const rocksdb::ReadOptions &reads, const string &key, bool cache_fallback = false) const {
-		rocksdb::PinnableSlice value;
+	bool GetPinned(const rocksdb::ReadOptions &reads, const string &key, rocksdb::PinnableSlice &value,
+	               bool cache_fallback) const {
 		auto governed = reads;
 		if (governed.rate_limiter_priority == rocksdb::Env::IO_TOTAL) {
 			governed.rate_limiter_priority = rocksdb::Env::IO_USER;
@@ -807,10 +807,17 @@ struct DomainCore {
 			status = db->Get(governed, db->DefaultColumnFamily(), key, &value);
 		}
 		if (status.IsNotFound()) {
-			return std::nullopt;
+			return false;
 		}
 		CheckRead(status);
 		Require(value.size() <= options.max_metadata_bytes, "Storage metadata record exceeds budget");
+		return true;
+	}
+	std::optional<string> Get(const rocksdb::ReadOptions &reads, const string &key) const {
+		rocksdb::PinnableSlice value;
+		if (!GetPinned(reads, key, value, false)) {
+			return std::nullopt;
+		}
 		return string(value.data(), value.size());
 	}
 	string GetRequired(const rocksdb::ReadOptions &reads, const string &key) const {
