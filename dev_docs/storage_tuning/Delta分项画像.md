@@ -2,6 +2,8 @@
 
 ## 双列聚合的估算与实际读取
 
+资格复核见[原迁移 C4 记录](../yihudb_migration/主跟踪文档.md)中 2026-12-10 的 Filter/Get 融合实施计划。rocks_scan.cpp 的 GetStagedFilter 在 PlanStagedSource 前要求 ExactResidualConjunction 成立。它递归拆开 AND，每个非 AND 分量须安全且只引用一个不同的扫描列。packed+spread<3 在同一分量引用两列，即使其他检查通过也不具备该资格。保留原生上层过滤，不扩展迁移合同，也不把缺少该候选归因于成本权重。
+
 2026-12-17，1815a89809d。先复算 locality_null25b2 和 b2r，双列条件在部分更新后返回零行仍解码 512 个 Base 列页，移除字符串聚合降至 384。两轮各核对 120 条查询的算子序列及读数，CBO 开关之间只要求读数和扫描输出一致，算子可不同。
 
 再用 Windows Release 单线程、两 tablet 各 16384 行，每页 256 行。id 为主键，过滤非主键 packed（id 整除 1024）、spread（id 对 32 取余，DOUBLE），按 id%16 分组，计算计数、两列和及可选的 64 字节字符串长度和。依次测初始、全量 packed 加 1 且 spread 改为 31 减原值、删除 id%5=1。每轮 3 状态 × 5 条件 × 2 投影 × CBO 开关，共 60 对原生结果通过。
