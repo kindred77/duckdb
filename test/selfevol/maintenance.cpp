@@ -17,6 +17,20 @@
 using namespace duckdb;
 using namespace duckdb::selfevol;
 
+#ifdef SELFEVOL_TEST_LLVM
+static unique_ptr<Expression> EvaluationPredicate(ClientContext &context) {
+	vector<unique_ptr<Expression>> terms;
+	for (auto type : {ExpressionType::COMPARE_LESSTHAN, ExpressionType::COMPARE_GREATERTHANOREQUALTO,
+	                  ExpressionType::COMPARE_EQUAL}) {
+		auto slot = terms.size() * 2;
+		terms.push_back(BoundComparisonExpression::CreateOnColumns(context, type, LogicalType::INTEGER, slot,
+		                                                           LogicalType::INTEGER, slot + 1));
+	}
+	return BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(terms));
+}
+
+#endif
+
 TEST_CASE("Self evolution maintenance", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -57,7 +71,7 @@ TEST_CASE("Self evolution maintenance", "[.][selfevol]") {
 	REQUIRE(catalog == KernelCatalog::Get(*peer.context));
 	REQUIRE(catalog != KernelCatalog::Get(*isolated.context));
 	REQUIRE_THROWS(catalog->RunMaintenance(*isolated.context));
-	REQUIRE(catalog->RunMaintenance(context).status == MaintenanceStatus::COLD);
+	REQUIRE(catalog->RunMaintenance(context, MaintenanceSource::REPLAY).status == MaintenanceStatus::COLD);
 	auto observe = [&](const Program &graph, const FilterWork &local) {
 		catalog->Commit(graph, 0, local);
 		catalog->Commit(graph, 0, local);
@@ -65,18 +79,18 @@ TEST_CASE("Self evolution maintenance", "[.][selfevol]") {
 	FilterWork tiny;
 	tiny.Add(100, 9, true, 100);
 	observe(other.Graph(), tiny);
-	REQUIRE(catalog->RunMaintenance(context).status == MaintenanceStatus::UNSUPPORTED);
+	REQUIRE(catalog->RunMaintenance(context, MaintenanceSource::REPLAY).status == MaintenanceStatus::UNSUPPORTED);
 	REQUIRE(catalog->LiveSlots() == 0);
 	auto predicate = EvaluationPredicate(context);
 	auto binding = FilterBinding::Lower(*predicate).value();
 	observe(binding.Graph(), small);
-	REQUIRE(catalog->RunMaintenance(context).status == MaintenanceStatus::UNSUPPORTED);
+	REQUIRE(catalog->RunMaintenance(context, MaintenanceSource::REPLAY).status == MaintenanceStatus::UNSUPPORTED);
 
 	observe(binding.Graph(), tiny);
-	REQUIRE(catalog->RunMaintenance(context).status == MaintenanceStatus::UNPROFITABLE);
+	REQUIRE(catalog->RunMaintenance(context, MaintenanceSource::REPLAY).status == MaintenanceStatus::UNPROFITABLE);
 	REQUIRE_FALSE(catalog->Acquire(binding));
 	REQUIRE(catalog->LiveSlots() == 0);
-	REQUIRE(catalog->RunMaintenance(context).status == MaintenanceStatus::COLD);
+	REQUIRE(catalog->RunMaintenance(context, MaintenanceSource::REPLAY).status == MaintenanceStatus::COLD);
 
 	// The fixture knows the single filter's graph. No SQL text enters the
 	// catalog.
@@ -141,7 +155,7 @@ TEST_CASE("Self evolution maintenance", "[.][selfevol]") {
 	            static_cast<unsigned long long>(blocks), static_cast<unsigned long long>(eligible));
 	auto before = catalog->Capture();
 	REQUIRE_FALSE(before.Lookup(binding.Graph()));
-	auto report = catalog->RunMaintenance(context);
+	auto report = catalog->RunMaintenance(context, MaintenanceSource::REPLAY);
 	std::printf("M4_REPORT,%d,%llu,%llu,%.0f,%.0f,%.0f\n", int(report.status),
 	            static_cast<unsigned long long>(measured), static_cast<unsigned long long>(report.elapsed_ns),
 	            report.native_ns, report.fixed_ns, report.savings_ns);
@@ -214,9 +228,9 @@ TEST_CASE("Self evolution maintenance", "[.][selfevol]") {
 	REQUIRE_FALSE(catalog->Acquire(other));
 	REQUIRE_FALSE(KernelCatalog::Get(*isolated.context)->Acquire(binding));
 	observe(binding.Graph(), tiny);
-	REQUIRE(catalog->RunMaintenance(context).status == MaintenanceStatus::REUSED);
+	REQUIRE(catalog->RunMaintenance(context, MaintenanceSource::REPLAY).status == MaintenanceStatus::REUSED);
 	observe(binding.Graph(), small);
-	REQUIRE(catalog->RunMaintenance(context).status == MaintenanceStatus::UNSUPPORTED);
+	REQUIRE(catalog->RunMaintenance(context, MaintenanceSource::REPLAY).status == MaintenanceStatus::UNSUPPORTED);
 	REQUIRE(catalog->Acquire(binding));
 	catalog->Retire(false);
 	auto after = catalog->Capture();
@@ -228,7 +242,7 @@ TEST_CASE("Self evolution maintenance", "[.][selfevol]") {
 	REQUIRE_FALSE(catalog->Acquire(binding));
 	REQUIRE(catalog->LiveSlots() == 1);
 	observe(binding.Graph(), tiny);
-	REQUIRE(catalog->RunMaintenance(context).status == MaintenanceStatus::FULL);
+	REQUIRE(catalog->RunMaintenance(context, MaintenanceSource::REPLAY).status == MaintenanceStatus::FULL);
 	DataChunk input;
 	input.Initialize(context, vector<LogicalType>(6, LogicalType::INTEGER));
 	for (idx_t i = 0; i < 6; i++) {
@@ -243,7 +257,7 @@ TEST_CASE("Self evolution maintenance", "[.][selfevol]") {
 	REQUIRE_FALSE(snapshot.Lookup(binding.Graph()));
 	REQUIRE_FALSE(catalog->Bind(snapshot, *candidate, binding));
 	REQUIRE_THROWS(lease->TrySelect(input, out));
-	REQUIRE(catalog->RunMaintenance(context).status == MaintenanceStatus::INVALID);
+	REQUIRE(catalog->RunMaintenance(context, MaintenanceSource::REPLAY).status == MaintenanceStatus::INVALID);
 	lease.reset();
 	REQUIRE(catalog->LiveSlots() == 1);
 	snapshot = after;

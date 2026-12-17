@@ -7,6 +7,9 @@
 namespace duckdb {
 namespace selfevol {
 
+//! Native queries and explicit replay fixtures own separate windows.
+enum class MaintenanceSource : uint8_t { OBSERVED, REPLAY };
+
 enum class MaintenanceStatus : uint8_t {
 	BUSY,
 	COLD,
@@ -21,6 +24,10 @@ enum class MaintenanceStatus : uint8_t {
 struct MaintenanceReport {
 	MaintenanceStatus status = MaintenanceStatus::COLD;
 	idx_t dropped = 0;
+	idx_t unsupported_blocks = 0;
+	idx_t observed_graphs = 0;
+	idx_t rejected_graphs = 0;
+	std::optional<HotFilter> selected;
 	idx_t version = 0;
 	uint64_t elapsed_ns = 0;
 	idx_t validation_rows = 0;
@@ -60,7 +67,7 @@ public:
 	                             FilterBinding binding) const;
 	//! Convenience for isolated calls outside optimizer search.
 	unique_ptr<KernelLease> Acquire(FilterBinding binding);
-	MaintenanceReport RunMaintenance(ClientContext &context);
+	MaintenanceReport RunMaintenance(ClientContext &context, MaintenanceSource source = MaintenanceSource::OBSERVED);
 	void Retire(bool unsafe);
 	idx_t LiveSlots() const {
 		return live->load();
@@ -72,7 +79,7 @@ private:
 	shared_ptr<std::atomic<idx_t>> live = make_shared_ptr<std::atomic<idx_t>>(0);
 	shared_ptr<KernelVersion> ready;
 	idx_t generation = 0;
-	bool busy = false;
+	mutex maintenance_guard;
 	weak_ptr<KernelVersion> retired;
 	bool quarantined = false;
 };

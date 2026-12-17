@@ -2,8 +2,8 @@
 #include "duckdb/selfevol/catalog/kernel_catalog.hpp"
 namespace duckdb {
 namespace selfevol {
-//! Only the reviewed six-column rule has a validation corpus.
-unique_ptr<Expression> EvaluationPredicate(ClientContext &context);
+//! Rank only graphs covered by the synthetic validation corpus.
+const HotFilter *SelectHotFilter(const WorkloadProfile &profile, MaintenanceReport &report);
 unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilter &hot, MaintenanceReport &report);
 } // namespace selfevol
 } // namespace duckdb

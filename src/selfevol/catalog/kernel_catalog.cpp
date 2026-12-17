@@ -1,4 +1,5 @@
 #include "duckdb/common/exception.hpp"
+#include "duckdb/selfevol/feedback/filter_observation.hpp"
 #include "duckdb/selfevol/maintenance/kernel_evaluation.hpp"
 #include <chrono>
 
@@ -98,36 +99,53 @@ void KernelCatalog::Retire(bool unsafe) {
 	}
 }
 
-MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context) {
+MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, MaintenanceSource source) {
 	if (Get(context).get() != this) {
 		throw InvalidInputException("Foreign maintenance context");
 	}
 	MaintenanceReport report;
+	unique_lock<mutex> task(maintenance_guard, std::try_to_lock);
+	if (!task.owns_lock()) {
+		report.status = MaintenanceStatus::BUSY;
+		return report;
+	}
 	WorkloadProfile frozen;
 	idx_t epoch;
-	shared_ptr<KernelVersion> candidate;
 	{
 		lock_guard<mutex> lock(guard);
 		if (quarantined) {
 			report.status = MaintenanceStatus::INVALID;
 			return report;
 		}
-		if (busy) {
-			report.status = MaintenanceStatus::BUSY;
-			return report;
+		epoch = generation;
+		if (source == MaintenanceSource::REPLAY) {
+			frozen = std::move(profile);
+			profile = WorkloadProfile();
 		}
-		frozen = std::move(profile);
-		profile = WorkloadProfile();
-		report.dropped = frozen.Dropped();
-		auto hot = frozen.HottestNative();
-		if (!hot) {
-			return report;
-		}
-		// The reviewed binary-domain fixture has expected selectivity 3/32.
-		// Decline observations outside its evidence range.
-		auto selectivity = double(hot->work.hits) / hot->work.rows;
-		if (selectivity < 0.08 || selectivity > 0.11) {
+	}
+	auto start = std::chrono::steady_clock::now();
+	if (source == MaintenanceSource::OBSERVED) {
+		// Transfer the entire window. Replaying each entry through Commit would
+		// collapse the number of completed queries to one.
+		auto window = FilterObservation::Take(context);
+		report.unsupported_blocks = window.unsupported_blocks;
+		report.dropped = window.dropped_local;
+		frozen = std::move(window.profile);
+	}
+	report.dropped += frozen.Dropped();
+	auto hot = SelectHotFilter(frozen, report);
+	if (!hot) {
+		if (report.rejected_graphs) {
 			report.status = MaintenanceStatus::UNSUPPORTED;
+		}
+		return report;
+	}
+	report.selected = *hot;
+	shared_ptr<KernelVersion> candidate;
+	{
+		lock_guard<mutex> lock(guard);
+		if (epoch != generation) {
+			report.status = MaintenanceStatus::CANCELLED;
 			return report;
 		}
 		if (ready && ready->code->Graph().Matches(hot->graph)) {
@@ -141,28 +159,17 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context) {
 		}
 		candidate = make_shared_ptr<KernelVersion>();
 		candidate->slot = make_uniq<KernelSlot>(live);
-		epoch = generation;
-		busy = true;
 	}
-	// No catalog lock during compilation, validation, or destruction.
-	auto start = std::chrono::steady_clock::now();
-	auto hot = frozen.HottestNative();
-	try {
-		candidate->code = EvaluateFilter(context, *hot, report);
-		if (candidate->code) {
-			KernelEvidence evidence {hot->work, report.validation_rows, report.native_ns, report.fixed_ns};
-			candidate->descriptor = make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence});
-		}
-	} catch (...) {
-		lock_guard<mutex> lock(guard);
-		busy = false;
-		throw;
+	// The task mutex is never acquired by lookup, binding or query execution.
+	candidate->code = EvaluateFilter(context, *hot, report);
+	if (candidate->code) {
+		KernelEvidence evidence {hot->work, report.validation_rows, report.native_ns, report.fixed_ns};
+		candidate->descriptor = make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence});
 	}
 	report.elapsed_ns =
 	    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
 	{
 		lock_guard<mutex> lock(guard);
-		busy = false;
 		if (epoch != generation) {
 			report.status = MaintenanceStatus::CANCELLED;
 		} else if (candidate->code) {

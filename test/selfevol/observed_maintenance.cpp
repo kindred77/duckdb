@@ -1,0 +1,123 @@
+#include "catch.hpp"
+#include "duckdb/selfevol/catalog/kernel_catalog.hpp"
+#include "duckdb/selfevol/feedback/filter_observation.hpp"
+#include "test_helpers.hpp"
+#include <cstdio>
+
+using namespace duckdb;
+using namespace duckdb::selfevol;
+
+TEST_CASE("Self evolution observed maintenance", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection workload(db), driver(db);
+	auto &context = *driver.context;
+	REQUIRE_NO_FAIL(workload.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(workload.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(driver.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(workload.Query("CREATE TABLE events AS SELECT (hash(i*6+1)%2)::INT "
+	                               "a,(hash(i*6+2)%2)::INT b,(hash(i*6+3)%2)::INT "
+	                               "c,(hash(i*6+4)%2)::INT d,(hash(i*6+5)%2)::INT "
+	                               "e,(hash(i*6+6)%2)::INT f FROM range(2000000) t(i)"));
+	REQUIRE_NO_FAIL(workload.Query("CREATE TABLE small_events AS SELECT * FROM events LIMIT 16384"));
+	REQUIRE_NO_FAIL(workload.Query("CREATE TABLE invalid_events AS SELECT "
+	                               "NULLIF(a,1) AS a,b,c,d,e,f FROM events"));
+	const string sql = "SELECT count(*) FROM events WHERE a=b AND c>d AND e<=f";
+	auto execute = [&](const string &statement) {
+		auto result = workload.Query(statement);
+		REQUIRE_FALSE(result->HasError());
+		auto chunk = result->Fetch();
+		REQUIRE(chunk);
+		return chunk->data[0].Values<int64_t>()[0].GetValue();
+	};
+	auto catalog = KernelCatalog::Get(context);
+	auto expected = execute(sql);
+	REQUIRE(catalog->RunMaintenance(context).status == MaintenanceStatus::COLD);
+	FilterObservation::Enable(*workload.context);
+	REQUIRE(execute(sql) == expected);
+	auto single = catalog->RunMaintenance(context);
+	REQUIRE(single.status == MaintenanceStatus::COLD);
+	REQUIRE(single.observed_graphs == 1);
+	REQUIRE(single.validation_rows == 0);
+	for (int i = 0; i < 2; i++) {
+		execute("SELECT count(*) FROM invalid_events WHERE a=b AND c>d AND e<=f");
+	}
+	auto ineligible = catalog->RunMaintenance(context);
+	REQUIRE(ineligible.observed_graphs == 1);
+	REQUIRE(ineligible.status == MaintenanceStatus::COLD);
+	REQUIRE(ineligible.validation_rows == 0);
+
+	const string unsupported = "SELECT count(*) FROM events WHERE a=b AND c=d AND e=f";
+	execute(unsupported);
+	execute(unsupported);
+	auto rejected = catalog->RunMaintenance(context);
+	REQUIRE(rejected.status == MaintenanceStatus::UNSUPPORTED);
+	REQUIRE(rejected.rejected_graphs == 1);
+	REQUIRE(rejected.validation_rows == 0);
+	REQUIRE(catalog->LiveSlots() == 0);
+
+	// Two eligible graphs, a frequent out-of-corpus graph and a non-lowerable
+	// filter.
+	for (int i = 0; i < 10; i++) {
+		execute(unsupported);
+	}
+	for (int i = 0; i < 2; i++) {
+		execute("SELECT count(*) FROM small_events WHERE a<b AND c>=d AND e=f");
+	}
+	execute("SELECT count(*) FROM events WHERE a<b");
+	for (int i = 0; i < 8; i++) {
+		REQUIRE(execute(sql) == expected);
+	}
+	FilterObservation::Disable(*workload.context);
+	auto before = catalog->Capture();
+	REQUIRE(catalog->RunMaintenance(context, MaintenanceSource::REPLAY).status == MaintenanceStatus::COLD);
+	auto report = catalog->RunMaintenance(context);
+	REQUIRE(report.observed_graphs == 3);
+	REQUIRE(report.rejected_graphs == 1);
+	REQUIRE(report.unsupported_blocks > 0);
+	REQUIRE(report.dropped == 0);
+	REQUIRE(report.selected);
+	auto &hot = *report.selected;
+	auto &work = hot.work;
+	REQUIRE(work.executions == 8);
+	REQUIRE(work.rows == 16000000);
+	REQUIRE(work.hits == 8 * idx_t(expected));
+	REQUIRE(work.eligible_rows == work.rows);
+	REQUIRE(work.eligible_ns > 0);
+	REQUIRE(report.validation_rows == 4 * 64 * STANDARD_VECTOR_SIZE);
+	REQUIRE_FALSE(before.Lookup(hot.graph));
+	REQUIRE(catalog->RunMaintenance(context).status == MaintenanceStatus::COLD);
+	std::printf("M52_REPORT,%d,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%.0f,%.0f,%.0f\n", int(report.status),
+	            static_cast<unsigned long long>(hot.graph.Fingerprint()),
+	            static_cast<unsigned long long>(work.executions), static_cast<unsigned long long>(work.rows),
+	            static_cast<unsigned long long>(work.hits), static_cast<unsigned long long>(work.eligible_blocks),
+	            static_cast<unsigned long long>(work.eligible_ns), static_cast<unsigned long long>(report.elapsed_ns),
+	            static_cast<unsigned long long>(report.version), report.native_ns, report.fixed_ns, report.savings_ns);
+	std::fflush(stdout);
+	auto after = catalog->Capture();
+	auto candidate = after.Lookup(hot.graph);
+	if (report.status == MaintenanceStatus::UNPROFITABLE) {
+		REQUIRE(report.savings_ns <= report.elapsed_ns);
+		REQUIRE_FALSE(candidate);
+		REQUIRE(catalog->LiveSlots() == 0);
+		return;
+	}
+	REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
+	REQUIRE(report.savings_ns > report.elapsed_ns);
+	REQUIRE(candidate);
+	REQUIRE(candidate->version == report.version);
+	REQUIRE(candidate->evidence.native_window.executions == 8);
+	REQUIRE(candidate->evidence.native_window.eligible_ns == work.eligible_ns);
+	FilterObservation::Enable(*workload.context);
+	REQUIRE(execute(sql) == expected);
+	REQUIRE(execute(sql) == expected);
+	FilterObservation::Disable(*workload.context);
+	auto reuse = catalog->RunMaintenance(context);
+	REQUIRE(reuse.status == MaintenanceStatus::REUSED);
+	REQUIRE(reuse.version == report.version);
+	REQUIRE(reuse.validation_rows == 0);
+	REQUIRE(reuse.selected->work.executions == 2);
+	REQUIRE(candidate->evidence.native_window.executions == 8);
+	catalog->Retire(false);
+	REQUIRE_FALSE(catalog->Capture().Lookup(hot.graph));
+	REQUIRE(after.Lookup(hot.graph) == candidate);
+}

@@ -10,19 +10,80 @@
 
 namespace duckdb {
 namespace selfevol {
-unique_ptr<Expression> EvaluationPredicate(ClientContext &context) {
+namespace {
+// Three comparisons on six different columns. For independent binary
+// columns one strict, one inclusive and one equality yield 3/32 hits.
+bool HasValidationCorpus(const Program &graph) {
+	const auto &region = graph.GetRegion();
+	if (region.constant_count || region.column_count != 6) {
+		return false;
+	}
+	idx_t strict = 0, inclusive = 0, equal = 0;
+	for (auto &node : region.nodes) {
+		if (node.kind != SuboperatorType::COMPARE) {
+			continue;
+		}
+		switch (node.comparison) {
+		case ExpressionType::COMPARE_EQUAL:
+			++equal;
+			break;
+		case ExpressionType::COMPARE_LESSTHAN:
+		case ExpressionType::COMPARE_GREATERTHAN:
+			++strict;
+			break;
+		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+			++inclusive;
+			break;
+		default:
+			return false;
+		}
+	}
+	return strict == 1 && inclusive == 1 && equal == 1;
+}
+
+unique_ptr<Expression> EvaluationPredicate(ClientContext &context, const Program &graph) {
+	const auto &nodes = graph.GetRegion().nodes;
 	vector<unique_ptr<Expression>> terms;
-	for (auto type : {ExpressionType::COMPARE_LESSTHAN, ExpressionType::COMPARE_GREATERTHANOREQUALTO,
-	                  ExpressionType::COMPARE_EQUAL}) {
-		auto slot = terms.size() * 2;
-		terms.push_back(BoundComparisonExpression::CreateOnColumns(context, type, LogicalType::INTEGER, slot,
-		                                                           LogicalType::INTEGER, slot + 1));
+	for (auto &node : nodes) {
+		if (node.kind != SuboperatorType::COMPARE) {
+			continue;
+		}
+		auto left = nodes[node.inputs[0].index].slot;
+		auto right = nodes[node.inputs[1].index].slot;
+		terms.push_back(BoundComparisonExpression::CreateOnColumns(context, node.comparison, LogicalType::INTEGER, left,
+		                                                           LogicalType::INTEGER, right));
 	}
 	return BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(terms));
 }
+} // namespace
+
+const HotFilter *SelectHotFilter(const WorkloadProfile &profile, MaintenanceReport &report) {
+	const HotFilter *best = nullptr;
+	report.observed_graphs = profile.Entries().size();
+	for (auto &entry : profile.Entries()) {
+		auto &work = entry.work;
+		if (entry.version || work.executions < 2 || !work.eligible_ns || !work.rows) {
+			continue;
+		}
+		const auto selectivity = double(work.hits) / work.rows;
+		if (selectivity < 0.08 || selectivity > 0.11 || !HasValidationCorpus(entry.graph)) {
+			++report.rejected_graphs;
+			continue;
+		}
+		if (!best || work.eligible_ns > best->work.eligible_ns) {
+			best = &entry;
+		}
+	}
+	return best;
+}
 
 unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilter &hot, MaintenanceReport &report) {
-	auto predicate = EvaluationPredicate(context);
+	if (!HasValidationCorpus(hot.graph)) {
+		report.status = MaintenanceStatus::UNSUPPORTED;
+		return nullptr;
+	}
+	auto predicate = EvaluationPredicate(context, hot.graph);
 	auto binding = FilterBinding::Lower(*predicate);
 	if (!binding || !binding->Graph().Matches(hot.graph)) {
 		report.status = MaintenanceStatus::UNSUPPORTED;
