@@ -724,10 +724,10 @@ vector<std::optional<PrimaryLocation>>
 ResolveRows(const SnapshotCore &snapshot, const MetadataChanges *finished, const MetadataChanges *pending,
             TableId table, TabletId tablet, std::span<const std::string_view> keys,
             const std::function<void(const StorageRowGroupInfo &)> &on_group = {},
-            optional_ptr<vector<string>> insert_keys = nullptr) {
+            optional_ptr<vector<string>> index_keys = nullptr) {
 	vector<std::optional<PrimaryLocation>> locations(keys.size());
-	if (insert_keys) {
-		insert_keys->resize(keys.size());
+	if (index_keys) {
+		index_keys->resize(keys.size());
 	}
 	vector<string> native_keys;
 	vector<idx_t> native_probes;
@@ -750,8 +750,8 @@ ResolveRows(const SnapshotCore &snapshot, const MetadataChanges *finished, const
 		if (!private_key) {
 			native_keys.push_back(std::move(key));
 			native_probes.push_back(probe);
-		} else if (insert_keys) {
-			(*insert_keys)[probe] = std::move(key);
+		} else if (index_keys) {
+			(*index_keys)[probe] = std::move(key);
 		}
 	}
 	if (!native_keys.empty()) {
@@ -759,8 +759,8 @@ ResolveRows(const SnapshotCore &snapshot, const MetadataChanges *finished, const
 		                                       snapshot.Reads(), native_keys);
 		for (idx_t i = 0; i < native_probes.size(); ++i) {
 			locations[native_probes[i]] = native[i];
-			if (insert_keys) {
-				(*insert_keys)[native_probes[i]] = std::move(native_keys[i]);
+			if (index_keys) {
+				(*index_keys)[native_probes[i]] = std::move(native_keys[i]);
 			}
 		}
 	}
@@ -1024,7 +1024,7 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
                            std::span<const RowTarget> targets, const TabletMetadata &policy,
                            optional_ptr<const MutationColumns> batch_columns,
                            std::span<const uint32_t> append_page_bytes = {}, uint64_t append_bytes = 0,
-                           std::span<string> encoded_targets = {},
+                           std::span<string> encoded_targets = {}, std::span<string> delete_keys = {},
                            const std::function<void(RowGroupId, idx_t, const DataChunk &)> &rewrite_output = {}) {
 	auto &logger = Logger::Get(transaction.snapshot->domain->manager.GetDatabase());
 	MutationStageProfiler stage_profile(logger);
@@ -1105,6 +1105,7 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 		Require(keys.size() == count, "Missing destination tablet for primary keys");
 	} else {
 		Require(encoded_targets.size() == count, "Mutation batch is missing its validated targets");
+		Require(kind != MutationKind::DELETE || delete_keys.size() == count, "Missing resolved delete keys");
 	}
 	struct Group {
 		vector<DeltaPosition> positions;
@@ -1130,10 +1131,7 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 			}
 		}
 		if (kind != MutationKind::UPDATE) {
-			auto key = kind == MutationKind::INSERT
-			               ? std::move(keys[index])
-			               : EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, domain.catalog, table_id, tablet},
-			                                       targets[index].identity.encoded_primary_key);
+			auto &key = kind == MutationKind::INSERT ? keys[index] : delete_keys[index];
 			Require(location.row_group_id > 0 && location.row_group_id < UINT32_MAX && location.ordinal < UINT32_MAX,
 			        "Original primary location capacity exceeded");
 			using Location = migration::codec::RowLocation;
@@ -1517,6 +1515,7 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 	stage_profile.Mark(0);
 	unique_ptr<Reservation> lookup_metadata;
 	vector<string> encoded_targets;
+	vector<string> delete_keys;
 	if (kind != MutationKind::INSERT) {
 		const auto limit = transaction.Budget();
 		const auto key_limit = domain.options.max_metadata_bytes - ROW_TARGET_FIXED_BYTES;
@@ -1546,8 +1545,8 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 			        "A storage statement targeted the same row more than once");
 			probes.push_back(target.identity.encoded_primary_key);
 		}
-		const auto resolved =
-		    ResolveRows(*transaction.snapshot, &transaction.finished, &transaction.pending, table, tablet, probes);
+		const auto resolved = ResolveRows(*transaction.snapshot, &transaction.finished, &transaction.pending, table,
+		                                  tablet, probes, {}, kind == MutationKind::DELETE ? &delete_keys : nullptr);
 		for (idx_t i = 0; i < count; ++i) {
 			const auto &target = targets[i];
 			const auto &location = resolved[i];
@@ -1581,7 +1580,9 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 		               kind == MutationKind::INSERT ? std::span<const RowTarget>() : targets.subspan(offset, length),
 		               policy, &validated, page_sizes, page_bytes,
 		               kind == MutationKind::INSERT ? std::span<string>()
-		                                            : std::span<string>(encoded_targets).subspan(offset, length));
+		                                            : std::span<string>(encoded_targets).subspan(offset, length),
+		               kind == MutationKind::DELETE ? std::span<string>(delete_keys).subspan(offset, length)
+		                                            : std::span<string>());
 		offset += length;
 	}
 	stage_profile.Mark(2);
@@ -3533,7 +3534,7 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 					part = {current_input, first + replay_first, replay_last - replay_first + 1, length};
 					const auto active = SelectAppendGroup(transaction, table_id, tablet, length, bytes);
 					StageGroupData(transaction, table_id, tablet, active, MutationKind::INSERT, batch, columns, {},
-					               policy, nullptr, sizes, bytes, {}, append_rewrite);
+					               policy, nullptr, sizes, bytes, {}, {}, append_rewrite);
 					output_rows += length;
 					offset += length;
 				}

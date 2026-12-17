@@ -1,5 +1,23 @@
 # 无 ACK 窗口请求审计
 
+## DELETE 复用位置查找的索引键
+
+2026-12-17，d6597b3f8f4。ResolveRows 已为 INSERT 按探测顺序移交目标 tablet 的键。DELETE 也在同一 tablet 完成位置查找，现将其编码键随目标按相同 offset、length 切片。私有键按输入序号存放，MultiGet 的键在读取完成后按 native_probes 移交。StageGroupData 仍先检查组号、重复目标和位置容量，再将键移入 pending.primary。成功删除 N 行，组内不再额外编码 N 次主键索引键。UPDATE 不取键，重写入口仍为 INSERT。
+
+沿用 PrimaryLookupBytes 的两份载荷，一份行目标，另一份索引键。原生键与私有键按输入行互斥，移交后不保留独立载荷副本。多一组字符串槽位，沿用原每行固定预留。事务持有的键和 bitmap 仍按原暂存规则计费。未修改预算、可见性校验、持久化格式或冲突顺序。
+
+沿用下节 512 行夹具，A 为冻结 stage40b，B 为 stage41b。F:/db_test_data/storage_tuning_20261213 下 runs/stage41 后缀 a、b、br、ar，另补 rev0 至 rev3（BAAB）。第一组 BIGINT 的 B 两次 UPDATE 对照 831.9、576.5 µs，明显偏离 A 的 477.1、480.9 µs，保留该组记录。反序复测各轮 DELETE 暂存中位数如下，单位 µs。
+
+| 主键 | B | A | A 复测 | B 复测 |
+| --- | ---: | ---: | ---: | ---: |
+| BIGINT | 524.0 | 572.7 | 561.8 | 515.0 |
+| VARCHAR 64 B | 626.1 | 674.0 | 655.9 | 593.7 |
+| VARCHAR 1024 B | 1261.2 | 1300.2 | 1313.4 | 1204.9 |
+
+同批次序号的 DELETE 减 UPDATE，八轮各取 12 个配对差值中位数。BIGINT 为 A 91.1–96.6、B 41.9–70.1 µs，64 B 为 A 85.9–89.7、B 37.4–55.9 µs，1024 B 为 A 100.6–104.5、B 38.4–42.4 µs。差值反映两条路径的相对变化，包含各自 bitmap 与 Delta 处理，不能作为纯编码耗时。复算脚本 evidence/pk_dense_check_20261217a/stage41paired.py。冻结与内存检查通过，未测提交或 SQL 墙钟。
+
+撤下临时基准后 stage41green 38 项通过，零跳过。扩展查重用例，在已提交键之间插入私有键后混合删除，检查事务内可见性、未操作键和回滚。另含跨 RG 提交、旧快照、低预算及 SQL 行目标。
+
 ## UPDATE 和 DELETE 共用批内行目标编码
 
 2026-12-17，基于 2ec405aec2d，Windows Release。StageData 在 PrimaryLookupBytes 准入后按输入顺序检查同批主键、语句内已操作目标，并执行 ResolveRows 和全部身份、位置核对。批内集合借用只在调用内有效的主键视图。保留 EncodeRowTarget 的完整结果，按原 RG 连续段切片，StageGroupData 核对组号后移入 statement_targets，保留插入失败检查和主键不可更改检查。原整批校验在任何分组写入前完成。无需再复制整个 RowTarget 或重复核对同一份 resolved。重写只进入 INSERT 分支。调用结束后仍由事务持有独立编码。

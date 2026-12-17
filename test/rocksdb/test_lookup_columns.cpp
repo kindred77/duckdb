@@ -60,6 +60,30 @@ TEST_CASE("Insert retains destination index keys across private deletes and nati
 		REQUIRE(result.batch.GetValue(1, row) == mixed.GetValue(1, row));
 	}
 	REQUIRE_FALSE(current->Lookup(table, 2, key));
+	// Mix an uncommitted insert with committed probes on either side of it.
+	auto remove = domain.Begin();
+	DataChunk extra;
+	Rows(extra, allocator, {{5, 50}});
+	remove->BeginStatement();
+	remove->Stage(table, 1, MutationKind::INSERT, extra, BOTH);
+	remove->FinishStatement();
+	vector<RowTarget> targets;
+	for (int64_t id : {3, 5, 2}) {
+		auto row = remove->Lookup(table, 1, EncodePrimaryKey(id));
+		REQUIRE(row);
+		targets.push_back(*row);
+	}
+	remove->BeginStatement();
+	remove->Stage(table, 1, MutationKind::DELETE, empty, {}, targets);
+	remove->FinishStatement();
+	for (const auto &row : targets) {
+		REQUIRE_FALSE(remove->Lookup(table, 1, row.identity.encoded_primary_key));
+	}
+	REQUIRE(remove->Lookup(table, 1, EncodePrimaryKey(int64_t(1))));
+	remove->Rollback();
+	auto restored = domain.CaptureSnapshot();
+	REQUIRE(restored->LookupColumns(table, 1, mixed.data[0], VALUE_ONLY).positions == result.positions);
+	REQUIRE_FALSE(restored->Lookup(table, 1, EncodePrimaryKey(int64_t(5))));
 	auto duplicate = domain.Begin();
 	duplicate->BeginStatement();
 	REQUIRE_THROWS_MATCHES(
