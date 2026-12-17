@@ -776,31 +776,44 @@ struct NativePhysicalCandidateProvider::State {
 		return parameters;
 	}
 
-	shared_ptr<const NativeCandidateParameters> Register(GroupExpressionId expression,
-	                                                     NativePhysicalImplementation implementation,
-	                                                     const OrderSpec &order, idx_t estimated_cardinality,
-	                                                     NativeCandidateWork &work, NativeCandidateProgram program = {},
-	                                                     bool alternate = false) {
-		auto hash = CombineHash(Hash(expression.index), Hash(memo.GetVersion()));
-		hash = CombineHash(hash, Hash(estimated_cardinality));
-		hash = CombineHash(hash, Hash(static_cast<uint8_t>(implementation)));
-		if (alternate) {
-			hash = CombineHash(hash, Hash(alternate));
+	struct RegistrationProgress {
+		hash_t hash = 0;
+		idx_t key = 0;
+		idx_t existing = 0;
+	};
+
+	shared_ptr<const NativeCandidateParameters>
+	Register(GroupExpressionId expression, NativePhysicalImplementation implementation, const OrderSpec &order,
+	         idx_t estimated_cardinality, NativeCandidateWork &work, NativeCandidateProgram &&program = {},
+	         bool alternate = false, optional_ptr<RegistrationProgress> progress = nullptr) {
+		RegistrationProgress scratch;
+		auto &cursor = progress ? *progress : scratch;
+		auto &hash = cursor.hash;
+		if (!cursor.key) {
+			hash = CombineHash(Hash(expression.index), Hash(memo.GetVersion()));
+			hash = CombineHash(hash, Hash(estimated_cardinality));
+			hash = CombineHash(hash, Hash(static_cast<uint8_t>(implementation)));
+			if (alternate) {
+				hash = CombineHash(hash, Hash(alternate));
+			}
 		}
-		for (auto &key : order.keys) {
+		for (; cursor.key < order.keys.size(); cursor.key++) {
+			auto &key = order.keys[cursor.key];
 			work.Step();
 			hash = CombineHash(hash, Hash(key.slot));
 			hash = CombineHash(hash, Hash(static_cast<uint8_t>(key.direction)));
 			hash = CombineHash(hash, Hash(static_cast<uint8_t>(key.null_order)));
 			hash = CombineHash(hash, Hash(key.collation.c_str(), key.collation.size()));
 		}
-		hash = CombineHash(hash, Hash(static_cast<uint8_t>(order.keys.empty() ? PropertyScope::LOCAL : order.scope)));
+		auto bucket =
+		    CombineHash(hash, Hash(static_cast<uint8_t>(order.keys.empty() ? PropertyScope::LOCAL : order.scope)));
 		// Reuse identities for parameter-free operators and normalized sort keys.
 		const bool reusable = std::holds_alternative<std::monostate>(program) ||
 		                      std::holds_alternative<vector<BoundOrderByNode>>(program);
-		auto found = reusable_parameters.find(hash);
+		auto found = reusable_parameters.find(bucket);
 		if (reusable && found != reusable_parameters.end()) {
-			for (const auto &existing : found->second) {
+			for (; cursor.existing < found->second.size(); cursor.existing++) {
+				const auto &existing = found->second[cursor.existing];
 				work.Step();
 				if (existing->expression == expression && existing->implementation == implementation &&
 				    IsAlternateNativePhysicalOperator(existing->physical_operator) == alternate &&
@@ -814,7 +827,7 @@ struct NativePhysicalCandidateProvider::State {
 		auto parameters = FreezeCandidateParameters(expression, implementation, order, estimated_cardinality,
 		                                            std::move(program), alternate);
 		if (reusable) {
-			reusable_parameters[hash].push_back(parameters);
+			reusable_parameters[bucket].push_back(parameters);
 		}
 		return parameters;
 	}
@@ -856,26 +869,35 @@ struct NativePhysicalCandidateProvider::State {
 		return entry->second;
 	}
 
+	struct SortCostProgress {
+		vector<LogicalType> types;
+		unique_ptr<ColumnBindingResolver> resolver;
+		vector<BoundOrderByNode> orders;
+	};
+
 	void PrepareSortCost(const vector<BoundOrderByNode> &orders, const vector<PropertyColumn> &columns,
-	                     vector<ColumnBinding> bindings, vector<idx_t> projections, NativeCandidateWork &work,
-	                     CostInput &cost) {
+	                     vector<ColumnBinding> &&bindings, vector<idx_t> projections, NativeCandidateWork &work,
+	                     CostInput &cost, optional_ptr<SortCostProgress> progress = nullptr) {
 		if (orders.empty()) {
 			cost.operation = CostOperation::PASS_THROUGH;
 			return;
 		}
-		vector<LogicalType> types;
-		for (auto &column : columns) {
+
+		SortCostProgress scratch;
+		auto &cursor = progress ? *progress : scratch;
+		while (cursor.types.size() < columns.size()) {
 			work.Step();
-			types.push_back(column.type);
+			cursor.types.push_back(columns[cursor.types.size()].type);
 		}
-		ColumnBindingResolver resolver(std::move(bindings), types);
-		vector<BoundOrderByNode> resolved_orders;
-		for (auto &order : orders) {
+		if (!cursor.resolver) {
+			cursor.resolver = make_uniq<ColumnBindingResolver>(std::move(bindings), cursor.types);
+		}
+		while (cursor.orders.size() < orders.size()) {
 			work.Step();
-			resolved_orders.push_back(order.Copy());
-			resolver.VisitExpression(&resolved_orders.back().expression);
+			cursor.orders.push_back(orders[cursor.orders.size()].Copy());
+			cursor.resolver->VisitExpression(&cursor.orders.back().expression);
 		}
-		duckdb::Sort sort(context, resolved_orders, types, std::move(projections));
+		duckdb::Sort sort(context, cursor.orders, cursor.types, std::move(projections));
 		cost.sort_key_bytes = double(sort.GetKeyLayout().GetRowWidth());
 		cost.sort_payload_bytes = double(sort.GetPayloadLayout().GetRowWidth());
 		cost.variable_state = !sort.GetKeyLayout().AllConstant() || !sort.GetPayloadLayout().AllConstant();
@@ -3731,7 +3753,22 @@ struct NativePhysicalCandidateProvider::State {
 		};
 	}
 
+	struct SortProgress {
+		vector<PropertyColumn> columns;
+		double collation_functions = 0;
+		unique_ptr<Expression> expression;
+		vector<reference<const Expression>> pending;
+		NativeCandidateProgram program = vector<BoundOrderByNode>();
+		vector<ColumnBinding> bindings;
+		SortCostProgress cost;
+		RegistrationProgress registration;
+		optional<SearchCandidate> candidate;
+		idx_t estimated_rows = 0;
+		bool cost_ready = false;
+	};
+
 	struct CandidateLayout {
+		unique_ptr<SortProgress> sort;
 		optional<MemoSlotMapping> outputs;
 		optional<MemoSlotMapping> child_slots;
 		Memo::SlotMappingProgress walk;
@@ -3750,6 +3787,7 @@ struct NativePhysicalCandidateProvider::State {
 	};
 
 	struct Preparation {
+		GroupId group;
 		idx_t version;
 		GroupExpressionId physical;
 		RequiredProperties required;
@@ -4760,85 +4798,112 @@ struct NativePhysicalCandidateProvider::State {
 	}
 
 	optional<SearchCandidate> Sort(GroupId group, const RequiredProperties &required,
-	                               const SearchEnvironment &environment, NativeCandidateWork &work) {
+	                               const SearchEnvironment &environment, NativeCandidateWork &work,
+	                               optional_ptr<CandidateLayout> resume = nullptr) {
 		if (required.order.keys.empty() || !required.single_value_partitions.empty()) {
 			return nullopt;
 		}
-		auto columns = Columns(group, work);
-		double collation_functions = 0;
-		vector<BoundOrderByNode> enforced_keys;
-		for (auto &key : required.order.keys) {
-			work.Step();
-			if (key.slot >= columns.size()) {
+
+		SortProgress scratch;
+		if (resume && !resume->sort)
+			resume->sort = make_uniq<SortProgress>();
+		auto &cursor = resume ? *resume->sort : scratch;
+		auto &columns = cursor.columns;
+		auto &collation_functions = cursor.collation_functions;
+		if (!cursor.candidate) {
+			AppendColumns(group, work, columns);
+			auto &enforced_keys = std::get<vector<BoundOrderByNode>>(cursor.program);
+			while (enforced_keys.size() < required.order.keys.size()) {
+				auto &key = required.order.keys[enforced_keys.size()];
+				auto &expression = cursor.expression;
+				auto &pending = cursor.pending;
+				if (!expression) {
+					work.Step();
+					if (key.slot >= columns.size()) {
+						return nullopt;
+					}
+					auto comparison_type = columns[key.slot].type;
+					if (!key.collation.empty()) {
+						if (comparison_type.id() != LogicalTypeId::VARCHAR) {
+							return nullopt;
+						}
+						comparison_type = LogicalType::VARCHAR_COLLATION(key.collation);
+					}
+					expression = make_uniq<BoundColumnRefExpression>(
+					    columns[key.slot].type, ColumnBinding(TableIndex(0), ProjectionIndex(key.slot)));
+					ExpressionBinder::PushCollation(context, expression, comparison_type);
+					pending.emplace_back(*expression);
+				}
+				while (!pending.empty()) {
+					work.Step();
+					auto &current = pending.back().get();
+					pending.pop_back();
+					if (current.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+						collation_functions = NativeCandidateAdd(collation_functions, 1);
+					}
+					ExpressionIterator::EnumerateChildren(
+					    current, [&](const Expression &child) { pending.emplace_back(child); });
+				}
+				enforced_keys.emplace_back(key.direction, key.null_order, std::move(expression));
+			}
+			auto properties = NativeCandidateProperties(columns);
+			properties.order = required.order;
+			properties.single_source = true;
+			properties.native_single_source = true;
+			SetNativeSourceProperties(properties, {OrderPreservationType::FIXED_ORDER, true}, preserve_insertion_order);
+			if (!properties.Satisfies(required, environment.topology)) {
 				return nullopt;
 			}
-			auto comparison_type = columns[key.slot].type;
-			if (!key.collation.empty()) {
-				if (comparison_type.id() != LogicalTypeId::VARCHAR) {
-					return nullopt;
+			cursor.candidate.emplace();
+			auto &result = *cursor.candidate;
+			result.physical_operator = EncodeNativePhysicalOperator(NativePhysicalImplementation::ORDER);
+			result.expression = memo.GetRepresentativeExpressionId(group);
+			result.children = {group};
+			result.enforcer = true;
+			RequiredProperties child;
+			child.columns = columns;
+			result.child_request = [child](idx_t index, const OptimizationContextKey &,
+			                               const vector<shared_ptr<const CostContext>> &) {
+				if (index) {
+					throw InternalException("Invalid native sort enforcer child");
 				}
-				comparison_type = LogicalType::VARCHAR_COLLATION(key.collation);
-			}
-			unique_ptr<Expression> expression = make_uniq<BoundColumnRefExpression>(
-			    columns[key.slot].type, ColumnBinding(TableIndex(0), ProjectionIndex(key.slot)));
-			ExpressionBinder::PushCollation(context, expression, comparison_type);
-			vector<reference<const Expression>> pending {*expression};
-			while (!pending.empty()) {
-				work.Step();
-				auto &current = pending.back().get();
-				pending.pop_back();
-				if (current.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
-					collation_functions = NativeCandidateAdd(collation_functions, 1);
+				return ChildOptimizationRequest(child);
+			};
+			result.derive = [properties](const RequiredProperties &,
+			                             const vector<reference<const DerivedProperties>> &) {
+				return properties;
+			};
+			auto estimate = statistics.GetExpressionEstimate(result.expression);
+			result.cost.operation = CostOperation::SORT;
+			result.cost.output = EstimateRelation(estimate);
+			result.cost.extra_cpu_work =
+			    MinValue(std::numeric_limits<double>::max(), collation_functions * result.cost.output.global_rows);
+			result.cost.inputs = {result.cost.output};
+
+			cursor.estimated_rows = estimate.estimated_rows;
+		}
+		auto &result = *cursor.candidate;
+		if (!cursor.cost_ready) {
+			if (!cursor.cost.resolver) {
+				while (cursor.bindings.size() < columns.size()) {
+					work.Step();
+					cursor.bindings.emplace_back(TableIndex(0), ProjectionIndex(cursor.bindings.size()));
 				}
-				ExpressionIterator::EnumerateChildren(current,
-				                                      [&](const Expression &child) { pending.emplace_back(child); });
 			}
-			enforced_keys.emplace_back(key.direction, key.null_order, std::move(expression));
+			PrepareSortCost(std::get<vector<BoundOrderByNode>>(cursor.program), columns, std::move(cursor.bindings), {},
+			                work, result.cost, cursor.cost);
+			result.cost.topology = environment.topology;
+			cursor.cost_ready = true;
 		}
-		auto properties = NativeCandidateProperties(columns);
-		properties.order = required.order;
-		properties.single_source = true;
-		properties.native_single_source = true;
-		SetNativeSourceProperties(properties, {OrderPreservationType::FIXED_ORDER, true}, preserve_insertion_order);
-		if (!properties.Satisfies(required, environment.topology)) {
-			return nullopt;
+		if (!result.native_parameters) {
+			BindNativeParameters(result, Register(result.expression, NativePhysicalImplementation::ORDER,
+			                                      required.order, cursor.estimated_rows, work,
+			                                      std::move(cursor.program), false, cursor.registration));
 		}
-		SearchCandidate result;
-		result.physical_operator = EncodeNativePhysicalOperator(NativePhysicalImplementation::ORDER);
-		result.expression = memo.GetRepresentativeExpressionId(group);
-		result.children = {group};
-		result.enforcer = true;
-		RequiredProperties child;
-		child.columns = columns;
-		result.child_request = [child](idx_t index, const OptimizationContextKey &,
-		                               const vector<shared_ptr<const CostContext>> &) {
-			if (index) {
-				throw InternalException("Invalid native sort enforcer child");
-			}
-			return ChildOptimizationRequest(child);
-		};
-		result.derive = [properties](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
-			return properties;
-		};
-		auto estimate = statistics.GetExpressionEstimate(result.expression);
-		result.cost.operation = CostOperation::SORT;
-		result.cost.output = EstimateRelation(estimate);
-		result.cost.extra_cpu_work =
-		    MinValue(std::numeric_limits<double>::max(), collation_functions * result.cost.output.global_rows);
-		result.cost.inputs = {result.cost.output};
-		vector<ColumnBinding> bindings;
-		for (idx_t i = 0; i < columns.size(); i++) {
-			work.Step();
-			bindings.emplace_back(TableIndex(0), ProjectionIndex(i));
-		}
-		PrepareSortCost(enforced_keys, columns, std::move(bindings), {}, work, result.cost);
-		result.cost.topology = environment.topology;
-		BindNativeParameters(result, Register(result.expression, NativePhysicalImplementation::ORDER, required.order,
-		                                      estimate.estimated_rows, work, std::move(enforced_keys)));
 		FinalizePlanCost(result, NativePhysicalImplementation::ORDER, collation_functions, environment, work, {});
 		PrepareStatisticsRequests(result, work);
 		result.executable = true;
-		return result;
+		return std::move(result);
 	}
 
 	bool SupportsRequest(GroupId group, const RequiredProperties &required, const SearchEnvironment &environment,
@@ -4865,6 +4930,9 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		return true;
 	}
+	SearchCandidateBatch Prepare(GroupId group, GroupExpressionId physical_expression,
+	                             const RequiredProperties &required, const SearchEnvironment &environment,
+	                             SearchBudget &budget);
 };
 
 NativePhysicalCandidateProvider::NativePhysicalCandidateProvider(ClientContext &context, const Memo &memo,
@@ -5025,23 +5093,24 @@ bool NativePhysicalCandidateProvider::AppendImplementationTemplates(GroupExpress
 	return true;
 }
 
-SearchCandidateBatch NativePhysicalCandidateProvider::PrepareCandidate(GroupExpressionId physical_expression,
-                                                                       const RequiredProperties &required,
-                                                                       const SearchEnvironment &environment,
-                                                                       SearchBudget &budget) {
+SearchCandidateBatch NativePhysicalCandidateProvider::State::Prepare(GroupId group,
+                                                                     GroupExpressionId physical_expression,
+                                                                     const RequiredProperties &required,
+                                                                     const SearchEnvironment &environment,
+                                                                     SearchBudget &budget) {
 	NativeCandidateWork work {budget, false};
 	SearchCandidateBatch result;
-	auto saved = std::move(state->suspended);
-	const auto version = state->GetVersion();
+	auto saved = std::move(suspended);
+	const auto version = GetVersion();
 	if (saved &&
-	    (saved->version != version || saved->physical != physical_expression || saved->budget.get() != &budget ||
-	     !(saved->required == required) || !(saved->environment == environment))) {
+	    (saved->group != group || saved->version != version || saved->physical != physical_expression ||
+	     saved->budget.get() != &budget || !(saved->required == required) || !(saved->environment == environment))) {
 		saved.reset();
 	}
 	const bool resumable = budget.HasLocalLimit() && !budget.HasThrowingWorkLimit();
 	idx_t validated = saved ? saved->validated : 0;
-	optional<State::CandidateLayout> scratch;
-	optional_ptr<State::CandidateLayout> progress;
+	optional<CandidateLayout> scratch;
+	optional_ptr<CandidateLayout> progress;
 	if (saved) {
 		progress = saved->layout;
 	} else if (resumable) {
@@ -5049,42 +5118,51 @@ SearchCandidateBatch NativePhysicalCandidateProvider::PrepareCandidate(GroupExpr
 		progress = *scratch;
 	}
 	try {
-		const auto &physical = state->memo.GetPhysicalExpression(physical_expression);
-		if (physical.implementation_version != version) {
-			throw InternalException("Invalid native implementation template");
+		optional_ptr<const PhysicalExpressionDescriptor> physical;
+		if (physical_expression.IsValid()) {
+			physical = memo.GetPhysicalExpression(physical_expression);
+			if (physical->implementation_version != version) {
+				throw InternalException("Invalid native implementation template");
+			}
 		}
-		auto expression = physical.origin;
-		auto implementation = DecodeNativePhysicalOperator(physical.implementation);
-		auto group = state->memo.ResolveGroup(state->memo.GetExpressionGroup(expression));
-		if (!state->SupportsRequest(group, required, environment, work, validated)) {
+		if (!SupportsRequest(group, required, environment, work, validated)) {
 			return result;
 		}
 		optional<SearchCandidate> candidate;
-		if (physical.enforcer) {
-			if (implementation != NativePhysicalImplementation::ORDER || !(physical.order == required.order)) {
+
+		if (!physical || physical->enforcer) {
+			if (physical &&
+			    (DecodeNativePhysicalOperator(physical->implementation) != NativePhysicalImplementation::ORDER ||
+			     !(physical->order == required.order))) {
 				throw InternalException("Foreign native enforcer template");
 			}
-			candidate = state->Sort(group, required, environment, work);
+			candidate = Sort(group, required, environment, work, progress);
 		} else {
-			auto alternatives = state->Implementations(expression, work);
+			auto expression = physical->origin;
+			auto implementation = DecodeNativePhysicalOperator(physical->implementation);
+			auto alternatives = Implementations(expression, work);
 			if (std::find(alternatives.begin(), alternatives.end(), implementation) == alternatives.end()) {
 				throw InternalException("Foreign native implementation template");
 			}
-			candidate = state->Build(expression, implementation, required, environment, work,
-			                         IsAlternateNativePhysicalOperator(physical.implementation), progress);
+			candidate = Build(expression, implementation, required, environment, work,
+			                  IsAlternateNativePhysicalOperator(physical->implementation), progress);
 		}
 		if (candidate) {
-			if (candidate->enforcer != physical.enforcer || candidate->physical_operator != physical.implementation ||
-			    candidate->children != state->memo.GetChildGroups(physical_expression)) {
-				throw InternalException("Native recipe differs from its implementation template");
+			if (physical) {
+				if (candidate->enforcer != physical->enforcer ||
+				    candidate->physical_operator != physical->implementation ||
+				    candidate->children != memo.GetChildGroups(physical_expression)) {
+					throw InternalException("Native recipe differs from its implementation template");
+				}
+				candidate->physical_expression = physical_expression;
 			}
-			candidate->physical_expression = physical_expression;
 			result.candidates.push_back(std::move(*candidate));
 		}
 	} catch (const NativeCandidateBudgetExhausted &) {
 		if (resumable) {
 			if (!saved) {
-				saved = make_uniq<State::Preparation>();
+				saved = make_uniq<Preparation>();
+				saved->group = group;
 				saved->version = version;
 				saved->physical = physical_expression;
 				saved->budget = budget;
@@ -5093,11 +5171,20 @@ SearchCandidateBatch NativePhysicalCandidateProvider::PrepareCandidate(GroupExpr
 				saved->layout = std::move(*scratch);
 			}
 			saved->validated = validated;
-			state->suspended = std::move(saved);
+			suspended = std::move(saved);
 		}
 		result.complete = false;
 	}
 	return result;
+}
+
+SearchCandidateBatch NativePhysicalCandidateProvider::PrepareCandidate(GroupExpressionId physical_expression,
+                                                                       const RequiredProperties &required,
+                                                                       const SearchEnvironment &environment,
+                                                                       SearchBudget &budget) {
+	auto origin = state->memo.GetPhysicalExpression(physical_expression).origin;
+	auto group = state->memo.ResolveGroup(state->memo.GetExpressionGroup(origin));
+	return state->Prepare(group, physical_expression, required, environment, budget);
 }
 
 SearchCandidateBatch NativePhysicalCandidateProvider::GetEnforcers(const CostContext &selected, SearchBudget &budget) {
@@ -5107,21 +5194,7 @@ SearchCandidateBatch NativePhysicalCandidateProvider::GetEnforcers(const CostCon
 	if (selected.properties.Satisfies(required, environment.topology)) {
 		return {};
 	}
-	NativeCandidateWork work {budget, false};
-	SearchCandidateBatch result;
-	try {
-		group = state->memo.ResolveGroup(group);
-		if (!state->SupportsRequest(group, required, environment, work)) {
-			return result;
-		}
-		auto sort = state->Sort(group, required, environment, work);
-		if (sort) {
-			result.candidates.push_back(std::move(*sort));
-		}
-	} catch (const NativeCandidateBudgetExhausted &) {
-		result.complete = false;
-	}
-	return result;
+	return state->Prepare(state->memo.ResolveGroup(group), GroupExpressionId(), required, environment, budget);
 }
 vector<vector<idx_t>> NativePhysicalCandidateProvider::GetUniqueSets(GroupId group, SearchBudget &budget) {
 	state->GetVersion();

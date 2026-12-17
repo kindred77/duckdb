@@ -322,6 +322,91 @@ GroupId FindCandidateJoin(const Memo &memo) {
 }
 } // namespace
 
+TEST_CASE("CBO sort enforcers resume wide collated orders across discovery and preparation",
+          "[cbo][cbo_native_physical][cbo_sort_resume]") {
+	const auto allowance = GENERATE(idx_t(1), idx_t(13), idx_t(100000));
+	const bool physical = GENERATE(false, true);
+	CAPTURE(allowance, physical);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	string sql = "SELECT 'key' AS label";
+	for (idx_t i = 1; i < 64; i++) {
+		sql += ", " + to_string(i);
+	}
+	Memo memo;
+	auto group = BindCandidateQuery(con, memo, sql);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	CostContext selected;
+	selected.key.group = group;
+	auto &required = selected.key.required;
+	required.columns = provider.GetOutputColumns(group, budget);
+	selected.properties.columns = required.columns;
+	selected.properties.distribution.type = DistributionType::SINGLE;
+	selected.properties.distribution.placements = {0};
+	required.order.scope = PropertyScope::GLOBAL;
+	for (idx_t i = 0; i < 48; i++) {
+		required.order.keys.push_back({i, i % 2 ? OrderType::ASCENDING : OrderType::DESCENDING,
+		                               i % 3 ? OrderByNullType::NULLS_LAST : OrderByNullType::NULLS_FIRST,
+		                               i == 0 ? "nocase" : ""});
+	}
+	PhysicalExpressionDescriptor descriptor;
+	descriptor.origin = memo.GetRepresentativeExpressionId(group);
+	descriptor.implementation = EncodeNativePhysicalOperator(NativePhysicalImplementation::ORDER);
+	descriptor.implementation_version = provider.GetVersion();
+	descriptor.enforcer = true;
+	descriptor.order = required.order;
+	auto entry = memo.InsertPhysicalExpression(std::move(descriptor), {group});
+	REQUIRE(entry);
+	auto prepare = [&]() {
+		return physical ? provider.PrepareCandidate(entry->expression, required, selected.key.environment, budget)
+		                : provider.GetEnforcers(selected, budget);
+	};
+	NativePhysicalCandidateProvider benchmark(*con.context, memo, statistics);
+	auto start = budget.GetConsumedWork();
+	auto reference = benchmark.GetEnforcers(selected, budget);
+	REQUIRE(reference.complete);
+	REQUIRE(reference.candidates.size() == 1);
+	auto work = budget.GetConsumedWork() - start;
+	start = budget.GetConsumedWork();
+	SearchCandidateBatch batch;
+	idx_t stops = 0;
+	for (; stops <= work; stops++) {
+		SearchBudget::WorkScope scope(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		batch = prepare();
+		if (batch.complete) {
+			break;
+		}
+		REQUIRE(scope.IsSearchStopped());
+		REQUIRE(batch.candidates.empty());
+	}
+	REQUIRE(batch.complete);
+	CHECK(budget.GetConsumedWork() - start == work);
+	REQUIRE(batch.candidates.size() == 1);
+	auto &candidate = batch.candidates.front();
+	auto &expected = reference.candidates.front();
+	auto repeat = prepare();
+	REQUIRE(repeat.candidates.size() == 1);
+	CHECK(candidate.implementation == repeat.candidates.front().implementation);
+	CHECK(candidate.cost.sort_key_bytes == expected.cost.sort_key_bytes);
+	CHECK(candidate.cost.sort_payload_bytes == expected.cost.sort_payload_bytes);
+	CHECK(candidate.cost.extra_cpu_work == expected.cost.extra_cpu_work);
+	CHECK(candidate.derive(required, {}).order == required.order);
+	CHECK(candidate.child_request(0, selected.key, {}).required.order.keys.empty());
+	auto &recipe = provider.GetParameters(candidate);
+	CHECK(recipe.enforced_order == required.order);
+	auto &keys = std::get<vector<BoundOrderByNode>>(recipe.program);
+	REQUIRE(keys.size() == required.order.keys.size());
+	CHECK(keys[0].expression->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION);
+	for (idx_t i = 0; i < keys.size(); i++) {
+		CHECK(keys[i].type == required.order.keys[i].direction);
+		CHECK(keys[i].null_order == required.order.keys[i].null_order);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO wide physical requests resume across outputs and child layouts",
           "[cbo][cbo_native_physical][cbo_layout_resume]") {
 	const auto shape = GENERATE(0, 1, 2);
