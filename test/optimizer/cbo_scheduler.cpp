@@ -595,3 +595,58 @@ TEST_CASE("CBO scheduler propagates interruption during the last callback",
 	REQUIRE_THROWS_WITH(scheduler.ExecuteTasks(), Catch::Contains("Interrupted!"));
 	CHECK(budget.GetConsumedWork() == 1);
 }
+
+TEST_CASE("CBO cycle checks resume at each edge of a wide shared dependency graph",
+          "[cbo][cbo_scheduler][cbo_edge_resume]") {
+	const auto cycle = GENERATE(false, true);
+	const auto allowance = GENERATE(idx_t(1), idx_t(7), idx_t(1000));
+	CAPTURE(cycle, allowance);
+	DuckDB db(nullptr);
+	Connection con(db);
+	SearchBudget budget(*con.context, 10000);
+	SearchScheduler scheduler(budget);
+	vector<idx_t> order;
+	auto task = [&](idx_t id) {
+		return ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, id, 0, 0}, [&, id]() {
+			order.push_back(id);
+			return true;
+		});
+	};
+	auto root = task(0);
+	auto leaf = task(1);
+	auto target = task(2);
+	const idx_t width = 64;
+	vector<SearchTaskId> branches;
+	for (idx_t i = 0; i < width; i++) {
+		auto branch = task(3 + i);
+		branches.push_back(branch);
+		REQUIRE(scheduler.AddDependency(root, branch));
+		REQUIRE(scheduler.AddDependency(branch, leaf));
+		if (cycle && i + 1 == width) {
+			REQUIRE(scheduler.AddDependency(branch, target));
+		}
+	}
+	auto start = budget.GetConsumedWork(SearchWork::DEPENDENCY);
+	for (auto branch : branches) {
+		REQUIRE(scheduler.AddDependency(root, branch));
+	}
+	CHECK(budget.GetConsumedWork(SearchWork::DEPENDENCY) == start);
+	const idx_t work = 1 + width * 2 + (cycle ? 1 : 0);
+	for (idx_t used = 0; used < work; used += allowance) {
+		SearchBudget::WorkScope slice(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		if (used + allowance < work) {
+			REQUIRE_FALSE(scheduler.AddDependency(target, root));
+			REQUIRE(slice.IsSearchStopped());
+		} else if (cycle) {
+			REQUIRE_THROWS_WITH(scheduler.AddDependency(target, root),
+			                    Catch::Contains("dependency would create a cycle"));
+		} else {
+			REQUIRE(scheduler.AddDependency(target, root));
+			REQUIRE(scheduler.AddDependency(target, root));
+		}
+		CHECK(budget.GetConsumedWork(SearchWork::DEPENDENCY) - start == MinValue(work, used + allowance));
+	}
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	REQUIRE(order.size() == width + 3);
+	CHECK(order.back() == (cycle ? 0 : 2));
+}

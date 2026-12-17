@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/cbo/search_scheduler.hpp"
 
 #include "duckdb/common/types/hash.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/main/client_context.hpp"
 
 namespace duckdb {
@@ -170,6 +171,28 @@ struct SearchScheduler::Task {
 	bool waiting = false;
 	unique_ptr<SearchJob> job;
 	vector<SearchTaskId> dependencies;
+	unique_ptr<unordered_set<idx_t>> dependency_index;
+
+	bool HasDependency(SearchTaskId id) const {
+		if (dependency_index) {
+			return dependency_index->count(id.index) != 0;
+		}
+		return std::find(dependencies.begin(), dependencies.end(), id) != dependencies.end();
+	}
+
+	void AppendDependency(SearchTaskId id) {
+		// Avoid a separate index for small child lists.
+		if (!dependency_index && dependencies.size() == 8) {
+			dependency_index = make_uniq<unordered_set<idx_t>>();
+			for (auto child : dependencies) {
+				dependency_index->insert(child.index);
+			}
+		}
+		if (dependency_index) {
+			dependency_index->insert(id.index);
+		}
+		dependencies.push_back(id);
+	}
 	vector<SearchTaskId> waiters;
 	idx_t pending = 0;
 	idx_t reserved_edges = 0;
@@ -181,8 +204,10 @@ struct SearchScheduler::Task {
 struct SearchScheduler::DependencyTraversal {
 	SearchTaskId from;
 	SearchTaskId target;
-	vector<SearchTaskId> stack;
-	vector<bool> visited;
+	vector<SearchTaskId> pending;
+	unordered_set<idx_t> visited;
+	idx_t task = 0;
+	idx_t edge = 0;
 };
 
 SearchScheduler::SearchScheduler(SearchBudget &budget_p, idx_t maximum_tasks_p,
@@ -276,36 +301,37 @@ SearchScheduler::DependencyCheck SearchScheduler::CheckDependencyCycle(SearchTas
 	if (previous && previous->from == from && previous->target == target) {
 		current_check = std::move(*previous);
 	} else {
-		current_check.from = from;
-		current_check.target = target;
-		current_check.stack.push_back(from);
-		current_check.visited.resize(tasks.size(), false);
-		current_check.visited[from.index] = true;
-	}
-	auto &stack = current_check.stack;
-	auto &visited = current_check.visited;
-	while (!stack.empty()) {
 		if (!budget.TryConsumeWork(SearchWork::DEPENDENCY)) {
-			traversal = make_uniq<DependencyTraversal>(std::move(current_check));
 			return DependencyCheck::BUDGET_EXHAUSTED;
 		}
-		auto current = stack.back();
-		stack.pop_back();
-		if (current == target) {
-			return DependencyCheck::CYCLE;
-		}
-		const auto &task = GetTask(current);
-		// Completed prerequisites cannot lead to an active target.
-		if (active_target && !task.pending) {
-			continue;
-		}
-		for (auto dependency : task.dependencies) {
-			if (visited[dependency.index] || (active_target && GetTask(dependency).complete)) {
+		current_check.from = from;
+		current_check.target = target;
+		current_check.pending.push_back(from);
+		current_check.visited.insert(from.index);
+	}
+	// Charge every edge, including repeated paths to a shared prerequisite.
+	while (current_check.task < current_check.pending.size()) {
+		const auto &task = GetTask(current_check.pending[current_check.task]);
+		while (current_check.edge < task.dependencies.size()) {
+			if (!budget.TryConsumeWork(SearchWork::DEPENDENCY)) {
+				traversal = make_uniq<DependencyTraversal>(std::move(current_check));
+				return DependencyCheck::BUDGET_EXHAUSTED;
+			}
+			auto dependency = task.dependencies[current_check.edge++];
+			if (dependency == target) {
+				return DependencyCheck::CYCLE;
+			}
+			const auto &child = GetTask(dependency);
+			// A task without pending prerequisites cannot reach an active target.
+			if (child.dependencies.empty() || (active_target && !child.pending)) {
 				continue;
 			}
-			visited[dependency.index] = true;
-			stack.push_back(dependency);
+			if (current_check.visited.insert(dependency.index).second) {
+				current_check.pending.push_back(dependency);
+			}
 		}
+		current_check.task++;
+		current_check.edge = 0;
 	}
 	return DependencyCheck::ACYCLIC;
 }
@@ -339,7 +365,7 @@ bool SearchScheduler::ScheduleChildren(SearchTaskId parent_id,
 bool SearchScheduler::AddDependency(SearchTaskId parent_id, SearchTaskId dependency_id) {
 	budget.CheckInterrupt();
 	auto &parent = GetTask(parent_id);
-	if (std::find(parent.dependencies.begin(), parent.dependencies.end(), dependency_id) != parent.dependencies.end()) {
+	if (parent.HasDependency(dependency_id)) {
 		return true;
 	}
 	auto check = CheckDependencyCycle(dependency_id, parent_id);
@@ -361,7 +387,7 @@ void SearchScheduler::LinkDependency(SearchTaskId parent_id, SearchTaskId depend
 	}
 	// Even a previously visited task may now reach the target.
 	traversal.reset();
-	parent.dependencies.push_back(dependency_id);
+	parent.AppendDependency(dependency_id);
 	if (!dependency.complete) {
 		dependency.waiters.push_back(parent_id);
 		parent.pending++;
