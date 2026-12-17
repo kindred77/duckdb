@@ -4,6 +4,11 @@
 
 namespace duckdb {
 
+//! One synchronous rewrite between resumable copy and capture of frozen inputs.
+using FrozenFragmentRewrite = bool (*)(Optimizer &, unique_ptr<LogicalOperator> &);
+NativeCandidateEmitter::Generator CreateFrozenFragmentGenerator(FrozenFragmentRewrite rewrite, idx_t maximum_nodes,
+                                                                idx_t maximum_depth);
+
 void RegisterNativeRowNumberRules(NativeRuleRegistry &registry);
 void RegisterNativeAggregateRules(NativeRuleRegistry &registry);
 void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry);

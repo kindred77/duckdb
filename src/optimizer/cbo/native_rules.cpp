@@ -381,7 +381,49 @@ void GenerateUnaryAggregate(const MemoBinding &binding, NativeRuleContext &conte
 	}
 }
 
+struct FrozenFragmentGeneration {
+	NativeRuleFragment::CopyProgress copy;
+	unique_ptr<NativeRuleFragment> fragment;
+	optional<NativeCandidatePlan> candidate;
+	vector<idx_t> mapping;
+
+	void Run(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit,
+	         FrozenFragmentRewrite rewrite, idx_t maximum_nodes, idx_t maximum_depth) {
+		if (!candidate) {
+			if (!fragment) {
+				fragment = NativeRuleFragment::ResumeBindingCopy(context.memo, binding, context.budget,
+				                                                 context.optimizer.binder, copy, false, maximum_nodes,
+				                                                 maximum_depth);
+				if (!fragment || !rewrite(context.optimizer, fragment->GetPlan())) {
+					return;
+				}
+				mapping = fragment->GetOutputMapping();
+			}
+			candidate = fragment->ResumeCandidateCapture();
+			if (!candidate) {
+				return;
+			}
+			fragment.reset();
+		}
+		emit.TryEmitPreparedPlan(*candidate, mapping);
+	}
+};
+
 } // namespace
+
+NativeCandidateEmitter::Generator CreateFrozenFragmentGenerator(FrozenFragmentRewrite rewrite, idx_t maximum_nodes,
+                                                                idx_t maximum_depth) {
+	return [=](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		FrozenFragmentGeneration generation;
+		generation.Run(binding, context, emit, rewrite, maximum_nodes, maximum_depth);
+		if (context.budget.IsExhausted()) {
+			auto saved = make_shared_ptr<FrozenFragmentGeneration>(std::move(generation));
+			emit.Suspend([=](const MemoBinding &next, NativeRuleContext &ctx, NativeCandidateEmitter &out) {
+				saved->Run(next, ctx, out, rewrite, maximum_nodes, maximum_depth);
+			});
+		}
+	};
+}
 
 void RegisterNativeRowNumberRules(NativeRuleRegistry &registry) {
 	NativeRuleDefinition rule;
@@ -789,21 +831,12 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	rule.legal = [](const MemoBinding &, NativeRuleContext &) {
 		return true;
 	};
-	rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-		auto fragment =
-		    NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder);
-		if (!fragment) {
-			return;
-		}
-		PartialAggregatePushdown generator(context.optimizer);
-		if (!generator.TryGenerateSingleSideCandidate(fragment->GetPlan())) {
-			return;
-		}
-		auto plan = fragment->CreateCandidatePlan();
-		if (plan) {
-			emit.EmitPlanCandidate(std::move(*plan), fragment->GetOutputMapping());
-		}
-	};
+	rule.generate = CreateFrozenFragmentGenerator(
+	    [](Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
+		    PartialAggregatePushdown generator(optimizer);
+		    return generator.TryGenerateSingleSideCandidate(plan);
+	    },
+	    64, 64);
 	registry.RegisterRule(std::move(rule));
 
 	NativeRuleDefinition functions;

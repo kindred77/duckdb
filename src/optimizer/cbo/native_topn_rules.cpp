@@ -13,6 +13,7 @@ namespace duckdb {
 void RegisterNativeTopNRules(NativeRuleRegistry &registry) {
 	NativeRuleDefinition rule;
 	rule.name = "limit_order_to_top_n";
+	rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
 	rule.option = OptimizerType::TOP_N;
 	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_LIMIT,
 	                                                  {MemoPattern::CreateProjectionOrderPattern()});
@@ -47,47 +48,34 @@ void RegisterNativeTopNRules(NativeRuleRegistry &registry) {
 		    limit.offset_val.Type() == LimitNodeType::CONSTANT_VALUE ? limit.offset_val.GetConstantValue() : 0;
 		return limit.limit_val.GetConstantValue() <= std::numeric_limits<idx_t>::max() - offset;
 	};
-	rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
-		                                                100000, 1000);
-		if (!fragment) {
-			return;
-		}
-		auto &limit = fragment->GetPlan()->Cast<LogicalLimit>();
-		auto child = std::move(limit.children[0]);
-		vector<unique_ptr<LogicalOperator>> projections;
-		while (child->type == LogicalOperatorType::LOGICAL_PROJECTION) {
-			auto next = std::move(child->children[0]);
-			projections.push_back(std::move(child));
-			child = std::move(next);
-		}
-		auto &order = child->Cast<LogicalOrder>();
-		auto offset =
-		    limit.offset_val.Type() == LimitNodeType::CONSTANT_VALUE ? limit.offset_val.GetConstantValue() : 0;
-		auto topn = make_uniq<LogicalTopN>(std::move(order.orders), limit.limit_val.GetConstantValue(), offset);
-		topn->unpruned_offset = limit.unpruned_offset;
-		topn->children.push_back(std::move(order.children[0]));
-		unique_ptr<LogicalOperator> result = std::move(topn);
-		if (!order.projection_map.empty()) {
-			// The native filter's projection-map path restores ORDER's pruned output without new bindings.
-			auto projection = make_uniq<LogicalFilter>();
-			projection->projection_map = std::move(order.projection_map);
-			projection->children.push_back(std::move(result));
-			result = std::move(projection);
-		}
-		while (!projections.empty()) {
-			auto projection = std::move(projections.back());
-			projections.pop_back();
-			projection->children[0] = std::move(result);
-			result = std::move(projection);
-		}
-		fragment->GetPlan() = std::move(result);
-		fragment->GetPlan()->ResolveOperatorTypes();
-		auto candidate = fragment->CreateCandidatePlan();
-		if (candidate) {
-			emit.EmitPlanCandidate(std::move(*candidate), fragment->GetOutputMapping());
-		}
-	};
+	rule.generate = CreateFrozenFragmentGenerator(
+	    [](Optimizer &, unique_ptr<LogicalOperator> &plan) {
+		    auto &limit = plan->Cast<LogicalLimit>();
+		    auto child = std::move(limit.children[0]);
+		    reference<unique_ptr<LogicalOperator>> slot(child);
+		    while (slot.get()->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			    slot = slot.get()->children[0];
+		    }
+		    auto &order = slot.get()->Cast<LogicalOrder>();
+		    auto offset =
+		        limit.offset_val.Type() == LimitNodeType::CONSTANT_VALUE ? limit.offset_val.GetConstantValue() : 0;
+		    auto topn = make_uniq<LogicalTopN>(std::move(order.orders), limit.limit_val.GetConstantValue(), offset);
+		    topn->unpruned_offset = limit.unpruned_offset;
+		    topn->children.push_back(std::move(order.children[0]));
+		    unique_ptr<LogicalOperator> result = std::move(topn);
+		    if (!order.projection_map.empty()) {
+			    // The native filter's projection-map path restores ORDER's pruned output without new bindings.
+			    auto projection = make_uniq<LogicalFilter>();
+			    projection->projection_map = std::move(order.projection_map);
+			    projection->children.push_back(std::move(result));
+			    result = std::move(projection);
+		    }
+		    slot.get() = std::move(result);
+		    plan = std::move(child);
+		    plan->ResolveOperatorTypes();
+		    return true;
+	    },
+	    100000, 1000);
 	registry.RegisterRule(std::move(rule));
 	for (auto type : {LogicalOperatorType::LOGICAL_TOP_N, LogicalOperatorType::LOGICAL_LIMIT}) {
 		NativeRuleDefinition top_key;

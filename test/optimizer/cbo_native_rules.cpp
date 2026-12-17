@@ -860,6 +860,67 @@ TEST_CASE("CBO common expression candidates preserve reordered child and root la
 	con.Rollback();
 }
 
+TEST_CASE("CBO frozen rewrites finish fragment copy and capture across short scheduler slices",
+          "[cbo][cbo_native_rules][cbo_frozen_rewrite_resume]") {
+	const bool topn = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	NativeAggregateTables(con);
+	auto run = [&](idx_t allowance) {
+		con.BeginTransaction();
+		NativeAggregateInput input;
+		NativeRuleRegistry registry;
+		if (topn) {
+			Parser parser(*con.context);
+			parser.ParseQuery("SELECT v FROM (SELECT k,v FROM native_fact ORDER BY k DESC) q LIMIT 2 OFFSET 1");
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			input = {planner.binder, std::move(planner.plan)};
+			input.plan->ResolveOperatorTypes();
+			RegisterNativeTopNRules(registry);
+		} else {
+			input = BindNativeAggregate(con, "sum(f.v)");
+			RegisterNativeAggregateRules(registry);
+		}
+		Optimizer optimizer(*input.binder, *con.context);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(input.plan));
+		SearchBudget budget(*con.context, 100000);
+		NativeRuleSearch search(optimizer, memo, budget, registry);
+		auto &jobs = search.GetMemoSearch();
+		jobs.Prepare(0, jobs.SelectExplorationRules(vector<RuleId> {RuleId(0)}));
+		SearchScheduler scheduler(budget);
+		jobs.ScheduleExploration(scheduler, root);
+		auto revision = memo.GetRevision();
+		if (allowance) {
+			idx_t pauses = 0;
+			for (; pauses < 512; pauses++) {
+				SearchBudget::WorkScope slice(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+				if (scheduler.ExecuteTasks() == SchedulerResult::COMPLETED) {
+					break;
+				}
+				if (search.GetCandidateRecords().empty()) {
+					CHECK(memo.GetRevision() == revision);
+				}
+			}
+			CAPTURE(topn, allowance);
+			REQUIRE(pauses > 1);
+			REQUIRE(pauses < 512);
+		} else {
+			REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+		}
+		REQUIRE(search.GetCandidateRecords().size() == 1);
+		auto &record = search.GetCandidateRecords().front();
+		auto plan = memo.ExtractLogicalPlan(record.insertion.expression, *input.binder, budget);
+		auto result = make_pair(plan->ToString(), record.output_mapping);
+		con.Rollback();
+		return result;
+	};
+	auto expected = run(0);
+	CHECK(run(16) == expected);
+	CHECK(run(12) == expected);
+}
+
 TEST_CASE("CBO registered aggregate alternatives converge and execute with original scans", "[cbo][cbo_native_rules]") {
 	DuckDB db(nullptr);
 	Connection con(db);
