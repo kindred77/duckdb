@@ -2267,6 +2267,13 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 		pages[{group.row_group_id, first->page_ordinal}].push_back({ordinal, result.positions.size()});
 		result.positions.push_back(probe);
 	}
+	constexpr idx_t fixed_header = 65536;
+	if (pages.size() > 1) {
+		stop();
+		// Each retained page and the gathered output need a header even with no payload.
+		RequireStorageCapacity(pages.size() < (limit - resident) / fixed_header,
+		                       "Lookup page headers exceed workspace");
+	}
 	vector<unique_ptr<DataChunk>> batches;
 	vector<vector<ColumnScatterPosition>> output_positions;
 	idx_t output_payload = 0;
@@ -2326,7 +2333,7 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 			         batch, page_charge, false, std::span<const uint32_t>(selected), delta_charge, true);
 			Require(batch.data.size() == selected.size(), "Lookup visibility changed inside the captured view");
 		}
-		const auto header = Add(65536, (selected.size() + 1) * columns.size() * 256, limit);
+		const auto header = Add(fixed_header, (selected.size() + 1) * columns.size() * 256, limit);
 		idx_t payload = 0;
 		for (auto &column : batch.data.data) {
 			payload = Add(payload, ColumnPageDecodedSize(column, 0, batch.data.size(), idx_t(INT32_MAX)), limit);
@@ -2348,7 +2355,7 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 		output_positions.push_back(std::move(output));
 	}
 	stop();
-	const auto output_header = Add(65536, (result.positions.size() + 1) * columns.size() * 256, limit);
+	const auto output_header = Add(fixed_header, (result.positions.size() + 1) * columns.size() * 256, limit);
 	RequireStorageCapacity(output_payload <= limit / 4, "Lookup gathered output exceeds workspace");
 	Add(resident, Add(output_header, output_payload * 4, limit), limit);
 	retained.Resize(Add(retained.bytes, output_header, limit));

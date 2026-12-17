@@ -1,5 +1,23 @@
 # PK受控组批
 
+## 拆批前检查固定工作区下界
+
+2026-12-17，基于 9ebb6bfadca。复核 ReadPrimaryLookupBatch、LookupColumnsData、ReadPageWorkspaceBound、StorageWorkspaceCapacityException、原容量用例和 BaseWorkFileSystem。两个独立 RG 各一行，双键都命中。旧实现 pk_split_red1 在 300 KiB 下拒绝合批前对落地 Base 已发生 7 次文件读、644 B，随后缩小前缀会重读。这里记录的是文件系统接口调用，未计 RocksDB 自身 I/O，不等于物理设备读取。
+
+沿用每个保留页和最终输出各 65536 B 的固定工作区计费。完成键合法性、主键定位、bitmap 可见性和页分组后，若命中页组数 N 大于 1，先检查取消，再验证剩余空间整除 65536 后至少能放 N+1 份。用严格小于避免乘法和加一溢出。只使用已知下界，不预读值。保留原逐页、Delta、输出和宿主内存检查。单页和全失配不走新增检查。无法容纳固定开销的整批现在先报告工作区不足，未访问页上的错误只会在实际访问时暴露。已有错误仍按原类型处理，SQL 只对显式工作区不足缩小前缀。
+
+扩展 rocks_lookup_batch_capacity 覆盖 Pending 和落地两种状态。300 与 360 KiB 都触发工作区异常，拒绝前落地 Base 文件读为 0。512 KiB 同批完整返回两行。300 KiB 下拆批后两次单键结果、顺序、保留期正确，落地 Base 总读取次数和字节等于直接两次单键读取。保留 NULL、低宿主余量、OOM、取消和检查次数断言。首版测试断言宏不支持 DuckDB 异常类型，恢复原分型捕获。Windows Release pk_split_green2 六目标构建及 12 项定向回归通过，零跳过。
+
+正常路径复用前述 128 键集中、分散和非 PK 列 length 聚合，单线程 RBO，独立 ABBA BAAB 普通窗口和剖析窗口各 480 次。普通执行七轮三项中位分别 3/4/3 ms，2b 三项同时为 6/8/6 ms，保留该波动。独立剖析各进程 ROCKS_SCAN 中位范围（µs）如下。
+
+| 路径 | A | B |
+| --- | ---: | ---: |
+| 集中 | 381.6–399.0 | 384.9–405.8 |
+| 分散 | 1733.8–1751.4 | 1730.0–1821.1 |
+| 非 PK 条件 | 2507.9–2518.9 | 2507.4–2615.2 |
+
+分散最高值与同进程对照最高值同轮。未见稳定可归因的正常路径回退。仅接受固定开销已超限时的文件读取减少，未证明一般 SQL 提速。载荷、Delta 或页工作区才导致的晚期超限仍可能重读。证据在 `F:/db_test_data/storage_tuning_20261213/evidence/pk_split_20261217a` 的两套镜像、normal.py、profile.py 和同名 runs。Linux 未测。
+
 ## 双 tablet 的估算与实际取数
 
 2026-12-17。新增 rocks_lookup_tablet_work，复用冻结 PK 测试的双 tablet 长串和 NULL 夹具、表函数绑定及输出保留检查。用已有 RegisterTestNativeStorage 隔离自动维护，显式执行 FlushBase。键集 (1,2,1,99) 去重后 3 键，两个 tablet 各命中一行，99 都未命中。独立核对估算、绑定候选的执行计数和普通 SQL 结果，保留原快照到最后。

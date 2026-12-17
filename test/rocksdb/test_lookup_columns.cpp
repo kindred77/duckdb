@@ -1,3 +1,5 @@
+#include "base_test_file_system.hpp"
+#include "bound_file_system.hpp"
 #include "storage_test_helpers.hpp"
 #include "test_exception_matcher.hpp"
 #include "duckdb/rocksdb/base_file.hpp"
@@ -548,11 +550,22 @@ TEST_CASE("Column lookup owns projected values after private rollback and Base s
 }
 
 TEST_CASE("Column lookup distinguishes aggregate capacity from a valid single probe", "[rocks_lookup_batch_capacity]") {
-	DuckDB db(nullptr);
+	bool landed = false;
+	SECTION("pending") {
+	}
+	SECTION("landed") {
+		landed = true;
+	}
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB db(nullptr, &config);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	BaseWorkFileSystem local;
+	BoundFileSystem fs(local, db.instance->GetContext());
 	StorageOptions storage_options;
 	storage_options.rowgroup_max_rows = 1;
-	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("lookup-batch-capacity"), 1,
+	StorageDomain domain(fs, manager, TestCreatePath(landed ? "lookup-landed-capacity" : "lookup-batch-capacity"), 1,
 	                     storage_options);
 	const auto table = Seed(domain);
 	for (int64_t id : {1, 2}) {
@@ -564,10 +577,15 @@ TEST_CASE("Column lookup distinguishes aggregate capacity from a valid single pr
 		insert->FinishStatement();
 		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
 	}
+	if (landed) {
+		FlushBase(domain, table);
+	}
 	auto snapshot = domain.CaptureSnapshot();
 	REQUIRE(snapshot->RowGroups(table, 1).size() == 2);
+	REQUIRE((snapshot->GetPendingBaseBytes(table) == 0) == landed);
 	ReadRequestOptions options;
 	options.max_workspace_bytes = 300 * 1024;
+	local.ResetReadWork();
 	for (int64_t id : {1, 2}) {
 		Vector key(LogicalType::BIGINT);
 		FlatVector::Writer<int64_t>(key, 1).WriteValue(id);
@@ -580,13 +598,32 @@ TEST_CASE("Column lookup distinguishes aggregate capacity from a valid single pr
 		writer.WriteValue(1);
 		writer.WriteValue(2);
 	}
-	bool capacity = false;
-	try {
-		snapshot->LookupColumns(table, 1, keys, VALUE_ONLY, options);
-	} catch (const StorageWorkspaceCapacityException &) {
-		capacity = true;
+	const auto single_reads = local.reads;
+	const auto single_bytes = local.read_bytes;
+	REQUIRE((single_reads > 0) == landed);
+	local.ResetReadWork();
+	for (const idx_t kib : {300, 360}) {
+		auto constrained = options;
+		constrained.max_workspace_bytes = kib * 1024;
+		bool capacity = false;
+		try {
+			snapshot->LookupColumns(table, 1, keys, VALUE_ONLY, constrained);
+		} catch (const StorageWorkspaceCapacityException &) {
+			capacity = true;
+		}
+		REQUIRE(capacity);
+		REQUIRE(local.reads == 0);
+		REQUIRE(local.read_bytes == 0);
 	}
-	REQUIRE(capacity);
+	auto roomy = options;
+	roomy.max_workspace_bytes = 512 * 1024;
+	{
+		auto both = snapshot->LookupColumns(table, 1, keys, VALUE_ONLY, roomy);
+		REQUIRE(both.batch.size() == 2);
+		REQUIRE(both.batch.GetValue(1, 0) == Value::BIGINT(10));
+		REQUIRE(both.batch.GetValue(1, 1) == Value::BIGINT(20));
+	}
+	local.ResetReadWork();
 	const vector<Value> captured {Value::BIGINT(1), Value::BIGINT(2)};
 	idx_t checks = 0;
 	auto first =
@@ -600,6 +637,8 @@ TEST_CASE("Column lookup distinguishes aggregate capacity from a valid single pr
 	REQUIRE(second.capacity_splits == 0);
 	REQUIRE(second.result.batch.GetValue(1, 0) == Value::BIGINT(20));
 	REQUIRE(first.result.batch.GetValue(1, 0) == Value::BIGINT(10));
+	REQUIRE(local.reads == single_reads);
+	REQUIRE(local.read_bytes == single_bytes);
 	checks = 0;
 	const vector<Value> invalid {Value(LogicalType::BIGINT), Value::BIGINT(2)};
 	REQUIRE_THROWS_MATCHES(
