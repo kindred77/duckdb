@@ -15,7 +15,7 @@ class LogicalProjection;
 class NativeRuleFragment {
 public:
 	class CopyProgress;
-	//! For unary paths and comparison join trees. Discard progress when the rule application changes.
+	//! For unary paths, comparison joins and binary EXCEPT/INTERSECT with two opaque inputs.
 	static unique_ptr<NativeRuleFragment>
 	ResumeBindingCopy(const Memo &memo, const MemoBinding &binding, SearchBudget &budget, Binder &binder,
 	                  CopyProgress &progress, bool preserve_partition_estimates = false,

@@ -39,6 +39,7 @@
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
+#include "duckdb/optimizer/cbo/memo_search.hpp"
 #include "duckdb/optimizer/sampling_pushdown.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -1496,6 +1497,95 @@ TEST_CASE("CBO explores bag set operation aggregation over opaque child groups",
 	REQUIRE(memo.GetChildGroups(original) == original_children);
 	REQUIRE(memo.ResolveGroup(memo.GetExpressionGroup(original)) == memo.ResolveGroup(root));
 	con.Rollback();
+}
+
+TEST_CASE("CBO bag aggregate resumes with a reversed opaque input and duplicate NULL rows",
+          "[cbo][cbo_setop_aggregate][cbo_bag_resume]") {
+	const bool intersect = GENERATE(false, true);
+	const auto allowance = GENERATE(idx_t(100000), idx_t(12), idx_t(16));
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE bag_l(k INTEGER,v INTEGER); "
+	                          "INSERT INTO bag_l VALUES (1,10),(1,10),(1,10),(NULL,12),(NULL,12),(2,20); "
+	                          "CREATE TABLE bag_r(k INTEGER,v INTEGER); "
+	                          "INSERT INTO bag_r VALUES (10,1),(10,1),(12,NULL),(2,20)"));
+	auto sql =
+	    string("SELECT k,v FROM bag_l ") + (intersect ? "INTERSECT ALL" : "EXCEPT ALL") + " SELECT v,k FROM bag_r";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	auto logical = BindOptimizerQuery(con, sql, binder);
+	logical->ResolveOperatorTypes();
+	// Both right-side projections must consume the same scan occurrence.
+	auto setop = NativeOperatorSnapshot::CaptureOperator(std::move(logical));
+	auto rhs = NativeOperatorSnapshot::CaptureOperator(std::move(setop.children[1]));
+	auto permuted = rhs.snapshot->CopyOperatorWithoutChildren();
+	auto &projection = permuted->Cast<LogicalProjection>();
+	projection.table_index = binder->GenerateTableIndex();
+	std::swap(projection.expressions.at(0), projection.expressions.at(1));
+	projection.children.push_back(
+	    make_uniq<LogicalEmptyResult>(rhs.children[0]->types, rhs.children[0]->GetColumnBindings()));
+	permuted->ResolveOperatorTypes();
+	Memo memo;
+	auto scan = memo.InsertLogicalPlan(std::move(rhs.children[0]));
+	auto canonical =
+	    memo.InsertGroupExpression(NativeOperatorSnapshot::CaptureOperator(std::move(permuted)).snapshot, {scan}).group;
+	auto right = memo.InsertGroupExpression(std::move(rhs.snapshot), {scan}).group;
+	auto left = memo.InsertLogicalPlan(std::move(setop.children[0]));
+	auto root = memo.InsertGroupExpression(std::move(setop.snapshot), {left, right}).group;
+	memo.MergeGroups(canonical, right, {1, 0});
+	REQUIRE(memo.GetGroupSlotMapping(right, memo.ResolveGroup(right)) == vector<idx_t> {1, 0});
+	Optimizer native(*binder, *con.context);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleRegistry registry;
+	RegisterNativeSetOperationRules(registry);
+	NativeRuleSearch rules(native, memo, budget, registry);
+	auto &jobs = rules.GetMemoSearch();
+	jobs.Prepare();
+	SearchScheduler scheduler(budget);
+	jobs.ScheduleExploration(scheduler, root);
+	auto revision = memo.GetRevision();
+	idx_t pauses = 0;
+	for (; pauses < 512; pauses++) {
+		SearchBudget::WorkScope scope(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		if (scheduler.ExecuteTasks() == SchedulerResult::COMPLETED) {
+			break;
+		}
+		if (rules.GetCandidateRecords().empty()) {
+			CHECK(memo.GetRevision() == revision);
+		}
+	}
+	CAPTURE(intersect, allowance);
+	REQUIRE(pauses < 512);
+	CHECK((pauses > 1) == (allowance < 100000));
+	REQUIRE(rules.GetCandidateRecords().size() == 1);
+	auto &record = rules.GetCandidateRecords().front();
+	CHECK(record.output_mapping == vector<idx_t> {0, 1});
+	auto selected = NativeRuleFragment::ExtractLogicalPlan(
+	    memo, root,
+	    [&](GroupId group) {
+		    return group == memo.ResolveGroup(root) ? record.insertion.expression : GroupExpressionId();
+	    },
+	    budget, *binder);
+	CostBasedOptimizerOptions options;
+	options.optional_work_limit = 0;
+	CostBasedOptimizer optimizer(*binder, *con.context, options);
+	auto physical = optimizer.Optimize(std::move(selected));
+	REQUIRE(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::HASH_GROUP_BY) == 1);
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = std::move(physical);
+	con.Commit();
+	auto result = prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	vector<string> rows;
+	for (idx_t i = 0; i < result->Collection().Count(); i++) {
+		rows.push_back(result->Collection().GetValue(0, i).ToString() + "," +
+		               result->Collection().GetValue(1, i).ToString());
+	}
+	std::sort(rows.begin(), rows.end());
+	const vector<string> expected {"1,10", intersect ? "1,10" : "2,20", "NULL,12"};
+	CHECK(rows == expected);
 }
 
 TEST_CASE("CBO bag aggregate alternatives execute blocked copy expansion", "[cbo][cbo_setop_aggregate]") {

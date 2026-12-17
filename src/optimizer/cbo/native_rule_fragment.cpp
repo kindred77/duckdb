@@ -560,6 +560,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		if (progress) {
 			progress->frames.pop_back();
 			progress->opaque_mapping = nullopt;
+			progress->opaque_types.clear();
 			progress->mapping = Memo::SlotMappingProgress();
 		}
 		return {std::move(carrier), std::move(bindings), nullopt};
@@ -578,8 +579,14 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 	if (!node) {
 		node = snapshot.CopyOperatorWithoutChildren();
 		CheckCurrent();
+		// Opaque inputs already expose their original slot order, even after a reordered group merge.
+		const bool opaque_set = (node->type == LogicalOperatorType::LOGICAL_EXCEPT ||
+		                         node->type == LogicalOperatorType::LOGICAL_INTERSECT) &&
+		                        binding.children.size() == 2 && !binding.children[0].expression.IsValid() &&
+		                        !binding.children[1].expression.IsValid();
 		if (frame && (node->type == LogicalOperatorType::LOGICAL_WINDOW ||
-		              (binding.children.size() == 2 && node->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN))) {
+		              (binding.children.size() == 2 && node->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+		               !opaque_set))) {
 			throw InternalException("Resumable fragment copy cannot restore this input layout");
 		}
 	}

@@ -973,24 +973,18 @@ void RegisterNativeSetOperationRules(NativeRuleRegistry &registry) {
 		bag.legal = [](const MemoBinding &, NativeRuleContext &) {
 			return true;
 		};
-		bag.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-			auto fragment =
-			    NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder);
-			if (!fragment) {
-				return;
-			}
-			SetOperationAggregate generator(context.optimizer, true);
-			auto alternative = generator.CreateAggregateAlternative(fragment->GetPlan()->Cast<LogicalSetOperation>());
-			context.budget.CheckInterrupt();
-			if (!alternative) {
-				return;
-			}
-			fragment->GetPlan() = std::move(alternative);
-			auto plan = fragment->CreateCandidatePlan();
-			if (plan) {
-				emit.EmitPlanCandidate(std::move(*plan), fragment->GetOutputMapping());
-			}
-		};
+		bag.generate = CreateFrozenFragmentGenerator(
+		    [](Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
+			    SetOperationAggregate generator(optimizer, true);
+			    auto alternative = generator.CreateAggregateAlternative(plan->Cast<LogicalSetOperation>());
+			    optimizer.context.InterruptCheck();
+			    if (!alternative) {
+				    return false;
+			    }
+			    plan = std::move(alternative);
+			    return true;
+		    },
+		    64, 64);
 		registry.RegisterRule(std::move(bag));
 	}
 }
