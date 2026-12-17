@@ -73,14 +73,15 @@ void ScatterColumnPageInto(const ColumnPageView &page, Allocator &allocator, Vec
                            std::span<const idx_t> target_positions, idx_t max_page_bytes);
 
 struct ScanReadMetrics;
+// Optional scatter scratch is private to the call and must not overlap the page, positions or target.
 // Validate the entire page and scatter only a consecutive source range into private flat storage.
 void ScatterColumnRangeInto(const ColumnPageView &page, Allocator &allocator, Vector &target, idx_t first_source,
                             std::span<const idx_t> target_positions, idx_t max_page_bytes,
-                            optional_ptr<ScanReadMetrics> delta_metrics = nullptr);
+                            optional_ptr<ScanReadMetrics> delta_metrics = nullptr, std::span<uint8_t> scratch = {});
 // Validate the complete BIGINT, DOUBLE or VARCHAR page and scatter selected values into private flat storage.
 void ScatterSelectedPageInto(const ColumnPageView &page, Allocator &allocator, Vector &target,
                              std::span<const ColumnScatterPosition> positions, idx_t max_page_bytes,
-                             optional_ptr<ScanReadMetrics> delta_metrics = nullptr);
+                             optional_ptr<ScanReadMetrics> delta_metrics = nullptr, std::span<uint8_t> scratch = {});
 
 } // namespace rocks_storage
 } // namespace duckdb

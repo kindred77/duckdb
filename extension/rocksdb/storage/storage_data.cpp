@@ -1968,6 +1968,7 @@ static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const 
 			    policy.page_max_bytes, metrics,
 			    [&](const DeltaRecordView &record, optional_ptr<ReadDataCache::State::Delta> retained) {
 				    const bool direct = direct_slots && !retained;
+				    std::array<uint32_t, 256> batch;
 				    idx_t first_source = 0;
 				    vector<idx_t> targets;
 				    vector<ColumnScatterPosition> positions;
@@ -2021,7 +2022,6 @@ static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const 
 								    } else if (scan_metrics) {
 									    scan_metrics->delta_position_ordinals_examined += targets.size();
 								    }
-								    std::array<uint32_t, 256> batch;
 								    while (index < end) {
 									    const auto size = uint32_t(MinValue<idx_t>(batch.size(), end - index));
 									    const auto read =
@@ -2077,12 +2077,15 @@ static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const 
 				    if (indexed || (direct && (!targets.empty() || (selection_visible && slots)))) {
 					    const auto &page = record.Values();
 					    auto &allocator = snapshot.domain->manager.GetBufferAllocator();
+					    // Ordinals have been copied out, so the bitmap can reuse their scratch space.
+					    std::span<uint8_t> scratch(reinterpret_cast<uint8_t *>(batch.data()),
+					                               batch.size() * sizeof(uint32_t));
 					    if (indexed) {
 						    ScatterSelectedPageInto(page, allocator, staging.data[column], positions,
-						                            policy.page_max_bytes, scan_metrics);
+						                            policy.page_max_bytes, scan_metrics, scratch);
 					    } else {
 						    ScatterColumnRangeInto(page, allocator, staging.data[column], first_source, targets,
-						                           policy.page_max_bytes, scan_metrics);
+						                           policy.page_max_bytes, scan_metrics, scratch);
 					    }
 					    if (scan_metrics) {
 						    ++scan_metrics->delta_pages_decoded;

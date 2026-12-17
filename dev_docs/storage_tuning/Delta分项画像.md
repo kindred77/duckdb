@@ -1,5 +1,20 @@
 # Delta供数分项画像
 
+## Delta 散写复用位图工作区
+
+2026-12-17，7e65f75a31d。ReadDataImpl 完成位置提取后，targets 和 positions 均持有数值，原 256 个 uint32_t 的批缓冲区可交给 ScatterColumnRangeInto 和 ScatterSelectedPageInto。复用 DecodeColumnPageBuffer 已有的 NULL 位图转换，不保留指针。1024 B 可容纳 8192 行，超出仍按原分配路径处理。没有增加数组或扩大页缓存，局部数组的生存期覆盖散写调用，选行路径也使用这 1 KiB 栈空间。调用方保证与输入页、位置和目标不重叠。回退可去掉两处 scratch 实参并还原数组作用域。
+
+复用 rocks_null_bitmap_workspace 的计数分配器和 9 行含 NULL 原格式页。scratch48red 接口已接收缓冲但尚未传给解码器，两次调用后累计分配次数从 2 增到 3、4，均应保持 2。候选连续及选行散写均无新增位图分配，少 1 B 时回退分配一次，结果、源页不变性和释放断言均通过。Windows Release 核对 MSVC 编译命令、构建日志及 base_codec、storage_data、test_scan_predicates、test_catalog_scan 对象时间戳。scratch48green 和撤探针后 scratch48restore 均六目标构建成功，29 项通过，0 跳过。
+
+沿用上轮 SQL，冻结 A 为 rank47b，B 为 scratch48green。八轮独立库，每轮核对 144 条受影响行数及组末有序结果，命中语句 Base 页、Delta 次数、字节、解码行和页计数一致。每轮密集阶段范围 UPDATE 取 3 次热态中位数，DELETE 对照取三阶段 9 次。解码计时为 delta_value_decode_ns，不含后续散写。
+
+| 轮次 | 密集 UPDATE 解码 µs | 密集 UPDATE 扫描 ms | 范围 DELETE 扫描 ms |
+| --- | --- | --- | --- |
+| ABBA | 264.3 / 120.1 / 120.6 / 169.8 | 8.596 / 6.247 / 6.309 / 6.147 | 6.385 / 4.755 / 4.593 / 4.466 |
+| BAAB | 119.5 / 305.0 / 263.5 / 119.7 | 6.213 / 11.659 / 8.572 / 6.190 | 6.310 / 8.363 / 6.232 / 4.500 |
+
+局部验收以分配计数为依据。对照扫描波动明显，不推算 SQL 加速比例。密集范围 UPDATE 仍累计解码 128 页、524288 行，跨页重复工作继续跟踪。F:/db_test_data/storage_tuning_20261213 下 runs/scratch48 后缀依次 a、b、br、ar、c、d、dr、cr，evidence/pk_dense_check_20261217a 下 probe48.patch 和 scratch48all.py 可复核。
+
 ## 连续窗口的密集 Delta 定位
 
 2026-12-17，b4849f08d60。核对 ColumnScanCursor 页读取、ReadDataImpl 和 VisitRange。此样本每 256 行换页，4096 行 Delta 范围最多被 16 页访问。预读绑定单页，late_page 服务同页部分选行，八键位置查找有独立复用范围。delta_gets 包含 overlay 查询，不能直接等同 RocksDB Get 或物理读。未扩大缓存生命周期或改变校验、预算。

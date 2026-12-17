@@ -736,15 +736,15 @@ void ScatterColumnPageInto(const ColumnPageView &page, Allocator &allocator, Vec
 
 void ScatterColumnRangeInto(const ColumnPageView &page, Allocator &allocator, Vector &target, idx_t first_source,
                             std::span<const idx_t> target_positions, idx_t limit,
-                            optional_ptr<ScanReadMetrics> delta_metrics) {
+                            optional_ptr<ScanReadMetrics> delta_metrics, std::span<uint8_t> scratch) {
 	DataChunk staging;
-	DecodeColumnPageBuffer(page, allocator, staging, {}, limit, false, &target,
+	DecodeColumnPageBuffer(page, allocator, staging, scratch, limit, false, &target,
 	                       {first_source, target_positions, delta_metrics});
 }
 
 void ScatterSelectedPageInto(const ColumnPageView &page, Allocator &allocator, Vector &target,
                              std::span<const ColumnScatterPosition> positions, idx_t limit,
-                             optional_ptr<ScanReadMetrics> delta_metrics) {
+                             optional_ptr<ScanReadMetrics> delta_metrics, std::span<uint8_t> scratch) {
 	const auto &codec = Codec(page.physical_type);
 	if (!codec.native_width && codec.logical_type != LogicalTypeId::VARCHAR) {
 		throw InvalidInputException("Indexed scatter requires a BIGINT, DOUBLE or VARCHAR page");
@@ -752,7 +752,7 @@ void ScatterSelectedPageInto(const ColumnPageView &page, Allocator &allocator, V
 	DataChunk staging;
 	ScatterRange range {0, {}, delta_metrics};
 	range.selected = positions;
-	DecodeColumnPageBuffer(page, allocator, staging, {}, limit, false, &target, range);
+	DecodeColumnPageBuffer(page, allocator, staging, scratch, limit, false, &target, range);
 }
 
 } // namespace rocks_storage

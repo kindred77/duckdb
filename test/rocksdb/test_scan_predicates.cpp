@@ -1267,6 +1267,23 @@ TEST_CASE("Original NULL bitmap normalization uses only bitmap workspace", "[roc
 		DecodeColumnPageInto(page, allocator, scratch, {}, 1024);
 		REQUIRE(counts.live == live);
 		CHECK(counts.peak - live == bitmap.size());
+		const std::array<idx_t, 3> targets {0, 1, 2};
+		const std::array<ColumnScatterPosition, 3> selected {{{8, 0}, {2, 1}, {1, 2}}};
+		Vector target(LogicalType::BIGINT, targets.size());
+		FlatVector::SetSize(target, targets.size());
+		const auto before = counts.calls;
+		ScatterColumnRangeInto(page, allocator, target, 0, targets, 1024, nullptr, bitmap);
+		CHECK(counts.calls == before);
+		REQUIRE(target.GetValue(0).GetValue<int64_t>() == -1);
+		REQUIRE(target.GetValue(1).IsNull());
+		ScatterSelectedPageInto(page, allocator, target, selected, 1024, nullptr, bitmap);
+		CHECK(counts.calls == before);
+		REQUIRE(target.GetValue(0).IsNull());
+		REQUIRE(target.GetValue(1).GetValue<int64_t>() == -3);
+		REQUIRE(target.GetValue(2).IsNull());
+		ScatterSelectedPageInto(page, allocator, target, selected, 1024, nullptr, std::span(bitmap).first(1));
+		CHECK(counts.calls == before + 1);
+		REQUIRE(page.bytes == original_bytes);
 	}
 	REQUIRE(counts.live == 0);
 }
