@@ -15,6 +15,7 @@
 #include "duckdb/optimizer/cbo/memo_search.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
+#include "duckdb/optimizer/filter_implication.hpp"
 #include "duckdb/optimizer/filter_pullup.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
@@ -10082,6 +10083,79 @@ struct PropertyReadCopyObserver : public FunctionData {
 	idx_t &copies;
 };
 } // namespace
+
+TEST_CASE("CBO wide filter properties resume handle attachment and late child bindings",
+          "[cbo][cbo_filter_locality][cbo_handle_resume]") {
+	const auto mode =
+	    GENERATE(SearchBudget::WorkScope::LimitMode::STOP_SEARCH, SearchBudget::WorkScope::LimitMode::THROW);
+	const auto operation = GENERATE(0, 1, 2);
+	CAPTURE(operation, mode);
+	DuckDB db(nullptr);
+	Connection con(db);
+	string columns;
+	for (idx_t i = 0; i < 64; i++) {
+		columns += "c" + to_string(i) + " INTEGER,";
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE wide_facts(" + columns + "k INTEGER)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT * FROM wide_facts WHERE k>=9");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto head = memo.GetRepresentativeExpressionId(root);
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 100000);
+	NativeFilterProperties properties(optimizer, memo, budget);
+	BoundColumnRefExpression key(LogicalType::INTEGER, memo.GetOriginalOutputBindings(root).back());
+	auto predicate =
+	    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::INTEGER(9));
+	auto expected = predicate->ToExpression(key);
+	vector<unique_ptr<Expression>> baseline;
+	if (operation == 2) {
+		NativeFilterProperties continuous(optimizer, memo, budget);
+		REQUIRE(continuous.CollectGuaranteedFilters(root, key, baseline));
+		REQUIRE(baseline.size() == 1);
+		REQUIRE(FilterSetImplies(*con.context, baseline, *expected));
+	}
+	MemoExpressionHandle::InputProgress progress;
+	vector<unique_ptr<Expression>> filters;
+	idx_t pauses = 0;
+	for (; pauses < 512; pauses++) {
+		SearchBudget::WorkScope scope(budget, operation == 0 ? 1 : 16, mode);
+		try {
+			if (operation == 0) {
+				auto handle = MemoExpressionHandle::Attach(memo, root, head, budget, progress);
+				if (handle) {
+					CHECK(handle->GetOutputBindings() == memo.GetOriginalOutputBindings(root));
+					break;
+				}
+			} else if (operation == 1) {
+				if (properties.IsFilterImplied(root, *expected)) {
+					break;
+				}
+			} else if (properties.CollectGuaranteedFilters(root, key, filters)) {
+				REQUIRE(filters.size() == 1);
+				CHECK(filters[0]->Equals(*baseline[0]));
+				break;
+			}
+			REQUIRE(scope.IsSearchStopped());
+		} catch (const SearchBudget::WorkLimitReached &) {
+			REQUIRE(mode == SearchBudget::WorkScope::LimitMode::THROW);
+		}
+		REQUIRE(filters.empty());
+	}
+	REQUIRE(pauses > 1);
+	REQUIRE(pauses < 512);
+	auto stronger =
+	    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::INTEGER(10));
+	if (operation == 2) {
+		CHECK_FALSE(FilterSetImplies(*con.context, filters, *stronger->ToExpression(key)));
+	}
+	CHECK_FALSE(properties.IsFilterImplied(root, *stronger->ToExpression(key)));
+	con.Rollback();
+}
 
 TEST_CASE("CBO Memo property reads borrow frozen operators without copying unrelated scalar state",
           "[cbo][cbo_filter_locality][cbo_memo_property_handle]") {

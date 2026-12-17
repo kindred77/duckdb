@@ -48,7 +48,11 @@ private:
 	SearchBudget &budget;
 	idx_t version = DConstants::INVALID_INDEX;
 	unordered_map<idx_t, GroupPropertyVersion> property_versions;
-	unordered_map<idx_t, unordered_map<idx_t, unique_ptr<MemoExpressionHandle>>> handles;
+	struct HandleEntry {
+		unique_ptr<MemoExpressionHandle::InputProgress> progress;
+		unique_ptr<MemoExpressionHandle> handle;
+	};
+	unordered_map<idx_t, unordered_map<idx_t, HandleEntry>> handles;
 	unordered_map<idx_t, idx_t> dependency_ids;
 	unordered_map<vector<idx_t>, idx_t, DependencyKeyHash> dependency_keys;
 	unordered_map<idx_t, unique_ptr<DependencyBuild>> dependency_builds;

@@ -25,7 +25,6 @@ optional<MemoExpressionHandle> MemoExpressionHandle::Attach(const Memo &memo, Gr
 		}
 	};
 	try {
-		work();
 		auto &snapshot = memo.GetOperatorSnapshot(expression);
 		auto &children = memo.GetChildGroups(expression);
 		auto &expected = snapshot.GetChildOutputTypes();
@@ -35,6 +34,14 @@ optional<MemoExpressionHandle> MemoExpressionHandle::Attach(const Memo &memo, Gr
 			progress->revision = memo.GetRevision();
 			progress->expression = expression;
 			progress->group = group;
+		}
+		if (!progress || !progress->entered) {
+			work();
+			if (progress) {
+				progress->entered = true;
+			}
+		} else {
+			budget.CheckInterrupt();
 		}
 		optional<MemoSlotMapping> local;
 		auto &mapping = progress ? progress->mapping : local;
@@ -48,7 +55,12 @@ optional<MemoExpressionHandle> MemoExpressionHandle::Attach(const Memo &memo, Gr
 		auto &child = progress ? progress->child : first_child;
 		auto &column = progress ? progress->column : first_column;
 		for (; child < children.size(); child++) {
-			work();
+			if (!progress || !progress->child_started) {
+				work();
+				if (progress) {
+					progress->child_started = true;
+				}
+			}
 			const auto canonical = memo.ResolveGroup(children[child]);
 			const auto &slots = get_mapping(children[child], canonical);
 			auto layout = memo.GetOutputLayout(canonical, work);
@@ -63,6 +75,9 @@ optional<MemoExpressionHandle> MemoExpressionHandle::Attach(const Memo &memo, Gr
 			}
 			mapping = nullopt;
 			column = 0;
+			if (progress) {
+				progress->child_started = false;
+			}
 		}
 		const auto &output_mapping = get_mapping(group, memo.GetExpressionGroup(expression));
 		if (!output_mapping.IsIdentity()) {
@@ -136,22 +151,55 @@ MemoExpressionHandle::AnalyzeCommonSubExpressions(optional_ptr<InputProgress> pr
 	}
 }
 
-unique_ptr<Expression> MemoExpressionHandle::MapChildColumn(idx_t child, const BoundColumnRefExpression &column,
-                                                            bool exact_collation) const {
+optional_idx MemoExpressionHandle::FindChildSlot(idx_t child, ColumnBinding binding,
+                                                 optional_ptr<const LogicalType> type, bool exact_collation) const {
 	CheckCurrent();
-	auto &snapshot = memo.GetOperatorSnapshot(expression);
-	auto &bindings = snapshot.GetChildOutputBindings().at(child);
-	auto &types = snapshot.GetChildOutputTypes().at(child);
-	for (idx_t slot = 0; slot < bindings.size(); slot++) {
-		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
-			return nullptr;
-		}
-		if (!column.Depth() && bindings[slot] == column.Binding() && types[slot] == column.GetReturnType() &&
-		    (!exact_collation || types[slot].EqualsIncludingCollation(column.GetReturnType()))) {
-			return column.WithBinding(memo.GetOriginalOutputBindings(GetChildGroup(child)).at(slot));
+	const auto &snapshot = memo.GetOperatorSnapshot(expression);
+	const auto &children = snapshot.GetChildOutputBindings();
+	const auto &bindings = children.at(child);
+	const auto &types = snapshot.GetChildOutputTypes().at(child);
+	if (child_indexes.empty()) {
+		child_indexes.resize(children.size());
+	}
+	auto &index = child_indexes[child];
+	auto matches = [&](idx_t slot) {
+		return !type || (types[slot] == *type && (!exact_collation || types[slot].EqualsIncludingCollation(*type)));
+	};
+	auto found = index.slots.find(binding);
+	if (found != index.slots.end()) {
+		for (auto slot : found->second) {
+			if (matches(slot)) {
+				return slot;
+			}
 		}
 	}
-	return nullptr;
+	while (index.next < bindings.size()) {
+		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+			return optional_idx();
+		}
+		const auto slot = index.next++;
+		index.slots[bindings[slot]].push_back(slot);
+		if (bindings[slot] == binding && matches(slot)) {
+			return slot;
+		}
+	}
+	return optional_idx();
+}
+
+bool MemoExpressionHandle::HasChildBinding(idx_t child, ColumnBinding binding) const {
+	return FindChildSlot(child, binding, nullptr, false).IsValid();
+}
+
+unique_ptr<Expression> MemoExpressionHandle::MapChildColumn(idx_t child, const BoundColumnRefExpression &column,
+                                                            bool exact_collation) const {
+	if (column.Depth()) {
+		return nullptr;
+	}
+	auto slot = FindChildSlot(child, column.Binding(), column.GetReturnType(), exact_collation);
+	if (!slot.IsValid()) {
+		return nullptr;
+	}
+	return column.WithBinding(memo.GetOriginalOutputBindings(GetChildGroup(child)).at(slot.GetIndex()));
 }
 
 } // namespace duckdb

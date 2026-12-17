@@ -16,6 +16,8 @@ public:
 		GroupExpressionId expression;
 		GroupId group;
 		idx_t revision = DConstants::INVALID_INDEX;
+		bool entered = false;
+		bool child_started = false;
 		idx_t child = 0;
 		idx_t column = 0;
 		CommonSubExpressionOptimizer::InputProgress index;
@@ -32,12 +34,19 @@ public:
 	GroupId GetChildGroup(idx_t child) const;
 	optional<CommonSubExpressionAnalysis>
 	AnalyzeCommonSubExpressions(optional_ptr<InputProgress> progress = nullptr) const;
+	bool HasChildBinding(idx_t child, ColumnBinding binding) const;
 	unique_ptr<Expression> MapChildColumn(idx_t child, const BoundColumnRefExpression &column,
 	                                      bool exact_collation = true) const;
 
 private:
 	MemoExpressionHandle(const Memo &memo, GroupId group, GroupExpressionId expression, SearchBudget &budget);
 	void CheckCurrent() const;
+	optional_idx FindChildSlot(idx_t child, ColumnBinding binding, optional_ptr<const LogicalType> type,
+	                           bool exact_collation) const;
+	struct ChildIndex {
+		idx_t next = 0;
+		column_binding_map_t<vector<idx_t>> slots;
+	};
 
 private:
 	const Memo &memo;
@@ -45,6 +54,7 @@ private:
 	GroupExpressionId expression;
 	SearchBudget &budget;
 	GroupPropertyVersion properties;
+	mutable vector<ChildIndex> child_indexes;
 	shared_ptr<const vector<ColumnBinding>> outputs;
 };
 

@@ -332,19 +332,19 @@ optional_ptr<MemoExpressionHandle> NativeFilterProperties::GetExpressionHandle(G
 		return nullptr;
 	}
 	CheckGroup(group);
-	auto &members = handles[group.index];
-	auto found = members.find(expression.index);
-	if (found != members.end()) {
-		return *found->second;
+	auto &entry = handles[group.index][expression.index];
+	if (!entry.handle) {
+		if (!entry.progress) {
+			entry.progress = make_uniq<MemoExpressionHandle::InputProgress>();
+		}
+		auto handle = MemoExpressionHandle::Attach(memo, group, expression, budget, *entry.progress);
+		if (!handle) {
+			return nullptr;
+		}
+		entry.handle = make_uniq<MemoExpressionHandle>(std::move(*handle));
+		entry.progress.reset();
 	}
-	auto handle = MemoExpressionHandle::Attach(memo, group, expression, budget);
-	if (!handle) {
-		return nullptr;
-	}
-	auto saved = make_uniq<MemoExpressionHandle>(std::move(*handle));
-	auto result = optional_ptr<MemoExpressionHandle>(*saved);
-	members.emplace(expression.index, std::move(saved));
-	return result;
+	return *entry.handle;
 }
 
 bool NativeFilterProperties::HasAppliedOptionalFilter(GroupId group, const Expression &filter) {
@@ -545,16 +545,9 @@ bool NativeFilterProperties::Collect(GroupId group, const BoundColumnRefExpressi
 		FilterPushdown::CollectGuaranteedFilters(
 		    handle->GetOperator(), children.size(),
 		    [&](idx_t child, const ColumnBinding &binding) {
-			    for (auto &value : children[child]) {
-				    if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
-					    complete = false;
-					    return false;
-				    }
-				    if (value == binding) {
-					    return true;
-				    }
-			    }
-			    return false;
+			    const auto present = handle->HasChildBinding(child, binding);
+			    complete = complete && !budget.IsExhausted();
+			    return present;
 		    },
 		    [&](idx_t child, const BoundColumnRefExpression &key, vector<unique_ptr<Expression>> &values) {
 			    auto input = handle->MapChildColumn(child, key, false);
