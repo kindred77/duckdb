@@ -39,7 +39,7 @@
 #include "duckdb/optimizer/partition_statistics_snapshot.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/planner/binder.hpp"
-#include "duckdb/execution/window_plan.hpp"
+#include "duckdb/execution/window_planner.hpp"
 #include "duckdb/execution/operator/aggregate/physical_window.hpp"
 #include "duckdb/execution/operator/aggregate/physical_streaming_window.hpp"
 #include "duckdb/common/sorting/sort_strategy.hpp"
@@ -2260,6 +2260,8 @@ struct NativePhysicalCandidateProvider::State {
 		unique_ptr<FunctionMetadataProgress> metadata;
 		optional<FunctionInputColumns> columns;
 		unique_ptr<LogicalOperator> prepared;
+		unique_ptr<NativeWindowPlanner> planner;
+		vector<idx_t> partition_slots;
 		optional<NativeWindowPlan> program;
 	};
 
@@ -2301,36 +2303,39 @@ struct NativePhysicalCandidateProvider::State {
 			state.child_slots = Slots(child, memo.ResolveGroup(child), work, &state.mapping);
 		}
 		auto &child_slots = *state.child_slots;
-		work.Step();
-		auto node = std::move(prepared);
-		ColumnBindingResolver resolver(bindings, snapshot.GetChildOutputTypes()[0]);
-		LogicalOperatorVisitor::EnumerateExpressions(
-		    *node, [&](unique_ptr<Expression> *expr) { resolver.VisitExpression(expr); });
-		auto result = CreateNativeWindowPlan(
-		    context, node->Cast<LogicalWindow>(), unique_sets, bindings, input && input->properties.single_source,
-		    [&](const vector<unique_ptr<Expression>> &partitions, vector<column_t> &normalized) {
-			    if (!input) {
-				    return false;
-			    }
-			    vector<idx_t> slots;
-			    for (auto &partition : partitions) {
-				    work.Step();
-				    if (partition->GetExpressionClass() != ExpressionClass::BOUND_REF) {
-					    return false;
-				    }
-				    auto index = partition->Cast<BoundReferenceExpression>().Index();
-				    if (index >= child_slots.GetColumnCount()) {
-					    return false;
-				    }
-				    slots.push_back(child_slots.GetTarget(index));
-			    }
-			    auto columns = PartitionColumns(*input, slots, work.budget);
-			    if (!columns) {
-				    return false;
-			    }
-			    normalized = std::move(*columns);
-			    return true;
-		    });
+		if (!state.planner) {
+			work.Step();
+			ColumnBindingResolver resolver(bindings, snapshot.GetChildOutputTypes()[0]);
+			LogicalOperatorVisitor::EnumerateExpressions(
+			    *prepared, [&](unique_ptr<Expression> *expr) { resolver.VisitExpression(expr); });
+			state.planner = make_uniq<NativeWindowPlanner>(prepared->Cast<LogicalWindow>(), bindings);
+		}
+		auto result =
+		    state.planner->Plan(context, unique_sets, bindings, input && input->properties.single_source,
+		                        [&](const vector<unique_ptr<Expression>> &partitions, vector<column_t> &normalized) {
+			                        if (!input) {
+				                        return false;
+			                        }
+			                        auto &slots = state.partition_slots;
+			                        while (slots.size() < partitions.size()) {
+				                        work.Step();
+				                        auto index = partitions[slots.size()]->Cast<BoundReferenceExpression>().Index();
+				                        if (index >= child_slots.GetColumnCount()) {
+					                        slots.clear();
+					                        return false;
+				                        }
+				                        slots.push_back(child_slots.GetTarget(index));
+			                        }
+			                        auto columns = PartitionColumns(*input, slots, work.budget);
+			                        slots.clear();
+			                        if (!columns) {
+				                        return false;
+			                        }
+			                        normalized = std::move(*columns);
+			                        return true;
+		                        });
+		state.planner.reset();
+		prepared.reset();
 		if (resume) {
 			resume->program.emplace(std::move(result));
 			work.Step();

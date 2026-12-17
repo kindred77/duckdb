@@ -1,4 +1,4 @@
-#include "duckdb/execution/window_plan.hpp"
+#include "duckdb/execution/window_planner.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/execution/operator/aggregate/physical_streaming_window.hpp"
 #include "duckdb/execution/operator/aggregate/physical_window.hpp"
@@ -284,27 +284,21 @@ NativeWindowPlan NativeWindowPlan::Copy() const {
 NativeWindowPlan CreateNativeWindowPlan(ClientContext &context, LogicalWindow &op,
                                         const vector<column_binding_set_t> &uccs, const vector<ColumnBinding> &bindings,
                                         bool single_source, const NativeWindowPartitionCheck &partition_check) {
+	return NativeWindowPlanner(op, bindings).Plan(context, uccs, bindings, single_source, partition_check);
+}
+
+NativeWindowPlanner::NativeWindowPlanner(LogicalWindow &op_p, const vector<ColumnBinding> &bindings) : op(op_p) {
 	// Slice types
 	auto types = op.types;
 	const auto input_width = types.size() - op.expressions.size();
 	types.resize(input_width);
-	NativeWindowPlan result;
+
 	result.child_types = types;
 	result.output_types = op.types;
 	result.partition_limit = op.partition_limit;
 	if (bindings.size() != input_width) {
 		throw InternalException("Native Window input binding layout mismatch");
 	}
-	auto check_partition = [&](const vector<unique_ptr<Expression>> &partitions, vector<column_t> &columns) {
-		for (auto &expression : partitions) {
-			if (expression->GetExpressionType() != ExpressionType::BOUND_REF ||
-			    expression->Cast<BoundReferenceExpression>().Index() >= input_width) {
-				return false;
-			}
-		}
-		return partition_check && partition_check(partitions, columns);
-	};
-
 	//	Evaluate volatile keys exactly once per row by projecting them below the window operators
 	vector<unique_ptr<Expression>> hoisted;
 	for (auto &expr : op.expressions) {
@@ -329,34 +323,53 @@ NativeWindowPlan CreateNativeWindowPlan(ClientContext &context, LogicalWindow &o
 		types.emplace_back(key->GetReturnType());
 	}
 	result.hoisted = std::move(hoisted);
-	const auto input_types = types;
-	result.input_types = input_types;
+	result.input_types = std::move(types);
+}
 
-	// Identify streaming windows, partitioned windows and degenerate frames (0,1)
-	using Columns = vector<column_t>;
-	const bool enable_optimizer = Settings::Get<EnableOptimizerSetting>(context);
-	const bool can_stream = enable_optimizer && single_source;
-	vector<idx_t> blocking_windows;
-	vector<idx_t> streaming_windows;
-	vector<idx_t> partitioned_windows;
-	vector<idx_t> degenerate_frames;
-	vector<Columns> partitioned_columns;
-	for (idx_t expr_idx = 0; expr_idx < op.expressions.size(); expr_idx++) {
-		auto &wexpr = op.expressions[expr_idx]->Cast<BoundWindowExpression>();
-		Columns partition_columns;
-		if (HasDegenerateFrame(context, wexpr, uccs, bindings)) {
-			degenerate_frames.emplace_back(expr_idx);
-		} else if (can_stream && PhysicalStreamingWindow::IsStreamingFunction(context, wexpr)) {
-			streaming_windows.push_back(expr_idx);
-		} else if (!wexpr.Partitions().empty() && check_partition(wexpr.Partitions(), partition_columns)) {
-			partitioned_windows.push_back(expr_idx);
-		} else {
-			blocking_windows.push_back(expr_idx);
+NativeWindowPlan NativeWindowPlanner::Plan(ClientContext &context, const vector<column_binding_set_t> &uccs,
+                                           const vector<ColumnBinding> &bindings, bool single_source,
+                                           const NativeWindowPartitionCheck &partition_check) {
+	const auto input_width = bindings.size();
+	const auto &input_types = result.input_types;
+	auto can_partition = [&](const vector<unique_ptr<Expression>> &partitions) {
+		if (partitions.empty() || !partition_check) {
+			return false;
 		}
-		//	Index these by expr_idx so we don't have to move them...
-		partitioned_columns.emplace_back(std::move(partition_columns));
+		for (auto &expression : partitions) {
+			if (expression->GetExpressionType() != ExpressionType::BOUND_REF ||
+			    expression->Cast<BoundReferenceExpression>().Index() >= input_width) {
+				return false;
+			}
+		}
+		return true;
+	};
+	const bool can_stream = Settings::Get<EnableOptimizerSetting>(context) && single_source;
+	while (partitioned_columns.size() < op.expressions.size()) {
+		const auto expr_idx = partitioned_columns.size();
+		auto &wexpr = op.expressions[expr_idx]->Cast<BoundWindowExpression>();
+		if (!checking_partition) {
+			if (HasDegenerateFrame(context, wexpr, uccs, bindings)) {
+				degenerate_frames.emplace_back(expr_idx);
+			} else if (can_stream && PhysicalStreamingWindow::IsStreamingFunction(context, wexpr)) {
+				streaming_windows.emplace_back(expr_idx);
+			} else if (can_partition(wexpr.Partitions())) {
+				checking_partition = true;
+			} else {
+				blocking_windows.emplace_back(expr_idx);
+			}
+		}
+		vector<column_t> columns;
+		if (checking_partition) {
+			if (partition_check(wexpr.Partitions(), columns)) {
+				partitioned_windows.emplace_back(expr_idx);
+			} else {
+				blocking_windows.emplace_back(expr_idx);
+			}
+			checking_partition = false;
+		}
+		partitioned_columns.emplace_back(std::move(columns));
 	}
-
+	auto types = input_types;
 	// 	Streaming takes priority over partitioning
 	const bool has_streaming = !streaming_windows.empty();
 	if (has_streaming) {
@@ -497,7 +510,7 @@ NativeWindowPlan CreateNativeWindowPlan(ClientContext &context, LogicalWindow &o
 	}
 
 	result.projection = std::move(select_list);
-	return result;
+	return std::move(result);
 }
 
 PhysicalOperator &BuildNativeWindowPlan(ClientContext &context, PhysicalPlanGenerator &generator,

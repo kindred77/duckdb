@@ -3094,7 +3094,14 @@ struct WindowPartitionSourceFunction {
 		}
 		return result;
 	}
-	static TablePartitionInfo Info(ClientContext &, TableFunctionPartitionInput &input) {
+	struct Checks : ClientContextState {
+		vector<vector<column_t>> requests;
+	};
+	static TablePartitionInfo Info(ClientContext &context, TableFunctionPartitionInput &input) {
+		auto checks = context.GetContext().GetRegisteredState().Get<Checks>("cbo-partition-checks");
+		if (checks) {
+			checks->requests.push_back(input.partition_ids);
+		}
 		return input.partition_ids == vector<column_t> {1} || input.partition_ids == vector<column_t> {1, 0}
 		           ? TablePartitionInfo::SINGLE_VALUE_PARTITIONS
 		           : TablePartitionInfo::NOT_PARTITIONED;
@@ -3653,6 +3660,8 @@ TEST_CASE("CBO fixed Window recipes preserve widest partition proofs with real s
 	DuckDB db(nullptr);
 	Connection con(db);
 	WindowPartitionSourceFunction::Register(con, pushdown);
+	auto checks = make_shared_ptr<WindowPartitionSourceFunction::Checks>();
+	con.context->GetContext().GetRegisteredState().Insert("cbo-partition-checks", checks);
 	const string sql = "SELECT y,x,z,sum(z) OVER (PARTITION BY y) p,"
 	                   "sum(z) OVER (PARTITION BY y,x) q,sum(z) OVER (PARTITION BY x) r FROM " +
 	                   string(pushdown ? "window_part_pp()" : "window_part_np()");
@@ -3688,6 +3697,36 @@ TEST_CASE("CBO fixed Window recipes preserve widest partition proofs with real s
 			if (recipe.implementation == NativePhysicalImplementation::WINDOW) {
 				REQUIRE(recipe.GetProgram<NativeWindowRecipe>());
 				auto program = recipe.GetProgram<NativeWindowRecipe>()->Copy();
+				SearchBudget control(*con.context, 100000);
+				auto candidate = provider.GetSeedCandidate(selected->key.group, selected->key.required,
+				                                           selected->key.environment, control);
+				REQUIRE(candidate);
+				REQUIRE(candidate->finalize);
+				checks->requests.clear();
+				auto start = control.GetConsumedWork();
+				auto serial = candidate->finalize(*selected, control, false);
+				REQUIRE(serial);
+				auto total = control.GetConsumedWork() - start;
+				auto requests = checks->requests;
+				REQUIRE(requests.size() == 3);
+				checks->requests.clear();
+				start = control.GetConsumedWork();
+				for (idx_t i = 0; i < total && checks->requests.size() < requests.size(); i++) {
+					SearchBudget::WorkScope slice(control, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+					REQUIRE_FALSE(candidate->finalize(*selected, control, false));
+					REQUIRE(slice.IsSearchStopped());
+				}
+				REQUIRE(checks->requests == requests);
+				auto resumed = candidate->finalize(*selected, control, false);
+				REQUIRE(resumed);
+				CHECK(control.GetConsumedWork() - start == total);
+				CHECK(checks->requests == requests);
+				auto replay = provider.GetParameters(*resumed).GetProgram<NativeWindowRecipe>()->Copy();
+				REQUIRE(replay.groups.size() == program.groups.size());
+				for (idx_t i = 0; i < program.groups.size(); i++) {
+					CHECK(replay.groups[i].mode == program.groups[i].mode);
+					CHECK(replay.groups[i].partition_columns == program.groups[i].partition_columns);
+				}
 				for (auto &group : program.groups) {
 					if (group.mode == NativeWindowMode::PARTITIONED) {
 						partitioned++;
