@@ -1082,18 +1082,20 @@ TEST_CASE("Delta subrange traversal preserves value offsets and repeated selecte
 			REQUIRE(metrics.delta_selection_comparisons <= 2 * selection->size() + 4);
 		}
 	};
-	check(3, 2);
+	check(3, 2, std::nullopt, false, true, !sparse);
+	check(0, 8, std::nullopt, false, true, !sparse);
+	check(8, 4, std::nullopt, false, true, !sparse);
 	const std::array<uint32_t, 5> local {6, 4, 3, 4, 6};
 	check(3, 4, local, false, false, !sparse);
 	const std::array<uint32_t, 6> contiguous {4, 5, 6, 7, 8, 9};
 	check(4, 6, contiguous, false, true);
 	const std::array<uint32_t, 6> repeated {4, 5, 6, 7, 7, 9};
 	check(4, 6, repeated);
-	check(5, 1);
+	check(5, 1, std::nullopt, false, true, !sparse);
 	check(7, 3);
 	const std::array<uint32_t, 4> selection {8, 7, 8, 9};
 	check(7, 3, selection);
-	check(11, 1);
+	check(11, 1, std::nullopt, false, true, true);
 	const std::array<uint32_t, 12> all {11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0};
 	check(0, 12, all, true);
 	const std::array<uint32_t, 1> single {11};

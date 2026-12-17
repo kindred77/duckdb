@@ -6,6 +6,7 @@
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include <array>
+#include <numeric>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -2013,6 +2014,13 @@ static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const 
 							    if (direct && index < end) {
 								    first_source = index;
 								    targets.resize(end - index);
+								    if (targets.size() == count) {
+									    // Every ordinal in this window is present, in rank order.
+									    std::iota(targets.begin(), targets.end(), idx_t(0));
+									    index = end;
+								    } else if (scan_metrics) {
+									    scan_metrics->delta_position_ordinals_examined += targets.size();
+								    }
 								    std::array<uint32_t, 256> batch;
 								    while (index < end) {
 									    const auto size = uint32_t(MinValue<idx_t>(batch.size(), end - index));
@@ -2023,9 +2031,6 @@ static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const 
 										    targets[index - first_source + i] = batch[i] - first;
 									    }
 									    index += size;
-								    }
-								    if (scan_metrics) {
-									    scan_metrics->delta_position_ordinals_examined += targets.size();
 								    }
 								    if (!all_values_present) {
 									    for (auto slot : targets) {

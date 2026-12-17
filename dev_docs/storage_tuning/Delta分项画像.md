@@ -1,5 +1,24 @@
 # Delta供数分项画像
 
+## 连续窗口的密集 Delta 定位
+
+2026-12-17，b4849f08d60。核对 ColumnScanCursor 页读取、ReadDataImpl 和 VisitRange。此样本每 256 行换页，4096 行 Delta 范围最多被 16 页访问。预读绑定单页，late_page 服务同页部分选行，八键位置查找有独立复用范围。delta_gets 包含 overlay 查询，不能直接等同 RocksDB Get 或物理读。未扩大缓存生命周期或改变校验、预算。
+
+直接写入且未保留解码页时，已有位图 rank 差给出窗口内不同序号个数。若等于窗口长度，则源从 first_source 开始连续，目标恰为 0 到 count−1。用 iota 填原数组，跳过 Roaring 批量提取及逐项减法。仍检查记录和页，仍标记缺值。跨 Delta 范围时单个范围无法覆盖整个窗口，保留逐项逻辑。无新分配。回退可移除连续填充并恢复原计数位置。
+
+复用 test_scan_metrics.cpp 的 rocks_delta_range_walk 覆盖完整、部分、尾部、稀疏、单行、跨范围、NULL 和重复选行。rank47red 在旧实现上实际遍历 2 和 1 个序号，预期均为 0。rank47green 及撤除 SQL 画像后的 rank47restore 各重建六目标，均通过 20 项，0 跳过。
+
+沿用[范围变更画像](提交请求成本记录.md#范围变更算子与读页)，冻结 A 为 wal46a，B 为 rank47b。四次独立新库，逐项核对每轮 144 条受影响行计数、组末有序结果，以及命中语句的 Base 页、Delta 次数、字节和解码量。以下为每轮密集阶段 3 次热态范围 UPDATE 中位数，DELETE 对照跨三阶段 9 次。
+
+| 指标 | A | B | B | A |
+| --- | ---: | ---: | ---: | ---: |
+| 逐项提取序号数 | 31744 | 0 | 0 | 31744 |
+| Delta 定位 µs | 153.4 | 85.5 | 48.9 | 122.8 |
+| UPDATE 扫描 ms | 8.897 | 11.650 | 6.267 | 11.772 |
+| DELETE 扫描 ms | 6.406 | 8.344 | 4.586 | 8.543 |
+
+初始范围 UPDATE 逐项提取中位数均为 259，删除阶段均为 0。对照也有明显波动，只验收密集窗口省去位图遍历。未减少跨页取数和整页解码。证据在 F:/db_test_data/storage_tuning_20261213/runs/rank47 后缀 a、b、br、ar 和上述验证目录，evidence/pk_dense_check_20261217a 下 probe47.patch、rank47.py 和 rank47detail.py。
+
 ## Base 目录校验省去临时编码
 
 2026-12-17，6409847d8e4，Windows Release。BaseFileMetadata 对每个根目录项都调用 EncodeRowLocation，仅需要其校验副作用。BaseSegmentLayout 还校验一次作用域，文件引用也有同类调用。沿用 ValidateDeltaKey 的分离方式，将 storage_contracts.cpp 的 Location 和 Base 原校验函数直接用于读写、发布、回收及重写中的 11 处校验调用。编解码继续调用同一校验函数。没有跨投影复用，文件打开、身份、顺序、完整性校验和预算均保留。
