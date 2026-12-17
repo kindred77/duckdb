@@ -1,5 +1,27 @@
 # PK受控组批
 
+## 分组候选数量与聚合组合
+
+2026-12-17，a0a316c2669 含 87be0ae00bc。Windows Release 六目标重建，pk_cost_pass_20261217a/dense_resume17a 冻结镜像，18 项定向通过，零跳过。沿用密集数据及原生表，证据在 pk_dense_check_20261217a，以下 run 共用 pk_dense_17a_ 前缀。
+
+resume_normal 两进程直接分组 Rocks 43、44.5 ms，原生 12、11 ms。Rocks EXECUTE 为 42.5、60 ms，末轮偏高保留。resume_log 每类六次的 work、组、表达式、上下文均与上轮相同。分组 native_relation_filter_pushdown 规则调用 114 / 19，native_filter_output_columns 95 / 16，native_aggregate_statistics 51 / 9，native_common_aggregate 44 / 7。规则调用、生成回调和实际新增候选的计数含义各异。
+
+shape17、shape18 只变更返回聚合，固定前缀过滤和按 length(value) 分组。各形状三次核对结果及规则次数。下表为 Rocks 的搜索计数。A 表示 count(*)，B 表示 count(value)，C 表示 sum(length(value))，D 表示 sum(id)。
+
+| 返回聚合 | work | 组 | 表达式 |
+| --- | ---: | ---: | ---: |
+| A | 3094 | 7 | 52 |
+| B | 6436 | 10 | 92 |
+| A B | 11987 | 18 | 154 |
+| A C | 8042 | 13 | 94 |
+| B C D | 26740 | 26 | 228 |
+| A B C | 50157 | 59 | 476 |
+| A B C D | 57177 | 59 | 476 |
+
+原查询分别做两个独立会话诊断，每种引擎每类六次。common17 关闭 common_aggregate 后分组表达式 Rocks / 原生降至 228 / 50，stats17 关闭 statistics_propagation 后为 94 / 30。两个选项影响多个阶段，不能把全部差额计给单条规则。带日志轮仅用于计数。所有普通与诊断轮冻结检查通过。
+
+下一步以 A B C 追踪 native_rules.cpp 中 AggregateStatisticsGeneration 和 CommonAggregateGeneration 生成的不同绑定及发布结果，区分有效替代和重复构造。必须保留可空输入、计数语义、预算和完整候选。未修改默认配置或产品代码。
+
 ## 密集 Delta 非主键条件的规划成本
 
 2026-12-17，沿用下节 M 和只读数据。在同一证据目录下，pk_dense_17a_prepared、rbo、ranges、notnull 各按 Rocks、原生、原生、Rocks 顺序，两轮预热、八轮计时，正反交替执行两条直接 SQL 与各自的无参 EXECUTE。每轮核对结果和冻结输入。单位 ms，列出进程中位数范围。
