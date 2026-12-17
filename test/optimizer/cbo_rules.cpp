@@ -8243,7 +8243,7 @@ TEST_CASE("CBO queued local transforms survive an unrelated Memo insertion",
 
 TEST_CASE("CBO wide queued transforms resume input validation across short stages",
           "[cbo][cbo_rules][cbo_exploration_jobs][cbo_wide_job_resume]") {
-	const auto scenario = GENERATE(0, 1, 2, 3);
+	const auto scenario = GENERATE(0, 1, 2, 3, 4, 5);
 	const bool sliced = scenario != 0;
 	CAPTURE(scenario);
 	DuckDB db(nullptr);
@@ -8302,11 +8302,14 @@ TEST_CASE("CBO wide queued transforms resume input validation across short stage
 		REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::BUDGET_EXHAUSTED);
 		REQUIRE(inserted);
 	}
-	const idx_t limit = sliced ? 32 : 10000;
+	const bool tiny = scenario >= 4;
+	auto validation_start = budget.GetConsumedWork(SearchWork::CONTEXT);
+	bool validated = false;
 	idx_t stops = 0;
 	bool late_insert = false;
 	optional_idx restart_work;
 	for (;;) {
+		const idx_t limit = tiny && !validated ? 2 : (sliced ? 32 : 10000);
 		SearchBudget::WorkScope stage(budget, limit, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 		auto before = budget.GetConsumedWork();
 		auto matches = budget.GetConsumedWork(SearchWork::MATCH);
@@ -8321,11 +8324,16 @@ TEST_CASE("CBO wide queued transforms resume input validation across short stage
 			REQUIRE(memo.InsertLogicalPlan(RuleConstant(102, 102)) != root);
 			late_insert = true;
 		}
-		if (scenario == 3 && !stops) {
+		if (tiny && !validated && budget.GetConsumedWork(SearchWork::MATCH) > matches) {
+			REQUIRE(budget.GetConsumedWork(SearchWork::CONTEXT) - validation_start == width + 1);
+			validated = true;
+		}
+		if ((scenario == 3 && !stops) || (scenario == 5 && stops == 31)) {
 			REQUIRE(calls == 0);
 			REQUIRE(budget.GetConsumedWork(SearchWork::MATCH) == matches);
 			REQUIRE(memo.InsertLogicalPlan(RuleConstant(103, 103)) != root);
 			restart_work = budget.GetConsumedWork(SearchWork::CONTEXT);
+			validation_start = restart_work.GetIndex();
 		}
 		if (restart_work.IsValid() && budget.GetConsumedWork(SearchWork::MATCH) > matches) {
 			CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - restart_work.GetIndex() >= width);
@@ -8336,6 +8344,7 @@ TEST_CASE("CBO wide queued transforms resume input validation across short stage
 		REQUIRE(++stops < 128);
 	}
 	CHECK_FALSE(restart_work.IsValid());
+	CHECK(validated == tiny);
 	CHECK(late_insert == (scenario == 2));
 	CHECK((stops > 0) == sliced);
 	CHECK(calls == 1);

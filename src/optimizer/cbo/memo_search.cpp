@@ -244,12 +244,28 @@ struct MemoSearch::State {
 	struct InputValidation {
 		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 		idx_t next_child = 0;
+		bool owner_checked = false;
+
+		void Refresh(Version current) {
+			if (version != current) {
+				version = current;
+				next_child = 0;
+				owner_checked = false;
+			}
+		}
 	};
 
 	bool ExploredInputsMatch(GroupExpressionId expression, GroupPropertyVersion properties, InputValidation &progress) {
-		if (!CanReuseExploration() || !budget.TryConsumeWork(SearchWork::CONTEXT) ||
-		    !(properties == memo.GetLogicalPropertiesVersion(memo.GetExpressionGroup(expression)))) {
+		if (!CanReuseExploration()) {
 			return false;
+		}
+		progress.Refresh(CurrentVersion());
+		if (!progress.owner_checked) {
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT) ||
+			    !(properties == memo.GetLogicalPropertiesVersion(memo.GetExpressionGroup(expression)))) {
+				return false;
+			}
+			progress.owner_checked = true;
 		}
 		return HasExploredChildren(expression, progress);
 	}
@@ -257,10 +273,7 @@ struct MemoSearch::State {
 	bool HasExploredChildren(GroupExpressionId expression, InputValidation &progress) {
 		ValidateScope();
 		// A stage may be shorter than the input list. Only reuse a checked prefix in the same Memo revision.
-		if (progress.version != CurrentVersion()) {
-			progress.version = CurrentVersion();
-			progress.next_child = 0;
-		}
+		progress.Refresh(CurrentVersion());
 		const auto &children = memo.GetChildGroups(expression);
 		for (; progress.next_child < children.size(); progress.next_child++) {
 			if (!budget.TryConsumeWork(SearchWork::CONTEXT) ||
@@ -594,7 +607,7 @@ struct MemoSearch::State {
 			}
 			// A later insertion invalidates both the member walk and any partially validated child list.
 			if (validation.version != search.CurrentVersion()) {
-				validation = {search.CurrentVersion(), 0};
+				validation.Refresh(search.CurrentVersion());
 				validation_member = 0;
 				pending = next_expression;
 			}
