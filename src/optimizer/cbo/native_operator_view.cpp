@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
+#include "duckdb/optimizer/projection_batch.hpp"
 #include "duckdb/function/scalar/string_cost.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -540,31 +541,6 @@ bool NativeScalarProperties::IsBatchProjection(const Expression &expression) {
 	return expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF ||
 	       (expression.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
 	        TypeIsConstantSize(expression.GetReturnType().InternalType()));
-}
-
-// Projection Execute propagates the selection to all conjunction children. Select may narrow it.
-static bool PassesProjectionBatch(const Expression &expr, idx_t child) {
-	switch (expr.GetExpressionClass()) {
-	case ExpressionClass::BOUND_FUNCTION:
-	case ExpressionClass::BOUND_CONJUNCTION:
-		return true;
-	case ExpressionClass::BOUND_OPERATOR:
-		switch (expr.GetExpressionType()) {
-		case ExpressionType::COMPARE_IN:
-		case ExpressionType::COMPARE_NOT_IN:
-		case ExpressionType::OPERATOR_NOT:
-		case ExpressionType::OPERATOR_IS_NULL:
-		case ExpressionType::OPERATOR_IS_NOT_NULL:
-			return true;
-		case ExpressionType::OPERATOR_COALESCE:
-			// Subsequent arguments run on the remaining NULL rows.
-			return child == 0;
-		default:
-			return false;
-		}
-	default:
-		return false;
-	}
 }
 
 struct NativeScalarWalk {

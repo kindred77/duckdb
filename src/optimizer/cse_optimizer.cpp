@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/cse_optimizer.hpp"
+#include "duckdb/optimizer/projection_batch.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/unordered_map.hpp"
@@ -257,7 +258,7 @@ bool SkipCSESubtree(ExpressionClass expression_class) {
 }
 
 void CountExpressions(const Expression &expr, CSEReplacementState &state, bool nonvolatile_ancestor = false,
-                      bool inline_filter = false) {
+                      bool inline_filter = false, bool full_batch = false) {
 	const auto expression_class = expr.GetExpressionClass();
 	const auto index = state.analysis ? state.analysis->next++ : 0;
 	optional_ptr<CSETreeWork> work;
@@ -319,20 +320,21 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 		}
 	}
 
+	idx_t child_index = 0;
 	auto count_child = [&](const Expression &child) {
 		if (state.analysis) {
 			state.analysis->lookup_work += work->child_lookup_work;
 		}
-		CountExpressions(child, state, nonvolatile, IsInlineAggregateFilter(state, expr, child));
+		const bool child_batch = full_batch && PassesProjectionBatch(expr, child_index);
+		child_index++;
+		CountExpressions(child, state, nonvolatile, IsInlineAggregateFilter(state, expr, child), child_batch);
 		if (state.analysis) {
 			state.analysis->lookup_work -= work->child_lookup_work;
 		}
 	};
 
 	// A projected AND/OR executes every child on the same input selection.
-	if (state.analysis && expression_class == ExpressionClass::BOUND_CONJUNCTION &&
-	    state.analysis->op.type == LogicalOperatorType::LOGICAL_PROJECTION &&
-	    index == state.analysis->counts.offsets[state.analysis->counts.root]) {
+	if (full_batch && expression_class == ExpressionClass::BOUND_CONJUNCTION) {
 		ExpressionIterator::EnumerateChildren(expr, count_child);
 		return;
 	}
@@ -622,7 +624,7 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 	for (; counts.root < prefix.scalar_roots.size(); counts.root++) {
 		auto root = prefix.scalar_roots[counts.root];
 		analysis.next = counts.offsets[counts.root];
-		CountExpressions(CSERoot(op, root), state);
+		CountExpressions(CSERoot(op, root), state, false, false, op.type == LogicalOperatorType::LOGICAL_PROJECTION);
 	}
 	// Collection only needs representative paths. Release counting storage before growing the result.
 	if (!counts.tree.empty()) {

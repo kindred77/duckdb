@@ -638,10 +638,25 @@ TEST_CASE("CSE resumes a single wide expression with repeated sibling arguments"
 
 TEST_CASE("CBO common expression candidates share evaluation and keep the original plan",
           "[cbo][cbo_native_rules][cbo_cse_candidate]") {
-	const idx_t profile = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+	const idx_t profile =
+	    GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27);
 	CAPTURE(profile);
 	const bool conjunction = profile >= 10;
-	const bool selection = profile >= 12;
+	enum class BooleanShape {
+		PLAIN,
+		WHEN_LAST,
+		WHEN_FIRST,
+		NEGATED,
+		COALESCE_FIRST,
+		COALESCE_LAST,
+		NULL_TEST,
+		NESTED,
+		DEEP
+	};
+	const auto shape = conjunction ? static_cast<BooleanShape>((profile - 10) / 2) : BooleanShape::PLAIN;
+	const idx_t depth = shape == BooleanShape::DEEP ? 8 : 1;
+	const bool selection =
+	    shape == BooleanShape::WHEN_LAST || shape == BooleanShape::WHEN_FIRST || shape == BooleanShape::COALESCE_LAST;
 	const bool nested = profile >= 7 && !conjunction;
 	const bool aggregate = profile >= 2 && profile < 7;
 	const bool filtered = aggregate && profile >= 3;
@@ -684,12 +699,34 @@ TEST_CASE("CBO common expression candidates share evaluation and keep the origin
 	Parser parser(*con.context);
 	if (conjunction) {
 		const string op = profile % 2 ? " OR " : " AND ";
-		auto predicate = [&](string first, string second) {
-			auto expr = profile >= 14 ? second + op + first : first + op + second;
-			return selection ? "CASE WHEN " + expr + " THEN 1 ELSE 0 END" : expr;
+		auto predicate = [&](const string &first, const string &second, const string &guard) {
+			const auto expr = first + op + second;
+			switch (shape) {
+			case BooleanShape::WHEN_FIRST:
+				return "CASE WHEN " + second + op + first + " THEN 1 ELSE 0 END";
+			case BooleanShape::WHEN_LAST:
+				return "CASE WHEN " + expr + " THEN 1 ELSE 0 END";
+			case BooleanShape::NEGATED:
+				return "NOT (" + expr + ")";
+			case BooleanShape::COALESCE_FIRST:
+				return "coalesce(" + expr + ",false)";
+			case BooleanShape::COALESCE_LAST:
+				return "coalesce(v = " + guard + ", " + expr + ")";
+			case BooleanShape::NULL_TEST:
+				return "(" + expr + ") IS NULL";
+			case BooleanShape::DEEP:
+			case BooleanShape::NESTED:
+				return "v=" + guard + string(profile % 2 ? " AND " : " OR ") + "(" + expr + ")";
+			default:
+				return expr;
+			}
 		};
-		parser.ParseQuery("SELECT " + predicate("v<100", "cse_probe(v)>1") + ", " +
-		                  predicate("v>=3997", "cse_probe(v)<4100") + " FROM cse_candidates");
+		string probe_sql = "v";
+		for (idx_t i = 0; i < depth; i++) {
+			probe_sql = "cse_probe(" + probe_sql + ")";
+		}
+		parser.ParseQuery("SELECT " + predicate("v<100", probe_sql + ">1", "2") + ", " +
+		                  predicate("v>=3997", probe_sql + "<4100", "3") + " FROM cse_candidates");
 	} else if (nested) {
 		const string outer = "cse_probe(cse_probe(v))";
 		const string guarded = "CASE WHEN v < 100 THEN cse_probe(v) END";
@@ -742,6 +779,40 @@ TEST_CASE("CBO common expression candidates share evaluation and keep the origin
 	REQUIRE(search.ApplyRule(selected, rule_id) == NativeRuleResult::COMPLETED);
 	REQUIRE(search.GetCandidateRecords().size() == 1);
 
+	if (conjunction) {
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		const auto expected = depth > 1 ? selected : original;
+		double minimum = 0;
+		for (bool pruning : {false, true}) {
+			SearchEngine engine(memo, statistics, budget, provider, pruning);
+			auto result = engine.Optimize(root, required);
+			REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+			REQUIRE(result.best);
+			if (!pruning) {
+				optional_ptr<const CostContext> independent, shared;
+				for (auto &candidate : engine.GetOptimizationContext(result.best->context).cost_contexts) {
+					if (!candidate->IsExecutable()) {
+						continue;
+					}
+					if (candidate->expression == original) {
+						independent = candidate.get();
+					}
+					if (candidate->expression == selected) {
+						shared = candidate.get();
+					}
+				}
+				REQUIRE(independent);
+				REQUIRE(shared);
+				minimum = MinValue(independent->cost.total, shared->cost.total);
+				CHECK((shared->cost.total < independent->cost.total) == (depth > 1));
+			}
+			CHECK(result.best->expression == expected);
+			CHECK(result.best->cost.total == minimum);
+		}
+	}
 	const auto extract = [&](GroupExpressionId expression) {
 		return memo.ExtractLogicalPlan(expression, *planner.binder, budget);
 	};
@@ -762,7 +833,7 @@ TEST_CASE("CBO common expression candidates share evaluation and keep the origin
 	*calls = 0;
 	auto baseline = con.Query(make_uniq<LogicalPlanStatement>(std::move(independent_plan)));
 	REQUIRE_NO_FAIL(*baseline);
-	const idx_t per_value = profile == 1 ? 2 : 1;
+	const idx_t per_value = profile == 1 ? 2 : depth;
 	if (profile < 4 || conjunction) {
 		CHECK(*calls == 4097 * per_value * 2);
 		CHECK(*filter_calls == (filtered ? 4097 : 0));
