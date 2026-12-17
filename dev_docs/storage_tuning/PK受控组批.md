@@ -98,7 +98,7 @@ Rocks 分组的 Rocks planning work 窗口合计中位仅 0.59 ms。优先定位
 
 ## 密集 Delta 与分散命中
 
-2026-12-17，Windows Release，证据位于 `F:/db_test_data/storage_tuning_20261213/evidence/pk_dense_check_20261217a`。复制已关闭的 32768 行对照库，核对源文件哈希。两张表均有 BIGINT 主键，更新偶数 id 且非空的 15123 行为带 hot 前缀的 64 字符串。只读重开，单线程，CBO 预算 100000。非主键条件为 value LIKE 'hot%'，另按 length(value) 分组，只有一个组。全扫实际读取 32 个 Delta，检查 15123 个位置。未覆盖无主键表。
+2026-12-17，Windows Release，证据位于 `F:/db_test_data/storage_tuning_20261213/evidence/pk_dense_check_20261217a`。复制已关闭的 32768 行对照库，核对源文件哈希。两张表均有 BIGINT 主键，更新偶数 id 且非空的 15123 行为带 hot 前缀的 64 字符串。只读重开，单线程，CBO 预算 100000。非主键条件为 value LIKE 'hot%'，另按 length(value) 分组，只有一个组。全扫访问 Delta 32 次，检查 15123 个位置。[记录身份核验](Delta分项画像.md#1024-行扫描批次与-4096-行范围)确认 1 个 RG、8 个不同范围。未覆盖无主键表。
 
 沿用冻结 CLI。A 为 pk_split_green2，B 为 pk_pass_green1，合并版 M 为 pk_pass_merge1。dense_gate1 的 48 项逐项核对行数、非空数、长度和、id 和，含 16/32/48/64/128 键与原生表。pk_dense_17a_normal、profile 为独立 ABBA，各进程预热两轮，普通八轮、剖析五轮，交替正反序。下表列两个进程各自中位数，单位 ms。pk_dense_17a_native 用 M 做 Rocks、原生、原生、Rocks 对照。三轮各自冻结检查通过。首次准备表名错误、旧 run 名冲突均在测量前退出，保留现场。首版解析字段错误已用 verify2 修正。
 
@@ -111,7 +111,7 @@ Rocks 分组的 Rocks planning work 窗口合计中位仅 0.59 ms。优先定位
 | 非主键条件聚合 | 15、15 → 15、16 | 4.50、4.56 → 4.54、4.51 | 15、15 / 5、6 |
 | 非主键条件分组 | 43、43 → 42、43 | 4.61、4.68 → 4.65、4.69 | 43、43 / 12、15 |
 
-32、48 键从 full 转 pk_lookup，集中只读一个 Delta，分散仍读 32 个，分散算子慢约 0.6 ms。16 键保持批读，64、128 保持全扫。保留分散回退，继续拆索引、Delta 定位与解码，禁止由键值距离推断物理布局。两个非主键查询均保持全扫。M 的分组分别选 HASH_GROUP_BY 和 PERFECT_HASH_GROUP_BY。先分离规划和执行，再核对统计供给，单次计划差异不能解释全部耗时。毫秒级 CLI 和小表样本仅供排序。
+32、48 键从 full 转 pk_lookup，集中访问 Delta 1 次，分散访问 32 次，分散算子慢约 0.6 ms。16 键保持批读，64、128 保持全扫。保留分散回退，继续拆索引、Delta 定位与解码，禁止由键值距离推断物理布局。两个非主键查询均保持全扫。M 的分组分别选 HASH_GROUP_BY 和 PERFECT_HASH_GROUP_BY。先分离规划和执行，再核对统计供给，单次计划差异不能解释全部耗时。毫秒级 CLI 和小表样本仅供排序。
 
 ## PK 单遍成本与跨范围 Delta
 
