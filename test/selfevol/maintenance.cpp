@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/selfevol/catalog/kernel_candidate.hpp"
 #include "duckdb/selfevol/feedback/workload_profile.hpp"
 #include "duckdb/selfevol/program/filter_program.hpp"
 #include "test_helpers.hpp"
@@ -80,7 +81,8 @@ TEST_CASE("Self evolution maintenance", "[.][selfevol]") {
 	// The fixture knows the single filter's graph. No SQL text enters the
 	// catalog.
 	REQUIRE_NO_FAIL(con.Query("SET enable_profiling='no_output'"));
-	REQUIRE_NO_FAIL(con.Query("CREATE TEMP TABLE m4 AS SELECT (hash(i*6+1)%2)::INT a,(hash(i*6+2)%2)::INT "
+	REQUIRE_NO_FAIL(con.Query("CREATE TEMP TABLE m4 AS SELECT (hash(i*6+1)%2)::INT "
+	                          "a,(hash(i*6+2)%2)::INT "
 	                          "b,(hash(i*6+3)%2)::INT c,(hash(i*6+4)%2)::INT d,(hash(i*6+5)%2)::INT "
 	                          "e,(hash(i*6+6)%2)::INT f FROM range(2000000) t(i)"));
 	// Replay materialized batches separately. The profiler alone cannot tell
@@ -137,6 +139,8 @@ TEST_CASE("Self evolution maintenance", "[.][selfevol]") {
 	REQUIRE(measured > 0);
 	std::printf("M4_REPLAY,%llu,%llu,%llu\n", static_cast<unsigned long long>(replayed),
 	            static_cast<unsigned long long>(blocks), static_cast<unsigned long long>(eligible));
+	auto before = catalog->Capture();
+	REQUIRE_FALSE(before.Lookup(binding.Graph()));
 	auto report = catalog->RunMaintenance(context);
 	std::printf("M4_REPORT,%d,%llu,%llu,%.0f,%.0f,%.0f\n", int(report.status),
 	            static_cast<unsigned long long>(measured), static_cast<unsigned long long>(report.elapsed_ns),
@@ -147,7 +151,32 @@ TEST_CASE("Self evolution maintenance", "[.][selfevol]") {
 		REQUIRE_FALSE(catalog->Acquire(binding));
 		return;
 	}
-	auto lease = catalog->Acquire(binding);
+	// Search observes one generation, independent of later publications.
+	REQUIRE_FALSE(before.Lookup(binding.Graph()));
+	auto snapshot = catalog->Capture();
+	REQUIRE(snapshot.Generation() > before.Generation());
+	auto candidate = snapshot.Lookup(binding.Graph());
+	REQUIRE(candidate);
+	REQUIRE(candidate->version == report.version);
+	REQUIRE(candidate->policy == FilterPolicy::FIXED_EAGER);
+	REQUIRE(candidate->layout == FilterLayout::FLAT_INT32_ALL_VALID);
+	REQUIRE(candidate->fallback == FilterFallback::NATIVE_BATCH);
+	REQUIRE(candidate->max_batch_rows == STANDARD_VECTOR_SIZE);
+	REQUIRE(candidate->abi_version == 1);
+	REQUIRE(candidate->evidence.native_window.executions == 8);
+	REQUIRE(candidate->evidence.native_window.eligible_blocks == eligible);
+	REQUIRE(candidate->evidence.native_window.eligible_ns == replayed);
+	REQUIRE(candidate->evidence.validation_rows == 4 * 64 * STANDARD_VECTOR_SIZE);
+	REQUIRE(candidate->evidence.validation_native_ns == report.native_ns);
+	REQUIRE(candidate->evidence.validation_fixed_ns == report.fixed_ns);
+	REQUIRE(snapshot.Lookup(binding.Graph()) == candidate);
+	REQUIRE_FALSE(snapshot.Lookup(other.Graph()));
+	REQUIRE_FALSE(catalog->Bind(before, *candidate, binding));
+	REQUIRE_FALSE(catalog->Bind(snapshot, *candidate, other));
+	REQUIRE_FALSE(KernelCatalog::Get(*isolated.context)->Bind(snapshot, *candidate, binding));
+	auto copy = *candidate;
+	REQUIRE_FALSE(catalog->Bind(snapshot, copy, binding));
+	auto lease = KernelCatalog::Get(*peer.context)->Bind(snapshot, *candidate, binding);
 	REQUIRE(lease);
 	REQUIRE(lease->Id() == report.version);
 	// Fresh input, alternating order on adjacent batches. No timing assertions.
@@ -190,6 +219,12 @@ TEST_CASE("Self evolution maintenance", "[.][selfevol]") {
 	REQUIRE(catalog->RunMaintenance(context).status == MaintenanceStatus::UNSUPPORTED);
 	REQUIRE(catalog->Acquire(binding));
 	catalog->Retire(false);
+	auto after = catalog->Capture();
+	REQUIRE(after.Generation() > snapshot.Generation());
+	REQUIRE_FALSE(after.Lookup(binding.Graph()));
+	REQUIRE_FALSE(catalog->Bind(after, *candidate, binding));
+	REQUIRE(snapshot.Lookup(binding.Graph()) == candidate);
+	REQUIRE(catalog->Bind(snapshot, *candidate, binding));
 	REQUIRE_FALSE(catalog->Acquire(binding));
 	REQUIRE(catalog->LiveSlots() == 1);
 	observe(binding.Graph(), tiny);
@@ -205,9 +240,15 @@ TEST_CASE("Self evolution maintenance", "[.][selfevol]") {
 	REQUIRE(lease->TrySelect(input, out).value() == 1);
 	REQUIRE(out.get_index(0) == 0);
 	catalog->Retire(true);
+	REQUIRE_FALSE(snapshot.Lookup(binding.Graph()));
+	REQUIRE_FALSE(catalog->Bind(snapshot, *candidate, binding));
 	REQUIRE_THROWS(lease->TrySelect(input, out));
 	REQUIRE(catalog->RunMaintenance(context).status == MaintenanceStatus::INVALID);
 	lease.reset();
+	REQUIRE(catalog->LiveSlots() == 1);
+	snapshot = after;
+	// The descriptor outlives the module without keeping its slot charged.
+	REQUIRE(candidate->version == report.version);
 	REQUIRE(catalog->LiveSlots() == 0);
 #endif
 }

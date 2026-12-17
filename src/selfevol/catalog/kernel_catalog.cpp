@@ -4,6 +4,36 @@
 
 namespace duckdb {
 namespace selfevol {
+struct KernelSlot {
+	explicit KernelSlot(shared_ptr<std::atomic<idx_t>> count_p) : count(std::move(count_p)) {
+		++*count;
+	}
+	~KernelSlot() {
+		--*count;
+	}
+	KernelSlot(const KernelSlot &) = delete;
+	shared_ptr<std::atomic<idx_t>> count;
+};
+
+struct KernelVersion {
+	// Destroy executable code before returning the reservation.
+	unique_ptr<KernelSlot> slot;
+	unique_ptr<CompiledFilter> code;
+	shared_ptr<const KernelCandidate> descriptor;
+	std::atomic<bool> unsafe {false};
+};
+
+idx_t KernelLease::Id() const {
+	return owner->descriptor->version;
+}
+
+shared_ptr<const KernelCandidate> KernelSnapshot::Lookup(const Program &graph) const {
+	if (!version || version->unsafe.load() || !version->descriptor->graph.Matches(graph)) {
+		return nullptr;
+	}
+	return version->descriptor;
+}
+
 shared_ptr<KernelCatalog> KernelCatalog::Get(ClientContext &context) {
 	auto entry = ObjectCache::GetObjectCache(context).GetOrCreateObject(
 	    "selfevol.filter.v1", [] { return make_shared_ptr<KernelCatalog>(); });
@@ -15,20 +45,32 @@ void KernelCatalog::Commit(const Program &graph, idx_t version, const FilterWork
 	profile.Merge(graph, version, work);
 }
 
-unique_ptr<KernelLease> KernelCatalog::Acquire(FilterBinding binding) {
-	shared_ptr<KernelLease::Version> snapshot;
-	{
-		lock_guard<mutex> lock(guard);
-		snapshot = ready;
-	}
-	if (!snapshot) {
+KernelSnapshot KernelCatalog::Capture() {
+	lock_guard<mutex> lock(guard);
+	return KernelSnapshot(ready, generation);
+}
+
+unique_ptr<KernelLease> KernelCatalog::Bind(const KernelSnapshot &snapshot, const KernelCandidate &candidate,
+                                            FilterBinding binding) const {
+	auto &version = snapshot.version;
+	if (!version || version->slot->count != live || version->descriptor.get() != &candidate || version->unsafe.load()) {
 		return nullptr;
 	}
-	auto bound = snapshot->code->Rebind(std::move(binding));
+	// Rebind compares the entire graph after column resolution.
+	auto bound = version->code->Rebind(std::move(binding));
 	if (!bound) {
 		return nullptr;
 	}
-	return unique_ptr<KernelLease>(new KernelLease(std::move(snapshot), std::move(bound)));
+	return unique_ptr<KernelLease>(new KernelLease(version, std::move(bound)));
+}
+
+unique_ptr<KernelLease> KernelCatalog::Acquire(FilterBinding binding) {
+	auto snapshot = Capture();
+	auto candidate = snapshot.Lookup(binding.Graph());
+	if (!candidate) {
+		return nullptr;
+	}
+	return Bind(snapshot, *candidate, std::move(binding));
 }
 
 std::optional<idx_t> KernelLease::TrySelect(const DataChunk &input, SelectionVector &output) const {
@@ -39,7 +81,7 @@ std::optional<idx_t> KernelLease::TrySelect(const DataChunk &input, SelectionVec
 }
 
 void KernelCatalog::Retire(bool unsafe) {
-	shared_ptr<KernelLease::Version> old;
+	shared_ptr<KernelVersion> old;
 	{
 		lock_guard<mutex> lock(guard);
 		++generation;
@@ -63,7 +105,7 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context) {
 	MaintenanceReport report;
 	WorkloadProfile frozen;
 	idx_t epoch;
-	shared_ptr<KernelLease::Version> candidate;
+	shared_ptr<KernelVersion> candidate;
 	{
 		lock_guard<mutex> lock(guard);
 		if (quarantined) {
@@ -90,14 +132,14 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context) {
 		}
 		if (ready && ready->code->Graph().Matches(hot->graph)) {
 			report.status = MaintenanceStatus::REUSED;
-			report.version = ready->id;
+			report.version = ready->descriptor->version;
 			return report;
 		}
 		if (LiveSlots()) {
 			report.status = MaintenanceStatus::FULL;
 			return report;
 		}
-		candidate = make_shared_ptr<KernelLease::Version>();
+		candidate = make_shared_ptr<KernelVersion>();
 		candidate->slot = make_uniq<KernelSlot>(live);
 		epoch = generation;
 		busy = true;
@@ -107,6 +149,10 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context) {
 	auto hot = frozen.HottestNative();
 	try {
 		candidate->code = EvaluateFilter(context, *hot, report);
+		if (candidate->code) {
+			KernelEvidence evidence {hot->work, report.validation_rows, report.native_ns, report.fixed_ns};
+			candidate->descriptor = make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence});
+		}
 	} catch (...) {
 		lock_guard<mutex> lock(guard);
 		busy = false;
@@ -123,7 +169,7 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context) {
 			if (report.savings_ns <= report.elapsed_ns) {
 				report.status = MaintenanceStatus::UNPROFITABLE;
 			} else {
-				report.version = candidate->id = ++generation;
+				report.version = ++generation;
 				ready = candidate;
 				report.status = MaintenanceStatus::PUBLISHED;
 			}

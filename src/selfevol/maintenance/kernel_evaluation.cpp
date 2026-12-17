@@ -65,9 +65,10 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 					return nullptr;
 				}
 			}
+			constexpr idx_t repeats = 32;
 			auto time = [&](bool fixed) {
 				auto start = std::chrono::steady_clock::now();
-				for (idx_t i = 0; i < 32; i++) {
+				for (idx_t i = 0; i < repeats; i++) {
 					auto count = fixed ? code->TrySelect(input, result, true).value()
 					                   : native.SelectExpression(input, reference);
 					if (count != hits) {
@@ -80,6 +81,7 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 			double compiled = time(true);
 			compiled += time(true);
 			base += time(false);
+			report.validation_rows += 2 * repeats * rows.size();
 			report.native_ns += base;
 			report.fixed_ns += compiled;
 			min_gain = std::min(min_gain, base > 0 ? 1 - compiled / base : 0.);
