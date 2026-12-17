@@ -65,6 +65,9 @@ void AppendColumnPageInto(const ColumnPageView &page, Allocator &allocator, Data
 void InitializeDeltaMergeColumn(const ColumnPageView &page, Allocator &allocator, Vector &target,
                                 std::span<const idx_t> target_positions, idx_t max_page_bytes);
 
+// Overlay a private merge vector. Keep the input alive and unchanged through re-encoding.
+void ScatterDeltaMergeColumn(const Vector &source, std::span<const ColumnScatterPosition> positions, Vector &target);
+
 // Fully decodes each source row into its mapped private flat target. Failure may modify the target.
 void ScatterColumnPageInto(const ColumnPageView &page, Allocator &allocator, Vector &target,
                            std::span<const idx_t> target_positions, idx_t max_page_bytes);

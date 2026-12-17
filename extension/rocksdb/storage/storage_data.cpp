@@ -1312,7 +1312,7 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 				for (idx_t index = 0; index < positions.size(); ++index) {
 					scatter.push_back({index, presence.rank(positions[index].ordinal) - 1});
 				}
-				ScatterStorageColumn(selected, scatter, merged);
+				ScatterDeltaMergeColumn(selected, scatter, merged);
 				transaction.write_metrics.delta_input_values_scattered += positions.size();
 				durations[4] = mark();
 				record = EncodeMergedDeltaRecord(key, presence, merged, range, domain.manager.GetBufferAllocator(),

@@ -1,5 +1,24 @@
 # Delta 直接解码合并
 
+## 合并期间借用新输入字符串
+
+StageGroupData 持有 selected 到 EncodeMergedDeltaRecord 完成。原 ScatterStorageColumn 经 VectorScatterWriter 的字符串赋值复制非内联输入，接着编码再次复制到最终记录。旧页借用只覆盖了前一版本。现在用 ScatterDeltaMergeColumn 在已初始化的私有向量上按位置构建单元素 VectorWriter，直接 WriteStringRef，避免改变整个向量的长度。有效输入恢复有效位，NULL 覆盖继续写空。复用原类型注册和完整边界检查。固定宽度和普通散写仍走原 codec。保留完整旧页校验、原预算、位置集合、编码格式和提交语义。
+
+Windows Release，基于 0aa833d3e95。F:/db_test_data/storage_tuning_20261213 下 evidence/delta_input_refs_20261217a 保存候选及驱动。原版镜像在 evidence/delete_phase_20261217a/delete_phase_restore，源清单核对一致。初始 A1 误用上一诊断驱动，缺环境变量，未启动测试。后改用 run_stage.py。测试首次构建误用 Vector 赋值，改用 Reference 释放输入。delta_input_refs_b02 六目标及 20 项通过。新检查覆盖字典输入、长中文与内嵌零、NULL 双向覆盖、压缩与普通旧页。普通页私有合并堆为空，通用散写堆仍持有长串，释放输入和覆盖旧页后最终编码仍可独立解码。
+
+按 runs/delta_input_refs_ 后缀复核。compare.py a01 b1 b2 a2 每轮 320 个分段样本，每路径去掉首样本取其余七次中位。另用 merge.py ap1 bp1 bp2 ap2 核对每轮 32 次同值更新的 576 条合并事件，非时间字段逐条相同。每列和每轮独立计量，单位 ms。
+
+| 轮次 | 单列 SQL 暂存 | 原生单列 | 全列 SQL 暂存 | 原生全列 | 同值更新每次输入散写均值 | 合并各段合计均值 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A1 | 6.148 | 2.442 | 26.066 | 22.934 | 0.510 | 2.652 |
+| B1 | 11.301 | 3.639 | 31.771 | 38.133 | 0.202 | 3.170 |
+| B2 | 5.656 | 2.262 | 26.154 | 21.304 | 0.126 | 2.045 |
+| A2 | 5.950 | 3.031 | 27.408 | 21.943 | 0.463 | 2.381 |
+
+B1 在两种引擎均有慢样本。全列预编译暂存四轮为 24.914、46.155、24.713、24.740 ms，原生为 20.416、37.738、20.106、20.479 ms。保留反向结果。合并画像与普通 SQL 分开采集，确认输入堆复制消除及散写局部收益，未证实整体提速。
+
+合入 c2bb404f883 后 delta_input_refs_merged 通过 21 项。随后统一类型注册检查，delta_input_refs_final 六目标及 21 项零跳过。最终镜像 bp3 另测输入散写 0.127 ms，合并各段合计 1.889 ms，非时间字段与 ap1 一致。该样本独立于上述四轮。
+
 2026-12-16；P1-1局部资源/回归门通过，整体性能未对齐。[DML分段](DML暂存阶段画像.md)的单列128行Delta约2.522ms，完整解码/旧散写/编码各约0.4–0.5ms；原codec先生成旧向量并复制长串，再散写到合并向量复制一次。
 
 检索ColumnCodec单注册表、DecodeColumnPageBuffer/DecodeValues、Native FlatVector Writer/ScatterWriter及ScatterStorageColumn。扩展同一个完整页解码入口，将每个源行直接写到显式目标位置；复用原固定值/字符串校验、解压和NULL位图归一化，不复制第二套codec，不引入借用字符串/owner接口。目标为调用者已准入的私有flat向量，完整位置映射提前验证，失败可修改私有工作区但不得发布。每个旧值仍完整解码、复制一次到合并向量，所有未覆盖旧值的损坏仍拒绝；新值保持原scatter，最终完整编码和字节相同省PUT保持。

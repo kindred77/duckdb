@@ -350,7 +350,8 @@ uint8_t StoragePhysicalType(const LogicalType &type) {
 LogicalType StorageLogicalType(uint8_t physical_type) {
 	return LogicalType(Codec(physical_type).logical_type);
 }
-void ScatterStorageColumn(const Vector &source, std::span<const ColumnScatterPosition> positions, Vector &target) {
+static const ColumnCodec &CheckScatter(const Vector &source, std::span<const ColumnScatterPosition> positions,
+                                       const Vector &target) {
 	const auto &codec = Codec(StoragePhysicalType(source.GetType()));
 	if (target.GetType() != source.GetType() || target.GetVectorType() != VectorType::FLAT_VECTOR) {
 		throw InvalidInputException("Storage scatter requires a flat target of the source type");
@@ -360,7 +361,30 @@ void ScatterStorageColumn(const Vector &source, std::span<const ColumnScatterPos
 			throw InvalidInputException("Storage scatter position is outside its vector");
 		}
 	}
-	codec.scatter(source, positions, target);
+	return codec;
+}
+void ScatterStorageColumn(const Vector &source, std::span<const ColumnScatterPosition> positions, Vector &target) {
+	CheckScatter(source, positions, target).scatter(source, positions, target);
+}
+void ScatterDeltaMergeColumn(const Vector &source, std::span<const ColumnScatterPosition> positions, Vector &target) {
+	const auto &codec = CheckScatter(source, positions, target);
+	if (codec.logical_type != LogicalTypeId::VARCHAR) {
+		codec.scatter(source, positions, target);
+		return;
+	}
+	auto values = source.Values<string_t>();
+	auto &validity = FlatVector::ValidityMutable(target);
+	for (const auto &position : positions) {
+		auto entry = values[position.source];
+		// The initialized merge vector must retain its full size across sparse overwrites.
+		VectorWriter<string_t> writer(target, 1, position.target);
+		if (entry.IsValid()) {
+			writer.WriteStringRef(entry.GetValue());
+			validity.SetValid(position.target);
+		} else {
+			writer.WriteNull();
+		}
+	}
 }
 idx_t ColumnPageDecodedSize(const Vector &input, idx_t offset, idx_t count, idx_t limit) {
 	if (offset > input.size() || count > input.size() - offset || count > UINT32_MAX) {

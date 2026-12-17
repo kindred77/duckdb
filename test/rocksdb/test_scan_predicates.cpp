@@ -1744,13 +1744,13 @@ TEST_CASE("Delta merge borrows only pinned plain strings through encoding", "[ro
 	string text(8192, 'x');
 	text.replace(17, 3, "中文");
 	text[27] = '\0';
-	Vector input(LogicalType::VARCHAR, 4);
-	FlatVector::SetSize(input, 4);
-	input.SetValue(0, Value(text));
-	input.SetValue(1, Value(LogicalType::VARCHAR));
-	input.SetValue(2, Value(""));
-	input.SetValue(3, Value("short"));
 	for (bool compressed : {false, true}) {
+		Vector input(LogicalType::VARCHAR, 4);
+		FlatVector::SetSize(input, 4);
+		input.SetValue(0, Value(text));
+		input.SetValue(1, Value(LogicalType::VARCHAR));
+		input.SetValue(2, Value(""));
+		input.SetValue(3, Value("short"));
 		auto page = EncodeColumnPage(input, 0, 4, allocator, limit, compressed);
 		REQUIRE(page.compression == (compressed ? 1 : 0));
 		Vector merged(LogicalType::VARCHAR, 7);
@@ -1773,18 +1773,34 @@ TEST_CASE("Delta merge borrows only pinned plain strings through encoding", "[ro
 			CHECK(merged.GetValue(6).IsNull());
 		}
 		CHECK(merged.GetValue(2).IsNull());
-		vector<ColumnScatterPosition> scatter {{3, 0}, {3, 2}, {1, 3}, {1, 6}};
-		ScatterStorageColumn(input, scatter, merged);
+		auto selected = Vector::Ref(input);
+		SelectionVector selection(3);
+		selection.set_index(0, 3);
+		selection.set_index(1, 0);
+		selection.set_index(2, 1);
+		selected.Slice(selection, 3);
+		vector<ColumnScatterPosition> scatter {{0, 0}, {1, 2}, {2, 3}, {2, 5}, {2, 6}};
+		Vector owned(LogicalType::VARCHAR, 7);
+		FlatVector::SetSize(owned, 7);
+		ScatterStorageColumn(selected, scatter, owned);
+		REQUIRE_FALSE(StringVector::GetStringAllocator(owned).IsEmpty());
+		ScatterDeltaMergeColumn(selected, scatter, merged);
+		CHECK(StringVector::GetStringAllocator(merged).IsEmpty() == !compressed);
+		REQUIRE(merged.size() == 7);
 		auto encoded = EncodeColumnPage(merged, 0, 7, allocator, limit, false);
+		Vector empty(LogicalType::VARCHAR, nullptr);
+		selected.Reference(empty);
+		input.Reference(empty);
+		CHECK(owned.GetValue(2) == Value(text));
 		memset(page.bytes.get(), 0, page.byte_count);
 		Vector result(LogicalType::VARCHAR, nullptr);
 		DecodeColumnPage(encoded.View(), allocator, result, limit);
 		CHECK(result.GetValue(0) == Value("short"));
 		CHECK(result.GetValue(1) == Value(text));
-		CHECK(result.GetValue(2) == Value("short"));
+		CHECK(result.GetValue(2) == Value(text));
 		CHECK(result.GetValue(3).IsNull());
 		CHECK(result.GetValue(4) == Value(""));
-		CHECK(result.GetValue(5) == Value("short"));
+		CHECK(result.GetValue(5).IsNull());
 		CHECK(result.GetValue(6).IsNull());
 	}
 }
