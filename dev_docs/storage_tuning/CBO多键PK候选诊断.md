@@ -1,5 +1,29 @@
 # CBO多键PK候选诊断与绑定固定点修正
 
+## 跳过无法产生结果的过滤去重与推导
+
+2026-12-17，基于 d93fdc774d6，Windows Release。复用 PlanningCallbackProfiler 和下文固定命中数输入，临时标记 PushdownFilter、PushdownGet 和 TryPushdownInFilter。128 项重复组在 PushdownFilter 的 GenerateFilters 累计 14.123 ms，PushdownGet 中相同调用累计 13.994 ms，TryPushdownInFilter 全部累计 3.368 ms。计时含嵌套和日志成本，仅作定位。首次探针缺少 Optimizer 完整声明，补齐后 5 个诊断窗口通过，按源码哈希核对并撤下临时修改。
+
+复核 FilterCombiner、GenerateEquivalentKeyFilters、ExpressionBarrier、CanMatchExpression 及原生绑定提取。原去重先遍历表达式判断安全、计算哈希并搬移列表，少于两项时没有重复项可删除。原等价推导先为可匹配的表达式建集合，再逐个查找来源键，equivalence_set_map 为空时查找必然失败。直接在这两个入口跳过无效工作。多个过滤条件的去重、非空映射的推导、后续回调、剩余条件顺序和映射清理不变。未新增缓存、分配或规划候选。回退只需撤销 filter_combiner.cpp 两处条件。
+
+沿用 32768 行同一只读表与五查询，每轮 4 个组合，分别预热两遍、计时八遍。普通 ABBA 共 640 次计时，表内为 CLI 墙钟中位数，单位 ms。A 为撤下探针后的原代码，B 为两处条件。各轮校验全部输出和冻结输入。
+
+| 路径及查询 | A1 | B1 | B2 | A2 |
+| --- | ---: | ---: | ---: | ---: |
+| Rocks CBO 小 OR | 36 | 33 | 32 | 36 |
+| Rocks CBO 点查 | 7 | 7 | 6 | 7 |
+| Rocks CBO 非 PK 列 length 条件聚合 | 7 | 6 | 6 | 7 |
+| Rocks CBO IN | 128 | 86 | 86 | 130 |
+| Rocks CBO IN 含 NULL | 127.5 | 85 | 85 | 131 |
+| Native CBO IN | 28 | 20 | 20 | 28.5 |
+| Rocks RBO IN | 3 | 3 | 5 | 3 |
+
+B2 的 Rocks RBO 五查询均慢，保留该轮，另用同两套镜像只跑 RBO ABBA 共 320 次。Rocks 四轮均为 1/1/3/3/3，Native 四轮前三项均为 1/1/2，两条 IN 均为 3/2/2/3（按轮）。毫秒精度下未复现 B2 慢化，短查询不宣称稳定收益。
+
+独立 A/B 各 15 项诊断核对规划工作量、组、表达式、上下文、规则调用数、读取方式和 relation_filter 生成器次数均一致。Rocks CBO IN 仍走 full，135 次 pushdown 窗口累计 44.633 → 15.956 ms，含 NULL 为 43.653 → 9.516 ms。该项与端到端计时分开。Native 同样受益，Rocks CBO IN 与 Native 仍有约 66 ms 差距。后续关注候选发布和不同键数下的实际页成本。
+
+证据在 `F:/db_test_data/storage_tuning_20261213/evidence/pk_pushdown_20261217a`，含 pk_filter_a、pk_filter_b 六目标镜像，run.py、repeat.py、compare.py、rbo.py。pk_filter_green1 仅匹配两项 PK C++ 扩展测试，pk_filter_sql1 按通配路径补齐等价传播、重复过滤、IN 简化及 JOIN、已有过滤、正负零和 TRY 共七项 SQL。共 9 项通过，零跳过。核心 C++ 测试关闭，Linux 未测。
+
 ## 固定命中行数的 IN 长度对照
 
 2026-12-17，8f84b38496f，Windows Release。复用 filter_hash 的 32768 行只读数据、同一 CLI 校验器和 history_bound_a3 构建，逐字节核对 exe、DLL、Rocks 扩展。单线程，CBO 预算 100000。普通执行每组两次预热、八次计时，四组 400 行输出和 160 次计时均通过。下表为 CLI 毫秒中位数，精度有限。

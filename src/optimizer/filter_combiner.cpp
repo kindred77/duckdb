@@ -127,6 +127,9 @@ bool FilterCombiner::IsKeyConstraint(const Expression &filter, const vector<refe
 }
 
 void FilterCombiner::DeduplicateFilters(vector<unique_ptr<Expression>> &filters) {
+	if (filters.size() < 2) {
+		return;
+	}
 	expression_set_t seen;
 	vector<unique_ptr<Expression>> unique_filters;
 	for (auto &filter : filters) {
@@ -415,7 +418,7 @@ void FilterCombiner::GenerateEquivalentKeyFilters(const Expression &filter,
 void FilterCombiner::GenerateFilters(const std::function<void(unique_ptr<Expression> filter)> &callback) {
 	DeduplicateFilters(remaining_filters);
 	vector<unique_ptr<Expression>> inferred;
-	{
+	if (!equivalence_set_map.empty()) {
 		expression_set_t seen;
 		for (auto &filter : remaining_filters) {
 			if (!filter->IsVolatile() && !filter->CanThrow() && CanMatchExpression(*filter)) {
