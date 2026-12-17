@@ -31,6 +31,32 @@ struct NativeFilterProperties::DependencyBuild {
 	unordered_set<idx_t> visiting;
 };
 
+struct NativeFilterProperties::SafetyBuild {
+	struct Frame {
+		GroupId group;
+		vector<GroupExpressionId> expressions;
+		idx_t next = 0;
+		idx_t child = 0;
+		bool charged = false;
+		bool local_safe = false;
+		bool complete = true;
+
+		void RejectExpression() {
+			next++;
+			child = 0;
+			charged = false;
+			local_safe = false;
+		}
+	};
+	vector<Frame> pending;
+	unordered_set<idx_t> visiting;
+
+	void Enter(const Memo &memo, GroupId group) {
+		visiting.insert(group.index);
+		pending.push_back({group, memo.GetLogicalGroupExpressions(group)});
+	}
+};
+
 NativeFilterProperties::NativeFilterProperties(Optimizer &optimizer_p, const Memo &memo_p, SearchBudget &budget_p)
     : optimizer(optimizer_p), memo(memo_p), budget(budget_p) {
 }
@@ -54,6 +80,7 @@ void NativeFilterProperties::CheckGroup(GroupId group) {
 	dependency_ids.erase(group.index);
 	dependency_builds.erase(group.index);
 	safe.erase(group.index);
+	safety_builds.erase(group.index);
 	guarantees.erase(group.index);
 	property_versions.insert_or_assign(group.index, current);
 }
@@ -188,54 +215,115 @@ bool NativeFilterProperties::BuildDependencyKey(GroupId group, DependencyBuild &
 
 bool NativeFilterProperties::IsRewriteSafe(GroupId group) {
 	Refresh();
-	return IsRewriteSafe(group, 0);
-}
-
-bool NativeFilterProperties::IsRewriteSafe(GroupId group, idx_t depth) {
-	if (!budget.TryConsumeWork(SearchWork::GENERATE) || depth >= memo.GetMaximumDepth()) {
-		return false;
-	}
 	group = memo.ResolveGroup(group);
 	CheckGroup(group);
-	auto found = safe.find(group.index);
-	if (found != safe.end()) {
-		return found->second;
+	SafetyBuild scratch;
+	unique_ptr<SafetyBuild> saved;
+	auto pending = safety_builds.find(group.index);
+	if (pending != safety_builds.end()) {
+		saved = std::move(pending->second);
+		safety_builds.erase(pending);
+	} else {
+		if (!budget.TryConsumeWork(SearchWork::GENERATE) || !memo.GetMaximumDepth()) {
+			return false;
+		}
+		auto found = safe.find(group.index);
+		if (found != safe.end()) {
+			return found->second;
+		}
+		scratch.Enter(memo, group);
 	}
-	if (!visiting.insert(group.index).second) {
+	auto suspend = [&]() {
+		if (!saved) {
+			saved = make_uniq<SafetyBuild>(std::move(scratch));
+		}
+		safety_builds.emplace(group.index, std::move(saved));
+	};
+	try {
+		auto result = BuildRewriteSafety(saved ? *saved : scratch);
+		if (result) {
+			return *result;
+		}
+		if (budget.HasLocalLimit()) {
+			suspend();
+		}
 		return false;
+	} catch (const SearchBudget::WorkLimitReached &) {
+		suspend();
+		throw;
 	}
-	struct VisitScope {
-		VisitScope(unordered_set<idx_t> &visited_p, idx_t group_p) : visited(visited_p), group(group_p) {
+}
+
+optional<bool> NativeFilterProperties::BuildRewriteSafety(SafetyBuild &build) {
+	auto &pending = build.pending;
+	const auto pattern = MemoPattern::CreateFilterRegionPattern();
+	auto step = [&]() {
+		return budget.TryConsumeWork(SearchWork::GENERATE);
+	};
+	while (true) {
+		auto &frame = pending.back();
+		const bool candidate = frame.next < frame.expressions.size();
+		if (candidate) {
+			if (!frame.charged) {
+				if (!step()) {
+					return nullopt;
+				}
+				frame.charged = true;
+			}
+			auto expression = frame.expressions[frame.next];
+			const auto &children = memo.GetChildGroups(expression);
+			if (!frame.local_safe) {
+				const auto &snapshot = memo.GetOperatorSnapshot(expression);
+				if (!pattern.CanMatchRoot(snapshot.GetOperator().type, children.size()) ||
+				    memo.GetPartitionedSource(expression).IsValid() || !snapshot.IsLocalRewriteSafe(step)) {
+					if (budget.IsExhausted()) {
+						return nullopt;
+					}
+					frame.RejectExpression();
+					continue;
+				}
+				frame.local_safe = true;
+			}
+			if (frame.child < children.size()) {
+				if (!step()) {
+					return nullopt;
+				}
+				auto child = memo.ResolveGroup(children[frame.child]);
+				if (pending.size() >= memo.GetMaximumDepth() || build.visiting.count(child.index)) {
+					frame.complete = false;
+					frame.RejectExpression();
+					continue;
+				}
+				CheckGroup(child);
+				auto known = safe.find(child.index);
+				if (known == safe.end()) {
+					build.Enter(memo, child);
+				} else if (known->second) {
+					frame.child++;
+				} else {
+					frame.RejectExpression();
+				}
+				continue;
+			}
 		}
-		~VisitScope() {
-			visited.erase(group);
+		// One complete expression proves safety. A negative verdict needs every alternative.
+		const bool proven = candidate || frame.complete;
+		if (proven) {
+			safe.emplace(frame.group.index, candidate);
+			safety_builds.erase(frame.group.index);
 		}
-		unordered_set<idx_t> &visited;
-		idx_t group;
-	} scope(visiting, group.index);
-	bool result = false;
-	for (auto expression : memo.GetLogicalGroupExpressions(group)) {
-		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
-			result = false;
-			break;
-		}
-		auto &snapshot = memo.GetOperatorSnapshot(expression);
-		bool candidate = MemoPattern::CreateFilterRegionPattern().CanMatchRoot(
-		                     snapshot.GetOperator().type, memo.GetChildGroups(expression).size()) &&
-		                 !memo.GetPartitionedSource(expression).IsValid() &&
-		                 snapshot.IsLocalRewriteSafe([&]() { return budget.TryConsumeWork(SearchWork::GENERATE); });
-		for (auto child : memo.GetChildGroups(expression)) {
-			candidate = candidate && IsRewriteSafe(child, depth + 1);
+		build.visiting.erase(frame.group.index);
+		pending.pop_back();
+		if (pending.empty()) {
+			return candidate;
 		}
 		if (candidate) {
-			result = true;
-			break;
+			pending.back().child++;
+		} else {
+			pending.back().complete = pending.back().complete && proven;
+			pending.back().RejectExpression();
 		}
 	}
-	if (budget.GetRemainingWork()) {
-		safe.emplace(group.index, result);
-	}
-	return result;
 }
 
 optional_ptr<MemoExpressionHandle> NativeFilterProperties::GetExpressionHandle(GroupId group,

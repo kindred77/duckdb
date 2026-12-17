@@ -9217,6 +9217,58 @@ TEST_CASE("CBO aggregate filter regions retain both input predicates and extract
 	con.Rollback();
 }
 
+TEST_CASE("CBO filter safety resumes both join inputs one work unit at a time",
+          "[cbo][cbo_filter_locality][cbo_safety_resume]") {
+	const auto mode =
+	    GENERATE(SearchBudget::WorkScope::LimitMode::STOP_SEARCH, SearchBudget::WorkScope::LimitMode::THROW);
+	const bool unsafe = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE safety_input(k INTEGER); CREATE SEQUENCE safety_seq"));
+	con.BeginTransaction();
+	idx_t expected = 0;
+	for (bool sliced : {false, true}) {
+		Parser parser(*con.context);
+		string value = unsafe ? "nextval('safety_seq')" : "k+1";
+		parser.ParseQuery("SELECT a.k,b.v FROM (SELECT k FROM safety_input WHERE k>0) a JOIN "
+		                  "(SELECT k," +
+		                  value + " AS v FROM safety_input) b ON a.k=b.k");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		Optimizer optimizer(*planner.binder, *con.context);
+		SearchBudget budget(*con.context, 10000);
+		NativeFilterProperties properties(optimizer, memo, budget);
+		if (!sliced) {
+			REQUIRE(properties.IsRewriteSafe(root) == !unsafe);
+			expected = budget.GetConsumedWork();
+			REQUIRE(expected > 10);
+			continue;
+		}
+		idx_t pauses = 0;
+		while (pauses < expected) {
+			SearchBudget::WorkScope scope(budget, 1, mode);
+			try {
+				auto safe = properties.IsRewriteSafe(root);
+				if (!scope.IsSearchStopped()) {
+					REQUIRE(safe == !unsafe);
+					break;
+				}
+				REQUIRE_FALSE(safe);
+			} catch (const SearchBudget::WorkLimitReached &) {
+				REQUIRE(mode == SearchBudget::WorkScope::LimitMode::THROW);
+			}
+			pauses++;
+		}
+		CHECK(pauses == expected - 1);
+		CHECK(budget.GetConsumedWork() == expected);
+		CHECK(properties.IsRewriteSafe(root) == !unsafe);
+		CHECK(budget.GetConsumedWork() == expected + 1);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO filter regions resume local safety checks and share completed results across stages",
           "[cbo][cbo_filter_locality][cbo_safety_resume]") {
 	const auto mode =
@@ -9249,8 +9301,8 @@ TEST_CASE("CBO filter regions resume local safety checks and share completed res
 	}
 	auto start = budget.GetConsumedWork(SearchWork::GENERATE);
 	REQUIRE(properties.IsRewriteSafe(root));
-	// Two region visits consumed the first two units, leaving 50 expressions and four region visits.
-	CHECK(budget.GetConsumedWork(SearchWork::GENERATE) - start == 54);
+	// Resume with 50 projection expressions and two visits for the dummy scan.
+	CHECK(budget.GetConsumedWork(SearchWork::GENERATE) - start == 52);
 	NativeRuleRegistry registry;
 	RegisterNativeFilterRules(registry);
 	NativeRuleSearch search(optimizer, memo, budget, registry);
@@ -9948,6 +10000,19 @@ TEST_CASE("Memo logical property lifetime retains unrelated facts and refreshes 
 	vector<unique_ptr<Expression>> filters;
 	REQUIRE(properties.CollectGuaranteedFilters(root, key, filters));
 	REQUIRE(filters.size() == 1);
+	NativeFilterProperties interrupted(optimizer, memo, budget);
+	auto pause_root = [&]() {
+		SearchBudget::WorkScope scope(budget, 1,
+		                              stop ? SearchBudget::WorkScope::LimitMode::STOP_SEARCH
+		                                   : SearchBudget::WorkScope::LimitMode::THROW);
+		if (stop) {
+			CHECK_FALSE(interrupted.IsRewriteSafe(root));
+			CHECK(scope.IsSearchStopped());
+		} else {
+			CHECK_THROWS_AS(interrupted.IsRewriteSafe(root), SearchBudget::WorkLimitReached);
+		}
+	};
+	pause_root();
 	Parser unrelated_parser(*con.context);
 	unrelated_parser.ParseQuery("SELECT 117");
 	Planner unrelated(*con.context);
@@ -9965,6 +10030,8 @@ TEST_CASE("Memo logical property lifetime retains unrelated facts and refreshes 
 		CHECK(properties.CollectGuaranteedFilters(root, key, filters));
 		CHECK(filters.size() == 1);
 	}
+	// An unrelated insert keeps the root visit paid. A reachable change must invalidate both visits.
+	pause_root();
 	auto filtered = root;
 	while (memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(filtered)).GetOperator().type !=
 	       LogicalOperatorType::LOGICAL_FILTER) {
@@ -9984,6 +10051,13 @@ TEST_CASE("Memo logical property lifetime retains unrelated facts and refreshes 
 	alternative->ResolveOperatorTypes();
 	memo.InsertEquivalentExpression(filtered, NativeOperatorSnapshot::CaptureOperator(std::move(alternative)).snapshot,
 	                                {input}, {0});
+	auto start = budget.GetConsumedWork();
+	REQUIRE(interrupted.IsRewriteSafe(root));
+	auto resumed_work = budget.GetConsumedWork() - start;
+	NativeFilterProperties fresh(optimizer, memo, budget);
+	start = budget.GetConsumedWork();
+	REQUIRE(fresh.IsRewriteSafe(root));
+	CHECK(budget.GetConsumedWork() - start == resumed_work);
 	vector<idx_t> changed;
 	REQUIRE(properties.AppendDependencyKey(root, changed));
 	CHECK(changed != before);
