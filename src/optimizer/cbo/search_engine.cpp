@@ -493,7 +493,7 @@ struct SearchEngine::State {
 		auto &request = *root_request;
 		root_context = *GetContext(
 		    MakeKey(request.group, request.required, request.environment, request.stage, request.inputs), true);
-		Seed(root_context, true);
+		Seed(root_context);
 	}
 
 	class MainJob final : public SearchJob {
@@ -1137,70 +1137,145 @@ struct SearchEngine::State {
 		}
 	}
 
-	void Seed(OptimizationContextId id, bool mandatory, idx_t depth = 0) {
+	struct SeedFrame {
+		SeedFrame(OptimizationContextId id, vector<SearchCandidate> candidates)
+		    : id(id), candidates(std::move(candidates)) {
+		}
+		OptimizationContextId id;
+		vector<SearchCandidate> candidates;
+		idx_t next = 0;
+		vector<idx_t> order;
+		vector<shared_ptr<const CostContext>> children;
+		idx_t position = 0;
+		optional<OptimizationContextId> child;
+		unique_ptr<OptimizationContextKey> pending_key;
+
+		void Advance() {
+			next++;
+			position = 0;
+			order.clear();
+			children.clear();
+			child.reset();
+		}
+	};
+
+	struct SeedProgress {
+		vector<SeedFrame> frames;
+		unordered_set<idx_t> active;
+	};
+
+	void StartSeed(OptimizationContextId id, SeedProgress &progress) {
 		CheckStable();
 		budget.RecordMandatoryWork();
-		if (depth >= 1000) {
+		if (progress.frames.size() >= 1000) {
 			throw InvalidInputException("CBO incumbent dependency depth exceeded");
 		}
 		auto &context = *contexts[id.index];
 		if (context.seeded) {
 			return;
 		}
-		if (context.seed_active) {
+		if (!progress.active.insert(id.index).second) {
 			throw InternalException("CBO incumbent has cyclic child contexts");
 		}
-		context.seed_active = true;
 		auto candidates =
 		    implementations.GetSeedCandidates(context.key.group, context.key.required, context.key.environment, budget);
 		CheckStable();
-		for (auto &candidate : candidates) {
-			budget.RecordMandatoryWork();
-			if (!candidate.executable) {
+		progress.frames.emplace_back(id, std::move(candidates));
+	}
+
+	OptimizationContextKey ChildKey(const SearchCandidate &candidate, GroupId group, idx_t index,
+	                                const OptimizationContextKey &parent,
+	                                const vector<shared_ptr<const CostContext>> &children) {
+		auto request = candidate.child_request(index, parent, children);
+		CheckStable();
+		return MakeKey(group, std::move(request.required),
+		               request.environment ? *request.environment : parent.environment, parent.stage,
+		               ChildInputs(parent, request, candidate.enforcer));
+	}
+
+	void Seed(OptimizationContextId id) {
+		SeedProgress progress;
+		ContinueSeed(id, progress, true);
+	}
+
+	// Keep the unfinished path with the requesting job. A different stage can abandon it safely.
+	bool Seed(OptimizationContextId id, unique_ptr<SeedProgress> &suspended) {
+		SeedProgress local;
+		if (ContinueSeed(id, suspended ? *suspended : local, false)) {
+			suspended.reset();
+			return true;
+		}
+		if (!suspended) {
+			suspended = make_uniq<SeedProgress>(std::move(local));
+		}
+		return false;
+	}
+
+	bool ContinueSeed(OptimizationContextId id, SeedProgress &progress, bool mandatory) {
+		auto &frames = progress.frames;
+		if (frames.empty()) {
+			StartSeed(id, progress);
+		}
+		while (!frames.empty()) {
+			if (!mandatory && budget.DeadlineReached()) {
+				return false;
+			}
+			auto &frame = frames.back();
+			auto &context = *contexts[frame.id.index];
+			if (frame.next == frame.candidates.size()) {
+				context.seeded = true;
+				progress.active.erase(frame.id.index);
+				frames.pop_back();
 				continue;
 			}
-			ValidateCandidate(context, candidate);
-			if (!RegisterPhysicalExpression(context, candidate, nullptr)) {
-				break;
+			auto &candidate = frame.candidates[frame.next];
+			if (frame.order.empty()) {
+				budget.RecordMandatoryWork();
+				if (!candidate.executable) {
+					frame.Advance();
+					continue;
+				}
+				ValidateCandidate(context, candidate);
+				RegisterPhysicalExpression(context, candidate, nullptr);
+				frame.order = candidate.GetChildOptimizationOrder();
+				frame.children.resize(memo.GetChildGroups(candidate.physical_expression).size());
 			}
-			const auto &physical_children = memo.GetChildGroups(candidate.physical_expression);
-			auto order = candidate.GetChildOptimizationOrder();
-			vector<shared_ptr<const CostContext>> children(physical_children.size());
-			bool feasible = true;
-			for (auto i : order) {
-				auto request = candidate.child_request(i, context.key, children);
-				CheckStable();
-				auto child =
-				    GetContext(MakeKey(physical_children[i], std::move(request.required),
-				                       request.environment ? *request.environment : context.key.environment,
-				                       context.key.stage, ChildInputs(context.key, request, candidate.enforcer)),
-				               mandatory);
-				if (!child) {
-					feasible = false;
-					break;
+			if (frame.position < frame.order.size()) {
+				const auto index = frame.order[frame.position];
+				if (!frame.child) {
+					auto group = memo.GetChildGroups(candidate.physical_expression)[index];
+					auto key = frame.pending_key ? std::move(*frame.pending_key)
+					                             : ChildKey(candidate, group, index, context.key, frame.children);
+					frame.child = GetContext(std::move(key), mandatory);
+					if (!frame.child) {
+						frame.pending_key = make_uniq<OptimizationContextKey>(std::move(key));
+						return false;
+					}
+					frame.pending_key.reset();
+					StartSeed(*frame.child, progress);
+					continue;
 				}
-				Seed(*child, mandatory, depth + 1);
-				auto &child_context = *contexts[child->index];
-				auto child_plan = child_context.seed_plan ? child_context.seed_plan : child_context.best;
-				if (!child_plan) {
-					feasible = false;
-					break;
+				auto &child = *contexts[frame.child->index];
+				auto plan = child.seed_plan ? child.seed_plan : child.best;
+				if (!plan) {
+					frame.Advance();
+					continue;
 				}
-				if (child_plan->context != *child) {
+				if (plan->context != *frame.child) {
 					throw InternalException("CBO seed child belongs to a different optimization context");
 				}
-				children[i] = std::move(child_plan);
+				frame.children[index] = std::move(plan);
+				frame.child.reset();
+				frame.position++;
+				continue;
 			}
-			if (feasible) {
-				Submit(context, id, candidate, children, true);
-				if (candidate.complete_for_template && !context.prepared_seed) {
-					context.prepared_seed = make_uniq<SearchCandidate>(std::move(candidate));
-				}
+			Submit(context, frame.id, candidate, frame.children, true);
+			if (candidate.complete_for_template && !context.prepared_seed) {
+				context.prepared_seed = make_uniq<SearchCandidate>(std::move(candidate));
 			}
+			frame.Advance();
 		}
-
-		context.seed_active = false;
-		context.seeded = !budget.IsExhausted() || mandatory;
+		return true;
 	}
 
 	class ExpressionOptimizationJob final : public SearchJob {
@@ -1255,7 +1330,8 @@ struct SearchEngine::State {
 					auto child_index = order[depth];
 					if (choices.size() == depth) {
 						auto key = pending_key ? std::move(*pending_key)
-						                       : ChildKey(inputs[child_index], child_index, owner.key);
+						                       : search.ChildKey(candidate, inputs[child_index], child_index, owner.key,
+						                                         children);
 						auto child = search.GetContext(std::move(key), false);
 						if (!child) {
 							pending_key = make_uniq<OptimizationContextKey>(std::move(key));
@@ -1267,8 +1343,7 @@ struct SearchEngine::State {
 					auto &choice = choices[depth];
 					auto &child = *search.contexts[choice.context.index];
 					if (choice.seed_pending) {
-						search.Seed(choice.context, false);
-						if (search.budget.IsExhausted()) {
+						if (!search.Seed(choice.context, seed_progress)) {
 							return SearchJobResult::YIELD;
 						}
 						choice.seed_pending = false;
@@ -1388,14 +1463,6 @@ struct SearchEngine::State {
 		}
 
 	private:
-		OptimizationContextKey ChildKey(GroupId group, idx_t index, const OptimizationContextKey &parent) {
-			auto request = candidate.child_request(index, parent, children);
-			search.CheckStable();
-			return search.MakeKey(group, std::move(request.required),
-			                      request.environment ? *request.environment : parent.environment, parent.stage,
-			                      search.ChildInputs(parent, request, candidate.enforcer));
-		}
-
 		bool ScheduleProducer() {
 			while (next_request < cte_requests.size()) {
 				if (!search.budget.TryConsumeWork(SearchWork::GENERATE)) {
@@ -1481,6 +1548,7 @@ struct SearchEngine::State {
 		idx_t depth = 0;
 		vector<Choice> choices;
 		bool child_visit = false;
+		unique_ptr<SeedProgress> seed_progress;
 		unique_ptr<OptimizationContextKey> pending_key;
 		PhysicalInsertionProgress insertion;
 		vector<shared_ptr<const CostContext>> children;
@@ -1710,7 +1778,7 @@ struct SearchEngine::State {
 		Synchronize();
 		auto id = *GetContext(MakeKey(group, std::move(required), environment, stage, std::move(inputs)), true);
 		if (!defer_seed) {
-			Seed(id, true);
+			Seed(id);
 		}
 		return id;
 	}

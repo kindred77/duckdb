@@ -152,7 +152,6 @@ struct OptimizationContext {
 	vector<shared_ptr<const CostContext>> frontier;
 	vector<GroupExpressionId> enforcers;
 	bool seeded = false;
-	bool seed_active = false;
 
 private:
 	friend class SearchEngine;

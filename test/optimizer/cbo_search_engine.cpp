@@ -4966,11 +4966,18 @@ TEST_CASE("CBO freezes cost targets before callbacks and accepts a cost equal to
 
 TEST_CASE("CBO deep equal costs resume at the differing leaf", "[cbo][cbo_stage_sequence][cbo_deep_resume]") {
 	const bool prune = GENERATE(false, true);
-	CAPTURE(prune);
+	const bool optional_seed = GENERATE(false, true);
+	CAPTURE(prune, optional_seed);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
 	const idx_t depth = 20;
+	struct RunResult {
+		double cost;
+		idx_t comparisons;
+		idx_t requests;
+		vector<idx_t> records;
+	};
 	auto run = [&](idx_t slice) {
 		Memo memo;
 		unique_ptr<LogicalOperator> plan = make_uniq<LogicalDummyScan>(TableIndex(0));
@@ -4985,41 +4992,59 @@ TEST_CASE("CBO deep equal costs resume at the differing leaf", "[cbo][cbo_stage_
 		SearchBudget budget(*con.context, 100000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
 		FrameworkProvider provider(memo);
+		idx_t requests = 0;
 		auto group = root;
 		for (idx_t i = 0; i < depth; i++) {
 			auto source = memo.GetRepresentativeExpressionId(group);
 			group = memo.GetChildGroups(source)[0];
-			auto parent = FrameworkLeaf(source, 4, 1);
+			auto parent = FrameworkLeaf(source, optional_seed && i == 0 ? 5 : 4, 1);
 			parent.children = {group};
 			parent.cost.operation = CostOperation::PROJECTION;
 			parent.cost.inputs = {CostRelation()};
-			parent.child_request = [](idx_t, const OptimizationContextKey &,
-			                          const vector<shared_ptr<const CostContext>> &) {
+			parent.child_request = [&requests](idx_t, const OptimizationContextKey &,
+			                                   const vector<shared_ptr<const CostContext>> &) {
+				requests++;
 				return FrameworkRequest();
 			};
+			if (optional_seed && i == 1) {
+				auto alternate = parent;
+				alternate.implementation = ImplementationId(6);
+				alternate.physical_operator = PhysicalOperatorId(6);
+				provider.candidates.push_back(std::move(alternate));
+			}
 			provider.candidates.push_back(std::move(parent));
 		}
 		auto leaf = memo.GetRepresentativeExpressionId(group);
 		provider.candidates.push_back(FrameworkLeaf(leaf, 1, 1));
 		provider.candidates.push_back(FrameworkLeaf(leaf, 2, 1));
-		provider.seeds = {4, 2};
+		provider.seeds = {4, 2, 6};
+		provider.multiple_seed_alternatives = optional_seed;
 		SearchEngine engine(memo, statistics, budget, provider, prune);
 		idx_t stops = 0;
 		for (;;) {
 			auto before = budget.GetConsumedWork();
 			auto result = engine.OptimizeStages(root, FrameworkRequest(), {{SearchStageId(9), nullopt, slice}});
 			CHECK(budget.GetConsumedWork() - before <= slice);
-			REQUIRE(result.best);
+			if (!optional_seed) {
+				REQUIRE(result.best);
+			}
 			if (result.outcome == SearchOutcome::COMPLETED) {
+				REQUIRE(result.best);
 				auto winner = result.best;
 				for (idx_t i = 0; i < depth; i++) {
 					REQUIRE(winner->children.size() == 1);
 					winner = winner->children.front();
 				}
 				CHECK(winner->implementation == ImplementationId(1));
-				return make_pair(result.best->cost.total, engine.GetFrontierComparisonCount());
+				RunResult metrics {result.best->cost.total, engine.GetFrontierComparisonCount(), requests, {}};
+				for (idx_t idx = 0; idx < engine.GetContextCount(); idx++) {
+					metrics.records.push_back(
+					    engine.GetOptimizationContext(OptimizationContextId(idx)).cost_contexts.size());
+				}
+				return metrics;
 			}
-			REQUIRE(result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+			REQUIRE(result.outcome ==
+			        (result.best ? SearchOutcome::STAGE_LIMIT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN));
 
 			CAPTURE(budget.GetConsumedWork(SearchWork::GENERATE), budget.GetConsumedWork(SearchWork::CONTEXT),
 			        budget.GetConsumedWork(SearchWork::INSERT), budget.GetConsumedWork(SearchWork::DEPENDENCY));
@@ -5030,8 +5055,10 @@ TEST_CASE("CBO deep equal costs resume at the differing leaf", "[cbo][cbo_stage_
 	for (idx_t slice : {2, 12}) {
 		CAPTURE(slice);
 		auto resumed = run(slice);
-		CHECK(resumed.first == continuous.first);
-		CHECK(resumed.second == continuous.second);
+		CHECK(resumed.cost == continuous.cost);
+		CHECK(resumed.comparisons == continuous.comparisons);
+		CHECK(resumed.requests == continuous.requests);
+		CHECK(resumed.records == continuous.records);
 	}
 	con.Rollback();
 }
