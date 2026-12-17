@@ -3393,11 +3393,27 @@ struct NativePhysicalCandidateProvider::State {
 		    });
 	}
 
-	bool PreservesScanPopulation(const CostContext &producer, NativeCandidateWork &work) {
-		reference<const CostContext> current = producer;
-		while (current.get().native_parameters) {
+	struct CTEStorageProgress {
+		vector<LogicalType> types;
+		optional<CostCTEStorageBlock> block;
+		optional<FunctionInputColumns> columns;
+		Memo::SlotMappingProgress mapping;
+		optional_ptr<const CostContext> scan;
+		optional<bool> use_totals;
+		idx_t slot = 0;
+		bool descriptor = false;
+		idx_t heap_length = 0;
+		idx_t remaining = 0;
+	};
+
+	bool PreservesScanPopulation(const CostContext &producer, NativeCandidateWork &work,
+	                             optional_ptr<const CostContext> &current) {
+		if (!current) {
+			current = producer;
+		}
+		while (current->native_parameters) {
 			work.Step();
-			const auto &node = current.get();
+			const auto &node = *current;
 			const auto &parameters = *node.native_parameters;
 			if (parameters.implementation == NativePhysicalImplementation::TABLE_SCAN && node.children.empty()) {
 				auto &get = memo.GetOperatorSnapshot(parameters.expression).GetOperator().Cast<LogicalGet>();
@@ -3411,14 +3427,43 @@ struct NativePhysicalCandidateProvider::State {
 		return false;
 	}
 
-	CostCTEStorageBlock CTEStorageLayout(GroupExpressionId expression, const vector<LogicalType> &types,
-	                                     const CostContext &producer, NativeCandidateWork &work) {
-		auto &buffers = BufferManager::GetBufferManager(context);
-		CostCTEStorageBlock block {buffers.GetBlockSize(), buffers.GetBlockAllocSize(), {}};
-		optional<FunctionInputColumns> columns;
-		optional<bool> use_totals;
-		for (idx_t slot = 0; slot < types.size(); slot++) {
+	void CTEStorageLayout(GroupExpressionId expression, const CostContext &producer, NativeCandidateWork &work,
+	                      CTEStorageProgress &cursor) {
+		auto &types = cursor.types;
+		auto &outputs = memo.GetOperatorSnapshot(expression).GetChildOutputTypes()[0];
+		while (types.size() < outputs.size()) {
 			work.Step();
+			types.push_back(outputs[types.size()]);
+		}
+		if (types.empty()) {
+			return;
+		}
+		if (!cursor.block) {
+			auto &buffers = BufferManager::GetBufferManager(context);
+			cursor.block = CostCTEStorageBlock {buffers.GetBlockSize(), buffers.GetBlockAllocSize(), {}};
+		}
+		auto &block = *cursor.block;
+		auto &columns = cursor.columns;
+		auto &use_totals = cursor.use_totals;
+		auto append_heaps = [&](bool first) {
+			while (cursor.remaining) {
+				if (!first) {
+					work.Step();
+				}
+				const auto count = MinValue(cursor.remaining, block.payload_bytes / cursor.heap_length);
+				block.vector_bytes.push_back(AlignValue(count * cursor.heap_length));
+				cursor.remaining -= count;
+				first = false;
+			}
+		};
+		for (auto &slot = cursor.slot; slot < types.size(); slot++, cursor.descriptor = false) {
+			if (cursor.remaining) {
+				append_heaps(false);
+				continue;
+			}
+			if (!cursor.descriptor) {
+				work.Step();
+			}
 			const auto type = types[slot].InternalType();
 			if (!TypeIsConstantSize(type) && type != PhysicalType::VARCHAR) {
 				block.vector_bytes.clear();
@@ -3432,12 +3477,15 @@ struct NativePhysicalCandidateProvider::State {
 				block.dedicated_heaps.clear();
 				break;
 			}
-			block.vector_bytes.push_back(bytes);
+			if (!cursor.descriptor) {
+				block.vector_bytes.push_back(bytes);
+				cursor.descriptor = true;
+			}
 			if (type != PhysicalType::VARCHAR) {
 				continue;
 			}
 			if (!columns) {
-				columns.emplace(GetFunctionInputColumns(expression, work, producer));
+				columns.emplace(GetFunctionInputColumns(expression, work, producer, cursor.mapping));
 			}
 			const auto &stats = columns->GetColumn(slot).statistics;
 			if (!stats || stats->GetStatsType() != StatisticsType::STRING_STATS ||
@@ -3460,7 +3508,7 @@ struct NativePhysicalCandidateProvider::State {
 				const auto total = StringStats::TotalStringLength(*stats);
 				if (total.IsValid() && columns->rows.IsValid() && columns->rows.GetIndex()) {
 					if (!use_totals) {
-						use_totals = PreservesScanPopulation(producer, work);
+						use_totals = PreservesScanPopulation(producer, work, cursor.scan);
 					}
 					const auto observed = double(total.GetIndex()) / double(columns->rows.GetIndex());
 					if (*use_totals && observed >= double(shortest) && observed <= double(maximum)) {
@@ -3489,17 +3537,10 @@ struct NativePhysicalCandidateProvider::State {
 				continue;
 			}
 			// ColumnDataCopy splits heaps at string boundaries, keeping the same descriptor vector.
-			const auto per_heap = block.payload_bytes / length;
-			while (remaining) {
-				const auto count = MinValue(remaining, per_heap);
-				block.vector_bytes.push_back(AlignValue(count * length));
-				remaining -= count;
-				if (remaining) {
-					work.Step();
-				}
-			}
+			cursor.heap_length = length;
+			cursor.remaining = remaining;
+			append_heaps(true);
 		}
-		return block;
 	}
 
 	struct FinalizationProgress {
@@ -3511,6 +3552,7 @@ struct NativePhysicalCandidateProvider::State {
 		vector<shared_ptr<const CostContext>> children;
 		FinalizedCandidate result;
 		ProjectionCostProgress projection;
+		unique_ptr<CTEStorageProgress> cte;
 		NativeCandidateProgram program;
 		RegistrationProgress registration;
 		idx_t next_child = 0;
@@ -3625,27 +3667,23 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				vector<shared_ptr<const BaseStatistics>> group_statistics;
 				shared_ptr<const NativeAggregateRecipe> aggregate_program;
-				shared_ptr<const NativeCTEParameters> cte_parameters;
 				if (implementation == NativePhysicalImplementation::MATERIALIZED_CTE) {
-					auto &snapshot = memo.GetOperatorSnapshot(recipe.expression);
-					auto &op = snapshot.GetOperator().Cast<LogicalMaterializedCTE>();
-					auto &producer = owner.children[0]->properties;
-					auto batch_index = producer.native_source_batch_index;
-					if (!batch_index && producer.source_batch_index) {
-						batch_index = true;
+					if (!cursor.cte) {
+						cursor.cte = make_uniq<CTEStorageProgress>();
 					}
-					vector<LogicalType> producer_types;
-					for (auto &type : snapshot.GetChildOutputTypes()[0]) {
-						work.Step();
-						producer_types.push_back(type);
+					if (std::holds_alternative<std::monostate>(program)) {
+						CTEStorageLayout(recipe.expression, *owner.children[0], work, *cursor.cte);
+						auto &op =
+						    memo.GetOperatorSnapshot(recipe.expression).GetOperator().Cast<LogicalMaterializedCTE>();
+						auto &producer = owner.children[0]->properties;
+						auto batch_index = producer.native_source_batch_index;
+						if (!batch_index && producer.source_batch_index) {
+							batch_index = true;
+						}
+						program = NativeCTEParameters::Freeze(context, std::move(cursor.cte->types), op.materialize,
+						                                      producer.native_source_order, batch_index,
+						                                      result.cost.cte_policy);
 					}
-					if (!producer_types.empty()) {
-						result.cost.cte_materialization_block =
-						    CTEStorageLayout(recipe.expression, producer_types, *owner.children[0], work);
-					}
-					cte_parameters =
-					    NativeCTEParameters::Freeze(context, std::move(producer_types), op.materialize,
-					                                producer.native_source_order, batch_index, result.cost.cte_policy);
 					result.cost.cte_materialization_rows = owner.children[0]->baseline_statistics->max_cardinality;
 				}
 				if (implementation == NativePhysicalImplementation::HASH_JOIN &&
@@ -3675,9 +3713,7 @@ struct NativePhysicalCandidateProvider::State {
 				default:
 					break;
 				}
-				if (cte_parameters) {
-					program = std::move(cte_parameters);
-				} else if (!enforced) {
+				if (!cursor.cte && !enforced) {
 					program = AggregateOrSourceProgram(std::move(group_statistics), std::move(aggregate_program),
 					                                   recipe.GetProgram<TableScanPlan>(),
 					                                   recipe.GetProgram<NativeTableInOutInputPlan>());
@@ -3686,6 +3722,9 @@ struct NativePhysicalCandidateProvider::State {
 				    result, Register(recipe.expression, implementation, recipe.enforced_order,
 				                     owner.statistics->GetCardinalityForPlan(), work, std::move(program),
 				                     IsAlternateNativePhysicalOperator(recipe.physical_operator), cursor.registration));
+				if (cursor.cte) {
+					result.cost.cte_materialization_block = std::move(cursor.cte->block);
+				}
 				return std::move(result);
 			} catch (const NativeCandidateBudgetExhausted &) {
 				if (resumable) {

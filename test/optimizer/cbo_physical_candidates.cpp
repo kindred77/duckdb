@@ -836,11 +836,13 @@ TEST_CASE("CBO string projection preparation resumes both scans and materializat
 	con.Rollback();
 }
 
-static void CheckSelectedCostResume(Connection &con, const string &sql, bool prune, const OrderSpec &order) {
+static void CheckSelectedCostResume(Connection &con, const string &sql, bool prune, const OrderSpec &order,
+                                    idx_t producer_width = 0) {
 	struct Result {
 		double total;
 		idx_t generated;
 		vector<idx_t> records;
+		vector<idx_t> storage;
 	};
 	auto run = [&](idx_t allowance) {
 		Memo memo;
@@ -878,7 +880,23 @@ static void CheckSelectedCostResume(Connection &con, const string &sql, bool pru
 				CHECK(keys[i].null_order == order.keys[i].null_order);
 			}
 		}
-		Result metrics {result.best->cost.total, budget.GetConsumedWork(SearchWork::GENERATE), {}};
+		Result metrics {result.best->cost.total, budget.GetConsumedWork(SearchWork::GENERATE), {}, {}};
+		if (producer_width) {
+			REQUIRE(result.best->input.operation == CostOperation::CTE);
+			auto cte = provider.GetParameters(*result.best).GetProgram<NativeCTEParameters>();
+			REQUIRE(cte);
+			REQUIRE(cte->producer_types.size() == producer_width);
+			auto &block = result.best->input.cte_materialization_block;
+			REQUIRE(block);
+			REQUIRE(block->vector_bytes.size() > producer_width);
+			REQUIRE(block->dedicated_heaps.size() == 1);
+			const auto &heap = block->dedicated_heaps.front();
+			CHECK(heap.descriptor_index == block->vector_bytes.size() - producer_width + 1);
+			CHECK(heap.allocation_bytes >= 300000);
+			CHECK(heap.oversized_fraction == 0.5);
+			metrics.storage = block->vector_bytes;
+		}
+
 		for (idx_t i = 0; i < engine.GetContextCount(); i++) {
 			auto &records = engine.GetOptimizationContext(OptimizationContextId(i)).cost_contexts;
 			metrics.records.push_back(records.size());
@@ -898,7 +916,25 @@ static void CheckSelectedCostResume(Connection &con, const string &sql, bool pru
 		CHECK(resumed.total == serial.total);
 		CHECK(resumed.generated == serial.generated);
 		CHECK(resumed.records == serial.records);
+		CHECK(resumed.storage == serial.storage);
 	}
+}
+
+TEST_CASE("CBO selected CTE costs resume wide producer storage layouts",
+          "[cbo][cbo_native_physical][cbo_cte_finalize]") {
+	const auto prune = GENERATE(false, true);
+	CAPTURE(prune);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE strings(a VARCHAR, b VARCHAR); INSERT INTO strings VALUES "
+	                          "(repeat('x',1024),repeat('y',300000)), ('a','b')"));
+	con.BeginTransaction();
+	string sql = "WITH q AS MATERIALIZED (SELECT a,b";
+	for (idx_t i = 2; i < 24; i++) {
+		sql += ", " + to_string(i);
+	}
+	CheckSelectedCostResume(con, sql + " FROM strings) SELECT 42 FROM q", prune, {}, 24);
+	con.Rollback();
 }
 
 TEST_CASE("CBO selected sort enforcer costs resume through registration",
