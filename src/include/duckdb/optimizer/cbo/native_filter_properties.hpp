@@ -55,7 +55,11 @@ private:
 		unique_ptr<MemoExpressionHandle::InputProgress> progress;
 		unique_ptr<MemoExpressionHandle> handle;
 	};
-	unordered_map<idx_t, unordered_map<idx_t, HandleEntry>> handles;
+	struct GroupHandles {
+		MemoExpressionHandle::BindingIndex outputs;
+		unordered_map<idx_t, HandleEntry> expressions;
+	};
+	unordered_map<idx_t, GroupHandles> handles;
 	unordered_map<idx_t, idx_t> dependency_ids;
 	unordered_map<vector<idx_t>, idx_t, DependencyKeyHash> dependency_keys;
 	unordered_map<idx_t, unique_ptr<DependencyBuild>> dependency_builds;

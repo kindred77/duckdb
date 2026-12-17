@@ -91,6 +91,7 @@ struct NativeFilterProperties::GuaranteeBuild {
 		}
 		GroupId group;
 		unique_ptr<Expression> column;
+		bool charged = false;
 		optional_idx slot;
 		bool cached = false;
 		vector<GroupExpressionId> members;
@@ -395,7 +396,7 @@ NativeFilterProperties::GetExpressionHandle(GroupId group, GroupExpressionId exp
 		}
 	}
 	CheckGroup(group);
-	auto &entry = handles[group.index][expression.index];
+	auto &entry = handles[group.index].expressions[expression.index];
 	if (!entry.handle) {
 		if (!entry.progress) {
 			entry.progress = make_uniq<MemoExpressionHandle::InputProgress>();
@@ -504,18 +505,25 @@ optional<bool> NativeFilterProperties::ResumeInputFilter(FilterSearch &search, c
 		bool compatible = true;
 		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
 		    mapped, [&](BoundColumnRefExpression &column, unique_ptr<Expression> &value) {
-			    idx_t slot = 0;
-			    while (slot < bindings.size() && bindings[slot] != column.Binding()) {
-				    slot++;
+			    if (!compatible) {
+				    return;
 			    }
-			    if (column.Depth() || slot == bindings.size() ||
-			        column.GetReturnType() != types[slots.GetTarget(slot)] ||
+			    auto match = handles.at(group.index).outputs.Find(bindings, column.Binding(), budget);
+			    if (column.Depth() || !match.IsValid()) {
+				    compatible = false;
+				    return;
+			    }
+			    auto slot = match.GetIndex();
+			    if (column.GetReturnType() != types[slots.GetTarget(slot)] ||
 			        (hint && !column.GetReturnType().EqualsIncludingCollation(types[slots.GetTarget(slot)]))) {
 				    compatible = false;
 				    return;
 			    }
 			    value = column.WithBinding(handle->GetOutputBindings()[slot]);
 		    });
+		if (budget.IsExhausted()) {
+			return nullopt;
+		}
 		if (!compatible) {
 			frame.Advance();
 			continue;
@@ -665,18 +673,22 @@ bool NativeFilterProperties::Collect(GuaranteeBuild &build) {
 		return budget.TryConsumeWork(SearchWork::GENERATE);
 	};
 	if (!frame.slot.IsValid()) {
-		if (!step() || build.pending.size() > memo.GetMaximumDepth()) {
-			return false;
+		if (!frame.charged) {
+			if (!step() || build.pending.size() > memo.GetMaximumDepth()) {
+				return false;
+			}
+			frame.charged = true;
 		}
 		CheckGroup(group);
 		auto &bindings = memo.GetOriginalOutputBindings(group);
-		idx_t slot = 0;
-		while (slot < bindings.size() && bindings[slot] != column.Binding()) {
-			slot++;
+		auto match = handles[group.index].outputs.Find(bindings, column.Binding(), budget);
+		if (budget.IsExhausted()) {
+			return false;
 		}
-		if (slot == bindings.size() || column.Depth()) {
+		if (!match.IsValid() || column.Depth()) {
 			throw InternalException("Native filter property requested an invalid group column");
 		}
+		auto slot = match.GetIndex();
 		auto layout = memo.GetOutputLayout(group);
 		const auto &type = layout.GetType(slot);
 		if (!column.GetReturnType().EqualsIncludingCollation(type)) {

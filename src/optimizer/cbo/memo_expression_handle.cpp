@@ -161,25 +161,29 @@ optional_idx MemoExpressionHandle::FindChildSlot(idx_t child, ColumnBinding bind
 	if (child_indexes.empty()) {
 		child_indexes.resize(children.size());
 	}
-	auto &index = child_indexes[child];
 	auto matches = [&](idx_t slot) {
 		return !type || (types[slot] == *type && (!exact_collation || types[slot].EqualsIncludingCollation(*type)));
 	};
-	auto found = index.slots.find(binding);
-	if (found != index.slots.end()) {
+	return child_indexes[child].Find(bindings, binding, budget, matches);
+}
+
+optional_idx MemoExpressionHandle::BindingIndex::Find(const vector<ColumnBinding> &bindings, ColumnBinding binding,
+                                                      SearchBudget &budget, const std::function<bool(idx_t)> &matches) {
+	auto found = slots.find(binding);
+	if (found != slots.end()) {
 		for (auto slot : found->second) {
-			if (matches(slot)) {
+			if (!matches || matches(slot)) {
 				return slot;
 			}
 		}
 	}
-	while (index.next < bindings.size()) {
+	while (next < bindings.size()) {
 		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
 			return optional_idx();
 		}
-		const auto slot = index.next++;
-		index.slots[bindings[slot]].push_back(slot);
-		if (bindings[slot] == binding && matches(slot)) {
+		const auto slot = next++;
+		slots[bindings[slot]].push_back(slot);
+		if (bindings[slot] == binding && (!matches || matches(slot))) {
 			return slot;
 		}
 	}

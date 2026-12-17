@@ -1668,3 +1668,17 @@ native_filter_output_columns 的常规路径沿用冻结绑定分析。原来每
 
 原生 FilterPullup、FilterPushdown、单节点表达式比较与类型解析仍同步执行。上述结果不能证明
 任意时间片内可抢占，也未覆盖所有宽输入的闭包与开销。后续继续核对超时响应及小空间穷举。
+
+## 过滤属性输出槽索引
+
+谓词蕴含与约束收集原先每次从头扫描 GetOriginalOutputBindings。逐列查询宽输入时反复访问相同前缀，
+且中间没有预算检查。将 MemoExpressionHandle 的子输入查找抽为 BindingIndex。两个属性入口共享按
+原始组坐标维护的索引，随 CheckGroup 的属性版本检查和表达式句柄一起失效。输出查询仍取首次出现的槽，
+子输入仍允许在重复绑定中按类型和排序规则筛选。每个新增槽扣一个 GENERATE 单位，恢复时不重复收取
+约束请求的进入费用。索引按访问前缀占用空间，此步保留关闭 FILTER_PULLUP 时的预读。
+
+`[cbo_output_index]` 在 STOP_SEARCH 与 THROW 下先查 128 列投影的首列，随后每次只给一个单位查末列。
+旧实现都仅暂停两次。现在与回查倒数第二列相比，末列恰好多出 127 个单位。专项 15 项、相关回归
+22 项、相邻回归 654 项通过，零跳过。原预算下的
+[规划结果](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/filter_output_index.tsv)
+与 sum_eligibility.tsv 对照 72 行，仅 12 行 production 的 optional_work 各加 1，其他字段一致。

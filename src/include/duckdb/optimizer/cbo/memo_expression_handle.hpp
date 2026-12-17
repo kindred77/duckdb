@@ -10,6 +10,17 @@ class BoundColumnRefExpression;
 //! Borrowed logical operator and opaque child layouts in the snapshot's coordinates.
 class MemoExpressionHandle {
 public:
+	//! One immutable binding layout. Preserve duplicate slots for type-sensitive lookups.
+	class BindingIndex {
+	public:
+		optional_idx Find(const vector<ColumnBinding> &bindings, ColumnBinding binding, SearchBudget &budget,
+		                  const std::function<bool(idx_t)> &matches = {});
+
+	private:
+		idx_t next = 0;
+		column_binding_map_t<vector<idx_t>> slots;
+	};
+
 	//! Per-application layout validation. The owning job discards it on a revision or scope change.
 	class InputProgress {
 		friend class MemoExpressionHandle;
@@ -43,10 +54,6 @@ private:
 	void CheckCurrent() const;
 	optional_idx FindChildSlot(idx_t child, ColumnBinding binding, optional_ptr<const LogicalType> type,
 	                           bool exact_collation) const;
-	struct ChildIndex {
-		idx_t next = 0;
-		column_binding_map_t<vector<idx_t>> slots;
-	};
 
 private:
 	const Memo &memo;
@@ -54,7 +61,7 @@ private:
 	GroupExpressionId expression;
 	SearchBudget &budget;
 	GroupPropertyVersion properties;
-	mutable vector<ChildIndex> child_indexes;
+	mutable vector<BindingIndex> child_indexes;
 	shared_ptr<const vector<ColumnBinding>> outputs;
 };
 

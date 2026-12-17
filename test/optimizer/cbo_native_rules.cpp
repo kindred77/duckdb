@@ -10467,6 +10467,57 @@ TEST_CASE("CBO predicate searches retain separate continuations through equivale
 	con.Rollback();
 }
 
+TEST_CASE("CBO filter properties index wide output bindings once across column requests",
+          "[cbo][cbo_filter_locality][cbo_output_index]") {
+	const auto mode =
+	    GENERATE(SearchBudget::WorkScope::LimitMode::STOP_SEARCH, SearchBudget::WorkScope::LimitMode::THROW);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	string sql = "SELECT 0";
+	for (idx_t i = 1; i < 128; i++) {
+		sql += ", " + to_string(i);
+	}
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 10000);
+	NativeFilterProperties properties(optimizer, memo, budget);
+	auto &bindings = memo.GetOriginalOutputBindings(root);
+	vector<unique_ptr<Expression>> filters;
+	auto request = [&](idx_t slot) {
+		BoundColumnRefExpression column(LogicalType::INTEGER, bindings[slot]);
+		return properties.CollectGuaranteedFilters(root, column, filters);
+	};
+	REQUIRE(request(0));
+	auto before = budget.GetConsumedWork();
+	idx_t pauses = 0;
+	for (; pauses < 256; pauses++) {
+		SearchBudget::WorkScope slice(budget, 1, mode);
+		try {
+			if (request(127)) {
+				break;
+			}
+			REQUIRE(slice.IsSearchStopped());
+		} catch (const SearchBudget::WorkLimitReached &) {
+			REQUIRE(mode == SearchBudget::WorkScope::LimitMode::THROW);
+		}
+		REQUIRE(filters.empty());
+	}
+	REQUIRE(pauses >= 127);
+	REQUIRE(pauses < 256);
+	auto cold = budget.GetConsumedWork() - before;
+	before = budget.GetConsumedWork();
+	REQUIRE(request(126));
+	CHECK(cold == budget.GetConsumedWork() - before + 127);
+	CHECK(filters.empty());
+	con.Rollback();
+}
+
 TEST_CASE("CBO wide filter properties resume handle attachment and late child bindings",
           "[cbo][cbo_filter_locality][cbo_handle_resume]") {
 	const auto mode =
