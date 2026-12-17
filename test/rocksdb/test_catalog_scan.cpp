@@ -8529,6 +8529,27 @@ TEST_CASE("Row target codec cost separates encoding from its primary key control
 	}
 }
 
+idx_t SettleReadRate(rocksdb::RateLimiter &limiter, int64_t rate) {
+	if (limiter.GetBytesPerSecond() == rate) {
+		return 0;
+	}
+	const auto previous_burst = limiter.GetSingleBurstBytes();
+	REQUIRE(previous_burst > 0);
+	limiter.SetBytesPerSecond(rate);
+	// Consume any tokens carried over from the previous rate outside the measured interval.
+	idx_t remaining = idx_t(previous_burst);
+	while (remaining) {
+		const auto burst = limiter.GetSingleBurstBytes();
+		REQUIRE(burst > 0);
+		const auto request = MinValue(remaining, idx_t(burst));
+		const auto granted =
+		    limiter.RequestToken(request, 0, rocksdb::Env::IO_USER, nullptr, rocksdb::RateLimiter::OpType::kRead);
+		REQUIRE((granted > 0 && granted <= request));
+		remaining -= granted;
+	}
+	return idx_t(previous_burst);
+}
+
 TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL results",
           "[.][rocks_wide_capacity_cost]") {
 	const auto mode = FileSystem::GetEnvVariable("DUCKDB_ROCKS_TUNING_WIDE_CAPACITY");
@@ -9363,6 +9384,58 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 			EqualStorageColumns(result->Collection(), expected->Collection());
 			record(path ? "native_sql" : "rocks_sql", std::to_string(query), samples[path]++, duration,
 			       result->RowCount(), result->ColumnCount());
+		}
+	}
+	if (FileSystem::GetEnvVariable("DUCKDB_ROCKS_WIDE_IO") == "1") {
+		REQUIRE(native);
+		auto limiter = native->rate_limiter();
+		const auto original = limiter->GetBytesPerSecond();
+		REQUIRE(original == int64_t(128) << 20);
+		auto io =
+		    open(".wide_io.csv", "query,round,rate,settle_bytes,wall_us,thread_ns,kernel_ns,user_ns,bytes,requests\n");
+		Execute(writer, "PRAGMA disable_profiling");
+		for (idx_t query : {2, 3}) {
+			auto sql = queries[query];
+			sql.replace(sql.find("SOURCE"), 6, "oracle");
+			auto expected = RunQuery(writer, sql);
+			sql = queries[query];
+			sql.replace(sql.find("SOURCE"), 6, "wide.main.t");
+			string lines;
+			try {
+				for (idx_t round = 0; round < 4; ++round) {
+					const auto rate = round == 1 || round == 2 ? int64_t(8) << 30 : original;
+					const auto settle = SettleReadRate(*limiter, rate);
+					EqualStorageColumns(RunQuery(writer, sql)->Collection(), expected->Collection());
+					Parser parser(*writer.context);
+					parser.ParseQuery(sql);
+					const auto bytes = limiter->GetTotalBytesThrough(rocksdb::Env::IO_USER);
+					const auto requests = limiter->GetTotalRequests(rocksdb::Env::IO_USER);
+					const auto cpu = ProcessCPUTimeNs();
+					const auto thread = ThreadCPUTimeNs();
+					const auto start = std::chrono::steady_clock::now();
+					auto result = writer.Query(std::move(parser.statements[0]));
+					result->Complete();
+					const auto elapsed = std::chrono::steady_clock::now() - start;
+					const auto thread_ns = ThreadCPUTimeNs() - thread;
+					const auto after = ProcessCPUTimeNs();
+					const auto granted = limiter->GetTotalBytesThrough(rocksdb::Env::IO_USER) - bytes;
+					const auto calls = limiter->GetTotalRequests(rocksdb::Env::IO_USER) - requests;
+					REQUIRE_FALSE(result->HasError());
+					EqualStorageColumns(result->Collection(), expected->Collection());
+					REQUIRE(granted > 0);
+					REQUIRE(calls > 0);
+					const auto us = std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count();
+					lines += std::to_string(query) + "," + std::to_string(round) + "," + std::to_string(rate) + "," +
+					         std::to_string(settle) + "," + std::to_string(us) + "," + std::to_string(thread_ns) + "," +
+					         std::to_string(after.first - cpu.first) + "," + std::to_string(after.second - cpu.second) +
+					         "," + std::to_string(granted) + "," + std::to_string(calls) + "\n";
+				}
+			} catch (...) {
+				limiter->SetBytesPerSecond(original);
+				throw;
+			}
+			REQUIRE(limiter->GetBytesPerSecond() == original);
+			append(*io, std::move(lines));
 		}
 	}
 	check_sql(old_reader, "old_after");
@@ -10811,23 +10884,7 @@ TEST_CASE("Rocks pipeline separates supply preloaded computation and native stor
 			for (idx_t path : paths) {
 				const auto round = window / 4;
 				const auto rate = concurrent_io && (round == 1 || round == 2) ? int64_t(8) << 30 : original_rate;
-				idx_t settle_tokens = 0;
-				if (concurrent_io && limiter->GetBytesPerSecond() != rate) {
-					const auto previous_burst = limiter->GetSingleBurstBytes();
-					REQUIRE(previous_burst > 0);
-					limiter->SetBytesPerSecond(rate);
-					idx_t remaining = idx_t(previous_burst);
-					while (remaining) {
-						const auto burst = limiter->GetSingleBurstBytes();
-						REQUIRE(burst > 0);
-						const auto request = MinValue(remaining, idx_t(burst));
-						const auto granted = limiter->RequestToken(request, 0, rocksdb::Env::IO_USER, nullptr,
-						                                           rocksdb::RateLimiter::OpType::kRead);
-						REQUIRE((granted > 0 && granted <= request));
-						remaining -= granted;
-						settle_tokens += granted;
-					}
-				}
+				const auto settle_tokens = concurrent_io ? SettleReadRate(*limiter, rate) : 0;
 				const string backend = path == 0 ? "rocks_sql" : "native_sql";
 				vector<unique_ptr<ClientRun>> clients;
 				for (idx_t index = 0; index < client_count; ++index) {
