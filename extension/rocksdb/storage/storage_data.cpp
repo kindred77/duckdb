@@ -699,16 +699,17 @@ idx_t PrimaryLookupBytes(idx_t count, idx_t key_bytes, idx_t limit) {
 }
 
 vector<std::optional<PrimaryLocation>> LookupRowLocations(rocksdb::DB &db, rocksdb::ColumnFamilyHandle &pk,
-                                                          const rocksdb::ReadOptions &reads,
-                                                          const vector<string> &keys) {
+                                                          const rocksdb::ReadOptions &reads, const vector<string> &keys,
+                                                          std::span<const idx_t> probes = {}) {
 	std::vector<rocksdb::Slice> key_slices;
-	key_slices.reserve(keys.size());
-	for (const auto &key : keys) {
-		key_slices.emplace_back(key);
+	const auto count = probes.empty() ? keys.size() : probes.size();
+	key_slices.reserve(count);
+	for (idx_t i = 0; i < count; ++i) {
+		key_slices.emplace_back(keys[probes.empty() ? i : probes[i]]);
 	}
-	std::vector<rocksdb::PinnableSlice> values(keys.size());
-	std::vector<rocksdb::Status> statuses(keys.size());
-	db.MultiGet(reads, &pk, keys.size(), key_slices.data(), values.data(), statuses.data(), false);
+	std::vector<rocksdb::PinnableSlice> values(count);
+	std::vector<rocksdb::Status> statuses(count);
+	db.MultiGet(reads, &pk, count, key_slices.data(), values.data(), statuses.data(), false);
 	vector<std::optional<PrimaryLocation>> locations;
 	locations.reserve(statuses.size());
 	for (idx_t i = 0; i < statuses.size(); ++i) {
@@ -748,7 +749,7 @@ ResolveRows(const SnapshotCore &snapshot, const MetadataChanges *finished, const
             TableId table, TabletId tablet, std::span<const std::string_view> keys,
             const std::function<void(const StorageRowGroupInfo &)> &on_group = {},
             optional_ptr<vector<string>> index_keys = nullptr) {
-	vector<std::optional<PrimaryLocation>> locations(keys.size());
+	vector<std::optional<PrimaryLocation>> locations;
 	if (index_keys) {
 		index_keys->resize(keys.size());
 	}
@@ -766,25 +767,39 @@ ResolveRows(const SnapshotCore &snapshot, const MetadataChanges *finished, const
 			if (found == changes->primary.end()) {
 				continue;
 			}
+			if (locations.empty()) {
+				// Only private matches break the one-to-one ordering of MultiGet results.
+				locations.resize(keys.size());
+				for (idx_t i = 0; i < probe; ++i) {
+					native_probes.push_back(i);
+				}
+			}
 			locations[probe] = found->second;
 			private_key = true;
 			break;
 		}
-		if (!private_key) {
-			native_keys.push_back(std::move(key));
-			native_probes.push_back(probe);
-		} else if (index_keys) {
+		if (index_keys) {
 			(*index_keys)[probe] = std::move(key);
+		} else if (!private_key) {
+			native_keys.push_back(std::move(key));
+		}
+		if (!private_key && !locations.empty()) {
+			native_probes.push_back(probe);
 		}
 	}
-	if (!native_keys.empty()) {
+	if (locations.empty() && !keys.empty()) {
+		locations = LookupRowLocations(*snapshot.domain->db, *snapshot.domain->db->DefaultColumnFamily(),
+		                               snapshot.Reads(), index_keys ? *index_keys : native_keys);
+	} else if (!native_probes.empty()) {
+		// Destination keys include private probes. Only submit unresolved positions to RocksDB.
+		std::span<const idx_t> subset;
+		if (index_keys) {
+			subset = native_probes;
+		}
 		const auto native = LookupRowLocations(*snapshot.domain->db, *snapshot.domain->db->DefaultColumnFamily(),
-		                                       snapshot.Reads(), native_keys);
+		                                       snapshot.Reads(), index_keys ? *index_keys : native_keys, subset);
 		for (idx_t i = 0; i < native_probes.size(); ++i) {
 			locations[native_probes[i]] = native[i];
-			if (index_keys) {
-				(*index_keys)[native_probes[i]] = std::move(native_keys[i]);
-			}
 		}
 	}
 	std::unordered_map<RowGroupId, vector<idx_t>> probes_by_group;
