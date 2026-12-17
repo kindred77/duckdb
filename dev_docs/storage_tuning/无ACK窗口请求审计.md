@@ -1,5 +1,22 @@
 # 无 ACK 窗口请求审计
 
+## INSERT 复用目标 tablet 的查重键
+
+2026-12-17，aea9ff02914，Windows Release。CompactInputs 首遍仍按旧位置核对主键和可见性。可见行进入 StageGroupData 时与普通 INSERT 一样，逐 tablet ResolveRows 后又单独生成目标索引键。现将原始主键移入本批查重集合，探测视图引用集合元素，扩桶不影响元素引用。复用原向量存储目标 tablet 的完整键。私有命中直接按输入位置移交，Native 结果按 native_probes 回填。MultiGet 完成后才移交其键。其余 tablet 仍按原始主键查重，所有位置与 bitmap 校验保留。查重全部通过后才将完整索引键移入 pending.primary。DELETE 新生成的键也移入原映射。查重集合和视图不跨调用，预留、拒绝及冲突顺序保持。
+
+每批 N 行、T 个 tablet 的成功 INSERT，组内主键索引编码由 N×(T+1) 次减至 N×T 次。未计入重写首遍的物理槽查找。以下测量仅为普通 INSERT 的 Stage 调用，独立事务每次 512 行，随后 FinishStatement 和 Rollback，不含提交和落地。每格 15 批舍弃前 3 批后取中位数，单位 µs。实际目的地均为 tablet 1。
+
+| 主键 | tablet 数 | A | B | B 复测 | A 复测 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| BIGINT | 1 | 477.6 | 397.5 | 408.9 | 482.2 |
+| BIGINT | 2 | 689.1 | 685.3 | 628.2 | 721.0 |
+| VARCHAR 64 B | 1 | 702.5 | 611.5 | 585.5 | 711.2 |
+| VARCHAR 64 B | 2 | 959.0 | 802.5 | 880.5 | 1009.2 |
+| VARCHAR 1024 B | 1 | 1299.0 | 1136.4 | 1164.1 | 1323.4 |
+| VARCHAR 1024 B | 2 | 1740.0 | 1545.7 | 1549.0 | 1649.8 |
+
+F:/db_test_data/storage_tuning_20261213 下 runs/stage39a、stage39b、stage39br、stage39ar，脚本 evidence/pk_dense_check_20261217a/stage39summary.py。每批核对主键编码字节，镜像不变，未触发内存停止。临时探针已撤。合入 7567277c6ba 后 stage39green 34 项通过，新增用例在 Stage 拒绝后错误调用 AbortStatement 失败。按原事务失效规则仅修正测试，核对跨 tablet 重复键错误、不可提交和回滚。stage39fix 含混合私有删除和新键、旧快照及相邻查重和预算，3 项通过，零跳过。
+
 ## 两客户端等待交叠下限与键编码
 
 2026-12-17，P0/T1a、P1/T5a、P2/T5。复算历史 wide_sync_01、wide_rewrite_02，与早期 8 次拒绝的 SQL 样本分开。按客户端和请求编号连接错误记录，再按事务编号匹配 maintenance wait。两轮各 10 次 RG 退役拒绝与等待一一对应，累计等待 4.391、4.712 秒。用 steady 时钟锚点恢复请求窗口，按同一后台轮次的日志顺序对齐阶段、rewrite 债务及 phase 3 结束记录。每轮 5 次重写，各对应两个不同客户端的请求。

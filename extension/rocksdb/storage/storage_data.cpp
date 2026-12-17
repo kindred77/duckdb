@@ -723,8 +723,12 @@ StorageRowGroupInfo PrimaryGroup(const SnapshotCore &snapshot, const MetadataCha
 vector<std::optional<PrimaryLocation>>
 ResolveRows(const SnapshotCore &snapshot, const MetadataChanges *finished, const MetadataChanges *pending,
             TableId table, TabletId tablet, std::span<const std::string_view> keys,
-            const std::function<void(const StorageRowGroupInfo &)> &on_group = {}) {
+            const std::function<void(const StorageRowGroupInfo &)> &on_group = {},
+            optional_ptr<vector<string>> insert_keys = nullptr) {
 	vector<std::optional<PrimaryLocation>> locations(keys.size());
+	if (insert_keys) {
+		insert_keys->resize(keys.size());
+	}
 	vector<string> native_keys;
 	vector<idx_t> native_probes;
 	for (idx_t probe = 0; probe < keys.size(); ++probe) {
@@ -746,6 +750,8 @@ ResolveRows(const SnapshotCore &snapshot, const MetadataChanges *finished, const
 		if (!private_key) {
 			native_keys.push_back(std::move(key));
 			native_probes.push_back(probe);
+		} else if (insert_keys) {
+			(*insert_keys)[probe] = std::move(key);
 		}
 	}
 	if (!native_keys.empty()) {
@@ -753,6 +759,9 @@ ResolveRows(const SnapshotCore &snapshot, const MetadataChanges *finished, const
 		                                       snapshot.Reads(), native_keys);
 		for (idx_t i = 0; i < native_probes.size(); ++i) {
 			locations[native_probes[i]] = native[i];
+			if (insert_keys) {
+				(*insert_keys)[native_probes[i]] = std::move(native_keys[i]);
+			}
 		}
 	}
 	std::unordered_map<RowGroupId, vector<idx_t>> probes_by_group;
@@ -1079,17 +1088,21 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 		std::unordered_set<string> unique;
 		vector<std::string_view> probes;
 		probes.reserve(count);
-		for (const auto &key : keys) {
-			Require(unique.insert(key).second, "Duplicate storage primary key in batch");
-			probes.push_back(key);
+		// Set elements stay stable across rehash while the vector takes ownership of destination index keys.
+		for (auto &key : keys) {
+			auto entry = unique.insert(std::move(key));
+			Require(entry.second, "Duplicate storage primary key in batch");
+			probes.push_back(*entry.first);
 		}
+		keys.clear();
 		for (auto key_tablet : table.definition.tablets) {
 			const auto existing = ResolveRows(*transaction.snapshot, &transaction.finished, &transaction.pending,
-			                                  table_id, key_tablet, probes);
+			                                  table_id, key_tablet, probes, {}, key_tablet == tablet ? &keys : nullptr);
 			for (const auto &location : existing) {
 				Require(!location, "Duplicate storage primary key");
 			}
 		}
+		Require(keys.size() == count, "Missing destination tablet for primary keys");
 	} else {
 		Require(resolved.size() == count, "Mutation batch is missing its resolved primary locations");
 	}
@@ -1103,7 +1116,7 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 	for (idx_t index = 0; index < count; ++index) {
 		RowTarget target;
 		if (kind == MutationKind::INSERT) {
-			target = {{domain.catalog, table_id, keys[index]}, {tablet, group_id, row_group.row_count}};
+			target.location = {tablet, group_id, row_group.row_count};
 			row_group.row_count = NextVersion(row_group.row_count);
 		} else {
 			target = targets[index];
@@ -1121,17 +1134,19 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 			}
 		}
 		if (kind != MutationKind::UPDATE) {
-			const auto key = EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, domain.catalog, table_id, tablet},
+			auto key = kind == MutationKind::INSERT
+			               ? std::move(keys[index])
+			               : EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, domain.catalog, table_id, tablet},
 			                                       target.identity.encoded_primary_key);
 			Require(target.location.row_group_id > 0 && target.location.row_group_id < UINT32_MAX &&
 			            target.location.ordinal < UINT32_MAX,
 			        "Original primary location capacity exceeded");
 			using Location = migration::codec::RowLocation;
 			transaction.pending.primary.insert_or_assign(
-			    key, kind == MutationKind::DELETE
-			             ? std::nullopt
-			             : std::optional<Location>(
-			                   Location {uint32_t(target.location.row_group_id), uint32_t(target.location.ordinal)}));
+			    std::move(key), kind == MutationKind::DELETE
+			                        ? std::nullopt
+			                        : std::optional<Location>(Location {uint32_t(target.location.row_group_id),
+			                                                            uint32_t(target.location.ordinal)}));
 		}
 		if (kind == MutationKind::DELETE) {
 			Require(target.location.ordinal < UINT32_MAX, "Delete ordinal exceeds original uint32 domain");

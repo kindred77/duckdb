@@ -15,6 +15,60 @@ using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
 
+TEST_CASE("Insert retains destination index keys across private deletes and native probes",
+          "[rocks_lookup_columns][rocks_insert_keys]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &allocator = manager.GetBufferAllocator();
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("insert-index-keys"), 1);
+	const auto table = Seed(domain, true);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk first, second;
+	Rows(first, allocator, {{2, 20}});
+	Rows(second, allocator, {{4, 40}});
+	insert->Stage(table, 1, MutationKind::INSERT, first, BOTH);
+	insert->Stage(table, 2, MutationKind::INSERT, second, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	auto old = domain.CaptureSnapshot();
+	const auto key = EncodePrimaryKey(int64_t(2));
+	const auto original = old->Lookup(table, 1, key);
+	REQUIRE(original);
+	const auto &target = *original;
+	auto change = domain.Begin();
+	change->BeginStatement();
+	DataChunk empty;
+	change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&target, 1});
+	change->FinishStatement();
+	change->BeginStatement();
+	DataChunk mixed;
+	Rows(mixed, allocator, {{3, 30}, {2, 200}, {1, 10}});
+	change->Stage(table, 1, MutationKind::INSERT, mixed, BOTH);
+	change->FinishStatement();
+	REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+	auto current = domain.CaptureSnapshot();
+	const auto previous = old->Lookup(table, 1, key);
+	const auto replacement = current->Lookup(table, 1, key);
+	REQUIRE(previous);
+	REQUIRE(replacement);
+	REQUIRE(previous->location == target.location);
+	REQUIRE_FALSE(replacement->location == target.location);
+	auto result = current->LookupColumns(table, 1, mixed.data[0], VALUE_ONLY);
+	REQUIRE(result.positions == vector<idx_t>({0, 1, 2}));
+	for (idx_t row = 0; row < 3; ++row) {
+		REQUIRE(result.batch.GetValue(1, row) == mixed.GetValue(1, row));
+	}
+	REQUIRE_FALSE(current->Lookup(table, 2, key));
+	auto duplicate = domain.Begin();
+	duplicate->BeginStatement();
+	REQUIRE_THROWS_MATCHES(
+	    duplicate->Stage(table, 1, MutationKind::INSERT, second, BOTH), std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Duplicate storage primary key")));
+	REQUIRE_THROWS(duplicate->PrepareCommit());
+	duplicate->Rollback();
+}
+
 TEST_CASE("Read workspace follows original page boundaries and rejects truncated ordinals",
           "[rocks_workspace_page_directory]") {
 	using domain_detail::ReadPageWorkspaceBound;
