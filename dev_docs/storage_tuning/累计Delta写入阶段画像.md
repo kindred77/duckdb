@@ -1,5 +1,33 @@
 # 累计Delta写入阶段画像
 
+## 宽表 UPDATE 剖析隔离及新基线
+
+2026-12-17，基于 d63a8b257e5，Windows Release。原 wide_delta_stage_compare_smoke 和 wide_delta_write_cpu_smoke 共用的测试体在关闭剖析后执行 SET profiling_mode='standard'。ProfilingModeSetting::SetLocal 会重新开启剖析，且该选项已弃用。旧版这两个模式的 stage 墙钟只代表开启剖析的执行，不能与修正后的普通执行混算。历史工作量、值校验、独立算子画像和同口径对照保留原身份。此修复只改变测试，不能计入产品加速。
+
+在 RocksScanState 临时计时，测试体标记四个 case、四条路径各十轮的 160 个窗口。旧版所有 80 个 Rocks 窗口均开启剖析，按仅首轮开启的断言失败。PipelineExecutor 的最后一次取数在 EndOperator 前调用 FinishSource，包含 GetMetrics。单列普通 SQL 的旧热态 GetMetrics 中位数为 209.2 µs，不能将其当作生产扫描开销。
+
+复用 SET enable_profiling='no_output' 和 PRAGMA disable_profiling，去掉两处 profiling_mode，每条路径每轮在 stage 计时前断言 QueryProfiler::IsEnabled() 仅第零轮为真。修正后探针核对 8 个 Rocks 剖析窗口、72 个关闭窗口，80 个原生窗口无 Rocks 扫描记录。每个 Rocks 窗口调用 ScanInternal 两次。下表取第 3–9 轮分项中位数，单位 µs。首次和后续 Next 包含实际读取，结束 Next 返回空，ScanInternal 总计还包含筛选、准备和发布。探针轮仅用于归因。
+
+|case / 路径|打开游标|首次 Next|后续有数据 Next 合计|结束 Next|关闭|ScanInternal 合计|
+|---|---:|---:|---:|---:|---:|---:|
+|column_128 SQL|4.0|482.6|345.1|35.3|1.3|981.5|
+|column_128 PREPARE|3.8|523.1|348.8|35.1|1.2|1014.9|
+|changed_1 SQL|6.2|529.1|0|72.3|2.1|623.3|
+|changed_1 PREPARE|6.3|505.5|0|71.8|1.9|604.8|
+
+撤回探针后，用同一冻结镜像独立跑两轮 compare。每轮 320 条阶段记录，准备表逐字节一致。取 stage 的 CSV 样本 1–7 中位数，单位 µs，分别列出两轮。不含 PrepareCommit、回滚或持久提交。
+
+|case|Rocks SQL|Native SQL|Rocks PREPARE|Native PREPARE|
+|---|---:|---:|---:|---:|
+|column_128|5354 / 5024|2621 / 2072|4474 / 4669|2099 / 1997|
+|changed_1|19538 / 19597|17383 / 17173|17539 / 17994|15420 / 16722|
+|changed_128|25028 / 24502|21124 / 20832|21803 / 21985|18757 / 18035|
+|identical_128|24724 / 24312|19811 / 20099|21708 / 21981|18454 / 18386|
+
+下一步拆分首次 Next 内的 Advance、RG 读取、页准入及 ReadData，复用现有证据区分首次 Base 打开成本。保留范围谓词、快照和资源约束。
+
+证据在 F:/db_test_data/storage_tuning_20261213。evidence/update_cursor_20261217a 保存探针补丁、冻结镜像和脚本。before.py 对应 runs/update_cursor_probe，cursor.py 对应 update_cursor_check，summary.py 对应 update_cursor_final、update_cursor_repeat。另跑共用测试体的 update_cursor_cpu。五轮均通过测试体，零跳过，原版额外的剖析隔离检查失败已按上述结论记录。
+
 ## 双写者删除时序对照
 
 复用双写者混合负载实验的请求记录、SQL 和旧快照检查。历史 11 轮含 delta_order_live_01、delta_reserve_live_{a1,b1,b2,a2}、wide_commits_01、wide_gate_01、wide_rewrite_01/02、wide_sync_01、wide_wait_01。两个客户端的 DELETE 起点相差小于 1 ms 的 56 对，逐对均为一方成功、一方表版本拒绝。其中 33 对来自前述四轮写批对照以外的旧诊断。各轮观测条件不同，只用于定位现象。小于 1 ms 是观察分组，未作为运行阈值。

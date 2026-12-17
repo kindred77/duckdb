@@ -1,5 +1,7 @@
 # DML 暂存阶段画像
 
+2026-12-17 [宽表 UPDATE 剖析隔离及新基线](累计Delta写入阶段画像.md#宽表-update-剖析隔离及新基线)已更正 compare / cpu 两种模式。此前使用上述模式的 stage 墙钟含剖析开销，按原口径保留。后续普通执行以修正后的冻结镜像为准。
+
 2026-12-16；P1-1，进行中。保持已确认迁移模型、原预算、完整校验、重绑定、sync ACK及UNKNOWN合同。
 
 原同SQL/PREPARE小档的单列128行UPDATE，直接Stage中位Rocks/Native为8.270/2.170ms；首次诊断UPDATE算子4.502/0.112ms、source约1.469/0.045ms。历史模块身份绑定private_wide_compare_green_01，不能当最新版本收益。Delta七段合并诊断来自全列同值场景，不能直接解释本单列差距。

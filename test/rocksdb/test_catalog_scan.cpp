@@ -9326,7 +9326,7 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 							}
 						};
 						if (write_cpu && round == 0) {
-							Execute(writer, "SET profiling_mode='detailed'; SET enable_profiling='no_output'");
+							Execute(writer, "SET enable_profiling='no_output'");
 						}
 						writer.BeginTransaction();
 						if (!prefix.empty()) {
@@ -9334,6 +9334,9 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 							REQUIRE(first->Collection().GetValue(0, 0) == Value::BIGINT(prefix_rows));
 						}
 						unique_ptr<QueryResult> result;
+						if (write_cpu) {
+							REQUIRE(QueryProfiler::Get(*writer.context).IsEnabled() == (round == 0));
+						}
 						measure("stage", [&]() {
 							result = prepared_sql ? prepared_sql->Execute() : writer.Query(sql);
 							result->Complete();
@@ -9407,7 +9410,7 @@ TEST_CASE("Wide Base capacity preserves byte sealing and complete native SQL res
 						});
 						if (write_cpu) {
 							if (round == 0) {
-								Execute(writer, "PRAGMA disable_profiling; SET profiling_mode='standard'");
+								Execute(writer, "PRAGMA disable_profiling");
 								if (path == 0) {
 									append(*cpu_profile_work, profile_rows);
 								}
