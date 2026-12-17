@@ -5006,7 +5006,9 @@ TEST_CASE("CBO deep equal costs resume at the differing leaf", "[cbo][cbo_stage_
 		SearchEngine engine(memo, statistics, budget, provider, prune);
 		idx_t stops = 0;
 		for (;;) {
+			auto before = budget.GetConsumedWork();
 			auto result = engine.OptimizeStages(root, FrameworkRequest(), {{SearchStageId(9), nullopt, slice}});
+			CHECK(budget.GetConsumedWork() - before <= slice);
 			REQUIRE(result.best);
 			if (result.outcome == SearchOutcome::COMPLETED) {
 				auto winner = result.best;
@@ -5018,21 +5020,27 @@ TEST_CASE("CBO deep equal costs resume at the differing leaf", "[cbo][cbo_stage_
 				return make_pair(result.best->cost.total, engine.GetFrontierComparisonCount());
 			}
 			REQUIRE(result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
-			REQUIRE(++stops < 500);
+
+			CAPTURE(budget.GetConsumedWork(SearchWork::GENERATE), budget.GetConsumedWork(SearchWork::CONTEXT),
+			        budget.GetConsumedWork(SearchWork::INSERT), budget.GetConsumedWork(SearchWork::DEPENDENCY));
+			REQUIRE(++stops < (slice == 2 ? 6000 : 500));
 		}
 	};
 	auto continuous = run(100000);
-	auto resumed = run(12);
-	CHECK(resumed.first == continuous.first);
-	CHECK(resumed.second == continuous.second);
+	for (idx_t slice : {2, 12}) {
+		CAPTURE(slice);
+		auto resumed = run(slice);
+		CHECK(resumed.first == continuous.first);
+		CHECK(resumed.second == continuous.second);
+	}
 	con.Rollback();
 }
 
 TEST_CASE("CBO late high priority enforcers remain eligible after damping",
           "[cbo][cbo_optimization_jobs][cbo_member_cursor]") {
-	const bool sliced = GENERATE(false, true);
+	const idx_t slice = GENERATE(2, 11, 10000);
 	const bool prune = GENERATE(false, true);
-	CAPTURE(sliced, prune);
+	CAPTURE(slice, prune);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
@@ -5044,13 +5052,21 @@ TEST_CASE("CBO late high priority enforcers remain eligible after damping",
 	FrameworkProvider provider(memo);
 	provider.candidates = {FrameworkLeaf(source, 1, 1), FrameworkLeaf(source, 2, 1000, true),
 	                       FrameworkSort(source, root)};
+	idx_t requests = 0;
+	provider.candidates.back().child_request = [&](idx_t, const OptimizationContextKey &,
+	                                               const vector<shared_ptr<const CostContext>> &) {
+		requests++;
+		return FrameworkRequest();
+	};
 	provider.levels[2] = OptimizationLevel::HIGH;
 	provider.levels[3] = OptimizationLevel::HIGH;
 	SearchEngine engine(memo, statistics, budget, provider, prune, 100000, nullptr, true);
-	const idx_t slice = sliced ? 11 : 10000;
+
 	idx_t stops = 0;
 	for (;;) {
+		auto before = budget.GetConsumedWork();
 		auto result = engine.OptimizeStages(root, FrameworkRequest(true), {{SearchStageId(7), nullopt, slice}});
+		CHECK(budget.GetConsumedWork() - before <= slice);
 		if (result.outcome == SearchOutcome::COMPLETED) {
 			REQUIRE(result.best);
 			REQUIRE(result.best->enforcer);
@@ -5075,10 +5091,16 @@ TEST_CASE("CBO late high priority enforcers remain eligible after damping",
 				}
 			}
 			CHECK(dispatched == 1);
+			CHECK(requests == 1);
+			// Two leaf descriptors and one sort with a single input and order key.
+			CHECK(budget.GetConsumedWork(SearchWork::INSERT) == 8);
 			break;
 		}
-		REQUIRE(sliced);
-		REQUIRE(++stops < 100);
+		REQUIRE(slice < 10000);
+
+		CAPTURE(budget.GetConsumedWork(SearchWork::GENERATE), budget.GetConsumedWork(SearchWork::CONTEXT),
+		        budget.GetConsumedWork(SearchWork::INSERT), budget.GetConsumedWork(SearchWork::DEPENDENCY));
+		REQUIRE(++stops < (slice == 2 ? 1100 : 100));
 	}
 	con.Rollback();
 }

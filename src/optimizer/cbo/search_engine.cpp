@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/cbo/search_engine.hpp"
 #include "duckdb/optimizer/cbo/memo_search.hpp"
+#include "duckdb/optimizer/cbo/physical_insertion.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/unordered_set.hpp"
@@ -717,7 +718,7 @@ struct SearchEngine::State {
 		        stage,     std::move(inputs)};
 	}
 
-	optional<OptimizationContextId> GetContext(OptimizationContextKey key, bool mandatory) {
+	optional<OptimizationContextId> GetContext(OptimizationContextKey &&key, bool mandatory) {
 		auto hash = HashContextKey(key);
 		const auto &bucket = requests.Lookup(key.group, hash);
 		for (auto id : bucket) {
@@ -760,7 +761,8 @@ struct SearchEngine::State {
 		candidate.GetChildOptimizationOrder();
 	}
 
-	bool RegisterPhysicalExpression(OptimizationContext &context, SearchCandidate &candidate, bool mandatory) {
+	bool RegisterPhysicalExpression(OptimizationContext &context, SearchCandidate &candidate,
+	                                optional_ptr<PhysicalInsertionProgress> progress) {
 		if (!candidate.executable) {
 			return true;
 		}
@@ -775,13 +777,11 @@ struct SearchEngine::State {
 		if (candidate.enforcer) {
 			physical.order = context.key.required.order;
 		}
-		auto inserted = memo.InsertPhysicalExpression(std::move(physical), candidate.children, [&]() {
-			if (mandatory) {
-				budget.RecordMandatoryWork();
-				return true;
-			}
-			return budget.TryConsumeWork(SearchWork::INSERT);
-		});
+		auto inserted = progress ? progress->Insert(memo, budget, physical, candidate.children)
+		                         : memo.InsertPhysicalExpression(std::move(physical), candidate.children, [&]() {
+			                           budget.RecordMandatoryWork();
+			                           return true;
+		                           });
 		if (!inserted) {
 			return false;
 		}
@@ -1160,7 +1160,7 @@ struct SearchEngine::State {
 				continue;
 			}
 			ValidateCandidate(context, candidate);
-			if (!RegisterPhysicalExpression(context, candidate, true)) {
+			if (!RegisterPhysicalExpression(context, candidate, nullptr)) {
 				break;
 			}
 			const auto &physical_children = memo.GetChildGroups(candidate.physical_expression);
@@ -1242,25 +1242,26 @@ struct SearchEngine::State {
 			if (phase == ExpressionOptimizationState::OPTIMIZING_CHILDREN) {
 				const auto &inputs = search.memo.GetChildGroups(candidate.physical_expression);
 				for (;;) {
-					if (!search.budget.TryConsumeWork(SearchWork::GENERATE)) {
+					if (child_visit ? search.budget.DeadlineReached()
+					                : !search.budget.TryConsumeWork(SearchWork::GENERATE)) {
 						return SearchJobResult::YIELD;
 					}
+					child_visit = true;
 					if (depth == order.size()) {
+						child_visit = false;
 						SetPhase(ExpressionOptimizationState::CHILDREN_OPTIMIZED);
 						break;
 					}
 					auto child_index = order[depth];
 					if (choices.size() == depth) {
-						auto request = candidate.child_request(child_index, owner.key, children);
-						search.CheckStable();
-						auto child = search.GetContext(
-						    search.MakeKey(inputs[child_index], std::move(request.required),
-						                   request.environment ? *request.environment : owner.key.environment,
-						                   owner.key.stage, search.ChildInputs(owner.key, request, candidate.enforcer)),
-						    false);
+						auto key = pending_key ? std::move(*pending_key)
+						                       : ChildKey(inputs[child_index], child_index, owner.key);
+						auto child = search.GetContext(std::move(key), false);
 						if (!child) {
+							pending_key = make_uniq<OptimizationContextKey>(std::move(key));
 							return SearchJobResult::YIELD;
 						}
+						pending_key.reset();
 						choices.push_back({*child, 0, true});
 					}
 					auto &choice = choices[depth];
@@ -1277,8 +1278,10 @@ struct SearchEngine::State {
 						if (!search.scheduler->AddDependency(GetTaskId(), task)) {
 							return SearchJobResult::YIELD;
 						}
+						child_visit = false;
 						return SearchJobResult::YIELD;
 					}
+					child_visit = false;
 					if (choice.position >= child.frontier.size()) {
 						choices.pop_back();
 						if (!depth) {
@@ -1325,7 +1328,7 @@ struct SearchEngine::State {
 						if (!enforcer.enforcer) {
 							throw InternalException("CBO enforcer factory returned a regular implementation");
 						}
-						if (!search.RegisterPhysicalExpression(owner, enforcer, false)) {
+						if (!search.RegisterPhysicalExpression(owner, enforcer, insertion)) {
 							return SearchJobResult::YIELD;
 						}
 						auto id = enforcer.physical_expression;
@@ -1385,6 +1388,14 @@ struct SearchEngine::State {
 		}
 
 	private:
+		OptimizationContextKey ChildKey(GroupId group, idx_t index, const OptimizationContextKey &parent) {
+			auto request = candidate.child_request(index, parent, children);
+			search.CheckStable();
+			return search.MakeKey(group, std::move(request.required),
+			                      request.environment ? *request.environment : parent.environment, parent.stage,
+			                      search.ChildInputs(parent, request, candidate.enforcer));
+		}
+
 		bool ScheduleProducer() {
 			while (next_request < cte_requests.size()) {
 				if (!search.budget.TryConsumeWork(SearchWork::GENERATE)) {
@@ -1469,6 +1480,9 @@ struct SearchEngine::State {
 		vector<idx_t> order;
 		idx_t depth = 0;
 		vector<Choice> choices;
+		bool child_visit = false;
+		unique_ptr<OptimizationContextKey> pending_key;
+		PhysicalInsertionProgress insertion;
 		vector<shared_ptr<const CostContext>> children;
 		shared_ptr<CostContext> pending;
 	};

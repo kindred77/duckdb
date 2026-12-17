@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/cbo/memo_search.hpp"
+#include "duckdb/optimizer/cbo/physical_insertion.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/cbo/search_engine.hpp"
 #include "duckdb/common/map.hpp"
@@ -744,25 +745,10 @@ struct MemoSearch::State {
 				    entry.physical.implementation_version != search.implementations->GetVersion()) {
 					throw InternalException("Invalid CBO implementation template");
 				}
-				// Reserve the fixed descriptor and input walk across stages before the atomic Memo insertion.
-				const auto prefix = 1 + entry.children.size() + entry.physical.order.keys.size();
-				for (; insert_work < prefix; insert_work++) {
-					if (!search.budget.TryConsumeWork(SearchWork::INSERT)) {
-						return SearchJobResult::YIELD;
-					}
-				}
-				idx_t visited = 0;
-				auto inserted = search.memo.InsertPhysicalExpression(entry.physical, entry.children, [&]() {
-					if (visited++ < insert_work) {
-						search.budget.CheckInterrupt();
-						return true;
-					}
-					return search.budget.TryConsumeWork(SearchWork::INSERT);
-				});
+				auto inserted = insertion.Insert(search.memo, search.budget, entry.physical, entry.children);
 				if (!inserted) {
 					return SearchJobResult::YIELD;
 				}
-				insert_work = 0;
 				next++;
 			}
 			return SearchJobResult::COMPLETED;
@@ -776,7 +762,7 @@ struct MemoSearch::State {
 		optional<idx_t> provider_version;
 		bool generated = false;
 		idx_t next = 0;
-		idx_t insert_work = 0;
+		PhysicalInsertionProgress insertion;
 		const Version version;
 	};
 
