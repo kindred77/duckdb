@@ -1,31 +1,14 @@
 #pragma once
-
 #include "duckdb/planner/expression.hpp"
-#include <optional>
+#include "duckdb/selfevol/program/program.hpp"
 
 namespace duckdb {
 namespace selfevol {
-
-//! A single filter region. Load IDs index inputs, comparison results feed one
-//! ordered AND.
-struct FilterInput {
-	bool constant;
-	idx_t slot;
-};
-struct IntegerComparison {
-	ExpressionType type;
-	idx_t left;
-	idx_t right;
-};
-
-class FilterProgram {
+class FilterBinding {
 public:
-	static std::optional<FilterProgram> Lower(const Expression &expr);
-	const vector<IntegerComparison> &Terms() const {
-		return terms;
-	}
-	const vector<FilterInput> &Inputs() const {
-		return inputs;
+	static std::optional<FilterBinding> Lower(const Expression &expr);
+	const Program &Graph() const {
+		return *graph;
 	}
 	const vector<idx_t> &Columns() const {
 		return columns;
@@ -35,13 +18,10 @@ public:
 	}
 
 private:
-	FilterProgram() = default;
-	idx_t AddInput(const Expression &expr);
-	vector<FilterInput> inputs;
-	vector<IntegerComparison> terms;
+	FilterBinding() = default;
+	shared_ptr<const Program> graph;
 	vector<idx_t> columns;
 	vector<int32_t> constants;
 };
-
 } // namespace selfevol
 } // namespace duckdb

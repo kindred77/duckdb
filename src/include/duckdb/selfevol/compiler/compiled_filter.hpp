@@ -7,7 +7,9 @@ namespace selfevol {
 
 class CompiledFilter {
 public:
-	explicit CompiledFilter(FilterProgram program);
+	explicit CompiledFilter(FilterBinding binding);
+	//! Compare the full graph once at bind time. Both bindings retain the code.
+	unique_ptr<CompiledFilter> Rebind(FilterBinding other) const;
 	~CompiledFilter();
 	CompiledFilter(const CompiledFilter &) = delete;
 	CompiledFilter &operator=(const CompiledFilter &) = delete;
@@ -18,8 +20,9 @@ public:
 
 private:
 	struct Module;
-	unique_ptr<Module> module;
-	FilterProgram program;
+	CompiledFilter(shared_ptr<Module> module, FilterBinding binding);
+	shared_ptr<Module> module;
+	FilterBinding binding;
 };
 } // namespace selfevol
 } // namespace duckdb

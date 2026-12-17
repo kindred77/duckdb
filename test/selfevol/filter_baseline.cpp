@@ -1,7 +1,8 @@
 #include "catch.hpp"
-#ifdef SELFEVOL_TEST_LLVM
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/selfevol/program/filter_program.hpp"
+#ifdef SELFEVOL_TEST_LLVM
 #include "duckdb/selfevol/compiler/compiled_filter.hpp"
 #endif
 #include "duckdb/common/vector/flat_vector.hpp"
@@ -88,7 +89,7 @@ struct Fixture {
 	    : predicate(MakePredicate(context)), executor(context, *predicate), sel(STANDARD_VECTOR_SIZE),
 	      scratch(6 * STANDARD_VECTOR_SIZE) {
 #ifdef SELFEVOL_TEST_LLVM
-		auto program = selfevol::FilterProgram::Lower(*predicate);
+		auto program = selfevol::FilterBinding::Lower(*predicate);
 		REQUIRE(program.has_value());
 		auto start = Clock::now();
 		compiled = make_uniq<selfevol::CompiledFilter>(std::move(*program));
@@ -153,9 +154,9 @@ void CheckBoundaries(ClientContext &context) {
 		                                                  make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0),
 		                                                  make_uniq<BoundConstantExpression>(Value::INTEGER(limit))));
 	}
-	REQUIRE_FALSE(selfevol::FilterProgram::Lower(*terms.front()).has_value());
+	REQUIRE_FALSE(selfevol::FilterBinding::Lower(*terms.front()).has_value());
 	auto expr = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(terms));
-	auto program = selfevol::FilterProgram::Lower(*expr);
+	auto program = selfevol::FilterBinding::Lower(*expr);
 	REQUIRE(program.has_value());
 	REQUIRE(program->Columns().size() == 1);
 	selfevol::CompiledFilter compiled(std::move(*program));
@@ -180,6 +181,94 @@ void CheckBoundaries(ClientContext &context) {
 	REQUIRE_FALSE(compiled.TrySelect(chunk, output, true).has_value());
 }
 #endif
+
+void CheckProgram(ClientContext &context) {
+	using namespace selfevol;
+	auto lower = [](idx_t first, idx_t second, int32_t floor, ExpressionType comparison) {
+		vector<unique_ptr<Expression>> terms;
+		terms.push_back(BoundComparisonExpression::Create(
+		    comparison, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, first),
+		    make_uniq<BoundConstantExpression>(Value::INTEGER(floor))));
+		terms.push_back(BoundComparisonExpression::Create(
+		    ExpressionType::COMPARE_LESSTHAN, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, second),
+		    make_uniq<BoundConstantExpression>(Value::INTEGER(10))));
+		auto expr = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(terms));
+		return FilterBinding::Lower(*expr);
+	};
+	auto first = lower(0, 0, 0, ExpressionType::COMPARE_GREATERTHAN);
+	auto swapped = lower(1, 1, 4, ExpressionType::COMPARE_GREATERTHAN);
+	auto different = lower(0, 1, 0, ExpressionType::COMPARE_GREATERTHAN);
+	auto inclusive = lower(0, 0, 0, ExpressionType::COMPARE_GREATERTHANOREQUALTO);
+	REQUIRE(first.has_value());
+	REQUIRE(swapped.has_value());
+	REQUIRE(different.has_value());
+	REQUIRE(inclusive.has_value());
+	REQUIRE(first->Graph().Matches(swapped->Graph()));
+	REQUIRE(first->Graph().Fingerprint() == swapped->Graph().Fingerprint());
+	REQUIRE_FALSE(first->Graph().Matches(different->Graph()));
+	REQUIRE_FALSE(first->Graph().Matches(inclusive->Graph()));
+	REQUIRE_FALSE(lower(0, 0, 0, ExpressionType::COMPARE_NOTEQUAL).has_value());
+	auto &nodes = first->Graph().GetRegion().nodes;
+	REQUIRE(nodes.size() == 7);
+	REQUIRE(first->Graph().Values().size() == 6);
+	REQUIRE(first->Graph().Values()[0].type == LogicalType::INTEGER);
+	REQUIRE(first->Graph().Values()[2].type == LogicalType::BOOLEAN);
+	auto valid = [](vector<Suboperator> graph) {
+		ProgramBuilder builder;
+		for (auto &node : graph) {
+			builder.Append(std::move(node));
+		}
+		return std::move(builder).Finish(2).has_value();
+	};
+	REQUIRE(valid(nodes));
+	auto corrupt = nodes;
+	corrupt[2].inputs[0] = {2};
+	REQUIRE_FALSE(valid(corrupt));
+	corrupt = nodes;
+	corrupt[4].inputs[0] = {2};
+	REQUIRE_FALSE(valid(corrupt));
+	corrupt = nodes;
+	corrupt[5].inputs[1] = corrupt[5].inputs[0];
+	REQUIRE_FALSE(valid(corrupt));
+	corrupt = nodes;
+	corrupt[0].slot = 1;
+	REQUIRE_FALSE(valid(corrupt));
+	corrupt = nodes;
+	corrupt.back().inputs.clear();
+	REQUIRE_FALSE(valid(corrupt));
+#ifdef SELFEVOL_TEST_LLVM
+	DataChunk input;
+	input.Initialize(context, {LogicalType::INTEGER, LogicalType::INTEGER});
+	{
+		auto a = FlatVector::Writer<int32_t>(input.data[0], 3);
+		auto b = FlatVector::Writer<int32_t>(input.data[1], 3);
+		for (auto v : {3, 0, 8}) {
+			a.WriteValue(v);
+		}
+		for (auto v : {4, 6, 12}) {
+			b.WriteValue(v);
+		}
+	}
+	input.CheckCardinality(3);
+	SelectionVector selected(3);
+	unique_ptr<CompiledFilter> rebound;
+	{
+		CompiledFilter original(*first);
+		REQUIRE_FALSE(original.Rebind(*different));
+		REQUIRE_FALSE(original.Rebind(*inclusive));
+		rebound = original.Rebind(*swapped);
+		REQUIRE(rebound);
+		REQUIRE(original.TrySelect(input, selected, true).value() == 2);
+		REQUIRE(selected.get_index(0) == 0);
+		REQUIRE(selected.get_index(1) == 2);
+	}
+	// The original binding and its compiled handle may expire before this one.
+	for (bool eager : {true, false}) {
+		REQUIRE(rebound->TrySelect(input, selected, eager).value() == 1);
+		REQUIRE(selected.get_index(0) == 1);
+	}
+#endif
+}
 
 void Measure(ClientContext &context, const string &order, idx_t domain) {
 	Fixture fixture(context);
@@ -272,6 +361,7 @@ TEST_CASE("Self evolution native filter baseline", "[.][selfevol]") {
 	auto result = setting->Fetch();
 	REQUIRE(result);
 	REQUIRE_FALSE(result->data[0].Values<bool>()[0].GetValue());
+	CheckProgram(*con.context);
 	using selfevol::Int32ColumnView;
 	Vector flat(LogicalType::INTEGER);
 	{

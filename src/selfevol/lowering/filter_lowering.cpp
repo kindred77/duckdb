@@ -7,49 +7,42 @@
 namespace duckdb {
 namespace selfevol {
 
-idx_t FilterProgram::AddInput(const Expression &expr) {
-	if (expr.GetExpressionClass() == ExpressionClass::BOUND_REF) {
-		auto column = expr.Cast<BoundReferenceExpression>().Index();
-		for (idx_t i = 0; i < inputs.size(); i++) {
-			if (!inputs[i].constant && columns[inputs[i].slot] == column) {
-				return i;
-			}
-		}
-		inputs.push_back({false, columns.size()});
-		columns.push_back(column);
-	} else {
-		inputs.push_back({true, constants.size()});
-		constants.push_back(expr.Cast<BoundConstantExpression>().GetValue().GetValue<int32_t>());
-	}
-	return inputs.size() - 1;
-}
-
-std::optional<FilterProgram> FilterProgram::Lower(const Expression &expr) {
+std::optional<FilterBinding> FilterBinding::Lower(const Expression &expr) {
 	if (expr.GetExpressionClass() != ExpressionClass::BOUND_CONJUNCTION ||
 	    expr.GetExpressionType() != ExpressionType::CONJUNCTION_AND) {
 		return std::nullopt;
 	}
 	const auto &children = expr.Cast<BoundConjunctionExpression>().GetChildren();
 	// Bound code growth for the experimental compiler.
-	if (children.size() < 2 || children.size() > 32) {
+	if (children.size() < 2 || children.size() > Program::MAX_TERMS) {
 		return std::nullopt;
 	}
-	FilterProgram program;
+	FilterBinding binding;
+	ProgramBuilder builder;
+	vector<IUId> column_ids;
+	vector<IUId> comparisons;
+	auto load = [&](const Expression &value) {
+		if (value.GetExpressionClass() == ExpressionClass::BOUND_REF) {
+			auto column = value.Cast<BoundReferenceExpression>().Index();
+			for (idx_t slot = 0; slot < binding.columns.size(); slot++) {
+				if (binding.columns[slot] == column) {
+					return column_ids[slot];
+				}
+			}
+			auto id = builder.Append({SuboperatorType::LOAD_COLUMN, {}, binding.columns.size()});
+			binding.columns.push_back(column);
+			column_ids.push_back(id);
+			return id;
+		}
+		auto id = builder.Append({SuboperatorType::LOAD_CONSTANT, {}, binding.constants.size()});
+		binding.constants.push_back(value.Cast<BoundConstantExpression>().GetValue().GetValue<int32_t>());
+		return id;
+	};
 	for (auto &child : children) {
 		if (!BoundComparisonExpression::IsComparison(*child)) {
 			return std::nullopt;
 		}
 		auto type = child->GetExpressionType();
-		switch (type) {
-		case ExpressionType::COMPARE_EQUAL:
-		case ExpressionType::COMPARE_LESSTHAN:
-		case ExpressionType::COMPARE_GREATERTHAN:
-		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-			break;
-		default:
-			return std::nullopt;
-		}
 		auto &cmp = child->Cast<BoundFunctionExpression>();
 		if (cmp.GetChildren().size() != 2) {
 			return std::nullopt;
@@ -74,12 +67,18 @@ std::optional<FilterProgram> FilterProgram::Lower(const Expression &expr) {
 		if (!cmp.Equals(*canonical)) {
 			return std::nullopt;
 		}
-		program.terms.push_back({type, program.AddInput(left), program.AddInput(right)});
+		auto lhs = load(left);
+		auto rhs = load(right);
+		comparisons.push_back(builder.Append({SuboperatorType::COMPARE, {lhs, rhs}, 0, type}));
 	}
-	if (program.columns.empty()) {
+	auto result = builder.Append({SuboperatorType::CONJUNCTION, std::move(comparisons)});
+	builder.Append({SuboperatorType::EMIT_SELECTION, {result}});
+	auto program = std::move(builder).Finish(children.size());
+	if (!program) {
 		return std::nullopt;
 	}
-	return program;
+	binding.graph = make_shared_ptr<Program>(std::move(*program));
+	return binding;
 }
 
 } // namespace selfevol

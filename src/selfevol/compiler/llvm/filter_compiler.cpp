@@ -72,7 +72,7 @@ struct FilterEmitter {
 		return LLVMConstInt(word, value, false);
 	}
 
-	void Emit(const FilterProgram &program, bool eager) {
+	void Emit(const Program &program, bool eager) {
 		LLVMTypeRef args[] = {ptr, ptr, word, ptr};
 		auto fn = LLVMAddFunction(ir, eager ? "filter_eager" : "filter_short", LLVMFunctionType(word, args, 4, false));
 		auto block = [&](const char *name) {
@@ -89,19 +89,23 @@ struct FilterEmitter {
 		LLVMPositionBuilderAtEnd(b, loop);
 		auto row = LLVMBuildLoad2(b, word, cursor, "");
 		auto hits = LLVMBuildLoad2(b, word, count, "");
-		auto read = [&](idx_t id) {
-			auto &input = program.Inputs()[id];
-			if (input.constant) {
+		const auto &nodes = program.GetRegion().nodes;
+		const auto &sink = nodes.back();
+		const auto &conjunction = nodes[sink.inputs[0].index];
+		auto read = [&](IUId id) {
+			auto &input = nodes[id.index];
+			if (input.kind == SuboperatorType::LOAD_CONSTANT) {
 				return LLVMBuildLoad2(b, word, Index(word, LLVMGetParam(fn, 1), Word(input.slot)), "");
 			}
 			auto col = LLVMBuildLoad2(b, ptr, Index(ptr, LLVMGetParam(fn, 0), Word(input.slot)), "");
 			return LLVMBuildLoad2(b, word, Index(word, col, row), "");
 		};
 		auto keep = LLVMConstInt(LLVMInt1TypeInContext(context), 1, false);
-		for (auto &term : program.Terms()) {
-			auto left = read(term.left);
-			auto right = read(term.right);
-			auto match = LLVMBuildICmp(b, Predicate(term.type), left, right, "");
+		for (auto id : conjunction.inputs) {
+			const auto &term = nodes[id.index];
+			auto left = read(term.inputs[0]);
+			auto right = read(term.inputs[1]);
+			auto match = LLVMBuildICmp(b, Predicate(term.comparison), left, right, "");
 			if (eager) {
 				keep = LLVMBuildAnd(b, keep, match, "");
 			} else {
@@ -123,7 +127,7 @@ struct FilterEmitter {
 		LLVMBuildRet(b, LLVMBuildLoad2(b, word, count, ""));
 	}
 
-	void Compile(LLVMOrcLLJITRef jit, const FilterProgram &program) {
+	void Compile(LLVMOrcLLJITRef jit, const Program &program) {
 		LLVMSetTarget(ir, LLVMOrcLLJITGetTripleString(jit));
 		LLVMSetDataLayout(ir, LLVMOrcLLJITGetDataLayoutStr(jit));
 		Emit(program, false);
@@ -154,13 +158,25 @@ struct CompiledFilter::Module {
 };
 
 CompiledFilter::~CompiledFilter() = default;
-CompiledFilter::CompiledFilter(FilterProgram program_p) : module(make_uniq<Module>()), program(std::move(program_p)) {
+CompiledFilter::CompiledFilter(shared_ptr<Module> module_p, FilterBinding binding_p)
+    : module(std::move(module_p)), binding(std::move(binding_p)) {
+}
+
+unique_ptr<CompiledFilter> CompiledFilter::Rebind(FilterBinding other) const {
+	if (!binding.Graph().Matches(other.Graph())) {
+		return nullptr;
+	}
+	return unique_ptr<CompiledFilter>(new CompiledFilter(module, std::move(other)));
+}
+
+CompiledFilter::CompiledFilter(FilterBinding binding_p)
+    : module(make_shared_ptr<Module>()), binding(std::move(binding_p)) {
 	static const bool ready = !LLVMInitializeNativeTarget() && !LLVMInitializeNativeAsmPrinter();
 	if (!ready) {
 		throw InternalException("LLVM target unavailable");
 	}
 	CheckLLVM(LLVMOrcCreateLLJIT(&module->jit, nullptr));
-	FilterEmitter().Compile(module->jit, program);
+	FilterEmitter().Compile(module->jit, binding.Graph());
 	for (unsigned i = 0; i < 2; i++) {
 		LLVMOrcExecutorAddress address = 0;
 		CheckLLVM(LLVMOrcLLJITLookup(module->jit, &address, i ? "filter_eager" : "filter_short"));
@@ -176,10 +192,10 @@ std::optional<idx_t> CompiledFilter::TrySelect(const DataChunk &input, Selection
 	if (n > STANDARD_VECTOR_SIZE || !output.data() || output.Capacity() < n) {
 		return std::nullopt;
 	}
-	const int32_t *columns[64];
+	const int32_t *columns[Program::MAX_INPUTS];
 	idx_t slot = 0;
-	for (auto column : program.Columns()) {
-		if (column >= input.ColumnCount() || slot >= 64) {
+	for (auto column : binding.Columns()) {
+		if (column >= input.ColumnCount() || slot >= Program::MAX_INPUTS) {
 			return std::nullopt;
 		}
 		auto view = Int32ColumnView::TryBorrow(input.data[column], n);
@@ -188,7 +204,7 @@ std::optional<idx_t> CompiledFilter::TrySelect(const DataChunk &input, Selection
 		}
 		columns[slot++] = view->data;
 	}
-	auto hits = module->kernels[eager](columns, program.Constants().data(), static_cast<uint32_t>(n), output.data());
+	auto hits = module->kernels[eager](columns, binding.Constants().data(), static_cast<uint32_t>(n), output.data());
 	if (hits > n) {
 		throw InternalException("Invalid selection count from LLVM");
 	}
