@@ -146,7 +146,30 @@ TEST_CASE("CBO native query-graph preparation retains the input and builds enume
 	auto plan = JoinRuleInput(planner, con);
 	auto bindings = plan->GetColumnBindings();
 	QueryGraphManager graph(*con.context);
-	REQUIRE(graph.BuildForEnumeration(*plan));
+	struct Pause {};
+	const auto slice = GENERATE(idx_t(1), idx_t(100));
+	idx_t remaining = slice;
+	idx_t work = 0;
+	QueryGraphManager::BuildProgress progress([&] {
+		if (!remaining) {
+			throw Pause();
+		}
+		remaining--;
+		work++;
+	});
+	for (;;) {
+		try {
+			auto success = graph.BuildForEnumeration(*plan, progress);
+			REQUIRE(success);
+			break;
+		} catch (const Pause &) {
+			REQUIRE(work < 100);
+			remaining = slice;
+		}
+	}
+	CHECK(work == 12);
+	CHECK(graph.GetPredicateModel().GetPredicates().size() == 2);
+	CHECK(graph.GetPredicateModel().GetGraphPredicates().size() == 2);
 	CHECK_FALSE(graph.relation_manager.HasCompleteStats());
 	CHECK(graph.relation_manager.GetColumnSources().empty());
 	for (idx_t i = 0; i < graph.relation_manager.NumRelations(); i++) {

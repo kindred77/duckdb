@@ -51,7 +51,31 @@ public:
 	//! Prepare an inner-join region without mutating or enumerating its plan.
 	bool BuildForEstimation(RelationStatsExtractor &extractor, LogicalOperator &op);
 	//! Build edges and conflict rules from logical bindings without requesting statistics.
-	bool BuildForEnumeration(LogicalOperator &op);
+	class BuildProgress {
+	public:
+		explicit BuildProgress(std::function<void()> consume_p = {}) : consume(std::move(consume_p)) {
+		}
+
+	private:
+		friend class QueryGraphManager;
+		void Checkpoint() const {
+			if (consume) {
+				consume();
+			}
+		}
+		std::function<void()> consume;
+		bool extracted = false;
+		idx_t filter = 0;
+		bool conflicts_ready = false;
+		idx_t endpoint = 0;
+		idx_t predicate = 0;
+		bool model_ready = false;
+		idx_t edge = 0;
+		bool complete = false;
+	};
+
+	//! Resume with the same plan, graph and progress if the checkpoint throws a budget stop.
+	bool BuildForEnumeration(LogicalOperator &op, BuildProgress &progress);
 	optional<RelationStats> ProjectStats(CardinalityEstimator &estimator, JoinRelationSet &set,
 	                                     const vector<ColumnBinding> &bindings) const;
 	//! Project a complete region through its original unary ancestors without reconstructing the join order.
@@ -84,14 +108,15 @@ private:
 	struct JoinReconstructionStep;
 	struct RetainedPlan;
 
-	bool PrepareRegion(LogicalOperator &op, optional_ptr<RelationStatsExtractor> extractor);
+	bool PrepareRegion(LogicalOperator &op, optional_ptr<RelationStatsExtractor> extractor, BuildProgress &progress);
 	//! Normalize extracted predicates and prepare immutable region evidence.
-	void PreparePredicateModel(LogicalOperator &op);
+	void PreparePredicateModel(LogicalOperator &op, BuildProgress &progress);
+	void ExtractJoinOperators(LogicalOperator &op);
 	void GetColumnBinding(const Expression &expression, ColumnBinding &binding);
 	void GetEquivalenceBinding(const Expression &expression, ColumnBinding &binding);
-	void BindFilterEndpoints();
-	void CreateHyperGraphEdges();
-	void BuildPredicateModel();
+	void BindFilterEndpoints(BuildProgress &progress);
+	void CreateHyperGraphEdges(BuildProgress &progress);
+	void BuildPredicateModel(BuildProgress &progress);
 	void BuildLeftJoinPredicates();
 	void BuildInnerCompanionSets();
 

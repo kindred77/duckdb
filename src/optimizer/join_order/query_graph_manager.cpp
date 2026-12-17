@@ -24,10 +24,10 @@ namespace duckdb {
 QueryGraphManager::QueryGraphManager(ClientContext &context) : context(context), relation_manager(context) {
 }
 
-void QueryGraphManager::BuildPredicateModel() {
-	predicate_model.Clear();
-
-	for (auto &filter : filters_and_bindings) {
+void QueryGraphManager::BuildPredicateModel(BuildProgress &progress) {
+	for (; progress.predicate < filters_and_bindings.size(); progress.predicate++) {
+		progress.Checkpoint();
+		auto &filter = filters_and_bindings[progress.predicate];
 		auto predicate_class = JoinOrderUtil::ClassifyJoinPredicate(*filter);
 		ColumnBinding left_equality_binding;
 		ColumnBinding right_equality_binding;
@@ -38,6 +38,7 @@ void QueryGraphManager::BuildPredicateModel() {
 		}
 		predicate_model.RegisterPredicate(*filter, predicate_class, left_equality_binding, right_equality_binding);
 	}
+	progress.Checkpoint();
 	predicate_model.BuildEqualityClosure(set_manager);
 	BuildLeftJoinPredicates();
 }
@@ -192,26 +193,36 @@ bool QueryGraphManager::Build(JoinOrderOptimizer &optimizer, LogicalOperator &op
 	if (num_relations <= 1 || !relation_manager.HasCompleteStats()) {
 		return false;
 	}
-	PreparePredicateModel(op);
+	BuildProgress progress;
+	PreparePredicateModel(op, progress);
 	if (!can_reorder) {
 		// Keep the complete model available for statistics without enumerating a different join order.
 		return false;
 	}
 	BuildInnerCompanionSets();
-	CreateHyperGraphEdges();
+	CreateHyperGraphEdges(progress);
 	return true;
 }
 
 bool QueryGraphManager::BuildForEstimation(RelationStatsExtractor &extractor, LogicalOperator &op) {
 	relation_manager.SetSourceStats(extractor.GetSourceStats(op));
-	return PrepareRegion(op, extractor);
+	BuildProgress progress;
+	return PrepareRegion(op, extractor, progress);
 }
 
-bool QueryGraphManager::PrepareRegion(LogicalOperator &op, optional_ptr<RelationStatsExtractor> extractor) {
-	if (!relation_manager.ExtractJoinRegion(extractor, op, filter_operators) || relation_manager.NumRelations() <= 1) {
-		return false;
+bool QueryGraphManager::PrepareRegion(LogicalOperator &op, optional_ptr<RelationStatsExtractor> extractor,
+                                      BuildProgress &progress) {
+	if (!progress.extracted) {
+		progress.Checkpoint();
+		if (!relation_manager.ExtractJoinRegion(extractor, op, filter_operators) ||
+		    relation_manager.NumRelations() <= 1) {
+			return false;
+		}
+		progress.extracted = true;
 	}
-	for (auto &filter : filter_operators) {
+	for (; progress.filter < filter_operators.size(); progress.filter++) {
+		progress.Checkpoint();
+		auto &filter = filter_operators[progress.filter];
 		bool valid_bindings = true;
 		LogicalOperatorVisitor::EnumerateExpressions(
 		    static_cast<const LogicalOperator &>(filter.get()), [&](optional_ptr<const unique_ptr<Expression>> expr) {
@@ -237,20 +248,38 @@ bool QueryGraphManager::PrepareRegion(LogicalOperator &op, optional_ptr<Relation
 			return false;
 		}
 	}
-	PreparePredicateModel(op);
+	PreparePredicateModel(op, progress);
 	return true;
 }
 
-bool QueryGraphManager::BuildForEnumeration(LogicalOperator &op) {
-	if (!PrepareRegion(op, nullptr)) {
-		return false;
+bool QueryGraphManager::BuildForEnumeration(LogicalOperator &op, BuildProgress &progress) {
+	if (progress.complete) {
+		return true;
 	}
-	BuildInnerCompanionSets();
-	CreateHyperGraphEdges();
+	if (!progress.model_ready) {
+		if (!PrepareRegion(op, nullptr, progress)) {
+			return false;
+		}
+		BuildInnerCompanionSets();
+		progress.model_ready = true;
+	}
+	CreateHyperGraphEdges(progress);
+	progress.complete = true;
 	return true;
 }
 
-void QueryGraphManager::PreparePredicateModel(LogicalOperator &op) {
+void QueryGraphManager::PreparePredicateModel(LogicalOperator &op, BuildProgress &progress) {
+	if (!progress.conflicts_ready) {
+		progress.Checkpoint();
+		ExtractJoinOperators(op);
+		predicate_model.Clear();
+		progress.conflicts_ready = true;
+	}
+	BindFilterEndpoints(progress);
+	BuildPredicateModel(progress);
+}
+
+void QueryGraphManager::ExtractJoinOperators(LogicalOperator &op) {
 	// extract the edges of the hypergraph, creating a list of filters and their associated bindings.
 	auto extraction = relation_manager.ExtractEdges(op, filter_operators, set_manager);
 	filters_and_bindings = std::move(extraction.filters);
@@ -281,10 +310,6 @@ void QueryGraphManager::PreparePredicateModel(LogicalOperator &op) {
 			}
 		}
 	}
-	// Populate left/right endpoints and stats bindings before building the predicate model.
-	BindFilterEndpoints();
-	// Build the predicate model after BindFilterEndpoints so that left_binding/right_binding are populated.
-	BuildPredicateModel();
 }
 
 bool QueryGraphManager::NormalizeStatsBindings(const vector<ColumnBinding> &bindings,
@@ -369,8 +394,10 @@ static bool RelationSetsEqual(const JoinRelationSet &left, const JoinRelationSet
 	return JoinRelationSet::IsSubset(left, right) && JoinRelationSet::IsSubset(right, left);
 }
 
-void QueryGraphManager::BindFilterEndpoints() {
-	for (auto &filter_info : filters_and_bindings) {
+void QueryGraphManager::BindFilterEndpoints(BuildProgress &progress) {
+	for (; progress.endpoint < filters_and_bindings.size(); progress.endpoint++) {
+		progress.Checkpoint();
+		auto &filter_info = filters_and_bindings[progress.endpoint];
 		context.FastInterruptCheck();
 		if (filter_info->must_remain_filter) {
 			D_ASSERT(filter_info->from_logical_filter);
@@ -444,24 +471,20 @@ void QueryGraphManager::BindFilterEndpoints() {
 	}
 }
 
-void QueryGraphManager::CreateHyperGraphEdges() {
-	graph_component_roots.resize(relation_manager.NumRelations());
-	for (idx_t relation_idx = 0; relation_idx < graph_component_roots.size(); relation_idx++) {
-		graph_component_roots[relation_idx] = relation_idx;
+void QueryGraphManager::CreateHyperGraphEdges(BuildProgress &progress) {
+	if (graph_component_roots.empty()) {
+		graph_component_roots.resize(relation_manager.NumRelations());
+		for (idx_t relation_idx = 0; relation_idx < graph_component_roots.size(); relation_idx++) {
+			graph_component_roots[relation_idx] = relation_idx;
+		}
 	}
-
-	vector<optional_ptr<JoinPredicate>> predicates_by_index(filters_and_bindings.size(), nullptr);
-	for (auto predicate_ref : predicate_model.GetPredicates()) {
-		auto &predicate = predicate_ref.get();
-		D_ASSERT(predicate.GetIndex() < predicates_by_index.size());
-		predicates_by_index[predicate.GetIndex()] = predicate;
-	}
-
 	// Predicates originating in LogicalFilters remain ordinary query-graph edges. Predicates carried by binary
 	// operators are emitted below using the operator's CD-C eligibility sets.
-	for (auto predicate_ref : predicate_model.GetGraphPredicates()) {
+	const auto &edges = predicate_model.GetGraphPredicates();
+	for (; progress.edge < edges.size(); progress.edge++) {
+		progress.Checkpoint();
 		context.FastInterruptCheck();
-		auto &predicate = predicate_ref.get();
+		auto &predicate = edges[progress.edge].get();
 		D_ASSERT(predicate.GetLeftSetOptional() && predicate.GetRightSetOptional());
 		auto operator_index = filters_and_bindings[predicate.GetIndex()]->source_operator_index;
 		if (operator_index.IsValid()) {
@@ -473,6 +496,14 @@ void QueryGraphManager::CreateHyperGraphEdges() {
 		query_graph.CreateEdge(predicate.GetLeftSet(), predicate.GetRightSet(), predicate);
 		query_graph.CreateEdge(predicate.GetRightSet(), predicate.GetLeftSet(), predicate);
 		ConnectGraphComponents(predicate.GetLeftSet(), predicate.GetRightSet());
+	}
+
+	progress.Checkpoint();
+	vector<optional_ptr<JoinPredicate>> predicates_by_index(filters_and_bindings.size(), nullptr);
+	for (auto predicate_ref : predicate_model.GetPredicates()) {
+		auto &predicate = predicate_ref.get();
+		D_ASSERT(predicate.GetIndex() < predicates_by_index.size());
+		predicates_by_index[predicate.GetIndex()] = predicate;
 	}
 
 	for (auto &operator_ptr : join_operators) {

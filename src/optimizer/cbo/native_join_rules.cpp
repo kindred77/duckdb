@@ -16,7 +16,8 @@ struct NativeJoinBudgetExhausted {};
 class NativeJoinEnumeration {
 public:
 	explicit NativeJoinEnumeration(NativeRuleContext &context)
-	    : memo(context.memo), budget(context.budget), graph(context.optimizer.context) {
+	    : memo(context.memo), budget(context.budget), graph(context.optimizer.context),
+	      graph_progress([this] { ConsumeWork(); }) {
 	}
 
 	static void Generate(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit,
@@ -68,8 +69,7 @@ private:
 			if (!IsSupportedJoinRegion()) {
 				return false;
 			}
-			ConsumeWork();
-			if (!graph.BuildForEnumeration(*fragment->GetPlan())) {
+			if (!graph.BuildForEnumeration(*fragment->GetPlan(), graph_progress)) {
 				return false;
 			}
 			const auto count = graph.relation_manager.NumRelations();
@@ -494,6 +494,7 @@ private:
 	GroupExpressionId source;
 	unique_ptr<NativeRuleFragment> fragment;
 	QueryGraphManager graph;
+	QueryGraphManager::BuildProgress graph_progress;
 	vector<Predicate> predicates;
 	vector<Shape> shapes;
 	vector<vector<idx_t>> split_predicates;
