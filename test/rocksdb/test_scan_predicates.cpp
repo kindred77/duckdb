@@ -2189,6 +2189,26 @@ TEST_CASE("Indexed string scatter owns selected values and validates skipped off
 	REQUIRE_THROWS(ScatterSelectedPageInto(plain.View(), allocator, output, positions, limit));
 }
 
+TEST_CASE("String scatter restores valid slots across inline and heap boundaries", "[rocks_page_direct_scatter]") {
+	constexpr idx_t limit = 4096;
+	auto &allocator = Allocator::DefaultAllocator();
+	Vector input(LogicalType::VARCHAR, 4);
+	FlatVector::SetSize(input, 4);
+	input.SetValue(0, Value(string(string_t::INLINE_LENGTH, 'i')));
+	input.SetValue(1, Value(string(string_t::INLINE_LENGTH + 1, 'h')));
+	input.SetValue(2, Value());
+	input.SetValue(3, Value(string("abcd\0efghijklmnop", 17)));
+	auto encoded = EncodeColumnPage(input, 0, 4, allocator, limit, false);
+	Vector output(LogicalType::VARCHAR, 3);
+	FlatVector::SetSize(output, 3);
+	const idx_t targets[] = {1, 0, 2, 2};
+	ScatterColumnRangeInto(encoded.View(), allocator, output, 0, targets, limit);
+	memset(encoded.bytes.get(), 0, encoded.decoded_length);
+	REQUIRE(output.GetValue(0) == input.GetValue(1));
+	REQUIRE(output.GetValue(1) == input.GetValue(0));
+	REQUIRE(output.GetValue(2) == input.GetValue(3));
+}
+
 TEST_CASE("Partial string scatter checks offsets outside its source range", "[rocks_page_direct_scatter]") {
 	constexpr idx_t count = 9, limit = 4096;
 	auto &allocator = Allocator::DefaultAllocator();
