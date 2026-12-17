@@ -638,10 +638,11 @@ TEST_CASE("CSE resumes a single wide expression with repeated sibling arguments"
 
 TEST_CASE("CBO common expression candidates share evaluation and keep the original plan",
           "[cbo][cbo_native_rules][cbo_cse_candidate]") {
-	const idx_t profile =
-	    GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27);
+	const idx_t profile = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+	                               24, 25, 26, 27, 28, 29, 30, 31);
 	CAPTURE(profile);
-	const bool conjunction = profile >= 10;
+	const bool inline_selection = profile >= 28;
+	const bool conjunction = profile >= 10 && !inline_selection;
 	enum class BooleanShape {
 		PLAIN,
 		WHEN_LAST,
@@ -655,10 +656,10 @@ TEST_CASE("CBO common expression candidates share evaluation and keep the origin
 	};
 	const auto shape = conjunction ? static_cast<BooleanShape>((profile - 10) / 2) : BooleanShape::PLAIN;
 	const idx_t depth = shape == BooleanShape::DEEP ? 8 : 1;
-	const bool selection =
-	    shape == BooleanShape::WHEN_LAST || shape == BooleanShape::WHEN_FIRST || shape == BooleanShape::COALESCE_LAST;
-	const bool nested = profile >= 7 && !conjunction;
-	const bool aggregate = profile >= 2 && profile < 7;
+	const bool selection = inline_selection || shape == BooleanShape::WHEN_LAST || shape == BooleanShape::WHEN_FIRST ||
+	                       shape == BooleanShape::COALESCE_LAST;
+	const bool nested = profile >= 7 && profile < 10;
+	const bool aggregate = inline_selection || (profile >= 2 && profile < 7);
 	const bool filtered = aggregate && profile >= 3;
 	const bool no_values = profile == 4 || profile == 5;
 	const bool distinct = profile == 6;
@@ -697,7 +698,15 @@ TEST_CASE("CBO common expression candidates share evaluation and keep the origin
 	                          filter + " FROM cse_candidates";
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	if (conjunction) {
+	if (inline_selection) {
+		const string op = profile % 2 ? " OR " : " AND ";
+		auto condition = [&](const string &probe, const string &guard) -> string {
+			return profile < 30 ? probe + op + guard : guard + op + probe;
+		};
+		parser.ParseQuery("SELECT sum(v) FILTER (WHERE " + condition("cse_probe(v)>1", "v<100") +
+		                  "), max(v) FILTER (WHERE " + condition("cse_probe(v)<4100", "v>=3997") +
+		                  ") FROM cse_candidates");
+	} else if (conjunction) {
 		const string op = profile % 2 ? " OR " : " AND ";
 		auto predicate = [&](const string &first, const string &second, const string &guard) {
 			const auto expr = first + op + second;
