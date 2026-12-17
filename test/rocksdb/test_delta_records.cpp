@@ -399,6 +399,25 @@ TEST_CASE("Storage integer writes preserve unaligned guards and every field bit"
 	REQUIRE(bytes == before);
 }
 
+TEST_CASE("Original string pages reject descending interior offsets with intact endpoints",
+          "[rocks_original_column_page]") {
+	DuckDB db(nullptr);
+	auto &allocator = BufferAllocator::Get(*db.instance);
+	constexpr uint32_t count = 65;
+	Vector strings(Value("ab"), count_t(count));
+	auto raw = EncodeColumnPage(strings, 0, count, allocator, RECORD_LIMIT, false);
+	string page(64 + raw.decoded_length, '\0');
+	WriteOriginalColumnPage({page.data(), page.size()}, 7, 3, 0, raw);
+	auto view = ReadOriginalColumnPage(page, 7, 3, 0, count, RECORD_LIMIT);
+	REQUIRE(view.row_count == count);
+	for (const idx_t index : {1, 32, 64}) {
+		auto damaged = page;
+		// The validity bitmap leaves the offset table unaligned.
+		damaged[64 + (count + 7) / 8 + index * 4] = char(index * 2 + 3);
+		REQUIRE_THROWS(ReadOriginalColumnPage(damaged, 7, 3, 0, count, RECORD_LIMIT));
+	}
+}
+
 TEST_CASE("Original column-page envelope supports bounded synopsis extrema and empty pages",
           "[rocks_original_column_page]") {
 	DuckDB db(nullptr);

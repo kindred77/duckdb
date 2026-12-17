@@ -7,6 +7,7 @@
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "lz4.hpp"
+#include "string_offsets.hpp"
 
 #include <bit>
 #include <cstring>
@@ -281,12 +282,7 @@ public:
 		if (range.selected.empty() && (!range.all_valid || range.positions.size() == count)) {
 			return false;
 		}
-		// With both endpoints checked, monotonicity bounds every offset, including skipped rows.
-		uint32_t invalid = 0;
-		for (idx_t i = 0; i < count; ++i) {
-			invalid |= LoadLE(offsets + i * 4, 4) > LoadLE(offsets + (i + 1) * 4, 4);
-		}
-		if (invalid) {
+		if (!StringOffsetsOrdered(offsets, count)) {
 			throw InvalidInputException("Invalid string column offset range");
 		}
 		if (!range.selected.empty()) {

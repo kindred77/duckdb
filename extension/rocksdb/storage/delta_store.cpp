@@ -1,6 +1,7 @@
 #include "duckdb/rocksdb/delta_store.hpp"
 #include "duckdb/rocksdb/storage_encoding.hpp"
 #include "bitmap_codec.h"
+#include "string_offsets.hpp"
 
 #include <cstring>
 
@@ -91,10 +92,8 @@ ColumnPageView ReadOriginalColumnPage(std::string_view bytes, uint32_t group, ui
 		const auto strings = page + 64 + validity;
 		Require(GetLE32(strings) == 0 && GetLE32(strings + uint64_t(rows) * 4) == payload,
 		        "Invalid original Delta string extent");
-		for (idx_t row = 0; row < rows; ++row) {
-			Require(GetLE32(strings + row * 4) <= GetLE32(strings + (row + 1) * 4),
-			        "Invalid original Delta string offsets");
-		}
+		Require(StringOffsetsOrdered(reinterpret_cast<const_data_ptr_t>(strings), rows),
+		        "Invalid original Delta string offsets");
 	} else if (type == 3) {
 		for (idx_t row = 0; row < rows; ++row) {
 			const bool is_null = (uint8_t(page[64 + row / 8]) >> (row % 8)) & 1;
