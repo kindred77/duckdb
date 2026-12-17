@@ -1529,6 +1529,62 @@ static string SharedAggregateBranch(idx_t key_columns, bool constant) {
 	return branch + " FROM a GROUP BY k";
 }
 
+TEST_CASE("CBO resumes both shared aggregate layouts through bounded stages", "[cbo][cbo_memo][cbo_shared_resume]") {
+	const auto width = GENERATE(2, 3);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT)"));
+	con.BeginTransaction();
+	const auto branch = SharedAggregateBranch(width, false);
+	const auto right = width == 2 ? "SELECT count(*), k, k FROM a GROUP BY k" : branch;
+	idx_t generation = 0;
+	idx_t indexes = 0;
+	for (idx_t slice : {10000, 1, 7}) {
+		CAPTURE(width, slice);
+		Parser parser(*con.context);
+		parser.ParseQuery(branch + " UNION ALL " + right);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		Optimizer optimizer(*planner.binder, *con.context);
+		NativeRuleRegistry registry;
+		RegisterNativeCommonSubExpressionRules(registry);
+		NativeRulePolicy policy;
+		policy.disabled.insert(OptimizerType::COMMON_SUBEXPRESSIONS);
+		SearchBudget budget(*con.context, 20000);
+		NativeRuleSearch search(optimizer, memo, budget, registry, policy);
+		const auto first = planner.binder->GenerateTableIndex();
+		auto result = SchedulerResult::BUDGET_EXHAUSTED;
+		for (idx_t i = 0; i < 4096 && result != SchedulerResult::COMPLETED; i++) {
+			const auto before = budget.GetConsumedWork();
+			SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			result = search.Explore(root);
+			REQUIRE(budget.GetConsumedWork() - before <= slice);
+			REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1 + search.GetCandidateRecords().size());
+		}
+		const auto allocated = planner.binder->GenerateTableIndex().index - first.index - 1;
+		CAPTURE(allocated, budget.GetConsumedWork(SearchWork::GENERATE), search.GetCandidateRecords().size());
+		REQUIRE(result == SchedulerResult::COMPLETED);
+		REQUIRE(search.GetCandidateRecords().size() == 2);
+		if (!generation) {
+			generation = budget.GetConsumedWork(SearchWork::GENERATE);
+			indexes = allocated;
+		}
+		CHECK(generation == budget.GetConsumedWork(SearchWork::GENERATE));
+		CHECK(indexes == allocated);
+		for (idx_t i = 0; i < 2; i++) {
+			auto plan = memo.CopyRepresentativePlan(search.GetCandidateRecords()[i].insertion.expression);
+			auto &cte = plan->Cast<LogicalMaterializedCTE>();
+			CHECK(cte.column_count == (i ? 2 : width + 1));
+			for (auto &consumer : cte.children[1]->children) {
+				CHECK(consumer->types.size() == width + 1);
+			}
+		}
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in one Memo",
           "[cbo][cbo_memo][cbo_shared_certificate]") {
 	const SharedAggregateInput inputs[] = {{100, 4, 1}, {1024, 4, 640},       {1024, 1024, 640},

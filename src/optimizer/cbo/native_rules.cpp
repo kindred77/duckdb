@@ -820,11 +820,7 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 		};
 		shared.generate = [layout](const MemoBinding &binding, NativeRuleContext &context,
 		                           NativeCandidateEmitter &emit) {
-			auto candidate = NativeCandidatePlan::CreateSharedAggregate(
-			    context.memo, binding.expression, context.budget, context.optimizer.binder, layout);
-			if (candidate) {
-				emit.EmitPlanCandidate(std::move(*candidate));
-			}
+			NativeCandidatePlan::GenerateSharedAggregate(binding, context, emit, layout);
 		};
 		registry.RegisterRule(std::move(shared));
 	}

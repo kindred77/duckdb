@@ -52,6 +52,8 @@ public:
 	static optional<NativeCandidatePlan> CreateSharedAggregate(const Memo &memo, GroupExpressionId source,
 	                                                           SearchBudget &budget, Binder &binder,
 	                                                           SharedAggregateLayout layout);
+	static void GenerateSharedAggregate(const MemoBinding &binding, NativeRuleContext &context,
+	                                    NativeCandidateEmitter &emit, SharedAggregateLayout layout);
 	static void GenerateRowNumber(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit);
 	static void GenerateTopKey(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit);
 	static optional<NativeCandidatePlan> CreateTopKeyRewrite(const Memo &memo, const MemoBinding &binding,
@@ -86,6 +88,9 @@ private:
 		GroupExpressionId scan_source;
 		optional<NativePartitionEstimate> partition_estimate;
 	};
+	struct SharedScanProgress;
+	struct SharedProjectionProgress;
+	struct SharedAggregateGeneration;
 	struct SharedProjection {
 		GroupId producer;
 		idx_t depth;
