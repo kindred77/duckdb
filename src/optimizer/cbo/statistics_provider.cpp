@@ -1139,7 +1139,8 @@ shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetPlanStat
 			// A rewritten scan has its own population. Freeze its cached columns once, after output remapping.
 			CheckCurrent();
 			cached = FindCurrentStatistics(expression, 0);
-		} else if ((type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_FILTER) &&
+		} else if ((type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_FILTER ||
+		            type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) &&
 		           children.size() == 1 && inputs.size() == 1) {
 			// Only this provider's canonical child proves the operator used the same population.
 			CheckCurrent();

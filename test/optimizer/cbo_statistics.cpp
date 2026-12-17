@@ -588,17 +588,18 @@ TEST_CASE("CBO wide projections inherit reordered and repeated column bounds",
 	con.Rollback();
 }
 
-TEST_CASE("CBO representative projections and filters reuse only the canonical child population",
+TEST_CASE("CBO representative projections, filters and aggregates reuse only the canonical child population",
           "[cbo][cbo_statistics][cbo_representative_projection]") {
 	const bool known = GENERATE(false, true);
-	const bool filter = GENERATE(false, true);
-	CAPTURE(known, filter);
+	enum class Shape { PROJECTION, FILTER, GROUP, SETS };
+	const auto shape = GENERATE(Shape::PROJECTION, Shape::FILTER, Shape::GROUP, Shape::SETS);
+	CAPTURE(known, shape);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
 	Memo memo;
 	unique_ptr<LogicalOperator> plan;
-	if (filter) {
+	if (shape == Shape::FILTER) {
 		auto key =
 		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0)));
 		auto predicate = BoundComparisonExpression::Bind(*con.context, ExpressionType::COMPARE_EQUAL, std::move(key),
@@ -606,6 +607,14 @@ TEST_CASE("CBO representative projections and filters reuse only the canonical c
 		auto selection = make_uniq<LogicalFilter>(std::move(predicate));
 		selection->projection_map = {ProjectionIndex(63), ProjectionIndex(0)};
 		plan = std::move(selection);
+	} else if (shape == Shape::GROUP || shape == Shape::SETS) {
+		auto aggregate = make_uniq<LogicalAggregate>(TableIndex(2), TableIndex(3), vector<unique_ptr<Expression>> {});
+		aggregate->groups.push_back(make_uniq<BoundColumnRefExpression>(
+		    LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(63))));
+		if (shape == Shape::SETS) {
+			aggregate->grouping_sets = {GroupingSet {ProjectionIndex(0)}, GroupingSet {}};
+		}
+		plan = std::move(aggregate);
 	} else {
 		vector<unique_ptr<Expression>> columns;
 		for (auto slot : ProjectionIndex::GetIndexes(64)) {
@@ -914,6 +923,19 @@ TEST_CASE("CBO bounds grouped estimates by the selected key domain", "[cbo][cbo_
 		// Validation, isolation, remapping and group layout checks still visit the full input.
 		CHECK(work < 5 * width);
 	}
+	auto canonical = provider.GetGroupStatisticsSnapshot(root);
+	auto varied = child->CopyStatistics(budget);
+	auto range = NumericStats::CreateUnknown(LogicalType::INTEGER);
+	NumericStats::SetMin(range, Value::INTEGER(-7));
+	NumericStats::SetMax(range, Value::INTEGER(-4));
+	varied.columns[key].statistics = make_shared_ptr<const BaseStatistics>(std::move(range));
+	auto alternative = provider.CreateSnapshot(memo.GetChildGroups(expression)[0], varied, budget);
+	auto derived = provider.GetPlanStatisticsSnapshot(expression, root, {alternative});
+	REQUIRE(derived != canonical);
+	REQUIRE(derived->GetColumns()[0].statistics);
+	CHECK(NumericStats::Min(*derived->GetColumns()[0].statistics) == Value::INTEGER(-7));
+	CHECK(NumericStats::Max(*derived->GetColumns()[0].statistics) == Value::INTEGER(-4));
+	CHECK(provider.GetPlanStatisticsSnapshot(expression, root, {child}) == canonical);
 	auto estimate = provider.GetExpressionEstimate(expression);
 	REQUIRE(estimate.grouping_set_rows.size() == result.grouping_set_rows.size());
 	if (grouping_sets) {
@@ -924,6 +946,23 @@ TEST_CASE("CBO bounds grouped estimates by the selected key domain", "[cbo][cbo_
 	}
 	estimate.grouping_set_rows.clear();
 	CHECK(provider.GetExpressionEstimate(expression).grouping_set_rows.size() == result.grouping_set_rows.size());
+	const auto input_group = memo.GetChildGroups(expression)[0];
+	auto sibling = memo.CopyRepresentativePlan(root);
+	sibling->Cast<LogicalAggregate>().group_index = TableIndex(4);
+	auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(sibling));
+	auto member = memo.InsertEquivalentExpression(root, std::move(captured.snapshot), {input_group}).expression;
+	REQUIRE(member != expression);
+	REQUIRE_FALSE(canonical->HasCurrentGroup(memo, budget));
+	auto current = provider.GetGroupStatisticsSnapshot(root);
+	auto refreshed = provider.GetGroupStatisticsSnapshot(input_group);
+	auto independent = provider.CreateSnapshot(input_group, provider.GetGroupStatistics(input_group), budget);
+	provider.GetExpressionEstimate(member);
+	auto full = provider.GetPlanStatisticsSnapshot(member, root, {independent});
+	auto remapped = provider.GetPlanStatisticsSnapshot(member, root, {refreshed});
+	REQUIRE(remapped != current);
+	CHECK(*remapped == *full);
+	CHECK(remapped->bindings == current->bindings);
+	CHECK(provider.GetPlanStatisticsSnapshot(expression, root, {refreshed}) == current);
 	con.Rollback();
 }
 

@@ -928,3 +928,21 @@ A5 Task 8.2。原先每个输出都从头调用 RelationStats::FindColumn，1024
 相对 [上次记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/filter_output_index.tsv)
 的 72 行均仅必需工作量下降。完整入口减少 5 至 41，初始计划减少 5 至 10，独立搜索减少 5 至 28。
 记录反映两项改动的合计影响，未测量内存峰值或端到端耗时。
+
+## 选中聚合输入的快照复用
+
+聚合与投影、过滤共用选中输入的身份检查。只有当前提供器持有的同一份子组快照才可命中，
+仍校验版本、所属组、列布局和类型。外层作用域、CTE 输入、相关列和分区特殊来源不走该路径。
+代表表达式可以直接返回已有组快照。同组其他表达式只能读取自身有效的估计，仍须按组坐标
+重新映射并继承依赖。内容相同但独立创建的输入仍单独推导。
+
+`[cbo_representative_projection]` 覆盖已知及未知行数的 64 列普通分组和分组集。修改前四组
+均消耗 274 个必需工作单位。修改后均命中组快照，工作量低于独立推导的一半。
+`[cbo_group_key_bound]` 将选中输入的键范围替换为 −7 至 −4，确认替代范围生效且原快照仍可用。
+发布同组新表达式后旧快照失效，新成员的快照与独立推导等值，输出使用组坐标。
+186 项专项、23 项相关及 667 项相邻回归通过，零跳过。
+
+[本次记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/aggregate_snapshot_reuse.tsv)
+对照 [上一版](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/group_metadata_inputs.tsv)，
+72 行中 36 行不变，36 行仅必需工作量减少。完整入口与独立搜索各减少 68 至 87，
+初始计划减少 34 或 36。此处只比较规划工作量。
