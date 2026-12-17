@@ -413,26 +413,29 @@ TEST_CASE("CBO sort enforcers resume wide collated orders across discovery and p
 
 TEST_CASE("CBO wide physical requests resume across outputs and child layouts",
           "[cbo][cbo_native_physical][cbo_layout_resume]") {
-	const auto shape = GENERATE(0, 1, 2, 3);
+	const auto shape = GENERATE(0, 1, 2, 3, 4);
+	const bool child_alias = shape == 3;
+	const bool parent_alias = shape == 4;
+	const bool repeated = shape == 1 || child_alias || parent_alias;
 	const auto allowance = GENERATE(idx_t(100000), idx_t(32), idx_t(16));
 	CAPTURE(shape, allowance);
 	DuckDB db(nullptr);
 	Connection con(db);
 	string schema = "c0 INTEGER";
 	for (idx_t i = 1; i < 96; i++) {
-		schema += ",c" + to_string(i) + (shape == 3 && i == 1 ? " VARCHAR" : " INTEGER");
+		schema += ",c" + to_string(i) + ((child_alias || parent_alias) && i == 1 ? " VARCHAR" : " INTEGER");
 	}
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE wide_request(" + schema + ")"));
 	con.BeginTransaction();
 	Memo memo;
 	string sql = "SELECT * FROM wide_request";
-	if (shape == 1 || shape == 3) {
+	if (repeated) {
 		sql = "SELECT *,c0 AS repeated FROM wide_request";
 	}
 	if (shape == 2) {
 		sql += " UNION ALL SELECT * FROM wide_request";
 	}
-	if (shape == 3) {
+	if (child_alias) {
 		sql = "SELECT *,c0 AS repeated FROM (SELECT * FROM wide_request) t";
 	}
 	auto group = BindCandidateQuery(con, memo, sql);
@@ -440,10 +443,15 @@ TEST_CASE("CBO wide physical requests resume across outputs and child layouts",
 		group = memo.GetChildGroups(memo.GetRepresentativeExpressionId(group))[0];
 	}
 	auto expression = memo.GetRepresentativeExpressionId(group);
-	if (shape == 3) {
+	if (child_alias) {
 		auto input = memo.GetChildGroups(expression)[0];
 		ReverseCandidateProjection(memo, input);
 		REQUIRE(memo.ResolveGroup(input) != input);
+	}
+	if (parent_alias) {
+		ReverseCandidateProjection(memo, group);
+		group = memo.ResolveGroup(group);
+		REQUIRE(memo.GetExpressionGroup(expression) != group);
 	}
 	SearchBudget budget(*con.context, 1000000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
@@ -457,9 +465,12 @@ TEST_CASE("CBO wide physical requests resume across outputs and child layouts",
 	OptimizationContextKey key;
 	key.group = group;
 	key.required.columns = provider.GetOutputColumns(group, budget);
-	REQUIRE(key.required.columns.size() == (shape == 1 || shape == 3 ? 97 : 96));
-	if (shape == 1 || shape == 3) {
+	REQUIRE(key.required.columns.size() == (repeated ? 97 : 96));
+	if (repeated) {
 		key.required.order.keys = {{96, OrderType::DESCENDING, OrderByNullType::NULLS_FIRST, ""}};
+	}
+	if (parent_alias) {
+		key.inputs.relational.statistics_columns = {key.required.columns[0]};
 	}
 	auto prepare = [&]() {
 		return provider.PrepareCandidate(physical->expression, key.required, key.environment, budget);
@@ -468,11 +479,11 @@ TEST_CASE("CBO wide physical requests resume across outputs and child layouts",
 		SearchBudget::WorkScope slice(budget, 20, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 		REQUIRE_FALSE(prepare().complete);
 	}
-	key.required.columns[0].type = LogicalType::VARCHAR;
+	key.required.columns[2].type = LogicalType::VARCHAR;
 	auto invalid = prepare();
 	REQUIRE(invalid.complete);
 	REQUIRE(invalid.candidates.empty());
-	key.required.columns[0].type = LogicalType::INTEGER;
+	key.required.columns[2].type = LogicalType::INTEGER;
 	idx_t stops = 0;
 	SearchCandidateBatch result;
 	for (; stops < 256; stops++) {
@@ -489,7 +500,7 @@ TEST_CASE("CBO wide physical requests resume across outputs and child layouts",
 	REQUIRE(result.candidates.size() == 1);
 	auto &candidate = result.candidates.front();
 	CHECK(candidate.physical_expression == physical->expression);
-	REQUIRE(candidate.children.size() == idx_t(shape == 3 ? 1 : shape));
+	REQUIRE(candidate.children.size() == idx_t(repeated ? 1 : shape));
 	for (idx_t child = 0; child < candidate.children.size(); child++) {
 		auto request = candidate.child_request(child, key, {});
 		auto declared = memo.GetOutputLayout(candidate.children[child]);
@@ -498,7 +509,13 @@ TEST_CASE("CBO wide physical requests resume across outputs and child layouts",
 			CHECK(request.required.columns[i].slot == i);
 			CHECK(request.required.columns[i].type.EqualsIncludingCollation(declared.GetType(i)));
 		}
-		if (shape == 3) {
+		if (parent_alias) {
+			REQUIRE(request.inputs);
+			auto &stats = request.inputs->relational.statistics_columns;
+			// This projection reads every input, including the repeated column.
+			CHECK(stats == request.required.columns);
+		}
+		if (child_alias) {
 			DerivedProperties selected;
 			selected.columns = provider.GetOutputColumns(candidate.children[child], budget);
 			REQUIRE(selected.columns.size() == 96);
@@ -518,7 +535,7 @@ TEST_CASE("CBO wide physical requests resume across outputs and child layouts",
 			expected.keys[0].slot = 0;
 			CHECK(derived.order == expected);
 		}
-		if (shape == 1 || shape == 3) {
+		if (repeated) {
 			auto expected = key.required.order;
 			expected.keys[0].slot = 0;
 			CHECK(request.required.order == expected);
@@ -701,6 +718,22 @@ TEST_CASE("CBO physical requests reuse native child statistics dependencies",
 	REQUIRE(right.inputs);
 	CHECK(left.inputs->relational.statistics_columns == vector<PropertyColumn> {columns[0], columns[1]});
 	CHECK(right.inputs->relational.statistics_columns == vector<PropertyColumn> {columns[0]});
+	if (alias) {
+		SearchCandidateBatch resumed;
+		for (idx_t i = 0; i < 32; i++) {
+			SearchBudget::WorkScope slice(budget, 24, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			resumed = provider.PrepareCandidate(physical->expression, key.required, key.environment, budget);
+			if (resumed.complete) {
+				REQUIRE(i > 0);
+				break;
+			}
+			REQUIRE(slice.IsSearchStopped());
+			REQUIRE(resumed.candidates.empty());
+		}
+		REQUIRE(resumed.complete);
+		REQUIRE(resumed.candidates.size() == 1);
+		second = std::move(resumed.candidates.front());
+	}
 	key.inputs.relational.statistics_columns = {columns[alias ? mapping[6] : 6]};
 	left = second.child_request(0, key, {});
 	right = second.child_request(1, key, {});

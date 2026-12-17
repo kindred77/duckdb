@@ -1811,4 +1811,19 @@ PrepareStatisticsRequests 和 NativeOperatorSnapshot 后，将游标放在拥有
 
 16、32、100000 三档验证每列类型及槽号、下推排序用声明槽 0、规范槽 1 的排序回到首个输出、
 分区来源同时到达输出 0 和 96。专项 55 项、相关回归 22 项、相邻回归 663 项通过，零跳过。
-72 行规划输出与 filter_output_index.tsv 逐字节一致。父表达式自身为别名时的统计列反向映射另验。
+72 行规划输出与 filter_output_index.tsv 逐字节一致。
+
+## 统计列反向映射
+
+父表达式属于已合并的别名组时，PrepareStatisticsRequests 需从规范组回到表达式声明槽序。
+公共 Build 路径完成输出和子请求布局后，复用同一 SlotMappingProgress 保存反向映射前缀。
+映射完成才挂接子请求。仍按端点及 Memo 修订校验续点，已挂接的请求保留原版本校验。
+
+- `[cbo_layout_resume]` 父投影交换 INTEGER 和 VARCHAR，旧路径在每轮 16、32 单位下均重试
+  256 轮未完成。现在两档及连续基准均完成，保留该投影实际引用的 96 个本地统计列。
+- `[cbo_physical_statistics_dependencies]` 用双侧置换的连接验证选择性转发。每轮 24 单位，
+  32 轮内须经历暂停并完成。请求原右侧第 3 列时，左侧只需连接键，右侧需连接键及该列。
+  Memo 修改后调用旧请求必须失败。
+
+专项 55 项、相关回归 22 项、相邻回归 663 项通过，零跳过。72 行规划输出与 filter_output_index.tsv
+逐字节一致。这个续点不消除重入 Build 时的固定工作，也不覆盖独立的窗口等专用准备路径。

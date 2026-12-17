@@ -648,7 +648,8 @@ struct NativePhysicalCandidateProvider::State {
 		return result;
 	}
 
-	void PrepareStatisticsRequests(SearchCandidate &candidate, NativeCandidateWork &work) {
+	void PrepareStatisticsRequests(SearchCandidate &candidate, NativeCandidateWork &work,
+	                               optional_ptr<Memo::SlotMappingProgress> progress = nullptr) {
 		if (candidate.children.empty()) {
 			return;
 		}
@@ -663,7 +664,8 @@ struct NativePhysicalCandidateProvider::State {
 			    memo.GetOperatorSnapshot(candidate.expression).GetChildStatisticsColumns([&]() { work.Step(); });
 			D_ASSERT(dependencies->local.size() == candidate.children.size());
 			if (owner != canonical) {
-				output_slots = Slots(canonical, owner, work);
+				output_slots = memo.GetSlotMapping(
+				    canonical, owner, [&]() { work.Step(); }, progress);
 			}
 		}
 		candidate.child_request =
@@ -4468,7 +4470,8 @@ struct NativePhysicalCandidateProvider::State {
 		if (staged_filter) {
 			FinalizeStagedFilter(result, expression);
 		}
-		PrepareStatisticsRequests(result, work);
+		// All earlier mappings are complete. Reuse the walk for the reverse statistics coordinates.
+		PrepareStatisticsRequests(result, work, layout.walk);
 		result.complete_for_template =
 		    !HasNativeSourceRequest(required) && (implementation == NativePhysicalImplementation::PROJECTION ||
 		                                          implementation == NativePhysicalImplementation::FILTER);
