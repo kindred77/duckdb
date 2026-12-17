@@ -2151,22 +2151,35 @@ struct ColumnScanCursor::State {
 				break;
 			}
 		}
-		vector<LogicalType> types;
-		for (auto id : columns) {
-			types.push_back(
-			    batch.data.data[std::find(read_columns.begin(), read_columns.end(), id) - read_columns.begin()]
-			        .GetType());
+		// Step discards empty pages without exposing their columns or row targets.
+		if (!remaining) {
+			batch.data.Reset();
+			Check();
+			return;
 		}
-		DataChunk output;
-		output.InitializeEmpty(types);
-		for (idx_t column = 0; column < columns.size(); ++column) {
-			const auto index =
-			    std::find(read_columns.begin(), read_columns.end(), columns[column]) - read_columns.begin();
-			output.data[column].Reference(batch.data.data[index]);
-			if (remaining != rows) {
-				output.data[column].Slice(selected, remaining);
+		// BuildReadProjection appends hidden predicate columns after the requested columns.
+		if (columns.size() != read_columns.size()) {
+			vector<LogicalType> types;
+			types.reserve(columns.size());
+			for (idx_t column = 0; column < columns.size(); ++column) {
+				types.push_back(batch.data.data[column].GetType());
 			}
+			DataChunk output;
+			output.InitializeEmpty(types);
+			for (idx_t column = 0; column < columns.size(); ++column) {
+				output.data[column].Reference(batch.data.data[column]);
+			}
+			output.SetChildCardinality(rows);
+			batch.data.Move(output);
 		}
+		if (remaining == rows) {
+			Check();
+			return;
+		}
+		for (auto &column : batch.data.data) {
+			column.Slice(selected, remaining);
+		}
+		batch.data.SetChildCardinality(remaining);
 		for (idx_t row = 0; row < remaining; ++row) {
 			const auto source = selected.get_index(row);
 			loaded.ordinals[row] = loaded.ordinals[source];
@@ -2183,13 +2196,9 @@ struct ColumnScanCursor::State {
 			for (idx_t row = 0; row < remaining; ++row) {
 				source.ordinals[row] = source.ordinals[selected.get_index(row)];
 			}
-			if (remaining != rows) {
-				source.primary.Slice(selected, remaining);
-				source.ordinals.resize(remaining);
-			}
+			source.primary.Slice(selected, remaining);
+			source.ordinals.resize(remaining);
 		}
-		output.SetChildCardinality(remaining);
-		batch.data.Move(output);
 		Check();
 	}
 

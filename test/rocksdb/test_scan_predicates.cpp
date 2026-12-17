@@ -123,6 +123,9 @@ TEST_CASE("Original cursor predicates filter complete visible pages before outpu
 	SECTION("row targets follow filtered ordinals") {
 		mode = 3;
 	}
+	SECTION("reordered visible predicate columns retain filtered pages and targets") {
+		mode = 4;
+	}
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
@@ -160,6 +163,47 @@ TEST_CASE("Original cursor predicates filter complete visible pages before outpu
 	change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&deleted, 1});
 	change->FinishStatement();
 	REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+	if (mode == 4) {
+		auto view = domain.CaptureSnapshot();
+		ScanReadPlan plan;
+		plan.output_columns = {2, 1};
+		plan.batch_rows = 3;
+		plan.allow_pruning = false;
+		plan.predicates = {{1, PredicateOperator::GREATER, Value::BIGINT(16)}};
+		DataChunk retained;
+		for (int64_t lower : {16, 17}) {
+			plan.predicates[0].value = Value::BIGINT(lower);
+			auto cursor = view->OpenColumnScan(table, 1, plan, {}, true);
+			auto expected = lower + 1;
+			while (auto batch = cursor->Next()) {
+				if (!retained.ColumnCount()) {
+					retained.InitializeEmpty(batch->data.GetTypes());
+					retained.Reference(batch->data);
+				}
+				REQUIRE(batch->targets.size() == batch->data.size());
+				for (idx_t row = 0; row < batch->data.size(); ++row) {
+					if (expected == 19) {
+						++expected;
+					}
+					REQUIRE(batch->data.GetValue(1, row).GetValue<int64_t>() == expected);
+					REQUIRE(batch->targets[row].location.ordinal == uint64_t(expected - 1));
+					const auto value = batch->data.GetValue(0, row);
+					if (expected % 5 == 0) {
+						REQUIRE(value.IsNull());
+					} else {
+						REQUIRE(value.GetValue<int64_t>() == (expected == 18 ? 1000 : expected * 10));
+					}
+					++expected;
+				}
+			}
+			REQUIRE(expected == 33);
+		}
+		view.reset();
+		REQUIRE(retained.size() == 3);
+		REQUIRE(retained.GetValue(0, 1).GetValue<int64_t>() == 1000);
+		REQUIRE(retained.GetValue(0, 2).IsNull());
+		return;
+	}
 	CheckPredicateCursor(domain, table, mode);
 }
 
