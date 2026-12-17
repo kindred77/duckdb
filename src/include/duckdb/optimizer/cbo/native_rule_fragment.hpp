@@ -19,7 +19,8 @@ public:
 	static unique_ptr<NativeRuleFragment>
 	ResumeBindingCopy(const Memo &memo, const MemoBinding &binding, SearchBudget &budget, Binder &binder,
 	                  CopyProgress &progress, bool preserve_partition_estimates = false,
-	                  optional_idx maximum_nodes = optional_idx(), optional_idx maximum_depth = optional_idx());
+	                  optional_idx maximum_nodes = optional_idx(), optional_idx maximum_depth = optional_idx(),
+	                  bool rewrite_scans = false);
 	using CopyNodeObserver = std::function<void(const MemoBinding &, const LogicalOperator &, bool unchanged_inputs)>;
 	NativeRuleFragment(const NativeRuleFragment &) = delete;
 	NativeRuleFragment &operator=(const NativeRuleFragment &) = delete;
@@ -63,7 +64,7 @@ public:
 	const vector<ColumnBinding> &GetOutputBindings() const;
 	const vector<idx_t> &GetOutputMapping() const;
 	optional<NativeCandidatePlan> CreateCandidatePlan();
-	//! Resume capture of a fixed tree with frozen inputs and optional generated CTEs.
+	//! Resume capture of a fixed tree with frozen inputs or a single pushed scan.
 	optional<NativeCandidatePlan> ResumeCandidateCapture();
 
 private:
@@ -128,6 +129,9 @@ private:
 	bool preserve_partition_estimates = false;
 	optional<NativePartitionEstimate> root_partition_estimate;
 	bool propagate_partition_to_scan = false;
+	optional_ptr<LogicalOperator> scan_cursor;
+	bool projection_only = true;
+	bool changed_scan = false;
 	struct PartitionNode {
 		LogicalOperatorType type;
 		NativePartitionEstimate estimate;

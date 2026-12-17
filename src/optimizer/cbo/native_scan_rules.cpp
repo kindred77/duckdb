@@ -7,6 +7,47 @@
 
 namespace duckdb {
 
+namespace {
+struct ScanPushdownGeneration {
+	NativeRuleFragment::CopyProgress copy;
+	unique_ptr<NativeRuleFragment> fragment;
+	optional<NativeCandidatePlan> candidate;
+	vector<idx_t> mapping;
+
+	void Run(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		if (!candidate) {
+			if (!fragment) {
+				fragment = NativeRuleFragment::ResumeBindingCopy(context.memo, binding, context.budget,
+				                                                 context.optimizer.binder, copy, false, 64, 64, true);
+				if (!fragment) {
+					return;
+				}
+				mapping = fragment->GetOutputMapping();
+				FilterPushdown pushdown(context.optimizer,
+				                        FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
+				auto &plan = fragment->GetPlan();
+				plan = pushdown.Rewrite(std::move(plan));
+				context.budget.CheckInterrupt();
+				plan->ResolveOperatorTypes();
+				if (plan->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
+					auto snapshot = NativeOperatorSnapshot::CaptureOperator(std::move(plan)).snapshot;
+					candidate.emplace();
+					candidate->AddEmptyScanExpression(std::move(snapshot), binding.children[0].expression);
+				}
+			}
+			if (!candidate) {
+				candidate = fragment->ResumeCandidateCapture();
+				if (!candidate) {
+					return;
+				}
+			}
+			fragment.reset();
+		}
+		emit.TryEmitPreparedPlan(*candidate, mapping);
+	}
+};
+} // namespace
+
 void RegisterNativeScanRules(NativeRuleRegistry &registry) {
 	NativeRuleDefinition rule;
 	rule.name = "scan_filter_pushdown";
@@ -24,43 +65,13 @@ void RegisterNativeScanRules(NativeRuleRegistry &registry) {
 		       snapshot.IsLocalRewriteSafe([&]() { return context.budget.TryConsumeWork(SearchWork::GENERATE); });
 	};
 	rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
-		                                                64, 64, true);
-		if (!fragment) {
-			return;
-		}
-		auto &get = fragment->GetPlan()->children[0]->Cast<LogicalGet>();
-		optional_ptr<LogicalOperator> source_scan = get;
-		auto filters = get.table_filters.Copy();
-		auto file_filters = get.extra_info.file_filters;
-		auto total_files = get.extra_info.total_files;
-		auto filtered_files = get.extra_info.filtered_files;
-		FilterPushdown pushdown(context.optimizer, FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
-		fragment->GetPlan() = pushdown.Rewrite(std::move(fragment->GetPlan()));
-		context.budget.CheckInterrupt();
-		fragment->GetPlan()->ResolveOperatorTypes();
-		if (fragment->GetPlan()->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
-			NativeCandidatePlan candidate;
-			auto snapshot = NativeOperatorSnapshot::CaptureOperator(std::move(fragment->GetPlan())).snapshot;
-			candidate.AddEmptyScanExpression(std::move(snapshot), binding.children[0].expression);
-			emit.EmitPlanCandidate(std::move(candidate), fragment->GetOutputMapping());
-			return;
-		}
-		optional_ptr<LogicalOperator> current = *fragment->GetPlan();
-		while (current != source_scan) {
-			if (!context.budget.TryConsumeWork(SearchWork::GENERATE) || current->children.size() != 1) {
-				return;
-			}
-			current = *current->children[0];
-		}
-		if (get.table_filters.Equals(*filters) && get.extra_info.file_filters == file_filters &&
-		    get.extra_info.total_files == total_files && get.extra_info.filtered_files == filtered_files) {
-			return;
-		}
-		fragment->GetPlan()->ResolveOperatorTypes();
-		auto candidate = fragment->CreateCandidatePlan();
-		if (candidate) {
-			emit.EmitPlanCandidate(std::move(*candidate), fragment->GetOutputMapping());
+		ScanPushdownGeneration generation;
+		generation.Run(binding, context, emit);
+		if (context.budget.IsExhausted()) {
+			auto saved = make_shared_ptr<ScanPushdownGeneration>(std::move(generation));
+			emit.Suspend([saved](const MemoBinding &next, NativeRuleContext &ctx, NativeCandidateEmitter &out) {
+				saved->Run(next, ctx, out);
+			});
 		}
 	};
 	registry.RegisterRule(std::move(rule));

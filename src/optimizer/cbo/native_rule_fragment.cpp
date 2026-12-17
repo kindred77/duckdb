@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
+#include "duckdb/optimizer/cbo/native_filter_properties.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
@@ -185,7 +186,7 @@ void NativeRuleFragment::FinishCopy(CopiedNode copied) {
 unique_ptr<NativeRuleFragment>
 NativeRuleFragment::ResumeBindingCopy(const Memo &memo, const MemoBinding &binding, SearchBudget &budget,
                                       Binder &binder, CopyProgress &progress, bool preserve_partition_estimates,
-                                      optional_idx maximum_nodes, optional_idx maximum_depth) {
+                                      optional_idx maximum_nodes, optional_idx maximum_depth, bool rewrite_scans) {
 	auto &fragment = progress.fragment;
 	if (!fragment) {
 		if (!binding.expression.IsValid()) {
@@ -195,11 +196,13 @@ NativeRuleFragment::ResumeBindingCopy(const Memo &memo, const MemoBinding &bindi
 		                          maximum_nodes.IsValid() ? maximum_nodes.GetIndex() : memo.GetMaximumNodes(),
 		                          maximum_depth.IsValid() ? maximum_depth.GetIndex() : memo.GetMaximumDepth());
 		result.root_partition_estimate = memo.GetPartitionEstimate(binding.expression);
+		result.rewrite_scans = rewrite_scans;
 		result.preserve_partition_estimates = preserve_partition_estimates;
 		fragment = make_uniq<NativeRuleFragment>(std::move(result));
 	}
 	fragment->CheckCurrent();
 	if (&fragment->memo != &memo || &fragment->budget != &budget || &fragment->binder != &binder ||
+	    fragment->rewrite_scans != rewrite_scans ||
 	    fragment->preserve_partition_estimates != preserve_partition_estimates) {
 		throw InternalException("Resumable fragment copy changed search context");
 	}
@@ -806,8 +809,36 @@ const vector<idx_t> &NativeRuleFragment::GetOutputMapping() const {
 
 optional<NativeCandidatePlan> NativeRuleFragment::ResumeCandidateCapture() {
 	CheckCurrent();
-	if (rewrite_scans || boundaries.empty()) {
-		throw InternalException("Resumable capture requires frozen boundaries");
+	if (boundaries.empty()) {
+		throw InternalException("Resumable capture requires fragment boundaries");
+	}
+	if (rewrite_scans && !changed_scan) {
+		if (boundaries.size() != 1 || !boundaries.begin()->second.scan_source.IsValid() ||
+		    preserve_partition_estimates) {
+			throw InternalException("Resumable scan pushdown requires one scan boundary");
+		}
+		if (!scan_cursor) {
+			scan_cursor = *plan;
+		}
+		while (!GetInputGroup(*scan_cursor)) {
+			if (!budget.TryConsumeWork(SearchWork::GENERATE) || scan_cursor->children.size() != 1) {
+				return nullopt;
+			}
+			projection_only = projection_only && scan_cursor->type == LogicalOperatorType::LOGICAL_PROJECTION;
+			scan_cursor = *scan_cursor->children[0];
+		}
+		auto &get = scan_cursor->Cast<LogicalGet>();
+		const auto &source =
+		    memo.GetOperatorSnapshot(boundaries.begin()->second.scan_source).GetOperator().Cast<LogicalGet>();
+		if (NativeScanFiltersEqual(get.table_filters, source.table_filters, [&]() { budget.CheckInterrupt(); }) &&
+		    get.extra_info.file_filters == source.extra_info.file_filters &&
+		    get.extra_info.total_files == source.extra_info.total_files &&
+		    get.extra_info.filtered_files == source.extra_info.filtered_files) {
+			return nullopt;
+		}
+		propagate_partition_to_scan = projection_only && root_partition_estimate && get.children.empty();
+		changed_scan = true;
+		scan_cursor = nullptr;
 	}
 	// CaptureNode consumes ownership. Finish charging the fixed tree before moving any children.
 	if (capture_pending.empty()) {
@@ -884,7 +915,7 @@ NativeCandidateInput NativeRuleFragment::CaptureNode(unique_ptr<LogicalOperator>
 			auto estimate = memo.GetPartitionEstimate(boundary.scan_source);
 			const bool same_estimate = !propagate_partition_to_scan ||
 			                           (estimate && root_partition_estimate && *estimate == *root_partition_estimate);
-			if (depth && same_estimate &&
+			if (!changed_scan && depth && same_estimate &&
 			    NativeScansEqual(node->Cast<LogicalGet>(), source, [&]() { ConsumeWork(); })) {
 				return NativeCandidateInput::ExistingGroup(boundary.group);
 			}
@@ -945,7 +976,7 @@ optional<NativeCandidatePlan> NativeRuleFragment::CreateCandidatePlan() {
 	CheckCurrent();
 	try {
 		NativeCandidatePlan result;
-		if (rewrite_scans && root_partition_estimate) {
+		if (rewrite_scans && !changed_scan && root_partition_estimate) {
 			optional_ptr<LogicalOperator> current = *plan;
 			while (current->type == LogicalOperatorType::LOGICAL_PROJECTION && current->children.size() == 1) {
 				ConsumeWork();

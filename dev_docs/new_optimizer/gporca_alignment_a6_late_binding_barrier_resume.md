@@ -1507,3 +1507,17 @@ EXCEPT ALL 和 INTERSECT ALL 聚合规则复用 CreateFrozenFragmentGenerator。
 
 恢复测试 2 项、规则回归 138 项、相邻回归 645 项和原生 group_by_top_key SQL 12 项分组通过，
 均未跳过。72 组规划输出与 wide_aggregate.tsv 逐字节一致。
+
+## 直接扫描下推恢复
+
+scan_filter_pushdown 原来每次重建 FILTER → GET，单列范围条件在 6、8 单位下均耗尽 512 轮。
+复用 NativeRuleFragment 的复制进度、捕获预付和规则应用的暂停机制。扫描允许修改绑定数据，
+因此恢复时必须保留原扫描来源，并在移动子节点前确定改写是否有效。单扫描路径沿一元链定位原边界，
+用 NativeScanFiltersEqual 和文件过滤信息对照 Memo 快照。仅投影链可向扫描传递根分区估算。
+空结果沿用 AddEmptyScanExpression，原始方案保留。多个扫描边界不适用这条恢复路径。
+
+`[cbo_scan_resume]` 覆盖每轮 100000、8、6 单位。单列条件完全下推，另加依赖两列的取模条件时保留 FILTER。
+首次发布前 Memo 修订号不变，512 轮内完成，只发布一个候选。关闭优化器执行抽取计划，
+两组分别返回 3、4、5 和 3、5。原生 FilterPushdown::Rewrite 仍同步运行，
+宽谓词的合法性检查、回调内部的暂停与超时响应需另验。
+最终构建专项 13 项、相邻回归 646 项分别通过，均未跳过。72 组规划输出与 wide_aggregate.tsv 逐字节一致。
