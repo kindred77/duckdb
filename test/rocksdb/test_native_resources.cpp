@@ -22,6 +22,18 @@ using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::migration;
 
 namespace {
+struct HeldIteratorSlot {
+	explicit HeldIteratorSlot(NativeResources &owner) : owner(owner) {
+		REQUIRE(owner.TryAcquireIterator());
+	}
+	HeldIteratorSlot(const HeldIteratorSlot &) = delete;
+	HeldIteratorSlot &operator=(const HeldIteratorSlot &) = delete;
+	~HeldIteratorSlot() {
+		owner.ReleaseIterator();
+	}
+	NativeResources &owner;
+};
+
 class ControlledDiskFileSystem final : public LocalFileSystem {
 public:
 	explicit ControlledDiskFileSystem(string volume) : volume(std::move(volume)) {
@@ -584,13 +596,7 @@ TEST_CASE("Production metadata iterator admission preserves fixed Delta point re
 		REQUIRE(Commit(*writer).state == CommitState::COMMITTED);
 	}
 	auto snapshot = domain.CaptureSnapshot();
-	REQUIRE(native->TryAcquireIterator());
-	struct HeldSlot {
-		NativeResources &owner;
-		~HeldSlot() {
-			owner.ReleaseIterator();
-		}
-	} held {*native};
+	HeldIteratorSlot held(*native);
 	SECTION("table enumeration") {
 		REQUIRE_THROWS_MATCHES(snapshot->Tables(), std::exception,
 		                       ExceptionMatches(ExceptionType::TRANSACTION, Catch::Contains("backpressure")));
@@ -606,6 +612,68 @@ TEST_CASE("Production metadata iterator admission preserves fixed Delta point re
 	}
 
 	REQUIRE(native->stats().active_iterators == 1);
+}
+
+TEST_CASE("String Delta updates can miss and hit committed values with no free iterator slots",
+          "[rocks_delta_iterator_admission]") {
+	using namespace test_support;
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	migration::NativeResourceOptions limits;
+	limits.max_iterators = 1;
+	NativeDeltaOptions backend;
+	backend.native_resources = domain_detail::CreateHostNativeResources(manager, limits);
+	StorageDomain domain(FileSystem::GetFileSystem(*host.instance), manager, TestCreatePath("delta-iterator-admission"),
+	                     1, StorageOptions {}, backend);
+	auto create = domain.Begin();
+	create->BeginStatement();
+	auto definition = Definition();
+	definition.columns[1].type = LogicalType::VARCHAR;
+	const auto table = create->CreateTable(definition);
+	create->FinishStatement();
+	REQUIRE(Commit(*create).state == CommitState::COMMITTED);
+
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk rows;
+	rows.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR}, 2);
+	{
+		auto keys = FlatVector::Writer<int64_t>(rows.data[0], 2);
+		auto values = FlatVector::Writer<string_t>(rows.data[1], 2);
+		keys.WriteValue(1);
+		keys.WriteValue(2);
+		values.WriteValue(string_t("base"));
+		values.WriteValue(string_t("base"));
+	}
+	rows.SetChildCardinality(2);
+	insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+
+	const string large(65536, 'x');
+	for (idx_t i = 0; i < 2; i++) {
+		auto old = domain.CaptureSnapshot();
+		auto writer = domain.Begin();
+		const auto target = writer->Lookup(table, 1, EncodePrimaryKey(int64_t(i + 1))).value();
+		writer->BeginStatement();
+		DataChunk input;
+		input.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR}, 1);
+		FlatVector::Writer<string_t>(input.data[0], 1).WriteValue(i ? string_t("short") : string_t(large));
+		input.SetChildCardinality(1);
+		{
+			HeldIteratorSlot held(*backend.native_resources);
+			writer->Stage(table, 1, MutationKind::UPDATE, input, VALUE_ONLY, {&target, 1});
+			REQUIRE(backend.native_resources->stats().active_iterators == 1);
+		}
+		REQUIRE(backend.native_resources->stats().active_iterators == 0);
+		writer->FinishStatement();
+		REQUIRE(Commit(*writer).state == CommitState::COMMITTED);
+		REQUIRE(old->Read(table, 1, 1, i, 1, VALUE_ONLY).data.GetValue(0, 0) == Value("base"));
+		auto current = domain.CaptureSnapshot()->Read(table, 1, 1, 0, 2, VALUE_ONLY);
+		REQUIRE(current.metrics.delta_records == 1);
+		REQUIRE(current.data.GetValue(0, 0) == Value(large));
+		REQUIRE(current.data.GetValue(0, 1) == Value(i ? "short" : "base"));
+	}
 }
 
 TEST_CASE("Native iterator cleanup returns its shared permit after destruction", "[rocks_native_consumers]") {
