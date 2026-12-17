@@ -77,6 +77,10 @@ struct ScanReadMetrics;
 void ScatterColumnRangeInto(const ColumnPageView &page, Allocator &allocator, Vector &target, idx_t first_source,
                             std::span<const idx_t> target_positions, idx_t max_page_bytes,
                             optional_ptr<ScanReadMetrics> delta_metrics = nullptr);
+// Validate the complete BIGINT or DOUBLE page and scatter selected values into private flat storage.
+void ScatterNumericPageInto(const ColumnPageView &page, Allocator &allocator, Vector &target,
+                            std::span<const ColumnScatterPosition> positions, idx_t max_page_bytes,
+                            optional_ptr<ScanReadMetrics> delta_metrics = nullptr);
 
 } // namespace rocks_storage
 } // namespace duckdb

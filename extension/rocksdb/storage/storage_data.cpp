@@ -2031,19 +2031,25 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 						    }
 					    }
 				    }
-				    if (direct && (!targets.empty() || (selection_visible && slots))) {
-					    // The ordinal walk visits consecutive source values, even when target slots have gaps.
+				    const bool numeric = !direct && !retained && !positions.empty() &&
+				                         (types[column] == LogicalType::BIGINT || types[column] == LogicalType::DOUBLE);
+				    if (numeric || (direct && (!targets.empty() || (selection_visible && slots)))) {
 					    const auto &page = record.Values();
-					    ScatterColumnRangeInto(page, snapshot.domain->manager.GetBufferAllocator(),
-					                           staging.data[column], first_source, targets, policy.page_max_bytes,
-					                           scan_metrics);
+					    auto &allocator = snapshot.domain->manager.GetBufferAllocator();
+					    if (numeric) {
+						    ScatterNumericPageInto(page, allocator, staging.data[column], positions,
+						                           policy.page_max_bytes, scan_metrics);
+					    } else {
+						    ScatterColumnRangeInto(page, allocator, staging.data[column], first_source, targets,
+						                           policy.page_max_bytes, scan_metrics);
+					    }
 					    if (scan_metrics) {
 						    ++scan_metrics->delta_pages_decoded;
 						    scan_metrics->delta_rows_decoded += page.row_count;
 					    }
 					    ++metrics.delta_decoded_pages;
 					    metrics.delta_decoded_bytes += page.decoded_length;
-					    metrics.delta_scattered_values += targets.size();
+					    metrics.delta_scattered_values += numeric ? positions.size() : targets.size();
 				    } else if (!direct && (!positions.empty() || (selection_visible && slots))) {
 					    scatter(record.Values(), positions, retained ? &retained->decoded : nullptr);
 				    }

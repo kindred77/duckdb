@@ -128,7 +128,7 @@ void DecodeFixedValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t c
 	}
 	if constexpr (std::is_same_v<WRITER, ColumnScatterWriter<T>> &&
 	              (std::is_same_v<T, int64_t> || std::is_same_v<T, double>)) {
-		if (writer.TryWriteValidNumbers(data + validity_size, count)) {
+		if (writer.TryWriteNumbers(data + validity_size, validity, count)) {
 			return;
 		}
 	}
@@ -224,6 +224,7 @@ struct ScatterRange {
 	optional_ptr<ScanReadMetrics> delta_metrics;
 	bool borrow_strings = false;
 	bool all_valid = false;
+	std::span<const ColumnScatterPosition> selected = {};
 };
 
 template <class T>
@@ -232,7 +233,26 @@ public:
 	ColumnScatterWriter(Vector &target, const ScatterRange &range)
 	    : writer(target), validity(FlatVector::ValidityMutable(target)), range(range) {
 	}
-	bool TryWriteValidNumbers(const_data_ptr_t payload, idx_t count) {
+	bool TryWriteNumbers(const_data_ptr_t payload, const_data_ptr_t valid, idx_t count) {
+		if (!range.selected.empty()) {
+			// Even unselected NULLs must have canonical zero payloads.
+			if (!range.all_valid) {
+				for (idx_t i = 0; i < count; ++i) {
+					if (!Valid(valid, i) && LoadLE(payload + i * sizeof(T), sizeof(T)) != 0) {
+						throw InvalidInputException("Nonzero payload for a NULL column value");
+					}
+				}
+			}
+			for (const auto &entry : range.selected) {
+				if (!range.all_valid && !Valid(valid, entry.source)) {
+					writer.SetInvalid(entry.target);
+					continue;
+				}
+				writer[entry.target] = std::bit_cast<T>(LoadLE(payload + entry.source * sizeof(T), sizeof(T)));
+				validity.SetValid(entry.target);
+			}
+			return true;
+		}
 		if (!range.all_valid || range.positions.size() == count) {
 			return false;
 		}
@@ -577,6 +597,11 @@ static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &alloca
 				throw InvalidInputException("Column page scatter position is outside its vector");
 			}
 		}
+		for (const auto &entry : range.selected) {
+			if (entry.source >= page.row_count || entry.target >= scatter_target->size()) {
+				throw InvalidInputException("Numeric scatter position is outside its page or vector");
+			}
+		}
 		// The scatter pass also validates every value, including those outside the requested range.
 		range.all_valid = valid == page.row_count;
 		decode_time.reset();
@@ -682,6 +707,18 @@ void ScatterColumnRangeInto(const ColumnPageView &page, Allocator &allocator, Ve
 	DataChunk staging;
 	DecodeColumnPageBuffer(page, allocator, staging, {}, limit, false, &target,
 	                       {first_source, target_positions, delta_metrics});
+}
+
+void ScatterNumericPageInto(const ColumnPageView &page, Allocator &allocator, Vector &target,
+                            std::span<const ColumnScatterPosition> positions, idx_t limit,
+                            optional_ptr<ScanReadMetrics> delta_metrics) {
+	if (!Codec(page.physical_type).native_width) {
+		throw InvalidInputException("Numeric scatter requires a BIGINT or DOUBLE page");
+	}
+	DataChunk staging;
+	ScatterRange range {0, {}, delta_metrics};
+	range.selected = positions;
+	DecodeColumnPageBuffer(page, allocator, staging, {}, limit, false, &target, range);
 }
 
 } // namespace rocks_storage
