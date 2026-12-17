@@ -322,6 +322,47 @@ TEST_CASE("CBO physical estimates avoid copying cached output columns",
 	REQUIRE_THROWS_WITH(provider.GetExpressionEstimate(expression), Catch::Contains("stale CBO statistics"));
 }
 
+TEST_CASE("CBO representative child statistics bind directly to the parent input",
+          "[cbo][cbo_statistics][cbo_parent_input_remap]") {
+	const bool known = GENERATE(false, true);
+	const idx_t width = 64;
+	const idx_t slot = GENERATE(0, 63);
+	CAPTURE(known, slot);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto calls = make_shared_ptr<idx_t>(0);
+	auto scan = StatisticsScan(calls, known, LogicalType::INTEGER, width);
+	scan->function.statistics = [](ClientContext &, const FunctionData *, column_t column) {
+		return make_uniq<BaseStatistics>(BaseStatistics::FromConstant(Value::INTEGER(NumericCast<int32_t>(column))));
+	};
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, scan->GetColumnBindings()[slot]));
+	auto projection = make_uniq<LogicalProjection>(TableIndex(2), std::move(expressions));
+	projection->children.push_back(std::move(scan));
+	projection->ResolveOperatorTypes();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(projection));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto child = provider.GetGroupStatisticsSnapshot(memo.GetChildGroups(expression)[0]);
+	auto before = budget.GetMandatoryWorkCount();
+	auto result = provider.GetExpressionStatistics(expression);
+	auto work = budget.GetMandatoryWorkCount() - before;
+	CAPTURE(work);
+	// Two isolated column arrays and one remapping pass, without a second binding walk.
+	CHECK(work < 4 * width);
+	REQUIRE(result.columns.size() == 1);
+	REQUIRE(result.columns[0].statistics);
+	CHECK(NumericStats::Min(*result.columns[0].statistics) == Value::INTEGER(NumericCast<int32_t>(slot)));
+	CHECK(result.rows.IsValid() == known);
+	CHECK(*provider.CreateSnapshot(root, result, budget) ==
+	      *provider.GetPlanStatisticsSnapshot(expression, root, {child}));
+	CHECK(*calls == (known ? 1 : 0));
+	con.Rollback();
+}
+
 TEST_CASE("CBO projection costing reads a wide child estimate without copying column statistics",
           "[cbo][cbo_statistics][cbo_child_estimate]") {
 	const bool known = GENERATE(false, true);

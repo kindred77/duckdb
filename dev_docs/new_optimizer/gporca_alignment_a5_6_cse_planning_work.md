@@ -946,3 +946,19 @@ A5 Task 8.2。原先每个输出都从头调用 RelationStats::FindColumn，1024
 对照 [上一版](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/group_metadata_inputs.tsv)，
 72 行中 36 行不变，36 行仅必需工作量减少。完整入口与独立搜索各减少 68 至 87，
 初始计划减少 34 或 36。此处只比较规划工作量。
+
+## 代表输入直接重绑到父算子
+
+推导父表达式时，按原子组槽位到代表表达式的映射重排统计，直接写入父算子快照记录的输入绑定。
+列来源复用该映射，不再先写组原始绑定再逐列覆盖。开始前按孩子数预留存储，保证收集的关系统计
+引用在追加后续孩子时仍有效。选中子计划沿用原有校验和重排，公开组统计仍使用组原始绑定。
+
+`[cbo_parent_input_remap]` 固定 64 列输入，交叉验证首末列和已知、未知行数。修改前四组均耗费
+266 个必需工作单位，修改后均低于 256。核对每列独有的最小值、扫描回调次数及选中计划的快照
+等值性。187 项专项、23 项相关和 668 项相邻回归通过，零跳过，含合并后换序的 UNION 来源检查。
+
+[本次记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/parent_input_remap.tsv)
+相对 [上一版](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/aggregate_snapshot_reuse.tsv)
+的 72 行均仅必需工作量减少。完整入口开启剪枝时，短串关闭与开启共享分别从 516、784 降至
+514、778，单行过滤从 955、1308 降至 947、1296。两组共享的额外工作均减少 4 个单位，
+不能据此推断客户端耗时改善。

@@ -1794,38 +1794,32 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 	vector<reference<const RelationStats>> child_stats;
 	vector<vector<optional<TableColumnOrigin>>> child_origins;
 	bool known_rows = true;
+	children.reserve(groups.size());
+	child_origins.reserve(groups.size());
+	child_stats.reserve(groups.size());
 	for (idx_t i = 0; i < groups.size(); i++) {
-		auto group = groups[i];
+		const auto &bindings = snapshot.GetChildOutputBindings()[i];
+		auto &origins = child_origins.emplace_back();
 		if (!selected) {
-			children.push_back(DeriveGroup(group, depth + 1));
+			const auto group = groups[i];
+			const auto representative = memo.GetRepresentativeExpressionId(group);
+			auto input = DeriveExpression(representative, depth + 1);
+			// The parent consumes group slots under its own bindings. Map both statistics and origins once.
+			auto mapping = memo.GetSlotMapping(group, memo.GetExpressionGroup(representative),
+			                                   [&]() { budget.RecordMandatoryWork(); });
+			children.push_back(NativeStatisticsView::Remap(std::move(input), mapping, bindings, budget));
 			AddDependency(*entry, group);
-		}
-		known_rows = known_rows && children[i].rows.IsValid();
-		vector<optional<TableColumnOrigin>> origins;
-		if (!selected) {
-			auto representative = memo.GetRepresentativeExpressionId(group);
-			auto entry = cache.at(representative.index);
-			if (!entry->origins.empty()) {
-				auto mapping = memo.GetSlotMapping(group, memo.GetExpressionGroup(representative),
-				                                   [&]() { budget.RecordMandatoryWork(); });
+			const auto &source = cache.at(representative.index)->origins;
+			if (!source.empty()) {
+				origins.reserve(mapping.GetColumnCount());
 				for (idx_t position = 0; position < mapping.GetColumnCount(); position++) {
 					budget.RecordMandatoryWork();
-					origins.push_back(entry->origins[mapping.GetTarget(position)]);
+					origins.push_back(source[mapping.GetTarget(position)]);
 				}
 			}
 		}
-		child_origins.push_back(std::move(origins));
-	}
-	for (idx_t i = 0; i < children.size(); i++) {
-		auto &bindings = snapshot.GetChildOutputBindings()[i];
-		if (selected) {
-			D_ASSERT(children[i].relation.MatchesBindings(bindings));
-		} else {
-			for (idx_t slot = 0; slot < bindings.size(); slot++) {
-				budget.RecordMandatoryWork();
-				children[i].relation.columns[slot].binding = bindings[slot];
-			}
-		}
+		D_ASSERT(children[i].relation.MatchesBindings(bindings));
+		known_rows = known_rows && children[i].rows.IsValid();
 		child_stats.push_back(children[i].relation);
 		// Only node-local helpers below inspect these layouts; they never estimate the carriers.
 		node->children.push_back(make_uniq<LogicalEmptyResult>(snapshot.GetChildOutputTypes()[i], bindings));
