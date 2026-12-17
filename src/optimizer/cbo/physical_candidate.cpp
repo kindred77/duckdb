@@ -528,8 +528,10 @@ struct NativePhysicalCandidateProvider::State {
 		return provider_version;
 	}
 
-	MemoSlotMapping Slots(GroupId from, GroupId to, NativeCandidateWork &work) const {
-		return memo.GetSlotMapping(from, to, [&]() { work.Step(); });
+	MemoSlotMapping Slots(GroupId from, GroupId to, NativeCandidateWork &work,
+	                      optional_ptr<Memo::SlotMappingProgress> progress = nullptr) const {
+		return memo.GetSlotMapping(
+		    from, to, [&]() { work.Step(); }, progress);
 	}
 
 	void AppendColumns(GroupId group, NativeCandidateWork &work, vector<PropertyColumn> &result,
@@ -1373,8 +1375,7 @@ struct NativePhysicalCandidateProvider::State {
 			return FunctionInputColumns(statistics.GetGroupStatisticsSnapshot(child));
 		}
 		const auto &selected = SelectedFunctionInput(child, *selected_input);
-		auto mapping = memo.GetSlotMapping(
-		    child, selected.group, [&]() { work.Step(); }, progress);
+		auto mapping = Slots(child, selected.group, work, progress);
 		const auto &bindings = memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[0];
 		if (selected.GetColumns().size() != mapping.GetColumnCount() || selected.bindings.size() != bindings.size() ||
 		    mapping.GetColumnCount() != bindings.size()) {
@@ -3187,7 +3188,15 @@ struct NativePhysicalCandidateProvider::State {
 		return result;
 	}
 
-	void DeriveCTEProperties(const CostContext &consumer, DerivedProperties &properties, NativeCandidateWork &work) {
+	struct CTEOrderProgress {
+		Memo::SlotMappingProgress walk;
+		optional<MemoSlotMapping> input;
+		optional<MemoSlotMapping> output;
+		vector<CTEPlanInput> bindings;
+	};
+
+	void DeriveCTEProperties(const CostContext &consumer, DerivedProperties &properties, NativeCandidateWork &work,
+	                         CTEOrderProgress &cursor) {
 		auto cte = CTEBinding(consumer);
 		if (!cte) {
 			return;
@@ -3202,19 +3211,27 @@ struct NativePhysicalCandidateProvider::State {
 		if (caps.source_order == OrderPreservationType::NO_ORDER) {
 			return;
 		}
-		auto input = statistics.GetCTEProducerGroup(consumer.expression);
-		auto input_slots = Slots(producer.key.group, input, work);
-		auto output_slots = Slots(memo.GetExpressionGroup(consumer.expression), consumer.key.group, work);
-		if (input_slots.GetColumnCount() != output_slots.GetColumnCount()) {
+		if (!cursor.input) {
+			auto input = statistics.GetCTEProducerGroup(consumer.expression);
+			cursor.input = Slots(producer.key.group, input, work, cursor.walk);
+		}
+		if (!cursor.output) {
+			cursor.output = Slots(memo.GetExpressionGroup(consumer.expression), consumer.key.group, work, cursor.walk);
+		}
+		if (cursor.input->GetColumnCount() != cursor.output->GetColumnCount()) {
 			throw InvalidInputException("Native CTE physical input changes its producer layout");
 		}
-		properties.order = producer.properties.order;
-		for (auto &key : properties.order.keys) {
+		const auto &order = producer.properties.order;
+		properties.order.scope = order.scope;
+		auto &keys = properties.order.keys;
+		while (keys.size() < order.keys.size()) {
 			work.Step();
-			if (key.slot >= input_slots.GetColumnCount()) {
+			auto key = order.keys[keys.size()];
+			if (key.slot >= cursor.input->GetColumnCount()) {
 				throw InvalidInputException("Native CTE producer order has an invalid output slot");
 			}
-			key.slot = output_slots.GetTarget(input_slots.GetTarget(key.slot));
+			key.slot = cursor.output->GetTarget(cursor.input->GetTarget(key.slot));
+			keys.push_back(std::move(key));
 		}
 	}
 
@@ -3553,6 +3570,7 @@ struct NativePhysicalCandidateProvider::State {
 		FinalizedCandidate result;
 		ProjectionCostProgress projection;
 		unique_ptr<CTEStorageProgress> cte;
+		unique_ptr<CTEOrderProgress> consumer;
 		NativeCandidateProgram program;
 		RegistrationProgress registration;
 		idx_t next_child = 0;
@@ -3578,7 +3596,8 @@ struct NativePhysicalCandidateProvider::State {
 			auto saved = initial ? nullptr : std::move(finalization);
 			if (saved && (saved.use_count() != 1 || saved->id != owner.id || saved->budget.get() != &budget ||
 			              saved->base != base || saved->statistics != owner.statistics ||
-			              saved->baseline != owner.baseline_statistics || saved->children != owner.children)) {
+			              saved->baseline != owner.baseline_statistics || saved->children != owner.children ||
+			              (saved->consumer && saved->consumer->bindings != owner.key.inputs.cte_plans))) {
 				saved.reset();
 			}
 			FinalizationProgress scratch;
@@ -3622,15 +3641,20 @@ struct NativePhysicalCandidateProvider::State {
 					result.cost.output.has_unknown_rows =
 					    result.cost.output.has_unknown_rows || result.cost.inputs[i].has_unknown_rows;
 				}
-				vector<reference<const DerivedProperties>> properties;
-				for (auto &child : owner.children) {
-					properties.push_back(child->properties);
+				if (!cursor.consumer) {
+					vector<reference<const DerivedProperties>> properties;
+					for (auto &child : owner.children) {
+						properties.push_back(child->properties);
+					}
+					result.properties = derive(owner.key.required, properties);
+					if (implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN &&
+					    memo.GetOperatorSnapshot(owner.expression).GetOperator().type ==
+					        LogicalOperatorType::LOGICAL_CTE_REF) {
+						cursor.consumer = make_uniq<CTEOrderProgress>();
+					}
 				}
-				result.properties = derive(owner.key.required, properties);
-				if (implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN &&
-				    memo.GetOperatorSnapshot(owner.expression).GetOperator().type ==
-				        LogicalOperatorType::LOGICAL_CTE_REF) {
-					DeriveCTEProperties(owner, result.properties, work);
+				if (cursor.consumer) {
+					DeriveCTEProperties(owner, result.properties, work, *cursor.consumer);
 				}
 				auto units = result.cost.inputs.empty() ? rows : result.cost.inputs[0].local_rows;
 				if (implementation == NativePhysicalImplementation::HASH_JOIN ||
@@ -3736,6 +3760,9 @@ struct NativePhysicalCandidateProvider::State {
 						saved->statistics = owner.statistics;
 						saved->baseline = owner.baseline_statistics;
 						saved->children = owner.children;
+					}
+					if (saved->consumer && saved->consumer->bindings.empty()) {
+						saved->consumer->bindings = owner.key.inputs.cte_plans;
 					}
 					finalization = std::move(saved);
 				}

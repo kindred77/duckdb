@@ -1924,6 +1924,33 @@ TEST_CASE("CBO CTE physical input contexts distinguish equal populations with di
 	inputs.cte_plans[0].producer = producer.best;
 	inputs.cte_statistics[0].selected = producer.best->statistics;
 	inputs.cte_statistics[0].baseline = producer.best->baseline_statistics;
+	auto search_consumer = [&](idx_t allowance) {
+		SearchEngine staged(memo, statistics, budget, provider);
+		auto start = budget.GetConsumedWork(SearchWork::GENERATE);
+		SearchResult result;
+		for (idx_t step = 0; step < 512; step++) {
+			auto before = budget.GetConsumedWork();
+			result = staged.OptimizeStages(consumer->key.group, consumer->key.required,
+			                               {{SearchStageId(0), nullopt, allowance}}, {}, inputs);
+			CHECK(budget.GetConsumedWork() - before <= allowance);
+			REQUIRE(result.best);
+			REQUIRE(result.best->IsExecutable());
+			CHECK(result.best->properties.order == ordered.order);
+			CHECK_FALSE(result.best->enforcer);
+			if (result.outcome == SearchOutcome::COMPLETED) {
+				break;
+			}
+			REQUIRE(result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+		}
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		return budget.GetConsumedWork(SearchWork::GENERATE) - start;
+	};
+	const auto serial = search_consumer(10000);
+	for (idx_t allowance : {2, 3, 7}) {
+		CAPTURE(allowance);
+		const auto resumed = search_consumer(allowance);
+		CHECK(resumed == serial);
+	}
 	auto selected = engine.Optimize(consumer->key.group, consumer->key.required, {}, SearchStageId(0), inputs);
 	REQUIRE(selected.best);
 	CHECK(selected.best->context != consumer->context);
@@ -1933,6 +1960,28 @@ TEST_CASE("CBO CTE physical input contexts distinguish equal populations with di
 	CHECK(selected.best->properties.order.keys[1].slot == 1);
 	CHECK_FALSE(selected.best->enforcer);
 	CHECK(consumer->properties.order.keys.empty());
+	// Switching only the producer must invalidate a suspended order, even for identical statistics.
+	auto candidate = provider.GetSeedCandidate(consumer->key.group, consumer->key.required, {}, budget);
+	REQUIRE(candidate);
+	REQUIRE(candidate->finalize);
+	auto owner = *selected.best;
+	owner.state = CostContextState::COSTING;
+	const auto before = budget.GetConsumedWork();
+	auto complete = candidate->finalize(owner, budget, false);
+	REQUIRE(complete);
+	REQUIRE(complete->properties.order == ordered.order);
+	const auto work = budget.GetConsumedWork() - before;
+	REQUIRE(work > 2);
+	{
+		SearchBudget::WorkScope scope(budget, work - 2, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE_FALSE(candidate->finalize(owner, budget, false));
+		REQUIRE(scope.IsSearchStopped());
+	}
+	owner.key.inputs.cte_plans = consumer->key.inputs.cte_plans;
+	auto rebound = candidate->finalize(owner, budget, false);
+	REQUIRE(rebound);
+	CHECK(rebound->properties.order.keys.empty());
+	CHECK(rebound->properties.native_source_order == consumer->properties.native_source_order);
 	auto ordered_consumer = consumer->key.required;
 	ordered_consumer.order = ordered.order;
 	auto already_ordered = engine.Optimize(consumer->key.group, ordered_consumer, {}, SearchStageId(0), inputs);
