@@ -15,6 +15,7 @@
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -659,8 +660,60 @@ struct RelationFilterGeneration {
 	bool checked_implied = false;
 	idx_t predicate_index = 0;
 	vector<unique_ptr<Expression>> retained;
+	// With pullup disabled, a filter/projection chain can only request facts for columns
+	// referenced by its filters after projection substitution. Other operators can infer new keys.
+	struct FilterDemand {
+		column_binding_set_t keys;
+		column_binding_set_t projected;
+		vector<reference<const Expression>> pending;
+		optional_ptr<const LogicalOperator> cursor;
+		idx_t predicate = 0;
+		bool all = false;
+
+		bool Prepare(const LogicalOperator &root, SearchBudget &budget) {
+			if (!cursor) {
+				cursor = root;
+			}
+			while (!all && !cursor->children.empty()) {
+				if (cursor->type == LogicalOperatorType::LOGICAL_FILTER) {
+					if (pending.empty() && predicate < cursor->expressions.size()) {
+						pending.emplace_back(*cursor->expressions[predicate++]);
+					}
+				} else if (cursor->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+					if (pending.empty() && !keys.empty()) {
+						auto key = keys.begin();
+						pending.emplace_back(cursor->Cast<LogicalProjection>().GetExpression(*key));
+						keys.erase(key);
+					}
+					if (pending.empty()) {
+						keys.swap(projected);
+					}
+				} else {
+					all = true;
+					break;
+				}
+				if (pending.empty()) {
+					cursor = *cursor->children[0];
+					predicate = 0;
+					continue;
+				}
+				if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+					return false;
+				}
+				auto &expression = pending.back().get();
+				pending.pop_back();
+				if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+					auto &target = cursor->type == LogicalOperatorType::LOGICAL_FILTER ? keys : projected;
+					target.insert(expression.Cast<BoundColumnRefExpression>().Binding());
+				}
+				ExpressionIterator::EnumerateChildren(expression,
+				                                      [&](const Expression &child) { pending.emplace_back(child); });
+			}
+			return true;
+		}
+	};
+	FilterDemand demand;
 	struct InputConstraints {
-		vector<ColumnBinding> bindings;
 		struct Column {
 			idx_t slot;
 			vector<unique_ptr<Expression>> filters;
@@ -685,13 +738,24 @@ struct RelationFilterGeneration {
 		if (!group || op.type != LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR) {
 			return true;
 		}
-		auto &input = inputs[reinterpret_cast<uintptr_t>(&op)];
-		if (input.bindings.empty()) {
-			input.bindings = op.GetColumnBindings();
+		if (!pull_up && !demand.Prepare(*fragment->GetPlan(), context.budget)) {
+			return false;
 		}
-		while (input.position < input.bindings.size()) {
+		auto &input = inputs[reinterpret_cast<uintptr_t>(&op)];
+		auto &bindings = context.memo.GetOriginalOutputBindings(*group);
+		while (input.position < bindings.size()) {
 			auto index = input.position;
-			BoundColumnRefExpression column(op.types[index], input.bindings[index]);
+			if (!pull_up && !demand.all && !demand.keys.count(bindings[index])) {
+				if (demand.keys.empty()) {
+					return true;
+				}
+				if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+					return false;
+				}
+				input.position++;
+				continue;
+			}
+			BoundColumnRefExpression column(op.types[index], bindings[index]);
 			auto &entry = input.columns[column.Binding()];
 			entry.slot = index;
 			if (!context.filter_properties->CollectGuaranteedFilters(*group, column, entry.filters)) {
@@ -700,7 +764,7 @@ struct RelationFilterGeneration {
 			input.position++;
 		}
 		if (pull_up) {
-			for (auto &binding : input.bindings) {
+			for (auto &binding : bindings) {
 				for (auto &filter : input.columns.at(binding).filters) {
 					constraints.push_back(filter->Copy());
 				}
@@ -864,6 +928,7 @@ struct RelationFilterGeneration {
 			    });
 			profile.Mark(3);
 			inputs.clear();
+			demand = FilterDemand();
 			changed = removed_implied;
 			rewritten.push_back({fragment->GetPlan(), 0});
 			phase = Phase::COMPARE;

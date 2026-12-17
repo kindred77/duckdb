@@ -6503,11 +6503,69 @@ TEST_CASE("CBO scan pushdown resumes without publishing a partial scan", "[cbo][
 	con.Rollback();
 }
 
+TEST_CASE("CBO pushdown without pullup only reads constraints required through projections",
+          "[cbo][cbo_native_rules][cbo_filter_demand]") {
+	const auto filtered = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	string columns = "i::INTEGER AS k";
+	for (idx_t i = 1; i < 64; i++) {
+		columns += ", i::INTEGER AS c" + to_string(i);
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE demand AS SELECT " + columns + " FROM range(5) t(i)"));
+	con.BeginTransaction();
+	auto measure = [&](bool pull_up) {
+		Parser parser(*con.context);
+		string sql = "SELECT * FROM (SELECT c63 AS last_key, * FROM (SELECT * FROM demand) a) b";
+		if (filtered) {
+			sql += " WHERE last_key>=3";
+		}
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		planner.plan->ResolveOperatorTypes();
+		if (filtered) {
+			auto child = std::move(planner.plan->children[0]);
+			planner.plan = std::move(child);
+		}
+		Optimizer optimizer(*planner.binder, *con.context);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		auto head = memo.GetRepresentativeExpressionId(root);
+		NativeRuleRegistry registry;
+		RegisterNativeFilterRules(registry);
+		NativeRulePolicy policy;
+		if (!pull_up) {
+			policy.disabled.insert(OptimizerType::FILTER_PULLUP);
+		}
+		SearchBudget budget(*con.context, 100000);
+		NativeRuleSearch rules(optimizer, memo, budget, registry, policy);
+		REQUIRE(rules.ApplyRule(head, RuleId(0)) == NativeRuleResult::COMPLETED);
+		REQUIRE(rules.GetCandidateRecords().size() == (filtered ? 1 : 0));
+		if (filtered) {
+			auto plan = memo.ExtractLogicalPlan(rules.GetCandidateRecords().front().insertion.expression,
+			                                    *planner.binder, budget);
+			auto rows = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+			REQUIRE_NO_FAIL(*rows);
+			REQUIRE(rows->Collection().Count() == 2);
+			CHECK(rows->Collection().GetValue(0, 0) == Value::INTEGER(3));
+			CHECK(rows->Collection().GetValue(0, 1) == Value::INTEGER(4));
+		}
+		return budget.GetConsumedWork(SearchWork::GENERATE);
+	};
+	auto full = measure(true);
+	auto restricted = measure(false);
+	CAPTURE(full, restricted, filtered);
+	CHECK(restricted + 63 * 2 <= full);
+	con.Rollback();
+}
+
 TEST_CASE("CBO relation filter resumes across opaque inputs and scan rewrites",
           "[cbo][cbo_native_rules][cbo_relation_resume]") {
 	const auto allowance = GENERATE(idx_t(100000), idx_t(8), idx_t(16));
 	const auto opaque = GENERATE(false, true);
-	CAPTURE(allowance, opaque);
+	const auto pull_up = GENERATE(false, true);
+	CAPTURE(allowance, opaque, pull_up);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(
@@ -6531,7 +6589,11 @@ TEST_CASE("CBO relation filter resumes across opaque inputs and scan rewrites",
 	NativeRuleRegistry registry;
 	RegisterNativeFilterRules(registry);
 	SearchBudget budget(*con.context, 100000);
-	NativeRuleSearch search(optimizer, memo, budget, registry);
+	NativeRulePolicy policy;
+	if (!pull_up) {
+		policy.disabled.insert(OptimizerType::FILTER_PULLUP);
+	}
+	NativeRuleSearch search(optimizer, memo, budget, registry, policy);
 	auto &jobs = search.GetMemoSearch();
 	jobs.Prepare(0, jobs.SelectExplorationRules(vector<RuleId> {RuleId(0)}));
 	SearchScheduler scheduler(budget);

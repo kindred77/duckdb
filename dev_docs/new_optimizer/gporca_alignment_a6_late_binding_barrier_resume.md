@@ -1682,3 +1682,18 @@ native_filter_output_columns 的常规路径沿用冻结绑定分析。原来每
 22 项、相邻回归 654 项通过，零跳过。原预算下的
 [规划结果](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/filter_output_index.tsv)
 与 sum_eligibility.tsv 对照 72 行，仅 12 行 production 的 optional_work 各加 1，其他字段一致。
+
+## 关闭上拉后的约束读取
+
+核对 FilterPushdown::PushFinalFilters、GenerateJoinFilters 和投影替换后，将按需读取限定在关闭
+FILTER_PULLUP 且从片段根到不透明输入仅经过过滤和投影的路径。沿用 ExpressionIterator 和
+LogicalProjection::GetExpression，将保留谓词的列引用通过投影映射到原始输入。有计算表达式时取其
+引用列的并集作为保守范围。游标保留当前表达式、投影前后两套绑定和输入位置，预算暂停不丢失已读列。
+直接借用 Memo 的原始布局，跳过的槽仍计工作量。无引用时无需读取列约束。原生回调若请求未准备的
+列仍报错。开启上拉或遇到连接、集合操作、聚合等算子时继续完整收集，保留推导新谓词的能力。
+
+`[cbo_filter_demand]` 对照 64 列嵌套投影，旧实现在开关两侧无谓词均为 1047、过滤末列别名均为
+1198 个 GENERATE 单位。新实现关闭上拉后两例均比开启时至少少 126 个单位。检查无谓词不生成候选，
+过滤候选返回 3、4。`[cbo_relation_resume]` 扩为两档开关、两种输入和三档预算。专项 16 项、
+相关回归 22 项、相邻回归 655 项分别通过，零跳过。72 行规划输出与 filter_output_index.tsv
+逐字节一致。以上为规划工作量对照，未测量端到端耗时。
