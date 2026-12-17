@@ -3063,6 +3063,56 @@ TEST_CASE("CBO CTE storage does not divide full scan string totals by a limited 
 	CHECK(row == rows);
 }
 
+TEST_CASE("CBO CTE distinguishes early producer stop from buffered and hybrid delivery",
+          "[cbo][cbo_plan_selection][cbo_cte_stop]") {
+	const auto shape = GENERATE(0, 1, 2);
+	const idx_t consumers = shape == 0 ? 1 : 2;
+	const bool exhaustive = shape == 2;
+	const bool adaptive = GENERATE(false, true);
+	CAPTURE(consumers, exhaustive, adaptive);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto control = CTELifecycleSource::Register(con);
+	string sql = "WITH q AS MATERIALIZED (SELECT i FROM cbo_cte_lifecycle_source()) ";
+	if (consumers == 2) {
+		sql += "(SELECT i FROM q LIMIT 1) UNION ALL ";
+	}
+	sql += exhaustive ? "SELECT i FROM q" : "(SELECT i FROM q LIMIT 3)";
+	const auto policy = adaptive ? CTEExecutionPolicy::ADAPTIVE : CTEExecutionPolicy::MATERIALIZE;
+	auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, policy);
+	auto &cte = plan.root->Cast<PhysicalCTE>();
+	for (idx_t run = 0; run < 2; run++) {
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		const idx_t rows = exhaustive ? CTELifecycleSource::ROWS : 3;
+		REQUIRE(result->Collection().Count() == rows + consumers - 1);
+		auto values = result->Collection().GetRows();
+		CHECK(values.GetValue(0, 0) == Value::BIGINT(0));
+		for (idx_t row = 0; row < rows; row++) {
+			REQUIRE(values.GetValue(0, row + consumers - 1) == Value::BIGINT(row));
+		}
+		REQUIRE(cte.working_table);
+		const bool streaming = adaptive && !exhaustive;
+		CHECK(cte.working_table->Count() == (streaming ? 0 : CTELifecycleSource::ROWS));
+		CHECK(control->active == 0);
+		CHECK(control->initialized == run + 1);
+		// Two buffered consumers can spool the entire input without ever filling the CTE table.
+		CHECK((control->emitted < CTELifecycleSource::ROWS) == (adaptive && consumers == 1));
+		if (adaptive) {
+			REQUIRE(cte.exchange);
+			const auto summary = cte.exchange->GetConsumerSummary();
+			CHECK(summary.unresolved == 0);
+			CHECK(summary.materialized == (exhaustive ? 1 : 0));
+			CHECK(summary.ExchangeConsumerCount() == (exhaustive ? 1 : consumers));
+			CHECK(cte.GetExecutionMode() ==
+			      (streaming ? CTEExecutionMode::STREAMING_FANOUT : CTEExecutionMode::HYBRID_FANOUT));
+		} else {
+			CHECK(cte.GetExecutionMode() == CTEExecutionMode::MATERIALIZED);
+		}
+	}
+}
+
 TEST_CASE("CBO fixed CTE modes release an interrupted or failed producer and execute again",
           "[cbo][cbo_plan_selection][cbo_a54_cte_lifecycle]") {
 	const auto mode =
