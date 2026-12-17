@@ -1394,11 +1394,19 @@ struct NativePhysicalCandidateProvider::State {
 		    mapping, memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[child_index], work.budget);
 	}
 
-	double StringScanWork(const FunctionInputColumns &input, double rows, const vector<idx_t> &slots,
-	                      NativeCandidateWork &work) {
+	struct StringScanProgress {
+		idx_t next = 0;
 		double bytes_per_row = 0;
-		for (const auto slot : slots) {
+	};
+
+	double StringScanWork(const FunctionInputColumns &input, double rows, const vector<idx_t> &slots,
+	                      NativeCandidateWork &work, optional_ptr<StringScanProgress> progress = nullptr) {
+		StringScanProgress scratch;
+		auto &cursor = progress ? *progress : scratch;
+		auto &bytes_per_row = cursor.bytes_per_row;
+		for (; cursor.next < slots.size(); cursor.next++) {
 			work.Step();
+			const auto slot = slots[cursor.next];
 			const auto &column = input.GetColumn(slot);
 			if (!column.statistics || column.statistics->GetStatsType() != StatisticsType::STRING_STATS ||
 			    !StringStats::HasMaxStringLength(*column.statistics)) {
@@ -1445,10 +1453,17 @@ struct NativePhysicalCandidateProvider::State {
 		}
 	};
 
+	struct ProjectionCostProgress {
+		StringScanProgress scans;
+		idx_t materialization = 0;
+		double batch_bytes = 0;
+	};
+
 	void PrepareProjectionWork(CostInput &cost, GroupExpressionId expression, double expression_work,
 	                           const ProjectionCostInputs &projection, const SearchEnvironment &environment,
 	                           NativeCandidateWork &work, optional_ptr<const CostContext> selected_input = nullptr,
-	                           shared_ptr<const NativeStatisticsSnapshot> representative = nullptr) {
+	                           shared_ptr<const NativeStatisticsSnapshot> representative = nullptr,
+	                           optional_ptr<ProjectionCostProgress> progress = nullptr) {
 		const auto rows = cost.inputs[0].local_rows;
 		cost.extra_cpu_work =
 		    EstimateProjectionExpressionWork(rows, expression_work, double(projection.vector_expressions));
@@ -1459,15 +1474,21 @@ struct NativePhysicalCandidateProvider::State {
 		if (rows == 0) {
 			return;
 		}
-		double batch_bytes = projection.fixed_result_bytes;
+		ProjectionCostProgress scratch;
+		auto &cursor = progress ? *progress : scratch;
+		auto &batch_bytes = cursor.batch_bytes;
+		if (!cursor.materialization) {
+			batch_bytes = projection.fixed_result_bytes;
+		}
 		if (!projection.scans.empty()) {
 			const auto input = representative ? FunctionInputColumns(std::move(representative))
 			                                  : GetFunctionInputColumns(expression, work, selected_input);
-			cost.extra_cpu_work =
-			    NativeCandidateAdd(cost.extra_cpu_work, StringScanWork(input, rows, projection.scans, work));
+			cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work,
+			                                         StringScanWork(input, rows, projection.scans, work, cursor.scans));
 			const auto batch_rows = idx_t(std::ceil(MinValue(rows, double(STANDARD_VECTOR_SIZE))));
-			for (const auto slot : projection.materializations) {
+			for (auto &i = cursor.materialization; i < projection.materializations.size(); i++) {
 				work.Step();
+				const auto slot = projection.materializations[i];
 				const auto &stats = input.GetColumn(slot).statistics;
 				if (!stats || stats->GetStatsType() != StatisticsType::STRING_STATS ||
 				    !StringStats::HasMaxStringLength(*stats)) {
@@ -3820,6 +3841,7 @@ struct NativePhysicalCandidateProvider::State {
 		column_binding_map_t<idx_t> inputs;
 		idx_t input = 0;
 		ProjectionCostInputs projection;
+		ProjectionCostProgress projection_cost;
 		vector<optional_idx> output_to_input;
 		vector<optional_idx> input_to_output;
 		idx_t output = 0;
@@ -4361,7 +4383,7 @@ struct NativePhysicalCandidateProvider::State {
 			                            ? CostOperation::VECTOR_PROJECTION
 			                            : CostOperation::PROJECTION;
 			PrepareProjectionWork(result.cost, expression, double(expression_count), projection, environment, work,
-			                      nullptr, std::move(representative_input));
+			                      nullptr, std::move(representative_input), layout.projection_cost);
 			break;
 		}
 		case NativePhysicalImplementation::UNNEST:

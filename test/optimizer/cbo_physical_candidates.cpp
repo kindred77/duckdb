@@ -663,6 +663,25 @@ TEST_CASE("CBO wide physical requests resume across outputs and child layouts",
 	con.Rollback();
 }
 
+static SearchCandidate PrepareAcrossStops(NativePhysicalCandidateProvider &provider, GroupExpressionId physical,
+                                          const RequiredProperties &required, SearchBudget &budget, idx_t allowance) {
+	SearchCandidateBatch batch;
+	for (idx_t step = 0; step < 4096; step++) {
+		SearchBudget::WorkScope slice(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		const auto start = budget.GetConsumedWork();
+		batch = provider.PrepareCandidate(physical, required, {}, budget);
+		CHECK(budget.GetConsumedWork() - start <= allowance);
+		if (batch.complete) {
+			break;
+		}
+		REQUIRE(slice.IsSearchStopped());
+		REQUIRE(batch.candidates.empty());
+	}
+	REQUIRE(batch.complete);
+	REQUIRE(batch.candidates.size() == 1);
+	return std::move(batch.candidates.front());
+}
+
 TEST_CASE("CBO native UNION ALL preparation charges each child cost once across stops",
           "[cbo][cbo_native_physical][cbo_prepare_resume]") {
 	DuckDB db(nullptr);
@@ -699,19 +718,7 @@ TEST_CASE("CBO native UNION ALL preparation charges each child cost once across 
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(group, budget);
 		auto before = budget.GetConsumedWork(SearchWork::GENERATE);
-		SearchCandidateBatch batch;
-		for (idx_t step = 0; step < 4096; step++) {
-			SearchBudget::WorkScope slice(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-			batch = provider.PrepareCandidate(physical->expression, required, {}, budget);
-			if (batch.complete) {
-				break;
-			}
-			REQUIRE(slice.IsSearchStopped());
-			REQUIRE(batch.candidates.empty());
-		}
-		REQUIRE(batch.complete);
-		REQUIRE(batch.candidates.size() == 1);
-		auto &candidate = batch.candidates.front();
+		auto candidate = PrepareAcrossStops(provider, physical->expression, required, budget, allowance);
 		REQUIRE(candidate.cost.inputs.size() == width);
 		CHECK(candidate.cost.operation == CostOperation::UNION_ALL);
 		CHECK(candidate.children == memo.GetChildGroups(source));
@@ -724,6 +731,56 @@ TEST_CASE("CBO native UNION ALL preparation charges each child cost once across 
 	REQUIRE(serial >= width);
 	CHECK(prepare(1) == serial);
 	CHECK(prepare(17) == serial);
+	con.Rollback();
+}
+
+TEST_CASE("CBO string projection preparation resumes both scans and materialization estimates",
+          "[cbo][cbo_native_physical][cbo_prepare_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE strings(a VARCHAR, b VARCHAR); "
+	                          "INSERT INTO strings VALUES ('AbC',repeat('ä',40)),('xy',NULL)"));
+	con.BeginTransaction();
+	string sql = "SELECT lower(a), upper(b)";
+	for (idx_t i = 1; i < 24; i++) {
+		sql += ", lower(a), upper(b)";
+	}
+	struct Estimate {
+		idx_t work;
+		double cpu;
+		double memory;
+	};
+	auto prepare = [&](idx_t allowance) {
+		Memo memo;
+		auto group = BindCandidateQuery(con, memo, sql + " FROM strings");
+		auto source = memo.GetRepresentativeExpressionId(group);
+		SearchBudget budget(*con.context, 10000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		auto templates = provider.GetImplementationTemplates(source, budget);
+		REQUIRE(templates.complete);
+		REQUIRE(templates.expressions.size() == 1);
+		auto &entry = templates.expressions.front();
+		auto physical = memo.InsertPhysicalExpression(std::move(entry.physical), std::move(entry.children));
+		REQUIRE(physical);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(group, budget);
+		auto before = budget.GetConsumedWork(SearchWork::GENERATE);
+		auto candidate = PrepareAcrossStops(provider, physical->expression, required, budget, allowance);
+		auto &cost = candidate.cost;
+		REQUIRE(cost.projection_memory_bytes);
+		REQUIRE(*cost.projection_memory_bytes > 48 * sizeof(string_t) * STANDARD_VECTOR_SIZE);
+		return Estimate {budget.GetConsumedWork(SearchWork::GENERATE) - before, cost.extra_cpu_work,
+		                 *cost.projection_memory_bytes};
+	};
+	const auto serial = prepare(10000);
+	for (idx_t allowance : {1, 17, 47, 48, 49}) {
+		CAPTURE(allowance);
+		const auto resumed = prepare(allowance);
+		CHECK(resumed.work == serial.work);
+		CHECK(resumed.cpu == serial.cpu);
+		CHECK(resumed.memory == serial.memory);
+	}
 	con.Rollback();
 }
 
