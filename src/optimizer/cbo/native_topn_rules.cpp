@@ -86,14 +86,7 @@ void RegisterNativeTopNRules(NativeRuleRegistry &registry) {
 		top_key.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
 			return !context.memo.GetOperatorSnapshot(binding.expression).RequiresSeparateEvaluation();
 		};
-		top_key.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-			vector<idx_t> mapping;
-			auto candidate = NativeCandidatePlan::CreateTopKeyRewrite(context.memo, binding, context.budget,
-			                                                          context.optimizer.binder, mapping);
-			if (candidate) {
-				emit.EmitPlanCandidate(std::move(*candidate), std::move(mapping));
-			}
-		};
+		top_key.generate = NativeCandidatePlan::GenerateTopKey;
 		registry.RegisterRule(std::move(top_key));
 	}
 }

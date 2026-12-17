@@ -1,6 +1,5 @@
 #include "duckdb/optimizer/group_by_top_key.hpp"
 
-#include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/optimizer/expression_heuristics.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -288,68 +287,79 @@ GroupByTopKey::GroupByTopKey(Optimizer &optimizer) : optimizer(optimizer) {
 // LIMIT over a grouped aggregate
 //===--------------------------------------------------------------------===//
 unique_ptr<LogicalOperator> GroupByTopKey::LimitToTopN(unique_ptr<LogicalOperator> op) {
-	return ConvertUnorderedLimit(std::move(op), [&]() { LogicalLimit::WarnUnorderedOffset(optimizer.context); }, {});
+	RootProgress progress;
+	ConvertUnorderedLimit(op, progress, [&]() { LogicalLimit::WarnUnorderedOffset(optimizer.context); }, {});
+	return op;
 }
 
-unique_ptr<LogicalOperator> GroupByTopKey::ConvertUnorderedLimit(unique_ptr<LogicalOperator> op,
-                                                                 const std::function<void()> &emit_warning,
-                                                                 const std::function<void()> &checkpoint) {
-	if (checkpoint) {
+bool GroupByTopKey::ConvertUnorderedLimit(unique_ptr<LogicalOperator> &op, RootProgress &progress,
+                                          const std::function<void()> &emit_warning,
+                                          const std::function<void()> &checkpoint) {
+	if (!progress.limit_slot && checkpoint) {
 		checkpoint();
 	}
 	if (op->children.size() != 1 || !op->children[0]) {
-		return op;
+		return false;
 	}
 	auto &limit = op->Cast<LogicalLimit>();
 	if (limit.limit_val.Type() != LimitNodeType::CONSTANT_VALUE) {
-		return op;
+		return false;
 	}
 	idx_t offset_value = 0;
 	if (limit.offset_val.Type() == LimitNodeType::CONSTANT_VALUE) {
 		offset_value = limit.offset_val.GetConstantValue();
 	} else if (limit.offset_val.Type() != LimitNodeType::UNSET) {
-		return op;
+		return false;
 	}
 	const auto limit_value = limit.limit_val.GetConstantValue();
 	if (limit_value == 0 || limit_value > MAX_TOP_KEYS || offset_value > MAX_TOP_KEYS - limit_value) {
-		return op;
+		return false;
 	}
 	// the projections down to the aggregate: a filter (HAVING) or anything else ends the match
 	// The projections move above the Top-N, where they only see the rows that are returned: an expression that is
 	// volatile (a sequence has to advance for the rows that the OFFSET skips, as in the limit pushdown) or that can
 	// throw has to stay below the LIMIT.
-	idx_t depth = 0;
-	reference<LogicalOperator> child = *op->children[0];
-	while (child.get().type == LogicalOperatorType::LOGICAL_PROJECTION) {
-		if (checkpoint) {
-			checkpoint();
-		}
-		if (++depth >= 1000 || child.get().children.size() != 1) {
-			return op;
-		}
-		for (auto &expr : child.get().expressions) {
+	if (!progress.limit_slot) {
+		progress.limit_slot = op->children[0];
+	}
+	while ((*progress.limit_slot)->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		auto &projection = **progress.limit_slot;
+		if (!progress.checking_projection) {
 			if (checkpoint) {
 				checkpoint();
 			}
+			if (++progress.depth >= 1000 || projection.children.size() != 1) {
+				return false;
+			}
+			progress.checking_projection = true;
+		}
+		for (; progress.expression < projection.expressions.size(); progress.expression++) {
+			if (checkpoint) {
+				checkpoint();
+			}
+			auto &expr = projection.expressions[progress.expression];
 			if (expr->IsVolatile() || expr->CanThrow()) {
-				return op;
+				return false;
 			}
 		}
-		child = *child.get().children[0];
+		progress.expression = 0;
+		progress.checking_projection = false;
+		progress.limit_slot = projection.children[0];
 	}
-	if (child.get().type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-		return op;
+	auto &child = **progress.limit_slot;
+	if (child.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		return false;
 	}
-	auto &aggregate = child.get().Cast<LogicalAggregate>();
+	auto &aggregate = child.Cast<LogicalAggregate>();
 	// an aggregate without aggregate functions is a DISTINCT: the LIMIT stops it early
 	if (aggregate.children.size() != 1 || !IsPlainGroupedAggregate(aggregate) || aggregate.expressions.empty() ||
 	    aggregate.children[0]->type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER ||
 	    AggregateFunctionCanThrow(aggregate) || AggregateIsVolatile(aggregate)) {
-		return op;
+		return false;
 	}
 	// order by the first group key that is a column, preferring one that the scans can filter on
-	optional_idx key_idx;
-	for (idx_t group_idx = 0; group_idx < aggregate.groups.size(); group_idx++) {
+	auto &key_idx = progress.group_key;
+	for (auto &group_idx = progress.group; group_idx < aggregate.groups.size(); group_idx++) {
 		if (checkpoint) {
 			checkpoint();
 		}
@@ -370,7 +380,7 @@ unique_ptr<LogicalOperator> GroupByTopKey::ConvertUnorderedLimit(unique_ptr<Logi
 		}
 	}
 	if (!key_idx.IsValid()) {
-		return op;
+		return false;
 	}
 	if (offset_value > 0) {
 		// the query does not order the groups that its OFFSET skips, and the row order of a grouped aggregate is never
@@ -380,17 +390,8 @@ unique_ptr<LogicalOperator> GroupByTopKey::ConvertUnorderedLimit(unique_ptr<Logi
 		}
 	}
 
-	// detach the projections and the aggregate
-	vector<unique_ptr<LogicalOperator>> projections;
-	auto node = std::move(op->children[0]);
-	while (node->type == LogicalOperatorType::LOGICAL_PROJECTION) {
-		if (checkpoint) {
-			checkpoint();
-		}
-		auto next = std::move(node->children[0]);
-		projections.push_back(std::move(node));
-		node = std::move(next);
-	}
+	// Replace the aggregate slot directly, leaving all projections in their original order.
+	auto &node = *progress.limit_slot;
 	vector<BoundOrderByNode> orders;
 	orders.emplace_back(
 	    OrderType::ASCENDING, OrderByNullType::NULLS_LAST,
@@ -405,15 +406,13 @@ unique_ptr<LogicalOperator> GroupByTopKey::ConvertUnorderedLimit(unique_ptr<Logi
 	}
 	topn->AddChild(std::move(node));
 	topn->SetEstimatedCardinality(cardinality);
-	unique_ptr<LogicalOperator> result = std::move(topn);
-	// the projections are one row in, one row out: they move above the Top-N
-	while (!projections.empty()) {
-		auto projection = std::move(projections.back());
-		projections.pop_back();
-		projection->children[0] = std::move(result);
-		result = std::move(projection);
-	}
-	return result;
+	progress.topn = *topn;
+	progress.converted_limit = true;
+	node = std::move(topn);
+	progress.limit_slot = nullptr;
+	auto child_plan = std::move(op->children[0]);
+	op = std::move(child_plan);
+	return true;
 }
 
 //===--------------------------------------------------------------------===//
@@ -649,17 +648,20 @@ bool GroupByTopKey::DescribeExistingPairs(const LogicalOperator &root, vector<Na
 	return true;
 }
 
-unique_ptr<LogicalOperator> GroupByTopKey::MaterializeKeys(LogicalAggregate &aggregate,
-                                                           unique_ptr<LogicalOperator> input,
+unique_ptr<LogicalOperator> GroupByTopKey::MaterializeKeys(LogicalAggregate &aggregate, RootProgress &progress,
                                                            vector<BoundOrderByNode> &keys, TableIndex projection_index,
                                                            const std::function<void()> &checkpoint) {
-	input->ResolveOperatorTypes();
-	const auto input_bindings = input->GetColumnBindings();
-	D_ASSERT(input_bindings.size() == input->types.size());
-	// forward every column of the input
-	vector<unique_ptr<Expression>> expressions;
-	ColumnBindingReplacer replacer;
-	for (idx_t i = 0; i < input_bindings.size(); i++) {
+	auto &input = aggregate.children[0];
+	if (!progress.replacer) {
+		input->ResolveOperatorTypes();
+		progress.bindings = input->GetColumnBindings();
+		D_ASSERT(progress.bindings.size() == input->types.size());
+		progress.replacer = make_uniq<ColumnBindingReplacer>();
+	}
+	const auto &input_bindings = progress.bindings;
+	auto &expressions = progress.expressions;
+	auto &replacer = *progress.replacer;
+	for (idx_t i = expressions.size(); i < input_bindings.size(); i++) {
 		if (checkpoint) {
 			checkpoint();
 		}
@@ -668,7 +670,8 @@ unique_ptr<LogicalOperator> GroupByTopKey::MaterializeKeys(LogicalAggregate &agg
 		                                           ColumnBinding(projection_index, ProjectionIndex(i)));
 	}
 	// append the keys that are expressions
-	for (auto &key : keys) {
+	for (; progress.key < keys.size(); progress.key++) {
+		auto &key = keys[progress.key];
 		if (checkpoint) {
 			checkpoint();
 		}
@@ -698,19 +701,25 @@ unique_ptr<LogicalOperator> GroupByTopKey::MaterializeKeys(LogicalAggregate &agg
 	return std::move(projection);
 }
 
-void GroupByTopKey::RewriteWithoutDynamicFilter(LogicalAggregate &aggregate, TopKeyMatch &match,
+void GroupByTopKey::RewriteWithoutDynamicFilter(LogicalAggregate &aggregate, TopKeyMatch &match, RootProgress &progress,
                                                 const std::function<TableIndex()> &allocate_projection,
                                                 const std::function<void()> &checkpoint) {
-	if (checkpoint) {
-		checkpoint();
+	if (!progress.projection_index.IsValid()) {
+		if (checkpoint) {
+			checkpoint();
+		}
+		for (auto &key : match.prefix) {
+			if (!IsInputColumn(*key.expression)) {
+				progress.projection_index = allocate_projection();
+				break;
+			}
+		}
 	}
-	auto input = std::move(aggregate.children[0]);
-	bool needs_projection = false;
-	for (auto &key : match.prefix) {
-		needs_projection = needs_projection || !IsInputColumn(*key.expression);
-	}
-	if (needs_projection) {
-		input = MaterializeKeys(aggregate, std::move(input), match.prefix, allocate_projection(), checkpoint);
+	unique_ptr<LogicalOperator> input;
+	if (progress.projection_index.IsValid()) {
+		input = MaterializeKeys(aggregate, progress, match.prefix, progress.projection_index, checkpoint);
+	} else {
+		input = std::move(aggregate.children[0]);
 	}
 	input->ResolveOperatorTypes();
 
@@ -723,71 +732,65 @@ void GroupByTopKey::RewriteWithoutDynamicFilter(LogicalAggregate &aggregate, Top
 	aggregate.children[0] = std::move(filter);
 }
 
-bool GroupByTopKey::TryRewriteRoot(unique_ptr<LogicalOperator> &root, TableIndex projection_index,
-                                   const std::function<void()> &checkpoint) {
-	if (root->type == LogicalOperatorType::LOGICAL_TOP_N) {
-		return TryRewriteTopNRoot(*root, projection_index, checkpoint);
+bool GroupByTopKey::ResumeRootRewrite(unique_ptr<LogicalOperator> &root, TableIndex projection_index,
+                                      RootProgress &progress, const std::function<void()> &checkpoint) {
+	if (!progress.topn) {
+		if (root->type == LogicalOperatorType::LOGICAL_TOP_N) {
+			progress.topn = *root;
+		} else if (root->type != LogicalOperatorType::LOGICAL_LIMIT ||
+		           !ConvertUnorderedLimit(root, progress, {}, checkpoint)) {
+			return false;
+		}
 	}
-	if (root->type != LogicalOperatorType::LOGICAL_LIMIT) {
+	if (!TryRewriteTopNRootInternal(
+	        *progress.topn, progress, [projection_index]() { return projection_index; }, checkpoint)) {
+		if (progress.converted_limit) {
+			throw InternalException("Native unordered LIMIT did not produce a valid TopKey pair");
+		}
 		return false;
 	}
-	root = ConvertUnorderedLimit(std::move(root), {}, checkpoint);
-	if (root->type == LogicalOperatorType::LOGICAL_LIMIT) {
-		return false;
+	if (root.get() != progress.topn.get()) {
+		root->ResolveOperatorTypes();
 	}
-	reference<LogicalOperator> current = *root;
-	idx_t depth = 0;
-	while (current.get().type == LogicalOperatorType::LOGICAL_PROJECTION) {
-		if (checkpoint) {
-			checkpoint();
-		}
-		if (++depth >= 1000 || current.get().children.size() != 1) {
-			throw InternalException("Native unordered LIMIT produced an invalid projection chain");
-		}
-		current = *current.get().children[0];
-	}
-	if (!TryRewriteTopNRoot(current.get(), projection_index, checkpoint)) {
-		throw InternalException("Native unordered LIMIT did not produce a valid TopKey pair");
-	}
-	root->ResolveOperatorTypes();
 	return true;
 }
 
 bool GroupByTopKey::TryRewriteTopNRoot(LogicalOperator &root, Binder &binder, const std::function<void()> &checkpoint) {
+	RootProgress progress;
 	return TryRewriteTopNRootInternal(
-	    root, [&]() { return binder.GenerateTableIndex(); }, checkpoint);
+	    root, progress, [&]() { return binder.GenerateTableIndex(); }, checkpoint);
 }
 
-bool GroupByTopKey::TryRewriteTopNRoot(LogicalOperator &root, TableIndex projection_index,
-                                       const std::function<void()> &checkpoint) {
-	return TryRewriteTopNRootInternal(
-	    root, [projection_index]() { return projection_index; }, checkpoint);
-}
-
-bool GroupByTopKey::TryRewriteTopNRootInternal(LogicalOperator &root,
+bool GroupByTopKey::TryRewriteTopNRootInternal(LogicalOperator &root, RootProgress &progress,
                                                const std::function<TableIndex()> &allocate_projection,
                                                const std::function<void()> &checkpoint) {
-	if (checkpoint) {
-		checkpoint();
-	}
-	TopKeyMatch match;
-	if (!TryMatch(root, match)) {
-		return false;
-	}
-	reference<LogicalOperator> aggregate = *root.children[0];
-	for (idx_t i = 0; i < match.depth; i++) {
+	auto &match = progress.match;
+	if (!progress.aggregate) {
 		if (checkpoint) {
 			checkpoint();
 		}
-		aggregate = *aggregate.get().children[0];
+		if (!TryMatch(root, match)) {
+			return false;
+		}
+		progress.aggregate = *root.children[0];
 	}
-	RewriteWithoutDynamicFilter(aggregate.get().Cast<LogicalAggregate>(), match, allocate_projection, checkpoint);
+	while (match.depth) {
+		if (checkpoint) {
+			checkpoint();
+		}
+		progress.aggregate = *progress.aggregate->children[0];
+		match.depth--;
+	}
+	RewriteWithoutDynamicFilter(progress.aggregate->Cast<LogicalAggregate>(), match, progress, allocate_projection,
+	                            checkpoint);
 	root.ResolveOperatorTypes();
 	return true;
 }
 
 void GroupByTopKey::Rewrite(LogicalAggregate &aggregate, TopKeyMatch &match) {
-	RewriteWithoutDynamicFilter(aggregate, match, [&]() { return optimizer.binder.GenerateTableIndex(); }, {});
+	RootProgress progress;
+	RewriteWithoutDynamicFilter(aggregate, match, progress, [&]() { return optimizer.binder.GenerateTableIndex(); },
+	                            {});
 	auto &filter = aggregate.children[0]->Cast<LogicalTopKeyFilter>();
 
 	// the dynamic filter on the first key: for the types that the Top-N supports

@@ -14,6 +14,7 @@
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
+#include "duckdb/optimizer/cbo/memo_search.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
@@ -2246,6 +2247,114 @@ unique_ptr<LogicalOperator> BindRuleTopN(Connection &con, shared_ptr<Binder> &bi
 	return plan;
 }
 } // namespace
+
+TEST_CASE("CBO TopKey keeps its root and pruner paired across short generation slices",
+          "[cbo][cbo_top_key_rule][cbo_top_key_resume]") {
+	const auto variant = GENERATE(0, 1, 2);
+	const auto slice = GENERATE(idx_t(100000), idx_t(12), idx_t(6));
+	CAPTURE(variant, slice);
+	DuckDB db(nullptr);
+	Connection con(db);
+	InitializeTopKeyInput(con);
+	con.BeginTransaction();
+	const vector<string> queries {
+	    TOP_KEY_SQL, "SELECT k,count(*) FROM cbo_top_key_source GROUP BY k ORDER BY k::DOUBLE/7 DESC LIMIT 3 OFFSET 1",
+	    "SELECT k,count(*) FROM cbo_top_key_source GROUP BY k LIMIT 3"};
+	shared_ptr<Binder> binder;
+	auto plan = BindRuleTopN(con, binder, queries[variant]);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto revision = memo.GetRevision();
+	Optimizer optimizer(*binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeTopNRules(registry);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	auto &jobs = rules.GetMemoSearch();
+	jobs.Prepare(0, jobs.SelectExplorationRules(vector<RuleId> {RuleId(variant == 2 ? 2 : 1)}));
+	SearchScheduler scheduler(budget);
+	jobs.ScheduleExploration(scheduler, root);
+	idx_t pauses = 0;
+	for (; pauses < 512; pauses++) {
+		SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		if (scheduler.ExecuteTasks() == SchedulerResult::COMPLETED) {
+			break;
+		}
+		if (rules.GetCandidateRecords().empty()) {
+			CHECK(memo.GetRevision() == revision);
+		}
+	}
+	REQUIRE(pauses < 512);
+	CHECK((pauses > 1) == (slice < 100000));
+	REQUIRE(rules.GetCandidateRecords().size() == 1);
+	auto &record = rules.GetCandidateRecords().front();
+	REQUIRE(memo.GetTopKeySource(record.insertion.expression) == record.source);
+	auto alternatives = memo.GetLogicalGroupExpressions(record.target);
+	REQUIRE(alternatives.size() == 2);
+	CHECK(std::find(alternatives.begin(), alternatives.end(), record.source) != alternatives.end());
+	auto selected = memo.ExtractLogicalPlan(record.insertion.expression, *binder, budget);
+	vector<NativeTopKeyPair> pairs;
+	REQUIRE(GroupByTopKey::DescribeExistingPairs(*selected, pairs));
+	REQUIRE(pairs.size() == 1);
+	auto &filter = FindLogicalTopKey(*selected);
+	CHECK(filter.limit == (variant == 2 ? 3 : 4));
+	CHECK_FALSE(filter.dynamic_filter);
+	CHECK((filter.children[0]->type == LogicalOperatorType::LOGICAL_PROJECTION) == (variant == 1));
+	con.Rollback();
+}
+
+TEST_CASE("TopKey root rewrite resumes at each checkpoint without replaying its prefix", "[cbo][cbo_top_key_resume]") {
+	struct Pause {};
+	DuckDB db(nullptr);
+	Connection con(db);
+	InitializeTopKeyInput(con);
+	con.BeginTransaction();
+	const vector<string> queries {
+	    "SELECT k,count(*) FROM cbo_top_key_source GROUP BY k ORDER BY k::DOUBLE/7 DESC LIMIT 3 OFFSET 1",
+	    "SELECT k,count(*) FROM cbo_top_key_source GROUP BY k LIMIT 3"};
+	for (auto &sql : queries) {
+		CAPTURE(sql);
+		idx_t expected = 0;
+		for (auto sliced : {false, true}) {
+			shared_ptr<Binder> binder;
+			auto plan = BindRuleTopN(con, binder, sql);
+			reference<unique_ptr<LogicalOperator>> slot(plan);
+			while (slot.get()->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+				slot = slot.get()->children[0];
+			}
+			auto index = binder->GenerateTableIndex();
+			GroupByTopKey::RootProgress progress;
+			idx_t steps = 0;
+			while (true) {
+				bool consumed = false;
+				auto checkpoint = [&]() {
+					if (sliced && consumed) {
+						throw Pause();
+					}
+					consumed = true;
+					steps++;
+				};
+				try {
+					auto success = GroupByTopKey::ResumeRootRewrite(slot.get(), index, progress, checkpoint);
+					REQUIRE(success);
+					break;
+				} catch (const Pause &) {
+					REQUIRE(steps < expected);
+				}
+			}
+			if (!sliced) {
+				expected = steps;
+				REQUIRE(expected > 1);
+			}
+			CHECK(steps == expected);
+			plan->ResolveOperatorTypes();
+			vector<NativeTopKeyPair> pairs;
+			REQUIRE(GroupByTopKey::DescribeExistingPairs(*plan, pairs));
+			REQUIRE(pairs.size() == 1);
+		}
+	}
+	con.Rollback();
+}
 
 TEST_CASE("CBO rooted TopKey rule retains the unpruned alternative without runtime state",
           "[cbo][cbo_top_key_state][cbo_top_key_rule]") {

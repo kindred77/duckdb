@@ -11,6 +11,8 @@
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
+#include "duckdb/optimizer/cbo/rule_registry.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/optimizer/row_number_rewriter.hpp"
@@ -259,96 +261,151 @@ optional<NativeCandidatePlan> NativeCandidatePlan::CreateSharedAggregate(const M
 	return result;
 }
 
+struct NativeCandidatePlan::TopKeyGeneration {
+	explicit TopKeyGeneration(const Memo &memo) : version(memo.GetVersion()), revision(memo.GetRevision()) {
+	}
+
+	idx_t version;
+	idx_t revision;
+	// The application owns its current binding until the generator completes or is discarded.
+	optional_ptr<const MemoBinding> current;
+	idx_t nodes = 0;
+	GroupId input;
+	NativeRuleFragment::CopyProgress copy;
+	unique_ptr<NativeRuleFragment> fragment;
+	TableIndex projection_index;
+	GroupByTopKey::RootProgress rewrite;
+	bool rewritten = false;
+	vector<idx_t> mapping;
+	optional<NativeCandidatePlan> candidate;
+	idx_t inspected = 0;
+	CandidateExpressionId pruner;
+
+	bool Prepare(const Memo &memo, const MemoBinding &binding, SearchBudget &budget, Binder &binder) {
+		auto step = [&]() {
+			if (version != memo.GetVersion() || revision != memo.GetRevision()) {
+				throw InvalidInputException("Native TopKey rewrite has a stale source Memo");
+			}
+			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+				throw TopKeyGenerationExhausted();
+			}
+		};
+		try {
+			if (!current) {
+				step();
+				current = binding;
+			}
+			while (!input.IsValid()) {
+				step();
+				auto &node = *current;
+				if (++nodes >= 1000 || node.memo_version != version || !node.expression.IsValid()) {
+					return false;
+				}
+				auto &snapshot = memo.GetOperatorSnapshot(node.expression);
+				auto &children = memo.GetChildGroups(node.expression);
+				if (snapshot.RequiresSeparateEvaluation() || node.children.size() != 1 || children.size() != 1 ||
+				    node.children[0].group != children[0] ||
+				    memo.ResolveGroup(node.group) != memo.ResolveGroup(memo.GetExpressionGroup(node.expression))) {
+					return false;
+				}
+				auto type = snapshot.GetOperator().type;
+				if (nodes == 1) {
+					if ((type != LogicalOperatorType::LOGICAL_TOP_N && type != LogicalOperatorType::LOGICAL_LIMIT) ||
+					    memo.GetTopKeySource(node.expression).IsValid()) {
+						return false;
+					}
+				} else if (type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+					if (node.children[0].expression.IsValid() || !node.children[0].children.empty()) {
+						return false;
+					}
+					input = children[0];
+					auto representative = memo.GetRepresentativeExpressionId(input);
+					if (memo.GetOperatorSnapshot(representative).GetOperator().type ==
+					    LogicalOperatorType::LOGICAL_TOP_KEY_FILTER) {
+						return false;
+					}
+					break;
+				} else if (type != LogicalOperatorType::LOGICAL_PROJECTION) {
+					return false;
+				}
+				current = node.children[0];
+			}
+			if (!candidate) {
+				if (!fragment) {
+					fragment =
+					    NativeRuleFragment::ResumeBindingCopy(memo, binding, budget, binder, copy, false, 100000, 1000);
+					if (!fragment) {
+						return false;
+					}
+					projection_index = binder.GenerateTableIndex();
+				}
+				if (!rewritten) {
+					if (!GroupByTopKey::ResumeRootRewrite(fragment->GetPlan(), projection_index, rewrite, step)) {
+						return false;
+					}
+					mapping = fragment->GetOutputMapping();
+					rewrite = GroupByTopKey::RootProgress();
+					rewritten = true;
+				}
+				candidate = fragment->ResumeCandidateCapture();
+				if (!candidate) {
+					return false;
+				}
+				fragment.reset();
+			}
+			for (; inspected < candidate->expressions.size(); inspected++) {
+				step();
+				auto &op = candidate->expressions[inspected].snapshot->GetOperator();
+				if (op.type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER) {
+					if (pruner.IsValid()) {
+						throw InternalException("Native TopKey root rewrite created more than one pruner");
+					}
+					pruner = CandidateExpressionId(inspected);
+				}
+			}
+			if (!pruner.IsValid()) {
+				throw InternalException("Native TopKey root rewrite did not create a pruner");
+			}
+			if (!candidate->top_key) {
+				candidate->top_key = make_uniq<TopKeyCertificate>(
+				    TopKeyCertificate {memo, binding.expression, memo.GetLogicalExpressionIdentity(binding.expression),
+				                       binding.group, memo.GetLogicalMembersVersion(binding.group).group_identity,
+				                       input, memo.GetLogicalMembersVersion(input).group_identity, pruner, mapping});
+			}
+			return true;
+		} catch (const TopKeyGenerationExhausted &) {
+			return false;
+		}
+	}
+
+	void Generate(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		if (Prepare(context.memo, binding, context.budget, context.optimizer.binder)) {
+			emit.TryEmitPreparedPlan(*candidate, mapping);
+		}
+	}
+};
+
+void NativeCandidatePlan::GenerateTopKey(const MemoBinding &binding, NativeRuleContext &context,
+                                         NativeCandidateEmitter &emit) {
+	TopKeyGeneration generation(context.memo);
+	generation.Generate(binding, context, emit);
+	if (context.budget.IsExhausted()) {
+		auto saved = make_shared_ptr<TopKeyGeneration>(std::move(generation));
+		emit.Suspend([saved](const MemoBinding &next, NativeRuleContext &ctx, NativeCandidateEmitter &out) {
+			saved->Generate(next, ctx, out);
+		});
+	}
+}
+
 optional<NativeCandidatePlan> NativeCandidatePlan::CreateTopKeyRewrite(const Memo &memo, const MemoBinding &binding,
                                                                        SearchBudget &budget, Binder &binder,
                                                                        vector<idx_t> &output_mapping) {
-	const auto version = memo.GetVersion();
-	auto step = [&]() {
-		budget.CheckInterrupt();
-		if (version != memo.GetVersion()) {
-			throw InvalidInputException("Native TopKey rewrite has a stale source Memo");
-		}
-		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
-			throw TopKeyGenerationExhausted();
-		}
-	};
-	try {
-		step();
-		reference<const MemoBinding> current = binding;
-		bool root = true;
-		idx_t nodes = 0;
-		GroupId input;
-		for (;;) {
-			step();
-			auto &node = current.get();
-			if (++nodes >= 1000 || node.memo_version != version || !node.expression.IsValid()) {
-				return nullopt;
-			}
-			auto &snapshot = memo.GetOperatorSnapshot(node.expression);
-			auto &children = memo.GetChildGroups(node.expression);
-			if (snapshot.RequiresSeparateEvaluation() || node.children.size() != 1 || children.size() != 1 ||
-			    node.children[0].group != children[0] ||
-			    memo.ResolveGroup(node.group) != memo.ResolveGroup(memo.GetExpressionGroup(node.expression))) {
-				return nullopt;
-			}
-			auto type = snapshot.GetOperator().type;
-			if (root) {
-				if ((type != LogicalOperatorType::LOGICAL_TOP_N && type != LogicalOperatorType::LOGICAL_LIMIT) ||
-				    memo.GetTopKeySource(node.expression).IsValid()) {
-					return nullopt;
-				}
-				root = false;
-			} else if (type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-				if (node.children[0].expression.IsValid() || !node.children[0].children.empty()) {
-					return nullopt;
-				}
-				input = children[0];
-				auto representative = memo.GetRepresentativeExpressionId(input);
-				if (memo.GetOperatorSnapshot(representative).GetOperator().type ==
-				    LogicalOperatorType::LOGICAL_TOP_KEY_FILTER) {
-					return nullopt;
-				}
-				break;
-			} else if (type != LogicalOperatorType::LOGICAL_PROJECTION) {
-				return nullopt;
-			}
-			current = node.children[0];
-		}
-		auto fragment = NativeRuleFragment::CopyBinding(memo, binding, budget, binder, 100000, 1000);
-		if (!fragment) {
-			return nullopt;
-		}
-		const auto projection_index = binder.GenerateTableIndex();
-		if (!GroupByTopKey::TryRewriteRoot(fragment->GetPlan(), projection_index, step)) {
-			return nullopt;
-		}
-		auto mapping = fragment->GetOutputMapping();
-		auto candidate = fragment->CreateCandidatePlan();
-		if (!candidate) {
-			return nullopt;
-		}
-		CandidateExpressionId pruner;
-		for (idx_t i = 0; i < candidate->expressions.size(); i++) {
-			step();
-			if (candidate->expressions[i].snapshot->GetOperator().type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER) {
-				if (pruner.IsValid()) {
-					throw InternalException("Native TopKey root rewrite created more than one pruner");
-				}
-				pruner = CandidateExpressionId(i);
-			}
-		}
-		if (!pruner.IsValid()) {
-			throw InternalException("Native TopKey root rewrite did not create a pruner");
-		}
-		candidate->top_key = make_uniq<TopKeyCertificate>(
-		    TopKeyCertificate {memo, binding.expression, memo.GetLogicalExpressionIdentity(binding.expression),
-		                       binding.group, memo.GetLogicalMembersVersion(binding.group).group_identity, input,
-		                       memo.GetLogicalMembersVersion(input).group_identity, pruner, mapping});
-		output_mapping = std::move(mapping);
-		return candidate;
-	} catch (const TopKeyGenerationExhausted &) {
+	TopKeyGeneration generation(memo);
+	if (!generation.Prepare(memo, binding, budget, binder)) {
 		return nullopt;
 	}
+	output_mapping = std::move(generation.mapping);
+	return std::move(generation.candidate);
 }
 
 optional<NativeCandidatePlan> NativeCandidatePlan::CreateRowNumberScan(const Memo &memo, GroupExpressionId window,

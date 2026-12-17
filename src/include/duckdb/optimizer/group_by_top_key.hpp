@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/planner/bound_query_node.hpp"
+#include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include <functional>
 
@@ -64,11 +65,6 @@ public:
 	                                  const std::function<void()> &checkpoint = {}, bool include_paths = true);
 	//! Rewrites one owned TopN root without allocating or binding execution-time filters.
 	static bool TryRewriteTopNRoot(LogicalOperator &root, Binder &binder, const std::function<void()> &checkpoint = {});
-	//! Replays materialization in the exact output coordinates of an owned rewrite program.
-	static bool TryRewriteTopNRoot(LogicalOperator &root, TableIndex projection_index,
-	                               const std::function<void()> &checkpoint = {});
-	static bool TryRewriteRoot(unique_ptr<LogicalOperator> &root, TableIndex projection_index,
-	                           const std::function<void()> &checkpoint = {});
 
 private:
 	//! A matched TOP_N -> PROJECTION* -> AGGREGATE chain
@@ -82,22 +78,45 @@ private:
 		vector<BoundOrderByNode> prefix;
 	};
 
+public:
+	//! Keep the same owned root and projection index across budget stops.
+	class RootProgress {
+		friend class GroupByTopKey;
+		optional_ptr<unique_ptr<LogicalOperator>> limit_slot;
+		idx_t depth = 0;
+		idx_t expression = 0;
+		bool checking_projection = false;
+		optional_idx group_key;
+		idx_t group = 0;
+		optional_ptr<LogicalOperator> topn;
+		bool converted_limit = false;
+		optional_ptr<LogicalOperator> aggregate;
+		TopKeyMatch match;
+		unique_ptr<ColumnBindingReplacer> replacer;
+		vector<ColumnBinding> bindings;
+		vector<unique_ptr<Expression>> expressions;
+		idx_t key = 0;
+		TableIndex projection_index;
+	};
+	static bool ResumeRootRewrite(unique_ptr<LogicalOperator> &root, TableIndex projection_index,
+	                              RootProgress &progress, const std::function<void()> &checkpoint);
+
 private:
 	//! LIMIT over a grouped aggregate -> Top-N over the aggregate
 	unique_ptr<LogicalOperator> LimitToTopN(unique_ptr<LogicalOperator> op);
-	static unique_ptr<LogicalOperator> ConvertUnorderedLimit(unique_ptr<LogicalOperator> op,
-	                                                         const std::function<void()> &emit_warning,
-	                                                         const std::function<void()> &checkpoint);
+	static bool ConvertUnorderedLimit(unique_ptr<LogicalOperator> &op, RootProgress &progress,
+	                                  const std::function<void()> &emit_warning,
+	                                  const std::function<void()> &checkpoint);
 	static bool TryMatch(const LogicalOperator &op, TopKeyMatch &match, bool existing_filter = false);
 	void Rewrite(LogicalAggregate &aggregate, TopKeyMatch &match);
-	static bool TryRewriteTopNRootInternal(LogicalOperator &root,
+	static bool TryRewriteTopNRootInternal(LogicalOperator &root, RootProgress &progress,
 	                                       const std::function<TableIndex()> &allocate_projection,
 	                                       const std::function<void()> &checkpoint);
-	static void RewriteWithoutDynamicFilter(LogicalAggregate &aggregate, TopKeyMatch &match,
+	static void RewriteWithoutDynamicFilter(LogicalAggregate &aggregate, TopKeyMatch &match, RootProgress &progress,
 	                                        const std::function<TableIndex()> &allocate_projection,
 	                                        const std::function<void()> &checkpoint);
 	//! Computes the keys that are not columns of the input in a projection below the aggregate
-	static unique_ptr<LogicalOperator> MaterializeKeys(LogicalAggregate &aggregate, unique_ptr<LogicalOperator> input,
+	static unique_ptr<LogicalOperator> MaterializeKeys(LogicalAggregate &aggregate, RootProgress &progress,
 	                                                   vector<BoundOrderByNode> &keys, TableIndex projection_index,
 	                                                   const std::function<void()> &checkpoint);
 

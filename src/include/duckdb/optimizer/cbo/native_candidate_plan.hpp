@@ -5,6 +5,8 @@
 namespace duckdb {
 
 class NativeStatisticsProvider;
+class NativeCandidateEmitter;
+struct NativeRuleContext;
 struct MemoBinding;
 
 enum class SharedAggregateLayout : uint8_t { BRANCH_OUTPUT, AGGREGATE_OUTPUT };
@@ -50,6 +52,7 @@ public:
 	static optional<NativeCandidatePlan> CreateSharedAggregate(const Memo &memo, GroupExpressionId source,
 	                                                           SearchBudget &budget, Binder &binder,
 	                                                           SharedAggregateLayout layout);
+	static void GenerateTopKey(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit);
 	static optional<NativeCandidatePlan> CreateTopKeyRewrite(const Memo &memo, const MemoBinding &binding,
 	                                                         SearchBudget &budget, Binder &binder,
 	                                                         vector<idx_t> &output_mapping);
@@ -89,6 +92,7 @@ private:
 		GroupPropertyVersion version;
 		vector<idx_t> right_slots;
 	};
+	struct TopKeyGeneration;
 	struct TopKeyCertificate {
 		reference<const Memo> memo;
 		GroupExpressionId source;
