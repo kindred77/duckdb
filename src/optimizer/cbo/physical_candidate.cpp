@@ -3738,6 +3738,51 @@ struct NativePhysicalCandidateProvider::State {
 		}
 	}
 
+	idx_t TopKeyWorkers(const SearchEnvironment &environment) const {
+		return MaxValue<idx_t>(1, MinValue(native_threads, MinValue(environment.resources.max_threads,
+		                                                            environment.topology.workers_per_host)));
+	}
+
+	struct TopKeySourceProgress {
+		vector<pair<reference<const CostContext>, idx_t>> pending;
+		idx_t nodes = 0;
+		idx_t sources = 0;
+	};
+
+	idx_t TopKeyStateCapacity(const CostContext &owner, NativeCandidateWork &work, TopKeySourceProgress &cursor) {
+		if (owner.children.size() != 1 || !owner.children[0]) {
+			throw InternalException("Stale or incomplete selected TopKey input");
+		}
+		if (!cursor.nodes && cursor.pending.empty()) {
+			cursor.pending.emplace_back(*owner.children[0], 0);
+		}
+		while (!cursor.pending.empty()) {
+			auto &entry = cursor.pending.back();
+			auto &plan = entry.first.get();
+			if (!entry.second) {
+				work.Step();
+				if (++cursor.nodes > 100000 || cursor.pending.size() > 1000) {
+					throw InvalidInputException("Native TopKey source traversal limit exceeded");
+				}
+				if (plan.children.empty()) {
+					cursor.sources++;
+				}
+			}
+			if (entry.second == plan.children.size()) {
+				cursor.pending.pop_back();
+				continue;
+			}
+			auto &child = plan.children[entry.second++];
+			if (!child) {
+				throw InternalException("Selected TopKey input source is missing");
+			}
+			cursor.pending.emplace_back(*child, 0);
+		}
+		const auto workers = TopKeyWorkers(owner.key.environment);
+		const auto maximum = std::numeric_limits<idx_t>::max();
+		return cursor.sources > maximum / workers ? maximum : cursor.sources * workers;
+	}
+
 	struct FinalizationProgress {
 		CostContextId id;
 		optional_ptr<SearchBudget> budget;
@@ -3750,6 +3795,7 @@ struct NativePhysicalCandidateProvider::State {
 		unique_ptr<ProjectionLayoutProgress> layout;
 		unique_ptr<CTEStorageProgress> cte;
 		unique_ptr<CTEOrderProgress> consumer;
+		unique_ptr<TopKeySourceProgress> top_key;
 		NativeCandidateProgram program;
 		RegistrationProgress registration;
 		idx_t next_child = 0;
@@ -3758,7 +3804,7 @@ struct NativePhysicalCandidateProvider::State {
 
 	void FinalizePlanCost(SearchCandidate &candidate, NativePhysicalImplementation implementation,
 	                      double expression_work, const SearchEnvironment &environment, NativeCandidateWork &work,
-	                      ProjectionCostInputs &&projection) {
+	                      ProjectionCostInputs &&projection, shared_ptr<const NativeTopKeyMemory> top_key = nullptr) {
 		work.Step();
 		candidate.derive_plan_statistics = true;
 		const auto version = GetMemoVersion();
@@ -3766,9 +3812,10 @@ struct NativePhysicalCandidateProvider::State {
 		auto cost = candidate.cost;
 		auto derive = candidate.derive;
 		candidate.finalize = [this, version, base, cost, derive, implementation, environment, expression_work,
-		                      finalization = shared_ptr<FinalizationProgress>(), projection = std::move(projection)](
-		                         const CostContext &owner, SearchBudget &budget,
-		                         bool initial) mutable -> optional<FinalizedCandidate> {
+		                      top_key = std::move(top_key), finalization = shared_ptr<FinalizationProgress>(),
+		                      projection =
+		                          std::move(projection)](const CostContext &owner, SearchBudget &budget,
+		                                                 bool initial) mutable -> optional<FinalizedCandidate> {
 			NativeCandidateWork work {budget, initial};
 			const bool resumable =
 			    !initial && owner.id.IsValid() && budget.HasLocalLimit() && !budget.HasThrowingWorkLimit();
@@ -3853,6 +3900,13 @@ struct NativePhysicalCandidateProvider::State {
 						PrepareProjectionWork(result.cost, owner.expression, expression_work, projection, environment,
 						                      work, *owner.children[0], nullptr, cursor.projection);
 					}
+				}
+				if (top_key) {
+					if (!cursor.top_key) {
+						cursor.top_key = make_uniq<TopKeySourceProgress>();
+					}
+					const auto capacity = TopKeyStateCapacity(owner, work, *cursor.top_key);
+					result.cost.top_key_memory_bytes = top_key->PeakBytes(capacity);
 				}
 				const auto &recipe = ValidateParameters(base, base->id);
 				auto &program = cursor.program;
@@ -3948,68 +4002,6 @@ struct NativePhysicalCandidateProvider::State {
 					}
 					finalization = std::move(saved);
 				}
-				return nullopt;
-			}
-		};
-	}
-
-	void FinalizeTopKeyStateCapacity(SearchCandidate &candidate, const LogicalTopKeyFilter &logical,
-	                                 NativeCandidateWork &work) {
-		vector<LogicalType> key_types;
-		for (auto &order : logical.orders) {
-			work.Step();
-			key_types.push_back(order.expression->GetReturnType());
-		}
-		const auto limit = logical.limit;
-		auto finalize_plan_cost = candidate.finalize;
-		candidate.finalize = [this, key_types, limit,
-		                      finalize_plan_cost](const CostContext &cost_context, SearchBudget &budget,
-		                                          bool initial) -> optional<FinalizedCandidate> {
-			const auto &context_key = cost_context.key;
-			const auto &selected = cost_context.children;
-			const auto &required = context_key.required;
-			const auto &environment = context_key.environment;
-			NativeCandidateWork work {budget, initial};
-			try {
-				work.Step();
-				GetVersion();
-				if (selected.size() != 1 || !selected[0]) {
-					throw InternalException("Stale or incomplete selected TopKey input");
-				}
-				vector<pair<reference<const CostContext>, idx_t>> pending {{*selected[0], 0}};
-				idx_t nodes = 0;
-				idx_t sources = 0;
-				while (!pending.empty()) {
-					work.Step();
-					auto entry = pending.back();
-					pending.pop_back();
-					if (++nodes > 100000 || entry.second >= 1000) {
-						throw InvalidInputException("Native TopKey source traversal limit exceeded");
-					}
-					auto &plan = entry.first.get();
-					if (plan.children.empty()) {
-						sources++;
-					}
-					for (auto &child : plan.children) {
-						if (!child) {
-							throw InternalException("Selected TopKey input source is missing");
-						}
-						pending.emplace_back(*child, entry.second + 1);
-					}
-				}
-				const auto workers = MaxValue<idx_t>(
-				    1, MinValue(TaskScheduler::GetScheduler(context).NumberOfThreads(),
-				                MinValue(environment.resources.max_threads, environment.topology.workers_per_host)));
-				const auto maximum = std::numeric_limits<idx_t>::max();
-				const auto capacity = sources > maximum / workers ? maximum : sources * workers;
-				auto memory = DescribeNativeTopKeyMemory(key_types, limit, capacity, [&]() { work.Step(); });
-				auto result = finalize_plan_cost(cost_context, budget, initial);
-				if (result) {
-					result->cost.fixed_memory_bytes = memory.initial_bytes;
-					result->cost.top_key_memory_bytes = memory.peak_bytes;
-				}
-				return result;
-			} catch (const NativeCandidateBudgetExhausted &) {
 				return nullopt;
 			}
 		};
@@ -4138,6 +4130,7 @@ struct NativePhysicalCandidateProvider::State {
 		idx_t estimated_rows;
 		idx_t expression_count;
 		bool materialize_cte;
+		shared_ptr<const NativeTopKeyMemory> top_key;
 		bool cost_ready = false;
 	};
 
@@ -4146,6 +4139,7 @@ struct NativePhysicalCandidateProvider::State {
 		vector<CostRelation> cost_inputs;
 		shared_ptr<const NativeStatisticsSnapshot> representative_input;
 		unique_ptr<CandidateCompletion> completion;
+		unique_ptr<NativeTopKeyMemoryBuilder> top_key;
 		unique_ptr<OrderProgress> ordered;
 		unique_ptr<SortProgress> sort;
 		optional<MemoSlotMapping> outputs;
@@ -4628,6 +4622,7 @@ struct NativePhysicalCandidateProvider::State {
 		    MinValue(std::numeric_limits<double>::max(),
 		             double(expression_count) * (result.cost.inputs.empty() ? result.cost.output.local_rows
 		                                                                    : result.cost.inputs[0].local_rows));
+		shared_ptr<const NativeTopKeyMemory> top_key;
 		switch (implementation) {
 		case NativePhysicalImplementation::UNION_ALL:
 		case NativePhysicalImplementation::UNION_DISTINCT:
@@ -4753,15 +4748,17 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		case NativePhysicalImplementation::TOP_KEY_FILTER: {
 			auto &filter = op.Cast<LogicalTopKeyFilter>();
-			vector<LogicalType> key_types;
-			for (auto &order : filter.orders) {
-				work.Step();
-				key_types.push_back(order.expression->GetReturnType());
+			if (!layout.top_key) {
+				layout.top_key = make_uniq<NativeTopKeyMemoryBuilder>();
 			}
-			const auto capacity = MaxValue<idx_t>(
-			    1, MinValue(TaskScheduler::GetScheduler(context).NumberOfThreads(),
-			                MinValue(environment.resources.max_threads, environment.topology.workers_per_host)));
-			auto memory = DescribeNativeTopKeyMemory(key_types, filter.limit, capacity, [&]() { work.Step(); });
+			auto &builder = *layout.top_key;
+			while (builder.KeyCount() < filter.orders.size()) {
+				work.Step();
+				builder.AddKey(filter.orders[builder.KeyCount()].expression->GetReturnType());
+			}
+			top_key = make_shared_ptr<const NativeTopKeyMemory>(
+			    builder.Describe(filter.limit, TopKeyWorkers(environment), [&]() { work.Step(); }));
+			auto &memory = *top_key;
 			result.cost.operation = CostOperation::TOP_KEY_FILTER;
 			result.cost.parallel = true;
 			result.cost.retained_rows = double(filter.limit);
@@ -4823,8 +4820,9 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		auto program = AggregateOrSourceProgram(std::move(group_statistics), std::move(aggregate_program), scan_program,
 		                                        table_in_out_program);
-		CandidateCompletion completion {std::move(result),       std::move(program), std::move(projection), {},
-		                                estimate.estimated_rows, expression_count,   materialize_cte};
+		CandidateCompletion completion {
+		    std::move(result),       std::move(program), std::move(projection), {},
+		    estimate.estimated_rows, expression_count,   materialize_cte,       std::move(top_key)};
 		try {
 			return CompleteCandidate(completion, implementation, required, environment, work, layout.walk);
 		} catch (const NativeCandidateBudgetExhausted &) {
@@ -4853,10 +4851,8 @@ struct NativePhysicalCandidateProvider::State {
 				                     implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN
 				                 ? double(op.Cast<LogicalComparisonJoin>().conditions.size())
 				                 : double(cursor.expression_count);
-				FinalizePlanCost(result, implementation, units, environment, work, std::move(cursor.projection));
-			}
-			if (implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
-				FinalizeTopKeyStateCapacity(result, op.Cast<LogicalTopKeyFilter>(), work);
+				FinalizePlanCost(result, implementation, units, environment, work, std::move(cursor.projection),
+				                 cursor.top_key);
 			}
 			if (implementation == NativePhysicalImplementation::STAGED_FILTER) {
 				FinalizeStagedFilter(result, expression);

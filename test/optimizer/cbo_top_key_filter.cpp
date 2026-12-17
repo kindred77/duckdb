@@ -1321,6 +1321,50 @@ TEST_CASE("Native TopKey memory includes fixed cache and worker key state withou
 	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("traversal limit")));
 }
 
+TEST_CASE("TopKey key metadata resumes nested types without replaying or bypassing limits",
+          "[cbo][cbo_top_key_resume]") {
+	const vector<LogicalType> keys {LogicalType::BIGINT,
+	                                LogicalType::STRUCT({{"a", LogicalType::LIST(LogicalType::INTEGER)},
+	                                                     {"b", LogicalType::ARRAY(LogicalType::VARCHAR, 3)}})};
+	auto expected = DescribeNativeTopKeyMemory(keys, 11, 4);
+	NativeTopKeyMemoryBuilder builder;
+	for (auto &key : keys) {
+		builder.AddKey(key);
+	}
+	idx_t visited = 0;
+	optional<NativeTopKeyMemory> memory;
+	for (idx_t step = 0; step < 6; step++) {
+		try {
+			memory = builder.Describe(11, 1, [&]() {
+				if (visited > step) {
+					throw InterruptException();
+				}
+				visited++;
+			});
+		} catch (const InterruptException &) {
+			REQUIRE(step < 5);
+		}
+	}
+	REQUIRE(memory);
+	CHECK(visited == 6);
+	CHECK(memory->variable_width);
+	CHECK(memory->key_bytes == expected.key_bytes);
+	CHECK(memory->initial_bytes == expected.initial_bytes);
+	CHECK(memory->PeakBytes(4) == expected.peak_bytes);
+	REQUIRE_THROWS_MATCHES(memory->PeakBytes(0), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("description")));
+	NativeTopKeyMemoryBuilder deep;
+	LogicalType type = LogicalType::BIGINT;
+	for (idx_t i = 0; i < 1000; i++) {
+		type = LogicalType::LIST(type);
+	}
+	deep.AddKey(type);
+	for (idx_t attempt = 0; attempt < 2; attempt++) {
+		REQUIRE_THROWS_MATCHES(deep.Describe(1, 1, {}), std::exception,
+		                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("traversal limit")));
+	}
+}
+
 TEST_CASE("Native TopKey cost is streaming key work with nonspillable memory admission", "[cbo][cbo_top_key_state]") {
 	auto memory = DescribeNativeTopKeyMemory({LogicalType::BIGINT}, 4, 1);
 	CostInput input;
@@ -1486,6 +1530,71 @@ TEST_CASE("TopKey costs consume complete selected statistics without changing so
 		}
 	}
 	config.get_result_collector = nullptr;
+}
+
+TEST_CASE("CBO TopKey staged costing retains every selected source", "[cbo][cbo_top_key_resume]") {
+	const bool multiple = GENERATE(false, true);
+	const bool pruning = GENERATE(false, true);
+	CAPTURE(multiple, pruning);
+	DuckDB db(nullptr);
+	Connection con(db);
+	InitializeTopKeyInput(con);
+	con.BeginTransaction();
+	const string source = multiple ? "(SELECT k FROM cbo_top_key_source UNION ALL SELECT k FROM cbo_top_key_source) q"
+	                               : "cbo_top_key_source";
+	const string sql = "SELECT k,count(*) FROM " + source + " GROUP BY k ORDER BY k LIMIT 3 OFFSET 1";
+	auto expected = DescribeNativeTopKeyMemory({LogicalType::BIGINT}, 4, multiple ? 2 : 1);
+	struct Metrics {
+		double cost;
+		idx_t work;
+		idx_t records;
+	};
+	auto run = [&](idx_t allowance) {
+		shared_ptr<Binder> binder;
+		auto logical = BindNativeTopKeyPlan(con, binder, sql);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(FindUnaryTopKeyOwner(logical)));
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		SearchEngine engine(memo, statistics, budget, provider, pruning);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		SearchEnvironment environment;
+		environment.resources.max_threads = 1;
+		environment.topology.workers_per_host = 1;
+		SearchResult result;
+		for (idx_t step = 0; step < 1024; step++) {
+			auto start = budget.GetConsumedWork();
+			result = engine.OptimizeStages(root, required, {{SearchStageId(0), nullopt, allowance}}, environment);
+			CHECK(budget.GetConsumedWork() - start <= allowance);
+			REQUIRE(result.best);
+			REQUIRE(result.best->IsExecutable());
+			REQUIRE(result.best->input.operation == CostOperation::TOP_KEY_FILTER);
+			CHECK(result.best->input.fixed_memory_bytes == expected.initial_bytes);
+			CHECK(result.best->input.top_key_memory_bytes == expected.peak_bytes);
+			if (result.outcome == SearchOutcome::COMPLETED) {
+				break;
+			}
+			REQUIRE(result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+		}
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		auto &records = engine.GetOptimizationContext(result.best->context).cost_contexts;
+		REQUIRE_FALSE(records.empty());
+		for (auto &record : records) {
+			CHECK(record->input.top_key_memory_bytes == expected.peak_bytes);
+		}
+		return Metrics {result.best->cost.total, budget.GetConsumedWork(SearchWork::GENERATE), records.size()};
+	};
+	auto serial = run(100000);
+	for (idx_t allowance : {2, 3, 7}) {
+		CAPTURE(allowance);
+		auto resumed = run(allowance);
+		CHECK(resumed.cost == serial.cost);
+		CHECK(resumed.work == serial.work);
+		CHECK(resumed.records == serial.records);
+	}
+	con.Rollback();
 }
 
 TEST_CASE("TopKey memory admission includes separate selected input source pipelines", "[cbo][cbo_top_key_state]") {

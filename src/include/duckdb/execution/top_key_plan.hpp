@@ -44,7 +44,36 @@ struct NativeTopKeyMemory {
 	double peak_bytes = 0;
 	double key_bytes = 0;
 	bool variable_width = false;
+	double PeakBytes(idx_t state_capacity) const;
+
+private:
+	friend class NativeTopKeyMemoryBuilder;
+	double shared_bytes = 0;
+	double local_bytes = 0;
 };
+
+//! Retain the remaining type walk across planning checkpoints.
+class NativeTopKeyMemoryBuilder {
+public:
+	void AddKey(const LogicalType &type);
+	idx_t KeyCount() const {
+		return key_types.size();
+	}
+	NativeTopKeyMemory Describe(idx_t limit, idx_t state_capacity, const std::function<void()> &checkpoint);
+
+private:
+	vector<LogicalType> key_types;
+	struct Frame {
+		explicit Frame(const LogicalType &type) : type(type) {
+		}
+		LogicalType type;
+		idx_t child = 0;
+	};
+	vector<Frame> pending;
+	idx_t next_key = 0;
+	idx_t type_nodes = 0;
+};
+
 NativeTopKeyMemory DescribeNativeTopKeyMemory(const vector<LogicalType> &key_types, idx_t limit, idx_t state_capacity,
                                               const std::function<void()> &checkpoint = {});
 
