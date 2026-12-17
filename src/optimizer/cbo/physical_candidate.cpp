@@ -1572,8 +1572,7 @@ struct NativePhysicalCandidateProvider::State {
 
 	bool PreparePerfectHashAggregate(GroupExpressionId expression, LogicalAggregate &aggregate,
 	                                 optional_ptr<const CostContext> selected_input, NativeCandidateWork &work,
-	                                 CostInput &cost, vector<shared_ptr<const BaseStatistics>> &group_statistics,
-	                                 optional<FunctionInputColumns> &child_columns) {
+	                                 CostInput &cost, optional<FunctionInputColumns> &child_columns) {
 		aggregate.group_stats.resize(aggregate.groups.size());
 		const auto &snapshot = memo.GetOperatorSnapshot(expression);
 		const auto &source = snapshot.GetOperator().Cast<LogicalAggregate>();
@@ -1596,7 +1595,9 @@ struct NativePhysicalCandidateProvider::State {
 			if (!child_columns) {
 				child_columns.emplace(GetFunctionInputColumns(expression, work, selected_input));
 			}
-			for (idx_t slot = 0; slot < bindings.size(); slot++) {
+			const auto dependencies = snapshot.GetChildStatisticsColumns([&]() { work.Step(); });
+			for (const auto &dependency : dependencies->local[0]) {
+				const auto slot = dependency.slot;
 				work.Step();
 				if (bindings[slot] != binding) {
 					continue;
@@ -1633,10 +1634,6 @@ struct NativePhysicalCandidateProvider::State {
 		TupleDataLayout layout;
 		layout.Initialize(std::move(aggregates));
 		cost.group_state_bytes = double(layout.GetRowWidth() + sizeof(bool));
-		for (auto &stats : aggregate.group_stats) {
-			work.Step();
-			group_statistics.push_back(make_shared_ptr<BaseStatistics>(stats->Copy()));
-		}
 		work.budget.CheckInterrupt();
 		return true;
 	}
@@ -1965,8 +1962,7 @@ struct NativePhysicalCandidateProvider::State {
 		cost.extra_cpu_work = AggregateProjectionWork(expression, aggregate, scalar, !ungrouped, input_rows,
 		                                              selected_input, child_columns, work);
 		const bool perfect = implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE;
-		if (perfect && !PreparePerfectHashAggregate(expression, aggregate, selected_input, work, cost, group_statistics,
-		                                            child_columns)) {
+		if (perfect && !PreparePerfectHashAggregate(expression, aggregate, selected_input, work, cost, child_columns)) {
 			return nullptr;
 		}
 		cost.aggregate_state_work = CostAggregateStateWork();
@@ -2086,6 +2082,14 @@ struct NativePhysicalCandidateProvider::State {
 			}
 			PrepareAggregateHashState(aggregate, environment, work, cost, grouping_set_rows, input, distinct_filters,
 			                          ungrouped, expression, selected_input);
+		}
+		if (perfect) {
+			// Only executable candidates retain ranges. Transfer the private metadata after costing.
+			group_statistics.reserve(aggregate.group_stats.size());
+			for (auto &stats : aggregate.group_stats) {
+				work.Step();
+				group_statistics.emplace_back(std::move(stats));
+			}
 		}
 		return make_shared_ptr<const NativeAggregateRecipe>(std::move(aggregate.expressions));
 	}
@@ -2485,9 +2489,7 @@ struct NativePhysicalCandidateProvider::State {
 			CostInput dense;
 			dense.inputs = {CostRelation::FromSingleHostStatistics(*owner.children[0]->statistics)};
 			dense.output = CostRelation::FromSingleHostStatistics(*owner.statistics);
-			vector<shared_ptr<const BaseStatistics>> group_statistics;
-			if (PreparePerfectHashAggregate(expression, aggregate, *owner.children[0], work, dense, group_statistics,
-			                                input_columns) &&
+			if (PreparePerfectHashAggregate(expression, aggregate, *owner.children[0], work, dense, input_columns) &&
 			    dense.allocated_groups <= double(program->limit)) {
 				return nullopt;
 			}

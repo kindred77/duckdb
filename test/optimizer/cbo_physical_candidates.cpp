@@ -2250,7 +2250,7 @@ TEST_CASE("CBO perfect aggregate range preparation reuses the propagated group k
 	const auto narrow_without_propagation = measure(1, 0);
 	const auto wide_without_propagation = measure(width, 0);
 	CHECK(first + narrow_without_propagation == narrow + wide_without_propagation);
-	measure(width, width - 1);
+	CHECK(measure(width, width - 1) == wide_without_propagation);
 	con.Rollback();
 }
 
